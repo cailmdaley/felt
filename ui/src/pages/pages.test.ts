@@ -7,7 +7,7 @@ import { servedFeed, settle } from '../board/testFixtures.js'
 import { DeskPage } from './DeskPage.js'
 import { PageFeed, POLL_MS, SENDS_POLL_MS } from './feed.js'
 import { mountPage } from './mount.js'
-import { deskHref, parsePageRoute, threadHref } from './route.js'
+import { pageHref, parsePageRoute, threadHref } from './route.js'
 import { AUTO_ADVANCE_IDLE_MS, ThreadPage } from './ThreadPage.js'
 import { LANDING_MS } from '../board/workspace/DocumentBridge.js'
 
@@ -46,8 +46,8 @@ describe('a page\'s address', () => {
     expect(threadHref('http://127.0.0.1:4000/thread?f=a@h&in=rex', { uid: 'b', host: 'g' })).toBe('http://127.0.0.1:4000/thread?f=b%40g&in=rex')
     expect(threadHref('http://127.0.0.1:4000/desk', { uid: 'b', host: 'g' })).toBe('http://127.0.0.1:4000/thread?f=b%40g')
     expect(threadHref('file:///d/index.html?example=threads&page=thread&f=a@h', { uid: 'b', host: 'g' })).toBe('file:///d/index.html?example=threads&page=thread&f=b%40g')
-    expect(deskHref('http://127.0.0.1:4000/thread?f=a@h')).toBe('http://127.0.0.1:4000/desk')
-    expect(deskHref('file:///d/index.html?example=threads&page=thread&f=a@h')).toBe('file:///d/index.html?example=threads&page=desk')
+    expect(pageHref('http://127.0.0.1:4000/thread?f=a@h', 'desk')).toBe('http://127.0.0.1:4000/desk')
+    expect(pageHref('file:///d/index.html?example=threads&page=thread&f=a@h', 'desk')).toBe('file:///d/index.html?example=threads&page=desk')
   })
 })
 
@@ -1195,6 +1195,7 @@ describe('the desk page', () => {
         new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json', ...extra } })
       if (url.startsWith('/api/v1/fibers/composite')) return json(composite, { ETag: '"d1"' })
       if (url.startsWith('/api/v1/board/family')) return json({ records: [], waiting: {}, reach_ms: 14 * 86_400_000 })
+      if (url.startsWith('/api/v1/channels/dismissed')) return json({ dismissed: [], reach_ms: 14 * 86_400_000 })
       if (url === '/api/v1/palette' && method === 'GET') return json({ focused: null, default_project_dir: '/stores/loom', items: paletteItems })
       if (url === '/api/v1/capture' && method === 'POST') {
         return new Response(JSON.stringify(captureStatus === 200 ? { spawned: true } : { error: 'capture failed' }), {
@@ -1442,6 +1443,19 @@ describe('the desk page', () => {
     for (let i = 0; i < 4; i++) await settle()
     expect(host.querySelector('main.pg-desk')).not.toBeNull()
     expect(host.querySelector('.kbn-desk-sections')).not.toBeNull()
+  })
+
+  it('mountPage lazily mounts the Channels page for /channels, reading sent files as well as the board', async () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    mountPage(host, parsePageRoute({ protocol: 'http:', pathname: '/channels', search: '' }), '')
+    await vi.dynamicImportSettled()
+    for (let i = 0; i < 6; i++) await settle()
+    expect(host.querySelector('main.pg-channels .kbn-channels')).not.toBeNull()
+    expect(requests.some(r => r.url.startsWith('/api/v1/fibers/composite'))).toBe(true)
+    expect(requests.some(r => r.url.startsWith('/api/v1/channels/dismissed'))).toBe(true)
+    // No console is seated: speaking to a chair happens at its worker or on its page.
+    expect(host.querySelector('.ws-dock')).toBeNull()
   })
 
   it('mountPage lazily mounts MapPage for /map', async () => {

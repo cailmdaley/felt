@@ -195,7 +195,7 @@ unregisterView('notes')
 `optional: true` gives the view no tab, so it is reached by its hotkey, its address or code.
 Optional hooks let a view join the board's own features: `keydown` takes a keystroke the board left alone, `reveal(id, origin)` shows a fiber Rex moved to, `followRex(id, origin)` shows where that fiber's worker speaks, `findScope` says what Find searches, and `show` goes to a place Find picked.
 The board owns the host element, the tab and the data; the view owns what is inside its host.
-Desk is the board's own page, Channels is a registered view, and the Fleet Map is a page of its own at `/map`.
+Desk is the board's own page, Channels is a registered view, and the Fleet Map is a page of its own at `/map`; Channels stands alone at `/channels` as well, the same view hosted by a page.
 A view ships in the board's bundle: adding one means building the board.
 For something of your own without a build, use a personal UI.
 

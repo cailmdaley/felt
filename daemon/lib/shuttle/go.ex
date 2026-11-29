@@ -57,20 +57,16 @@ defmodule Shuttle.Go do
     end
   end
 
-  @doc "Go to the Desk tab in Rex when `pages.desk` is enabled."
-  @spec desk() :: {:ok, answer()} | {:error, term()}
-  def desk, do: surface(:desk)
-
-  @doc "Go to the Fleet Map tab in Rex when `pages.desk` is enabled."
-  @spec map() :: {:ok, answer()} | {:error, term()}
-  def map, do: surface(:map)
-
-  defp surface(kind) when kind in [:desk, :map] do
+  @doc """
+  Go to a global page's tab in Rex (`RexPages.surfaces/0`: the Desk, the
+  Fleet Map, Channels) when `pages.desk` is enabled.
+  """
+  @spec surface(atom()) :: {:ok, answer()} | {:error, term()}
+  def surface(kind) do
     if Terminal.primary() == Rex and match?({:ok, %{desk: true}}, Shuttle.Host.pages()) do
       runner = runner()
-      ensure = if kind == :desk, do: &RexLayout.ensure_desk/1, else: &RexLayout.ensure_map/1
 
-      with {:ok, entry} <- ensure.(runner),
+      with {:ok, entry} <- RexLayout.ensure_surface(runner, kind),
            {:ok, moved} <- Rex.select_binding(runner, entry, mac_only: true),
            :ok <- if(moved, do: Rex.activate_app(runner), else: :ok) do
         {:ok, %{went: moved, place: Atom.to_string(kind)}}

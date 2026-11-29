@@ -1,0 +1,157 @@
+import { lastSaid } from '../board/said.js'
+import { fileTabUrl } from '../board/documentResources.js'
+import type { KanbanCard } from '../board/KanbanTypes.js'
+import type { Library } from '../board/workspace/Library.js'
+import { parseDocKey, type DocKey } from '../board/workspace/documents.js'
+import { markSeen, unseenSince } from '../board/workspace/DocumentSeen.js'
+import { Leads } from '../board/workspace/leads.js'
+import { ChannelsView } from '../board/views/ChannelsView.js'
+import { blockingDialogOpen, type ViewContext } from '../board/views/ViewRegistry.js'
+import type { PageFeed } from './feed.js'
+import { openFloating } from './floating.js'
+import { go } from './go.js'
+import { threadHref, type PageRoute } from './route.js'
+import '../board/views/views.css'
+
+export interface ChannelsPageOptions {
+  base: string
+  route: PageRoute
+  /** Opens another page in this one: a browser tab's navigation. */
+  navigate(href: string): void
+}
+
+const owned = (card: KanbanCard): { uid: string; host: string } => ({ uid: card.uid ?? card.id, host: card.originId })
+
+/**
+ * Channels, alone at its own address (`/channels`): the board's own
+ * {@link ChannelsView} — the rail of channels and a channel's stream of what
+ * its workers addressed to the human — hosted with no workspace around it.
+ * Opening a thread, a channel's chair or `c` on it moves Rex there when the
+ * page stands in a Rex pane (`in=rex`), where the human speaks to its worker,
+ * and otherwise opens that fiber's `/thread` page; a file opens in a window of
+ * its own. The page seats no console: speaking to a chair happens at its
+ * worker or on its thread page.
+ */
+export class ChannelsPage {
+  readonly el = document.createElement('main')
+  private readonly host = document.createElement('div')
+  private readonly status = document.createElement('p')
+  private readonly said = document.createElement('p')
+  private readonly view = new ChannelsView()
+  private readonly feed: PageFeed
+  private readonly opts: ChannelsPageOptions
+  private readonly leads: Leads
+  private readonly unsubscribe: () => void
+  private ctx: ViewContext | null = null
+  private mounted = false
+  /** The feed's read the view was last handed. */
+  private handed = -1
+  private saidTimer: number | undefined
+
+  constructor(feed: PageFeed, opts: ChannelsPageOptions) {
+    this.feed = feed
+    this.opts = opts
+    this.leads = new Leads(opts.base)
+    this.el.className = 'pg-channels'
+    this.status.className = 'pg-status'
+    this.host.className = 'pg-channels-host'
+    this.said.className = 'pg-said'
+    this.said.setAttribute('role', 'status')
+    this.said.hidden = true
+    this.el.append(this.status, this.host, this.said)
+    document.addEventListener('keydown', this.onKey)
+    this.unsubscribe = feed.subscribe(() => this.render())
+    this.render()
+  }
+
+  /** Hands the view each landed read of the board; the view follows the family records and sent files itself. */
+  render(): void {
+    const response = this.feed.response
+    this.status.hidden = !!response
+    if (!response) {
+      this.status.textContent = this.feed.failure ?? 'Reading the channels…'
+      return
+    }
+    if (this.feed.reads === this.handed) return
+    this.handed = this.feed.reads
+    this.ctx = this.context()
+    if (this.mounted) { this.view.refresh(this.ctx); return }
+    this.mounted = true
+    this.view.mount(this.host, this.ctx)
+  }
+
+  dispose(): void {
+    this.unsubscribe()
+    document.removeEventListener('keydown', this.onKey)
+    clearTimeout(this.saidTimer)
+    if (this.mounted) this.view.unmount()
+    this.feed.stop()
+  }
+
+  private readonly onKey = (event: KeyboardEvent): void => {
+    if (!this.mounted || blockingDialogOpen()) return
+    if (this.view.keydown(event)) { event.preventDefault(); event.stopPropagation() }
+  }
+
+  /** What the view is handed: the page's feed, and the page's ways of going somewhere for the workspace's. */
+  private context(): ViewContext {
+    const feed = this.feed
+    const open = (card: KanbanCard): void => this.goTo(card)
+    return {
+      response: feed.response!,
+      cards: feed.cards,
+      sends: feed.sends,
+      shuttleBase: this.opts.base,
+      openCard: id => { const card = feed.cards.find(each => each.id === id || each.uid === id); if (card) open(card) },
+      requestRefresh: () => feed.refresh(),
+      workspace: {
+        isActive: false,
+        returnToOrigin: () => {},
+        swipeBeneath: null,
+        dock: { openConversation: card => { open(card); return true } },
+        // Channels asks the library only to drop a document still being read from its owner; a page opens none in place.
+        library: { cancelOpen: () => {} } as Pick<Library, 'cancelOpen'> as Library,
+        look: async () => false,
+        openFromDesk: open,
+        openPage: (card, doc) => { if (doc) this.openFile(card, doc); else open(card) },
+        openLink: () => false,
+        feeds: {
+          marks: () => undefined,
+          reach: () => feed.board.reachMs,
+          files: card => feed.sends.sends(card).map(send => ({ key: send.key, name: send.basename, at: send.timestamp, unread: unseenSince(send.key, send.timestamp), caption: send.caption, ...send.show ? { show: true } : {} })),
+          lead: card => this.leads.of(card),
+          refresh: () => { void feed.sends.refresh() },
+        },
+        board: feed.board,
+        said: card => { const root = feed.index.rootOf(card); return lastSaid(card, feed.index, feed.board.records([root.uid ?? root.id])) },
+        clearFind: () => {},
+        followFind: () => {},
+      },
+    }
+  }
+
+  /** A file opens in a window of its own; a key that names no file opens its fiber. */
+  private openFile(card: KanbanCard, doc: DocKey): void {
+    const file = parseDocKey(doc)
+    if (!file) { this.goTo(card); return }
+    markSeen([{ key: doc, at: Date.now() }])
+    void fileTabUrl(this.opts.base, file.path, file.owner).then(openFloating, (error: unknown) => this.say(error instanceof Error ? error.message : String(error)))
+  }
+
+  private goTo(card: KanbanCard): void {
+    const fiber = owned(card), name = card.name || fiber.uid
+    if (!this.opts.route.inRex) { this.opts.navigate(threadHref(window.location.href, fiber)); return }
+    go(this.opts.base, fiber).then(
+      answer => { if (!answer.went) this.say(answer.place === 'live' || answer.place === 'view' ? `Rex could not show ${name}.` : `${name} is not running.`) },
+      (error: unknown) => this.say(error instanceof Error ? error.message : String(error)),
+    )
+  }
+
+  /** A passing word at the foot of the page, over it: what `go` could not do. */
+  private say(text: string): void {
+    clearTimeout(this.saidTimer)
+    this.said.textContent = text
+    this.said.hidden = false
+    this.saidTimer = window.setTimeout(() => { this.said.hidden = true }, 4_000)
+  }
+}

@@ -10,16 +10,23 @@ defmodule ShuttleWeb.GoController do
   400 for a missing `fiber_id` or an unknown origin, 404 for an unknown fiber,
   502 when Rex or the owner cannot be reached. An owner's refusal is relayed
   verbatim.
+
+  `POST /api/v1/go {target}` goes to a global page's tab instead: `"desk"`,
+  `"map"` or `"channels"` (`Shuttle.Go.surface/1`), answering `place` with the
+  target, or `"none"` when Rex holds no Desk; 400 for any other target.
   """
 
   use Phoenix.Controller, formats: [:json]
 
   import ShuttleWeb.RelayHelpers, only: [relay_json: 3]
 
-  def create(conn, %{"target" => target}) when target in ["desk", "map"] do
-    result = if target == "desk", do: Shuttle.Go.desk(), else: Shuttle.Go.map()
+  def create(conn, %{"target" => target}) when is_binary(target) do
+    kind = Enum.find(Shuttle.Terminal.RexPages.surface_kinds(), &(Atom.to_string(&1) == target))
 
-    case result do
+    case kind && Shuttle.Go.surface(kind) do
+      nil ->
+        conn |> put_status(400) |> json(%{went: false, error: "unknown target: #{target}"})
+
       {:ok, answer} ->
         json(conn, answer)
 

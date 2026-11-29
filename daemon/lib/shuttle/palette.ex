@@ -66,7 +66,7 @@ defmodule Shuttle.Palette do
         Keyword.get(opts, :block_id)
       )
 
-    desk_items = if desk?, do: [desk_item(), map_item()], else: []
+    desk_items = if desk?, do: surface_items(), else: []
     action_items = focused_actions(focused_entry)
 
     thread_items =
@@ -260,30 +260,29 @@ defmodule Shuttle.Palette do
 
   # ── Item builders ──
 
-  defp desk_item do
-    %{
-      id: "desk",
-      kind: "desk",
-      title: "Desk",
-      subtitle: "All threads across the fleet",
-      detail: "desk",
-      icon: "globe",
-      fiber_id: nil,
-      origin: nil
-    }
-  end
+  @surface_items [
+    desk: {"All threads across the fleet", "globe"},
+    map: {"Interactive archipelago of the fleet", "map"},
+    channels: {"What the fleet addressed to you, by channel", "tag"}
+  ]
 
-  defp map_item do
-    %{
-      id: "map",
-      kind: "map",
-      title: "Fleet Map",
-      subtitle: "Interactive archipelago of the fleet",
-      detail: "map",
-      icon: "map",
-      fiber_id: nil,
-      origin: nil
-    }
+  # One item per global page (`RexPages.surfaces/0`), in tab order.
+  defp surface_items do
+    for {kind, title} <- Shuttle.Terminal.RexPages.surfaces() do
+      {subtitle, icon} = Keyword.fetch!(@surface_items, kind)
+      name = Atom.to_string(kind)
+
+      %{
+        id: name,
+        kind: name,
+        title: title,
+        subtitle: subtitle,
+        detail: name,
+        icon: icon,
+        fiber_id: nil,
+        origin: nil
+      }
+    end
   end
 
   defp new_thread_item do

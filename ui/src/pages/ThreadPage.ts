@@ -36,7 +36,8 @@ import { isMobileViewport } from '../board/mobile.js'
 import type { PageFeed } from './feed.js'
 import { go } from './go.js'
 import { PageActions, pageActLabel, pageActsFor } from './pageActions.js'
-import { deskHref, threadHref, type PageRoute } from './route.js'
+import { openFloating } from './floating.js'
+import { pageHref, threadHref, type PageRoute } from './route.js'
 import { ThreadSettings } from './ThreadSettings.js'
 
 export interface ThreadPageOptions {
@@ -67,18 +68,6 @@ const canBakeChanges = (card: KanbanCard): boolean => Boolean(card.shuttleProjec
 const fiberPath = (card: KanbanCard): string => {
   if (card.fiberDir) return `${card.fiberDir}/${card.path.endsWith('.md') ? card.path.split('/').at(-1) : `${card.id.split('/').at(-1)}.md`}`
   return card.path.startsWith('/') ? card.path : `${card.feltStore ?? ''}/${card.path}`
-}
-
-/**
- * Opens a file in a 3/4-screen floating window (RexWeb Popup on Mac, normal
- * window/tab in browsers), which learns nothing of the page that opened it.
- */
-const openFloating = (url: string): void => {
-  const availW = typeof window.screen?.availWidth === 'number' && window.screen.availWidth > 0 ? window.screen.availWidth : 1440
-  const availH = typeof window.screen?.availHeight === 'number' && window.screen.availHeight > 0 ? window.screen.availHeight : 900
-  const w = Math.max(640, Math.round(availW * 0.75))
-  const h = Math.max(480, Math.round(availH * 0.75))
-  window.open(url, '_blank', `width=${w},height=${h},noopener,noreferrer`)
 }
 
 /**
@@ -195,7 +184,7 @@ export class ThreadPage {
     this.backBtn.className = 'pg-back'
     this.backBtn.textContent = '← Desk'
     this.backBtn.setAttribute('aria-label', 'Back to Desk')
-    this.backBtn.addEventListener('click', () => this.opts.navigate(deskHref(window.location.href)))
+    this.backBtn.addEventListener('click', () => this.opts.navigate(pageHref(window.location.href, 'desk')))
     this.navTitle.className = 'pg-bar-title'
     this.nav.hidden = opts.route.inRex
     if (!opts.route.inRex) {

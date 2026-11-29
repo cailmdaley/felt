@@ -126,49 +126,43 @@ defmodule Shuttle.Terminal.Rex do
 
                if result == :ok, do: {:cont, :ok}, else: {:halt, result}
              end) do
-        retire_stale_desk(runner, doc["desk"], doc["map"])
+        retire_stale_desk(runner, doc)
       end
     end
   end
 
-  defp retire_stale_desk(_runner, nil, nil), do: :ok
+  # The global pages' windows, the tabs before the Desk, then the sessions
+  # they leave empty.
+  defp retire_stale_desk(runner, doc) do
+    entries =
+      for key <- Enum.reverse(Bindings.surface_keys()), is_map(doc[key]), do: {key, doc[key]}
 
-  defp retire_stale_desk(runner, desk, map_entry) do
-    family_lock(:desk, fn ->
-      sids =
-        [desk && desk["session_id"], map_entry && map_entry["session_id"]]
-        |> Enum.filter(&is_binary/1)
-        |> Enum.uniq()
-
-      with :ok <- retire_stale_map_entry(runner, map_entry),
-           :ok <- retire_stale_desk_entry(runner, desk),
-           :ok <-
-             Enum.reduce_while(sids, :ok, fn sid, :ok ->
-               case destroy_if_empty(runner, sid) do
-                 :ok -> {:cont, :ok}
-                 error -> {:halt, error}
-               end
-             end) do
-        :ok
-      end
-    end)
-  end
-
-  defp retire_stale_map_entry(_runner, nil), do: :ok
-
-  defp retire_stale_map_entry(runner, map_entry) do
-    with :ok <- close_stale_window(runner, map_entry),
-         :ok <- Bindings.delete_map(map_entry) do
+    if entries == [] do
       :ok
-    end
-  end
+    else
+      family_lock(:desk, fn ->
+        sids =
+          entries
+          |> Enum.map(fn {_, entry} -> entry["session_id"] end)
+          |> Enum.filter(&is_binary/1)
+          |> Enum.uniq()
 
-  defp retire_stale_desk_entry(_runner, nil), do: :ok
+        with :ok <-
+               Enum.reduce_while(entries, :ok, fn {key, entry}, :ok ->
+                 result =
+                   with :ok <- close_stale_window(runner, entry),
+                        do: Bindings.delete_surface(key, entry)
 
-  defp retire_stale_desk_entry(runner, desk) do
-    with :ok <- close_stale_window(runner, desk),
-         :ok <- Bindings.delete_desk(desk) do
-      :ok
+                 if result == :ok, do: {:cont, :ok}, else: {:halt, result}
+               end) do
+          Enum.reduce_while(sids, :ok, fn sid, :ok ->
+            case destroy_if_empty(runner, sid) do
+              :ok -> {:cont, :ok}
+              error -> {:halt, error}
+            end
+          end)
+        end
+      end)
     end
   end
 

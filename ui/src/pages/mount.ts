@@ -30,6 +30,20 @@ export function mountPage(host: HTMLElement, route: PageRoute, base: string): vo
       })
     return
   }
+  if (route.page === 'channels') {
+    void import('./ChannelsPage.js')
+      .then(({ ChannelsPage }) => {
+        const feed = new PageFeed(base, undefined, { sends: true })
+        host.append(new ChannelsPage(feed, { base, route, navigate }).el)
+        feed.start()
+      })
+      .catch((error: unknown) => {
+        host.replaceChildren()
+        host.textContent = `Could not load channels: ${error instanceof Error ? error.message : String(error)}`
+        host.className = 'pg-missing'
+      })
+    return
+  }
   if (route.page !== 'thread' || !route.fiber) {
     host.textContent = route.page === 'thread' ? 'No thread named: add ?f=<uid>@<host>.' : `No page called “${route.page}”.`
     host.className = 'pg-missing'

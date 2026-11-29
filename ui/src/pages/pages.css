@@ -247,6 +247,11 @@
 .pg-thread .ov-said { max-width: calc(760px - 2 * var(--ov-gutter)); }
 .pg-thread .ov-ancestor { box-sizing: border-box; max-width: 760px; }
 
+/* The standalone Channels page: the board's Channels view filling the page. */
+.pg-channels { box-sizing: border-box; height: 100%; display: flex; flex-direction: column; }
+.pg-channels-host { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.pg-channels-host > .kbn-view-page { flex: 1 1 auto; min-height: 0; }
+
 /* The standalone Desk page: three columns over a shelf of three, no modal or workspace chrome. */
 .pg-desk {
   box-sizing: border-box;

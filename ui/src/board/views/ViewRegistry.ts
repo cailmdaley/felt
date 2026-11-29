@@ -83,8 +83,8 @@ export interface ViewContext {
     /** The view beneath the reader that owns its page swipe: true when it took the swipe. */
     swipeBeneath: ((signal: SwipeSignal) => boolean) | null
     readonly dock: { openConversation(card: KanbanCard): boolean }
-    /** A console of the view's own, built and wired as the reader's (`Workspace.console`). */
-    console(options: ConsoleOptions): Dock
+    /** A console of the view's own, built and wired as the reader's (`Workspace.console`); a page standing alone has none. */
+    console?(options: ConsoleOptions): Dock
     readonly library: Library
     /** The board looks at a fiber, or at none: voice and Rex follow it together (`Workspace.look`). */
     look(card: KanbanCard | null): Promise<boolean>

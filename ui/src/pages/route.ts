@@ -1,8 +1,8 @@
 /**
  * A page's address. Served by the daemon, the page is the path's one segment:
- * `/thread?f=<uid>@<host>[&in=rex]` or `/desk[?in=rex]`. Opened over file://
- * (the harness), it is the `page` parameter: `index.html?page=thread&f=…` or
- * `index.html?page=desk`. `in=rex` says the page stands in a Rex pane, where
+ * `/thread?f=<uid>@<host>[&in=rex]`, or a global page: `/desk`, `/map` or
+ * `/channels` (`[?in=rex]`). Opened over file:// (the harness), it is the
+ * `page` parameter: `index.html?page=thread&f=…` or `index.html?page=desk`. `in=rex` says the page stands in a Rex pane, where
  * going to a fiber moves Rex rather than the page.
  */
 export interface PageRoute {
@@ -29,11 +29,11 @@ export function threadHref(href: string, fiber: { uid: string; host: string }): 
   return url.href
 }
 
-/** The address of the Desk page, from any page at `href`, dropping any fiber target. */
-export function deskHref(href: string): string {
+/** The address of the global page `page` (`desk`, `map`, `channels`), from any page at `href`, dropping any fiber target. */
+export function pageHref(href: string, page: string): string {
   const url = new URL(href)
   url.searchParams.delete('f')
-  if (url.protocol === 'file:') url.searchParams.set('page', 'desk')
-  else url.pathname = url.pathname.replace(/[^/]*$/, 'desk')
+  if (url.protocol === 'file:') url.searchParams.set('page', page)
+  else url.pathname = url.pathname.replace(/[^/]*$/, page)
   return url.href
 }

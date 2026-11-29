@@ -845,7 +845,7 @@ defmodule Shuttle.Terminal.RexLayoutTest do
                  ]
                })
 
-      # Enable pages.desk: true -> creates Desk session at index 0 with Desk + Fleet Map tabs.
+      # Enable pages.desk: true -> creates Desk session at index 0 with Desk, Fleet Map and Channels tabs.
       File.write!(host, ~s({"pages":{"enabled":true,"base":"http://hub.test:4000","desk":true}}))
       assert :ok = RexLayout.reconcile(FakeRex, fibers: [])
 
@@ -870,13 +870,16 @@ defmodule Shuttle.Terminal.RexLayoutTest do
       assert hd(state1.order) == desk_sid
       assert state1.order == [desk_sid, existing_sid]
       assert state1.sessions[desk_sid].label == "Desk"
-      assert [desk_block, map_block] = blocks(desk_sid)
+      assert [desk_block, map_block, channels_block] = blocks(desk_sid)
       assert desk_block["block_id"] == desk_bid
       assert desk_block["window_id"] == desk_wid
       assert RexPages.page?(desk_block)
       assert map_block["block_id"] == map_bid
       assert map_block["window_id"] == map_wid
       assert RexPages.page?(map_block)
+      assert channels_block["block_id"] == doc1["channels"]["page_block_id"]
+      assert doc1["channels"]["url"] == "http://hub.test:4000/channels?in=rex"
+      assert RexPages.page?(channels_block)
 
       assert Enum.any?(FakeRex.calls(), fn {_cmd, args, opts} ->
                "session.create" in args and
@@ -909,29 +912,29 @@ defmodule Shuttle.Terminal.RexLayoutTest do
       assert doc3["map"] == map_tab
       assert Enum.any?(blocks(desk_sid), &(&1["block_id"] == doc3["desk"]["page_block_id"]))
 
-      # Closing the Fleet Map page block -> reconcile records map_closed and does not reopen it.
+      # Closing the Fleet Map page block -> reconcile records it closed and does not reopen it.
       assert {:ok, _} = Rex.call(FakeRex, "block.close", %{"block_id" => map_bid}, session: desk_sid)
       assert :ok = RexLayout.reconcile(FakeRex, fibers: [])
       {:ok, doc3b} = RexBindings.read()
       assert doc3b["desk"] == doc3["desk"]
-      assert doc3b["map"] == %{"session_id" => desk_sid, "map_closed" => true}
+      assert doc3b["map"] == %{"session_id" => desk_sid}
+      assert doc3b["channels"] == doc1["channels"]
       refute Enum.any?(blocks(desk_sid), &(&1["block_id"] == map_bid))
 
-      # Subsequent reconciles continue respecting map_closed without opening a new window.
+      # Subsequent reconciles leave it closed without opening a new window.
       calls_closed = length(FakeRex.calls())
       assert :ok = RexLayout.reconcile(FakeRex, fibers: [])
       closed_args = FakeRex.calls() |> Enum.drop(calls_closed) |> Enum.map(&elem(&1, 1))
       refute Enum.any?(closed_args, &("session.new_window" in &1))
       assert {:ok, ^doc3b} = RexBindings.read()
 
-      # Explicit ensure_map clears map_closed and reopens Fleet Map in the live Desk session.
-      assert {:ok, reopened_map} = RexLayout.ensure_map(FakeRex)
+      # Going to the Fleet Map reopens it in the live Desk session.
+      assert {:ok, reopened_map} = RexLayout.ensure_surface(FakeRex, :map)
       assert reopened_map["session_id"] == desk_sid
       refute reopened_map["page_block_id"] == map_bid
-      refute Map.has_key?(reopened_map, "map_closed")
       assert Enum.any?(blocks(desk_sid), &(&1["block_id"] == reopened_map["page_block_id"]))
 
-      # Close Fleet Map again, record map_closed, then verify a Rex server restart clears it
+      # Close Fleet Map again, recorded closed, then verify a Rex server restart clears it
       # and rebuilds both Desk and Fleet Map.
       assert {:ok, _} =
                Rex.call(FakeRex, "block.close", %{"block_id" => reopened_map["page_block_id"]},
@@ -939,7 +942,8 @@ defmodule Shuttle.Terminal.RexLayoutTest do
                )
 
       assert :ok = RexLayout.reconcile(FakeRex, fibers: [])
-      assert {:ok, %{"map" => %{"session_id" => ^desk_sid, "map_closed" => true}}} = RexBindings.read()
+      assert {:ok, %{"map" => %{"session_id" => ^desk_sid} = closed_map}} = RexBindings.read()
+      refute Map.has_key?(closed_map, "window_id")
 
       # Rex server restart (new instance_id) -> retires stale Desk + closed Map and rebuilds both.
       FakeRex.reply(
@@ -953,7 +957,7 @@ defmodule Shuttle.Terminal.RexLayoutTest do
       assert doc4["map"]["session_id"] == doc4["desk"]["session_id"]
       assert is_binary(doc4["map"]["window_id"])
       assert is_binary(doc4["map"]["page_block_id"])
-      refute Map.has_key?(doc4["map"], "map_closed")
+      assert doc4["channels"]["session_id"] == doc4["desk"]["session_id"]
       refute Map.has_key?(FakeRex.state().sessions, desk_sid)
       assert Map.has_key?(FakeRex.state().sessions, doc4["desk"]["session_id"])
 
@@ -964,6 +968,7 @@ defmodule Shuttle.Terminal.RexLayoutTest do
       {:ok, doc5} = RexBindings.read()
       assert doc5["desk"] == nil
       assert doc5["map"] == nil
+      assert doc5["channels"] == nil
       refute Map.has_key?(FakeRex.state().sessions, new_desk_sid)
       assert Map.has_key?(FakeRex.state().sessions, existing_sid)
     end

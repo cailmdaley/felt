@@ -836,7 +836,7 @@ defmodule Shuttle.Terminal.RexTest do
     assert {:ok, %{"bindings" => %{@name => ^replacement}}} = RexBindings.read()
   end
 
-  test "RexBindings put_map, delete_map, prune, validation, and server mismatch" do
+  test "RexBindings Desk tabs: put, delete, prune, validation, and server mismatch" do
     map_entry = %{
       "session_id" => "session:desk1",
       "window_id" => "window:map1",
@@ -844,11 +844,11 @@ defmodule Shuttle.Terminal.RexTest do
       "url" => "http://127.0.0.1:4000/map?in=rex"
     }
 
-    assert :ok = RexBindings.put_map(map_entry, "server-a")
+    assert :ok = RexBindings.put_surface("map", map_entry, "server-a")
     assert {:ok, %{"server" => "server-a", "map" => ^map_entry} = snap} = RexBindings.read()
 
-    # Stale delete_map does not remove a changed entry.
-    assert :ok = RexBindings.delete_map(Map.put(map_entry, "window_id", "window:other"))
+    # A stale delete does not remove a changed entry.
+    assert :ok = RexBindings.delete_surface("map", Map.put(map_entry, "window_id", "window:other"))
     assert {:ok, %{"map" => ^map_entry}} = RexBindings.read()
 
     # Prune keeps map when its session is live, removes it when gone.
@@ -859,7 +859,7 @@ defmodule Shuttle.Terminal.RexTest do
     refute Map.has_key?(doc_pruned, "map")
 
     # Server mismatch on put/3 clears map alongside desk.
-    assert :ok = RexBindings.put_map(map_entry, "server-a")
+    assert :ok = RexBindings.put_surface("map", map_entry, "server-a")
 
     binding = %{
       "session_id" => "session:b1",
@@ -871,21 +871,40 @@ defmodule Shuttle.Terminal.RexTest do
     assert {:ok, doc_switched} = RexBindings.read()
     refute Map.has_key?(doc_switched, "map")
 
-    # delete_map removes matching entry cleanly.
-    assert :ok = RexBindings.put_map(map_entry, "server-b")
-    assert :ok = RexBindings.delete_map(map_entry)
+    # A matching delete removes the entry cleanly.
+    assert :ok = RexBindings.put_surface("map", map_entry, "server-b")
+    assert :ok = RexBindings.delete_surface("map", map_entry)
     assert {:ok, doc_deleted} = RexBindings.read()
     refute Map.has_key?(doc_deleted, "map")
 
-    # Closed map entry (map_closed: true without window_id/page_block_id) is valid and prunable.
-    closed_map = %{"session_id" => "session:desk1", "map_closed" => true}
-    assert :ok = RexBindings.put_map(closed_map, "server-b")
+    # A closed tab holds only its session, and is valid and prunable.
+    closed_map = %{"session_id" => "session:desk1"}
+    assert :ok = RexBindings.put_surface("map", closed_map, "server-b")
     assert {:ok, %{"map" => ^closed_map} = closed_snap} = RexBindings.read()
     assert :ok = RexBindings.prune(closed_snap, ["session:desk1"])
     assert {:ok, %{"map" => ^closed_map}} = RexBindings.read()
     assert :ok = RexBindings.prune(closed_snap, [])
     assert {:ok, closed_pruned} = RexBindings.read()
     refute Map.has_key?(closed_pruned, "map")
+
+    # Each tab keeps its own entry.
+    channels_entry = %{map_entry | "window_id" => "window:ch1", "page_block_id" => "block:ch1"}
+    assert :ok = RexBindings.put_surface("map", map_entry, "server-b")
+    assert :ok = RexBindings.put_surface("channels", channels_entry, "server-b")
+    assert {:ok, %{"map" => ^map_entry, "channels" => ^channels_entry}} = RexBindings.read()
+
+    # A tab with a window but no page block fails decode validation.
+    File.write!(
+      RexBindings.path(),
+      Jason.encode!(%{
+        "version" => 1,
+        "server" => "server-b",
+        "bindings" => %{},
+        "channels" => Map.delete(channels_entry, "page_block_id")
+      })
+    )
+
+    assert {:error, :invalid_bindings} = RexBindings.put_surface("map", map_entry, "server-b")
 
     # Malformed map entry fails decode validation.
     File.write!(
@@ -898,7 +917,7 @@ defmodule Shuttle.Terminal.RexTest do
       })
     )
 
-    assert {:error, :invalid_bindings} = RexBindings.put_map(map_entry, "server-b")
+    assert {:error, :invalid_bindings} = RexBindings.put_surface("map", map_entry, "server-b")
   end
 
   test "an exited worker cannot adopt or paste into a surviving human pane on later probes" do

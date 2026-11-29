@@ -2434,28 +2434,20 @@ defmodule Shuttle.Terminal.RexLayout do
     end
   end
 
-  @doc "Ensure the Desk session and tab exist in Rex and return its binding."
-  def ensure_desk(runner), do: ensure_surface(runner, :desk)
-
-  @doc "Ensure the Fleet Map tab exists in Rex's Desk session and return its binding."
-  def ensure_map(runner), do: ensure_surface(runner, :map)
-
-  defp ensure_surface(runner, kind) when kind in [:desk, :map] do
-    {doc_key, unavailable, reconcile_opts} =
-      case kind do
-        :desk -> {"desk", :desk_unavailable, []}
-        :map -> {"map", :map_unavailable, [force_map?: true]}
-      end
-
+  @doc """
+  Ensure a global page (`RexPages.surfaces/0`) stands in Rex's Desk session,
+  reopening a tab the human closed, and return its binding.
+  """
+  def ensure_surface(runner, kind) do
     case Shuttle.Host.pages() do
       {:ok, %{base: base, desk: true}} ->
         with {:ok, %{"host_id" => server} = identity} <- Rex.whoami(runner),
              :ok <- Backend.reconcile(runner, identity),
-             {:ok, _} <- reconcile_desk(runner, server, identity, base, true, reconcile_opts),
+             {:ok, _} <- reconcile_desk(runner, server, identity, base, true, kind),
              {:ok, doc} <- Bindings.read() do
-          case doc[doc_key] do
-            %{"session_id" => _, "window_id" => _} = entry -> {:ok, entry}
-            _ -> {:error, unavailable}
+          case doc[Atom.to_string(kind)] do
+            %{"session_id" => _, "window_id" => "window:" <> _} = entry -> {:ok, entry}
+            _ -> {:error, {:unavailable, kind}}
           end
         end
 
@@ -2467,11 +2459,12 @@ defmodule Shuttle.Terminal.RexLayout do
     end
   end
 
-  defp reconcile_desk(runner, server, identity, base, enabled?, opts \\ [])
+  # The Desk session holds every global page: the Desk as its first window,
+  # the others (`desk_tabs/0`) as tabs after it. A tab the human closed stays
+  # closed in that session until `reopen` names it or the session is new.
+  defp reconcile_desk(runner, server, identity, base, enabled?, reopen \\ nil)
 
-  defp reconcile_desk(runner, server, identity, base, true, opts) do
-    force_map? = Keyword.get(opts, :force_map?, false)
-
+  defp reconcile_desk(runner, server, identity, base, true, reopen) do
     Backend.family_lock(:desk, fn ->
       with {:ok, doc} <- Bindings.read(),
            {:ok, raw_sessions} <- Rex.sessions(runner) do
@@ -2512,79 +2505,73 @@ defmodule Shuttle.Terminal.RexLayout do
 
         with {:ok, desk_sid, created?, blocks} <- desk_result,
              :ok <-
-               ensure_map_window(
-                 runner,
-                 desk_sid,
-                 doc,
-                 server,
-                 identity,
-                 base,
-                 blocks,
-                 force_map?
-               ) do
+               each_ok(desk_tabs(), fn kind ->
+                 ensure_tab(runner, kind, desk_sid, doc, server, identity, base, blocks, kind == reopen)
+               end) do
           {:ok, created?}
         end
       end
     end)
   end
 
-  defp reconcile_desk(runner, _server, _identity, _base, false, _opts), do: remove_desk(runner)
+  defp reconcile_desk(runner, _server, _identity, _base, false, _reopen), do: remove_desk(runner)
 
-  defp ensure_map_window(runner, sid, doc, server, identity, base, blocks, force_map?) do
-    url = Pages.map_url(base)
-    map_entry = if doc["server"] in [nil, server], do: doc["map"], else: nil
-    same_session? = is_map(map_entry) and map_entry["session_id"] == sid
+  defp desk_tabs, do: Pages.surface_kinds() -- [:desk]
 
-    map_alive? =
-      same_session? and
-        is_binary(map_entry["window_id"]) and
-        is_binary(map_entry["page_block_id"]) and
-        Enum.any?(
-          blocks,
-          &(&1["block_id"] == map_entry["page_block_id"] and &1["window_id"] == map_entry["window_id"])
-        )
+  defp ensure_tab(runner, kind, sid, doc, server, identity, base, blocks, reopen?) do
+    key = Atom.to_string(kind)
+    entry = if doc["server"] in [nil, server], do: doc[key], else: nil
+    here? = is_map(entry) and entry["session_id"] == sid
 
     cond do
-      map_alive? ->
+      here? and
+          Enum.any?(
+            blocks,
+            &(&1["block_id"] == entry["page_block_id"] and &1["window_id"] == entry["window_id"])
+          ) ->
         :ok
 
-      same_session? and map_entry["map_closed"] == true and not force_map? ->
+      here? and reopen? ->
+        open_tab(runner, kind, sid, server, identity, base)
+
+      # Closed by the human in this session.
+      here? and is_nil(entry["window_id"]) ->
         :ok
 
-      same_session? and
-        (is_binary(map_entry["window_id"]) or is_binary(map_entry["page_block_id"])) and
-          not force_map? ->
-        # The human closed the Fleet Map tab in this Desk session; leave it closed
-        # until Go.map/0 or a fresh Desk session / Rex restart reopens it.
-        Bindings.put_map(%{"session_id" => sid, "map_closed" => true}, server)
+      # Its window is gone: the human closed it; remember that for this session.
+      here? ->
+        Bindings.put_surface(key, %{"session_id" => sid}, server)
 
       true ->
-        with {:ok, page_blk} <- Pages.page_block(url),
-             spec = %{"window_label" => "Fleet Map", "layout" => %{"block" => page_blk}},
-             {:ok, %{"window_id" => "window:" <> _ = wid, "block_ids" => ["block:" <> _ = bid]}} <-
-               Rex.new_window(runner, sid, spec, timeout_ms: Pages.launch_timeout_ms()),
-             entry = %{
-               "session_id" => sid,
-               "window_id" => wid,
-               "page_block_id" => bid,
-               "url" => url
-             },
-             :ok <- Bindings.put_map(entry, server),
-             :ok <- maybe_set_instance(identity) do
-          :ok
-        else
-          {:ok, reply} -> {:error, {:unknown, "invalid Rex new_window reply: #{inspect(reply)}"}}
-          error -> error
-        end
+        open_tab(runner, kind, sid, server, identity, base)
     end
   end
 
+  defp open_tab(runner, kind, sid, server, identity, base) do
+    url = Pages.surface_url(base, kind)
+
+    with {:ok, page_blk} <- Pages.page_block(url),
+         spec = %{"window_label" => surface_label(kind), "layout" => %{"block" => page_blk}},
+         {:ok, %{"window_id" => "window:" <> _ = wid, "block_ids" => ["block:" <> _ = bid]}} <-
+           Rex.new_window(runner, sid, spec, timeout_ms: Pages.launch_timeout_ms()),
+         entry = %{"session_id" => sid, "window_id" => wid, "page_block_id" => bid, "url" => url},
+         :ok <- Bindings.put_surface(Atom.to_string(kind), entry, server),
+         :ok <- maybe_set_instance(identity) do
+      :ok
+    else
+      {:ok, reply} -> {:error, {:unknown, "invalid Rex new_window reply: #{inspect(reply)}"}}
+      error -> error
+    end
+  end
+
+  defp surface_label(kind), do: Keyword.fetch!(Pages.surfaces(), kind)
+
   defp create_desk_session(runner, server, identity, base) do
-    with {:ok, page_blk} <- Pages.page_block(Pages.desk_url(base)),
+    with {:ok, page_blk} <- Pages.page_block(Pages.surface_url(base, :desk)),
          spec = %{
            "label" => "Desk",
            "initial_windows" => [
-             %{"window_label" => "Desk", "layout" => %{"block" => page_blk}}
+             %{"window_label" => surface_label(:desk), "layout" => %{"block" => page_blk}}
            ]
          },
          {:ok,
@@ -2596,7 +2583,7 @@ defmodule Shuttle.Terminal.RexLayout do
           }} <- Rex.create(runner, spec, timeout_ms: Pages.launch_timeout_ms()),
          :ok <- move_desk_first(runner, sid),
          desk = %{"session_id" => sid, "window_id" => wid, "page_block_id" => bid},
-         :ok <- Bindings.put_desk(desk, server),
+         :ok <- Bindings.put_surface("desk", desk, server),
          :ok <- maybe_set_instance(identity) do
       {:ok, sid}
     else
@@ -2606,12 +2593,12 @@ defmodule Shuttle.Terminal.RexLayout do
   end
 
   defp restore_desk_window(runner, sid, server, identity, base) do
-    with {:ok, page_blk} <- Pages.page_block(Pages.desk_url(base)),
-         spec = %{"window_label" => "Desk", "layout" => %{"block" => page_blk}},
+    with {:ok, page_blk} <- Pages.page_block(Pages.surface_url(base, :desk)),
+         spec = %{"window_label" => surface_label(:desk), "layout" => %{"block" => page_blk}},
          {:ok, %{"window_id" => "window:" <> _ = wid, "block_ids" => ["block:" <> _ = bid]}} <-
            Rex.new_window(runner, sid, spec, timeout_ms: Pages.launch_timeout_ms()),
          desk = %{"session_id" => sid, "window_id" => wid, "page_block_id" => bid},
-         :ok <- Bindings.put_desk(desk, server),
+         :ok <- Bindings.put_surface("desk", desk, server),
          :ok <- maybe_set_instance(identity) do
       {:ok, sid, false}
     else
@@ -2627,47 +2614,44 @@ defmodule Shuttle.Terminal.RexLayout do
     end
   end
 
+  # Close every global page's window, the tabs before the Desk, then the
+  # sessions they leave empty.
   defp remove_desk(runner) do
     Backend.family_lock(:desk, fn ->
-      with {:ok, doc} <- Bindings.read(),
-           :ok <- remove_map_window(runner, doc["map"]),
-           :ok <- remove_desk_window(runner, doc["desk"]) do
+      with {:ok, doc} <- Bindings.read() do
+        entries =
+          for key <- Enum.reverse(Bindings.surface_keys()), is_map(doc[key]), do: {key, doc[key]}
+
         sids =
-          [get_in(doc, ["desk", "session_id"]), get_in(doc, ["map", "session_id"])]
+          entries
+          |> Enum.map(fn {_, entry} -> entry["session_id"] end)
           |> Enum.filter(&is_binary/1)
           |> Enum.uniq()
 
-        result =
-          Enum.reduce_while(sids, :ok, fn sid, :ok ->
-            case destroy_empty_desk(runner, sid) do
-              :ok -> {:cont, :ok}
-              error -> {:halt, error}
-            end
-          end)
-
-        with :ok <- result, do: {:ok, false}
+        with :ok <- each_ok(entries, fn {key, entry} -> remove_surface_window(runner, key, entry) end),
+             :ok <- each_ok(sids, &destroy_empty_desk(runner, &1)) do
+          {:ok, false}
+        end
       end
     end)
   end
 
-  defp remove_map_window(runner, %{"session_id" => sid, "window_id" => wid} = map_entry) do
+  defp remove_surface_window(runner, key, %{"session_id" => sid, "window_id" => wid} = entry)
+       when is_binary(wid) do
     with :ok <- close_window_if_present(runner, sid, wid),
-         :ok <- Bindings.delete_map(map_entry) do
-      :ok
-    end
+         do: Bindings.delete_surface(key, entry)
   end
 
-  defp remove_map_window(_runner, %{} = map_entry), do: Bindings.delete_map(map_entry)
-  defp remove_map_window(_runner, _), do: :ok
+  defp remove_surface_window(_runner, key, entry), do: Bindings.delete_surface(key, entry)
 
-  defp remove_desk_window(runner, %{"session_id" => sid, "window_id" => wid} = desk) do
-    with :ok <- close_window_if_present(runner, sid, wid),
-         :ok <- Bindings.delete_desk(desk) do
-      :ok
-    end
+  defp each_ok(items, fun) do
+    Enum.reduce_while(items, :ok, fn item, :ok ->
+      case fun.(item) do
+        :ok -> {:cont, :ok}
+        error -> {:halt, error}
+      end
+    end)
   end
-
-  defp remove_desk_window(_runner, _), do: :ok
 
   @doc """
   Close the Rex place window for `identifier` (a fiber uid or slug) when it is

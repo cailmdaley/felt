@@ -58,7 +58,7 @@ defmodule ShuttleWeb.PaletteControllerTest do
   defp maybe_put(map, key, value), do: Map.put(map, key, value)
 
   describe "Palette.build/2" do
-    test "includes Desk, Fleet Map (when pages.desk is enabled), and New thread… before focused actions", %{
+    test "includes the global pages (when pages.desk is enabled) and New thread… before focused actions", %{
       tmp_dir: dir
     } do
       entries = [
@@ -81,6 +81,7 @@ defmodule ShuttleWeb.PaletteControllerTest do
                  fiber_id: nil,
                  origin: nil
                },
+               %{id: "channels", kind: "channels", title: "Channels", detail: "channels"},
                %{
                  id: "new_thread",
                  kind: "new_thread",
@@ -95,7 +96,7 @@ defmodule ShuttleWeb.PaletteControllerTest do
              ] = with_desk.items
 
       without_desk = Palette.build(entries, desk?: false, fiber_id: FiberUid.for("alpha"))
-      refute Enum.any?(without_desk.items, &(&1.kind in ["desk", "map"]))
+      refute Enum.any?(without_desk.items, &(&1.kind in ["desk", "map", "channels"]))
       assert [%{id: "new_thread", kind: "new_thread"}, %{kind: "action"} | _] = without_desk.items
       assert without_desk.focused.project_dir == dir
 
@@ -587,7 +588,7 @@ defmodule ShuttleWeb.PaletteControllerTest do
       assert is_binary(body["default_project_dir"]) and body["default_project_dir"] != ""
       items = body["items"]
 
-      assert Enum.take(items, 3) |> Enum.map(& &1["kind"]) == ["desk", "map", "new_thread"]
+      assert Enum.take(items, 4) |> Enum.map(& &1["kind"]) == ["desk", "map", "channels", "new_thread"]
 
       actions = Enum.filter(items, &(&1["kind"] == "action"))
       assert Enum.map(actions, & &1["action"]) == ["temper", "review", "rest", "discard", "new_session"]

@@ -4,7 +4,7 @@ import { FiberSends } from '../board/fiberSends.js'
 import { parseCompositeFeed } from '../board/KanbanComposite.js'
 import { buildKanbanResponseFromComposite } from '../board/KanbanReadModel.js'
 import { boardCards, cardNamed, ThreadIndex } from '../board/threads.js'
-import type { KanbanCard } from '../board/KanbanTypes.js'
+import type { KanbanCard, KanbanResponse } from '../board/KanbanTypes.js'
 
 /** How often a visible page reads the board again. */
 export const POLL_MS = 15_000
@@ -19,11 +19,17 @@ const archived = (card: KanbanCard): boolean => card.column === 'tempered' || ca
  * read from `/api/v1/fibers/composite` with `If-None-Match` every
  * {@link POLL_MS} while the document is visible and at once when it shows
  * again, classified by the board's own read model; the family's board records
- * (posts and waits); and the fleet's sent files. Tempered and discarded fibers
- * are left out, all but the page's own.
+ * (posts and waits); and the fleet's sent files, polled every
+ * {@link SENDS_POLL_MS} for a thread's page or when asked (`sends`). Tempered
+ * and discarded fibers are left out of `cards`, all but the page's own;
+ * `response` is the last read whole.
  */
 export class PageFeed {
   cards: KanbanCard[] = []
+  /** The last read as the board's read model has it, archived fibers included; null before one lands. */
+  response: KanbanResponse | null = null
+  /** How many reads of the board have landed, an unchanged one included. */
+  reads = 0
   index = new ThreadIndex([])
   /** The last read's failure, in words; null once a read lands. */
   failure: string | null = null
@@ -40,10 +46,12 @@ export class PageFeed {
   private readonly listeners = new Set<() => void>()
   private readonly base: string
   private readonly own: { uid: string; host: string } | undefined
+  private readonly pollsSends: boolean
 
-  constructor(base: string, own?: { uid: string; host: string }) {
+  constructor(base: string, own?: { uid: string; host: string }, opts: { sends?: boolean } = {}) {
     this.base = base
     this.own = own
+    this.pollsSends = !!own || !!opts.sends
     this.board = new BoardFeed(base)
     this.sends = new FiberSends(base, { intervalMs: SENDS_POLL_MS })
     this.board.subscribe(() => this.changed())
@@ -61,7 +69,7 @@ export class PageFeed {
     this.stopped = false
     document.addEventListener('visibilitychange', this.onVisibility)
     this.wake()
-    if (this.own) this.pollSends(false)
+    if (this.pollsSends) this.pollSends(false)
   }
   stop(): void {
     this.stopped = true
@@ -79,7 +87,7 @@ export class PageFeed {
 
   private readonly onVisibility = (): void => {
     this.wake()
-    if (this.own) this.pollSends(true)
+    if (this.pollsSends) this.pollSends(true)
   }
 
   private readonly wake = (): void => {
@@ -114,13 +122,15 @@ export class PageFeed {
         const body: unknown = await res.json()
         if (reading !== this.reading) return
         this.etag = res.headers.get('ETag')
-        const all = boardCards(buildKanbanResponseFromComposite(parseCompositeFeed(body)))
+        this.response = buildKanbanResponseFromComposite(parseCompositeFeed(body))
+        const all = boardCards(this.response)
         const own = this.own && cardNamed(all, this.own.uid, this.own.host)
         this.cards = all.filter(card => card === own || !archived(card))
         this.index = new ThreadIndex(this.cards)
         this.loaded = true
       }
       this.failure = null
+      this.reads++
       const card = this.card()
       if (card) { const root = this.index.rootOf(card); this.board.read([root.uid ?? root.id]) }
       else if (!this.own) this.board.readBoard()

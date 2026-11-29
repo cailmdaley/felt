@@ -371,22 +371,33 @@ defmodule ShuttleWeb.GoControllerTest do
 
     assert activated?()
 
-    # Closing Fleet Map and reconciling marks map_closed; target: "desk" leaves it closed,
+    # Closing Fleet Map and reconciling records it closed; target: "desk" leaves it closed,
     # while target: "map" explicitly reopens and selects it.
     assert {:ok, _} = Shuttle.Rex.call(FakeRex, "block.close", %{"block_id" => map_bid}, session: sid)
     assert :ok = Shuttle.Terminal.RexLayout.reconcile(FakeRex, fibers: [])
-    assert {:ok, %{"map" => %{"session_id" => ^sid, "map_closed" => true}}} =
-             Shuttle.Terminal.RexBindings.read()
+    assert {:ok, %{"map" => %{"session_id" => ^sid} = closed}} = Shuttle.Terminal.RexBindings.read()
+    refute Map.has_key?(closed, "window_id")
 
     assert %{"went" => true, "place" => "desk"} = go(%{target: "desk"}) |> json_response(200)
-    assert {:ok, %{"map" => %{"session_id" => ^sid, "map_closed" => true}}} =
-             Shuttle.Terminal.RexBindings.read()
+    assert {:ok, %{"map" => ^closed}} = Shuttle.Terminal.RexBindings.read()
 
     assert %{"went" => true, "place" => "map"} = go(%{target: "map"}) |> json_response(200)
     assert {:ok, %{"map" => %{"session_id" => ^sid, "window_id" => new_map_wid} = reopened}} =
              Shuttle.Terminal.RexBindings.read()
     refute new_map_wid == map_wid
-    refute Map.has_key?(reopened, "map_closed")
+    assert is_binary(reopened["page_block_id"])
+
+    # target: "channels" selects the Channels tab beside them; an unknown target is refused.
+    assert %{"went" => true, "place" => "channels"} =
+             go(%{target: "channels"}) |> json_response(200)
+
+    assert {:ok, %{"channels" => %{"session_id" => ^sid, "window_id" => channels_wid}}} =
+             Shuttle.Terminal.RexBindings.read()
+
+    assert %{"args" => %{"args" => %{"window_id" => ^channels_wid}}} =
+             List.last(requests("client.perform"))
+
+    assert %{"went" => false} = go(%{target: "garden"}) |> json_response(400)
 
     # Disabling pages.desk returns went: false, place: none.
     File.write!(host, ~s({"pages":{"enabled":true,"base":"http://hub.test:4000","desk":false}}))

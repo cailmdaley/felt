@@ -107,7 +107,7 @@ function lastSeen(key: string): number {
  * of its threads' lives drawn in fine ink (`layTube`, `drawMargin`), each a
  * fibre where it speaks, its posts hanging from it on drops. Choosing an item
  * or a fibre opens that constitution's view; a file opens in the reader.
- * The channel's head carries its chair's pages, and its console speaks to its
+ * The channel's head carries its chair's pages, and its console (where its host gives it one) speaks to its
  * chair. Opening a channel looks at nothing; only a click on something in it
  * moves Rex and voice. On a phone the rail is the first screen.
  */
@@ -287,11 +287,11 @@ export class ChannelsView implements TemporalView {
       onFoundSay: words => { if (this.foundSay && this.foundSay.textContent !== words) this.foundSay.textContent = words },
     })
     // What the human sends from here is answered at the stream's foot: a send returns the stream there, wherever it was being read.
-    this.dock = this.ctx!.workspace!.console({ keepPlace: true, onSent: () => { if (this.streamView) { this.streamView.following = true; this.streamView.toFoot() } } })
-    this.dock.el.hidden = true
+    this.dock = this.ctx!.workspace!.console?.({ keepPlace: true, onSent: () => { if (this.streamView) { this.streamView.following = true; this.streamView.toFoot() } } }) ?? null
+    if (this.dock) this.dock.el.hidden = true
     this.foundSay = el('p', 'ws-sr-only')
     this.foundSay.setAttribute('role', 'status')
-    this.channelEl.append(this.head, this.streamView.el, this.foundSay, this.dock.el)
+    this.channelEl.append(this.head, this.streamView.el, this.foundSay, ...this.dock ? [this.dock.el] : [])
     return this.channelEl
   }
   /** Opens the console on the channel's chair, with the draft kept for that channel; a chair with no worker to run has none. Its pages stand in the channel's head, so the console names none. */

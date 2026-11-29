@@ -99,6 +99,10 @@ defmodule ShuttleWeb.SpaControllerTest do
       assert get_resp_header(map, "content-type") |> List.first() =~ "text/html"
       assert redirected_to(get(local_conn(), "/map/")) == "/map"
       assert redirected_to(get(local_conn(), "/map/?in=rex")) == "/map?in=rex"
+
+      channels = get(local_conn(), "/channels?in=rex")
+      assert {channels.status, channels.resp_body} == {200, "the pages"}
+      assert redirected_to(get(local_conn(), "/channels/")) == "/channels"
     end
 
     test "an unhashed file is served precompressed and revalidated" do

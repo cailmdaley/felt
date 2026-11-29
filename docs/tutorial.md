@@ -358,7 +358,7 @@ On a single-user machine, the user opens <http://127.0.0.1:4000/>. **Let them op
 
 - Press `1` for **Desk**: what waits on them, what is working, what awaits review, what rests. Find the tutorial's cards.
 - Press `2` for **Channels**: what the work says to them. Find the line Module 5 posted with `--to human`, under `#misc`, and clear it with its ✓.
-- The **Fleet Map** is a page of its own at `/map`.
+- The **Fleet Map** is a page of its own at `/map`, and Channels stands alone at `/channels` too.
 
 **[asks first]** Now build a UI. Create `~/.config/shuttle/ui/tutorial-board/index.html`. If that folder exists, choose another name.
 

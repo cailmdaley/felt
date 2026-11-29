@@ -1,5 +1,5 @@
 -- shuttle: native Rex palette, direct hotkeys, and multi-step flows for
--- Shuttle threads, channels, Desk, Fleet Map, and focused-thread lifecycle
+-- Shuttle threads, channels, the Desk, Fleet Map and Channels pages, and focused-thread lifecycle
 -- actions (requires Rex API revision 17+).
 --
 -- Install with `shuttle rex-setup`, or add to ~/.config/rex/init.lua:
@@ -13,6 +13,7 @@
 --     keys = {                        -- direct hotkeys (set keys = false or any entry = false to disable)
 --       desk = "alt+cmd+1",
 --       map = "alt+cmd+2",
+--       channels = "alt+cmd+3",
 --       temper = "alt+cmd+t",
 --       review = "alt+cmd+a",
 --       rest = "alt+cmd+s",
@@ -29,12 +30,16 @@ local M = {}
 local default_keys = {
   desk = "alt+cmd+1",
   map = "alt+cmd+2",
+  channels = "alt+cmd+3",
   temper = "alt+cmd+t",
   review = "alt+cmd+a",
   rest = "alt+cmd+s",
   discard = "alt+cmd+x",
   new_session = "alt+cmd+n",
 }
+
+-- The global pages the palette lists, each a tab of Rex's Desk session.
+local surfaces = { desk = true, map = true, channels = true }
 
 local defaults = {
   key = "cmd+p",
@@ -382,13 +387,8 @@ function M.setup(opts)
   end
 
   local function dispatch_item(item, extra, data)
-    if item.kind == "desk" then
-      http_post_json("/api/v1/go", { target = "desk" })
-      return
-    end
-
-    if item.kind == "map" then
-      http_post_json("/api/v1/go", { target = "map" })
+    if surfaces[item.kind] then
+      http_post_json("/api/v1/go", { target = item.kind })
       return
     end
 
@@ -559,6 +559,17 @@ function M.setup(opts)
   })
 
   rex.action({
+    name = "shuttle_channels",
+    title = "Shuttle: Go to Channels",
+    description = "Jump to the Shuttle Channels tab.",
+    category = "Shuttle",
+    keywords = "shuttle channels posts stream",
+    run = function()
+      http_post_json("/api/v1/go", { target = "channels" })
+    end,
+  })
+
+  rex.action({
     name = "shuttle_temper",
     title = "Shuttle: Temper Focused Thread",
     description = "Temper the currently focused Shuttle thread.",
@@ -625,6 +636,7 @@ function M.setup(opts)
   local action_bindings = {
     { keys.desk, "shuttle_desk" },
     { keys.map, "shuttle_map" },
+    { keys.channels, "shuttle_channels" },
     { keys.temper, "shuttle_temper" },
     { keys.review, "shuttle_review" },
     { keys.rest, "shuttle_rest" },

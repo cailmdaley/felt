@@ -41,7 +41,7 @@ defmodule Shuttle.Terminal.RexBindings do
         "places" => places,
         "views" => views
       })
-      |> then(&if(doc["server"] in [nil, server], do: &1, else: Map.drop(&1, ["desk", "map"])))
+      |> then(&if(doc["server"] in [nil, server], do: &1, else: Map.drop(&1, surface_keys())))
     end)
   end
 
@@ -101,7 +101,7 @@ defmodule Shuttle.Terminal.RexBindings do
         "views" => if(doc["server"] in [nil, server], do: doc["views"] || %{}, else: %{}),
         "viewers" => Map.put(viewers, key, binding)
       })
-      |> then(&if(doc["server"] in [nil, server], do: &1, else: Map.drop(&1, ["desk", "map"])))
+      |> then(&if(doc["server"] in [nil, server], do: &1, else: Map.drop(&1, surface_keys())))
     end)
   end
 
@@ -155,45 +155,30 @@ defmodule Shuttle.Terminal.RexBindings do
 
   def delete_place(uid, observed), do: delete_entry("places", uid, observed)
 
-  def put_desk(desk, server) when is_map(desk) and is_binary(server) do
+  @doc """
+  Record the Rex address of a global page (`RexPages.surfaces/0`) under its
+  kind: `"desk"`, or a tab of the Desk session. A tab entry holding only its
+  session says the human closed that tab there.
+  """
+  def put_surface(key, entry, server) when is_map(entry) and is_binary(server) do
     update(fn doc ->
       doc =
         if doc["server"] in [nil, server],
           do: doc,
           else: %{"version" => 1, "bindings" => %{}, "viewers" => %{}, "families" => %{}, "places" => %{}, "views" => %{}}
 
-      Map.merge(doc, %{
-        "server" => server,
-        "desk" => desk
-      })
+      Map.merge(doc, %{"server" => server, key => entry})
     end)
   end
 
-  def delete_desk(observed) do
+  def delete_surface(key, observed) do
     update(fn doc ->
-      if doc["desk"] == observed, do: Map.delete(doc, "desk"), else: doc
+      if doc[key] == observed, do: Map.delete(doc, key), else: doc
     end)
   end
 
-  def put_map(map_entry, server) when is_map(map_entry) and is_binary(server) do
-    update(fn doc ->
-      doc =
-        if doc["server"] in [nil, server],
-          do: doc,
-          else: %{"version" => 1, "bindings" => %{}, "viewers" => %{}, "families" => %{}, "places" => %{}, "views" => %{}}
-
-      Map.merge(doc, %{
-        "server" => server,
-        "map" => map_entry
-      })
-    end)
-  end
-
-  def delete_map(observed) do
-    update(fn doc ->
-      if doc["map"] == observed, do: Map.delete(doc, "map"), else: doc
-    end)
-  end
+  @doc "The `rex.json` keys of the global pages."
+  def surface_keys, do: Enum.map(Shuttle.Terminal.RexPages.surface_kinds(), &Atom.to_string/1)
 
   def put_view(family, view, server)
       when is_binary(family) and is_map(view) and is_binary(server) do
@@ -285,22 +270,15 @@ defmodule Shuttle.Terminal.RexBindings do
           end)
         end)
 
-      doc =
-        case snapshot["desk"] do
-          %{"session_id" => sid} = desk when is_binary(sid) ->
-            if sid not in live_ids and doc["desk"] == desk, do: Map.delete(doc, "desk"), else: doc
+      Enum.reduce(surface_keys(), doc, fn key, doc ->
+        case snapshot[key] do
+          %{"session_id" => sid} = entry when is_binary(sid) ->
+            if sid not in live_ids and doc[key] == entry, do: Map.delete(doc, key), else: doc
 
           _ ->
             doc
         end
-
-      case snapshot["map"] do
-        %{"session_id" => sid} = map_entry when is_binary(sid) ->
-          if sid not in live_ids and doc["map"] == map_entry, do: Map.delete(doc, "map"), else: doc
-
-        _ ->
-          doc
-      end
+      end)
     end)
   end
 
@@ -400,23 +378,17 @@ defmodule Shuttle.Terminal.RexBindings do
 
   defp valid_desk?(_), do: false
 
-  defp valid_map?(nil), do: true
+  # A Desk tab: open in a window, or closed by the human in its session.
+  defp valid_tab?(nil), do: true
 
-  defp valid_map?(%{"session_id" => "session:" <> _, "map_closed" => true} = map_entry) do
-    is_nil(map_entry["window_id"]) and is_nil(map_entry["page_block_id"]) and
-      (is_nil(map_entry["url"]) or is_binary(map_entry["url"]))
+  defp valid_tab?(%{"session_id" => "session:" <> _} = tab) do
+    placed = {tab["window_id"], tab["page_block_id"]}
+
+    (match?({"window:" <> _, "block:" <> _}, placed) or placed == {nil, nil}) and
+      (is_nil(tab["url"]) or is_binary(tab["url"]))
   end
 
-  defp valid_map?(%{
-         "session_id" => "session:" <> _,
-         "window_id" => "window:" <> _,
-         "page_block_id" => "block:" <> _
-       } = map_entry) do
-    is_boolean(Map.get(map_entry, "map_closed", false)) and
-      (is_nil(map_entry["url"]) or is_binary(map_entry["url"]))
-  end
-
-  defp valid_map?(_), do: false
+  defp valid_tab?(_), do: false
 
   defp valid_views?(views) when is_map(views) do
     Enum.all?(views, fn {root, view} ->
@@ -447,7 +419,7 @@ defmodule Shuttle.Terminal.RexBindings do
          true <- valid_families?(Map.get(doc, "families", %{})),
          true <- valid_places?(Map.get(doc, "places", %{})),
          true <- valid_desk?(Map.get(doc, "desk")),
-         true <- valid_map?(Map.get(doc, "map")),
+         true <- Enum.all?(surface_keys() -- ["desk"], &valid_tab?(Map.get(doc, &1))),
          true <- valid_views?(Map.get(doc, "views", %{})),
          true <- valid_chosen_roots?(Map.get(doc, "chosen_roots")),
          true <-

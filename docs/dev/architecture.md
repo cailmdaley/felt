@@ -58,10 +58,20 @@ path, so the bundle's relative asset base holds:
   The same chords, and bare `t`, `s`, `a` and `x`, act on its selected row, and
   a right-click on a row opens the same menu.
 - **`/map`** shows the Fleet Map terrain view over `GET /api/v1/map/terrain`
-  and opens threads through `POST /api/v1/go`. In Rex with `pages.desk`
-  enabled, `RexLayout` opens a `Fleet Map` tab beside `Desk` on first creation
-  and after a Rex restart, respects manual tab closure on subsequent
-  reconciles, and reopens it on `POST /api/v1/go {"target": "map"}`.
+  and opens threads through `POST /api/v1/go`.
+- **`/channels`** hosts the board's own Channels view (`ChannelsView`): the
+  rail of channels and each channel's stream of what its workers addressed to
+  the human, with no workspace and no console. An item, a line or a chair's
+  name opens that fiber as the other pages do; a file opens in a window of its
+  own.
+
+The Desk, the Fleet Map and Channels are the global pages
+(`RexPages.surfaces/0`). In Rex with `pages.desk` enabled, `RexLayout` holds
+them as the windows of one Desk session, the Desk first and the others as tabs
+after it, opened on first creation and after a Rex restart. A tab the human
+closes stays closed in that session until `POST /api/v1/go {"target": "map"}`
+(or `"channels"`, or the Rex palette's item and `⌥⌘2`/`⌥⌘3`) reopens and selects
+it.
 
 A page never touches voice, Rex focus or swipe handling, and touches the
 history API only for the thread page's one entry, a file shown full screen on a
@@ -354,7 +364,7 @@ Desktop voice starts with `--system-audio` when enabled and toggles live through
 | **Fleet transport** | Tailscale (`tailscale serve` + peer discovery) | Primary | Automatic same-user discovery, HTTPS API routing, private LocalAPI dial bridges on shared hosts, and daemon-routed deploys. |
 | **Fleet transport** | SSH port forwarding / `shuttle tunnels` | Fallback | Multi-host connectivity for networks or clusters where Tailscale cannot be installed or institutional policy forbids it. |
 | **Host access** | Plain SSH | Baseline | First-time bootstrap, daemon-down recovery (`shuttle-deploy --ssh`), and attaching to remote tmux workers. |
-| **Terminal backend** | Rex | Primary | Rich workspace backend with constitution-family sessions, tree-ordered tabs, inline pages (`/thread`, `/desk`, `/map`), and focus tracking. |
+| **Terminal backend** | Rex | Primary | Rich workspace backend with constitution-family sessions, tree-ordered tabs, inline pages (`/thread`, `/desk`, `/map`, `/channels`), and focus tracking. |
 | **Terminal backend** | tmux | Portable baseline | Zero-dependency terminal backend for onboarding, headless or container environments, CI smoke tests, and cluster daemon respawn loops. |
 | **Conversation opener** | Rex app | Primary | Click-to-open for local and remote Rex workers, plus viewer tabs for local or remote tmux workers. |
 | **Conversation opener** | `shuttle attach` | Portable baseline | Attaches to tmux workers from any terminal emulator with no opener configuration. |

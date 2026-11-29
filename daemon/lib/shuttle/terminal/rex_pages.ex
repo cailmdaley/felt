@@ -44,11 +44,20 @@ defmodule Shuttle.Terminal.RexPages do
   def url(base, uid, host_id \\ Shuttle.Poller.own_host_id()),
     do: "#{base}/thread?f=#{enc(uid)}@#{enc(host_id)}&in=rex"
 
-  @doc "The Desk page's URL in Rex."
-  def desk_url(base), do: "#{base}/desk?in=rex"
+  @surfaces [desk: "Desk", map: "Fleet Map", channels: "Channels"]
 
-  @doc "The Fleet Map page's URL in Rex."
-  def map_url(base), do: "#{base}/map?in=rex"
+  @doc """
+  The global pages, in tab order with their labels. Rex holds them as the
+  windows of one Desk session, the Desk first; each page is served at
+  `/<kind>`.
+  """
+  def surfaces, do: @surfaces
+
+  @doc "The kinds of `surfaces/0`."
+  def surface_kinds, do: Keyword.keys(@surfaces)
+
+  @doc "A global page's URL in Rex."
+  def surface_url(base, kind), do: "#{base}/#{kind}?in=rex"
 
   defp enc(part), do: URI.encode_www_form(part)
 
