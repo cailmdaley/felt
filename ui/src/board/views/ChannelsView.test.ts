@@ -1057,13 +1057,56 @@ it('gives a refused verdict its button back and says why', async () => {
   expect([discard.disabled, host.querySelector('.kbn-ch-note')!.textContent]).toStrictEqual([false, expect.stringContaining('Discard failed on cov')])
 })
 
-it('opens a line\'s acts at a right-click on it, where its host offers them, never its thread', async () => {
+it('opens a line\'s acts at a right-click on it, focusing its item button, and preserves the native menu when the host offers none', async () => {
   daemon()
   const { ctx, host, openFromDesk } = await mount()
+  const row = item(host, 'mask')
+  // Without host itemMenu, the native context menu is not swallowed.
+  const native = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 30, clientY: 40 })
+  row.querySelector('.kbn-ch-item-text')!.dispatchEvent(native)
+  expect(native.defaultPrevented).toBe(false)
   const itemMenu = vi.fn()
   ;(ctx as { itemMenu?: unknown }).itemMenu = itemMenu
-  const row = item(host, 'mask')
-  row.querySelector('.kbn-ch-item-text')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 30, clientY: 40 }))
-  expect(itemMenu).toHaveBeenCalledWith(mask, row, { x: 30, y: 40 })
+  const handled = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 30, clientY: 40 })
+  row.querySelector('.kbn-ch-item-text')!.dispatchEvent(handled)
+  const who = row.querySelector<HTMLElement>('[data-item]')!
+  expect(handled.defaultPrevented).toBe(true)
+  expect(document.activeElement).toBe(who)
+  expect(itemMenu).toHaveBeenCalledWith(mask, who, { x: 30, y: 40 })
   expect(openFromDesk).not.toHaveBeenCalled()
+})
+
+it('closes an open inline-verdict confirmation on unmount and submits no transition', async () => {
+  const cov = card({ id: 'cmbx/cov', uid: 'V', name: 'Covariance', orchestrator: 'C', column: 'awaitingReview', status: 'closed', workerState: 'running', closedAt: at(40), outcome: 'Validated.', reviewMark: { note: 'Agrees to 4%.', at: at(40) } })
+  const { posts } = daemon()
+  const { view, host } = await mount([chair, tsz, mask, beam, cov])
+  const temper = item(host, 'cov').querySelector<HTMLButtonElement>('[data-verdict="tempered"]')!
+  temper.click()
+  await settle()
+  expect(document.querySelector('.kbn-confirm')).not.toBeNull()
+  view.unmount()
+  await settle()
+  expect(document.querySelector('.kbn-confirm')).toBeNull()
+  expect(posts.filter(([url]) => url === '/api/v1/transition')).toStrictEqual([])
+})
+
+it('batches Mark all read across multiple waiting posts under one undo that restores all of them', async () => {
+  const human = { label: 'Sam' }, p1 = Date.now() - 4 * minute, p2 = Date.now() - 3 * minute
+  const vanQuiet = card({ id: 'van', uid: 'R', name: 'Moving house', shuttleChannel: 'van', ...idle(3) })
+  daemon([], undefined, {}, {
+    board: {
+      C: [...BOARD.C, { ...record({ id: 'b5', kind: 'post', fiber: 'C', to: human, text: 'Chair post.' }, 4), timestamp: p1 }],
+      R: [{ ...record({ id: 'u1', kind: 'post', fiber: 'R', to: human, text: 'Van post.' }, 3), timestamp: p2 }],
+    },
+    waiting: { C: { id: 'b5', at: p1 }, R: { id: 'u1', at: p2 } },
+  })
+  const { view, ctx } = await mount([chair, tsz, beam, vanQuiet])
+  expect(view.keydown(new KeyboardEvent('keydown', { key: 'Escape', shiftKey: true }))).toBe(true)
+  await settle()
+  expect([ctx.workspace!.board.waiting.has('C'), ctx.workspace!.board.waiting.has('R')]).toStrictEqual([false, false])
+  const toast = document.querySelector('.shuttle-toast')!
+  expect(toast.textContent).toContain('Marked 2 posts read.')
+  toast.querySelector<HTMLButtonElement>('.toast-undo')!.click()
+  await settle()
+  expect([ctx.workspace!.board.waiting.has('C'), ctx.workspace!.board.waiting.has('R')]).toStrictEqual([true, true])
 })

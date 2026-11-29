@@ -28,7 +28,9 @@ export class DocumentSeen {
     const fresh = new Set<DocKey>()
     for (const doc of channel.documents) {
       const activity = documentActivity(doc)
-      const before = this.seen.get(doc.key) ?? read(PREFIX + doc.key)
+      const cached = this.seen.get(doc.key), stored = read(PREFIX + doc.key)
+      const before = cached === undefined ? stored : stored === undefined ? cached : Math.max(cached, stored)
+      if (before !== undefined && before !== cached) this.seen.set(doc.key, before)
       if (first || doc.key === selected) {
         const at = Math.max(Date.now(), activity ?? 0, before ?? 0)
         this.seen.set(doc.key, at)

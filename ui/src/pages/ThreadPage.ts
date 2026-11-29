@@ -248,7 +248,10 @@ export class ThreadPage {
       lead: card => this.leads.of(card),
       said: card => { const root = feed.index.rootOf(card); return lastSaid(card, feed.index, feed.board.records([root.uid ?? root.id])) },
       clearLine: (item, done) => { void this.clearLine(item, done) },
-      verdict: (item, target, done) => { this.acts.run(item.card, target === 'tempered' ? 'temper' : 'discard'); done.disabled = false },
+      verdict: (item, target, done) => {
+        this.acts.run(item.card, target === 'tempered' ? 'temper' : 'discard')
+        for (const node of done.closest('.kbn-ch-actions')?.querySelectorAll<HTMLButtonElement>('.kbn-ch-verdict') ?? [done]) node.disabled = false
+      },
       onSeen: ({ files }) => markSeen(files),
       inPlace: true,
       onRedraw: () => this.render(),
@@ -765,6 +768,7 @@ export class ThreadPage {
       records,
       launches: () => [],
       parentOf,
+      ready: this.feed.board.ready([familyUid]),
       failed: this.feed.board.failed(familyUid),
       now,
     })

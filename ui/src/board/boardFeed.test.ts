@@ -116,3 +116,33 @@ it('hears a read that adds one record as another leaves the reach, though the co
   expect(feed.records(['root']).map(each => each.id)).toStrictEqual(['new'])
   expect(heard).toHaveBeenCalledTimes(2)
 })
+
+it('serializes rapid clear -> undo -> clear so the second clear reaches past the in-flight undo', async () => {
+  const now = Date.now()
+  serve(() => [], () => ({ chair: { id: 'p', at: now } }))
+  const feed = new BoardFeed('')
+  feed.read(['root']); await settle()
+  const sent: string[] = []
+  const gates: Array<() => void> = []
+  vi.mocked(fetch).mockImplementation(async (_url, init) => {
+    sent.push(String(JSON.parse(String(init?.body)).key))
+    await new Promise<void>(resolve => { gates.push(resolve) })
+    return new Response(JSON.stringify({ ok: true }))
+  })
+  const first = feed.clear('chair')
+  await Promise.resolve()
+  expect(sent).toStrictEqual([`clear:chair:${now}`])
+  // Release first clear so we get its timestamp, then undo and immediately re-clear while undo is still in flight.
+  gates.shift()!()
+  const clearedAt = await first
+  const undoing = feed.unclear('chair', clearedAt!)
+  const second = feed.clear('chair')
+  await Promise.resolve()
+  expect(sent).toStrictEqual([`clear:chair:${now}`, `unclear:chair:${now}`])
+  gates.shift()!()
+  await undoing
+  await Promise.resolve()
+  expect(sent).toStrictEqual([`clear:chair:${now}`, `unclear:chair:${now}`, `clear:chair:${now + 1}`])
+  gates.shift()!()
+  expect(await second).toBe(now + 1)
+})

@@ -58,30 +58,43 @@ it('ChannelStream renders posts, asks, stations and margin ink; a post that wait
   expect(openCard).toHaveBeenCalledTimes(1)
 })
 
-it('draws Temper and Discard on a close for review, which settle it in place without opening its thread', () => {
+it('draws Temper and Discard on a close for review, disabling both on click so they cannot race, and keeps them disabled while verdictBusy holds', () => {
   const reviewed = card({ id: 'fam/cov', uid: 'C', name: 'Covariance', orchestrator: 'F', status: 'closed', column: 'awaitingReview', closedAt: new Date(now - 20_000).toISOString(), reviewMark: { note: 'Validated to 4%.', at: new Date(now - 20_000).toISOString() } })
   const scope = { ...channel, members: [chair, reviewed], everyone: [chair, reviewed] }
   const openCard = vi.fn(), verdict = vi.fn()
-  const { stream } = drawn([], { scope, host: { openCard, verdict } })
-  const close = stream.el.querySelector<HTMLElement>('.kbn-ch-item[data-kind="close"]')!
-  expect(close.hasAttribute('data-waiting')).toBe(true)
-  const buttons = [...close.querySelectorAll<HTMLButtonElement>('.kbn-ch-actions > .kbn-ch-verdict')]
+  let busy = false
+  const { stream, input } = drawn([], { scope, host: { openCard, verdict, verdictBusy: () => busy } })
+  const close = () => stream.el.querySelector<HTMLElement>('.kbn-ch-item[data-kind="close"]')!
+  expect(close().hasAttribute('data-waiting')).toBe(true)
+  const buttons = [...close().querySelectorAll<HTMLButtonElement>('.kbn-ch-actions > .kbn-ch-verdict')]
   expect(buttons.map(each => [each.textContent, each.dataset.verdict])).toStrictEqual([['Temper', 'tempered'], ['Discard', 'composted']])
+  busy = true
   buttons[0].click()
+  expect(buttons.map(each => each.disabled)).toStrictEqual([true, true])
   buttons[1].click()
-  expect(verdict.mock.calls.map(([item, target]) => [item.card.id, target])).toStrictEqual([['fam/cov', 'tempered'], ['fam/cov', 'composted']])
+  expect(verdict.mock.calls.map(([item, target]) => [item.card.id, target])).toStrictEqual([['fam/cov', 'tempered']])
+  // A redraw while the verdict is in flight keeps both buttons disabled.
+  stream.render(input)
+  expect([...close().querySelectorAll<HTMLButtonElement>('.kbn-ch-verdict')].map(each => each.disabled)).toStrictEqual([true, true])
   expect(openCard).not.toHaveBeenCalled()
 })
 
-it('opens a line\'s acts at a right-click on it, never its thread', () => {
+it('opens a line\'s acts at a right-click on it, focusing its item button and preserving the native menu when the host declines', () => {
   const openCard = vi.fn(), itemMenu = vi.fn()
   const { stream } = drawn([post('r1', 10_000)], { host: { openCard, itemMenu } })
   const row = stream.el.querySelector<HTMLElement>('.kbn-ch-item')!
+  const who = row.querySelector<HTMLElement>('[data-item]')!
   const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 50 })
   row.querySelector('.kbn-ch-item-text')!.dispatchEvent(event)
   expect(event.defaultPrevented).toBe(true)
-  expect(itemMenu).toHaveBeenCalledWith(worker, row, { x: 40, y: 50 })
+  expect(document.activeElement).toBe(who)
+  expect(itemMenu).toHaveBeenCalledWith(worker, who, { x: 40, y: 50 })
   expect(openCard).not.toHaveBeenCalled()
+  // Returning false leaves the browser's own context menu alone.
+  itemMenu.mockReturnValueOnce(false)
+  const native = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 50 })
+  row.querySelector('.kbn-ch-item-text')!.dispatchEvent(native)
+  expect(native.defaultPrevented).toBe(false)
 })
 
 it('draws New before the first line that arrived since the reader last had the scope in sight, and puts it away when marked read', () => {
@@ -149,4 +162,48 @@ it('reads what it shows once it rests: the newest arrival in sight and its files
   stream.reset(now)
   vi.advanceTimersByTime(400)
   expect(onSeen).toHaveBeenCalledTimes(1)
+})
+
+it('holds initial positioning and read settlement until family history is ready', () => {
+  vi.useFakeTimers()
+  const onSeen = vi.fn()
+  const stream = new ChannelStream({ shuttleBase: '', awake: () => true, onSeen, openCard: vi.fn(), openFile: vi.fn(), lead: async () => undefined, onRedraw: vi.fn() })
+  streams.push(stream)
+  document.body.append(stream.el)
+  Object.defineProperty(stream.el, 'scrollHeight', { configurable: true, get: () => 2_000 })
+  Object.defineProperty(stream.el, 'clientHeight', { configurable: true, get: () => 400 })
+  vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(function (this: HTMLElement) { return this.classList.contains('kbn-ch-new') ? 600 : 0 })
+  stream.reset(now - 52_000)
+  // Provisional render (only synthetic ask) while family history is still loading: neither scrolls to foot nor marks read.
+  const provisional = drawn([]).input
+  stream.render({ ...provisional, ready: false })
+  vi.advanceTimersByTime(500)
+  expect([stream.el.scrollTop, onSeen.mock.calls.length]).toStrictEqual([0, 0])
+  // Once history arrives, initial positioning opens at the New divider instead of skipping to the foot.
+  const full = drawn(Array.from({ length: 6 }, (_, i) => post(`r${i}`, 60_000 - i * 5_000))).input
+  stream.render({ ...full, ready: true })
+  expect([stream.el.scrollTop, stream.following]).toStrictEqual([588, false])
+})
+
+it('does not let a late remote arrival at the top mark offscreen unread posts below it read', () => {
+  vi.useFakeTimers()
+  const onSeen = vi.fn()
+  // r1 has an older writer timestamp (displayed first) but arrived AFTER r2 (received_at > r2.timestamp).
+  const records = [
+    post('r1', 50_000, { received_at: now - 5_000 }),
+    post('r2', 40_000, { received_at: now - 20_000 }),
+    post('r3', 30_000, { received_at: now - 10_000 }),
+  ]
+  const { stream } = drawn(records, { host: { onSeen }, seen: now - 60_000 })
+  Object.defineProperty(stream.el, 'scrollHeight', { configurable: true, get: () => 1_200 })
+  Object.defineProperty(stream.el, 'clientHeight', { configurable: true, get: () => 300 })
+  stream.el.scrollTop = 0
+  stream.el.getBoundingClientRect = () => new DOMRect(0, 0, 400, 300)
+  const items = [...stream.el.querySelectorAll<HTMLElement>('.kbn-ch-item')]
+  // Only r1 (arrived now - 5s) is on screen; r2 (arrived now - 20s) and r3 (arrived now - 10s) are offscreen below.
+  items[0].getBoundingClientRect = () => new DOMRect(0, 10, 400, 80)
+  for (const offscreen of items.slice(1)) offscreen.getBoundingClientRect = () => new DOMRect(0, 500, 400, 80)
+  stream.look()
+  vi.advanceTimersByTime(400)
+  expect(onSeen).not.toHaveBeenCalled()
 })

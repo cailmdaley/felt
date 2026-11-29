@@ -17,7 +17,7 @@ import { slug } from '../threadOutline.js'
 import { CLEAR_UNDO_MS, clearToast, fewAtATime, showToast } from '../utils.js'
 import { channelPicker } from '../channelPicker.js'
 import { ATTENTION_ORDER, attentionOf, clearable, lastActive, wantOf, type Waits } from '../attention.js'
-import { confirmDialog } from '../ConfirmDialog.js'
+import { confirmDialog, type ConfirmDialog } from '../ConfirmDialog.js'
 import { markSeen, subscribeSeen } from '../workspace/DocumentSeen.js'
 import { workerStopQuestion } from '../workspace/Verdicts.js'
 import { headerIcon, type HeaderIcon } from '../workspace/headerIcon.js'
@@ -159,6 +159,9 @@ export class ChannelsView implements TemporalView {
   private pending: string[] = []
   /** Channels written here, by fiber, until the feed carries them or {@link MOVED_MS} passes: a spelling, or null for none. */
   private moved = new Map<string, { to: string | null; at: number }>()
+  /** Constitutions with an inline verdict in flight (`flight`) or settled awaiting the next poll (`done`), by fiber uid. */
+  private readonly verdicting = new Map<string, 'flight' | 'done'>()
+  private confirming: ConfirmDialog | null = null
   private pinned = new Map<string, number>()
   /** The human's order of the channels, and when it was written. */
   private order: string[] = []
@@ -190,6 +193,7 @@ export class ChannelsView implements TemporalView {
     end: () => {
       this.layout?.removeAttribute('data-rail-moving')
       for (const name of ['--kbn-ch-rail-x', '--kbn-ch-stream-x']) this.layout?.style.removeProperty(name)
+      if (!isMobileViewport() || !this.phoneRail) this.streamView?.look()
     },
     still: () => !this.layout?.isConnected || matchMedia('(prefers-reduced-motion: reduce)').matches,
   }, true)
@@ -274,13 +278,19 @@ export class ChannelsView implements TemporalView {
     this.streamView = new ChannelStream({
       shuttleBase: this.ctx?.shuttleBase ?? '',
       awake: () => !this.ctx?.workspace?.isActive,
+      canRead: () => !this.ctx?.workspace?.isActive && !this.motion.active && !(isMobileViewport() && this.phoneRail),
       openCard: (card, from) => this.openLine(card, from),
       openFile: (from, card, key) => this.openPage(from, card, key),
       lead: card => this.ctx!.workspace!.feeds.lead(card),
       said: card => this.ctx?.workspace?.said(card),
       clearLine: (item, done) => { void this.clearLine(item, done) },
       verdict: (item, target, done) => { void this.verdict(item, target, done) },
-      itemMenu: (card, anchor, point) => this.ctx?.itemMenu?.(card, anchor, point),
+      verdictBusy: card => this.verdicting.has(fiberOf(card)),
+      itemMenu: (card, anchor, point) => {
+        if (!this.ctx?.itemMenu) return false
+        this.ctx.itemMenu(card, anchor, point)
+        return true
+      },
       onSeen: seen => this.seen(seen),
       onRedraw: () => this.draw(),
       onFoundSay: words => { if (this.foundSay && this.foundSay.textContent !== words) this.foundSay.textContent = words },
@@ -614,6 +624,12 @@ export class ChannelsView implements TemporalView {
     } else this.pages?.refresh()
     const workspace = this.ctx!.workspace!
     const index = threadIndexFor(this.ctx!.response)
+    // Prune settled verdict guards once the feed no longer shows those cards as awaiting review.
+    for (const [uid, phase] of this.verdicting) {
+      if (phase !== 'done') continue
+      const card = channel.everyone.find(each => fiberOf(each) === uid)
+      if (!card || wantOf(card, workspace.board.waiting)?.kind !== 'review') this.verdicting.delete(uid)
+    }
     // Every thread in a channel is its chair's: a parent reaches to a sub-thread only below the chair.
     const parentOf = (card: KanbanCard): KanbanCard | undefined => { const parent = index.parentOf(card); return parent && (!seat || fiberOf(parent) !== fiberOf(seat)) ? parent : undefined }
     this.streamView.render({
@@ -626,6 +642,7 @@ export class ChannelsView implements TemporalView {
       records: workspace.board.records(channel.families),
       launches: card => workspace.feeds.marks(card)?.launches ?? [],
       parentOf,
+      ready: workspace.board.ready(channel.families),
       failed,
       now,
     })
@@ -660,18 +677,27 @@ export class ChannelsView implements TemporalView {
     if (!item.clears) return
     this.markRead(item.card, item.clears, done)
   }
+  /** Waiting posts stop waiting here at once, with one undo for the whole batch; any refused write says so. */
+  private markPostsRead(posts: readonly { card: KanbanCard; uid: string; done?: HTMLButtonElement }[]): void {
+    const board = this.ctx?.workspace?.board
+    if (!board || !posts.length) return
+    const started = posts.map(post => ({ ...post, clearing: board.clear(post.uid) }))
+    const label = started.length === 1 ? `Marked ${slug(started[0].card)}'s post read.` : `Marked ${started.length} posts read.`
+    clearToast(label, () => {
+      for (const { card, uid, clearing } of started) {
+        void clearing.then(at => at === undefined ? undefined : board.unclear(uid, at).catch(() => this.status(`${card.name}'s post could not be brought back; it stays read.`)), () => {})
+      }
+    })
+    for (const { card, done, clearing } of started) {
+      clearing.catch(() => {
+        if (done) done.disabled = false
+        this.status(`${card.name}'s post could not be marked read; it still waits.`)
+      })
+    }
+  }
   /** A waiting post stops waiting here at once, with an undo for a few seconds that takes back what was written; a refused write says so. */
   private markRead(card: KanbanCard, uid: string, done?: HTMLButtonElement): void {
-    const board = this.ctx?.workspace?.board
-    if (!board) return
-    const clearing = board.clear(uid)
-    clearToast(`Marked ${slug(card)}'s post read.`, () => {
-      void clearing.then(at => at === undefined ? undefined : board.unclear(uid, at).catch(() => this.status(`${card.name}'s post could not be brought back; it stays read.`)), () => {})
-    })
-    clearing.catch(() => {
-      if (done) done.disabled = false
-      this.status(`${card.name}'s post could not be marked read; it still waits.`)
-    })
+    this.markPostsRead([{ card, uid, done }])
   }
   /**
    * Gives a close for review its verdict, `tempered` or `composted`, through
@@ -679,18 +705,33 @@ export class ChannelsView implements TemporalView {
    * worker. The close stays in the stream, no longer waiting.
    */
   private async verdict(item: Item, target: 'tempered' | 'composted', done: HTMLButtonElement): Promise<void> {
-    const ctx = this.ctx
-    if (!ctx) return
+    const ctx = this.ctx, uid = fiberOf(item.card)
+    if (!ctx || this.verdicting.has(uid)) return
+    const generation = this.generation
     const { card } = item, word = target === 'tempered' ? 'Temper' : 'Discard'
+    const buttons = [...done.closest('.kbn-ch-actions')?.querySelectorAll<HTMLButtonElement>('.kbn-ch-verdict') ?? [done]]
+    const enable = (): void => { for (const node of buttons) node.disabled = false }
+    this.verdicting.set(uid, 'flight')
+    for (const node of buttons) node.disabled = true
     const question = workerStopQuestion(card, target)
-    if (question !== null && !await confirmDialog(question, word).answer) { done.disabled = false; return }
+    if (question !== null) {
+      const dialog = this.confirming = confirmDialog(question, word)
+      const confirmed = await dialog.answer
+      if (this.confirming === dialog) this.confirming = null
+      if (generation !== this.generation) return
+      if (!confirmed) { this.verdicting.delete(uid); enable(); return }
+    }
     try {
       await postDaemonJson(ctx.shuttleBase, '/api/v1/transition', { fiber_id: card.id, target, origin: card.originId }, `${word} failed`)
     } catch (error) {
-      done.disabled = false
+      if (generation !== this.generation) return
+      this.verdicting.delete(uid)
+      enable()
       this.status(`${word} failed on ${slug(card)}: ${error instanceof Error ? error.message : String(error)}`)
       return
     }
+    if (generation !== this.generation) return
+    this.verdicting.set(uid, 'done')
     showToast(`${target === 'tempered' ? 'Tempered' : 'Discarded'} ${slug(card)}.`)
     ctx.requestRefresh()
   }
@@ -715,6 +756,14 @@ export class ChannelsView implements TemporalView {
   private markable(channel: Channel): boolean {
     return this.unread(channel) > 0 || this.sendsOf(channel).some(file => file.unread) || this.clearableIn(channel).length > 0
   }
+  /** Advances one channel's seen mark and its sent files without settling waiting posts; returns the posts to settle. */
+  private markChannelSeen(channel: Channel): KanbanCard[] {
+    const maxArrived = this.streamOf(channel).reduce((max, entry) => entry.kind === 'station' ? max : Math.max(max, entry.arrived), 0)
+    store(SEEN + channel.key, String(Math.max(Date.now(), lastSeen(channel.key), maxArrived)))
+    markSeen(this.sendsOf(channel).map(({ key, at }) => ({ key, at })))
+    if (channel.key === this.current) this.streamView?.clearNewDivider()
+    return this.clearableIn(channel)
+  }
   /**
    * Marks a channel read: everything in it now counts as seen, its sent files
    * are read, and its posts that wait with nothing to answer stop waiting,
@@ -722,20 +771,19 @@ export class ChannelsView implements TemporalView {
    * for review still waits: those take an answer.
    */
   private markChannelRead(channel: Channel): number {
-    const board = this.ctx?.workspace?.board
-    if (!board) return 0
-    store(SEEN + channel.key, String(Date.now()))
-    markSeen(this.sendsOf(channel).map(({ key, at }) => ({ key, at })))
-    const posts = this.clearableIn(channel)
-    for (const card of posts) this.markRead(card, fiberOf(card))
-    if (channel.key === this.current) this.streamView?.clearNewDivider()
+    if (!this.ctx?.workspace?.board) return 0
+    const posts = this.markChannelSeen(channel)
+    this.markPostsRead(posts.map(card => ({ card, uid: fiberOf(card) })))
     this.drawRail()
     return posts.length
   }
-  /** Marks every channel read ({@link markChannelRead}); posts it settled keep their undo's toast. */
+  /** Marks every channel read ({@link markChannelRead}), batching any settled posts under one undo. */
   private markAllChannelsRead(): void {
-    const settled = this.channels.reduce((sum, channel) => sum + this.markChannelRead(channel), 0)
-    if (!settled) showToast('Marked all channels read.')
+    if (!this.ctx?.workspace?.board) return
+    const posts = this.channels.flatMap(channel => this.markChannelSeen(channel))
+    if (posts.length) this.markPostsRead(posts.map(card => ({ card, uid: fiberOf(card) })))
+    else showToast('Marked all channels read.')
+    this.drawRail()
   }
 
   /** Writes a channel's unpin, hide or show, counting at once here; a write that fails is taken back and said. */
@@ -1084,6 +1132,8 @@ export class ChannelsView implements TemporalView {
     this.ctx?.workspace?.library.cancelOpen()
     if (this.dock && this.drafted) this.drafts.set(this.drafted, this.dock.draft)
     this.query = ''
+    this.confirming?.close(); this.confirming = null
+    this.verdicting.clear()
     this.streamView?.dispose(); this.streamView = null
     this.generation++
     for (const stop of this.unsubscribe) stop()

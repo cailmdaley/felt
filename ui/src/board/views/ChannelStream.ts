@@ -81,6 +81,8 @@ export interface ChannelStreamHost {
   shuttleBase: string
   /** Whether previews and embeds should stay awake. */
   awake(): boolean
+  /** Whether what the stream shows counts as read now (defaults to {@link awake}); false while a rail moves or covers it. */
+  canRead?(): boolean
   /** Open a constitution's view (e.g. reader in ChannelsView, `go` or navigation in ThreadPage). */
   openCard(card: KanbanCard, from: string | null): void
   /** Open a file or tapestry. */
@@ -93,9 +95,11 @@ export interface ChannelStreamHost {
   clearLine?(item: Item, done: HTMLButtonElement): void
   /** Gives a close for review its verdict (Temper, Discard); the close stays in the stream. Omit to draw no verdict buttons. */
   verdict?(item: Item, target: 'tempered' | 'composted', done: HTMLButtonElement): void
-  /** The acts on a line's constitution, at a right-click on the line. */
-  itemMenu?(card: KanbanCard, anchor: HTMLElement, point?: { x: number; y: number }): void
-  /** What the reader has had in sight, once the stream rests: the newest arrival among it, and its files. */
+  /** Whether a verdict write is already under way for `card`, keeping its Temper and Discard buttons disabled across redraws. */
+  verdictBusy?(card: KanbanCard): boolean
+  /** The acts on a line's constitution, at a right-click on the line; return false to leave the browser's own menu alone. */
+  itemMenu?(card: KanbanCard, anchor: HTMLElement, point?: { x: number; y: number }): boolean | void
+  /** What the reader has had in sight, once the stream rests: the newest contiguous arrival among it, and its files. */
   onSeen?(seen: { upTo: number; files: Array<{ key: DocKey; at: number }> }): void
   /** Expand file and tapestry previews in place instead of opening them elsewhere. */
   inPlace?: boolean
@@ -124,6 +128,8 @@ export interface ChannelStreamInput {
   launches: (card: KanbanCard) => readonly number[]
   /** Parent lookup for tube branching. */
   parentOf: (card: KanbanCard) => KanbanCard | undefined
+  /** Whether the initial family history has finished loading; false holds initial positioning and read settlement. Defaults to true. */
+  ready?: boolean
   /** Whether the history read failed. */
   failed?: boolean
   now?: number
@@ -192,11 +198,14 @@ export class ChannelStream {
     document.addEventListener('visibilitychange', this.onVisibility)
     this.divider.append(el('span', '', 'New'))
     this.el.addEventListener('contextmenu', event => {
+      if (!this.host.itemMenu) return
       const row = (event.target as Element).closest<HTMLElement>('.kbn-ch-item')
       const item = row ? this.itemAt(row) : undefined
-      if (!row || !item || !this.host.itemMenu || (event.target as Element).closest('.uf')) return
-      event.preventDefault()
-      this.host.itemMenu(item.card, row, event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : undefined)
+      if (!row || !item || (event.target as Element).closest('.uf')) return
+      const anchor = row.querySelector<HTMLElement>('[data-item]') ?? row
+      anchor.focus({ preventScroll: true })
+      const handled = this.host.itemMenu(item.card, anchor, event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : undefined)
+      if (handled !== false) event.preventDefault()
     })
     this.el.addEventListener('scroll', () => {
       this.look()
@@ -250,14 +259,15 @@ export class ChannelStream {
     for (const entry of whole) if (entry.kind === 'close') newest.set(fiberOf(entry.card), entry)
     const last = whole.filter(entry => entry.kind === 'close').at(-1)
     const leading = new Map<Entry, 'page' | 'card'>([...newest.values()].filter(close => this.tapestries.get(tapestryKey(close.card)) !== false).map(close => [close, close === last ? 'page' : 'card']))
-    const said = entries.map((entry, row) => [entry.id, entry.kind, entry.at, entry.card.name, slug(entry.card), entry.card.shuttleRole, entry.line, entry.kind === 'station' ? [entry.what, entry.end] : [entry.text, entry.waiting, entry.clears, kindWord(entry), grouped[row], leading.get(entry), entry.files.map(file => [file.host, file.fullPath, file.timestamp])]])
+    const ready = input.ready ?? true
+    const said = entries.map((entry, row) => [entry.id, entry.kind, entry.at, entry.card.name, slug(entry.card), entry.card.shuttleRole, entry.line, entry.kind === 'station' ? [entry.what, entry.end] : [entry.text, entry.waiting, entry.clears, kindWord(entry), grouped[row], leading.get(entry), !!this.host.verdictBusy?.(entry.card), entry.files.map(file => [file.host, file.fullPath, file.timestamp])]])
     const margin = this.el.clientWidth && this.el.clientWidth < MARGIN.below ? MARGIN.narrow : MARGIN.wide
     const fold = foldPx()
     const runs = this.runs(input, now)
     const ran = [...new Set(entries.map(entry => entry.card))].map(card => runs(card).map(([from, to]) => [from, to === now ? 'now' : to]))
     const firstNew = folded || !(Number.isFinite(this.newSince) && this.newSince > 0) ? -1
       : entries.findIndex(entry => entry.kind !== 'station' && entry.arrived > this.newSince)
-    const sig = JSON.stringify([input.key, this.folding, failed, hidden, firstNew, said, entries.map(entry => [attentionOf(entry.card, waits), turnOf(entry.card).turn]), fold, margin, ran, running.map(card => [fiberOf(card), attentionOf(card, waits)])])
+    const sig = JSON.stringify([input.key, this.folding, ready, failed, hidden, firstNew, said, entries.map(entry => [attentionOf(entry.card, waits), turnOf(entry.card).turn]), fold, margin, ran, running.map(card => [fiberOf(card), attentionOf(card, waits)])])
     if (sig !== this.sig) {
       this.sig = sig
       const heights = entries.map(entry => {
@@ -325,13 +335,13 @@ export class ChannelStream {
       }
       this.sweep(new Set(whole.flatMap(entry => entry.kind === 'station' ? [] : [`item:${entry.id}`])), new Set([...newest.values()].map(close => tapestryKey(close.card))))
       if (!entries.length) this.el.append(el('li', 'kbn-ch-hush', folded ? `Nothing in ${input.label} says “${this.folding}”.` : failed ? 'This channel\'s history could not be read; trying again.' : 'Nothing addressed to you here yet.'))
-      if (!this.initialScrolled && entries.length && !folded) this.firstScroll()
-      else if (this.following && !folded) this.toFoot()
+      if (!this.initialScrolled && ready && entries.length && !folded) this.firstScroll()
+      else if (this.initialScrolled && this.following && !folded) this.toFoot()
       this.mark()
       this.markFound(folded)
       this.watchRows()
       this.paint()
-      this.look()
+      if (ready) this.look()
     }
     retime(this.el, now)
   }
@@ -361,18 +371,24 @@ export class ChannelStream {
   }
 
   private settle(): void {
-    if (!this.host.onSeen || this.folding || !this.el.isConnected || document.visibilityState !== 'visible' || !this.host.awake()) return
+    const canRead = this.host.canRead ? this.host.canRead() : this.host.awake()
+    if (!this.host.onSeen || this.folding || this.lastInput?.ready === false || !this.el.isConnected || document.visibilityState !== 'visible' || !canRead) return
     const box = this.el.getBoundingClientRect(), foot = this.atFoot()
-    const seen = this.entriesDrawn.filter((entry): entry is Item => {
-      if (entry.kind === 'station') return false
+    const seen: Item[] = [], unseen: Item[] = []
+    for (const entry of this.entriesDrawn) {
+      if (entry.kind === 'station') continue
       const node = this.rows.get(entry.id)?.node
-      if (!node?.isConnected) return false
-      if (foot) return true
+      if (!node?.isConnected) continue
+      if (foot) { seen.push(entry); continue }
       const rect = node.getBoundingClientRect(), shown = Math.min(rect.bottom, box.bottom) - Math.max(rect.top, box.top)
-      return shown > 0 && (shown >= rect.height / 2 || shown >= box.height / 2)
-    })
+      if ((shown > 0 && (shown >= rect.height / 2 || shown >= box.height / 2)) || (rect.height > 0 && rect.bottom <= box.top)) seen.push(entry)
+      else unseen.push(entry)
+    }
     if (!seen.length) return
-    const upTo = Math.max(...seen.map(item => item.arrived))
+    // Advance the arrival cursor only through arrivals strictly older than every offscreen unread line, so a late remote arrival near the top never clears unread posts below it.
+    const minUnseen = unseen.length ? Math.min(...unseen.map(item => item.arrived)) : Infinity
+    const contiguous = seen.filter(item => item.arrived < minUnseen)
+    const upTo = contiguous.length ? Math.max(...contiguous.map(item => item.arrived)) : this.seenUpTo
     const files = seen.flatMap(item => item.files.map(file => ({ key: docKey(file.host ?? item.card.originId, file.fullPath, item.card.originId, item.card.fiberDir), at: file.timestamp })))
     if (upTo <= this.seenUpTo && !files.length) return
     this.seenUpTo = Math.max(this.seenUpTo, upTo)
@@ -718,13 +734,20 @@ export class ChannelStream {
       return done
     }
     if (item.kind === 'close' && verdict) {
-      return VERDICTS.map(([target, word]) => {
-        const done = act('kbn-ch-verdict', word, node => verdict(item, target, node))
+      const busy = !!this.host.verdictBusy?.(card)
+      const buttons: HTMLButtonElement[] = []
+      for (const [target, word] of VERDICTS) {
+        const done = button('kbn-ch-verdict', word, () => {
+          for (const sibling of buttons) sibling.disabled = true
+          verdict(item, target, done)
+        })
+        done.disabled = busy
         done.dataset.verdict = target
         done.title = `${word}: settle the review, stays in channel`
         done.setAttribute('aria-label', `${word} ${card.name}`)
-        return done
-      })
+        buttons.push(done)
+      }
+      return buttons
     }
     if (!clearLine || (!item.clears && !withdraws(item))) return []
     const asks = withdraws(item)

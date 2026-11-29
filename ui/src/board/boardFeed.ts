@@ -32,11 +32,11 @@ export interface Wait { id: string; at: number; kind?: string; text?: string; fi
 /** When a record reached this daemon: its arrival, for a remote one, else its time. */
 export const arrived = (record: BoardRecord): number => record.received_at ?? record.timestamp
 
-/** One family's records, read a window at a time; `failed` while its last read did not answer. */
-interface Family { records: Map<string, BoardRecord>; cursor: number; pending: boolean; failed: boolean }
+/** One family's records, read a window at a time; `loaded` once its first read has answered, `failed` while its last read did not. */
+interface Family { records: Map<string, BoardRecord>; cursor: number; pending: boolean; loaded: boolean; failed: boolean }
 
 /** A family's slot, empty, reaching back over the board's reach. */
-const fresh = (reachMs: number): Family => ({ records: new Map(), cursor: Date.now() - reachMs + OVERLAP_MS, pending: false, failed: false })
+const fresh = (reachMs: number): Family => ({ records: new Map(), cursor: Date.now() - reachMs + OVERLAP_MS, pending: false, loaded: false, failed: false })
 
 /** Each read of a family asks again for this much before the newest record it holds, so a record written late is not missed. */
 const OVERLAP_MS = 60_000
@@ -64,6 +64,8 @@ export class BoardFeed {
   private readonly cleared = new Map<string, number>()
   /** Each fiber's newest undone clear written here: a clear after it must reach past it, or the undo voids it too. */
   private readonly undone = new Map<string, number>()
+  /** Serializes clear/unclear HTTP writes per fiber so a rapid clear after an undo lands in order on the daemon. */
+  private readonly ops = new Map<string, Promise<unknown>>()
   /** `lines`, less what was cleared here, each with its record once a family holds it. */
   private waits = new Map<string, Wait>()
   private readonly base: string
@@ -88,6 +90,11 @@ export class BoardFeed {
   get waiting(): ReadonlyMap<string, Wait> { return this.waits }
   /** Whether a family's last read did not answer. */
   failed(uid: string): boolean { return !!this.families.get(uid)?.failed }
+  /** Whether every listed family has finished at least one read (or there are none to wait for). */
+  ready(uids: Iterable<string>): boolean {
+    for (const uid of uids) if (!this.families.get(uid)?.loaded) return false
+    return true
+  }
 
   /** A record some family holds. */
   private record(id: string): BoardRecord | undefined {
@@ -110,6 +117,16 @@ export class BoardFeed {
     return changed
   }
 
+  /** Runs `work` after any earlier clear/unclear write for `uid` has settled. */
+  private serialize<T>(uid: string, work: () => Promise<T>): Promise<T> {
+    const prev = this.ops.get(uid) ?? Promise.resolve()
+    const next = prev.then(work, work)
+    const settled = next.then(() => {}, () => {})
+    this.ops.set(uid, settled)
+    void settled.then(() => { if (this.ops.get(uid) === settled) this.ops.delete(uid) })
+    return next
+  }
+
   /**
    * The human handles a fiber's line by hand: it stops waiting here at once,
    * and the daemon is told (a `clear:<uid>:<ms>` dismissal at the line's time,
@@ -125,12 +142,14 @@ export class BoardFeed {
     this.settle()
     this.changed()
     try {
-      await postDaemonJson(this.base, '/api/v1/channels/dismiss', { key: `clear:${uid}:${at}`, fiber: uid }, 'Clear failed')
+      await this.serialize(uid, () => postDaemonJson(this.base, '/api/v1/channels/dismiss', { key: `clear:${uid}:${at}`, fiber: uid }, 'Clear failed'))
     } catch (error) {
-      if (before === undefined) this.cleared.delete(uid)
-      else this.cleared.set(uid, before)
-      this.settle()
-      this.changed()
+      if (this.cleared.get(uid) === at) {
+        if (before === undefined) this.cleared.delete(uid)
+        else this.cleared.set(uid, before)
+        this.settle()
+        this.changed()
+      }
       throw error
     }
     return at
@@ -144,16 +163,23 @@ export class BoardFeed {
    */
   async unclear(uid: string, at: number): Promise<void> {
     if (this.cleared.get(uid) !== at) return
+    const prevUndone = this.undone.get(uid)
     this.cleared.delete(uid)
+    this.undone.set(uid, Math.max(prevUndone ?? -1, at))
     this.settle()
     this.changed()
     try {
-      await postDaemonJson(this.base, '/api/v1/channels/dismiss', { key: `unclear:${uid}:${at}`, fiber: uid }, 'Undo failed')
-      this.undone.set(uid, at)
+      await this.serialize(uid, () => postDaemonJson(this.base, '/api/v1/channels/dismiss', { key: `unclear:${uid}:${at}`, fiber: uid }, 'Undo failed'))
     } catch (error) {
-      this.cleared.set(uid, at)
-      this.settle()
-      this.changed()
+      if (this.undone.get(uid) === at) {
+        if (prevUndone === undefined) this.undone.delete(uid)
+        else this.undone.set(uid, prevUndone)
+      }
+      if (!this.cleared.has(uid)) {
+        this.cleared.set(uid, at)
+        this.settle()
+        this.changed()
+      }
       throw error
     }
   }
@@ -176,10 +202,11 @@ export class BoardFeed {
     family.pending = true
     void getDaemonJson<{ family?: unknown; records?: BoardRecord[]; reach_ms?: number; waiting?: Record<string, Wait> }>(`${this.base}/api/v1/board/family?${which}&since_ms=${family.cursor - OVERLAP_MS}`).then(body => {
       if (typeof body.reach_ms === 'number') this.reachMs = body.reach_ms
-      const failed = family.failed, reach = Date.now() - this.reachMs
+      const failed = family.failed, firstLoad = !family.loaded, reach = Date.now() - this.reachMs
       let moved = false
       // Every read the daemon resolves answers for the whole board, so the newest such answer stands; a family it could not resolve says nothing of the rest. The whole board's read always resolves.
       if (body.family != null || family === this.board) this.lines = new Map(Object.entries(body.waiting ?? {}))
+      family.loaded = true
       family.failed = false
       for (const record of body.records ?? []) {
         moved ||= !family.records.has(record.id)
@@ -188,9 +215,11 @@ export class BoardFeed {
       }
       // What fell out of the board's reach leaves with it.
       for (const [id, record] of family.records) if (arrived(record) < reach) { family.records.delete(id); moved = true }
-      if (this.settle() || moved || failed) this.changed()
+      if (this.settle() || moved || failed || firstLoad) this.changed()
     }, () => {
-      if (family.failed) return
+      const firstLoad = !family.loaded
+      family.loaded = true
+      if (family.failed && !firstLoad) return
       family.failed = true
       this.changed()
     }).finally(() => { family.pending = false })

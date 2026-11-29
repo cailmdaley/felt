@@ -45,3 +45,13 @@ it('tells its listeners when a mark records something new, once per mark, and le
   markSeen([{ key, at: Date.now() + 50_000 }])
   expect(heard).toHaveBeenCalledTimes(2)
 })
+it('reconciles an existing DocumentSeen instance with external markSeen calls', () => {
+  const first = buildChannel({ ...input, sent: [{ path: '/a.html', time: 1 }] })
+  const seen = new DocumentSeen()
+  expect(seen.observe(first, first.documents[0].key).size).toBe(0)
+  const sentAt = Date.now() + 10_000
+  const next = buildChannel({ ...input, sent: [{ path: '/a.html', time: sentAt }] })
+  // Marked read outside this DocumentSeen instance (e.g. scrolling past it in Channels).
+  markSeen([{ key: next.documents[1].key, at: sentAt }])
+  expect(seen.observe(next, next.documents[0].key).size).toBe(0)
+})
