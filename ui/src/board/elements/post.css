@@ -34,18 +34,21 @@
 .kbn-ch-item-head { flex-wrap: nowrap; }
 .kbn-ch-who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--line, var(--kbn-ink)); font-family: var(--font-sign); font-weight: 400; }
 .kbn-ch-role { flex: none; font-variant-caps: all-small-caps; letter-spacing: var(--track-kicker); white-space: nowrap; }
-.kbn-ch-item-head :is(.kbn-ch-kind, .kbn-ch-age, .kbn-ch-clear) { flex: none; white-space: nowrap; }
+.kbn-ch-item-head :is(.kbn-ch-kind, .kbn-ch-age) { flex: none; white-space: nowrap; }
 /* Grouped, the head steps aside: who and what stay for assistive technology, the age shows on hover, the clear stays. */
 .kbn-ch-item[data-grouped] .kbn-ch-item-head { position: absolute; top: 2px; right: 20px; z-index: 1; }
 .kbn-ch-item[data-grouped] :is(.kbn-ch-who, .kbn-ch-role) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .kbn-ch-item[data-grouped] .kbn-ch-age { color: transparent; }
 .kbn-ch-item[data-grouped]:is(:hover, :focus-within) .kbn-ch-age { color: var(--kbn-ink-muted); }
-/* A waiting post's clear: a small check at the head's end, the post's one act. */
-.kbn-ch-clear {
-  margin-left: auto; padding: 0 6px; border: 1px solid var(--kbn-rule-strong); border-radius: 3px; background: transparent;
+/* What settles a waiting line, at the head's end: its check, or a review's Temper and Discard, small and in ink. */
+.kbn-ch-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; flex: none; }
+:is(.kbn-ch-clear, .kbn-ch-verdict) {
+  padding: 0 6px; border: 1px solid var(--kbn-rule-strong); border-radius: 3px; background: transparent; white-space: nowrap;
   font: var(--type-meta)/var(--leading-ui) var(--font-serif); color: var(--kbn-owed-deep, var(--kbn-ink)); cursor: pointer;
 }
-.kbn-ch-clear:hover, .kbn-ch-clear:focus-visible { background: color-mix(in srgb, var(--kbn-owed-bright) 18%, transparent); }
+.kbn-ch-verdict[data-verdict='composted'] { color: var(--kbn-ink-muted); }
+:is(.kbn-ch-clear, .kbn-ch-verdict):hover, :is(.kbn-ch-clear, .kbn-ch-verdict):focus-visible { background: color-mix(in srgb, var(--kbn-owed-bright) 18%, transparent); }
+:is(.kbn-ch-clear, .kbn-ch-verdict):disabled { opacity: 0.5; cursor: default; }
 .kbn-ch-item-text { margin: 2px 0 0; font: var(--type-prose)/var(--leading-prose) var(--font-serif); color: var(--kbn-ink); overflow-wrap: anywhere; }
 .kbn-ch-item[data-grouped] .kbn-ch-item-text { margin-top: 0; padding-right: 64px; }
 /* Its words as written, set close: paragraphs and lists a few pixels apart. */

@@ -13,8 +13,8 @@ export interface PostParts {
   open(): void
   /** It follows a line of the same thread within {@link GROUP_MS}: it drops its head, its age shown on hover. */
   grouped?: boolean
-  /** Its clear, at the head's end, when it has one. */
-  clear?: HTMLElement
+  /** What settles it while it waits (its ✓, or Temper and Discard), at the head's end. */
+  actions?: HTMLElement[]
   /** Its files, below its words. */
   previews?: HTMLElement
 }
@@ -42,10 +42,11 @@ const el = (tag: string, className: string, text?: string): HTMLElement => {
  * thread's slug (in its line's colour), its office when that is not its slug,
  * what it asks of the human when it asks anything, and its age; its words as
  * Markdown; and the files it carries. A line grouped under the one before it
- * drops its head, its age shown on hover. Choosing the post, outside its
- * buttons and previews, opens the thread's view.
+ * drops its head, its age shown on hover. A line that waits carries what
+ * settles it at its head's end, which leaves it in the stream. Choosing the
+ * post, outside its buttons and previews, opens the thread's view.
  */
-export function post(item: Item, { now, dot, open, grouped = false, clear, previews }: PostParts): HTMLLIElement {
+export function post(item: Item, { now, dot, open, grouped = false, actions = [], previews }: PostParts): HTMLLIElement {
   const { card } = item, kind = kindWord(item), name = slug(card), office = officeOf(card.shuttleRole)
   const row = document.createElement('li')
   row.className = 'kbn-ch-item'
@@ -64,7 +65,11 @@ export function post(item: Item, { now, dot, open, grouped = false, clear, previ
   const head = el('div', 'kbn-ch-item-head')
   who.setAttribute('aria-label', [name, kind].filter(Boolean).join(' '))
   head.append(who, ...office && office !== name ? [el('span', 'kbn-ch-role', office)] : [], ...kind ? [el('span', 'kbn-ch-kind', kind)] : [], age)
-  if (clear) head.append(clear)
+  if (actions.length) {
+    const acts = el('span', 'kbn-ch-actions')
+    acts.append(...actions)
+    head.append(acts)
+  }
   const body = el('div', 'kbn-ch-item-body')
   body.append(head)
   if (item.text) {

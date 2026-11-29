@@ -6,7 +6,7 @@ import type { KanbanCard } from '../KanbanTypes.js'
 import { boardCards, threadIndexFor } from '../threads.js'
 import { isMobileViewport } from '../mobile.js'
 import {
-  MISC, arranged, bygone, clearLineKey, clearedLines, lineIds, composeChannels, composeStream, fiberOf, runningIn, hideKey, railOrder, reordered, showKey, unclearLineKey, unpinKey,
+  MISC, arranged, bygone, composeChannels, composeStream, fiberOf, runningIn, hideKey, railOrder, reordered, showKey, unpinKey,
   type Channel, type Entry, type Item,
 } from '../channels.js'
 import { createRailReorder, type RailReorder } from '../channelRail.js'
@@ -16,7 +16,10 @@ import { openActionMenu } from '../conversationMenu.js'
 import { slug } from '../threadOutline.js'
 import { CLEAR_UNDO_MS, clearToast, fewAtATime, showToast } from '../utils.js'
 import { channelPicker } from '../channelPicker.js'
-import { ATTENTION_ORDER, attentionOf, lastActive, type Waits } from '../attention.js'
+import { ATTENTION_ORDER, attentionOf, clearable, lastActive, wantOf, type Waits } from '../attention.js'
+import { confirmDialog } from '../ConfirmDialog.js'
+import { markSeen, subscribeSeen } from '../workspace/DocumentSeen.js'
+import { workerStopQuestion } from '../workspace/Verdicts.js'
 import { headerIcon, type HeaderIcon } from '../workspace/headerIcon.js'
 import { docButtons, type DocButtons } from '../workspace/docButtons.js'
 import { threadRow } from '../elements/threadRow.js'
@@ -30,7 +33,7 @@ import type { FindScope } from '../search/scope.js'
 import { ChannelStream, rebuildChildren, withdraws } from './ChannelStream.js'
 import './ChannelsView.css'
 
-/** When this device last read each channel: its ink dot. */
+/** The newest arrival in each channel this device has had in sight: its ink ring counts what arrived since. */
 const SEEN = 'shuttle.channels.seen:'
 /** Whether the desktop rail is put away on this device. */
 const RAIL = 'shuttle.channels.rail-hidden'
@@ -42,7 +45,7 @@ const RENEW_MS = 86_400_000
 const KEEP_MS = 7 * 86_400_000
 /** How far an overlaid rail's shadow reaches past its edge: put away, it stands this much further out. */
 const SHADOW_PX = 24
-/** How many of a clear's records are written at once: each write is a process in the daemon. */
+/** How many channel writes go at once: each write is a process in the daemon. */
 const CLEAR_WRITES = 4
 /** A channel written here is shown so this long at most before the feed's word stands, whatever it says. */
 const MOVED_MS = 60_000
@@ -156,8 +159,6 @@ export class ChannelsView implements TemporalView {
   private pending: string[] = []
   /** Channels written here, by fiber, until the feed carries them or {@link MOVED_MS} passes: a spelling, or null for none. */
   private moved = new Map<string, { to: string | null; at: number }>()
-  /** Each line's clear still being written, by the line's id: the wait it cleared, and its writes (the clear's, and its undo's once asked) settling. */
-  private readonly lineClears = new Map<string, { clears?: string; settled: Promise<unknown> }>()
   private pinned = new Map<string, number>()
   /** The human's order of the channels, and when it was written. */
   private order: string[] = []
@@ -182,15 +183,11 @@ export class ChannelsView implements TemporalView {
     render: p => this.renderMotion(p),
     commit: shown => {
       this.setRail(!shown)
-      // A phone's channel bared by a rail that came back was glimpsed, not read: its seen mark stands as it was.
-      if (shown && this.peeked) { if (this.peeked.seen === null) forget(SEEN + this.peeked.key); else store(SEEN + this.peeked.key, this.peeked.seen) }
-      this.peeked = null
-      // A phone that has come to its channel reads it.
-      if (!shown && isMobileViewport()) { this.drawRail(); this.channelEl?.focus({ preventScroll: true }) }
+      // A phone that has come to its channel reads what it shows, once it rests; a glimpse while the rail moved read nothing.
+      if (!shown && isMobileViewport()) { this.drawRail(); this.channelEl?.focus({ preventScroll: true }); this.streamView?.look() }
       this.renderMotion(this.motion.p)
     },
     end: () => {
-      this.peeked = null
       this.layout?.removeAttribute('data-rail-moving')
       for (const name of ['--kbn-ch-rail-x', '--kbn-ch-stream-x']) this.layout?.style.removeProperty(name)
     },
@@ -200,13 +197,10 @@ export class ChannelsView implements TemporalView {
   private motionWidth = 0
   /** A trackpad swipe that just left the reader: its tail moves nothing until it pauses or ramps up again. */
   private readonly spent = new SpentSwipe()
-  /** On a phone, the channel a leaving rail bares, and its seen mark before it was bared. */
-  private peeked: { key: string; seen: string | null } | null = null
 
   mount(host: HTMLElement, ctx: ViewContext): void {
     this.ctx = ctx
     const seenOnMount = this.current ? lastSeen(this.current) : undefined
-    if (this.current) store(SEEN + this.current, String(Date.now()))
     const page = createViewPage('Channels')
     page.root.classList.add('kbn-channels')
     // The board's tab bar names the view: the channel's own head is the view's top row, the rail's toggle at its right.
@@ -247,6 +241,8 @@ export class ChannelsView implements TemporalView {
     this.unsubscribe = [
       ctx.sends?.subscribe(() => this.draw()) ?? (() => {}),
       workspace.board.subscribe(() => this.draw()),
+      // A file read anywhere, the stream included, clears its unread mark in the head at once.
+      subscribeSeen(() => this.pages?.refresh()),
     ]
     this.refresh(ctx)
   }
@@ -283,6 +279,9 @@ export class ChannelsView implements TemporalView {
       lead: card => this.ctx!.workspace!.feeds.lead(card),
       said: card => this.ctx?.workspace?.said(card),
       clearLine: (item, done) => { void this.clearLine(item, done) },
+      verdict: (item, target, done) => { void this.verdict(item, target, done) },
+      itemMenu: (card, anchor, point) => this.ctx?.itemMenu?.(card, anchor, point),
+      onSeen: seen => this.seen(seen),
       onRedraw: () => this.draw(),
       onFoundSay: words => { if (this.foundSay && this.foundSay.textContent !== words) this.foundSay.textContent = words },
     })
@@ -362,11 +361,11 @@ export class ChannelsView implements TemporalView {
     const workspace = ctx.workspace!
     return composeStream({
       channel, records: workspace.board.records(channel.families), files: ctx.sends?.files ?? [], waits: workspace.board.waiting,
-      launches: card => workspace.feeds.marks(card)?.launches ?? [], cleared: clearedLines([...this.dismissed, ...this.pending]),
+      launches: card => workspace.feeds.marks(card)?.launches ?? [],
       now: Date.now(), reachMs: workspace.board.reachMs,
     })
   }
-  /** How many things addressed to the human arrived in the channel since this device last read it. */
+  /** How many things addressed to the human arrived in the channel since this device last had them in sight. */
   private unread(channel: Channel): number {
     const seen = lastSeen(channel.key)
     return this.streamOf(channel).filter(entry => entry.kind !== 'station' && entry.arrived > seen).length
@@ -469,17 +468,17 @@ export class ChannelsView implements TemporalView {
     else this.dock?.focus()
   }
   /**
-   * Comes to a channel: the one left is read to now, and the families of the
-   * one come to are read. Choosing it (not stepping with j / k) renews its pin
-   * and brings it back to the rail if it was hidden. It looks at nothing.
+   * Comes to a channel: its families are read, and its stream opens at what
+   * this device has not yet had in sight. Choosing it (not stepping with j / k)
+   * renews its pin and brings it back to the rail if it was hidden. It looks
+   * at nothing, and marks nothing read: only what the stream shows is read.
    */
   private open(key: string | null, focus: boolean, deliberate = focus): void {
     if (key !== this.current) {
-      if (this.current) store(SEEN + this.current, String(Date.now()))
       const wasFolding = !!this.streamView?.folding
       this.streamView?.reset(key ? lastSeen(key) : -Infinity)
       this.current = key
-      if (key) { store(SEEN + key, String(Date.now())); store(LAST, key) }
+      if (key) store(LAST, key)
       // Find searched the channel left: it is put away, its fold and its chip with it; an empty Find follows to the channel come to.
       if (wasFolding) this.ctx?.workspace?.clearFind()
       else this.ctx?.workspace?.followFind()
@@ -538,7 +537,7 @@ export class ChannelsView implements TemporalView {
     if (rail.moving) return
     // A channel this device has never read counts what arrives from when it first sees it, not everything in the board's reach.
     for (const channel of listed) if (stored(SEEN + channel.key) === null) store(SEEN + channel.key, String(Date.now()))
-    const unread = new Map(listed.map(channel => [channel.key, channel.key !== this.current && !channel.waiting ? this.unread(channel) : 0]))
+    const unread = new Map(listed.map(channel => [channel.key, !channel.waiting ? this.unread(channel) : 0]))
     const waits = this.ctx!.workspace!.board.waiting
     const owed = new Map(listed.map(channel => [channel.key, channel.members.filter(card => attentionOf(card, waits) === 'waiting').length]))
     // A poll that changed nothing in the rail leaves it be.
@@ -559,7 +558,7 @@ export class ChannelsView implements TemporalView {
       pick.toggleAttribute('data-waiting', channel.waiting)
       pick.append(el('span', 'kbn-ch-pick-hash', '#'), el('span', 'kbn-ch-pick-name', channel.name))
       if (channel.hidden) pick.append(el('span', 'kbn-ch-pick-hidden', 'hidden'))
-      // One count of two kinds, drawn apart: a gold disc, how many wait on the human; an ink ring, how many lines are new since this device last read it.
+      // One count of two kinds, drawn apart: a gold disc, how many wait on the human; an ink ring, how many lines arrived since this device last had them in sight.
       if (channel.waiting || unread.get(channel.key)) {
         const count = channel.waiting ? Math.max(1, owed.get(channel.key)!) : unread.get(channel.key)!
         const mark = el('span', channel.waiting ? 'kbn-ch-pick-mark' : 'kbn-ch-pick-unread', String(count))
@@ -638,114 +637,105 @@ export class ChannelsView implements TemporalView {
     this.leaveFor(from, () => this.ctx?.workspace?.openFromDesk(card))
   }
   /**
-   * Takes a line out of the stream, across the fleet, and a post that waits
-   * stops waiting; the line after it takes the focus. One undo is offered as
-   * soon as the line leaves, for a few seconds, and restores both: what was
-   * written is written back, and what was not yet written never is. The
-   * line's records are written a few at a time ({@link CLEAR_WRITES}). A
-   * worker's waiting question is withdrawn instead ({@link withdraw}). A
-   * refused write brings back what it would have taken and says so. A line
-   * cleared again before its last clear's writes (and their undo's) land
-   * waits for them, so it clears what waits then.
+   * Settles a waiting line, which stays in the stream: a worker's question is
+   * withdrawn on its owner (`/lifecycle` ask-clear), with no undo since nothing
+   * writes a question back; a post stops waiting, with an undo for a few
+   * seconds. A refused write says so and gives the ✓ back.
    */
   private async clearLine(item: Item, done: HTMLButtonElement): Promise<void> {
     const ctx = this.ctx, board = ctx?.workspace?.board
-    if (!ctx) return
-    if (withdraws(item)) return this.withdraw(item, ctx)
-    const row = done.closest('.kbn-ch-item'), held = row?.contains(document.activeElement)
-    const next = [...this.streamView?.el.querySelectorAll<HTMLElement>(':scope > .kbn-ch-item') ?? []]
-    const after = (next[next.indexOf(row as HTMLElement) + 1] ?? next[next.indexOf(row as HTMLElement) - 1])?.querySelector<HTMLElement>('[data-item]')?.dataset.item
-    const at = Date.now(), fiber = fiberOf(item.card)
-    const lines = lineIds(item).map(id => ({ id, key: clearLineKey(id, at) }))
-    this.pending.push(...lines.map(line => line.key))
-    this.draw()
-    // The line after it may be drawn anew (ungrouped, it takes a head): it is found again by its id.
-    if (held && after) this.streamView?.el.querySelector<HTMLElement>(`[data-item="${CSS.escape(after)}"]`)?.focus({ preventScroll: true })
-    const drop = (keys: readonly string[]): void => { this.pending = this.pending.filter(each => !keys.includes(each)) }
-    const write = (key: string, failure: string): Promise<boolean> =>
-      postDaemonJson(ctx.shuttleBase, '/api/v1/channels/dismiss', { key, fiber }, failure).then(() => true, () => { drop([key]); return false })
-    // The clear first: a line write refused after it leaves a post that no longer waits, still in the stream with its ✓.
-    // A line cleared again while its earlier clear, or that clear's undo, is still being written waits for it, so it sees whether the post waits.
-    const before = this.lineClears.get(item.id), waits = item.clears ?? before?.clears
-    const clearing = (async () => {
-      if (before) await before.settled
-      return waits && board ? board.clear(waits) : undefined
-    })()
-    // Held while its writes are in flight, and let go once they land, so a later clear goes by what waits then.
-    const hold = (settled: Promise<unknown>): void => {
-      const entry = { clears: waits, settled }
-      this.lineClears.set(item.id, entry)
-      void settled.then(() => { if (this.lineClears.get(item.id) === entry) this.lineClears.delete(item.id) })
-    }
-    hold(clearing.catch(() => {}))
-    // Each line's write once it starts, true when it was written.
-    const sent = new Map<(typeof lines)[number], Promise<boolean>>()
-    let undone = false
-    const undo = (): void => {
-      undone = true
-      // A line not yet written is never written; one written, or on its way, is brought back once it lands.
-      drop(lines.filter(line => !sent.has(line)).map(line => line.key))
-      const backAt = Date.now(), backs = [...sent.keys()].map(line => ({ line, key: unclearLineKey(line.id, backAt) }))
-      this.pending.push(...backs.map(back => back.key))
-      this.draw()
-      hold(clearing.then(cleared => {
-        if (waits && board && cleared !== undefined) return board.unclear(waits, cleared).catch(() => this.status(`${item.card.name}'s post could not be brought back; it stays cleared.`))
-      }, () => {}))
-      void fewAtATime(backs, CLEAR_WRITES, async back => await sent.get(back.line) ? write(back.key, 'Undo failed') : (drop([back.key]), true)).then(done => {
-        if (done.every(Boolean)) return
-        this.draw()
-        this.status(`${item.card.name}'s line could not be brought back; it stays cleared.`)
-      })
-    }
-    clearToast(`Cleared ${slug(item.card)}'s line.`, undo)
-    let cleared: number | undefined
-    try {
-      cleared = await clearing
-    } catch {
-      drop(lines.map(line => line.key))
-      this.draw()
-      this.status(`${item.card.name}'s line could not be cleared; it is as it was.`)
+    if (!ctx || !board) return
+    if (withdraws(item)) {
+      try {
+        await postDaemonJson(ctx.shuttleBase, '/api/v1/lifecycle', { action: 'ask-clear', fiber: item.card.id, origin: item.card.originId }, 'Clear failed')
+      } catch {
+        done.disabled = false
+        this.status(`${item.card.name}'s question could not be withdrawn; it still waits.`)
+        return
+      }
+      showToast(`Withdrew ${slug(item.card)}'s question.`)
+      ctx.requestRefresh()
       return
     }
-    // Each line its own record: a clear names every line it took.
-    const written = await fewAtATime(lines, CLEAR_WRITES, line => {
-      if (undone) return Promise.resolve(undefined)
-      const sending = write(line.key, 'Clear failed')
-      sent.set(line, sending)
-      return sending
+    if (!item.clears) return
+    this.markRead(item.card, item.clears, done)
+  }
+  /** A waiting post stops waiting here at once, with an undo for a few seconds that takes back what was written; a refused write says so. */
+  private markRead(card: KanbanCard, uid: string, done?: HTMLButtonElement): void {
+    const board = this.ctx?.workspace?.board
+    if (!board) return
+    const clearing = board.clear(uid)
+    clearToast(`Marked ${slug(card)}'s post read.`, () => {
+      void clearing.then(at => at === undefined ? undefined : board.unclear(uid, at).catch(() => this.status(`${card.name}'s post could not be brought back; it stays read.`)), () => {})
     })
-    const refused = written.filter(each => each === false).length
-    if (!refused) return
-    this.draw()
-    this.status(cleared !== undefined ? `${item.card.name}'s line could not be taken from the stream; it no longer waits.`
-      : refused < lines.length ? `Some of ${item.card.name}'s files could not be taken from the stream.` : `${item.card.name}'s line could not be cleared; it is as it was.`)
+    clearing.catch(() => {
+      if (done) done.disabled = false
+      this.status(`${card.name}'s post could not be marked read; it still waits.`)
+    })
   }
   /**
-   * A worker's waiting question, read with nothing to answer: it is withdrawn
-   * on its owner (`/lifecycle` ask-clear), and once that lands its line leaves
-   * the stream. It has no undo, since nothing writes a question back; while
-   * the withdrawal is in flight its line is out of sight here, and a refused
-   * one brings it back and says so.
+   * Gives a close for review its verdict, `tempered` or `composted`, through
+   * its owner (`/transition`), asking first when that would stop a live
+   * worker. The close stays in the stream, no longer waiting.
    */
-  private async withdraw(item: Item, ctx: ViewContext): Promise<void> {
-    const at = Date.now(), fiber = fiberOf(item.card), keys = lineIds(item).map(id => clearLineKey(id, at))
-    this.pending.push(...keys)
-    this.draw()
+  private async verdict(item: Item, target: 'tempered' | 'composted', done: HTMLButtonElement): Promise<void> {
+    const ctx = this.ctx
+    if (!ctx) return
+    const { card } = item, word = target === 'tempered' ? 'Temper' : 'Discard'
+    const question = workerStopQuestion(card, target)
+    if (question !== null && !await confirmDialog(question, word).answer) { done.disabled = false; return }
     try {
-      await postDaemonJson(ctx.shuttleBase, '/api/v1/lifecycle', { action: 'ask-clear', fiber: item.card.id, origin: item.card.originId }, 'Clear failed')
-    } catch {
-      this.pending = this.pending.filter(key => !keys.includes(key))
-      this.draw()
-      this.status(`${item.card.name}'s question could not be withdrawn; it still waits.`)
+      await postDaemonJson(ctx.shuttleBase, '/api/v1/transition', { fiber_id: card.id, target, origin: card.originId }, `${word} failed`)
+    } catch (error) {
+      done.disabled = false
+      this.status(`${word} failed on ${slug(card)}: ${error instanceof Error ? error.message : String(error)}`)
       return
     }
-    showToast(`Withdrew ${slug(item.card)}'s question.`)
+    showToast(`${target === 'tempered' ? 'Tempered' : 'Discarded'} ${slug(card)}.`)
     ctx.requestRefresh()
-    const written = await fewAtATime(keys, CLEAR_WRITES, key => postDaemonJson(ctx.shuttleBase, '/api/v1/channels/dismiss', { key, fiber }, 'Clear failed').then(() => true, () => false))
-    if (written.every(Boolean)) return
-    this.pending = this.pending.filter(key => !keys.includes(key))
-    this.draw()
-    this.status(`${item.card.name}'s question no longer waits, but its line could not be taken from the stream.`)
+  }
+  /** What the open channel's stream has shown, at rest: its seen mark moves up to it, and its files are read. A glimpse while the rail moves reads nothing. */
+  private seen({ upTo, files }: { upTo: number; files: Array<{ key: string; at: number }> }): void {
+    const key = this.current
+    if (!key || this.motion.active || (isMobileViewport() && this.phoneRail)) return
+    if (upTo > lastSeen(key)) { store(SEEN + key, String(upTo)); this.drawRail() }
+    markSeen(files)
+  }
+  /** The sent files of a channel's constitutions, each as it stands, and whether it is unread. */
+  private sendsOf(channel: Channel): Array<{ key: string; at: number; unread: boolean }> {
+    const feeds = this.ctx?.workspace?.feeds
+    return feeds ? channel.everyone.flatMap(card => feeds.files(card)) : []
+  }
+  /** The members whose post waits on the human with nothing to answer: what marking the channel read settles. */
+  private clearableIn(channel: Channel): KanbanCard[] {
+    const waits = this.ctx!.workspace!.board.waiting
+    return channel.members.filter(card => clearable(wantOf(card, waits)))
+  }
+  /** Whether marking a channel read would change anything: something arrived unseen, a file is unread, or a post waits with nothing to answer. */
+  private markable(channel: Channel): boolean {
+    return this.unread(channel) > 0 || this.sendsOf(channel).some(file => file.unread) || this.clearableIn(channel).length > 0
+  }
+  /**
+   * Marks a channel read: everything in it now counts as seen, its sent files
+   * are read, and its posts that wait with nothing to answer stop waiting,
+   * with one undo; answers how many posts it settled. A question or a close
+   * for review still waits: those take an answer.
+   */
+  private markChannelRead(channel: Channel): number {
+    const board = this.ctx?.workspace?.board
+    if (!board) return 0
+    store(SEEN + channel.key, String(Date.now()))
+    markSeen(this.sendsOf(channel).map(({ key, at }) => ({ key, at })))
+    const posts = this.clearableIn(channel)
+    for (const card of posts) this.markRead(card, fiberOf(card))
+    if (channel.key === this.current) this.streamView?.clearNewDivider()
+    this.drawRail()
+    return posts.length
+  }
+  /** Marks every channel read ({@link markChannelRead}); posts it settled keep their undo's toast. */
+  private markAllChannelsRead(): void {
+    const settled = this.channels.reduce((sum, channel) => sum + this.markChannelRead(channel), 0)
+    if (!settled) showToast('Marked all channels read.')
   }
 
   /** Writes a channel's unpin, hide or show, counting at once here; a write that fails is taken back and said. */
@@ -770,6 +760,8 @@ export class ChannelsView implements TemporalView {
     if (!channel) return
     const now = Date.now()
     openActionMenu(pick, [
+      ...this.markable(channel) ? [{ label: 'Mark as read', run: () => { this.markChannelRead(channel) } }] : [],
+      ...this.channels.some(each => this.markable(each)) ? [{ label: 'Mark all read', run: () => this.markAllChannelsRead() }] : [],
       channel.hidden
         ? { label: 'Unhide', run: () => { void this.dismiss(channel, showKey(key, now)) } }
         : { label: 'Hide', run: () => { void this.dismiss(channel, hideKey(key, now)); announce(`${channel.name} hidden; Jump to finds it.`) } },
@@ -896,7 +888,7 @@ export class ChannelsView implements TemporalView {
   private setRail(hidden: boolean): void {
     if (isMobileViewport()) {
       this.phoneRail = !hidden
-      // The rail is the phone's screen: the channel left is read up to now, and none stands behind the rail, unseen.
+      // The rail is the phone's screen: none stands behind it, unseen.
       if (!hidden && this.current) { this.open(null, false); this.drawRail(); this.drawChannel() }
     } else if (this.drawn) this.drawer = !hidden
     else {
@@ -929,10 +921,7 @@ export class ChannelsView implements TemporalView {
     layout.setAttribute('data-rail-moving', '')
     if (isMobileViewport() && this.phoneRail && !this.current) {
       const last = stored(LAST)
-      if (last && this.channels.some(channel => channel.key === last)) {
-        this.peeked = { key: last, seen: stored(SEEN + last) }
-        this.open(last, false); this.drawChannel()
-      }
+      if (last && this.channels.some(channel => channel.key === last)) { this.open(last, false); this.drawChannel() }
     }
     this.motionWidth = layout.querySelector('.kbn-ch-rail')?.getBoundingClientRect().width ?? 0
     return this.motionWidth
@@ -1078,11 +1067,14 @@ export class ChannelsView implements TemporalView {
     // c opens the conversation of the channel's chair, as c does in its view; misc has no chair to speak to.
     if (event.key === 'c' && this.channel?.seat) { this.ctx?.workspace?.dock.openConversation(this.channel.seat); return true }
     if (event.key === 'Escape' && this.overDrawer()) { this.moveRail(true); return true }
+    // Shift-Escape marks every channel read; Escape, the one open.
+    if (event.key === 'Escape' && event.shiftKey) { this.markAllChannelsRead(); return true }
+    if (event.key === 'Escape' && this.channel) { this.markChannelRead(this.channel); return true }
     if (event.key === 'j') { this.step(1); return true }
     if (event.key === 'k') { this.step(-1); return true }
     if (event.key === '[') { this.moveRail(this.railShown()); return true }
     if (event.key === 'Enter' && !active?.closest('button, a, input') && this.channel) { this.dock?.focus(); return true }
-    // e clears the line in focus, as its ✓ does.
+    // e settles the waiting line in focus, as its ✓ does.
     const check = event.key === 'e' ? active?.closest('.kbn-ch-item')?.querySelector<HTMLButtonElement>('.kbn-ch-clear:not(:disabled)') : null
     if (check) { check.click(); return true }
     return false
@@ -1091,7 +1083,6 @@ export class ChannelsView implements TemporalView {
     // A document still being read from its owner does not open once Channels is left.
     this.ctx?.workspace?.library.cancelOpen()
     if (this.dock && this.drafted) this.drafts.set(this.drafted, this.dock.draft)
-    if (this.current) store(SEEN + this.current, String(Date.now()))
     this.query = ''
     this.streamView?.dispose(); this.streamView = null
     this.generation++

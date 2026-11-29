@@ -1,9 +1,9 @@
 import { bindAvoidKeyboard } from '@ui-sdk/core'
-import { clearLineKey, clearedLines, composeStream, fiberOf, lineIds, runningIn, type Channel, type Item } from '../board/channels.js'
+import { composeStream, fiberOf, runningIn, type Channel, type Item } from '../board/channels.js'
 import { clockTime } from '../sdk/civilDay.js'
 import { attachConversationPicker } from '../board/conversationMenu.js'
 import { conversationDestinations, conversationDevice, conversationOpening, CONVERSATION_OPENING_CHANGED, linkDestination, openDestination, resolveDestination, type ConversationDestination, type WorkerOpener } from '../board/conversationOpening.js'
-import { getDaemonJson, postDaemonJson } from '../board/daemonApi.js'
+import { postDaemonJson } from '../board/daemonApi.js'
 import type { MapFile } from '../board/family/model.js'
 import { buildFileViewer, disposeFileViewer, resumeFileViewer, suspendFileViewer } from '../board/FileViewerPanel.js'
 import { fileTabUrl } from '../board/documentResources.js'
@@ -146,9 +146,6 @@ export class ThreadPage {
   private usageSession: string | undefined
   private usageReadAt = -Infinity
   private usageTimer: number | undefined
-  private dismissed: string[] = []
-  private pendingDismiss: string[] = []
-  private dismissedReadAt = -Infinity
   private disposed = false
   private saidTimer: number | undefined
   private lastInteraction = -Infinity
@@ -250,7 +247,9 @@ export class ThreadPage {
       },
       lead: card => this.leads.of(card),
       said: card => { const root = feed.index.rootOf(card); return lastSaid(card, feed.index, feed.board.records([root.uid ?? root.id])) },
-      clearLine: item => { void this.clearLine(item) },
+      clearLine: (item, done) => { void this.clearLine(item, done) },
+      verdict: (item, target, done) => { this.acts.run(item.card, target === 'tempered' ? 'temper' : 'discard'); done.disabled = false },
+      onSeen: ({ files }) => markSeen(files),
       inPlace: true,
       onRedraw: () => this.render(),
     })
@@ -743,14 +742,12 @@ export class ThreadPage {
       hidden: 0,
       listed: true,
     }
-    this.followDismissed()
     const whole = composeStream({
       channel: scope,
       records,
       files: this.feed.sends.files,
       waits,
       launches: () => [],
-      cleared: clearedLines([...this.dismissed, ...this.pendingDismiss]),
       now,
       reachMs: this.feed.board.reachMs,
     })
@@ -773,37 +770,14 @@ export class ThreadPage {
     })
   }
 
-  private followDismissed(): void {
-    if (Date.now() - this.dismissedReadAt < USAGE_REFRESH_MS) return
-    this.dismissedReadAt = Date.now()
-    void getDaemonJson<{ dismissed?: string[] }>(`${this.opts.base}/api/v1/channels/dismissed`)
-      .then(data => {
-        if (this.disposed || !Array.isArray(data.dismissed)) return
-        this.dismissed = data.dismissed
-        if (this.mode === 'posts') this.render()
-      })
-      .catch(() => {})
-  }
-
-  private async clearLine(item: Item): Promise<void> {
-    const at = Date.now()
-    const fiber = fiberOf(item.card)
-    const keys = lineIds(item).map(id => clearLineKey(id, at))
-    this.pendingDismiss.push(...keys)
-    this.render()
+  /** Settles a waiting line, which stays in the Posts: a worker's question is withdrawn, a post stops waiting. */
+  private async clearLine(item: Item, done: HTMLButtonElement): Promise<void> {
     try {
-      if (withdraws(item)) {
-        await postDaemonJson(this.opts.base, '/api/v1/lifecycle', { action: 'ask-clear', fiber: item.card.id, origin: item.card.originId }, 'Clear failed')
-      } else if (item.clears) {
-        await this.feed.board.clear(item.clears)
-      }
-      await Promise.all(keys.map(key => postDaemonJson(this.opts.base, '/api/v1/channels/dismiss', { key, fiber }, 'Clear failed')))
-      this.dismissed = [...this.dismissed, ...keys]
-      this.pendingDismiss = this.pendingDismiss.filter(key => !keys.includes(key))
-      this.render()
+      if (withdraws(item)) await postDaemonJson(this.opts.base, '/api/v1/lifecycle', { action: 'ask-clear', fiber: item.card.id, origin: item.card.originId }, 'Clear failed')
+      else if (item.clears) await this.feed.board.clear(item.clears)
+      this.feed.refresh()
     } catch {
-      this.pendingDismiss = this.pendingDismiss.filter(key => !keys.includes(key))
-      this.render()
+      done.disabled = false
       this.say(`Could not clear ${slug(item.card)}'s line.`)
     }
   }

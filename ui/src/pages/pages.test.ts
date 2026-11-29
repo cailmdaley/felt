@@ -577,15 +577,10 @@ describe('the thread page', () => {
       .toStrictEqual([{ fiber_id: 'thread-analysis', origin: WORKSPACE_HOST }])
     expect(navigate).not.toHaveBeenCalled()
 
-    // Checking off a post clears it from the stream and persists via /api/v1/channels/dismiss.
-    const checkBtn = analysisItem!.querySelector<HTMLButtonElement>('.kbn-ch-clear')!
-    expect(checkBtn).not.toBeNull()
-    checkBtn.click()
-    await settle(); await settle()
-    expect(postsPane.textContent).not.toContain('Analysis finished at 9 sigma.')
-    const dismissPosts = posts().filter(each => each.url === '/api/v1/channels/dismiss')
-    expect(dismissPosts).toHaveLength(1)
-    expect(JSON.parse(dismissPosts[0]!.body!)).toMatchObject({ fiber: 'thread-analysis' })
+    // A post that waits on nothing is history: no ✓, and it stays in the stream.
+    expect(analysisItem!.querySelector('.kbn-ch-clear')).toBeNull()
+    expect(postsPane.textContent).toContain('Analysis finished at 9 sigma.')
+    expect(posts().filter(each => each.url === '/api/v1/channels/dismiss')).toHaveLength(0)
 
     // Unified docked footer sends user_message to the family root via /api/v1/dispatch with no duplicate message box.
     expect(page.el.querySelectorAll('.ws-worker-message')).toHaveLength(1)

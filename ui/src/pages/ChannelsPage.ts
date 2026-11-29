@@ -10,6 +10,7 @@ import { blockingDialogOpen, type ViewContext } from '../board/views/ViewRegistr
 import type { PageFeed } from './feed.js'
 import { openFloating } from './floating.js'
 import { go } from './go.js'
+import { PageActions } from './pageActions.js'
 import { threadHref, type PageRoute } from './route.js'
 import '../board/views/views.css'
 
@@ -30,7 +31,9 @@ const owned = (card: KanbanCard): { uid: string; host: string } => ({ uid: card.
  * page stands in a Rex pane (`in=rex`), where the human speaks to its worker,
  * and otherwise opens that fiber's `/thread` page; a file opens in a window of
  * its own. The page seats no console: speaking to a chair happens at its
- * worker or on its thread page.
+ * worker or on its thread page. A right-click on a line opens its
+ * constitution's acts ({@link PageActions}), and ⌥⌘ chords act on the line in
+ * focus, all without leaving the page.
  */
 export class ChannelsPage {
   readonly el = document.createElement('main')
@@ -41,6 +44,7 @@ export class ChannelsPage {
   private readonly feed: PageFeed
   private readonly opts: ChannelsPageOptions
   private readonly leads: Leads
+  private readonly acts: PageActions
   private readonly unsubscribe: () => void
   private ctx: ViewContext | null = null
   private mounted = false
@@ -52,6 +56,7 @@ export class ChannelsPage {
     this.feed = feed
     this.opts = opts
     this.leads = new Leads(opts.base)
+    this.acts = new PageActions({ base: opts.base, target: () => this.focusedCard(), say: text => this.say(text), changed: () => this.feed.refresh(), bareKeys: false })
     this.el.className = 'pg-channels'
     this.status.className = 'pg-status'
     this.host.className = 'pg-channels-host'
@@ -84,6 +89,7 @@ export class ChannelsPage {
     this.unsubscribe()
     document.removeEventListener('keydown', this.onKey)
     clearTimeout(this.saidTimer)
+    this.acts.dispose()
     if (this.mounted) this.view.unmount()
     this.feed.stop()
   }
@@ -104,6 +110,7 @@ export class ChannelsPage {
       shuttleBase: this.opts.base,
       openCard: id => { const card = feed.cards.find(each => each.id === id || each.uid === id); if (card) open(card) },
       requestRefresh: () => feed.refresh(),
+      itemMenu: (card, anchor, point) => this.acts.menu(card, anchor, point),
       workspace: {
         isActive: false,
         returnToOrigin: () => {},
@@ -128,6 +135,12 @@ export class ChannelsPage {
         followFind: () => {},
       },
     }
+  }
+
+  /** The constitution of the line in focus, which the ⌥⌘ chords act on. */
+  private focusedCard(): KanbanCard | undefined {
+    const fiber = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.kbn-ch-item')?.dataset.fiber
+    return fiber ? this.feed.cards.find(card => (card.uid ?? card.id) === fiber) : undefined
   }
 
   /** A file opens in a window of its own; a key that names no file opens its fiber. */

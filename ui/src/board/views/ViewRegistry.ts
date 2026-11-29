@@ -131,6 +131,8 @@ export interface ViewContext {
   openCard(cardId: string): void
   /** Re-fetch the board's own feed now, rather than on the next poll. */
   requestRefresh(): void
+  /** The acts on a constitution as a menu at `anchor` (Temper, Discard, Rest, Clear question, New session); a host without them leaves it out. */
+  itemMenu?(card: KanbanCard, anchor: HTMLElement, point?: { x: number; y: number }): void
 }
 
 /** A registered view's id. */

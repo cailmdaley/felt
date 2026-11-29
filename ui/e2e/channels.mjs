@@ -92,10 +92,11 @@ try {
     // A right-click, or a finger held and lifted, opens an entry's menu; Hide takes it out of the rail.
     if (phone) await hold(page, await middle(pick(page, 'science')))
     else await pick(page, 'science').click({ button: 'right' })
-    await page.waitForFunction(() => document.querySelectorAll('[role="menuitem"]').length === 5)
-    assert.deepEqual(await page.locator('[role="menuitem"]').allTextContents(), ['Hide', 'Pin', 'Move to bottom', 'Move a thread to another channel…', 'Archive #science: its threads go to #misc'])
+    // Science has nothing unread, but posts elsewhere wait with nothing to answer: Mark all read would settle them.
+    await page.waitForFunction(() => document.querySelectorAll('[role="menuitem"]').length === 6)
+    assert.deepEqual(await page.locator('[role="menuitem"]').allTextContents(), ['Mark all read', 'Hide', 'Pin', 'Move to bottom', 'Move a thread to another channel…', 'Archive #science: its threads go to #misc'])
     await shot(page, `${name}-rail-menu`)
-    await page.locator('[role="menuitem"]', { hasText: 'Hide' }).click()
+    await page.locator('[role="menuitem"]', { hasText: /^Hide$/ }).click()
     await page.waitForFunction(() => document.querySelectorAll('.kbn-ch-pick').length === 8)
     // Jump to finds a hidden channel, marked as such.
     await page.locator('.kbn-ch-jump').fill('compo')
@@ -317,7 +318,7 @@ try {
     await page.goto(`${pathToFileURL(resolve('harness-board-dist/index.html'))}?example=channels#/channels`)
     await page.waitForFunction(() => document.querySelectorAll('.kbn-ch-pick').length === 9)
     // Every channel read, ending in cmbx.
-    for (const name of [...await page.evaluate(channels), 'cmbx']) { await pick(page, name).click(); await page.waitForTimeout(150) }
+    for (const name of [...await page.evaluate(channels), 'cmbx']) { await pick(page, name).click(); await page.waitForTimeout(500) }
     assert.equal(await page.locator('.kbn-ch-pick-unread').count(), 0, 'nothing unread once each channel is read')
     const post = async text => page.evaluate(text => {
       const board = window.__harness.channels.board, like = board.find(record => record.root === 'french') ?? board[0]

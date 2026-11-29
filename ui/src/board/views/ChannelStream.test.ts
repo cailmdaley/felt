@@ -2,8 +2,9 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import type { BoardRecord } from '../boardFeed.js'
 import { composeStream, runningIn, type Channel } from '../channels.js'
+import type { SentFile } from '../sentFiles.js'
 import { card } from '../testFixtures.js'
-import { ChannelStream } from './ChannelStream.js'
+import { ChannelStream, type ChannelStreamHost } from './ChannelStream.js'
 
 const streams: ChannelStream[] = []
 afterEach(() => {
@@ -11,51 +12,35 @@ afterEach(() => {
   streams.length = 0
   document.body.replaceChildren()
   vi.restoreAllMocks()
+  vi.useRealTimers()
 })
 
-it('ChannelStream renders posts, asks, stations, margin ink, and dispatches openCard/clearLine callbacks standalone', () => {
-  const now = Date.now()
-  const chair = card({ id: 'fam', uid: 'F', name: 'Family chair', status: 'active', workerState: 'running', runtimePhase: 'waiting', shuttleKind: 'oneshot', sessionUuid: 's1' })
-  const worker = card({ id: 'fam/sub', uid: 'S', name: 'Sub worker', orchestrator: 'F', status: 'active', workerState: 'running', runtimePhase: 'working', shuttleKind: 'oneshot', sessionUuid: 's2', ask: { text: 'Use 5σ?', at: new Date(now - 2_000).toISOString() } })
-  const channel: Channel = {
-    key: 'family:F', name: 'fam', title: 'Family chair', misc: false, seat: chair, spelling: '',
-    declarers: [], members: [chair, worker], heads: [chair], everyone: [chair, worker], families: ['F'],
-    newest: 0, waiting: true, active: now, pinned: false, hidden: 0, listed: true,
-  }
-  const records: BoardRecord[] = [
-    { id: 'r1', kind: 'post', fiber: 'S', by: { fiber: 'S' }, to: { label: 'human' }, text: 'First measurement done.', timestamp: now - 10_000, originName: 'local' },
-  ]
-  const whole = composeStream({
-    channel, records, files: [], waits: new Map(), launches: c => c.uid === 'S' ? [now - 20_000] : [],
-    cleared: new Map(), now, reachMs: 14 * 86_400_000,
-  })
+const now = Date.now()
+const chair = card({ id: 'fam', uid: 'F', name: 'Family chair', status: 'active', workerState: 'running', runtimePhase: 'waiting', shuttleKind: 'oneshot', sessionUuid: 's1' })
+const worker = card({ id: 'fam/sub', uid: 'S', name: 'Sub worker', orchestrator: 'F', status: 'active', workerState: 'running', runtimePhase: 'working', shuttleKind: 'oneshot', sessionUuid: 's2', ask: { text: 'Use 5σ?', at: new Date(now - 2_000).toISOString() } })
+const channel: Channel = {
+  key: 'family:F', name: 'fam', title: 'Family chair', misc: false, seat: chair, spelling: '',
+  declarers: [], members: [chair, worker], heads: [chair], everyone: [chair, worker], families: ['F'],
+  newest: 0, waiting: true, active: now, pinned: false, hidden: 0, listed: true,
+}
+const post = (id: string, ago: number, over: Partial<BoardRecord> = {}): BoardRecord =>
+  ({ id, kind: 'post', fiber: 'S', by: { fiber: 'S' }, to: { label: 'human' }, text: `Line ${id}.`, timestamp: now - ago, originName: 'local', ...over })
 
-  const openCard = vi.fn(), openFile = vi.fn(), clearLine = vi.fn(), onRedraw = vi.fn()
-  const stream = new ChannelStream({
-    shuttleBase: '',
-    awake: () => true,
-    openCard,
-    openFile,
-    lead: async () => undefined,
-    clearLine,
-    onRedraw,
-  })
+/** A stream drawn from `records` and `files` into the page, with `host` over a quiet default. */
+function drawn(records: BoardRecord[], { files = [], host = {}, seen, scope = channel }: { files?: SentFile[]; host?: Partial<ChannelStreamHost>; seen?: number; scope?: Channel } = {}) {
+  const whole = composeStream({ channel: scope, records, files, waits: new Map(), launches: c => c.uid === 'S' ? [now - 60_000] : [], now, reachMs: 14 * 86_400_000 })
+  const stream = new ChannelStream({ shuttleBase: '', awake: () => true, openCard: vi.fn(), openFile: vi.fn(), lead: async () => undefined, onRedraw: vi.fn(), ...host })
   streams.push(stream)
   document.body.append(stream.el)
+  if (seen !== undefined) stream.reset(seen)
+  const input = { key: scope.key, label: '#fam', whole, everyone: scope.everyone, running: runningIn(scope), waits: new Map(), records, launches: (c: { uid?: string }) => c.uid === 'S' ? [now - 60_000] : [], parentOf: () => undefined, now }
+  stream.render(input)
+  return { stream, input }
+}
 
-  stream.render({
-    key: channel.key,
-    label: '#fam',
-    whole,
-    everyone: channel.everyone,
-    running: runningIn(channel),
-    waits: new Map(),
-    records,
-    launches: c => c.uid === 'S' ? [now - 20_000] : [],
-    parentOf: () => undefined,
-    now,
-  })
-
+it('ChannelStream renders posts, asks, stations and margin ink; a post that waits on nothing is history with no ✓, and an ask\'s ✓ withdraws it', () => {
+  const openCard = vi.fn(), clearLine = vi.fn()
+  const { stream } = drawn([post('r1', 10_000, { text: 'First measurement done.' })], { host: { openCard, clearLine } })
   const items = [...stream.el.querySelectorAll<HTMLElement>('.kbn-ch-item')]
   expect(items.map(el => el.dataset.kind)).toStrictEqual(['post', 'ask'])
   expect(stream.el.querySelector('.kbn-ch-margin svg')).not.toBeNull()
@@ -64,6 +49,104 @@ it('ChannelStream renders posts, asks, stations, margin ink, and dispatches open
   items[0]!.querySelector<HTMLButtonElement>('[data-item]')!.click()
   expect(openCard).toHaveBeenCalledWith(worker, 'item:r1')
 
-  items[0]!.querySelector<HTMLButtonElement>('.kbn-ch-clear')!.click()
+  expect(items[0]!.querySelector('.kbn-ch-clear')).toBeNull()
+  const check = items[1]!.querySelector<HTMLButtonElement>('.kbn-ch-clear')!
+  expect([check.title, check.getAttribute('aria-label')]).toStrictEqual(['Clear question: withdraw ask, stays in channel', 'Clear Sub worker\'s question'])
+  check.click()
   expect(clearLine).toHaveBeenCalledTimes(1)
+  expect([clearLine.mock.calls[0][0].kind, check.disabled]).toStrictEqual(['ask', true])
+  expect(openCard).toHaveBeenCalledTimes(1)
+})
+
+it('draws Temper and Discard on a close for review, which settle it in place without opening its thread', () => {
+  const reviewed = card({ id: 'fam/cov', uid: 'C', name: 'Covariance', orchestrator: 'F', status: 'closed', column: 'awaitingReview', closedAt: new Date(now - 20_000).toISOString(), reviewMark: { note: 'Validated to 4%.', at: new Date(now - 20_000).toISOString() } })
+  const scope = { ...channel, members: [chair, reviewed], everyone: [chair, reviewed] }
+  const openCard = vi.fn(), verdict = vi.fn()
+  const { stream } = drawn([], { scope, host: { openCard, verdict } })
+  const close = stream.el.querySelector<HTMLElement>('.kbn-ch-item[data-kind="close"]')!
+  expect(close.hasAttribute('data-waiting')).toBe(true)
+  const buttons = [...close.querySelectorAll<HTMLButtonElement>('.kbn-ch-actions > .kbn-ch-verdict')]
+  expect(buttons.map(each => [each.textContent, each.dataset.verdict])).toStrictEqual([['Temper', 'tempered'], ['Discard', 'composted']])
+  buttons[0].click()
+  buttons[1].click()
+  expect(verdict.mock.calls.map(([item, target]) => [item.card.id, target])).toStrictEqual([['fam/cov', 'tempered'], ['fam/cov', 'composted']])
+  expect(openCard).not.toHaveBeenCalled()
+})
+
+it('opens a line\'s acts at a right-click on it, never its thread', () => {
+  const openCard = vi.fn(), itemMenu = vi.fn()
+  const { stream } = drawn([post('r1', 10_000)], { host: { openCard, itemMenu } })
+  const row = stream.el.querySelector<HTMLElement>('.kbn-ch-item')!
+  const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 50 })
+  row.querySelector('.kbn-ch-item-text')!.dispatchEvent(event)
+  expect(event.defaultPrevented).toBe(true)
+  expect(itemMenu).toHaveBeenCalledWith(worker, row, { x: 40, y: 50 })
+  expect(openCard).not.toHaveBeenCalled()
+})
+
+it('draws New before the first line that arrived since the reader last had the scope in sight, and puts it away when marked read', () => {
+  const records = [post('r1', 50_000), post('r2', 40_000), post('r3', 30_000, { received_at: now - 5_000 })]
+  const { stream } = drawn(records, { seen: now - 20_000 })
+  const rows = [...stream.el.children].filter(row => row.matches('.kbn-ch-item, .kbn-ch-new'))
+  expect(rows.map(row => row.classList.contains('kbn-ch-new') ? 'New' : (row as HTMLElement).querySelector<HTMLElement>('[data-item]')!.dataset.item))
+    .toStrictEqual(['item:r1', 'item:r2', 'New', 'item:r3', expect.stringMatching(/^item:ask:/)])
+  expect(stream.el.querySelector('.kbn-ch-new')!.getAttribute('role')).toBe('separator')
+  stream.clearNewDivider()
+  expect(stream.el.querySelector('.kbn-ch-new')).toBeNull()
+  // A scope never read here draws none.
+  expect(drawn(records).stream.el.querySelector('.kbn-ch-new')).toBeNull()
+})
+
+it('opens at New when what is new runs past a screen, else at the foot', () => {
+  const records = Array.from({ length: 6 }, (_, i) => post(`r${i}`, 60_000 - i * 5_000))
+  const geometry = (stream: ChannelStream, divider: number) => {
+    Object.defineProperty(stream.el, 'scrollHeight', { configurable: true, get: () => 2_000 })
+    Object.defineProperty(stream.el, 'clientHeight', { configurable: true, get: () => 400 })
+    vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(function (this: HTMLElement) { return this.classList.contains('kbn-ch-new') ? divider : 0 })
+  }
+  const tall = new ChannelStream({ shuttleBase: '', awake: () => true, openCard: vi.fn(), openFile: vi.fn(), lead: async () => undefined, onRedraw: vi.fn() })
+  streams.push(tall)
+  document.body.append(tall.el)
+  geometry(tall, 600)
+  tall.reset(now - 52_000)
+  const { input } = drawn(records)
+  tall.render(input)
+  expect([tall.el.scrollTop, tall.following]).toStrictEqual([588, false])
+  vi.restoreAllMocks()
+  const short = new ChannelStream({ shuttleBase: '', awake: () => true, openCard: vi.fn(), openFile: vi.fn(), lead: async () => undefined, onRedraw: vi.fn() })
+  streams.push(short)
+  document.body.append(short.el)
+  geometry(short, 1_800)
+  short.reset(now - 52_000)
+  short.render(input)
+  expect([short.el.scrollTop, short.following]).toStrictEqual([2_000, true])
+})
+
+it('reads what it shows once it rests: the newest arrival in sight and its files, never a passing glimpse or a hidden page', () => {
+  vi.useFakeTimers()
+  const files: SentFile[] = [{ fullPath: '/w/deck.html', basename: 'deck.html', uid: 'S', timestamp: now - 8_000 }]
+  const onSeen = vi.fn()
+  let awake = true
+  const { stream } = drawn([post('r1', 30_000)], { files, host: { onSeen, awake: () => awake }, seen: now - 60_000 })
+  // A scroll that moves on before the stream rests reads nothing.
+  vi.advanceTimersByTime(200)
+  stream.el.dispatchEvent(new Event('scroll'))
+  vi.advanceTimersByTime(200)
+  expect(onSeen).not.toHaveBeenCalled()
+  vi.advanceTimersByTime(150)
+  expect(onSeen).toHaveBeenCalledTimes(1)
+  const [{ upTo, files: read }] = onSeen.mock.calls[0]
+  expect(upTo).toBe(Math.max(now - 8_000, new Date(worker.ask!.at!).getTime()))
+  expect(read).toStrictEqual([{ key: expect.stringContaining('deck.html'), at: now - 8_000 }])
+  // Asleep (the reader over it), it reads nothing.
+  awake = false
+  stream.look()
+  vi.advanceTimersByTime(400)
+  expect(onSeen).toHaveBeenCalledTimes(1)
+  // Reset to another scope, a pending look is dropped.
+  awake = true
+  stream.look()
+  stream.reset(now)
+  vi.advanceTimersByTime(400)
+  expect(onSeen).toHaveBeenCalledTimes(1)
 })

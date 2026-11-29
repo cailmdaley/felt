@@ -58,27 +58,8 @@ export const unpinKey = (key: string, at: number): string => `pin:${key}:${at}`
 export const hideKey = (key: string, at: number): string => `hide:${key}:${at}`
 /** The dismissal record that brings a hidden channel back: every hide up to `at` stops counting. */
 export const showKey = (key: string, at: number): string => `show:${key}:${at}`
-/** The dismissal record that clears one line of a stream ({@link lineIds}) at `at`, until a later {@link unclearLineKey}. */
-export const clearLineKey = (id: string, at: number): string => `line:${at}:${id}`
-/** The dismissal record that brings a cleared line back: every clear of it up to `at` stops counting. */
-export const unclearLineKey = (id: string, at: number): string => `unline:${at}:${id}`
-
 /** A send's id: the line it is in the stream, whichever item it is drawn in. */
 export const sendId = (file: SentFile): string => `file:${file.host ?? ''}:${file.fullPath}:${file.timestamp}`
-/** The lines a clear of an item takes, one record each: every send of a file item, else the item itself. */
-export const lineIds = (item: Item): string[] => item.sends?.map(sendId) ?? [item.id]
-
-/** The lines cleared by hand, by id, with when: each whose newest clear is newer than its newest undo. */
-export function clearedLines(dismissed: readonly string[]): Map<string, number> {
-  const latest = { line: new Map<string, number>(), unline: new Map<string, number>() }
-  for (const record of dismissed) {
-    const match = /^(line|unline):(\d+):(.+)$/.exec(record)
-    if (!match) continue
-    const into = latest[match[1] as 'line' | 'unline']
-    into.set(match[3], Math.max(into.get(match[3]) ?? 0, Number(match[2])))
-  }
-  return new Map([...latest.line].filter(([id, at]) => at > (latest.unline.get(id) ?? -Infinity)))
-}
 
 /** Constitutions a channel speaks for: everything without a verdict. */
 const live = (card: KanbanCard): boolean => card.column !== 'tempered' && card.column !== 'composted'
@@ -245,8 +226,6 @@ export interface Item {
   text: string
   /** Its files, a path sent more than once at its newest send. */
   files: SentFile[]
-  /** A file item's sends not cleared, oldest first, a path sent twice in it each time: what its clear names. */
-  sends?: SentFile[]
   /** It waits on the human now. */
   waiting: boolean
   /** A waiting post's line, which the human may clear by hand. */
@@ -281,8 +260,8 @@ const LINES: Readonly<Record<string, Item['kind']>> = { asked: 'ask', post: 'pos
  * when the board says it does (`waits`); a member that waits with no such
  * line drawn (an open question, a harness prompt, a turn that could not
  * start, a close for the human's review) is its own waiting item. Every item
- * in the board's reach is drawn, as a channel in Slack holds every message,
- * save those the human cleared by hand.
+ * in the board's reach is drawn, as a channel in Slack holds every message:
+ * settling one stops it waiting and leaves it in the scrollback.
  *
  * Between the items, each thread's lives within the board's reach as
  * stations: a life starts at a launch (`launches`) while none is running, is
@@ -303,12 +282,10 @@ export function composeStream(input: {
   /** What waits on the human ({@link BoardFeed.waiting}). */
   waits: Waits
   launches: (card: KanbanCard) => readonly number[]
-  /** The lines the human cleared by hand ({@link clearedLines}), by id: none is drawn, and a file item shows only the sends not among them. */
-  cleared: ReadonlyMap<string, number>
   now: number
   reachMs: number
 }): Entry[] {
-  const { channel, records, files, waits, launches, cleared, now, reachMs } = input
+  const { channel, records, files, waits, launches, now, reachMs } = input
   const reach = now - reachMs
   const named = new Map<string, KanbanCard>()
   for (const card of channel.everyone) for (const ref of [card.uid, card.id]) if (ref && !named.has(ref)) named.set(ref, card)
@@ -365,22 +342,20 @@ export function composeStream(input: {
     if (burst) burst.files.push(file)
     else say({ kind: 'file', id: '', card, at: file.timestamp, arrived: file.timestamp, text: '', files: [file], waiting: false })
   }
-  // A clear names each line it took: a file item holds the sends not cleared, named by its first, shows a path sent twice among them at its newest, and goes when none is left.
+  // A file item is named by its first send, and shows a path sent twice in it at its newest.
   const stream: Entry[] = []
   for (const list of items.values()) for (const item of list) {
     if (item.kind === 'file') {
-      item.sends = item.files.filter(file => !cleared.has(sendId(file)))
-      if (!item.sends.length) continue
-      item.files = latestSends(item.sends, file => `${file.host ?? ''}\u0000${file.fullPath}`)
-      item.id = sendId(item.sends[0])
+      item.id = sendId(item.files[0])
+      item.files = latestSends(item.files, file => `${file.host ?? ''}\u0000${file.fullPath}`)
       item.at = item.arrived = item.files.at(-1)!.timestamp
       item.text = [...new Set(item.files.flatMap(file => file.caption?.trim() || []))].join(' · ')
-    } else if (cleared.has(item.id)) continue
+    }
     stream.push(item)
   }
   for (const card of channel.everyone) {
     const lives = livesOf(card, events.get(fiberOf(card)) ?? [])
-    // Something said in reach, cleared or not, and no launch, handoff, rest or close there: a life begun before the reach, running unless it has stopped since.
+    // Something said in reach, and no launch, handoff, rest or close there: a life begun before the reach, running unless it has stopped since.
     if (!lives.length && card.status !== 'closed' && card.column !== 'resting' && card.column !== 'roles' && items.has(fiberOf(card))) {
       lives.push({ line: `${fiberOf(card)}:0`, from: -Infinity, to: Infinity, stations: [] })
     }

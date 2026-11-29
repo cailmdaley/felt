@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { MISC, RECENT_MS, arranged, bygone, clearLineKey, clearedLines, composeChannels, composeStream, hideKey, lineIds, railOrder, reordered, runningIn, sendId, showKey, unclearLineKey, unpinKey, type Channel, type Entry, type Item } from './channels.js'
+import { MISC, RECENT_MS, arranged, bygone, composeChannels, composeStream, hideKey, railOrder, reordered, runningIn, sendId, showKey, unpinKey, type Channel, type Entry, type Item } from './channels.js'
 import type { BoardRecord, Wait } from './boardFeed.js'
 import { card } from './testFixtures.js'
 import { ThreadIndex } from './threads.js'
@@ -212,7 +212,7 @@ describe('composeStream', () => {
   const launches = new Map([['K', [now - 60 * minute]], ['B', [now - 35 * minute]]])
   const waits = new Map([['V', { id: 'r3m', at: now - 20 * minute }]])
   const stream = (over: Partial<Parameters<typeof composeStream>[0]> = {}): Entry[] =>
-    composeStream({ channel, records, files, waits, launches: card => launches.get(card.uid!) ?? [], cleared: new Map(), now, reachMs, ...over })
+    composeStream({ channel, records, files, waits, launches: card => launches.get(card.uid!) ?? [], now, reachMs, ...over })
   const said = (entries: Entry[]) => entries.map(entry => entry.kind === 'station' ? [entry.card.id, entry.what, ...entry.end ? [entry.end] : []] : [entry.card.id, entry.kind, entry.text, entry.waiting])
 
   it('holds everything addressed to the human, with its threads\' lives as stations between, oldest first', () => {
@@ -251,34 +251,13 @@ describe('composeStream', () => {
     expect(sends({ files: [...files, send('K', 'deck.html', 31, 'The final deck, fixed.')] })).toStrictEqual([['First pass.', ['deck.html']], ['The final deck, fixed. · 9σ.', ['deck.html', 'spectrum.svg']]])
   })
 
-  it('clears a file item by naming each send it showed: a send it did not name shows, and the item goes when none is left', () => {
-    const quiet = records.filter(each => each.id !== 'r7'), nulls = send('K', 'nulls.md', 28, 'The nulls.')
-    const burst = stream({ records: quiet }).find((entry): entry is Item => entry.kind === 'file' && entry.card === kappa && entry.files.length > 1)!
-    const shown = (over: Partial<Parameters<typeof composeStream>[0]>) => stream({ records: quiet, files: [...files, nulls], ...over })
-      .flatMap(entry => entry.kind === 'file' && entry.card === kappa ? [[entry.id, entry.files.map(file => file.basename)]] : [])
-    const cleared = (...dismissed: string[][]) => ({ cleared: clearedLines(dismissed.flat()) })
-    const first = lineIds(burst).map(id => clearLineKey(id, now - 27 * minute))
-    // Sent before the clear but read after it, the nulls were never seen: they show, in the burst they joined, which takes their name.
-    expect(shown(cleared(first))).toStrictEqual([[expect.any(String), ['deck.html']], [sendId(nulls), ['nulls.md']]])
-    // One device clears the burst, another the nulls; the first undoes its clear, and the nulls stay cleared.
-    const second = [clearLineKey(sendId(nulls), now - 26 * minute)], undo = lineIds(burst).map(id => unclearLineKey(id, now - 25 * minute))
-    expect(shown(cleared(first, second, undo)).at(-1)).toStrictEqual([burst.id, ['deck.html', 'spectrum.svg']])
-    expect(shown(cleared(first, second))).toHaveLength(1)
-    // The burst's first send leaving the board's reach leaves the rest cleared.
-    expect(shown({ ...cleared(first, second), reachMs: 32 * minute })).toStrictEqual([])
-  })
-
-  it('applies clears before it draws a path sent twice at its newest: the older send shows once the newer is cleared, and a ✓ names both', () => {
+  it('names a file item by its first send, and draws a path sent twice in it once, at its newest send and with the caption it was given', () => {
     const quiet = records.filter(each => each.id !== 'r7'), fixed = send('K', 'deck.html', 31)
-    const kappas = (over: Partial<Parameters<typeof composeStream>[0]> = {}) => stream({ records: quiet, files: [...files, fixed], ...over })
-      .filter((entry): entry is Item => entry.kind === 'file' && entry.card === kappa)
-    const burst = kappas().at(-1)!
-    // Sent again without a caption, the deck keeps the one it was given.
+    const kappas = stream({ records: quiet, files: [...files, fixed] }).filter((entry): entry is Item => entry.kind === 'file' && entry.card === kappa)
+    const burst = kappas.at(-1)!
+    expect(burst.id).toBe(sendId(files[1]))
     expect([burst.text, burst.files.map(file => file.timestamp)]).toStrictEqual(['The final deck. · 9σ.', [fixed.timestamp, files[2].timestamp]])
-    expect(lineIds(burst)).toStrictEqual([files[1], fixed, files[2]].map(sendId))
-    const newer = kappas({ cleared: clearedLines([clearLineKey(sendId(fixed), now)]) }).at(-1)!
-    expect(newer.files.map(file => file.timestamp)).toStrictEqual([files[1].timestamp, files[2].timestamp])
-    expect(kappas({ cleared: clearedLines(lineIds(burst).map(id => clearLineKey(id, now))) }).map(item => item.text)).toStrictEqual(['First pass.'])
+    expect(burst.at).toBe(files[2].timestamp)
   })
 
   it('gives an attached file the send of it nearest its line in time, leaving an earlier send of it its own line', () => {
@@ -327,12 +306,13 @@ describe('composeStream', () => {
     expect(kappaItem && kappaItem.kind !== 'station' && [kappaItem.waiting, kappaItem.clears]).toStrictEqual([true, undefined])
   })
 
-  it('leaves out a line the human cleared, until a later undo brings it back', () => {
-    const ids = (dismissed: string[]) => stream({ cleared: clearedLines(dismissed) }).flatMap(entry => entry.kind === 'station' ? [] : [entry.id])
-    const all = ids([]), file = all.find(id => id.startsWith('file:'))!
-    expect(ids([clearLineKey('r7', 5), clearLineKey(file, 5)])).toStrictEqual(all.filter(id => id !== 'r7' && id !== file))
-    expect(ids([clearLineKey('r7', 5), unclearLineKey('r7', 6)])).toStrictEqual(all)
-    expect(ids([clearLineKey('r7', 5), unclearLineKey('r7', 6), clearLineKey('r7', 7)])).toStrictEqual(all.filter(id => id !== 'r7'))
+  it('keeps every line in scrollback: a post that stops waiting stays, calm', () => {
+    const waiting = new Map<string, Wait>([...waits, ['K', { id: 'r7', at: now - 30 * minute, kind: 'post' }]])
+    const lines = (over: Partial<Parameters<typeof composeStream>[0]>) => stream(over).flatMap(entry => entry.kind === 'station' ? [] : [[entry.id, entry.waiting]])
+    const before = lines({ waits: waiting }), after = lines({ waits })
+    expect(after.map(([id]) => id)).toStrictEqual(before.map(([id]) => id))
+    expect(before.find(([id]) => id === 'r7')).toStrictEqual(['r7', true])
+    expect(after.find(([id]) => id === 'r7')).toStrictEqual(['r7', false])
   })
 
   it('leaves a closing post to the card\'s outcome rather than its words', () => {
@@ -388,7 +368,7 @@ describe('a thread\'s lives', () => {
   const channel = named(compose([hub, thread]), 'channel:unions')
   const record = (id: string, kind: string, fiber: string, minutes: number, over: Partial<BoardRecord> = {}): BoardRecord => ({ id, kind, fiber, by: { fiber }, timestamp: now - minutes * minute, ...over })
   const stations = (records: BoardRecord[], launches: Record<string, number[]>) =>
-    composeStream({ channel, records, files: [], waits: new Map(), launches: each => (launches[each.uid!] ?? []).map(minutes => now - minutes * minute), cleared: new Map(), now, reachMs })
+    composeStream({ channel, records, files: [], waits: new Map(), launches: each => (launches[each.uid!] ?? []).map(minutes => now - minutes * minute), now, reachMs })
       .flatMap(entry => entry.kind === 'station' ? [[entry.card.uid, entry.what, entry.line, ...entry.end ? [entry.end] : []]] : [])
 
   it('starts once per run however often its session is resumed, ticks a handoff, and starts again only after it ended', () => {

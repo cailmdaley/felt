@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, expect, it, vi } from 'vitest'
-import { DocumentSeen } from './DocumentSeen.js'
+import { DocumentSeen, markSeen, subscribeSeen, unseenSince } from './DocumentSeen.js'
 import { buildChannel } from './documents.js'
 const input = { uid: 'u', owner: 'host', name: 'Note', path: '/note.md', fiberDir: '/', body: '' }
 beforeEach(() => {
@@ -27,4 +27,21 @@ it('waits for the complete first channel and tolerates denied storage', () => {
   expect(seen.observe(loaded, loaded.documents[0].key).size).toBe(0)
   const next = buildChannel({ ...input, sent: [{ path: '/a.html', time: Date.now() + 10000 }] })
   expect(seen.observe(next, next.documents[0].key).size).toBe(1)
+})
+it('tells its listeners when a mark records something new, once per mark, and leaves a document already seen as it stood be', () => {
+  const heard = vi.fn(), stop = subscribeSeen(heard)
+  const key = 'host:/w/a.html', at = Date.now() - 60_000
+  expect(unseenSince(key, at + 1)).toBe(false)
+  markSeen([{ key, at }, { key: 'host:/w/b.html', at }])
+  expect(heard).toHaveBeenCalledTimes(1)
+  expect(unseenSince(key, at)).toBe(false)
+  // Seen again as it stood then: nothing new, nobody told.
+  markSeen([{ key, at }])
+  expect(heard).toHaveBeenCalledTimes(1)
+  // Sent again since: recorded, and told.
+  markSeen([{ key, at: Date.now() + 5_000 }])
+  expect(heard).toHaveBeenCalledTimes(2)
+  stop()
+  markSeen([{ key, at: Date.now() + 50_000 }])
+  expect(heard).toHaveBeenCalledTimes(2)
 })

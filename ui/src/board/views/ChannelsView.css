@@ -151,6 +151,15 @@ button.kbn-ch-handle:hover { color: var(--kbn-ink-soft); }
 .kbn-ch-earlier { list-style: none; flex: none; padding: 2px 20px 10px calc(var(--kbn-ch-tube) + var(--kbn-ch-gutter, 0px)); }
 .kbn-ch-earlier-more { border: 0; background: none; padding: 2px 0; cursor: pointer; font: italic var(--type-row)/var(--leading-solid) var(--font-serif); color: var(--kbn-ink-muted); }
 .kbn-ch-earlier-more:hover, .kbn-ch-earlier-more:focus-visible { color: var(--kbn-ink); }
+/* New: a hairline before the first line that arrived since this device last had the channel in sight, its word at the left,
+   clear of the margin's ink. It stands for the visit, and goes when the channel is marked read. */
+.kbn-ch-stream > .kbn-ch-new {
+  flex: none; list-style: none; display: flex; align-items: center; gap: 8px;
+  margin: 8px 20px 0 calc(var(--kbn-ch-tube) + 6px);
+  font: 600 var(--type-note)/var(--leading-solid) var(--font-serif); font-variant-caps: all-small-caps; letter-spacing: var(--track-kicker);
+  color: var(--kbn-owed-deep, var(--kbn-ink));
+}
+.kbn-ch-stream > .kbn-ch-new::after { content: ''; flex: 1; border-top: 1px solid color-mix(in srgb, var(--kbn-owed-deep, var(--kbn-ink)) 45%, transparent); }
 /* Folded by Find: a quiet line where rows folded away; the line's ink runs on through it. */
 .kbn-ch-stream > .kbn-ch-folded {
   flex: none; list-style: none; padding: 6px 0 6px calc(var(--kbn-ch-tube) + 4px);

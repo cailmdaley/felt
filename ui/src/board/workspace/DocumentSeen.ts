@@ -39,9 +39,28 @@ export class DocumentSeen {
   }
 }
 
-/** Records that the human has seen each document as it stood at `at`, as the reader does when it shows one. */
+const listeners = new Set<() => void>()
+
+/** Calls `listener` whenever {@link markSeen} records something new; returns its unsubscribe. */
+export function subscribeSeen(listener: () => void): () => void {
+  listeners.add(listener)
+  return () => { listeners.delete(listener) }
+}
+
+/**
+ * Records that the human has seen each document as it stood at `at`, as the
+ * reader does when it shows one; a document already seen as it stood then is
+ * left be. Listeners hear of it once, when anything was recorded.
+ */
 export function markSeen(files: Iterable<{ key: DocKey; at: number }>): void {
-  for (const { key, at } of files) write(PREFIX + key, Math.max(Date.now(), at))
+  let moved = false
+  for (const { key, at } of files) {
+    const before = read(PREFIX + key)
+    if (before !== undefined && at <= before) continue
+    write(PREFIX + key, Math.max(Date.now(), at))
+    moved = true
+  }
+  if (moved) for (const listener of [...listeners]) listener()
 }
 
 /**

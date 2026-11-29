@@ -388,9 +388,12 @@ it('on a phone, reads a channel only while it is the screen: it resumes on the r
   // The rail is the first screen: nothing behind it is read.
   expect([host.querySelector('.kbn-ch-layout')!.hasAttribute('data-channel'), stored.get('shuttle.channels.seen:channel:cmbx')]).toStrictEqual([false, '0'])
   host.querySelector<HTMLButtonElement>('[data-channel="channel:cmbx"]')!.click()
+  // Come to, it reads what it shows once the stream rests.
+  await settled()
   const read = Number(stored.get('shuttle.channels.seen:channel:cmbx'))
   expect(read).toBeGreaterThan(0)
   host.querySelector<HTMLButtonElement>('.kbn-ch-back')!.click()
+  await settled()
   expect(host.querySelector('.kbn-ch-layout')!.hasAttribute('data-channel')).toBe(false)
   // A leftward swipe over the rail goes back to it.
   await swipe(host.querySelector('.kbn-ch-rail')!, 300, 150)
@@ -512,9 +515,9 @@ it('draws a post to the human that waits on them gold, with what it attached as 
   expect(host.querySelector('[data-channel="channel:cmbx"]')!.hasAttribute('data-waiting')).toBe(true)
   const post = item(host, 'cmbx')
   expect([post.dataset.kind, post.hasAttribute('data-waiting'), post.querySelector('.kbn-ch-kind'), post.querySelector('.kbn-ch-item-text')?.textContent?.trim()]).toStrictEqual(['post', true, null, 'Two calls for you today.'])
-  // Every post and file line carries a clear: the waiting post's, and the expert's files'.
+  // Only what waits carries a ✓: the expert's files are history.
   expect(post.querySelector('.kbn-ch-clear')?.textContent).toBe('✓')
-  expect([...host.querySelectorAll('.kbn-ch-clear')].map(check => check.getAttribute('aria-label'))).toStrictEqual(["Clear κ × tSZ's files", "Clear cmbx chair's post"])
+  expect([...host.querySelectorAll('.kbn-ch-clear')].map(check => check.getAttribute('aria-label'))).toStrictEqual(["Mark cmbx chair's post read"])
   expect([...post.querySelectorAll('.kbn-ch-previews .uf-card')].map(file => [file.getAttribute('aria-label'), file.querySelector('.ws-thumbnail') !== null])).toStrictEqual([['Open deck.html', true]])
   expect(post.querySelector('.kbn-ch-previews .uf')!.hasAttribute('data-several')).toBe(false)
 })
@@ -533,44 +536,36 @@ it('says nothing for a closing post, its words being the outcome', async () => {
 const requestsSince = (from: number): Array<[string, string]> => vi.mocked(fetch).mock.calls.slice(from).map(([url, init]) => [String(url), init?.method ?? 'GET'])
 const LIFECYCLE = /\/api\/v1\/(transition|lifecycle|kill|dispatch)\b/
 
-it('clears a waiting post with one press of its ✓: it leaves the stream and stops waiting, two dismissals and no lifecycle request, and one undo restores both', async () => {
+it('marks a waiting post read with one press of its ✓: it stays in the stream, calm, one dismissal and no lifecycle request, and one undo makes it wait again', async () => {
   const human = { label: 'Sam' }, posted = Date.now() - 4 * minute
   const { posts } = daemon([], undefined, {}, { board: { C: [...BOARD.C, { ...record({ id: 'b5', kind: 'post', fiber: 'C', to: human, text: 'Two calls for you today.' }, 4), timestamp: posted }] }, waiting: { C: { id: 'b5', at: posted } } })
-  // The chair is active and was never closed.
-  const { host } = await mount([chair, tsz, beam])
-  expect([chair.status, chair.closedAt]).toStrictEqual(['active', undefined])
+  const { host, openFromDesk } = await mount([chair, tsz, beam])
   const from = vi.mocked(fetch).mock.calls.length
-  item(host, 'cmbx').querySelector<HTMLButtonElement>('.kbn-ch-clear')!.click()
+  const check = item(host, 'cmbx').querySelector<HTMLButtonElement>('.kbn-ch-clear')!
+  expect(check.title).toBe('Mark read: stops waiting, stays in channel')
+  check.click()
   await settle(); await settle()
   const asked = requestsSince(from)
-  expect(asked.filter(([, method]) => method === 'POST')).toStrictEqual([['/api/v1/channels/dismiss', 'POST'], ['/api/v1/channels/dismiss', 'POST']])
+  expect(asked.filter(([, method]) => method === 'POST')).toStrictEqual([['/api/v1/channels/dismiss', 'POST']])
   expect(asked.filter(([url]) => LIFECYCLE.test(url))).toStrictEqual([])
-  // The clear first, then the line: a refused line write leaves only a post that no longer waits.
-  expect(posts.slice(-2).map(([, body]) => body)).toStrictEqual([{ key: `clear:C:${posted}`, fiber: 'C' }, { key: expect.stringMatching(/^line:\d+:b5$/), fiber: 'C' }])
-  expect(item(host, 'cmbx')).toBeUndefined()
+  expect(posts.at(-1)?.[1]).toStrictEqual({ key: `clear:C:${posted}`, fiber: 'C' })
+  expect([item(host, 'cmbx').hasAttribute('data-waiting'), item(host, 'cmbx').querySelector('.kbn-ch-clear'), openFromDesk.mock.calls.length]).toStrictEqual([false, null, 0])
   expect(host.querySelector('[data-channel="channel:cmbx"]')!.hasAttribute('data-waiting')).toBe(false)
   document.querySelector<HTMLButtonElement>('.shuttle-toast .toast-undo')!.click()
   await settle(); await settle()
-  expect(posts.slice(-2).map(([, body]) => String(body.key)).sort()).toStrictEqual([`unclear:C:${posted}`, expect.stringMatching(/^unline:\d+:b5$/)])
+  expect(posts.at(-1)?.[1]).toStrictEqual({ key: `unclear:C:${posted}`, fiber: 'C' })
   expect(item(host, 'cmbx').hasAttribute('data-waiting')).toBe(true)
-  expect(host.querySelector('[data-channel="channel:cmbx"]')!.hasAttribute('data-waiting')).toBe(true)
 })
-
-it('withdraws a worker\'s waiting question with its ✓, then takes its line from the stream; a refused withdrawal leaves both', async () => {
+it('withdraws a worker\'s waiting question with its ✓ on its owner, and leaves its line in the stream', async () => {
   const { posts } = daemon()
   const { host } = await mount()
   const check = () => item(host, 'mask').querySelector<HTMLButtonElement>('.kbn-ch-clear')!
   expect(check().getAttribute('aria-label')).toBe('Clear Cluster mask\'s question')
   check().click()
   await settle(); await settle(); await settle()
-  // The question first, on its owner; its line once that has landed.
-  expect(posts.slice(-2)).toStrictEqual([
-    ['/api/v1/lifecycle', { action: 'ask-clear', fiber: 'cmbx/mask', origin: mask.originId }],
-    ['/api/v1/channels/dismiss', { key: expect.stringMatching(/^line:\d+:ask:M:\d+$/), fiber: 'M' }],
-  ])
-  expect(item(host, 'mask')).toBeUndefined()
+  expect(posts.filter(([url]) => !url.includes('/board/'))).toStrictEqual([['/api/v1/lifecycle', { action: 'ask-clear', fiber: 'cmbx/mask', origin: mask.originId }]])
+  expect(item(host, 'mask')).toBeDefined()
 })
-
 it('keeps a question and its line when its owner refuses the withdrawal', async () => {
   const { posts } = daemon(['/api/v1/lifecycle'])
   const { host } = await mount()
@@ -579,38 +574,26 @@ it('keeps a question and its line when its owner refuses the withdrawal', async 
   expect([posts.filter(([url]) => url.endsWith('/dismiss')), item(host, 'mask') !== undefined]).toStrictEqual([[], true])
 })
 
-it('clears a line that waits on no one from the stream, with e as with its ✓, and an undo brings it back', async () => {
+it('keeps a line that waits on no one as history: no ✓, and e leaves it be', async () => {
   const { posts } = daemon()
   const { view, host } = await mount()
   const files = item(host, 'tsz')
+  expect(files.querySelector('.kbn-ch-clear')).toBeNull()
   files.querySelector<HTMLElement>('.kbn-ch-who')!.focus()
+  expect(view.keydown(new KeyboardEvent('keydown', { key: 'e' }))).toBe(false)
+  await settle()
+  expect([posts.filter(([url]) => url.endsWith('/dismiss')), item(host, 'tsz').isConnected]).toStrictEqual([[], true])
+})
+it('marks the waiting post in focus read with e, keeping it and its focus', async () => {
+  const human = { label: 'Sam' }, posted = Date.now() - 4 * minute
+  daemon([], undefined, {}, { board: { C: [...BOARD.C, { ...record({ id: 'b5', kind: 'post', fiber: 'C', to: human, text: 'Two calls for you today.' }, 4), timestamp: posted }] }, waiting: { C: { id: 'b5', at: posted } } })
+  const { view, ctx, host } = await mount([chair, tsz, beam])
+  host.querySelector<HTMLElement>('[data-item="item:b5"]')!.focus()
   expect(view.keydown(new KeyboardEvent('keydown', { key: 'e' }))).toBe(true)
   await settle(); await settle()
-  // The clear names each send the item showed, one record each.
-  expect(posts.slice(-3).map(([, body]) => [body.fiber, String(body.key).replace(/^line:\d+:/, '')])).toStrictEqual(SENT.map(file => ['T', `file:local:${file.fullPath}:${file.timestamp}`]))
-  expect(item(host, 'tsz')).toBeUndefined()
-  document.querySelector<HTMLButtonElement>('.shuttle-toast .toast-undo')!.click()
-  await settle(); await settle()
-  expect(posts.slice(-3).map(([, body]) => String(body.key).replace(/^unline:\d+:/, ''))).toStrictEqual(SENT.map(file => `file:local:${file.fullPath}:${file.timestamp}`))
-  expect(item(host, 'tsz')).toBeDefined()
+  const now = host.querySelector<HTMLElement>('[data-item="item:b5"]')!
+  expect([ctx.workspace!.board.waiting.has('C'), now.isConnected, document.activeElement === now]).toStrictEqual([false, true, true])
 })
-
-it('keeps the keys going after a clear: the line after it takes the focus, found again when it is drawn anew', async () => {
-  const human = { label: 'Sam' }
-  // Two posts of the chair's a minute apart: the second is grouped under the first, and takes a head once the first leaves.
-  daemon([], undefined, {}, { board: { C: [...BOARD.C, record({ id: 'g1', kind: 'post', fiber: 'C', to: human, text: 'First.' }, 8), record({ id: 'g2', kind: 'post', fiber: 'C', to: human, text: 'Second.' }, 7)] } })
-  const { view, host } = await mount([chair, tsz, beam])
-  const second = host.querySelector<HTMLElement>('[data-item="item:g2"]')!.closest<HTMLElement>('.kbn-ch-item')!
-  expect(second.hasAttribute('data-grouped')).toBe(true)
-  host.querySelector<HTMLElement>('[data-item="item:g1"]')!.focus()
-  expect(view.keydown(new KeyboardEvent('keydown', { key: 'e' }))).toBe(true)
-  await settle(); await settle()
-  const now = host.querySelector<HTMLElement>('[data-item="item:g2"]')!
-  expect(now.closest('.kbn-ch-item')!.hasAttribute('data-grouped')).toBe(false)
-  expect(document.activeElement).toBe(now)
-  expect(now.isConnected).toBe(true)
-})
-
 it('hides a channel and does nothing else: one write, the dismissal, and no lifecycle request', async () => {
   daemon()
   const { host } = await mount()
@@ -701,69 +684,6 @@ it('redraws a file sent again: its card says when it last came', async () => {
   expect(age()).toBe('10m ago')
 })
 
-it('keeps the undo of a waiting post\'s clear when the line could not be taken from the stream', async () => {
-  const human = { label: 'Sam' }, posted = Date.now() - 4 * minute
-  const { posts } = daemon([], undefined, {}, { board: { C: [...BOARD.C, { ...record({ id: 'b5', kind: 'post', fiber: 'C', to: human, text: 'Two calls for you today.' }, 4), timestamp: posted }] }, waiting: { C: { id: 'b5', at: posted } } })
-  const answer = vi.mocked(fetch).getMockImplementation()!
-  vi.mocked(fetch).mockImplementation(async (url, init) =>
-    init?.method === 'POST' && String(JSON.parse(String(init.body)).key).startsWith('line:') ? new Response('{"error":"disk full"}', { status: 422 }) : answer(url, init))
-  const { host } = await mount([chair, tsz, beam])
-  item(host, 'cmbx').querySelector<HTMLButtonElement>('.kbn-ch-clear')!.click()
-  await settle(); await settle()
-  expect([item(host, 'cmbx').hasAttribute('data-waiting'), host.querySelector('.kbn-ch-note')!.textContent]).toStrictEqual([false, "cmbx chair's line could not be taken from the stream; it no longer waits."])
-  document.querySelector<HTMLButtonElement>('.shuttle-toast .toast-undo')!.click()
-  await settle(); await settle()
-  // The undo takes back what was written: the clear, and no line.
-  expect(posts.at(-1)?.[1]).toStrictEqual({ key: `unclear:C:${posted}`, fiber: 'C' })
-  expect(posts.some(([, body]) => String(body.key).startsWith('unline:'))).toBe(false)
-  expect(item(host, 'cmbx').hasAttribute('data-waiting')).toBe(true)
-})
-
-it('clears a waiting post again after an undo while its first clear is still being written: the second clear waits for it, and the post stops waiting', async () => {
-  const human = { label: 'Sam' }, posted = Date.now() - 4 * minute
-  const { posts } = daemon([], undefined, {}, { board: { C: [...BOARD.C, { ...record({ id: 'b5', kind: 'post', fiber: 'C', to: human, text: 'Two calls for you today.' }, 4), timestamp: posted }] }, waiting: { C: { id: 'b5', at: posted } } })
-  // The first clear's write hangs until it is let go.
-  const answer = vi.mocked(fetch).getMockImplementation()!
-  let land = (): void => {}
-  const held = new Promise<void>(resolve => { land = resolve })
-  vi.mocked(fetch).mockImplementation(async (url, init) => {
-    const response = answer(url, init)
-    return init?.method === 'POST' && String(JSON.parse(String(init.body)).key) === `clear:C:${posted}` ? held.then(() => response) : response
-  })
-  const { ctx, host } = await mount([chair, tsz, beam])
-  item(host, 'cmbx').querySelector<HTMLButtonElement>('.kbn-ch-clear')!.click()
-  await settle()
-  document.querySelector<HTMLButtonElement>('.shuttle-toast .toast-undo')!.click()
-  await settle()
-  item(host, 'cmbx').querySelector<HTMLButtonElement>('.kbn-ch-clear')!.click()
-  await settle()
-  land()
-  for (let n = 0; n < 6; n++) await settle()
-  const keys = posts.map(([, body]) => String(body.key)).filter(key => /^(un)?clear:C:/.test(key))
-  expect(keys.slice(0, 2)).toStrictEqual([`clear:C:${posted}`, `unclear:C:${posted}`])
-  expect(keys.length === 3 && Number(keys[2].split(':')[2]) > posted).toBe(true)
-  expect([item(host, 'cmbx'), ctx.workspace!.board.waiting.has('C')]).toStrictEqual([undefined, false])
-})
-
-it('clears an old post by what waits now once its earlier clear and undo have landed, leaving a newer wait be', async () => {
-  const human = { label: 'Sam' }, posted = Date.now() - 4 * minute
-  const { posts } = daemon([], undefined, {}, { board: { C: [...BOARD.C, { ...record({ id: 'b5', kind: 'post', fiber: 'C', to: human, text: 'Two calls for you today.' }, 4), timestamp: posted }] }, waiting: { C: { id: 'b5', at: posted } } })
-  const { ctx, host } = await mount([chair, tsz, beam])
-  item(host, 'cmbx').querySelector<HTMLButtonElement>('.kbn-ch-clear')!.click()
-  await settle(); await settle()
-  document.querySelector<HTMLButtonElement>('.shuttle-toast .toast-undo')!.click()
-  for (let n = 0; n < 4; n++) await settle()
-  // The chair asks since: what waits is its question, not the post.
-  const board = ctx.workspace!.board as unknown as { lines: Map<string, { id: string; at: number }>; settle(): boolean; changed(): void }
-  board.lines.set('C', { id: 'q1', at: Date.now() })
-  board.settle(); board.changed(); await settle()
-  const from = posts.length
-  ;[...host.querySelectorAll<HTMLElement>('.kbn-ch-item')].find(each => each.querySelector('[data-item="item:b5"]'))!.querySelector<HTMLButtonElement>('.kbn-ch-clear')!.click()
-  for (let n = 0; n < 4; n++) await settle()
-  expect(posts.slice(from).map(([, body]) => String(body.key)).filter(key => key.startsWith('clear:'))).toStrictEqual([])
-  expect(ctx.workspace!.board.waiting.get('C')?.id).toBe('q1')
-})
-
 it('leads each fiber\'s newest close with its tapestry, the channel\'s newest as a page and the rest as cards, reckoned before it is read, and nothing where there is none', async () => {
   const human = { label: 'Sam' }
   const cov = card({ id: 'cmbx/cov', uid: 'V', name: 'Covariance', orchestrator: 'C', column: 'tempered', status: 'closed', closedAt: at(20), outcome: 'Validated.' })
@@ -827,66 +747,6 @@ it('keeps a tapestry\'s slot as it last stood while its owner cannot say whether
   answer = null
   await redraw('Covariance, blip again')
   expect(slot()).toBeNull()
-})
-
-it('takes from the stream the sends whose clear was written, and its undo brings back only those', async () => {
-  const { posts } = daemon()
-  const answer = vi.mocked(fetch).getMockImplementation()!
-  vi.mocked(fetch).mockImplementation(async (url, init) =>
-    init?.method === 'POST' && String(JSON.parse(String(init.body)).key).endsWith('nulls.md:' + SENT[2].timestamp) ? new Response('{"error":"disk full"}', { status: 422 }) : answer(url, init))
-  const { host } = await mount()
-  item(host, 'tsz').querySelector<HTMLButtonElement>('.kbn-ch-clear')!.click()
-  await settle(); await settle()
-  expect([...item(host, 'tsz').querySelectorAll<HTMLElement>('.uf-card')].map(card => card.getAttribute('aria-label'))).toStrictEqual(['Open nulls.md'])
-  document.querySelector<HTMLButtonElement>('.shuttle-toast .toast-undo')!.click()
-  await settle(); await settle()
-  expect(posts.filter(([, body]) => String(body.key).startsWith('unline:')).map(([, body]) => String(body.key).replace(/^unline:\d+:/, ''))).toStrictEqual(SENT.slice(0, 2).map(file => `file:local:${file.fullPath}:${file.timestamp}`))
-  expect(item(host, 'tsz').querySelectorAll('.uf-card')).toHaveLength(3)
-})
-
-it('writes a clear\'s records a few at a time, offers its undo at once, and an undo mid-way writes back what was written and never writes the rest', async () => {
-  const many: SentFile[] = Array.from({ length: 7 }, (_, i) => ({ fullPath: `/w/tsz/plot-${i}.png`, basename: `plot-${i}.png`, uid: 'T', host: 'local', timestamp: Date.now() - (20 - i) * minute }))
-  const { posts } = daemon()
-  const answer = vi.mocked(fetch).getMockImplementation()!
-  // In flight and at most in flight, the clear's records and the undo's apart.
-  const flying = { line: 0, unline: 0 }, peak = { line: 0, unline: 0 }
-  const held: Array<() => void> = []
-  vi.mocked(fetch).mockImplementation(async (url, init) => {
-    if (init?.method !== 'POST') return answer(url, init)
-    const kind = String(JSON.parse(String(init.body)).key).split(':')[0] as keyof typeof flying
-    flying[kind]++; peak[kind] = Math.max(peak[kind], flying[kind])
-    await new Promise<void>(resolve => held.push(resolve))
-    flying[kind]--
-    return answer(url, init)
-  })
-  const { host } = await mount(undefined, undefined, many)
-  item(host, 'tsz').querySelector<HTMLButtonElement>('.kbn-ch-clear')!.click()
-  await settle()
-  expect([item(host, 'tsz'), flying.line, document.querySelector('.shuttle-toast .toast-undo') !== null]).toStrictEqual([undefined, 4, true])
-  // Two land; the undo comes while the next two are on their way.
-  held.splice(0, 2).forEach(release => release())
-  await settle(); await settle()
-  document.querySelector<HTMLButtonElement>('.shuttle-toast .toast-undo')!.click()
-  expect(item(host, 'tsz')).toBeDefined()
-  while (held.length) { held.splice(0).forEach(release => release()); await settle(); await settle() }
-  expect(peak).toStrictEqual({ line: 4, unline: 4 })
-  const keys = posts.map(([, body]) => String(body.key)), named = (prefix: string) => keys.filter(key => key.startsWith(prefix)).map(key => key.replace(/^\w+:\d+:/, '')).sort()
-  // The two that landed made way for two more: six were sent before the undo, each is written back, and the last was never written.
-  expect(named('line:')).toStrictEqual(many.slice(0, 6).map(file => `file:local:${file.fullPath}:${file.timestamp}`).sort())
-  expect(named('unline:')).toStrictEqual(named('line:'))
-  expect(item(host, 'tsz').querySelectorAll('.uf-card')).toHaveLength(7)
-})
-
-it('names in its ✓ a send brought back on another device, though the item draws the same', async () => {
-  const older = { ...SENT[1], timestamp: Date.now() - 14.5 * minute }, id = `file:local:${older.fullPath}:${older.timestamp}`
-  const kept = { dismissed: [`line:${Date.now() - 5 * minute}:${id}`] }
-  const { posts } = daemon([], undefined, {}, kept)
-  const { view, ctx } = await mount(undefined, undefined, [older, ...SENT])
-  kept.dismissed.push(`unline:${Date.now() - minute}:${id}`)
-  view.refresh(ctx); await settle(); await settle()
-  item(document.body, 'tsz').querySelector<HTMLButtonElement>('.kbn-ch-clear')!.click()
-  await settle(); await settle()
-  expect(posts.map(([, body]) => String(body.key).replace(/^line:\d+:/, ''))).toContain(id)
 })
 
 const menuItem = async (label: string) => {
@@ -1106,4 +966,104 @@ it('has an empty Find follow to the channel the rail opens, so its chip names it
   view.keydown(new KeyboardEvent('keydown', { key: 'j' }))
   expect(followFind).toHaveBeenCalledOnce()
   expect(view.findScope()?.chip).toBe(`in #${shown(host)}`)
+})
+
+const SEEN_CMBX = 'shuttle.channels.seen:channel:cmbx', SEEN_VAN = 'shuttle.channels.seen:channel:van'
+
+it('reads what the stream shows once it rests: the channel\'s seen mark moves up, and its files are read, the head\'s unread dot with them', async () => {
+  const plan: SentFile = { fullPath: '/w/plan.md', basename: 'plan.md', uid: 'C', host: 'local', timestamp: Date.now() - 6 * minute }
+  const stored = new Map([[SEEN_CMBX, String(Date.now() - 60 * minute)], ['shuttle.workspace.document-seen-baseline', '0']])
+  daemon([], stored)
+  const { view, ctx, host } = await mount(undefined, undefined, [...SENT, plan])
+  const { unseenSince } = await import('../workspace/DocumentSeen.js')
+  const feeds = (ctx.workspace as unknown as { feeds: { files: (card: { uid?: string }) => unknown[] } }).feeds
+  feeds.files = each => each.uid === 'C' ? [{ key: 'local:/w/plan.md', name: 'plan.md', at: plan.timestamp, unread: unseenSince('local:/w/plan.md', plan.timestamp) }] : []
+  ctx.response = board([{ ...chair, modifiedAt: new Date().toISOString() }, tsz, mask, beam, van, notes])
+  view.refresh(ctx); await settle()
+  const count = host.querySelector<HTMLElement>('.kbn-ch-pages [data-part="sends"]')!
+  expect(count.hasAttribute('data-unread')).toBe(true)
+  await settled()
+  // The newest line in sight is the chair's file, sent six minutes ago.
+  expect(Number(stored.get(SEEN_CMBX))).toBe(plan.timestamp)
+  expect(Number(stored.get('shuttle.workspace.document-seen:local:/w/plan.md'))).toBeGreaterThanOrEqual(plan.timestamp)
+  expect(stored.has('shuttle.workspace.document-seen:local:/w/tsz/spectrum.svg')).toBe(true)
+  expect(count.hasAttribute('data-unread')).toBe(false)
+  // Nothing new since: the rail's ring for the channel being read is gone.
+  expect(host.querySelector('[data-channel="channel:cmbx"] .kbn-ch-pick-unread')).toBeNull()
+})
+
+it('draws New before what arrived since this device last read the channel, keeps it for the visit, and Escape marks the channel read', async () => {
+  const stored = new Map([[SEEN_CMBX, String(Date.now() - 16 * minute)], [SEEN_VAN, String(Date.now() - 60 * minute)]])
+  daemon([], stored)
+  const { view, host } = await mount()
+  const divider = () => host.querySelector<HTMLElement>('.kbn-ch-stream > .kbn-ch-new')
+  expect(divider()?.textContent).toBe('New')
+  expect((divider()!.nextElementSibling as HTMLElement).dataset.slug).toBe('tsz')
+  expect((divider()!.previousElementSibling as HTMLElement).dataset.slug).toBe('mask')
+  // Reading moves the seen mark, and New stands until the visit ends.
+  await settled()
+  expect(divider()).not.toBeNull()
+  const before = Date.now()
+  expect(view.keydown(new KeyboardEvent('keydown', { key: 'Escape' }))).toBe(true)
+  expect([divider(), Number(stored.get(SEEN_CMBX)) >= before, Number(stored.get(SEEN_VAN)) < before]).toStrictEqual([null, true, true])
+  // Shift-Escape marks every channel read.
+  expect(view.keydown(new KeyboardEvent('keydown', { key: 'Escape', shiftKey: true }))).toBe(true)
+  expect(Number(stored.get(SEEN_VAN))).toBeGreaterThanOrEqual(before)
+  expect(document.querySelector('.shuttle-toast')?.textContent).toContain('Marked all channels read.')
+})
+
+it('offers Mark as read and Mark all read in a channel\'s menu while something in it is unread, and neither once nothing is', async () => {
+  const stored = new Map([[SEEN_VAN, String(Date.now() - 60 * minute)]])
+  daemon([], stored)
+  const { host } = await mount()
+  const labels = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].map(each => each.textContent)
+  const menuOf = async (name: string) => {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    const pick = [...host.querySelectorAll<HTMLButtonElement>('.kbn-ch-pick')].find(el => el.querySelector('.kbn-ch-pick-name')?.textContent === name)!
+    pick.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 30 }))
+    await settle()
+  }
+  await menuOf('van')
+  expect(labels().slice(0, 3)).toStrictEqual(['Mark as read', 'Mark all read', 'Hide'])
+  const before = Date.now()
+  await menuItem('Mark as read')
+  expect(Number(stored.get(SEEN_VAN))).toBeGreaterThanOrEqual(before)
+  await menuOf('van')
+  expect(labels()[0]).toBe('Hide')
+})
+
+it('gives a close for review its verdict in place: Temper and Discard write the transition and open nothing, and the close stays in the stream', async () => {
+  const cov = card({ id: 'cmbx/cov', uid: 'V', name: 'Covariance', orchestrator: 'C', column: 'awaitingReview', status: 'closed', closedAt: at(40), outcome: 'Validated.', reviewMark: { note: 'Agrees to 4%.', at: at(40) } })
+  const { posts } = daemon()
+  const { ctx, host, openFromDesk } = await mount([chair, tsz, mask, beam, cov])
+  const verdicts = () => [...item(host, 'cov').querySelectorAll<HTMLButtonElement>('.kbn-ch-actions > .kbn-ch-verdict')]
+  expect(verdicts().map(each => [each.textContent, each.dataset.verdict])).toStrictEqual([['Temper', 'tempered'], ['Discard', 'composted']])
+  verdicts()[0].click()
+  await settle(); await settle()
+  expect(posts.filter(([url]) => !url.includes('/board/'))).toStrictEqual([['/api/v1/transition', { fiber_id: 'cmbx/cov', target: 'tempered', origin: cov.originId }]])
+  expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('/api/v1/go'))).toBe(false)
+  expect([openFromDesk.mock.calls.length, vi.mocked(ctx.requestRefresh).mock.calls.length > 0, item(host, 'cov').isConnected]).toStrictEqual([0, true, true])
+  expect(document.querySelector('.shuttle-toast')?.textContent).toContain('Tempered cov.')
+})
+
+it('gives a refused verdict its button back and says why', async () => {
+  const cov = card({ id: 'cmbx/cov', uid: 'V', name: 'Covariance', orchestrator: 'C', column: 'awaitingReview', status: 'closed', closedAt: at(40), outcome: 'Validated.', reviewMark: { note: 'Agrees to 4%.', at: at(40) } })
+  daemon(['/api/v1/transition'])
+  const { host } = await mount([chair, tsz, mask, beam, cov])
+  const discard = item(host, 'cov').querySelector<HTMLButtonElement>('[data-verdict="composted"]')!
+  discard.click()
+  expect(discard.disabled).toBe(true)
+  await settle(); await settle()
+  expect([discard.disabled, host.querySelector('.kbn-ch-note')!.textContent]).toStrictEqual([false, expect.stringContaining('Discard failed on cov')])
+})
+
+it('opens a line\'s acts at a right-click on it, where its host offers them, never its thread', async () => {
+  daemon()
+  const { ctx, host, openFromDesk } = await mount()
+  const itemMenu = vi.fn()
+  ;(ctx as { itemMenu?: unknown }).itemMenu = itemMenu
+  const row = item(host, 'mask')
+  row.querySelector('.kbn-ch-item-text')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 30, clientY: 40 }))
+  expect(itemMenu).toHaveBeenCalledWith(mask, row, { x: 30, y: 40 })
+  expect(openFromDesk).not.toHaveBeenCalled()
 })

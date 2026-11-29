@@ -17,13 +17,13 @@ describe('post', () => {
     row.querySelector<HTMLElement>('.kbn-ch-item-text')!.click()
     expect(open).toHaveBeenCalledTimes(1)
   })
-  it('names its office and what it asks, and carries its clear and its previews', () => {
+  it('names its office and what it asks, and carries what settles it and its previews', () => {
     const clear = document.createElement('button'), previews = document.createElement('div')
     const asked = item({ kind: 'ask', line: 'T:0', waiting: true, card: card({ id: 'cmbx/tsz', uid: 'T', name: 'tSZ', shuttleRole: 'cmbx-expert' }) })
-    const row = post(asked, { now, dot: document.createElement('button'), open: () => {}, clear, previews })
+    const row = post(asked, { now, dot: document.createElement('button'), open: () => {}, actions: [clear], previews })
     expect([...row.querySelectorAll('.kbn-ch-item-head > *')].map(part => part.textContent)).toStrictEqual(['tsz', 'cmbx-expert', 'asks', '2m ago', ''])
     expect([row.dataset.line, row.hasAttribute('data-waiting'), row.querySelector('.kbn-ch-who')!.getAttribute('aria-label')]).toStrictEqual(['T:0', true, 'tsz asks'])
-    expect([row.querySelector('.kbn-ch-item-head')!.lastElementChild === clear, row.querySelector('.kbn-ch-item-body')!.lastElementChild === previews]).toStrictEqual([true, true])
+    expect([row.querySelector('.kbn-ch-item-head > .kbn-ch-actions')!.lastElementChild === clear, row.querySelector('.kbn-ch-item-body')!.lastElementChild === previews]).toStrictEqual([true, true])
   })
 })
 

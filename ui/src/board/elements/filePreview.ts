@@ -160,15 +160,16 @@ export class PageCard {
 /** An open list of files: its close, and its rows drawn anew from the files as they stand now. */
 export interface OpenFileList { close(): void; update(files: readonly UnfoldFile[], current?: DocKey): void }
 
-/** Files as a list under `anchor`, newest first, each row opening its file; `current` marks the one being read. */
-export function openFileList(anchor: HTMLElement, files: readonly UnfoldFile[], open: (key: DocKey) => void, current?: DocKey): OpenFileList {
+/** Files as a list under `anchor`, newest first, each row opening its file; `current` marks the one being read. With `onMarkAllRead`, a list holding an unread file leads with Mark all read. */
+export function openFileList(anchor: HTMLElement, files: readonly UnfoldFile[], open: (key: DocKey) => void, current?: DocKey, onMarkAllRead?: () => void): OpenFileList {
   const rows = (files: readonly UnfoldFile[], current?: DocKey): ConversationAction[] => {
     const now = Date.now()
-    return [...files].sort((a, b) => (b.at ?? -Infinity) - (a.at ?? -Infinity)).map(file => {
+    const markAll: ConversationAction[] = onMarkAllRead && files.some(file => file.unread) ? [{ label: 'Mark all read', run: onMarkAllRead }] : []
+    return [...markAll, ...[...files].sort((a, b) => (b.at ?? -Infinity) - (a.at ?? -Infinity)).map(file => {
       const content = fileRow(file, now)
       content.toggleAttribute('data-current', file.key === current)
       return { label: file.caption ? `${file.name}: ${file.caption}` : file.name, content, run: () => open(file.key) }
-    })
+    })]
   }
   const menu = openActionMenu(anchor, rows(files, current), `${files.length} ${files.length === 1 ? 'file' : 'files'}`, undefined, true)
   // Drawn anew only when what it lists has changed, so a row under the pointer or the keys stays put.
