@@ -169,8 +169,8 @@ func claudeTranscript(t *testing.T, env *sysenv.Env) string {
 // A Claude Code worker is told once per level, at 350k and 400k tokens, what
 // its context is and what to do next; the turns after a level stay quiet.
 func TestClaudeWorkerHandoffNudges(t *testing.T) {
-	soft := "Context is ~362k tokens (soft threshold 350k). Look for a natural point to update `## Status` and run `shuttle handoff`."
-	hard := "Context is ~412k tokens (hard threshold 400k). Finish your current step, update `## Status`, commit, and run `shuttle handoff`."
+	soft := "Context is ~362k tokens (soft threshold 350k). At a natural pause, update `## Status`, post the human one line on what the next session picks up, and, once they agree if they are talking with you, run `shuttle handoff`."
+	hard := "Context is ~412k tokens (hard threshold 400k). Finish your current step, update `## Status`, commit, and post the human one line on what the next session picks up (`shuttle post`). If the human is talking with you, tell them in chat and wait for their word before you run `shuttle handoff`."
 	cases := []struct {
 		name  string
 		env   map[string]string
@@ -179,10 +179,10 @@ func TestClaudeWorkerHandoffNudges(t *testing.T) {
 	}{
 		{"defaults", nil, []int{100_000, 349_999, 362_000, 360_000, 380_000, 412_000, 410_000, 900_000}, []string{"", "", soft, "", "", hard, "", ""}},
 		{"both crossed in one turn", nil, []int{412_000, 412_000, 412_000}, []string{
-			"Context is ~412k tokens (soft threshold 350k). Look for a natural point to update `## Status` and run `shuttle handoff`.", hard, ""}},
+			"Context is ~412k tokens (soft threshold 350k). At a natural pause, update `## Status`, post the human one line on what the next session picks up, and, once they agree if they are talking with you, run `shuttle handoff`.", hard, ""}},
 		{"token overrides", map[string]string{"SHUTTLE_HANDOFF_TOKENS": "1500", "SHUTTLE_HANDOFF_HARD_TOKENS": "200000"}, []int{1_000, 2_000, 150_000, 210_000, 362_000}, []string{"",
-			"Context is ~2k tokens (soft threshold 1.5k). Look for a natural point to update `## Status` and run `shuttle handoff`.", "",
-			"Context is ~210k tokens (hard threshold 200k). Finish your current step, update `## Status`, commit, and run `shuttle handoff`.", ""}},
+			"Context is ~2k tokens (soft threshold 1.5k). At a natural pause, update `## Status`, post the human one line on what the next session picks up, and, once they agree if they are talking with you, run `shuttle handoff`.", "",
+			"Context is ~210k tokens (hard threshold 200k). Finish your current step, update `## Status`, commit, and post the human one line on what the next session picks up (`shuttle post`). If the human is talking with you, tell them in chat and wait for their word before you run `shuttle handoff`.", ""}},
 		{"hard below soft disables", map[string]string{"SHUTTLE_HANDOFF_TOKENS": "500000"}, []int{362_000, 600_000}, []string{"", ""}},
 		{"invalid override disables", map[string]string{"SHUTTLE_HANDOFF_HARD_TOKENS": "lots"}, []int{412_000}, []string{""}},
 	}

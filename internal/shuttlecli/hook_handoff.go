@@ -240,9 +240,9 @@ func claudeUsageIn(lines [][]byte) (*handoffUsage, bool) {
 func claudeHandoffNotice(tokens, threshold float64, level string) string {
 	limit := strconv.FormatFloat(math.Round(threshold/100)/10, 'f', -1, 64) + "k"
 	if level == "hard" {
-		return fmt.Sprintf("Context is ~%.0fk tokens (hard threshold %s). Finish your current step, update `## Status`, commit, and run `shuttle handoff`.", tokens/1000, limit)
+		return fmt.Sprintf("Context is ~%.0fk tokens (hard threshold %s). Finish your current step, update `## Status`, commit, and post the human one line on what the next session picks up (`shuttle post`). If the human is talking with you, tell them in chat and wait for their word before you run `shuttle handoff`.", tokens/1000, limit)
 	}
-	return fmt.Sprintf("Context is ~%.0fk tokens (soft threshold %s). Look for a natural point to update `## Status` and run `shuttle handoff`.", tokens/1000, limit)
+	return fmt.Sprintf("Context is ~%.0fk tokens (soft threshold %s). At a natural pause, update `## Status`, post the human one line on what the next session picks up, and, once they agree if they are talking with you, run `shuttle handoff`.", tokens/1000, limit)
 }
 
 func handoffNotice(usage handoffUsage, level string) string {
