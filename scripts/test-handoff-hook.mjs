@@ -39,9 +39,9 @@ test("a Claude worker is nudged once per level at 350k and 400k; other Claude se
     };
     assert.equal(say(2_000_000, {}), "", "outside a worker");
     assert.equal(say(349_999), "");
-    assert.match(say(362_000), /^Context is ~362k tokens \(soft threshold 350k\)\. .*`shuttle handoff`\.$/);
+    assert.match(say(362_000), /^Context is at 362,000 tokens \(window unknown\)\. If the human is in conversation with you, ask them/);
     assert.equal(say(360_000), "");
-    assert.match(say(412_000), /^Context is ~412k tokens \(hard threshold 400k\)\. Finish your current step/);
+    assert.match(say(412_000), /^HARD CONTEXT LIMIT: take on no new work beyond what the human asks\. Context is at 412,000 tokens/);
     assert.equal(say(410_000), "");
   } finally { f.cleanup(); }
 });

@@ -28,6 +28,6 @@ export function nextHandoff(usage, sent, thresholds = handoffThresholds()) {
 export function handoffMessage(usage, level) {
   const window = Number.isFinite(usage.contextWindow) && usage.contextWindow > 0 ? usage.contextWindow : null;
   const percent = window ? `${(100 * usage.tokens / window).toFixed(1)}% of the window` : "window unknown";
-  const instruction = `Context is at ${Math.round(usage.tokens).toLocaleString("en-US")} tokens (${percent}). Bring your handoff surfaces current now — your fiber's \`## Status\` (and report, if you keep one), commits — then hand off: a shuttle worker runs \`shuttle handoff <fiber>\`; a confer worker ends its reply with \`HANDOFF: <fiber or none>\` and stops; an interactive session tells the human it's time to hand off.`;
-  return level === "hard" ? `HARD CONTEXT LIMIT: stop taking on work; finish only the durable handoff. ${instruction}` : instruction;
+  const instruction = `Context is at ${Math.round(usage.tokens).toLocaleString("en-US")} tokens (${percent}). If the human is in conversation with you, ask them in chat whether to hand off, and keep working until they answer. Otherwise bring your fiber's \`## Status\` and commits current, then hand off: a shuttle worker runs \`shuttle handoff <fiber>\`; a confer worker ends its reply with \`HANDOFF: <fiber or none>\` and stops.`;
+  return level === "hard" ? `HARD CONTEXT LIMIT: take on no new work beyond what the human asks. ${instruction}` : instruction;
 }

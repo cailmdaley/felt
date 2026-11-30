@@ -115,9 +115,6 @@ func (a *app) runHandoffHook(in io.Reader, out io.Writer) error {
 			return closeErr
 		}
 		notice := handoffNotice(*usage, level)
-		if usage.Harness == "claude" {
-			notice = claudeHandoffNotice(usage.Tokens, threshold, level)
-		}
 		line, err := encodeJSONLine(sessionEnvelope{HookSpecificOutput: sessionInner{HookEventName: input.Event, AdditionalContext: notice}})
 		if err != nil {
 			return err
@@ -235,16 +232,6 @@ func claudeUsageIn(lines [][]byte) (*handoffUsage, bool) {
 	return nil, false
 }
 
-// claudeHandoffNotice states a Claude worker's context and threshold, then the
-// next step.
-func claudeHandoffNotice(tokens, threshold float64, level string) string {
-	limit := strconv.FormatFloat(math.Round(threshold/100)/10, 'f', -1, 64) + "k"
-	if level == "hard" {
-		return fmt.Sprintf("Context is ~%.0fk tokens (hard threshold %s). Finish your current step, update `## Status`, commit, and post the human one line on what the next session picks up (`shuttle post`). If the human is talking with you, tell them in chat and wait for their word before you run `shuttle handoff`.", tokens/1000, limit)
-	}
-	return fmt.Sprintf("Context is ~%.0fk tokens (soft threshold %s). At a natural pause, update `## Status`, post the human one line on what the next session picks up, and, once they agree if they are talking with you, run `shuttle handoff`.", tokens/1000, limit)
-}
-
 func handoffNotice(usage handoffUsage, level string) string {
 	percent := "window unknown"
 	if usage.ContextWindow > 0 {
@@ -254,9 +241,9 @@ func handoffNotice(usage handoffUsage, level string) string {
 	for i := len(tokens) - 3; i > 0; i -= 3 {
 		tokens = tokens[:i] + "," + tokens[i:]
 	}
-	text := fmt.Sprintf("Context is at %s tokens (%s). Bring your handoff surfaces current now — your fiber's `## Status` (and report, if you keep one), commits — then hand off: a shuttle worker runs `shuttle handoff <fiber>`; a confer worker ends its reply with `HANDOFF: <fiber or none>` and stops; an interactive session tells the human it's time to hand off.", tokens, percent)
+	text := fmt.Sprintf("Context is at %s tokens (%s). If the human is in conversation with you, ask them in chat whether to hand off, and keep working until they answer. Otherwise bring your fiber's `## Status` and commits current, then hand off: a shuttle worker runs `shuttle handoff <fiber>`; a confer worker ends its reply with `HANDOFF: <fiber or none>` and stops.", tokens, percent)
 	if level == "hard" {
-		text = "HARD CONTEXT LIMIT: stop taking on work; finish only the durable handoff. " + text
+		text = "HARD CONTEXT LIMIT: take on no new work beyond what the human asks. " + text
 	}
 	return text
 }
