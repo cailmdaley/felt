@@ -828,6 +828,71 @@ defmodule Shuttle.Terminal.RexLayoutTest do
       assert Enum.any?(blocks(sid), &(&1["block_id"] == restored["page_block_id"]))
     end
 
+    test "human closing a worker-less [page] window stays closed across reconcile within the grace window" do
+      now = ~U[2026-11-21 12:00:00Z]
+
+      review_child = %{
+        "id" => @uid_a,
+        "uid" => @uid_a,
+        "slug" => @root <> "/a",
+        "status" => "closed",
+        "shuttle" => %{"host" => "test-host", "kind" => "oneshot"}
+      }
+
+      root_fiber = %{
+        "id" => @uid_b,
+        "uid" => @uid_b,
+        "slug" => "solo-family",
+        "status" => "active",
+        "shuttle" => %{"host" => "test-host", "kind" => "oneshot"}
+      }
+
+      tempered_fiber = %{
+        "id" => "01M8000000000000000000000C",
+        "uid" => "01M8000000000000000000000C",
+        "slug" => "archived-solo",
+        "status" => "closed",
+        "tempered" => true,
+        "shuttle" => %{"host" => "test-host", "kind" => "oneshot"}
+      }
+
+      fibers = [review_child, root_fiber, tempered_fiber]
+
+      assert {:ok, child_place} = RexLayout.ensure_place(FakeRex, review_child, now: now)
+      assert {:ok, root_place} = RexLayout.ensure_place(FakeRex, root_fiber, now: now)
+      assert {:ok, temp_place} = RexLayout.ensure_place(FakeRex, tempered_fiber, now: now)
+
+      # Human closes each page-only block/window in Rex.
+      assert {:ok, _} =
+               Rex.call(FakeRex, "block.close", %{"block_id" => child_place["page_block_id"]},
+                 session: child_place["session_id"]
+               )
+
+      assert {:ok, _} =
+               Rex.call(FakeRex, "block.close", %{"block_id" => root_place["page_block_id"]},
+                 session: root_place["session_id"]
+               )
+
+      assert {:ok, _} =
+               Rex.call(FakeRex, "block.close", %{"block_id" => temp_place["page_block_id"]},
+                 session: temp_place["session_id"]
+               )
+
+      # Reconcile minutes later (well inside 24 h grace) must NOT recreate any of them.
+      later = DateTime.add(now, 60, :second)
+      assert :ok = RexLayout.reconcile(FakeRex, fibers: fibers, now: later)
+
+      assert FakeRex.state().sessions == %{}
+      {:ok, doc} = RexBindings.read()
+      assert doc["places"] == %{}
+      assert doc["families"] == %{}
+      assert doc["views"] == %{}
+
+      # Explicit ensure_place can still reopen it on demand.
+      assert {:ok, reopened} = RexLayout.ensure_place(FakeRex, review_child, now: later)
+      assert Map.has_key?(FakeRex.state().sessions, reopened["session_id"])
+    end
+
     test "pages.desk: false leaves no Desk session; pages.desk: true creates, preserves, rebuilds, and removes it",
          %{host: host} do
       # Default (desk: false): no Desk session is created.

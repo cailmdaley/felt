@@ -177,6 +177,7 @@ defmodule Shuttle.Terminal.RexLayout do
     host_by_path = fiber_host_by_path(rows, family_rows)
     host_by_uid = fiber_host_by_uid(rows, family_rows)
     live_by_uid = live_family_bindings(bindings, rows_by_path, places, sessions)
+    live_places = live_tracked_places(places, sessions)
 
     closed_verdict_uids =
       for fiber <- rows,
@@ -193,7 +194,7 @@ defmodule Shuttle.Terminal.RexLayout do
         path = fiber["slug"] || fiber["id"]
 
         if is_binary(uid) and uid != "" and is_binary(path) and path != "" and
-             owned_or_tracked?(fiber, uid, own_host_id, live_by_uid, places) do
+             owned_or_tracked?(fiber, uid, own_host_id, live_by_uid, live_places) do
           live? = Map.has_key?(live_by_uid, uid)
           column = Lifecycle.column(fiber, live?)
 
@@ -206,8 +207,8 @@ defmodule Shuttle.Terminal.RexLayout do
                 else: waiting
 
             acc =
-              if wants_place?(fiber, column, live?, places[uid], now, grace) do
-                place = places[uid] || %{}
+              if wants_place?(fiber, column, live?, live_places[uid], now, grace) do
+                place = live_places[uid] || %{}
 
                 Map.put(acc, uid, %{
                   uid: uid,
@@ -243,7 +244,7 @@ defmodule Shuttle.Terminal.RexLayout do
 
           true ->
             fiber_path = b["fiber"] || b["family"]
-            place = places[uid] || %{}
+            place = live_places[uid] || %{}
 
             Map.put(acc, uid, %{
               uid: uid,
@@ -256,12 +257,12 @@ defmodule Shuttle.Terminal.RexLayout do
         end
       end)
 
-    # Keep existing places when the fiber feed is cold, or when recently asked
+    # Keep existing live places when the fiber feed is cold, or when recently asked
     # and the fiber wasn't present in the feed (and thus not tempered/discarded).
     fiber_uids = MapSet.new(rows, &(&1["uid"] || &1["id"]))
 
     places_by_uid =
-      Enum.reduce(places, with_live, fn {uid, place}, acc ->
+      Enum.reduce(live_places, with_live, fn {uid, place}, acc ->
         cond do
           Map.has_key?(acc, uid) ->
             acc
@@ -465,6 +466,24 @@ defmodule Shuttle.Terminal.RexLayout do
     do: recently_asked?(place, now, grace)
 
   defp on_demand_place?(_, _, _), do: false
+
+  defp live_tracked_places(places, nil), do: places || %{}
+
+  defp live_tracked_places(places, sessions) when is_map(sessions) do
+    Map.filter(places || %{}, fn {_uid, place} ->
+      place_alive?(place, sessions)
+    end)
+  end
+
+  defp place_alive?(%{"session_id" => sid, "window_id" => wid}, sessions)
+       when is_binary(sid) and is_binary(wid) do
+    case sessions[sid] do
+      nil -> false
+      session -> Enum.any?(session.windows, &(&1.window_id == wid))
+    end
+  end
+
+  defp place_alive?(_, _), do: false
 
   defp live_family_bindings(bindings, rows_by_path, places, sessions) do
     places_by_win =
