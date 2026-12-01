@@ -1,7 +1,7 @@
 import type { KanbanCard } from '../KanbanTypes.js'
 import { mutedAmount, voiceDestination, type MutedSpeech, type Voice, type VoiceUpdate } from '../voice.js'
 import type { PhoneListening, PhoneListeningAttempt } from '../phoneListening.js'
-import { isMobileViewport } from '../mobile.js'
+import { coarsePointer } from '../mobile.js'
 import { TranscriptPanel } from '../voiceTranscript.js'
 import { anchorPopover, type Release } from './anchoredPopover.js'
 import { heldWords, listenMode, type FiberSlug } from './voiceStrip.js'
@@ -127,8 +127,8 @@ export class ListenControl {
     try {
       const start = !state?.enabled
       const unmute = start || !!state?.muted
-      const usePhone = start ? isMobileViewport() : state?.source === 'phone'
-      if (usePhone && isMobileViewport() && unmute) {
+      const usePhone = start ? coarsePointer() : state?.source === 'phone'
+      if (usePhone && coarsePointer() && unmute) {
         if (!phone) throw new Error('Phone audio is unavailable on this board.')
         if (!phone.session.busy) opening = phone.begin()
         else if (phone.session.needsRestore) await phone.session.restore()
@@ -172,9 +172,10 @@ export class ListenControl {
     }
     const mode = listenMode(state)
     const label = on ? muted ? 'Unmute' : 'Mute' : 'Listen'
+    const phoneDevice = coarsePointer()
     const title = on ? `${muted ? 'Muted. ' : ''}${this.route()}`
-      : isMobileViewport() ? 'Listen with this phone’s mic' : 'Listen: words go to the card in view'
-    this.button.disabled = this.starting || (!on && (isMobileViewport() ? !this.opts.phone : !state?.available || !state.sources.includes('desktop')))
+      : phoneDevice ? 'Listen with this phone’s mic' : 'Listen: words go to the card in view'
+    this.button.disabled = this.starting || (!on && (phoneDevice ? !this.opts.phone : !state?.available || !state.sources.includes('desktop')))
     this.button.title = failure ? `${failure} — ${title}` : title
     this.button.setAttribute('aria-label', label)
     if (on) this.button.setAttribute('aria-pressed', String(muted))
@@ -258,7 +259,7 @@ export class ListenControl {
     const target = state?.target
     const here = target?.origin === card.originId && [card.uid, card.id].includes(target?.fiber_id)
     const thisCard = { fiber_id: card.uid ?? card.id, origin: card.originId, name: card.name }
-    const meetings = state?.source !== 'phone' && !isMobileViewport() && !!state?.sources.includes('desktop')
+    const meetings = state?.source !== 'phone' && !coarsePointer() && !!state?.sources.includes('desktop')
     if (mode === 'meeting') this.item('End meeting', () => this.change({ meeting: false }))
     if (mode === 'pinned') this.item('Follow me', () => this.change({ follow: true }))
     if (mode === 'following' || (mode === 'pinned' && !here)) this.item('Pin to this card', () => this.change({ follow: false, target: thisCard }))

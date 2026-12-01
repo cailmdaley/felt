@@ -93,3 +93,24 @@ it('a pressed item acts where a press moves focus to the nearest focusable ances
   const quiet = menu()!.querySelector<HTMLInputElement>('input[type="number"]')!
   expect(quiet.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))).toBe(true)
 })
+
+it('uses desktop Listen and offers meetings in a narrow desktop pane (<= 700px, fine pointer, no phone)', () => {
+  control.dispose(); document.body.replaceChildren()
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query.includes('max-width'),
+    addEventListener() {},
+    removeEventListener() {},
+  }))
+  voice = new Voice('')
+  voice.status = voiceStatus({ enabled: false, available: true, sources: ['desktop', 'phone'] })
+  vi.spyOn(voice, 'set').mockResolvedValue(undefined)
+  control = new ListenControl({ card: () => card({ id: 'alpha', name: 'Alpha' }), voice, shuttleBase: '', fiberSlug: id => id })
+  document.body.append(control.el)
+  const mic = control.el.querySelector<HTMLButtonElement>('.listen-mic')!
+  expect(mic.disabled).toBe(false)
+  expect(mic.title).toBe('Listen: words go to the card in view')
+  mic.click()
+  expect(voice.set).toHaveBeenCalledWith({ enabled: true, muted: false, source: 'desktop' })
+  control.el.querySelector<HTMLButtonElement>('[aria-label="Listening options"]')!.click()
+  expect(items().some(item => item.textContent === 'Start meeting on this card')).toBe(true)
+})
