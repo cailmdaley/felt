@@ -48,6 +48,7 @@ defmodule ShuttleWeb.VersionController do
       |> Map.put(:boot_hold, readiness.boot_hold)
       |> Map.put(:boot, readiness.boot)
       |> Map.put(:excluded_stores, Shuttle.FeltStores.excluded_stores())
+      |> Map.put(:substore_discovery_errors, Shuttle.FeltStores.substore_discovery_errors())
       |> Map.put(:boot_duration_ms, readiness.duration_ms)
       |> Map.put(:poller_publication, Shuttle.Poller.published_state_metrics())
       |> Map.merge(health)

@@ -254,6 +254,7 @@ func (a *app) rootCmd() *cobra.Command {
 		a.shuttleContractCmd(),
 		a.processIdentityCmd(),
 		a.scanChangesCmd(),
+		a.scanSubstoresCmd(),
 		a.changeCmd(),
 		a.installCmd(),
 		a.threadCmd(),

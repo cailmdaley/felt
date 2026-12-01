@@ -206,7 +206,7 @@ defmodule Shuttle.FeltStoresTest do
   defmodule DiscoveryRunner do
     @behaviour Shuttle.Runner
 
-    def cmd("find", ["-P", _dir, "-maxdepth", "17", "-type", "l", "-print0"] = args, opts) do
+    def cmd("shuttle", ["scan-substores", "--root", _dir, "--max-depth", "17"] = args, opts) do
       send(self(), {:discovery, args, opts})
       Shuttle.Env.app(:discovery_result)
     end
@@ -215,7 +215,7 @@ defmodule Shuttle.FeltStoresTest do
   defmodule RaisingDiscoveryRunner do
     @behaviour Shuttle.Runner
 
-    def cmd("find", _args, _opts) do
+    def cmd("shuttle", _args, _opts) do
       send(self(), :discovery_launch)
       :erlang.error(Shuttle.Env.app(:discovery_launch_error))
     end
@@ -293,7 +293,7 @@ defmodule Shuttle.FeltStoresTest do
 
       # A real process through Runner.Default, with more than the 4 MiB ceiling.
       Shuttle.Test.FakeCli.install!(%{
-        "find" => "#!/bin/sh\ndd if=/dev/zero bs=1048576 count=5 2>/dev/null\n"
+        "shuttle" => "#!/bin/sh\ndd if=/dev/zero bs=1048576 count=5 2>/dev/null\n"
       })
 
       assert FeltStores.refresh_expanded_stores() == good
@@ -302,7 +302,7 @@ defmodule Shuttle.FeltStoresTest do
       assert attempted_at > walked_at - 600_000
     end
 
-    test "real find discovers nested external .felt roots without descending links" do
+    test "real scan-substores discovers nested external .felt roots without descending links" do
       store = tmp_dir()
       project = tmp_dir()
       hidden = tmp_dir()
@@ -322,13 +322,13 @@ defmodule Shuttle.FeltStoresTest do
       File.ln_s!(Path.join(project, "missing"), Path.join(nested, "dangling"))
       Shuttle.Test.Env.put_env("SHUTTLE_STORES", store)
 
-      # No injected runner: this exercises the platform's actual find binary.
+      # No injected runner: this exercises the shuttle binary on PATH.
       assert [base, discovered] = FeltStores.configured_stores()
       assert same_dir?(base, store)
       assert same_dir?(discovered, project)
     end
 
-    test "real find includes links at depth 17 but excludes depth 18" do
+    test "real scan-substores includes links at depth 17 but excludes depth 18" do
       store = tmp_dir()
       included = tmp_dir()
       excluded = tmp_dir()
@@ -382,7 +382,87 @@ defmodule Shuttle.FeltStoresTest do
       end
     end
 
-    test "real find scans a configured symlink-.felt root without following nested links" do
+    test "a failed discovery is reported, logged once, retried sooner, and cleared on recovery" do
+      store = tmp_dir()
+      project = tmp_dir()
+      File.mkdir_p!(Path.join(store, ".felt"))
+      File.mkdir_p!(Path.join(project, ".felt"))
+      File.ln_s!(Path.join(project, ".felt"), Path.join([store, ".felt", "project"]))
+      Shuttle.Test.Env.put_env("SHUTTLE_STORES", store)
+      good = FeltStores.configured_stores()
+      assert [_, _] = good
+      assert FeltStores.substore_discovery_errors() == []
+
+      key = Shuttle.Env.scope_key({FeltStores, :expanded_stores})
+
+      age = fn ms ->
+        {base, expanded, walked_at} = :persistent_term.get(key)
+        :persistent_term.put(key, {base, expanded, walked_at - ms})
+      end
+
+      Shuttle.Test.Env.put_app_env(:felt_stores_runner, DiscoveryRunner)
+      Shuttle.Test.Env.put_app_env(:discovery_result, {"", 1})
+
+      # A healthy expansion keeps the full refresh period.
+      age.(31_000)
+      assert FeltStores.refresh_expanded_stores() == good
+      refute_received {:discovery, _, _}
+
+      age.(300_000)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert FeltStores.refresh_expanded_stores() == good
+        end)
+
+      assert_received {:discovery, _, _}
+      assert log =~ "Substore discovery failed for #{store}"
+      assert log =~ "exit 1"
+      assert FeltStores.substore_discovery_errors() == [%{path: store, reason: "exit 1"}]
+
+      conn = ShuttleWeb.VersionController.show(Plug.Test.conn(:get, "/api/v1/version"), %{})
+
+      assert [%{"path" => ^store, "reason" => "exit 1"}] =
+               Jason.decode!(conn.resp_body)["substore_discovery_errors"]
+
+      # Immediate reads stay cached; the poller retries after 30 s, not 300 s.
+      assert FeltStores.configured_stores() == good
+      assert FeltStores.refresh_expanded_stores() == good
+      refute_received {:discovery, _, _}
+
+      age.(31_000)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert FeltStores.refresh_expanded_stores() == good
+        end)
+
+      assert_received {:discovery, _, _}
+      refute log =~ "Substore discovery failed"
+
+      age.(31_000)
+      Shuttle.Test.Env.put_app_env(:discovery_result, {"", 0})
+      assert FeltStores.refresh_expanded_stores() == [store]
+      assert_received {:discovery, _, _}
+      assert FeltStores.substore_discovery_errors() == []
+    end
+
+    test "real scan-substores reports an unreadable .felt root as a discovery error" do
+      store = tmp_dir()
+      felt = Path.join(store, ".felt")
+      File.mkdir_p!(felt)
+      File.chmod!(felt, 0)
+      on_exit(fn -> File.chmod(felt, 0o755) end)
+      Shuttle.Test.Env.put_env("SHUTTLE_STORES", store)
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert FeltStores.configured_stores() == [store]
+      end)
+
+      assert [%{path: ^store, reason: "exit 1"}] = FeltStores.substore_discovery_errors()
+    end
+
+    test "real scan-substores scans a configured symlink-.felt root without following nested links" do
       store = tmp_dir()
       backing = tmp_dir()
       project = tmp_dir()

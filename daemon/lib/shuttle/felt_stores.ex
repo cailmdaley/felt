@@ -29,6 +29,34 @@ defmodule Shuttle.FeltStores do
     :persistent_term.put(Shuttle.Env.scope_key({__MODULE__, :excluded}), stores)
   end
 
+  @doc """
+  Stores whose last symlinked-substore discovery failed, as
+  `%{path: store, reason: reason}`. Empty after a clean expansion.
+  """
+  def substore_discovery_errors,
+    do: :persistent_term.get(Shuttle.Env.scope_key({__MODULE__, :discovery_errors}), [])
+
+  # Logs each failure whose store or reason differs from the last published
+  # set, so a repeating failure warns once and a changed one warns again.
+  defp publish_discovery_errors(failures) do
+    previous = substore_discovery_errors()
+    errors = Enum.map(failures, &Map.take(&1, [:path, :reason]))
+
+    for %{path: path, reason: reason, elapsed_ms: elapsed_ms} = failure <- failures,
+        Map.take(failure, [:path, :reason]) not in previous do
+      Logger.warning(
+        "Substore discovery failed for #{path} after #{elapsed_ms}ms: #{reason}; " <>
+          "serving the last known store list"
+      )
+    end
+
+    if previous != [] and errors == [] do
+      Logger.info("Substore discovery recovered for #{Enum.map_join(previous, ", ", & &1.path)}")
+    end
+
+    :persistent_term.put(Shuttle.Env.scope_key({__MODULE__, :discovery_errors}), errors)
+  end
+
   defp exclusion(path), do: %{path: path, reason: "protected_folder"}
 
   defp protected_store?(store),
@@ -47,6 +75,9 @@ defmodule Shuttle.FeltStores do
   # The poller refreshes symlink topology on this cadence. Child-process
   # discovery keeps metadata traversal outside the VM's CPU budget.
   @expansion_refresh_ms 300_000
+  # After a failed discovery the poller retries sooner, so a transient failure
+  # does not hide a substore's fibers for a full refresh period.
+  @failed_expansion_retry_ms 30_000
 
   @doc """
   The configured stores, expanded with symlinked substores.
@@ -56,7 +87,7 @@ defmodule Shuttle.FeltStores do
   cold start: the first call for a given base list, which includes a
   just-changed `SHUTTLE_STORES`/registry. Discovery failures retain the last
   expansion for the same base, or the current base stores if none is cached,
-  until a poll refresh.
+  until a poll refresh, and are reported by `substore_discovery_errors/0`.
   """
   @spec configured_stores() :: store_list()
   def configured_stores, do: tolerant_expansion(:infinity)
@@ -77,11 +108,18 @@ defmodule Shuttle.FeltStores do
   `configured_stores/0` to read.
 
   The poller calls this from its poll Task, so the cost lands off-process on a
-  cadence the daemon owns; within `@expansion_refresh_ms` of the last walk it is
-  itself just a cache read.
+  cadence the daemon owns; within `@expansion_refresh_ms` of the last walk
+  (`@failed_expansion_retry_ms` while `substore_discovery_errors/0` is
+  non-empty) it is itself just a cache read.
   """
   @spec refresh_expanded_stores() :: store_list()
-  def refresh_expanded_stores, do: tolerant_expansion(@expansion_refresh_ms)
+  def refresh_expanded_stores do
+    tolerant_expansion(
+      if substore_discovery_errors() == [],
+        do: @expansion_refresh_ms,
+        else: @failed_expansion_retry_ms
+    )
+  end
 
   # Cached by base list, so a config change attempts discovery immediately.
   # `:infinity` sorts above every integer, so the read path takes the cached
@@ -110,10 +148,12 @@ defmodule Shuttle.FeltStores do
           case expand_with_symlinked_substores(base) do
             {:ok, expanded, excluded} ->
               publish_excluded(excluded)
+              publish_discovery_errors([])
               expanded
 
-            {:error, _reason, excluded} ->
+            {:error, failures, excluded} ->
               publish_excluded(excluded)
+              publish_discovery_errors(failures)
               Enum.reject(cached_or_base(cached, base), &protected_store?/1)
           end
 
@@ -155,14 +195,22 @@ defmodule Shuttle.FeltStores do
     {excluded, stores} = Enum.split_with(stores, &protected_store?/1)
     excluded = Enum.map(excluded, &exclusion/1)
 
-    Enum.reduce_while(stores, {:ok, [], excluded}, fn store, {:ok, discovered, excluded} ->
+    Enum.reduce(stores, {[], excluded, []}, fn store, {discovered, excluded, failures} ->
+      started = System.monotonic_time(:millisecond)
+
       case symlinked_substore_roots(store) do
-        {:ok, roots, skipped} -> {:cont, {:ok, discovered ++ roots, excluded ++ skipped}}
-        {:error, reason} -> {:halt, {:error, reason, excluded}}
+        {:ok, roots, skipped} ->
+          {discovered ++ roots, excluded ++ skipped, failures}
+
+        {:error, reason} ->
+          elapsed_ms = System.monotonic_time(:millisecond) - started
+
+          {discovered, excluded,
+           failures ++ [%{path: store, reason: reason, elapsed_ms: elapsed_ms}]}
       end
     end)
     |> case do
-      {:ok, discovered, excluded} ->
+      {discovered, excluded, []} ->
         {late_excluded, candidates} =
           Enum.split_with(
             Enum.map(stores ++ discovered, &Shuttle.Env.expand/1),
@@ -178,8 +226,8 @@ defmodule Shuttle.FeltStores do
 
         {:ok, expanded, excluded ++ Enum.map(late_excluded, &exclusion/1)}
 
-      {:error, _reason, _excluded} = error ->
-        error
+      {_discovered, excluded, failures} ->
+        {:error, failures, excluded}
     end
   end
 
@@ -214,38 +262,24 @@ defmodule Shuttle.FeltStores do
 
   # Project roots of symlinked substores reachable under `<store>/.felt/`: every
   # entry that is a symlink resolving to a real directory named `.felt` yields
-  # that `.felt`'s parent. The walk recurses into REAL subdirectories at any depth
-  # (substores nest as `science/group/project`) but never follows a
-  # symlink during traversal — a substore link is *detected*, not *descended*, so
-  # the walk cannot loop or wander into another store's tree. A root that lands
-  # back inside the linking store is dropped (the store already enumerates it).
-  # Entries in directories at depth 0..16 are inspected, so links at find
-  # depth 17 are included. The cap bounds traversal of pathological trees.
+  # that `.felt`'s parent. `shuttle scan-substores` walks REAL subdirectories
+  # concurrently at any depth (substores nest as `science/group/project`) but
+  # never follows a symlink during traversal — a substore link is *detected*,
+  # not *descended*, so the walk cannot loop or wander into another store's
+  # tree. A root that lands back inside the linking store is dropped (the store
+  # already enumerates it). Entries in directories at depth 0..16 are inspected,
+  # so links at depth 17 are included. The cap bounds traversal of pathological
+  # trees.
   @max_substore_scan_depth 16
   @substore_scan_timeout_ms 60_000
   @substore_scan_max_output_bytes 4 * 1024 * 1024
 
   defp symlinked_substore_roots(store) do
+    # Resolve the starting directory so a configured symlink-.felt view is
+    # scanned too; links within that tree are listed, never followed.
     store_real = store_felt_realpath(store)
 
-    # Resolve the starting directory so a configured symlink-.felt view is
-    # scanned too. -P never follows any symlink encountered within that tree.
-    # find uses directory-entry types where available; per-entry metadata work
-    # stays in the child even on filesystems that require stat fallbacks.
-    args = [
-      "-P",
-      store_real,
-      "-maxdepth",
-      Integer.to_string(@max_substore_scan_depth + 1),
-      "-type",
-      "l",
-      "-print0"
-    ]
-
-    case if(Shuttle.FS.protected?(store_real),
-           do: {"", 0},
-           else: substore_links(store_real, args)
-         ) do
+    case if(Shuttle.FS.protected?(store_real), do: {"", 0}, else: substore_links(store_real)) do
       {output, 0} ->
         {roots, skipped} =
           output
@@ -274,20 +308,35 @@ defmodule Shuttle.FeltStores do
 
         {:ok, Enum.reverse(roots), skipped}
 
-      {_output, status} ->
-        {:error, status}
+      # Partial stdout from a failed scan is NUL-delimited paths, not a message.
+      {_output, status} when is_integer(status) ->
+        {:error, "exit #{status}"}
+
+      {"", reason} ->
+        {:error, to_string(reason)}
+
+      {message, reason} ->
+        {:error, "#{reason}: #{message}"}
     end
   end
 
   # An absent `.felt` has no links. Check only the root, never each entry;
   # other filesystem errors remain discovery failures rather than empty scans.
-  defp substore_links(dir, args) do
+  defp substore_links(dir) do
     case Shuttle.FS.stat(dir) do
       {:error, reason} when reason in [:enoent, :enotdir] ->
         {"", 0}
 
       {:ok, %File.Stat{type: :directory}} ->
-        runner().cmd("find", args,
+        runner().cmd(
+          "shuttle",
+          [
+            "scan-substores",
+            "--root",
+            dir,
+            "--max-depth",
+            Integer.to_string(@max_substore_scan_depth + 1)
+          ],
           stderr_to_stdout: false,
           timeout_ms: @substore_scan_timeout_ms,
           max_output_bytes: @substore_scan_max_output_bytes

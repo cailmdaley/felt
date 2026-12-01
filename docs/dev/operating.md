@@ -51,6 +51,8 @@ Daemon file operations use caller-owned raw descriptors and direct metadata call
 Raw streams use read-ahead; stat/lstat default to universal timestamps and preserve explicit local/POSIX options.
 On macOS, Documents, Desktop and Downloads, including resolved store aliases, are excluded from autonomous store walks.
 `excluded_stores` in `/api/v1/version` lists omitted paths and reasons; newly excluded paths emit warnings.
+Symlinked substores are discovered by `shuttle scan-substores`, a concurrent walk of each store's `.felt`.
+`substore_discovery_errors` in `/api/v1/version` lists stores whose last discovery failed and why; the daemon warns once per new failure, serves the last known store list, and retries every 30 s until discovery succeeds.
 
 ## Remote Control host
 
