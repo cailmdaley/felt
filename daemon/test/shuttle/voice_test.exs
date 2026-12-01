@@ -1014,7 +1014,50 @@ defmodule Shuttle.VoiceTest do
 
     Task.await(busy)
     assert {:ok, %{mode: "meeting"}} = Task.await(start)
-    assert {:ok, %{system_audio: false, mode: "following"}} = Task.await(stop)
+
+    assert {:ok, %{system_audio: false, mode: "following", meeting_ended: true}} =
+             Task.await(stop)
+
+    refute Map.has_key?(Voice.snapshot(), :meeting_ended)
+  end
+
+  test "queued meeting ends report only the caller that ended it", c do
+    card = %{"fiber_id" => "meet/card", "origin" => "test-host"}
+    assert {:ok, %{mode: "meeting"}} = Voice.update(%{"meeting" => true, "target" => card})
+
+    parent = self()
+    stop_supervised!(Voice)
+
+    reconcile = fn _, _ ->
+      send(parent, {:reconciling, self()})
+      receive do: (:go -> :ok)
+      {:ok, %{available: true, capture: nil}}
+    end
+
+    pid = Env.start_scoped!({Voice, Keyword.put(c.opts, :reconcile, reconcile)})
+    assert_receive {:reconciling, held}
+    # The first reconciliation restores the meeting from the settings file.
+    send(held, :go)
+    assert {:ok, %{mode: "meeting"}} = release(Task.async(fn -> Voice.update(%{}) end))
+
+    busy = Task.async(fn -> Voice.update(%{}) end)
+    assert_receive {:reconciling, held}
+    first = :gen_server.send_request(pid, {:update, %{"meeting" => false}})
+    second = :gen_server.send_request(pid, {:update, %{"meeting" => false}})
+    assert %{snapshot: %{system_audio: true}, queue: [_, _]} = :sys.get_state(pid)
+    send(held, :go)
+    assert {:ok, %{mode: "meeting"}} = Task.await(busy)
+    assert_receive {:reconciling, first_held}
+    send(first_held, :go)
+
+    assert {:reply, {:ok, %{snapshot: %{meeting_ended: true}}}} =
+             :gen_server.receive_response(first, 5_000)
+
+    assert_receive {:reconciling, second_held}
+    send(second_held, :go)
+    assert {:reply, {:ok, %{snapshot: snapshot}}} = :gen_server.receive_response(second, 5_000)
+    refute Map.has_key?(snapshot, :meeting_ended)
+    refute Map.has_key?(Voice.snapshot(), :meeting_ended)
   end
 
   test "a meeting is Listen pinned with system audio, and stopping or following ends it" do
@@ -1023,7 +1066,8 @@ defmodule Shuttle.VoiceTest do
     assert {:error, "system audio is a meeting" <> _} =
              Voice.update(%{"enabled" => true, "system_audio" => true})
 
-    assert {:ok, %{system_audio: false}} = Voice.update(%{"meeting" => false})
+    assert {:ok, %{system_audio: false} = no_meeting} = Voice.update(%{"meeting" => false})
+    refute Map.has_key?(no_meeting, :meeting_ended)
 
     response =
       api_conn()
@@ -1042,7 +1086,15 @@ defmodule Shuttle.VoiceTest do
     assert {:ok, %{mode: "meeting"}} = Voice.update(%{"muted" => true})
     assert {:ok, %{"system_audio" => true}} = Config.read()
 
-    assert {:ok, %{mode: "following", system_audio: false}} = Voice.update(%{"meeting" => false})
+    assert %{"mode" => "following", "system_audio" => false, "meeting_ended" => true} =
+             api_conn() |> post("/api/v1/voice", ~s({"meeting":false})) |> json_response(200)
+
+    refute Map.has_key?(Voice.snapshot(), :meeting_ended)
+    refute Map.has_key?(api_conn() |> get("/api/v1/voice") |> json_response(200), "meeting_ended")
+    assert {:ok, unrelated} = Voice.update(%{})
+    refute Map.has_key?(unrelated, :meeting_ended)
+    assert {:ok, %{mode: "following"} = no_meeting} = Voice.update(%{"meeting" => false})
+    refute Map.has_key?(no_meeting, :meeting_ended)
 
     assert {:ok, %{mode: "meeting"}} = Voice.update(%{"meeting" => true, "target" => card})
     assert {:ok, %{mode: "following", system_audio: false}} = Voice.update(%{"follow" => true})

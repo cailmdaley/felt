@@ -447,25 +447,34 @@ defmodule Shuttle.Voice do
     end
   end
 
-  def handle_info({ref, result}, %{task: {%Task{ref: ref}, from}} = state) do
+  def handle_info({ref, result}, %{task: {%Task{ref: ref}, from, meeting_ended}} = state) do
     Process.demonitor(ref, [:flush])
-    finish_task(state, from, result)
+    finish_task(state, from, meeting_ended, result)
   end
 
   def handle_info(
         {:DOWN, ref, :process, _pid, {:timeout, _}},
-        %{task: {%Task{ref: ref}, from}} = state
+        %{task: {%Task{ref: ref}, from, meeting_ended}} = state
       ),
-      do: finish_task(state, from, :timeout)
+      do: finish_task(state, from, meeting_ended, :timeout)
 
-  def handle_info({:DOWN, ref, :process, _pid, reason}, %{task: {%Task{ref: ref}, from}} = state),
-    do: finish_task(state, from, {:error, "voice reconciliation exited: #{inspect(reason)}"})
+  def handle_info(
+        {:DOWN, ref, :process, _pid, reason},
+        %{task: {%Task{ref: ref}, from, meeting_ended}} = state
+      ),
+      do:
+        finish_task(
+          state,
+          from,
+          meeting_ended,
+          {:error, "voice reconciliation exited: #{inspect(reason)}"}
+        )
 
   # Trapping exits, it also hears from the ports its helpers open and close.
   def handle_info({:EXIT, _source, :normal}, state), do: {:noreply, state}
 
   @impl true
-  def terminate(_reason, %{task: {task, _}}), do: Task.shutdown(task, :brutal_kill)
+  def terminate(_reason, %{task: {task, _, _}}), do: Task.shutdown(task, :brutal_kill)
   def terminate(_reason, _state), do: :ok
 
   defp meeting_idle?(%{meeting_since: since} = state) when is_integer(since),
@@ -473,7 +482,7 @@ defmodule Shuttle.Voice do
 
   defp meeting_idle?(_state), do: false
 
-  defp finish_task(state, from, result) do
+  defp finish_task(state, from, meeting_ended, result) do
     state =
       case result do
         {:ok, next} ->
@@ -541,8 +550,12 @@ defmodule Shuttle.Voice do
 
     reply =
       case reply do
-        {:ok, snapshot} -> {:ok, view(state, snapshot)}
-        error -> error
+        {:ok, snapshot} ->
+          snapshot = if meeting_ended, do: Map.put(snapshot, :meeting_ended, true), else: snapshot
+          {:ok, view(state, snapshot)}
+
+        error ->
+          error
       end
 
     if from, do: GenServer.reply(from, reply)
@@ -562,6 +575,7 @@ defmodule Shuttle.Voice do
     do: %{state | queue: state.queue ++ [operation]}
 
   defp enqueue(state, {params, from}) do
+    meeting_ended = params["meeting"] == false and state.snapshot.system_audio
     params = meeting_params(params, state)
 
     with :ok <-
@@ -584,7 +598,7 @@ defmodule Shuttle.Voice do
                if(params["system_audio"] == true, do: state.wall.(), else: state.meeting_since)
          },
          {:ok, state} <- update_target(state, params) do
-      launch_update(state, params, from)
+      launch_update(state, params, from, meeting_ended)
     else
       {:error, reason} ->
         if from, do: GenServer.reply(from, {:error, reason})
@@ -596,7 +610,7 @@ defmodule Shuttle.Voice do
     end
   end
 
-  defp launch_update(state, params, from) do
+  defp launch_update(state, params, from, meeting_ended) do
     task =
       Task.Supervisor.async_nolink(Shuttle.TaskSupervisor, fn ->
         with :ok <-
@@ -623,7 +637,7 @@ defmodule Shuttle.Voice do
         end
       end)
 
-    %{state | task: {task, from}}
+    %{state | task: {task, from, meeting_ended}}
   end
 
   defp reconcile(state) do

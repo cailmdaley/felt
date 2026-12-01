@@ -75,7 +75,8 @@ func (a *app) postMeeting(request map[string]any) error {
 			FiberID string `json:"fiber_id"`
 			Name    string `json:"name"`
 		} `json:"target"`
-		Recorder string `json:"recorder"`
+		Recorder     string `json:"recorder"`
+		MeetingEnded bool   `json:"meeting_ended"`
 	}
 	if err := json.Unmarshal(body, &answer); err != nil {
 		return fmt.Errorf("decoding voice state: %w", err)
@@ -87,8 +88,8 @@ func (a *app) postMeeting(request map[string]any) error {
 			name = answer.Target.FiberID
 		}
 		fmt.Fprintf(a.env.Stdout, "Meeting on %s, recording on %s\n", name, answer.Recorder)
-	case answer.Mode == "off":
-		fmt.Fprintln(a.env.Stdout, "No meeting; Listen is off")
+	case answer.MeetingEnded:
+		fmt.Fprintf(a.env.Stdout, "Meeting ended; Listen is %s\n", answer.Mode)
 	default:
 		fmt.Fprintf(a.env.Stdout, "No meeting; Listen is %s\n", answer.Mode)
 	}
