@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { localHour } from '../sdk/civilDay.js'
-import { daemonErrorMessage, daemonFetch, isDaemonBooting, postDaemonJson, responseError } from '../board/daemonApi.js'
+import { daemonErrorMessage, daemonFetch, getDaemonJson, isDaemonBooting, postDaemonJson, responseError } from '../board/daemonApi.js'
+import { ARCHIVE_FEED, LIVE_FEED } from '../board/archive.js'
 import {
   buildCitadel,
   buildCottage,
@@ -566,7 +567,8 @@ interface LabelEntry {
  * The interactive 3D Fleet Map page (`/map`).
  * Fetches terrain from `/api/v1/map/terrain`, renders the 3-tier aperture-4
  * diorama with hardware MSAA & texel-snapped orthographic panning, and polls
- * `/api/v1/fibers/composite` every 30s with ETag revalidation while visible.
+ * the composite's live read (`LIVE_FEED`) every 30s with ETag revalidation
+ * while visible, reading the archive when a city leaves it.
  */
 export class MapPage {
   readonly el = document.createElement('div')
@@ -4448,16 +4450,22 @@ export class MapPage {
     const headers: Record<string, string> = {}
     if (this.etag) headers['If-None-Match'] = this.etag
     try {
-      const url = `${this.opts.base.replace(/\/+$/, '')}/api/v1/fibers/composite`
-      const resp = await daemonFetch(url, { headers })
+      const base = this.opts.base.replace(/\/+$/, '')
+      const resp = await daemonFetch(`${base}${LIVE_FEED}`, { headers })
       if (this.disposed || epoch !== this.pollEpoch || resp.status === 304) return
       if (!resp.ok) return
       const nextEtag = resp.headers.get('ETag')
       const data: unknown = await resp.json()
       if (this.disposed || !this.bundle || epoch !== this.pollEpoch) return
-      if (nextEtag) this.etag = nextEtag
 
-      const merged = mergeCompositeSnapshot(this.bundle.cities, data)
+      let merged = mergeCompositeSnapshot(this.bundle.cities, data)
+      // A city the live read no longer holds was tempered or discarded: the archive says which.
+      if (merged.vanished) {
+        const archived = mergeCompositeSnapshot(merged.cities, await getDaemonJson(`${base}${ARCHIVE_FEED}`))
+        if (this.disposed || !this.bundle || epoch !== this.pollEpoch) return
+        merged = { ...merged, cities: archived.cities, changed: merged.changed || archived.changed }
+      }
+      if (nextEtag) this.etag = nextEtag
       const mergedOrigins = merged.origins ? { ...(this.bundle.origins || {}), ...merged.origins } : this.bundle.origins
       this.bundle = {
         ...this.bundle,

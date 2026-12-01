@@ -39,7 +39,7 @@ The routing column names one of the patterns in [How a route is routed](#how-a-r
 | `GET /contract` | local | The OpenAPI document for the stable routes, as built into this daemon. Available while booting |
 | `GET /fleet` | host-addressed | A host's fleet as rows: the normalized fleet file and its discovered tailnet peers (each row's `source` says which), joined to live reachability and each remote's build |
 | `GET /peers` | fleet fan-in | Discover addressable live sessions; `?local=true` serves only this daemon's owner-local sessions |
-| `GET /fibers/composite` | fan-in | The cross-host board feed, with reconciled per-host liveness |
+| `GET /fibers/composite` | fan-in | The cross-host board feed, with reconciled per-host liveness. `?archived=false` leaves out tempered and discarded fibers (the board's polled live read); `?archived=only` serves them alone (its archive, read on demand). Both drop `shuttle.resolved.agent` |
 | `GET /fibers/*id` | owner-routed | One fiber by canonical id, body fetched from its owner |
 | `GET /sent-files` | owner-routed | One fiber's sent-files trail from `events.jsonl`, capped at 50 |
 | `GET /file` | owner-routed | Raw bytes by absolute path, with `ETag` / `Last-Modified` conditional GET; HTML, XHTML and SVG carry a CSP sandbox without `allow-same-origin` |

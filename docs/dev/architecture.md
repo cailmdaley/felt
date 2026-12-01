@@ -43,9 +43,11 @@ path, so the bundle's relative asset base holds:
 
 - **`/thread?f=<uid>@<host>`** shows one constitution as the board's view of
   it (`FamilyPage`): its head, its last post, its live sub-threads and its
-  tapestry or sent files, unfolding in place. Its feed polls
-  `/api/v1/fibers/composite` with `If-None-Match` only while the page is
-  visible, and lists no tempered or discarded fiber but its own. Its
+  tapestry or sent files, unfolding in place. Its feed polls the composite's
+  live read, `/api/v1/fibers/composite?archived=false`, with `If-None-Match`
+  only while the page is visible, and lists no tempered or discarded fiber but
+  its own, which it reads from the archive (`?archived=only`) when the live
+  read leaves it out. Its
   top bar holds the thread's lifecycle acts beside the Console, whether or not
   a worker is live: the verb that fits its state, and a `⋯` menu of every act
   it offers, Clear question and New session among them. `⌥⌘T`, `⌥⌘S`, `⌥⌘A`, `⌥⌘X` and

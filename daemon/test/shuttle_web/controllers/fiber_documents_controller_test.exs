@@ -1375,6 +1375,66 @@ defmodule ShuttleWeb.FiberDocumentsControllerTest do
     refute get_resp_header(changed, "etag") == [etag]
   end
 
+  test "GET /api/v1/fibers/composite?archived= splits the feed into a live read and an archive",
+       %{store: store} do
+    constitution = fn path, id, status, extra ->
+      write_fiber!(store, path, """
+      ---
+      name: #{Path.basename(path)}
+      id: #{id}
+      status: #{status}
+      #{extra}
+      shuttle:
+        kind: oneshot
+        host: test-host
+      ---
+      """)
+    end
+
+    # A tempered hub whose thread is still live, and a tempered thread under it.
+    # The live thread reports past its hub, so the live read leaves both out.
+    constitution.("tests/hub", "01JZHVB0000000000000000000", "closed", "tempered: true")
+    constitution.("tests/hub/live", "01JZ1A0E000000000000000000", "active", "")
+    constitution.("tests/hub/done", "01JZD0NE000000000000000000", "closed", "tempered: true")
+    constitution.("tests/dropped", "01JZDR0P000000000000000000", "closed", "tempered: false")
+    constitution.("tests/review", "01JZREV1EW0000000000000000", "closed", "")
+
+    warm_poller!(store)
+
+    read = fn query ->
+      conn = get(api_conn(), "/api/v1/fibers/composite" <> query)
+      assert conn.status == 200
+      body = Jason.decode!(conn.resp_body)
+      {body, body["fibers"] |> Enum.map(& &1["fiber"]["name"]) |> Enum.sort()}
+    end
+
+    {whole, names} = read.("")
+    assert names == ~w(done dropped hub live review)
+
+    {live, names} = read.("?archived=false")
+    assert names == ~w(live review)
+    assert Enum.find(live["fibers"], &(&1["fiber"]["name"] == "live"))["orchestrator"] == nil
+
+    {_archive, names} = read.("?archived=only")
+    assert names == ~w(done dropped hub)
+
+    # The agent-registry record rides only the whole feed.
+    agent = &get_in(&1, ["fiber", "shuttle", "resolved", "agent"])
+    assert Enum.all?(whole["fibers"], agent)
+    refute Enum.any?(live["fibers"], agent)
+
+    # Origins describe the whole feed whichever part is read.
+    assert live["origins"] == whole["origins"]
+
+    # Each part is its own resource with its own validator.
+    etags =
+      for query <- ["", "?archived=false", "?archived=only"] do
+        api_conn() |> get("/api/v1/fibers/composite" <> query) |> get_resp_header("etag")
+      end
+
+    assert etags |> Enum.uniq() |> length() == 3
+  end
+
   test "GET /api/v1/fibers/composite stamps origin and reports the local origin (no remotes)",
        %{store: store} do
     write_fiber!(store, "tests/managed", """

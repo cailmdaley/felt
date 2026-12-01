@@ -32,6 +32,7 @@ import { clearPost } from './utils.js'
 import { KeymapHelp } from './KeymapHelp.js'
 import { DESK_ACTS, isEditableTarget, keyIntent, type KeyIntent } from './keymap.js'
 import { daemonFetch, isDaemonBooting, postDaemonJson } from './daemonApi.js'
+import { Archive, LIVE_FEED } from './archive.js'
 import { headerIcon } from './workspace/headerIcon.js'
 import { applyTerminalHost, TerminalHostReader } from './hostTerminal.js'
 import { inLane } from './requestLanes.js'
@@ -232,6 +233,7 @@ export class KanbanModal {
     this.onNewIdeaClick = options.onNewIdeaClick
     this.onSettingsClick = options.onSettingsClick
     this.shuttleBase = options.shuttleBase ?? `http://${window.location.hostname}:4000`
+    this.archive = new Archive(this.shuttleBase, () => { if (this.lastFeed && !this.lastFetchFailed) this.presentFeed(this.lastFeed) })
     this.voice = new Voice(this.shuttleBase)
     this.phoneAudio = new PhoneListening(this.shuttleBase)
     this.voice.subscribe(() => this.phoneAudio.observe(this.voice.status))
@@ -474,7 +476,7 @@ export class KanbanModal {
     const was = this.container?.classList.contains('kbn-reader-open') ?? false
     this.container?.classList.toggle('kbn-reader-open', active)
     for (const tab of this.tabsEl?.querySelectorAll<HTMLElement>('.kbn-viewtab') ?? []) this.labelOriginTab(tab, tab.classList.contains('kbn-viewtab-active'))
-    if (active) this.placeReader()
+    if (active) { this.placeReader(); void this.archive.want() }
     // Find serves one view at a time: entering or leaving the reader empties it and lifts its filter.
     if (was !== active) this.workspace?.clearFind()
     // A view's previews under the reader give up their live bodies, and take them again when it closes.
@@ -552,7 +554,7 @@ export class KanbanModal {
     // a press that lands on the field's left edge shows the chip there, and its click lands on the label.
     this.findEl.id = 'kbn-viewtabs-find-field'
     find.htmlFor = this.findEl.id
-    const serve = (): void => this.workspace?.find()
+    const serve = (): void => { void this.archive.want(); this.workspace?.find() }
     this.findEl.addEventListener('focus', serve)
     this.findEl.addEventListener('input', serve)
     const findKey = document.createElement('span')
@@ -568,7 +570,7 @@ export class KanbanModal {
     phoneFind.innerHTML = headerIcon('find')
     phoneFind.title = 'Find'
     phoneFind.setAttribute('aria-label', 'Find')
-    phoneFind.addEventListener('click', () => this.workspace?.findConstitution())
+    phoneFind.addEventListener('click', () => { void this.archive.want(); this.workspace?.findConstitution() })
 
     // The centre always takes the room between Find and Settings, so Settings
     // never moves between views.
@@ -693,6 +695,7 @@ export class KanbanModal {
     if (this.viewHostEl) this.viewHostEl.innerHTML = ''
     this.viewFallbackSig = null
     this.activeViewId = id
+    if (id !== DESK_VIEW) void this.archive.want()
     this.syncViewChrome()
     // Coming home to the Desk with data that landed while it was hidden: paint
     // it NOW, after syncViewChrome has given the Desk a layout box again, so
@@ -1009,7 +1012,7 @@ export class KanbanModal {
     try {
       const headers = new Headers()
       if (this.compositeEtag) headers.set('If-None-Match', this.compositeEtag)
-      const res = await daemonFetch(`${this.shuttleBase}/api/v1/fibers/composite`, { headers })
+      const res = await daemonFetch(`${this.shuttleBase}${LIVE_FEED}`, { headers })
       if (token !== this.inflightFetchToken) return
       if (res.status === 304) {
         if (this.lastFeed) this.presentUnchanged(this.lastFeed)
@@ -1037,9 +1040,10 @@ export class KanbanModal {
     }
   }
 
-  /** Classify and draw a parsed feed; the last one is kept so the hub's terminal can be applied when learned. */
-  private presentFeed(feed: CompositeFeed): void {
-    this.lastFeed = feed
+  /** Classify and draw a live read with what is held of the archive; the live read is kept so the hub's terminal or a new archive can be applied to it. */
+  private presentFeed(live: CompositeFeed): void {
+    this.lastFeed = live
+    const feed = this.archive.merge(live)
     applyTerminalHost(feed.entries, this.terminalHost.current)
     const data = buildKanbanResponseFromComposite(feed)
     // Skip re-render when the response is semantically unchanged —
@@ -1266,8 +1270,14 @@ export class KanbanModal {
   private deskProjection: DeskOrder = deskOrder(new ThreadIndex([]), new Map())
   /** Lets go of the board's what-waits feed on unmount. */
   private stopBoard: (() => void) | null = null
-  /** The last parsed composite feed, redrawn when the hub's terminal is learned. */
+  /** The last parsed live read, redrawn when the hub's terminal is learned or the archive is read. */
   private lastFeed: CompositeFeed | null = null
+  /**
+   * Tempered and discarded fibers, which the polled live read leaves out:
+   * read when Find, the reader or a view other than the Desk is opened, and
+   * drawn under the live read from then on.
+   */
+  private readonly archive: Archive
   /** The hub's terminal backs runtimes that report none; learning it redraws the last feed. */
   private readonly terminalHost = new TerminalHostReader(
     () => inLane('quiet', () => daemonFetch(`${this.shuttleBase}/api/v1/version`)),
@@ -1438,7 +1448,7 @@ export class KanbanModal {
       const intent = keyIntent(e, 'desk')
       if (intent === 'find') {
         // The bar's Find serves every view; the phone, which has none in its bar, finds a constitution.
-        if (!this.focusFind()) this.workspace?.findConstitution()
+        if (!this.focusFind()) { void this.archive.want(); this.workspace?.findConstitution() }
         e.preventDefault(); e.stopPropagation()
         return
       }

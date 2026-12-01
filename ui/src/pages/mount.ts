@@ -33,7 +33,7 @@ export function mountPage(host: HTMLElement, route: PageRoute, base: string): vo
   if (route.page === 'channels') {
     void import('./ChannelsPage.js')
       .then(({ ChannelsPage }) => {
-        const feed = new PageFeed(base, undefined, { sends: true })
+        const feed = new PageFeed(base, undefined, { sends: true, archive: true })
         host.append(new ChannelsPage(feed, { base, route, navigate }).el)
         feed.start()
       })

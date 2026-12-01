@@ -316,10 +316,21 @@ defmodule ShuttleWeb.FiberDocumentsController do
   bookkeeping stays out of it — an origin carries `last_polled_at` only while
   stale (the instant its rows date from), and `cache` only its `state`.
 
+  `?archived=` splits the feed in two for readers that poll it:
+
+    * `false` — the live read: tempered and discarded rows are left out. No
+      kept row's ancestry passes through one, since an archived constitution
+      orchestrates nothing (`Shuttle.Threads`).
+    * `only` — the archive: the tempered and discarded rows alone.
+
+  Either drops the agent-registry record (`shuttle.resolved.agent`) from every
+  row. Without the parameter the feed is whole and unchanged. `origins` and
+  each origin's `fiber_count` describe the whole feed in all three.
+
   This is the local-composer counterpart of `/state/composite`: the kanban talks
   to ONE (local) Shuttle and sees local + every configured remote.
   """
-  def composite(conn, _params) do
+  def composite(conn, params) do
     {local_origin, local_owner_entries, local_stale, local_cache, local_unreadable} = local_feed()
     remote_feeds = Shuttle.RemoteFiberRegistry.feeds()
 
@@ -355,8 +366,38 @@ defmodule ShuttleWeb.FiberDocumentsController do
         cache: cache_state(local_cache)
       })
 
-    body = %{host: local_origin, fibers: fibers, origins: origins}
+    body = %{
+      host: local_origin,
+      fibers: select_archived(fibers, params["archived"]),
+      origins: origins
+    }
+
     json_with_validator(conn, body, fn -> body end)
+  end
+
+  defp select_archived(fibers, "false"),
+    do: fibers |> Enum.reject(&archived?/1) |> Enum.map(&without_agent_record/1)
+
+  defp select_archived(fibers, "only"),
+    do: fibers |> Enum.filter(&archived?/1) |> Enum.map(&without_agent_record/1)
+
+  defp select_archived(fibers, _), do: fibers
+
+  defp archived?(row), do: row_field(row, :column) in ["tempered", "discarded"]
+
+  # Local rows are atom-keyed; rows decoded from a remote feed are string-keyed.
+  defp row_field(row, key), do: Map.get(row, key, Map.get(row, Atom.to_string(key)))
+
+  defp without_agent_record(row) do
+    key = if is_map_key(row, :fiber), do: :fiber, else: "fiber"
+
+    case get_in(row, [key, "shuttle", "resolved"]) do
+      %{"agent" => _} = resolved ->
+        put_in(row, [key, "shuttle", "resolved"], Map.delete(resolved, "agent"))
+
+      _ ->
+        row
+    end
   end
 
   defp cache_state(%{state: state}), do: %{state: state}

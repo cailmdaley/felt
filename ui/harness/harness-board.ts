@@ -1210,8 +1210,14 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const live = rows.some(row => row.fiber.uid === uid && row.origin === origin && row.runtime)
     return json(live ? { went: true, place: 'live' } : { went: false, place: 'none' })
   }
-  // The board's composite feed.
-  if (url.includes('/api/v1/fibers/composite')) return json(workspaceFixture?.feed ?? docsExample?.feed ?? MOCK_FEED)
+  // The board's composite feed, split as the daemon splits it: the live read leaves tempered and discarded fibers out, the archive holds them alone.
+  if (url.includes('/api/v1/fibers/composite')) {
+    const feed = workspaceFixture?.feed ?? docsExample?.feed ?? MOCK_FEED
+    const part = new URL(url, 'http://harness').searchParams.get('archived')
+    const archived = (row: { column?: unknown }): boolean => row.column === 'tempered' || row.column === 'discarded'
+    const rows = feed.fibers as Array<{ column?: unknown }>
+    return json(part === 'false' ? { ...feed, fibers: rows.filter(row => !archived(row)) } : part === 'only' ? { ...feed, fibers: rows.filter(archived) } : feed)
+  }
   if (workspaceFixture && url.includes('/api/v1/fibers/') && url.includes('body=true')) {
     const id = decodeURIComponent(url.split('/api/v1/fibers/')[1].split('?')[0])
     const row = workspaceFixture.feed.fibers.find(entry => {

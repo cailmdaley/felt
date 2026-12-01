@@ -1,7 +1,8 @@
 import { BoardFeed } from '../board/boardFeed.js'
 import { daemonErrorMessage, daemonFetch, isDaemonBooting } from '../board/daemonApi.js'
 import { FiberSends } from '../board/fiberSends.js'
-import { parseCompositeFeed } from '../board/KanbanComposite.js'
+import { parseCompositeFeed, type CompositeFeed } from '../board/KanbanComposite.js'
+import { Archive, LIVE_FEED } from '../board/archive.js'
 import { buildKanbanResponseFromComposite } from '../board/KanbanReadModel.js'
 import { boardCards, cardNamed, ThreadIndex } from '../board/threads.js'
 import type { KanbanCard, KanbanResponse } from '../board/KanbanTypes.js'
@@ -16,13 +17,15 @@ const archived = (card: KanbanCard): boolean => card.column === 'tempered' || ca
 
 /**
  * What a page knows of the fleet: the board's cards and their thread graph,
- * read from `/api/v1/fibers/composite` with `If-None-Match` every
- * {@link POLL_MS} while the document is visible and at once when it shows
- * again, classified by the board's own read model; the family's board records
- * (posts and waits); and the fleet's sent files, polled every
- * {@link SENDS_POLL_MS} for a thread's page or when asked (`sends`). Tempered
- * and discarded fibers are left out of `cards`, all but the page's own;
- * `response` is the last read whole.
+ * read from the composite's live read ({@link LIVE_FEED}) with
+ * `If-None-Match` every {@link POLL_MS} while the document is visible and at
+ * once when it shows again, classified by the board's own read model; the
+ * family's board records (posts and waits); and the fleet's sent files, polled
+ * every {@link SENDS_POLL_MS} for a thread's page or when asked (`sends`).
+ * Tempered and discarded fibers are read from the {@link Archive} only for a
+ * page that lists them (`archive`) or whose own fiber the live read does not
+ * hold; they are left out of `cards`, all but the page's own, and `response`
+ * is the last read whole.
  */
 export class PageFeed {
   cards: KanbanCard[] = []
@@ -47,11 +50,17 @@ export class PageFeed {
   private readonly base: string
   private readonly own: { uid: string; host: string } | undefined
   private readonly pollsSends: boolean
+  private readonly archive: Archive
+  private readonly wantsArchive: boolean
+  /** The last live read; null before one lands. */
+  private live: CompositeFeed | null = null
 
-  constructor(base: string, own?: { uid: string; host: string }, opts: { sends?: boolean } = {}) {
+  constructor(base: string, own?: { uid: string; host: string }, opts: { sends?: boolean; archive?: boolean } = {}) {
     this.base = base
     this.own = own
     this.pollsSends = !!own || !!opts.sends
+    this.wantsArchive = !!opts.archive
+    this.archive = new Archive(base, () => { if (this.live) { this.classify(this.live); this.changed() } })
     this.board = new BoardFeed(base)
     this.sends = new FiberSends(base, { intervalMs: SENDS_POLL_MS })
     this.board.subscribe(() => this.changed())
@@ -110,25 +119,32 @@ export class PageFeed {
     })
   }
 
+  /** Classifies a live read with what is held of the archive. */
+  private classify(live: CompositeFeed): void {
+    this.response = buildKanbanResponseFromComposite(this.archive.merge(live))
+    const all = boardCards(this.response)
+    const own = this.own && cardNamed(all, this.own.uid, this.own.host)
+    this.cards = all.filter(card => card === own || !archived(card))
+    this.index = new ThreadIndex(this.cards)
+  }
+
   private async read(): Promise<void> {
     const reading = ++this.reading
     try {
       const headers = new Headers()
       if (this.etag) headers.set('If-None-Match', this.etag)
-      const res = await daemonFetch(`${this.base}/api/v1/fibers/composite`, { headers })
+      const res = await daemonFetch(`${this.base}${LIVE_FEED}`, { headers })
       if (reading !== this.reading) return
       if (res.status !== 304) {
         if (!res.ok) throw new Error(`The daemon answered ${res.status}`)
         const body: unknown = await res.json()
         if (reading !== this.reading) return
         this.etag = res.headers.get('ETag')
-        this.response = buildKanbanResponseFromComposite(parseCompositeFeed(body))
-        const all = boardCards(this.response)
-        const own = this.own && cardNamed(all, this.own.uid, this.own.host)
-        this.cards = all.filter(card => card === own || !archived(card))
-        this.index = new ThreadIndex(this.cards)
+        this.live = parseCompositeFeed(body)
+        this.classify(this.live)
         this.loaded = true
       }
+      if (this.wantsArchive || (this.own && !this.card())) void this.archive.want()
       this.failure = null
       this.reads++
       const card = this.card()

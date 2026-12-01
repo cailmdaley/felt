@@ -101,7 +101,13 @@ describe('the thread page', () => {
       const method = init.method ?? 'GET', headers = new Headers(init.headers)
       requests.push({ url, method, body: init.body as string | undefined, headers })
       const json = (body: unknown, extra: Record<string, string> = {}): Response => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json', ...extra } })
-      if (url.startsWith('/api/v1/fibers/composite')) return headers.get('If-None-Match') === '"v1"' ? new Response(null, { status: 304 }) : json(composite(), { ETag: '"v1"' })
+      if (url.startsWith('/api/v1/fibers/composite')) {
+        // The daemon's split: the live read leaves tempered and discarded fibers out, the archive holds them alone.
+        const part = new URL(url, 'http://d').searchParams.get('archived'), etag = `"v1-${part}"`
+        const whole = composite(), archived = (row: { column?: string }) => row.column === 'tempered' || row.column === 'discarded'
+        const fibers = part === 'false' ? whole.fibers.filter(row => !archived(row)) : part === 'only' ? whole.fibers.filter(archived) : whole.fibers
+        return headers.get('If-None-Match') === etag ? new Response(null, { status: 304 }) : json({ ...whole, fibers }, { ETag: etag })
+      }
       if (url.startsWith('/api/v1/board/family')) return json({ family: WORKSPACE_UID, records: boardRecords, waiting: {}, reach_ms: 14 * 86_400_000 })
       if (url.startsWith('/api/v1/channels/dismissed')) return json({ dismissed: [], reach_ms: 14 * 86_400_000 })
       if (url === '/api/v1/channels/dismiss' && method === 'POST') return json({ ok: true })
@@ -176,9 +182,13 @@ describe('the thread page', () => {
     expect(requests.map(each => new URL(each.url, 'http://d').pathname).filter(path => /voice\/target|attach|terminal/.test(path))).toStrictEqual([])
   })
 
-  it('a tempered thread\'s own page still draws it', async () => {
+  it('a tempered thread\'s own page still draws it, read from the archive the live read leaves it out of', async () => {
     const { page } = await open(`?f=thread-archive@${WORKSPACE_HOST}`)
+    await filesTab(page)
     expect(page.el.querySelector('.ov-name')!.textContent).toBe('archive')
+    expect(requests.filter(each => each.url.startsWith('/api/v1/fibers/composite')).map(each => each.url)).toStrictEqual([
+      '/api/v1/fibers/composite?archived=false', '/api/v1/fibers/composite?archived=only',
+    ])
   })
 
   it('in a Rex pane, a row asks the owner to go there and the page stays; a fiber with no worker is said to be not running, one Rex could not show is said so', async () => {
@@ -293,7 +303,7 @@ describe('the thread page', () => {
     const reads = () => requests.filter(each => each.url.startsWith('/api/v1/fibers/composite'))
     expect(reads().map(each => each.headers.get('If-None-Match'))).toStrictEqual([null])
     await vi.advanceTimersByTimeAsync(POLL_MS)
-    expect(reads().map(each => each.headers.get('If-None-Match'))).toStrictEqual([null, '"v1"'])
+    expect(reads().map(each => each.headers.get('If-None-Match'))).toStrictEqual([null, '"v1-false"'])
     visibility.mockReturnValue('hidden')
     document.dispatchEvent(new Event('visibilitychange'))
     await vi.advanceTimersByTimeAsync(POLL_MS * 4)
