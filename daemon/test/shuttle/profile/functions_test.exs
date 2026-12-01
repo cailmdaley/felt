@@ -6,6 +6,8 @@ defmodule Shuttle.Profile.FunctionsTest do
   defmodule EmptyUidRunner do
     def cmd("felt", ["-C", _store, "show", _uid, "-j", "--exact"], _opts),
       do: {~s({"error_code":"not_found"}), 1}
+
+    def cmd("shuttle", ["scan-substores" | _], _opts), do: {"", 0}
   end
 
   test "captures selected function counters for a process that has exited" do

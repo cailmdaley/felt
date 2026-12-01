@@ -38,6 +38,14 @@ defmodule Shuttle.Test.FakeCli do
   @doc "The real executable `name` on the test's PATH before any fake shadows it."
   def real!(name), do: Shuttle.Env.find_executable(name) || raise("#{name} not on PATH")
 
+  @doc """
+  A shell line for a fake `shuttle` that hands the daemon's substore discovery
+  (`shuttle scan-substores`) to the real binary, so a stub that records or
+  scripts its own verbs never sees it.
+  """
+  def shuttle_discovery_passthrough,
+    do: ~s(if [ "$1" = scan-substores ]; then exec "#{real!("shuttle")}" "$@"; fi)
+
   defp cached_dir!(scripts) do
     scripts = Enum.sort(scripts)
 

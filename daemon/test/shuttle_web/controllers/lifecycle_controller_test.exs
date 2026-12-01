@@ -960,7 +960,7 @@ defmodule ShuttleWeb.LifecycleControllerTest do
       """,
       "shuttle" => """
       #!/bin/sh
-      if [ "$1" = inbox ]; then exec "#{real_shuttle}" "$@"; fi
+      case "$1" in inbox|scan-substores) exec "#{real_shuttle}" "$@" ;; esac
       #{shuttle_body}
       """
     })

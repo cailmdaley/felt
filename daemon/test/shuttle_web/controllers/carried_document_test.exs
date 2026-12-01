@@ -240,6 +240,7 @@ defmodule ShuttleWeb.CarriedDocumentTest do
       """,
       "shuttle" => """
       #!/bin/sh
+      #{Shuttle.Test.FakeCli.shuttle_discovery_passthrough()}
       printf '%s\\n' "$@" >> "$SHUTTLE_ARGS_FILE"
       if [ "$3" = adopt ]; then
         printf '%s\\n' "$6" > "$SHUTTLE_ARGS_FILE.path"

@@ -57,3 +57,36 @@ func TestScanSubstoresFailsOnMissingRoot(t *testing.T) {
 		t.Fatal("missing root exited zero")
 	}
 }
+
+func TestScanSubstoresWarnsAboutUnreadableDirectory(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every directory")
+	}
+	root := t.TempDir()
+	locked := filepath.Join(root, "locked")
+	if err := os.Mkdir(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0o755) })
+	pando := filepath.Join(root, "pando")
+	if err := os.Symlink(t.TempDir(), pando); err != nil {
+		t.Fatal(err)
+	}
+
+	out, stderr, err := runScanSubstores(t, "--root", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != pando+"\x00" {
+		t.Fatalf("stdout = %q", out)
+	}
+	if !strings.Contains(stderr, "skipped unreadable directory "+locked) {
+		t.Fatalf("stderr = %q", stderr)
+	}
+}
+
+func TestScanSubstoresRejectsMaxDepthBelowOne(t *testing.T) {
+	if _, _, err := runScanSubstores(t, "--root", t.TempDir(), "--max-depth", "0"); err == nil {
+		t.Fatal("--max-depth 0 exited zero")
+	}
+}

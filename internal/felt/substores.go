@@ -2,6 +2,7 @@ package felt
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -11,17 +12,21 @@ import (
 
 // ScanSubstoreLinks lists every symlink under root, the way
 // `find -P root -maxdepth maxDepth -type l` does: root is depth 0, links at
-// depths 1..maxDepth are returned, and no symlink is ever descended. `.git`
-// directories are skipped. Directories are read concurrently with
-// os.ReadDir, whose directory-entry types classify entries without a stat
-// per file; where the filesystem reports no type, os.ReadDir lstats the entry
+// depths 1..maxDepth are returned, and no symlink is ever descended. root is
+// an already-resolved directory; the caller resolves any symlink leading to
+// it. `.git` directories are skipped. Directories are read concurrently with
+// os.ReadDir, whose directory-entry types classify entries without a stat per
+// file; where the filesystem reports no type, os.ReadDir lstats the entry
 // itself.
 //
-// A failure to read root is an error. A subdirectory that vanishes mid-walk
-// is skipped; one that cannot be read is skipped and returned in unreadable,
-// so a single bad entry never hides the rest of the tree. Both lists are
-// sorted.
+// A subdirectory that vanishes mid-walk is skipped; one denied by permissions
+// is skipped and returned in unreadable. Any other read failure, of root or of
+// a subdirectory, is an error, so a transient filesystem fault is retried
+// rather than mistaken for an empty tree. Both lists are sorted.
 func ScanSubstoreLinks(root string, maxDepth int) (links, unreadable []string, err error) {
+	if maxDepth < 1 {
+		return nil, nil, fmt.Errorf("max depth %d: must be at least 1", maxDepth)
+	}
 	type result struct {
 		entries []os.DirEntry
 		err     error
@@ -50,13 +55,15 @@ func ScanSubstoreLinks(root string, maxDepth int) (links, unreadable []string, e
 		for i, dir := range level {
 			switch err := results[i].err; {
 			case err == nil:
-			case dir == root:
+			case depth == 0:
 				return nil, nil, err
 			case errors.Is(err, os.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
 				continue
-			default:
+			case errors.Is(err, os.ErrPermission):
 				unreadable = append(unreadable, dir)
 				continue
+			default:
+				return nil, nil, err
 			}
 			for _, entry := range results[i].entries {
 				path := filepath.Join(dir, entry.Name())

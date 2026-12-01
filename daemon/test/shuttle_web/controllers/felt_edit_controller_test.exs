@@ -263,6 +263,7 @@ defmodule ShuttleWeb.FeltEditControllerTest do
       """,
       "shuttle" => """
       #!/bin/sh
+      #{Shuttle.Test.FakeCli.shuttle_discovery_passthrough()}
       printf '%s\\n' "$@" > "$FELT_ARGS_FILE"
       printf 'ok\\n'
       """

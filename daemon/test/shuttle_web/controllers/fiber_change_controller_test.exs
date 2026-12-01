@@ -29,6 +29,7 @@ defmodule ShuttleWeb.FiberChangeControllerTest do
       "felt" => "#!/bin/sh\nexec \"#{FakeCli.real!("felt")}\" \"$@\"\n",
       "shuttle" => """
       #!/bin/sh
+      #{FakeCli.shuttle_discovery_passthrough()}
       printf '%s\\n' "$@" > "$SHUTTLE_ARGS_FILE"
       printf '%s' "$SHUTTLE_FAKE_OUTPUT"
       exit "${SHUTTLE_FAKE_STATUS:-0}"

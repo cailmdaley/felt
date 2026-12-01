@@ -637,6 +637,7 @@ defmodule ShuttleWeb.APIControllerTest do
       """,
       "shuttle" => """
       #!/usr/bin/env bash
+      #{FakeCli.shuttle_discovery_passthrough()}
       printf '%s\\n' "$*" >> "$SHUTTLE_ARGV_LOG"
       exit 0
       """
@@ -694,6 +695,7 @@ defmodule ShuttleWeb.APIControllerTest do
       """,
       "shuttle" => """
       #!/usr/bin/env bash
+      #{FakeCli.shuttle_discovery_passthrough()}
       printf '%s\\n' "$@" >> "$SHUTTLE_ARGV_LOG"
       exit 0
       """

@@ -208,9 +208,25 @@ defmodule Shuttle.FeltStoresTest do
 
     def cmd("shuttle", ["scan-substores", "--root", _dir, "--max-depth", "17"] = args, opts) do
       send(self(), {:discovery, args, opts})
+      Process.sleep(Shuttle.Env.app(:discovery_delay_ms, 0))
       Shuttle.Env.app(:discovery_result)
     end
   end
+
+  # Fails discovery for the roots in `:failing_roots`, as `{reason, status}`
+  # by root, and runs the real scan for every other root.
+  defmodule PartialDiscoveryRunner do
+    @behaviour Shuttle.Runner
+
+    def cmd("shuttle", ["scan-substores", "--root", root | _] = args, opts) do
+      case Shuttle.Env.app(:failing_roots, %{}) do
+        %{^root => result} -> result
+        _ -> Shuttle.Runner.Default.cmd("shuttle", args, opts)
+      end
+    end
+  end
+
+  @running_as_root elem(System.cmd("id", ["-u"]), 0) |> String.trim() == "0"
 
   defmodule RaisingDiscoveryRunner do
     @behaviour Shuttle.Runner
@@ -382,6 +398,146 @@ defmodule Shuttle.FeltStoresTest do
       end
     end
 
+    test "the cache stamps a discovery when it finishes, so a slow failure still waits to retry" do
+      store = tmp_dir()
+      File.mkdir_p!(Path.join(store, ".felt"))
+      Shuttle.Test.Env.put_env("SHUTTLE_STORES", store)
+      Shuttle.Test.Env.put_app_env(:felt_stores_runner, DiscoveryRunner)
+      Shuttle.Test.Env.put_app_env(:discovery_result, {"timed out", :timeout})
+      Shuttle.Test.Env.put_app_env(:discovery_delay_ms, 200)
+
+      started = System.monotonic_time(:millisecond)
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert FeltStores.refresh_expanded_stores() == [store]
+      end)
+
+      key = Shuttle.Env.scope_key({FeltStores, :expanded_stores})
+      assert {_base, _expanded, walked_at} = :persistent_term.get(key)
+      assert walked_at >= started + 200
+
+      assert FeltStores.refresh_expanded_stores() == [store]
+      assert_received {:discovery, _, _}
+      refute_received {:discovery, _, _}
+    end
+
+    for {result, reason} <- [
+          {{"shuttle scan-substores timed out after 60000ms", :timeout},
+           "timeout: shuttle scan-substores timed out after 60000ms"},
+          {{"shuttle exceeded output byte limit", :output_limit},
+           "output_limit: shuttle exceeded output byte limit"},
+          {{"shuttle: command not found", 127}, "exit 127: shuttle: command not found"},
+          {{"shuttle: permission denied", 126}, "exit 126: shuttle: permission denied"},
+          {{"/partial/link\0", 1}, "exit 1"}
+        ] do
+      @tag discovery_result: result, reason: reason
+      test "discovery error #{inspect(result)} reads as #{inspect(reason)}",
+           %{discovery_result: result, reason: reason} do
+        store = tmp_dir()
+        File.mkdir_p!(Path.join(store, ".felt"))
+        Shuttle.Test.Env.put_env("SHUTTLE_STORES", store)
+        Shuttle.Test.Env.put_app_env(:felt_stores_runner, DiscoveryRunner)
+        Shuttle.Test.Env.put_app_env(:discovery_result, result)
+
+        log =
+          ExUnit.CaptureLog.capture_log(fn ->
+            assert FeltStores.configured_stores() == [store]
+          end)
+
+        assert FeltStores.substore_discovery_errors() == [%{path: store, reason: reason}]
+        assert log =~ "Substore discovery failed for #{store}"
+        assert log =~ "no substores known yet, retrying in 30s"
+      end
+    end
+
+    test "a launch failure reads as launch_failed with the error's message" do
+      store = tmp_dir()
+      File.mkdir_p!(Path.join(store, ".felt"))
+      Shuttle.Test.Env.put_env("SHUTTLE_STORES", store)
+      Shuttle.Test.Env.put_app_env(:felt_stores_runner, RaisingDiscoveryRunner)
+      Shuttle.Test.Env.put_app_env(:discovery_launch_error, :eagain)
+
+      ExUnit.CaptureLog.capture_log(fn -> FeltStores.configured_stores() end)
+
+      assert [%{path: ^store, reason: "launch_failed: " <> message}] =
+               FeltStores.substore_discovery_errors()
+
+      assert message =~ "eagain"
+    end
+
+    test "one store's failure keeps the other stores' fresh discovery, and recovery is per store" do
+      [a, b, pa, pa2, pb] = for _ <- 1..5, do: tmp_dir()
+      for dir <- [a, b, pa, pa2, pb], do: File.mkdir_p!(Path.join(dir, ".felt"))
+      File.ln_s!(Path.join(pb, ".felt"), Path.join([b, ".felt", "pb"]))
+      Shuttle.Test.Env.put_env("SHUTTLE_STORES", "#{a},#{b}")
+      Shuttle.Test.Env.put_app_env(:felt_stores_runner, PartialDiscoveryRunner)
+      a_root = FeltStores.store_felt_realpath(a)
+      b_root = FeltStores.store_felt_realpath(b)
+      key = Shuttle.Env.scope_key({FeltStores, :expanded_stores})
+
+      age = fn ->
+        {base, expanded, walked_at} = :persistent_term.get(key)
+        :persistent_term.put(key, {base, expanded, walked_at - 31_000})
+      end
+
+      sorted = fn stores ->
+        stores |> Enum.map(&elem(Shuttle.Realpath.resolve(&1), 1)) |> Enum.sort()
+      end
+
+      # Cold: B fails, A's link is still discovered.
+      File.ln_s!(Path.join(pa, ".felt"), Path.join([a, ".felt", "pa"]))
+      Shuttle.Test.Env.put_app_env(:failing_roots, %{b_root => {"", 1}})
+
+      log = ExUnit.CaptureLog.capture_log(fn -> FeltStores.configured_stores() end)
+      assert sorted.(FeltStores.configured_stores()) == sorted.([a, b, pa])
+      assert FeltStores.substore_discovery_errors() == [%{path: b, reason: "exit 1"}]
+      assert log =~ "Substore discovery failed for #{b}"
+
+      # Still failing: A's new link lands on the 30 s retry; a repeat failure
+      # does not warn again.
+      File.ln_s!(Path.join(pa2, ".felt"), Path.join([a, ".felt", "pa2"]))
+      age.()
+      log = ExUnit.CaptureLog.capture_log(fn -> FeltStores.refresh_expanded_stores() end)
+      assert sorted.(FeltStores.configured_stores()) == sorted.([a, b, pa, pa2])
+      refute log =~ "Substore discovery failed"
+
+      # A changed reason warns again.
+      Shuttle.Test.Env.put_app_env(:failing_roots, %{b_root => {"", 2}})
+      age.()
+      log = ExUnit.CaptureLog.capture_log(fn -> FeltStores.refresh_expanded_stores() end)
+      assert log =~ "Substore discovery failed for #{b}"
+      assert log =~ "exit 2; keeping its last discovered substores"
+
+      # B recovers while A fails: B's recovery is noted, B's substore appears,
+      # and A keeps its last discovered substores.
+      Shuttle.Test.Env.put_app_env(:failing_roots, %{a_root => {"", 1}})
+      age.()
+
+      log =
+        ExUnit.CaptureLog.capture_log([level: :info], fn ->
+          FeltStores.refresh_expanded_stores()
+        end)
+
+      assert log =~ "Substore discovery recovered for #{b}"
+      assert log =~ "Substore discovery failed for #{a}"
+      assert sorted.(FeltStores.configured_stores()) == sorted.([a, b, pa, pa2, pb])
+      assert FeltStores.substore_discovery_errors() == [%{path: a, reason: "exit 1"}]
+
+      # Full recovery publishes a clean expansion and clears the errors.
+      File.rm!(Path.join([a, ".felt", "pa"]))
+      Shuttle.Test.Env.put_app_env(:failing_roots, %{})
+      age.()
+
+      log =
+        ExUnit.CaptureLog.capture_log([level: :info], fn ->
+          FeltStores.refresh_expanded_stores()
+        end)
+
+      assert log =~ "Substore discovery recovered for #{a}"
+      assert sorted.(FeltStores.configured_stores()) == sorted.([a, b, pa2, pb])
+      assert FeltStores.substore_discovery_errors() == []
+    end
+
     test "a failed discovery is reported, logged once, retried sooner, and cleared on recovery" do
       store = tmp_dir()
       project = tmp_dir()
@@ -447,6 +603,7 @@ defmodule Shuttle.FeltStoresTest do
       assert FeltStores.substore_discovery_errors() == []
     end
 
+    @tag skip: @running_as_root && "root reads every directory"
     test "real scan-substores reports an unreadable .felt root as a discovery error" do
       store = tmp_dir()
       felt = Path.join(store, ".felt")

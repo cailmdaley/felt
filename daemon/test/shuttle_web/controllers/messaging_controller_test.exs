@@ -10,6 +10,8 @@ defmodule ShuttleWeb.MessagingControllerTest do
   defmodule Runner do
     @behaviour Shuttle.Runner
 
+    def cmd("shuttle", ["scan-substores" | _], _opts), do: {"", 0}
+
     def cmd("felt", ["-C", store, "show", "work/worker", "-j", "--exact"], _opts) do
       {Jason.encode!(%{
          id: "work/worker",

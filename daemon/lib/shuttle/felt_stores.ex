@@ -36,27 +36,6 @@ defmodule Shuttle.FeltStores do
   def substore_discovery_errors,
     do: :persistent_term.get(Shuttle.Env.scope_key({__MODULE__, :discovery_errors}), [])
 
-  # Logs each failure whose store or reason differs from the last published
-  # set, so a repeating failure warns once and a changed one warns again.
-  defp publish_discovery_errors(failures) do
-    previous = substore_discovery_errors()
-    errors = Enum.map(failures, &Map.take(&1, [:path, :reason]))
-
-    for %{path: path, reason: reason, elapsed_ms: elapsed_ms} = failure <- failures,
-        Map.take(failure, [:path, :reason]) not in previous do
-      Logger.warning(
-        "Substore discovery failed for #{path} after #{elapsed_ms}ms: #{reason}; " <>
-          "serving the last known store list"
-      )
-    end
-
-    if previous != [] and errors == [] do
-      Logger.info("Substore discovery recovered for #{Enum.map_join(previous, ", ", & &1.path)}")
-    end
-
-    :persistent_term.put(Shuttle.Env.scope_key({__MODULE__, :discovery_errors}), errors)
-  end
-
   defp exclusion(path), do: %{path: path, reason: "protected_folder"}
 
   defp protected_store?(store),
@@ -144,28 +123,51 @@ defmodule Shuttle.FeltStores do
         {:error, :unavailable}
 
       {{:ok, base}, cached} ->
-        expanded =
-          case expand_with_symlinked_substores(base) do
-            {:ok, expanded, excluded} ->
-              publish_excluded(excluded)
-              publish_discovery_errors([])
-              expanded
+        warm? = match?({^base, _expanded, _walked_at}, cached)
+        fallback = if warm?, do: elem(cached, 1), else: base
+        {expanded, excluded, failures} = expand_with_symlinked_substores(base, fallback)
+        publish_excluded(excluded)
+        publish_discovery_errors(failures, warm?)
 
-            {:error, failures, excluded} ->
-              publish_excluded(excluded)
-              publish_discovery_errors(failures)
-              Enum.reject(cached_or_base(cached, base), &protected_store?/1)
-          end
+        # Cache the attempt too, stamped when it finished: failed discovery
+        # retains the same base's list, and only the poller's next refresh
+        # retries, never a request read.
+        :persistent_term.put(
+          Shuttle.Env.scope_key(@expanded_cache_key),
+          {base, expanded, System.monotonic_time(:millisecond)}
+        )
 
-        # Cache the attempt too: failed discovery retains the same base's list,
-        # and only the poller's next refresh retries, never a request read.
-        :persistent_term.put(Shuttle.Env.scope_key(@expanded_cache_key), {base, expanded, now})
         {:ok, expanded}
     end
   end
 
-  defp cached_or_base({base, expanded, _walked_at}, base), do: expanded
-  defp cached_or_base(_cached, base), do: base
+  # Warns for each failure whose store or reason differs from the last
+  # published set, so a repeating failure warns once and a changed one warns
+  # again, and notes each store that no longer fails.
+  defp publish_discovery_errors(failures, warm?) do
+    previous = substore_discovery_errors()
+    errors = Enum.map(failures, &Map.take(&1, [:path, :reason]))
+
+    fallback =
+      if warm?, do: "keeping its last discovered substores", else: "no substores known yet"
+
+    for %{path: path, reason: reason, elapsed_ms: elapsed_ms} = failure <- failures,
+        Map.take(failure, [:path, :reason]) not in previous do
+      Logger.warning(
+        "Substore discovery failed for #{path} after #{elapsed_ms}ms: #{reason}; " <>
+          "#{fallback}, retrying in #{div(@failed_expansion_retry_ms, 1000)}s"
+      )
+    end
+
+    failing = MapSet.new(errors, & &1.path)
+
+    for %{path: path} <- previous, path not in failing do
+      Logger.info("Substore discovery recovered for #{path}")
+    end
+
+    if errors != previous,
+      do: :persistent_term.put(Shuttle.Env.scope_key({__MODULE__, :discovery_errors}), errors)
+  end
 
   @doc """
   The configured store list before symlink-substore expansion.
@@ -191,7 +193,13 @@ defmodule Shuttle.FeltStores do
   # canonicalization the ownership check uses — so a store reached two ways is
   # listed once and no two stores enumerate the same fibers. Dangling symlinks and
   # links resolving back inside the linking store are skipped.
-  defp expand_with_symlinked_substores(stores) do
+  #
+  # When any store's discovery fails, `fallback` — the last expansion for this
+  # base, or the base itself — is merged with what the other stores freshly
+  # discovered, so the failing store keeps its substores and the rest gain new
+  # ones. A link removed meanwhile stays listed until every store discovers
+  # cleanly. The failures are returned for reporting.
+  defp expand_with_symlinked_substores(stores, fallback) do
     {excluded, stores} = Enum.split_with(stores, &protected_store?/1)
     excluded = Enum.map(excluded, &exclusion/1)
 
@@ -209,26 +217,24 @@ defmodule Shuttle.FeltStores do
            failures ++ [%{path: store, reason: reason, elapsed_ms: elapsed_ms}]}
       end
     end)
-    |> case do
-      {discovered, excluded, []} ->
-        {late_excluded, candidates} =
-          Enum.split_with(
-            Enum.map(stores ++ discovered, &Shuttle.Env.expand/1),
-            &protected_store?/1
-          )
+    |> then(fn {discovered, excluded, failures} ->
+      retained = if failures == [], do: [], else: fallback
 
-        expanded =
-          candidates
-          # The poller skips stores whose `.felt` is a symlink. Prefer the
-          # real-directory store when two stores share a `.felt` realpath.
-          |> Enum.sort_by(&felt_symlink?/1)
-          |> Enum.uniq_by(&store_felt_realpath/1)
+      {late_excluded, candidates} =
+        Enum.split_with(
+          Enum.map(stores ++ discovered ++ retained, &Shuttle.Env.expand/1),
+          &protected_store?/1
+        )
 
-        {:ok, expanded, excluded ++ Enum.map(late_excluded, &exclusion/1)}
+      expanded =
+        candidates
+        # The poller skips stores whose `.felt` is a symlink. Prefer the
+        # real-directory store when two stores share a `.felt` realpath.
+        |> Enum.sort_by(&felt_symlink?/1)
+        |> Enum.uniq_by(&store_felt_realpath/1)
 
-      {_discovered, excluded, failures} ->
-        {:error, failures, excluded}
-    end
+      {expanded, excluded ++ Enum.map(late_excluded, &exclusion/1), failures}
+    end)
   end
 
   @doc """
@@ -307,6 +313,10 @@ defmodule Shuttle.FeltStores do
           end)
 
         {:ok, Enum.reverse(roots), skipped}
+
+      # The runner's own message for a binary it could not run.
+      {message, status} when status in [126, 127] ->
+        {:error, "exit #{status}: #{message}"}
 
       # Partial stdout from a failed scan is NUL-delimited paths, not a message.
       {_output, status} when is_integer(status) ->

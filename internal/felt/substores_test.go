@@ -1,10 +1,13 @@
 package felt
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"syscall"
 	"testing"
 )
 
@@ -85,8 +88,50 @@ func TestScanSubstoreLinksSkipsUnreadableSubdirectory(t *testing.T) {
 	}
 }
 
-func TestScanSubstoreLinksFailsOnMissingRoot(t *testing.T) {
-	if _, _, err := ScanSubstoreLinks(filepath.Join(t.TempDir(), "absent"), 17); err == nil {
-		t.Fatal("missing root scanned without error")
+func TestScanSubstoreLinksReadsWideLevelsConcurrently(t *testing.T) {
+	root := t.TempDir()
+	var want []string
+	// More directories per level than workers, two levels deep.
+	for i := range 20 {
+		for j := range 3 {
+			dir := filepath.Join(root, fmt.Sprintf("g%02d", i), fmt.Sprintf("p%d", j))
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(dir, "felt")
+			if err := os.Symlink(root, link); err != nil {
+				t.Fatal(err)
+			}
+			want = append(want, link)
+		}
+	}
+	slices.Sort(want)
+	links, _, err := ScanSubstoreLinks(root, 17)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(links, want) {
+		t.Fatalf("got %d links, want %d", len(links), len(want))
+	}
+}
+
+func TestScanSubstoreLinksRejectsUnusableRoots(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, run := range map[string]func() error{
+		"missing root": func() error { _, _, err := ScanSubstoreLinks(filepath.Join(dir, "absent"), 17); return err },
+		"file root":    func() error { _, _, err := ScanSubstoreLinks(file, 17); return err },
+		"depth 0":      func() error { _, _, err := ScanSubstoreLinks(dir, 0); return err },
+		"depth -1":     func() error { _, _, err := ScanSubstoreLinks(dir, -1); return err },
+	} {
+		if err := run(); err == nil {
+			t.Errorf("%s: scanned without error", name)
+		}
+	}
+	if _, _, err := ScanSubstoreLinks(file, 17); !errors.Is(err, syscall.ENOTDIR) {
+		t.Errorf("file root error = %v, want ENOTDIR", err)
 	}
 }
