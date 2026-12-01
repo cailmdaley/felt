@@ -91,6 +91,25 @@ defmodule Shuttle.PulseTest do
     refute Pulse.dormant_wait?(handed, row, @now)
   end
 
+  test "a tempered session waits for its next tick; a worker's handoff does not" do
+    ended = fn verb ->
+      fiber()
+      |> put_in(["shuttle", "runtime", "handed_off_at"], "2026-11-01T11:00:00Z")
+      |> put_in(["shuttle", "runtime", "thread_exit_verb"], verb)
+    end
+
+    row = Pulse.reconcile(%{}, [fiber()], "test-host", @now)["watch-uid"]
+    tempered = ended.("tempered")
+    assert Pulse.tempered_session?(tempered)
+    assert Pulse.dormant_wait?(tempered, row, @now)
+    refute Pulse.dormant_wait?(tempered, %{row | "next_tick" => "2026-01-01T00:00:00Z"}, @now)
+    refute Pulse.tempered_session?(ended.("handed_off"))
+    refute Pulse.dormant_wait?(ended.("handed_off"), row, @now)
+
+    relaunched = put_in(tempered, ["shuttle", "runtime", "dispatched_at"], "2026-11-01T12:00:00Z")
+    refute Pulse.tempered_session?(relaunched)
+  end
+
   test "window succession follows the opening date, including overnight and DST" do
     window = %{"start" => "08:00", "end" => "20:00", "tz" => "Europe/Paris"}
     f = put_in(fiber(), ["shuttle", "pulse"], %{"every" => "59m", "window" => window})

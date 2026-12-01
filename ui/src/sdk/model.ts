@@ -15,8 +15,10 @@ const instant = (...values: Array<string | number | null | undefined>): number =
 const archived = (row: ShuttleFiber): boolean => row.column === 'tempered' || row.column === 'discarded'
 const active = (row: ShuttleFiber): boolean => row.fiber.status === 'active'
 const standing = (row: ShuttleFiber): boolean => row.fiber.shuttle?.kind === 'standing'
+/** A seat woken by a pulse: its sessions end, and its pulse starts the next. */
+const pulsedSeat = (row: ShuttleFiber): boolean => !standing(row) && row.fiber.shuttle?.seat === true && !!row.fiber.shuttle.pulse
 /** On a clock that Rest pauses: a standing fiber's cron, or a seat's pulse. */
-const scheduled = (row: ShuttleFiber): boolean => standing(row) || (row.fiber.shuttle?.seat === true && !!row.fiber.shuttle.pulse)
+const scheduled = (row: ShuttleFiber): boolean => standing(row) || pulsedSeat(row)
 
 /** Whether the owner holds a live worker for the fiber. */
 export const hasLiveWorker = (row: ShuttleFiber): boolean => !!row.runtime
@@ -105,7 +107,8 @@ const offer = (verb: ShuttleOffer['verb'], label: string, request?: ShuttleOffer
  * for review, rest), what brings rested or closed work back, withdrawing an
  * open question, and stopping a live worker. On a schedule, Rest pauses it and
  * Resume resumes it; a standing fiber is never closed for review, and its run
- * is tempered only while it waits on the human.
+ * is tempered only while it waits on the human. Temper on an armed pulsed
+ * seat ends its session and keeps the pulse.
  */
 export function offersFor(row: ShuttleFiber): ShuttleOffer[] {
   const offers: ShuttleOffer[] = []
@@ -125,7 +128,7 @@ export function offersFor(row: ShuttleFiber): ShuttleOffer[] {
       break
     case 'in_flight':
       offers.push(offer('review', 'Close for review', { action: 'close' }), rest)
-      offers.push(offer('temper', 'Temper', { action: 'close', tempered: true }), offer('discard', 'Discard', { action: 'close', tempered: false }, true))
+      offers.push(offer('temper', pulsedSeat(row) && active(row) ? 'Temper session' : 'Temper', { action: 'close', tempered: true }), offer('discard', 'Discard', { action: 'close', tempered: false }, true))
       break
     case 'drafts':
     case 'resting':

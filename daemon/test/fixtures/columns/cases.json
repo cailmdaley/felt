@@ -69,6 +69,14 @@
    "fiber": {"status": "active", "shuttle": {"kind": "standing", "seat": true, "role": "vizier"}}},
   {"name": "armed oneshot seat", "live": false, "column": "in_flight", "turn": "none", "state": "Working", "roster": "Armed",
    "fiber": {"status": "active", "shuttle": {"kind": "oneshot", "seat": true, "role": "editor"}}},
+  {"name": "armed pulsed seat between sessions", "live": false, "column": "roles", "turn": "none", "state": "Resting",
+   "fiber": {"status": "active", "shuttle": {"kind": "oneshot", "seat": true, "role": "vizier", "pulse": {"every": "59m", "window": {"start": "08:00", "end": "08:30", "tz": "Europe/Paris"}}}}},
+  {"name": "pulsed seat in session", "live": true, "column": "in_flight", "turn": "no-signal", "state": "Working", "roster": "Working",
+   "fiber": {"status": "active", "shuttle": {"kind": "oneshot", "seat": true, "role": "vizier", "pulse": "59m"}}},
+  {"name": "pulsed seat whose session asked waits on your turn", "live": false, "column": "in_flight", "turn": "question", "state": "Waiting",
+   "fiber": {"status": "active", "shuttle": {"kind": "oneshot", "seat": true, "role": "vizier", "pulse": "59m", "ask": {"text": "which?", "at": "2026-10-22T10:00:00Z"}}}},
+  {"name": "pulsed seat with its pulse paused", "live": false, "column": "roles", "turn": "none", "state": "Resting",
+   "fiber": {"status": "open", "shuttle": {"kind": "oneshot", "seat": true, "role": "vizier", "pulse": "59m"}}},
   {"name": "seat without a role is no seat", "live": false, "column": "drafts", "turn": "none", "state": "Draft",
    "fiber": {"status": "open", "shuttle": {"kind": "oneshot", "seat": true}}}
 ]

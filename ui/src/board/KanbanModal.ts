@@ -26,7 +26,7 @@ import { Workspace } from './workspace/Workspace.js'
 import { Dock, type ConsoleOptions } from './workspace/Dock.js'
 import { scheduleThumbnails } from './workspace/Thumbnail.js'
 import { confirmWorkerStop } from './workspace/Verdicts.js'
-import { constitutionAction, runAwaitsHuman, schedulePaused, scheduled } from './workspace/fiberPageState.js'
+import { armedPulsedSeat, constitutionAction, runAwaitsHuman, schedulePaused, scheduled } from './workspace/fiberPageState.js'
 import { DeskKeyboard } from './DeskKeyboard.js'
 import { clearPost } from './utils.js'
 import { KeymapHelp } from './KeymapHelp.js'
@@ -939,7 +939,9 @@ export class KanbanModal {
       await postDaemonJson(this.shuttleBase, '/api/v1/transition', { fiber_id: card.id, target, origin: card.originId }, 'Transition failed')
       this.announce(target === 'tempered' && card.shuttleKind === 'standing'
         ? `Tempered the run of “${card.name}”; it runs again at its next scheduled time.`
-        : `${VERDICT_DONE[target][0]} “${card.name}”${VERDICT_DONE[target][1]}.`)
+        : target === 'tempered' && armedPulsedSeat(card)
+          ? `Tempered the session of “${card.name}”; its pulse starts the next one.`
+          : `${VERDICT_DONE[target][0]} “${card.name}”${VERDICT_DONE[target][1]}.`)
     } catch (err: unknown) {
       const msg = errText(err)
       this.showBanner(`Couldn't ${VERDICT_DONE[target][2]} “${card.name}”${VERDICT_DONE[target][1]}: ${msg}`, 'error')
@@ -1521,12 +1523,12 @@ export function resolveOpenTarget(
  * A verdict painted before its write lands, as a fresh KanbanResponse (the
  * input is never mutated): the card takes the column its owner will serve,
  * closed and with its worker stopped. Null when the card is not in `resp`, or
- * for a standing run tempered, which stays armed on its schedule and is
- * placed by the refetch.
+ * for a standing run or an armed pulsed seat's session tempered, which stays
+ * armed on its schedule and is placed by the refetch.
  */
 export function applyOptimisticTransition(resp: KanbanResponse, cardId: string, target: Verdict): KanbanResponse | null {
   const card = boardCards(resp).find(each => each.id === cardId)
-  if (!card || (target === 'tempered' && card.shuttleKind === 'standing')) return null
+  if (!card || (target === 'tempered' && (card.shuttleKind === 'standing' || armedPulsedSeat(card)))) return null
   return withPatchedCard(resp, cardId, () => ({
     column: target,
     status: 'closed',

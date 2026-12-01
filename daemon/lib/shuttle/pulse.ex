@@ -236,10 +236,27 @@ defmodule Shuttle.Pulse do
     end
   end
 
+  @doc """
+  Whether the human tempered the seat's current session (`shuttle close
+  --tempered=true` on a pulsed seat) and nothing has launched since: its next
+  pulse tick starts a fresh session.
+  """
+  def tempered_session?(fiber) do
+    Continuation.clean_handoff_since_dispatch?(fiber) and
+      get_in(fiber, ["shuttle", "runtime", "thread_exit_verb"]) == "tempered"
+  end
+
+  @doc """
+  Whether a pulsed seat waits for its next tick rather than launching now: a
+  session that ended without a handoff resumes on its tick, and a tempered
+  session is succeeded by a fresh one on its tick.
+  """
   def dormant_wait?(fiber, row, now) do
     not is_nil(config(fiber)) and is_map(row) and row["state"] == "scheduled" and
-      is_binary(Continuation.resumable_session_id(fiber)) and
-      not Continuation.clean_handoff_since_dispatch?(fiber) and not due?(row, now)
+      not due?(row, now) and
+      (tempered_session?(fiber) or
+         (is_binary(Continuation.resumable_session_id(fiber)) and
+            not Continuation.clean_handoff_since_dispatch?(fiber)))
   end
 
   def message(row, now) do

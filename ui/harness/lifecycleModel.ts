@@ -246,6 +246,11 @@ function transition(s: LifeState, target: TransitionTarget): Applied {
     return { outcome: 'ok', cli: ['close', '--tempered=true'], next: { ...s, ask: false } }
   }
   if (s.kind === 'standing' && (target === 'awaitingReview' || target === 'tempered')) return { outcome: 'refused', next: s }
+  // An armed seat with a pulse is tempered the same way: tempered ends its
+  // session and keeps the pulse.
+  if (s.seat === 'pulsed' && target === 'tempered' && s.life === 'active') {
+    return { outcome: 'ok', cli: ['close', '--tempered=true'], next: { ...s, ask: false } }
+  }
   // Moving a thread to review is the human asking to see it: the close marks it.
   if (target === 'awaitingReview' && s.thread !== 'top') {
     return { outcome: 'ok', cli: ['close', `--review=${BOARD_REVIEW_NOTE}`], next: { ...s, life: 'closed', thread: 'marked' } }
@@ -310,6 +315,8 @@ const constitutionColumn = (s: LifeState, nowMs: number): string => served(s, no
 /** A schedule Rest pauses and resumes: a standing constitution's cron, or a seat's pulse. */
 export const scheduled = (s: LifeState): boolean => s.kind === 'standing' || s.seat === 'pulsed'
 const retired = (s: LifeState): boolean => s.kind === 'standing' && closedLife(s.life)
+/** A seat whose pulse is armed: its Temper ends the session and keeps the pulse. */
+const armedPulsedSeat = (s: LifeState): boolean => s.seat === 'pulsed' && s.life === 'active'
 
 /** A oneshot that can still take a verdict: work on its way or put down, but not a seat at rest. */
 function verdictable(s: LifeState, nowMs = Date.now()): boolean {
@@ -335,10 +342,11 @@ export const VERBS: Record<Verb, VerbSpec> = {
   temper: {
     // On a standing constitution, Temper run: offered while an armed run waits
     // on the human (its worker is held, or it asked), it ends that run and
-    // keeps the schedule.
+    // keeps the schedule. On an armed pulsed seat, Temper session: it ends the
+    // session and keeps the pulse.
     offered: s => verdictable(s) || runAwaitsHuman(s),
-    label: s => s.kind === 'standing' ? 'Temper run' : 'Temper',
-    reached: (before, after) => before.kind === 'standing'
+    label: s => s.kind === 'standing' ? 'Temper run' : armedPulsedSeat(s) ? 'Temper session' : 'Temper',
+    reached: (before, after) => before.kind === 'standing' || armedPulsedSeat(before)
       ? after.life === 'active' && !after.ask && after.worker === 'none'
       : after.life === 'tempered' && after.worker === 'none',
   },

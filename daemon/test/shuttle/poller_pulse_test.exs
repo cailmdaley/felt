@@ -144,11 +144,12 @@ defmodule Shuttle.PollerPulseTest do
              Poller.cached_fiber_documents(poller)
   end
 
-  test "busy turns skip a deadline, pause stops ticks and quarantine holds", %{
-    poller: poller,
-    phase: phase,
-    uuid: uuid
-  } do
+  test "busy turns skip a deadline, a skew holds, the boot quarantine does not, and pause stops ticks",
+       %{
+         poller: poller,
+         phase: phase,
+         uuid: uuid
+       } do
     Agent.update(phase, fn _ -> %{uuid => %{phase: "working", last_event_at: 0, since: 0}} end)
     due(poller)
     cycle(poller)
@@ -157,7 +158,8 @@ defmodule Shuttle.PollerPulseTest do
     refute Pulse.due?(row, DateTime.utc_now())
     assert row["last_tick"] == nil
     Agent.update(phase, fn _ -> %{uuid => %{phase: "waiting", last_event_at: 0, since: 0}} end)
-    :sys.replace_state(poller, &%{&1 | boot_quarantine: true})
+    checked = :sys.get_state(poller).contract_check
+    :sys.replace_state(poller, &%{&1 | contract_check: %{checked | ok: false}})
     due(poller)
     cycle(poller)
     refute_receive {:pulse_sent, _, _}
@@ -165,6 +167,12 @@ defmodule Shuttle.PollerPulseTest do
     await(fn ->
       match?([%{"state" => "held", "next_tick" => nil}], Poller.snapshot(poller).pulses)
     end)
+
+    :sys.replace_state(poller, &%{&1 | contract_check: checked, boot_quarantine: true})
+    cycle(poller)
+    assert_receive {:pulse_sent, task, _}
+    send(task, :finish)
+    await(fn -> :sys.get_state(poller).pulse_jobs == %{} end)
 
     FeltStoreRunner.set_fiber("watch", Map.put(FeltStoreRunner.fiber("watch"), "status", "open"))
     :sys.replace_state(poller, &%{&1 | boot_quarantine: false})
@@ -174,6 +182,43 @@ defmodule Shuttle.PollerPulseTest do
     await(fn ->
       match?([%{"state" => "paused", "next_tick" => nil}], Poller.snapshot(poller).pulses)
     end)
+  end
+
+  test "a tempered seat sleeps until its tick, then starts fresh through the boot quarantine",
+       %{poller: poller, uuid: uuid} do
+    now = DateTime.utc_now()
+
+    FeltStoreRunner.set_shuttle("watch", """
+    kind: oneshot
+    agent: claude-sonnet
+    seat: true
+    pulse: 1m
+    resolved:
+      pulse_interval_ms: 60000
+    runtime:
+      session_uuid: #{uuid}
+      dispatched_at: #{now |> DateTime.add(-600) |> DateTime.to_iso8601()}
+      handed_off_at: #{now |> DateTime.add(-60) |> DateTime.to_iso8601()}
+      thread_exit_verb: tempered
+    """)
+
+    cycle(poller)
+    [worker] = Map.values(:sys.get_state(poller).running)
+    FeltStoreRunner.remove_tmux_session(worker.session)
+    :sys.replace_state(poller, &%{&1 | boot_quarantine: true})
+    cycle(poller)
+    cycle(poller)
+    assert :sys.get_state(poller).running == %{}
+    assert Poller.snapshot(poller).pending_launch == []
+
+    due(poller)
+    cycle(poller)
+    assert [fresh] = Map.values(:sys.get_state(poller).running)
+    refute fresh.session_uuid == uuid
+    refute_receive {:pulse_sent, _, _}
+    assert [row] = Map.values(Pulse.load())
+    refute Pulse.due?(row, DateTime.utc_now())
+    assert is_binary(row["last_tick"])
   end
 
   test "a sender crash consumes its deadline and releases the single-flight slot", %{

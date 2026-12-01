@@ -254,7 +254,7 @@ export function HostSection({ shuttleBase, host }: HostSectionProps): JSX.Elemen
                 This daemon restarted and is holding{' '}
                 {(state.pending_launch ?? []).length || 'its'} fresh launch
                 {(state.pending_launch ?? []).length === 1 ? '' : 'es'} until a human says go —
-                a restart is not dispatch authority. Cron-due standing roles still fire.
+                a restart is not dispatch authority. Cron-due standing roles and due seat pulses still fire.
               </p>
               <div className="set-actions">
                 <button

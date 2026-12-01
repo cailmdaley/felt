@@ -162,8 +162,8 @@ For daemon Elixir/OTP changes, read the `practices/elixir` felt practice (`felt 
   boot quarantine. Every boot holds fresh launches in `pending_launch` until
   `shuttle daemon release` (an opted-in host may release itself after a proven
   hard-kill bounce, never after an asked-for restart); workers that were running
-  restore without it, due standing occurrences keep their scheduled
-  authorization, and force-dispatch bypasses it. There is no `enabled` flag.
+  restore without it, due standing occurrences and due pulse ticks keep their
+  scheduled authorization, and force-dispatch bypasses it. There is no `enabled` flag.
   Tags are free-form qualitative noticings. Details:
   [Boot quarantine](docs/shuttle/lifecycle.md#boot-quarantine),
   [`docs/dev/dispatch.md`](docs/dev/dispatch.md).

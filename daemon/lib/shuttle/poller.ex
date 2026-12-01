@@ -2923,13 +2923,15 @@ defmodule Shuttle.Poller do
     |> deliver_pulses(candidates)
   end
 
+  # A due pulse tick, like a due standing occurrence, is a schedule the human
+  # installed: the boot quarantine does not hold it. A contract skew or a
+  # reconciliation hold does.
   @doc false
   def pulse_rows(state),
     do:
       Shuttle.Pulse.rows(
         state.pulses,
-        state.boot_quarantine or not state.contract_check.ok or
-          not is_nil(state.reconciliation_hold)
+        not state.contract_check.ok or not is_nil(state.reconciliation_hold)
       )
 
   defp persist_pulses(state, pulses) when state.pulses == pulses, do: state
@@ -2957,9 +2959,7 @@ defmodule Shuttle.Poller do
     now = DateTime.utc_now()
     row = state.pulses[runtime_key_for_fiber(fiber)]
 
-    held? =
-      state.boot_quarantine or not state.contract_check.ok or
-        not is_nil(state.reconciliation_hold)
+    held? = not state.contract_check.ok or not is_nil(state.reconciliation_hold)
 
     cond do
       is_map(row) and row["pending"] ->
@@ -2974,6 +2974,23 @@ defmodule Shuttle.Poller do
 
       Shuttle.Pulse.window_reset_due?(fiber, row, now) ->
         start_pulse_window(state, fiber, now)
+
+      # The tick after a tempered session starts the next session fresh.
+      Shuttle.Pulse.due?(row, now) and Shuttle.Pulse.tempered_session?(fiber) ->
+        pulses = Shuttle.Pulse.advance(state.pulses, fiber, now)
+        next = persist_pulses(state, pulses)
+
+        with true <- next.pulses == pulses,
+             true <- Shuttle.Pulse.in_window?(Shuttle.Pulse.config(fiber).window, now),
+             {launched, {:ok, _}} <- do_dispatch_fiber(next, fiber, resume_mode: "fresh") do
+          persist_pulses(
+            launched,
+            Shuttle.Pulse.delivered(launched.pulses, runtime_key_for_fiber(fiber), now)
+          )
+        else
+          {%State{} = failed, _error} -> failed
+          _ -> next
+        end
 
       Shuttle.Pulse.due?(row, now) and
           not Shuttle.Continuation.clean_handoff_since_dispatch?(fiber) ->
@@ -3027,7 +3044,7 @@ defmodule Shuttle.Poller do
   defp deliver_pulses(state, candidates) do
     now = DateTime.utc_now()
 
-    if state.boot_quarantine or not state.contract_check.ok or state.reconciliation_hold do
+    if not state.contract_check.ok or state.reconciliation_hold do
       state
     else
       Enum.reduce(candidates, state, fn fiber, acc ->
@@ -3780,22 +3797,27 @@ defmodule Shuttle.Poller do
   # restarts when the conversation's transcript is present on this host;
   # otherwise (e.g. a re-homed constitution) it parks as fresh work.
   # Dispatcher re-fetches the fiber before restoring its conversation.
-  # Fresh work stays parked; due standing runs carry scheduled authorization.
+  # Fresh work stays parked; due standing runs and due pulse ticks carry
+  # scheduled authorization.
   defp park_autonomous_launches(dispatchable, %State{} = state) do
     now = DateTime.utc_now()
 
     # A due standing constitution also flows through the boot quarantine: its cron
     # occurrence is a fixed-time authorization the human already gave, and a
     # restart that happens to straddle 09:00 must not silently eat the run
-    # (the schedule is bounded — one occurrence, never a stale backlog).
+    # (the schedule is bounded — one occurrence, never a stale backlog). A due
+    # pulse tick is the same kind of authorization and flows through too.
     # Contract skew is the exception: there every shelled write is suspect,
     # so the role holds like everything else until a contract check matches.
     {resume, fresh} =
       Enum.split_with(dispatchable, fn fiber ->
-        MapSet.member?(state.was_running, runtime_key_for_fiber(fiber)) or
+        key = runtime_key_for_fiber(fiber)
+
+        MapSet.member?(state.was_running, key) or
           (state.contract_check.ok and
              ((not standing?(fiber) and Shuttle.Continuation.restoration?(fiber)) or
-                StandingRoles.standing_role_due?(fiber)))
+                StandingRoles.standing_role_due?(fiber) or
+                Shuttle.Pulse.due?(state.pulses[key], now)))
       end)
 
     inbox =

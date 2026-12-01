@@ -66,7 +66,7 @@ describe('offersFor', () => {
 
   it('names a pulsed seat’s rest as its schedule’s', () => {
     const seat = { seat: true, pulse: { every: '59m' } }
-    expect(offersFor(fiber({}, { shuttle: seat })).map(offer => offer.label)).toEqual(['Close for review', 'Pause schedule', 'Temper', 'Discard'])
+    expect(offersFor(fiber({}, { shuttle: seat })).map(offer => offer.label)).toEqual(['Close for review', 'Pause schedule', 'Temper session', 'Discard'])
     expect(offersFor(fiber({ column: 'roles' }, { status: 'open', shuttle: seat })).map(offer => offer.label)).toEqual(['Resume schedule'])
   })
 

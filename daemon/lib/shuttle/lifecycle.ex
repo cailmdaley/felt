@@ -16,13 +16,15 @@ defmodule Shuttle.Lifecycle do
   The Desk column: `drafts`, `in_flight`, `awaiting_review`,
   `orchestrator_review`, `tempered`, `discarded`, `resting` (a draft put down,
   or a standing constitution between firings or with its schedule paused) or
-  `roles` (a seat at rest). A closed constitution without a verdict awaits the
+  `roles` (a seat at rest, or an armed seat with a pulse between sessions). A
+  closed constitution without a verdict awaits the
   human's review when it is top-level or marked `shuttle.review`; an unmarked
   thread is its orchestrator's to review, and a closed constitution whose live
   worker launched after it closed (`launched_after_close?/1`) is in flight
   until that worker ends. An armed
   standing constitution whose last run asked a question waits in flight, on
-  the human's turn. `live?` is whether its worker runs;
+  the human's turn, as does an armed pulsed seat whose session asked one.
+  `live?` is whether its worker runs;
   `today` is the civil day a `due:` is read against, this host's as
   `shuttle status` reads it.
   """
@@ -37,7 +39,7 @@ defmodule Shuttle.Lifecycle do
       status == "closed" and orchestrator_reviews?(shuttle) -> "orchestrator_review"
       status == "closed" -> "awaiting_review"
       live? -> "in_flight"
-      seat_at_rest?(shuttle, status) -> "roles"
+      seat_at_rest?(shuttle, status, asking?(fiber)) -> "roles"
       shuttle["kind"] == "standing" and not asking?(fiber) -> "resting"
       status == "active" -> "in_flight"
       stashed?(fiber, today) -> "resting"
@@ -71,9 +73,12 @@ defmodule Shuttle.Lifecycle do
   defp orchestrator_reviews?(shuttle),
     do: is_map(shuttle["thread_parent"]) and is_nil(shuttle["review"])
 
-  defp seat_at_rest?(shuttle, status) do
+  # A seat rests when it is not armed; a standing seat between runs, and a
+  # pulsed seat between sessions with nothing asked, rest armed.
+  defp seat_at_rest?(shuttle, status, asking?) do
     shuttle["seat"] == true and is_binary(shuttle["role"]) and shuttle["role"] != "" and
-      (status != "active" or shuttle["kind"] == "standing")
+      (status != "active" or shuttle["kind"] == "standing" or
+         (not is_nil(shuttle["pulse"]) and not asking?))
   end
 
   # Put down (`horizon: stashed`) unless a `due:` day that has come pulls it back.

@@ -769,6 +769,11 @@ clears, the run is concluded, and the schedule stays armed for its next tick.
 --tempered=false retires the constitution and ends its schedule. 'shuttle
 rest' pauses the schedule instead.
 
+A seat with a pulse is tempered the same way: on an armed seat
+--tempered=true ends its current session, and the pulse stays armed to start
+a fresh one at its next tick. --tempered=false retires the seat and stops its
+pulse; 'shuttle rest' pauses the pulse.
+
 A worker closing its own top-level oneshot for review must have written the
 fiber's tapestry.html since it was dispatched; 'shuttle rest' leaves when
 nothing needs review. Threads, standing runs and verdicts are exempt. A worker
@@ -811,8 +816,13 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 				return fmt.Errorf("--file attaches to the closing post: give it with --post")
 			}
 			if f, _, _, lookupErr := a.shuttleResolveFiberRef(args[0], true); lookupErr == nil {
-				if block, ok, err := shuttle.BlockOf(f); err == nil && ok && posting && block.Kind == "standing" && tempered != nil && *tempered {
-					return fmt.Errorf("%s is a standing constitution: tempering its run takes no closing post", args[0])
+				if block, ok, err := shuttle.BlockOf(f); err == nil && ok && posting && tempered != nil && *tempered {
+					if block.Kind == "standing" {
+						return fmt.Errorf("%s is a standing constitution: tempering its run takes no closing post", args[0])
+					}
+					if pulsedSeat(block) && f.Status == felt.StatusActive {
+						return fmt.Errorf("%s is a seat with a pulse: tempering its session takes no closing post", args[0])
+					}
 				}
 				if marking && a.isOwnFiber(f) {
 					return fmt.Errorf("%s is your own constitution: whether the human reviews it is its orchestrator's decision; close it with 'shuttle close'", f.ID)
@@ -916,7 +926,13 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 				if posting {
 					return fmt.Errorf("%s is a standing constitution: tempering its run takes no closing post", args[0])
 				}
-				return a.temperStandingRun(st, f, args[0], ref, closeActor)
+				return a.temperCurrentRun(st, f, block, args[0], ref, closeActor)
+			}
+			if pulsedSeat(block) && tempered != nil && *tempered && f.Status == felt.StatusActive {
+				if posting {
+					return fmt.Errorf("%s is a seat with a pulse: tempering its session takes no closing post", args[0])
+				}
+				return a.temperCurrentRun(st, f, block, args[0], ref, closeActor)
 			}
 
 			f.Status = felt.StatusClosed
@@ -1018,14 +1034,26 @@ func standingCloseError(id string) error {
 	return fmt.Errorf("%s is a standing constitution and has no review: a run ends with 'shuttle handoff' (the schedule continues) and asks with 'shuttle ask'; temper its current run with 'shuttle close %s --tempered=true', pause the schedule with 'shuttle rest %s' or retire it with 'shuttle close %s --tempered=false'", id, id, id, id)
 }
 
-// temperStandingRun is Temper on an armed standing constitution: the human
-// has seen the current run, and it is over. The run's ask is cleared and
-// handed_off_at stamped, so the schedule fires again at its next tick; the
-// constitution stays active. The owning daemon stops a live worker after the
+// pulsedSeat reports a seat woken by a pulse: its sessions end and its pulse
+// starts the next one, as a standing constitution's runs end and its cron
+// starts the next.
+func pulsedSeat(block *shuttle.Block) bool {
+	return block.Kind != "standing" && block.Seat && block.Pulse != nil
+}
+
+// temperCurrentRun is Temper on an armed standing constitution or pulsed
+// seat: the human has seen the current run (a seat's session), and it is
+// over. The ask is cleared and handed_off_at stamped, so the schedule or
+// pulse starts a fresh one at its next tick; the constitution stays active.
+// A seat keeps its runtime stamps, which date the session for its pulse and
+// name it to the next one. The owning daemon stops a live worker after the
 // write. A paused or retired constitution has no run to temper.
-func (a *app) temperStandingRun(st *felt.Storage, f *felt.Felt, id string, ref felt.Ref, actor string) error {
+func (a *app) temperCurrentRun(st *felt.Storage, f *felt.Felt, block *shuttle.Block, id string, ref felt.Ref, actor string) error {
+	seat := block.Kind != "standing"
+	clock := map[bool]string{true: "pulse", false: "schedule"}[seat]
+	run := map[bool]string{true: "session", false: "run"}[seat]
 	if f.Status != felt.StatusActive {
-		return fmt.Errorf("%s has no run to temper: its schedule is %s", id, map[bool]string{true: "retired", false: "paused"}[f.Status == felt.StatusClosed])
+		return fmt.Errorf("%s has no %s to temper: its %s is %s", id, run, clock, map[bool]string{true: "retired", false: "paused"}[f.Status == felt.StatusClosed])
 	}
 	if err := shuttle.SetNodeField(f, "ask", nil); err != nil {
 		return err
@@ -1040,7 +1068,9 @@ func (a *app) temperStandingRun(st *felt.Storage, f *felt.Felt, id string, ref f
 	if err := shuttle.SetRuntimeField(f, "thread_exit_verb", "tempered"); err != nil {
 		return err
 	}
-	evictStandingRuntimeKeys(f)
+	if !seat {
+		evictStandingRuntimeKeys(f)
+	}
 	if err := markOrchestratorAct(st, f, at, a.actorSession(actor)); err != nil {
 		return err
 	}
@@ -1055,7 +1085,10 @@ func (a *app) temperStandingRun(st *felt.Storage, f *felt.Felt, id string, ref f
 		by.Session = session
 	}
 	a.recordBoard(boardRecord{Kind: "run_tempered", Fiber: f.UID, By: by})
-	fmt.Fprintf(a.env.Stdout, "tempered the current run of %s%s\n  schedule: armed for its next tick\n", id, ref.Location())
+	fmt.Fprintf(a.env.Stdout, "tempered the current %s of %s%s\n  %s: armed for its next tick\n", run, id, ref.Location(), clock)
+	if a.isOwnFiber(f) {
+		a.endOwnTerminal()
+	}
 	return nil
 }
 

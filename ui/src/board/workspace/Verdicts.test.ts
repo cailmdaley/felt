@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { KanbanCard } from '../KanbanTypes.js'
 import { card } from '../testFixtures.js'
-import { markVerdictHost, Verdicts } from './Verdicts.js'
+import { markVerdictHost, Verdicts, workerStopQuestion } from './Verdicts.js'
 
 let verdicts: Verdicts
 beforeEach(() => { vi.useFakeTimers(); verdicts = new Verdicts() })
@@ -23,6 +23,15 @@ const host = (fiber: KanbanCard): HTMLElement => {
 const flush = (): Promise<void> => Promise.resolve()
 
 describe('late verdicts', () => {
+  it('tempers an armed pulsed seat’s session without asking to stop its worker', () => {
+    const seat = card({ id: 'vizier', name: 'Vizier', status: 'active', shuttleKind: 'oneshot', shuttleSeat: true, shuttleRole: 'vizier', shuttlePulse: { every: '59m' }, workerState: 'running' })
+    expect(workerStopQuestion(seat, 'tempered')).toBeNull()
+    expect(workerStopQuestion(seat, 'composted')).toContain('This stops it')
+    const pair = host(seat)
+    verdicts.queue(seat, 'tempered', vi.fn())
+    expect(pair.querySelector<HTMLElement>('.ws-verdict-word')!.textContent).toBe('Session tempered')
+  })
+
   it('draws the undo line in place of the controls, and nowhere else', () => {
     const fiber = card({ id: 'a', name: 'Music' })
     const pair = host(fiber), other = host(card({ id: 'b' }))

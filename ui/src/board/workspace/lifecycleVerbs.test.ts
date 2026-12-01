@@ -78,7 +78,7 @@ describe('a seat with a pulse names Rest as its schedule’s', () => {
   const atRest = { id: 'vizier', status: 'open', shuttleKind: 'oneshot', shuttleSeat: true, shuttleRole: 'vizier', shuttlePulse: pulse } as const
 
   it('pauses an armed pulse and resumes one at rest, keeping a oneshot’s other verbs', () => {
-    expect(labels(lifecycleVerbsFor(card(armed), true), armed)).toEqual(['Close for review', 'Pause schedule', 'Temper', 'Discard'])
+    expect(labels(lifecycleVerbsFor(card(armed), true), armed)).toEqual(['Close for review', 'Pause schedule', 'Temper session', 'Discard'])
     expect(verbSpec('rest', card(atRest)).label).toBe('Resume schedule')
     expect(verbSpec('rest', card({ id: 'plain', status: 'active', shuttleKind: 'oneshot' })).label).toBe('Rest')
   })

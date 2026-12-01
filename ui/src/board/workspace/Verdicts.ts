@@ -3,6 +3,7 @@ import { hasWorkerToStop, type KanbanCard } from '../KanbanTypes.js'
 import { keyIntent } from '../keymap.js'
 import { blockingDialogOpen } from '../views/ViewRegistry.js'
 import { VERDICT_DELAY_MS } from './verdictDelay.js'
+import { armedPulsedSeat } from './fiberPageState.js'
 import './verdicts.css'
 
 /** The acts in a constitution's view that wait out an undo window: the two
@@ -11,9 +12,11 @@ export type Verdict = 'tempered' | 'composted' | 'awaitingReview'
 
 const VERDICT_WORD = { tempered: ['Tempered', 'temper'], composted: ['Discarded', 'discard'], awaitingReview: ['To review', 'move to review'] } as const
 /** A verdict's past-tense word and its verb for this card: a standing
- *  constitution's run is tempered, and the constitution retired, not discarded. */
+ *  constitution's run is tempered, and the constitution retired, not
+ *  discarded; an armed pulsed seat's session is tempered. */
 const verdictWords = (card: KanbanCard, verdict: Verdict): readonly [string, string] =>
-  card.shuttleKind !== 'standing' ? VERDICT_WORD[verdict]
+  verdict === 'tempered' && armedPulsedSeat(card) ? ['Session tempered', 'temper the session']
+    : card.shuttleKind !== 'standing' ? VERDICT_WORD[verdict]
     : verdict === 'composted' ? ['Retired', 'retire']
     : verdict === 'tempered' ? ['Run tempered', 'temper the run'] : VERDICT_WORD[verdict]
 const VERDICT_KIND = { tempered: 'tempered', composted: 'discarded', awaitingReview: 'review' } as const
@@ -21,8 +24,9 @@ const VERDICT_KIND = { tempered: 'tempered', composted: 'discarded', awaitingRev
 /** A verdict, or a move to review, stops any worker the card owns, so it asks
  * first, as "New session" does; on a finished run there is nothing to ask. */
 export function workerStopQuestion(card: KanbanCard, verdict: Verdict): string | null {
-  // Ending a standing run's worker is what Temper run is for.
-  if (verdict === 'tempered' && card.shuttleKind === 'standing') return null
+  // Ending a standing run's worker is what Temper run is for, and ending a
+  // pulsed seat's session what Temper session is for.
+  if (verdict === 'tempered' && (card.shuttleKind === 'standing' || armedPulsedSeat(card))) return null
   if (!hasWorkerToStop(card)) return null
   return `“${card.name}” has a live worker. This stops it — ${verdictWords(card, verdict)[1]} anyway?`
 }

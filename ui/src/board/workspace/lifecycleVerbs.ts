@@ -1,6 +1,6 @@
 import type { KanbanCard } from '../KanbanTypes.js'
 import { headerIcon, type HeaderIcon } from './headerIcon.js'
-import { onDesk, restReachable, reviewReachable, runAwaitsHuman, schedulePaused, scheduled, standing, verdictsFor } from './fiberPageState.js'
+import { armedPulsedSeat, onDesk, restReachable, reviewReachable, runAwaitsHuman, schedulePaused, scheduled, standing, verdictsFor } from './fiberPageState.js'
 
 /** A lifecycle verb a constitution offers wherever it is acted on: the opened card's header and the Desk row's menu. */
 export type LifecycleVerb = 'review' | 'rest' | 'temper' | 'discard'
@@ -20,7 +20,8 @@ export const VERB_KEY: Record<LifecycleVerb, string> = { review: 'a', rest: 's',
  * A verb as this card names it. On a constitution with a schedule (a standing
  * one's cron, a seat's pulse) Rest pauses it, or resumes a paused one. On a
  * standing constitution Temper ends the run waiting on the human and keeps
- * the schedule, and Discard retires it.
+ * the schedule, and Discard retires it. On an armed seat with a pulse Temper
+ * ends the session and keeps the pulse.
  */
 export function verbSpec(verb: LifecycleVerb, card?: KanbanCard): LifecycleVerbSpec {
   const spec = LIFECYCLE_VERBS.find(spec => spec.verb === verb)!
@@ -29,6 +30,7 @@ export function verbSpec(verb: LifecycleVerb, card?: KanbanCard): LifecycleVerbS
     ? { ...spec, label: 'Resume schedule', icon: 'resume' }
     : { ...spec, label: 'Pause schedule', icon: 'pause' }
   if (verb === 'temper' && standing(card)) return { ...spec, label: 'Temper run' }
+  if (verb === 'temper' && armedPulsedSeat(card)) return { ...spec, label: 'Temper session' }
   if (verb === 'discard' && standing(card)) return { ...spec, label: 'Retire' }
   // A thread already closed for its orchestrator moves to the human's review.
   if (verb === 'review' && card.column === 'orchestratorReview') return { ...spec, label: 'Move to review' }

@@ -31,7 +31,9 @@ export function ownerColumn(fiber: Row, live: boolean, nowMs = Date.now()): stri
   }
   if (live) return 'in_flight'
   const seat = shuttle.seat === true && typeof shuttle.role === 'string' && shuttle.role !== ''
-  if (seat && (status !== 'active' || shuttle.kind === 'standing')) return 'roles'
+  // A seat rests unarmed; a standing seat between runs, and a pulsed seat
+  // between sessions with nothing asked, rest armed.
+  if (seat && (status !== 'active' || shuttle.kind === 'standing' || (shuttle.pulse != null && !asking(fiber)))) return 'roles'
   // A standing constitution rests between firings and while paused, except
   // an armed one whose run asked something: that is the human's move.
   if (shuttle.kind === 'standing') return status === 'active' && asking(fiber) ? 'in_flight' : 'resting'

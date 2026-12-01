@@ -9,7 +9,7 @@ import { restPopover } from '../board/RestPopover.js'
 import { slug } from '../board/threadOutline.js'
 import { blockingDialogOpen } from '../board/views/ViewRegistry.js'
 import { cutQuestion, dispatchWorkerStart } from '../board/workerStart.js'
-import { schedulePaused, scheduled, standing } from '../board/workspace/fiberPageState.js'
+import { armedPulsedSeat, schedulePaused, scheduled, standing } from '../board/workspace/fiberPageState.js'
 import type { HeaderIcon } from '../board/workspace/headerIcon.js'
 import { dressAction, dressVerb, lifecycleVerbsFor, verbSpec, VERB_KEY, type LifecycleVerb } from '../board/workspace/lifecycleVerbs.js'
 import { workerStopQuestion, type Verdict } from '../board/workspace/Verdicts.js'
@@ -200,6 +200,6 @@ const cardKey = (card: KanbanCard): string => `${card.originId}:${card.uid ?? ca
 
 function verdictDone(card: KanbanCard, act: 'temper' | 'review' | 'discard'): string {
   if (act === 'review') return 'Moved to review'
-  if (act === 'temper') return standing(card) ? 'Run tempered' : 'Tempered'
+  if (act === 'temper') return standing(card) ? 'Run tempered' : armedPulsedSeat(card) ? 'Session tempered' : 'Tempered'
   return standing(card) ? 'Retired' : 'Discarded'
 }

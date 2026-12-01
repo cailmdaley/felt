@@ -192,8 +192,10 @@ If the old session is busy, that reset waits for it to become idle.
 Keep the fiber's Status current during the day; there is no goodbye turn.
 Pulses apply to any oneshot constitution, including but not limited to seats.
 The daemon resumes the same session after an exit, even when its transcript is cold, unless the session handed off; a handoff starts the successor from the fiber.
+On an armed seat with a pulse, Temper (`shuttle close --tempered=true`) ends the current session and keeps the pulse: the seat waits in Roles, and its next tick starts a fresh session from the fiber.
+Discard (`--tempered=false`) retires the seat and stops its pulse.
 A busy session skips the tick and tries at the next interval, without interrupting or stacking turns.
-Pause, rest and close stop pulses.
+Pause, rest and close stop pulses; tempering a seat's session does not.
 Pulse timing persists in daemon operational state across restarts, outside the fiber lifecycle.
 Ticks do not create board events or review cards unless the worker chooses to write or post.
 Every harness Shuttle runs supports pulse.
@@ -211,6 +213,7 @@ A finished or ambiguous turn reopens its conversation quietly; an interrupted tu
 Restoration preserves the conversation regardless of transcript age.
 Oneshot seats follow the same rule.
 A standing run whose worker died is concluded at its dispatch instant and stays armed; a due occurrence carries its own authorization and passes through the quarantine.
+A due pulse tick passes through the same way: it is a schedule the human installed.
 CLI/daemon contract and reconciliation holds remain independent gates.
 
 The guard exists because a daemon that restarts repeatedly (an overloaded

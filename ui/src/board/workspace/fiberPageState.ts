@@ -17,10 +17,19 @@ function constitution(card: KanbanCard): boolean {
 export function standing(card: KanbanCard): boolean {
   return constitution(card) && card.shuttleKind === 'standing'
 }
+/** A seat woken by a pulse: its sessions end, and its pulse starts the next. */
+export function pulsedSeat(card: KanbanCard): boolean {
+  return constitution(card) && card.shuttleKind !== 'standing' && card.shuttleSeat === true && !!card.shuttlePulse
+}
+/** A pulsed seat whose pulse is armed: Temper ends its current session and
+ *  keeps the pulse, as Temper run does on a standing constitution. */
+export function armedPulsedSeat(card: KanbanCard): boolean {
+  return pulsedSeat(card) && card.status === 'active'
+}
 /** A constitution on a clock that Rest stops: a standing one's cron, or a
  *  seat's pulse. Its Rest pauses that schedule and takes no wake day. */
 export function scheduled(card: KanbanCard): boolean {
-  return standing(card) || (isAgentCard(card) && !card.isCycle && card.shuttleSeat === true && !!card.shuttlePulse)
+  return standing(card) || pulsedSeat(card)
 }
 /** A scheduled constitution whose schedule is paused (`status: open`): it
  *  fires again only once its schedule is resumed. */
