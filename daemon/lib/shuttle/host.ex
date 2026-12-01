@@ -166,8 +166,11 @@ defmodule Shuttle.Host do
     end
   end
 
-  @doc "Remote Control configuration, read fresh; invalid settings warn and disable the host."
-  @spec remote_control() :: nil | {:ok, %{dir: String.t(), args: [String.t()]}}
+  @doc """
+  Remote Control hosts, read fresh: one `%{dir, args}` per folder, from a single
+  object or a list of them. Invalid settings warn and disable every host.
+  """
+  @spec remote_control() :: nil | {:ok, [%{dir: String.t(), args: [String.t()]}]}
   def remote_control do
     path = config_path()
 
@@ -175,7 +178,7 @@ defmodule Shuttle.Host do
       {:ok, doc} ->
         case Map.fetch(doc, "remote_control") do
           :error -> nil
-          {:ok, value} -> remote_control_config(value, path)
+          {:ok, value} -> remote_control_configs(value, path)
         end
 
       {:error, _kind, message} ->
@@ -184,7 +187,20 @@ defmodule Shuttle.Host do
     end
   end
 
-  defp remote_control_config(%Jason.OrderedObject{values: pairs}, path) do
+  defp remote_control_configs(values, path) when is_list(values) do
+    configs = Enum.map(values, &remote_control_config/1)
+
+    if Enum.all?(configs, &match?({:ok, _}, &1)) and
+         Enum.uniq_by(configs, fn {:ok, c} -> c.dir end) == configs do
+      {:ok, Enum.map(configs, fn {:ok, c} -> c end)}
+    else
+      remote_control_warning(path)
+    end
+  end
+
+  defp remote_control_configs(value, path), do: remote_control_configs([value], path)
+
+  defp remote_control_config(%Jason.OrderedObject{values: pairs}) do
     config = Map.new(pairs)
     dir = config["dir"]
     args = Map.get(config, "args", [])
@@ -195,17 +211,17 @@ defmodule Shuttle.Host do
 
     if length(pairs) == map_size(config) and valid_dir and is_list(args) and
          Enum.all?(args, &(is_binary(&1) and not String.contains?(&1, <<0>>))) do
-      {:ok, %{dir: Shuttle.Env.expand(dir), args: args}}
+      {:ok, %{dir: Path.expand(Shuttle.Env.expand(dir)), args: args}}
     else
-      remote_control_warning(path)
+      :error
     end
   end
 
-  defp remote_control_config(_value, path), do: remote_control_warning(path)
+  defp remote_control_config(_value), do: :error
 
   defp remote_control_warning(path) do
     Logger.warning(
-      "#{path}: remote_control requires an absolute dir (or ~/path) and args as a list of strings; remote_control disabled"
+      "#{path}: remote_control requires an object or a list of objects, each with a distinct absolute dir (or ~/path) and args as a list of strings; remote_control disabled"
     )
 
     nil
@@ -233,7 +249,7 @@ defmodule Shuttle.Host do
             nil
 
           config["enabled"] == true and is_binary(base) and
-              URI.parse(base).scheme in ["http", "https"] and is_boolean(desk) ->
+            URI.parse(base).scheme in ["http", "https"] and is_boolean(desk) ->
             {:ok, %{base: String.trim_trailing(base, "/"), desk: desk}}
 
           true ->

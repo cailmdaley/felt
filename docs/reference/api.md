@@ -970,20 +970,20 @@ Revealing a worker needs the Rex terminal backend (`terminal: rex` in `GET /vers
 
 ### remote-control
 
-The status route needs Claude Remote Control configured in host.json's `remote_control`; without it, `state` is `disabled`.
+The status route lists the Claude Remote Control hosts configured in host.json's `remote_control`; without it, `hosts` is empty.
 
 | Route | Routing | Purpose |
 |---|---|---|
-| `GET /remote_control` | host-scoped | Reconciled Claude Remote Control host status, last exit screen, and retry time; see the status fields below |
+| `GET /remote_control` | host-scoped | `{hosts: [...]}`: each Claude Remote Control host's reconciled status, last exit screen, and retry time; see the fields below |
 
-`GET /api/v1/remote_control` is host-scoped and returns this daemon's last reconciled Claude Remote Control status.
+`GET /api/v1/remote_control` is host-scoped and returns this daemon's last reconciled Claude Remote Control hosts, configured folders first in their listed order, then any host still being stopped.
 Reading it does not trigger reconciliation or start a host.
 The daemon reads host.json's `remote_control` configuration every 30 seconds; the host runs independently of the worker boot quarantine.
 
 | Field | Meaning |
 |---|---|
-| `state` | `disabled`, `running`, `waiting`, `starting`, or `error` |
-| `dir`, `args` | Configured absolute directory and literal extra arguments; `null` and `[]` while disabled |
+| `state` | `running`, `waiting`, `starting`, or `error` |
+| `dir`, `args` | Configured absolute directory and literal extra arguments; `null` and `[]` for a host found running whose folder is no longer listed |
 | `pid` | tmux pane PID, or `null` when not observed running |
 | `started_at` | Session creation time, retained across daemon adoption, or `null` |
 | `restarts` | Successful starts during this daemon lifetime, including its first launch; adoption doesn't increment it |

@@ -42,6 +42,11 @@ defmodule Shuttle.RetainedTerminal do
     end)
   end
 
+  @doc "Names of all persisted retained terminals (Remote Control hosts, Hark)."
+  def names(opts \\ []) do
+    for file <- FS.wildcard(Path.join(root(opts), "*.json")), do: Path.basename(file, ".json")
+  end
+
   @doc "Session IDs of all persisted retained terminals (Remote Control, Hark)."
   def session_ids(opts \\ []) do
     for file <- FS.wildcard(Path.join(root(opts), "*.json")),

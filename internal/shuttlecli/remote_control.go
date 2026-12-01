@@ -11,7 +11,7 @@ import (
 func (a *app) remoteControlCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:     "remote-control",
-		Short:   "Show the local daemon's Claude Remote Control host",
+		Short:   "Show the local daemon's Claude Remote Control hosts",
 		GroupID: groupHosts,
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -23,7 +23,7 @@ func (a *app) remoteControlCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			var status struct {
+			type host struct {
 				State         string   `json:"state"`
 				Dir           string   `json:"dir"`
 				Args          []string `json:"args"`
@@ -38,42 +38,56 @@ func (a *app) remoteControlCmd() *cobra.Command {
 					Screen []string `json:"screen"`
 				} `json:"last_exit"`
 			}
+			var status struct {
+				Hosts *[]host `json:"hosts"`
+			}
 			if err := json.Unmarshal(body, &status); err != nil {
 				return fmt.Errorf("decoding Remote Control status: %w", err)
+			}
+			if status.Hosts == nil {
+				return fmt.Errorf("decoding Remote Control status: no hosts list")
 			}
 			if a.json {
 				a.printDaemonBody(body)
 				return nil
 			}
-			fmt.Fprintf(a.env.Stdout, "Remote Control: %s\n", status.State)
-			if status.Dir != "" {
-				fmt.Fprintf(a.env.Stdout, "Directory: %s\n", status.Dir)
+			if len(*status.Hosts) == 0 {
+				fmt.Fprintln(a.env.Stdout, "Remote Control: disabled")
 			}
-			if len(status.Args) > 0 {
-				encoded, _ := json.Marshal(status.Args)
-				fmt.Fprintf(a.env.Stdout, "Arguments: %s\n", encoded)
-			}
-			if status.PID != nil {
-				fmt.Fprintf(a.env.Stdout, "Pane PID: %d\n", *status.PID)
-			}
-			if status.StartedAt != "" {
-				fmt.Fprintf(a.env.Stdout, "Started: %s\n", status.StartedAt)
-			}
-			fmt.Fprintf(a.env.Stdout, "Starts this daemon: %d\n", status.Restarts)
-			if status.NextAttemptAt != "" {
-				fmt.Fprintf(a.env.Stdout, "Next attempt: %s\n", status.NextAttemptAt)
-			}
-			if status.Message != "" {
-				fmt.Fprintln(a.env.Stdout, status.Message)
-			}
-			if exit := status.LastExit; exit != nil {
-				code := "unknown"
-				if exit.Status != nil {
-					code = fmt.Sprint(*exit.Status)
+			for i, h := range *status.Hosts {
+				if i > 0 {
+					fmt.Fprintln(a.env.Stdout)
 				}
-				fmt.Fprintf(a.env.Stdout, "Last exit: %s at %s\n", code, exit.At)
-				if len(exit.Screen) > 0 {
-					fmt.Fprintln(a.env.Stdout, strings.Join(exit.Screen, "\n"))
+				fmt.Fprintf(a.env.Stdout, "Remote Control: %s\n", h.State)
+				if h.Dir != "" {
+					fmt.Fprintf(a.env.Stdout, "Directory: %s\n", h.Dir)
+				}
+				if len(h.Args) > 0 {
+					encoded, _ := json.Marshal(h.Args)
+					fmt.Fprintf(a.env.Stdout, "Arguments: %s\n", encoded)
+				}
+				if h.PID != nil {
+					fmt.Fprintf(a.env.Stdout, "Pane PID: %d\n", *h.PID)
+				}
+				if h.StartedAt != "" {
+					fmt.Fprintf(a.env.Stdout, "Started: %s\n", h.StartedAt)
+				}
+				fmt.Fprintf(a.env.Stdout, "Starts this daemon: %d\n", h.Restarts)
+				if h.NextAttemptAt != "" {
+					fmt.Fprintf(a.env.Stdout, "Next attempt: %s\n", h.NextAttemptAt)
+				}
+				if h.Message != "" {
+					fmt.Fprintln(a.env.Stdout, h.Message)
+				}
+				if exit := h.LastExit; exit != nil {
+					code := "unknown"
+					if exit.Status != nil {
+						code = fmt.Sprint(*exit.Status)
+					}
+					fmt.Fprintf(a.env.Stdout, "Last exit: %s at %s\n", code, exit.At)
+					if len(exit.Screen) > 0 {
+						fmt.Fprintln(a.env.Stdout, strings.Join(exit.Screen, "\n"))
+					}
 				}
 			}
 			return nil

@@ -876,35 +876,41 @@ For interactive and claimed panes, opt in with `tmux set -g allow-passthrough on
 Only visible panes forward reports, and attaching does not replay status.
 See [Terminal program status](../dev/event-stream.md#terminal-program-status) for event mapping and lifetime details.
 
-## Claude Remote Control host
+## Claude Remote Control hosts
 
-The daemon can keep one `claude remote-control` host running so claude.ai and the mobile app can open sessions in a folder on this machine.
+The daemon can keep `claude remote-control` hosts running so claude.ai and the mobile app can open sessions in folders on this machine, one host per folder.
 Add `remote_control` to the existing `~/.config/shuttle/host.json`, preserving its other keys:
 
 ```json
-{"remote_control": {"dir": "/path/to/projects", "args": ["--permission-mode", "auto"]}}
+{"remote_control": [
+  {"dir": "~/loom"},
+  {"dir": "/path/to/science", "args": ["--permission-mode", "auto"]}
+]}
 ```
 
-`dir` is required and absolute (`~/projects` also expands against the daemon's home).
+A single object in place of the list serves one folder.
+Each `dir` is required, absolute (`~/projects` also expands against the daemon's home) and listed once.
 `args` is an optional list of literal strings, passed after `remote-control`; it defaults to `[]`.
 The Claude binary must be installed and authenticated for this user and available in a login bash's PATH.
+Each folder must already be trusted by Claude (run `claude` there once and accept the trust prompt), because a Remote Control host has nobody to answer it.
 The script uses `command claude`, bypassing shell functions that add flags intended for ordinary Claude sessions.
 Remote Control child sessions don't receive Shuttle's worker prompt or task assignment.
 
 The daemon reads this setting every 30 seconds without a restart.
-It owns the `shuttle-remote-control` terminal launch, adopts it across daemon restarts, replaces it when the directory or arguments change, and stops it when the key is absent or invalid.
-Invalid settings also log a warning.
-The host starts independently of the boot quarantine because it waits for a human to open a session.
-On Rex hosts it runs in a Rex block; tmux-primary hosts use the same terminal-rooted tmux server policy as workers.
+Each folder's host runs in a terminal session named `shuttle-remote-control-<hash of the folder>`.
+The daemon adopts these across daemon restarts, replaces a host when its arguments change, and stops any `shuttle-remote-control` session whose folder is no longer listed, including one left by an earlier daemon.
+An invalid setting stops every host and logs a warning.
+The hosts start independently of the boot quarantine because they wait for a human to open a session.
+On Rex hosts they run in Rex blocks; tmux-primary hosts use the same terminal-rooted tmux server policy as workers.
 
-Inspect it with `shuttle remote-control` or `shuttle remote-control --json`.
-The status reports the pane PID, start time, starts during this daemon lifetime (`restarts`), last exit status and up to 20 nonempty screen lines, and the next retry time.
+Inspect them with `shuttle remote-control` or `shuttle remote-control --json`.
+Each host's status reports the pane PID, start time, starts during this daemon lifetime (`restarts`), last exit status and up to 20 nonempty screen lines, and the next retry time.
 Short-lived hosts retry after 2 seconds, doubling to a 300-second cap; an actual lifetime of at least 60 seconds resets the wait to 2 seconds.
 The daemon retains exit evidence in a dead tmux pane or a Rex launch receipt, and holds rather than spawning when terminal or process liveness is uncertain.
 A lost session without a death timestamp counts conservatively as a short failure.
 
 A manually started host in the same folder can refuse the managed host with an “already served” message.
-The status preserves that message while retries back off; stop the manual host or remove `remote_control` to choose which one runs.
+The status preserves that message while retries back off; stop the manual host or remove that folder from `remote_control` to choose which one runs.
 A killed host's child sessions lose their running turn, though Claude retains their conversation history server-side.
 Changing this setting can stop those children too.
 

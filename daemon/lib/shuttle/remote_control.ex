@@ -1,19 +1,22 @@
 defmodule Shuttle.RemoteControl do
   @moduledoc """
-  Reconciles one host-local Claude Remote Control environment in the selected terminal.
+  Reconciles this host's Claude Remote Control hosts, one per configured folder,
+  in the selected terminal.
 
-  The terminal owns the process across daemon restarts. A configuration digest
-  identifies the desired launch, and durable launch and exit timestamps measure
-  lifetime even when a fresh daemon adopts an exited process. Uncertain observations
-  hold the session rather than authorizing another host.
+  Each folder owns a terminal session named for its path, so the set of running
+  hosts is the set of sessions under that prefix: a folder added to the
+  configuration starts one, a folder removed stops its session even across a
+  daemon restart. The terminal owns each process across daemon restarts. A
+  configuration digest identifies the desired launch, and durable launch and exit
+  timestamps measure lifetime even when a fresh daemon adopts an exited process.
+  Uncertain observations hold that session rather than authorizing another host.
   """
   use GenServer
 
   alias Shuttle.{Dispatcher, Host, Terminal, TmuxServer, WorkerProcess}
   alias Shuttle.Terminal.Tmux
 
-  @session "shuttle-remote-control"
-  @target "=" <> @session <> ":"
+  @prefix "shuttle-remote-control"
   @format Enum.join(
             [
               "\#{@shuttle_rc_script_sha}",
@@ -31,8 +34,19 @@ defmodule Shuttle.RemoteControl do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
   end
 
+  @doc "Every managed host's status, configured folders first in their order."
   def status(server \\ Shuttle.Env.server(__MODULE__)), do: GenServer.call(server, :status)
   def reconcile(server), do: GenServer.call(server, :reconcile, :infinity)
+
+  @doc "The terminal session that serves `dir`."
+  def session(dir),
+    do:
+      @prefix <>
+        "-" <> binary_part(Base.encode16(:crypto.hash(:sha256, dir), case: :lower), 0, 12)
+
+  @doc false
+  def managed?(name),
+    do: name == @prefix or Regex.match?(~r/\Ashuttle-remote-control-[0-9a-f]{12}\z/, name)
 
   @impl true
   def init(opts) do
@@ -43,6 +57,16 @@ defmodule Shuttle.RemoteControl do
       clock: Keyword.get(opts, :clock, fn -> System.system_time(:second) end),
       interval: Keyword.get(opts, :interval_ms, @interval),
       timer: nil,
+      order: [],
+      hosts: %{}
+    }
+
+    {:ok, state, {:continue, :reconcile}}
+  end
+
+  defp new_host(session) do
+    %{
+      session: session,
       digest: nil,
       observed: nil,
       failures: 0,
@@ -58,20 +82,21 @@ defmodule Shuttle.RemoteControl do
         message: nil
       }
     }
-
-    {:ok, state, {:continue, :reconcile}}
   end
+
+  defp snapshot(state),
+    do: %{hosts: for(name <- state.order, host = state.hosts[name], do: host.status)}
 
   @impl true
   def handle_continue(:reconcile, state), do: {:noreply, tick(state) |> schedule()}
 
   @impl true
-  def handle_call(:status, _from, state), do: {:reply, state.status, state}
+  def handle_call(:status, _from, state), do: {:reply, snapshot(state), state}
 
   def handle_call(:reconcile, _from, state) do
     if state.timer, do: Process.cancel_timer(state.timer)
     state = tick(state) |> schedule()
-    {:reply, state.status, state}
+    {:reply, snapshot(state), state}
   end
 
   @impl true
@@ -80,19 +105,70 @@ defmodule Shuttle.RemoteControl do
   defp schedule(%{interval: :infinity} = state), do: state
 
   defp schedule(state) do
+    now = state.clock.()
+
     delay =
-      case state.status.next_attempt_at do
-        nil -> state.interval
-        at -> min(state.interval, max(DateTime.to_unix(at) - state.clock.(), 1) * 1_000)
+      for {_, %{status: %{next_attempt_at: %DateTime{} = at}}} <- state.hosts,
+          reduce: state.interval do
+        delay -> min(delay, max(DateTime.to_unix(at) - now, 1) * 1_000)
       end
 
     %{state | timer: Process.send_after(self(), :reconcile, delay)}
   end
 
+  @shared [:runner, :terminal_opts]
+  @host_keys [:session, :digest, :observed, :failures, :status]
+
   defp tick(state) do
-    desired = state.config.()
+    configs =
+      case state.config.() do
+        {:ok, configs} -> configs
+        nil -> []
+      end
+
+    desired = Map.new(configs, &{session(&1.dir), &1})
     now = state.clock.()
 
+    names =
+      Enum.uniq(
+        Enum.map(configs, &session(&1.dir)) ++
+          Enum.sort(Enum.uniq(Map.keys(state.hosts) ++ discover(state)))
+      )
+
+    hosts =
+      for name <- names, reduce: %{} do
+        hosts ->
+          host =
+            Map.get(state.hosts, name, new_host(name))
+            |> Map.merge(Map.take(state, @shared))
+            |> tick_host(Map.get(desired, name), now)
+            |> Map.take(@host_keys)
+
+          if host.status.state == :disabled, do: hosts, else: Map.put(hosts, name, host)
+      end
+
+    %{state | hosts: hosts, order: Enum.filter(names, &Map.has_key?(hosts, &1))}
+  end
+
+  # Sessions this daemon may have started under an earlier configuration or
+  # lifetime. Discovery failures only delay a removed folder's stop.
+  defp discover(state) do
+    names =
+      if Shuttle.RetainedTerminal.rex?(state.terminal_opts) do
+        Shuttle.RetainedTerminal.names(state.terminal_opts)
+      else
+        case state.runner.cmd("tmux", ["list-sessions", "-F", "\#{session_name}"],
+               stderr_to_stdout: true
+             ) do
+          {output, 0} -> String.split(output, "\n", trim: true)
+          _ -> []
+        end
+      end
+
+    Enum.filter(names, &managed?/1)
+  end
+
+  defp tick_host(state, desired, now) do
     case observe(state) do
       {:error, message} ->
         update(state,
@@ -129,7 +205,7 @@ defmodule Shuttle.RemoteControl do
     end
   end
 
-  defp reconcile_desired(state, {:ok, config}, observation, now) do
+  defp reconcile_desired(state, config, observation, now) do
     script = script(config)
     digest = digest(config)
 
@@ -264,12 +340,12 @@ defmodule Shuttle.RemoteControl do
 
   defp stop(state) do
     if Shuttle.RetainedTerminal.rex?(state.terminal_opts),
-      do: Shuttle.RetainedTerminal.stop(@session, state.runner, state.terminal_opts),
+      do: Shuttle.RetainedTerminal.stop(state.session, state.runner, state.terminal_opts),
       else: stop_tmux(state)
   end
 
   defp stop_tmux(state) do
-    case Terminal.stop(state.runner, @session, backends: [Tmux]) do
+    case Terminal.stop(state.runner, state.session, backends: [Tmux]) do
       {_, 0} -> :ok
       {output, _} -> {:error, "Cannot stop Remote Control: #{output}"}
     end
@@ -277,25 +353,25 @@ defmodule Shuttle.RemoteControl do
 
   defp observe(state) do
     if Shuttle.RetainedTerminal.rex?(state.terminal_opts) do
-      with :ok <- retire_tmux_host(state.runner) do
-        case Shuttle.RetainedTerminal.observe(@session, state.runner, state.terminal_opts) do
+      with :ok <- retire_tmux_host(state.runner, state.session) do
+        case Shuttle.RetainedTerminal.observe(state.session, state.runner, state.terminal_opts) do
           {:ok, pane} -> {:ok, Map.put(pane, :digest, pane.metadata["digest"])}
           other -> other
         end
       end
     else
-      observe_tmux(state.runner)
+      observe_tmux(state.runner, state.session)
     end
   end
 
-  defp retire_tmux_host(runner) do
+  defp retire_tmux_host(runner, session) do
     if Shuttle.Env.find_executable("tmux") do
-      case Tmux.probe(runner, @session) do
+      case Tmux.probe(runner, session) do
         :absent ->
           :ok
 
         :present ->
-          case Tmux.close(runner, @session) do
+          case Tmux.close(runner, session) do
             result when result in [:ok, :absent] ->
               :ok
 
@@ -311,22 +387,25 @@ defmodule Shuttle.RemoteControl do
     end
   end
 
-  defp observe_tmux(runner) do
-    case Terminal.status(runner, @session, backends: [Tmux]) do
+  defp observe_tmux(runner, session) do
+    case Terminal.status(runner, session, backends: [Tmux]) do
       :gone -> :gone
       :unknown -> {:error, "Remote Control tmux session is uncertain; holding"}
-      :alive -> pane(runner)
+      :alive -> pane(runner, target(session))
     end
   end
 
-  defp pane(runner) do
-    case runner.cmd("tmux", ["display-message", "-p", "-t", @target, @format],
+  defp target(session), do: "=" <> session <> ":"
+
+  defp pane(runner, target) do
+    case runner.cmd("tmux", ["display-message", "-p", "-t", target, @format],
            stderr_to_stdout: true
          ) do
       {output, 0} ->
         with {:ok, pane} <- parse_pane(String.trim_trailing(output, "\n")) do
           if pane.dead do
-            with {:ok, screen} <- capture(runner), do: {:ok, Map.put(pane, :screen, screen)}
+            with {:ok, screen} <- capture(runner, target),
+                 do: {:ok, Map.put(pane, :screen, screen)}
           else
             {:ok, pane}
           end
@@ -368,8 +447,8 @@ defmodule Shuttle.RemoteControl do
     end
   end
 
-  defp capture(runner) do
-    case runner.cmd("tmux", ["capture-pane", "-p", "-t", @target, "-S", "-100"],
+  defp capture(runner, target) do
+    case runner.cmd("tmux", ["capture-pane", "-p", "-t", target, "-S", "-100"],
            stderr_to_stdout: true
          ) do
       {screen, 0} ->
@@ -383,11 +462,11 @@ defmodule Shuttle.RemoteControl do
 
   defp spawn_host(state, config, script) do
     if Shuttle.RetainedTerminal.rex?(state.terminal_opts) do
-      path = WorkerProcess.script_path(@session)
+      path = WorkerProcess.script_path(state.session)
 
       with :ok <- Shuttle.FS.write_private(path, script, 0o700) do
         Shuttle.RetainedTerminal.start(
-          @session,
+          state.session,
           config.dir,
           ["bash", "-l", path],
           %{"digest" => state.digest},
@@ -401,7 +480,8 @@ defmodule Shuttle.RemoteControl do
   end
 
   defp spawn_tmux(state, config, script) do
-    path = WorkerProcess.script_path(@session)
+    path = WorkerProcess.script_path(state.session)
+    target = target(state.session)
 
     with :ok <- Shuttle.FS.write_private(path, script, 0o700) do
       # An empty pane cannot race to exit before remain-on-exit and the digest
@@ -410,7 +490,7 @@ defmodule Shuttle.RemoteControl do
         "new-session",
         "-d",
         "-s",
-        @session,
+        state.session,
         "-c",
         config.dir,
         "",
@@ -418,20 +498,20 @@ defmodule Shuttle.RemoteControl do
         "set-option",
         "-w",
         "-t",
-        @target,
+        target,
         "remain-on-exit",
         "on",
         ";",
         "set-option",
         "-t",
-        @target,
+        target,
         "@shuttle_rc_script_sha",
         state.digest,
         ";",
         "respawn-pane",
         "-k",
         "-t",
-        @target,
+        target,
         "-c",
         config.dir,
         "bash",

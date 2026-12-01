@@ -56,8 +56,8 @@ Symlinked substores are discovered by `shuttle scan-substores`, a concurrent wal
 
 ## Remote Control host
 
-`shuttle remote-control` reads this daemon's managed Claude Remote Control status; `--json` returns the complete snapshot from `GET /api/v1/remote_control`.
-Configure its folder and literal arguments through host.json's `remote_control` object, as described in [installation](../shuttle/installation.md#claude-remote-control-host).
+`shuttle remote-control` reads this daemon's managed Claude Remote Control hosts; `--json` returns the complete snapshot from `GET /api/v1/remote_control`.
+Configure their folders and literal arguments through host.json's `remote_control`, as described in [installation](../shuttle/installation.md#claude-remote-control-hosts).
 Changes take effect within 30 seconds without restarting the daemon.
 Removing the key stops the managed tmux session `shuttle-remote-control`; a daemon restart leaves it alive and adopts it.
 The boot quarantine doesn't hold this host.

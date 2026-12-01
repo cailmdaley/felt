@@ -2,6 +2,9 @@ defmodule Shuttle.RemoteControlTmuxTest do
   use ExUnit.Case, async: true
   alias Shuttle.{RemoteControl, Test.Env}
 
+  defp only(%{hosts: []}), do: :none
+  defp only(%{hosts: [host]}), do: host
+
   @moduletag :tmp_dir
   @moduletag skip: is_nil(System.find_executable("tmux"))
 
@@ -124,69 +127,71 @@ defmodule Shuttle.RemoteControlTmuxTest do
       name: nil,
       runner: Runner,
       interval_ms: :infinity,
-      config: fn -> {:ok, %{dir: dir, args: args}} end
+      config: fn -> {:ok, [%{dir: dir, args: args}]} end
     ]
 
     first = start_supervised!({RemoteControl, opts})
-    assert %{state: :starting} = RemoteControl.status(first)
+    assert %{state: :starting} = only(RemoteControl.status(first))
     expected_receipt = Enum.join(["remote-control" | args], <<0>>) <> <<0>>
     await(fn -> File.read(receipt) == {:ok, expected_receipt} end)
     refute File.exists?(Path.join(dir, "wrapper"))
     refute File.exists?(Path.join(dir, "injected"))
-    assert %{state: :running, pid: pid, started_at: at} = RemoteControl.reconcile(first)
+    assert %{state: :running, pid: pid, started_at: at} = only(RemoteControl.reconcile(first))
     {ps, 0} = Runner.cmd("ps", ["-p", to_string(pid), "-o", "args="], [])
     assert ps =~ "bash -l"
-    assert ps =~ "shuttle-run-shuttle-remote-control."
+    assert ps =~ "shuttle-run-#{RemoteControl.session(dir)}."
     # A missing socket is not permission to duplicate an existing host.
     File.rename!(socket, socket <> ".hidden")
-    assert %{state: :error, restarts: 1} = RemoteControl.reconcile(first)
+    assert %{state: :error, restarts: 1} = only(RemoteControl.reconcile(first))
     File.rename!(socket <> ".hidden", socket)
     stop_supervised!(RemoteControl)
 
     second = start_supervised!({RemoteControl, opts})
 
     assert %{state: :running, pid: ^pid, started_at: ^at, restarts: 0} =
-             RemoteControl.status(second)
+             only(RemoteControl.status(second))
 
     # Release the fake host to die immediately. remain-on-exit must already be
     # set, otherwise there is no pane left to report the status and screen.
     File.write!(fifo, "exit\n", [:raw])
 
-    await(&pane_settled_dead?/0)
+    await(fn -> pane_settled_dead?(dir) end)
 
     assert %{state: :waiting, last_exit: %{status: 7, screen: screen}} =
-             RemoteControl.reconcile(second)
+             only(RemoteControl.reconcile(second))
 
     assert Enum.any?(screen, &String.contains?(&1, "fake host refusal"))
-    assert %{state: :waiting, restarts: 0} = RemoteControl.reconcile(second)
+    assert %{state: :waiting, restarts: 0} = only(RemoteControl.reconcile(second))
 
     stop_supervised!(RemoteControl)
-    {_, 0} = Runner.cmd("tmux", ["kill-session", "-t", "=shuttle-remote-control"], [])
+    {_, 0} = Runner.cmd("tmux", ["kill-session", "-t", "=" <> RemoteControl.session(dir)], [])
     # Start a host that exits as soon as the login shell reaches the command.
     # The pane must survive even this race, across another daemon adoption.
-    instant = Keyword.put(opts, :config, fn -> {:ok, %{dir: dir, args: ["--instant"]}} end)
+    instant = Keyword.put(opts, :config, fn -> {:ok, [%{dir: dir, args: ["--instant"]}]} end)
     third = start_supervised!({RemoteControl, instant})
-    assert %{state: :starting} = RemoteControl.status(third)
+    assert %{state: :starting} = only(RemoteControl.status(third))
 
-    await(&pane_settled_dead?/0)
+    await(fn -> pane_settled_dead?(dir) end)
 
     stop_supervised!(RemoteControl)
     fourth = start_supervised!({RemoteControl, instant})
-    assert %{state: :waiting, restarts: 0, last_exit: %{status: 7}} = RemoteControl.status(fourth)
+
+    assert %{state: :waiting, restarts: 0, last_exit: %{status: 7}} =
+             only(RemoteControl.status(fourth))
   end
 
   # A dead PTY is observable before the child is reaped. With libutempter,
   # tmux can also lose SIGCHLD and leave the exit metadata empty indefinitely
   # (tmux/tmux#4559). Wake this isolated server's reaper in that state; the
   # daemon correctly holds incomplete metadata rather than inventing an exit.
-  defp pane_settled_dead? do
+  defp pane_settled_dead?(dir) do
     case Runner.cmd(
            "tmux",
            [
              "display-message",
              "-p",
              "-t",
-             "=shuttle-remote-control:",
+             "=#{RemoteControl.session(dir)}:",
              "\#{pane_dead}|\#{pane_dead_status}|\#{pane_dead_time}|\#{pid}"
            ],
            []

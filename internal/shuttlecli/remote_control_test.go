@@ -13,7 +13,7 @@ func TestRemoteControl(t *testing.T) {
 		t.Run(map[bool]string{false: "readable", true: "json"}[jsonMode], func(t *testing.T) {
 			t.Parallel()
 			env := testEnv(t)
-			payload := `{"state":"waiting","dir":"/path/to/projects","args":["--verbose"],"pid":null,"started_at":"2026-10-20T12:00:00Z","restarts":3,"last_exit":{"status":7,"at":"2026-10-20T12:00:01Z","screen":["already served"]},"next_attempt_at":"2026-10-20T12:00:05Z","message":"retrying"}`
+			payload := `{"hosts":[{"state":"running","dir":"/home/me/loom","args":[],"pid":41,"started_at":"2026-10-20T11:00:00Z","restarts":1,"last_exit":null,"next_attempt_at":null,"message":null},{"state":"waiting","dir":"/path/to/projects","args":["--verbose"],"pid":null,"started_at":"2026-10-20T12:00:00Z","restarts":3,"last_exit":{"status":7,"at":"2026-10-20T12:00:01Z","screen":["already served"]},"next_attempt_at":"2026-10-20T12:00:05Z","message":"retrying"}]}`
 			serveDaemon(t, env, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/api/v1/remote_control" || r.Method != "GET" {
 					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
@@ -41,12 +41,12 @@ func TestRemoteControl(t *testing.T) {
 					t.Fatalf("got %s, want %s", g, w)
 				}
 			} else {
-				for _, want := range []string{"Remote Control: waiting", "Directory: /path/to/projects", "Arguments: [\"--verbose\"]", "Starts this daemon: 3", "Last exit: 7", "Next attempt: 2026-10-20T12:00:05Z", "already served", "retrying"} {
+				for _, want := range []string{"Remote Control: running", "Directory: /home/me/loom", "Pane PID: 41", "Remote Control: waiting", "Directory: /path/to/projects", "Arguments: [\"--verbose\"]", "Starts this daemon: 3", "Last exit: 7", "Next attempt: 2026-10-20T12:00:05Z", "already served", "retrying"} {
 					if !strings.Contains(out, want) {
 						t.Errorf("missing %q in %s", want, out)
 					}
 				}
-				if strings.Contains(out, "Pane PID:") {
+				if strings.Count(out, "Pane PID:") != 1 {
 					t.Fatalf("nil PID printed: %s", out)
 				}
 			}
@@ -56,7 +56,7 @@ func TestRemoteControl(t *testing.T) {
 
 func TestRemoteControlFailure(t *testing.T) {
 	t.Parallel()
-	for _, body := range []string{"bad json", `{"state":"disabled"}`} {
+	for _, body := range []string{"bad json", `{"hosts":[]}`} {
 		t.Run(body, func(t *testing.T) {
 			t.Parallel()
 			env := testEnv(t)

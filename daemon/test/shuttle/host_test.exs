@@ -100,7 +100,7 @@ defmodule Shuttle.HostTest do
     test "absent disables; every read sees fresh dir and args", %{host_file: file, home: home} do
       assert Host.remote_control() == nil
       File.write!(file, ~s({"remote_control":{"dir":"~/projects"}}))
-      assert {:ok, %{dir: dir, args: []}} = Host.remote_control()
+      assert {:ok, [%{dir: dir, args: []}]} = Host.remote_control()
       assert dir == Path.join(home, "projects")
 
       File.write!(
@@ -108,19 +108,36 @@ defmodule Shuttle.HostTest do
         ~s({"remote_control":{"dir":"/path/to/projects","args":["--verbose","a'b"]}})
       )
 
-      assert {:ok, %{dir: "/path/to/projects", args: ["--verbose", "a'b"]}} =
+      assert {:ok, [%{dir: "/path/to/projects", args: ["--verbose", "a'b"]}]} =
                Host.remote_control()
+
+      File.write!(
+        file,
+        ~s({"remote_control":[{"dir":"~/loom"},{"dir":"/project/science/","args":["-v"]}]})
+      )
+
+      assert {:ok, [%{dir: loom, args: []}, %{dir: "/project/science", args: ["-v"]}]} =
+               Host.remote_control()
+
+      assert loom == Path.join(home, "loom")
+
+      File.write!(file, ~s({"remote_control":[]}))
+      assert Host.remote_control() == {:ok, []}
 
       File.write!(file, "{}")
       assert Host.remote_control() == nil
     end
 
-    test "invalid config warns and disables instead of guessing", %{host_file: file} do
+    test "invalid config, or a folder listed twice, warns and disables every host", %{
+      host_file: file
+    } do
       for value <- [
             nil,
             false,
-            [],
             "bad",
+            [%{"dir" => "/tmp"}, %{"dir" => "relative"}],
+            [%{"dir" => "/tmp"}, %{"dir" => "/tmp/", "args" => ["-v"]}],
+            [[%{"dir" => "/tmp"}]],
             %{},
             %{"dir" => "relative"},
             %{"dir" => 5},
@@ -149,7 +166,9 @@ defmodule Shuttle.HostTest do
       %{host_file: file}
     end
 
-    test "off unless enabled; base defaults to the local daemon and desk to false", %{host_file: file} do
+    test "off unless enabled; base defaults to the local daemon and desk to false", %{
+      host_file: file
+    } do
       assert Host.pages() == nil
       File.write!(file, ~s({"pages":{"enabled":false,"base":"https://hub.example"}}))
       assert Host.pages() == nil
