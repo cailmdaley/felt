@@ -251,6 +251,10 @@ defmodule Shuttle.Voice do
                    not is_nil(params["target"] || state.target)) ->
         {:error, "system audio is a meeting: Listen on, pinned to a card (meeting: true, target)"}
 
+      params["follow"] == false and not is_nil(params["target"] || state.target) and
+          closed?(params["target"] || state.target) ->
+        {:error, "the card is closed: pin Listen or start a meeting on an open card"}
+
       true ->
         :ok
     end
@@ -260,7 +264,7 @@ defmodule Shuttle.Voice do
     target =
       params["target"] ||
         if(Map.has_key?(params, "follow"),
-          do: if(params["follow"], do: state.viewed || state.target, else: state.target)
+          do: if(params["follow"], do: followed(state), else: state.target)
         )
 
     state =
@@ -275,6 +279,13 @@ defmodule Shuttle.Voice do
       {:ok, state}
     end
   end
+
+  # Following routes to the card in view, or stays on the current one when the
+  # card in view is on a host this daemon cannot reach.
+  defp followed(%{viewed: viewed} = state) when not is_nil(viewed),
+    do: if(check_origin(viewed["origin"]) == :ok, do: viewed, else: state.target)
+
+  defp followed(state), do: state.target
 
   defp check_origin(origin) do
     case Shuttle.OriginRouter.route_host(origin) do
@@ -394,11 +405,14 @@ defmodule Shuttle.Voice do
     })
   end
 
-  # Words to a cold target are dropped unless they end with "send". The snapshot
+  # Words to a cold target are dropped unless they end with "send". A pin wakes
+  # its card's worker without "send" unless the card is closed. The snapshot
   # keeps `cold` beside the target it was computed for, and serves it on the
   # destination, so a client never pairs one card's coldness with another card.
   defp target_cold?(enabled, target),
-    do: enabled and not is_nil(target) and target["pinned"] != true and cold?(target)
+    do:
+      enabled and not is_nil(target) and
+        if(target["pinned"] == true, do: closed?(target), else: cold?(target))
 
   defp put_mode(%{enabled: true} = snapshot) do
     destination =
@@ -494,7 +508,9 @@ defmodule Shuttle.Voice do
   # The pin persists in the settings while Listen is off, so it is released
   # when its fiber closes whether Listen is on or off.
   defp pinned_target_closed?(state),
-    do: not state.snapshot.follow and not is_nil(state.target) and closed?(state.target)
+    do:
+      is_nil(state.route_error) and not state.snapshot.follow and not is_nil(state.target) and
+        closed?(state.target)
 
   defp finish_task(state, from, meeting_ended, result) do
     state =

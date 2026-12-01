@@ -214,22 +214,96 @@ defmodule Shuttle.VoiceTest do
 
     Env.put_app_env(:voice_target_entries, fn -> [idle] end)
     refute Target.cold?(%{"fiber_id" => "idle", "origin" => "owner"})
+  end
 
-    closed = %{
-      fiber: %{
-        "id" => "done",
-        "uid" => "uid-d",
-        "status" => "closed",
-        "shuttle" => %{"host" => "owner"}
+  test "a target is closed only when every entry for its fiber is, and no resumed session runs on it" do
+    alias Shuttle.Voice.Target
+
+    entry = fn id, extra ->
+      %{
+        fiber:
+          Map.merge(
+            %{"id" => id, "slug" => Path.basename(id), "status" => "closed"},
+            Map.drop(extra, [:runtime, :stale])
+          ),
+        runtime: extra[:runtime],
+        stale: extra[:stale]
       }
-    }
+    end
 
-    Env.put_app_env(:voice_target_entries, fn -> [idle, closed] end)
+    on = fn host -> %{"shuttle" => %{"host" => host}} end
+    put = fn entries -> Env.put_app_env(:voice_target_entries, fn -> entries end) end
+
+    put.([
+      entry.("p/done", Map.put(on.("owner"), "uid", "uid-d")),
+      entry.("p/open", Map.merge(on.("owner"), %{"status" => "active"})),
+      entry.("p/aux", %{})
+    ])
+
     assert Target.closed?(%{"fiber_id" => "uid-d", "origin" => "owner"})
-    refute Target.closed?(%{"fiber_id" => "done", "origin" => "other"})
-    refute Target.closed?(%{"fiber_id" => "idle", "origin" => "owner"})
-    # A fiber missing from the entries is not taken for closed.
+    assert Target.closed?(%{"fiber_id" => "done", "origin" => "owner"})
+    refute Target.closed?(%{"fiber_id" => "p/done", "origin" => "other"})
+    refute Target.closed?(%{"fiber_id" => "p/open", "origin" => "owner"})
+    # Missing, or named by nothing, is never taken for closed.
     refute Target.closed?(%{"fiber_id" => "absent", "origin" => "owner"})
+    refute Target.closed?(nil)
+    refute Target.closed?(%{})
+    refute Target.closed?(%{"fiber_id" => ""})
+    refute Target.closed?(%{"fiber_id" => nil, "origin" => "owner"})
+
+    # Every local spelling of origin reaches this host's fibers, host-less ones included.
+    put.([
+      entry.("p/here", on.("test-host")),
+      entry.("p/aux", %{}),
+      entry.("p/there", on.("owner"))
+    ])
+
+    for origin <- [nil, "", "local", "test-host"], id <- ~w(p/here p/aux) do
+      assert Target.closed?(%{"fiber_id" => id, "origin" => origin}),
+             "#{id} at #{inspect(origin)}"
+    end
+
+    refute Target.closed?(%{"fiber_id" => "p/there", "origin" => nil})
+    refute Target.closed?(%{"fiber_id" => "p/aux", "origin" => "owner"})
+
+    # A session resumed after the close runs as the card's worker; the worker
+    # that closed it launched before the close and does not.
+    stamps = fn dispatched ->
+      %{
+        "closed_at" => "2026-12-01T17:35:25Z",
+        "shuttle" => %{"host" => "owner", "runtime" => %{"dispatched_at" => dispatched}}
+      }
+    end
+
+    put.([
+      entry.(
+        "p/resumed",
+        Map.put(stamps.("2026-12-01T17:50:00Z"), :runtime, %{phase: "waiting"})
+      ),
+      entry.("p/closing", Map.put(stamps.("2026-12-01T16:00:00Z"), :runtime, %{phase: "working"}))
+    ])
+
+    refute Target.closed?(%{"fiber_id" => "p/resumed", "origin" => "owner"})
+    assert Target.closed?(%{"fiber_id" => "p/closing", "origin" => "owner"})
+
+    # A stale remote feed is not evidence, and any open copy keeps the card open.
+    put.([
+      entry.("p/stale", Map.put(on.("owner"), :stale, true)),
+      entry.("p/both", on.("owner")),
+      entry.("p/both", Map.merge(on.("owner"), %{"status" => "active"}))
+    ])
+
+    refute Target.closed?(%{"fiber_id" => "p/stale", "origin" => "owner"})
+    refute Target.closed?(%{"fiber_id" => "p/both", "origin" => "owner"})
+
+    # A uid or id match outranks another fiber's bare slug.
+    put.([
+      entry.("x/shared", on.("owner")),
+      entry.("shared", Map.merge(on.("owner"), %{"status" => "active"}))
+    ])
+
+    refute Target.closed?(%{"fiber_id" => "shared", "origin" => "owner"})
+    assert Target.closed?(%{"fiber_id" => "x/shared", "origin" => "owner"})
   end
 
   test "the destination says when its own card is cold, so its words need \"send\"" do
@@ -1198,15 +1272,44 @@ defmodule Shuttle.VoiceTest do
     for start <- [%{"meeting" => true}, %{"enabled" => true, "follow" => false}] do
       assert {:ok, %{mode: mode}} = Voice.update(Map.put(start, "target", card))
       assert mode in ~w(meeting pinned)
-      # An open card holds the pin, cold or not.
-      assert {:ok, %{mode: ^mode}} = tick.()
+      # An open card holds the pin, cold or not, and needs no "send".
+      assert {:ok, %{mode: ^mode, destination: %{"cold" => false}}} = tick.()
 
+      # Before the tick releases it, the closed card's destination asks for "send".
       entries.("closed")
+      assert {:ok, %{mode: ^mode, destination: %{"cold" => true}}} = Voice.update(%{})
       assert {:ok, %{mode: "following", enabled: true, system_audio: false}} = tick.()
       assert {:ok, %{"follow" => true, "system_audio" => false}} = Config.read()
       assert %{"fiber_id" => "pin/card", "pinned" => false} = last_route.()
       entries.("active")
     end
+
+    # Released, Listen follows to the card in view, or stays on the closed card
+    # when the one in view is on a host it cannot reach.
+    for {viewed, landed} <- [
+          {%{"fiber_id" => "view/b", "origin" => "test-host"}, "view/b"},
+          {%{"fiber_id" => "far/card", "origin" => "nowhere"}, "pin/card"}
+        ] do
+      assert {:ok, %{mode: "pinned"}} = Voice.update(%{"follow" => false, "target" => card})
+      assert {:ok, %{target: %{"fiber_id" => "pin/card"}}} = Voice.target(viewed)
+      entries.("closed")
+
+      assert {:ok, %{mode: "following", destination: %{"fiber_id" => ^landed, "cold" => true}}} =
+               tick.()
+
+      assert %{"fiber_id" => ^landed, "pinned" => false} = last_route.()
+      entries.("active")
+    end
+
+    # A closed card takes no pin or meeting.
+    entries.("closed")
+
+    for start <- [%{"meeting" => true}, %{"follow" => false}] do
+      assert {:error, "the card is closed" <> _} = Voice.update(Map.put(start, "target", card))
+    end
+
+    assert {:ok, %{mode: "following"}} = Voice.update(%{})
+    entries.("active")
 
     # Off, the pin persists in the settings; its fiber closing releases it
     # without turning Listen on.

@@ -178,21 +178,59 @@ defmodule Shuttle.Voice.TranscriptRelayTest do
              "me: one phrase two phrases\n"
   end
 
-  test "pinned words to a closed fiber are held at the quiet gap, never delivered", c do
+  test "a closed pinned card holds its words on word, quiet, switch and end triggers, and only a closing send delivers",
+       c do
     routes = Path.join(c.root, "routes.jsonl")
     route(routes, "2026-11-06T10:00:00Z", "fiber-a", true)
     File.write!(c.path, "")
-    record(c.path, "2026-11-06T10:00:01Z", "after the close")
-    start_monitor(c, routes: routes, cold: fn _ -> true end, closed: fn _ -> true end)
+
+    record(
+      c.path,
+      "2026-11-06T10:00:01Z",
+      "one two three four five six seven eight nine ten eleven"
+    )
+
+    closed = fn buffer -> buffer["fiber_id"] == "fiber-a" end
+    start_monitor(c, kind: "voice", routes: routes, cold: fn _ -> true end, closed: closed)
+    assert %{pending: nil, error: nil} = poll(c)
+    record(c.path, "2026-11-06T10:00:02Z", "after the close")
     assert %{pending: %{fiber_id: "fiber-a"}} = poll(c)
-    Agent.update(c.now, fn _ -> 6_000 end)
+    Agent.update(c.now, fn _ -> 90_000 end)
     assert %{pending: nil} = poll(c)
-    refute_receive {:delivery, _}, 50
+    refute_receive {:delivery, _}, 20
 
-    assert {:ok, %{rows: [%{"fiber_id" => "fiber-a", "text" => "after the close"} = row]}} =
-             Shuttle.Voice.Transcript.read(%{"date" => "2026-11-06"})
+    record(c.path, "2026-11-06T10:00:03Z", "reopen it, send")
+    poll(c)
+    assert_receive {:delivery, %{fiber_id: "fiber-a", text: "me: reopen it\n"}}
+    sync_tasks(c)
 
-    assert row["held"]
+    record(c.path, "2026-11-06T10:00:04Z", "switched away")
+    route(routes, "2026-11-06T10:00:10Z", "fiber-c", true)
+    record(c.path, "2026-11-06T10:00:11Z", "an open card")
+    assert %{pending: %{fiber_id: "fiber-c"}} = poll(c)
+    refute_receive {:delivery, _}, 20
+
+    route(routes, "2026-11-06T10:00:20Z", "fiber-a", true)
+    record(c.path, "2026-11-06T10:00:21Z", "last words")
+    assert %{pending: %{fiber_id: "fiber-a"}} = poll(c)
+    # The switch flushed the open card's pin as a batch.
+    assert_receive {:delivery, %{fiber_id: "fiber-c"}}
+    sync_tasks(c)
+    Agent.update(c.observation, fn _ -> {:ok, %{capture: nil}} end)
+    monitor = Process.monitor(worker(c))
+    send(worker(c), :poll)
+    assert_receive {:DOWN, ^monitor, :process, _, :normal}
+    refute_receive {:delivery, _}, 20
+
+    assert {:ok, %{rows: rows}} = Shuttle.Voice.Transcript.read(%{"date" => "2026-11-06"})
+
+    assert for(%{"fiber_id" => "fiber-a", "held" => true, "text" => text} <- rows, do: text) ==
+             [
+               "one two three four five six seven eight nine ten eleven",
+               "after the close",
+               "switched away",
+               "last words"
+             ]
   end
 
   test "following to pin drops A's cold buffer even after global settings change", c do
