@@ -54,13 +54,13 @@ On macOS, Documents, Desktop and Downloads, including resolved store aliases, ar
 Symlinked substores are discovered by `shuttle scan-substores`, a concurrent walk of each store's `.felt`.
 `substore_discovery_errors` in `/api/v1/version` lists stores whose last discovery failed and why; the daemon warns once per new failure, keeps the failing store's last discovered substores alongside the other stores' fresh discovery, and retries every 30 s until discovery succeeds. A real filesystem error inside the tree fails the scan; a vanished directory is skipped and a permission-denied one is skipped with a warning.
 
-## Remote Control host
+## Remote Control hosts
 
 `shuttle remote-control` reads this daemon's managed Claude Remote Control hosts; `--json` returns the complete snapshot from `GET /api/v1/remote_control`.
 Configure their folders and literal arguments through host.json's `remote_control`, as described in [installation](../shuttle/installation.md#claude-remote-control-hosts).
 Changes take effect within 30 seconds without restarting the daemon.
-Removing the key stops the managed tmux session `shuttle-remote-control`; a daemon restart leaves it alive and adopts it.
-The boot quarantine doesn't hold this host.
+Removing a folder stops its host; a daemon restart leaves the listed hosts alive and adopts them.
+The boot quarantine doesn't hold these hosts.
 
 For `waiting` or `error`, inspect `message`, `last_exit.screen`, and `next_attempt_at` before intervening.
 Authentication errors and a folder already served by another host appear in the retained screen.

@@ -71,7 +71,7 @@ defmodule Shuttle.Test.FakeRex do
     end
   end
 
-  defp run("tmux", [verb | _], _, state) when verb in ["has-session", "ls", "kill-session"],
+  defp run("tmux", [verb | _], _, state) when verb in ["has-session", "ls", "list-sessions", "kill-session"],
     do: {{"no server running", 1}, state}
 
   defp run("ps", _, _, state), do: {{"", 0}, state}

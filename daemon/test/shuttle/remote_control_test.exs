@@ -324,10 +324,16 @@ defmodule Shuttle.RemoteControlMigrationTest do
     def cmd("tmux", args, _opts) do
       Agent.get_and_update(Env.server!(__MODULE__), fn s ->
         case args do
-          ["has-session", "-t", "=shuttle-remote-control-" <> _] ->
+          ["list-sessions" | _] ->
+            {{if(s.live, do: "shuttle-remote-control\n", else: ""), 0}, s}
+
+          ["has-session", "-t", "=shuttle-remote-control"] ->
             {if(s.live, do: {"", 0}, else: {"can't find session", 1}), s}
 
-          ["kill-session", "-t", "=shuttle-remote-control-" <> _] ->
+          ["has-session", "-t", "=shuttle-remote-control-" <> _] ->
+            {{"can't find session", 1}, s}
+
+          ["kill-session", "-t", "=shuttle-remote-control"] ->
             {{"", 0}, %{s | live: false, stops: s.stops + 1}}
         end
       end)
@@ -481,6 +487,15 @@ defmodule Shuttle.RemoteControlFoldersTest do
 
     rc = start(agent)
     assert sessions(agent) == Enum.sort([worker, RemoteControl.session(science.dir)])
+
+    # Stops land before the start, so a host never overlaps its predecessor.
+    calls = Agent.get(agent, & &1.calls)
+    started = Enum.find_index(calls, &(hd(&1) == "new-session"))
+
+    assert Enum.find_index(calls, &(&1 == ["kill-session", "-t", "=shuttle-remote-control"])) <
+             started
+
+    assert Enum.find_index(calls, &(&1 == ["kill-session", "-t", "=" <> removed])) < started
 
     assert %{hosts: [%{state: :running, dir: "/project/me/science"}]} =
              RemoteControl.reconcile(rc)

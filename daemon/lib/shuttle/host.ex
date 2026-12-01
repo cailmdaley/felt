@@ -211,7 +211,7 @@ defmodule Shuttle.Host do
 
     if length(pairs) == map_size(config) and valid_dir and is_list(args) and
          Enum.all?(args, &(is_binary(&1) and not String.contains?(&1, <<0>>))) do
-      {:ok, %{dir: Path.expand(Shuttle.Env.expand(dir)), args: args}}
+      {:ok, %{dir: Shuttle.Env.expand(dir), args: args}}
     else
       :error
     end

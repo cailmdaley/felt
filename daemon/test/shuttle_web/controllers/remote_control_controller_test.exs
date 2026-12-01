@@ -12,6 +12,7 @@ defmodule ShuttleWeb.RemoteControlControllerTest do
     end
 
     def cmd("tmux", ["display-message" | _], _), do: {Shuttle.Env.app(:remote_control_pane), 0}
+    def cmd("tmux", ["list-sessions" | _], _), do: {"", 0}
     def cmd("ps", _, _), do: {"", 0}
   end
 
@@ -24,17 +25,7 @@ defmodule ShuttleWeb.RemoteControlControllerTest do
     conn = api_conn() |> get("/api/v1/remote_control")
     assert conn.status == 200
 
-    assert %{
-             "state" => "disabled",
-             "dir" => nil,
-             "args" => [],
-             "pid" => nil,
-             "started_at" => nil,
-             "restarts" => 0,
-             "last_exit" => nil,
-             "next_attempt_at" => nil,
-             "message" => nil
-           } = Jason.decode!(conn.resp_body)
+    assert Jason.decode!(conn.resp_body) == %{"hosts" => []}
   end
 
   test "GET serializes an adopted running host's PID and UTC start time" do
@@ -47,18 +38,25 @@ defmodule ShuttleWeb.RemoteControlControllerTest do
 
     Env.start_scoped!(
       {Shuttle.RemoteControl,
-       name: nil, runner: GoneRunner, config: fn -> {:ok, config} end, interval_ms: :infinity}
+       name: nil, runner: GoneRunner, config: fn -> {:ok, [config]} end, interval_ms: :infinity}
     )
 
     conn = api_conn() |> get("/api/v1/remote_control")
 
     assert %{
-             "state" => "running",
-             "pid" => 123,
-             "started_at" => "1970-01-01T00:16:40Z",
-             "restarts" => 0,
-             "dir" => "/path/to/projects",
-             "args" => ["--verbose"]
+             "hosts" => [
+               %{
+                 "state" => "running",
+                 "pid" => 123,
+                 "started_at" => "1970-01-01T00:16:40Z",
+                 "restarts" => 0,
+                 "last_exit" => nil,
+                 "next_attempt_at" => nil,
+                 "message" => nil,
+                 "dir" => "/path/to/projects",
+                 "args" => ["--verbose"]
+               }
+             ]
            } = json_response(conn, 200)
   end
 

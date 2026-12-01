@@ -109,8 +109,9 @@ defmodule Shuttle.RemoteControl do
 
     delay =
       for {_, %{status: %{next_attempt_at: %DateTime{} = at}}} <- state.hosts,
+          DateTime.to_unix(at) > now,
           reduce: state.interval do
-        delay -> min(delay, max(DateTime.to_unix(at) - now, 1) * 1_000)
+        delay -> min(delay, (DateTime.to_unix(at) - now) * 1_000)
       end
 
     %{state | timer: Process.send_after(self(), :reconcile, delay)}
@@ -135,8 +136,12 @@ defmodule Shuttle.RemoteControl do
           Enum.sort(Enum.uniq(Map.keys(state.hosts) ++ discover(state)))
       )
 
+    # Stop what no folder asks for before starting anything, so a renamed or
+    # re-pointed host never overlaps its predecessor in the same folder.
+    {starts, stops} = Enum.split_with(names, &Map.has_key?(desired, &1))
+
     hosts =
-      for name <- names, reduce: %{} do
+      for name <- stops ++ starts, reduce: %{} do
         hosts ->
           host =
             Map.get(state.hosts, name, new_host(name))
@@ -152,29 +157,31 @@ defmodule Shuttle.RemoteControl do
 
   # Sessions this daemon may have started under an earlier configuration or
   # lifetime. Discovery failures only delay a removed folder's stop.
+  # A Rex host also lists tmux, where an earlier tmux-primary daemon left its hosts.
   defp discover(state) do
-    names =
-      if Shuttle.RetainedTerminal.rex?(state.terminal_opts) do
-        Shuttle.RetainedTerminal.names(state.terminal_opts)
-      else
+    rex? = Shuttle.RetainedTerminal.rex?(state.terminal_opts)
+    retained = if rex?, do: Shuttle.RetainedTerminal.names(state.terminal_opts), else: []
+
+    tmux =
+      if not rex? or Shuttle.Env.find_executable("tmux") do
         case state.runner.cmd("tmux", ["list-sessions", "-F", "\#{session_name}"],
                stderr_to_stdout: true
              ) do
           {output, 0} -> String.split(output, "\n", trim: true)
           _ -> []
         end
+      else
+        []
       end
 
-    Enum.filter(names, &managed?/1)
+    Enum.filter(retained ++ tmux, &managed?/1)
   end
 
   defp tick_host(state, desired, now) do
     case observe(state) do
       {:error, message} ->
-        update(state,
-          state: :error,
-          message: if(is_binary(message), do: message, else: inspect(message))
-        )
+        state = if desired, do: update(state, dir: desired.dir, args: desired.args), else: state
+        update(state, state: :error, message: text(message))
 
       observation ->
         reconcile_desired(state, desired, observation, now)
@@ -339,10 +346,19 @@ defmodule Shuttle.RemoteControl do
   end
 
   defp stop(state) do
-    if Shuttle.RetainedTerminal.rex?(state.terminal_opts),
-      do: Shuttle.RetainedTerminal.stop(state.session, state.runner, state.terminal_opts),
-      else: stop_tmux(state)
+    result =
+      if Shuttle.RetainedTerminal.rex?(state.terminal_opts),
+        do: Shuttle.RetainedTerminal.stop(state.session, state.runner, state.terminal_opts),
+        else: stop_tmux(state)
+
+    case result do
+      :ok -> :ok
+      {:error, reason} -> {:error, text(reason)}
+    end
   end
+
+  defp text(message) when is_binary(message), do: message
+  defp text(message), do: inspect(message)
 
   defp stop_tmux(state) do
     case Terminal.stop(state.runner, state.session, backends: [Tmux]) do
