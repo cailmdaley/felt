@@ -476,7 +476,7 @@ export class KanbanModal {
     const was = this.container?.classList.contains('kbn-reader-open') ?? false
     this.container?.classList.toggle('kbn-reader-open', active)
     for (const tab of this.tabsEl?.querySelectorAll<HTMLElement>('.kbn-viewtab') ?? []) this.labelOriginTab(tab, tab.classList.contains('kbn-viewtab-active'))
-    if (active) { this.placeReader(); void this.archive.want() }
+    if (active) { this.placeReader(); this.archive.want() }
     // Find serves one view at a time: entering or leaving the reader empties it and lifts its filter.
     if (was !== active) this.workspace?.clearFind()
     // A view's previews under the reader give up their live bodies, and take them again when it closes.
@@ -554,7 +554,7 @@ export class KanbanModal {
     // a press that lands on the field's left edge shows the chip there, and its click lands on the label.
     this.findEl.id = 'kbn-viewtabs-find-field'
     find.htmlFor = this.findEl.id
-    const serve = (): void => { void this.archive.want(); this.workspace?.find() }
+    const serve = (): void => { this.archive.want(); this.workspace?.find() }
     this.findEl.addEventListener('focus', serve)
     this.findEl.addEventListener('input', serve)
     const findKey = document.createElement('span')
@@ -570,7 +570,7 @@ export class KanbanModal {
     phoneFind.innerHTML = headerIcon('find')
     phoneFind.title = 'Find'
     phoneFind.setAttribute('aria-label', 'Find')
-    phoneFind.addEventListener('click', () => { void this.archive.want(); this.workspace?.findConstitution() })
+    phoneFind.addEventListener('click', () => { this.archive.want(); this.workspace?.findConstitution() })
 
     // The centre always takes the room between Find and Settings, so Settings
     // never moves between views.
@@ -695,7 +695,7 @@ export class KanbanModal {
     if (this.viewHostEl) this.viewHostEl.innerHTML = ''
     this.viewFallbackSig = null
     this.activeViewId = id
-    if (id !== DESK_VIEW) void this.archive.want()
+    if (id !== DESK_VIEW) this.archive.want()
     this.syncViewChrome()
     // Coming home to the Desk with data that landed while it was hidden: paint
     // it NOW, after syncViewChrome has given the Desk a layout box again, so
@@ -997,8 +997,11 @@ export class KanbanModal {
    */
   private applyResponse(data: KanbanResponse): void {
     ++this.inflightFetchToken
-    // The validator describes the server copy, not this optimistic render.
+    // The validator describes the server copy, not this optimistic render, and
+    // the last live read is no longer what is drawn: nothing redraws it until a
+    // read reconciles.
     this.compositeEtag = null
+    this.lastFeed = null
     this.lastResponse = data
     this.lastResponseSig = this.computeResponseSignature(data)
     this.render(data)
@@ -1016,6 +1019,7 @@ export class KanbanModal {
       if (token !== this.inflightFetchToken) return
       if (res.status === 304) {
         if (this.lastFeed) this.presentUnchanged(this.lastFeed)
+        this.archive.polled(false)
         return
       }
       if (!res.ok) {
@@ -1030,6 +1034,7 @@ export class KanbanModal {
       const feed = parseCompositeFeed(await res.json())
       if (token !== this.inflightFetchToken) return
       this.presentFeed(feed)
+      this.archive.polled(true)
     } catch (err: unknown) {
       if (token !== this.inflightFetchToken) return
       if (isDaemonBooting(err)) {
@@ -1448,7 +1453,7 @@ export class KanbanModal {
       const intent = keyIntent(e, 'desk')
       if (intent === 'find') {
         // The bar's Find serves every view; the phone, which has none in its bar, finds a constitution.
-        if (!this.focusFind()) { void this.archive.want(); this.workspace?.findConstitution() }
+        if (!this.focusFind()) { this.archive.want(); this.workspace?.findConstitution() }
         e.preventDefault(); e.stopPropagation()
         return
       }

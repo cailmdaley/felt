@@ -718,6 +718,8 @@ export class MapPage {
   private etag: string | null = null
   private pollEpoch = 0
   private readonly pendingVerdicts = new Map<string, 'tempered' | 'composted'>()
+  /** Cities the archive was read for once they left the live read. */
+  private readonly archiveAsked = new Set<string>()
   private pollTimer: number | undefined
   private autoLightTimer: number | undefined
   private toastTimer: number | undefined
@@ -4459,11 +4461,18 @@ export class MapPage {
       if (this.disposed || !this.bundle || epoch !== this.pollEpoch) return
 
       let merged = mergeCompositeSnapshot(this.bundle.cities, data)
-      // A city the live read no longer holds was tempered or discarded: the archive says which.
-      if (merged.vanished) {
-        const archived = mergeCompositeSnapshot(merged.cities, await getDaemonJson(`${base}${ARCHIVE_FEED}`))
+      // A city the live read no longer holds was tempered or discarded: the archive says which, asked once per city.
+      const vanished = new Set(merged.vanished)
+      for (const id of this.archiveAsked) if (!vanished.has(id)) this.archiveAsked.delete(id)
+      const unasked = merged.vanished.filter(id => !this.archiveAsked.has(id))
+      if (unasked.length) {
+        const archive = await getDaemonJson(`${base}${ARCHIVE_FEED}`).catch(() => null)
         if (this.disposed || !this.bundle || epoch !== this.pollEpoch) return
-        merged = { ...merged, cities: archived.cities, changed: merged.changed || archived.changed }
+        if (archive) {
+          for (const id of unasked) this.archiveAsked.add(id)
+          const archived = mergeCompositeSnapshot(merged.cities, archive)
+          merged = { ...merged, cities: archived.cities, changed: merged.changed || archived.changed }
+        }
       }
       if (nextEtag) this.etag = nextEtag
       const mergedOrigins = merged.origins ? { ...(this.bundle.origins || {}), ...merged.origins } : this.bundle.origins

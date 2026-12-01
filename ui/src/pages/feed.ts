@@ -92,7 +92,10 @@ export class PageFeed {
   }
 
   /** Reads the board again now: something this page wrote has landed. */
-  refresh(): void { this.wake() }
+  refresh(): void {
+    this.archive.invalidate()
+    this.wake()
+  }
 
   private readonly onVisibility = (): void => {
     this.wake()
@@ -144,7 +147,9 @@ export class PageFeed {
         this.classify(this.live)
         this.loaded = true
       }
-      if (this.wantsArchive || (this.own && !this.card())) void this.archive.want()
+      this.archive.polled(res.status !== 304)
+      const own = this.own, live = this.live
+      if (this.wantsArchive || (own && live && !live.entries.some(entry => entry.fiber.uid === own.uid || (entry.fiber.id === own.uid && entry.origin === own.host)))) this.archive.want()
       this.failure = null
       this.reads++
       const card = this.card()

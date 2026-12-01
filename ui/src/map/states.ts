@@ -110,8 +110,8 @@ interface RawSnapshotRecord {
 export interface SnapshotMergeResult {
   cities: CityInput[]
   matched: number
-  /** Cities in an open column that the snapshot holds no row for: from a live read, fibers tempered or discarded since. */
-  vanished: number
+  /** The ids of cities in an open column that the snapshot holds no row for: from a live read, fibers tempered or discarded since. */
+  vanished: string[]
   changed: boolean
   origins?: Record<string, { stale?: boolean; fibers?: number }>
 }
@@ -160,14 +160,14 @@ export function mergeCompositeSnapshot(
   }
 
   let matched = 0
-  let vanished = 0
+  const vanished: string[] = []
   let changed = false
   const updated = cities.map((n): CityInput => {
     const slashIdx = n.id.indexOf('/')
     const stripped = slashIdx > 0 ? n.id.slice(slashIdx + 1) : n.id
     const r = (n.uid ? index.get(n.uid) : undefined) ?? index.get(n.id) ?? index.get(stripped)
     if (!r) {
-      if (n.column && cityState({ column: n.column }) !== 'closed') vanished++
+      if (n.column && cityState({ column: n.column }) !== 'closed') vanished.push(n.id)
       return n
     }
     matched++
