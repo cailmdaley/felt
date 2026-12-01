@@ -2962,6 +2962,10 @@ defmodule Shuttle.Poller do
     held? = not state.contract_check.ok or not is_nil(state.reconciliation_hold)
 
     cond do
+      # A tempered session's successor is fresh work, which a hold never starts.
+      held? and Shuttle.Pulse.tempered_session?(fiber) ->
+        state
+
       is_map(row) and row["pending"] ->
         # Restore the conversation containing an already delivered or queued tick quietly.
         {next, _} = do_dispatch_fiber(state, fiber, resume_mode: "pulse")
@@ -2975,21 +2979,23 @@ defmodule Shuttle.Poller do
       Shuttle.Pulse.window_reset_due?(fiber, row, now) ->
         start_pulse_window(state, fiber, now)
 
-      # The tick after a tempered session starts the next session fresh.
+      # The tick after a tempered session starts the next session fresh. The
+      # tick is consumed only by a launch, so a failed one retries; a tick due
+      # outside its window is skipped.
       Shuttle.Pulse.due?(row, now) and Shuttle.Pulse.tempered_session?(fiber) ->
-        pulses = Shuttle.Pulse.advance(state.pulses, fiber, now)
-        next = persist_pulses(state, pulses)
+        key = runtime_key_for_fiber(fiber)
 
-        with true <- next.pulses == pulses,
-             true <- Shuttle.Pulse.in_window?(Shuttle.Pulse.config(fiber).window, now),
-             {launched, {:ok, _}} <- do_dispatch_fiber(next, fiber, resume_mode: "fresh") do
-          persist_pulses(
-            launched,
-            Shuttle.Pulse.delivered(launched.pulses, runtime_key_for_fiber(fiber), now)
-          )
+        if Shuttle.Pulse.in_window?(Shuttle.Pulse.config(fiber).window, now) do
+          case do_dispatch_fiber(state, fiber, resume_mode: "fresh") do
+            {launched, {:ok, _}} ->
+              pulses = Shuttle.Pulse.advance(launched.pulses, fiber, now)
+              persist_pulses(launched, Shuttle.Pulse.delivered(pulses, key, now))
+
+            {failed, _error} ->
+              failed
+          end
         else
-          {%State{} = failed, _error} -> failed
-          _ -> next
+          persist_pulses(state, Shuttle.Pulse.advance(state.pulses, fiber, now))
         end
 
       Shuttle.Pulse.due?(row, now) and
@@ -3809,11 +3815,13 @@ defmodule Shuttle.Poller do
     # pulse tick is the same kind of authorization and flows through too.
     # Contract skew is the exception: there every shelled write is suspect,
     # so the role holds like everything else until a contract check matches.
+    # A tempered seat it saw running has no conversation to restore: its next
+    # session is fresh work, authorized only by its due tick.
     {resume, fresh} =
       Enum.split_with(dispatchable, fn fiber ->
         key = runtime_key_for_fiber(fiber)
 
-        MapSet.member?(state.was_running, key) or
+        (MapSet.member?(state.was_running, key) and not Shuttle.Pulse.tempered_session?(fiber)) or
           (state.contract_check.ok and
              ((not standing?(fiber) and Shuttle.Continuation.restoration?(fiber)) or
                 StandingRoles.standing_role_due?(fiber) or

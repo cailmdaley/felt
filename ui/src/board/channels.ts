@@ -268,7 +268,8 @@ const LINES: Readonly<Record<string, Item['kind']>> = { asked: 'ask', post: 'pos
  * ticked where it was handed off, and ends at its last close before the next
  * start, its terminus shaped by that close's verdict (a close, a mark for the
  * human's review, then a temper are one tempered end), or at a rest while it
- * runs (a seat or a standing run between runs, a stashed constitution). A launch inside a running life (a resume, a restart) adds
+ * runs (a seat or a standing run between runs, a stashed constitution), or
+ * where the human tempered a standing run or a pulsed seat's session. A launch inside a running life (a resume, a restart) adds
  * nothing. A life whose start is out of reach runs in from the stream's top,
  * as does the life of a thread that said something in reach with none of
  * those there, unless it is closed or at rest; one still running runs out at
@@ -317,6 +318,7 @@ export function composeStream(input: {
     if (record.kind === 'handed_off') event(card, record.timestamp, 'tick', record.id)
     if (record.kind === 'closed') event(card, record.timestamp, 'close', record.id, record.verdict)
     if (record.kind === 'rested') event(card, record.timestamp, 'rest', record.id)
+    if (record.kind === 'run_tempered') event(card, record.timestamp, 'temper', record.id)
     if (kind && toPerson(record.to)) {
       const text = record.text?.trim() ?? ''
       // A line waits as what its card wants of the human: an open ask stands before a post it made since.
@@ -377,7 +379,7 @@ export function runningIn(channel: Channel): KanbanCard[] {
 }
 
 /** What a thread's line is made of: a launch, a handoff, a close (with its verdict), or a rest. */
-interface LifeEvent { at: number; what: 'launch' | 'tick' | 'close' | 'rest'; id: string; verdict?: string }
+interface LifeEvent { at: number; what: 'launch' | 'tick' | 'close' | 'rest' | 'temper'; id: string; verdict?: string }
 
 /** A thread's lives, oldest first: each its stations and the span its items fall in. */
 function livesOf(card: KanbanCard, events: readonly LifeEvent[]): Array<{ line: string; from: number; to: number; stations: Station[] }> {
@@ -389,8 +391,8 @@ function livesOf(card: KanbanCard, events: readonly LifeEvent[]): Array<{ line: 
     lives.push(life)
     return life
   }
-  // A close or a rest and a launch at one instant: the end comes before the launch starts the next.
-  const order = { close: 0, rest: 0, launch: 1, tick: 2 }
+  // A close, a rest or a temper and a launch at one instant: the end comes before the launch starts the next.
+  const order = { close: 0, rest: 0, temper: 0, launch: 1, tick: 2 }
   for (const event of [...events].sort((a, b) => a.at - b.at || order[a.what] - order[b.what])) {
     if (event.what === 'launch') { open ??= begin(event.at, event); continue }
     const last = lives.at(-1)
@@ -400,14 +402,14 @@ function livesOf(card: KanbanCard, events: readonly LifeEvent[]): Array<{ line: 
       if (open) open.stations.push({ kind: 'station', id: event.id, card, at: event.at, what: 'tick', line: open.line })
       continue
     }
-    const end = event.what === 'rest' ? 'rested' : ending(event.verdict)
+    const end = event.what === 'rest' ? 'rested' : event.what === 'temper' ? 'tempered' : ending(event.verdict)
     if (open) {
       open.to = event.at
       open.stations.push({ kind: 'station', id: event.id, card, at: event.at, what: 'end', end, line: open.line })
       open = undefined
     } else if (last) {
-      // A rest with no life running ends nothing: the life ended already keeps its end.
-      if (event.what === 'rest') continue
+      // A rest or a temper with no life running ends nothing: the life ended already keeps its end.
+      if (event.what === 'rest' || event.what === 'temper') continue
       // A close after the close (a mark for review, a verdict): the same end, moved to it and shaped as it says.
       Object.assign(last.stations.at(-1)!, { id: event.id, at: event.at, end })
       last.to = event.at

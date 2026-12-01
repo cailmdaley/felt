@@ -184,8 +184,9 @@ defmodule Shuttle.PollerPulseTest do
     end)
   end
 
-  test "a tempered seat sleeps until its tick, then starts fresh through the boot quarantine",
-       %{poller: poller, uuid: uuid} do
+  # The human tempers the seat's session: its worker, which this daemon saw
+  # running, is gone, and the pulse waits for its next tick.
+  defp temper(poller, uuid) do
     now = DateTime.utc_now()
 
     FeltStoreRunner.set_shuttle("watch", """
@@ -205,6 +206,44 @@ defmodule Shuttle.PollerPulseTest do
     cycle(poller)
     [worker] = Map.values(:sys.get_state(poller).running)
     FeltStoreRunner.remove_tmux_session(worker.session)
+    assert MapSet.size(:sys.get_state(poller).was_running) == 1
+  end
+
+  test "a contract skew holds a tempered seat's due tick, though its worker was seen running",
+       %{poller: poller, uuid: uuid} do
+    temper(poller, uuid)
+    checked = :sys.get_state(poller).contract_check
+    :sys.replace_state(poller, &%{&1 | contract_check: %{checked | ok: false}})
+    cycle(poller)
+    due(poller)
+    cycle(poller)
+    cycle(poller)
+    assert :sys.get_state(poller).running == %{}
+    assert [row] = Map.values(:sys.get_state(poller).pulses)
+    assert Pulse.due?(row, DateTime.utc_now())
+
+    :sys.replace_state(poller, &%{&1 | contract_check: checked})
+    cycle(poller)
+    assert [fresh] = Map.values(:sys.get_state(poller).running)
+    refute fresh.session_uuid == uuid
+  end
+
+  test "a tempered seat's failed launch keeps its tick due for a retry",
+       %{poller: poller, uuid: uuid} do
+    temper(poller, uuid)
+    cycle(poller)
+    FeltStoreRunner.set_wrapper_missing(true)
+    due(poller)
+    cycle(poller)
+    assert :sys.get_state(poller).running == %{}
+    assert [row] = Map.values(:sys.get_state(poller).pulses)
+    assert Pulse.due?(row, DateTime.utc_now())
+    assert row["last_tick"] == nil
+  end
+
+  test "a tempered seat sleeps until its tick, then starts fresh through the boot quarantine",
+       %{poller: poller, uuid: uuid} do
+    temper(poller, uuid)
     :sys.replace_state(poller, &%{&1 | boot_quarantine: true})
     cycle(poller)
     cycle(poller)

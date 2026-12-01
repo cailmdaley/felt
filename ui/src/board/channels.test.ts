@@ -399,4 +399,14 @@ describe('a thread\'s lives', () => {
       ['T', 'start', 'T:0'], ['T', 'end', 'T:0', 'closed'],
     ])
   })
+
+  it('ends a life where its run or session was tempered, and the next launch starts a new one', () => {
+    // A pulsed seat: launched, its session tempered, launched fresh at its next tick.
+    expect(stations([record('t1', 'run_tempered', 'U', 100)], { U: [200, 30] })).toStrictEqual([
+      ['U', 'start', 'U:0'], ['U', 'end', 'U:0', 'tempered'], ['U', 'start', 'U:1'],
+    ])
+    expect(stations([record('c1', 'closed', 'T', 60, { to: { fiber: 'U' } }), record('t1', 'run_tempered', 'T', 50)], { T: [80] })).toStrictEqual([
+      ['T', 'start', 'T:0'], ['T', 'end', 'T:0', 'closed'],
+    ])
+  })
 })

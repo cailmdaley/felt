@@ -38,7 +38,7 @@ const MARGIN = { wide: 56, narrow: 50, below: 560 } as const
 /** How freely the fibres wander and how heavy their ink is, at each width. */
 const INK = { wide: { chaos: 1.6, weight: 1.15 }, narrow: { chaos: 1, weight: 1.05 } } as const
 /** What stops a worker's run, among a thread's records. */
-const STOPS = new Set(['handed_off', 'closed', 'rested', 'asked'])
+const STOPS = new Set(['handed_off', 'closed', 'rested', 'run_tempered', 'asked'])
 /** How long the stream must rest before what is in sight counts as read: a passing swipe reads nothing. */
 const SETTLE_MS = 300
 /** A review's two verdicts, as its buttons word them. */

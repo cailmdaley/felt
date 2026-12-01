@@ -427,11 +427,11 @@ function M.setup(opts)
         })
       elseif act == "rest" then
         local payload = {
-          action = "rest",
+          action = item.lifecycle,
           fiber = item.fiber_id,
           origin = item.origin,
         }
-        if not item.standing then
+        if not item.scheduled then
           local until_val = extra and extra.until_val
           if until_val == nil then
             local label = non_empty_string(item.focused_title) or non_empty_string(item.subtitle) or "thread"

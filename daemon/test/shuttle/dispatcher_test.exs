@@ -1448,6 +1448,28 @@ defmodule Shuttle.DispatcherTest do
              Dispatcher.check_resume_intent(fiber, resume_mode: "resume_or_start")
   end
 
+  test "voice starts fresh on a session the human tempered" do
+    dispatched = DateTime.utc_now() |> DateTime.add(-600) |> DateTime.to_iso8601()
+
+    runtime = %{
+      "session_uuid" => "evening-session",
+      "dispatched_at" => dispatched,
+      "handed_off_at" => iso_now(),
+      "thread_exit_verb" => "tempered"
+    }
+
+    fiber = %{
+      "shuttle" => %{"kind" => "oneshot", "seat" => true, "pulse" => "59m", "runtime" => runtime}
+    }
+
+    assert :fresh = Dispatcher.check_resume_intent(fiber, resume_mode: "resume_or_start")
+
+    handed = put_in(fiber, ["shuttle", "runtime", "thread_exit_verb"], "handed_off")
+
+    assert {:previous, "evening-session"} =
+             Dispatcher.check_resume_intent(handed, resume_mode: "resume_or_start")
+  end
+
   test "resolve_resume_intent defers to check_resume_intent for non-ad-hoc dispatches" do
     # The delegation boundary: anything other than {:standing_run, _, :ad_hoc}
     # takes the continuation-decision path. With no shuttle fields there's nothing

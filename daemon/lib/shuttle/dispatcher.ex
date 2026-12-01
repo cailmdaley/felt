@@ -287,6 +287,9 @@ defmodule Shuttle.Dispatcher do
       previous one when it ended without a handoff.
     * `"continue"` — a message delivered to a fiber with no live worker
       (`Shuttle.Delivery`): the no-handoff rule below, for any kind of fiber.
+    * `"resume_or_start"` — a spoken message to a fiber with no live worker:
+      resume `session_uuid`, or start a card never launched; a session the
+      human tempered (`Shuttle.Pulse.tempered_session?/1`) starts fresh.
     * absent — the autonomous loop: the no-handoff rule for oneshots; a
       standing constitution starts fresh, since it runs discrete occurrences.
 
@@ -312,6 +315,7 @@ defmodule Shuttle.Dispatcher do
     case Keyword.get(opts, :resume_mode) do
       "resume_or_start" ->
         cond do
+          Shuttle.Pulse.tempered_session?(fiber) -> :fresh
           session_id -> {:previous, session_id}
           Shuttle.Continuation.launch_evidence?(fiber) -> {:error, :missing_session_id}
           true -> :fresh

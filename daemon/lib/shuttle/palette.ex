@@ -326,35 +326,64 @@ defmodule Shuttle.Palette do
     [action_item(entry, "new_session", "New session", "plus", standing?)]
   end
 
+  # A schedule (a standing constitution's cron, a seat's pulse) is paused and
+  # resumed by Rest, with no return date, and never closed for review. A
+  # pulsed seat between sessions, among the Roles, has no session to temper.
   defp focused_actions(entry) do
-    standing? = get_in(entry.fiber, ["shuttle", "kind"]) == "standing"
+    shuttle = entry.fiber["shuttle"] || %{}
+    standing? = shuttle["kind"] == "standing"
+    pulsed? = not standing? and shuttle["seat"] == true and not is_nil(shuttle["pulse"])
+    scheduled? = standing? or pulsed?
     active? = entry.fiber["status"] == "active"
 
+    temper? =
+      cond do
+        standing? -> active?
+        pulsed? -> entry.column != "roles"
+        true -> true
+      end
+
+    {rest_label, lifecycle} =
+      cond do
+        not scheduled? -> {"Rest", "rest"}
+        active? -> {"Pause schedule", "rest"}
+        true -> {"Resume schedule", "resume"}
+      end
+
     [
-      if(not standing? or active?, do: action_item(entry, "temper", "Temper", "star", standing?)),
-      if(not standing? and entry.column != "awaiting_review",
+      if(temper?, do: action_item(entry, "temper", "Temper", "star", standing?)),
+      if(not scheduled? and entry.column != "awaiting_review",
         do: action_item(entry, "review", "To review", "clock", standing?)
       ),
-      if(entry.column != "resting", do: action_item(entry, "rest", "Rest", "document", standing?)),
+      if(entry.column != "resting",
+        do:
+          action_item(entry, "rest", rest_label, "document", standing?, %{
+            scheduled: scheduled?,
+            lifecycle: lifecycle
+          })
+      ),
       action_item(entry, "discard", "Discard", "gear", standing?),
       action_item(entry, "new_session", "New session", "plus", standing?)
     ]
     |> Enum.reject(&is_nil/1)
   end
 
-  defp action_item(entry, action, label, icon, standing?) do
-    %{
-      id: "action:#{action}:#{entry.fiber_id}",
-      kind: "action",
-      title: "#{label} — #{entry.title}",
-      subtitle: subtitle_for(entry.slug, entry.origin),
-      detail: "action",
-      icon: icon,
-      fiber_id: entry.fiber_id,
-      origin: entry.origin,
-      action: action,
-      standing: standing?
-    }
+  defp action_item(entry, action, label, icon, standing?, extra \\ %{}) do
+    Map.merge(
+      %{
+        id: "action:#{action}:#{entry.fiber_id}",
+        kind: "action",
+        title: "#{label} — #{entry.title}",
+        subtitle: subtitle_for(entry.slug, entry.origin),
+        detail: "action",
+        icon: icon,
+        fiber_id: entry.fiber_id,
+        origin: entry.origin,
+        action: action,
+        standing: standing?
+      },
+      extra
+    )
   end
 
   defp entry_item(entry, chosen_roots) do

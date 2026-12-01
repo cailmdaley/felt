@@ -29,6 +29,7 @@ defmodule ShuttleWeb.PaletteControllerTest do
       %{"host" => origin, "kind" => kind}
       |> maybe_put("channel", Keyword.get(opts, :channel))
       |> maybe_put("seat", Keyword.get(opts, :seat))
+      |> maybe_put("pulse", Keyword.get(opts, :pulse))
       |> maybe_put("ask", Keyword.get(opts, :ask))
       |> maybe_put("project_dir", Keyword.get(opts, :project_dir))
 
@@ -58,12 +59,16 @@ defmodule ShuttleWeb.PaletteControllerTest do
   defp maybe_put(map, key, value), do: Map.put(map, key, value)
 
   describe "Palette.build/2" do
-    test "includes the global pages (when pages.desk is enabled) and New thread… before focused actions", %{
-      tmp_dir: dir
-    } do
+    test "includes the global pages (when pages.desk is enabled) and New thread… before focused actions",
+         %{
+           tmp_dir: dir
+         } do
       entries = [
         make_entry("alpha", runtime: %{phase: "working"}, project_dir: dir),
-        make_entry("remote-beta", runtime: %{phase: "working"}, project_dir: "/no/such/remote/path")
+        make_entry("remote-beta",
+          runtime: %{phase: "working"},
+          project_dir: "/no/such/remote/path"
+        )
       ]
 
       with_desk = Palette.build(entries, desk?: true, default_project_dir: "/stores/loom")
@@ -209,7 +214,12 @@ defmodule ShuttleWeb.PaletteControllerTest do
       dropped_uid = FiberUid.for("dropped-focus")
 
       entries = [
-        make_entry("kept-focus", uid: kept_uid, status: "closed", tempered: true, column: "tempered"),
+        make_entry("kept-focus",
+          uid: kept_uid,
+          status: "closed",
+          tempered: true,
+          column: "tempered"
+        ),
         make_entry("dropped-focus",
           uid: dropped_uid,
           status: "closed",
@@ -249,7 +259,14 @@ defmodule ShuttleWeb.PaletteControllerTest do
         result.items
         |> Enum.filter(&(&1.kind == "action"))
 
-      assert Enum.map(actions, & &1.action) == ["temper", "review", "rest", "discard", "new_session"]
+      assert Enum.map(actions, & &1.action) == [
+               "temper",
+               "review",
+               "rest",
+               "discard",
+               "new_session"
+             ]
+
       assert Enum.all?(actions, &(&1.standing == false))
     end
 
@@ -293,6 +310,36 @@ defmodule ShuttleWeb.PaletteControllerTest do
       refute "rest" in resting_actions
       assert "temper" in resting_actions
       assert "review" in resting_actions
+    end
+
+    test "a pulsed seat's actions follow its schedule: no review, a paused rest without a date, no temper between sessions" do
+      actions = fn opts ->
+        uid = FiberUid.for("vizier")
+        entry = make_entry("vizier", opts ++ [uid: uid, seat: true, pulse: "59m"])
+
+        Palette.build([entry], fiber_id: uid).items
+        |> Enum.filter(&(&1.kind == "action"))
+        |> Map.new(&{&1.action, &1})
+      end
+
+      live = actions.(status: "active", column: "in_flight", runtime: %{phase: "working"})
+      assert Map.keys(live) |> Enum.sort() == ~w(discard new_session rest temper)
+
+      assert %{title: "Pause schedule — Vizier", scheduled: true, lifecycle: "rest"} =
+               live["rest"]
+
+      dormant = actions.(status: "active", column: "roles")
+      assert Map.keys(dormant) |> Enum.sort() == ~w(discard new_session rest)
+
+      paused = actions.(status: "open", column: "roles")
+      refute Map.has_key?(paused, "temper")
+
+      assert %{title: "Resume schedule — Vizier", scheduled: true, lifecycle: "resume"} =
+               paused["rest"]
+
+      plain = actions.(pulse: nil, status: "active", column: "in_flight")
+      assert %{title: "Rest — Vizier", scheduled: false, lifecycle: "rest"} = plain["rest"]
+      assert Map.has_key?(plain, "review")
     end
 
     test "resolves focused thread from Rex places, bindings, and views by session_id + window_id" do
@@ -439,7 +486,8 @@ defmodule ShuttleWeb.PaletteControllerTest do
       # A block no thread is known by leaves its window to name one.
       assert focused.([block_id: "block:split"] ++ both).fiber_id == place_uid
       # A session that holds the window does not lend it another session's block.
-      assert focused.(session_id: "session:other", window_id: "window:w", block_id: "block:b") == nil
+      assert focused.(session_id: "session:other", window_id: "window:w", block_id: "block:b") ==
+               nil
 
       assert focused.(window_id: "window:loose").fiber_id == loose_uid
       assert focused.(session_id: "session:s", window_id: "window:loose") == nil
@@ -588,10 +636,23 @@ defmodule ShuttleWeb.PaletteControllerTest do
       assert is_binary(body["default_project_dir"]) and body["default_project_dir"] != ""
       items = body["items"]
 
-      assert Enum.take(items, 4) |> Enum.map(& &1["kind"]) == ["desk", "map", "channels", "new_thread"]
+      assert Enum.take(items, 4) |> Enum.map(& &1["kind"]) == [
+               "desk",
+               "map",
+               "channels",
+               "new_thread"
+             ]
 
       actions = Enum.filter(items, &(&1["kind"] == "action"))
-      assert Enum.map(actions, & &1["action"]) == ["temper", "review", "rest", "discard", "new_session"]
+
+      assert Enum.map(actions, & &1["action"]) == [
+               "temper",
+               "review",
+               "rest",
+               "discard",
+               "new_session"
+             ]
+
       assert Enum.all?(actions, &(&1["fiber_id"] == uid_live and &1["origin"] == "test-host"))
 
       threads = Enum.filter(items, &(&1["kind"] in ["thread", "channel"]))
