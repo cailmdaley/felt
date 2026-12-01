@@ -214,6 +214,22 @@ defmodule Shuttle.VoiceTest do
 
     Env.put_app_env(:voice_target_entries, fn -> [idle] end)
     refute Target.cold?(%{"fiber_id" => "idle", "origin" => "owner"})
+
+    closed = %{
+      fiber: %{
+        "id" => "done",
+        "uid" => "uid-d",
+        "status" => "closed",
+        "shuttle" => %{"host" => "owner"}
+      }
+    }
+
+    Env.put_app_env(:voice_target_entries, fn -> [idle, closed] end)
+    assert Target.closed?(%{"fiber_id" => "uid-d", "origin" => "owner"})
+    refute Target.closed?(%{"fiber_id" => "done", "origin" => "other"})
+    refute Target.closed?(%{"fiber_id" => "idle", "origin" => "owner"})
+    # A fiber missing from the entries is not taken for closed.
+    refute Target.closed?(%{"fiber_id" => "absent", "origin" => "owner"})
   end
 
   test "the destination says when its own card is cold, so its words need \"send\"" do
@@ -1153,6 +1169,54 @@ defmodule Shuttle.VoiceTest do
     send(pid, :tick)
     assert {:ok, %{mode: "following", enabled: true, system_audio: false}} = Voice.update(%{})
     assert {:ok, %{"system_audio" => false, "follow" => true}} = Config.read()
+  end
+
+  test "a pin or meeting is released when its fiber closes, whether Listen is on or off", c do
+    card = %{"fiber_id" => "pin/card", "origin" => "test-host"}
+
+    fiber = fn status ->
+      %{"id" => "pin/card", "status" => status, "shuttle" => %{"host" => "test-host"}}
+    end
+
+    entries = fn status ->
+      Env.put_app_env(:voice_target_entries, fn -> [%{fiber: fiber.(status)}] end)
+    end
+
+    last_route = fn ->
+      Voice.routes_path()
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> List.last()
+      |> Jason.decode!()
+    end
+
+    tick = fn -> send(c.pid, :tick) && Voice.update(%{}) end
+
+    start_voice(c)
+    entries.("active")
+
+    for start <- [%{"meeting" => true}, %{"enabled" => true, "follow" => false}] do
+      assert {:ok, %{mode: mode}} = Voice.update(Map.put(start, "target", card))
+      assert mode in ~w(meeting pinned)
+      # An open card holds the pin, cold or not.
+      assert {:ok, %{mode: ^mode}} = tick.()
+
+      entries.("closed")
+      assert {:ok, %{mode: "following", enabled: true, system_audio: false}} = tick.()
+      assert {:ok, %{"follow" => true, "system_audio" => false}} = Config.read()
+      assert %{"fiber_id" => "pin/card", "pinned" => false} = last_route.()
+      entries.("active")
+    end
+
+    # Off, the pin persists in the settings; its fiber closing releases it
+    # without turning Listen on.
+    assert {:ok, %{mode: "pinned"}} = Voice.update(%{"follow" => false, "target" => card})
+    assert {:ok, %{mode: "off"}} = Voice.update(%{"enabled" => false})
+    assert {:ok, %{"follow" => false}} = Config.read()
+    entries.("closed")
+    assert {:ok, %{enabled: false, follow: true, mode: "off"}} = tick.()
+    assert {:ok, %{"enabled" => false, "follow" => true}} = Config.read()
+    assert %{"pinned" => false} = last_route.()
   end
 
   test "voice API answers from the local recorder" do

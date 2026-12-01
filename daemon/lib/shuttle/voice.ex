@@ -3,8 +3,9 @@ defmodule Shuttle.Voice do
   Owns the live voice switch, spoken-time route journal and recorder reconciliation.
 
   A meeting is Listen pinned to one card with system audio transcribed too. It
-  ends when Listen stops, when Listen follows again, or after twenty minutes in
-  which no track was heard.
+  ends when Listen stops, when Listen follows again, after twenty minutes in
+  which no track was heard, or when the card's fiber closes, which releases any
+  pin.
   """
   use GenServer
   require Logger
@@ -30,6 +31,7 @@ defmodule Shuttle.Voice do
   @doc "Delivers `{:voice_target, target}` to the calling process on every new route."
   def subscribe, do: Registry.register(__MODULE__.Streams, :target, nil)
   def cold?(target), do: Shuttle.Voice.Target.cold?(target)
+  def closed?(target), do: Shuttle.Voice.Target.closed?(target)
 
   def update(params, opts \\ []) do
     with {:ok, view} <- GenServer.call(server(opts), {:update, params}, 30_000),
@@ -442,6 +444,13 @@ defmodule Shuttle.Voice do
 
         {:noreply, enqueue(state, {%{"system_audio" => false, "follow" => true}, nil})}
 
+      pinned_target_closed?(state) ->
+        Logger.info(
+          "voice: ended the #{if state.snapshot.system_audio, do: "meeting", else: "pin"} on #{state.target["fiber_id"]}: fiber closed"
+        )
+
+        {:noreply, enqueue(state, {%{"system_audio" => false, "follow" => true}, nil})}
+
       true ->
         {:noreply, enqueue(state, {%{}, nil})}
     end
@@ -481,6 +490,11 @@ defmodule Shuttle.Voice do
     do: state.wall.() - max(since, state.heard_at || since) >= state.meeting_idle_ms
 
   defp meeting_idle?(_state), do: false
+
+  # The pin persists in the settings while Listen is off, so it is released
+  # when its fiber closes whether Listen is on or off.
+  defp pinned_target_closed?(state),
+    do: not state.snapshot.follow and not is_nil(state.target) and closed?(state.target)
 
   defp finish_task(state, from, meeting_ended, result) do
     state =

@@ -16,6 +16,18 @@ defmodule Shuttle.Voice.Target do
     is_nil(worker)
   end
 
+  @doc """
+  A target is closed when its fiber is `status: closed`: awaiting review,
+  tempered or discarded. A fiber absent from the published entries is not
+  closed.
+  """
+  def closed?(target) do
+    Enum.any?(
+      Shuttle.Env.app(:voice_target_entries, &entries/0).(),
+      &(matches?(&1, target) && (&1[:fiber] || &1["fiber"])["status"] == "closed")
+    )
+  end
+
   defp entries do
     local =
       case Shuttle.Poller.cached_fiber_documents([]) do

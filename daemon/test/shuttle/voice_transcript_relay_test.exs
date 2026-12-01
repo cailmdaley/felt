@@ -37,6 +37,7 @@ defmodule Shuttle.Voice.TranscriptRelayTest do
       thresholds: fn -> %{"words" => 10, "quiet_seconds" => 4} end,
       deliver: deliver,
       cold: fn _ -> false end,
+      closed: fn _ -> false end,
       played: fn -> [] end
     ]
 
@@ -175,6 +176,23 @@ defmodule Shuttle.Voice.TranscriptRelayTest do
 
     assert text ==
              "me: one phrase two phrases\n"
+  end
+
+  test "pinned words to a closed fiber are held at the quiet gap, never delivered", c do
+    routes = Path.join(c.root, "routes.jsonl")
+    route(routes, "2026-11-06T10:00:00Z", "fiber-a", true)
+    File.write!(c.path, "")
+    record(c.path, "2026-11-06T10:00:01Z", "after the close")
+    start_monitor(c, routes: routes, cold: fn _ -> true end, closed: fn _ -> true end)
+    assert %{pending: %{fiber_id: "fiber-a"}} = poll(c)
+    Agent.update(c.now, fn _ -> 6_000 end)
+    assert %{pending: nil} = poll(c)
+    refute_receive {:delivery, _}, 50
+
+    assert {:ok, %{rows: [%{"fiber_id" => "fiber-a", "text" => "after the close"} = row]}} =
+             Shuttle.Voice.Transcript.read(%{"date" => "2026-11-06"})
+
+    assert row["held"]
   end
 
   test "following to pin drops A's cold buffer even after global settings change", c do
@@ -1496,7 +1514,9 @@ defmodule Shuttle.Voice.TranscriptRelayTest do
       route(Path.join(c.root, "routes.jsonl"), "2026-11-06T10:00:00Z", "fiber-a")
     end
 
-    opts = Keyword.merge(c.opts, Keyword.take(extra, [:deliver, :cold, :played, :send_file]))
+    opts =
+      Keyword.merge(c.opts, Keyword.take(extra, [:deliver, :cold, :closed, :played, :send_file]))
+
     start_supervised!({TranscriptRelay, opts})
 
     row = %{

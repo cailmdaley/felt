@@ -412,6 +412,7 @@ defmodule Shuttle.Voice.TranscriptRelay.Worker do
       played: Keyword.get(opts, :played, &Shuttle.Speaker.played/0),
       thresholds: Keyword.get(opts, :thresholds, &Shuttle.Voice.Config.thresholds/0),
       cold: Keyword.get(opts, :cold, &Shuttle.Voice.cold?/1),
+      closed: Keyword.get(opts, :closed, &Shuttle.Voice.closed?/1),
       send_file: Keyword.get(opts, :send_file, &Shuttle.Voice.Recovered.send_file/4),
       clock: Keyword.get(opts, :clock, fn -> System.system_time(:millisecond) end),
       tasks: %{},
@@ -958,10 +959,12 @@ defmodule Shuttle.Voice.TranscriptRelay.Worker do
 
   # Waking a worker is deliberate: speech to a target with no live worker
   # becomes a batch only when it ended with "send" (a batch made at once by
-  # `@closing`), and is otherwise dropped here. The transcript keeps the words,
-  # marked held.
+  # `@closing`), and is otherwise dropped here. A pin wakes its cold worker on
+  # the quiet gap, but never reopens a closed fiber. The transcript keeps the
+  # dropped words, marked held.
   defp flush_buffer(config, buffer, state) do
-    if not buffer["pinned"] and state.cold.(buffer) do
+    if (buffer["pinned"] and state.closed.(buffer)) or
+         (not buffer["pinned"] and state.cold.(buffer)) do
       :ok =
         Shuttle.Voice.Transcript.hold(
           for row <- buffer["voice_rows"] do
