@@ -822,7 +822,9 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 				return fmt.Errorf("--wake asks for the closing post to reach the human now: give it with --post")
 			}
 			if f, st, _, lookupErr := a.shuttleResolveFiberRef(args[0], true); lookupErr == nil {
-				if closeWake {
+				// A fiber found only on its owner has no local storage; the
+				// owner checks --wake when it writes the close.
+				if closeWake && st != nil {
 					if err := a.closeWakeError(st, f, tempered); err != nil {
 						return err
 					}

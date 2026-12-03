@@ -94,3 +94,35 @@ func TestRemoteResolverDoesNotOverrideLocalAmbiguity(t *testing.T) {
 		t.Fatalf("error = %v", err)
 	}
 }
+
+// Regression: close --wake on a fiber found only on its owner read the
+// orchestrator from local storage the owner lookup does not return, and
+// panicked instead of routing. The owner checks --wake when it writes.
+func TestRemoteOnlyCloseRoutesItsWake(t *testing.T) {
+	t.Parallel()
+	env := remoteLifecycleEnv(t)
+	dir, _ := newStore(t)
+	var routed map[string]any
+	serveDaemon(t, env, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fiber := map[string]any{"id": "01JARZ3NDEKTSV4RRFFQ69G5FA", "uid": "01JARZ3NDEKTSV4RRFFQ69G5FA", "slug": "remote/task", "name": "Task", "status": "active", "shuttle": map[string]any{"host": "worker", "kind": "oneshot", "project_dir": "/remote/project"}}
+		switch r.URL.Path {
+		case "/api/v1/fibers/composite":
+			_ = json.NewEncoder(w).Encode(map[string]any{"fibers": []map[string]any{{"path": "remote/task/task.md", "origin": "worker", "fiber": fiber}}})
+		case "/api/v1/fibers/remote/task":
+			_ = json.NewEncoder(w).Encode(map[string]any{"fibers": []map[string]any{{"fiber": fiber}}})
+		default:
+			if r.Method == http.MethodPost {
+				_ = json.NewDecoder(r.Body).Decode(&routed)
+				_, _ = w.Write([]byte(`{"output":"closed"}`))
+				return
+			}
+			http.NotFound(w, r)
+		}
+	}))
+	if out, err := runIn(t, env, dir, "close", "remote/task", "--post", "settled", "--wake"); err != nil {
+		t.Fatalf("close: %v\n%s", err, out)
+	}
+	if routed["wake"] != true || routed["post"] != "settled" {
+		t.Fatalf("routed request = %#v", routed)
+	}
+}
