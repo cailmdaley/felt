@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "shuttle-search-colab"
+version = "0.1.0"
+description = "Opt-in Google Colab + Google Drive transcript search backend plugin for Shuttle (Protocol v1)"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "google-colab-cli>=0.8.0",
+]
+
+[project.scripts]
+shuttle-search-colab = "shuttle_search_colab.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

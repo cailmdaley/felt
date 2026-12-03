@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Zero-install launcher for shuttle-search-colab.
+# Symlink into ~/.config/shuttle/search-backends/shuttle-search-colab or install
+# via `uv tool install ./extensions/search-colab`.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$(realpath "$0")")" && pwd)"
+export PYTHONPATH="${SCRIPT_DIR}/src${PYTHONPATH:+:${PYTHONPATH}}"
+
+# Prefer the Python interpreter that already has google-colab-cli installed.
+if COLAB_BIN="$(command -v colab 2>/dev/null)"; then
+  FIRST_LINE="$(head -n 1 "$COLAB_BIN" || true)"
+  if [[ "$FIRST_LINE" == "#!"* ]]; then
+    PY_CAND="${FIRST_LINE#\#!}"
+    PY_CAND="${PY_CAND%% *}"
+    PY_BASE="$(basename "$PY_CAND")"
+    if [[ -x "$PY_CAND" && "$PY_BASE" == python* ]]; then
+      exec "$PY_CAND" -m shuttle_search_colab.cli "$@"
+    fi
+  fi
+fi
+
+exec python3 -m shuttle_search_colab.cli "$@"
