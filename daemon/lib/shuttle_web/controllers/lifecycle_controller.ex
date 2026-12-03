@@ -226,6 +226,7 @@ defmodule ShuttleWeb.LifecycleController do
      |> add_string_flag("--review", params["review"])
      |> add_bool_flag("--quiet", params["quiet"])
      |> add_string_flag("--post", params["post"])
+     |> add_bool_flag("--wake", params["wake"])
      |> add_list_flag("--attached", params["files"])
      |> add_string_flag("--actor", params["actor"])}
   end

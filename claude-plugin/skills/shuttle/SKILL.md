@@ -64,7 +64,7 @@ The owner writes its store directly; an unreachable owner fails without a local 
 
 Commit, `felt -C <store> sync --push`, then pick one. `close`, `handoff` and `rest` find your own fiber when you omit the id (after a `migrate`, name it if they can't) and end your session, so make the verb your last command.
 
-- **`shuttle close --post "<conclusion>"`** — the Desired State is met. The closing post becomes your outcome (`--file` attaches its screenshot). Top-level work goes to the human's Awaiting review; a thread goes to its orchestrator, who reviews it. Have a fresh-context subagent review substantive changes first. An orchestrator settles its closed threads before it closes for review: the close refuses while one has neither a verdict nor a mark.
+- **`shuttle close --post "<conclusion>"`** — the Desired State is met. The closing post becomes your outcome (`--file` attaches its screenshot). The human reads posts and closing posts on their phone, so a closing post says what came of the work in a sentence or two; the rest belongs in the fiber. `--wake` (on `post --to human` or a top-level `close --post`) is for the rare result that changes what the human does today: asks already wake them, and everything else reaches them in the morning. Top-level work goes to the human's Awaiting review; a thread goes to its orchestrator, who reviews it. Have a fresh-context subagent review substantive changes first. An orchestrator settles its closed threads before it closes for review: the close refuses while one has neither a verdict nor a mark.
 - **`shuttle -C <store> ask <id> "<question>"`** — a human decision would unlock work. Rewrite `tapestry.html` first, leading with the background the human needs and the options; then keep working on what isn't blocked. `--clear` withdraws it.
 - **`shuttle handoff`** — the next slice needs a fresh worker: context is running low, at a sub-task boundary. `shuttle set-agent <id> <agent>` first to change who comes next. A standing run always hands off, which keeps its schedule; it asks first when its constitution says the run needs review.
 - **`shuttle rest`** — the human drove this session and nothing needs review; the card goes back to Resting. Not for a standing run: rest would pause its schedule, so it refuses one's own worker.
@@ -104,7 +104,7 @@ Does this exist, was it discussed, where did we put it: `shuttle find "<words>"`
 ```bash
 shuttle sessions --json                  # conversations across the fleet
 shuttle message <fiber|session> "…"      # --context-only never wakes; --fresh requests a gated fresh fiber session; --wake forces a turn
-shuttle post "…" [--to human|<fiber>] [--file f]  # a line up to your orchestrator, or to whom --to names; wakes no one
+shuttle post "…" [--to human|<fiber>] [--file f]  # a line up to your orchestrator, or to whom --to names; wakes no session (--wake: reach the human now)
 shuttle board                            # your family's board
 shuttle send-file <path> --caption "…"   # put a file on the human's board, saying why (or your harness's file tool, with its caption)
 ```

@@ -728,7 +728,7 @@ func setRemoteProjectDirFlag(cmd *cobra.Command, raw string, f *felt.Felt, block
 func (a *app) closeCmd() *cobra.Command {
 	var closeTempered, closeActor, closeReview, closePost string
 	var closeFiles, closeAttached []string
-	var closeQuiet bool
+	var closeQuiet, closeWake bool
 	closeCmd := &cobra.Command{
 		Use:   "close [fiber]",
 		Short: "Close a shuttle-managed fiber and optionally set the human verdict",
@@ -742,12 +742,15 @@ thread waits on its orchestrator's review. Use:
   shuttle close <thread> --review "<why>" # mark a thread for the human's review
   shuttle close <fiber> --quiet           # context-only result for its orchestrator
   shuttle close --post "<conclusion>"     # the closing post, written as the outcome
+  shuttle close --post "<conclusion>" --wake  # ...asking to reach the human now
 
 --post is the closing post: its text becomes the fiber's outcome and the
 board's close line, with --file attachments sent beside it. Without it the
 outcome is left as it stands. A close for review is addressed to the
 orchestrator that reviews it, or to the human at the top level; a --review
-mark is addressed to the human.
+mark is addressed to the human. --wake asks for a closing post to the human to
+reach them now, on their phone, rather than in the morning's digest; it needs
+--post on top-level work closed for review.
 
 A closed thread is its orchestrator's to review: the orchestrator reads it
 against its Desired State and tempers it, discards it, or marks it for the
@@ -815,7 +818,15 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 			if len(closeFiles) > 0 && !posting {
 				return fmt.Errorf("--file attaches to the closing post: give it with --post")
 			}
-			if f, _, _, lookupErr := a.shuttleResolveFiberRef(args[0], true); lookupErr == nil {
+			if closeWake && !posting {
+				return fmt.Errorf("--wake asks for the closing post to reach the human now: give it with --post")
+			}
+			if f, st, _, lookupErr := a.shuttleResolveFiberRef(args[0], true); lookupErr == nil {
+				if closeWake {
+					if err := a.closeWakeError(st, f, tempered); err != nil {
+						return err
+					}
+				}
 				if block, ok, err := shuttle.BlockOf(f); err == nil && ok && posting && tempered != nil && *tempered {
 					if block.Kind == "standing" {
 						return fmt.Errorf("%s is a standing constitution: tempering its run takes no closing post", args[0])
@@ -859,6 +870,9 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 					}
 					if posting {
 						fields["post"] = closePost
+					}
+					if closeWake {
+						fields["wake"] = true
 					}
 					if len(attached) > 0 {
 						fields["files"] = attached
@@ -905,6 +919,9 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 				if posting {
 					fields["post"] = closePost
 				}
+				if closeWake {
+					fields["wake"] = true
+				}
 				if len(attached) > 0 {
 					fields["files"] = attached
 				}
@@ -935,6 +952,11 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 				return a.temperCurrentRun(st, f, block, args[0], ref, closeActor)
 			}
 
+			if closeWake {
+				if err := a.closeWakeError(st, f, tempered); err != nil {
+					return err
+				}
+			}
 			f.Status = felt.StatusClosed
 			if posting {
 				f.Outcome = strings.TrimSpace(closePost)
@@ -994,7 +1016,7 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 				record.To = a.upOrHuman(st, f)
 			}
 			if posting {
-				record.Text = f.Outcome
+				record.Text, record.Wake = f.Outcome, closeWake
 			}
 			a.recordBoard(record)
 			fmt.Fprintf(a.env.Stdout, "closed %s%s\n", args[0], ref.Location())
@@ -1018,6 +1040,7 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 	closeCmd.Flags().StringVar(&closeTempered, "tempered", "", "Set tempered verdict (true/false); omit to close for review")
 	closeCmd.Flags().StringVar(&closeReview, "review", "", "Mark a thread for the human's review, saying why it is worth their look")
 	closeCmd.Flags().StringVar(&closePost, "post", "", "The closing post: the conclusion, written as the fiber's outcome")
+	closeCmd.Flags().BoolVar(&closeWake, "wake", false, "Ask for the closing post to reach the human now rather than in their digest (top-level close for review)")
 	closeCmd.Flags().StringArrayVar(&closeFiles, "file", nil, "Attach a file to the closing post (repeatable); it is also recorded as a sent file")
 	// The daemon passes the files its caller already sent.
 	closeCmd.Flags().StringArrayVar(&closeAttached, "attached", nil, "Files the closing post attaches, already sent")
@@ -1941,4 +1964,16 @@ and a live worker is left running.`,
 	}
 	uninstallShuttleCmd.Flags().Bool("local", false, localFlagUsage)
 	return uninstallShuttleCmd
+}
+
+// closeWakeError says why closing f cannot ask to wake the human: only a
+// closing post addressed to the human, top-level work closed for review, can.
+func (a *app) closeWakeError(st *felt.Storage, f *felt.Felt, tempered *bool) error {
+	if tempered != nil {
+		return fmt.Errorf("--wake asks for a closing post to reach the human now; a verdict is addressed to no one")
+	}
+	if a.upParty(st, f) != nil {
+		return fmt.Errorf("--wake asks for a closing post to reach the human now; %s is a thread, and its close goes to its orchestrator", f.ID)
+	}
+	return nil
 }

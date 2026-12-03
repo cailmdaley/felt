@@ -236,6 +236,28 @@ func TestShuttleClose_RoutesItsPost(t *testing.T) {
 	}
 }
 
+// A routed close carries --wake to the owner's writer.
+func TestShuttleClose_RoutesItsWake(t *testing.T) {
+	t.Parallel()
+	env := testEnv(t)
+	env.Set("SHUTTLE_EVENTS", "")
+	env.Set("SHUTTLE_EVENTS_FILE", filepath.Join(t.TempDir(), "events.jsonl"))
+	dir, storage := newStore(t)
+	seedShuttleRole(t, storage, "f", felt.StatusActive, oneshot(), nil)
+	var bodies requestBodies
+	serveDaemon(t, env, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodies.record(t, r)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"output":"closed"}`)
+	}))
+	if out, err := runIn(t, env, dir, "close", "f", "--post", "done", "--wake"); err != nil {
+		t.Fatalf("close: %v\n%s", err, out)
+	}
+	if body := bodies.last(); body["post"] != "done" || body["wake"] != true {
+		t.Fatalf("lifecycle request = %#v", body)
+	}
+}
+
 func TestShuttleClose_Tempered(t *testing.T) {
 	t.Parallel()
 	env := testEnv(t)

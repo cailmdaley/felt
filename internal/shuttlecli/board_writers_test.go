@@ -11,6 +11,7 @@ import (
 
 	"github.com/cailmdaley/felt/internal/felt"
 	"github.com/cailmdaley/felt/internal/shuttle"
+	"github.com/cailmdaley/felt/internal/sysenv"
 )
 
 func readBoardRecords(t *testing.T, path string) []boardRecord {
@@ -429,6 +430,108 @@ func TestAskClearAnsweredOnlyByTheAddressee(t *testing.T) {
 			}
 			if tc.clears != (len(rows) == 1 && rows[0].Kind == "answered") {
 				t.Fatalf("board rows %+v", rows)
+			}
+		})
+	}
+}
+
+// --wake marks a post to the human as one that should reach them now. The
+// connector that notifies the human reads it from the board record; a post
+// addressed anywhere else refuses it.
+func TestPostWake(t *testing.T) {
+	env := testEnv(t)
+	env.Set("SHUTTLE_HOST", "host")
+	env.Set("SHUTTLE_HUMAN", "Cail")
+	env.Set("SHUTTLE_EVENTS", "")
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	env.Set("SHUTTLE_EVENTS_FILE", path)
+	dir, st := newStore(t)
+	seedShuttleRole(t, st, "hub", felt.StatusActive, map[string]any{"kind": "oneshot", "host": "host", "project_dir": t.TempDir()}, nil)
+	seedShuttleRole(t, st, "hub/fit", felt.StatusActive, map[string]any{"kind": "oneshot", "host": "host", "project_dir": t.TempDir()}, nil)
+	for _, args := range [][]string{
+		{"--fiber", "hub/fit", "--to", "human", "--wake", "the fit diverged"},
+		{"--fiber", "hub/fit", "--to", "Cail", "--wake", "by name"},
+		{"--fiber", "hub/fit", "--to", "human", "an ordinary post"},
+	} {
+		if _, stderr, err := executeIn(t, env, dir, append([]string{"post"}, args...)...); err != nil {
+			t.Fatalf("%v: %v %s", args, err, stderr)
+		}
+	}
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--fiber", "hub/fit", "--to", "hub", "--wake", "x"}, "use 'shuttle message'"},
+		{[]string{"--fiber", "hub/fit", "--wake", "x"}, "use 'shuttle message'"},
+		{[]string{"--fiber", "hub", "--wake", "x"}, "--to human"},
+	} {
+		if _, stderr, err := executeIn(t, env, dir, append([]string{"post"}, c.args...)...); err == nil || !strings.Contains(err.Error()+stderr, c.want) {
+			t.Fatalf("%v: want %q, got %v %s", c.args, c.want, err, stderr)
+		}
+	}
+	records := readBoardRecords(t, path)
+	if len(records) != 3 {
+		t.Fatalf("a refused post was recorded: %+v", records)
+	}
+	for i, want := range []bool{true, true, false} {
+		r := records[i]
+		if r.Kind != "post" || r.Wake != want || r.To == nil || r.To.Label != "Cail" || r.To.Fiber != "" {
+			t.Fatalf("record %d = %+v, want wake %v to Cail", i, r, want)
+		}
+	}
+}
+
+// --wake on a closing post marks the close line for the human's phone. Only a
+// closing post addressed to the human — top-level work closed for review —
+// takes it; every refusal leaves the fiber open and the board untouched.
+func TestCloseWake(t *testing.T) {
+	newHost := func(t *testing.T) (*sysenv.Env, string, *felt.Storage, string) {
+		env := testEnv(t)
+		env.Set("SHUTTLE_HOST", "host")
+		env.Set("SHUTTLE_HUMAN", "Cail")
+		env.Set("SHUTTLE_EVENTS", "")
+		path := filepath.Join(t.TempDir(), "events.jsonl")
+		env.Set("SHUTTLE_EVENTS_FILE", path)
+		dir, st := newStore(t)
+		seedShuttleRole(t, st, "hub", felt.StatusActive, map[string]any{"kind": "oneshot", "host": "host", "project_dir": t.TempDir()}, nil)
+		seedShuttleRole(t, st, "hub/fit", felt.StatusActive, map[string]any{"kind": "oneshot", "host": "host", "project_dir": t.TempDir()}, nil)
+		return env, dir, st, path
+	}
+	t.Run("top-level close for review", func(t *testing.T) {
+		env, dir, st, path := newHost(t)
+		if _, stderr, err := executeIn(t, env, dir, "close", "hub/fit", "--post", "fit converged", "--local"); err != nil {
+			t.Fatalf("%v %s", err, stderr)
+		}
+		if _, stderr, err := executeIn(t, env, dir, "close", "hub", "--post", "The paper's covariance is settled.", "--wake", "--local"); err != nil {
+			t.Fatalf("%v %s", err, stderr)
+		}
+		if f := mustRead(t, st, "hub"); f.Status != felt.StatusClosed || f.Outcome != "The paper's covariance is settled." {
+			t.Fatalf("status %s outcome %q", f.Status, f.Outcome)
+		}
+		records := readBoardRecords(t, path)
+		if len(records) != 2 || records[0].Wake || records[1].Kind != "closed" || !records[1].Wake || records[1].To == nil || records[1].To.Label != "Cail" {
+			t.Fatalf("records %+v", records)
+		}
+	})
+	for name, c := range map[string]struct {
+		args []string
+		want string
+	}{
+		"a thread":     {[]string{"close", "hub/fit", "--post", "x", "--wake"}, "is a thread"},
+		"no post":      {[]string{"close", "hub", "--wake"}, "give it with --post"},
+		"with verdict": {[]string{"close", "hub", "--post", "x", "--tempered=false", "--wake"}, "a verdict is addressed to no one"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env, dir, st, path := newHost(t)
+			_, stderr, err := executeIn(t, env, dir, append(c.args, "--local")...)
+			if err == nil || !strings.Contains(err.Error()+stderr, c.want) {
+				t.Fatalf("want %q, got %v %s", c.want, err, stderr)
+			}
+			if mustRead(t, st, c.args[1]).Status != felt.StatusActive {
+				t.Fatal("refusal closed it")
+			}
+			if _, err := os.Stat(path); err == nil && len(readBoardRecords(t, path)) != 0 {
+				t.Fatal("refusal wrote the board")
 			}
 		})
 	}

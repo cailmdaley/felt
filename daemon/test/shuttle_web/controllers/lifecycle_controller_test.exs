@@ -320,6 +320,28 @@ defmodule ShuttleWeb.LifecycleControllerTest do
     end
   end
 
+  test "close forwards a closing post's wake" do
+    store = fixture_store!("shuttle-wake-close-route", "tests/wake-close", "Wake close")
+    args_file = install_fake_cli!()
+
+    conn =
+      post(
+        api_conn(),
+        "/api/v1/lifecycle",
+        Jason.encode!(%{
+          "action" => "close",
+          "fiber" => "tests/wake-close",
+          "post" => "settled",
+          "wake" => true
+        })
+      )
+
+    assert conn.status == 200
+
+    assert File.read!(args_file) ==
+             "-C\n#{store}\nclose\ntests/wake-close\n--post\nsettled\n--wake\n--fiber-path\ntests/wake-close\n--local\n"
+  end
+
   test "close forwards a thread's mark for review" do
     store = fixture_store!("shuttle-review-close-route", "tests/review-close", "Review close")
     args_file = install_fake_cli!()

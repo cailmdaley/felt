@@ -401,6 +401,7 @@ func (a *app) boardAddress(to string) (*boardParty, error) {
 func (a *app) postCmd() *cobra.Command {
 	var fiber, to string
 	var attach []string
+	var wake bool
 	cmd := &cobra.Command{
 		Use:   "post <text|->",
 		Short: "Post to a family board, addressed to someone, without waking anyone",
@@ -408,7 +409,12 @@ func (a *app) postCmd() *cobra.Command {
 whose attention it asks for: --to the human (by name, or "human") or a fiber;
 without --to, the poster's orchestrator (unaddressed at the top level). A
 post addressed to the human waits on them until they reply or clear it, or the
-poster says something newer. A post wakes no one.`,
+poster says something newer. A post wakes no session.
+
+--wake marks a post to the human as one that should reach them now, on their
+phone, rather than in the morning's digest. Keep it for the rare result that
+changes what they do today; asks already reach them. It needs --to the human:
+to wake a fiber, message it.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var f *felt.Felt
@@ -435,6 +441,11 @@ poster says something newer. A post wakes no one.`,
 					return err
 				}
 			}
+			if wake {
+				if err := humanWakeError(address); err != nil {
+					return err
+				}
+			}
 			text := args[0]
 			if text == "-" {
 				b, err := io.ReadAll(io.LimitReader(a.env.Stdin, 1<<20))
@@ -453,7 +464,7 @@ poster says something newer. A post wakes no one.`,
 					return err
 				}
 			}
-			if err := a.appendBoard(boardRecord{Kind: "post", Fiber: f.UID, By: &boardParty{Fiber: f.UID}, To: address, Text: text, Files: files}); err != nil {
+			if err := a.appendBoard(boardRecord{Kind: "post", Fiber: f.UID, By: &boardParty{Fiber: f.UID}, To: address, Text: text, Files: files, Wake: wake}); err != nil {
 				return err
 			}
 			receipt := "posted as " + f.ID
@@ -472,5 +483,18 @@ poster says something newer. A post wakes no one.`,
 	cmd.Flags().StringVar(&fiber, "fiber", "", "Post as the named family member")
 	cmd.Flags().StringVar(&to, "to", "", "Whose attention it asks for: the human (by name, or \"human\") or a fiber (default: the poster's orchestrator)")
 	cmd.Flags().StringArrayVar(&attach, "file", nil, "Attach a file to the post (repeatable); it is also recorded as a sent file")
+	cmd.Flags().BoolVar(&wake, "wake", false, "Ask for the post to reach the human now rather than in their digest (needs --to the human)")
 	return cmd
+}
+
+// humanWakeError says why a post addressed to address cannot ask to wake the
+// human: only a post to the human can.
+func humanWakeError(address *boardParty) error {
+	switch {
+	case address == nil:
+		return fmt.Errorf("--wake asks to reach the human now: address the post to them with --to human")
+	case address.Fiber != "" || address.Session != "":
+		return fmt.Errorf("--wake asks to reach the human now, not a fiber: to wake a fiber, use 'shuttle message'")
+	}
+	return nil
 }
