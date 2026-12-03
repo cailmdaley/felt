@@ -53,7 +53,7 @@ The owner writes its store directly; an unreachable owner fails without a local 
 
 ## Working as a worker
 
-1. **Survey.** Your launch prompt names your fiber and its `Felt store:` (`<store>` below). `felt -C <store> sync`, then `felt -C <store> show <id>` — fresh, since it may have changed since launch. Read `## Status`, the tapestry, and the role's charter. A launch message is the current directive. If the previous session ended without a handoff it was cut off, so Status may lag: check its transcript and the working tree. A standing run (`Run:` in the launch prompt) reads [references/standing-roles.md](references/standing-roles.md) first.
+1. **Survey.** Your launch prompt names your fiber and its `Felt store:` (`<store>` below). `felt -C <store> sync`, then `felt -C <store> show <id>` — fresh, since it may have changed since launch. Read `## Status`, the tapestry, and the role's charter. A launch message is the current directive. Search transcripts early with `shuttle find "<topic>"` or `shuttle transcript search "<topic>"` — fibers are a hot cache and orientation, while transcripts are ground truth. If the previous session ended without a handoff it was cut off, so Status may lag: check its transcript and the working tree. A standing run (`Run:` in the launch prompt) reads [references/standing-roles.md](references/standing-roles.md) first.
 2. **Take up the role.** No role, or the wrong one: find the fitting charter (`felt roles`) and assign it (`shuttle role <id> <role>`; `--new "<Office name>"` creates a missing charter, which you then write) ([references/roles.md](references/roles.md)). Recipes and lessons that would hold on any task in the office go in the charter, not in Status.
 3. **Work.** Decide rather than ask; when a choice is load-bearing, make it and lay out the alternatives in the tapestry.
 4. **Keep the surfaces current.** Refresh `## Status` and the outcome at each transition, so another session could take over at any moment. Commit as you go, and see background jobs through before you leave.
@@ -97,7 +97,15 @@ More in [references/operating.md](references/operating.md#threads-on-the-board).
 
 ## Finding anything
 
-Does this exist, was it discussed, where did we put it: `shuttle find "<words>"` answers in one call. It prints the store's matching fibers first, closed ones included (felt find's ranking and flags: `-s`, `-t`, `--no-body`, `-r`), then this host's Claude, Codex, Pi and Antigravity sessions whose messages match, tool calls and results included (`--since 30d`, `--harness`): each session's date and title, its best passage, and the address that opens it. `shuttle show <address>` reads the conversation around that passage, with line numbers to recenter on and earlier/later addresses to page; `shuttle show <session>` outlines every turn the human took. Something made in a session and never filed — a page in a cleared scratchpad, a recipe, a decision said aloud — is only in its transcript; once found, file it. `felt find` searches fibers alone; `shuttle transcript search` searches sessions alone, with `--fiber` and `--per-message`.
+**Transcripts are ground truth; fibers are a hot cache and orientation.** Search transcripts first and often — before trusting a fiber's claim, rule, or decision, before assuming something hasn't been tried, and whenever context looks thin, stale, or surprising. When you distill a rule, decision, or fix into a fiber, cite the transcript address it came from (`<session>[/<agent>][@<host>]:<line>`): provenance gives age and lets the next session check whether it still holds.
+
+Use one command for everything: `shuttle find "<words>"`. It prints the store's matching fibers first (closed ones included, with `felt find`'s flags `-s`, `-t`, `--no-body`, `-r`), then matching Claude, Codex, Pi and Antigravity sessions below — messages, tool calls, and tool results included. Narrow noisy queries with metadata filters (`--host <id>`, `--project <prefix>`, `--since 30d`, `--harness <name>`).
+
+Every search prints a **`scope:` line** showing which backend answered and what it covers:
+- `scope: local (<host> · …)` — only this host's transcripts were searched. If the answer might live on another machine, a miss here does not rule it out.
+- `scope: fleet via <backend> (<N> hosts: <host> <age>, …)` — fleet-wide coverage is active, with each host's freshness shown.
+
+Open any hit with `shuttle show <address>` (local `<session>[/<agent>]:<line>` or fleet `<session>[/<agent>]@<host>:<line>`), which reads the conversation around that line with earlier/later paging; `shuttle show <session>` outlines every turn the human took. Something decided or built in a session and never filed — a recipe, a workaround, a finding said aloud — lives only in its transcript; once found, file it with its address. `felt find` searches fibers alone; `shuttle transcript search` searches transcripts alone, adding `--fiber`, `--session`, `--per-message`, and `--backend`. `shuttle transcript scope` shows current backend coverage and freshness.
 
 ## Talking to others
 

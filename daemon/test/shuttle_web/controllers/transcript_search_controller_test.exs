@@ -102,6 +102,35 @@ defmodule ShuttleWeb.TranscriptSearchControllerTest do
            ]
   end
 
+  test "forwards repeatable host, project and backend filters" do
+    api_conn()
+    |> get("/api/v1/transcripts/search", %{
+      "q" => "vmpz",
+      "host" => ["box-a", "box-b"],
+      "project" => "/work/sky",
+      "backend" => "central"
+    })
+    |> json_response(200)
+
+    assert_received {:argv, argv}
+
+    assert argv == [
+             "transcript",
+             "search",
+             "--json",
+             "--no-index",
+             "--include-self",
+             "--host=box-a",
+             "--host=box-b",
+             "--project=/work/sky",
+             "--backend=central",
+             "--limit",
+             "20",
+             "--",
+             "vmpz"
+           ]
+  end
+
   test "per_message opts into individual rows and validates the boolean" do
     for value <- ["true", "1", "false", "0"] do
       api_conn()

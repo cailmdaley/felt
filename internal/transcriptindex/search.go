@@ -28,10 +28,10 @@ type Hit struct {
 	Matches   int     `json:"matches"`
 }
 
-// literalQuery quotes whitespace-separated terms, so operator names are
+// LiteralQuery quotes whitespace-separated terms, so operator names are
 // ordinary words, and punctuation-separated path fragments stay adjacent.
 // SQLite applies the index's tokenizer inside each quoted term.
-func literalQuery(query string) string {
+func LiteralQuery(query string) string {
 	var terms []string
 	for _, word := range strings.Fields(query) {
 		if !strings.ContainsFunc(word, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) || r == '_' }) {
@@ -43,7 +43,7 @@ func literalQuery(query string) string {
 }
 func (i *Index) Search(ctx context.Context, query string, opts Options) ([]Hit, error) {
 	hits := []Hit{}
-	match := literalQuery(query)
+	match := LiteralQuery(query)
 	if match == "" {
 		return hits, nil
 	}

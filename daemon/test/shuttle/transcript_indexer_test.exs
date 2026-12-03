@@ -287,6 +287,20 @@ defmodule Shuttle.TranscriptIndexerTest do
              Jason.decode!(output)["hits"]
   end
 
+  test "push failure in index receipt warns and records push_error without failing local ok" do
+    pid = start_indexer()
+    {task, _} = command(pid)
+    receipt = Jason.encode!(%{index: %{sessions: 1, messages: 2}, push: %{target: "central", error: "connection refused"}, errors: []})
+
+    log = capture_log(fn -> complete(pid, task, {receipt, 0}) end)
+    assert log =~ "Transcript push: connection refused"
+    assert %{ok: true, error: nil, push_error: "connection refused"} = TranscriptIndexer.status(pid)
+
+    {next, _} = command(pid)
+    complete(pid, next, {@receipt, 0})
+    assert %{ok: true, error: nil, push_error: nil} = TranscriptIndexer.status(pid)
+  end
+
   test "supervisor restart kills in-flight work and schedules a new pass" do
     pid = start_indexer()
     {task, _} = command(pid)

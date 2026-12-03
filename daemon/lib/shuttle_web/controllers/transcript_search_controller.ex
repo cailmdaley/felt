@@ -1,23 +1,23 @@
 defmodule ShuttleWeb.TranscriptSearchController do
   @moduledoc """
   Agent-API endpoint:
-  `GET /api/v1/transcripts/search?q=&session=&fiber=&since=&harness=&limit=&per_message=`
+  `GET /api/v1/transcripts/search?q=&host=&session=&fiber=&since=&project=&harness=&backend=&limit=&per_message=`
 
-  Full-text search over every Claude Code, Codex and Pi transcript on this
-  host. The index and the ranking live in the CLI; this route runs
+  Full-text search over transcripts through this host's configured search
+  backend (local host by default, or fleet-wide when configured in
+  `~/.config/shuttle/search.json`). The index, backend routing and ranking live
+  in the CLI; this route runs
   `shuttle transcript search <q> --json --no-index --include-self` and relays its document unchanged:
-  `{query, index, hits, errors}`.
+  `{query, scope, index, hits, errors}`.
 
-  `session` is repeatable and `fiber` is a single id, `since` is `30d` or a date, `harness` is `claude|codex|pi|antigravity`,
+  `host` and `session` are repeatable, `fiber` is a single id, `since` is `30d`
+  or a date, `project` is a path prefix, `harness` is `claude|codex|pi|antigravity`,
+  and `backend` overrides the configured search backend.
   Results group by session (best message and `matches` count); `per_message=true`
   returns individual messages. `limit` counts sessions by default and is clamped to 100.
   Every value travels as its own argv element,
   and the query follows a `--` so one that begins with a dash is a query, not
   a flag.
-
-  LOCAL HOST ONLY. There is no owner-routing and no remote fan-out: a remote
-  daemon's transcripts are searched on that daemon. Widening this to the
-  tunnel is a deliberate follow-up.
 
   A CLI failure is a JSON error, never a crash: 400 for a missing query or an
   invalid argument, 502 when the CLI fails or prints something that is not the
@@ -89,13 +89,17 @@ defmodule ShuttleWeb.TranscriptSearchController do
   defp flags(params) do
     with {:ok, harness} <- harness_flag(params["harness"]),
          {:ok, per_message} <- per_message_flag(params["per_message"]) do
+      hosts = params |> Map.get("host") |> List.wrap() |> Enum.map(&scalar/1)
       sessions = params |> Map.get("session") |> List.wrap() |> Enum.map(&scalar/1)
 
       {:ok,
-       Enum.flat_map(sessions, &value_flag("--session", &1)) ++
+       Enum.flat_map(hosts, &value_flag("--host", &1)) ++
+         Enum.flat_map(sessions, &value_flag("--session", &1)) ++
          value_flag("--fiber", scalar(params["fiber"])) ++
          value_flag("--since", scalar(params["since"])) ++
+         value_flag("--project", scalar(params["project"])) ++
          harness ++
+         value_flag("--backend", scalar(params["backend"])) ++
          per_message ++
          ["--limit", Integer.to_string(limit(params["limit"]))]}
     end

@@ -947,7 +947,14 @@ shuttle transcript search to search indexed local session transcripts.`,
 	shuttleTranscriptCmd.Flags().String("fiber", "", "Card ID, path or slug")
 	shuttleTranscriptCmd.Flags().String("since", "", "Inclusive recorder-local time (HH:MM[:SS])")
 	shuttleTranscriptCmd.Flags().String("recorder", "", "Recorder host (default: local daemon)")
-	shuttleTranscriptCmd.AddCommand(a.transcriptSearchCmd(), a.transcriptIndexCmd())
+	shuttleTranscriptCmd.AddCommand(
+		a.transcriptSearchCmd(),
+		a.transcriptIndexCmd(),
+		a.transcriptPushCmd(),
+		a.transcriptScopeCmd(),
+		a.transcriptServeCmd(),
+		a.transcriptStoreCmd(),
+	)
 	return shuttleTranscriptCmd
 }
 

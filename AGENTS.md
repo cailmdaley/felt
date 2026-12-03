@@ -50,6 +50,7 @@ lives in the docs site (`docs/`, published to
 | What a harness adapter provides (facts, verbs, hooks, conformance), each harness's probed facts and gaps | [`docs/dev/harnesses.md`](docs/dev/harnesses.md) |
 | `shuttle` CLI and daemon surface, sanity ladder, symptom debugging | [`docs/dev/operating.md`](docs/dev/operating.md) |
 | Event stream + ledger writer/reader contract | [`docs/dev/event-stream.md`](docs/dev/event-stream.md) |
+| Pluggable transcript search backends, Protocol v1, sharded central store, incremental push | [`docs/dev/transcript-search.md`](docs/dev/transcript-search.md) |
 | Inbox entries, delivery wishes, `Enqueue` and its dedup, `shuttle inbox put\|pending\|ls` | [`docs/dev/inbox.md`](docs/dev/inbox.md) |
 | Plugin integration, `scripts/release.sh`, release candidates | [`docs/dev/releasing.md`](docs/dev/releasing.md) |
 | Codebase layout, test suites | [`docs/dev/layout.md`](docs/dev/layout.md) |

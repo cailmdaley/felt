@@ -684,3 +684,43 @@ stable ones, and `GET /api/v1/contract` describes them.
 A personal UI's files are served to whoever can reach the daemon, and code
 running in one can do anything its user can do through the API; see
 [Host classes and trust boundaries](#host-classes-and-trust-boundaries).
+
+## Configuring transcript search
+
+`shuttle find` and `shuttle transcript search` read `~/.config/shuttle/search.json`
+(override: `$SHUTTLE_SEARCH_CONFIG_FILE`). When the file is absent, Shuttle
+searches this host's local SQLite FTS5 index with no extra setup.
+
+To share one fleet-wide index across hosts, run `shuttle transcript serve --dir /path/to/store`
+on a dedicated host (or wrap an external `exec` plugin with `--backend <name>`)
+and point each host's `search.json` at it:
+
+```json
+{
+  "version": 1,
+  "backend": "central",
+  "backends": {
+    "central": {
+      "type": "http",
+      "url": "https://search.example.com",
+      "bearer_token_file": "~/.config/shuttle/search.token",
+      "timeout_seconds": 30
+    }
+  },
+  "push": {
+    "enabled": true,
+    "target": "central",
+    "batch_messages": 2000
+  }
+}
+```
+
+When `"push"` is enabled, each daemon's background `Shuttle.TranscriptIndexer`
+pass (and manual `shuttle transcript index` / `shuttle transcript push`) pushes
+incremental deltas after local indexing. Offline hosts keep indexing locally
+and catch up automatically once reconnected.
+
+External plugin backends (`"type": "exec"` or auto-discovered executables named
+`shuttle-search-<name>` in `~/.config/shuttle/search-backends/` or `$PATH`)
+implement the same Protocol v1 JSON contract; see
+[`docs/dev/transcript-search.md`](../dev/transcript-search.md).

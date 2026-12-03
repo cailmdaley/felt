@@ -15,19 +15,21 @@ import (
 	"unicode/utf8"
 
 	"github.com/cailmdaley/felt/internal/transcriptindex"
+	"github.com/cailmdaley/felt/internal/transcriptsearch"
 	"github.com/spf13/cobra"
 )
 
-// A transcript address names a place in a local session transcript:
-// <session>[/<agent>][:<line>]. The session is an id or a unique prefix of at
-// least eight characters, the agent a subagent's key (transcriptindex.AgentKey),
-// and the line the JSONL line of a message. shuttle find prints one per
-// session hit; shuttle show opens it.
-var transcriptAddressPattern = regexp.MustCompile(`^([0-9a-f][0-9a-f-]{7,35})(?:/([0-9a-z]{1,16}))?(?::([0-9]+))?$`)
+// A transcript address names a place in a session transcript:
+// <session>[/<agent>][@<host>][:<line>]. The session is an id or a unique prefix
+// of at least eight characters, the agent a subagent's key
+// (transcriptindex.AgentKey), the optional host names the originating machine
+// for fleet-wide hits, and the line is the JSONL line of a message. shuttle find
+// prints one per session hit; shuttle show opens it.
+var transcriptAddressPattern = regexp.MustCompile(`^([0-9a-f][0-9a-f-]{7,35})(?:/([0-9a-z]{1,16}))?(?:@([a-zA-Z0-9][a-zA-Z0-9._-]{0,127}))?(?::([0-9]+))?$`)
 
 type transcriptAddress struct {
-	Session, Agent string
-	Line           int64
+	Session, Agent, Host string
+	Line                 int64
 }
 
 func parseTranscriptAddress(s string) (transcriptAddress, bool) {
@@ -35,9 +37,9 @@ func parseTranscriptAddress(s string) (transcriptAddress, bool) {
 	if m == nil {
 		return transcriptAddress{}, false
 	}
-	addr := transcriptAddress{Session: m[1], Agent: m[2]}
-	if m[3] != "" {
-		addr.Line, _ = strconv.ParseInt(m[3], 10, 64)
+	addr := transcriptAddress{Session: m[1], Agent: m[2], Host: m[3]}
+	if m[4] != "" {
+		addr.Line, _ = strconv.ParseInt(m[4], 10, 64)
 	}
 	return addr, true
 }
@@ -47,6 +49,9 @@ func (t transcriptAddress) String() string {
 	if t.Agent != "" {
 		s += "/" + t.Agent
 	}
+	if t.Host != "" {
+		s += "@" + t.Host
+	}
 	if t.Line > 0 {
 		s += ":" + strconv.FormatInt(t.Line, 10)
 	}
@@ -55,6 +60,14 @@ func (t transcriptAddress) String() string {
 
 func addressOf(path, session string, line int64) string {
 	return transcriptAddress{Session: session, Agent: transcriptindex.AgentKey(path), Line: line}.String()
+}
+
+func addressOfHost(path, session, host, localHost string, line int64) string {
+	addrHost := ""
+	if host != "" && host != localHost {
+		addrHost = host
+	}
+	return transcriptAddress{Session: session, Agent: transcriptindex.AgentKey(path), Host: addrHost, Line: line}.String()
 }
 
 // sessionLabels names sessions for a reader: the fibers they worked on, from
@@ -183,6 +196,7 @@ func subagentDescription(path string) string {
 // transcriptView is `shuttle show <address>`: a stretch of one transcript.
 type transcriptView struct {
 	Address  string                    `json:"address"`
+	Host     string                    `json:"host,omitempty"`
 	Session  string                    `json:"session"`
 	Harness  string                    `json:"harness"`
 	Project  string                    `json:"project"`
@@ -209,27 +223,29 @@ type transcriptViewedMessage struct {
 // except one carrying a :line, which only a transcript address has.
 func (a *app) wrapShowForTranscripts(show *cobra.Command) *cobra.Command {
 	var around int
+	var backendOverride string
 	fiberRun := show.RunE
-	show.Use = "show <fiber-id | session[/agent][:line]>"
+	show.Use = "show <fiber-id | session[/agent][@host][:line]>"
 	show.Short = "Show a fiber, or a stretch of a session transcript"
 	show.Long += `
 
-Given a transcript address as shuttle find prints it, <session>[/<agent>][:<line>],
-show prints that stretch of the local session transcript: the matching message
-in full, --around conversational messages on each side, and tool calls folded
-to their names. Without a line it prints how the session opened and how it
-ended. Each message's line is in the margin; show <session>:<line> recenters
-there.`
+Given a transcript address as shuttle find prints it,
+<session>[/<agent>][@<host>][:<line>], show prints that stretch of the session
+transcript: the matching message in full, --around conversational messages on
+each side, and tool calls folded to their names. Without a line it prints how
+the session opened and how it ended. Each message's line is in the margin;
+show <session>:<line> recenters there.`
 	show.Example += `
   shuttle show 4d5bce8a:1093
   shuttle show f1d1a7c3/b75db097:651 --around 6`
 	show.Flags().IntVar(&around, "around", 3, "transcripts: user and assistant messages to show on each side")
+	show.Flags().StringVar(&backendOverride, "backend", "", "transcripts: search backend override for remote sessions")
 	show.RunE = func(cmd *cobra.Command, args []string) error {
 		addr, ok := parseTranscriptAddress(args[0])
 		if !ok {
 			return fiberRun(cmd, args)
 		}
-		if addr.Line == 0 {
+		if addr.Line == 0 && addr.Host == "" {
 			if err := fiberRun(cmd, args); err == nil || !strings.HasPrefix(err.Error(), "no fiber found") {
 				return err
 			}
@@ -239,7 +255,7 @@ there.`
 		}
 		ctx, cancel := context.WithTimeout(cmd.Context(), time.Minute)
 		defer cancel()
-		view, err := a.viewTranscript(ctx, addr, around)
+		view, err := a.viewTranscript(ctx, addr, around, backendOverride)
 		if err != nil {
 			return err
 		}
@@ -255,7 +271,29 @@ there.`
 	return show
 }
 
-func (a *app) viewTranscript(ctx context.Context, addr transcriptAddress, around int) (transcriptView, error) {
+func (a *app) viewTranscript(ctx context.Context, addr transcriptAddress, around int, backendOverride string) (transcriptView, error) {
+	localHost, _ := a.resolveOwnHost("")
+	if addr.Host != "" && addr.Host != localHost {
+		return a.viewTranscriptRemote(ctx, addr, around, localHost, backendOverride)
+	}
+	view, err := a.viewTranscriptLocal(ctx, addr, around, localHost)
+	if err == nil {
+		return view, nil
+	}
+	// If the session isn't in the local index and a non-local backend is
+	// configured, try reading it from the backend before failing.
+	if cfg, cfgErr := transcriptsearch.LoadConfig(a.env); cfgErr == nil {
+		bname := cfg.EffectiveBackendName(a.env, backendOverride)
+		if bname != transcriptsearch.DefaultBackendName {
+			if remoteView, remoteErr := a.viewTranscriptRemote(ctx, addr, around, localHost, backendOverride); remoteErr == nil {
+				return remoteView, nil
+			}
+		}
+	}
+	return view, err
+}
+
+func (a *app) viewTranscriptLocal(ctx context.Context, addr transcriptAddress, around int, localHost string) (transcriptView, error) {
 	var view transcriptView
 	path, err := transcriptindex.DefaultPath(a.env)
 	if err != nil {
@@ -277,20 +315,96 @@ func (a *app) viewTranscript(ctx context.Context, addr transcriptAddress, around
 	if len(messages) == 0 {
 		return view, fmt.Errorf("%s has no indexed messages", addr)
 	}
-	view = transcriptView{
-		Address: addressOf(file.Path, file.Session, addr.Line), Session: file.Session, Harness: file.Harness,
-		Project: file.Project, Path: file.Path, Subagent: subagentDescription(file.Path),
-		Total: len(messages), Errors: []string{},
-	}
 	labels, ledgerErr := a.newSessionLabels(idx)
+	fibers := labels.fibers(file.Session)
+	title := labels.title(ctx, file.Session, len(fibers) > 0)
+	var errs []string
 	if ledgerErr != nil {
-		view.Errors = append(view.Errors, "session ledger unavailable: "+ledgerErr.Error())
+		errs = append(errs, "session ledger unavailable: "+ledgerErr.Error())
 	}
-	view.Fibers = labels.fibers(file.Session)
-	view.Title = labels.title(ctx, file.Session, len(view.Fibers) > 0)
+	return buildTranscriptView(
+		file.Path, file.Session, file.Harness, file.Project, localHost, localHost,
+		title, subagentDescription(file.Path), fibers, messages, addr.Line, around, errs,
+	), nil
+}
 
-	at := func(i int) string { return addressOf(file.Path, file.Session, messages[i].Line) }
-	if addr.Line == 0 {
+func (a *app) viewTranscriptRemote(ctx context.Context, addr transcriptAddress, around int, localHost, backendOverride string) (transcriptView, error) {
+	var view transcriptView
+	cfg, err := transcriptsearch.LoadConfig(a.env)
+	if err != nil {
+		return view, err
+	}
+	backendName := cfg.EffectiveBackendName(a.env, backendOverride)
+	backend, isLocal, err := transcriptsearch.ResolveBackend(a.env, cfg, backendName)
+	if err != nil {
+		return view, err
+	}
+	if isLocal {
+		return view, fmt.Errorf("session %s belongs to host %s; local backend only holds %s (configure a fleet backend in %s or run on %s)", addr.Session, addr.Host, localHost, cfg.Path, addr.Host)
+	}
+	shower, ok := backend.(transcriptsearch.Shower)
+	if !ok {
+		return view, fmt.Errorf("search backend %q does not support reading remote session %s", backend.Name(), addr)
+	}
+	shown, err := shower.Show(ctx, transcriptsearch.ShowRequest{
+		Protocol: transcriptsearch.ProtocolVersion,
+		Host:     addr.Host,
+		Session:  addr.Session,
+		Agent:    addr.Agent,
+	})
+	if err != nil {
+		return view, err
+	}
+	if len(shown.Messages) == 0 {
+		return view, fmt.Errorf("%s has no indexed messages", addr)
+	}
+	messages := make([]transcriptindex.Message, len(shown.Messages))
+	for i, m := range shown.Messages {
+		messages[i] = transcriptindex.Message{
+			Line:      m.Line,
+			Timestamp: m.Timestamp,
+			Role:      m.Role,
+			Text:      m.Text,
+		}
+	}
+	labels, ledgerErr := a.newSessionLabels(nil)
+	var errs []string
+	if ledgerErr != nil {
+		errs = append(errs, "session ledger unavailable: "+ledgerErr.Error())
+	}
+	fibers := labels.fibers(shown.File.Session)
+	host := shown.File.Host
+	if host == "" {
+		host = addr.Host
+	}
+	return buildTranscriptView(
+		shown.File.Path, shown.File.Session, shown.File.Harness, shown.File.Project, host, localHost,
+		shown.File.Title, shown.File.Subagent, fibers, messages, addr.Line, around, errs,
+	), nil
+}
+
+func buildTranscriptView(path, session, harnessName, project, host, localHost, title, subagent string, fibers []transcriptFiber, messages []transcriptindex.Message, targetLine int64, around int, errs []string) transcriptView {
+	if errs == nil {
+		errs = []string{}
+	}
+	if fibers == nil {
+		fibers = []transcriptFiber{}
+	}
+	view := transcriptView{
+		Address:  addressOfHost(path, session, host, localHost, targetLine),
+		Host:     host,
+		Session:  session,
+		Harness:  harnessName,
+		Project:  project,
+		Path:     path,
+		Title:    title,
+		Subagent: subagent,
+		Fibers:   fibers,
+		Total:    len(messages),
+		Errors:   errs,
+	}
+	at := func(i int) string { return addressOfHost(path, session, host, localHost, messages[i].Line) }
+	if targetLine == 0 {
 		// An outline: every turn the human (or a subagent's caller) took,
 		// then the session's last word.
 		view.Outline = true
@@ -306,10 +420,10 @@ func (a *app) viewTranscript(ctx context.Context, addr transcriptAddress, around
 		if last >= 0 {
 			view.Messages = append(view.Messages, transcriptViewedMessage{Message: messages[last]})
 		}
-		return view, nil
+		return view
 	}
 	hit := 0
-	for hit < len(messages)-1 && messages[hit].Line < addr.Line {
+	for hit < len(messages)-1 && messages[hit].Line < targetLine {
 		hit++
 	}
 	lo, hi := conversationalSpan(messages, hit, around, around)
@@ -320,7 +434,7 @@ func (a *app) viewTranscript(ctx context.Context, addr transcriptAddress, around
 	if hi < len(messages)-1 {
 		view.Later = at(min(hi+1+countForward(messages, hi+1, around), len(messages)-1))
 	}
-	return view, nil
+	return view
 }
 
 // harnessInjected reports a user-role message the harness wrote rather than a

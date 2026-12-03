@@ -89,18 +89,28 @@ people.
 
 ## Session transcript search
 
-`shuttle find "<query>"` searches fibers and transcripts in one call: `felt find`'s fiber hits over the whole store, every status included, then the transcript search's session hits below. Each session prints its date, title and fibers, its best passage (from the main thread when the main thread matches), and an address `<session>[/<agent>]:<line>`. `shuttle show <address>` prints the conversation around that line, tool calls folded to their names, with earlier and later addresses; `shuttle show <session>` outlines the human's turns and the last reply. A fiber id always wins over a bare session prefix. It takes `felt find`'s flags, plus `--since` and `--harness` for the sessions; `--limit` caps both blocks, and `--json` returns `{query, fibers, transcripts, index, errors}`. A regex or a query-less filter skips the sessions; a half that fails is reported under `errors` while the other still answers.
+`shuttle find "<query>"` searches fibers and transcripts in one call: `felt find`'s fiber hits over the whole store, every status included, then the transcript search's session hits below alongside a `scope:` line showing which backend and hosts were covered. Each session prints its date, title, fibers, host (on fleet-wide backends), its best passage (from the main thread when the main thread matches), and an address `<session>[/<agent>][@<host>]:<line>`. `shuttle show <address>` prints the conversation around that line (including remote-host addresses when the active backend supports `show`), tool calls folded to their names, with earlier and later addresses; `shuttle show <session>` outlines the human's turns and the last reply. A fiber id always wins over a bare session prefix without `@<host>`. It takes `felt find`'s flags, plus `--host`, `--project`, `--since`, `--harness`, and `--backend` for the sessions; `--limit` caps both blocks, and `--json` returns `{query, fibers, transcripts, scope, index, errors}`. A regex or a query-less filter skips the sessions; a half that fails is reported under `errors` while the other still answers.
 
 `shuttle transcript <session-id>` resolves a transcript's native path, materializing a remote transcript into the local cache when needed.
-The same command family searches local Claude Code, Codex, Pi and Antigravity JSONL transcripts:
+The same command family indexes, pushes, serves, and searches Claude Code, Codex, Pi and Antigravity JSONL transcripts:
 
 ```sh
-shuttle transcript index                 # incremental catch-up
+shuttle transcript index                 # incremental catch-up (and push if configured)
 shuttle transcript index --rebuild       # discard and rebuild
+shuttle transcript index --no-push       # index locally without pushing
+shuttle transcript push                  # push incremental deltas to configured central store
+shuttle transcript scope                 # show active backend coverage and per-host freshness
 shuttle transcript search "socket timeout" --since 30d
 shuttle transcript search "worker launch" --fiber constitutions/worker-threads
-shuttle transcript search "retry" --session <uuid> --harness codex -n 5
+shuttle transcript search "retry" --host cluster-a --project /work/sky --harness codex -n 5
+shuttle transcript serve --dir /var/lib/shuttle-search --listen 127.0.0.1:4747
+shuttle transcript store apply --dir /var/lib/shuttle-search   # apply PushBatch JSON from stdin
+shuttle transcript store query --dir /var/lib/shuttle-search   # run SearchRequest JSON from stdin
 ```
+
+`shuttle transcript store` operates directly on a local sharded SQLite FTS5 directory (`shuttle transcript store apply` ingests a Protocol v1 `PushBatch` from stdin; `shuttle transcript store query` evaluates a `SearchRequest` from stdin).
+
+Which backend answers `shuttle find` and `shuttle transcript search` comes from `~/.config/shuttle/search.json` (override `$SHUTTLE_SEARCH_CONFIG_FILE`; per-call override `--backend` or `$SHUTTLE_SEARCH_BACKEND`). With no config, Shuttle uses the host's local SQLite FTS5 index. Backends can be `local`, `store` (sharded SQLite FTS5 directory), `http` (a remote `shuttle transcript serve` or compatible endpoint), or `exec` (an external plugin speaking Protocol v1, including auto-discovered `shuttle-search-<name>` executables). See [`docs/dev/transcript-search.md`](../dev/transcript-search.md) for the full Protocol v1 contract and shard layout.
 
 The daemon builds and refreshes the transcript index in the background.
 If the index isn't ready, search reports that it needs a completed build; without a running daemon, run `shuttle transcript index` manually.
@@ -131,7 +141,7 @@ Results contain one row per session by default, ranked by that session's best-sc
 `--per-message` returns individual message rows instead; the limit counts messages and each row's `matches` is 1.
 A fiber filter resolves through the session ledger and never broadens on ledger failure.
 Ledger enrichment adds linked fibers to hits; an unavailable ledger is reported in `errors` without discarding otherwise valid search results.
-`--json` returns `{query,index,hits,errors}` with non-null arrays; each hit includes its source location, timestamp, role, higher-is-better score, marked snippet, matching-message count (`matches`), and fiber links.
+`--json` returns `{query,scope,index,hits,errors}` with non-null arrays; `scope` reports the backend name, whether coverage is `local` or `fleet`, and each covered host's session/message counts and freshness; each hit includes its `host`, source location, timestamp, role, higher-is-better score, marked snippet, matching-message count (`matches`), address, and fiber links.
 Human output shows the project basename and an `open: <path>:<line>` hint for the native transcript.
 Matches are bold on a terminal and wrapped in `«»` in JSON or non-terminal output.
 

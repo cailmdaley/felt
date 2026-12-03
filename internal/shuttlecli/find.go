@@ -11,29 +11,35 @@ import (
 	"github.com/cailmdaley/felt/internal/feltcli"
 	"github.com/cailmdaley/felt/internal/harness"
 	"github.com/cailmdaley/felt/internal/transcriptindex"
+	"github.com/cailmdaley/felt/internal/transcriptsearch"
 	"github.com/spf13/cobra"
 )
 
 // findResult is `shuttle find --json`: felt find's fiber hits, then
-// transcript search's session hits, with whatever kept either half short.
+// transcript search's session hits, with the scope covered and whatever kept
+// either half short.
 type findResult struct {
-	Query       string                 `json:"query"`
-	Fibers      []feltcli.FindHit      `json:"fibers"`
-	Transcripts []transcriptSearchHit  `json:"transcripts"`
-	Index       *transcriptindex.Stats `json:"index,omitempty"`
-	Errors      []string               `json:"errors"`
+	Query       string                  `json:"query"`
+	Fibers      []feltcli.FindHit       `json:"fibers"`
+	Transcripts []transcriptSearchHit   `json:"transcripts"`
+	Scope       *transcriptsearch.Scope `json:"scope,omitempty"`
+	Index       *transcriptindex.Stats  `json:"index,omitempty"`
+	Errors      []string                `json:"errors"`
 }
 
 func (a *app) findCmd() *cobra.Command {
 	var fq feltcli.FindQuery
-	var since, kind string
+	var since, kind, project, backend string
+	var hosts []string
 	cmd := &cobra.Command{
 		Use:   "find <query...>",
 		Short: "Search fibers and session transcripts together",
 		Long: `find answers "does this exist, was this discussed, where did we put X" in one
 call. It runs felt find over the whole store, then shuttle transcript search
-over every Claude, Codex, Pi and Antigravity session on this host, and prints the fibers
-first and the sessions after.
+over the configured search backend (this host's Claude, Codex, Pi and
+Antigravity sessions by default, or the fleet-wide index when configured in
+~/.config/shuttle/search.json), and prints the fibers first and the sessions
+after alongside the scope covered.
 
 The fiber half takes felt find's flags and ranking. The transcript half
 searches the same words, grouped by session, leaving out the calling session.
@@ -49,12 +55,21 @@ felt find searches fibers alone; shuttle transcript search searches sessions
 alone, with more filters.`,
 		Example: `  shuttle find "fish recipe"
   shuttle find covariance --since 30d
+  shuttle find covariance --host cluster-a --project /work/sky
   shuttle find -t decision quarantine --json`,
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			fq.Query = strings.Join(args, " ")
 			fq.Changed(cmd)
-			tq := transcriptQuery{Query: fq.Query, Since: since, Harness: kind, Limit: fq.Limit}
+			tq := transcriptQuery{
+				Query:   fq.Query,
+				Hosts:   hosts,
+				Since:   since,
+				Project: project,
+				Harness: kind,
+				Backend: backend,
+				Limit:   fq.Limit,
+			}
 			if tq.Limit <= 0 {
 				tq.Limit = 100
 			}
@@ -96,6 +111,7 @@ alone, with more filters.`,
 				result.Errors = append(result.Errors, "transcripts: "+transcriptErr.Error())
 			} else if searchTranscripts {
 				result.Transcripts = transcripts.Hits
+				result.Scope = &transcripts.Scope
 				result.Index = &transcripts.Index
 				for _, problem := range transcripts.Errors {
 					result.Errors = append(result.Errors, "transcripts: "+problem)
@@ -125,18 +141,24 @@ alone, with more filters.`,
 			if fiberErr == nil {
 				fmt.Fprintln(out)
 			}
+			scopeLine := transcriptsearch.FormatScopeLine(transcripts.Scope, a.eventNow())
 			if len(result.Transcripts) == 0 {
-				fmt.Fprintf(out, "No sessions matching %q\n", fq.Query)
+				fmt.Fprintf(out, "No sessions matching %q (%s)\n", fq.Query, scopeLine)
 				return nil
 			}
 			fmt.Fprintln(out, "── sessions ──")
-			writeTranscriptHits(out, result.Transcripts)
+			fmt.Fprintln(out, scopeLine)
+			fmt.Fprintln(out)
+			writeTranscriptHits(out, result.Transcripts, transcripts.Scope)
 			return nil
 		},
 	}
 	feltcli.AddFindFlags(cmd, &fq)
 	cmd.Flags().Lookup("limit").Usage = "Cap on fibers printed from the enclosing store and on sessions (0 = fibers uncapped, 100 sessions)"
+	cmd.Flags().StringArrayVar(&hosts, "host", nil, "sessions: restrict to host ID (repeatable)")
 	cmd.Flags().StringVar(&since, "since", "", "sessions: restrict by age (30d, 12h, YYYY-MM-DD or RFC3339)")
+	cmd.Flags().StringVar(&project, "project", "", "sessions: project path prefix")
 	cmd.Flags().StringVar(&kind, "harness", "", "sessions: harness ("+harness.Names()+")")
+	cmd.Flags().StringVar(&backend, "backend", "", "sessions: search backend override (default from search.json, else local)")
 	return cmd
 }

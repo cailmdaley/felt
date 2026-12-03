@@ -96,8 +96,15 @@ defmodule Shuttle.TranscriptIndexer do
 
   defp decode_result(output) do
     case Jason.decode(output) do
-      {:ok, %{"index" => index, "errors" => []}} when is_map(index) ->
-        :ok
+      {:ok, %{"index" => index, "errors" => []} = doc} when is_map(index) ->
+        case get_in(doc, ["push", "error"]) do
+          err when is_binary(err) and err != "" ->
+            Logger.warning("Transcript push: #{String.slice(String.trim(err), 0, 2_000)}")
+            {:ok, err}
+
+          _ ->
+            :ok
+        end
 
       {:ok, %{"errors" => errors}} when is_list(errors) and errors != [] ->
         {:error, "transcript indexing incomplete: #{Enum.join(errors, "; ")}"}
@@ -122,7 +129,18 @@ defmodule Shuttle.TranscriptIndexer do
             last_run_at: DateTime.utc_now(),
             duration_ms: duration,
             ok: true,
-            error: nil
+            error: nil,
+            push_error: nil
+          }
+
+        {:ok, push_error} ->
+          %{
+            state: :idle,
+            last_run_at: DateTime.utc_now(),
+            duration_ms: duration,
+            ok: true,
+            error: nil,
+            push_error: push_error |> String.trim() |> String.slice(0, 2_000)
           }
 
         {:error, error} ->

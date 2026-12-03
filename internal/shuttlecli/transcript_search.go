@@ -12,21 +12,24 @@ import (
 
 	"github.com/cailmdaley/felt/internal/harness"
 	"github.com/cailmdaley/felt/internal/transcriptindex"
+	"github.com/cailmdaley/felt/internal/transcriptsearch"
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 )
 
 type transcriptSearchResult struct {
-	Query  string                `json:"query"`
-	Index  transcriptindex.Stats `json:"index"`
-	Hits   []transcriptSearchHit `json:"hits"`
-	Errors []string              `json:"errors"`
+	Query  string                 `json:"query"`
+	Scope  transcriptsearch.Scope `json:"scope"`
+	Index  transcriptindex.Stats  `json:"index"`
+	Hits   []transcriptSearchHit  `json:"hits"`
+	Errors []string               `json:"errors"`
 }
 
 // transcriptSearchHit is one session's best message, with what a reader needs
 // to tell the session apart and the address `shuttle show` opens it at.
 type transcriptSearchHit struct {
 	transcriptindex.Hit
+	Host     string            `json:"host,omitempty"`
 	Address  string            `json:"address"`
 	Title    string            `json:"title,omitempty"`
 	Subagent string            `json:"subagent,omitempty"`
@@ -37,8 +40,18 @@ type transcriptFiber struct {
 	Name string `json:"name"`
 }
 
+type indexPushReceipt struct {
+	Target       string `json:"target"`
+	Batches      int    `json:"batches"`
+	FilesSent    int    `json:"files_sent"`
+	MessagesSent int    `json:"messages_sent"`
+	FilesDeleted int    `json:"files_deleted"`
+	UpToDate     bool   `json:"up_to_date"`
+	Error        string `json:"error,omitempty"`
+}
+
 func (a *app) transcriptIndexCmd() *cobra.Command {
-	var rebuild bool
+	var rebuild, noPush bool
 	var file, kind string
 	cmd := &cobra.Command{Use: "index", Short: "Build or update the local transcript search index", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if cmd.Flags().Changed("file") && file == "" {
@@ -57,6 +70,7 @@ func (a *app) transcriptIndexCmd() *cobra.Command {
 		}
 		defer idx.Close()
 		ctx := cmd.Context()
+		var problems []string
 		if file != "" {
 			if !harness.Known(kind) {
 				return fmt.Errorf("--file requires --harness, one of %s", harness.Names())
@@ -72,41 +86,48 @@ func (a *app) transcriptIndexCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			problems, err := idx.CatchUp(ctx, roots, rebuild)
+			problems, err = idx.CatchUp(ctx, roots, rebuild)
 			if err != nil {
 				return err
 			}
-			if a.json {
-				s, err := idx.Stats(ctx)
-				if err != nil {
-					return err
-				}
-				return a.outputJSON(struct {
-					Index  transcriptindex.Stats `json:"index"`
-					Errors []string              `json:"errors"`
-				}{s, problems})
-			}
-			for _, problem := range problems {
-				fmt.Fprintln(a.env.Stderr, "warning:", problem)
-			}
+		}
+
+		// When push is configured and this is a full catch-up (not hook --file
+		// mode), push incremental deltas after indexing. Push failures never fail
+		// local indexing so offline hosts stay healthy and catch up later.
+		var pushReceipt *indexPushReceipt
+		if file == "" && !noPush {
+			pushReceipt = a.maybePushAfterIndex(ctx, idx)
+		}
+
+		s, err := idx.Stats(ctx)
+		if err != nil {
+			return err
+		}
+		if problems == nil {
+			problems = []string{}
 		}
 		if a.json {
-			s, err := idx.Stats(ctx)
-			if err != nil {
-				return err
-			}
 			return a.outputJSON(struct {
 				Index  transcriptindex.Stats `json:"index"`
+				Push   *indexPushReceipt     `json:"push,omitempty"`
 				Errors []string              `json:"errors"`
-			}{s, []string{}})
+			}{s, pushReceipt, problems})
 		}
-		s, err := idx.Stats(ctx)
-		if err == nil {
-			fmt.Fprintf(a.env.Stdout, "Indexed %d sessions, %d messages (%s)\n", s.Sessions, s.Messages, s.Path)
+		for _, problem := range problems {
+			fmt.Fprintln(a.env.Stderr, "warning:", problem)
 		}
-		return err
+		if pushReceipt != nil && pushReceipt.Error != "" {
+			fmt.Fprintf(a.env.Stderr, "warning: push to %s failed (will retry later): %s\n", pushReceipt.Target, pushReceipt.Error)
+		}
+		fmt.Fprintf(a.env.Stdout, "Indexed %d sessions, %d messages (%s)\n", s.Sessions, s.Messages, s.Path)
+		if pushReceipt != nil && pushReceipt.Error == "" && (pushReceipt.MessagesSent > 0 || pushReceipt.FilesDeleted > 0) {
+			fmt.Fprintf(a.env.Stdout, "Pushed %d messages, %d deletes to %s\n", pushReceipt.MessagesSent, pushReceipt.FilesDeleted, pushReceipt.Target)
+		}
+		return nil
 	}}
 	cmd.Flags().BoolVar(&rebuild, "rebuild", false, "discard and rebuild the index")
+	cmd.Flags().BoolVar(&noPush, "no-push", false, "skip incremental push even when configured in search.json")
 	cmd.Flags().StringVar(&file, "file", "", "index one transcript file")
 	cmd.Flags().StringVar(&kind, "harness", "", "transcript harness")
 	_ = cmd.Flags().MarkHidden("file")
@@ -114,16 +135,86 @@ func (a *app) transcriptIndexCmd() *cobra.Command {
 	return cmd
 }
 
-// transcriptQuery is one search over this host's transcript index, as
-// `shuttle transcript search` and `shuttle find` take it.
+func sessionTitleForPush(ctx context.Context, idx *transcriptindex.Index) func(string) string {
+	return func(path string) string {
+		if t := claudeTitle(path); t != "" {
+			return t
+		}
+		if idx != nil {
+			if m, err := idx.FirstMessage(ctx, path, "user"); err == nil {
+				return clip(firstLine(m.Text), 90)
+			}
+		}
+		return ""
+	}
+}
+
+func (a *app) maybePushAfterIndex(ctx context.Context, idx *transcriptindex.Index) *indexPushReceipt {
+	cfg, err := transcriptsearch.LoadConfig(a.env)
+	if err != nil {
+		return &indexPushReceipt{Target: "configured", Error: err.Error()}
+	}
+	if !cfg.PushEnabled() {
+		return nil
+	}
+	pusher, target, err := transcriptsearch.ResolvePushTarget(a.env, cfg, "")
+	if err != nil {
+		return &indexPushReceipt{Target: cfg.Push.Target, Error: err.Error()}
+	}
+	if pusher == nil {
+		return nil
+	}
+	host, err := a.resolveOwnHost("")
+	if err != nil {
+		return &indexPushReceipt{Target: target, Error: err.Error()}
+	}
+	statePath, err := transcriptsearch.PushStateFile(a.env)
+	if err != nil {
+		return &indexPushReceipt{Target: target, Error: err.Error()}
+	}
+	timeout := transcriptsearch.DefaultPushTimeout
+	if cfg.Push != nil && cfg.Push.TimeoutSeconds > 0 {
+		timeout = time.Duration(cfg.Push.TimeoutSeconds) * time.Second
+	}
+	pushCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	batchSize := 0
+	if cfg.Push != nil {
+		batchSize = cfg.Push.BatchMessages
+	}
+	rep, err := transcriptsearch.PushIncremental(pushCtx, idx, host, target, pusher, transcriptsearch.PushOptions{
+		StatePath:     statePath,
+		BatchMessages: batchSize,
+		Now:           a.eventNow,
+		TitleFor:      sessionTitleForPush(pushCtx, idx),
+		SubagentFor:   subagentDescription,
+	})
+	receipt := &indexPushReceipt{
+		Target:       target,
+		Batches:      rep.Batches,
+		FilesSent:    rep.FilesSent,
+		MessagesSent: rep.MessagesSent,
+		FilesDeleted: rep.FilesDeleted,
+		UpToDate:     rep.UpToDate,
+	}
+	if err != nil {
+		receipt.Error = err.Error()
+	}
+	return receipt
+}
+
+// transcriptQuery is one search over the configured transcript search backend,
+// as `shuttle transcript search` and `shuttle find` take it.
 type transcriptQuery struct {
 	Query           string
+	Hosts           []string
 	Sessions        []string
 	ExcludeSessions []string
 	Fiber           string
 	Since           string
 	Project         string
 	Harness         string
+	Backend         string
 	Limit           int
 	NoIndex         bool
 	IncludeSelf     bool
@@ -132,23 +223,34 @@ type transcriptQuery struct {
 
 func (a *app) transcriptSearchCmd() *cobra.Command {
 	q := transcriptQuery{}
-	cmd := &cobra.Command{Use: "search <query...>", Short: "Search local harness transcripts by relevance", Long: "Search local harness transcripts by relevance, returning each session's best message and matching-message count. Use --per-message for individual messages. The limit counts sessions by default. shuttle find runs this search alongside a fiber search.", Args: cobra.MinimumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		q.Query = strings.Join(args, " ")
-		ctx, cancel := context.WithTimeout(cmd.Context(), 2*time.Minute)
-		defer cancel()
-		result, err := a.searchTranscripts(ctx, q)
-		if err != nil {
-			return err
-		}
-		if a.json {
-			return a.outputJSON(result)
-		}
-		for _, problem := range result.Errors {
-			fmt.Fprintln(a.env.Stderr, "warning:", problem)
-		}
-		writeTranscriptHits(a.env.Stdout, result.Hits)
-		return nil
-	}}
+	cmd := &cobra.Command{
+		Use:   "search <query...>",
+		Short: "Search harness transcripts by relevance",
+		Long:  "Search harness transcripts by relevance across the configured search backend (local host by default, or fleet-wide when configured in ~/.config/shuttle/search.json). Returns each session's best message and matching-message count, plus the scope covered. Use --per-message for individual messages. The limit counts sessions by default. shuttle find runs this search alongside a fiber search.",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			q.Query = strings.Join(args, " ")
+			ctx, cancel := context.WithTimeout(cmd.Context(), 2*time.Minute)
+			defer cancel()
+			result, err := a.searchTranscripts(ctx, q)
+			if err != nil {
+				return err
+			}
+			if a.json {
+				return a.outputJSON(result)
+			}
+			for _, problem := range result.Errors {
+				fmt.Fprintln(a.env.Stderr, "warning:", problem)
+			}
+			fmt.Fprintln(a.env.Stdout, transcriptsearch.FormatScopeLine(result.Scope, a.eventNow()))
+			if len(result.Hits) > 0 {
+				fmt.Fprintln(a.env.Stdout)
+				writeTranscriptHits(a.env.Stdout, result.Hits, result.Scope)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringArrayVar(&q.Hosts, "host", nil, "restrict to host ID (repeatable)")
 	cmd.Flags().StringArrayVar(&q.Sessions, "session", nil, "restrict to session ID (repeatable)")
 	cmd.Flags().StringArrayVar(&q.ExcludeSessions, "exclude-session", nil, "exclude session ID even with --include-self (repeatable)")
 	cmd.Flags().BoolVar(&q.IncludeSelf, "include-self", false, "disable automatic exclusion of the calling harness session")
@@ -156,15 +258,16 @@ func (a *app) transcriptSearchCmd() *cobra.Command {
 	cmd.Flags().StringVar(&q.Since, "since", "", "restrict by age (30d, 12h, YYYY-MM-DD or RFC3339)")
 	cmd.Flags().StringVar(&q.Project, "project", "", "project path prefix")
 	cmd.Flags().StringVar(&q.Harness, "harness", "", "harness ("+harness.Names()+")")
+	cmd.Flags().StringVar(&q.Backend, "backend", "", "search backend override (default from ~/.config/shuttle/search.json, else local)")
 	cmd.Flags().IntVarP(&q.Limit, "limit", "n", 20, "maximum sessions (messages with --per-message)")
 	cmd.Flags().BoolVar(&q.PerMessage, "per-message", false, "return individual messages instead of grouping by session")
-	cmd.Flags().BoolVar(&q.NoIndex, "no-index", false, "search without checking for new transcript content")
+	cmd.Flags().BoolVar(&q.NoIndex, "no-index", false, "search without checking for new local transcript content")
 	return cmd
 }
 
-// searchTranscripts runs q against this host's transcript index, first
-// catching the index up with new transcript content unless q.NoIndex, and
-// labels each hit with the fibers its session worked on.
+// searchTranscripts runs q against the configured transcript search backend
+// (local SQLite by default, or a configured fleet/plugin backend) and labels
+// each hit with its scope and linked fibers.
 func (a *app) searchTranscripts(ctx context.Context, q transcriptQuery) (transcriptSearchResult, error) {
 	var none transcriptSearchResult
 	if q.Limit < 1 {
@@ -177,6 +280,24 @@ func (a *app) searchTranscripts(ctx context.Context, q transcriptQuery) (transcr
 	if err != nil {
 		return none, err
 	}
+	cfg, err := transcriptsearch.LoadConfig(a.env)
+	if err != nil {
+		return none, err
+	}
+	backendName := cfg.EffectiveBackendName(a.env, q.Backend)
+	backend, isLocal, err := transcriptsearch.ResolveBackend(a.env, cfg, backendName)
+	if err != nil {
+		return none, err
+	}
+	localHost, _ := a.resolveOwnHost("")
+	if !isLocal {
+		return a.searchTranscriptsRemote(ctx, q, sinceValue, localHost, backend)
+	}
+	return a.searchTranscriptsLocal(ctx, q, sinceValue, localHost)
+}
+
+func (a *app) searchTranscriptsLocal(ctx context.Context, q transcriptQuery, sinceValue, localHost string) (transcriptSearchResult, error) {
+	var none transcriptSearchResult
 	path, err := transcriptindex.DefaultPath(a.env)
 	if err != nil {
 		return none, err
@@ -215,18 +336,185 @@ func (a *app) searchTranscripts(ctx context.Context, q transcriptQuery) (transcr
 			return none, err
 		}
 	}
-	var selected []string
+
+	scope := transcriptsearch.Scope{
+		Backend:   transcriptsearch.DefaultBackendName,
+		Kind:      "local",
+		LocalHost: localHost,
+		Hosts: []transcriptsearch.HostScope{{
+			Host:      localHost,
+			Sessions:  stats.Sessions,
+			Messages:  stats.Messages,
+			UpdatedAt: stats.UpdatedAt,
+		}},
+	}
+
+	// If --host was supplied on a local-only backend and does not include this
+	// host, fail closed with zero hits and a clear scope note.
+	if len(q.Hosts) > 0 && !hostListContains(q.Hosts, localHost) {
+		scope.Note = fmt.Sprintf("filtered to host %s, but local backend only covers %s", strings.Join(q.Hosts, ","), localHost)
+		return transcriptSearchResult{
+			Query:  q.Query,
+			Scope:  scope,
+			Index:  stats,
+			Hits:   []transcriptSearchHit{},
+			Errors: errorsList,
+		}, nil
+	}
+
 	labels, ledgerErr := a.newSessionLabels(idx)
-	ledger := labels.ledger
 	if ledgerErr != nil {
 		errorsList = append(errorsList, "session ledger unavailable: "+ledgerErr.Error())
 	}
+	selected, fiberErrs := a.resolveSelectedSessions(q, labels.ledger, ledgerErr)
+	errorsList = append(errorsList, fiberErrs...)
+
+	excluded := append([]string(nil), q.ExcludeSessions...)
+	if !q.IncludeSelf {
+		if _, session := a.currentSession(); session != "" {
+			excluded = append(excluded, session)
+		}
+	}
+	hits, err := idx.Search(ctx, q.Query, transcriptindex.Options{
+		Sessions:        selected,
+		ExcludeSessions: excluded,
+		Since:           sinceValue,
+		Project:         q.Project,
+		Harness:         q.Harness,
+		Limit:           q.Limit,
+		PerMessage:      q.PerMessage,
+	})
+	if err != nil {
+		return none, err
+	}
+	result := transcriptSearchResult{Query: q.Query, Scope: scope, Index: stats, Hits: []transcriptSearchHit{}, Errors: errorsList}
+	for _, hit := range hits {
+		labelled := transcriptSearchHit{
+			Hit:      hit,
+			Host:     localHost,
+			Address:  addressOf(hit.Path, hit.Session, hit.Line),
+			Subagent: subagentDescription(hit.Path),
+			Fibers:   labels.fibers(hit.Session),
+		}
+		labelled.Title = labels.title(ctx, hit.Session, len(labelled.Fibers) > 0)
+		result.Hits = append(result.Hits, labelled)
+	}
+	return result, nil
+}
+
+func (a *app) searchTranscriptsRemote(ctx context.Context, q transcriptQuery, sinceValue, localHost string, backend transcriptsearch.Backend) (transcriptSearchResult, error) {
+	var none transcriptSearchResult
+	errorsList := []string{}
+	labels, ledgerErr := a.newSessionLabels(nil)
+	if ledgerErr != nil {
+		errorsList = append(errorsList, "session ledger unavailable: "+ledgerErr.Error())
+	}
+	selected, fiberErrs := a.resolveSelectedSessions(q, labels.ledger, ledgerErr)
+	errorsList = append(errorsList, fiberErrs...)
+
+	excluded := append([]string(nil), q.ExcludeSessions...)
+	if !q.IncludeSelf {
+		if _, session := a.currentSession(); session != "" {
+			excluded = append(excluded, session)
+		}
+	}
+
+	// If --fiber resolved to zero sessions (or failed closed), skip the remote
+	// round-trip and return empty hits with the backend's scope.
+	if selected != nil && len(selected) == 0 {
+		scope, _ := backend.Scope(ctx)
+		if scope.Backend == "" {
+			scope.Backend = backend.Name()
+		}
+		if scope.Kind == "" {
+			scope.Kind = "fleet"
+		}
+		scope.LocalHost = localHost
+		return transcriptSearchResult{
+			Query:  q.Query,
+			Scope:  scope,
+			Index:  aggregateStatsFromScope(scope),
+			Hits:   []transcriptSearchHit{},
+			Errors: errorsList,
+		}, nil
+	}
+
+	resp, err := backend.Search(ctx, transcriptsearch.SearchRequest{
+		Protocol:        transcriptsearch.ProtocolVersion,
+		Query:           q.Query,
+		Hosts:           q.Hosts,
+		Sessions:        selected,
+		ExcludeSessions: excluded,
+		Since:           sinceValue,
+		Project:         q.Project,
+		Harness:         q.Harness,
+		Limit:           q.Limit,
+		PerMessage:      q.PerMessage,
+		LocalHost:       localHost,
+	})
+	if err != nil {
+		return none, err
+	}
+	if resp.Scope.Backend == "" {
+		resp.Scope.Backend = backend.Name()
+	}
+	if resp.Scope.Kind == "" {
+		resp.Scope.Kind = "fleet"
+	}
+	resp.Scope.LocalHost = localHost
+	errorsList = append(errorsList, resp.Errors...)
+
+	result := transcriptSearchResult{
+		Query:  q.Query,
+		Scope:  resp.Scope,
+		Index:  aggregateStatsFromScope(resp.Scope),
+		Hits:   []transcriptSearchHit{},
+		Errors: errorsList,
+	}
+	for _, h := range resp.Hits {
+		hit := transcriptindex.Hit{
+			Session:   h.Session,
+			Harness:   h.Harness,
+			Project:   h.Project,
+			Path:      h.Path,
+			Line:      h.Line,
+			Timestamp: h.Timestamp,
+			Role:      h.Role,
+			Score:     h.Score,
+			Snippet:   h.Snippet,
+			Matches:   h.Matches,
+		}
+		title := h.Title
+		subagent := h.Subagent
+		if h.Host == localHost && h.Path != "" {
+			if subagent == "" {
+				subagent = subagentDescription(h.Path)
+			}
+			if title == "" {
+				title = claudeTitle(h.Path)
+			}
+		}
+		labelled := transcriptSearchHit{
+			Hit:      hit,
+			Host:     h.Host,
+			Address:  addressOfHost(h.Path, h.Session, h.Host, localHost, h.Line),
+			Title:    title,
+			Subagent: subagent,
+			Fibers:   labels.fibers(h.Session),
+		}
+		result.Hits = append(result.Hits, labelled)
+	}
+	return result, nil
+}
+
+func (a *app) resolveSelectedSessions(q transcriptQuery, ledger *sessionLedgerResponse, ledgerErr error) ([]string, []string) {
+	var errs []string
 	if q.Fiber != "" {
-		selected = []string{}
-		if ledgerErr == nil {
+		selected := []string{}
+		if ledgerErr == nil && ledger != nil {
 			_, rows, _, resolveErr := a.resolveProvenanceRows(q.Fiber, ledger.Records)
 			if resolveErr != nil {
-				errorsList = append(errorsList, "fiber filter unavailable: "+resolveErr.Error())
+				errs = append(errs, "fiber filter unavailable: "+resolveErr.Error())
 			} else {
 				requested := map[string]bool{}
 				for _, session := range q.Sessions {
@@ -243,31 +531,39 @@ func (a *app) searchTranscripts(ctx context.Context, q transcriptQuery) (transcr
 				}
 			}
 		}
-	} else if len(q.Sessions) > 0 {
-		selected = q.Sessions
+		return selected, errs
 	}
-	excluded := append([]string(nil), q.ExcludeSessions...)
-	if !q.IncludeSelf {
-		if _, session := a.currentSession(); session != "" {
-			excluded = append(excluded, session)
+	if len(q.Sessions) > 0 {
+		return q.Sessions, nil
+	}
+	return nil, nil
+}
+
+func hostListContains(hosts []string, want string) bool {
+	for _, h := range hosts {
+		if strings.TrimSpace(h) == want {
+			return true
 		}
 	}
-	hits, err := idx.Search(ctx, q.Query, transcriptindex.Options{Sessions: selected, ExcludeSessions: excluded, Since: sinceValue, Project: q.Project, Harness: q.Harness, Limit: q.Limit, PerMessage: q.PerMessage})
-	if err != nil {
-		return none, err
+	return false
+}
+
+func aggregateStatsFromScope(s transcriptsearch.Scope) transcriptindex.Stats {
+	stats := transcriptindex.Stats{Path: s.Backend}
+	for _, h := range s.Hosts {
+		stats.Sessions += h.Sessions
+		stats.Messages += h.Messages
+		if h.UpdatedAt > stats.UpdatedAt {
+			stats.UpdatedAt = h.UpdatedAt
+		}
 	}
-	result := transcriptSearchResult{Query: q.Query, Index: stats, Hits: []transcriptSearchHit{}, Errors: errorsList}
-	for _, hit := range hits {
-		labelled := transcriptSearchHit{Hit: hit, Address: addressOf(hit.Path, hit.Session, hit.Line), Subagent: subagentDescription(hit.Path), Fibers: labels.fibers(hit.Session)}
-		labelled.Title = labels.title(ctx, hit.Session, len(labelled.Fibers) > 0)
-		result.Hits = append(result.Hits, labelled)
-	}
-	return result, nil
+	return stats
 }
 
 // writeTranscriptHits prints each session as its date and name, the matching
 // passage, and the command that opens it there.
-func writeTranscriptHits(w io.Writer, hits []transcriptSearchHit) {
+func writeTranscriptHits(w io.Writer, hits []transcriptSearchHit, scope transcriptsearch.Scope) {
+	showHost := scope.Kind == "fleet" || len(scope.Hosts) > 1
 	for n, hit := range hits {
 		if n > 0 {
 			fmt.Fprintln(w)
@@ -281,6 +577,9 @@ func writeTranscriptHits(w io.Writer, hits []transcriptSearchHit) {
 		}
 		if hit.Project != "" {
 			head = append(head, "· "+filepath.Base(hit.Project))
+		}
+		if hit.Host != "" && (showHost || (scope.LocalHost != "" && hit.Host != scope.LocalHost)) {
+			head = append(head, "· @"+hit.Host)
 		}
 		fmt.Fprintln(w, strings.Join(head, "  "))
 		fmt.Fprintf(w, "  %s\n", displaySnippet(w, strings.Join(strings.Fields(hit.Snippet), " ")))

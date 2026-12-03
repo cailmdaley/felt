@@ -68,9 +68,15 @@ func TestTranscriptSearchJSONContractAndFiberThreadAliases(t *testing.T) {
 	if err = json.Unmarshal([]byte(out), &result); err != nil {
 		t.Fatal(err)
 	}
-	exactJSONKeys(t, result, "query", "index", "hits", "errors")
+	exactJSONKeys(t, result, "query", "scope", "index", "hits", "errors")
 	if string(result["query"]) != `"VMPZ convention"` || string(result["errors"]) != "[]" {
 		t.Fatal(out)
+	}
+	var scope map[string]json.RawMessage
+	_ = json.Unmarshal(result["scope"], &scope)
+	exactJSONKeys(t, scope, "backend", "kind", "local_host", "hosts")
+	if string(scope["backend"]) != `"local"` || string(scope["kind"]) != `"local"` {
+		t.Fatalf("unexpected local scope: %s", result["scope"])
 	}
 	var stats map[string]json.RawMessage
 	_ = json.Unmarshal(result["index"], &stats)
@@ -79,7 +85,7 @@ func TestTranscriptSearchJSONContractAndFiberThreadAliases(t *testing.T) {
 	if err = json.Unmarshal(result["hits"], &hits); err != nil || len(hits) != 1 {
 		t.Fatalf("fiber alias filter: %v %s", err, out)
 	}
-	exactJSONKeys(t, hits[0], "session", "harness", "project", "path", "line", "timestamp", "role", "score", "snippet", "matches", "address", "fibers")
+	exactJSONKeys(t, hits[0], "host", "session", "harness", "project", "path", "line", "timestamp", "role", "score", "snippet", "matches", "address", "fibers")
 	if string(hits[0]["session"]) != `"22222222-2222-4222-8222-222222222222"` || !strings.Contains(string(hits[0]["snippet"]), "«VMPZ»") {
 		t.Fatal(out)
 	}
