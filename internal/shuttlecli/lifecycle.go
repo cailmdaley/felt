@@ -720,7 +720,7 @@ func setRemoteProjectDirFlag(cmd *cobra.Command, raw string, f *felt.Felt, block
 func (a *app) closeCmd() *cobra.Command {
 	var closeTempered, closeActor, closeReview, closePost string
 	var closeFiles, closeAttached []string
-	var closeQuiet, closeWake, closeAllowUnpushed bool
+	var closeQuiet, closeWake bool
 	closeCmd := &cobra.Command{
 		Use:   "close [fiber]",
 		Short: "Close a shuttle-managed fiber and optionally set the human verdict",
@@ -774,8 +774,10 @@ fiber's tapestry.html since it was dispatched; 'shuttle rest' leaves when
 nothing needs review. Threads, standing runs and verdicts are exempt. A worker
 closing its own constitution for review must first settle its threads: every
 closed thread beneath it without a verdict is tempered, discarded or marked.
-A worker closing its own fiber for review is also held while its store or
-project_dir has local commits ahead of upstream (--allow-unpushed overrides).
+When a worker closes its own fiber for review with commits ahead of upstream,
+close tries a plain fast-forward push for the store repository once (never for
+project_dir), warns on stderr for any repo still ahead, and appends that line
+to the outcome and close receipt without blocking the close.
 
 The shuttle block stays installed. Closed oneshots wait for reopen.
 When closing your own fiber from tmux, this command ends your
@@ -815,6 +817,7 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 			if closeWake && !posting {
 				return fmt.Errorf("--wake asks for the closing post to reach the human now: give it with --post")
 			}
+			var unpushedNotice string
 			if f, st, _, lookupErr := a.shuttleResolveFiberRef(args[0], true); lookupErr == nil {
 				// A fiber found only on its owner has no local storage; the
 				// owner checks --wake when it writes the close.
@@ -823,7 +826,8 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 						return err
 					}
 				}
-				if block, ok, err := shuttle.BlockOf(f); err == nil && ok && posting && tempered != nil && *tempered {
+				block, hasBlock, blockErr := shuttle.BlockOf(f)
+				if blockErr == nil && hasBlock && posting && tempered != nil && *tempered {
 					if block.Kind == "standing" {
 						return fmt.Errorf("%s is a standing constitution: tempering its run takes no closing post", args[0])
 					}
@@ -841,12 +845,13 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 					if err := a.requireThreadsReviewed(f); err != nil {
 						return err
 					}
-					if !closeAllowUnpushed {
-						if err := a.requireNoUnpushedCommits(f, "close"); err != nil {
-							return err
-						}
+					if blockErr != nil || !hasBlock || block.Kind != "standing" {
+						unpushedNotice = a.settleUnpushedCommits(f)
 					}
 				}
+			}
+			if unpushedNotice != "" && posting {
+				closePost = appendOutcomeNote(closePost, unpushedNotice)
 			}
 			attached := closeAttached
 			if len(closeFiles) > 0 {
@@ -871,6 +876,8 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 					}
 					if posting {
 						fields["post"] = closePost
+					} else if unpushedNotice != "" {
+						fields["post"] = appendOutcomeNote(candidate.Outcome, unpushedNotice)
 					}
 					if closeWake {
 						fields["wake"] = true
@@ -886,6 +893,9 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 						var unknown unknownOwnerError
 						if !(candidate.Status == felt.StatusClosed && tempered != nil && errors.As(err, &unknown)) {
 							if routed && err == nil {
+								if unpushedNotice != "" {
+									fmt.Fprintf(a.env.Stdout, "  %s\n", unpushedNotice)
+								}
 								if marking {
 									a.warnMissingReviewTapestry(candidate)
 								}
@@ -924,6 +934,8 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 				}
 				if posting {
 					fields["post"] = closePost
+				} else if unpushedNotice != "" {
+					fields["post"] = appendOutcomeNote(f.Outcome, unpushedNotice)
 				}
 				if closeWake {
 					fields["wake"] = true
@@ -935,8 +947,13 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 					fields["actor"] = actor
 				}
 				if routed, err := a.forwardLifecycleAction(cmd, args, owner, "close", f, fields); routed || err != nil {
-					if routed && err == nil && a.isOwnFiber(f) {
-						a.endOwnTerminal()
+					if routed && err == nil {
+						if unpushedNotice != "" {
+							fmt.Fprintf(a.env.Stdout, "  %s\n", unpushedNotice)
+						}
+						if a.isOwnFiber(f) {
+							a.endOwnTerminal()
+						}
 					}
 					return err
 				}
@@ -966,6 +983,8 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 			f.Status = felt.StatusClosed
 			if posting {
 				f.SetOutcome(strings.TrimSpace(closePost), time.Now().UTC())
+			} else if unpushedNotice != "" {
+				f.SetOutcome(appendOutcomeNote(f.Outcome, unpushedNotice), time.Now().UTC())
 			}
 			if err := setTempered(f, tempered); err != nil {
 				return err
@@ -1023,6 +1042,8 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 			}
 			if posting {
 				record.Text, record.Wake = f.Outcome, closeWake
+			} else if unpushedNotice != "" {
+				record.Text = unpushedNotice
 			}
 			a.recordBoard(record)
 			fmt.Fprintf(a.env.Stdout, "closed %s%s\n", args[0], ref.Location())
@@ -1037,6 +1058,9 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 			default:
 				fmt.Fprintln(a.env.Stdout, "  tempered: false")
 			}
+			if unpushedNotice != "" {
+				fmt.Fprintf(a.env.Stdout, "  %s\n", unpushedNotice)
+			}
 			if a.isOwnFiber(f) {
 				a.endOwnTerminal()
 			}
@@ -1048,7 +1072,6 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 	closeCmd.Flags().StringVar(&closeReview, "review", "", "Mark a thread for the human's review, saying why it is worth their look")
 	closeCmd.Flags().StringVar(&closePost, "post", "", "The closing post: the conclusion, written as the fiber's outcome")
 	closeCmd.Flags().BoolVar(&closeWake, "wake", false, "Ask for the closing post to reach the human now rather than in their digest (top-level close for review)")
-	closeCmd.Flags().BoolVar(&closeAllowUnpushed, "allow-unpushed", false, "Allow closing your own fiber while the store or project_dir has unpushed commits")
 	closeCmd.Flags().StringArrayVar(&closeFiles, "file", nil, "Attach a file to the closing post (repeatable); it is also recorded as a sent file")
 	// The daemon passes the files its caller already sent.
 	closeCmd.Flags().StringArrayVar(&closeAttached, "attached", nil, "Files the closing post attaches, already sent")

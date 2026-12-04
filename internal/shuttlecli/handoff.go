@@ -12,7 +12,6 @@ import (
 )
 
 func (a *app) shuttleHandoffCmd() *cobra.Command {
-	var handoffAllowUnpushed bool
 	shuttleHandoffCmd := &cobra.Command{
 		Use:   "handoff [fiber]",
 		Short: "Stamp the clean-exit handoff signal for a worker",
@@ -29,8 +28,10 @@ renames during a run are safe. Without an argument the current native session's
 local ledger binding, or the current tmux pane's fiber UID, identifies the fiber.
 SHUTTLE_FIBER_PATH is a fallback only without native or worker-pane evidence.
 An explicit different fiber stamps that fiber and leaves the caller running.
-A worker handing off its own fiber is held while its store or project_dir has
-local commits ahead of upstream (--allow-unpushed overrides).` + workerExitIdentityHelp,
+When a worker hands off its own fiber with commits ahead of upstream, handoff
+tries a plain fast-forward push for the store repository once (never for
+project_dir), warns on stderr for any repo still ahead, and appends that line
+to the handoff receipt without blocking the handoff.` + workerExitIdentityHelp,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			query := ""
@@ -41,23 +42,21 @@ local commits ahead of upstream (--allow-unpushed overrides).` + workerExitIdent
 			if err != nil {
 				return err
 			}
-			if !handoffAllowUnpushed {
-				if f, err := a.workerFiberAtPath(path, ""); err == nil {
-					if err := a.requireNoUnpushedCommits(f, "hand off"); err != nil {
-						return err
-					}
-				}
-			}
 			at, err := stampHandedOff(path, a.successorAgentKnown)
 			if err != nil {
 				return err
 			}
+			var unpushedNotice string
 			if f, err := a.workerFiberAtPath(path, ""); err == nil {
-				a.recordBoard(boardRecord{Kind: "handed_off", Fiber: f.UID, By: a.boardWorkerParty()})
+				unpushedNotice = a.settleUnpushedCommits(f)
+				a.recordBoard(boardRecord{Kind: "handed_off", Fiber: f.UID, By: a.boardWorkerParty(), Text: unpushedNotice})
 			} else {
 				fmt.Fprintf(a.env.Stderr, "warning: could not record family board: %v\n", err)
 			}
 			fmt.Fprintf(a.env.Stdout, "handed off: %s (handed_off_at=%s)\n", path, at)
+			if unpushedNotice != "" {
+				fmt.Fprintf(a.env.Stdout, "  %s\n", unpushedNotice)
+			}
 			// Final act — but ONLY when handing off our own fiber: end our own tmux
 			// session (no-op outside tmux). The field is already durably on disk, so
 			// the kill loses nothing. A worker stamping a DIFFERENT fiber (e.g. a
@@ -68,7 +67,6 @@ local commits ahead of upstream (--allow-unpushed overrides).` + workerExitIdent
 			return nil
 		},
 	}
-	shuttleHandoffCmd.Flags().BoolVar(&handoffAllowUnpushed, "allow-unpushed", false, "Allow handing off your own fiber while the store or project_dir has unpushed commits")
 	return shuttleHandoffCmd
 }
 
