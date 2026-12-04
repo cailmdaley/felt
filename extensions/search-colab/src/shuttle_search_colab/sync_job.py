@@ -64,6 +64,53 @@ def _store_lock(cfg: PluginConfig) -> Iterator[None]:
             os.close(fd)
 
 
+def _dirty_state_path(cfg: PluginConfig) -> Path:
+    return cfg.staging_dir / "dirty-shards.json"
+
+
+def _load_dirty_state(cfg: PluginConfig) -> dict[str, Any]:
+    p = _dirty_state_path(cfg)
+    if not p.exists():
+        return {"dirty": {}, "last_uploaded": {}}
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            data.setdefault("dirty", {})
+            data.setdefault("last_uploaded", {})
+            return data
+    except Exception:
+        pass
+    return {"dirty": {}, "last_uploaded": {}}
+
+
+def _save_dirty_state(cfg: PluginConfig, state: dict[str, Any]) -> None:
+    save_manifest_file(_dirty_state_path(cfg), state)
+
+
+def _merge_dirty_into_manifest(cfg: PluginConfig, remote_manifest: dict[str, Any]) -> dict[str, Any]:
+    """Overlay locally dirty staged shard metadata onto a remote Drive manifest."""
+    dirty_state = _load_dirty_state(cfg)
+    dirty = dirty_state.get("dirty") or {}
+    if not dirty:
+        return remote_manifest
+    staged_path = cfg.staging_dir / "manifest.json"
+    if not staged_path.exists():
+        return remote_manifest
+    staged = load_manifest_file(staged_path)
+    hosts = remote_manifest.setdefault("hosts", {})
+    for key, info in dirty.items():
+        host = info.get("host") or key.split("/", 1)[0]
+        month = info.get("month") or (key.split("/", 1)[1] if "/" in key else "")
+        s_hm = (staged.get("hosts") or {}).get(host) or {}
+        s_sm = (s_hm.get("shards") or {}).get(month)
+        if not s_sm:
+            continue
+        r_hm = hosts.setdefault(host, {"host": host, "sessions": 0, "messages": 0, "shards": {}})
+        r_hm.setdefault("shards", {})[month] = dict(s_sm)
+        _recompute_host_totals(r_hm, s_sm.get("updated_at") or remote_manifest.get("updated_at", ""))
+    return remote_manifest
+
+
 def load_cached_or_remote_manifest(
     cfg: PluginConfig,
     drive: DriveClientProtocol,
@@ -75,14 +122,102 @@ def load_cached_or_remote_manifest(
         try:
             age = time.time() - cache_path.stat().st_mtime
             if age <= cfg.manifest_cache_ttl_seconds:
-                return load_manifest_file(cache_path)
+                return _merge_dirty_into_manifest(cfg, load_manifest_file(cache_path))
         except Exception:
             # Corrupt or concurrently replaced cache file: treat as a miss.
             pass
-    manifest = drive.read_manifest()
+    manifest = _merge_dirty_into_manifest(cfg, drive.read_manifest())
     cfg.ensure_cache_dir()
     save_manifest_file(cache_path, manifest)
     return manifest
+
+
+def flush_dirty_shards(
+    cfg: PluginConfig,
+    drive: DriveClientProtocol,
+    *,
+    only_keys: set[str] | None = None,
+) -> dict[str, Any]:
+    """Upload locally staged dirty shards to Google Drive and update manifest.json."""
+    now_epoch = time.time()
+    now_str = utc_now_rfc3339()
+    uploaded = 0
+    uploaded_bytes = 0
+
+    with _store_lock(cfg):
+        dirty_state = _load_dirty_state(cfg)
+        dirty = dirty_state.get("dirty") or {}
+        last_uploaded = dirty_state.get("last_uploaded") or {}
+        to_flush = [k for k in sorted(dirty.keys()) if only_keys is None or k in only_keys]
+        if not to_flush:
+            return {"flushed_shards": 0, "uploaded_bytes": 0, "remaining_dirty": len(dirty)}
+
+        manifest = drive.read_manifest()
+        manifest.setdefault("version", PROTOCOL_VERSION)
+        if not manifest.get("store_id"):
+            staged = load_manifest_file(cfg.staging_dir / "manifest.json")
+            manifest["store_id"] = staged.get("store_id") or secrets.token_hex(16)
+        staged = load_manifest_file(cfg.staging_dir / "manifest.json")
+        hosts = manifest.setdefault("hosts", {})
+
+        for key in to_flush:
+            info = dirty[key]
+            host = info["host"]
+            month = info["month"]
+            rel = shard_rel_path(host, month)
+            local_shard = cfg.staging_dir / rel
+            if not local_shard.exists():
+                del dirty[key]
+                continue
+
+            r_hm = hosts.setdefault(host, {"host": host, "sessions": 0, "messages": 0, "shards": {}})
+            r_shards = r_hm.setdefault("shards", {})
+            existing_id = (r_shards.get(month) or {}).get("drive_file_id", "")
+
+            t_u0 = time.monotonic()
+            res = drive.upload_shard(host, month, local_shard, existing_file_id=existing_id)
+            t_u = time.monotonic() - t_u0
+            size_bytes = local_shard.stat().st_size
+            md5 = res.get("md5Checksum") or file_md5(local_shard)
+
+            s_sm = ((staged.get("hosts") or {}).get(host) or {}).get("shards", {}).get(month) or {}
+            r_shards[month] = {
+                "month": month,
+                "file": rel,
+                "sessions": int(s_sm.get("sessions", 0)),
+                "messages": int(s_sm.get("messages", 0)),
+                "min_timestamp": s_sm.get("min_timestamp", ""),
+                "max_timestamp": s_sm.get("max_timestamp", ""),
+                "updated_at": s_sm.get("updated_at") or now_str,
+                "md5": md5,
+                "size_bytes": size_bytes,
+                "drive_file_id": res["id"],
+            }
+            _recompute_host_totals(r_hm, r_shards[month]["updated_at"])
+            del dirty[key]
+            last_uploaded[key] = now_epoch
+            uploaded += 1
+            uploaded_bytes += size_bytes
+            mb = size_bytes / (1024 * 1024)
+            sys.stderr.write(
+                f"[shuttle-search-colab] flushed {host}/{month}.sqlite "
+                f"({mb:.1f} MB in {t_u:.1f}s, {mb / max(0.01, t_u):.1f} MB/s)\n"
+            )
+            sys.stderr.flush()
+
+        manifest["updated_at"] = now_str
+        drive.write_manifest(manifest)
+        _save_dirty_state(cfg, {"dirty": dirty, "last_uploaded": last_uploaded})
+        merged = _merge_dirty_into_manifest(cfg, manifest)
+        save_manifest_file(cfg.staging_dir / "manifest.json", merged)
+        save_manifest_file(cfg.manifest_cache_path, merged)
+
+    return {
+        "flushed_shards": uploaded,
+        "uploaded_bytes": uploaded_bytes,
+        "remaining_dirty": len(dirty),
+        "updated_at": now_str,
+    }
 
 
 def _recompute_host_totals(hm: dict[str, Any], now_str: str) -> None:
@@ -165,7 +300,20 @@ def apply_push_batch(
     }
 
     with _store_lock(cfg):
-        manifest = drive.read_manifest()
+        dirty_state = _load_dirty_state(cfg)
+        dirty = dirty_state.get("dirty") or {}
+        last_uploaded = dirty_state.get("last_uploaded") or {}
+        now_epoch = time.time()
+        min_interval = cfg.drive_upload_min_interval_seconds
+
+        # When throttling Drive uploads, avoid a Drive manifest round-trip on every push
+        # if we already have a staged manifest on disk.
+        staged_manifest_path = cfg.staging_dir / "manifest.json"
+        if min_interval > 0 and staged_manifest_path.exists():
+            manifest = load_manifest_file(staged_manifest_path)
+        else:
+            manifest = _merge_dirty_into_manifest(cfg, drive.read_manifest())
+
         manifest.setdefault("version", PROTOCOL_VERSION)
         if not manifest.get("store_id"):
             manifest["store_id"] = secrets.token_hex(16)
@@ -173,15 +321,17 @@ def apply_push_batch(
         hm = hosts.setdefault(host, {"host": host, "sessions": 0, "messages": 0, "shards": {}})
         hm.setdefault("shards", {})
 
+        any_uploaded = False
         for month in sorted(by_month.keys()):
             work = by_month[month]
             rel = shard_rel_path(host, month)
+            key = f"{host}/{month}"
             local_shard = cfg.staging_dir / rel
             existing_sm = hm["shards"].get(month) or {}
             existing_file_id = existing_sm.get("drive_file_id", "")
 
-            # Hydrate local staging shard from Drive if missing or outdated locally.
-            if existing_file_id:
+            # Never overwrite an already-dirty local staging shard from Drive.
+            if existing_file_id and key not in dirty:
                 need_hydrate = not local_shard.exists()
                 if not need_hydrate and existing_sm.get("md5"):
                     need_hydrate = file_md5(local_shard) != existing_sm["md5"]
@@ -197,13 +347,7 @@ def apply_push_batch(
 
             md5 = file_md5(local_shard)
             size_bytes = local_shard.stat().st_size
-            uploaded = drive.upload_shard(
-                host, month, local_shard, existing_file_id=existing_file_id
-            )
-            if uploaded.get("md5Checksum"):
-                md5 = uploaded["md5Checksum"]
-
-            hm["shards"][month] = {
+            shard_meta: dict[str, Any] = {
                 "month": month,
                 "file": rel,
                 "sessions": summary["sessions"],
@@ -213,14 +357,54 @@ def apply_push_batch(
                 "updated_at": now_str,
                 "md5": md5,
                 "size_bytes": size_bytes,
-                "drive_file_id": uploaded["id"],
             }
+            if existing_file_id:
+                shard_meta["drive_file_id"] = existing_file_id
+
+            last_up = float(last_uploaded.get(key) or 0.0)
+            should_upload = min_interval <= 0 or (last_up > 0 and (now_epoch - last_up) >= min_interval)
+            if should_upload:
+                uploaded = drive.upload_shard(
+                    host, month, local_shard, existing_file_id=existing_file_id
+                )
+                shard_meta["drive_file_id"] = uploaded["id"]
+                if uploaded.get("md5Checksum"):
+                    shard_meta["md5"] = uploaded["md5Checksum"]
+                dirty.pop(key, None)
+                last_uploaded[key] = now_epoch
+                any_uploaded = True
+            else:
+                dirty[key] = {"host": host, "month": month, "dirty_since": dirty.get(key, {}).get("dirty_since", now_epoch)}
+                if key not in last_uploaded:
+                    # Anchor the first throttle window from the initial dirty write so
+                    # multi-batch backfills coalesce into one upload after min_interval
+                    # (or on explicit --flush-dirty / next search).
+                    last_uploaded[key] = now_epoch
+
+            hm["shards"][month] = shard_meta
 
         _recompute_host_totals(hm, now_str)
         manifest["updated_at"] = now_str
 
-        save_manifest_file(cfg.staging_dir / "manifest.json", manifest)
-        drive.write_manifest(manifest)
+        _save_dirty_state(cfg, {"dirty": dirty, "last_uploaded": last_uploaded})
+        save_manifest_file(staged_manifest_path, manifest)
+        if any_uploaded:
+            # Merge with remote manifest before writing so concurrent other-host shards stay intact.
+            remote = drive.read_manifest()
+            r_hosts = remote.setdefault("hosts", {})
+            r_hm = r_hosts.setdefault(host, {"host": host, "sessions": 0, "messages": 0, "shards": {}})
+            r_shards = r_hm.setdefault("shards", {})
+            for month in sorted(by_month.keys()):
+                key = f"{host}/{month}"
+                if key not in dirty:
+                    r_shards[month] = hm["shards"][month]
+            _recompute_host_totals(r_hm, now_str)
+            remote["version"] = PROTOCOL_VERSION
+            remote["store_id"] = remote.get("store_id") or manifest["store_id"]
+            remote["updated_at"] = now_str
+            drive.write_manifest(remote)
+            manifest["store_id"] = remote["store_id"]
+            save_manifest_file(staged_manifest_path, _merge_dirty_into_manifest(cfg, remote))
         save_manifest_file(cfg.manifest_cache_path, manifest)
         ack["store_id"] = manifest["store_id"]
 

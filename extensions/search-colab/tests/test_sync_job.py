@@ -192,3 +192,68 @@ def test_sync_from_wal_mode_store_captures_uncheckpointed_rows(tmp_path: Path):
         reader.close()
         writer.close()
 
+
+def test_throttled_push_batches_uploads_and_flushes_on_search(tmp_path: Path):
+    from shuttle_search_colab.cli import handle_push, handle_search
+    from shuttle_search_colab.colab_runtime import ColabRuntimeManager
+    from shuttle_search_colab.sync_job import flush_dirty_shards
+    from test_plugin_protocol import InProcessColabRunner
+
+    drive = FakeDrive(tmp_path / "drive")
+    runner = InProcessColabRunner(drive, tmp_path / "vm")
+    opts = {
+        "cache_dir": str(tmp_path / "cache"),
+        "drive_mode": "api",
+        "drive_quota_project": "proj",
+        "drive_upload_min_interval_seconds": 1800,
+        "idle_timeout_seconds": 0,
+    }
+    cfg = load_config(opts)
+
+    # Three consecutive pushes coalesce locally with ZERO Drive shard uploads!
+    for line in (1, 2, 3):
+        handle_push(
+            {
+                "protocol": 1,
+                "host": "cluster-x",
+                "sent_at": "2026-12-04T10:00:00Z",
+                "files": [
+                    {
+                        "mode": "append",
+                        "path": "/home/u/.claude/s.jsonl",
+                        "session": "cccc3333-0000-4000-8000-000000000003",
+                        "harness": "claude",
+                        "project": "/work/x",
+                        "month": "2026-12",
+                        "messages": [
+                            {
+                                "line": line,
+                                "seq": 0,
+                                "timestamp": f"2026-12-04T10:0{line}:00Z",
+                                "role": "user",
+                                "text": f"throttled_batch_msg_{line}",
+                            }
+                        ],
+                    }
+                ],
+                "config": opts,
+            },
+            drive_factory=lambda _: drive,
+        )
+    assert drive.uploads == 0
+
+    # A search automatically flushes the dirty shard once so all 3 messages are immediately searchable!
+    res = handle_search(
+        {"protocol": 1, "query": "throttled_batch_msg_3", "limit": 5, "config": opts},
+        drive_factory=lambda _: drive,
+        runtime_factory=lambda c: ColabRuntimeManager(c, runner=runner, spawn_reaper=False),
+    )
+    assert drive.uploads == 1
+    assert len(res["hits"]) == 1
+    assert "throttled_batch_msg_3" in res["hits"][0]["snippet"]
+
+    # Explicit flush_dirty_shards is now a no-op.
+    flushed = flush_dirty_shards(cfg, drive)
+    assert flushed["flushed_shards"] == 0
+
+

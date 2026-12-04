@@ -18,6 +18,7 @@ from .shard_schema import literal_query, prune_shards, scope_from_manifest
 from .sync_job import (
     apply_push_batch,
     backup_raw_transcripts,
+    flush_dirty_shards,
     load_cached_or_remote_manifest,
     sync_from_local_index,
     sync_from_store_dir,
@@ -100,6 +101,18 @@ def handle_search(
             "errors": [],
         }
 
+    # Flush any locally staged dirty shards needed by this query so Colab sees fresh data.
+    needed_keys = {f"{s['host']}/{s['month']}" for s in shards}
+    flushed = flush_dirty_shards(cfg, drive, only_keys=needed_keys)
+    if flushed.get("flushed_shards"):
+        manifest = load_cached_or_remote_manifest(cfg, drive, force_refresh=True)
+        scope = scope_from_manifest(
+            manifest,
+            backend_name=cfg.backend_name,
+            local_host=req.get("local_host", ""),
+        )
+        shards = prune_shards(manifest, req.get("hosts"), req.get("since", ""))
+
     mgr = runtime_factory(cfg)
     # Strip plugin config before sending the search request into the Colab kernel.
     clean_req = {k: v for k, v in req.items() if k != "config"}
@@ -146,6 +159,11 @@ def handle_show(
     shards = prune_shards(manifest, [req_host] if req_host else None, "")
     if not shards:
         raise RuntimeError(f"no indexed shards available for session {prefix!r}")
+    needed_keys = {f"{s['host']}/{s['month']}" for s in shards}
+    flushed = flush_dirty_shards(cfg, drive, only_keys=needed_keys)
+    if flushed.get("flushed_shards"):
+        manifest = load_cached_or_remote_manifest(cfg, drive, force_refresh=True)
+        shards = prune_shards(manifest, [req_host] if req_host else None, "")
     mgr = runtime_factory(cfg)
     clean_req = {k: v for k, v in req.items() if k != "config"}
     result, _ = mgr.execute_op("show", clean_req, shards, drive)
@@ -209,6 +227,7 @@ def main(argv: list[str] | None = None) -> int:
     p_sync.add_argument("--host", default="", help="Host name (for --from-local-index or --backup-raw)")
     p_sync.add_argument("--prune", action="store_true", help="Delete Drive shards missing from --from-store")
     p_sync.add_argument("--backup-raw", type=Path, help="Also cold-backup raw JSONL transcripts under this dir")
+    p_sync.add_argument("--flush-dirty", action="store_true", help="Upload locally staged dirty shards to Drive")
     p_sync.add_argument("--drive-folder", default="", help="Override Drive root folder name")
     p_sync.add_argument("--quota-project", default="", help="Override GCP quota project for Drive API")
     p_sync.add_argument(
@@ -276,8 +295,10 @@ def main(argv: list[str] | None = None) -> int:
                 )
             if args.backup_raw:
                 out["raw_backup"] = backup_raw_transcripts(cfg, drive, args.backup_raw, host)
+            if args.flush_dirty:
+                out["flush_dirty"] = flush_dirty_shards(cfg, drive)
             if not out:
-                parser.error("sync-shards requires --from-store, --from-local-index, and/or --backup-raw")
+                parser.error("sync-shards requires --from-store, --from-local-index, --flush-dirty, and/or --backup-raw")
             _write_json(out)
             return 0
         if args.verb == "_reaper":

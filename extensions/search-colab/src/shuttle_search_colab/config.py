@@ -87,6 +87,7 @@ class PluginConfig:
     # Local cache and staging
     cache_dir: str = ""
     manifest_cache_ttl_seconds: int = 15
+    drive_upload_min_interval_seconds: int = 0
     download_workers: int = 4
 
     @property
@@ -172,5 +173,8 @@ def load_config(
         copy_from_mount=_parse_bool(pick("copy_from_mount", "SHUTTLE_COLAB_COPY_FROM_MOUNT", False), False),
         cache_dir=cache_dir,
         manifest_cache_ttl_seconds=max(0, _parse_int(pick("manifest_cache_ttl_seconds", "SHUTTLE_COLAB_MANIFEST_TTL", 15), 15)),
+        drive_upload_min_interval_seconds=max(
+            0, _parse_int(pick("drive_upload_min_interval_seconds", "SHUTTLE_COLAB_UPLOAD_MIN_INTERVAL", 0), 0)
+        ),
         download_workers=max(1, min(16, _parse_int(pick("download_workers", "SHUTTLE_COLAB_DOWNLOAD_WORKERS", 4), 4))),
     )
