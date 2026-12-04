@@ -11,6 +11,90 @@ defmodule ShuttleWeb.VoiceController do
   def recover(conn, params), do: route(conn, params, :recover, "/api/v1/voice/recover")
 
   @doc """
+  `POST /api/v1/voice/dictate {text}` gives `text` to the voice target, pinned
+  or followed, as the human's spoken line, whether or not Listen is on: a
+  phone Shortcut's one dictated turn. The recorder is chosen as for every voice
+  control, and the line goes to the target's owner through `/deliver` with
+  `live_input`. Every answer carries `summary`, one line saying where the text
+  went or why it did not, for the Shortcut to show.
+  """
+  def dictate(conn, params) do
+    {status, body} =
+      cond do
+        not (is_binary(params["text"]) and String.trim(params["text"]) != "") ->
+          {400, %{error: "text is required"}}
+
+        true ->
+          case RecorderRouter.select_start(Map.drop(params, ["prefer", "source"])) do
+            {:ok, :local} ->
+              dictate_local(params["text"])
+
+            {:ok, {:remote, remote}} ->
+              RecorderRouter.forward_control(
+                remote,
+                "/api/v1/voice/dictate",
+                Map.take(params, ["text"])
+              )
+
+            {:error, message} ->
+              {400, %{error: message}}
+          end
+      end
+
+    conn |> put_status(status) |> json(with_summary(body))
+  end
+
+  defp dictate_local(text) do
+    own = Shuttle.Poller.own_host_id()
+
+    case Voice.snapshot().target do
+      %{"fiber_id" => id} = target ->
+        id_bytes = Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
+        context = %{"message_id" => "dictate-" <> id_bytes, "live_input" => true}
+
+        {status, result} =
+          ShuttleWeb.DeliverController.route(id, text, target["origin"], "human", context)
+
+        delivered = field(result, :delivered)
+        name = target["name"] || id
+
+        summary =
+          case delivered do
+            true -> "Sent to #{name}"
+            nil -> "Sent to #{name}, arrival unconfirmed"
+            false -> "Not sent to #{name}: #{field(result, :error) || field(result, :detail)}"
+          end
+
+        body =
+          %{
+            summary: summary,
+            target: Map.take(target, ~w(fiber_id name origin pinned)),
+            delivered: delivered,
+            detail: field(result, :detail),
+            error: field(result, :error),
+            recorder: own
+          }
+          |> Map.reject(fn {_, value} -> is_nil(value) end)
+          |> Map.put(:delivered, delivered)
+
+        {status, body}
+
+      _ ->
+        {422,
+         %{
+           error: "voice has no target: open a card in Rex or pin Listen to one",
+           recorder: own
+         }}
+    end
+  end
+
+  defp field(map, key), do: Map.get(map, key, Map.get(map, Atom.to_string(key)))
+
+  defp with_summary(%{"summary" => _} = body), do: body
+  defp with_summary(%{summary: _} = body), do: body
+  defp with_summary(body), do: Map.put(body, :summary, "Not sent: #{field(body, :error)}")
+
+  @doc """
   The board's one live stream. Streams the target as server-sent `target` events,
   the current one on connect, while the recorder is on this host. Every stream
   carries `page` events from `open/2`. A comment every 15 s holds the connection.

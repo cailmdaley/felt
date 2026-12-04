@@ -75,4 +75,47 @@ defmodule Shuttle.DispatchIntegrationInboxVoiceTest do
     assert [_] = Enum.filter(TransportRunner.pastes(), &(&1 =~ "me: and plot it"))
     assert launches(id) == 1
   end
+
+  # A phone Shortcut's one dictated turn: no Listen recording, only the voice
+  # target the recorder remembers.
+  test "a dictated turn reaches the voice target as the human's spoken line, Listen off",
+       %{host: host} do
+    id = armed(host, "tests/dictated")
+    Shuttle.Test.Env.put_env("SHUTTLE_VOICE_FILE", Path.join(host, "voice.json"))
+    Shuttle.Test.Env.put_app_env(:remotes, [])
+    events = serve_api!(host)
+    TransportRunner.start!(self())
+    _poller = poller!(host, runner: TransportRunner)
+
+    Shuttle.Test.Env.start_scoped!(
+      {Shuttle.Voice,
+       name: Module.concat(__MODULE__, "Voice#{System.unique_integer([:positive])}"),
+       poll_ms: 60_000,
+       reconcile: fn _enabled, _opts -> {:ok, %{available: true, capture: nil}} end,
+       relay: fn _, _ -> :ok end,
+       monitor: fn _ -> %{pending: nil, last: nil} end}
+    )
+
+    assert {422, %{"summary" => "Not sent: voice has no target" <> _}} =
+             post_api("/api/v1/voice/dictate", %{"text" => "anyone there?"})
+
+    assert {400, %{"summary" => "Not sent: text is required"}} =
+             post_api("/api/v1/voice/dictate", %{"text" => "  "})
+
+    pin = %{"follow" => false, "target" => %{"fiber_id" => id}}
+    assert {200, %{"enabled" => false}} = post_api("/api/v1/voice", pin)
+
+    assert {200,
+            %{
+              "summary" => "Sent to Inbox tests/dictated",
+              "delivered" => true,
+              "target" => %{"fiber_id" => ^id, "pinned" => true}
+            }} = post_api("/api/v1/voice/dictate", %{"text" => "check the fit from the bus"})
+
+    assert launches(id) == 1
+    assert read_run_script() =~ "From User:\ncheck the fit from the bus"
+
+    assert [%{"id" => "brd-dictate-" <> _}] =
+             Enum.filter(board_rows(events), &(&1["kind"] == "human"))
+  end
 end
