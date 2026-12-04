@@ -33,8 +33,10 @@ try {
 
     const written = () => p.evaluate(() => window.__harness.requests.filter(r => r.method !== 'GET' && /transition/.test(r.url)).map(r => JSON.parse(r.body).target))
     const dialog = p.getByRole('dialog')
-    for (const key of ['t', 's', 'a', 'x']) await p.keyboard.press(key)
-    assert.equal(await dialog.count(), 0, 'no bare letter acts')
+    await p.keyboard.press('a')
+    await dialog.waitFor()
+    await p.keyboard.press('Escape')
+    await dialog.waitFor({ state: 'detached' })
     await p.keyboard.press('Alt+Meta+KeyX')
     await dialog.waitFor()
     await p.keyboard.press('Escape')

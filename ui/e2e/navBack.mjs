@@ -153,9 +153,8 @@ export function registerChannelsBackJourneys(test) {
     for (const way of ways) {
       await page.goto(channelsUrl)
       await toUnions(page)
-      const posts = page.locator('.kbn-ch .kbn-ch-item .kbn-ch-who')
-      await posts.first().waitFor()
-      const post = posts.nth(3)
+      const post = page.locator('.kbn-ch .kbn-ch-item:not([data-grouped]) .kbn-ch-who', { hasText: /^photoz$/ })
+      await post.waitFor()
       await post.evaluate(el => el.scrollIntoView({ block: 'center' }))
       const item = await post.getAttribute('data-item')
       const postTop = () => post.evaluate(el => Math.round(el.getBoundingClientRect().top))
@@ -187,6 +186,8 @@ export function registerChannelsBackJourneys(test) {
     // A post's file opens in the reader; one back returns to the post, in focus.
     await page.goto(channelsUrl)
     await toUnions(page)
+    // The chains post with its two files stands above the lines the channel opens on.
+    while (await page.locator('.kbn-ch-earlier').count()) await page.locator('.kbn-ch-earlier-more').click()
     const several = page.locator('.kbn-ch .kbn-ch-item:has(.kbn-ch-previews .uf[data-several])').first()
     const from = await several.locator('[data-item]').first().getAttribute('data-item')
     await several.locator('.uf-card').first().click()

@@ -110,14 +110,17 @@ try {
     await page.waitForFunction(() => document.querySelector('.kbn-ch-name')?.textContent === 'cmbx' && document.querySelector('.kbn-ch-item'))
     if (phone) assert.equal(await page.locator('.kbn-ch-rail').isVisible(), false)
     // Everything its workers addressed to the human, with its threads' lives drawn as lines between.
-    await page.waitForFunction(() => document.querySelectorAll('.kbn-ch > .kbn-ch-stream > .kbn-ch-item').length === 5)
+    while (await page.locator('.kbn-ch-earlier').count()) await page.locator('.kbn-ch-earlier-more').click()
+    await page.waitForFunction(() => document.querySelectorAll('.kbn-ch > .kbn-ch-stream > .kbn-ch-item').length === 9)
     const said = await page.evaluate(lines)
-    assert.deepEqual(said.filter(([, kind]) => ['ask', 'post', 'close', 'file'].includes(kind)), [['covariance', 'file'], ['covariance', 'close'], ['kappa-tsz', 'post'], ['foregrounds', 'ask'], ['cmbx', 'post']])
+    // Its workers' posts and closes to their chair stand there too, calm.
+    assert.deepEqual(said.filter(([, kind]) => ['ask', 'post', 'close', 'file'].includes(kind)), [['cmbx', 'post'], ['covariance', 'post'], ['kappa-tsz', 'post'], ['covariance', 'file'], ['covariance', 'close'], ['covariance', 'close'], ['kappa-tsz', 'post'], ['foregrounds', 'ask'], ['cmbx', 'post']])
     // Closed to its chair, then marked for the human's review: an item, and its line's end.
     assert.ok(said.some(([who, what]) => who === 'covariance' && what === 'end:closed'), 'the close ends its line')
     assert.ok(said.some(([who, what]) => who === 'beam' && what === 'start'), 'the silent beam window shows only as its line')
     // A post's head names its thread and says no word the stream already implies; a question says it asks.
-    assert.equal(await page.locator('.kbn-ch-item[data-fiber="cmbx/kappa-tsz"] .kbn-ch-who').textContent(), 'kappa-tsz')
+    const kappa = page.locator('.kbn-ch-item[data-fiber="cmbx/kappa-tsz"]').last()
+    assert.equal(await kappa.locator('.kbn-ch-who').textContent(), 'kappa-tsz')
     assert.equal(await page.locator('.kbn-ch-item[data-fiber="cmbx/kappa-tsz"] .kbn-ch-kind').count(), 0)
     assert.equal(await page.locator('.kbn-ch-item[data-kind="ask"] .kbn-ch-kind').textContent(), 'asks')
     // The channel's head carries its chair's pages; its console speaks to its chair, by slugs.
@@ -132,7 +135,6 @@ try {
     assert.equal(await page.locator('.kbn-ch > .ws-dock .ws-worker-message').getAttribute('data-placeholder'), 'Message cmbx')
     // Its post carries the deck, the plot and the notes it attached, each on a line of its own:
     // a page as wide as the post and a third of the screen high (300px at most), a figure fitted to its aspect ratio inside that box, a card 56.
-    const kappa = page.locator('.kbn-ch-item[data-fiber="cmbx/kappa-tsz"]')
     assert.equal(await kappa.locator('.kbn-ch-previews .uf-card').count(), 3)
     await kappa.locator('.uf-card[data-density="figure"][data-fitted]').waitFor()
     const rowWidth = (await kappa.locator('.uf-row').boundingBox()).width
@@ -151,9 +153,9 @@ try {
     assert.ok(Math.abs(boxes[1].width - fitWidth) <= 2 && Math.abs(boxes[1].height - fitHeight) <= 2,
       `the figure fits its aspect (${boxes[1].width}x${boxes[1].height} vs ${fitWidth}x${fitHeight})`)
     assert.deepEqual([boxes[2].density, boxes[2].width, boxes[2].height], ['card', Math.round(rowWidth), 56])
-    // The close for review says its review note, never its outcome.
-    assert.match(await page.locator('.kbn-ch-item[data-kind="close"] .kbn-ch-item-text').textContent(), /agree to 4%/)
-    assert.equal(await page.locator('.kbn-ch-stream').getByText('validated against 2000 simulations').count(), 0)
+    // The close to its chair says its outcome; the close for review after it, its review note.
+    const closes = await page.locator('.kbn-ch-item[data-kind="close"] .kbn-ch-item-text').allTextContents()
+    assert.deepEqual([closes.length, /validated against 2000 simulations/.test(closes[0]), /agree to 4%/.test(closes[1])], [2, true, true])
     // The stream opens on its newest item.
     await page.waitForFunction(() => { const el = document.querySelector('.kbn-ch > .kbn-ch-stream'); return el.scrollHeight - el.scrollTop - el.clientHeight <= 24 }, null, { timeout: 5000 })
     await fits(page)
@@ -173,7 +175,7 @@ try {
     // A view's sent files: the button opens the newest, and ← and → step among them in its place.
     await page.keyboard.press('Escape')
     await page.waitForFunction(() => document.querySelector('.kbn-ch-name')?.textContent === 'cmbx' && document.querySelector('.kbn-ch').offsetParent)
-    await page.locator('.kbn-ch-item[data-fiber="cmbx/kappa-tsz"] .kbn-ch-who').click()
+    await kappa.locator('.kbn-ch-who').click()
     await page.waitForFunction(() => document.querySelector('.ws-selected .ov-name')?.textContent === 'kappa-tsz')
     // The same link in the tapestry its view unfolds goes to the same place: in place on a computer, full screen on a phone, where a press on the page opens it.
     await page.locator('.ws-selected .ov-unfold .uf-card').click()
@@ -193,7 +195,7 @@ try {
     }
     await page.keyboard.press('Escape')
     await page.waitForFunction(() => document.querySelector('.kbn-ch-name')?.textContent === 'cmbx' && document.querySelector('.kbn-ch').offsetParent)
-    await page.locator('.kbn-ch-item[data-fiber="cmbx/kappa-tsz"] .kbn-ch-who').click()
+    await kappa.locator('.kbn-ch-who').click()
     await page.waitForFunction(() => document.querySelector('.ws-selected .ov-name')?.textContent === 'kappa-tsz')
     await page.locator('.ws-selected .ov-head [data-part="sends"]').click()
     await page.waitForFunction(() => document.querySelectorAll('.kbn-conversation-menu .uf-file-row').length === 3)
@@ -229,17 +231,17 @@ try {
       // It opens on its newest lines, Earlier above them; Earlier shows the rest, the stream staying on the lines being read.
       await page.locator('.kbn-ch-earlier-more').waitFor()
       const shown = await page.locator('.kbn-ch > .kbn-ch-stream > .kbn-ch-item').count()
-      assert.ok(shown < 14, `the channel opens on ${shown} of its 14 lines`)
+      assert.ok(shown < 24, `the channel opens on ${shown} of its 24 lines`)
       // Measured with Earlier in sight, as a reader who scrolled up to it has it.
       await page.locator('.kbn-ch-earlier-more').scrollIntoViewIfNeeded()
       const newest = page.locator('.kbn-ch > .kbn-ch-stream > .kbn-ch-item').last(), top = (await newest.boundingBox()).y
       await page.locator('.kbn-ch-earlier-more').click()
       assert.equal(Math.round((await newest.boundingBox()).y), Math.round(top), 'the lines being read stay where they were')
-      // A dozen threads' posts to the human through the day, a hub's figure, its chair's round, and a thread's question.
-      await page.waitForFunction(() => document.querySelectorAll('.kbn-ch > .kbn-ch-stream > .kbn-ch-item').length === 14)
-      assert.equal(await page.locator('.kbn-ch-earlier').count(), 0)
-      // The chains thread's second post, three minutes after its first, groups under its head.
-      assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.kbn-ch-item[data-grouped]')].map(el => el.dataset.slug)), ['chains'])
+      // A dozen threads' posts through the day, to the human and to their chair, a hub's figure, its chair's round, and a thread's question.
+      while (await page.locator('.kbn-ch-earlier').count()) await page.locator('.kbn-ch-earlier-more').click()
+      await page.waitForFunction(() => document.querySelectorAll('.kbn-ch > .kbn-ch-stream > .kbn-ch-item').length === 24)
+      // A thread's post minutes after its last one groups under its head: its post to the human after the one to its chair, and the chains thread's afterthought.
+      assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.kbn-ch-item[data-grouped]')].map(el => el.dataset.slug)), ['rho', 'bmodes', 'depth', 'blinding', 'chains', 'chains', 'ia', 'photoz', 'paper'])
       // A dozen lines at once in one margin of fine ink, 56px wide, a few fibres at any height and the rest on the strand.
       assert.equal(await page.locator('.kbn-ch-margin > .kbn-ch-ink').getAttribute('width'), '56')
       // Its ink costs a few milliseconds a painting (about 3 on a laptop); the bound leaves room for a slow runner.
