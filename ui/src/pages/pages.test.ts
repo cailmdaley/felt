@@ -142,6 +142,7 @@ describe('the thread page', () => {
     document.body.replaceChildren()
     vi.useRealTimers()
     vi.unstubAllGlobals()
+    vi.restoreAllMocks()
   })
 
   async function open(search: string, navigate = vi.fn()): Promise<{ page: ThreadPage; feed: PageFeed; navigate: typeof navigate }> {
@@ -1224,12 +1225,14 @@ describe('the desk page', () => {
     for (const page of pages) page.dispose()
     for (const feed of feeds) feed.stop()
     document.body.replaceChildren()
+    window.history.replaceState(null, '', '/')
     vi.useRealTimers()
     vi.unstubAllGlobals()
   })
 
   async function openDesk(search = '', navigate = vi.fn()): Promise<{ page: DeskPage; feed: PageFeed; navigate: typeof navigate }> {
-    const route = parsePageRoute({ protocol: 'http:', pathname: '/desk', search })
+    window.history.replaceState(null, '', `/desk${search}`)
+    const route = parsePageRoute(window.location)
     const feed = new PageFeed('')
     feeds.push(feed)
     const page = new DeskPage(feed, { base: '', route, navigate })
@@ -1253,41 +1256,98 @@ describe('the desk page', () => {
     expect(requests.map(each => new URL(each.url, 'http://d').pathname).filter(path => /voice|attach|terminal/.test(path))).toStrictEqual([])
   })
 
-  it('in a Rex pane, clicking a card or waiting line calls POST /api/v1/go and shows .pg-said on failure', async () => {
-    const { page, navigate } = await openDesk('?in=rex')
-    const card = page.el.querySelector<HTMLElement>(`.kbn-family[data-card-uid="${WORKSPACE_UID}"]`)!
-    card.click()
-    await settle()
-    expect(posts().map(each => [each.url, JSON.parse(each.body!)])).toStrictEqual([
-      ['/api/v1/go', { fiber_id: WORKSPACE_UID, origin: WORKSPACE_HOST }],
-    ])
-    expect(page.el.querySelector<HTMLElement>('.pg-said')!.hidden).toBe(true)
+  /** The thread open beside the Desk, by the address and by what is drawn. */
+  const beside = (page: DeskPage): { f: string | null; thread: string | null; columns: string[] } => ({
+    f: new URLSearchParams(window.location.search).get('f'),
+    thread: page.el.querySelector('.pg-desk-thread:not([hidden]) .pg-bar-title')?.textContent ?? null,
+    columns: [...page.el.querySelectorAll<HTMLElement>('.kbn-col[data-column]:not([hidden])')].map(col => col.dataset.column!),
+  })
+  const popped = async (move: () => void): Promise<void> => {
+    const landed = new Promise<void>(resolve => window.addEventListener('popstate', () => resolve(), { once: true }))
+    move()
+    await vi.advanceTimersByTimeAsync(20)
+    await landed
+    for (let i = 0; i < 3; i++) await settle()
+  }
 
-    // When go fails, a quiet .pg-said toast explains why.
-    goAnswer = { went: false, place: 'none' }
-    const waitLine = page.el.querySelector<HTMLElement>('.kbn-family-line[data-card-uid="thread-review"]')!
-    waitLine.click()
-    await settle(); await settle()
-    const said = page.el.querySelector<HTMLElement>('.pg-said')!
-    expect(said.hidden).toBe(false)
-    expect(said.textContent).toBe('review is not running.')
+  it.each([['in a Rex pane', '?in=rex'], ['in a browser', '']])('%s, a click opens its thread beside the Desk, at an address of its own, and starts nothing', async (_, search) => {
+    const { page, navigate } = await openDesk(search)
+    const depth = window.history.length
+    page.el.querySelector<HTMLElement>(`.kbn-family[data-card-uid="${WORKSPACE_UID}"]`)!.click()
+    for (let i = 0; i < 4; i++) await settle()
+    expect(beside(page)).toStrictEqual({ f: `${WORKSPACE_UID}@${WORKSPACE_HOST}`, thread: 'calibration-report', columns: ['waiting'] })
+    expect(page.el.hasAttribute('data-split')).toBe(true)
+    expect(window.history.length).toBe(depth + 1)
+    // Another card in the column takes its place, in the same history entry.
+    page.el.querySelector<HTMLElement>('.kbn-family-line[data-card-uid="thread-review"]')!.click()
+    for (let i = 0; i < 4; i++) await settle()
+    expect(beside(page)).toMatchObject({ f: `thread-review@${WORKSPACE_HOST}`, thread: 'review' })
+    expect(window.history.length).toBe(depth + 1)
+    expect(page.el.querySelector('.kbn-key-selected')?.getAttribute('data-card-uid')).toBe('thread-review')
+    // Neither Rex nor a session moved: nothing was written, and no page was left.
+    expect(posts()).toStrictEqual([])
     expect(navigate).not.toHaveBeenCalled()
   })
 
-  it('in a browser, clicking a card navigates to /thread?f=<uid>@<host> without calling /api/v1/go', async () => {
-    const { page, navigate } = await openDesk()
-    const card = page.el.querySelector<HTMLElement>(`.kbn-family[data-card-uid="${WORKSPACE_UID}"]`)!
-    card.click()
-    expect(navigate).toHaveBeenCalledWith(`${window.location.origin}/thread?f=${WORKSPACE_UID}%40${WORKSPACE_HOST}`)
-    expect(posts()).toStrictEqual([])
+  it('Escape, the browser\'s back and the thread\'s ← Desk return to the whole Desk, the card last read selected', async () => {
+    const { page } = await openDesk()
+    const card = (uid: string): HTMLElement => page.el.querySelector<HTMLElement>(`[data-card-uid="${uid}"]`)!
+    card('thread-review').click()
+    for (let i = 0; i < 4; i++) await settle()
+    await popped(() => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })))
+    expect(beside(page)).toStrictEqual({ f: null, thread: null, columns: ['waiting', 'working', 'review', 'drafts', 'resting', 'roles'] })
+    expect(page.el.hasAttribute('data-split')).toBe(false)
+    expect(document.activeElement).toBe(card('thread-review'))
+    // Forward comes back to it.
+    await popped(() => window.history.forward())
+    expect(beside(page).f).toBe(`thread-review@${WORKSPACE_HOST}`)
+    await popped(() => page.el.querySelector<HTMLButtonElement>('.pg-desk-thread .pg-back')!.click())
+    expect(beside(page).f).toBeNull()
   })
 
-  it('supports DeskKeyboard navigation and opening with Enter', async () => {
-    const { navigate } = await openDesk('?in=rex')
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true }))
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
-    await settle()
-    expect(posts().map(each => each.url)).toStrictEqual(['/api/v1/go'])
+  it('a reload of the address, or a link to it, opens the thread beside the Desk; its back gives way to the Desk', async () => {
+    const { page } = await openDesk(`?f=thread-review@${WORKSPACE_HOST}`)
+    expect(beside(page)).toMatchObject({ f: `thread-review@${WORKSPACE_HOST}`, thread: 'review' })
+    expect(beside(page).columns).toHaveLength(1)
+    expect(page.el.querySelector('.kbn-col:not([hidden]) .kbn-key-selected')?.getAttribute('data-card-uid')).toBe('thread-review')
+    page.el.querySelector<HTMLButtonElement>('.pg-desk-thread .pg-back')!.click()
+    for (let i = 0; i < 3; i++) await settle()
+    expect(beside(page).f).toBeNull()
+    expect(window.location.pathname).toBe('/desk')
+  })
+
+  it('beside a thread, the keys move the selection and the thread with it, and act once on the card shown', async () => {
+    const { page } = await openDesk()
+    const press = (init: KeyboardEventInit, target: Element = document.body): void => { target.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })) }
+    page.el.querySelector<HTMLElement>(`.kbn-family[data-card-uid="${WORKSPACE_UID}"]`)!.click()
+    for (let i = 0; i < 4; i++) await settle()
+    press({ key: 'j' })
+    for (let i = 0; i < 4; i++) await settle()
+    const next = beside(page).f
+    expect(next).not.toBe(`${WORKSPACE_UID}@${WORKSPACE_HOST}`)
+    expect(next).toBe(`${page.el.querySelector<HTMLElement>('.kbn-key-selected')!.dataset.cardUid}@${WORKSPACE_HOST}`)
+    // A key pressed in the thread is the thread's.
+    press({ key: 'k' }, page.el.querySelector('.pg-desk-thread')!)
+    for (let i = 0; i < 2; i++) await settle()
+    expect(beside(page).f).toBe(next)
+    // The thread's page and the Desk answer one key with one write.
+    page.el.querySelector<HTMLElement>('.kbn-family-line[data-card-uid="thread-review"]')!.click()
+    for (let i = 0; i < 4; i++) await settle()
+    press({ key: 't' })
+    for (let i = 0; i < 6; i++) await settle()
+    expect(posts().map(each => [each.url, JSON.parse(each.body!).fiber_id, JSON.parse(each.body!).target])).toStrictEqual([['/api/v1/transition', 'research/workspace/calibration-report/review', 'tempered']])
+  })
+
+  it('a row\'s acts stand in for its age: every act its menu offers and its Console, the verb its state wants nearest the edge, each acting where it stands', async () => {
+    const { page, navigate } = await openDesk()
+    const line = page.el.querySelector<HTMLElement>('.kbn-family-line[data-card-uid="thread-review"]')!
+    const acts = [...line.querySelectorAll<HTMLButtonElement>('.kbn-row-acts > .kbn-row-act')]
+    expect(acts.map(act => act.getAttribute('aria-label'))).toStrictEqual(['Discard review (⌥⌘X x)', 'Rest review (⌥⌘S s)', 'New session review (⌥⌘N)', 'Temper review (⌥⌘T t)'])
+    expect(line.querySelector('.kbn-row-acts')!.previousElementSibling!.matches('.thread-row-age')).toBe(true)
+    acts.at(-1)!.click()
+    for (let i = 0; i < 6; i++) await settle()
+    expect(posts().map(each => [each.url, JSON.parse(each.body!).target])).toStrictEqual([['/api/v1/transition', 'tempered']])
+    expect(beside(page).f).toBeNull()
     expect(navigate).not.toHaveBeenCalled()
   })
 
@@ -1334,7 +1394,9 @@ describe('the desk page', () => {
     expect(posts()).toStrictEqual([])
     // The Desk has its keys back.
     press('o')
-    expect(navigate).toHaveBeenCalledTimes(1)
+    for (let i = 0; i < 4; i++) await settle()
+    expect(new URLSearchParams(window.location.search).get('f')).toBe(`thread-review@${WORKSPACE_HOST}`)
+    expect(navigate).not.toHaveBeenCalled()
   })
 
   it.each([['menu', '.kbn-verb-menu'], ['calendar', '.kbn-rest-popover']])('a read that lands under an open %s is drawn when it closes', async (kind, open) => {
@@ -1410,11 +1472,13 @@ describe('the desk page', () => {
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     expect(navigate).not.toHaveBeenCalled()
 
-    // Clicking a match navigates to its /thread page and clears/closes the search.
+    // Clicking a match opens it beside the Desk and clears/closes the search.
     items[0]!.click()
-    expect(navigate).toHaveBeenCalledWith(`${window.location.origin}/thread?f=thread-archive%40${WORKSPACE_HOST}`)
+    expect(new URLSearchParams(window.location.search).get('f')).toBe(`thread-archive@${WORKSPACE_HOST}`)
+    expect(navigate).not.toHaveBeenCalled()
     expect(input.value).toBe('')
     expect(results.hidden).toBe(true)
+    page.el.querySelector<HTMLButtonElement>('.pg-desk-thread .pg-back')!.click()
 
     // Clicking the capture row posts /api/v1/capture and announces via .pg-said.
     input.value = 'investigate weak lensing residuals'
@@ -1426,7 +1490,7 @@ describe('the desk page', () => {
     const capturePosts = posts().filter(each => each.url === '/api/v1/capture')
     expect(capturePosts).toHaveLength(1)
     expect(JSON.parse(capturePosts[0]!.body!)).toStrictEqual({ prompt: 'investigate weak lensing residuals' })
-    const said = page.el.querySelector<HTMLElement>('.pg-said')!
+    const said = page.el.querySelector<HTMLElement>(':scope > .pg-said')!
     expect(said.hidden).toBe(false)
     expect(said.textContent).toBe('Started capture session…')
 

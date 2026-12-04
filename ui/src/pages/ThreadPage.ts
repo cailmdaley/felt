@@ -2,7 +2,7 @@ import { bindAvoidKeyboard } from '@ui-sdk/core'
 import { composeStream, fiberOf, runningIn, type Channel, type Item } from '../board/channels.js'
 import { clockTime } from '../sdk/civilDay.js'
 import { attachConversationPicker } from '../board/conversationMenu.js'
-import { conversationDestinations, conversationDevice, conversationOpening, CONVERSATION_OPENING_CHANGED, linkDestination, openDestination, resolveDestination, type ConversationDestination, type WorkerOpener } from '../board/conversationOpening.js'
+import { conversationDestinations, conversationDevice, CONVERSATION_OPENING_CHANGED, linkDestination, type WorkerOpener } from '../board/conversationOpening.js'
 import { postDaemonJson } from '../board/daemonApi.js'
 import type { MapFile } from '../board/family/model.js'
 import { buildFileViewer, disposeFileViewer, resumeFileViewer, suspendFileViewer } from '../board/FileViewerPanel.js'
@@ -11,7 +11,7 @@ import { HumanMessageIds, repeatNotice } from '../board/humanMessageId.js'
 import { dispatchFailureMessage, isAgentCard, postForceDispatch, type DispatchFailureBody } from '../board/KanbanModalShared.js'
 import { hasLiveWorker, type KanbanCard } from '../board/KanbanTypes.js'
 import { lastSaid } from '../board/said.js'
-import { attachConversation, workerOpener } from '../board/sessionHistory.js'
+import { workerOpener } from '../board/sessionHistory.js'
 import { slug } from '../board/threadOutline.js'
 import { basename } from '../board/utils.js'
 import { ChannelStream, withdraws } from '../board/views/ChannelStream.js'
@@ -34,6 +34,7 @@ import { WorkerActions, type StartWorker } from '../board/workspace/workerAction
 import '../board/workspace/dock.css'
 import { isMobileViewport } from '../board/mobile.js'
 import type { PageFeed } from './feed.js'
+import { consoleLabel, consoleRoute, openConsole } from './console.js'
 import { go } from './go.js'
 import { PageActions, pageActLabel, pageActsFor } from './pageActions.js'
 import { openFloating } from './floating.js'
@@ -833,14 +834,6 @@ export class ThreadPage {
     return { key, name: 'Constitution', at, unread: at > 0 && unseenSince(key, at) }
   }
 
-  /** Whether the header console button opens a live worker, reopens the last session, or has nowhere to go. */
-  private conversationRoute(card: KanbanCard): { reopen: false; destination: ConversationDestination } | { reopen: true } | null {
-    const device = conversationDevice()
-    const destination = resolveDestination(conversationDestinations(card, device, this.openWorker))
-    if (device.desktop && card.sessionUuid && !hasLiveWorker(card) && destination?.id !== conversationOpening()) return { reopen: true }
-    return destination ? { reopen: false, destination } : null
-  }
-
   /** The fiber's lifecycle acts in the header bar, drawn as the board draws them: the verb that fits its state, and a menu of them all. */
   private buildVerbs(target: () => KanbanCard | undefined): FiberActs {
     const el = document.createElement('span')
@@ -907,16 +900,12 @@ export class ThreadPage {
       if (pending) return
       const card = target()
       if (!card) return
-      const route = this.conversationRoute(card)
+      const route = consoleRoute(card, this.openWorker)
       if (!route) return
-      if (route.reopen) {
-        pending = true
-        el.dataset.pending = ''
-        void attachConversation(this.opts.base, { session: card.sessionUuid!, shuttle_host: card.shuttleHost ?? null }, message => this.say(message))
-          .finally(() => { pending = false; delete el.dataset.pending })
-      } else {
-        openDestination(route.destination)
-      }
+      pending = route.reopen
+      if (pending) el.dataset.pending = ''
+      void openConsole(this.opts.base, card, route, message => this.say(message))
+        .finally(() => { pending = false; delete el.dataset.pending })
     }
     el.addEventListener('click', event => {
       event.stopPropagation()
@@ -935,17 +924,14 @@ export class ThreadPage {
     })
     const paint = (): void => {
       const card = target()
-      const route = card ? this.conversationRoute(card) : null
+      const route = card ? consoleRoute(card, this.openWorker) : null
       el.hidden = !route
       const href = route && !route.reopen ? route.destination.href : undefined
       el.removeAttribute('href'); el.removeAttribute('target'); el.removeAttribute('rel')
       if (href) { linkDestination(el, href); el.removeAttribute('role') }
       else el.setAttribute('role', 'button')
       if (!card || !route) return
-      const who = slug(card)
-      const label = route.reopen
-        ? `Reopen ${who}'s last session${card.shuttleHost ? ` on ${card.shuttleHost}` : ''}`
-        : `Open ${who}'s conversation in ${route.destination.label}`
+      const label = consoleLabel(card, route)
       el.setAttribute('aria-label', label)
       el.title = route.reopen ? label : `${label}\nLong-press or right-click to choose where to open.`
     }

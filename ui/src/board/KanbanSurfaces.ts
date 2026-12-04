@@ -32,6 +32,8 @@ export interface DeskRendererOptions {
   openDetail: (card: KanbanCard) => void
   /** Clears a waiting post by hand. */
   clear: (card: KanbanCard) => void
+  /** A row's acts, which stand in for its age while the pointer is over it or a key has it; none drawn when absent. */
+  acts?: (card: KanbanCard) => HTMLElement | null
   /** Stash a new draft: the Desk head's `+`. */
   onStashClick?: () => void
   /** Capture an idea: the Desk head's `✶`. */
@@ -222,6 +224,8 @@ export class KanbanSurfaceRenderer {
       } else {
         head.append(stateDot(root, waits, this.o.openDetail), name, meta)
       }
+      const acts = this.o.acts?.(root)
+      if (acts) head.append(acts)
       // A verdict given from the keys waits out its undo window on the line it names.
       markVerdictHost(head, root)
       card.append(head)
@@ -246,12 +250,14 @@ export class KanbanSurfaceRenderer {
 
   /**
    * A member as a thread row (elements/threadRow.ts: dot, slug, what it wants
-   * or is doing, how long ago) that carries the member's undo window; one that
-   * waits carries a post's ✓ too.
+   * or is doing, how long ago) that carries the member's undo window and its
+   * acts; one that waits carries a post's ✓ too, at the row's end.
    */
   private row({ card, want }: FamilyMember): HTMLElement {
     const line = threadRow(card, { waits: this.o.waits(), now: Date.now() })
     markVerdictHost(line, card)
+    const acts = this.o.acts?.(card)
+    if (acts) line.append(acts)
     if (!want) return line
     line.dataset.kind = want.kind
     if (clearable(want)) {

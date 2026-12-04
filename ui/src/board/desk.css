@@ -104,6 +104,23 @@
 .kbn-family-top > .thread-row-slug { font-weight: 600; color: var(--kbn-ink); }
 .kbn-family-line:hover { background: color-mix(in srgb, var(--kbn-ink) 5%, transparent); }
 :is(.kbn-family-line, .kbn-family-top) > .kbn-ch-clear { flex: none; align-self: center; margin-left: 6px; }
+/* A row's acts, where the host gives them, stand in for its age (a quiet head's word) while the pointer is over the
+   row or a key has it, the verb its state wants nearest the edge and a post's ✓ standing apart beyond it. On a
+   screen nothing hovers, the age stays. */
+.kbn-row-acts { display: none; flex: none; align-self: center; align-items: center; gap: 2px; margin-left: auto; padding-left: 6px; }
+.kbn-row-acts + .kbn-ch-clear { margin-left: 10px; }
+.kbn-row-act {
+  display: inline-grid; place-items: center; width: 22px; height: 18px; padding: 0;
+  border: 1px solid var(--kbn-rule-strong); border-radius: 3px; background: transparent; color: var(--kbn-ink-soft); cursor: pointer;
+}
+.kbn-row-act > svg { width: 12px; height: 12px; }
+.kbn-row-act:is(.kbn-ctl-temper, .kbn-ctl-discard) { color: var(--verdict-ink); }
+.kbn-row-act-lead { border-color: color-mix(in srgb, var(--kbn-owed-bright) 60%, var(--kbn-rule-strong)); }
+.kbn-row-act:hover, .kbn-row-act:focus-visible { background: color-mix(in srgb, var(--kbn-owed-bright) 18%, transparent); outline: none; }
+@media (hover: hover) {
+  :is(.kbn-family-head:hover, .kbn-family-top:hover, .kbn-family-line:hover, .kbn-family-line:focus-visible, .kbn-family:focus-visible > *, :has(> .kbn-row-acts:focus-within)) > .kbn-row-acts { display: inline-flex; }
+  :is(.kbn-family-head:hover, .kbn-family-top:hover, .kbn-family-line:hover, .kbn-family-line:focus-visible, .kbn-family:focus-visible > *, :has(> .kbn-row-acts:focus-within)) > :is(.thread-row-age, .kbn-family-meta):has(~ .kbn-row-acts) { display: none; }
+}
 .kbn-family.kbn-key-selected, .kbn-family-line.kbn-key-selected {
   background: var(--kbn-paper-bright);
   box-shadow: inset 2px 0 0 color-mix(in srgb, var(--kbn-ink) 45%, transparent);

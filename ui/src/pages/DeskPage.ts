@@ -5,13 +5,15 @@ import { KanbanSurfaceRenderer } from '../board/KanbanSurfaces.js'
 import type { KanbanCard } from '../board/KanbanTypes.js'
 import { keyIntent } from '../board/keymap.js'
 import { onMobileChange } from '../board/mobile.js'
-import { slug } from '../board/threadOutline.js'
+import { workerOpener } from '../board/sessionHistory.js'
 import { cardNamed } from '../board/threads.js'
 import { blockingDialogOpen } from '../board/views/ViewRegistry.js'
+import { consoleLabel, consoleRoute, openConsole } from './console.js'
 import type { PageFeed } from './feed.js'
-import { go } from './go.js'
 import { PageActions, pageActsFor } from './pageActions.js'
-import { threadHref, type PageRoute } from './route.js'
+import { pageHref, parsePageRoute, type PageRoute } from './route.js'
+import { rowActs, type RowConsole } from './rowActs.js'
+import { ThreadPage } from './ThreadPage.js'
 
 export interface DeskPageOptions {
   base: string
@@ -30,31 +32,49 @@ interface PaletteItem {
   origin?: string | null
 }
 
+type Fiber = { uid: string; host: string }
+
 const PALETTE_STALE_MS = 15_000
 const MAX_SEARCH_RESULTS = 30
+/** Where the Desk and a thread do not both fit: the thread stands alone, the Desk behind it (pages.css). */
+const ONE_PANE = '(max-width: 899px)'
+/** Marks the history entry a thread opened over the whole Desk: back closes it. */
+const BESIDE = 'shuttleDeskThread'
+
+const owned = (card: KanbanCard): Fiber => ({ uid: card.uid ?? card.id, host: card.originId })
+const same = (a: Fiber | undefined, b: Fiber): boolean => a?.uid === b.uid && a.host === b.host
 
 /**
  * The Desk, alone at its own address (`/desk`): three columns (Waiting on you,
  * Working, Awaiting review) over a shelf of three (Drafts, Resting, Roles &
- * standing), with no depth, workspace, tabs, voice or Rex following. Clicking
- * a card or a member's line calls `POST /api/v1/go` when `in=rex`, and otherwise
- * navigates to that fiber's `/thread` page. The selected row answers to the
- * lifecycle keys, and a right-click on any row opens its lifecycle acts
- * ({@link PageActions}). Tempered and discarded fibers are
- * omitted by the feed; outside Rex, a compact search bar backed by
- * `/api/v1/palette` searches all threads (including tempered) and starts new
- * capture sessions.
+ * standing), with no workspace, tabs, voice or Rex following. Clicking a card
+ * or a member's line opens that thread beside it (`/desk?f=<uid>@<host>`): the
+ * Desk narrows to the column the card stands in, and the thread's page
+ * ({@link ThreadPage}) stands to its right; where the two do not fit, the
+ * thread stands alone. Another card, or a key moving the selection, opens its
+ * thread in the same place; Escape, the browser's back or the thread's
+ * `← Desk` return to the whole Desk where it was. Nothing here opens a
+ * session but a Console: a row's, the thread's, or `c`. The selected row
+ * answers to the lifecycle keys (beside a thread, the thread's page answers
+ * them for the same card), a right-click on any row opens its lifecycle acts
+ * ({@link PageActions}), and under the pointer or a key a row's acts stand in
+ * for its age ({@link rowActs}). Tempered and discarded fibers are omitted by
+ * the feed; outside Rex, a compact search bar backed by `/api/v1/palette`
+ * searches all threads (including tempered), opening one beside the Desk, and
+ * starts new capture sessions.
  */
 export class DeskPage {
   readonly el = document.createElement('main')
   private readonly status = document.createElement('p')
   private readonly deskEl = document.createElement('div')
+  private readonly threadPane = document.createElement('div')
   private readonly said = document.createElement('p')
   private readonly feed: PageFeed
   private readonly opts: DeskPageOptions
   private readonly surfaces: KanbanSurfaceRenderer
   private readonly keyboard: DeskKeyboard
   private readonly acts: PageActions
+  private readonly console: RowConsole
   private readonly unsubscribe: () => void
   private readonly stopMobileWatch: () => void
   private searchEl?: HTMLDivElement
@@ -67,6 +87,10 @@ export class DeskPage {
   private disposed = false
   /** A render held back by an open menu or dialog, due once it closes. */
   private held = false
+  /** The thread open beside the Desk and the column the Desk narrows to; `placed` once its card's row was drawn. */
+  private beside: { fiber: Fiber; page: ThreadPage; column?: string; placed?: boolean } | null = null
+  /** Where the whole Desk was scrolled when a thread opened beside it. */
+  private deskScroll: { top: number; columns: Record<string, number> } | null = null
 
   constructor(feed: PageFeed, opts: DeskPageOptions) {
     this.feed = feed
@@ -74,45 +98,56 @@ export class DeskPage {
     this.el.className = 'pg-desk'
     this.status.className = 'pg-status'
     this.deskEl.className = 'kbn-desk'
+    this.threadPane.className = 'pg-desk-thread'
+    // A press anywhere in the thread focuses it, so the keys pressed there are the thread's.
+    this.threadPane.tabIndex = -1
+    this.threadPane.hidden = true
     this.said.className = 'pg-said'
     this.said.setAttribute('role', 'status')
     this.said.hidden = true
 
+    const openWorker = workerOpener(opts.base, text => this.say(text))
+    this.console = {
+      label: card => { const route = consoleRoute(card, openWorker); return route ? consoleLabel(card, route) : undefined },
+      open: card => {
+        const route = consoleRoute(card, openWorker)
+        if (route) void openConsole(opts.base, card, route, text => this.say(text))
+      },
+    }
+    this.acts = new PageActions({ base: opts.base, target: () => this.beside ? undefined : this.selectedCard(), say: text => this.say(text), changed: () => this.feed.refresh(), bareKeys: true, closed: () => { if (this.held) this.render() } })
     this.surfaces = new KanbanSurfaceRenderer({
       waits: () => this.feed.board.waiting,
-      openDetail: card => this.openCard(card),
+      openDetail: card => this.open(owned(card)),
       clear: card => {
         void this.feed.board.clear(card.uid ?? card.id).catch((error: unknown) => {
           this.say(error instanceof Error ? error.message : String(error))
         })
       },
+      acts: card => rowActs(card, this.acts, this.console),
     })
 
-    this.keyboard = new DeskKeyboard(this.deskEl, address => {
-      const card = cardNamed(this.feed.cards, address.uid, address.origin)
-      if (card) this.openCard(card)
-    })
-
-    this.acts = new PageActions({ base: opts.base, target: () => this.selectedCard(), say: text => this.say(text), changed: () => this.feed.refresh(), bareKeys: true, closed: () => { if (this.held) this.render() } })
+    this.keyboard = new DeskKeyboard(this.deskEl, address => this.open({ uid: address.uid, host: address.origin }))
     this.deskEl.addEventListener('contextmenu', this.onContextMenu)
 
     if (!this.opts.route.inRex) {
       this.buildSearch()
-      this.el.append(this.status, this.searchEl!, this.deskEl, this.said)
+      this.el.append(this.status, this.searchEl!, this.deskEl, this.threadPane, this.said)
       document.addEventListener('click', this.onDocumentClick)
     } else {
-      this.el.append(this.status, this.deskEl, this.said)
+      this.el.append(this.status, this.deskEl, this.threadPane, this.said)
     }
 
     document.addEventListener('keydown', this.onKeydown)
+    window.addEventListener('popstate', this.onPop)
     this.stopMobileWatch = onMobileChange(() => { if (this.feed.loaded) this.render() })
     this.unsubscribe = feed.subscribe(() => this.render())
     this.render()
+    if (opts.route.fiber) this.show(opts.route.fiber)
   }
 
   render(): void {
     if (this.disposed) return
-    document.title = 'Desk'
+    if (!this.beside) document.title = 'Desk'
     if (!this.feed.loaded) {
       this.deskEl.hidden = true
       this.status.hidden = false
@@ -131,8 +166,9 @@ export class DeskPage {
     const focused = this.keyboard.focusedRow()
     const order = deskOrder(this.feed.index, this.feed.board.waiting)
     this.deskEl.replaceChildren(this.surfaces.renderDesk(order, this.feed.index))
+    const arrived = this.narrow()
     this.restoreScroll(scroll)
-    this.keyboard.refresh()
+    this.keyboard.refresh(arrived)
     this.keyboard.refocus(focused)
   }
 
@@ -140,11 +176,95 @@ export class DeskPage {
     this.disposed = true
     clearTimeout(this.saidTimer)
     document.removeEventListener('keydown', this.onKeydown)
+    window.removeEventListener('popstate', this.onPop)
     if (this.searchEl) document.removeEventListener('click', this.onDocumentClick)
     this.stopMobileWatch()
     this.unsubscribe()
     this.keyboard.dispose()
     this.acts.dispose()
+    this.beside?.page.dispose()
+  }
+
+  /** A card's thread opens beside the Desk: in a history entry above the whole Desk's, or in place of the one open. */
+  private open(fiber: Fiber): void {
+    const href = pageHref(window.location.href, 'desk', fiber)
+    if (this.beside) window.history.replaceState(window.history.state, '', href)
+    else window.history.pushState({ [BESIDE]: true }, '', href)
+    this.show(fiber)
+  }
+
+  /** Shows `fiber`'s thread beside the Desk, its card selected. */
+  private show(fiber: Fiber): void {
+    if (same(this.beside?.fiber, fiber)) return
+    if (!this.beside) this.deskScroll = this.captureScroll()
+    const column = this.beside?.column
+    this.beside?.page.dispose()
+    this.beside = null
+    this.feed.follow(fiber)
+    const page = new ThreadPage(this.feed, { base: this.opts.base, route: { page: 'thread', fiber, inRex: false }, navigate: this.within })
+    this.beside = { fiber, page, column }
+    this.threadPane.replaceChildren(page.el)
+    this.threadPane.hidden = false
+    this.el.toggleAttribute('data-split', true)
+    this.keyboard.select({ uid: fiber.uid, origin: fiber.host }, false)
+    this.render()
+  }
+
+  /** Back to the whole Desk: the history entry the thread opened goes, or a thread opened at its own address gives way to the Desk's. */
+  private leave(): void {
+    if ((window.history.state as Record<string, unknown> | null)?.[BESIDE]) { window.history.back(); return }
+    window.history.replaceState(null, '', pageHref(window.location.href, 'desk'))
+    this.close()
+  }
+
+  /** The whole Desk again, scrolled where it was, the card last read selected. */
+  private close(): void {
+    const beside = this.beside
+    if (!beside) return
+    this.beside = null
+    beside.page.dispose()
+    this.threadPane.replaceChildren()
+    this.threadPane.hidden = true
+    this.el.removeAttribute('data-split')
+    this.feed.follow(undefined)
+    this.render()
+    if (this.deskScroll) this.restoreScroll(this.deskScroll)
+    this.keyboard.select({ uid: beside.fiber.uid, origin: beside.fiber.host }, false)
+    this.keyboard.focusSelection()
+  }
+
+  /**
+   * Beside a thread the Desk is one column: the one its card stands in, else
+   * the one it stood in, else Waiting on you. True the first time the card's
+   * row is drawn, to bring it into sight.
+   */
+  private narrow(): boolean {
+    const beside = this.beside
+    if (!beside) {
+      for (const column of this.deskEl.querySelectorAll<HTMLElement>('.kbn-col[data-column]')) column.hidden = false
+      return false
+    }
+    const row = [...this.deskEl.querySelectorAll<HTMLElement>('[data-card-uid]')].find(el => el.dataset.cardUid === beside.fiber.uid && el.dataset.cardOrigin === beside.fiber.host)
+    beside.column = row?.closest<HTMLElement>('.kbn-col')?.dataset.column ?? beside.column ?? 'waiting'
+    for (const column of this.deskEl.querySelectorAll<HTMLElement>('.kbn-col[data-column]')) column.hidden = column.dataset.column !== beside.column
+    if (!row || beside.placed) return false
+    beside.placed = true
+    return true
+  }
+
+  /** Where the thread beside the Desk goes: another thread opens in its place, the Desk closes it, any other page is the browser's. */
+  private readonly within = (href: string): void => {
+    const route = parsePageRoute(new URL(href))
+    if (route.page === 'thread' && route.fiber) this.open(route.fiber)
+    else if (route.page === 'desk') this.leave()
+    else this.opts.navigate(href)
+  }
+
+  /** The browser's back and forward: the address names the thread beside the Desk, or none. */
+  private readonly onPop = (): void => {
+    const route = parsePageRoute(window.location)
+    if (route.fiber) this.show(route.fiber)
+    else this.close()
   }
 
   private readonly onKeydown = (event: KeyboardEvent): void => {
@@ -153,7 +273,23 @@ export class DeskPage {
       return
     }
     const intent = keyIntent(event, 'desk')
-    if (intent && this.keyboard.handle(intent)) event.preventDefault()
+    if (!intent) return
+    if (this.beside) {
+      if (intent === 'back') { event.preventDefault(); this.leave(); return }
+      // A thread keeps the keys pressed in it, and standing alone keeps them all; its page acts on its card.
+      if (this.threadPane.contains(event.target as Node) || window.matchMedia(ONE_PANE).matches) return
+    }
+    if (intent === 'conversation') {
+      const card = this.beside ? this.feed.card() : this.selectedCard()
+      if (!card) return
+      event.preventDefault()
+      this.console.open(card)
+      return
+    }
+    if (!this.keyboard.handle(intent)) return
+    event.preventDefault()
+    const selected = this.keyboard.selection
+    if (this.beside && selected) this.open({ uid: selected.uid, host: selected.origin })
   }
 
   /** The card of the row drawn selected, the one in focus among them: what a lifecycle key acts on, but from the search. */
@@ -302,10 +438,7 @@ export class DeskPage {
 
       btn.addEventListener('click', () => {
         this.clearSearch()
-        this.opts.navigate(threadHref(window.location.href, {
-          uid: item.fiber_id!,
-          host: item.origin ?? '',
-        }))
+        this.open({ uid: item.fiber_id!, host: item.origin! })
       })
 
       fragment.append(btn)
@@ -364,23 +497,6 @@ export class DeskPage {
     } catch (error: unknown) {
       this.say(error instanceof Error ? error.message : String(error))
     }
-  }
-
-  private openCard(card: KanbanCard): void {
-    const fiber = { uid: card.uid ?? card.id, host: card.originId }
-    const name = slug(card)
-    if (!this.opts.route.inRex) {
-      this.opts.navigate(threadHref(window.location.href, fiber))
-      return
-    }
-    go(this.opts.base, fiber).then(
-      answer => {
-        if (!answer.went) {
-          this.say(answer.place === 'live' || answer.place === 'view' ? `Rex could not show ${name}.` : `${name} is not running.`)
-        }
-      },
-      (error: unknown) => this.say(error instanceof Error ? error.message : String(error)),
-    )
   }
 
   private say(text: string): void {

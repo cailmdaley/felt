@@ -20,12 +20,15 @@ const archived = (card: KanbanCard): boolean => card.column === 'tempered' || ca
  * read from the composite's live read ({@link LIVE_FEED}) with
  * `If-None-Match` every {@link POLL_MS} while the document is visible and at
  * once when it shows again, classified by the board's own read model; the
- * family's board records (posts and waits); and the fleet's sent files, polled
+ * family's board records (posts and waits), every family's for a page with no
+ * fixed fiber of its own; and the fleet's sent files, polled
  * every {@link SENDS_POLL_MS} for a thread's page or when asked (`sends`).
- * Tempered and discarded fibers are read from the {@link Archive} only for a
- * page that lists them (`archive`) or whose own fiber the live read does not
- * hold; they are left out of `cards`, all but the page's own, and `response`
- * is the last read whole.
+ * Its own fiber is the thread a page shows: fixed for a thread's page, the
+ * one beside the list for the Desk ({@link follow}). Tempered and discarded
+ * fibers are read from the {@link Archive} only for a page that lists them
+ * (`archive`) or whose own fiber the live read does not hold; they are left
+ * out of `cards`, all but the page's own, and `response` is the last read
+ * whole.
  */
 export class PageFeed {
   cards: KanbanCard[] = []
@@ -48,8 +51,10 @@ export class PageFeed {
   private reading = 0
   private readonly listeners = new Set<() => void>()
   private readonly base: string
-  private readonly own: { uid: string; host: string } | undefined
-  private readonly pollsSends: boolean
+  private own: { uid: string; host: string } | undefined
+  /** Whether every family's records are read: a page that lists the board, rather than one fixed on a fiber. */
+  private readonly wholeBoard: boolean
+  private pollsSends: boolean
   private readonly archive: Archive
   private readonly wantsArchive: boolean
   /** The last live read; null before one lands. */
@@ -58,6 +63,7 @@ export class PageFeed {
   constructor(base: string, own?: { uid: string; host: string }, opts: { sends?: boolean; archive?: boolean } = {}) {
     this.base = base
     this.own = own
+    this.wholeBoard = !own
     this.pollsSends = !!own || !!opts.sends
     this.wantsArchive = !!opts.archive
     this.archive = new Archive(base, () => { if (this.live) { this.classify(this.live); this.changed() } })
@@ -86,6 +92,22 @@ export class PageFeed {
     clearTimeout(this.timer)
     clearTimeout(this.sendsTimer)
   }
+  /**
+   * Shows `own` as the page's own fiber, or none: its card is drawn from the
+   * last read at once, and a read starts for its family's records and, from
+   * then on, the sent files.
+   */
+  follow(own: { uid: string; host: string } | undefined): void {
+    this.own = own
+    if (this.live) this.classify(this.live)
+    if (own && !this.pollsSends) {
+      this.pollsSends = true
+      this.pollSends(false)
+    }
+    this.changed()
+    if (own) this.wake()
+  }
+
   /** The page's own card, as the last read has it. */
   card(): KanbanCard | undefined {
     return this.own && cardNamed(this.cards, this.own.uid, this.own.host)
@@ -154,7 +176,7 @@ export class PageFeed {
       this.reads++
       const card = this.card()
       if (card) { const root = this.index.rootOf(card); this.board.read([root.uid ?? root.id]) }
-      else if (!this.own) this.board.readBoard()
+      if (this.wholeBoard) this.board.readBoard()
     } catch (error) {
       if (reading !== this.reading) return
       this.failure = isDaemonBooting(error) ? 'The daemon is starting…' : daemonErrorMessage(error)

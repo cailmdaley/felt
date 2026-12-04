@@ -19,6 +19,7 @@
  * `?example=threads&page=thread&f=01KVBR1F9BWBVKF97473PV67K8@umber-workstation` is a thread with every kind of
  * sub-thread; add `&in=rex` for a page in a Rex pane, whose clicks post `/api/v1/go`.
  * `?example=threads&page=thread&f=talk@umber-workstation` is a constitution whose tapestry declares a public page, and `f=talk-notes@…` its twin that does not.
+ * `?example=desk&page=desk` is the Desk page over the busy Desk; add `&f=survey@umber-workstation` for a thread open beside it.
  *
  * The SETTINGS sheet is exercised the same way and is the one surface here
  * that is stateful: the stub keeps an in-memory copy of each host's operator

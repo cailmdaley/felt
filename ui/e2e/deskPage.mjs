@@ -1,0 +1,94 @@
+import assert from 'node:assert/strict'
+import { resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { launchBrowser } from './browser.mjs'
+
+// The Desk alone at its own address: a row's acts under the pointer, acting
+// where they stand; a click opening the thread beside the Desk (or alone,
+// where the two do not fit) and nothing else; another card, a key, a reload,
+// Escape and the browser's back. `DESK_SHOTS=<dir>` saves what it saw.
+const browser = await launchBrowser()
+const url = `${pathToFileURL(resolve('harness-board-dist/index.html')).href}?example=desk&page=desk`
+const shots = process.env.DESK_SHOTS
+try {
+  for (const [name, viewport, touch] of [['desktop', { width: 1440, height: 900 }, false], ['half', { width: 720, height: 900 }, false], ['phone', { width: 390, height: 844 }, true]]) {
+    const context = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch, reducedMotion: 'reduce' })
+    const p = await context.newPage()
+    p.setDefaultTimeout(10000)
+    const errors = []
+    p.on('pageerror', error => errors.push(error.message))
+    const shot = async tag => { if (shots) await p.screenshot({ path: `${shots}/desk-${name}-${tag}.png` }) }
+    const shown = () => new URL(p.url()).searchParams.get('f')
+    const writes = () => p.evaluate(() => window.__harness.requests.filter(r => r.method !== 'GET').map(r => `${new URL(r.url, location.href).pathname} ${JSON.parse(r.body ?? '{}').target ?? ''}`.trim()))
+    const split = () => p.locator('.pg-desk[data-split]').count()
+    await p.goto(url)
+    await p.locator('.kbn-family').first().waitFor()
+
+    const head = p.locator('.kbn-family[data-card-uid="cmbx"] > .kbn-family-head')
+    const strip = head.locator('.kbn-row-acts')
+    if (touch) {
+      assert.equal(await p.locator('.kbn-row-acts:visible').count(), 0, 'where nothing hovers, the ages stay')
+    } else {
+      assert.equal(await strip.isVisible(), false, 'at rest a row shows its age')
+      await head.hover()
+      await strip.waitFor()
+      await shot('hover')
+      const labels = await strip.locator('button').evaluateAll(els => els.map(el => el.getAttribute('aria-label')))
+      assert.match(labels[0], /^Discard/, 'Discard stands farthest from the edge')
+      assert.match(labels.at(-1), /^Close for review/, 'the verb its state wants stands nearest the edge')
+      assert.ok(labels.some(label => /conversation/.test(label)), 'its Console is among them')
+      // Its worker would stop, so the page asks first.
+      await strip.locator('button').last().click()
+      await p.getByRole('dialog').waitFor()
+      await p.keyboard.press('Enter')
+      await p.waitForFunction(() => window.__harness.requests.some(r => /transition/.test(r.url)))
+      assert.equal(await split(), 0, 'an act acts where it stands')
+      assert.equal(shown(), null)
+    }
+    const before = await writes()
+
+    const line = p.locator('.kbn-col-waiting .kbn-family-line').nth(1)
+    const uid = await line.getAttribute('data-card-uid')
+    await (touch ? line.tap() : line.click())
+    await p.locator('.pg-desk-thread .pg-bar-title').filter({ hasText: /\S/ }).waitFor()
+    await shot('split')
+    assert.equal(shown(), `${uid}@umber-workstation`, 'the address names the thread beside the Desk')
+    assert.deepEqual(await writes(), before, 'opening a thread starts nothing')
+    const rail = await p.locator('.pg-desk > .kbn-desk').isVisible()
+    assert.equal(rail, name === 'desktop', 'the Desk stands beside the thread only where both fit')
+    if (rail) {
+      assert.deepEqual(await p.locator('.kbn-col[data-column]:not([hidden])').evaluateAll(els => els.map(el => el.dataset.column)), ['waiting'], 'the Desk narrows to the card\'s column')
+      const other = p.locator('.kbn-col:not([hidden]) .kbn-family-line').nth(3)
+      const next = await other.getAttribute('data-card-uid')
+      await other.click()
+      await p.waitForFunction(slug => document.querySelector('.pg-desk-thread .pg-bar-title')?.textContent === slug, next.split('/').at(-1))
+      assert.equal(shown(), `${next}@umber-workstation`, 'another card takes its place')
+      await p.keyboard.press('j')
+      await p.waitForFunction(was => new URL(location.href).searchParams.get('f') !== was, `${next}@umber-workstation`)
+      const moved = shown()
+      await p.reload()
+      await p.locator('.pg-desk-thread .pg-bar-title').filter({ hasText: /\S/ }).waitFor()
+      assert.equal(shown(), moved, 'a reload keeps the thread beside the Desk')
+      assert.equal(await p.locator('.kbn-col:not([hidden]) .kbn-key-selected').getAttribute('data-card-uid'), moved.split('@')[0], 'its card is selected')
+      await p.keyboard.press('Escape')
+      await p.waitForFunction(() => !document.querySelector('.pg-desk[data-split]'))
+      await shot('back')
+      assert.equal(shown(), null, 'Escape returns to the whole Desk')
+      assert.equal(await p.locator('.kbn-key-selected').getAttribute('data-card-uid'), moved.split('@')[0], 'the card last read is selected')
+      await p.goForward()
+      await p.waitForFunction(() => !!document.querySelector('.pg-desk[data-split]'))
+      await p.locator('.pg-desk-thread .pg-back').click()
+      await p.waitForFunction(() => !document.querySelector('.pg-desk[data-split]'))
+    } else {
+      await p.goBack()
+      await p.waitForFunction(() => !document.querySelector('.pg-desk[data-split]'))
+      assert.equal(shown(), null, 'the browser\'s back returns to the Desk')
+    }
+    assert.equal(await p.locator('.kbn-family').first().isVisible(), true)
+    assert.deepEqual(errors, [])
+    console.log(`PASS desk page (${name})`)
+    await context.close()
+  }
+} finally {
+  await browser.close()
+}
