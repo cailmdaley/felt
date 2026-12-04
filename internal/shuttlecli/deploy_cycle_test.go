@@ -178,7 +178,7 @@ func TestDeployTmuxDisablesCompetingServiceWithoutKillingReplacement(t *testing.
 	write(filepath.Join(bin, "lsof"), "#!/bin/sh\ncat \"$PIDS\"\n")
 	write(filepath.Join(bin, "systemctl"), `#!/bin/sh
 case "$*" in
- *disable*) [ -f "$HOME/.shuttle/heartbeat.stopped" ] || exit 8; echo disabled >> "$EVENTS"; echo 456 > "$PIDS";;
+ *disable*) echo disabled >> "$EVENTS"; echo 456 > "$PIDS";;
  *) exit 0;;
 esac
 `)

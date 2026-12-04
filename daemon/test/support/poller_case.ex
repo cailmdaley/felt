@@ -426,8 +426,8 @@ defmodule Shuttle.Test.PollerCase do
   def heartbeat_file, do: Path.join(Shuttle.Env.get("SHUTTLE_DATA_DIR"), "heartbeat.json")
 
   # A heartbeat that would auto-release on its own, with `fields` merged over:
-  # written 4s ago by an incarnation that had been up half an hour, one boot in
-  # the ring, and no workers recorded.
+  # written 4s ago by a released incarnation that had been up half an hour, one
+  # boot in the ring.
   def write_heartbeat!(fields \\ %{}) do
     now = System.system_time(:millisecond)
     booted_at = now - 1_800_000
@@ -440,11 +440,8 @@ defmodule Shuttle.Test.PollerCase do
           "listen" => Shuttle.listen(),
           "node" => Shuttle.DaemonHeartbeat.node_name(),
           "held" => false,
-          # Not this test VM's pid: these records stand in for a previous VM.
-          "os_pid" => "0",
           "at" => now - 4_000,
           "booted_at" => booted_at,
-          "workers" => [],
           "boots" => [booted_at]
         },
         fields
@@ -462,7 +459,6 @@ defmodule Shuttle.Test.PollerCase do
       poll_interval_ms: 60_000,
       felt_stores: [MockRunner.felt_root()],
       boot_quarantine: true,
-      quarantine_auto_release: true,
       daemon_heartbeat_file: heartbeat_file()
     ]
     |> Keyword.merge(opts)
@@ -516,21 +512,16 @@ defmodule Shuttle.Test.PollerCase do
     snap
   end
 
-  # Kill `poller` hard, then stand its last heartbeat in for a long,
-  # healthy-looking uptime that ended seconds ago, with `fields` merged over.
-  def hard_kill_after_long_run!(poller, fields \\ %{}) do
+  # Stop `poller` (no shutdown code runs, as with any kill), then stand its
+  # last heartbeat in for a long uptime that ended seconds ago.
+  def stop_after_long_run!(poller) do
     ref = Process.monitor(poller)
     Process.exit(poller, :kill)
     assert_receive {:DOWN, ^ref, :process, ^poller, :killed}
 
     {:ok, hb} = DaemonHeartbeat.read(heartbeat_file())
     now = System.system_time(:millisecond)
-
-    record =
-      hb
-      |> Map.merge(%{"at" => now - 4_000, "booted_at" => now - 1_800_000})
-      |> Map.merge(fields)
-
+    record = Map.merge(hb, %{"at" => now - 4_000, "booted_at" => now - 1_800_000})
     File.write!(heartbeat_file(), Jason.encode!(record))
   end
 
@@ -560,8 +551,6 @@ defmodule Shuttle.Test.PollerCase do
         end)
         |> write_heartbeat!()
     end
-
-    if row[:stop_marker], do: :ok = DaemonHeartbeat.mark_stopped(heartbeat_file())
   end
 
   # A CLI level the daemon does not expect.

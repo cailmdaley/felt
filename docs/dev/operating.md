@@ -178,17 +178,13 @@ Dispatch sanity ladder:
    active/idle state? → fiber is well-formed and the offline walker sees it.
 2. `shuttle snapshot` lists it under `eligible[]`? → daemon dispatched.
 3. Fiber is `active` but sitting in `pending_launch`? → the daemon restarted
-   and the boot quarantine is armed for fresh autonomous work.
-   Workers already owned by the daemon remain eligible for recovery; quiet
-   workers restore without a new prompt, while workers whose turn was still
-   active resume with a continuation prompt. `shuttle daemon release` allows
-   fresh work. Check this before
-   reaching for `make restart` — a restart *re-arms* the quarantine. (On a host
-   that opted in with host.json `"quarantine_auto_release": true`, a released
-   daemon killed hard and back within seconds, releases itself when the previous
-   daemon had been released and the churn guard passes;
-   the boot log line `boot quarantine auto-released (…)` or `boot quarantine
-   held (…)` says which happened and why.)
+   and its boot quarantine held: the heartbeat showed a crash loop, a hold
+   nobody lifted, or nothing at all (a first boot). A restart after a healthy
+   run releases itself. Workers already owned by the daemon remain eligible for
+   recovery; quiet workers restore without a new prompt, while workers whose
+   turn was still active resume with a continuation prompt. The boot log line
+   `boot quarantine auto-released (…)` or `boot quarantine held (…)` says which
+   happened and why; `shuttle daemon release` allows fresh work.
 4. Fiber is `active` and armed, but in neither `eligible[]` nor
    `pending_launch`, and the snapshot's `claimed_count` equals
    `max_concurrent`? → the host is at its worker cap and the fiber launches

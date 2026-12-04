@@ -200,8 +200,7 @@ func runLauncherRestart(t *testing.T, supervisor string, selectedOwner ...string
 		t.Fatal(err)
 	}
 	calls := filepath.Join(root, "tmux-calls")
-	marker := filepath.Join(dataDir, "heartbeat.stopped")
-	tmux := "#!/bin/sh\ncase \"$*\" in *kill-session*) [ -f \"$SHUTTLE_TEST_MARKER\" ] && echo marker-before-kill >> \"$SHUTTLE_TEST_CALLS\" ;; esac\nprintf '%s\\n' \"$*\" >> \"$SHUTTLE_TEST_CALLS\"\n"
+	tmux := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$SHUTTLE_TEST_CALLS\"\n"
 	if err := os.WriteFile(filepath.Join(fakeBin, "tmux"), []byte(tmux), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +229,6 @@ respawn_launcher_restart_cmd "$CHECKOUT" "${SHUTTLE_TEST_OWNER:-}" | /bin/bash
 		"PATH="+fakeBin+string(os.PathListSeparator)+"/usr/bin:/bin",
 		"CHECKOUT="+checkout,
 		"SHUTTLE_TEST_DATA_DIR="+dataDir,
-		"SHUTTLE_TEST_MARKER="+marker,
 		"SHUTTLE_TEST_CALLS="+calls,
 		"SHUTTLE_TEST_SUPERVISOR="+supervisor,
 		"SHUTTLE_TEST_SUPERVISOR_CALLS="+supervisorLog,
@@ -253,14 +251,14 @@ respawn_launcher_restart_cmd "$CHECKOUT" "${SHUTTLE_TEST_OWNER:-}" | /bin/bash
 	return home, freshLauncher, string(tmuxLog), string(supervisorOut)
 }
 
-func TestDeployRestartInstallsFreshLauncherAndMarksBeforeKillingLoop(t *testing.T) {
+func TestDeployRestartInstallsFreshLauncherAndRelaunchesTheLoop(t *testing.T) {
 	t.Parallel()
 	home, _, got, supervisorCalls := runLauncherRestart(t, "")
 	if got == "" {
 		t.Fatal("tmux was not called")
 	}
-	if !strings.Contains(got, "marker-before-kill") || !strings.Contains(got, filepath.Join(home, ".local", "bin", "shuttle-launch")+"' --loop") {
-		t.Fatalf("loop restart did not mark before killing and relaunch through the installed script: %s", got)
+	if !strings.Contains(got, "kill-session") || !strings.Contains(got, filepath.Join(home, ".local", "bin", "shuttle-launch")+"' --loop") {
+		t.Fatalf("loop restart did not kill the old loop and relaunch through the installed script: %s", got)
 	}
 	if supervisorCalls != "" {
 		t.Fatalf("an unsupervised host touched a supervisor: %s", supervisorCalls)

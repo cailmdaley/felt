@@ -160,9 +160,10 @@ For daemon Elixir/OTP changes, read the `practices/elixir` felt practice (`felt 
 - **No tag predicate for dispatch — two gates, both explicit.** A fiber is
   Shuttle-managed iff it carries a `shuttle:` block. It dispatches iff (1) its
   felt `status` is `active` and (2) fresh autonomous work is not held by the
-  boot quarantine. Every boot holds fresh launches in `pending_launch` until
-  `shuttle daemon release` (an opted-in host may release itself after a proven
-  hard-kill bounce, never after an asked-for restart); workers that were running
+  boot quarantine. Every boot holds fresh launches in `pending_launch` until the
+  daemon's heartbeat shows the incarnation before it was healthy and released
+  (a deploy, restart, hard kill or reboot releases by itself; a crash loop or a
+  missing heartbeat waits for `shuttle daemon release`); workers that were running
   restore without it, due standing occurrences and due pulse ticks keep their
   scheduled authorization, and force-dispatch bypasses it. There is no `enabled` flag.
   Tags are free-form qualitative noticings. Details:
@@ -224,8 +225,8 @@ makes `mkdir`/`TempDir` `0775` unless `0700` is enforced explicitly; Linux
 `TIME_WAIT`/orphaned rows; socket ancestry checks walk every component literally
 with `lstat` rather than resolving symlinks first; and macOS ACL `delete_child`
 is invisible in POSIX mode bits.
-Ask the human before running `shuttle daemon release` after an unexpected or
-out-of-band restart that parked workers in boot quarantine.
+A boot quarantine that held after a crash loop is the human's to release: ask
+before running `shuttle daemon release` there.
 Source builds require Go, Elixir/OTP, Node/npm, and Python 3 on each host.
 Python 3 publishes the release symlink atomically.
 To cycle a supervised daemon directly, use
@@ -272,9 +273,9 @@ no other job.
 ### Deploying
 
 Restarting the daemon preserves terminal workers: the terminal backend owns
-their processes, while Shuttle owns their watchers. Every daemon cycle arms the
-boot quarantine, and a daemon route change ships with its matching UI
-(`make build` builds both).
+their processes, while Shuttle owns their watchers. A daemon cycle after a
+healthy run releases its own boot quarantine, and a daemon route change ships
+with its matching UI (`make build` builds both).
 
 A worker deploys its own verified change with `bin/shuttle-deploy`
 (see [Landing changes](#landing-changes)):

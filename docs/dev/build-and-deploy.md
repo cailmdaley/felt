@@ -358,7 +358,7 @@ The check needs `lsof`; an unreachable manager, missing inspection tool, stale u
 Installation resolves the service's endpoint from the manager's environment, the host configuration, and the rendered port, not a caller-only `SHUTTLE_LISTEN` override.
 Systemd drop-ins are refused because they can change that environment; move their settings into supported install options or `host.json` before refreshing.
 A live tmux loop must be stopped before installing a service instead.
-Refresh writes the stop marker in the service's resolved data directory and cycles only the target manager's service, never every process using the same release.
+Refresh cycles only the target manager's service, never every process using the same release.
 
 `shuttle daemon start` and `install` share an atomic endpoint claim that covers the pre-listen window.
 The claim follows the foreground process across `exec` until it dies; installation hands its claim only to the target manager's verified new main process.
@@ -372,16 +372,10 @@ What each host builds and what it is shipped is set out in
 [what is built where](#what-is-built-where).
 An autonomous worker should deploy a built, tested, independently reviewed change.
 Restarting briefly interrupts the API and board; existing tmux workers keep running.
-Every daemon cycle quarantines fresh launches until `shuttle daemon release`:
-workers that were running restore without that gate.
-the cycle touches `$SHUTTLE_DATA_DIR/heartbeat.stopped` on the target host and
-then stops the daemon with SIGTERM (whose shutdown touches the marker again), so
-the rebuilt daemon sees a graceful stop and holds. Only on a host that opts in
-(host.json `"quarantine_auto_release": true`) does a daemon killed hard, and back
-within the heartbeat window, with no churn and its previous
-incarnation already released, release itself. Restarting the tmux respawn loop
-with `bin/shuttle-launch` touches the same marker before it kills the old
-session (see
+Every daemon cycle boots quarantined and releases itself when the incarnation
+before it was healthy and released; workers that were running restore either
+way. The deploy helper also releases the verified fresh daemon, which covers a
+first install (see
 [the boot quarantine](../shuttle/lifecycle.md#boot-quarantine)).
 
 Confirm `git_short_sha` flipped and `/api/v1/version` reports `ready: true`; if

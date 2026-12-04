@@ -473,12 +473,11 @@ build_checkout_cmd() {
 # resolves: its unix socket on a shared or exposed host, loopback TCP
 # otherwise. Both `felt` and `shuttle` must be on PATH; an error from the host
 # command stops the snippet rather than silently choosing another listener.
-# The prelude sets `sock`, `port`, `base`, and the daemon data directory `dd`.
+# The prelude sets `sock`, `port` and `base`.
 listen_prelude() {
-  printf '%s' 'l=; dd=; command -v felt >/dev/null 2>&1 || { echo "felt is not on PATH" >&2; exit 3; }; '
+  printf '%s' 'l=; command -v felt >/dev/null 2>&1 || { echo "felt is not on PATH" >&2; exit 3; }; '
   printf '%s' 'command -v shuttle >/dev/null 2>&1 || { echo "shuttle is not on PATH" >&2; exit 3; }; '
   printf '%s' 'out=$(shuttle host --json 2>&1) || { echo "cannot resolve the daemon listen address: $out" >&2; exit 3; }; '
-  printf '%s' 'dd=$(printf "%s\n" "$out" | sed -n '"'"'s/.*"data_dir": *"\([^"]*\)".*/\1/p'"'"' | head -n 1); '
   printf '%s' 'l=$(printf "%s\n" "$out" | sed -n '"'"'s/.*"listen": *"\([^"]*\)".*/\1/p'"'"' | head -n 1); '
   printf '%s' 'sock=; port=4000; '
   printf '%s' 'case "$l" in unix://*) sock="${l#unix://}";; tcp://127.0.0.1:*) port="${l##*:}";; esac; '
@@ -508,13 +507,9 @@ SH
 }
 
 # Kill the daemon's listener; the host's supervisor restarts it.
-# The snippet runs on the target host, and touches the daemon's stop
-# marker there before the SIGTERM, so the rebuilt daemon's boot quarantine holds
-# (Shuttle.DaemonHeartbeat). The marker lives in the data directory that host's
-# `shuttle host --json` reports, else the plain $SHUTTLE_DATA_DIR expansion.
+# The snippet runs on the target host.
 daemon_kill() {
   listen_prelude
-  printf '%s' 'touch "${dd:-${SHUTTLE_DATA_DIR:-$HOME/.shuttle}}/heartbeat.stopped" 2>/dev/null; '
   printf 'pids=$(%s || true); ' "$(daemon_listener_cmd)"
   # When switching away from a competing service, signal only the listener
   # observed before that service stopped, never its replacement from the loop.
@@ -945,12 +940,10 @@ remote_host_cycle() { # Deployed checkout, previous release root; runs on its ow
 install -m 755 $(shell_quote "$checkout/bin/shuttle-launch") \"\$HOME/.local/bin/shuttle-launch\"
 $(listen_prelude)
 cycle_listener_pids=\$($(daemon_listener_cmd) || true)
-touch \"\${dd:-\${SHUTTLE_DATA_DIR:-\$HOME/.shuttle}}/heartbeat.stopped\"
 $(disable_competing_supervisors_cmd)
 $(daemon_kill)"
   else
     cycle="set -eu; $(listen_prelude)
-touch \"\${dd:-\${SHUTTLE_DATA_DIR:-\$HOME/.shuttle}}/heartbeat.stopped\"
 $(respawn_launcher_restart_cmd "$checkout" "$supervisor")"
     # An unsupervised listener needs stopping before a new owner can start.
     [ "$supervisor" != 0 ] || cycle="set -eu; $(daemon_kill)

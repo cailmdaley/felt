@@ -146,9 +146,6 @@ exit 0
 	if err != nil {
 		t.Fatalf("recovery launch failed: %v\n%s", err, out)
 	}
-	if _, err := os.Stat(filepath.Join(home, ".shuttle", "heartbeat.stopped")); !os.IsNotExist(err) {
-		t.Fatalf("recovery wrote stop marker: stat err=%v", err)
-	}
 	calls, err := os.ReadFile(filepath.Join(root, "calls"))
 	if err != nil {
 		t.Fatal(err)

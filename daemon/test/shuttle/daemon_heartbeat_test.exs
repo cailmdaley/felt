@@ -20,7 +20,7 @@ defmodule Shuttle.DaemonHeartbeatTest do
     end
   end
 
-  describe "writing and the stop marker" do
+  describe "writing" do
     test "steady-state writes don't walk parent directories", %{path: path} do
       :ok = DaemonHeartbeat.write(path, booted_at: 1)
       session = :trace.session_create(:heartbeat_dirs, self(), [])
@@ -48,32 +48,17 @@ defmodule Shuttle.DaemonHeartbeatTest do
     end
 
     test "write_async writes the record", %{path: path} do
-      pid = DaemonHeartbeat.write_async(path, booted_at: 1, workers: ["a"])
+      pid = DaemonHeartbeat.write_async(path, booted_at: 1, held: false, boots: [1])
       assert is_pid(pid)
       assert wait_for(fn -> match?({:ok, _}, DaemonHeartbeat.read(path)) end)
-      assert {:ok, %{"workers" => ["a"]}} = DaemonHeartbeat.read(path)
-    end
-
-    test "mark_stopped touches heartbeat.stopped beside the heartbeat and keeps the heartbeat",
-         %{path: path} do
-      :ok = DaemonHeartbeat.write(path, booted_at: 1)
-      assert DaemonHeartbeat.stopped_at_s(path) == nil
-
-      before = System.os_time(:second)
-      :ok = DaemonHeartbeat.mark_stopped(path)
-
-      assert DaemonHeartbeat.stop_marker_path(path) ==
-               Path.join(Path.dirname(path), "heartbeat.stopped")
-
-      assert DaemonHeartbeat.stopped_at_s(path) >= before
-      assert File.exists?(path)
+      assert {:ok, %{"held" => false, "boots" => [1]}} = DaemonHeartbeat.read(path)
     end
   end
 
   # ── verdict ──
   #
   # A heartbeat that releases on its own, judged at `@now`: written 4s ago by
-  # an incarnation up half an hour, one boot in the ring, no workers.
+  # a released incarnation up half an hour, one boot in the ring.
   @now 1_800_000_000_000
 
   defp hb(fields \\ %{}) do
@@ -87,10 +72,8 @@ defmodule Shuttle.DaemonHeartbeatTest do
          "host" => "fleet-host",
          "node" => "login01",
          "held" => false,
-         "os_pid" => "111",
          "at" => @now - 4_000,
          "booted_at" => booted_at,
-         "workers" => [],
          "boots" => [booted_at]
        },
        fields
@@ -103,10 +86,8 @@ defmodule Shuttle.DaemonHeartbeatTest do
       Map.merge(
         %{
           now_ms: @now,
-          live: [],
           host: "fleet-host",
           node: "login01",
-          os_pid: "222",
           listen: "tcp://127.0.0.1:4101"
         },
         observed
@@ -164,23 +145,6 @@ defmodule Shuttle.DaemonHeartbeatTest do
       assert {:hold, _} = judge({:ok, Map.delete(record, "held")})
     end
 
-    test "a stop marker from the writer's boot second or later holds; an older one does not" do
-      {:ok, record} = hb()
-      boot_s = div(record["booted_at"], 1000)
-      assert {:hold, reason} = judge(hb(), %{stopped_at_s: boot_s})
-      assert reason =~ "stopped gracefully"
-      assert {:hold, _} = judge(hb(), %{stopped_at_s: boot_s + 600})
-      assert {:release, _} = judge(hb(), %{stopped_at_s: boot_s - 1})
-      assert {:release, _} = judge(hb(), %{stopped_at_s: nil})
-    end
-
-    test "a heartbeat from this same VM (a Poller restart), or with no pid, holds" do
-      assert {:hold, reason} = judge(hb(), %{os_pid: "111"})
-      assert reason =~ "Poller restart"
-      {:ok, record} = hb()
-      assert {:hold, _} = judge({:ok, Map.delete(record, "os_pid")})
-    end
-
     test "a heartbeat stamped with another host id holds" do
       assert {:hold, _} = judge(hb(), %{host: "other-host"})
     end
@@ -203,33 +167,12 @@ defmodule Shuttle.DaemonHeartbeatTest do
       assert reason =~ "crash loop"
     end
 
-    test "freshness is symmetric: within ±60_000ms releases, beyond holds" do
-      # A heartbeat from the future is a clock step, not evidence; the grace
-      # bounds it the same way as one from the past.
-      assert {:release, _} = judge(hb(%{"at" => @now - 60_000}))
-      assert {:hold, _} = judge(hb(%{"at" => @now - 60_001}))
+    test "how long ago the previous incarnation stopped does not matter" do
+      # A deploy seconds ago, a laptop back from a night off, a login node
+      # back after maintenance: a healthy, released run releases either way.
+      day_ago = @now - 86_400_000
+      assert {:release, _} = judge(hb(%{"at" => day_ago, "booted_at" => day_ago - 1_800_000}))
       assert {:release, _} = judge(hb(%{"at" => @now + 60_000}))
-      assert {:hold, reason} = judge(hb(%{"at" => @now + 60_001}))
-      assert reason =~ "-60001ms old"
-    end
-
-    test "a fast crash releases even when recorded terminal or app workers are gone" do
-      assert {:release, _} = judge(hb(%{"workers" => ["a", "c"]}), %{live: ["a"]})
-      assert {:release, _} = judge(hb(%{"workers" => ["a", "b"]}), %{live: [], app: ["b"]})
-    end
-
-    test "a heartbeat written before this machine booted holds" do
-      assert {:hold, reason} = judge(hb(), %{machine_booted_at_ms: @now - 1_000})
-      assert reason =~ "machine's boot"
-      assert {:release, _} = judge(hb(), %{machine_booted_at_ms: @now - 86_400_000})
-      assert {:release, _} = judge(hb(), %{machine_booted_at_ms: nil})
-    end
-
-    test "machine_booted_at_ms reads a plausible btime where /proc/stat exists" do
-      case DaemonHeartbeat.machine_booted_at_ms() do
-        nil -> refute File.exists?("/proc/stat")
-        ms -> assert ms > 0 and ms < System.system_time(:millisecond)
-      end
     end
 
     test "boots older than the window do not count" do

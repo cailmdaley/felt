@@ -146,10 +146,8 @@ if [ "${1:-}" = "--loop" ]; then
     # bound-but-booting version response as alive. Start also refuses live
     # listeners; this probe keeps the loop quiet while it stands down.
     # A booting listener is re-probed after five seconds; a
-    # ready daemon is re-probed every 30 seconds, inside the daemon's 60-second
-    # heartbeat grace, so a daemon killed while this loop stands down is back
-    # soon enough to count as a fast bounce rather than re-arming the boot
-    # quarantine. An absent listener starts.
+    # ready daemon is re-probed every 30 seconds, so a daemon killed while this
+    # loop stands down is back within half a minute. An absent listener starts.
     if status=$(SHUTTLE_RELEASE="$SHUTTLE_RELEASE" shuttle daemon status 2>/dev/null); then
       if printf '%s\n' "$status" | grep -Eq '"ready"[[:space:]]*:[[:space:]]*false([,}])'; then
         echo "[respawn] $(date '+%Y-%m-%dT%H:%M:%S%z') daemon is bound but still booting; checking again in 5s" | tee -a "$LOG" >&2
@@ -179,7 +177,7 @@ fi
 
 # Recovery is requested by another daemon after it has found this user's BEAM
 # process absent. Recheck the configured endpoint and ask an installed owner to
-# start itself without a stop signal or stop marker. A race with another start
+# start itself without a stop signal. A race with another start
 # remains safe because `shuttle daemon start` holds the endpoint claim.
 if [ "${1:-}" = "--recover" ]; then
   if shuttle daemon status >/dev/null 2>&1; then
@@ -268,20 +266,7 @@ esac
 # Clear this session from both tmux sockets before creating it on the default
 # socket. A competing shuttle-daemon session could otherwise bind :4000 first.
 # The commands are sequential so a miss on one socket doesn't short-circuit the other.
-#
-# Killing the session SIGHUPs the daemon, which dies without running its
-# shutdown (no init:stop), so mark the stop as asked-for first: the stop marker
-# tells the next boot to hold its quarantine (Shuttle.DaemonHeartbeat). It
-# lives in the data directory `shuttle host --json` reports as data_dir
-# ($SHUTTLE_DATA_DIR trimmed, a leading ~ expanded, as the daemon resolves it);
-# without a shuttle CLI that reports it, the plain expansion. A missing data
-# dir means no daemon has run here, and the touch just fails.
-data_dir=""
-if command -v shuttle >/dev/null 2>&1; then
-  data_dir=$(SHUTTLE_RELEASE="$SHUTTLE_RELEASE" shuttle host --json 2>/dev/null | sed -n 's/.*"data_dir": *"\([^"]*\)".*/\1/p' | head -n 1)
-fi
 if [ "$RECOVERY" -eq 0 ]; then
-  touch "${data_dir:-${SHUTTLE_DATA_DIR:-$HOME/.shuttle}}/heartbeat.stopped" 2>/dev/null
   tmux -S "$HOME/.shuttle/tmux.sock" kill-session -t "$SESSION" 2>/dev/null
   tmux kill-session -t "$SESSION" 2>/dev/null
 fi

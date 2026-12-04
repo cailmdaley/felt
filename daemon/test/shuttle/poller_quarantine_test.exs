@@ -1,14 +1,13 @@
 defmodule Shuttle.PollerQuarantineTest do
   # The Poller: the boot quarantine, the daemon heartbeat and the contract gate.
   #
-  # Auto-release: a kernel that kills the beam on a CPU rlimit is not a human
-  # asking for a hold, but every (re)start arms the quarantine.
+  # Auto-release: every (re)start arms the quarantine, and
   # `Shuttle.DaemonHeartbeat` gives the daemon evidence about its previous
-  # incarnation, and `Poller.init/1` releases the hold iff that evidence proves
-  # a fast bounce: a fresh heartbeat, the recorded workers still live by this
-  # daemon's own adoption, and no crash loop. Everything else (a real gap, a
-  # loop, a missing or garbage file, a contract skew) still holds. These tests
-  # are the boundary in both directions.
+  # incarnation. The Poller releases the hold once adoption completes iff that
+  # incarnation was this daemon's own, released, and no crash loop. Everything
+  # else (a loop, a hold nobody lifted, a missing or garbage file) holds, and a
+  # contract skew parks on its own. These tests are the boundary in both
+  # directions.
   #
   # The contract gate: `Poller.init/1` shells `shuttle contract` once and
   # compares it to `Shuttle.Contract.expected_level/0`. A mismatch or an
@@ -332,16 +331,17 @@ defmodule Shuttle.PollerQuarantineTest do
     refute Map.has_key?(Poller.parked_index(poller), fiber_id)
   end
 
-  test "a fast bounce with its workers still alive auto-releases the boot quarantine" do
-    # The whole point: the daemon was killed seconds ago, its worker is still in
-    # tmux and gets adopted, so the fresh candidate launches without a human.
+  test "a restart after a healthy, released run auto-releases and adopts the live workers" do
+    # A deploy, `make restart`, a supervisor bounce or a hard kill: the daemon
+    # that ran before was released and lived long, so its worker is adopted
+    # and the fresh candidate launches without a human.
     live_id = "tests/hb-live"
     session = FiberUid.session(live_id)
     MockRunner.set_shuttle(live_id, oneshot_shuttle())
     MockRunner.add_tmux_session(session)
 
     fresh_id = fresh_candidate!("tests/hb-fresh")
-    write_heartbeat!(%{"workers" => [FiberUid.for(live_id)]})
+    write_heartbeat!()
 
     {:ok, poller} = start_quarantined_poller!(:test_poller_hb_fast_bounce)
     # Nudge a cycle rather than relying on the boot tick alone, and nudge it
@@ -358,32 +358,47 @@ defmodule Shuttle.PollerQuarantineTest do
     assert snap.pending_launch == []
   end
 
-  test "a fast crash with dead recorded workers releases fresh work" do
-    fresh_id = fresh_candidate!("tests/hb-dead-workers")
-    write_heartbeat!(%{"workers" => ["tests/hb-ghost"]})
-    {:ok, poller} = start_quarantined_poller!(:test_poller_hb_dead_workers)
-    sync_poll_cycle!(poller)
-    assert_launched!(fresh_id)
-    refute hb_snapshot(poller).boot_quarantine
-  end
+  test "a restart after a long outage or a reboot auto-releases" do
+    # The previous incarnation was healthy and released; how long the daemon
+    # was down says nothing about whether it will crash again.
+    fresh_id = fresh_candidate!("tests/hb-outage")
+    day_ago = System.system_time(:millisecond) - 86_400_000
+    write_heartbeat!(%{"at" => day_ago, "booted_at" => day_ago - 1_800_000, "boots" => []})
 
-  test "an idle fast bounce (no workers recorded) auto-releases" do
-    # Nothing was running and the previous incarnation had been released, so
-    # an empty recorded set is continuous.
-    fresh_id = fresh_candidate!("tests/hb-idle")
-    write_heartbeat!()
-
-    {:ok, poller} = start_quarantined_poller!(:test_poller_hb_idle)
+    {:ok, poller} = start_quarantined_poller!(:test_poller_hb_outage)
     sync_poll_cycle!(poller)
 
     assert_launched!(fresh_id)
     assert hb_snapshot(poller).boot_quarantine == false
   end
 
-  test "an unreleased hold survives a hard kill (a held incarnation's heartbeat never releases)" do
-    # The laundering case: an incarnation boots held (after an outage or a
-    # deploy) and nobody releases it. It keeps writing fresh heartbeats with no
-    # workers, since nothing dispatches while held. A hard kill after a long run
+  test "a restart round trip through a real Poller releases: stop, start, dispatch" do
+    # The first incarnation boots with no heartbeat (held), is released by a
+    # human and runs; the second needs nobody.
+    fiber_id = fresh_candidate!("tests/hb-round-trip")
+    {:ok, first} = start_quarantined_poller!(:test_poller_hb_restart_1)
+    assert :ok = Poller.release_boot_quarantine(first)
+
+    assert_eventually(fn ->
+      assert {:ok, %{"held" => false}} = DaemonHeartbeat.read(heartbeat_file())
+    end)
+
+    stop_after_long_run!(first)
+
+    MockRunner.reset()
+    fresh_candidate!(fiber_id)
+
+    {:ok, second} = start_quarantined_poller!(:test_poller_hb_restart_2)
+    sync_poll_cycle!(second)
+
+    assert_launched!(fiber_id)
+    assert hb_snapshot(second).boot_quarantine == false
+  end
+
+  test "an unreleased hold survives a restart (a held incarnation's heartbeat never releases)" do
+    # The laundering case: an incarnation boots held (a crash loop, a first
+    # boot) and nobody releases it. It keeps writing heartbeats with no
+    # workers, since nothing dispatches while held. A restart after a long run
     # must not turn that into a release of the work it was holding back.
     fiber_id = fresh_candidate!("tests/hb-launder")
     refute File.exists?(heartbeat_file())
@@ -394,8 +409,7 @@ defmodule Shuttle.PollerQuarantineTest do
       assert {:ok, %{"held" => true}} = DaemonHeartbeat.read(heartbeat_file())
     end)
 
-    # A different VM, so the pid check is not what holds here.
-    hard_kill_after_long_run!(first, %{"os_pid" => "0"})
+    stop_after_long_run!(first)
 
     {:ok, second} = start_quarantined_poller!(:test_poller_hb_launder_2)
     send(second, :run_poll_cycle)
@@ -403,48 +417,75 @@ defmodule Shuttle.PollerQuarantineTest do
     assert_held!(second, fiber_id)
   end
 
-  test "work parked behind a contract skew survives a human release and a hard kill" do
-    # The quarantine was released by a human, but the skew kept parking fresh
-    # work, so the incarnation was still holding it back. Once the CLI is fixed
-    # the next boot must not release that backlog on a hard kill.
-    MockRunner.set_contract_level(Integer.to_string(skewed_contract_level()))
-    fiber_id = fresh_candidate!("tests/hb-skew-release")
-    {:ok, first} = start_quarantined_poller!(:test_poller_hb_skew_release_1)
-    assert :ok = Poller.release_boot_quarantine(first)
+  test "a boot that cannot record itself in the heartbeat holds" do
+    # The crash-loop brake counts boots from the ring on disk. A daemon that
+    # cannot write would judge the same healthy record on every restart and
+    # never count its own crashes, so it holds instead.
+    fiber_id = fresh_candidate!("tests/hb-unwritable")
+    write_heartbeat!()
+    # The record stays readable; its write-temp path is a directory.
+    File.mkdir_p!(heartbeat_file() <> ".tmp/blocked")
 
-    assert_eventually(fn ->
-      assert {:ok, %{"held" => true}} = DaemonHeartbeat.read(heartbeat_file())
-    end)
+    {:ok, poller} = start_quarantined_poller!(:test_poller_hb_unwritable)
+    send(poller, :run_poll_cycle)
 
-    hard_kill_after_long_run!(first, %{"os_pid" => "0"})
-
-    MockRunner.set_contract_level(Integer.to_string(Shuttle.Contract.expected_level()))
-    {:ok, second} = start_quarantined_poller!(:test_poller_hb_skew_release_2)
-    send(second, :run_poll_cycle)
-
-    assert_held!(second, fiber_id)
+    assert_held!(poller, fiber_id)
   end
 
-  test "a Poller restart inside a live VM holds, even after a human release" do
-    # No hard kill happened: the supervisor restarted the Poller. The record
-    # is released, fresh and long-run, but its OS pid is this VM's.
-    fiber_id = fresh_candidate!("tests/hb-poller-restart")
-    {:ok, first} = start_quarantined_poller!(:test_poller_hb_restart_1)
-    assert :ok = Poller.release_boot_quarantine(first)
+  test "a contract skew parks fresh work on its own and does not pin the quarantine" do
+    # The verdict releases the quarantine; the skew still parks the fresh
+    # candidate, naming itself. A released incarnation that ran skewed leaves
+    # a released record, so once the CLI matches, the next boot dispatches.
+    MockRunner.set_contract_level(Integer.to_string(skewed_contract_level()))
+    fiber_id = fresh_candidate!("tests/hb-skew")
+    write_heartbeat!()
+
+    {:ok, first} = start_quarantined_poller!(:test_poller_hb_skew_1)
+    sync_poll_cycle!(first)
+
+    assert_eventually(fn ->
+      assert [%{fiber_id: ^fiber_id, reason: reason}] = hb_snapshot(first).pending_launch
+      assert reason =~ ~r/\Acontract skew — /
+    end)
+
+    snap = hb_snapshot(first)
+    assert snap.boot_quarantine == false
+    assert snap.contract.ok == false
 
     assert_eventually(fn ->
       assert {:ok, %{"held" => false}} = DaemonHeartbeat.read(heartbeat_file())
     end)
 
-    hard_kill_after_long_run!(first)
+    stop_after_long_run!(first)
 
     MockRunner.reset()
     fresh_candidate!(fiber_id)
+    {:ok, second} = start_quarantined_poller!(:test_poller_hb_skew_2)
+    sync_poll_cycle!(second)
 
-    {:ok, second} = start_quarantined_poller!(:test_poller_hb_restart_2)
-    send(second, :run_poll_cycle)
+    assert_launched!(fiber_id)
+  end
 
-    assert_held!(second, fiber_id)
+  test "a deferred adoption applies the boot verdict when it completes" do
+    # The boot's tmux scan was unknown, so the daemon had not established its
+    # live workers and the verdict waited. The first healthy poll completes
+    # adoption and releases.
+    MockRunner.set_tmux_server_missing(true)
+    MockRunner.set_ps_result({"ps: boom", 1})
+    fiber_id = fresh_candidate!("tests/hb-deferred")
+    write_heartbeat!()
+
+    {:ok, poller} = start_quarantined_poller!(:test_poller_hb_deferred)
+    sync_poll_cycle!(poller)
+    assert_held!(poller, fiber_id)
+
+    MockRunner.set_tmux_server_missing(false)
+    MockRunner.set_ps_result({"", 0})
+    sync_poll_cycle!(poller)
+    sync_poll_cycle!(poller)
+
+    assert_launched!(fiber_id)
+    assert hb_snapshot(poller).boot_quarantine == false
   end
 
   test "a Poller heartbeat round trips into release evidence for its listener" do
@@ -472,8 +513,7 @@ defmodule Shuttle.PollerQuarantineTest do
                now_ms: System.system_time(:millisecond),
                listen: Shuttle.listen(),
                host: state.own_host_id,
-               node: DaemonHeartbeat.node_name(),
-               os_pid: "next-vm"
+               node: DaemonHeartbeat.node_name()
              })
   end
 
@@ -501,13 +541,13 @@ defmodule Shuttle.PollerQuarantineTest do
     end)
   end
 
-  # Every way the evidence can fall short of a fast bounce, one row each, all
+  # Every way the evidence can fall short of a healthy run, one row each, all
   # judged by the same act and the same observables (`assert_held!/2`, then
   # the parked row's reason, the contract verdict and whether the boot scan
   # completed). A row arranges only what differs from a releasable boot: the
   # `heartbeat` on disk (fields merged over `write_heartbeat!/1`'s, with times
-  # given as ms before now; `:missing`; or a raw `{:body, _}`), a stop marker
-  # beside it, the Poller's own options, and what the runner reports. Its
+  # given as ms before now; `:missing`; or a raw `{:body, _}`), the Poller's
+  # own options, and what the runner reports. Its
   # `expect` overrides `@held_expectations` where it differs from a plain hold.
   @held_expectations [
     reason: ~r/\Aboot quarantine — awaiting release\z/,
@@ -516,17 +556,9 @@ defmodule Shuttle.PollerQuarantineTest do
   ]
 
   @unreleasable_boots [
-    # A deploy or operator restart: fresh, released, long-run — everything a
-    # hard kill would look like, except the stop marker its SIGTERM left.
-    {"a gracefully stopped previous incarnation (stop marker)", stop_marker: true},
-    {"a host that has not opted in, even on a provable hard-kill bounce",
-     poller: [quarantine_auto_release: false]},
-    # Five minutes of silence: far past the 60s grace, so the daemon has no
-    # evidence the gap was short.
-    {"a stale heartbeat (a real outage)", heartbeat: %{"at" => 300_000}},
-    # The case freshness CANNOT catch: a daemon dying every few seconds has a
-    # heartbeat that is always fresh. The recorded boot time is what exposes it.
-    {"a crash loop (fresh heartbeat, short-lived previous incarnation)",
+    # A daemon dying every few seconds. The recorded boot time is what
+    # exposes it.
+    {"a crash loop (short-lived previous incarnation)",
      heartbeat: %{"at" => 2_000, "booted_at" => 12_000, "boots" => [12_000]}},
     # The coarse brake: every incarnation lived just past the healthy-run
     # threshold, so the per-incarnation check passes — but the daemon has come
@@ -538,25 +570,19 @@ defmodule Shuttle.PollerQuarantineTest do
        "booted_at" => 103_000,
        "boots" => [403_000, 303_000, 203_000, 103_000]
      }},
-    {"a missing heartbeat file (fail closed)", heartbeat: :missing},
+    {"a missing heartbeat file (a first boot)", heartbeat: :missing},
     # A kill mid-write is exactly what this daemon is exposed to, so the parse
     # has to survive garbage — and a file that says the right keys with the
     # wrong types is no better evidence than one that says nothing.
     {"a truncated heartbeat file", heartbeat: {:body, ~s({"v":1,"at":17)}},
     {"a heartbeat that is not an object", heartbeat: {:body, ~s(["at", 17])}},
     {"a heartbeat with the right keys of the wrong types",
-     heartbeat: {:body, ~s({"v":1,"at":"soon","booted_at":null,"workers":"nope"})}},
+     heartbeat: {:body, ~s({"v":1,"at":"soon","booted_at":null,"boots":"nope"})}},
     {"an empty heartbeat file", heartbeat: {:body, ""}},
-    # An empty recorded set is vacuously continuous, so the verdict alone would
-    # release. It must not: without a completed adoption scan the daemon has not
-    # observed what is live, and the `adopted?` guard fails the release closed.
+    # Without a completed adoption scan the daemon has not observed what is
+    # live, so the verdict waits for one.
     {"a boot whose tmux scan is unknown",
-     runner: [tmux_server_missing: true, ps_fails: true], expect: [adopted?: false]},
-    # Skew has no release endpoint by design: every shelled write is suspect, so
-    # the auto-release must not become a back door into dispatching under one.
-    # It names itself over the quarantine it rides on: the more actionable fix.
-    {"a contract skew",
-     runner: [contract_skew: true], expect: [reason: ~r/\Acontract skew — /, contract_ok: false]}
+     runner: [tmux_server_missing: true, ps_fails: true], expect: [adopted?: false]}
   ]
 
   for {{label, row}, index} <- Enum.with_index(@unreleasable_boots) do
@@ -588,12 +614,7 @@ defmodule Shuttle.PollerQuarantineTest do
   test "the daemon writes its own heartbeat while healthy" do
     # The other half of the contract: the evidence the next boot reads is
     # written by this one, at boot and then on its own interval, carrying this
-    # incarnation's boot time, its live workers, and the boot ring it inherited.
-    live_id = "tests/hb-writer-live"
-    session = FiberUid.session(live_id)
-    MockRunner.set_shuttle(live_id, oneshot_shuttle())
-    MockRunner.add_tmux_session(session)
-
+    # incarnation's boot time and the boot ring it inherited.
     previous_boot = System.system_time(:millisecond) - 1_800_000
     write_heartbeat!(%{"boots" => [previous_boot]})
 
@@ -617,11 +638,9 @@ defmodule Shuttle.PollerQuarantineTest do
              ]
 
       assert hb["booted_at"] == :sys.get_state(poller, @state_timeout).daemon_booted_at
-      assert FiberUid.for(live_id) in hb["workers"]
       # Stamped with this daemon's fleet identity and this machine's node name.
       assert hb["host"] == :sys.get_state(poller, @state_timeout).own_host_id
       assert hb["node"] == Shuttle.DaemonHeartbeat.node_name()
-      assert hb["os_pid"] == System.pid()
       # And it keeps writing: `at` advances past the boot write.
       assert hb["at"] > hb["booted_at"]
     end)

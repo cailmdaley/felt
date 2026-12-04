@@ -301,9 +301,6 @@ func (a *app) reloadReleaseMigrations(plans []releaseMigration, cycle bool) erro
 			reloaded = true
 		}
 		if plan.loaded && cycle {
-			if err := touchDaemonStopMarker(filepath.Join(plan.dataDir, "heartbeat.stopped")); err != nil {
-				return err
-			}
 			if plan.osName == "Linux" {
 				// The installed daemon may not report release_path yet. Its manager
 				// can cycle it without guessing that old VM's boot directory.

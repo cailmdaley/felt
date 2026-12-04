@@ -181,12 +181,6 @@ func TestSupervisorReinstallVerifiesTargetListener(t *testing.T) {
 			default:
 			}
 			if want {
-				if _, e := os.Stat(filepath.Join(serviceData, "heartbeat.stopped")); e != nil {
-					t.Fatalf("target service stop marker missing: %v", e)
-				}
-				if _, e := os.Stat(filepath.Join(callerData, "heartbeat.stopped")); !os.IsNotExist(e) {
-					t.Fatalf("caller data directory was marked: %v", e)
-				}
 				unit := filepath.Join(home, ".config", "systemd", "user", "shuttle-daemon.service")
 				if osName == "Darwin" {
 					unit = filepath.Join(home, "Library", "LaunchAgents", defaultDaemonLabel+".plist")

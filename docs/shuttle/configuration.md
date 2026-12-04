@@ -35,7 +35,8 @@ socket, label, port, or log overrides when reinstalling. A custom
 Installation replaces and reloads the supervisor. Check Settings → Notes & tasks:
 the source should be the registry, the effective stores should be unchanged,
 and editing should be enabled. Verify the board still contains the expected
-fibers, then release the restart quarantine with `shuttle daemon release`.
+fibers. The restarted daemon releases its own boot quarantine after a healthy
+run.
 
 The registry file takes this canonical shape. A bare JSON array also works.
 

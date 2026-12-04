@@ -110,7 +110,7 @@ ambient_source, listen, listen_source, file, data_dir}.
 The daemon reads its host id from it at boot, and shells it as the validator:
 a malformed host file fails here, naming its path. data_dir is the resolved
 host-local state directory ($SHUTTLE_DATA_DIR trimmed, a leading ~ expanded,
-else ~/.shuttle); the stop scripts touch its heartbeat.stopped.
+else ~/.shuttle).
 
 Examples:
   shuttle host

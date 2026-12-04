@@ -54,8 +54,9 @@ defmodule Shuttle.Poller do
   @poll_stall_margin_ms 1_000
   @default_heartbeat_interval_ms 5_000
   # Boot quarantine holds fresh autonomous dispatch on restart; restoration
-  # and due cron work retain their authorization. Human release or an opted-in
-  # healthy crash boot releases fresh work. Single source of truth; config (`:boot_quarantine`) and the
+  # and due cron work retain their authorization. The heartbeat verdict on a
+  # healthy previous incarnation, or a human release, releases fresh work.
+  # Single source of truth; config (`:boot_quarantine`) and the
   # start_link opt override it (config/test.exs sets false so dispatch tests
   # exercise the tick directly; quarantine tests opt back in per-poller).
   @default_boot_quarantine true
@@ -292,8 +293,8 @@ defmodule Shuttle.Poller do
       # interrupted-worker markers authorize restoration on every boot.
       # Due standing runs and observed workers also pass through. Human force
       # bypasses the hold; contract and reconciliation holds stay independent.
-      # Host opt-in permits fresh work after a healthy released daemon's fast
-      # crash boot. Stop markers, stale evidence and churn keep fresh work held.
+      # `boot_verdict` lifts it after a healthy, released previous incarnation;
+      # a crash loop or a missing heartbeat keeps fresh work held.
       boot_quarantine: false,
       # Where this daemon records its own liveness, how often, when THIS
       # incarnation booted (epoch ms), and the ring of recent boot times carried
@@ -301,10 +302,10 @@ defmodule Shuttle.Poller do
       # serve the next boot's verdict; see `Shuttle.DaemonHeartbeat`.
       daemon_heartbeat_file: nil,
       daemon_heartbeat_interval_ms: nil,
-      # Whether this host opts in to the automatic release at all
-      # (`Shuttle.Host.quarantine_auto_release?/0`, host.json). Off: the
-      # heartbeat is still written, but no verdict is asked for.
-      quarantine_auto_release: false,
+      # `Shuttle.DaemonHeartbeat.verdict/2` on the previous incarnation's
+      # record, judged at boot and applied once adoption has established the
+      # live workers (`apply_boot_verdict/1`); nil once applied.
+      boot_verdict: nil,
       # The heartbeat writer currently in flight, if any (see
       # `write_daemon_heartbeat/1`).
       daemon_heartbeat_writer: nil,
@@ -314,7 +315,7 @@ defmodule Shuttle.Poller do
       # True once adoption has a confirmed session scan and healthy document
       # listings, rebuilt `running` and reconciled durable receiver authority.
       # Unknown boot observations defer completion to a healthy poll. The
-      # auto-release judges continuity only after this boundary.
+      # boot verdict applies only after this boundary.
       adopted?: false,
       # The `Shuttle.Contract` reading: the daemon shells `shuttle contract` at
       # boot and every `contract_check_interval_ms` after, and compares it to
@@ -998,24 +999,17 @@ defmodule Shuttle.Poller do
          {:ok, _} <- step.("inbox_rekey", fn -> Shuttle.Inbox.rekey(stores) end),
          {:ok, previous} <-
            step.("heartbeat", fn -> DaemonHeartbeat.read(state.daemon_heartbeat_file) end),
+         state = %{state | daemon_boots: boot_ring(state, previous)},
+         {:ok, recorded} <- step.("heartbeat_boot", fn -> record_boot(state) end),
          {:ok, state} <- step.("migration_recovery", fn -> recover_migrations(state) end),
+         state = %{state | boot_verdict: judge_previous_incarnation(state, previous, recorded)},
          {:ok, state} <-
            step.("orphan_adoption", fn ->
              if state.reconciliation_hold,
                do: state,
                else: adopt_boot_orphans(state)
-           end),
-         {:ok, state} <-
-           step.("quarantine_verdict", fn ->
-             maybe_auto_release_boot_quarantine(state, previous)
            end) do
-      boots =
-        case previous do
-          {:ok, hb} -> DaemonHeartbeat.push_boot(hb["boots"] || [], state.daemon_booted_at)
-          {:error, _} -> [state.daemon_booted_at]
-        end
-
-      state = write_daemon_heartbeat(%{state | daemon_boots: boots})
+      state = write_daemon_heartbeat(state)
 
       state =
         state
@@ -1170,12 +1164,10 @@ defmodule Shuttle.Poller do
           Shuttle.Env.app(:boot_quarantine, @default_boot_quarantine)
         ),
       # Where this daemon records its OWN liveness, and how often — the evidence
-      # the next boot reads to tell a fast bounce (a kernel rlimit kill nobody
-      # asked for, respawned seconds later) from a real gap. Nothing to do with
-      # `heartbeat_interval_ms` above, which is WorkerWatcher's per-worker
-      # backend probe; `Shuttle.DaemonHeartbeat` owns this cadence and the
-      # freshness grace it must stay well under. Both opts are test injection
-      # points.
+      # the next boot reads to tell a healthy previous run from a crash loop.
+      # Nothing to do with `heartbeat_interval_ms` above, which is
+      # WorkerWatcher's per-worker backend probe; `Shuttle.DaemonHeartbeat` owns
+      # this cadence. Both opts are test injection points.
       daemon_heartbeat_file:
         Keyword.get(opts, :daemon_heartbeat_file, DaemonHeartbeat.default_path()),
       daemon_heartbeat_interval_ms:
@@ -1185,67 +1177,67 @@ defmodule Shuttle.Poller do
           DaemonHeartbeat.default_write_interval_ms()
         ),
       daemon_booted_at: System.system_time(:millisecond),
-      daemon_incarnation: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower),
-      quarantine_auto_release:
-        Keyword.get_lazy(opts, :quarantine_auto_release, &Shuttle.Host.quarantine_auto_release?/0)
+      daemon_incarnation: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
     }
   end
 
-  # Auto-release: the one non-human exit from the boot quarantine, for the
-  # restart the daemon can PROVE was a fast bounce of a healthy incarnation (see
-  # the `boot_quarantine` State field comment and `Shuttle.DaemonHeartbeat`).
-  #
-  # A contract skew is NOT auto-releasable: a skewed CLI makes every shelled
-  # write suspect, so the daemon does not even ask for a verdict. The skew's
-  # own hold clears when a later contract check matches. Nothing here touches
-  # `contract_check`, so even a released quarantine keeps parking fresh
-  # launches while skewed.
-  defp maybe_auto_release_boot_quarantine(%State{boot_quarantine: false} = state, _hb), do: state
+  defp boot_ring(state, {:ok, hb}),
+    do: DaemonHeartbeat.push_boot(hb["boots"] || [], state.daemon_booted_at)
 
-  defp maybe_auto_release_boot_quarantine(%State{quarantine_auto_release: false} = state, _hb) do
-    Logger.info(
-      "boot quarantine held: automatic release is off for this host " <>
-        "(host.json \"quarantine_auto_release\")"
-    )
+  defp boot_ring(state, {:error, _}), do: [state.daemon_booted_at]
 
-    state
-  end
-
-  defp maybe_auto_release_boot_quarantine(%State{adopted?: false} = state, _hb) do
-    Logger.info("boot quarantine held: boot adoption has not established the live workers")
-    state
-  end
-
-  defp maybe_auto_release_boot_quarantine(%State{reconciliation_hold: hold} = state, _hb)
-       when not is_nil(hold), do: state
-
-  defp maybe_auto_release_boot_quarantine(%State{contract_check: %{ok: false}} = state, _hb) do
-    Logger.info("boot quarantine held: contract skew is not auto-releasable")
-    state
-  end
-
-  defp maybe_auto_release_boot_quarantine(%State{} = state, heartbeat) do
-    observed = %{
-      now_ms: System.system_time(:millisecond),
-      live: Map.keys(state.running),
+  # This boot's own record, written before anything is judged: the crash-loop
+  # brake counts boots from the ring on disk, so a boot that cannot record
+  # itself cannot be counted, and holds.
+  defp record_boot(state) do
+    DaemonHeartbeat.write(state.daemon_heartbeat_file,
+      booted_at: state.daemon_booted_at,
       listen: Shuttle.listen(),
       host: state.own_host_id,
       node: DaemonHeartbeat.node_name(),
-      os_pid: System.pid(),
-      machine_booted_at_ms: DaemonHeartbeat.machine_booted_at_ms(),
-      stopped_at_s: DaemonHeartbeat.stopped_at_s(state.daemon_heartbeat_file)
-    }
+      held: state.boot_quarantine,
+      boots: state.daemon_boots
+    )
+  end
 
-    case DaemonHeartbeat.verdict(heartbeat, observed) do
-      {:release, reason} ->
-        Logger.info("boot quarantine auto-released (#{reason}); fresh dispatch resumes")
+  # The boot verdict: was the incarnation before this one healthy and released?
+  # Judged once, at boot, from what this daemon observes of itself (see
+  # `Shuttle.DaemonHeartbeat`).
+  defp judge_previous_incarnation(%State{boot_quarantine: false}, _previous, _recorded),
+    do: nil
 
-        %{state | boot_quarantine: false, parked_launches: %{}}
+  defp judge_previous_incarnation(_state, _previous, {:error, reason}),
+    do: {:hold, "could not record this boot in the daemon heartbeat (#{inspect(reason)})"}
 
-      {:hold, reason} ->
-        Logger.info("boot quarantine held (#{reason}); awaiting `shuttle daemon release`")
-        state
-    end
+  defp judge_previous_incarnation(%State{} = state, previous, :ok) do
+    DaemonHeartbeat.verdict(previous, %{
+      now_ms: state.daemon_booted_at,
+      listen: Shuttle.listen(),
+      host: state.own_host_id,
+      node: DaemonHeartbeat.node_name()
+    })
+  end
+
+  @doc false
+  # Applies the boot verdict once adoption has established the live workers:
+  # at boot, or at the healthy poll that completes a deferred adoption
+  # (`Shuttle.Poller.SessionReconciliation`). A contract skew or a
+  # reconciliation hold keeps parking fresh work on its own whatever the
+  # verdict, and clears by its own route.
+  def apply_boot_verdict(%State{boot_verdict: nil} = state), do: state
+  def apply_boot_verdict(%State{adopted?: false} = state), do: state
+
+  def apply_boot_verdict(%State{boot_quarantine: false} = state),
+    do: %{state | boot_verdict: nil}
+
+  def apply_boot_verdict(%State{boot_verdict: {:release, reason}} = state) do
+    Logger.info("boot quarantine auto-released (#{reason}); fresh dispatch resumes")
+    %{state | boot_quarantine: false, parked_launches: %{}, boot_verdict: nil}
+  end
+
+  def apply_boot_verdict(%State{boot_verdict: {:hold, reason}} = state) do
+    Logger.info("boot quarantine held (#{reason}); awaiting `shuttle daemon release`")
+    %{state | boot_verdict: nil}
   end
 
   # Record this incarnation's liveness. Best-effort by contract — the write runs
@@ -1265,9 +1257,8 @@ defmodule Shuttle.Poller do
   end
 
   # One write, no rescheduling — for the tick above and for the moment a hold
-  # comes off, so a hard kill seconds after a human release is not judged by a
-  # record that still says "held". `held` covers a contract skew too: fresh work
-  # parked behind a skew is as unreleased as work parked behind the quarantine.
+  # comes off, so a restart seconds after a human release is not judged by a
+  # record that still says "held".
   defp record_daemon_heartbeat(%State{} = state) do
     pid =
       DaemonHeartbeat.write_async(state.daemon_heartbeat_file,
@@ -1275,9 +1266,7 @@ defmodule Shuttle.Poller do
         listen: Shuttle.listen(),
         host: state.own_host_id,
         node: DaemonHeartbeat.node_name(),
-        held: state.boot_quarantine or not state.contract_check.ok,
-        os_pid: System.pid(),
-        workers: Map.keys(state.running),
+        held: state.boot_quarantine,
         boots: state.daemon_boots
       )
 

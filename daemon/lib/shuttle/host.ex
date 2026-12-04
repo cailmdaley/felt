@@ -314,37 +314,6 @@ defmodule Shuttle.Host do
   end
 
   @doc """
-  Whether this host opts in to the boot quarantine's automatic release
-  (`Shuttle.DaemonHeartbeat`): host.json `"quarantine_auto_release": true`.
-
-  Daemon-only (the Go reader ignores the key). Only a host whose daemon gets
-  reaped — a CPU-capped cluster login node, where a hard kill is routine and
-  says nothing about the fleet — gains from it; everywhere else a hard kill is
-  an OOM or a person's `kill -9`, and the hold is the right answer. So it is
-  off unless the value is exactly `true`: an absent key, an unreadable file or
-  any other value reads as off (the last with a warning).
-  """
-  @spec quarantine_auto_release?() :: boolean()
-  def quarantine_auto_release? do
-    path = config_path()
-
-    case read_document(path) do
-      {:ok, %{"quarantine_auto_release" => true}} ->
-        true
-
-      {:ok, %{"quarantine_auto_release" => value}} when value != false ->
-        Logger.warning(
-          ~s(#{path}: "quarantine_auto_release" must be true or false, got #{inspect(value)}; reading it as off)
-        )
-
-        false
-
-      _ ->
-        false
-    end
-  end
-
-  @doc """
   Whether the daemon periodically fast-forwards clean felt store repositories
   (`Shuttle.StoreSync`).
 

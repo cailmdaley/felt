@@ -5,7 +5,7 @@ defmodule ShuttleWeb.QuarantineController do
   Releases the Poller's boot quarantine, restoring fresh launch authority to a
   restarted daemon. A restart parks fresh autonomous launches (`pending_launch`
   in the state snapshot) while dirty-death resumes stay automatic.
-  Explicit release is idempotent; a proven fast bounce can also release an opted-in host automatically.
+  Explicit release is idempotent; a boot after a healthy, released run releases itself (`Shuttle.DaemonHeartbeat`).
   Optional `expected: {incarnation, release_path}` binds this request to a verified daemon;
   a replacement incarnation is refused rather than inheriting that authority.
 

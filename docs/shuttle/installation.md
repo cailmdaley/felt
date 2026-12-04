@@ -163,8 +163,8 @@ new release; a daemon that is starting then fails the upgrade before anything
 is replaced. A `~/.shuttle/owner-node` that names another login node fails it
 in any case. The replaced
 release is kept at `<release>.previous` unless the upgrade sees a daemon
-running the new one. Like every restart, it arms the boot quarantine: review the board, then run
-`shuttle daemon release`. `shuttle daemon check` prints the same comparison on
+running the new one. Like every restart after a healthy run, it releases its own
+boot quarantine. `shuttle daemon check` prints the same comparison on
 its own. Until the daemon is level, `shuttle message <fiber>` refuses to send:
 an older daemon queues a fiber message and does not deliver it, and the
 messages it queued are delivered once the upgraded daemon is released.
@@ -439,7 +439,7 @@ When the worker closes, the fiber's `outcome` and `## Status` describe the resul
 A handoff leaves the task active for another worker to continue.
 
 !!! note "First dispatch not starting?"
-    Every restart arms a boot quarantine that holds new work until you run
+    A new install's first boot holds new work in a boot quarantine until you run
     `shuttle daemon release` — see the first entry in [Sharp
     edges](troubleshooting.md) if your card sits armed with nothing happening. The
     `shuttle` CLI is on `PATH` in a fetched install too.

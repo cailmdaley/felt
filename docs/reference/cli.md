@@ -610,7 +610,7 @@ See [Connect your machines](../shuttle/remotes.md#verify-work-across-the-connect
 | `shuttle remotes rm <name>` | Remove a remote from the file; a discovered peer is suppressed with an `"enabled": false` entry instead |
 | `shuttle remotes path` | Print the fleet file path (`~/.config/shuttle/remotes.json`) |
 | `shuttle remote-control` | Show this daemon's managed Claude Remote Control hosts, one per folder, with each last exit screen and retry time; `--json` returns the full reconciled status from `/api/v1/remote_control` |
-| `shuttle host` | Print this host's id, class, ambient mode and daemon listener (`--json` gives `{id, class, terminal, class_source, ambient, ambient_source, listen, listen_source, file, data_dir}`; the daemon reads its host id from it at boot, and the stop scripts put `heartbeat.stopped` in `data_dir`) |
+| `shuttle host` | Print this host's id, class, ambient mode and daemon listener (`--json` gives `{id, class, terminal, class_source, ambient, ambient_source, listen, listen_source, file, data_dir}`; the daemon reads its host id from it at boot) |
 | `shuttle host seed` | Write this host's id to `~/.shuttle/host` (or `$SHUTTLE_HOST_FILE`) unless it already holds one: `$SHUTTLE_HOST`, else the normalized hostname. `shuttle daemon install` runs it |
 | `shuttle host class <class>` | Set this host's trust class in `~/.config/shuttle/host.json` (`single-user`, `shared-multi-user`, `exposed`) |
 | `shuttle host ambient [on\|off]` | Print whether ambient mode is on and what decided it, or set `ambient` in `~/.config/shuttle/host.json`, keeping every other key (`--json` gives `{ambient, ambient_source, file}`; the source is `SHUTTLE_AMBIENT`, `file` or `default`). `$SHUTTLE_AMBIENT` overrides the file, and setting under it warns |

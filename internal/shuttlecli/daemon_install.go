@@ -249,9 +249,6 @@ func (a *app) installDaemonSupervisor(options supervisorOptions) error {
 	if err := os.MkdirAll(filepath.Dir(options.Log), 0o755); err != nil {
 		return fmt.Errorf("creating daemon log directory: %w", err)
 	}
-	if err := touchDaemonStopMarker(filepath.Join(installSettings.DataDir, "heartbeat.stopped")); err != nil {
-		return fmt.Errorf("marking the target service stop: %w", err)
-	}
 	if err := a.selectDaemonRelease(release); err != nil {
 		return fmt.Errorf("selecting daemon release: %w", err)
 	}

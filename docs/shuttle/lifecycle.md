@@ -217,40 +217,47 @@ A due pulse tick passes through the same way: it is a schedule the human install
 CLI/daemon contract and reconciliation holds remain independent gates.
 
 The guard exists because a daemon that restarts repeatedly (an overloaded
-machine crash-looping, for example) would otherwise treat every restart as
-license to relaunch every armed, workerless fiber it can see — a burst of
-redundant, token-burning launches on each crash.
+machine crash-looping, a release that fails minutes into every boot) would
+otherwise treat every restart as license to relaunch every armed, workerless
+fiber it can see — a burst of redundant, token-burning launches on each crash.
 
-Quarantine has no timeout; explicit release uses the command below or the host-addressed API.
-The fast-bounce exception below can release it automatically.
+### When it releases itself
+
+On every host the daemon rewrites `$SHUTTLE_DATA_DIR/heartbeat.json` (default
+`~/.shuttle/heartbeat.json`) every 10 seconds, and at once when the hold is
+released: the time of the write, when this incarnation booted, its host id,
+listener identity (`listen`), the machine's node name, whether its quarantine
+was still on, and a short ring of recent boot times. The next boot reads it and
+releases its own quarantine when all of these hold:
+
+1. the heartbeat has a matching listener identity and was written by this host id on this machine (a `$HOME` shared across login nodes can hold another node's heartbeat);
+2. that incarnation had been released, by this rule or by a human: an unreleased hold survives every restart;
+3. that incarnation ran at least 90 seconds, and the daemon has booted at most 3 times in the last 10 minutes, counting this boot.
+4. this boot recorded itself in the heartbeat before judging, so the boot count above stays honest.
+
+So a deploy, `make restart`, a supervisor restart, a hard kill and a machine
+reboot all come back dispatching, however long the daemon was down. A crash
+loop holds, and so does a missing, malformed or unwritable heartbeat (a first
+boot, a wiped data directory); the hold then waits for a human:
 
 ```bash
 shuttle daemon release
 ```
 
+The verdict applies once boot adoption has established the live workers; a
+boot whose terminal scan failed applies it at the first poll that completes
+adoption. The daemon log records the verdict and its reason either way. A
+CLI/daemon contract skew and a reconciliation hold are independent gates: each
+parks fresh work on its own whatever the verdict, and clears by its own route.
+
 A human force-dispatch bypasses the quarantine without clearing it.
 
-### The one automatic exit: a proven fast bounce
+### Discovery pacing
 
-Every restart someone asked for holds: a deploy, `make restart`, `make stop`, a
-supervisor restart (`systemctl --user restart`, `launchctl kickstart -k`). Those
-all stop the daemon with SIGTERM, and a SIGTERM'd daemon touches a stop marker,
-`$SHUTTLE_DATA_DIR/heartbeat.stopped`, first thing on the way down. `make stop`,
-`shuttle daemon stop`, `shuttle daemon install` and `bin/shuttle-deploy` touch
-it themselves before they signal — in the `data_dir` that `shuttle host
---json` reports, so they apply the daemon's own trim and `~` rule — and so does
-re-running `bin/shuttle-launch`, whose tmux `kill-session` SIGHUPs the daemon
-with no shutdown at all. The next boot sees the marker and holds.
-
-The exception is a daemon killed *hard* — a kernel CPU-rlimit SIGKILL on a
-capped cluster login node, say — and respawned seconds later. Its workers may
-survive or need restoration; a fresh-work hold would stop new work until
-someone noticed. A hard kill runs no shutdown code and touches no
-marker. Only such a host needs the exception, so it is off unless the host opts
-in, in `~/.config/shuttle/host.json` (or `$SHUTTLE_HOST_CONFIG_FILE`):
+`~/.config/shuttle/host.json` (or `$SHUTTLE_HOST_CONFIG_FILE`) can pace store discovery:
 
 ```json
-{"class": "shared-multi-user", "quarantine_auto_release": true, "full_scan_budget_ms": 0}
+{"class": "shared-multi-user", "full_scan_budget_ms": 0}
 ```
 
 `full_scan_budget_ms` is an optional non-negative integer read once at daemon boot.
@@ -272,34 +279,6 @@ A document the daemon writes or re-reads, or a local Shuttle CLI write, also joi
 A hot read that misses a known address brings the next full scan forward.
 Full scans audit the store in addition to incremental discovery.
 
-On any other host a SIGKILL is an out-of-memory kill or a person's `kill -9`,
-and holding is the right answer. With the key absent or anything but `true`,
-every boot holds and logs `automatic release is off for this host`.
-
-On every host the daemon rewrites `$SHUTTLE_DATA_DIR/heartbeat.json` (default
-`~/.shuttle/heartbeat.json`) every 10 seconds, and at once when the hold is
-released: the time of the write, when this incarnation booted, its host id, listener identity (`listen`), the
-machine's node name and the daemon's OS pid, whether it was still held, the
-workers it has live, and a short ring of recent boot times. On an opted-in host
-the next boot reads the file before adoption and judges it after adoption. The
-hold lifts by itself only when all of these hold:
-
-1. the heartbeat has a matching listener identity and was written by this host id on this machine (a `$HOME` shared across login nodes can hold another node's heartbeat), by a different daemon process (a restart inside the running daemon is not a hard kill);
-2. no stop marker is as new as that incarnation's boot;
-3. that incarnation had been released: an unreleased hold survives hard kills,
-   so a daemon that booted held after an outage or a deploy stays held;
-4. the heartbeat is less than 60 seconds old, and newer than the machine's own
-   boot;
-5. the previous incarnation ran at least 90 seconds, and the daemon has booted
-   at most 3 times in the last 10 minutes, counting this boot.
-
-Anything else holds: a graceful stop, a stale heartbeat (a real outage), a crash
-loop, a missing or malformed file, a boot whose tmux scan failed, or a CLI/daemon
-contract skew — which no release clears; its own hold lifts when a later
-contract check matches, and a quarantine it kept from auto-releasing still
-waits for `shuttle daemon release`. The
-daemon log records the verdict and its reason either way.
-
 ## CLI verbs
 
 `felt` owns fiber content and generic frontmatter. It preserves `shuttle:` as
@@ -318,7 +297,7 @@ shuttle snapshot                      # local daemon snapshot
 shuttle dispatch <fiber> [--ad-hoc]   # ask the daemon to dispatch
 
 shuttle daemon start                  # start the local Mix release
-shuttle daemon stop                   # stop it and record an intentional stop
+shuttle daemon stop                   # stop it
 shuttle daemon status                 # state JSON; exit 2 when the daemon is down
 shuttle daemon release                # clear the boot quarantine
 shuttle daemon reset <remote>         # reset a remote's circuit breaker

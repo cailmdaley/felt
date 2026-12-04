@@ -32,7 +32,12 @@ defmodule Shuttle.Poller.SessionReconciliation do
     case Poller.list_shuttle_sessions(state) do
       {complete, sessions} when complete in [:ok, :partial] ->
         state = Shuttle.Poller.Discovery.boot_seed(state)
-        Poller.log_unreadable(%State{felt_stores: state.felt_stores, last_known_listings: %{}}, state)
+
+        Poller.log_unreadable(
+          %State{felt_stores: state.felt_stores, last_known_listings: %{}},
+          state
+        )
+
         lookup = candidate_uid_lookup(state)
 
         state =
@@ -70,7 +75,7 @@ defmodule Shuttle.Poller.SessionReconciliation do
 
   defp complete_adoption(state, true) do
     state = Poller.revoke_untracked_receivers(state)
-    %{state | adopted?: true}
+    Poller.apply_boot_verdict(%{state | adopted?: true})
   end
 
   defp adopt_unwatched(%State{} = state, sessions) do

@@ -384,13 +384,6 @@ func (a *app) stopDaemonEndpoint(settings hostSettings, within string) error {
 			return errors.New("daemon owner changed while checking --within")
 		}
 	}
-	marker, err := a.daemonStopMarkerPath()
-	if err != nil {
-		return err
-	}
-	if err := touchDaemonStopMarker(marker); err != nil {
-		return fmt.Errorf("marking the requested daemon stop: %w", err)
-	}
 	fmt.Fprintf(a.env.Stdout, "stopping the running daemon (pid %d)\n", owner.PID)
 	if err := a.signalDaemonOwner(owner, syscall.SIGTERM); err != nil {
 		return err
@@ -418,27 +411,4 @@ func signalDaemonPID(pid int, signal syscall.Signal) error {
 		return err
 	}
 	return process.Signal(signal)
-}
-
-func (a *app) daemonStopMarkerPath() (string, error) {
-	dir, err := shuttle.DataDir(a.env)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, "heartbeat.stopped"), nil
-}
-
-func touchDaemonStopMarker(path string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	now := time.Now()
-	return os.Chtimes(path, now, now)
 }

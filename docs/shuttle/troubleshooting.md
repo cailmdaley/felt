@@ -12,19 +12,19 @@ A page that declares a public page published elsewhere (`<meta name="shuttle-pag
 That check reads the declared address only, so a page that redirects is framed wherever it lands. A redirect that lands on the board's own origin is caught when it loads, and the served file shows instead; one that lands on another host, a tailnet service included, is framed there with that host's own cookies and storage. Declare only pages you trust.
 Do not expose a daemon containing untrusted reports publicly; the daemon's trusted-user boundary applies to files as well as API writes.
 
-**Every restart arms a boot quarantine.** On every (re)start the daemon parks
-each dispatchable candidate it has never observed running into `pending_launch`.
-Nothing *fresh* launches until a human runs `shuttle daemon release`. (Work the
-daemon did observe alive — adopted at boot, or dispatched since — keeps
-redispatching, because that counts as continuation, and a standing constitution whose
-cron is due fires on schedule. See
+**A first boot, or a crash loop, holds a boot quarantine.** On every (re)start
+the daemon parks each dispatchable candidate it has never observed running into
+`pending_launch`, then reads the heartbeat the incarnation before it left. When
+that incarnation ran healthily and had been released — a deploy, a restart, a
+hard kill, a reboot — the hold lifts by itself. When there is no heartbeat (a
+new install), the daemon was crash-looping, or the previous hold was never
+lifted, nothing *fresh* launches until a human runs `shuttle daemon release`.
+(Work the daemon did observe alive — adopted at boot, or dispatched since —
+keeps redispatching, because that counts as continuation, and a standing
+constitution whose cron is due fires on schedule. See
 [Boot quarantine](lifecycle.md#boot-quarantine) for why.) The quarantine guards
-your token budget. It also explains why your first worker never starts while
-nothing appears to be wrong. On a host that opts in (a CPU-capped login node
-whose daemon gets reaped), a released daemon killed hard — never a stop or
-restart — lifts it by itself when it is back within seconds with its workers
-still alive and no crash loop behind it — see
-[the one automatic exit](lifecycle.md#the-one-automatic-exit-a-proven-fast-bounce).
+your token budget against a daemon that keeps dying. It also explains why your
+first worker never starts while nothing appears to be wrong.
 
 ```bash
 shuttle daemon release

@@ -259,20 +259,6 @@ defmodule Shuttle.Application do
 
   defp optional_child(mod), do: mod
 
-  # A graceful stop (SIGTERM → `init:stop/0`) calls this before any child is
-  # terminated — the Poller does not trap exits, so its `terminate/2` never runs
-  # — and this app stops first, being the last started. Touching the stop marker
-  # here is what makes every asked-for restart (a deploy, `make stop`, a
-  # supervisor restart) arm the next boot's quarantine; only a hard kill leaves
-  # a heartbeat with no later marker for the next boot's
-  # `Shuttle.DaemonHeartbeat` verdict. The stop scripts also touch the marker
-  # before they signal, so a filesystem that stalls this touch cannot matter.
-  @impl true
-  def prep_stop(state) do
-    Shuttle.DaemonHeartbeat.mark_stopped(Shuttle.DaemonHeartbeat.default_path())
-    state
-  end
-
   # The endpoint child invokes this immediately after Phoenix has successfully
   # started its listener, before any potentially slow optional child starts.
   @doc false
