@@ -304,7 +304,6 @@ func (a *app) rootCmd() *cobra.Command {
 		a.attachCmd(),
 		a.statusCmd(),
 		a.psCmd(),
-		a.tunnelsCmd(),
 		a.rexSetupCmd(),
 		a.validateIdentityCmd(),
 		feltcli.NewLsCmd(a.env, a.shuttleViewOptions()),
@@ -320,7 +319,7 @@ func addShuttleCommand(root, command *cobra.Command) {
 	switch command.Name() {
 	case "agents":
 		command.GroupID = groupAgents
-	case "daemon", "host", "remotes", "tunnels", "version":
+	case "daemon", "host", "remotes", "version":
 		command.GroupID = groupHosts
 	default:
 		command.GroupID = groupOperations

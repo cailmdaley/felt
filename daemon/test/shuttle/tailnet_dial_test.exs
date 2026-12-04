@@ -1000,8 +1000,7 @@ defmodule Shuttle.TailnetDialTest do
     %Remote{
       name: Keyword.get(opts, :name, "hub-a"),
       url: "https://#{host}:#{port}",
-      request_timeout_ms: Keyword.get(opts, :request_timeout_ms, 2_000),
-      tunnel: %{manager: :none, multiplex: false, label: nil}
+      request_timeout_ms: Keyword.get(opts, :request_timeout_ms, 2_000)
     }
   end
 

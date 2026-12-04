@@ -65,8 +65,8 @@ kill <pid> && rm -rf "$root"      # as printed
 
 The scratch daemon starts from an empty environment with its own home, host
 id (`verify-scratch`), stores, ledgers and operator files, and stub `tmux`,
-`rex`, `codex`, `tailscale`, `hark`, `ps`, `open`, `osascript`, `afplay` and
-`kitty`, so it cannot see or launch a real worker. It boots under the boot
+`rex`, `codex`, `tailscale`, `hark`, `ps`, `open`, `osascript` and `afplay`,
+so it cannot see or launch a real worker. It boots under the boot
 quarantine like any daemon. It does not replace the deploy: a daemon change
 still runs for the first time on the host in `bin/shuttle-deploy`
 ([build-and-deploy.md](../../../docs/dev/build-and-deploy.md)), and you read the

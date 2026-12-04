@@ -35,8 +35,6 @@ defmodule Shuttle.RemotesTest do
       test "#{fixture} reads identically in both languages" do
         Shuttle.Test.Env.put_env("SHUTTLE_REMOTES_FILE", Path.join(@fixture_dir, @fixture))
 
-        assert Remotes.launchd_label_prefix() == @want["launchd_label_prefix"]
-
         proxy =
           case Remotes.https_proxy() do
             {host, port} -> %{"host" => host, "port" => port}
@@ -59,10 +57,8 @@ defmodule Shuttle.RemotesTest do
               "remote_socket" => r.remote_socket || "",
               "poll_interval_ms" => r.poll_interval_ms,
               "request_timeout_ms" => r.request_timeout_ms,
-              "stale_multiplier" => r.stale_multiplier,
-              "label" => Remotes.label_for(r)
+              "stale_multiplier" => r.stale_multiplier
             }
-            |> with_manager(r, @want)
           end)
 
         assert got == @want["remotes"]
@@ -99,16 +95,6 @@ defmodule Shuttle.RemotesTest do
     end
   end
 
-  # `manager` is asserted only where expected.json carries it — on portless
-  # entries, the one place the two readers must agree (see its `_comment`).
-  defp with_manager(got, remote, want) do
-    if Enum.any?(want["remotes"], &Map.has_key?(&1, "manager")) do
-      Map.put(got, "manager", to_string(remote.tunnel.manager))
-    else
-      got
-    end
-  end
-
   describe "defaults.tailscale_socket" do
     test "invalid paths reject the fleet instead of enabling an unsafe dial" do
       for path <- ["relative/tailscaled.sock", "/run/../tailscaled.sock", "/run/tailscale/"] do
@@ -123,45 +109,6 @@ defmodule Shuttle.RemotesTest do
         assert Remotes.tailscale_socket() == nil
         assert Remotes.registered() == []
       end
-    end
-  end
-
-  describe "tunnel manager" do
-    # Asserted directly rather than only through the fixtures, because the
-    # fixture assertion is platform-dependent: on Linux `:none` is also the
-    # host default, so a portless entry would read `:none` there even with the
-    # rule removed. This is the case that bites on a Mac hub, where the two
-    # answers differ — and where the drift this test exists to stop actually
-    # hid. The Go mirror is
-    # TestNormalizeRemotes_TunnelManagerDefaultFollowsTheTransport.
-    test "a portless entry has no tunnel to supervise, whatever it claims" do
-      path =
-        write_remotes(~s({"remotes": [
-          {"name": "url-only", "url": "https://hub-a.example.ts.net"},
-          {"name": "claims-launchd", "url": "https://hub-b.example.ts.net",
-           "tunnel": {"manager": "launchd"}},
-          {"name": "claims-systemd", "url": "https://hub-c.example.ts.net",
-           "tunnel": {"manager": "systemd"}}
-        ]}))
-
-      Shuttle.Test.Env.put_env("SHUTTLE_REMOTES_FILE", path)
-
-      for %Remote{name: name, tunnel: %{manager: manager}} <- Remotes.registered() do
-        assert manager == :none, "#{name} has no port, so it has no tunnel to bounce"
-      end
-    end
-
-    test "a port entry keeps the host rule, and its other tunnel options survive" do
-      path =
-        write_remotes(~s({"remotes": [
-          {"name": "tunnelled", "port": 4001, "tunnel": {"multiplex": true, "label": "custom"}}
-        ]}))
-
-      Shuttle.Test.Env.put_env("SHUTTLE_REMOTES_FILE", path)
-
-      assert [%Remote{tunnel: tunnel}] = Remotes.registered()
-      assert tunnel.multiplex
-      assert tunnel.label == "custom"
     end
   end
 
@@ -273,6 +220,27 @@ defmodule Shuttle.RemotesTest do
       Shuttle.Test.Env.put_env("SHUTTLE_REMOTES_FILE", path)
       assert [%Remote{name: "on"}] = Remotes.registered()
     end
+
+    test "unknown fields in remotes.json are ignored" do
+      path =
+        write_remotes(~s({
+          "version": 1,
+          "launchd_label_prefix": "com.example",
+          "remotes": [
+            {"name": "hub-a", "url": "https://hub-a.example.ts.net", "tunnel": {"manager": "none"}},
+            {"name": "hub-b", "port": 4001, "tunnel": {"manager": "launchd", "multiplex": true}},
+            {"name": "hub-c", "url": "http://127.0.0.1:4002", "ssh": "hub-c-ssh", "tunnel": {"manager": "launchd", "multiplex": true}}
+          ]
+        }))
+
+      Shuttle.Test.Env.put_env("SHUTTLE_REMOTES_FILE", path)
+
+      assert [
+               %Remote{name: "hub-a", url: "https://hub-a.example.ts.net"},
+               %Remote{name: "hub-b", port: 4001, url: "http://127.0.0.1:4001"},
+               %Remote{name: "hub-c", url: "http://127.0.0.1:4002", ssh: "hub-c-ssh"}
+             ] = Remotes.registered()
+    end
   end
 
   describe "precedence" do
@@ -293,31 +261,6 @@ defmodule Shuttle.RemotesTest do
       Shuttle.Test.Env.delete_app_env(:remotes)
 
       assert [%Remote{name: "from-file", url: "http://127.0.0.1:4001"}] = Remotes.configured()
-    end
-  end
-
-  describe "label_for/1" do
-    test "application config beats the file's prefix" do
-      path =
-        write_remotes(
-          ~s({"launchd_label_prefix": "com.file", "remotes": [{"name": "a", "port": 4001}]})
-        )
-
-      Shuttle.Test.Env.put_env("SHUTTLE_REMOTES_FILE", path)
-      Shuttle.Test.Env.put_app_env(:launchd_label_prefix, "com.override")
-
-      assert Remotes.label_for("a") == "com.override.shuttle-tunnel-a"
-    end
-
-    test "a per-entry tunnel.label is a full override" do
-      path =
-        write_remotes(
-          ~s({"remotes": [{"name": "a", "port": 4001, "tunnel": {"label": "legacy.job"}}]})
-        )
-
-      Shuttle.Test.Env.put_env("SHUTTLE_REMOTES_FILE", path)
-      assert [remote] = Remotes.registered()
-      assert Remotes.label_for(remote) == "legacy.job"
     end
   end
 

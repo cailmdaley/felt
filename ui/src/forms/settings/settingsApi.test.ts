@@ -273,8 +273,6 @@ describe('the origin on the wire', () => {
       { method: 'POST', path: '/api/v1/fleet/remotes', body: { name: 'nibi', ssh: 'nibi' } }],
     ['removeRemote', (h) => api.removeRemote(BASE, h, 'nibi'),
       { method: 'POST', path: '/api/v1/fleet/remotes', body: { name: 'nibi', remove: true } }],
-    ['runTunnels', (h) => api.runTunnels(BASE, h, 'install', 'nibi'),
-      { method: 'POST', path: '/api/v1/tunnels', body: { action: 'install', name: 'nibi' } }],
     // The one write that changes what a daemon will DO rather than what it
     // reads. Sent to the wrong machine it starts workers on it.
     ['releaseQuarantine', (h) => api.releaseQuarantine(BASE, h),

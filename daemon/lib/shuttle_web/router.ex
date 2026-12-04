@@ -119,11 +119,10 @@ defmodule ShuttleWeb.Router do
     get("/config/:id", ConfigController, :show)
     post("/config/:id", ConfigController, :create)
     # The fleet as rows: the normalized file joined to live reachability and
-    # each remote's build. Its two write verbs shell the Go CLI, which stays
+    # each remote's build. Its write verb shells the Go CLI, which stays
     # the fleet file's only writer.
     get("/fleet", FleetController, :show)
     post("/fleet/remotes", FleetController, :upsert)
-    post("/tunnels", FleetController, :tunnels)
     # Register a directory as a picker-project on the host that owns it,
     # initializing its `.felt/` when it isn't a store yet. Owner-routed, since
     # only the owning daemon sees its own filesystem.

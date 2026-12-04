@@ -1,17 +1,26 @@
 defmodule Shuttle.Opener do
   @moduledoc "Open a conversation on this host's display, wherever its terminal runs."
 
-  alias Shuttle.{Env, Kitty, OpenTrace, OriginRouter, Remote, Terminal}
+  alias Shuttle.{Env, OpenTrace, OriginRouter, Remote, Terminal}
   alias Shuttle.Terminal.Rex
+
+  @no_rex_display_error "Board click-to-open requires Rex on this host; attach from any terminal with `shuttle attach <fiber>`"
+
+  @doc "Whether this host can open a terminal on its display."
+  @spec check_display() :: :ok | {:error, String.t()}
+  def check_display do
+    if Terminal.primary() == Rex, do: :ok, else: {:error, @no_rex_display_error}
+  end
 
   @doc "The words for a terminal that is gone."
   def absent_message(name), do: "Cannot locate terminal #{name}; it is absent or unobservable"
 
   @doc """
-  Open a conversation's terminal and bring it forward: a Rex display selects the
-  worker's window, creating a viewer for a tmux worker, and activates the app;
-  a kitty display opens a tab. A Rex terminal that is gone, here or on its
-  owner, answers `{:error, {:absent, name}}`.
+  Open a conversation's terminal and bring it forward on a Rex display: selects
+  the worker's window, creating a viewer for a tmux worker, and activates the
+  app. A Rex terminal that is gone, here or on its owner, answers
+  `{:error, {:absent, name}}`. On a tmux-only host, returns an error directing
+  the human to `shuttle attach`.
   """
   @spec open(String.t(), String.t() | nil) :: :ok | {:error, String.t() | {:absent, String.t()}}
   def open(name, host \\ nil)
@@ -28,7 +37,7 @@ defmodule Shuttle.Opener do
   Move a Rex display to a conversation's window and leave the app where it
   stands. A worker hidden from the view (`Shuttle.RexView`) gets its own window
   back; nothing else is created: no viewer, session or program, and no app
-  launch, so a conversation without a terminal, or a kitty display, stays as it
+  launch, so a conversation without a terminal, or a non-Rex display, stays as it
   is. `{:ok, true}` when the display moved.
   """
   @spec select(String.t(), String.t() | nil) :: {:ok, boolean()} | {:error, String.t()}
@@ -108,7 +117,7 @@ defmodule Shuttle.Opener do
           {:error, {:absent, name}}
       end
     else
-      OpenTrace.step(:kitty, fn -> kitty().open(name, nil) end)
+      {:error, @no_rex_display_error}
     end
   end
 
@@ -120,7 +129,7 @@ defmodule Shuttle.Opener do
 
         {:ok, "tmux"} ->
           with {:ok, destination} <-
-                 OpenTrace.step(:ssh_destination, fn -> Kitty.ssh_destination(host) end) do
+                 OpenTrace.step(:ssh_destination, fn -> OriginRouter.ssh_destination(host) end) do
             fiber = OpenTrace.step(:remote_fiber, fn -> remote_fiber(name, remote) end)
 
             OpenTrace.step(:viewer, fn ->
@@ -132,7 +141,7 @@ defmodule Shuttle.Opener do
           error
       end
     else
-      OpenTrace.step(:kitty, fn -> kitty().open(name, host) end)
+      {:error, @no_rex_display_error}
     end
   end
 
@@ -246,6 +255,5 @@ defmodule Shuttle.Opener do
     end
   end
 
-  defp kitty, do: Env.app(:kitty_impl, Kitty)
   defp runner, do: Env.app(:rex_runner, Shuttle.Runner.Default)
 end

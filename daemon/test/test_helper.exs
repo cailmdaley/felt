@@ -35,9 +35,8 @@ System.put_env("SHUTTLE_DAEMON_URL", "http://127.0.0.1:1")
 System.put_env("SHUTTLE_AGENTS_FILE", Path.expand("fixtures/agents.json", __DIR__))
 
 # Pin the remote fleet the same way: an absent file means no remotes and all
-# defaults. Without this pin, any developer whose ~/.config/shuttle/remotes.json
-# sets fleet-wide options (e.g. `launchd_label_prefix`) fails the label
-# assertions in RemoteRegistryTest. Tests that want a fleet write their own
+# defaults. Without this pin, any developer's ~/.config/shuttle/remotes.json
+# leaks fleet-wide options into tests. Tests that want a fleet write their own
 # file and set SHUTTLE_REMOTES_FILE themselves.
 System.put_env("SHUTTLE_REMOTES_FILE", Path.expand("fixtures/remotes/absent.json", __DIR__))
 

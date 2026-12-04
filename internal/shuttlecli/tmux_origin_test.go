@@ -60,10 +60,7 @@ const launchctlPrintDaemonBorn = `pid/22457 = {
 }
 `
 
-// Real output for a tmux server forked through a kitty that skhd launched, so
-// the coalition names skhd's launchd job: workers on it get skhd's grants, not
-// kitty's.
-const launchctlPrintSkhdRooted = `pid/85804 = {
+const launchctlPrintAppRooted = `pid/85804 = {
 	type = pid
 	handle = 85804
 	active count = 1
@@ -97,7 +94,7 @@ const launchctlPrintSkhdRooted = `pid/85804 = {
 		type = resource
 		state = active
 		active count = 1
-		name = com.koekeishiya.skhd
+		name = com.apple.Terminal
 	}
 
 	jetsam coalition = {
@@ -105,7 +102,7 @@ const launchctlPrintSkhdRooted = `pid/85804 = {
 		type = jetsam
 		state = active
 		active count = 1
-		name = com.koekeishiya.skhd
+		name = com.apple.Terminal
 	}
 `
 
@@ -117,7 +114,7 @@ func TestParseResourceCoalitionName(t *testing.T) {
 		want string
 	}{
 		{"daemon-born server", launchctlPrintDaemonBorn, "io.shuttle.daemon"},
-		{"skhd-rooted server", launchctlPrintSkhdRooted, "com.koekeishiya.skhd"},
+		{"terminal-rooted server", launchctlPrintAppRooted, "com.apple.Terminal"},
 		// The jetsam coalition carries the same key and is printed right after
 		// the resource one; picking the wrong block would attribute a process
 		// to the jetsam grouping, which is not what TCC follows.
@@ -157,11 +154,8 @@ func TestClassifyCoalition(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, want string }{
 		{daemonLaunchdLabel, tmuxOriginDaemonBorn},
-		{"application.net.kovidgoyal.kitty.1919153.1919664", tmuxOriginKittyBorn},
+		{"application.com.apple.Terminal.1919153.1919664", tmuxOriginAppBorn},
 		{"application.com.runningwithcrayons.Alfred.1904711.1905105", tmuxOriginAppBorn},
-		{"application.net.kovidgoyal.kitty-quick-access.1.2", tmuxOriginAppBorn},
-		{"com.koekeishiya.skhd", tmuxOriginAppBorn},
-		{"net.kovidgoyal.kitty", tmuxOriginAppBorn},
 		{"com.superlogical.rex.server.abc123", tmuxOriginAppBorn},
 		{"", tmuxOriginUnknown},
 	} {
@@ -178,8 +172,8 @@ func TestTmuxOriginFixturesClassify(t *testing.T) {
 	if got := classifyCoalition(parseResourceCoalitionName(launchctlPrintDaemonBorn)); got != tmuxOriginDaemonBorn {
 		t.Fatalf("captured daemon-born output classified %q", got)
 	}
-	if got := classifyCoalition(parseResourceCoalitionName(launchctlPrintSkhdRooted)); got != tmuxOriginAppBorn {
-		t.Fatalf("captured skhd-rooted output classified %q", got)
+	if got := classifyCoalition(parseResourceCoalitionName(launchctlPrintAppRooted)); got != tmuxOriginAppBorn {
+		t.Fatalf("captured app-rooted output classified %q", got)
 	}
 }
 
@@ -187,32 +181,12 @@ func TestCoalitionRoot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, want string }{
 		{"application.com.runningwithcrayons.Alfred.1904711.1905105", "com.runningwithcrayons.Alfred"},
-		{"application.net.kovidgoyal.kitty.1919153.1919664", "net.kovidgoyal.kitty"},
+		{"application.com.apple.Terminal.1919153.1919664", "com.apple.Terminal"},
 		{daemonLaunchdLabel, daemonLaunchdLabel},
-		{"com.koekeishiya.skhd", "com.koekeishiya.skhd"},
 		{"", ""},
 	} {
 		if got := coalitionRoot(tc.name); got != tc.want {
 			t.Fatalf("coalitionRoot(%q) = %q, want %q", tc.name, got, tc.want)
-		}
-	}
-}
-
-// A server rooted by another app is a warning that names the app, never a
-// failed receipt: a server started from another granted terminal is legitimate.
-func TestTmuxOriginWarningNamesTheRootingApp(t *testing.T) {
-	t.Parallel()
-	name := "application.com.runningwithcrayons.Alfred.1904711.1905105"
-	report := tmuxOriginReport{Origin: classifyCoalition(name), Coalition: name, RootedBy: coalitionRoot(name)}
-	warning := tmuxOriginWarning(report)
-	for _, want := range []string{"rooted by com.runningwithcrayons.Alfred", "mic, system audio", "restart the server from kitty"} {
-		if !strings.Contains(warning, want) {
-			t.Fatalf("warning %q lacks %q", warning, want)
-		}
-	}
-	for _, origin := range []string{tmuxOriginKittyBorn, tmuxOriginDaemonBorn, tmuxOriginUnknown, tmuxOriginAbsent} {
-		if got := tmuxOriginWarning(tmuxOriginReport{Origin: origin}); got != "" {
-			t.Fatalf("origin %s warned %q", origin, got)
 		}
 	}
 }
@@ -231,7 +205,6 @@ func TestCollectTmuxServerReceiptFailsOnlyOnDaemonBorn(t *testing.T) {
 		want   receiptStatus
 	}{
 		{tmuxOriginDaemonBorn, receiptMismatch},
-		{tmuxOriginKittyBorn, receiptHealthy},
 		{tmuxOriginAppBorn, receiptHealthy},
 		{tmuxOriginUnknown, receiptHealthy},
 		{tmuxOriginAbsent, receiptHealthy},
@@ -249,9 +222,6 @@ func TestCollectTmuxServerReceiptFailsOnlyOnDaemonBorn(t *testing.T) {
 			}
 			if tc.want == receiptMismatch && rec.Repair == "" {
 				t.Fatal("a mismatch must carry the restart-from-a-terminal repair")
-			}
-			if (rec.Warning != "") != (tc.origin == tmuxOriginAppBorn) {
-				t.Fatalf("origin %s: warning %q", tc.origin, rec.Warning)
 			}
 		})
 	}
@@ -301,7 +271,6 @@ func TestTmuxRepairDoesNotReplaceAnotherComponentsRepair(t *testing.T) {
 			t.Fatalf("repair = %q, want the tmux repair", r.Repair)
 		}
 	})
-
 }
 
 // stubTmuxOrigin is an app whose tmux server reports report.

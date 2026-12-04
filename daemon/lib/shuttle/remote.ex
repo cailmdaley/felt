@@ -7,13 +7,10 @@ defmodule Shuttle.Remote do
   that daemon's own host id and the `shuttle.host` its fibers carry; origin
   stamping, `Shuttle.OriginRouter.route/2`, and `--remote NAME` all key off it.
 
-  `url` is whatever local URL the SSH tunnel maps the remote daemon's
-  listener to — `127.0.0.1:<remote_port>`, or `remote_socket` when that daemon
-  listens on a unix socket (`Shuttle.Host`). Either way the local end of the
-  tunnel is a TCP port, so to this daemon a socket remote is an ordinary
-  tunnelled one; only the far end differs. Give a `port` and the URL derives from it
-  (`http://127.0.0.1:<port>`); give a `url` outright for a remote reached
-  without a locally-managed tunnel.
+  `url` reaches the remote daemon directly (for example over Tailscale HTTPS,
+  or a local port forwarded with manual `ssh -L`). Give a `port` and the URL
+  derives from it (`http://127.0.0.1:<port>`); give a `url` outright for a
+  direct remote.
 
   Entries come from `Shuttle.Remotes` (the fleet file `~/.config/shuttle/remotes.json`
   merged with the peers `Shuttle.TailnetPeers` discovered) or from
@@ -34,19 +31,12 @@ defmodule Shuttle.Remote do
     :port,
     remote_port: 4_000,
     remote_socket: nil,
-    tunnel: %{manager: :launchd, multiplex: false, label: nil},
     enabled: true,
     poll_interval_ms: 5_000,
     request_timeout_ms: 2_000,
     stale_multiplier: 4,
     source: :configured
   ]
-
-  @type tunnel :: %{
-          manager: :launchd | :none,
-          multiplex: boolean(),
-          label: String.t() | nil
-        }
 
   @type t :: %__MODULE__{
           name: String.t(),
@@ -56,7 +46,6 @@ defmodule Shuttle.Remote do
           port: pos_integer() | nil,
           remote_port: non_neg_integer(),
           remote_socket: String.t() | nil,
-          tunnel: tunnel(),
           enabled: boolean(),
           poll_interval_ms: pos_integer(),
           request_timeout_ms: pos_integer(),
@@ -78,21 +67,11 @@ defmodule Shuttle.Remote do
     * `display` — `name`. Presentation only, never an address: two ways to name
       one origin is how a mis-stamped origin silently degrades to `:local`.
     * `url` — `http://127.0.0.1:<port>`
-    * `remote_port` — 4000 (the daemon port on the far side of the tunnel),
+    * `remote_port` — 4000 (the daemon port on the remote host),
       or 0 when the entry names a `remote_socket` instead. The two are
       mutually exclusive, and an entry naming both is dropped, as is a
       `remote_socket` outside the Go reader's rule (an absolute, clean path of
       `A-Za-z0-9._/@+-`) — the Go reader refuses the same entries
-    * `tunnel.manager` — `:none` for any entry with no `port` (nothing to
-      forward means nothing to supervise, on every platform); otherwise
-      `:launchd` on darwin, `:none` elsewhere. This answers
-      the daemon's question, which is what the recovery cascade can BOUNCE, and
-      the cascade only knows `launchctl kickstart`; `:none` skips the bounce and
-      goes straight to the ssh check. The Go installer's `defaultTunnelManager()`
-      answers a different question — which supervisor a hub INSTALLS with — and
-      so says `systemd` on Linux. A Linux hub therefore installs its tunnels as
-      systemd units and the daemon reaches its remotes over the ssh check when
-      one of them goes quiet
     * `enabled` — true
     * `poll_interval_ms` — 5_000
     * `request_timeout_ms` — 2_000
@@ -127,7 +106,6 @@ defmodule Shuttle.Remote do
         port: port,
         remote_port: remote_port,
         remote_socket: remote_socket,
-        tunnel: tunnel_from(fetch(entry, :tunnel), port),
         enabled: fetch(entry, :enabled) != false,
         poll_interval_ms: poll_interval_ms,
         request_timeout_ms: request_timeout_ms,
@@ -220,60 +198,6 @@ defmodule Shuttle.Remote do
 
   defp string_or(value, _fallback) when is_binary(value) and value != "", do: value
   defp string_or(_value, fallback), do: fallback
-
-  # A remote with no local forwarded port has no tunnel for this host to
-  # supervise — there is nothing to forward — so its manager is `:none`
-  # whatever the entry says, and whatever platform this is. The Go reader
-  # (`normalizeRemotes`) applies the same rule and additionally REFUSES a file
-  # that names an actual supervisor on a portless entry, so the only way such
-  # an entry reaches this parse is a file hand-written around the CLI; reading
-  # it as `:none` is the same answer the CLI would have forced.
-  #
-  # This matters beyond tidiness: `run_recovery_step/3`'s `:no_recovery_path`
-  # clause keys off `manager == :none`, so a portless entry that claimed a
-  # bounceable tunnel would send the cascade to `launchctl kickstart` at a job
-  # that was deliberately never installed.
-  defp tunnel_from(tunnel, nil), do: %{tunnel_shape(tunnel) | manager: :none}
-  defp tunnel_from(tunnel, port) when is_integer(port), do: tunnel_shape(tunnel)
-
-  defp tunnel_shape(tunnel) when is_list(tunnel), do: tunnel_shape(Map.new(tunnel))
-
-  defp tunnel_shape(%{} = tunnel) do
-    %{
-      manager: tunnel_manager(fetch(tunnel, :manager)),
-      multiplex: fetch(tunnel, :multiplex) == true,
-      label: string_or(fetch(tunnel, :label), nil)
-    }
-  end
-
-  defp tunnel_shape(_), do: %{manager: default_tunnel_manager(), multiplex: false, label: nil}
-
-  defp tunnel_manager("launchd"), do: :launchd
-  defp tunnel_manager(:launchd), do: :launchd
-  defp tunnel_manager("none"), do: :none
-  defp tunnel_manager(:none), do: :none
-  # Anything else — notably `"systemd"`, which a Linux hub's fleet file carries —
-  # falls through to the host rule, and that lands right on both platforms: a Mac
-  # reading a systemd-marked remote installed it as a plist and CAN kickstart it,
-  # while a Linux host has no launchctl to shell and belongs on the ssh check.
-  defp tunnel_manager(_), do: default_tunnel_manager()
-
-  # This decides what the recovery cascade can BOUNCE, which is a launchd job or
-  # nothing: `bounce_tunnel/3` shells `launchctl kickstart`. So a Mac hub's
-  # remotes are `:launchd`, and everywhere else a remote with no explicit policy
-  # goes straight to the ssh check instead of shelling a `launchctl` that cannot
-  # exist. `defaultTunnelManager()` in internal/shuttlecli/remotes.go answers the
-  # neighbouring question — which supervisor the hub INSTALLS the tunnel with —
-  # and so says `systemd` where this says `:none`.
-  #
-  # Note the struct's own `:tunnel` default stays `:launchd` — a hand-built
-  # `%Remote{}` (tests, literal config) is an explicit statement, not a parse.
-  defp default_tunnel_manager do
-    case :os.type() do
-      {:unix, :darwin} -> :launchd
-      _ -> :none
-    end
-  end
 
   # Accept both atom and string keys: app config is atom-keyed, the fleet file
   # decodes to string keys, and one struct serves both.

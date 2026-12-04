@@ -219,7 +219,7 @@ func TestCompositeRows_RecoveryAddsOriginSummaryAlongsideSnapshotRows(t *testing
 				Snapshot: &Snapshot{
 					Eligible: []SnapshotEntry{{FiberID: "remote/x", State: "running"}},
 				},
-				Recovery: &RemoteRecovery{State: "reviving", Attempt: 2, LastAction: "bounced tunnel"},
+				Recovery: &RemoteRecovery{State: "reviving", Attempt: 2, LastAction: "restarted remote daemon"},
 			},
 		},
 	}
@@ -231,7 +231,7 @@ func TestCompositeRows_RecoveryAddsOriginSummaryAlongsideSnapshotRows(t *testing
 	if rows[0].FiberID != "" || rows[0].Origin != "candide" {
 		t.Fatalf("first row should be origin summary, got %+v", rows[0])
 	}
-	if rows[0].State != "reviving (attempt 2: bounced tunnel)" {
+	if rows[0].State != "reviving (attempt 2: restarted remote daemon)" {
 		t.Fatalf("unexpected recovery label: %q", rows[0].State)
 	}
 	if rows[1].FiberID != "remote/x" || rows[1].Origin != "candide" {

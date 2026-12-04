@@ -34,7 +34,7 @@
 - [Lifecycle](https://cailmdaley.github.io/felt/shuttle/lifecycle/): launch, handoff, close, rest, review, thread orchestration, and boot quarantine
 - [The board](https://cailmdaley.github.io/felt/shuttle/board/): Desk, Channels, reader, and settings
 - [UI layers & SDK](https://cailmdaley.github.io/felt/shuttle/ui-architecture/): CLI/API, `/sdk/shuttle-sdk.js`, board views, and personal UIs
-- [Opening conversations](https://cailmdaley.github.io/felt/shuttle/conversations/): Rex, tmux, optional Kitty opener, and Claude Remote Control
+- [Opening conversations](https://cailmdaley.github.io/felt/shuttle/conversations/): Rex, tmux, and Claude Remote Control
 - [Connect your machines](https://cailmdaley.github.io/felt/shuttle/remotes/): Tailscale discovery, SSH fallback, and shared clusters
 - [Cycles and eras](https://cailmdaley.github.io/felt/shuttle/cycles/): named spans of time
 - [Telemetry and the ledgers](https://cailmdaley.github.io/felt/shuttle/telemetry/): host-local event, session, and commit records

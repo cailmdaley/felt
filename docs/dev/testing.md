@@ -215,7 +215,7 @@ and add your test to its file.
 **Daemon** (`daemon/test/`):
 
 - **Dispatch lifecycle and quarantine:** `shuttle/poller_*_test.exs` (one file per Poller topic, sharing `Shuttle.Test.PollerCase`), `dispatcher_test.exs`, `dispatch_integration_*_test.exs` (`Shuttle.Test.DispatchIntegrationCase`), `threads_*_test.exs` (`Shuttle.Test.ThreadsCase`), `continuation_test.exs`, `standing_role_test.exs`, `lifecycle_store_test.exs`, `daemon_heartbeat_test.exs`, and `shuttle_web/controllers/{api,lifecycle,quarantine,kill}_controller_test.exs`.
-- **Worker execution:** `terminal`, `rex`, `retained_terminal`, `tmux_server`, `worker_watcher`, `worker_process`, `runner`, `kitty`.
+- **Worker execution:** `terminal`, `rex`, `retained_terminal`, `tmux_server`, `worker_watcher`, `worker_process`, `runner`.
 - **Remotes and the tailnet:** `remotes_test.exs` (Go/Elixir parity fixtures in `test/fixtures/remotes/`), `tailnet_peers`, `tailnet_dial`, `remote_registry*`, `remote_{fiber,temporal}_registry`, `fleet_controller`.
 - **Owner routing:** `origin_router`, `file_relay`, `relay_helpers`.
 - **Host identity and listener policy:** `host_test.exs` (parity fixtures in `test/fixtures/host/`), `host_capabilities`, `proc_net_tcp`, `peer_gate_plug`, `peer_plug`.
@@ -239,7 +239,7 @@ and add your test to its file.
 - **Shuttle schema and the agent registry:** `internal/shuttle/`.
 - **Lifecycle verbs:** `shuttlecli/lifecycle_test.go`, `create_test.go`, `reshape_test.go`, `handoff_test.go`.
 - **Host identity and doctor:** `shuttlecli/foundation_test.go`, `host_class_test.go`, `runtime_receipt_host_test.go`, `doctor_test.go`.
-- **Remotes and tunnels:** `shuttlecli/remotes*_test.go`, `tunnels_test.go`.
+- **Remotes:** `shuttlecli/remotes*_test.go`.
 - **Daemon install and deploy:** `shuttlecli/daemon_*_test.go`, `deploy*_test.go`, `supervisor_test.go`, `launcher_test.go`.
 - **Status and owner routing:** `shuttlecli/status*_test.go`, `remote_lifecycle_test.go`.
 - **Events and the commit ledger:** `shuttlecli/hook_*_test.go`, `events_test.go`.

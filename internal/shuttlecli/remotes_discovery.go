@@ -79,7 +79,7 @@ func (a *app) resolveRemotes(doc remotesFile, discovered []discoveredPeer) []rem
 // its name or already reaches the same https authority, so a disabled entry
 // suppresses a discovered host. defaults.discover false admits none. An
 // admitted peer is a portless URL remote with the document's polling
-// defaults, no tunnel and no ssh path.
+// defaults and no ssh path.
 func (a *app) admitDiscovered(doc remotesFile, discovered []discoveredPeer) []remoteSpec {
 	if !doc.discoverEnabled() {
 		return nil

@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { conversationDevice, conversationOpening, resolveDestination, saveConversationOpening, CONVERSATION_OPENING_CHANGED, type ConversationOpening } from '../../board/conversationOpening'
 
 type Choice = { id: ConversationOpening; label: string; note: string }
-const TERMINAL: Choice = { id: 'terminal', label: 'Terminal', note: 'Rex on Rex hosts; the daemon terminal opener elsewhere' }
+const TERMINAL: Choice = { id: 'terminal', label: 'Terminal', note: 'Open in Rex (use shuttle attach on tmux-only hosts)' }
 const BROWSER: Choice = { id: 'browser', label: 'Claude browser', note: 'Continue through Remote Control' }
 const APP: Choice = { id: 'app', label: 'Claude app', note: 'Open the installed desktop app' }
 const REX: Choice = { id: 'rex', label: 'Rex', note: 'Open Rex for iOS through a Shortcut named “Rex” (one action: Open App → Rex)' }

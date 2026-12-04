@@ -42,8 +42,7 @@ Userspace Tailscale is an advanced, policy-dependent route; don't bypass an inst
 Keep all authentication and network exposure within the user's authorized setup.
 
 `shuttle remotes add` replaces a configured entry, so preserve extra fields when editing an existing remote.
-An SSH entry also needs a running tunnel; `shuttle tunnels install` manages it on supported supervisors.
-For two-factor SSH, have the human establish the documented ControlMaster connection and use `--multiplex`.
+An SSH-forwarded entry needs a running `ssh -N -L` forward on the hub; for two-factor SSH, have the human establish a ControlMaster connection first.
 Verify a return route separately if remote agents must reach the hub.
 
 A discovered HTTPS remote needs an explicit SSH destination for terminal attachment.
@@ -57,8 +56,7 @@ A laptop closing its lid stops local computation and local board availability; o
 Follow [Opening conversations](https://cailmdaley.github.io/felt/shuttle/conversations/).
 The browser's Claude opening preference changes links, not worker execution or Claude's Remote Control settings.
 Verify a live recorded Remote Control link before promising browser/app opening.
-For Kitty, explain that the opener runs on the daemon serving the page and needs SSH for a remote worker.
-Offer the quick-access panel after normal terminal attachment works.
+For tmux-only hosts, confirm `shuttle attach <fiber>` reaches the worker from a terminal.
 
 ## Leave a verified setup
 

@@ -163,12 +163,12 @@ and verifies before it binds — it refuses to bind if the directory is missing
 that mode. `host.json`'s `listen` key, or `SHUTTLE_LISTEN`, overrides either
 default, and the CLI resolves the same address to reach it. A shared host can
 use an explicit loopback TCP listener only when `/proc/net/tcp` is readable;
-an exposed host refuses every TCP override at boot. A remote entry's
-`remote_socket` key points an SSH tunnel's far end at the socket instead of a
-port — verified end to end as `ssh -L 127.0.0.1:<port>:~/.shuttle/sock/daemon.sock
-<host>` against an OpenSSH 8.0 login node — and the local `felt` CLI on that
-host dials the same socket directly. A host whose only inbound is SSH
-tunnels can run entirely off the socket, with no TCP listener at all.
+an exposed host refuses every TCP override at boot. A manual SSH forward (`ssh -N -L 127.0.0.1:<port>:~/.shuttle/sock/daemon.sock <host>`,
+verified end to end against an OpenSSH 8.0 login node) targets the socket
+directly — and the local `felt` CLI on that host dials the same socket directly.
+A remote entry's `remote_socket` key records that socket path when you store the
+entry with `port` instead of `url`. A host whose only inbound is SSH port
+forwards can run entirely off the socket, with no TCP listener at all.
 
 An unprivileged userspace `tailscaled` cannot target a Unix socket with
 `tailscale serve`; the command refuses with "must be root, or be an operator
@@ -339,8 +339,8 @@ the daemon read it at runtime.
 
 ```bash
 shuttle remotes path                          # ~/.config/shuttle/remotes.json
-shuttle remotes add hub-a --port 4001         # --ssh, --remote-port, --display, --checkout
-shuttle remotes add hub-b --port 4004 --multiplex
+shuttle remotes add hub-a --url https://hub-a.example.ts.net
+shuttle remotes add hub-b --url http://127.0.0.1:4001 --ssh hub-b
 shuttle remotes list                          # every peer and its SOURCE; also the validator
 shuttle remotes list --configured             # the file alone, without asking the daemon
 shuttle remotes rm hub-a
@@ -349,11 +349,7 @@ shuttle remotes rm hub-a
 `list` reports parse errors, duplicate names, and port collisions, and shows
 each remote's source: `configured` for a file entry, `discovered` for a tailnet
 peer the local daemon found. When the daemon cannot be reached, it lists the
-file alone and says so. `add` and `rm` edit only the file. `--multiplex`
-rides an existing `ControlMaster` socket — SSH's connection-sharing feature,
-which keeps one authenticated connection open for later commands to reuse —
-which is what a 2FA host needs. A `launchd_label_prefix` key in the file names
-the launchd labels `shuttle tunnels install` writes. Single-machine use
+file alone and says so. `add` and `rm` edit only the file. Single-machine use
 needs none of this: an absent file on a host off the tailnet means no remotes.
 
 `bin/shuttle-deploy` reads the same file, so the fleet is described once. Give
@@ -371,15 +367,15 @@ instead of failing.
 
 ## Tailscale as fleet transport
 
-Tailscale discovery and explicit SSH tunnels are supported fleet transports —
-see [Connect your machines](remotes.md) for a first setup.
+Tailscale discovery and manual `ssh -L` port forwarding are supported fleet
+transports — see [Connect your machines](remotes.md) for a first setup.
 For a configured Tailscale remote, a remote entry names a Tailscale URL instead
-of an SSH port, and the composite board reaches it over the tailnet with no
-tunnel process, no `autossh`, and no SSH key or MFA-cert juggling to keep
-alive. It earns its place on two hosts a tunnel struggles with: a hub behind a
-laptop that closes its lid (connectivity pauses while the laptop sleeps, but its tailnet membership persists), and a cluster login node behind 2FA whose only
-"always-on" SSH story today is `--multiplex`'s `ControlMaster` babysitting.
-Tailscale avoids maintaining a separate SSH tunnel for API access.
+of a local forwarded port, and the composite board reaches it over the tailnet
+with no separate SSH forward to keep alive. It earns its place on two hosts a
+manual forward struggles with: a hub behind a laptop that closes its lid
+(connectivity pauses while the laptop sleeps, but its tailnet membership
+persists), and a cluster login node behind 2FA.
+Tailscale avoids maintaining a separate SSH forward for API access.
 It does not keep a sleeping host awake or replace institution-required authentication.
 
 **Read the policy caveat below before you join a node.**
@@ -469,20 +465,11 @@ you need to override one. A Tailscale-fronted remote skips SSH entirely — no
 `--ssh`, no port, no `ControlMaster`:
 
 ```json
-{"name": "hub-a", "url": "https://hub-a.example.ts.net", "tunnel": {"manager": "none"}}
+{"name": "hub-a", "url": "https://hub-a.example.ts.net"}
 ```
 
-`tunnel: {"manager": "none"}` is what tells the daemon there is no local
-tunnel process to manage or revive for this remote; it dials `url` directly.
-
-The general rule, not specific to Tailscale: a remote with no `port` has no
-tunnel for the hub to supervise, full stop. `manager: none` is the default for
-such an entry — you may omit it, as the entries above do implicitly, and
-`shuttle remotes add --url` writes it for you. What is an error is naming
-an actual supervisor (`launchd`, `systemd`, `autossh`) on a portless entry:
-there is no local port for that supervisor to forward to, so `shuttle
-tunnels install` rejects it rather than writing a job that starts and
-immediately has nothing to do.
+The daemon dials `url` directly. Add `"ssh"` only when you want Rex remote tmux
+viewers or SSH-based recovery for that host.
 
 ### `defaults.tailscale_socket`
 
@@ -565,7 +552,7 @@ which the daemon feeds to `:httpc` for every remote request:
 {
   "defaults": {"https_proxy": "http://localhost:1055"},
   "remotes": [
-    {"name": "hub-a", "url": "https://hub-a.example.ts.net", "tunnel": {"manager": "none"}}
+    {"name": "hub-a", "url": "https://hub-a.example.ts.net"}
   ]
 }
 ```

@@ -61,4 +61,37 @@ defmodule Shuttle.OriginRouterTest do
                OriginRouter.route("candide", own_host_id: "laptop", remotes: kw_remotes)
     end
   end
+
+  describe "ssh_destination/2" do
+    test "nil, empty, local, or this daemon's own host id resolves to local nil" do
+      for host <- [nil, "", "local", "laptop"] do
+        assert OriginRouter.ssh_destination(host, own_host_id: "laptop", remotes: []) ==
+                 {:ok, nil}
+      end
+    end
+
+    test "returns the fleet ssh destination for a configured remote" do
+      remotes = [%{name: "hub-a", port: 4001, ssh: "hub-a-login"}]
+
+      assert OriginRouter.ssh_destination("hub-a", own_host_id: "laptop", remotes: remotes) ==
+               {:ok, "hub-a-login"}
+    end
+
+    test "refuses a url-only remote that names no ssh destination" do
+      remotes = [%{name: "hub-a", url: "https://hub-a.example.ts.net"}]
+
+      assert {:error, reason} =
+               OriginRouter.ssh_destination("hub-a", own_host_id: "laptop", remotes: remotes)
+
+      assert reason =~ "no ssh path to hub-a"
+      assert reason =~ "https://hub-a.example.ts.net"
+    end
+
+    test "refuses a host that is not in the fleet" do
+      assert {:error, reason} =
+               OriginRouter.ssh_destination("nowhere", own_host_id: "laptop", remotes: [])
+
+      assert reason =~ "not in this host's fleet file"
+    end
+  end
 end

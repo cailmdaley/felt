@@ -1,15 +1,12 @@
 defmodule Shuttle.LogRotator do
   @moduledoc """
-  Caps the daemon's own log and the autossh tunnel logs, in place, on a slow
-  timer.
+  Caps the daemon's own log, in place, on a slow timer.
 
-  Nothing else ever truncates these files. The daemon's stdout+stderr are
+  Nothing else ever truncates this file. The daemon's stdout+stderr are
   redirected to one file by whichever supervisor started it (launchd's
   `StandardOutPath`, systemd's `StandardOutput=append:`, or the tmux respawn
-  loop's `>>`), and `shuttle tunnels` points each autossh job's log at
-  `~/.local/state/shuttle/tunnel-<remote>.log`. A long-lived daemon writes to
-  both forever: the hub's `shuttle.log` reached 343MB before this module
-  existed, one tunnel log 22MB.
+  loop's `>>`). A long-lived daemon writes to it forever: the hub's
+  `shuttle.log` reached 343MB before this module existed.
 
   Two shell paths already rotate the daemon log — `bin/shuttle-launch`'s
   respawn loop, and the systemd unit's `ExecStartPre` — but both only fire *at
@@ -63,9 +60,6 @@ defmodule Shuttle.LogRotator do
     * `:interval_ms` — how often to check. Default 1 hour.
     * `:paths` — explicit list of plain log files, replacing the resolved
       daemon log.
-    * `:tunnel_log_dir` — where to glob `tunnel-*.log`. Default
-      `~/.local/state/shuttle`. A missing directory is a silent no-op: only
-      the hub runs tunnels.
     * `:name` — GenServer name. Defaults to `__MODULE__`.
 
   A pass runs at startup as well as on the timer, so a daemon restarting onto
@@ -77,11 +71,10 @@ defmodule Shuttle.LogRotator do
 
   @default_max_bytes 64 * 1024 * 1024
   @default_interval_ms :timer.hours(1)
-  @tunnel_log_glob "tunnel-*.log"
 
   defmodule State do
     @moduledoc false
-    defstruct [:max_bytes, :interval_ms, :paths, :tunnel_log_dir, :tick_timer_ref]
+    defstruct [:max_bytes, :interval_ms, :paths, :tick_timer_ref]
   end
 
   @spec start_link(keyword()) :: GenServer.on_start()
@@ -108,8 +101,7 @@ defmodule Shuttle.LogRotator do
     state = %State{
       max_bytes: Keyword.get(opts, :max_bytes, @default_max_bytes),
       interval_ms: Keyword.get(opts, :interval_ms, @default_interval_ms),
-      paths: Keyword.get(opts, :paths, [daemon_log_path()]),
-      tunnel_log_dir: Keyword.get(opts, :tunnel_log_dir, default_tunnel_log_dir())
+      paths: Keyword.get(opts, :paths, [daemon_log_path()])
     }
 
     # The startup pass runs in a continue, not here: copying a multi-hundred-MB
@@ -149,22 +141,7 @@ defmodule Shuttle.LogRotator do
   # daemon's whole life, and a heartbeat line in the very log it is bounding is
   # a poor trade.
   defp pass(%State{} = state) do
-    (state.paths ++ tunnel_logs(state.tunnel_log_dir))
-    |> Enum.filter(&rotate_if_oversized(&1, state.max_bytes))
-  end
-
-  defp tunnel_logs(nil), do: []
-
-  defp tunnel_logs(dir) do
-    # Globbed every pass rather than resolved once at boot, so a remote added
-    # with `shuttle remotes add` (and its new tunnel log) is picked up
-    # without a daemon bounce. Shuttle.FS.wildcard on a missing directory returns [],
-    # which is the silent no-op non-hub hosts need.
-    dir |> Path.join(@tunnel_log_glob) |> Shuttle.FS.wildcard()
-  rescue
-    error ->
-      warn("could not list tunnel logs in #{dir}", error)
-      []
+    Enum.filter(state.paths, &rotate_if_oversized(&1, state.max_bytes))
   end
 
   # Returns true iff the file was rotated. Every failure mode — a vanished
@@ -252,13 +229,6 @@ defmodule Shuttle.LogRotator do
           _ -> Path.join([Shuttle.Env.home(), ".shuttle", "shuttle.log"])
         end
     end
-  end
-
-  # The directory and `tunnel-<remote>.log` naming follow the Shuttle CLI's
-  # convention. Mirrored here as a convention, not imported: the daemon never
-  # reaches into CLI internals.
-  defp default_tunnel_log_dir do
-    Path.join([Shuttle.Env.home(), ".local", "state", "shuttle"])
   end
 
   # ── Reporting ──

@@ -75,7 +75,7 @@ const (
 // exits 0 silently, except git, felt and shuttle, which record and then run
 // the real tool.
 var fakeNames = []string{
-	"autossh", "claude", "codex", "curl", "defaults", "gh", "go", "journalctl",
+	"claude", "codex", "curl", "defaults", "gh", "go", "journalctl",
 	"kill", "killall", "launchctl", "loginctl", "lsof", "make", "mix", "node",
 	"npm", "open", "osascript", "pgrep", "pi", "pkill", "ps", "rsync", "scp",
 	"security", "ssh", "sw_vers", "systemctl", "tailscale", "tmux", "uname",
@@ -1072,8 +1072,6 @@ func buildCorpus(trees verbTrees, envNames []string) []invocation {
 			{"sessions", "beta", "--materialize", "--dir", "relative-transcripts"},
 			{"daemon", "install", "--print", "--os", "Linux", "--path", "/bin", "--log", "relative-logs/shuttle.log"},
 			{"daemon", "install", "--print", "--os", "Darwin", "--path", "/bin", "--log", "relative-logs/shuttle.log"},
-			{"tunnels", "install", "--dry-run", "--unit-dir", "relative-units", "--log-dir", "relative-logs"},
-			{"tunnels", "install", "--write-only", "--unit-dir", "relative-units", "--log-dir", "relative-logs", "--autossh-path", "/bin/echo"},
 			{"send-file", "message.txt"},
 			{"follow", "message.txt"},
 			{"resolve-dir", "notes"},

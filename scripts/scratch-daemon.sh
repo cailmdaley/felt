@@ -6,8 +6,8 @@
 # Boots a copy of bin/rel-built on 127.0.0.1:<port> with its own HOME, host id
 # (verify-scratch), operator files, ledgers and one-fiber felt store, with the
 # checkout's ./felt and ./shuttle first on PATH. It starts from an empty
-# environment, and tmux, rex, codex, tailscale, hark, ps, open, osascript,
-# afplay, kitty and kitten are stubs, so it can neither see nor launch a real
+# environment, and tmux, rex, codex, tailscale, hark, ps, open, osascript, and
+# afplay are stubs, so it can neither see nor launch a real
 # worker, and the host's own daemon, stores and operator files are never read
 # or written. The copy lives outside bin/, where make start would mistake it
 # for the host's daemon.
@@ -31,14 +31,14 @@ root=$(mktemp -d "${tmp%/}/scratch-daemon.XXXXXX")
 mkdir -p "$root/bin" "$root/store"
 cp "$repo/felt" "$repo/shuttle" "$root/bin/"
 cp -RL "$repo/bin/rel-built" "$root/release"
-for stub in tmux rex codex tailscale hark open osascript afplay kitty kitten; do
+for stub in tmux rex codex tailscale hark open osascript afplay; do
   printf '#!/bin/sh\nexit 1\n' >"$root/bin/$stub"
 done
 printf '#!/bin/sh\nexit 0\n' >"$root/bin/ps"
 chmod +x "$root"/bin/*
 
 cat >"$root/env" <<EOF
-for v in \$(env | grep -Eo '^(SHUTTLE|REX|FELT|KITTY)_[A-Za-z0-9_]*'); do unset "\$v"; done
+for v in \$(env | grep -Eo '^(SHUTTLE|REX|FELT)_[A-Za-z0-9_]*'); do unset "\$v"; done
 unset XDG_CACHE_HOME XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
 export HOME='$root' PATH='$root/bin':"\$PATH" SHUTTLE_HOST=verify-scratch SHUTTLE_PORT=$port
 export SHUTTLE_DATA_DIR='$root/data' SHUTTLE_HOST_CONFIG_FILE='$root/host.json' SHUTTLE_VOICE_FILE='$root/voice.json' HARK_DIR='$root/hark'

@@ -12,8 +12,10 @@ describe('dispatchIneligibleReason', () => {
     ).toBe("The fiber's project_dir (/home/me/dev/felt) does not exist on the owning host.")
   })
 
-  it('names kitty as the remedy when no tmux server is reachable', () => {
-    expect(dispatchIneligibleReason({ reason: 'tmux_server_unavailable' })).toContain('kitty')
+  it('names starting tmux from a terminal as the remedy when no tmux server is reachable', () => {
+    const reason = dispatchIneligibleReason({ reason: 'tmux_server_unavailable' })
+    expect(reason).toContain('tmux new-session -d -s shuttle-anchor')
+    expect(reason).not.toContain('kitty')
   })
 
   it('names Rex and Rex Server access as the remedy for an unavailable Rex server', () => {

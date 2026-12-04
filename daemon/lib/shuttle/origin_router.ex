@@ -93,6 +93,50 @@ defmodule Shuttle.OriginRouter do
     do: origin in [nil, "", "local", Keyword.get(opts, :own_host_id) || Poller.own_host_id()]
 
   @doc """
+  How to reach `host` over ssh: `{:ok, nil}` when it is this daemon's own (so
+  the attach is a plain local `tmux attach`), `{:ok, destination}` when the
+  fleet names one, and `{:error, reason}` when it does not.
+
+  `shuttle.host` is local iff absent/empty, `"local"`, or equal to this daemon's
+  own id (matching `local?/2`). Otherwise the host id is a ROUTING key — the
+  name the composite board stamps origins with — and the fleet file is the only
+  thing that knows whether it is also an ssh destination. A remote with a `port`
+  defaults its destination to its name; a remote reached at its own `url` has
+  one only if the operator wrote an `ssh`.
+  """
+  @spec ssh_destination(String.t() | nil, keyword()) ::
+          {:ok, String.t() | nil} | {:error, String.t()}
+  def ssh_destination(host, opts \\ []) do
+    cond do
+      not (is_binary(host) and host != "") ->
+        {:ok, nil}
+
+      local?(host, opts) ->
+        {:ok, nil}
+
+      true ->
+        case Enum.find(RegistryCommon.configured_remotes(opts), &(&1.name == host)) do
+          nil ->
+            {:error,
+             "#{host} is not in this host's fleet file, so there is no way to reach it " <>
+               "(shuttle remotes add #{host} ...)"}
+
+          remote ->
+            case Remote.ssh_host(remote) do
+              nil ->
+                {:error,
+                 "no ssh path to #{host}: the fleet reaches it at #{remote.url} and names no " <>
+                   "ssh destination, so attach cannot open a terminal there " <>
+                   "(add \"ssh\" to its entry to enable it)"}
+
+              destination ->
+                {:ok, destination}
+            end
+        end
+    end
+  end
+
+  @doc """
   The sentence a refused host origin gets. One phrasing, so every endpoint says
   the same thing and names what this daemon can actually reach.
   """

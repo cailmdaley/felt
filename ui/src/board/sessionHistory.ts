@@ -83,7 +83,7 @@ export interface SessionTargets {
 }
 
 export interface TargetContext {
-  /** A viewer at a desktop, where a kitty tab and the Claude app can be
+  /** A viewer at a desktop, where Rex and the Claude app can be
    *  opened — not a phone. */
   desktop: boolean
   opening?: ConversationOpening

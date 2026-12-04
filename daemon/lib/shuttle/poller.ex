@@ -4194,7 +4194,7 @@ defmodule Shuttle.Poller do
   therefore cannot split routing from ownership mid-run.
 
   `own_host_id/0` targets the default-named `#{inspect(__MODULE__)}` — the
-  production singleton every external consumer (controllers, `Shuttle.Kitty`,
+  production singleton every external consumer (controllers,
   `Shuttle.FiberDocuments`, `Shuttle.OriginRouter`) means by
   "this daemon's identity". `own_host_id/1` targets a specific `server` for
   a test poller started under a different name.
@@ -5909,9 +5909,8 @@ defmodule Shuttle.Poller do
   # under a macOS file provider each re-stat costs a TCC prompt on someone's
   # screen. One attempt per cooldown, not one per tick.
   #
-  # `:tmux_server_unavailable` rides it too: no tmux server and no reachable
-  # kitty is a state only a human can leave (open kitty, or start a server by
-  # hand), and each attempt pays a `kitty @ launch` round trip.
+  # `:tmux_server_unavailable` rides it too: no tmux server on macOS is a state
+  # only a human can leave (by starting a tmux server from their terminal).
   #
   # `:uid_missing` rides it so a fiber without an id logs its refusal once per
   # cooldown rather than every tick until someone runs `felt backfill-ids`.

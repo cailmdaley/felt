@@ -10,15 +10,15 @@ defmodule Shuttle.RemoteFiberRegistry do
   concerns:
 
     * **`RemoteRegistry`** polls `/state` as a fast health probe and drives the
-      self-healing recovery cascade (tunnel bounce / SSH check / restart). Its
-      loop must stay responsive.
+      self-healing recovery cascade (SSH check / daemon restart). Its loop must
+      stay responsive.
 
     * **`RemoteFiberRegistry`** (this module) polls the heavier `/fibers` feed
       for the cross-host board and thread reconciliation. A fetch failure must
       NOT perturb recovery — it only marks the origin's feed stale.
 
   Keeping them apart matters for two reasons: a slow or failing fiber feed never
-  triggers a tunnel bounce, and the two endpoints have different latency
+  triggers an SSH recovery, and the two endpoints have different latency
   profiles (a busy remote's `/state` answers in milliseconds while its `/fibers`
   is genuinely ~7-8s). Because a healthy feed fetch can take seconds, the fetch
   runs in a supervised `Task` (`async_nolink`) rather than inline in the

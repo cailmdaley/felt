@@ -1,8 +1,8 @@
 defmodule Shuttle.Remotes do
   @moduledoc """
   The remote-daemon fleet: which other Shuttle daemons this host aggregates and
-  how to reach each one — a locally-forwarded SSH tunnel port, or an outright
-  URL on a mesh VPN.
+  how to reach each one — a Tailscale or direct URL, or a local port forwarded
+  with manual `ssh -L`.
 
   Two sources, merged by `resolve/2`. `Shuttle.TailnetPeers` discovers every
   Shuttle daemon on this host's tailnet and names each by the host id it
@@ -15,7 +15,6 @@ defmodule Shuttle.Remotes do
 
       {
         "version": 1,
-        "launchd_label_prefix": "io.shuttle",
         "defaults": {
           "poll_interval_ms": 5000,
           "request_timeout_ms": 20000,
@@ -24,17 +23,13 @@ defmodule Shuttle.Remotes do
         },
         "remotes": [
           {"name": "hub-a", "ssh": "hub-a", "port": 4001},
-          {"name": "hub-b", "port": 4004, "tunnel": {"multiplex": true}},
-          {"name": "hub-c", "url": "https://hub-c.example.ts.net",
-           "tunnel": {"manager": "none"}}
+          {"name": "hub-c", "url": "https://hub-c.example.ts.net"}
         ]
       }
 
-  The two transports are not variants of one thing. A `port` entry is reached
-  through a tunnel this host supervises, so it has an ssh path and the recovery
-  cascade can bounce and revive it. A bare `url` entry with
-  `tunnel.manager: "none"` is reached directly; unless it names an `ssh`, this
-  host has no way to touch that daemon at all and an unreachable one is simply
+  A `port` entry derives `http://127.0.0.1:<port>` and defaults `ssh` to `name`.
+  A bare `url` entry is reached directly; unless it names an `ssh`, this host
+  has no way to touch that daemon over SSH and an unreachable one is simply
   reported stale. `tailscale_socket/0` selects the private LocalAPI dial
   transport for `https://` URLs, defaulting to `bin/tailscaled-launch`'s socket
   when one exists (`tailscale_socket_source/0`); `https_proxy/0` is the
@@ -70,7 +65,7 @@ defmodule Shuttle.Remotes do
     2. the file's entries merged with the discovered peers
 
   There is deliberately no compact `SHUTTLE_REMOTES` env form: a remote carries
-  structured fields (tunnel options, per-remote timeouts) no comma-separated
+  structured fields (per-remote timeouts, deploy metadata) no comma-separated
   grammar can express, so a second grammar in two languages would always be a
   lossy subset.
   """
@@ -79,12 +74,6 @@ defmodule Shuttle.Remotes do
 
   @config_env "SHUTTLE_REMOTES_FILE"
   @default_config_path "~/.config/shuttle/remotes.json"
-
-  # Reverse-DNS prefix for the tunnel launchd labels. Matches the daemon's own
-  # `io.shuttle.daemon` agent. The Go tunnel installer reads the same key, so
-  # the label a plist is installed under and the label this daemon's recovery
-  # cascade kickstarts are one value with two readers.
-  @default_launchd_label_prefix "io.shuttle"
 
   # `defaults.tailscale_socket: "system"` names the system tailscaled. The
   # default socket is `bin/tailscaled-launch`'s, relative to $HOME.
@@ -125,7 +114,7 @@ defmodule Shuttle.Remotes do
   same `https` authority. So `{"name": "hub-a", "url": "...", "enabled": false}`
   suppresses a discovered `hub-a`. `"defaults": {"discover": false}` drops
   every discovered peer. Discovered peers take the document's polling
-  defaults and have no tunnel and no ssh path.
+  defaults and have no ssh path.
 
   Pure, and mirrored by `resolveRemotes` in `internal/shuttlecli/remotes.go`;
   `test/fixtures/tailnet_peers/*.json` drives both.
@@ -159,7 +148,6 @@ defmodule Shuttle.Remotes do
     discovered
     |> Enum.flat_map(fn peer ->
       %{"name" => peer_field(peer, :name), "url" => peer_field(peer, :url)}
-      |> Map.put("tunnel", %{"manager" => "none"})
       |> apply_defaults(defaults)
       |> Remote.from_config()
       |> List.wrap()
@@ -179,36 +167,6 @@ defmodule Shuttle.Remotes do
     do: Map.get(peer, Atom.to_string(key)) || Map.get(peer, key)
 
   defp peer_field(_peer, _key), do: nil
-
-  @doc """
-  The launchd label prefix for tunnel jobs: `:launchd_label_prefix` app config,
-  else the file's `launchd_label_prefix`, else `"io.shuttle"`.
-  """
-  @spec launchd_label_prefix() :: String.t()
-  def launchd_label_prefix do
-    with nil <- Shuttle.Env.app(:launchd_label_prefix),
-         {:ok, %{"launchd_label_prefix" => prefix}} when is_binary(prefix) and prefix != "" <-
-           read_document() do
-      prefix
-    else
-      prefix when is_binary(prefix) and prefix != "" -> prefix
-      _ -> @default_launchd_label_prefix
-    end
-  end
-
-  @doc """
-  The launchd job label for a remote's tunnel — `tunnel.label` when the entry
-  pins one, else `<prefix>.shuttle-tunnel-<name>`. Mirrors `remoteSpec.label`
-  in the Go installer.
-  """
-  @spec label_for(Remote.t() | String.t()) :: String.t()
-  def label_for(%Remote{tunnel: %{label: label}}) when is_binary(label) and label != "",
-    do: label
-
-  def label_for(%Remote{name: name}), do: label_for(name)
-
-  def label_for(name) when is_binary(name),
-    do: "#{launchd_label_prefix()}.shuttle-tunnel-#{name}"
 
   @doc """
   The hub's outbound HTTP proxy for `https://` remotes, as `{host, port}`, or

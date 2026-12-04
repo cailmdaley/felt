@@ -24,7 +24,7 @@ defmodule Shuttle.ConfigFiles do
   it back: that round trip silently drops every key the structure does not know
   about, which is exactly the loss `Shuttle.Remotes` warns against — "the fleet
   is operator setup a UI round-trip must never clobber". `remotes.json` carries
-  `auth`, `ssh_flags`, `build_ui`, per-entry timeouts and `tunnel.label`, none of
+  `auth`, `ssh_flags`, `build_ui` and per-entry timeouts, none of
   which the CLI's own `remotes add` flags can express; a text edit cannot lose
   them because nothing ever re-encoded them.
 
@@ -44,7 +44,7 @@ defmodule Shuttle.ConfigFiles do
     * `:remotes` → `shuttle remotes list --configured --json` under
       `SHUTTLE_REMOTES_FILE` — the CLI that is already the fleet file's sole writer, and whose `list`
       verb is documented as its validator (duplicate names, port collisions,
-      an unparseable `defaults.https_proxy`, a managed tunnel with no port).
+      an unparseable `defaults.https_proxy`, mutually exclusive dial transports).
     * `:agents` → `shuttle agents --json` under `SHUTTLE_AGENTS_FILE` — which
       fails loud on an unsupported `version` or an unknown `builtins` mode.
     * `:host` → `shuttle host --json` under `SHUTTLE_HOST_CONFIG_FILE` — an unknown

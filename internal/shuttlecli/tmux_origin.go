@@ -4,14 +4,13 @@ import (
 	"strings"
 )
 
-// Who rooted the tmux server on this host — a macOS-only question with
-// day-ruining consequences.
+// Who rooted the tmux server on this host — a macOS-only question.
 //
 // macOS privacy (TCC) charges a process tree's file, microphone and
 // system-audio access to the tree's *responsible app*: the launchd resource
 // coalition the tree sits in. Every worker on the tmux server inherits the
 // server's coalition, so the app that rooted the server is the app whose grants
-// every worker gets. Three cases matter:
+// every worker gets. Two outcomes matter:
 //
 //   - the Shuttle daemon (`io.shuttle.daemon`): `tmux new-session` forked the
 //     server under the daemon, which cannot hold grants (Full Disk Access does
@@ -19,14 +18,7 @@ import (
 //     access data from other apps" prompts that approving does not fix. A
 //     receipt mismatch: the daemon refuses to fork the server
 //     (Shuttle.TmuxServer), so only a server it should not have made gets here.
-//   - kitty itself (`application.net.kovidgoyal.kitty.<n>.<n>`): intended root,
-//     granted by the human.
-//   - any other app: a kitty started by another app's child process sits in
-//     that app's coalition — the Quick Access panel toggled by an Alfred or
-//     skhd hotkey is charged to the launcher — and so does a server forked
-//     through it. Workers then get that app's grants, typically none: an
-//     all-zero microphone. Reported as a warning, since a server rooted by
-//     another terminal the human granted is legitimate.
+//   - any other app/terminal: started by the user's terminal; healthy.
 //
 // The kernel is asked rather than guessed at. `launchctl procinfo <pid>` names
 // the responsible process outright but needs root; `launchctl print pid/<pid>`
@@ -35,22 +27,15 @@ import (
 // started.
 const (
 	tmuxOriginDaemonBorn = "daemon_born"
-	tmuxOriginKittyBorn  = "kitty_born"
 	tmuxOriginAppBorn    = "app_born"
 	tmuxOriginUnknown    = "unknown"
 	tmuxOriginAbsent     = "absent"
 )
 
-// kittyBundleID is the bundle id of kitty's main app. The Quick Access panel
-// is a separate bundle with its own grants and does not count.
-const kittyBundleID = "net.kovidgoyal.kitty"
-
 // daemonLaunchdLabel is the launchd label the daemon's own agent is installed
 // under (`daemon/share/io.shuttle.daemon.plist.template`, and `install-agent
-// --label`'s default). Built from the one reverse-DNS prefix the tunnel labels
-// also derive from, so the label this compares against and the label the daemon
-// is installed under cannot drift apart.
-const daemonLaunchdLabel = defaultLaunchdLabelPrefix + ".daemon"
+// --label`'s default).
+const daemonLaunchdLabel = "io.shuttle.daemon"
 
 // tmuxOriginReport is what the receipt and `shuttle status` report about
 // the running tmux server. Coalition is the raw resource-coalition name the
@@ -131,8 +116,6 @@ func classifyCoalition(name string) string {
 		return tmuxOriginUnknown
 	case name == daemonLaunchdLabel:
 		return tmuxOriginDaemonBorn
-	case strings.HasPrefix(name, "application.") && coalitionRoot(name) == kittyBundleID:
-		return tmuxOriginKittyBorn
 	default:
 		return tmuxOriginAppBorn
 	}
@@ -160,13 +143,4 @@ func (a *app) probeTmuxOrigin() tmuxOriginReport {
 
 // tmuxOriginRepair is the one-line remedy a human acts on. Deliberately spells
 // out the ordering constraint: killing the server kills every worker on it.
-const tmuxOriginRepair = "tmux server is charged to the Shuttle daemon (launchd coalition " + daemonLaunchdLabel + ") — macOS charges every worker's file access to the daemon binary; restart your tmux server from a terminal (kill it once no workers are live, then tmux new-session -d -s shuttle-anchor from a kitty window)"
-
-// tmuxOriginWarning is the advisory for a server rooted by an app other than
-// kitty, Rex Server or the daemon; "" for every other origin.
-func tmuxOriginWarning(report tmuxOriginReport) string {
-	if report.Origin != tmuxOriginAppBorn {
-		return ""
-	}
-	return "tmux server rooted by " + report.RootedBy + ": workers inherit that app's privacy grants (mic, system audio); restart the server from kitty (kill it once no workers are live, then tmux new-session -d -s shuttle-anchor from a kitty opened from the Dock or Finder)"
-}
+const tmuxOriginRepair = "tmux server is charged to the Shuttle daemon (launchd coalition " + daemonLaunchdLabel + ") — macOS charges every worker's file access to the daemon binary; restart your tmux server from a terminal (kill it once no workers are live, then tmux new-session -d -s shuttle-anchor)"

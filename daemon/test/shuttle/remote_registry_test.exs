@@ -112,9 +112,9 @@ defmodule Shuttle.RemoteRegistryTest do
     :ok
   end
 
-  # The tunnelled shape: a local forwarded port, so `Remote.ssh_host/1` reads
-  # the routing name as the ssh destination and the recovery cascade has both a
-  # tunnel to bounce and a host to check over ssh. A remote WITHOUT a port is a
+  # The port-forwarded shape: a local forwarded port, so `Remote.ssh_host/1`
+  # reads the routing name as the ssh destination and the recovery cascade can
+  # check and restart the remote over ssh. A remote WITHOUT a port is a
   # different animal — see "a url remote with no tunnel and no ssh".
   defp candide_remote(opts \\ []) do
     %Remote{
@@ -629,7 +629,7 @@ defmodule Shuttle.RemoteRegistryTest do
       url = "http://localhost:4001/api/v1/state"
       snapshot = snapshot_with_running(["work/current"])
       MockClient.set(url, {:ok, snapshot})
-      MockRunner.set("launchctl", [{"", 0}])
+      MockRunner.set("ssh", [{"daemon=alive\n", 0}])
       {clock, advance} = fake_clock()
 
       {:ok, _pid} =
@@ -641,9 +641,8 @@ defmodule Shuttle.RemoteRegistryTest do
           auto_poll: false,
           tick_interval_ms: 60_000,
           failure_threshold: 1,
-          bounce_wait_ms: 1,
-          clock: clock,
-          user_uid: "501"
+          restart_wait_ms: 1,
+          clock: clock
         )
 
       :ok = RemoteRegistry.poll_now(:reg_busy_recovery)
@@ -667,8 +666,7 @@ defmodule Shuttle.RemoteRegistryTest do
       assert entry.last_polled_at == previous.last_polled_at
       assert entry.last_error == "poller_unavailable: timed out"
       assert entry.recovery.state == :healthy
-      assert Enum.count(MockRunner.calls(), fn {command, _} -> command == "launchctl" end) == 1
-      refute Enum.any?(MockRunner.calls(), fn {command, _} -> command == "ssh" end)
+      assert Enum.count(MockRunner.calls(), fn {command, _} -> command == "ssh" end) == 1
     end
 
     test "an unrecognized 503 body remains a normal HTTP failure" do
@@ -795,7 +793,7 @@ defmodule Shuttle.RemoteRegistryTest do
   # ── Recovery cascade ──
 
   describe "recovery cascade" do
-    test "bounces the tunnel after the failure threshold and returns healthy on the next good probe" do
+    test "runs ssh_check after the failure threshold and returns healthy on the next good probe" do
       {clock, advance} = fake_clock()
 
       MockClient.set(
@@ -803,7 +801,7 @@ defmodule Shuttle.RemoteRegistryTest do
         {:error, :econnrefused}
       )
 
-      MockRunner.set("launchctl", [{"", 0}])
+      MockRunner.set("ssh", [{"daemon=alive\n", 0}])
 
       {:ok, _pid} =
         RemoteRegistry.start_link(
@@ -814,10 +812,8 @@ defmodule Shuttle.RemoteRegistryTest do
           auto_poll: false,
           tick_interval_ms: 60_000,
           failure_threshold: 3,
-          bounce_wait_ms: 1,
           restart_wait_ms: 1,
           backoff_schedule_ms: [5],
-          user_uid: "501",
           clock: clock
         )
 
@@ -845,8 +841,7 @@ defmodule Shuttle.RemoteRegistryTest do
       assert healed.recovery.attempt == 0
       assert get_in(healed, [:snapshot, "eligible"]) == [%{"fiber_id" => "work/recovered"}]
 
-      assert [{"launchctl", ["kickstart", "-k", "gui/501/io.shuttle.shuttle-tunnel-candide"]}] =
-               MockRunner.calls()
+      assert [{"ssh", _}] = MockRunner.calls()
     end
 
     defp recovery_at_ssh_check(name, responses, opts \\ []) do
@@ -855,10 +850,7 @@ defmodule Shuttle.RemoteRegistryTest do
 
       # A 1 ms cadence lets every poll_now probe; a minute's staleness keeps a
       # poll's answer fresh however long a loaded host takes to read it back.
-      remote = %Remote{
-        candide_remote(poll_interval_ms: 1, stale_multiplier: 60_000)
-        | tunnel: %{manager: :none, multiplex: false, label: nil}
-      }
+      remote = candide_remote(poll_interval_ms: 1, stale_multiplier: 60_000)
 
       {:ok, _pid} =
         RemoteRegistry.start_link(
@@ -877,8 +869,8 @@ defmodule Shuttle.RemoteRegistryTest do
           )
         )
 
-      # Failed HTTP poll, no local tunnel, then SSH health check.
-      Enum.each(1..3, fn _ -> :ok = RemoteRegistry.poll_now(name) end)
+      # Failed HTTP poll, then SSH health check.
+      Enum.each(1..2, fn _ -> :ok = RemoteRegistry.poll_now(name) end)
     end
 
     test "a healthy supervised daemon needs no tmux session" do
@@ -921,15 +913,14 @@ defmodule Shuttle.RemoteRegistryTest do
       assert [{"ssh", _}] = MockRunner.calls()
     end
 
-    test "a live daemon behind a broken tunnel reaches backoff and trips" do
+    test "a live daemon behind a broken route reaches backoff and trips" do
       {clock, advance} = fake_clock()
       MockClient.set("http://localhost:4001/api/v1/state", {:error, :econnrefused})
-      MockRunner.set("launchctl", [{"", 0}])
       MockRunner.set("ssh", List.duplicate({"daemon=alive\n", 0}, 100))
 
       {:ok, _pid} =
         RemoteRegistry.start_link(
-          name: :reg_live_tunnel,
+          name: :reg_live_route,
           clock: clock,
           trip_threshold: 2,
           backoff_schedule_ms: [10],
@@ -939,32 +930,30 @@ defmodule Shuttle.RemoteRegistryTest do
           runner: MockRunner,
           auto_poll: false,
           tick_interval_ms: 60_000,
-          failure_threshold: 1,
-          bounce_wait_ms: 1,
-          user_uid: "501"
+          failure_threshold: 1
         )
 
-      Enum.each(1..4, fn _ ->
+      Enum.each(1..2, fn _ ->
         advance.(20)
-        :ok = RemoteRegistry.poll_now(:reg_live_tunnel)
+        :ok = RemoteRegistry.poll_now(:reg_live_route)
       end)
 
-      waiting = RemoteRegistry.snapshot(:reg_live_tunnel, "candide").recovery
+      waiting = RemoteRegistry.snapshot(:reg_live_route, "candide").recovery
       assert waiting.last_action == "remote daemon alive; waiting for route"
 
       advance.(20)
-      :ok = RemoteRegistry.poll_now(:reg_live_tunnel)
-      assert RemoteRegistry.snapshot(:reg_live_tunnel, "candide").recovery.state == :unreachable
+      :ok = RemoteRegistry.poll_now(:reg_live_route)
+      assert RemoteRegistry.snapshot(:reg_live_route, "candide").recovery.state == :unreachable
 
-      Enum.each(1..7, fn _ ->
+      Enum.each(1..4, fn _ ->
         advance.(20)
-        :ok = RemoteRegistry.poll_now(:reg_live_tunnel)
+        :ok = RemoteRegistry.poll_now(:reg_live_route)
       end)
 
-      recovery = RemoteRegistry.snapshot(:reg_live_tunnel, "candide").recovery
+      recovery = RemoteRegistry.snapshot(:reg_live_route, "candide").recovery
       assert recovery.state == :tripped
       assert recovery.attempt == 2
-      assert Enum.count(MockRunner.calls(), &(elem(&1, 0) == "launchctl")) == 2
+      assert Enum.count(MockRunner.calls(), &(elem(&1, 0) == "ssh")) == 2
     end
 
     test "a bound daemon with readiness-gated state waits through boot" do
@@ -1093,8 +1082,7 @@ defmodule Shuttle.RemoteRegistryTest do
 
       remote = %Remote{
         candide_remote(poll_interval_ms: 1)
-        | tunnel: %{manager: :none, multiplex: false, label: nil},
-          remote_port: 4001
+        | remote_port: 4001
       }
 
       {:ok, _pid} =
@@ -1108,7 +1096,6 @@ defmodule Shuttle.RemoteRegistryTest do
           failure_threshold: 1
         )
 
-      :ok = RemoteRegistry.poll_now(:reg_slow_live)
       :ok = RemoteRegistry.poll_now(:reg_slow_live)
       :ok = RemoteRegistry.poll_now(:reg_slow_live)
       :ok = RemoteRegistry.poll_now(:reg_slow_live)
@@ -1137,8 +1124,6 @@ defmodule Shuttle.RemoteRegistryTest do
         {:error, :econnrefused}
       )
 
-      MockRunner.set("launchctl", [{"", 0}])
-
       MockRunner.set("ssh", [
         {"daemon=dead\n", 0},
         {"restart requested\n", 0}
@@ -1153,10 +1138,8 @@ defmodule Shuttle.RemoteRegistryTest do
           auto_poll: false,
           tick_interval_ms: 60_000,
           failure_threshold: 3,
-          bounce_wait_ms: 1,
           restart_wait_ms: 1,
-          backoff_schedule_ms: [2],
-          user_uid: "501"
+          backoff_schedule_ms: [2]
         )
 
       Enum.each(1..3, fn _ ->
@@ -1164,9 +1147,6 @@ defmodule Shuttle.RemoteRegistryTest do
         Process.sleep(2)
       end)
 
-      :ok = RemoteRegistry.poll_now(:reg_recovery_backoff)
-      Process.sleep(2)
-      :ok = RemoteRegistry.poll_now(:reg_recovery_backoff)
       :ok = RemoteRegistry.poll_now(:reg_recovery_backoff)
       :ok = RemoteRegistry.poll_now(:reg_recovery_backoff)
       Process.sleep(2)
@@ -1179,7 +1159,7 @@ defmodule Shuttle.RemoteRegistryTest do
       assert unreachable.recovery.last_action == "probe after remote restart failed"
 
       calls = MockRunner.calls()
-      assert Enum.map(calls, &elem(&1, 0)) == ["launchctl", "ssh", "ssh"]
+      assert Enum.map(calls, &elem(&1, 0)) == ["ssh", "ssh"]
 
       assert Enum.any?(calls, fn {command, args} ->
                command == "ssh" and Enum.any?(args, &String.contains?(&1, "ps -u"))
@@ -1213,17 +1193,10 @@ defmodule Shuttle.RemoteRegistryTest do
 
   describe "circuit breaker" do
     # Drives the registry through one full cascade attempt ending in a
-    # failed backoff probe: bounce → probe → ssh check → restart →
-    # probe → unreachable → backoff probe. MockRunner's default
-    # response ({"", 0}) makes launchctl succeed and the SSH check
-    # report an unreachable daemon, so every step runs and the HTTP probes
-    # (scripted to fail) sink each attempt.
+    # failed backoff probe: ssh check → restart → probe → unreachable →
+    # backoff probe.
     defp run_failed_cascade(reg) do
-      :ok = RemoteRegistry.poll_now(reg)
-      Process.sleep(2)
-      # probe after bounce fails
-      :ok = RemoteRegistry.poll_now(reg)
-      # ssh check (daemon unreachable -> restart)
+      # ssh check (daemon dead -> restart)
       :ok = RemoteRegistry.poll_now(reg)
       # restart remote
       :ok = RemoteRegistry.poll_now(reg)
@@ -1254,7 +1227,6 @@ defmodule Shuttle.RemoteRegistryTest do
           tick_interval_ms: 60_000,
           failure_threshold: 3,
           trip_threshold: 2,
-          bounce_wait_ms: 1,
           restart_wait_ms: 1,
           backoff_schedule_ms: [2],
           # Most breaker tests keep driving the tripped remote with rapid
@@ -1263,8 +1235,7 @@ defmodule Shuttle.RemoteRegistryTest do
           # Production waits 30min before re-arming; most breaker tests want
           # the tripped state to hold still, so only the re-arm tests shorten
           # it.
-          trip_cooldown_schedule_ms: Keyword.get(opts, :trip_cooldown_schedule_ms, [1_800_000]),
-          user_uid: "501"
+          trip_cooldown_schedule_ms: Keyword.get(opts, :trip_cooldown_schedule_ms, [1_800_000])
         )
     end
 
@@ -1473,16 +1444,11 @@ defmodule Shuttle.RemoteRegistryTest do
     end
   end
 
-  # ── Fleet identity: ssh destination, tunnel label, tunnel manager ──
+  # ── Fleet identity: ssh destination and remote addressing ──
 
   describe "remote addressing" do
-    test "ssh commands use `ssh`, launchd uses `name`" do
-      # The two names differ on purpose: `name` is the routing key (it must equal
-      # the remote daemon's own host id), while `ssh` is whatever ssh_config
-      # calls the box. Conflating them installs a tunnel under one name and
-      # bounces a job under another.
+    test "ssh commands target the explicit `ssh` destination rather than `name`" do
       MockClient.set("http://localhost:4001/api/v1/state", {:error, :econnrefused})
-      MockRunner.set("launchctl", [{"", 0}])
       MockRunner.set("ssh", [{"daemon=alive\n", 0}])
 
       remote = %Remote{
@@ -1498,69 +1464,25 @@ defmodule Shuttle.RemoteRegistryTest do
           runner: MockRunner,
           auto_poll: false,
           tick_interval_ms: 60_000,
-          failure_threshold: 1,
-          bounce_wait_ms: 1,
-          user_uid: "501"
+          failure_threshold: 1
         )
 
-      # Failure threshold 1: one bad poll degrades, the next cycle bounces, the
-      # one after that probes and falls through to the ssh check.
-      Enum.each(1..4, fn _ ->
+      Enum.each(1..2, fn _ ->
         :ok = RemoteRegistry.poll_now(:reg_ssh_alias)
         Process.sleep(2)
       end)
 
       calls = MockRunner.calls()
-
-      assert Enum.any?(calls, fn {cmd, args} ->
-               cmd == "launchctl" and "gui/501/io.shuttle.shuttle-tunnel-candide" in args
-             end),
-             "launchd label must key off the remote NAME, got #{inspect(calls)}"
+      refute Enum.any?(calls, fn {cmd, _} -> cmd == "launchctl" end)
 
       assert Enum.any?(calls, fn {cmd, args} -> cmd == "ssh" and "candide-login" in args end),
              "ssh must target the ssh destination, got #{inspect(calls)}"
     end
 
-    test "tunnel.manager :none skips the bounce and goes straight to the ssh check" do
-      # A remote reachable without a locally-managed tunnel has no launchd job.
-      # Kickstarting a nonexistent label would fail on every cascade and reach
-      # the useful step only through that failure.
-      MockClient.set("http://localhost:4001/api/v1/state", {:error, :econnrefused})
-      MockRunner.set("ssh", [{"daemon=alive\n", 0}])
-
-      remote = %Remote{
-        candide_remote(poll_interval_ms: 1)
-        | tunnel: %{manager: :none, multiplex: false, label: nil}
-      }
-
-      {:ok, _pid} =
-        RemoteRegistry.start_link(
-          name: :reg_no_tunnel,
-          remotes: [remote],
-          client: MockClient,
-          runner: MockRunner,
-          auto_poll: false,
-          tick_interval_ms: 60_000,
-          failure_threshold: 1,
-          bounce_wait_ms: 1,
-          user_uid: "501"
-        )
-
-      Enum.each(1..3, fn _ ->
-        :ok = RemoteRegistry.poll_now(:reg_no_tunnel)
-        Process.sleep(2)
-      end)
-
-      calls = MockRunner.calls()
-      refute Enum.any?(calls, fn {cmd, _} -> cmd == "launchctl" end)
-      assert Enum.any?(calls, fn {cmd, _} -> cmd == "ssh" end)
-    end
-
     test "restarting a remote at its own address revives the far-side transport too" do
       # A daemon that is alive behind a dead mesh-VPN agent is exactly as
-      # unreachable as a dead one, and the agent lives on the far side where no
-      # tunnel bounce can touch it. A tunnelled remote must NOT get one started
-      # as a side effect — see the sibling assertion below.
+      # unreachable as a dead one. A loopback-forwarded remote must NOT get one
+      # started as a side effect — see the sibling assertion below.
       MockClient.set("https://hub-a.example.ts.net/api/v1/state", {:error, :econnrefused})
       MockRunner.set("ssh", [{"daemon=dead\n", 0}])
 
@@ -1570,8 +1492,7 @@ defmodule Shuttle.RemoteRegistryTest do
         ssh: "hub-a-login",
         poll_interval_ms: 1,
         request_timeout_ms: 100,
-        stale_multiplier: 2,
-        tunnel: %{manager: :none, multiplex: false, label: nil}
+        stale_multiplier: 2
       }
 
       {:ok, _pid} =
@@ -1583,12 +1504,10 @@ defmodule Shuttle.RemoteRegistryTest do
           auto_poll: false,
           tick_interval_ms: 60_000,
           failure_threshold: 1,
-          bounce_wait_ms: 1,
-          restart_wait_ms: 1,
-          user_uid: "501"
+          restart_wait_ms: 1
         )
 
-      Enum.each(1..4, fn _ ->
+      Enum.each(1..3, fn _ ->
         :ok = RemoteRegistry.poll_now(:reg_revive_transport)
         Process.sleep(2)
       end)
@@ -1612,8 +1531,7 @@ defmodule Shuttle.RemoteRegistryTest do
         ssh: "hub-a-login",
         poll_interval_ms: 1,
         request_timeout_ms: 100,
-        stale_multiplier: 2,
-        tunnel: %{manager: :none, multiplex: false, label: nil}
+        stale_multiplier: 2
       }
 
       {:ok, _pid} =
@@ -1625,11 +1543,10 @@ defmodule Shuttle.RemoteRegistryTest do
           auto_poll: false,
           tick_interval_ms: 60_000,
           failure_threshold: 1,
-          restart_wait_ms: 60_000,
-          user_uid: "501"
+          restart_wait_ms: 60_000
         )
 
-      Enum.each(1..4, fn _ ->
+      Enum.each(1..3, fn _ ->
         :ok = RemoteRegistry.poll_now(:reg_alive_dead_transport)
         Process.sleep(2)
       end)
@@ -1646,35 +1563,32 @@ defmodule Shuttle.RemoteRegistryTest do
                "remote daemon alive; waiting for route"
     end
 
-    test "restarting a tunnelled remote touches only the daemon" do
+    test "restarting a loopback-forwarded remote touches only the daemon" do
       MockClient.set("http://localhost:4001/api/v1/state", {:error, :econnrefused})
-      MockRunner.set("launchctl", [{"", 0}])
-      MockRunner.set("ssh", [{"session=absent\n", 0}])
+      MockRunner.set("ssh", [{"daemon=dead\n", 0}])
 
       {:ok, _pid} =
         RemoteRegistry.start_link(
-          name: :reg_revive_tunnelled,
+          name: :reg_revive_loopback,
           remotes: [candide_remote(poll_interval_ms: 1)],
           client: MockClient,
           runner: MockRunner,
           auto_poll: false,
           tick_interval_ms: 60_000,
           failure_threshold: 1,
-          bounce_wait_ms: 1,
-          restart_wait_ms: 1,
-          user_uid: "501"
+          restart_wait_ms: 1
         )
 
-      Enum.each(1..5, fn _ ->
-        :ok = RemoteRegistry.poll_now(:reg_revive_tunnelled)
+      Enum.each(1..3, fn _ ->
+        :ok = RemoteRegistry.poll_now(:reg_revive_loopback)
         Process.sleep(2)
       end)
 
       scripts = for {"ssh", args} <- MockRunner.calls(), do: List.last(args)
-      assert scripts != [], "the cascade should have reached the ssh steps"
+      assert length(scripts) >= 2, "the cascade should have reached both ssh_check and restart_remote"
 
       refute Enum.any?(scripts, &String.contains?(&1, "tailscaled-launch")),
-             "a tunnelled remote's transport is this host's tunnel, not a far-side agent"
+             "a loopback-forwarded remote must not revive a far-side VPN agent"
     end
 
     test "the ssh health check asks a socket remote's daemon over its socket" do
@@ -1689,8 +1603,7 @@ defmodule Shuttle.RemoteRegistryTest do
         remote_socket: "/srv/shuttle/sock/daemon.sock",
         poll_interval_ms: 1,
         request_timeout_ms: 100,
-        stale_multiplier: 2,
-        tunnel: %{manager: :none, multiplex: false, label: nil}
+        stale_multiplier: 2
       }
 
       {:ok, _pid} =
@@ -1702,13 +1615,11 @@ defmodule Shuttle.RemoteRegistryTest do
           auto_poll: false,
           tick_interval_ms: 60_000,
           failure_threshold: 1,
-          bounce_wait_ms: 1,
           restart_wait_ms: 1,
-          backoff_schedule_ms: [2],
-          user_uid: "501"
+          backoff_schedule_ms: [2]
         )
 
-      Enum.each(1..3, fn _ ->
+      Enum.each(1..2, fn _ ->
         :ok = RemoteRegistry.poll_now(:reg_socket_ssh_check)
         Process.sleep(2)
       end)
@@ -1721,12 +1632,12 @@ defmodule Shuttle.RemoteRegistryTest do
       refute script =~ "127.0.0.1:0"
     end
 
-    test "a url remote with no tunnel and no ssh just reports stale" do
-      # The mesh-VPN shape: reached over https, no local tunnel to bounce, and
-      # the fleet named no ssh destination. Every step of the cascade is a shell
-      # command this host has no standing to run, so it must run none of them —
-      # guessing that the routing name resolves as an ssh host would fail on
-      # every backoff and bury the real reason under ssh errors.
+    test "a url remote with no ssh just reports stale" do
+      # The mesh-VPN shape: reached over https and the fleet named no ssh
+      # destination. Every step of the cascade is a shell command this host has
+      # no standing to run, so it must run none of them — guessing that the
+      # routing name resolves as an ssh host would fail on every backoff and
+      # bury the real reason under ssh errors.
       MockClient.set("https://hub-a.example.ts.net/api/v1/state", {:error, :econnrefused})
 
       remote = %Remote{
@@ -1734,8 +1645,7 @@ defmodule Shuttle.RemoteRegistryTest do
         url: "https://hub-a.example.ts.net",
         poll_interval_ms: 1,
         request_timeout_ms: 100,
-        stale_multiplier: 2,
-        tunnel: %{manager: :none, multiplex: false, label: nil}
+        stale_multiplier: 2
       }
 
       {:ok, _pid} =
@@ -1746,23 +1656,21 @@ defmodule Shuttle.RemoteRegistryTest do
           runner: MockRunner,
           auto_poll: false,
           tick_interval_ms: 60_000,
-          failure_threshold: 1,
-          bounce_wait_ms: 1,
-          user_uid: "501"
+          failure_threshold: 1
         )
 
-      Enum.each(1..4, fn _ ->
+      Enum.each(1..3, fn _ ->
         :ok = RemoteRegistry.poll_now(:reg_no_recovery_path)
         Process.sleep(2)
       end)
 
       assert MockRunner.calls() == [],
-             "nothing to shell for a remote with neither a tunnel nor an ssh path"
+             "nothing to shell for a remote with no ssh path"
 
       entry = RemoteRegistry.snapshot(:reg_no_recovery_path, "hub-a")
       assert entry.stale
       assert entry.recovery.state == :unreachable
-      assert entry.recovery.last_action == "no tunnel to bounce and no ssh path; reporting stale"
+      assert entry.recovery.last_action == "no ssh path to this remote; reporting stale"
     end
   end
 

@@ -26,7 +26,6 @@
 #   ./scripts/bootstrap.sh --dry-run       check prerequisites + print the plan, change nothing
 #   ./scripts/bootstrap.sh --skip-hook     don't touch the event-stream step
 #   ./scripts/bootstrap.sh --skip-cli      don't (re)build/install either CLI (both are already on PATH)
-#   ./scripts/bootstrap.sh --with-tunnels  also (re)install the autossh tunnels to remotes (hub-side)
 #   ./scripts/bootstrap.sh -h | --help     this help
 
 set -uo pipefail
@@ -58,13 +57,12 @@ die()  { printf '\n%s✗ %s%s\n' "$RED$BOLD" "$1" "$RESET" >&2; exit 1; }
 usage() { awk 'NR==1{next} /^#/{sub(/^# ?/,""); print; next} {exit}' "$0"; exit 0; }
 
 # ── flags ────────────────────────────────────────────────────────────────
-DRY_RUN=0; SKIP_HOOK=0; SKIP_CLI=0; WITH_TUNNELS=0
+DRY_RUN=0; SKIP_HOOK=0; SKIP_CLI=0
 for arg in "$@"; do
   case "$arg" in
     --dry-run)      DRY_RUN=1 ;;
     --skip-hook)    SKIP_HOOK=1 ;;
     --skip-cli)     SKIP_CLI=1 ;;
-    --with-tunnels) WITH_TUNNELS=1 ;;
     -h|--help)      usage ;;
     *) die "unknown argument: $arg (try --help)" ;;
   esac
@@ -129,7 +127,6 @@ if [ "$DRY_RUN" = 1 ]; then
   note "4. ui/dist  : make ui (npm ci when the lockfile moved, then npm run build) → ui/dist"
   note "5. events   : $([ "$SKIP_HOOK" = 1 ] && echo SKIP || echo 'felt setup claude/codex (plugin hooks) + probe shuttle hook event')"
   note "6. keepalive: $(keepalive_desc)"
-  [ "$WITH_TUNNELS" = 1 ] && note "+  tunnels  : shuttle tunnels install"
   if [ "$MISSING_REQUIRED" = 1 ]; then
     printf '\n%s✗ required prerequisites missing — install them before a real run.%s\n' "$RED$BOLD" "$RESET"; exit 1
   fi
@@ -351,26 +348,10 @@ PROFILE
   fi
 fi
 
-# ── optional: remote tunnels (hub-side) ──────────────────────────────────────
-# `shuttle tunnels install` picks the host's own supervisor — launchd
-# LaunchAgents on macOS, systemd --user units on Linux — and refuses on a Linux
-# host with no user session rather than writing units nothing would start.
-if [ "$WITH_TUNNELS" = 1 ]; then
-  step "Remote tunnels"
-  shuttle tunnels install && ok "autossh tunnels (re)installed." \
-    || warn "shuttle tunnels install failed (configure remotes first)."
-fi
-
 # ── footer ───────────────────────────────────────────────────────────────
 step "Done"
 note "verify:   curl -s http://127.0.0.1:4000/api/v1/version"
 note "board:    http://127.0.0.1:4000/"
 note "logs:     make logs"
 note "workers:  shuttle ps"
-# The trailing guard must not decide the script's exit code: a false test here
-# would make a fully successful bootstrap exit 1, so the explicit `exit 0`
-# below closes it out (caught by the clean-container acceptance run).
-if [ "$WITH_TUNNELS" = 0 ]; then
-  note "remotes:  ./scripts/bootstrap.sh --with-tunnels  (or: shuttle tunnels install)"
-fi
 exit 0

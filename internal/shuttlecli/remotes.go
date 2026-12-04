@@ -20,7 +20,8 @@ import (
 )
 
 // The remote-daemon fleet: which other shuttle daemons this host knows about,
-// what local port each one's SSH tunnel lands on, and how to reach them.
+// and how to reach each one — a Tailscale or direct URL, or a local port
+// forwarded over plain `ssh -L`.
 //
 // This is the Go half of a two-reader contract. `Shuttle.Remotes` (Elixir) reads
 // the same file with the same defaults, and `daemon/test/fixtures/remotes/*.json` is
@@ -34,48 +35,19 @@ import (
 //
 // Resolution: $SHUTTLE_REMOTES_FILE, else ~/.config/shuttle/remotes.json. Absent file
 // → no remotes (a local-only host pays nothing). There is deliberately no
-// comma-separated environment form: a remote carries structured fields (tunnel
-// options, per-remote timeouts) that no compact grammar can express, so a second
+// comma-separated environment form: a remote carries structured fields (per-remote
+// timeouts, deploy metadata) that no compact grammar can express, so a second
 // grammar in two languages would always be a lossy subset.
 
 const (
 	// defaultRemoteDaemonPort is the port a shuttle daemon binds on its OWN
-	// host. The tunnel forwards <local port> → localhost:<remote_port> there.
+	// host. A manual `ssh -L` forwards <local port> → localhost:<remote_port> there.
 	defaultRemoteDaemonPort = 4000
-
-	// defaultLaunchdLabelPrefix is the reverse-DNS prefix for the generated
-	// tunnel launchd labels. It matches the daemon's own io.shuttle.daemon
-	// agent. Override per-fleet with `launchd_label_prefix` in the file — the
-	// Elixir recovery cascade reads the same value, so the label a plist is
-	// installed under and the label `launchctl kickstart` targets cannot drift.
-	defaultLaunchdLabelPrefix = "io.shuttle"
 
 	defaultRemotePollIntervalMS   = 5000
 	defaultRemoteRequestTimeoutMS = 2000
 	defaultRemoteStaleMultiplier  = 4
 )
-
-// remoteTunnel is the per-remote tunnel policy.
-type remoteTunnel struct {
-	// Manager: "launchd" or "systemd" (this host supervises the tunnel) or
-	// "none" (the remote is reachable without a locally-managed tunnel). For an
-	// entry with a `port` it defaults to the hub's own supervisor — launchd on
-	// darwin, systemd on linux — and to none anywhere else; for an entry with no
-	// port there is no forward to supervise, so it defaults to none everywhere
-	// and naming a supervisor is refused outright. The two managed values are
-	// interchangeable to `shuttle tunnels install`: which supervisor
-	// renders is the HUB's business, so a fleet file written on a Mac installs
-	// unchanged on a Linux hub.
-	Manager string `json:"manager,omitempty"`
-	// Multiplex: ride an existing ControlMaster socket instead of opening
-	// independent connections — the only viable transport for a host behind
-	// interactive 2FA. See the plist template for the full argument.
-	Multiplex bool `json:"multiplex,omitempty"`
-	// Label: full override of the generated job name — the launchd label on
-	// macOS, and the systemd unit name (given a .service suffix if it lacks
-	// one) on Linux.
-	Label string `json:"label,omitempty"`
-}
 
 // remoteDefaults are the file-level fallbacks for the per-remote polling knobs,
 // plus the mutually exclusive fleet-wide transports for outbound https remotes.
@@ -369,10 +341,9 @@ type remoteSpec struct {
 	// RemoteSocket: the daemon's unix socket on the remote host, forwarded in
 	// place of remote_port — a shared-multi-user remote listens on no TCP port
 	// at all. Absolute; mutually exclusive with remote_port.
-	RemoteSocket string        `json:"remote_socket,omitempty"`
-	URL          string        `json:"url,omitempty"`
-	Enabled      *bool         `json:"enabled,omitempty"`
-	Tunnel       *remoteTunnel `json:"tunnel,omitempty"`
+	RemoteSocket string `json:"remote_socket,omitempty"`
+	URL          string `json:"url,omitempty"`
+	Enabled      *bool  `json:"enabled,omitempty"`
 
 	PollIntervalMS   int `json:"poll_interval_ms,omitempty"`
 	RequestTimeoutMS int `json:"request_timeout_ms,omitempty"`
@@ -403,58 +374,15 @@ type remoteSpec struct {
 
 // remotesFile is the whole document: fleet-wide settings plus the entries.
 type remotesFile struct {
-	Version            int             `json:"version"`
-	LaunchdLabelPrefix string          `json:"launchd_label_prefix,omitempty"`
-	Defaults           *remoteDefaults `json:"defaults,omitempty"`
-	Remotes            []remoteSpec    `json:"remotes"`
+	Version  int             `json:"version"`
+	Defaults *remoteDefaults `json:"defaults,omitempty"`
+	Remotes  []remoteSpec    `json:"remotes"`
 }
 
 // enabledOr reports whether the entry participates. Absent `enabled` means yes;
-// `false` keeps the entry on file without polling or tunnelling it.
+// `false` keeps the entry on file without polling it.
 func (r remoteSpec) enabledOr() bool {
 	return r.Enabled == nil || *r.Enabled
-}
-
-// tunnelOpts is the entry's tunnel policy, zero-valued when the file omits the
-// block. Pointer-typed on the struct so a saved file stays sparse.
-func (r remoteSpec) tunnelOpts() remoteTunnel {
-	if r.Tunnel == nil {
-		return remoteTunnel{}
-	}
-	return *r.Tunnel
-}
-
-// label is the launchd job label for this remote's tunnel.
-func (r remoteSpec) label(prefix string) string {
-	if opts := r.tunnelOpts(); opts.Label != "" {
-		return opts.Label
-	}
-	if prefix == "" {
-		prefix = defaultLaunchdLabelPrefix
-	}
-	return fmt.Sprintf("%s.shuttle-tunnel-%s", prefix, r.Name)
-}
-
-// unitName is the systemd user unit for this remote's tunnel — the Linux analog
-// of label(). No reverse-DNS prefix: a unit name is a file name, and the
-// daemon's own unit is shuttle-daemon.service, so a tunnel is
-// shuttle-tunnel-<name>.service and one naming rule covers both. An explicit
-// tunnel.label still wins, gaining the suffix systemd requires.
-func (r remoteSpec) unitName() string {
-	if opts := r.tunnelOpts(); opts.Label != "" {
-		if strings.HasSuffix(opts.Label, ".service") {
-			return opts.Label
-		}
-		return opts.Label + ".service"
-	}
-	return fmt.Sprintf("shuttle-tunnel-%s.service", r.Name)
-}
-
-// managedTunnel reports whether the fleet hands this remote's tunnel to a
-// supervisor on this host. Both supervisor names count: the fleet file says
-// that the tunnel is managed, and the hub decides with what.
-func managedTunnel(manager string) bool {
-	return manager == "launchd" || manager == "systemd"
 }
 
 // shuttleRemotesPath is the canonical fleet file location for reads AND writes:
@@ -527,10 +455,6 @@ func (a *app) loadRemotesFile() (remotesFile, error) {
 // origin, duplicate local ports shadow tunnels, and private HTTPS remotes may
 // not claim the same authority.
 func (a *app) normalizeRemotes(doc *remotesFile) error {
-	if doc.LaunchdLabelPrefix == "" {
-		doc.LaunchdLabelPrefix = defaultLaunchdLabelPrefix
-	}
-
 	defaults := remoteDefaults{}
 	if doc.Defaults != nil {
 		defaults = *doc.Defaults
@@ -605,10 +529,6 @@ func (a *app) normalizeRemotes(doc *remotesFile) error {
 			if r.Port < 1 || r.Port > 65535 {
 				return fmt.Errorf("remote %q: port %d out of range 1-65535", r.Name, r.Port)
 			}
-			if other, dup := seenPorts[r.Port]; dup {
-				return fmt.Errorf("remote %q: port %d already used by %q", r.Name, r.Port, other)
-			}
-			seenPorts[r.Port] = r.Name
 		} else if r.URL == "" {
 			return fmt.Errorf("remote %q: needs a port or an explicit url", r.Name)
 		}
@@ -619,6 +539,12 @@ func (a *app) normalizeRemotes(doc *remotesFile) error {
 		if err := validateRemoteURL(r.URL); err != nil {
 			return fmt.Errorf("remote %q: %w", r.Name, err)
 		}
+		if localPort := r.effectiveLocalPort(); localPort != 0 {
+			if other, dup := seenPorts[localPort]; dup {
+				return fmt.Errorf("remote %q: port %d already used by %q", r.Name, localPort, other)
+			}
+			seenPorts[localPort] = r.Name
+		}
 
 		if authority := privateHTTPSAuthority(r.URL); privateDialConfigured && r.enabledOr() && authority != "" {
 			if other, duplicate := seenHTTPSAuthorities[authority]; duplicate {
@@ -626,38 +552,6 @@ func (a *app) normalizeRemotes(doc *remotesFile) error {
 			}
 			seenHTTPSAuthorities[authority] = r.Name
 		}
-
-		// Replace rather than mutate through the pointer: a caller may be
-		// validating a shallow copy of a sparse document it intends to SAVE
-		// (see `remotes add`), and filling the default in place would write the
-		// default into the file.
-		//
-		// The default manager follows the entry's TRANSPORT, not just the host.
-		// A tunnel is a local forwarded port; an entry with no `port` has no
-		// forward for this host to supervise, so there is no job to write and
-		// its manager is `none` however good a supervisor this hub has. Letting
-		// defaultTunnelManager() answer for a portless entry is what produced a
-		// unit with `-L 0:localhost:4000` and no ssh destination — a job that
-		// can never come up, and which the convergent prune then protects
-		// because the fleet file still asks for it.
-		//
-		// An entry that names a supervisor explicitly while having no port is
-		// that same contradiction stated by hand, so it is refused here rather
-		// than installed: `remotes list` is the fleet's validator, and the
-		// operator who wrote it meant one of two things we must not guess
-		// between (give the entry a port, or say `manager: none`).
-		opts := r.tunnelOpts()
-		switch {
-		case opts.Manager == "" && r.Port != 0:
-			opts.Manager = a.defaultTunnelManager()
-		case opts.Manager == "":
-			opts.Manager = "none"
-		case r.Port == 0 && managedTunnel(opts.Manager):
-			return fmt.Errorf(
-				"remote %q: tunnel.manager %q needs a local port to forward; give it a `port`, or set tunnel.manager to \"none\" if it is reached directly",
-				r.Name, opts.Manager)
-		}
-		r.Tunnel = &opts
 
 		if r.PollIntervalMS == 0 {
 			r.PollIntervalMS = firstNonZero(defaults.PollIntervalMS, defaultRemotePollIntervalMS)
@@ -699,6 +593,36 @@ func validateRemoteURL(raw string) error {
 
 var remoteURLHostPattern = regexp.MustCompile(`^[A-Za-z0-9.-]+$`)
 
+func (r remoteSpec) effectiveLocalPort() int {
+	if r.Port != 0 {
+		return r.Port
+	}
+	return loopbackURLPort(r.URL)
+}
+
+func loopbackURLPort(raw string) int {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return 0
+	}
+	host := strings.ToLower(u.Hostname())
+	if host != "localhost" {
+		ip := net.ParseIP(host)
+		if ip == nil || !ip.IsLoopback() {
+			return 0
+		}
+	}
+	portText := u.Port()
+	if portText == "" {
+		return 0
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil || port < 1 || port > 65535 {
+		return 0
+	}
+	return port
+}
+
 func privateHTTPSAuthority(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Hostname() == "" {
@@ -720,16 +644,12 @@ func privateHTTPSAuthority(raw string) string {
 	return net.JoinHostPort(host, port)
 }
 
-// remoteSocketPattern is the whole alphabet a remote socket path may use. It
-// is an allowlist because the path is rendered into a launchd plist (XML), a
-// systemd unit, and a `sh -c` loop: no quote, "$", backtick, "<", "&", "%",
-// ":" (the -L field separator) or whitespace can reach any of them.
+// remoteSocketPattern is the whole alphabet a remote socket path may use.
 var remoteSocketPattern = regexp.MustCompile(`^/[A-Za-z0-9._/@+-]+$`)
 
-// validateRemoteSocket checks a remote socket path for what `ssh -L` and the
-// job templates can carry: an absolute, clean path in the allowlisted
-// alphabet. Its length is the remote kernel's business and is checked there,
-// by the remote's own `host --json`.
+// validateRemoteSocket checks a remote socket path: an absolute, clean path in
+// the allowlisted alphabet. Its length is the remote kernel's business and is
+// checked there, by the remote's own `host --json`.
 func validateRemoteSocket(path string) error {
 	if !remoteSocketPattern.MatchString(path) {
 		return fmt.Errorf("must be an absolute path of letters, digits and . _ / @ + - only")
@@ -738,27 +658,6 @@ func validateRemoteSocket(path string) error {
 		return fmt.Errorf("must be a clean path (no '..', '.', '//' or trailing '/')")
 	}
 	return nil
-}
-
-// defaultTunnelManager: a hub manages its tunnels with whatever supervisor it
-// has — launchd on macOS, systemd --user on Linux. Anywhere else there is
-// neither, so a remote with no explicit policy is assumed already reachable and
-// the daemon's recovery cascade goes straight to the ssh check.
-//
-// The Elixir reader (Shuttle.Remote.default_tunnel_manager/0) splits the same
-// question differently on purpose, and the two are not drifting: this value
-// decides what the Go installer WRITES, while the daemon's decides what its
-// recovery cascade BOUNCES — and the cascade only knows `launchctl kickstart`,
-// so on Linux it reads a managed tunnel as unbounceable and advances to the ssh
-// check instead.
-func (a *app) defaultTunnelManager() string {
-	switch a.hostGOOS {
-	case "darwin":
-		return "launchd"
-	case "linux":
-		return "systemd"
-	}
-	return "none"
 }
 
 func firstNonZero(values ...int) int {
@@ -802,10 +701,11 @@ func (a *app) remotesCmd() *cobra.Command {
 		Short: "Inspect and edit the remote shuttle daemon fleet",
 		Long: `The daemon finds every Shuttle daemon on its tailnet by itself and names each
 by the host id it reports. The fleet file adds hosts outside the tailnet and
-overrides discovered ones: a name for each, and either a local tunnel port
-(forwarded over ssh) or a URL that reaches the daemon directly. An entry wins
-over a discovered peer of the same name or URL, "enabled": false suppresses
-one, and "defaults": {"discover": false} turns discovery off.
+overrides discovered ones: a name for each, and either a URL that reaches the
+daemon directly (e.g. Tailscale HTTPS or a manual ` + "`ssh -L`" + ` forward) or a local
+forwarded port. An entry wins over a discovered peer of the same name or URL,
+"enabled": false suppresses one, and "defaults": {"discover": false} turns
+discovery off.
 
 The daemon reads the same file directly — this command edits and validates it,
 it is not the transport. ` + "`list`" + ` is also the validator: it reports parse
@@ -814,10 +714,9 @@ file only.
 
 Examples:
   shuttle remotes list
-  shuttle remotes add hub-a --port 4001
-  shuttle remotes add hub-b --port 4004 --multiplex
-  shuttle remotes add hub-d --port 4005 --remote-socket /home/op/.shuttle/sock/daemon.sock
   shuttle remotes add hub-c --url https://hub-c.example.ts.net
+  shuttle remotes add hub-a --url http://127.0.0.1:4001 --ssh hub-a
+  shuttle remotes add hub-b --port 4004
   shuttle remotes rm hub-a
   shuttle remotes path`,
 	}
@@ -829,10 +728,9 @@ Examples:
 // remotes extended with the discovered peers and each row's source, plus the
 // local daemon's discovery report or why it could not be read.
 type remotesListing struct {
-	Version            int                `json:"version"`
-	LaunchdLabelPrefix string             `json:"launchd_label_prefix,omitempty"`
-	Defaults           *remoteDefaults    `json:"defaults,omitempty"`
-	Remotes            []remoteListingRow `json:"remotes"`
+	Version  int                `json:"version"`
+	Defaults *remoteDefaults    `json:"defaults,omitempty"`
+	Remotes  []remoteListingRow `json:"remotes"`
 	// TailscaleSocket is the effective LocalAPI socket (see
 	// effectiveTailscaleSocket) and TailscaleSocketSource where it came from.
 	TailscaleSocket       string `json:"tailscale_socket,omitempty"`
@@ -893,11 +791,10 @@ cannot be reached the list is the file alone, and says so.
 
 			if a.json {
 				listing := remotesListing{
-					Version:            doc.Version,
-					LaunchdLabelPrefix: doc.LaunchdLabelPrefix,
-					Defaults:           doc.Defaults,
-					Remotes:            rows,
-					Discovery:          fleet.Discovery,
+					Version:   doc.Version,
+					Defaults:  doc.Defaults,
+					Remotes:   rows,
+					Discovery: fleet.Discovery,
 				}
 				listing.TailscaleSocket, listing.TailscaleSocketSource, _ = a.effectiveTailscaleSocket(doc.Defaults)
 				listing.TailscaleSocketRefused = a.defaultSocketRefusal(doc.Defaults)
@@ -926,17 +823,9 @@ cannot be reached the list is the file alone, and says so.
 				fmt.Fprintf(a.env.Stdout, "warning: default tailscale LocalAPI socket refused (%s)\n", refused)
 			}
 			fmt.Fprintln(a.env.Stdout)
-			fmt.Fprintf(a.env.Stdout, "%-16s %-6s %-18s %-12s %-11s %-42s %s\n", "NAME", "PORT", "SSH", "TUNNEL", "SOURCE", "URL", "REACH")
+			fmt.Fprintf(a.env.Stdout, "%-16s %-6s %-18s %-11s %-42s %s\n", "NAME", "PORT", "SSH", "SOURCE", "URL", "REACH")
 			now := time.Now()
 			for _, r := range rows {
-				opts := r.tunnelOpts()
-				tunnel := opts.Manager
-				if opts.Multiplex {
-					tunnel += "+mux"
-				}
-				if !r.enabledOr() {
-					tunnel = "disabled"
-				}
 				// A url remote has no local port and no ssh destination; "-" says
 				// that, where 0 and "" read as a value that failed to load.
 				port, ssh := "-", "-"
@@ -946,8 +835,12 @@ cannot be reached the list is the file alone, and says so.
 				if r.SSH != "" {
 					ssh = r.SSH
 				}
-				fmt.Fprintf(a.env.Stdout, "%-16s %-6s %-18s %-12s %-11s %-42s %s\n", r.Name, port, ssh, tunnel, r.Source, r.URL, r.reach(now))
-				if r.Port == defaultRemoteDaemonPort {
+				reach := r.reach(now)
+				if !r.enabledOr() {
+					reach = "disabled"
+				}
+				fmt.Fprintf(a.env.Stdout, "%-16s %-6s %-18s %-11s %-42s %s\n", r.Name, port, ssh, r.Source, r.URL, reach)
+				if r.effectiveLocalPort() == defaultRemoteDaemonPort {
 					fmt.Fprintf(a.env.Stderr,
 						"warning: remote %q uses port %d, which the local daemon binds\n",
 						r.Name, defaultRemoteDaemonPort)
@@ -970,9 +863,7 @@ func (a *app) remotesAddCmd() *cobra.Command {
 	var remotesAddRemotePort int
 	var remotesAddRemoteSock string
 	var remotesAddCheckout string
-	var remotesAddMultiplex bool
 	var remotesAddURL string
-	var remotesAddTunnel string
 	remotesAddCmd := &cobra.Command{
 		Use:   "add <name>",
 		Short: "Add or replace a remote",
@@ -991,15 +882,6 @@ func (a *app) remotesAddCmd() *cobra.Command {
 				URL:          remotesAddURL,
 				RemoteSocket: remotesAddRemoteSock,
 				Checkout:     remotesAddCheckout,
-			}
-			// No manager is written unless the operator asked for one: an entry with
-			// no port already reads as `none` and a port entry already reads as this
-			// host's supervisor (see normalizeRemotes), and materializing either
-			// into the file would pin a decision the reader should keep making —
-			// which matters because the same file is carried between a Mac hub and a
-			// Linux one.
-			if remotesAddMultiplex || remotesAddTunnel != "" {
-				entry.Tunnel = &remoteTunnel{Multiplex: remotesAddMultiplex, Manager: remotesAddTunnel}
 			}
 			replaced := false
 			for i := range doc.Remotes {
@@ -1031,10 +913,8 @@ func (a *app) remotesAddCmd() *cobra.Command {
 	remotesAddCmd.Flags().IntVar(&remotesAddPort, "port", 0, "Local forwarded port (required unless --url is given)")
 	remotesAddCmd.Flags().IntVar(&remotesAddRemotePort, "remote-port", 0, "Daemon port on the remote host (default: 4000)")
 	remotesAddCmd.Flags().StringVar(&remotesAddRemoteSock, "remote-socket", "", "Daemon unix socket on the remote host, forwarded instead of --remote-port")
-	remotesAddCmd.Flags().StringVar(&remotesAddURL, "url", "", "Reach the daemon at this URL outright, instead of through a local tunnel port")
-	remotesAddCmd.Flags().StringVar(&remotesAddTunnel, "tunnel-manager", "", "launchd | systemd | none (default: this host's supervisor for a --port entry, none without one)")
+	remotesAddCmd.Flags().StringVar(&remotesAddURL, "url", "", "Reach the daemon at this URL outright (e.g. Tailscale HTTPS or a manual ssh -L forward)")
 	remotesAddCmd.Flags().StringVar(&remotesAddCheckout, "checkout", "", "Repo checkout path on the remote host (deploy metadata)")
-	remotesAddCmd.Flags().BoolVar(&remotesAddMultiplex, "multiplex", false, "Ride an existing ControlMaster socket (2FA hosts)")
 	return remotesAddCmd
 }
 

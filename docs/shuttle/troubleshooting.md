@@ -141,13 +141,6 @@ systemctl --user restart shuttle-daemon                 # Linux
 `make restart` also works for a daemon started with `make start`; in either case,
 the command waits for `/api/v1/version` after the replacement boots.
 
-**`shuttle tunnels` needs a fleet file first.** It renders autossh jobs
-from `~/.config/shuttle/remotes.json` — launchd plists on macOS, systemd user units
-on Linux. With no remotes configured it has nothing to write, and `scripts/bootstrap.sh
---with-tunnels` does nothing useful. A Linux host with no systemd user session
-cannot start a unit, so `install` says so and writes nothing; `--write-only`
-renders the units for you to supervise yourself.
-
 **The event stream stays empty until `~/.shuttle` exists.** `shuttle hook event`
 refuses to create its own directory, so an install without daemon state records
 nothing.

@@ -304,8 +304,7 @@ defmodule Shuttle.RemoteRegistry.ClientTest do
         url: "https://hub-a.example.invalid",
         poll_interval_ms: 1,
         request_timeout_ms: 1_000,
-        stale_multiplier: 2,
-        tunnel: %{manager: :none, multiplex: false, label: nil}
+        stale_multiplier: 2
       }
 
       {:ok, _pid} =

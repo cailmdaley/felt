@@ -21,15 +21,6 @@ type remoteFixture struct {
 	PollIntervalMS   int    `json:"poll_interval_ms"`
 	RequestTimeoutMS int    `json:"request_timeout_ms"`
 	StaleMultiplier  int    `json:"stale_multiplier"`
-	Label            string `json:"label"`
-
-	// Manager is asserted only where expected.json carries it — on portless
-	// entries, the one place the two readers must agree that a remote has no
-	// tunnel to supervise. Pointer-typed so "absent" and "none" stay distinct:
-	// for a PORT entry the two readers answer different questions on purpose
-	// (which supervisor to install with vs. what the cascade can bounce), so
-	// asserting a shared value there would be asserting a bug.
-	Manager *string `json:"manager"`
 }
 
 // proxyFixture is expected.json's `https_proxy`: the parsed pair, not a
@@ -43,10 +34,9 @@ type proxyFixture struct {
 }
 
 type remoteFixtureDoc struct {
-	LaunchdLabelPrefix string          `json:"launchd_label_prefix"`
-	HTTPSProxy         proxyFixture    `json:"https_proxy"`
-	TailscaleSocket    string          `json:"tailscale_socket"`
-	Remotes            []remoteFixture `json:"remotes"`
+	HTTPSProxy      proxyFixture    `json:"https_proxy"`
+	TailscaleSocket string          `json:"tailscale_socket"`
+	Remotes         []remoteFixture `json:"remotes"`
 }
 
 const remotesFixtureDir = "../../daemon/test/fixtures/remotes"
@@ -103,9 +93,6 @@ func TestRemotesFixtureParity(t *testing.T) {
 			if err != nil {
 				t.Fatalf("loadRemotesFile: %v", err)
 			}
-			if doc.LaunchdLabelPrefix != want.LaunchdLabelPrefix {
-				t.Errorf("launchd_label_prefix = %q, want %q", doc.LaunchdLabelPrefix, want.LaunchdLabelPrefix)
-			}
 			var gotProxy proxyEndpoint
 			if doc.Defaults != nil {
 				// loadRemotesFile already refused an unparseable proxy, so an
@@ -138,13 +125,8 @@ func TestRemotesFixtureParity(t *testing.T) {
 					PollIntervalMS:   got.PollIntervalMS,
 					RequestTimeoutMS: got.RequestTimeoutMS,
 					StaleMultiplier:  got.StaleMultiplier,
-					Label:            got.label(doc.LaunchdLabelPrefix),
 				}
-				if w.Manager != nil {
-					manager := got.tunnelOpts().Manager
-					g.Manager = &manager
-				}
-				if !sameRemoteFixture(g, w) {
+				if g != w {
 					t.Errorf("remote #%d:\n got  %+v\n want %+v", i, g, w)
 				}
 			}
@@ -195,24 +177,6 @@ func TestRemotesFixtureRejected(t *testing.T) {
 	}
 }
 
-// sameRemoteFixture compares two readings field by field, dereferencing the
-// optional Manager: the struct holds a pointer, so == would compare addresses.
-func sameRemoteFixture(a, b remoteFixture) bool {
-	am, bm := a.Manager, b.Manager
-	a.Manager, b.Manager = nil, nil
-	if a != b {
-		return false
-	}
-	switch {
-	case am == nil && bm == nil:
-		return true
-	case am == nil || bm == nil:
-		return false
-	default:
-		return *am == *bm
-	}
-}
-
 func TestNormalizeRemotes_Validation(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -231,10 +195,6 @@ func TestNormalizeRemotes_Validation(t *testing.T) {
 		{"request timeout negative", `[{"name":"a","port":4001,"request_timeout_ms":-1}]`, "request_timeout_ms"},
 		{"stale multiplier negative", `[{"name":"a","port":4001,"stale_multiplier":-1}]`, "stale_multiplier"},
 		{"no port, no url", `[{"name":"a"}]`, "needs a port or an explicit url"},
-		// A portless entry has no forward for this host to supervise, so naming
-		// a supervisor for it is a contradiction, not a default to fill in.
-		{"managed tunnel without a port", `[{"name":"a","url":"https://a.example.ts.net","tunnel":{"manager":"systemd"}}]`, "needs a local port to forward"},
-		{"launchd tunnel without a port", `[{"name":"a","url":"https://a.example.ts.net","tunnel":{"manager":"launchd"}}]`, "needs a local port to forward"},
 		{"remote port and socket", `[{"name":"a","port":4001,"remote_port":4000,"remote_socket":"/srv/s.sock"}]`, "mutually exclusive"},
 		{"relative remote socket", `[{"name":"a","port":4001,"remote_socket":"sock/daemon.sock"}]`, "absolute"},
 		{"remote socket with a colon", `[{"name":"a","port":4001,"remote_socket":"/srv/a:b.sock"}]`, "letters, digits"},
@@ -292,6 +252,69 @@ func TestSaveRemotes_RoundTrip(t *testing.T) {
 	}
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("empty save should retain the file: %v", err)
+	}
+}
+
+func TestLoadRemotesFile_IgnoresUnknownFields(t *testing.T) {
+	t.Parallel()
+	env := testEnv(t)
+	writeRemotesIn(t, env, `{
+	  "version": 1,
+	  "launchd_label_prefix": "com.example",
+	  "remotes": [
+	    {"name": "hub-a", "url": "https://hub-a.example.ts.net", "tunnel": {"manager": "none"}},
+	    {"name": "hub-b", "port": 4001, "tunnel": {"manager": "launchd", "multiplex": true}},
+	    {"name": "hub-c", "url": "http://127.0.0.1:4002", "ssh": "hub-c-ssh", "tunnel": {"manager": "launchd", "multiplex": true}}
+	  ]
+	}`)
+	doc, err := newApp(env).loadRemotesFile()
+	if err != nil {
+		t.Fatalf("loadRemotesFile with unknown keys: %v", err)
+	}
+	if len(doc.Remotes) != 3 {
+		t.Fatalf("got %d remotes, want 3: %+v", len(doc.Remotes), doc.Remotes)
+	}
+	if doc.Remotes[0].Name != "hub-a" || doc.Remotes[0].URL != "https://hub-a.example.ts.net" {
+		t.Fatalf("remote[0] = %+v", doc.Remotes[0])
+	}
+	if doc.Remotes[1].Name != "hub-b" || doc.Remotes[1].Port != 4001 || doc.Remotes[1].URL != "http://127.0.0.1:4001" {
+		t.Fatalf("remote[1] = %+v", doc.Remotes[1])
+	}
+	if doc.Remotes[2].Name != "hub-c" || doc.Remotes[2].URL != "http://127.0.0.1:4002" || doc.Remotes[2].SSH != "hub-c-ssh" {
+		t.Fatalf("remote[2] = %+v", doc.Remotes[2])
+	}
+}
+
+func TestNormalizeRemotes_LoopbackURLPortCollision(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		doc  remotesFile
+	}{
+		{
+			name: "port collides with loopback url",
+			doc: remotesFile{Remotes: []remoteSpec{
+				{Name: "hub-a", Port: 4001},
+				{Name: "hub-b", URL: "http://127.0.0.1:4001", SSH: "hub-b-ssh"},
+			}},
+		},
+		{
+			name: "two loopback urls on same port",
+			doc: remotesFile{Remotes: []remoteSpec{
+				{Name: "hub-a", URL: "http://localhost:4001"},
+				{Name: "hub-b", URL: "http://[::1]:4001"},
+			}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			doc := tc.doc
+			err := newApp(testEnv(t)).normalizeRemotes(&doc)
+			if err == nil || !strings.Contains(err.Error(), "port 4001 already used") {
+				t.Fatalf("normalizeRemotes error = %v, want port 4001 collision", err)
+			}
+		})
 	}
 }
 
@@ -457,39 +480,5 @@ func TestProxyEndpoint_String(t *testing.T) {
 	}
 	if got := (proxyEndpoint{}).String(); got != "" {
 		t.Errorf("an absent proxy should render empty, got %q", got)
-	}
-}
-
-// TestNormalizeRemotes_TunnelManagerDefaultFollowsTheTransport — the default
-// manager is a question about the ENTRY, not only about the host. A port entry
-// gets the hub's supervisor; a portless one has no forward to supervise, so it
-// is `none` even on a hub that has launchd or systemd right there. Getting this
-// wrong wrote a unit with `-L 0:localhost:4000` and no ssh destination, which
-// the convergent prune then protected because the fleet file still named it.
-func TestNormalizeRemotes_TunnelManagerDefaultFollowsTheTransport(t *testing.T) {
-	t.Parallel()
-	for _, goos := range []string{"darwin", "linux"} {
-		t.Run(goos, func(t *testing.T) {
-			t.Parallel()
-			env := testEnv(t)
-			writeRemotesIn(t, env, `[{"name":"meshnode","url":"https://meshnode.example.ts.net"},
-			  {"name":"hub-a","port":4001}]`)
-			a := newApp(env)
-			a.hostGOOS = goos
-			doc, err := a.loadRemotesFile()
-			if err != nil {
-				t.Fatalf("loadRemotesFile: %v", err)
-			}
-			if got := doc.Remotes[0].tunnelOpts().Manager; got != "none" {
-				t.Errorf("portless remote manager = %q, want none", got)
-			}
-			if got := doc.Remotes[1].tunnelOpts().Manager; got != a.defaultTunnelManager() {
-				t.Errorf("port remote manager = %q, want %q", got, a.defaultTunnelManager())
-			}
-			// And nothing portless ever reaches the installer.
-			if specs := resolveManagedTunnelSpecs(doc); len(specs) != 1 || specs[0].Name != "hub-a" {
-				t.Errorf("managed specs = %+v, want only hub-a", specs)
-			}
-		})
 	}
 }

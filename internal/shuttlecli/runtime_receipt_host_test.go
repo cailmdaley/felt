@@ -1102,6 +1102,24 @@ func TestFoldDoctorRepair(t *testing.T) {
 	}
 }
 
+func TestCollectHostEvidence_TracksLoopbackURLTunnelPorts(t *testing.T) {
+	t.Parallel()
+	env := testEnv(t)
+	writeRemotesIn(t, env, `{
+	  "version": 1,
+	  "remotes": [
+	    {"name": "port-entry", "port": 4001},
+	    {"name": "url-loopback", "url": "http://127.0.0.1:4002", "ssh": "cluster-ssh"},
+	    {"name": "url-tailnet", "url": "https://hub-a.example.ts.net"}
+	  ]
+	}`)
+	ev := newApp(env).gatherHostEvidence()
+	want := []int{4001, 4002}
+	if !reflect.DeepEqual(ev.tunnelPorts, want) {
+		t.Fatalf("tunnelPorts = %v, want %v", ev.tunnelPorts, want)
+	}
+}
+
 // kernelShowsUnacceptedRowAsUIDZero reports whether the server-side row of a
 // connection the listener has not accept()ed carries uid 0 in /proc/net/tcp.
 // Some kernels stamp it with the listener's uid from the handshake instead,

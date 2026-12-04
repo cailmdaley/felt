@@ -105,7 +105,6 @@ type ReceiptTailnetBridge struct {
 type ReceiptTmuxServer struct {
 	Status    receiptStatus `json:"status"`
 	Repair    string        `json:"repair,omitempty"`
-	Warning   string        `json:"warning,omitempty"`
 	Origin    string        `json:"origin"`
 	ServerPID string        `json:"server_pid,omitempty"`
 	Coalition string        `json:"coalition,omitempty"`
@@ -541,7 +540,6 @@ func (a *app) collectTmuxServerReceipt() *ReceiptTmuxServer {
 	receipt := &ReceiptTmuxServer{
 		Status: receiptHealthy, Origin: report.Origin,
 		ServerPID: report.ServerPID, Coalition: report.Coalition, RootedBy: report.RootedBy,
-		Warning: tmuxOriginWarning(report),
 	}
 	if report.Origin == tmuxOriginDaemonBorn {
 		receipt.Status, receipt.Repair = receiptMismatch, tmuxOriginRepair
@@ -565,8 +563,5 @@ func (a *app) printTmuxServerReceipt(rec *ReceiptTmuxServer) {
 		fmt.Fprintf(a.env.Stdout, "tmux server: pid %s, rooted by %s — %s\n", rec.ServerPID, rec.RootedBy, rec.Repair)
 	default:
 		fmt.Fprintf(a.env.Stdout, "tmux server: pid %s, rooted by %s\n", rec.ServerPID, rec.RootedBy)
-	}
-	if rec.Warning != "" {
-		fmt.Fprintf(a.env.Stdout, "warning: %s\n", rec.Warning)
 	}
 }

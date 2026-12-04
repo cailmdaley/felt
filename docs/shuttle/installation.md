@@ -25,8 +25,7 @@ and to `shuttle` for resolved reads and Shuttle-owned operations.
 !!! note "Platform and operating modes"
     Linux and macOS support single-host use — the daemon, board, and workers on
     one machine, with a keep-alive supervisor that restarts the daemon if it
-    crashes. Multi-host tunnel management (`shuttle tunnels`) installs
-    launchd jobs on macOS and systemd user units on Linux. Multi-host operation uses Tailscale discovery or configured SSH tunnels. Windows is unsupported.
+    crashes. Multi-host operation uses Tailscale discovery or manual `ssh -L` port forwarding. Windows is unsupported.
 
 ## Upgrade from 1.x
 
@@ -243,12 +242,11 @@ printf '{"version":1,"felt_stores":["%s"]}\n' "$HOME/notes" \
     make the daemon the responsible process for every worker underneath it,
     so every file a worker or its tools touch (`~/Documents`, an app's saved
     data, anything outside the sandbox) raises a TCC prompt the daemon can
-    never hold the grant to answer. The daemon refuses instead: it asks your
-    running terminal (kitty, remote-controlled) to start the server, and if
-    none is reachable it declines the dispatch and reports why on the board
-    rather than silently rooting a server itself. Keep a tmux server alive
-    from a terminal you started by hand — `shuttle doctor` reports when the
-    current server is daemon-born. Workers on that server are charged to the
+    never hold the grant to answer. The daemon refuses instead: it declines the
+    dispatch and reports why on the board rather than silently rooting a server
+    itself. Keep a tmux server alive from a terminal you started by hand
+    (`tmux new-session -d -s shuttle-anchor`) — `shuttle doctor` reports when
+    the current server is daemon-born. Workers on that server are charged to the
     daemon binary, so restart the server from a terminal once no workers are
     live.
 
@@ -370,7 +368,7 @@ Six steps run in order.
    no systemd user session). Details in [Keep-alive](#keep-alive).
 
 Useful flags: `--dry-run`, `--skip-hook`,
-`--skip-cli`, `--with-tunnels`.
+`--skip-cli`.
 
 Editing daemon source means rebuilding: the release runs the compiled modules
 in its selected generation, so a restart alone picks up nothing. `make restart` rebuilds
@@ -697,8 +695,7 @@ it whichever path is running. Remove the unit with `shuttle daemon uninstall`.
 
 ### Log rotation
 
-The daemon rotates its own log, and every autossh tunnel log under
-`~/.local/state/shuttle/`, on an hourly timer: a file past **64MB** is copied to
+The daemon rotates its own log on an hourly timer: a file past **64MB** is copied to
 `<file>.1` (replacing the previous generation) and truncated back to zero. One
 pass also runs at daemon startup, so a restart onto an already-huge log caps it
 immediately. Unrotated, these grow without bound — one hub's `shuttle.log`
@@ -839,7 +836,7 @@ Shuttle observes existing tmux workers on a Rex host when tmux is available, but
 Claude Remote Control and Listen's Hark recorder use Rex blocks on Rex hosts.
 Their sessions stay at the end of Rex's session list: when Shuttle creates a session, it moves them below it, and it moves nothing else.
 Shuttle records launch metadata, exit status and output under its data directory. A Rex server restart makes an interrupted capture fail while preserving its transcript; Remote Control retries automatically.
-On macOS tmux-primary hosts, Kitty launches the tmux anchor; a Rex host needs none.
+On macOS tmux-primary hosts, start your tmux server from a terminal; a Rex host needs none.
 See [Opening conversations](conversations.md) for attach and remote limitations.
 
 ### Thread pages beside workers

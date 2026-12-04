@@ -5,15 +5,14 @@ defmodule ShuttleWeb.FleetController do
 
       GET  /api/v1/fleet            the fleet file, normalized, joined to live health
       POST /api/v1/fleet/remotes    add, replace or remove one remote
-      POST /api/v1/tunnels          install or preview this host's tunnel jobs
 
   Three facts about a remote come from three different places, and keeping them
   apart is the point of this endpoint:
 
     * **Configured** — `shuttle remotes list --json`, which reports the
-      file *normalized*: defaults applied, `url` derived from `port`, the
-      tunnel manager resolved against this host's supervisor — followed by the
-      tailnet peers this daemon discovered, each row carrying its `source`.
+      file *normalized*: defaults applied and `url` derived from `port` —
+      followed by the tailnet peers this daemon discovered, each row carrying
+      its `source`.
       That is what the daemon and the CLI actually act on, and it differs from
       the file's own text often enough to be worth showing on its own.
     * **Reachable** — `Shuttle.RemoteRegistry`'s cached poll result: stale or
@@ -40,17 +39,12 @@ defmodule ShuttleWeb.FleetController do
   That has a consequence worth stating plainly, because it is the reason the
   settings page also offers the raw file: `remotes add` is **add-or-replace,
   wholesale**, and it has no flag for `enabled`, `auth`, `ssh_flags`,
-  `tunnel.label` or the per-entry timeouts. Re-adding an entry that carries one
+  or the per-entry timeouts. Re-adding an entry that carries one
   of those drops it. The structured form is for the common shape; the file is
   for everything else, and `Shuttle.ConfigFiles` serves it.
 
-  `POST /tunnels` shells `shuttle tunnels install` for the same reason,
-  and its `preview` action is the CLI's own `--dry-run`: it reports what would
-  be written and which orphaned jobs would be pruned, touching nothing.
-
   Every verb here is **owner-routed via `Shuttle.OriginRouter`** — a fleet file
-  describes the host whose daemon reads it, and a tunnel job belongs to the
-  supervisor of the machine it forwards from.
+  describes the host whose daemon reads it.
   """
 
   use Phoenix.Controller, formats: [:json]
@@ -58,14 +52,12 @@ defmodule ShuttleWeb.FleetController do
   import ShuttleWeb.RelayHelpers, only: [relay_bytes: 2, relay_json: 2]
   import ShuttleWeb.TemporalComposite, only: [format_dt: 1, render_error: 1]
 
-  alias Shuttle.{CLI, ConfigFiles, OriginRouter, Poller, Remotes}
+  alias Shuttle.{CLI, ConfigFiles, OriginRouter, Poller}
 
   @cli_timeout_ms 60_000
   # The forward must outlast the work it forwards. `OriginRouter`'s default is
-  # 30s and the CLI on the far side is given 60s, so at the default a tunnel
-  # install that took 40s would surface here as "forward failed" while the jobs
-  # were being written — a page telling you a write did not land when it did. The margin
-  # covers the far side's own bound plus a slow hop.
+  # 30s and the CLI on the far side is given 60s; the margin covers the far
+  # side's own bound plus a slow hop.
   @forward_timeout_ms 90_000
 
   # ── Read ─────────────────────────────────────────────────────────────────
@@ -96,7 +88,6 @@ defmodule ShuttleWeb.FleetController do
       {:ok, doc} ->
         Map.merge(base, %{
           error: nil,
-          launchd_label_prefix: Map.get(doc, "launchd_label_prefix"),
           defaults: Map.get(doc, "defaults") || %{},
           remotes: doc |> Map.get("remotes", []) |> Enum.map(&join_row(&1, health))
         })
@@ -108,7 +99,6 @@ defmodule ShuttleWeb.FleetController do
         # would render "no remotes configured" over a file full of them.
         Map.merge(base, %{
           error: message,
-          launchd_label_prefix: nil,
           defaults: %{},
           remotes: []
         })
@@ -144,25 +134,9 @@ defmodule ShuttleWeb.FleetController do
     entry
     |> Map.put("health", if(polled, do: render_health(polled), else: unpolled()))
     |> Map.put("build", build_of(polled))
-    |> Map.put("tunnel_label", tunnel_label(entry))
   end
 
   defp join_row(entry, _health), do: entry
-
-  # Only a MANAGED tunnel has a job, so only a managed tunnel gets a label. A
-  # `manager: "none"` entry is reached directly — naming a launchd label for it
-  # would invite the reader to look for a job that correctly does not exist.
-  # `shuttle remotes list` normalizes the manager but leaves a generated
-  # label implicit, so it is derived here the way the installer derives it.
-  defp tunnel_label(entry) do
-    tunnel = Map.get(entry, "tunnel") || %{}
-
-    case {Map.get(tunnel, "manager"), Map.get(tunnel, "label")} do
-      {manager, _} when manager in [nil, "none"] -> nil
-      {_, label} when is_binary(label) and label != "" -> label
-      _ -> Remotes.label_for(Map.get(entry, "name"))
-    end
-  end
 
   # A remote the registry has no row for at all: configured since the daemon
   # last reloaded, or reloading disabled in a test. "Never polled" is not the
@@ -254,11 +228,9 @@ defmodule ShuttleWeb.FleetController do
       string_flag(params, "ssh", "--ssh"),
       string_flag(params, "display", "--display"),
       string_flag(params, "checkout", "--checkout"),
-      string_flag(params, "tunnel_manager", "--tunnel-manager"),
       int_flag(params, "port", "--port"),
       int_flag(params, "remote_port", "--remote-port"),
-      string_flag(params, "remote_socket", "--remote-socket"),
-      bool_flag(params, "multiplex", "--multiplex")
+      string_flag(params, "remote_socket", "--remote-socket")
     ]
     |> List.flatten()
   end
@@ -285,40 +257,9 @@ defmodule ShuttleWeb.FleetController do
     end
   end
 
-  defp bool_flag(params, key, flag) do
-    if truthy(Map.get(params, key)), do: [flag], else: []
-  end
-
   defp truthy(true), do: true
   defp truthy("true"), do: true
   defp truthy(_), do: false
-
-  # ── Write: the tunnel jobs ───────────────────────────────────────────────
-
-  def tunnels(conn, params) do
-    case OriginRouter.route_host(Map.get(params, "origin")) do
-      {:remote, remote} ->
-        forward(conn, remote, "/api/v1/tunnels", params)
-
-      {:error, {:unknown_origin, origin}} ->
-        bad_request(conn, OriginRouter.unknown_origin_message(origin))
-
-      :local ->
-        name = Map.get(params, "name")
-        named = if is_binary(name) and name != "", do: [String.trim(name)], else: []
-
-        case Map.get(params, "action", "preview") do
-          "preview" ->
-            run_cli(conn, ["tunnels", "install"] ++ named ++ ["--dry-run"])
-
-          "install" ->
-            run_cli(conn, ["tunnels", "install"] ++ named)
-
-          other ->
-            bad_request(conn, "unknown action #{inspect(other)} (known: preview, install)")
-        end
-    end
-  end
 
   # ── Shared ───────────────────────────────────────────────────────────────
 

@@ -1,7 +1,6 @@
 {
-  "_comment": "Normalized readings of the sibling fixtures, asserted by BOTH the Go suite (internal/shuttlecli/remotes_test.go) and the Elixir suite (daemon/test/shuttle/remotes_test.exs). Two readers, one expectation file: a default that drifts in one language fails in both. `port: 0` means absent (Go's zero value; Elixir's nil). `ssh: \"\"` means the entry has NO ssh path at all — ssh defaults to the name only for port-forwarded entries, so a bare `url` remote the operator gave no `ssh` is one the recovery cascade must not try to revive over ssh. `https_proxy` is the document-level `defaults.https_proxy` after parsing, as a {host, port} pair rather than a rendered string: \"localhost:1055\" and \"localhost:01055\" are the same endpoint but different strings, so a string expectation could not say which normalization it meant. {\"host\": \"\", \"port\": 0} means no proxy configured. Host carries no IPv6 brackets. The rejected-input table lives in each suite as a unit test, mirrored line for line, since a fixture file can only hold readings that succeed. `manager` appears only on PORTLESS entries, and only there because it is only there that the two readers must agree: a portless remote has no tunnel to supervise, so both say \"none\" on every platform. For a port entry the two deliberately answer different questions — Go says which supervisor a hub would INSTALL with, the daemon says what its recovery cascade can BOUNCE — so asserting one value would be asserting a bug. The deploy-only keys `checkout`, `auth`, `ssh_flags` and `build_ui` appear in canonical.json but in no expectation: neither reader interprets them, and reading that file without complaint is the assertion — an unknown key must never make a fleet unreadable, because bin/shuttle-deploy is the only reader that acts on them. `remote_socket` is the remote daemon's unix socket, forwarded in place of remote_port; the two are mutually exclusive, so an entry with a socket reads remote_port 0 (absent) rather than the 4000 default. It is asserted on every row: \"\" means the entry forwards a TCP port.",
+  "_comment": "Normalized readings of the sibling fixtures, asserted by BOTH the Go suite (internal/shuttlecli/remotes_test.go) and the Elixir suite (daemon/test/shuttle/remotes_test.exs). Two readers, one expectation file: a default that drifts in one language fails in both. `port: 0` means absent (Go's zero value; Elixir's nil). `ssh: \"\"` means the entry has NO ssh path at all — ssh defaults to the name only for port-forwarded entries, so a bare `url` remote the operator gave no `ssh` is one the recovery cascade must not try to revive over ssh. `https_proxy` is the document-level `defaults.https_proxy` after parsing, as a {host, port} pair rather than a rendered string: \"localhost:1055\" and \"localhost:01055\" are the same endpoint but different strings, so a string expectation could not say which normalization it meant. {\"host\": \"\", \"port\": 0} means no proxy configured. Host carries no IPv6 brackets. The rejected-input table lives in each suite as a unit test, mirrored line for line, since a fixture file can only hold readings that succeed. The deploy-only keys `checkout`, `auth`, `ssh_flags` and `build_ui` appear in canonical.json but in no expectation: neither reader interprets them, and reading that file without complaint is the assertion — an unknown key must never make a fleet unreadable, because bin/shuttle-deploy is the only reader that acts on them. `remote_socket` is the remote daemon's unix socket, forwarded in place of remote_port; the two are mutually exclusive, so an entry with a socket reads remote_port 0 (absent) rather than the 4000 default. It is asserted on every row: \"\" means the entry forwards a TCP port.",
   "canonical.json": {
-    "launchd_label_prefix": "com.example",
     "remotes": [
       {
         "name": "hub-a",
@@ -13,8 +12,7 @@
         "remote_socket": "",
         "poll_interval_ms": 5000,
         "request_timeout_ms": 2000,
-        "stale_multiplier": 4,
-        "label": "com.example.shuttle-tunnel-hub-a"
+        "stale_multiplier": 4
       },
       {
         "name": "hub-b",
@@ -26,8 +24,7 @@
         "remote_socket": "",
         "poll_interval_ms": 9000,
         "request_timeout_ms": 30000,
-        "stale_multiplier": 6,
-        "label": "com.example.shuttle-tunnel-hub-b"
+        "stale_multiplier": 6
       }
     ],
     "https_proxy": {
@@ -36,7 +33,6 @@
     }
   },
   "bare_array.json": {
-    "launchd_label_prefix": "io.shuttle",
     "remotes": [
       {
         "name": "hub-a",
@@ -48,8 +44,7 @@
         "remote_socket": "",
         "poll_interval_ms": 5000,
         "request_timeout_ms": 2000,
-        "stale_multiplier": 4,
-        "label": "io.shuttle.shuttle-tunnel-hub-a"
+        "stale_multiplier": 4
       },
       {
         "name": "hub-b",
@@ -61,8 +56,7 @@
         "remote_socket": "",
         "poll_interval_ms": 5000,
         "request_timeout_ms": 2000,
-        "stale_multiplier": 4,
-        "label": "io.shuttle.shuttle-tunnel-hub-b"
+        "stale_multiplier": 4
       }
     ],
     "https_proxy": {
@@ -71,7 +65,6 @@
     }
   },
   "defaults.json": {
-    "launchd_label_prefix": "io.shuttle",
     "remotes": [
       {
         "name": "hub-a",
@@ -83,8 +76,7 @@
         "remote_socket": "",
         "poll_interval_ms": 7000,
         "request_timeout_ms": 20000,
-        "stale_multiplier": 3,
-        "label": "io.shuttle.shuttle-tunnel-hub-a"
+        "stale_multiplier": 3
       },
       {
         "name": "hub-b",
@@ -96,8 +88,7 @@
         "remote_socket": "",
         "poll_interval_ms": 7000,
         "request_timeout_ms": 1000,
-        "stale_multiplier": 3,
-        "label": "io.shuttle.shuttle-tunnel-hub-b"
+        "stale_multiplier": 3
       }
     ],
     "https_proxy": {
@@ -106,7 +97,6 @@
     }
   },
   "url_only.json": {
-    "launchd_label_prefix": "io.shuttle",
     "remotes": [
       {
         "name": "hub-a",
@@ -118,9 +108,7 @@
         "remote_socket": "",
         "poll_interval_ms": 5000,
         "request_timeout_ms": 2000,
-        "stale_multiplier": 4,
-        "label": "io.shuttle.shuttle-tunnel-hub-a",
-        "manager": "none"
+        "stale_multiplier": 4
       }
     ],
     "https_proxy": {
@@ -129,7 +117,6 @@
     }
   },
   "tailnet.json": {
-    "launchd_label_prefix": "io.shuttle",
     "remotes": [
       {
         "name": "hub-a",
@@ -141,9 +128,7 @@
         "remote_socket": "",
         "poll_interval_ms": 5000,
         "request_timeout_ms": 2000,
-        "stale_multiplier": 4,
-        "label": "io.shuttle.shuttle-tunnel-hub-a",
-        "manager": "none"
+        "stale_multiplier": 4
       }
     ],
     "https_proxy": {
@@ -153,7 +138,6 @@
     "tailscale_socket": "/home/example/.local/state/tailscale/tailscaled.sock"
   },
   "ip_literal.json": {
-    "launchd_label_prefix": "io.shuttle",
     "remotes": [
       {
         "name": "hub-v6",
@@ -165,9 +149,7 @@
         "remote_socket": "",
         "poll_interval_ms": 5000,
         "request_timeout_ms": 2000,
-        "stale_multiplier": 4,
-        "label": "io.shuttle.shuttle-tunnel-hub-v6",
-        "manager": "none"
+        "stale_multiplier": 4
       }
     ],
     "https_proxy": {
@@ -177,7 +159,6 @@
     "tailscale_socket": "/home/example/.local/state/tailscale/tailscaled.sock"
   },
   "tailscale.json": {
-    "launchd_label_prefix": "io.shuttle",
     "remotes": [
       {
         "name": "hub-a",
@@ -189,9 +170,7 @@
         "remote_socket": "",
         "poll_interval_ms": 5000,
         "request_timeout_ms": 2000,
-        "stale_multiplier": 4,
-        "label": "io.shuttle.shuttle-tunnel-hub-a",
-        "manager": "none"
+        "stale_multiplier": 4
       },
       {
         "name": "hub-b",
@@ -203,9 +182,7 @@
         "remote_socket": "",
         "poll_interval_ms": 5000,
         "request_timeout_ms": 2000,
-        "stale_multiplier": 4,
-        "label": "io.shuttle.shuttle-tunnel-hub-b",
-        "manager": "none"
+        "stale_multiplier": 4
       }
     ],
     "https_proxy": {
@@ -214,7 +191,6 @@
     }
   },
   "socket.json": {
-    "launchd_label_prefix": "io.shuttle",
     "remotes": [
       {
         "name": "hub-a",
@@ -226,8 +202,7 @@
         "remote_socket": "/srv/shuttle/sock/daemon.sock",
         "poll_interval_ms": 5000,
         "request_timeout_ms": 2000,
-        "stale_multiplier": 4,
-        "label": "io.shuttle.shuttle-tunnel-hub-a"
+        "stale_multiplier": 4
       },
       {
         "name": "hub-b",
@@ -239,8 +214,7 @@
         "remote_socket": "",
         "poll_interval_ms": 5000,
         "request_timeout_ms": 2000,
-        "stale_multiplier": 4,
-        "label": "io.shuttle.shuttle-tunnel-hub-b"
+        "stale_multiplier": 4
       }
     ],
     "https_proxy": {

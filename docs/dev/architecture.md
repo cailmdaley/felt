@@ -364,36 +364,25 @@ Desktop voice starts with `--system-audio` when enabled and toggles live through
 | Layer | Option | Tier | Role |
 |---|---|---|---|
 | **Fleet transport** | Tailscale (`tailscale serve` + peer discovery) | Primary | Automatic same-user discovery, HTTPS API routing, private LocalAPI dial bridges on shared hosts, and daemon-routed deploys. |
-| **Fleet transport** | SSH port forwarding / `shuttle tunnels` | Fallback | Multi-host connectivity for networks or clusters where Tailscale cannot be installed or institutional policy forbids it. |
+| **Fleet transport** | Manual `ssh -L` port forwarding | Fallback | Multi-host connectivity for networks or clusters where Tailscale cannot be installed or institutional policy forbids it (`shuttle remotes add <host> --url http://127.0.0.1:<port>`). |
 | **Host access** | Plain SSH | Baseline | First-time bootstrap, daemon-down recovery (`shuttle-deploy --ssh`), and attaching to remote tmux workers. |
 | **Terminal backend** | Rex | Primary | Rich workspace backend with constitution-family sessions, tree-ordered tabs, inline pages (`/thread`, `/desk`, `/map`, `/channels`), and focus tracking. |
 | **Terminal backend** | tmux | Portable baseline | Zero-dependency terminal backend for onboarding, headless or container environments, CI smoke tests, and cluster daemon respawn loops. |
 | **Conversation opener** | Rex app | Primary | Click-to-open for local and remote Rex workers, plus viewer tabs for local or remote tmux workers. |
 | **Conversation opener** | `shuttle attach` | Portable baseline | Attaches to tmux workers from any terminal emulator with no opener configuration. |
-| **Conversation opener** | Kitty remote control | Optional | Click-to-open from the board on tmux-only desktops where Rex is not used. |
 
-**Linux and macOS are both supported for single-host use.** One host runs the
-shuttle CLI, daemon, board, and workers on either OS. The keep-alive differs —
-a launchd LaunchAgent on macOS, a systemd user unit on Linux (`shuttle daemon
-install` picks the branch from `uname -s`) — and so does the log path, but the
-CLI, daemon, and bundle are built from this repo.
-
-**Either platform can be the fleet's hub.** `shuttle tunnels install`
-writes the hub's autossh jobs as launchd LaunchAgents on macOS and systemd
-`--user` units on Linux, picking the branch the way `shuttle daemon install` does.
-A Linux host with no systemd user session (an HPC login node usually has none)
-gets a refusal naming `--write-only`, not units nothing would start. Either way
-the tunnel is installed on the hub, not on the remote. One asymmetry remains:
-the daemon's recovery cascade bounces a stalled tunnel with `launchctl
-kickstart`, so on a Linux hub a quiet remote skips the bounce and advances to
-the cascade's ssh check.
+**Linux and macOS are both supported for single-host and hub use.** One host
+runs the shuttle CLI, daemon, board, and workers on either OS. The keep-alive
+differs — a launchd LaunchAgent on macOS, a systemd user unit on Linux
+(`shuttle daemon install` picks the branch from `uname -s`) — and so does the
+log path, but the CLI, daemon, and bundle are built from this repo.
 
 **Terminal backends and opening.** `Shuttle.Terminal` launches through the host's configured backend (`tmux` by default, `rex` when selected) and retains tmux as an observation and stop backend on Rex hosts when available.
 The worker name is Shuttle's identity; Rex's daemon-written session/window/block binding is authoritative.
 A Rex session holds a constitution family, resolved from the topmost constitution ancestor at launch, and each worker or viewer has its own window.
 Session labels name the family; tab labels and order present its fiber tree; block labels retain worker names for recovery.
 Shuttle closes worker windows independently and destroys only empty daemon-created sessions.
-`Shuttle.Opener` selects Rex or Kitty for the local display: Rex reveals local workers, asks remote Rex owners to select their worker in an attached Rex app client, and opens viewer windows for local or remote tmux sessions.
+`Shuttle.Opener` drives Rex for the local display: Rex reveals local workers, asks remote Rex owners to select their worker in an attached Rex app client, and opens viewer windows for local or remote tmux sessions; tmux-only hosts attach from any terminal with `shuttle attach`.
 Remote Control and Hark use the selected terminal. On Rex, `Shuttle.RetainedTerminal` records immutable launch addresses, configuration metadata, exit receipts and output under the Shuttle data directory. A changed Rex server instance makes an old launch dead, even if Rex restored its block. Remote Control retries through its reconciler; an interrupted Hark capture remains failed with its transcript intact. Cluster daemon supervision loops retain tmux.
 
 Windows is unsupported.

@@ -41,7 +41,6 @@
         "GET /config/{id}",
         "POST /config/{id}",
         "POST /fleet/remotes",
-        "POST /tunnels",
         "POST /projects",
         "POST /choose-folder",
         "GET /channels/dismissed",
@@ -2759,15 +2758,6 @@
           "checkout": {
             "type": "string"
           },
-          "tunnel": {
-            "type": "object"
-          },
-          "tunnel_label": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "health": {
             "$ref": "#/components/schemas/FleetHealth"
           },
@@ -2801,8 +2791,7 @@
         "required": [
           "name",
           "health",
-          "build",
-          "tunnel_label"
+          "build"
         ]
       },
       "Fleet": {
@@ -2828,12 +2817,6 @@
               "null"
             ]
           },
-          "launchd_label_prefix": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "defaults": {
             "type": "object"
           },
@@ -2849,7 +2832,6 @@
           "supervisor",
           "file",
           "error",
-          "launchd_label_prefix",
           "defaults",
           "remotes"
         ]

@@ -727,7 +727,7 @@ defmodule Shuttle.Dispatcher do
   @doc """
   The tmux session name of a fiber's worker: `<leaf>-<uid>-shuttle`.
 
-  The human-readable leaf keeps tmux/kitty titles legible from the left edge
+  The human-readable leaf keeps tmux and Rex titles legible from the left edge
   when truncated, and the uid (the fiber's intrinsic ULID) makes the name
   collision-free and rename-safe — two fibers sharing a leaf do not collide,
   and renaming a fiber leaves the running worker's session addressable by the

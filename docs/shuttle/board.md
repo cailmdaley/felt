@@ -69,10 +69,10 @@ Nothing on the Desk is dragged and it has no context menu: a constitution's acts
 The conversation icon (›_) in a constitution's view head opens the conversation of its fiber, and `c` does the same while the view is open; the console's own icon opens its target's when that is a different constitution.
 Tap to open; long-press or right-click the icon to choose a destination.
 A choice between alternatives is remembered; opening a sole destination leaves the preference unchanged.
-For terminal workers, the board can open Kitty; `shuttle attach <fiber>` works from other terminals too.
+For terminal workers, the board opens Rex on Rex-configured hosts; `shuttle attach <fiber>` works from any terminal emulator too.
 Claude sessions with Remote Control can open in the browser or Claude app, using your browser's preference in Settings.
 Codex workers open in their terminal session; remote access depends on the host terminal backend.
-See [Opening conversations](conversations.md) for the choices, prerequisites, and quick-access terminal setup.
+See [Opening conversations](conversations.md) for the choices and prerequisites.
 
 ### Desk keyboard
 
@@ -248,7 +248,7 @@ says so.
 | **Notes & tasks** | `stores.json` — the store list this daemon is configured with, and the symlinked substores it reaches through them |
 | **Project folders** | `projects.json` — the checkouts Stash and Capture offer; adding one initializes its `.felt/` |
 | **Worker agents** | The merged registry, each record marked with the layer it came from, with a default-effort select per agent (written as an `overrides` entry), over `agents.json` |
-| **Connected hosts** | `remotes.json` as rows — how each remote is reached, whether it answered, what build it is running — plus the supervised tunnel jobs derived from it |
+| **Connected hosts** | `remotes.json` as rows — how each remote is reached, whether it answered, and what build it is running |
 | **Access & listening** | Whether this is a personal or shared machine, and who can reach its daemon |
 | **Daemon status** | Build, CLI contract, poll health, running workers, and the boot quarantine |
 
@@ -256,7 +256,7 @@ says so.
 the sheet hold *all* the configuration rather than all of it there is a widget
 for, and it is the only safe way to touch `remotes.json`: a structured round
 trip drops every key the model does not know about, and that file carries
-several (`auth`, `ssh_flags`, `tunnel.label`, per-entry timeouts) that
+several (`auth`, `ssh_flags`, per-entry timeouts) that
 `shuttle remotes add` has no flag for. A save is refused unless the tool
 that really reads the file accepts it first, and the refusal is that tool's own
 sentence — see [the API reference](../reference/api.md#the-operator-files).

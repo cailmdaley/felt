@@ -165,7 +165,6 @@ export interface FleetRemote {
   checkout?: string
   auth?: string
   ssh_flags?: string[]
-  tunnel?: { manager?: string; multiplex?: boolean; label?: string }
   poll_interval_ms?: number
   request_timeout_ms?: number
   stale_multiplier?: number
@@ -173,7 +172,6 @@ export interface FleetRemote {
   source?: 'configured' | 'discovered'
   health: RemoteHealth
   build: BuildStamp | null
-  tunnel_label: string | null
 }
 
 export interface Fleet {
@@ -182,7 +180,6 @@ export interface Fleet {
   file: ConfigFileSummary
   /** The fleet file would not parse. The rows are empty and this says why. */
   error: string | null
-  launchd_label_prefix: string | null
   defaults: Record<string, unknown>
   remotes: FleetRemote[]
 }
@@ -539,10 +536,8 @@ export interface RemoteSpec {
   ssh?: string
   display?: string
   checkout?: string
-  tunnel_manager?: string
   port?: string
   remote_port?: string
-  multiplex?: boolean
 }
 
 export const saveRemote = (
@@ -561,20 +556,6 @@ export const removeRemote = (
     base,
     '/api/v1/fleet/remotes',
     { name, remove: true, origin: host.origin },
-    host.label,
-    hostGuard(host),
-  )
-
-export const runTunnels = (
-  base: string,
-  host: SettingsHost,
-  action: 'preview' | 'install',
-  name?: string,
-): Promise<{ output: string }> =>
-  postJSON(
-    base,
-    '/api/v1/tunnels',
-    { action, ...(name ? { name } : {}), origin: host.origin },
     host.label,
     hostGuard(host),
   )

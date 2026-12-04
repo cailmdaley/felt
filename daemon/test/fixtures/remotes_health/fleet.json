@@ -5,7 +5,6 @@
       "url": "http://localhost:4001",
       "port": 4001,
       "source": "configured",
-      "tunnel": {"manager": "launchd"},
       "health": {
         "polled": true,
         "stale": false,
@@ -22,7 +21,6 @@
       "name": "hub-b",
       "url": "https://hub-b.example.ts.net",
       "source": "discovered",
-      "tunnel": {"manager": "none"},
       "health": {
         "polled": false,
         "stale": true,

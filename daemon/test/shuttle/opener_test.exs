@@ -5,13 +5,6 @@ defmodule Shuttle.OpenerTest do
   @moduletag :tmp_dir
   @name "probe-01JABCDEFGHJKMNPQRSTVWXYZ-shuttle"
 
-  defmodule Kitty do
-    def open(name, host) do
-      send(Shuttle.Env.app(:opener_test), {:kitty, name, host})
-      :ok
-    end
-  end
-
   defmodule Client do
     def get(url, timeout) do
       send(Shuttle.Env.app(:opener_test), {:version, url, timeout})
@@ -35,7 +28,6 @@ defmodule Shuttle.OpenerTest do
     Env.put_app_env(:fake_rex, start_supervised!({FakeRex, []}))
     Env.put_app_env(:rex_runner, FakeRex)
     Env.put_app_env(:terminal_backend, Rex)
-    Env.put_app_env(:kitty_impl, Kitty)
     Env.put_app_env(:opener_test, self())
     Env.put_app_env(:opener_http_client, Client)
     Env.put_app_env(:write_forward_client, Forward)
@@ -65,7 +57,6 @@ defmodule Shuttle.OpenerTest do
     [window] = FakeRex.fixture("session_create")["initial_windows"]
     assert select["args"] == %{"session_id" => sid, "window_id" => window["window_id"]}
     assert length(requests("session.create")) == 1
-    refute_received {:kitty, _, _}
     assert Enum.any?(FakeRex.calls(), &match?({"open", ["-b", "com.superlogical.rex"], _}, &1))
   end
 
@@ -166,11 +157,10 @@ defmodule Shuttle.OpenerTest do
       assert requests("session.create") |> length() == 1
     end
 
-    test "a kitty display never moves for a click" do
+    test "a tmux-only host never moves a display for a click" do
       Env.put_app_env(:terminal_backend, Tmux)
       assert {:ok, false} = Opener.select(@name)
       assert {:ok, false} = Opener.select(@name, "remote-a")
-      refute_received {:kitty, _, _}
       assert FakeRex.calls() == []
     end
   end
@@ -247,7 +237,6 @@ defmodule Shuttle.OpenerTest do
     assert length(requests("client.perform")) == 2
     assert {:ok, %{"bindings" => bindings}} = RexBindings.read()
     assert bindings == %{}
-    refute_received {:kitty, _, _}
   end
 
   test "long local worker names keep their exact tmux target and a stable compact viewer", %{
@@ -305,7 +294,6 @@ defmodule Shuttle.OpenerTest do
     assert script =~ "'ssh' '-tt' '--' 'login-a'"
     assert script =~ "export SSH_AUTH_SOCK='/tmp/daemon'\\''s ssh.sock'"
     refute script =~ "'remote-a'"
-    refute_received {:kitty, _, _}
   end
 
   test "local and remote viewers obtain their tree paths from their owning host's ledger", %{
@@ -424,12 +412,15 @@ defmodule Shuttle.OpenerTest do
     assert requests("session.create") == []
   end
 
-  test "kitty display delegates local and remote tmux terminals unchanged" do
+  test "tmux-only host refuses board click-to-open and directs to shuttle attach" do
     Env.put_app_env(:terminal_backend, Tmux)
-    assert :ok = Opener.open(@name)
-    assert_received {:kitty, @name, nil}
-    assert :ok = Opener.open(@name, "remote-a")
-    assert_received {:kitty, @name, "remote-a"}
+    assert {:error, local_err} = Opener.open(@name)
+    assert local_err =~ "requires Rex"
+    assert local_err =~ "shuttle attach"
+    assert {:error, remote_err} = Opener.open(@name, "remote-a")
+    assert remote_err =~ "requires Rex"
+    assert remote_err =~ "shuttle attach"
+    refute_received {:version, _, _}
     assert FakeRex.calls() == []
   end
 
@@ -500,17 +491,6 @@ defmodule Shuttle.OpenerTest do
     end
   end
 
-  test "kitty remote attach does not consult the remote daemon" do
-    Env.put_app_env(:terminal_backend, Tmux)
-
-    for reply <- [{:error, :timeout}, {:ok, "bad json"}, {:ok, ~s({"terminal":"rex"})}] do
-      Env.put_app_env(:opener_version, reply)
-      assert :ok = Opener.open(@name, "remote-a")
-      assert_received {:kitty, @name, "remote-a"}
-      refute_received {:version, _, _}
-    end
-  end
-
   test "Rex display defaults old versions to tmux and refuses uncertain versions" do
     Env.put_app_env(:opener_version, {:ok, "{}"})
     assert :ok = Opener.open(@name, "remote-a")
@@ -524,8 +504,6 @@ defmodule Shuttle.OpenerTest do
       Env.put_app_env(:opener_version, reply)
       assert {:error, _} = Opener.open(@name, "remote-a")
     end
-
-    refute_received {:kitty, _, _}
   end
 
   test "bad names and unknown hosts are rejected without starting a display" do

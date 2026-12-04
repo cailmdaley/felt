@@ -416,7 +416,7 @@ behaviour on a multi-host setup.
 | Pattern | Meaning |
 |---|---|
 | **owner-routed** | The request carries an `origin`; the daemon runs it locally or forwards it to the daemon that *owns* the fiber. A fiber's files live on its owner's disk. An explicit unknown origin returns 400 naming the origin before any local lookup, read or write. An absent origin means local, except on `GET /fibers/*id`, which reads the local copy and forwards to the owner its `shuttle.host` names. |
-| **host-addressed** | Uses the same fail-closed origin rule as owner-routed requests. The subject is a host rather than a fiber — a config file, a store list, a tunnel job, a quarantine — and every host has one, so degrading would not fail: it would succeed on the wrong machine. |
+| **host-addressed** | Uses the same fail-closed origin rule as owner-routed requests. The subject is a host rather than a fiber — a config file, a store list, a quarantine — and every host has one, so degrading would not fail: it would succeed on the wrong machine. |
 | **host-scoped** | The route answers for *this* machine only, because what it reads (a transcript, an event stream, a ledger) lives on the machine that wrote it. |
 | **fan-in** | A `/composite` sibling that merges this host's live read with each configured remote's cached read, reporting per-origin freshness. |
 
@@ -441,7 +441,7 @@ is not enough.
 | Route | Routing | Purpose |
 |---|---|---|
 | `POST /transition` | owner-routed | The lifecycle write behind a verdict: move a fiber to a column (tempered, composted, awaiting review), one call per verdict |
-| `POST /attach` | **not** owner-routed | Open a worker or past-session viewer on the local display using Kitty or Rex; remote tmux uses SSH; brings the terminal forward. With both `tmux_session` and `session`, a terminal that has gone reopens that past session instead. `{select_only: true}` is a click's: Rex moves to a window the conversation already has, creating none, launching or raising no app and resuming no session, and answers `{moved, session}` |
+| `POST /attach` | **not** owner-routed | Open a worker or past-session viewer on the local Rex display; remote tmux uses SSH; brings the terminal forward. With both `tmux_session` and `session`, a terminal that has gone reopens that past session instead. `{select_only: true}` is a click's: Rex moves to a window the conversation already has, creating none, launching or raising no app and resuming no session, and answers `{moved, session}` |
 | `POST /go` | owner-routed | `{fiber_id, origin}`: show the fiber's live worker in the Mac's Rex app, the [pages'](../dev/architecture.md#pages) one verb. The owner selects the worker's Rex window in its macOS app client, and in no other client, and the asked daemon brings Rex forward; a tmux worker opens as `/attach` opens it. Answers `{went, place}`: `{went: true, place: "live"}`; `{went: false, place: "live"}` when the fiber has a live worker Rex could not show (no Mac app attached to its Rex server, or no terminal holding it); `{went: false, place: "none"}` when it has no live worker. It never starts a worker. `{"target": "desk"}`, `{"target": "map"}` or `{"target": "channels"}` opens (or restores) and selects that global page's tab in Rex when `pages.desk` is enabled, answering `{went, place}` (the target, or `"none"`); any other target is a 400. 404 for an unknown fiber, 422 for a tempered or discarded one, 502 when Rex or the owner cannot be reached |
 | `GET /palette` | local, over cached owner feeds | Entries and contextual lifecycle actions for Rex's native `⌘P` palette (`daemon/share/rex/shuttle.lua`), optionally scoped by what Rex has focused: any of `session_id`, `window_id` and `block_id` names its thread, a window or block within the session when one is given |
 | `GET /map/terrain` | local + composite | Aggregated Fleet Map terrain graph (continents, areas, links, cities, and live cross-host overlay) built from configured base felt stores, filtered by `.gitignore` and optional `~/.config/shuttle/map.json` (`exclude`, `guild_roots`, `merge`, `display`, `seas`, `pins`, `shared_rollup`). Cached in ETS with a 120 s TTL and stale-while-revalidate background refresh; returns 503 when every configured store fails to list |
@@ -462,7 +462,6 @@ is not enough.
 | `GET /config/:id` | host-addressed | One operator file's text and digest — `stores`, `projects`, `agents`, `remotes` or `host` — plus `entries` for the two path lists |
 | `POST /config/:id` | host-addressed | Replace one operator file's text, validated first by whoever owns its grammar |
 | `POST /fleet/remotes` | host-addressed | Add, replace or remove one remote — shells `shuttle remotes add\|rm` |
-| `POST /tunnels` | host-addressed | `install` or `preview` a host's supervised tunnel jobs — shells `shuttle tunnels install [--dry-run]` |
 | `POST /projects` | host-addressed | Register a picker project and initialize its `.felt/` when needed, or set the whole list with `projects: [...]` (which takes `expected_digest`) |
 | `POST /choose-folder` | host-addressed | Open the named host's native folder picker and return the chosen path. Blocks for as long as the human takes, so the forward outlasts the dialog's own five-minute bound |
 | `GET /transcript/usage` | host-routed | A session's latest context and cache facts, read from the transcript's tail |
@@ -558,7 +557,7 @@ daemon reads from `~/.config/shuttle/` — `stores`, `projects`, `agents`,
 `remotes`, `host`. It deliberately does not parse a file into a structure and
 re-encode it: that round trip drops every key the structure does not know
 about, and `remotes.json` carries several (`auth`, `ssh_flags`,
-`tunnel.label`, per-entry timeouts) that no CLI flag can even express.
+per-entry timeouts) that no CLI flag can even express.
 
 A write is refused unless the tool that really reads the file accepts it
 first. The candidate goes to a temporary file, the owning reader is pointed at

@@ -6,8 +6,8 @@
  * light, because they fail independently and the difference is always the
  * thing you need:
  *
- *   - **how it is reached** — a Tailscale URL, or a local port this host
- *     forwards through a supervised tunnel. Read off the NORMALIZED file plus
+ *   - **how it is reached** — a Tailscale or direct URL, or a local port
+ *     forwarded manually with `ssh -L`. Read off the NORMALIZED file plus
  *     the tailnet peers the daemon discovered, so what you see is what the
  *     daemon acts on rather than what the file's text happens to say. A
  *     discovered row has no ✕: it is not in the file, and an entry with
@@ -22,18 +22,10 @@
  *
  * The add form shells `shuttle remotes add`, which is the fleet file's
  * only writer. That verb is **add-or-replace, wholesale**, and it has no flag
- * for `enabled`, `auth`, `ssh_flags`, `tunnel.label` or the per-entry
- * timeouts — so re-adding an entry that carries one of those drops it. The
- * form therefore does not offer to edit an existing row: it adds new ones, and
- * anything already in the file is changed in the file.
- *
- * ## Tunnels
- *
- * A remote reached by `url` needs no tunnel. A remote reached by `port` needs
- * a supervised `autossh` job on THIS host, and `shuttle tunnels install`
- * writes them: with no name it is convergent, installing every managed remote
- * and pruning any job the file no longer asks for. Preview is that verb's own
- * `--dry-run` — it reports both halves and touches nothing.
+ * for `enabled`, `auth`, `ssh_flags`, or the per-entry timeouts — so re-adding
+ * an entry that carries one of those drops it. The form therefore does not
+ * offer to edit an existing row: it adds new ones, and anything already in the
+ * file is changed in the file.
  */
 
 import type { JSX } from 'react'
@@ -47,7 +39,6 @@ import {
   loadFleet,
   removeRemote,
   resetRemote,
-  runTunnels,
   saveRemote,
   type Fleet,
   type FleetRemote,
@@ -69,12 +60,8 @@ function ago(iso: string | null): string {
 
 /** How this host reaches that one, in one line. */
 function transport(remote: FleetRemote): string {
-  const manager = remote.tunnel?.manager
   if (remote.port) {
-    const via = [`:${remote.port} → ${remote.ssh ?? remote.name}:${remote.remote_port ?? 4000}`]
-    if (manager && manager !== 'none') via.push(`${manager} tunnel`)
-    if (remote.tunnel?.multiplex) via.push('multiplex')
-    return via.join(' · ')
+    return `:${remote.port} → ${remote.ssh ?? remote.name}:${remote.remote_port ?? 4000}`
   }
   return [remote.url ?? '(no address)', remote.ssh ? `ssh ${remote.ssh}` : null]
     .filter(Boolean)
@@ -162,10 +149,6 @@ export function FleetSection({ shuttleBase, host, onChanged }: FleetSectionProps
       setBusy(false)
     }
   }
-
-  const managed = (fleet?.remotes ?? []).filter(
-    (r) => r.tunnel?.manager && r.tunnel.manager !== 'none',
-  )
 
   return (
     <>
@@ -380,48 +363,6 @@ export function FleetSection({ shuttleBase, host, onChanged }: FleetSectionProps
               setAdding(false)
             }}>
               Cancel
-            </button>
-          </div>
-        </>
-      )}
-
-      {/* ── Tunnels ─────────────────────────────────────────────────────── */}
-
-      <div className="set-section-label">Tunnels</div>
-      {managed.length === 0 ? (
-        <p className="set-lede" style={{ marginBottom: 0 }}>
-          Nothing here needs one: every remote is reached at a URL. A tunnel is only for a
-          remote given a local port to forward.
-        </p>
-      ) : (
-        <>
-          <p className="set-lede" style={{ marginBottom: '6px' }}>
-            {managed.length} remote{managed.length === 1 ? '' : 's'} forward
-            {managed.length === 1 ? 's' : ''} through a supervised{' '}
-            <span className="set-mono">autossh</span> job on {host.label} (
-            {fleet?.supervisor ?? 'its supervisor'}):{' '}
-            <span className="set-mono">
-              {managed.map((r) => r.tunnel_label ?? r.name).join(', ')}
-            </span>
-            . Installing with nothing named is convergent — it writes every job the file asks
-            for and removes any it no longer does.
-          </p>
-          <div className="set-actions">
-            <button
-              type="button"
-              className="set-btn"
-              disabled={busy}
-              onClick={() => void run(() => runTunnels(shuttleBase, host, 'preview'))}
-            >
-              Preview
-            </button>
-            <button
-              type="button"
-              className="set-btn"
-              disabled={busy}
-              onClick={() => void run(() => runTunnels(shuttleBase, host, 'install'))}
-            >
-              Install
             </button>
           </div>
         </>

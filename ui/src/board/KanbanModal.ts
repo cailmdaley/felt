@@ -90,7 +90,7 @@ interface KanbanModalOptions {
   /**
    * Called when the user clicks a card's running-worker indicator. The host
    * POSTs the tmux session name to the daemon's `/api/v1/attach`, which
-   * raises the matching kitty tab. No-op when there's no running worker.
+   * raises the matching Rex window. No-op when there's no running worker.
    */
   onOpenWorker?: WorkerOpener
   /**
@@ -209,13 +209,11 @@ export class KanbanModal {
 
   constructor(options: KanbanModalOptions) {
     this.onOpenWorker = options.onOpenWorker
-    // Kitty's quick-access panel hides on focus loss. If we activate it inside
-    // the originating button's click handler, macOS can return focus to the
-    // browser as that same gesture finishes, immediately hiding the terminal
-    // again. Let the browser finish the gesture first; session selection and
-    // Kitty activation then happen in the next task.
+    // Let the browser finish the originating click gesture before activating
+    // the terminal app, so macOS does not return focus to the browser right as
+    // the gesture completes.
     //
-    // Under a finger there is no kitty to raise: the same gesture goes to the
+    // Under a finger there is no local terminal app to raise: the same gesture goes to the
     // worker's session in the Claude app instead, when the feed knows its
     // address (`sessionLink`, stamped by the owning daemon), and to nothing
     // when it doesn't — never to a terminal on some other machine.

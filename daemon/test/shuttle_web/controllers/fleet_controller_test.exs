@@ -1,7 +1,7 @@
 defmodule ShuttleWeb.FleetControllerTest do
   @moduledoc """
-  `/api/v1/fleet`, `/api/v1/fleet/remotes` and `/api/v1/tunnels` — the fleet as
-  rows, and the two verbs that shell the Go CLI to change it.
+  `/api/v1/fleet` and `/api/v1/fleet/remotes` — the fleet as rows, and the verb
+  that shells the Go CLI to change it.
 
   Both halves are stubbed at the shared `:felt_runner` seam, so nothing here
   depends on a real Shuttle CLI being on the developer's PATH or on what it would
@@ -18,22 +18,18 @@ defmodule ShuttleWeb.FleetControllerTest do
   @endpoint ShuttleWeb.Endpoint
 
   # The normalized document `shuttle remotes list --json` prints: defaults
-  # applied, `url` derived, the tunnel manager resolved. One managed entry and
-  # one reached directly, which is the distinction `tunnel_label` renders.
+  # applied and `url` derived.
   @fleet_doc %{
-    "launchd_label_prefix" => "io.shuttle",
     "defaults" => %{"poll_interval_ms" => 5_000},
     "remotes" => [
       %{
         "name" => "candide",
         "url" => "http://localhost:4001",
-        "port" => 4001,
-        "tunnel" => %{"manager" => "launchd"}
+        "port" => 4001
       },
       %{
         "name" => "cineca",
-        "url" => "https://cineca.example.ts.net",
-        "tunnel" => %{"manager" => "none"}
+        "url" => "https://cineca.example.ts.net"
       }
     ]
   }
@@ -199,7 +195,6 @@ defmodule ShuttleWeb.FleetControllerTest do
       assert MockFelt.last_call() == {"shuttle", ["remotes", "list", "--json", "--no-reach"]}
       assert body["host"] == Shuttle.Poller.own_host_id()
       assert body["error"] == nil
-      assert body["launchd_label_prefix"] == "io.shuttle"
       assert body["defaults"] == %{"poll_interval_ms" => 5_000}
       assert body["file"]["id"] == "remotes"
       assert body["file"]["path"] == Path.expand(path)
@@ -217,9 +212,6 @@ defmodule ShuttleWeb.FleetControllerTest do
       assert candide["health"]["recovery"]["state"] == "healthy"
       assert candide["build"]["git_short_sha"] == "abc1234"
 
-      # A managed tunnel has a job, so it gets the label the installer derives.
-      assert candide["tunnel_label"] == "io.shuttle.shuttle-tunnel-candide"
-
       # Configured and never polled — a different claim from "polled and stale".
       assert cineca["health"] == %{
                "polled" => false,
@@ -230,9 +222,6 @@ defmodule ShuttleWeb.FleetControllerTest do
              }
 
       assert cineca["build"] == nil
-      # `manager: "none"` is reached directly; naming a label would invite the
-      # reader to look for a job that correctly does not exist.
-      assert cineca["tunnel_label"] == nil
     end
 
     test "a host with no registry at all still renders its fleet" do
@@ -262,7 +251,6 @@ defmodule ShuttleWeb.FleetControllerTest do
       assert body["remotes"] == []
       assert body["error"] == ~s(remotes.json: remote "hub-a": port 4001 already used by "hub-b")
       assert body["defaults"] == %{}
-      assert body["launchd_label_prefix"] == nil
     end
 
     test "a host with no fleet file at all is an empty fleet, not an error" do
@@ -299,8 +287,6 @@ defmodule ShuttleWeb.FleetControllerTest do
           "ssh" => " hub-a ",
           "port" => 4001,
           "remote_port" => "4000",
-          "tunnel_manager" => "launchd",
-          "multiplex" => true,
           "display" => "",
           "checkout" => nil
         })
@@ -313,13 +299,10 @@ defmodule ShuttleWeb.FleetControllerTest do
                "hub-a",
                "--ssh",
                "hub-a",
-               "--tunnel-manager",
-               "launchd",
                "--port",
                "4001",
                "--remote-port",
-               "4000",
-               "--multiplex"
+               "4000"
              ]
     end
 
@@ -346,41 +329,6 @@ defmodule ShuttleWeb.FleetControllerTest do
 
       assert conn.status == 400
       assert Jason.decode!(conn.resp_body)["error"] == ~s(port 4001 already used by "hub-b")
-    end
-  end
-
-  describe "POST /api/v1/tunnels" do
-    test "preview is the CLI's own --dry-run, and is the default" do
-      assert post_json("/api/v1/tunnels", %{"action" => "preview"}).status == 200
-      assert MockFelt.last_args() == ["tunnels", "install", "--dry-run"]
-
-      assert post_json("/api/v1/tunnels", %{}).status == 200
-      assert MockFelt.last_args() == ["tunnels", "install", "--dry-run"]
-    end
-
-    test "install carries no flag" do
-      conn = post_json("/api/v1/tunnels", %{"action" => "install"})
-
-      assert conn.status == 200
-      assert Jason.decode!(conn.resp_body)["ok"] == true
-      assert MockFelt.last_args() == ["tunnels", "install"]
-    end
-
-    test "a named remote narrows the job set" do
-      assert post_json("/api/v1/tunnels", %{"action" => "install", "name" => " candide "}).status ==
-               200
-
-      assert MockFelt.last_args() == ["tunnels", "install", "candide"]
-    end
-
-    test "an unknown action is a 400 naming the two, and Shuttle is never run" do
-      conn = post_json("/api/v1/tunnels", %{"action" => "uninstall"})
-
-      assert conn.status == 400
-      body = Jason.decode!(conn.resp_body)
-      assert body["error"] =~ ~s(unknown action "uninstall")
-      assert body["error"] =~ "preview, install"
-      assert MockFelt.calls() == []
     end
   end
 

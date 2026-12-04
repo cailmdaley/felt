@@ -17,7 +17,7 @@ defmodule ShuttleWeb.AttachController do
 
   Unlike the kanban write-plane this is **not** owner-routed: the terminal must
   open on the machine serving the UI (where the human is), so the receiving
-  daemon opens the viewer locally. `Shuttle.Opener` selects Rex or kitty for
+  daemon opens the viewer locally. `Shuttle.Opener` drives Rex for
   this host's display, uses SSH for remote tmux terminals, and asks a remote Rex
   owner to select its worker in the attached app client.
 
@@ -125,12 +125,18 @@ defmodule ShuttleWeb.AttachController do
     host = Map.get(params, "shuttle_host")
 
     if Transcript.valid_session?(session) do
-      case OpenTrace.step(:resume, fn -> prepare(session, host) end) do
-        {:ok, tmux} ->
-          attach(conn, tmux, host)
+      case check_display() do
+        :ok ->
+          case OpenTrace.step(:resume, fn -> prepare(session, host) end) do
+            {:ok, tmux} ->
+              attach(conn, tmux, host)
 
-        {:error, status, reason} ->
-          conn |> put_status(status) |> json(%{error: format_error(reason)})
+            {:error, status, reason} ->
+              conn |> put_status(status) |> json(%{error: format_error(reason)})
+          end
+
+        {:error, reason} ->
+          conn |> put_status(502) |> json(%{error: format_error(reason)})
       end
     else
       conn |> put_status(400) |> json(%{error: "session must be a UUID"})
@@ -207,6 +213,16 @@ defmodule ShuttleWeb.AttachController do
     do: "could not prepare the terminal: #{inspect(reason)}"
 
   defp format_error(reason), do: inspect(reason)
+
+  defp check_display do
+    mod = opener()
+
+    if Code.ensure_loaded?(mod) and function_exported?(mod, :check_display, 0) do
+      mod.check_display()
+    else
+      :ok
+    end
+  end
 
   defp opener, do: Shuttle.Env.app(:opener_impl, Shuttle.Opener)
 end

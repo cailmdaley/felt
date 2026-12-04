@@ -285,11 +285,10 @@ terminal, not from the daemon:
 2. **Kill the server**, not just a session: `tmux kill-server` (with the
    right `TMUX_TMPDIR`/socket if you run more than one). This drops every
    session on it, including the daemon's anchor.
-3. **Start a fresh one from kitty**, by hand: `tmux new-session -d -s
-   shuttle-anchor`, or just open a kitty window (kitty's own default session
-   creation forks the server the same way). The point is that kitty — a
-   terminal you launched yourself — is now the responsible process, so it can
-   hold whatever TCC grants its children need.
+3. **Start a fresh one from a terminal**, by hand: `tmux new-session -d -s
+   shuttle-anchor`. The point is that a terminal you launched yourself is now
+   the responsible process, so it can hold whatever TCC grants its children
+   need.
 4. **Dispatch resumes normally** on the next tick. A worker whose session
    died in step 2 is not lost: `Shuttle.Continuation` resumes it from its
    transcript on the next dispatch, the same as any other tmux session that

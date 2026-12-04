@@ -12,12 +12,12 @@ A sleeping hub's board is unavailable until it wakes, so use an always-on hub if
 
 **Tailscale** is Shuttle's primary fleet transport.
 Use it whenever your machines can join the same private tailnet: daemons discover each other automatically and carry the board API, messaging, and deploys over HTTPS without maintaining per-host port forwards.
-**SSH tunnels** are the fallback for hosts where Tailscale cannot be installed or institutional policy does not permit it.
+**Manual SSH port forwarding (`ssh -L`)** is the fallback for hosts where Tailscale cannot be installed or institutional policy does not permit it.
 
 | Connection | Tier | A good fit when | What you maintain |
 |---|---|---|---|
 | **Tailscale** | Primary | You control your machines and policy permits a private tailnet. | Tailscale login and Serve on each host; Shuttle discovers eligible peers automatically. |
-| **SSH** | Fallback | You cannot install Tailscale, institutional policy forbids it, or you only have SSH access to a shared server. | An SSH destination, a configured remote, and a supervised or manual port forward on the hub. |
+| **SSH (`ssh -L`)** | Fallback | You cannot install Tailscale, institutional policy forbids it, or you only have SSH access to a shared server. | An SSH destination, a configured `--url http://127.0.0.1:<port>` remote, and your own `ssh -L` forward on the hub. |
 
 Tailscale carries the board and daemon API without an SSH tunnel.
 Opening a remote **tmux** terminal still needs SSH, even when the board reaches that host over Tailscale; remote Rex workers open through a Rex app connected to that host.
@@ -81,7 +81,7 @@ shuttle remotes add workstation --url https://workstation.example.ts.net
 ```
 
 Replace the name and URL with those of your remote.
-To use Kitty to open its terminal as well, include your SSH alias:
+To let Rex open remote tmux viewers or allow SSH-based recovery, include your SSH alias:
 
 ```sh
 shuttle remotes add workstation \
@@ -90,19 +90,22 @@ shuttle remotes add workstation \
 
 `remotes add` replaces the configured record for that name.
 If you already have extra settings on that record, edit it in **Settings → Connected hosts** instead of overwriting them.
-No `shuttle tunnels install` is needed for a URL-only remote.
 
 To see both directions, Serve must be configured on both hosts and each must discover or configure the other.
 A hub reaching a remote doesn't by itself establish a return route.
 
 ## Personal machines with SSH
 
-On the hub, install `autossh` with your package manager and verify that `ssh work-ssh` reaches your remote account.
-Then configure and start a tunnel:
+Verify that `ssh work-ssh` reaches your remote account, start a local port forward, and register the forwarded loopback URL on the hub:
 
 ```sh
-shuttle remotes add workstation --ssh work-ssh --port 4001
-shuttle tunnels install workstation
+ssh -N -L 127.0.0.1:4001:127.0.0.1:4000 work-ssh
+```
+
+In another terminal on the hub:
+
+```sh
+shuttle remotes add workstation --url http://127.0.0.1:4001 --ssh work-ssh
 shuttle remotes list
 shuttle doctor
 ```
@@ -110,18 +113,6 @@ shuttle doctor
 Here `workstation` is the remote's Shuttle host ID, `work-ssh` is your SSH destination, and `4001` is an unused **local** port on the hub.
 The remote daemon still uses port 4000.
 Give each remote its own local forwarded port.
-
-`remotes add` writes configuration; `tunnels install` installs and starts the tunnel service.
-The hub needs launchd on macOS or a systemd user manager on Linux.
-On Linux without one, `--write-only` renders units but does not run them; arrange a supervisor before expecting a persistent connection.
-
-A manual diagnostic forward can confirm the underlying SSH route:
-
-```sh
-ssh -N -L 127.0.0.1:4001:127.0.0.1:4000 work-ssh
-```
-
-Keep that terminal open during the check, and stop the manual forward before installing a service on the same port.
 
 ## Shared servers and clusters
 
@@ -135,12 +126,11 @@ The daemon then uses a private Unix socket, normally `~/.shuttle/sock/daemon.soc
 If the daemon is already running, restart it with its supervisor so the listener changes, then check `shuttle host --json` and `shuttle doctor`.
 Review eligible work before releasing the restart hold.
 
-From a single-user hub, forward to that protected socket:
+From a single-user hub, forward to that protected socket and point the hub at the local port:
 
 ```sh
-shuttle remotes add cluster --ssh cluster-ssh --port 4002 \
-  --remote-socket /home/you/.shuttle/sock/daemon.sock
-shuttle tunnels install cluster
+ssh -N -L 127.0.0.1:4002:/home/you/.shuttle/sock/daemon.sock cluster-ssh
+shuttle remotes add cluster --url http://127.0.0.1:4002 --ssh cluster-ssh
 ```
 
 Use the remote's actual absolute socket path from `shuttle host --json`.
@@ -156,20 +146,17 @@ Host cluster-ssh
     ControlPersist 8h
 ```
 
-Then establish the connection yourself before starting the multiplexed tunnel:
+Establish the connection once, then start your `ssh -N -L` forward on top of it:
 
 ```sh
 mkdir -p ~/.ssh/ctl
 chmod 700 ~/.ssh/ctl
 ssh cluster-ssh
 # Complete login, then exit the remote shell.
-shuttle remotes add cluster --ssh cluster-ssh --port 4002 \
-  --remote-socket /home/you/.shuttle/sock/daemon.sock --multiplex
-shuttle tunnels install cluster
+ssh -N -L 127.0.0.1:4002:/home/you/.shuttle/sock/daemon.sock cluster-ssh
 ```
 
-When that authenticated connection expires, log in again.
-The tunnel waits for a live connection instead of trying to answer two-factor prompts unattended.
+When that authenticated connection expires, log in again and restart the forward.
 
 Userspace Tailscale is an advanced alternative only where policy permits it.
 Read the [host boundaries](configuration.md#host-classes-and-trust-boundaries) and [userspace recipe](configuration.md#the-unprivileged-recipe) first: serving a shared host is not the same as forwarding a personal machine's port 4000.

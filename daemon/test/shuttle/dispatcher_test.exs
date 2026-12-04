@@ -74,11 +74,6 @@ defmodule Shuttle.DispatcherTest do
       Agent.get(__MODULE__, & &1.tmux_server)
     end
 
-    @doc "Records a non-runner side effect (a kitty launch) in command order."
-    def record(command, args) do
-      Agent.update(__MODULE__, fn s -> %{s | commands: s.commands ++ [{command, args}]} end)
-    end
-
     def add_tmux_session(session) do
       Agent.update(__MODULE__, fn state ->
         %{state | tmux_sessions: MapSet.put(state.tmux_sessions, session)}
@@ -422,41 +417,6 @@ defmodule Shuttle.DispatcherTest do
     end
   end
 
-  # ── Stub kitty ──
-
-  # The kitty seam `Shuttle.TmuxServer` starts a tmux server through, injected
-  # via `config :shuttle, :kitty_impl`. Records each background launch (in
-  # MockRunner's command order, so "kitty first, then new-session" is
-  # assertable) and, on success, flips the mock host to having a server — which
-  # is exactly what a real `kitty @ launch tmux new-session` does.
-  defmodule StubKitty do
-    use Agent
-
-    def start_link(_ \\ []), do: Agent.start_link(fn -> {:ok, []} end, name: __MODULE__)
-
-    def reset, do: Agent.update(__MODULE__, fn _ -> {:ok, []} end)
-
-    def set_result(result), do: Agent.update(__MODULE__, fn {_r, l} -> {result, l} end)
-
-    def launches, do: Agent.get(__MODULE__, fn {_r, l} -> l end)
-
-    def run_background(argv, _runner) do
-      MockRunner.record("kitty", ["@", "launch", "--type=background", "--"] ++ argv)
-
-      Agent.get_and_update(__MODULE__, fn {result, launches} ->
-        {result, {result, launches ++ [argv]}}
-      end)
-      |> case do
-        :ok ->
-          MockRunner.set_tmux_server(:present)
-          :ok
-
-        other ->
-          other
-      end
-    end
-  end
-
   # The one darwin gate in `Shuttle.TmuxServer`, injectable so both branches run
   # on either platform.
   defp set_os_type(os_type), do: Shuttle.Test.Env.put_app_env(:os_type, os_type)
@@ -489,9 +449,6 @@ defmodule Shuttle.DispatcherTest do
       )
 
     Shuttle.Test.Env.put_env("SHUTTLE_SESSIONS_FILE", sessions_file)
-
-    start_supervised!(StubKitty)
-    Shuttle.Test.Env.put_app_env(:kitty_impl, StubKitty)
 
     on_exit(fn ->
       File.rm(sessions_file)
@@ -2330,34 +2287,25 @@ defmodule Shuttle.DispatcherTest do
   # The daemon must never be the process that forks the tmux server on macOS:
   # TCC charges every worker's file access to the tree's responsible process,
   # which for a launchd-spawned daemon is the daemon's own binary ("erlexec").
-  # So on darwin an absent server is started through kitty, or the dispatch is
-  # refused outright.
+  # So on darwin an absent server refuses dispatch outright.
 
-  test "the tmux server preflight starts a missing macOS server through kitty or refuses" do
-    # kitty forks a server holding an anchor session that deliberately is NOT a
-    # `-shuttle` name, so nothing adopts it.
-    anchor = ~w(tmux new-session -d -s shuttle-anchor -- sh -c) ++ ["exec sleep 2147483647"]
+  test "the tmux server preflight refuses an absent macOS server and disarms a present one" do
     refute Dispatcher.shuttle_session?("shuttle-anchor")
-    no_kitty = {:error, "no live kitty remote-control socket"}
 
-    # {os, what `tmux ls` says, kitty's answer, outcome, kitty launches,
-    # exit-empty disarmed before the worker's new-session?}.
-    #   - A server kitty just forked, or one a human started, is disarmed so it
-    #     cannot exit between `tmux ls` and the worker's `new-session` — which
-    #     would then fork a daemon-rooted server, the outcome this preflight
-    #     exists to prevent.
-    #   - With no reachable kitty the dispatch is refused outright: a server
-    #     forked here would poison every worker on it.
+    # {os, what `tmux ls` says, outcome, exit-empty disarmed before the worker's new-session?}.
+    #   - A server a human started is disarmed so it cannot exit between
+    #     `tmux ls` and the worker's `new-session` — which would then fork a
+    #     daemon-rooted server, the outcome this preflight exists to prevent.
+    #   - With no server running on darwin, dispatch is refused outright.
     #   - An unreadable `tmux ls` is uncertainty: it never blocks, and touches
     #     nothing, since there may be no server there to harden.
     #   - Off macOS an absent server is not the daemon's business.
     rows = [
-      {:darwin, :absent, :ok, :spawned, [anchor], true},
-      {:darwin, :absent, no_kitty, :refused, [anchor], false},
-      {:darwin, :present, :ok, :spawned, [], true},
-      {:darwin, :timeout, :ok, :spawned, [], false},
-      {:linux, :absent, :ok, :spawned, [], false},
-      {:linux, :present, :ok, :spawned, [], false}
+      {:darwin, :absent, :refused, false},
+      {:darwin, :present, :spawned, true},
+      {:darwin, :timeout, :spawned, false},
+      {:linux, :absent, :spawned, false},
+      {:linux, :present, :spawned, false}
     ]
 
     paths = [
@@ -2368,27 +2316,21 @@ defmodule Shuttle.DispatcherTest do
        end}
     ]
 
-    for {os, server, kitty, outcome, launches, disarmed?} <- rows, {path, launch} <- paths do
+    for {os, server, outcome, disarmed?} <- rows, {path, launch} <- paths do
       MockRunner.reset()
-      StubKitty.reset()
       set_os_type({:unix, os})
       MockRunner.set_tmux_server(server)
-      StubKitty.set_result(kitty)
 
       result = launch.()
       commands = MockRunner.commands()
-      row = "#{path} on #{os}, server #{server}, kitty #{inspect(kitty)}: #{inspect(result)}"
+      row = "#{path} on #{os}, server #{server}: #{inspect(result)}"
 
       at = fn pattern -> Enum.find_index(commands, &pattern.(&1)) end
       new_session_at = at.(&match?({"tmux", ["new-session" | _]}, &1))
-      kitty_at = at.(&match?({"kitty", _}, &1))
       disarm_at = at.(&(&1 == {"tmux", ["set-option", "-s", "exit-empty", "off"]}))
-
-      assert StubKitty.launches() == launches, row
 
       case outcome do
         :spawned ->
-          # The worker's session comes back, never the anchor kitty forked.
           assert {:ok, spawned} = result, row
 
           case path do
@@ -2397,11 +2339,10 @@ defmodule Shuttle.DispatcherTest do
           end
 
           assert is_integer(new_session_at), row
-          if launches != [], do: assert(kitty_at < new_session_at, row)
 
         :refused ->
           assert {:error, {:tmux_server_unavailable, message}} = result, row
-          assert message =~ "kitty", row
+          assert message =~ "tmux new-session -d -s shuttle-anchor", row
           assert message =~ "erlexec", row
           assert new_session_at == nil, row
           assert MockRunner.tmux_sessions() == MapSet.new(), row

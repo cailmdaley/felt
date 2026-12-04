@@ -35,14 +35,6 @@ defmodule Shuttle.TmuxServerTest do
     def calls, do: Agent.get(__MODULE__, & &1.calls)
   end
 
-  defmodule RunnerEchoKitty do
-    def run_background(argv, runner) do
-      send(self(), {:kitty_argv, argv})
-      send(self(), {:kitty_runner, runner})
-      Shuttle.Env.app(:kitty_launch_result, {:error, "no live kitty remote-control socket"})
-    end
-  end
-
   describe "presence/1" do
     test "exit 0 is present" do
       start_supervised!({StubRunner, {"shuttle-anchor\\n", 0}})
@@ -86,49 +78,15 @@ defmodule Shuttle.TmuxServerTest do
       assert {"tmux", ["set-option", "-s", "exit-empty", "off"]} in StubRunner.calls()
     end
 
-    test "an absent tmux server starts through kitty" do
+    test "an absent tmux server refuses on macOS with the manual start remedy" do
       Shuttle.Test.Env.put_app_env(:os_type, {:unix, :darwin})
-      Shuttle.Test.Env.put_app_env(:kitty_impl, RunnerEchoKitty)
-      Shuttle.Test.Env.put_app_env(:kitty_launch_result, :ok)
-
-      start_supervised!(
-        {StubRunner, %{"ls" => [{"no server running", 1}, {"shuttle-anchor", 0}]}}
-      )
-
-      assert :ok = TmuxServer.ensure_available(StubRunner)
-      assert_received {:kitty_runner, StubRunner}
-
-      assert_received {:kitty_argv,
-                       [
-                         "tmux",
-                         "new-session",
-                         "-d",
-                         "-s",
-                         "shuttle-anchor",
-                         "--",
-                         "sh",
-                         "-c",
-                         "exec sleep 2147483647"
-                       ]}
-
-      assert {"tmux", ["set-option", "-s", "exit-empty", "off"]} in StubRunner.calls()
-    end
-
-    test "a failed kitty launch is surfaced" do
-      Shuttle.Test.Env.put_app_env(:os_type, {:unix, :darwin})
-      Shuttle.Test.Env.put_app_env(:kitty_impl, RunnerEchoKitty)
       start_supervised!({StubRunner, {"no server running", 1}})
 
       assert {:error, {:tmux_server_unavailable, message}} =
                TmuxServer.ensure_available(StubRunner)
 
-      assert message =~ "no live kitty remote-control socket"
+      assert message =~ "tmux new-session -d -s shuttle-anchor"
+      assert message =~ "erlexec"
     end
-  end
-
-  test "refusal message gives the kitty remedy" do
-    message = TmuxServer.refusal_message("no live kitty remote-control socket")
-    assert message =~ "tmux new-session -d -s shuttle-anchor"
-    assert message =~ "no live kitty remote-control socket"
   end
 end

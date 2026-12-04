@@ -8,8 +8,7 @@ defmodule Shuttle.LogRotatorTest do
   @moduletag :tmp_dir
 
   # Every test drives the rotator against tmp_dir files, never the real
-  # ~/Library/Logs/shuttle.log or ~/.local/state/shuttle — :paths and
-  # :tunnel_log_dir exist for exactly that.
+  # ~/Library/Logs/shuttle.log — :paths exists for exactly that.
   defp start_rotator(opts) do
     opts = Keyword.merge([interval_ms: :timer.hours(24), name: nil], opts)
     pid = start_supervised!({LogRotator, opts})
@@ -27,7 +26,7 @@ defmodule Shuttle.LogRotatorTest do
       # Written AFTER start_rotator throughout, except where the startup pass
       # is the thing under test: the pass in init would otherwise have already
       # rotated the file by the time rotate_now/1 runs.
-      pid = start_rotator(paths: [log], tunnel_log_dir: nil, max_bytes: 1_000)
+      pid = start_rotator(paths: [log], max_bytes: 1_000)
       write(log, 4_000)
 
       %File.Stat{inode: inode_before} = File.stat!(log)
@@ -46,7 +45,7 @@ defmodule Shuttle.LogRotatorTest do
       log = Path.join(tmp, "shuttle.log")
       write(log, 500)
 
-      pid = start_rotator(paths: [log], tunnel_log_dir: nil, max_bytes: 1_000)
+      pid = start_rotator(paths: [log], max_bytes: 1_000)
 
       assert LogRotator.rotate_now(pid) == []
       assert File.stat!(log).size == 500
@@ -55,7 +54,7 @@ defmodule Shuttle.LogRotatorTest do
 
     test "an existing .1 is replaced, not appended to", %{tmp_dir: tmp} do
       log = Path.join(tmp, "shuttle.log")
-      pid = start_rotator(paths: [log], tunnel_log_dir: nil, max_bytes: 1_000)
+      pid = start_rotator(paths: [log], max_bytes: 1_000)
       File.write!(log <> ".1", String.duplicate("old", 5_000))
       write(log, 4_000)
 
@@ -70,58 +69,11 @@ defmodule Shuttle.LogRotatorTest do
       write(log, 4_000)
 
       capture_log(fn ->
-        start_rotator(paths: [log], tunnel_log_dir: nil, max_bytes: 1_000)
+        start_rotator(paths: [log], max_bytes: 1_000)
       end)
 
       assert File.stat!(log).size == 0
       assert File.stat!(log <> ".1").size == 4_000
-    end
-  end
-
-  describe "tunnel logs" do
-    test "every tunnel-*.log over the cap is rotated, and nothing else is", %{tmp_dir: tmp} do
-      dir = Path.join(tmp, "state")
-      File.mkdir_p!(dir)
-
-      hot = Path.join(dir, "tunnel-remote-a.log")
-      cold = Path.join(dir, "tunnel-remote-b.log")
-      unrelated = Path.join(dir, "autossh.log")
-
-      pid = start_rotator(paths: [], tunnel_log_dir: dir, max_bytes: 1_000)
-      write(hot, 4_000)
-      write(cold, 100)
-      write(unrelated, 4_000)
-
-      capture_log(fn -> assert LogRotator.rotate_now(pid) == [hot] end)
-
-      assert File.stat!(hot).size == 0
-      assert File.stat!(cold).size == 100
-      assert File.stat!(unrelated).size == 4_000
-    end
-
-    test "a tunnel log added after boot is picked up on the next pass", %{tmp_dir: tmp} do
-      dir = Path.join(tmp, "state")
-      File.mkdir_p!(dir)
-
-      pid = start_rotator(paths: [], tunnel_log_dir: dir, max_bytes: 1_000)
-      assert LogRotator.rotate_now(pid) == []
-
-      late = Path.join(dir, "tunnel-new-remote.log")
-      write(late, 4_000)
-
-      capture_log(fn -> assert LogRotator.rotate_now(pid) == [late] end)
-      assert File.stat!(late).size == 0
-    end
-
-    test "a missing tunnel log directory is a silent no-op", %{tmp_dir: tmp} do
-      dir = Path.join(tmp, "nonexistent")
-      pid = start_rotator(paths: [], tunnel_log_dir: dir, max_bytes: 1_000)
-
-      output = capture_log(fn -> assert LogRotator.rotate_now(pid) == [] end)
-
-      # capture_log also sees concurrent tests' logs; only the rotator's count.
-      refute output =~ "LogRotator"
-      assert Process.alive?(pid)
     end
   end
 
@@ -133,7 +85,7 @@ defmodule Shuttle.LogRotatorTest do
       broken = Path.join(tmp, "broken.log")
       healthy = Path.join(tmp, "healthy.log")
 
-      pid = start_rotator(paths: [broken, healthy], tunnel_log_dir: nil, max_bytes: 1_000)
+      pid = start_rotator(paths: [broken, healthy], max_bytes: 1_000)
 
       write(broken, 4_000)
       File.mkdir_p!(broken <> ".1")
@@ -151,7 +103,7 @@ defmodule Shuttle.LogRotatorTest do
 
     test "a missing file is not an error", %{tmp_dir: tmp} do
       gone = Path.join(tmp, "never-existed.log")
-      pid = start_rotator(paths: [gone], tunnel_log_dir: nil, max_bytes: 1_000)
+      pid = start_rotator(paths: [gone], max_bytes: 1_000)
 
       refute capture_log(fn -> assert LogRotator.rotate_now(pid) == [] end) =~ "LogRotator"
       assert Process.alive?(pid)
@@ -161,7 +113,7 @@ defmodule Shuttle.LogRotatorTest do
       dir = Path.join(tmp, "a-directory")
       File.mkdir_p!(dir)
 
-      pid = start_rotator(paths: [dir], tunnel_log_dir: nil, max_bytes: 0)
+      pid = start_rotator(paths: [dir], max_bytes: 0)
 
       assert LogRotator.rotate_now(pid) == []
       assert Process.alive?(pid)

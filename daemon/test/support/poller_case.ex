@@ -39,7 +39,6 @@ defmodule Shuttle.Test.PollerCase do
       alias Shuttle.Test.Env
       alias Shuttle.Test.PollerCase.RefusedArmRunner
       alias Shuttle.Test.PollerCase.IdentityRunner
-      alias Shuttle.Test.PollerCase.NoKitty
       alias Shuttle.Test.PollerCase.PhantomRunner
       alias Shuttle.Test.PollerCase.ReapRunner
       alias Shuttle.Test.PollerCase.HeldLaunchRunner
@@ -99,12 +98,6 @@ defmodule Shuttle.Test.PollerCase do
         MockRunner.cmd(command, args, opts)
       end
     end
-  end
-
-  # The kitty seam with nobody home: no live remote-control socket, so on macOS
-  # there is no way to get a tmux server that the daemon is not the root of.
-  defmodule NoKitty do
-    def run_background(_argv, _runner), do: {:error, "no live kitty remote-control socket"}
   end
 
   defmodule PhantomRunner do

@@ -1,6 +1,7 @@
 package shuttlecli
 
 import (
+	"os"
 	"strings"
 	"testing"
 
@@ -65,4 +66,13 @@ func TestShuttleChannelRefusesInvalidArgumentsWithoutWriting(t *testing.T) {
 	if after := readFile(t, storage.Path("hub")); after != before {
 		t.Fatalf("refused channel wrote the fiber:\n%s", after)
 	}
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return string(b)
 }

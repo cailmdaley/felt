@@ -12,8 +12,8 @@ defmodule Shuttle.RemoteRegistry do
 
     * **Self-healing** — after N consecutive snapshot failures, the
       registry treats the origin as degraded and runs the recovery
-      cascade: bounce the local launchd-managed tunnel, SSH-check the
-      remote daemon, restart it when needed, then exponential backoff.
+      cascade: SSH-check the remote daemon, restart it or revive its
+      transport when needed, then exponential backoff.
 
   Snapshot reads use conditional HTTP requests over reusable transport
   connections. Public reads request the configured polling cadence for 45
@@ -40,9 +40,9 @@ defmodule Shuttle.RemoteRegistry do
 
   The HTTP transport is a behaviour (`Shuttle.RemoteRegistry.Client`)
   so tests can substitute a deterministic stub without spinning up a
-  real Bandit endpoint or stubbing `:httpc`. Shell commands for tunnel
-  bounce / SSH checks / remote restarts route through `Shuttle.Runner`
-  for the same reason.
+  real Bandit endpoint or stubbing `:httpc`. Shell commands for SSH
+  checks and remote restarts route through `Shuttle.Runner` for the
+  same reason.
   """
 
   use GenServer
@@ -54,7 +54,6 @@ defmodule Shuttle.RemoteRegistry do
 
   @default_failure_threshold 3
   @default_trip_threshold 3
-  @default_bounce_wait_ms 5_000
   @default_restart_wait_ms 10_000
   @default_backoff_schedule_ms [30_000, 120_000, 600_000, 1_800_000]
   @ssh_connect_timeout_s 8
@@ -103,12 +102,10 @@ defmodule Shuttle.RemoteRegistry do
       :tick_interval_ms,
       :failure_threshold,
       :trip_threshold,
-      :bounce_wait_ms,
       :restart_wait_ms,
       :backoff_schedule_ms,
       :tripped_poll_floor_ms,
       :trip_cooldown_schedule_ms,
-      :user_uid,
       :remotes_token,
       :published,
       clock: &DateTime.utc_now/0,
@@ -144,8 +141,6 @@ defmodule Shuttle.RemoteRegistry do
       cheap passive HTTP polling and takes no recovery actions until a
       probe succeeds, the trip cooldown elapses, or `reset_breaker/2`
       is called. Defaults to 3.
-    * `:bounce_wait_ms` — wait after `launchctl kickstart` before the
-      post-bounce probe. Defaults to 5_000.
     * `:restart_wait_ms` — wait after restarting the remote daemon
       before the probe. Defaults to 10_000.
     * `:backoff_schedule_ms` — retry schedule used in `:unreachable`.
@@ -164,8 +159,6 @@ defmodule Shuttle.RemoteRegistry do
       hour rather than waiting for someone to remember it exists. There
       is no terminal state — the breaker paces recovery attempts, it
       never abandons a remote.
-    * `:user_uid` — override the local GUI UID used for `launchctl`
-      labels (tests). Defaults to `$UID` / `id -u`.
     * `:clock` — zero-arity fun returning the current `DateTime`, read for
       every poll, recovery deadline and staleness view. Defaults to
       `&DateTime.utc_now/0`; tests pass a fake clock they advance.
@@ -279,7 +272,6 @@ defmodule Shuttle.RemoteRegistry do
     tick_interval_ms = Keyword.get(opts, :tick_interval_ms, 1_000)
     failure_threshold = Keyword.get(opts, :failure_threshold, @default_failure_threshold)
     trip_threshold = Keyword.get(opts, :trip_threshold, @default_trip_threshold)
-    bounce_wait_ms = Keyword.get(opts, :bounce_wait_ms, @default_bounce_wait_ms)
     restart_wait_ms = Keyword.get(opts, :restart_wait_ms, @default_restart_wait_ms)
 
     tripped_poll_floor_ms =
@@ -291,7 +283,6 @@ defmodule Shuttle.RemoteRegistry do
     backoff_schedule_ms =
       Keyword.get(opts, :backoff_schedule_ms, @default_backoff_schedule_ms)
 
-    user_uid = Keyword.get(opts, :user_uid, current_uid())
     auto_poll = Keyword.get(opts, :auto_poll, true)
 
     Logger.info(
@@ -311,12 +302,10 @@ defmodule Shuttle.RemoteRegistry do
       tick_interval_ms: tick_interval_ms,
       failure_threshold: failure_threshold,
       trip_threshold: trip_threshold,
-      bounce_wait_ms: bounce_wait_ms,
       restart_wait_ms: restart_wait_ms,
       backoff_schedule_ms: backoff_schedule_ms,
       tripped_poll_floor_ms: tripped_poll_floor_ms,
       trip_cooldown_schedule_ms: trip_cooldown_schedule_ms,
-      user_uid: user_uid,
       snapshots: snapshots,
       reload_from_file?: reload_from_file?,
       remotes_token: Shuttle.Remotes.config_token(),
@@ -359,7 +348,7 @@ defmodule Shuttle.RemoteRegistry do
           with_recovery(entry, %{
             recovery
             | state: :degraded,
-              step: :bounce_tunnel,
+              step: :ssh_check,
               action_due_at: state.clock.(),
               next_retry_at: nil,
               last_action: "recovery manually reset; re-running cascade"
@@ -586,97 +575,6 @@ defmodule Shuttle.RemoteRegistry do
           )
         )
 
-      # No tunnel to bounce either: HTTP is the only way in, and HTTP is already
-      # failing. There is nothing to recover, so say so once rather than
-      # advancing into a cascade that has no live step. Unreachable keeps
-      # passive polling on the backoff schedule, so the card reads stale —
-      # honestly — until the far side comes back on its own.
-      :bounce_tunnel when remote.tunnel.manager == :none and no_ssh_path ->
-        with_recovery(
-          failure_entry(entry, :no_recovery_path, now),
-          enter_unreachable(
-            recovery,
-            "no tunnel to bounce and no ssh path; reporting stale",
-            :no_recovery_path,
-            state.backoff_schedule_ms,
-            now
-          )
-        )
-
-      # A remote with no locally-managed tunnel has nothing to bounce: there is
-      # no launchd job, so `launchctl kickstart` would fail on every cascade and
-      # the useful step (the ssh check) would be reached only via that failure.
-      # Advance straight to it.
-      :bounce_tunnel when remote.tunnel.manager == :none ->
-        with_recovery(entry, %{
-          recovery
-          | state: :reviving,
-            step: :ssh_check,
-            action_due_at: now,
-            last_action: "no local tunnel to bounce; checking over ssh",
-            next_retry_at: nil
-        })
-
-      :bounce_tunnel ->
-        case bounce_tunnel(remote, state.runner, state.user_uid) do
-          :ok ->
-            Logger.info("RemoteRegistry: #{remote.name} tunnel bounce requested")
-
-            with_recovery(entry, %{
-              recovery
-              | state: :reviving,
-                step: :probe_after_bounce,
-                action_due_at: add_ms(now, state.bounce_wait_ms),
-                last_action: "bounced tunnel",
-                next_retry_at: nil
-            })
-
-          {:error, reason} ->
-            Logger.warning(
-              "RemoteRegistry: #{remote.name} tunnel bounce failed: #{format_error(reason)}"
-            )
-
-            with_recovery(entry, %{
-              recovery
-              | state: :reviving,
-                step: :ssh_check,
-                action_due_at: now,
-                last_error: reason,
-                last_action: "tunnel bounce failed"
-            })
-        end
-
-      :probe_after_bounce ->
-        case fetch_snapshot(remote, state.client, entry) do
-          {:ok, snapshot, etag} ->
-            Logger.info("RemoteRegistry: #{remote.name} recovered after tunnel bounce")
-            success_entry(entry, snapshot, now, etag)
-
-          {:not_modified, etag} ->
-            not_modified_entry(entry, etag, now)
-
-          {:busy, reason} ->
-            busy_entry(entry, reason, now)
-
-          {:error, reason} ->
-            Logger.warning(
-              "RemoteRegistry: #{remote.name} still unhealthy after tunnel bounce: #{format_error(reason)}"
-            )
-
-            with_recovery(
-              failure_entry(entry, reason, now),
-              %{
-                recovery
-                | state: :reviving,
-                  step: :ssh_check,
-                  action_due_at: now,
-                  last_error: reason,
-                  last_action: "probe after tunnel bounce failed",
-                  next_retry_at: nil
-              }
-            )
-        end
-
       :ssh_check ->
         case ssh_check(remote, state.runner) do
           {:ok, %{daemon: :alive}} ->
@@ -684,7 +582,7 @@ defmodule Shuttle.RemoteRegistry do
               "RemoteRegistry: #{remote.name} remote daemon is alive over SSH; waiting for route"
             )
 
-            if remote.tunnel.manager == :none and remote_addressed?(remote) do
+            if remote_addressed?(remote) do
               with_recovery(entry, %{
                 recovery
                 | state: :reviving,
@@ -894,7 +792,7 @@ defmodule Shuttle.RemoteRegistry do
               %{
                 recovery
                 | state: :degraded,
-                  step: :bounce_tunnel,
+                  step: :ssh_check,
                   action_due_at: now,
                   attempt: recovery.attempt + 1,
                   consecutive_failures: state.failure_threshold,
@@ -925,7 +823,7 @@ defmodule Shuttle.RemoteRegistry do
   end
 
   defp recovery_action_due?(%Recovery{step: step, action_due_at: nil}, _now)
-       when step in [:bounce_tunnel, :ssh_check, :restart_remote],
+       when step in [:ssh_check, :restart_remote],
        do: true
 
   defp recovery_action_due?(_, _now), do: false
@@ -1077,7 +975,7 @@ defmodule Shuttle.RemoteRegistry do
         %{
           recovery
           | state: :degraded,
-            step: :bounce_tunnel,
+            step: :ssh_check,
             action_due_at: now,
             next_retry_at: nil,
             attempt: recovery.attempt + 1,
@@ -1147,7 +1045,7 @@ defmodule Shuttle.RemoteRegistry do
     with_recovery(entry, %{
       recovery
       | state: :degraded,
-        step: :bounce_tunnel,
+        step: :ssh_check,
         action_due_at: now,
         next_retry_at: nil,
         attempt: 0,
@@ -1173,16 +1071,6 @@ defmodule Shuttle.RemoteRegistry do
   end
 
   # ── Recovery commands ──
-
-  defp bounce_tunnel(%Remote{} = remote, runner, user_uid) do
-    label = Shuttle.Remotes.label_for(remote)
-    target = "gui/#{user_uid}/#{label}"
-
-    case runner.cmd("launchctl", ["kickstart", "-k", target], stderr_to_stdout: true) do
-      {_out, 0} -> :ok
-      {out, code} -> {:error, {:launchctl_failed, code, trim_output(out)}}
-    end
-  end
 
   # A failed HTTP request is ambiguous on loaded hosts. Inspect the remote user's
   # process table instead: any live BEAM is enough to refuse a restart, and a
@@ -1254,15 +1142,15 @@ defmodule Shuttle.RemoteRegistry do
     end
   end
 
-  # For a remote reached over a tunnel, reviving the daemon is the whole job:
-  # the transport is this host's tunnel, and this host already bounced it.
+  # For a remote reached on loopback (e.g. manual `ssh -L`), reviving the daemon
+  # is the whole job.
   #
   # For a remote reached at its own address, the transport lives on the FAR
   # side — a mesh-VPN agent there is what makes the address resolve — and a
   # healthy daemon behind a dead agent is exactly as unreachable as a dead one.
   # So revive that too, when the host has the tracked keep-alive installed.
-  # Guarded on a non-loopback URL: a tunnelled remote must not have a VPN agent
-  # started on it as a side effect of a daemon restart.
+  # Guarded on a non-loopback URL: a loopback-forwarded remote must not have a
+  # VPN agent started on it as a side effect of a daemon restart.
   defp restart_script(%Remote{} = remote) do
     daemon =
       daemon_liveness_script() <>
@@ -1334,19 +1222,6 @@ defmodule Shuttle.RemoteRegistry do
       host,
       script
     ]
-  end
-
-  defp current_uid do
-    case Shuttle.Env.get("UID") do
-      uid when is_binary(uid) and uid != "" ->
-        uid
-
-      _ ->
-        case Shuttle.Env.cmd("id", ["-u"], stderr_to_stdout: true) do
-          {out, 0} -> String.trim(out)
-          _ -> "0"
-        end
-    end
   end
 
   defp trim_output(output) when is_binary(output) do

@@ -108,7 +108,7 @@ tmux new-session -d -s shuttle-anchor
 
 Don't replace or kill an existing tmux server that holds work.
 Keep project and notes folders outside Documents, Desktop, and Downloads so the background service can read them.
-[Kitty setup](conversations.md#kitty) covers opening terminal workers from the board.
+[Opening conversations](conversations.md) covers opening terminal workers in Rex or with `shuttle attach`.
 
 On Linux, confirm the supervisor survives logout.
 The installer prints the systemd lingering command where applicable; follow the machine's policy.
@@ -181,7 +181,7 @@ Don't call setup complete solely because a process is listening.
 
 Help the user choose where the console (›_) opens conversations, in Settings.
 [Opening conversations](conversations.md) describes which harnesses support terminal and browser opening.
-Claude Remote Control, Kitty's control socket, and Codex remote access are separate features; don't tell users to enable all of them indiscriminately.
+Claude Remote Control and Codex remote access are separate features; don't tell users to enable all of them indiscriminately.
 A choice in browser settings changes how a conversation opens, not where the worker runs.
 
 ## Verify a worker

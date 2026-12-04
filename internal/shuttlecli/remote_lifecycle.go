@@ -92,7 +92,7 @@ func localOnly(cmd *cobra.Command) bool {
 
 func ownerRouteRefusal(cmd *cobra.Command, args []string, owner, reason string) error {
 	command := directOwnerCommand(cmd, args)
-	return fmt.Errorf("cannot route to owning host %q: %s. Run `%s` on that host, or configure it with `shuttle remotes add %s --port <local-tunnel-port>` or edit shuttle.host in the fiber", owner, reason, command, owner)
+	return fmt.Errorf("cannot route to owning host %q: %s. Run `%s` on that host, or configure it with `shuttle remotes add %s --url <url>` or edit shuttle.host in the fiber", owner, reason, command, owner)
 }
 
 // directOwnerCommand gives the operator an actionable fallback without

@@ -60,10 +60,7 @@
       {
         "name": "hub-n",
         "ssh": "hub-n-login",
-        "port": 4005,
-        "tunnel": {
-          "multiplex": true
-        }
+        "port": 4005
       }
     ]
   },

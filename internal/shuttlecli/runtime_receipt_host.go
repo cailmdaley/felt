@@ -200,8 +200,8 @@ func (a *app) gatherHostEvidence() hostEvidence {
 	}
 	if doc, err := a.loadRemotesFileRaw(); err == nil {
 		for _, r := range doc.Remotes {
-			if r.Port != 0 {
-				ev.tunnelPorts = append(ev.tunnelPorts, r.Port)
+			if port := r.effectiveLocalPort(); port != 0 {
+				ev.tunnelPorts = append(ev.tunnelPorts, port)
 			}
 		}
 		var proxy proxyEndpoint
@@ -593,7 +593,7 @@ func daemonTCPListenerMatches(listener ReceiptListener, listen string) bool {
 func listenerRepair(role string) string {
 	switch role {
 	case "tunnel":
-		return "stop the tunnel's TCP local end: disable that remote or set its tunnel.manager to none, then rerun `shuttle tunnels install`"
+		return "stop the tunnel's TCP local end: stop the local SSH port-forward process listening on that port, or connect without a local TCP forward"
 	case "tailscaled":
 		return "run tailscaled without a local TCP proxy listener (no --outbound-http-proxy-listen or --socks5-server), then rerun `shuttle doctor`"
 	}

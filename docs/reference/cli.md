@@ -606,7 +606,7 @@ See [Connect your machines](../shuttle/remotes.md#verify-work-across-the-connect
 | Command | Purpose |
 |---|---|
 | `shuttle remotes list` | List the fleet: the file's entries (disabled ones included) and the local daemon's discovered tailnet peers, with a SOURCE column (`configured` or `discovered`), a REACH column (`healthy <sha> up <uptime>`, `stale <last_error…>`, `unpolled`, or `?` when unknown), and a line on discovery's state; an unreachable daemon lists the file alone and says so. Validates paths, proxy/dial exclusivity, duplicate names, and port collisions. `--configured` lists and validates the file alone without asking the daemon (reach unknown); `--json` adds `discovery` (or `discovery_error`) to the normalized document and each remote's verbatim `health` and `build` objects from `/api/v1/fleet` (`null` when unknown) |
-| `shuttle remotes add <name>` | Add or replace a remote in the file (`--port` or `--url`, `--ssh`, `--remote-port`, `--remote-socket`, `--display`, `--checkout`, `--multiplex`, `--tunnel-manager`) |
+| `shuttle remotes add <name>` | Add or replace a remote in the file (`--port` or `--url`, `--ssh`, `--remote-port`, `--remote-socket`, `--display`, `--checkout`) |
 | `shuttle remotes rm <name>` | Remove a remote from the file; a discovered peer is suppressed with an `"enabled": false` entry instead |
 | `shuttle remotes path` | Print the fleet file path (`~/.config/shuttle/remotes.json`) |
 | `shuttle remote-control` | Show this daemon's managed Claude Remote Control hosts, one per folder, with each last exit screen and retry time; `--json` returns the full reconciled status from `/api/v1/remote_control` |
@@ -615,14 +615,13 @@ See [Connect your machines](../shuttle/remotes.md#verify-work-across-the-connect
 | `shuttle host class <class>` | Set this host's trust class in `~/.config/shuttle/host.json` (`single-user`, `shared-multi-user`, `exposed`) |
 | `shuttle host ambient [on\|off]` | Print whether ambient mode is on and what decided it, or set `ambient` in `~/.config/shuttle/host.json`, keeping every other key (`--json` gives `{ambient, ambient_source, file}`; the source is `SHUTTLE_AMBIENT`, `file` or `default`). `$SHUTTLE_AMBIENT` overrides the file, and setting under it warns |
 | `shuttle host check-owner` | Verify that a socket-class TCP listener belongs to this user, from `/proc/net/tcp{,6}` (a no-op for Unix listeners and off Linux) |
-| `shuttle tunnels install [name ...]` | Write (and optionally bootstrap) autossh tunnels for the named remotes, or all enabled remotes if none are given (`--unit-dir`, `--log-dir`, `--autossh-path`, `--write-only`, `--dry-run`). launchd on macOS, systemd user units on Linux |
 | `shuttle rex-setup` | Install `share/rex/shuttle.lua` into Rex's config directory (`~/.config/rex/shuttle/init.lua`) and append `require("shuttle").setup{}` to `~/.config/rex/init.lua` if not already present (`--config-dir`, `--source`, `--key`, `--dry-run`) |
 | `shuttle validate-identity` | Check federated fiber UID invariants across daemon feeds (`--daemon-url`, repeatable, to check other hosts) |
 | `shuttle contract` | Print the daemon-facing CLI contract version, used at daemon boot to detect an incompatible CLI |
 | `shuttle mark-runtime <fiber>` | Stamp `shuttle.runtime` continuation fields (`--dispatched-at`, `--session`, `--run-id`, `--handed-off-at`, `--thread-exit-verb`; at least one required); daemon-facing, not for manual use |
 
 !!! note
-    `shuttle remotes`, `tunnels`, `validate-identity`, `contract`, and
+    `shuttle remotes`, `validate-identity`, `contract`, and
     `mark-runtime` serve daemon and fleet plumbing. An adopter running
     shuttle solo will not need them.
 

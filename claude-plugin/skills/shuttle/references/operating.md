@@ -178,7 +178,7 @@ Native wake respects Claude's approval policy. Codex sessions are woken through 
 
 Same-user daemons exposed through Tailscale Serve are discovered automatically.
 `shuttle remotes list` shows discovered and configured peers; `~/.config/shuttle/remotes.json` supplies SSH routes, explicit URLs, and overrides.
-SSH routes need a configured and running tunnel.
+SSH-forwarded routes need a running `ssh -N -L` forward on the hub.
 Verify reach in both directions when workers need to talk back; one configured route does not imply its reverse.
 A userspace Tailscale host uses the private LocalAPI dialing path; do not introduce an unauthenticated outbound proxy on a shared machine.
 See [setup.md](setup.md) and the public [remote setup guide](https://cailmdaley.github.io/felt/shuttle/remotes/) for the supported recipes.
@@ -197,7 +197,7 @@ stale; it is not evidence of the owner's current armed, closed or rested state.
 The syncing agent commits all dirty fiber changes in the store, including
 daemon lifecycle writes, before `felt sync`; mixed commits are fine. The daemon
 never commits.
-If a remote card is missing, debug the tunnel and the store registration; pushing the store won't make it appear.
+If a remote card is missing, debug the remote connection and the store registration; pushing the store won't make it appear.
 
 ## When a card is missing
 

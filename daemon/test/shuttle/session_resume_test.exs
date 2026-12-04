@@ -3,7 +3,7 @@ defmodule Shuttle.SessionResumeTest do
   `Shuttle.SessionResume` and the `/attach` resume leg: the resume command per
   harness (built by the dispatcher's own builder), the working directory read
   from each transcript, the `resume-<uuid>` tmux name, find-before-start, and
-  the local vs remote (ssh) attach — with tmux, felt and kitty stubbed.
+  the local vs remote (ssh) attach — with tmux, felt and opener stubbed.
   """
   use ExUnit.Case, async: true
   import Shuttle.Test.ApiConn
@@ -118,7 +118,7 @@ defmodule Shuttle.SessionResumeTest do
     def cmd(command, args, opts), do: Runner.cmd(command, args, opts)
   end
 
-  defmodule StubKitty do
+  defmodule StubOpener do
     use Agent
     def start_link(_ \\ []), do: Agent.start_link(fn -> [] end, name: __MODULE__)
     def opened, do: Agent.get(__MODULE__, & &1)
@@ -206,12 +206,12 @@ defmodule Shuttle.SessionResumeTest do
     Enum.each(env, fn {key, value} -> Env.put_env(key, value) end)
 
     start_supervised!(Runner)
-    start_supervised!(StubKitty)
+    start_supervised!(StubOpener)
     Env.put_app_env(:session_resume_test_owner, self())
     Env.put_app_env(:codex_app_client, App)
     Env.put_app_env(:session_resume_runner, Runner)
     Env.put_app_env(:session_resume_live, fn -> [] end)
-    Env.put_app_env(:opener_impl, StubKitty)
+    Env.put_app_env(:opener_impl, StubOpener)
     Env.put_app_env(:os_type, {:unix, :linux})
 
     on_exit(fn -> File.rm_rf(root) end)
@@ -621,7 +621,7 @@ defmodule Shuttle.SessionResumeTest do
         assert reason =~ "attach"
       end
 
-      assert StubKitty.opened() == []
+      assert StubOpener.opened() == []
     end
   end
 
@@ -641,7 +641,7 @@ defmodule Shuttle.SessionResumeTest do
         |> json_response(200)
 
       assert body == %{"attached" => true, "session" => "resume-" <> @codex}
-      assert StubKitty.opened() == [{"resume-" <> @codex, nil}]
+      assert StubOpener.opened() == [{"resume-" <> @codex, nil}]
     end
 
     test "a live worker's tmux session still attaches as before" do
@@ -652,7 +652,7 @@ defmodule Shuttle.SessionResumeTest do
       )
       |> json_response(200)
 
-      assert StubKitty.opened() == [{"debug-U-shuttle", "hub-a"}]
+      assert StubOpener.opened() == [{"debug-U-shuttle", "hub-a"}]
       assert Runner.calls() == []
     end
 
@@ -662,7 +662,7 @@ defmodule Shuttle.SessionResumeTest do
                |> json_response(422)
 
       assert reason =~ "no working directory"
-      assert StubKitty.opened() == []
+      assert StubOpener.opened() == []
     end
 
     test "a non-string host is a 400, and an unknown one is named" do
@@ -678,14 +678,14 @@ defmodule Shuttle.SessionResumeTest do
                |> json_response(422)
 
       assert reason =~ "unknown origin \"nowhere\""
-      assert StubKitty.opened() == []
+      assert StubOpener.opened() == []
     end
 
     test "a malformed id is a 400" do
       post(api_conn(), "/api/v1/attach", Jason.encode!(%{"session" => "x; rm -rf /"}))
       |> json_response(400)
 
-      assert StubKitty.opened() == []
+      assert StubOpener.opened() == []
     end
 
     test "a remote session is started on its host, then attached over that host's ssh path" do
@@ -710,10 +710,9 @@ defmodule Shuttle.SessionResumeTest do
       assert Jason.decode!(StubPostClient.last().body) == %{"session" => @pi}
       # Nothing is started here: the transcript is the remote's.
       assert Runner.calls() == []
-      assert StubKitty.opened() == [{"resume-" <> @pi, "hub-a"}]
-      # And the tab's command is the ssh attach Kitty builds for that host.
-      assert Shuttle.Kitty.attach_command("resume-" <> @pi, "hub-a") ==
-               {:ok, ["ssh", "-tt", "hub-a-login", "tmux", "attach", "-t", "=resume-" <> @pi]}
+      assert StubOpener.opened() == [{"resume-" <> @pi, "hub-a"}]
+      # And the fleet resolves the ssh destination for that host.
+      assert Shuttle.OriginRouter.ssh_destination("hub-a") == {:ok, "hub-a-login"}
 
       StubPostClient.set_response(
         {:ok, 404, Jason.encode!(%{"errors" => %{"detail" => "Not Found"}})}
@@ -739,6 +738,33 @@ defmodule Shuttle.SessionResumeTest do
                )
                |> json_response(422)
     end
+
+    test "a tmux-only host refuses past-session attach before starting a resumed session" do
+      StubPostClient.start!()
+      Env.put_app_env(:write_forward_client, StubPostClient)
+      Env.put_app_env(:opener_impl, Shuttle.Opener)
+      Env.put_app_env(:terminal_backend, Shuttle.Terminal.Tmux)
+      Env.put_app_env(:remotes, [%{name: "hub-a", port: 4001, ssh: "hub-a-login"}])
+
+      assert %{"error" => reason} =
+               post(api_conn(), "/api/v1/attach", Jason.encode!(%{"session" => @pi}))
+               |> json_response(502)
+
+      assert reason =~ "shuttle attach <fiber>"
+      assert Runner.calls() == []
+
+      assert %{"error" => remote_reason} =
+               post(
+                 api_conn(),
+                 "/api/v1/attach",
+                 Jason.encode!(%{"session" => @pi, "shuttle_host" => "hub-a"})
+               )
+               |> json_response(502)
+
+      assert remote_reason =~ "shuttle attach <fiber>"
+      assert Runner.calls() == []
+      assert StubPostClient.last() == nil
+    end
   end
 
   test "POST /api/v1/sessions/resume starts the resume on this host only" do
@@ -747,6 +773,6 @@ defmodule Shuttle.SessionResumeTest do
              |> json_response(200)
 
     assert tmux == "resume-" <> @pi
-    assert StubKitty.opened() == []
+    assert StubOpener.opened() == []
   end
 end

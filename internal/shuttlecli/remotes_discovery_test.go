@@ -89,8 +89,8 @@ func TestAdmitDiscovered_TakesDocumentDefaults(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("got %+v", got)
 	}
-	if got[0].RequestTimeoutMS != 9000 || got[0].tunnelOpts().Manager != "none" || got[0].SSH != "" {
-		t.Fatalf("discovered peer = %+v, want the document's timeout, no tunnel and no ssh", got[0])
+	if got[0].RequestTimeoutMS != 9000 || got[0].SSH != "" {
+		t.Fatalf("discovered peer = %+v, want the document's timeout and no ssh", got[0])
 	}
 }
 

@@ -1032,7 +1032,7 @@ const settingsFiles: Record<string, Record<string, string>> = {
       FOREIGN_HOST +
       '",\n      "url": "https://' +
       FOREIGN_HOST +
-      '.example.ts.net",\n      "tunnel": { "manager": "none" }\n    },\n    {\n      "name": "hub-a",\n      "ssh": "hub-a",\n      "port": 4001,\n      "tunnel": { "multiplex": true }\n    }\n  ]\n}\n',
+      '.example.ts.net"\n    },\n    {\n      "name": "hub-a",\n      "ssh": "hub-a",\n      "port": 4001\n    }\n  ]\n}\n',
     host: '{\n  "class": "single-user"\n}\n',
   },
   [FOREIGN_HOST]: {
@@ -1115,8 +1115,8 @@ const mockFleet = (host: string) => {
   const remotes =
     host === LOCAL_HOST
       ? [
-          { name: FOREIGN_HOST, display: FOREIGN_HOST, url: `https://${FOREIGN_HOST}.example.ts.net`, remote_port: 4000, tunnel: { manager: 'none' }, health: { polled: true, stale: false, last_polled_at: new Date(now - 4_000).toISOString(), last_error: null, recovery: { state: 'healthy', attempt: 0, last_error: null } }, build: mockBuild('f0e9d8c', 86_400_000), tunnel_label: null },
-          { name: 'hub-a', display: 'hub-a', ssh: 'hub-a', port: 4001, remote_port: 4000, url: 'http://127.0.0.1:4001', tunnel: { manager: 'launchd', multiplex: true }, health: { polled: true, stale: true, last_polled_at: new Date(now - 2_700_000).toISOString(), last_error: 'connection refused', recovery: { state: 'reviving', attempt: 2, last_error: 'ssh exited 255' } }, build: null, tunnel_label: 'io.shuttle.shuttle-tunnel-hub-a' },
+          { name: FOREIGN_HOST, display: FOREIGN_HOST, url: `https://${FOREIGN_HOST}.example.ts.net`, remote_port: 4000, health: { polled: true, stale: false, last_polled_at: new Date(now - 4_000).toISOString(), last_error: null, recovery: { state: 'healthy', attempt: 0, last_error: null } }, build: mockBuild('f0e9d8c', 86_400_000) },
+          { name: 'hub-a', display: 'hub-a', ssh: 'hub-a', port: 4001, remote_port: 4000, url: 'http://127.0.0.1:4001', health: { polled: true, stale: true, last_polled_at: new Date(now - 2_700_000).toISOString(), last_error: 'connection refused', recovery: { state: 'reviving', attempt: 2, last_error: 'ssh exited 255' } }, build: null },
         ]
       : []
   return {
@@ -1124,7 +1124,6 @@ const mockFleet = (host: string) => {
     supervisor: 'launchd',
     file: settingsSummary(host, 'remotes'),
     error: null,
-    launchd_label_prefix: 'io.shuttle',
     defaults: {},
     remotes,
   }
@@ -1361,9 +1360,6 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (init?.method === 'POST') return json({ ok: true, host: bodyOrigin(), output: 'saved (harness)' })
     return json(mockFleet(settingsOrigin(url)))
   }
-  if (url.includes('/api/v1/tunnels')) {
-    return json({ ok: true, host: bodyOrigin(), output: 'would install hub-a -> ~/Library/LaunchAgents/io.shuttle.shuttle-tunnel-hub-a.plist' })
-  }
   if (url.includes('/api/v1/roles')) return json([
     { slug: 'analyst', id: 'roles/analyst', name: 'Analyst', outcome: 'Keeps scientific results sound and reproducible.' },
     { slug: 'editor', id: 'roles/editor', name: 'Editor', outcome: 'Keeps the writing clear, current and useful.' },
@@ -1398,7 +1394,7 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     return json(mockSessionLinks(url))
   }
   // A click only selects a window Rex already has, and says whether it did.
-  // Kitty takes a moment; a row shows it pending meanwhile.
+  // Opening a viewer takes a moment; a row shows it pending meanwhile.
   if (url.endsWith('/api/v1/attach')) {
     const { tmux_session: session, shuttle_host: host, select_only: selectOnly } = body()
     if (selectOnly === true) {

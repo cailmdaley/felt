@@ -14,7 +14,7 @@ import (
 // CLI only recognizes and kills.
 
 // fiberLeaf extracts the human-readable leaf (last path component) of a fiber id,
-// e.g. "my-task" from "project/tasks/my-task". Keeps tmux/kitty titles legible
+// e.g. "my-task" from "project/tasks/my-task". Keeps tmux and Rex titles legible
 // when truncated.
 func fiberLeaf(fiberID string) string {
 	fiberID = strings.TrimRight(fiberID, "/")

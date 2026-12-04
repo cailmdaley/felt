@@ -7,13 +7,13 @@ A live worker's pill names its turn (**question**, **idle**, **blocked**, **work
 ## Supported routes
 
 **Rex** is the primary rich workspace backend: it groups workers into constitution-family sessions with tree-ordered tabs, inline pages, and click-to-open from the board.
-**tmux** is the portable baseline: `shuttle attach <fiber>` works in any terminal emulator with no extra setup, and **Kitty** is an optional click-to-open integration for tmux-only desktops.
+**tmux** is the portable baseline: `shuttle attach <fiber>` works in any terminal emulator with no extra setup.
 
 | Worker | Runs in | Open it with |
 |---|---|---|
-| Claude Code | Selected host's Rex (primary) or tmux (portable baseline) backend | Rex app, `shuttle attach` in any terminal, optional Kitty opener on tmux desktops, or Claude browser/app when Remote Control has connected. |
-| Codex | Selected host's Rex (primary) or tmux (portable baseline) backend | Rex app, `shuttle attach` in any terminal, or optional Kitty opener on tmux desktops. |
-| Pi | Selected host's Rex (primary) or tmux (portable baseline) backend | Rex app, `shuttle attach` in any terminal, or optional Kitty opener on tmux desktops. |
+| Claude Code | Selected host's Rex (primary) or tmux (portable baseline) backend | Rex app, `shuttle attach` in any terminal, or Claude browser/app when Remote Control has connected. |
+| Codex | Selected host's Rex (primary) or tmux (portable baseline) backend | Rex app, or `shuttle attach` in any terminal. |
+| Pi | Selected host's Rex (primary) or tmux (portable baseline) backend | Rex app, or `shuttle attach` in any terminal. |
 
 ## Choose where conversations open
 
@@ -37,54 +37,11 @@ Opening selects both the family's session and the worker's window.
 For a worker held by another host's Rex server, first choose **Add Remote Host…** in the Rex app and enter `http://<owner>.<tailnet>:7297` (or its `https://<name>.<tailnet>.ts.net` endpoint when the owner runs Rex with embedded Tailscale); the owner then selects the worker in that attached client.
 [Installation](installation.md#rex-terminal-backend) covers the required app settings and privacy grant.
 
-## Kitty
+## tmux
 
-On tmux-configured hosts, Kitty is the board's automatic terminal opener on macOS and Linux.
-Other terminals can run `shuttle attach <fiber>` for tmux workers; Kitty is not required for that command.
-
-The opener runs on the machine whose daemon serves the board, not automatically on the machine running your browser.
-For example, open your laptop's board to have a click raise your laptop's Kitty and attach to a remote worker over SSH.
-Opening a remote server's board directly doesn't give that server access to your laptop's terminal.
-
-Install [Kitty](https://sw.kovidgoyal.net/kitty/) and add these lines to `~/.config/kitty/kitty.conf`:
-
-```conf
-allow_remote_control socket-only
-listen_on unix:/tmp/kitty
-```
-
-Reopen Kitty to apply them.
-The socket lets Shuttle find and control a running Kitty window; this is [Kitty remote control](https://sw.kovidgoyal.net/kitty/remote-control/), separate from Claude's Remote Control.
-Shuttle can also open a new Kitty window when no live control socket exists.
-
-On macOS, start Kitty normally from the Dock or Finder before letting it create the tmux server.
-You can seed the server in that window:
-
-```sh
-tmux new-session -d -s shuttle-anchor
-```
-
-An existing server needn't be replaced.
-Starting it through a launcher's hotkey panel can give workers the launcher's privacy permissions instead of the terminal's.
-A quick-access panel is fine for **attaching** to a server already started normally.
-
-For a remote terminal, configure an SSH destination even if the fleet API uses Tailscale; see [Connect your machines](remotes.md#personal-machines-with-tailscale).
-
-### Quick-access terminal
-
-Kitty's [quick-access terminal](https://sw.kovidgoyal.net/kitty/kittens/quick-access-terminal/) is a convenient way to bring the worker into view with a hotkey.
-It requires a Kitty version that provides `kitten quick-access-terminal` (0.42 or newer).
-Add this to `~/.config/kitty/quick-access-terminal.conf`:
-
-```conf
-kitty_override allow_remote_control=socket-only
-kitty_override listen_on=unix:/tmp/kitty
-```
-
-Run `kitten quick-access-terminal` to toggle the panel.
-On macOS, initialize it from Kitty, then assign a shortcut to **Quick access to kitty** in Keyboard Shortcuts → Services.
-On Linux, bind that command in your desktop or window manager.
-Shuttle prefers a live quick-access panel when opening a worker terminal.
+On tmux-configured hosts, run `shuttle attach <fiber>` from any terminal emulator to attach directly to a local or remote worker's tmux session.
+On macOS, start the tmux server yourself from a terminal window (`tmux new-session -d -s shuttle-anchor`) so macOS privacy (TCC) charges worker file and microphone access to that terminal rather than to the daemon binary.
+For a remote tmux terminal opened through a Rex hub, configure an SSH destination even if the fleet API uses Tailscale; see [Connect your machines](remotes.md#personal-machines-with-tailscale).
 
 ## Claude Remote Control
 
@@ -104,7 +61,7 @@ The Claude process and its host must remain running whichever view you use.
 ## Check the chosen route
 
 Use a disposable task and click its worker control.
-For Kitty, confirm you reach the existing tmux conversation and can detach without stopping it.
 For Rex, confirm the app selects the worker's window.
+For tmux, run `shuttle attach <fiber>` and confirm you reach the existing tmux conversation and can detach without stopping it.
 For Claude, confirm the browser or app shows that same conversation with a connected Remote Control session.
 A window opening is only the first half of the check.

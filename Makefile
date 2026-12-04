@@ -23,9 +23,7 @@
 # board. Where they differ the target branches on `uname -s`: the durable
 # keep-alive is a launchd LaunchAgent on macOS and a systemd user unit on
 # Linux, and the daemon log lands in ~/Library/Logs on macOS, ~/.shuttle on
-# Linux. Multi-host tunnel management (`shuttle tunnels`) splits the same way:
-# the autossh jobs it installs are launchd LaunchAgents on macOS and systemd
-# --user units on Linux, so either platform can be the fleet's hub.
+# Linux.
 #
 # Source builds use Go, Elixir/OTP, and Node/npm on the host's PATH.
 # `make daemon SKIP_CLI=1` reuses installed `felt` and `shuttle` binaries,

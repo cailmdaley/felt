@@ -179,17 +179,16 @@ defmodule Shuttle.PollerBreakerTest do
   end
 
   test "a refused tmux-server preflight parks the fiber for the cooldown" do
-    # macOS only: a dispatch with no tmux server and no reachable kitty must
-    # refuse rather than fork the server under the daemon (TCC would then charge
-    # every worker's file access to the daemon binary). Like the wrapper
-    # refusal, it never spawns a worker to exit, so the resume-loop breaker
-    # cannot brake it — the preflight cooldown has to.
+    # macOS only: a dispatch with no tmux server must refuse rather than fork
+    # the server under the daemon (TCC would then charge every worker's file
+    # access to the daemon binary). Like the wrapper refusal, it never spawns a
+    # worker to exit, so the resume-loop breaker cannot brake it — the preflight
+    # cooldown has to.
     fiber_id = "tests/tmux-server-cooldown"
     MockRunner.set_fiber(fiber_id, make_fiber(fiber_id, %{"status" => "active"}))
     MockRunner.set_shuttle(fiber_id, "kind: oneshot\nagent: claude-sonnet\n", "active")
 
     Env.put_app_env(:os_type, {:unix, :darwin})
-    Env.put_app_env(:kitty_impl, NoKitty)
 
     {:ok, poller} =
       start_poller!(
@@ -214,7 +213,7 @@ defmodule Shuttle.PollerBreakerTest do
     assert blocked.reason =~ "erlexec"
 
     # Parked: the next autonomous attempt is refused by the cooldown without
-    # spending another `tmux ls` / kitty round trip — and an explicit dispatch
+    # spending another `tmux ls` round trip — and an explicit dispatch
     # during the cooldown still says WHY. Reporting "not yet due" here (the old
     # behaviour) pointed the human at the schedule for the whole five minutes,
     # while the real answer was already recorded.

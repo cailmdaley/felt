@@ -225,9 +225,8 @@ Remote Control and Hark also use the selected backend. Rex launches keep their o
   restarts the way a terminal-launched one does). The plist template header
   documents the same fact for the daemon's own working directory; this is the
   same rule applied to everything the daemon spawns downstream of it.
-- **The terminal owns the fork.** When no tmux server exists on a tmux-primary host, the daemon asks Kitty to start an anchor session.
-  The terminal's process tree owns the server and its privacy attribution.
-- **A failed launcher is refused, never silently daemon-forked.** The `tmux_server_unavailable` refusal reaches the board through the normal preflight cooldown.
+- **The terminal owns the fork.** When no tmux server exists on a macOS tmux-primary host, the daemon refuses dispatch with `tmux_server_unavailable` rather than forking a server under its own launchd coalition. Start the tmux server from a terminal (`tmux new-session -d -s shuttle-anchor`) so that terminal's process tree owns the server and its privacy attribution.
+- **Refusal reaches the board through the normal preflight cooldown.** The daemon never silently forks a macOS tmux server.
 - **Attribution: how a running server is told apart from a daemon-forked
   one.** The kernel is asked, rather than the argv guessed at. `launchctl
   procinfo <pid>` names the responsible process outright but **requires root**
@@ -238,7 +237,7 @@ Remote Control and Hark also use the selected backend. Rex launches keep their o
   access to. So: the server pid comes from `tmux display-message -p
   '#{pid}'`, and its resource-coalition name decides the origin —
   `io.shuttle.daemon` (the daemon's own launchd label) is `daemon_born`, any
-  other name is `user_born` and is reported verbatim, an unparsable answer is
+  other name is `app_born` and is reported verbatim, an unparsable answer is
   `unknown`, and no server at all is `absent`. Only `daemon_born` is a defect.
   The parsing lives in `internal/shuttlecli/tmux_origin.go` (the resource coalition is
   selected by name: `launchctl print` emits a `jetsam coalition` block with

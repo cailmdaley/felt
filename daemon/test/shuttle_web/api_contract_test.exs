@@ -644,7 +644,7 @@ defmodule ShuttleWeb.ApiContractDirectoryTest do
     def cmd("shuttle", ["remotes", "list", "--json", "--no-reach"], _) do
       {Jason.encode!(%{
          remotes: [
-           %{name: "edge", url: "http://edge.test", source: "file", tunnel: %{manager: "none"}}
+           %{name: "edge", url: "http://edge.test", source: "file"}
          ]
        }), 0}
     end
