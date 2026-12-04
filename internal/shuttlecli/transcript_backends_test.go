@@ -2,12 +2,14 @@ package shuttlecli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cailmdaley/felt/internal/sysenv"
 	"github.com/cailmdaley/felt/internal/transcriptsearch"
@@ -314,5 +316,71 @@ func TestTranscriptStoreApplyAndQueryCLI(t *testing.T) {
 	}
 	if !strings.Contains(out, `"host": "node-1"`) || !strings.Contains(out, "«baryon»") {
 		t.Fatalf("unexpected query output: %s", out)
+	}
+}
+
+func TestTranscriptServeHardening(t *testing.T) {
+	storeDir := t.TempDir()
+
+	// Non-loopback TCP without a bearer token must be refused, not merely warned.
+	env := testEnv(t)
+	_, _, err := executeIn(t, env, storeDir, "transcript", "serve", "--dir", storeDir, "--listen", "0.0.0.0:0")
+	if err == nil || !strings.Contains(err.Error(), "refusing to serve transcripts on non-loopback") {
+		t.Fatalf("expected non-loopback unauthenticated refusal, got: %v", err)
+	}
+
+	// Pre-existing 0755 socket parent dir must be tightened to 0700 (and socket to 0600).
+	// Keep the path short so it stays well under macOS's 104-byte sun_path ceiling.
+	shortBase, err := os.MkdirTemp("/tmp", "ts-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(shortBase) })
+	sockDir := filepath.Join(shortBase, "sock")
+	if err := os.MkdirAll(sockDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(sockDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Cancel immediately once the listener binds by running serve under a short context.
+	// Using a subdirectory path verifies chmod without leaving a blocking server.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sockPath := filepath.Join(sockDir, "search.sock")
+	a := newApp(testEnv(t))
+	a.dir = storeDir
+	root := a.rootCmd()
+	root.SetArgs([]string{"transcript", "serve", "--dir", storeDir, "--listen", "unix://" + sockPath})
+	done := make(chan error, 1)
+	go func() {
+		done <- root.ExecuteContext(ctx)
+	}()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, statErr := os.Stat(sockPath); statErr == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	dirInfo, err := os.Stat(sockDir)
+	if err != nil {
+		cancel()
+		t.Fatalf("stat sockDir: %v", err)
+	}
+	sockInfo, err := os.Stat(sockPath)
+	if err != nil {
+		cancel()
+		t.Fatalf("stat sockPath: %v", err)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("serve exit: %v", err)
+	}
+	if dirInfo.Mode().Perm() != 0o700 {
+		t.Fatalf("sockDir perm = %o, want 0700", dirInfo.Mode().Perm())
+	}
+	if sockInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("sockPath perm = %o, want 0600", sockInfo.Mode().Perm())
 	}
 }

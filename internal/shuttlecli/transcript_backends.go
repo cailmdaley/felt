@@ -266,19 +266,29 @@ backend (including an exec plugin) as an HTTP front door for peer hosts.`,
 			var err error
 			if strings.HasPrefix(listen, "unix://") {
 				sockPath := strings.TrimPrefix(listen, "unix://")
-				if err := os.MkdirAll(filepath.Dir(sockPath), 0o700); err != nil {
+				sockDir := filepath.Dir(sockPath)
+				if err := os.MkdirAll(sockDir, 0o700); err != nil {
 					return err
+				}
+				if err := os.Chmod(sockDir, 0o700); err != nil {
+					return fmt.Errorf("securing socket dir %s: %w", sockDir, err)
 				}
 				_ = os.Remove(sockPath)
 				ln, err = net.Listen("unix", sockPath)
 				if err == nil {
-					_ = os.Chmod(sockPath, 0o600)
+					if chmodErr := os.Chmod(sockPath, 0o600); chmodErr != nil {
+						_ = ln.Close()
+						return fmt.Errorf("securing socket %s: %w", sockPath, chmodErr)
+					}
 				}
 			} else {
 				addr := strings.TrimPrefix(listen, "tcp://")
-				hostPart, _, _ := net.SplitHostPort(addr)
+				hostPart, _, splitErr := net.SplitHostPort(addr)
+				if splitErr != nil {
+					return fmt.Errorf("invalid listen address %q: %w", listen, splitErr)
+				}
 				if token == "" && hostPart != "127.0.0.1" && hostPart != "localhost" && hostPart != "::1" {
-					fmt.Fprintf(a.env.Stderr, "warning: serving transcripts on non-loopback address %s with no bearer token (--token-env or --token-file)\n", addr)
+					return fmt.Errorf("refusing to serve transcripts on non-loopback address %s without a bearer token (--token-env or --token-file)", addr)
 				}
 				ln, err = net.Listen("tcp", addr)
 			}
