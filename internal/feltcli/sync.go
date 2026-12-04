@@ -352,7 +352,19 @@ func (a *app) syncStore(parent context.Context, storeRoot string, push bool, fet
 		return fmt.Errorf("fetching felt store upstream failed; sync did not complete: %w", err)
 	}
 	mergeOutput, mergeErr := git("merge", "--ff", "--no-autostash", "--no-overwrite-ignore", "--no-edit", "FETCH_HEAD")
+	if mergeErr != nil && isIndexLockError(mergeOutput, gitDir) {
+		if lockPath, removed := removeStaleIndexLock(gitDir, a.hostBootTime); removed {
+			if _, err := fmt.Fprintf(output, "Removed stale Git index lock %s (older than last boot); retrying merge…\n", lockPath); err != nil {
+				return err
+			}
+			mergeOutput, mergeErr = git("merge", "--ff", "--no-autostash", "--no-overwrite-ignore", "--no-edit", "FETCH_HEAD")
+		}
+	}
 	if mergeErr != nil {
+		if isIndexLockError(mergeOutput, gitDir) {
+			lockPath := filepath.Join(gitDir, "index.lock")
+			return fmt.Errorf("Git index is locked (%s); wait for any running Git process to finish, or remove the lock if none is running, then retry `felt sync`", lockPath)
+		}
 		if hasUnmergedIndex(git) {
 			return fmt.Errorf("upstream merge has conflicts; resolve and commit them, then retry `felt sync`: %s", strings.TrimSpace(mergeOutput))
 		}
@@ -543,8 +555,25 @@ func (a *app) syncStoreFFOnly(parent context.Context, repo string, fetchTimeout 
 	case ahead == 0 && behind > 0:
 		prevOut, _ := git("rev-parse", "--short", "HEAD")
 		prevSHA := strings.TrimSpace(prevOut)
-		if _, err := git("merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", "FETCH_HEAD"); err != nil {
-			return syncFFRepoResult{Path: repo, Status: "stale_dirty", Upstream: upstreamShort, Ahead: &zero, Behind: &behind, Reason: conciseSyncError(err)}
+		mergeOutput, mergeErr := git("merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", "FETCH_HEAD")
+		if mergeErr != nil && isIndexLockError(mergeOutput, gitDir) {
+			if _, removed := removeStaleIndexLock(gitDir, a.hostBootTime); removed {
+				mergeOutput, mergeErr = git("merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", "FETCH_HEAD")
+			}
+		}
+		if mergeErr != nil {
+			if isIndexLockError(mergeOutput, gitDir) {
+				lockPath := filepath.Join(gitDir, "index.lock")
+				return syncFFRepoResult{
+					Path:     repo,
+					Status:   "error",
+					Upstream: upstreamShort,
+					Ahead:    &zero,
+					Behind:   &behind,
+					Reason:   fmt.Sprintf("Git index is locked (%s); remove it if no Git process is running", lockPath),
+				}
+			}
+			return syncFFRepoResult{Path: repo, Status: "stale_dirty", Upstream: upstreamShort, Ahead: &zero, Behind: &behind, Reason: conciseSyncError(mergeErr)}
 		}
 		newOut, _ := git("rev-parse", "--short", "HEAD")
 		newSHA := strings.TrimSpace(newOut)
@@ -591,6 +620,36 @@ func conciseSyncError(err error) string {
 		return msg[:240]
 	}
 	return msg
+}
+
+func isIndexLockError(output, gitDir string) bool {
+	if !strings.Contains(output, "index.lock") {
+		return false
+	}
+	if strings.Contains(output, "File exists") {
+		return true
+	}
+	_, err := os.Stat(filepath.Join(gitDir, "index.lock"))
+	return err == nil
+}
+
+// removeStaleIndexLock removes <gitDir>/index.lock when it is a regular file
+// whose modification time predates the host's last boot, so no live process
+// can hold it.
+func removeStaleIndexLock(gitDir string, bootTimeFn func() (time.Time, bool)) (string, bool) {
+	lockPath := filepath.Join(gitDir, "index.lock")
+	info, err := os.Lstat(lockPath)
+	if err != nil || !info.Mode().IsRegular() {
+		return lockPath, false
+	}
+	boot, ok := bootTimeFn()
+	if !ok || !info.ModTime().Before(boot) {
+		return lockPath, false
+	}
+	if err := os.Remove(lockPath); err != nil {
+		return lockPath, false
+	}
+	return lockPath, true
 }
 
 func hasUnmergedIndex(git func(...string) (string, error)) bool {

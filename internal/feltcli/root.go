@@ -29,6 +29,15 @@ type app struct {
 	// trustTimeout bounds each private Codex App Server session the hook-trust
 	// step opens; zero means defaultCodexTrustTimeout.
 	trustTimeout time.Duration
+	// bootTime reports the host's boot instant for stale-lock checks; nil uses hostBootTime.
+	bootTime func() (time.Time, bool)
+}
+
+func (a *app) hostBootTime() (time.Time, bool) {
+	if a.bootTime != nil {
+		return a.bootTime()
+	}
+	return hostBootTime()
 }
 
 func newApp(env *sysenv.Env) *app {

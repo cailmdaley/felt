@@ -442,3 +442,82 @@ func TestSyncFFOnlyRefusesHiddenUntrackedAndDirtySubmodule(t *testing.T) {
 		}
 	})
 }
+
+func TestSyncFFOnlyIndexLockClassificationAndBootStaleRecovery(t *testing.T) {
+	t.Parallel()
+	boot := time.Date(2026, 11, 30, 11, 57, 47, 0, time.UTC)
+
+	runWithBoot := func(t *testing.T, storeDir string) syncFFReport {
+		t.Helper()
+		env, streams := testEnv(t)
+		a := testApp(t, env)
+		a.dir = storeDir
+		a.json = true
+		a.bootTime = func() (time.Time, bool) { return boot, true }
+		cmd := a.syncCmd()
+		cmd.SetArgs([]string{"--ff-only"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("felt sync --ff-only --json failed: %v\nstdout: %s", err, streams.Stdout.String())
+		}
+		var report syncFFReport
+		if err := json.Unmarshal([]byte(streams.Stdout.String()), &report); err != nil {
+			t.Fatalf("unmarshal syncFFReport: %v\nraw: %s", err, streams.Stdout.String())
+		}
+		return report
+	}
+
+	t.Run("stale pre-boot index.lock is removed and repo fast-forwards", func(t *testing.T) {
+		t.Parallel()
+		f := newSyncFixture(t)
+		initFeltDir(t, f)
+		writeSyncFile(t, f.peer, felt.DirName+"/note.md", "# updated\n")
+		syncTestGit(t, f.peer, "add", felt.DirName+"/note.md")
+		syncTestGit(t, f.peer, "commit", "-m", "upstream update")
+		syncTestGit(t, f.peer, "push")
+
+		lockPath := filepath.Join(f.clone, ".git", "index.lock")
+		if err := os.WriteFile(lockPath, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		staleTime := boot.Add(-47 * time.Second)
+		if err := os.Chtimes(lockPath, staleTime, staleTime); err != nil {
+			t.Fatal(err)
+		}
+
+		report := runWithBoot(t, f.clone)
+		if len(report.Repos) != 1 || report.Repos[0].Status != "fast_forwarded" {
+			t.Fatalf("report = %+v, want fast_forwarded", report.Repos)
+		}
+	})
+
+	t.Run("fresh index.lock is kept and reported as error naming index.lock", func(t *testing.T) {
+		t.Parallel()
+		f := newSyncFixture(t)
+		initFeltDir(t, f)
+		writeSyncFile(t, f.peer, felt.DirName+"/note.md", "# updated\n")
+		syncTestGit(t, f.peer, "add", felt.DirName+"/note.md")
+		syncTestGit(t, f.peer, "commit", "-m", "upstream update")
+		syncTestGit(t, f.peer, "push")
+
+		lockPath := filepath.Join(f.clone, ".git", "index.lock")
+		if err := os.WriteFile(lockPath, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		freshTime := boot.Add(5 * time.Minute)
+		if err := os.Chtimes(lockPath, freshTime, freshTime); err != nil {
+			t.Fatal(err)
+		}
+
+		report := runWithBoot(t, f.clone)
+		if len(report.Repos) != 1 {
+			t.Fatalf("report = %+v, want 1 repo", report.Repos)
+		}
+		r := report.Repos[0]
+		if r.Status != "error" || !strings.Contains(r.Reason, "Git index is locked") || !strings.Contains(r.Reason, "index.lock") {
+			t.Fatalf("result = %+v, want error naming index.lock", r)
+		}
+		if _, err := os.Stat(lockPath); err != nil {
+			t.Fatalf("fresh index.lock should stay intact: %v", err)
+		}
+	})
+}

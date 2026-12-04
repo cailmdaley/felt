@@ -744,3 +744,98 @@ func TestSyncWithReadableFibersExitsZero(t *testing.T) {
 		t.Fatalf("sync error = %v\n%s", err, out)
 	}
 }
+
+func TestSyncIndexLockClassificationAndBootStaleRecovery(t *testing.T) {
+	t.Parallel()
+	boot := time.Date(2026, 11, 30, 11, 57, 47, 0, time.UTC)
+
+	t.Run("lock older than boot is removed and sync completes", func(t *testing.T) {
+		t.Parallel()
+		f := newSyncFixture(t)
+		writeSyncFile(t, f.peer, ".felt/note/note.md", "---\nname: Note\n---\n")
+		syncTestGit(t, f.peer, "add", ".felt")
+		syncTestGit(t, f.peer, "commit", "-m", "upstream note")
+		syncTestGit(t, f.peer, "push")
+
+		if err := os.MkdirAll(filepath.Join(f.clone, felt.DirName), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		lockPath := filepath.Join(f.clone, ".git", "index.lock")
+		if err := os.WriteFile(lockPath, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		staleTime := boot.Add(-47 * time.Second)
+		if err := os.Chtimes(lockPath, staleTime, staleTime); err != nil {
+			t.Fatal(err)
+		}
+
+		env, streams := testEnv(t)
+		a := testApp(t, env)
+		a.dir = f.clone
+		a.bootTime = func() (time.Time, bool) { return boot, true }
+		cmd := a.syncCmd()
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("felt sync failed with pre-boot index.lock: %v\nstdout: %s", err, streams.Stdout.String())
+		}
+		if !strings.Contains(streams.Stdout.String(), "Removed stale Git index lock") {
+			t.Fatalf("stdout did not report removing stale lock:\n%s", streams.Stdout.String())
+		}
+		if _, err := os.Stat(lockPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("stale index.lock still present: %v", err)
+		}
+		if got, want := syncTestGit(t, f.clone, "rev-parse", "HEAD"), syncTestGit(t, f.peer, "rev-parse", "HEAD"); got != want {
+			t.Fatalf("HEAD = %s, want %s", got, want)
+		}
+	})
+
+	t.Run("lock newer than boot is kept and reported as a lock, not a merge failure", func(t *testing.T) {
+		t.Parallel()
+		f := newSyncFixture(t)
+		writeSyncFile(t, f.peer, ".felt/note/note.md", "---\nname: Note\n---\n")
+		syncTestGit(t, f.peer, "add", ".felt")
+		syncTestGit(t, f.peer, "commit", "-m", "upstream note")
+		syncTestGit(t, f.peer, "push")
+
+		if err := os.MkdirAll(filepath.Join(f.clone, felt.DirName), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		lockPath := filepath.Join(f.clone, ".git", "index.lock")
+		if err := os.WriteFile(lockPath, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		freshTime := boot.Add(5 * time.Minute)
+		if err := os.Chtimes(lockPath, freshTime, freshTime); err != nil {
+			t.Fatal(err)
+		}
+
+		env, _ := testEnv(t)
+		a := testApp(t, env)
+		a.dir = f.clone
+		a.bootTime = func() (time.Time, bool) { return boot, true }
+		err := a.syncCmd().Execute()
+		if err == nil {
+			t.Fatal("felt sync unexpectedly succeeded with fresh index.lock")
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "Git index is locked") || !strings.Contains(msg, "index.lock") {
+			t.Fatalf("error did not classify index.lock: %v", err)
+		}
+		if strings.Contains(msg, "merging felt store upstream failed") || strings.Contains(msg, "conflict") {
+			t.Fatalf("error misclassified index.lock as merge failure: %v", err)
+		}
+		if _, statErr := os.Stat(lockPath); statErr != nil {
+			t.Fatalf("fresh index.lock should not have been removed: %v", statErr)
+		}
+	})
+
+	t.Run("hostBootTime returns a past instant on supported platforms", func(t *testing.T) {
+		t.Parallel()
+		bt, ok := hostBootTime()
+		if !ok {
+			t.Fatal("hostBootTime() returned ok=false")
+		}
+		if bt.IsZero() || bt.After(time.Now().Add(time.Minute)) {
+			t.Fatalf("hostBootTime() = %v, want plausible past instant", bt)
+		}
+	})
+}
