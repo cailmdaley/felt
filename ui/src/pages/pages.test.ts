@@ -1631,6 +1631,7 @@ describe('the map page', () => {
     pages.push(page)
     document.body.append(page.el)
     page.start()
+    expect(document.documentElement.classList.contains('map-page')).toBe(true)
 
     expect(capturedSignal).toBeDefined()
     expect(capturedSignal!.aborted).toBe(false)
@@ -1639,9 +1640,8 @@ describe('the map page', () => {
 
     expect(capturedSignal!.aborted).toBe(true)
     expect(removeDoc.mock.calls.map(c => c[0])).toEqual(expect.arrayContaining(['click', 'visibilitychange']))
-    expect(removeWin.mock.calls.map(c => c[0])).toEqual(
-      expect.arrayContaining(['resize', 'keydown', 'wheel', 'pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'click']),
-    )
+    expect(removeWin.mock.calls.map(c => c[0])).toEqual(expect.arrayContaining(['resize', 'keydown']))
+    expect(document.documentElement.classList.contains('map-page')).toBe(false)
   })
 
   it('distinguishes 503 booting from other 503 errors and times out a hung terrain request', async () => {

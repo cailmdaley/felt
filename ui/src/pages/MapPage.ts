@@ -36,6 +36,32 @@ import {
   type GeomorphologyResult,
 } from '../map/geomorphology.js'
 import '../map/map.css'
+import {
+  FLIGHT_MS,
+  NAMES_ALL,
+  VIEW_DIRECTION,
+  centreOn,
+  ease,
+  ensureVisible,
+  fitBox,
+  pan,
+  renderTier,
+  sameView,
+  tween,
+  uppMaxFor,
+  visibleRect,
+  zoomAbout,
+  type Box,
+  type Insets,
+  type Point,
+  type Rect,
+  type View,
+  type Viewport,
+} from '../map/camera.js'
+import { IDLE, busy, doubleTapView, step, type GestureEvent, type GestureState, type PointerKind } from '../map/gestures.js'
+import { MapHud } from '../map/MapHud.js'
+import { pickAt, type PlacedLabel } from '../map/pick.js'
+import { SelectionSurface } from '../map/SelectionSurface.js'
 import { buildAlpineConiferBelts, computeMountainField } from '../map/mountains.js'
 import { cityState, collectHosts, hostColor, mergeCompositeSnapshot } from '../map/states.js'
 import {
@@ -86,6 +112,8 @@ import { go } from './go.js'
 import { threadHref, type PageRoute } from './route.js'
 
 export const MAP_POLL_MS = 30_000
+/** sessionStorage key for the view, selection and lens a tab comes back to. */
+const VIEW_KEY = 'fleet-map:view'
 export const TERRAIN_TIMEOUT_MS = 45_000
 const AUTO_LIGHT_MS = 60_000
 
@@ -566,7 +594,8 @@ interface LabelEntry {
 /**
  * The interactive 3D Fleet Map page (`/map`).
  * Fetches terrain from `/api/v1/map/terrain`, renders the 3-tier aperture-4
- * diorama with hardware MSAA & texel-snapped orthographic panning, and polls
+ * diorama through a fixed-tilt orthographic camera that `camera.ts` states in
+ * screen terms and `gestures.ts` drives from the canvas alone, and polls
  * the composite's live read (`LIVE_FEED`) every 30s with ETag revalidation
  * while visible, reading the archive when a city leaves it.
  */
@@ -575,20 +604,11 @@ export class MapPage {
   private readonly opts: MapPageOptions
   private readonly canvasHost = document.createElement('main')
   private readonly labelsEl = document.createElement('div')
-  private readonly jumpsNav = document.createElement('nav')
-  private readonly worldBtn = document.createElement('button')
-  private readonly searchTrigger = document.createElement('button')
-  private readonly topRight = document.createElement('div')
-  private readonly terrainWrap = document.createElement('div')
-  private readonly terrainTrigger = document.createElement('button')
+  private readonly hud: MapHud
+  private readonly surface: SelectionSurface
   private readonly terrainPopover = document.createElement('div')
   private readonly terrainTimeEl = document.createElement('span')
   private readonly terrainInputs = new Map<keyof TerrainParams, { input: HTMLInputElement; val: HTMLSpanElement }>()
-  private readonly modeGroup = document.createElement('div')
-  private readonly modeButtons = new Map<LightingMode, HTMLButtonElement>()
-  private readonly drawerEl = document.createElement('aside')
-  private readonly rdBack = document.createElement('button')
-  private readonly rdClose = document.createElement('button')
   private readonly rdTabs = document.createElement('div')
   private readonly rdActions = document.createElement('div')
   private readonly rdBadge = document.createElement('span')
@@ -601,13 +621,6 @@ export class MapPage {
   private readonly searchCount = document.createElement('span')
   private readonly searchClose = document.createElement('button')
   private readonly searchList = document.createElement('ul')
-  private readonly footerEl = document.createElement('footer')
-  private readonly stateLensesEl = document.createElement('div')
-  private readonly hostsDivider = document.createElement('div')
-  private readonly hostsWrap = document.createElement('div')
-  private readonly hostsTrigger = document.createElement('button')
-  private readonly hostLensesEl = document.createElement('div')
-  private readonly clearLensBtn = document.createElement('button')
   private readonly tooltipEl = document.createElement('div')
   private readonly toastEl = document.createElement('div')
   private readonly loadingEl = document.createElement('div')
@@ -621,8 +634,6 @@ export class MapPage {
   private tileMap = new Map<string, FineTile>()
   private heights = new Map<string, number>()
   private rawHeights = new Map<string, number>()
-  private knownHostsKey = ''
-  private hasSharedTerritories = false
 
   private night = true
   private lighting: LightingMode = 'auto'
@@ -636,7 +647,6 @@ export class MapPage {
   private searchOpen = false
   private searchResults: SearchResultItem[] = []
   private searchIndex = 0
-  private terrainOpen = false
   private terrainParams: TerrainParams = { ...DEFAULT_TERRAIN_PARAMS }
   private lastSolveMs = 0
   private terrainRebuildTimer: number | undefined
@@ -675,12 +685,17 @@ export class MapPage {
   private signals: SignalEntry[] = []
   private pickables: THREE.Object3D[] = []
   private labelEls: LabelEntry[] = []
+  /** The labels the last frame placed, for the picker. */
+  private placedLabels: PlacedLabel<LabelEntry>[] = []
   private terrainSampler: TerrainSampler | null = null
   private pinGroup: THREE.Group | null = null
   private mountainField: MountainField | null = null
   private seaMesh: THREE.Mesh | null = null
 
   private dpr = 1
+  private get shadowSize(): number {
+    return this.coarse ? 2048 : 4096
+  }
   private rtW = 1
   private rtH = 1
   private rtFilter: THREE.TextureFilter = THREE.LinearFilter
@@ -693,27 +708,30 @@ export class MapPage {
   private readonly sunRight = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(-72, 62, 48).normalize()).normalize()
   private readonly sunUp = new THREE.Vector3()
   private readonly shadowCenter = new THREE.Vector3()
-  private readonly direction = new THREE.Vector3(0, 82, 100).normalize()
-  private readonly right = new THREE.Vector3()
-  private readonly camUp = new THREE.Vector3()
-  private readonly forward = new THREE.Vector3()
-  private readonly target = new THREE.Vector3(0, 0, 0)
-  private readonly current = new THREE.Vector3(0, 0, 0)
-  private readonly camCenter = new THREE.Vector3()
+  private readonly direction = new THREE.Vector3(VIEW_DIRECTION.x, VIEW_DIRECTION.y, VIEW_DIRECTION.z).normalize()
   private readonly renderCenter = new THREE.Vector3()
   private readonly ray = new THREE.Raycaster()
   private readonly pointer = new THREE.Vector2()
 
+  /** The camera: the ground at the screen centre and world units per CSS px. */
+  private view: View = { cx: 0, cz: 0, upp: 0.2 }
+  /** The frustum's height in world units, `view.upp` times the map's height. */
   private span = 180
-  private wantedSpan = 180
-  private drawerShift = 0
+  private gesture: GestureState = IDLE
+  private flight: { from: View; to: View; t0: number } | null = null
+  private worldBox: Box | null = null
+  /** Map px the top bar and the lens chips cover. */
+  private hudCover = { top: 0, bottom: 0 }
+  private settledKey = ''
+  private labelsKey = ''
+  private labelsGen = 0
+  private lastRenderMs = 0
+  private readonly coarse = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
+  /** The places the breadcrumb names, from the continent down. */
+  private crumbTargets: PinSelectionItem[] = []
   private lastFrameMs = 0
   private simTime = 0
   private rafId: number | null = null
-
-  private down: { x: number; y: number; onLabel: boolean } | null = null
-  private dragged = false
-  private suppressClick = false
 
   private etag: string | null = null
   private pollEpoch = 0
@@ -723,8 +741,6 @@ export class MapPage {
   private pollTimer: number | undefined
   private autoLightTimer: number | undefined
   private toastTimer: number | undefined
-  private suppressClickTimer: number | undefined
-  private focusTimer: number | undefined
   private abortController: AbortController | null = null
   private resizeObserver: ResizeObserver | null = null
   private disposed = false
@@ -732,11 +748,28 @@ export class MapPage {
   constructor(opts: MapPageOptions) {
     this.opts = opts
     this.sunUp.crossVectors(this.sunDir, this.sunRight).normalize()
-    this.right.crossVectors(new THREE.Vector3(0, 1, 0), this.direction).normalize()
-    this.camUp.crossVectors(this.direction, this.right).normalize()
-    this.forward.set(0, 0, -1 / this.direction.y)
+    this.hud = new MapHud({
+      onCrumb: depth => this.onCrumb(depth),
+      onSearch: () => (this.searchOpen ? this.closeSearch() : this.openSearch(this.searchInput.value)),
+      onLighting: mode => this.setMode(mode),
+      onHold: lens => {
+        this.locked = this.locked?.value === lens.value ? null : lens
+        if (this.searchOpen) this.closeSearch()
+        else this.setLens(this.locked)
+      },
+      onPreview: lens => {
+        if (!this.searchOpen) this.setLens(lens ?? this.locked)
+      },
+    })
+    this.surface = new SelectionSurface({
+      onClose: () => this.clearPin(),
+      onSettle: () => this.onSurfaceSettle(),
+      onCover: () => this.syncCover(),
+    })
 
     this.el.className = 'pg-map'
+    this.el.dataset.sheet = 'closed'
+    document.documentElement.classList.add('map-page')
     this.buildDom()
     this.bindUiEvents()
     this.applyInitialTheme()
@@ -753,24 +786,17 @@ export class MapPage {
     clearTimeout(this.pollTimer)
     clearInterval(this.autoLightTimer)
     clearTimeout(this.toastTimer)
-    clearTimeout(this.suppressClickTimer)
-    clearTimeout(this.focusTimer)
     clearTimeout(this.terrainRebuildTimer)
     this.abortController?.abort()
     this.abortController = null
 
     window.removeEventListener('resize', this.onResize)
     window.removeEventListener('keydown', this.onWindowKeydown)
-    window.removeEventListener('wheel', this.onWheel)
-    window.removeEventListener('pointerdown', this.onPointerDown)
-    window.removeEventListener('pointermove', this.onPointerMove)
-    window.removeEventListener('pointerup', this.onPointerUp)
-    window.removeEventListener('pointercancel', this.onPointerCancel)
-    window.removeEventListener('click', this.onWindowClickCapture, true)
     document.removeEventListener('click', this.onDocumentClick)
     document.removeEventListener('visibilitychange', this.onVisibilityChange)
     this.resizeObserver?.disconnect()
     this.resizeObserver = null
+    document.documentElement.classList.remove('map-page')
 
     this.disposeSceneRoot()
     if (this.geos) {
@@ -816,50 +842,18 @@ export class MapPage {
     this.canvasHost.setAttribute('aria-label', 'Interactive fleet archipelago')
     this.labelsEl.className = 'map-labels'
 
-    // Top-left nav
-    this.jumpsNav.className = 'map-jumps'
-    this.jumpsNav.setAttribute('aria-label', 'Map controls')
-    this.worldBtn.className = 'selected'
-    this.worldBtn.dataset.jump = 'World'
-    this.worldBtn.title = 'Reset to World view'
-    this.worldBtn.textContent = '↖ World'
-    const sep = document.createElement('span')
-    this.searchTrigger.title = 'Search continents, districts & threads (/)'
-    const kbd = document.createElement('kbd')
-    kbd.textContent = '/'
-    this.searchTrigger.append(kbd, document.createTextNode(' Search'))
-    this.jumpsNav.append(this.worldBtn, sep, this.searchTrigger)
-
-    // Top-right Terrain playground + lighting toggle
-    this.topRight.className = 'map-top-right'
-    this.terrainWrap.className = 'terrain-wrap'
-    this.terrainTrigger.className = 'terrain-btn'
-    this.terrainTrigger.textContent = 'Terrain'
-    this.terrainTrigger.title = 'Terrain playground (T)'
-    this.terrainTrigger.setAttribute('aria-haspopup', 'true')
-    this.terrainTrigger.setAttribute('aria-expanded', 'false')
-
+    // Terrain tuning, inside the ⋯ menu
     this.terrainPopover.className = 'map-terrain-popover'
-    this.terrainPopover.setAttribute('role', 'dialog')
     this.terrainPopover.setAttribute('aria-label', 'Terrain parameters')
-    this.terrainPopover.setAttribute('aria-hidden', 'true')
 
     const tpHead = document.createElement('div')
     tpHead.className = 'tp-head'
     const tpTitle = document.createElement('span')
     tpTitle.className = 'tp-title'
-    tpTitle.textContent = 'Terrain'
+    tpTitle.textContent = 'Last solve'
     this.terrainTimeEl.className = 'tp-time'
     this.terrainTimeEl.textContent = '—'
-    const tpClose = document.createElement('button')
-    tpClose.className = 'tp-close'
-    tpClose.title = 'Close terrain controls'
-    tpClose.textContent = '×'
-    tpClose.onclick = e => {
-      e.stopPropagation()
-      this.setTerrainOpen(false)
-    }
-    tpHead.append(tpTitle, this.terrainTimeEl, tpClose)
+    tpHead.append(tpTitle, this.terrainTimeEl)
     this.terrainPopover.append(tpHead)
 
     const sliderSpecs: ReadonlyArray<{
@@ -939,47 +933,12 @@ export class MapPage {
     }
     tpFoot.append(seedBtn, resetBtn)
     this.terrainPopover.append(tpFoot)
-    this.terrainWrap.append(this.terrainTrigger, this.terrainPopover)
+    this.hud.terrainSlot.append(this.terrainPopover)
+    this.hud.setLighting(this.lighting)
 
-    this.modeGroup.className = 'map-mode'
-    this.modeGroup.setAttribute('aria-label', 'Lighting')
-    for (const [mode, label] of [
-      ['auto', 'Auto'],
-      ['day', 'Day'],
-      ['night', 'Night'],
-    ] as const) {
-      const btn = document.createElement('button')
-      btn.dataset.mode = mode
-      btn.textContent = label
-      if (mode === this.lighting) btn.classList.add('selected')
-      btn.onclick = () => this.setMode(mode)
-      this.modeButtons.set(mode, btn)
-      this.modeGroup.append(btn)
-    }
-    this.topRight.append(this.terrainWrap, this.modeGroup)
-
-    // Reader drawer
-    this.drawerEl.className = 'map-drawer'
-    this.drawerEl.setAttribute('aria-label', 'Selected territory or thread')
-    this.drawerEl.setAttribute('aria-hidden', 'true')
-    const rdHeader = document.createElement('header')
+    // Selection: the surface's header and body hold the reader
+    const rdHeader = document.createElement('div')
     rdHeader.className = 'rd-header'
-    const rdNavRow = document.createElement('div')
-    rdNavRow.className = 'rd-nav-row'
-    this.rdBack.className = 'rd-back'
-    this.rdBack.title = 'Back to map (Esc)'
-    this.rdBack.textContent = '← Back to map'
-    const rdNavRight = document.createElement('div')
-    rdNavRight.className = 'rd-nav-right'
-    this.rdTabs.className = 'rd-tabs'
-    this.rdTabs.setAttribute('role', 'tablist')
-    this.rdTabs.setAttribute('aria-label', 'Reader view')
-    this.rdActions.className = 'rd-actions'
-    this.rdClose.className = 'rd-close'
-    this.rdClose.title = 'Close drawer (Esc)'
-    this.rdClose.textContent = '×'
-    rdNavRight.append(this.rdTabs, this.rdActions, this.rdClose)
-    rdNavRow.append(this.rdBack, rdNavRight)
     const rdTitleRow = document.createElement('div')
     rdTitleRow.className = 'rd-title-row'
     this.rdBadge.className = 'rd-badge'
@@ -987,9 +946,17 @@ export class MapPage {
     rdTitleRow.append(this.rdBadge, this.rdTitle)
     this.rdPath.className = 'rd-path'
     this.rdMeta.className = 'rd-meta'
-    rdHeader.append(rdNavRow, rdTitleRow, this.rdPath, this.rdMeta)
+    const rdNavRow = document.createElement('div')
+    rdNavRow.className = 'rd-nav-row'
+    this.rdTabs.className = 'rd-tabs'
+    this.rdTabs.setAttribute('role', 'tablist')
+    this.rdTabs.setAttribute('aria-label', 'Reader view')
+    this.rdActions.className = 'rd-actions'
+    rdNavRow.append(this.rdTabs, this.rdActions)
+    rdHeader.append(rdTitleRow, this.rdPath, this.rdMeta, rdNavRow)
+    this.surface.header.append(rdHeader)
     this.rdBody.className = 'rd-body'
-    this.drawerEl.append(rdHeader, this.rdBody)
+    this.surface.body.append(this.rdBody)
 
     // Search modal
     this.searchModal.className = 'map-search-modal'
@@ -1015,30 +982,6 @@ export class MapPage {
     this.searchList.setAttribute('role', 'listbox')
     this.searchModal.append(searchBar, this.searchList)
 
-    // Bottom lens footer
-    this.footerEl.className = 'map-footer'
-    const lensTitle = document.createElement('div')
-    lensTitle.className = 'lens-title'
-    lensTitle.append(document.createTextNode('HOVER TO SEE'), document.createElement('br'))
-    const lensSub = document.createElement('span')
-    lensSub.textContent = 'click to hold'
-    lensTitle.append(lensSub)
-    this.stateLensesEl.className = 'lenses'
-    this.hostsDivider.className = 'divider'
-    this.hostsWrap.className = 'hosts-wrap'
-    this.hostsTrigger.className = 'hosts-btn'
-    this.hostsTrigger.setAttribute('aria-haspopup', 'true')
-    this.hostsTrigger.setAttribute('aria-expanded', 'false')
-    this.renderHostsTriggerLabel(null)
-    this.hostLensesEl.className = 'hosts-popover'
-    this.hostLensesEl.setAttribute('role', 'menu')
-    this.hostLensesEl.setAttribute('aria-label', 'Filter by host')
-    this.hostsWrap.append(this.hostsTrigger, this.hostLensesEl)
-    this.clearLensBtn.className = 'map-clear-lens'
-    this.clearLensBtn.title = 'Clear lens'
-    this.clearLensBtn.textContent = '×'
-    this.footerEl.append(lensTitle, this.stateLensesEl, this.hostsDivider, this.hostsWrap, this.clearLensBtn)
-
     // Tooltip, Toast, Loading overlay
     this.tooltipEl.className = 'map-tooltip'
     this.tooltipEl.setAttribute('role', 'tooltip')
@@ -1055,11 +998,10 @@ export class MapPage {
     this.el.append(
       this.canvasHost,
       this.labelsEl,
-      this.jumpsNav,
-      this.topRight,
-      this.drawerEl,
+      this.hud.top,
+      this.hud.chips,
+      this.surface.el,
       this.searchModal,
-      this.footerEl,
       this.tooltipEl,
       this.toastEl,
       this.loadingEl,
@@ -1067,35 +1009,7 @@ export class MapPage {
   }
 
   private bindUiEvents(): void {
-    this.worldBtn.onclick = () => this.jump('World')
     this.retryBtn.onclick = () => void this.loadTerrain()
-    this.rdBack.onclick = e => {
-      e.stopPropagation()
-      this.clearPin()
-    }
-    this.rdClose.onclick = e => {
-      e.stopPropagation()
-      this.clearPin()
-    }
-    this.hostsTrigger.onclick = e => {
-      e.stopPropagation()
-      const open = this.hostsWrap.classList.toggle('open')
-      this.hostsTrigger.setAttribute('aria-expanded', String(open))
-    }
-    this.terrainTrigger.onclick = e => {
-      e.stopPropagation()
-      this.setTerrainOpen(!this.terrainOpen)
-    }
-    this.clearLensBtn.onclick = () => {
-      this.locked = null
-      if (this.searchOpen) this.closeSearch()
-      else this.setLens(null)
-    }
-    this.searchTrigger.onclick = e => {
-      e.stopPropagation()
-      if (this.searchOpen) this.closeSearch()
-      else this.openSearch(this.searchInput.value)
-    }
     this.searchClose.onclick = e => {
       e.stopPropagation()
       this.closeSearch()
@@ -1127,25 +1041,11 @@ export class MapPage {
     document.addEventListener('visibilitychange', this.onVisibilityChange)
     window.addEventListener('keydown', this.onWindowKeydown)
     window.addEventListener('resize', this.onResize)
-    window.addEventListener('wheel', this.onWheel, { passive: false })
-    window.addEventListener('pointerdown', this.onPointerDown)
-    window.addEventListener('pointermove', this.onPointerMove)
-    window.addEventListener('pointerup', this.onPointerUp)
-    window.addEventListener('pointercancel', this.onPointerCancel)
-    window.addEventListener('click', this.onWindowClickCapture, true)
 
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver(() => this.onResize())
       this.resizeObserver.observe(this.el)
     }
-  }
-
-  private setTerrainOpen(open: boolean): void {
-    this.terrainOpen = open
-    this.terrainWrap.classList.toggle('open', open)
-    this.terrainTrigger.classList.toggle('selected', open)
-    this.terrainTrigger.setAttribute('aria-expanded', String(open))
-    this.terrainPopover.setAttribute('aria-hidden', String(!open))
   }
 
   private terrainParamsKey(tp: TerrainParams): string {
@@ -1201,106 +1101,10 @@ export class MapPage {
     }, delayMs)
   }
 
-  private renderHostsTriggerLabel(activeLens: LensState | null): void {
-    const isHost = activeLens?.type === 'host'
-    this.hostsTrigger.classList.toggle('selected', Boolean(isHost))
-    this.hostsTrigger.replaceChildren()
-    this.hostsTrigger.append(document.createTextNode(isHost ? `Hosts · ${activeLens.value} ` : 'Hosts '))
-    const caret = document.createElement('span')
-    caret.className = 'caret'
-    caret.textContent = '▾'
-    this.hostsTrigger.append(caret)
-  }
-
-  private rebuildStateLenses(hasShared: boolean): void {
-    this.hasSharedTerritories = hasShared
-    this.stateLensesEl.replaceChildren()
-    const items: Array<[string, string, 'state' | 'shared', string]> = [
-      ['◈', 'Working', 'state', 'working'],
-      ['✧', 'Asking', 'state', 'ask'],
-      ['◇', 'Review', 'state', 'review'],
-      ['⌂', 'Resting', 'state', 'resting'],
-      ['◉', 'Tapestry', 'state', 'tapestry'],
-    ]
-    if (hasShared) {
-      items.push(['❖', 'Shared', 'shared', 'shared'])
-    }
-    for (const [icon, label, type, value] of items) {
-      this.appendLensButton(this.stateLensesEl, icon, label, type, value, null)
-    }
-  }
-
-  private rebuildHostLenses(hosts: string[]): void {
-    const nextKey = hosts.join('\0')
-    if (nextKey === this.knownHostsKey) return
-    this.knownHostsKey = nextKey
-    this.hostLensesEl.replaceChildren()
-    const visible = hosts.length > 0
-    this.hostsDivider.hidden = !visible
-    this.hostsWrap.hidden = !visible
-    for (const h of hosts) {
-      this.appendLensButton(this.hostLensesEl, '·', h, 'host', h, hostColor(h))
-    }
-  }
-
-  private appendLensButton(
-    container: HTMLElement,
-    icon: string,
-    label: string,
-    type: 'state' | 'shared' | 'host',
-    value: string,
-    dotColor: string | null,
-  ): void {
-    const b = document.createElement('button')
-    if (dotColor) {
-      const dot = document.createElement('span')
-      dot.className = 'host-dot'
-      dot.style.background = dotColor
-      b.append(dot, document.createTextNode(label))
-    } else {
-      const bold = document.createElement('b')
-      bold.textContent = icon
-      b.append(bold, document.createTextNode(label))
-    }
-    b.dataset.lens = value
-    b.setAttribute('aria-pressed', String(this.locked?.value === value))
-    if (this.lens?.value === value) b.classList.add('selected')
-    const chosen: LensState =
-      type === 'shared'
-        ? { type: 'shared', value: 'shared' }
-        : type === 'host'
-          ? { type: 'host', value }
-          : { type: 'state', value }
-    b.onmouseenter = () => {
-      if (!this.searchOpen) this.setLens(chosen)
-    }
-    b.onmouseleave = () => {
-      if (!this.searchOpen) this.setLens(this.locked)
-    }
-    b.onfocus = () => {
-      if (!this.searchOpen) this.setLens(chosen)
-    }
-    b.onblur = () => {
-      if (!this.searchOpen) this.setLens(this.locked)
-    }
-    b.onclick = e => {
-      e.stopPropagation()
-      this.locked = this.locked?.value === value ? null : chosen
-      this.setLens(this.locked)
-      this.hostsWrap.classList.remove('open')
-      this.hostsTrigger.setAttribute('aria-expanded', 'false')
-    }
-    container.append(b)
-  }
-
   private setLens(value: LensState | null): void {
     this.lens = value
     this.el.classList.toggle('lens-active', Boolean(value))
-    this.el.querySelectorAll<HTMLElement>('[data-lens]').forEach(b => {
-      b.classList.toggle('selected', b.dataset.lens === value?.value)
-      b.setAttribute('aria-pressed', String(b.dataset.lens === this.locked?.value))
-    })
-    this.renderHostsTriggerLabel(value)
+    this.hud.showLens(value, this.locked)
     this.applyColors()
   }
 
@@ -1361,11 +1165,11 @@ export class MapPage {
 
       this.assemble()
       this.setMode('auto')
-      this.jump('World')
-      this.current.copy(this.target)
-      this.span = this.wantedSpan
-      this.syncLOD()
       this.loadingEl.hidden = true
+      this.bindCanvas()
+      this.onResize()
+      if (!this.restoreView()) this.setView(this.worldView() ?? this.view)
+      this.syncLOD()
 
       this.startLoop()
       this.scheduleCompositePoll(true)
@@ -1403,14 +1207,12 @@ export class MapPage {
       renderer.toneMapping = THREE.ACESFilmicToneMapping
       renderer.toneMappingExposure = 1.12
       this.canvasHost.replaceChildren(renderer.domElement)
-      renderer.domElement.addEventListener('pointerleave', () => {
-        this.tooltipEl.style.display = 'none'
-      })
 
       const scene = new THREE.Scene()
       const camera = new THREE.OrthographicCamera(-120, 120, 75, -75, 0.1, 750)
 
-      const msaaSamples = renderer.capabilities.isWebGL2 ? Math.min(4, renderer.capabilities.maxSamples || 4) : 0
+      // A phone's budget: half the MSAA and a quarter of the shadow map.
+      const msaaSamples = renderer.capabilities.isWebGL2 ? Math.min(this.coarse ? 2 : 4, renderer.capabilities.maxSamples || 4) : 0
       const supportsHalfFloat =
         renderer.capabilities.isWebGL2 && Boolean(renderer.extensions.get('EXT_color_buffer_float'))
       this.rtW = Math.max(1, Math.round(width * this.dpr))
@@ -1468,7 +1270,7 @@ export class MapPage {
       const sun = new THREE.DirectionalLight('#fff0cc', 3.25)
       sun.position.copy(this.sunDir).multiplyScalar(240)
       sun.castShadow = true
-      sun.shadow.mapSize.set(4096, 4096)
+      sun.shadow.mapSize.set(this.shadowSize, this.shadowSize)
       Object.assign(sun.shadow.camera, { left: -150, right: 150, top: 150, bottom: -150, near: 10, far: 480 })
       sun.shadow.bias = -0.00022
       sun.shadow.normalBias = 0.015
@@ -2220,7 +2022,7 @@ export class MapPage {
   }
 
   private syncLOD(): void {
-    this.lodTier = this.span > 115 ? 0 : this.span > 24 ? 1 : 2
+    this.lodTier = renderTier(this.view.upp)
     for (const m of this.instances) {
       const b = m.userData.batch as BatchGroup
       m.visible = tierVisible(b.tier, this.lodTier)
@@ -2278,11 +2080,12 @@ export class MapPage {
     this.rawHeights = new Map(atlas.tiles.map(t => [key(t), t.height]))
     this.tileMap = new Map(atlas.tiles.map(t => [key(t), t]))
 
-    const hasShared = atlas.continents.some(c => Boolean(c.shared))
-    if (this.stateLensesEl.childElementCount === 0 || hasShared !== this.hasSharedTerritories) {
-      this.rebuildStateLenses(hasShared)
-    }
-    this.rebuildHostLenses(collectHosts(this.bundle))
+    this.hud.setChips(
+      { ask: atlas.fibers.filter(f => f.state === 'ask').length, review: atlas.fibers.filter(f => f.state === 'review').length },
+      atlas.continents.some(c => Boolean(c.shared)),
+    )
+    this.syncHosts()
+    this.worldBox = this.boxOf(atlas.tiles)
 
     const cityAt = new Map(atlas.fibers.map(n => [key(n), n]))
     const subAreaById = new Map<string, PlacedArea>()
@@ -2953,73 +2756,263 @@ export class MapPage {
   private setMode(mode: LightingMode): void {
     this.lighting = mode
     this.night = mode === 'night' || (mode === 'auto' && isNightHour(localHour()))
-    for (const [m, btn] of this.modeButtons.entries()) {
-      btn.classList.toggle('selected', m === mode)
-    }
+    this.hud.setLighting(mode)
     this.applyColors()
   }
 
-  private computeWorldView(): { x: number; z: number; span: number } {
-    if (!this.atlas || this.atlas.tiles.length === 0) {
-      return { x: 0, z: 0, span: 160 }
+  // ── Camera ────────────────────────────────────────────────────────────────
+
+  private vp(): Viewport {
+    const { width, height } = this.viewportSize()
+    return { w: width, h: height }
+  }
+
+  /** CSS px of map covered by the top bar, the lens chips, and the sheet or panel. */
+  private insets(): Insets {
+    const cover = this.surface.cover()
+    const chipsShown = !(this.surface.narrow && this.surface.isOpen)
+    return {
+      top: this.hudCover.top,
+      right: cover.right,
+      bottom: Math.max(cover.bottom, chipsShown ? this.hudCover.bottom : 0),
+      left: 0,
     }
+  }
+
+  /** The part of the map the HUD, sheet and panel leave, in map px; null when none is left. */
+  visibleRect(): Rect | null {
+    return visibleRect(this.vp(), this.insets())
+  }
+
+  private uppMax(): number {
+    return this.worldBox ? uppMaxFor(this.worldBox, this.vp(), this.insets()) : 1
+  }
+
+  /** Measure what the top bar and lens chips cover. */
+  private measureHud(): void {
+    const root = this.el.getBoundingClientRect()
+    const top = this.hud.top.getBoundingClientRect()
+    const chips = this.hud.chips.getBoundingClientRect()
+    this.hudCover = {
+      top: top.height ? top.bottom - root.top : 0,
+      bottom: chips.height ? root.bottom - chips.top : 0,
+    }
+  }
+
+  /** The bounding box of `tiles`, padded by a tile and at least `min` across. */
+  private boxOf(tiles: ReadonlyArray<{ x: number; z: number }>, min = 0): Box | null {
+    if (!tiles.length) return null
     let minX = Infinity
     let maxX = -Infinity
     let minZ = Infinity
     let maxZ = -Infinity
-    for (const t of this.atlas.tiles) {
-      if (t.x < minX) minX = t.x
-      if (t.x > maxX) maxX = t.x
-      if (t.z < minZ) minZ = t.z
-      if (t.z > maxZ) maxZ = t.z
+    for (const t of tiles) {
+      minX = Math.min(minX, t.x)
+      maxX = Math.max(maxX, t.x)
+      minZ = Math.min(minZ, t.z)
+      maxZ = Math.max(maxZ, t.z)
     }
-    const { width, height } = this.viewportSize()
-    const aspect = width / height
-    const spanX = Math.max(20, maxX - minX + 16)
-    const spanZ = Math.max(20, maxZ - minZ + 16)
-    const span = Math.min(240, Math.max(48, Math.max(spanZ * 1.18, (spanX / Math.max(0.6, aspect)) * 1.14)))
-    return { x: (minX + maxX) * 0.5, z: (minZ + maxZ) * 0.5, span }
+    const padX = RADIUS + Math.max(0, min - (maxX - minX)) / 2
+    const padZ = RADIUS + Math.max(0, min - (maxZ - minZ)) / 2
+    return { minX: minX - padX, maxX: maxX + padX, minZ: minZ - padZ, maxZ: maxZ + padZ }
   }
 
-  private jump(name: string): void {
-    this.worldBtn.classList.toggle('selected', name === 'World')
-    if (name === 'World') {
-      const view = this.computeWorldView()
-      this.target.set(view.x, 0, view.z)
-      this.wantedSpan = view.span
+  private worldView(): View | null {
+    return this.worldBox ? fitBox(this.worldBox, this.vp(), this.insets(), this.uppMax()) : null
+  }
+
+  /** The ground a selection stands on, for framing it. */
+  private boxFor(item: PinSelectionItem): Box | null {
+    if (!this.atlas) return null
+    if (item.isContinent) return this.boxOf(this.atlas.tiles.filter(t => t.continent === item.id && !t.isthmus), 12)
+    if (item.isTile) {
+      const id = item.id
+      return this.boxOf(this.atlas.tiles.filter(t => t.area === id || t.subArea === id), 10)
+    }
+    return null
+  }
+
+  /** Write the camera now; any flight in progress ends. */
+  private setView(v: View): void {
+    this.flight = null
+    this.applyView(v)
+  }
+
+  private applyView(v: View): void {
+    this.view = v
+    this.el.dataset.view = `${v.cx.toFixed(3)},${v.cz.toFixed(3)},${v.upp.toFixed(5)}`
+  }
+
+  /** Fly to `to` over FLIGHT_MS; a pointer, a wheel or another flight interrupts it. */
+  private fly(to: View | null): void {
+    if (!to || sameView(to, this.view)) return
+    this.flight = { from: this.view, to, t0: performance.now() }
+  }
+
+  private flyWorld(): void {
+    this.fly(this.worldView())
+  }
+
+  private onSurfaceSettle(): void {
+    this.el.dataset.sheet = !this.surface.isOpen ? 'closed' : this.surface.narrow ? this.surface.detent : 'panel'
+    this.measureHud()
+    this.syncCover()
+  }
+
+  private syncCover(): void {
+    this.el.style.setProperty('--cover-right', `${this.surface.cover().right}px`)
+    this.labelsKey = ''
+  }
+
+  private syncHosts(): void {
+    if (!this.bundle) return
+    this.hud.setHosts(
+      collectHosts(this.bundle).filter(h => h !== 'local'),
+      hostColor,
+    )
+    this.hud.showLens(this.lens, this.locked)
+  }
+
+  private onCrumb(depth: number): void {
+    if (depth === 0) {
+      this.flyWorld()
       return
     }
-    if (!this.atlas) return
-    if (name === 'Street') {
-      const n =
-        this.atlas.fibers.find(f => f.state === 'working') ||
-        this.atlas.fibers.find(f => f.state === 'ask') ||
-        this.atlas.fibers.find(f => f.state === 'review') ||
-        this.atlas.fibers[0]
-      if (n) {
-        this.target.set(n.x - 1.8, 0, n.z + 4.1)
-        this.wantedSpan = 16.8
+    const item = this.crumbTargets[depth - 1]
+    if (item) this.select(item, 'fit')
+  }
+
+  /** Name the place under the centre of the visible map in the breadcrumb. */
+  private syncCrumbs(): void {
+    const r = this.visibleRect()
+    const world = this.worldView()
+    const near = renderTier(this.view.upp) > 0 && (!world || this.view.upp < world.upp * 0.8)
+    const owner = r && near ? this.hitAt({ x: (r.x0 + r.x1) / 2, y: (r.y0 + r.y1) / 2 }, 1)?.owner : null
+    const targets: PinSelectionItem[] = []
+    if (owner) {
+      const cont = this.continentSelection(owner.continent)
+      if (cont) targets.push(cont)
+      if (this.view.upp <= NAMES_ALL) {
+        const district = this.districtSelection(owner.isTile ? owner.id : owner.area)
+        if (district) targets.push(district)
       }
-      return
     }
-    const q = name.toLowerCase()
-    const c = this.atlas.continents.find(item => item.name.toLowerCase() === q || item.id.toLowerCase() === q)
-    if (c) {
-      this.target.set(c.x, 0, c.z)
-      this.wantedSpan = Math.max(38, c.rc * 9.5)
+    this.crumbTargets = targets
+    this.hud.setCrumbs(targets.map(t => (t.isTile ? t.areaName : t.name)))
+  }
+
+  /** The camera came to rest: name the place, and remember the view for coming back. */
+  private onSettle(): void {
+    this.syncCrumbs()
+    this.saveView()
+  }
+
+  private continentSelection(id: string | undefined): ContinentSelection | null {
+    const cont = id ? this.contMap.get(id) : undefined
+    return cont ? { ...cont, isContinent: true } : null
+  }
+
+  private districtSelection(areaId: string | undefined): TileOwner | null {
+    if (!this.atlas || !areaId) return null
+    for (const c of this.atlas.continents) {
+      const a = c.areas.find(x => x.id === areaId) || (c.subAreas || []).find(x => x.id === areaId)
+      if (!a) continue
+      return {
+        isTile: true,
+        level: 2,
+        id: a.id,
+        continent: c.id,
+        continentName: c.name,
+        areaName: a.name,
+        mass: a.mass,
+        cities: a.cities,
+        citedBy: a.citedBy || 0,
+        shared: Boolean(c.shared || a.shared),
+        sampleFibers: a.sampleFibers || [],
+        x: a.x,
+        z: a.z,
+      }
+    }
+    return null
+  }
+
+  /**
+   * Select `item` and move the camera by the rule for how it was chosen: `fit`
+   * frames a place, `ensure` brings the selection into the visible map without
+   * zooming, `search` flies to it, `restore` leaves the camera where it is.
+   */
+  select(item: PinSelectionItem, how: 'fit' | 'ensure' | 'search' | 'restore', at?: { x: number; y: number; z: number }): void {
+    this.pinSelection(item, at ?? null)
+    if (how === 'restore') return
+    const g = { x: this.pinnedPos?.x ?? 0, z: this.pinnedPos?.z ?? 0 }
+    const vp = this.vp()
+    const insets = this.insets()
+    if (!visibleRect(vp, insets)) return
+    const box = this.boxFor(item)
+    if (box && (how === 'fit' || how === 'search')) {
+      this.fly(fitBox(box, vp, insets, this.uppMax()))
+    } else if (how === 'search') {
+      this.fly(centreOn(g, Math.min(this.view.upp, NAMES_ALL * 0.8), vp, insets))
+    } else {
+      this.fly(ensureVisible(this.view, vp, insets, g))
     }
   }
 
-  private jumpArea(a: PlacedArea): void {
-    this.target.set(a.x, 0, a.z)
-    this.wantedSpan = 18
-    this.worldBtn.classList.remove('selected')
+  private selectionKey(item: PinSelectionItem): string {
+    if (item.isContinent) return `continent:${item.id}`
+    if (item.isTile) return `district:${item.id ?? ''}`
+    return `thread:${item.uid || item.id}`
   }
 
-  private flyToCity(n: PlacedCity): void {
-    this.target.set(n.x, 0, n.z)
-    this.wantedSpan = 14
-    this.worldBtn.classList.remove('selected')
+  private itemForKey(key: string): PinSelectionItem | null {
+    if (!this.atlas) return null
+    const [kind, ...rest] = key.split(':')
+    const id = rest.join(':')
+    if (kind === 'continent') return this.continentSelection(id)
+    if (kind === 'district') return this.districtSelection(id)
+    return this.atlas.fibers.find(f => f.uid === id || f.id === id) ?? null
+  }
+
+  private saveView(): void {
+    try {
+      sessionStorage.setItem(
+        VIEW_KEY,
+        JSON.stringify({
+          cx: this.view.cx,
+          cz: this.view.cz,
+          upp: this.view.upp,
+          selection: this.pinned ? this.selectionKey(this.pinned) : null,
+          lens: this.locked && this.locked.type !== 'search' ? this.locked : null,
+        }),
+      )
+    } catch {
+      // Storage refused (private mode, quota): coming back starts from the world.
+    }
+  }
+
+  /** Come back to the view, selection and lens this tab left; false when there is none. */
+  private restoreView(): boolean {
+    let saved: { cx: number; cz: number; upp: number; selection: string | null; lens: LensState | null } | null = null
+    try {
+      saved = JSON.parse(sessionStorage.getItem(VIEW_KEY) || 'null')
+    } catch {
+      saved = null
+    }
+    if (!saved || !Number.isFinite(saved.cx) || !Number.isFinite(saved.cz) || !(saved.upp > 0)) return false
+    if (saved.lens) {
+      this.locked = saved.lens
+      this.setLens(saved.lens)
+    }
+    const item = saved.selection ? this.itemForKey(saved.selection) : null
+    if (item) this.select(item, 'restore')
+    this.setView({ cx: saved.cx, cz: saved.cz, upp: saved.upp })
+    return true
+  }
+
+  /** Leave the map for `href`, remembering where it was. */
+  private leaveTo(href: string): void {
+    this.saveView()
+    this.opts.navigate(href)
   }
 
   private syncRenderTarget(_curSpan: number): void {
@@ -3043,8 +3036,11 @@ export class MapPage {
   }
 
   private readonly onResize = (): void => {
-    if (!this.renderer) return
     const { width, height } = this.viewportSize()
+    this.surface.resize(width, height)
+    this.onSurfaceSettle()
+    this.dispatch({ type: 'cancelAll', t: performance.now() })
+    if (!this.renderer) return
     this.dpr = Math.min(window.devicePixelRatio || 1, 2)
     this.renderer.setPixelRatio(this.dpr)
     this.renderer.setSize(width, height)
@@ -3054,6 +3050,8 @@ export class MapPage {
   private createLabels(): void {
     for (const l of this.labelEls) l.el.remove()
     this.labelEls = []
+    this.placedLabels = []
+    this.labelsGen++
     if (!this.atlas) return
 
     for (const c of [...this.atlas.continents].sort((a, b) => b.total - a.total)) {
@@ -3090,8 +3088,9 @@ export class MapPage {
       if (c.ask) statParts.push(`${c.ask} asking`)
       if (c.review) statParts.push(`${c.review} awaiting review`)
       if (c.shared) statParts.push('Shared')
-      b.title = `${dispName} · ${statParts.join(' · ')} · Click to zoom`
-      b.onclick = () => this.jump(c.name)
+      b.title = `${dispName} · ${statParts.join(' · ')}`
+      b.tabIndex = -1
+      b.onclick = () => this.selectLabel(entry)
       el.append(b)
       this.labelsEl.append(el)
 
@@ -3106,7 +3105,7 @@ export class MapPage {
       const northX = cx * 0.65 + northAvgX * 0.35
       const northZ = minZ + Math.min(0.5, (cz - minZ) * 0.05)
 
-      this.labelEls.push({
+      const entry: LabelEntry = {
         kind: 'continent',
         isIslet,
         textLen:
@@ -3119,7 +3118,8 @@ export class MapPage {
         northP: new THREE.Vector3(northX, cy, northZ),
         region: c.name,
         continent: c,
-      })
+      }
+      this.labelEls.push(entry)
     }
 
     const allAreas = this.atlas.continents
@@ -3162,12 +3162,12 @@ export class MapPage {
       const countSpan = document.createElement('small')
       countSpan.textContent = `${a.mass}`
       b.append(countSpan)
-      b.title = `${c.name} / ${a.name} (${a.mass} fibers${a.citedBy ? `, ${a.citedBy} citations` : ''}) · Click to zoom into district`
-      b.onclick = () => this.jumpArea(a)
+      b.title = `${c.name} / ${a.name} (${a.mass} fibers${a.citedBy ? `, ${a.citedBy} citations` : ''})`
+      b.tabIndex = -1
       el.append(b)
       this.labelsEl.append(el)
       const ay = this.terrainSampler ? Math.max(0.2, this.terrainSampler.sampleHeight(a.x, a.z)) : visH(a.elevation || 0.6)
-      this.labelEls.push({
+      const entry: LabelEntry = {
         kind: 'area',
         isSub,
         qualifiesOverview,
@@ -3176,7 +3176,9 @@ export class MapPage {
         p: new THREE.Vector3(a.x, ay + 0.55, a.z),
         area: a,
         continent: c,
-      })
+      }
+      b.onclick = () => this.selectLabel(entry)
+      this.labelEls.push(entry)
     }
 
     const nodeRank = (n: PlacedCity): number =>
@@ -3205,7 +3207,7 @@ export class MapPage {
       const hostLabel = n.origin || n.host
       const stateWord = n.state === 'review' ? 'awaiting review' : n.state
       el.title = `${n.name} (${stateWord}${hostLabel ? ` · ${hostLabel}` : ''})`
-      el.onclick = () => this.pinSelection(n, { x: n.x, y: n.elevation, z: n.z })
+      el.onclick = () => this.select(n, 'ensure')
       this.labelsEl.append(el)
       this.labelEls.push({
         kind: 'node',
@@ -3243,31 +3245,32 @@ export class MapPage {
     }
   }
 
+  private selectLabel(l: LabelEntry): void {
+    if (l.kind === 'continent') {
+      const c = this.continentSelection(l.continent?.id)
+      if (c) this.select(c, 'fit')
+    } else if (l.kind === 'area') {
+      const d = this.districtSelection(l.area?.id)
+      if (d) this.select(d, 'fit')
+    } else if (l.node) {
+      this.select(l.node, 'ensure')
+    } else if (l.sub) {
+      const d = this.districtSelection(l.sub.area)
+      if (d) this.select(d, 'ensure', { x: l.sub.x, y: l.p.y, z: l.sub.z })
+    }
+  }
+
   private positionLabels(): void {
     if (!this.camera) return
     const { width, height } = this.viewportSize()
-    const wideDrawer = Boolean(this.pinned && width >= 1000)
-    const narrowDrawer = Boolean(this.pinned && width < 1000)
-    const maxX = wideDrawer ? width * 0.5 - 18 : width - 18
-    const occupied = [
-      { x: 18, y: 14, w: 240, h: 44 },
-      { x: wideDrawer ? width * 0.5 - 292 : width - 292, y: 14, w: 274, h: 48 },
-    ]
-    if (this.terrainOpen) {
-      const rootRect = this.el.getBoundingClientRect()
-      const popRect = this.terrainPopover.getBoundingClientRect()
-      if (popRect.width > 0 && popRect.height > 0) {
-        occupied.push({
-          x: popRect.left - rootRect.left - 4,
-          y: popRect.top - rootRect.top - 4,
-          w: popRect.width + 8,
-          h: popRect.height + 8,
-        })
-      } else {
-        occupied.push({ x: wideDrawer ? width * 0.5 - 260 : width - 260, y: 64, w: 244, h: 310 })
-      }
+    const bounds = this.visibleRect() ?? { x0: 0, y0: 0, x1: 0, y1: 0 }
+    const root = this.el.getBoundingClientRect()
+    const occupied: Array<{ x: number; y: number; w: number; h: number }> = []
+    for (const el of [this.searchOpen ? this.searchModal : null, this.hud.menuOpen ? this.hud.top.querySelector('.map-menu') : null]) {
+      const r = el?.getBoundingClientRect()
+      if (r && r.width > 0) occupied.push({ x: r.left - root.left - 4, y: r.top - root.top - 4, w: r.width + 8, h: r.height + 8 })
     }
-    if (this.searchOpen) occupied.push({ x: width / 2 - 240, y: 56, w: 480, h: 340 })
+    this.placedLabels = []
 
     const contOffsets: ReadonlyArray<[number, number]> = [
       [0, 0],
@@ -3316,7 +3319,7 @@ export class MapPage {
 
     for (const l of this.labelEls) {
       let visible = false
-      if (!narrowDrawer) {
+      {
         if (l.kind === 'continent') visible = this.span > 20
         else if (l.kind === 'area' && l.area) {
           const searchHit = this.lens?.type === 'search' && this.lens.areaIds.has(l.area.id)
@@ -3377,7 +3380,7 @@ export class MapPage {
         for (const [dx, dy] of candOffsets) {
           const x = x0 + dx
           const y = y0 + dy
-          if (x - w / 2 <= 18 || x + w / 2 >= maxX || y <= 58 || y >= height - 86) continue
+          if (x - w / 2 <= bounds.x0 + 8 || x + w / 2 >= bounds.x1 - 8 || y - h <= bounds.y0 + 4 || y >= bounds.y1 - 4) continue
           const rect = { x: x - w / 2, y: y - h, w, h }
           if (
             !occupied.some(
@@ -3396,6 +3399,7 @@ export class MapPage {
 
       if (placed) {
         occupied.push(placed.rect)
+        this.placedLabels.push({ rect: placed.rect, item: l })
         if (l.kind === 'area') areaShown++
         else if (l.kind === 'node') nodeShown++
         else if (l.kind === 'subthread') subShown++
@@ -3596,57 +3600,26 @@ export class MapPage {
 
   private activateSearchResult(r: SearchResultItem): void {
     this.closeSearch()
-    if (r.kind === 'continent') {
-      this.jump(r.target.name)
-      const contSel: ContinentSelection = { ...r.target, isContinent: true }
-      this.pinSelection(contSel, {
-        x: r.target.x,
-        y: this.terrainSampler ? this.terrainSampler.sampleHeight(r.target.x, r.target.z) : 0.5,
-        z: r.target.z,
-      })
-    } else if (r.kind === 'area') {
-      this.jumpArea(r.target)
-      const cont = r.continent || this.contMap.get(r.target.continent)
-      const tileSel: TileOwner = {
-        isTile: true,
-        level: 2,
-        id: r.target.id,
-        continent: r.target.continent || cont?.id || '',
-        continentName: cont?.name || '',
-        areaName: r.target.name,
-        mass: r.target.mass,
-        cities: r.target.cities,
-        citedBy: r.target.citedBy || 0,
-        shared: Boolean(cont?.shared || r.target.shared),
-        sampleFibers: r.target.sampleFibers || [],
-      }
-      this.pinSelection(tileSel, {
-        x: r.target.x,
-        y: this.terrainSampler ? this.terrainSampler.sampleHeight(r.target.x, r.target.z) : 0.4,
-        z: r.target.z,
-      })
-    } else {
-      this.flyToCity(r.target)
-      this.pinSelection(r.target, { x: r.target.x, y: r.target.elevation, z: r.target.z })
-    }
+    const item = r.kind === 'continent' ? this.continentSelection(r.target.id) : r.kind === 'area' ? this.districtSelection(r.target.id) : r.target
+    if (item) this.select(item, 'search')
   }
 
   private openSearch(initialQuery = ''): void {
     this.searchOpen = true
     this.searchModal.classList.add('open')
     this.searchModal.setAttribute('aria-hidden', 'false')
-    this.searchTrigger.classList.add('selected')
+    this.hud.setSearchOpen(true)
     this.searchInput.value = initialQuery
+    // Focus inside the tap that opened search, so a phone raises its keyboard.
+    this.searchInput.focus()
     this.updateSearch(this.searchInput.value)
-    clearTimeout(this.focusTimer)
-    this.focusTimer = window.setTimeout(() => this.searchInput.focus(), 10)
   }
 
   private closeSearch(): void {
     this.searchOpen = false
     this.searchModal.classList.remove('open')
     this.searchModal.setAttribute('aria-hidden', 'true')
-    this.searchTrigger.classList.remove('selected')
+    this.hud.setSearchOpen(false)
     this.searchInput.blur()
     this.setLens(this.locked)
   }
@@ -3656,9 +3629,7 @@ export class MapPage {
     this.pinnedPos = null
     this.drawerTab = 'thread'
     if (this.pinGroup) this.pinGroup.visible = false
-    this.drawerEl.classList.remove('open')
-    this.drawerEl.setAttribute('aria-hidden', 'true')
-    this.el.classList.remove('drawer-open')
+    if (this.surface.isOpen) this.surface.close()
     this.rdBody.replaceChildren()
   }
 
@@ -3719,10 +3690,7 @@ export class MapPage {
             const peerState = pf.state === 'review' ? 'awaiting review' : pf.state
             st.textContent = peerHost ? `${peerState} · ${peerHost}` : peerState
             li.append(nm, st)
-            li.onclick = () => {
-              this.flyToCity(pf)
-              this.pinSelection(pf, { x: pf.x, y: pf.elevation, z: pf.z })
-            }
+            li.onclick = () => this.select(pf, 'ensure')
             ul.append(li)
           }
           pad.append(ul)
@@ -3802,10 +3770,7 @@ export class MapPage {
             st.style.color = 'var(--map-muted)'
             st.textContent = rf.state === 'review' ? 'awaiting review' : rf.state
             li.append(nm, st)
-            li.onclick = () => {
-              this.flyToCity(rf)
-              this.pinSelection(rf, { x: rf.x, y: rf.elevation, z: rf.z })
-            }
+            li.onclick = () => this.select(rf, 'ensure')
             ul.append(li)
           }
           pad.append(ul)
@@ -4028,7 +3993,7 @@ export class MapPage {
         rexBtn.onclick = async () => {
           const uid = cityItem.uid || cityItem.id
           if (!this.opts.route.inRex) {
-            this.opts.navigate(this.threadUrl(uid, hostId))
+            this.leaveTo(this.threadUrl(uid, hostId))
             return
           }
           rexBtn.disabled = true
@@ -4138,13 +4103,9 @@ export class MapPage {
       this.pinGroup.visible = true
     }
 
-    this.target.set(px, 0, pz)
-
     const dispCont = this.renderDrawerHeader(item)
     this.renderDrawerBody(item, dispCont)
-    this.drawerEl.classList.add('open')
-    this.drawerEl.setAttribute('aria-hidden', 'false')
-    this.el.classList.add('drawer-open')
+    this.surface.open(this.surface.isOpen ? this.surface.detent : 'peek')
   }
 
   private async verdictCity(city: PlacedCity, target: 'tempered' | 'composted', host: string): Promise<boolean> {
@@ -4233,37 +4194,198 @@ export class MapPage {
     }, ms)
   }
 
-  private hit(e: PointerEvent): { owner: PickOwner; point: THREE.Vector3 } | null {
-    if (!this.camera || !this.renderer) return null
-    const rect = this.renderer.domElement.getBoundingClientRect()
-    if (rect.width <= 0 || rect.height <= 0) return null
-    this.pointer.set(((e.clientX - rect.left) / rect.width) * 2 - 1, 1 - ((e.clientY - rect.top) / rect.height) * 2)
+  /** What the scene shows at map point `p`, its terrain answering at render tier `lod`. */
+  private hitAt(p: Point, lod: number): { owner: PickOwner; point: THREE.Vector3 } | null {
+    if (!this.camera) return null
+    const { w, h } = this.vp()
+    this.pointer.set((p.x / w) * 2 - 1, 1 - (p.y / h) * 2)
     this.ray.setFromCamera(this.pointer, this.camera)
     let tileHit: { owner: PickOwner; point: THREE.Vector3 } | null = null
-    for (const h of this.ray.intersectObjects(this.pickables, false)) {
+    for (const hit of this.ray.intersectObjects(this.pickables, false)) {
       let n: PickOwner | null = null
-      if (h.object.userData.isTerrainMesh || h.object.userData.isRiverMesh) {
-        const fn = h.object.userData.ownerForHit as ((hit: THREE.Intersection, lod: number) => PickOwner | null) | undefined
-        n = fn ? fn(h, this.lodTier) : null
-      } else if (h.object.userData.batch && h.instanceId !== undefined) {
-        const batch = h.object.userData.batch as BatchGroup
-        n = batch.items[h.instanceId]?.owner || null
+      if (hit.object.userData.isTerrainMesh || hit.object.userData.isRiverMesh) {
+        const fn = hit.object.userData.ownerForHit as ((hit: THREE.Intersection, lod: number) => PickOwner | null) | undefined
+        n = fn ? fn(hit, lod) : null
+      } else if (hit.object.userData.batch && hit.instanceId !== undefined) {
+        const batch = hit.object.userData.batch as BatchGroup
+        n = batch.items[hit.instanceId]?.owner || null
       }
       if (!n) continue
-      if (!n.isTile) return { owner: n, point: h.point }
-      if (!tileHit) tileHit = { owner: n, point: h.point }
+      if (!n.isTile) return { owner: n, point: hit.point }
+      if (!tileHit) tileHit = { owner: n, point: hit.point }
     }
     return tileHit
   }
 
+  /** Town roofs on screen, for the picker. */
+  private cityPoints(): { p: Point; item: PlacedCity }[] {
+    if (!this.atlas || !this.camera) return []
+    const { w, h } = this.vp()
+    const v = new THREE.Vector3()
+    const out: { p: Point; item: PlacedCity }[] = []
+    for (const n of this.atlas.fibers) {
+      v.set(n.x, n.elevation + 0.6, n.z).project(this.camera)
+      if (v.z < -1 || v.z > 1) continue
+      out.push({ p: { x: ((v.x + 1) / 2) * w, y: ((1 - v.y) / 2) * h }, item: n })
+    }
+    return out
+  }
+
+  /** A tap on the map: a label, a town, the land under it, or the sea. */
+  private onTap(p: Point, kind: PointerKind): void {
+    if (this.hud.menuOpen) {
+      this.hud.setMenu(false, false)
+      return
+    }
+    if (this.searchOpen) {
+      this.closeSearch()
+      return
+    }
+    if (this.surface.narrow && this.surface.detent === 'full') {
+      this.surface.setDetent('peek')
+      return
+    }
+    const tier = renderTier(this.view.upp)
+    const picked = pickAt<LabelEntry | PlacedCity>(p, kind, this.placedLabels, this.cityPoints(), tier)
+    if (picked && 'kind' in picked && 'el' in picked) {
+      this.selectLabel(picked)
+      return
+    }
+    if (picked) {
+      this.select(picked as PlacedCity, 'ensure')
+      return
+    }
+    const res = this.hitAt(p, tier === 0 ? 0 : 1)
+    if (!res) {
+      this.clearPin()
+      return
+    }
+    const at = { x: res.point.x, y: res.point.y, z: res.point.z }
+    if (!res.owner.isTile) {
+      if (tier > 0) this.select(res.owner, 'ensure')
+      else {
+        const c = this.continentSelection(res.owner.continent)
+        if (c) this.select(c, 'ensure', at)
+      }
+      return
+    }
+    const item = tier === 0 ? this.continentSelection(res.owner.continent) : this.districtSelection(res.owner.id)
+    this.select(item ?? res.owner, 'ensure', at)
+  }
+
+  private onHover(p: Point): void {
+    if (!this.renderer) return
+    const n = this.hitAt(p, this.lodTier)?.owner || null
+    this.renderer.domElement.style.cursor = n ? 'pointer' : 'grab'
+    this.tooltipEl.style.display = n ? 'block' : 'none'
+    if (!n) return
+    this.tooltipEl.replaceChildren()
+    const row = document.createElement('div')
+    row.className = 'tt-row'
+    const title = document.createElement('strong')
+    const sub = document.createElement('small')
+    if (!n.isTile) {
+      const st =
+        n.state === 'closed'
+          ? n.tempered === false
+            ? 'discarded'
+            : 'tempered'
+          : n.state === 'review'
+            ? 'awaiting review'
+            : n.state
+      const hostName = n.origin || n.host
+      title.textContent = n.name
+      sub.textContent = hostName ? `${st} · ${hostName}` : st
+      row.append(title, sub)
+      this.tooltipEl.append(row)
+    } else if (n.level === 3 && n.fiberName) {
+      title.textContent = n.fiberName
+      sub.textContent = `${n.continentName} / ${n.subAreaName || n.areaName}`
+      row.append(title, sub)
+      this.tooltipEl.append(row)
+    } else {
+      title.textContent = `${n.continentName} / ${n.areaName}`
+      sub.textContent = `${formatCount(n.mass || 0)} fibers`
+      row.append(title, sub)
+      this.tooltipEl.append(row)
+      const contKind = this.contMap.get(n.continent)?.kind
+      if (contKind === 'shoals' && n.sampleFibers?.length) {
+        const ul = document.createElement('ul')
+        ul.className = 'tooltip-fibers'
+        for (const f of n.sampleFibers.slice(0, 4)) {
+          const li = document.createElement('li')
+          li.textContent = f
+          ul.append(li)
+        }
+        this.tooltipEl.append(ul)
+      }
+    }
+    const { width, height } = this.viewportSize()
+    this.tooltipEl.style.left = Math.min(p.x + 16, width - 300) + 'px'
+    this.tooltipEl.style.top = Math.min(p.y + 14, height - 140) + 'px'
+  }
+
+  /** Feed one event to the gesture reducer and act on what it says. */
+  private dispatch(e: GestureEvent): void {
+    const r = step(this.gesture, e, { view: this.view, vp: this.vp(), uppMax: this.uppMax() })
+    this.gesture = r.state
+    if (r.view !== this.view) this.setView(r.view)
+    for (const fx of r.effects) {
+      if (fx.type === 'tap') this.onTap(fx.p, fx.kind)
+      else if (fx.type === 'doubleTap') this.fly(doubleTapView(this.view, this.vp(), fx.p, this.uppMax()))
+      else this.onHover(fx.p)
+    }
+  }
+
+  private canvasPoint(e: MouseEvent): Point {
+    const r = this.renderer!.domElement.getBoundingClientRect()
+    return { x: e.clientX - r.left, y: e.clientY - r.top }
+  }
+
+  /** The canvas is the map's only hit target: labels are drawn over it, never hit. */
+  private bindCanvas(): void {
+    const canvas = this.renderer?.domElement
+    if (!canvas || canvas.dataset.bound) return
+    canvas.dataset.bound = '1'
+    const kind = (e: PointerEvent): PointerKind => (e.pointerType === 'mouse' ? 'mouse' : e.pointerType === 'pen' ? 'pen' : 'touch')
+    canvas.addEventListener('pointerdown', e => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return
+      canvas.setPointerCapture(e.pointerId)
+      this.flight = null
+      this.tooltipEl.style.display = 'none'
+      this.dispatch({ type: 'down', id: e.pointerId, kind: kind(e), p: this.canvasPoint(e), t: e.timeStamp, button: e.button })
+    })
+    canvas.addEventListener('pointermove', e => {
+      this.dispatch({ type: 'move', id: e.pointerId, kind: kind(e), p: this.canvasPoint(e), t: e.timeStamp })
+    })
+    canvas.addEventListener('pointerup', e => this.dispatch({ type: 'up', id: e.pointerId, p: this.canvasPoint(e), t: e.timeStamp }))
+    canvas.addEventListener('pointercancel', e => this.dispatch({ type: 'cancel', id: e.pointerId, t: e.timeStamp }))
+    canvas.addEventListener('lostpointercapture', e => this.dispatch({ type: 'cancel', id: e.pointerId, t: e.timeStamp }))
+    canvas.addEventListener('pointerleave', () => {
+      this.tooltipEl.style.display = 'none'
+    })
+    canvas.addEventListener(
+      'wheel',
+      e => {
+        e.preventDefault()
+        this.flight = null
+        const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? this.vp().h : 1
+        this.dispatch({ type: 'wheel', p: this.canvasPoint(e), dy: e.deltaY * unit, ctrl: e.ctrlKey, t: e.timeStamp })
+      },
+      { passive: false },
+    )
+    // No compatibility click after a touch: the sheet a tap opens must not take it.
+    canvas.addEventListener(
+      'touchend',
+      e => {
+        if (e.cancelable) e.preventDefault()
+      },
+      { passive: false },
+    )
+  }
+
   private readonly onDocumentClick = (e: MouseEvent): void => {
-    if (!this.hostsWrap.contains(e.target as Node)) {
-      this.hostsWrap.classList.remove('open')
-      this.hostsTrigger.setAttribute('aria-expanded', 'false')
-    }
-    if (this.terrainOpen && !this.terrainWrap.contains(e.target as Node)) {
-      this.setTerrainOpen(false)
-    }
+    if (this.hud.menuOpen && !this.hud.containsMenu(e.target as Node)) this.hud.setMenu(false, false)
   }
 
   private readonly onWindowKeydown = (e: KeyboardEvent): void => {
@@ -4272,152 +4394,44 @@ export class MapPage {
       active &&
         (['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName) || (active as HTMLElement).isContentEditable),
     )
-    if (e.key === '/' && !this.searchOpen && active !== this.searchInput && !typing) {
-      e.preventDefault()
-      this.openSearch('')
-    } else if ((e.key === 't' || e.key === 'T') && !e.metaKey && !e.ctrlKey && !e.altKey && !this.searchOpen && !typing) {
-      e.preventDefault()
-      this.setTerrainOpen(!this.terrainOpen)
-    } else if (e.key === 'Escape') {
+    if (e.key === 'Escape') {
       if (this.searchOpen) {
         e.preventDefault()
         this.closeSearch()
-      } else if (this.terrainOpen) {
+      } else if (this.hud.menuOpen) {
         e.preventDefault()
-        this.setTerrainOpen(false)
+        this.hud.setMenu(false, false)
       } else if (this.pinned) {
         e.preventDefault()
         this.clearPin()
       }
-    }
-  }
-
-  private readonly onWheel = (e: WheelEvent): void => {
-    const targetEl = e.target as Element | null
-    if (!this.el.contains(targetEl)) return
-    if (targetEl?.closest?.('.map-search-results, .hosts-popover, .map-drawer, .map-terrain-popover')) return
-    e.preventDefault()
-    this.wantedSpan = THREE.MathUtils.clamp(this.wantedSpan * Math.exp(e.deltaY * 0.0011), 7, 250)
-  }
-
-  private readonly onPointerDown = (e: PointerEvent): void => {
-    if (e.button !== 0) return
-    const targetEl = e.target as Element | null
-    if (!this.el.contains(targetEl)) return
-    if (targetEl?.closest?.('.map-jumps, .map-top-right, .map-footer, .map-search-modal, .map-drawer, .hosts-popover, .map-loading')) {
       return
     }
-    this.down = { x: e.clientX, y: e.clientY, onLabel: Boolean(targetEl?.closest?.('.map-labels')) }
-    this.dragged = false
-  }
-
-  private readonly onWindowClickCapture = (e: MouseEvent): void => {
-    if (this.suppressClick) {
-      this.suppressClick = false
+    if (typing || this.searchOpen || e.metaKey || e.ctrlKey || e.altKey) return
+    const vp = this.vp()
+    const r = this.visibleRect() ?? { x0: 0, y0: 0, x1: vp.w, y1: vp.h }
+    const mid = { x: (r.x0 + r.x1) / 2, y: (r.y0 + r.y1) / 2 }
+    const arrows: Record<string, Point> = { ArrowLeft: { x: 80, y: 0 }, ArrowRight: { x: -80, y: 0 }, ArrowUp: { x: 0, y: 80 }, ArrowDown: { x: 0, y: -80 } }
+    if (e.key === '/') {
       e.preventDefault()
-      e.stopPropagation()
+      this.openSearch('')
+    } else if (e.key === 't' || e.key === 'T') {
+      e.preventDefault()
+      this.hud.setMenu(!this.hud.terrainOpen, true)
+    } else if (e.key === '+' || e.key === '=') {
+      e.preventDefault()
+      this.fly(zoomAbout(this.flight?.to ?? this.view, vp, mid, 0.5, this.uppMax()))
+    } else if (e.key === '-' || e.key === '_') {
+      e.preventDefault()
+      this.fly(zoomAbout(this.flight?.to ?? this.view, vp, mid, 2, this.uppMax()))
+    } else if (e.key === '0') {
+      e.preventDefault()
+      this.flyWorld()
+    } else if (arrows[e.key]) {
+      e.preventDefault()
+      const d = arrows[e.key]
+      this.fly(pan(this.flight?.to ?? this.view, vp, { x: 0, y: 0 }, d))
     }
-  }
-
-  private readonly onPointerMove = (e: PointerEvent): void => {
-    if (this.down) {
-      const dx = e.clientX - this.down.x
-      const dy = e.clientY - this.down.y
-      if (Math.abs(dx) + Math.abs(dy) > 3) this.dragged = true
-      if (this.dragged) {
-        const { height } = this.viewportSize()
-        const units = this.span / height
-        this.target.addScaledVector(this.right, -dx * units)
-        this.target.addScaledVector(this.forward, dy * units)
-        this.down.x = e.clientX
-        this.down.y = e.clientY
-        this.tooltipEl.style.display = 'none'
-      }
-      return
-    }
-    if (!this.renderer || e.target !== this.renderer.domElement) {
-      this.tooltipEl.style.display = 'none'
-      return
-    }
-    const res = this.hit(e)
-    const n = res?.owner || null
-    this.renderer.domElement.style.cursor = n ? 'pointer' : 'grab'
-    this.tooltipEl.style.display = n ? 'block' : 'none'
-    if (n) {
-      this.tooltipEl.replaceChildren()
-      const row = document.createElement('div')
-      row.className = 'tt-row'
-      const title = document.createElement('strong')
-      const sub = document.createElement('small')
-      if (!n.isTile) {
-        const st =
-          n.state === 'closed'
-            ? n.tempered === false
-              ? 'discarded'
-              : 'tempered'
-            : n.state === 'review'
-              ? 'awaiting review'
-              : n.state
-        const hostName = n.origin || n.host
-        title.textContent = n.name
-        sub.textContent = hostName ? `${st} · ${hostName}` : st
-        row.append(title, sub)
-        this.tooltipEl.append(row)
-      } else if (n.level === 3 && n.fiberName) {
-        title.textContent = n.fiberName
-        sub.textContent = `${n.continentName} / ${n.subAreaName || n.areaName}`
-        row.append(title, sub)
-        this.tooltipEl.append(row)
-      } else {
-        title.textContent = `${n.continentName} / ${n.areaName}`
-        sub.textContent = `${formatCount(n.mass || 0)} fibers`
-        row.append(title, sub)
-        this.tooltipEl.append(row)
-        const contKind = this.contMap.get(n.continent)?.kind
-        if (contKind === 'shoals' && n.sampleFibers?.length) {
-          const ul = document.createElement('ul')
-          ul.className = 'tooltip-fibers'
-          for (const f of n.sampleFibers.slice(0, 4)) {
-            const li = document.createElement('li')
-            li.textContent = f
-            ul.append(li)
-          }
-          this.tooltipEl.append(ul)
-        }
-      }
-      const { width, height } = this.viewportSize()
-      const rect = this.el.getBoundingClientRect()
-      const localX = e.clientX - rect.left
-      const localY = e.clientY - rect.top
-      this.tooltipEl.style.left = Math.min(localX + 16, width - 300) + 'px'
-      this.tooltipEl.style.top = Math.min(localY + 14, height - 140) + 'px'
-    }
-  }
-
-  private readonly onPointerUp = (e: PointerEvent): void => {
-    if (this.down) {
-      if (this.dragged) {
-        this.suppressClick = true
-        clearTimeout(this.suppressClickTimer)
-        this.suppressClickTimer = window.setTimeout(() => {
-          this.suppressClick = false
-        }, 50)
-      } else if (!this.down.onLabel) {
-        const res = this.hit(e)
-        if (res?.owner) {
-          const n = res.owner
-          const pos = !n.isTile ? { x: n.x, y: n.elevation, z: n.z } : { x: res.point.x, y: res.point.y, z: res.point.z }
-          this.pinSelection(n, pos)
-        } else {
-          this.clearPin()
-        }
-      }
-    }
-    this.down = null
-  }
-
-  private readonly onPointerCancel = (): void => {
-    this.down = null
   }
 
   private readonly onVisibilityChange = (): void => {
@@ -4481,7 +4495,7 @@ export class MapPage {
         origins: mergedOrigins,
         cities: merged.cities,
       }
-      this.rebuildHostLenses(collectHosts(this.bundle))
+      this.syncHosts()
       if (merged.changed) {
         this.assemble()
       }
@@ -4517,48 +4531,44 @@ export class MapPage {
     if (!this.renderer || !this.scene || !this.camera || !this.pixelRT || !this.postScene || !this.postCam || !this.sun || !this.textures) {
       return
     }
+    this.dispatch({ type: 'tick', t: now })
+    if (this.flight) {
+      const f = this.flight
+      const e = ease((now - f.t0) / FLIGHT_MS)
+      this.applyView(tween(f.from, f.to, e))
+      if (e >= 1) this.flight = null
+    }
+    const moving = busy(this.gesture) || this.flight !== null
+    const settling = !moving && this.el.dataset.view !== this.settledKey
+    // A phone at rest draws its sea and boats at 20 fps.
+    if (this.coarse && !moving && !settling && now - this.lastRenderMs < 50) return
+    this.lastRenderMs = now
+
     const dt = this.lastFrameMs > 0 ? Math.min(Math.max(0, (now - this.lastFrameMs) / 1000), 0.05) || 0.016 : 0.016
     this.lastFrameMs = now
-    const smooth = 1 - Math.exp(-dt * 8)
-
-    if (Math.abs(this.wantedSpan - this.span) < 0.0005) this.span = this.wantedSpan
-    else this.span += (this.wantedSpan - this.span) * smooth
-    if (this.current.distanceToSquared(this.target) < 1e-8) this.current.copy(this.target)
-    else this.current.lerp(this.target, smooth)
 
     const { width, height } = this.viewportSize()
-    const wantedShift = this.pinned && width >= 1000 ? 1 : 0
-    if (Math.abs(wantedShift - this.drawerShift) < 0.0005) this.drawerShift = wantedShift
-    else this.drawerShift += (wantedShift - this.drawerShift) * smooth
-
-    const nextLod = this.span > 115 ? 0 : this.span > 24 ? 1 : 2
-    if (nextLod !== this.lodTier) this.syncLOD()
+    this.span = this.view.upp * height
+    if (renderTier(this.view.upp) !== this.lodTier) this.syncLOD()
     this.syncRenderTarget(this.span)
 
-    const aspect = width / height
-    this.camera.left = (-this.span * aspect) / 2
-    this.camera.right = (this.span * aspect) / 2
+    this.camera.left = (-this.view.upp * width) / 2
+    this.camera.right = (this.view.upp * width) / 2
     this.camera.top = this.span / 2
     this.camera.bottom = -this.span / 2
-
-    this.camCenter.copy(this.current).addScaledVector(this.right, this.drawerShift * 0.25 * this.span * aspect)
-    this.renderCenter.copy(this.camCenter)
-    if (Math.abs(this.wantedSpan - this.span) < 0.08) {
-      const texelX = (this.span * aspect) / this.rtW
-      const texelY = this.span / this.rtH
-      const u = this.renderCenter.dot(this.right)
-      const v = this.renderCenter.dot(this.camUp)
-      this.renderCenter.addScaledVector(this.right, Math.round(u / texelX) * texelX - u)
-      this.renderCenter.addScaledVector(this.camUp, Math.round(v / texelY) * texelY - v)
-    }
+    this.renderCenter.set(this.view.cx, 0, this.view.cz)
 
     this.camera.position.copy(this.renderCenter).addScaledVector(this.direction, 220)
     this.camera.lookAt(this.renderCenter)
     this.camera.updateProjectionMatrix()
     this.camera.updateMatrixWorld()
+    if (settling) {
+      this.settledKey = this.el.dataset.view ?? ''
+      this.onSettle()
+    }
 
     const shadowExtent = Math.round(Math.min(150, Math.max(18, this.span * 0.85)) * 2) / 2
-    const shadowTexel = (2 * shadowExtent) / 4096
+    const shadowTexel = (2 * shadowExtent) / this.shadowSize
     const sunU = Math.round(this.renderCenter.dot(this.sunRight) / shadowTexel) * shadowTexel
     const sunV = Math.round(this.renderCenter.dot(this.sunUp) / shadowTexel) * shadowTexel
     this.shadowCenter.set(0, 0, 0).addScaledVector(this.sunRight, sunU).addScaledVector(this.sunUp, sunV)
@@ -4652,7 +4662,22 @@ export class MapPage {
       ;(outer.material as THREE.MeshBasicMaterial).opacity = 0.32 + 0.26 * (0.5 + 0.5 * Math.sin(t * 3.8))
     }
 
-    this.positionLabels()
+    const labelsKey = [
+      this.el.dataset.view,
+      width,
+      height,
+      this.labelsGen,
+      this.lens?.value,
+      this.pinned ? this.selectionKey(this.pinned) : '',
+      this.searchOpen,
+      this.hud.menuOpen,
+      this.el.dataset.sheet,
+      this.surface.cover().bottom,
+    ].join('|')
+    if (labelsKey !== this.labelsKey) {
+      this.labelsKey = labelsKey
+      this.positionLabels()
+    }
     this.renderer.setRenderTarget(this.pixelRT)
     this.renderer.render(this.scene, this.camera)
     this.renderer.setRenderTarget(null)
