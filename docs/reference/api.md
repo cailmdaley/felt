@@ -235,17 +235,18 @@ With `existing_only: true`, only a `previous` message to a live worker is allowe
 A missing worker returns 422 `no_live_worker` without arming, reopening or launching anything.
 The change reader uses this form.
 A forced start
-(`force` or `ad_hoc`) never runs a worker in the felt store. Every check runs
-before a session is cut or a document written: the owning daemon needs a
-`project_dir` that is a directory on its host. It then arms the fiber in one
+(`force` or `ad_hoc`) runs every check before a session is cut or a document
+written: a `project_dir` the block declares must be a directory on the owning
+host, and a block that declares none starts its worker in the fiber's felt
+store, as an autonomous dispatch does. It then arms the fiber in one
 write — re-arming a closed or parked role, or reopening a closed fiber with
 `shuttle reopen` — cuts any open session for a fresh start, and spawns. A start
 that cannot arm its fiber answers **422** `{dispatched: false, reason:
 "arm_refused", fiber_id, host, message, needs?}`: `message` is the refusal (the
 Shuttle CLI's own words when the CLI refused), `host` is the owning daemon,
 where any command the message names has to run, and `needs: "project_dir"`
-says the directory is the problem: the block has none, or the one declared or
-confirmed is not a directory there. Resend with `project_dir`, a directory a
+says the directory is the problem: the one declared or confirmed is not a
+directory there. Resend with `project_dir`, a directory a
 human confirmed: the daemon resolves it with `shuttle resolve-dir`, then saves
 it and arms the fiber in the same write (`shuttle reopen --project-dir`), and
 the worker starts in the directory the CLI saved.

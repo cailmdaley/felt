@@ -516,60 +516,74 @@ func TestShuttleResume_RefusesClosed(t *testing.T) {
 	}
 }
 
-// TestShuttleResume_RequiresProjectDir checks that resuming a draft requires
-// the worker directory and that resume --project-dir sets it while arming.
-func TestShuttleResume_RequiresProjectDir(t *testing.T) {
+// TestShuttleResume_WithoutProjectDir checks that a draft installed without a
+// worker directory arms as it is (its worker starts in the felt store), and
+// that resume --project-dir sets one while arming.
+func TestShuttleResume_WithoutProjectDir(t *testing.T) {
 	t.Parallel()
 	env := testEnv(t)
 	dir, storage := newStore(t)
-	if err := storage.Write(&felt.Felt{ID: "draft", Name: "Draft"}); err != nil {
-		t.Fatalf("write draft: %v", err)
-	}
-	if out, err := runIn(t, env, dir, "install", "draft", "--disabled"); err != nil {
-		t.Fatalf("install --disabled: %v\n%s", err, out)
+	for _, id := range []string{"bare", "dir"} {
+		if err := storage.Write(&felt.Felt{ID: id, Name: id}); err != nil {
+			t.Fatalf("write draft: %v", err)
+		}
+		if out, err := runIn(t, env, dir, "install", id, "--disabled"); err != nil {
+			t.Fatalf("install --disabled: %v\n%s", err, out)
+		}
 	}
 
-	_, err := runIn(t, env, dir, "resume", "draft")
-	if err == nil || !strings.Contains(err.Error(), "shuttle resume draft --project-dir") {
-		t.Fatalf("resume without project_dir: err=%v, want a refusal naming --project-dir", err)
+	if out, err := runIn(t, env, dir, "resume", "bare", "--local"); err != nil {
+		t.Fatalf("resume without project_dir: %v\n%s", err, out)
 	}
-	if got := mustRead(t, storage, "draft").Status; got != felt.StatusOpen {
-		t.Fatalf("refused resume changed status to %q", got)
+	f := mustRead(t, storage, "bare")
+	b, _, err := shuttle.BlockOf(f)
+	if err != nil || f.Status != felt.StatusActive || b.ProjectDir != "" {
+		t.Fatalf("after resume: status=%q block=%#v err=%v", f.Status, b, err)
 	}
 
 	work := t.TempDir()
-	if out, err := runIn(t, env, dir, "resume", "draft", "--project-dir", work); err != nil {
+	if out, err := runIn(t, env, dir, "resume", "dir", "--project-dir", work); err != nil {
 		t.Fatalf("resume --project-dir: %v\n%s", err, out)
 	}
-	f := mustRead(t, storage, "draft")
-	b, _, err := shuttle.BlockOf(f)
+	f = mustRead(t, storage, "dir")
+	b, _, err = shuttle.BlockOf(f)
 	if err != nil || f.Status != felt.StatusActive || b.ProjectDir != work {
 		t.Fatalf("after resume --project-dir: status=%q block=%#v err=%v", f.Status, b, err)
 	}
 }
 
-// TestShuttleReopen_RequiresProjectDir checks that reopen requires a worker
-// directory when it makes a closed fiber dispatchable.
-func TestShuttleReopen_RequiresProjectDir(t *testing.T) {
+// TestShuttleReopen_WithoutProjectDir checks that reopen arms a closed block
+// without a worker directory as it is, that --project-dir sets one, and that
+// a --project-dir that is not a directory refuses before anything is written.
+func TestShuttleReopen_WithoutProjectDir(t *testing.T) {
 	t.Parallel()
 	env := testEnv(t)
 	dir, storage := newStore(t)
-	seedShuttleRole(t, storage, "old", felt.StatusClosed, map[string]any{"kind": "oneshot", "agent": "claude-opus"}, nil)
-
-	_, err := runIn(t, env, dir, "reopen", "old")
-	if err == nil || !strings.Contains(err.Error(), "shuttle reopen old --project-dir <dir>") {
-		t.Fatalf("reopen without project_dir: err=%v, want a refusal naming --project-dir", err)
+	for _, id := range []string{"bare", "dir"} {
+		seedShuttleRole(t, storage, id, felt.StatusClosed, map[string]any{"kind": "oneshot", "agent": "claude-opus"}, nil)
 	}
-	if got := mustRead(t, storage, "old").Status; got != felt.StatusClosed {
-		t.Fatalf("refused reopen changed status to %q", got)
+
+	if out, err := runIn(t, env, dir, "reopen", "bare", "--local"); err != nil {
+		t.Fatalf("reopen without project_dir: %v\n%s", err, out)
+	}
+	f := mustRead(t, storage, "bare")
+	b, _, err := shuttle.BlockOf(f)
+	if err != nil || f.Status != felt.StatusActive || b.ProjectDir != "" {
+		t.Fatalf("after reopen: status=%q block=%#v err=%v", f.Status, b, err)
 	}
 
 	work := t.TempDir()
-	if out, err := runIn(t, env, dir, "reopen", "old", "--project-dir", work); err != nil {
+	if _, err := runIn(t, env, dir, "reopen", "dir", "--project-dir", filepath.Join(work, "missing"), "--local"); err == nil {
+		t.Fatal("reopen --project-dir <missing> must refuse")
+	}
+	if got := mustRead(t, storage, "dir").Status; got != felt.StatusClosed {
+		t.Fatalf("refused reopen changed status to %q", got)
+	}
+	if out, err := runIn(t, env, dir, "reopen", "dir", "--project-dir", work, "--local"); err != nil {
 		t.Fatalf("reopen --project-dir: %v\n%s", err, out)
 	}
-	f := mustRead(t, storage, "old")
-	b, _, err := shuttle.BlockOf(f)
+	f = mustRead(t, storage, "dir")
+	b, _, err = shuttle.BlockOf(f)
 	if err != nil || f.Status != felt.StatusActive || b.ProjectDir != work {
 		t.Fatalf("after reopen --project-dir: status=%q block=%#v err=%v", f.Status, b, err)
 	}

@@ -4126,8 +4126,8 @@ defmodule Shuttle.Poller do
   # The declared `project_dir`, expanded. PURE — `Path.expand/1` and nothing
   # else, so it costs nothing to call for any fiber on any tick. Whether the
   # directory EXISTS is `project_dir_for_dispatch/1`'s question, asked once, at
-  # the dispatch. An absent/empty project_dir is governed by install-time
-  # validation (armed installs must carry one), not re-litigated here.
+  # the dispatch. An absent/empty project_dir is nil: the worker starts in the
+  # fiber's owning felt store.
   defp declared_project_dir(shuttle) when is_map(shuttle) do
     case Map.get(shuttle, "project_dir") do
       dir when is_binary(dir) and dir != "" -> Shuttle.Env.expand(dir)
@@ -4154,9 +4154,8 @@ defmodule Shuttle.Poller do
   # not a syscall. Here the spawn would raise it anyway.
   #
   # Returns `{:ok, work_dir}` — the declared `project_dir` when it exists here,
-  # else `nil`, meaning an autonomous worker starts in the fiber's owning felt
-  # store (a forced start has already refused a block without one, see
-  # `prepare_forced_start/5`). A declared `project_dir` must exist on THIS host:
+  # else `nil` for a block that declares none, meaning the worker starts in the
+  # fiber's owning felt store. A declared `project_dir` must exist on THIS host:
   # present-but-missing means the checkout lives on another machine, and the
   # dispatch refuses with `:project_dir_missing` rather than downgrading the
   # worker's cwd to a felt store.
@@ -4667,13 +4666,13 @@ defmodule Shuttle.Poller do
   # any document is written, then arms the fiber in a single write:
   #
   #   1. eligibility (host ownership);
-  #   2. the directory, which a worker never goes without — a forced start never
-  #      runs in the felt store:
+  #   2. the directory:
   #        * a directory the human confirmed is resolved by
   #          `shuttle resolve-dir`, which expands `$VARS` and `~` as
   #          `--project-dir` does and writes nothing;
-  #        * otherwise the block's `project_dir` must be declared and be a
-  #          directory on this host;
+  #        * otherwise a `project_dir` the block declares must be a directory
+  #          on this host; a block that declares none starts its worker in the
+  #          fiber's owning felt store, as an autonomous dispatch does;
   #   3. the arm: a confirmed directory rides `shuttle reopen --project-dir` —
   #      the same raw input `resolve-dir` checked, so the CLI expands it to the
   #      same path — which saves it and arms the fiber in one write. Without
@@ -4685,8 +4684,10 @@ defmodule Shuttle.Poller do
   #      while that worker runs and after it ends.
   #
   # A refusal is `{:arm_refused, %{message, needs}}`. `needs: "project_dir"` is
-  # set only from the directory checks in step 2, which the daemon made itself;
-  # a refused arm write carries the CLI's own words and asks for nothing.
+  # set only from the directory checks in step 2 (a confirmed directory
+  # `resolve-dir` refuses, or a declared one missing here), which the daemon
+  # made itself; a refused arm write carries the CLI's own words and asks for
+  # nothing.
   #
   # The fiber the dispatch then reads is fetched afresh, so the worker's cwd is
   # the `project_dir` the CLI saved.
@@ -4762,12 +4763,7 @@ defmodule Shuttle.Poller do
       {nil, nil} ->
         case declared_project_dir(Map.get(fiber, "shuttle")) do
           nil ->
-            arm_refused(
-              fiber_id,
-              "#{fiber_id} has no project_dir in its shuttle: block, and a worker never " <>
-                "starts in the felt store. Choose the directory it works in.",
-              "project_dir"
-            )
+            {:ok, :declared}
 
           dir ->
             if Shuttle.FS.dir?(dir),
@@ -4862,8 +4858,8 @@ defmodule Shuttle.Poller do
             else: state
 
         # The project_dir is the worker's cwd, so it loads that project's
-        # CLAUDE.md; an autonomous worker without one starts in its felt store
-        # (a forced start refused that case in `prepare_forced_start/5`).
+        # CLAUDE.md; a worker whose block declares none starts in its felt
+        # store.
         # A resumed conversation runs where its transcript was filed (`:work_dir`),
         # the only directory its harness finds it from.
         felt_store = owning_store(fiber_id, state)

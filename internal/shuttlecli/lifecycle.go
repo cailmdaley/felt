@@ -411,11 +411,12 @@ takes this host's version before resuming. An owner without the fiber has it
 created from this host's armed copy: a draft (status: open) moves there, and
 any other copy stays here as well.
 
-Arming needs what an armed install needs: an agent the registry resolves and a
-project_dir. A draft installed without one is refused; --project-dir sets it
-(an existing directory on the owning host, stored absolute) and arms in one step.`,
+Arming needs an agent the registry resolves. --project-dir sets the worker's
+directory (an existing directory on the owning host, stored absolute) in the
+same step; a block without one arms as it is, and its worker starts in the
+felt store.`,
 		Example: `  shuttle resume analysis/scratch
-  shuttle resume analysis/scratch --project-dir "$PWD"   # a draft installed without one`,
+  shuttle resume analysis/scratch --project-dir "$PWD"   # and set the worker's directory`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !resumeLocal && !cmd.Flags().Changed("project-dir") {
@@ -458,7 +459,7 @@ project_dir. A draft installed without one is refused; --project-dir sets it
 							return fmt.Errorf("fiber %s has status: closed; use 'shuttle reopen %s' to clear verdict fields and arm it", args[0], args[0])
 						}
 						draft := f.Status == felt.StatusOpen
-						if err := a.checkArmable(args[0], "resume", block); err != nil {
+						if err := a.checkArmable(block); err != nil {
 							return err
 						}
 						if err := unclose(f, felt.StatusActive); err != nil {
@@ -500,7 +501,7 @@ project_dir. A draft installed without one is refused; --project-dir sets it
 				return nil
 			}
 
-			if err := a.checkArmable(args[0], "resume", block); err != nil {
+			if err := a.checkArmable(block); err != nil {
 				return err
 			}
 			if err := clearBlockedOn(f); err != nil {
@@ -538,7 +539,7 @@ project_dir. A draft installed without one is refused; --project-dir sets it
 			return nil
 		},
 	}
-	resumeCmd.Flags().StringVar(&resumeProjectDir, "project-dir", "", "Set the worker cwd before arming (required when the block has none); remote paths are validated on the owner")
+	resumeCmd.Flags().StringVar(&resumeProjectDir, "project-dir", "", "Set the worker cwd before arming (without one the worker starts in the felt store); remote paths are validated on the owner")
 	resumeCmd.Flags().BoolVar(&resumeLocal, "local", false, localFlagUsage)
 	resumeCmd.Flags().BoolVar(&resumeCarry, "carry", false, carryFlagUsage)
 	return resumeCmd
@@ -657,19 +658,11 @@ func (a *app) routeLifecycle(cmd *cobra.Command, verb, query string, qualifies f
 }
 
 // checkArmable is the arming gate: every verb that makes a fiber dispatchable
-// (resume, reopen, accept) holds the block to what an armed
-// install requires. It needs a project_dir — without one the daemon still
-// dispatches the fiber but starts its worker in the felt store instead of the
-// checkout the work belongs to, the fallback an armed install never takes —
-// and an agent the registry resolves, so a retired id (kept on closed fibers
-// as history — content edits never check it) is refused with the registry's
-// list rather than failing later inside the daemon. verb is the lifecycle
-// verb that arms this fiber from where it stands, which the refusal names with
-// the --project-dir that satisfies it.
-func (a *app) checkArmable(fiberID, verb string, block *shuttle.Block) error {
-	if strings.TrimSpace(block.ProjectDir) == "" {
-		return fmt.Errorf("cannot arm %s: its shuttle: block has no project_dir (set it as you arm it: shuttle %s %s --project-dir <dir>)", fiberID, verb, fiberID)
-	}
+// (resume, reopen) needs an agent the registry resolves, so a retired id (kept
+// on closed fibers as history — content edits never check it) is refused with
+// the registry's list rather than failing later inside the daemon. A block
+// without a project_dir arms as it is: its worker starts in the felt store.
+func (a *app) checkArmable(block *shuttle.Block) error {
 	reg, err := shuttle.LoadAgentRegistry(a.env)
 	if err != nil {
 		return err
@@ -688,8 +681,7 @@ func (a *app) checkArmable(fiberID, verb string, block *shuttle.Block) error {
 }
 
 // setProjectDirFlag applies an arming verb's --project-dir, when given, to
-// f's shuttle: block and to block, so the arming gate reads the block as it
-// will be written.
+// f's shuttle: block and to block.
 func (a *app) setProjectDirFlag(cmd *cobra.Command, raw string, f *felt.Felt, block *shuttle.Block) error {
 	if !cmd.Flags().Changed("project-dir") {
 		return nil
@@ -1136,9 +1128,10 @@ fresh worker there. --message and --message-file
 supply the launch directive (the From User prompt block) on that route. On the
 owning host, reopen arms the fiber for the daemon to dispatch.
 
-Arming needs what an armed install needs: an agent the registry resolves and a
-project_dir. A block without one is refused; --project-dir sets it (an existing
-directory on the owning host for remote fibers) in the same step.
+Arming needs an agent the registry resolves. --project-dir sets the worker's
+directory (an existing directory on the owning host for remote fibers) in the
+same step; a block without one arms as it is, and its worker starts in the
+felt store.
 
 With --as-draft, sets status = open instead: the card reopens as a PAUSED DRAFT
 — visible on the board, never auto-dispatched.`,
@@ -1182,7 +1175,7 @@ With --as-draft, sets status = open instead: the card reopens as a PAUSED DRAFT
 			if reopenAsDraft {
 				status = felt.StatusOpen
 			} else if owner == "" {
-				if err := a.checkArmable(args[0], "reopen", block); err != nil {
+				if err := a.checkArmable(block); err != nil {
 					return err
 				}
 			}
@@ -1237,7 +1230,7 @@ With --as-draft, sets status = open instead: the card reopens as a PAUSED DRAFT
 		},
 	}
 	reopenCmd.Flags().BoolVar(&reopenAsDraft, "as-draft", false, "reopen to status: open (a paused draft, not auto-dispatched) instead of status: active")
-	reopenCmd.Flags().StringVar(&reopenProjectDir, "project-dir", "", "Set the worker cwd as it reopens (required to arm when the block has none)")
+	reopenCmd.Flags().StringVar(&reopenProjectDir, "project-dir", "", "Set the worker cwd as it reopens (without one the worker starts in the felt store)")
 	reopenCmd.Flags().StringVar(&reopenMessage, "message", "", "Launch directive for a remote worker (the From User prompt block)")
 	reopenCmd.Flags().StringVar(&reopenMessageFile, "message-file", "", "Read the launch directive from a file, or - for stdin")
 	reopenCmd.Flags().Bool("local", false, localFlagUsage)

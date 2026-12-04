@@ -79,8 +79,8 @@ With a fiber, prints the block's key fields, any running worker, and whether
 it is eligible for dispatch, naming the verb that would make it so when it is
 not. Eligibility is status active and a host: the owning host's daemon
 dispatches it — this one only when the host is this machine's (shuttle
-host). A block without a project_dir is eligible, but its worker starts in the
-felt store and no verb arms it again until it has one; the verdict says so.
+host). A block without a project_dir is eligible and its worker starts in the
+felt store; the verdict says so and names the verb that sets one.
 The daemon's boot quarantine can still hold an eligible fiber until
 'shuttle daemon release'; that is the daemon's to report.
 
@@ -344,9 +344,7 @@ func (a *app) runStatusOneFiber(query string) error {
 		snapshot := a.ownerSnapshot(composite, block.Host)
 		if snapshot == nil {
 			assessment = fmt.Sprintf("→ Armed; owner %s dispatch hold unknown (daemon unreachable or state unavailable).", block.Host)
-			if strings.TrimSpace(block.ProjectDir) == "" {
-				assessment += fmt.Sprintf(" The block has no project_dir, so its worker starts in the felt store; `shuttle resume %s --project-dir <dir>` sets one.", f.ID)
-			}
+			assessment += projectDirNote(f, block)
 		} else if held := snapshot.pending(f.ID, f.UID); held != nil {
 			assessment = fmt.Sprintf("→ Held on %s: %s%s.", block.Host, held.Reason, held.since())
 			if strings.HasPrefix(held.Reason, "boot quarantine") {
@@ -442,21 +440,31 @@ func (a *app) runStatusOneFiber(query string) error {
 // dispatchAssessment renders the one line a single-fiber report is really for:
 // where the board files the fiber (its Desk column, as --json reports it),
 // whether it is eligible for dispatch and on which host, and the verb that
-// changes the answer when it is not. A block
-// without a project_dir still dispatches — its worker starts in the felt
-// store — but no verb arms it again until it has one, so every call named
-// here carries the --project-dir it would need.
+// changes the answer when it is not. A block without a project_dir dispatches
+// and arms like any other, with its worker in the felt store; the line ends by
+// saying so.
 func (a *app) dispatchAssessment(f *felt.Felt, block *shuttle.Block, column, until string) string {
-	noProjectDir := strings.TrimSpace(block.ProjectDir) == ""
+	return a.lifecycleAssessment(f, block, column, until) + projectDirNote(f, block)
+}
+
+// projectDirNote is the sentence a verdict carries for a block without a
+// project_dir, else "".
+func projectDirNote(f *felt.Felt, block *shuttle.Block) string {
+	if strings.TrimSpace(block.ProjectDir) != "" {
+		return ""
+	}
+	return fmt.Sprintf(" The block has no project_dir, so its worker starts in the felt store; `shuttle set-agent %s --project-dir <dir>` sets one.", f.ID)
+}
+
+// lifecycleAssessment is dispatchAssessment's verdict from the fiber's status
+// and column alone.
+func (a *app) lifecycleAssessment(f *felt.Felt, block *shuttle.Block, column, until string) string {
 	arm := func(verb string) string {
-		if noProjectDir {
-			return fmt.Sprintf("shuttle %s %s --project-dir <dir>", verb, f.ID)
-		}
 		return fmt.Sprintf("shuttle %s %s", verb, f.ID)
 	}
 	switch f.Status {
 	case felt.StatusActive:
-		return a.armedAssessment(f, block, column, arm, noProjectDir)
+		return a.armedAssessment(f, block, column)
 	case felt.StatusClosed:
 		switch column {
 		case "tempered", "discarded":
@@ -496,7 +504,7 @@ func (a *app) dispatchAssessment(f *felt.Felt, block *shuttle.Block, column, unt
 // armedAssessment is dispatchAssessment for an armed fiber: its column (in
 // flight, a standing constitution resting between firings, or a standing seat
 // at rest), then which daemon may dispatch it.
-func (a *app) armedAssessment(f *felt.Felt, block *shuttle.Block, column string, arm func(string) string, noProjectDir bool) string {
+func (a *app) armedAssessment(f *felt.Felt, block *shuttle.Block, column string) string {
 	lead := "Armed"
 	switch column {
 	case "resting":
@@ -505,21 +513,16 @@ func (a *app) armedAssessment(f *felt.Felt, block *shuttle.Block, column string,
 		lead = "Seat at rest, armed"
 	}
 	own, _ := a.resolveOwnHost("")
-	var verdict string
 	switch {
 	case !isSessionULID(f.UID):
 		return fmt.Sprintf("→ %s, but the fiber has no intrinsic id, or its id is not an uppercase ULID — every daemon refuses to dispatch it (a worker's tmux session is <leaf>-<id>-shuttle). Run `felt backfill-ids` or add an `id:` (ULID) to its frontmatter.", lead)
 	case block.Host == "":
 		return fmt.Sprintf("→ %s, but the block has no host — no daemon will dispatch it. Reinstall it with `shuttle uninstall` then install / repeat / pin, which stamp this host.", lead)
 	case block.Host != own:
-		verdict = fmt.Sprintf("→ %s; owned by host %s — eligible for dispatch on that host's daemon, not this one (%s).", lead, block.Host, own)
+		return fmt.Sprintf("→ %s; owned by host %s — eligible for dispatch on that host's daemon, not this one (%s).", lead, block.Host, own)
 	default:
-		verdict = fmt.Sprintf("→ %s; eligible for dispatch on this host (%s) at the daemon's next poll, unless its boot quarantine is holding launches (`shuttle daemon release`).", lead, own)
+		return fmt.Sprintf("→ %s; eligible for dispatch on this host (%s) at the daemon's next poll, unless its boot quarantine is holding launches (`shuttle daemon release`).", lead, own)
 	}
-	if noProjectDir {
-		verdict += fmt.Sprintf(" The block has no project_dir, so its worker starts in the felt store; `%s` sets one.", arm("resume"))
-	}
-	return verdict
 }
 
 // columnTitle is a verdict column's name as the board titles it.

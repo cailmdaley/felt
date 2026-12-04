@@ -30,9 +30,11 @@ first worker never starts while nothing appears to be wrong.
 shuttle daemon release
 ```
 
-**A worker needs `project_dir`, `host`, and `active`.** You set these three
-gates by hand on the fiber's `shuttle:` block. All three fail quietly, by simply
-not dispatching. `host` is strict: absent or empty leaves the fiber unowned and
+**A worker needs `host` and `active`.** You set these two gates by hand on
+the fiber's `shuttle:` block, and both fail quietly, by simply not
+dispatching. `project_dir` is where the worker starts: a block without one
+starts its worker in the felt store, and a declared one missing on the owning
+host refuses the dispatch. `host` is strict: absent or empty leaves the fiber unowned and
 ineligible on *every* daemon. shuttle offers no `"local"` default and no
 wildcard. The host id is what `shuttle host` reports: `SHUTTLE_HOST`,
 else the file `~/.shuttle/host` (override the path with `SHUTTLE_HOST_FILE`),

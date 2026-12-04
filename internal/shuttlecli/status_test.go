@@ -523,7 +523,15 @@ func TestShuttleStatus_SingleFiber(t *testing.T) {
 			status:       felt.StatusActive,
 			own:          "testhost",
 			noProjectDir: true,
-			want:         []string{"owner testhost dispatch hold unknown", "no project_dir, so its worker starts in the felt store", "shuttle resume role --project-dir <dir>"},
+			want:         []string{"owner testhost dispatch hold unknown", "no project_dir, so its worker starts in the felt store", "shuttle set-agent role --project-dir <dir>"},
+		},
+		{
+			// A block without a project_dir arms with the bare verb.
+			name:         "closed, no project_dir",
+			status:       felt.StatusClosed,
+			own:          "testhost",
+			noProjectDir: true,
+			want:         []string{"`shuttle reopen role` resumes the schedule", "no project_dir, so its worker starts in the felt store", "shuttle set-agent role --project-dir <dir>"},
 		},
 		{
 			name:     "closed never-run draft",

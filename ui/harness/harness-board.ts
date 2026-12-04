@@ -234,7 +234,7 @@ const ULID = {
   shearSprint: '01KVBRCT7PR65YT85512Z689Y9',
   rentreePush: '01KVBRDV8QS76ZV96623Z790Z0',
   summerSchool: '01KVBREW9RT870W07734Z801Z1',
-  bareFollowUp: '01KVBRFX0SV981X18845Z912Z2',
+  strandedFollowUp: '01KVBRFX0SV981X18845Z912Z2',
 } as const
 
 /** The tmux session a Shuttle worker on this fiber runs in — the real
@@ -586,9 +586,10 @@ const LEGACY_SURFACE_CONVERSATION = fiber({
   shuttle: shuttleBlock(),
 })
 
-/** The follow-up whose start the mock daemon refuses for want of a
- *  project_dir (see the `/api/v1/dispatch` stub). */
-const BARE_FOLLOW_UP = 'work/spt3g_papers/bmodes-2d/run/new-mask'
+/** The follow-up whose start the mock daemon refuses: its declared
+ *  project_dir is not a directory on its host (see the `/api/v1/dispatch` stub). */
+const STRANDED_FOLLOW_UP = 'work/spt3g_papers/bmodes-2d/run/new-mask'
+const STRANDED_FOLLOW_UP_DIR = '/scratch/spt3g/bmodes-2d'
 
 /** One live worker per turn state: slug, name, runtime overrides, outstanding ask. */
 const TURN_FIXTURES: ReadonlyArray<readonly [string, string, Record<string, unknown>, string?]> = [
@@ -742,18 +743,18 @@ const MOCK_FEED = {
     }),
     ...AWAITING.map(fiber),
     // A closed follow-up a worker filed by hand under the null-test run, owned
-    // by the same remote host: its block names no project_dir, so starting it
-    // is refused until a human confirms one — the board suggests the run's.
+    // by the same remote host: its block names a checkout from another
+    // machine, so starting it is refused until a human confirms a directory.
     {
       ...fiber({
-        id: BARE_FOLLOW_UP,
-        uid: ULID.bareFollowUp,
+        id: STRANDED_FOLLOW_UP,
+        uid: ULID.strandedFollowUp,
         name: 'Re-run the null tests on the new mask',
         status: 'closed',
         outcome: 'Filed by the null-test worker; never started.',
         tags: ['spt3g'],
         closed_at: iso(-2 * 3_600_000),
-        shuttle: { kind: 'oneshot', host: FOREIGN_HOST } as MockFiber['shuttle'],
+        shuttle: { kind: 'oneshot', host: FOREIGN_HOST, project_dir: STRANDED_FOLLOW_UP_DIR } as MockFiber['shuttle'],
       }),
       origin: FOREIGN_HOST,
     },
@@ -1510,18 +1511,16 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 
   // Any write (transition/felt-edit/dispatch) the user might trigger — swallow
   // it with a benign OK so the offline harness doesn't error on a click.
-  // A start of the hand-filed follow-up: refused the way its owner's
-  // `shuttle reopen` refuses it, until the board sends a confirmed directory.
-  if (url.endsWith('/api/v1/dispatch') && body().fiber_id === BARE_FOLLOW_UP && !body().project_dir) {
+  // A start of the hand-filed follow-up: refused the way its owner refuses a
+  // declared directory it does not have, until the board sends a confirmed one.
+  if (url.endsWith('/api/v1/dispatch') && body().fiber_id === STRANDED_FOLLOW_UP && !body().project_dir) {
     return json({
       dispatched: false,
       reason: 'arm_refused',
-      fiber_id: BARE_FOLLOW_UP,
+      fiber_id: STRANDED_FOLLOW_UP,
       host: FOREIGN_HOST,
       needs: 'project_dir',
-      message:
-        `cannot arm ${BARE_FOLLOW_UP}: its shuttle: block has no project_dir ` +
-        `(set it as you arm it: shuttle reopen ${BARE_FOLLOW_UP} --project-dir <dir>)`,
+      message: `${STRANDED_FOLLOW_UP}'s project_dir ${STRANDED_FOLLOW_UP_DIR} is not a directory on this host.`,
     }, 422)
   }
   if (url.includes('/api/v1/map/terrain')) {

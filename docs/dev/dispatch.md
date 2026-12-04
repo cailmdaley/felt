@@ -28,11 +28,13 @@ The operator-facing lifecycle is in [Lifecycle](../shuttle/lifecycle.md).
   touch is a dialog on someone's screen, not a syscall. A fiber the poller
   merely looks at each tick — parked, closed, or refused — is never touched,
   however long it sits there.
-- **A missing `project_dir` refuses the dispatch.** Present-but-missing means
-  the checkout lives on another machine, so the fiber is refused with
-  `{:project_dir_missing, dir}` rather than having its worker silently
-  downgraded to a felt store as its cwd. A force-dispatch skips the check like
-  every other non-force gate. The refusal is recorded as a dispatch failure, so
+- **A declared `project_dir` missing on this host refuses the dispatch.**
+  Present-but-missing means the checkout lives on another machine, so the
+  fiber is refused with `{:project_dir_missing, dir}` rather than having its
+  worker silently downgraded to a felt store as its cwd; a forced start refuses
+  it too, with `arm_refused` and `needs: "project_dir"`. A block that declares
+  no `project_dir` dispatches, autonomously or forced, with its owning felt
+  store as the worker's cwd. The refusal is recorded as a dispatch failure, so
   the fiber appears in the snapshot's `blocked` list with its reason instead of
   vanishing from the board, and a successful dispatch clears the row. It also
   rides the preflight cooldown (`@preflight_cooldown_ms`, 5 minutes): a

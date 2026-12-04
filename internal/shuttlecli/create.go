@@ -119,8 +119,8 @@ schedule, set-model / set-agent for the agent, uninstall to start over).`,
 			}
 			// An armed install requires a cwd. A draft does not — but an explicitly
 			// passed one is still honored (the board's Promote button installs
-			// --disabled WITH a project_dir): arming later refuses a block
-			// without one.
+			// --disabled WITH a project_dir). A draft armed later without one
+			// starts its worker in the felt store.
 			if !installDisabled || cmd.Flags().Changed("project-dir") {
 				projectDir, perr := a.resolveThreadProjectDir(cmd, args, host, installProjectDir)
 				if perr != nil {

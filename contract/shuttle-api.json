@@ -813,7 +813,7 @@
     "/dispatch": {
       "post": {
         "summary": "Launch or resume a fiber’s worker.",
-        "description": "Requests a launch of the constitution's worker now, on its owning host. The fiber is named by fiber_id (not fiber as on /lifecycle). Without force or ad_hoc the fiber must be eligible as for an autonomous dispatch; with either, only host ownership is checked. No flag supplies a missing project directory: a forced start of a block without one answers 422 arm_refused with needs project_dir, and is retried with project_dir. resume_mode chooses previous or fresh context; user_message and images ride the launch. Every response is a JSON object whose dispatched field says whether a worker launched or took the message.",
+        "description": "Requests a launch of the constitution's worker now, on its owning host. The fiber is named by fiber_id (not fiber as on /lifecycle). Without force or ad_hoc the fiber must be eligible as for an autonomous dispatch; with either, only host ownership is checked. A forced start of a block without a project_dir starts its worker in the fiber's felt store; one whose declared project_dir is not a directory on the owner answers 422 arm_refused with needs project_dir, and is retried with project_dir. resume_mode chooses previous or fresh context; user_message and images ride the launch. Every response is a JSON object whose dispatched field says whether a worker launched or took the message.",
         "tags": [
           "core"
         ],

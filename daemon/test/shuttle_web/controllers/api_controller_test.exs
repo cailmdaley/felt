@@ -335,8 +335,8 @@ defmodule ShuttleWeb.APIControllerTest do
     assert body["fiber_id"] == fiber_id
   end
 
-  # A forced start never puts a worker in the felt store. These post the board's
-  # own launch body (force + ad_hoc + fresh) with whatever else a case needs.
+  # These post the board's own launch body (force + ad_hoc + fresh) with
+  # whatever else a case needs.
   defp post_start(fiber_id, extra \\ %{}) do
     body =
       Map.merge(
@@ -376,11 +376,23 @@ defmodule ShuttleWeb.APIControllerTest do
     args |> Enum.drop_while(&(&1 != "-c")) |> Enum.at(1)
   end
 
-  # Every fiber kind a forced start can reach, without a directory this host
-  # can use: none declared, one confirmed that is not here, a blank one, or a
-  # declared one missing here. Each asks for a project_dir before any write:
-  # no reopen, no re-arm, no agent pick, no worker.
-  test "a forced start without a usable project_dir asks for one before any write" do
+  defp spawn_dir(fiber_id) do
+    session = FiberUid.session(fiber_id)
+
+    {"tmux", args} =
+      Enum.find(MockRunner.commands(), fn
+        {"tmux", ["new-session" | args]} -> session in args
+        _ -> false
+      end)
+
+    args |> Enum.drop_while(&(&1 != "-c")) |> Enum.at(1)
+  end
+
+  # Every fiber kind a forced start can reach whose block declares no
+  # directory, with no directory confirmed (a blank one counts as none): each
+  # arms and starts its worker in its felt store, as an autonomous dispatch
+  # does.
+  test "a forced start of a block without a project_dir starts its worker in the felt store" do
     closed = %{"status" => "closed", "closed-at" => "2026-09-29T10:00:00Z", "tempered" => false}
     bare_oneshot = "kind: oneshot\nproject_dir: \"\"\n"
 
@@ -393,14 +405,34 @@ defmodule ShuttleWeb.APIControllerTest do
     """
 
     rows = [
-      {"tests/api-start-no-dir", closed, bare_oneshot, %{}, "no project_dir"},
-      {"tests/api-start-bad-dir", closed, bare_oneshot,
+      {"tests/api-start-no-dir", closed, bare_oneshot, %{}},
+      {"tests/api-start-blank-dir", closed, bare_oneshot, %{"project_dir" => "   "}},
+      {"tests/api-standing-no-dir", closed, standing, %{}},
+      {"tests/api-open-no-dir", %{"status" => "open"}, bare_oneshot, %{}}
+    ]
+
+    for {fiber_id, fields, block, extra} <- rows do
+      fiber = make_fiber(fiber_id, fields)
+      MockRunner.set_fiber(fiber_id, fiber)
+      MockRunner.set_shuttle(fiber_id, block, fiber["status"])
+
+      assert {200, %{"dispatched" => true}} = post_start(fiber_id, extra), fiber_id
+      assert MockRunner.fiber(fiber_id)["status"] == "active", fiber_id
+      assert spawn_dir(fiber_id) == MockRunner.felt_root(), fiber_id
+    end
+
+    assert shuttle_calls("resolve-dir") == []
+  end
+
+  # A directory this host cannot use — one confirmed that is not here, or one
+  # declared that is missing here — asks for a project_dir before any write:
+  # no reopen, no re-arm, no agent pick, no worker.
+  test "a forced start with an unusable project_dir asks for one before any write" do
+    closed = %{"status" => "closed", "closed-at" => "2026-09-29T10:00:00Z", "tempered" => false}
+
+    rows = [
+      {"tests/api-start-bad-dir", closed, "kind: oneshot\nproject_dir: \"\"\n",
        %{"project_dir" => "/nonexistent/checkout"}, "no such file or directory"},
-      {"tests/api-start-blank-dir", closed, bare_oneshot, %{"project_dir" => "   "},
-       "no project_dir"},
-      {"tests/api-standing-no-dir", closed, standing, %{}, "no project_dir"},
-      {"tests/api-open-no-dir", %{"status" => "open"}, "kind: oneshot\nproject_dir: \"\"\n", %{},
-       "no project_dir"},
       {"tests/api-start-missing-dir", %{}, "kind: oneshot\nproject_dir: /nonexistent/elsewhere\n",
        %{}, "/nonexistent/elsewhere"}
     ]

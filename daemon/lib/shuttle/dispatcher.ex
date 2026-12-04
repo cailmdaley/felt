@@ -20,9 +20,9 @@ defmodule Shuttle.Dispatcher do
 
   @typedoc """
   Why a forced start could not arm its fiber: `message` is the Shuttle CLI's
-  own words (or the daemon's, for a block with no directory), and `needs`
-  names the block field a human must supply before the start can proceed
-  (`"project_dir"`), else `nil`.
+  own words (or the daemon's, for a directory that is not on this host), and
+  `needs` names the block field a human must supply before the start can
+  proceed (`"project_dir"`), else `nil`.
   """
   @type arm_refusal :: %{message: String.t(), needs: String.t() | nil}
 

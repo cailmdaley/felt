@@ -84,10 +84,8 @@ beforeEach(() => {
 })
 afterEach(() => vi.unstubAllGlobals())
 
-// The owner-host refusal that motivated this: a hand-written block, no project_dir.
-const REASON =
-  'cannot arm work/task: its shuttle: block has no project_dir ' +
-  '(set it as you arm it: shuttle reopen work/task --project-dir <dir>)'
+// The owner-host refusal: the block declares a checkout from another machine.
+const REASON = "work/task's project_dir /scratch/elsewhere/checkout is not a directory on this host."
 const refused: DispatchFailureBody = {
   reason: 'arm_refused',
   host: 'owner-host',

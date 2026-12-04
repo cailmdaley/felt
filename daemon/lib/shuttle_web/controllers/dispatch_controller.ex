@@ -28,12 +28,14 @@ defmodule ShuttleWeb.DispatchController do
   forward passes `conn.body_params` verbatim, so they survive owner-routing
   intact.
 
-  A forced start never runs a worker in the felt store. `project_dir` is a
-  directory the human confirmed: the owning daemon resolves it on its host
-  (`shuttle resolve-dir`), then saves it and arms the fiber in one write
-  (`shuttle reopen --project-dir`), and the worker starts in the directory the
-  CLI saved. Nothing supplies a directory on the human's behalf: a forced start
-  of a block without one answers 422 `arm_refused` with `needs: "project_dir"`.
+  `project_dir` is a directory the human confirmed: the owning daemon resolves
+  it on its host (`shuttle resolve-dir`), then saves it and arms the fiber in
+  one write (`shuttle reopen --project-dir`), and the worker starts in the
+  directory the CLI saved. Without one, a forced start uses the block's
+  declared `project_dir`, or, for a block that declares none, starts its worker
+  in the fiber's felt store, as an autonomous dispatch does. A confirmed
+  directory `resolve-dir` refuses, or a declared one that is not a directory on
+  the owning host, answers 422 `arm_refused` with `needs: "project_dir"`.
 
   A remote `shuttle dispatch` carries the caller's copy of the constitution as
   `document` (the raw fiber file text, with `fiber_path` as its address hint),
