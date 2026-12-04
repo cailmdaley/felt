@@ -83,10 +83,10 @@ def test_sync_from_local_index_splits_by_month(tmp_path: Path):
     conn = sqlite3.connect(str(idx))
     conn.executescript(
         """
-        CREATE TABLE files (id INTEGER PRIMARY KEY, path TEXT, harness TEXT, session TEXT, project TEXT);
+        CREATE TABLE files (id INTEGER PRIMARY KEY, path TEXT, harness TEXT, identity TEXT, offset INTEGER, line INTEGER, tail TEXT, session TEXT, project TEXT);
         CREATE TABLE messages (id INTEGER PRIMARY KEY, file_id INTEGER, line INTEGER, timestamp TEXT, role TEXT, text TEXT);
-        INSERT INTO files VALUES (1, '/p/s1.jsonl', 'claude', 'sess-oct', '/work/a');
-        INSERT INTO files VALUES (2, '/p/s2.jsonl', 'codex', 'sess-nov', '/work/b');
+        INSERT INTO files VALUES (1, '/p/s1.jsonl', 'claude', '1:10', 120, 1, 'tail1', 'sess-oct', '/work/a');
+        INSERT INTO files VALUES (2, '/p/s2.jsonl', 'codex', '1:20', 240, 1, 'tail2', 'sess-nov', '/work/b');
         INSERT INTO messages VALUES (1, 1, 1, '2026-10-05T12:00:00Z', 'user', 'october note');
         INSERT INTO messages VALUES (2, 2, 1, '2026-11-05T12:00:00Z', 'user', 'november note');
         """
@@ -95,11 +95,22 @@ def test_sync_from_local_index_splits_by_month(tmp_path: Path):
     conn.close()
 
     drive = FakeDrive(tmp_path / "drive")
+    push_state = tmp_path / "transcript-push-state.json"
     cfg = load_config({"cache_dir": str(tmp_path / "cache"), "drive_quota_project": "proj"})
-    res = sync_from_local_index(cfg, drive, idx, host="laptop-1")
+    res = sync_from_local_index(
+        cfg, drive, idx, host="laptop-1", write_push_state=push_state, push_target="colab"
+    )
     assert res["built_shards"] == 2
     assert res["uploaded_shards"] == 2
+    assert res["push_state_files"] == 2
     assert sorted(drive.manifest["hosts"]["laptop-1"]["shards"].keys()) == ["2026-10", "2026-11"]
+    import json
+    ps = json.loads(push_state.read_text(encoding="utf-8"))
+    assert ps["store_ids"]["colab"] == res["store_id"]
+    assert ps["targets"]["colab"]["/p/s1.jsonl"]["month"] == "2026-10"
+    assert ps["targets"]["colab"]["/p/s2.jsonl"]["offset"] == 240
+    # Staging shards should also be populated so incremental push avoids re-downloading.
+    assert (cfg.staging_dir / "shards" / "laptop-1" / "2026-11.sqlite").exists()
 
 
 def test_backup_raw_transcripts_skips_unchanged(tmp_path: Path):

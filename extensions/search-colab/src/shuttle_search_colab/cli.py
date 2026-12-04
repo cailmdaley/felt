@@ -211,6 +211,12 @@ def main(argv: list[str] | None = None) -> int:
     p_sync.add_argument("--backup-raw", type=Path, help="Also cold-backup raw JSONL transcripts under this dir")
     p_sync.add_argument("--drive-folder", default="", help="Override Drive root folder name")
     p_sync.add_argument("--quota-project", default="", help="Override GCP quota project for Drive API")
+    p_sync.add_argument(
+        "--write-push-state",
+        type=Path,
+        help="Seed Shuttle's transcript-push-state.json after --from-local-index so incremental push skips backfilled rows",
+    )
+    p_sync.add_argument("--target", default="colab", help="Push target key for --write-push-state (default: colab)")
 
     p_reap = sub.add_parser("_reaper", help=argparse.SUPPRESS)
     p_reap.add_argument("--cache-dir", required=True)
@@ -260,7 +266,14 @@ def main(argv: list[str] | None = None) -> int:
             if args.from_store:
                 out["store_sync"] = sync_from_store_dir(cfg, drive, args.from_store, prune=args.prune)
             elif args.from_local_index:
-                out["local_index_sync"] = sync_from_local_index(cfg, drive, args.from_local_index, host)
+                out["local_index_sync"] = sync_from_local_index(
+                    cfg,
+                    drive,
+                    args.from_local_index,
+                    host,
+                    write_push_state=args.write_push_state,
+                    push_target=args.target,
+                )
             if args.backup_raw:
                 out["raw_backup"] = backup_raw_transcripts(cfg, drive, args.backup_raw, host)
             if not out:

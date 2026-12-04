@@ -23,7 +23,9 @@ import gzip
 import json
 import os
 import secrets
+import shutil
 import sqlite3
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -38,6 +40,7 @@ from .shard_schema import (
     file_md5,
     load_manifest_file,
     month_from_timestamp,
+    open_shard_rw,
     save_manifest_file,
     shard_rel_path,
     sqlite_ro_uri,
@@ -275,14 +278,22 @@ def sync_from_store_dir(
                         skipped_count += 1
                         file_id = existing_id
                     else:
+                        t_u0 = time.monotonic()
                         res = drive.upload_shard(
                             host, month, upload_src, existing_file_id=existing_id
                         )
+                        t_u = time.monotonic() - t_u0
                         file_id = res["id"]
                         if res.get("md5Checksum"):
                             md5 = res["md5Checksum"]
                         uploaded_count += 1
                         uploaded_bytes += size_bytes
+                        mb = size_bytes / (1024 * 1024)
+                        sys.stderr.write(
+                            f"[shuttle-search-colab] uploaded {host}/{month}.sqlite "
+                            f"({mb:.1f} MB in {t_u:.1f}s, {mb / max(0.01, t_u):.1f} MB/s)\n"
+                        )
+                        sys.stderr.flush()
 
                 r_shards[month] = {
                     "month": month,
@@ -321,6 +332,7 @@ def sync_from_store_dir(
         save_manifest_file(cfg.manifest_cache_path, remote_manifest)
 
     return {
+        "store_id": remote_manifest.get("store_id", ""),
         "uploaded_shards": uploaded_count,
         "skipped_shards": skipped_count,
         "pruned_shards": pruned_count,
@@ -329,13 +341,41 @@ def sync_from_store_dir(
     }
 
 
+def _write_push_state_checkpoint(
+    push_state_path: Path,
+    target: str,
+    store_id: str,
+    file_states: dict[str, dict[str, Any]],
+) -> None:
+    """Merge backfilled file watermarks into Shuttle's transcript-push-state.json."""
+    doc: dict[str, Any] = {"version": PROTOCOL_VERSION, "store_ids": {}, "targets": {}}
+    if push_state_path.exists():
+        try:
+            loaded = json.loads(push_state_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                doc = loaded
+        except Exception:
+            pass
+    doc.setdefault("version", PROTOCOL_VERSION)
+    store_ids = doc.setdefault("store_ids", {})
+    if store_id:
+        store_ids[target] = store_id
+    targets = doc.setdefault("targets", {})
+    targets[target] = file_states
+    save_manifest_file(push_state_path, doc)
+
+
 def sync_from_local_index(
     cfg: PluginConfig,
     drive: DriveClientProtocol,
     index_path: Path,
     host: str,
+    *,
+    write_push_state: Path | None = None,
+    push_target: str = "colab",
+    populate_staging: bool = True,
 ) -> dict[str, Any]:
-    """Build Protocol v1 monthly shards from a host's transcript-index.sqlite and sync to Drive."""
+    """Stream a host's transcript-index.sqlite into monthly Protocol v1 shards and sync to Drive."""
     validate_host_segment(host)
     if not index_path.exists():
         raise FileNotFoundError(f"local transcript index not found: {index_path}")
@@ -346,72 +386,157 @@ def sync_from_local_index(
 
         src = sqlite3.connect(sqlite_ro_uri(index_path, immutable=False), uri=True, timeout=10.0)
         try:
-            files_rows = src.execute(
-                "SELECT id, path, harness, session, project FROM files WHERE session != ''"
-            ).fetchall()
-            by_month: dict[str, list[dict[str, Any]]] = {}
-            for file_id, path, harness, session, project in files_rows:
-                msg_rows = src.execute(
-                    "SELECT line, timestamp, role, text FROM messages WHERE file_id = ? ORDER BY line, id",
-                    (file_id,),
-                ).fetchall()
-                if not msg_rows:
-                    continue
-                first_ts = next((r[1] for r in msg_rows if r[1]), "")
-                month = month_from_timestamp(first_ts)
-                line_seq: dict[int, int] = {}
-                msgs = []
-                for line, ts, role, text in msg_rows:
-                    seq = line_seq.get(line, 0)
-                    line_seq[line] = seq + 1
-                    msgs.append(
-                        {
-                            "line": int(line),
-                            "seq": seq,
-                            "timestamp": ts or "",
-                            "role": role or "",
-                            "text": text or "",
-                        }
-                    )
-                by_month.setdefault(month, []).append(
-                    {
-                        "mode": "replace",
-                        "path": path,
-                        "session": session,
-                        "harness": harness,
-                        "project": project,
-                        "month": month,
-                        "title": "",
-                        "subagent": "",
-                        "messages": msgs,
-                    }
+            # Inspect available columns on files so minimal test fixtures also work.
+            cols = {r[1] for r in src.execute("PRAGMA table_info(files)").fetchall()}
+            has_checkpoints = {"identity", "tail", "offset", "line"}.issubset(cols)
+            if has_checkpoints:
+                file_sql = (
+                    "SELECT f.id, f.path, f.harness, f.session, f.project, "
+                    "f.identity, f.tail, f.offset, f.line, "
+                    "coalesce((SELECT min(timestamp) FROM messages m WHERE m.file_id=f.id AND m.timestamp!=''), '') "
+                    "FROM files f WHERE f.session != ''"
                 )
+            else:
+                file_sql = (
+                    "SELECT f.id, f.path, f.harness, f.session, f.project, "
+                    "'', '', 0, 0, "
+                    "coalesce((SELECT min(timestamp) FROM messages m WHERE m.file_id=f.id AND m.timestamp!=''), '') "
+                    "FROM files f WHERE f.session != ''"
+                )
+
+            by_month: dict[str, list[tuple[Any, ...]]] = {}
+            for row in src.execute(file_sql).fetchall():
+                month = month_from_timestamp(row[9])
+                by_month.setdefault(month, []).append(row)
+
+            manifest = empty_manifest()
+            hm: dict[str, Any] = {"host": host, "sessions": 0, "messages": 0, "shards": {}}
+            push_file_states: dict[str, dict[str, Any]] = {}
+
+            for month in sorted(by_month.keys()):
+                rows_meta = by_month[month]
+                rel = shard_rel_path(host, month)
+                shard_path = tmp_store / rel
+                dst = open_shard_rw(shard_path)
+                month_msgs = 0
+                try:
+                    dst.execute("PRAGMA synchronous=OFF;")
+                    dst.execute("BEGIN IMMEDIATE")
+                    for file_id, path, harness, session, project, ident, tail, offset, last_line, _ in rows_meta:
+                        msg_rows = src.execute(
+                            "SELECT line, timestamp, role, text FROM messages WHERE file_id = ? ORDER BY line, id",
+                            (file_id,),
+                        ).fetchall()
+                        if not msg_rows:
+                            continue
+                        cur = dst.execute(
+                            "INSERT INTO files(host, path, harness, session, project, title, subagent, updated_at) "
+                            "VALUES(?, ?, ?, ?, ?, '', '', ?)",
+                            (host, path, harness, session, project, now_str),
+                        )
+                        dst_fid = cur.lastrowid
+                        line_seq: dict[int, int] = {}
+                        batch_rows = []
+                        min_ts = ""
+                        max_ts = ""
+                        for ln, ts, role, text in msg_rows:
+                            seq = line_seq.get(ln, 0)
+                            line_seq[ln] = seq + 1
+                            ts_s = ts or ""
+                            if ts_s:
+                                if not min_ts or ts_s < min_ts:
+                                    min_ts = ts_s
+                                if not max_ts or ts_s > max_ts:
+                                    max_ts = ts_s
+                            batch_rows.append((dst_fid, int(ln), seq, ts_s, role or "", text or ""))
+                        dst.executemany(
+                            "INSERT INTO messages(file_id, line, seq, timestamp, role, text) VALUES(?, ?, ?, ?, ?, ?)",
+                            batch_rows,
+                        )
+                        dst.execute(
+                            "UPDATE files SET messages=?, min_timestamp=?, max_timestamp=?, updated_at=? WHERE id=?",
+                            (len(batch_rows), min_ts, max_ts, now_str, dst_fid),
+                        )
+                        month_msgs += len(batch_rows)
+                        if has_checkpoints:
+                            push_file_states[path] = {
+                                "identity": ident,
+                                "tail": tail,
+                                "offset": int(offset),
+                                "last_line": int(last_line),
+                                "session": session,
+                                "harness": harness,
+                                "project": project,
+                                "month": month,
+                                "pushed_at": now_str,
+                            }
+
+                    dst.execute(
+                        "INSERT INTO state(key, value) VALUES('updated_at', ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        (now_str,),
+                    )
+                    sessions_cnt, messages_cnt, s_min, s_max = dst.execute(
+                        "SELECT count(DISTINCT session), coalesce(sum(messages), 0), "
+                        "coalesce(min(CASE WHEN min_timestamp != '' THEN min_timestamp END), ''), "
+                        "coalesce(max(CASE WHEN max_timestamp != '' THEN max_timestamp END), '') "
+                        "FROM files WHERE session != '' AND messages > 0"
+                    ).fetchone()
+                    dst.commit()
+                except Exception:
+                    dst.rollback()
+                    raise
+                finally:
+                    dst.close()
+
+                if int(messages_cnt) == 0:
+                    shard_path.unlink(missing_ok=True)
+                    continue
+
+                hm["shards"][month] = {
+                    "month": month,
+                    "file": rel,
+                    "sessions": int(sessions_cnt),
+                    "messages": int(messages_cnt),
+                    "min_timestamp": s_min or "",
+                    "max_timestamp": s_max or "",
+                    "updated_at": now_str,
+                }
+                sz_mb = shard_path.stat().st_size / (1024 * 1024)
+                sys.stderr.write(
+                    f"[shuttle-search-colab] built {host}/{month}.sqlite "
+                    f"({sz_mb:.1f} MB, {sessions_cnt} sessions, {messages_cnt} messages)\n"
+                )
+                sys.stderr.flush()
+
+                if populate_staging:
+                    stage_dst = cfg.staging_dir / rel
+                    stage_dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(shard_path, stage_dst)
+                    try:
+                        os.chmod(stage_dst, 0o600)
+                    except OSError:
+                        pass
         finally:
             src.close()
 
-        manifest = empty_manifest()
-        hm: dict[str, Any] = {"host": host, "sessions": 0, "messages": 0, "shards": {}}
-        for month, file_entries in sorted(by_month.items()):
-            rel = shard_rel_path(host, month)
-            shard_path = tmp_store / rel
-            summary, _, _, _ = apply_push_to_shard(shard_path, host, now_str, file_entries, [])
-            hm["shards"][month] = {
-                "month": month,
-                "file": rel,
-                "sessions": summary["sessions"],
-                "messages": summary["messages"],
-                "min_timestamp": summary["min_timestamp"],
-                "max_timestamp": summary["max_timestamp"],
-                "updated_at": now_str,
-            }
         _recompute_host_totals(hm, now_str)
         manifest["hosts"][host] = hm
         manifest["updated_at"] = now_str
         save_manifest_file(tmp_store / "manifest.json", manifest)
 
         result = sync_from_store_dir(cfg, drive, tmp_store, prune=False)
-        result["built_shards"] = len(by_month)
+        result["built_shards"] = len(hm["shards"])
         result["host"] = host
+        if write_push_state is not None:
+            _write_push_state_checkpoint(
+                write_push_state,
+                push_target,
+                result.get("store_id", ""),
+                push_file_states,
+            )
+            result["push_state_written"] = str(write_push_state)
+            result["push_state_files"] = len(push_file_states)
         return result
 
 
