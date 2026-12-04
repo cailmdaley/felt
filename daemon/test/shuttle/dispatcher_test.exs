@@ -397,7 +397,7 @@ defmodule Shuttle.DispatcherTest do
               "status" => fiber.status,
               "tags" => fiber.tags,
               "created_at" => "2026-04-28T00:00:00Z",
-              "body" => "",
+              "body" => Map.get(fiber, :body, ""),
               "modified_at" => "2026-04-28T00:00:00Z"
             }
             |> maybe_put("shuttle", fiber.shuttle)
@@ -695,6 +695,111 @@ defmodule Shuttle.DispatcherTest do
     prompt = Dispatcher.render_prompt("tests/haiku")
     refute prompt =~ "Outcome"
     refute prompt =~ "Last session"
+  end
+
+  test "render_prompt nudges trimming only when constitution body exceeds threshold" do
+    small = Dispatcher.render_prompt("tests/haiku", body_bytes: 12_287)
+    refute small =~ "Constitution body is"
+
+    at_threshold = Dispatcher.render_prompt("tests/haiku", body_bytes: 12_288)
+    assert at_threshold =~ "Constitution body is 12 kB: rewrite ## Status short and move lasting detail into sub-fibers when you update it."
+
+    large = Dispatcher.render_prompt("tests/haiku", body_bytes: 28_637)
+    assert large =~ "Constitution body is 28 kB:"
+  end
+
+  test "dispatch forwards fetched body size into fresh, standing, and resume prompts but keeps human resume quiet" do
+    large_body = String.duplicate("a", 15_000)
+    session = "11111111-2222-3333-4444-555555555555"
+
+    # Fresh dispatch
+    MockRunner.override_fiber("tests/haiku", %{body: large_body})
+    assert {:ok, _} = Dispatcher.dispatch("tests/haiku", runner: MockRunner)
+    fresh_cmd = last_tmux_new_session_command()
+    assert fresh_cmd =~ "Constitution body is 15 kB:"
+
+    # Standing dispatch
+    MockRunner.reset()
+    MockRunner.override_fiber("tests/haiku", %{body: large_body})
+
+    assert {:ok, _} =
+             Dispatcher.dispatch("tests/haiku",
+               runner: MockRunner,
+               prompt_context: {:standing_run, "2026-12-04T08:00"}
+             )
+
+    standing_cmd = last_tmux_new_session_command()
+    assert standing_cmd =~ "Constitution body is 15 kB:"
+
+    # Ordinary resume
+    MockRunner.reset()
+
+    MockRunner.override_fiber("tests/haiku", %{
+      body: large_body,
+      shuttle: %{
+        "agent" => "claude-sonnet",
+        "kind" => "oneshot",
+        "runtime" => %{"session_uuid" => session},
+        "resolved" => %{
+          "agent" => %{
+            "id" => "claude-sonnet",
+            "cli" => "claude",
+            "harness" => Shuttle.Test.HarnessFacts.facts("claude"),
+            "wrapper" => "claude",
+            "model" => "sonnet"
+          }
+        }
+      }
+    })
+
+    assert {:ok, _} =
+             Dispatcher.dispatch("tests/haiku",
+               runner: MockRunner,
+               resume_mode: "previous",
+               user_message: "check again"
+             )
+
+    resume_cmd = last_tmux_new_session_command()
+    assert resume_cmd =~ "Constitution body is 15 kB:"
+
+    # Explicit human resume stays prompt-free
+    MockRunner.reset()
+
+    MockRunner.override_fiber("tests/haiku", %{
+      body: large_body,
+      shuttle: %{
+        "agent" => "claude-sonnet",
+        "kind" => "oneshot",
+        "runtime" => %{"session_uuid" => session},
+        "resolved" => %{
+          "agent" => %{
+            "id" => "claude-sonnet",
+            "cli" => "claude",
+            "harness" => Shuttle.Test.HarnessFacts.facts("claude"),
+            "wrapper" => "claude",
+            "model" => "sonnet"
+          }
+        }
+      }
+    })
+
+    assert {:ok, _} =
+             Dispatcher.dispatch("tests/haiku",
+               runner: MockRunner,
+               resume_session: session
+             )
+
+    human_cmd = last_tmux_new_session_command()
+    refute human_cmd =~ "Constitution body is"
+  end
+
+  defp last_tmux_new_session_command do
+    MockRunner.commands()
+    |> Enum.reverse()
+    |> Enum.find_value(fn
+      {"tmux", ["new-session" | _] = args} -> File.read!(List.last(args))
+      _ -> nil
+    end)
   end
 
   # Crockford base32, the alphabet a felt ULID is written in (no I, L, O, U).

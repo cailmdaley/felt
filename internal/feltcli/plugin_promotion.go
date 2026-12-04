@@ -833,7 +833,10 @@ func (a *app) samePluginSource(x, y string) bool {
 	}
 	xx, xerr := a.env.Abs(x)
 	yy, yerr := a.env.Abs(y)
-	return xerr == nil && yerr == nil && filepath.Clean(xx) == filepath.Clean(yy)
+	if xerr != nil || yerr != nil {
+		return false
+	}
+	return samePath(xx, yy)
 }
 
 func writePluginJournal(path string, journal pluginPromotionJournal) error {

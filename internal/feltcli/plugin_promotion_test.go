@@ -996,3 +996,71 @@ func TestReconcileCodexUnconfiguredStateIsUntouched(t *testing.T) {
 		})
 	}
 }
+
+func TestSamePluginSourceMatchesSymlinkAlias(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	realHome := filepath.Join(root, "u1", "user")
+	aliasBase := filepath.Join(root, "homes")
+	if err := os.MkdirAll(filepath.Join(realHome, ".felt", "plugin", "current"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(aliasBase, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	aliasHome := filepath.Join(aliasBase, "user")
+	if err := os.Symlink(realHome, aliasHome); err != nil {
+		t.Fatal(err)
+	}
+
+	a := newApp(sysenv.New(root, nil))
+	realCurrent := filepath.Join(realHome, ".felt", "plugin", "current")
+	aliasCurrent := filepath.Join(aliasHome, ".felt", "plugin", "current")
+	if !a.samePluginSource(realCurrent, aliasCurrent) {
+		t.Fatalf("samePluginSource(%q, %q) = false, want true", realCurrent, aliasCurrent)
+	}
+	other := filepath.Join(root, "other")
+	if err := os.MkdirAll(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if a.samePluginSource(realCurrent, other) {
+		t.Fatalf("samePluginSource(%q, %q) = true, want false", realCurrent, other)
+	}
+
+	// Hard-link exercises os.SameFile inode identity without symlinks.
+	hardA := filepath.Join(root, "inode-a")
+	hardB := filepath.Join(root, "inode-b")
+	if err := os.WriteFile(hardA, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(hardA, hardB); err != nil {
+		t.Fatal(err)
+	}
+	if !a.samePluginSource(hardA, hardB) {
+		t.Fatalf("samePluginSource(%q, %q) = false for hard-linked paths, want true", hardA, hardB)
+	}
+
+	// Symlink followed by ".." resolves through the symlink target, never lexically.
+	dirA := filepath.Join(root, "a")
+	dirBSub := filepath.Join(root, "b", "sub")
+	if err := os.MkdirAll(filepath.Join(dirA, "pkg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "b", "pkg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dirBSub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dirBSub, filepath.Join(dirA, "link")); err != nil {
+		t.Fatal(err)
+	}
+	viaLinkParent := dirA + string(os.PathSeparator) + "link" + string(os.PathSeparator) + ".." + string(os.PathSeparator) + "pkg"
+	lexicalAPkg := filepath.Join(dirA, "pkg")
+	if samePath(viaLinkParent, lexicalAPkg) {
+		t.Fatalf("samePath(%q, %q) = true, want false (symlink + .. resolves to /b/pkg)", viaLinkParent, lexicalAPkg)
+	}
+	if !samePath(viaLinkParent, filepath.Join(root, "b", "pkg")) {
+		t.Fatalf("samePath(%q, /b/pkg) = false, want true", viaLinkParent)
+	}
+}

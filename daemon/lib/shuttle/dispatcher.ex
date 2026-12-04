@@ -180,7 +180,8 @@ defmodule Shuttle.Dispatcher do
             threads: Keyword.get(opts, :threads),
             role: get_in(fiber, ["shuttle", "role"]),
             agent: agent.id,
-            model: agent.model
+            model: agent.model,
+            body_bytes: fiber_body_bytes(fiber)
           )
       end
     end
@@ -495,8 +496,27 @@ defmodule Shuttle.Dispatcher do
 
   # A launch message carries only what this dispatch knows and the skill
   # cannot: the fiber's store-relative id with the store it resolves in, the
-  # headless mode and the previous session. Everything else (the exit contract,
+  # headless mode, the previous session and a size nudge when the constitution
+  # body has outgrown a working length. Everything else (the exit contract,
   # standing runs' handoff) lives in the fiber or the shuttle skill.
+  @constitution_nudge_bytes 12_288
+
+  defp fiber_body_bytes(%{"body" => body}) when is_binary(body), do: byte_size(body)
+  defp fiber_body_bytes(_), do: 0
+
+  defp render_constitution_size_nudge(opts) do
+    bytes = Keyword.get(opts, :body_bytes, 0)
+    threshold = Keyword.get(opts, :constitution_nudge_bytes, @constitution_nudge_bytes)
+
+    if is_integer(bytes) and bytes >= threshold do
+      kb = max(1, div(bytes + 512, 1024))
+
+      "Constitution body is #{kb} kB: rewrite ## Status short and move lasting detail into sub-fibers when you update it."
+    else
+      ""
+    end
+  end
+
   defp compose_prompt(header, opts, fiber_id) do
     felt_store = Keyword.get(opts, :felt_store, default_felt_store())
 
@@ -505,6 +525,7 @@ defmodule Shuttle.Dispatcher do
       if(felt_store, do: "Felt store: #{felt_store}", else: ""),
       if(Keyword.get(opts, :headless) == true, do: "Headless: true", else: ""),
       render_previous_session_line(opts),
+      render_constitution_size_nudge(opts),
       Shuttle.Threads.prompt(fiber_id, Keyword.put(opts, :felt_store, felt_store))
     ]
     |> Enum.reject(&(&1 == ""))

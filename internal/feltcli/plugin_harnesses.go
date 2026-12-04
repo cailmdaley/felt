@@ -183,8 +183,16 @@ func (a *app) reconcileEach(current string, intent *pluginNativeIntent) error {
 }
 
 // samePath reports whether two paths name the same directory, through
-// symlinks.
+// symlinks or alternate mount paths (such as bind mounts).
 func samePath(x, y string) bool {
+	if x == y {
+		return true
+	}
+	if sx, xerr := os.Stat(x); xerr == nil {
+		if sy, yerr := os.Stat(y); yerr == nil && os.SameFile(sx, sy) {
+			return true
+		}
+	}
 	if rx, err := filepath.EvalSymlinks(x); err == nil {
 		x = rx
 	}

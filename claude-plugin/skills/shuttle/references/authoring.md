@@ -26,7 +26,7 @@ Workers re-read the constitution at every dispatch, so keep refining it between 
 ## Principles
 
 - **Pointers, not snapshots.** Write "`grep -r 'old_pattern'` returns nothing", not "50 files remain", so nothing goes stale as the work approaches done.
-- **Small body, rich network.** Push depth into linked fibers — findings into sub-fibers, background into doc fibers — rather than repeating it, which drifts.
+- **Small body, rich network.** Aim for a few screens (under ~12 kB) for a working constitution; every worker pays its length at launch. Push depth into linked fibers — findings into sub-fibers, background into doc fibers — rather than repeating it, which drifts. Leads trim the body and `## Status` whenever they update it.
 - **Leave worker mechanics to the skill.** Verification cadence, subagents, exits and handoffs reach every worker through the shuttle skill; repeating them in a spec dates it. Write only what is specific to this work.
 - **Reshape, don't accrete.** When the desired state moves, rewrite the affected sections so the body still reads as one description of now — no "Round 2" sections, amendment logs, or resolved questions kept as trophies.
 - **Give constraints reasons.** A bare constraint gets worked around; the reason tells a worker when it applies.
