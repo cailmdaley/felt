@@ -129,7 +129,17 @@ defmodule Shuttle.Messaging do
         end
 
       {:command_error, :timeout, _} ->
-        %{host: host, sessions: [], gaps: [%{host: host, error: "timed out"}]}
+        %{
+          host: host,
+          sessions: [],
+          gaps: [
+            %{
+              host: host,
+              harness: "*",
+              error: "listing took longer than #{div(@local_discovery_timeout_ms, 1000)}s"
+            }
+          ]
+        }
 
       {:command_error, _, output} ->
         %{host: host, sessions: [], gaps: [%{host: host, error: String.trim(output)}]}

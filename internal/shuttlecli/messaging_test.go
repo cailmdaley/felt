@@ -605,3 +605,35 @@ func TestPiQueuedMessageReceiptIsNotAnError(t *testing.T) {
 		t.Fatalf("queue admission was treated as a failed send: %v", err)
 	}
 }
+
+// A relayed peer that answered but whose harness listing was slow read as
+// "discovery failed", and a hub took the host for down.
+func TestSessionsSaysARelayedPeerAnsweredWhenItsListingIsSlow(t *testing.T) {
+	t.Parallel()
+	env := testEnv(t)
+	daemonStub(t, env, map[string]http.HandlerFunc{
+		"/api/v1/peers": jsonBody(`{"host":"fir","sessions":[{"address":"shuttle://nibi/claude/1","host":"nibi","harness":"claude","state":"hook"}],"gaps":[` +
+			`{"host":"nibi","harness":"pi","error":"listing took longer than 5s"},` +
+			`{"host":"nibi","harness":"*","error":"listing took longer than 10s"},` +
+			`{"host":"dapmcw68","error":"remote host timed out during session discovery; it may be offline or unreachable"}]}`),
+	})
+	out, stderr, err := executeIn(t, env, t.TempDir(), "sessions")
+	if err != nil {
+		t.Fatalf("sessions: %v\n%s", err, stderr)
+	}
+	if !strings.Contains(out, "shuttle://nibi/claude/1") {
+		t.Fatalf("sessions lost the peer's listed session:\n%s", out)
+	}
+	for _, want := range []string{
+		"warning: nibi/pi sessions not listed (the host answered): listing took longer than 5s",
+		"warning: nibi/* sessions not listed (the host answered): listing took longer than 10s",
+		"warning: dapmcw68 sessions not listed: remote host timed out",
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Fatalf("stderr missing %q:\n%s", want, stderr)
+		}
+	}
+	if strings.Contains(stderr, "discovery failed") {
+		t.Fatalf("a slow listing still reads as failed discovery:\n%s", stderr)
+	}
+}

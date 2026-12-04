@@ -150,8 +150,18 @@ func (a *app) printPeerDirectory(directory messaging.Directory) {
 		fmt.Fprintf(a.env.Stdout, "%s\t%s\t%s\n", session.Address, session.State, detail)
 	}
 	for _, gap := range directory.Gaps {
-		fmt.Fprintf(a.env.Stderr, "warning: %s/%s discovery failed: %s\n", gap.Host, gap.Harness, gap.Error)
+		fmt.Fprintln(a.env.Stderr, gapWarning(gap))
 	}
+}
+
+// gapWarning says which sessions a directory could not list. A gap naming a
+// harness came back from a host that answered, so it never reads as the host
+// being down; a gap without one is the host itself not answering in time.
+func gapWarning(gap messaging.Gap) string {
+	if gap.Harness == "" {
+		return fmt.Sprintf("warning: %s sessions not listed: %s", gap.Host, gap.Error)
+	}
+	return fmt.Sprintf("warning: %s/%s sessions not listed (the host answered): %s", gap.Host, gap.Harness, gap.Error)
 }
 
 func (a *app) shuttleMessageCmd() *cobra.Command { return a.messageCmd(&messageOptions{}) }

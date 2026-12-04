@@ -2,6 +2,7 @@ package messaging
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -61,6 +62,9 @@ func Discover(ctx context.Context, env *sysenv.Env, host string) Directory {
 			child, cancel := context.WithTimeout(ctx, adapterDiscoveryTimeout)
 			defer cancel()
 			ss, err := a.discover(child, env, host)
+			if err != nil && child.Err() == context.DeadlineExceeded {
+				err = fmt.Errorf("listing took longer than %s", adapterDiscoveryTimeout)
+			}
 			ch <- result{name, ss, err}
 		}()
 	}
