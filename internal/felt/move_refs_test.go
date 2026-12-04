@@ -408,7 +408,7 @@ func TestMoveSubtreeRecoversLeafDocumentRename(t *testing.T) {
 			t.Parallel()
 			s := newMoveFixture(t)
 			original := readFiberFile(t, s, "a/x")
-			if err := s.saveMove("a/x", "a/renamed", nil, nil); err != nil {
+			if err := s.saveMove("a/x", "a/renamed", nil, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			if directoryMoved {
@@ -806,6 +806,160 @@ func TestMoveSubtreeKeepsOnDiskFileLinkDistinctFromSameNamedFiber(t *testing.T) 
 		}
 		if _, err := os.Stat(filepath.Join(s.root, "w", "x", filepath.FromSlash("../../../paper/main.tex"))); err != nil {
 			t.Fatalf("carried link does not reach project/paper/main.tex: %v", err)
+		}
+	})
+}
+
+// Regression: nesting-a-symlinked-fiber-leaves-it-dangling.
+// Nesting or unnesting a fiber whose directory is a relative symlink (or holds
+// relative symlinks pointing outside the moved subtree) rewrites each relative
+// target for its new depth so the symlink stays valid.
+func TestMoveSubtreeRewritesRelativeSymlinksForNewDepth(t *testing.T) {
+	t.Parallel()
+	t.Run("nesting and unnesting a relative-symlinked fiber root", func(t *testing.T) {
+		t.Parallel()
+		base := t.TempDir()
+		storeDir := filepath.Join(base, "store")
+		otherDir := filepath.Join(base, "other")
+		s := NewStorage(storeDir)
+		if err := s.Init(); err != nil {
+			t.Fatal(err)
+		}
+		other := NewStorage(otherDir)
+		if err := other.Init(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(otherDir, "data.txt"), []byte("payload"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		writeFiberFile(t, other, "m", fiber("Mounted", "See [data](../../data.txt) and [own](plot.png)."))
+		if err := os.WriteFile(filepath.Join(other.root, "m", "plot.png"), []byte("png"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		writeFiberFile(t, s, "a", fiber("A", ""))
+		writeFiberFile(t, s, "c", fiber("C", "See [p](../m/plot.png)."))
+
+		relTarget := filepath.Join("..", "..", "other", ".felt", "m")
+		if err := os.Symlink(relTarget, filepath.Join(s.root, "m")); err != nil {
+			t.Fatal(err)
+		}
+
+		// Nest m under a -> a/m (one level deeper).
+		if _, err := s.MoveSubtree("m", "a/m"); err != nil {
+			t.Fatalf("MoveSubtree(m, a/m): %v", err)
+		}
+		gotLink, err := os.Readlink(filepath.Join(s.root, "a", "m"))
+		if err != nil {
+			t.Fatalf("Readlink a/m: %v", err)
+		}
+		wantLink := filepath.Join("..", "..", "..", "other", ".felt", "m")
+		if gotLink != wantLink {
+			t.Fatalf("a/m target = %q, want %q", gotLink, wantLink)
+		}
+		got, err := s.Read("a/m")
+		if err != nil {
+			t.Fatalf("Read(a/m) after nest: %v", err)
+		}
+		if got.Name != "Mounted" {
+			t.Fatalf("a/m name = %q, want Mounted", got.Name)
+		}
+		// The physical document in other/.felt/m did not move, so its own
+		// relative file links stay unchanged and reachable on disk.
+		if wantBody := "See [data](../../data.txt) and [own](plot.png)."; got.Body != wantBody {
+			t.Fatalf("a/m body = %q, want %q", got.Body, wantBody)
+		}
+		realDocDir, err := filepath.EvalSymlinks(filepath.Dir(got.Path))
+		if err != nil {
+			t.Fatalf("EvalSymlinks: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(realDocDir, filepath.FromSlash("../../data.txt"))); err != nil {
+			t.Fatalf("data.txt unreachable from physical document: %v", err)
+		}
+		// Meanwhile a store-local fiber linking into the symlinked fiber gets carried.
+		if gotC, wantC := readFiberFile(t, s, "c"), fiber("C", "See [p](../a/m/plot.png)."); gotC != wantC {
+			t.Fatalf("c after nest:\n%s\nwant:\n%s", gotC, wantC)
+		}
+		if _, err := os.Stat(filepath.Join(s.root, "c", filepath.FromSlash("../a/m/plot.png"))); err != nil {
+			t.Fatalf("carried link from c does not reach plot.png: %v", err)
+		}
+
+		// Unnest a/m back to m -> target returns to original relative depth.
+		if _, err := s.MoveSubtree("a/m", "m"); err != nil {
+			t.Fatalf("MoveSubtree(a/m, m): %v", err)
+		}
+		gotBack, err := os.Readlink(filepath.Join(s.root, "m"))
+		if err != nil {
+			t.Fatalf("Readlink m: %v", err)
+		}
+		if gotBack != relTarget {
+			t.Fatalf("m target after unnest = %q, want %q", gotBack, relTarget)
+		}
+		if _, err := s.Read("m"); err != nil {
+			t.Fatalf("Read(m) after unnest: %v", err)
+		}
+	})
+
+	t.Run("nesting a parent directory rewrites external relative symlinks and keeps internal ones", func(t *testing.T) {
+		t.Parallel()
+		base := t.TempDir()
+		storeDir := filepath.Join(base, "store")
+		otherDir := filepath.Join(base, "other")
+		s := NewStorage(storeDir)
+		if err := s.Init(); err != nil {
+			t.Fatal(err)
+		}
+		other := NewStorage(otherDir)
+		if err := other.Init(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(otherDir, "data.txt"), []byte("ext-data"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(storeDir, "README.md"), []byte("readme"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		writeFiberFile(t, other, "ext", fiber("Ext", "See [data](../../data.txt)."))
+		writeFiberFile(t, s, "a", fiber("A", ""))
+		writeFiberFile(t, s, "p", fiber("P", "See [readme](../../README.md)."))
+		if err := os.WriteFile(filepath.Join(s.root, "p", "real.txt"), []byte("hi"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join("..", "..", "..", "other", ".felt", "ext"), filepath.Join(s.root, "p", "ext")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("real.txt", filepath.Join(s.root, "p", "alias.txt")); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := s.MoveSubtree("p", "a/p"); err != nil {
+			t.Fatalf("MoveSubtree(p, a/p): %v", err)
+		}
+		extTarget, err := os.Readlink(filepath.Join(s.root, "a", "p", "ext"))
+		if err != nil {
+			t.Fatalf("Readlink a/p/ext: %v", err)
+		}
+		if want := filepath.Join("..", "..", "..", "..", "other", ".felt", "ext"); extTarget != want {
+			t.Fatalf("a/p/ext target = %q, want %q", extTarget, want)
+		}
+		gotExt, err := s.Read("a/p/ext")
+		if err != nil {
+			t.Fatalf("Read(a/p/ext): %v", err)
+		}
+		if gotExt.Body != "See [data](../../data.txt)." {
+			t.Fatalf("a/p/ext body = %q, want unchanged relative link", gotExt.Body)
+		}
+		if gotP := readFiberFile(t, s, "a/p"); gotP != fiber("P", "See [readme](../../../README.md).") {
+			t.Fatalf("a/p body not carried:\n%s", gotP)
+		}
+		if _, err := os.Stat(filepath.Join(s.root, "a", "p", filepath.FromSlash("../../../README.md"))); err != nil {
+			t.Fatalf("a/p carried link does not reach README.md: %v", err)
+		}
+		aliasTarget, err := os.Readlink(filepath.Join(s.root, "a", "p", "alias.txt"))
+		if err != nil {
+			t.Fatalf("Readlink a/p/alias.txt: %v", err)
+		}
+		if aliasTarget != "real.txt" {
+			t.Fatalf("internal symlink rewritten: %q, want real.txt", aliasTarget)
 		}
 	})
 }

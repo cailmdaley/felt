@@ -1134,16 +1134,21 @@ func (s *Storage) MoveSubtree(oldID, newID string) (*MoveResult, error) {
 		}
 	}
 
+	oldRoot := filepath.Join(s.root, filepath.FromSlash(oldID))
 	newRoot := filepath.Join(s.root, filepath.FromSlash(newID))
-	if _, err := os.Stat(newRoot); err == nil {
+	if _, err := os.Lstat(newRoot); err == nil {
 		return nil, fmt.Errorf("destination %s already exists", newID)
 	} else if !os.IsNotExist(err) {
 		return nil, fmt.Errorf("checking destination directory %s: %w", newID, err)
 	}
+	symlinks, err := planMovedSymlinks(oldRoot, newRoot)
+	if err != nil {
+		return nil, fmt.Errorf("inspecting symlinks under %s: %w", oldID, err)
+	}
 	if err := os.MkdirAll(filepath.Dir(newRoot), 0755); err != nil {
 		return nil, fmt.Errorf("creating destination parent %s: %w", filepath.Dir(newRoot), err)
 	}
-	if err := s.saveMove(oldID, newID, writes, outsideWrites); err != nil {
+	if err := s.saveMove(oldID, newID, symlinks, writes, outsideWrites); err != nil {
 		return nil, err
 	}
 	result, _, err := s.recoverMove(oldID, newID)
@@ -1170,11 +1175,12 @@ type moveRewriteContext struct {
 // sourceDir is the directory holding the source's document before the move, in
 // id coordinates, against which its markdown file links resolve.
 type pendingWrite struct {
-	id        string
-	path      string
-	sourceOld string
-	sourceDir string
-	context   *moveRewriteContext
+	id         string
+	path       string
+	sourceOld  string
+	sourceDir  string
+	stationary bool
+	context    *moveRewriteContext
 }
 
 func (w pendingWrite) writeJournaled(s *Storage, task *moveRewrite, journal *moveJournal) error {
@@ -1205,7 +1211,7 @@ func (w pendingWrite) writeJournaled(s *Storage, task *moveRewrite, journal *mov
 			}
 		}
 		exists := func(linked string) bool { return context.Existing[linked] }
-		rewriteMovedFiber(f, before, after, exists, w.sourceOld, w.id, w.sourceDir, context.OldID, context.NewID)
+		rewriteMovedFiber(f, before, after, exists, w.sourceOld, w.id, w.sourceDir, w.stationary, context.OldID, context.NewID)
 		return nil
 	}, func(path string, original, updated []byte) error {
 		if task != nil {
@@ -1269,31 +1275,70 @@ func planMoveRewrites(root string, all, sources []*Felt, external *ExternalRefs,
 	context := &moveRewriteContext{OldIDs: oldIDs, NewIDs: newIDs,
 		OldID: oldID, NewID: newID, ExternalRoot: external.Root(), ExternalPrefix: external.Prefix(), AbsentNeighbors: before.absent,
 		Existing: map[string]bool{}}
-	exists := func(linked string) bool {
-		if !isNonFiberDiskPath(filepath.Join(root, filepath.FromSlash(linked))) {
-			return false
-		}
-		context.Existing[linked] = true
-		return true
-	}
-
 	var writes []pendingWrite
 	for _, f := range sources {
 		sourceNew, moved := remapIDPrefix(f.ID, oldID, newID)
 		sourceDir := DocumentDir(f)
+		stationary := moved && !documentPhysicallyMoved(root, oldID, f)
+		exists := func(linked string) bool {
+			var abs string
+			if stationary {
+				docPath := f.Path
+				if docPath == "" {
+					docPath = filepath.Join(root, filepath.FromSlash(f.ID), path.Base(f.ID)+FileExt)
+				}
+				if realDocDir, err := filepath.EvalSymlinks(filepath.Dir(docPath)); err == nil {
+					if rel, relErr := filepath.Rel(filepath.FromSlash(sourceDir), filepath.FromSlash(linked)); relErr == nil {
+						abs = filepath.Join(realDocDir, rel)
+					}
+				}
+			}
+			if abs == "" {
+				abs = filepath.Join(root, filepath.FromSlash(linked))
+			}
+			if !isNonFiberDiskPath(abs) {
+				return false
+			}
+			context.Existing[linked] = true
+			return true
+		}
 		clone := *f
 		clone.ID = sourceNew
-		if !rewriteMovedFiber(&clone, before, after, exists, f.ID, sourceNew, sourceDir, oldID, newID) {
+		if !rewriteMovedFiber(&clone, before, after, exists, f.ID, sourceNew, sourceDir, stationary, oldID, newID) {
 			continue
 		}
 
-		w := pendingWrite{id: sourceNew, path: f.Path, sourceOld: f.ID, sourceDir: sourceDir, context: context}
+		w := pendingWrite{id: sourceNew, path: f.Path, sourceOld: f.ID, sourceDir: sourceDir, stationary: stationary, context: context}
 		if moved {
 			w.path = ""
 		}
 		writes = append(writes, w)
 	}
 	return writes, nil
+}
+
+// documentPhysicallyMoved reports whether f's document sits physically inside
+// the real directory oldRoot rather than behind a symlink whose target lies
+// outside the moved subtree.
+func documentPhysicallyMoved(root, oldID string, f *Felt) bool {
+	oldRoot := filepath.Join(root, filepath.FromSlash(oldID))
+	info, err := os.Lstat(oldRoot)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 {
+		return false
+	}
+	realOldRoot, err := filepath.EvalSymlinks(oldRoot)
+	if err != nil {
+		return true
+	}
+	docPath := f.Path
+	if docPath == "" {
+		docPath = filepath.Join(root, filepath.FromSlash(f.ID), path.Base(f.ID)+FileExt)
+	}
+	realDocDir, err := filepath.EvalSymlinks(filepath.Dir(docPath))
+	if err != nil {
+		return true
+	}
+	return realDocDir == realOldRoot || strings.HasPrefix(realDocDir, realOldRoot+string(filepath.Separator))
 }
 
 // rewriteMovedFiber rewrites, in f, every reference whose meaning the move of
@@ -1312,7 +1357,7 @@ func planMoveRewrites(root string, all, sources []*Felt, external *ExternalRefs,
 // RewriteBodyRefs, and an unresolved ref-shaped path is carried only when it
 // lands inside the moved subtree. File links are carried first, against the
 // body as written.
-func rewriteMovedFiber(f *Felt, before, after *scopedIDResolver, exists func(linked string) bool, sourceOld, sourceNew, sourceDir, oldID, newID string) bool {
+func rewriteMovedFiber(f *Felt, before, after *scopedIDResolver, exists func(linked string) bool, sourceOld, sourceNew, sourceDir string, sourceStationary bool, oldID, newID string) bool {
 	rewrite := func(target string) (string, bool) {
 		return rewriteMovedRef(before, after, sourceOld, sourceNew, target, oldID, newID)
 	}
@@ -1328,6 +1373,12 @@ func rewriteMovedFiber(f *Felt, before, after *scopedIDResolver, exists func(lin
 		return next, true
 	})
 	body, filesChanged, fileSpans := rewriteMarkdownPathsTracking(f.Body, func(target string, ref *BodyRef) (string, bool, bool) {
+		if sourceStationary {
+			if ref != nil && sourceDir != "" && exists(path.Join(sourceDir, target)) {
+				return "", false, true
+			}
+			return "", false, false
+		}
 		if ref != nil {
 			linked := path.Join(sourceDir, target)
 			if exists(linked) {
