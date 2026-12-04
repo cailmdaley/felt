@@ -149,7 +149,7 @@ Re-adoption restores their monitor or observes an already-started fallback; an o
 Successful capture records explicit fallback completion only after the acquired UUID is persisted.
 Session succession alone cannot complete a pending fallback; later restarts keep the acquired identity only when acquisition completed.
 Capture attempts time out after two minutes and retry after 30 seconds while the worker remains unattributed.
-A worker still unattributed 30 minutes after its first failed capture in this daemon is stopped and its run concluded as an exit: a standing constitution re-arms for its next tick, a oneshot is eligible again, and the card's dispatch error says the worker was stopped without its session and why.
+A worker still unattributed 30 minutes after its launch (an adopted worker counts from its recorded dispatch) is stopped and its run concluded as an exit: a standing constitution re-arms for its next tick, a oneshot is eligible again, and the card's dispatch error says the worker was stopped without its session and why.
 The owner snapshot and board expose `identity_pending` (Identifying session) or `identity_failed` (Session attribution failed), never Working, for that live worker.
 A timeout also carries `identity_error`; the failure remains visible during retries until acquisition succeeds.
 An existing-worker claim with an explicit UUID repairs missing identity without moving `dispatched_at` or replacing an already-known UUID.

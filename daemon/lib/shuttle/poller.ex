@@ -1785,32 +1785,20 @@ defmodule Shuttle.Poller do
     end
   end
 
-  # Capture is retried until the worker has gone unattributed for
-  # `session_capture_give_up_ms`; then the run is concluded like an exit and
-  # the reason is recorded on the card.
+  # Capture is retried until the worker has run unattributed for
+  # `session_capture_give_up_ms` since its launch (`started_at`, which an
+  # adopted worker takes from its durable dispatch boundary); then the run is
+  # concluded like an exit and the reason is recorded on the card. A stop that
+  # fails leaves the worker tracked, and the next retry tries again.
   defp transition_info({:identity_capture_failed, fiber_id, token, reason}, state) do
     case running_worker(state, fiber_id) do
       %{identity_token: ^token, session_uuid: nil} = worker when not is_nil(token) ->
-        key = running_key(state, fiber_id)
-        now = DateTime.utc_now()
-        since = Map.get(worker, :identity_failed_at, now)
         give_up_ms = Shuttle.Env.app(:session_capture_give_up_ms, @session_capture_give_up_ms)
 
-        if DateTime.diff(now, since, :millisecond) >= give_up_ms do
-          {:noreply, abandon_unattributed_worker(state, fiber_id, worker, reason, give_up_ms)}
+        if DateTime.diff(DateTime.utc_now(), worker.started_at, :millisecond) >= give_up_ms do
+          {:noreply, abandon_unattributed_worker(state, fiber_id, worker, token, reason)}
         else
-          Process.send_after(
-            state.self_ref,
-            {:retry_identity, fiber_id, token},
-            Shuttle.Env.app(:session_capture_retry_ms, 30_000)
-          )
-
-          worker =
-            worker
-            |> Map.put(:identity_error, to_string(reason))
-            |> Map.put(:identity_failed_at, since)
-
-          {:noreply, %{state | running: Map.put(state.running, key, worker)}}
+          {:noreply, retry_identity_later(state, fiber_id, worker, token, reason)}
         end
 
       _ ->
@@ -1885,7 +1873,7 @@ defmodule Shuttle.Poller do
             state.running[key]
             |> Map.put(:identity_captured, true)
             |> Map.put(:session_uuid, current)
-            |> Map.drop([:identity_error, :identity_failed_at])
+            |> Map.delete(:identity_error)
 
           state = put_running(state, key, worker)
 
@@ -3674,14 +3662,15 @@ defmodule Shuttle.Poller do
 
     running =
       Map.new(state.running, fn {key, meta} ->
-        uuid = worker_session_uuid(meta, cached_fiber(state, fiber_address(meta)))
+        fiber = cached_fiber(state, fiber_address(meta))
+        uuid = worker_session_uuid(meta, fiber)
 
         cond do
-          Map.get(meta, :transcript_seen, false) or not is_binary(uuid) ->
+          not is_binary(uuid) or Map.get(meta, :transcript_seen) == uuid ->
             {key, meta}
 
-          Shuttle.Transcript.path(uuid) != nil ->
-            {key, meta |> Map.put(:transcript_seen, true) |> Map.delete(:start_stall)}
+          began_since?(uuid, worker_cli(meta, fiber), meta.started_at) ->
+            {key, meta |> Map.put(:transcript_seen, uuid) |> Map.delete(:start_stall)}
 
           DateTime.diff(now, meta.started_at, :millisecond) >=
               Shuttle.Env.app(:start_stall_ms, @start_stall_ms) ->
@@ -3693,6 +3682,26 @@ defmodule Shuttle.Poller do
       end)
 
     %{state | running: running}
+  end
+
+  # Whether the worker's own harness has written to the session's transcript
+  # since `started`: a resumed conversation's old transcript does not count.
+  defp began_since?(uuid, cli, started) do
+    case Shuttle.Harness.module(cli) do
+      nil ->
+        false
+
+      harness ->
+        uuid
+        |> harness.transcript_globs([])
+        |> Enum.flat_map(&Shuttle.FS.wildcard/1)
+        |> Enum.any?(fn path ->
+          case Shuttle.FS.stat(path, time: :posix) do
+            {:ok, %{type: :regular, mtime: mtime}} -> mtime >= DateTime.to_unix(started)
+            _ -> false
+          end
+        end)
+    end
   end
 
   defp persist_session_bindings(state) do
@@ -5793,14 +5802,12 @@ defmodule Shuttle.Poller do
   # A worker that never reported its session cannot be watched, resumed or
   # attributed. Stop it, conclude its run as an exit (a standing constitution
   # re-arms for its next tick) and leave the reason on the card.
-  defp abandon_unattributed_worker(state, fiber_id, worker, reason, give_up_ms) do
+  defp abandon_unattributed_worker(state, fiber_id, worker, token, reason) do
     runtime_key = running_key(state, fiber_id)
 
     case stop_worker(state, fiber_id) do
       {{:ok, _session}, state} ->
-        message =
-          "stopped after #{div(give_up_ms, 60_000)} min without its session: #{reason}"
-
+        message = "stopped without its session, which never reported: #{reason}"
         Logger.warning("#{fiber_address(worker)}: #{message}")
 
         state
@@ -5809,8 +5816,20 @@ defmodule Shuttle.Poller do
 
       {{:error, stop_error}, state} ->
         Logger.error("#{fiber_address(worker)}: unattributed worker not stopped: #{stop_error}")
-        state
+        retry_identity_later(state, fiber_id, running_worker(state, fiber_id), token, reason)
     end
+  end
+
+  defp retry_identity_later(state, fiber_id, worker, token, reason) do
+    Process.send_after(
+      state.self_ref,
+      {:retry_identity, fiber_id, token},
+      Shuttle.Env.app(:session_capture_retry_ms, 30_000)
+    )
+
+    key = running_key(state, fiber_id)
+    worker = Map.put(worker, :identity_error, to_string(reason))
+    %{state | running: Map.put(state.running, key, worker)}
   end
 
   defp conclude_worker_exit(%State{} = state, runtime_key, meta) do

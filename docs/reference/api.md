@@ -136,8 +136,8 @@ none, so its pair is the constitution's at rest. `column` is the Desk column:
 `drafts`, `in_flight`, `awaiting_review`, `orchestrator_review`, `tempered`, `discarded`, `resting` or
 `roles`, by the rule `shuttle status --json` reports. `turn` is whose move it
 is: `question`, `blocked` or `idle` (the human's), `working`, `starting` or
-`no-signal` (the worker's), or `none`. A worker whose session has no
-transcript five minutes after launch never began its first turn (its harness
+`no-signal` (the worker's), or `none`. A worker whose harness has not written its
+session's transcript in the five minutes since launch never began its first turn (its harness
 is stopped at a startup prompt such as Claude Code's folder trust): its
 runtime carries `state: "blocked"` and a `launch_error` saying so, and its
 turn is `blocked` until the transcript appears. The composite carries each remote

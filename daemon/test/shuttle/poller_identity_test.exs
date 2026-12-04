@@ -83,6 +83,7 @@ defmodule Shuttle.PollerIdentityTest do
       Env.put_app_env(:session_capture_timeout_ms, 25)
       Env.put_app_env(:session_capture_poll_ms, 5)
       Env.put_app_env(:session_capture_retry_ms, 100)
+      Env.put_app_env(:session_capture_give_up_ms, 30 * 86_400_000)
 
       dispatched_at =
         DateTime.add(
@@ -260,7 +261,6 @@ defmodule Shuttle.PollerIdentityTest do
       )
 
     settle_poller!(poller)
-    assert [_] = Map.keys(:sys.get_state(poller).running)
 
     assert_eventually(fn ->
       assert :sys.get_state(poller).running == %{}
@@ -315,8 +315,18 @@ defmodule Shuttle.PollerIdentityTest do
     assert runtime.launch_error =~ "trust the folder"
     assert Shuttle.Lifecycle.turn(fiber, true, runtime, nil, 0) == "blocked"
 
-    File.mkdir_p!(Path.join(projects, "-work"))
-    File.write!(Path.join([projects, "-work", "#{uuid}.jsonl"]), "{}\n")
+    # A transcript left by an earlier run of the conversation is no sign
+    # that this launch began its first turn.
+    transcript = Path.join([projects, "-work", "#{uuid}.jsonl"])
+    File.mkdir_p!(Path.dirname(transcript))
+    File.write!(transcript, "{}\n")
+    File.touch!(transcript, System.os_time(:second) - 86_400)
+    sync_poll_cycle!(poller)
+
+    assert {:ok, %{fibers: [%{runtime: runtime}]}} = Poller.cached_fiber_documents(poller)
+    assert runtime.state == "blocked"
+
+    File.touch!(transcript)
     sync_poll_cycle!(poller)
 
     assert {:ok, %{fibers: [%{runtime: runtime}]}} = Poller.cached_fiber_documents(poller)
