@@ -649,20 +649,24 @@ defmodule Shuttle.VoiceTest do
   test "Rex focus warnings appear in status, clear on recovery, and do not hide recorder failures",
        c do
     Voice.focus_error("Rex needs Accessibility access")
+    :sys.get_state(c.pid)
     assert %{error: "Rex needs Accessibility access"} = Voice.show()
     assert {:ok, _} = Voice.update(%{})
     assert %{error: "Rex needs Accessibility access"} = Voice.show()
     Voice.focus_error(nil)
+    :sys.get_state(c.pid)
     assert %{error: nil} = Voice.show()
 
     stop_supervised!(Voice)
 
-    Env.start_scoped!(
-      {Voice, Keyword.put(c.opts, :reconcile, fn _, _ -> {:error, :capture_failed} end)}
-    )
+    voice =
+      Env.start_scoped!(
+        {Voice, Keyword.put(c.opts, :reconcile, fn _, _ -> {:error, :capture_failed} end)}
+      )
 
     assert {:ok, %{error: capture_error}} = Voice.update(%{})
     Voice.focus_error("Rex needs Accessibility access")
+    :sys.get_state(voice)
     assert %{error: ^capture_error} = Voice.show()
   end
 
@@ -678,6 +682,7 @@ defmodule Shuttle.VoiceTest do
       )
 
     :sys.get_state(watcher)
+    :sys.get_state(c.pid)
     assert %{error: warning} = Voice.show()
     assert warning =~ "Accessibility"
     stop_supervised!(Voice)
@@ -687,6 +692,7 @@ defmodule Shuttle.VoiceTest do
     assert %{error: nil} = Voice.show()
     send(watcher, :tick)
     :sys.get_state(watcher)
+    :sys.get_state(replacement)
     assert %{enabled: true, error: ^warning} = Voice.show()
   end
 
@@ -739,6 +745,7 @@ defmodule Shuttle.VoiceTest do
     card = %{"uid" => "01CARD", "name" => "The card", "shuttle" => %{"host" => host}}
     Agent.update(served, fn _ -> [card] end)
     send(c.pid, :tick)
+    :sys.get_state(c.pid)
     assert %{target: %{"name" => "The card"}} = Voice.show()
 
     Agent.update(served, fn _ -> [] end)

@@ -17,16 +17,15 @@ defmodule Shuttle.Voice do
     do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
 
   @doc """
-  The full state with the live recording's drafts. Those are read here, in the
-  caller, so a relay slow to answer slows this read alone: Voice itself only
-  hands over its state, and every board and voice band polling at once never
-  queues behind another's wait.
+  The full state with the live recording's drafts. Readers never wait on
+  Voice: it publishes its state to a table after every message it handles, and
+  the drafts are read here, in the caller, so a relay slow to answer slows this
+  read alone.
   """
-  def show(opts \\ []), do: server(opts) |> GenServer.call(:view) |> live()
+  def show(opts \\ []), do: opts |> server() |> published_view() |> live()
 
   @doc "The switch, state and target alone, cheap enough to read on every Rex poll."
-  def snapshot(opts \\ []),
-    do: GenServer.call(server(opts), :snapshot, Keyword.get(opts, :timeout, 5_000))
+  def snapshot(opts \\ []), do: put_mode(published_view(server(opts)).snapshot)
 
   @doc "Delivers `{:voice_target, target}` to the calling process on every new route."
   def subscribe, do: Registry.register(__MODULE__.Streams, :target, nil)
@@ -46,8 +45,24 @@ defmodule Shuttle.Voice do
   with `discarded`, the number of words dropped.
   """
   def discard(opts \\ []) do
-    with {:ok, words} <- GenServer.call(server(opts), :discard),
-         do: {:ok, Map.put(show(opts), :discarded, words)}
+    server = server(opts)
+    view = published_view(server)
+
+    words =
+      case view.launch do
+        nil -> {:ok, 0}
+        launch -> view.discard.(launch)
+      end
+
+    case words do
+      {:ok, words} ->
+        GenServer.cast(server, {:discarded, view.launch})
+        view = put_in(published_view(server).snapshot.pending, nil)
+        {:ok, view |> live() |> Map.put(:discarded, words)}
+
+      {:error, reason} ->
+        {:error, inspect(reason)}
+    end
   end
 
   @doc """
@@ -65,10 +80,29 @@ defmodule Shuttle.Voice do
          do: {:ok, live(view)}
   end
 
+  @doc "Rex focus's warning, seen by readers once Voice has handled it."
   def focus_error(message, opts \\ []),
     do: GenServer.cast(server(opts), {:focus_error, message})
 
   defp server(opts), do: Keyword.get(opts, :server, Shuttle.Env.server(__MODULE__))
+
+  # The table carries the server's registered name and dies with it, so a read
+  # while Voice is down exits as a call to a missing process would.
+  defp published_view(server) do
+    [{:view, view}] = :ets.lookup(table_name(server), :view)
+    view
+  rescue
+    _ in [ArgumentError, MatchError] -> exit({:noproc, {__MODULE__, :published_view, [server]}})
+  end
+
+  defp table_name(pid) when is_pid(pid) do
+    case Process.info(pid, :registered_name) do
+      {:registered_name, name} when is_atom(name) -> name
+      _ -> exit({:noproc, {__MODULE__, :published_view, [pid]}})
+    end
+  end
+
+  defp table_name(name), do: name
   def routes_path, do: Path.join(Shuttle.data_dir(), "voice-routes.jsonl")
   def last_path, do: Path.join(Shuttle.data_dir(), "voice-last.json")
 
@@ -79,6 +113,12 @@ defmodule Shuttle.Voice do
     {target, route_bytes, route_error} = restore_routes(routes_path)
 
     state = %{
+      table:
+        :ets.new(Keyword.get(opts, :name, __MODULE__), [
+          :named_table,
+          :protected,
+          read_concurrency: true
+        ]),
       target: target,
       viewed: nil,
       source: nil,
@@ -130,14 +170,42 @@ defmodule Shuttle.Voice do
     }
 
     send(self(), :tick)
-    {:ok, state}
+    {:ok, publish(state)}
   end
 
+  # Every message ends by publishing the state readers see, and one that holds
+  # Voice past a second says so in the log.
   @impl true
-  def handle_call(:snapshot, _from, state), do: {:reply, put_mode(state.snapshot), state}
-  def handle_call(:view, _from, state), do: {:reply, view(state, state.snapshot), state}
+  def handle_call(message, from, state),
+    do: timed(message, fn -> call(message, from, state) end)
 
-  def handle_call(:toggle, _from, state) do
+  @impl true
+  def handle_cast(message, state), do: timed(message, fn -> cast(message, state) end)
+
+  @impl true
+  def handle_info(message, state), do: timed(message, fn -> info(message, state) end)
+
+  @slow_ms 1_000
+
+  defp timed(message, handle) do
+    {us, result} = :timer.tc(handle)
+
+    if us >= @slow_ms * 1_000,
+      do:
+        Logger.warning("voice: #{inspect(message, limit: 5)} held Voice for #{div(us, 1_000)} ms")
+
+    case result do
+      {:reply, reply, state} -> {:reply, reply, publish(state)}
+      {:noreply, state} -> {:noreply, publish(state)}
+    end
+  end
+
+  defp publish(state) do
+    :ets.insert(state.table, {:view, view(state, state.snapshot)})
+    state
+  end
+
+  defp call(:toggle, _from, state) do
     plan =
       case put_mode(state.snapshot) do
         %{enabled: true, muted: muted} -> %{"muted" => not muted}
@@ -147,27 +215,15 @@ defmodule Shuttle.Voice do
     {:reply, plan, state}
   end
 
-  def handle_call(:recover, _from, %{launch: launch, snapshot: %{state: "listening"}} = state)
-      when is_binary(launch),
-      do: {:reply, Recorder.recover_voice(launch, state.capture_opts), state}
+  defp call(:recover, _from, %{launch: launch, snapshot: %{state: "listening"}} = state)
+       when is_binary(launch),
+       do: {:reply, Recorder.recover_voice(launch, state.capture_opts), state}
 
-  def handle_call(:recover, _from, state),
+  defp call(:recover, _from, state),
     do: {:reply, {:error, "Listen is not recording"}, state}
 
-  def handle_call(:discard, _from, %{launch: nil} = state), do: {:reply, {:ok, 0}, state}
-
-  def handle_call(:discard, _from, state) do
-    case state.discard.(state.launch) do
-      {:ok, words} ->
-        {:reply, {:ok, words}, %{state | snapshot: %{state.snapshot | pending: nil}}}
-
-      {:error, reason} ->
-        {:reply, {:error, inspect(reason)}, state}
-    end
-  end
-
-  def handle_call({:target, %{"fiber_id" => id} = params, received_at}, _from, state)
-      when is_binary(id) and id != "" do
+  defp call({:target, %{"fiber_id" => id} = params, received_at}, _from, state)
+       when is_binary(id) and id != "" do
     origin = params["origin"]
     state = %{state | viewed: params}
 
@@ -189,10 +245,10 @@ defmodule Shuttle.Voice do
     end
   end
 
-  def handle_call({:target, _, _}, _from, state),
+  defp call({:target, _, _}, _from, state),
     do: {:reply, {:error, "fiber_id is required"}, state}
 
-  def handle_call({:update, params}, from, state) do
+  defp call({:update, params}, from, state) do
     params = if params["meeting"] == true, do: meeting_params(params, state), else: params
 
     with :ok <- validate_update(params, state),
@@ -356,12 +412,14 @@ defmodule Shuttle.Voice do
     state.snapshot.enabled and state.snapshot.follow
   end
 
-  # What a caller needs to read the live drafts itself, away from this process.
+  # What a caller needs to read, or discard, the live drafts itself, away from
+  # this process.
   defp view(state, snapshot) do
     %{
       snapshot: snapshot,
       launch: state.launch,
       monitor: state.monitor,
+      discard: state.discard,
       capture_opts: state.capture_opts,
       focus_error: state.focus_error
     }
@@ -439,11 +497,15 @@ defmodule Shuttle.Voice do
       |> Map.delete(:cold)
       |> Map.merge(%{mode: "off", destination: nil, paused: false})
 
-  @impl true
-  def handle_cast({:focus_error, message}, state), do: {:noreply, %{state | focus_error: message}}
+  defp cast({:focus_error, message}, state), do: {:noreply, %{state | focus_error: message}}
 
-  @impl true
-  def handle_info(:tick, state) do
+  # Only the recording whose words were dropped: a later one keeps its own.
+  defp cast({:discarded, launch}, %{launch: launch} = state),
+    do: {:noreply, %{state | snapshot: %{state.snapshot | pending: nil}}}
+
+  defp cast({:discarded, _launch}, state), do: {:noreply, state}
+
+  defp info(:tick, state) do
     Process.send_after(self(), :tick, state.poll_ms)
     state = name_target(state)
 
@@ -470,31 +532,31 @@ defmodule Shuttle.Voice do
     end
   end
 
-  def handle_info({ref, result}, %{task: {%Task{ref: ref}, from, meeting_ended}} = state) do
+  defp info({ref, result}, %{task: {%Task{ref: ref}, from, meeting_ended}} = state) do
     Process.demonitor(ref, [:flush])
     finish_task(state, from, meeting_ended, result)
   end
 
-  def handle_info(
-        {:DOWN, ref, :process, _pid, {:timeout, _}},
-        %{task: {%Task{ref: ref}, from, meeting_ended}} = state
-      ),
-      do: finish_task(state, from, meeting_ended, :timeout)
+  defp info(
+         {:DOWN, ref, :process, _pid, {:timeout, _}},
+         %{task: {%Task{ref: ref}, from, meeting_ended}} = state
+       ),
+       do: finish_task(state, from, meeting_ended, :timeout)
 
-  def handle_info(
-        {:DOWN, ref, :process, _pid, reason},
-        %{task: {%Task{ref: ref}, from, meeting_ended}} = state
-      ),
-      do:
-        finish_task(
-          state,
-          from,
-          meeting_ended,
-          {:error, "voice reconciliation exited: #{inspect(reason)}"}
-        )
+  defp info(
+         {:DOWN, ref, :process, _pid, reason},
+         %{task: {%Task{ref: ref}, from, meeting_ended}} = state
+       ),
+       do:
+         finish_task(
+           state,
+           from,
+           meeting_ended,
+           {:error, "voice reconciliation exited: #{inspect(reason)}"}
+         )
 
   # Trapping exits, it also hears from the ports its helpers open and close.
-  def handle_info({:EXIT, _source, :normal}, state), do: {:noreply, state}
+  defp info({:EXIT, _source, :normal}, state), do: {:noreply, state}
 
   @impl true
   def terminate(_reason, %{task: {task, _, _}}), do: Task.shutdown(task, :brutal_kill)
@@ -588,12 +650,12 @@ defmodule Shuttle.Voice do
           error
       end
 
-    if from, do: GenServer.reply(from, reply)
-
     meeting_since =
       if snapshot.system_audio, do: state.meeting_since || state.wall.()
 
-    state = %{state | task: nil, snapshot: snapshot, meeting_since: meeting_since}
+    # Published before the reply, so the caller's next read sees its write.
+    state = publish(%{state | task: nil, snapshot: snapshot, meeting_since: meeting_since})
+    if from, do: GenServer.reply(from, reply)
 
     case state.queue do
       [] -> {:noreply, state}

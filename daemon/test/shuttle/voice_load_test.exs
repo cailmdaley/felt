@@ -71,6 +71,38 @@ defmodule Shuttle.VoiceLoadTest do
     assert elapsed < 10 * @relay_ms, "the write took #{elapsed} ms"
   end
 
+  # felt/debug/what-stalls-voice: Voice stopped answering for ~10 s and every
+  # board, voice band and Rex focus poll timed out behind it.
+  test "readers answer while Voice itself is stuck, and the stall is logged" do
+    {:ok, gate} = Agent.start_link(fn -> :open end)
+
+    Env.put_app_env(:voice_fibers, fn ->
+      if Agent.get(gate, & &1) == :stuck, do: Process.sleep(1_500)
+      []
+    end)
+
+    assert {:ok, _} = Voice.target(%{"fiber_id" => "01UNNAMED"})
+    Agent.update(gate, fn _ -> :stuck end)
+    voice = Env.server!(Voice)
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        send(voice, :tick)
+        Process.sleep(50)
+
+        {elapsed, result} = :timer.tc(fn -> {Voice.snapshot(), Voice.show()} end, :millisecond)
+
+        assert {%{enabled: true, target: %{"fiber_id" => "01UNNAMED"}}, %{state: "listening"}} =
+                 result
+
+        assert elapsed < 4 * @relay_ms, "a read waited #{elapsed} ms on a stuck Voice"
+
+        :sys.get_state(voice)
+      end)
+
+    assert log =~ ~r/voice: :tick held Voice for 1\d{3} ms/
+  end
+
   defp exit_or(fun) do
     fun.()
   catch
