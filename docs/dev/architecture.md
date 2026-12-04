@@ -51,11 +51,14 @@ path, so the bundle's relative asset base holds:
   top bar holds the thread's lifecycle acts beside the Console, whether or not
   a worker is live: the verb that fits its state, and a `⋯` menu of every act
   it offers, Clear question and New session among them. `⌥⌘T`, `⌥⌘S`, `⌥⌘A`, `⌥⌘X` and
-  `⌥⌘N` perform them, wherever the caret is; a bare letter does nothing, since
-  the acts write at once, with no undo window (`pages/pageActions.ts`). One
-  that would stop a live worker asks first, in a dialog of the page's own
-  (`board/ConfirmDialog.ts`): a Rex pane's web view answers `window.confirm`
-  false unasked.
+  `⌥⌘N` perform them wherever the caret is, and the Desk's bare `t`, `s`, `a`
+  and `x` outside the message box and the tapestry's frame, whose report
+  never passes a verdict up (`pages/pageActions.ts`). The acts write at once, with no
+  undo window. One that would stop a live worker asks first, in a dialog of
+  the page's own (`board/ConfirmDialog.ts`): a Rex pane's web view answers
+  `window.confirm` false unasked. Tempering, discarding, resting or closing a thread for
+  review closes its Rex window, its page included
+  (`RexLayout.close_place/2`), from whichever surface it was given.
 - **`/desk`** shows the host's Desk page in Rex when `pages.desk` is enabled.
   The same chords, and bare `t`, `s`, `a` and `x`, act on its selected row, and
   a right-click on a row opens the same menu.

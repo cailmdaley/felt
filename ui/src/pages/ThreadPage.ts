@@ -74,7 +74,7 @@ const fiberPath = (card: KanbanCard): string => {
  * One constitution, alone at its own address: the board's view of it
  * ({@link FamilyPage}) with no workspace around it. When the constitution is a
  * family root or has sub-threads, a mode bar toggles between its **Posts**
- * stream and **Tapestry / Files** (defaulting to Posts on a family root). Going
+ * stream and **Tapestry** (defaulting to Posts on a family root). Going
  * to another fiber moves Rex there when the page stands in a Rex pane
  * (`in=rex`), and otherwise opens that fiber's page in its place. Its lead
  * tapestry sits full-bleed in place with no fold chrome; a file shown full
@@ -85,7 +85,8 @@ const fiberPath = (card: KanbanCard): string => {
  * and {@link WorkerActions} (message box, Send/Resume, and New session). Beside
  * the Console in its top bar stand its lifecycle acts ({@link PageActions}),
  * with a live worker or none: the verb that fits its state, a menu of them
- * all, and their ⌥⌘ chords. Its one history entry is a file shown full
+ * all, and their keys: the ⌥⌘ chords anywhere, and outside a text field the
+ * board's bare letters (`t` tempers). Its one history entry is a file shown full
  * screen on a phone; it moves no swipe.
  */
 export class ThreadPage {
@@ -172,7 +173,7 @@ export class ThreadPage {
     this.status.className = 'pg-status'
 
     this.consoleAct = this.buildConsole(() => this.feed.card())
-    this.acts = new PageActions({ base: opts.base, target: () => this.feed.card(), say: text => this.say(text), changed: () => this.feed.refresh(), bareKeys: false })
+    this.acts = new PageActions({ base: opts.base, target: () => this.feed.card(), say: text => this.say(text), changed: () => this.feed.refresh(), bareKeys: true })
     this.verbs = this.buildVerbs(() => this.feed.card())
 
     this.nav.className = 'pg-nav'
@@ -203,7 +204,7 @@ export class ThreadPage {
     this.filesBtn.className = 'pg-mode-pill'
     this.filesBtn.dataset.mode = 'files'
     this.filesBtn.setAttribute('role', 'tab')
-    this.filesBtn.textContent = 'Tapestry / Files'
+    this.filesBtn.textContent = 'Tapestry'
     this.filesBtn.addEventListener('click', () => this.setMode('files'))
     this.changesBtn.type = 'button'
     this.changesBtn.className = 'pg-mode-pill'
@@ -527,7 +528,7 @@ export class ThreadPage {
 
     if (this.selectedChangeFile) {
       this.changesBar.hidden = false
-      this.changesBack.textContent = bakeable ? '← All changes' : '← Tapestry / Files'
+      this.changesBack.textContent = bakeable ? '← All changes' : '← Tapestry'
       this.changesName.textContent = basename(this.selectedChangeFile.path)
       this.changesName.title = this.selectedChangeFile.path
     } else {
@@ -894,7 +895,7 @@ export class ThreadPage {
     return { el, paint, dispose: () => {} }
   }
 
-  /** Console button in the thread header bar, visible across Posts, Tapestry/Files, and Changes. */
+  /** Console button in the thread header bar, visible across Posts, Tapestry, and Changes. */
   private buildConsole(target: () => KanbanCard | undefined): FiberActs {
     const el = document.createElement('a')
     el.className = 'ws-doc-button pg-console'

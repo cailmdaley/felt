@@ -155,7 +155,7 @@ describe('the thread page', () => {
     for (let i = 0; i < 4; i++) await settle()
     return { page, feed, navigate }
   }
-  /** Opens a family root's Tapestry / Files tab: its constitution's view draws only while it shows. */
+  /** Opens a family root's Tapestry tab: its constitution's view draws only while it shows. */
   async function filesTab(page: ThreadPage): Promise<void> {
     page.el.querySelector<HTMLButtonElement>('.pg-mode-pill[data-mode="files"]')!.click()
     for (let i = 0; i < 4; i++) await settle()
@@ -256,7 +256,7 @@ describe('the thread page', () => {
     expect(unfold.querySelector<HTMLButtonElement>('.uf-fold')!.hidden).toBe(true)
   })
 
-  it('runs a page only in the pane on show: one unfolded in Posts moves to Tapestry / Files and back with the tab', async () => {
+  it('runs a page only in the pane on show: one unfolded in Posts moves to Tapestry and back with the tab', async () => {
     const html = '<!doctype html><p>Tapestry</p>'
     const tapestry = '/fixture-store/workspace/.felt/research/workspace/calibration-report/tapestry.html'
     serveFiles = url => {
@@ -447,7 +447,7 @@ describe('the thread page', () => {
     expect(liveNew.resume_mode).toBe('fresh')
     expect(liveNew.user_message).toBe('Start fresh with new seed')
 
-    // Tempered and discarded threads also show the docked footer so a fresh session can be started, while staying in Tapestry / Files mode (Posts hidden; Changes visible when project_dir is set).
+    // Tempered and discarded threads also show the docked footer so a fresh session can be started, while staying in Tapestry mode (Posts hidden; Changes visible when project_dir is set).
     const { page: temperedPage } = await open(`?f=thread-archive@${WORKSPACE_HOST}`)
     const temperedDock = temperedPage.el.querySelector<HTMLElement>('[data-part="thread-dock"]')!
     expect(temperedDock.hidden).toBe(false)
@@ -557,7 +557,7 @@ describe('the thread page', () => {
     expect(noSessionPage.el.querySelector<HTMLElement>('[data-part="thread-dock"] [data-part="context-meter"]')!.hidden).toBe(true)
   })
 
-  it('defaults a family root to Posts mode, renders its stream, routes post clicks through go/navigate, toggles to Tapestry/Files, and sends composer messages via dispatch', async () => {
+  it('defaults a family root to Posts mode, renders its stream, routes post clicks through go/navigate, toggles to Tapestry, and sends composer messages via dispatch', async () => {
     boardRecords = [
       { id: 'rec-1', kind: 'post', fiber: 'thread-analysis', by: { fiber: 'thread-analysis' }, to: { label: 'human' }, text: 'Analysis finished at 9 sigma.', timestamp: now - 10_000, originName: WORKSPACE_HOST },
       { id: 'rec-archived', kind: 'post', fiber: 'thread-archive', by: { fiber: 'thread-archive' }, to: { label: 'human' }, text: 'Should not show.', timestamp: now - 5_000, originName: WORKSPACE_HOST },
@@ -611,7 +611,7 @@ describe('the thread page', () => {
     expect(dispatchBody.origin).toBe(WORKSPACE_HOST)
     expect(input.textContent).toBe('')
 
-    // Toggling to Tapestry / Files hides Posts, shows FamilyPage, and keeps the same floating bottom bar visible.
+    // Toggling to Tapestry hides Posts, shows FamilyPage, and keeps the same floating bottom bar visible.
     filesTab.click()
     expect(filesTab.getAttribute('aria-selected')).toBe('true')
     expect(postsPane.hidden).toBe(true)
@@ -624,7 +624,7 @@ describe('the thread page', () => {
     browserAnalysis.querySelector<HTMLButtonElement>('[data-item]')!.click()
     expect(browserNav).toHaveBeenCalledWith(`${window.location.origin}/thread?f=thread-analysis%40${WORKSPACE_HOST}`)
 
-    // A non-root sub-orchestrator (has sub-threads) with project_dir shows Posts and Changes beside Tapestry / Files, defaulting to Tapestry / Files.
+    // A non-root sub-orchestrator (has sub-threads) with project_dir shows Posts and Changes beside Tapestry, defaulting to Tapestry.
     const { page: subPage } = await open(`?f=thread-analysis@${WORKSPACE_HOST}`)
     expect(subPage.el.querySelector<HTMLElement>('.pg-modes')!.hidden).toBe(false)
     expect(subPage.el.querySelector<HTMLButtonElement>('.pg-mode-pill[data-mode="posts"]')!.hidden).toBe(false)
@@ -703,7 +703,7 @@ describe('the thread page', () => {
     expect(duePost).toMatchObject({ origin: WORKSPACE_HOST, due: '2026-12-01' })
   })
 
-  it('draws a single header console button visible across Posts, Tapestry/Files, and Changes that attaches a live worker, reopens a closed session, or opens Rex/Claude on phone', async () => {
+  it('draws a single header console button visible across Posts, Tapestry, and Changes that attaches a live worker, reopens a closed session, or opens Rex/Claude on phone', async () => {
     type RawRow = { fiber: { uid?: string; shuttle?: Record<string, unknown> }; runtime?: Record<string, unknown> | null }
     const rows = example.feed.fibers as unknown as RawRow[]
     const rootRow = rows.find(r => r.fiber.uid === WORKSPACE_UID)
@@ -753,7 +753,7 @@ describe('the thread page', () => {
     expect(nav.hidden).toBe(false)
     expect(back.textContent).toBe('← Desk')
     expect(nav.querySelector('.pg-bar-title')!.textContent).toBe('calibration-report')
-    // Visible on Posts (default for family root), Tapestry/Files, AND Changes!
+    // Visible on Posts (default for family root), Tapestry, AND Changes!
     expect(phonePage.el.querySelector<HTMLElement>('.pg-posts')!.hidden).toBe(false)
     expect(phoneConsole.hidden).toBe(false)
     expect(phoneConsole.getAttribute('href')).toBe('https://claude.ai/code/session_01Root')
@@ -1048,7 +1048,7 @@ describe('the thread page', () => {
       const { page } = await open(`?f=thread-review@${WORKSPACE_HOST}`)
       expect(page.el.querySelector('.pg-nav > .pg-actions')).not.toBeNull()
       expect(await menu(page)).toStrictEqual([
-        ['Temper run', '⌥⌘T'], ['Pause schedule', '⌥⌘S'], ['Retire', '⌥⌘X'], ['Clear question', null], ['New session', '⌥⌘N'],
+        ['Temper run', '⌥⌘T t'], ['Pause schedule', '⌥⌘S s'], ['Retire', '⌥⌘X x'], ['Clear question', null], ['New session', '⌥⌘N'],
       ])
       document.querySelectorAll<HTMLElement>('.kbn-verb-menu [data-action-index]')[3].click()
       for (let i = 0; i < 6; i++) await settle()
@@ -1079,13 +1079,16 @@ describe('the thread page', () => {
       expect(sent()).toStrictEqual([['/api/v1/lifecycle', { action: 'rest', fiber: raw('thread-review').fiber.id, origin: WORKSPACE_HOST, until: '', actor: 'board' }]])
     })
 
-    it('no bare letter acts, in the message box or out of it, and its button names the chord alone', async () => {
-      const { page } = await open(`?f=thread-review@${WORKSPACE_HOST}`)
+    it('in a Rex pane, bare t tempers outside the message box and types inside it, and its button names both keys', async () => {
+      const { page } = await open(`?f=thread-review@${WORKSPACE_HOST}&in=rex`)
       const box = page.el.querySelector<HTMLElement>('.ws-worker-message')!
-      for (const target of [document, page.el, box]) for (const key of ['t', 's', 'a', 'x']) bare(key, target)
+      for (const key of ['t', 's', 'a', 'x']) bare(key, box)
       await settle()
       expect([sent(), document.querySelector('.kbn-rest-popover'), dialogIn()]).toStrictEqual([[], null, null])
-      expect([face(page).title, face(page).getAttribute('aria-label')]).toStrictEqual(['Temper review (⌥⌘T)', 'Temper review (⌥⌘T)'])
+      expect([face(page).title, face(page).getAttribute('aria-label')]).toStrictEqual(['Temper review (⌥⌘T t)', 'Temper review (⌥⌘T t)'])
+      bare('t', page.el)
+      for (let i = 0; i < 4; i++) await settle()
+      expect(sent()).toStrictEqual([['/api/v1/transition', { fiber_id: raw('thread-review').fiber.id, target: 'tempered', origin: WORKSPACE_HOST }]])
       // A chord the card does not offer says so: work awaiting review is not closed for review again.
       chord('KeyA')
       expect(said(page)).toBe('review does not offer that now.')

@@ -140,4 +140,28 @@ defmodule Shuttle.Terminal.RexRealPagesTest do
     assert {:ok, sessions} = Rex.sessions(@runner)
     assert List.last(sessions)["session_id"] == retained
   end
+
+  # A standalone thread's page window is its family's Tab 1 view as well as its
+  # place; tempering it from that page left the window open.
+  test "close_place closes a standalone thread's page window, which is also its view",
+       %{root: root} do
+    Env.put_app_env(:terminal_backend, Backend)
+    Env.put_app_env(:own_host_id, "probe-isolated-sentinel")
+    pages_on(root)
+    fiber = "work/standalone"
+    Shuttle.Test.RexFamilyStore.write(root, [fiber])
+    uid = Shuttle.Test.FiberUid.for(fiber)
+    doc = %{"id" => uid, "uid" => uid, "slug" => fiber, "status" => "open"}
+
+    assert {:ok, place} = Shuttle.Terminal.RexLayout.ensure_place(@runner, doc)
+    assert {:ok, %{"views" => %{^fiber => %{"window_id" => wid}}}} = RexBindings.read()
+    assert wid == place["window_id"]
+
+    assert :ok = Shuttle.Terminal.RexLayout.close_place(@runner, uid)
+    assert {:ok, windows} = Rex.windows(@runner, place["session_id"])
+    refute Enum.any?(windows, &(&1["window_id"] == wid))
+    assert {:ok, after_doc} = RexBindings.read()
+    refute Map.has_key?(after_doc["places"], uid)
+    refute Map.has_key?(after_doc["views"], fiber)
+  end
 end

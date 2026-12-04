@@ -2557,7 +2557,7 @@ defmodule Shuttle.Poller do
   end
 
   defp close_rex_place(runner, address) do
-    if Shuttle.Host.terminal() == :rex do
+    if Shuttle.Terminal.primary() == Shuttle.Terminal.Rex do
       _ = Shuttle.Terminal.RexLayout.close_place(runner, address)
     end
 

@@ -23,7 +23,7 @@ const VERDICT: Record<Exclude<LifecycleVerb, 'rest'>, Verdict> = { temper: 'temp
 /** The ⌥⌘ chords, by physical key: on macOS Option changes the character a key types. They are Rex's own (`shuttle.lua`). */
 const CHORD: Partial<Record<PageAct, string>> = { temper: 'T', rest: 'S', review: 'A', discard: 'X', new_session: 'N' }
 const CHORD_ACT = new Map(Object.entries(CHORD).map(([act, letter]) => [`Key${letter}`, act as PageAct]))
-/** The bare keys a page with a row walk answers to are the board's, read through its key table. */
+/** The bare keys a page answers to are the board's, read through its key table. */
 const INTENT_ACT: Partial<Record<KeyIntent, PageAct>> = { temper: 'temper', rest: 'rest', toReview: 'review', discard: 'discard' }
 
 const EXTRA: Record<'ask-clear' | 'new_session', { label: string; icon: HeaderIcon }> = {
@@ -53,7 +53,7 @@ export interface PageActionsOptions {
   say(text: string): void
   /** An act landed: read the board again. */
   changed(): void
-  /** Whether the board's bare letters act too, beside the chords: on a list walked by keys, never where a stray word could be typed at one thread. */
+  /** Whether the board's bare letters act too, outside a text field, beside the chords. */
   bareKeys: boolean
   /** A menu or dialog of these acts has closed. */
   closed?(): void

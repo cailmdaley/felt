@@ -739,6 +739,35 @@ defmodule Shuttle.Terminal.RexLayoutTest do
       refute Map.has_key?(doc_after["places"] || %{}, @uid_a)
     end
 
+    # A standalone thread is its own family root, so its page window is also
+    # its family's Tab 1 view; tempering it from that page left the window open.
+    test "close_place closes a family root's own view window, but not the view a child's place shares" do
+      root_uid = "01JROOTROOTROOTROOTROOTRO0"
+      root = %{
+        "id" => root_uid,
+        "uid" => root_uid,
+        "slug" => @root,
+        "status" => "open",
+        "shuttle" => %{"host" => "test-host"}
+      }
+
+      assert {:ok, place} = RexLayout.ensure_place(FakeRex, root)
+      assert {:ok, doc} = RexBindings.read()
+      assert get_in(doc, ["views", @root, "window_id"]) == place["window_id"]
+
+      # A child's place in the root's view window leaves the view standing.
+      assert :ok =
+               RexBindings.put_place(@uid_a, Map.put(place, "fiber", @root <> "/a"), doc["server"])
+      assert :ok = RexLayout.close_place(FakeRex, @uid_a)
+      assert Enum.any?(blocks(place["session_id"]), &(&1["window_id"] == place["window_id"]))
+
+      assert :ok = RexLayout.close_place(FakeRex, root_uid)
+      refute Enum.any?(blocks(place["session_id"]), &(&1["window_id"] == place["window_id"]))
+      assert {:ok, after_doc} = RexBindings.read()
+      refute Map.has_key?(after_doc["places"], root_uid)
+      refute Map.has_key?(after_doc["views"], @root)
+    end
+
     test "reconcile strips stale on_demand after a tempered fiber is reopened so a later temper closes its tab" do
       now = ~U[2026-11-21 12:00:00Z]
 

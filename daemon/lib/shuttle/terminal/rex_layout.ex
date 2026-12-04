@@ -19,7 +19,17 @@ defmodule Shuttle.Terminal.RexLayout do
   import Kernel, except: [apply: 2, apply: 3]
 
   require Logger
-  alias Shuttle.{Board, FiberDocuments, Lifecycle, Poller, RemoteTemporalRegistry, Rex, RetainedTerminal}
+
+  alias Shuttle.{
+    Board,
+    FiberDocuments,
+    Lifecycle,
+    Poller,
+    RemoteTemporalRegistry,
+    Rex,
+    RetainedTerminal
+  }
+
   alias Shuttle.Terminal.Rex, as: Backend
   alias Shuttle.Terminal.RexBindings, as: Bindings
   alias Shuttle.Terminal.RexPages, as: Pages
@@ -69,7 +79,9 @@ defmodule Shuttle.Terminal.RexLayout do
 
     order_keys =
       (records || [])
-      |> Enum.filter(&(&1["kind"] == "ordered" and is_list(&1["keys"]) and is_integer(&1["timestamp"])))
+      |> Enum.filter(
+        &(&1["kind"] == "ordered" and is_list(&1["keys"]) and is_integer(&1["timestamp"]))
+      )
       |> Enum.max_by(& &1["timestamp"], fn -> nil end)
       |> case do
         %{"keys" => keys} -> keys
@@ -101,7 +113,10 @@ defmodule Shuttle.Terminal.RexLayout do
 
             ch_key ->
               root = Tree.family(path, family_rows).family
-              Map.update(acc, ch_key, [root], fn list -> if root in list, do: list, else: list ++ [root] end)
+
+              Map.update(acc, ch_key, [root], fn list ->
+                if root in list, do: list, else: list ++ [root]
+              end)
           end
         else
           acc
@@ -172,7 +187,10 @@ defmodule Shuttle.Terminal.RexLayout do
     fibers_loaded? = Map.get(inputs, :fibers_loaded?, true)
 
     rows = normalize_fiber_rows(fibers_input)
-    family_rows = if family_fibers_input, do: normalize_fiber_rows(family_fibers_input), else: rows
+
+    family_rows =
+      if family_fibers_input, do: normalize_fiber_rows(family_fibers_input), else: rows
+
     rows_by_path = fiber_uid_by_path(rows, family_rows)
     host_by_path = fiber_host_by_path(rows, family_rows)
     host_by_uid = fiber_host_by_uid(rows, family_rows)
@@ -300,7 +318,9 @@ defmodule Shuttle.Terminal.RexLayout do
         root_uid = rows_by_path[root] || get_in(views, [root, "uid"])
         root_host = host_by_path[root]
         owned_elsewhere? = owned_elsewhere?(root_host, own_host_id)
-        not owned_elsewhere? and (root_uid == nil or not MapSet.member?(closed_verdict_uids, root_uid))
+
+        not owned_elsewhere? and
+          (root_uid == nil or not MapSet.member?(closed_verdict_uids, root_uid))
       end)
 
     all_family_roots =
@@ -328,7 +348,8 @@ defmodule Shuttle.Terminal.RexLayout do
         root_host = host_by_path[root]
 
         view =
-          if is_binary(root_uid) and root_uid != "" and not owned_elsewhere?(root_host, own_host_id) do
+          if is_binary(root_uid) and root_uid != "" and
+               not owned_elsewhere?(root_host, own_host_id) do
             [view_entry] = Tree.layout([%{fiber: root, depth: 0}])
 
             %{
@@ -700,8 +721,7 @@ defmodule Shuttle.Terminal.RexLayout do
                   |> Enum.filter(&page_block?/1)
                   |> MapSet.new(& &1.block_id)
 
-                {acts, closing,
-                 Map.update(protected, sid, page_ids, &MapSet.union(&1, page_ids))}
+                {acts, closing, Map.update(protected, sid, page_ids, &MapSet.union(&1, page_ids))}
 
               Enum.any?(win_blocks, &(not page_block?(&1))) ->
                 # Window holds a chat block, viewer, or human shell — never close the window.
@@ -729,8 +749,8 @@ defmodule Shuttle.Terminal.RexLayout do
       live_views
       |> Enum.sort()
       |> Enum.reduce({[], closing_windows_by_sid, protected_pages_by_sid}, fn {root, view},
-                                                                             {acts, closing,
-                                                                              protected} ->
+                                                                              {acts, closing,
+                                                                               protected} ->
         sid = view["session_id"]
         wid = view["window_id"]
         fam = desired.families[root]
@@ -756,8 +776,7 @@ defmodule Shuttle.Terminal.RexLayout do
                   |> Enum.filter(&page_block?/1)
                   |> MapSet.new(& &1.block_id)
 
-                {acts, closing,
-                 Map.update(protected, sid, page_ids, &MapSet.union(&1, page_ids))}
+                {acts, closing, Map.update(protected, sid, page_ids, &MapSet.union(&1, page_ids))}
 
               Enum.any?(win_blocks, &(not page_block?(&1))) ->
                 {acts ++ [{:delete_view, %{family: root, observed: view}}], closing, protected}
@@ -957,7 +976,10 @@ defmodule Shuttle.Terminal.RexLayout do
   """
   def plan_session_order(current_order, opts) when is_list(current_order) and is_map(opts) do
     present = MapSet.new(current_order)
-    desk_sids = opts |> Map.get(:desk_sids, []) |> Enum.filter(&MapSet.member?(present, &1)) |> Enum.uniq()
+
+    desk_sids =
+      opts |> Map.get(:desk_sids, []) |> Enum.filter(&MapSet.member?(present, &1)) |> Enum.uniq()
+
     families = Map.get(opts, :families, %{})
     chosen_roots = Map.get(opts, :chosen_roots, [])
 
@@ -972,7 +994,9 @@ defmodule Shuttle.Terminal.RexLayout do
 
     other_shuttle_sids =
       current_order
-      |> Enum.filter(&(MapSet.member?(all_family_sids, &1) and not MapSet.member?(desk_and_chosen, &1)))
+      |> Enum.filter(
+        &(MapSet.member?(all_family_sids, &1) and not MapSet.member?(desk_and_chosen, &1))
+      )
       |> Enum.uniq()
 
     top = desk_sids ++ chosen_sids ++ other_shuttle_sids
@@ -1020,7 +1044,17 @@ defmodule Shuttle.Terminal.RexLayout do
     List.insert_at(without, clamped, item)
   end
 
-  defp plan_desired_view(view, root_dp, root, session_label, sid, session, obs_view, obs_place, binding_entry) do
+  defp plan_desired_view(
+         view,
+         root_dp,
+         root,
+         session_label,
+         sid,
+         session,
+         obs_view,
+         obs_place,
+         binding_entry
+       ) do
     existing = find_live_view_window(session, obs_view, obs_place, binding_entry)
 
     case existing do
@@ -1042,7 +1076,10 @@ defmodule Shuttle.Terminal.RexLayout do
 
         label_act =
           if win.label != view.window_label do
-            [{:set_label, %{target: :window, session_id: sid, window_id: wid, label: view.window_label}}]
+            [
+              {:set_label,
+               %{target: :window, session_id: sid, window_id: wid, label: view.window_label}}
+            ]
           else
             []
           end
@@ -1054,7 +1091,9 @@ defmodule Shuttle.Terminal.RexLayout do
           act = {:new_view_window, %{session_id: sid, family: root, view: view, place: root_dp}}
           {[act], MapSet.new(), MapSet.new(), false}
         else
-          act = {:create_session, %{family: root, label: session_label, view: view, place: root_dp}}
+          act =
+            {:create_session, %{family: root, label: session_label, view: view, place: root_dp}}
+
           {[act], MapSet.new(), MapSet.new(), true}
         end
     end
@@ -1067,7 +1106,10 @@ defmodule Shuttle.Terminal.RexLayout do
 
     placed_chat =
       if binding && binding["session_id"] == session.session_id do
-        Enum.find(session.blocks, &(&1.block_id == binding["block_id"] and is_binary(&1.window_id)))
+        Enum.find(
+          session.blocks,
+          &(&1.block_id == binding["block_id"] and is_binary(&1.window_id))
+        )
       end
 
     wid =
@@ -1265,7 +1307,10 @@ defmodule Shuttle.Terminal.RexLayout do
 
         label_act =
           if win.label != dp.window_label do
-            [{:set_label, %{target: :window, session_id: sid, window_id: wid, label: dp.window_label}}]
+            [
+              {:set_label,
+               %{target: :window, session_id: sid, window_id: wid, label: dp.window_label}}
+            ]
           else
             []
           end
@@ -1296,7 +1341,10 @@ defmodule Shuttle.Terminal.RexLayout do
 
     placed_chat =
       if binding && binding["session_id"] == session.session_id do
-        Enum.find(session.blocks, &(&1.block_id == binding["block_id"] and is_binary(&1.window_id)))
+        Enum.find(
+          session.blocks,
+          &(&1.block_id == binding["block_id"] and is_binary(&1.window_id))
+        )
       end
 
     wid =
@@ -1332,6 +1380,7 @@ defmodule Shuttle.Terminal.RexLayout do
        ) do
     binding = binding_entry && elem(binding_entry, 1)
     recorded_page_id = (place && place["page_block_id"]) || (binding && binding["page_block_id"])
+
     page_closed? =
       (is_map(place) and place["page_closed"] == true) or
         (is_map(binding) and binding["page_closed"] == true)
@@ -1557,7 +1606,11 @@ defmodule Shuttle.Terminal.RexLayout do
     {obs, %{meta | next_id: n + 1, created: Map.put(meta.created, root, sid)}}
   end
 
-  defp apply_pure_one({:new_view_window, %{session_id: sid_ref, family: root, view: view} = args}, obs, meta) do
+  defp apply_pure_one(
+         {:new_view_window, %{session_id: sid_ref, family: root, view: view} = args},
+         obs,
+         meta
+       ) do
     sid = resolve_sid(sid_ref, meta.created)
     dp = Map.get(args, :place)
     n = meta.next_id
@@ -1897,7 +1950,8 @@ defmodule Shuttle.Terminal.RexLayout do
   defp observe_focused_sessions(runner, raw_sessions) do
     from_sessions =
       for s <- raw_sessions,
-          s["attached"] == true or (is_integer(s["attached_clients"]) and s["attached_clients"] > 0),
+          s["attached"] == true or
+            (is_integer(s["attached_clients"]) and s["attached_clients"] > 0),
           into: MapSet.new(),
           do: s["session_id"]
 
@@ -1943,13 +1997,16 @@ defmodule Shuttle.Terminal.RexLayout do
     locked? = Keyword.get(opts, :locked?, false)
 
     result =
-      Enum.reduce_while(actions, {:ok, %{created: %{}, server: server, any_created?: false}}, fn action,
-                                                                                                 {:ok, state} ->
-        case apply_one(runner, action, state, locked?) do
-          {:ok, next_state} -> {:cont, {:ok, next_state}}
-          error -> {:halt, error}
+      Enum.reduce_while(
+        actions,
+        {:ok, %{created: %{}, server: server, any_created?: false}},
+        fn action, {:ok, state} ->
+          case apply_one(runner, action, state, locked?) do
+            {:ok, next_state} -> {:cont, {:ok, next_state}}
+            error -> {:halt, error}
+          end
         end
-      end)
+      )
 
     case result do
       {:ok, %{any_created?: true}} ->
@@ -2035,7 +2092,8 @@ defmodule Shuttle.Terminal.RexLayout do
          _locked?
        ) do
     with :ok <- if(obs_place, do: Bindings.update_place(uid, obs_place, fields), else: :ok),
-         :ok <- if(bname && obs_binding, do: Bindings.put_page(bname, obs_binding, fields), else: :ok) do
+         :ok <-
+           if(bname && obs_binding, do: Bindings.put_page(bname, obs_binding, fields), else: :ok) do
       {:ok, state}
     end
   end
@@ -2065,7 +2123,9 @@ defmodule Shuttle.Terminal.RexLayout do
            {:ok,
             %{
               "session_id" => "session:" <> _ = sid,
-              "initial_windows" => [%{"window_id" => "window:" <> _ = wid, "block_ids" => ["block:" <> _ = bid]}]
+              "initial_windows" => [
+                %{"window_id" => "window:" <> _ = wid, "block_ids" => ["block:" <> _ = bid]}
+              ]
             }} <- Rex.create(runner, spec, timeout_ms: Pages.launch_timeout_ms()),
            :ok <- Bindings.put_family(root, sid, server),
            :ok <-
@@ -2080,8 +2140,11 @@ defmodule Shuttle.Terminal.RexLayout do
              ) do
         {:ok, %{state | created: Map.put(state.created, root, sid), any_created?: true}}
       else
-        {:ok, reply} -> {:error, {:unknown, "invalid Rex session.create reply: #{inspect(reply)}"}}
-        error -> error
+        {:ok, reply} ->
+          {:error, {:unknown, "invalid Rex session.create reply: #{inspect(reply)}"}}
+
+        error ->
+          error
       end
     end)
   end
@@ -2497,7 +2560,8 @@ defmodule Shuttle.Terminal.RexLayout do
               {:ok, blocks} ->
                 if Enum.any?(
                      blocks,
-                     &(&1["block_id"] == desk["page_block_id"] and &1["window_id"] == desk["window_id"])
+                     &(&1["block_id"] == desk["page_block_id"] and
+                         &1["window_id"] == desk["window_id"])
                    ) do
                   {:ok, sid, false, blocks}
                 else
@@ -2525,7 +2589,17 @@ defmodule Shuttle.Terminal.RexLayout do
         with {:ok, desk_sid, created?, blocks} <- desk_result,
              :ok <-
                each_ok(desk_tabs(), fn kind ->
-                 ensure_tab(runner, kind, desk_sid, doc, server, identity, base, blocks, kind == reopen)
+                 ensure_tab(
+                   runner,
+                   kind,
+                   desk_sid,
+                   doc,
+                   server,
+                   identity,
+                   base,
+                   blocks,
+                   kind == reopen
+                 )
                end) do
           {:ok, created?}
         end
@@ -2647,7 +2721,8 @@ defmodule Shuttle.Terminal.RexLayout do
           |> Enum.filter(&is_binary/1)
           |> Enum.uniq()
 
-        with :ok <- each_ok(entries, fn {key, entry} -> remove_surface_window(runner, key, entry) end),
+        with :ok <-
+               each_ok(entries, fn {key, entry} -> remove_surface_window(runner, key, entry) end),
              :ok <- each_ok(sids, &destroy_empty_desk(runner, &1)) do
           {:ok, false}
         end
@@ -2673,9 +2748,12 @@ defmodule Shuttle.Terminal.RexLayout do
   end
 
   @doc """
-  Close the Rex place window for `identifier` (a fiber uid or slug) when it is
-  no longer backed by a live terminal or Tab 1 family view, and drop its place
-  entry from `rex.json`. Best-effort; returns `:ok` when no place exists.
+  Close the Rex place window for `identifier` (a fiber uid or slug) when it
+  holds nothing but pages, and drop its place entry from `rex.json`. A window
+  that is another fiber's Tab 1 family view stays; the fiber's own view
+  closes with its entry. The window closes even while the human looks at it:
+  this is the human's own close of the thread. Best-effort; returns `:ok` when
+  no place exists.
   """
   @spec close_place(module(), String.t()) :: :ok
   def close_place(runner, identifier) when is_binary(identifier) and identifier != "" do
@@ -2683,23 +2761,21 @@ defmodule Shuttle.Terminal.RexLayout do
          {uid, place} <- find_place_entry(doc["places"] || %{}, identifier) do
       sid = place["session_id"]
       wid = place["window_id"]
-      views = doc["views"] || %{}
 
-      is_view_window? =
-        is_binary(sid) and is_binary(wid) and
-          Enum.any?(views, fn {_root, v} -> v["session_id"] == sid and v["window_id"] == wid end)
+      view =
+        Enum.find(doc["views"] || %{}, fn {_root, v} ->
+          v["session_id"] == sid and v["window_id"] == wid
+        end)
 
-      if not is_view_window? and is_binary(sid) and is_binary(wid) do
-        case Rex.blocks(runner, sid) do
-          {:ok, blocks} ->
-            win_blocks = Enum.filter(blocks, &(&1["window_id"] == wid))
+      own_view? = match?({_, %{"uid" => ^uid}}, view)
 
-            if Enum.all?(win_blocks, &raw_page_block?/1) do
-              _ = close_window_if_present(runner, sid, wid)
-            end
-
-          _ ->
-            :ok
+      if view == nil or own_view? do
+        with {:ok, blocks} <- Rex.blocks(runner, sid),
+             true <- Enum.all?(blocks, &(&1["window_id"] != wid or raw_page_block?(&1))),
+             :ok <- close_window_if_present(runner, sid, wid),
+             true <- own_view? do
+          {root, entry} = view
+          Bindings.delete_view(root, entry)
         end
       end
 
@@ -2833,6 +2909,7 @@ defmodule Shuttle.Terminal.RexLayout do
   rescue
     _ -> []
   end
+
   defp scope_desired(desired, root) do
     clear_uids = Map.get(desired, :clear_on_demand_uids, MapSet.new())
 
@@ -3188,8 +3265,11 @@ defmodule Shuttle.Terminal.RexLayout do
                :ok <- if(path == root, do: move_window_first(runner, sid, wid), else: :ok) do
             {:ok, sid, wid, bid, false}
           else
-            {:ok, reply} -> {:error, {:unknown, "invalid Rex new_window reply: #{inspect(reply)}"}}
-            error -> error
+            {:ok, reply} ->
+              {:error, {:unknown, "invalid Rex new_window reply: #{inspect(reply)}"}}
+
+            error ->
+              error
           end
         else
           spec = %{"label" => session_label, "initial_windows" => [window_spec]}
