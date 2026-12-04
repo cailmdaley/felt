@@ -60,7 +60,7 @@ Active query backend precedence:
 |---|---|---|
 | `local` | — | Built-in host-local SQLite FTS5 index (`transcript-index.sqlite`). |
 | `store` | `dir` | Built-in sharded SQLite FTS5 store directory (`manifest.json` + `shards/<host>/<month>.sqlite`). |
-| `http` | `url` | HTTP/HTTPS or `unix://` client speaking Protocol v1 (`/v1/search`, `/v1/push`, `/v1/scope`, `/v1/show`). Supports `bearer_token_env` and `bearer_token_file`. |
+| `http` | `url` | HTTP/HTTPS or `unix://` client speaking Protocol v1 (`/v1/search`, `/v1/push`, `/v1/scope`, `/v1/show`). Supports `bearer_token_env`, `bearer_token_file`, and optional `tailscale_socket` / `https_proxy` (tailnet URLs automatically inherit `remotes.json` dial defaults and Linux's private `~/.local/state/tailscale/tailscaled.sock` via LocalAPI `/localapi/v0/dial`). |
 | `exec` | `command` | External executable speaking Protocol v1 JSON on stdin/stdout (`<command...> search\|push\|scope\|show`). |
 
 ### Plugin auto-discovery

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -16,8 +17,10 @@ import (
 
 // HTTPOptions configures an HTTPBackend client.
 type HTTPOptions struct {
-	BearerToken string
-	Timeout     time.Duration
+	BearerToken     string
+	Timeout         time.Duration
+	TailscaleSocket string
+	HTTPSProxy      *url.URL
 }
 
 // HTTPBackend speaks Protocol v1 over HTTP, HTTPS, or a Unix domain socket.
@@ -50,6 +53,14 @@ func NewHTTPBackend(name, rawURL string, opts HTTPOptions) (*HTTPBackend, error)
 		transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return dialer.DialContext(ctx, "unix", sockPath)
 		}
+	} else if opts.TailscaleSocket != "" {
+		sockPath := opts.TailscaleSocket
+		transport.Proxy = nil
+		transport.DialContext = func(ctx context.Context, _, addr string) (net.Conn, error) {
+			return dialLocalAPI(ctx, sockPath, addr)
+		}
+	} else if opts.HTTPSProxy != nil {
+		transport.Proxy = http.ProxyURL(opts.HTTPSProxy)
 	}
 	return &HTTPBackend{
 		name:    name,

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -46,6 +47,8 @@ type BackendConfig struct {
 	Command         []string          `json:"command,omitempty"`
 	BearerTokenEnv  string            `json:"bearer_token_env,omitempty"`
 	BearerTokenFile string            `json:"bearer_token_file,omitempty"`
+	TailscaleSocket string            `json:"tailscale_socket,omitempty"`
+	HTTPSProxy      string            `json:"https_proxy,omitempty"`
 	TimeoutSeconds  int               `json:"timeout_seconds,omitempty"`
 	Env             map[string]string `json:"env,omitempty"`
 	Options         map[string]any    `json:"options,omitempty"`
@@ -211,6 +214,11 @@ func validateBackendConfig(path, name string, b BackendConfig) error {
 		if b.BearerTokenEnv != "" && !validEnvKey.MatchString(b.BearerTokenEnv) {
 			return fmt.Errorf("%s: backend %q: invalid bearer_token_env %q", path, name, b.BearerTokenEnv)
 		}
+		if strings.TrimSpace(b.TailscaleSocket) != "" || strings.TrimSpace(b.HTTPSProxy) != "" {
+			if _, _, err := parseDialPair(strings.TrimSpace(b.TailscaleSocket), strings.TrimSpace(b.HTTPSProxy)); err != nil {
+				return fmt.Errorf("%s: backend %q: %w", path, name, err)
+			}
+		}
 		return nil
 	case "exec":
 		if len(b.Command) == 0 || strings.TrimSpace(b.Command[0]) == "" {
@@ -269,9 +277,15 @@ func buildConfiguredBackend(env *sysenv.Env, name string, bcfg BackendConfig) (B
 		if err != nil {
 			return nil, false, fmt.Errorf("backend %q auth: %w", name, err)
 		}
+		tsSock, proxyURL, err := resolveHTTPDialSettings(env, bcfg.URL, bcfg, runtime.GOOS, os.Geteuid())
+		if err != nil {
+			return nil, false, fmt.Errorf("backend %q dial: %w", name, err)
+		}
 		client, err := NewHTTPBackend(name, bcfg.URL, HTTPOptions{
-			BearerToken: token,
-			Timeout:     timeout,
+			BearerToken:     token,
+			Timeout:         timeout,
+			TailscaleSocket: tsSock,
+			HTTPSProxy:      proxyURL,
 		})
 		if err != nil {
 			return nil, false, fmt.Errorf("backend %q: %w", name, err)
