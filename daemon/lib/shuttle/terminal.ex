@@ -223,8 +223,19 @@ defmodule Shuttle.Terminal do
     end
   end
 
-  def release_reservation(name),
-    do: with_lock(name, fn -> LaunchAttempts.release(name) end)
+  @doc """
+  A forced start's release of the reservation an unresolved launch attempt
+  left: once the terminal is observed gone, the reservation and its script are
+  cleared as confirmed absence clears an ordinary one, and the start that
+  follows may repeat work the attempt already did. While liveness is unknown
+  the reservation stands, since a worker running unseen is what it guards
+  against.
+  """
+  def release_gone_reservation(runner, name) do
+    with_lock(name, fn ->
+      if status(runner, name) == :gone, do: LaunchAttempts.clear(name), else: :ok
+    end)
+  end
 
   def locate(runner, name) do
     case locate_target(runner, name) do

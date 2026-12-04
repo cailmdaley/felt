@@ -4533,29 +4533,23 @@ defmodule Shuttle.Poller do
   end
 
   defp prepare_dispatch_start(state, fiber_id, runtime_key, uid, opts) do
-    with {:ok, prepared} <- prepare_forced_start(state, fiber_id, runtime_key, uid, opts),
-         :ok <- release_launch_reservation(prepared, fiber_id, opts) do
-      {:ok, prepared}
-    else
-      {:error, reason} -> {:error, reason, state}
-      other -> other
-    end
+    if Keyword.get(opts, :force, false), do: release_gone_reservation(state, fiber_id, opts)
+    prepare_forced_start(state, fiber_id, runtime_key, uid, opts)
   end
 
-  defp release_launch_reservation(state, fiber_id, opts) do
-    if Keyword.get(opts, :release_launch_reservation, false) do
-      with {:ok, fiber} <- fetch_fiber_for_dispatch(fiber_id, state) do
-        if dispatch_eligible?(fiber, state, opts) do
-          case Dispatcher.session_name(fiber["id"], fiber["uid"]) do
-            nil -> :ok
-            name -> Shuttle.Terminal.release_reservation(name)
-          end
-        else
-          {:error, dispatch_ineligible_reason(fiber, state, opts)}
-        end
-      end
-    else
-      :ok
+  # A human's forced start clears the reservation an unresolved launch attempt
+  # left once its worker is observed gone, accepting that the attempt's work
+  # may run again (`Shuttle.Terminal.release_gone_reservation/2`). Autonomous
+  # dispatch never clears one. The release runs first, so the preparation below
+  # sees the fiber as it will launch.
+  defp release_gone_reservation(state, fiber_id, opts) do
+    with {:ok, fiber} <- fetch_fiber_for_dispatch(fiber_id, state),
+         true <- dispatch_eligible?(fiber, state, opts),
+         session when is_binary(session) <- Dispatcher.session_name(fiber["id"], fiber["uid"]) do
+      Shuttle.Terminal.release_gone_reservation(
+        state.runner,
+        Shuttle.Terminal.worker_name(state.runner, session)
+      )
     end
   end
 

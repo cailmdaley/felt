@@ -305,11 +305,14 @@ func TestShuttleRemoteDraftReopenUsesLifecycleAction(t *testing.T) {
 	}
 }
 
-func TestDispatchLaunchReservationReleaseIsExplicitAndOwnerRouted(t *testing.T) {
+// TestDispatchForceIsOwnerRouted checks that --force asks the owning daemon
+// for a forced start, the start that clears an unresolved launch reservation,
+// and that a plain dispatch does not.
+func TestDispatchForceIsOwnerRouted(t *testing.T) {
 	t.Parallel()
 	for _, host := range []string{"hub", "worker"} {
-		for _, release := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/release=%t", host, release), func(t *testing.T) {
+		for _, force := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/force=%t", host, force), func(t *testing.T) {
 				t.Parallel()
 				env := remoteLifecycleEnv(t)
 				dir, storage := newStore(t)
@@ -322,25 +325,18 @@ func TestDispatchLaunchReservationReleaseIsExplicitAndOwnerRouted(t *testing.T) 
 					_, _ = w.Write([]byte(`{"dispatched":true}`))
 				}))
 				args := []string{"dispatch", "active"}
-				if release {
-					args = append(args, "--release-launch-reservation")
-				} else {
-					args = append(args, "--ad-hoc")
+				if force {
+					args = append(args, "--force")
 				}
-				_, stderr, err := executeIn(t, env, dir, args...)
-				if err != nil {
+				if _, _, err := executeIn(t, env, dir, args...); err != nil {
 					t.Fatal(err)
 				}
 				got := bodies.last()
-				if release {
-					if got["release_launch_reservation"] != true || got["force"] != true || !strings.Contains(stderr, "duplicate worker") {
-						t.Fatalf("missing explicit release/warning: %#v %q", got, stderr)
-					}
-				} else if _, ok := got["release_launch_reservation"]; ok {
-					t.Fatalf("plain dispatch released a reservation: %#v", got)
+				if _, sent := got["force"]; sent != force || (force && got["force"] != true) {
+					t.Fatalf("dispatch force=%t sent %#v", force, got)
 				}
 				if host == "worker" && got["origin"] != "worker" {
-					t.Fatalf("release not owner-routed: %#v", got)
+					t.Fatalf("dispatch not owner-routed: %#v", got)
 				}
 			})
 		}

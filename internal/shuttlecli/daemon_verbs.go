@@ -51,6 +51,12 @@ Run from inside an agent session, the directive is that session's: it is
 headed with the sender, recorded as its message rather than the human's, and
 does not answer a question the fiber put to anyone else.
 
+--force starts it as the board's start does: only host ownership is checked,
+so a closed, resting or not-yet-due fiber is armed and launched, and the
+reservation an unresolved earlier launch attempt left is cleared once no
+worker is observed running (the start may repeat that attempt's work). It
+never replaces or duplicates a worker observed running.
+
 A remote dispatch carries this host's copy of the constitution. An owner whose
 own copy already holds the constitution (its shuttle: block names the owner)
 keeps that copy and says how this one differs; --carry sends this host's
@@ -65,10 +71,7 @@ from this host's copy, which stays here, and then dispatches it.`,
 				return err
 			}
 			fields := map[string]any{"ad_hoc": adHoc}
-			release, _ := cmd.Flags().GetBool("release-launch-reservation")
-			if release {
-				fmt.Fprintln(a.env.Stderr, "WARNING: Releasing an uncertain launch reservation may create a duplicate worker.")
-				fields["release_launch_reservation"] = true
+			if force, _ := cmd.Flags().GetBool("force"); force {
 				fields["force"] = true
 			}
 			if messageSet {
@@ -121,7 +124,7 @@ from this host's copy, which stays here, and then dispatches it.`,
 			return nil
 		},
 	}
-	shuttleDispatchCmd.Flags().Bool("release-launch-reservation", false, "Release an uncertain launch reservation and dispatch manually; a duplicate worker is possible")
+	shuttleDispatchCmd.Flags().Bool("force", false, "Start it as the board does: check only host ownership, and clear an unresolved launch reservation once no worker is running")
 	shuttleDispatchCmd.Flags().Bool("ad-hoc", false, "For standing constitutions, dispatch an ad-hoc run without consuming the scheduled occurrence")
 	shuttleDispatchCmd.Flags().StringVar(&dispatchMessage, "message", "", "Launch directive for the worker (the From User prompt block)")
 	shuttleDispatchCmd.Flags().StringVar(&dispatchMessageFile, "message-file", "", "Read the launch directive from a file, or - for stdin")

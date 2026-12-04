@@ -136,7 +136,7 @@ func TestRemoteResumeLetsOwnerValidateItsDocument(t *testing.T) {
 }
 
 func TestLocalOwnerViewLifecycleCarriesIntrinsicIdentity(t *testing.T) {
-	for _, command := range [][]string{{"rest"}, {"close"}, {"reopen"}, {"resume"}, {"dispatch"}, {"dispatch", "--release-launch-reservation"}} {
+	for _, command := range [][]string{{"rest"}, {"close"}, {"reopen"}, {"resume"}, {"dispatch"}, {"dispatch", "--force"}} {
 		verb := command[0]
 		t.Run(strings.Join(command, " "), func(t *testing.T) {
 			env := remoteLifecycleEnv(t)
@@ -163,8 +163,8 @@ func TestLocalOwnerViewLifecycleCarriesIntrinsicIdentity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(command) > 1 && (bodies.last()["release_launch_reservation"] != true || bodies.last()["force"] != true) {
-				t.Fatalf("lost reservation release fields: %#v", bodies.last())
+			if len(command) > 1 && bodies.last()["force"] != true {
+				t.Fatalf("lost force: %#v", bodies.last())
 			}
 			key := "fiber"
 			if verb == "dispatch" {

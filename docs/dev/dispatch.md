@@ -169,26 +169,19 @@ A successful launch keeps its reservation to cover a failed runtime write.
 The script's exit trap deletes the script, which permits retirement only when no prepared dispatch remains unmirrored.
 Confirmed absence of every terminal backend and of the run-script process also permits retirement and retry under that condition.
 An unmirrored prepared dispatch holds even after positive absence or script deletion: the work may already have run and exited.
-It remains blocked through polling, restart, force and force-plus-fresh until repaired, definitely refused or explicitly released; terminal liveness can still report `gone`.
+It remains blocked through polling and restart until repaired, definitely refused or cleared by a forced start; terminal liveness can still report `gone`.
 There is no TTL: a killed worker can leave its script behind, so age alone never authorizes another launch.
 Reservations follow the full terminal worker name, not the fiber UID alone.
 Before renaming a fiber with an outstanding reservation, stop or otherwise reconcile its old named worker; renaming does not transfer this launch ownership.
 
 When visibility is uncertain, a reservation refuses dispatch with `launch_reserved`, not `already_running`.
-The dispatch API returns HTTP 409 with the reservation and a message naming the worker, age, reason and release command.
+The dispatch API returns HTTP 409 with the reservation and a message naming the worker, when it was recorded, the reason and how a forced start clears it.
 The poller retains the refusal in `blocked` and the fiber's `dispatch_error`, so the board shows it even when no worker is tracked.
-Plain force and force-plus-fresh do not release it.
 
-After checking the owning host, an operator can explicitly accept possible duplication:
-
-```bash
-shuttle dispatch <fiber-id-or-uid> --release-launch-reservation
-```
-
-This owner-routed manual dispatch releases only the reservation and warns that a duplicate worker is possible.
-It preserves the old script because its worker may still need it.
-It does not bypass positively observed workers, other ownership evidence or transcript-holder checks.
-The API equivalent is `POST /api/v1/dispatch` with `release_launch_reservation: true` and `force: true`.
+A human's forced start — the board's start, or `shuttle dispatch <fiber> --force` (`POST /api/v1/dispatch` with `force` or `ad_hoc`) — clears the reservation and its script once the terminal backend observes the worker gone, then launches; the new worker may repeat work the attempt already did.
+While liveness is unknown, the forced start refuses with `launch_reserved` too, because a worker running unseen is exactly what the reservation guards against; a forced start after the backend can answer again clears it.
+A worker observed alive refuses with `already_running`, and the release bypasses no other ownership evidence or transcript-holder check.
+Autonomous dispatch never clears the reservation of an unmirrored dispatch.
 Use `shuttle snapshot` to inspect held fibers through the existing `blocked` list.
 
 ## Codex terminal workers

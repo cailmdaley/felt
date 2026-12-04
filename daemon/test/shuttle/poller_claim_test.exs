@@ -3,7 +3,7 @@ defmodule Shuttle.PollerClaimTest do
   use Shuttle.Test.PollerCase, async: true
 
   @tag :reservation_visibility
-  test "an uncertain attempt is visible, survives restart, and needs explicit operator release" do
+  test "an uncertain attempt is visible, survives restart, and holds a forced start until its worker is seen gone" do
     id = "tests/reservation-operator"
     MockRunner.set_fiber(id, make_fiber(id))
     MockRunner.set_shuttle(id, "kind: oneshot\nagent: claude-sonnet\n", "active")
@@ -30,6 +30,8 @@ defmodule Shuttle.PollerClaimTest do
     sync_poll_cycle!(poller)
     assert Enum.any?(Poller.snapshot(poller).blocked, &(&1.fiber_id == id))
 
+    # Liveness is unknown (the process scan fails), so even a forced start
+    # leaves the reservation standing: a worker may be running unseen.
     for mode <- [nil, "fresh"] do
       assert {:error, {:launch_reserved, reservation}} =
                Poller.dispatch_fiber(poller, id, force: true, resume_mode: mode)
@@ -41,22 +43,67 @@ defmodule Shuttle.PollerClaimTest do
       assert {409, %{reason: "launch_reserved", message: message}} =
                ShuttleWeb.DispatchReply.render(id, {:error, {:launch_reserved, reservation}})
 
-      assert message =~ "--release-launch-reservation"
-      assert message =~ "duplicate"
+      assert message =~ "shuttle dispatch '#{FiberUid.for(id)}' --force"
+      assert message =~ "may repeat work"
 
       assert Enum.any?(Poller.snapshot(poller).blocked, fn row ->
-               row.fiber_id == id and row.reason =~ session and row.reason =~ "duplicate"
+               row.fiber_id == id and row.reason =~ session and row.reason =~ "--force"
              end)
     end
 
     assert Poller.worker_status(poller, id) == nil
     assert new_session_scripts() == []
 
-    assert {:ok, ^session} =
-             Poller.dispatch_fiber(poller, id, force: true, release_launch_reservation: true)
-
+    # The scan answers and sees no worker: the forced start launches.
+    MockRunner.set_ps_result({"", 0})
+    assert {:ok, ^session} = Poller.dispatch_fiber(poller, id, force: true)
     assert [_] = new_session_scripts()
-    assert File.exists?(script)
+  end
+
+  # An attempt whose dispatch was never mirrored may have run and exited: once
+  # its worker is seen gone, autonomous dispatch still holds it, a worker seen
+  # alive refuses a forced start, and a forced start clears it and launches.
+  @tag :reservation_visibility
+  test "a forced start clears an unmirrored attempt's reservation once its worker is gone" do
+    id = "tests/reservation-forced"
+    MockRunner.set_fiber(id, make_fiber(id))
+    MockRunner.set_shuttle(id, "kind: oneshot\nagent: claude-sonnet\n", "active")
+    session = FiberUid.session(id)
+    script = Shuttle.WorkerProcess.script_path(session)
+    File.write!(script, "sleep 1000\n")
+    on_exit(fn -> File.rm(script) end)
+
+    assert :ok =
+             Shuttle.Terminal.LaunchAttempts.record(session, script, %{
+               "dispatch" => %{"dispatched_at" => "2026-09-29T09:00:00Z"}
+             })
+
+    {:ok, poller} =
+      start_poller!(
+        runner: MockRunner,
+        felt_stores: [MockRunner.felt_root()],
+        poll_interval_ms: 600_000
+      )
+
+    await_boot_cycle!(poller)
+    assert :ok = Poller.release_boot_quarantine(poller)
+    sync_poll_cycle!(poller)
+
+    assert Enum.any?(Poller.snapshot(poller).blocked, fn row ->
+             row.fiber_id == id and row.reason =~ "may already have run and exited"
+           end)
+
+    assert {:error, {:launch_reserved, _}} = Poller.dispatch_fiber(poller, id, [])
+    assert new_session_scripts() == []
+
+    MockRunner.add_tmux_session(session)
+    assert {:error, :already_running} = Poller.dispatch_fiber(poller, id, force: true)
+    assert {:ok, _} = Shuttle.Terminal.LaunchAttempts.get(session)
+    MockRunner.remove_tmux_session(session)
+
+    assert {:ok, ^session} = Poller.dispatch_fiber(poller, id, force: true)
+    assert [_] = new_session_scripts()
+    refute match?({:ok, %{"dispatch" => _}}, Shuttle.Terminal.LaunchAttempts.get(session))
   end
 
   @tag :reservation_cooldown
@@ -99,7 +146,7 @@ defmodule Shuttle.PollerClaimTest do
     assert_receive :held_launch_probe
     assert [%{attempts: 2, reason: message}] = Poller.snapshot(poller).blocked
     assert message =~ ~r/\(since \S+\)/
-    assert message =~ "duplicate"
+    assert message =~ "--force"
     state = :sys.get_state(poller, @state_timeout)
     assert state.dispatch_failures[key].first_attempted_at == first.first_attempted_at
     flush_held_launch_probes()

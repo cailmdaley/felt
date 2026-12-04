@@ -115,7 +115,7 @@ defmodule ShuttleWeb.APIControllerTest do
   end
 
   @tag :reservation_visibility
-  test "dispatch reports an unconfirmed reservation and forwards explicit release to the poller" do
+  test "a forced dispatch reports a reservation while liveness is unknown and clears it once the worker is gone" do
     id = "tests/api-reservation"
     MockRunner.set_fiber(id, make_fiber(id))
     MockRunner.set_shuttle(id, oneshot_shuttle())
@@ -133,17 +133,11 @@ defmodule ShuttleWeb.APIControllerTest do
              "message" => message
            } = json_response(conn, 409)
 
-    assert message =~ "--release-launch-reservation"
+    assert message =~ "--force"
 
-    conn =
-      post(
-        api_conn(),
-        "/api/v1/dispatch",
-        Jason.encode!(%{fiber_id: id, force: true, release_launch_reservation: true})
-      )
-
+    MockRunner.set_ps_result({"", 0})
+    conn = post(api_conn(), "/api/v1/dispatch", Jason.encode!(%{fiber_id: id, force: true}))
     assert %{"dispatched" => true} = json_response(conn, 200)
-    assert File.exists?(script)
   end
 
   test "dispatches a fiber via API" do

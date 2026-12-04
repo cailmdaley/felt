@@ -35,8 +35,7 @@ defmodule Shuttle.Delivery do
   or carried in a From User launch prompt. `:resume_mode` `"continue"` (the
   default) lets the worker's state choose; any other mode, or nil for the
   dispatcher's own choice, is used as given. `:force` and `:ad_hoc` default to
-  true; `:existing_only`, `:release_launch_reservation` and `:project_dir`
-  pass to `Poller.dispatch_fiber/2`.
+  true; `:existing_only` and `:project_dir` pass to `Poller.dispatch_fiber/2`.
   """
   def human(fiber_id, text, opts \\ []) do
     from = opts[:from] || "human"
@@ -58,7 +57,6 @@ defmodule Shuttle.Delivery do
             force: Keyword.get(opts, :force, true),
             ad_hoc: Keyword.get(opts, :ad_hoc, true),
             existing_only: Keyword.get(opts, :existing_only, false),
-            release_launch_reservation: Keyword.get(opts, :release_launch_reservation, false),
             project_dir: opts[:project_dir],
             resume_mode: mode,
             user_message: text,

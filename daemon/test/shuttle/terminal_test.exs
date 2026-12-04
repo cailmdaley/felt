@@ -371,7 +371,12 @@ defmodule Shuttle.TerminalTest do
     end
 
     refute_received {:tmux_args, ["new-session" | _]}
-    assert :ok = Terminal.release_reservation(name)
+
+    # A forced start's release waits for liveness to be known, then clears it.
+    assert :ok = Terminal.release_gone_reservation(stub({"tmux timed out", :timeout}), name)
+    assert {:ok, %{"dispatch" => ^facts}} = Terminal.LaunchAttempts.get(name)
+    assert :ok = Terminal.release_gone_reservation(stub(@absent), name)
+    assert Terminal.LaunchAttempts.get(name) == :none
     assert :ok = Terminal.launch(StubRunner, name, dir, "exit 0\n")
     assert_received {:tmux_args, ["new-session" | args]}
     on_exit(fn -> File.rm(List.last(args)) end)

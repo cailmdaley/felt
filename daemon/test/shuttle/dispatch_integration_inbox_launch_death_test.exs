@@ -6,8 +6,8 @@ defmodule Shuttle.DispatchIntegrationInboxLaunchDeathTest do
   # unknown, so the next daemon starts nothing on its own: Shuttle never
   # risks a second worker (docs/dev/dispatch.md, uncertain launch
   # reservations). The message waits in the inbox through that hold, and once
-  # an operator releases the reservation the session that starts is offered
-  # it exactly once.
+  # a human's forced start clears the reservation the session that starts is
+  # offered it exactly once.
   use Shuttle.Test.DispatchIntegrationCase, async: true
 
   defp pending(id) do
@@ -15,7 +15,7 @@ defmodule Shuttle.DispatchIntegrationInboxLaunchDeathTest do
     for entry <- Jason.decode!(out), do: entry["id"]
   end
 
-  test "a message whose launch its owner died starting waits for the operator, then is delivered once",
+  test "a message whose launch its owner died starting waits for a forced start, then is delivered once",
        %{host: host} do
     id = armed(host, "tests/launch-death")
     serve_api!(host)
@@ -50,25 +50,25 @@ defmodule Shuttle.DispatchIntegrationInboxLaunchDeathTest do
     kill_daemon!(poller, [], holding: holder)
     assert_receive {:sent, {_, status}} when status != 0, 60_000
 
-    # The next daemon starts nothing for it, polled or forced, and the
-    # sender's retry adds nothing: the message waits.
+    # The next daemon starts nothing for it on its own, and the sender's
+    # retry adds nothing: the message waits.
     poller = restart!(host, runner: TransportRunner)
     release!(poller)
     poll!(poller)
     assert launches(id) == 0
 
     assert {409, %{"reason" => "launch_reserved"}} =
-             post_api("/api/v1/dispatch", %{"fiber_id" => id, "force" => true})
+             post_api("/api/v1/dispatch", %{"fiber_id" => id})
 
     assert {_, 0} = send.()
     poll!(poller)
     assert launches(id) == 0
     assert pending(id) == ["m-inflight"]
 
-    # The operator accepts the risk; the session that starts is offered the
-    # message by its first prompt, and nothing after it offers it or wakes
-    # the session with it.
-    assert {_, 0} = shuttle(["dispatch", id, "--release-launch-reservation"])
+    # A human's forced start sees no worker and clears the reservation; the
+    # session that starts is offered the message by its first prompt, and
+    # nothing after it offers it or wakes the session with it.
+    assert {_, 0} = shuttle(["dispatch", id, "--force"])
     drain!(poller)
     assert launches(id) == 1
     %{session_uuid: uuid} = Poller.live_worker(poller, id)

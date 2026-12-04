@@ -90,8 +90,6 @@ defmodule ShuttleWeb.DispatchController do
           force: force or ad_hoc,
           ad_hoc: ad_hoc,
           existing_only: truthy?(Map.get(params, "existing_only", false)),
-          release_launch_reservation:
-            truthy?(Map.get(params, "release_launch_reservation", false)),
           project_dir: normalize_text(Map.get(params, "project_dir"))
         )
 

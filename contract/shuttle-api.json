@@ -834,7 +834,7 @@
                   },
                   "force": {
                     "type": "boolean",
-                    "description": "Bypasses eligibility except host ownership: a closed, draft or not-yet-due constitution launches, and its cooldowns are ignored. Also accepts the strings \"true\" and \"1\"."
+                    "description": "Bypasses eligibility except host ownership: a closed, draft or not-yet-due constitution launches, and its cooldowns are ignored. A reservation an earlier unresolved launch attempt left (the 409 launch_reserved refusal) is released once the terminal backend observes no worker running. Also accepts the strings \"true\" and \"1\"."
                   },
                   "ad_hoc": {
                     "type": "boolean",
@@ -843,10 +843,6 @@
                   "existing_only": {
                     "type": "boolean",
                     "description": "Never launches. With resume_mode previous and a user_message, types the message into the live worker's terminal; otherwise answers 422 no_live_worker."
-                  },
-                  "release_launch_reservation": {
-                    "type": "boolean",
-                    "description": "Before launching, releases the reservation an earlier unresolved launch attempt left (the 409 launch_reserved refusal), if the fiber is eligible."
                   },
                   "message_id": {
                     "type": "string",
@@ -966,7 +962,7 @@
             }
           },
           "409": {
-            "description": "A worker is already running (reason already_running, with its session, agent and timestamps), or an earlier launch attempt is unresolved (reason launch_reserved; retry with release_launch_reservation).",
+            "description": "A worker is already running (reason already_running, with its session, agent and timestamps), or an earlier launch attempt is unresolved (reason launch_reserved; a forced start clears it once no worker is observed running).",
             "content": {
               "application/json": {
                 "schema": {

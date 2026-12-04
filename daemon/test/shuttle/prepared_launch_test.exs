@@ -177,12 +177,15 @@ defmodule Shuttle.PreparedLaunchTest do
     await_boot_cycle!(restarted)
     assert_unresolved(restarted, id, session, facts, root)
 
-    for opts <- [[force: true], [force: true, resume_mode: "fresh"]] do
-      assert {:error, {:launch_reserved, _}} = Poller.dispatch_fiber(restarted, id, opts)
-    end
-
+    assert {:error, {:launch_reserved, _}} = Poller.dispatch_fiber(restarted, id, [])
     refute_received :prepared_create
     assert File.read!(Path.join(root, "effects")) == "effect\n"
+
+    # A human's forced start sees the worker gone, accepts that the run may
+    # repeat, clears the reservation and launches.
+    assert {:ok, ^session} = Poller.dispatch_fiber(restarted, id, force: true)
+    assert_received :prepared_create
+    refute match?({:ok, %{"dispatch" => ^facts}}, Terminal.LaunchAttempts.get(session))
   end
 
   @tag :standing_unmirrored_exit
@@ -369,7 +372,7 @@ defmodule Shuttle.PreparedLaunchTest do
     assert File.read!(Path.join(root, "effects")) == "effect\n"
     eventually(fn -> Poller.snapshot(poller).blocked != [] end)
     assert [%{fiber_id: ^id, reason: reason}] = Poller.snapshot(poller).blocked
-    assert reason =~ "--release-launch-reservation"
+    assert reason =~ "--force"
     assert reason =~ "may already have run and exited"
   end
 

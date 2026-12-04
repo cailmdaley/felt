@@ -1,5 +1,5 @@
 defmodule Shuttle.Terminal.LaunchAttempts do
-  @moduledoc "Durable launch reservations; unmirrored dispatch attempts hold until repaired, refused, or explicitly released."
+  @moduledoc "Durable launch reservations; unmirrored dispatch attempts hold until repaired, refused, or cleared by a forced start once their worker is seen gone."
   alias Shuttle.FS
   require Logger
 
@@ -199,7 +199,8 @@ defmodule Shuttle.Terminal.LaunchAttempts do
     end)
   end
 
-  # A definite backend refusal or an available new launch clears the old record.
+  # A definite backend refusal, an available new launch, or a forced start that
+  # sees the worker gone clears the old record.
   def clear(name) do
     locked(name, fn ->
       case FS.read(path(name)) do
@@ -214,9 +215,6 @@ defmodule Shuttle.Terminal.LaunchAttempts do
       remove(path(name))
     end)
   end
-
-  # An operator accepts possible duplication. The original script must survive.
-  def release(name), do: locked(name, fn -> remove(path(name)) end)
 
   # The message names when the reservation was recorded, never its age, so the
   # feeds that serve it keep their validators while the reservation stands.
@@ -236,8 +234,9 @@ defmodule Shuttle.Terminal.LaunchAttempts do
         else: info["reason"]
 
     "Launch reserved for #{info["worker"]} (#{since}): #{reason} " <>
-      "No running worker is confirmed. Releasing may repeat work or create a duplicate worker. " <>
-      "To accept that risk, run shuttle dispatch '#{id}' --release-launch-reservation on the owning host."
+      "No running worker is confirmed. A forced start (shuttle dispatch '#{id}' --force on the " <>
+      "owning host, or the board's start) clears the reservation once the terminal backend " <>
+      "confirms no worker is running, and may repeat work the attempt already did."
   end
 
   defp age(%{"recorded_at" => stamp}) when is_binary(stamp) do
