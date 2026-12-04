@@ -112,6 +112,13 @@ defmodule Shuttle.Poller do
   # How long a live worker may go without reporting its session before its run
   # is concluded.
   @session_capture_give_up_ms 1_800_000
+  # How long a launched worker may go without writing its transcript before
+  # its card says it is stopped at a startup prompt.
+  @start_stall_ms 300_000
+  @start_stall_message "The worker has written no transcript since launch, so it never began " <>
+                         "its first turn: its harness is likely stopped at a startup prompt, " <>
+                         "such as Claude Code asking whether to trust the folder. Answer it in " <>
+                         "the worker's terminal (for folder trust: Down, then Enter)."
   @dispatch_failure_cooldown_ms 300_000
 
   @poll_plan_task_inputs [
@@ -2124,6 +2131,7 @@ defmodule Shuttle.Poller do
       |> Map.put(:poll_token, nil)
       |> Map.put(:poll_task_pid, nil)
       |> persist_session_bindings()
+      |> note_start_stalls()
       |> offer_local_feed()
       |> Map.update!(:poll_cycles, &(&1 + 1))
       |> schedule_tick(state.poll_interval_ms)
@@ -3654,6 +3662,36 @@ defmodule Shuttle.Poller do
     else
       state
     end
+  end
+
+  # A harness that has written no transcript for its session minutes after
+  # launch never began its first turn: it is stopped at a startup prompt, most
+  # often Claude Code asking whether to trust the folder. The worker's card
+  # says so until the transcript appears.
+  defp note_start_stalls(state) do
+    now = DateTime.utc_now()
+
+    running =
+      Map.new(state.running, fn {key, meta} ->
+        uuid = worker_session_uuid(meta, cached_fiber(state, fiber_address(meta)))
+
+        cond do
+          Map.get(meta, :transcript_seen, false) or not is_binary(uuid) ->
+            {key, meta}
+
+          Shuttle.Transcript.path(uuid) != nil ->
+            {key, meta |> Map.put(:transcript_seen, true) |> Map.delete(:start_stall)}
+
+          DateTime.diff(now, meta.started_at, :millisecond) >=
+              Shuttle.Env.app(:start_stall_ms, @start_stall_ms) ->
+            {key, Map.put(meta, :start_stall, @start_stall_message)}
+
+          true ->
+            {key, meta}
+        end
+      end)
+
+    %{state | running: running}
   end
 
   defp persist_session_bindings(state) do

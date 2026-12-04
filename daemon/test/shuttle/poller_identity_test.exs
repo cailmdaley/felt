@@ -280,6 +280,50 @@ defmodule Shuttle.PollerIdentityTest do
     assert entry.dispatch_error =~ "timed out"
   end
 
+  test "a worker stalled at the folder-trust prompt reads as blocked until its transcript appears" do
+    id = "tests/trust-stall"
+    root = MockRunner.felt_root()
+    projects = Path.join(root, "claude-projects")
+    Env.put_env("SHUTTLE_CLAUDE_PROJECTS_DIR", projects)
+    Env.put_app_env(:start_stall_ms, 0)
+    uuid = "6f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f"
+    MockRunner.set_fiber(id, make_fiber(id))
+
+    MockRunner.set_shuttle(
+      id,
+      "kind: oneshot\nagent: claude-sonnet\nruntime:\n  session_uuid: #{uuid}\n  dispatched_at: #{DateTime.to_iso8601(DateTime.utc_now())}\n"
+    )
+
+    MockRunner.add_tmux_session(FiberUid.session(id))
+
+    {:ok, poller} =
+      start_poller!(
+        runner: MockRunner,
+        own_host_id: "test-host",
+        poll_interval_ms: 60_000,
+        max_concurrent_workers: 0,
+        felt_stores: [root]
+      )
+
+    settle_poller!(poller)
+    sync_poll_cycle!(poller)
+
+    assert {:ok, %{fibers: [%{fiber: fiber, runtime: runtime}]}} =
+             Poller.cached_fiber_documents(poller)
+
+    assert runtime.state == "blocked"
+    assert runtime.launch_error =~ "trust the folder"
+    assert Shuttle.Lifecycle.turn(fiber, true, runtime, nil, 0) == "blocked"
+
+    File.mkdir_p!(Path.join(projects, "-work"))
+    File.write!(Path.join([projects, "-work", "#{uuid}.jsonl"]), "{}\n")
+    sync_poll_cycle!(poller)
+
+    assert {:ok, %{fibers: [%{runtime: runtime}]}} = Poller.cached_fiber_documents(poller)
+    assert runtime.state == "running"
+    refute runtime.launch_error
+  end
+
   @tag :pr53_identity
   test "existing-worker claim repairs missing identity without moving dispatch boundary" do
     id = "tests/claim-missing-identity"

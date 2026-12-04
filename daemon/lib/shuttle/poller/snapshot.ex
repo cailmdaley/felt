@@ -326,7 +326,7 @@ defmodule Shuttle.Poller.Snapshot do
   # viewer's liveness signal and `state` qualifies it; `tmux_session` is only
   defp worker_fields(meta) do
     backend = Shuttle.WorkerBackend.wire(meta.session)
-    error = Map.get(meta, :launch_error)
+    error = Map.get(meta, :launch_error) || Map.get(meta, :start_stall)
 
     %{
       tmux_session: backend.tmux_session,
