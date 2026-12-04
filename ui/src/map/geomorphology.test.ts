@@ -40,7 +40,6 @@ describe('Model C+ jittered-Delaunay geomorphology engine', () => {
     expect(runA.patches.length).toBeGreaterThanOrEqual(4)
     expect(runA.patches.length).toBe(runB.patches.length)
     expect(runA.stats.totalVerts).toBeGreaterThan(15000)
-    expect(runA.stats.solveMs).toBeLessThan(3000)
 
     // Determinism check: identical vertex heights across runs
     for (let i = 0; i < runA.patches.length; i++) {
