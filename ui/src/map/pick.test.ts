@@ -1,0 +1,48 @@
+import { describe, expect, it } from 'vitest'
+import { CITY_RADIUS, LABEL_TARGET, pickAt, type CityPoint, type PlacedLabel } from './pick.js'
+
+const label = (item: string, x: number, y: number, w: number, h: number): PlacedLabel<string> => ({ rect: { x, y, w, h }, item })
+const city = (item: string, x: number, y: number): CityPoint<string> => ({ p: { x, y }, item })
+
+describe('pickAt', () => {
+  // A 20 px tall name pill is a 44 px tall target.
+  it('picks a label anywhere inside its rect grown to a touch target', () => {
+    const l = label('Meridian', 100, 100, 80, 20)
+    const grow = (LABEL_TARGET - 20) / 2
+    expect(pickAt({ x: 140, y: 100 - grow + 1 }, 'touch', [l], [], 0)).toBe('Meridian')
+    expect(pickAt({ x: 140, y: 120 + grow - 1 }, 'touch', [l], [], 0)).toBe('Meridian')
+    expect(pickAt({ x: 140, y: 100 - grow - 2 }, 'touch', [l], [], 0)).toBeNull()
+  })
+
+  it('between overlapping grown rects, the nearer real rect wins, then the first placed', () => {
+    const upper = label('upper', 100, 100, 80, 20)
+    const lower = label('lower', 100, 126, 80, 20)
+    expect(pickAt({ x: 140, y: 122 }, 'touch', [upper, lower], [], 1)).toBe('upper')
+    expect(pickAt({ x: 140, y: 124 }, 'touch', [upper, lower], [], 1)).toBe('lower')
+    expect(pickAt({ x: 140, y: 123 }, 'touch', [upper, lower], [], 1)).toBe('upper')
+    expect(pickAt({ x: 140, y: 123 }, 'touch', [lower, upper], [], 1)).toBe('lower')
+  })
+
+  it('a label wins over a town under it', () => {
+    expect(pickAt({ x: 140, y: 110 }, 'touch', [label('name', 100, 100, 80, 20)], [city('town', 140, 112)], 2)).toBe('name')
+  })
+
+  it('picks the nearest town within the pointer radius', () => {
+    const towns = [city('far', 100, 100), city('near', 112, 100)]
+    expect(pickAt({ x: 120, y: 100 }, 'touch', [], towns, 1)).toBe('near')
+    expect(pickAt({ x: 100, y: 100 + CITY_RADIUS.touch }, 'touch', [], towns, 2)).toBe('far')
+    expect(pickAt({ x: 100, y: 100 + CITY_RADIUS.touch + 1 }, 'touch', [], towns, 2)).toBeNull()
+  })
+
+  it('the radius follows the pointer: a finger reaches farther than a mouse', () => {
+    const towns = [city('town', 100, 100)]
+    expect(pickAt({ x: 115, y: 100 }, 'touch', [], towns, 1)).toBe('town')
+    expect(pickAt({ x: 115, y: 100 }, 'pen', [], towns, 1)).toBe('town')
+    expect(pickAt({ x: 115, y: 100 }, 'mouse', [], towns, 1)).toBeNull()
+    expect(pickAt({ x: 106, y: 100 }, 'mouse', [], towns, 1)).toBe('town')
+  })
+
+  it('offers no towns at world zoom, where the land means its continent', () => {
+    expect(pickAt({ x: 100, y: 100 }, 'touch', [], [city('town', 100, 100)], 0)).toBeNull()
+  })
+})
