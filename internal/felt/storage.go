@@ -2769,8 +2769,8 @@ func (r *scopedIDResolver) Resolve(scopeID, query string) (string, error) {
 //     chain, in this store, then spelled with this view's own prefix, then
 //     the id in the enclosing store written from its root (stray files count
 //     as exact: a path naming one means that file).
-//  2. Inferred locally: prefix completion along the scope chain, then a
-//     unique whole-segment tail.
+//  2. Inferred locally: a unique whole-segment tail (exact basename or
+//     partial path), then prefix completion along the scope chain.
 //  3. Inferred by the enclosing store's own slug, suffix and prefix rules.
 //  4. The basename rescue for a stale path.
 func (r *scopedIDResolver) resolve(scopeID, query string) (string, resolution, error) {
@@ -2920,11 +2920,22 @@ func (r *scopedIDResolver) exactInStore(scopeID, query string) (string, bool, er
 	return "", false, nil
 }
 
-// inferInStore completes a query no id in this store matches exactly: a
-// string prefix of exactly one id along the scope chain (a segmented query
-// completes as a path, a bare one as a sibling's basename), then the
-// whole-segment tail of exactly one id anywhere in the store.
+// inferInStore completes a query no id in this store matches exactly: first
+// the whole-segment tail of exactly one id anywhere in the store (an exact
+// basename or partial path), then a string prefix of exactly one id along the
+// scope chain (a segmented query completes as a path, a bare one as a
+// sibling's basename). When multiple ids share the exact whole-segment tail,
+// prefix completion does not override them; ambiguity is left to resolve.
 func (r *scopedIDResolver) inferInStore(scopeID, query string) (string, resolution, bool, error) {
+	// Whole-segment tail anywhere in the store beats prefix completion: a
+	// fiber literally named `report` (e.g. `a/report`) answers `report` ahead
+	// of a sibling named `report2`.
+	if matches := r.suffixMatches(query); len(matches) == 1 {
+		return matches[0], resolvedByTail, true, nil
+	} else if len(matches) > 1 {
+		return "", resolvedExact, false, nil
+	}
+
 	segmented := strings.Contains(query, "/")
 	for _, scope := range scopeChain(scopeID) {
 		var matches []string
@@ -2941,15 +2952,6 @@ func (r *scopedIDResolver) inferInStore(scopeID, query string) (string, resoluti
 		default:
 			return "", resolvedExact, false, fmt.Errorf("ambiguous ID %q in scope %q matches: %s", query, displayScope(scope), strings.Join(matches, ", "))
 		}
-	}
-
-	// Global fallback: when scope-relative resolution finds nothing, a query
-	// that names the TAIL of exactly one id anywhere in the store resolves to
-	// it. This lets a globally-unique slug be referenced from any scope
-	// (including across projects) without a full path, and is scope-independent
-	// so the same link resolves from the monorepo and a substore.
-	if matches := r.suffixMatches(query); len(matches) == 1 {
-		return matches[0], resolvedByTail, true, nil
 	}
 
 	return "", resolvedExact, false, nil

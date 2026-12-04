@@ -1135,6 +1135,32 @@ func TestResolveScopedIDPrefersExactBasenameOverPrefix(t *testing.T) {
 	}
 }
 
+func TestResolveScopedIDGlobalExactBasenameBeatsPrefixCompletion(t *testing.T) {
+	t.Parallel()
+	// Regression: prefix-completion-beats-exact-basename.
+	// With a/report and report2, [[report]] from outside a/ resolves to a/report
+	// (unique exact basename), never to report2 (scoped prefix completion).
+	ids := []string{"a/report", "report2", "b/note"}
+	for _, scope := range []string{"", "b/note"} {
+		got, err := ResolveScopedIDIn(ids, scope, "report", nil)
+		if err != nil {
+			t.Fatalf("scope %q: ResolveScopedIDIn(report) error: %v", scope, err)
+		}
+		if got != "a/report" {
+			t.Fatalf("scope %q: ResolveScopedIDIn(report) = %q, want %q", scope, got, "a/report")
+		}
+	}
+
+	// When multiple fibers share the exact basename, report ambiguity rather
+	// than falling through to a prefix match.
+	ambiguousIDs := []string{"a/report", "c/report", "report2", "b/note"}
+	got, err := ResolveScopedIDIn(ambiguousIDs, "b/note", "report", nil)
+	var ambErr *AmbiguousFiberError
+	if !errors.As(err, &ambErr) {
+		t.Fatalf("expected AmbiguousFiberError, got (%q, %v)", got, err)
+	}
+}
+
 func TestResolveScopedIDPrefersExactPathOverDescendants(t *testing.T) {
 	t.Parallel()
 	// A slash-path to a parent fiber must resolve even though that parent has

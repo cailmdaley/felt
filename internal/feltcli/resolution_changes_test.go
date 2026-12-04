@@ -118,3 +118,73 @@ func TestNestDoesNotWarnAboutLinksItRepairs(t *testing.T) {
 		t.Fatalf("capture not repaired: %s", got.Body)
 	}
 }
+
+func TestExactBasenameBeatsPrefixCompletionAcrossCLI(t *testing.T) {
+	t.Parallel()
+	t.Run("citations, nest, and rm resolve [[report]] to a/report, not report2", func(t *testing.T) {
+		t.Parallel()
+		dir, s := newStore(t)
+		for _, f := range []*felt.Felt{
+			{ID: "a/report", Name: "Report"},
+			{ID: "report2", Name: "Report Two"},
+			{ID: "proj", Name: "Proj"},
+			{ID: "note", Name: "Note", Body: "See [[report]]."},
+		} {
+			if err := s.Write(f); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		out2, _, err := executeCLI(t, dir, "show", "--citations", "report2")
+		if err != nil {
+			t.Fatalf("show --citations report2: %v", err)
+		}
+		if strings.Contains(out2, "note") {
+			t.Fatalf("report2 should not be cited by [[report]]:\n%s", out2)
+		}
+		outA, _, err := executeCLI(t, dir, "show", "--citations", "a/report")
+		if err != nil {
+			t.Fatalf("show --citations a/report: %v", err)
+		}
+		if !strings.Contains(outA, "note") {
+			t.Fatalf("a/report should be cited by [[report]]:\n%s", outA)
+		}
+
+		if _, stderr, err := executeCLI(t, dir, "nest", "report2", "proj"); err != nil {
+			t.Fatalf("nest report2 proj: %v (%s)", err, stderr)
+		}
+		if got := mustRead(t, s, "note").Body; got != "See [[report]]." {
+			t.Fatalf("nesting report2 rewrote [[report]] to %q", got)
+		}
+
+		// rm on bare "report" deletes the unique basename fiber a/report rather than
+		// failing as a prefix guess for report2.
+		outRm, _, err := executeCLI(t, dir, "rm", "report")
+		if err != nil {
+			t.Fatalf("rm report: %v", err)
+		}
+		if !strings.Contains(outRm, "Deleted a/report") {
+			t.Fatalf("rm report output = %q, want Deleted a/report", outRm)
+		}
+	})
+
+	t.Run("add warns when a new exact basename takes a link away from a prefix match", func(t *testing.T) {
+		t.Parallel()
+		dir, s := newStore(t)
+		for _, f := range []*felt.Felt{
+			{ID: "ghost2", Name: "Ghost Two"},
+			{ID: "note", Name: "Note", Body: "See [[ghost]]."},
+		} {
+			if err := s.Write(f); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, stderr, err := executeCLI(t, dir, "add", "z/ghost", "Ghost", "--top-level")
+		if err != nil {
+			t.Fatalf("add z/ghost: %v (%s)", err, stderr)
+		}
+		if !strings.Contains(stderr, "note: [[ghost]] pointed to ghost2") {
+			t.Fatalf("expected add collision warning for [[ghost]], got stderr=%q", stderr)
+		}
+	})
+}

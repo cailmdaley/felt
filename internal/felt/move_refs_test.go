@@ -368,11 +368,12 @@ func TestMoveSubtreeRewritesBareSlugTheMoveBreaks(t *testing.T) {
 }
 
 // newCaptureFixture holds a/sib linking [[x]], which names a/xy by prefix
-// through its scope, and a fiber b/x the move tests carry around.
+// through its scope (no fiber named x exists yet), and a fiber b/z the move
+// tests carry around.
 func newCaptureFixture(t *testing.T) (*Storage, string) {
 	t.Helper()
 	_, s := newStore(t)
-	for _, id := range []string{"a", "a/xy", "b", "b/x", "c"} {
+	for _, id := range []string{"a", "a/xy", "b", "b/z", "c"} {
 		writeFiberFile(t, s, id, fiber(strings.ToUpper(filepath.Base(id)), ""))
 	}
 	citing := fiber("Sib", "See [[x]] and [[x#k|it]].")
@@ -386,7 +387,7 @@ func TestMoveSubtreePinsLinkTheMoveWouldCapture(t *testing.T) {
 	t.Parallel()
 	s, _ := newCaptureFixture(t)
 
-	result, err := s.MoveSubtree("b/x", "a/x")
+	result, err := s.MoveSubtree("b/z", "a/x")
 	if err != nil {
 		t.Fatalf("MoveSubtree: %v", err)
 	}
@@ -434,7 +435,7 @@ func TestMoveSubtreeLeavesLinkTheMoveDoesNotCapture(t *testing.T) {
 	t.Parallel()
 	s, citing := newCaptureFixture(t)
 
-	result, err := s.MoveSubtree("b/x", "c/x")
+	result, err := s.MoveSubtree("b/z", "c/z")
 	if err != nil {
 		t.Fatalf("MoveSubtree: %v", err)
 	}
