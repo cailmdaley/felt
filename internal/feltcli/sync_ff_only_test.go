@@ -520,4 +520,46 @@ func TestSyncFFOnlyIndexLockClassificationAndBootStaleRecovery(t *testing.T) {
 			t.Fatalf("fresh index.lock should stay intact: %v", err)
 		}
 	})
+
+	t.Run("ff-only leaves raced MERGE_HEAD untouched and reports stale_dirty", func(t *testing.T) {
+		t.Parallel()
+		f := newSyncFixture(t)
+		initFeltDir(t, f)
+		writeSyncFile(t, f.peer, felt.DirName+"/peer.md", "# peer\n")
+		syncTestGit(t, f.peer, "add", felt.DirName+"/peer.md")
+		syncTestGit(t, f.peer, "commit", "-m", "peer")
+		syncTestGit(t, f.peer, "push")
+
+		writeSyncFile(t, f.clone, felt.DirName+"/local.md", "# local\n")
+		syncTestGit(t, f.clone, "add", felt.DirName+"/local.md")
+		syncTestGit(t, f.clone, "commit", "-m", "local")
+
+		branch := syncTestGit(t, f.clone, "symbolic-ref", "--short", "HEAD")
+		syncTestGit(t, f.clone, "fetch", "origin", branch)
+		hookPath := filepath.Join(f.clone, ".git", "hooks", "prepare-commit-msg")
+		if err := os.MkdirAll(filepath.Dir(hookPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		script := `#!/bin/sh
+if [ "$2" = "merge" ]; then
+  PARENT=$(git rev-parse HEAD)
+  NEW=$(printf 'concurrent\n' | git commit-tree "$PARENT^{tree}" -p "$PARENT")
+  git update-ref HEAD "$NEW"
+fi
+`
+		if err := os.WriteFile(hookPath, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := syncGitCommand(f.clone, "merge", "--no-edit", "FETCH_HEAD").CombinedOutput(); err == nil {
+			t.Fatal("expected raced merge to fail")
+		}
+
+		report := runFFOnlyJSON(t, f.clone)
+		if len(report.Repos) != 1 || report.Repos[0].Status != "stale_dirty" || !strings.Contains(report.Repos[0].Reason, "git operation in progress") {
+			t.Fatalf("ff-only report = %+v, want stale_dirty (git operation in progress)", report.Repos)
+		}
+		if _, err := os.Stat(filepath.Join(f.clone, ".git", "MERGE_HEAD")); err != nil {
+			t.Fatalf("ff-only must not remove MERGE_HEAD: %v", err)
+		}
+	})
 }

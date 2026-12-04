@@ -288,7 +288,7 @@ func (a *app) syncStore(parent context.Context, storeRoot string, push bool, fet
 		switch args[0] {
 		case "fetch":
 			timeout = fetchTimeout
-		case "merge":
+		case "merge", "read-tree", "reset":
 			timeout = 0 // Never cancel a local Git mutation while it holds index.lock.
 		}
 		return a.runSyncGit(parent, storeRoot, timeout, args...)
@@ -337,6 +337,13 @@ func (a *app) syncStore(parent context.Context, storeRoot string, push bool, fet
 	if remote == "" || !strings.HasPrefix(mergeRef, "refs/heads/") {
 		return &noUpstreamError{fmt.Sprintf("branch %q must track a remote branch to sync", branch)}
 	}
+	if recovered, err := recoverStaleRacedMerge(git, gitDir); err != nil {
+		return fmt.Errorf("recovering stale merge state: %w", err)
+	} else if recovered {
+		if _, err := fmt.Fprintln(output, "Cleared stale conflict-free MERGE_HEAD left by a concurrent commit; continuing sync…"); err != nil {
+			return err
+		}
+	}
 	if err := rejectGitOperationInProgress(git, gitDir); err != nil {
 		return err
 	}
@@ -351,14 +358,34 @@ func (a *app) syncStore(parent context.Context, storeRoot string, push bool, fet
 	if _, err := git("fetch", "--no-tags", remote, mergeRef); err != nil {
 		return fmt.Errorf("fetching felt store upstream failed; sync did not complete: %w", err)
 	}
-	mergeOutput, mergeErr := git("merge", "--ff", "--no-autostash", "--no-overwrite-ignore", "--no-edit", "FETCH_HEAD")
-	if mergeErr != nil && isIndexLockError(mergeOutput, gitDir) {
-		if lockPath, removed := removeStaleIndexLock(gitDir, a.hostBootTime); removed {
-			if _, err := fmt.Fprintf(output, "Removed stale Git index lock %s (older than last boot); retrying merge…\n", lockPath); err != nil {
-				return err
+	var mergeOutput string
+	var mergeErr error
+	const maxHeadRaceRetries = 2
+	for attempt := 0; attempt <= maxHeadRaceRetries; attempt++ {
+		origHead, headErr := git("rev-parse", "HEAD")
+		origHead = strings.TrimSpace(origHead)
+
+		mergeOutput, mergeErr = git("merge", "--ff", "--no-autostash", "--no-overwrite-ignore", "--no-edit", "FETCH_HEAD")
+		if mergeErr != nil && isIndexLockError(mergeOutput, gitDir) {
+			if lockPath, removed := removeStaleIndexLock(gitDir, a.hostBootTime); removed {
+				if _, err := fmt.Fprintf(output, "Removed stale Git index lock %s (older than last boot); retrying merge…\n", lockPath); err != nil {
+					return err
+				}
+				mergeOutput, mergeErr = git("merge", "--ff", "--no-autostash", "--no-overwrite-ignore", "--no-edit", "FETCH_HEAD")
 			}
-			mergeOutput, mergeErr = git("merge", "--ff", "--no-autostash", "--no-overwrite-ignore", "--no-edit", "FETCH_HEAD")
 		}
+		if mergeErr == nil {
+			break
+		}
+		if attempt < maxHeadRaceRetries && headErr == nil && origHead != "" && isHeadUpdateRefRace(mergeOutput) && !hasUnmergedIndex(git) {
+			if recovered, recErr := recoverHeadRaceMerge(git, gitDir, origHead); recErr == nil && recovered {
+				if _, err := fmt.Fprintln(output, "HEAD moved during merge (concurrent commit); retrying merge…"); err != nil {
+					return err
+				}
+				continue
+			}
+		}
+		break
 	}
 	if mergeErr != nil {
 		if isIndexLockError(mergeOutput, gitDir) {
@@ -620,6 +647,90 @@ func conciseSyncError(err error) string {
 		return msg[:240]
 	}
 	return msg
+}
+
+func isHeadUpdateRefRace(output string) bool {
+	return strings.Contains(output, "update_ref failed for ref 'HEAD'") ||
+		strings.Contains(output, "cannot lock ref 'HEAD'")
+}
+
+// recoverHeadRaceMerge undoes a conflict-free merge whose update_ref('HEAD')
+// lost a race to a concurrent commit that moved HEAD forward from origHead.
+// It requires AUTO_MERGE to exist and equal the current index tree (proving
+// nothing else was staged after the merge), restores merge-touched paths back
+// to origHead without touching files modified on disk, then resets the index
+// to the new HEAD (which also clears MERGE_HEAD and companion merge metadata).
+func recoverHeadRaceMerge(git func(...string) (string, error), gitDir, origHead string) (bool, error) {
+	autoBytes, err := os.ReadFile(filepath.Join(gitDir, "AUTO_MERGE"))
+	if err != nil {
+		return false, nil
+	}
+	autoTree := strings.TrimSpace(string(autoBytes))
+	if autoTree == "" {
+		return false, nil
+	}
+	headOut, err := git("rev-parse", "--verify", "--quiet", "HEAD")
+	if err != nil {
+		return false, nil
+	}
+	head := strings.TrimSpace(headOut)
+	if head == "" || head == origHead {
+		return false, nil
+	}
+	if _, err := git("merge-base", "--is-ancestor", origHead, head); err != nil {
+		return false, nil
+	}
+	treeOut, err := git("write-tree")
+	if err != nil {
+		return false, err
+	}
+	mergedTree := strings.TrimSpace(treeOut)
+	if mergedTree == "" || mergedTree != autoTree {
+		return false, nil
+	}
+	if _, err := git("read-tree", "-m", "-u", autoTree, origHead); err != nil {
+		return false, err
+	}
+	if _, err := git("reset", "--mixed", "HEAD"); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// recoverStaleRacedMerge clears a pre-existing conflict-free MERGE_HEAD when
+// HEAD has strictly advanced past ORIG_HEAD and AUTO_MERGE exists and matches
+// the current index tree, meaning no other staged work or human conflict
+// resolution is at risk. It also clears a MERGE_HEAD whose commit is already
+// an ancestor of HEAD when nothing is staged.
+func recoverStaleRacedMerge(git func(...string) (string, error), gitDir string) (bool, error) {
+	if _, err := os.Stat(filepath.Join(gitDir, "MERGE_HEAD")); err != nil {
+		return false, nil
+	}
+	for _, other := range []string{"REBASE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-apply", "rebase-merge"} {
+		if _, err := os.Stat(filepath.Join(gitDir, other)); err == nil {
+			return false, nil
+		}
+	}
+	if hasUnmergedIndex(git) {
+		return false, nil
+	}
+	if _, err := git("diff", "--cached", "--quiet", "--"); err == nil {
+		if _, ancErr := git("merge-base", "--is-ancestor", "MERGE_HEAD", "HEAD"); ancErr == nil {
+			if _, resetErr := git("reset", "--mixed", "HEAD"); resetErr != nil {
+				return false, resetErr
+			}
+			return true, nil
+		}
+	}
+	origOut, err := git("rev-parse", "--verify", "--quiet", "ORIG_HEAD")
+	if err != nil {
+		return false, nil
+	}
+	origHead := strings.TrimSpace(origOut)
+	if origHead == "" {
+		return false, nil
+	}
+	return recoverHeadRaceMerge(git, gitDir, origHead)
 }
 
 func isIndexLockError(output, gitDir string) bool {

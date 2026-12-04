@@ -839,3 +839,224 @@ func TestSyncIndexLockClassificationAndBootStaleRecovery(t *testing.T) {
 		}
 	})
 }
+
+func TestSyncRecoversFromConcurrentHeadMoveMergeRace(t *testing.T) {
+	t.Parallel()
+
+	installHeadRaceHook := func(t *testing.T, repoDir string) {
+		t.Helper()
+		flagFile := filepath.Join(repoDir, ".git", "raced-once")
+		hookPath := filepath.Join(repoDir, ".git", "hooks", "prepare-commit-msg")
+		if err := os.MkdirAll(filepath.Dir(hookPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		script := fmt.Sprintf(`#!/bin/sh
+if [ "$2" = "merge" ] && [ ! -f %q ]; then
+  touch %q
+  printf 'concurrent\n' > concurrent.txt
+  BLOB=$(git hash-object -w concurrent.txt)
+  PARENT=$(git rev-parse HEAD)
+  TREE=$( (git ls-tree "$PARENT"; printf "100644 blob %%s\tconcurrent.txt\n" "$BLOB") | git mktree )
+  NEW=$(printf 'concurrent commit\n' | git commit-tree "$TREE" -p "$PARENT")
+  git update-ref HEAD "$NEW"
+fi
+`, flagFile, flagFile)
+		if err := os.WriteFile(hookPath, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("live race during felt sync retries and preserves all commits and dirty files", func(t *testing.T) {
+		t.Parallel()
+		f := newSyncFixture(t)
+		writeSyncFile(t, f.peer, ".felt/peer/peer.md", "---\nname: Peer\n---\n")
+		syncTestGit(t, f.peer, "add", ".felt")
+		syncTestGit(t, f.peer, "commit", "-m", "peer commit")
+		syncTestGit(t, f.peer, "push")
+
+		writeSyncFile(t, f.clone, ".felt/local/local.md", "---\nname: Local\n---\n")
+		syncTestGit(t, f.clone, "add", ".felt")
+		syncTestGit(t, f.clone, "commit", "-m", "local commit")
+
+		// Unstaged edit and untracked file must survive recovery untouched.
+		writeSyncFile(t, f.clone, "base.md", "local dirty edit\n")
+		writeSyncFile(t, f.clone, "untracked.txt", "keep me\n")
+		installHeadRaceHook(t, f.clone)
+
+		env, streams := testEnv(t)
+		a := testApp(t, env)
+		a.dir = f.clone
+		if err := a.syncCmd().Execute(); err != nil {
+			t.Fatalf("felt sync failed on HEAD race: %v\nstdout: %s", err, streams.Stdout.String())
+		}
+		if !strings.Contains(streams.Stdout.String(), "HEAD moved during merge") {
+			t.Fatalf("expected retry note in stdout:\n%s", streams.Stdout.String())
+		}
+		if _, err := os.Stat(filepath.Join(f.clone, ".git", "MERGE_HEAD")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("MERGE_HEAD left behind: %v", err)
+		}
+		if got := syncTestGit(t, f.clone, "show", "HEAD:concurrent.txt"); got != "concurrent" {
+			t.Fatalf("concurrent commit lost: HEAD:concurrent.txt = %q", got)
+		}
+		if got := syncTestGit(t, f.clone, "show", "HEAD:.felt/peer/peer.md"); !strings.Contains(got, "name: Peer") {
+			t.Fatalf("peer commit lost: %q", got)
+		}
+		if got, err := os.ReadFile(filepath.Join(f.clone, "base.md")); err != nil || string(got) != "local dirty edit\n" {
+			t.Fatalf("dirty base.md altered: %q (%v)", got, err)
+		}
+		if got, err := os.ReadFile(filepath.Join(f.clone, "untracked.txt")); err != nil || string(got) != "keep me\n" {
+			t.Fatalf("untracked.txt altered: %q (%v)", got, err)
+		}
+	})
+
+	t.Run("pre-existing stale raced MERGE_HEAD is cleared on next felt sync", func(t *testing.T) {
+		t.Parallel()
+		f := newSyncFixture(t)
+		writeSyncFile(t, f.peer, ".felt/peer/peer.md", "---\nname: Peer\n---\n")
+		syncTestGit(t, f.peer, "add", ".felt")
+		syncTestGit(t, f.peer, "commit", "-m", "peer commit")
+		syncTestGit(t, f.peer, "push")
+
+		writeSyncFile(t, f.clone, ".felt/local/local.md", "---\nname: Local\n---\n")
+		syncTestGit(t, f.clone, "add", ".felt")
+		syncTestGit(t, f.clone, "commit", "-m", "local commit")
+
+		branch := syncTestGit(t, f.clone, "symbolic-ref", "--short", "HEAD")
+		syncTestGit(t, f.clone, "fetch", "origin", branch)
+		installHeadRaceHook(t, f.clone)
+		if out, err := syncGitCommand(f.clone, "merge", "--no-edit", "FETCH_HEAD").CombinedOutput(); err == nil {
+			t.Fatalf("expected raw git merge to hit race hook, got success:\n%s", out)
+		}
+		if _, err := os.Stat(filepath.Join(f.clone, ".git", "MERGE_HEAD")); err != nil {
+			t.Fatalf("expected MERGE_HEAD after raced raw merge: %v", err)
+		}
+
+		env, streams := testEnv(t)
+		a := testApp(t, env)
+		a.dir = f.clone
+		if err := a.syncCmd().Execute(); err != nil {
+			t.Fatalf("felt sync should recover stale raced MERGE_HEAD: %v\nstdout: %s", err, streams.Stdout.String())
+		}
+		if !strings.Contains(streams.Stdout.String(), "Cleared stale conflict-free MERGE_HEAD") {
+			t.Fatalf("expected stale MERGE_HEAD note in stdout:\n%s", streams.Stdout.String())
+		}
+		if got := syncTestGit(t, f.clone, "show", "HEAD:concurrent.txt"); got != "concurrent" {
+			t.Fatalf("concurrent commit lost: %q", got)
+		}
+	})
+
+	t.Run("human-resolved staged merge (ORIG_HEAD == HEAD) is never cleared", func(t *testing.T) {
+		t.Parallel()
+		f := newSyncFixture(t)
+		writeSyncFile(t, f.peer, "base.md", "peer side\n")
+		syncTestGit(t, f.peer, "add", "base.md")
+		syncTestGit(t, f.peer, "commit", "-m", "peer conflict")
+		syncTestGit(t, f.peer, "push")
+
+		writeSyncFile(t, f.clone, ".felt/local/local.md", "---\nname: Local\n---\n")
+		writeSyncFile(t, f.clone, "base.md", "local side\n")
+		syncTestGit(t, f.clone, "add", ".felt", "base.md")
+		syncTestGit(t, f.clone, "commit", "-m", "local conflict")
+
+		branch := syncTestGit(t, f.clone, "symbolic-ref", "--short", "HEAD")
+		syncTestGit(t, f.clone, "fetch", "origin", branch)
+		if _, err := syncGitCommand(f.clone, "merge", "--no-edit", "FETCH_HEAD").CombinedOutput(); err == nil {
+			t.Fatal("expected merge conflict")
+		}
+		// Human resolves the conflict and stages it, leaving MERGE_HEAD before commit.
+		writeSyncFile(t, f.clone, "base.md", "human resolution\n")
+		syncTestGit(t, f.clone, "add", "base.md")
+
+		env, _ := testEnv(t)
+		a := testApp(t, env)
+		a.dir = f.clone
+		err := a.syncCmd().Execute()
+		if err == nil || !strings.Contains(err.Error(), "MERGE_HEAD") {
+			t.Fatalf("expected refusal for human-resolved MERGE_HEAD, got %v", err)
+		}
+		if got, err := os.ReadFile(filepath.Join(f.clone, "base.md")); err != nil || string(got) != "human resolution\n" {
+			t.Fatalf("human resolution altered: %q (%v)", got, err)
+		}
+	})
+
+	t.Run("concurrent staging during HEAD race is never deleted by recovery", func(t *testing.T) {
+		t.Parallel()
+		f := newSyncFixture(t)
+		writeSyncFile(t, f.peer, ".felt/peer/peer.md", "---\nname: Peer\n---\n")
+		syncTestGit(t, f.peer, "add", ".felt")
+		syncTestGit(t, f.peer, "commit", "-m", "peer commit")
+		syncTestGit(t, f.peer, "push")
+
+		writeSyncFile(t, f.clone, ".felt/local/local.md", "---\nname: Local\n---\n")
+		syncTestGit(t, f.clone, "add", ".felt")
+		syncTestGit(t, f.clone, "commit", "-m", "local commit")
+
+		// Hook moves HEAD AND stages an unrelated file into the index; recovery
+		// must refuse to revert because write-tree no longer equals AUTO_MERGE.
+		flagFile := filepath.Join(f.clone, ".git", "raced-once")
+		hookPath := filepath.Join(f.clone, ".git", "hooks", "prepare-commit-msg")
+		if err := os.MkdirAll(filepath.Dir(hookPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		script := fmt.Sprintf(`#!/bin/sh
+if [ "$2" = "merge" ] && [ ! -f %q ]; then
+  touch %q
+  printf 'precious\n' > precious.txt
+  git add precious.txt
+  PARENT=$(git rev-parse HEAD)
+  NEW=$(printf 'concurrent commit\n' | git commit-tree "$PARENT^{tree}" -p "$PARENT")
+  git update-ref HEAD "$NEW"
+fi
+`, flagFile, flagFile)
+		if err := os.WriteFile(hookPath, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		env, _ := testEnv(t)
+		a := testApp(t, env)
+		a.dir = f.clone
+		if err := a.syncCmd().Execute(); err == nil {
+			t.Fatal("expected sync to fail rather than revert concurrently staged precious.txt")
+		}
+		if got, err := os.ReadFile(filepath.Join(f.clone, "precious.txt")); err != nil || string(got) != "precious\n" {
+			t.Fatalf("precious.txt was lost or altered: %q (%v)", got, err)
+		}
+		if staged := syncTestGit(t, f.clone, "diff", "--cached", "--name-only"); !strings.Contains(staged, "precious.txt") {
+			t.Fatalf("precious.txt was unstaged: %q", staged)
+		}
+	})
+
+	t.Run("pre-existing MERGE_HEAD without AUTO_MERGE is never cleared", func(t *testing.T) {
+		t.Parallel()
+		f := newSyncFixture(t)
+		writeSyncFile(t, f.peer, ".felt/peer/peer.md", "---\nname: Peer\n---\n")
+		syncTestGit(t, f.peer, "add", ".felt")
+		syncTestGit(t, f.peer, "commit", "-m", "peer commit")
+		syncTestGit(t, f.peer, "push")
+
+		writeSyncFile(t, f.clone, ".felt/local/local.md", "---\nname: Local\n---\n")
+		syncTestGit(t, f.clone, "add", ".felt")
+		syncTestGit(t, f.clone, "commit", "-m", "local commit")
+
+		branch := syncTestGit(t, f.clone, "symbolic-ref", "--short", "HEAD")
+		syncTestGit(t, f.clone, "fetch", "origin", branch)
+		installHeadRaceHook(t, f.clone)
+		if out, err := syncGitCommand(f.clone, "merge", "--no-edit", "FETCH_HEAD").CombinedOutput(); err == nil {
+			t.Fatalf("expected raced merge to fail:\n%s", out)
+		}
+		if err := os.Remove(filepath.Join(f.clone, ".git", "AUTO_MERGE")); err != nil {
+			t.Fatal(err)
+		}
+
+		env, _ := testEnv(t)
+		a := testApp(t, env)
+		a.dir = f.clone
+		err := a.syncCmd().Execute()
+		if err == nil || !strings.Contains(err.Error(), "MERGE_HEAD") {
+			t.Fatalf("expected refusal when AUTO_MERGE is absent, got %v", err)
+		}
+		if _, statErr := os.Stat(filepath.Join(f.clone, ".git", "MERGE_HEAD")); statErr != nil {
+			t.Fatalf("MERGE_HEAD should have remained untouched: %v", statErr)
+		}
+	})
+}
