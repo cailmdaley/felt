@@ -11,7 +11,9 @@ description: >
 
 # felt
 
-felt is a memory store of Markdown files kept in Git. Each *fiber* is one thing worth keeping track of — a todo, a decision, a finding, a spec, a reference note — in its own folder under `.felt/`, and folders nest:
+felt is a memory store of Markdown files kept in Git — a curated hot cache for orientation, decisions, findings, and open work. When Shuttle is installed, full-text transcript search over raw session logs (SQLite FTS5 via `shuttle find` / `shuttle transcript search`) sits alongside `felt find` as a fast, primary way to pick up exact details, commands, and prior context quickly — reach for it often rather than relying on notes alone.
+
+Each *fiber* is one thing worth keeping track of — a todo, a decision, a finding, a spec, a reference note — in its own folder under `.felt/`, and folders nest:
 
 ```
 .felt/bao-analysis/
