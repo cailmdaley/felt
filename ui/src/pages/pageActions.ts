@@ -53,7 +53,7 @@ export interface PageActionsOptions {
   say(text: string): void
   /** An act landed: read the board again. */
   changed(): void
-  /** Whether the board's bare letters act too, outside a text field, beside the chords. */
+  /** Whether the board's bare letters are the keys for its verdicts and rest, outside a text field, in place of their ⌥⌘ chords. */
   bareKeys: boolean
   /** A menu or dialog of these acts has closed. */
   closed?(): void
@@ -104,10 +104,15 @@ export class PageActions {
     }
   }
 
-  /** The keys an act answers to on this page, as they are drawn: its chord, then its bare key where the page takes one. */
+  /** The one key an act answers to on this page, as it is drawn: its bare letter where the page takes them, else its chord. */
   keys(act: PageAct): string {
+    if (this.bare(act)) return VERB_KEY[act as LifecycleVerb]
     const chord = CHORD[act]
-    return [...chord ? [`⌥⌘${chord}`] : [], ...this.opts.bareKeys && act in VERB_KEY ? [VERB_KEY[act as LifecycleVerb]] : []].join(' ')
+    return chord ? `⌥⌘${chord}` : ''
+  }
+
+  private bare(act: PageAct): boolean {
+    return this.opts.bareKeys && act in VERB_KEY
   }
 
   /** Asks before a new session cuts a live worker's. */
@@ -140,11 +145,11 @@ export class PageActions {
     this.openMenu?.close()
   }
 
-  /** An ⌥⌘ chord, wherever the caret is: the message box keeps its keys from the page, so this hears them first. */
+  /** An ⌥⌘ chord for an act with no bare letter here, wherever the caret is: the message box keeps its keys from the page, so this hears them first. */
   private readonly onChord = (event: KeyboardEvent): void => {
     if (!event.metaKey || !event.altKey || event.ctrlKey || event.shiftKey || blockingDialogOpen()) return
     const act = CHORD_ACT.get(event.code), card = this.opts.target()
-    if (!act || !card) return
+    if (!act || !card || this.bare(act)) return
     event.preventDefault()
     event.stopPropagation()
     if (!event.repeat) this.run(card, act)

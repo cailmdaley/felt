@@ -85,8 +85,8 @@ const fiberPath = (card: KanbanCard): string => {
  * and {@link WorkerActions} (message box, Send/Resume, and New session). Beside
  * the Console in its top bar stand its lifecycle acts ({@link PageActions}),
  * with a live worker or none: the verb that fits its state, a menu of them
- * all, and their keys: the ⌥⌘ chords anywhere, and outside a text field the
- * board's bare letters (`t` tempers). Its one history entry is a file shown full
+ * all, and one key each: outside a text field the board's bare letters (`t`
+ * tempers), and ⌥⌘N for a new session. Its one history entry is a file shown full
  * screen on a phone; it moves no swipe.
  */
 export class ThreadPage {

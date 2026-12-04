@@ -50,18 +50,21 @@ path, so the bundle's relative asset base holds:
   read leaves it out. Its
   top bar holds the thread's lifecycle acts beside the Console, whether or not
   a worker is live: the verb that fits its state, and a `⋯` menu of every act
-  it offers, Clear question and New session among them. `⌥⌘T`, `⌥⌘S`, `⌥⌘A`, `⌥⌘X` and
-  `⌥⌘N` perform them wherever the caret is, and the Desk's bare `t`, `s`, `a`
-  and `x` outside the message box and the tapestry's frame, whose report
-  never passes a verdict up (`pages/pageActions.ts`). The acts write at once, with no
-  undo window. One that would stop a live worker asks first, in a dialog of
+  it offers, Clear question and New session among them. Each act has one key
+  on the page: the Desk's bare `t`, `s`, `a` and `x` anywhere outside the
+  message box and the tapestry's frame, whose report never passes a verdict
+  up, and `⌥⌘N` for New session wherever the caret is
+  (`pages/pageActions.ts`). In Rex, its app-wide `⌥⌘T`, `⌥⌘S`, `⌥⌘A`, `⌥⌘X`
+  and `⌥⌘N` (`daemon/share/rex/shuttle.lua`) act on the focused thread from
+  its terminal or tapestry too; the page neither draws nor answers them. The
+  acts write at once, with no undo window. One that would stop a live worker asks first, in a dialog of
   the page's own (`board/ConfirmDialog.ts`): a Rex pane's web view answers
   `window.confirm` false unasked. Tempering, discarding, resting or closing a thread for
   review closes its Rex window, its page included
   (`RexLayout.close_place/2`), from whichever surface it was given.
 - **`/desk`** shows the host's Desk page in Rex when `pages.desk` is enabled.
-  The same chords, and bare `t`, `s`, `a` and `x`, act on its selected row, and
-  a right-click on a row opens the same menu.
+  The same bare `t`, `s`, `a` and `x` act on its selected row, and a
+  right-click on a row opens the same menu.
 - **`/map`** shows the Fleet Map terrain view over `GET /api/v1/map/terrain`
   and opens threads through `POST /api/v1/go`.
 - **`/channels`** hosts the board's own Channels view (`ChannelsView`): the

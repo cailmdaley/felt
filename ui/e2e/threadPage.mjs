@@ -37,7 +37,7 @@ try {
     await dialog.waitFor()
     await p.keyboard.press('Escape')
     await dialog.waitFor({ state: 'detached' })
-    await p.keyboard.press('Alt+Meta+KeyX')
+    await p.keyboard.press('x')
     await dialog.waitFor()
     await p.keyboard.press('Escape')
     await dialog.waitFor({ state: 'detached' })

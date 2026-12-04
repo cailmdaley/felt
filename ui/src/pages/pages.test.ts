@@ -1016,7 +1016,11 @@ describe('the thread page', () => {
       target.dispatchEvent(event)
       return event
     }
-    const bare = (key: string, target: EventTarget = document): void => { target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) }
+    const bare = (key: string, target: EventTarget = document): KeyboardEvent => {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+      target.dispatchEvent(event)
+      return event
+    }
     const sent = () => posts().filter(each => /transition|lifecycle|dispatch$/.test(each.url)).map(each => [each.url, JSON.parse(each.body!) as Record<string, unknown>] as const)
     const said = (page: ThreadPage): string => page.el.querySelector('.pg-said')!.textContent!
     const face = (page: ThreadPage): HTMLButtonElement => page.el.querySelector<HTMLButtonElement>('.pg-actions .ws-verb-face')!
@@ -1027,7 +1031,7 @@ describe('the thread page', () => {
     }
     const reads = (): number => requests.filter(each => each.url.startsWith('/api/v1/fibers/composite')).length
 
-    it('a standing run waiting with no worker leads with Temper run, whose button and ⌥⌘T temper it and read the board again', async () => {
+    it('a standing run waiting with no worker leads with Temper run, whose button and t temper it and read the board again', async () => {
       standingAsk()
       const { page } = await open(`?f=thread-review@${WORKSPACE_HOST}&in=rex`)
       expect(page.el.querySelector<HTMLElement>('.pg-modes')!.hidden).toBe(false)
@@ -1038,7 +1042,7 @@ describe('the thread page', () => {
       expect(sent()).toStrictEqual([['/api/v1/transition', { fiber_id: raw('thread-review').fiber.id, target: 'tempered', origin: WORKSPACE_HOST }]])
       expect(said(page)).toBe('Run tempered: review')
       expect(reads()).toBe(before + 1)
-      expect(chord('KeyT').defaultPrevented).toBe(true)
+      expect(bare('t').defaultPrevented).toBe(true)
       for (let i = 0; i < 4; i++) await settle()
       expect(sent()).toHaveLength(2)
     })
@@ -1048,27 +1052,26 @@ describe('the thread page', () => {
       const { page } = await open(`?f=thread-review@${WORKSPACE_HOST}`)
       expect(page.el.querySelector('.pg-nav > .pg-actions')).not.toBeNull()
       expect(await menu(page)).toStrictEqual([
-        ['Temper run', '⌥⌘T t'], ['Pause schedule', '⌥⌘S s'], ['Retire', '⌥⌘X x'], ['Clear question', null], ['New session', '⌥⌘N'],
+        ['Temper run', 't'], ['Pause schedule', 's'], ['Retire', 'x'], ['Clear question', null], ['New session', '⌥⌘N'],
       ])
       document.querySelectorAll<HTMLElement>('.kbn-verb-menu [data-action-index]')[3].click()
       for (let i = 0; i < 6; i++) await settle()
       expect(sent()).toStrictEqual([['/api/v1/lifecycle', { action: 'ask-clear', fiber: raw('thread-review').fiber.id, origin: WORKSPACE_HOST }]])
     })
 
-    it.each([['active', 'rest'], ['open', 'resume']])('⌥⌘S on an %s schedule writes %s at once, with no popover', async (status, action) => {
+    it.each([['active', 'rest'], ['open', 'resume']])('s on an %s schedule writes %s at once, with no popover', async (status, action) => {
       standingAsk()
       raw('thread-review').fiber.status = status
       await open(`?f=thread-review@${WORKSPACE_HOST}`)
-      chord('KeyS')
+      bare('s')
       await settle()
       expect(document.querySelector('.kbn-rest-popover')).toBeNull()
       expect(sent()).toStrictEqual([['/api/v1/lifecycle', { action, fiber: raw('thread-review').fiber.id, origin: WORKSPACE_HOST, actor: 'board' }]])
     })
 
-    it('⌥⌘S then Enter rests a oneshot with no date, from inside the message box too', async () => {
+    it('s then Enter rests a oneshot with no date', async () => {
       const { page } = await open(`?f=thread-review@${WORKSPACE_HOST}`)
-      const box = page.el.querySelector<HTMLElement>('.ws-worker-message')!
-      chord('KeyS', box)
+      bare('s', page.el)
       await settle()
       const panel = document.querySelector<HTMLElement>('.kbn-rest-popover')!
       expect(panel.querySelector('.kbn-rest-headline')!.textContent).toMatch(/^No date/)
@@ -1079,29 +1082,29 @@ describe('the thread page', () => {
       expect(sent()).toStrictEqual([['/api/v1/lifecycle', { action: 'rest', fiber: raw('thread-review').fiber.id, origin: WORKSPACE_HOST, until: '', actor: 'board' }]])
     })
 
-    it('in a Rex pane, bare t tempers outside the message box and types inside it, and its button names both keys', async () => {
+    it('in a Rex pane, bare t tempers outside the message box and types inside it, its chord is Rex\'s alone, and its button names the one key', async () => {
       const { page } = await open(`?f=thread-review@${WORKSPACE_HOST}&in=rex`)
       const box = page.el.querySelector<HTMLElement>('.ws-worker-message')!
       for (const key of ['t', 's', 'a', 'x']) bare(key, box)
+      for (const code of ['KeyT', 'KeyS', 'KeyA', 'KeyX']) expect(chord(code, box).defaultPrevented).toBe(false)
       await settle()
       expect([sent(), document.querySelector('.kbn-rest-popover'), dialogIn()]).toStrictEqual([[], null, null])
-      expect([face(page).title, face(page).getAttribute('aria-label')]).toStrictEqual(['Temper review (⌥⌘T t)', 'Temper review (⌥⌘T t)'])
+      expect([face(page).title, face(page).getAttribute('aria-label')]).toStrictEqual(['Temper review (t)', 'Temper review (t)'])
       bare('t', page.el)
       for (let i = 0; i < 4; i++) await settle()
       expect(sent()).toStrictEqual([['/api/v1/transition', { fiber_id: raw('thread-review').fiber.id, target: 'tempered', origin: WORKSPACE_HOST }]])
-      // A chord the card does not offer says so: work awaiting review is not closed for review again.
-      chord('KeyA')
-      expect(said(page)).toBe('review does not offer that now.')
-    })
+      // A key the card does not offer passes by: work awaiting review is not closed for review again.
+      expect(bare('a').defaultPrevented).toBe(false)
+          })
 
     it('asks before stopping a live worker in a dialog of its own, never the browser\'s, which a Rex pane answers false', async () => {
       const confirm = vi.spyOn(window, 'confirm').mockClear().mockReturnValue(false)
       const { page } = await open(`?f=thread-analysis@${WORKSPACE_HOST}&in=rex`)
       const back = face(page)
       back.focus()
-      chord('KeyA')
+      bare('a')
       // A second ask for the same card while the first stands opens nothing more.
-      chord('KeyX')
+      bare('x')
       face(page).click()
       for (let i = 0; i < 3; i++) await settle()
       expect(document.querySelectorAll('.kbn-confirm')).toHaveLength(1)
@@ -1112,12 +1115,12 @@ describe('the thread page', () => {
       for (let i = 0; i < 6; i++) await settle()
       expect([dialogIn(), sent()]).toStrictEqual([null, []])
       expect(document.activeElement).toBe(back)
-      chord('KeyX')
+      bare('x')
       await settle()
       await answerConfirm(false)
       expect([dialogIn(), sent()]).toStrictEqual([null, []])
       // Enter confirms; the Enter that asked, still held, does not.
-      chord('KeyA')
+      bare('a')
       for (let i = 0; i < 3; i++) await settle()
       const yes = document.querySelector<HTMLElement>('.kbn-confirm-yes')!
       yes.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true }))
@@ -1136,12 +1139,12 @@ describe('the thread page', () => {
 
     it('an act answered after the page is gone says nothing on it, and its open question goes with it', async () => {
       const { page } = await open(`?f=thread-review@${WORKSPACE_HOST}`)
-      chord('KeyT')
+      bare('t')
       page.dispose()
       for (let i = 0; i < 4; i++) await settle()
       expect([sent().length, page.el.querySelector<HTMLElement>('.pg-said')!.hidden]).toStrictEqual([1, true])
       const { page: live } = await open(`?f=thread-analysis@${WORKSPACE_HOST}`)
-      chord('KeyA')
+      bare('a')
       for (let i = 0; i < 3; i++) await settle()
       live.dispose()
       for (let i = 0; i < 6; i++) await settle()
@@ -1150,7 +1153,7 @@ describe('the thread page', () => {
 
     it('a card with a write under way opens neither the calendar nor a question', async () => {
       await open(`?f=thread-review@${WORKSPACE_HOST}`)
-      chord('KeyT'); chord('KeyS')
+      bare('t'); bare('s')
       expect(document.querySelector('.kbn-rest-popover')).toBeNull()
       for (let i = 0; i < 4; i++) await settle()
       expect(sent()).toHaveLength(1)
@@ -1159,7 +1162,7 @@ describe('the thread page', () => {
     it('says why the daemon refused, and writes one act at a time', async () => {
       transitionError = 'the store is wedged'
       const { page } = await open(`?f=thread-review@${WORKSPACE_HOST}`)
-      chord('KeyT'); chord('KeyT')
+      bare('t'); bare('t')
       for (let i = 0; i < 4; i++) await settle()
       expect(sent()).toHaveLength(1)
       expect(said(page)).toContain('Temper failed on review')
@@ -1288,7 +1291,7 @@ describe('the desk page', () => {
     expect(navigate).not.toHaveBeenCalled()
   })
 
-  it('lifecycle keys act on the selected row, bare or as ⌥⌘ chords, and on none when no row is selected', async () => {
+  it('lifecycle keys act on the selected row as bare letters alone, and on none when no row is selected', async () => {
     const { page } = await openDesk('?in=rex')
     const press = (init: KeyboardEventInit): void => { document.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })) }
     press({ key: 't' })
@@ -1298,10 +1301,13 @@ describe('the desk page', () => {
     const line = page.el.querySelector<HTMLElement>('[data-card-uid="thread-review"]')!
     line.tabIndex = -1
     line.focus()
+    press({ key: '†', code: 'KeyT', metaKey: true, altKey: true })
+    await settle()
+    expect(posts()).toStrictEqual([])
     press({ key: 't' })
     for (let i = 0; i < 4; i++) await settle()
     expect(posts().map(each => [each.url, JSON.parse(each.body!).target])).toStrictEqual([['/api/v1/transition', 'tempered']])
-    press({ key: 'ß', code: 'KeyS', metaKey: true, altKey: true })
+    press({ key: 's' })
     await settle()
     const panel = document.querySelector<HTMLElement>('.kbn-rest-popover')!
     panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
