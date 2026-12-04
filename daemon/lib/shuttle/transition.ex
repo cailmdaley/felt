@@ -112,7 +112,11 @@ defmodule Shuttle.Transition do
     end
 
     if action_id != "pause" and Shuttle.Terminal.primary() == Shuttle.Terminal.Rex do
-      _ = Shuttle.Terminal.RexLayout.close_place(Shuttle.Runner, fiber_id)
+      _ =
+        Shuttle.Terminal.RexLayout.close_place(
+          Shuttle.Env.app(:rex_runner, Shuttle.Runner.Default),
+          fiber_id
+        )
     end
 
     :ok

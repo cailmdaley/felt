@@ -697,6 +697,70 @@ defmodule ShuttleWeb.APIControllerTest do
     assert "--tempered=true" in captured
   end
 
+  # Tempering from a thread's page in Rex left its window open: the teardown
+  # never recognised the Rex backend and named no runner Rex could run through.
+  @tag :capture_log
+  @tag :tmp_dir
+  test "tempering a thread on a Rex host closes its page window", %{tmp_dir: dir} do
+    with_actions_host()
+    MockRunner.set_shuttle("tests/transition-rex", "kind: oneshot\n", "closed")
+
+    FakeCli.install!(%{
+      "felt" => """
+      #!/usr/bin/env bash
+      exec "#{FakeCli.real!("felt")}" "$@"
+      """,
+      "shuttle" => """
+      #!/usr/bin/env bash
+      #{FakeCli.shuttle_discovery_passthrough()}
+      exit 0
+      """
+    })
+
+    Env.put_env("SHUTTLE_DATA_DIR", dir)
+    Env.put_env("SHUTTLE_REX_BIN", "/bin/echo")
+    Env.put_app_env(:fake_rex, start_supervised!({Shuttle.Test.FakeRex, []}))
+    Env.put_app_env(:rex_runner, Shuttle.Test.FakeRex)
+    Env.put_app_env(:terminal_backend, Shuttle.Terminal.Rex)
+
+    place = %{
+      "session_id" => "session:s1",
+      "window_id" => "window:w1",
+      "page_block_id" => "block:p1",
+      "family" => "tests/transition-rex",
+      "fiber" => "tests/transition-rex"
+    }
+
+    assert :ok = Shuttle.Terminal.RexBindings.put_place("U-REX", place, "server-1")
+
+    Shuttle.Test.FakeRex.reply(
+      "session.list_blocks",
+      {Jason.encode!(%{
+         "blocks" => [
+           %{"block_id" => "block:p1", "label" => "rexweb shuttle", "window_id" => "window:w1"}
+         ]
+       }), 0}
+    )
+
+    Shuttle.Test.FakeRex.reply("session.close_window", {"{}", 0})
+
+    conn =
+      post(
+        api_conn(),
+        "/api/v1/transition",
+        Jason.encode!(%{fiber_id: "tests/transition-rex", target: "tempered"})
+      )
+
+    assert conn.status == 200
+
+    assert Enum.any?(Shuttle.Test.FakeRex.calls(), fn {_, argv, opts} ->
+             "session.close_window" in argv and opts[:input] =~ "window:w1"
+           end)
+
+    assert {:ok, doc} = Shuttle.Terminal.RexBindings.read()
+    refute Map.has_key?(doc["places"], "U-REX")
+  end
+
   # Moving a thread to review is the human asking to see it: the close marks it.
   @tag :capture_log
   test "transition to review marks a thread for the human" do
