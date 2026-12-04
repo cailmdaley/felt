@@ -71,6 +71,7 @@ It works in any state and stops a live worker through the owning daemon's serial
 daemon starts a fresh worker next eligible tick, and it lands on your `## Status`.
 A standing run always ends this way: its exit leaves the constitution armed, and it runs again at the schedule's next tick.
 When a run's content needs the human, it asks with `shuttle ask` before handing off; the card waits on the human's turn with the question while staying on its schedule.
+A run you start by hand or with a message serves a tick that falls due while it works. Once its worker has sat idle for ten minutes with no ask open, the next due tick ends that run, stops its worker and starts the scheduled run fresh.
 
 ### Close, handoff and rest
 

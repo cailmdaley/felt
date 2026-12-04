@@ -356,6 +356,7 @@ An enqueue through `Delivery.context` starts its fiber at once.
 
 A session started for messages on an armed standing constitution is an ad-hoc run with an `inbox-` run id.
 It starts only while no occurrence is due, and its own end, a handoff or a concluded exit, is not service: an occurrence that elapsed while it ran still fires after it ends.
+When an occurrence falls due while its worker has sat idle for ten minutes with no ask open, the daemon concludes the run and starts the scheduled one ([Dispatch](dispatch.md)).
 A temper, rest or re-arm of that run counts as usual.
 
 For a receiver without a hook registration, consume sends `none` entries directly, in a batch sent as context without a turn (`action: context`), whenever it would otherwise wait.

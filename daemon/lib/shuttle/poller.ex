@@ -2863,6 +2863,11 @@ defmodule Shuttle.Poller do
     # collapsed into the poll loop.
     state = StandingRoles.reconcile_dead_standing_roles(state, candidates, sessions)
 
+    # A live worker serves the occurrences that fall due while it runs, unless
+    # it is an ad-hoc or inbox run left idle with no ask open: that run is
+    # concluded and stopped here, so the dispatch below starts the scheduled one.
+    state = StandingRoles.conclude_idle_unscheduled_runs(state, candidates)
+
     # Parking is dispatch-authority bookkeeping, not capacity accounting: while
     # quarantined, the parked map is rebuilt from the current dispatchable set
     # on EVERY cycle (a closed fiber drops out, a newly-active one appears)
@@ -3163,6 +3168,44 @@ defmodule Shuttle.Poller do
     is_binary(uuid) and
       at_rest?(uuid, worker_cli(worker, fiber), get_in(state.task_reads, [uuid, :tasks]) || [])
   end
+
+  # When the fiber's tracked worker ended the turn it rests in (unix ms), or
+  # nil while it works, holds an open task, or has no worker or reported turn.
+  # A live worker whose run began longer ago than the activity window
+  # (`Shuttle.WaitingTracker.max_age_ms/0`) and that has no turn on record has
+  # reported nothing in that window: it rests, since at least its dispatch.
+  @doc false
+  def idle_since(%State{} = state, fiber) do
+    worker = running_worker(state, fiber_address(fiber))
+    uuid = worker && worker_session_uuid(worker, fiber)
+
+    case worker && session_activity()[uuid] do
+      nil when is_map(worker) ->
+        quiet_run_since(state, fiber, uuid)
+
+      %{phase: "waiting", since: since} when is_integer(since) ->
+        if pulse_idle?(state, worker, fiber), do: since
+
+      _ ->
+        nil
+    end
+  end
+
+  defp quiet_run_since(state, fiber, uuid) do
+    tasks = get_in(state.task_reads, [uuid, :tasks]) || []
+    open_task? = Enum.any?(tasks, &(task_status(&1) in ["pending", "in_progress"]))
+
+    with false <- open_task?,
+         %DateTime{} = at <- Shuttle.Continuation.dispatched_at(fiber),
+         ms = DateTime.to_unix(at, :millisecond),
+         true <- System.system_time(:millisecond) - ms > Shuttle.WaitingTracker.max_age_ms() do
+      ms
+    else
+      _ -> nil
+    end
+  end
+
+  defp task_status(task), do: task["status"] || task[:status]
 
   defp at_rest?(uuid, cli, tasks), do: turn_state(uuid, cli, tasks) == :idle
 
@@ -3874,6 +3917,9 @@ defmodule Shuttle.Poller do
       status != "active" ->
         false
 
+      # A live worker serves a standing constitution's due occurrence; an idle
+      # unscheduled run was already ended this poll
+      # (`StandingRoles.conclude_idle_unscheduled_runs/2`).
       tracked?(state, fiber_id, runtime_key_for_fiber(fiber)) ->
         false
 

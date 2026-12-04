@@ -9,6 +9,7 @@ defmodule Shuttle.Poller.StandingRoles do
   pauses the schedule (`status: open`) and a discarded close retires it. This
   module owns that lifecycle as the poller sees it: the catch-up due rule, the
   run conclusion on worker exit, the daemon-down dead-orphan reconciliation,
+  the conclusion of an idle unscheduled run when an occurrence falls due,
   parsing roles from candidate documents, and the display snapshots.
 
   It is distinct from `Shuttle.StandingRole`, the pure parser/cron module these
@@ -121,16 +122,67 @@ defmodule Shuttle.Poller.StandingRoles do
     end
   end
 
+  # A live worker serves the occurrences that fall due while it runs, except an
+  # unscheduled run (ad-hoc, or started for messages) whose worker has rested
+  # this long with no ask open: it waits on a human who has gone, so a due
+  # occurrence concludes it and runs.
+  @idle_unscheduled_run_ms 10 * 60_000
+
+  # Conclude every idle unscheduled run whose constitution has an occurrence
+  # due, and stop its worker, so this poll's dispatch starts the scheduled
+  # run fresh. The conclusion is stamped at the run's dispatch instant, as a
+  # dead run's is, so the occurrence stays due if that dispatch fails. Under
+  # a contract skew the scheduled run would be held, so the idle run is left.
+  def conclude_idle_unscheduled_runs(%State{} = state, candidates) do
+    if state.contract_check.ok,
+      do: Enum.reduce(candidates, state, &maybe_conclude_idle_unscheduled_run(&2, &1)),
+      else: state
+  end
+
+  defp maybe_conclude_idle_unscheduled_run(%State{} = state, fiber) do
+    fiber_id = Map.get(fiber, "id", "")
+    shuttle = Map.get(fiber, "shuttle", %{})
+
+    if Poller.host_owned?(shuttle, state.own_host_id) and
+         Poller.block_kind(shuttle) == "standing" and
+         StandingRole.unscheduled_run?(Shuttle.Continuation.run_id(fiber)) and
+         not Shuttle.Lifecycle.asking?(fiber) and
+         idle_long?(state, fiber) and
+         standing_role_due?(fiber) and
+         conclude_standing_run(fiber_id,
+           observed: fiber,
+           recovery: true,
+           runner: state.runner,
+           own_host_id: state.own_host_id
+         ) == :concluded do
+      Logger.info("Concluded idle run of #{fiber_id}: its scheduled occurrence is due")
+      {_reply, state} = Poller.stop_worker(state, fiber_id)
+      state
+    else
+      state
+    end
+  end
+
+  defp idle_long?(state, fiber) do
+    since = Poller.idle_since(state, fiber)
+    is_integer(since) and System.system_time(:millisecond) - since >= @idle_unscheduled_run_ms
+  end
+
   # Conclude a standing run on worker exit: a worker that handed off already
   # did; one that exited without handing off gets `handed_off_at` stamped. The
   # constitution stays `status: active` for its next tick either way.
   # Best-effort: a failed write must not crash the exit-handling state machine
   # (the worker is already gone, and due-ness reads its dispatch stamp), so we
   # log and continue.
+  # Returns `:concluded` when it wrote, `:unchanged` when the run it observed
+  # had already ended or been superseded, `:error` when the write failed.
   def conclude_standing_run(fiber_id, opts \\ []) do
     case LifecycleStore.conclude(fiber_id, opts) do
+      {:ok, "concluded" <> _} ->
+        :concluded
+
       {:ok, _} ->
-        :ok
+        :unchanged
 
       {:error, reason} ->
         Logger.warning("Failed to conclude standing run #{fiber_id} on exit: #{reason}")

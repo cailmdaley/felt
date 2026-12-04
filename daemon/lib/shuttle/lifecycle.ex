@@ -129,7 +129,8 @@ defmodule Shuttle.Lifecycle do
   @doc "The turns that are the human's move."
   def yours?(turn), do: turn in ["question", "blocked", "idle"]
 
-  defp asking?(fiber) do
+  @doc "Whether an active constitution has an outstanding ask."
+  def asking?(fiber) do
     fiber["status"] == "active" and
       case get_in(fiber, ["shuttle", "ask"]) do
         %{"text" => text} when is_binary(text) -> String.trim(text) != ""

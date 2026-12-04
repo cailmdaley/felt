@@ -46,9 +46,11 @@ func sameDispatchInstant(observed, current string) bool {
 // without handing off: handed_off_at is stamped, and the constitution stays
 // armed for its schedule's next tick. The observation identifies the run; the
 // owner, status and markers are read under the felt lock, so a newer run, a
-// handoff or a human pause or retirement is left as it stands. A recovered
-// exit (observed after a daemon restart) is stamped at its dispatch instant,
-// so an occurrence that elapsed while the daemon was down still fires.
+// handoff or a human pause or retirement is left as it stands. A recovery
+// conclusion is stamped at the run's dispatch instant, so an occurrence that
+// elapsed during the run still fires: the daemon asks for one for a run whose
+// worker exited while it was down, and for an idle ad-hoc or inbox run that a
+// due occurrence supersedes.
 func concludeStandingRun(req standingTransitionRequest) (standingTransitionResult, error) {
 	result := standingTransitionResult{}
 	if req.Host == "" {

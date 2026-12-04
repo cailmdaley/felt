@@ -21,6 +21,9 @@ defmodule Shuttle.WaitingTracker do
   @max_age_ms 48 * 60 * 60 * 1_000
   @unknown_session "unknown"
 
+  @doc "How long a session's activity is kept without a new event (ms)."
+  def max_age_ms, do: @max_age_ms
+
   defmodule Session do
     @moduledoc false
     defstruct turn: :unstarted,

@@ -247,6 +247,170 @@ defmodule Shuttle.DispatchIntegrationStandingTest do
            end) == 1
   end
 
+  # A question to a standing constitution between ticks leaves a live worker on
+  # an ad-hoc run. When the next occurrence falls due, that worker serves it
+  # unless it has rested ten minutes with no ask open: then the daemon
+  # concludes the run at its dispatch instant, stops the worker and starts the
+  # scheduled run fresh.
+  for run_id <- ["adhoc-1", "inbox-1"] do
+    test "a due occurrence concludes an idle #{run_id} run and starts the scheduled run fresh",
+         %{host: host} do
+      %{id: id, session: session, dispatched_at: dispatched_at} =
+        live_unscheduled_run!(host, run_id: unquote(run_id), phase: "waiting", for_min: 11)
+
+      poller = poller!(host, runner: TransportRunner)
+
+      assert Enum.any?(IntegrationRunner.commands(), fn {cmd, args} ->
+               cmd == "tmux" and "kill-session" in args and
+                 Enum.any?(args, &String.contains?(&1, session))
+             end)
+
+      assert launches(id) == 1
+      script = read_run_script()
+      assert script =~ "Run:"
+      refute script =~ "--resume"
+
+      runtime = read_frontmatter(host, id)["shuttle"]["runtime"]
+      assert runtime["thread_exit_verb"] == "handed off"
+      assert_same_instant(runtime["handed_off_at"], dispatched_at)
+      refute Shuttle.StandingRole.unscheduled_run?(runtime["run_id"])
+      assert Poller.live_worker(poller, id)
+    end
+  end
+
+  for {name, opts} <- [
+        {"a working ad-hoc run", [run_id: "adhoc-1", phase: "working", for_min: 11]},
+        {"an ad-hoc run idle under ten minutes",
+         [run_id: "adhoc-1", phase: "waiting", for_min: 3]},
+        {"an idle ad-hoc run with an open ask",
+         [run_id: "adhoc-1", phase: "waiting", for_min: 11, ask: true]},
+        {"an idle scheduled run",
+         [run_id: "20260101T090000+0000", phase: "waiting", for_min: 11]},
+        {"an ad-hoc run with no reported turn, dispatched inside the activity window",
+         [run_id: "adhoc-1", phase: nil, for_min: 11]}
+      ] do
+    test "a due occurrence is served by #{name}", %{host: host} do
+      %{id: id, path: path} = live_unscheduled_run!(host, unquote(opts))
+      before = File.read!(path)
+
+      poller = poller!(host, runner: TransportRunner)
+      sync_poll_cycle!(poller)
+
+      assert File.read!(path) == before
+      assert launches(id) == 0
+
+      refute Enum.any?(IntegrationRunner.commands(), fn {cmd, args} ->
+               cmd == "tmux" and "kill-session" in args
+             end)
+
+      assert Poller.live_worker(poller, id)
+    end
+  end
+
+  # A worker that has reported nothing for longer than the activity window has
+  # no turn on record at all; its run's dispatch instant bounds its rest.
+  test "a due occurrence concludes an ad-hoc run quiet past the activity window",
+       %{host: host} do
+    %{id: id, session: session} =
+      live_unscheduled_run!(host, run_id: "adhoc-1", phase: nil, dispatched_h: 49)
+
+    poller = poller!(host, runner: TransportRunner)
+
+    assert Enum.any?(IntegrationRunner.commands(), fn {cmd, args} ->
+             cmd == "tmux" and "kill-session" in args and
+               Enum.any?(args, &String.contains?(&1, session))
+           end)
+
+    assert launches(id) == 1
+    assert Poller.live_worker(poller, id)
+  end
+
+  # The candidate a poll read can lag the document: here a new ad-hoc run
+  # started after the read. Concluding the observed run changes nothing, so
+  # the live worker is left alone.
+  test "an idle run superseded since the poll read it keeps its worker", %{host: host} do
+    %{id: id, path: path} =
+      live_unscheduled_run!(host, run_id: "adhoc-1", phase: "working", for_min: 11)
+
+    poller = poller!(host, runner: TransportRunner)
+    state = :sys.get_state(poller)
+    {:ok, stale} = Poller.fetch_fiber_full(id, state)
+
+    {_, 0} =
+      IntegrationRunner.cmd(
+        "shuttle",
+        [
+          "mark-runtime",
+          id,
+          "--run-id",
+          "adhoc-2",
+          "--dispatched-at",
+          DateTime.to_iso8601(DateTime.utc_now())
+        ],
+        []
+      )
+
+    since = System.system_time(:millisecond) - 11 * 60_000
+    uuid = get_in(stale, ["shuttle", "runtime", "session_uuid"])
+
+    Shuttle.Test.Env.put_app_env(:waiting_phases_source, fn ->
+      %{uuid => %{phase: "waiting", last_event_at: since, since: since}}
+    end)
+
+    before = File.read!(path)
+    Shuttle.Poller.StandingRoles.conclude_idle_unscheduled_runs(state, [stale])
+
+    assert File.read!(path) == before
+
+    refute Enum.any?(IntegrationRunner.commands(), fn {cmd, args} ->
+             cmd == "tmux" and "kill-session" in args
+           end)
+  end
+
+  # An armed standing constitution with an occurrence due and a live worker,
+  # adopted at boot, on the run `run_id` dispatched before that occurrence.
+  # The worker's hooks last put it in `phase` `for_min` minutes ago (no phase:
+  # nothing on record); `dispatched_h` dates the run's dispatch that many hours
+  # back; `ask` leaves a question open.
+  defp live_unscheduled_run!(host, opts) do
+    id = seed_due_standing(host)
+    {_, 0} = IntegrationRunner.cmd("shuttle", ["mark-runtime", id, "--run-id", opts[:run_id]], [])
+
+    if hours = opts[:dispatched_h] do
+      at = DateTime.add(DateTime.utc_now(), -hours * 3600, :second)
+
+      {_, 0} =
+        IntegrationRunner.cmd(
+          "shuttle",
+          ["mark-runtime", id, "--dispatched-at", DateTime.to_iso8601(at)],
+          []
+        )
+    end
+
+    if opts[:ask], do: {_, 0} = IntegrationRunner.cmd("shuttle", ["ask", id, "Which one?"], [])
+
+    TransportRunner.start!(self())
+    session = FiberUid.session(id)
+    IntegrationRunner.add_tmux_session(session)
+    fm = read_frontmatter(host, id)
+    uuid = get_in(fm, ["shuttle", "runtime", "session_uuid"])
+    since = System.system_time(:millisecond) - Keyword.get(opts, :for_min, 0) * 60_000
+
+    phases =
+      if opts[:phase],
+        do: %{uuid => %{phase: opts[:phase], last_event_at: since, since: since}},
+        else: %{}
+
+    Shuttle.Test.Env.put_app_env(:waiting_phases_source, fn -> phases end)
+
+    %{
+      id: id,
+      path: fiber_file(host, id),
+      session: session,
+      dispatched_at: get_in(fm, ["shuttle", "runtime", "dispatched_at"])
+    }
+  end
+
   # A worker that hands off concludes its own run; its exit, observed or not,
   # changes nothing, and the role rests until its next tick.
   for observed <- [true, false] do

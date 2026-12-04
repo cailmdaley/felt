@@ -197,6 +197,14 @@ defmodule Shuttle.StandingRole do
   @spec inbox_run?(String.t() | nil) :: boolean()
   def inbox_run?(run_id), do: is_binary(run_id) and String.starts_with?(run_id, "inbox-")
 
+  @doc """
+  Whether `run_id` names a run no occurrence started: an ad-hoc run
+  (`ad_hoc_run_id/1`) or one started for messages (`inbox_run_id/1`).
+  """
+  @spec unscheduled_run?(String.t() | nil) :: boolean()
+  def unscheduled_run?(run_id),
+    do: is_binary(run_id) and String.starts_with?(run_id, ["adhoc-", "inbox-"])
+
   @spec to_snapshot(t(), DateTime.t(), boolean()) :: map()
   def to_snapshot(%__MODULE__{} = role, now, running?) do
     %{
