@@ -79,12 +79,15 @@ try do
 
     File.write!(root <> "/stores.json", Jason.encode!(%{felt_stores: [store]}))
 
+    # The first substore scan, the store inventory's, stalls past the slow-stage mark.
+    shuttle = System.find_executable("shuttle")
+
     File.write!(
-      bin <> "/find",
-      "#!/bin/sh\nif mkdir \"$BOOT_ROOT/find-delayed\" 2>/dev/null; then sleep 18; fi\nexec /usr/bin/find \"$@\"\n"
+      bin <> "/shuttle",
+      "#!/bin/sh\nif [ \"$1\" = scan-substores ] && mkdir \"$BOOT_ROOT/scan-delayed\" 2>/dev/null; then sleep 18; fi\nexec #{shuttle} \"$@\"\n"
     )
 
-    File.chmod!(bin <> "/find", 0o755)
+    File.chmod!(bin <> "/shuttle", 0o755)
   end
 
   if mode == "hung" do

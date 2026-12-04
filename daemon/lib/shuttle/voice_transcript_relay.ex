@@ -731,7 +731,7 @@ defmodule Shuttle.Voice.TranscriptRelay.Worker do
     {name, markdown} =
       Shuttle.Voice.Recovered.document(config["launch"], rows, config["routes"], summary, wall)
 
-    path = Path.expand(Path.join([Shuttle.data_dir(), "voice-recovered", name]))
+    path = Shuttle.Env.expand(Path.join([Shuttle.data_dir(), "voice-recovered", name]))
     :ok = Shuttle.FS.mkdir_p(Path.dirname(path))
     :ok = Shuttle.FS.write_atomic(path, markdown)
 

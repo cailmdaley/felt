@@ -878,7 +878,7 @@ defmodule Shuttle.ThreadsInboxTest do
                %{"hub/mr7" => 2, "hub/live" => 0, "hub/none" => 0}
 
       roster = Threads.roster("hub", "/s", entries, live)
-      assert roster == "## Threads — 1 working · 2 drafts — `shuttle threads hub`"
+      assert roster == "## Threads — 1 working · 1 armed · 2 drafts — `shuttle threads hub`"
       refute roster =~ "hub/mr7"
       refute roster =~ "Results"
     end
@@ -921,7 +921,7 @@ defmodule Shuttle.ThreadsInboxTest do
         )
 
       assert prompt =~
-               "## Threads — 1 waiting · 1 to review · 1 for the human · 2 working · 2 armed (1 on an unreachable host) · 1 draft · 1 resting · 2 archived — `shuttle threads hub`"
+               "## Threads — 1 waiting · 1 to review · 1 for the human · 2 working · 3 armed (1 on an unreachable host) · 1 draft · 1 resting · 2 archived — `shuttle threads hub`"
 
       assert prompt =~ "### Waiting (1)\n- asking — Which model?"
       assert prompt =~ "### To review (1)\n- review — Found it."

@@ -108,6 +108,7 @@
         "POST /voice/target",
         "POST /voice/toggle",
         "POST /voice/discard",
+        "POST /voice/recover",
         "GET /voice/events",
         "GET /voice/audio"
       ]

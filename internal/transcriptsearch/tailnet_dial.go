@@ -227,12 +227,10 @@ func resolveHTTPDialSettings(env *sysenv.Env, rawURL string, bcfg BackendConfig,
 	if goos != "linux" {
 		return "", nil, nil
 	}
-	home := ""
-	if env != nil {
-		home = env.Getenv("HOME")
-	} else {
-		home = os.Getenv("HOME")
+	if env == nil {
+		env = sysenv.OS()
 	}
+	home := env.Getenv("HOME")
 	if !filepath.IsAbs(home) {
 		return "", nil, nil
 	}
@@ -244,7 +242,7 @@ func resolveHTTPDialSettings(env *sysenv.Env, rawURL string, bcfg BackendConfig,
 		return "", nil, nil
 	}
 	if reason := literalSocketProblem(candidate, home, euid); reason != "" {
-		if env != nil && env.Stderr != nil {
+		if env.Stderr != nil {
 			fmt.Fprintf(env.Stderr, "shuttle: warning: default tailscale LocalAPI socket %s refused: %s\n", candidate, reason)
 		}
 		return "", nil, nil

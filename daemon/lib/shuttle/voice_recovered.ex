@@ -96,7 +96,7 @@ defmodule Shuttle.Voice.Recovered do
   this host's own file.
   """
   def send_file(path, card, session, caption) do
-    path = Path.expand(path)
+    path = Shuttle.Env.expand(path)
     if sent?(path), do: :ok, else: record(path, card, session, caption)
   end
 
@@ -108,9 +108,9 @@ defmodule Shuttle.Voice.Recovered do
     name = Path.basename(path)
 
     Enum.any?([Shuttle.EventStream.rotated(live), live], fn file ->
-      File.regular?(file) and
+      Shuttle.FS.regular?(file) and
         file
-        |> File.stream!()
+        |> Shuttle.FS.stream!()
         |> Enum.any?(fn line ->
           String.contains?(line, name) and
             Enum.any?(
