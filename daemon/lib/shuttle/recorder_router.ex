@@ -166,7 +166,7 @@ defmodule Shuttle.RecorderRouter do
     end
   end
 
-  def forward_control(remote, path, params) do
+  def forward_control(remote, path, params, timeout \\ OriginRouter.default_forward_timeout_ms()) do
     payload = params |> Map.put("recorder", remote.name) |> Map.put("recorder_forwarded", true)
 
     client = OriginRouter.forward_client()
@@ -177,7 +177,7 @@ defmodule Shuttle.RecorderRouter do
            Remote.url_for(remote, path),
            Jason.encode!(payload),
            "application/json",
-           OriginRouter.default_forward_timeout_ms()
+           timeout
          ]) do
       {:ok, status, body} ->
         {status, stamp(decode(body), remote.name)}

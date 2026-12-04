@@ -96,6 +96,8 @@ defmodule Shuttle.DispatchIntegrationInboxVoiceTest do
        monitor: fn _ -> %{pending: nil, last: nil} end}
     )
 
+    assert {:ok, %{available: true}} = Shuttle.Voice.update(%{})
+
     assert {422, %{"summary" => "Not sent: voice has no target" <> _}} =
              post_api("/api/v1/voice/dictate", %{"text" => "anyone there?"})
 
@@ -115,7 +117,22 @@ defmodule Shuttle.DispatchIntegrationInboxVoiceTest do
     assert launches(id) == 1
     assert read_run_script() =~ "From User:\ncheck the fit from the bus"
 
-    assert [%{"id" => "brd-dictate-" <> _}] =
+    # A retry under the caller's id types nothing more.
+    retry = %{"text" => "and the covariance", "message_id" => "shortcut-1"}
+    assert {200, %{"delivered" => true}} = post_api("/api/v1/voice/dictate", retry)
+    assert {200, %{"delivered" => true}} = post_api("/api/v1/voice/dictate", retry)
+    assert [_] = Enum.filter(TransportRunner.pastes(), &(&1 =~ "and the covariance"))
+
+    assert [%{"id" => "brd-dictate-" <> _}, %{"id" => "brd-shortcut-1"}] =
              Enum.filter(board_rows(events), &(&1["kind"] == "human"))
+
+    # A refused delivery says why.
+    gone = %{"follow" => false, "target" => %{"fiber_id" => "tests/gone", "name" => "Gone"}}
+    assert {200, _} = post_api("/api/v1/voice", gone)
+
+    assert {status, %{"delivered" => false, "summary" => "Not sent to Gone: " <> why}} =
+             post_api("/api/v1/voice/dictate", %{"text" => "hello?"})
+
+    assert status >= 400 and why != ""
   end
 end

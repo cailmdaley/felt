@@ -11,58 +11,70 @@ defmodule ShuttleWeb.VoiceController do
   def recover(conn, params), do: route(conn, params, :recover, "/api/v1/voice/recover")
 
   @doc """
-  `POST /api/v1/voice/dictate {text}` gives `text` to the voice target, pinned
-  or followed, as the human's spoken line, whether or not Listen is on: a
-  phone Shortcut's one dictated turn. The recorder is chosen as for every voice
-  control, and the line goes to the target's owner through `/deliver` with
-  `live_input`. Every answer carries `summary`, one line saying where the text
-  went or why it did not, for the Shortcut to show.
+  `POST /api/v1/voice/dictate {text, message_id?}` gives `text` to the voice
+  target, pinned or followed, as the human's spoken line, whether or not
+  Listen is on: a phone Shortcut's one dictated turn. The recorder is chosen as
+  for every voice control, and the line goes to the target's owner through
+  `/deliver` with `live_input`, under `message_id` when the caller sends one so
+  a retry is typed once. Every answer carries `summary`, one line saying where
+  the text went or why it did not, for the Shortcut to show.
   """
-  def dictate(conn, params) do
+  def dictate(conn, %{"text" => text} = params) when is_binary(text) do
     {status, body} =
-      cond do
-        not (is_binary(params["text"]) and String.trim(params["text"]) != "") ->
-          {400, %{error: "text is required"}}
+      if String.trim(text) == "" do
+        {400, %{error: "text is required"}}
+      else
+        case RecorderRouter.select_start(Map.drop(params, ["prefer", "source"])) do
+          {:ok, :local} ->
+            dictate_local(text, params["message_id"])
 
-        true ->
-          case RecorderRouter.select_start(Map.drop(params, ["prefer", "source"])) do
-            {:ok, :local} ->
-              dictate_local(params["text"])
+          {:ok, {:remote, remote}} ->
+            RecorderRouter.forward_control(
+              remote,
+              "/api/v1/voice/dictate",
+              Map.take(params, ["text", "message_id"]),
+              dictate_forward_ms()
+            )
 
-            {:ok, {:remote, remote}} ->
-              RecorderRouter.forward_control(
-                remote,
-                "/api/v1/voice/dictate",
-                Map.take(params, ["text"])
-              )
-
-            {:error, message} ->
-              {400, %{error: message}}
-          end
+          {:error, message} ->
+            {400, %{error: message}}
+        end
       end
 
-    conn |> put_status(status) |> json(with_summary(body))
+    conn |> put_status(status) |> json(summarized(status, body))
   end
 
-  defp dictate_local(text) do
-    own = Shuttle.Poller.own_host_id()
+  def dictate(conn, _params),
+    do: conn |> put_status(400) |> json(summarized(400, %{error: "text is required"}))
 
-    case Voice.snapshot().target do
+  # The recorder's own delivery may forward once more, to the target's owner,
+  # which waits `OriginRouter.default_forward_timeout_ms/0`: this hop outlasts it.
+  defp dictate_forward_ms, do: Shuttle.OriginRouter.default_forward_timeout_ms() + 10_000
+
+  defp dictate_local(text, message_id) do
+    own = Shuttle.Poller.own_host_id()
+    voice = Voice.snapshot()
+
+    case voice.target do
       %{"fiber_id" => id} = target ->
-        id_bytes = Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
-        context = %{"message_id" => "dictate-" <> id_bytes, "live_input" => true}
+        message_id =
+          if is_binary(message_id) and message_id != "",
+            do: message_id,
+            else: "dictate-" <> Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
+
+        context = %{"message_id" => message_id, "live_input" => true}
 
         {status, result} =
           ShuttleWeb.DeliverController.route(id, text, target["origin"], "human", context)
 
-        delivered = field(result, :delivered)
-        name = target["name"] || id
+        delivered = if status in 200..299, do: field(result, :delivered), else: false
+        name = if target["name"] in [nil, ""], do: id, else: target["name"]
 
         summary =
           case delivered do
             true -> "Sent to #{name}"
             nil -> "Sent to #{name}, arrival unconfirmed"
-            false -> "Not sent to #{name}: #{field(result, :error) || field(result, :detail)}"
+            _ -> "Not sent to #{name}: #{reason(status, result)}"
           end
 
         body =
@@ -70,19 +82,25 @@ defmodule ShuttleWeb.VoiceController do
             summary: summary,
             target: Map.take(target, ~w(fiber_id name origin pinned)),
             delivered: delivered,
-            detail: field(result, :detail),
-            error: field(result, :error),
             recorder: own
           }
-          |> Map.reject(fn {_, value} -> is_nil(value) end)
-          |> Map.put(:delivered, delivered)
+
+        body =
+          cond do
+            delivered == false -> Map.put(body, :error, reason(status, result))
+            detail = field(result, :detail) -> Map.put(body, :detail, detail)
+            true -> body
+          end
 
         {status, body}
 
+      _ when voice.available ->
+        {422, %{error: "voice has no target: pin Listen to a card, or turn it on", recorder: own}}
+
       _ ->
-        {422,
+        {503,
          %{
-           error: "voice has no target: open a card in Rex or pin Listen to one",
+           error: "no recorder answered: this host cannot hear and no desktop recorder is up",
            recorder: own
          }}
     end
@@ -90,9 +108,22 @@ defmodule ShuttleWeb.VoiceController do
 
   defp field(map, key), do: Map.get(map, key, Map.get(map, Atom.to_string(key)))
 
-  defp with_summary(%{"summary" => _} = body), do: body
-  defp with_summary(%{summary: _} = body), do: body
-  defp with_summary(body), do: Map.put(body, :summary, "Not sent: #{field(body, :error)}")
+  defp reason(status, body) do
+    Enum.find_value([:error, :message, :detail, :reason], &text(field(body, &1))) ||
+      text(get_in(body, ["errors", "detail"])) || "HTTP #{status}"
+  end
+
+  defp text(value) when is_binary(value) and value != "", do: value
+  defp text(_), do: nil
+
+  # A recorder that did not answer may still have delivered.
+  defp summarized(_status, %{"summary" => _} = body), do: body
+  defp summarized(_status, %{summary: _} = body), do: body
+
+  defp summarized(502, %{recorder: _} = body),
+    do: Map.put(body, :summary, "Not confirmed: #{reason(502, body)}")
+
+  defp summarized(status, body), do: Map.put(body, :summary, "Not sent: #{reason(status, body)}")
 
   @doc """
   The board's one live stream. Streams the target as server-sent `target` events,

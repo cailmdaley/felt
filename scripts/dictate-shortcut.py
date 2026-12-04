@@ -44,8 +44,22 @@ def action(identifier, **params):
     return {"WFWorkflowActionIdentifier": identifier, "WFWorkflowActionParameters": params}
 
 
+def new_uuid():
+    return str(uuid.uuid4()).upper()
+
+
+def notification(title, body):
+    return action(
+        "is.workflow.actions.notification",
+        UUID=new_uuid(),
+        WFNotificationActionTitle=title,
+        WFNotificationActionBody=token("", body),
+        WFNotificationActionSound=False,
+    )
+
+
 def workflow(url):
-    dictated, posted, summary = (str(uuid.uuid4()).upper() for _ in range(3))
+    dictated, posted, summary, branch = (new_uuid() for _ in range(4))
     endpoint = url.rstrip("/") + "/api/v1/voice/dictate"
 
     actions = [
@@ -80,12 +94,23 @@ def workflow(url):
             WFGetDictionaryValueType="Value",
             WFInput=attachment(output("Contents of URL", posted)),
         ),
+        # The daemon's summary; a hub that answers without one (booting,
+        # refusing) shows its whole answer instead of an empty banner.
         action(
-            "is.workflow.actions.notification",
-            UUID=str(uuid.uuid4()).upper(),
-            WFNotificationActionTitle="Shuttle",
-            WFNotificationActionBody=token("", output("Dictionary Value", summary)),
-            WFNotificationActionSound=False,
+            "is.workflow.actions.conditional",
+            GroupingIdentifier=branch,
+            WFControlFlowMode=0,
+            WFCondition=100,
+            WFInput={"Type": "Variable", "Variable": attachment(output("Dictionary Value", summary))},
+        ),
+        notification("Shuttle", output("Dictionary Value", summary)),
+        action("is.workflow.actions.conditional", GroupingIdentifier=branch, WFControlFlowMode=1),
+        notification("Shuttle did not answer", output("Contents of URL", posted)),
+        action(
+            "is.workflow.actions.conditional",
+            GroupingIdentifier=branch,
+            WFControlFlowMode=2,
+            UUID=new_uuid(),
         ),
     ]
 
@@ -112,6 +137,8 @@ def main():
     parser.add_argument("--out", default=".", help="directory to write <name>.shortcut into")
     parser.add_argument("--unsigned", action="store_true", help="write the plist without signing")
     args = parser.parse_args()
+    if not args.url.startswith(("https://", "http://")):
+        parser.error("--url needs its scheme, such as https://")
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
