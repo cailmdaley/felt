@@ -161,6 +161,7 @@ type receiptInstalledPlugin struct {
 	Name            string              `json:"name"`
 	MarketplaceName string              `json:"marketplaceName"`
 	Version         string              `json:"version"`
+	Scope           string              `json:"scope"`
 	Enabled         bool                `json:"enabled"`
 	InstallPath     string              `json:"installPath"`
 	Source          receiptPluginSource `json:"source"`
@@ -413,10 +414,7 @@ func (a *app) collectClaudeBundle() []ReceiptBundle {
 		if err == nil {
 			var plugins []receiptInstalledPlugin
 			if json.Unmarshal(out, &plugins) == nil {
-				for _, plugin := range plugins {
-					if plugin.PluginID != "felt@"+marketplaceName && plugin.ID != "felt@"+marketplaceName {
-						continue
-					}
+				if plugin, ok := findClaudeUserPlugin(plugins, "felt@"+marketplaceName); ok {
 					if !plugin.Enabled {
 						return nil
 					}
@@ -426,9 +424,9 @@ func (a *app) collectClaudeBundle() []ReceiptBundle {
 					}
 					return []ReceiptBundle{bundle}
 				}
-				// No Felt entry is a valid single-harness installation when there
-				// is no local Felt wiring to recover. The fallback distinguishes
-				// that state from an enabled-but-missing cache.
+				// No Felt user-scope entry is a valid single-harness installation
+				// when there is no local Felt wiring to recover. The fallback
+				// distinguishes that state from an enabled-but-missing cache.
 				return a.collectClaudeBundleFallback()
 			}
 		}

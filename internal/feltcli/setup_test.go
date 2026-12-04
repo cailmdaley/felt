@@ -275,8 +275,32 @@ func TestInstallPluginViaCLI_OpFollowsPluginNotMarketplace(t *testing.T) {
 		if err := testApp(t, env).installClaudePluginAtSource("/tmp/felt-repo"); err != nil {
 			t.Fatalf("install: %v", err)
 		}
-		if got := calls(); !strings.Contains(got, "plugin install "+pluginRef) {
-			t.Errorf("expected `plugin install`, got calls:\n%s", got)
+		if got := calls(); !strings.Contains(got, "plugin install "+pluginRef+" --scope user") {
+			t.Errorf("expected `plugin install --scope user`, got calls:\n%s", got)
+		}
+	})
+
+	t.Run("only non-user scope present → install", func(t *testing.T) {
+		t.Parallel()
+		env, _ := testEnv(t)
+		calls := fakeClaudeOnPath(t, env, `[{"id":"`+pluginRef+`","scope":"project"}]`)
+		if err := testApp(t, env).installClaudePluginAtSource("/tmp/felt-repo"); err != nil {
+			t.Fatalf("install: %v", err)
+		}
+		if got := calls(); !strings.Contains(got, "plugin install "+pluginRef+" --scope user") {
+			t.Errorf("expected `plugin install --scope user`, got calls:\n%s", got)
+		}
+	})
+
+	t.Run("project before user scope → update", func(t *testing.T) {
+		t.Parallel()
+		env, _ := testEnv(t)
+		calls := fakeClaudeOnPath(t, env, `[{"id":"`+pluginRef+`","scope":"project"},{"id":"`+pluginRef+`","scope":"user"}]`)
+		if err := testApp(t, env).installClaudePluginAtSource("/tmp/felt-repo"); err != nil {
+			t.Fatalf("install: %v", err)
+		}
+		if got := calls(); !strings.Contains(got, "plugin update "+pluginRef+" --scope user") {
+			t.Errorf("expected `plugin update --scope user`, got calls:\n%s", got)
 		}
 	})
 }

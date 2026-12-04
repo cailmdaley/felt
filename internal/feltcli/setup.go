@@ -386,7 +386,7 @@ func (a *app) installClaudePluginAtSource(repoRoot string) error {
 	if installed {
 		op, gerund = "update", "updating"
 	}
-	if err := a.runHarnessCLI("claude", "plugin", op, pluginRef); err != nil {
+	if err := a.runHarnessCLI("claude", "plugin", op, pluginRef, "--scope", claudeUserScope); err != nil {
 		return fmt.Errorf("%s %s: %w", gerund, pluginRef, err)
 	}
 	// The CLI's zero exit is not trusted as proof of materialization: the
@@ -398,8 +398,8 @@ func (a *app) installClaudePluginAtSource(repoRoot string) error {
 	// promotion is refused. The same retry converges interrupted-promotion
 	// reconciliation, whose reinstall also lands here.
 	if err := a.verifyClaudeLoadedGeneration(repoRoot); err != nil {
-		_, _ = a.claudePluginCommand("uninstall", pluginRef).Output()
-		if installErr := a.runHarnessCLI("claude", "plugin", "install", pluginRef); installErr != nil {
+		_, _ = a.claudePluginCommand("uninstall", pluginRef, "--scope", claudeUserScope).Output()
+		if installErr := a.runHarnessCLI("claude", "plugin", "install", pluginRef, "--scope", claudeUserScope); installErr != nil {
 			return fmt.Errorf("reinstalling %s after unverified cache (%v): %w", pluginRef, err, installErr)
 		}
 		if err := a.verifyClaudeLoadedGeneration(repoRoot); err != nil {
@@ -434,12 +434,8 @@ func (a *app) inspectClaudePlugin(ref string) (bool, error) {
 	if err := json.Unmarshal(out, &entries); err != nil || entries == nil {
 		return false, fmt.Errorf("inspecting Claude plugins: expected JSON array, got %q", out)
 	}
-	for _, e := range entries {
-		if e.ID == ref {
-			return true, nil
-		}
-	}
-	return false, nil
+	_, ok := findClaudeUserPlugin(entries, ref)
+	return ok, nil
 }
 
 // claudeMarketplaceEntry mirrors the structured `claude plugin marketplace
@@ -499,7 +495,7 @@ func (a *app) uninstallPlugin() error {
 	}
 
 	pluginRef := "felt@" + marketplaceName
-	if err := a.runHarnessCLI("claude", "plugin", "uninstall", pluginRef); err != nil {
+	if err := a.runHarnessCLI("claude", "plugin", "uninstall", pluginRef, "--scope", claudeUserScope); err != nil {
 		return fmt.Errorf("uninstalling %s: %w", pluginRef, err)
 	}
 

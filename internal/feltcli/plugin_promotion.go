@@ -111,7 +111,7 @@ func (a *app) restoreClaudeInstallation(state claudeInstallationState) error {
 	if !state.Configured {
 		// The failed candidate may have installed the plugin before returning an
 		// error. Best effort uninstall is safe for the absent-plugin case.
-		_, _ = a.claudePluginCommand("uninstall", pluginRef).Output()
+		_, _ = a.claudePluginCommand("uninstall", pluginRef, "--scope", claudeUserScope).Output()
 		if err := a.runHarnessCLI("claude", "plugin", "marketplace", "remove", marketplaceName); err != nil {
 			return fmt.Errorf("removing failed marketplace: %w", err)
 		}
@@ -125,11 +125,11 @@ func (a *app) restoreClaudeInstallation(state claudeInstallationState) error {
 		return fmt.Errorf("restoring Claude marketplace: %w", err)
 	}
 	if state.Installed {
-		if err := a.runHarnessCLI("claude", "plugin", "update", pluginRef); err != nil {
+		if err := a.runHarnessCLI("claude", "plugin", "update", pluginRef, "--scope", claudeUserScope); err != nil {
 			return fmt.Errorf("restoring Claude plugin: %w", err)
 		}
 	} else {
-		_, _ = a.claudePluginCommand("uninstall", pluginRef).Output()
+		_, _ = a.claudePluginCommand("uninstall", pluginRef, "--scope", claudeUserScope).Output()
 	}
 	return nil
 }
@@ -727,7 +727,7 @@ func (a *app) reconcileClaudeInstallation(intent claudeInstallationState, curren
 	}
 	pluginRef := "felt@" + marketplaceName
 	if !intent.Configured {
-		_, _ = a.claudePluginCommand("uninstall", pluginRef).Output()
+		_, _ = a.claudePluginCommand("uninstall", pluginRef, "--scope", claudeUserScope).Output()
 		if err := a.runHarnessCLI("claude", "plugin", "marketplace", "remove", marketplaceName); err != nil {
 			return fmt.Errorf("removing Claude marketplace: %w", err)
 		}
@@ -736,7 +736,7 @@ func (a *app) reconcileClaudeInstallation(intent claudeInstallationState, curren
 			return fmt.Errorf("reinstalling Claude from restored current: %w", err)
 		}
 		if !intent.Installed {
-			if err := a.runHarnessCLI("claude", "plugin", "uninstall", pluginRef); err != nil {
+			if err := a.runHarnessCLI("claude", "plugin", "uninstall", pluginRef, "--scope", claudeUserScope); err != nil {
 				return fmt.Errorf("restoring absent Claude plugin: %w", err)
 			}
 		}

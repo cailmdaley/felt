@@ -198,11 +198,21 @@ if [ "$1" = plugin ] && [ "$2" = marketplace ] && [ "$3" = list ]; then
   exit 0
 fi
 if [ "$1" = plugin ] && [ "$2" = list ]; then
-  if [ -f "$installed_file" ]; then
-    printf '[{"id":"felt@cailmdaley-felt","enabled":true,"installPath":"%s"}]\n' "$FAKE_NATIVE_STATE/cache"
-  else
-    printf '%s\n' '[]'
+  printf '['
+  sep=''
+  if [ -n "${FAKE_CLAUDE_STALE_PROJECT_CACHE:-}" ]; then
+    pver="${FAKE_CLAUDE_STALE_PROJECT_VERSION:-2.1.2}"
+    printf '%s{"id":"felt@cailmdaley-felt","scope":"project","version":"%s","enabled":true,"installPath":"%s"}' "$sep" "$pver" "$FAKE_CLAUDE_STALE_PROJECT_CACHE"
+    sep=','
   fi
+  if [ -f "$installed_file" ]; then
+    uversion=""
+    if [ -f "$FAKE_NATIVE_STATE/cache/.claude-plugin/plugin.json" ]; then
+      uversion=$(grep '"version"' "$FAKE_NATIVE_STATE/cache/.claude-plugin/plugin.json" | head -1 | cut -d '"' -f 4)
+    fi
+    printf '%s{"id":"felt@cailmdaley-felt","scope":"user","version":"%s","enabled":true,"installPath":"%s"}' "$sep" "$uversion" "$FAKE_NATIVE_STATE/cache"
+  fi
+  printf ']\n'
   exit 0
 fi
 if [ "$1" = plugin ] && [ "$2" = marketplace ] && [ "$3" = add ]; then

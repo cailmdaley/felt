@@ -13,8 +13,38 @@ import (
 	"path/filepath"
 )
 
-// verifyClaudeLoadedGeneration checks the cache `claude plugin list --json`
-// reports as installed against the promoted generation at current.
+const claudeUserScope = "user"
+
+// findClaudeUserPlugin selects the user-scope entry for ref from
+// `claude plugin list --json`. Claude emits one entry per scope (user,
+// project, local, managed); felt setup manages user scope, so stale project or
+// local entries must not shadow it. An entry with an empty scope is accepted
+// as a fallback when no explicit user-scope entry is present.
+func findClaudeUserPlugin(plugins []receiptInstalledPlugin, ref string) (receiptInstalledPlugin, bool) {
+	var unscoped *receiptInstalledPlugin
+	for i := range plugins {
+		p := &plugins[i]
+		if p.PluginID != ref && p.ID != ref {
+			continue
+		}
+		switch p.Scope {
+		case claudeUserScope:
+			return *p, true
+		case "":
+			if unscoped == nil {
+				unscoped = p
+			}
+		}
+	}
+	if unscoped != nil {
+		return *unscoped, true
+	}
+	return receiptInstalledPlugin{}, false
+}
+
+// verifyClaudeLoadedGeneration checks the user-scope cache
+// `claude plugin list --json` reports as installed against the promoted
+// generation at current.
 func (a *app) verifyClaudeLoadedGeneration(current string) error {
 	expected, present, err := promotedGenerationForVerify(current)
 	if err != nil || !present {
@@ -29,25 +59,23 @@ func (a *app) verifyClaudeLoadedGeneration(current string) error {
 		return fmt.Errorf("verifying Claude cache: decoding plugin list: %w", err)
 	}
 	ref := "felt@" + marketplaceName
-	for _, plugin := range plugins {
-		if plugin.PluginID != ref && plugin.ID != ref {
-			continue
-		}
-		if !plugin.Enabled {
-			// Enabled-ness is a user preference stored in settings.json that
-			// survives uninstall+install; refusing here would make setup
-			// permanently impossible for a deliberately disabled plugin, and
-			// silently flipping the preference would be worse. Verify the
-			// materialized bytes, and say loudly that nothing loads until the
-			// user re-enables.
-			fmt.Fprintf(a.env.Stdout, "⚠ %s is installed but disabled; the verified plugin will not load until you run `claude plugin enable %s`\n", ref, ref)
-		}
-		if plugin.InstallPath == "" {
-			return fmt.Errorf("verifying Claude cache: plugin list reports %s without an install path", ref)
-		}
-		return verifyLoadedGeneration("claude", expected, plugin.InstallPath)
+	plugin, ok := findClaudeUserPlugin(plugins, ref)
+	if !ok {
+		return fmt.Errorf("verifying Claude cache: plugin list does not report %s as installed in user scope", ref)
 	}
-	return fmt.Errorf("verifying Claude cache: plugin list does not report %s as installed", ref)
+	if !plugin.Enabled {
+		// Enabled-ness is a user preference stored in settings.json that
+		// survives uninstall+install; refusing here would make setup
+		// permanently impossible for a deliberately disabled plugin, and
+		// silently flipping the preference would be worse. Verify the
+		// materialized bytes, and say loudly that nothing loads until the
+		// user re-enables.
+		fmt.Fprintf(a.env.Stdout, "⚠ %s is installed but disabled; the verified plugin will not load until you run `claude plugin enable %s`\n", ref, ref)
+	}
+	if plugin.InstallPath == "" {
+		return fmt.Errorf("verifying Claude cache: plugin list reports %s without an install path", ref)
+	}
+	return verifyLoadedGeneration("claude", expected, plugin.InstallPath)
 }
 
 // verifyCodexLoadedGeneration checks the installed plugin and its versioned cache.

@@ -552,3 +552,33 @@ func TestReceiptBundleInspectionSaysHowEnablementWasEstablished(t *testing.T) {
 		})
 	}
 }
+
+func TestCollectClaudeBundleSelectsUserScope(t *testing.T) {
+	t.Parallel()
+
+	t.Run("prefers user scope over earlier project entry", func(t *testing.T) {
+		t.Parallel()
+		env, _ := testEnv(t)
+		fakeCommand(t, env, "claude", `printf '%s\n' '[{"id":"felt@cailmdaley-felt","scope":"project","version":"2.1.2","enabled":true,"installPath":"/stale/2.1.2"},{"id":"felt@cailmdaley-felt","scope":"user","version":"2.2.0","enabled":true,"installPath":"/active/2.2.0"}]'`+"\n")
+		sysenvtest.OnlyPath(env)
+
+		bundles := testApp(t, env).collectClaudeBundle()
+		if len(bundles) != 1 {
+			t.Fatalf("bundles = %#v, want one", bundles)
+		}
+		if bundles[0].Path != "/active/2.2.0" || bundles[0].Version != "2.2.0" {
+			t.Fatalf("bundle = %#v, want user scope path /active/2.2.0 version 2.2.0", bundles[0])
+		}
+	})
+
+	t.Run("ignores project-only entry when user settings do not enable felt", func(t *testing.T) {
+		t.Parallel()
+		env, _ := testEnv(t)
+		fakeCommand(t, env, "claude", `printf '%s\n' '[{"id":"felt@cailmdaley-felt","scope":"project","version":"2.1.2","enabled":true,"installPath":"/stale/2.1.2"}]'`+"\n")
+		sysenvtest.OnlyPath(env)
+
+		if bundles := testApp(t, env).collectClaudeBundle(); len(bundles) != 0 {
+			t.Fatalf("bundles = %#v, want none", bundles)
+		}
+	})
+}
