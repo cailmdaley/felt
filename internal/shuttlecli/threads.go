@@ -58,27 +58,25 @@ type threadTree struct {
 }
 
 // threadRow is one thread in `shuttle threads --json`: the node with the count
-// of unfinished threads below it, the count of thread results and messages
-// waiting for its next worker (zero while one is live), and those threads
-// themselves under --all.
+// of unfinished threads below it and the count of thread results and messages
+// waiting for its next worker (zero while one is live).
 type threadRow struct {
-	ID              string      `json:"id"`
-	UID             string      `json:"uid,omitempty"`
-	Name            string      `json:"name,omitempty"`
-	Host            string      `json:"host,omitempty"`
-	Column          string      `json:"column"`
-	State           string      `json:"state"`
-	OwnerCacheState string      `json:"owner_cache_state,omitempty"`
-	Stale           bool        `json:"stale,omitempty"`
-	HostUnreachable bool        `json:"host_unreachable,omitempty"`
-	Outcome         string      `json:"outcome,omitempty"`
-	DispatchError   string      `json:"dispatch_error,omitempty"`
-	Hold            string      `json:"hold,omitempty"`
-	BlockedOn       string      `json:"blocked_on,omitempty"`
-	Until           string      `json:"until,omitempty"`
-	Unfinished      int         `json:"unfinished"`
-	PendingResults  int         `json:"pending_results"`
-	Threads         []threadRow `json:"threads,omitempty"`
+	ID              string `json:"id"`
+	UID             string `json:"uid,omitempty"`
+	Name            string `json:"name,omitempty"`
+	Host            string `json:"host,omitempty"`
+	Column          string `json:"column"`
+	State           string `json:"state"`
+	OwnerCacheState string `json:"owner_cache_state,omitempty"`
+	Stale           bool   `json:"stale,omitempty"`
+	HostUnreachable bool   `json:"host_unreachable,omitempty"`
+	Outcome         string `json:"outcome,omitempty"`
+	DispatchError   string `json:"dispatch_error,omitempty"`
+	Hold            string `json:"hold,omitempty"`
+	BlockedOn       string `json:"blocked_on,omitempty"`
+	Until           string `json:"until,omitempty"`
+	Unfinished      int    `json:"unfinished"`
+	PendingResults  int    `json:"pending_results"`
 }
 
 func (a *app) threadsCmd() *cobra.Command {
@@ -316,9 +314,6 @@ func printThreadRow(a *app, row threadRow, depth int) {
 		line += " (" + strings.Join(counts, "; ") + ")"
 	}
 	fmt.Fprintln(a.env.Stdout, line)
-	for _, child := range row.Threads {
-		printThreadRow(a, child, depth+2)
-	}
 }
 
 // stateLabel is the row's state as the launch roster writes it.

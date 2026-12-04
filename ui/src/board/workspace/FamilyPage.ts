@@ -368,6 +368,35 @@ export class FamilyPage {
     const parent = above.at(-1)
     if (parent) drawFibres(this.mainInk, { chain: [{ at: [headDot[0], -4], hue: lineHue(parent), seed: `${parent.uid ?? parent.id}:in` }], foot: [headDot[0], headDot[1] - 5] })
     drawFibres(this.mainInk, { chain: [self], branches, trunk: Math.max(6, (branches[0]?.[0] ?? headDot[0]) - 16) })
+    // Connect nested descendant rows beneath their visible parent rows at each depth.
+    for (const item of this.threads.querySelectorAll(':scope > li')) {
+      const rows = [...item.querySelectorAll<HTMLElement>(':scope > .ov-thread')]
+      if (rows.length < 2) continue
+      const depthOf = (row: HTMLElement): number => row.classList.contains('ov-deep') ? Number(row.style.getPropertyValue('--ov-depth') || 1) : 0
+      for (let i = 0; i < rows.length; i++) {
+        const parentDepth = depthOf(rows[i])
+        const parentAt = centre(dotOf(rows[i]), mainFrame)
+        if (!parentAt) continue
+        const childDots: Array<[number, number]> = []
+        for (let j = i + 1; j < rows.length; j++) {
+          const d = depthOf(rows[j])
+          if (d <= parentDepth) break
+          if (d === parentDepth + 1) {
+            const at = centre(dotOf(rows[j]), mainFrame)
+            if (at) childDots.push(at)
+          }
+        }
+        if (!childDots.length) continue
+        const fiber = rows[i].dataset.fiber ?? String(i)
+        const hue = rows[i].dataset.hue ?? lineHue(card)
+        drawFibres(this.mainInk, {
+          chain: [{ at: parentAt, hue, seed: `${fiber}:sub` }],
+          branches: childDots,
+          trunk: Math.max(6, parentAt[0]),
+          weight: 0.95,
+        })
+      }
+    }
   }
   /** A thread row (elements/threadRow.ts) the view's keys move among, which opens that constitution's view. */
   private opener(card: KanbanCard, className: string, now: number, waits: Waits): HTMLElement {

@@ -854,5 +854,61 @@ defmodule Shuttle.ThreadsTest do
 
       assert Threads.review_orchestrator(annulus, entries).fiber["slug"] == "hub/blinding"
     end
+
+    test "authoritative escalation skips an ordinary non-shuttle ancestor note between resting parent and active root",
+         %{store: store, data: data} do
+      assert {:ok, _} = CLI.run_in_store(store, ["resume", "hub", "--local"])
+      assert {:ok, _} = CLI.run_felt(["-C", store, "add", "hub/topic", "Ordinary topic note"])
+      assert {:ok, _} = CLI.run_felt(["-C", store, "add", "hub/topic/blinding", "Blinding"])
+
+      assert {:ok, _} =
+               CLI.run_in_store(store, [
+                 "install",
+                 "hub/topic/blinding",
+                 "--project-dir",
+                 store,
+                 "--host",
+                 "test-host",
+                 "--disabled"
+               ])
+
+      assert {:ok, _} = CLI.run_in_store(store, ["rest", "hub/topic/blinding", "--local"])
+      assert {:ok, _} = CLI.run_felt(["-C", store, "add", "hub/topic/blinding/annulus", "Annulus"])
+
+      assert {:ok, _} =
+               CLI.run_in_store(store, [
+                 "install",
+                 "hub/topic/blinding/annulus",
+                 "--project-dir",
+                 store,
+                 "--host",
+                 "test-host"
+               ])
+
+      assert {:ok, _} =
+               CLI.run_in_store(store, [
+                 "close",
+                 "hub/topic/blinding/annulus",
+                 "--post",
+                 "Escalated past topic note.",
+                 "--local"
+               ])
+
+      assert {:ok, %{fibers: entries}} = FiberDocuments.list(felt_stores: [store])
+      before = pending(data)
+      Threads.deliver_results(entries, "test-host")
+      added = pending(data) -- before
+
+      assert Enum.any?(added, &(&1["request"]["text"] =~ "thread hub/topic/blinding/annulus closed"))
+      hub = Enum.find(entries, &(Threads.address(&1.fiber) == "hub"))
+      blinding = Enum.find(entries, &(Threads.address(&1.fiber) == "hub/topic/blinding"))
+
+      assert {:ok, out} =
+               CLI.run(["inbox", "pending", "fiber:" <> hub.fiber["uid"], "fiber:" <> blinding.fiber["uid"]])
+
+      summary = Jason.decode!(out)
+      assert summary["fiber:" <> hub.fiber["uid"]]["count"] >= 1
+      assert summary["fiber:" <> blinding.fiber["uid"]]["count"] == 0
+    end
   end
 end

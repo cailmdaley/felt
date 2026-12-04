@@ -826,6 +826,9 @@ defmodule Shuttle.Threads do
               error -> {:halt, error}
             end
 
+          {:ok, _non_shuttle} ->
+            {:cont, {:error, :parent_missing}}
+
           {:error, :parent_missing} ->
             {:cont, {:error, :parent_missing}}
 

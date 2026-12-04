@@ -45,6 +45,8 @@ const SETTLE_MS = 300
 const VERDICTS = [['tempered', 'Temper'], ['composted', 'Discard']] as const
 
 const hue = lineHue
+/** Distinct cache key for each rendered row: stations and publications can share a record id (e.g. a substantive close). */
+const rowKey = (entry: Entry): string => entry.kind === 'station' ? `station:${entry.id}` : entry.id
 /** The threads a stretch of the strand gathers, one per thread. */
 const gatheredCards = (lines: readonly TubeLine[]): KanbanCard[] => [...new Map(lines.map(line => [fiberOf(line.card), line.card])).values()]
 
@@ -294,10 +296,11 @@ export class ChannelStream {
       this.titles.clear()
       const kept = new Set<string>()
       const drawn = entries.map((entry, row) => {
-        const rowSig = JSON.stringify(said[row]), was = this.rows.get(entry.id)
+        const key = rowKey(entry)
+        const rowSig = JSON.stringify(said[row]), was = this.rows.get(key)
         const node = was?.sig === rowSig ? was.node : entry.kind === 'station' ? this.stationRow(entry, now, waits) : this.itemRow(entry, now, waits, grouped[row], leading.get(entry))
-        this.rows.set(entry.id, { sig: rowSig, node })
-        kept.add(entry.id)
+        this.rows.set(key, { sig: rowSig, node })
+        kept.add(key)
         if (was?.node === node && entry.kind !== 'station') node.querySelector(':scope > .constitution-state-dot')?.replaceWith(this.dot(entry, waits))
         node.dataset.row = String(row)
         const line = entry.line ? tube.lines.find(each => each.id === entry.line) : undefined
@@ -377,7 +380,7 @@ export class ChannelStream {
     const seen: Item[] = [], unseen: Item[] = []
     for (const entry of this.entriesDrawn) {
       if (entry.kind === 'station') continue
-      const node = this.rows.get(entry.id)?.node
+      const node = this.rows.get(rowKey(entry))?.node
       if (!node?.isConnected) continue
       if (foot) { seen.push(entry); continue }
       const rect = node.getBoundingClientRect(), shown = Math.min(rect.bottom, box.bottom) - Math.max(rect.top, box.top)
@@ -411,7 +414,7 @@ export class ChannelStream {
 
   /** The line a stream row draws. */
   private itemAt(row: HTMLElement): Item | undefined {
-    return this.entriesDrawn.find((entry): entry is Item => entry.kind !== 'station' && this.rows.get(entry.id)?.node === row)
+    return this.entriesDrawn.find((entry): entry is Item => entry.kind !== 'station' && this.rows.get(rowKey(entry))?.node === row)
   }
 
   /** Folds the stream to what `query` finds; '' draws it whole. */
@@ -603,7 +606,7 @@ export class ChannelStream {
     const laid = this.tube, holder = this.el.querySelector(':scope > .kbn-ch-margin')
     if (!laid || !holder) return
     const began = performance.now()
-    const nodes = this.entriesDrawn.map(entry => this.rows.get(entry.id)?.node)
+    const nodes = this.entriesDrawn.map(entry => this.rows.get(rowKey(entry))?.node)
     if (nodes.some(node => !node)) return
     const rows: MarginRow[] = this.entriesDrawn.map((entry, row) => ({ entry, grouped: laid.grouped[row], top: nodes[row]!.offsetTop, height: nodes[row]!.offsetHeight }))
     const heavier = Number(getComputedStyle(this.el).getPropertyValue('--kbn-ink-weight')) || 1

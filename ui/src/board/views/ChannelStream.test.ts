@@ -207,3 +207,29 @@ it('does not let a late remote arrival at the top mark offscreen unread posts be
   vi.advanceTimersByTime(400)
   expect(onSeen).not.toHaveBeenCalled()
 })
+
+it('keeps a substantive close item and its ending station distinct when both share a record id', () => {
+  const closedWorker = card({ id: 'fam/sub', uid: 'S', name: 'Sub worker', orchestrator: 'F', status: 'closed', column: 'orchestratorReview', closedAt: new Date(now - 5_000).toISOString(), outcome: 'Posterior draws beat the flat box.' })
+  const scope = { ...channel, members: [chair, closedWorker], everyone: [chair, closedWorker] }
+  const itemMenu = vi.fn()
+  const closeRecord: BoardRecord = { id: 'close-1', kind: 'closed', fiber: 'S', by: { fiber: 'S' }, to: { fiber: 'F' }, text: 'Posterior draws beat the flat box.', timestamp: now - 5_000, originName: 'local' }
+  const { stream, input } = drawn([closeRecord], { scope, host: { itemMenu } })
+
+  const itemRow = stream.el.querySelector<HTMLElement>('.kbn-ch-item[data-kind="close"]')!
+  const endStation = stream.el.querySelector<HTMLElement>('.kbn-ch-station.kbn-ch-st-end')!
+  expect(itemRow).not.toBeNull()
+  expect(endStation).not.toBeNull()
+  expect(itemRow).not.toBe(endStation)
+  expect(itemRow.hasAttribute('data-waiting')).toBe(false)
+  expect(itemRow.querySelector('.kbn-ch-verdict')).toBeNull()
+
+  // Context menu resolves the close item cleanly via rowKey (not overwritten by the end station).
+  const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 30 })
+  itemRow.querySelector('.kbn-ch-item-text')!.dispatchEvent(event)
+  expect(itemMenu).toHaveBeenCalledTimes(1)
+
+  // Redraw keeps both nodes distinct and intact.
+  stream.render({ ...input, now: now + 1_000 })
+  expect(stream.el.querySelectorAll('.kbn-ch-item[data-kind="close"]')).toHaveLength(1)
+  expect(stream.el.querySelectorAll('.kbn-ch-station.kbn-ch-st-end')).toHaveLength(1)
+})

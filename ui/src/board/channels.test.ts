@@ -311,6 +311,21 @@ describe('composeStream', () => {
     expect(entries.some(entry => entry.kind === 'file' && entry.files.some(f => f.basename === 'debug.png'))).toBe(true)
   })
 
+  it('deduplicates an identical-text human close mark across intervening posts and deduplicates shared attachments', () => {
+    const cov2 = card({ id: 'cmbx/cov2', uid: 'V2', name: 'Cov2', orchestrator: 'C', column: 'awaitingReview', status: 'closed', closedAt: at(10), outcome: 'Different stored outcome.' })
+    const chan = named(compose([chair, cov2]), 'channel:cmbx')
+    const fig = send('V2', 'cov.png', 10, 'Plot')
+    const recs = [
+      record('c1', 'closed', 'V2', 10, { to: up, text: 'Validated to 4%.', files: [fig.fullPath] }),
+      record('p1', 'post', 'V2', 9, { to: up, text: 'Added note.' }),
+      record('c2', 'closed', 'V2', 8, { to: human, text: 'Validated to 4%.', files: [fig.fullPath] }),
+    ]
+    const entries = composeStream({ channel: chan, records: recs, files: [fig], waits: new Map([['V2', { id: 'c2', at: now - 8 * minute }]]), launches: () => [], now, reachMs })
+    const closes = entries.filter((entry): entry is Item => entry.kind === 'close')
+    expect(closes).toHaveLength(1)
+    expect([closes[0].id, closes[0].waiting, closes[0].files.map(f => f.basename)]).toStrictEqual(['c2', true, ['cov.png']])
+  })
+
   it('waits where the feed says a question or close waits, else where a card waits', () => {
     // Without a line the daemon names, the card's close for review is its own waiting item beside the calm internal close.
     const review = stream({ records: records.filter(each => each.id !== 'r3m'), waits: new Map() }).find(entry => entry.card === cov && entry.kind === 'close' && entry.waiting)

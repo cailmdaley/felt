@@ -330,15 +330,19 @@ export function composeStream(input: {
       const want = wantOf(card, waits)
       const waiting = want?.line?.id === record.id
       const displayText = kind === 'close' && text === card.outcome?.trim() ? '' : text
-      // If a human-addressed close duplicates the immediately preceding internal close's exact text, replace it while keeping any files.
+      // If a human-addressed close duplicates an earlier calm internal close's exact text in the same close cycle, replace it and deduplicate merged attachments.
       const list = items.get(fiberOf(card))
-      const prev = kind === 'close' ? list?.at(-1) : undefined
-      if (prev && prev.kind === 'close' && !prev.waiting && text !== '' && prev.text === text) {
-        list!.pop()
-        say({ kind, id: record.id, card, at: record.timestamp, arrived: arrived(record), text: displayText, files: [...prev.files, ...attachedFiles], waiting, ...waiting && clearable(want) ? { clears: fiberOf(card) } : {} })
-      } else {
-        say({ kind, id: record.id, card, at: record.timestamp, arrived: arrived(record), text: displayText, files: attachedFiles, waiting, ...waiting && clearable(want) ? { clears: fiberOf(card) } : {} })
+      let dupIndex = -1
+      if (kind === 'close' && text !== '' && list) {
+        for (let i = list.length - 1; i >= 0; i--) {
+          if (list[i].kind === 'close' && list[i].waiting) break
+          if (list[i].kind === 'close' && !list[i].waiting && list[i].text === text) { dupIndex = i; break }
+        }
       }
+      const mergedFiles = dupIndex >= 0
+        ? latestSends([...list!.splice(dupIndex, 1)[0].files, ...attachedFiles], file => `${file.host ?? ''}\u0000${file.fullPath}`)
+        : attachedFiles
+      say({ kind, id: record.id, card, at: record.timestamp, arrived: arrived(record), text: displayText, files: mergedFiles, waiting, ...waiting && clearable(want) ? { clears: fiberOf(card) } : {} })
     } else if ((kind === 'post' || (kind === 'close' && !record.verdict)) && (text || hasFiles)) {
       const attachedFiles = attached(record)
       say({ kind, id: record.id, card, at: record.timestamp, arrived: arrived(record), text, files: attachedFiles, waiting: false })
