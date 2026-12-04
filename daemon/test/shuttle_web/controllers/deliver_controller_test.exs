@@ -230,6 +230,24 @@ defmodule ShuttleWeb.DeliverControllerTest do
            end) == 1
   end
 
+  test "delivering to a vanished fiber answers not-found naming the fiber and host" do
+    host = Poller.own_host_id()
+
+    for extra <- [%{"from" => "human"}, %{"live_input" => true}, %{"resume_mode" => "fresh"}] do
+      request =
+        Map.merge(
+          %{"fiber_id" => "tests/vanished", "text" => "hello", "message_id" => "vanished-1"},
+          extra
+        )
+
+      body = api_conn() |> post("/api/v1/deliver", Jason.encode!(request)) |> json_response(404)
+
+      assert body["delivered"] == false
+      assert body["fiber_id"] == "tests/vanished"
+      assert body["error"] == "no constitution tests/vanished on #{host}"
+    end
+  end
+
   test "a human line pastes only once and keeps the typed transport" do
     fiber = "tests/human-paste-once"
     put_constitution(fiber)

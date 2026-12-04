@@ -670,6 +670,10 @@ defmodule Shuttle.Delivery do
     end)
   end
 
+  @doc "Why a delivery to `fiber_id` found nothing: no such constitution on this host."
+  def not_here(fiber_id),
+    do: "no constitution #{fiber_id} on #{Shuttle.Poller.own_host_id()}"
+
   @doc "The key of a fiber's context mailbox (see `fiber_key/3`)."
   def context_key(entry),
     do: fiber_key(entry.felt_store, entry.fiber["uid"], entry.fiber["id"])

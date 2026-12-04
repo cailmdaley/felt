@@ -193,7 +193,7 @@ defmodule ShuttleWeb.DeliverController do
       {status, receipt}
     else
       {:ok, %{fibers: []}} ->
-        {404, %{error: "no constitution #{fiber_id} here"}}
+        {404, %{error: Delivery.not_here(fiber_id)}}
 
       {:error, :not_owner} ->
         {409, %{error: "this daemon does not own the fiber"}}
@@ -266,7 +266,7 @@ defmodule ShuttleWeb.DeliverController do
       {202, body}
     else
       {:ok, %{fibers: []}} ->
-        {404, %{delivered: false, queued: false, error: "no constitution #{fiber_id} here"}}
+        {404, %{delivered: false, queued: false, error: Delivery.not_here(fiber_id)}}
 
       {:error, :not_owner} ->
         {409, %{error: "this daemon does not own the fiber"}}
@@ -357,6 +357,9 @@ defmodule ShuttleWeb.DeliverController do
          delivered: nil,
          detail: "the owning daemon's poller is busy; the fresh session starts when it gets to it"
        }}
+
+  defp reply({:fresh, {:error, {:fiber_not_found, message}}}, fiber_id),
+    do: {404, %{delivery: "fresh", fiber_id: fiber_id, delivered: false, error: message}}
 
   defp reply({:fresh, {:error, {:inbox_record, error}}}, fiber_id),
     do: {422, %{delivery: "fresh", fiber_id: fiber_id, delivered: false, error: inspect(error)}}

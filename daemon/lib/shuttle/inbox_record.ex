@@ -13,24 +13,30 @@ defmodule Shuttle.InboxRecord do
   delivered on `{:ok, _}`, unknown when the transport may have happened,
   undeliverable on a definite refusal, which lets a non-voice id be sent again.
   Voice ids are never re-pasted. A repeated id answers
-  `{:duplicate, id, disposition}`.
+  `{:duplicate, id, disposition}`. A fiber this daemon does not hold answers
+  `{:error, {:fiber_not_found, message}}`.
   """
   def submit(fiber_id, text, message_id, from, deliver, opts \\ []) do
     id =
       message_id || "human-" <> Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
 
-    with {:ok, %{fibers: [entry | _]}} <- document(fiber_id, opts) do
-      record(
-        Shuttle.Delivery.context_key(entry),
-        text,
-        id,
-        from,
-        fn -> deliver.(entry) end,
-        opts,
-        board(from, entry)
-      )
-    else
-      error -> {:error, {:inbox_record, error}}
+    case document(fiber_id, opts) do
+      {:ok, %{fibers: [entry | _]}} ->
+        record(
+          Shuttle.Delivery.context_key(entry),
+          text,
+          id,
+          from,
+          fn -> deliver.(entry) end,
+          opts,
+          board(from, entry)
+        )
+
+      {:ok, %{fibers: []}} ->
+        {:error, {:fiber_not_found, Shuttle.Delivery.not_here(fiber_id)}}
+
+      error ->
+        {:error, {:inbox_record, error}}
     end
   end
 
