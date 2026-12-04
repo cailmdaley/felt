@@ -142,7 +142,7 @@ start with a dot, with or without --uid.`,
 				f.Due = &due
 			}
 			if addOutcome != "" {
-				f.Outcome = addOutcome
+				f.SetOutcome(addOutcome, f.CreatedAt)
 			}
 			if err := f.SetRole(addRole); err != nil {
 				return err

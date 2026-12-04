@@ -143,7 +143,7 @@ func (f looseFile) id() string {
 // strayMarkerKeys are the frontmatter keys that mark a named file as a
 // fiber: felt's native keys minus `description`, which skills and agent
 // definitions share, plus the legacy `created`/`closed` spellings.
-var strayMarkerKeys = []string{"id", "status", "tags", "outcome", "due", "created-at", "updated-at", "closed-at", "created", "closed"}
+var strayMarkerKeys = []string{"id", "status", "tags", "outcome", "outcome-at", "due", "created-at", "updated-at", "closed-at", "created", "closed"}
 
 // hasFiberFrontmatter reports whether the file's frontmatter carries `name:`
 // and at least one of strayMarkerKeys.

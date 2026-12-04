@@ -76,7 +76,7 @@ own, structured ones included.`,
 					f.Body = editBody
 				}
 				if cmd.Flags().Changed("outcome") {
-					f.Outcome = editOutcome
+					f.SetOutcome(editOutcome, time.Now())
 				}
 				if cmd.Flags().Changed("role") {
 					if err := f.SetRole(editRole); err != nil {

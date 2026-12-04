@@ -654,6 +654,8 @@ var nativeFields = map[string]nativeFieldSpec{
 	"closed_at":      {accessor: feltClosedAtValue, prefilterKey: "closed-at", prefilterable: true},
 	"closed-at":      {accessor: feltClosedAtValue, prefilterKey: "closed-at", prefilterable: true},
 	"outcome":        {accessor: func(f *felt.Felt) (any, bool) { return f.Outcome, f.Outcome != "" }, prefilterKey: "outcome", prefilterable: true},
+	"outcome_at":     {accessor: feltOutcomeAtValue, prefilterKey: "outcome-at", prefilterable: true},
+	"outcome-at":     {accessor: feltOutcomeAtValue, prefilterKey: "outcome-at", prefilterable: true},
 	"due":            {accessor: func(f *felt.Felt) (any, bool) { return f.Due, f.Due != nil }, prefilterKey: "due", prefilterable: true},
 	"description":    {accessor: func(f *felt.Felt) (any, bool) { return f.Description, f.Description != "" }, prefilterKey: "description", prefilterable: true},
 	"role":           {accessor: func(f *felt.Felt) (any, bool) { return f.Role, f.Role != "" }, prefilterKey: "role", prefilterable: true},
@@ -670,6 +672,7 @@ var nativeFields = map[string]nativeFieldSpec{
 func feltUIDValue(f *felt.Felt) (any, bool)        { return f.UID, f.UID != "" }
 func feltCreatedAtValue(f *felt.Felt) (any, bool)  { return f.CreatedAt, !f.CreatedAt.IsZero() }
 func feltClosedAtValue(f *felt.Felt) (any, bool)   { return f.ClosedAt, f.ClosedAt != nil }
+func feltOutcomeAtValue(f *felt.Felt) (any, bool)  { return f.OutcomeAt, f.OutcomeAt != nil }
 func feltModifiedAtValue(f *felt.Felt) (any, bool) { return f.ModifiedAt, !f.ModifiedAt.IsZero() }
 
 func feltHasField(f *felt.Felt, field string) bool {

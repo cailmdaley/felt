@@ -1127,3 +1127,44 @@ func TestClosedUnknownOwnerVerdict(t *testing.T) {
 		t.Fatal("missing verdict")
 	}
 }
+
+func TestShuttleOutcomeAtStampedOnOutcomeWriteAndPreservedOnLifecycle(t *testing.T) {
+	t.Parallel()
+	env := testEnv(t)
+	dir, st := newStore(t)
+	seedShuttleRole(t, st, "f", felt.StatusActive, oneshot(), nil)
+
+	if out, err := runIn(t, env, dir, "set-outcome", "f", "--outcome", "Settled at 3%.", "--local"); err != nil {
+		t.Fatalf("set-outcome: %v\n%s", err, out)
+	}
+	got := mustRead(t, st, "f")
+	if got.OutcomeAt == nil {
+		t.Fatal("set-outcome did not stamp outcome-at")
+	}
+
+	// Pin outcome-at to a past instant; lifecycle writes that do not change outcome must preserve it.
+	past := time.Date(2026, 11, 10, 9, 0, 0, 0, time.UTC)
+	got.OutcomeAt = &past
+	if err := st.Write(got); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runIn(t, env, dir, "rest", "f", "--local"); err != nil {
+		t.Fatalf("rest: %v\n%s", err, out)
+	}
+	if out, err := runIn(t, env, dir, "resume", "f", "--local"); err != nil {
+		t.Fatalf("resume: %v\n%s", err, out)
+	}
+	afterLifecycle := mustRead(t, st, "f")
+	if afterLifecycle.OutcomeAt == nil || !afterLifecycle.OutcomeAt.Equal(past) {
+		t.Fatalf("lifecycle writes moved outcome-at: got %v, want %v", afterLifecycle.OutcomeAt, past)
+	}
+
+	// close --post changes outcome and advances outcome-at.
+	if out, err := runIn(t, env, dir, "close", "f", "--post", "Final conclusion.", "--local"); err != nil {
+		t.Fatalf("close --post: %v\n%s", err, out)
+	}
+	afterClose := mustRead(t, st, "f")
+	if afterClose.OutcomeAt == nil || !afterClose.OutcomeAt.After(past) {
+		t.Fatalf("close --post did not advance outcome-at: got %v, past %v", afterClose.OutcomeAt, past)
+	}
+}

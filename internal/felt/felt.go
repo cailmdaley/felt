@@ -76,6 +76,7 @@ type Felt struct {
 	UpdatedAt   *time.Time `yaml:"updated-at,omitempty" json:"updated_at,omitempty"`
 	ClosedAt    *time.Time `yaml:"closed-at,omitempty" json:"closed_at,omitempty"`
 	Outcome     string     `yaml:"outcome,omitempty" json:"outcome,omitempty"`
+	OutcomeAt   *time.Time `yaml:"outcome-at,omitempty" json:"outcome_at,omitempty"`
 	Due         *time.Time `yaml:"due,omitempty" json:"due,omitempty"`
 	Description string     `yaml:"description,omitempty" json:"description,omitempty"`
 	// Role names who is responsible for open work: `<office>` or
@@ -457,6 +458,7 @@ type nativeFrontmatter struct {
 	UpdatedAt   *time.Time `yaml:"updated-at,omitempty"`
 	ClosedAt    *time.Time `yaml:"closed-at,omitempty"`
 	Outcome     string     `yaml:"outcome,omitempty"`
+	OutcomeAt   *time.Time `yaml:"outcome-at,omitempty"`
 	Due         *time.Time `yaml:"due,omitempty"`
 	Description string     `yaml:"description,omitempty"`
 	// Role is last so its position in the file is where a felt build that does
@@ -527,6 +529,7 @@ func parseFrontmatter(id string, frontmatter []byte) (*Felt, error) {
 		UpdatedAt:   fm.UpdatedAt,
 		ClosedAt:    fm.ClosedAt,
 		Outcome:     fm.Outcome,
+		OutcomeAt:   fm.OutcomeAt,
 		Due:         fm.Due,
 		Description: fm.Description,
 		Role:        fm.Role,
@@ -745,6 +748,7 @@ func (f *Felt) Marshal() ([]byte, error) {
 		UpdatedAt:   f.UpdatedAt,
 		ClosedAt:    f.ClosedAt,
 		Outcome:     f.Outcome,
+		OutcomeAt:   f.OutcomeAt,
 		Due:         f.Due,
 		Description: f.Description,
 		Role:        f.Role,
@@ -978,6 +982,22 @@ func (f *Felt) SetStatus(status string, now time.Time) error {
 		return fmt.Errorf("invalid status %q (valid: open, active, closed, or empty for none)", status)
 	}
 	return nil
+}
+
+// SetOutcome sets the fiber's outcome, keeping outcome-at consistent: clearing
+// the outcome clears outcome-at; setting or changing a non-empty outcome stamps
+// outcome-at at now (re-setting identical text keeps an existing stamp).
+func (f *Felt) SetOutcome(outcome string, now time.Time) {
+	if strings.TrimSpace(outcome) == "" {
+		f.Outcome = ""
+		f.OutcomeAt = nil
+		return
+	}
+	if f.Outcome != outcome || f.OutcomeAt == nil {
+		t := now
+		f.OutcomeAt = &t
+	}
+	f.Outcome = outcome
 }
 
 // IsOpen returns true if the felt is open.

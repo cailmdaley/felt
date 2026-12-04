@@ -243,3 +243,74 @@ func TestEditSetUnsetGuards(t *testing.T) {
 		})
 	}
 }
+
+func TestOutcomeAtStampedOnOutcomeWriteAndPreservedAcrossOtherEdits(t *testing.T) {
+	t.Parallel()
+	dir, storage := newStore(t)
+
+	// add with -o stamps outcome-at at creation time.
+	if out, err := runCommand(t, dir, "add", "with-outcome", "With outcome", "-o", "First result."); err != nil {
+		t.Fatalf("add -o: %v\n%s", err, out)
+	}
+	f, err := storage.Read("with-outcome")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.OutcomeAt == nil || !f.OutcomeAt.Equal(f.CreatedAt) {
+		t.Fatalf("add -o outcome-at = %v, want CreatedAt %v", f.OutcomeAt, f.CreatedAt)
+	}
+
+	// Pin outcome-at to a past instant so we can verify later writes preserve or advance it.
+	past := mustParseTime(t, "2026-11-10T09:00:00Z")
+	f.OutcomeAt = &past
+	if err := storage.Write(f); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-outcome edits and re-setting identical outcome text leave outcome-at untouched.
+	if out, err := runCommand(t, dir, "edit", "with-outcome", "-t", "tag1", "-s", "active"); err != nil {
+		t.Fatalf("edit non-outcome: %v\n%s", err, out)
+	}
+	if out, err := runCommand(t, dir, "edit", "with-outcome", "-o", "First result."); err != nil {
+		t.Fatalf("edit same outcome: %v\n%s", err, out)
+	}
+	f, err = storage.Read("with-outcome")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.OutcomeAt == nil || !f.OutcomeAt.Equal(past) {
+		t.Fatalf("outcome-at moved on non-outcome/identical edit: got %v, want %v", f.OutcomeAt, past)
+	}
+
+	// Changing the outcome advances outcome-at, and show --field / --json expose it.
+	if out, err := runCommand(t, dir, "edit", "with-outcome", "-o", "Revised result."); err != nil {
+		t.Fatalf("edit new outcome: %v\n%s", err, out)
+	}
+	f, err = storage.Read("with-outcome")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.OutcomeAt == nil || !f.OutcomeAt.After(past) {
+		t.Fatalf("outcome-at did not advance on new outcome: got %v, past %v", f.OutcomeAt, past)
+	}
+	fieldOut, err := runCommand(t, dir, "show", "with-outcome", "--field", "outcome-at")
+	if err != nil || strings.TrimSpace(fieldOut) == "" {
+		t.Fatalf("show --field outcome-at = %q (%v)", fieldOut, err)
+	}
+	jsonOut, err := runCommand(t, dir, "show", "with-outcome", "--json")
+	if err != nil || !strings.Contains(jsonOut, `"outcome_at"`) {
+		t.Fatalf("show --json missing outcome_at: %s (%v)", jsonOut, err)
+	}
+
+	// Clearing the outcome clears outcome-at.
+	if out, err := runCommand(t, dir, "edit", "with-outcome", "-o", ""); err != nil {
+		t.Fatalf("clear outcome: %v\n%s", err, out)
+	}
+	f, err = storage.Read("with-outcome")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Outcome != "" || f.OutcomeAt != nil {
+		t.Fatalf("after clearing outcome: outcome=%q outcome-at=%v", f.Outcome, f.OutcomeAt)
+	}
+}

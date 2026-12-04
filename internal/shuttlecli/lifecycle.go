@@ -965,7 +965,7 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 			}
 			f.Status = felt.StatusClosed
 			if posting {
-				f.Outcome = strings.TrimSpace(closePost)
+				f.SetOutcome(strings.TrimSpace(closePost), time.Now().UTC())
 			}
 			if err := setTempered(f, tempered); err != nil {
 				return err
@@ -1285,7 +1285,7 @@ Examples:
 				return err
 			}
 
-			f.Outcome = outcome
+			f.SetOutcome(outcome, time.Now().UTC())
 			if err := a.writeFiber(st, f); err != nil {
 				return fmt.Errorf("writing fiber: %w", err)
 			}

@@ -31,6 +31,9 @@ func remoteFiberCreatePayload(f *felt.Felt, block *shuttle.Block) map[string]any
 	if f.Outcome != "" {
 		frontmatter["outcome"] = f.Outcome
 	}
+	if f.OutcomeAt != nil {
+		frontmatter["outcome-at"] = f.OutcomeAt
+	}
 	if f.Due != nil {
 		frontmatter["due"] = f.Due.Format("2006-01-02")
 	}
