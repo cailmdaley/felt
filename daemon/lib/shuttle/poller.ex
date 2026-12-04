@@ -109,6 +109,9 @@ defmodule Shuttle.Poller do
   # successful dispatch drops the entry. Shorter window than the resume loop —
   # the fix is usually a one-line config edit, and re-testing costs one probe.
   @preflight_cooldown_ms 300_000
+  # How long a live worker may go without reporting its session before its run
+  # is concluded.
+  @session_capture_give_up_ms 1_800_000
   @dispatch_failure_cooldown_ms 300_000
 
   @poll_plan_task_inputs [
@@ -453,6 +456,7 @@ defmodule Shuttle.Poller do
           if Keyword.get(opts, :last_known, false) and last_known != [],
             do: {last_known, %{cache | state: "cold"}},
             else: {base_entries, cache}
+
         entries =
           base_entries
           |> Shuttle.Pulse.stamp(pulses)
@@ -1774,21 +1778,33 @@ defmodule Shuttle.Poller do
     end
   end
 
+  # Capture is retried until the worker has gone unattributed for
+  # `session_capture_give_up_ms`; then the run is concluded like an exit and
+  # the reason is recorded on the card.
   defp transition_info({:identity_capture_failed, fiber_id, token, reason}, state) do
     case running_worker(state, fiber_id) do
-      %{identity_token: ^token, session_uuid: nil} when not is_nil(token) ->
+      %{identity_token: ^token, session_uuid: nil} = worker when not is_nil(token) ->
         key = running_key(state, fiber_id)
+        now = DateTime.utc_now()
+        since = Map.get(worker, :identity_failed_at, now)
+        give_up_ms = Shuttle.Env.app(:session_capture_give_up_ms, @session_capture_give_up_ms)
 
-        Process.send_after(
-          state.self_ref,
-          {:retry_identity, fiber_id, token},
-          Shuttle.Env.app(:session_capture_retry_ms, 30_000)
-        )
+        if DateTime.diff(now, since, :millisecond) >= give_up_ms do
+          {:noreply, abandon_unattributed_worker(state, fiber_id, worker, reason, give_up_ms)}
+        else
+          Process.send_after(
+            state.self_ref,
+            {:retry_identity, fiber_id, token},
+            Shuttle.Env.app(:session_capture_retry_ms, 30_000)
+          )
 
-        running =
-          Map.update!(state.running, key, &Map.put(&1, :identity_error, to_string(reason)))
+          worker =
+            worker
+            |> Map.put(:identity_error, to_string(reason))
+            |> Map.put(:identity_failed_at, since)
 
-        {:noreply, %{state | running: running}}
+          {:noreply, %{state | running: Map.put(state.running, key, worker)}}
+        end
 
       _ ->
         {:noreply, state}
@@ -1862,7 +1878,7 @@ defmodule Shuttle.Poller do
             state.running[key]
             |> Map.put(:identity_captured, true)
             |> Map.put(:session_uuid, current)
-            |> Map.delete(:identity_error)
+            |> Map.drop([:identity_error, :identity_failed_at])
 
           state = put_running(state, key, worker)
 
@@ -2282,7 +2298,8 @@ defmodule Shuttle.Poller do
     cache_meta = document_cache_meta(state)
 
     {:reply,
-     {:ok, Shuttle.FiberDocuments.envelope(stores, entries, cache_meta, unreadable_entries(state))},
+     {:ok,
+      Shuttle.FiberDocuments.envelope(stores, entries, cache_meta, unreadable_entries(state))},
      state}
   end
 
@@ -4430,7 +4447,10 @@ defmodule Shuttle.Poller do
                   state
 
                 from ->
-                  elem(write_lifecycle(state, :clear_ask, fiber_id, clear_ask_args(from, opts)), 1)
+                  elem(
+                    write_lifecycle(state, :clear_ask, fiber_id, clear_ask_args(from, opts)),
+                    1
+                  )
               end
 
             {:reply, result, state}
@@ -5724,51 +5744,80 @@ defmodule Shuttle.Poller do
 
       runtime_key ->
         meta = Map.fetch!(state.running, runtime_key)
-        state = remove_running(state, runtime_key)
-        fiber_id = fiber_address(meta)
 
-        case fetch_fiber_full(fiber_id, state) do
-          {:ok, fiber} ->
-            # The daemon does NOT write the handoff marker — the WORKER does,
-            # via `shuttle handoff`, as its second-to-last act. A worker
-            # that dies without handing off leaves no handoff marker, so the
-            # next dispatch resumes its local transcript when it belongs to
-            # that dispatch (`Dispatcher.check_resume_intent/2`). The clean/dirty
-            # distinction lives entirely in the presence (and timestamp) of
-            # the worker-written handoff marker; this exit path only drives
-            # the document state machine below.
-            status = Map.get(fiber, "status", "")
+        state
+        |> remove_running(runtime_key)
+        |> conclude_worker_exit(runtime_key, meta)
+    end
+  end
 
-            cond do
-              status != "active" or
-                  not host_owned?(Map.get(fiber, "shuttle", %{}), state.own_host_id) ->
-                state
+  # A worker that never reported its session cannot be watched, resumed or
+  # attributed. Stop it, conclude its run as an exit (a standing constitution
+  # re-arms for its next tick) and leave the reason on the card.
+  defp abandon_unattributed_worker(state, fiber_id, worker, reason, give_up_ms) do
+    runtime_key = running_key(state, fiber_id)
 
-              standing?(fiber) ->
-                StandingRoles.conclude_standing_run(fiber_id,
-                  observed: Map.get(meta, :run_observation, fiber),
-                  runner: state.runner,
-                  own_host_id: state.own_host_id
-                )
+    case stop_worker(state, fiber_id) do
+      {{:ok, _session}, state} ->
+        message =
+          "stopped after #{div(give_up_ms, 60_000)} min without its session: #{reason}"
 
-                if StandingRole.inbox_run?(Map.get(meta, :run_id)),
-                  do: note_inbox_run_exit(state, runtime_key, fiber, meta),
-                  else: state
+        Logger.warning("#{fiber_address(worker)}: #{message}")
 
-              true ->
-                # A still-active ONESHOT continuation: the next poll re-picks
-                # it (status:active + no live session → eligible) and
-                # `Dispatcher.check_resume_intent/2` decides resume-vs-fresh.
-                # Feed the worker's lifetime to the resume-loop breaker: a
-                # rapid death (lived < threshold) increments the count and may
-                # open the circuit; a healthy run clears it.
-                note_worker_lifetime(state, runtime_key, fiber, meta)
-            end
+        state
+        |> record_dispatch_failure(worker, message)
+        |> conclude_worker_exit(runtime_key, worker)
 
-          {:error, _} ->
-            # Can't read fiber — the next poll re-reads it.
+      {{:error, stop_error}, state} ->
+        Logger.error("#{fiber_address(worker)}: unattributed worker not stopped: #{stop_error}")
+        state
+    end
+  end
+
+  defp conclude_worker_exit(%State{} = state, runtime_key, meta) do
+    fiber_id = fiber_address(meta)
+
+    case fetch_fiber_full(fiber_id, state) do
+      {:ok, fiber} ->
+        # The daemon does NOT write the handoff marker — the WORKER does,
+        # via `shuttle handoff`, as its second-to-last act. A worker
+        # that dies without handing off leaves no handoff marker, so the
+        # next dispatch resumes its local transcript when it belongs to
+        # that dispatch (`Dispatcher.check_resume_intent/2`). The clean/dirty
+        # distinction lives entirely in the presence (and timestamp) of
+        # the worker-written handoff marker; this exit path only drives
+        # the document state machine below.
+        status = Map.get(fiber, "status", "")
+
+        cond do
+          status != "active" or
+              not host_owned?(Map.get(fiber, "shuttle", %{}), state.own_host_id) ->
             state
+
+          standing?(fiber) ->
+            StandingRoles.conclude_standing_run(fiber_id,
+              observed: Map.get(meta, :run_observation, fiber),
+              runner: state.runner,
+              own_host_id: state.own_host_id
+            )
+
+            if StandingRole.inbox_run?(Map.get(meta, :run_id)),
+              do: note_inbox_run_exit(state, runtime_key, fiber, meta),
+              else: state
+
+          true ->
+            # A still-active ONESHOT continuation: the next poll re-picks
+            # it (status:active + no live session → eligible) and
+            # `Dispatcher.check_resume_intent/2` decides resume-vs-fresh.
+            # Feed the worker's lifetime to the resume-loop breaker: a
+            # rapid death (lived < threshold) increments the count and may
+            # open the circuit; a healthy run clears it.
+            note_worker_lifetime(state, runtime_key, fiber, meta)
         end
+
+      {:error, _} ->
+        # Can't read fiber — the next poll re-reads it.
+        state
     end
   end
 
@@ -6818,7 +6867,10 @@ defmodule Shuttle.Poller do
     |> Enum.filter(&Discovery.unreadable?/1)
     |> Enum.map(fn row ->
       base = %{id: row["id"], path: row["path"], error: row["unreadable"]}
-      if is_binary(row["uid"]) and row["uid"] != "", do: Map.put(base, :uid, row["uid"]), else: base
+
+      if is_binary(row["uid"]) and row["uid"] != "",
+        do: Map.put(base, :uid, row["uid"]),
+        else: base
     end)
     |> Enum.uniq_by(&{&1.path, &1.error})
     |> Enum.sort_by(&{&1.path || "", &1.id || ""})

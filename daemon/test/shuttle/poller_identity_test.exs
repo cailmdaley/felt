@@ -224,6 +224,62 @@ defmodule Shuttle.PollerIdentityTest do
     end
   end
 
+  @tag :timing
+  test "a worker whose session is never captured has its standing run concluded" do
+    id = "tests/never-captured"
+    root = MockRunner.felt_root()
+    Env.put_env("SHUTTLE_PI_SESSIONS_DIR", Path.join(root, "pi-sessions"))
+    Env.put_app_env(:session_capture_timeout_ms, 25)
+    Env.put_app_env(:session_capture_poll_ms, 5)
+    Env.put_app_env(:session_capture_retry_ms, 50)
+    Env.put_app_env(:session_capture_give_up_ms, 200)
+    Env.put_env("SHUTTLE_STORES", root)
+    MockRunner.set_fiber(id, make_fiber(id))
+
+    MockRunner.set_shuttle(id, """
+    kind: standing
+    agent: pi-luna
+    project_dir: #{root}
+    schedule:
+      expr: "0 9 * * *"
+      tz: Europe/Paris
+    runtime:
+      dispatched_at: #{DateTime.to_iso8601(DateTime.utc_now())}
+    """)
+
+    session = FiberUid.session(id)
+    MockRunner.add_tmux_session(session)
+
+    {:ok, poller} =
+      start_poller!(
+        runner: MockRunner,
+        own_host_id: "test-host",
+        poll_interval_ms: 60_000,
+        max_concurrent_workers: 0,
+        felt_stores: [root]
+      )
+
+    settle_poller!(poller)
+    assert [_] = Map.keys(:sys.get_state(poller).running)
+
+    assert_eventually(fn ->
+      assert :sys.get_state(poller).running == %{}
+    end)
+
+    assert Enum.any?(MockRunner.commands(), fn {cmd, args} ->
+             cmd == "tmux" and "kill-session" in args and Enum.any?(args, &(&1 =~ session))
+           end)
+
+    assert Enum.any?(MockRunner.commands(), fn {cmd, args} ->
+             cmd == "shuttle" and "conclude-run" in args
+           end)
+
+    assert get_in(MockRunner.fiber(id), ["shuttle", "runtime", "handed_off_at"])
+    assert {:ok, %{fibers: [entry]}} = Poller.cached_fiber_documents(poller)
+    assert entry.dispatch_error =~ "without its session"
+    assert entry.dispatch_error =~ "timed out"
+  end
+
   @tag :pr53_identity
   test "existing-worker claim repairs missing identity without moving dispatch boundary" do
     id = "tests/claim-missing-identity"
