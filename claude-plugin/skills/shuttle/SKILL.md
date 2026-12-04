@@ -62,7 +62,7 @@ The owner writes its store directly; an unreachable owner fails without a local 
 
 ## Leaving
 
-**A stop the human will review starts with the tapestry.** Before you leave work for the human, whether by `close`, `ask` or waiting in chat for them to look, rewrite `tapestry.html` so it is true and useful right now; outcome and Status don't stand in for it. `close` and `ask` refuse on a top-level oneshot whose page predates your dispatch. A thread whose orchestrator reviews it needs only its outcome, and a standing run keeps its own record.
+**A stop the human will review starts with the tapestry.** Before you leave work for the human, whether by `close`, `ask` or waiting in chat for them to look, rewrite `tapestry.html` so it is true and useful right now; outcome and Status don't stand in for it. `close` and `ask` refuse on a top-level oneshot whose page predates your dispatch. A routine thread its orchestrator will temper on its own needs only its outcome; a thread whose result is headed for the human (a decision, comparison, benchmark, visual artifact, or anything they will review) writes `tapestry.html` before closing, and a standing run keeps its own record.
 
 Commit, `felt -C <store> sync --push`, then pick one. `close`, `handoff` and `rest` find your own fiber when you omit the id (after a `migrate`, name it if they can't) and end your session, so make the verb your last command.
 
@@ -90,6 +90,7 @@ A thread's close or ask wakes only the session that asked for it with `shuttle t
 Write a thread's outcome for that orchestrator.
 A closed thread's review belongs to its orchestrator; only top-level work and the threads it marks reach the human.
 The orchestrator reads each result against the thread's Desired State, then tempers it (`shuttle close <thread> --tempered=true`), discards it (`--tempered=false`), or marks it for the human with `shuttle close <thread> --review "<why it is worth their look>"`.
+Before marking a thread `--review`, make sure it has a current `tapestry.html` — if it closed without one, write a crisp `tapestry.html` beside the thread fiber (or have the thread write it) first so the human has a page to review.
 A thread the human asked for is no exception: review it, and mark the ones the human would want to see.
 A thread cannot mark itself.
 A standing thread has no review: its runs re-arm on exit and ask when they need a decision; `--tempered=true` on it ends the run waiting on you and keeps the schedule.

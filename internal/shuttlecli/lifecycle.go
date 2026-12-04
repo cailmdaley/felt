@@ -878,8 +878,13 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 					if routed, err := a.routeLifecycle(cmd, "close", args[0], anyBlock, fields); routed || err != nil {
 						var unknown unknownOwnerError
 						if !(candidate.Status == felt.StatusClosed && tempered != nil && errors.As(err, &unknown)) {
-							if routed && err == nil && a.isOwnFiber(candidate) {
-								a.endOwnTerminal()
+							if routed && err == nil {
+								if marking {
+									a.warnMissingReviewTapestry(candidate)
+								}
+								if a.isOwnFiber(candidate) {
+									a.endOwnTerminal()
+								}
 							}
 							return err
 						}
@@ -1017,6 +1022,7 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 			switch {
 			case marking:
 				fmt.Fprintf(a.env.Stdout, "  marked for the human's review: %s\n", block.Review.Note)
+				a.warnMissingReviewTapestry(f)
 			case tempered == nil:
 				fmt.Fprintln(a.env.Stdout, "  tempered: unset (awaiting review)")
 			case *tempered:

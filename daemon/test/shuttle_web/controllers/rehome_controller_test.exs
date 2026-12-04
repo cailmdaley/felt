@@ -144,19 +144,20 @@ defmodule ShuttleWeb.RehomeControllerTest do
   end
 
   defmodule FakeCLIRunner do
-    def cmd(_exe, args, _opts) do
-      send(Application.get_env(:shuttle, :rehome_test_pid), {:cli_args, args})
+    def cmd(_exe, args, opts) do
+      send(Application.get_env(:shuttle, :rehome_test_pid), {:cli_args, args, opts})
       {"set host for 01U → host-b\n", 0}
     end
   end
 
-  test "Shuttle.CLI.run_lifecycle passes --local for set-host" do
+  test "Shuttle.CLI.run_lifecycle passes --local and SHUTTLE_DAEMON_CALL" do
     assert {:ok, _} =
              Shuttle.CLI.run_lifecycle("set-host", "01U", ["host-b"],
                felt_store: "/tmp/store",
                runner: FakeCLIRunner
              )
 
-    assert_received {:cli_args, ["-C", "/tmp/store", "set-host", "01U", "host-b", "--local"]}
+    assert_received {:cli_args, ["-C", "/tmp/store", "set-host", "01U", "host-b", "--local"], opts}
+    assert {"SHUTTLE_DAEMON_CALL", "1"} in Keyword.get(opts, :env, [])
   end
 end

@@ -49,6 +49,34 @@ func (a *app) requireReviewReport(f *felt.Felt) error {
 		"Nothing here needs review? Use 'shuttle rest'.", f.ID, page)
 }
 
+// warnMissingReviewTapestry nudges an orchestrator marking a locally owned
+// thread for human review when no companion page (tapestry.html, artifact.html
+// or report.html) sits beside the fiber. It warns on stderr without blocking,
+// and stays silent inside daemon-invoked lifecycle writes (whose stderr merges
+// into the HTTP response body) and for remote or unowned fibers.
+func (a *app) warnMissingReviewTapestry(f *felt.Felt) {
+	if a.env.Getenv("SHUTTLE_DAEMON_CALL") != "" || f == nil || f.Path == "" {
+		return
+	}
+	block, ok, err := shuttle.BlockOf(f)
+	if err != nil || !ok {
+		return
+	}
+	host := strings.TrimSpace(block.Host)
+	if host == "" {
+		return
+	}
+	own, _, err := a.resolveOwnHostSourced("")
+	if err != nil || host != own {
+		return
+	}
+	if felt.CompanionPath(filepath.Dir(f.Path)) != "" {
+		return
+	}
+	page := filepath.Join(filepath.Dir(f.Path), felt.CompanionNames[0])
+	fmt.Fprintf(a.env.Stderr, "⚠ %s has no tapestry.html — write %s so the human has a page to review\n", f.ID, page)
+}
+
 // requireThreadsReviewed refuses a worker's own close for review while a
 // thread beneath its constitution waits on the worker's review: closed,
 // without a verdict, and not marked for the human. The orchestrator settles

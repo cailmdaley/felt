@@ -1,6 +1,9 @@
 package shuttlecli
 
 import (
+	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -163,4 +166,147 @@ func TestCloseForReviewHoldsAnOrchestratorWithThreadsToReview(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCloseReviewWarnsWhenTapestryMissing(t *testing.T) {
+	t.Parallel()
+	localThread := func(slug string) map[string]any {
+		block := threadBlock(slug)
+		block["host"] = "hub-host"
+		return block
+	}
+
+	t.Run("warns on stderr without blocking when missing", func(t *testing.T) {
+		t.Parallel()
+		env := testEnv(t)
+		env.Set("SHUTTLE_HOST", "hub-host")
+		dir, st := newStore(t)
+		seedShuttleRole(t, st, "hub", felt.StatusActive, oneshot(), nil)
+		seedShuttleRole(t, st, "hub/fit", felt.StatusActive, localThread("hub"), nil)
+
+		stdout, stderr, err := executeIn(t, env, dir, "close", "hub/fit", "--review", "worth a look", "--local")
+		if err != nil {
+			t.Fatalf("close --review: %v\nstdout=%s\nstderr=%s", err, stdout, stderr)
+		}
+		if strings.Contains(stdout, "tapestry.html") {
+			t.Errorf("warning leaked to stdout: %q", stdout)
+		}
+		if !strings.Contains(stderr, "has no tapestry.html") {
+			t.Errorf("want missing-tapestry warning on stderr, got %q", stderr)
+		}
+		if mark := reviewMark(t, st, "hub/fit"); mark == nil || mark.Note != "worth a look" {
+			t.Fatalf("mark = %+v, want review mark recorded despite warning", mark)
+		}
+	})
+
+	for _, companion := range []string{"tapestry.html", "artifact.html"} {
+		t.Run("silent when "+companion+" exists", func(t *testing.T) {
+			t.Parallel()
+			env := testEnv(t)
+			env.Set("SHUTTLE_HOST", "hub-host")
+			dir, st := newStore(t)
+			seedShuttleRole(t, st, "hub", felt.StatusActive, oneshot(), nil)
+			seedShuttleRole(t, st, "hub/fit", felt.StatusActive, localThread("hub"), nil)
+			f := mustRead(t, st, "hub/fit")
+			if err := os.WriteFile(filepath.Join(filepath.Dir(f.Path), companion), []byte("<html></html>"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			stdout, stderr, err := executeIn(t, env, dir, "close", "hub/fit", "--review", "worth a look", "--local")
+			if err != nil {
+				t.Fatalf("close --review: %v\nstdout=%s\nstderr=%s", err, stdout, stderr)
+			}
+			if strings.Contains(stderr, "tapestry.html") {
+				t.Errorf("unexpected tapestry warning on stderr: %q", stderr)
+			}
+		})
+	}
+
+	t.Run("silent inside daemon lifecycle call", func(t *testing.T) {
+		t.Parallel()
+		env := testEnv(t)
+		env.Set("SHUTTLE_HOST", "hub-host")
+		env.Set("SHUTTLE_DAEMON_CALL", "1")
+		dir, st := newStore(t)
+		seedShuttleRole(t, st, "hub", felt.StatusActive, oneshot(), nil)
+		seedShuttleRole(t, st, "hub/fit", felt.StatusActive, localThread("hub"), nil)
+
+		stdout, stderr, err := executeIn(t, env, dir, "close", "hub/fit", "--review", "worth a look", "--local")
+		if err != nil {
+			t.Fatalf("close --review: %v\nstdout=%s\nstderr=%s", err, stdout, stderr)
+		}
+		if strings.Contains(stdout+stderr, "tapestry.html") {
+			t.Errorf("unexpected warning in daemon call: stdout=%q stderr=%q", stdout, stderr)
+		}
+	})
+
+	t.Run("routed local close warns once on stderr and keeps stdout clean", func(t *testing.T) {
+		t.Parallel()
+		env := testEnv(t)
+		env.Set("SHUTTLE_HOST", "hub-host")
+		dir, st := newStore(t)
+		seedShuttleRole(t, st, "hub", felt.StatusActive, oneshot(), nil)
+		seedShuttleRole(t, st, "hub/fit", felt.StatusActive, localThread("hub"), nil)
+		serveDaemon(t, env, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/api/v1/lifecycle" {
+				http.NotFound(w, r)
+				return
+			}
+			_, _ = w.Write([]byte(`{"ok":true,"output":"closed hub/fit\n  marked for the human's review: worth a look\n"}`))
+		}))
+
+		stdout, stderr, err := executeIn(t, env, dir, "close", "hub/fit", "--review", "worth a look")
+		if err != nil {
+			t.Fatalf("routed close --review: %v\nstdout=%s\nstderr=%s", err, stdout, stderr)
+		}
+		if strings.Contains(stdout, "tapestry.html") {
+			t.Errorf("warning leaked to stdout: %q", stdout)
+		}
+		if count := strings.Count(stderr, "has no tapestry.html"); count != 1 {
+			t.Errorf("want 1 warning on stderr, got %d: %q", count, stderr)
+		}
+	})
+
+	t.Run("silent for remote-owned thread", func(t *testing.T) {
+		t.Parallel()
+		env := remoteLifecycleEnv(t)
+		dir, st := newStore(t)
+		block := threadBlock("hub")
+		block["host"] = "worker"
+		seedShuttleRole(t, st, "hub", felt.StatusActive, oneshot(), nil)
+		seedShuttleRole(t, st, "hub/fit", felt.StatusActive, block, nil)
+		serveDaemon(t, env, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/api/v1/lifecycle" {
+				http.NotFound(w, r)
+				return
+			}
+			_, _ = w.Write([]byte(`{"ok":true,"output":"closed hub/fit\n  marked for the human's review: worth a look\n"}`))
+		}))
+
+		stdout, stderr, err := executeIn(t, env, dir, "close", "hub/fit", "--review", "worth a look")
+		if err != nil {
+			t.Fatalf("remote close --review: %v\nstdout=%s\nstderr=%s", err, stdout, stderr)
+		}
+		if strings.Contains(stdout+stderr, "tapestry.html") {
+			t.Errorf("unexpected local warning for remote thread: stdout=%q stderr=%q", stdout, stderr)
+		}
+	})
+
+	t.Run("silent when host is empty", func(t *testing.T) {
+		t.Parallel()
+		env := testEnv(t)
+		dir, st := newStore(t)
+		block := threadBlock("hub")
+		block["host"] = ""
+		seedShuttleRole(t, st, "hub", felt.StatusActive, oneshot(), nil)
+		seedShuttleRole(t, st, "hub/fit", felt.StatusActive, block, nil)
+
+		stdout, stderr, err := executeIn(t, env, dir, "close", "hub/fit", "--review", "worth a look", "--local")
+		if err != nil {
+			t.Fatalf("close --review: %v\nstdout=%s\nstderr=%s", err, stdout, stderr)
+		}
+		if strings.Contains(stdout+stderr, "tapestry.html") {
+			t.Errorf("unexpected warning for unowned thread: stdout=%q stderr=%q", stdout, stderr)
+		}
+	})
 }

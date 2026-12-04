@@ -41,6 +41,14 @@ defmodule Shuttle.CLI do
   def run_lifecycle(verb, fiber_id, args \\ [], opts \\ []) do
     {felt_store, opts} = Keyword.pop(opts, :felt_store)
 
+    opts =
+      Keyword.update(
+        opts,
+        :env,
+        [{"SHUTTLE_DAEMON_CALL", "1"}],
+        &[{"SHUTTLE_DAEMON_CALL", "1"} | &1]
+      )
+
     run_in_store(felt_store, [verb, fiber_id] ++ args ++ local_flag(verb), opts)
   end
 
