@@ -1243,6 +1243,10 @@ func extractBodyRefs(body string, skip func(bodyRefSite) bool) []BodyRef {
 // rewrite returns a new spelling, leaving fragments, labels, link text and
 // code untouched. It reports whether anything changed.
 func RewriteBodyRefs(body string, rewrite func(target string) (string, bool)) (string, bool) {
+	return rewriteBodyRefsSkipping(body, nil, rewrite)
+}
+
+func rewriteBodyRefsSkipping(body string, skip func(bodyRefSite) bool, rewrite func(target string) (string, bool)) (string, bool) {
 	sites := bodyRefSites(body)
 	sort.Slice(sites, func(i, j int) bool { return sites[i].start < sites[j].start })
 	var b strings.Builder
@@ -1250,6 +1254,9 @@ func RewriteBodyRefs(body string, rewrite func(target string) (string, bool)) (s
 	changed := false
 	for _, site := range sites {
 		if site.start < pos {
+			continue
+		}
+		if skip != nil && skip(site) {
 			continue
 		}
 		next, ok := rewrite(site.ref.Target)
@@ -1280,11 +1287,25 @@ var urlSchemeRe = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*:`)
 // included. A #fragment or ?query, a title, the link text, and code
 // stay as written. It reports whether anything changed.
 func RewriteMarkdownPaths(body string, rewrite func(target string, ref *BodyRef) (string, bool)) (string, bool) {
+	out, changed, _ := rewriteMarkdownPathsTracking(body, func(target string, ref *BodyRef) (string, bool, bool) {
+		next, ok := rewrite(target, ref)
+		return next, ok, false
+	})
+	return out, changed
+}
+
+type byteSpan struct{ start, end int }
+
+// rewriteMarkdownPathsTracking is RewriteMarkdownPaths, also returning the
+// output byte spans of markdown link targets that rewrite marks as file links
+// so a subsequent RewriteBodyRefs pass can leave them untouched.
+func rewriteMarkdownPathsTracking(body string, rewrite func(target string, ref *BodyRef) (next string, changed bool, fileLink bool)) (string, bool, []byteSpan) {
 	if !strings.Contains(body, "](") {
-		return body, false
+		return body, false, nil
 	}
 	masked := maskCode(body)
 	var b strings.Builder
+	var fileSpans []byteSpan
 	pos := 0
 	changed := false
 	for _, m := range markdownLinks(masked) {
@@ -1303,21 +1324,26 @@ func RewriteMarkdownPaths(body string, rewrite func(target string, ref *BodyRef)
 		if parsed, ok := parseBodyRefTarget(destination, ""); ok {
 			ref = &parsed
 		}
-		next, ok := rewrite(target, ref)
-		if !ok || next == target {
-			continue
-		}
+		next, ok, fileLink := rewrite(target, ref)
 		start := m[2]
-		b.WriteString(body[pos:start])
-		b.WriteString(next)
-		pos = start + len(target)
-		changed = true
+		outStart := b.Len() + (start - pos)
+		writtenLen := len(target)
+		if ok && next != target {
+			b.WriteString(body[pos:start])
+			b.WriteString(next)
+			pos = start + len(target)
+			changed = true
+			writtenLen = len(next)
+		}
+		if fileLink {
+			fileSpans = append(fileSpans, byteSpan{start: outStart, end: outStart + writtenLen})
+		}
 	}
 	if !changed {
-		return body, false
+		return body, false, fileSpans
 	}
 	b.WriteString(body[pos:])
-	return b.String(), true
+	return b.String(), true, fileSpans
 }
 
 func (r BodyRef) String() string {

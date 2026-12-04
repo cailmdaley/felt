@@ -1270,7 +1270,7 @@ func planMoveRewrites(root string, all, sources []*Felt, external *ExternalRefs,
 		OldID: oldID, NewID: newID, ExternalRoot: external.Root(), ExternalPrefix: external.Prefix(), AbsentNeighbors: before.absent,
 		Existing: map[string]bool{}}
 	exists := func(linked string) bool {
-		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(linked))); err != nil {
+		if !isNonFiberDiskPath(filepath.Join(root, filepath.FromSlash(linked))) {
 			return false
 		}
 		context.Existing[linked] = true
@@ -1304,12 +1304,14 @@ func planMoveRewrites(root string, all, sources []*Felt, external *ExternalRefs,
 // Planning and the journaled write both call it, so a replay rewrites what the
 // plan saw.
 //
-// A markdown link is a link to a file unless it spells a fiber reference that
-// resolved before the move. A file link shaped like a fiber reference
-// (../x/Makefile) is carried when it lands inside the moved subtree, or when
-// the source moves and the link reaches an existing file or directory, so a
-// broken fiber link is not respelled as a path. File links are carried first,
-// against the body as written.
+// A relative markdown link that reaches an existing non-fiber file or
+// directory on disk (such as ../../paper when project/paper/ holds main.tex)
+// is a file link even when a fiber shares its basename, so it is carried with
+// file-link geometry and left out of RewriteBodyRefs. Otherwise, a markdown
+// link that spells a fiber reference resolving before the move is left to
+// RewriteBodyRefs, and an unresolved ref-shaped path is carried only when it
+// lands inside the moved subtree. File links are carried first, against the
+// body as written.
 func rewriteMovedFiber(f *Felt, before, after *scopedIDResolver, exists func(linked string) bool, sourceOld, sourceNew, sourceDir, oldID, newID string) bool {
 	rewrite := func(target string) (string, bool) {
 		return rewriteMovedRef(before, after, sourceOld, sourceNew, target, oldID, newID)
@@ -1325,24 +1327,34 @@ func rewriteMovedFiber(f *Felt, before, after *scopedIDResolver, exists func(lin
 		}
 		return next, true
 	})
-	body, filesChanged := RewriteMarkdownPaths(f.Body, func(target string, ref *BodyRef) (string, bool) {
+	body, filesChanged, fileSpans := rewriteMarkdownPathsTracking(f.Body, func(target string, ref *BodyRef) (string, bool, bool) {
 		if ref != nil {
-			if _, ok := before.ResolvePath(sourceOld, ref.Target); ok {
-				return "", false
-			}
 			linked := path.Join(sourceDir, target)
+			if exists(linked) {
+				next, changed := rewriteMovedFileLink(sourceDir, target, oldID, newID)
+				return next, changed, true
+			}
+			if _, ok := before.ResolvePath(sourceOld, ref.Target); ok {
+				return "", false, false
+			}
 			if _, inside := remapIDPrefix(linked, oldID, newID); !inside {
-				if sourceOld == sourceNew {
-					return "", false
-				}
-				if !exists(linked) {
-					return "", false
-				}
+				return "", false, false
 			}
 		}
-		return rewriteMovedFileLink(sourceDir, target, oldID, newID)
+		next, changed := rewriteMovedFileLink(sourceDir, target, oldID, newID)
+		return next, changed, false
 	})
-	body, bodyChanged := RewriteBodyRefs(body, rewrite)
+	body, bodyChanged := rewriteBodyRefsSkipping(body, func(site bodyRefSite) bool {
+		if site.markdownTarget == "" {
+			return false
+		}
+		for _, sp := range fileSpans {
+			if site.start >= sp.start && site.start < sp.end {
+				return true
+			}
+		}
+		return false
+	}, rewrite)
 	f.Body = body
 	return flowChanged || bodyChanged || filesChanged
 }

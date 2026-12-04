@@ -199,23 +199,34 @@ func (s *Storage) Check(felts []*Felt, strays ...StrayFiber) ([]CheckIssue, erro
 	return issues, nil
 }
 
-// isCompanionLink recognizes markdown targets relative to the source document.
-// A directory carrying its own fiber stays in the relationship checks.
-func (s *Storage) isCompanionLink(source *Felt, site bodyRefSite) bool {
-	if site.markdownTarget == "" {
-		return false
-	}
-	target := filepath.Join(filepath.Dir(s.Path(source.ID)), filepath.FromSlash(site.markdownTarget))
-	info, err := os.Stat(target)
+// isNonFiberDiskPath reports whether absPath exists on disk as a file or a
+// directory that is not itself a fiber directory (no <basename>.md inside it).
+func isNonFiberDiskPath(absPath string) bool {
+	info, err := os.Stat(absPath)
 	if err != nil {
 		return false
 	}
 	if info.IsDir() {
-		if _, err := os.Stat(filepath.Join(target, filepath.Base(target)+FileExt)); err == nil {
+		if _, err := os.Stat(filepath.Join(absPath, filepath.Base(absPath)+FileExt)); err == nil {
 			return false
 		}
 	}
 	return true
+}
+
+// isCompanionLink recognizes markdown targets relative to the source document
+// that resolve on disk to a file or a non-fiber directory. A directory carrying
+// its own fiber stays a fiber reference.
+func (s *Storage) isCompanionLink(source *Felt, site bodyRefSite) bool {
+	if site.markdownTarget == "" {
+		return false
+	}
+	docPath := source.Path
+	if docPath == "" {
+		docPath = s.Path(source.ID)
+	}
+	target := filepath.Join(filepath.Dir(docPath), filepath.FromSlash(site.markdownTarget))
+	return isNonFiberDiskPath(target)
 }
 
 func checkRelationshipIntegrity(felts []*Felt, external *ExternalRefs, strays []StrayFiber, absent map[string]int, neighborRoot string, skip func(*Felt, bodyRefSite) bool) []CheckIssue {

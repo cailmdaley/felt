@@ -727,3 +727,85 @@ func TestMoveSubtreeDecidesFileLinksBeforeTheMove(t *testing.T) {
 		t.Fatalf("b after move:\n%s\nwant:\n%s", got, want)
 	}
 }
+
+// Regression: a-file-link-named-like-a-fiber-moves-with-it.
+// A relative markdown link that reaches a non-fiber file or directory on disk
+// (project/paper/) stays a file link even when a fiber shares its basename:
+// moving or renaming fiber `paper` leaves [dir](../../paper) untouched, while
+// moving `x` carries [dir](../../paper) to keep pointing at project/paper/.
+func TestMoveSubtreeKeepsOnDiskFileLinkDistinctFromSameNamedFiber(t *testing.T) {
+	t.Parallel()
+	t.Run("rename and nest of same-named fiber leave file link untouched", func(t *testing.T) {
+		t.Parallel()
+		dir, s := newStore(t)
+		if err := os.MkdirAll(filepath.Join(dir, "paper"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "paper", "main.tex"), []byte("\\doc"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []string{"paper", "w"} {
+			writeFiberFile(t, s, id, fiber(strings.ToUpper(id), ""))
+		}
+		xBody := "[dir](../../paper) and [fib](../paper)"
+		writeFiberFile(t, s, "x", fiber("X", xBody))
+
+		// Citations of fiber `paper` count the fiber link, not the on-disk dir link.
+		cites, _, err := s.ScanRelationships("paper")
+		if err != nil {
+			t.Fatalf("ScanRelationships: %v", err)
+		}
+		if len(cites) != 1 || cites[0].SourceID != "x" {
+			t.Fatalf("citations = %+v, want 1 (only ../paper)", cites)
+		}
+
+		// Rename fiber `paper` -> `manuscript`: file link stays ../../paper, fiber link moves.
+		if _, err := s.MoveSubtree("paper", "manuscript"); err != nil {
+			t.Fatalf("rename paper -> manuscript: %v", err)
+		}
+		wantAfterRename := fiber("X", "[dir](../../paper) and [fib](../manuscript)")
+		if got := readFiberFile(t, s, "x"); got != wantAfterRename {
+			t.Fatalf("after rename:\n%s\nwant:\n%s", got, wantAfterRename)
+		}
+
+		// Rename back and nest `paper` under `w`: file link still stays ../../paper.
+		if _, err := s.MoveSubtree("manuscript", "paper"); err != nil {
+			t.Fatalf("rename manuscript -> paper: %v", err)
+		}
+		if _, err := s.MoveSubtree("paper", "w/paper"); err != nil {
+			t.Fatalf("nest paper -> w/paper: %v", err)
+		}
+		wantAfterNest := fiber("X", "[dir](../../paper) and [fib](../paper)")
+		// Note: `../paper` still resolves to `w/paper` by unique basename, so
+		// neither link needs rewriting; the key invariant is ../../paper stayed ../../paper.
+		if got := readFiberFile(t, s, "x"); got != wantAfterNest {
+			t.Fatalf("after nest:\n%s\nwant:\n%s", got, wantAfterNest)
+		}
+	})
+
+	t.Run("moving the citing fiber carries its on-disk dir link", func(t *testing.T) {
+		t.Parallel()
+		dir, s := newStore(t)
+		if err := os.MkdirAll(filepath.Join(dir, "paper"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "paper", "main.tex"), []byte("\\doc"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []string{"paper", "w"} {
+			writeFiberFile(t, s, id, fiber(strings.ToUpper(id), ""))
+		}
+		writeFiberFile(t, s, "x", fiber("X", "[dir](../../paper)"))
+
+		if _, err := s.MoveSubtree("x", "w/x"); err != nil {
+			t.Fatalf("nest x -> w/x: %v", err)
+		}
+		want := fiber("X", "[dir](../../../paper)")
+		if got := readFiberFile(t, s, "w/x"); got != want {
+			t.Fatalf("w/x after move:\n%s\nwant:\n%s", got, want)
+		}
+		if _, err := os.Stat(filepath.Join(s.root, "w", "x", filepath.FromSlash("../../../paper/main.tex"))); err != nil {
+			t.Fatalf("carried link does not reach project/paper/main.tex: %v", err)
+		}
+	})
+}
