@@ -17,6 +17,22 @@ defmodule Shuttle.Threads do
     end)
   end
 
+  @doc """
+  The constitution responsible for reviewing a thread's results: the nearest
+  strict active, non-archived ancestor in the same store, falling back to the
+  nearest non-archived ancestor (dormant review owner) when none is active.
+  """
+  def review_orchestrator(entry, entries) when is_list(entries),
+    do: review_orchestrator(entry, index(entries))
+
+  def review_orchestrator(entry, index) when is_map(index) do
+    lookup = fn path ->
+      Map.get(index, {store_key(entry), path}) || pinned_parent(entry, path, index)
+    end
+
+    nearest_review(Path.dirname(address(entry.fiber)), lookup, nil)
+  end
+
   # A thread may be the only document in its owner's store. Its creation
   # reference supplies lineage until the parent's owner feed is available.
   defp pinned_parent(entry, path, index) do
@@ -55,12 +71,13 @@ defmodule Shuttle.Threads do
         unresolved_parent(entry, ref)
 
       _ ->
-        case orchestrator(entry, index) do
+        case review_orchestrator(entry, index) do
           nil ->
             nil
 
           parent ->
-            if get_in(parent.fiber, ["shuttle", "host"]) == own_host,
+            if get_in(parent.fiber, ["shuttle", "host"]) == own_host and
+                 active_orchestrator?(parent.fiber),
               do: parent,
               else: Map.put(parent, :unresolved_parent, true)
         end
@@ -136,11 +153,34 @@ defmodule Shuttle.Threads do
       else: nearest(Path.dirname(path), lookup)
   end
 
+  defp nearest_review(".", _lookup, fallback), do: fallback
+  defp nearest_review("/", _lookup, fallback), do: fallback
+
+  defp nearest_review(path, lookup, fallback) do
+    entry = lookup.(path)
+
+    cond do
+      entry && active_orchestrator?(field(entry, :fiber)) ->
+        entry
+
+      entry && orchestrates?(field(entry, :fiber)) ->
+        nearest_review(Path.dirname(path), lookup, fallback || entry)
+
+      true ->
+        nearest_review(Path.dirname(path), lookup, fallback)
+    end
+  end
+
   # An archived constitution's work is over: its threads report past it.
   defp orchestrates?(fiber),
     do:
       is_map(fiber["shuttle"]) and
         not (fiber["status"] == "closed" and is_boolean(fiber["tempered"]))
+
+  # A constitution able to act on thread results now: active (including active
+  # standing schedules between ticks and active seats), not archived.
+  defp active_orchestrator?(fiber),
+    do: orchestrates?(fiber) and fiber["status"] == "active"
 
   def address(fiber), do: fiber["slug"] || fiber["id"]
 
@@ -324,19 +364,23 @@ defmodule Shuttle.Threads do
   @doc "The current containment relation in fresh, resumed and standing dispatch prompts."
   def prompt(fiber_id, opts) do
     parent =
-      nearest(Path.dirname(fiber_id), fn path ->
-        with {:ok, output} <-
-               Shuttle.CLI.run_in_store(
-                 opts[:felt_store],
-                 ["show", path, "--json"],
-                 Keyword.merge([stderr_to_stdout: false], Keyword.take(opts, [:runner]))
-               ),
-             {:ok, %{"shuttle" => block} = fiber} when is_map(block) <- Jason.decode(output) do
-          %{fiber: fiber}
-        else
-          _ -> nil
-        end
-      end)
+      nearest_review(
+        Path.dirname(fiber_id),
+        fn path ->
+          with {:ok, output} <-
+                 Shuttle.CLI.run_in_store(
+                   opts[:felt_store],
+                   ["show", path, "--json"],
+                   Keyword.merge([stderr_to_stdout: false], Keyword.take(opts, [:runner]))
+                 ),
+               {:ok, %{"shuttle" => block} = fiber} when is_map(block) <- Jason.decode(output) do
+            %{fiber: fiber}
+          else
+            _ -> nil
+          end
+        end,
+        nil
+      )
 
     parent =
       case opts[:threads] do
@@ -351,10 +395,11 @@ defmodule Shuttle.Threads do
             child ->
               case get_in(child.fiber, ["shuttle", "thread_parent"]) do
                 %{"uid" => uid, "host" => host} ->
-                  lineage_parent(uid, host, entries, opts[:felt_store])
+                  lineage_parent(uid, host, entries, opts[:felt_store]) ||
+                    review_orchestrator(child, entries) || parent
 
                 _ ->
-                  orchestrator(child, entries) || parent
+                  review_orchestrator(child, entries) || parent
               end
           end
 
@@ -368,7 +413,7 @@ defmodule Shuttle.Threads do
                {:ok, fiber} <- FiberDocuments.decode(output),
                %{"uid" => uid, "host" => host} <-
                  get_in(fiber, ["shuttle", "thread_parent"]) do
-            lineage_parent(uid, host, [], opts[:felt_store])
+            lineage_parent(uid, host, [], opts[:felt_store]) || parent
           else
             _ -> parent
           end
@@ -417,12 +462,12 @@ defmodule Shuttle.Threads do
 
   @doc """
   The `## Threads` block for an orchestrator's launch prompt: counts for its
-  direct threads in board order, then the Blocked, Waiting and To review inbox.
-  Threads For the human are counted but not listed: they wait on the human.
-  `live` and `reachable` are as `tree/5` takes them.
+  descendant threads at every depth in board order, then the Blocked, Waiting
+  and To review inbox. Threads For the human are counted but not listed: they
+  wait on the human. `live` and `reachable` are as `tree/5` takes them.
   """
   def roster(fiber_id, felt_store, entries, live, reachable \\ nil) do
-    case tree(fiber_id, felt_store, entries, live, reachable) do
+    case tree(fiber_id, felt_store, entries, live, reachable) |> flatten_tree() do
       [] ->
         ""
 
@@ -488,6 +533,12 @@ defmodule Shuttle.Threads do
 
         Enum.join([summary | inbox], "\n")
     end
+  end
+
+  defp flatten_tree(nodes) do
+    Enum.flat_map(nodes, fn node ->
+      [node | flatten_tree(node["threads"] || [])]
+    end)
   end
 
   defp relative_id(parent, id), do: String.replace_prefix(id, parent <> "/", "")
@@ -705,48 +756,59 @@ defmodule Shuttle.Threads do
   end
 
   # The orchestrator answering for `uid`, read from its owner (the owner feed's
-  # host before `host`), past archived ancestors.
+  # host before `host`): the nearest active, non-archived ancestor, falling back
+  # to the nearest non-archived ancestor when none is active.
   defp authoritative_orchestrator(uid, host, entries, stores) do
     with {:ok, anchor} <-
            fetch_authoritative(uid, owner_feed_host(uid, entries) || host, stores, []) do
-      resolve_orchestrator(anchor, entries, stores, MapSet.new())
+      resolve_orchestrator(anchor, entries, stores, MapSet.new(), nil)
     end
   end
 
-  defp resolve_orchestrator(entry, entries, stores, seen) do
+  defp resolve_orchestrator(entry, entries, stores, seen, fallback) do
     uid = entry.fiber["uid"]
 
     cond do
       not is_binary(uid) or MapSet.member?(seen, uid) ->
-        {:error, :parent_cycle}
+        if fallback, do: {:ok, fallback}, else: {:error, :parent_cycle}
 
-      orchestrates?(entry.fiber) ->
+      active_orchestrator?(entry.fiber) ->
         {:ok, entry}
 
       true ->
+        fallback = if orchestrates?(entry.fiber), do: fallback || entry, else: fallback
         ref = get_in(entry.fiber, ["shuttle", "thread_parent"])
         seen = MapSet.put(seen, uid)
 
-        case ref do
-          %{"uid" => parent_uid, "host" => host} ->
-            with {:ok, parent} <-
-                   fetch_authoritative(
-                     parent_uid,
-                     owner_feed_host(parent_uid, entries) || host,
-                     stores,
-                     []
-                   ),
-                 do: resolve_orchestrator(parent, entries, stores, seen)
+        up =
+          case ref do
+            %{"uid" => parent_uid, "host" => host} ->
+              with {:ok, parent} <-
+                     fetch_authoritative(
+                       parent_uid,
+                       owner_feed_host(parent_uid, entries) || host,
+                       stores,
+                       []
+                     ),
+                   do: resolve_orchestrator(parent, entries, stores, seen, fallback)
 
-          _ ->
-            resolve_path_ancestor(entry, entries, stores, seen)
+            _ ->
+              resolve_path_ancestor(entry, entries, stores, seen, fallback)
+          end
+
+        case up do
+          {:ok, resolved} -> {:ok, resolved}
+          {:error, :parent_missing} when not is_nil(fallback) -> {:ok, fallback}
+          error -> error
         end
     end
   end
 
-  # A thread without `thread_parent` answers to the nearest Shuttle-managed
-  # fiber above it on its path.
-  defp resolve_path_ancestor(entry, entries, stores, seen) do
+  # A thread without `thread_parent` answers to the nearest active Shuttle-managed
+  # fiber above it on its path, else the nearest non-archived ancestor.
+  defp resolve_path_ancestor(entry, entries, stores, seen, fallback) do
+    host = get_in(entry.fiber, ["shuttle", "host"])
+
     entry.fiber
     |> address()
     |> Path.dirname()
@@ -756,15 +818,19 @@ defmodule Shuttle.Threads do
         {:halt, {:error, :parent_missing}}
 
       path, _acc ->
-        case fetch_address(get_in(entry.fiber, ["shuttle", "host"]), path, stores) do
+        case fetch_address(host, path, stores) do
           {:ok, %{fiber: %{"shuttle" => shuttle}} = ancestor} when is_map(shuttle) ->
-            case resolve_orchestrator(ancestor, entries, stores, seen) do
+            case resolve_orchestrator(ancestor, entries, stores, seen, fallback) do
               {:ok, resolved} -> {:halt, {:ok, resolved}}
-              _ -> {:cont, {:error, :parent_missing}}
+              {:error, :parent_missing} -> {:cont, {:error, :parent_missing}}
+              error -> {:halt, error}
             end
 
-          _ ->
+          {:error, :parent_missing} ->
             {:cont, {:error, :parent_missing}}
+
+          error ->
+            {:halt, error}
         end
     end)
   end
@@ -776,19 +842,37 @@ defmodule Shuttle.Threads do
         _ -> {:error, :parent_missing}
       end
     else
-      with {:remote, remote} <- OriginRouter.route_host(host),
-           {:forwarded, 200, _, body} <-
-             OriginRouter.forward_get(remote, "/api/v1/fibers/" <> URI.encode(address), %{
-               "routed" => "1"
-             }),
-           {:ok, %{"fibers" => [%{"fiber" => %{"uid" => uid} = fiber} = row]}} <-
-             Jason.decode(body) do
-        entry = %{fiber: fiber, felt_store: row["felt_store"], path: row["path"]}
-        current = get_in(fiber, ["shuttle", "host"])
+      case OriginRouter.route_host(host) do
+        {:remote, remote} ->
+          case OriginRouter.forward_get(remote, "/api/v1/fibers/" <> URI.encode(address), %{
+                 "routed" => "1"
+               }) do
+            {:forwarded, 200, _, body} ->
+              case Jason.decode(body) do
+                {:ok, %{"fibers" => [%{"fiber" => %{"uid" => uid} = fiber} = row]}} ->
+                  entry = %{fiber: fiber, felt_store: row["felt_store"], path: row["path"]}
+                  current = get_in(fiber, ["shuttle", "host"])
 
-        if current == host,
-          do: {:ok, entry},
-          else: fetch_authoritative(uid, current, stores, [host])
+                  if current == host,
+                    do: {:ok, entry},
+                    else: fetch_authoritative(uid, current, stores, [host])
+
+                {:ok, %{"fibers" => []}} ->
+                  {:error, :parent_missing}
+
+                other ->
+                  {:error, {:parent_unavailable, other}}
+              end
+
+            {:forwarded, 404, _, _} ->
+              {:error, :parent_missing}
+
+            other ->
+              {:error, {:parent_unavailable, other}}
+          end
+
+        other ->
+          {:error, {:parent_unavailable, other}}
       end
     end
   end

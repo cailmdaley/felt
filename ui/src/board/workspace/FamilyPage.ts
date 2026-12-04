@@ -1,6 +1,6 @@
 import { announce } from '@ui-sdk/core'
 import type { KanbanCard } from '../KanbanTypes.js'
-import { ATTENTION_ORDER, attentionOf, lastActive, quietWord, wantOf, type Want, type Waits } from '../attention.js'
+import { attentionOf, lastActive, quietWord, wantOf, type Want, type Waits } from '../attention.js'
 import type { MapFeeds, MapFile } from '../family/model.js'
 import { htmlEl as el } from '../family/drawing.js'
 import { bindDrawnPage } from '../FileViewerPanel.js'
@@ -190,11 +190,11 @@ export class FamilyPage {
     this.card = card; this.index = index
     if (!this.awake) return
     this.feeds.refresh()
-    const current = index.card(card), children = index.children(current), above = this.ancestors()
+    const current = index.card(card), subtree = index.subtree(current), above = this.ancestors()
     const said = this.feeds.said(current), waits = this.feeds.waits()
-    // What each of them wants and whether it works: a grandchild's worker starting unfolds the thread above it.
-    const wants = [current, ...above, ...index.subtree(current)].map(card => [wantOf(card, waits), attentionOf(card, waits)])
-    const signature = JSON.stringify([Math.floor(now / 60_000), current, above, children, said, [...above, ...index.subtree(current)].map(card => this.feeds.said(card)), wants, this.feeds.files(current).map(file => [file.key, file.at, file.unread])])
+    // What each of them wants, whether it works, and its column: any descendant changing state updates the tree.
+    const wants = [current, ...above, ...subtree].map(card => [wantOf(card, waits), attentionOf(card, waits), card.column])
+    const signature = JSON.stringify([Math.floor(now / 60_000), current, above, subtree, said, [...above, ...subtree].map(card => this.feeds.said(card)), wants, this.feeds.files(current).map(file => [file.key, file.at, file.unread])])
     if (signature === this.signature) return
     this.signature = signature
     this.paint(current, now)
@@ -276,13 +276,41 @@ export class FamilyPage {
    */
   private paint(card: KanbanCard, now: number): void {
     const above = this.ancestors(), index = this.index!, waits = this.feeds.waits()
-    // A thread with a wait or active worker anywhere below it surfaces those descendants beneath it.
-    const threads = index.children(card).map(child => {
-      const subtree = index.subtree(child), own = attentionOf(child, waits)
-      const below = subtree.filter(each => wantOf(each, waits) || attentionOf(each, waits) === 'working')
-      const moving = own === 'waiting' || below.some(each => wantOf(each, waits)) ? 'waiting' : own === 'working' || subtree.some(each => attentionOf(each, waits) === 'working') ? 'working' : 'quiet'
-      return { child, below, moving, rank: ATTENTION_ORDER.indexOf(moving) }
-    }).sort((a, b) => a.rank - b.rank || lastActive(b.child) - lastActive(a.child))
+    // A thread in play (waiting, working, armed, or awaiting orchestrator review) surfaces at every depth,
+    // carrying its quiet ancestors as context without turning orchestratorReview into a human obligation.
+    const rankOf = (each: KanbanCard): number => {
+      const attention = attentionOf(each, waits)
+      if (attention === 'waiting') return 0
+      if (attention === 'working') return 1
+      if (each.column === 'orchestratorReview' || each.column === 'inFlight') return 2
+      return 3
+    }
+    interface Branch {
+      card: KanbanCard
+      depth: number
+      rank: number
+      shown: boolean
+      children: Branch[]
+    }
+    const build = (each: KanbanCard, depth: number): Branch => {
+      const ownRank = rankOf(each)
+      const children = index.children(each).map(kid => build(kid, depth + 1))
+        .sort((a, b) => a.rank - b.rank || lastActive(b.card) - lastActive(a.card))
+      const rank = children.reduce((best, kid) => Math.min(best, kid.rank), ownRank)
+      const shown = ownRank < 3 || children.some(kid => kid.shown)
+      return { card: each, depth, rank, shown, children }
+    }
+    const branches = index.children(card).map(child => build(child, 0))
+      .sort((a, b) => a.rank - b.rank || lastActive(b.card) - lastActive(a.card))
+    const countTucked = (list: readonly Branch[]): number =>
+      list.reduce((sum, node) => sum + (node.shown ? 0 : 1) + countTucked(node.children), 0)
+    const tuckedCount = countTucked(branches)
+    if (!tuckedCount) this.quietShown = false
+    const flatten = (node: Branch): Branch[] => {
+      if (!this.quietShown && !node.shown) return []
+      return [node, ...node.children.flatMap(flatten)]
+    }
+    const drawn = this.quietShown ? branches : branches.filter(node => node.shown)
     const quietHeld = document.activeElement === this.quiet
     const focused = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.ov-ancestor, .ov-thread')
     const held = focused && this.el.contains(focused) ? `${focused.className}:${focused.dataset.fiber}` : undefined
@@ -290,20 +318,20 @@ export class FamilyPage {
     this.paintHead(card, now)
     this.paintSaid(card, now)
     this.paintFiles(card)
-    // A quiet thread with nothing waiting or working below it stands behind the quiet control.
-    const tucked = threads.filter(({ moving }) => moving === 'quiet')
-    if (!tucked.length) this.quietShown = false
-    const drawn = this.quietShown ? threads : threads.filter(thread => !tucked.includes(thread))
-    this.quiet.textContent = this.quietShown ? 'hide quiet' : `${tucked.length} quiet`
+    this.quiet.textContent = this.quietShown ? 'hide quiet' : `${tuckedCount} quiet`
     this.quiet.setAttribute('aria-expanded', String(this.quietShown))
     const more = el('li', 'ov-more')
     more.append(this.quiet)
-    this.threads.replaceChildren(...drawn.map(({ child, below }) => {
+    this.threads.replaceChildren(...drawn.map(branch => {
       const item = el('li')
-      item.append(this.opener(child, 'ov-thread', now, waits), ...below.map(deep => this.opener(deep, 'ov-thread ov-deep', now, waits)))
+      item.append(...flatten(branch).map(node => {
+        const row = this.opener(node.card, node.depth > 0 ? 'ov-thread ov-deep' : 'ov-thread', now, waits)
+        if (node.depth > 0) row.style.setProperty('--ov-depth', String(node.depth))
+        return row
+      }))
       return item
-    }), ...tucked.length ? [more] : [])
-    this.threads.hidden = !threads.length
+    }), ...tuckedCount ? [more] : [])
+    this.threads.hidden = !branches.length
     if (quietHeld && this.quiet.isConnected) this.quiet.focus({ preventScroll: true })
     if (held) [...this.el.querySelectorAll<HTMLElement>('.ov-ancestor, .ov-thread')].find(row => `${row.className}:${row.dataset.fiber}` === held)?.focus({ preventScroll: true })
     this.inkLater()

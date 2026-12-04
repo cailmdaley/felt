@@ -22,9 +22,9 @@ export interface PostParts {
 /** Lines of one thread closer together than this group under one head. */
 export const GROUP_MS = 5 * 60_000
 
-/** What a line asks of the human, when it asks anything: a question, a close (for review, or closed) or a block. A post or a send says nothing the stream does not. */
+/** What a line asks of the human, when it asks anything: a question, a close (for review while waiting, else closed) or a block. A post or a send says nothing the stream does not. */
 export const kindWord = (item: Item): string =>
-  item.kind === 'close' ? threadState(item.card) === 'to-review' ? 'for review' : 'closed' : { ask: 'asks', post: '', file: '', blocked: 'blocked' }[item.kind]
+  item.kind === 'close' ? item.waiting && threadState(item.card) === 'to-review' ? 'for review' : 'closed' : { ask: 'asks', post: '', file: '', blocked: 'blocked' }[item.kind]
 
 /** Whether `item` follows `before` in its group: the same thread less than {@link GROUP_MS} later, asking nothing a head would have to say. */
 export const groups = (before: Item | undefined, item: Item): boolean =>

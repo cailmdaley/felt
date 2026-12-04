@@ -254,9 +254,11 @@ const LINES: Readonly<Record<string, Item['kind']>> = { asked: 'ask', post: 'pos
 
 /**
  * A channel's stream, oldest first. Its items are the posts, questions and
- * closes addressed to the human (each carrying the files it attached) and the
- * files sent to the human on their own, every send a line and a worker's
- * sends close together one item. A post, question or close waits
+ * closes addressed to the human (each carrying the files it attached),
+ * published internal posts and substantive closes from any depth in the
+ * channel (shown calm with `waiting: false`, carrying their attached files),
+ * and the files sent to the human on their own, every send a line and a
+ * worker's sends close together one item. A post, question or close waits
  * when the board says it does (`waits`); a member that waits with no such
  * line drawn (an open question, a harness prompt, a turn that could not
  * start, a close for the human's review) is its own waiting item. Every item
@@ -314,17 +316,32 @@ export function composeStream(input: {
   for (const record of records) {
     const card = record.fiber ? named.get(record.fiber) : undefined
     if (!card || record.timestamp < reach) continue
-    const files = attached(record), kind = LINES[record.kind]
+    const kind = LINES[record.kind]
     if (record.kind === 'handed_off') event(card, record.timestamp, 'tick', record.id)
     if (record.kind === 'closed') event(card, record.timestamp, 'close', record.id, record.verdict)
     if (record.kind === 'rested') event(card, record.timestamp, 'rest', record.id)
     if (record.kind === 'run_tempered') event(card, record.timestamp, 'temper', record.id)
-    if (kind && toPerson(record.to)) {
-      const text = record.text?.trim() ?? ''
+    if (!kind) continue
+    const text = record.text?.trim() ?? ''
+    const hasFiles = (record.files?.length ?? 0) > 0
+    if (toPerson(record.to)) {
+      const attachedFiles = attached(record)
       // A line waits as what its card wants of the human: an open ask stands before a post it made since.
       const want = wantOf(card, waits)
       const waiting = want?.line?.id === record.id
-      say({ kind, id: record.id, card, at: record.timestamp, arrived: arrived(record), text: kind === 'close' && text === card.outcome?.trim() ? '' : text, files, waiting, ...waiting && clearable(want) ? { clears: fiberOf(card) } : {} })
+      const displayText = kind === 'close' && text === card.outcome?.trim() ? '' : text
+      // If a human-addressed close duplicates the immediately preceding internal close's exact text, replace it while keeping any files.
+      const list = items.get(fiberOf(card))
+      const prev = kind === 'close' ? list?.at(-1) : undefined
+      if (prev && prev.kind === 'close' && !prev.waiting && text !== '' && prev.text === text) {
+        list!.pop()
+        say({ kind, id: record.id, card, at: record.timestamp, arrived: arrived(record), text: displayText, files: [...prev.files, ...attachedFiles], waiting, ...waiting && clearable(want) ? { clears: fiberOf(card) } : {} })
+      } else {
+        say({ kind, id: record.id, card, at: record.timestamp, arrived: arrived(record), text: displayText, files: attachedFiles, waiting, ...waiting && clearable(want) ? { clears: fiberOf(card) } : {} })
+      }
+    } else if ((kind === 'post' || (kind === 'close' && !record.verdict)) && (text || hasFiles)) {
+      const attachedFiles = attached(record)
+      say({ kind, id: record.id, card, at: record.timestamp, arrived: arrived(record), text, files: attachedFiles, waiting: false })
     }
   }
   for (const card of channel.everyone) {

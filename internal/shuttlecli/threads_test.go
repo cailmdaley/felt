@@ -35,7 +35,7 @@ func threadsDaemon(t *testing.T, paths *[]string) *httptest.Server {
 	return server
 }
 
-func TestThreadsGroupsDirectThreadsByState(t *testing.T) {
+func TestThreadsGroupsFullDepthByState(t *testing.T) {
 	t.Parallel()
 	env := testEnv(t)
 	dir, _ := newStore(t)
@@ -54,6 +54,9 @@ Waiting
 To review
   hub/a  To review  A: Found it. (1 thread)
 
+Working
+  hub/a/deep  Working  Deep
+
 Armed
   hub/e  Armed · host unreachable  E
   hub/f  Armed  F
@@ -61,7 +64,7 @@ Armed
 Draft
   hub/d  Draft  D
 
-(1 archived; --all to show)
+(2 archived; --all to show)
 `
 	if out != want {
 		t.Fatalf("got\n%s\nwant\n%s", out, want)
@@ -71,7 +74,7 @@ Draft
 	if err != nil {
 		t.Fatalf("%v %s", err, all)
 	}
-	for _, line := range []string{"\n      hub/a/deep  Working  Deep\n", "\nArchived\n  hub/b  Archived  B\n", "\n      hub/d/x  Archived  X\n"} {
+	for _, line := range []string{"\n  hub/a/deep  Working  Deep\n", "\nArchived\n  hub/b  Archived  B\n  hub/d/x  Archived  X\n"} {
 		if !strings.Contains(all, line) {
 			t.Fatalf("--all lacks %q:\n%s", line, all)
 		}
@@ -103,11 +106,8 @@ func TestThreadsJSONCarriesColumnsAndCounts(t *testing.T) {
 	ids := []string{}
 	for _, r := range got.Threads {
 		ids = append(ids, r.ID+"="+r.Column)
-		if len(r.Threads) > 0 {
-			t.Fatalf("deeper levels without --all: %+v", r)
-		}
 	}
-	if got.FiberID != "hub" || got.Archived != 1 || strings.Join(ids, ",") != "hub/c=in_flight,hub/a=awaiting_review,hub/e=in_flight,hub/f=in_flight,hub/d=drafts" || got.Threads[1].Unfinished != 1 || !got.Threads[2].HostUnreachable || got.Threads[3].HostUnreachable {
+	if got.FiberID != "hub" || got.Archived != 2 || strings.Join(ids, ",") != "hub/c=in_flight,hub/a=awaiting_review,hub/a/deep=in_flight,hub/e=in_flight,hub/f=in_flight,hub/d=drafts" || got.Threads[1].Unfinished != 1 || !got.Threads[3].HostUnreachable || got.Threads[4].HostUnreachable {
 		t.Fatalf("unexpected %s", out)
 	}
 }
@@ -174,6 +174,7 @@ func TestThreadsCountWhatWaitsForANextWorker(t *testing.T) {
 
 Draft
   hub/m  Draft  M (1 thread; 2 waiting for its next worker)
+  hub/m/x  Draft  X
   hub/n  Draft  N
 `
 	if out != want {
@@ -191,7 +192,7 @@ Draft
 	if err := json.Unmarshal([]byte(out), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.PendingResults != 3 || got.Threads[0].PendingResults != 2 || got.Threads[1].PendingResults != 0 {
+	if got.PendingResults != 3 || got.Threads[0].PendingResults != 2 || got.Threads[1].ID != "hub/m/x" || got.Threads[2].PendingResults != 0 {
 		t.Fatalf("unexpected %s", out)
 	}
 }
@@ -202,7 +203,7 @@ func TestThreadsCarriesOwnerDispatchError(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"id":"hub/failure","state":"Blocked","dispatch_error":"systemError: native_thread_unverified","threads":[]}`), &node); err != nil {
 		t.Fatal(err)
 	}
-	row := toThreadRow(node, false)
+	row := toThreadRow(node)
 	if got := row.stateLabel(); got != "Blocked · systemError: native_thread_unverified" {
 		t.Fatal(got)
 	}

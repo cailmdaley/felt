@@ -86,14 +86,13 @@ func (a *app) threadsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "threads <fiber>",
 		Short: "A constitution's threads, grouped by state",
-		Long: `Lists the threads of a constitution: the constitutions nested under it, as
-the orchestrator's launch prompt and the board's thread rail see them. Direct
-threads are grouped Blocked, Waiting, To review, For the human, Working, Armed,
-Draft, Resting; each row gives
-the thread's id, state, name and the first sentence of its outcome, and the
-number of unfinished threads below it. A thread resting until something
-(shuttle rest --until) reads "⏸ until <name>". Archived threads (a tempered or
-discarded verdict) are a count.
+		Long: `Lists the threads of a constitution: every constitution nested under it to full
+depth, as the orchestrator's launch prompt and the board's thread view see them.
+Non-archived descendants are grouped Blocked, Waiting, To review, For the human,
+Working, Armed, Draft, Resting; each row gives the thread's id, state, name and
+the first sentence of its outcome, and the number of unfinished threads below it.
+A thread resting until something (shuttle rest --until) reads "⏸ until <name>".
+Archived threads (a tempered or discarded verdict) are a count.
 
 To review is the orchestrator's own backlog: closed threads without a verdict.
 Read each against its Desired State, then temper it (shuttle close <thread>
@@ -101,8 +100,7 @@ Read each against its Desired State, then temper it (shuttle close <thread>
 (shuttle close <thread> --review "<why>"). For the human are the threads
 so marked, waiting on the human's verdict.
 
---all adds the archived threads as their own group and every deeper level,
-indented under its orchestrator in containment order.
+--all adds the archived threads as their own group.
 
 The roster comes from this host's daemon (GET /api/v1/threads/<id>), which
 classifies threads by the board's rules using each owner's feed. A local copy
@@ -146,7 +144,7 @@ board column and pending_results.`,
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&all, "all", false, "Also list archived threads and every deeper level")
+	cmd.Flags().BoolVar(&all, "all", false, "Also list archived threads")
 	return cmd
 }
 
@@ -195,23 +193,40 @@ func (a *app) fetchThreads(id string) (*threadTree, error) {
 	return &tree, nil
 }
 
-// threadRows orders the direct threads by state, Blocked first (the daemon
+// flattenThreads collects every descendant thread to full depth in containment
+// pre-order so state grouping and archived counting cover the whole subtree.
+func flattenThreads(nodes []ThreadNode) []ThreadNode {
+	var flat []ThreadNode
+	var walk func([]ThreadNode)
+	walk = func(list []ThreadNode) {
+		for _, n := range list {
+			flat = append(flat, n)
+			if len(n.Threads) > 0 {
+				walk(n.Threads)
+			}
+		}
+	}
+	walk(nodes)
+	return flat
+}
+
+// threadRows orders all descendant threads by state, Blocked first (the daemon
 // serves each level in address order, which a stable sort keeps within a
-// state), and counts the archived ones. A state this build does not name
-// follows the named ones, so a newer daemon's rows are never dropped. Under
-// --all the archived stay, and every row carries its own threads in
-// containment order.
+// state), and counts the archived ones at every depth. A state this build does
+// not name follows the named ones, so a newer daemon's rows are never dropped.
+// Under --all the archived stay as their own group.
 func threadRows(nodes []ThreadNode, all bool) ([]threadRow, int) {
-	rows := make([]threadRow, 0, len(nodes))
+	flat := flattenThreads(nodes)
+	rows := make([]threadRow, 0, len(flat))
 	archived := 0
 	states := append([]string(nil), threadStates...)
-	for _, n := range nodes {
+	for _, n := range flat {
 		if !slices.Contains(states, n.State) {
 			states = append(states, n.State)
 		}
 	}
 	for _, state := range states {
-		for _, n := range nodes {
+		for _, n := range flat {
 			if n.State != state {
 				continue
 			}
@@ -221,20 +236,14 @@ func threadRows(nodes []ThreadNode, all bool) ([]threadRow, int) {
 					continue
 				}
 			}
-			rows = append(rows, toThreadRow(n, all))
+			rows = append(rows, toThreadRow(n))
 		}
 	}
 	return rows, archived
 }
 
-func toThreadRow(n ThreadNode, all bool) threadRow {
-	row := threadRow{ID: n.ID, UID: n.UID, Name: n.Name, Host: n.Host, Column: n.Column, State: n.State, HostUnreachable: n.HostUnreachable, Stale: n.Stale, OwnerCacheState: n.OwnerCacheState, Outcome: n.Outcome, DispatchError: n.DispatchError, Hold: n.Hold, BlockedOn: n.BlockedOn, Until: shuttleNonEmpty(n.Until, n.BlockedOn), Unfinished: unfinishedThreads(n.Threads), PendingResults: n.PendingResults}
-	if all {
-		for _, child := range n.Threads {
-			row.Threads = append(row.Threads, toThreadRow(child, true))
-		}
-	}
-	return row
+func toThreadRow(n ThreadNode) threadRow {
+	return threadRow{ID: n.ID, UID: n.UID, Name: n.Name, Host: n.Host, Column: n.Column, State: n.State, HostUnreachable: n.HostUnreachable, Stale: n.Stale, OwnerCacheState: n.OwnerCacheState, Outcome: n.Outcome, DispatchError: n.DispatchError, Hold: n.Hold, BlockedOn: n.BlockedOn, Until: shuttleNonEmpty(n.Until, n.BlockedOn), Unfinished: unfinishedThreads(n.Threads), PendingResults: n.PendingResults}
 }
 
 // nameBlockers names, from this host's store, what each thread waits for when

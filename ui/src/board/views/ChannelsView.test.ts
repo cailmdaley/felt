@@ -92,7 +92,8 @@ const shown = (host: HTMLElement) => host.querySelector('.kbn-ch-name')?.textCon
 const stream = (host: HTMLElement) => [...host.querySelectorAll<HTMLElement>('.kbn-ch-stream > li[data-slug]')].map(el => el.dataset.what
   ? [el.dataset.slug, el.dataset.what]
   : [el.dataset.slug, el.dataset.kind, el.hasAttribute('data-waiting')])
-const item = (host: HTMLElement, who: string) => [...host.querySelectorAll<HTMLElement>('.kbn-ch-item')].find(el => el.dataset.slug === who)!
+const item = (host: HTMLElement, who: string, kind?: string) =>
+  [...host.querySelectorAll<HTMLElement>('.kbn-ch-item')].find(el => el.dataset.slug === who && (!kind || el.dataset.kind === kind))!
 
 /** The rail settles: a trackpad's pause, then its motion's frames. */
 const settled = () => new Promise(resolve => setTimeout(resolve, 600))
@@ -112,14 +113,14 @@ it('lists the recent channels, the newest wait first, and reads a channel as wha
   expect(host.querySelector('[data-channel="channel:cmbx"]')!.hasAttribute('data-waiting')).toBe(true)
   expect(families).toContain('C')
   expect(shown(host)).toBe('cmbx')
-  // Posts and the human's lines stay out; the expert's files are one item on its line, the mask's ask waits, the beam's hand-off is a tick.
-  expect(stream(host)).toStrictEqual([['tsz', 'start'], ['mask', 'ask', true], ['tsz', 'file', false], ['beam', 'tick']])
+  // Human's own lines stay out; internal posts render calm, the expert's files are one item on its line, the mask's ask waits, the beam's hand-off is a tick.
+  expect(stream(host)).toStrictEqual([['tsz', 'start'], ['tsz', 'post', false], ['mask', 'ask', true], ['tsz', 'file', false], ['beam', 'tick']])
   expect(item(host, 'mask').querySelector('.kbn-ch-item-text strong')?.textContent).toBe('5σ')
   expect(item(host, 'mask').querySelector('.kbn-ch-kind')?.textContent).toBe('asks')
   // Its files are previews in one sideways row below its words, every kind of file alike.
-  const files = item(host, 'tsz').querySelectorAll('.kbn-ch-previews .uf-row > .uf-card')
-  expect([[...files].map(file => file.getAttribute('aria-label')), item(host, 'tsz').querySelector('.kbn-ch-previews .uf')!.hasAttribute('data-several')]).toStrictEqual([['Open spectrum.svg', 'Open deck.html', 'Open nulls.md'], true])
-  expect(item(host, 'tsz').querySelector('.kbn-ch-item-text')?.textContent?.trim()).toBe('The spectrum at 9σ.')
+  const files = item(host, 'tsz', 'file').querySelectorAll('.kbn-ch-previews .uf-row > .uf-card')
+  expect([[...files].map(file => file.getAttribute('aria-label')), item(host, 'tsz', 'file').querySelector('.kbn-ch-previews .uf')!.hasAttribute('data-several')]).toStrictEqual([['Open spectrum.svg', 'Open deck.html', 'Open nulls.md'], true])
+  expect(item(host, 'tsz', 'file').querySelector('.kbn-ch-item-text')?.textContent?.trim()).toBe('The spectrum at 9σ.')
   expect(view.keydown(new KeyboardEvent('keydown', { key: 'j' }))).toBe(true)
   expect(shown(host)).toBe('van')
   expect(stream(host)).toStrictEqual([['van', 'ask', true]])
@@ -138,7 +139,7 @@ it('opening, paging and returning to a channel look at nothing; clicking an item
   item(host, 'mask').querySelector<HTMLElement>('.kbn-ch-item-text')!.click()
   expect(openFromDesk).toHaveBeenLastCalledWith(mask)
   // A preview opens its file in the reader, and looks at nothing.
-  item(host, 'tsz').querySelector<HTMLButtonElement>('.uf-card')!.click()
+  item(host, 'tsz', 'file').querySelector<HTMLButtonElement>('.uf-card')!.click()
   expect(openPage).toHaveBeenLastCalledWith(tsz, 'local:/w/tsz/spectrum.svg')
   expect(host.querySelector('.kbn-ch-previews .uf[data-unfolded]')).toBeNull()
   // The chair's pages in the head open there too.
@@ -677,7 +678,7 @@ it('lists the running threads as they stand when the list opens, not as the stre
 it('redraws a file sent again: its card says when it last came', async () => {
   daemon()
   const { view, ctx, host } = await mount()
-  const age = () => [...item(host, 'tsz').querySelectorAll<HTMLElement>('.uf-card')].find(card => card.dataset.key?.endsWith('nulls.md'))!.querySelector('.uf-age')!.textContent
+  const age = () => [...item(host, 'tsz', 'file').querySelectorAll<HTMLElement>('.uf-card')].find(card => card.dataset.key?.endsWith('nulls.md'))!.querySelector('.uf-age')!.textContent
   expect(age()).toBe('14m ago')
   ;(ctx.sends as unknown as { files: SentFile[] }).files = [...SENT.slice(0, 2), { ...SENT[2], timestamp: Date.now() - 10 * minute }]
   view.refresh(ctx); await settle()
@@ -896,22 +897,22 @@ it('folds the open channel to what Find holds, each match marked, steps between 
   const folds = () => [...host.querySelectorAll('.kbn-ch-stream > .kbn-ch-folded')].map(el => el.textContent)
   const marks = () => [...host.querySelectorAll('.kbn-ch-stream mark')].map(el => el.textContent)
   const found = () => host.querySelector<HTMLElement>('.kbn-ch-stream > [data-found]')?.dataset.slug
-  // The expert's files are captioned at 9σ: its line stays from its start, the rest folds away about it.
+  // The expert's post and files both say 9σ: its line stays from its start, the rest folds away about them.
   find!.input('9σ')
-  expect(stream(host)).toStrictEqual([['tsz', 'start'], ['tsz', 'file', false]])
+  expect(stream(host)).toStrictEqual([['tsz', 'start'], ['tsz', 'post', false], ['tsz', 'file', false]])
   expect(folds()).toStrictEqual(['· · · 1 row folded · · ·', '· · · 1 row folded · · ·'])
-  expect(marks()).toStrictEqual(['9σ'])
+  expect(marks()).toStrictEqual(['9σ', '9σ'])
   expect(found()).toBe('tsz')
-  // Two matches: the newest is in hand, and ↑ goes to the older.
+  // Three matches (tsz post, mask ask, tsz file): the newest is in hand, and ↑ goes to mask.
   find!.input('σ')
-  expect(stream(host).filter(row => row.length === 3).map(row => row[0])).toStrictEqual(['mask', 'tsz'])
+  expect(stream(host).filter(row => row.length === 3).map(row => row[0])).toStrictEqual(['tsz', 'mask', 'tsz'])
   expect(found()).toBe('tsz')
   find!.step(-1)
   expect(found()).toBe('mask')
   find!.input('nowhere at all')
   expect(host.querySelector('.kbn-ch-stream > .kbn-ch-hush')?.textContent).toBe('Nothing in #cmbx says “nowhere at all”.')
   find!.clear()
-  expect(stream(host)).toStrictEqual([['tsz', 'start'], ['mask', 'ask', true], ['tsz', 'file', false], ['beam', 'tick']])
+  expect(stream(host)).toStrictEqual([['tsz', 'start'], ['tsz', 'post', false], ['mask', 'ask', true], ['tsz', 'file', false], ['beam', 'tick']])
   expect([folds(), marks(), found()]).toStrictEqual([[], [], undefined])
 })
 

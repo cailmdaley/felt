@@ -322,12 +322,12 @@ export class ThreadPage {
     if (card) {
       const uid = fiberOf(card)
       const isRoot = !this.feed.index.parentOf(card)
-      const hasPostsMode = !archived(card) && isRoot
+      const hasPostsMode = !archived(card) && (isRoot || this.feed.index.children(card).length > 0)
       if (this.modeCardUid !== uid) {
         this.modeCardUid = uid
         this.selectedChangeFile = null
         this.disposeChanges()
-        this.mode = hasPostsMode ? 'posts' : 'files'
+        this.mode = isRoot && hasPostsMode ? 'posts' : 'files'
         this.stream.reset()
       }
       const hasChangeFile = this.feed.sends.sends(card).some(send => isChangeFile(send.fullPath))

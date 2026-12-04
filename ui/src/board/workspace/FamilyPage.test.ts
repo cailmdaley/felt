@@ -111,11 +111,35 @@ describe('a constitution\'s view', () => {
 
   it('unfolds a quiet thread at the next update once a worker below it starts working', () => {
     const quietParent = card({ id: 'hub/qp', name: 'Quiet parent', orchestrator: 'hub', status: 'open', column: 'drafts', createdAt: when(30) })
-    const run = card({ id: 'hub/qp/run', name: 'Running', orchestrator: 'hub/qp', status: 'active', createdAt: when(10) })
+    const run = card({ id: 'hub/qp/run', name: 'Running', orchestrator: 'hub/qp', status: 'open', column: 'drafts', createdAt: when(10) })
     const { page } = made(root, {}, [...cards, quietParent, run])
     expect(threads(page).map(([name]) => name)).not.toContain('qp')
-    page.update(root, new ThreadIndex([...cards, quietParent, { ...run, workerState: 'running', runtimePhase: 'working', sessionUuid: 'session-run' }]), now)
+    page.update(root, new ThreadIndex([...cards, quietParent, { ...run, status: 'active', column: 'inFlight', workerState: 'running', runtimePhase: 'working', sessionUuid: 'session-run' }]), now)
     expect(threads(page).map(([name]) => name)).toContain('qp')
+  })
+
+  it('surfaces orchestratorReview grandchildren beneath a resting parent neutrally, and expanding quiet reveals quiet descendants at every depth', () => {
+    const blinding = card({ id: 'hub/blinding', name: 'Blinding', orchestrator: 'hub', status: 'open', column: 'resting', createdAt: when(30) })
+    const annulus = card({ id: 'hub/blinding/uniform-vs-annulus-5x2pt', name: 'Uniform vs annulus', orchestrator: 'hub/blinding', status: 'closed', column: 'orchestratorReview', closedAt: when(1), outcome: 'Posterior draws beat the flat box.' })
+    const oldDraft = card({ id: 'hub/blinding/old-draft', name: 'Old draft', orchestrator: 'hub/blinding', status: 'open', column: 'drafts', createdAt: when(20) })
+    const deepSub = card({ id: 'hub/blinding/uniform-vs-annulus-5x2pt/check', name: 'Deep check', orchestrator: 'hub/blinding/uniform-vs-annulus-5x2pt', status: 'active', column: 'inFlight', createdAt: when(0.5) })
+    const { page } = made(root, {}, [...cards, blinding, annulus, oldDraft, deepSub])
+    const names = threads(page).map(([name]) => name)
+    expect(names).toContain('blinding')
+    expect(names).toContain('↳ uniform-vs-annulus-5x2pt')
+    expect(names).toContain('↳ check')
+    expect(names).not.toContain('↳ old-draft')
+    // Neutral attention: orchestratorReview does NOT gain a human-waiting gold badge.
+    const annulusRow = page.el.querySelector<HTMLElement>('.ov-thread[data-fiber="hub/blinding/uniform-vs-annulus-5x2pt"]')!
+    expect(annulusRow.dataset.attention).toBe('quiet')
+    // Real depth indentation: grandchild is depth 1, great-grandchild is depth 2.
+    expect(annulusRow.style.getPropertyValue('--ov-depth')).toBe('1')
+    expect(page.el.querySelector<HTMLElement>('.ov-thread[data-fiber="hub/blinding/uniform-vs-annulus-5x2pt/check"]')!.style.getPropertyValue('--ov-depth')).toBe('2')
+    // Quiet fold counts hidden quiet descendants across every depth (d + old-draft = 2).
+    const quiet = page.el.querySelector<HTMLButtonElement>('.ov-quiet')!
+    expect(quiet.textContent).toBe('2 quiet')
+    quiet.click()
+    expect(threads(page).map(([name]) => name)).toContain('↳ old-draft')
   })
   it('says what it last posted, then its tapestry at full width, which unfolds in place and steps on through its sent files; its head unfolds its files there and opens its other pages', async () => {
     const { page, feeds } = made(mid)

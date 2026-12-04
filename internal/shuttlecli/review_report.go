@@ -27,7 +27,7 @@ func (a *app) requireReviewReport(f *felt.Felt) error {
 	}
 	// A project's .felt may be a symlink into a larger store, so ancestry is
 	// read from the store that holds the fiber.
-	if orchestratorOf(felt.NewStorage(workerStoreRoot(f.Path)), f) != nil {
+	if containmentParentOf(felt.NewStorage(workerStoreRoot(f.Path)), f) != nil {
 		return nil
 	}
 	if block, ok, err := shuttle.BlockOf(f); err != nil || !ok || block.Kind == "standing" {

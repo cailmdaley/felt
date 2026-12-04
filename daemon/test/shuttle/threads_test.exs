@@ -756,4 +756,103 @@ defmodule Shuttle.ThreadsTest do
       assert Shuttle.Test.InboxPublications.pending() == []
     end
   end
+
+  describe "nested threads under a resting intermediate constitution" do
+    test "result delivery routes past a resting parent to the active ancestor, while containment stays intact and the roster lists full depth",
+         %{store: store, data: data} do
+      assert {:ok, _} = CLI.run_in_store(store, ["resume", "hub", "--local"])
+
+      assert {:ok, _} =
+               CLI.run_in_store(store, [
+                 "thread",
+                 "hub",
+                 "Blinding",
+                 "--slug",
+                 "blinding",
+                 "--disabled"
+               ])
+
+      assert {:ok, _} = CLI.run_in_store(store, ["rest", "hub/blinding", "--local"])
+
+      assert {:ok, _} =
+               CLI.run_in_store(store, [
+                 "thread",
+                 "hub/blinding",
+                 "Compare uniform vs annulus",
+                 "--slug",
+                 "annulus"
+               ])
+
+      assert {:ok, _} =
+               CLI.run_in_store(store, [
+                 "close",
+                 "hub/blinding/annulus",
+                 "--post",
+                 "Posterior draws beat the flat box.",
+                 "--local"
+               ])
+
+      assert {:ok, %{fibers: entries}} = FiberDocuments.list(felt_stores: [store])
+      annulus = Enum.find(entries, &(Threads.address(&1.fiber) == "hub/blinding/annulus"))
+
+      # Containment keeps the visual parent (hub/blinding); review ownership resolves up to active hub.
+      assert Threads.orchestrator(annulus, entries).fiber["slug"] == "hub/blinding"
+      assert Threads.review_orchestrator(annulus, entries).fiber["slug"] == "hub"
+
+      # Full-depth roster surfaces the grandchild To review under hub.
+      roster = Threads.roster("hub", store, entries, MapSet.new())
+      assert roster =~ "1 to review"
+      assert roster =~ "1 resting"
+      assert roster =~ "### To review (1)"
+      assert roster =~ "blinding/annulus — Posterior draws beat the flat box."
+
+      # Delivery routes the close result to hub's inbox, not resting hub/blinding's.
+      before = pending(data)
+      Threads.deliver_results(entries, "test-host")
+      added = pending(data) -- before
+
+      assert Enum.any?(added, &(&1["request"]["text"] =~ "thread hub/blinding/annulus closed"))
+      hub = Enum.find(entries, &(Threads.address(&1.fiber) == "hub"))
+      blinding = Enum.find(entries, &(Threads.address(&1.fiber) == "hub/blinding"))
+
+      assert {:ok, out} =
+               CLI.run(["inbox", "pending", "fiber:" <> hub.fiber["uid"], "fiber:" <> blinding.fiber["uid"]])
+
+      summary = Jason.decode!(out)
+      assert summary["fiber:" <> hub.fiber["uid"]]["count"] >= 1
+      assert summary["fiber:" <> blinding.fiber["uid"]]["count"] == 0
+    end
+
+    test "a wholly resting family keeps its dormant nearest parent as review owner", %{
+      store: store
+    } do
+      assert {:ok, _} = CLI.run_in_store(store, ["rest", "hub", "--local"])
+
+      assert {:ok, _} =
+               CLI.run_in_store(store, [
+                 "thread",
+                 "hub",
+                 "Blinding",
+                 "--slug",
+                 "blinding",
+                 "--disabled"
+               ])
+
+      assert {:ok, _} = CLI.run_in_store(store, ["rest", "hub/blinding", "--local"])
+
+      assert {:ok, _} =
+               CLI.run_in_store(store, [
+                 "thread",
+                 "hub/blinding",
+                 "Compare uniform vs annulus",
+                 "--slug",
+                 "annulus"
+               ])
+
+      assert {:ok, %{fibers: entries}} = FiberDocuments.list(felt_stores: [store])
+      annulus = Enum.find(entries, &(Threads.address(&1.fiber) == "hub/blinding/annulus"))
+
+      assert Threads.review_orchestrator(annulus, entries).fiber["slug"] == "hub/blinding"
+    end
+  end
 end

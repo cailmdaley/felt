@@ -215,14 +215,17 @@ describe('composeStream', () => {
     composeStream({ channel, records, files, waits, launches: card => launches.get(card.uid!) ?? [], now, reachMs, ...over })
   const said = (entries: Entry[]) => entries.map(entry => entry.kind === 'station' ? [entry.card.id, entry.what, ...entry.end ? [entry.end] : []] : [entry.card.id, entry.kind, entry.text, entry.waiting])
 
-  it('holds everything addressed to the human, with its threads\' lives as stations between, oldest first', () => {
+  it('holds human-addressed lines and calm internal posts/closes, with its threads\' lives as stations between, oldest first', () => {
     expect(said(stream())).toStrictEqual([
       // Sent without a caption, it says nothing: its file names itself.
       ['cmbx', 'file', '', false],
       // Every send is a line: the deck's first pass, hours before its final one.
       ['cmbx/kappa', 'file', 'First pass.', false],
+      // Internal post to its chair appears calm (waiting: false) without creating a human obligation.
+      ['cmbx/kappa', 'post', 'First pass.', false],
       ['cmbx/kappa', 'start'],
-      // Closed to its chair, then marked for the human's review: an item with its note, and one end after it.
+      // Closed to its chair (calm), then marked for the human's review (waiting), and one end after it.
+      ['cmbx/cov', 'close', 'Validated against 2000 simulations.', false],
       ['cmbx/cov', 'close', 'Validated to 4%.', true],
       ['cmbx/cov', 'end', 'closed'],
       ['cmbx/beam', 'start'],
@@ -234,14 +237,14 @@ describe('composeStream', () => {
       ['cmbx/beam', 'tick'],
     ])
     // Each item said within a life is on its line. A thread that said something in reach with no station there runs in from before it,
-    // as the chair and the asking mask do; the deck's first pass came before the expert's launch and is on no line.
+    // as the chair and the asking mask do; the deck's first pass and early post came before the expert's launch and are on no line.
     expect(stream().flatMap(entry => entry.kind === 'station' ? [] : [[entry.card.id, entry.line]])).toStrictEqual([
-      ['cmbx', 'C:0'], ['cmbx/kappa', undefined], ['cmbx/cov', 'V:0'], ['cmbx/kappa', 'K:0'], ['cmbx/kappa', 'K:0'], ['cmbx/mask', 'M:0'],
+      ['cmbx', 'C:0'], ['cmbx/kappa', undefined], ['cmbx/kappa', undefined], ['cmbx/cov', 'V:0'], ['cmbx/cov', 'V:0'], ['cmbx/kappa', 'K:0'], ['cmbx/kappa', 'K:0'], ['cmbx/mask', 'M:0'],
     ])
     // Closed or at rest, such a thread has stopped: it draws no line.
     const stopped = stream({ channel: { ...channel, everyone: channel.everyone.map(each => each === mask ? { ...mask, column: 'resting' as const } : each) } })
     expect(stopped.find(entry => entry.kind !== 'station' && entry.card.id === 'cmbx/mask')?.line).toBeUndefined()
-    const post = stream().find(entry => entry.kind === 'post')
+    const post = stream().find(entry => entry.id === 'r7')
     expect(post?.kind === 'post' && post.files.map(file => [file.basename, file.caption])).toStrictEqual([['spectrum.svg', '9σ.']])
   })
 
@@ -263,7 +266,7 @@ describe('composeStream', () => {
   it('gives an attached file the send of it nearest its line in time, leaving an earlier send of it its own line', () => {
     const early = send('K', 'spectrum.svg', 38, 'An early cut.')
     const entries = stream({ files: [early, ...files] })
-    const post = entries.find((entry): entry is Item => entry.kind === 'post')!
+    const post = entries.find((entry): entry is Item => entry.kind === 'post' && entry.id === 'r7')!
     expect(post.files.map(file => file.timestamp)).toStrictEqual([now - 30 * minute])
     expect(entries.some(entry => entry.kind === 'file' && entry.files.includes(early))).toBe(true)
   })
@@ -278,17 +281,39 @@ describe('composeStream', () => {
     expect(runningIn(all).map(each => each.id).sort()).toStrictEqual(['cmbx', 'cmbx/beam', 'cmbx/closer', 'cmbx/kappa'])
   })
 
-  it('keeps out what was not addressed to the human: posts and closes to others, the human\'s lines, workers\' messages to each other', () => {
+  it('keeps out internal asks, human lines, worker-to-worker messages, and bare closes while rendering calm internal posts and substantive closes', () => {
     const entries = stream()
-    expect(entries.some(entry => ['r1', 'r2', 'r3', 'r5', 'r6'].includes(entry.id) && entry.kind !== 'station')).toBe(false)
-    // A close to another ends its line; a temper after it is the same end, shaped as a temper.
+    expect(entries.some(entry => ['r2', 'r5', 'r6'].includes(entry.id) && entry.kind !== 'station')).toBe(false)
+    expect(entries.filter(entry => ['r1', 'r3'].includes(entry.id)).map(entry => [entry.id, entry.kind !== 'station' && entry.waiting])).toStrictEqual([['r1', false], ['r3', false]])
+    // A bare close to another ends its line without drawing a duplicate item; a temper after it is the same end, shaped as a temper.
     const done = [record('r8', 'closed', 'B', 5, { to: up }), record('r8t', 'closed', 'B', 4, { verdict: 'tempered' })]
     expect(said(stream({ records: [...records, ...done] })).slice(-1)).toStrictEqual([['cmbx/beam', 'end', 'tempered']])
   })
 
+  it('shows a grandchild close post and attached figure under a resting intermediate without marking the channel waiting, and never swallows files from unrendered records', () => {
+    const blinding = card({ id: 'cmbx/blinding', uid: 'BL', name: 'Blinding', orchestrator: 'C', status: 'open', column: 'resting' })
+    const annulus = card({ id: 'cmbx/blinding/uniform-vs-annulus-5x2pt', uid: 'AN', name: 'Uniform vs annulus', orchestrator: 'BL', status: 'closed', column: 'orchestratorReview', closedAt: at(10), outcome: 'Posterior draws beat the flat box.' })
+    const deepChannel = named(compose([chair, blinding, annulus]), 'channel:cmbx')
+    expect(deepChannel.waiting).toBe(false)
+    const fig = send('AN', 'uniform-vs-annulus.png', 10, '4-panel comparison')
+    const askFig = send('AN', 'debug.png', 20, 'Early check')
+    const deepRecords = [
+      record('a1', 'asked', 'AN', 20, { to: { fiber: 'BL' }, text: 'Internal ask', files: [askFig.fullPath] }),
+      record('c1', 'closed', 'AN', 10, { to: { fiber: 'BL' }, text: 'Posterior draws beat the flat box.', files: [fig.fullPath] }),
+      record('c2', 'closed', 'AN', 5, { verdict: 'tempered' }),
+    ]
+    const entries = composeStream({ channel: deepChannel, records: deepRecords, files: [askFig, fig], waits: new Map(), launches: () => [], now, reachMs })
+    const closeItem = entries.find((entry): entry is Item => entry.id === 'c1')!
+    expect([closeItem.kind, closeItem.text, closeItem.waiting, closeItem.files.map(f => f.basename)]).toStrictEqual(['close', 'Posterior draws beat the flat box.', false, ['uniform-vs-annulus.png']])
+    // Bare verdict does not create a second close item.
+    expect(entries.filter(entry => entry.kind === 'close')).toHaveLength(1)
+    // File referenced by an unrendered internal ask is NOT swallowed: it stays as a standalone file item.
+    expect(entries.some(entry => entry.kind === 'file' && entry.files.some(f => f.basename === 'debug.png'))).toBe(true)
+  })
+
   it('waits where the feed says a question or close waits, else where a card waits', () => {
-    // Without a line the daemon names, the card's close for review is its own item.
-    const review = stream({ records: records.filter(each => each.id !== 'r3m'), waits: new Map() }).find(entry => entry.card === cov && entry.kind !== 'station')
+    // Without a line the daemon names, the card's close for review is its own waiting item beside the calm internal close.
+    const review = stream({ records: records.filter(each => each.id !== 'r3m'), waits: new Map() }).find(entry => entry.card === cov && entry.kind === 'close' && entry.waiting)
     expect(review && review.kind !== 'station' && [review.kind, review.text, review.waiting]).toStrictEqual(['close', 'Validated to 4%.', true])
     // A question to the human that the daemon names is the item, not the card's copy of it.
     const asked = [...records, record('r9', 'asked', 'M', 21, { to: human, text: 'Which threshold, 5σ or 3σ?' })]
@@ -298,11 +323,11 @@ describe('composeStream', () => {
     // A post the daemon names waits, and only a post can be cleared by hand (the feed knows its kind once it holds the record).
     const posted = stream({ waits: new Map<string, Wait>([...waits, ['K', { id: 'r7', at: now - 30 * minute, kind: 'post' }]]) })
     expect(posted.flatMap(entry => entry.kind === 'station' ? [] : [[entry.id, entry.waiting, entry.clears]])).toStrictEqual([
-      [expect.any(String), false, undefined], [expect.any(String), false, undefined], ['r3m', true, undefined], [expect.any(String), false, undefined], ['r7', true, 'K'], [expect.any(String), true, undefined],
+      [expect.any(String), false, undefined], [expect.any(String), false, undefined], ['r1', false, undefined], ['r3', false, undefined], ['r3m', true, undefined], [expect.any(String), false, undefined], ['r7', true, 'K'], [expect.any(String), true, undefined],
     ])
     // A line whose record is not read yet waits, and is not offered a clear until it is known to be a post.
     const unread = stream({ records: records.filter(each => each.id !== 'r7'), waits: new Map([...waits, ['K', { id: 'r7', at: now - 30 * minute }]]) })
-    const kappaItem = unread.find(entry => entry.kind === 'post' && entry.card === kappa)
+    const kappaItem = unread.find(entry => entry.kind === 'post' && entry.card === kappa && entry.waiting)
     expect(kappaItem && kappaItem.kind !== 'station' && [kappaItem.waiting, kappaItem.clears]).toStrictEqual([true, undefined])
   })
 

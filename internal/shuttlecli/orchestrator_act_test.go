@@ -122,9 +122,11 @@ func TestRoutedRestCarriesTheCallersSession(t *testing.T) {
 	}
 }
 
-// An archived constitution orchestrates nothing: a thread under a tempered one
-// answers to the next live orchestrator up.
-func TestOrchestratorSkipsArchivedAncestors(t *testing.T) {
+// An archived constitution orchestrates nothing: containment skips archived
+// ancestors, while orchestratorOf resolves to the nearest active, non-archived
+// ancestor and falls back to the nearest non-archived ancestor when none is
+// active (e.g. a wholly resting family).
+func TestOrchestratorSkipsArchivedAndDormantAncestors(t *testing.T) {
 	t.Parallel()
 	_, storage := newStore(t)
 	yes := true
@@ -133,11 +135,38 @@ func TestOrchestratorSkipsArchivedAncestors(t *testing.T) {
 	seedShuttleRole(t, storage, "hub/landing/seed", felt.StatusActive, oneshot(), nil)
 	seedShuttleRole(t, storage, "hub/review", felt.StatusClosed, oneshot(), nil)
 	seedShuttleRole(t, storage, "hub/review/t", felt.StatusActive, oneshot(), nil)
+	seedShuttleRole(t, storage, "hub/blinding", felt.StatusOpen, oneshot(), nil)
+	seedShuttleRole(t, storage, "hub/blinding/annulus", felt.StatusClosed, oneshot(), nil)
+	seedShuttleRole(t, storage, "hub/standing", felt.StatusActive, map[string]any{"kind": "standing", "schedule": map[string]any{"expr": "0 * * * *"}, "agent": "claude-opus", "host": "test-host", "project_dir": "/tmp"}, nil)
+	seedShuttleRole(t, storage, "hub/standing/run", felt.StatusActive, oneshot(), nil)
 
-	for thread, want := range map[string]string{"hub/landing/seed": "hub", "hub/review/t": "hub/review"} {
+	// Wholly resting family: no active ancestor, so dormant parent keeps review.
+	seedShuttleRole(t, storage, "paused", felt.StatusOpen, oneshot(), nil)
+	seedShuttleRole(t, storage, "paused/sub", felt.StatusOpen, oneshot(), nil)
+	seedShuttleRole(t, storage, "paused/sub/task", felt.StatusClosed, oneshot(), nil)
+
+	for thread, want := range map[string]string{
+		"hub/landing/seed":     "hub",
+		"hub/review/t":         "hub",
+		"hub/blinding/annulus": "hub",
+		"hub/standing/run":     "hub/standing",
+		"paused/sub/task":      "paused/sub",
+	} {
 		got := orchestratorOf(storage, mustRead(t, storage, thread))
 		if got == nil || got.ID != want {
 			t.Errorf("%s: orchestrator %v, want %s", thread, got, want)
+		}
+	}
+
+	for thread, want := range map[string]string{
+		"hub/landing/seed":     "hub",
+		"hub/review/t":         "hub/review",
+		"hub/blinding/annulus": "hub/blinding",
+		"paused/sub/task":      "paused/sub",
+	} {
+		got := containmentParentOf(storage, mustRead(t, storage, thread))
+		if got == nil || got.ID != want {
+			t.Errorf("%s: containmentParentOf %v, want %s", thread, got, want)
 		}
 	}
 }

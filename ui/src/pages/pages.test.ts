@@ -624,10 +624,10 @@ describe('the thread page', () => {
     browserAnalysis.querySelector<HTMLButtonElement>('[data-item]')!.click()
     expect(browserNav).toHaveBeenCalledWith(`${window.location.origin}/thread?f=thread-analysis%40${WORKSPACE_HOST}`)
 
-    // A non-root thread with project_dir hides Posts, keeps Changes beside Tapestry / Files, and stays on Tapestry / Files.
+    // A non-root sub-orchestrator (has sub-threads) with project_dir shows Posts and Changes beside Tapestry / Files, defaulting to Tapestry / Files.
     const { page: subPage } = await open(`?f=thread-analysis@${WORKSPACE_HOST}`)
     expect(subPage.el.querySelector<HTMLElement>('.pg-modes')!.hidden).toBe(false)
-    expect(subPage.el.querySelector<HTMLButtonElement>('.pg-mode-pill[data-mode="posts"]')!.hidden).toBe(true)
+    expect(subPage.el.querySelector<HTMLButtonElement>('.pg-mode-pill[data-mode="posts"]')!.hidden).toBe(false)
     expect(subPage.el.querySelector<HTMLButtonElement>('.pg-mode-pill[data-mode="changes"]')!.hidden).toBe(false)
     expect(subPage.el.querySelector<HTMLElement>('.pg-posts')!.hidden).toBe(true)
     expect(subPage.el.querySelector<HTMLElement>('.ws-family-page')!.hidden).toBe(false)
@@ -826,7 +826,7 @@ describe('the thread page', () => {
     const changesPane = page.el.querySelector<HTMLElement>('.pg-changes')!
 
     expect(modes.hidden).toBe(false)
-    expect(postsTab.hidden).toBe(true)
+    expect(postsTab.hidden).toBe(false)
     expect(changesTab.hidden).toBe(false)
     expect(changesPane.hidden).toBe(true)
     // Lazy: no bake request until the user switches to Changes.
