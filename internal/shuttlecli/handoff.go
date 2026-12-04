@@ -12,6 +12,7 @@ import (
 )
 
 func (a *app) shuttleHandoffCmd() *cobra.Command {
+	var handoffAllowUnpushed bool
 	shuttleHandoffCmd := &cobra.Command{
 		Use:   "handoff [fiber]",
 		Short: "Stamp the clean-exit handoff signal for a worker",
@@ -27,7 +28,9 @@ stamped is the resolved path when the tmux session's fiber UID matches, so
 renames during a run are safe. Without an argument the current native session's
 local ledger binding, or the current tmux pane's fiber UID, identifies the fiber.
 SHUTTLE_FIBER_PATH is a fallback only without native or worker-pane evidence.
-An explicit different fiber stamps that fiber and leaves the caller running.` + workerExitIdentityHelp,
+An explicit different fiber stamps that fiber and leaves the caller running.
+A worker handing off its own fiber is held while its store or project_dir has
+local commits ahead of upstream (--allow-unpushed overrides).` + workerExitIdentityHelp,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			query := ""
@@ -37,6 +40,13 @@ An explicit different fiber stamps that fiber and leaves the caller running.` + 
 			path, self, err := a.resolveHandoffPath(query)
 			if err != nil {
 				return err
+			}
+			if !handoffAllowUnpushed {
+				if f, err := a.workerFiberAtPath(path, ""); err == nil {
+					if err := a.requireNoUnpushedCommits(f, "hand off"); err != nil {
+						return err
+					}
+				}
 			}
 			at, err := stampHandedOff(path, a.successorAgentKnown)
 			if err != nil {
@@ -58,6 +68,7 @@ An explicit different fiber stamps that fiber and leaves the caller running.` + 
 			return nil
 		},
 	}
+	shuttleHandoffCmd.Flags().BoolVar(&handoffAllowUnpushed, "allow-unpushed", false, "Allow handing off your own fiber while the store or project_dir has unpushed commits")
 	return shuttleHandoffCmd
 }
 
