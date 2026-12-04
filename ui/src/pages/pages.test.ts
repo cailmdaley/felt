@@ -1342,7 +1342,7 @@ describe('the desk page', () => {
     const { page, navigate } = await openDesk()
     const line = page.el.querySelector<HTMLElement>('.kbn-family-line[data-card-uid="thread-review"]')!
     const acts = [...line.querySelectorAll<HTMLButtonElement>('.kbn-row-acts > .kbn-row-act')]
-    expect(acts.map(act => act.getAttribute('aria-label'))).toStrictEqual(['Discard review (⌥⌘X x)', 'Rest review (⌥⌘S s)', 'New session review (⌥⌘N)', 'Temper review (⌥⌘T t)'])
+    expect(acts.map(act => act.getAttribute('aria-label'))).toStrictEqual(['Discard review (x)', 'Rest review (s)', 'New session review (⌥⌘N)', 'Temper review (t)'])
     expect(line.querySelector('.kbn-row-acts')!.previousElementSibling!.matches('.thread-row-age')).toBe(true)
     acts.at(-1)!.click()
     for (let i = 0; i < 6; i++) await settle()
