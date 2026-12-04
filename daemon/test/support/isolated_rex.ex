@@ -36,38 +36,64 @@ defmodule Shuttle.Test.IsolatedRex do
           value != nil,
           do: "#{key}=#{value}"
 
-    port =
-      Port.open({:spawn_executable, "/usr/bin/env"}, [
-        :binary,
-        :exit_status,
-        :stderr_to_stdout,
-        # A block that starts tmux without -S must never adopt the operator's
-        # default server, even when an environment-forwarding regression lands.
-        args:
-          ["-i", "TMUX_TMPDIR=#{root}" | env] ++
-            [
-              Rex.bin(),
-              "server",
-              "run",
-              "--listen",
-              endpoint,
-              "--state-dir",
-              "#{root}/state",
-              "--max-sessions",
-              "8"
-            ]
-      ])
-
-    {:os_pid, pid} = Port.info(port, :os_pid)
+    # A block that starts tmux without -S must never adopt the operator's
+    # default server, even when an environment-forwarding regression lands.
+    stopped =
+      run_server(
+        ["/usr/bin/env", "-i", "TMUX_TMPDIR=#{root}" | env] ++
+          [
+            Rex.bin(),
+            "server",
+            "run",
+            "--listen",
+            endpoint,
+            "--state-dir",
+            "#{root}/state",
+            "--max-sessions",
+            "8"
+          ]
+      )
 
     on_exit(fn ->
-      System.cmd("kill", ["-TERM", to_string(pid)], stderr_to_stdout: true)
+      stopped.()
       File.rm_rf!(root)
     end)
 
     await(fn -> match?({:ok, _}, Rex.whoami(Shuttle.Runner.Default)) end)
     root
   end
+
+  # The server runs under a shell that holds the port's stdin. When the port's
+  # owner exits, and when the test VM ends however it ends, the pipe closes,
+  # `cat` returns and the shell stops the server: no test server outlives the
+  # process that started it.
+  @tethered ~S"""
+  "$@" &
+  child=$!
+  cat >/dev/null
+  kill -TERM "$child" 2>/dev/null
+  wait "$child"
+  """
+
+  @doc """
+  Starts `argv` tethered to the calling process. Returns a function, for an
+  `on_exit` callback, that waits until the server has exited.
+  """
+  def run_server([command | args]) do
+    port =
+      Port.open({:spawn_executable, "/bin/sh"}, [
+        :binary,
+        :exit_status,
+        :stderr_to_stdout,
+        args: ["-c", @tethered, "rex-test-server", command | args]
+      ])
+
+    {:os_pid, shell} = Port.info(port, :os_pid)
+    fn -> await(fn -> not os_process_alive?(shell) end) end
+  end
+
+  def os_process_alive?(pid),
+    do: match?({_, 0}, System.cmd("kill", ["-0", to_string(pid)], stderr_to_stdout: true))
 
   # About 30 s, reached only when the observation never arrives.
   def await(fun, remaining \\ 600)
