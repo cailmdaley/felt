@@ -1,0 +1,275 @@
+// The Fleet Map's gesture reducer: pointer events in, camera views and taps out.
+//
+// One reducer serves mouse, pen and touch. Moves only record where each pointer
+// is; the camera follows on `tick`, once per animation frame, from where each
+// pointer was last applied to where it is now. A down, up or cancel first
+// applies what the moves since the last tick recorded, then changes the
+// pointer set, so no motion is lost and nothing jumps.
+//
+// A contact session runs from the first pointer down to the last pointer up.
+// Its first two pointers are the active pair; a third and later finger is
+// ignored until it leaves and is never promoted.
+
+import { pan, pinch, zoomAbout, type Point, type View, type Viewport } from './camera.js'
+
+export type PointerKind = 'mouse' | 'touch' | 'pen'
+
+export type GestureEvent =
+  | { type: 'down'; id: number; kind: PointerKind; p: Point; t: number; button: number }
+  | { type: 'move'; id: number; kind: PointerKind; p: Point; t: number }
+  | { type: 'up'; id: number; p: Point; t: number }
+  | { type: 'cancel'; id: number; t: number }
+  /** Every pointer is gone at once: the page hid, the canvas resized, the map closed. */
+  | { type: 'cancelAll'; t: number }
+  | { type: 'tick'; t: number }
+  /** `dy` in CSS px; `ctrl` marks a trackpad pinch. */
+  | { type: 'wheel'; p: Point; dy: number; ctrl: boolean; t: number }
+
+export type GestureEffect =
+  | { type: 'tap'; p: Point; kind: PointerKind }
+  | { type: 'doubleTap'; p: Point }
+  | { type: 'hover'; p: Point }
+
+interface Track {
+  id: number
+  kind: PointerKind
+  start: Point
+  cur: Point
+  applied: Point
+}
+
+export type GestureMode = 'idle' | 'pressed' | 'panning' | 'pinching' | 'coasting' | 'waiting'
+
+export interface GestureState {
+  mode: GestureMode
+  active: Track[]
+  ignored: number[]
+  tappable: boolean
+  samples: { t: number; p: Point }[]
+  /** Coast velocity, px/ms. */
+  vel: Point
+  /** When the coast was last advanced. */
+  clock: number
+  lastTap: { p: Point; t: number } | null
+}
+
+export interface GestureContext {
+  view: View
+  vp: Viewport
+  uppMax: number
+}
+
+export interface GestureResult {
+  state: GestureState
+  view: View
+  effects: GestureEffect[]
+}
+
+export const SLOP_TOUCH = 10
+export const SLOP_MOUSE = 4
+export const DOUBLE_TAP_MS = 300
+export const DOUBLE_TAP_PX = 30
+export const VELOCITY_WINDOW_MS = 80
+/** Release speed above which a touch drag coasts, px/ms. */
+export const COAST_START = 0.25
+/** Speed below which a coast stops, px/ms. */
+export const COAST_STOP = 0.02
+/** Time constant of the coast's exponential decay, ms. */
+export const COAST_TAU = 325
+export const WHEEL_ZOOM = 0.0011
+export const PINCH_WHEEL_ZOOM = 0.01
+
+export const IDLE: GestureState = {
+  mode: 'idle',
+  active: [],
+  ignored: [],
+  tappable: false,
+  samples: [],
+  vel: { x: 0, y: 0 },
+  clock: 0,
+  lastTap: null,
+}
+
+const slop = (kind: PointerKind): number => (kind === 'mouse' ? SLOP_MOUSE : SLOP_TOUCH)
+const dist = (a: Point, b: Point): number => Math.hypot(a.x - b.x, a.y - b.y)
+
+/** The view a double-tap at `p` flies to: twice as close, `p` kept in place. */
+export function doubleTapView(view: View, vp: Viewport, p: Point, uppMax: number): View {
+  return zoomAbout(view, vp, p, 0.5, uppMax)
+}
+
+/** Displacement over the last VELOCITY_WINDOW_MS of samples ending at `t`, in px/ms. */
+function releaseVelocity(samples: { t: number; p: Point }[], t: number): Point {
+  if (samples.length === 0) return { x: 0, y: 0 }
+  const end = samples[samples.length - 1]
+  let ref = samples[0]
+  for (const s of samples) if (s.t <= t - VELOCITY_WINDOW_MS) ref = s
+  const dt = t - ref.t
+  if (dt <= 0) return { x: 0, y: 0 }
+  return { x: (end.p.x - ref.p.x) / dt, y: (end.p.y - ref.p.y) / dt }
+}
+
+export function step(state: GestureState, e: GestureEvent, ctx: GestureContext): GestureResult {
+  const s: GestureState = { ...state, active: state.active.map(t => ({ ...t })), ignored: [...state.ignored] }
+  let view = ctx.view
+  const effects: GestureEffect[] = []
+
+  /** Apply the motion the moves since the last tick recorded. */
+  const flush = (): void => {
+    if (s.mode === 'panning' && s.active.length === 1) {
+      const [a] = s.active
+      if (a.applied === a.cur) return
+      view = pan(view, ctx.vp, a.applied, a.cur)
+      a.applied = a.cur
+    } else if (s.mode === 'pinching' && s.active.length === 2) {
+      const [a, b] = s.active
+      if (a.applied === a.cur && b.applied === b.cur) return
+      view = pinch(view, ctx.vp, a.applied, b.applied, a.cur, b.cur, ctx.uppMax)
+      a.applied = a.cur
+      b.applied = b.cur
+    }
+  }
+
+  /** The active pointer `id` left; carry on with what remains. */
+  const leave = (id: number, t: number, released: boolean): void => {
+    const gone = s.active.find(a => a.id === id)!
+    s.active = s.active.filter(a => a.id !== id)
+    if (s.active.length === 1) {
+      const [survivor] = s.active
+      survivor.applied = survivor.cur
+      s.mode = 'panning'
+      s.samples = [{ t, p: survivor.cur }]
+      return
+    }
+    if (s.ignored.length) {
+      s.mode = 'waiting'
+      return
+    }
+    if (released && s.mode === 'panning' && gone.kind !== 'mouse') {
+      const vel = releaseVelocity(s.samples, t)
+      if (Math.hypot(vel.x, vel.y) > COAST_START) {
+        s.mode = 'coasting'
+        s.vel = vel
+        s.clock = t
+        s.samples = []
+        return
+      }
+    }
+    s.mode = 'idle'
+    s.samples = []
+  }
+
+  switch (e.type) {
+    case 'down': {
+      if (e.kind === 'mouse' && e.button !== 0) break
+      if (s.active.some(a => a.id === e.id) || s.ignored.includes(e.id)) break
+      const track: Track = { id: e.id, kind: e.kind, start: e.p, cur: e.p, applied: e.p }
+      if (s.mode === 'waiting' || s.active.length === 2) {
+        flush()
+        s.ignored.push(e.id)
+        s.tappable = false
+        break
+      }
+      if (s.active.length === 0) {
+        s.tappable = s.mode !== 'coasting'
+        s.mode = 'pressed'
+        s.active = [track]
+        s.samples = [{ t: e.t, p: e.p }]
+        s.vel = { x: 0, y: 0 }
+        break
+      }
+      flush()
+      s.active.push(track)
+      s.mode = 'pinching'
+      s.tappable = false
+      s.lastTap = null
+      s.samples = []
+      break
+    }
+    case 'move': {
+      const a = s.active.find(x => x.id === e.id)
+      if (a) {
+        a.cur = e.p
+        if (s.active.length === 1) {
+          const last = s.samples[s.samples.length - 1]
+          if (!last || last.t !== e.t) s.samples.push({ t: e.t, p: e.p })
+          else last.p = e.p
+          if (s.samples.length > 32) s.samples.shift()
+        }
+        if (s.mode === 'pressed' && dist(a.cur, a.start) > slop(a.kind)) {
+          s.mode = 'panning'
+          s.tappable = false
+          s.lastTap = null
+        }
+      } else if (!s.ignored.includes(e.id) && e.kind === 'mouse' && s.mode === 'idle') {
+        effects.push({ type: 'hover', p: e.p })
+      }
+      break
+    }
+    case 'up':
+    case 'cancel': {
+      if (s.ignored.includes(e.id)) {
+        s.ignored = s.ignored.filter(id => id !== e.id)
+        if (s.mode === 'waiting' && s.ignored.length === 0) s.mode = 'idle'
+        break
+      }
+      const a = s.active.find(x => x.id === e.id)
+      if (!a) break
+      flush()
+      if (e.type === 'cancel') {
+        s.tappable = false
+        s.lastTap = null
+        leave(e.id, e.t, false)
+        break
+      }
+      if (s.mode === 'pressed' && s.tappable) {
+        const p = a.start
+        if (s.lastTap && e.t - s.lastTap.t <= DOUBLE_TAP_MS && dist(p, s.lastTap.p) <= DOUBLE_TAP_PX) {
+          effects.push({ type: 'doubleTap', p })
+          s.lastTap = null
+        } else {
+          effects.push({ type: 'tap', p, kind: a.kind })
+          s.lastTap = { p, t: e.t }
+        }
+      }
+      leave(e.id, e.t, true)
+      break
+    }
+    case 'cancelAll': {
+      return { state: IDLE, view, effects }
+    }
+    case 'tick': {
+      flush()
+      if (s.mode === 'coasting') {
+        const dt = e.t - s.clock
+        if (dt > 0) {
+          const a = Math.exp(-dt / COAST_TAU)
+          const d = { x: s.vel.x * COAST_TAU * (1 - a), y: s.vel.y * COAST_TAU * (1 - a) }
+          view = pan(view, ctx.vp, { x: 0, y: 0 }, d)
+          s.vel = { x: s.vel.x * a, y: s.vel.y * a }
+          s.clock = e.t
+          if (Math.hypot(s.vel.x, s.vel.y) < COAST_STOP) {
+            s.mode = 'idle'
+            s.vel = { x: 0, y: 0 }
+          }
+        }
+      }
+      break
+    }
+    case 'wheel': {
+      view = zoomAbout(view, ctx.vp, e.p, Math.exp(e.dy * (e.ctrl ? PINCH_WHEEL_ZOOM : WHEEL_ZOOM)), ctx.uppMax)
+      s.lastTap = null
+      if (s.mode === 'coasting') {
+        s.mode = 'idle'
+        s.vel = { x: 0, y: 0 }
+      }
+      break
+    }
+  }
+  return { state: s, view, effects }
+}
+
+/** Whether the reducer is moving the camera or holding a pointer. */
+export function busy(state: GestureState): boolean {
+  return state.mode !== 'idle'
+}
