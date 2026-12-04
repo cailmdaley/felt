@@ -492,7 +492,7 @@
   .pg-desk[data-split] { display: grid; grid-template-columns: minmax(300px, 26%) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
   .pg-desk[data-split] > .kbn-desk { display: flex; flex-direction: column; min-height: 0; padding: 12px 10px 12px 12px; }
   .pg-desk[data-split] .kbn-col { flex: 1 1 auto; max-height: none; }
-  .pg-desk[data-split] > .pg-desk-thread { border-left: 1px solid var(--ws-hairline); }
+  .pg-desk[data-split] > .pg-desk-thread { grid-column: 2; border-left: 1px solid var(--ws-hairline); }
 }
 @media (max-width: 899px) {
   .pg-desk[data-split] > .kbn-desk { display: none; }

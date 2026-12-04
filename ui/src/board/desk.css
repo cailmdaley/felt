@@ -118,8 +118,10 @@
 .kbn-row-act-lead { border-color: color-mix(in srgb, var(--kbn-owed-bright) 60%, var(--kbn-rule-strong)); }
 .kbn-row-act:hover, .kbn-row-act:focus-visible { background: color-mix(in srgb, var(--kbn-owed-bright) 18%, transparent); }
 @media (hover: hover) {
-  :is(.kbn-family-head:hover, .kbn-family-top:hover, .kbn-family-line:hover, .kbn-family-line:focus-visible, .kbn-family:focus-visible > *, :has(> .kbn-row-acts:focus-within)) > .kbn-row-acts { display: inline-flex; }
-  :is(.kbn-family-head:hover, .kbn-family-top:hover, .kbn-family-line:hover, .kbn-family-line:focus-visible, .kbn-family:focus-visible > *, :has(> .kbn-row-acts:focus-within)) > :is(.thread-row-age, .kbn-family-meta):has(~ .kbn-row-acts) { display: none; }
+  :is(.kbn-family-head, .kbn-family-top, .kbn-family-line):is(:hover, :focus-visible, :has(:focus-visible)) > .kbn-row-acts,
+  .kbn-family:focus-visible > :is(.kbn-family-head, .kbn-family-top) > .kbn-row-acts { display: inline-flex; }
+  :is(.kbn-family-head, .kbn-family-top, .kbn-family-line):is(:hover, :focus-visible, :has(:focus-visible)) > :is(.thread-row-age, .kbn-family-meta):has(~ .kbn-row-acts),
+  .kbn-family:focus-visible > :is(.kbn-family-head, .kbn-family-top) > :is(.thread-row-age, .kbn-family-meta):has(~ .kbn-row-acts) { display: none; }
 }
 .kbn-family.kbn-key-selected, .kbn-family-line.kbn-key-selected {
   background: var(--kbn-paper-bright);

@@ -134,7 +134,7 @@ export class DeskKeyboard {
     const address = identity(el)
     this.revealFrame = requestAnimationFrame(() => {
       this.revealFrame = 0
-      if (JSON.stringify(this.selected) !== JSON.stringify(address)) return
+      if (this.selected?.uid !== address.uid || this.selected.origin !== address.origin) return
       const current = this.node()
       if (current) this.revealPlaced(current)
     })

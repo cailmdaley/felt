@@ -89,6 +89,8 @@ export class DeskPage {
   private held = false
   /** The thread open beside the Desk and the column the Desk narrows to; `placed` once its card's row was drawn. */
   private beside: { fiber: Fiber; page: ThreadPage; column?: string; placed?: boolean } | null = null
+  /** A back under way to the whole Desk, which passes the thread's other entries on its way. */
+  private leaving = false
   /** Where the whole Desk was scrolled when a thread opened beside it. */
   private deskScroll: { top: number; columns: Record<string, number> } | null = null
 
@@ -114,7 +116,7 @@ export class DeskPage {
         if (route) void openConsole(opts.base, card, route, text => this.say(text))
       },
     }
-    this.acts = new PageActions({ base: opts.base, target: () => this.beside ? undefined : this.selectedCard(), say: text => this.say(text), changed: () => this.feed.refresh(), bareKeys: true, closed: () => { if (this.held) this.render() } })
+    this.acts = new PageActions({ base: opts.base, target: () => this.beside ? undefined : this.selectedCard(), say: text => this.say(text), changed: () => this.feed.refresh(), bareKeys: true, closed: () => { this.pin(); if (this.held) this.render() } })
     this.surfaces = new KanbanSurfaceRenderer({
       waits: () => this.feed.board.waiting,
       openDetail: card => this.open(owned(card)),
@@ -128,6 +130,8 @@ export class DeskPage {
 
     this.keyboard = new DeskKeyboard(this.deskEl, address => this.open({ uid: address.uid, host: address.origin }))
     this.deskEl.addEventListener('contextmenu', this.onContextMenu)
+    // Beside a thread the row drawn selected is the thread's: a press that opens nothing (a row's act) leaves it there.
+    this.deskEl.addEventListener('click', () => this.pin())
 
     if (!this.opts.route.inRex) {
       this.buildSearch()
@@ -206,13 +210,24 @@ export class DeskPage {
     this.threadPane.replaceChildren(page.el)
     this.threadPane.hidden = false
     this.el.toggleAttribute('data-split', true)
-    this.keyboard.select({ uid: fiber.uid, origin: fiber.host }, false)
+    this.pin()
     this.render()
+  }
+
+  /** Beside a thread, its card is the row drawn selected. */
+  private pin(): void {
+    const fiber = this.beside?.fiber, selected = this.keyboard.selection
+    if (fiber && !(selected?.uid === fiber.uid && selected.origin === fiber.host)) this.keyboard.select({ uid: fiber.uid, origin: fiber.host }, false)
   }
 
   /** Back to the whole Desk: the history entry the thread opened goes, or a thread opened at its own address gives way to the Desk's. */
   private leave(): void {
-    if ((window.history.state as Record<string, unknown> | null)?.[BESIDE]) { window.history.back(); return }
+    if (this.leaving) return
+    if ((window.history.state as Record<string, unknown> | null)?.[BESIDE]) {
+      this.leaving = true
+      window.history.back()
+      return
+    }
     window.history.replaceState(null, '', pageHref(window.location.href, 'desk'))
     this.close()
   }
@@ -260,9 +275,12 @@ export class DeskPage {
     else this.opts.navigate(href)
   }
 
-  /** The browser's back and forward: the address names the thread beside the Desk, or none. */
+  /** The browser's back and forward: the address names the thread beside the Desk, or none. A back to the whole Desk goes on past the thread's other entries. */
   private readonly onPop = (): void => {
     const route = parsePageRoute(window.location)
+    const leaving = this.leaving
+    this.leaving = false
+    if (leaving && route.fiber) { this.leave(); return }
     if (route.fiber) this.show(route.fiber)
     else this.close()
   }
@@ -274,17 +292,18 @@ export class DeskPage {
     }
     const intent = keyIntent(event, 'desk')
     if (!intent) return
-    if (this.beside) {
-      if (intent === 'back') { event.preventDefault(); this.leave(); return }
-      // A thread keeps the keys pressed in it, and standing alone keeps them all; its page acts on its card.
-      if (this.threadPane.contains(event.target as Node) || window.matchMedia(ONE_PANE).matches) return
-    }
     if (intent === 'conversation') {
       const card = this.beside ? this.feed.card() : this.selectedCard()
       if (!card) return
       event.preventDefault()
       this.console.open(card)
       return
+    }
+    if (this.beside) {
+      // A thread keeps the keys pressed in it, and standing alone keeps them all, its page acting on its card; Escape returns to the whole Desk from anywhere.
+      const thread = this.threadPane.contains(event.target as Node) || window.matchMedia(ONE_PANE).matches
+      if (intent === 'back' && (!thread || event.key === 'Escape')) { event.preventDefault(); this.leave(); return }
+      if (thread) return
     }
     if (!this.keyboard.handle(intent)) return
     event.preventDefault()

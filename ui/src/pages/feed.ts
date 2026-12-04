@@ -94,18 +94,18 @@ export class PageFeed {
   }
   /**
    * Shows `own` as the page's own fiber, or none: its card is drawn from the
-   * last read at once, and a read starts for its family's records and, from
-   * then on, the sent files.
+   * last read at once, its family's records (or the archive, which holds it
+   * when the live read does not) are read now, and the sent files from then on.
    */
   follow(own: { uid: string; host: string } | undefined): void {
     this.own = own
-    if (this.live) this.classify(this.live)
     if (own && !this.pollsSends) {
       this.pollsSends = true
-      this.pollSends(false)
+      if (this.live) this.pollSends(false)
     }
-    this.changed()
-    if (own) this.wake()
+    if (!this.live) return
+    this.classify(this.live)
+    this.readOwn()
   }
 
   /** The page's own card, as the last read has it. */
@@ -153,6 +153,15 @@ export class PageFeed {
     this.index = new ThreadIndex(this.cards)
   }
 
+  /** What the page's own fiber needs beyond the live read: the archive when the live read leaves it out, and its family's records. */
+  private readOwn(): void {
+    const own = this.own, live = this.live
+    if (!own || !live) return
+    if (!live.entries.some(entry => entry.fiber.uid === own.uid || (entry.fiber.id === own.uid && entry.origin === own.host))) this.archive.want()
+    const card = this.card()
+    if (card) { const root = this.index.rootOf(card); this.board.read([root.uid ?? root.id]) }
+  }
+
   private async read(): Promise<void> {
     const reading = ++this.reading
     try {
@@ -170,12 +179,10 @@ export class PageFeed {
         this.loaded = true
       }
       this.archive.polled(res.status !== 304)
-      const own = this.own, live = this.live
-      if (this.wantsArchive || (own && live && !live.entries.some(entry => entry.fiber.uid === own.uid || (entry.fiber.id === own.uid && entry.origin === own.host)))) this.archive.want()
+      if (this.wantsArchive) this.archive.want()
       this.failure = null
       this.reads++
-      const card = this.card()
-      if (card) { const root = this.index.rootOf(card); this.board.read([root.uid ?? root.id]) }
+      this.readOwn()
       if (this.wholeBoard) this.board.readBoard()
     } catch (error) {
       if (reading !== this.reading) return

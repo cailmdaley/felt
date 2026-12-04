@@ -158,7 +158,7 @@ export class ThreadPage {
   constructor(feed: PageFeed, opts: ThreadPageOptions) {
     this.feed = feed
     this.opts = opts
-    this.leads = new Leads(opts.base)
+    this.leads = new Leads(opts.base, () => this.disposed)
     this.startWorker = createWorkerStarter(opts.base, {
       confirmCut: card => this.acts.confirmCut(card),
       onStarted: () => {

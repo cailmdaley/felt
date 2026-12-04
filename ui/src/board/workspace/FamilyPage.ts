@@ -516,6 +516,8 @@ export class FamilyPage {
   }
   dispose(): void {
     this.awake = false
+    // A lead still being read lands on nothing.
+    this.reads++
     this.resized.disconnect()
     cancelAnimationFrame(this.inking)
     this.acts?.dispose()

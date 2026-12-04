@@ -1338,6 +1338,23 @@ describe('the desk page', () => {
     expect(posts().map(each => [each.url, JSON.parse(each.body!).fiber_id, JSON.parse(each.body!).target])).toStrictEqual([['/api/v1/transition', 'research/workspace/calibration-report/review', 'tempered']])
   })
 
+  it('beside a thread, an act on another row acts on that row and leaves the thread\'s card selected; a second Escape on the way back goes nowhere further', async () => {
+    const { page } = await openDesk()
+    const depth = window.history.length
+    page.el.querySelector<HTMLElement>(`.kbn-family[data-card-uid="${WORKSPACE_UID}"]`)!.click()
+    for (let i = 0; i < 4; i++) await settle()
+    page.el.querySelector<HTMLElement>('.kbn-family-line[data-card-uid="thread-review"] .kbn-row-acts > .kbn-row-act:last-child')!.click()
+    for (let i = 0; i < 6; i++) await settle()
+    expect(posts().map(each => [JSON.parse(each.body!).fiber_id, JSON.parse(each.body!).target])).toStrictEqual([['research/workspace/calibration-report/review', 'tempered']])
+    expect(beside(page).f).toBe(`${WORKSPACE_UID}@${WORKSPACE_HOST}`)
+    expect(page.el.querySelector('.kbn-key-selected')?.getAttribute('data-card-uid')).toBe(WORKSPACE_UID)
+    const escape = (): void => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) }
+    await popped(() => { escape(); escape() })
+    expect(beside(page).f).toBeNull()
+    expect(window.history.length).toBe(depth + 1)
+    expect(window.location.pathname).toBe('/desk')
+  })
+
   it('a row\'s acts stand in for its age: every act its menu offers and its Console, the verb its state wants nearest the edge, each acting where it stands', async () => {
     const { page, navigate } = await openDesk()
     const line = page.el.querySelector<HTMLElement>('.kbn-family-line[data-card-uid="thread-review"]')!

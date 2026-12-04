@@ -51,7 +51,7 @@ const styleExceptions = [
   { path: 'prose.css', reason: 'Rendered document prose and wikilinks belong to the reader, not Desk cards.' },
   { path: 'elements/filePreview.css', reason: 'A file preview is the reader\'s file, folded; its ring on hover is the reader\'s, not a Desk card\'s.' },
 ] as const
-// The one reveal on the Desk, by selector: the Desk page's row acts, which Cail asked to stand in for a row's age under the pointer.
+// The one reveal on the Desk, by selector: the Desk page's row acts, which stand in for a row's age under the pointer.
 const revealExceptions = [
   { selector: '.kbn-row-acts', reason: 'A Desk page row shows its acts in place of its age while the pointer is over it, the one hover reveal on the Desk.' },
 ] as const
