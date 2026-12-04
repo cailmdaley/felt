@@ -794,7 +794,6 @@ Listen, the dictation relay, needs the hark recorder.
 | `POST /voice/toggle` | recorder-routed | Start Listen unmuted when off; otherwise flip mic mute |
 | `POST /voice/discard` | recorder-routed | Drop unsent buffered words and return the number discarded |
 | `POST /voice/recover` | recorder-routed | Transcribe the speech the listening recorder holds from while the mic was muted; the words reach the board as one document, never a worker |
-| `POST /voice/dictate` | recorder-routed | Give `{text, message_id?}` to the voice target as the human's spoken line, Listen on or off; answers `{summary, target, delivered, detail?, error?, recorder}` ([Dictation](#dictation)) |
 | `GET /voice/events` | recorder-routed for `target`, local for `focus` | The board's one live stream: server-sent `target` events (the new target with its `cold`), and with `rex=1` `focus` events `{fiber_id, origin, name}` when Rex's worker changes, voice on or off; every stream carries `page` events from `POST /board/open` (not `open`, which EventSource reserves for the connection) |
 | `GET /voice/audio` | recorder-addressed | Launch-bound phone PCM WebSocket, optionally relayed through a hub |
 
@@ -865,18 +864,6 @@ Each utterance takes the route at its spoken start (`wall_start`, falling back t
 A switch flushes the old target's buffer; a late utterance still uses its spoken-time target and follow/pin setting.
 An unreadable or malformed journal fails off with a visible error.
 No route means no delivery; the day transcript still keeps the speech.
-
-#### Dictation
-
-`POST /voice/dictate {text, message_id?}` is one dictated turn from outside the board, such as a phone Shortcut, which cannot keep a web microphone open behind another app.
-The recorder is selected as for every voice control, and its current target, pinned or followed, receives `text` through `POST /deliver` with `live_input: true`: the human's line, source `voice`, typed into a live worker or starting one.
-A `message_id` makes a retry type nothing more; without one each request is a new line.
-Listen need not be on; with Listen off the target is the last one routed, which survives restarts through the route journal.
-Blank text answers 400, a recorder with no target 422, and a host that cannot hear with no desktop recorder reachable 503.
-Otherwise the status is the delivery's, and the body is `{summary, target: {fiber_id, name, origin, pinned}, delivered, detail?, error?, recorder}`; `delivered` is false on any non-2xx delivery.
-Every answer carries `summary`, one line for a client to show as is: `Sent to <name>`, `Sent to <name>, arrival unconfirmed`, `Not sent…` with the reason, or `Not confirmed: …` when the recorder did not answer, which may still have delivered.
-The forward to the recorder waits ten seconds longer than the recorder's own forward to the target's owner.
-`scripts/dictate-shortcut.py --url <daemon> [--name <name>]` builds and signs, on macOS, an iOS Shortcut that dictates one turn, posts it here and shows the summary as a notification.
 
 `voice.json`, exposed by the config API as `voice`, defaults to:
 

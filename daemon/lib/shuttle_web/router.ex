@@ -30,7 +30,6 @@ defmodule ShuttleWeb.Router do
     post("/voice/toggle", VoiceController, :toggle)
     post("/voice/discard", VoiceController, :discard)
     post("/voice/recover", VoiceController, :recover)
-    post("/voice/dictate", VoiceController, :dictate)
     # The spoken outbox plays on the host with a speaker: an addressed
     # recorder, else this host, else the first remote that can speak.
     get("/speak", SpeakController, :show)

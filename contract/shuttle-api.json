@@ -100,7 +100,7 @@
       "stability": "internal",
       "extension": true,
       "requires": "the hark recorder",
-      "description": "Listen, the spoken-day transcript, phone audio and dictated turns.",
+      "description": "Listen, the spoken-day transcript and phone audio.",
       "routes": [
         "GET /voice",
         "GET /voice/transcript",
@@ -108,8 +108,6 @@
         "POST /voice/target",
         "POST /voice/toggle",
         "POST /voice/discard",
-        "POST /voice/recover",
-        "POST /voice/dictate",
         "GET /voice/events",
         "GET /voice/audio"
       ]
