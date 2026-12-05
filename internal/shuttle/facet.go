@@ -150,6 +150,12 @@ var configKeys = map[string]bool{
 	"role": true, "channel": true, "seat": true, "thread_parent": true, "change": true,
 }
 
+// stateKeys are the Block fields SetConfig never writes from the typed block:
+// the facet's own node stands. Surface is a legacy opaque value; a question, a
+// review mark and what a rest waits for are lifecycle state; the role lives in
+// the fiber's top-level `role:`.
+var stateKeys = []string{"surface", "ask", "review", "blocked_on", "role"}
+
 // SetConfig replaces the typed configuration while preserving runtime and
 // unknown sibling fields in the facet. The block's role is written to the
 // fiber's top-level `role:`, and the facet keeps none.
@@ -170,14 +176,9 @@ func SetConfig(f *felt.Felt, block *Block) error {
 	if encoded.Kind != yaml.MappingNode {
 		return fmt.Errorf("shuttle: encoded config block is not a mapping")
 	}
-	// Surface is a legacy opaque value: preserve its source node without
-	// validating or rewriting it as part of current configuration.
-	felt.RemoveMappingKey(&encoded, "surface")
-	// Questions and review marks are lifecycle state, not configuration;
-	// preserve the live nodes.
-	felt.RemoveMappingKey(&encoded, "ask")
-	felt.RemoveMappingKey(&encoded, "review")
-	felt.RemoveMappingKey(&encoded, "role")
+	for _, key := range stateKeys {
+		felt.RemoveMappingKey(&encoded, key)
+	}
 	for i := 0; i+1 < len(node.Content); i += 2 {
 		key := strings.TrimSpace(node.Content[i].Value)
 		if configKeys[key] && !(key == "thread_parent" && block.ThreadParent == nil) {

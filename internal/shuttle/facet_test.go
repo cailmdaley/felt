@@ -2,6 +2,7 @@ package shuttle
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -528,5 +529,42 @@ func TestResolve_PreservesLegacySurfaceWithoutDefaulting(t *testing.T) {
 				t.Fatalf("surface = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// Regression: `shuttle status --all` failed with `mapping key "blocked_on"
+// already defined` on any store holding a rest with `--until`, because
+// SetConfig wrote the key from the block and kept the facet's own as well.
+func TestSetConfig_ARestWaitingOnSomethingKeepsOneBlockedOn(t *testing.T) {
+	t.Parallel()
+	f := shuttleFiber(t, map[string]any{"kind": "oneshot", "host": "h", "blocked_on": "Calum's say-so"})
+	block, _, err := BlockOf(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SetConfig(f, block); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := BlockOf(f)
+	if err != nil || got.BlockedOn != "Calum's say-so" {
+		t.Fatalf("block after SetConfig: %+v, %v", got, err)
+	}
+}
+
+// Every Block field is either configuration SetConfig replaces or state it
+// leaves to the facet's node; a field in neither set is written twice.
+func TestSetConfig_EveryBlockFieldIsConfigurationOrState(t *testing.T) {
+	t.Parallel()
+	state := map[string]bool{}
+	for _, key := range stateKeys {
+		state[key] = true
+	}
+	block := reflect.TypeOf(Block{})
+	for i := 0; i < block.NumField(); i++ {
+		key, _, _ := strings.Cut(block.Field(i).Tag.Get("yaml"), ",")
+		// The role is both: dropped from the block and from the facet's node.
+		if configKeys[key] == state[key] && key != "role" {
+			t.Errorf("Block field %q: configuration=%v state=%v", key, configKeys[key], state[key])
+		}
 	}
 }
