@@ -40,6 +40,7 @@ import {
   key,
   layout,
   nest,
+  unworld,
   world,
   type ShapeCache,
 } from '../map/layout.js'
@@ -2305,11 +2306,21 @@ export class MapPage {
     this.lastSolveMs = geoResult.stats.solveMs
     this.terrainTimeEl.textContent = `${Math.round(this.lastSolveMs)} ms`
     this.terrainSampler = geoResult.sampler
+    const l3OwnerAt = new Map(atlas.level3.map(m => [key(m), m.area]))
     for (const n of atlas.fibers) {
-      const laid = `${n.x},${n.z}`
+      const owner = l3OwnerAt.get(key(unworld(n, RADIUS * 0.5)))
+      const laid = `${n.x},${n.z},${owner ?? ''}`
       let at = settled.get(laid)
-      if (!at) settled.set(laid, (at = settle(this.terrainSampler, n.x, n.z)))
-      Object.assign(n, at)
+      if (!at) {
+        const inCountry =
+          owner !== undefined ? (px: number, pz: number) => l3OwnerAt.get(key(unworld({ x: px, z: pz }, RADIUS * 0.5))) === owner : undefined
+        settled.set(laid, (at = settle(this.terrainSampler, n.x, n.z, inCountry)))
+      }
+      if (at.x !== n.x || at.z !== n.z) {
+        const abs = unworld(at)
+        const cont = this.contMap.get(n.continent)
+        Object.assign(n, at, abs, cont ? { local: { q: abs.q - cont.fq, r: abs.r - cont.fr } } : {})
+      }
     }
     this.heights = new Map()
     for (const t of atlas.tiles) {

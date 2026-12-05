@@ -671,24 +671,47 @@ export function dryWithin(ground: Pick<TerrainSampler, 'isInWater'>, x: number, 
  * Where a building placed at (x, z) stands: there, if the ground its largest
  * footing could cover is dry and no steeper than SITE_SLOPE; otherwise the spot
  * within SITE_REACH that is, nearest first; where no footing fits, as between
- * the arms of a river, the nearest spot whose own ground is dry. Rivers and
- * lakes are never moved for a building; the building moves to the bank.
+ * the arms of a river, the nearest spot whose own ground is dry. When
+ * `inCountry` is given, dry spots inside the building's own country are always
+ * preferred, falling back outside only when the country has no dry spot within
+ * reach. Rivers and lakes are never moved for a building; the building moves to
+ * the bank.
  */
-export function settle(sampler: TerrainSampler, x: number, z: number): WorldXZ {
+export function settle(
+  sampler: TerrainSampler,
+  x: number,
+  z: number,
+  inCountry?: (x: number, z: number) => boolean,
+): WorldXZ {
   // A citadel's stepped footing, at any turn
   const r = ((FOOTPRINT.citadel + 2 * STEP_OUT) * PROP + FOOTING.margin) * Math.SQRT2
   let best = { x, z }
   let bestScore = Infinity
   let bank: WorldXZ | null = null
   let bankScore = Infinity
+  let outBest: WorldXZ | null = null
+  let outBestScore = Infinity
+  let outBank: WorldXZ | null = null
+  let outBankScore = Infinity
   const consider = (px: number, pz: number, d: number): void => {
+    const inside = !inCountry || inCountry(px, pz)
     const sc = d + 2 * Math.max(0, sampler.sampleSlope(px, pz) - SITE_SLOPE)
-    if (sc < bestScore && dryWithin(sampler, px, pz, r)) {
-      best = { x: px, z: pz }
-      bestScore = sc
-    } else if (sc < bankScore && !sampler.isInWater(px, pz)) {
-      bank = { x: px, z: pz }
-      bankScore = sc
+    if (inside) {
+      if (sc < bestScore && dryWithin(sampler, px, pz, r)) {
+        best = { x: px, z: pz }
+        bestScore = sc
+      } else if (sc < bankScore && !sampler.isInWater(px, pz)) {
+        bank = { x: px, z: pz }
+        bankScore = sc
+      }
+    } else if (bestScore === Infinity && bankScore === Infinity) {
+      if (sc < outBestScore && dryWithin(sampler, px, pz, r)) {
+        outBest = { x: px, z: pz }
+        outBestScore = sc
+      } else if (sc < outBankScore && !sampler.isInWater(px, pz)) {
+        outBank = { x: px, z: pz }
+        outBankScore = sc
+      }
     }
   }
   consider(x, z, 0)
@@ -700,7 +723,7 @@ export function settle(sampler: TerrainSampler, x: number, z: number): WorldXZ {
       consider(x + Math.cos(a) * d, z + Math.sin(a) * d, d)
     }
   }
-  return bestScore < Infinity ? best : (bank ?? best)
+  return bestScore < Infinity ? best : (bank ?? outBest ?? outBank ?? best)
 }
 
 export type BuildingForm = keyof typeof FOOTPRINT

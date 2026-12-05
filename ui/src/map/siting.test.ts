@@ -11,10 +11,10 @@ import * as THREE from 'three'
 import { loomFixture } from '../../scripts/map-fixture-gen.js'
 import { buildFooting, dryWithin, footingReach, groundUnder, settle, site, siteBuilding } from './assets.js'
 import { solveArchipelagoGeomorphology } from './geomorphology.js'
-import { key, layout } from './layout.js'
+import { RADIUS, key, layout, unworld } from './layout.js'
 import { computeMountainField } from './mountains.js'
 import { BEACON, COTTAGE_WIDTH, FOOTPRINT, PROP, beaconAlpha } from './scale.js'
-import type { AssetContext, BatchItem, PickOwner } from './types.js'
+import type { AssetContext, BatchItem, PickOwner, TerrainBundle } from './types.js'
 
 interface Placed {
   x: number
@@ -111,7 +111,17 @@ describe("the loom fixture's buildings on their ground", { timeout: 60_000 }, ()
   const contMap = new Map(atlas.continents.map(c => [c.id, c]))
   const mField = computeMountainField(atlas, tileMap, new Map(atlas.fibers.map(n => [key(n), n])))
   const { sampler, stats } = solveArchipelagoGeomorphology(atlas, tileMap, contMap, mField)
-  for (const n of atlas.fibers) Object.assign(n, settle(sampler, n.x, n.z))
+  const l3OwnerAt = new Map(atlas.level3.map(m => [key(m), m.area]))
+  for (const n of atlas.fibers) {
+    const owner = l3OwnerAt.get(key(unworld(n, RADIUS * 0.5)))
+    const inCountry = owner !== undefined ? (px: number, pz: number) => l3OwnerAt.get(key(unworld({ x: px, z: pz }, RADIUS * 0.5))) === owner : undefined
+    const at = settle(sampler, n.x, n.z, inCountry)
+    if (at.x !== n.x || at.z !== n.z) {
+      const abs = unworld(at)
+      const cont = contMap.get(n.continent)
+      Object.assign(n, at, abs, cont ? { local: { q: abs.q - cont.fq, r: abs.r - cont.fr } } : {})
+    }
+  }
   const { ctx: w, boxes } = world(sampler.sampleHeight, sampler)
   const sites = atlas.fibers.map(n => {
     boxes.length = 0
@@ -156,6 +166,58 @@ describe("the loom fixture's buildings on their ground", { timeout: 60_000 }, ()
     })
     expect(stepped.length).toBeGreaterThan(atlas.fibers.length / 2)
     expect(uphill.length).toBeLessThanOrEqual(stepped.length / 100)
+  })
+
+  it('keeps settled buildings inside their own country on a 100-country continent and updates q/r/local', () => {
+    const areas = Array.from({ length: 100 }, (_, i) => ({
+      id: `mega/d${i}`,
+      uid: `01ARZ3NDEKTSV4RRFFQ69G${String(i).padStart(4, '0')}`,
+      bornAt: new Date(Date.UTC(2025, 0, 1) + i * 86_400_000).toISOString(),
+      name: `D${i}`,
+      continent: 'mega',
+      mass: i < 10 ? 60 : i < 30 ? 25 : 8,
+      cities: 2,
+      citedBy: i % 7 === 0 ? 40 : 4,
+    }))
+    const total = areas.reduce((acc, a) => acc + a.mass, 0) + 40
+    const cities = areas.flatMap((a, i) => [
+      { id: `${a.id}/c0`, uid: `01ARZ3NDEKTSV4RRFFQ60A${String(i).padStart(4, '0')}`, name: `C0 ${i}`, continent: 'mega', area: a.id, state: 'working' },
+      { id: `${a.id}/c1`, uid: `01ARZ3NDEKTSV4RRFFQ60B${String(i).padStart(4, '0')}`, name: `C1 ${i}`, continent: 'mega', area: a.id, state: 'resting' },
+    ])
+    const bundle: TerrainBundle = {
+      continents: [{ id: 'mega', name: 'Mega', kind: 'project', total, cities: cities.length, citedBy: 800 }],
+      areas,
+      areaLinks: [{ a: 'mega/d0', b: 'mega/d1', w: 30 }, { a: 'mega/d1', b: 'mega/d2', w: 20 }],
+      domainLinks: [],
+      cities,
+    }
+    const megaAtlas = layout(bundle)
+    const megaTiles = new Map(megaAtlas.tiles.map(t => [key(t), t]))
+    const megaConts = new Map(megaAtlas.continents.map(c => [c.id, c]))
+    const megaField = computeMountainField(megaAtlas, megaTiles, new Map(megaAtlas.fibers.map(n => [key(n), n])))
+    const { sampler: megaSampler } = solveArchipelagoGeomorphology(megaAtlas, megaTiles, megaConts, megaField)
+    const megaOwnerAt = new Map(megaAtlas.level3.map(m => [key(m), m.area]))
+
+    let moved = 0
+    for (const n of megaAtlas.fibers) {
+      const expected = megaOwnerAt.get(key(unworld(n, RADIUS * 0.5)))!
+      expect(expected, n.id).toBe(n.area)
+      const inCountry = (px: number, pz: number) => megaOwnerAt.get(key(unworld({ x: px, z: pz }, RADIUS * 0.5))) === expected
+      const at = settle(megaSampler, n.x, n.z, inCountry)
+      if (at.x !== n.x || at.z !== n.z) {
+        moved++
+        const abs = unworld(at)
+        const cont = megaConts.get(n.continent)!
+        Object.assign(n, at, abs, { local: { q: abs.q - cont.fq, r: abs.r - cont.fr } })
+      }
+      const afterOwner = megaOwnerAt.get(key(unworld(n, RADIUS * 0.5)))
+      expect(afterOwner, n.id).toBe(expected)
+      const abs = unworld(n)
+      const cont = megaConts.get(n.continent)!
+      expect({ q: n.q, r: n.r }, n.id).toEqual(abs)
+      expect(n.local, n.id).toEqual({ q: abs.q - cont.fq, r: abs.r - cont.fr })
+    }
+    expect(moved).toBeGreaterThan(0)
   })
 })
 
