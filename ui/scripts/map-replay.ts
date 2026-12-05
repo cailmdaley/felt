@@ -10,7 +10,7 @@
 //   --scale <f>             Constant sibling link weight normalizer
 //   --relax-steps <n>       Deterministic sibling link relaxation steps
 //   --solver-steps <n>      Power-diagram solver iterations
-//   --samples <auto|1|7>    Sub-cell sampling mode
+//   --samples <1|7>         Fixed sub-cell sampling count (independent of region size)
 //   --lloyd <f>             Lloyd pull strength
 //   --only <continent>      Restrict replay to one continent id (e.g. pando/unions)
 //   --no-link-check         Skip the single-link churn sweep
@@ -414,12 +414,32 @@ function quantile(sorted: readonly number[], q: number): number {
   return sorted[idx]
 }
 
-function regionIoU(a: readonly number[], b: readonly number[]): number {
+function regionOverlapMetrics(
+  a: readonly number[],
+  b: readonly number[],
+): { iou: number; overlap: number; inter: number } {
   const setA = new Set(a)
   let inter = 0
   for (const x of b) if (setA.has(x)) inter++
   const union = setA.size + b.length - inter
-  return union === 0 ? 1 : inter / union
+  const minArea = Math.min(setA.size, b.length)
+  return {
+    inter,
+    iou: union === 0 ? 1 : inter / union,
+    overlap: minArea === 0 ? 1 : inter / minArea,
+  }
+}
+
+interface RegionEvent {
+  readonly id: string
+  readonly depth: number
+  readonly oldMass: number
+  readonly newMass: number
+  readonly oldArea: number
+  readonly newArea: number
+  readonly disp: number
+  readonly overlap: number
+  readonly iou: number
 }
 
 interface PairMetrics {
@@ -430,9 +450,23 @@ interface PairMetrics {
   readonly alignedDisps: number[]
   readonly worstIoUD1: number
   readonly worstIoUAll: number
+  readonly worstOvD1: number
+  readonly worstOvAll: number
+  readonly zeroOvCount: number
+  readonly unchangedZeroOvCount: number
+  readonly vanishedCount: number
+  readonly worstMover: RegionEvent | null
+  readonly worstOvRegion: RegionEvent | null
+  readonly worstUnchangedOvRegion: RegionEvent | null
 }
 
-function compareContinentWeeks(before: PartitionResult, after: PartitionResult, sharedCells: number): PairMetrics {
+function compareContinentWeeks(
+  before: PartitionResult,
+  after: PartitionResult,
+  beforeNodes: readonly PartitionNode[],
+  afterNodes: readonly PartitionNode[],
+  sharedCells: number,
+): PairMetrics {
   const bD1 = before.ownersByDepth[1] ?? before.deepestOwner
   const aD1 = after.ownersByDepth[1] ?? after.deepestOwner
   let d1Changed = 0
@@ -442,20 +476,50 @@ function compareContinentWeeks(before: PartitionResult, after: PartitionResult, 
     if (before.deepestOwner[i] !== after.deepestOwner[i]) deepChanged++
   }
 
-  const matched: { ax: number; az: number; bx: number; bz: number; depth: number; iou: number; big: boolean }[] = []
+  const beforeMass = new Map<string, number>()
+  for (const n of beforeNodes) beforeMass.set(n.id, n.mass)
+  const afterMass = new Map<string, number>()
+  for (const n of afterNodes) afterMass.set(n.id, n.mass)
+
+  const matched: {
+    id: string
+    ax: number
+    az: number
+    bx: number
+    bz: number
+    depth: number
+    oldMass: number
+    newMass: number
+    oldArea: number
+    newArea: number
+    iou: number
+    overlap: number
+    big: boolean
+  }[] = []
+  let vanishedCount = 0
+
   for (const [id, regA] of before.regions) {
     if (regA.depth === 0) continue
     const regB = after.regions.get(id)
-    if (!regB) continue
+    if (!regB) {
+      if (afterMass.has(id)) vanishedCount++
+      continue
+    }
     const big = regA.cells.length >= 8 && regB.cells.length >= 8
-    const iou = big ? regionIoU(regA.cells, regB.cells) : 1
+    const ov = regionOverlapMetrics(regA.cells, regB.cells)
     matched.push({
+      id,
       ax: regA.centroid.x,
       az: regA.centroid.z,
       bx: regB.centroid.x,
       bz: regB.centroid.z,
       depth: regA.depth,
-      iou,
+      oldMass: beforeMass.get(id) ?? 0,
+      newMass: afterMass.get(id) ?? 0,
+      oldArea: regA.cells.length,
+      newArea: regB.cells.length,
+      iou: ov.iou,
+      overlap: ov.overlap,
       big,
     })
   }
@@ -464,6 +528,13 @@ function compareContinentWeeks(before: PartitionResult, after: PartitionResult, 
   const alignedDisps: number[] = []
   let worstIoUD1 = 1
   let worstIoUAll = 1
+  let worstOvD1 = 1
+  let worstOvAll = 1
+  let zeroOvCount = 0
+  let unchangedZeroOvCount = 0
+  let worstMover: RegionEvent | null = null
+  let worstOvRegion: RegionEvent | null = null
+  let worstUnchangedOvRegion: RegionEvent | null = null
 
   if (matched.length > 0) {
     let meanAx = 0
@@ -481,7 +552,6 @@ function compareContinentWeeks(before: PartitionResult, after: PartitionResult, 
     meanBx /= matched.length
     meanBz /= matched.length
 
-    // Isotropic dilation factor minimizing ||(b - meanB) - s * (a - meanA)||^2.
     let dot = 0
     let normA = 0
     for (const m of matched) {
@@ -495,18 +565,66 @@ function compareContinentWeeks(before: PartitionResult, after: PartitionResult, 
     const scale = normA > 1e-9 ? Math.max(0.5, Math.min(2.0, dot / normA)) : 1
 
     for (const m of matched) {
-      absDisps.push(Math.hypot(m.bx - m.ax, m.bz - m.az) / L3_CELL_STEP)
+      const absD = Math.hypot(m.bx - m.ax, m.bz - m.az) / L3_CELL_STEP
+      absDisps.push(absD)
       const px = meanBx + scale * (m.ax - meanAx)
       const pz = meanBz + scale * (m.az - meanAz)
       alignedDisps.push(Math.hypot(m.bx - px, m.bz - pz) / L3_CELL_STEP)
+
+      const ev: RegionEvent = {
+        id: m.id,
+        depth: m.depth,
+        oldMass: m.oldMass,
+        newMass: m.newMass,
+        oldArea: m.oldArea,
+        newArea: m.newArea,
+        disp: absD,
+        overlap: m.overlap,
+        iou: m.iou,
+      }
+      if (!worstMover || absD > worstMover.disp) worstMover = ev
+
       if (m.big) {
         if (m.iou < worstIoUAll) worstIoUAll = m.iou
         if (m.depth === 1 && m.iou < worstIoUD1) worstIoUD1 = m.iou
+        if (m.overlap < worstOvAll) worstOvAll = m.overlap
+        if (m.depth === 1 && m.overlap < worstOvD1) worstOvD1 = m.overlap
+        if (m.overlap === 0) {
+          zeroOvCount++
+          if (m.oldMass === m.newMass) unchangedZeroOvCount++
+        }
+        if (!worstOvRegion || m.overlap < worstOvRegion.overlap || (m.overlap === worstOvRegion.overlap && absD > worstOvRegion.disp)) {
+          worstOvRegion = ev
+        }
+        if (
+          m.oldMass === m.newMass &&
+          (!worstUnchangedOvRegion ||
+            m.overlap < worstUnchangedOvRegion.overlap ||
+            (m.overlap === worstUnchangedOvRegion.overlap && absD > worstUnchangedOvRegion.disp))
+        ) {
+          worstUnchangedOvRegion = ev
+        }
       }
     }
   }
 
-  return { sharedCells, d1Changed, deepChanged, absDisps, alignedDisps, worstIoUD1, worstIoUAll }
+  return {
+    sharedCells,
+    d1Changed,
+    deepChanged,
+    absDisps,
+    alignedDisps,
+    worstIoUD1,
+    worstIoUAll,
+    worstOvD1,
+    worstOvAll,
+    zeroOvCount,
+    unchangedZeroOvCount,
+    vanishedCount,
+    worstMover,
+    worstOvRegion,
+    worstUnchangedOvRegion,
+  }
 }
 
 // ── Minimal self-contained PNG renderer (zero external deps) ──
@@ -943,7 +1061,7 @@ function parseArgs(argv: readonly string[]): CliArgs {
   let linkWeightScale: number | undefined
   let linkRelaxSteps: number | undefined
   let solverSteps: number | undefined
-  let samplesPerCell: 'auto' | 1 | 7 | undefined
+  let samplesPerCell: 1 | 7 | undefined
   let lloydStrength: number | undefined
 
   for (let i = 0; i < argv.length; i++) {
@@ -954,8 +1072,7 @@ function parseArgs(argv: readonly string[]): CliArgs {
     else if (a === '--relax-steps') linkRelaxSteps = Number(argv[++i])
     else if (a === '--solver-steps') solverSteps = Number(argv[++i])
     else if (a === '--samples') {
-      const v = argv[++i]
-      samplesPerCell = v === 'auto' ? 'auto' : (Number(v) as 1 | 7)
+      samplesPerCell = Number(argv[++i]) === 7 ? 7 : 1
     } else if (a === '--lloyd') lloydStrength = Number(argv[++i])
     else if (a === '--only') only = argv[++i]
     else if (a === '--no-link-check') linkCheck = false
@@ -1026,27 +1143,36 @@ function main(): void {
   }
 
   console.log(
-    'Week  Date         Fibers  Conts  D1Churn  DeepCh   Abs(p50/p95/max)      Aln(p50/p95/max)      IoU(d1/all)  PartMs  MaxContMs',
+    'Week  Date         Fibers  Conts  D1Churn  DeepCh   AbsCen(p50/p95/max)   AlnCen(p50/p95/max)   Ov(d1/all)   IoU(d1/all)  0Ov/Unch  Van  PartMs  MaxMs',
   )
   console.log(
-    '----  ----------  -------  -----  -------  -------  --------------------  --------------------  -----------  ------  ---------',
+    '----  ----------  -------  -----  -------  -------  --------------------  --------------------  -----------  -----------  --------  ---  ------  -----',
   )
 
-  let prevResults = new Map<string, { res: PartitionResult; cells: number }>()
+  let prevResults = new Map<string, { res: PartitionResult; nodes: readonly PartitionNode[]; cells: number }>()
   let lastWeekResults = new Map<string, { res: PartitionResult; land: LandDiskCell[]; tree: ContinentTree; ms: number }>()
 
   const allWeekD1Churns: number[] = []
   const allWeekDeepChurns: number[] = []
   const allWeekAlnP95: number[] = []
+  const allWeekMaxDisp: number[] = []
+  const allWeekOvD1: number[] = []
+  const allWeekOvAll: number[] = []
   const allWeekIoUD1: number[] = []
   const allWeekIoUAll: number[] = []
+  let totalZeroOv = 0
+  let totalUnchangedZeroOv = 0
+  let totalVanished = 0
+  let globalWorstMover: { week: string; ev: RegionEvent } | null = null
+  let globalWorstUnchangedOv: { week: string; ev: RegionEvent } | null = null
 
   for (let wIdx = 0; wIdx < weekCutoffs.length; wIdx++) {
     const cutoff = weekCutoffs[wIdx]
     const dateStr = new Date(cutoff).toISOString().slice(0, 10)
+    const weekLabel = `W${String(wIdx + 1).padStart(2, '0')}`
     const trees = wIdx === weekCutoffs.length - 1 ? lastTrees : buildContinentTreesAt(snapshot, cutoff, args.only)
 
-    const curResults = new Map<string, { res: PartitionResult; cells: number }>()
+    const curResults = new Map<string, { res: PartitionResult; nodes: readonly PartitionNode[]; cells: number }>()
     let totalFibers = 0
     let totalPartMs = 0
     let maxContMs = 0
@@ -1058,6 +1184,11 @@ function main(): void {
     const alnDisps: number[] = []
     let worstIoUD1 = 1
     let worstIoUAll = 1
+    let worstOvD1 = 1
+    let worstOvAll = 1
+    let weekZeroOv = 0
+    let weekUnchangedZeroOv = 0
+    let weekVanished = 0
 
     const isLast = wIdx === weekCutoffs.length - 1
 
@@ -1071,12 +1202,12 @@ function main(): void {
       totalPartMs += ms
       if (ms > maxContMs) maxContMs = ms
 
-      curResults.set(cid, { res, cells: land.length })
+      curResults.set(cid, { res, nodes: tree.nodes, cells: land.length })
       if (isLast) lastWeekResults.set(cid, { res, land, tree, ms })
 
       const prev = prevResults.get(cid)
       if (prev) {
-        const m = compareContinentWeeks(prev.res, res, Math.min(prev.cells, land.length))
+        const m = compareContinentWeeks(prev.res, res, prev.nodes, tree.nodes, Math.min(prev.cells, land.length))
         sumShared += m.sharedCells
         sumD1Changed += m.d1Changed
         sumDeepChanged += m.deepChanged
@@ -1084,6 +1215,23 @@ function main(): void {
         for (const d of m.alignedDisps) alnDisps.push(d)
         if (m.worstIoUD1 < worstIoUD1) worstIoUD1 = m.worstIoUD1
         if (m.worstIoUAll < worstIoUAll) worstIoUAll = m.worstIoUAll
+        if (m.worstOvD1 < worstOvD1) worstOvD1 = m.worstOvD1
+        if (m.worstOvAll < worstOvAll) worstOvAll = m.worstOvAll
+        weekZeroOv += m.zeroOvCount
+        weekUnchangedZeroOv += m.unchangedZeroOvCount
+        weekVanished += m.vanishedCount
+        if (m.worstMover && (!globalWorstMover || m.worstMover.disp > globalWorstMover.ev.disp)) {
+          globalWorstMover = { week: weekLabel, ev: m.worstMover }
+        }
+        if (
+          m.worstUnchangedOvRegion &&
+          (!globalWorstUnchangedOv ||
+            m.worstUnchangedOvRegion.overlap < globalWorstUnchangedOv.ev.overlap ||
+            (m.worstUnchangedOvRegion.overlap === globalWorstUnchangedOv.ev.overlap &&
+              m.worstUnchangedOvRegion.disp > globalWorstUnchangedOv.ev.disp))
+        ) {
+          globalWorstUnchangedOv = { week: weekLabel, ev: m.worstUnchangedOvRegion }
+        }
       }
     }
 
@@ -1092,22 +1240,31 @@ function main(): void {
 
     if (wIdx === 0) {
       console.log(
-        `W${String(wIdx + 1).padStart(2, '0')}   ${dateStr}  ${String(totalFibers).padStart(7)}  ${String(trees.size).padStart(5)}        -        -  -                     -                     -            ${totalPartMs.toFixed(0).padStart(6)}  ${maxContMs.toFixed(0).padStart(9)}`,
+        `${weekLabel}   ${dateStr}  ${String(totalFibers).padStart(7)}  ${String(trees.size).padStart(5)}        -        -  -                     -                     -            -            -         -    ${totalPartMs.toFixed(0).padStart(6)}  ${maxContMs.toFixed(0).padStart(5)}`,
       )
     } else {
       const d1Churn = sumShared > 0 ? sumD1Changed / sumShared : 0
       const deepChurn = sumShared > 0 ? sumDeepChanged / sumShared : 0
+      const maxDisp = absDisps[absDisps.length - 1] ?? 0
       allWeekD1Churns.push(d1Churn)
       allWeekDeepChurns.push(deepChurn)
       allWeekAlnP95.push(quantile(alnDisps, 0.95))
+      allWeekMaxDisp.push(maxDisp)
+      allWeekOvD1.push(worstOvD1)
+      allWeekOvAll.push(worstOvAll)
       allWeekIoUD1.push(worstIoUD1)
       allWeekIoUAll.push(worstIoUAll)
+      totalZeroOv += weekZeroOv
+      totalUnchangedZeroOv += weekUnchangedZeroOv
+      totalVanished += weekVanished
 
-      const absStr = `${fmtNum(quantile(absDisps, 0.5))}/${fmtNum(quantile(absDisps, 0.95))}/${fmtNum(absDisps[absDisps.length - 1] ?? 0)}`.padEnd(20)
+      const absStr = `${fmtNum(quantile(absDisps, 0.5))}/${fmtNum(quantile(absDisps, 0.95))}/${fmtNum(maxDisp)}`.padEnd(20)
       const alnStr = `${fmtNum(quantile(alnDisps, 0.5))}/${fmtNum(quantile(alnDisps, 0.95))}/${fmtNum(alnDisps[alnDisps.length - 1] ?? 0)}`.padEnd(20)
+      const ovStr = `${worstOvD1.toFixed(2)}/${worstOvAll.toFixed(2)}`.padStart(11)
       const iouStr = `${worstIoUD1.toFixed(2)}/${worstIoUAll.toFixed(2)}`.padStart(11)
+      const zStr = `${weekZeroOv}/${weekUnchangedZeroOv}`.padStart(8)
       console.log(
-        `W${String(wIdx + 1).padStart(2, '0')}   ${dateStr}  ${String(totalFibers).padStart(7)}  ${String(trees.size).padStart(5)}  ${fmtPct(d1Churn)}  ${fmtPct(deepChurn)}  ${absStr}  ${alnStr}  ${iouStr}  ${totalPartMs.toFixed(0).padStart(6)}  ${maxContMs.toFixed(0).padStart(9)}`,
+        `${weekLabel}   ${dateStr}  ${String(totalFibers).padStart(7)}  ${String(trees.size).padStart(5)}  ${fmtPct(d1Churn)}  ${fmtPct(deepChurn)}  ${absStr}  ${alnStr}  ${ovStr}  ${iouStr}  ${zStr}  ${String(weekVanished).padStart(3)}  ${totalPartMs.toFixed(0).padStart(6)}  ${maxContMs.toFixed(0).padStart(5)}`,
       )
     }
 
@@ -1131,13 +1288,31 @@ function main(): void {
     return quantile(s, 0.5)
   }
   if (allWeekD1Churns.length > 0) {
-    console.log('\n20-week summary (19 weekly steps, displacements in L3 cells):')
+    console.log('\n20-week summary (19 weekly steps, region-centroid displacements in L3 hex steps):')
     console.log(
       `  Median weekly churn: D1=${(med(allWeekD1Churns) * 100).toFixed(2)}% (max ${(Math.max(...allWeekD1Churns) * 100).toFixed(2)}%), Deep=${(med(allWeekDeepChurns) * 100).toFixed(2)}% (max ${(Math.max(...allWeekDeepChurns) * 100).toFixed(2)}%)`,
     )
     console.log(
-      `  Median aligned p95 centroid disp: ${med(allWeekAlnP95).toFixed(2)} cells | Worst IoU median: d1=${med(allWeekIoUD1).toFixed(2)} all=${med(allWeekIoUAll).toFixed(2)}`,
+      `  Region-centroid disp: median aligned p95=${med(allWeekAlnP95).toFixed(2)} steps, worst single-region max=${Math.max(...allWeekMaxDisp).toFixed(2)} steps`,
     )
+    console.log(
+      `  Overlap (inter/minArea, >=8 cells): median worst d1=${med(allWeekOvD1).toFixed(2)} all=${med(allWeekOvAll).toFixed(2)} | min d1=${Math.min(...allWeekOvD1).toFixed(2)} all=${Math.min(...allWeekOvAll).toFixed(2)} | IoU median d1=${med(allWeekIoUD1).toFixed(2)} all=${med(allWeekIoUAll).toFixed(2)}`,
+    )
+    console.log(
+      `  Zero-overlap events (>=8 cells): ${totalZeroOv} total (${totalUnchangedZeroOv} with unchanged mass) | Vanished regions: ${totalVanished}`,
+    )
+    if (globalWorstMover) {
+      const e = globalWorstMover.ev
+      console.log(
+        `  Worst single-region displacement: ${globalWorstMover.week} ${e.id} (d=${e.depth}) mass ${e.oldMass}->${e.newMass}, area ${e.oldArea}->${e.newArea}, disp=${e.disp.toFixed(2)} steps, overlap=${e.overlap.toFixed(2)}`,
+      )
+    }
+    if (globalWorstUnchangedOv) {
+      const e = globalWorstUnchangedOv.ev
+      console.log(
+        `  Worst unchanged-mass overlap (>=8 cells): ${globalWorstUnchangedOv.week} ${e.id} (d=${e.depth}) mass ${e.oldMass}->${e.newMass}, area ${e.oldArea}->${e.newArea}, disp=${e.disp.toFixed(2)} steps, overlap=${e.overlap.toFixed(2)}`,
+      )
+    }
   }
 
   // Link-attraction effectiveness & single-link churn probe on the largest linked continent (UNIONS or biggest).
@@ -1230,13 +1405,23 @@ function main(): void {
       }
 
       let worstD1 = 0
+      let worstD1Idx = -1
       let worstDeep = 0
-      let worstDisp = 0
-      let worstPair = ''
+      let worstChurnPair = ''
+      let worstLocalDisp = 0
+      let worstLocalDispRegion = ''
+      let worstLocalDispPair = ''
+      let worstLocalOv = 1
+      let worstLocalOvRegion = ''
+      let worstLocalOvPair = ''
+      let linkVanished = 0
       const d1Churns: number[] = []
+      const localMaxDisps: number[] = []
       const tLink = performance.now()
 
-      for (const [a, b] of testPairs) {
+      for (let ti = 0; ti < testPairs.length; ti++) {
+        const [a, b] = testPairs[ti]
+        const pairLabel = `${a.split('/').at(-1)} <-> ${b.split('/').at(-1)}`
         const mod = partitionContinent(land, tree.nodes, [...tree.links, { a, b, weight: 1 }], {
           ...args.opts,
           maxDepth: 1,
@@ -1247,33 +1432,58 @@ function main(): void {
         for (let i = 0; i < land.length; i++) if (bD1[i] !== aD1[i]) changed++
         const ch = changed / land.length
         d1Churns.push(ch)
-        let maxDisp = 0
-        for (const regA of d1Regs) {
-          const regB = mod.regions.get(regA.id)
-          if (!regB) continue
-          const d = Math.hypot(regA.centroid.x - regB.centroid.x, regA.centroid.z - regB.centroid.z) / L3_CELL_STEP
-          if (d > maxDisp) maxDisp = d
-        }
         if (ch > worstD1) {
           worstD1 = ch
-          worstDisp = maxDisp
-          worstPair = `${a.split('/').at(-1)} <-> ${b.split('/').at(-1)}`
+          worstD1Idx = ti
+          worstChurnPair = pairLabel
         }
+
+        // Track worst local region-centroid displacement and worst overlap INDEPENDENTLY of aggregate churn.
+        let pairMaxDisp = 0
+        for (const regA of d1Regs) {
+          const regB = mod.regions.get(regA.id)
+          if (!regB) {
+            linkVanished++
+            continue
+          }
+          const d = Math.hypot(regA.centroid.x - regB.centroid.x, regA.centroid.z - regB.centroid.z) / L3_CELL_STEP
+          if (d > pairMaxDisp) pairMaxDisp = d
+          if (d > worstLocalDisp) {
+            worstLocalDisp = d
+            worstLocalDispRegion = `${regA.id.split('/').at(-1)} (${regA.cells.length}->${regB.cells.length} cells)`
+            worstLocalDispPair = pairLabel
+          }
+          if (regA.cells.length >= 8 && regB.cells.length >= 8) {
+            const { overlap } = regionOverlapMetrics(regA.cells, regB.cells)
+            if (overlap < worstLocalOv) {
+              worstLocalOv = overlap
+              worstLocalOvRegion = `${regA.id.split('/').at(-1)} (${regA.cells.length}->${regB.cells.length} cells, disp=${d.toFixed(2)})`
+              worstLocalOvPair = pairLabel
+            }
+          }
+        }
+        localMaxDisps.push(pairMaxDisp)
       }
-      // Re-run the single worst pair at full depth to report deepest churn as well.
-      if (worstPair) {
-        const [pa, pb] = testPairs[d1Churns.indexOf(worstD1)]
+      if (worstD1Idx >= 0) {
+        const [pa, pb] = testPairs[worstD1Idx]
         const modFull = partitionContinent(land, tree.nodes, [...tree.links, { a: pa, b: pb, weight: 1 }], args.opts)
         let deepCh = 0
         for (let i = 0; i < land.length; i++) if (res.deepestOwner[i] !== modFull.deepestOwner[i]) deepCh++
         worstDeep = deepCh / land.length
       }
       d1Churns.sort((a, b) => a - b)
+      localMaxDisps.sort((a, b) => a - b)
       console.log(
         `\nSingle-link churn check on ${tree.continentId} (${testPairs.length} candidate +1 links in ${((performance.now() - tLink) / 1000).toFixed(1)}s):`,
       )
       console.log(
-        `  D1 churn: median ${(quantile(d1Churns, 0.5) * 100).toFixed(2)}% | p95 ${(quantile(d1Churns, 0.95) * 100).toFixed(2)}% | max ${(worstD1 * 100).toFixed(2)}% (deepest ${(worstDeep * 100).toFixed(2)}%, max centroid disp ${worstDisp.toFixed(2)} cells) on [${worstPair}]`,
+        `  Aggregate D1 churn: median ${(quantile(d1Churns, 0.5) * 100).toFixed(2)}% | p95 ${(quantile(d1Churns, 0.95) * 100).toFixed(2)}% | max ${(worstD1 * 100).toFixed(2)}% (deepest ${(worstDeep * 100).toFixed(2)}%) on [${worstChurnPair}]`,
+      )
+      console.log(
+        `  Worst single-region centroid disp (independent of churn): median-of-max ${quantile(localMaxDisps, 0.5).toFixed(2)} | p95-of-max ${quantile(localMaxDisps, 0.95).toFixed(2)} | max ${worstLocalDisp.toFixed(2)} steps on ${worstLocalDispRegion} via [${worstLocalDispPair}]`,
+      )
+      console.log(
+        `  Worst single-region overlap (>=8 cells, independent of churn): ${worstLocalOv.toFixed(3)} on ${worstLocalOvRegion} via [${worstLocalOvPair}] | Vanished: ${linkVanished}`,
       )
     }
   }

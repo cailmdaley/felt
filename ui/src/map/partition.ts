@@ -3,8 +3,9 @@
 // Each directory owns a single connected region inside its parent's land, sized
 // proportionally to subtree mass. Seeds start at rank-free polar coordinates
 // (radius from elder masses, angle from uid hash), relax deterministically
-// under sibling-link attraction, then solve soft-area power-diagram weights
-// with light Lloyd pull and exact connectivity repair.
+// under continuous home-tethered hinge springs for sibling links, then solve
+// soft-area power-diagram weights (log-domain Sinkhorn from target-disk weights)
+// with smooth-capped anchored Lloyd pull and home-nearest connectivity repair.
 
 export const L3_RADIUS = 0.56
 export const L3_CELL_AREA = ((3 * Math.sqrt(3)) / 2) * L3_RADIUS * L3_RADIUS
@@ -56,21 +57,21 @@ export interface PartitionOptions {
   readonly cellRadius?: number
   /** Area of one L3 cell used for equivalent radius (default: ~0.815). */
   readonly cellArea?: number
-  /** Lloyd pull strength toward soft cell centroids (default: 0.3). */
+  /** Anchored Lloyd pull strength toward soft cell centroids, smoothly capped at 0.25 * shareRadius (default: 0.3). */
   readonly lloydStrength?: number
-  /** Number of soft-area solver iterations per level (default: 120). */
+  /** Number of soft-area solver iterations per level (default: 100). */
   readonly solverSteps?: number
-  /** Number of Lloyd centroid updates distributed across the first 75% of solver steps (default: 10). */
+  /** Number of Lloyd centroid updates distributed across the first 70% of solver steps (default: 8). */
   readonly lloydUpdates?: number
-  /** Sub-cell sample points per cell: 'auto' (7 for regions < 120 cells, 1 otherwise), 1, or 7. Default: 'auto'. */
-  readonly samplesPerCell?: 'auto' | 1 | 7
-  /** Sibling link attraction strength during seed relaxation (default: 2.2). */
+  /** Fixed sub-cell sample count independent of region size: 1 (centre) or 7 (centre + 6 hex-ring points). Default: 1. */
+  readonly samplesPerCell?: 1 | 7
+  /** Sibling link attraction strength during seed relaxation (default: 0.9). */
   readonly linkAttraction?: number
-  /** Constant scale normalizing sibling link weights continuously via w / (w + scale) (default: 10). */
+  /** Constant scale normalizing sibling link weights continuously via w / (w + scale) (default: 12). */
   readonly linkWeightScale?: number
-  /** Fixed number of deterministic sibling-link relaxation steps (default: 14). */
+  /** Fixed number of deterministic sibling-link relaxation steps (default: 12). */
   readonly linkRelaxSteps?: number
-  /** Relative area-error threshold triggering connectivity-preserving border polish for shares with target >= minRegionCells (default: 0.14). */
+  /** Relative area-error threshold triggering home-preserving border polish for shares with target >= minRegionCells (default: 0.14). */
   readonly areaTolerance?: number
 }
 
@@ -106,11 +107,11 @@ export const DEFAULT_PARTITION_OPTIONS = {
   cellArea: L3_CELL_AREA,
   lloydStrength: 0.3,
   solverSteps: 100,
-  lloydUpdates: 10,
-  samplesPerCell: 'auto' as 'auto' | 1 | 7,
-  linkAttraction: 1.6,
+  lloydUpdates: 8,
+  samplesPerCell: 1 as 1 | 7,
+  linkAttraction: 0.9,
   linkWeightScale: 12,
-  linkRelaxSteps: 14,
+  linkRelaxSteps: 12,
   areaTolerance: 0.14,
 } as const
 
@@ -242,6 +243,10 @@ function cmpStr(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0
 }
 
+function cmpNodeBirth(a: PartitionNode, b: PartitionNode): number {
+  return a.born - b.born || cmpStr(a.uid, b.uid)
+}
+
 interface ResolvedOpts {
   maxDepth: number
   minRegionCells: number
@@ -251,7 +256,7 @@ interface ResolvedOpts {
   lloydStrength: number
   solverSteps: number
   lloydUpdates: number
-  samplesPerCell: 'auto' | 1 | 7
+  samplesPerCell: 1 | 7
   linkAttraction: number
   linkWeightScale: number
   linkRelaxSteps: number
@@ -297,7 +302,6 @@ function remainsConnectedWithout(
   const needed = ownerCount - 1
   if (needed <= 1) return true
 
-  // Fast path: if <= 1 neighbor of localIdx belongs to owner, removing localIdx cannot disconnect owner.
   const nbs = localAdj[localIdx]
   let start = -1
   let sameNbCount = 0
@@ -332,6 +336,8 @@ function remainsConnectedWithout(
 
 /**
  * Partition a continent's connected land cells recursively across its fiber tree.
+ * Internally canonicalizes cell geometry order and node/link ordering so results
+ * depend only on geometry, topology, and uids—never on input array order.
  */
 export function partitionContinent(
   cells: readonly LandCell[],
@@ -348,6 +354,30 @@ export function partitionContinent(
       ownersByDepth: [cells.map(() => root?.id ?? '')],
       regions: new Map(),
     }
+  }
+
+  // Canonical geometric cell ordering (x asc, z asc) so results are independent of input cell order.
+  const totalCells = cells.length
+  const canonToOrig = new Int32Array(totalCells)
+  for (let i = 0; i < totalCells; i++) canonToOrig[i] = i
+  canonToOrig.sort((a, b) => cells[a].x - cells[b].x || cells[a].z - cells[b].z)
+
+  const origToCanon = new Int32Array(totalCells)
+  for (let ci = 0; ci < totalCells; ci++) origToCanon[canonToOrig[ci]] = ci
+
+  const canonX = new Float64Array(totalCells)
+  const canonZ = new Float64Array(totalCells)
+  const canonAdj: number[][] = new Array(totalCells)
+  for (let ci = 0; ci < totalCells; ci++) {
+    const orig = cells[canonToOrig[ci]]
+    canonX[ci] = orig.x
+    canonZ[ci] = orig.z
+    const nbs: number[] = []
+    for (let j = 0; j < orig.neighbors.length; j++) {
+      nbs.push(origToCanon[orig.neighbors[j]])
+    }
+    nbs.sort((a, b) => a - b)
+    canonAdj[ci] = nbs
   }
 
   const childrenByParent = new Map<string, PartitionNode[]>()
@@ -379,22 +409,27 @@ export function partitionContinent(
     ringOffZ[k + 1] = 0.33 * opts.cellRadius * Math.sin(ang)
   }
 
-  const totalCells = cells.length
-  const deepestOwner = new Array<string>(totalCells).fill(root.id)
-  const depthOwners: string[][] = []
+  const canonDeepest = new Array<string>(totalCells).fill(root.id)
+  const canonDepthOwners: string[][] = []
   const regions = new Map<string, PartitionRegion>()
 
-  // Reusable global-to-local index map for building local adjacency in O(n).
-  const globalToLocal = new Int32Array(totalCells).fill(-1)
+  // Reusable canonical-to-local index map for building local adjacency in O(n).
+  const canonToLocal = new Int32Array(totalCells).fill(-1)
 
   const recordDepthOwner = (depth: number, cellIndices: readonly number[], id: string): void => {
-    while (depthOwners.length <= depth) {
-      depthOwners.push(new Array<string>(totalCells).fill(''))
+    while (canonDepthOwners.length <= depth) {
+      canonDepthOwners.push(new Array<string>(totalCells).fill(''))
     }
-    const row = depthOwners[depth]
+    const row = canonDepthOwners[depth]
     for (let i = 0; i < cellIndices.length; i++) {
       row[cellIndices[i]] = id
     }
+  }
+
+  const toCallerIndices = (canonIndices: readonly number[]): number[] => {
+    const out = new Array<number>(canonIndices.length)
+    for (let i = 0; i < canonIndices.length; i++) out[i] = canonToOrig[canonIndices[i]]
+    return out
   }
 
   const subdivide = (
@@ -408,10 +443,10 @@ export function partitionContinent(
     let sumCx = 0
     let sumCz = 0
     for (let i = 0; i < n; i++) {
-      const c = cells[cellIndices[i]]
-      sumCx += c.x
-      sumCz += c.z
-      deepestOwner[cellIndices[i]] = node.id
+      const ci = cellIndices[i]
+      sumCx += canonX[ci]
+      sumCz += canonZ[ci]
+      canonDeepest[ci] = node.id
     }
     const cx = sumCx / n
     const cz = sumCz / n
@@ -427,13 +462,15 @@ export function partitionContinent(
     }
 
     if (depth >= opts.maxDepth || n < opts.minRegionCells || childDirs.length === 0) {
+      childDirs.sort(cmpNodeBirth)
+      const origCells = toCallerIndices(cellIndices)
       regions.set(node.id, {
         id: node.id,
         uid: node.uid,
         parent: node.parent,
         depth,
-        cells: cellIndices,
-        seatCells: cellIndices,
+        cells: origCells,
+        seatCells: origCells,
         centroid: { x: cx, z: cz },
         seed: regionSeed,
         targetCells,
@@ -458,13 +495,15 @@ export function partitionContinent(
     }
 
     if (qualifying.length === 0) {
+      hamlets.sort(cmpNodeBirth)
+      const origCells = toCallerIndices(cellIndices)
       regions.set(node.id, {
         id: node.id,
         uid: node.uid,
         parent: node.parent,
         depth,
-        cells: cellIndices,
-        seatCells: cellIndices,
+        cells: origCells,
+        seatCells: origCells,
         centroid: { x: cx, z: cz },
         seed: regionSeed,
         targetCells,
@@ -486,8 +525,9 @@ export function partitionContinent(
     for (let i = 0; i < hamlets.length; i++) hamletMass += Math.max(1, hamlets[i].mass)
     const seatMass = ownSeatMass + hamletMass
 
-    // Birth order: eldest first, tie-break strictly on uid (never path/name).
-    qualifying.sort((a, b) => a.born - b.born || cmpStr(a.uid, b.uid))
+    // Canonical birth/uid ordering for both shares and hamlets.
+    qualifying.sort(cmpNodeBirth)
+    hamlets.sort(cmpNodeBirth)
 
     const shares: ActiveShare[] = [{ id: `${node.id}#seat`, uid: node.uid, mass: seatMass, node: null }]
     for (let i = 0; i < qualifying.length; i++) {
@@ -533,13 +573,21 @@ export function partitionContinent(
       accMass += m
     }
 
-    // Stateless deterministic sibling-link relaxation: fixed Jacobi steps of a
-    // strictly convex home-tethered Laplacian spring system (unique global minimum,
-    // continuous in link weights normalized by constant linkWeightScale).
+    // Stateless deterministic sibling-link relaxation: fixed damped steps of a
+    // home-tethered hinge-spring energy. Denominators sum ALL incident edge
+    // weights regardless of contact, and forces scale with max(d - dRest, 0),
+    // so contact transitions are continuous and seeds remain inside the convex
+    // hull of their initial homes without needing a radial clamp.
+    const shareRad = new Float64Array(K)
+    for (let k = 0; k < K; k++) shareRad[k] = Math.sqrt((target[k] * opts.cellArea) / Math.PI)
+
     if (opts.linkAttraction > 0 && opts.linkRelaxSteps > 0 && linkWeights.size > 0 && K > 2) {
       const edgeU: number[] = []
       const edgeV: number[] = []
-      const edgePull: number[] = []
+      const edgeWU: number[] = []
+      const edgeWV: number[] = []
+      const denom = new Float64Array(K).fill(1)
+
       for (let i = 1; i < K; i++) {
         const idA = shares[i].id
         for (let j = i + 1; j < K; j++) {
@@ -547,25 +595,30 @@ export function partitionContinent(
           const key = idA < idB ? `${idA}\0${idB}` : `${idB}\0${idA}`
           const w = linkWeights.get(key)
           if (w !== undefined && w > 0) {
+            const basePull = opts.linkAttraction * (w / (w + opts.linkWeightScale))
+            const smI = Math.sqrt(shares[i].mass)
+            const smJ = Math.sqrt(shares[j].mass)
+            const smSum = smI + smJ
+            const wU = basePull * ((2 * smJ) / smSum)
+            const wV = basePull * ((2 * smI) / smSum)
             edgeU.push(i)
             edgeV.push(j)
-            edgePull.push(opts.linkAttraction * (w / (w + opts.linkWeightScale)))
+            edgeWU.push(wU)
+            edgeWV.push(wV)
+            denom[i] += wU
+            denom[j] += wV
           }
         }
       }
+
       if (edgeU.length > 0) {
-        const shareRad = new Float64Array(K)
-        for (let k = 0; k < K; k++) shareRad[k] = Math.sqrt((target[k] * opts.cellArea) / Math.PI)
-        const tx = new Float64Array(K)
-        const tz = new Float64Array(K)
-        const tw = new Float64Array(K)
-        const maxR = 0.90 * Req
+        const fx = new Float64Array(K)
+        const fz = new Float64Array(K)
 
         for (let step = 0; step < opts.linkRelaxSteps; step++) {
           for (let k = 1; k < K; k++) {
-            tx[k] = s0x[k]
-            tz[k] = s0z[k]
-            tw[k] = 1
+            fx[k] = s0x[k] - sx[k]
+            fz[k] = s0z[k] - sz[k]
           }
           for (let e = 0; e < edgeU.length; e++) {
             const u = edgeU[e]
@@ -574,53 +627,39 @@ export function partitionContinent(
             const dz = sz[v] - sz[u]
             const d = Math.hypot(dx, dz)
             const dRest = shareRad[u] + shareRad[v]
-            if (d > dRest && d > 1e-9) {
-              const ux = dx / d
-              const uz = dz / d
-              const basePull = edgePull[e]
-              const mSum = shares[u].mass + shares[v].mass
-              const wU = basePull * ((2 * shares[v].mass) / mSum)
-              const wV = basePull * ((2 * shares[u].mass) / mSum)
-              tx[u] += wU * (sx[v] - ux * dRest)
-              tz[u] += wU * (sz[v] - uz * dRest)
-              tw[u] += wU
-              tx[v] += wV * (sx[u] + ux * dRest)
-              tz[v] += wV * (sz[u] + uz * dRest)
-              tw[v] += wV
+            if (d > dRest) {
+              const s = (d - dRest) / d
+              const hx = dx * s
+              const hz = dz * s
+              fx[u] += edgeWU[e] * hx
+              fz[u] += edgeWU[e] * hz
+              fx[v] -= edgeWV[e] * hx
+              fz[v] -= edgeWV[e] * hz
             }
           }
           for (let k = 1; k < K; k++) {
-            let nx = sx[k] + 0.5 * (tx[k] / tw[k] - sx[k])
-            let nz = sz[k] + 0.5 * (tz[k] / tw[k] - sz[k])
-            const r = Math.hypot(nx - cx, nz - cz)
-            if (r > maxR) {
-              const s = maxR / r
-              nx = cx + (nx - cx) * s
-              nz = cz + (nz - cz) * s
-            }
-            sx[k] = nx
-            sz[k] = nz
+            sx[k] += (0.5 * fx[k]) / denom[k]
+            sz[k] += (0.5 * fz[k]) / denom[k]
           }
         }
       }
     }
 
-    // Save the post-relaxation seeds as the Lloyd anchor so light Lloyd pull
-    // keeps cells compact without letting seeds slide unstably along curved borders
-    // or undoing sibling-link attraction.
+    // Save post-relaxation seeds as the Lloyd anchor so light Lloyd pull keeps
+    // cells compact without letting seeds drift away from their home or undo link pulls.
     const sAnchorX = new Float64Array(sx)
     const sAnchorZ = new Float64Array(sz)
 
-    // Build flat cell coordinates and sample points.
+    // Flat cell coordinates in canonical order.
     const px = new Float64Array(n)
     const pz = new Float64Array(n)
     for (let i = 0; i < n; i++) {
-      const c = cells[cellIndices[i]]
-      px[i] = c.x
-      pz[i] = c.z
+      const ci = cellIndices[i]
+      px[i] = canonX[ci]
+      pz[i] = canonZ[ci]
     }
 
-    const spc: 1 | 7 = opts.samplesPerCell === 'auto' ? (n < 120 ? 7 : 1) : opts.samplesPerCell
+    const spc: 1 | 7 = opts.samplesPerCell
     const numSamples = n * spc
     let psx: Float64Array
     let psz: Float64Array
@@ -641,6 +680,7 @@ export function partitionContinent(
       }
     }
 
+    // Squared Euclidean distances for the power diagram (|x - s_k|^2 - w_k).
     const ds = new Float64Array(numSamples * K)
     const recomputeDs = (): void => {
       for (let p = 0; p < numSamples; p++) {
@@ -657,6 +697,15 @@ export function partitionContinent(
     recomputeDs()
 
     const weights = new Float64Array(K)
+    let wInitMean = 0
+    for (let k = 0; k < K; k++) {
+      const r2 = shareRad[k] * shareRad[k]
+      weights[k] = r2
+      wInitMean += r2
+    }
+    wInitMean /= K
+    for (let k = 0; k < K; k++) weights[k] -= wInitMean
+
     const area = new Float64Array(K)
     const sumX = new Float64Array(K)
     const sumZ = new Float64Array(K)
@@ -667,14 +716,12 @@ export function partitionContinent(
     const invSpc = 1 / spc
 
     const steps = Math.max(1, opts.solverSteps)
-    const lloydEnd = Math.floor(steps * 0.72)
+    const lloydEnd = Math.floor(steps * 0.7)
     const lloydEvery =
       opts.lloydStrength > 0 && opts.lloydUpdates > 0 ? Math.max(1, Math.floor(lloydEnd / opts.lloydUpdates)) : 0
     let lloydDone = 0
 
     for (let it = 0; it < steps; it++) {
-      // Smooth temperature schedule: wide tauBase during Lloyd settling for smooth gradients,
-      // gently tightened to tauFinal in the final pure-weight phase so hard counts match targets tightly.
       const coolT = it <= lloydEnd ? 0 : (it - lloydEnd) / Math.max(1, steps - 1 - lloydEnd)
       const tau = tauBase + (tauFinal - tauBase) * coolT
       const invTau = 1 / tau
@@ -702,7 +749,7 @@ export function partitionContinent(
         let sumE = 0
         for (let k = 0; k < K; k++) {
           const diff = (weights[k] - ds[row + k]) * invTau - maxZ
-          if (diff > -18) {
+          if (diff > -36) {
             const e = Math.exp(diff)
             rowE[k] = e
             sumE += e
@@ -725,14 +772,12 @@ export function partitionContinent(
         } else {
           for (let k = 0; k < K; k++) {
             const e = rowE[k] * invSumE
-            if (e > 0) {
-              area[k] += e
-            }
+            if (e > 0) area[k] += e
           }
         }
       }
 
-      // Log-domain Sinkhorn (Bregman projection) update: exact, scale-free, globally convergent.
+      // Log-domain Sinkhorn (Bregman projection) update on the convex entropic OT dual.
       let wMean = 0
       for (let k = 0; k < K; k++) {
         const a = area[k] * invSpc
@@ -750,8 +795,15 @@ export function partitionContinent(
         for (let k = 0; k < K; k++) {
           const massE = area[k]
           if (massE > 1e-9) {
-            const targetX = sAnchorX[k] + alpha * (sumX[k] / massE - sAnchorX[k])
-            const targetZ = sAnchorZ[k] + alpha * (sumZ[k] / massE - sAnchorZ[k])
+            // Smoothly cap Lloyd displacement from sAnchor at 0.25 * shareRad[k] via tanh so
+            // Lloyd smooths slivers locally without amplifying small seed moves into teleports.
+            const rawDx = alpha * (sumX[k] / massE - sAnchorX[k])
+            const rawDz = alpha * (sumZ[k] / massE - sAnchorZ[k])
+            const d = Math.hypot(rawDx, rawDz)
+            const cap = 0.25 * shareRad[k]
+            const scale = d > 1e-12 ? (cap * Math.tanh(d / cap)) / d : 1
+            const targetX = sAnchorX[k] + rawDx * scale
+            const targetZ = sAnchorZ[k] + rawDz * scale
             sx[k] += 0.5 * (targetX - sx[k])
             sz[k] += 0.5 * (targetZ - sz[k])
           }
@@ -761,18 +813,40 @@ export function partitionContinent(
       }
     }
 
+    // Deterministic distinct home cell per share (nearest unclaimed cell to its seed).
+    const homeCell = new Int32Array(K).fill(-1)
+    const homeTaken = new Uint8Array(n)
+    for (let k = 0; k < K; k++) {
+      let bestI = -1
+      let bestD2 = Infinity
+      for (let i = 0; i < n; i++) {
+        if (homeTaken[i]) continue
+        const dx = px[i] - sx[k]
+        const dz = pz[i] - sz[k]
+        const d2 = dx * dx + dz * dz
+        if (d2 < bestD2) {
+          bestD2 = d2
+          bestI = i
+        }
+      }
+      homeCell[k] = bestI
+      if (bestI !== -1) homeTaken[bestI] = 1
+    }
+
+    const scaledDist = (i: number, k: number): number => {
+      const dx = px[i] - sx[k]
+      const dz = pz[i] - sz[k]
+      return dx * dx + dz * dz - weights[k]
+    }
+
     // Hard power-diagram assignment on cell centres.
     const lab = new Int32Array(n)
     const count = new Int32Array(K)
     for (let i = 0; i < n; i++) {
-      const x = px[i]
-      const z = pz[i]
       let bestK = 0
       let bestVal = Infinity
       for (let k = 0; k < K; k++) {
-        const dx = x - sx[k]
-        const dz = z - sz[k]
-        const val = dx * dx + dz * dz - weights[k]
+        const val = scaledDist(i, k)
         if (val < bestVal) {
           bestVal = val
           bestK = k
@@ -782,31 +856,26 @@ export function partitionContinent(
       count[bestK]++
     }
 
-    // Build local adjacency list for this region's cells.
-    for (let i = 0; i < n; i++) globalToLocal[cellIndices[i]] = i
+    // Build local adjacency list for this region's cells in canonical order.
+    for (let i = 0; i < n; i++) canonToLocal[cellIndices[i]] = i
     const localAdj: number[][] = new Array(n)
     for (let i = 0; i < n; i++) {
-      const gNbs = cells[cellIndices[i]].neighbors
+      const gNbs = canonAdj[cellIndices[i]]
       const adj: number[] = []
       for (let j = 0; j < gNbs.length; j++) {
-        const li = globalToLocal[gNbs[j]]
+        const li = canonToLocal[gNbs[j]]
         if (li !== -1) adj.push(li)
       }
       localAdj[i] = adj
     }
-    for (let i = 0; i < n; i++) globalToLocal[cellIndices[i]] = -1
+    for (let i = 0; i < n; i++) canonToLocal[cellIndices[i]] = -1
 
     const stamp = new Int32Array(n)
     const queue = new Int32Array(n)
     let curStamp = 0
 
-    const powerDist = (i: number, k: number): number => {
-      const dx = px[i] - sx[k]
-      const dz = pz[i] - sz[k]
-      return dx * dx + dz * dz - weights[k]
-    }
-
-    // 1. Non-emptiness repair: rescue any share that got 0 cells on hard assignment.
+    // 1. Non-emptiness rescue: pick the cell closest in power distance to switching to k
+    // (continuous with hard assignment; avoids jumping across the continent when a 1-cell share dips to 0).
     for (let k = 0; k < K; k++) {
       if (count[k] > 0) continue
       let bestCell = -1
@@ -815,10 +884,11 @@ export function partitionContinent(
         for (let i = 0; i < n; i++) {
           const d = lab[i]
           if (count[d] < 2) continue
+          if (pass === 0 && homeCell[d] === i) continue
           if (pass === 0 && !remainsConnectedWithout(i, d, lab, localAdj, count[d], stamp, ++curStamp, queue)) {
             continue
           }
-          const score = powerDist(i, k) - powerDist(i, d)
+          const score = scaledDist(i, k) - scaledDist(i, d)
           if (score < bestScore) {
             bestScore = score
             bestCell = i
@@ -832,15 +902,14 @@ export function partitionContinent(
       }
     }
 
-    // 2. Exact connectivity repair: merge every non-largest fragment into its most-bordering neighbor.
-    // Recomputes live state after each merge; total components strictly decreases every move.
+    // 2. Home-anchored connectivity repair: retain the component containing the share's
+    // homeCell (or closest cell to its seed), rather than flipping by fragment size.
     const borderCounts = new Int32Array(K)
     const visited = new Int32Array(n)
     let visStamp = 0
 
     while (true) {
       visStamp++
-      // Find all connected components per share.
       const compsByShare: number[][][] = new Array(K)
       for (let k = 0; k < K; k++) compsByShare[k] = []
 
@@ -867,22 +936,48 @@ export function partitionContinent(
         compsByShare[s].push(comp)
       }
 
-      // Pick the smallest non-primary fragment across all disconnected shares.
       let bestShare = -1
       let bestFrag: number[] | null = null
       for (let s = 0; s < K; s++) {
         const comps = compsByShare[s]
         if (comps.length <= 1) continue
-        // Keep the largest component (tie-break by smallest first cell index).
-        let mainIdx = 0
-        for (let c = 1; c < comps.length; c++) {
-          if (
-            comps[c].length > comps[mainIdx].length ||
-            (comps[c].length === comps[mainIdx].length && comps[c][0] < comps[mainIdx][0])
-          ) {
-            mainIdx = c
+
+        // Choose the primary component: the one containing homeCell[s], else the one closest to s's seed.
+        const hc = homeCell[s]
+        let mainIdx = -1
+        if (hc !== -1 && lab[hc] === s) {
+          for (let c = 0; c < comps.length; c++) {
+            if (comps[c].includes(hc)) {
+              mainIdx = c
+              break
+            }
           }
         }
+        if (mainIdx === -1) {
+          let bestMinD2 = Infinity
+          for (let c = 0; c < comps.length; c++) {
+            let minD2 = Infinity
+            const comp = comps[c]
+            for (let j = 0; j < comp.length; j++) {
+              const ci = comp[j]
+              const dx = px[ci] - sx[s]
+              const dz = pz[ci] - sz[s]
+              const d2 = dx * dx + dz * dz
+              if (d2 < minD2) minD2 = d2
+            }
+            if (
+              minD2 < bestMinD2 - 1e-12 ||
+              (Math.abs(minD2 - bestMinD2) <= 1e-12 &&
+                (mainIdx === -1 ||
+                  comp.length > comps[mainIdx].length ||
+                  (comp.length === comps[mainIdx].length && comp[0] < comps[mainIdx][0])))
+            ) {
+              bestMinD2 = minD2
+              mainIdx = c
+            }
+          }
+        }
+
         for (let c = 0; c < comps.length; c++) {
           if (c === mainIdx) continue
           const frag = comps[c]
@@ -929,7 +1024,7 @@ export function partitionContinent(
       count[bestTarget] += bestFrag.length
     }
 
-    // 3. Connectivity-preserving area polish for any share >= minRegionCells outside areaTolerance.
+    // 3. Home-preserving, connectivity-preserving area polish for any share >= minRegionCells outside areaTolerance.
     const needsAreaPolish = (): boolean => {
       for (let k = 1; k < K; k++) {
         if (target[k] >= opts.minRegionCells) {
@@ -947,7 +1042,6 @@ export function partitionContinent(
       const nbSeen = new Int32Array(K)
       let nbStamp = 0
 
-      // Maintain live per-share cell lists so border search touches only the share's own cells.
       const shareCells: number[][] = new Array(K)
       const posInShare = new Int32Array(n)
       for (let k = 0; k < K; k++) shareCells[k] = []
@@ -978,6 +1072,7 @@ export function partitionContinent(
         const list = shareCells[from]
         for (let idx = 0; idx < list.length; idx++) {
           const i = list[idx]
+          if (homeCell[from] === i) continue // Never evict a share from its spatial home.
           let touchesTo = false
           const adj = localAdj[i]
           for (let j = 0; j < adj.length; j++) {
@@ -988,8 +1083,8 @@ export function partitionContinent(
           }
           if (!touchesTo) continue
           if (!remainsConnectedWithout(i, from, lab, localAdj, count[from], stamp, ++curStamp, queue)) continue
-          const margin = powerDist(i, to) - powerDist(i, from)
-          if (margin < bestMargin) {
+          const margin = scaledDist(i, to) - scaledDist(i, from)
+          if (margin < bestMargin || (margin === bestMargin && (bestCell === -1 || i < bestCell))) {
             bestMargin = margin
             bestCell = i
           }
@@ -998,7 +1093,6 @@ export function partitionContinent(
       }
 
       for (let move = 0; move < maxMoves; move++) {
-        // Pick the worst relative-error share with target >= minRegionCells.
         let worstK = -1
         let worstRel = opts.areaTolerance
         for (let k = 1; k < K; k++) {
@@ -1013,7 +1107,6 @@ export function partitionContinent(
 
         const needMore = count[worstK] < target[worstK]
 
-        // BFS over actually-touching shares to find the shortest chain of valid non-articulation transfers.
         sharePrev.fill(-1)
         shareMoveCell.fill(-1)
         let head = 0
@@ -1077,7 +1170,6 @@ export function partitionContinent(
 
         if (foundEnd === -1) break
 
-        // Execute the chain of transfers so every intermediate share gains a cell before giving one.
         const chain: number[] = []
         let x = foundEnd
         while (x !== worstK) {
@@ -1090,7 +1182,12 @@ export function partitionContinent(
             const donor = chain[idx]
             const receiver = sharePrev[donor]
             const cell = shareMoveCell[donor]
-            if (lab[cell] === donor && count[donor] > 1 && remainsConnectedWithout(cell, donor, lab, localAdj, count[donor], stamp, ++curStamp, queue)) {
+            if (
+              lab[cell] === donor &&
+              homeCell[donor] !== cell &&
+              count[donor] > 1 &&
+              remainsConnectedWithout(cell, donor, lab, localAdj, count[donor], stamp, ++curStamp, queue)
+            ) {
               moveCell(cell, donor, receiver)
             } else {
               const alt = bestTransferCell(donor, receiver)
@@ -1103,7 +1200,12 @@ export function partitionContinent(
             const receiver = chain[idx]
             const donor = sharePrev[receiver]
             const cell = shareMoveCell[receiver]
-            if (lab[cell] === donor && count[donor] > 1 && remainsConnectedWithout(cell, donor, lab, localAdj, count[donor], stamp, ++curStamp, queue)) {
+            if (
+              lab[cell] === donor &&
+              homeCell[donor] !== cell &&
+              count[donor] > 1 &&
+              remainsConnectedWithout(cell, donor, lab, localAdj, count[donor], stamp, ++curStamp, queue)
+            ) {
               moveCell(cell, donor, receiver)
             } else {
               const alt = bestTransferCell(donor, receiver)
@@ -1116,7 +1218,7 @@ export function partitionContinent(
       }
     }
 
-    // Collect cell lists per share and store this region before recursing.
+    // Collect cell lists per share in canonical order and store this region before recursing.
     const cellsByShare: number[][] = new Array(K)
     for (let k = 0; k < K; k++) cellsByShare[k] = []
     for (let i = 0; i < n; i++) {
@@ -1128,8 +1230,8 @@ export function partitionContinent(
       uid: node.uid,
       parent: node.parent,
       depth,
-      cells: cellIndices,
-      seatCells: cellsByShare[0],
+      cells: toCallerIndices(cellIndices),
+      seatCells: toCallerIndices(cellsByShare[0]),
       centroid: { x: cx, z: cz },
       seed: regionSeed,
       targetCells,
@@ -1143,23 +1245,36 @@ export function partitionContinent(
     }
   }
 
-  const allIndices = new Array<number>(totalCells)
-  for (let i = 0; i < totalCells; i++) allIndices[i] = i
-  subdivide(root, allIndices, 0, null, totalCells)
+  const allCanonIndices = new Array<number>(totalCells)
+  for (let i = 0; i < totalCells; i++) allCanonIndices[i] = i
+  subdivide(root, allCanonIndices, 0, null, totalCells)
 
-  // Fill any deeper level slots that stopped early (seat cells / un-subdivided regions) with their deepest owner.
-  for (let d = 1; d < depthOwners.length; d++) {
-    const prev = depthOwners[d - 1]
-    const row = depthOwners[d]
+  // Fill deeper depth slots that stopped early with their deepest owner, then map back to caller cell indices.
+  for (let d = 1; d < canonDepthOwners.length; d++) {
+    const prev = canonDepthOwners[d - 1]
+    const row = canonDepthOwners[d]
     for (let i = 0; i < totalCells; i++) {
       if (row[i] === '') row[i] = prev[i]
     }
   }
 
+  const deepestOwner = new Array<string>(totalCells)
+  for (let origIdx = 0; origIdx < totalCells; origIdx++) {
+    deepestOwner[origIdx] = canonDeepest[origToCanon[origIdx]]
+  }
+
+  const ownersByDepth: string[][] = canonDepthOwners.map((canonRow) => {
+    const origRow = new Array<string>(totalCells)
+    for (let origIdx = 0; origIdx < totalCells; origIdx++) {
+      origRow[origIdx] = canonRow[origToCanon[origIdx]]
+    }
+    return origRow
+  })
+
   return {
     rootId: root.id,
     deepestOwner,
-    ownersByDepth: depthOwners,
+    ownersByDepth,
     regions,
   }
 }

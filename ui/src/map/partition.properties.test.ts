@@ -1,16 +1,20 @@
-// Property and stability laws for the nested L3 power-diagram partition.
+// Property, regression, and stability laws for the nested L3 power-diagram partition.
 //
 // Tests structural invariants (non-empty, connected, nested, area-accurate,
-// deterministic, order-independent) over heavy-tailed random trees to depth
-// 6-10, plus per-edit-type stability promises on cell ownership, region
-// centroids, and IoU.
+// deterministic, cell- and node-order independent) over heavy-tailed random
+// trees to depth 6-10, concrete regression fixtures from independent review,
+// and per-edit-type stability measured on worst single-region centroid
+// displacement, overlap = intersection / min(oldArea, newArea), IoU, and
+// vanished regions.
 
 import { describe, expect, it } from 'vitest'
 import fc from 'fast-check'
 import {
+  DEFAULT_PARTITION_OPTIONS,
   L3_RADIUS,
   buildLandDisk,
   continentLandCount,
+  hexWorld,
   partitionContinent,
   type LandCell,
   type PartitionNode,
@@ -68,7 +72,6 @@ function arbHeavyTailedTree(
       linkDensity: fc.double({ min: 0, max: 0.35, noNaN: true }),
     })
     .map(({ seed, numDirs, targetMass, targetDepth, linkDensity }) => {
-      // Deterministic PRNG inside the sample so fast-check shrinking stays clean.
       let state = seed >>> 0
       const nextU32 = (): number => {
         state = (Math.imul(state, 1664525) + 1013904223) >>> 0
@@ -102,7 +105,6 @@ function arbHeavyTailedTree(
       }
       const dirs: DraftDir[] = [root]
 
-      // Build a spine down to targetDepth so deep nesting (depth 6-10) is always exercised.
       let spine = root
       const spineDepth = Math.min(targetDepth, numDirs)
       for (let d = 1; d <= spineDepth; d++) {
@@ -122,9 +124,7 @@ function arbHeavyTailedTree(
         spine = child
       }
 
-      // Attach remaining directories with preferential attachment (heavy-tailed branching).
       for (let i = dirs.length; i <= numDirs; i++) {
-        // 65% chance attach to root or a hub (preferential by degree + 2), 35% uniform.
         let parent: DraftDir
         if (nextUnit() < 0.65) {
           let totalW = 0
@@ -160,7 +160,6 @@ function arbHeavyTailedTree(
         dirs.push(child)
       }
 
-      // Distribute remaining mass across directories with heavy-tailed (squared) weights.
       const baseLeaves = dirs.reduce((acc, d) => acc + d.ownLeaves, 0)
       const extra = Math.max(0, targetMass - baseLeaves)
       const weights = dirs.map(() => {
@@ -198,7 +197,6 @@ function arbHeavyTailedTree(
         isDirectory: true,
       }))
 
-      // Generate sibling links between sibling directories.
       const links: SiblingLink[] = []
       for (const d of dirs) {
         const ch = d.children
@@ -234,12 +232,16 @@ function isConnected(cells: readonly LandCell[], indices: readonly number[]): bo
   return seen.size === indices.length
 }
 
-function regionIoU(a: readonly number[], b: readonly number[]): number {
+function overlapStats(a: readonly number[], b: readonly number[]): { iou: number; overlap: number } {
   const setA = new Set(a)
   let inter = 0
   for (const x of b) if (setA.has(x)) inter++
   const union = setA.size + b.length - inter
-  return union === 0 ? 1 : inter / union
+  const minArea = Math.min(setA.size, b.length)
+  return {
+    iou: union === 0 ? 1 : inter / union,
+    overlap: minArea === 0 ? 1 : inter / minArea,
+  }
 }
 
 function quantile(sorted: readonly number[], q: number): number {
@@ -284,19 +286,26 @@ function withRecomputedMasses(
   return nodes.map((n) => ({ ...n, mass: newMass.get(n.id)! }))
 }
 
+interface PartitionComparison {
+  readonly depth1Churn: number
+  readonly deepestChurn: number
+  readonly maxRegionCentroidSteps: number
+  readonly maxD1CentroidSteps: number
+  readonly outsideMaxCentroidSteps: number
+  readonly p95RegionCentroidSteps: number
+  readonly worstOverlapD1: number
+  readonly worstOverlapAll: number
+  readonly worstIoUD1: number
+  readonly worstIoUAll: number
+  readonly vanishedCount: number
+}
+
 function comparePartitions(
   before: PartitionResult,
   after: PartitionResult,
   sharedCells: number,
   excludeIds: ReadonlySet<string> = new Set(),
-): {
-  depth1Churn: number
-  deepestChurn: number
-  p95CentroidCells: number
-  outsideP95CentroidCells: number
-  worstIoUD1: number
-  worstIoU: number
-} {
+): PartitionComparison {
   let d1Changed = 0
   let deepChanged = 0
   const bD1 = before.ownersByDepth[1] ?? before.deepestOwner
@@ -307,33 +316,49 @@ function comparePartitions(
   }
 
   const allDisps: number[] = []
-  const outsideDisps: number[] = []
+  let maxRegionCentroidSteps = 0
+  let maxD1CentroidSteps = 0
+  let outsideMaxCentroidSteps = 0
+  let worstOverlapD1 = 1
+  let worstOverlapAll = 1
   let worstIoUD1 = 1
-  let worstIoU = 1
+  let worstIoUAll = 1
+  let vanishedCount = 0
 
   for (const [id, regA] of before.regions) {
     if (regA.depth === 0) continue
     const regB = after.regions.get(id)
-    if (!regB) continue
+    if (!regB) {
+      if (!excludeIds.has(id)) vanishedCount++
+      continue
+    }
     const dist = Math.hypot(regA.centroid.x - regB.centroid.x, regA.centroid.z - regB.centroid.z) / L3_CELL_STEP
     allDisps.push(dist)
-    if (!excludeIds.has(id)) outsideDisps.push(dist)
+    if (dist > maxRegionCentroidSteps) maxRegionCentroidSteps = dist
+    if (regA.depth === 1 && dist > maxD1CentroidSteps) maxD1CentroidSteps = dist
+    if (!excludeIds.has(id) && dist > outsideMaxCentroidSteps) outsideMaxCentroidSteps = dist
     if (regA.cells.length >= 8 && regB.cells.length >= 8 && !excludeIds.has(id)) {
-      const iou = regionIoU(regA.cells, regB.cells)
-      if (iou < worstIoU) worstIoU = iou
+      const { iou, overlap } = overlapStats(regA.cells, regB.cells)
+      if (overlap < worstOverlapAll) worstOverlapAll = overlap
+      if (regA.depth === 1 && overlap < worstOverlapD1) worstOverlapD1 = overlap
+      if (iou < worstIoUAll) worstIoUAll = iou
       if (regA.depth === 1 && iou < worstIoUD1) worstIoUD1 = iou
     }
   }
   allDisps.sort((a, b) => a - b)
-  outsideDisps.sort((a, b) => a - b)
 
   return {
     depth1Churn: sharedCells > 0 ? d1Changed / sharedCells : 0,
     deepestChurn: sharedCells > 0 ? deepChanged / sharedCells : 0,
-    p95CentroidCells: quantile(allDisps, 0.95),
-    outsideP95CentroidCells: quantile(outsideDisps, 0.95),
+    maxRegionCentroidSteps,
+    maxD1CentroidSteps,
+    outsideMaxCentroidSteps,
+    p95RegionCentroidSteps: quantile(allDisps, 0.95),
+    worstOverlapD1,
+    worstOverlapAll,
     worstIoUD1,
-    worstIoU,
+    worstIoUAll,
+    vanishedCount,
   }
 }
 
@@ -353,13 +378,11 @@ describe('partitionContinent structural invariants', () => {
         expect(rootReg.cells.length).toBe(land.length)
 
         for (const reg of res.regions.values()) {
-          // Non-empty and connected (both whole region and its seat).
           expect(reg.cells.length).toBeGreaterThanOrEqual(1)
           expect(isConnected(land, reg.cells)).toBe(true)
           expect(reg.seatCells.length).toBeGreaterThanOrEqual(1)
           expect(isConnected(land, reg.seatCells)).toBe(true)
 
-          // Inside parent.
           if (reg.parent !== null) {
             const par = res.regions.get(reg.parent)!
             expect(par).toBeDefined()
@@ -368,7 +391,6 @@ describe('partitionContinent structural invariants', () => {
             expect(reg.depth).toBe(par.depth + 1)
           }
 
-          // Children + seat form an exact disjoint partition of reg.cells.
           const seen = new Set<number>()
           for (const c of reg.seatCells) {
             expect(seen.has(c)).toBe(false)
@@ -384,30 +406,26 @@ describe('partitionContinent structural invariants', () => {
           }
           expect(seen.size).toBe(reg.cells.length)
 
-          // Regions under 8 cells are not subdivided.
           if (reg.cells.length < 8) {
             expect(reg.children.length).toBe(0)
           }
 
-          // Regions with target >= 8 cells stay within 15% of target.
           if (reg.depth >= 1 && reg.targetCells >= 8) {
             const relErr = Math.abs(reg.cells.length - reg.targetCells) / reg.targetCells
             expect(relErr).toBeLessThanOrEqual(0.15)
           }
         }
 
-        // ownersByDepth and deepestOwner match regions.
         expect(res.deepestOwner.length).toBe(land.length)
         for (let i = 0; i < land.length; i++) {
-          const ownerReg = res.regions.get(res.deepestOwner[i])
-          expect(ownerReg).toBeDefined()
+          expect(res.regions.get(res.deepestOwner[i])).toBeDefined()
         }
       }),
       { seed: 20261205, numRuns: 24 },
     )
   })
 
-  it('is deterministic and independent of node/link input order', () => {
+  it('is deterministic and invariant to cell-array permutation, node-array permutation, and link orientation', () => {
     fc.assert(
       fc.property(arbHeavyTailedTree(6, 20, 80, 180, false), fc.integer({ min: 1, max: 9999 }), ({ nodes, links }, permSeed) => {
         const root = nodes.find((n) => n.parent === null)!
@@ -417,7 +435,22 @@ describe('partitionContinent structural invariants', () => {
         const b = partitionContinent(land, nodes, links)
         expect(a.deepestOwner).toEqual(b.deepestOwner)
 
-        // Reverse / shuffle node order and flip link directions.
+        // Permute cells deterministically and remap neighbors.
+        const n = land.length
+        const perm = Array.from({ length: n }, (_, i) => i).sort((i, j) => {
+          const hi = Math.imul((i + 1) ^ permSeed, 2654435761) >>> 0
+          const hj = Math.imul((j + 1) ^ permSeed, 2654435761) >>> 0
+          return hi - hj
+        })
+        const inv = new Int32Array(n)
+        for (let newI = 0; newI < n; newI++) inv[perm[newI]] = newI
+        const permLand: LandCell[] = perm.map((oldI) => ({
+          x: land[oldI].x,
+          z: land[oldI].z,
+          neighbors: land[oldI].neighbors.map((nb) => inv[nb]),
+        }))
+
+        // Shuffle node order and flip link directions.
         const shuffledNodes = nodes.slice().sort((x, y) => {
           const hx = Math.imul(x.uid.charCodeAt(x.uid.length - 1) ^ permSeed, 2654435761)
           const hy = Math.imul(y.uid.charCodeAt(y.uid.length - 1) ^ permSeed, 2654435761)
@@ -428,9 +461,31 @@ describe('partitionContinent structural invariants', () => {
           .reverse()
           .map((l, idx) => (idx % 2 === 0 ? { a: l.b, b: l.a, weight: l.weight } : l))
 
-        const c = partitionContinent(land, shuffledNodes, flippedLinks)
-        expect(c.deepestOwner).toEqual(a.deepestOwner)
-        expect(c.ownersByDepth).toEqual(a.ownersByDepth)
+        const c = partitionContinent(permLand, shuffledNodes, flippedLinks)
+
+        // Every physical cell gets the exact same owner at every depth.
+        for (let newI = 0; newI < n; newI++) {
+          const oldI = perm[newI]
+          expect(c.deepestOwner[newI]).toBe(a.deepestOwner[oldI])
+          for (let d = 0; d < a.ownersByDepth.length; d++) {
+            expect(c.ownersByDepth[d][newI]).toBe(a.ownersByDepth[d][oldI])
+          }
+        }
+
+        // Full region metadata (children, hamlets, centroid, seed, physical cell sets) matches identically.
+        expect(c.regions.size).toBe(a.regions.size)
+        for (const [id, ra] of a.regions) {
+          const rc = c.regions.get(id)!
+          expect(rc).toBeDefined()
+          expect(rc.children).toEqual(ra.children)
+          expect(rc.hamlets).toEqual(ra.hamlets)
+          expect(rc.centroid.x).toBeCloseTo(ra.centroid.x, 12)
+          expect(rc.centroid.z).toBeCloseTo(ra.centroid.z, 12)
+          expect(rc.seed.x).toBeCloseTo(ra.seed.x, 12)
+          expect(rc.seed.z).toBeCloseTo(ra.seed.z, 12)
+          expect(rc.cells.map((idx) => perm[idx])).toEqual(ra.cells)
+          expect(rc.seatCells.map((idx) => perm[idx])).toEqual(ra.seatCells)
+        }
       }),
       { seed: 20261206, numRuns: 16 },
     )
@@ -455,8 +510,177 @@ describe('partitionContinent structural invariants', () => {
   })
 })
 
-describe('stability promises per kind of edit', () => {
-  // Large-enough continents (~250-400 fibers) so single-fiber edits represent small mass fractions g.
+describe('regression tests from independent review', () => {
+  const teleportMasses = [215, 8, 53, 70, 41, 4, 31, 14, 5, 62, 37]
+  const teleportNodes: PartitionNode[] = [
+    { id: 'r', uid: 'root236', parent: null, mass: 543, born: 0 },
+    ...teleportMasses.map((mass, i) => ({
+      id: `d${i}`,
+      uid: `u236-${i}`,
+      parent: 'r',
+      mass,
+      born: i + 1,
+    })),
+  ]
+
+  it('root236 single weak link (d8<->d1, weight 1) does not teleport unchanged country d1', () => {
+    const land = buildLandDisk(571, 'root236')
+    const before = partitionContinent(land, teleportNodes)
+    const after = partitionContinent(land, teleportNodes, [{ a: 'd8', b: 'd1', weight: 1 }])
+
+    const m = comparePartitions(before, after, land.length)
+    const d1Before = before.regions.get('d1')!
+    const d1After = after.regions.get('d1')!
+    const d1Disp = Math.hypot(d1Before.centroid.x - d1After.centroid.x, d1Before.centroid.z - d1After.centroid.z) / L3_CELL_STEP
+    const d1Ov = overlapStats(d1Before.cells, d1After.cells)
+
+    // Previously d1 teleported 15.49 hex steps with IoU = 0 and overlap = 0.
+    expect(d1Disp).toBeLessThan(2.0)
+    expect(d1Ov.overlap).toBeGreaterThanOrEqual(0.7)
+    expect(m.maxRegionCentroidSteps).toBeLessThan(2.0)
+    expect(m.worstOverlapD1).toBeGreaterThanOrEqual(0.7)
+    expect(m.vanishedCount).toBe(0)
+  })
+
+  it('root236 near-transition weight pair and dense [0..1] sweep exhibit no discontinuous cliff', () => {
+    const land = buildLandDisk(571, 'root236')
+    const lo = partitionContinent(land, teleportNodes, [{ a: 'd8', b: 'd1', weight: 0.13208117944086556 }], {
+      maxDepth: 1,
+    })
+    const hi = partitionContinent(land, teleportNodes, [{ a: 'd8', b: 'd1', weight: 0.13208117944101105 }], {
+      maxDepth: 1,
+    })
+
+    // Previously 16 labels flipped on a ~1.1e-13 seed change.
+    const pairChanged = lo.deepestOwner.filter((v, i) => v !== hi.deepestOwner[i]).length
+    expect(pairChanged).toBeLessThanOrEqual(2)
+
+    let prev = partitionContinent(land, teleportNodes, [], { maxDepth: 1 })
+    for (let step = 1; step <= 40; step++) {
+      const cur = partitionContinent(land, teleportNodes, [{ a: 'd8', b: 'd1', weight: step * 0.025 }], {
+        maxDepth: 1,
+      })
+      const m = comparePartitions(prev, cur, land.length)
+      expect(m.maxRegionCentroidSteps).toBeLessThan(1.5)
+      expect(m.worstOverlapD1).toBeGreaterThanOrEqual(0.75)
+      expect(m.vanishedCount).toBe(0)
+      prev = cur
+    }
+  })
+
+  it('sibling link relaxation is continuous across touching distance d = dRest (constant denominator)', () => {
+    const nodes: PartitionNode[] = [
+      { id: 'r', uid: 'touch0', parent: null, mass: 103, born: 0 },
+      ...Array.from({ length: 5 }, (_, i) => ({
+        id: `d${i}`,
+        uid: `touch0-${i}`,
+        mass: 20,
+        parent: 'r',
+        born: i + 1,
+      })),
+    ]
+    const land = buildLandDisk(109, 'touch0')
+    const baseLinks: SiblingLink[] = [
+      { a: 'd0', b: 'd2', weight: 15 },
+      { a: 'd1', b: 'd2', weight: 15 },
+      { a: 'd2', b: 'd3', weight: 15 },
+      { a: 'd3', b: 'd4', weight: 15 },
+    ]
+    // Sweep weights across contact transitions and check tiny perturbations never jump seeds.
+    for (const w of [0.5, 4.0, 8.01606009698, 15.0, 30.0]) {
+      const a = partitionContinent(land, nodes, [...baseLinks, { a: 'd0', b: 'd4', weight: w }], {
+        maxDepth: 1,
+        solverSteps: 1,
+        lloydStrength: 0,
+      })
+      const b = partitionContinent(land, nodes, [...baseLinks, { a: 'd0', b: 'd4', weight: w + 1e-11 }], {
+        maxDepth: 1,
+        solverSteps: 1,
+        lloydStrength: 0,
+      })
+      for (let i = 0; i < 5; i++) {
+        const ra = a.regions.get(`d${i}`)!
+        const rb = b.regions.get(`d${i}`)!
+        const jump = Math.hypot(ra.seed.x - rb.seed.x, ra.seed.z - rb.seed.z)
+        expect(jump).toBeLessThan(1e-8)
+      }
+    }
+  })
+
+  it('uses a single size-independent sampling rule across the 119->120 cell boundary', () => {
+    expect(DEFAULT_PARTITION_OPTIONS.samplesPerCell).toBe(1)
+    const nodes: PartitionNode[] = [
+      { id: 'r', uid: 'quad119', mass: 113, parent: null, born: 0 },
+      { id: 'd0', uid: 'q0', mass: 30, parent: 'r', born: 1 },
+      { id: 'd1', uid: 'q1', mass: 25, parent: 'r', born: 2 },
+      { id: 'd2', uid: 'q2', mass: 35, parent: 'r', born: 3 },
+      { id: 'd3', uid: 'q3', mass: 18, parent: 'r', born: 4 },
+    ]
+    const l119 = buildLandDisk(119, 'quad119')
+    const l120 = buildLandDisk(120, 'quad119')
+    const next = nodes.map((n) => (n.id === 'r' ? { ...n, mass: 114 } : n))
+
+    // Default matches explicit samplesPerCell: 1 identically on both sides of 120.
+    expect(partitionContinent(l119, nodes, [], { maxDepth: 1 }).deepestOwner).toEqual(
+      partitionContinent(l119, nodes, [], { maxDepth: 1, samplesPerCell: 1 }).deepestOwner,
+    )
+    expect(partitionContinent(l120, next, [], { maxDepth: 1 }).deepestOwner).toEqual(
+      partitionContinent(l120, next, [], { maxDepth: 1, samplesPerCell: 1 }).deepestOwner,
+    )
+  })
+
+  it('ring cell-order reversal and hamlet node-order reversal change nothing', () => {
+    const hexDirs: readonly (readonly [number, number])[] = [
+      [1, 0],
+      [0, 1],
+      [-1, 1],
+      [-1, 0],
+      [0, -1],
+      [1, -1],
+    ]
+    const coords: { q: number; r: number; x: number; z: number }[] = []
+    for (let q = -4; q <= 4; q++) {
+      for (let r = -4; r <= 4; r++) {
+        if (Math.max(Math.abs(q), Math.abs(r), Math.abs(q + r)) === 4) {
+          coords.push({ q, r, ...hexWorld(q, r) })
+        }
+      }
+    }
+    const ring: LandCell[] = coords.map((c) => ({
+      x: c.x,
+      z: c.z,
+      neighbors: hexDirs
+        .map(([dq, dr]) => coords.findIndex((o) => o.q === c.q + dq && o.r === c.r + dr))
+        .filter((i) => i >= 0),
+    }))
+    const ringNodes: PartitionNode[] = [
+      { id: 'r', uid: 'ring', mass: 24, born: 0, parent: null },
+      { id: 'a', uid: 'aa119', mass: 8, born: 1, parent: 'r' },
+      { id: 'b', uid: 'bb119', mass: 8, born: 2, parent: 'r' },
+    ]
+    const revRing: LandCell[] = ring
+      .slice()
+      .reverse()
+      .map((c) => ({ x: c.x, z: c.z, neighbors: c.neighbors.map((i) => ring.length - 1 - i) }))
+
+    const resA = partitionContinent(ring, ringNodes)
+    const resB = partitionContinent(revRing, ringNodes)
+    const physicalDiffs = resA.deepestOwner.filter((v, i) => v !== resB.deepestOwner[ring.length - 1 - i]).length
+    expect(physicalDiffs).toBe(0)
+
+    // Hamlet metadata order stays canonical regardless of input node order.
+    const hamletNodes: PartitionNode[] = [
+      { id: 'r', uid: 'r', parent: null, mass: 30, born: 0 },
+      { id: 'a', uid: 'a', parent: 'r', mass: 2, born: 1 },
+      { id: 'b', uid: 'b', parent: 'r', mass: 2, born: 2 },
+    ]
+    const hLand = buildLandDisk(8, 'r')
+    expect(partitionContinent(hLand, hamletNodes).regions.get('r')!.hamlets).toEqual(['a', 'b'])
+    expect(partitionContinent(hLand, hamletNodes.slice().reverse()).regions.get('r')!.hamlets).toEqual(['a', 'b'])
+  })
+})
+
+describe('stability promises per kind of edit (measured on worst single region)', () => {
   const stableTree = arbHeavyTailedTree(10, 22, 260, 420, false)
 
   it('rename (same uid, new path) moves nothing at all', () => {
@@ -496,11 +720,10 @@ describe('stability promises per kind of edit', () => {
     )
   })
 
-  it('append a fiber: low depth-1 churn, tiny centroid displacement, high IoU', () => {
+  it('append a fiber: bounded worst single-region centroid displacement, high overlap, no vanished regions', () => {
     const d1Churns: number[] = []
-    const p95Disps: number[] = []
-    const outsideDisps: number[] = []
-    const worstIoUs: number[] = []
+    const maxD1Disps: number[] = []
+    const worstOverlaps: number[] = []
 
     fc.assert(
       fc.property(stableTree, fc.integer({ min: 0, max: 100 }), ({ nodes, links }, pick) => {
@@ -514,7 +737,6 @@ describe('stability promises per kind of edit', () => {
         const before = partitionContinent(landBefore, nodes, links)
         const after = partitionContinent(landAfter, afterNodes, links)
 
-        // Exclude ancestors on the edited path from the "outside edited path" check.
         const editedPath = new Set<string>()
         const byId = new Map(nodes.map((n) => [n.id, n]))
         let cur: PartitionNode | undefined = target
@@ -525,31 +747,29 @@ describe('stability promises per kind of edit', () => {
 
         const m = comparePartitions(before, after, Math.min(landBefore.length, landAfter.length), editedPath)
         d1Churns.push(m.depth1Churn)
-        p95Disps.push(m.p95CentroidCells)
-        outsideDisps.push(m.outsideP95CentroidCells)
-        worstIoUs.push(m.worstIoU)
+        maxD1Disps.push(m.maxD1CentroidSteps)
+        worstOverlaps.push(m.worstOverlapD1)
 
-        // Every single trial: no reshuffle.
+        // Worst single country (not just p95) stays put.
         expect(m.depth1Churn).toBeLessThan(0.08)
-        expect(m.p95CentroidCells).toBeLessThan(1.5)
-        expect(m.worstIoU).toBeGreaterThanOrEqual(0.75)
+        expect(m.maxD1CentroidSteps).toBeLessThan(2.5)
+        expect(m.worstOverlapD1).toBeGreaterThanOrEqual(0.75)
+        expect(m.vanishedCount).toBe(0)
       }),
       { seed: 20261209, numRuns: 16 },
     )
 
     d1Churns.sort((a, b) => a - b)
-    outsideDisps.sort((a, b) => a - b)
-    worstIoUs.sort((a, b) => a - b)
-    // Median across random heavy-tailed trees matches design §11 promise tightly.
+    maxD1Disps.sort((a, b) => a - b)
+    worstOverlaps.sort((a, b) => a - b)
     expect(quantile(d1Churns, 0.5)).toBeLessThan(0.025)
-    expect(quantile(outsideDisps, 0.5)).toBeLessThan(0.5)
-    expect(quantile(worstIoUs, 0.5)).toBeGreaterThanOrEqual(0.85)
+    expect(quantile(maxD1Disps, 0.5)).toBeLessThan(0.8)
+    expect(quantile(worstOverlaps, 0.5)).toBeGreaterThanOrEqual(0.9)
   })
 
   it('promote a leaf to a directory mid-order: rank-free seeds absorb it without reshuffling siblings', () => {
     const d1Churns: number[] = []
-    const worstIoUD1s: number[] = []
-    const worstIoUs: number[] = []
+    const worstOvD1s: number[] = []
 
     fc.assert(
       fc.property(stableTree, ({ nodes, links }) => {
@@ -557,8 +777,9 @@ describe('stability promises per kind of edit', () => {
         const depth1 = nodes.filter((n) => n.parent === root.id).sort((a, b) => a.born - b.born)
         if (depth1.length < 3) return
 
-        // Insert a brand-new 3-fiber directory at the median birth timestamp among depth-1 siblings.
-        const midBorn = Math.floor((depth1[Math.floor(depth1.length / 2)].born + depth1[Math.floor(depth1.length / 2) - 1].born) / 2)
+        const midBorn = Math.floor(
+          (depth1[Math.floor(depth1.length / 2)].born + depth1[Math.floor(depth1.length / 2) - 1].born) / 2,
+        )
         const promoted: PartitionNode = {
           id: `${root.id}/promoted-mid`,
           uid: syntheticUlid(midBorn, 99991),
@@ -578,22 +799,19 @@ describe('stability promises per kind of edit', () => {
 
         const m = comparePartitions(before, after, Math.min(landBefore.length, landAfter.length))
         d1Churns.push(m.depth1Churn)
-        worstIoUD1s.push(m.worstIoUD1)
-        worstIoUs.push(m.worstIoU)
+        worstOvD1s.push(m.worstOverlapD1)
 
-        // Contrast with rank-based sunflower seeds which reshuffled 80% of country cells.
         expect(m.depth1Churn).toBeLessThan(0.15)
-        expect(m.p95CentroidCells).toBeLessThan(2.0)
+        expect(m.maxD1CentroidSteps).toBeLessThan(3.5)
+        expect(m.worstOverlapD1).toBeGreaterThanOrEqual(0.65)
       }),
       { seed: 20261210, numRuns: 16 },
     )
 
     d1Churns.sort((a, b) => a - b)
-    worstIoUD1s.sort((a, b) => a - b)
-    worstIoUs.sort((a, b) => a - b)
+    worstOvD1s.sort((a, b) => a - b)
     expect(quantile(d1Churns, 0.5)).toBeLessThan(0.06)
-    expect(quantile(worstIoUD1s, 0.5)).toBeGreaterThanOrEqual(0.8)
-    expect(quantile(worstIoUs, 0.5)).toBeGreaterThanOrEqual(0.7)
+    expect(quantile(worstOvD1s, 0.5)).toBeGreaterThanOrEqual(0.85)
   })
 
   it('delete an elder: remaining regions absorb the change smoothly without global reshuffle', () => {
@@ -603,17 +821,16 @@ describe('stability promises per kind of edit', () => {
       fc.property(stableTree, ({ nodes, links }) => {
         const root = nodes.find((n) => n.parent === null)!
         const depth1 = nodes.filter((n) => n.parent === root.id).sort((a, b) => a.born - b.born)
-        // Pick an elder directory that is <= 8% of the continent's mass so the edit itself is bounded.
         const elder = depth1.find((d) => d.mass <= root.mass * 0.08 && d.mass >= 2)
         if (!elder) return
 
-        const removed = new Set<string>([elder.id])
-        const afterNodes = nodes
-          .filter((n) => !(n.id === elder.id || n.id.startsWith(`${elder.id}/`)))
-          .map((n) => (n.id === root.id ? { ...n, mass: Math.max(1, n.mass - elder.mass) } : n))
-        const afterLinks = links.filter(
-          (l) => !(l.a === elder.id || l.a.startsWith(`${elder.id}/`) || l.b === elder.id || l.b.startsWith(`${elder.id}/`)),
+        const removed = new Set<string>(
+          nodes.filter((n) => n.id === elder.id || n.id.startsWith(`${elder.id}/`)).map((n) => n.id),
         )
+        const afterNodes = nodes
+          .filter((n) => !removed.has(n.id))
+          .map((n) => (n.id === root.id ? { ...n, mass: Math.max(1, n.mass - elder.mass) } : n))
+        const afterLinks = links.filter((l) => !removed.has(l.a) && !removed.has(l.b))
         const afterRoot = afterNodes.find((n) => n.parent === null)!
 
         const landBefore = buildLandDisk(continentLandCount(root.mass), root.uid)
@@ -624,8 +841,8 @@ describe('stability promises per kind of edit', () => {
         const m = comparePartitions(before, after, Math.min(landBefore.length, landAfter.length), removed)
         d1Churns.push(m.depth1Churn)
 
-        // Churn bounded by roughly a small multiple of the deleted elder's own share.
         expect(m.depth1Churn).toBeLessThan(0.25)
+        expect(m.worstOverlapD1).toBeGreaterThanOrEqual(0.5)
       }),
       { seed: 20261211, numRuns: 16 },
     )
@@ -673,9 +890,9 @@ describe('stability promises per kind of edit', () => {
     }
   })
 
-  it('add one link between siblings: pulls them closer without flipping the layout', () => {
+  it('add one link between siblings: bounded worst single-region displacement and overlap, zero vanished regions', () => {
     const d1Churns: number[] = []
-    const p95Disps: number[] = []
+    const maxDisps: number[] = []
 
     fc.assert(
       fc.property(stableTree, ({ nodes, links }) => {
@@ -691,17 +908,21 @@ describe('stability promises per kind of edit', () => {
 
         const m = comparePartitions(before, after, land.length)
         d1Churns.push(m.depth1Churn)
-        p95Disps.push(m.p95CentroidCells)
+        maxDisps.push(m.maxD1CentroidSteps)
 
-        // A single added link never flips the layout.
+        // Check worst single country directly (not p95, which can hide a single teleporting country).
         expect(m.depth1Churn).toBeLessThan(0.12)
-        expect(m.p95CentroidCells).toBeLessThan(1.5)
+        expect(m.maxD1CentroidSteps).toBeLessThan(3.0)
+        expect(m.worstOverlapD1).toBeGreaterThanOrEqual(0.6)
+        expect(m.vanishedCount).toBe(0)
       }),
       { seed: 20261213, numRuns: 16 },
     )
 
     d1Churns.sort((a, b) => a - b)
-    expect(quantile(d1Churns, 0.5)).toBeLessThan(0.04)
+    maxDisps.sort((a, b) => a - b)
+    expect(quantile(d1Churns, 0.5)).toBeLessThan(0.03)
+    expect(quantile(maxDisps, 0.5)).toBeLessThan(1.0)
   })
 
   it('sibling link attraction visibly pulls strongly linked siblings closer and normalizes by a constant (not max weight)', () => {
@@ -724,7 +945,6 @@ describe('stability promises per kind of edit', () => {
 
     const noLinks = partitionContinent(land, nodes, [], opts)
 
-    // Pick the farthest pair of depth-1 countries under zero links.
     let bestPair: [string, string] = ['c/d1', 'c/d2']
     let maxDist = -1
     for (let i = 1; i <= 10; i++) {
@@ -740,29 +960,35 @@ describe('stability promises per kind of edit', () => {
     }
 
     const withLink = partitionContinent(land, nodes, [{ a: bestPair[0], b: bestPair[1], weight: 20 }], opts)
+    const raBefore = noLinks.regions.get(bestPair[0])!
+    const rbBefore = noLinks.regions.get(bestPair[1])!
     const raAfter = withLink.regions.get(bestPair[0])!
     const rbAfter = withLink.regions.get(bestPair[1])!
+    const seedDistBefore = Math.hypot(raBefore.seed.x - rbBefore.seed.x, raBefore.seed.z - rbBefore.seed.z)
+    const seedDistAfter = Math.hypot(raAfter.seed.x - rbAfter.seed.x, raAfter.seed.z - rbAfter.seed.z)
     const linkedDist = Math.hypot(raAfter.centroid.x - rbAfter.centroid.x, raAfter.centroid.z - rbAfter.centroid.z)
-
-    // Strongly linked distant siblings visibly pull significantly closer together.
-    expect(linkedDist).toBeLessThan(maxDist * 0.82)
+    expect(seedDistAfter).toBeLessThan(seedDistBefore * 0.8)
+    expect(linkedDist).toBeLessThan(maxDist * 0.95)
 
     // Adding an unrelated giant link elsewhere does NOT rescale the (a, b) pull (constant normalization).
     const others = nodes
       .filter((n) => n.parent === 'c' && n.id !== bestPair[0] && n.id !== bestPair[1])
       .map((n) => n.id)
-    const withUnrelatedGiant = partitionContinent(
+    const noLloydA = partitionContinent(land, nodes, [{ a: bestPair[0], b: bestPair[1], weight: 20 }], {
+      maxDepth: 1,
+      lloydStrength: 0,
+    })
+    const noLloydB = partitionContinent(
       land,
       nodes,
       [
         { a: bestPair[0], b: bestPair[1], weight: 20 },
         { a: others[0], b: others[1], weight: 500 },
       ],
-      opts,
+      { maxDepth: 1, lloydStrength: 0 },
     )
-    const raGiant = withUnrelatedGiant.regions.get(bestPair[0])!
-    const rbGiant = withUnrelatedGiant.regions.get(bestPair[1])!
-    const distWithGiant = Math.hypot(raGiant.centroid.x - rbGiant.centroid.x, raGiant.centroid.z - rbGiant.centroid.z)
-    expect(distWithGiant).toBeLessThan(maxDist * 0.85)
+    // Relaxed seeds of bestPair are bit-for-bit invariant to unrelated link weights.
+    expect(noLloydB.regions.get(bestPair[0])!.seed).toEqual(noLloydA.regions.get(bestPair[0])!.seed)
+    expect(noLloydB.regions.get(bestPair[1])!.seed).toEqual(noLloydA.regions.get(bestPair[1])!.seed)
   })
 })
