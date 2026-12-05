@@ -268,13 +268,18 @@ function placeProjects(projects: WorkingContinent[], links: GraphLink[]): Axial[
     elders += c.total
   }
   const P = projects.map(c => ({ ...(c.anchor ?? seed.get(c.id)!) }))
+  const rad = projects.map(c => Math.sqrt(c.coarse / Math.PI))
   const sameSeaOf = (i: number, j: number): boolean =>
     Boolean(projects[i].explicitSea && projects[i].explicitSea === projects[j].explicitSea)
   const want = (i: number, j: number): number =>
-    (sameSeaOf(i, j) ? 1.08 : 1.32) * buffer(projects[i], projects[j])
+    (sameSeaOf(i, j) ? 1.08 : 1.32) * (rad[i] + rad[j] + 5)
 
+  const fx = new Float64Array(n)
+  const fz = new Float64Array(n)
   for (let it = 0; it < 1400; it++) {
     const cool = it < 1000 ? 1 : Math.max(0, (1400 - it) / 400)
+    fx.fill(0)
+    fz.fill(0)
     for (let i = 0; i < n; i++) {
       for (let j = i + 1; j < n; j++) {
         const dx = P[j].x - P[i].x
@@ -285,20 +290,22 @@ function placeProjects(projects: WorkingContinent[], links: GraphLink[]): Axial[
         const uz = dz / d
         let f = 0
         if (d < w) {
-          f = -(w - d) * 0.52
+          f = -(w - d) * 0.25 * cool
         } else {
           const k = pull[i * n + j]
           const sameSea = sameSeaOf(i, j)
           const linkPull = sameSea ? Math.max(k, 0.25) : k * 0.35
           f = (0.11 * linkPull * (d - w) - (1 - linkPull) * Math.min(0.8, 10 / (d * d))) * cool
         }
-        P[i].x += ux * f
-        P[i].z += uz * f
-        P[j].x -= ux * f
-        P[j].z -= uz * f
+        fx[i] += ux * f
+        fz[i] += uz * f
+        fx[j] -= ux * f
+        fz[j] -= uz * f
       }
     }
     for (let i = 0; i < n; i++) {
+      P[i].x += fx[i]
+      P[i].z += fz[i]
       const anc = projects[i].anchor
       if (anc) {
         P[i].x += (anc.x - P[i].x) * 0.045 * cool
@@ -757,7 +764,7 @@ export function layout(
         r: 0,
       }
     })
-    .sort((a, b) => b.rc - a.rc || cmp(a.id, b.id))
+    .sort((a, b) => cmpNum(birth(a), birth(b)) || cmp(a.uid || a.id, b.uid || b.id))
 
   const byId = new Map(workingContinents.map(c => [c.id, c]))
   const projects = workingContinents.filter(c => c.kind === 'project')
