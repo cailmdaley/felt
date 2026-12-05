@@ -79,7 +79,8 @@ See [Opening conversations](conversations.md) for the choices and prerequisites.
 Bare keys act on the Desk when focus is outside an editable field.
 `j` / `↓` and `k` / `↑` select the next or previous card or member's line, across the sections in order, stopping at the ends.
 `g` and `G` select the first or last in the current section.
-`l` / `→` or `Enter` / `o` opens the selected constitution, `h` / `←` or `Esc` clears selection, `/` opens Find, and `?` shows keyboard help.
+`h` / `←` and `l` / `→` step to the previous or next section that holds anything, landing on the row last selected there, else its first.
+`Enter` / `o` opens the selected constitution, `Esc` clears selection, `/` opens Find, and `?` shows keyboard help.
 
 ### Find
 

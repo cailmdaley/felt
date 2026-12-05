@@ -40,8 +40,9 @@ export const DESK_ACTS: readonly KeyIntent[] = ['conversation', 'temper', 'disca
 
 /** Desk regions follow reading order: its six sections, the three columns
  * left to right then the shelf's three, each its family cards and their lines
- * in drawn order. Empty regions are skipped;
- * movement stops at the ends, never wraps. */
+ * in drawn order. Up and down walk every row in that order; left and right
+ * step a region at a time, to the row last selected there, else its first.
+ * Empty regions are skipped; movement stops at the ends, never wraps. */
 export const DESK_REGION_SELECTORS = DESK_SECTIONS.map(section => `[data-column="${section}"]`)
 
 /** `1`–`2` switch views from every surface. */
@@ -55,10 +56,10 @@ export const surfaceBindings: Record<KeySurface, readonly KeyBinding[]> = {
   desk: [
     ...VIEW_KEYS,
     bind(['/'], 'find', 'Find across the board'),
-    bind(['h', 'ArrowLeft'], 'back', 'Clear selection'),
+    bind(['h', 'ArrowLeft'], 'left', 'Previous column'), bind(['l', 'ArrowRight'], 'right', 'Next column'),
     bind(['j', 'ArrowDown'], 'down', 'Next card or line'), bind(['k', 'ArrowUp'], 'up', 'Previous card or line'),
     bind(['g'], 'first', 'First in column'), bind(['G'], 'last', 'Last in column'),
-    bind(['l', 'ArrowRight', 'Enter', 'o'], 'open', 'Open constitution'), bind(['Escape'], 'back', 'Clear selection'), bind(['?'], 'help', 'Keyboard help'),
+    bind(['Enter', 'o'], 'open', 'Open constitution'), bind(['Escape'], 'back', 'Clear selection'), bind(['?'], 'help', 'Keyboard help'),
     // The selected card or line's acts, as its view's head offers them.
     ...constitutionBindings.filter(binding => DESK_ACTS.includes(binding.intent)),
   ],
@@ -152,9 +153,9 @@ export const helpSections: readonly HelpSection[] = [
   ] },
   { title: 'Moving', note: 'On the Desk.', rows: [
     row(['j', 'k', '↓', '↑'], 'Next / previous card or member\'s line', on('desk', 'down', 'up')),
-    row(['h', '←'], 'Clear selection', on('desk', 'back')),
+    row(['h', 'l', '←', '→'], 'Previous / next column', on('desk', 'left', 'right')),
     row(['g', 'G'], 'First / last in the column', on('desk', 'first', 'last')),
-    row(['l', '→', 'Enter', 'o'], 'Open the selected constitution', on('desk', 'open')),
+    row(['Enter', 'o'], 'Open the selected constitution', on('desk', 'open')),
     row(['Enter', 'o'], 'On a fiber page, expand it', on('reader', 'open')),
   ] },
   { title: 'A constitution', note: `The open constitution, or the card or line selected on the Desk. Verdicts write after ${VERDICT_UNDO}; z or Undo cancels the latest.`, rows: [

@@ -349,7 +349,7 @@ export class DeskPage {
     if (!this.keyboard.handle(intent)) return
     event.preventDefault()
     const selected = this.keyboard.selection
-    if (this.beside && selected) this.open({ uid: selected.uid, host: selected.origin })
+    if (this.beside && selected) { this.open({ uid: selected.uid, host: selected.origin }); this.keyboard.focusSelection() }
   }
 
   /** The card of the row drawn selected, the one in focus among them: what a lifecycle key acts on, but from the search. */

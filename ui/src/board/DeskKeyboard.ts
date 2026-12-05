@@ -12,11 +12,14 @@ const focusRow = (el: HTMLElement): boolean => {
   el.focus({ preventScroll: true })
   return document.activeElement === el
 }
+const regionOf = (el: HTMLElement): string => el.closest<HTMLElement>('[data-column]')?.dataset.column ?? ''
 const behavior = (): ScrollBehavior => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'
 
 /** Selection belongs to card identity, not a DOM node or a feed position. */
 export class DeskKeyboard {
   private selected: DeskAddress | null = null
+  /** The row last selected in each region stepped out of, by its column's name. */
+  private readonly left = new Map<string, DeskAddress>()
   private revealFrame = 0
   private root: HTMLElement
   private open: (address: DeskAddress) => void
@@ -46,13 +49,13 @@ export class DeskKeyboard {
   }
 
   /**
-   * After a repaint dropped focus to the page, focus the row that held it, or the
-   * row now in its place (the last, when the walk got shorter), which becomes the selection.
+   * After a repaint dropped focus to the page, focus the row that held it, else the
+   * selection's, else the row now in its place (the last, when the walk got shorter), which becomes the selection.
    */
   refocus(held: { address: DeskAddress; index: number } | null): void {
     if (!held || document.activeElement !== document.body) return
     const rows = this.regions().flat()
-    const same = rows.find(el => matches(el, held.address))
+    const same = rows.find(el => matches(el, held.address)) ?? this.node()
     if (same) { focusRow(same); return }
     const next = rows[Math.min(held.index, rows.length - 1)]
     if (!next) return
@@ -60,9 +63,10 @@ export class DeskKeyboard {
     focusRow(next)
   }
 
-  private regions(): HTMLElement[][] {
+  /** The rows of each region that has any; `folded` counts a region the Desk has folded away (a hidden column) too. */
+  private regions(folded = false): HTMLElement[][] {
     return DESK_REGION_SELECTORS.map(selector => [...this.root.querySelectorAll<HTMLElement>(`${selector} [data-card-uid]`)]
-      .filter(el => !el.closest('[hidden]')))
+      .filter(el => { const hidden = el.closest('[hidden]'); return !hidden || folded && hidden.matches('[data-column]') }))
       .filter(region => region.length > 0)
   }
   /** The drawn row for the selection: a constitution named without `line` is its card, else, drawn only as a member's line, that line. */
@@ -102,6 +106,18 @@ export class DeskKeyboard {
     if (intent === 'open') {
       if (!this.selected || !current) return false
       this.open(this.selected)
+      return true
+    }
+    if (intent === 'left' || intent === 'right') {
+      // A region folded away is still a step: the Desk beside a thread shows one column and turns to the one stepped into.
+      const all = this.regions(true)
+      const at = current ? all.findIndex(region => region.includes(current)) : -1
+      const region = all[at < 0 ? 0 : Math.max(0, Math.min(all.length - 1, at + (intent === 'left' ? -1 : 1)))]
+      if (current && region.includes(current)) return true
+      if (current) this.left.set(regionOf(current), identity(current))
+      const last = this.left.get(regionOf(region[0]))
+      this.select(identity(last && region.find(el => matches(el, last)) || region[0]))
+      this.focusSelection()
       return true
     }
     if (!['up', 'down', 'first', 'last'].includes(intent)) return false

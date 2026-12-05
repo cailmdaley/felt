@@ -70,7 +70,8 @@ path, so the bundle's relative asset base holds:
   `/desk?f=<uid>@<host>`, with the Desk narrowed to the column the card stands
   in; the Desk takes a third of the width until its divider is dragged, a share
   each browser keeps, and below 900px the thread stands alone with `← Desk`.
-  Another card, `j`/`k` or the arrows open theirs in the same place, never Rex;
+  Another card, `j`/`k` or the arrows open theirs in the same place, never Rex
+  (`h`/`l` and the side arrows turn the Desk to the neighbouring column);
   Escape, `← Desk` and the browser's back return to the whole Desk where it
   was, the card last read selected. Nothing on the Desk starts a session or
   opens a Rex window that was not open: a conversation opens from a Console

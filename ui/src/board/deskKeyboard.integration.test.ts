@@ -389,7 +389,20 @@ describe('Desk keyboard selection', () => {
     press('j'); expect(selected()).toBe('resting')
     press('G'); expect(selected()).toBe('resting')
     press('j'); expect(selected()).toBe('resting')
-    press('h'); expect(selected()).toBeUndefined()
+    press('Escape'); expect(selected()).toBeUndefined()
+  })
+  it('h and l, or the arrows, step a column at a time, back to the row last selected there, and open nothing', () => {
+    const open = vi.spyOn(inside, 'openDocumentChannel')
+    press('l'); expect(selected()).toBe('review')
+    press('l'); expect(selected()).toBe('head-uid')
+    press('j'); expect(selected()).toBe('working')
+    press('ArrowRight'); expect(selected()).toBe('draft-uid')
+    press('h'); expect(selected()).toBe('working')
+    press('ArrowLeft'); expect(selected()).toBe('review')
+    press('h'); expect(selected()).toBe('review')
+    press('l'); press('l'); press('l'); expect(selected()).toBe('resting')
+    press('l'); expect(selected()).toBe('resting')
+    expect(open).not.toHaveBeenCalled()
   })
   it('walks every card across the columns in both directions', () => {
     const walk = ['review', 'head-uid', 'working', 'draft-uid', 'd2', 'resting']

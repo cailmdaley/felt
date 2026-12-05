@@ -1376,6 +1376,21 @@ describe('the desk page', () => {
     const next = beside(page).f
     expect(next).not.toBe(`${WORKSPACE_UID}@${WORKSPACE_HOST}`)
     expect(next).toBe(`${page.el.querySelector<HTMLElement>('.kbn-key-selected')!.dataset.cardUid}@${WORKSPACE_HOST}`)
+    // A step to another column turns the Desk to it and shows its thread; Enter adds nothing.
+    const column = (): string[] => [...page.el.querySelectorAll<HTMLElement>('.kbn-col[data-column]:not([hidden])')].map(el => el.dataset.column!)
+    const from = column()
+    press({ key: 'l' })
+    for (let i = 0; i < 4; i++) await settle()
+    expect(column()).toHaveLength(1)
+    expect(column()).not.toStrictEqual(from)
+    const stepped = page.el.querySelector<HTMLElement>('.kbn-key-selected')!
+    expect(stepped.closest<HTMLElement>('.kbn-col')!.dataset.column).toBe(column()[0])
+    expect(beside(page).f).toBe(`${stepped.dataset.cardUid}@${stepped.dataset.cardOrigin}`)
+    expect(document.activeElement).toBe(stepped)
+    press({ key: 'h' })
+    for (let i = 0; i < 4; i++) await settle()
+    expect(column()).toStrictEqual(from)
+    expect(beside(page).f).toBe(next)
     // A key pressed in the thread is the thread's.
     press({ key: 'k' }, page.el.querySelector('.pg-desk-thread')!)
     for (let i = 0; i < 2; i++) await settle()

@@ -48,15 +48,15 @@ beforeEach(() => {
 })
 afterEach(() => { board?.unmount(); document.body.replaceChildren(); Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal'); Reflect.deleteProperty(HTMLDialogElement.prototype, 'close'); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
-it.each(['Enter', 'l', 'ArrowRight'])('%s opens the selected family\'s top-level on the first press', key => {
+it.each(['Enter', 'o'])('%s opens the selected family\'s top-level on the first press', key => {
   const open = vi.spyOn(inside, 'openDocumentChannel').mockImplementation(() => {})
   press('j'); press(key, family())
   expect(open).toHaveBeenCalledExactlyOnceWith(head)
 })
-it('l opens a selected waiting line\'s constitution, not its family\'s top-level', () => {
+it('Enter opens a selected waiting line\'s constitution, not its family\'s top-level', () => {
   const open = vi.spyOn(inside, 'openDocumentChannel').mockImplementation(() => {})
   press('j'); press('j'); expect(selected()).toBe('ask-uid line')
-  press('l')
+  press('Enter')
   expect(open).toHaveBeenCalledExactlyOnceWith(ask)
 })
 it.each([false, true])('the state dot opens the top-level once on phone=%s, and a click on a line opens its member', phone => {
@@ -69,18 +69,18 @@ it.each([false, true])('the state dot opens the top-level once on phone=%s, and 
   family().querySelector<HTMLElement>('.kbn-family-name')!.click()
   expect(open).toHaveBeenLastCalledWith(head)
 })
-it('j and k walk cards and their waiting lines across the columns; h and Escape clear the selection', () => {
+it('j and k walk cards and their waiting lines across the columns; Escape clears the selection', () => {
   press('j'); expect(selected()).toBe('hub-uid')
   press('j'); expect(selected()).toBe('ask-uid line')
   press('j'); expect(selected()).toBe('after-uid')
   press('k'); expect(selected()).toBe('ask-uid line')
-  press('ArrowLeft'); expect(selected()).toBeNull()
+  press('Escape'); expect(selected()).toBeNull()
   press('j'); expect(selected()).toBe('hub-uid')
   press('Escape'); expect(selected()).toBeNull()
 })
 it('comes back from a waiting line\'s view to that line, and walks on from it', async () => {
   press('j'); press('j'); expect(selected()).toBe('ask-uid line')
-  press('l')
+  press('Enter')
   await settle()
   expect(inside.workspace.isActive).toBe(true)
   await new Promise<void>(resolve => { window.addEventListener('popstate', () => resolve(), { once: true }); press('Escape') })
