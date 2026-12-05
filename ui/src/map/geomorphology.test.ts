@@ -4,7 +4,9 @@ import {
   DEFAULT_TERRAIN_PARAMS,
   SEA_Y,
   buildJitteredLawsonDelaunay,
+  carveBasinsAndReflood,
   flowEightFoldBias,
+  runPriorityFlood,
   solveArchipelagoGeomorphology,
 } from './geomorphology.js'
 import { settle } from './assets.js'
@@ -404,5 +406,94 @@ describe('Model C+ jittered-Delaunay geomorphology engine', { timeout: 60_000 },
     const mz = (bestA.z + bestB.z) * 0.5
     expect(res.sampler.sampleHeight(mx, mz)).toBeLessThan(SEA_Y)
     expect(res.sampler.isInWater(mx, mz)).toBe(true)
+  })
+
+  it('refloods the carved height field before post-carve flow routing', () => {
+    const mesh = buildJitteredLawsonDelaunay(-12, 12, -12, 12, 0.45, 0.36, 0)
+    const { V, nx, nz, vx, vz, cellArea, nbrPtr, nbrIdx, nbrDist } = mesh
+    const land = new Uint8Array(V)
+    const h = new Float32Array(V)
+    const uplift = new Float32Array(V)
+    const erod = new Float32Array(V).fill(0.4)
+    const coneEnv = new Float32Array(V)
+    for (let u = 0; u < V; u++) {
+      const j = (u / nx) | 0
+      const i = u - j * nx
+      if (i > 1 && i < nx - 2 && j > 1 && j < nz - 2 && Math.hypot(vx[u], vz[u]) < 10) {
+        land[u] = 1
+        h[u] = 0.55 - 0.02 * Math.hypot(vx[u], vz[u])
+        uplift[u] = 0.02
+      }
+    }
+
+    const filled = new Float32Array(V)
+    const closed = new Uint8Array(V)
+    const heapVal = new Float32Array(V)
+    const heapIdx = new Int32Array(V)
+    const receiver = new Int32Array(V)
+    const recDist = new Float32Array(V)
+    const donorCount = new Int32Array(V)
+    const donorPtr = new Int32Array(V + 1)
+    const donors = new Int32Array(V)
+    const cursor = new Int32Array(V)
+    const order = new Int32Array(V)
+    const stack = new Int32Array(V)
+    const area = new Float32Array(V)
+
+    // Pre-carve flood state (stale once basins are carved).
+    runPriorityFlood(h, land, nbrPtr, nbrIdx, filled, closed, heapVal, heapIdx, 1e-4)
+
+    const basins = [
+      {
+        x: 0,
+        z: 0,
+        rx: 1.5,
+        rz: 1.1,
+        cos: 1,
+        sin: 0,
+        floorU: 0.22,
+        spillU: 0.48,
+        sillBoost: 0.08,
+        centerCone: 0,
+      },
+    ]
+    carveBasinsAndReflood(
+      vx,
+      vz,
+      land,
+      coneEnv,
+      basins,
+      0,
+      h,
+      uplift,
+      erod,
+      cellArea,
+      nbrPtr,
+      nbrIdx,
+      nbrDist,
+      filled,
+      closed,
+      heapVal,
+      heapIdx,
+      receiver,
+      recDist,
+      donorCount,
+      donorPtr,
+      donors,
+      cursor,
+      order,
+      stack,
+      area,
+    )
+
+    // Compare against a fresh Priority-Flood on the post-carve height field `h`: exact match, zero submerged flips.
+    const freshFilled = new Float32Array(V)
+    runPriorityFlood(h, land, nbrPtr, nbrIdx, freshFilled, closed, heapVal, heapIdx, 1e-4)
+    let submergedCount = 0
+    for (let u = 0; u < V; u++) {
+      expect(filled[u]).toBe(freshFilled[u])
+      if (land[u] === 1 && freshFilled[u] - h[u] > 0.015) submergedCount++
+    }
+    expect(submergedCount).toBeGreaterThan(5)
   })
 })

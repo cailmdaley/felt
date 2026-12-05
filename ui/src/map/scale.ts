@@ -14,6 +14,8 @@ export const TREE = 0.43
 
 /** A building's footing: it reaches this far past the footprint and this far below the lowest corner. */
 export const FOOTING = { margin: 0.04, below: 0.05 }
+/** Extra footing step-out (builder units) for terraced foundations on sloped ground. */
+export const STEP_OUT = 0.12
 
 /** Ground relief under a footprint (world units) above which the footing is stepped. */
 export const STEP_RELIEF = 0.035
@@ -41,6 +43,9 @@ export const FOOTPRINT = {
   field: 0.34,
   stone: 0.24,
 } as const
+
+/** The radius of a citadel's stepped footing, at any turn, in world units. */
+export const SITE_FOOTING_RADIUS = ((FOOTPRINT.citadel + 2 * STEP_OUT) * PROP + FOOTING.margin) * Math.SQRT2
 
 /** The glow under a working forge or citadel, and under an asking lighthouse (squares). */
 export const WORK_HALO = 1.2

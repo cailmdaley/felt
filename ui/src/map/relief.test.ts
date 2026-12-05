@@ -10,7 +10,7 @@ import {
   type IslandInput,
 } from './geomorphology.js'
 import { RADIUS, key, layout, world } from './layout.js'
-import { MOUNTAIN_CLASSES, classifyMountainField } from './mountains.js'
+import { MOUNTAIN_CLASSES, classifyHeight, classifyMountainField } from './mountains.js'
 import {
   BASE_COAST,
   BASE_INLAND,
@@ -20,12 +20,17 @@ import {
   SUMMIT_TEMPLE_CITERS,
   baseHeight,
   buildReliefIndex,
-  smaxCones,
-  smaxConesDirect,
+  classifyPeakAttribution,
+  contourHeight,
+  contoursCrossed,
+  maxCones,
+  maxConesDirect,
+  type AttributionFiber,
   type ReliefSummit,
 } from './relief.js'
+import { SITE_FOOTING_RADIUS } from './scale.js'
 import { citerDoublings } from './tree.js'
-import type { TerrainBundle, TreeRow } from './types.js'
+import type { TerrainBundle, TerrainParams, TreeRow, WorldXZ } from './types.js'
 import { computeWorld, islandKey, type WorldStore } from './world.js'
 
 function makeIslandTiles(hexR = 8) {
@@ -41,33 +46,51 @@ function makeIslandTiles(hexR = 8) {
   return tiles
 }
 
-function solveSynthetic(summits: ReliefSummit[], seed = 0) {
-  const tiles = makeIslandTiles(8)
+function makeSyntheticInput(
+  summits: ReliefSummit[],
+  opts: {
+    seed?: number
+    hexR?: number
+    cities?: WorldXZ[]
+    sites?: WorldXZ[]
+    params?: Partial<TerrainParams>
+  } = {},
+): IslandInput {
+  const { seed = 0, hexR = 8, cities = [], sites = [], params = {} } = opts
+  const tiles = makeIslandTiles(hexR)
   const owner = {
     isTile: true,
     continent: 'cal',
     continentName: 'Cal',
     areaName: 'Cal',
     mass: 100,
-    cities: 0,
+    cities: cities.length,
     citedBy: 0,
     shared: false,
   } as const
-  const input: IslandInput = {
+  return {
     id: 'cal',
     tiles,
     summits,
-    cities: [],
+    cities,
+    sites,
     owner,
-    params: { ...DEFAULT_TERRAIN_PARAMS, seed },
+    params: { ...DEFAULT_TERRAIN_PARAMS, seed, ...params },
   }
+}
+
+function solveSynthetic(
+  summits: ReliefSummit[],
+  opts: Parameters<typeof makeSyntheticInput>[1] = {},
+) {
+  const input = makeSyntheticInput(summits, opts)
   const solved = solveIsland(input)
   const sampler = makeTerrainSampler([solved.patch], solved.rivers, new Map())
-  return { patch: solved.patch, sampler }
+  return { input, patch: solved.patch, sampler }
 }
 
 describe('citation-driven terrain relief', { timeout: 120_000 }, () => {
-  it('computes base(x) and smooth-max cones accurately without stacking heights', () => {
+  it('computes base(x) and exact-max cones without stacking heights in overlap', () => {
     expect(baseHeight(0)).toBeCloseTo(BASE_COAST, 6)
     expect(baseHeight(3)).toBeCloseTo(BASE_INLAND, 6)
     expect(baseHeight(10)).toBeCloseTo(BASE_INLAND, 6)
@@ -87,22 +110,20 @@ describe('citation-driven terrain relief', { timeout: 120_000 }, () => {
       [12, -4],
       [-50, -50],
     ]) {
-      expect(smaxCones(x, z, idx)).toBeCloseTo(smaxConesDirect(x, z, summits), 4)
+      expect(maxCones(x, z, idx)).toBeCloseTo(maxConesDirect(x, z, summits), 6)
     }
-    expect(smaxCones(-50, -50, idx)).toBe(0)
-    // Two close summits merge into a ridge without summing heights.
-    const atMain = smaxCones(0, 0, idx)
-    expect(atMain).toBeGreaterThanOrEqual(CONTOUR_INTERVAL * 4)
-    expect(atMain).toBeLessThan(CONTOUR_INTERVAL * 4 + 0.15)
-    // Saddle between them sits above either cone alone.
-    const saddle = smaxCones(0.75, 0, idx)
+    expect(maxCones(-50, -50, idx)).toBe(0)
+    // Exact maximum never inflates a peak above C * k even with overlapping neighbors.
+    expect(maxCones(0, 0, idx)).toBeCloseTo(CONTOUR_INTERVAL * 4, 6)
+    // Saddle equals the exact max of the two cones at the midpoint.
+    const saddle = maxCones(0.75, 0, idx)
     const maxSingle = Math.max(CONTOUR_INTERVAL * 4 - CONE_SLOPE * 0.75, CONTOUR_INTERVAL * 3 - CONE_SLOPE * 0.75)
-    expect(saddle).toBeGreaterThan(maxSingle)
+    expect(saddle).toBeCloseTo(maxSingle, 6)
   })
 
-  it('draws no contour on uncited lowland across seeds', () => {
-    for (const seed of [0, 1, 2, 3]) {
-      const { patch } = solveSynthetic([], seed)
+  it('draws no contour on uncited lowland across seeds and hits exact contour counts across seeds', () => {
+    for (const seed of [0, 1, 2, 3, 4, 5, 6, 7]) {
+      const { patch } = solveSynthetic([], { seed })
       let maxH = 0
       for (let u = 0; u < patch.h.length; u++) {
         if (patch.land[u] === 1) {
@@ -110,28 +131,115 @@ describe('citation-driven terrain relief', { timeout: 120_000 }, () => {
           if (ha > maxH) maxH = ha
         }
       }
-      expect(maxH, `seed ${seed}`).toBeLessThan(CONTOUR_BASE)
+      expect(maxH, `uncited seed ${seed}`).toBeLessThan(CONTOUR_BASE)
+      expect(contoursCrossed(maxH), `uncited contours seed ${seed}`).toBe(0)
+
+      const { sampler } = solveSynthetic([{ x: 0, z: 0, k: 1 }], { seed })
+      const h1 = sampler.sampleHeight(0, 0) - SEA_Y
+      const target1 = BASE_INLAND + CONTOUR_INTERVAL
+      expect(contoursCrossed(h1), `lone k=1 seed ${seed}: ${h1.toFixed(4)}`).toBe(1)
+      expect(h1 - contourHeight(0), `k=1 lower margin seed ${seed}`).toBeGreaterThan(0.15)
+      expect(contourHeight(1) - h1, `k=1 upper margin seed ${seed}`).toBeGreaterThan(0.15)
+      expect(Math.abs(h1 - target1) / target1, `lone k=1 seed ${seed}`).toBeLessThan(0.1)
     }
   })
 
-  it('lands both a lone summit and a ridge of moderately cited fibers within 10% of base + C·k after erosion', () => {
+  it('keeps dense 7x7 lattices at exact contour counts without false mountain classification', () => {
+    for (const k of [1, 2, 3]) {
+      const lattice: ReliefSummit[] = []
+      for (let i = -3; i <= 3; i++) {
+        for (let j = -3; j <= 3; j++) {
+          lattice.push({ x: i * 0.45, z: j * 0.45, k })
+        }
+      }
+      const target = BASE_INLAND + CONTOUR_INTERVAL * k
+      const { patch, sampler } = solveSynthetic(lattice, { seed: 0 })
+      expect(patch.mesh.violations).toBe(0)
+      const hCenter = sampler.sampleHeight(0, 0) - SEA_Y
+      expect(Math.abs(hCenter - target) / target, `7x7 k=${k}: ${hCenter.toFixed(4)} vs ${target}`).toBeLessThan(0.1)
+      expect(contoursCrossed(hCenter), `7x7 k=${k} contours`).toBe(k)
+      if (k === 1) {
+        const cls = classifyHeight(hCenter)
+        expect(cls === null || !MOUNTAIN_CLASSES.has(cls), `7x7 k=1 class ${cls}`).toBe(true)
+      }
+    }
+  })
+
+  it('lands lone summits, ridges, coastal summits, and large-island translated summits at exact contour counts', () => {
     for (const k of [1, 2, 3, 4, 5, 6]) {
       const target = BASE_INLAND + CONTOUR_INTERVAL * k
-      const { sampler } = solveSynthetic([{ x: 0, z: 0, k }], 0)
+      const { sampler } = solveSynthetic([{ x: 0, z: 0, k }], { seed: 0 })
       const hAbove = sampler.sampleHeight(0, 0) - SEA_Y
+      expect(contoursCrossed(hAbove), `lone k=${k}: ${hAbove.toFixed(3)}`).toBe(k)
       expect(Math.abs(hAbove - target) / target, `lone k=${k}: ${hAbove.toFixed(3)} vs ${target.toFixed(3)}`).toBeLessThan(0.1)
     }
 
     const ridge: ReliefSummit[] = [-4, -2, 0, 2, 4].map(x => ({ x, z: 0, k: 3 }))
     const ridgeTarget = BASE_INLAND + CONTOUR_INTERVAL * 3
-    const { sampler } = solveSynthetic(ridge, 0)
+    const { sampler: ridgeSampler } = solveSynthetic(ridge, { seed: 0 })
     for (const s of ridge) {
-      const hAbove = sampler.sampleHeight(s.x, s.z) - SEA_Y
+      const hAbove = ridgeSampler.sampleHeight(s.x, s.z) - SEA_Y
+      expect(contoursCrossed(hAbove), `ridge at x=${s.x}`).toBe(3)
       expect(Math.abs(hAbove - ridgeTarget) / ridgeTarget, `ridge at x=${s.x}: ${hAbove.toFixed(3)} vs ${ridgeTarget.toFixed(3)}`).toBeLessThan(0.1)
+    }
+
+    // Coastal summits keep full contour margin even right on the outer edge of a coastal hex.
+    const coast = world({ q: 8, r: 0 }, RADIUS)
+    for (const off of [0.8, 0.9]) {
+      for (const k of [1, 2, 4, 6]) {
+        const x = coast.x + off
+        const { sampler } = solveSynthetic([{ x, z: 0, k }], { seed: 0 })
+        const hAbove = sampler.sampleHeight(x, 0) - SEA_Y
+        expect(contoursCrossed(hAbove), `coastal off=${off} k=${k}: ${hAbove.toFixed(4)}`).toBe(k)
+        expect(hAbove - contourHeight(k - 1), `coastal lower margin off=${off} k=${k}`).toBeGreaterThan(0.15)
+        expect(contourHeight(k) - hAbove, `coastal upper margin off=${off} k=${k}`).toBeGreaterThan(0.15)
+      }
+    }
+
+    // Large islands (hexR = 24, 40, 60) and off-origin translated summits stay independent of continent size.
+    for (const hexR of [24, 40, 60]) {
+      for (const [x, z, k] of [
+        [0, 0, 2],
+        [0.27, 0.19, 2],
+        [0.27, 0.19, 6],
+      ] as const) {
+        const { patch, sampler } = solveSynthetic([{ x, z, k }], { hexR, seed: 0 })
+        expect(patch.mesh.violations).toBe(0)
+        const hAbove = sampler.sampleHeight(x, z) - SEA_Y
+        const target = BASE_INLAND + CONTOUR_INTERVAL * k
+        expect(contoursCrossed(hAbove), `hexR=${hexR} k=${k} at (${x},${z}): ${hAbove.toFixed(4)}`).toBe(k)
+        expect(Math.abs(hAbove - target) / target, `hexR=${hexR} k=${k}`).toBeLessThan(0.1)
+      }
     }
   })
 
-  it('caches landmass solves by whole doublings only: a sub-doubling citation does not bust the cache', () => {
+  it('protects all building sites and footing footprints from lakes before settlement and keys protected sites at true resolution', () => {
+    const site: WorldXZ = { x: 0.6730118376225298, z: 0.919310363437353 }
+    const cases: Array<{ label: string; summits: ReliefSummit[]; cities: WorldXZ[]; sites: WorldXZ[] }> = [
+      { label: 'thread in cities', summits: [], cities: [site], sites: [] },
+      { label: 'plain fiber in sites', summits: [], cities: [], sites: [site] },
+      { label: 'k=1 summit', summits: [{ ...site, k: 1 }], cities: [], sites: [] },
+      { label: 'k=2 summit', summits: [{ ...site, k: 2 }], cities: [], sites: [] },
+    ]
+    for (const c of cases) {
+      const { sampler } = solveSynthetic(c.summits, { cities: c.cities, sites: c.sites, seed: 0 })
+      expect(sampler.isInLake(site.x, site.z), `${c.label} center`).toBe(false)
+      for (let a = 0; a < 16; a++) {
+        const ang = (a * Math.PI) / 8
+        expect(
+          sampler.isInLake(site.x + Math.cos(ang) * SITE_FOOTING_RADIUS, site.z + Math.sin(ang) * SITE_FOOTING_RADIUS),
+          `${c.label} footing corner ${a}`,
+        ).toBe(false)
+      }
+    }
+
+    // Protected plain-fiber sites enter the island key at full resolution.
+    const kA = islandKey(makeSyntheticInput([], { sites: [{ x: 1.0, z: 2.0 }] }))
+    const kB = islandKey(makeSyntheticInput([], { sites: [{ x: 1.01, z: 2.0 }] }))
+    expect(kB).not.toBe(kA)
+  })
+
+  it('caches landmass solves by whole doublings and normalizes lakeLevel plateaus before solving and keying', () => {
     const makeBundle = (citers: number): TerrainBundle => {
       const tree: TreeRow[] = [
         [-1, 'isle', 'Isle', '01ARZ3NDEKTSV4RRFFQ69G0001', 0, 'open', 9, 0.5, 20000, citers],
@@ -171,10 +279,68 @@ describe('citation-driven terrain relief', { timeout: 120_000 }, () => {
     const w7 = computeWorld({ bundle: b7, heightMode: 'citations', params: { ...DEFAULT_TERRAIN_PARAMS } }, store)
     expect(store.islands.get('isle')).not.toBe(entry4)
     expect(w7.patches[0].maxLandHeight).toBeGreaterThan(w4.patches[0].maxLandHeight + 0.3)
+
+    // lakeLevel plateaus normalize identically before solving and keying.
+    const hiA = makeSyntheticInput([], { params: { lakeLevel: 1.6 } })
+    const hiB = makeSyntheticInput([], { params: { lakeLevel: 2.0 } })
+    expect(islandKey(hiB)).toBe(islandKey(hiA))
+    const solvedA = solveIsland(hiA)
+    const solvedB = solveIsland(hiB)
+    expect(solvedB.patch.h).toEqual(solvedA.patch.h)
+    expect(solvedB.patch.lakes).toEqual(solvedA.patch.lakes)
+
+    const offA = makeSyntheticInput([], { params: { lakeLevel: 0.0 } })
+    const offB = makeSyntheticInput([], { params: { lakeLevel: 0.04 } })
+    expect(islandKey(offB)).toBe(islandKey(offA))
+
+    const midA = makeSyntheticInput([], { params: { lakeLevel: 0.5 } })
+    const midB = makeSyntheticInput([], { params: { lakeLevel: 1.2 } })
+    expect(islandKey(midB)).not.toBe(islandKey(midA))
   })
 
-  it('attributes >= 90% of >= 4-citer fibers to highest local ground and keeps each continent top fiber within 0.3 of its peak on loomFixture', () => {
+  it('rejects unrelated spikes even when a nearby equal-k source would have triggered the old shadow shortcut', () => {
+    const fibers: AttributionFiber[] = [
+      { id: 'a', x: 0, z: 0, k: 2 },
+      { id: 'b', x: 2.1, z: 0, k: 2 },
+    ]
+    // Ground is two k=2 cones plus an unrelated spike at (0, 1.5) of height 1.95.
+    const sampleH = (x: number, z: number): number => {
+      const coneA = Math.max(0, CONTOUR_INTERVAL * 2 - CONE_SLOPE * Math.hypot(x, z))
+      const coneB = Math.max(0, CONTOUR_INTERVAL * 2 - CONE_SLOPE * Math.hypot(x - 2.1, z))
+      const spike = Math.max(0, 1.6 - 2.0 * Math.hypot(x, z - 1.5))
+      return BASE_INLAND + Math.max(coneA, coneB, spike)
+    }
+    expect(classifyPeakAttribution(fibers[0], fibers, sampleH, sampleH(0, 1.5), 0, 1.5)).toBe('unattributed')
+
+    // By contrast, a genuine slope rising toward a taller k=5 summit at (3.5, 0) attributes to that source.
+    const slopeFibers: AttributionFiber[] = [
+      { id: 'low', x: 0, z: 0, k: 2 },
+      { id: 'high', x: 3.5, z: 0, k: 5 },
+    ]
+    const sampleSlope = (x: number, z: number): number => {
+      const cLow = Math.max(0, CONTOUR_INTERVAL * 2 - CONE_SLOPE * Math.hypot(x, z))
+      const cHigh = Math.max(0, CONTOUR_INTERVAL * 5 - CONE_SLOPE * Math.hypot(x - 3.5, z))
+      return BASE_INLAND + Math.max(cLow, cHigh)
+    }
+    expect(classifyPeakAttribution(slopeFibers[0], slopeFibers, sampleSlope, sampleSlope(2.0, 0), 2.0, 0)).toBe('taller-source')
+  })
+
+  it('attributes >= 90% of >= 4-citer fibers without shadow shortcuts, keeps pre-settlement sites dry, and keeps each continent top fiber within 0.3 of its peak on loomFixture', () => {
     const bundle = loomFixture()
+
+    // Check pre-settlement lake protection across every thread and plain fiber on loomFixture.
+    const rawAtlas = layout(bundle, { heightMode: 'citations' })
+    const rawContMap = new Map(rawAtlas.continents.map(c => [c.id, c]))
+    const rawSolves = islandInputs(rawAtlas, rawContMap, DEFAULT_TERRAIN_PARAMS).map(solveIsland)
+    const rawSampler = makeTerrainSampler(
+      rawSolves.map(s => s.patch),
+      rawSolves.flatMap(s => s.rivers),
+      new Map(rawAtlas.tiles.map(t => [key(t), t])),
+    )
+    for (const s of [...rawAtlas.fibers, ...rawAtlas.plainFibers]) {
+      expect(rawSampler.isInLake(s.x, s.z), `pre-settlement site ${s.id} in lake`).toBe(false)
+    }
+
     const w = computeWorld(
       { bundle, heightMode: 'citations', params: { ...DEFAULT_TERRAIN_PARAMS } },
       { shapes: new Map(), islands: new Map(), covers: new Map() },
@@ -184,9 +350,15 @@ describe('citation-driven terrain relief', { timeout: 120_000 }, () => {
     const mField = classifyMountainField(w.atlas, sampler)
 
     const allFibers = [
-      ...w.atlas.fibers.map(f => ({ id: f.id, cont: f.continent, citers: f.citedBy ?? 0, x: f.x, z: f.z })),
-      ...w.atlas.plainFibers.map(f => ({ id: f.id, cont: f.continent, citers: f.citers, x: f.x, z: f.z })),
+      ...w.atlas.fibers.map(f => ({ id: f.id, cont: f.continent, citers: f.citedBy ?? 0, k: citerDoublings(f.citedBy ?? 0), x: f.x, z: f.z })),
+      ...w.atlas.plainFibers.map(f => ({ id: f.id, cont: f.continent, citers: f.citers, k: citerDoublings(f.citers), x: f.x, z: f.z })),
     ]
+    const fibersByCont = new Map<string, typeof allFibers>()
+    for (const f of allFibers) {
+      let arr = fibersByCont.get(f.cont)
+      if (!arr) fibersByCont.set(f.cont, (arr = []))
+      arr.push(f)
+    }
     const patchByCont = new Map(w.patches.map(p => [p.id, p]))
 
     // Fibers with >= 16 citers get the summit temple form.
@@ -197,25 +369,16 @@ describe('citation-driven terrain relief', { timeout: 120_000 }, () => {
       if (f.citers >= SUMMIT_TEMPLE_CITERS) expect(plainFiberForm(f)).toBe('temple')
     }
 
-    // Attribution: fibers with >= 4 citers not shadowed by an equal/higher cone within 2 units stand on the highest ground within 2 units.
+    // Attribution: track own-peak, taller-source, and unattributed separately with explicit denominators.
     const ge4 = allFibers.filter(f => f.citers >= 4)
-    let unshadowed = 0
-    let unshadowedPass = 0
-    let allAttributed = 0
+    const sampleAboveSea = (x: number, z: number) => sampler.sampleHeight(x, z) - SEA_Y
+    let ownPeakCount = 0
+    let tallerSourceCount = 0
+    let unattributedCount = 0
 
     for (const f of ge4) {
-      const fh = sampler.sampleHeight(f.x, f.z) - SEA_Y
-      const fk = citerDoublings(f.citers)
+      const fh = sampleAboveSea(f.x, f.z)
       const p = patchByCont.get(f.cont)!
-
-      const shadowed = allFibers.some(o => {
-        if (o.cont !== f.cont || o.id === f.id) return false
-        const ok = citerDoublings(o.citers)
-        if (ok < fk) return false
-        const dMin = Math.max(0, Math.hypot(o.x - f.x, o.z - f.z) - 2.0)
-        return CONTOUR_INTERVAL * ok - CONE_SLOPE * dMin > CONTOUR_INTERVAL * fk - 0.1
-      })
-
       let maxNear = fh
       let maxX = f.x
       let maxZ = f.z
@@ -232,26 +395,17 @@ describe('citation-driven terrain relief', { timeout: 120_000 }, () => {
           }
         }
       }
-
-      const ownPeak = maxNear - fh <= 0.15
-      if (!shadowed) {
-        unshadowed++
-        if (ownPeak) unshadowedPass++
-      }
-      if (ownPeak) {
-        allAttributed++
-      } else {
-        // When another taller/equal fiber stands nearby, the highest point within 2 units must belong to such a fiber (not empty land).
-        const nearEqualOrHigher = allFibers.some(
-          o => o.cont === f.cont && citerDoublings(o.citers) >= fk && Math.hypot(o.x - maxX, o.z - maxZ) <= 0.85,
-        )
-        if (nearEqualOrHigher || shadowed) allAttributed++
-      }
+      const cls = classifyPeakAttribution(f, fibersByCont.get(f.cont)!, sampleAboveSea, maxNear, maxX, maxZ)
+      if (cls === 'own-peak') ownPeakCount++
+      else if (cls === 'taller-source') tallerSourceCount++
+      else unattributedCount++
     }
 
-    expect(unshadowed).toBeGreaterThan(50)
-    expect(unshadowedPass / unshadowed).toBeGreaterThanOrEqual(0.9)
-    expect(allAttributed / ge4.length).toBeGreaterThanOrEqual(0.9)
+    expect(ge4.length).toBeGreaterThan(200)
+    expect(ownPeakCount / ge4.length).toBeGreaterThan(0.5)
+    expect(tallerSourceCount).toBeGreaterThan(0)
+    expect((ownPeakCount + tallerSourceCount) / ge4.length).toBeGreaterThanOrEqual(0.9)
+    expect(unattributedCount / ge4.length).toBeLessThanOrEqual(0.1)
 
     // Each continent's most-cited fiber stands within 0.3 of its continent's highest ground.
     for (const c of w.atlas.continents) {
@@ -271,7 +425,7 @@ describe('citation-driven terrain relief', { timeout: 120_000 }, () => {
 
     // Continents with no fiber >= 3 citers (k < 2) have no mountain tiles (hill country only).
     for (const c of w.atlas.continents) {
-      const maxK = Math.max(0, ...allFibers.filter(f => f.cont === c.id).map(f => citerDoublings(f.citers)))
+      const maxK = Math.max(0, ...allFibers.filter(f => f.cont === c.id).map(f => f.k))
       if (maxK < 2) {
         const mTiles = [...mField.l2.values()].filter(cell => cell.continent === c.id && MOUNTAIN_CLASSES.has(cell.mClass))
         expect(mTiles.length, `uncited/low continent ${c.id} should not have mountains`).toBe(0)

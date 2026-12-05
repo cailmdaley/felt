@@ -5,7 +5,7 @@
 import * as THREE from 'three'
 import { hash, key } from './layout.js'
 import { SUMMIT_TEMPLE_CITERS } from './relief.js'
-import { CHALET_HEIGHT, CHALET_SLOPE, FOOTING, FOOTPRINT, PROP, SITE_REACH, SITE_SLOPE, STEP_RELIEF, TREE } from './scale.js'
+import { CHALET_HEIGHT, CHALET_SLOPE, FOOTING, FOOTPRINT, PROP, SITE_FOOTING_RADIUS, SITE_REACH, SITE_SLOPE, STEP_OUT, STEP_RELIEF, TREE } from './scale.js'
 import { SEA_Y, fbm2 } from './terrainMesh.js'
 import type {
   AreaInput,
@@ -597,8 +597,6 @@ export function buildCottage(
 }
 
 /** How far each step of a stepped footing reaches past the one above, in builder units. */
-const STEP_OUT = 0.12
-
 /** Whether the ground within `r` of (x, z) is dry: its middle and sixteen points on that circle. */
 export function dryWithin(ground: Pick<TerrainSampler, 'isInWater'>, x: number, z: number, r: number): boolean {
   if (ground.isInWater(x, z)) return false
@@ -609,8 +607,7 @@ export function dryWithin(ground: Pick<TerrainSampler, 'isInWater'>, x: number, 
   return true
 }
 
-/** The radius of a citadel's stepped footing, at any turn, in world units. */
-export const SITE_FOOTING_RADIUS = ((FOOTPRINT.citadel + 2 * STEP_OUT) * PROP + FOOTING.margin) * Math.SQRT2
+export { SITE_FOOTING_RADIUS }
 
 /**
  * Where a building placed at (x, z) stands: there, if the ground its largest
@@ -768,7 +765,14 @@ export function buildPlainFiberStructure(world: AssetContext, f: PlacedPlainFibe
     return { ctx, ...groundUnder(ctx, x, z, half, footingReach(ctx.scale, half)) }
   }
   let g = on((Math.floor(seed * 6) * Math.PI) / 3)
-  if ((g.base - g.low) * PROP >= STEP_RELIEF) g = on(Math.atan2(-gx, -gz))
+  if ((g.base - g.low) * PROP >= STEP_RELIEF) {
+    let turn = Math.atan2(-gx, -gz)
+    const r = half * PROP + FOOTING.margin
+    if (world.sampleHeight(x + Math.sin(turn) * r, z + Math.cos(turn) * r) > world.sampleHeight(x - Math.sin(turn) * r, z - Math.cos(turn) * r)) {
+      turn += Math.PI
+    }
+    g = on(turn)
+  }
   const { ctx, base, low } = g
   const elevation = h0 + (base - h0) * PROP
   f.elevation = elevation
@@ -863,7 +867,14 @@ export function siteBuilding(world: AssetContext, n: PlacedCity): BuildingSite {
   }
   const houses = form === 'cottage' || form === 'village'
   let g = on(houses ? (Math.floor(hash(n.id) * 6) * Math.PI) / 3 : 0)
-  if ((g.base - g.low) * PROP >= STEP_RELIEF) g = on(Math.atan2(-gx, -gz))
+  if ((g.base - g.low) * PROP >= STEP_RELIEF) {
+    let turn = Math.atan2(-gx, -gz)
+    const r = half * PROP + FOOTING.margin
+    if (world.sampleHeight(x + Math.sin(turn) * r, z + Math.cos(turn) * r) > world.sampleHeight(x - Math.sin(turn) * r, z - Math.cos(turn) * r)) {
+      turn += Math.PI
+    }
+    g = on(turn)
+  }
   return { form, chalet, half, ...g, elevation: h0 + (g.base - h0) * PROP }
 }
 

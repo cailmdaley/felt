@@ -24,7 +24,7 @@ import {
   type CoverMapData,
   type LandmassCover,
 } from './coverMap.js'
-import { islandInputs, makeTerrainSampler, solveIsland, type IslandInput, type IslandSolve, type TerrainPatch } from './geomorphology.js'
+import { islandInputs, makeTerrainSampler, solveIsland, terrainParams, type IslandInput, type IslandSolve, type TerrainPatch } from './geomorphology.js'
 import {
   DIRECTIONS,
   RADIUS,
@@ -122,10 +122,10 @@ export function observatoryAt({ x, z }: WorldXZ): WorldXZ {
   return { x: x - (0.58 + FOOTPRINT.citadel) * PROP, z: z - 0.36 * PROP }
 }
 
-/** The key of everything a continent's terrain solve reads structurally (tiles, cited summits in whole doublings, city positions, terrain params — never raw citation counts or river owner metadata). */
+/** The key of everything a continent's terrain solve reads structurally (tiles, cited summits in whole doublings, protected building positions, normalized terrain params — never raw citation counts or river owner metadata). */
 export function islandKey(input: IslandInput): string {
-  const { owner: _, ...structural } = input
-  return hashString(JSON.stringify(structural))
+  const { owner: _, params, ...structural } = input
+  return hashString(JSON.stringify({ ...structural, params: terrainParams(params) }))
 }
 
 /** Each continent's terrain solve: from `store` where its key holds, else solved and stored; continents gone are dropped. */

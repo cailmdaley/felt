@@ -1,7 +1,8 @@
 // Pure citation-driven terrain relief: every cited fiber raises a cone of
-// `CONTOUR_INTERVAL` per whole doubling of its external citers, merged by a
-// smooth maximum so close summits form ridges without stacking heights above
-// their own peaks. Uncited land is the coastal-to-inland base plus hill weather.
+// `CONTOUR_INTERVAL` per whole doubling of its external citers, merged by an
+// exact maximum so close summits form ridges without stacking heights above
+// their own peaks. Erosion and diffusion smooth the creases. Uncited land is
+// the coastal-to-inland base plus hill weather.
 
 import { citerDoublings } from './tree.js'
 import type { PlacedCity, PlacedPlainFiber } from './types.js'
@@ -43,8 +44,6 @@ export const CONTOUR_INTERVAL = 0.5
 export const CONTOUR_BASE = 0.6
 /** Cone slope (rise over run, ~24°). */
 export const CONE_SLOPE = 0.45
-/** Log-sum-exp smooth-maximum temperature. */
-export const SMAX_TEMP = 0.15
 /** Coastal and inland lowland base elevations above sea. */
 export const BASE_COAST = 0.15
 export const BASE_INLAND = 0.35
@@ -56,6 +55,15 @@ export const WEATHER_AMPLITUDE = 0.14
 export const RIDGED_STRENGTH = 0.3
 /** External citer threshold at which a fiber earns a summit temple with a beacon fire. */
 export const SUMMIT_TEMPLE_CITERS = 16
+/** Coordinate warp amplitude and rim cutoff factor for seeded closed-basin depressions. */
+export const BASIN_WARP_AMPLITUDE = 0.52
+export const BASIN_RIM_FACTOR = 1.6
+export const BASIN_WARP_MAX = Math.SQRT2 * BASIN_WARP_AMPLITUDE
+
+/** Conservative outer bounding radius of a warped basin's carved bowl and surrounding rim. */
+export function basinBoundRadius(rx: number, rz: number): number {
+  return Math.max(rx, rz) * BASIN_RIM_FACTOR + BASIN_WARP_MAX + 0.02
+}
 
 /** One shallow closed-basin depression seeded into a landmass's uplift in world units. */
 export interface UpliftBasin {
@@ -84,10 +92,9 @@ export interface UpliftBasin {
 export const RELIEF_INIT_FRAC = 0.22
 export const RELIEF_SOLVER_SCALE = 0.80
 
-const INV_TEMP = 1 / SMAX_TEMP
-/** Cut-off margin below the running maximum where `exp(-margin / SMAX_TEMP) < 6e-6`. */
-const SMAX_CUTOFF = 1.8
 const GRID_CELL = 4.0
+/** Minimum spatial-index padding radius around each summit so coast protection and apex noise damping see nearby summits. */
+const SUMMIT_INDEX_MIN_R = 1.5
 
 /** One cited fiber's relief input: building position and whole doublings `k >= 1`. */
 export interface ReliefSummit {
@@ -126,6 +133,11 @@ export function contourHeight(j: number): number {
   return CONTOUR_BASE + CONTOUR_INTERVAL * j
 }
 
+/** Number of contour thresholds (`0.6 + 0.5 * j`) crossed by an elevation above sea level. */
+export function contoursCrossed(hAbove: number): number {
+  return hAbove < CONTOUR_BASE ? 0 : Math.floor((hAbove - CONTOUR_BASE) / CONTOUR_INTERVAL) + 1
+}
+
 /** Whole doublings of external citers (`floor(log2(1 + c))`), matching the contour count. */
 export function summitDoublings(citers: number): number {
   return citerDoublings(citers)
@@ -147,7 +159,7 @@ export function weatherHeight(
   return centered * amplitude * coastFade
 }
 
-/** Build a spatial grid index over `summits` so `smaxCones` visits only nearby cones. */
+/** Build a spatial grid index over `summits` so `maxCones` visits only nearby cones. */
 export function buildReliefIndex(summits: readonly ReliefSummit[]): ReliefIndex {
   const grid = new Map<number, ReliefSummit[]>()
   let maxK = 0
@@ -155,7 +167,7 @@ export function buildReliefIndex(summits: readonly ReliefSummit[]): ReliefIndex 
     const f = summits[i]
     if (f.k <= 0) continue
     if (f.k > maxK) maxK = f.k
-    const rMax = (CONTOUR_INTERVAL * f.k + SMAX_CUTOFF) / CONE_SLOPE
+    const rMax = Math.max(SUMMIT_INDEX_MIN_R, (CONTOUR_INTERVAL * f.k) / CONE_SLOPE)
     const i0 = Math.floor((f.x - rMax) / GRID_CELL)
     const i1 = Math.floor((f.x + rMax) / GRID_CELL)
     const j0 = Math.floor((f.z - rMax) / GRID_CELL)
@@ -173,54 +185,62 @@ export function buildReliefIndex(summits: readonly ReliefSummit[]): ReliefIndex 
 }
 
 /**
- * Smooth maximum over `{0} ∪ {C * k_f - s * |x - x_f|}` via log-sum-exp at
- * temperature `SMAX_TEMP = 0.15`. Returns 0 on uncited land far from any cone.
+ * Exact maximum over `{0} ∪ {C * k_f - s * |x - x_f|}`.
+ * Returns 0 on uncited land outside every cone's footprint; dense clusters keep
+ * their true peak height without overlap inflation.
  */
-export function smaxCones(x: number, z: number, index: ReliefIndex): number {
+export function maxCones(x: number, z: number, index: ReliefIndex): number {
   const list = index.grid.get(gridKey(Math.floor(x / GRID_CELL), Math.floor(z / GRID_CELL)))
   if (!list || list.length === 0) return 0
   let m = 0
-  let sumExp = 1
   for (let i = 0; i < list.length; i++) {
     const f = list[i]
+    const ck = CONTOUR_INTERVAL * f.k
+    if (ck <= m) continue
     const dx = x - f.x
     const dz = z - f.z
+    const maxD = (ck - m) / CONE_SLOPE
     const d2 = dx * dx + dz * dz
-    const ck = CONTOUR_INTERVAL * f.k
-    const maxD = (ck - m + SMAX_CUTOFF) / CONE_SLOPE
-    if (maxD <= 0 || d2 >= maxD * maxD) continue
+    if (d2 >= maxD * maxD) continue
     const v = ck - CONE_SLOPE * Math.sqrt(d2)
-    if (v > m) {
-      sumExp = sumExp * Math.exp((m - v) * INV_TEMP) + 1
-      m = v
-    } else {
-      sumExp += Math.exp((v - m) * INV_TEMP)
-    }
+    if (v > m) m = v
   }
-  return m + SMAX_TEMP * Math.log(sumExp)
+  return m
 }
 
-/** Direct (unindexed) `smax` evaluation, convenient for small unit tests. */
-export function smaxConesDirect(x: number, z: number, summits: readonly ReliefSummit[]): number {
+/** Direct (unindexed) exact-maximum cone evaluation, convenient for small unit tests. */
+export function maxConesDirect(x: number, z: number, summits: readonly ReliefSummit[]): number {
   let m = 0
-  let sumExp = 1
   for (let i = 0; i < summits.length; i++) {
     const f = summits[i]
     if (f.k <= 0) continue
-    const d = Math.hypot(x - f.x, z - f.z)
-    const v = CONTOUR_INTERVAL * f.k - CONE_SLOPE * d
-    if (v <= m - SMAX_CUTOFF) continue
-    if (v > m) {
-      sumExp = sumExp * Math.exp((m - v) * INV_TEMP) + 1
-      m = v
-    } else {
-      sumExp += Math.exp((v - m) * INV_TEMP)
-    }
+    const ck = CONTOUR_INTERVAL * f.k
+    if (ck <= m) continue
+    const v = ck - CONE_SLOPE * Math.hypot(x - f.x, z - f.z)
+    if (v > m) m = v
   }
-  return m + SMAX_TEMP * Math.log(sumExp)
+  return m
 }
 
-/** Full pure target uplift `base(x) + smax_f[C * k_f - s * |x - x_f|] + weather(x)`. */
+/** Distance from `(x, z)` to the nearest indexed summit within `SUMMIT_INDEX_MIN_R`, or `Infinity`. */
+export function nearestSummitDist(x: number, z: number, index: ReliefIndex): number {
+  const list = index.grid.get(gridKey(Math.floor(x / GRID_CELL), Math.floor(z / GRID_CELL)))
+  if (!list || list.length === 0) return Infinity
+  let minD2 = Infinity
+  for (let i = 0; i < list.length; i++) {
+    const dx = x - list[i].x
+    const dz = z - list[i].z
+    const d2 = dx * dx + dz * dz
+    if (d2 < minD2) minD2 = d2
+  }
+  return Math.sqrt(minD2)
+}
+
+/**
+ * Full pure target uplift `baseEff(x) + max_f[0, C * k_f - s * |x - x_f|] + weather(x)`.
+ * Cited cones sit on `BASE_INLAND` even at the coast so coastal summits keep the
+ * full ±0.25 contour margin while uncited coasts stay at `BASE_COAST` and ring-free.
+ */
 export function evaluateUplift(
   x: number,
   z: number,
@@ -228,11 +248,13 @@ export function evaluateUplift(
   index: ReliefIndex,
   seed: number,
   weatherAmplitude = WEATHER_AMPLITUDE,
-): { uplift: number; base: number; cone: number; weather: number } {
+): { uplift: number; base: number; cone: number; weather: number; apexFade: number } {
   const base = baseHeight(distInland)
-  const cone = smaxCones(x, z, index)
-  const weather = weatherHeight(x, z, distInland, seed, weatherAmplitude) / (1 + 0.8 * cone)
-  return { uplift: Math.max(BASE_COAST, base + cone + weather), base, cone, weather }
+  const cone = maxCones(x, z, index)
+  const baseEff = base + (BASE_INLAND - base) * clamp(cone / CONTOUR_INTERVAL, 0, 1)
+  const apexFade = smoothstep(0.0, 0.7, nearestSummitDist(x, z, index))
+  const weather = (weatherHeight(x, z, distInland, seed, weatherAmplitude) * apexFade) / (1 + 0.8 * cone)
+  return { uplift: Math.max(BASE_COAST, baseEff + cone + weather), base: baseEff, cone, weather, apexFade }
 }
 
 /**
@@ -255,16 +277,16 @@ export function applyBasinsToUplift(
   let sill = 0
   for (let i = 0; i < basins.length; i++) {
     const b = basins[i]
-    const maxR = Math.max(b.rx, b.rz) * 1.6 + 0.75
+    const maxR = basinBoundRadius(b.rx, b.rz)
     if (Math.abs(x - b.x) > maxR || Math.abs(z - b.z) > maxR) continue
-    const wx = vnoise2(x * 0.62 + 11.3, z * 0.62 - 6.7, seed + 4099) * 0.52
-    const wz = vnoise2(x * 0.62 - 7.4, z * 0.62 + 13.1, seed + 5151) * 0.52
+    const wx = vnoise2(x * 0.62 + 11.3, z * 0.62 - 6.7, seed + 4099) * BASIN_WARP_AMPLITUDE
+    const wz = vnoise2(x * 0.62 - 7.4, z * 0.62 + 13.1, seed + 5151) * BASIN_WARP_AMPLITUDE
     const dx = x - b.x + wx
     const dz = z - b.z + wz
     const lx = dx * b.cos + dz * b.sin
     const lz = -dx * b.sin + dz * b.cos
     const r = Math.hypot(lx / b.rx, lz / b.rz)
-    if (r >= 1.6) continue
+    if (r >= BASIN_RIM_FACTOR) continue
     const coneFade = 1 - smoothstep(b.centerCone + 0.22, b.centerCone + 0.68, cone)
     if (coneFade <= 0) continue
     if (r < 1.05) {
@@ -310,4 +332,51 @@ export function extractContinentSummits(
   }
   out.sort((a, b) => a.x - b.x || a.z - b.z || a.k - b.k)
   return out
+}
+
+/** One fiber's position and whole-doubling citation rank for peak-attribution checks. */
+export interface AttributionFiber {
+  readonly id: string
+  readonly x: number
+  readonly z: number
+  readonly k: number
+}
+
+export type PeakAttribution = 'own-peak' | 'taller-source' | 'unattributed'
+
+/**
+ * Attribute a cited fiber's local high ground (within 2 world units) without an
+ * unconditional input-cone shadow shortcut:
+ * - `'own-peak'` when the fiber itself stands within 0.15 of the highest land vertex within 2 units;
+ * - `'taller-source'` when a verified equal-or-higher fiber explains `(maxX, maxZ)` either directly
+ *   (within 0.85 and consistent with that source's solved peak) or as a downhill flank connected to
+ *   that source's solved peak and bounded by its cone height;
+ * - `'unattributed'` otherwise (including unrelated spikes).
+ */
+export function classifyPeakAttribution(
+  fiber: AttributionFiber,
+  contFibers: readonly AttributionFiber[],
+  sampleHeightAboveSea: (x: number, z: number) => number,
+  maxNear: number,
+  maxX: number,
+  maxZ: number,
+): PeakAttribution {
+  const fh = sampleHeightAboveSea(fiber.x, fiber.z)
+  if (maxNear - fh <= 0.15) return 'own-peak'
+
+  for (let i = 0; i < contFibers.length; i++) {
+    const o = contFibers[i]
+    if (o.id === fiber.id || o.k < fiber.k) continue
+    const dOMax = Math.hypot(o.x - maxX, o.z - maxZ)
+    const oh = sampleHeightAboveSea(o.x, o.z)
+    if (dOMax <= 0.85 && maxNear <= oh + 0.15) return 'taller-source'
+    const dOF = Math.hypot(o.x - fiber.x, o.z - fiber.z)
+    if (dOMax >= dOF) continue
+    if (oh < maxNear - 0.15) continue
+    const predictedCone = BASE_INLAND + CONTOUR_INTERVAL * o.k - CONE_SLOPE * dOMax
+    if (predictedCone < maxNear - 0.25) continue
+    const midH = sampleHeightAboveSea((maxX + o.x) * 0.5, (maxZ + o.z) * 0.5)
+    if (midH >= maxNear - 0.15) return 'taller-source'
+  }
+  return 'unattributed'
 }
