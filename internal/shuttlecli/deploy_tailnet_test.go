@@ -27,6 +27,10 @@ import (
 func fakeRunDaemon(t *testing.T, root string, env []string, events string, down time.Duration) *httptest.Server {
 	var mu sync.Mutex
 	runs, cycled := 0, time.Time{}
+	// Launches still running at cleanup would write their status into the
+	// fleet while TempDir removes it.
+	var launched sync.WaitGroup
+	var groups []int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		if cycled.IsZero() && strings.Contains(fleetRead(events), "cycle\n") {
@@ -75,7 +79,12 @@ func fakeRunDaemon(t *testing.T, root string, env []string, events string, down 
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
+			mu.Lock()
+			groups = append(groups, cmd.Process.Pid)
+			mu.Unlock()
+			launched.Add(1)
 			go func() {
+				defer launched.Done()
 				code := 0
 				if err := cmd.Wait(); err != nil {
 					code = cmd.ProcessState.ExitCode()
@@ -112,7 +121,23 @@ func fakeRunDaemon(t *testing.T, root string, env []string, events string, down 
 			http.NotFound(w, r)
 		}
 	}))
-	t.Cleanup(srv.Close)
+	t.Cleanup(func() {
+		srv.Close()
+		done := make(chan struct{})
+		go func() { launched.Wait(); close(done) }()
+		select {
+		case <-done:
+			return
+		case <-time.After(60 * time.Second):
+		}
+		t.Errorf("a deploy run was still running 60s after its test")
+		mu.Lock()
+		for _, pgid := range groups {
+			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		}
+		mu.Unlock()
+		<-done
+	})
 	return srv
 }
 
