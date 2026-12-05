@@ -40,7 +40,7 @@ import {
   world,
   type ShapeCache,
 } from './layout.js'
-import { buildAlpineConiferBelts, computeMountainField } from './mountains.js'
+import { buildAlpineConiferBelts, classifyMountainField } from './mountains.js'
 import { FOOTPRINT, PROP, SITE_SLOPE } from './scale.js'
 import {
   SEA_Y,
@@ -131,9 +131,10 @@ export function observatoryAt({ x, z }: WorldXZ): WorldXZ {
   return { x: x - (0.58 + FOOTPRINT.citadel) * PROP, z: z - 0.36 * PROP }
 }
 
-/** The key of everything a landmass's solve reads. */
+/** The key of everything a landmass's solve reads structurally (tiles, cited summits in whole doublings, city positions, terrain params — never raw citation counts or river owner metadata). */
 export function groupKey(input: GroupInput): string {
-  return hashString(JSON.stringify(input))
+  const { owners: _, ...structural } = input
+  return hashString(JSON.stringify(structural))
 }
 
 /** Each landmass's solve: from `store` where its key holds, else solved and stored; landmasses gone are dropped. */
@@ -144,7 +145,12 @@ function solveGroups(inputs: GroupInput[], store: WorldStore): { solves: GroupSo
   const solves = inputs.map(input => {
     const k = groupKey(input)
     const hit = store.groups.get(input.id)
-    if (hit?.key === k) return hit.solve
+    if (hit?.key === k) {
+      return {
+        patch: hit.solve.patch,
+        rivers: hit.solve.rivers.map(r => ({ ...r, owner: input.owners[r.continent] ?? r.owner })),
+      }
+    }
     const solved = solveGroup(input)
     const { flowAngles: _, ...patch } = solved.patch
     const solve: GroupSolve = { patch, rivers: solved.rivers }
@@ -162,11 +168,11 @@ export function computeWorld({ bundle, heightMode, params }: WorldInput, store: 
   const areaMap = new Map(bundle.areas.map(a => [a.id, a]))
   const cityAt = new Map(atlas.fibers.map(n => [key(n), n]))
 
-  const mountainField = computeMountainField(atlas, tileMap, cityAt)
-  const { solves, solveMs } = solveGroups(groupInputs(atlas, tileMap, contMap, mountainField, params), store)
+  const { solves, solveMs } = solveGroups(groupInputs(atlas, tileMap, contMap, params), store)
   const patches = solves.map(s => s.patch)
   const rivers = solves.flatMap(s => s.rivers)
   const sampler = makeTerrainSampler(patches, rivers, tileMap)
+  const mountainField = classifyMountainField(atlas, sampler)
 
   settleBuildings(atlas, sampler, contMap)
   const heights = new Map(atlas.tiles.map(t => [key(t), sampler.sampleHeight(t.x, t.z)]))
@@ -598,7 +604,8 @@ export function settleBuildings(
 
   for (let i = 0; i < entries.length; i++) {
     const e = entries[i]
-    if (dryWithin(sampler, e.x, e.z, SITE_FOOTING_RADIUS) && sampler.sampleSlope(e.x, e.z) <= SITE_SLOPE) continue
+    const citers = e.city ? (e.city.citedBy ?? 0) : (e.plain?.citers ?? 0)
+    if (dryWithin(sampler, e.x, e.z, SITE_FOOTING_RADIUS) && (citers >= 4 || sampler.sampleSlope(e.x, e.z) <= SITE_SLOPE)) continue
     const k3 = key(unworld(e, l3Radius))
     const region = l3RegionAt.get(k3)
     const country = l3CountryAt.get(k3)

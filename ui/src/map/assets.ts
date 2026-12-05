@@ -4,6 +4,7 @@
 // plus soft radial contact-AO discs so every structure sits flush on the eroded Delaunay terrain.
 import * as THREE from 'three'
 import { hash, key } from './layout.js'
+import { SUMMIT_TEMPLE_CITERS } from './relief.js'
 import { CHALET_HEIGHT, CHALET_SLOPE, FOOTING, FOOTPRINT, PROP, SITE_REACH, SITE_SLOPE, STEP_RELIEF, TREE } from './scale.js'
 import { SEA_Y, fbm2 } from './terrainMesh.js'
 import type {
@@ -730,18 +731,69 @@ export function settle(
 
 export type BuildingForm = keyof typeof FOOTPRINT
 
-export type PlainFiberForm = 'hall' | 'stone' | 'homestead' | 'field'
+export type PlainFiberForm = 'temple' | 'hall' | 'stone' | 'homestead' | 'field'
 
 /** The building form a plain (non-Shuttle) fiber calls for. */
-export function plainFiberForm(f: Pick<PlacedPlainFiber, 'isDirectory' | 'isDecision' | 'status'>): PlainFiberForm {
+export function plainFiberForm(
+  f: Pick<PlacedPlainFiber, 'isDirectory' | 'isDecision' | 'status' | 'citers'>,
+): PlainFiberForm {
+  if ((f.citers ?? 0) >= SUMMIT_TEMPLE_CITERS) return 'temple'
   if (f.isDirectory) return 'hall'
   if (f.isDecision) return 'stone'
   return f.status === 'closed' ? 'field' : 'homestead'
 }
 
 /**
+ * Summit temple with a beacon fire for fibers with 16 or more external citers
+ * (~0.35 world units wide, ~0.4 tall + brazier flame at PROP). Built from
+ * existing instanced primitives so it adds zero draw calls.
+ */
+export function buildSummitTemple(
+  ctx: AssetContext,
+  owner: PickOwner,
+  x: number,
+  y: number,
+  z: number,
+  tier: RenderTier = 'l12',
+): number {
+  const { box, cyl, put, ao } = ctx
+  ao(x, y, z, 1.48, tier)
+
+  // Three-step hexagonal stone stylobate
+  put('hex', 'rock', x, y + 0.045, z, 0.64, 0.09, 0.64, owner, 0, 0, null, tier)
+  put('hex', 'trim', x, y + 0.12, z, 0.55, 0.065, 0.55, owner, 0, 0, null, tier)
+  put('hex', 'white', x, y + 0.175, z, 0.46, 0.05, 0.46, owner, 0, 0, null, tier)
+
+  // Six slender perimeter columns around a warm inner sanctum
+  for (let k = 0; k < 6; k++) {
+    const a = (k * Math.PI) / 3 + Math.PI / 6
+    const cx = x + Math.cos(a) * 0.37
+    const cz = z + Math.sin(a) * 0.37
+    put('taperCyl', 'white', cx, y + 0.5, z + Math.sin(a) * 0.37, 0.046, 0.6, 0.046, owner, 0, 0, null, tier)
+    box('trim', cx, y + 0.81, cz, 0.095, 0.04, 0.095, owner, 0, a, tier)
+  }
+  put('hex', 'wall', x, y + 0.4, z, 0.22, 0.4, 0.22, owner, 0, 0, null, tier)
+  cyl('amber', x, y + 0.46, z, 0.14, 0.26, owner, 1.45, tier)
+
+  // Architrave + copper sanctuary dome
+  put('hex', 'trim', x, y + 0.86, z, 0.48, 0.075, 0.48, owner, 0, 0, null, tier)
+  cyl('copper', x, y + 0.92, z, 0.43, 0.05, owner, 0, tier)
+  put('dome', 'copper', x, y + 0.95, z, 0.4, 0.34, 0.4, owner, 0, 0, null, tier)
+
+  // Elevated bronze brazier + summit beacon fire
+  put('taperCyl', 'metal', x, y + 1.35, z, 0.14, 0.16, 0.14, owner, 0, 0, null, tier)
+  cyl('metal', x, y + 1.44, z, 0.2, 0.055, owner, 0, tier)
+  cyl('amber', x, y + 1.49, z, 0.16, 0.06, owner, 3.4, tier)
+  put('hipCap', 'amber', x, y + 1.69, z, 0.24, 0.38, 0.24, owner, 0, 3.8, null, tier)
+  put('hipCap', 'active', x, y + 1.64, z, 0.18, 0.28, 0.18, owner, Math.PI / 4, 3.2, null, tier)
+
+  return y + 1.88
+}
+
+/**
  * Place a plain (non-Shuttle) fiber's building on its ground, instanced and
  * lean so thousands of fibers stay inside the phone triangle budget:
+ * - Summit (citers >= 16) -> summit temple with beacon fire (visible from continent zoom in)
  * - Directory index -> hall with spire (48 tris, visible from continent zoom in)
  * - Decision -> standing stone (32 tris, visible at district/street zoom)
  * - Open plain fiber -> homestead or alpine chalet (40 tris, visible from region zoom in)
@@ -753,20 +805,22 @@ export function buildPlainFiberStructure(world: AssetContext, f: PlacedPlainFibe
   const h0 = world.sampleHeight(x, z)
   const seed = hash(f.uid || f.id)
 
-  if (form === 'field') {
-    const turn = (Math.floor(seed * 6) * Math.PI) / 3
-    const ctx = site(world, x, h0, z, PROP, turn)
-    const w = 0.68 + (seed % 0.2) * 0.9
-    const d = 0.36 + ((seed * 7.3) % 0.14)
-    ctx.box('field', x, h0 + 0.045, z, w, 0.09, d, f, 0, 0, 'l2_only')
-    f.elevation = h0
-    return h0 + 0.09 * PROP
-  }
-
   const e = SITE_GRADIENT_SPAN
   const gx = (world.sampleHeight(x + e, z) - world.sampleHeight(x - e, z)) / (2 * e)
   const gz = (world.sampleHeight(x, z + e) - world.sampleHeight(x, z - e)) / (2 * e)
   const slope = Math.hypot(gx, gz)
+
+  if (form === 'field') {
+    const turn = slope > 0.12 ? Math.atan2(-gx, -gz) : (Math.floor(seed * 6) * Math.PI) / 3
+    const ctx = site(world, x, h0, z, PROP, turn)
+    const w = 0.68 + (seed % 0.2) * 0.9
+    const d = 0.36 + ((seed * 7.3) % 0.14)
+    const item = ctx.box('field', x, h0 + 0.03, z, w, 0.11, d, f, 0, 0, 'l2_only')
+    if (slope > 0.12) item.slope = Math.atan(slope)
+    f.elevation = h0
+    return h0 + 0.09 * PROP
+  }
+
   const chalet = form === 'homestead' && (h0 - SEA_Y > CHALET_HEIGHT || slope > CHALET_SLOPE)
   const half = FOOTPRINT[form]
   const on = (turn: number) => {
@@ -778,6 +832,13 @@ export function buildPlainFiberStructure(world: AssetContext, f: PlacedPlainFibe
   const { ctx, base, low } = g
   const elevation = h0 + (base - h0) * PROP
   f.elevation = elevation
+
+  if (form === 'temple') {
+    const tier: RenderTier = 'l12'
+    buildFooting(ctx, f, x, base, low, z, half, tier)
+    const top = buildSummitTemple(ctx, f, x, base, z, tier)
+    return h0 + (top - h0) * PROP
+  }
 
   if (form === 'hall') {
     const tier: RenderTier = f.depth <= 1 ? 'l12' : 'r_close'
@@ -815,8 +876,9 @@ export function buildPlainFiberStructure(world: AssetContext, f: PlacedPlainFibe
   return h0 + (base + h + roofH - h0) * PROP
 }
 
-/** The building a thread's state calls for. */
+/** The building a thread's state (or summit citation standing) calls for. */
 export function buildingForm(n: PlacedCity): BuildingForm {
+  if ((n.citedBy ?? 0) >= SUMMIT_TEMPLE_CITERS) return 'temple'
   if (n.state === 'closed' || n.state === 'settled') return n.tempered === false ? 'ruin' : 'village'
   if (n.state === 'ask') return 'lighthouse'
   if (n.state === 'review') return 'pavilion'

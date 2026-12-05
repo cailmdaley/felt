@@ -457,7 +457,7 @@ export function terrainArrays(opts: TerrainArraysOptions): TerrainArrays {
 
   for (let pi = 0; pi < patches.length; pi++) {
     const patch = patches[pi]
-    const { mesh, h, slope, ao, land, riverMix, lakeId, maxLandHeight, continentIds } = patch
+    const { mesh, h, slope, ao, land, riverMix, lakeId, continentIds } = patch
     const { V, vx, vz } = mesh
     const fallbackCont = continentIds[0] || ''
     const nearTris = patchNearTris[pi]
@@ -532,7 +532,8 @@ export function terrainArrays(opts: TerrainArraysOptions): TerrainArrays {
     }
     patchOwnerIdx.push(pOwnerIdx)
 
-    const hScaleRef = Math.max(2.15, maxLandHeight)
+    // Fixed global height reference so elevation colouring is absolute across continents.
+    const hScaleRef = 3.2
     for (let u = 0; u < V; u++) {
       const vi = landMap[u]
       if (vi === -1) continue

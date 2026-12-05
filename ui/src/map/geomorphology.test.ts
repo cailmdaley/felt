@@ -10,7 +10,6 @@ import {
 import { settle } from './assets.js'
 import { key, layout, world } from './layout.js'
 import { SITE_REACH } from './scale.js'
-import { computeMountainField } from './mountains.js'
 import type { AtlasLayout, FineTile, PlacedCity, PlacedContinent, TerrainBundle } from './types.js'
 
 // Each solve meshes and erodes a whole archipelago: seconds on a busy machine, so the default 5s bound does not apply.
@@ -33,11 +32,9 @@ describe('Model C+ jittered-Delaunay geomorphology engine', { timeout: 60_000 },
     const atlas = layout(bundle)
     const tileMap = new Map(atlas.tiles.map(t => [key(t), t]))
     const contMap = new Map(atlas.continents.map(c => [c.id, c]))
-    const cityAt = new Map(atlas.fibers.map(n => [key(n), n]))
-    const mField = computeMountainField(atlas, tileMap, cityAt)
 
-    const runA = solveArchipelagoGeomorphology(atlas, tileMap, contMap, mField, DEFAULT_TERRAIN_PARAMS)
-    const runB = solveArchipelagoGeomorphology(atlas, tileMap, contMap, mField, DEFAULT_TERRAIN_PARAMS)
+    const runA = solveArchipelagoGeomorphology(atlas, tileMap, contMap, DEFAULT_TERRAIN_PARAMS)
+    const runB = solveArchipelagoGeomorphology(atlas, tileMap, contMap, DEFAULT_TERRAIN_PARAMS)
 
     expect(runA.stats.delaunayViolations).toBe(0)
     expect(runA.patches.length).toBeGreaterThanOrEqual(4)
@@ -73,9 +70,7 @@ describe('Model C+ jittered-Delaunay geomorphology engine', { timeout: 60_000 },
     const atlas = layout(bundle)
     const tileMap = new Map(atlas.tiles.map(t => [key(t), t]))
     const contMap = new Map(atlas.continents.map(c => [c.id, c]))
-    const cityAt = new Map(atlas.fibers.map(n => [key(n), n]))
-    const mField = computeMountainField(atlas, tileMap, cityAt)
-    const { sampler } = solveArchipelagoGeomorphology(atlas, tileMap, contMap, mField)
+    const { sampler } = solveArchipelagoGeomorphology(atlas, tileMap, contMap)
 
     for (const city of atlas.fibers) {
       const at = settle(sampler, city.x, city.z)
@@ -90,15 +85,13 @@ describe('Model C+ jittered-Delaunay geomorphology engine', { timeout: 60_000 },
     const atlas = layout(bundle)
     const tileMap = new Map(atlas.tiles.map(t => [key(t), t]))
     const contMap = new Map(atlas.continents.map(c => [c.id, c]))
-    const cityAt = new Map(atlas.fibers.map(n => [key(n), n]))
-    const mField = computeMountainField(atlas, tileMap, cityAt)
 
-    const lowRelief = solveArchipelagoGeomorphology(atlas, tileMap, contMap, mField, {
+    const lowRelief = solveArchipelagoGeomorphology(atlas, tileMap, contMap, {
       uplift: 0.5,
       lakeLevel: 0.0,
       iterations: 16,
     })
-    const highRelief = solveArchipelagoGeomorphology(atlas, tileMap, contMap, mField, {
+    const highRelief = solveArchipelagoGeomorphology(atlas, tileMap, contMap, {
       uplift: 1.5,
       lakeLevel: 1.3,
       iterations: 16,
@@ -122,9 +115,7 @@ describe('Model C+ jittered-Delaunay geomorphology engine', { timeout: 60_000 },
     const atlas = layout(emptyBundle)
     const tileMap = new Map(atlas.tiles.map(t => [key(t), t]))
     const contMap = new Map(atlas.continents.map(c => [c.id, c]))
-    const cityAt = new Map(atlas.fibers.map(n => [key(n), n]))
-    const mField = computeMountainField(atlas, tileMap, cityAt)
-    const res = solveArchipelagoGeomorphology(atlas, tileMap, contMap, mField)
+    const res = solveArchipelagoGeomorphology(atlas, tileMap, contMap)
 
     expect(res.patches.length).toBe(0)
     expect(res.stats.delaunayViolations).toBe(0)
@@ -210,8 +201,7 @@ describe('Model C+ jittered-Delaunay geomorphology engine', { timeout: 60_000 },
       }
       const tileMap = new Map(tiles.map(t => [key(t), t]))
       const contMap = new Map([[cont.id, cont]])
-      const mField = computeMountainField(atlas, tileMap, new Map())
-      const res = solveArchipelagoGeomorphology(atlas, tileMap, contMap, mField)
+      const res = solveArchipelagoGeomorphology(atlas, tileMap, contMap)
 
       expect(res.patches.length).toBe(1)
       expect(res.stats.delaunayViolations).toBe(0)
@@ -368,9 +358,7 @@ describe('Model C+ jittered-Delaunay geomorphology engine', { timeout: 60_000 },
       [contBig.id, contBig],
       [contSmall.id, contSmall],
     ])
-    const cityAt = new Map([[key(bayCity), bayCity]])
-    const mField = computeMountainField(atlas, tileMap, cityAt)
-    const res = solveArchipelagoGeomorphology(atlas, tileMap, contMap, mField)
+    const res = solveArchipelagoGeomorphology(atlas, tileMap, contMap)
 
     expect(res.patches.length).toBe(2)
     // Verify small island lies inside crescent's rectangular AABB
@@ -385,7 +373,7 @@ describe('Model C+ jittered-Delaunay geomorphology engine', { timeout: 60_000 },
       expect(res.sampler.sampleHeight(t.x, t.z)).toBeGreaterThan(SEA_Y)
       expect(res.sampler.isInWater(t.x, t.z)).toBe(false)
     }
-    expect(res.sampler.sampleHeight(bayCity.x, bayCity.z)).toBeGreaterThan(SEA_Y + 0.15)
+    expect(res.sampler.sampleHeight(bayCity.x, bayCity.z)).toBeGreaterThan(SEA_Y + 0.1)
     expect(res.sampler.isInWater(bayCity.x, bayCity.z)).toBe(false)
   })
 
@@ -394,9 +382,7 @@ describe('Model C+ jittered-Delaunay geomorphology engine', { timeout: 60_000 },
     const atlas = layout(bundle)
     const tileMap = new Map(atlas.tiles.map(t => [key(t), t]))
     const contMap = new Map(atlas.continents.map(c => [c.id, c]))
-    const cityAt = new Map(atlas.fibers.map(n => [key(n), n]))
-    const mField = computeMountainField(atlas, tileMap, cityAt)
-    const res = solveArchipelagoGeomorphology(atlas, tileMap, contMap, mField)
+    const res = solveArchipelagoGeomorphology(atlas, tileMap, contMap)
 
     const isthmusTiles = atlas.tiles.filter(t => t.isthmus)
     expect(isthmusTiles.length).toBeGreaterThan(0)

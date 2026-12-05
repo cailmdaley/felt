@@ -10,6 +10,7 @@ import {
   buildLighthouse,
   buildObservatory,
   buildReviewPavilion,
+  buildSummitTemple,
   buildTemperedVillage,
   buildFooting,
   buildTree,
@@ -69,6 +70,7 @@ import { IDLE, busy, doubleTapView, step, type GestureEvent, type GestureState, 
 import { MapHud, lensKey } from '../map/MapHud.js'
 import { pickAt, regionAt, type CityPoint, type PlacedLabel, type RegionLookup } from '../map/pick.js'
 import { SelectionSurface } from '../map/SelectionSurface.js'
+import { SUMMIT_TEMPLE_CITERS } from '../map/relief.js'
 import {
   ASK_HALO,
   BEACON,
@@ -729,6 +731,7 @@ export class MapPage {
   private haloTexture: THREE.CanvasTexture | null = null
   /** Screen-space marks on asking, review and working threads, one Points per shape. */
   private beacons: { points: THREE.Points; fibers: PlacedCity[] }[] = []
+  private templeFires: THREE.Points | null = null
   private beaconTextures: Record<'disc' | 'diamond', THREE.CanvasTexture> | null = null
   private geos: Record<GeometryKind, THREE.BufferGeometry> | null = null
 
@@ -1899,12 +1902,61 @@ export class MapPage {
     }
   }
 
+  /** One Points draw call for the warm beacon-fire glow atop every summit temple (>= 16 citers). */
+  private buildTempleFires(atlas: AtlasLayout): void {
+    this.templeFires = null
+    const sites: Array<{ x: number; y: number; z: number }> = []
+    for (const f of atlas.fibers) {
+      if ((f.citedBy ?? 0) >= SUMMIT_TEMPLE_CITERS) {
+        sites.push({ x: f.x, y: f.elevation + 1.68 * PROP, z: f.z })
+      }
+    }
+    for (const f of atlas.plainFibers || []) {
+      if (f.citers >= SUMMIT_TEMPLE_CITERS) {
+        sites.push({ x: f.x, y: f.elevation + 1.68 * PROP, z: f.z })
+      }
+    }
+    if (!sites.length || !this.textures?.lanternGlow) return
+    const pos = new Float32Array(sites.length * 3)
+    sites.forEach((s, i) => pos.set([s.x, s.y, s.z], i * 3))
+    const geo = new THREE.BufferGeometry()
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
+    const points = new THREE.Points(
+      geo,
+      new THREE.PointsMaterial({
+        size: 14,
+        sizeAttenuation: false,
+        color: '#ffb84d',
+        map: this.textures.lanternGlow,
+        transparent: true,
+        opacity: 0.72,
+        blending: THREE.AdditiveBlending,
+        depthTest: true,
+        depthWrite: false,
+      }),
+    )
+    points.renderOrder = 15
+    points.frustumCulled = false
+    this.root!.add(points)
+    this.templeFires = points
+  }
+
   /** How much beacons show at this zoom, as their buildings grow. Three scales their size by the pixel ratio. */
   private syncBeacons(): void {
     const alpha = beaconAlpha(this.view.upp)
     for (const { points } of this.beacons) {
       points.visible = alpha > 0.01
       ;(points.material as THREE.PointsMaterial).opacity = alpha
+    }
+    if (this.templeFires) {
+      const vis = this.view.upp <= TIER0
+      this.templeFires.visible = vis
+      if (vis) {
+        const mat = this.templeFires.material as THREE.PointsMaterial
+        const t = Math.min(1, Math.max(0, (TIER0 - this.view.upp) / (TIER0 - 0.008)))
+        mat.size = 10 + t * 14
+        mat.opacity = this.night ? 0.92 : 0.62
+      }
     }
   }
 
@@ -1935,7 +1987,11 @@ export class MapPage {
 
     if (form === 'ruin') return buildDiscardedRuin(ctx, n, x, y, z, tier)
     if (form === 'village') return buildTemperedVillage(ctx, n, x, y, z, this.rawHeightAt(n), tier)
-    if (form === 'lighthouse') buildLighthouse(ctx, n, x, y, z, tier)
+    if (form === 'temple') {
+      buildSummitTemple(ctx, n, x, y, z, tier)
+      if (n.state === 'ask') this.halo(n, x, y, z, true)
+      else if (n.state === 'working') this.halo(n, x, y, z, false)
+    } else if (form === 'lighthouse') buildLighthouse(ctx, n, x, y, z, tier)
     else if (form === 'pavilion') buildReviewPavilion(ctx, n, x, y, z, seed, tier)
     else if (form === 'citadel') buildCitadel(ctx, n, x, y, z, tier)
     else if (form === 'forge') buildForge(ctx, n, x, y, z, tier)
@@ -2324,7 +2380,7 @@ export class MapPage {
       day: { scheme: SCHEMES.day, biomes: BIOMES.day },
       night: { scheme: SCHEMES.night, biomes: BIOMES.night },
     })
-    terrain.cover.setView(this.view.upp)
+    terrain.cover.setView(this.view.upp, this.renderer?.getPixelRatio?.() ?? 1)
     this.worldRoot.userData.onDispose = () => terrain.cover.dispose()
     this.worldRoot.add(terrain.mesh, terrain.shoalMesh)
     if (terrain.lakeMesh) this.worldRoot.add(terrain.lakeMesh)
@@ -2454,6 +2510,7 @@ export class MapPage {
       }
     }
     this.buildBeacons(atlas.fibers)
+    this.buildTempleFires(atlas)
     const smokeItems = new Set<BatchItem>()
     for (const s of this.smokes) smokeItems.add(s.item)
     const dressParts = this.buildCompactedParts(smokeItems)
@@ -4812,8 +4869,9 @@ export class MapPage {
     this.syncRenderTarget(this.span)
     this.syncBeacons()
 
+    const dpr = this.renderer?.getPixelRatio?.() ?? 1
     for (const tm of this.terrainMeshes) {
-      tm.cover.setView(this.view.upp)
+      tm.cover.setView(this.view.upp, dpr)
     }
     this.camera.left = (-this.view.upp * width) / 2
     this.camera.right = (this.view.upp * width) / 2

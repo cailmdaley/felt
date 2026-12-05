@@ -590,65 +590,36 @@ export interface TerrainSampler {
   riverPaths: SampledRiverPath[]
 }
 
-export interface RidgeNeighborL2 {
-  dir: number
-  key: string
-  tile: FineTile
-  strength: number
-  mClass: MountainClass
-}
-
 export interface MountainL2Cell {
   tile: FineTile
   key: string
   continent: string
-  orogeny: number
-  mStrength: number
+  /** Solved elevation above sea level. */
+  height: number
   mClass: MountainClass
-  ridgeNeighbors: RidgeNeighborL2[]
-  foothillDirs: number[]
-  mountainDirs: number[]
-  ridgeAxis: number
-}
-
-export interface RidgeNeighborL1 {
-  dir: number
-  key: string
-  cell: CoarseCell
-  strength: number
-  mClass: MountainClass
-  cx: number
-  cz: number
 }
 
 export interface MountainL1Entry {
   cell: CoarseCell
   key: string
   continent: string
-  orogeny: number
-  mStrength: number
+  /** Peak solved elevation above sea among child L2 tiles. */
+  height: number
   mClass: MountainClass
   mCount: number
   cx: number
   cz: number
-  ridgeNeighbors: RidgeNeighborL1[]
-  mountainDirs: number[]
-  ridgeAxis: number
 }
 
 export interface MountainStats {
   continent: string
-  orogeny: number
   totalL2: number
   ridge: number
   peak: number
   high_peak: number
   foothill: number
   mountains: number
-  chains: number
-  largestChain: number
-  chainSizes: number[]
-  l1Mountains?: number
+  l1Mountains: number
 }
 
 export interface MountainField {

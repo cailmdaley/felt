@@ -30,6 +30,7 @@ export const FOOTPRINT = {
   forge: 0.62,
   lighthouse: 0.55,
   pavilion: 0.56,
+  temple: 0.65,
   cottage: 0.5,
   chalet: 0.42,
   village: 0.44,

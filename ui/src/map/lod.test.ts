@@ -10,6 +10,7 @@ import {
   buildLighthouse,
   buildObservatory,
   buildReviewPavilion,
+  buildSummitTemple,
   buildTemperedVillage,
   buildTree,
   dryWithin,
@@ -256,7 +257,8 @@ describe('Fleet Map phone budget on the synthetic loom fixture', { timeout: 120_
       if (form === 'ruin') buildDiscardedRuin(ctx, n, x, base, z, tier)
       else if (form === 'village') buildTemperedVillage(ctx, n, x, base, z, tileMap.get(key(n))?.height ?? 0.5, tier)
       else {
-        if (form === 'lighthouse') buildLighthouse(ctx, n, x, base, z, tier)
+        if (form === 'temple') buildSummitTemple(ctx, n, x, base, z, tier)
+        else if (form === 'lighthouse') buildLighthouse(ctx, n, x, base, z, tier)
         else if (form === 'pavilion') buildReviewPavilion(ctx, n, x, base, z, seed, tier)
         else if (form === 'citadel') buildCitadel(ctx, n, x, base, z, tier)
         else if (form === 'forge') buildForge(ctx, n, x, base, z, tier)

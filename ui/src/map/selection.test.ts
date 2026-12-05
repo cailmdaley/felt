@@ -56,7 +56,7 @@ describe('every list the map shows', () => {
   it('a plain fiber opened from a country goes back to it and links its citation count', () => {
     const view = fiberView({ kind: 'fiber', id: 'meridian/catalog/reading', name: 'Catalog reading list', status: 'open', district: 'meridian/catalog' }, atlas)
     expect(view.actions).toStrictEqual([{ kind: 'back', label: '← Catalog', target: { kind: 'district', id: 'meridian/catalog' } }])
-    expect(view.context.map(c => c.text)).toStrictEqual(['open', 'Meridian', 'Catalog', '6 citations'])
+    expect(view.context.map(c => c.text)).toStrictEqual(['open', 'Meridian', 'Catalog', 'Cited by 6 · 2 contours'])
     expect(view.context[3].citers).toStrictEqual({ id: 'meridian/catalog/reading', title: 'Catalog reading list', isDirectory: false, scope: 'fiber' })
   })
 
@@ -74,7 +74,7 @@ describe('every list the map shows', () => {
     const view = selectionView(audit, atlas, ctx)!
     expect(view.actions.map(a => a.label)).toStrictEqual(['Discard', 'Temper', 'Open thread ›'])
     expect(view.actions.at(-1)!.primary).toBe(true)
-    expect(view.context.map(c => c.text)).toStrictEqual(['umber', 'Meridian', 'Catalog', '4 citations'])
+    expect(view.context.map(c => c.text)).toStrictEqual(['umber', 'Meridian', 'Catalog', 'Cited by 4 · 2 contours'])
     expect(view.context[3].citers).toStrictEqual({ id: audit.id, title: audit.name, isDirectory: false, scope: 'fiber' })
     expect(view.summary).toMatch(/ready for a human verdict/)
     expect(view.slug).toBe('meridian/catalog/mask-audit')
@@ -152,6 +152,11 @@ describe('every list the map shows', () => {
     const pView = plainFiberView(plain, loomAtlas)
     expect(pView.title).toBe(plain.name)
     expect(pView.context.some(c => c.citers?.id === plain.id && c.citers.scope === 'fiber')).toBe(true)
+    const plainCrumb = pView.context.find(c => c.citers?.scope === 'fiber')!
+    expect(plainCrumb.text).toMatch(/^Cited by \d[\d,]* · \d+ contours?$/)
+    const summit = loomAtlas.plainFibers.find(f => f.citers >= 63)!
+    const summitView = plainFiberView(summit, loomAtlas)
+    expect(summitView.context.find(c => c.citers?.scope === 'fiber')?.text).toBe(`Cited by ${summit.citers} · 6 contours`)
 
     const thread = loomAtlas.fibers[0]
     const otherPlain = loomAtlas.plainFibers.find(f => f.id !== plain.id)!

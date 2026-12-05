@@ -12,7 +12,6 @@ import { loomFixture } from '../../scripts/map-fixture-gen.js'
 import { buildFooting, dryWithin, footingReach, groundUnder, settle, site, siteBuilding } from './assets.js'
 import { solveArchipelagoGeomorphology } from './geomorphology.js'
 import { RADIUS, key, layout, unworld } from './layout.js'
-import { computeMountainField } from './mountains.js'
 import { BEACON, COTTAGE_WIDTH, FOOTPRINT, PROP, beaconAlpha } from './scale.js'
 import type { AssetContext, BatchItem, PickOwner, TerrainBundle, TerrainSampler } from './types.js'
 import { settleBuildings } from './world.js'
@@ -125,8 +124,7 @@ describe("the loom fixture's buildings on their ground", { timeout: 60_000 }, ()
   const atlas = layout(loomFixture(), { heightMode: 'citations' })
   const tileMap = new Map(atlas.tiles.map(t => [key(t), t]))
   const contMap = new Map(atlas.continents.map(c => [c.id, c]))
-  const mField = computeMountainField(atlas, tileMap, new Map(atlas.fibers.map(n => [key(n), n])))
-  const { sampler, stats } = solveArchipelagoGeomorphology(atlas, tileMap, contMap, mField)
+  const { sampler, stats } = solveArchipelagoGeomorphology(atlas, tileMap, contMap)
   settleBuildings(atlas, sampler, contMap)
   const { ctx: w, boxes } = world(sampler.sampleHeight, sampler)
   const sites = atlas.fibers.map(n => {
@@ -209,8 +207,7 @@ describe("the loom fixture's buildings on their ground", { timeout: 60_000 }, ()
     const megaAtlas = layout(bundle)
     const megaTiles = new Map(megaAtlas.tiles.map(t => [key(t), t]))
     const megaConts = new Map(megaAtlas.continents.map(c => [c.id, c]))
-    const megaField = computeMountainField(megaAtlas, megaTiles, new Map(megaAtlas.fibers.map(n => [key(n), n])))
-    const { sampler: megaSampler } = solveArchipelagoGeomorphology(megaAtlas, megaTiles, megaConts, megaField)
+    const { sampler: megaSampler } = solveArchipelagoGeomorphology(megaAtlas, megaTiles, megaConts)
     const megaOwnerAt = new Map(megaAtlas.level3.map(m => [key(m), m.area]))
 
     let moved = 0

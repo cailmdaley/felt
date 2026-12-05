@@ -6,12 +6,18 @@
 // and thermal talus slumping. Extracts exact flat alpine lakes (tarns), Chaikin-smoothed
 // organic drainage rivers, and an O(1) barycentric TerrainSampler.
 import { DIRECTIONS, RADIUS, hash, key, unworld } from './layout.js'
-import { MOUNTAIN_CLASSES, continentOrogeny } from './mountains.js'
+import {
+  RELIEF_INIT_FRAC,
+  RELIEF_SOLVER_SCALE,
+  RIDGED_STRENGTH,
+  buildReliefIndex,
+  evaluateUplift,
+  extractLandmassSummits,
+  type ReliefSummit,
+} from './relief.js'
 import type {
   AtlasLayout,
   FineTile,
-  MountainField,
-  MountainL2Cell,
   NaturalSample,
   PlacedContinent,
   RiverSamplePoint,
@@ -23,12 +29,6 @@ import type {
   TileOwner,
   WorldXZ,
 } from './types.js'
-
-/** Rolling hills on all land: their height and spacing, world units. */
-const HILL_AMPLITUDE = 0.2
-const HILL_WAVELENGTH = 2.5
-/** How much erosion's uplift raises a landmass's peaks, with and without mountain ranges: final over initial. */
-const PEAK_GROWTH = { mountains: 5.3, plains: 3.5 }
 
 export const SEA_Y = -0.28
 const SQRT3 = Math.sqrt(3)
@@ -890,22 +890,6 @@ export interface GeomorphologyResult {
   params: TerrainParams
 }
 
-interface RidgeSegment {
-  ax: number
-  az: number
-  bx: number
-  bz: number
-  ux: number
-  uz: number
-  nx: number
-  nz: number
-  len: number
-  ampA: number
-  ampB: number
-  sigmaScarp: number
-  sigmaDip: number
-}
-
 function quantile(arr: number[], q: number): number {
   if (!arr.length) return 0
   const s = arr.slice().sort((a, b) => a - b)
@@ -1090,32 +1074,22 @@ function chaikinSmooth(
   return cur
 }
 
-/** Everything one welded landmass's solve reads: its L2 tiles, their mountain cells, the buildings on it, its continents' orogeny and river owners, and the terrain's parameters. */
+/** Everything one welded landmass's solve reads: its L2 tiles, cited summits (whole doublings only), thread sites, river owners, and terrain parameters. */
 export interface GroupInput {
   /** Its continents' ids, sorted and joined with `+`. */
   id: string
   continentIds: string[]
   tiles: GroupTile[]
-  mountains: GroupMountain[]
+  /** Cited fibers (`k >= 1`) on this landmass: position and whole doublings. */
+  summits: ReliefSummit[]
   cities: WorldXZ[]
-  /** The greatest orogeny among its continents. */
-  orogeny: number
   /** The owner a river in each continent is picked as. */
   owners: Record<string, TileOwner>
   params: TerrainParams
 }
 
-/** What a landmass's solve reads of an L2 tile. */
-export type GroupTile = Pick<FineTile, 'q' | 'r' | 'x' | 'z' | 'height' | 'coast' | 'isthmus' | 'continent'>
-
-/** What a landmass's solve reads of a tile's mountain cell: its class and strength, and the cells its ridge runs on to. */
-export interface GroupMountain {
-  key: string
-  mClass: MountainL2Cell['mClass']
-  mStrength: number
-  orogeny: number
-  ridge: string[]
-}
+/** What a landmass's solve reads of an L2 tile (independent of raw citation counts). */
+export type GroupTile = Pick<FineTile, 'q' | 'r' | 'x' | 'z' | 'coast' | 'isthmus' | 'continent'>
 
 /** One welded landmass's solved surface and its rivers. */
 export interface GroupSolve {
@@ -1143,7 +1117,6 @@ export function groupInputs(
   atlas: AtlasLayout,
   tileMap: ReadonlyMap<string, FineTile>,
   contMap: ReadonlyMap<string, PlacedContinent>,
-  mountainField: MountainField,
   partialParams: Partial<TerrainParams> = {},
 ): GroupInput[] {
   const params = terrainParams(partialParams)
@@ -1155,12 +1128,11 @@ export function groupInputs(
   }
   return groupConnectedComponents(atlas, tileMap).map(tiles => {
     const continentIds = [...new Set(tiles.map(t => t.continent))].sort()
+    const contSet = new Set(continentIds)
     const cities: WorldXZ[] = []
     const owners: Record<string, TileOwner> = {}
-    let orogeny = 0
     for (const cid of continentIds) {
       const cont = contMap.get(cid)
-      if (cont) orogeny = Math.max(orogeny, continentOrogeny(cont))
       cities.push(...(citiesByCont.get(cid) ?? []))
       owners[cid] = {
         isTile: true,
@@ -1173,17 +1145,13 @@ export function groupInputs(
         shared: Boolean(cont?.shared),
       }
     }
-    const mountains = tiles.flatMap(t => {
-      const m = mountainField.l2.get(key(t))
-      return m ? [{ key: m.key, mClass: m.mClass, mStrength: m.mStrength, orogeny: m.orogeny, ridge: m.ridgeNeighbors.map(nb => nb.key) }] : []
-    })
+    const summits = extractLandmassSummits(atlas.fibers || [], atlas.plainFibers || [], contSet)
     return {
       id: continentIds.join('+'),
       continentIds,
-      tiles: tiles.map(({ q, r, x, z, height, coast, isthmus, continent }) => ({ q, r, x, z, height, coast, isthmus, continent })),
-      mountains,
+      tiles: tiles.map(({ q, r, x, z, coast, isthmus, continent }) => ({ q, r, x, z, coast, isthmus, continent })),
+      summits,
       cities,
-      orogeny,
       owners,
       params,
     }
@@ -1192,15 +1160,13 @@ export function groupInputs(
 
 /** Solves one welded landmass: its mesh, uplift, erosion, lakes and rivers. */
 export function solveGroup(input: GroupInput): GroupSolve {
-  const { id, continentIds, tiles: compTiles, cities: compCities, orogeny: maxOrogeny, owners, params } = input
-  const mountainAt = new Map(input.mountains.map(m => [m.key, m]))
+  const { id, continentIds, tiles: compTiles, summits, cities: compCities, owners, params } = input
   const rivers: SampledRiverPath[] = []
   const compTileMap = new Map<string, GroupTile>()
   let minX = Infinity
   let maxX = -Infinity
   let minZ = Infinity
   let maxZ = -Infinity
-  let maxRawH = 0.4
 
   for (const t of compTiles) {
     compTileMap.set(key(t), t)
@@ -1208,7 +1174,6 @@ export function solveGroup(input: GroupInput): GroupSolve {
     if (t.x > maxX) maxX = t.x
     if (t.z < minZ) minZ = t.z
     if (t.z > maxZ) maxZ = t.z
-    if (t.height > maxRawH) maxRawH = t.height
   }
 
   const margin = RADIUS * 2.55
@@ -1232,6 +1197,8 @@ export function solveGroup(input: GroupInput): GroupSolve {
   const { V, nx, nz, vx, vz, cellArea, nbrPtr, nbrIdx, nbrDist, nbrCot } = mesh
 
   // 1. Organic land mask from exact L2 hex footprint + noise-warped coastline
+  const reliefIdx = buildReliefIndex(summits)
+  const maxSummitK = reliefIdx.maxK
   const land = new Uint8Array(V)
   const seedOff = (compSeed % 997) * 0.13
   for (let u = 0; u < V; u++) {
@@ -1277,7 +1244,7 @@ export function solveGroup(input: GroupInput): GroupSolve {
     const dSea = minSeaD2 < 1e8 ? Math.sqrt(minSeaD2) : RADIUS * 3.8
     let rawSd = 0.5 * (dSea - dLand) + 0.09
 
-    // Keep isthmuses & city sites solidly above water
+    // Keep isthmuses, city sites & cited summits solidly above water
     let warpMask = ownIsIsthmus ? 0.12 : 1.0
     if (ownIsIsthmus && dLand < RADIUS * 0.92) {
       rawSd = Math.max(rawSd, 0.34)
@@ -1287,6 +1254,16 @@ export function solveGroup(input: GroupInput): GroupSolve {
       if (dc < RADIUS * 1.15) {
         warpMask *= smoothstep(RADIUS * 0.55, RADIUS * 1.15, dc)
         if (dc < RADIUS * 0.72) rawSd = Math.max(rawSd, 0.36)
+      }
+    }
+    const nearSummits = reliefIdx.grid.get(cellKey(Math.floor(x / 4.0), Math.floor(z / 4.0)))
+    if (nearSummits) {
+      for (let si = 0; si < nearSummits.length; si++) {
+        const dc = Math.hypot(x - nearSummits[si].x, z - nearSummits[si].z)
+        if (dc < RADIUS * 1.15) {
+          warpMask *= smoothstep(RADIUS * 0.55, RADIUS * 1.15, dc)
+          if (dc < RADIUS * 0.72) rawSd = Math.max(rawSd, 0.36)
+        }
       }
     }
 
@@ -1325,105 +1302,18 @@ export function solveGroup(input: GroupInput): GroupSolve {
 
   const { distInland, distSea } = computeShoreDistances(mesh, land)
 
-  // 2. Build asymmetric curved tectonic cordillera segments from mountainField.l2
-  const ridgeSegs: RidgeSegment[] = []
-  const segGrid = new Map<number, RidgeSegment[]>()
-  const SEG_CELL = 4.0
-  const addSeg = (seg: RidgeSegment): void => {
-    ridgeSegs.push(seg)
-    const pad = 6.2
-    const i0 = Math.floor((Math.min(seg.ax, seg.bx) - pad) / SEG_CELL)
-    const i1 = Math.floor((Math.max(seg.ax, seg.bx) + pad) / SEG_CELL)
-    const j0 = Math.floor((Math.min(seg.az, seg.bz) - pad) / SEG_CELL)
-    const j1 = Math.floor((Math.max(seg.az, seg.bz) + pad) / SEG_CELL)
-    for (let ix = i0; ix <= i1; ix++) {
-      for (let iz = j0; iz <= j1; iz++) {
-        const gk = cellKey(ix, iz)
-        let arr = segGrid.get(gk)
-        if (!arr) {
-          arr = []
-          segGrid.set(gk, arr)
-        }
-        arr.push(seg)
-      }
-    }
-  }
-
-  for (const t of compTiles) {
-    const tk = key(t)
-    const mc = mountainAt.get(tk)
-    if (!mc || !MOUNTAIN_CLASSES.has(mc.mClass)) continue
-    const ampA =
-      mc.mStrength * (0.68 + 0.56 * mc.orogeny) * (mc.mClass === 'high_peak' ? 1.24 : mc.mClass === 'peak' ? 1.08 : 0.92)
-    let addedEdge = false
-    for (const nbKey of mc.ridge) {
-      if (tk < nbKey) {
-        const nbCell = mountainAt.get(nbKey)
-        if (!nbCell) continue
-        const nb = compTileMap.get(nbKey)!
-        const dx = nb.x - t.x
-        const dz = nb.z - t.z
-        const len = Math.hypot(dx, dz) || 1
-        const ux = dx / len
-        const uz = dz / len
-        // Orient scarp normal generally southward (+z, facing camera) for dramatic relief
-        let nxS = -uz
-        let nzS = ux
-        if (nzS < 0 || (Math.abs(nzS) < 0.1 && nxS < 0)) {
-          nxS = -nxS
-          nzS = -nzS
-        }
-        const ampB =
-          nbCell.mStrength *
-          (0.68 + 0.56 * nbCell.orogeny) *
-          (nbCell.mClass === 'high_peak' ? 1.24 : nbCell.mClass === 'peak' ? 1.08 : 0.92)
-        addSeg({
-          ax: t.x,
-          az: t.z,
-          bx: nb.x,
-          bz: nb.z,
-          ux,
-          uz,
-          nx: nxS,
-          nz: nzS,
-          len,
-          ampA,
-          ampB,
-          sigmaScarp: 1.15,
-          sigmaDip: 2.05,
-        })
-        addedEdge = true
-      }
-    }
-    if (!addedEdge && mc.ridge.length === 0) {
-      addSeg({
-        ax: t.x,
-        az: t.z,
-        bx: t.x + 0.01,
-        bz: t.z,
-        ux: 1,
-        uz: 0,
-        nx: 0,
-        nz: 1,
-        len: 0.01,
-        ampA,
-        ampB: ampA,
-        sigmaScarp: 1.25,
-        sigmaDip: 1.85,
-      })
-    }
-  }
-
-  // 3. Build tectonic uplift, initial elevation, erodibility & talus fields
-  const mtnEnv = new Float32Array(V)
+  // 2. Build citation-driven tectonic uplift, initial elevation, erodibility & talus fields
+  const coneEnv = new Float32Array(V)
+  const uRaw = new Float32Array(V)
+  const ridgedVals = new Float32Array(V)
   const uplift = new Float32Array(V)
   const h = new Float32Array(V)
   const erod = new Float32Array(V)
   const talus = new Float32Array(V)
-  const hills = new Float32Array(V)
 
   let landAreaSum = 0
   let landCount = 0
+  let ridgedSum = 0
 
   for (let u = 0; u < V; u++) {
     if (land[u] === 0) continue
@@ -1432,74 +1322,42 @@ export function solveGroup(input: GroupInput): GroupSolve {
 
     const x = vx[u]
     const z = vz[u]
-    const wx = (fbmRotated(x * 0.16 + 3.1 + seedOff, z * 0.16 - 4.7 - seedOff, compSeed + 2111, 3) - 0.5) * 2.0
-    const wz = (fbmRotated(x * 0.16 - 8.3 - seedOff, z * 0.16 + 6.2 + seedOff, compSeed + 3137, 3) - 0.5) * 2.0
-
-    // Evaluate asymmetric cordillera envelope from nearby ridge segments
-    let me = 0
-    const segs = segGrid.get(cellKey(Math.floor(x / SEG_CELL), Math.floor(z / SEG_CELL)))
-    if (segs) {
-      const xw = x + wx * 0.34
-      const zw = z + wz * 0.34
-      for (let s = 0; s < segs.length; s++) {
-        const sg = segs[s]
-        const rx = xw - sg.ax
-        const rz = zw - sg.az
-        const proj = clamp((rx * sg.ux + rz * sg.uz) / sg.len, 0, 1)
-        const cx = sg.ax + sg.ux * (proj * sg.len)
-        const cz = sg.az + sg.uz * (proj * sg.len)
-        const ex = xw - cx
-        const ez = zw - cz
-        // Signed perpendicular distance for asymmetric scarp vs dip slope
-        const dn = ex * sg.nx + ez * sg.nz
-        const dPerp2 = ex * ex + ez * ez
-        const sig = dn > 0 ? sg.sigmaScarp : sg.sigmaDip
-        const amp = sg.ampA + (sg.ampB - sg.ampA) * proj
-        const val = amp * Math.exp(-dPerp2 / (2 * sig * sig))
-        if (val > me) me = val
-      }
-    }
-
-    // Gentle citation/height modulation from underlying L2 tile
     const c0 = unworld({ x, z }, RADIUS)
     const tile = compTileMap.get(key(c0))
-    const hNorm = tile ? clamp((tile.height - 0.15) / Math.max(0.5, maxRawH), 0, 1) : 0.2
-    const isthmusDamp = tile?.isthmus ? 0.18 : 1.0
+    const isIsthmus = Boolean(tile?.isthmus)
 
-    me = Math.min(1.32, me) * isthmusDamp
-    mtnEnv[u] = me
+    const rel = evaluateUplift(x, z, distInland[u], reliefIdx, compSeed)
+    const cone = isIsthmus ? rel.cone * 0.2 : rel.cone
+    const weather = isIsthmus ? rel.weather * 0.35 : rel.weather
+    coneEnv[u] = cone
+    uRaw[u] = Math.max(0.15, rel.base + cone + weather)
 
-    const ct = smoothstep(0, 2.25, distInland[u])
-    const fbmLo = fbmRotated(x * 0.13 + seedOff, z * 0.13 - seedOff, compSeed + 2025, 4)
-    const ridgedBroad = ridgedRotated(x + seedOff * 2, z - seedOff * 2, compSeed + 1337, 4, 0.22)
-    const ridgedSharp = Math.pow(clamp(ridgedBroad * 1.15, 0, 1.2), 1.45)
-    const bedrock = fbmRotated(x * 0.24 + 4.2, z * 0.24 - 7.1, compSeed + 777, 3)
-
-    const uVal =
-      0.042 * ct * (0.62 + 0.52 * fbmLo + 0.26 * hNorm) + 1.18 * me * ct * (0.16 + 0.96 * ridgedSharp)
-    uplift[u] = uVal * 0.32 * params.uplift
-    h[u] =
-      (0.11 * ct * (0.66 + 0.48 * fbmLo + 0.28 * hNorm) + 1.56 * me * ct * (0.15 + 0.98 * ridgedSharp)) * params.uplift
-
-    const kVal = (0.44 - 0.17 * Math.min(1, me)) * (0.76 + 0.48 * bedrock) * params.erosionK
-    erod[u] = kVal
-    talus[u] = (0.56 + 1.05 * Math.min(1, me)) * params.talusSlope
-    hills[u] = ct * smoothstep(0.3, 0.74, fbmRotated(x / HILL_WAVELENGTH + seedOff, z / HILL_WAVELENGTH - seedOff, compSeed + 6131, 2))
+    const rb = ridgedRotated(x + seedOff * 2, z - seedOff * 2, compSeed + 1337, 4, 0.22)
+    ridgedVals[u] = rb
+    ridgedSum += rb
   }
 
-  // Rolling hills rise with the uplift, so erosion drains them as it drains the mountains. Their
-  // rate is set so that, once Stage 5 scales the eroded land to its target peak, they stand
-  // HILL_AMPLITUDE high.
-  const hasMountains = ridgeSegs.length > 0
-  const targetPeak = hasMountains
-    ? (1.85 + 1.75 * maxOrogeny) * params.uplift
-    : (0.42 + 0.48 * clamp(maxRawH, 0.2, 1.5)) * params.uplift
-  const initLand: number[] = []
-  for (let u = 0; u < V; u++) if (land[u] === 1) initLand.push(h[u])
-  const scaleEst = targetPeak / (quantile(initLand, 0.998) * (hasMountains ? PEAK_GROWTH.mountains : PEAK_GROWTH.plains))
+  const ridgedMean = landCount > 0 ? ridgedSum / landCount : 0.35
   const dt = 0.78
-  const hillRate = HILL_AMPLITUDE / (scaleEst * params.iterations * dt)
-  for (let u = 0; u < V; u++) uplift[u] += hillRate * hills[u]
+  const totalTime = Math.max(1e-4, params.iterations * dt)
+
+  for (let u = 0; u < V; u++) {
+    if (land[u] === 0) continue
+    const x = vx[u]
+    const z = vz[u]
+    const coneNorm = clamp(coneEnv[u] / 2.0, 0, 1)
+    const bedrock = fbmRotated(x * 0.24 + 4.2, z * 0.24 - 7.1, compSeed + 777, 3)
+
+    // Additive zero-mean ridged modulation: `U * (1 + 0.3 * (ridged - mean))` on hills, capped at high summits so random noise never shifts a summit by a contour.
+    const ridgedDelta = RIDGED_STRENGTH * Math.min(uRaw[u], 0.9) * (ridgedVals[u] - ridgedMean)
+    const uTarget = Math.max(0.15, uRaw[u] + ridgedDelta) * params.uplift
+
+    h[u] = RELIEF_INIT_FRAC * uTarget
+    uplift[u] = (RELIEF_SOLVER_SCALE * uTarget) / totalTime
+
+    erod[u] = (0.44 - 0.17 * coneNorm) * (0.76 + 0.48 * bedrock) * params.erosionK
+    talus[u] = (0.56 + 0.95 * coneNorm) * params.talusSlope
+  }
 
   const meanLandArea = landAreaSum / Math.max(1, landCount)
   const aCrit = params.aCrit * meanLandArea
@@ -1577,8 +1435,10 @@ export function solveGroup(input: GroupInput): GroupSolve {
         let lapNum = 0
         let wSum = 0
         for (let p = p0; p < p1; p++) {
+          const nb = nbrIdx[p]
+          if (land[nb] === 0) continue
           const w = nbrCot[p]
-          lapNum += w * (src[nbrIdx[p]] - hu)
+          lapNum += w * (src[nb] - hu)
           wSum += w
         }
         const invA = 1 / (cellArea[u] > 1e-6 ? cellArea[u] : 1e-6)
@@ -1587,7 +1447,7 @@ export function solveGroup(input: GroupInput): GroupSolve {
         const isVal = lap > 0 || area[u] > aCrit * 2.2 ? 1 : 0
         let crest = 0
         if (lap < 0 && hu > 0.28) {
-          crest = Math.min(1, (hu - 0.28) / 0.55) * Math.min(1, 0.45 + 0.85 * mtnEnv[u])
+          crest = Math.min(1, (hu - 0.28) / 0.55) * Math.min(1, 0.45 + 0.85 * Math.min(1, coneEnv[u] / 2.0))
         }
         let dk = (dHill * (0.55 + 1.15 * lowW) + dValley * isVal * (0.3 + 0.7 * lowW)) * (1 - crestMult * crest)
         const cap = 0.38 / Math.max(wSum * invA, 1e-6)
@@ -1610,8 +1470,10 @@ export function solveGroup(input: GroupInput): GroupSolve {
       let maxEx = 0
       let sumEx = 0
       for (let p = p0; p < p1; p++) {
-        const diff = hu - src[nbrIdx[p]]
-        const lim = sMax * nbrDist[p]
+        const v = nbrIdx[p]
+        const diff = hu - src[v]
+        // Coastal headlands hold steeper sea cliffs than inland talus so coastal summits are not dumped into the sea.
+        const lim = (land[v] === 0 ? sMax * 2.5 : sMax) * nbrDist[p]
         if (diff > lim) {
           const ex = diff - lim
           sumEx += ex
@@ -1634,26 +1496,19 @@ export function solveGroup(input: GroupInput): GroupSolve {
     }
   }
 
-  // 5. Normalize elevations & sculpt coastal shelf + high-alpine granite rock facets
-  const landVals: number[] = []
-  for (let u = 0; u < V; u++) {
-    if (land[u] === 1) landVals.push(h[u])
-  }
-  const peakRef = Math.max(0.25, quantile(landVals, 0.998))
-  const hScale = targetPeak / peakRef
-
+  // 5. Absolute elevations (no per-continent rescale) + shoreline bevel + alpine rock facets
   for (let u = 0; u < V; u++) {
     if (land[u] === 1) {
-      const hs = Math.max(0, h[u]) * hScale
-      const beach = smoothstep(0, 1.18, distInland[u])
-      h[u] = SEA_Y + hs * (0.04 + 0.96 * beach) + 0.045 * beach
+      const hs = Math.max(0.04, h[u])
+      const shore = smoothstep(0, 0.35, distInland[u])
+      h[u] = SEA_Y + (coneEnv[u] >= 0.35 ? hs : hs * (0.45 + 0.55 * shore))
     } else {
       h[u] = SEA_Y - 0.56 * (1 - Math.exp(-distSea[u] / 2.25))
     }
   }
 
-  // Crisp high-frequency granite rock-facet cragginess on steep alpine slopes & arêtes
-  if (hasMountains && params.crestSharpness > 0.45) {
+  // Crisp high-frequency granite rock-facet cragginess on steep alpine slopes & arêtes (capped within half a contour).
+  if (maxSummitK >= 2 && params.crestSharpness > 0.45) {
     const rockDetail = new Float32Array(V)
     for (let u = 0; u < V; u++) {
       if (land[u] === 0) continue
@@ -1669,14 +1524,14 @@ export function solveGroup(input: GroupInput): GroupSolve {
       if (maxSl > 0.48) {
         const rf = ridgedRotated(vx[u] + 19.3, vz[u] - 11.7, compSeed + 4219, 3, 0.62)
         const w = smoothstep(0.48, 1.15, maxSl) * smoothstep(0.72, 1.7, hAbove)
-        rockDetail[u] = w * 0.22 * params.crestSharpness * (rf - 0.34)
+        rockDetail[u] = clamp(w * 0.22 * params.crestSharpness * (rf - 0.34), -0.22, 0.22)
       }
     }
     for (let u = 0; u < V; u++) h[u] += rockDetail[u]
   }
 
   // 6. Seat natural foothill glacial tarns (alpine lakes) tucked into valley benches
-  if (hasMountains && params.lakeLevel > 0.05 && compTiles.length >= 50 && maxOrogeny >= 0.34) {
+  if (maxSummitK >= 2 && params.lakeLevel > 0.05 && compTiles.length >= 50) {
     // One flow pass to rank high-drainage foothill valley benches
     runPriorityFlood(h, land, nbrPtr, nbrIdx, filled, closed, heapVal, heapIdx, 1e-4)
     runFlowAndArea(
@@ -1697,24 +1552,34 @@ export function solveGroup(input: GroupInput): GroupSolve {
       area,
     )
 
-    const maxLakesForPatch = compTiles.length >= 160 ? 3 : compTiles.length >= 90 ? 2 : 1
+    const maxLakesForPatch = compTiles.length >= 220 ? 2 : 1
+    const bigSummits = summits.filter(s => s.k >= 2)
     const cands: Array<{ u: number; score: number }> = []
     for (let u = 0; u < V; u++) {
       if (land[u] === 0 || distInland[u] < 2.6) continue
-      if (mtnEnv[u] < 0.14 || mtnEnv[u] > 0.55) continue
+      const coneNorm = clamp(coneEnv[u] / 2.0, 0, 1)
+      if (coneNorm < 0.09 || coneNorm > 0.6) continue
       const hAbove = h[u] - SEA_Y
-      if (hAbove < 0.32 || hAbove > 1.75) continue
-      // Stay clear of cities
-      let nearCity = false
+      if (hAbove < 0.3 || hAbove > 1.75) continue
+      // Stay clear of cities and cited summits
+      let nearSite = false
       for (let ci = 0; ci < compCities.length; ci++) {
-        if (Math.hypot(vx[u] - compCities[ci].x, vz[u] - compCities[ci].z) < 2.55) {
-          nearCity = true
+        if (Math.hypot(vx[u] - compCities[ci].x, vz[u] - compCities[ci].z) < 2.4) {
+          nearSite = true
           break
         }
       }
-      if (nearCity) continue
-      const score = Math.log1p(area[u] / Math.max(0.05, meanLandArea)) * (0.65 + 0.5 * mtnEnv[u])
-      if (score > 1.8) cands.push({ u, score })
+      if (!nearSite) {
+        for (let si = 0; si < bigSummits.length; si++) {
+          if (Math.hypot(vx[u] - bigSummits[si].x, vz[u] - bigSummits[si].z) < 2.0) {
+            nearSite = true
+            break
+          }
+        }
+      }
+      if (nearSite) continue
+      const score = Math.log1p(area[u] / Math.max(0.05, meanLandArea)) * (0.65 + 0.5 * coneNorm)
+      if (score > 1.78) cands.push({ u, score })
     }
     cands.sort((a, b) => b.score - a.score)
 
@@ -2093,11 +1958,10 @@ export function solveArchipelagoGeomorphology(
   atlas: AtlasLayout,
   tileMap: ReadonlyMap<string, FineTile>,
   contMap: ReadonlyMap<string, PlacedContinent>,
-  mountainField: MountainField,
   partialParams: Partial<TerrainParams> = {},
 ): GeomorphologyResult {
   const tStart = typeof performance !== 'undefined' ? performance.now() : Date.now()
-  const solved = groupInputs(atlas, tileMap, contMap, mountainField, partialParams).map(solveGroup)
+  const solved = groupInputs(atlas, tileMap, contMap, partialParams).map(solveGroup)
   const patches = solved.map(s => s.patch)
   const tEnd = typeof performance !== 'undefined' ? performance.now() : Date.now()
   return {

@@ -17,11 +17,13 @@ import {
 } from './coverMap.js'
 import { SEA_Y } from './geomorphology.js'
 import { REGION_UPP } from './lod.js'
+import { CONTOUR_BASE, CONTOUR_INTERVAL } from './relief.js'
 import type { LensState, PickOwner, TileOwner } from './types.js'
 
 export const COUNTRY_BORDER = { color: '#4a3624', night: '#d9c69c' } as const
 export const COUNTY_BORDER = { color: '#5c4632', night: '#c4b28a' } as const
 export const ESTATE_BORDER = { color: '#634f3b', night: '#a89979' } as const
+export const CONTOUR_LINE = { color: '#3f2f1e', night: '#d2c29b' } as const
 
 export const MAX_LINEAGE_ANCESTORS = 8
 
@@ -38,8 +40,8 @@ export function countyBorderWidth(upp: number): number {
 export interface CoverShaderController {
   /** Dense DFS region metadata indexed by region id (for O(1) lineage uniform lookup). */
   readonly regionById: ReadonlyMap<string, CoverRegionEntry>
-  /** Update zoom-dependent uniforms (`upp` and border widths / visibility). */
-  setView(upp: number): void
+  /** Update zoom-dependent uniforms (`upp`, device pixel ratio, border widths, and contour visibility). */
+  setView(upp: number, dpr?: number): void
   /** Update day/night and lens uniforms + the small per-region lens texture (no vertex recolour). */
   setLighting(
     night: boolean,
@@ -85,6 +87,7 @@ export function attachCoverShader(mat: THREE.MeshStandardMaterial, cover: CoverM
   const lineageArr = Array.from({ length: MAX_LINEAGE_ANCESTORS }, () => new THREE.Vector2(0, 0))
 
   let curUpp = 0.09
+  let curDpr = 1.0
   let curNight = false
   let curLens: LensState | null = null
 
@@ -114,6 +117,10 @@ export function attachCoverShader(mat: THREE.MeshStandardMaterial, cover: CoverM
     uEstateColor: { value: new THREE.Color(ESTATE_BORDER.color) },
     uEstateWidth: { value: 0.85 },
     uEstateOpacity: { value: 0.0 },
+    uContourColor: { value: new THREE.Color(CONTOUR_LINE.color) },
+    uContourMajorOpacity: { value: 0.0 },
+    uContourMinorOpacity: { value: 0.0 },
+    uContourDpr: { value: curDpr },
     uLineageCount: { value: 0 },
     uLineageAnc: { value: lineageArr },
     uLineageCol0: { value: new THREE.Color('#ffd369') },
@@ -134,6 +141,24 @@ export function attachCoverShader(mat: THREE.MeshStandardMaterial, cover: CoverM
     uniforms.uCountryColor.value.set(night ? COUNTRY_BORDER.night : COUNTRY_BORDER.color)
     uniforms.uCountyColor.value.set(night ? COUNTY_BORDER.night : COUNTY_BORDER.color)
     uniforms.uEstateColor.value.set(night ? ESTATE_BORDER.night : ESTATE_BORDER.color)
+    uniforms.uContourColor.value.set(night ? CONTOUR_LINE.night : CONTOUR_LINE.color)
+    uniforms.uContourDpr.value = curDpr
+    // Contours at `0.6 + 0.5*j`: every second ring (1.1, 2.1, 3.1, ...) at continent zoom,
+    // every ring from region zoom in, fainter at district/street zoom, none at world zoom.
+    const lensScale = lens ? 0.35 : 1.0
+    if (upp > TIER0) {
+      uniforms.uContourMajorOpacity.value = 0.0
+      uniforms.uContourMinorOpacity.value = 0.0
+    } else if (upp > REGION_UPP) {
+      uniforms.uContourMajorOpacity.value = (night ? 0.3 : 0.38) * lensScale
+      uniforms.uContourMinorOpacity.value = 0.0
+    } else if (upp > TIER2) {
+      uniforms.uContourMajorOpacity.value = (night ? 0.36 : 0.44) * lensScale
+      uniforms.uContourMinorOpacity.value = (night ? 0.24 : 0.3) * lensScale
+    } else {
+      uniforms.uContourMajorOpacity.value = (night ? 0.24 : 0.3) * lensScale
+      uniforms.uContourMinorOpacity.value = (night ? 0.16 : 0.2) * lensScale
+    }
   }
 
   // Reusable owner probe object so lens evaluation allocates zero garbage per region.
@@ -184,8 +209,9 @@ export function attachCoverShader(mat: THREE.MeshStandardMaterial, cover: CoverM
     }
   }
 
-  function setView(upp: number): void {
+  function setView(upp: number, dpr = curDpr): void {
     curUpp = upp
+    curDpr = Math.max(1.0, dpr)
     syncBorders()
   }
 
@@ -197,7 +223,7 @@ export function attachCoverShader(mat: THREE.MeshStandardMaterial, cover: CoverM
     }
   }
 
-  mat.customProgramCacheKey = () => 'terrain-cover-v1'
+  mat.customProgramCacheKey = () => 'terrain-cover-v2'
   mat.onBeforeCompile = shader => {
     Object.assign(shader.uniforms, uniforms)
 
@@ -245,6 +271,10 @@ uniform float uCountyOpacity;
 uniform vec3 uEstateColor;
 uniform float uEstateWidth;
 uniform float uEstateOpacity;
+uniform vec3 uContourColor;
+uniform float uContourMajorOpacity;
+uniform float uContourMinorOpacity;
+uniform float uContourDpr;
 uniform int uLineageCount;
 uniform vec2 uLineageAnc[${MAX_LINEAGE_ANCESTORS}];
 uniform vec3 uLineageCol0;
@@ -319,6 +349,21 @@ float coverStroke(
   float maxHalfPx = 0.46 * uCoverTexelSize / max(uUpp, 1e-4);
   float halfW = min(widthCssPx * 0.5, maxHalfPx);
   return 1.0 - smoothstep(max(0.0, halfW - 0.55), halfW + 0.55, distCssPx);
+}
+
+// Anti-aliased elevation contour stroke at h0 + interval * m for integer m >= 0.
+float coverContour(float hAbove, float h0, float interval, float widthCssPx) {
+  if (hAbove < h0 - 0.12) return 0.0;
+  float fw = length(vec2(dFdx(hAbove), dFdy(hAbove)));
+  if (fw < 1e-5) return 0.0;
+  float fwCss = fw * uContourDpr;
+  float idx = max(0.0, floor((hAbove - h0) / interval + 0.5));
+  float dh = abs(hAbove - (h0 + idx * interval));
+  float distCssPx = dh / max(fwCss, 1e-4);
+  float slopeMask = smoothstep(0.0015, 0.009, fwCss);
+  float halfW = widthCssPx * 0.5;
+  float aa = 0.65 / uContourDpr;
+  return (1.0 - smoothstep(max(0.0, halfW - aa), halfW + aa, distCssPx)) * slopeMask;
 }
 `,
       )
@@ -409,7 +454,21 @@ if (tFaceLen > 1e-7) {
       )
       .replace(
         '#include <tonemapping_fragment>',
-        `if (coverInBounds && vTerrainWorldPos.y > ${(SEA_Y + 0.005).toFixed(4)}) {
+        `{
+  float contourH = vTerrainWorldPos.y - (${SEA_Y.toFixed(4)});
+  if (contourH > ${(CONTOUR_BASE - 0.1).toFixed(4)} && (uContourMajorOpacity > 0.001 || uContourMinorOpacity > 0.001)) {
+    float cStep = ${(CONTOUR_INTERVAL * 2).toFixed(4)};
+    float cMaj = uContourMajorOpacity > 0.001
+      ? coverContour(contourH, ${(CONTOUR_BASE + CONTOUR_INTERVAL).toFixed(4)}, cStep, 1.15) * uContourMajorOpacity
+      : 0.0;
+    float cMin = uContourMinorOpacity > 0.001
+      ? coverContour(contourH, ${CONTOUR_BASE.toFixed(4)}, cStep, 0.85) * uContourMinorOpacity
+      : 0.0;
+    float cAlpha = max(cMaj, cMin);
+    if (cAlpha > 0.001) gl_FragColor.rgb = mix(gl_FragColor.rgb, uContourColor, cAlpha);
+  }
+}
+if (coverInBounds && vTerrainWorldPos.y > ${(SEA_Y + 0.005).toFixed(4)}) {
   bool anyDiff = coverId00 != coverId10 || coverId00 != coverId01 || coverId00 != coverId11;
   float minB = min(min(coverB00, coverB10), min(coverB01, coverB11));
   if (anyDiff) {
