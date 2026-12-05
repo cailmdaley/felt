@@ -1,6 +1,7 @@
 /* A page's own classes only: the document it fills is pages.html's, and the
    board harness, whose one stylesheet carries these too, keeps its own. */
 .pg-thread { position: relative; height: 100%; display: flex; flex-direction: column; }
+.pg-thread[hidden] { display: none; }
 .pg-thread > .ws-family-page { flex: 1; min-height: 0; }
 .pg-thread > .ws-family-page[hidden] { display: none; }
 /* What the page cannot show: a quiet line in its place. */

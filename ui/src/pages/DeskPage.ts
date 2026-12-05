@@ -15,7 +15,7 @@ import { go } from './go.js'
 import { PageActions, pageActsFor } from './pageActions.js'
 import { pageHref, parsePageRoute, type PageRoute } from './route.js'
 import { rowActs, type RowConsole } from './rowActs.js'
-import { ThreadPage } from './ThreadPage.js'
+import { PageVoice, ThreadPage } from './ThreadPage.js'
 
 export interface DeskPageOptions {
   base: string
@@ -46,6 +46,8 @@ const BESIDE = 'shuttleDeskThread'
 const RAIL_KEY = 'shuttle.desk.rail'
 /** The Desk's share of the split's width: a third until dragged, and never less than 260px (pages.css). */
 const RAIL = { initial: 1 / 3, min: 0.15, max: 0.6 }
+/** How many threads read lately stay asleep beside the one shown, so a return to one is instant. */
+const KEPT = 2
 
 const owned = (card: KanbanCard): Fiber => ({ uid: card.uid ?? card.id, host: card.originId })
 const same = (a: Fiber | undefined, b: Fiber): boolean => a?.uid === b.uid && a.host === b.host
@@ -98,6 +100,10 @@ export class DeskPage {
   private held = false
   /** The thread open beside the Desk and the column the Desk narrows to; `placed` once its card's row was drawn. */
   private beside: { fiber: Fiber; page: ThreadPage; column?: string; placed?: boolean } | null = null
+  /** The threads read before it, newest first, asleep in the pane ({@link ThreadPage.sleep}); the oldest past {@link KEPT} is disposed. */
+  private kept: { fiber: Fiber; page: ThreadPage }[] = []
+  /** The voice every thread beside the Desk follows. */
+  private readonly voice: PageVoice
   /** A back under way to the whole Desk, which passes the thread's other entries on its way. */
   private leaving = false
   /** Where the whole Desk was scrolled when a thread opened beside it. */
@@ -106,6 +112,7 @@ export class DeskPage {
   constructor(feed: PageFeed, opts: DeskPageOptions) {
     this.feed = feed
     this.opts = opts
+    this.voice = new PageVoice(opts.base)
     this.el.className = 'pg-desk'
     this.status.className = 'pg-status'
     this.deskEl.className = 'kbn-desk'
@@ -197,6 +204,8 @@ export class DeskPage {
     this.keyboard.dispose()
     this.acts.dispose()
     this.beside?.page.dispose()
+    for (const { page } of this.kept) page.dispose()
+    this.voice.dispose()
   }
 
   /**
@@ -226,16 +235,26 @@ export class DeskPage {
     if (same(this.beside?.fiber, fiber)) return
     if (!this.beside) this.deskScroll = this.captureScroll()
     const column = this.beside?.column
-    this.beside?.page.dispose()
-    this.beside = null
+    this.keep()
     this.feed.follow(fiber)
-    const page = new ThreadPage(this.feed, { base: this.opts.base, route: { page: 'thread', fiber, inRex: false }, navigate: this.within })
+    const at = this.kept.findIndex(each => same(each.fiber, fiber))
+    const page = at < 0 ? new ThreadPage(this.feed, { base: this.opts.base, route: { page: 'thread', fiber, inRex: false }, navigate: this.within, voice: this.voice }) : this.kept.splice(at, 1)[0].page
     this.beside = { fiber, page, column }
-    this.threadPane.replaceChildren(page.el)
+    if (at < 0) this.threadPane.append(page.el)
+    else page.wake()
     this.threadPane.hidden = false
     this.el.toggleAttribute('data-split', true)
     this.pin()
     this.render()
+  }
+
+  /** The thread beside the Desk goes to sleep among those kept, and the oldest past {@link KEPT} goes. */
+  private keep(): void {
+    if (!this.beside) return
+    this.beside.page.sleep()
+    this.kept.unshift({ fiber: this.beside.fiber, page: this.beside.page })
+    this.beside = null
+    for (const { page } of this.kept.splice(KEPT)) { page.dispose(); page.el.remove() }
   }
 
   /** Beside a thread, its card is the row drawn selected. */
@@ -260,9 +279,7 @@ export class DeskPage {
   private close(): void {
     const beside = this.beside
     if (!beside) return
-    this.beside = null
-    beside.page.dispose()
-    this.threadPane.replaceChildren()
+    this.keep()
     this.threadPane.hidden = true
     this.el.removeAttribute('data-split')
     this.feed.follow(undefined)

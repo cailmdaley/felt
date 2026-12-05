@@ -80,7 +80,12 @@ path, so the bundle's relative asset base holds:
   a row opens the same menu, and under the pointer or a key a row's acts, every
   one that menu offers and its Console, stand in for its age (`pages/rowActs.ts`).
   The thread beside the Desk reads the Desk's own feed (`PageFeed.follow`), so
-  it paints from the board already read.
+  it paints from the board already read, and the two threads read before it
+  stay asleep in the pane (`ThreadPage.sleep`: hidden, drawing nothing, its
+  files paused as a hidden reader tab's are, its keys acting on nothing), so a
+  return to one shows it as it was, tapestry and leads held, with no frame
+  reloaded; an older one is disposed. Every thread beside the Desk follows one
+  voice (`PageVoice`).
 - **`/map`** shows the Fleet Map terrain view over `GET /api/v1/map/terrain`
   and opens threads through `POST /api/v1/go`.
 - **`/channels`** hosts the board's own Channels view (`ChannelsView`): the

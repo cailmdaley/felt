@@ -8,7 +8,7 @@ import { parseCompositeFeed } from '../board/KanbanComposite.js'
 import { servedFeed } from '../board/testFixtures.js'
 import { boardCards, ThreadIndex } from '../board/threads.js'
 import { PageFeed } from './feed.js'
-import { ThreadPage } from './ThreadPage.js'
+import { PageVoice, ThreadPage } from './ThreadPage.js'
 
 function makeCard(overrides: Partial<KanbanCard> = {}): KanbanCard {
   return {
@@ -139,6 +139,7 @@ describe('ThreadPage host mismatch guard', () => {
       base: 'http://127.0.0.1:4000',
       route: { page: 'thread', fiber: { uid: WORKSPACE_UID, host: 'other-host' }, inRex: true },
       navigate: () => {},
+      voice: new PageVoice('http://127.0.0.1:4000'),
     })
     document.body.append(page.el)
 

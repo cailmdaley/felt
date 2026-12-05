@@ -16,6 +16,7 @@ import { slug } from '../board/threadOutline.js'
 import { basename } from '../board/utils.js'
 import { ChannelStream, withdraws } from '../board/views/ChannelStream.js'
 import { Voice } from '../board/voice.js'
+import { cardNamed } from '../board/threads.js'
 import { createWorkerStarter } from '../board/workerStart.js'
 import { parseRoute } from '../board/workspace/boardRoute.js'
 import { FRAME_STEPS, LANDING_MS, onFramePopped } from '../board/workspace/DocumentBridge.js'
@@ -43,9 +44,24 @@ import { ThreadSettings } from './ThreadSettings.js'
 
 export interface ThreadPageOptions {
   base: string
+  /** Names the fiber the page shows. */
   route: PageRoute
   /** Opens another page in this one: a browser tab's navigation. */
   navigate(href: string): void
+  /** The voice the page's dock follows, shared by every thread page the document shows. */
+  voice: PageVoice
+}
+
+/** A document's one {@link Voice}, mounted when a thread's dock first asks for it: one poll and one stream however many threads the document shows. */
+export class PageVoice {
+  private voice: Voice | null = null
+  private readonly base: string
+  constructor(base: string) { this.base = base }
+  get(): Voice {
+    if (!this.voice) { this.voice = new Voice(this.base); this.voice.mount() }
+    return this.voice
+  }
+  dispose(): void { this.voice?.dispose() }
 }
 
 export type ThreadMode = 'posts' | 'files' | 'changes'
@@ -131,6 +147,9 @@ export class ThreadPage {
   private readonly openWorker: WorkerOpener
   private readonly reviewMessageIds = new HumanMessageIds()
   private workerActions: WorkerActions | null = null
+  private readonly fiber: { uid: string; host: string }
+  /** Hidden and kept for a return ({@link sleep}). */
+  private asleep = false
   private voice: Voice | null = null
   private listen: ListenControl | null = null
   private voiceStrip: VoiceStrip | null = null
@@ -158,6 +177,7 @@ export class ThreadPage {
   constructor(feed: PageFeed, opts: ThreadPageOptions) {
     this.feed = feed
     this.opts = opts
+    this.fiber = opts.route.fiber!
     this.leads = new Leads(opts.base, () => this.disposed)
     this.startWorker = createWorkerStarter(opts.base, {
       confirmCut: card => this.acts.confirmCut(card),
@@ -173,9 +193,9 @@ export class ThreadPage {
     this.el.className = 'pg-thread'
     this.status.className = 'pg-status'
 
-    this.consoleAct = this.buildConsole(() => this.feed.card())
-    this.acts = new PageActions({ base: opts.base, target: () => this.feed.card(), say: text => this.say(text), changed: () => this.feed.refresh(), bareKeys: true })
-    this.verbs = this.buildVerbs(() => this.feed.card())
+    this.consoleAct = this.buildConsole(() => this.card())
+    this.acts = new PageActions({ base: opts.base, target: () => this.asleep ? undefined : this.card(), say: text => this.say(text), changed: () => this.feed.refresh(), bareKeys: true })
+    this.verbs = this.buildVerbs(() => this.card())
 
     this.nav.className = 'pg-nav'
     this.nav.setAttribute('aria-label', 'Thread navigation')
@@ -228,7 +248,7 @@ export class ThreadPage {
     this.changesBack.type = 'button'
     this.changesBack.className = 'pg-changes-back'
     this.changesBack.addEventListener('click', () => {
-      const card = this.feed.card()
+      const card = this.card()
       this.selectedChangeFile = null
       if (!card || !canBakeChanges(card)) this.mode = 'files'
       this.render()
@@ -239,7 +259,7 @@ export class ThreadPage {
     this.changesPane.append(this.changesBar, this.changesSlot)
     this.stream = new ChannelStream({
       shuttleBase: opts.base,
-      awake: () => !this.postsPane.hidden,
+      awake: () => !this.asleep && !this.postsPane.hidden,
       openCard: card => this.goTo(owned(card), slug(card)),
       openFile: (_from, _card, key) => {
         const file = parseDocKey(key)
@@ -271,14 +291,14 @@ export class ThreadPage {
     this.hostMismatchOpen.type = 'button'
     this.hostMismatchOpen.className = 'pg-host-mismatch-btn'
     this.hostMismatchOpen.addEventListener('click', () => {
-      const card = this.feed.card()
+      const card = this.card()
       if (card) this.goTo(owned(card), slug(card))
     })
     this.hostMismatchMove.type = 'button'
     this.hostMismatchMove.className = 'pg-host-mismatch-btn pg-host-mismatch-move'
     this.hostMismatchMove.addEventListener('click', () => {
       const paneHost = this.opts.route.fiber?.host
-      const card = this.feed.card()
+      const card = this.card()
       if (!paneHost || !card) return
       this.ensureDockControls(card)
       this.settings?.openHostMove(paneHost, this.hostMismatchMove, this.hostMismatch)
@@ -318,8 +338,14 @@ export class ThreadPage {
     this.render()
   }
 
+  /** Its own card, as the feed's last read has it. */
+  private card(): KanbanCard | undefined {
+    return cardNamed(this.feed.cards, this.fiber.uid, this.fiber.host)
+  }
+
   render(): void {
-    const card = this.feed.card()
+    if (this.asleep) return
+    const card = this.card()
     this.status.hidden = !!card
     if (card) {
       const uid = fiberOf(card)
@@ -420,7 +446,7 @@ export class ThreadPage {
     if (!file) return
     if (!isMobileViewport()) { void fileTabUrl(this.opts.base, file.path, file.owner).then(openFloating); return }
     this.closeFull()
-    const card = this.feed.card(), name = card ? slug(card) : 'thread'
+    const card = this.card(), name = card ? slug(card) : 'thread'
     const layer = document.createElement('section'), bar = document.createElement('nav'), back = document.createElement('button'), title = document.createElement('span')
     layer.className = 'pg-full'
     bar.className = 'pg-nav'
@@ -464,6 +490,31 @@ export class ThreadPage {
     this.full = null
   }
 
+  /**
+   * Hidden and kept for a return: it draws nothing, the file it shows is
+   * paused (`suspendFileViewer`: media stopped, a framed page told it is
+   * inactive, a remote page dropped), its keys act on nothing, and its usage
+   * clock stops. {@link wake} shows it as it was and draws what changed.
+   */
+  sleep(): void {
+    this.asleep = true
+    this.el.hidden = true
+    this.closeFull()
+    clearInterval(this.usageTimer)
+    this.usageTimer = undefined
+    if (!this.postsPane.hidden) this.stream.suspend()
+    if (!this.family.el.hidden) this.familyViewer.suspend()
+    suspendFileViewer(this.changesViewer)
+  }
+
+  wake(): void {
+    this.asleep = false
+    this.el.hidden = false
+    if (!this.postsPane.hidden) this.stream.resume()
+    if (!this.family.el.hidden) this.familyViewer.resume()
+    this.render()
+  }
+
   dispose(): void {
     this.disposed = true
     this.closeFull()
@@ -479,7 +530,6 @@ export class ThreadPage {
     this.stream.dispose()
     this.listen?.dispose()
     this.voiceUnsub?.()
-    this.voice?.dispose()
     this.settings?.dispose()
     this.unbindKeyboard?.()
     this.workerActions?.dispose()
@@ -504,7 +554,7 @@ export class ThreadPage {
   }
 
   private openChangesTab(): void {
-    const card = this.feed.card()
+    const card = this.card()
     if (this.selectedChangeFile && card && canBakeChanges(card)) {
       this.selectedChangeFile = null
       this.mode = 'changes'
@@ -541,7 +591,7 @@ export class ThreadPage {
         const matched = changeReviewTarget(targetFile, this.feed.cards)
         if (matched) return matched.card
       }
-      return this.feed.card()
+      return this.card()
     }
     const reviewOpts = {
       canReview: () => {
@@ -644,8 +694,8 @@ export class ThreadPage {
     const usage = await fetchTranscriptUsage(this.opts.base, session, card.shuttleHost)
     if (this.disposed || this.usageSession !== session) return
     this.usage = usage ?? this.usage
-    const current = this.feed.card()
-    if (current && isAgentCard(current)) this.paintDock(current)
+    const current = this.card()
+    if (!this.asleep && current && isAgentCard(current)) this.paintDock(current)
   }
 
   private paintDock(card: KanbanCard): void {
@@ -656,7 +706,7 @@ export class ThreadPage {
     const note = warm !== undefined ? `cache warm until ${clockTime(warm)}` : ''
     if (warm !== undefined && this.usageTimer === undefined) {
       this.usageTimer = window.setInterval(() => {
-        const current = this.feed.card()
+        const current = this.card()
         if (this.disposed || !current || !isAgentCard(current)) {
           clearInterval(this.usageTimer)
           this.usageTimer = undefined
@@ -679,22 +729,21 @@ export class ThreadPage {
   private ensureDockControls(card: KanbanCard): void {
     if (this.workerActions) return
     this.workerActions = new WorkerActions(card, this.startWorker, { prompt: true })
-    this.voice = new Voice(this.opts.base)
-    this.voice.mount()
+    this.voice = this.opts.voice.get()
     this.listen = new ListenControl({
-      card: () => this.feed.card() ?? card,
+      card: () => this.card() ?? card,
       voice: this.voice,
       shuttleBase: this.opts.base,
       fiberSlug: (fiber, origin) => this.fiberSlug(fiber, origin),
     })
     this.voiceStrip = new VoiceStrip()
-    this.voiceUnsub = this.voice.subscribe(() => this.paintVoice())
+    this.voiceUnsub = this.voice.subscribe(() => { if (!this.asleep) this.paintVoice() })
     this.settings = new ThreadSettings(this.opts.base, this.dock, card, {
       onMoved: (result) => {
         if (result.warning) this.say(result.warning)
         else this.say(`Moved to ${result.host}.`)
         this.feed.refresh()
-        const current = this.feed.card()
+        const current = this.card()
         if (!this.opts.route.inRex && !result.warning && current) {
           this.opts.navigate(threadHref(window.location.href, { uid: current.uid ?? current.id, host: result.host }))
         }
@@ -715,7 +764,7 @@ export class ThreadPage {
   private paintVoice(card?: KanbanCard): void {
     const status = this.voice?.status ?? null
     const spoken = status?.destination ?? status?.target
-    const typed = card ?? this.feed.card()
+    const typed = card ?? this.card()
     const here = !!spoken && !!typed && (spoken.fiber_id === typed.uid || spoken.fiber_id === typed.id) && (spoken.origin ?? null) === (typed.originId ?? null)
     this.voiceStrip?.paint(voiceLine(status, (fiber, origin) => this.fiberSlug(fiber, origin)), here)
   }

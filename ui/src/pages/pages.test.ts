@@ -8,7 +8,7 @@ import { DeskPage } from './DeskPage.js'
 import { PageFeed, POLL_MS, SENDS_POLL_MS } from './feed.js'
 import { mountPage } from './mount.js'
 import { pageHref, parsePageRoute, threadHref } from './route.js'
-import { AUTO_ADVANCE_IDLE_MS, ThreadPage } from './ThreadPage.js'
+import { AUTO_ADVANCE_IDLE_MS, PageVoice, ThreadPage } from './ThreadPage.js'
 import { LANDING_MS } from '../board/workspace/DocumentBridge.js'
 
 const dialogIn = (): HTMLElement | null => document.querySelector<HTMLElement>('.kbn-confirm')
@@ -64,6 +64,7 @@ describe('the thread page', () => {
   let transitionError: string | undefined
   let feeds: PageFeed[]
   let pages: ThreadPage[]
+  let voices: PageVoice[]
 
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
@@ -96,6 +97,7 @@ describe('the thread page', () => {
     feeds = []
     serveFiles = undefined
     pages = []
+    voices = []
     go = { went: true, place: 'live' }
     vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
       const method = init.method ?? 'GET', headers = new Headers(init.headers)
@@ -138,6 +140,7 @@ describe('the thread page', () => {
   })
   afterEach(() => {
     for (const page of pages) page.dispose()
+    for (const voice of voices) voice.dispose()
     for (const feed of feeds) feed.stop()
     document.body.replaceChildren()
     vi.useRealTimers()
@@ -145,16 +148,18 @@ describe('the thread page', () => {
     vi.restoreAllMocks()
   })
 
-  async function open(search: string, navigate = vi.fn()): Promise<{ page: ThreadPage; feed: PageFeed; navigate: typeof navigate }> {
+  async function open(search: string, navigate = vi.fn()): Promise<{ page: ThreadPage; feed: PageFeed; voice: PageVoice; navigate: typeof navigate }> {
     const route = parsePageRoute({ protocol: 'http:', pathname: '/thread', search })
     const feed = new PageFeed('', route.fiber)
     feeds.push(feed)
-    const page = new ThreadPage(feed, { base: '', route, navigate })
+    const voice = new PageVoice('')
+    voices.push(voice)
+    const page = new ThreadPage(feed, { base: '', route, navigate, voice })
     pages.push(page)
     document.body.append(page.el)
     feed.start()
     for (let i = 0; i < 4; i++) await settle()
-    return { page, feed, navigate }
+    return { page, feed, voice, navigate }
   }
   /** Opens a family root's Tapestry tab: its constitution's view draws only while it shows. */
   async function filesTab(page: ThreadPage): Promise<void> {
@@ -400,7 +405,7 @@ describe('the thread page', () => {
 
   it('does not schedule further polls after stop() and dispose()', async () => {
     vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
-    const { page, feed } = await open(`?f=${WORKSPACE_UID}@${WORKSPACE_HOST}`)
+    const { page, feed, voice } = await open(`?f=${WORKSPACE_UID}@${WORKSPACE_HOST}`)
     const feedReads = () => requests.filter(each => each.url.startsWith('/api/v1/fibers/') || each.url.startsWith('/api/v1/sent-files/')).length
     const beforeFeed = feedReads()
     feed.stop()
@@ -408,6 +413,7 @@ describe('the thread page', () => {
     expect(feedReads()).toBe(beforeFeed)
     const beforeDispose = requests.length
     page.dispose()
+    voice.dispose()
     await vi.advanceTimersByTimeAsync(POLL_MS * 4)
     expect(requests.length).toBe(beforeDispose)
   })
@@ -1259,7 +1265,7 @@ describe('the desk page', () => {
   /** The thread open beside the Desk, by the address and by what is drawn. */
   const beside = (page: DeskPage): { f: string | null; thread: string | null; columns: string[] } => ({
     f: new URLSearchParams(window.location.search).get('f'),
-    thread: page.el.querySelector('.pg-desk-thread:not([hidden]) .pg-bar-title')?.textContent ?? null,
+    thread: page.el.querySelector('.pg-desk-thread:not([hidden]) .pg-thread:not([hidden]) .pg-bar-title')?.textContent ?? null,
     columns: [...page.el.querySelectorAll<HTMLElement>('.kbn-col[data-column]:not([hidden])')].map(col => col.dataset.column!),
   })
   const popped = async (move: () => void): Promise<void> => {
@@ -1336,6 +1342,30 @@ describe('the desk page', () => {
     press({ key: 't' })
     for (let i = 0; i < 6; i++) await settle()
     expect(posts().map(each => [each.url, JSON.parse(each.body!).fiber_id, JSON.parse(each.body!).target])).toStrictEqual([['/api/v1/transition', 'research/workspace/calibration-report/review', 'tempered']])
+  })
+
+  it('a thread read a moment ago comes back as it was, not rebuilt, and only the last few are kept', async () => {
+    const { page } = await openDesk()
+    const press = (key: string): void => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) }
+    const shown = (): Element | null => page.el.querySelector('.pg-desk-thread > .pg-thread:not([hidden])')
+    page.el.querySelector<HTMLElement>(`.kbn-family[data-card-uid="${WORKSPACE_UID}"]`)!.click()
+    for (let i = 0; i < 4; i++) await settle()
+    const first = shown()
+    press('j')
+    for (let i = 0; i < 4; i++) await settle()
+    expect(shown()).not.toBe(first)
+    const asked = requests.length
+    press('k')
+    for (let i = 0; i < 4; i++) await settle()
+    expect(beside(page).f).toBe(`${WORKSPACE_UID}@${WORKSPACE_HOST}`)
+    expect(shown()).toBe(first)
+    // Coming back reads nothing of its own again: its lead and files are held, only the family's new records are asked for.
+    expect(requests.slice(asked).map(each => new URL(each.url, 'http://d').pathname)).toStrictEqual(['/api/v1/board/family'])
+    // Past the last few, the oldest goes.
+    for (let i = 0; i < 4; i++) { press('j'); for (let k = 0; k < 4; k++) await settle() }
+    expect(page.el.querySelectorAll('.pg-desk-thread > .pg-thread')).toHaveLength(3)
+    expect(page.el.querySelectorAll('.pg-desk-thread > .pg-thread:not([hidden])')).toHaveLength(1)
+    expect(first!.isConnected).toBe(false)
   })
 
   it('beside a thread, an act on another row acts on that row and leaves the thread\'s card selected; a second Escape on the way back goes nowhere further', async () => {

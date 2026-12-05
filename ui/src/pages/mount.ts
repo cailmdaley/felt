@@ -1,7 +1,7 @@
 import { DeskPage } from './DeskPage.js'
 import { PageFeed } from './feed.js'
 import type { PageRoute } from './route.js'
-import { ThreadPage } from './ThreadPage.js'
+import { PageVoice, ThreadPage } from './ThreadPage.js'
 import '../styles/type.css'
 import '../board/palette.css'
 import '../board/workspace/tokens.css'
@@ -50,6 +50,6 @@ export function mountPage(host: HTMLElement, route: PageRoute, base: string): vo
     return
   }
   const feed = new PageFeed(base, route.fiber)
-  host.append(new ThreadPage(feed, { base, route, navigate }).el)
+  host.append(new ThreadPage(feed, { base, route, navigate, voice: new PageVoice(base) }).el)
   feed.start()
 }
