@@ -36,7 +36,7 @@ import '../board/workspace/dock.css'
 import { isMobileViewport } from '../board/mobile.js'
 import type { PageFeed } from './feed.js'
 import { consoleLabel, consoleRoute, openConsole } from './console.js'
-import { go } from './go.js'
+import { openFiber } from './openFiber.js'
 import { PageActions, pageActLabel, pageActsFor } from './pageActions.js'
 import { openFloating } from './floating.js'
 import { pageHref, threadHref, type PageRoute } from './route.js'
@@ -201,12 +201,15 @@ export class ThreadPage {
     this.nav.setAttribute('aria-label', 'Thread navigation')
     this.backBtn.type = 'button'
     this.backBtn.className = 'pg-back'
-    this.backBtn.textContent = '← Desk'
-    this.backBtn.setAttribute('aria-label', 'Back to Desk')
-    this.backBtn.addEventListener('click', () => this.opts.navigate(pageHref(window.location.href, 'desk')))
+    const back = opts.route.from === 'map' ? { page: 'map', name: 'Map' } : { page: 'desk', name: 'Desk' }
+    this.backBtn.textContent = `← ${back.name}`
+    this.backBtn.setAttribute('aria-label', `Back to ${back.name}`)
+    this.backBtn.addEventListener('click', () => this.opts.navigate(pageHref(window.location.href, back.page)))
     this.navTitle.className = 'pg-bar-title'
-    this.nav.hidden = opts.route.inRex
-    if (!opts.route.inRex) {
+    // In a Rex pane or the map's panel the page is framed by its host, which draws the way back.
+    const framed = opts.route.inRex || opts.route.inMap
+    this.nav.hidden = framed
+    if (!framed) {
       this.nav.append(this.backBtn, this.navTitle, this.verbs.el, this.consoleAct.el)
     }
 
@@ -235,7 +238,7 @@ export class ThreadPage {
     this.changesBtn.addEventListener('click', () => this.openChangesTab())
     this.modeTabs.append(this.postsBtn, this.filesBtn, this.changesBtn)
     this.modes.append(this.modeTabs)
-    if (opts.route.inRex) {
+    if (framed) {
       this.modes.append(this.verbs.el, this.consoleAct.el)
     }
 
@@ -374,7 +377,7 @@ export class ThreadPage {
       this.filesBtn.hidden = !hasTabs
       this.changesBtn.hidden = !hasChangesMode
       this.modeTabs.hidden = !hasTabs
-      this.modes.hidden = this.opts.route.inRex ? (!hasTabs && !hasActs) : !hasTabs
+      this.modes.hidden = this.opts.route.inRex || this.opts.route.inMap ? (!hasTabs && !hasActs) : !hasTabs
       this.postsBtn.setAttribute('aria-selected', String(this.mode === 'posts'))
       this.filesBtn.setAttribute('aria-selected', String(this.mode === 'files'))
       this.changesBtn.setAttribute('aria-selected', String(this.mode === 'changes'))
@@ -989,11 +992,7 @@ export class ThreadPage {
 
   /** In Rex, Rex moves to the fiber's live worker, and says why when it cannot; in a browser, its page opens here. */
   private goTo(fiber: { uid: string; host: string }, name = fiber.uid): void {
-    if (!this.opts.route.inRex) { this.opts.navigate(threadHref(window.location.href, fiber)); return }
-    go(this.opts.base, fiber).then(
-      answer => { if (!answer.went) this.say(answer.place === 'live' || answer.place === 'view' ? `Rex could not show ${name}.` : `${name} is not running.`) },
-      (error: unknown) => this.say(error instanceof Error ? error.message : String(error)),
-    )
+    openFiber({ ...this.opts, say: text => this.say(text) }, fiber, name, this.opts.route.inMap ? 'map' : undefined)
   }
 
   /** A passing word at the foot of the page, over it: what `go` could not do. */

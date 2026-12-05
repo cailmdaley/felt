@@ -137,7 +137,7 @@ describe('ThreadPage host mismatch guard', () => {
 
     const page = new ThreadPage(feed, {
       base: 'http://127.0.0.1:4000',
-      route: { page: 'thread', fiber: { uid: WORKSPACE_UID, host: 'other-host' }, inRex: true },
+      route: { page: 'thread', fiber: { uid: WORKSPACE_UID, host: 'other-host' }, inRex: true, inMap: false },
       navigate: () => {},
       voice: new PageVoice('http://127.0.0.1:4000'),
     })

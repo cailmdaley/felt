@@ -9,7 +9,8 @@ import './pages.css'
 
 /** Draws the page `route` names into `host` and starts its feed; an unknown page says so. */
 export function mountPage(host: HTMLElement, route: PageRoute, base: string): void {
-  const navigate = (href: string): void => window.location.assign(href)
+  // Framed in the map's panel, a page's links move the whole tab.
+  const navigate = (href: string): void => (route.inMap ? window.top ?? window : window).location.assign(href)
   if (route.page === 'desk') {
     const feed = new PageFeed(base)
     host.append(new DeskPage(feed, { base, route, navigate }).el)

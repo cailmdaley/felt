@@ -7,7 +7,7 @@ import { servedFeed, settle } from '../board/testFixtures.js'
 import { DeskPage } from './DeskPage.js'
 import { PageFeed, POLL_MS, SENDS_POLL_MS } from './feed.js'
 import { mountPage } from './mount.js'
-import { pageHref, parsePageRoute, threadHref } from './route.js'
+import { fiberHref, pageHref, parsePageRoute, threadHref } from './route.js'
 import { AUTO_ADVANCE_IDLE_MS, PageVoice, ThreadPage } from './ThreadPage.js'
 import { LANDING_MS } from '../board/workspace/DocumentBridge.js'
 
@@ -27,17 +27,21 @@ const waitUntil = async (fn: () => boolean): Promise<void> => {
 describe('a page\'s address', () => {
   it('is its path\'s one segment when served, and the page parameter over file://', () => {
     expect(parsePageRoute({ protocol: 'http:', pathname: '/thread', search: '?f=01KV@umber&in=rex' }))
-      .toStrictEqual({ page: 'thread', fiber: { uid: '01KV', host: 'umber' }, inRex: true })
+      .toStrictEqual({ page: 'thread', fiber: { uid: '01KV', host: 'umber' }, inRex: true, inMap: false })
     expect(parsePageRoute({ protocol: 'file:', pathname: '/x/harness-board-dist/index.html', search: '?example=threads&page=thread&f=01KV@umber' }))
-      .toStrictEqual({ page: 'thread', fiber: { uid: '01KV', host: 'umber' }, inRex: false })
+      .toStrictEqual({ page: 'thread', fiber: { uid: '01KV', host: 'umber' }, inRex: false, inMap: false })
     expect(parsePageRoute({ protocol: 'http:', pathname: '/desk', search: '?in=rex' }))
-      .toStrictEqual({ page: 'desk', fiber: undefined, inRex: true })
+      .toStrictEqual({ page: 'desk', fiber: undefined, inRex: true, inMap: false })
     expect(parsePageRoute({ protocol: 'file:', pathname: '/x/harness-board-dist/index.html', search: '?page=desk' }))
-      .toStrictEqual({ page: 'desk', fiber: undefined, inRex: false })
+      .toStrictEqual({ page: 'desk', fiber: undefined, inRex: false, inMap: false })
     expect(parsePageRoute({ protocol: 'http:', pathname: '/map', search: '?in=rex' }))
-      .toStrictEqual({ page: 'map', fiber: undefined, inRex: true })
+      .toStrictEqual({ page: 'map', fiber: undefined, inRex: true, inMap: false })
     expect(parsePageRoute({ protocol: 'file:', pathname: '/x/harness-board-dist/index.html', search: '?page=map' }))
-      .toStrictEqual({ page: 'map', fiber: undefined, inRex: false })
+      .toStrictEqual({ page: 'map', fiber: undefined, inRex: false, inMap: false })
+    expect(parsePageRoute({ protocol: 'http:', pathname: '/thread', search: '?f=01KV@umber&in=map' }))
+      .toStrictEqual({ page: 'thread', fiber: { uid: '01KV', host: 'umber' }, inRex: false, inMap: true })
+    expect(parsePageRoute({ protocol: 'http:', pathname: '/thread', search: '?f=01KV@umber&from=map' }))
+      .toStrictEqual({ page: 'thread', fiber: { uid: '01KV', host: 'umber' }, inRex: false, inMap: false, from: 'map' })
     // An `f` without both halves names no fiber.
     for (const f of ['01KV', '@umber', '01KV@', '']) expect(parsePageRoute({ protocol: 'http:', pathname: '/thread', search: `?f=${f}` }).fiber).toBeUndefined()
   })
@@ -48,6 +52,13 @@ describe('a page\'s address', () => {
     expect(threadHref('file:///d/index.html?example=threads&page=thread&f=a@h', { uid: 'b', host: 'g' })).toBe('file:///d/index.html?example=threads&page=thread&f=b%40g')
     expect(pageHref('http://127.0.0.1:4000/thread?f=a@h', 'desk')).toBe('http://127.0.0.1:4000/desk')
     expect(pageHref('file:///d/index.html?example=threads&page=thread&f=a@h', 'desk')).toBe('file:///d/index.html?example=threads&page=desk')
+  })
+
+  it('a fiber opened from the map says so, and one opened from the map\'s frame opens in the whole tab', () => {
+    expect(fiberHref('http://127.0.0.1:4000/map', { uid: 'b', host: 'g' }, 'map')).toBe('http://127.0.0.1:4000/thread?f=b%40g&from=map')
+    expect(fiberHref('http://127.0.0.1:4000/map?in=rex', { uid: 'b', host: 'g' }, 'map')).toBe('http://127.0.0.1:4000/thread?in=rex&f=b%40g&from=map')
+    expect(fiberHref('http://127.0.0.1:4000/thread?f=a@h&in=map', { uid: 'b', host: 'g' }, 'map')).toBe('http://127.0.0.1:4000/thread?f=b%40g&from=map')
+    expect(pageHref('http://127.0.0.1:4000/thread?f=a@h&from=map', 'map')).toBe('http://127.0.0.1:4000/map')
   })
 })
 
@@ -222,6 +233,23 @@ describe('the thread page', () => {
     await filesTab(page)
     row(page, 'thread-analysis').click()
     expect(navigate).toHaveBeenCalledWith(`${window.location.origin}/thread?f=thread-analysis%40${WORKSPACE_HOST}`)
+    expect(posts()).toStrictEqual([])
+  })
+
+  it('opened from the map, its back reads ← Map and returns there', async () => {
+    const { page, navigate } = await open(`?f=${WORKSPACE_UID}@${WORKSPACE_HOST}&from=map`)
+    const back = page.el.querySelector<HTMLButtonElement>('.pg-back')!
+    expect(back.textContent).toBe('← Map')
+    back.click()
+    expect(navigate).toHaveBeenCalledWith(`${window.location.origin}/map`)
+  })
+
+  it('framed in the map\'s panel, it draws no bar of its own and a row opens that fiber\'s page from the map', async () => {
+    const { page, navigate } = await open(`?f=${WORKSPACE_UID}@${WORKSPACE_HOST}&in=map`)
+    expect(page.el.querySelector<HTMLElement>('.pg-nav')!.hidden).toBe(true)
+    await filesTab(page)
+    row(page, 'thread-analysis').click()
+    expect(navigate).toHaveBeenCalledWith(`${window.location.origin}/thread?f=thread-analysis%40${WORKSPACE_HOST}&from=map`)
     expect(posts()).toStrictEqual([])
   })
 

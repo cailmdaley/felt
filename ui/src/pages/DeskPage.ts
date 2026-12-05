@@ -238,7 +238,7 @@ export class DeskPage {
     this.keep()
     this.feed.follow(fiber)
     const at = this.kept.findIndex(each => same(each.fiber, fiber))
-    const page = at < 0 ? new ThreadPage(this.feed, { base: this.opts.base, route: { page: 'thread', fiber, inRex: false }, navigate: this.within, voice: this.voice }) : this.kept.splice(at, 1)[0].page
+    const page = at < 0 ? new ThreadPage(this.feed, { base: this.opts.base, route: { page: 'thread', fiber, inRex: false, inMap: false }, navigate: this.within, voice: this.voice }) : this.kept.splice(at, 1)[0].page
     this.beside = { fiber, page, column }
     if (at < 0) this.threadPane.append(page.el)
     else page.wake()
