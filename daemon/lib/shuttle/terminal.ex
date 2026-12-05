@@ -471,13 +471,26 @@ defmodule Shuttle.Terminal do
   live worker without a visible terminal may be missing.
   """
   def list_workers(runner) do
-    with {:ok, names} <- list_all(runner) do
-      listed = Enum.filter(names, &Dispatcher.shuttle_session?/1)
+    {result, _procs} = list_workers_with_procs(runner)
+    result
+  end
 
-      case WorkerProcess.scan(runner) do
-        {:ok, procs} -> {:ok, Enum.uniq(listed ++ WorkerProcess.sessions(procs))}
-        {:error, :unknown} -> {:partial, listed}
-      end
+  @doc false
+  def list_workers_with_procs(runner) do
+    case list_all(runner) do
+      {:ok, names} ->
+        listed = Enum.filter(names, &Dispatcher.shuttle_session?/1)
+
+        case WorkerProcess.scan(runner) do
+          {:ok, procs} ->
+            {{:ok, Enum.uniq(listed ++ WorkerProcess.sessions(procs))}, {:ok, procs}}
+
+          {:error, :unknown} ->
+            {{:partial, listed}, {:error, :unknown}}
+        end
+
+      {:error, :unknown} = error ->
+        {error, {:error, :unknown}}
     end
   end
 

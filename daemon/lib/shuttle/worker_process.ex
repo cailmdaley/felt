@@ -167,6 +167,33 @@ defmodule Shuttle.WorkerProcess do
     Enum.find(procs, &(script_session(&1) == session))
   end
 
+  @doc "All PIDs descending from `session`'s run-script process (including itself)."
+  @spec descendant_pids([proc()], String.t()) :: MapSet.t(integer())
+  def descendant_pids(procs, session) when is_binary(session) do
+    case session_process(procs, session) do
+      nil ->
+        MapSet.new()
+
+      %{pid: root_pid} ->
+        by_parent = Enum.group_by(procs, & &1.ppid, & &1.pid)
+        collect_descendants([root_pid], by_parent, MapSet.new([root_pid]))
+    end
+  end
+
+  def descendant_pids(_procs, _session), do: MapSet.new()
+
+  defp collect_descendants([], _by_parent, seen), do: seen
+
+  defp collect_descendants([pid | rest], by_parent, seen) do
+    children =
+      by_parent
+      |> Map.get(pid, [])
+      |> Enum.reject(&MapSet.member?(seen, &1))
+
+    seen = Enum.reduce(children, seen, &MapSet.put(&2, &1))
+    collect_descendants(children ++ rest, by_parent, seen)
+  end
+
   @doc """
   Every shuttle worker session (`Shuttle.Dispatcher.shuttle_session?/1`) with a
   live run script, deduplicated.

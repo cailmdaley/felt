@@ -138,7 +138,9 @@ defmodule Shuttle.Dispatcher do
             {:previous, Shuttle.Continuation.resumable_session_id(fiber)}
 
           true ->
-            resolve_resume_intent(prompt_context, fiber,
+            resolve_resume_intent(
+              prompt_context,
+              fiber,
               Keyword.take(opts, [:resume_mode, :transcript])
             )
         end

@@ -888,4 +888,456 @@ defmodule Shuttle.PollerIdentityTest do
     # The launch-scoped signal survives daemon death; a captured UUID no longer matches its predecessor.
     assert File.exists?(signal)
   end
+
+  test "boot adoption recovers prepared session_uuid instead of predecessor's after restart" do
+    id = "tests/prepared-restart-uuid"
+    root = MockRunner.felt_root()
+    projects = Path.join(root, "claude-projects")
+    Env.put_env("SHUTTLE_CLAUDE_PROJECTS_DIR", projects)
+    Env.put_app_env(:start_stall_ms, 0)
+
+    old_uuid = "70664701-1bea-4943-bf10-5d540df16485"
+    new_uuid = "64482b6a-0464-4f85-92f7-25bb6dc3286f"
+    now = DateTime.utc_now()
+    old_dispatched = DateTime.to_iso8601(DateTime.add(now, -3600, :second))
+    new_dispatched = DateTime.to_iso8601(now)
+
+    MockRunner.set_fiber(id, make_fiber(id))
+
+    MockRunner.set_shuttle(
+      id,
+      "kind: oneshot\nagent: claude-sonnet\nruntime:\n  session_uuid: #{old_uuid}\n  dispatched_at: #{old_dispatched}\n  handed_off_at: #{DateTime.to_iso8601(DateTime.add(now, -60, :second))}\n"
+    )
+
+    session = FiberUid.session(id)
+    script = Path.join(root, "shuttle-run-#{session}.42.sh")
+    File.write!(script, "sleep 300")
+
+    facts = %{
+      "intent" => "fresh",
+      "session_uuid" => new_uuid,
+      "dispatched_at" => new_dispatched,
+      "run_id" => "adhoc-123",
+      "harness" => "claude-code"
+    }
+
+    assert :ok = Shuttle.Terminal.LaunchAttempts.record(session, script, %{"dispatch" => facts})
+    MockRunner.add_tmux_session(session)
+    MockRunner.set_ps_result({"812 1 bash -l #{script}\n", 0})
+
+    # Predecessor transcript predates dispatch; new worker transcript is fresh.
+    old_transcript = Path.join([projects, "-work", "#{old_uuid}.jsonl"])
+    new_transcript = Path.join([projects, "-work", "#{new_uuid}.jsonl"])
+    File.mkdir_p!(Path.dirname(old_transcript))
+    File.write!(old_transcript, "{}\n")
+    File.touch!(old_transcript, System.os_time(:second) - 3600)
+    File.write!(new_transcript, "{}\n")
+    File.touch!(new_transcript)
+
+    {:ok, poller} =
+      start_poller!(
+        runner: MockRunner,
+        own_host_id: "test-host",
+        poll_interval_ms: 60_000,
+        max_concurrent_workers: 0,
+        felt_stores: [root]
+      )
+
+    settle_poller!(poller)
+    sync_poll_cycle!(poller)
+
+    assert Poller.session_uuid(poller, id) == new_uuid
+    assert get_in(MockRunner.fiber(id), ["shuttle", "runtime", "session_uuid"]) == new_uuid
+    assert {:ok, %{fibers: [%{runtime: runtime}]}} = Poller.cached_fiber_documents(poller)
+    assert runtime.state == "running"
+    refute runtime.launch_error
+  end
+
+  test "adopted worker with stale predecessor session_uuid reconciles from terminal session_start (including renamed leaf)" do
+    id = "tests/renamed-superfan"
+    root = MockRunner.felt_root()
+    projects = Path.join(root, "claude-projects")
+    Env.put_env("SHUTTLE_CLAUDE_PROJECTS_DIR", projects)
+    Env.put_app_env(:start_stall_ms, 0)
+
+    old_uuid = "70664701-1bea-4943-bf10-5d540df16485"
+    new_uuid = "64482b6a-0464-4f85-92f7-25bb6dc3286f"
+    now = DateTime.utc_now()
+    now_ms = DateTime.to_unix(now, :millisecond)
+    dispatched = DateTime.to_iso8601(now)
+
+    fiber = make_fiber(id)
+    uid = fiber["uid"]
+    old_leaf_session = "superfan-#{uid}-shuttle"
+
+    MockRunner.set_fiber(id, fiber)
+
+    MockRunner.set_shuttle(
+      id,
+      "kind: oneshot\nagent: claude-sonnet\nruntime:\n  session_uuid: #{old_uuid}\n  dispatched_at: #{dispatched}\n"
+    )
+
+    MockRunner.add_tmux_session(old_leaf_session)
+
+    # Predecessor transcript predates dispatch.
+    old_transcript = Path.join([projects, "-work", "#{old_uuid}.jsonl"])
+    File.mkdir_p!(Path.dirname(old_transcript))
+    File.write!(old_transcript, "{}\n")
+    File.touch!(old_transcript, System.os_time(:second) - 3600)
+
+    binding =
+      Shuttle.SessionBinding.apply_event(
+        Shuttle.SessionBinding.new(),
+        %{
+          "type" => "session_start",
+          "sessionId" => new_uuid,
+          "timestamp" => now_ms + 1_500,
+          "tmuxSession" => old_leaf_session,
+          "harness" => "claude-code",
+          "receiverPid" => 4100,
+          "receiverBirth" => "birth-new"
+        },
+        now_ms + 2_000
+      )
+
+    Env.put_app_env(:session_bindings_source, fn -> binding end)
+
+    Env.put_app_env(:waiting_phases_source, fn ->
+      %{
+        "#{new_uuid}" => %{phase: "working", last_event_at: now_ms + 2_000, since: now_ms + 2_000}
+      }
+    end)
+
+    {:ok, poller} =
+      start_poller!(
+        runner: MockRunner,
+        own_host_id: "test-host",
+        poll_interval_ms: 60_000,
+        max_concurrent_workers: 0,
+        felt_stores: [root]
+      )
+
+    settle_poller!(poller)
+    sync_poll_cycle!(poller)
+
+    assert Poller.session_uuid(poller, id) == new_uuid
+    assert get_in(MockRunner.fiber(id), ["shuttle", "runtime", "session_uuid"]) == new_uuid
+    assert {:ok, %{fibers: [%{runtime: runtime}]}} = Poller.cached_fiber_documents(poller)
+    assert runtime.state == "running"
+    refute runtime.launch_error
+  end
+
+  test "adopted Rex worker with empty tmuxSession reconciles from descendant receiverPid session_start" do
+    id = "tests/rex-empty-tmux-reconcile"
+    root = MockRunner.felt_root()
+    projects = Path.join(root, "claude-projects")
+    Env.put_env("SHUTTLE_CLAUDE_PROJECTS_DIR", projects)
+    Env.put_app_env(:start_stall_ms, 0)
+
+    old_uuid = "70664701-1bea-4943-bf10-5d540df16485"
+    new_uuid = "64482b6a-0464-4f85-92f7-25bb6dc3286f"
+    other_uuid = "99999999-0464-4f85-92f7-25bb6dc3286f"
+    now = DateTime.utc_now()
+    now_ms = DateTime.to_unix(now, :millisecond)
+
+    MockRunner.set_fiber(id, make_fiber(id))
+
+    MockRunner.set_shuttle(
+      id,
+      "kind: oneshot\nagent: claude-sonnet\nruntime:\n  session_uuid: #{old_uuid}\n  dispatched_at: #{DateTime.to_iso8601(now)}\n"
+    )
+
+    session = FiberUid.session(id)
+    script = Path.join(root, "shuttle-run-#{session}.99.sh")
+    MockRunner.add_tmux_session(session)
+
+    MockRunner.set_ps_result({
+      "812 1 bash -l #{script}\n28902 812 claude --session-id #{new_uuid}\n99999 1 claude --session-id #{other_uuid}\n",
+      0
+    })
+
+    binding =
+      Enum.reduce(
+        [
+          %{
+            "type" => "session_start",
+            "sessionId" => new_uuid,
+            "timestamp" => now_ms + 1_500,
+            "tmuxSession" => "",
+            "harness" => "claude-code",
+            "receiverPid" => 28_902,
+            "receiverBirth" => "birth-live"
+          },
+          %{
+            "type" => "session_start",
+            "sessionId" => other_uuid,
+            "timestamp" => now_ms + 2_000,
+            "tmuxSession" => "",
+            "harness" => "claude-code",
+            "receiverPid" => 99_999,
+            "receiverBirth" => "birth-other"
+          }
+        ],
+        Shuttle.SessionBinding.new(),
+        &Shuttle.SessionBinding.apply_event(&2, &1, now_ms + 3_000)
+      )
+
+    Env.put_app_env(:session_bindings_source, fn -> binding end)
+
+    Env.put_app_env(:waiting_phases_source, fn ->
+      %{
+        "#{new_uuid}" => %{phase: "working", last_event_at: now_ms + 2_500, since: now_ms + 2_500}
+      }
+    end)
+
+    {:ok, poller} =
+      start_poller!(
+        runner: MockRunner,
+        own_host_id: "test-host",
+        poll_interval_ms: 60_000,
+        max_concurrent_workers: 0,
+        felt_stores: [root]
+      )
+
+    settle_poller!(poller)
+    sync_poll_cycle!(poller)
+
+    assert Poller.session_uuid(poller, id) == new_uuid
+    assert get_in(MockRunner.fiber(id), ["shuttle", "runtime", "session_uuid"]) == new_uuid
+    assert {:ok, %{fibers: [%{runtime: runtime}]}} = Poller.cached_fiber_documents(poller)
+    assert runtime.state == "running"
+    refute runtime.launch_error
+  end
+
+  test "bare session_start without turn activity or transcript still triggers start-stall" do
+    id = "tests/bare-session-start-stall"
+    root = MockRunner.felt_root()
+    projects = Path.join(root, "claude-projects")
+    Env.put_env("SHUTTLE_CLAUDE_PROJECTS_DIR", projects)
+    Env.put_app_env(:start_stall_ms, 0)
+
+    uuid = "33333333-4444-4555-8666-777777777777"
+    now = DateTime.utc_now()
+    now_ms = DateTime.to_unix(now, :millisecond)
+
+    MockRunner.set_fiber(id, make_fiber(id))
+
+    MockRunner.set_shuttle(
+      id,
+      "kind: oneshot\nagent: claude-sonnet\nruntime:\n  session_uuid: #{uuid}\n  dispatched_at: #{DateTime.to_iso8601(now)}\n"
+    )
+
+    session = FiberUid.session(id)
+    MockRunner.add_tmux_session(session)
+
+    # A bare session_start after launch without any turn event or transcript does not clear start-stall.
+    binding =
+      Shuttle.SessionBinding.apply_event(
+        Shuttle.SessionBinding.new(),
+        %{
+          "type" => "session_start",
+          "sessionId" => uuid,
+          "timestamp" => now_ms + 500,
+          "tmuxSession" => session,
+          "harness" => "claude-code",
+          "receiverPid" => 4100,
+          "receiverBirth" => "birth-bare"
+        },
+        now_ms + 1_000
+      )
+
+    Env.put_app_env(:session_bindings_source, fn -> binding end)
+    Env.put_app_env(:waiting_phases_source, fn -> %{} end)
+
+    {:ok, poller} =
+      start_poller!(
+        runner: MockRunner,
+        own_host_id: "test-host",
+        poll_interval_ms: 60_000,
+        max_concurrent_workers: 0,
+        felt_stores: [root]
+      )
+
+    settle_poller!(poller)
+    sync_poll_cycle!(poller)
+
+    assert {:ok, %{fibers: [%{runtime: runtime}]}} = Poller.cached_fiber_documents(poller)
+    assert runtime.state == "blocked"
+    assert runtime.launch_error =~ "startup prompt"
+  end
+
+  test "antigravity worker is not mis-bound to subagent session_start by latest_launch" do
+    id = "tests/agy-subagent-isolation"
+    root = MockRunner.felt_root()
+    now = DateTime.utc_now()
+    now_ms = DateTime.to_unix(now, :millisecond)
+
+    MockRunner.set_fiber(id, make_fiber(id))
+
+    MockRunner.set_shuttle(
+      id,
+      "kind: oneshot\nagent: agy-neon\nruntime:\n  dispatched_at: #{DateTime.to_iso8601(now)}\n"
+    )
+
+    session = FiberUid.session(id)
+    script = Path.join(root, "shuttle-run-#{session}.77.sh")
+    MockRunner.add_tmux_session(session)
+    MockRunner.set_ps_result({"812 1 bash -l #{script}\n19932 812 agy\n", 0})
+
+    binding =
+      Enum.reduce(
+        [
+          %{
+            "type" => "session_start",
+            "sessionId" => "agy-main-conv",
+            "timestamp" => now_ms + 1_000,
+            "tmuxSession" => "",
+            "harness" => "antigravity",
+            "receiverPid" => 19_932,
+            "receiverBirth" => "birth-agy"
+          },
+          %{
+            "type" => "session_start",
+            "sessionId" => "agy-subagent-conv",
+            "timestamp" => now_ms + 2_000,
+            "tmuxSession" => "",
+            "harness" => "antigravity",
+            "receiverPid" => 19_932,
+            "receiverBirth" => "birth-agy"
+          }
+        ],
+        Shuttle.SessionBinding.new(),
+        &Shuttle.SessionBinding.apply_event(&2, &1, now_ms + 3_000)
+      )
+
+    Env.put_app_env(:session_bindings_source, fn -> binding end)
+
+    {:ok, poller} =
+      start_poller!(
+        runner: MockRunner,
+        own_host_id: "test-host",
+        poll_interval_ms: 60_000,
+        max_concurrent_workers: 0,
+        felt_stores: [root]
+      )
+
+    settle_poller!(poller)
+    sync_poll_cycle!(poller)
+
+    assert Poller.session_uuid(poller, id) == nil
+    assert get_in(MockRunner.fiber(id), ["shuttle", "runtime", "session_uuid"]) == nil
+  end
+
+  test "boot adoption preserves /clear session_uuid across restart when LaunchAttempts still holds initial dispatch" do
+    id = "tests/clear-preserved-on-restart"
+    root = MockRunner.felt_root()
+    projects = Path.join(root, "claude-projects")
+    Env.put_env("SHUTTLE_CLAUDE_PROJECTS_DIR", projects)
+
+    initial_uuid = "11111111-1111-4111-8111-111111111111"
+    cleared_uuid = "22222222-2222-4222-8222-222222222222"
+    dispatched = DateTime.to_iso8601(DateTime.utc_now())
+
+    MockRunner.set_fiber(id, make_fiber(id))
+
+    # Disk already holds the /clear successor UUID at the same dispatched_at boundary.
+    MockRunner.set_shuttle(
+      id,
+      "kind: oneshot\nagent: claude-sonnet\nruntime:\n  session_uuid: #{cleared_uuid}\n  dispatched_at: #{dispatched}\n"
+    )
+
+    session = FiberUid.session(id)
+    script = Path.join(root, "shuttle-run-#{session}.55.sh")
+    File.write!(script, "sleep 300")
+
+    facts = %{
+      "intent" => "fresh",
+      "session_uuid" => initial_uuid,
+      "dispatched_at" => dispatched,
+      "run_id" => "adhoc-clear",
+      "harness" => "claude-code"
+    }
+
+    assert :ok = Shuttle.Terminal.LaunchAttempts.record(session, script, %{"dispatch" => facts})
+    MockRunner.add_tmux_session(session)
+    MockRunner.set_ps_result({"812 1 bash -l #{script}\n", 0})
+
+    cleared_transcript = Path.join([projects, "-work", "#{cleared_uuid}.jsonl"])
+    File.mkdir_p!(Path.dirname(cleared_transcript))
+    File.write!(cleared_transcript, "{}\n")
+    File.touch!(cleared_transcript)
+
+    {:ok, poller} =
+      start_poller!(
+        runner: MockRunner,
+        own_host_id: "test-host",
+        poll_interval_ms: 60_000,
+        max_concurrent_workers: 0,
+        felt_stores: [root]
+      )
+
+    settle_poller!(poller)
+    sync_poll_cycle!(poller)
+
+    assert Poller.session_uuid(poller, id) == cleared_uuid
+    assert get_in(MockRunner.fiber(id), ["shuttle", "runtime", "session_uuid"]) == cleared_uuid
+  end
+
+  test "genuinely stalled worker with only pre-dispatch session_start still reads as blocked" do
+    id = "tests/stalled-after-predecessor-start"
+    root = MockRunner.felt_root()
+    projects = Path.join(root, "claude-projects")
+    Env.put_env("SHUTTLE_CLAUDE_PROJECTS_DIR", projects)
+    Env.put_app_env(:start_stall_ms, 0)
+
+    old_uuid = "70664701-1bea-4943-bf10-5d540df16485"
+    fresh_uuid = "11111111-2222-4333-8444-555555555555"
+    now = DateTime.utc_now()
+    now_ms = DateTime.to_unix(now, :millisecond)
+
+    MockRunner.set_fiber(id, make_fiber(id))
+
+    MockRunner.set_shuttle(
+      id,
+      "kind: oneshot\nagent: claude-sonnet\nruntime:\n  session_uuid: #{fresh_uuid}\n  dispatched_at: #{DateTime.to_iso8601(now)}\n"
+    )
+
+    session = FiberUid.session(id)
+    MockRunner.add_tmux_session(session)
+
+    # Only a predecessor session_start before dispatched_at — no start since launch.
+    binding =
+      Shuttle.SessionBinding.apply_event(
+        Shuttle.SessionBinding.new(),
+        %{
+          "type" => "session_start",
+          "sessionId" => old_uuid,
+          "timestamp" => now_ms - 60_000,
+          "tmuxSession" => session,
+          "harness" => "claude-code",
+          "receiverPid" => 4100,
+          "receiverBirth" => "birth-old"
+        },
+        now_ms
+      )
+
+    Env.put_app_env(:session_bindings_source, fn -> binding end)
+
+    {:ok, poller} =
+      start_poller!(
+        runner: MockRunner,
+        own_host_id: "test-host",
+        poll_interval_ms: 60_000,
+        max_concurrent_workers: 0,
+        felt_stores: [root]
+      )
+
+    settle_poller!(poller)
+    sync_poll_cycle!(poller)
+
+    assert Poller.session_uuid(poller, id) == fresh_uuid
+    assert {:ok, %{fibers: [%{runtime: runtime}]}} = Poller.cached_fiber_documents(poller)
+    assert runtime.state == "blocked"
+    assert runtime.launch_error =~ "startup prompt"
+  end
 end

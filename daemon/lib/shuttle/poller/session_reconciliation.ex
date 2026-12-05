@@ -24,34 +24,45 @@ defmodule Shuttle.Poller.SessionReconciliation do
   # restarting; the workers kept running. Each live session is mapped back to its
   # fiber and re-watched (or killed if the fiber has since closed).
   def adopt_orphans(%State{} = state) do
+    {state, _procs} = adopt_orphans_with_procs(state)
+    state
+  end
+
+  @doc false
+  def adopt_orphans_with_procs(%State{} = state) do
     # A partial scan (terminals listed, process scan failed) adopts what it
     # positively saw. An {:error, :unknown} scan (wedged tmux, timeout) means the session list
     # is UNCERTAIN, not empty — adopting off an empty read would boot the
     # daemon believing no workers exist. Skip; the per-poll
     # reconcile_orphaned_sessions adopts them as soon as tmux answers.
-    case Poller.list_shuttle_sessions(state) do
-      {complete, sessions} when complete in [:ok, :partial] ->
-        state = Shuttle.Poller.Discovery.boot_seed(state)
+    {scan, procs} = Shuttle.Terminal.list_workers_with_procs(state.runner)
 
-        Poller.log_unreadable(
-          %State{felt_stores: state.felt_stores, last_known_listings: %{}},
+    state =
+      case scan do
+        {complete, sessions} when complete in [:ok, :partial] ->
+          state = Shuttle.Poller.Discovery.boot_seed(state)
+
+          Poller.log_unreadable(
+            %State{felt_stores: state.felt_stores, last_known_listings: %{}},
+            state
+          )
+
+          lookup = candidate_uid_lookup(state)
+
+          state =
+            Enum.reduce(sessions, state, fn session, state_acc ->
+              adopt_known_orphan_session(state_acc, lookup, session)
+            end)
+
+          listings_ok? = Enum.all?(state.felt_stores, &Map.has_key?(state.last_full_listings, &1))
+          if complete == :ok, do: complete_adoption(state, listings_ok?), else: state
+
+        {:error, :unknown} ->
+          Logger.warning("tmux session scan unavailable (unknown state); skipping boot adoption")
           state
-        )
+      end
 
-        lookup = candidate_uid_lookup(state)
-
-        state =
-          Enum.reduce(sessions, state, fn session, state_acc ->
-            adopt_known_orphan_session(state_acc, lookup, session)
-          end)
-
-        listings_ok? = Enum.all?(state.felt_stores, &Map.has_key?(state.last_full_listings, &1))
-        if complete == :ok, do: complete_adoption(state, listings_ok?), else: state
-
-      {:error, :unknown} ->
-        Logger.warning("tmux session scan unavailable (unknown state); skipping boot adoption")
-        state
-    end
+    {state, procs}
   end
 
   # Per-poll reconcile: find live tmux sessions that have no watcher and adopt
@@ -141,8 +152,8 @@ defmodule Shuttle.Poller.SessionReconciliation do
 
   defp with_session_launch(fiber, session) do
     case Shuttle.Terminal.LaunchAttempts.get(session) do
-      {:ok, %{"dispatch" => %{"dispatched_at" => launched}}} ->
-        Poller.with_launch(fiber, launched)
+      {:ok, %{"dispatch" => %{"dispatched_at" => launched} = dispatch}} ->
+        Poller.with_launch(fiber, launched, Map.get(dispatch, "session_uuid"))
 
       _ ->
         fiber
@@ -298,7 +309,9 @@ defmodule Shuttle.Poller.SessionReconciliation do
           %{state | closed_session_retries: Map.delete(state.closed_session_retries, session)}
 
         {{:error, reason}, state} ->
-          Logger.warning("Could not stop the exited worker of #{fiber_id}: #{reason}; retrying in 60s")
+          Logger.warning(
+            "Could not stop the exited worker of #{fiber_id}: #{reason}; retrying in 60s"
+          )
 
           state =
             if Map.has_key?(state.running, runtime_key),

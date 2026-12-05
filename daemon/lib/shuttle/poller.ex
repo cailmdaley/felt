@@ -1108,7 +1108,8 @@ defmodule Shuttle.Poller do
     Process.put({__MODULE__, :boot_watchers}, [])
 
     try do
-      SessionReconciliation.adopt_orphans(state)
+      {state, procs} = SessionReconciliation.adopt_orphans_with_procs(state)
+      persist_session_bindings(state, procs)
     catch
       kind, reason ->
         for pid <- Process.get({__MODULE__, :boot_watchers}) do
@@ -2147,14 +2148,14 @@ defmodule Shuttle.Poller do
          {:poll_world, poll_token, result},
          %{poll_check_in_progress: true, poll_token: poll_token} = state
        ) do
-    applied =
+    {applied, procs} =
       case result do
         {:ok, world} ->
           state |> cancel_poll_stall_timer() |> apply_poll_cycle(world)
 
         {:error, reason} ->
           Logger.error("Poll cycle failed: #{reason}")
-          cancel_poll_stall_timer(state)
+          {cancel_poll_stall_timer(state), nil}
       end
 
     state =
@@ -2162,7 +2163,7 @@ defmodule Shuttle.Poller do
       |> Map.put(:poll_check_in_progress, false)
       |> Map.put(:poll_token, nil)
       |> Map.put(:poll_task_pid, nil)
-      |> persist_session_bindings()
+      |> persist_session_bindings(procs)
       |> note_start_stalls()
       |> offer_local_feed()
       |> Map.update!(:poll_cycles, &(&1 + 1))
@@ -2881,9 +2882,9 @@ defmodule Shuttle.Poller do
     refreshed_at =
       if listings_ok?, do: DateTime.utc_now(), else: state.document_cache_refreshed_at
 
-    # One tmux + process scan per cycle, shared by orphan adoption and the
-    # dead-standing-role pass below.
-    sessions = list_shuttle_sessions(state)
+    # One tmux + process scan per cycle, shared by orphan adoption, the
+    # dead-standing-role pass below, and session-binding PID reconciliation.
+    {sessions, procs} = Shuttle.Terminal.list_workers_with_procs(state.runner)
 
     previous_state = state
 
@@ -2984,14 +2985,17 @@ defmodule Shuttle.Poller do
     # inside `do_dispatch_fiber/3`, once per fiber actually being dispatched.
     # Both may take the same checkout: workers sharing a project_dir is
     # allowed, and shuttle has no opinion about it.
-    Enum.reduce(dispatchable, state, fn fiber, state_acc ->
-      if available_slots(state_acc) <= 0 do
-        state_acc
-      else
-        dispatch_pulse_or_work(state_acc, fiber)
-      end
-    end)
-    |> deliver_pulses(candidates)
+    state =
+      Enum.reduce(dispatchable, state, fn fiber, state_acc ->
+        if available_slots(state_acc) <= 0 do
+          state_acc
+        else
+          dispatch_pulse_or_work(state_acc, fiber)
+        end
+      end)
+      |> deliver_pulses(candidates)
+
+    {state, procs}
   end
 
   # A due pulse tick, like a due standing occurrence, is a schedule the human
@@ -3787,18 +3791,19 @@ defmodule Shuttle.Poller do
     end
   end
 
-  # A harness that has written no transcript for its session since launch has
-  # not begun its first turn. Until it does, each poll reads its screen and
-  # answers a startup prompt its harness recognizes (Claude Code asking
-  # whether to trust the folder). Minutes later with still no transcript, it
-  # is stopped at a prompt nobody answered, and its card says so until the
-  # transcript appears.
+  # A harness with neither a fresh transcript nor ledger turn activity for its
+  # session since launch has not begun its first turn. Until it does, each poll
+  # reads its screen and answers a startup prompt its harness recognizes (Claude
+  # Code asking whether to trust the folder). Minutes later with still no sign
+  # of a turn, it is stopped at a prompt nobody answered, and its card says so
+  # until a transcript or turn event appears.
   defp note_start_stalls(state) do
     now = DateTime.utc_now()
+    activity = session_activity()
 
     running =
       Map.new(state.running, fn {key, meta} ->
-        fiber = cached_fiber(state, fiber_address(meta))
+        fiber = cached_fiber(state, fiber_address(meta)) || Map.get(meta, :run_observation)
         uuid = worker_session_uuid(meta, fiber)
         cli = worker_cli(meta, fiber)
 
@@ -3806,7 +3811,7 @@ defmodule Shuttle.Poller do
           not is_binary(uuid) or Map.get(meta, :transcript_seen) == uuid ->
             {key, meta}
 
-          began_since?(uuid, cli, meta.started_at) ->
+          worker_began?(uuid, cli, meta, activity) ->
             {key, meta |> Map.put(:transcript_seen, uuid) |> Map.delete(:start_stall)}
 
           true ->
@@ -3854,55 +3859,162 @@ defmodule Shuttle.Poller do
     end
   end
 
-  defp persist_session_bindings(state) do
+  defp worker_began?(uuid, cli, meta, activity) do
+    Map.get(meta, :transcript_seen) == uuid or
+      began_since?(uuid, cli, meta.started_at) or
+      ledger_began_since?(uuid, meta, activity)
+  end
+
+  defp ledger_began_since?(uuid, meta, activity) do
+    since_ms = DateTime.to_unix(meta.started_at, :millisecond)
+    session_active_since?(activity, uuid, since_ms)
+  end
+
+  defp session_active_since?(activity, uuid, since_ms) when is_binary(uuid) do
+    case Map.get(activity, uuid) do
+      %{last_event_at: at} when is_integer(at) -> at >= since_ms
+      _ -> false
+    end
+  end
+
+  defp session_active_since?(_activity, _uuid, _since_ms), do: false
+
+  defp persist_session_bindings(state, procs) do
     binding = session_bindings()
+    activity = session_activity()
 
     Enum.reduce(state.running, state, fn {key, meta}, state ->
-      fiber_id = fiber_address(meta)
-      fiber = cached_fiber(state, fiber_id)
-      anchor = worker_session_uuid(meta, fiber)
-      current = Shuttle.SessionBinding.current(binding, anchor)
-
-      mirror = fiber && Shuttle.Continuation.resumable_session_id(fiber)
-
-      if current != nil and (current != anchor or mirror != current) and
-           is_binary(Map.get(meta, :felt_store)) and Map.get(meta, :felt_store) != "" do
-        case Shuttle.Continuation.backfill_session_uuid(
-               state.runner,
-               Map.get(meta, :felt_store),
-               fiber_id,
-               current
-             ) do
-          :ok ->
-            if current != anchor do
-              Shuttle.SessionLedger.record(
-                fiber: fiber_id,
-                uid: metadata_uid(meta),
-                session: current,
-                tmux: meta.session,
-                harness: Shuttle.SessionLedger.harness_for_cli(worker_cli(meta, fiber)),
-                kind: :resume,
-                agent: Map.get(meta, :agent_id),
-                role: Map.get(meta, :role)
-              )
-            end
-
-            worker =
-              state.running[key] |> Map.put(:session_uuid, current) |> Map.delete(:identity_error)
-
-            state = put_running(state, key, worker)
-
-            refresh_worker_document(state, fiber_id)
-
-          {:error, reason} ->
-            worker = Map.put(state.running[key], :identity_error, inspect(reason))
-            %{state | running: Map.put(state.running, key, worker)}
-        end
-      else
+      if Map.get(meta, :dispatch_mirror_pending) do
         state
+      else
+        fiber_id = fiber_address(meta)
+        fiber = cached_fiber(state, fiber_id) || Map.get(meta, :run_observation)
+        anchor = worker_session_uuid(meta, fiber)
+        cli = worker_cli(meta, fiber)
+        exclude = other_worker_sessions(state, binding, key)
+
+        current =
+          reconcile_worker_session(binding, activity, meta, anchor, cli, exclude, procs)
+
+        mirror = fiber && Shuttle.Continuation.resumable_session_id(fiber)
+
+        if current != nil and (current != anchor or mirror != current) and
+             is_binary(Map.get(meta, :felt_store)) and Map.get(meta, :felt_store) != "" do
+          case Shuttle.Continuation.backfill_session_uuid(
+                 state.runner,
+                 Map.get(meta, :felt_store),
+                 fiber_id,
+                 current
+               ) do
+            :ok ->
+              if current != anchor do
+                Shuttle.SessionLedger.record(
+                  fiber: fiber_id,
+                  uid: metadata_uid(meta),
+                  session: current,
+                  tmux: meta.session,
+                  harness: Shuttle.SessionLedger.harness_for_cli(cli),
+                  kind: :resume,
+                  agent: Map.get(meta, :agent_id),
+                  role: Map.get(meta, :role)
+                )
+              end
+
+              worker =
+                state.running[key]
+                |> Map.put(:session_uuid, current)
+                |> Map.put(:identity_captured, true)
+                |> Map.delete(:identity_error)
+
+              state = put_running(state, key, worker)
+
+              refresh_worker_document(state, fiber_id)
+
+            {:error, reason} ->
+              worker = Map.put(state.running[key], :identity_error, inspect(reason))
+              %{state | running: Map.put(state.running, key, worker)}
+          end
+        else
+          state
+        end
       end
     end)
   end
+
+  defp other_worker_sessions(state, binding, self_key) do
+    Enum.reduce(state.running, MapSet.new(), fn
+      {^self_key, _meta}, acc ->
+        acc
+
+      {_other_key, other_meta}, acc ->
+        other_fiber =
+          cached_fiber(state, fiber_address(other_meta)) || Map.get(other_meta, :run_observation)
+
+        case worker_session_uuid(other_meta, other_fiber) do
+          uuid when is_binary(uuid) and uuid != "" ->
+            acc = MapSet.put(acc, uuid)
+
+            case Shuttle.SessionBinding.current(binding, uuid) do
+              curr when is_binary(curr) and curr != "" -> MapSet.put(acc, curr)
+              _ -> acc
+            end
+
+          _ ->
+            acc
+        end
+    end)
+  end
+
+  defp can_reconcile_launch?(cli, anchor) do
+    Shuttle.Harness.call(cli, :receiver_succession?, [], false) and
+      not (is_nil(anchor) and Shuttle.Harness.call(cli, :identity, [], "assigned") == "reported")
+  end
+
+  defp reconcile_worker_session(binding, activity, meta, anchor, cli, exclude, procs) do
+    succeeded = Shuttle.SessionBinding.current(binding, anchor)
+
+    cond do
+      is_binary(succeeded) and worker_began?(succeeded, cli, meta, activity) ->
+        succeeded
+
+      can_reconcile_launch?(cli, anchor) ->
+        since_ms = DateTime.to_unix(meta.started_at, :millisecond)
+        harness = if is_binary(cli) and cli != "", do: Shuttle.Harness.normalize(cli)
+
+        matched =
+          Shuttle.SessionBinding.latest_launch(binding, since_ms,
+            session: meta.session,
+            uid: metadata_uid(meta),
+            harness: harness,
+            exclude: exclude
+          ) ||
+            reconcile_launch_by_pid(binding, meta, since_ms, harness, exclude, procs)
+
+        matched || succeeded
+
+      true ->
+        succeeded
+    end
+  end
+
+  defp reconcile_launch_by_pid(binding, meta, since_ms, harness, exclude, {:ok, list}) do
+    if Shuttle.SessionBinding.has_pid_launch_since?(binding, since_ms,
+         harness: harness,
+         exclude: exclude
+       ) do
+      pids = Shuttle.WorkerProcess.descendant_pids(list, meta.session)
+
+      if MapSet.size(pids) > 0 do
+        Shuttle.SessionBinding.latest_launch(binding, since_ms,
+          pids: pids,
+          harness: harness,
+          exclude: exclude
+        )
+      end
+    end
+  end
+
+  defp reconcile_launch_by_pid(_binding, _meta, _since_ms, _harness, _exclude, _procs), do: nil
 
   defp refresh_worker_document(state, fiber_id) do
     state = protect_change_read(state, fiber_id)
@@ -5767,18 +5879,35 @@ defmodule Shuttle.Poller do
       with_launch(fiber, get_in(meta, [:run_observation, "shuttle", "runtime", "dispatched_at"]))
 
   @doc false
-  # `fiber` with `launched` as its `dispatched_at` when that is the later stamp.
-  def with_launch(fiber, launched) do
+  # `fiber` with `launched` as its `dispatched_at` (and optionally `session_uuid`
+  # as its `session_uuid`) when `launched` is the later stamp.
+  def with_launch(fiber, launched), do: with_launch(fiber, launched, :keep)
+
+  def with_launch(fiber, launched, session_uuid) do
     recorded = get_in(fiber, ["shuttle", "runtime", "dispatched_at"])
 
-    if (iso_to_unix_ms(launched) || 0) > (iso_to_unix_ms(recorded) || 0),
-      do:
+    if (iso_to_unix_ms(launched) || 0) > (iso_to_unix_ms(recorded) || 0) do
+      fiber =
         put_in(
           fiber,
           [Access.key("shuttle", %{}), Access.key("runtime", %{}), "dispatched_at"],
           launched
-        ),
-      else: fiber
+        )
+
+      case session_uuid do
+        :keep ->
+          fiber
+
+        uuid ->
+          put_in(
+            fiber,
+            [Access.key("shuttle", %{}), Access.key("runtime", %{}), "session_uuid"],
+            uuid
+          )
+      end
+    else
+      fiber
+    end
   end
 
   # A fiber flipping to `status: closed` while its worker is still running IS

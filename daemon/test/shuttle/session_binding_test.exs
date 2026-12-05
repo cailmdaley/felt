@@ -302,4 +302,127 @@ defmodule Shuttle.SessionBindingTest do
     unknown = %{fiber: %{"id" => "fiber"}}
     refute Map.has_key?(Snapshot.put_runtime(unknown, index, activity, binding).runtime, :phase)
   end
+
+  test "latest_launch reconciles by terminal, uid across leaf rename, and descendant pid without tmux" do
+    uid = "01M91HB1D4R2P9CZ6C8FQA294G"
+    old_session = "superfan-#{uid}-shuttle"
+    renamed_session = "transcript-search-superfan-#{uid}-shuttle"
+
+    state =
+      fold([
+        event("before-dispatch", "session_start", @now - 10, 10)
+        |> Map.put("tmuxSession", old_session),
+        event("tmux-new", "session_start", @now + 5, 20)
+        |> Map.put("tmuxSession", old_session),
+        event("rex-new", "session_start", @now + 10, 28_902)
+        |> Map.put("tmuxSession", ""),
+        event("rex-succeeded", "session_start", @now + 15, 28_902)
+        |> Map.put("tmuxSession", ""),
+        event("other-worker", "session_start", @now + 20, 99_999)
+        |> Map.put("tmuxSession", ""),
+        codex_event("codex-new", "session_start", @now + 25, 30_000)
+        |> Map.put("tmuxSession", "")
+      ])
+
+    # Pre-dispatch starts never match.
+    assert SessionBinding.latest_launch(state, @now, session: old_session, harness: "claude") ==
+             "tmux-new"
+
+    # A renamed fiber matches by intrinsic uid even when the leaf changed.
+    assert SessionBinding.latest_launch(state, @now,
+             session: renamed_session,
+             uid: uid,
+             harness: "claude"
+           ) == "tmux-new"
+
+    # Empty tmuxSession (Rex) matches by descendant receiver pid and follows succession.
+    assert SessionBinding.latest_launch(state, @now,
+             pids: MapSet.new([100, 28_902]),
+             harness: "claude"
+           ) == "rex-succeeded"
+
+    # Harness filter keeps Codex starts out of a Claude worker's reconciliation.
+    assert SessionBinding.latest_launch(state, @now,
+             pids: MapSet.new([30_000]),
+             harness: "claude"
+           ) == nil
+
+    assert SessionBinding.latest_launch(state, @now,
+             pids: MapSet.new([30_000]),
+             harness: "codex"
+           ) == "codex-new"
+
+    assert SessionBinding.started_in(state, "rex-new", "") == nil
+  end
+
+  test "latest_launch picks earliest launch followed through /clear and ignores later child CLIs" do
+    session = "worker-01M91HB1D4R2P9CZ6C8FQA294G-shuttle"
+
+    state =
+      fold([
+        # Worker's own initial session and its /clear successor on receiver 20.
+        event("worker-1", "session_start", @now + 5, 20)
+        |> Map.put("tmuxSession", session),
+        event("worker-2", "session_start", @now + 15, 20)
+        |> Map.put("tmuxSession", session),
+        # Ephemeral child CLI spawned later in the same tmux session on a different receiver.
+        event("child-cli", "session_start", @now + 20, 21)
+        |> Map.put("tmuxSession", session),
+        # Rex worker's own initial session and /clear on receiver 30, plus a later child CLI on 31.
+        event("rex-worker-1", "session_start", @now + 10, 30)
+        |> Map.put("tmuxSession", ""),
+        event("rex-worker-2", "session_start", @now + 25, 30)
+        |> Map.put("tmuxSession", ""),
+        event("rex-child", "session_start", @now + 30, 31)
+        |> Map.put("tmuxSession", "")
+      ])
+
+    assert SessionBinding.latest_launch(state, @now, session: session, harness: "claude") ==
+             "worker-2"
+
+    assert SessionBinding.latest_launch(state, @now,
+             pids: MapSet.new([30, 31]),
+             harness: "claude"
+           ) == "rex-worker-2"
+  end
+
+  test "PID fallback ignores other-worker tmux launches, excluded sessions, and retired receivers" do
+    state =
+      fold([
+        # A launch with another worker's tmuxSession must not match PID fallback.
+        event("other-tmux", "session_start", @now + 5, 500)
+        |> Map.put("tmuxSession", "other-worker-01AAA-shuttle"),
+        # A session whose receiver (pid 600, birth r600) is later retired by receiver 601.
+        event("retired-sid", "session_start", @now + 10, 600)
+        |> Map.put("tmuxSession", ""),
+        event("retired-sid", "session_start", @now + 15, 601)
+        |> Map.put("tmuxSession", ""),
+        # Another worker's active session (to be excluded).
+        event("owned-by-other", "session_start", @now + 20, 700)
+        |> Map.put("tmuxSession", "")
+      ])
+
+    assert SessionBinding.latest_launch(state, @now,
+             pids: MapSet.new([500]),
+             harness: "claude"
+           ) == nil
+
+    refute SessionBinding.has_pid_launch_since?(state, @now,
+             harness: "claude",
+             exclude: MapSet.new(["retired-sid", "owned-by-other"])
+           )
+
+    # Receiver 600 is retired; matching only pid 600 must not match the retired launch.
+    assert SessionBinding.latest_launch(state, @now,
+             pids: MapSet.new([600]),
+             harness: "claude"
+           ) == nil
+
+    # Excluded session ids are rejected.
+    assert SessionBinding.latest_launch(state, @now,
+             pids: MapSet.new([700]),
+             harness: "claude",
+             exclude: MapSet.new(["owned-by-other"])
+           ) == nil
+  end
 end
