@@ -10,10 +10,12 @@ import {
   RELIEF_INIT_FRAC,
   RELIEF_SOLVER_SCALE,
   RIDGED_STRENGTH,
+  applyBasinsToUplift,
   buildReliefIndex,
   evaluateUplift,
   extractContinentSummits,
   type ReliefSummit,
+  type UpliftBasin,
 } from './relief.js'
 import type {
   AtlasLayout,
@@ -1310,6 +1312,47 @@ export function solveIsland(input: IslandInput): IslandSolve {
     ridgedSum += rb
   }
 
+  // Spatial index over thread sites for O(1) clearance checks
+  const cityGrid = new Map<number, WorldXZ[]>()
+  for (let ci = 0; ci < compCities.length; ci++) {
+    const c = compCities[ci]
+    const gk = cellKey(Math.floor(c.x / 2.0), Math.floor(c.z / 2.0))
+    let arr = cityGrid.get(gk)
+    if (!arr) cityGrid.set(gk, (arr = []))
+    arr.push(c)
+  }
+  const hasCityWithin = (x: number, z: number, r: number): boolean => {
+    const r2 = r * r
+    const cx = Math.floor(x / 2.0)
+    const cz = Math.floor(z / 2.0)
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        const arr = cityGrid.get(cellKey(cx + dx, cz + dz))
+        if (!arr) continue
+        for (let i = 0; i < arr.length; i++) {
+          const ex = x - arr[i].x
+          const ez = z - arr[i].z
+          if (ex * ex + ez * ez < r2) return true
+        }
+      }
+    }
+    return false
+  }
+  const hasSummitWithin = (x: number, z: number, rBig: number, rSmall: number): boolean => {
+    const near = reliefIdx.grid.get(cellKey(Math.floor(x / 4.0), Math.floor(z / 4.0)))
+    if (!near) return false
+    const rb2 = rBig * rBig
+    const rs2 = rSmall * rSmall
+    for (let i = 0; i < near.length; i++) {
+      const s = near[i]
+      const ex = x - s.x
+      const ez = z - s.z
+      const d2 = ex * ex + ez * ez
+      if (s.k >= 2 ? d2 < rb2 : d2 < rs2) return true
+    }
+    return false
+  }
+
   const ridgedMean = landCount > 0 ? ridgedSum / landCount : 0.35
   const dt = 0.78
   const totalTime = Math.max(1e-4, params.iterations * dt)
@@ -1358,9 +1401,11 @@ export function solveIsland(input: IslandInput): IslandSolve {
   const crestMult = 0.985 * params.crestSharpness
 
   // 4. Geomorphology evolution loop (Model C+)
+  const basins: UpliftBasin[] = []
+  const basinIter = Math.max(0, params.iterations - 4)
   for (let it = 0; it < params.iterations; it++) {
     runPriorityFlood(h, land, nbrPtr, nbrIdx, filled, closed, heapVal, heapIdx, 1e-4)
-    const ordLen = runFlowAndArea(
+    let ordLen = runFlowAndArea(
       filled,
       land,
       cellArea,
@@ -1378,18 +1423,143 @@ export function solveIsland(input: IslandInput): IslandSolve {
       area,
     )
 
-    // Braun-Willett implicit stream power with hillslope threshold A_crit
+    // Once valleys and rivers have formed, seat valley basins & alpine tarns into the
+    // evolved drainage network so the final iterations naturally shape inflow/outflow channels.
+    if (it === basinIter && params.lakeLevel > 0.05 && landAreaSum >= 140) {
+      const scaleL = clamp(params.lakeLevel, 0.35, 1.6)
+      const basinBudget = Math.max(1, Math.round(landAreaSum / 340))
+      const alpineTarget = maxSummitK >= 2 && basinBudget >= 2 ? Math.max(1, Math.floor(basinBudget * 0.3)) : 0
+      const valleyTarget = basinBudget - alpineTarget
+      const minSep = Math.max(4.8, Math.min(8.5, Math.sqrt(landAreaSum / basinBudget) * 0.44))
+
+      const valleyCands: Array<{ u: number; score: number }> = []
+      const alpineCands: Array<{ u: number; score: number }> = []
+      for (let u = 0; u < V; u++) {
+        if (land[u] === 0 || distInland[u] < 2.5) continue
+        const hu = h[u]
+        if (hu < 0.22 || hu > 1.75) continue
+        const x = vx[u]
+        const z = vz[u]
+        const cone = coneEnv[u]
+        if (hasCityWithin(x, z, 0.95) || hasSummitWithin(x, z, 1.9, 1.15)) continue
+
+        // Prefer real valley drainage paths (rivers flow into & out of them) and gentle benches
+        const drainScore = Math.log1p(area[u] / Math.max(0.15, meanLandArea))
+        const inlandW = smoothstep(2.5, 6.0, distInland[u])
+        const jitter = hash2(Math.round(x * 3), Math.round(z * 3), compSeed + 991) * 0.25
+        if (cone <= 0.55 && hu <= 0.85) {
+          if (drainScore > 1.25) {
+            valleyCands.push({ u, score: drainScore * (0.75 + 0.45 * cone) + inlandW * 0.6 + jitter })
+          }
+        } else if (alpineTarget > 0 && cone >= 0.32 && cone <= 1.35 && hu >= 0.55 && hu <= 1.65) {
+          if (drainScore > 0.8) {
+            alpineCands.push({ u, score: drainScore * 0.85 + inlandW * 0.5 + jitter })
+          }
+        }
+      }
+      valleyCands.sort((a, b) => b.score - a.score)
+      alpineCands.sort((a, b) => b.score - a.score)
+
+      const pickBasins = (cands: Array<{ u: number; score: number }>, target: number, alpine: boolean): void => {
+        let picked = 0
+        for (let i = 0; i < cands.length && picked < target; i++) {
+          const u = cands[i].u
+          const bx = vx[u]
+          const bz = vz[u]
+          if (basins.some(b => Math.hypot(b.x - bx, b.z - bz) < minSep)) continue
+          const bi = basins.length
+          const ang = (hash(`basin-ang:${id}:${bi}:${compSeed}`) - 0.5) * Math.PI
+          const rxBase = alpine
+            ? 1.10 + hash(`basin-rx:${id}:${bi}:${compSeed}`) * 0.32
+            : 1.32 + hash(`basin-rx:${id}:${bi}:${compSeed}`) * 0.44
+          const rzBase = alpine
+            ? 0.76 + hash(`basin-rz:${id}:${bi}:${compSeed}`) * 0.22
+            : 0.88 + hash(`basin-rz:${id}:${bi}:${compSeed}`) * 0.30
+          const sz = 0.85 + 0.15 * Math.min(1.4, scaleL)
+          const rx = rxBase * sz
+          const rz = rzBase * sz
+          const cosA = Math.cos(ang)
+          const sinA = Math.sin(ang)
+          const maxR = Math.max(rx, rz) * 1.45
+          const ringVals: number[] = []
+          for (let v = 0; v < V; v++) {
+            if (land[v] === 0) continue
+            const dx = vx[v] - bx
+            const dz = vz[v] - bz
+            if (Math.abs(dx) > maxR || Math.abs(dz) > maxR) continue
+            const lx = dx * cosA + dz * sinA
+            const lz = -dx * sinA + dz * cosA
+            const rv = Math.hypot(lx / rx, lz / rz)
+            if (rv >= 0.85 && rv <= 1.38) ringVals.push(h[v])
+          }
+          if (ringVals.length < 5) continue
+          const spillH = quantile(ringVals, 0.12)
+          if (spillH < 0.2) continue
+          const depth = (alpine ? 0.29 : 0.26) * scaleL
+          const floorH = Math.max(0.05, spillH - depth)
+          const sillBoost = (alpine ? 0.105 : 0.085) * Math.min(1.3, scaleL)
+          basins.push({
+            x: bx,
+            z: bz,
+            rx,
+            rz,
+            cos: cosA,
+            sin: sinA,
+            floorU: floorH,
+            spillU: spillH,
+            sillBoost,
+            centerCone: coneEnv[u],
+          })
+          picked++
+        }
+      }
+      pickBasins(valleyCands, valleyTarget, false)
+      pickBasins(alpineCands, alpineTarget, true)
+
+      if (basins.length > 0) {
+        for (let u = 0; u < V; u++) {
+          if (land[u] === 0) continue
+          const { u: hBasin, sill } = applyBasinsToUplift(vx[u], vz[u], h[u], coneEnv[u], basins, compSeed)
+          if (hBasin !== h[u]) {
+            const ratio = h[u] > 1e-4 ? hBasin / h[u] : 1
+            h[u] = Math.max(0.04, hBasin)
+            if (ratio < 1) uplift[u] *= ratio
+          }
+          if (sill > 0.01) erod[u] *= 1 - 0.88 * sill
+        }
+        ordLen = runFlowAndArea(
+          filled,
+          land,
+          cellArea,
+          nbrPtr,
+          nbrIdx,
+          nbrDist,
+          receiver,
+          recDist,
+          donorCount,
+          donorPtr,
+          donors,
+          cursor,
+          order,
+          stack,
+          area,
+        )
+      }
+    }
+
+    // Braun-Willett implicit stream power with hillslope threshold A_crit (erosion only: submerged basin beds do not aggrade uphill toward their spill rim)
     hNew.set(h)
     for (let k = 0; k < ordLen; k++) {
       const u = order[k]
       const r = receiver[u]
       if (r === u || land[u] === 0) continue
+      const hUp = h[u] + dt * uplift[u]
       const aEff = area[u] - aCrit
-      if (aEff > 0) {
+      if (aEff > 0 && hUp > hNew[r]) {
         const alpha = (erod[u] * Math.pow(aEff, mExp) * dt) / recDist[u]
-        hNew[u] = (h[u] + dt * uplift[u] + alpha * hNew[r]) / (1 + alpha)
+        hNew[u] = (hUp + alpha * hNew[r]) / (1 + alpha)
       } else {
-        hNew[u] = h[u] + dt * uplift[u]
+        hNew[u] = hUp
       }
     }
 
@@ -1417,12 +1587,15 @@ export function solveIsland(input: IslandInput): IslandSolve {
         const invA = 1 / (cellArea[u] > 1e-6 ? cellArea[u] : 1e-6)
         const lap = lapNum * invA
         const lowW = hu < 1.15 ? 1 - hu / 1.15 : 0
-        const isVal = lap > 0 || area[u] > aCrit * 2.2 ? 1 : 0
+        const submerged = filled[u] - hu > 0.015
+        const isVal = !submerged && (lap > 0 || area[u] > aCrit * 2.2) ? 1 : 0
         let crest = 0
         if (lap < 0 && hu > 0.28) {
           crest = Math.min(1, (hu - 0.28) / 0.55) * Math.min(1, 0.45 + 0.85 * Math.min(1, coneEnv[u] / 2.0))
         }
-        let dk = (dHill * (0.55 + 1.15 * lowW) + dValley * isVal * (0.3 + 0.7 * lowW)) * (1 - crestMult * crest)
+        let dk = submerged
+          ? dHill * 0.2
+          : (dHill * (0.55 + 1.15 * lowW) + dValley * isVal * (0.3 + 0.7 * lowW)) * (1 - crestMult * crest)
         const cap = 0.38 / Math.max(wSum * invA, 1e-6)
         if (dk > cap) dk = cap
         dst[u] = hu + dk * lap
@@ -1503,120 +1676,7 @@ export function solveIsland(input: IslandInput): IslandSolve {
     for (let u = 0; u < V; u++) h[u] += rockDetail[u]
   }
 
-  // 6. Seat natural foothill glacial tarns (alpine lakes) tucked into valley benches
-  if (maxSummitK >= 2 && params.lakeLevel > 0.05 && compTiles.length >= 50) {
-    // One flow pass to rank high-drainage foothill valley benches
-    runPriorityFlood(h, land, nbrPtr, nbrIdx, filled, closed, heapVal, heapIdx, 1e-4)
-    runFlowAndArea(
-      filled,
-      land,
-      cellArea,
-      nbrPtr,
-      nbrIdx,
-      nbrDist,
-      receiver,
-      recDist,
-      donorCount,
-      donorPtr,
-      donors,
-      cursor,
-      order,
-      stack,
-      area,
-    )
-
-    const maxLakesForPatch = compTiles.length >= 220 ? 2 : 1
-    const bigSummits = summits.filter(s => s.k >= 2)
-    const cands: Array<{ u: number; score: number }> = []
-    for (let u = 0; u < V; u++) {
-      if (land[u] === 0 || distInland[u] < 2.6) continue
-      const coneNorm = clamp(coneEnv[u] / 2.0, 0, 1)
-      if (coneNorm < 0.09 || coneNorm > 0.6) continue
-      const hAbove = h[u] - SEA_Y
-      if (hAbove < 0.3 || hAbove > 1.75) continue
-      // Stay clear of cities and cited summits
-      let nearSite = false
-      for (let ci = 0; ci < compCities.length; ci++) {
-        if (Math.hypot(vx[u] - compCities[ci].x, vz[u] - compCities[ci].z) < 2.4) {
-          nearSite = true
-          break
-        }
-      }
-      if (!nearSite) {
-        for (let si = 0; si < bigSummits.length; si++) {
-          if (Math.hypot(vx[u] - bigSummits[si].x, vz[u] - bigSummits[si].z) < 2.0) {
-            nearSite = true
-            break
-          }
-        }
-      }
-      if (nearSite) continue
-      const score = Math.log1p(area[u] / Math.max(0.05, meanLandArea)) * (0.65 + 0.5 * coneNorm)
-      if (score > 1.78) cands.push({ u, score })
-    }
-    cands.sort((a, b) => b.score - a.score)
-
-    const chosenTarns: Array<{ x: number; z: number; rx: number; rz: number; ang: number }> = []
-    for (const cand of cands) {
-      if (chosenTarns.length >= maxLakesForPatch) break
-      const cx = vx[cand.u]
-      const cz = vz[cand.u]
-      if (chosenTarns.some(l => Math.hypot(l.x - cx, l.z - cz) < 5.6)) continue
-      const ang = (hash(`tarn:${id}:${chosenTarns.length}:${compSeed}`) - 0.5) * Math.PI
-      const scaleL = 0.85 + 0.35 * Math.min(1.4, params.lakeLevel)
-      chosenTarns.push({
-        x: cx,
-        z: cz,
-        rx: (1.05 + hash(`trx:${id}:${chosenTarns.length}:${compSeed}`) * 0.35) * scaleL,
-        rz: (0.66 + hash(`trz:${id}:${chosenTarns.length}:${compSeed}`) * 0.22) * scaleL,
-        ang,
-      })
-    }
-
-    for (const tarn of chosenTarns) {
-      const ca = Math.cos(tarn.ang)
-      const sa = Math.sin(tarn.ang)
-      const ringVals: number[] = []
-      const rBuf = new Float32Array(V)
-      const maxR = Math.max(tarn.rx, tarn.rz) * 2.2
-      for (let u = 0; u < V; u++) {
-        if (land[u] === 0) {
-          rBuf[u] = 99
-          continue
-        }
-        if (Math.abs(vx[u] - tarn.x) > maxR || Math.abs(vz[u] - tarn.z) > maxR) {
-          rBuf[u] = 99
-          continue
-        }
-        const wx = (fbmRotated(vx[u] * 0.55 + 11.3, vz[u] * 0.55 - 6.7, compSeed + 4099, 3) - 0.5) * 1.15
-        const wz = (fbmRotated(vx[u] * 0.55 - 7.4, vz[u] * 0.55 + 13.1, compSeed + 5151, 3) - 0.5) * 1.15
-        const dx = vx[u] - tarn.x + wx * 0.45
-        const dz = vz[u] - tarn.z + wz * 0.45
-        const lx = dx * ca + dz * sa
-        const lz = -dx * sa + dz * ca
-        const r = Math.hypot(lx / tarn.rx, lz / tarn.rz)
-        rBuf[u] = r
-        if (r >= 0.82 && r <= 1.28) ringVals.push(h[u])
-      }
-      if (ringVals.length < 6) continue
-      const spillEst = quantile(ringVals, 0.1)
-      const scourDepth = 0.24 * clamp(params.lakeLevel, 0.3, 1.8)
-      const bedTarget = Math.max(SEA_Y + 0.14, spillEst - scourDepth)
-      for (let u = 0; u < V; u++) {
-        const r = rBuf[u]
-        if (r > 1.75 || land[u] === 0) continue
-        const bowlRaw = clamp(1 - r * r, 0, 1)
-        const bowl = bowlRaw * bowlRaw * (3 - 2 * bowlRaw)
-        // Never scoop out steep uphill headwalls above the valley bench
-        const benchW = clamp((spillEst + 0.42 - h[u]) / 0.42, 0, 1)
-        const wCarve = 0.86 * bowl * benchW
-        const rim = Math.exp(-Math.pow((r - 1.08) / 0.28, 2)) * benchW
-        h[u] = h[u] * (1 - wCarve) + bedTarget * wCarve + 0.1 * params.lakeLevel * rim
-      }
-    }
-  }
-
-  // 7. Final exact Priority-Flood for alpine tarns & organic drainage river extraction
+  // 6. Final exact Priority-Flood for inland lakes & organic drainage river extraction
   const hPf = new Float32Array(V)
   for (let u = 0; u < V; u++) hPf[u] = land[u] === 1 ? h[u] : SEA_Y
 
@@ -1641,22 +1701,15 @@ export function solveIsland(input: IslandInput): IslandSolve {
     area,
   )
 
-  // Connected-component alpine lake extraction (keep clear of city cores & tiny puddles)
+  // Connected-component lake extraction using scale-invariant world area & depth thresholds
   const lakeId = new Int32Array(V).fill(-1)
   const lakeY = new Float32Array(V).fill(SEA_Y)
   const lakes: LakeComponent[] = []
   if (params.lakeLevel > 0.02) {
     const lakeRaw = new Uint8Array(V)
     for (let u = 0; u < V; u++) {
-      if (land[u] === 1 && wFlat[u] > SEA_Y + 0.1 && wFlat[u] - h[u] > 0.024) {
-        let nearCity = false
-        for (let ci = 0; ci < compCities.length; ci++) {
-          if (Math.hypot(vx[u] - compCities[ci].x, vz[u] - compCities[ci].z) < 1.65) {
-            nearCity = true
-            break
-          }
-        }
-        if (!nearCity) lakeRaw[u] = 1
+      if (land[u] === 1 && distInland[u] >= 0.85 && wFlat[u] > SEA_Y + 0.1 && wFlat[u] - h[u] > 0.024) {
+        lakeRaw[u] = 1
       }
     }
     const visited = new Uint8Array(V)
@@ -1680,19 +1733,21 @@ export function solveIsland(input: IslandInput): IslandSolve {
           }
         }
       }
-      if (comp.length < 8) continue
+      if (comp.length < 3) continue
+      let compArea = 0
       let maxDepth = 0
       const wVals: number[] = []
       let cx = 0
       let cz = 0
       for (const node of comp) {
+        compArea += cellArea[node]
         const d = wFlat[node] - h[node]
         if (d > maxDepth) maxDepth = d
         wVals.push(wFlat[node])
         cx += vx[node]
         cz += vz[node]
       }
-      if (maxDepth < 0.032) continue
+      if (compArea < 0.85 || maxDepth < 0.048) continue
       cx /= comp.length
       cz /= comp.length
       const surfY = quantile(wVals, 0.85)
@@ -1712,13 +1767,14 @@ export function solveIsland(input: IslandInput): IslandSolve {
       })
     }
 
-    // Collect Delaunay triangles touching each lake component (exact depth-clipped contour!)
+    // Collect inland Delaunay triangles touching each lake component (exact depth-clipped contour, never sea)
     if (lakes.length > 0) {
       const triBuckets: number[][] = lakes.map(() => [])
       for (let t = 0; t < mesh.T; t++) {
         const a = mesh.verts[3 * t]
         const b = mesh.verts[3 * t + 1]
         const c = mesh.verts[3 * t + 2]
+        if (land[a] === 0 || land[b] === 0 || land[c] === 0) continue
         let lid = lakeId[a]
         if (lid < 0) lid = lakeId[b]
         if (lid < 0) lid = lakeId[c]
@@ -1732,7 +1788,7 @@ export function solveIsland(input: IslandInput): IslandSolve {
     }
   }
 
-  // 8. Trace Chaikin-smoothed organic drainage rivers through the Delaunay graph
+  // 7. Trace Chaikin-smoothed organic drainage rivers through the Delaunay graph
   const riverMix = new Float32Array(V)
   const aRiverMin = Math.max(4.2, aCrit * 2.5)
   const isRiv = new Uint8Array(V)
@@ -1742,10 +1798,13 @@ export function solveIsland(input: IslandInput): IslandSolve {
     }
   }
   const rivDonors = new Int32Array(V)
+  const lakeDonor = new Int32Array(V).fill(-1)
   for (let u = 0; u < V; u++) {
-    if (isRiv[u] === 1) {
-      const r = receiver[u]
-      if (r !== u && isRiv[r] === 1) rivDonors[r]++
+    const r = receiver[u]
+    if (r === u) continue
+    if (isRiv[u] === 1 && isRiv[r] === 1) rivDonors[r]++
+    if (lakeId[u] >= 0 && isRiv[r] === 1 && (lakeDonor[r] < 0 || area[u] > area[lakeDonor[r]])) {
+      lakeDonor[r] = u
     }
   }
 
@@ -1753,9 +1812,13 @@ export function solveIsland(input: IslandInput): IslandSolve {
     if (isRiv[s] === 0) continue
     if (rivDonors[s] !== 0 && rivDonors[s] < 2) continue
 
-    const rawPts: Array<{ x: number; z: number; area: number; u: number }> = [
-      { x: vx[s], z: vz[s], area: area[s], u: s },
-    ]
+    const rawPts: Array<{ x: number; z: number; area: number; u: number }> = []
+    const startsFromLake = rivDonors[s] === 0 && lakeDonor[s] >= 0
+    if (startsFromLake) {
+      const ld = lakeDonor[s]
+      rawPts.push({ x: vx[ld], z: vz[ld], area: area[s], u: ld })
+    }
+    rawPts.push({ x: vx[s], z: vz[s], area: area[s], u: s })
     let cur = s
     let steps = 0
     let reachesSea = false
@@ -1787,10 +1850,10 @@ export function solveIsland(input: IslandInput): IslandSolve {
     for (let i = 1; i < rawPts.length; i++) {
       totalLen += Math.hypot(rawPts[i].x - rawPts[i - 1].x, rawPts[i].z - rawPts[i - 1].z)
     }
-    if (totalLen < 2.8 && !endsInLake) continue
+    if (totalLen < 2.8 && !endsInLake && !startsFromLake) continue
     if (!reachesSea && !endsInLake && !endsAtConfluence) continue
 
-    const startsAtHeadwater = rivDonors[s] === 0
+    const startsAtHeadwater = rivDonors[s] === 0 && !startsFromLake
 
     // Gently depress river channel & immediate banks into a smooth green valley trough
     for (const rp of rawPts) {

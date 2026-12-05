@@ -124,7 +124,7 @@ describe("the loom fixture's buildings on their ground", { timeout: 60_000 }, ()
   const atlas = layout(loomFixture(), { heightMode: 'citations' })
   const tileMap = new Map(atlas.tiles.map(t => [key(t), t]))
   const contMap = new Map(atlas.continents.map(c => [c.id, c]))
-  const { sampler, stats } = solveArchipelagoGeomorphology(atlas, tileMap, contMap)
+  const { patches, sampler, stats } = solveArchipelagoGeomorphology(atlas, tileMap, contMap)
   settleBuildings(atlas, sampler, contMap)
   const { ctx: w, boxes } = world(sampler.sampleHeight, sampler)
   const sites = atlas.fibers.map(n => {
@@ -134,8 +134,22 @@ describe("the loom fixture's buildings on their ground", { timeout: 60_000 }, ()
     return { n, ...b, footing: [...boxes] }
   })
 
-  it('drain their hills: the plains between them do not pond', () => {
-    expect(stats.lakeCount).toBeLessThanOrEqual(8)
+  it('hold a believable lake population without ponding the plains or spilling into the sea', () => {
+    expect(stats.lakeCount).toBeGreaterThanOrEqual(12)
+    expect(stats.lakeCount).toBeLessThanOrEqual(40)
+    let lakeVerts = 0
+    for (const p of patches) {
+      for (const lake of p.lakes) {
+        for (let k = 0; k < lake.triIndices.length; k++) {
+          const t = lake.triIndices[k]
+          expect(p.land[p.mesh.verts[3 * t]]).toBe(1)
+          expect(p.land[p.mesh.verts[3 * t + 1]]).toBe(1)
+          expect(p.land[p.mesh.verts[3 * t + 2]]).toBe(1)
+        }
+        lakeVerts += lake.vertexCount
+      }
+    }
+    expect(lakeVerts / Math.max(1, stats.totalLandVerts)).toBeLessThan(0.02)
   })
 
   it('stand on dry footings wherever dry ground lies within reach (threads and plain fibers)', () => {

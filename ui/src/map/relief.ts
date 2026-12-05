@@ -57,6 +57,24 @@ export const RIDGED_STRENGTH = 0.3
 /** External citer threshold at which a fiber earns a summit temple with a beacon fire. */
 export const SUMMIT_TEMPLE_CITERS = 16
 
+/** One shallow closed-basin depression seeded into a landmass's uplift in world units. */
+export interface UpliftBasin {
+  readonly x: number
+  readonly z: number
+  readonly rx: number
+  readonly rz: number
+  readonly cos: number
+  readonly sin: number
+  /** Target basin floor uplift (world units above sea), below its surrounding sill. */
+  readonly floorU: number
+  /** Spill sill elevation (world units above sea) at the basin's rim. */
+  readonly spillU: number
+  /** Gentle moraine sill boost on the rim (world units). */
+  readonly sillBoost: number
+  /** `cone` value at the basin center; depression fades smoothly where cones rise above it. */
+  readonly centerCone: number
+}
+
 /**
  * Calibrated global tectonic factor converting target `uplift(x)` into total
  * solver input (`h_init = RELIEF_INIT_FRAC * U`, `uplift_rate = RELIEF_SOLVER_SCALE * U / totalTime`)
@@ -215,6 +233,55 @@ export function evaluateUplift(
   const cone = smaxCones(x, z, index)
   const weather = weatherHeight(x, z, distInland, seed, weatherAmplitude) / (1 + 0.8 * cone)
   return { uplift: Math.max(BASE_COAST, base + cone + weather), base, cone, weather }
+}
+
+/**
+ * Apply a landmass's seeded closed-basin depressions to target uplift `uBase` at `(x, z)`.
+ * Returns the modified uplift and a `sill` weight in [0, 1] on the surrounding
+ * bedrock/moraine rim (used to keep the outlet river from incising straight through
+ * the lake bed). Both fade smoothly where cited cones rise above a basin's center so
+ * summits keep their calibrated height.
+ */
+export function applyBasinsToUplift(
+  x: number,
+  z: number,
+  uBase: number,
+  cone: number,
+  basins: readonly UpliftBasin[],
+  seed: number,
+): { u: number; sill: number } {
+  if (basins.length === 0) return { u: uBase, sill: 0 }
+  let u = uBase
+  let sill = 0
+  for (let i = 0; i < basins.length; i++) {
+    const b = basins[i]
+    const maxR = Math.max(b.rx, b.rz) * 1.6 + 0.75
+    if (Math.abs(x - b.x) > maxR || Math.abs(z - b.z) > maxR) continue
+    const wx = vnoise2(x * 0.62 + 11.3, z * 0.62 - 6.7, seed + 4099) * 0.52
+    const wz = vnoise2(x * 0.62 - 7.4, z * 0.62 + 13.1, seed + 5151) * 0.52
+    const dx = x - b.x + wx
+    const dz = z - b.z + wz
+    const lx = dx * b.cos + dz * b.sin
+    const lz = -dx * b.sin + dz * b.cos
+    const r = Math.hypot(lx / b.rx, lz / b.rz)
+    if (r >= 1.6) continue
+    const coneFade = 1 - smoothstep(b.centerCone + 0.22, b.centerCone + 0.68, cone)
+    if (coneFade <= 0) continue
+    if (r < 1.05) {
+      const t = clamp(1 - (r / 1.05) * (r / 1.05), 0, 1)
+      const bowl = t * t * (3 - 2 * t)
+      const carved = u * (1 - 0.94 * bowl * coneFade) + b.floorU * (0.94 * bowl * coneFade)
+      if (carved < u) u = carved
+    }
+    const rim = Math.exp(-Math.pow((r - 1.12) / 0.38, 2)) * coneFade
+    if (rim > sill) sill = rim
+    if (rim > 0.01 && b.sillBoost > 0) {
+      // Raise only low/downhill parts of the rim up toward a natural moraine lip, never creating a hill on uncited lowland
+      const lip = b.spillU + b.sillBoost
+      if (u < lip) u = u + (lip - u) * clamp(rim * 0.9, 0, 1)
+    }
+  }
+  return { u, sill }
 }
 
 /**
