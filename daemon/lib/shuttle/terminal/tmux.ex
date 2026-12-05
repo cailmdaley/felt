@@ -140,8 +140,9 @@ defmodule Shuttle.Terminal.Tmux do
            runner.cmd("tmux", ["capture-pane", "-p", "-t", target], stderr_to_stdout: true) do
       {:ok, screen}
     else
+      :absent -> {:error, "tmux: session not found"}
+      {:error, _} = error -> error
       {output, _status} -> {:error, tmux_error(output)}
-      other -> {:error, inspect(other)}
     end
   end
 
@@ -153,8 +154,9 @@ defmodule Shuttle.Terminal.Tmux do
          {_, 0} <- runner.cmd("tmux", ["send-keys", "-t", target | names], stderr_to_stdout: true) do
       :ok
     else
+      :absent -> {:error, "tmux: session not found"}
+      {:error, _} = error -> error
       {output, _status} -> {:error, tmux_error(output)}
-      other -> {:error, inspect(other)}
     end
   end
 
