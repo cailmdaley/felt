@@ -1210,6 +1210,7 @@ defmodule Shuttle.MapTerrain do
           "recentRatio" => Float.round(min(1.0, cr.weight / max(1, c.total)), 3),
           "lastUpdated" => ms_to_iso(cr.last_ms)
         }
+        |> Map.merge(identity_fields(by_id, c.id))
       end)
       |> Enum.sort_by(& &1["id"])
 
@@ -1254,6 +1255,7 @@ defmodule Shuttle.MapTerrain do
           "sampleFibers" => a.sample_fibers,
           "fiberItems" => fiber_items
         }
+        |> Map.merge(identity_fields(by_id, a.id))
       end)
       |> Enum.sort_by(& &1["id"])
 
@@ -1529,6 +1531,21 @@ defmodule Shuttle.MapTerrain do
   end
 
   # ── Timestamps, names, and formatting ──
+
+  # A region's identity on the map: the uid of the fiber at its path, which
+  # survives moves and renames, and when that fiber was born (its created-at,
+  # else the time in its ULID). A region with no fiber of its own has neither.
+  defp identity_fields(by_id, id) do
+    case Map.get(by_id, id) do
+      %{row: %{"uid" => uid} = row} when is_binary(uid) ->
+        created = parse_iso_ms(row["created_at"])
+        born = if created > 0, do: created, else: ulid_ms(uid)
+        %{"uid" => uid, "bornAt" => ms_to_iso(born)}
+
+      _ ->
+        %{}
+    end
+  end
 
   defp fiber_timestamp(row, shared?, now_ms) do
     valid_created = parse_iso_ms(row["created_at"])

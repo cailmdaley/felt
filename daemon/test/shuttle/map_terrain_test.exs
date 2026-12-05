@@ -399,6 +399,11 @@ defmodule Shuttle.MapTerrainTest do
       # areaLinks requires w >= 2: alpha/a1 -> alpha/a2 happens twice (a1 + a1/sub both link a2)
       assert %{"a" => "alpha/a1", "b" => "alpha/a2", "w" => 2} in terrain["areaLinks"]
 
+      area_by_id = Map.new(terrain["areas"], &{&1["id"], &1})
+      assert area_by_id["alpha/a1"]["uid"] == a1_uid
+      assert area_by_id["alpha/a1"]["bornAt"] == "2026-11-15T12:00:00.000Z"
+      refute Map.has_key?(Enum.find(terrain["continents"], &(&1["id"] == "alpha")), "uid")
+
       # domainLinks between alpha and beta: 5 beta fibers link alpha/a1 + 2 alpha fibers link beta/b1 = 7
       assert %{"a" => "alpha", "b" => "beta", "w" => 7} in terrain["domainLinks"]
 
