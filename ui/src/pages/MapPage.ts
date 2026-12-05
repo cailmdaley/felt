@@ -3472,6 +3472,7 @@ export class MapPage {
       if (lens?.type === 'search' && lens.areaIds.has(l.area.id)) return true
       if (upp > TIER0) return false
       if (lens?.type === 'shared' && !(l.continent?.shared || l.area.shared)) return false
+      if (this.countryOfSelection(l)) return true
       // A country is named while it spans between COUNTRY_NAMED px and the view's width.
       const across = l.area.extent / upp
       return across >= COUNTRY_NAMED && across <= this.vp().w
@@ -3484,9 +3485,15 @@ export class MapPage {
     return upp <= NAMES_PRIORITY && (n.state === 'ask' || n.state === 'review')
   }
 
-  /** Placement order: the selection, what needs a human, what is working, then places, then the resting. */
+  /** Placement order: the selection and, for a continent, its countries; what needs a human, what is working, then places, then the resting. */
+  /** A selected continent names its countries before anything else: they are where a tap goes next. */
+  private countryOfSelection(l: LabelEntry): boolean {
+    return l.kind === 'area' && Boolean(this.pinned?.isContinent) && this.pinned!.id === l.continent?.id
+  }
+
   private labelRank(l: LabelEntry, selected: boolean): number {
     if (selected) return 0
+    if (this.countryOfSelection(l)) return 0.5
     if (l.kind === 'continent') return 5
     if (l.kind === 'area') return 6
     const n = l.node!
