@@ -1482,6 +1482,8 @@ defmodule Shuttle.Poller do
       :full_scan_budget_ms,
       :discovery
     ])
+    # Read from the runtime cache rather than the state, like the snapshot.
+    |> Map.put(:rex_endpoint, Shuttle.RexEndpoint.report())
   end
 
   defp publish_projection(%State{} = state) do

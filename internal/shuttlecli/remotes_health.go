@@ -20,8 +20,8 @@ type remoteListingRow struct {
 // adds for that host's Rex server, or the state that leaves it without one.
 type rexEndpoint struct {
 	State  string `json:"state"`
-	URL    string `json:"url"`
-	Detail string `json:"detail"`
+	URL    string `json:"url,omitempty"`
+	Detail string `json:"detail,omitempty"`
 }
 
 // String is what to enter in the Rex app's Add Remote Host, or why there is nothing.

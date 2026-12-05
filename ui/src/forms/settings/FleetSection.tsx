@@ -58,12 +58,11 @@ function ago(iso: string | null): string {
   return Number.isNaN(then) ? 'unknown' : agoMs(then, Date.now(), { seconds: true })
 }
 
-/** How this host reaches that one, in one line. */
 /** What to enter in the Rex app's Add Remote Host for this host, or why there is nothing. */
 function RexEndpointNote({ rex }: { rex: FleetRemote['rex_endpoint'] }): JSX.Element | null {
   if (!rex) return null
   if (rex.url) return <span className="set-row-note">Rex · {rex.url}</span>
-  const what = rex.state === 'local_only' ? 'Rex local-only, no other machine can add it' : `Rex ${rex.state.replace('_', ' ')}`
+  const what = rex.state === 'local_only' ? 'Rex local-only, no other machine can add it' : `Rex ${rex.state.replaceAll('_', ' ')}`
   return (
     <span className={`set-row-note${rex.state === 'local_only' ? ' set-row-note-owed' : ''}`}>
       {what}
@@ -72,6 +71,7 @@ function RexEndpointNote({ rex }: { rex: FleetRemote['rex_endpoint'] }): JSX.Ele
   )
 }
 
+/** How this host reaches that one, in one line. */
 function transport(remote: FleetRemote): string {
   if (remote.port) {
     return `:${remote.port} → ${remote.ssh ?? remote.name}:${remote.remote_port ?? 4000}`

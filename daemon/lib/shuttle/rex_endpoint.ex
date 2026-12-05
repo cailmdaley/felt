@@ -8,7 +8,7 @@ defmodule Shuttle.RexEndpoint do
 
     * `tailscale` — embedded Tailscale serves HTTPS; `url` is that address.
     * `tailscale_pending` — embedded Tailscale is on but not serving yet
-      (`detail` names its state, such as `needs_login`).
+      (`detail` says why).
     * `tailnet_listener` — the `tailnet://` listener is up; `url` is
       `http://<this node's tailnet name>:<port>`.
     * `local_only` — the server accepts only its Unix socket, so no other
@@ -17,20 +17,26 @@ defmodule Shuttle.RexEndpoint do
     * `unknown` — the server's status could not be read.
 
   A Linux server that is `local_only` while this host asks for a remote
-  endpoint is repaired without ending sessions. With `rex_tailscale_hostname`,
-  embedded Tailscale is turned on at runtime. Otherwise, once tailscaled is
-  running, the server is stopped with `if_idle`, which Rex refuses atomically
-  while it holds any session or other client, and `refresh/1` returns
-  `:restart` so the caller starts it again with the listener.
+  endpoint is repaired without ending sessions:
+
+    * with `rex_tailscale_hostname`, embedded Tailscale is turned on at
+      runtime, once per server instance;
+    * otherwise, once tailscaled is running, the server is stopped with
+      `if_idle`, which Rex refuses atomically while it holds any session or
+      other client, and `refresh/1` returns `:restart` so the caller starts it
+      again with the listener. When the listener failed to start although
+      tailscaled was already running (`fell_back/0`), a restart would fail the
+      same way, so none is tried.
   """
 
   require Logger
   alias Shuttle.{Rex, RuntimeCache, TailnetPeers}
 
   @key {__MODULE__, :report}
-  @gave_up {__MODULE__, :gave_up}
+  @fallback {__MODULE__, :fallback_with_tailscaled_running}
+  @enabled {__MODULE__, :tailscale_enabled_for}
   @interval_ms 60_000
-  @keep_ms 3_600_000
+  @keep_ms 86_400_000
 
   @type report :: %{state: String.t(), url: String.t() | nil, detail: String.t() | nil}
 
@@ -43,14 +49,9 @@ defmodule Shuttle.RexEndpoint do
     end
   end
 
-  @doc """
-  Observe the present server when the last observation is a minute old. With
-  `repair: false`, a local-only server is reported but left alone; a server
-  restarted once by this daemon that comes back local-only is never stopped
-  again.
-  """
-  @spec refresh(module(), keyword()) :: :ok | :restart
-  def refresh(runner, opts \\ []) do
+  @doc "Observe the present server when the last observation is a minute old."
+  @spec refresh(module()) :: :ok | :restart
+  def refresh(runner) do
     now = System.monotonic_time(:millisecond)
 
     case RuntimeCache.peek(@key) do
@@ -58,7 +59,7 @@ defmodule Shuttle.RexEndpoint do
         :ok
 
       _ ->
-        {report, result} = observe(runner, Keyword.get(opts, :repair, true))
+        {report, result} = observe(runner)
         RuntimeCache.put(@key, Map.put(report, :at, now), @keep_ms)
         result
     end
@@ -67,31 +68,28 @@ defmodule Shuttle.RexEndpoint do
   @doc "Forget the last observation, so the next refresh observes at once."
   def forget, do: RuntimeCache.delete(@key)
 
-  defp observe(runner, repair?) do
+  @doc """
+  Record that Shuttle just started the server local-only because the listener
+  failed to start, and whether tailscaled was running at that moment.
+  """
+  def fell_back do
+    case tailscaled() do
+      :running -> RuntimeCache.put(@fallback, true, @keep_ms)
+      _ -> RuntimeCache.delete(@fallback)
+    end
+  end
+
+  defp observe(runner) do
     case Rex.call(runner, "server.status", %{}) do
       {:ok, status} ->
         report = classify(status)
-        given_up = RuntimeCache.peek(@gave_up) == {:ok, status["instance_id"]}
 
-        cond do
-          report.state != "local_only" or Rex.macos?() ->
-            {report, :ok}
-
-          repair? and not given_up ->
-            repair(runner, report)
-
-          true ->
-            RuntimeCache.put(@gave_up, status["instance_id"], @keep_ms * 24)
-
-            {%{
-               report
-               | detail:
-                   "restarted once, but Rex came back without the listener; see the daemon log"
-             }, :ok}
-        end
+        if report.state == "local_only" and not Rex.macos?(),
+          do: repair(runner, status, report),
+          else: {report, :ok}
 
       {:error, reason} ->
-        {%{state: "unknown", url: nil, detail: inspect(reason)}, :ok}
+        {%{state: "unknown", url: nil, detail: reason_text(reason)}, :ok}
     end
   end
 
@@ -99,17 +97,18 @@ defmodule Shuttle.RexEndpoint do
   def classify(status) do
     ts = status["tailscale"] || %{}
     state = ts["state"]
+    url = get_in(ts, ["https", "url"])
 
     cond do
-      state == "running" and get_in(ts, ["https", "state"]) == "available" and
-          is_binary(get_in(ts, ["https", "url"])) ->
-        %{state: "tailscale", url: get_in(ts, ["https", "url"]), detail: nil}
+      state == "running" and get_in(ts, ["https", "state"]) == "available" and is_binary(url) and
+          url != "" ->
+        %{state: "tailscale", url: url, detail: nil}
+
+      state == "running" ->
+        %{state: "tailscale_pending", url: nil, detail: "embedded Tailscale HTTPS is not ready"}
 
       is_binary(state) and state not in ["", "disabled"] ->
         %{state: "tailscale_pending", url: nil, detail: "embedded Tailscale is #{state}"}
-
-      not is_list(status["listeners"]) ->
-        %{state: "unreported", url: nil, detail: "this Rex does not report its listeners"}
 
       port = tailnet_port(status["listeners"]) ->
         case self_dns_name() do
@@ -117,23 +116,31 @@ defmodule Shuttle.RexEndpoint do
           {:error, why} -> %{state: "tailnet_listener", url: nil, detail: why}
         end
 
+      not is_list(status["listeners"]) ->
+        %{state: "unreported", url: nil, detail: "this Rex does not report its listeners"}
+
+      is_binary(ts["error"]) and ts["error"] != "" ->
+        %{state: "local_only", url: nil, detail: "embedded Tailscale stopped: #{ts["error"]}"}
+
       true ->
         %{state: "local_only", url: nil, detail: "the server has no tailnet listener"}
     end
   end
 
-  defp tailnet_port(listeners) do
+  defp tailnet_port(listeners) when is_list(listeners) do
     Enum.find_value(listeners, fn
       %{"transport" => "tailscale", "endpoint" => "tailnet://" <> address} ->
-        case String.split(address, ":") |> List.last() do
-          "" -> nil
-          port -> port
+        case Regex.run(~r/:(\d+)$/, address) do
+          [_, port] -> port
+          _ -> nil
         end
 
       _ ->
         nil
     end)
   end
+
+  defp tailnet_port(_), do: nil
 
   defp self_dns_name do
     case TailnetPeers.read_status() do
@@ -148,70 +155,88 @@ defmodule Shuttle.RexEndpoint do
     end
   end
 
-  defp repair(runner, report) do
-    case Shuttle.Host.rex_tailscale_hostname() do
-      nil -> restart_with_listener(runner, report)
-      hostname -> enable_tailscale(runner, hostname, report)
+  defp tailscaled do
+    case TailnetPeers.read_status() do
+      {:ok, %{"BackendState" => "Running"}, _via} -> :running
+      {:ok, %{"BackendState" => state}, _via} -> {:not_running, "tailscaled is #{state}"}
+      {:ok, _, _} -> {:not_running, "tailscaled reports no state"}
+      {:error, _via, why} -> {:not_running, why}
     end
   end
 
-  defp enable_tailscale(runner, hostname, report) do
-    case Rex.call(runner, "server.tailscale.enable", %{"hostname" => hostname}) do
-      {:ok, _} ->
-        Logger.info("Rex server was local-only; turned on embedded Tailscale as #{hostname}")
+  defp repair(runner, status, report) do
+    case Shuttle.Host.rex_tailscale_hostname() do
+      nil -> restart_with_listener(runner, report)
+      hostname -> enable_tailscale(runner, hostname, status["instance_id"], report)
+    end
+  end
 
-        case Rex.call(runner, "server.status", %{}) do
-          {:ok, status} -> {classify(status), :ok}
-          _ -> {report, :ok}
-        end
+  defp enable_tailscale(runner, hostname, instance, report) do
+    if RuntimeCache.peek(@enabled) == {:ok, instance || :unknown} do
+      {report, :ok}
+    else
+      RuntimeCache.put(@enabled, instance || :unknown, @keep_ms)
+      args = %{"hostname" => hostname, "allow_tailnet_members" => false}
 
-      {:error, reason} ->
-        {%{report | detail: "turning on embedded Tailscale failed: #{reason_text(reason)}"}, :ok}
+      case Rex.call(runner, "server.tailscale.enable", args) do
+        {:ok, %{"tailscale" => _} = reply} ->
+          Logger.info("Rex server was local-only; turned on embedded Tailscale as #{hostname}")
+          {classify(Map.put(reply, "listeners", [])), :ok}
+
+        {:ok, _} ->
+          Logger.info("Rex server was local-only; turned on embedded Tailscale as #{hostname}")
+          {%{report | detail: "turned on embedded Tailscale"}, :ok}
+
+        {:error, reason} ->
+          {%{report | detail: "turning on embedded Tailscale failed: #{reason_text(reason)}"},
+           :ok}
+      end
     end
   end
 
   defp restart_with_listener(runner, report) do
-    case TailnetPeers.read_status() do
-      {:ok, %{"BackendState" => "Running"}, _via} ->
-        case Rex.call(runner, "server.stop", %{"if_idle" => true}) do
-          {:ok, _} ->
+    with :miss <- RuntimeCache.peek(@fallback),
+         :running <- tailscaled() do
+      case Rex.call(runner, "server.stop", %{"if_idle" => true}) do
+        {:ok, _} ->
+          if await_absent(runner, System.monotonic_time(:millisecond) + 10_000) do
             Logger.info(
               "Rex server was local-only and idle; restarting it with the tailnet listener"
             )
 
-            await_absent(runner, System.monotonic_time(:millisecond) + 5_000)
             {report, :restart}
+          else
+            {%{report | detail: "the server did not stop within 10 s"}, :ok}
+          end
 
-          {:error, reason} ->
-            {%{
-               report
-               | detail: "it restarts with the listener once idle: #{reason_text(reason)}"
-             }, :ok}
-        end
+        {:error, reason} ->
+          {%{report | detail: "it restarts with the listener once idle: #{reason_text(reason)}"},
+           :ok}
+      end
+    else
+      {:ok, _} ->
+        {%{
+           report
+           | detail:
+               "the listener failed to start while tailscaled was running; see the daemon log"
+         }, :ok}
 
-      {:ok, %{"BackendState" => state}, _via} ->
-        {%{report | detail: "tailscaled is #{state}"}, :ok}
-
-      {:ok, _, _} ->
-        {%{report | detail: "tailscaled reports no state"}, :ok}
-
-      {:error, _via, why} ->
+      {:not_running, why} ->
         {%{report | detail: why}, :ok}
     end
   end
 
   defp await_absent(runner, deadline) do
-    case Rex.whoami(runner) do
-      {:error, :server_absent} ->
-        :ok
+    cond do
+      Rex.whoami(runner) == {:error, :server_absent} ->
+        true
 
-      _ ->
-        if System.monotonic_time(:millisecond) < deadline do
-          Process.sleep(100)
-          await_absent(runner, deadline)
-        else
-          :ok
-        end
+      System.monotonic_time(:millisecond) < deadline ->
+        Process.sleep(100)
+        await_absent(runner, deadline)
+
+      true ->
+        false
     end
   end
 

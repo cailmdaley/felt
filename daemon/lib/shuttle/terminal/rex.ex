@@ -56,25 +56,51 @@ defmodule Shuttle.Terminal.Rex do
   end
 
   # A server Shuttle had to start local-only gets its remote endpoint back
-  # here, once per poll at most a minute apart (`Shuttle.RexEndpoint`).
+  # here, once per poll at most a minute apart (`Shuttle.RexEndpoint`). The
+  # stop and restart hold the server lock, so a concurrent caller that finds
+  # the server absent waits for the restart instead of starting a second one.
   defp maintain_endpoint(runner) do
     with {:ok, identity} <- maintain_server(runner) do
-      case Shuttle.RexEndpoint.refresh(runner) do
-        :ok ->
-          {:ok, identity}
-
-        :restart ->
-          Shuttle.RexEndpoint.forget()
-
-          with {:ok, identity} <- maintain_server(runner) do
-            Shuttle.RexEndpoint.refresh(runner, repair: false)
+      server_lock(fn ->
+        case Shuttle.RexEndpoint.refresh(runner) do
+          :ok ->
             {:ok, identity}
-          end
-      end
+
+          :restart ->
+            Shuttle.RexEndpoint.forget()
+
+            with {:ok, identity} <- maintain_server(runner) do
+              # A restarted server that fell back again is recorded as such
+              # (`RexEndpoint.fell_back/0`), so this refresh does not stop it;
+              # if it ever did, the server is started rather than left down.
+              case Shuttle.RexEndpoint.refresh(runner) do
+                :ok -> {:ok, identity}
+                :restart -> maintain_server(runner)
+              end
+            end
+        end
+      end)
     end
   end
 
+  defp server_lock(fun),
+    do: Shuttle.Terminal.with_lock({__MODULE__, Bindings.path(), :server}, fun)
+
   defp ensure_server(runner) do
+    case Rex.whoami(runner) do
+      {:ok, identity} ->
+        with :ok <- reconcile(runner, identity), do: {:ok, identity}
+
+      {:error, :server_absent} ->
+        server_lock(fn -> start_absent_server(runner) end)
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  # Under the server lock: another caller may have started it meanwhile.
+  defp start_absent_server(runner) do
     case Rex.whoami(runner) do
       {:ok, identity} ->
         with :ok <- reconcile(runner, identity), do: {:ok, identity}
@@ -288,6 +314,7 @@ defmodule Shuttle.Terminal.Rex do
 
           {:error, reason} ->
             Logger.warning("#{label} unavailable; starting local-only server: #{inspect(reason)}")
+            Shuttle.RexEndpoint.fell_back()
 
             case Rex.command(runner, args) do
               {:ok, _} -> :ok

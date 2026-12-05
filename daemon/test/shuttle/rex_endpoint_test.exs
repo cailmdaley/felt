@@ -115,18 +115,29 @@ defmodule Shuttle.RexEndpointTest do
     assert %{state: "local_only", detail: "tailscaled is NeedsLogin"} = RexEndpoint.report()
   end
 
-  test "a server that comes back local-only after its restart is never stopped again" do
+  test "a listener that fails to start while tailscaled runs is not retried by restarts" do
     FakeRex.reply("server.status", status([@unix]))
 
     Env.put_app_env(:fake_rex_hook, fn
-      "server.stop" -> FakeRex.reply("whoami", {"server is not running", 4})
-      _ -> :ok
+      "server.stop" ->
+        FakeRex.reply("whoami", {"server is not running", 4})
+
+      "server.start" ->
+        if Enum.any?(FakeRex.calls(), fn {_, args, _} -> "start" in args end),
+          do: FakeRex.clear_reply("server.start"),
+          else: FakeRex.reply("server.start", {"listen tailnet://:7297: address in use", 1})
+
+      _ ->
+        :ok
     end)
 
     capture_log(fn -> assert {:ok, []} = Rex.list(FakeRex) end)
     assert [_] = calls("server.stop")
+    assert [with_listener, local_only] = starts()
+    assert "--extra-listen" in with_listener
+    refute "--extra-listen" in local_only
     assert %{state: "local_only", detail: detail} = RexEndpoint.report()
-    assert detail =~ "restarted once"
+    assert detail =~ "while tailscaled was running"
 
     RexEndpoint.forget()
     assert {:ok, []} = Rex.list(FakeRex)
@@ -149,11 +160,32 @@ defmodule Shuttle.RexEndpointTest do
         :ok
     end)
 
+    FakeRex.reply(
+      "server.tailscale.enable",
+      {Jason.encode!(%{"tailscale" => %{"state" => "needs_login"}}), 0}
+    )
+
     capture_log(fn -> assert {:ok, []} = Rex.list(FakeRex) end)
     assert [{_, input}] = calls("server.tailscale.enable")
-    assert Jason.decode!(input) == %{"hostname" => "narval-rex"}
+    assert Jason.decode!(input) == %{"hostname" => "narval-rex", "allow_tailnet_members" => false}
     assert calls("server.stop") == []
-    assert %{state: "tailscale_pending"} = RexEndpoint.report()
+
+    assert %{state: "tailscale_pending", detail: "embedded Tailscale is needs_login"} =
+             RexEndpoint.report()
+
+    # Turned on once per server instance: a failing HTTPS listener that turns
+    # it off again is reported, not re-enabled every minute.
+    FakeRex.reply(
+      "server.status",
+      status([@unix], %{"state" => "disabled", "error" => "tls: no cert"})
+    )
+
+    RexEndpoint.forget()
+    assert {:ok, []} = Rex.list(FakeRex)
+    assert [_] = calls("server.tailscale.enable")
+
+    assert %{state: "local_only", detail: "embedded Tailscale stopped: tls: no cert"} =
+             RexEndpoint.report()
   end
 
   test "macOS reports the app's server and never repairs it" do
