@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import * as THREE from 'three'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mapTerrainFixture } from '../../harness/map-fixtures.js'
+import { layout } from './layout.js'
 import { MapPage } from '../pages/MapPage.js'
 
 function mountPageWithMockRenderer(): {
@@ -170,5 +172,48 @@ describe('MapPage render loop', () => {
     expect(hasPendingRaf()).toBe(true)
     flushRaf(340)
     expect(render.mock.calls.length).toBeGreaterThan(beforeEsc)
+  })
+
+  it('letters continents across their land with inline state counts and hands over to countries on zoom', () => {
+    const { page } = mountPageWithMockRenderer()
+    pages.push(page)
+
+    const atlas = layout(mapTerrainFixture())
+    const p = page as unknown as Record<string, unknown>
+    p.atlas = atlas
+    p.contMap = new Map(atlas.continents.map(c => [c.id, c]))
+    p.regionById = new Map((atlas.regions ?? []).map(r => [r.id, r]))
+    ;(p.createLabels as () => void).call(page)
+
+    const labelEls = p.labelEls as Array<{
+      kind: string
+      el: HTMLButtonElement
+      nameEl?: HTMLSpanElement
+      continent?: { id: string; name: string; shared: boolean; total: number }
+      maxChildExtent?: number
+    }>
+    const meridian = labelEls.find(l => l.kind === 'continent' && l.continent?.name === 'Meridian')!
+    const shoals = labelEls.find(l => l.kind === 'continent' && l.continent?.name === 'Shoals')!
+    expect(meridian).toBeTruthy()
+    expect(shoals).toBeTruthy()
+    expect(meridian.nameEl?.childElementCount).toBe('Meridian'.length)
+    expect(meridian.el.textContent).toContain('Meridian')
+    expect(meridian.el.querySelector('.cl-counts')).toBeTruthy()
+    expect(shoals.el.classList.contains('islet')).toBe(true)
+    expect(shoals.nameEl?.childElementCount).toBe('Shoals'.length)
+
+    const labelWanted = p.labelWanted as (l: unknown, sel: boolean, town: ReadonlySet<string>) => boolean
+    const emptyTown = new Set<string>()
+    // World zoom (upp > TIER0): every continent — including 5-cell islets — is named.
+    p.view = { cx: 0, cz: 0, upp: 0.2 }
+    expect(labelWanted.call(page, meridian, false, emptyTown)).toBe(true)
+    expect(labelWanted.call(page, shoals, false, emptyTown)).toBe(true)
+
+    // Country zoom where Meridian spans >55% of the 1280px viewport (ext 22 / 0.03 = 733 > 704):
+    // Meridian hands over to its country names unless selected; Shoals (no countries) stays named.
+    p.view = { cx: 0, cz: 0, upp: 0.03 }
+    expect(labelWanted.call(page, meridian, false, emptyTown)).toBe(false)
+    expect(labelWanted.call(page, meridian, true, emptyTown)).toBe(true)
+    expect(labelWanted.call(page, shoals, false, emptyTown)).toBe(true)
   })
 })

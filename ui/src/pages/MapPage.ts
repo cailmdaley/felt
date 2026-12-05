@@ -39,7 +39,6 @@ import '../map/map.css'
 import {
   FLIGHT_MS,
   NAMES_ALL,
-  NAMES_PRIORITY,
   TIER0,
   TIER2,
   VIEW_DIRECTION,
@@ -183,6 +182,8 @@ const PLAIN_LABEL_POOL = 24
 const DISCARD_ARMED_MS = 4000
 /** A region is named from this many CSS px across until it spans the view. */
 const COUNTRY_NAMED = 120
+/** The letter spacing of a continent's name, in CSS px: its least, and its most when its land is wide. */
+const CONTINENT_SPREAD = [1.5, 8] as const
 /** The letter spacing of a country's name, in CSS px: its least, and its most when its land is wide. */
 const COUNTRY_SPREAD = [2, 6] as const
 /** Sets a region name's letters (one span each) `px` further apart than their tracking. */
@@ -636,14 +637,18 @@ interface LabelEntry {
   kind: 'continent' | 'area' | 'node' | 'plain'
   isIslet?: boolean
   el: HTMLButtonElement
+  /** For continents, the letter-spaced name span so counts stay tight beside it. */
+  nameEl?: HTMLSpanElement
   p: THREE.Vector3
   northP?: THREE.Vector3
+  /** Largest depth-1 country extent on a continent, for handover to country names. */
+  maxChildExtent?: number
   continent?: PlacedContinent
   area?: PlacedArea
   region?: PlacedRegion
   node?: PlacedCity
   plain?: PlacedPlainFiber
-  /** Measured width and height, at world zoom and zoomed in. */
+  /** Measured width and height, unselected and selected. */
   sizes: Array<[number, number] | undefined>
 }
 
@@ -3088,7 +3093,7 @@ export class MapPage {
     if (!p || !pinned) return null
     if (pinned.isContinent) {
       const l = this.labelEls.find(e => e.kind === 'continent' && e.continent?.id === pinned.id)
-      const at = l && (this.view.upp <= NAMES_PRIORITY && l.northP ? l.northP : l.p)
+      const at = l && (l.maxChildExtent && l.northP ? l.northP : l.p)
       if (at) return groundOf(at.x, at.y, at.z)
     }
     if (pinned.isPlainFiber) {
@@ -3414,6 +3419,14 @@ export class MapPage {
     this.labelsGen++
     if (!this.atlas) return
 
+    const maxChildByCont = new Map<string, number>()
+    for (const r of this.atlas.regions || []) {
+      if (r.depth === 1 && r.cells > 0) {
+        const prev = maxChildByCont.get(r.continent) ?? 0
+        if (r.extent > prev) maxChildByCont.set(r.continent, r.extent)
+      }
+    }
+
     for (const c of [...this.atlas.continents].sort((a, b) => b.total - a.total)) {
       const isIslet = c.total < 50
       const b = document.createElement('button')
@@ -3422,23 +3435,33 @@ export class MapPage {
       if (c.shared) {
         const mark = document.createElement('span')
         mark.className = 'shared-mark'
-        mark.textContent = '◈'
+        mark.setAttribute('aria-hidden', 'true')
+        mark.textContent = '❖'
         b.append(mark)
       }
-      b.append(c.name)
+      const nameEl = document.createElement('span')
+      nameEl.className = 'cl-name'
+      nameEl.replaceChildren(...[...c.name].map(ch => Object.assign(document.createElement('span'), { textContent: ch === ' ' ? '\u00a0' : ch })))
+      b.append(nameEl)
       const ask = c.fibers.filter(f => f.state === 'ask').length
       const review = c.fibers.filter(f => f.state === 'review').length
-      if (ask > 0) {
-        const askBadge = document.createElement('em')
-        askBadge.className = 'badge-ask'
-        askBadge.textContent = String(ask)
-        b.append(askBadge)
-      }
-      if (review > 0) {
-        const reviewBadge = document.createElement('em')
-        reviewBadge.className = 'badge-review'
-        reviewBadge.textContent = `◇ ${review}`
-        b.append(reviewBadge)
+      if (ask > 0 || review > 0) {
+        const counts = document.createElement('span')
+        counts.className = 'cl-counts'
+        counts.setAttribute('aria-hidden', 'true')
+        if (ask > 0) {
+          const askMark = document.createElement('span')
+          askMark.className = 'cl-count ask'
+          askMark.textContent = `◆${ask}`
+          counts.append(askMark)
+        }
+        if (review > 0) {
+          const reviewMark = document.createElement('span')
+          reviewMark.className = 'cl-count review'
+          reviewMark.textContent = `◇${review}`
+          counts.append(reviewMark)
+        }
+        b.append(counts)
       }
       const statParts = [`${formatCount(c.total)} fibers`]
       if (c.cities) statParts.push(`${c.cities} threads`)
@@ -3447,23 +3470,27 @@ export class MapPage {
       if (c.shared) statParts.push('Shared')
       b.setAttribute('aria-label', `${c.name}: ${statParts.join(', ')}`)
 
+      const contReg = this.regionById.get(c.id)
       const coreTiles = this.atlas.tiles.filter(t => t.continent === c.id && !t.isthmus)
-      const cx = coreTiles.length ? coreTiles.reduce((acc, t) => acc + t.x, 0) / coreTiles.length : c.x
-      const cz = coreTiles.length ? coreTiles.reduce((acc, t) => acc + t.z, 0) / coreTiles.length : c.z
+      const cx = contReg ? contReg.x : coreTiles.length ? coreTiles.reduce((acc, t) => acc + t.x, 0) / coreTiles.length : c.x
+      const cz = contReg ? contReg.z : coreTiles.length ? coreTiles.reduce((acc, t) => acc + t.z, 0) / coreTiles.length : c.z
       const minZ = coreTiles.length ? Math.min(...coreTiles.map(t => t.z)) : cz - c.rc
-      const cy = Math.min(1.2, c.peak * 0.45 + 0.6)
-      const worldZ = isIslet ? cz - (cz - minZ) * 0.18 : cz - (cz - minZ) * 0.45
+      const cy = this.terrainSampler ? Math.max(0.2, this.terrainSampler.sampleHeight(cx, cz)) : visH(contReg?.elevation || c.peak * 0.45)
       const northTiles = coreTiles.filter(t => t.z <= minZ + Math.max(2.5, (cz - minZ) * 0.32))
       const northAvgX = northTiles.length ? northTiles.reduce((acc, t) => acc + t.x, 0) / northTiles.length : cx
       const northX = cx * 0.65 + northAvgX * 0.35
       const northZ = minZ + Math.min(0.5, (cz - minZ) * 0.05)
+      const northY = this.terrainSampler ? Math.max(0.2, this.terrainSampler.sampleHeight(northX, northZ)) : cy
       this.addLabel({
         kind: 'continent',
         isIslet,
         el: b,
-        p: new THREE.Vector3(cx, cy, worldZ),
-        northP: new THREE.Vector3(northX, cy, northZ),
+        nameEl,
+        p: new THREE.Vector3(cx, cy + 0.1, cz),
+        northP: new THREE.Vector3(northX, northY + 0.15, northZ),
+        maxChildExtent: maxChildByCont.get(c.id) ?? 0,
         continent: c,
+        region: contReg,
         sizes: [],
       })
     }
@@ -3567,7 +3594,15 @@ export class MapPage {
     if (l.node && town.has(l.node.id) && this.matches(l.node)) return true
     const upp = this.view.upp
     const lens = this.lens
-    if (l.kind === 'continent') return upp > NAMES_ALL
+    if (l.kind === 'continent') {
+      if (lens?.type === 'search' && l.continent && lens.contIds.has(l.continent.id)) return true
+      if (upp > TIER0) return true
+      if (upp <= NAMES_ALL) return false
+      const ext = l.region?.extent ?? (l.continent ? l.continent.rc * 1.6 : 0)
+      const across = ext / upp
+      const hasCountries = (l.maxChildExtent ?? 0) / upp >= COUNTRY_NAMED
+      return across <= (hasCountries ? this.vp().w * 0.55 : this.vp().w)
+    }
     if (l.kind === 'area') {
       const reg = l.region
       const id = reg?.id ?? l.area?.id ?? ''
@@ -3625,7 +3660,6 @@ export class MapPage {
       ((l.kind === 'continent' && pinnedKey === `continent:${l.continent?.id}`) ||
         (l.kind === 'area' && pinnedKey === `district:${l.region?.id ?? l.area?.id}`) ||
         (l.kind === 'node' && pinnedKey === `thread:${l.node?.uid || l.node?.id}`))
-    const zoomedIn = this.view.upp <= NAMES_PRIORITY
     const pinnedReg = this.pinned?.isTile && this.pinned.id ? this.regionById.get(this.pinned.id) : undefined
     const town = new Set(pinnedReg && this.atlas ? threadsInRegion(this.atlas, pinnedReg).map(c => c.id) : [])
     const offsets: Record<LabelEntry['kind'], ReadonlyArray<[number, number]>> = {
@@ -3646,16 +3680,16 @@ export class MapPage {
       return
     }
     const slotOf = (l: LabelEntry, sel: boolean): 0 | 1 =>
-      (l.kind === 'continent' && zoomedIn) || (l.kind === 'node' && sel) ? 1 : 0
+      sel && (l.kind === 'node' || l.kind === 'continent') ? 1 : 0
     // Batch DOM writes before measuring unmeasured labels so layout flushes at most once.
     const toMeasure: Array<{ l: LabelEntry; slot: 0 | 1 }> = []
     for (const { l, sel, want } of order) {
-      if (l.kind === 'continent') l.el.classList.toggle('zoomed-in', zoomedIn)
       l.el.classList.toggle('selected', sel)
       l.el.tabIndex = -1
       const slot = slotOf(l, sel)
       if (want && !l.sizes[slot]) {
         if (l.kind === 'area') spreadLetters(l.el, COUNTRY_SPREAD[0])
+        else if (l.kind === 'continent' && l.nameEl) spreadLetters(l.nameEl, CONTINENT_SPREAD[0])
         l.el.style.display = ''
         toMeasure.push({ l, slot })
       } else {
@@ -3666,7 +3700,11 @@ export class MapPage {
 
     for (const { l, sel, want } of order) {
       if (!want) continue
-      const anchor = l.kind === 'continent' && zoomedIn && l.northP ? l.northP : l.p
+      const countriesShowing =
+        l.kind === 'continent' &&
+        Boolean(l.maxChildExtent) &&
+        (sel || (this.view.upp <= TIER0 && l.maxChildExtent! / this.view.upp >= COUNTRY_NAMED))
+      const anchor = countriesShowing && l.northP ? l.northP : l.p
       const v = anchor.clone().project(this.camera)
       if (v.z <= -1 || v.z >= 1) {
         l.el.style.display = 'none'
@@ -3675,12 +3713,14 @@ export class MapPage {
       const x0 = (v.x * 0.5 + 0.5) * width
       const y0 = (-v.y * 0.5 + 0.5) * height
       let [w, h] = l.sizes[slotOf(l, sel)]!
-      let spread = COUNTRY_SPREAD[0] as number
-      const regExtent = l.region?.extent ?? l.area?.extent ?? 0
-      if (l.kind === 'area' && regExtent > 0) {
-        // A region's name spreads its letters across half its land.
-        const gaps = Math.max(0, l.el.childElementCount - 1)
-        const [lo, hi] = COUNTRY_SPREAD
+      const spreadTarget = l.kind === 'area' ? l.el : l.kind === 'continent' ? l.nameEl : undefined
+      const spreadRange = l.kind === 'continent' ? CONTINENT_SPREAD : COUNTRY_SPREAD
+      let spread = spreadRange[0] as number
+      const regExtent = l.region?.extent ?? l.area?.extent ?? (l.continent ? l.continent.rc * 1.6 : 0)
+      if (spreadTarget && regExtent > 0) {
+        // A continent or region spreads its letters across half its land.
+        const gaps = Math.max(0, spreadTarget.childElementCount - 1)
+        const [lo, hi] = spreadRange
         if (gaps > 0) {
           spread = Math.min(hi, Math.max(lo, lo + ((0.5 * regExtent) / this.view.upp - w) / gaps))
           w += gaps * (spread - lo)
@@ -3698,7 +3738,12 @@ export class MapPage {
         // A label near the edge slides inside the visible map rather than vanish.
         const x = Math.min(Math.max(x0 + ox, bounds.x0 + 4 + w / 2), bounds.x1 - 4 - w / 2)
         const dx = x - x0
-        const y = l.kind === 'node' && dy > 0 ? y0 + dy + h : y0 + dy
+        const y =
+          l.kind === 'node' && dy > 0
+            ? y0 + dy + h
+            : l.kind === 'continent' && !countriesShowing
+              ? y0 + dy + h / 2
+              : y0 + dy
         const rect = { x0: x - w / 2, y0: y - h, x1: x + w / 2, y1: y }
         if (rect.x0 < bounds.x0 + 4 || rect.x1 > bounds.x1 - 4 || rect.y0 < bounds.y0 + 4 || rect.y1 > bounds.y1 - 4) continue
         if (occupied.some(r => rect.x0 - room < r.x1 + pad && rect.x1 + room + pad > r.x0 && rect.y0 < r.y1 + pad && rect.y1 + pad > r.y0)) continue
@@ -3712,7 +3757,7 @@ export class MapPage {
       }
       occupied.push({ ...placed, x0: placed.x0 - room, x1: placed.x1 + room })
       this.placedLabels.push({ rect: { x: placed.x0, y: placed.y0, w, h }, item: l })
-      if (l.kind === 'area') spreadLetters(l.el, spread)
+      if (spreadTarget) spreadLetters(spreadTarget, spread)
       l.el.style.display = ''
       l.el.tabIndex = 0
       l.el.style.left = `${(placed.x0 + placed.x1) / 2}px`
