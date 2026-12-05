@@ -410,6 +410,29 @@ func (f *deployFleet) startArgs(t *testing.T, name, host string, args []string, 
 	})
 	return cmd, logPath
 }
+
+// groupLives reports whether any process of group pgid is still running. A
+// zombie runs nothing, and whether it is reaped depends on the host's init
+// rather than on the deployer, so the group's zombies do not count: on Linux
+// they still answer kill(-pgid, 0) until something reaps them.
+func groupLives(t *testing.T, pgid int) bool {
+	t.Helper()
+	if syscall.Kill(-pgid, 0) == syscall.ESRCH {
+		return false
+	}
+	out, err := exec.Command("ps", "-A", "-o", "pgid=,stat=").Output()
+	if err != nil {
+		t.Fatalf("ps: %v", err)
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 2 && fields[0] == strconv.Itoa(pgid) && !strings.HasPrefix(fields[1], "Z") {
+			return true
+		}
+	}
+	return false
+}
+
 func fleetRead(path string) string { b, _ := os.ReadFile(path); return string(b) }
 func fleetTouch(t *testing.T, path string) {
 	t.Helper()
@@ -817,9 +840,7 @@ func TestDeployCleanupReapsAbandonedProcessGroups(t *testing.T) {
 				t.Fatalf("missing captured pgids: deployer=%d holder=%d", deployerPGID, holderPGID)
 			}
 			for name, pgid := range map[string]int{"deployer": deployerPGID, "holder": holderPGID} {
-				deployAwait(t, name+" process group gone", func() bool {
-					return syscall.Kill(-pgid, 0) == syscall.ESRCH
-				})
+				deployAwait(t, name+" process group gone", func() bool { return !groupLives(t, pgid) })
 			}
 		})
 	}

@@ -65,7 +65,10 @@ else
   cmd=(go test "$@")
 fi
 
-exec "$runtime" run --rm ${tty[@]+"${tty[@]}"} \
+# --init: an init as PID 1 reaps orphaned processes, as systemd does on the
+# runner. Without it `go test` is PID 1, orphans stay zombies, and tests that
+# wait for a killed process group to be gone wait forever.
+exec "$runtime" run --rm --init ${tty[@]+"${tty[@]}"} \
   -v "$repo":/src -w /src \
   -v "$cache":/cache -e GOMODCACHE=/cache/gomod -e GOCACHE=/cache/gobuild \
   "$image" "${cmd[@]}"
