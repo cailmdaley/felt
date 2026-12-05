@@ -158,9 +158,25 @@ export function registerChannelsBackJourneys(test) {
       await post.evaluate(el => el.scrollIntoView({ block: 'center' }))
       const item = await post.getAttribute('data-item')
       const postTop = () => post.evaluate(el => Math.round(el.getBoundingClientRect().top))
-      const beforeTop = await postTop()
+      // The stream lays out what came into sight (thumbnails fit their figures),
+      // which moves the post: it is left where it stands once still, and pressed
+      // there. A locator click would scroll an unsettled post to the stream's
+      // foot on its retry, so the post would not be where this measured it.
+      await post.evaluate(el => new Promise(done => {
+        let last = NaN, still = 0
+        const look = () => {
+          const top = el.getBoundingClientRect().top
+          still = top === last ? still + 1 : 0
+          last = top
+          if (still >= 3) done()
+          else requestAnimationFrame(look)
+        }
+        requestAnimationFrame(look)
+      }))
       const below = await page.evaluate(() => navigation.currentEntry.index)
-      await post.click()
+      const box = await post.boundingBox()
+      const beforeTop = Math.round(box.y)
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
       await page.locator('.ws-reader:not(.ws-dormant)').waitFor()
       for (let i = 0; i < 2; i++) {
         await page.keyboard.press('b')
@@ -334,8 +350,8 @@ export function registerTapestryFullScreenJourneys(test) {
     // A page taller than the screen, scrolled down: the way back stays on screen, and across a reload.
     const tall = async () => {
       const frame = await selected(page).locator('iframe').elementHandle().then(handle => handle.contentFrame())
-      await frame.evaluate(() => { document.body.style.minHeight = '400vh'; window.scrollTo(0, 1500) })
-      await page.waitForTimeout(300)
+      // Scrolled, and its scroll handled: scroll events run in the frame's next rendering step.
+      await frame.evaluate(() => { document.body.style.minHeight = '400vh'; window.scrollTo(0, 1500); return new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))) })
     }
     await tall()
     await shot('channels-full-scrolled')
@@ -386,7 +402,7 @@ export function registerPostTapestryJourneys(test) {
     const post = fiber => page.locator(`.kbn-ch-item[data-fiber="${fiber}"]`).last()
     await post('cmbx/foregrounds').locator('.kbn-ch-who').focus()
     await page.keyboard.press('t')
-    await page.waitForTimeout(200)
+    await page.locator('[aria-live="polite"]', { hasText: 'foregrounds has no tapestry' }).waitFor({ state: 'attached' })
     assert.equal(await page.locator('.ws-reader:not(.ws-dormant)').count(), 0, 'no tapestry, nothing opens')
     await post('cmbx/kappa-tsz').locator('.kbn-ch-who').focus()
     await page.keyboard.press('t')
