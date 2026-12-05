@@ -1,8 +1,10 @@
 package shuttlecli
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"runtime"
 	"sort"
 	"strings"
@@ -218,15 +220,22 @@ The daemon's boot quarantine can still hold an eligible fiber until
 }
 
 func (a *app) psCmd() *cobra.Command {
+	var host string
 	psCmd := &cobra.Command{
 		Use:   "ps",
-		Short: "Live tmux worker sessions",
-		Long:  "Prints one line per live shuttle tmux worker session (and the fiber it owns, when resolvable).",
-		Args:  cobra.NoArgs,
+		Short: "Live worker terminals",
+		Long: `Prints one line per live terminal Shuttle launched, and the fiber it works
+on when resolvable. Workers with no fiber are listed too: a capture's
+capture-<hex> and a resumed session's resume-<id>. shuttle kill <terminal>
+stops one.
+
+--host asks that host's daemon for its terminals instead of observing this
+host's.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			live, err := a.liveTerminalSessions()
+			live, err := a.psLiveTerminals(host)
 			if err != nil {
-				return fmt.Errorf("observing worker terminals: %w", err)
+				return err
 			}
 			if len(live) == 0 {
 				if a.json {
@@ -274,7 +283,39 @@ func (a *app) psCmd() *cobra.Command {
 			return nil
 		},
 	}
+	psCmd.Flags().StringVar(&host, "host", "", "List this host's worker terminals through its daemon")
 	return psCmd
+}
+
+// psLiveTerminals is this host's live worker terminals as observed here, or
+// those host's daemon lists when host is given.
+func (a *app) psLiveTerminals(host string) (map[string]bool, error) {
+	if host == "" {
+		live, err := a.liveTerminalSessions()
+		if err != nil {
+			return nil, fmt.Errorf("observing worker terminals: %w", err)
+		}
+		return live, nil
+	}
+	endpoint, err := a.daemonEndpoint("/api/v1/terminals?origin=" + url.QueryEscape(host))
+	if err != nil {
+		return nil, err
+	}
+	body, err := a.getDaemon(endpoint, daemonRoutedPostTimeout)
+	if err != nil {
+		return nil, fmt.Errorf("listing worker terminals on %s: %w", host, err)
+	}
+	var reply struct {
+		Terminals []string `json:"terminals"`
+	}
+	if err := json.Unmarshal(body, &reply); err != nil {
+		return nil, fmt.Errorf("parsing %s's worker terminals: %w", host, err)
+	}
+	live := make(map[string]bool, len(reply.Terminals))
+	for _, name := range reply.Terminals {
+		live[name] = true
+	}
+	return live, nil
 }
 
 // statusAgentRegistry is the registry status checks blocks against, or nil

@@ -336,7 +336,7 @@ func (r *rexTerminal) LiveWorkers() (map[string]bool, error) {
 		}
 		for name, binding := range bound {
 			for _, block := range blocks {
-				if block.BlockID == binding.BlockID && isShuttleTmuxSessionName(name) {
+				if block.BlockID == binding.BlockID && isLaunchedTerminalName(name) {
 					live[name] = true
 				}
 			}

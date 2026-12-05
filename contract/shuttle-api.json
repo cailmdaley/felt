@@ -73,6 +73,7 @@
         "POST /messages/files",
         "POST /inbox",
         "GET /state",
+        "GET /terminals",
         "GET /fibers",
         "GET /threads/{id}",
         "POST /project-dir/resolve",
@@ -1723,8 +1724,8 @@
     },
     "/kill": {
       "post": {
-        "summary": "Stop a fiber’s worker without changing its lifecycle.",
-        "description": "Hard-stops the owner’s live worker and tears down its runtime state, writing no verdict. Idempotent: a fiber with no tracked session returns killed=false with HTTP 200.",
+        "summary": "Stop a worker without changing its lifecycle.",
+        "description": "Hard-stops the owner’s live worker and tears down its runtime state, writing no verdict. The body names the worker by fiber_id, or by terminal for a worker with no fiber (a capture that never claimed one); a terminal Shuttle did not launch is never stopped. Idempotent: a worker that is not live returns killed=false with HTTP 200.",
         "tags": [
           "core"
         ],
@@ -1739,13 +1740,18 @@
                     "type": "string",
                     "description": "The constitution whose worker to stop: its UID or namespace path. /lifecycle calls this field fiber."
                   },
+                  "terminal": {
+                    "type": "string",
+                    "description": "Instead of fiber_id: a live worker terminal's name, as `shuttle ps` lists it (e.g. capture-1a2b3c4d). The name of a tracked fiber's worker gets the fiber kill's teardown."
+                  },
                   "origin": {
                     "type": "string",
                     "description": "Host id of the daemon that should answer; for a fiber or its files, its owner, as the composite row's origin carries it. Absent, empty, \"local\" or this daemon's own host id selects this daemon; any other value must name a remote this daemon knows (configured or discovered on the tailnet), and the request is forwarded there; an unknown name is refused with 400."
                   }
                 },
-                "required": [
-                  "fiber_id"
+                "anyOf": [
+                  {"required": ["fiber_id"]},
+                  {"required": ["terminal"]}
                 ]
               },
               "example": {
@@ -1757,7 +1763,7 @@
         },
         "responses": {
           "200": {
-            "description": "killed is true with the stopped session, or false when no worker was tracked.",
+            "description": "killed is true with the stopped session, or false when no worker was live. The response echoes fiber_id or terminal, whichever the request named.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1767,7 +1773,7 @@
             }
           },
           "400": {
-            "description": "fiber_id is missing or not a string, or origin names no known host.",
+            "description": "Neither fiber_id nor terminal is a string, or origin names no known host.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3361,9 +3367,12 @@
           "fiber_id": {
             "type": "string"
           },
+          "terminal": {
+            "type": "string"
+          },
           "killed": {
             "type": "boolean",
-            "description": "true when a live worker was stopped; false when none was tracked, which is not an error."
+            "description": "true when a live worker was stopped; false when none was live, which is not an error."
           },
           "session": {
             "type": "string",
@@ -3371,7 +3380,6 @@
           }
         },
         "required": [
-          "fiber_id",
           "killed"
         ]
       },
@@ -3379,6 +3387,9 @@
         "type": "object",
         "properties": {
           "fiber_id": {
+            "type": "string"
+          },
+          "terminal": {
             "type": "string"
           },
           "killed": {
@@ -3389,7 +3400,6 @@
           }
         },
         "required": [
-          "fiber_id",
           "killed",
           "error"
         ]

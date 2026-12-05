@@ -441,6 +441,16 @@ defmodule Shuttle.Terminal do
   end
 
   @doc """
+  Live terminals Shuttle launched (`Shuttle.Dispatcher.launched_session?/1`),
+  with or without a fiber: the inventory an operator lists and kills by name.
+  """
+  def list_launched(runner) do
+    with {:ok, names} <- list_all(runner) do
+      {:ok, Enum.filter(names, &Dispatcher.launched_session?/1)}
+    end
+  end
+
+  @doc """
   Union worker terminals with run-script processes. `{:partial, names}` when
   the terminals listed but the process scan failed: every name is live, but a
   live worker without a visible terminal may be missing.

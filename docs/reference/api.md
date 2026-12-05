@@ -50,7 +50,7 @@ The routing column names one of the patterns in [How a route is routed](#how-a-r
 | `POST /deliver` | owner-routed | Enqueue agent text in a fiber's inbox, then consume it (`consumed` reports the live action); a dormant or fresh launch obeys its gates. Human lines are recorded before typed paste or a From User launch. `message_id` deduplicates. See [inbox internals](../dev/inbox.md) |
 | `POST /messages` | host-addressed | Deliver a durable, idempotent text message to an exact `shuttle://HOST/HARNESS/NATIVE_ID` address |
 | `POST /lifecycle` | owner-routed | Invoke a named lifecycle action on a fiber — see [below](#lifecycle-actions) |
-| `POST /kill` | owner-routed | Hard-kill a fiber's live worker session; writes no lifecycle verdict |
+| `POST /kill` | owner-routed | Hard-kill a live worker; writes no lifecycle verdict. `{fiber_id, origin?}` names a fiber's worker; `{terminal, origin?}` names a worker terminal, for a worker with no fiber such as an unclaimed capture: a tracked worker's name gets the fiber kill's teardown, any other live terminal Shuttle launched is stopped through its terminal backend, and any other name answers `killed: false` |
 
 ### Version and boot
 
@@ -623,6 +623,7 @@ here" rather than as a missing file.
 | `POST /thread-signals/current` | owner-routed | Check a queued thread lifecycle notice against its owner — see [below](#post-apiv1thread-signalscurrent) |
 | `POST /messages/files` | host-addressed | Deliver a message with receiver-local attachment copies to an exact session address |
 | `GET /state` | local | Full local state: running workers, blocked and `pending_launch` rows, standing constitutions, boot quarantine, contract check and `poll_health` |
+| `GET /terminals` | host-addressed | Live terminals Shuttle launched on the `origin` host, fiberless ones included: `{host, terminals}`, sorted; 503 when the terminal backend cannot list them. `shuttle ps --host` reads it |
 | `GET /fibers` | local | Every fiber this daemon's stores expose |
 | `GET /threads/*id` | local, over cached owner feeds | A constitution's threads to every depth, for `shuttle threads` |
 | `POST /project-dir/resolve` | host-addressed | Validate `{path, origin?}` on the named host with `shuttle resolve-dir`; return `{path}` with the expanded absolute directory, or 422 for an invalid directory. Does not create or arm a fiber |

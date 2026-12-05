@@ -52,7 +52,7 @@ func (t *tmuxTerminal) LiveWorkers() (map[string]bool, error) {
 	result := map[string]bool{}
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		line = strings.TrimSpace(line)
-		if isShuttleTmuxSessionName(line) {
+		if isLaunchedTerminalName(line) {
 			result[line] = true
 		}
 	}

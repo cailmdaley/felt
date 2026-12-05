@@ -795,6 +795,20 @@ defmodule Shuttle.Poller do
   end
 
   @doc """
+  Stop a live worker terminal by its name, for a worker that may have no fiber
+  (a capture that never claimed one, a resumed session). A name a tracked
+  worker runs under goes through `kill_session/2`'s teardown; any other name
+  is stopped through the terminal backend when it is a live terminal Shuttle
+  launched (`Shuttle.Terminal.list_launched/1`), so a human's own terminal is
+  never touched. `{:ok, :no_session}` when no such terminal is live.
+  """
+  @spec kill_terminal(GenServer.server(), String.t()) ::
+          {:ok, String.t() | :no_session} | {:error, String.t()}
+  def kill_terminal(server \\ Shuttle.Env.server(__MODULE__), name) do
+    GenServer.call(server, {:kill_terminal, name}, dispatch_call_timeout_ms())
+  end
+
+  @doc """
   Spawn-without-constitution: launch a capture session (free-text prompt, no
   pre-existing fiber) in `work_dir`. See `Shuttle.Dispatcher.capture/2`.
 
@@ -1435,6 +1449,7 @@ defmodule Shuttle.Poller do
       {:claim_session, _, _, _} -> true
       {:migrate, _, _, _} -> true
       {:kill_session, _} -> true
+      {:kill_terminal, _} -> true
       {:capture, _, _} -> true
       :release_boot_quarantine -> true
       {:release_boot_quarantine, _} -> true
@@ -2422,6 +2437,26 @@ defmodule Shuttle.Poller do
   defp transition_call({:kill_session, fiber_id}, _from, state) do
     {reply, state} = stop_worker(state, fiber_id)
     {:reply, reply, state}
+  end
+
+  defp transition_call({:kill_terminal, name}, _from, state) do
+    case Enum.find(state.running, fn {_key, meta} -> meta.session == name end) do
+      {key, meta} ->
+        {reply, state} = stop_worker(state, fiber_address(meta), nil, key)
+        {:reply, reply, state}
+
+      nil ->
+        reply =
+          case Shuttle.Terminal.list_launched(state.runner) do
+            {:ok, names} ->
+              if name in names, do: stop_live_session(state, name, name), else: {:ok, :no_session}
+
+            {:error, :unknown} ->
+              {:error, "worker terminals could not be listed; #{name} was not stopped"}
+          end
+
+        {:reply, reply, state}
+    end
   end
 
   defp transition_call({:capture, _, _}, _from, %{reconciliation_hold: hold} = state)

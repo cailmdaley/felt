@@ -1,6 +1,7 @@
 package shuttlecli
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -64,6 +65,81 @@ func TestKillReportsNoWorkerAndRefusesAGuess(t *testing.T) {
 	}
 	if len(bodies.bodies) != 1 {
 		t.Fatalf("a guess reached the daemon: %v", bodies.bodies)
+	}
+}
+
+// A worker with no fiber is killed by its terminal name, on this host or,
+// with --host, on its own.
+func TestKillStopsAWorkerTerminalOnItsHost(t *testing.T) {
+	t.Parallel()
+	for host, flag := range map[string][]string{"hub": nil, "worker": {"--host", "worker"}} {
+		t.Run(host, func(t *testing.T) {
+			t.Parallel()
+			env := remoteLifecycleEnv(t)
+			handler, bodies, paths := recordingDaemon(t, `{"terminal":"capture-1a2b3c4d","killed":true,"session":"capture-1a2b3c4d"}`)
+			serveDaemon(t, env, handler)
+			out, err := runIn(t, env, "", append([]string{"kill", "capture-1a2b3c4d"}, flag...)...)
+			if err != nil || !strings.Contains(out, "killed capture-1a2b3c4d on "+host) {
+				t.Fatalf("%v: %s", err, out)
+			}
+			want := map[string]any{"terminal": "capture-1a2b3c4d", "origin": host}
+			if len(bodies.bodies) != 1 || (*paths)[0] != "/api/v1/kill" || !reflect.DeepEqual(bodies.bodies[0], want) {
+				t.Fatalf("sent %v %v", *paths, bodies.bodies)
+			}
+		})
+	}
+}
+
+func TestKillTerminalReportsNoneAndKeepsHostForTerminals(t *testing.T) {
+	t.Parallel()
+	env := remoteLifecycleEnv(t)
+	dir, storage := newStore(t)
+	seedFiber(t, storage, "work/reports", clearTestUID, "active", oneshot(), nil)
+	handler, bodies, _ := recordingDaemon(t, `{"terminal":"capture-1a2b3c4d","killed":false}`)
+	serveDaemon(t, env, handler)
+	if out, err := runIn(t, env, dir, "kill", "capture-1a2b3c4d"); err != nil || !strings.Contains(out, "not a live worker terminal on hub") {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if out, err := runIn(t, env, dir, "kill", "work/reports", "--host", "worker"); err == nil {
+		t.Fatalf("--host took a fiber: %s", out)
+	}
+	if len(bodies.bodies) != 1 {
+		t.Fatalf("sent %v", bodies.bodies)
+	}
+}
+
+// ps --host lists another host's worker terminals, fiberless ones included,
+// attributing those whose fiber this host's stores hold.
+func TestPsListsAnotherHostsWorkerTerminals(t *testing.T) {
+	t.Parallel()
+	env := remoteLifecycleEnv(t)
+	dir, storage := newStore(t)
+	seedFiber(t, storage, "work/reports", clearTestUID, "active", oneshot(), nil)
+	worker := shuttleTmuxSessionName("work/reports", clearTestUID)
+	var query string
+	serveDaemon(t, env, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/terminals" {
+			http.Error(w, "unexpected "+r.URL.String(), http.StatusNotFound)
+			return
+		}
+		query = r.URL.RawQuery
+		fmt.Fprintf(w, `{"host":"worker","terminals":["capture-1a2b3c4d",%q]}`, worker)
+	}))
+	out, err := runIn(t, env, dir, "ps", "--host", "worker", "--json")
+	if err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if query != "origin=worker" {
+		t.Fatalf("query %q", query)
+	}
+	want := `[{"session":"capture-1a2b3c4d"},{"fiber_id":"work/reports","session":"` + worker + `"}]`
+	var got, expected any
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	_ = json.Unmarshal([]byte(want), &expected)
+	if !reflect.DeepEqual(got, expected) {
+		t.Fatalf("ps --host = %s", out)
 	}
 }
 
@@ -184,5 +260,22 @@ func TestRemoteCaptureResolvesItsDirectoryFirst(t *testing.T) {
 				t.Fatalf("err %v, launched %v", err, captured.bodies)
 			}
 		})
+	}
+}
+
+// A capture's bound Rex block is a live worker terminal; a bound name Shuttle
+// never gives a worker is not.
+func TestRexListsAFiberlessCaptureAsALiveWorker(t *testing.T) {
+	t.Parallel()
+	env := testEnv(t)
+	writeRexBindings(t, env, map[string]rexBinding{
+		"capture-1a2b3c4d": {SessionID: "session:capture", BlockID: "block:capture", CreatedAt: "stamp"},
+		"notes":            {SessionID: "session:capture", BlockID: "block:notes", CreatedAt: "stamp"},
+	})
+	stubRex(t, env, `{"sessions":[{"session_id":"session:capture","label":"capture"}]}`, 0)
+	env.Set("REX_TEST_BLOCKS", `{"blocks":[{"block_id":"block:capture"},{"block_id":"block:notes"}]}`)
+	live, err := (&rexTerminal{a: newApp(env)}).LiveWorkers()
+	if err != nil || !reflect.DeepEqual(live, map[string]bool{"capture-1a2b3c4d": true}) {
+		t.Fatalf("live %v: %v", live, err)
 	}
 }

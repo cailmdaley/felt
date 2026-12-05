@@ -42,6 +42,8 @@ defmodule ShuttleWeb.Router do
     # Hard-kill a fiber's live worker (owner-routed). The kanban fires this when
     # a running card is dragged off the in-flight column; the column write follows.
     post("/kill", KillController, :create)
+    # Live worker terminals, fiberless ones included (owner-routed), for `shuttle ps --host`.
+    get("/terminals", TerminalsController, :index)
     # Open a worker or resumed session on the board's display. Remote Rex
     # workers are selected by their owner through the reveal route.
     post("/attach", AttachController, :create)

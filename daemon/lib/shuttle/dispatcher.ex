@@ -749,6 +749,17 @@ defmodule Shuttle.Dispatcher do
   @spec shuttle_session?(String.t()) :: boolean()
   def shuttle_session?(session_name), do: Shuttle.ULID.from_tmux(session_name) != nil
 
+  @launched_without_fiber ~r/\A(capture-[0-9a-f]{8}|resume-\S+)\z/
+
+  @doc """
+  Returns true for any terminal name Shuttle gives a worker it launches: a
+  fiber's worker (`shuttle_session?/1`), a capture's `capture-<8 hex>` and a
+  resumed session's `resume-<session id>` (`Shuttle.SessionResume`).
+  """
+  @spec launched_session?(String.t()) :: boolean()
+  def launched_session?(session_name),
+    do: shuttle_session?(session_name) or Regex.match?(@launched_without_fiber, session_name)
+
   # ── Internal ──
 
   defp fiber_leaf(fiber_id) do

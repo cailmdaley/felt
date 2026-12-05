@@ -85,3 +85,14 @@ func fiberUIDFromTmuxSession(sessionName string) string {
 func isShuttleTmuxSessionName(sessionName string) bool {
 	return fiberUIDFromTmuxSession(sessionName) != ""
 }
+
+// launchedWithoutFiber matches the names of the workers Shuttle launches with
+// no fiber: a capture's capture-<8 hex> and a resumed session's resume-<id>.
+var launchedWithoutFiber = regexp.MustCompile(`^(capture-[0-9a-f]{8}|resume-\S+)$`)
+
+// isLaunchedTerminalName reports whether a terminal name is one Shuttle gives
+// a worker it launches, with or without a fiber — the daemon's
+// Shuttle.Dispatcher.launched_session?/1.
+func isLaunchedTerminalName(name string) bool {
+	return isShuttleTmuxSessionName(name) || launchedWithoutFiber.MatchString(name)
+}

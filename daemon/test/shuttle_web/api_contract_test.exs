@@ -455,7 +455,45 @@ defmodule ShuttleWeb.ApiContractWorkerTest do
              request("/kill", %{fiber_id: id}, 200)
 
     assert %{"fiber_id" => ^id, "killed" => false} = request("/kill", %{fiber_id: id}, 200)
-    assert %{"error" => "fiber_id is required"} = request("/kill", %{}, 400)
+    assert %{"error" => "fiber_id or terminal is required"} = request("/kill", %{}, 400)
+  end
+
+  # A capture that never claimed a fiber is visible and killable by its
+  # terminal name; a tracked worker's name takes the fiber kill's teardown; a
+  # terminal Shuttle did not launch is never touched.
+  test "kill by terminal stops a fiberless capture, a fiber's worker, and nothing else", %{
+    root: root
+  } do
+    Env.put_app_env(:terminal_runner, Runner)
+    Store.add_tmux_session("notes")
+
+    %{"tmux_session" => capture} =
+      request("/capture", %{prompt: "Investigate", project_dir: root}, 200)
+
+    assert %{"terminals" => listed} = get(api_conn(), "/api/v1/terminals") |> json_response(200)
+    assert capture in listed and "notes" not in listed
+
+    assert %{"terminal" => ^capture, "killed" => true, "session" => ^capture} =
+             request("/kill", %{terminal: capture}, 200)
+
+    refute capture in Store.tmux_sessions()
+
+    assert %{"terminal" => ^capture, "killed" => false} =
+             request("/kill", %{terminal: capture}, 200)
+
+    assert %{"terminal" => "notes", "killed" => false} =
+             request("/kill", %{terminal: "notes"}, 200)
+
+    assert "notes" in Store.tmux_sessions()
+
+    id = "work/kill-terminal"
+    constitution(id)
+    %{"tmux_session" => worker} = request("/dispatch", %{fiber_id: id}, 200)
+
+    assert %{"terminal" => ^worker, "killed" => true} =
+             request("/kill", %{terminal: worker}, 200)
+
+    assert %{"fiber_id" => ^id, "killed" => false} = request("/kill", %{fiber_id: id}, 200)
   end
 
   test "composite validates populated owner rows and refuses during boot", %{poller: poller} do
