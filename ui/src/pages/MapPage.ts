@@ -148,6 +148,8 @@ const TOWN_UPP = 0.014
 /** How long a first press on Discard waits for the second. */
 const DISCARD_ARMED_MS = 4000
 /** Batches that lie on the ground or drift above it: they cast no shadow and raise no roof. */
+/** The longest orchestration road drawn, in L2 tiles. */
+const ROAD_MAX_TILES = 4
 const FLAT_ROLES = ['shallow', 'foam', 'road', 'river', 'smoke', 'lane', 'ao']
 export const TERRAIN_TIMEOUT_MS = 45_000
 const AUTO_LIGHT_MS = 60_000
@@ -2412,6 +2414,8 @@ export class MapPage {
     const placedBridges = new Set<string>()
     const placedBridgePts: WorldXZ[] = []
     for (const r of atlas.roads) {
+      // An orchestration road is a lane between neighbours; a long one would rule the land in straight lines.
+      if (!r.isthmus && r.points.length > ROAD_MAX_TILES) continue
       const c = this.contMap.get(r.continent)
       const cTo = r.toContinent ? this.contMap.get(r.toContinent) : undefined
       const label = r.isthmus
@@ -2427,8 +2431,8 @@ export class MapPage {
         citedBy: c?.citedBy || 0,
         shared: Boolean(c?.shared || cTo?.shared),
       }
-      const w = r.isthmus ? 0.105 : 0.078
-      this.emitRoadPath(r.points, w, 'road', 0, owner, 'l12', placedBridges, assetCtx, placedBridgePts)
+      const w = r.isthmus ? 0.105 : 0.045
+      this.emitRoadPath(r.points, w, 'road', 0, owner, r.isthmus ? 'l12' : 'l2_only', placedBridges, assetCtx, placedBridgePts)
     }
 
     buildRiparianFlora(assetCtx, this.terrainSampler, atlas, this.mountainField, placedBridgePts)

@@ -1295,7 +1295,8 @@ export function layout(
     for (const n of regionFibers) {
       if (n.state === 'closed') continue
       const p = n.parent ? byID.get(n.parent) : undefined
-      const from: Axial = p ? p.local : { q: 0, r: 0 }
+      if (!p) continue
+      const from: Axial = p.local
       if (key(from) === key(n.local) || !fine.has(key(from)) || !fine.has(key(n.local))) continue
       roads.push({
         continent: c.id,
