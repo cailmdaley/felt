@@ -4535,7 +4535,7 @@ export class MapPage {
     return true
   }
 
-  /** Whether anything that moves on its own is on screen: a boat, smoke, a lighthouse's beam or rings, the pin. Water lies calm at rest and flows whenever a frame draws. */
+  /** Whether anything that moves on its own is on screen: the pin, and from region zoom in a boat, smoke, a lighthouse's beam or rings. Water lies calm at rest and flows whenever a frame draws. */
   private ambientOnScreen(): boolean {
     const vp = this.vp()
     const on = (x: number, y: number, z: number): boolean => {
@@ -4543,6 +4543,8 @@ export class MapPage {
       return p.x >= 0 && p.x <= vp.w && p.y >= 0 && p.y <= vp.h
     }
     if (this.pinGroup?.visible && on(this.pinGroup.position.x, this.pinGroup.position.y, this.pinGroup.position.z)) return true
+    // At world zoom boats, smoke and a lighthouse are specks: they wait with the water
+    if (this.lodTier === 0) return false
     for (const b of this.boats) if (b.hull.mesh?.visible && on(b.hull.x, b.hull.y, b.hull.z)) return true
     for (const s of this.smokes) if (s.item.mesh?.visible && on(s.baseX, s.base, s.item.z)) return true
     for (const s of this.signals) {
