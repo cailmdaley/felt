@@ -481,8 +481,9 @@
   }
 }
 
-/* The Desk beside a thread (`/desk?f=…`): the column the thread's card stands in, a narrow list, and the thread's page
-   filling the rest. Where the two do not fit, the thread stands alone and the Desk waits behind it. */
+/* The Desk beside a thread (`/desk?f=…`): the column the thread's card stands in and the thread's page, one surface
+   on the thread's paper split by one hairline, the column's head as tall as the thread's bar and ruled with it. Where
+   the two do not fit, the thread stands alone and the Desk waits behind it. */
 .pg-desk .kbn-col[hidden], .pg-desk-thread[hidden] { display: none; }
 .pg-desk-divider { display: none; }
 .pg-desk-thread { min-width: 0; min-height: 0; outline: none; background: var(--ws-paper); }
@@ -491,13 +492,17 @@
 .pg-desk[data-split] > :is(.pg-desk-search, .pg-status) { display: none; }
 @media (min-width: 900px) {
   /* The Desk takes a third of the width until its divider is dragged (`--pg-rail`, DeskPage), never under 260px. */
-  .pg-desk[data-split] { display: grid; grid-template-columns: clamp(260px, var(--pg-rail, 33.33%), 60%) 1px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+  .pg-desk[data-split] { display: grid; grid-template-columns: clamp(260px, var(--pg-rail, 33.33%), 60%) 1px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); background: var(--ws-paper); }
   .pg-desk[data-split] > .pg-desk-divider { display: block; position: relative; z-index: 1; grid-column: 2; background: var(--ws-hairline); cursor: col-resize; touch-action: none; }
   .pg-desk[data-split] > .pg-desk-divider::after { content: ''; position: absolute; inset: 0 -4px; }
   .pg-desk[data-resizing] { cursor: col-resize; user-select: none; }
   .pg-desk[data-resizing] iframe { pointer-events: none; }
-  .pg-desk[data-split] > .kbn-desk { display: flex; flex-direction: column; min-height: 0; padding: 12px 10px 12px 12px; }
-  .pg-desk[data-split] .kbn-col { flex: 1 1 auto; max-height: none; }
+  .pg-desk[data-split] > .kbn-desk { display: flex; flex-direction: column; min-height: 0; padding: 0; }
+  .pg-desk[data-split] .kbn-col { flex: 1 1 auto; max-height: none; background: none; border: 0; border-radius: 0; box-shadow: none; }
+  .pg-desk[data-split] .kbn-col-head { box-sizing: border-box; height: 45px; padding: 0 12px 0 16px; border-bottom-color: var(--ws-hairline); }
+  .pg-desk[data-split] .kbn-col-title { font-size: var(--type-title); line-height: var(--leading-tight); }
+  .pg-desk[data-split] .kbn-col-title .kbn-cap { font-size: 1.4em; }
+  .pg-desk[data-split] .kbn-col-list { padding: 6px 10px 12px; }
   .pg-desk[data-split] > .pg-desk-thread { grid-column: 3; }
 }
 @media (max-width: 899px) {
