@@ -1267,7 +1267,11 @@ export function solveGroup(input: GroupInput): GroupSolve {
       }
     }
 
-    const coastWarp = (fbmRotated(x * 0.36 + seedOff, z * 0.36 - seedOff, compSeed + 17, 3) - 0.5) * 0.62 * warpMask
+    const cwX = x * 0.36 + seedOff
+    const cwZ = z * 0.36 - seedOff
+    const dwX = cwX + 0.38 * vnoise2(cwX * 0.85 + 5.3, cwZ * 0.85 - 3.1, compSeed + 53)
+    const dwZ = cwZ + 0.38 * vnoise2(cwX * 0.85 - 7.1, cwZ * 0.85 + 9.4, compSeed + 71)
+    const coastWarp = (fbmRotated(dwX, dwZ, compSeed + 17, 4) - 0.5) * 0.84 * warpMask
     land[u] = rawSd + coastWarp > 0 ? 1 : 0
   }
 
@@ -1626,7 +1630,7 @@ export function solveGroup(input: GroupInput): GroupSolve {
         if (r >= 0.82 && r <= 1.28) ringVals.push(h[u])
       }
       if (ringVals.length < 6) continue
-      const spillEst = quantile(ringVals, 0.2)
+      const spillEst = quantile(ringVals, 0.1)
       const scourDepth = 0.24 * clamp(params.lakeLevel, 0.3, 1.8)
       const bedTarget = Math.max(SEA_Y + 0.14, spillEst - scourDepth)
       for (let u = 0; u < V; u++) {

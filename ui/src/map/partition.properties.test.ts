@@ -362,6 +362,47 @@ function comparePartitions(
   }
 }
 
+describe('buildLandDisk structural invariants', () => {
+  it('buildLandDisk(n) is a prefix of buildLandDisk(n + k), connected, and deterministic', () => {
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 1, max: 600 }),
+        fc.integer({ min: 1, max: 400 }),
+        fc.string({ minLength: 1, maxLength: 32 }),
+        (n, k, uid) => {
+          const small = buildLandDisk(n, uid)
+          const again = buildLandDisk(n, uid)
+          const grown = buildLandDisk(n + k, uid)
+
+          // Deterministic
+          expect(again).toEqual(small)
+          expect(small.length).toBe(n)
+          expect(grown.length).toBe(n + k)
+          expect(small[0].q).toBe(0)
+          expect(small[0].r).toBe(0)
+
+          // Exact prefix: same (q, r, x, z) order and every prior adjacency edge preserved
+          for (let i = 0; i < n; i++) {
+            expect(grown[i].q).toBe(small[i].q)
+            expect(grown[i].r).toBe(small[i].r)
+            expect(grown[i].x).toBe(small[i].x)
+            expect(grown[i].z).toBe(small[i].z)
+            for (const nb of small[i].neighbors) {
+              expect(grown[i].neighbors).toContain(nb)
+            }
+          }
+
+          // Unique cells & single connected landmass at both sizes
+          expect(new Set(grown.map((c) => `${c.q},${c.r}`)).size).toBe(n + k)
+          expect(isConnected(small, Array.from({ length: n }, (_, i) => i))).toBe(true)
+          expect(isConnected(grown, Array.from({ length: n + k }, (_, i) => i))).toBe(true)
+        },
+      ),
+      { seed: 20261204, numRuns: 40 },
+    )
+  })
+})
+
 describe('partitionContinent structural invariants', () => {
   it('every region is non-empty, connected, nested in its parent, and regions >= 8 cells are within 15% of target', () => {
     fc.assert(

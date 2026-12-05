@@ -930,8 +930,8 @@ export function siteBuilding(world: AssetContext, n: PlacedCity): BuildingSite {
 /** Half the span over which a site's downhill direction is measured: about a footing's reach. */
 const SITE_GRADIENT_SPAN = 0.25
 
-/** Ground samples per side of a footprint: the terrain's triangles are about as wide as a citadel, so this catches the vertices inside it. */
-const GROUND_GRID = 5
+/** Ground samples per side of a footprint: dense enough to catch triangle vertices and stepped terrace edges on steep slopes. */
+const GROUND_GRID = 7
 
 /**
  * The ground under a footprint of half-size `half` centred at (x, z), in `ctx`'s
