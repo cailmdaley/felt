@@ -31,6 +31,7 @@ import {
   hash,
   key,
   unworld,
+  world,
 } from '../map/layout.js'
 import {
   DEFAULT_TERRAIN_PARAMS,
@@ -76,7 +77,6 @@ import {
   BEACON,
   beaconAlpha,
   FOOTPRINT,
-  PIN_RADIUS,
   PROP,
   SHADOW_EXTENT_MIN,
   WORK_HALO,
@@ -85,7 +85,6 @@ import { cityState, collectHosts, hostColor, mergeCompositeSnapshot } from '../m
 import {
   SEA_Y,
   buildDelaunayTerrain,
-  buildDrapedHexBorders,
   buildRiverWaterMesh,
   makeTerrainDetailTexture,
   type ErodedTerrainResult,
@@ -775,7 +774,6 @@ export class MapPage {
   private roads: RoadStamp[] = []
   private terrainMeshes: ErodedTerrainResult[] = []
   private riverWater: RiverWaterResult | null = null
-  private borderLines: THREE.LineSegments[] = []
   private worldGen = 0
   private lineageRenderedKey = ''
   private level3ByCont = new Map<string, MicroHex[]>()
@@ -795,7 +793,6 @@ export class MapPage {
   /** The labels the last frame placed, for the picker. */
   private placedLabels: PlacedLabel<LabelEntry>[] = []
   private terrainSampler: TerrainSampler | null = null
-  private pinGroup: THREE.Group | null = null
   private mountainField: MountainField | null = null
   private seaMesh: THREE.Mesh | null = null
 
@@ -2112,9 +2109,6 @@ export class MapPage {
     if (this.riverWater) {
       this.riverWater.mesh.visible = tierVisible(this.riverWater.mesh.userData.tier as RenderTier, upp)
     }
-    for (const bl of this.borderLines) {
-      bl.visible = tierVisible(bl.userData.tier as RenderTier, upp)
-    }
     this.syncReviewSignals()
     this.cameraViewKey = ''
     this.syncVisibleChunks()
@@ -2344,7 +2338,6 @@ export class MapPage {
     this.retire(this.worldRoot)
     this.worldRoot = this.stage()
     this.terrainMeshes = []
-    this.borderLines = []
     this.cameraViewKey = ''
     this.worldGen++
     this.lineageRenderedKey = ''
@@ -2408,47 +2401,8 @@ export class MapPage {
     this.riverWater = buildRiverWaterMesh(data.riverWater, this.textures!.river)
     this.worldRoot.add(this.riverWater.mesh)
 
-    for (const [verts, tier] of [
-      [data.borders.l0, 'l0'],
-      [data.borders.l1, 'l1_only'],
-      [data.borders.l2, 'l2_only'],
-    ] as const) {
-      const lines = buildDrapedHexBorders(verts)
-      lines.userData = { tier }
-      this.worldRoot.add(lines)
-      this.borderLines.push(lines)
-    }
-
     this.citersArcsGroup = new THREE.Group()
     this.worldRoot.add(this.citersArcsGroup)
-
-    this.pinGroup = new THREE.Group()
-    const pinInner = new THREE.Mesh(
-      new THREE.RingGeometry(0.64 * PIN_RADIUS, 0.84 * PIN_RADIUS, 36),
-      new THREE.MeshBasicMaterial({
-        color: '#ffd369',
-        transparent: true,
-        opacity: 0.95,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      }),
-    )
-    pinInner.rotation.x = -Math.PI / 2
-    const pinOuter = new THREE.Mesh(
-      new THREE.RingGeometry(0.87 * PIN_RADIUS, PIN_RADIUS, 36),
-      new THREE.MeshBasicMaterial({
-        color: '#fff2b8',
-        transparent: true,
-        opacity: 0.55,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      }),
-    )
-    pinOuter.rotation.x = -Math.PI / 2
-    this.pinGroup.add(pinInner, pinOuter)
-    this.pinGroup.userData = { inner: pinInner, outer: pinOuter }
-    this.pinGroup.visible = false
-    this.worldRoot.add(this.pinGroup)
 
     this.roads = data.roads
     this.boats = data.boats
@@ -2799,13 +2753,6 @@ export class MapPage {
         const mat = line.material as THREE.MeshBasicMaterial
         mat.color.set(p.lane)
         mat.opacity = this.lens ? 0.08 : this.night ? 0.5 : 0.48
-      }
-      for (const bl of this.borderLines) {
-        const mat = bl.material as THREE.LineBasicMaterial
-        mat.color.set(this.night ? '#9cc2d4' : '#1c3438')
-        // The hex seams stay faint beside the shader region borders.
-        const baseOp = bl.userData.tier === 'l0' ? 0.16 : this.night ? 0.035 : 0.07
-        mat.opacity = this.lens ? 0.04 : baseOp
       }
     }
 
@@ -4272,7 +4219,6 @@ export class MapPage {
     this.citersState = null
     this.citersReqSeq++
     this.drawerTab = 'thread'
-    if (this.pinGroup) this.pinGroup.visible = false
     this.updateLineageHighlight()
     this.updateCitersArcs()
     this.invalidate()
@@ -4359,7 +4305,7 @@ export class MapPage {
     this.renderSelection()
   }
 
-  /** Update the cover shader's lineage uniform around the currently selected fiber or region (no `level3` scan). */
+  /** Update the cover shader's lineage and selected-hex uniforms around the current selection. */
   private updateLineageHighlight(): void {
     if (!this.terrainMeshes.length) return
     const regionId =
@@ -4368,12 +4314,20 @@ export class MapPage {
         : this.pinned.isTile
           ? (this.pinned.id ?? '')
           : this.pinned.regionId || this.pinned.area
-    const nextKey = `${this.worldGen}:${regionId}`
+    const hexCenter =
+      this.pinned && !this.pinned.isContinent && !this.pinned.isTile
+        ? world(unworld({ x: this.pinned.x, z: this.pinned.z }, RADIUS * 0.5), RADIUS * 0.5)
+        : null
+    const hexKey = hexCenter ? `${hexCenter.x.toFixed(3)},${hexCenter.z.toFixed(3)}` : ''
+    const nextKey = `${this.worldGen}:${regionId}:${hexKey}`
     if (nextKey === this.lineageRenderedKey) return
     this.lineageRenderedKey = nextKey
 
     if (!regionId || !this.atlas) {
-      for (const tm of this.terrainMeshes) tm.cover.setLineage([])
+      for (const tm of this.terrainMeshes) {
+        tm.cover.setLineage([])
+        tm.cover.setSelectedHex(hexCenter)
+      }
       this.invalidate()
       return
     }
@@ -4385,6 +4339,7 @@ export class MapPage {
         if (entry) ancs.push({ pre: entry.pre, post: entry.post })
       }
       tm.cover.setLineage(ancs)
+      tm.cover.setSelectedHex(hexCenter)
     }
     this.invalidate()
   }
@@ -4682,10 +4637,6 @@ export class MapPage {
     }
     this.pinned = resolved.item
     this.pinnedPos = resolved.pos
-    if (this.pinGroup) {
-      this.pinGroup.position.set(resolved.pos.x, Math.max(SEA_Y + 0.08, resolved.pos.y) + 0.085 * PROP, resolved.pos.z)
-      this.pinGroup.visible = true
-    }
     this.updateLineageHighlight()
     if (worldRebuilt) {
       this.noteBody = null
@@ -4715,10 +4666,6 @@ export class MapPage {
       ('elevation' in item ? item.elevation : undefined) ??
       (this.terrainSampler ? this.terrainSampler.sampleHeight(px, pz) : 0.18)
     this.pinnedPos = { x: px, y: py, z: pz }
-    if (this.pinGroup) {
-      this.pinGroup.position.set(px, Math.max(SEA_Y + 0.08, py) + 0.085 * PROP, pz)
-      this.pinGroup.visible = true
-    }
     this.updateLineageHighlight()
     this.updateCitersArcs()
     this.invalidate()
@@ -5304,15 +5251,6 @@ export class MapPage {
       }
     }
 
-    if (this.pinGroup && this.pinGroup.visible) {
-      const pulse = 1 + Math.sin(t * 3.8) * 0.1
-      const inner = this.pinGroup.userData.inner as THREE.Mesh
-      const outer = this.pinGroup.userData.outer as THREE.Mesh
-      inner.scale.setScalar(pulse)
-      outer.scale.setScalar(1 + Math.sin(t * 3.8 - 0.7) * 0.18)
-      ;(outer.material as THREE.MeshBasicMaterial).opacity = 0.32 + 0.26 * (0.5 + 0.5 * Math.sin(t * 3.8))
-    }
-
     const labelsKey = [
       this.el.dataset.view,
       width,
@@ -5341,14 +5279,13 @@ export class MapPage {
     return true
   }
 
-  /** Whether anything that moves on its own is on screen: the pin, and from region zoom in a boat, smoke, a lighthouse's beam or rings. Water lies calm at rest and flows whenever a frame draws. */
+  /** Whether anything that moves on its own is on screen: from region zoom in, a boat, smoke, a lighthouse's beam or rings. Water lies calm at rest and flows whenever a frame draws. */
   private ambientOnScreen(): boolean {
     const vp = this.vp()
     const on = (x: number, y: number, z: number): boolean => {
       const p = groundToScreen(this.view, vp, groundOf(x, y, z))
       return p.x >= 0 && p.x <= vp.w && p.y >= 0 && p.y <= vp.h
     }
-    if (this.pinGroup?.visible && on(this.pinGroup.position.x, this.pinGroup.position.y, this.pinGroup.position.z)) return true
     // At world zoom boats, smoke and a lighthouse are specks: they wait with the water
     if (this.lodTier === 0) return false
     for (const b of this.boats) if (b.hull.mesh?.visible && on(b.hull.x, b.hull.y, b.hull.z)) return true

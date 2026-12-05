@@ -3,7 +3,7 @@ import * as THREE from 'three'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { settle } from '../board/testFixtures.js'
 import { mapTerrainFixture } from '../../harness/map-fixtures.js'
-import { layout, key } from './layout.js'
+import { layout, key, RADIUS, unworld, world } from './layout.js'
 import { MapPage } from '../pages/MapPage.js'
 
 function mountPageWithMockRenderer(): {
@@ -275,5 +275,53 @@ describe('MapPage render loop', () => {
         expect(reg.depth === 0 || reg.extent >= 44 * upp).toBe(true)
       }
     }
+  })
+
+  it('outlines only a selected fiber L3 hex in the cover shader and clears it on region/continent selection', () => {
+    const { page } = mountPageWithMockRenderer()
+    pages.push(page)
+
+    const atlas = layout(mapTerrainFixture())
+    const p = page as unknown as Record<string, unknown>
+    p.atlas = atlas
+    p.contMap = new Map(atlas.continents.map(c => [c.id, c]))
+    p.regionById = new Map((atlas.regions ?? []).map(r => [r.id, r]))
+
+    const regionById = new Map<string, { id: string; pre: number; post: number }>()
+    atlas.regions.forEach((r, i) => regionById.set(r.id, { id: r.id, pre: i + 1, post: i + 1 }))
+    const setLineage = vi.fn()
+    const setSelectedHex = vi.fn()
+    p.terrainMeshes = [{ cover: { regionById, setLineage, setSelectedHex } }]
+
+    const updateHighlight = p.updateLineageHighlight as () => void
+    // Two threads in the same area: switching between them moves the selected hex even though lineage is unchanged.
+    const byArea = new Map<string, typeof atlas.fibers>()
+    for (const f of atlas.fibers) {
+      const list = byArea.get(f.area) ?? []
+      list.push(f)
+      byArea.set(f.area, list)
+    }
+    const pair = [...byArea.values()].find(list => list.length >= 2)!
+    const [t1, t2] = pair
+    p.pinned = t1
+    updateHighlight.call(page)
+    expect(setSelectedHex).toHaveBeenLastCalledWith(world(unworld(t1, RADIUS * 0.5), RADIUS * 0.5))
+    expect(setLineage.mock.calls.at(-1)?.[0].length).toBeGreaterThan(0)
+
+    p.pinned = t2
+    updateHighlight.call(page)
+    expect(setSelectedHex).toHaveBeenLastCalledWith(world(unworld(t2, RADIUS * 0.5), RADIUS * 0.5))
+
+    // Selecting a region keeps lineage borders and clears the selected hex.
+    p.pinned = { isTile: true, id: t1.area, continent: t1.continent, continentName: t1.continent, areaName: t1.area, mass: 1, cities: 1, citedBy: 0, shared: false }
+    updateHighlight.call(page)
+    expect(setSelectedHex).toHaveBeenLastCalledWith(null)
+    expect(setLineage.mock.calls.at(-1)?.[0].length).toBeGreaterThan(0)
+
+    // Clearing selection clears both.
+    p.pinned = null
+    updateHighlight.call(page)
+    expect(setSelectedHex).toHaveBeenLastCalledWith(null)
+    expect(setLineage).toHaveBeenLastCalledWith([])
   })
 })

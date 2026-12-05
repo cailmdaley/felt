@@ -1,6 +1,6 @@
-// The world stage as data: land, water, borders, countryside, roads, harbours and
-// boats, computed from the terrain bundle with no DOM and no GPU, so it can be
-// built in a worker and sent to the page as arrays and plain objects.
+// The world stage as data: land, water, cover map, countryside, roads, harbours
+// and boats, computed from the terrain bundle with no DOM and no GPU, so it can
+// be built in a worker and sent to the page as arrays and plain objects.
 import {
   SITE_FOOTING_RADIUS,
   buildCountryside,
@@ -44,7 +44,6 @@ import { buildAlpineConiferBelts, classifyMountainField } from './mountains.js'
 import { FOOTPRINT, PROP, SITE_SLOPE } from './scale.js'
 import {
   SEA_Y,
-  hexBorderVerts,
   riverWaterArrays,
   terrainArrays,
   type RiverWaterArrays,
@@ -100,12 +99,6 @@ export interface WorldData {
   /** Land cover texture (region pre, border distance, building density) and per-region metadata textures. */
   coverMap: CoverMapData
   riverWater: RiverWaterArrays
-  /** Draped segment pairs: faint L1, L2 and L3 hex seams. */
-  borders: {
-    l0: Float32Array
-    l1: Float32Array
-    l2: Float32Array
-  }
   /** Plain-fiber building roof heights by fiber id, for screen-space picking and labels. */
   plainRoofs: Map<string, number>
   /** Countryside, isthmus roads and bridges, harbours and boats. */
@@ -253,12 +246,6 @@ export function computeWorld({ bundle, heightMode, params }: WorldInput, store: 
     return cover
   })
   const coverMap = assembleCoverMap(atlas, landmassCovers, tints)
-
-  const borders = {
-    l0: hexBorderVerts(atlas.level1, RADIUS * 2, p => world(nest(p)), sampler),
-    l1: hexBorderVerts(atlas.level2, RADIUS, p => world(p), sampler),
-    l2: hexBorderVerts(atlas.level3, RADIUS * 0.5, p => world(p, RADIUS * 0.5), sampler),
-  }
 
   const batcher = new Batcher(id => biomeOf(id, contMap))
   const boats: BoatEntry[] = []
@@ -454,7 +441,6 @@ export function computeWorld({ bundle, heightMode, params }: WorldInput, store: 
     terrain,
     coverMap,
     riverWater: riverWaterArrays(sampler),
-    borders,
     plainRoofs,
     ...seaLanes(atlas, contMap, ctx),
     batches: batcher.batches,
@@ -769,8 +755,8 @@ function seaLanes(atlas: AtlasLayout, contMap: ReadonlyMap<string, AtlasLayout['
   return { lane: lanePos.length ? { pos: new Float32Array(lanePos), uvs: new Float32Array(laneUvs) } : null }
 }
 
-/** The buffers of a world's arrays made for it alone: the terrain's, the cover map's, the rivers', the borders' and the lanes'. Patches and landmass covers stay with the store. */
-export function worldTransfer({ terrain, coverMap, riverWater, borders, lane }: WorldData): ArrayBuffer[] {
+/** The buffers of a world's arrays made for it alone: the terrain's, the cover map's, the rivers' and the lanes'. Patches and landmass covers stay with the store. */
+export function worldTransfer({ terrain, coverMap, riverWater, lane }: WorldData): ArrayBuffer[] {
   const arrays: ArrayBufferView[] = [
     ...Object.values(terrain).filter(ArrayBuffer.isView),
     ...(terrain.lake ? [terrain.lake.pos, terrain.lake.depths, terrain.lake.ownerIdx] : []),
@@ -779,7 +765,6 @@ export function worldTransfer({ terrain, coverMap, riverWater, borders, lane }: 
     coverMap.regionParents,
     riverWater.positions,
     riverWater.uvs,
-    ...Object.values(borders),
     ...(lane ? [lane.pos, lane.uvs] : []),
   ]
   return arrays.map(a => a.buffer as ArrayBuffer)

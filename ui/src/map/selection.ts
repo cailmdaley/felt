@@ -3,7 +3,6 @@
 // list names a fiber or a place by its real name and points at something a
 // tap opens; text that points at nothing is `more`, never a row.
 
-import { citerDoublings } from './tree.js'
 import type {
   AtlasLayout,
   CiterItem,
@@ -270,8 +269,7 @@ function placeCrumbs(continent: PlacedContinent, area?: PlacedArea): Crumb[] {
 function citersCrumb(count: number | undefined, req: CitersRequest): Crumb[] {
   if (!count || count <= 0) return []
   if (req.isDirectory) return [{ text: plural(count, 'citation'), citers: req }]
-  const k = citerDoublings(count)
-  return [{ text: `Cited by ${formatCount(count)} · ${plural(k, 'contour')}`, citers: req }]
+  return [{ text: `Cited by ${formatCount(count)}`, citers: req }]
 }
 
 function threadView(city: PlacedCity, atlas: AtlasLayout, ctx: SelectionContext): SelectionView {

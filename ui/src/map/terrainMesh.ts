@@ -1,5 +1,5 @@
 // Continuous Grid-Free Jittered-Delaunay Terrain Mesh, Coastal Bathymetry Apron,
-// Alpine Tarn Lake Mesh, Organic Drainage River Ribbon & Draped Hex Borders.
+// Alpine Tarn Lake Mesh & Organic Drainage River Ribbon.
 import * as THREE from 'three'
 import type { CoverMapData } from './coverMap.js'
 import { attachCoverShader, type CoverShaderController } from './coverShader.js'
@@ -7,7 +7,6 @@ import { SEA_Y, type TerrainPatch } from './geomorphology.js'
 import { RADIUS, biomeOf, key, unworld } from './layout.js'
 import { TERRAIN_CHUNK, compactChunkIndices, useFarTerrain, type TerrainChunk } from './lod.js'
 import type {
-  Axial,
   BiomeId,
   BiomePalette,
   FineTile,
@@ -18,14 +17,9 @@ import type {
   SchemePalette,
   TerrainSampler,
   TileOwner,
-  WorldXZ,
 } from './types.js'
 
 export { SEA_Y }
-
-const CORNER_ANGLES = Array.from({ length: 6 }, (_, k) => (k * Math.PI) / 3 - Math.PI / 6)
-const CORNER_COS = CORNER_ANGLES.map(Math.cos)
-const CORNER_SIN = CORNER_ANGLES.map(Math.sin)
 
 function hash2i(ix: number, iz: number): number {
   let h = (Math.imul(ix, 374761393) + Math.imul(iz, 668265263)) | 0
@@ -1247,61 +1241,4 @@ export function buildRiverWaterMesh(
   }
 
   return { mesh, updateColors }
-}
-
-/** A straight segment from (ax, az) to (bx, bz) laid on the eroded surface (or a lake's), `lift` above it, into `verts`. */
-function drape(verts: number[], sampler: TerrainSampler, ax: number, az: number, bx: number, bz: number, lift: number, steps = 4): void {
-  const groundY = (x: number, z: number): number => {
-    const y = sampler.sampleHeight(x, z)
-    const ly = sampler.lakeSurfaceY(x, z)
-    return ly !== null && ly > y ? ly : y
-  }
-  let prevX = ax
-  let prevZ = az
-  let prevY = groundY(ax, az)
-  for (let s = 1; s <= steps; s++) {
-    const f = s / steps
-    const cx = ax + (bx - ax) * f
-    const cz = az + (bz - az) * f
-    const cy = groundY(cx, cz)
-    if (prevY > SEA_Y + 0.02 || cy > SEA_Y + 0.02) {
-      verts.push(prevX, Math.max(SEA_Y + 0.02, prevY) + lift, prevZ, cx, Math.max(SEA_Y + 0.02, cy) + lift, cz)
-    }
-    prevX = cx
-    prevZ = cz
-    prevY = cy
-  }
-}
-
-/** Whisper-faint draped cartographic hex seams over segment pairs `verts`. */
-export function buildDrapedHexBorders(verts: Float32Array): THREE.LineSegments {
-  const geo = new THREE.BufferGeometry()
-  geo.setAttribute('position', new THREE.BufferAttribute(verts, 3))
-  return new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: '#1e3236', transparent: true, opacity: 0.09, depthWrite: false }))
-}
-
-/** Hex seams conforming smoothly to the eroded Delaunay surface, as segment pairs. */
-export function hexBorderVerts<T extends Axial>(
-  hexList: readonly T[],
-  hexRadius: number,
-  toWorld: (h: T) => WorldXZ,
-  sampler: TerrainSampler,
-): Float32Array {
-  const verts: number[] = []
-  const seen = new Set<string>()
-  for (const h of hexList) {
-    const c = toWorld(h)
-    for (let k = 0; k < 6; k++) {
-      const kn = (k + 1) % 6
-      const ax = c.x + hexRadius * CORNER_COS[k]
-      const az = c.z + hexRadius * CORNER_SIN[k]
-      const bx = c.x + hexRadius * CORNER_COS[kn]
-      const bz = c.z + hexRadius * CORNER_SIN[kn]
-      const ek = `${Math.round((ax + bx) * 20)},${Math.round((az + bz) * 20)}`
-      if (seen.has(ek)) continue
-      seen.add(ek)
-      drape(verts, sampler, ax, az, bx, bz, 0.022)
-    }
-  }
-  return new Float32Array(verts)
 }

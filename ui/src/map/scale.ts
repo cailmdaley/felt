@@ -46,9 +46,6 @@ export const FOOTPRINT = {
 export const WORK_HALO = 1.2
 export const ASK_HALO = 1.1
 
-/** The selection pin's outer radius. */
-export const PIN_RADIUS = 0.5
-
 /** Beacons: a screen-space mark on asking, review and working threads, so attention is findable from far out. */
 export const BEACON = {
   /** Diameter in CSS px. */

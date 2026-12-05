@@ -124,6 +124,8 @@ describe('coverMap and coverShader', () => {
     ctrl.setLighting(true, { type: 'shared', value: 'shared' }, '#4aa3a0', o => Boolean(o.shared))
     const sample = world.coverMap.regions.find(r => r.depth >= 1)!
     ctrl.setLineage([{ pre: sample.pre, post: sample.post }])
+    ctrl.setSelectedHex({ x: 1.5, z: -2.0 })
+    ctrl.setSelectedHex(null)
     ctrl.dispose()
     mat.dispose()
   })
