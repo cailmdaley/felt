@@ -468,13 +468,28 @@ export type ShapeCache = Map<string, { key: string; shape: ContinentShape }>
 
 /** An L3 cell's hex radius: half an L2 tile's, the grid land is partitioned on. */
 const L3 = RADIUS / 2
+/** Distance from an L3 hex centre to each of its six flat edges. */
+const L3_INRADIUS = (Math.sqrt(3) / 2) * L3
+/** Outward unit normals of the six L3 hex faces, parallel to `DIRECTIONS`. */
+const HEX_NORMALS: readonly WorldXZ[] = DIRECTIONS.map(([dq, dr]) => {
+  const w = world({ q: dq, r: dr }, 1)
+  const len = Math.hypot(w.x, w.z)
+  return { x: w.x / len, z: w.z / len }
+})
 /** A building's seed sits TOWN_STEP·√(elders + ½) from its town's middle: about one building per 1.2 units². */
 const TOWN_STEP = 0.62
 /** Buildings closer than this push apart. */
-const TOWN_GAP = 0.45
-const TOWN_STEPS = 10
+export const TOWN_GAP = 0.45
+const TOWN_MAX_STEPS = 48
 /** The longest orchestration road, in L2 tiles. */
 const ROAD_MAX_TILES = 4
+
+/** Minimum centre-to-centre building spacing in a seat of `cellCount` L3 cells holding `memberCount` buildings. */
+export function seatSpacing(cellCount: number, memberCount: number): number {
+  if (memberCount <= 1) return TOWN_GAP
+  const densityGap = 0.72 * Math.sqrt((Math.max(1, cellCount) * L3_CELL_AREA) / memberCount)
+  return Math.min(TOWN_GAP, densityGap)
+}
 
 /** A region (continent, country, county, or estate) as the land stage sees it; coordinates are the continent's own. */
 interface Region {
@@ -639,42 +654,54 @@ function shapeContinent(
   // Recurse at every depth (seats, hamlets < 2 cells, no subdivision < 8 cells).
   const part = partitionContinent(cells, dirNodes, siblings)
 
-  const clampIn = (idx: readonly number[], inside: ReadonlySet<string>, p: WorldXZ): WorldXZ => {
-    const h = unworld(p, L3)
-    if (inside.has(key(h))) {
-      const c0 = world(h, L3)
-      const dx = p.x - c0.x
-      const dz = p.z - c0.z
+  const clampIn = (idx: readonly number[], inside: ReadonlySet<string>, p: WorldXZ, borderMargin = 0): WorldXZ => {
+    let h = unworld(p, L3)
+    let x = p.x
+    let z = p.z
+    if (!inside.has(key(h))) {
+      let bestIdx = idx[0]
+      let bd = Infinity
+      for (const i of idx) {
+        const d = (cells[i].x - x) ** 2 + (cells[i].z - z) ** 2
+        if (d < bd) {
+          bd = d
+          bestIdx = i
+        }
+      }
+      h = land3[bestIdx]
+      const c0 = cells[bestIdx]
+      const dx = x - c0.x
+      const dz = z - c0.z
       const d = Math.hypot(dx, dz)
-      // Pull points off outer hex edges and triple vertices so adding the continent origin cannot flip unworld.
-      if (d <= L3 * 0.78) return p
-      const eps = 1e-3
-      if (
-        inside.has(key(unworld({ x: p.x + eps, z: p.z }, L3))) &&
-        inside.has(key(unworld({ x: p.x - eps, z: p.z }, L3))) &&
-        inside.has(key(unworld({ x: p.x, z: p.z + eps }, L3))) &&
-        inside.has(key(unworld({ x: p.x, z: p.z - eps }, L3)))
-      ) {
-        return p
-      }
-      const reach = L3 * 0.78
-      return { x: c0.x + (dx / d) * reach, z: c0.z + (dz / d) * reach }
+      if (d <= 1e-9) return { x: c0.x, z: c0.z }
+      const reach = Math.min(d, Math.max(0.01, L3_INRADIUS - borderMargin))
+      x = c0.x + (dx / d) * reach
+      z = c0.z + (dz / d) * reach
     }
-    let best = cells[idx[0]]
-    let bd = Infinity
-    for (const i of idx) {
-      const d = (cells[i].x - p.x) ** 2 + (cells[i].z - p.z) ** 2
-      if (d < bd) {
-        bd = d
-        best = cells[i]
+    const c0 = world(h, L3)
+    const margin = Math.min(borderMargin, L3_INRADIUS * 0.65)
+    const outerLimit = L3_INRADIUS - Math.max(margin, 1e-3)
+    let lx = x - c0.x
+    let lz = z - c0.z
+    for (let pass = 0; pass < 3; pass++) {
+      let clipped = false
+      for (let dIdx = 0; dIdx < 6; dIdx++) {
+        const [dq, dr] = DIRECTIONS[dIdx]
+        if (inside.has(key({ q: h.q + dq, r: h.r + dr }))) continue
+        const n = HEX_NORMALS[dIdx]
+        const proj = lx * n.x + lz * n.z
+        if (proj > outerLimit) {
+          const excess = proj - outerLimit
+          lx -= excess * n.x
+          lz -= excess * n.z
+          clipped = true
+        }
       }
+      if (!clipped) break
     }
-    const dx = p.x - best.x
-    const dz = p.z - best.z
-    const d = Math.hypot(dx, dz)
-    if (d <= 1e-9) return { x: best.x, z: best.z }
-    const reach = Math.min(d, L3 * 0.75)
-    return { x: best.x + (dx / d) * reach, z: best.z + (dz / d) * reach }
+    const res = { x: c0.x + lx, z: c0.z + lz }
+    if (inside.has(key(unworld(res, L3)))) return res
+    return { x: c0.x, z: c0.z }
   }
 
   const regions = new Map<string, Region>()
@@ -761,7 +788,8 @@ function shapeContinent(
     if (!members || members.length === 0) continue
     const seatIdx = r.seatCells.length > 0 ? r.seatCells : r.cells
     const inside = new Set(seatIdx.map(i => key(land3[i])))
-    const clamp = (p: WorldXZ): WorldXZ => clampIn(seatIdx, inside, p)
+    const gap = seatSpacing(seatIdx.length, members.length)
+    const clamp = (p: WorldXZ): WorldXZ => clampIn(seatIdx, inside, p, gap * 0.5)
     const centre = r.seatCentre
     const seatRad = Math.sqrt((seatIdx.length * L3_CELL_AREA) / Math.PI)
     const maxSeedR = 0.85 * seatRad
@@ -817,24 +845,28 @@ function shapeContinent(
       acc += h.arr.length
     }
 
-    // Repulsion spacing: 0.45 when the seat has room, gently scaled down only if a tiny seat is overpacked.
-    const densityGap = 0.85 * Math.sqrt((seatIdx.length * L3_CELL_AREA) / Math.max(1, ordered.length))
-    const gap = Math.min(TOWN_GAP, Math.max(0.22, densityGap))
+    // Repulsion spacing: 0.45 when the seat has room, scaled smoothly when a tiny seat is overpacked.
     const nPts = pts.length
+    const targetGap = gap * 1.002
 
     if (nPts > 1) {
       const useGrid = nPts > 36
-      const invGap = 1 / gap
-      for (let st = 0; st < TOWN_STEPS; st++) {
+      const invCell = 1 / (targetGap * 1.05)
+      const gxs = useGrid ? new Int32Array(nPts) : null
+      const gzs = useGrid ? new Int32Array(nPts) : null
+      for (let st = 0; st < TOWN_MAX_STEPS; st++) {
+        let maxOverlap = 0
         if (!useGrid) {
           for (let i = 0; i < nPts; i++) {
             for (let j = i + 1; j < nPts; j++) {
               const dx = pts[j].x - pts[i].x
               const dz = pts[j].z - pts[i].z
               const d = Math.hypot(dx, dz)
-              if (d >= gap) continue
+              if (d >= targetGap) continue
+              const overlap = targetGap - d
+              if (overlap > maxOverlap) maxOverlap = overlap
               const a = d > 1e-9 ? Math.atan2(dz, dx) : 2 * Math.PI * hashUid(`apart:${ordered[i].uid}:${ordered[j].uid}`)
-              const push = (gap - d) / 2
+              const push = overlap * 0.5
               pts[i] = { x: pts[i].x - Math.cos(a) * push, z: pts[i].z - Math.sin(a) * push }
               pts[j] = { x: pts[j].x + Math.cos(a) * push, z: pts[j].z + Math.sin(a) * push }
             }
@@ -842,16 +874,18 @@ function shapeContinent(
         } else {
           const grid = new Map<string, number[]>()
           for (let i = 0; i < nPts; i++) {
-            const gx = Math.floor(pts[i].x * invGap)
-            const gz = Math.floor(pts[i].z * invGap)
+            const gx = Math.floor(pts[i].x * invCell)
+            const gz = Math.floor(pts[i].z * invCell)
+            gxs![i] = gx
+            gzs![i] = gz
             const gk = `${gx},${gz}`
             let bucket = grid.get(gk)
             if (!bucket) grid.set(gk, (bucket = []))
             bucket.push(i)
           }
           for (let i = 0; i < nPts; i++) {
-            const gx = Math.floor(pts[i].x * invGap)
-            const gz = Math.floor(pts[i].z * invGap)
+            const gx = gxs![i]
+            const gz = gzs![i]
             for (let ox = -1; ox <= 1; ox++) {
               for (let oz = -1; oz <= 1; oz++) {
                 const bucket = grid.get(`${gx + ox},${gz + oz}`)
@@ -862,9 +896,11 @@ function shapeContinent(
                   const dx = pts[j].x - pts[i].x
                   const dz = pts[j].z - pts[i].z
                   const d = Math.hypot(dx, dz)
-                  if (d >= gap) continue
+                  if (d >= targetGap) continue
+                  const overlap = targetGap - d
+                  if (overlap > maxOverlap) maxOverlap = overlap
                   const a = d > 1e-9 ? Math.atan2(dz, dx) : 2 * Math.PI * hashUid(`apart:${ordered[i].uid}:${ordered[j].uid}`)
-                  const push = (gap - d) / 2
+                  const push = overlap * 0.5
                   pts[i] = { x: pts[i].x - Math.cos(a) * push, z: pts[i].z - Math.sin(a) * push }
                   pts[j] = { x: pts[j].x + Math.cos(a) * push, z: pts[j].z + Math.sin(a) * push }
                 }
@@ -873,6 +909,80 @@ function shapeContinent(
           }
         }
         for (let i = 0; i < nPts; i++) pts[i] = clamp(pts[i])
+        if (maxOverlap < 1e-4) break
+      }
+
+      // If a pinched or collinear seat wedged two buildings closer than `gap`, relocate the younger one to the roomiest spot in the seat and finish relaxing.
+      const findClosestPair = (): { i: number; j: number; d: number } | null => {
+        let bestI = -1
+        let bestJ = -1
+        let bestD = gap - 1e-5
+        for (let i = 0; i < nPts; i++) {
+          for (let j = i + 1; j < nPts; j++) {
+            const d = Math.hypot(pts[j].x - pts[i].x, pts[j].z - pts[i].z)
+            if (d < bestD) {
+              bestD = d
+              bestI = i
+              bestJ = j
+            }
+          }
+        }
+        return bestI >= 0 ? { i: bestI, j: bestJ, d: bestD } : null
+      }
+
+      if (findClosestPair()) {
+        const candidates: WorldXZ[] = []
+        const ringR = Math.max(0.05, L3_INRADIUS - Math.min(gap * 0.5, L3_INRADIUS * 0.65))
+        for (const ci of seatIdx) {
+          const cc = cells[ci]
+          candidates.push(clamp(cc))
+          if (seatIdx.length <= 4) {
+            for (let k = 0; k < 6; k++) {
+              const ang = (k * Math.PI) / 3 + Math.PI / 6
+              candidates.push(clamp({ x: cc.x + Math.cos(ang) * ringR, z: cc.z + Math.sin(ang) * ringR }))
+            }
+          }
+        }
+        for (let reloc = 0; reloc < Math.min(nPts, 16); reloc++) {
+          const hit = findClosestPair()
+          if (!hit) break
+          const moveIdx = hit.j
+          let bestPt: WorldXZ | null = null
+          let bestClear = hit.d
+          for (const cand of candidates) {
+            let minD = Infinity
+            for (let k = 0; k < nPts; k++) {
+              if (k === moveIdx) continue
+              const d = Math.hypot(cand.x - pts[k].x, cand.z - pts[k].z)
+              if (d < minD) minD = d
+            }
+            if (minD > bestClear) {
+              bestClear = minD
+              bestPt = cand
+            }
+          }
+          if (!bestPt) break
+          pts[moveIdx] = bestPt
+          for (let st = 0; st < 16; st++) {
+            let maxOverlap = 0
+            for (let i = 0; i < nPts; i++) {
+              for (let j = i + 1; j < nPts; j++) {
+                const dx = pts[j].x - pts[i].x
+                const dz = pts[j].z - pts[i].z
+                const d = Math.hypot(dx, dz)
+                if (d >= targetGap) continue
+                const overlap = targetGap - d
+                if (overlap > maxOverlap) maxOverlap = overlap
+                const a = d > 1e-9 ? Math.atan2(dz, dx) : 2 * Math.PI * hashUid(`apart:${ordered[i].uid}:${ordered[j].uid}`)
+                const push = overlap * 0.5
+                pts[i] = { x: pts[i].x - Math.cos(a) * push, z: pts[i].z - Math.sin(a) * push }
+                pts[j] = { x: pts[j].x + Math.cos(a) * push, z: pts[j].z + Math.sin(a) * push }
+              }
+            }
+            for (let i = 0; i < nPts; i++) pts[i] = clamp(pts[i])
+            if (maxOverlap < 1e-4) break
+          }
+        }
       }
     }
 
@@ -1276,7 +1386,7 @@ export function layout(
     const { C, F, shape, blob, fine, local, isthmusLocal } = stateByCont.get(c.id)!
     const O = world(C, RADIUS * 2)
     const inputs = areasBy.get(c.id) ?? []
-    const countries = inputs.filter(a => a.id !== c.id && shape.regions.has(a.id))
+    const areaInputById = new Map(inputs.map(a => [a.id, a]))
 
     // Every tile and cell takes the owner most of its land shares; bridge land is the seat's.
     const ownerOf3 = new Map(shape.land3.map((m, i) => [key(m), shape.owner[i]]))
@@ -1296,25 +1406,31 @@ export function layout(
 
     const statsOf = (id: string, a?: AreaInput): RegionStats => {
       const r = shape.regions.get(id)!
+      const tn = tree.byId.get(id)
       const centreFine = parent(unworld(r.centre, L3))
       return {
         id,
-        citedBy: a?.citedBy ?? 0,
-        mass: a?.mass ?? 1,
+        citedBy: a?.citedBy ?? tn?.subtreeCiters ?? 0,
+        mass: a?.mass ?? tn?.mass ?? 1,
         maxDepth: a?.maxDepth ?? 0,
-        recentRatio: a?.recentRatio ?? c.recentRatio ?? 0,
+        recentRatio: a?.recentRatio ?? tn?.recentRatio ?? c.recentRatio ?? 0,
         decisionCount: a?.decisionCount ?? 0,
         coarse: r.cells.length / 16,
         anchor: parent(centreFine),
         centreFine,
       }
     }
-    const stats = new Map(countries.map(a => [a.id, statsOf(a.id, a)]))
+    const stats = new Map<string, RegionStats>()
+    for (const [rid, r] of shape.regions) {
+      if (rid === c.id || r.depth !== 1) continue
+      stats.set(rid, statsOf(rid, areaInputById.get(rid)))
+    }
+    const countryStats = [...stats.values()]
     const seat = statsOf(c.id)
-    seat.mass = Math.max(1, c.total - countries.reduce((acc, a) => acc + a.mass, 0))
-    seat.citedBy = Math.max(0, (c.citedBy ?? 0) - countries.reduce((acc, a) => acc + (a.citedBy || 0), 0))
+    seat.mass = Math.max(1, c.total - countryStats.reduce((acc, a) => acc + a.mass, 0))
+    seat.citedBy = Math.max(0, (c.citedBy ?? 0) - countryStats.reduce((acc, a) => acc + a.citedBy, 0))
     seat.maxDepth = c.maxDepth ?? 0
-    seat.decisionCount = Math.max(0, (c.decisionCount ?? 0) - countries.reduce((acc, a) => acc + (a.decisionCount || 0), 0))
+    seat.decisionCount = Math.max(0, (c.decisionCount ?? 0) - countryStats.reduce((acc, a) => acc + a.decisionCount, 0))
     stats.set(c.id, seat)
     const regionList = [...stats.values()]
 
@@ -1334,7 +1450,7 @@ export function layout(
 
     for (const [k, p] of blob) {
       const absC = add(C, p)
-      const a = stats.get(coarseOwner.get(k)!)!
+      const a = stats.get(coarseOwner.get(k)!) ?? seat
       const coast = DIRECTIONS.some(([q, r]) => !globalCoarseOwner.has(key(add(absC, { q, r }))))
       const edge = Math.max(0, 1 - distance(p) / (c.rc + 1.5))
       let cellSignal: number
@@ -1392,7 +1508,7 @@ export function layout(
     const fineHeight = new Map<string, number>()
     for (const [k, s] of fine) {
       const ps = parent(s)
-      const a = stats.get(fineOwner.get(k)!)!
+      const a = stats.get(fineOwner.get(k)!) ?? seat
       const dAnchor = distance(s, a.centreFine)
       const W = world(s)
       let sum = 0
@@ -1493,7 +1609,7 @@ export function layout(
 
     // Level-1 coarse cells (LOD 0)
     for (const [k, p] of blob) {
-      const a = stats.get(coarseOwner.get(k)!)!
+      const a = stats.get(coarseOwner.get(k)!) ?? seat
       const abs = add(C, p)
       const wPos = world(nest(abs))
       const coast = DIRECTIONS.some(([q, r]) => !globalCoarseOwner.has(key(add(abs, { q, r }))))
@@ -1533,7 +1649,7 @@ export function layout(
       if (v === 0) height = Math.max(0.14, Math.min(height - 0.2, 0.45 + height * 0.22))
       else if (v === 1) height = Math.max(0.2, height - 0.1)
       const cp = parent(s)
-      const a = stats.get(fineOwner.get(k)!)!
+      const a = stats.get(fineOwner.get(k)!) ?? seat
       const tile: FineTile = {
         ...abs,
         ...world(abs),
@@ -1596,7 +1712,6 @@ export function layout(
 
     const elevationAt = (p: WorldXZ): number => fineHeight.get(key(parent(unworld(p, L3)))) ?? 0.5
     const seatCentre = shape.regions.get(c.id)!.centre
-    const areaInputById = new Map(inputs.map(a => [a.id, a]))
 
     // Emit every land-owning region at every depth (continent 0, country 1, county 2, estate 3+).
     const cityCountsByRegion = new Map<string, number>()

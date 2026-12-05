@@ -1046,5 +1046,82 @@ defmodule Shuttle.MapTerrainTest do
       # Missing id returns :not_found
       assert {:error, :not_found} = MapTerrain.citers("no/such/fiber", index: index)
     end
+
+    test "counts outside fibers citing only a directory's or continent's index fiber so badges and citers/2 agree on every directory",
+         %{tmp_dir: dir} do
+      store = Path.join(dir, "store")
+      felt = Path.join(store, ".felt")
+      File.mkdir_p!(felt)
+
+      # alpha (continent index) -> alpha/dir1 (dir index) -> alpha/dir1/leaf
+      # alpha/dir2/only-index cites ONLY alpha/dir1 (the directory index fiber, not any child).
+      # beta/b1 cites ONLY alpha (the continent index fiber, not any child).
+      # beta/b2 cites ONLY alpha/dir1 (outside alpha, citing only dir1's index).
+      write_fiber(felt, "alpha", "---\nname: Alpha\n---\nRoot index.\n")
+      write_fiber(felt, "alpha/dir1", "---\nname: Dir One\n---\nDir index.\n")
+      write_fiber(felt, "alpha/dir1/leaf", "---\nname: Leaf\n---\nChild of dir1.\n")
+      write_fiber(felt, "alpha/dir2/only-index", "---\nname: Only Index\n---\nSee [[alpha/dir1]].\n")
+      write_fiber(felt, "alpha/dir2/other", "---\nname: Other\n---\nPlain.\n")
+
+      write_fiber(felt, "beta/b1", "---\nname: Beta One\n---\nSee [[alpha]].\n")
+      write_fiber(felt, "beta/b2", "---\nname: Beta Two\n---\nSee [[alpha/dir1]].\n")
+
+      for n <- 3..5 do
+        write_fiber(felt, "beta/b#{n}", "---\nname: Beta #{n}\n---\nPlain.\n")
+      end
+
+      rows = [
+        fiber_row("alpha"),
+        fiber_row("alpha/dir1"),
+        fiber_row("alpha/dir1/leaf"),
+        fiber_row("alpha/dir2/only-index"),
+        fiber_row("alpha/dir2/other"),
+        fiber_row("beta/b1"),
+        fiber_row("beta/b2"),
+        fiber_row("beta/b3"),
+        fiber_row("beta/b4"),
+        fiber_row("beta/b5")
+      ]
+
+      Env.put_app_env(:map_terrain_rows, %{store => rows})
+
+      assert {:ok, terrain, index} =
+               MapTerrain.build_with_index(
+                 stores: [store],
+                 runner: CountingRunner,
+                 composite: {%{}, %{}},
+                 map_config: %{merge: %{}, display: %{}, seas: %{}, pins: %{}}
+               )
+
+      tree = terrain["tree"]
+      id_by_idx = rebuild_tree_ids(tree)
+      row_by_id = Map.new(Enum.with_index(tree), fn {row, idx} -> {id_by_idx[idx], row} end)
+
+      # alpha/dir1: cited by alpha/dir2/only-index and beta/b2 (both citing ONLY the index fiber) -> 2
+      assert Enum.at(row_by_id["alpha/dir1"], 4) == 2
+      assert Enum.at(row_by_id["alpha/dir1"], 9) == 2
+      assert Enum.find(terrain["areas"], &(&1["id"] == "alpha/dir1"))["citedBy"] == 2
+      assert {:ok, dir1_citers} = MapTerrain.citers("alpha/dir1", index: index)
+      assert dir1_citers["isDirectory"] == true
+      assert dir1_citers["total"] == 2
+      assert Enum.map(dir1_citers["citers"], & &1["id"]) |> Enum.sort() == ["alpha/dir2/only-index", "beta/b2"]
+
+      # alpha (continent): cited by beta/b1 (citing ONLY continent index) and beta/b2 (citing alpha/dir1) -> 2
+      assert Enum.at(row_by_id["alpha"], 4) == 1
+      assert Enum.at(row_by_id["alpha"], 9) == 2
+      assert Enum.find(terrain["continents"], &(&1["id"] == "alpha"))["citedBy"] == 2
+      assert {:ok, alpha_citers} = MapTerrain.citers("alpha", index: index)
+      assert alpha_citers["isDirectory"] == true
+      assert alpha_citers["total"] == 2
+      assert Enum.map(alpha_citers["citers"], & &1["id"]) |> Enum.sort() == ["beta/b1", "beta/b2"]
+
+      # Every directory in the tree must agree with citers/2.
+      for {id, row} <- row_by_id, length(row) == 10 do
+        badge = Enum.at(row, 9)
+        assert {:ok, res} = MapTerrain.citers(id, index: index)
+        assert res["total"] == badge, "directory #{id}: badge=#{badge}, citers total=#{res["total"]}"
+        assert length(res["citers"]) == badge
+      end
+    end
   end
 end

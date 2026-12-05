@@ -2,6 +2,7 @@
 // boats, computed from the terrain bundle with no DOM and no GPU, so it can be
 // built in a worker and sent to the page as arrays and plain objects.
 import {
+  SITE_FOOTING_RADIUS,
   buildCountryside,
   buildHarborPier,
   buildPlainFiberStructure,
@@ -9,6 +10,7 @@ import {
   buildRiverBridge,
   buildSailboatsForLane,
   clearance,
+  dryWithin,
   footingReach,
   plainFiberForm,
   settle,
@@ -16,9 +18,22 @@ import {
 import { Batcher } from './batches.js'
 import { COUNTRY_TINTS, countryTints } from './country.js'
 import { groupInputs, makeTerrainSampler, solveGroup, type GroupInput, type GroupSolve, type TerrainPatch } from './geomorphology.js'
-import { DIRECTIONS, RADIUS, biomeOf, distance, key, layout, nest, unworld, world, type ShapeCache } from './layout.js'
+import {
+  DIRECTIONS,
+  RADIUS,
+  TOWN_GAP,
+  biomeOf,
+  distance,
+  key,
+  layout,
+  nest,
+  seatSpacing,
+  unworld,
+  world,
+  type ShapeCache,
+} from './layout.js'
 import { buildAlpineConiferBelts, computeMountainField } from './mountains.js'
-import { FOOTPRINT, PROP } from './scale.js'
+import { FOOTPRINT, PROP, SITE_SLOPE } from './scale.js'
 import {
   SEA_Y,
   hexBorderVerts,
@@ -43,6 +58,7 @@ import type {
   SampledRiverPath,
   TerrainBundle,
   TerrainParams,
+  TerrainSampler,
   TileOwner,
   WorldXZ,
 } from './types.js'
@@ -159,38 +175,7 @@ export function computeWorld({ bundle, heightMode, params }: WorldInput, store: 
   const rivers = solves.flatMap(s => s.rivers)
   const sampler = makeTerrainSampler(patches, rivers, tileMap)
 
-  const l3RegionAt = new Map(atlas.level3.map(m => [key(m), m.region ?? m.area]))
-  const l3CountryAt = new Map(atlas.level3.map(m => [key(m), m.area]))
-  for (const n of atlas.fibers) {
-    const k3 = key(unworld(n, RADIUS * 0.5))
-    const region = l3RegionAt.get(k3)
-    const country = l3CountryAt.get(k3)
-    const inOwn =
-      region !== undefined
-        ? (px: number, pz: number) => l3RegionAt.get(key(unworld({ x: px, z: pz }, RADIUS * 0.5))) === region
-        : country !== undefined
-          ? (px: number, pz: number) => l3CountryAt.get(key(unworld({ x: px, z: pz }, RADIUS * 0.5))) === country
-          : undefined
-    const at = settle(sampler, n.x, n.z, inOwn)
-    if (at.x !== n.x || at.z !== n.z) {
-      const abs = unworld(at)
-      const cont = contMap.get(n.continent)
-      Object.assign(n, at, abs, cont ? { local: { q: abs.q - cont.fq, r: abs.r - cont.fr } } : {})
-    }
-  }
-  for (const f of atlas.plainFibers) {
-    const k3 = key(unworld(f, RADIUS * 0.5))
-    const region = l3RegionAt.get(k3)
-    const inOwn =
-      region !== undefined
-        ? (px: number, pz: number) => l3RegionAt.get(key(unworld({ x: px, z: pz }, RADIUS * 0.5))) === region
-        : undefined
-    const at = settle(sampler, f.x, f.z, inOwn)
-    if (at.x !== f.x || at.z !== f.z) {
-      const abs = unworld(at)
-      Object.assign(f, at, abs)
-    }
-  }
+  settleBuildings(atlas, sampler, contMap)
   const heights = new Map(atlas.tiles.map(t => [key(t), sampler.sampleHeight(t.x, t.z)]))
 
   // Land belongs to a country, or to its continent where it is the continent's seat.
@@ -445,6 +430,123 @@ export function computeWorld({ bundle, heightMode, params }: WorldInput, store: 
     roads,
     boats,
     solveMs,
+  }
+}
+
+/**
+ * Settle every building (Shuttle threads and plain fibers) off water and steep
+ * slopes while staying inside its own region and keeping pairwise spacing from
+ * every other building.
+ */
+export function settleBuildings(
+  atlas: AtlasLayout,
+  sampler: TerrainSampler,
+  contMap: ReadonlyMap<string, AtlasLayout['continents'][number]> = new Map(atlas.continents.map(c => [c.id, c])),
+): void {
+  const l3Radius = RADIUS * 0.5
+  const l3RegionAt = new Map(atlas.level3.map(m => [key(m), m.region ?? m.area]))
+  const l3CountryAt = new Map(atlas.level3.map(m => [key(m), m.area]))
+
+  const seatCellCounts = new Map<string, number>()
+  for (const m of atlas.level3) {
+    const rid = m.region ?? m.area
+    seatCellCounts.set(rid, (seatCellCounts.get(rid) ?? 0) + 1)
+  }
+  const regionTotalCells = new Map(atlas.regions.map(r => [r.id, r.cells]))
+
+  type Entry = {
+    x: number
+    z: number
+    regionId: string
+    gap: number
+    gx: number
+    gz: number
+    city?: AtlasLayout['fibers'][number]
+    plain?: AtlasLayout['plainFibers'][number]
+  }
+
+  const entries: Entry[] = []
+  const regionMemberCounts = new Map<string, number>()
+  for (const n of atlas.fibers) {
+    const rid = n.regionId ?? l3RegionAt.get(key(unworld(n, l3Radius))) ?? n.area
+    regionMemberCounts.set(rid, (regionMemberCounts.get(rid) ?? 0) + 1)
+    entries.push({ x: n.x, z: n.z, regionId: rid, gap: TOWN_GAP, gx: 0, gz: 0, city: n })
+  }
+  for (const f of atlas.plainFibers) {
+    const rid = f.regionId ?? l3RegionAt.get(key(unworld(f, l3Radius))) ?? f.area
+    regionMemberCounts.set(rid, (regionMemberCounts.get(rid) ?? 0) + 1)
+    entries.push({ x: f.x, z: f.z, regionId: rid, gap: TOWN_GAP, gx: 0, gz: 0, plain: f })
+  }
+
+  const invCell = 1 / TOWN_GAP
+  const grid = new Map<string, number[]>()
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i]
+    const cells = seatCellCounts.get(e.regionId) ?? regionTotalCells.get(e.regionId) ?? 1
+    e.gap = seatSpacing(cells, regionMemberCounts.get(e.regionId) ?? 1)
+    e.gx = Math.floor(e.x * invCell)
+    e.gz = Math.floor(e.z * invCell)
+    const gk = `${e.gx},${e.gz}`
+    let bucket = grid.get(gk)
+    if (!bucket) grid.set(gk, (bucket = []))
+    bucket.push(i)
+  }
+
+  const tooClose = (idx: number, px: number, pz: number, myGap: number): boolean => {
+    const gx = Math.floor(px * invCell)
+    const gz = Math.floor(pz * invCell)
+    for (let ox = -1; ox <= 1; ox++) {
+      for (let oz = -1; oz <= 1; oz++) {
+        const bucket = grid.get(`${gx + ox},${gz + oz}`)
+        if (!bucket) continue
+        for (let bi = 0; bi < bucket.length; bi++) {
+          const j = bucket[bi]
+          if (j === idx) continue
+          const o = entries[j]
+          const minDist = (myGap + o.gap) * 0.5
+          if (Math.hypot(px - o.x, pz - o.z) < minDist) return true
+        }
+      }
+    }
+    return false
+  }
+
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i]
+    if (dryWithin(sampler, e.x, e.z, SITE_FOOTING_RADIUS) && sampler.sampleSlope(e.x, e.z) <= SITE_SLOPE) continue
+    const k3 = key(unworld(e, l3Radius))
+    const region = l3RegionAt.get(k3)
+    const country = l3CountryAt.get(k3)
+    const inOwn =
+      region !== undefined
+        ? (px: number, pz: number) => l3RegionAt.get(key(unworld({ x: px, z: pz }, l3Radius))) === region
+        : country !== undefined
+          ? (px: number, pz: number) => l3CountryAt.get(key(unworld({ x: px, z: pz }, l3Radius))) === country
+          : undefined
+    const at = settle(sampler, e.x, e.z, inOwn, (px, pz) => tooClose(i, px, pz, e.gap))
+    if (at.x === e.x && at.z === e.z) continue
+
+    const oldBucket = grid.get(`${e.gx},${e.gz}`)
+    if (oldBucket) {
+      const pos = oldBucket.indexOf(i)
+      if (pos !== -1) oldBucket.splice(pos, 1)
+    }
+    e.x = at.x
+    e.z = at.z
+    e.gx = Math.floor(e.x * invCell)
+    e.gz = Math.floor(e.z * invCell)
+    const nk = `${e.gx},${e.gz}`
+    let nb = grid.get(nk)
+    if (!nb) grid.set(nk, (nb = []))
+    nb.push(i)
+
+    const abs = unworld(at)
+    if (e.city) {
+      const cont = contMap.get(e.city.continent)
+      Object.assign(e.city, at, abs, cont ? { local: { q: abs.q - cont.fq, r: abs.r - cont.fr } } : {})
+    } else if (e.plain) {
+      Object.assign(e.plain, at, abs)
+    }
   }
 }
 

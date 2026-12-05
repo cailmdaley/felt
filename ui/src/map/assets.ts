@@ -668,13 +668,17 @@ export function dryWithin(ground: Pick<TerrainSampler, 'isInWater'>, x: number, 
   return true
 }
 
+/** The radius of a citadel's stepped footing, at any turn, in world units. */
+export const SITE_FOOTING_RADIUS = ((FOOTPRINT.citadel + 2 * STEP_OUT) * PROP + FOOTING.margin) * Math.SQRT2
+
 /**
  * Where a building placed at (x, z) stands: there, if the ground its largest
  * footing could cover is dry and no steeper than SITE_SLOPE; otherwise the spot
  * within SITE_REACH that is, nearest first; where no footing fits, as between
  * the arms of a river, the nearest spot whose own ground is dry. When
  * `inCountry` is given, only spots inside the building's own country are
- * considered; if none is dry within reach, the building stays at (x, z).
+ * considered; when `tooClose` is given, spots that crowd another building are
+ * skipped; if no better candidate passes, the building stays at (x, z).
  * Rivers and lakes are never moved for a building; the building moves to the
  * bank.
  */
@@ -683,15 +687,16 @@ export function settle(
   x: number,
   z: number,
   inCountry?: (x: number, z: number) => boolean,
+  tooClose?: (x: number, z: number) => boolean,
 ): WorldXZ {
-  // A citadel's stepped footing, at any turn
-  const r = ((FOOTPRINT.citadel + 2 * STEP_OUT) * PROP + FOOTING.margin) * Math.SQRT2
+  const r = SITE_FOOTING_RADIUS
   let best = { x, z }
   let bestScore = Infinity
   let bank: WorldXZ | null = null
   let bankScore = Infinity
   const consider = (px: number, pz: number, d: number): void => {
     if (inCountry && !inCountry(px, pz)) return
+    if (tooClose && tooClose(px, pz)) return
     const sc = d + 2 * Math.max(0, sampler.sampleSlope(px, pz) - SITE_SLOPE)
     if (sc < bestScore && dryWithin(sampler, px, pz, r)) {
       best = { x: px, z: pz }
@@ -702,12 +707,22 @@ export function settle(
     }
   }
   consider(x, z, 0)
-  for (let ring = 1; ring <= 6; ring++) {
-    const d = (ring / 6) * SITE_REACH
+  for (let ring = 1; ring <= 8; ring++) {
+    const d = (ring / 8) * SITE_REACH
     if (d >= bestScore) break
-    for (let k = 0; k < 12; k++) {
-      const a = (k * Math.PI) / 6 + ring * 0.26
+    for (let k = 0; k < 16; k++) {
+      const a = (k * Math.PI) / 8 + ring * 0.26
       consider(x + Math.cos(a) * d, z + Math.sin(a) * d, d)
+    }
+  }
+  if (tooClose && bestScore === Infinity) {
+    for (let ring = 9; ring <= 20; ring++) {
+      const d = (ring / 8) * SITE_REACH
+      if (d >= bestScore) break
+      for (let k = 0; k < 24; k++) {
+        const a = (k * Math.PI) / 12 + ring * 0.26
+        consider(x + Math.cos(a) * d, z + Math.sin(a) * d, d)
+      }
     }
   }
   return bestScore < Infinity ? best : (bank ?? best)

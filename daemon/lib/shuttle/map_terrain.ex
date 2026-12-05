@@ -1230,15 +1230,15 @@ defmodule Shuttle.MapTerrain do
                       link_acc
                   end
 
-                if lineal_pre?(src_node, dst_node) do
-                  link_acc
-                else
+                if external_citer?(src_node, dst_node) do
                   reverse_edges =
                     Map.update(link_acc.reverse_edges, target, [id], &[id | &1])
 
+                  start_dir = if(dst_node.is_directory, do: dst_node.id, else: dst_node.parent_id)
+
                   dir_citer_sets =
                     record_dir_citers(
-                      dst_node.parent_id,
+                      start_dir,
                       src_node,
                       id,
                       tree_nodes,
@@ -1259,6 +1259,8 @@ defmodule Shuttle.MapTerrain do
                       dir_citer_sets: dir_citer_sets,
                       tree_links: tree_links
                   }
+                else
+                  link_acc
                 end
             end
           end)
@@ -1654,16 +1656,18 @@ defmodule Shuttle.MapTerrain do
 
   defp lineal_pre?(a, b), do: in_subtree?(a, b) or in_subtree?(b, a)
 
+  defp external_citer?(src_node, scope_node), do: not lineal_pre?(src_node, scope_node)
+
   defp record_dir_citers(nil, _src_node, _src_id, _nodes, sets), do: sets
 
   defp record_dir_citers(dir_id, src_node, src_id, nodes, sets) do
     dir_node = Map.fetch!(nodes, dir_id)
 
-    if in_subtree?(src_node, dir_node) do
-      sets
-    else
+    if external_citer?(src_node, dir_node) do
       sets = Map.update(sets, dir_id, MapSet.new([src_id]), &MapSet.put(&1, src_id))
       record_dir_citers(dir_node.parent_id, src_node, src_id, nodes, sets)
+    else
+      sets
     end
   end
 
@@ -1763,10 +1767,10 @@ defmodule Shuttle.MapTerrain do
     |> Enum.reduce(acc, fn src_id, counts ->
       src_node = Map.fetch!(index.nodes, src_id)
 
-      if lineal_pre?(src_node, scope_node) do
-        counts
-      else
+      if external_citer?(src_node, scope_node) do
         Map.update(counts, src_id, 1, &(&1 + 1))
+      else
+        counts
       end
     end)
   end

@@ -519,6 +519,44 @@ describe('countries: every depth-1 directory owns its land', () => {
       }
     }
   })
+
+  it('handles depth-1 tree directories absent from bundle.areas (e.g. merged continents) across all height modes', () => {
+    // Models a map.json merge where tree root "unified" has depth-1 children "/part-a" and "/part-b"
+    // that are absent from bundle.areas (which lists leaf areas like "part-a/f1").
+    const merged: TerrainBundle = {
+      continents: [{ id: 'unified', name: 'Unified', kind: 'project', total: 10, cities: 0, citedBy: 6 }],
+      areas: [
+        { id: 'part-a/f1', name: 'F1', continent: 'unified', mass: 1, cities: 0, citedBy: 2 },
+        { id: 'part-b/f1', name: 'B1', continent: 'unified', mass: 1, cities: 0, citedBy: 1 },
+      ],
+      areaLinks: [],
+      domainLinks: [],
+      cities: [],
+      tree: [
+        [-1, 'unified', 'Unified', '', 0, '', 8, 0, 0, 6],
+        [0, '/part-a', 'Part A', '', 0, '', 8, 0, 0, 4],
+        [1, 'f1', 'F1', '01ARZ3NDEKTSV4RRFFQ69G5M01', 2, 'open', 1, 0.5, 20000],
+        [1, 'f2', 'F2', '01ARZ3NDEKTSV4RRFFQ69G5M02', 1, 'open', 1, 0.5, 20001],
+        [1, 'f3', 'F3', '01ARZ3NDEKTSV4RRFFQ69G5M03', 0, 'open', 1, 0.5, 20002],
+        [1, 'f4', 'F4', '01ARZ3NDEKTSV4RRFFQ69G5M04', 0, 'open', 1, 0.5, 20003],
+        [1, 'f5', 'F5', '01ARZ3NDEKTSV4RRFFQ69G5M05', 0, 'open', 1, 0.5, 20004],
+        [0, '/part-b', 'Part B', '', 0, '', 8, 0, 0, 2],
+        [7, 'f1', 'B1', '01ARZ3NDEKTSV4RRFFQ69G5M06', 1, 'open', 1, 0.4, 20005],
+        [7, 'f2', 'B2', '01ARZ3NDEKTSV4RRFFQ69G5M07', 0, 'open', 1, 0.4, 20006],
+        [7, 'f3', 'B3', '01ARZ3NDEKTSV4RRFFQ69G5M08', 0, 'open', 1, 0.4, 20007],
+        [7, 'f4', 'B4', '01ARZ3NDEKTSV4RRFFQ69G5M09', 0, 'open', 1, 0.4, 20008],
+        [7, 'f5', 'B5', '01ARZ3NDEKTSV4RRFFQ69G5M10', 0, 'open', 1, 0.4, 20009],
+      ],
+    }
+    for (const heightMode of ['citations', 'depth', 'recency'] as const) {
+      const atlas = layout(merged, { heightMode })
+      expect(atlas.regions.map(r => r.id)).toContain('part-a')
+      expect(atlas.regions.map(r => r.id)).toContain('part-b')
+      expect(atlas.plainFibers).toHaveLength(10)
+      for (const cell of atlas.cells) expect(Number.isFinite(cell.height)).toBe(true)
+      for (const tile of atlas.tiles) expect(Number.isFinite(tile.height)).toBe(true)
+    }
+  })
 })
 
 describe('cityState & composite snapshot merge', () => {
