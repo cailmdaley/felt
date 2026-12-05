@@ -1030,8 +1030,8 @@ html.map-page body {
 /* The selection's label, by day and by night. */
 .pg-map .area-label.selected {
   color: var(--country-ink);
-  text-decoration: underline 1.5px color-mix(in srgb, var(--map-gold) 80%, transparent);
-  text-underline-offset: 4px;
+  border-bottom: 1.5px solid color-mix(in srgb, var(--map-gold) 80%, transparent);
+  padding-bottom: 2px;
 }
 
 .pg-map .continent-label.selected,

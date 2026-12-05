@@ -3537,31 +3537,49 @@ export class MapPage {
       .map(l => ({ l, sel: isSelected(l) }))
       .map(x => ({ ...x, want: this.labelWanted(x.l, x.sel, town), rank: this.labelRank(x.l, x.sel) }))
       .sort((a, b) => a.rank - b.rank)
-    // Hide every label first: what is shown is decided against what is already placed.
-    for (const { l } of order) l.el.style.display = 'none'
     this.placedLabels = []
-    if (!this.visibleRect()) return
+    if (!this.visibleRect()) {
+      for (const { l } of order) l.el.style.display = 'none'
+      return
+    }
+    const slotOf = (l: LabelEntry): 0 | 1 => (l.kind === 'continent' && zoomedIn ? 1 : 0)
+    // Batch DOM writes before measuring unmeasured labels so layout flushes at most once.
+    const toMeasure: Array<{ l: LabelEntry; slot: 0 | 1 }> = []
     for (const { l, sel, want } of order) {
       if (l.kind === 'continent') l.el.classList.toggle('zoomed-in', zoomedIn)
       l.el.classList.toggle('selected', sel)
       l.el.tabIndex = -1
+      const slot = slotOf(l)
+      if (want && !l.sizes[slot]) {
+        if (l.kind === 'area') spreadLetters(l.el, COUNTRY_SPREAD[0])
+        l.el.style.display = ''
+        toMeasure.push({ l, slot })
+      } else {
+        l.el.style.display = 'none'
+      }
+    }
+    for (const { l, slot } of toMeasure) l.sizes[slot] = [l.el.offsetWidth, l.el.offsetHeight]
+
+    for (const { l, want } of order) {
       if (!want) continue
       const anchor = l.kind === 'continent' && zoomedIn && l.northP ? l.northP : l.p
       const v = anchor.clone().project(this.camera)
-      if (v.z <= -1 || v.z >= 1) continue
+      if (v.z <= -1 || v.z >= 1) {
+        l.el.style.display = 'none'
+        continue
+      }
       const x0 = (v.x * 0.5 + 0.5) * width
       const y0 = (-v.y * 0.5 + 0.5) * height
-      l.el.style.display = ''
-      const slot = zoomedIn ? 1 : 0
-      if (l.kind === 'area' && !l.sizes[slot]) spreadLetters(l.el, COUNTRY_SPREAD[0])
-      let [w, h] = (l.sizes[slot] ??= [l.el.offsetWidth, l.el.offsetHeight])
+      let [w, h] = l.sizes[slotOf(l)]!
+      let spread = COUNTRY_SPREAD[0] as number
       if (l.kind === 'area' && l.area) {
         // A country's name spreads its letters across half its land.
-        const gaps = (l.el.textContent ?? '').length + 1
+        const gaps = Math.max(0, l.el.childElementCount - 1)
         const [lo, hi] = COUNTRY_SPREAD
-        const spread = Math.min(hi, Math.max(lo, lo + ((0.5 * l.area.extent) / this.view.upp - w) / gaps))
-        spreadLetters(l.el, spread)
-        w += gaps * (spread - lo)
+        if (gaps > 0) {
+          spread = Math.min(hi, Math.max(lo, lo + ((0.5 * l.area.extent) / this.view.upp - w) / gaps))
+          w += gaps * (spread - lo)
+        }
       }
       // A word's width of clear ground either side, so two names never read as one.
       const room = l.kind === 'area' ? 2 * COUNTRY_SPREAD[1] : 0
@@ -3589,6 +3607,8 @@ export class MapPage {
       }
       occupied.push({ ...placed, x0: placed.x0 - room, x1: placed.x1 + room })
       this.placedLabels.push({ rect: { x: placed.x0, y: placed.y0, w, h }, item: l })
+      if (l.kind === 'area') spreadLetters(l.el, spread)
+      l.el.style.display = ''
       l.el.tabIndex = 0
       l.el.style.left = `${(placed.x0 + placed.x1) / 2}px`
       l.el.style.top = `${placed.y1}px`
