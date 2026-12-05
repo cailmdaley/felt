@@ -182,7 +182,9 @@ defmodule Shuttle.PreparedLaunchTest do
     assert File.read!(Path.join(root, "effects")) == "effect\n"
 
     # A human's forced start sees the worker gone, accepts that the run may
-    # repeat, clears the reservation and launches.
+    # repeat, clears the reservation and launches. Its worker waits on the
+    # effect gate again, so it is still running when its watcher first looks.
+    File.rm!(Path.join(root, "effect-go"))
     assert {:ok, ^session} = Poller.dispatch_fiber(restarted, id, force: true)
     assert_received :prepared_create
     refute match?({:ok, %{"dispatch" => ^facts}}, Terminal.LaunchAttempts.get(session))
