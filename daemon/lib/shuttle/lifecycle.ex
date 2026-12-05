@@ -12,6 +12,9 @@ defmodule Shuttle.Lifecycle do
   # A live worker with no hook event this soon after launch is still starting.
   @starting_ms 5 * 60_000
 
+  # How long a handed-off worker has to end its own terminal before the daemon does.
+  @handoff_grace_ms 30_000
+
   @doc """
   The Desk column: `drafts`, `in_flight`, `awaiting_review`,
   `orchestrator_review`, `tempered`, `discarded`, `resting` (a draft put down,
@@ -65,9 +68,28 @@ defmodule Shuttle.Lifecycle do
       dispatched > closed
   end
 
-  @doc "Whether the constitution's closure ends its live worker: closed, and not since relaunched."
-  def closure_ends_worker?(fiber),
-    do: fiber["status"] == "closed" and not launched_after_close?(fiber)
+  @doc """
+  Whether the constitution's current worker has exited by its own verb, so
+  the daemon ends a terminal that outlived it: closed and not since
+  relaunched, or handed off since its launch at least 30 seconds ago
+  (`:handoff_grace_ms`). The grace leaves the worker's own `shuttle handoff`
+  time to finish its receipt and close its terminal.
+  """
+  def exit_ends_worker?(fiber) do
+    (fiber["status"] == "closed" and not launched_after_close?(fiber)) or
+      handed_off_past_grace?(fiber)
+  end
+
+  defp handed_off_past_grace?(fiber) do
+    runtime = get_in(fiber, ["shuttle", "runtime"]) || %{}
+    handed = Shuttle.Poller.iso_to_unix_ms(runtime["handed_off_at"])
+    dispatched = Shuttle.Poller.iso_to_unix_ms(runtime["dispatched_at"])
+
+    runtime["thread_exit_verb"] == "handed off" and is_integer(handed) and
+      is_integer(dispatched) and handed >= dispatched and
+      System.os_time(:millisecond) - handed >=
+        Shuttle.Env.app(:handoff_grace_ms, @handoff_grace_ms)
+  end
 
   # An unmarked thread's review belongs to its orchestrator.
   defp orchestrator_reviews?(shuttle),

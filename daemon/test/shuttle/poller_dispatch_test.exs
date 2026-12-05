@@ -990,4 +990,59 @@ defmodule Shuttle.PollerDispatchTest do
              _ -> false
            end)
   end
+
+  test "a handed-off worker whose terminal outlived its handoff is stopped and succeeded" do
+    # shuttle-handoff-leaves-a-rex: on a host whose Rex sets no REX_SESSION the
+    # worker's `shuttle handoff` stamped the fiber but could not close its own
+    # terminal, and the daemon counted the live worker as running forever.
+    Env.put_app_env(:handoff_grace_ms, 0)
+    fiber_id = "tests/handoff-outlived"
+    MockRunner.set_fiber(fiber_id, make_fiber(fiber_id))
+    MockRunner.set_shuttle(fiber_id, oneshot_shuttle())
+
+    {:ok, poller} =
+      start_poller!(
+        name: :test_poller_handoff_outlived,
+        runner: MockRunner,
+        poll_interval_ms: 60_000,
+        felt_stores: [MockRunner.felt_root()]
+      )
+
+    sync_poll_cycle!(poller)
+
+    assert_eventually(fn ->
+      assert %{pid: watcher} = Poller.worker_status(poller, fiber_id)
+      assert is_pid(watcher)
+    end)
+
+    %{session: first} = Poller.worker_status(poller, fiber_id)
+    dispatched = MockRunner.fiber(fiber_id)
+    dispatched_at = get_in(dispatched, ["shuttle", "runtime", "dispatched_at"])
+
+    MockRunner.set_fiber(
+      fiber_id,
+      update_in(dispatched, ["shuttle", "runtime"], fn runtime ->
+        Map.merge(runtime, %{
+          "handed_off_at" => DateTime.to_iso8601(DateTime.utc_now()),
+          "thread_exit_verb" => "handed off"
+        })
+      end)
+    )
+
+    sync_poll_cycle!(poller)
+
+    assert Enum.any?(MockRunner.commands(), fn
+             {"tmux", ["kill-session", "-t", "=" <> ^first]} -> true
+             _ -> false
+           end)
+
+    sync_poll_cycle!(poller)
+
+    assert_eventually(fn ->
+      redispatched = MockRunner.fiber(fiber_id)
+      assert get_in(redispatched, ["shuttle", "runtime", "dispatched_at"]) != dispatched_at
+      assert %{pid: watcher} = Poller.worker_status(poller, fiber_id)
+      assert is_pid(watcher)
+    end)
+  end
 end

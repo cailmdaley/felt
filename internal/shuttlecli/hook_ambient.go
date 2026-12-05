@@ -60,11 +60,11 @@ func (a *app) ambientSessionContext(input eventHookInput, host string) string {
 				termFlags = append(termFlags, "--tmux-pane", shellQuoteArg(ref.NativePane))
 			}
 		}
-	} else if sid, bid := strings.TrimSpace(a.env.Getenv("REX_SESSION")), strings.TrimSpace(a.env.Getenv("REX_BLOCK")); sid != "" {
-		termFlags = append(termFlags, "--rex-session", shellQuoteArg(sid))
-		if bid != "" {
-			termFlags = append(termFlags, "--rex-block", shellQuoteArg(bid))
+	} else if bid := strings.TrimSpace(a.env.Getenv("REX_BLOCK")); bid != "" {
+		if sid := strings.TrimSpace(a.env.Getenv("REX_SESSION")); sid != "" {
+			termFlags = append(termFlags, "--rex-session", shellQuoteArg(sid))
 		}
+		termFlags = append(termFlags, "--rex-block", shellQuoteArg(bid))
 	}
 
 	var cmdParts []string

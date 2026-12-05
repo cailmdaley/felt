@@ -40,13 +40,10 @@ If your session cannot be identified, leave the task as an open draft.`,
 			tmux, _ := cmd.Flags().GetString("tmux-session")
 			pane := ""
 			if tmux == "" {
-				ref, refErr := a.currentTerminal()
-				// A human-born Rex terminal has native IDs but no worker binding.
-				// A damaged index must not hide those exact claim coordinates.
-				if refErr != nil && !(ref.Backend == "rex" && validRexRef(ref.NativeSession, ref.NativePane)) {
+				var refErr error
+				if tmux, pane, refErr = a.currentNativeTerminal(); refErr != nil {
 					return fmt.Errorf("cannot identify existing terminal conversation: %w; leave the task as a draft or supply --tmux-session", refErr)
 				}
-				tmux, pane = ref.NativeSession, ref.NativePane
 			}
 			payload := map[string]any{"tmux_session": tmux, "tmux_pane": pane, "agent": block.Agent}
 			if session == "" {

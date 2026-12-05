@@ -103,26 +103,28 @@ func (a *app) currentTerminalPane() string {
 	if a.env.Getenv("TMUX") != "" {
 		return a.env.Getenv("TMUX_PANE")
 	}
-	if validRexRef(a.env.Getenv("REX_SESSION"), a.env.Getenv("REX_BLOCK")) {
-		return a.env.Getenv("REX_BLOCK")
+	if bid := a.env.Getenv("REX_BLOCK"); validRexBlock(bid) {
+		return bid
 	}
 	return ""
 }
 
 // currentTerminal uses the live pane before inherited Rex context. A tmux
 // server forked from a Rex block can pass its REX_* variables to every pane.
-// Rex lookup reads the binding index only, so hooks never need a Rex process.
+// A Rex terminal is named by REX_BLOCK; Rex before 0.1.0-preview.23 also sets
+// REX_SESSION. The session comes from the binding index, so hooks never need a
+// Rex process; an unbound terminal carries REX_SESSION or no session.
 func (a *app) currentTerminal() (terminalRef, error) {
 	if a.env.Getenv("TMUX") != "" {
 		name, err := a.tmuxCurrentSession()
 		return terminalRef{Backend: "tmux", Name: name, NativeSession: name, NativePane: a.env.Getenv("TMUX_PANE")}, err
 	}
 	sid, bid := a.env.Getenv("REX_SESSION"), a.env.Getenv("REX_BLOCK")
-	if sid == "" || bid == "" {
+	if bid == "" {
 		return terminalRef{}, fmt.Errorf("this terminal is outside tmux and Rex")
 	}
 	ref := terminalRef{Backend: "rex", NativeSession: sid, NativePane: bid}
-	if !validRexRef(sid, bid) {
+	if !validRexBlock(bid) || sid != "" && !validRexSession(sid) {
 		return ref, fmt.Errorf("invalid Rex session or block reference")
 	}
 	doc, err := (&rexTerminal{a: a}).bindings()
@@ -130,13 +132,31 @@ func (a *app) currentTerminal() (terminalRef, error) {
 		return ref, err
 	}
 	for name, binding := range doc.Bindings {
-		if binding.SessionID == sid && binding.BlockID == bid {
+		if binding.BlockID == bid && (sid == "" || binding.SessionID == sid) {
 			if ref.Name != "" {
 				ref.Name = ""
 				return ref, fmt.Errorf("ambiguous Rex terminal binding")
 			}
-			ref.Name = name
+			ref.Name, ref.NativeSession = name, binding.SessionID
 		}
 	}
 	return ref, nil
+}
+
+// currentNativeTerminal is the existing terminal a claim or adoption records.
+// A human-born Rex terminal has native IDs but no worker binding, and a damaged
+// index must not hide them; one without REX_SESSION asks Rex for its session.
+func (a *app) currentNativeTerminal() (string, string, error) {
+	ref, err := a.currentTerminal()
+	if ref.Backend == "rex" && ref.NativeSession == "" && validRexBlock(ref.NativePane) {
+		sid, rexErr := (&rexTerminal{a: a}).sessionOfBlock(ref.NativePane)
+		if rexErr != nil {
+			return "", "", errors.Join(err, rexErr)
+		}
+		ref.NativeSession = sid
+	}
+	if err != nil && !(ref.Backend == "rex" && validRexRef(ref.NativeSession, ref.NativePane)) {
+		return "", "", err
+	}
+	return ref.NativeSession, ref.NativePane, nil
 }

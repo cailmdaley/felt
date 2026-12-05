@@ -153,10 +153,18 @@ defmodule Shuttle.Terminal.RexTest do
 
     receipt = RexBindings.pid_path(bid)
     File.mkdir_p!(Path.dirname(receipt))
-    File.write!(receipt, "#{pid}\n#{sid}\n#{bid}\n")
+    File.write!(receipt, "#{pid}\n#{bid}\n")
 
     for _ <- 1..60, do: assert(:present = Rex.probe(FakeRex, @name))
     assert FakeRex.calls() == []
+
+    # A run script started before the receipt dropped its session line, under
+    # a Rex that sets no REX_SESSION, left that line empty.
+    for session_line <- [sid, ""] do
+      File.write!(receipt, "#{pid}\n#{session_line}\n#{bid}\n")
+      assert :present = Rex.probe(FakeRex, @name)
+      assert FakeRex.calls() == []
+    end
 
     File.write!(receipt, "#{pid}\n#{sid}\nblock:replaced\n")
     assert :absent = Rex.probe(FakeRex, @name)
@@ -757,7 +765,10 @@ defmodule Shuttle.Terminal.RexTest do
     assert snippets.env =~ "export CODEX_HOME='/operator/codex'"
     assert snippets.env =~ "unset SHUTTLE_LISTEN"
     refute snippets.env =~ "SECRET_TOKEN"
-    assert snippets.submit_key =~ ~s(send-key -s "$REX_SESSION" -b "$REX_BLOCK" enter)
+
+    assert snippets.submit_key =~
+             ~s(send-key -s "${REX_SESSION:-$REX_BLOCK}" -b "$REX_BLOCK" enter)
+
     refute snippets.submit_key =~ "tmux"
   end
 
@@ -848,7 +859,9 @@ defmodule Shuttle.Terminal.RexTest do
     assert {:ok, %{"server" => "server-a", "map" => ^map_entry} = snap} = RexBindings.read()
 
     # A stale delete does not remove a changed entry.
-    assert :ok = RexBindings.delete_surface("map", Map.put(map_entry, "window_id", "window:other"))
+    assert :ok =
+             RexBindings.delete_surface("map", Map.put(map_entry, "window_id", "window:other"))
+
     assert {:ok, %{"map" => ^map_entry}} = RexBindings.read()
 
     # Prune keeps map when its session is live, removes it when gone.

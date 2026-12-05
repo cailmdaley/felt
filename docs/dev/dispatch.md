@@ -143,6 +143,13 @@ The operator-facing lifecycle is in [Lifecycle](../shuttle/lifecycle.md).
   the checkpoint instead of handing off. This is
   the contract, not a gap.
 
+  A worker's `handoff`, `close` and `rest` end its own terminal as their last
+  act. One that cannot (it says so on stderr and in its receipt) is ended by
+  the daemon: each poll stops a running worker whose constitution closed under
+  it, or whose worker-written handoff since its launch is 30 seconds old
+  (`Shuttle.Lifecycle.exit_ends_worker?/1`), and the next poll dispatches the
+  successor.
+
 ## Lifecycle writes
 
 Every lifecycle write that races polling is serialized with it.
@@ -200,6 +207,7 @@ Rex groups workers into one session per constitution family, with one window (ta
 The family is the topmost constitution ancestor in the fiber tree at launch, or the fiber itself when it has none; the root needs no live worker.
 The session label is the family's last two path segments.
 Tabs sort by fiber path and display each leaf, with `└ ` and em-space indentation for constitution levels below the root, plus ` @host` for remote viewers.
+A shell inside a Rex terminal knows its block from `REX_BLOCK` (Rex from 0.1.0-preview.23 sets no `REX_SESSION`); the CLI finds its worker by block in the binding, and asks Rex (`target.resolve`) for an unbound block's session.
 A daemon-written binding from worker name to session, window and block IDs is authoritative; only the block label retains the worker name for recovery. A resumed conversation's block is labelled with its fiber's leaf instead, and is recovered through its binding alone; its fiber comes from the session ledger, else from the fiber whose runtime last held the session.
 Rex's view holds what is in focus: `Shuttle.RexView` sweeps this host's Rex server every 30 seconds, and a worker, resumed conversation or viewer window that has stood behind its session's active window for 30 minutes leaves the view, unless its worker has raised an ask (a question, a harness prompt or a block) or is running a turn; a hidden one that raises an ask or starts a turn comes back. A worker waiting at its prompt, an idle resumed conversation and a viewer leave. Its block is detached (`session.detach_block`), so the window closes while the program runs on; the session stays, and a session whose windows have all left keeps its blocks. Opening the conversation (`c`, Open in Rex) puts the block back in a window of its own, through a placeholder window it is moved beside. A click puts a hidden worker's own window back the same way and selects it; it never starts a program. Stopping a hidden worker closes its block, and the family session with it when nothing else remains. Windows the daemon did not open, such as a human's shell, hark or Remote Control, are never touched.
 Launches and empty-session cleanup share a per-family lock.

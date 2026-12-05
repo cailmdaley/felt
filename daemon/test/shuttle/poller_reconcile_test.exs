@@ -233,7 +233,7 @@ defmodule Shuttle.PollerReconcileTest do
       fiber = MockRunner.fiber("tests/closed-reap")
 
       reap =
-        &Shuttle.Poller.SessionReconciliation.reap_closed_session(&1, fiber["id"], fiber, session)
+        &Shuttle.Poller.SessionReconciliation.reap_exited_session(&1, fiber["id"], fiber, session)
 
       state =
         Shuttle.Poller.SessionReconciliation.reconcile_orphaned_sessions(

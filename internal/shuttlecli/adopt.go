@@ -76,7 +76,7 @@ the poller cannot launch a duplicate worker.`,
 	cmd.Flags().StringVar(&opts.host, "host", "", "Owning host ID (defaults to this host)")
 	cmd.Flags().StringVar(&opts.agent, "agent", "", "Agent registry ID (defaults to the registry default)")
 	cmd.Flags().StringVar(&opts.sessionUUID, "session-uuid", "", "Native harness session UUID (defaults to current harness session)")
-	cmd.Flags().StringVar(&opts.rexSession, "rex-session", "", "Rex session reference (defaults to REX_SESSION)")
+	cmd.Flags().StringVar(&opts.rexSession, "rex-session", "", "Rex session reference (defaults to the session that holds the Rex block)")
 	cmd.Flags().StringVar(&opts.rexBlock, "rex-block", "", "Rex block reference (defaults to REX_BLOCK)")
 	cmd.Flags().StringVar(&opts.tmuxSession, "tmux-session", "", "Existing tmux session name (defaults to current tmux session)")
 	cmd.Flags().StringVar(&opts.tmuxPane, "tmux-pane", "", "Existing tmux pane ID (defaults to TMUX_PANE)")
@@ -331,28 +331,28 @@ func (a *app) runSessionAdopt(cmd *cobra.Command, args []string, opts adoptSessi
 }
 
 func (a *app) resolveAdoptTerminal(opts adoptSessionOptions) (string, string, error) {
-	if sid := strings.TrimSpace(opts.rexSession); sid != "" {
-		bid := strings.TrimSpace(opts.rexBlock)
+	sid, bid := strings.TrimSpace(opts.rexSession), strings.TrimSpace(opts.rexBlock)
+	if sid != "" {
 		if bid == "" && sid == strings.TrimSpace(a.env.Getenv("REX_SESSION")) {
 			bid = strings.TrimSpace(a.env.Getenv("REX_BLOCK"))
 		}
 		return sid, bid, nil
 	}
+	if validRexBlock(bid) {
+		sid, err := (&rexTerminal{a: a}).sessionOfBlock(bid)
+		return sid, bid, err
+	}
 	if ts := strings.TrimSpace(opts.tmuxSession); ts != "" {
 		return ts, strings.TrimSpace(opts.tmuxPane), nil
 	}
-	ref, refErr := a.currentTerminal()
-	// A human-born Rex terminal has native IDs but no worker binding.
-	if refErr != nil && !(ref.Backend == "rex" && validRexRef(ref.NativeSession, ref.NativePane)) {
-		return "", "", fmt.Errorf("cannot identify existing terminal conversation: %w; pass --rex-session/--rex-block or --tmux-session", refErr)
+	session, pane, err := a.currentNativeTerminal()
+	if err != nil {
+		return "", "", fmt.Errorf("cannot identify existing terminal conversation: %w; pass --rex-block or --tmux-session", err)
 	}
-	pane := ref.NativePane
-	if opts.rexBlock != "" {
-		pane = strings.TrimSpace(opts.rexBlock)
-	} else if opts.tmuxPane != "" {
+	if opts.tmuxPane != "" {
 		pane = strings.TrimSpace(opts.tmuxPane)
 	}
-	return ref.NativeSession, pane, nil
+	return session, pane, nil
 }
 
 func (a *app) createAdoptFiber(st *felt.Storage, slugArg, title string) (*felt.Felt, error) {

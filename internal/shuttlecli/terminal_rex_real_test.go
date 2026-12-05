@@ -123,6 +123,16 @@ func TestRexTerminalRealIsolatedServer(t *testing.T) {
 	if err != nil || ref.Name != name || ref.NativeSession != sid || ref.NativePane != bid {
 		t.Fatalf("ref %+v: %v", ref, err)
 	}
+	// Rex from 0.1.0-preview.23 sets no REX_SESSION: the block alone finds the
+	// bound worker, and Rex itself resolves the block's session.
+	env.Set("REX_SESSION", "")
+	if ref, err := r.a.currentTerminal(); err != nil || ref.Name != name || ref.NativeSession != sid {
+		t.Fatalf("block-only ref %+v: %v", ref, err)
+	}
+	if got, err := r.sessionOfBlock(bid); got != sid || err != nil {
+		t.Fatalf("session of block %q: %v", got, err)
+	}
+	env.Set("REX_SESSION", sid)
 	// The daemon has taken the worker out of view beside a family sibling's
 	// window: its block is detached, and Rex lists it without a window.
 	sibling := `{"window_label":"sibling","focus":false,"layout":{"block":{"flavor":"com.superlogical.terminal.shell","options":{"shell":"none","command":["sleep","120"]}}}}`

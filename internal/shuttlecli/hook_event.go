@@ -445,7 +445,7 @@ func (a *app) tmuxSessionOf(harness, id string) string {
 		}
 		return row.Tmux
 	}
-	if a.env.Getenv("TMUX") != "" || a.env.Getenv("REX_SESSION") != "" || a.env.Getenv("REX_BLOCK") != "" {
+	if a.env.Getenv("TMUX") != "" || a.env.Getenv("REX_BLOCK") != "" {
 		ref, err := a.currentTerminal()
 		if err != nil {
 			return ""

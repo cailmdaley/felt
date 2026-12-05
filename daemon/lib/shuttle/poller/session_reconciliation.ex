@@ -6,9 +6,9 @@ defmodule Shuttle.Poller.SessionReconciliation do
   re-adopts them at boot (`adopt_orphans/1`) and on every poll
   (`reconcile_orphaned_sessions/3`). Terminal and process inventories map each
   worker back to its fiber by the intrinsic uid in its `<leaf>-<uid>-shuttle`
-  name, independent of the launch-time leaf. Open fibers acquire a watcher; a closed
-  fiber has its worker stopped unless the worker launched after the closure
-  (`Shuttle.Lifecycle.launched_after_close?/1`). Failed stops keep a watcher and retry at most
+  name, independent of the launch-time leaf. Open fibers acquire a watcher; a
+  worker that already exited by its own verb (`Shuttle.Lifecycle.exit_ends_worker?/2`:
+  its fiber closed under it, or it handed off) has its terminal stopped. Failed stops keep a watcher and retry at most
   once a minute. Unknown workers are left alone.
 
   Functions take the `Shuttle.Poller.State` struct and return updated state;
@@ -125,11 +125,11 @@ defmodule Shuttle.Poller.SessionReconciliation do
             Logger.debug("Skipping adoption for #{fiber_id}: no positive worker evidence")
             state
 
-          not Shuttle.Lifecycle.closure_ends_worker?(fiber) ->
+          not Shuttle.Lifecycle.exit_ends_worker?(fiber) ->
             adopt_live_session(state, fiber_id, fiber, uid, session)
 
           true ->
-            reap_closed_session(state, fiber_id, fiber, session)
+            reap_exited_session(state, fiber_id, fiber, session)
         end
 
       {:error, _} ->
@@ -279,13 +279,15 @@ defmodule Shuttle.Poller.SessionReconciliation do
     end
   end
 
-  # A live session whose fiber closed under it: the worker's deliberate exit
-  # (closed implies handoff), so stamp the clean-exit marker (when the fiber
-  # could be read) before killing the stale session. A worker launched after
-  # the closure (`Shuttle.Lifecycle.launched_after_close?/1`) is not one.
+  # A live session whose worker already exited by its own verb: its fiber
+  # closed under it (closed implies handoff), or it handed off and its terminal
+  # outlived the handoff. Stamp the clean-exit marker when it is missing, then
+  # stop the stale session; the exit path dispatches a successor. A worker
+  # launched after the closure (`Shuttle.Lifecycle.launched_after_close?/1`) is
+  # not one.
   @doc false
-  def reap_closed_session(%State{} = state, fiber_id, fiber, session, runtime_key \\ nil) do
-    if is_map(fiber) and Shuttle.Lifecycle.closure_ends_worker?(fiber) and
+  def reap_exited_session(%State{} = state, fiber_id, fiber, session, runtime_key \\ nil) do
+    if is_map(fiber) and Shuttle.Lifecycle.exit_ends_worker?(fiber) and
          Poller.host_owned?(Map.get(fiber, "shuttle", %{}), state.own_host_id) and
          closed_stop_due?(state, session) do
       runtime_key = runtime_key || Poller.runtime_key_for_fiber(fiber)

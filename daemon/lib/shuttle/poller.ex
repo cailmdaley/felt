@@ -5530,7 +5530,7 @@ defmodule Shuttle.Poller do
   # ── Reconciliation ──
 
   # Orphan adoption maps sessions through a FRESH store walk, not this poll's
-  # candidates: the candidates were read before `reconcile_fiber_closures/1`'s
+  # candidates: the candidates were read before `reconcile_worker_exits/1`'s
   # fresh reads, so a worker that closed its fiber mid-poll would still look
   # active in them, be re-adopted, and be killed during its own final act.
   # `sessions` is this cycle's `list_shuttle_sessions/1` scan.
@@ -5540,7 +5540,7 @@ defmodule Shuttle.Poller do
 
     state =
       case sessions do
-        {:ok, _names} -> reconcile_fiber_closures(state)
+        {:ok, _names} -> reconcile_worker_exits(state)
         _incomplete -> state
       end
 
@@ -5559,32 +5559,20 @@ defmodule Shuttle.Poller do
     SessionReconciliation.reconcile_orphaned_sessions(state, sessions, listings_ok?)
   end
 
-  defp reconcile_fiber_closures(%State{running: running} = state) when map_size(running) == 0 do
-    state
-  end
-
-  defp reconcile_fiber_closures(%State{} = state) do
+  defp reconcile_worker_exits(%State{} = state) do
     Enum.reduce(state.running, state, fn {runtime_key, meta}, state_acc ->
-      fiber_id = fiber_address(meta)
-
-      case fetch_fiber_full(runtime_key, state_acc) do
-        {:ok, fiber} ->
-          cond do
-            Map.get(fiber, "status") == "closed" ->
-              SessionReconciliation.reap_closed_session(
-                state_acc,
-                fiber_id,
-                with_run_launch(fiber, meta),
-                meta.session,
-                runtime_key
-              )
-
-            true ->
-              state_acc
-          end
-
-        {:error, _} ->
-          state_acc
+      with {:ok, fiber} <- fetch_fiber_full(runtime_key, state_acc),
+           fiber = with_run_launch(fiber, meta),
+           true <- Shuttle.Lifecycle.exit_ends_worker?(fiber) do
+        SessionReconciliation.reap_exited_session(
+          state_acc,
+          fiber_address(meta),
+          fiber,
+          meta.session,
+          runtime_key
+        )
+      else
+        _ -> state_acc
       end
     end)
   end

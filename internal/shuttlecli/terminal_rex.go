@@ -35,8 +35,14 @@ type rexSession struct {
 
 func (*rexTerminal) ID() string { return "rex" }
 
-func validRexRef(sid, bid string) bool {
-	return strings.HasPrefix(sid, "session:") && len(sid) > len("session:") && strings.HasPrefix(bid, "block:") && len(bid) > len("block:")
+func validRexRef(sid, bid string) bool { return validRexSession(sid) && validRexBlock(bid) }
+
+func validRexSession(sid string) bool {
+	return strings.HasPrefix(sid, "session:") && len(sid) > len("session:")
+}
+
+func validRexBlock(bid string) bool {
+	return strings.HasPrefix(bid, "block:") && len(bid) > len("block:")
 }
 
 // bindings is read-only. The daemon owns both the file and recovery by label.
@@ -157,6 +163,33 @@ func (r *rexTerminal) sessions() ([]rexSession, error) {
 		}
 	}
 	return *doc.Sessions, nil
+}
+
+// sessionOfBlock asks Rex which session holds a block.
+func (r *rexTerminal) sessionOfBlock(bid string) (string, error) {
+	input, err := json.Marshal(map[string]any{"kinds": []string{"block"}, "queries": []string{bid}})
+	if err != nil {
+		return "", err
+	}
+	out, err := r.command(string(input), "api", "call", "target.resolve", "-")
+	if err != nil {
+		return "", err
+	}
+	var doc struct {
+		Results []struct {
+			Status string `json:"status"`
+			Target struct {
+				SessionID string `json:"session_id"`
+			} `json:"target"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(out, &doc); err != nil {
+		return "", err
+	}
+	if len(doc.Results) != 1 || doc.Results[0].Status != "resolved" || !validRexSession(doc.Results[0].Target.SessionID) {
+		return "", fmt.Errorf("Rex does not resolve block %s to a session", bid)
+	}
+	return doc.Results[0].Target.SessionID, nil
 }
 
 func (r *rexTerminal) Has(name string) (bool, error) {

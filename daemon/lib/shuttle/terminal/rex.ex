@@ -620,11 +620,9 @@ defmodule Shuttle.Terminal.Rex do
     with {:unix, :linux} <- Env.app(:os_type) || :os.type(),
          false <- Shuttle.Terminal.native_ref?(name),
          {:ok, doc} <- Bindings.read(),
-         %{"session_id" => sid, "block_id" => bid} <- doc["bindings"][name],
+         %{"block_id" => bid} <- doc["bindings"][name],
          {:ok, receipt} <- Shuttle.FS.read(pid_path(bid)),
-         [pid, ^sid, ^bid] <- String.split(String.trim(receipt), "\n"),
-         {pid, ""} <- Integer.parse(pid),
-         true <- pid > 0,
+         {:ok, pid} <- receipt_pid(receipt, bid),
          {:ok, cmdline} <-
            Shuttle.FS.read(
              Path.join([Env.app(:proc_root, "/proc"), Integer.to_string(pid), "cmdline"])
@@ -1062,10 +1060,8 @@ defmodule Shuttle.Terminal.Rex do
 
   defp worker_pid(_name, b, procs) do
     with {:ok, receipt} <- Shuttle.FS.read(pid_path(b["block_id"])),
-         [pid, sid, bid] <- String.split(String.trim(receipt), "\n"),
-         true <- sid == b["session_id"] and bid == b["block_id"],
-         {pid, ""} <- Integer.parse(pid),
-         true <- pid > 0 and Enum.any?(procs, &(&1.pid == pid)) do
+         {:ok, pid} <- receipt_pid(receipt, b["block_id"]),
+         true <- Enum.any?(procs, &(&1.pid == pid)) do
       {:ok, pid}
     else
       _ -> {:error, :backend_unobservable}
@@ -1073,6 +1069,18 @@ defmodule Shuttle.Terminal.Rex do
   end
 
   defp pid_path(block), do: Bindings.pid_path(block)
+
+  # A run script's receipt names its pid first and its block last.
+  defp receipt_pid(receipt, bid) do
+    lines = String.split(String.trim(receipt), "\n")
+
+    with ^bid <- List.last(lines),
+         {pid, ""} when pid > 0 <- Integer.parse(hd(lines)) do
+      {:ok, pid}
+    else
+      _ -> :error
+    end
+  end
 
   def reveal(name, _host), do: reveal_with(Env.app(:rex_runner, Shuttle.Runner.Default), name)
 
@@ -1399,11 +1407,11 @@ defmodule Shuttle.Terminal.Rex do
       wait_for_viewer: "",
       passthrough: "",
       submit_key:
-        "( sleep 2; #{executable} #{flags} send-key -s \"$REX_SESSION\" -b \"$REX_BLOCK\" enter ) &\n",
+        "( sleep 2; #{executable} #{flags} send-key -s \"${REX_SESSION:-$REX_BLOCK}\" -b \"$REX_BLOCK\" enter ) &\n",
       env:
         "unset TMUX TMUX_PANE\n" <>
           Rex.environment_script() <>
-          "( umask 077 && mkdir -p #{quote_sh(Path.dirname(pid_path("block")))} && printf '%s\\n' \"$$\" \"$REX_SESSION\" \"$REX_BLOCK\" > #{quote_sh(Path.dirname(pid_path("block")))}/\"$REX_BLOCK.pid\" ) || true\n"
+          "( umask 077 && mkdir -p #{quote_sh(Path.dirname(pid_path("block")))} && printf '%s\\n' \"$$\" \"$REX_BLOCK\" > #{quote_sh(Path.dirname(pid_path("block")))}/\"$REX_BLOCK.pid\" ) || true\n"
     }
   end
 

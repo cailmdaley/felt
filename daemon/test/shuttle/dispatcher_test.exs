@@ -1852,7 +1852,7 @@ defmodule Shuttle.DispatcherTest do
     assert script =~ "export SHUTTLE_HOST='probe-rex-host'"
     assert script =~ "export SSH_AUTH_SOCK='/probe/agent.sock'"
     assert script =~ "export PATH="
-    assert script =~ ~s(send-key -s "$REX_SESSION" -b "$REX_BLOCK" enter)
+    assert script =~ ~s(send-key -s "${REX_SESSION:-$REX_BLOCK}" -b "$REX_BLOCK" enter)
     refute script =~ "tmux"
     refute script =~ "list-clients"
 

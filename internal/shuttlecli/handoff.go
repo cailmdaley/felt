@@ -181,24 +181,38 @@ func stampHandedOff(path string, check func(*felt.Felt) error) (string, error) {
 // endOwnTerminal closes this terminal after a durable exit write. Rex requires
 // an authoritative binding whose ULID matches the caller's current fiber, so an
 // unbound shell or a child with inherited native context cannot close a worker.
+// A daemon-launched worker that cannot close its terminal says so: its daemon
+// ends a handed-off or closed worker's terminal on a later poll.
 func (a *app) endOwnTerminal() {
+	if err := a.closeOwnTerminal(); err != nil && a.env.Getenv("SHUTTLE_TERMINAL_SESSION") != "" {
+		fmt.Fprintf(a.env.Stdout, "  terminal: not closed: %v\n", err)
+		fmt.Fprintf(a.env.Stderr, "warning: this worker's terminal is still running: %v\n", err)
+	}
+}
+
+func (a *app) closeOwnTerminal() error {
 	ref, err := a.currentTerminal()
-	if err != nil || ref.Name == "" {
-		return
+	if err != nil {
+		return err
+	}
+	if ref.Name == "" {
+		return fmt.Errorf("no worker binding for this %s terminal", ref.Backend)
 	}
 	_, native := a.currentSession()
 	if ref.Backend == "rex" || native != "" {
 		own, err := a.currentWorkerFiber()
-		if err != nil || fiberUIDFromTmuxSession(ref.Name) != own.UID {
-			return
+		if err != nil {
+			return err
+		}
+		if fiberUIDFromTmuxSession(ref.Name) != own.UID {
+			return fmt.Errorf("this terminal (%s) is not %s's worker", ref.Name, own.ID)
 		}
 	}
 	// Closing this terminal can end the caller mid-call; the write is durable.
 	if ref.Backend == "rex" {
-		_ = (&rexTerminal{a: a}).closeBound(rexBinding{SessionID: ref.NativeSession, BlockID: ref.NativePane})
-	} else {
-		_ = (&tmuxTerminal{a: a}).Kill(ref.Name)
+		return (&rexTerminal{a: a}).closeBound(rexBinding{SessionID: ref.NativeSession, BlockID: ref.NativePane})
 	}
+	return (&tmuxTerminal{a: a}).Kill(ref.Name)
 }
 
 // idFromPath derives a cosmetic fiber id from a .md path (the leaf stem). The id
