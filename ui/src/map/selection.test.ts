@@ -79,4 +79,26 @@ describe('every list the map shows', () => {
     const armed = selectionView(audit, atlas, { ...ctx, armed: audit.uid! })!
     expect(armed.actions[0]).toMatchObject({ kind: 'discard', label: 'Discard?', armed: true })
   })
+
+  it('keeps the continent crumb for a root-level thread whose continent has no self-area entry', () => {
+    const base = mapTerrainFixture()
+    const rootThread = {
+      id: 'meridian/root-lead',
+      uid: '01ARZ3NDEKTSV4RRFFQ69G5Z99',
+      name: 'Meridian root lead',
+      continent: 'meridian',
+      area: 'meridian',
+      state: 'working' as const,
+      host: 'umber',
+    }
+    const withoutRootArea = layout({
+      ...base,
+      areas: base.areas.filter(a => a.id !== 'meridian'),
+      cities: [...base.cities, rootThread],
+    })
+    const placed = withoutRootArea.fibers.find(f => f.id === rootThread.id)!
+    const view = selectionView(placed, withoutRootArea, ctx)!
+    expect(view.context.map(c => c.text)).toStrictEqual(['umber', 'Meridian'])
+    expect(view.context[1].target).toStrictEqual({ kind: 'continent', id: 'meridian' })
+  })
 })

@@ -42,4 +42,26 @@ describe('searching the map', () => {
     expect(r.find(each => each.target.kind === 'fiber')).toMatchObject({ title: 'Tide tables', target: { kind: 'fiber', district: 'shoals' } })
     expect(searchAtlas(own, 'shoals').results.some(each => each.target.kind === 'district')).toBe(false)
   })
+
+  it('keeps the continent name in search metadata for a root-level thread with no self-area entry', () => {
+    const base = mapTerrainFixture()
+    const withoutRootArea = layout({
+      ...base,
+      areas: base.areas.filter(a => a.id !== 'meridian'),
+      cities: [
+        ...base.cities,
+        {
+          id: 'meridian/root-lead',
+          uid: '01ARZ3NDEKTSV4RRFFQ69G5Z99',
+          name: 'Meridian root lead',
+          continent: 'meridian',
+          area: 'meridian',
+          state: 'working',
+          host: 'umber',
+        },
+      ],
+    })
+    const hit = searchAtlas(withoutRootArea, 'root lead').results[0]
+    expect(hit).toMatchObject({ title: 'Meridian root lead', meta: 'Meridian · umber', target: { kind: 'thread' } })
+  })
 })

@@ -135,7 +135,7 @@ export function districtOf(atlas: AtlasLayout, city: PlacedCity): { area: Placed
 
 /** The threads that stand in a district. */
 export function threadsIn(atlas: AtlasLayout, area: PlacedArea): PlacedCity[] {
-  return atlas.fibers.filter(city => districtOf(atlas, city)?.area.id === area.id || city.area === area.id)
+  return atlas.fibers.filter(city => city.area === area.id)
 }
 
 function threadRow(city: PlacedCity, ctx: SelectionContext, meta: string): Row {
@@ -177,13 +177,14 @@ function placeCrumbs(continent: PlacedContinent, area?: PlacedArea): Crumb[] {
 
 function threadView(city: PlacedCity, atlas: AtlasLayout, ctx: SelectionContext): SelectionView {
   const place = districtOf(atlas, city)
+  const continent = place?.continent ?? atlas.continents.find(c => c.id === city.continent)
   const address = addressOf(city)
   const host = hostOf(city)
   // The badge names the state; the line says where the thread runs and stands.
   const context: Crumb[] = []
   if (host) context.push({ text: host })
   if (!address) context.push({ text: 'No live host' })
-  if (place) context.push(...placeCrumbs(place.continent, place.area))
+  if (continent) context.push(...placeCrumbs(continent, place?.area))
 
   const actions: Action[] = []
   if (address) {

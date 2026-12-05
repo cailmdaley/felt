@@ -82,7 +82,12 @@ export function searchAtlas(atlas: AtlasLayout, q: string, limit = 9): SearchMat
     match.cityIds.add(city.id)
     match.activeContIds.add(city.continent)
     const place = districtOf(atlas, city)
-    const where = place ? `${place.continent.name} › ${place.area.name}` : ''
+    const continent = place?.continent ?? atlas.continents.find(c => c.id === city.continent)
+    const where = place
+      ? place.area.id === place.continent.id
+        ? place.continent.name
+        : `${place.continent.name} › ${place.area.name}`
+      : (continent?.name ?? '')
     all.push({
       key: `thread:${threadKey(city)}`,
       title: city.name,

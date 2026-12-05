@@ -3176,8 +3176,8 @@ export class MapPage {
       if (cont) targets.push(cont)
       if (pinned ? !pinned.isContinent : this.view.upp <= NAMES_ALL) {
         const district = this.districtSelection(owner.isTile ? owner.id : owner.isContinent ? undefined : owner.area)
-        // A continent whose one district bears its name is one place.
-        if (district && district.areaName !== cont?.name) targets.push(district)
+        // A continent's seat area is the continent itself, not a separate district crumb.
+        if (district && district.id !== cont?.id) targets.push(district)
       }
     }
     this.crumbTargets = targets
