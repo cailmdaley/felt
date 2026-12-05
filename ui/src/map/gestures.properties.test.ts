@@ -349,6 +349,16 @@ describe('pan and pinch', () => {
     )
   })
 
+  it('a finger that wobbled within slop before the second landed starts the pinch where it is', () => {
+    const r = run([
+      { type: 'down', id: 1, kind: 'touch', p: { x: 100, y: 100 }, t: 0, button: 0 },
+      { type: 'move', id: 1, kind: 'touch', p: { x: 109, y: 100 }, t: 10 },
+      { type: 'down', id: 2, kind: 'touch', p: { x: 139, y: 100 }, t: 20, button: 0 },
+      { type: 'tick', t: 21 },
+    ])
+    expect(r.views[4]).toEqual(V0)
+  })
+
   it('a pinch that loses a finger pans on the survivor without a jump', () => {
     const r = run([
       { type: 'down', id: 1, kind: 'touch', p: { x: 100, y: 400 }, t: 0, button: 0 },

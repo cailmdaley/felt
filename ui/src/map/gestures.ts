@@ -110,7 +110,7 @@ function releaseVelocity(samples: { t: number; p: Point }[], t: number): Point {
 }
 
 export function step(state: GestureState, e: GestureEvent, ctx: GestureContext): GestureResult {
-  const s: GestureState = { ...state, active: state.active.map(t => ({ ...t })), ignored: [...state.ignored] }
+  const s: GestureState = { ...state, active: state.active.map(t => ({ ...t })), ignored: [...state.ignored], samples: [...state.samples] }
   let view = ctx.view
   const effects: GestureEffect[] = []
 
@@ -179,6 +179,8 @@ export function step(state: GestureState, e: GestureEvent, ctx: GestureContext):
         break
       }
       flush()
+      // A wobble within slop never moved the camera; the pinch starts from where the finger is.
+      s.active[0].applied = s.active[0].cur
       s.active.push(track)
       s.mode = 'pinching'
       s.tappable = false
@@ -193,7 +195,7 @@ export function step(state: GestureState, e: GestureEvent, ctx: GestureContext):
         if (s.active.length === 1) {
           const last = s.samples[s.samples.length - 1]
           if (!last || last.t !== e.t) s.samples.push({ t: e.t, p: e.p })
-          else last.p = e.p
+          else s.samples[s.samples.length - 1] = { t: e.t, p: e.p }
           if (s.samples.length > 32) s.samples.shift()
         }
         if (s.mode === 'pressed' && dist(a.cur, a.start) > slop(a.kind)) {
