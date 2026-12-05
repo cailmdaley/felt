@@ -73,7 +73,7 @@ Uncertain tmux visibility holds rather than launching a duplicate; the missing-s
 For a Rex-held worker on macOS, `shuttle attach <fiber>` opens the local Rex app rather than attaching a TTY.
 A tmux-held worker attaches in the calling TTY, including on a Rex-configured host.
 The board opens remote tmux workers over SSH; for a remote Rex worker, the owner selects the worker in an attached Rex app client and the macOS hub activates the app.
-First choose **Add Remote Host…** in the Rex app and enter `http://<owner>.<tailnet>:7297` (using the owner daemon's configured URL host) or the `https://<name>.<tailnet>.ts.net` endpoint when the owner runs Rex with embedded Tailscale.
+First add the owner in the Rex app ([which URL](../shuttle/installation.md#adding-a-host-to-the-rex-app)).
 `shuttle claim` inside a Rex block sends its native session and block references; the daemon binds them to the worker name.
 On Linux, install Rex rootlessly with `bin/rex-install` and select `"terminal": "rex"` in `~/.config/shuttle/host.json`.
 Shuttle starts a missing server on `unix://<data dir>/rex/server.sock`, keeps its state in `<data dir>/rex/state`, and requests either embedded Tailscale (`--tailscale --tailscale-hostname <name>` when `host.json` sets `"rex_tailscale_hostname"`) or the Tailscale-identified listener on port 7297.

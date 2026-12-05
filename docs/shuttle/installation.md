@@ -812,9 +812,24 @@ Run `shuttle doctor` to inspect server reachability, the running server's versio
 The `:7297` listener check recognizes Rex's loopback refusal; it doesn't verify reachability from another tailnet host.
 A missing listener or unready embedded Tailscale state doesn't prevent local work.
 Linux diagnostics don't check Apple privacy grants or require an app client.
-To open a remote Rex worker from the board, first choose **Add Remote Host…** in the Rex app and enter `http://<owner>.<tailnet>:7297` (or the `https://<name>.<tailnet>.ts.net` endpoint reported once embedded Tailscale HTTPS is `available`).
+To open a remote Rex worker from the board, first add the host in the Rex app ([below](#adding-a-host-to-the-rex-app)).
 The owner selects the worker in the attached app client, and the macOS hub activates Rex unless the open was quiet.
-The Rex server must have a reachable tailnet listener or available embedded Tailscale HTTPS endpoint; a local-only fallback cannot accept that connection.
+
+#### Adding a host to the Rex app
+
+In the Rex app, choose **Add Remote Host…** and enter the host's Rex endpoint:
+
+- `http://<host>.<tailnet>.ts.net:7297` for a server started with the tailnet listener (the default);
+- `https://<name>.<tailnet>.ts.net` for a server running embedded Tailscale (`rex_tailscale_hostname`; `rex server status` reports the URL once HTTPS is `available`).
+
+`https://<host>.<tailnet>.ts.net` without a port is the Shuttle daemon behind Tailscale Serve, not Rex; the app answers that something answered there but it isn't Rex (HTTP 404).
+To check an endpoint from a Mac without adding it, run `rex -S <endpoint> whoami --json` with the CLI inside the Rex app's server bundle; `rex hosts check` checks the hosts already added.
+
+A connection refused on `:7297` means the server is local-only.
+Shuttle starts it local-only when `rex server start` with the listener fails, most often because the daemon booted before that host's tailscaled was up and logged in; the daemon log says `Rex tailnet listener unavailable; starting local-only server`.
+Shuttle never restarts a running server, so the fallback persists until someone stops it.
+Once tailscaled is up and the host holds no workers you need, run `rex -S unix://<data dir>/rex/server.sock server stop` on the host; the daemon's next poll starts the server again with the listener.
+On a host where the kernel refuses the listener's peer checks (no TCP `sock_diag`), use embedded Tailscale instead.
 
 ### macOS
 
