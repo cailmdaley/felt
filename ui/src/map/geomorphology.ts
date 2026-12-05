@@ -26,6 +26,8 @@ import type {
 /** Rolling hills on all land: their height and spacing, world units. */
 const HILL_AMPLITUDE = 0.2
 const HILL_WAVELENGTH = 2.5
+/** How much erosion's uplift raises a landmass's peaks, with and without mountain ranges: final over initial. */
+const PEAK_GROWTH = { mountains: 5.3, plains: 3.5 }
 
 export const SEA_Y = -0.28
 const SQRT3 = Math.sqrt(3)
@@ -1378,6 +1380,7 @@ export function solveArchipelagoGeomorphology(
     const h = new Float32Array(V)
     const erod = new Float32Array(V)
     const talus = new Float32Array(V)
+    const hills = new Float32Array(V)
 
     let landAreaSum = 0
     let landCount = 0
@@ -1441,8 +1444,23 @@ export function solveArchipelagoGeomorphology(
       const kVal = (0.44 - 0.17 * Math.min(1, me)) * (0.76 + 0.48 * bedrock) * params.erosionK
       erod[u] = kVal
       talus[u] = (0.56 + 1.05 * Math.min(1, me)) * params.talusSlope
+      hills[u] = ct * smoothstep(0.3, 0.74, fbmRotated(x / HILL_WAVELENGTH + seedOff, z / HILL_WAVELENGTH - seedOff, compSeed + 6131, 2))
     }
     totalLandVerts += landCount
+
+    // Rolling hills rise with the uplift, so erosion drains them as it drains the mountains. Their
+    // rate is set so that, once Stage 5 scales the eroded land to its target peak, they stand
+    // HILL_AMPLITUDE high.
+    const hasMountains = ridgeSegs.length > 0
+    const targetPeak = hasMountains
+      ? (1.85 + 1.75 * maxOrogeny) * params.uplift
+      : (0.42 + 0.48 * clamp(maxRawH, 0.2, 1.5)) * params.uplift
+    const initLand: number[] = []
+    for (let u = 0; u < V; u++) if (land[u] === 1) initLand.push(h[u])
+    const scaleEst = targetPeak / (quantile(initLand, 0.998) * (hasMountains ? PEAK_GROWTH.mountains : PEAK_GROWTH.plains))
+    const dt = 0.78
+    const hillRate = HILL_AMPLITUDE / (scaleEst * params.iterations * dt)
+    for (let u = 0; u < V; u++) uplift[u] += hillRate * hills[u]
 
     const meanLandArea = landAreaSum / Math.max(1, landCount)
     const aCrit = params.aCrit * meanLandArea
@@ -1464,7 +1482,6 @@ export function solveArchipelagoGeomorphology(
     const stack = new Int32Array(V)
     const area = new Float32Array(V)
 
-    const dt = 0.78
     const mExp = 0.48
     const dHill = 0.00028 * params.valleySmooth
     const dValley = 0.0028 * params.valleySmooth
@@ -1584,10 +1601,6 @@ export function solveArchipelagoGeomorphology(
       if (land[u] === 1) landVals.push(h[u])
     }
     const peakRef = Math.max(0.25, quantile(landVals, 0.998))
-    const hasMountains = ridgeSegs.length > 0
-    const targetPeak = hasMountains
-      ? (1.85 + 1.75 * maxOrogeny) * params.uplift
-      : (0.42 + 0.48 * clamp(maxRawH, 0.2, 1.5)) * params.uplift
     const hScale = targetPeak / peakRef
 
     for (let u = 0; u < V; u++) {
@@ -1595,9 +1608,6 @@ export function solveArchipelagoGeomorphology(
         const hs = Math.max(0, h[u]) * hScale
         const beach = smoothstep(0, 1.18, distInland[u])
         h[u] = SEA_Y + hs * (0.04 + 0.96 * beach) + 0.045 * beach
-        // Rolling hills on every slope and plain, rising from the coast
-        const hill = fbmRotated(vx[u] / HILL_WAVELENGTH + seedOff, vz[u] / HILL_WAVELENGTH - seedOff, compSeed + 6131, 2)
-        h[u] += HILL_AMPLITUDE * smoothstep(0, 2.25, distInland[u]) * smoothstep(0.3, 0.74, hill)
       } else {
         h[u] = SEA_Y - 0.56 * (1 - Math.exp(-distSea[u] / 2.25))
       }
@@ -1724,7 +1734,7 @@ export function solveArchipelagoGeomorphology(
           const benchW = clamp((spillEst + 0.42 - h[u]) / 0.42, 0, 1)
           const wCarve = 0.86 * bowl * benchW
           const rim = Math.exp(-Math.pow((r - 1.08) / 0.28, 2)) * benchW
-          h[u] = h[u] * (1 - wCarve) + bedTarget * wCarve + 0.08 * params.lakeLevel * rim
+          h[u] = h[u] * (1 - wCarve) + bedTarget * wCarve + 0.1 * params.lakeLevel * rim
         }
       }
     }
