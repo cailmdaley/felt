@@ -502,7 +502,7 @@
   .pg-desk[data-split] .kbn-col { flex: 1 1 auto; max-height: none; background: none; border: 0; border-radius: 0; box-shadow: none; }
   .pg-desk[data-split] .kbn-col-head { box-sizing: border-box; height: 45px; padding: 0 12px 0 16px; border-bottom-color: var(--ws-hairline); }
   .pg-desk[data-split] .kbn-col-title { font-size: var(--type-title); line-height: var(--leading-tight); }
-  .pg-desk[data-split] .kbn-col-title .kbn-cap { font-size: 1.4em; }
+  .pg-desk[data-split] .kbn-col-title .kbn-cap { font-size: var(--glyph-initial-title); }
   .pg-desk[data-split] .kbn-col-list { padding: 6px 10px 12px; }
   .pg-desk[data-split] > .pg-desk-thread { grid-column: 3; }
 }

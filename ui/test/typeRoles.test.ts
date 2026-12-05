@@ -31,6 +31,7 @@ const MARK_PSEUDO_ELEMENTS = new Set(['before', 'after', 'marker', 'first-letter
 const GLYPH_TEXT_SELECTORS = new Set([
   '.kbn-cap',
   '.kbn-col-title .kbn-cap',
+  '.pg-desk[data-split] .kbn-col-title .kbn-cap',
   '.kbn-view-title .kbn-cap',
   '.ws-overview-heading h1 .kbn-cap',
   '.kbn-ctl-history-chevron',

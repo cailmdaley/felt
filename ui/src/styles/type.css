@@ -116,6 +116,7 @@
   /* Marks drawn from a font. */
   --glyph-initial: 1.55em;
   --glyph-initial-heading: 0.73em;
+  --glyph-initial-title: 1.4em;
   --glyph-ornament: 0.56em;
   --glyph-small: 11px;
 }
