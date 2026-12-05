@@ -1,0 +1,123 @@
+// Draws a SelectionView into the Fleet Map's sheet or panel. Every row and
+// action is a real control: a thread is an <a href> to its page (so a
+// modified click or a long press works natively), a place or a plain fiber a
+// button. The page decides what a plain click does.
+
+import type { Action, Row, SelectionView, Target } from './selection.js'
+
+export interface SelectionHandlers {
+  /** A row was chosen with a plain click; `e` is that click. */
+  row(row: Row, e: MouseEvent): void
+  /** A place in the context line, or a row's ⌖, was chosen. */
+  select(target: Target): void
+  /** An action was chosen with a plain click. */
+  action(action: Action, e: MouseEvent): void
+}
+
+/** A click the browser should keep: a new tab, a new window, a download. */
+export function modified(e: MouseEvent): boolean {
+  return e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0
+}
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text?: string): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag)
+  node.className = className
+  if (text !== undefined) node.textContent = text
+  return node
+}
+
+/** The title, the line that places it, and the actions. */
+export function renderHeader(host: HTMLElement, view: SelectionView, h: SelectionHandlers): void {
+  const head = el('div', 'rd-header')
+  const titleRow = el('div', 'rd-title-row')
+  titleRow.append(el('span', `rd-badge ${view.tone}`, view.badge), el('h2', 'rd-title', view.title))
+  head.append(titleRow)
+
+  const context = el('div', 'rd-context')
+  view.context.forEach((crumb, i) => {
+    if (i > 0) context.append(el('span', 'rd-sep', crumb.target && view.context[i - 1].target ? '›' : '·'))
+    if (crumb.target) {
+      const target = crumb.target
+      const b = el('button', 'rd-place', crumb.text)
+      b.type = 'button'
+      b.onclick = () => h.select(target)
+      context.append(b)
+    } else {
+      context.append(el('span', 'rd-fact', crumb.text))
+    }
+  })
+  head.append(context)
+
+  if (view.actions.length) {
+    const actions = el('div', 'rd-actions')
+    for (const action of view.actions) {
+      const node = action.href ? el('a', `rd-btn ${action.kind}${action.primary ? ' primary' : ''}`, action.label) : el('button', `rd-btn ${action.kind}${action.primary ? ' primary' : ''}`, action.label)
+      if (node instanceof HTMLAnchorElement) node.href = action.href!
+      else {
+        node.type = 'button'
+        node.disabled = Boolean(action.busy)
+      }
+      node.onclick = (e: MouseEvent) => {
+        if (node instanceof HTMLAnchorElement && modified(e)) return
+        e.preventDefault()
+        h.action(action, e)
+      }
+      actions.append(node)
+    }
+    head.append(actions)
+  }
+  host.replaceChildren(head)
+}
+
+/**
+ * The summary, the lists and the slug. `locate` gives each thread row a ⌖
+ * that shows it on the map, for a width whose row tap leaves the map.
+ */
+export function renderSections(view: SelectionView, h: SelectionHandlers, locate: boolean): HTMLElement {
+  const pad = el('div', 'rd-pad')
+  if (view.summary) pad.append(el('p', 'rd-summary', view.summary))
+  for (const section of view.sections) {
+    const block = el('section', 'rd-section')
+    block.append(el('h3', 'rd-section-title', section.title))
+    if (section.rows.length) {
+      const list = el('ul', 'rd-rows')
+      for (const row of section.rows) list.append(rowItem(row, h, locate))
+      block.append(list)
+    }
+    if (section.more) block.append(el('p', 'rd-more', section.more))
+    pad.append(block)
+  }
+  pad.append(el('div', 'rd-slug', view.slug))
+  return pad
+}
+
+function rowItem(row: Row, h: SelectionHandlers, locate: boolean): HTMLLIElement {
+  const li = el('li', 'rd-row-item')
+  const link = row.href ? el('a', 'rd-row') : el('button', 'rd-row')
+  if (link instanceof HTMLAnchorElement) link.href = row.href!
+  else link.type = 'button'
+  link.dataset.target = row.target.kind
+  if (row.state) link.append(el('span', `rd-row-dot ${row.state}`))
+  const text = el('span', 'rd-row-text')
+  text.append(el('span', 'rd-row-name', row.name))
+  if (row.meta) text.append(el('span', 'rd-row-meta', row.meta))
+  link.append(text)
+  if (row.target.kind !== 'thread' || !locate) link.append(el('span', 'rd-row-go', '›'))
+  link.title = row.name
+  link.onclick = (e: MouseEvent) => {
+    if (link instanceof HTMLAnchorElement && modified(e)) return
+    e.preventDefault()
+    h.row(row, e)
+  }
+  li.append(link)
+  if (locate && row.target.kind === 'thread') {
+    const target = row.target
+    const show = el('button', 'rd-row-locate', '⌖')
+    show.type = 'button'
+    show.title = `Show ${row.name} on the map`
+    show.setAttribute('aria-label', `Show ${row.name} on the map`)
+    show.onclick = () => h.select(target)
+    li.append(show)
+  }
+  return li
+}

@@ -678,6 +678,14 @@ const MOCK_FEED = {
         tmux_session: `fixture-identity-${i}-shuttle`, started_at: now - 180_000, phase_since: now - 180_000,
       },
     })) : []),
+    // A thread page opened from the map (`f=01KVMP…`) finds the map fixture's threads on the board.
+    ...(search.get('f')?.startsWith('01KVMP') ? mapTerrainFixture().cities.map(c => ({
+      ...fiber({
+        id: c.id, uid: c.uid!, name: c.name, status: c.state === 'working' || c.state === 'ask' ? 'active' : c.state === 'resting' ? 'open' : 'closed',
+        outcome: c.outcome ?? 'Synthetic map thread; no operator content.', shuttle: { ...shuttleBlock(), host: c.origin ?? c.host ?? LOCAL_HOST },
+      }),
+      origin: c.origin ?? c.host ?? LOCAL_HOST,
+    })) : []),
     // `?turns=all` stages one live worker per turn state, so every worker pill
     // and state dot can be checked against each other at once.
     ...(search.get('turns') === 'all' ? TURN_FIXTURES.map(([slug, name, runtime, ask], i) => ({
@@ -1522,6 +1530,15 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   }
   if (url.includes('/api/v1/map/terrain')) {
     return json(mapTerrainFixture())
+  }
+  // A plain fiber the map lists in a district, read in its sheet or panel.
+  if (url.includes('/api/v1/fibers/') && url.includes('body=true')) {
+    const id = decodeURIComponent(url.split('/api/v1/fibers/')[1].split('?')[0])
+    const item = mapTerrainFixture().areas.flatMap(a => a.fiberItems ?? []).find(f => f.id === id)
+    if (item) {
+      const body = `A synthetic note for the map harness.\n\n## What it holds\n\n- what was decided, and **why**\n- links to the threads that used it\n\nNo operator content.`
+      return json({ fibers: [{ origin: LOCAL_HOST, felt_store: '/home/ada/loom', path: `.felt/${id}.md`, fiber: { id, name: item.name, status: item.status, body } }] })
+    }
   }
   if (url.includes('/api/v1/')) return json({ ok: true })
 

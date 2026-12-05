@@ -232,9 +232,6 @@ export interface MicroHex extends Axial, WorldXZ {
   depth: number
   recentRatio: number
   cityId: string | null
-  subFiberId: string
-  subStatus: string
-  subLabel: string
 }
 
 export interface LandRoad {
@@ -302,9 +299,6 @@ export interface TileOwner {
   continentName: string
   areaName: string
   subAreaName?: string
-  fiberName?: string
-  fiberId?: string | null
-  fiberStatus?: string
   mass: number
   cities: number
   citedBy: number

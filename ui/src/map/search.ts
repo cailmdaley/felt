@@ -86,7 +86,7 @@ export function searchAtlas(atlas: AtlasLayout, q: string, limit = 9): SearchMat
     all.push({
       key: `thread:${threadKey(city)}`,
       title: city.name,
-      meta: [stateWord(city), where, host].filter(Boolean).join(' · '),
+      meta: [where, host].filter(Boolean).join(' · '),
       badge: stateWord(city),
       tone: city.state,
       score: score + (STATE_TIE[city.state] ?? 0),

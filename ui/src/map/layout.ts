@@ -1212,7 +1212,6 @@ export function layout(
     }
 
     // Level-2 fine tiles (LOD 1) + Level-3 micro-hex subdivision (LOD 2)
-    const areaTileSeq = new Map<string, number>()
     for (const [k, s] of fine) {
       const v = valley.get(k)
       const abs = add(F, s)
@@ -1264,20 +1263,10 @@ export function layout(
       land.set(key(abs), tile)
 
       if (splitL3) {
-        const seq = areaTileSeq.get(effArea.id) || 0
-        areaTileSeq.set(effArea.id, seq + 1)
-        const fItems = effArea.fiberItems && effArea.fiberItems.length ? effArea.fiberItems : null
         for (const [idx, m] of children(abs).entries()) {
           const mw = world(m, RADIUS / 2)
           const mh = Math.max(0.14, height + (hash(c.id + key(m) + 'l3') - 0.45) * 0.08 + (idx === 0 ? 0.04 : 0))
-          const fItem = fItems ? fItems[(seq * 4 + idx) % fItems.length] : null
           const isCityCore = Boolean(city && idx === 0)
-          const subLabel = isCityCore
-            ? city!.name
-            : fItem?.name ||
-              (city
-                ? `${city.name} · #${idx + 1}`
-                : effArea.sampleFibers?.[idx % Math.max(1, effArea.sampleFibers.length)] || effArea.name)
           level3.push({
             ...m,
             x: mw.x,
@@ -1293,13 +1282,10 @@ export function layout(
             valley: tile.valley,
             river: tile.river,
             coast: tile.coast,
-            citedBy: isCityCore ? city!.citedBy || 0 : (fItem?.citedBy ?? tile.citedBy),
+            citedBy: isCityCore ? city!.citedBy || 0 : tile.citedBy,
             depth: Math.max(2, tile.depth),
             recentRatio: tile.recentRatio,
             cityId: isCityCore ? city!.id : null,
-            subFiberId: isCityCore ? city!.id : fItem?.id || `${effArea.id}#${seq * 4 + idx + 1}`,
-            subStatus: isCityCore ? city!.state : fItem?.status || 'fiber',
-            subLabel,
           })
         }
       }

@@ -70,7 +70,7 @@ describe('every list the map shows', () => {
     const view = selectionView(audit, atlas, ctx)!
     expect(view.actions.map(a => a.label)).toStrictEqual(['Discard', 'Temper', 'Open thread ›'])
     expect(view.actions.at(-1)!.primary).toBe(true)
-    expect(view.context.map(c => c.text)).toStrictEqual(['In review', 'umber', 'Meridian', 'Catalog'])
+    expect(view.context.map(c => c.text)).toStrictEqual(['umber', 'Meridian', 'Catalog'])
     expect(view.summary).toMatch(/ready for a human verdict/)
     expect(view.slug).toBe('meridian/catalog/mask-audit')
     expect(selectionView(audit, atlas, { ...ctx, inRex: true })!.actions.at(-1)!.label).toBe('Show in Rex ›')

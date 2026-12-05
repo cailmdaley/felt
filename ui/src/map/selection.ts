@@ -175,7 +175,8 @@ function threadView(city: PlacedCity, atlas: AtlasLayout, ctx: SelectionContext)
   const place = districtOf(atlas, city)
   const address = addressOf(city)
   const host = hostOf(city)
-  const context: Crumb[] = [{ text: stateWord(city) }]
+  // The badge names the state; the line says where the thread runs and stands.
+  const context: Crumb[] = []
   if (host) context.push({ text: host })
   if (!address) context.push({ text: 'No live host' })
   if (place) context.push(...placeCrumbs(place.continent, place.area))

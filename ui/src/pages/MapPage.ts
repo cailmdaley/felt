@@ -39,6 +39,8 @@ import '../map/map.css'
 import {
   FLIGHT_MS,
   NAMES_ALL,
+  NAMES_PRIORITY,
+  TIER0,
   VIEW_DIRECTION,
   centreOn,
   ease,
@@ -108,8 +110,13 @@ import type {
   TileOwner,
   WorldXZ,
 } from '../map/types.js'
-import { go } from './go.js'
-import { threadHref, type PageRoute } from './route.js'
+import { readFiber } from '../board/workspace/fiberSource.js'
+import { renderMarkdown } from '../board/utils.js'
+import { searchAtlas, type SearchResult } from '../map/search.js'
+import { fiberView, formatCount, selectionView, stateWord, threadKey, type Target } from '../map/selection.js'
+import { renderHeader, renderSections, type SelectionHandlers } from '../map/selectionDom.js'
+import { openFiber } from './openFiber.js'
+import { fiberHref, type PageRoute } from './route.js'
 
 export const MAP_POLL_MS = 30_000
 /** sessionStorage key for the view, selection and lens a tab comes back to. */
@@ -527,40 +534,6 @@ function strokeHexBevel(ctx: CanvasRenderingContext2D, S: number, lightA = 0.36,
   ctx.stroke()
 }
 
-function smartTruncate(text: string | undefined, maxChars = 30): string {
-  const s = String(text || '').trim().replace(/\s+/g, ' ')
-  if (s.length <= maxChars) return s
-  const slice = s.slice(0, maxChars - 1)
-  const lastSpace = slice.lastIndexOf(' ')
-  const cut = lastSpace >= Math.floor(maxChars * 0.45) ? slice.slice(0, lastSpace) : slice
-  return cut.replace(/[,:;—–-]+$/, '').trimEnd() + '…'
-}
-
-function formatCount(n: number): string {
-  return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
-}
-
-function scoreQuery(qRaw: string, text: string | undefined): number {
-  const q = qRaw.toLowerCase().trim()
-  const t = String(text || '').toLowerCase()
-  if (!q || !t) return 0
-  if (t === q) return 120
-  if (t.startsWith(q) || t.startsWith('/' + q)) return 95
-  const idx = t.indexOf(q)
-  if (idx !== -1) {
-    const prev = idx > 0 ? t[idx - 1] : ' '
-    const atWord = /[\s/_-]/.test(prev)
-    return (atWord ? 86 : 72) - Math.min(20, idx * 0.3)
-  }
-  const tokens = q.split(/[\s/_-]+/).filter(Boolean)
-  if (tokens.length > 1 && tokens.every(tok => t.includes(tok))) return 64
-  return 0
-}
-
-function normEntityId(s: string | undefined): string {
-  return String(s || '').toLowerCase().replace(/^\/+|\/+$/g, '').replace(/#outskirts$/, '')
-}
-
 function tierVisible(tier: RenderTier, lod: number): boolean {
   if (tier === 'all') return true
   if (tier === 'l0') return lod === 0
@@ -570,25 +543,19 @@ function tierVisible(tier: RenderTier, lod: number): boolean {
   return true
 }
 
-type SearchResultItem =
-  | { kind: 'continent'; score: number; title: string; badge: string; badgeClass: string; meta: string; target: PlacedContinent; areaMeta?: PlacedArea }
-  | { kind: 'city'; score: number; title: string; badge: string; badgeClass: string; meta: string; target: PlacedCity; areaMeta?: PlacedArea }
-  | { kind: 'area'; score: number; title: string; badge: string; badgeClass: string; meta: string; target: PlacedArea; continent: PlacedContinent; areaMeta?: PlacedArea }
-
 interface LabelEntry {
-  kind: 'continent' | 'area' | 'node' | 'subthread'
+  kind: 'continent' | 'area' | 'node'
   isIslet?: boolean
   isSub?: boolean
   qualifiesOverview?: boolean
-  textLen: number
-  el: HTMLElement
+  el: HTMLButtonElement
   p: THREE.Vector3
   northP?: THREE.Vector3
-  region?: string
   continent?: PlacedContinent
   area?: PlacedArea
   node?: PlacedCity
-  sub?: MicroHex
+  /** Measured width and height, at world zoom and zoomed in. */
+  sizes: Array<[number, number] | undefined>
 }
 
 /**
@@ -609,12 +576,6 @@ export class MapPage {
   private readonly terrainPopover = document.createElement('div')
   private readonly terrainTimeEl = document.createElement('span')
   private readonly terrainInputs = new Map<keyof TerrainParams, { input: HTMLInputElement; val: HTMLSpanElement }>()
-  private readonly rdTabs = document.createElement('div')
-  private readonly rdActions = document.createElement('div')
-  private readonly rdBadge = document.createElement('span')
-  private readonly rdTitle = document.createElement('h2')
-  private readonly rdPath = document.createElement('div')
-  private readonly rdMeta = document.createElement('div')
   private readonly rdBody = document.createElement('div')
   private readonly searchModal = document.createElement('div')
   private readonly searchInput = document.createElement('input')
@@ -643,9 +604,16 @@ export class MapPage {
   private lodTier = 0
   private pinned: PinSelectionItem | null = null
   private pinnedPos: { x: number; y: number; z: number } | null = null
-  private drawerTab: 'thread' | 'channel' = 'thread'
+  /** The desktop panel's view of a thread: its page, or the threads around it. */
+  private drawerTab: 'thread' | 'nearby' = 'thread'
+  /** A plain fiber read in the surface, over the district it was opened from. */
+  private note: Extract<Target, { kind: 'fiber' }> | null = null
+  /** The note's rendered body, kept while the same fiber shows. */
+  private noteBody: { id: string; el: HTMLElement } | null = null
+  /** The selection the surface last drew. */
+  private renderedKey = ''
   private searchOpen = false
-  private searchResults: SearchResultItem[] = []
+  private searchResults: SearchResult[] = []
   private searchIndex = 0
   private terrainParams: TerrainParams = { ...DEFAULT_TERRAIN_PARAMS }
   private lastSolveMs = 0
@@ -937,24 +905,6 @@ export class MapPage {
     this.hud.setLighting(this.lighting)
 
     // Selection: the surface's header and body hold the reader
-    const rdHeader = document.createElement('div')
-    rdHeader.className = 'rd-header'
-    const rdTitleRow = document.createElement('div')
-    rdTitleRow.className = 'rd-title-row'
-    this.rdBadge.className = 'rd-badge'
-    this.rdTitle.className = 'rd-title'
-    rdTitleRow.append(this.rdBadge, this.rdTitle)
-    this.rdPath.className = 'rd-path'
-    this.rdMeta.className = 'rd-meta'
-    const rdNavRow = document.createElement('div')
-    rdNavRow.className = 'rd-nav-row'
-    this.rdTabs.className = 'rd-tabs'
-    this.rdTabs.setAttribute('role', 'tablist')
-    this.rdTabs.setAttribute('aria-label', 'Reader view')
-    this.rdActions.className = 'rd-actions'
-    rdNavRow.append(this.rdTabs, this.rdActions)
-    rdHeader.append(rdTitleRow, this.rdPath, this.rdMeta, rdNavRow)
-    this.surface.header.append(rdHeader)
     this.rdBody.className = 'rd-body'
     this.surface.body.append(this.rdBody)
 
@@ -970,7 +920,7 @@ export class MapPage {
     slashSpan.textContent = '/'
     this.searchInput.className = 'map-search-input'
     this.searchInput.type = 'text'
-    this.searchInput.placeholder = 'Search continents, /districts, or Shuttle threads…'
+    this.searchInput.placeholder = 'Search threads, fibers, districts…'
     this.searchInput.autocomplete = 'off'
     this.searchInput.spellcheck = false
     this.searchCount.className = 'map-search-count'
@@ -2227,9 +2177,6 @@ export class MapPage {
         continentName: cont?.name || m.continent,
         areaName: area.name,
         subAreaName: m.subAreaName || area.name,
-        fiberName: m.subLabel || area.name,
-        fiberId: m.subFiberId || null,
-        fiberStatus: m.subStatus || 'fiber',
         mass: area.mass,
         cities: area.cities,
         citedBy: m.citedBy || 0,
@@ -2846,6 +2793,7 @@ export class MapPage {
   /** Fly to `to` over FLIGHT_MS; a pointer, a wheel or another flight interrupts it. */
   private fly(to: View | null): void {
     if (!to || sameView(to, this.view)) return
+    this.tooltipEl.style.display = 'none'
     this.flight = { from: this.view, to, t0: performance.now() }
   }
 
@@ -3009,12 +2957,6 @@ export class MapPage {
     return true
   }
 
-  /** Leave the map for `href`, remembering where it was. */
-  private leaveTo(href: string): void {
-    this.saveView()
-    this.opts.navigate(href)
-  }
-
   private syncRenderTarget(_curSpan: number): void {
     if (!this.pixelRT) return
     const { width, height } = this.viewportSize()
@@ -3037,8 +2979,11 @@ export class MapPage {
 
   private readonly onResize = (): void => {
     const { width, height } = this.viewportSize()
+    const narrow = this.surface.narrow
     this.surface.resize(width, height)
     this.onSurfaceSettle()
+    // A sheet and a panel read a selection differently.
+    if (narrow !== this.surface.narrow) this.renderSelection()
     this.dispatch({ type: 'cancelAll', t: performance.now() })
     if (!this.renderer) return
     this.dpr = Math.min(window.devicePixelRatio || 1, 2)
@@ -3056,43 +3001,34 @@ export class MapPage {
 
     for (const c of [...this.atlas.continents].sort((a, b) => b.total - a.total)) {
       const isIslet = c.total < 50
-      const dispName = c.name
-      const el = document.createElement('div')
-      el.className = 'continent-label' + (c.shared ? ' shared' : '') + (isIslet ? ' islet' : '')
       const b = document.createElement('button')
+      b.type = 'button'
+      b.className = 'continent-label' + (c.shared ? ' shared' : '') + (isIslet ? ' islet' : '')
       if (c.shared) {
         const mark = document.createElement('span')
         mark.className = 'shared-mark'
         mark.textContent = '◈'
-        mark.title = 'Shared territory'
         b.append(mark)
       }
-      b.append(dispName)
+      b.append(c.name)
       if (c.ask > 0) {
         const askBadge = document.createElement('em')
         askBadge.className = 'badge-ask'
         askBadge.textContent = String(c.ask)
-        askBadge.title = `${c.ask} asking`
         b.append(askBadge)
       }
       if (c.review > 0) {
         const reviewBadge = document.createElement('em')
         reviewBadge.className = 'badge-review'
         reviewBadge.textContent = `◇ ${c.review}`
-        reviewBadge.title = `${c.review} awaiting review`
         b.append(reviewBadge)
       }
       const statParts = [`${formatCount(c.total)} fibers`]
       if (c.cities) statParts.push(`${c.cities} threads`)
-      if (c.active) statParts.push(`${c.active} working`)
       if (c.ask) statParts.push(`${c.ask} asking`)
-      if (c.review) statParts.push(`${c.review} awaiting review`)
+      if (c.review) statParts.push(`${c.review} in review`)
       if (c.shared) statParts.push('Shared')
-      b.title = `${dispName} · ${statParts.join(' · ')}`
-      b.tabIndex = -1
-      b.onclick = () => this.selectLabel(entry)
-      el.append(b)
-      this.labelsEl.append(el)
+      b.setAttribute('aria-label', `${c.name}: ${statParts.join(', ')}`)
 
       const coreTiles = this.atlas.tiles.filter(t => t.continent === c.id && !t.isthmus)
       const cx = coreTiles.length ? coreTiles.reduce((acc, t) => acc + t.x, 0) / coreTiles.length : c.x
@@ -3104,22 +3040,15 @@ export class MapPage {
       const northAvgX = northTiles.length ? northTiles.reduce((acc, t) => acc + t.x, 0) / northTiles.length : cx
       const northX = cx * 0.65 + northAvgX * 0.35
       const northZ = minZ + Math.min(0.5, (cz - minZ) * 0.05)
-
-      const entry: LabelEntry = {
+      this.addLabel({
         kind: 'continent',
         isIslet,
-        textLen:
-          dispName.length +
-          (c.ask > 0 ? String(c.ask).length + 2 : 0) +
-          (c.review > 0 ? String(c.review).length + 4 : 0) +
-          (c.shared ? 2 : 0),
-        el,
+        el: b,
         p: new THREE.Vector3(cx, cy, worldZ),
         northP: new THREE.Vector3(northX, cy, northZ),
-        region: c.name,
         continent: c,
-      }
-      this.labelEls.push(entry)
+        sizes: [],
+      })
     }
 
     const allAreas = this.atlas.continents
@@ -3151,98 +3080,46 @@ export class MapPage {
       .sort((x, y) => Number(x.isSub) - Number(y.isSub) || y.a.mass - x.a.mass || (y.a.citedBy || 0) - (x.a.citedBy || 0))
 
     for (const { a, c, isSub, qualifiesOverview } of allAreas) {
-      const slug = a.slug || a.id.split('/').at(-1) || a.id
-      const el = document.createElement('div')
-      el.className = 'area-label' + (c.shared || a.shared ? ' shared' : '') + (isSub ? ' outskirts-sub' : '')
       const b = document.createElement('button')
-      const nameSpan = document.createElement('span')
-      nameSpan.className = 'area-slug'
-      nameSpan.textContent = slug
-      b.append(nameSpan)
-      const countSpan = document.createElement('small')
-      countSpan.textContent = `${a.mass}`
-      b.append(countSpan)
-      b.title = `${c.name} / ${a.name} (${a.mass} fibers${a.citedBy ? `, ${a.citedBy} citations` : ''})`
-      b.tabIndex = -1
-      el.append(b)
-      this.labelsEl.append(el)
+      b.type = 'button'
+      b.className = 'area-label' + (c.shared || a.shared ? ' shared' : '')
+      b.textContent = a.name
+      b.setAttribute('aria-label', `${a.name}, ${c.name}: ${formatCount(a.mass)} fibers`)
       const ay = this.terrainSampler ? Math.max(0.2, this.terrainSampler.sampleHeight(a.x, a.z)) : visH(a.elevation || 0.6)
-      const entry: LabelEntry = {
-        kind: 'area',
-        isSub,
-        qualifiesOverview,
-        textLen: slug.length + String(a.mass).length + 2,
-        el,
-        p: new THREE.Vector3(a.x, ay + 0.55, a.z),
-        area: a,
-        continent: c,
-      }
-      b.onclick = () => this.selectLabel(entry)
-      this.labelEls.push(entry)
+      this.addLabel({ kind: 'area', isSub, qualifiesOverview, el: b, p: new THREE.Vector3(a.x, ay + 0.55, a.z), area: a, continent: c, sizes: [] })
     }
 
-    const nodeRank = (n: PlacedCity): number =>
-      n.state === 'ask' ? 5 : n.state === 'working' ? 4 : n.state === 'review' ? 3 : n.isOrchestrator ? 2 : 1
-    const threadNodes = [...this.atlas.fibers]
-      .filter(n => !['closed', 'settled'].includes(n.state))
-      .sort((a, b) => nodeRank(b) - nodeRank(a) || (b.citedBy || 0) - (a.citedBy || 0))
-    for (const n of threadNodes) {
-      const el = document.createElement('div')
-      const stCls =
-        n.state === 'ask'
-          ? 'ask'
-          : n.state === 'working'
-            ? 'working'
-            : n.state === 'review'
-              ? 'review'
-              : 'resting'
-      el.className = 'node-label ' + stCls + (n.isOrchestrator ? ' orchestrator' : '')
+    for (const n of this.atlas.fibers.filter(f => f.state !== 'closed')) {
+      const b = document.createElement('button')
+      b.type = 'button'
+      const tone = n.state === 'ask' || n.state === 'working' || n.state === 'review' ? n.state : 'resting'
+      b.className = 'node-label ' + tone + (n.isOrchestrator ? ' orchestrator' : '')
       const dot = document.createElement('span')
       dot.className = 'nl-dot'
       const txt = document.createElement('span')
       txt.className = 'nl-text'
-      const shortName = smartTruncate(n.name, 30)
-      txt.textContent = shortName
-      el.append(dot, txt)
-      const hostLabel = n.origin || n.host
-      const stateWord = n.state === 'review' ? 'awaiting review' : n.state
-      el.title = `${n.name} (${stateWord}${hostLabel ? ` · ${hostLabel}` : ''})`
-      el.onclick = () => this.select(n, 'ensure')
-      this.labelsEl.append(el)
-      this.labelEls.push({
+      txt.textContent = n.name
+      b.append(dot, txt)
+      const host = n.origin || n.host
+      b.setAttribute('aria-label', `${n.name}: ${stateWord(n)}${host ? `, ${host}` : ''}`)
+      this.addLabel({
         kind: 'node',
-        textLen: shortName.length,
-        el,
-        p: new THREE.Vector3(
-          n.x,
-          n.elevation + (n.state === 'ask' ? 2.5 : n.state === 'review' ? 1.55 : n.isOrchestrator ? 2.8 : 2.4),
-          n.z,
-        ),
+        el: b,
+        p: new THREE.Vector3(n.x, n.elevation + (n.state === 'ask' ? 2.5 : n.state === 'review' ? 1.55 : n.isOrchestrator ? 2.8 : 2.4), n.z),
         node: n,
         continent: this.contMap.get(n.continent),
+        sizes: [],
       })
     }
+  }
 
-    const seenSub = new Set<string>()
-    for (const m of this.atlas.level3) {
-      if (!m.subLabel || m.cityId || seenSub.has(m.parentTile)) continue
-      seenSub.add(m.parentTile)
-      const el = document.createElement('div')
-      el.className = 'node-label subthread'
-      const shortSub = smartTruncate(m.subLabel, 24)
-      el.textContent = shortSub
-      el.title = m.subLabel
-      this.labelsEl.append(el)
-      const my = this.terrainSampler ? Math.max(0.15, this.terrainSampler.sampleHeight(m.x, m.z)) : visH(m.height)
-      this.labelEls.push({
-        kind: 'subthread',
-        textLen: shortSub.length,
-        el,
-        p: new THREE.Vector3(m.x, my + 0.72, m.z),
-        sub: m,
-        continent: this.contMap.get(m.continent),
-      })
-    }
+  /** Labels are drawn, never hit by a pointer; the keyboard can still press one. */
+  private addLabel(l: LabelEntry): void {
+    l.el.tabIndex = -1
+    l.el.style.display = 'none'
+    l.el.onclick = () => this.selectLabel(l)
+    this.labelsEl.append(l.el)
+    this.labelEls.push(l)
   }
 
   private selectLabel(l: LabelEntry): void {
@@ -3254,10 +3131,36 @@ export class MapPage {
       if (d) this.select(d, 'fit')
     } else if (l.node) {
       this.select(l.node, 'ensure')
-    } else if (l.sub) {
-      const d = this.districtSelection(l.sub.area)
-      if (d) this.select(d, 'ensure', { x: l.sub.x, y: l.p.y, z: l.sub.z })
     }
+  }
+
+  /** Which labels show at this zoom: the selection's always, else by band (section 4 of the design). */
+  private labelWanted(l: LabelEntry, selected: boolean): boolean {
+    if (selected) return true
+    const upp = this.view.upp
+    const lens = this.lens
+    if (l.kind === 'continent') return upp > NAMES_ALL
+    if (l.kind === 'area' && l.area) {
+      if (lens?.type === 'search' && lens.areaIds.has(l.area.id)) return true
+      if (lens?.type === 'shared' && !(l.continent?.shared || l.area.shared)) return false
+      if (upp <= NAMES_ALL || upp > TIER0) return false
+      return upp <= NAMES_PRIORITY ? true : Boolean(l.qualifiesOverview) && !l.isSub
+    }
+    const n = l.node
+    if (!n) return false
+    if (lens?.type === 'search' && lens.cityIds.has(n.id) && lens.cityIds.size <= 18) return true
+    if (!this.matches(n)) return false
+    if (upp <= NAMES_ALL) return true
+    return upp <= NAMES_PRIORITY && (n.state === 'ask' || n.state === 'review')
+  }
+
+  /** Placement order: the selection, what needs a human, what is working, then places, then the resting. */
+  private labelRank(l: LabelEntry, selected: boolean): number {
+    if (selected) return 0
+    if (l.kind === 'continent') return 5
+    if (l.kind === 'area') return 6
+    const n = l.node!
+    return n.state === 'ask' ? 1 : n.state === 'review' ? 2 : n.state === 'working' ? 3 : n.isOrchestrator ? 4 : 7
   }
 
   private positionLabels(): void {
@@ -3265,300 +3168,92 @@ export class MapPage {
     const { width, height } = this.viewportSize()
     const bounds = this.visibleRect() ?? { x0: 0, y0: 0, x1: 0, y1: 0 }
     const root = this.el.getBoundingClientRect()
-    const occupied: Array<{ x: number; y: number; w: number; h: number }> = []
+    const pad = 8
+    const occupied: Rect[] = []
     for (const el of [this.searchOpen ? this.searchModal : null, this.hud.menuOpen ? this.hud.top.querySelector('.map-menu') : null]) {
       const r = el?.getBoundingClientRect()
-      if (r && r.width > 0) occupied.push({ x: r.left - root.left - 4, y: r.top - root.top - 4, w: r.width + 8, h: r.height + 8 })
+      if (r && r.width > 0) occupied.push({ x0: r.left - root.left, y0: r.top - root.top, x1: r.right - root.left, y1: r.bottom - root.top })
     }
+    const pinnedKey = this.pinned ? this.selectionKey(this.pinned) : ''
+    const isSelected = (l: LabelEntry): boolean =>
+      Boolean(pinnedKey) &&
+      ((l.kind === 'continent' && pinnedKey === `continent:${l.continent?.id}`) ||
+        (l.kind === 'area' && pinnedKey === `district:${l.area?.id}`) ||
+        (l.kind === 'node' && pinnedKey === `thread:${l.node?.uid || l.node?.id}`))
+    const zoomedIn = this.view.upp <= NAMES_PRIORITY
+    const offsets: Record<LabelEntry['kind'], ReadonlyArray<[number, number]>> = {
+      continent: [[0, 0], [0, -16], [0, 16], [-30, -10], [30, -10], [-30, 10], [30, 10], [0, -34], [0, 34], [-60, 0], [60, 0]],
+      area: [[0, 0], [0, -18], [0, 18], [-30, -12], [30, -12], [-30, 12], [30, 12], [-46, 0], [46, 0], [0, -34], [0, 34]],
+      node: [[0, -4], [0, -22], [-32, -12], [32, -12], [0, -36], [-46, -22], [46, -22], [0, 14], [-32, 12], [32, 12]],
+    }
+
+    const order = this.labelEls
+      .map(l => ({ l, sel: isSelected(l) }))
+      .map(x => ({ ...x, want: this.labelWanted(x.l, x.sel), rank: this.labelRank(x.l, x.sel) }))
+      .sort((a, b) => a.rank - b.rank)
+    // Hide every label first: what is shown is decided against what is already placed.
+    for (const { l } of order) l.el.style.display = 'none'
     this.placedLabels = []
-
-    const contOffsets: ReadonlyArray<[number, number]> = [
-      [0, 0],
-      [0, -16],
-      [0, 16],
-      [-22, -10],
-      [22, -10],
-      [-22, 10],
-      [22, 10],
-    ]
-    const areaOffsets: ReadonlyArray<[number, number]> = [
-      [0, 0],
-      [0, -18],
-      [0, 18],
-      [-30, -12],
-      [30, -12],
-      [-30, 12],
-      [30, 12],
-      [-46, 0],
-      [46, 0],
-      [0, -34],
-      [0, 34],
-      [-38, -26],
-      [38, -26],
-      [-38, 26],
-      [38, 26],
-    ]
-    const nodeOffsets: ReadonlyArray<[number, number]> = [
-      [0, -4],
-      [0, -22],
-      [0, 14],
-      [-32, -12],
-      [32, -12],
-      [-32, 12],
-      [32, 12],
-      [0, -34],
-      [0, 28],
-      [-46, -22],
-      [46, -22],
-    ]
-    let areaShown = 0
-    let nodeShown = 0
-    let subShown = 0
-    const maxAreas = this.span <= 38 ? 6 : 5
-    const zoomedInCont = this.span <= 78
-
-    for (const l of this.labelEls) {
-      let visible = false
-      {
-        if (l.kind === 'continent') visible = this.span > 20
-        else if (l.kind === 'area' && l.area) {
-          const searchHit = this.lens?.type === 'search' && this.lens.areaIds.has(l.area.id)
-          const inSpan = l.isSub ? this.span > 17 && this.span <= 42 : this.span > 17 && this.span <= 72
-          visible =
-            (inSpan &&
-              Boolean(l.qualifiesOverview) &&
-              areaShown < maxAreas &&
-              (!this.lens || this.lens.type !== 'shared' || Boolean(l.continent?.shared || l.area?.shared))) ||
-            searchHit
-        } else if (l.kind === 'node' && l.node) {
-          visible =
-            (this.span <= 20 && nodeShown < 10 && this.matches(l.node)) ||
-            (this.lens?.type === 'search' && this.lens.cityIds.has(l.node.id) && this.lens.cityIds.size <= 18)
-        } else if (l.kind === 'subthread') {
-          visible = this.span <= 11 && subShown < 4 && (!this.lens || this.lens.type !== 'shared' || Boolean(l.continent?.shared))
-        }
-      }
-      if (l.kind === 'continent') l.el.classList.toggle('zoomed-in', zoomedInCont)
-      const anchor = l.kind === 'continent' && zoomedInCont && l.northP ? l.northP : l.p
+    for (const { l, sel, want } of order) {
+      if (l.kind === 'continent') l.el.classList.toggle('zoomed-in', zoomedIn)
+      l.el.classList.toggle('selected', sel)
+      l.el.tabIndex = -1
+      if (!want) continue
+      const anchor = l.kind === 'continent' && zoomedIn && l.northP ? l.northP : l.p
       const v = anchor.clone().project(this.camera)
+      if (v.z <= -1 || v.z >= 1) continue
       const x0 = (v.x * 0.5 + 0.5) * width
       const y0 = (-v.y * 0.5 + 0.5) * height
-
-      let w: number
-      let h: number
-      let candOffsets: ReadonlyArray<[number, number]>
-      let padX = 8
-      let padY = 6
-      if (l.kind === 'continent') {
-        w = l.isIslet ? Math.max(76, l.textLen * 5.6 + 18) : Math.max(96, l.textLen * 6.8 + 26)
-        h = l.isIslet ? 20 : 26
-        candOffsets = contOffsets
-        padX = 10
-        padY = 8
-      } else if (l.kind === 'area') {
-        w = Math.min(148, Math.max(60, l.textLen * 5.8 + 20))
-        h = 21
-        candOffsets = areaOffsets
-        padX = 28
-        padY = 18
-      } else if (l.kind === 'node') {
-        w = Math.min(195, Math.max(54, l.textLen * 5.6 + 28))
-        h = 23
-        candOffsets = nodeOffsets
-        padX = 10
-        padY = 6
-      } else {
-        w = Math.min(165, Math.max(52, l.textLen * 5.2 + 14))
-        h = 19
-        candOffsets = nodeOffsets
-        padX = 14
-        padY = 10
-      }
-
-      let placed: { x: number; y: number; dx: number; dy: number; rect: { x: number; y: number; w: number; h: number } } | null = null
-      if (visible && v.z > -1 && v.z < 1) {
-        for (const [dx, dy] of candOffsets) {
-          const x = x0 + dx
-          const y = y0 + dy
-          if (x - w / 2 <= bounds.x0 + 8 || x + w / 2 >= bounds.x1 - 8 || y - h <= bounds.y0 + 4 || y >= bounds.y1 - 4) continue
-          const rect = { x: x - w / 2, y: y - h, w, h }
-          if (
-            !occupied.some(
-              r =>
-                rect.x < r.x + r.w + padX &&
-                rect.x + rect.w + padX > r.x &&
-                rect.y < r.y + r.h + padY &&
-                rect.y + rect.h + padY > r.y,
-            )
-          ) {
-            placed = { x, y, dx, dy, rect }
-            break
-          }
-        }
-      }
-
-      if (placed) {
-        occupied.push(placed.rect)
-        this.placedLabels.push({ rect: placed.rect, item: l })
-        if (l.kind === 'area') areaShown++
-        else if (l.kind === 'node') nodeShown++
-        else if (l.kind === 'subthread') subShown++
-        l.el.style.display = l.kind === 'node' ? 'inline-flex' : 'block'
-        l.el.style.left = placed.x + 'px'
-        l.el.style.top = placed.y + 'px'
-        if (l.kind === 'node') {
-          const tailPx = Math.max(11, Math.min(w - 11, w / 2 - placed.dx))
-          l.el.style.setProperty('--tail-x', Math.round(tailPx) + 'px')
-          l.el.classList.toggle('tail-up', placed.dy > 10)
-        }
-      } else {
+      l.el.style.display = ''
+      const slot = zoomedIn ? 1 : 0
+      const [w, h] = (l.sizes[slot] ??= [l.el.offsetWidth, l.el.offsetHeight])
+      let placed: Rect | null = null
+      let at: [number, number] = [0, 0]
+      if (x0 < bounds.x0 || x0 > bounds.x1 || y0 < bounds.y0 || y0 > bounds.y1 + h) {
         l.el.style.display = 'none'
+        continue
+      }
+      for (const [ox, dy] of offsets[l.kind]) {
+        // A label near the edge slides inside the visible map rather than vanish.
+        const x = Math.min(Math.max(x0 + ox, bounds.x0 + 4 + w / 2), bounds.x1 - 4 - w / 2)
+        const dx = x - x0
+        const y = y0 + dy
+        const rect = { x0: x - w / 2, y0: y - h, x1: x + w / 2, y1: y }
+        if (rect.x0 < bounds.x0 + 4 || rect.x1 > bounds.x1 - 4 || rect.y0 < bounds.y0 + 4 || rect.y1 > bounds.y1 - 4) continue
+        if (occupied.some(r => rect.x0 < r.x1 + pad && rect.x1 + pad > r.x0 && rect.y0 < r.y1 + pad && rect.y1 + pad > r.y0)) continue
+        placed = rect
+        at = [dx, dy]
+        break
+      }
+      if (!placed) {
+        l.el.style.display = 'none'
+        continue
+      }
+      occupied.push(placed)
+      this.placedLabels.push({ rect: { x: placed.x0, y: placed.y0, w, h }, item: l })
+      l.el.tabIndex = 0
+      l.el.style.left = `${(placed.x0 + placed.x1) / 2}px`
+      l.el.style.top = `${placed.y1}px`
+      if (l.kind === 'node') {
+        l.el.style.setProperty('--tail-x', `${Math.round(Math.max(11, Math.min(w - 11, w / 2 - at[0])))}px`)
+        l.el.classList.toggle('tail-up', at[1] > 10)
       }
     }
   }
 
   private updateSearch(raw: string): void {
     if (!this.atlas) return
-    const q = raw.trim().replace(/^\//, '')
-    if (!q) {
-      this.searchResults = []
-      this.searchIndex = 0
-      this.searchCount.textContent = `${this.atlas.continents.length} continents · ${this.atlas.fibers.length} threads`
-      for (const c of [...this.atlas.continents].sort((a, b) => b.total - a.total).slice(0, 8)) {
-        this.searchResults.push({
-          kind: 'continent',
-          score: 0,
-          title: c.name,
-          badge: 'CONTINENT',
-          badgeClass: 'continent',
-          meta: `${formatCount(c.total)}f · ${c.cities} cities`,
-          target: c,
-        })
-      }
-      this.setLens(this.locked)
-      this.renderSearchResults()
-      return
-    }
-
-    const matches: SearchResultItem[] = []
-    const contIds = new Set<string>()
-    const areaIds = new Set<string>()
-    const cityIds = new Set<string>()
-    const activeContIds = new Set<string>()
-    const byKey = new Map<string, SearchResultItem>()
-    const normSlug = (s: string | undefined): string =>
-      String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
-    const dedupKeysFor = (id: string, continent: string | null, slug: string | null): string[] => {
-      const keys: string[] = []
-      const nid = normEntityId(id)
-      if (nid) keys.push(nid)
-      if (continent && slug) keys.push(`${normEntityId(continent)}/${normSlug(slug)}`)
-      return keys
-    }
-
-    for (const c of this.atlas.continents) {
-      const sc = Math.max(scoreQuery(q, c.name), scoreQuery(q, c.id))
-      if (sc > 0) {
-        contIds.add(c.id)
-        activeContIds.add(c.id)
-        const entry: SearchResultItem = {
-          kind: 'continent',
-          score: sc + 25,
-          title: c.name,
-          badge: 'CONTINENT',
-          badgeClass: 'continent',
-          meta: `${formatCount(c.total)}f · ${c.cities} cities`,
-          target: c,
-        }
-        matches.push(entry)
-        for (const k of dedupKeysFor(c.id, null, null)) byKey.set(k, entry)
-      }
-    }
-
-    for (const n of this.atlas.fibers) {
-      const c = this.contMap.get(n.continent)
-      const dispC = c?.name || n.continent
-      const hostName = n.origin || n.host
-      const nsc = Math.max(
-        scoreQuery(q, n.name),
-        scoreQuery(q, n.id),
-        scoreQuery(q, hostName) * 0.7,
-        scoreQuery(q, n.channel) * 0.75,
-      )
-      if (nsc > 0) {
-        cityIds.add(n.id)
-        activeContIds.add(n.continent)
-        const stateBonus =
-          n.state === 'ask' ? 14 : n.state === 'working' ? 12 : n.state === 'review' ? 9 : n.state === 'resting' ? 6 : 0
-        const badge =
-          n.state === 'closed'
-            ? n.tempered === false
-              ? 'DISCARDED'
-              : 'TEMPERED'
-            : n.state === 'review'
-              ? 'REVIEW'
-              : n.state.toUpperCase()
-        const entry: SearchResultItem = {
-          kind: 'city',
-          score: nsc + stateBonus,
-          title: n.name,
-          badge,
-          badgeClass: n.state,
-          meta: `${dispC}${hostName ? ` · ${hostName}` : ''}`,
-          target: n,
-        }
-        const dKeys = dedupKeysFor(n.id, n.continent, n.id.split('/').at(-1) || null)
-        const existing = dKeys.map(k => byKey.get(k)).find(Boolean)
-        if (!existing) {
-          matches.push(entry)
-          for (const k of dKeys) byKey.set(k, entry)
-        } else if (existing.kind === 'city' && entry.score > existing.score) {
-          Object.assign(existing, entry)
-        }
-      }
-    }
-
-    for (const c of this.atlas.continents) {
-      const seenAreaId = new Set<string>()
-      for (const a of [...c.areas.filter(x => !x.id.endsWith('#outskirts')), ...(c.subAreas || [])]) {
-        const naid = normEntityId(a.id)
-        if (seenAreaId.has(naid)) continue
-        seenAreaId.add(naid)
-        const slug = a.slug || a.id.split('/').at(-1) || a.id
-        const sampleHit = (a.sampleFibers || []).map(f => scoreQuery(q, f) * 0.85).reduce((m, v) => Math.max(m, v), 0)
-        const asc = Math.max(scoreQuery(q, slug), scoreQuery(q, a.name), scoreQuery(q, a.id), sampleHit)
-        if (asc > 0) {
-          areaIds.add(a.id)
-          activeContIds.add(c.id)
-          const dKeys = dedupKeysFor(a.id, c.id, slug)
-          const existing = dKeys.map(k => byKey.get(k)).find(Boolean)
-          if (existing) {
-            existing.score = Math.max(existing.score, asc + 12)
-            if (!existing.areaMeta) existing.areaMeta = a
-            continue
-          }
-          const entry: SearchResultItem = {
-            kind: 'area',
-            score: asc + 14 + (a.citedBy ? Math.min(8, Math.log2(1 + a.citedBy)) : 0),
-            title: `/${slug}`,
-            badge: 'DISTRICT',
-            badgeClass: 'area',
-            meta: `${c.name} · ${a.mass}f`,
-            target: a,
-            continent: c,
-          }
-          matches.push(entry)
-          for (const k of dKeys) byKey.set(k, entry)
-        }
-      }
-    }
-
-    matches.sort((a, b) => b.score - a.score || a.title.localeCompare(b.title))
-    const totalMatches = matches.length
-    this.searchCount.textContent = `${totalMatches} match${totalMatches === 1 ? '' : 'es'}`
-    this.searchResults = matches.slice(0, 9)
+    const q = raw.trim()
+    const found = searchAtlas(this.atlas, q)
+    this.searchResults = found.results
     this.searchIndex = 0
-    this.setLens({ type: 'search', value: q, contIds, areaIds, cityIds, activeContIds })
+    this.searchCount.textContent = q ? `${found.total} match${found.total === 1 ? '' : 'es'}` : ''
+    if (q) {
+      const { contIds, areaIds, cityIds, activeContIds } = found
+      this.setLens({ type: 'search', value: q, contIds, areaIds, cityIds, activeContIds })
+    } else {
+      this.setLens(this.locked)
+    }
     this.renderSearchResults()
   }
 
@@ -3567,7 +3262,7 @@ export class MapPage {
     if (!this.searchResults.length) {
       const li = document.createElement('li')
       li.className = 'res-empty'
-      li.textContent = 'No matching continents, /districts, or Shuttle threads'
+      li.textContent = 'No thread, fiber, district or continent by that name'
       this.searchList.append(li)
       return
     }
@@ -3576,19 +3271,19 @@ export class MapPage {
       li.className = idx === this.searchIndex ? 'active' : ''
       li.setAttribute('role', 'option')
       li.setAttribute('aria-selected', String(idx === this.searchIndex))
-      const main = document.createElement('div')
-      main.className = 'res-main'
       const badge = document.createElement('span')
-      badge.className = `res-badge ${r.badgeClass || ''}`
+      badge.className = `res-badge ${r.tone}`
       badge.textContent = r.badge
+      const text = document.createElement('span')
+      text.className = 'res-text'
       const title = document.createElement('span')
       title.className = 'res-title'
       title.textContent = r.title
-      main.append(badge, title)
       const meta = document.createElement('span')
       meta.className = 'res-meta'
       meta.textContent = r.meta
-      li.append(main, meta)
+      text.append(title, meta)
+      li.append(badge, text)
       li.onmouseenter = () => {
         this.searchIndex = idx
         this.searchList.querySelectorAll('li').forEach((el, i) => el.classList.toggle('active', i === idx))
@@ -3598,10 +3293,9 @@ export class MapPage {
     })
   }
 
-  private activateSearchResult(r: SearchResultItem): void {
+  private activateSearchResult(r: SearchResult): void {
     this.closeSearch()
-    const item = r.kind === 'continent' ? this.continentSelection(r.target.id) : r.kind === 'area' ? this.districtSelection(r.target.id) : r.target
-    if (item) this.select(item, 'search')
+    this.goTarget(r.target, 'search')
   }
 
   private openSearch(initialQuery = ''): void {
@@ -3627,391 +3321,164 @@ export class MapPage {
   private clearPin(): void {
     this.pinned = null
     this.pinnedPos = null
+    this.note = null
     this.drawerTab = 'thread'
     if (this.pinGroup) this.pinGroup.visible = false
     if (this.surface.isOpen) this.surface.close()
     this.rdBody.replaceChildren()
   }
 
-  private threadUrl(uid: string, host: string): string {
-    const baseHref = this.opts.base
-      ? new URL(`${this.opts.base.replace(/\/+$/, '')}/`, window.location.href).href
-      : window.location.href
-    const url = new URL(threadHref(baseHref, { uid, host }))
-    if (this.opts.route.inRex) url.searchParams.set('in', 'rex')
-    else url.searchParams.delete('in')
+  /** The thread page of `fiber` as a link from the map. */
+  private fiberLink(fiber: { uid: string; host: string }): string {
+    const here = this.opts.base ? new URL(`${this.opts.base.replace(/\/+$/, '')}/`, window.location.href).href : window.location.href
+    return fiberHref(here, fiber, 'map')
+  }
+
+  /** The thread page framed in the desktop panel: no bar of its own, its links moving the whole tab. */
+  private frameLink(fiber: { uid: string; host: string }): string {
+    const url = new URL(this.fiberLink(fiber))
+    url.searchParams.delete('from')
+    url.searchParams.set('in', this.opts.route.inRex ? 'rex' : 'map')
     return url.href
   }
 
-  private renderDrawerBody(item: PinSelectionItem, dispCont: string): void {
-    if (!this.atlas) {
-      this.rdBody.replaceChildren()
-      return
-    }
-
-    const isContinent = Boolean(item.isContinent)
-    const isTile = Boolean(item.isTile)
-    const isCity = !isTile && !isContinent
-
-    if (isCity) {
-      const city = item as PlacedCity
-      const channelName = city.channel || (city.isOrchestrator ? dispCont : null)
-      if (this.drawerTab === 'channel' && channelName) {
-        this.rdBody.replaceChildren()
-        const pad = document.createElement('div')
-        pad.className = 'rd-pad'
-        const livePeers = this.atlas.fibers
-          .filter(
-            f =>
-              (city.channel ? f.channel === city.channel : f.continent === city.continent) &&
-              !['closed', 'settled'].includes(f.state),
-          )
-          .sort(
-            (a, b) =>
-              (a.state === 'ask' ? 0 : a.state === 'working' ? 1 : a.state === 'review' ? 2 : a.isOrchestrator ? 3 : 4) -
-                (b.state === 'ask' ? 0 : b.state === 'working' ? 1 : b.state === 'review' ? 2 : b.isOrchestrator ? 3 : 4) ||
-              a.name.localeCompare(b.name),
-          )
-        const title = document.createElement('div')
-        title.className = 'rd-fibers-title'
-        title.textContent = `#${channelName} · ${livePeers.length} live thread${livePeers.length === 1 ? '' : 's'}`
-        pad.append(title)
-        if (livePeers.length) {
-          const ul = document.createElement('ul')
-          ul.className = 'rd-fibers'
-          for (const pf of livePeers.slice(0, 24)) {
-            const li = document.createElement('li')
-            li.className = 'clickable'
-            const nm = document.createElement('span')
-            nm.textContent = pf.name
-            const st = document.createElement('small')
-            st.style.color = 'var(--map-muted)'
-            const peerHost = pf.origin || pf.host
-            const peerState = pf.state === 'review' ? 'awaiting review' : pf.state
-            st.textContent = peerHost ? `${peerState} · ${peerHost}` : peerState
-            li.append(nm, st)
-            li.onclick = () => this.select(pf, 'ensure')
-            ul.append(li)
-          }
-          pad.append(ul)
-        } else {
-          const box = document.createElement('div')
-          box.className = 'rd-offline-box'
-          box.textContent = `No active or resting threads in #${channelName}.`
-          pad.append(box)
-        }
-        this.rdBody.append(pad)
-        return
-      }
-
-      const hostId = city.origin || city.host || ''
-      if (city.uid && hostId) {
-        const nextSrc = this.threadUrl(city.uid, hostId)
-        const existing = this.rdBody.firstElementChild
-        if (
-          existing instanceof HTMLIFrameElement &&
-          existing.classList.contains('rd-preview-frame') &&
-          existing.dataset.threadSrc === nextSrc
-        ) {
-          existing.title = `Thread reader: ${city.name}`
-          return
-        }
-        this.rdBody.replaceChildren()
-        const iframe = document.createElement('iframe')
-        iframe.className = 'rd-preview-frame'
-        iframe.title = `Thread reader: ${city.name}`
-        iframe.dataset.threadSrc = nextSrc
-        iframe.src = nextSrc
-        this.rdBody.append(iframe)
-      } else {
-        this.rdBody.replaceChildren()
-        const pad = document.createElement('div')
-        pad.className = 'rd-pad'
-        const box = document.createElement('div')
-        box.className = 'rd-offline-box'
-        const lines: string[] = []
-        if (city.outcome) lines.push(city.outcome)
-        else if (city.summary) lines.push(city.summary)
-        else {
-          const areaObj = this.areaMap.get(city.area)
-          lines.push(
-            `${city.isOrchestrator ? 'Orchestrator citadel' : 'Shuttle constitution'} in ${dispCont}${areaObj ? ` / ${areaObj.name}` : ''}.`,
-          )
-          if (city.channel) lines.push(`Channel: #${city.channel}`)
-          if (city.agent) lines.push(`Agent: ${city.agent} · Kind: ${city.kind || 'oneshot'}`)
-        }
-        for (const l of lines) {
-          const p = document.createElement('div')
-          p.textContent = l
-          box.append(p)
-        }
-        const note = document.createElement('div')
-        note.className = 'rd-offline-note'
-        note.textContent = 'No live thread address attached to this fiber.'
-        box.append(note)
-        pad.append(box)
-
-        const related = this.atlas.fibers
-          .filter(f => f.id !== city.id && (f.area === city.area || f.continent === city.continent) && !['closed', 'settled'].includes(f.state))
-          .slice(0, 8)
-        if (related.length) {
-          const t = document.createElement('div')
-          t.className = 'rd-fibers-title'
-          t.textContent = `Nearby threads in ${dispCont}`
-          pad.append(t)
-          const ul = document.createElement('ul')
-          ul.className = 'rd-fibers'
-          for (const rf of related) {
-            const li = document.createElement('li')
-            li.className = 'clickable'
-            const nm = document.createElement('span')
-            nm.textContent = rf.name
-            const st = document.createElement('small')
-            st.style.color = 'var(--map-muted)'
-            st.textContent = rf.state === 'review' ? 'awaiting review' : rf.state
-            li.append(nm, st)
-            li.onclick = () => this.select(rf, 'ensure')
-            ul.append(li)
-          }
-          pad.append(ul)
-        }
-        this.rdBody.append(pad)
-      }
-      return
-    }
-
-    this.rdBody.replaceChildren()
-    const pad = document.createElement('div')
-    pad.className = 'rd-pad'
-    const sampleFibers = !isContinent ? (item as TileOwner).sampleFibers : undefined
-    const fibersList = sampleFibers?.length
-      ? sampleFibers
-      : this.atlas.fibers
-          .filter(f => (isContinent ? f.continent === item.id : f.area === item.id || f.continent === (item as TileOwner).continent))
-          .slice(0, 12)
-          .map(f => f.name)
-    if (fibersList.length) {
-      const h = document.createElement('div')
-      h.className = 'rd-fibers-title'
-      h.textContent = isContinent ? 'Featured threads' : 'Fibers in this district'
-      pad.append(h)
-      const ul = document.createElement('ul')
-      ul.className = 'rd-fibers'
-      for (const fn of fibersList.slice(0, 12)) {
-        const li = document.createElement('li')
-        li.textContent = fn
-        ul.append(li)
-      }
-      const totalF = isContinent ? (item as ContinentSelection).total || 0 : (item as TileOwner).mass || 0
-      if (totalF > fibersList.length) {
-        const more = document.createElement('li')
-        more.className = 'more'
-        more.textContent = `+${formatCount(totalF - Math.min(12, fibersList.length))} more fibers`
-        ul.append(more)
-      }
-      pad.append(ul)
-    }
-    this.rdBody.append(pad)
+  private cityFor(key: string): PlacedCity | null {
+    return this.atlas?.fibers.find(c => threadKey(c) === key) ?? null
   }
 
-  private renderDrawerHeader(item: PinSelectionItem): string {
-    const isContinent = Boolean(item.isContinent)
-    const isTile = Boolean(item.isTile)
-    const isCity = !isTile && !isContinent
-    const contId = isContinent ? (item as ContinentSelection).id : (item as PlacedCity | TileOwner).continent
-    const cont = this.contMap.get(contId)
-    const dispCont = cont?.name || (isTile ? (item as TileOwner).continentName : '') || contId
-
-    let badgeText = ''
-    let badgeCls = ''
-    if (isContinent) {
-      badgeText = 'CONTINENT'
-      badgeCls = 'continent'
-    } else if (isCity) {
-      const city = item as PlacedCity
-      badgeText =
-        city.state === 'closed'
-          ? city.tempered === false
-            ? 'DISCARDED'
-            : 'TEMPERED'
-          : city.state === 'review'
-            ? 'REVIEW'
-            : (city.state || 'THREAD').toUpperCase()
-      badgeCls = city.state || ''
-    } else {
-      const tile = item as TileOwner
-      badgeText = tile.level === 3 && tile.fiberId ? 'FIBER' : 'DISTRICT'
-      badgeCls = 'area'
+  /** Go where a row, a crumb or a search result points: select a place or thread, or read a plain fiber. */
+  private goTarget(target: Target, how: 'fit' | 'ensure' | 'search' = 'fit'): void {
+    if (target.kind === 'fiber') {
+      this.openNote(target, how)
+      return
     }
+    const item =
+      target.kind === 'thread' ? this.cityFor(target.id) : target.kind === 'district' ? this.districtSelection(target.id) : this.continentSelection(target.id)
+    if (item) this.select(item, target.kind === 'thread' && how === 'fit' ? 'ensure' : how)
+  }
 
-    this.rdBadge.textContent = badgeText
-    this.rdBadge.className = `rd-badge ${badgeCls}`
-    if (isContinent) {
-      this.rdTitle.textContent = dispCont
-      this.rdPath.textContent = (item as ContinentSelection).id
-    } else if (isCity) {
-      const city = item as PlacedCity
-      this.rdTitle.textContent = city.name
-      this.rdPath.textContent = city.id
-    } else {
-      const tile = item as TileOwner
-      this.rdTitle.textContent = tile.level === 3 && tile.fiberName ? tile.fiberName : tile.areaName || tile.name || ''
-      this.rdPath.textContent = tile.fiberId || tile.id || tile.continent || ''
+  /** Read a plain fiber in the surface, over its district. */
+  private openNote(fiber: Extract<Target, { kind: 'fiber' }>, how: 'fit' | 'ensure' | 'search' = 'ensure'): void {
+    if (!this.pinned?.isTile || this.pinned.id !== fiber.district) {
+      const district = this.districtSelection(fiber.district)
+      if (district) this.select(district, how === 'search' ? 'search' : 'ensure')
     }
+    this.note = fiber
+    this.renderSelection()
+    this.surface.open(this.surface.narrow ? 'full' : 'peek')
+  }
 
-    this.rdMeta.replaceChildren()
-    const addChip = (text: string, dotCol: string | null = null): void => {
-      const sp = document.createElement('span')
-      sp.className = 'rd-chip'
-      if (dotCol) {
-        const d = document.createElement('span')
-        d.className = 'rd-dot'
-        d.style.background = dotCol
-        sp.append(d)
+  /** Leave the map for a thread's page, or show it in Rex. */
+  private openThread(city: PlacedCity): void {
+    const host = city.origin || city.host
+    if (!city.uid || !host) return
+    this.saveView()
+    if (this.opts.route.inRex) this.showToast(`Opening in Rex · ${city.name}`)
+    openFiber({ base: this.opts.base, route: this.opts.route, navigate: this.opts.navigate, say: text => this.showToast(text) }, { uid: city.uid, host }, city.name, 'map')
+  }
+
+  private readonly selectionHandlers: SelectionHandlers = {
+    row: row => {
+      if (row.target.kind === 'thread' && this.surface.narrow) {
+        const city = this.cityFor(row.target.id)
+        if (city) this.openThread(city)
+        return
       }
-      sp.append(document.createTextNode(text))
-      this.rdMeta.append(sp)
-    }
+      this.goTarget(row.target)
+    },
+    select: target => this.goTarget(target),
+    action: action => {
+      const city = this.pinned && !this.pinned.isTile && !this.pinned.isContinent ? (this.pinned as PlacedCity) : null
+      if (action.kind === 'back' && action.target) this.goTarget(action.target)
+      else if (action.kind === 'open' && city) this.openThread(city)
+      else if (city && (action.kind === 'temper' || action.kind === 'discard')) void this.runVerdict(city, action.kind === 'temper' ? 'tempered' : 'composted')
+    },
+  }
 
-    if (isCity) {
-      const city = item as PlacedCity
-      const st =
-        city.state === 'closed'
-          ? city.tempered === false
-            ? 'discarded'
-            : 'tempered'
-          : city.state === 'review'
-            ? 'awaiting review'
-            : city.state
-      addChip(st)
-      const hostName = city.origin || city.host
-      if (hostName) addChip(hostName, hostColor(hostName))
-      if (city.channel) addChip(`#${city.channel}`)
-      if (city.citedBy) addChip(`${city.citedBy} citations`)
-      if (city.shared) addChip('◈ Shared')
-    } else if (isContinent) {
-      const c = item as ContinentSelection
-      addChip(`${formatCount(c.total || 0)} fibers`)
-      if (c.cities) addChip(`${c.cities} threads`)
-      if (c.citedBy) addChip(`${formatCount(c.citedBy)} citations`)
-      if (c.shared) addChip('◈ Shared')
-    } else {
-      const tile = item as TileOwner
-      if (dispCont) addChip(dispCont)
-      if (tile.mass) addChip(`${formatCount(tile.mass)} fibers`)
-      if (tile.citedBy) addChip(`${formatCount(tile.citedBy)} citations`)
-      if (tile.shared) addChip('◈ Shared')
-    }
+  /** Draw the selection, or the plain fiber read over it, into the sheet or panel. */
+  private renderSelection(): void {
+    if (!this.atlas || !this.pinned) return
+    const view = this.note
+      ? fiberView(this.note, this.atlas)
+      : selectionView(this.pinned, this.atlas, { href: f => this.fiberLink(f), inRex: this.opts.route.inRex, pending: this.pendingVerdicts })
+    if (!view) return
+    renderHeader(this.surface.header, view, this.selectionHandlers)
+    this.surface.el.dataset.kind = this.note ? 'fiber' : view.tone
+    // A new selection reads from its top; a refresh of the same one keeps its place.
+    const key = this.note ? `fiber:${this.note.id}` : this.selectionKey(this.pinned)
+    if (key !== this.renderedKey) this.surface.body.scrollTop = 0
+    this.renderedKey = key
 
-    this.rdTabs.replaceChildren()
-    const cityItem = isCity ? (item as PlacedCity) : null
-    const hasChannelTab = Boolean(cityItem && (cityItem.isOrchestrator || cityItem.channel))
-    if (!hasChannelTab) this.drawerTab = 'thread'
-    this.rdTabs.classList.toggle('visible', hasChannelTab)
-    if (hasChannelTab) {
-      for (const [tid, label] of [
-        ['thread', 'Thread'],
-        ['channel', 'Channel'],
-      ] as const) {
-        const tb = document.createElement('button')
-        tb.className = 'rd-tab' + (this.drawerTab === tid ? ' active' : '')
-        tb.setAttribute('role', 'tab')
-        tb.setAttribute('aria-selected', String(this.drawerTab === tid))
-        tb.textContent = label
-        tb.onclick = e => {
-          e.stopPropagation()
-          this.drawerTab = tid
-          this.rdTabs.querySelectorAll('.rd-tab').forEach(b => {
-            const on = b === tb
-            b.classList.toggle('active', on)
-            b.setAttribute('aria-selected', String(on))
-          })
-          this.renderDrawerBody(item, dispCont)
-        }
-        this.rdTabs.append(tb)
+    if (this.note) {
+      this.rdBody.replaceChildren(this.noteEl(this.note))
+      return
+    }
+    const narrow = this.surface.narrow
+    if (!view.thread || narrow) {
+      this.rdBody.replaceChildren(renderSections(view, this.selectionHandlers, narrow))
+      return
+    }
+    // The desktop panel reads a thread in its own page, with the threads around it a tab away.
+    const thread = view.thread
+    const tabs = document.createElement('div')
+    tabs.className = 'rd-tabs'
+    tabs.setAttribute('role', 'tablist')
+    for (const [id, label] of [
+      ['thread', 'Thread'],
+      ['nearby', 'Nearby'],
+    ] as const) {
+      const b = document.createElement('button')
+      b.type = 'button'
+      b.className = 'rd-tab' + (this.drawerTab === id ? ' active' : '')
+      b.setAttribute('role', 'tab')
+      b.setAttribute('aria-selected', String(this.drawerTab === id))
+      b.textContent = label
+      b.onclick = () => {
+        this.drawerTab = id
+        this.renderSelection()
       }
+      tabs.append(b)
     }
-
-    this.rdActions.replaceChildren()
-    if (cityItem && (cityItem.uid || cityItem.id)) {
-      const hostId = cityItem.origin || cityItem.host || ''
-      if (cityItem.state === 'review' && hostId) {
-        const verdictKey = cityItem.uid || cityItem.id
-        const pending = this.pendingVerdicts.get(verdictKey)
-        const temperBtn = document.createElement('button')
-        temperBtn.className = 'rd-btn temper'
-        temperBtn.textContent = pending === 'tempered' ? 'Tempering…' : 'Temper'
-        temperBtn.disabled = Boolean(pending)
-        const discardBtn = document.createElement('button')
-        discardBtn.className = 'rd-btn secondary discard'
-        discardBtn.textContent = pending === 'composted' ? 'Discarding…' : 'Discard'
-        discardBtn.disabled = Boolean(pending)
-        const runVerdict = async (target: 'tempered' | 'composted'): Promise<void> => {
-          if (this.pendingVerdicts.has(verdictKey)) return
-          this.pendingVerdicts.set(verdictKey, target)
-          temperBtn.disabled = true
-          discardBtn.disabled = true
-          if (target === 'tempered') temperBtn.textContent = 'Tempering…'
-          else discardBtn.textContent = 'Discarding…'
-          let ok = false
-          try {
-            ok = await this.verdictCity(cityItem, target, hostId)
-          } finally {
-            this.pendingVerdicts.delete(verdictKey)
-          }
-          if (!ok && !this.disposed) {
-            if (
-              this.pinned &&
-              !this.pinned.isContinent &&
-              !this.pinned.isTile &&
-              (this.pinned.uid || this.pinned.id) === verdictKey
-            ) {
-              this.renderDrawerHeader(this.pinned)
-            } else {
-              temperBtn.disabled = false
-              discardBtn.disabled = false
-              temperBtn.textContent = 'Temper'
-              discardBtn.textContent = 'Discard'
-            }
-          }
-        }
-        temperBtn.onclick = e => {
-          e.stopPropagation()
-          void runVerdict('tempered')
-        }
-        discardBtn.onclick = e => {
-          e.stopPropagation()
-          void runVerdict('composted')
-        }
-        this.rdActions.append(temperBtn, discardBtn)
-      }
-      if (hostId) {
-        const openLabel = this.opts.route.inRex ? 'Open in Rex' : 'Open thread'
-        const rexBtn = document.createElement('button')
-        rexBtn.className = 'rd-btn primary'
-        rexBtn.textContent = openLabel
-        rexBtn.onclick = async () => {
-          const uid = cityItem.uid || cityItem.id
-          if (!this.opts.route.inRex) {
-            this.leaveTo(this.threadUrl(uid, hostId))
-            return
-          }
-          rexBtn.disabled = true
-          rexBtn.textContent = 'Opening…'
-          try {
-            await this.focusCity(cityItem, uid, hostId)
-          } finally {
-            if (!this.disposed) {
-              rexBtn.disabled = false
-              rexBtn.textContent = openLabel
-            }
-          }
-        }
-        this.rdActions.append(rexBtn)
-      }
+    this.surface.header.firstElementChild?.append(tabs)
+    if (this.drawerTab === 'nearby') {
+      this.rdBody.replaceChildren(renderSections(view, this.selectionHandlers, false))
+      return
     }
+    const src = this.frameLink(thread)
+    const existing = this.rdBody.firstElementChild
+    if (existing instanceof HTMLIFrameElement && existing.dataset.threadSrc === src) return
+    const iframe = document.createElement('iframe')
+    iframe.className = 'rd-preview-frame'
+    iframe.title = `Thread: ${view.title}`
+    iframe.dataset.threadSrc = src
+    iframe.src = src
+    this.rdBody.replaceChildren(iframe)
+  }
 
-    return dispCont
+  /** A plain fiber's body, read from the daemon serving the map. */
+  private noteEl(fiber: Extract<Target, { kind: 'fiber' }>): HTMLElement {
+    if (this.noteBody?.id === fiber.id) return this.noteBody.el
+    const el = document.createElement('div')
+    el.className = 'rd-pad rd-note'
+    const prose = document.createElement('div')
+    prose.className = 'rd-note-body'
+    prose.textContent = 'Reading…'
+    const slug = document.createElement('div')
+    slug.className = 'rd-slug'
+    slug.textContent = fiber.id
+    el.append(prose, slug)
+    this.noteBody = { id: fiber.id, el }
+    readFiber(this.opts.base.replace(/\/+$/, ''), fiber.id, 'local').then(
+      entry => {
+        const text = entry.fiber.body?.trim() || entry.fiber.outcome?.trim() || ''
+        if (text) prose.innerHTML = renderMarkdown(text)
+        else prose.textContent = 'This fiber has no body yet.'
+      },
+      (error: unknown) => {
+        prose.textContent = error instanceof Error ? error.message : String(error)
+      },
+    )
+    return el
   }
 
   private resolvePinnedItem(
@@ -4080,8 +3547,7 @@ export class MapPage {
       this.pinGroup.position.set(resolved.pos.x, Math.max(SEA_Y + 0.08, resolved.pos.y) + 0.085, resolved.pos.z)
       this.pinGroup.visible = true
     }
-    const dispCont = this.renderDrawerHeader(resolved.item)
-    this.renderDrawerBody(resolved.item, dispCont)
+    this.renderSelection()
   }
 
   private pinSelection(item: PinSelectionItem | null, worldPos: { x?: number; y?: number; z?: number } | null = null): void {
@@ -4090,6 +3556,7 @@ export class MapPage {
       return
     }
     this.pinned = item
+    this.note = null
     this.drawerTab = 'thread'
     const px = worldPos?.x ?? item.x ?? 0
     const pz = worldPos?.z ?? item.z ?? 0
@@ -4103,9 +3570,22 @@ export class MapPage {
       this.pinGroup.visible = true
     }
 
-    const dispCont = this.renderDrawerHeader(item)
-    this.renderDrawerBody(item, dispCont)
-    this.surface.open(this.surface.isOpen ? this.surface.detent : 'peek')
+    this.renderSelection()
+    this.surface.open(this.surface.isOpen && this.surface.detent !== 'full' ? this.surface.detent : 'peek')
+  }
+
+  /** Temper or discard a thread in review from the surface, one verdict at a time. */
+  private async runVerdict(city: PlacedCity, target: 'tempered' | 'composted'): Promise<void> {
+    const key = threadKey(city)
+    if (this.pendingVerdicts.has(key)) return
+    this.pendingVerdicts.set(key, target)
+    this.renderSelection()
+    try {
+      await this.verdictCity(city, target, city.origin || city.host || '')
+    } finally {
+      this.pendingVerdicts.delete(key)
+      if (!this.disposed) this.renderSelection()
+    }
   }
 
   private async verdictCity(city: PlacedCity, target: 'tempered' | 'composted', host: string): Promise<boolean> {
@@ -4141,46 +3621,12 @@ export class MapPage {
       }
       this.assemble()
       const frame = this.rdBody.firstElementChild
-      if (
-        frame instanceof HTMLIFrameElement &&
-        frame.classList.contains('rd-preview-frame') &&
-        frame.dataset.threadSrc &&
-        this.pinned &&
-        !this.pinned.isContinent &&
-        !this.pinned.isTile &&
-        (this.pinned.uid || this.pinned.id) === fiberId
-      ) {
-        const src = frame.dataset.threadSrc
-        const fresh = document.createElement('iframe')
-        fresh.className = 'rd-preview-frame'
-        fresh.title = frame.title
-        fresh.dataset.threadSrc = src
-        fresh.src = src
-        this.rdBody.replaceChildren(fresh)
-      }
+      if (frame instanceof HTMLIFrameElement) frame.src = frame.dataset.threadSrc ?? frame.src
       this.showToast(`${done} · ${city.name}`)
       return true
     } catch (err) {
       this.showToast(`${verb} failed · ${daemonErrorMessage(err)}`)
       return false
-    }
-  }
-
-  private async focusCity(city: PlacedCity, uid: string, host: string): Promise<void> {
-    this.showToast(`Opening in Rex · ${city.name}`)
-    try {
-      const answer = await go(this.opts.base, { uid, host })
-      if (answer.went) {
-        const label = answer.place === 'view' ? 'Opened thread view in Rex' : 'Opened in Rex'
-        this.showToast(`${label} · ${city.name}`)
-      } else if (answer.place === 'live' || answer.place === 'view') {
-        this.showToast(`Rex could not show ${city.name}`)
-      } else {
-        this.showToast(`${city.name} is not running`)
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      this.showToast(`Rex unavailable · ${msg}`)
     }
   }
 
@@ -4285,41 +3731,15 @@ export class MapPage {
     const title = document.createElement('strong')
     const sub = document.createElement('small')
     if (!n.isTile) {
-      const st =
-        n.state === 'closed'
-          ? n.tempered === false
-            ? 'discarded'
-            : 'tempered'
-          : n.state === 'review'
-            ? 'awaiting review'
-            : n.state
       const hostName = n.origin || n.host
       title.textContent = n.name
-      sub.textContent = hostName ? `${st} · ${hostName}` : st
-      row.append(title, sub)
-      this.tooltipEl.append(row)
-    } else if (n.level === 3 && n.fiberName) {
-      title.textContent = n.fiberName
-      sub.textContent = `${n.continentName} / ${n.subAreaName || n.areaName}`
-      row.append(title, sub)
-      this.tooltipEl.append(row)
+      sub.textContent = [stateWord(n), hostName].filter(Boolean).join(' · ')
     } else {
-      title.textContent = `${n.continentName} / ${n.areaName}`
+      title.textContent = `${n.continentName} › ${n.areaName}`
       sub.textContent = `${formatCount(n.mass || 0)} fibers`
-      row.append(title, sub)
-      this.tooltipEl.append(row)
-      const contKind = this.contMap.get(n.continent)?.kind
-      if (contKind === 'shoals' && n.sampleFibers?.length) {
-        const ul = document.createElement('ul')
-        ul.className = 'tooltip-fibers'
-        for (const f of n.sampleFibers.slice(0, 4)) {
-          const li = document.createElement('li')
-          li.textContent = f
-          ul.append(li)
-        }
-        this.tooltipEl.append(ul)
-      }
     }
+    row.append(title, sub)
+    this.tooltipEl.append(row)
     const { width, height } = this.viewportSize()
     this.tooltipEl.style.left = Math.min(p.x + 16, width - 300) + 'px'
     this.tooltipEl.style.top = Math.min(p.y + 14, height - 140) + 'px'
