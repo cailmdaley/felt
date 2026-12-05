@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { loomFixture } from '../../scripts/map-fixture-gen.js'
 import { COUNTRY_TINTS, countryTints } from './country.js'
-import { DIRECTIONS, key, layout } from './layout.js'
-import type { MicroHex, PlacedArea, PlacedContinent } from './types.js'
+import { DIRECTIONS, RADIUS, key, layout } from './layout.js'
+import { buildCountryBorders } from './terrainMesh.js'
+import type { MicroHex, PlacedArea, PlacedContinent, TerrainSampler } from './types.js'
 
 const cell = (q: number, r: number, area: string): MicroHex => ({
   q,
@@ -150,5 +151,43 @@ describe('country tints', () => {
       const id = e.id === 'c/e5' ? 'c/renamed-e5' : e.id
       expect(afterRename.get(id), id).toBe(before.get(e.id))
     }
+  })
+
+  it('drapes country borders to coastal corners and forms Y-junctions instead of triple-junction triangles', () => {
+    const flat: TerrainSampler = {
+      sampleHeight: () => 0.5,
+      sampleSlope: () => 0,
+      isInRiver: () => false,
+      isInWater: () => false,
+      lakeSurfaceY: () => null,
+    }
+    const r = RADIUS / 2
+    // Single shared edge between (0,0) and (1,0) has two degree-1 coastal endpoints.
+    const pair = buildCountryBorders([cell(0, 0, 'a'), cell(1, 0, 'b')], r, flat, '#000')
+    const pairStart = pair.geometry.attributes.instanceStart
+    const pairEnd = pair.geometry.attributes.instanceEnd
+    expect(pairStart.count).toBe(6) // 2 coastal half-edges × 3 drape steps
+    const corner0 = [r * Math.cos(-Math.PI / 6), r * Math.sin(-Math.PI / 6)]
+    const corner1 = [r * Math.cos(Math.PI / 6), r * Math.sin(Math.PI / 6)]
+    const touches = (attr: typeof pairStart, tx: number, tz: number) => {
+      for (let i = 0; i < attr.count; i++) {
+        if (Math.hypot(attr.getX(i) - tx, attr.getZ(i) - tz) < 1e-4) return true
+      }
+      return false
+    }
+    expect(touches(pairEnd, corner0[0], corner0[1])).toBe(true)
+    expect(touches(pairEnd, corner1[0], corner1[1])).toBe(true)
+
+    // Three hexes meeting at corner 1 of (0,0): (0,0), (1,0), (0,1).
+    const tri = buildCountryBorders([cell(0, 0, 'a'), cell(1, 0, 'b'), cell(0, 1, 'c')], r, flat, '#000')
+    const triEnd = tri.geometry.attributes.instanceEnd
+    // Exactly 3 branches (one from each edge midpoint) terminate at corner1 (the Y-junction centre).
+    let hitsCorner1 = 0
+    for (let i = 0; i < triEnd.count; i++) {
+      if (Math.hypot(triEnd.getX(i) - corner1[0], triEnd.getZ(i) - corner1[1]) < 1e-4) hitsCorner1++
+    }
+    expect(hitsCorner1).toBe(3)
+    pair.geometry.dispose()
+    tri.geometry.dispose()
   })
 })

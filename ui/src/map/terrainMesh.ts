@@ -5,7 +5,7 @@ import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js'
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js'
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js'
 import { SEA_Y, type TerrainPatch } from './geomorphology.js'
-import { RADIUS, biomeOf, key, unworld } from './layout.js'
+import { DIRECTIONS, RADIUS, biomeOf, key, unworld } from './layout.js'
 import type {
   Axial,
   BiomeId,
@@ -26,6 +26,9 @@ export { SEA_Y }
 const CORNER_ANGLES = Array.from({ length: 6 }, (_, k) => (k * Math.PI) / 3 - Math.PI / 6)
 const CORNER_COS = CORNER_ANGLES.map(Math.cos)
 const CORNER_SIN = CORNER_ANGLES.map(Math.sin)
+// Exact integer hex-dual offsets (3q + dq, 3r + dr) for each corner k of a pointy-top hex.
+const CORNER_DQ = [2, 1, -1, -2, -1, 1] as const
+const CORNER_DR = [-1, 1, 2, 1, -1, -2] as const
 
 function hash2i(ix: number, iz: number): number {
   let h = (Math.imul(ix, 374761393) + Math.imul(iz, 668265263)) | 0
@@ -1015,10 +1018,11 @@ export function buildDrapedHexBorders<T extends Axial>(
 
 /**
  * The lines between countries: every L3 edge whose two cells have different
- * owners, drawn corner-cut (each edge's midpoint joined to the midpoints of the
- * border edges meeting it at a corner), so a border runs smooth rather than in
- * hex steps. Its material's `linewidth` is in CSS px, at any zoom and on any
- * screen, once its `resolution` holds the viewport's CSS size.
+ * owners, corner-cut at straight/bend corners (`deg === 2`) so borders run
+ * smoothly rather than in hex steps, and meeting at the exact corner at
+ * coastal endpoints (`deg === 1`, reaching the shore) and triple junctions
+ * (`deg >= 3`, clean Y-junctions). Its material's `linewidth` is in CSS px, at
+ * any zoom and on any screen, once its `resolution` holds the viewport's CSS size.
  */
 export function buildCountryBorders(
   cells: readonly MicroHex[],
@@ -1027,32 +1031,39 @@ export function buildCountryBorders(
   color: string,
 ): LineSegments2 {
   const ownerAt = new Map(cells.map(m => [key(m), m.area]))
-  const atCorner = new Map<string, WorldXZ[]>()
-  const ck = (x: number, z: number): string => `${Math.round(x * 20)},${Math.round(z * 20)}`
+  const atCorner = new Map<string, { corner: WorldXZ; mids: WorldXZ[] }>()
   for (const m of cells) {
+    const mk = key(m)
     const c = { x: Math.sqrt(3) * radius * (m.q + m.r / 2), z: 1.5 * radius * m.r }
     for (let k = 0; k < 6; k++) {
+      const [dq, dr] = DIRECTIONS[k]
+      const ok = key({ q: m.q + dq, r: m.r + dr })
+      const across = ownerAt.get(ok)
+      // Each border edge once, from the side whose key sorts first.
+      if (across === undefined || across === m.area || mk > ok) continue
       const kn = (k + 1) % 6
       const ax = c.x + radius * CORNER_COS[k]
       const az = c.z + radius * CORNER_SIN[k]
       const bx = c.x + radius * CORNER_COS[kn]
       const bz = c.z + radius * CORNER_SIN[kn]
       const mid = { x: (ax + bx) / 2, z: (az + bz) / 2 }
-      const other = unworld({ x: 2 * mid.x - c.x, z: 2 * mid.z - c.z }, radius)
-      const across = ownerAt.get(key(other))
-      // Each border edge once, from the side whose key sorts first.
-      if (across === undefined || across === m.area || key(m) > key(other)) continue
-      for (const [x, z] of [[ax, az], [bx, bz]]) {
-        const list = atCorner.get(ck(x, z)) ?? []
-        list.push(mid)
-        atCorner.set(ck(x, z), list)
+      for (const [ci, x, z] of [
+        [k, ax, az],
+        [kn, bx, bz],
+      ] as const) {
+        const ck = `${3 * m.q + CORNER_DQ[ci]},${3 * m.r + CORNER_DR[ci]}`
+        let entry = atCorner.get(ck)
+        if (!entry) atCorner.set(ck, (entry = { corner: { x, z }, mids: [] }))
+        entry.mids.push(mid)
       }
     }
   }
   const segs: number[] = []
-  for (const mids of atCorner.values()) {
-    for (let i = 0; i < mids.length; i++) {
-      for (let j = i + 1; j < mids.length; j++) drape(segs, sampler, mids[i].x, mids[i].z, mids[j].x, mids[j].z, 0.03, 3)
+  for (const { corner, mids } of atCorner.values()) {
+    if (mids.length === 2) {
+      drape(segs, sampler, mids[0].x, mids[0].z, mids[1].x, mids[1].z, 0.03, 3)
+    } else {
+      for (const mid of mids) drape(segs, sampler, mid.x, mid.z, corner.x, corner.z, 0.03, 3)
     }
   }
   const geo = new LineSegmentsGeometry().setPositions(segs)
