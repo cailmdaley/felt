@@ -8,6 +8,7 @@ import { onMobileChange } from '../board/mobile.js'
 import { workerOpener } from '../board/sessionHistory.js'
 import { cardNamed } from '../board/threads.js'
 import { blockingDialogOpen } from '../board/views/ViewRegistry.js'
+import { save, stored } from '../board/workspace/changeElements.js'
 import { consoleLabel, consoleRoute, openConsole } from './console.js'
 import type { PageFeed } from './feed.js'
 import { PageActions, pageActsFor } from './pageActions.js'
@@ -40,6 +41,10 @@ const MAX_SEARCH_RESULTS = 30
 const ONE_PANE = '(max-width: 899px)'
 /** Marks the history entry a thread opened over the whole Desk: back closes it. */
 const BESIDE = 'shuttleDeskThread'
+/** Where this browser keeps the Desk's share of the split's width, as a drag leaves it. */
+const RAIL_KEY = 'shuttle.desk.rail'
+/** The Desk's share of the split's width: a third until dragged, and never less than 260px (pages.css). */
+const RAIL = { initial: 1 / 3, min: 0.15, max: 0.6 }
 
 const owned = (card: KanbanCard): Fiber => ({ uid: card.uid ?? card.id, host: card.originId })
 const same = (a: Fiber | undefined, b: Fiber): boolean => a?.uid === b.uid && a.host === b.host
@@ -67,6 +72,7 @@ export class DeskPage {
   readonly el = document.createElement('main')
   private readonly status = document.createElement('p')
   private readonly deskEl = document.createElement('div')
+  private readonly divider = document.createElement('div')
   private readonly threadPane = document.createElement('div')
   private readonly said = document.createElement('p')
   private readonly feed: PageFeed
@@ -107,6 +113,7 @@ export class DeskPage {
     this.said.className = 'pg-said'
     this.said.setAttribute('role', 'status')
     this.said.hidden = true
+    this.buildDivider()
 
     const openWorker = workerOpener(opts.base, text => this.say(text))
     this.console = {
@@ -135,10 +142,10 @@ export class DeskPage {
 
     if (!this.opts.route.inRex) {
       this.buildSearch()
-      this.el.append(this.status, this.searchEl!, this.deskEl, this.threadPane, this.said)
+      this.el.append(this.status, this.searchEl!, this.deskEl, this.divider, this.threadPane, this.said)
       document.addEventListener('click', this.onDocumentClick)
     } else {
-      this.el.append(this.status, this.deskEl, this.threadPane, this.said)
+      this.el.append(this.status, this.deskEl, this.divider, this.threadPane, this.said)
     }
 
     document.addEventListener('keydown', this.onKeydown)
@@ -516,6 +523,36 @@ export class DeskPage {
     } catch (error: unknown) {
       this.say(error instanceof Error ? error.message : String(error))
     }
+  }
+
+  /** The line between the Desk and the thread, which a drag moves: the Desk's share is kept for this browser. */
+  private buildDivider(): void {
+    const divider = this.divider
+    divider.className = 'pg-desk-divider'
+    divider.setAttribute('role', 'separator')
+    divider.setAttribute('aria-orientation', 'vertical')
+    divider.setAttribute('aria-label', 'Drag to widen the Desk or the thread')
+    const share = (at: number): number => Math.min(RAIL.max, Math.max(RAIL.min, at))
+    const place = (at: number): void => this.el.style.setProperty('--pg-rail', `${(share(at) * 100).toFixed(2)}%`)
+    place(stored(RAIL_KEY, RAIL.initial))
+    divider.addEventListener('pointerdown', down => {
+      down.preventDefault()
+      divider.setPointerCapture(down.pointerId)
+      // A framed page under the pointer would keep the moves.
+      this.el.toggleAttribute('data-resizing', true)
+      let at = stored(RAIL_KEY, RAIL.initial)
+      const move = (event: PointerEvent): void => {
+        const box = this.el.getBoundingClientRect()
+        at = share((event.clientX - box.left) / box.width)
+        place(at)
+      }
+      divider.addEventListener('pointermove', move)
+      divider.addEventListener('lostpointercapture', () => {
+        divider.removeEventListener('pointermove', move)
+        this.el.removeAttribute('data-resizing')
+        save(RAIL_KEY, at)
+      }, { once: true })
+    })
   }
 
   private say(text: string): void {
