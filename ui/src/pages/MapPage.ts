@@ -3080,7 +3080,9 @@ export class MapPage {
       const found = id ? findDistrict(this.atlas, id) : null
       const town = found ? threadsIn(this.atlas, found.area) : []
       if (town.length) return this.boxOf(this.townOf(town), 6, 1.6)
-      return this.boxOf(this.landOf(this.atlas.tiles.filter(t => t.area === id)), 10)
+      const cells = this.atlas.level3.filter(m => m.area === id)
+      if (cells.length) return this.boxOf(this.landOf(cells), 10)
+      return found ? this.boxOf(this.landOf([found.area]), 6) : null
     }
     return null
   }
