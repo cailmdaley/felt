@@ -10,7 +10,24 @@ import type { TerrainBundle } from '../src/map/types.js'
  * - Vesper:   0 urgent asks, 2 awaiting-review pavilions, active forges & cottages
  * - Guild:    resting seats and standing runner
  */
+/** The plain fibers a district lists beside its threads, as the daemon's `fiberItems` carry them. */
+const NOTES: ReadonlyArray<readonly [string, string, string]> = [
+  ['decisions', 'Decision log', 'open'],
+  ['reading', 'Reading list', 'open'],
+  ['method', 'Method note', 'closed'],
+]
+
 export function mapTerrainFixture(): TerrainBundle {
+  const bundle = atlasFixture()
+  for (const area of bundle.areas) {
+    const threads = bundle.cities.filter(c => c.area === area.id).map(c => ({ id: c.id, name: c.name, status: c.state === 'closed' ? 'closed' : 'active', citedBy: c.citedBy }))
+    const notes = NOTES.map(([slug, name, status], i) => ({ id: `${area.id}/${slug}`, name: `${area.name} ${name.toLowerCase()}`, status, citedBy: 9 - i * 3 }))
+    area.fiberItems = [...notes, ...threads].sort((a, b) => (b.citedBy ?? 0) - (a.citedBy ?? 0))
+  }
+  return bundle
+}
+
+function atlasFixture(): TerrainBundle {
   const meridianReviews = [
     ['meridian/catalog/psf-fit', '01KVMP00000000000000000101', 'PSF residual fit', 'meridian/catalog', 'meridian/catalog/lead', 'umber', true],
     ['meridian/catalog/mask-audit', '01KVMP00000000000000000102', 'Survey mask audit', 'meridian/catalog', 'meridian/catalog/lead', 'umber', false],
