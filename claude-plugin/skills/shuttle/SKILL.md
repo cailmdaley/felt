@@ -91,6 +91,8 @@ Write a thread's outcome for that orchestrator.
 A closed thread's review belongs to its orchestrator; only top-level work and the threads it marks reach the human.
 The orchestrator reads each result against the thread's Desired State, then tempers it (`shuttle close <thread> --tempered=true`), discards it (`--tempered=false`), or marks it for the human with `shuttle close <thread> --review "<why it is worth their look>"`.
 Before marking a thread `--review`, make sure it has a current `tapestry.html` — if it closed without one, write a crisp `tapestry.html` beside the thread fiber (or have the thread write it) first so the human has a page to review.
+When a child is mostly done, overtaken by a merge or later decision, or parked idle on one leftover step another seat owns, **compost it upward by default**: read its outcome, Status, and any unread inbox messages, carry surviving open actions (especially outreach only the human can send), decisions, guardrails, and goals onto the parent's live surfaces, and temper the child.
+Don't leave a card in Awaiting review or keep a worker alive just to hold a small leftover.
 A thread the human asked for is no exception: review it, and mark the ones the human would want to see.
 A thread cannot mark itself.
 A standing thread has no review: its runs re-arm on exit and ask when they need a decision; `--tempered=true` on it ends the run waiting on you and keeps the schedule.
