@@ -80,9 +80,9 @@ function rotPoint(x: number, z: number, dx: number, dz: number, angle: number): 
 
 /**
  * A tree of `size` (a countryside oak is 0.56–0.92) standing at (x, y, z): about
- * 0.75·size·TREE world units tall (a conifer 1.05·size·TREE) whatever context it is placed from, so a tree in a
- * building's garden and one in a wood are the same kind of thing. One crown of
- * about 20 triangles on a 10-triangle trunk.
+ * 0.75·size·TREE world units tall, a conifer 1.05·size·TREE, whatever context it
+ * is placed from, so a tree in a building's garden and one in a wood are the same
+ * kind of thing. One crown of about 20 triangles on a 10-triangle trunk.
  */
 export function buildTree(
   ctx: AssetContext,

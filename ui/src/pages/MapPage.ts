@@ -1999,14 +1999,12 @@ export class MapPage {
     }
   }
 
-  /** Beacons at this zoom: their size in device pixels, and how much they show as their buildings grow. */
+  /** How much beacons show at this zoom, as their buildings grow. Three scales their size by the pixel ratio. */
   private syncBeacons(): void {
     const alpha = beaconAlpha(this.view.upp)
     for (const { points } of this.beacons) {
-      const mat = points.material as THREE.PointsMaterial
       points.visible = alpha > 0.01
-      mat.opacity = alpha
-      mat.size = BEACON.px * this.dpr
+      ;(points.material as THREE.PointsMaterial).opacity = alpha
     }
   }
 
