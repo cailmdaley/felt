@@ -7,7 +7,9 @@ import {
   flowEightFoldBias,
   solveArchipelagoGeomorphology,
 } from './geomorphology.js'
+import { settle } from './assets.js'
 import { key, layout, world } from './layout.js'
+import { SITE_REACH } from './scale.js'
 import { computeMountainField } from './mountains.js'
 import type { AtlasLayout, FineTile, PlacedCity, PlacedContinent, TerrainBundle } from './types.js'
 
@@ -64,24 +66,20 @@ describe('Model C+ jittered-Delaunay geomorphology engine', { timeout: 60_000 },
     expect(runA.stats.riverCount).toBeGreaterThanOrEqual(2)
   })
 
-  it('keeps every city pad dry, flat, and grounded in the barycentric sampler', () => {
+  it('settles every building on dry land near where the layout put it', () => {
     const bundle = mapTerrainFixture()
     const atlas = layout(bundle)
     const tileMap = new Map(atlas.tiles.map(t => [key(t), t]))
     const contMap = new Map(atlas.continents.map(c => [c.id, c]))
     const cityAt = new Map(atlas.fibers.map(n => [key(n), n]))
     const mField = computeMountainField(atlas, tileMap, cityAt)
-    const result = solveArchipelagoGeomorphology(atlas, tileMap, contMap, mField)
-    const { sampler } = result
+    const { sampler } = solveArchipelagoGeomorphology(atlas, tileMap, contMap, mField)
 
     for (const city of atlas.fibers) {
-      const cy = sampler.cityElevations.get(key(city))
-      expect(cy).toBeDefined()
-      expect(cy!).toBeGreaterThan(SEA_Y + 0.15)
-      const sampled = sampler.sampleHeight(city.x, city.z)
-      expect(Number.isFinite(sampled)).toBe(true)
-      expect(Math.abs(sampled - cy!)).toBeLessThan(0.08)
-      expect(sampler.isInLake(city.x, city.z)).toBe(false)
+      const at = settle(sampler, city.x, city.z)
+      expect(Math.hypot(at.x - city.x, at.z - city.z)).toBeLessThanOrEqual(SITE_REACH + 1e-9)
+      expect(sampler.isInWater(at.x, at.z)).toBe(false)
+      expect(sampler.sampleHeight(at.x, at.z)).toBeGreaterThan(SEA_Y + 0.025)
     }
   })
 

@@ -455,7 +455,6 @@ export interface TerrainSample {
   riverDist: number
   isLake: boolean
   lakeY: number | null
-  inPad: boolean
 }
 
 export interface TerrainSampler {
@@ -469,7 +468,6 @@ export interface TerrainSampler {
   nearestRiver(x: number, z: number): { dist: number; seg: RiverSegment } | null
   riverSurfaceY(x: number, z: number): number
   lakeSurfaceY(x: number, z: number): number | null
-  cityElevations: Map<string, number>
   riverPaths: SampledRiverPath[]
 }
 
@@ -549,6 +547,7 @@ export type GeometryKind =
   | 'ao'
   | 'canopy'
   | 'conifer'
+  | 'trunk'
   | 'gable'
   | 'hipCap'
   | 'hull'
@@ -579,6 +578,7 @@ export interface BatchGroup {
   items: BatchItem[]
 }
 
+/** A smoke puff, in world units: it rises `rise` from `base` and drifts `drift` per puff from `baseX`, swaying by `sway`. */
 export interface SmokeEntry {
   item: BatchItem
   n: PlacedCity
@@ -587,6 +587,7 @@ export interface SmokeEntry {
   k: number
   drift: number
   rise: number
+  sway: number
 }
 
 export interface BoatEntry {
@@ -655,11 +656,15 @@ export interface AssetContext {
     tier?: RenderTier,
   ): BatchItem
   ao(x: number, y: number, z: number, r?: number, tier?: RenderTier): BatchItem
+  /** World units per unit of this context: 1 for the world, PROP inside a building's site. */
+  scale: number
+  /** The group raw meshes join, in this context's units. */
   root: THREE.Group
+  /** Animate a smoke puff placed at `item`, rising from `baseX` in this context's units. */
+  smoke(item: BatchItem, n: PlacedCity, baseX: number, k: number, drift: number, rise: number): void
   textures: MapTextures
   hostColor(host: string | undefined): string | null
   biomeOf(continentId: string | undefined): BiomeId
-  smokes: SmokeEntry[]
   boats: BoatEntry[]
   signals: SignalEntry[]
   halo(n: PlacedCity, x: number, y: number, z: number, ask?: boolean): void

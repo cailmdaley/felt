@@ -4,7 +4,7 @@
 // topography via Priority-Flood, Braun-Willett implicit stream-power with hillslope-channel
 // initiation threshold A_crit, nonlinear crest-preserving cotangent-Laplacian diffusion,
 // and thermal talus slumping. Extracts exact flat alpine lakes (tarns), Chaikin-smoothed
-// organic drainage rivers, organic city valley pads, and an O(1) barycentric TerrainSampler.
+// organic drainage rivers, and an O(1) barycentric TerrainSampler.
 import { DIRECTIONS, RADIUS, hash, key, unworld } from './layout.js'
 import { MOUNTAIN_CLASSES, continentOrogeny } from './mountains.js'
 import type {
@@ -22,6 +22,10 @@ import type {
   TerrainSampler,
   TileOwner,
 } from './types.js'
+
+/** Rolling hills on all land: their height and spacing, world units. */
+const HILL_AMPLITUDE = 0.2
+const HILL_WAVELENGTH = 2.5
 
 export const SEA_Y = -0.28
 const SQRT3 = Math.sqrt(3)
@@ -846,7 +850,6 @@ export interface TerrainPatch {
   lakeId: Int32Array
   lakeY: Float32Array
   riverMix: Float32Array
-  cityCore: Uint8Array
   receiver: Int32Array
   area: Float32Array
   maxLandHeight: number
@@ -892,14 +895,6 @@ interface RidgeSegment {
   ampB: number
   sigmaScarp: number
   sigmaDip: number
-}
-
-interface CityPad {
-  x: number
-  z: number
-  y: number
-  rFlat: number
-  rBlend: number
 }
 
 function quantile(arr: number[], q: number): number {
@@ -1108,12 +1103,9 @@ export function solveArchipelagoGeomorphology(
 
   const comps = groupConnectedComponents(atlas, tileMap)
   const patches: TerrainPatch[] = []
-  const cityElevations = new Map<string, number>()
   const riverPaths: SampledRiverPath[] = []
   const RIVER_CELL = 4.0
   const riverGrid = new Map<number, RiverSegment[]>()
-  const PAD_CELL = 4.0
-  const padGrid = new Map<number, CityPad[]>()
 
   let totalVerts = 0
   let totalLandVerts = 0
@@ -1386,7 +1378,6 @@ export function solveArchipelagoGeomorphology(
     const h = new Float32Array(V)
     const erod = new Float32Array(V)
     const talus = new Float32Array(V)
-    const valleyBay = new Float32Array(V)
 
     let landAreaSum = 0
     let landCount = 0
@@ -1400,23 +1391,6 @@ export function solveArchipelagoGeomorphology(
       const z = vz[u]
       const wx = (fbmRotated(x * 0.16 + 3.1 + seedOff, z * 0.16 - 4.7 - seedOff, compSeed + 2111, 3) - 0.5) * 2.0
       const wz = (fbmRotated(x * 0.16 - 8.3 - seedOff, z * 0.16 + 6.2 + seedOff, compSeed + 3137, 3) - 0.5) * 2.0
-
-      // Organic noise-warped valley embayment around cities
-      let vb = 0
-      for (let ci = 0; ci < compCities.length; ci++) {
-        const c = compCities[ci]
-        const big = Boolean(c.isOrchestrator)
-        const rBay = RADIUS * (big ? 2.15 : 1.85)
-        const dxC = x - c.x + wx * 0.45
-        const dzC = z - c.z + wz * 0.45
-        const dC = Math.hypot(dxC, dzC)
-        if (dC < rBay) {
-          const t = 1 - (dC / rBay) * (dC / rBay)
-          const w = t * t * (3 - 2 * t)
-          if (w > vb) vb = w
-        }
-      }
-      valleyBay[u] = vb
 
       // Evaluate asymmetric cordillera envelope from nearby ridge segments
       let me = 0
@@ -1449,7 +1423,7 @@ export function solveArchipelagoGeomorphology(
       const hNorm = tile ? clamp((tile.height - 0.15) / Math.max(0.5, maxRawH), 0, 1) : 0.2
       const isthmusDamp = tile?.isthmus ? 0.18 : 1.0
 
-      me = Math.min(1.32, me) * (1 - 0.84 * vb) * isthmusDamp
+      me = Math.min(1.32, me) * isthmusDamp
       mtnEnv[u] = me
 
       const ct = smoothstep(0, 2.25, distInland[u])
@@ -1465,7 +1439,7 @@ export function solveArchipelagoGeomorphology(
         (0.11 * ct * (0.66 + 0.48 * fbmLo + 0.28 * hNorm) + 1.56 * me * ct * (0.15 + 0.98 * ridgedSharp)) * params.uplift
 
       const kVal = (0.44 - 0.17 * Math.min(1, me)) * (0.76 + 0.48 * bedrock) * params.erosionK
-      erod[u] = kVal * (1 - 0.46 * vb)
+      erod[u] = kVal
       talus[u] = (0.56 + 1.05 * Math.min(1, me)) * params.talusSlope
     }
     totalLandVerts += landCount
@@ -1621,6 +1595,9 @@ export function solveArchipelagoGeomorphology(
         const hs = Math.max(0, h[u]) * hScale
         const beach = smoothstep(0, 1.18, distInland[u])
         h[u] = SEA_Y + hs * (0.04 + 0.96 * beach) + 0.045 * beach
+        // Rolling hills on every slope and plain, rising from the coast
+        const hill = fbmRotated(vx[u] / HILL_WAVELENGTH + seedOff, vz[u] / HILL_WAVELENGTH - seedOff, compSeed + 6131, 2)
+        h[u] += HILL_AMPLITUDE * smoothstep(0, 2.25, distInland[u]) * smoothstep(0.3, 0.74, hill)
       } else {
         h[u] = SEA_Y - 0.56 * (1 - Math.exp(-distSea[u] / 2.25))
       }
@@ -1642,7 +1619,7 @@ export function solveArchipelagoGeomorphology(
         }
         if (maxSl > 0.48) {
           const rf = ridgedRotated(vx[u] + 19.3, vz[u] - 11.7, compSeed + 4219, 3, 0.62)
-          const w = smoothstep(0.48, 1.15, maxSl) * smoothstep(0.72, 1.7, hAbove) * (1 - valleyBay[u])
+          const w = smoothstep(0.48, 1.15, maxSl) * smoothstep(0.72, 1.7, hAbove)
           rockDetail[u] = w * 0.22 * params.crestSharpness * (rf - 0.34)
         }
       }
@@ -1676,7 +1653,6 @@ export function solveArchipelagoGeomorphology(
       for (let u = 0; u < V; u++) {
         if (land[u] === 0 || distInland[u] < 2.6) continue
         if (mtnEnv[u] < 0.14 || mtnEnv[u] > 0.55) continue
-        if (valleyBay[u] > 0.25) continue
         const hAbove = h[u] - SEA_Y
         if (hAbove < 0.32 || hAbove > 1.75) continue
         // Stay clear of cities
@@ -1747,65 +1723,13 @@ export function solveArchipelagoGeomorphology(
           // Never scoop out steep uphill headwalls above the valley bench
           const benchW = clamp((spillEst + 0.42 - h[u]) / 0.42, 0, 1)
           const wCarve = 0.86 * bowl * benchW
-          const rim = Math.exp(-Math.pow((r - 1.08) / 0.28, 2)) * (1 - valleyBay[u]) * benchW
+          const rim = Math.exp(-Math.pow((r - 1.08) / 0.28, 2)) * benchW
           h[u] = h[u] * (1 - wCarve) + bedTarget * wCarve + 0.08 * params.lakeLevel * rim
         }
       }
     }
 
-    // 7. Smooth flat alluvial city terraces blended organically into surrounding terrain
-    const cityCore = new Uint8Array(V)
-    for (const c of compCities) {
-      const big = Boolean(c.isOrchestrator)
-      const rFlat = big ? 0.58 : 0.48
-      const rBlend = big ? 1.28 : 1.12
-      const ringVals: number[] = []
-      for (let u = 0; u < V; u++) {
-        if (land[u] === 0) continue
-        const d = Math.hypot(vx[u] - c.x, vz[u] - c.z)
-        if (d <= rBlend) ringVals.push(h[u])
-      }
-      const rawTarget = ringVals.length ? quantile(ringVals, 0.48) : SEA_Y + 0.35
-      const targetH = clamp(rawTarget, SEA_Y + 0.22, SEA_Y + 1.18)
-      cityElevations.set(key(c), targetH)
-
-      const pad: CityPad = { x: c.x, z: c.z, y: targetH, rFlat, rBlend }
-      const minCx = Math.floor((c.x - rBlend) / PAD_CELL)
-      const maxCx = Math.floor((c.x + rBlend) / PAD_CELL)
-      const minCz = Math.floor((c.z - rBlend) / PAD_CELL)
-      const maxCz = Math.floor((c.z + rBlend) / PAD_CELL)
-      for (let ix = minCx; ix <= maxCx; ix++) {
-        for (let iz = minCz; iz <= maxCz; iz++) {
-          const gk = cellKey(ix, iz)
-          let arr = padGrid.get(gk)
-          if (!arr) {
-            arr = []
-            padGrid.set(gk, arr)
-          }
-          arr.push(pad)
-        }
-      }
-
-      for (let u = 0; u < V; u++) {
-        if (land[u] === 0) continue
-        const dx = vx[u] - c.x
-        const dz = vz[u] - c.z
-        const d = Math.hypot(dx, dz)
-        if (d > rBlend + 0.25) continue
-        if (d <= rFlat) {
-          h[u] = targetH
-          cityCore[u] = 1
-        } else {
-          // Subtle noise-perturbed outer feather so city meadow blends organically into hillsides
-          const edgeJ = (vnoise2(vx[u] * 1.1, vz[u] * 1.1, compSeed + 901) * 0.14)
-          const t = smoothstep(rFlat, rBlend + edgeJ, d)
-          h[u] = targetH * (1 - t) + h[u] * t
-          if (d <= rFlat + 0.15) cityCore[u] = 1
-        }
-      }
-    }
-
-    // 8. Final exact Priority-Flood for alpine tarns & organic drainage river extraction
+    // 7. Final exact Priority-Flood for alpine tarns & organic drainage river extraction
     const hPf = new Float32Array(V)
     for (let u = 0; u < V; u++) hPf[u] = land[u] === 1 ? h[u] : SEA_Y
 
@@ -1837,7 +1761,7 @@ export function solveArchipelagoGeomorphology(
     if (params.lakeLevel > 0.02) {
       const lakeRaw = new Uint8Array(V)
       for (let u = 0; u < V; u++) {
-        if (land[u] === 1 && cityCore[u] === 0 && wFlat[u] > SEA_Y + 0.1 && wFlat[u] - h[u] > 0.024) {
+        if (land[u] === 1 && wFlat[u] > SEA_Y + 0.1 && wFlat[u] - h[u] > 0.024) {
           let nearCity = false
           for (let ci = 0; ci < compCities.length; ci++) {
             if (Math.hypot(vx[u] - compCities[ci].x, vz[u] - compCities[ci].z) < 1.65) {
@@ -1923,7 +1847,7 @@ export function solveArchipelagoGeomorphology(
       totalLakes += lakes.length
     }
 
-    // 9. Trace Chaikin-smoothed organic drainage rivers through the Delaunay graph
+    // 8. Trace Chaikin-smoothed organic drainage rivers through the Delaunay graph
     const riverMix = new Float32Array(V)
     const aRiverMin = Math.max(4.2, aCrit * 2.5)
     const isRiv = new Uint8Array(V)
@@ -1989,14 +1913,12 @@ export function solveArchipelagoGeomorphology(
         if (land[u] === 1 && lakeId[u] < 0) {
           const strength = clamp(Math.pow(Math.max(0, rp.area / aRiverMin - 0.55), 0.42) * 0.58, 0.28, 1.0)
           if (strength > riverMix[u]) riverMix[u] = strength
-          if (cityCore[u] === 0) {
-            h[u] = Math.max(SEA_Y + 0.012, h[u] - 0.062 * strength)
-          }
+          h[u] = Math.max(SEA_Y + 0.012, h[u] - 0.062 * strength)
           const p0 = nbrPtr[u]
           const p1 = nbrPtr[u + 1]
           for (let p = p0; p < p1; p++) {
             const nb = nbrIdx[p]
-            if (land[nb] === 1 && lakeId[nb] < 0 && cityCore[nb] === 0) {
+            if (land[nb] === 1 && lakeId[nb] < 0) {
               if (strength * 0.48 > riverMix[nb]) riverMix[nb] = strength * 0.48
               h[nb] = Math.max(SEA_Y + 0.014, h[nb] - 0.022 * strength)
             }
@@ -2128,7 +2050,6 @@ export function solveArchipelagoGeomorphology(
       lakeId,
       lakeY,
       riverMix,
-      cityCore,
       receiver,
       area,
       maxLandHeight,
@@ -2224,18 +2145,6 @@ export function solveArchipelagoGeomorphology(
       }
     }
 
-    let inPad = false
-    const pads = padGrid.get(cellKey(Math.floor(x / PAD_CELL), Math.floor(z / PAD_CELL)))
-    if (pads) {
-      for (let i = 0; i < pads.length; i++) {
-        if (Math.hypot(x - pads[i].x, z - pads[i].z) <= pads[i].rFlat) {
-          inPad = true
-          isRiver = false
-          break
-        }
-      }
-    }
-
     return {
       h: hVal,
       baseH: hVal,
@@ -2249,7 +2158,6 @@ export function solveArchipelagoGeomorphology(
       riverDist,
       isLake,
       lakeY,
-      inPad,
     }
   }
 
@@ -2301,7 +2209,6 @@ export function solveArchipelagoGeomorphology(
     nearestRiver,
     riverSurfaceY,
     lakeSurfaceY,
-    cityElevations,
     riverPaths,
   }
 

@@ -3,14 +3,14 @@
 // cylinders, faceted organic tree canopies & conifers, tapered sailboat hulls & triangular sails)
 // plus soft radial contact-AO discs so every structure sits flush on the eroded Delaunay terrain.
 import * as THREE from 'three'
-import { DIRECTIONS, hash, key, world } from './layout.js'
+import { hash, key } from './layout.js'
+import { FOOTING, FOOTPRINT, PROP, SITE_REACH, SITE_SLOPE, STEP_RELIEF, TREE } from './scale.js'
 import { SEA_Y, fbm2 } from './terrainMesh.js'
 import type {
   AreaInput,
   AssetContext,
   AtlasLayout,
   BiomeId,
-  CoarseCell,
   FineTile,
   MountainClass,
   MountainField,
@@ -23,7 +23,54 @@ import type {
 } from './types.js'
 
 const MAX_TREE_SLOPE = 0.62
+/** Trees keep this far from a building's middle. */
+const CLEAR_OF_BUILDING = 0.3
 const MIN_TREE_Y = SEA_Y + 0.14
+
+/**
+ * A building's site: the context `ctx` seen from a builder that models in its own
+ * units about the ground point (ax, ay, az). Everything it places is turned by
+ * `turn` and scaled by `s` about that point, raw meshes included; heights it
+ * samples come back in its units, so a builder sits parts on the ground as if
+ * nothing were scaled.
+ */
+export function site(ctx: AssetContext, ax: number, ay: number, az: number, s: number, turn = 0): AssetContext {
+  const c = Math.cos(turn)
+  const sn = Math.sin(turn)
+  const X = (x: number, z: number): number => ax + ((x - ax) * c + (z - az) * sn) * s
+  const Z = (x: number, z: number): number => az + (-(x - ax) * sn + (z - az) * c) * s
+  const Y = (y: number): number => ay + (y - ay) * s
+  let group: THREE.Group | null = null
+  return {
+    ...ctx,
+    scale: ctx.scale * s,
+    put: (kind, role, x, y, z, sx, sy, sz, owner, rotation = 0, glow, custom, tier) =>
+      ctx.put(kind, role, X(x, z), Y(y), Z(x, z), sx * s, sy * s, sz * s, owner, rotation + turn, glow, custom, tier),
+    box: (role, x, y, z, w, h, d, owner, g, rot = 0, tier) => ctx.box(role, X(x, z), Y(y), Z(x, z), w * s, h * s, d * s, owner, g, rot + turn, tier),
+    cyl: (role, x, y, z, r, h, owner, g, tier) => ctx.cyl(role, X(x, z), Y(y), Z(x, z), r * s, h * s, owner, g, tier),
+    ao: (x, y, z, r = 1.2, tier) => ctx.ao(X(x, z), Y(y), Z(x, z), r * s, tier),
+    get root() {
+      if (!group) {
+        group = new THREE.Group()
+        group.position.set(ax, ay, az)
+        group.rotation.y = turn
+        group.scale.setScalar(s)
+        const inner = new THREE.Group()
+        inner.position.set(-ax, -ay, -az)
+        group.add(inner)
+        ctx.root.add(group)
+        group = inner
+      }
+      return group
+    },
+    smoke: (item, n, baseX, k, drift, rise) => ctx.smoke(item, n, X(baseX, az), k, drift * s, rise * s),
+    halo: (n, x, y, z, ask) => ctx.halo(n, X(x, z), Y(y), Z(x, z), ask),
+    sampleHeight: (x, z) => ay + (ctx.sampleHeight(X(x, z), Z(x, z)) - ay) / s,
+    sampleSlope: (x, z) => ctx.sampleSlope(X(x, z), Z(x, z)),
+    isInRiver: (x, z) => ctx.isInRiver(X(x, z), Z(x, z)),
+    isInWater: (x, z) => ctx.isInWater(X(x, z), Z(x, z)),
+  }
+}
 
 function rotPoint(x: number, z: number, dx: number, dz: number, angle: number): [number, number] {
   const c = Math.cos(angle)
@@ -31,44 +78,42 @@ function rotPoint(x: number, z: number, dx: number, dz: number, angle: number): 
   return [x + dx * c + dz * s, z - dx * s + dz * c]
 }
 
+/**
+ * A tree of `size` (a countryside oak is 0.56–0.92) standing at (x, y, z): about
+ * 0.75·size·TREE world units tall (a conifer 1.05·size·TREE) whatever context it is placed from, so a tree in a
+ * building's garden and one in a wood are the same kind of thing. One crown of
+ * about 20 triangles on a 10-triangle trunk.
+ */
 export function buildTree(
   ctx: AssetContext,
   x: number,
   y: number,
   z: number,
-  scale = 1,
+  size = 1,
   owner: PickOwner | null = null,
   species = 'oak',
   tint = 'leaf',
   tier: RenderTier = 'all',
   rot = 0,
 ): void {
-  const { cyl, put } = ctx
+  const { put } = ctx
+  const k = (size * TREE) / ctx.scale
+  const trunk = (h: number, r: number): void => {
+    put('trunk', 'trunk', x, y + (h / 2) * k, z, r * k, h * k, r * k, owner, rot, 0, null, tier)
+  }
   if (species === 'cypress') {
-    cyl('trunk', x, y + scale * 0.09, z, 0.038 * scale, 0.18 * scale, owner, 0, tier)
-    put('conifer', 'spruce', x, y + scale * 0.34, z, 0.24 * scale, 0.36 * scale, 0.24 * scale, owner, rot, 0, null, tier)
-    put('conifer', tint, x, y + scale * 0.56, z, 0.19 * scale, 0.36 * scale, 0.19 * scale, owner, rot + 0.7, 0, null, tier)
-    put('conifer', 'canopyLight', x, y + scale * 0.76, z, 0.13 * scale, 0.28 * scale, 0.13 * scale, owner, rot + 1.4, 0, null, tier)
+    trunk(0.16, 0.035)
+    put('conifer', tint === 'leaf' ? 'spruce' : tint, x, y + 0.5 * k, z, 0.24 * k, 0.72 * k, 0.24 * k, owner, rot, 0, null, tier)
   } else if (species === 'pine' || species === 'spruce') {
-    const baseRole = 'spruce'
-    const midRole = tint === 'spruce' ? 'leaf' : tint
-    const topRole = tint === 'spruce' ? 'valley' : 'canopyLight'
-    cyl('trunk', x, y + scale * 0.1, z, 0.044 * scale, 0.2 * scale, owner, 0, tier)
-    put('conifer', baseRole, x, y + scale * 0.31, z, 0.48 * scale, 0.3 * scale, 0.48 * scale, owner, rot, 0, null, tier)
-    put('conifer', midRole, x, y + scale * 0.49, z, 0.36 * scale, 0.29 * scale, 0.36 * scale, owner, rot + 0.55, 0, null, tier)
-    put('conifer', topRole, x, y + scale * 0.66, z, 0.24 * scale, 0.27 * scale, 0.24 * scale, owner, rot + 1.1, 0, null, tier)
+    trunk(0.2, 0.04)
+    put('conifer', 'spruce', x, y + 0.45 * k, z, 0.5 * k, 0.6 * k, 0.5 * k, owner, rot, 0, null, tier)
+    put('conifer', tint === 'spruce' ? 'leaf' : tint, x, y + 0.8 * k, z, 0.34 * k, 0.5 * k, 0.34 * k, owner, rot + 0.55, 0, null, tier)
   } else if (species === 'willow') {
-    cyl('trunk', x, y + scale * 0.11, z, 0.046 * scale, 0.22 * scale, owner, 0, tier)
-    put('canopy', 'valley', x, y + scale * 0.29, z, 0.54 * scale, 0.26 * scale, 0.54 * scale, owner, rot, 0, null, tier)
-    put('canopy', 'leaf', x - 0.06 * scale, y + scale * 0.41, z + 0.05 * scale, 0.45 * scale, 0.25 * scale, 0.44 * scale, owner, rot + 0.9, 0, null, tier)
-    put('canopy', 'canopyLight', x + 0.07 * scale, y + scale * 0.49, z - 0.06 * scale, 0.32 * scale, 0.2 * scale, 0.32 * scale, owner, rot + 1.8, 0, null, tier)
+    trunk(0.24, 0.045)
+    put('canopy', 'valley', x, y + 0.42 * k, z, 0.64 * k, 0.38 * k, 0.64 * k, owner, rot, 0, null, tier)
   } else {
-    const shadeRole = tint === 'meadow' ? 'leaf' : 'valley'
-    const crownRole = tint === 'meadow' ? 'meadow' : 'canopyLight'
-    cyl('trunk', x, y + scale * 0.12, z, 0.048 * scale, 0.24 * scale, owner, 0, tier)
-    put('canopy', shadeRole, x, y + scale * 0.33, z, 0.48 * scale, 0.31 * scale, 0.48 * scale, owner, rot, 0, null, tier)
-    put('canopy', tint, x - 0.07 * scale, y + scale * 0.46, z + 0.06 * scale, 0.4 * scale, 0.29 * scale, 0.39 * scale, owner, rot + 1.1, 0, null, tier)
-    put('canopy', crownRole, x + 0.07 * scale, y + scale * 0.55, z - 0.06 * scale, 0.32 * scale, 0.24 * scale, 0.31 * scale, owner, rot + 2.2, 0, null, tier)
+    trunk(0.28, 0.045)
+    put('canopy', tint, x, y + 0.5 * k, z, 0.5 * k, 0.48 * k, 0.5 * k, owner, rot, 0, null, tier)
   }
 }
 
@@ -105,6 +150,7 @@ function buildGroveCluster(
   coniferBias: number,
   tier: RenderTier,
   seedKey: string,
+  clear: WorldXZ | null = null,
 ): number {
   const { ao, sampleHeight, sampleSlope, isInWater } = ctx
   if (isInWater(cx, cz)) return 0
@@ -118,6 +164,7 @@ function buildGroveCluster(
     const r = i === 0 ? hash(seedKey + ':r0') * spread * 0.28 : spread * (0.58 + hash(seedKey + ':r' + i) * 0.42)
     const px = cx + Math.cos(a) * r
     const pz = cz + Math.sin(a) * r
+    if (clear && Math.hypot(px - clear.x, pz - clear.z) < CLEAR_OF_BUILDING) continue
     if (isInWater(px, pz)) continue
     const py = sampleHeight(px, pz)
     if (py < MIN_TREE_Y || py > 1.35 || sampleSlope(px, pz) > MAX_TREE_SLOPE) continue
@@ -225,7 +272,7 @@ export function buildCitadel(ctx: AssetContext, n: PlacedCity, x: number, y: num
         null,
         tier,
       )
-      ctx.smokes.push({ item, n, base: item.y, baseX: cx, k, drift: 0.045, rise: 0.48 })
+      ctx.smoke(item, n, cx, k, 0.045, 0.48)
     }
     halo(n, x, y, z, false)
   }
@@ -233,7 +280,7 @@ export function buildCitadel(ctx: AssetContext, n: PlacedCity, x: number, y: num
 
 // 2. Working Forge / Workshop (pitched gable roof + tapered stone chimney + organic smoke)
 export function buildForge(ctx: AssetContext, n: PlacedCity, x: number, y: number, z: number, tier: RenderTier = 'all'): void {
-  const { box, cyl, put, ao, smokes, halo } = ctx
+  const { box, cyl, put, ao, halo } = ctx
   ao(x, y, z, 1.68, tier)
 
   box('rock', x, y + 0.04, z, 1.18, 0.08, 0.98, n, 0, 0, tier)
@@ -297,7 +344,7 @@ export function buildForge(ctx: AssetContext, n: PlacedCity, x: number, y: numbe
       null,
       tier,
     )
-    smokes.push({ item, n, base: item.y, baseX: cx, k, drift: 0.06, rise: 0.7 })
+    ctx.smoke(item, n, cx, k, 0.06, 0.7)
   }
 
   box('trim', x - 0.56, y + 0.16, z + 0.18, 0.22, 0.18, 0.22, n, 0, 0.2, tier)
@@ -497,79 +544,166 @@ export function buildObservatory(
   box('trim', ox, y + 0.035, oz + 0.51, 0.24, 0.04, 0.12, n, 0, 0, tier)
 }
 
-// 5. Resting Cottage (true pitched gable roof + dormer gable + tapered stone chimney)
+// 5. Resting Cottage (true pitched gable roof + dormer gable + tapered stone chimney); on high or
+// steep ground a chalet: narrower, taller, under a steep roof with wide eaves and a balcony.
 export function buildCottage(
   ctx: AssetContext,
   n: PlacedCity,
   x: number,
   y: number,
   z: number,
-  seed: number,
   tier: RenderTier = 'l12',
+  chalet = false,
 ): void {
   const { box, cyl, put, ao } = ctx
-  const angle = (Math.floor(seed * 6) * Math.PI) / 3
-  const rot = (dx: number, dz: number): [number, number] => rotPoint(x, z, dx, dz, angle)
   ao(x, y, z, 1.36, tier)
 
-  const w = 0.78
-  const d = 0.62
-  const h = 0.58
-  box('rock', x, y + 0.035, z, w + 0.2, 0.07, d + 0.18, n, 0, angle, tier)
-  box('trim', x, y + 0.08, z, w + 0.12, 0.05, d + 0.1, n, 0, angle, tier)
-  box('wall', x, y + 0.1 + h / 2, z, w, h, d, n, 0, angle, tier)
+  const w = chalet ? 0.56 : 0.78
+  const d = chalet ? 0.5 : 0.62
+  const h = chalet ? 0.8 : 0.58
+  box('rock', x, y + 0.035, z, w + 0.2, 0.07, d + 0.18, n, 0, 0, tier)
+  box('trim', x, y + 0.08, z, w + 0.12, 0.05, d + 0.1, n, 0, 0, tier)
+  box('wall', x, y + 0.1 + h / 2, z, w, h, d, n, 0, 0, tier)
 
   for (const dx of [-w / 2, w / 2]) {
     for (const dz of [-d / 2, d / 2]) {
-      const [px, pz] = rot(dx, dz)
-      box('trunk', px, y + 0.1 + h / 2, pz, 0.048, h, 0.048, n, 0, angle, tier)
+      box('trunk', x + dx, y + 0.1 + h / 2, z + dz, 0.048, h, 0.048, n, 0, 0, tier)
     }
   }
 
   // Pitched gable roof + copper ridge crest
-  const roofH = 0.34 + hash(n.id + 'pitch') * 0.1
-  put('gable', 'roof', x, y + h + 0.1 + roofH * 0.5, z, w + 0.2, roofH, d + 0.18, n, angle, 0, null, tier)
-  box('copper', x, y + h + 0.11 + roofH, z, 0.075, 0.045, d + 0.2, n, 0, angle, tier)
+  const roofH = chalet ? 0.6 + hash(n.id + 'pitch') * 0.12 : 0.34 + hash(n.id + 'pitch') * 0.1
+  const eaves = chalet ? 0.3 : 0.2
+  put('gable', 'roof', x, y + h + 0.1 + roofH * 0.5, z, w + eaves, roofH, d + 0.18, n, 0, 0, null, tier)
+  box('copper', x, y + h + 0.11 + roofH, z, 0.075, 0.045, d + 0.2, n, 0, 0, tier)
 
-  // Dormer with miniature gable roof
-  const [dmX, dmZ] = rot(0.14, d * 0.24)
-  box('wall', dmX, y + h + 0.2, dmZ, 0.2, 0.17, 0.22, n, 0, angle, tier)
-  put('gable', 'roof', dmX, y + h + 0.33, dmZ, 0.26, 0.1, 0.26, n, angle, 0, null, tier)
-  const [dmWX, dmWZ] = rot(0.14, d * 0.35 + 0.01)
-  box('amber', dmWX, y + h + 0.2, dmWZ, 0.09, 0.1, 0.02, n, 0.95, angle, tier)
+  if (chalet) {
+    // Timber balcony across the gable front
+    box('trunk', x, y + 0.1 + h * 0.55, z + d / 2 + 0.07, w + 0.06, 0.04, 0.14, n, 0, 0, tier)
+    box('trim', x, y + 0.1 + h * 0.55 + 0.08, z + d / 2 + 0.13, w + 0.06, 0.1, 0.025, n, 0, 0, tier)
+    box('amber', x, y + 0.1 + h * 0.78, z + d / 2 + 0.012, 0.12, 0.14, 0.02, n, 0.95, 0, tier)
+  } else {
+    // Dormer with miniature gable roof
+    box('wall', x + 0.14, y + h + 0.2, z + d * 0.24, 0.2, 0.17, 0.22, n, 0, 0, tier)
+    put('gable', 'roof', x + 0.14, y + h + 0.33, z + d * 0.24, 0.26, 0.1, 0.26, n, 0, 0, null, tier)
+    box('amber', x + 0.14, y + h + 0.2, z + d * 0.35 + 0.01, 0.09, 0.1, 0.02, n, 0.95, 0, tier)
+  }
 
   // Tapered stone chimney
-  const [chX, chZ] = rot(-0.24, -0.16)
-  put('taperCyl', 'rock', chX, y + h + 0.3, chZ, 0.088, 0.42, 0.088, n, angle, 0, null, tier)
-  cyl('trim', chX, y + h + 0.52, chZ, 0.092, 0.042, n, 0, tier)
+  put('taperCyl', 'rock', x - 0.24 * (w / 0.78), y + h + 0.3, z - 0.16, 0.088, 0.42, 0.088, n, 0, 0, null, tier)
+  cyl('trim', x - 0.24 * (w / 0.78), y + h + 0.52, z - 0.16, 0.092, 0.042, n, 0, tier)
 
   for (const dx of [-w * 0.27, w * 0.27]) {
-    const [wx, wz] = rot(dx, d / 2 + 0.014)
-    box('amber', wx, y + h * 0.62, wz, 0.13, 0.17, 0.024, n, 0.85, angle, tier)
-    const [sx, sz] = rot(dx, d / 2 + 0.032)
-    box('trim', sx, y + h * 0.62 - 0.1, sz, 0.17, 0.035, 0.055, n, 0, angle, tier)
-    box('leaf', sx, y + h * 0.62 - 0.07, sz, 0.14, 0.035, 0.04, n, 0, angle, tier)
+    box('amber', x + dx, y + h * 0.42, z + d / 2 + 0.014, 0.13, 0.17, 0.024, n, 0.85, 0, tier)
+    box('trim', x + dx, y + h * 0.42 - 0.1, z + d / 2 + 0.032, 0.17, 0.035, 0.055, n, 0, 0, tier)
+    box('leaf', x + dx, y + h * 0.42 - 0.07, z + d / 2 + 0.032, 0.14, 0.035, 0.04, n, 0, 0, tier)
   }
-  const [doorX, doorZ] = rot(0, d / 2 + 0.018)
-  box('trunk', doorX, y + 0.24, doorZ, 0.14, 0.3, 0.04, n, 0, angle, tier)
-  const [hoodX, hoodZ] = rot(0, d / 2 + 0.06)
-  put('gable', 'roof', hoodX, y + 0.43, hoodZ, 0.24, 0.075, 0.14, n, angle, 0, null, tier)
+  box('trunk', x, y + 0.24, z + d / 2 + 0.018, 0.14, 0.3, 0.04, n, 0, 0, tier)
+  put('gable', 'roof', x, y + 0.43, z + d / 2 + 0.06, 0.24, 0.075, 0.14, n, 0, 0, null, tier)
+  if (chalet) return
 
   for (const dx of [-0.36, -0.18, 0.18, 0.36]) {
-    const [fx, fz] = rot(dx, d / 2 + 0.24)
-    box('trim', fx, y + 0.1, fz, 0.035, 0.14, 0.035, n, 0, angle, tier)
+    box('trim', x + dx, y + 0.1, z + d / 2 + 0.24, 0.035, 0.14, 0.035, n, 0, 0, tier)
   }
   for (const dx of [-0.27, 0.27]) {
-    const [rx, rz] = rot(dx, d / 2 + 0.24)
-    box('trim', rx, y + 0.13, rz, 0.2, 0.028, 0.025, n, 0, angle, tier)
-    const [gx, gz] = rot(dx, d / 2 + 0.14)
-    put('canopy', 'leaf', gx, y + 0.09, gz, 0.18, 0.1, 0.14, n, angle, 0, null, tier)
+    box('trim', x + dx, y + 0.13, z + d / 2 + 0.24, 0.2, 0.028, 0.025, n, 0, 0, tier)
+    put('canopy', 'leaf', x + dx, y + 0.09, z + d / 2 + 0.14, 0.18, 0.1, 0.14, n, 0, 0, null, tier)
   }
 
-  const [lx, lz] = rot(0.42, d / 2 + 0.2)
-  cyl('metal', lx, y + 0.26, lz, 0.018, 0.46, n, 0, tier)
-  box('amber', lx, y + 0.51, lz, 0.095, 0.11, 0.095, n, 1.9, angle, tier)
-  put('hipCap', 'roof', lx, y + 0.6, lz, 0.16, 0.075, 0.16, n, angle, 0, null, tier)
+  cyl('metal', x + 0.42, y + 0.26, z + d / 2 + 0.2, 0.018, 0.46, n, 0, tier)
+  box('amber', x + 0.42, y + 0.51, z + d / 2 + 0.2, 0.095, 0.11, 0.095, n, 1.9, 0, tier)
+  put('hipCap', 'roof', x + 0.42, y + 0.6, z + d / 2 + 0.2, 0.16, 0.075, 0.16, n, 0, 0, null, tier)
+}
+
+/**
+ * Where a building placed at (x, z) stands: there, if its footprint is dry and no
+ * steeper than SITE_SLOPE; otherwise the spot within SITE_REACH that is, nearest
+ * first. Rivers and lakes are never moved for a building; the building moves to
+ * the bank.
+ */
+export function settle(sampler: TerrainSampler, x: number, z: number): WorldXZ {
+  const r = FOOTPRINT.citadel * PROP
+  const e = 0.15
+  const wet = (px: number, pz: number): boolean =>
+    sampler.isInWater(px, pz) || [[r, r], [-r, r], [r, -r], [-r, -r]].some(([dx, dz]) => sampler.isInWater(px + dx, pz + dz))
+  const steepness = (px: number, pz: number): number =>
+    Math.hypot(
+      sampler.sampleHeight(px + e, pz) - sampler.sampleHeight(px - e, pz),
+      sampler.sampleHeight(px, pz + e) - sampler.sampleHeight(px, pz - e),
+    ) / (2 * e)
+  const score = (px: number, pz: number, d: number): number =>
+    wet(px, pz) ? Infinity : d + 2 * Math.max(0, steepness(px, pz) - SITE_SLOPE)
+  let best = { x, z }
+  let bestScore = score(x, z, 0)
+  if (bestScore === 0) return best
+  for (let ring = 1; ring <= 6; ring++) {
+    const d = (ring / 6) * SITE_REACH
+    for (let k = 0; k < 12; k++) {
+      const a = (k * Math.PI) / 6 + ring * 0.26
+      const px = x + Math.cos(a) * d
+      const pz = z + Math.sin(a) * d
+      const sc = score(px, pz, d)
+      if (sc < bestScore) {
+        best = { x: px, z: pz }
+        bestScore = sc
+      }
+    }
+  }
+  return best
+}
+
+/**
+ * The ground under a footprint of half-size `half` centred at (x, z), in `ctx`'s
+ * units: `base`, the highest of its four corners and centre, where the floor goes,
+ * so no door is buried; and `low`, the lowest ground within `reach`, where the
+ * footing must reach, so nothing floats.
+ */
+export function groundUnder(ctx: AssetContext, x: number, z: number, half: number, reach = half): { base: number; low: number } {
+  let base = ctx.sampleHeight(x, z)
+  let low = base
+  for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]] as const) {
+    base = Math.max(base, ctx.sampleHeight(x + sx * half, z + sz * half))
+    low = Math.min(low, ctx.sampleHeight(x + sx * reach, z + sz * reach))
+  }
+  return { base, low: Math.min(low, base) }
+}
+
+/** How far each step of a stepped footing reaches past the one above, in builder units. */
+const STEP_OUT = 0.12
+
+/** The footing's outermost reach from a footprint's centre, in `ctx`'s units. */
+export function footingReach(ctx: AssetContext, half: number): number {
+  return half + FOOTING.margin / ctx.scale + 2 * STEP_OUT
+}
+
+/**
+ * A stone footing from a building's floor at `base` down to just below `low`: one
+ * plinth on level ground; on a slope three terraces stepping down the building's
+ * front, which faces downhill there.
+ */
+export function buildFooting(
+  ctx: AssetContext,
+  owner: PickOwner,
+  x: number,
+  base: number,
+  low: number,
+  z: number,
+  half: number,
+  tier: RenderTier,
+): void {
+  const margin = FOOTING.margin / ctx.scale
+  const bottom = low - FOOTING.below / ctx.scale
+  const relief = base - low
+  if (relief * ctx.scale < STEP_RELIEF) {
+    const w = 2 * (half + margin)
+    ctx.box('rock', x, (base + bottom) / 2, z, w, base - bottom, w, owner, 0, 0, tier)
+    return
+  }
+  const w = 2 * (half + margin)
+  for (let i = 0; i < 3; i++) {
+    const top = base - (i * relief) / 3
+    ctx.box(i === 1 ? 'trim' : 'rock', x, (top + bottom) / 2, z + i * STEP_OUT, w, top - bottom, w, owner, 0, 0, tier)
+  }
 }
 
 // 6. Tempered Village (pitched gable cottages + organic grove clusters)
@@ -584,40 +718,41 @@ export function buildTemperedVillage(
 ): void {
   const { box, put, ao } = ctx
   const seed = hash(n.id + ':v')
-  const turn = (Math.floor(hash(n.id + 'turn') * 6) * Math.PI) / 3
-  const rot = (dx: number, dz: number): [number, number] => rotPoint(x, z, dx, dz, turn)
+  const at = (dx: number, dz: number): [number, number] => [x + dx, z + dz]
   const variant = Math.floor(seed * 4)
   n.scenery = ['village', 'plaza', 'courtyard', 'village'][variant]
   const biome = ctx.biomeOf(n.continent)
 
   if (hash(n.id + ':green') < 0.56) {
-    const [cx, cz] = rot(-0.24, -0.18)
+    const [cx, cz] = at(-0.24, -0.18)
     ao(cx, y, cz, 0.72, tier)
-    box('rock', cx, y + 0.025, cz, 0.36, 0.03, 0.3, n, 0, turn, tier)
-    box('trim', cx, y + 0.045, cz, 0.32, 0.032, 0.26, n, 0, turn, tier)
-    box('wall', cx, y + 0.145, cz, 0.27, 0.17, 0.22, n, 0, turn, tier)
-    put('gable', seed > 0.38 ? 'roof' : 'copper', cx, y + 0.285, cz, 0.34, 0.13, 0.28, n, turn, 0, null, tier)
-    const [hx, hz] = rot(-0.2, 0.06)
-    put('canopy', 'leaf', hx, y + 0.075, hz, 0.3, 0.1, 0.13, n, turn, 0, null, tier)
-    const [gx, gz] = rot(0.18, 0.18)
-    buildGroveCluster(ctx, gx, gz, seed > 0.44 ? 3 : 2, 0.2, 0.62, 0.84, n, biome, 0.12, tier, n.id + ':gg')
+    box('rock', cx, y + 0.025, cz, 0.36, 0.03, 0.3, n, 0, 0, tier)
+    box('trim', cx, y + 0.045, cz, 0.32, 0.032, 0.26, n, 0, 0, tier)
+    box('wall', cx, y + 0.145, cz, 0.27, 0.17, 0.22, n, 0, 0, tier)
+    put('gable', seed > 0.38 ? 'roof' : 'copper', cx, y + 0.285, cz, 0.34, 0.13, 0.28, n, 0, 0, null, tier)
+    const [hx, hz] = at(-0.2, 0.06)
+    put('canopy', 'leaf', hx, y + 0.075, hz, 0.3, 0.1, 0.13, n, 0, 0, null, tier)
+    const [gx, gz] = at(0.18, 0.18)
+    buildGroveCluster(ctx, gx, gz, seed > 0.44 ? 3 : 2, 0.3, 0.36, 0.5, n, biome, 0.12, tier, n.id + ':gg')
     if (hash(n.id + ':ob') < 0.14) {
-      const [ox, oz] = rot(0.24, -0.22)
-      put('hex', 'rock', ox, y + 0.03, oz, 0.2, 0.06, 0.2, n, turn, 0, null, tier)
-      put('taperCyl', 'rock', ox, y + 0.21, oz, 0.062, 0.3, 0.062, n, turn, 0, null, tier)
-      box('shared', ox, y + 0.27, oz, 0.11, 0.038, 0.11, n, 0.85, turn, tier)
-      put('hipCap', 'white', ox, y + 0.42, oz, 0.1, 0.12, 0.1, n, turn, 0, null, tier)
+      const [ox, oz] = at(0.24, -0.22)
+      put('hex', 'rock', ox, y + 0.03, oz, 0.2, 0.06, 0.2, n, 0, 0, null, tier)
+      put('taperCyl', 'rock', ox, y + 0.21, oz, 0.062, 0.3, 0.062, n, 0, 0, null, tier)
+      box('shared', ox, y + 0.27, oz, 0.11, 0.038, 0.11, n, 0.85, 0, tier)
+      put('hipCap', 'white', ox, y + 0.42, oz, 0.1, 0.12, 0.1, n, 0, 0, null, tier)
     }
     return
   }
   ao(x, y, z, 1.05, tier)
 
-  const lowCottage = (dx: number, dz: number, w: number, d: number, h: number, roofRole = 'roof', rRot = 0, lit = false): void => {
-    const [cx, cz] = rot(dx, dz)
-    const ang = turn + rRot
+  // A farmhouse: low walls under a tall roof, about two thirds of a cottage's height
+  const lowCottage = (dx: number, dz: number, w: number, d: number, wallH: number, roofRole = 'roof', rRot = 0, lit = false): void => {
+    const [cx, cz] = at(dx, dz)
+    const ang = rRot
+    const h = wallH * 1.7
     box('trim', cx, y + 0.052, cz, w + 0.05, 0.036, d + 0.05, n, 0, ang, tier)
     box('wall', cx, y + 0.068 + h / 2, cz, w, h, d, n, 0, ang, tier)
-    const roofH = Math.min(0.17, Math.max(0.11, w * 0.42))
+    const roofH = Math.min(0.28, Math.max(0.2, w * 0.7))
     put('gable', roofRole, cx, y + 0.068 + h + roofH * 0.5, cz, w + 0.09, roofH, d + 0.08, n, ang, 0, null, tier)
     if (lit) {
       const [wx, wz] = rotPoint(cx, cz, 0, d * 0.5 + 0.008, ang)
@@ -626,54 +761,54 @@ export function buildTemperedVillage(
   }
 
   if (variant === 0) {
-    box('rock', x, y + 0.018, z, 0.84, 0.032, 0.8, n, 0, turn, tier)
-    box('trim', x, y + 0.03, z, 0.74, 0.026, 0.7, n, 0, turn, tier)
-    box('sand', x, y + 0.042, z, 0.58, 0.018, 0.54, n, 0, turn, tier)
+    box('rock', x, y + 0.018, z, 0.84, 0.032, 0.8, n, 0, 0, tier)
+    box('trim', x, y + 0.03, z, 0.74, 0.026, 0.7, n, 0, 0, tier)
+    box('sand', x, y + 0.042, z, 0.58, 0.018, 0.54, n, 0, 0, tier)
     lowCottage(-0.2, -0.15, 0.34, 0.28, 0.21, 'roof', 0, true)
     lowCottage(0.2, -0.12, 0.28, 0.26, 0.18, 'copper', Math.PI / 2, false)
-    const [tx, tz] = rot(0.16, 0.2)
+    const [tx, tz] = at(0.16, 0.2)
     buildTree(ctx, tx, y + 0.035, tz, 0.44, n, seed > 0.5 ? 'cypress' : 'oak', 'leaf', tier)
-    const [gx, gz] = rot(-0.16, 0.22)
-    put('canopy', 'leaf', gx, y + 0.072, gz, 0.28, 0.09, 0.14, n, turn, 0, null, tier)
+    const [gx, gz] = at(-0.16, 0.22)
+    put('canopy', 'leaf', gx, y + 0.072, gz, 0.28, 0.09, 0.14, n, 0, 0, null, tier)
   } else if (variant === 1) {
-    box('rock', x, y + 0.018, z, 0.86, 0.032, 0.82, n, 0, turn, tier)
-    box('trim', x, y + 0.03, z, 0.76, 0.026, 0.72, n, 0, turn, tier)
-    box('sand', x, y + 0.042, z, 0.6, 0.018, 0.56, n, 0, turn, tier)
+    box('rock', x, y + 0.018, z, 0.86, 0.032, 0.82, n, 0, 0, tier)
+    box('trim', x, y + 0.03, z, 0.76, 0.026, 0.72, n, 0, 0, tier)
+    box('sand', x, y + 0.042, z, 0.6, 0.018, 0.56, n, 0, 0, tier)
     lowCottage(-0.22, 0, 0.28, 0.48, 0.2, 'roof', 0, true)
-    const [px, pz] = rot(0.06, -0.04)
-    put('hex', 'trim', px, y + 0.068, pz, 0.14, 0.05, 0.14, n, turn, 0, null, tier)
-    put('hex', 'river', px, y + 0.095, pz, 0.1, 0.025, 0.1, n, turn, 0.2, null, tier)
-    const [wx, wz] = rot(0.14, -0.32)
-    box('trim', wx, y + 0.075, wz, 0.36, 0.07, 0.055, n, 0, turn, tier)
-    const [tx, tz] = rot(0.22, 0.2)
+    const [px, pz] = at(0.06, -0.04)
+    put('hex', 'trim', px, y + 0.068, pz, 0.14, 0.05, 0.14, n, 0, 0, null, tier)
+    put('hex', 'river', px, y + 0.095, pz, 0.1, 0.025, 0.1, n, 0, 0.2, null, tier)
+    const [wx, wz] = at(0.14, -0.32)
+    box('trim', wx, y + 0.075, wz, 0.36, 0.07, 0.055, n, 0, 0, tier)
+    const [tx, tz] = at(0.22, 0.2)
     buildTree(ctx, tx, y + 0.035, tz, 0.42, n, 'oak', 'meadow', tier)
   } else if (variant === 2) {
-    box('meadow', x, y + 0.02, z, 0.76, 0.032, 0.72, n, 0, turn, tier)
-    box('rock', x, y + 0.032, z, 0.58, 0.022, 0.54, n, 0, turn, tier)
-    box('trim', x, y + 0.042, z, 0.5, 0.018, 0.46, n, 0, turn, tier)
+    box('meadow', x, y + 0.02, z, 0.76, 0.032, 0.72, n, 0, 0, tier)
+    box('rock', x, y + 0.032, z, 0.58, 0.022, 0.54, n, 0, 0, tier)
+    box('trim', x, y + 0.042, z, 0.5, 0.018, 0.46, n, 0, 0, tier)
     lowCottage(0, -0.16, 0.42, 0.26, 0.19, seed > 0.5 ? 'roof' : 'copper', 0, true)
-    const [hx, hz] = rot(0, 0.28)
-    put('canopy', 'leaf', hx, y + 0.07, hz, 0.34, 0.09, 0.12, n, turn, 0, null, tier)
-    const [t1x, t1z] = rot(-0.23, 0.16)
-    const [t2x, t2z] = rot(0.23, 0.16)
+    const [hx, hz] = at(0, 0.28)
+    put('canopy', 'leaf', hx, y + 0.07, hz, 0.34, 0.09, 0.12, n, 0, 0, null, tier)
+    const [t1x, t1z] = at(-0.23, 0.16)
+    const [t2x, t2z] = at(0.23, 0.16)
     buildTree(ctx, t1x, y + 0.03, t1z, 0.46, n, 'cypress', 'valley', tier)
     buildTree(ctx, t2x, y + 0.03, t2z, 0.4, n, 'oak', 'leaf', tier)
   } else {
-    box('rock', x, y + 0.018, z, 0.84, 0.032, 0.8, n, 0, turn, tier)
-    box('trim', x, y + 0.03, z, 0.74, 0.026, 0.7, n, 0, turn, tier)
+    box('rock', x, y + 0.018, z, 0.84, 0.032, 0.8, n, 0, 0, tier)
+    box('trim', x, y + 0.03, z, 0.74, 0.026, 0.7, n, 0, 0, tier)
     lowCottage(0, -0.2, 0.48, 0.26, 0.2, 'roof', 0, true)
     lowCottage(-0.2, 0.12, 0.26, 0.28, 0.17, 'copper', Math.PI / 2, false)
-    const [hx, hz] = rot(0.28, 0.06)
-    put('canopy', 'leaf', hx, y + 0.072, hz, 0.12, 0.09, 0.28, n, turn, 0, null, tier)
-    const [tx, tz] = rot(0.18, 0.2)
+    const [hx, hz] = at(0.28, 0.06)
+    put('canopy', 'leaf', hx, y + 0.072, hz, 0.12, 0.09, 0.28, n, 0, 0, null, tier)
+    const [tx, tz] = at(0.18, 0.2)
     buildTree(ctx, tx, y + 0.035, tz, 0.42, n, 'cypress', 'leaf', tier)
   }
 
   if (y > MIN_TREE_Y && rawH < 1.38) {
-    const ang = turn + 0.65
+    const ang = 0.65
     const gx = x + Math.cos(ang) * 0.66
     const gz = z + Math.sin(ang) * 0.66
-    buildGroveCluster(ctx, gx, gz, seed > 0.52 ? 3 : 2, 0.2, 0.56, 0.76, n, biome, 0.16, tier, n.id + ':vg')
+    buildGroveCluster(ctx, gx, gz, seed > 0.52 ? 3 : 2, 0.3, 0.36, 0.5, n, biome, 0.16, tier, n.id + ':vg')
   }
 }
 
@@ -803,8 +938,9 @@ export function buildCountryside(
   owner: PickOwner,
   area: Pick<AreaInput, 'recentRatio' | 'decisionCount'> | undefined,
   tier: RenderTier,
+  clear: WorldXZ | null = null,
 ): void {
-  const { box, put, ao, sampleHeight, sampleSlope, isInWater, isNearMountain } = ctx
+  const { box, ao, sampleHeight, sampleSlope, isInWater, isNearMountain } = ctx
   const k = key(t)
   const seed = hash(k + 'notes')
   const turn = (Math.floor(hash(k + 'nturn') * 6) * Math.PI) / 3
@@ -816,29 +952,30 @@ export function buildCountryside(
   if (isInWater(x, z) || sampleSlope(x, z) > MAX_TREE_SLOPE) return
 
   const obeliskChance = Math.min(0.11, 0.024 + decisionCount * 0.0038)
-  if (decisionCount > 0 && !t.coast && !t.river && hash(k + 'obelisk') < obeliskChance) {
+  if (!clear && decisionCount > 0 && !t.coast && !t.river && hash(k + 'obelisk') < obeliskChance) {
     const ox = x + (hash(k + 'ox') - 0.5) * 0.18
     const oz = z + (hash(k + 'oz') - 0.5) * 0.18
     if (isInWater(ox, oz) || sampleSlope(ox, oz) > 0.45) return
     const oy = groundAt(ox, oz)
     if (oy < MIN_TREE_Y || oy > 1.25) return
-    ao(ox, oy, oz, 0.84, tier)
-    put('hex', 'rock', ox, oy + 0.032, oz, 0.34, 0.064, 0.34, owner, turn, 0, null, tier)
-    put('hex', 'trim', ox, oy + 0.075, oz, 0.24, 0.045, 0.24, owner, turn, 0, null, tier)
-    put('taperCyl', 'rock', ox, oy + 0.28, oz, 0.078, 0.39, 0.078, owner, turn, 0, null, tier)
-    box('shared', ox, oy + 0.35, oz, 0.145, 0.052, 0.145, owner, 0.78, turn, tier)
-    put('hipCap', 'white', ox, oy + 0.53, oz, 0.12, 0.13, 0.12, owner, turn, 0, null, tier)
+    // A decision stone and its ring of stakes, at a building's scale
+    const o = site(ctx, ox, oy, oz, PROP)
+    o.ao(ox, oy, oz, 0.84, tier)
+    o.put('hex', 'rock', ox, oy + 0.032, oz, 0.34, 0.064, 0.34, owner, turn, 0, null, tier)
+    o.put('hex', 'trim', ox, oy + 0.075, oz, 0.24, 0.045, 0.24, owner, turn, 0, null, tier)
+    o.put('taperCyl', 'rock', ox, oy + 0.28, oz, 0.078, 0.39, 0.078, owner, turn, 0, null, tier)
+    o.box('shared', ox, oy + 0.35, oz, 0.145, 0.052, 0.145, owner, 0.78, turn, tier)
+    o.put('hipCap', 'white', ox, oy + 0.53, oz, 0.12, 0.13, 0.12, owner, turn, 0, null, tier)
     for (let s = 0; s < 3; s++) {
       const a = turn + s * ((Math.PI * 2) / 3) + 0.4
       const sx = ox + Math.cos(a) * 0.36
       const sz = oz + Math.sin(a) * 0.36
-      if (isInWater(sx, sz) || sampleSlope(sx, sz) > MAX_TREE_SLOPE) continue
-      const sy = groundAt(sx, sz)
-      if (sy < MIN_TREE_Y) continue
+      if (o.isInWater(sx, sz) || o.sampleSlope(sx, sz) > MAX_TREE_SLOPE) continue
+      const sy = o.sampleHeight(sx, sz)
       if (s === 0) {
-        buildTree(ctx, sx, sy, sz, 0.64, owner, biome === 'nordic' ? 'pine' : 'cypress', 'leaf', tier, turn)
+        buildTree(o, sx, sy, sz, 0.64, owner, biome === 'nordic' ? 'pine' : 'cypress', 'leaf', tier, turn)
       } else {
-        box('trim', sx, sy + 0.06, sz, 0.08, 0.12, 0.07, owner, 0, a, tier)
+        o.box('trim', sx, sy + 0.06, sz, 0.08, 0.12, 0.07, owner, 0, a, tier)
       }
     }
     return
@@ -853,7 +990,7 @@ export function buildCountryside(
   const coastPenalty = t.coast ? -0.24 : 0
   const woodScore = groveNoise + maturityBoost + valleyBoost + foothillBoost + citeBoost + coastPenalty
 
-  if (recentRatio >= 0.22 && !t.coast && !t.river && woodScore < 0.28 && seed > 0.56 && sampleSlope(x, z) < 0.32) {
+  if (!clear && recentRatio >= 0.22 && !t.coast && !t.river && woodScore < 0.28 && seed > 0.56 && sampleSlope(x, z) < 0.32) {
     const gy = groundAt(x, z)
     if (gy < MIN_TREE_Y || gy > 0.85) return
     ao(x, gy, z, 0.96, tier)
@@ -890,7 +1027,7 @@ export function buildCountryside(
       const d = subCount === 2 ? 0.34 : 0.39
       const sx = x + Math.cos(a) * d
       const sz = z + Math.sin(a) * d
-      buildGroveCluster(ctx, sx, sz, 3, 0.25, 0.64, 0.92, owner, biome, coniferBias, tier, `${k}:dg${s}`)
+      buildGroveCluster(ctx, sx, sz, 6, 0.32, 0.64, 0.92, owner, biome, coniferBias, tier, `${k}:dg${s}`, clear)
     }
   } else if (woodScore > 0.06) {
     const subCount = seed > 0.42 ? 2 : 1
@@ -899,7 +1036,7 @@ export function buildCountryside(
       const d = subCount === 1 ? 0.14 : 0.34
       const sx = x + Math.cos(a) * d
       const sz = z + Math.sin(a) * d
-      buildGroveCluster(ctx, sx, sz, 3, 0.24, 0.58, 0.84, owner, biome, coniferBias, tier, `${k}:mg${s}`)
+      buildGroveCluster(ctx, sx, sz, 5, 0.3, 0.58, 0.84, owner, biome, coniferBias, tier, `${k}:mg${s}`, clear)
     }
   } else if (!t.coast && seed > 0.8) {
     const a = turn + seed * 3.1
@@ -907,8 +1044,8 @@ export function buildCountryside(
       ctx,
       x + Math.cos(a) * 0.24,
       z + Math.sin(a) * 0.24,
-      2,
-      0.18,
+      3,
+      0.22,
       0.56,
       0.74,
       owner,
@@ -916,148 +1053,10 @@ export function buildCountryside(
       coniferBias * 0.5,
       tier,
       k + ':cp',
+      clear,
     )
   }
   void y
-}
-
-// 11. World-Zoom (LOD 0) Biome Woodland Carpets, Cultivated Patchwork & Shared Headland Cairns
-export function buildWorldWoodlands(
-  ctx: AssetContext,
-  atlas: AtlasLayout,
-  mountainField: MountainField,
-  terrainSampler: TerrainSampler,
-  l0OwnerFor: (c: CoarseCell) => PickOwner,
-): void {
-  const { box, ao } = ctx
-  const MOUNTAIN_CLASSES = new Set<MountainClass>(['ridge', 'peak', 'high_peak'])
-
-  const l0HeroCities: WorldXZ[] = []
-  for (const n of atlas.fibers || []) {
-    if (n.state === 'ask' || n.state === 'working' || n.isOrchestrator) {
-      l0HeroCities.push({ x: n.x, z: n.z })
-    }
-  }
-  const nearHeroCity = (px: number, pz: number): boolean => l0HeroCities.some(c => Math.hypot(px - c.x, pz - c.z) < 1.95)
-
-  const l1Set = new Set(atlas.level1.map(c => key(c)))
-  const cairnsByCont = new Map<string, number>()
-
-  for (const c of atlas.level1) {
-    if (c.isthmus) continue
-    const ck = key(c)
-    const mEntry = mountainField.l1.get(ck)
-    if (mEntry && MOUNTAIN_CLASSES.has(mEntry.mClass)) continue
-
-    const owner = l0OwnerFor(c)
-    const biome = ctx.biomeOf(c.continent)
-    const recentRatio = c.recentRatio ?? 0
-    const isFoothill = mEntry?.mClass === 'foothill'
-    const seed = hash(ck + ':l0w')
-    const turn = (Math.floor(hash(ck + ':l0t') * 6) * Math.PI) / 3
-
-    const macroNoise = fbm2(c.x * 0.14 + 3.1, c.z * 0.14 - 2.7)
-    const maturityBoost = recentRatio < 0.22 ? 0.36 : 0.06
-    const valleyBoost = c.valley || c.river ? 0.22 : 0
-    const coastPenalty = c.coast ? -0.18 : 0
-    const woodScore = macroNoise + maturityBoost + valleyBoost + coastPenalty
-
-    if (isFoothill) {
-      if (seed > 0.35 && !nearHeroCity(c.x, c.z)) {
-        const a = turn + 1.2
-        const px = c.x + Math.cos(a) * 0.65
-        const pz = c.z + Math.sin(a) * 0.65
-        if (!terrainSampler.isInWater(px, pz) && terrainSampler.sampleSlope(px, pz) <= MAX_TREE_SLOPE) {
-          const py = terrainSampler.sampleHeight(px, pz)
-          if (py >= MIN_TREE_Y && py < 1.35 && !nearHeroCity(px, pz)) {
-            buildGroveCluster(ctx, px, pz, 2, 0.42, 1.05, 1.38, owner, biome, 0.42, 'l0', ck + ':fhbl')
-          }
-        }
-      }
-      continue
-    }
-
-    if (owner.shared && c.coast) {
-      let seaDirs = 0
-      let outX = 0
-      let outZ = 0
-      for (const [dq, dr] of DIRECTIONS) {
-        if (!l1Set.has(`${c.q + dq},${c.r + dr}`)) {
-          seaDirs++
-          const dw = world({ q: dq, r: dr })
-          outX += dw.x
-          outZ += dw.z
-        }
-      }
-      const prevCount = cairnsByCont.get(c.continent) || 0
-      if (seaDirs >= 3 && prevCount < 3 && seed > 0.52) {
-        const ol = Math.hypot(outX, outZ) || 1
-        const hx = c.x + (outX / ol) * 0.92
-        const hz = c.z + (outZ / ol) * 0.92
-        const hy = terrainSampler.sampleHeight(hx, hz)
-        if (hy >= MIN_TREE_Y && !terrainSampler.isInWater(hx, hz) && !nearHeroCity(hx, hz)) {
-          buildSharedBoundaryCairn(ctx, hx, hy, hz, owner, Math.atan2(outX, outZ), 'l0')
-          cairnsByCont.set(c.continent, prevCount + 1)
-        }
-      }
-    }
-
-    if (
-      recentRatio >= 0.22 &&
-      !c.coast &&
-      woodScore < 0.24 &&
-      seed > 0.34 &&
-      !nearHeroCity(c.x, c.z) &&
-      !terrainSampler.isInWater(c.x, c.z) &&
-      terrainSampler.sampleSlope(c.x, c.z) < 0.32
-    ) {
-      const cy = terrainSampler.sampleHeight(c.x, c.z)
-      if (cy >= MIN_TREE_Y && cy < 0.85) {
-        ao(c.x, cy, c.z, 2.25, 'l0')
-        for (let j = 0; j < 3; j++) {
-          const off = (j - 1) * 0.52
-          const [tx, tz] = rotPoint(c.x, c.z, 0, off, turn)
-          if (terrainSampler.isInWater(tx, tz)) continue
-          const ty = terrainSampler.sampleHeight(tx, tz)
-          if (ty < MIN_TREE_Y) continue
-          box('trim', tx, ty + 0.03, tz, 1.56 - j * 0.12, 0.05, 0.4, owner, 0, turn, 'l0')
-          box(j % 2 === 0 ? 'crop' : 'meadow', tx, ty + 0.065, tz, 1.44 - j * 0.12, 0.045, 0.3, owner, 0, turn, 'l0')
-        }
-        const [ox, oz] = rotPoint(c.x, c.z, 0.78, 0.42, turn)
-        if (!terrainSampler.isInWater(ox, oz) && terrainSampler.sampleSlope(ox, oz) <= MAX_TREE_SLOPE) {
-          const oy = terrainSampler.sampleHeight(ox, oz)
-          if (oy >= MIN_TREE_Y && !nearHeroCity(ox, oz)) {
-            buildTree(ctx, ox, oy, oz, 1.18, owner, 'oak', 'canopyLight', 'l0', turn)
-          }
-        }
-      }
-      continue
-    }
-
-    if (woodScore > -0.04 || (!c.coast && seed > 0.34)) {
-      const puffCount = woodScore > 0.34 ? 6 : woodScore > 0.1 ? 4 : 3
-      const coniferBias = biome === 'nordic' ? 0.58 : c.height > 1.15 ? 0.4 : 0.14
-      let placed = 0
-      const baseAng = turn + seed * 1.9
-      for (let j = 0; j < puffCount; j++) {
-        const a = baseAng + j * 2.39996 + (hash(ck + ':la' + j) - 0.5) * 0.45
-        const r = j === 0 ? hash(ck + ':lr0') * 0.25 : Math.sqrt((j + 0.3) / puffCount) * 1.38
-        const px = c.x + Math.cos(a) * r
-        const pz = c.z + Math.sin(a) * r
-        if (nearHeroCity(px, pz) || terrainSampler.isInWater(px, pz)) continue
-        const py = terrainSampler.sampleHeight(px, pz)
-        if (py < MIN_TREE_Y || py > 1.3 || terrainSampler.sampleSlope(px, pz) > MAX_TREE_SLOPE) continue
-        const { species, tint } = pickBiomeTree(biome, hash(ck + ':lsp' + j), coniferBias)
-        const sc = 1.4 + hash(ck + ':lsc' + j) * 0.5
-        buildTree(ctx, px, py, pz, sc, owner, species, tint, 'l0', hash(ck + ':lrt' + j) * Math.PI * 2)
-        placed++
-      }
-      if (placed > 0 && !terrainSampler.isInWater(c.x, c.z)) {
-        const cy = terrainSampler.sampleHeight(c.x, c.z)
-        if (cy >= MIN_TREE_Y) ao(c.x, cy, c.z, 2.75, 'l0')
-      }
-    }
-  }
 }
 
 // 12. Riparian Groves & Reed Tufts along Chaikin-smoothed organic river bends
@@ -1136,7 +1135,7 @@ export function buildRiparianFlora(
           const pz = p.z + nz * side * bankDist
           if (isInWater(px, pz) || nearBlocked(px, pz) || tooCloseTree(px, pz)) continue
           const s = sampler.sample(px, pz)
-          if (s.h < MIN_TREE_Y || s.h > 1.2 || s.inPad || s.slope > MAX_TREE_SLOPE) continue
+          if (s.h < MIN_TREE_Y || s.h > 1.2 || s.slope > MAX_TREE_SLOPE) continue
           const mClass = s.ownTile ? mountainField.l2.get(key(s.ownTile))?.mClass : undefined
           if (mClass && MOUNTAIN_CLASSES.has(mClass)) continue
 
@@ -1176,7 +1175,7 @@ export function buildRiverBridge(
   const rot = Math.atan2(dx, dz)
   const mx = (ax + bx) * 0.5
   const mz = (az + bz) * 0.5
-  const spanLen = Math.max(0.76, Math.min(1.65, rawLen + 0.18))
+  const spanLen = Math.max(0.45, Math.min(1.65, rawLen + 0.1))
   const halfSpan = spanLen * 0.5
 
   const endAx = mx - ux * halfSpan
@@ -1186,22 +1185,22 @@ export function buildRiverBridge(
   const bankA = sampleHeight(endAx, endAz)
   const bankB = sampleHeight(endBx, endBz)
   const effWaterY = Math.max(waterY, Math.max(bankA, bankB) - 0.02)
-  const abutY = Math.max(effWaterY + 0.068, Math.max(bankA, bankB) + 0.032)
-  const crownY = Math.max(effWaterY + 0.135, abutY + 0.055)
+  const abutY = Math.max(effWaterY + 0.04, Math.max(bankA, bankB) + 0.018)
+  const crownY = Math.max(effWaterY + 0.075, abutY + 0.03)
 
-  const deckW = 0.25
-  const railOff = 0.12
+  const deckW = 0.12
+  const railOff = 0.055
 
   for (const sgn of [-1, 1]) {
-    const px0 = mx + ux * sgn * (halfSpan - 0.06)
-    const pz0 = mz + uz * sgn * (halfSpan - 0.06)
+    const px0 = mx + ux * sgn * (halfSpan - 0.04)
+    const pz0 = mz + uz * sgn * (halfSpan - 0.04)
     const pierH = Math.max(0.14, abutY - (waterY - 0.11))
-    box('rock', px0, abutY - pierH * 0.5, pz0, deckW + 0.08, pierH, 0.17, owner, 0, rot, tier)
-    box('trim', px0, abutY + 0.012, pz0, deckW + 0.1, 0.028, 0.19, owner, 0, rot, tier)
+    box('rock', px0, abutY - pierH * 0.5, pz0, deckW + 0.04, pierH, 0.09, owner, 0, rot, tier)
+    box('trim', px0, abutY + 0.008, pz0, deckW + 0.05, 0.016, 0.1, owner, 0, rot, tier)
     for (const side of [-1, 1]) {
-      const bx0 = px0 + px * side * (railOff + 0.015)
-      const bz0 = pz0 + pz * side * (railOff + 0.015)
-      box('wall', bx0, abutY + 0.068, bz0, 0.052, 0.095, 0.052, owner, 0, rot, tier)
+      const bx0 = px0 + px * side * (railOff + 0.008)
+      const bz0 = pz0 + pz * side * (railOff + 0.008)
+      box('wall', bx0, abutY + 0.036, bz0, 0.028, 0.05, 0.028, owner, 0, rot, tier)
     }
   }
 
@@ -1210,33 +1209,33 @@ export function buildRiverBridge(
   const rampDrop = Math.max(0.025, crownY - abutY)
   const rampSlope = Math.atan2(rampDrop, rampLen)
 
-  box('rock', mx, crownY - 0.028, mz, deckW + 0.02, 0.044, centerLen + 0.04, owner, 0, rot, tier)
-  box('road', mx, crownY, mz, deckW - 0.03, 0.026, centerLen + 0.04, owner, 0, rot, tier)
+  box('rock', mx, crownY - 0.016, mz, deckW + 0.01, 0.026, centerLen + 0.04, owner, 0, rot, tier)
+  box('road', mx, crownY, mz, deckW - 0.016, 0.014, centerLen + 0.04, owner, 0, rot, tier)
 
   for (const sgn of [-1, 1]) {
     const off = sgn * (centerLen * 0.5 + rampLen * 0.44)
     const rx = mx + ux * off
     const rz = mz + uz * off
     const ry = (crownY + abutY) * 0.5
-    const archItem = box('rock', rx, ry - 0.025, rz, deckW + 0.01, 0.042, rampLen + 0.04, owner, 0, rot, tier)
+    const archItem = box('rock', rx, ry - 0.015, rz, deckW + 0.006, 0.024, rampLen + 0.04, owner, 0, rot, tier)
     archItem.slope = sgn * rampSlope
-    const deckItem = box('road', rx, ry, rz, deckW - 0.03, 0.026, rampLen + 0.04, owner, 0, rot, tier)
+    const deckItem = box('road', rx, ry, rz, deckW - 0.016, 0.014, rampLen + 0.04, owner, 0, rot, tier)
     deckItem.slope = sgn * rampSlope
   }
 
   for (const side of [-1, 1]) {
     const ox = px * side * railOff
     const oz = pz * side * railOff
-    box('trim', mx + ox, crownY + 0.042, mz + oz, 0.034, 0.058, centerLen + 0.04, owner, 0, rot, tier)
-    box('trunk', mx + ox, crownY + 0.074, mz + oz, 0.04, 0.018, centerLen + 0.04, owner, 0, rot, tier)
+    box('trim', mx + ox, crownY + 0.022, mz + oz, 0.018, 0.03, centerLen + 0.04, owner, 0, rot, tier)
+    box('trunk', mx + ox, crownY + 0.039, mz + oz, 0.022, 0.01, centerLen + 0.04, owner, 0, rot, tier)
     for (const sgn of [-1, 1]) {
       const off = sgn * (centerLen * 0.5 + rampLen * 0.44)
       const rx = mx + ux * off + ox
       const rz = mz + uz * off + oz
       const ry = (crownY + abutY) * 0.5
-      const wall = box('trim', rx, ry + 0.04, rz, 0.034, 0.054, rampLen + 0.03, owner, 0, rot, tier)
+      const wall = box('trim', rx, ry + 0.021, rz, 0.018, 0.028, rampLen + 0.03, owner, 0, rot, tier)
       wall.slope = sgn * rampSlope
-      const cap = box('trunk', rx, ry + 0.07, rz, 0.04, 0.016, rampLen + 0.03, owner, 0, rot, tier)
+      const cap = box('trunk', rx, ry + 0.037, rz, 0.022, 0.009, rampLen + 0.03, owner, 0, rot, tier)
       cap.slope = sgn * rampSlope
     }
   }

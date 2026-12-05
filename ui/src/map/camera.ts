@@ -57,8 +57,8 @@ export const K = Math.hypot(VIEW_DIRECTION.y, VIEW_DIRECTION.z) / VIEW_DIRECTION
 
 export const NO_INSETS: Insets = { top: 0, right: 0, bottom: 0, left: 0 }
 
-/** Closest zoom: about 7 world units across an 870 px tall map. */
-export const UPP_MIN = 0.008
+/** Closest zoom: about 3 world units across an 870 px tall map, a cottage 75 px wide. */
+export const UPP_MIN = 0.0035
 /** Above this the map shows the world: continents only (render tier 0). */
 export const TIER0 = 0.13
 /** At or below this the map shows street detail (render tier 2). */

@@ -16,8 +16,12 @@ import {
   buildRiverBridge,
   buildSailboatsForLane,
   buildTemperedVillage,
+  buildFooting,
   buildTree,
-  buildWorldWoodlands,
+  footingReach,
+  groundUnder,
+  settle,
+  site,
 } from '../map/assets.js'
 import {
   DIRECTIONS,
@@ -69,6 +73,20 @@ import { MapHud, lensKey } from '../map/MapHud.js'
 import { pickAt, type CityPoint, type PlacedLabel } from '../map/pick.js'
 import { SelectionSurface } from '../map/SelectionSurface.js'
 import { buildAlpineConiferBelts, computeMountainField } from '../map/mountains.js'
+import {
+  ASK_HALO,
+  BEACON,
+  beaconAlpha,
+  BUILDING_HALF_WIDTH,
+  CHALET_HEIGHT,
+  CHALET_SLOPE,
+  CONTOUR_SLOPE,
+  FOOTPRINT,
+  PIN_RADIUS,
+  PROP,
+  SHADOW_EXTENT_MIN,
+  WORK_HALO,
+} from '../map/scale.js'
 import { cityState, collectHosts, hostColor, mergeCompositeSnapshot } from '../map/states.js'
 import {
   SEA_Y,
@@ -129,8 +147,6 @@ const VIEW_KEY = 'fleet-map:view'
 const TOWN_UPP = 0.014
 /** How long a first press on Discard waits for the second. */
 const DISCARD_ARMED_MS = 4000
-/** Half a town building's width in world units: a tap that close to its middle is on it. */
-const BUILDING_HALF_WIDTH = 0.4
 /** Batches that lie on the ground or drift above it: they cast no shadow and raise no roof. */
 const FLAT_ROLES = ['shallow', 'foam', 'road', 'river', 'smoke', 'lane', 'ao']
 export const TERRAIN_TIMEOUT_MS = 45_000
@@ -437,7 +453,7 @@ const BIOMES: Record<'day' | 'night', Record<BiomeId, BiomePalette>> = {
 }
 
 function makeCanopyGeometry(): THREE.BufferGeometry {
-  const base = new THREE.IcosahedronGeometry(0.5, 1)
+  const base = new THREE.IcosahedronGeometry(0.5, 0)
   const pos = base.attributes.position as THREE.BufferAttribute
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i)
@@ -651,6 +667,9 @@ export class MapPage {
   private terrainDetailTex: THREE.CanvasTexture | null = null
   private textures: MapTextures | null = null
   private haloTexture: THREE.CanvasTexture | null = null
+  /** Screen-space marks on asking, review and working threads, one Points per shape. */
+  private beacons: { points: THREE.Points; fibers: PlacedCity[] }[] = []
+  private beaconTextures: Record<'disc' | 'diamond', THREE.CanvasTexture> | null = null
   private geos: Record<GeometryKind, THREE.BufferGeometry> | null = null
 
   private root: THREE.Group | null = null
@@ -801,6 +820,8 @@ export class MapPage {
     this.terrainDetailTex = null
     this.haloTexture?.dispose()
     this.haloTexture = null
+    for (const t of Object.values(this.beaconTextures ?? {})) t.dispose()
+    this.beaconTextures = null
     this.pixelRT?.dispose()
     this.pixelRT = null
     if (this.postQuad) {
@@ -1269,6 +1290,7 @@ export class MapPage {
         ao: aoPlane,
         canopy: makeCanopyGeometry(),
         conifer: new THREE.ConeGeometry(0.5, 1, 7),
+        trunk: new THREE.CylinderGeometry(1, 1, 1, 5, 1, true),
         gable: makeGableGeometry(),
         hipCap: makeHipCapGeometry(),
         hull: makeHullGeometry(),
@@ -1762,20 +1784,20 @@ export class MapPage {
       this.haloTexture = new THREE.CanvasTexture(c)
     }
     const m = new THREE.Mesh(
-      new THREE.PlaneGeometry(ask ? 4.8 : 5.2, ask ? 4.8 : 5.2),
+      new THREE.PlaneGeometry(ask ? ASK_HALO : WORK_HALO, ask ? ASK_HALO : WORK_HALO),
       new THREE.MeshBasicMaterial({ map: this.haloTexture, transparent: true, depthWrite: false, opacity: 0.86 }),
     )
     m.rotation.x = -Math.PI / 2
-    m.position.set(x, y + 0.055, z)
+    m.position.set(x, y + 0.055 * PROP, z)
     this.root.add(m)
     this.signals.push({ type: 'halo', m, n, ask })
     if (!ask) {
       const ring = new THREE.Mesh(
-        new THREE.RingGeometry(0.76, 0.9, 36),
+        new THREE.RingGeometry(0.76 * PROP, 0.9 * PROP, 36),
         new THREE.MeshBasicMaterial({ color: '#f2b254', transparent: true, opacity: 0.72, depthWrite: false }),
       )
       ring.rotation.x = -Math.PI / 2
-      ring.position.set(x, y + 0.062, z)
+      ring.position.set(x, y + 0.062 * PROP, z)
       this.root.add(ring)
       this.signals.push({ type: 'forge-ring', m: ring, n })
 
@@ -1789,8 +1811,8 @@ export class MapPage {
           depthWrite: false,
         }),
       )
-      glow.position.set(x, y + 1.38, z)
-      glow.scale.set(2.75, 2.75, 1)
+      glow.position.set(x, y + 1.38 * PROP, z)
+      glow.scale.set(2.75 * PROP, 2.75 * PROP, 1)
       this.root.add(glow)
       this.signals.push({ type: 'forge-glow', m: glow, n })
     }
@@ -1802,11 +1824,12 @@ export class MapPage {
       cyl: this.cyl,
       put: this.put,
       ao: this.ao,
+      scale: 1,
       root: this.root!,
       textures: this.textures!,
       hostColor: h => (h ? hostColor(h) : null),
       biomeOf: id => biomeOf(id, this.contMap),
-      smokes: this.smokes,
+      smoke: (item, n, baseX, k, drift, rise) => this.smokes.push({ item, n, base: item.y, baseX, k, drift, rise, sway: drift }),
       boats: this.boats,
       signals: this.signals,
       halo: this.halo,
@@ -1914,17 +1937,123 @@ export class MapPage {
     flushWet()
   }
 
+  /** A beacon's sprite: a disc (working) or a diamond (asking, review), white so the state colour shows through, with a darker rim. */
+  private beaconTexture(shape: 'disc' | 'diamond'): THREE.CanvasTexture {
+    const c = document.createElement('canvas')
+    c.width = c.height = 64
+    const g = c.getContext('2d')!
+    g.beginPath()
+    if (shape === 'disc') g.arc(32, 32, 26, 0, Math.PI * 2)
+    else {
+      g.moveTo(32, 2)
+      g.lineTo(62, 32)
+      g.lineTo(32, 62)
+      g.lineTo(2, 32)
+      g.closePath()
+    }
+    g.fillStyle = '#ffffff'
+    g.fill()
+    g.lineWidth = 7
+    g.strokeStyle = 'rgba(70,52,40,.9)'
+    g.stroke()
+    return new THREE.CanvasTexture(c)
+  }
+
+  private buildBeacons(fibers: readonly PlacedCity[]): void {
+    this.beacons = []
+    this.beaconTextures ??= { disc: this.beaconTexture('disc'), diamond: this.beaconTexture('diamond') }
+    const colour: Record<string, string> = { working: '#e0862c', ask: '#e2532d', review: '#4c8b82' }
+    for (const [shape, states] of [
+      ['disc', ['working']],
+      ['diamond', ['ask', 'review']],
+    ] as const) {
+      const marked = fibers.filter(f => (states as readonly string[]).includes(f.state))
+      if (!marked.length) continue
+      const pos = new Float32Array(marked.length * 3)
+      const col = new Float32Array(marked.length * 4)
+      const c = new THREE.Color()
+      marked.forEach((f, i) => {
+        pos.set([f.x, this.roofOf(f) + 0.05, f.z], i * 3)
+        c.set(colour[f.state])
+        col.set([c.r, c.g, c.b, 1], i * 4)
+      })
+      const geo = new THREE.BufferGeometry()
+      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
+      geo.setAttribute('color', new THREE.BufferAttribute(col, 4))
+      const points = new THREE.Points(
+        geo,
+        new THREE.PointsMaterial({
+          size: BEACON.px,
+          sizeAttenuation: false,
+          vertexColors: true,
+          map: this.beaconTextures[shape],
+          transparent: true,
+          depthTest: false,
+          depthWrite: false,
+        }),
+      )
+      points.renderOrder = 20
+      points.frustumCulled = false
+      this.root!.add(points)
+      this.beacons.push({ points, fibers: marked })
+    }
+  }
+
+  /** Beacons at this zoom: their size in device pixels, and how much they show as their buildings grow. */
+  private syncBeacons(): void {
+    const alpha = beaconAlpha(this.view.upp)
+    for (const { points } of this.beacons) {
+      const mat = points.material as THREE.PointsMaterial
+      points.visible = alpha > 0.01
+      mat.opacity = alpha
+      mat.size = BEACON.px * this.dpr
+    }
+  }
+
+  /**
+   * A thread's building, built into its ground: drawn at PROP of its builder's
+   * size, turned to follow the contour where the land slopes, its floor at the
+   * highest corner of its footprint on a footing that reaches below the lowest;
+   * on high or steep ground a resting thread's cottage is a chalet.
+   */
   private buildCityStructure(n: PlacedCity): void {
     const { x, z } = n
-    const y = this.heightAt(n)
-    const rh = this.rawHeightAt(n)
     const seed = hash(n.id)
-    n.elevation = y
     n.shared = Boolean(this.contMap.get(n.continent)?.shared || this.areaMap.get(n.area)?.shared)
     const working = n.state === 'working'
     const asking = n.state === 'ask'
     const reviewing = n.state === 'review'
     const settled = n.state === 'closed' || n.state === 'settled'
+    const form: keyof typeof FOOTPRINT = settled
+      ? n.tempered === false
+        ? 'ruin'
+        : 'village'
+      : asking
+        ? 'lighthouse'
+        : reviewing
+          ? 'pavilion'
+          : n.isOrchestrator
+            ? 'citadel'
+            : working
+              ? 'forge'
+              : 'cottage'
+
+    const world = this.getAssetCtx()
+    const h0 = world.sampleHeight(x, z)
+    const e = 0.15
+    const gx = (world.sampleHeight(x + e, z) - world.sampleHeight(x - e, z)) / (2 * e)
+    const gz = (world.sampleHeight(x, z + e) - world.sampleHeight(x, z - e)) / (2 * e)
+    const slope = Math.hypot(gx, gz)
+    const houses = form === 'cottage' || form === 'village'
+    const turn = slope > CONTOUR_SLOPE ? Math.atan2(-gx, -gz) : houses ? (Math.floor(seed * 6) * Math.PI) / 3 : 0
+    const chalet = form === 'cottage' && (h0 - SEA_Y > CHALET_HEIGHT || slope > CHALET_SLOPE)
+    const half = FOOTPRINT[chalet ? 'chalet' : form]
+    const ctx = site(world, x, h0, z, PROP, turn)
+    const { base, low } = groundUnder(ctx, x, z, half, footingReach(ctx, half))
+    const y = base
+    n.elevation = h0 + (base - h0) * PROP
+    const tier: RenderTier = settled ? 'l12' : asking || working || n.isOrchestrator ? 'all' : 'l12'
+    buildFooting(ctx, n, x, base, low, z, half, tier)
 
     const lensRing = new THREE.Mesh(
       new THREE.RingGeometry(0.94, 1.04, 36),
@@ -1937,41 +2066,31 @@ export class MapPage {
     )
     lensRing.rotation.x = -Math.PI / 2
     lensRing.position.set(x, y + 0.1, z)
-    this.root!.add(lensRing)
+    ctx.root.add(lensRing)
     this.signals.push({ type: 'lens-ring', m: lensRing, n })
 
-    const ctx = this.getAssetCtx()
-    if (settled) {
-      if (n.tempered === false) buildDiscardedRuin(ctx, n, x, y, z, 'l12')
-      else buildTemperedVillage(ctx, n, x, y, z, rh, 'l12')
-      return
-    }
-    const tier: RenderTier = asking || working || n.isOrchestrator ? 'all' : 'l12'
-    if (asking) {
-      buildLighthouse(ctx, n, x, y, z, tier)
-    } else if (reviewing) {
-      buildReviewPavilion(ctx, n, x, y, z, seed, tier)
-    } else if (n.isOrchestrator) {
-      buildCitadel(ctx, n, x, y, z, tier)
-    } else if (working) {
-      buildForge(ctx, n, x, y, z, tier)
-    } else {
-      buildCottage(ctx, n, x, y, z, seed, tier)
-    }
-    if (n.hasTapestry && !settled) {
-      const ox = x - 0.58
+    if (form === 'ruin') return buildDiscardedRuin(ctx, n, x, y, z, tier)
+    if (form === 'village') return buildTemperedVillage(ctx, n, x, y, z, this.rawHeightAt(n), tier)
+    if (form === 'lighthouse') buildLighthouse(ctx, n, x, y, z, tier)
+    else if (form === 'pavilion') buildReviewPavilion(ctx, n, x, y, z, seed, tier)
+    else if (form === 'citadel') buildCitadel(ctx, n, x, y, z, tier)
+    else if (form === 'forge') buildForge(ctx, n, x, y, z, tier)
+    else buildCottage(ctx, n, x, y, z, tier, chalet)
+    if (n.hasTapestry) {
+      const ox = x - 0.58 - half
       const oz = z - 0.36
-      const oy = this.terrainSampler ? Math.max(SEA_Y + 0.08, this.terrainSampler.sampleHeight(ox, oz)) : y
-      buildObservatory(ctx, n, ox, oy, oz, seed, tier)
-    }
-    const tx = x + 0.64
-    const tz = z - 0.54
-    if (!this.terrainSampler?.isInWater(tx, tz) && (this.terrainSampler?.sampleSlope(tx, tz) ?? 0) <= 0.62) {
-      const ty = this.terrainSampler ? this.terrainSampler.sampleHeight(tx, tz) : y
-      if (ty > SEA_Y + 0.14) {
-        const sp = seed > 0.62 ? 'cypress' : seed > 0.32 ? 'oak' : 'pine'
-        buildTree(ctx, tx, ty, tz, 0.62 + seed * 0.22, n, sp, 'leaf', 'l12', seed * Math.PI * 2)
+      if (!ctx.isInWater(ox, oz)) {
+        const g = groundUnder(ctx, ox, oz, FOOTPRINT.observatory, footingReach(ctx, FOOTPRINT.observatory))
+        buildFooting(ctx, n, ox, g.base, g.low, oz, FOOTPRINT.observatory, tier)
+        buildObservatory(ctx, n, ox, g.base, oz, seed, tier)
       }
+    }
+    const tx = x + 0.4 + half
+    const tz = z - 0.54
+    if (!ctx.isInWater(tx, tz) && ctx.sampleSlope(tx, tz) <= 0.62) {
+      const ty = ctx.sampleHeight(tx, tz)
+      const sp = seed > 0.62 ? 'cypress' : seed > 0.32 ? 'oak' : 'pine'
+      buildTree(ctx, tx, ty, tz, 0.62 + seed * 0.22, n, sp, 'leaf', 'l12', seed * Math.PI * 2)
     }
   }
 
@@ -2094,10 +2213,11 @@ export class MapPage {
     this.lastSolveMs = geoResult.stats.solveMs
     this.terrainTimeEl.textContent = `${Math.round(this.lastSolveMs)} ms`
     this.terrainSampler = geoResult.sampler
+    for (const n of atlas.fibers) Object.assign(n, settle(this.terrainSampler, n.x, n.z))
     this.heights = new Map()
     for (const t of atlas.tiles) {
       const tk = key(t)
-      this.heights.set(tk, this.terrainSampler.cityElevations.get(tk) ?? this.terrainSampler.sampleHeight(t.x, t.z))
+      this.heights.set(tk, this.terrainSampler.sampleHeight(t.x, t.z))
     }
 
     const sea = new THREE.Mesh(
@@ -2254,7 +2374,7 @@ export class MapPage {
 
     this.pinGroup = new THREE.Group()
     const pinInner = new THREE.Mesh(
-      new THREE.RingGeometry(0.86, 1.12, 36),
+      new THREE.RingGeometry(0.64 * PIN_RADIUS, 0.84 * PIN_RADIUS, 36),
       new THREE.MeshBasicMaterial({
         color: '#ffd369',
         transparent: true,
@@ -2265,7 +2385,7 @@ export class MapPage {
     )
     pinInner.rotation.x = -Math.PI / 2
     const pinOuter = new THREE.Mesh(
-      new THREE.RingGeometry(1.16, 1.34, 36),
+      new THREE.RingGeometry(0.87 * PIN_RADIUS, PIN_RADIUS, 36),
       new THREE.MeshBasicMaterial({
         color: '#fff2b8',
         transparent: true,
@@ -2280,15 +2400,14 @@ export class MapPage {
     this.pinGroup.visible = false
     this.root.add(this.pinGroup)
 
-    buildWorldWoodlands(assetCtx, atlas, this.mountainField, this.terrainSampler, l0OwnerFor)
     buildAlpineConiferBelts(assetCtx, this.mountainField, l2OwnerFor, 'l12')
 
     for (const t of atlas.level2) {
       const tk = key(t)
-      if (!cityAt.has(tk) && !this.mountainField.l2.has(tk)) {
+      if (!this.mountainField.l2.has(tk)) {
         const owner = l2OwnerFor(t)
         const area = (t.subArea && subAreaById.get(t.subArea)) || this.areaMap.get(t.area)
-        buildCountryside(assetCtx, t, t.x, this.heightAt(t), t.height, t.z, owner, area, 'l12')
+        buildCountryside(assetCtx, t, t.x, this.heightAt(t), t.height, t.z, owner, area, 'l12', cityAt.get(tk) ?? null)
       }
     }
 
@@ -2496,6 +2615,7 @@ export class MapPage {
         }
       }
     }
+    this.buildBeacons(atlas.fibers)
     for (const batch of this.batches.values()) {
       let material: THREE.Material
       if (batch.role === 'ao') {
@@ -2682,6 +2802,11 @@ export class MapPage {
     this.sun.intensity = this.night ? 1.95 : 3.25
     this.renderer.toneMappingExposure = this.night ? 1.16 : 1.08
 
+    for (const { points, fibers } of this.beacons) {
+      const col = points.geometry.getAttribute('color') as THREE.BufferAttribute
+      fibers.forEach((f, i) => col.setW(i, !this.lens || this.matches(f) ? 1 : 0.15))
+      col.needsUpdate = true
+    }
     for (const s of this.signals) {
       const hit = !this.lens || this.matches(s.n)
       const dim = hit ? 1 : 0.06
@@ -4139,6 +4264,7 @@ export class MapPage {
     this.span = this.view.upp * height
     if (renderTier(this.view.upp) !== this.lodTier) this.syncLOD()
     this.syncRenderTarget(this.span)
+    this.syncBeacons()
 
     this.camera.left = (-this.view.upp * width) / 2
     this.camera.right = (this.view.upp * width) / 2
@@ -4155,7 +4281,7 @@ export class MapPage {
       this.onSettle()
     }
 
-    const shadowExtent = Math.round(Math.min(150, Math.max(18, this.span * 0.85)) * 2) / 2
+    const shadowExtent = Math.round(Math.min(150, Math.max(SHADOW_EXTENT_MIN, this.span * 0.85)) * 2) / 2
     const shadowTexel = (2 * shadowExtent) / this.shadowSize
     const sunU = Math.round(this.renderCenter.dot(this.sunRight) / shadowTexel) * shadowTexel
     const sunV = Math.round(this.renderCenter.dot(this.sunUp) / shadowTexel) * shadowTexel
@@ -4217,11 +4343,8 @@ export class MapPage {
 
     for (const s of this.smokes) {
       const phase = (t * 0.4 + s.k * 0.2) % 1
-      const rise = s.rise ?? 0.7
-      const drift = s.drift ?? 0.06
-      const bx = s.baseX ?? s.n.x + 0.34
-      s.item.y = s.base + phase * rise
-      s.item.x = bx + s.k * drift + Math.sin(t * 0.5 + s.k) * 0.06
+      s.item.y = s.base + phase * s.rise
+      s.item.x = s.baseX + s.k * s.drift + Math.sin(t * 0.5 + s.k) * s.sway
       this.applyMatrix(s.item)
       if (s.item.mesh && s.item.index !== undefined) {
         s.item.mesh.setMatrixAt(s.item.index, this.dummy.matrix)
