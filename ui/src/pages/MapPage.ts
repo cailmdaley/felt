@@ -2346,7 +2346,7 @@ export class MapPage {
     }
     const l2OwnerFor = (t: FineTile): TileOwner => landOwner(t.area, t.continent, 2)
     const l3OwnerFor = (m: MicroHex): TileOwner => landOwner(m.area, m.continent, 3)
-    const tints = countryTints(atlas.level3, atlas.continents)
+    const tints = countryTints(atlas.continents)
 
     const terrain = buildDelaunayTerrain({
       patches: geoResult.patches,
