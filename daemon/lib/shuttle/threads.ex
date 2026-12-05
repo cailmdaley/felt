@@ -78,8 +78,8 @@ defmodule Shuttle.Threads do
           parent ->
             if get_in(parent.fiber, ["shuttle", "host"]) == own_host and
                  active_orchestrator?(parent.fiber),
-              do: parent,
-              else: Map.put(parent, :unresolved_parent, true)
+               do: parent,
+               else: Map.put(parent, :unresolved_parent, true)
         end
     end
   end
@@ -1023,9 +1023,10 @@ defmodule Shuttle.Threads do
 
   @doc """
   Reconcile durable lifecycle signals: capture this poll's publications, route
-  what the routing inbox holds, and let every owned inbox's worker take what
-  waits for it. Only a child's owner publishes its results. Answers the
-  routing records still waiting, for `pending_results/3`.
+  what the routing inbox holds, let every owned inbox's worker take what waits
+  for it, and escalate unread thread closes for idle active orchestrators.
+  Only a child's owner publishes its results. Answers the routing records still
+  waiting, for `pending_results/3`.
   """
   def deliver_results(entries, own_host) do
     capture_results(entries, own_host)
@@ -1038,7 +1039,201 @@ defmodule Shuttle.Threads do
     |> Enum.filter(&(get_in(&1.fiber, ["shuttle", "host"]) == own_host))
     |> Delivery.flush_owned()
 
+    escalate_unread_closes(entries, own_host)
+
     waiting
+  end
+
+  @default_unread_close_escalate_ms 3 * 60 * 60 * 1_000
+
+  @doc """
+  How long a closed thread awaiting review may go unread by its orchestrator
+  before Shuttle starts a fresh session for the orchestrator (ms):
+  `SHUTTLE_UNREAD_CLOSE_ESCALATE_SEC` when that is a finite, nonnegative number
+  of seconds, else three hours.
+  """
+  def unread_close_escalation_ms do
+    case Shuttle.Env.get("SHUTTLE_UNREAD_CLOSE_ESCALATE_SEC") do
+      value when is_binary(value) ->
+        case Float.parse(value) do
+          {seconds, ""} when seconds >= 0.0 ->
+            trunc(seconds * 1_000)
+
+          _ ->
+            @default_unread_close_escalate_ms
+        end
+
+      _ ->
+        @default_unread_close_escalate_ms
+    end
+  end
+
+  @doc """
+  Escalate closed threads awaiting their orchestrator's review whose `closed_at`
+  is older than `unread_close_escalation_ms/0` and newer than the orchestrator's
+  last turn or dispatch. Each qualifying orchestrator owned by `own_host` —
+  active, passing `Delivery.inbox_gate/2`, and neither mid-turn nor active
+  inside the window — gets at most one fresh session covering every unread close
+  then awaiting review. Because the launch stamps a fresh `dispatched_at` after
+  every closed thread it covers, the same close never escalates twice, while a
+  refused launch retries automatically once the gate opens. At most one
+  orchestrator launches per poll (oldest due close first).
+  """
+  def escalate_unread_closes(entries, own_host, now \\ DateTime.utc_now()) do
+    server = Shuttle.Env.server(Shuttle.Poller)
+
+    if is_pid(GenServer.whereis(server)) do
+      index = index(entries)
+      now_ms = DateTime.to_unix(now, :millisecond)
+      cutoff_ms = now_ms - unread_close_escalation_ms()
+
+      entries
+      |> Enum.flat_map(&review_candidate/1)
+      |> Enum.reduce(%{}, fn {child, closed_ms}, acc ->
+        case review_orchestrator(child, index) do
+          %{fiber: fiber} = parent ->
+            if get_in(fiber, ["shuttle", "host"]) == own_host and
+                 Delivery.inbox_gate(fiber, own_host) == :ok do
+              key = Delivery.context_key(parent)
+
+              Map.update(acc, key, {parent, [{child, closed_ms}]}, fn {p, list} ->
+                {p, [{child, closed_ms} | list]}
+              end)
+            else
+              acc
+            end
+
+          nil ->
+            acc
+        end
+      end)
+      |> Map.values()
+      |> Enum.flat_map(&prepare_orchestrator_escalation(server, &1, now_ms, cutoff_ms))
+      |> Enum.sort_by(fn {oldest_due, parent, _children, _unread, _max_due, _prev} ->
+        {oldest_due, address(parent.fiber)}
+      end)
+      |> Enum.reduce_while(:ok, fn {_oldest_due, parent, children, unread, max_due_ms, previous},
+                                   :ok ->
+        case launch_unread_close_escalation(
+               server,
+               parent,
+               children,
+               unread,
+               max_due_ms,
+               previous
+             ) do
+          :halt -> {:halt, :ok}
+          :cont -> {:cont, :ok}
+        end
+      end)
+    end
+
+    :ok
+  end
+
+  defp review_candidate(entry) do
+    fiber = entry.fiber
+
+    with true <- Map.get(entry, :unknown_owner_state) != true,
+         true <- Map.get(entry, :stale) != true,
+         true <- get_in(fiber, ["shuttle", "kind"]) != "standing",
+         true <- Lifecycle.column(fiber, false) == "orchestrator_review",
+         closed_ms when is_integer(closed_ms) <- Shuttle.Poller.iso_to_unix_ms(fiber["closed_at"]) do
+      [{entry, closed_ms}]
+    else
+      _ -> []
+    end
+  end
+
+  defp prepare_orchestrator_escalation(server, {parent, children}, now_ms, cutoff_ms) do
+    if Enum.any?(children, fn {_child, closed_ms} -> closed_ms <= cutoff_ms end) do
+      case Shuttle.Poller.orchestrator_idle_at(server, parent.fiber, now_ms) do
+        {:idle, last_ms, previous} when last_ms <= cutoff_ms ->
+          unread =
+            children
+            |> Enum.filter(fn {_child, closed_ms} -> closed_ms > last_ms end)
+            |> Enum.sort_by(&address(elem(&1, 0).fiber))
+
+          due = Enum.filter(unread, fn {_child, closed_ms} -> closed_ms <= cutoff_ms end)
+
+          if due == [] do
+            []
+          else
+            due_stamps = Enum.map(due, &elem(&1, 1))
+            [{Enum.min(due_stamps), parent, children, unread, Enum.max(due_stamps), previous}]
+          end
+
+        _ ->
+          []
+      end
+    else
+      []
+    end
+  end
+
+  defp launch_unread_close_escalation(server, parent, children, unread, max_due_ms, previous) do
+    parent_id = parent.fiber["uid"] || address(parent.fiber)
+    prompt = unread_close_prompt(parent, unread, children, previous)
+
+    case Shuttle.Poller.dispatch_fiber(server, parent_id,
+           inbox: true,
+           inbox_replace: true,
+           ad_hoc: true,
+           resume_mode: "fresh",
+           idle_before_ms: max_due_ms - 1,
+           user_message: prompt,
+           user_message_from: "shuttle"
+         ) do
+      {:ok, _} -> :halt
+      {:error, :poller_busy} -> :halt
+      _ -> :cont
+    end
+  end
+
+  defp unread_close_prompt(parent, unread, unreviewed, previous) do
+    parent_id = address(parent.fiber)
+
+    unread_lines =
+      Enum.map(unread, fn {child, _closed_ms} ->
+        "- #{relative_id(parent_id, address(child.fiber))} — #{first_sentence(child.fiber["outcome"])}"
+      end)
+
+    extra = length(unreviewed) - length(unread)
+
+    extra_line =
+      cond do
+        extra == 1 ->
+          "1 other closed thread also awaits your review (see `## Threads` above)."
+
+        extra > 1 ->
+          "#{extra} other closed threads also await your review (see `## Threads` above)."
+
+        true ->
+          nil
+      end
+
+    previous_line =
+      if is_binary(previous) do
+        "The previous session #{previous} had been idle; read Status first, " <>
+          "then `shuttle show #{previous}` for what it holds that Status does not."
+      end
+
+    header =
+      case length(unread) do
+        1 ->
+          "Shuttle started this fresh session because a closed thread awaiting your review has gone unread:"
+
+        _ ->
+          "Shuttle started this fresh session because closed threads awaiting your review have gone unread:"
+      end
+
+    action =
+      "Review each against its Desired State, then temper (`shuttle close <thread> --tempered=true`), " <>
+        "discard (`--tempered=false`), or mark it for the human (`--review \"<why>\"`)."
+
+    ([header | unread_lines] ++ [extra_line, action, previous_line])
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join("\n")
   end
 
   # The inbox's retention window: it stores no thread publication stamped

@@ -86,7 +86,7 @@ shuttle resume <thread>                      # arm it
 shuttle threads <id>                         # their state
 ```
 
-A thread's close or ask wakes only the session that asked for it with `shuttle thread`: its orchestrator, when the orchestrator's worker asked. Everyone else, including the orchestrator of a thread the human started, receives the result as context on their next turn. `close --quiet` wakes nobody. An asking orchestrator whose session is at rest, large and cold is not woken either: a fresh session takes the result.
+A thread's close or ask wakes only the session that asked for it with `shuttle thread`: its orchestrator, when the orchestrator's worker asked. Everyone else, including the orchestrator of a thread the human started, receives the result as context on their next turn. `close --quiet` wakes nobody at close time. An asking orchestrator whose session is at rest, large and cold is not woken either: a fresh session takes the result. A closed thread whose review goes unread for three hours under an idle orchestrator starts a fresh session for it, `close --quiet` included.
 Write a thread's outcome for that orchestrator.
 A closed thread's review belongs to its orchestrator; only top-level work and the threads it marks reach the human.
 The orchestrator reads each result against the thread's Desired State, then tempers it (`shuttle close <thread> --tempered=true`), discards it (`--tempered=false`), or marks it for the human with `shuttle close <thread> --review "<why it is worth their look>"`.

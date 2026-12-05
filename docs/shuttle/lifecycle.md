@@ -124,6 +124,17 @@ review from its view on the board marks it too, with the note "Moved to review o
 A thread the human asked for is reviewed the same way: the orchestrator marks
 the ones the human would want to see.
 
+When a closed non-standing thread awaiting review goes unread under an idle
+active orchestrator for three hours (`SHUTTLE_UNREAD_CLOSE_ESCALATE_SEC`),
+Shuttle starts one fresh session for that orchestrator naming the closed
+threads awaiting its review — replacing an idle live worker when one is
+running, with the previous session named in the launch prompt. It never
+interrupts a worker mid-turn or one that took a turn inside the window, obeys
+the armed-document, boot-quarantine and agent launch gates, covers every unread
+close then awaiting review in one session, and never escalates the same close
+twice. `close --quiet` skips the immediate wake at close time; the review still
+escalates after the window.
+
 An orchestrator cannot leave its backlog behind: a worker closing its own
 constitution for review is refused while a closed thread beneath it has
 neither a verdict nor a mark, and the refusal lists them. Verdicts, `rest`,

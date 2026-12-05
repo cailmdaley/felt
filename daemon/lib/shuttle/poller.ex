@@ -683,6 +683,28 @@ defmodule Shuttle.Poller do
   end
 
   @doc """
+  When `fiber`'s orchestrator was last active (unix ms) alongside any live
+  session UUID it would replace, or `:busy` while a live worker works, holds
+  an open task, has an uncaptured identity, or has no reported turn within the
+  activity window.
+  """
+  @spec orchestrator_idle_at(GenServer.server(), map(), integer()) ::
+          {:idle, integer(), String.t() | nil} | :busy
+  def orchestrator_idle_at(
+        server \\ Shuttle.Env.server(__MODULE__),
+        fiber,
+        now_ms \\ System.system_time(:millisecond)
+      ) do
+    case published_worker_view(server, runtime_key_for_fiber(fiber)) do
+      %{worker: worker, fiber: live_fiber} = view ->
+        orchestrator_idle_state(worker, live_fiber, Map.get(view, :tasks, []), now_ms)
+
+      _ ->
+        orchestrator_idle_state(nil, fiber, [], now_ms)
+    end
+  end
+
+  @doc """
   Whether a session may start now for `fiber_id`'s inbox: `:ok`, or
   `{:error, :running}` while a worker is tracked, `{:error, :held}` while the
   boot quarantine or a contract skew holds fresh launches (the fiber is then
@@ -1583,12 +1605,17 @@ defmodule Shuttle.Poller do
       unreadable: unreadable_entries(state)
     }
 
+    binding = session_bindings()
+
     worker_entries =
       Enum.map(state.running, fn {runtime_key, worker} ->
         uid = metadata_uid(worker)
         fiber_id = fiber_address(worker)
         fiber_document = cached_fiber(state, fiber_id) || cached_fiber(state, uid) || %{}
         fiber = Map.take(fiber_document, ["shuttle"])
+        uuid = worker_session_uuid(worker, fiber_document)
+        current_uuid = if is_binary(uuid), do: Shuttle.SessionBinding.current(binding, uuid)
+        tasks = get_in(state.task_reads, [current_uuid, :tasks]) || []
 
         receiver =
           case {worker[:context_epoch], worker[:context_address]} do
@@ -1599,7 +1626,7 @@ defmodule Shuttle.Poller do
               {:error, :authority_unknown}
           end
 
-        projection = %{worker: worker, fiber: fiber, receiver: receiver}
+        projection = %{worker: worker, fiber: fiber, receiver: receiver, tasks: tasks}
         canonical_aliases = [fiber_id, uid, fiber_document["id"]]
         fallback_aliases = [fiber_document["slug"]]
         {runtime_key, projection, canonical_aliases, fallback_aliases}
@@ -3228,31 +3255,101 @@ defmodule Shuttle.Poller do
   def idle_since(%State{} = state, fiber) do
     worker = running_worker(state, fiber_address(fiber))
     uuid = worker && worker_session_uuid(worker, fiber)
+    tasks = get_in(state.task_reads, [uuid, :tasks]) || []
 
     case worker && session_activity()[uuid] do
       nil when is_map(worker) ->
-        quiet_run_since(state, fiber, uuid)
+        quiet_run_since(worker, fiber, tasks)
 
       %{phase: "waiting", since: since} when is_integer(since) ->
-        if pulse_idle?(state, worker, fiber), do: since
+        if pulse_idle?(state, worker, fiber),
+          do: max(since, worker_start_floor_ms(worker, fiber))
 
       _ ->
         nil
     end
   end
 
-  defp quiet_run_since(state, fiber, uuid) do
-    tasks = get_in(state.task_reads, [uuid, :tasks]) || []
+  defp orchestrator_idle_state(nil, fiber, _tasks, _now_ms) do
+    uuid = get_in(fiber, ["shuttle", "runtime", "session_uuid"])
+
+    case is_binary(uuid) && session_activity()[uuid] do
+      %{phase: phase} when phase in ["working", "attention"] ->
+        :busy
+
+      activity ->
+        event_ms =
+          case activity do
+            %{since: since} when is_integer(since) -> since
+            %{last_event_at: at} when is_integer(at) -> at
+            _ -> 0
+          end
+
+        dispatched_ms =
+          iso_to_unix_ms(get_in(fiber, ["shuttle", "runtime", "dispatched_at"])) || 0
+
+        handed_off_ms =
+          if get_in(fiber, ["shuttle", "runtime", "thread_exit_verb"]) == "handed off",
+            do: iso_to_unix_ms(get_in(fiber, ["shuttle", "runtime", "handed_off_at"])) || 0,
+            else: 0
+
+        {:idle, max(event_ms, max(dispatched_ms, handed_off_ms)), nil}
+    end
+  end
+
+  defp orchestrator_idle_state(worker, fiber, tasks, now_ms) when is_map(worker) do
+    uuid = worker_session_uuid(worker, fiber)
+    cli = worker_cli(worker, fiber)
+
+    if is_binary(uuid) do
+      current_uuid = Shuttle.SessionBinding.current(session_bindings(), uuid)
+
+      case session_activity()[current_uuid] do
+        nil ->
+          case quiet_run_since(worker, fiber, tasks, now_ms) do
+            since when is_integer(since) -> {:idle, since, current_uuid}
+            nil -> :busy
+          end
+
+        %{phase: "waiting", since: since} when is_integer(since) ->
+          if at_rest?(current_uuid, cli, tasks),
+            do: {:idle, max(since, worker_start_floor_ms(worker, fiber)), current_uuid},
+            else: :busy
+
+        _ ->
+          :busy
+      end
+    else
+      :busy
+    end
+  end
+
+  defp quiet_run_since(worker, fiber, tasks, now_ms \\ System.system_time(:millisecond)) do
     open_task? = Enum.any?(tasks, &(task_status(&1) in ["pending", "in_progress"]))
 
     with false <- open_task?,
-         %DateTime{} = at <- Shuttle.Continuation.dispatched_at(fiber),
-         ms = DateTime.to_unix(at, :millisecond),
-         true <- System.system_time(:millisecond) - ms > Shuttle.WaitingTracker.max_age_ms() do
-      ms
+         floor_ms when floor_ms > 0 <- worker_start_floor_ms(worker, fiber),
+         true <- now_ms - floor_ms > Shuttle.WaitingTracker.max_age_ms() do
+      floor_ms
     else
       _ -> nil
     end
+  end
+
+  defp worker_start_floor_ms(worker, fiber) do
+    dispatched_ms =
+      case Shuttle.Continuation.dispatched_at(fiber) do
+        %DateTime{} = at -> DateTime.to_unix(at, :millisecond)
+        _ -> 0
+      end
+
+    started_ms =
+      case Map.get(worker || %{}, :started_at) do
+        %DateTime{} = at -> DateTime.to_unix(at, :millisecond)
+        _ -> 0
+      end
+
+    max(dispatched_ms, started_ms)
   end
 
   defp task_status(task), do: task["status"] || task[:status]
@@ -4524,6 +4621,13 @@ defmodule Shuttle.Poller do
                      {:error,
                       {:not_eligible, {:unreadable, Map.get(fiber, "path"), fiber["unreadable"]}}},
                    else: Shuttle.Delivery.inbox_gate(fiber, state.own_host_id)
+                 ),
+               :ok <-
+                 check_idle_before(
+                   state,
+                   fiber,
+                   runtime_key,
+                   Keyword.get(opts, :idle_before_ms)
                  ) do
             inbox_admission(state, fiber_id, runtime_key, replacing)
           else
@@ -4588,6 +4692,30 @@ defmodule Shuttle.Poller do
 
       {:error, reason, state} ->
         {:reply, {:error, reason}, state}
+    end
+  end
+
+  defp check_idle_before(_state, _fiber, _runtime_key, nil), do: :ok
+
+  defp check_idle_before(state, fiber, runtime_key, cutoff_ms) when is_integer(cutoff_ms) do
+    pulse_sending? =
+      Enum.any?(state.pulse_jobs, fn {_, {job_key, _}} -> job_key == runtime_key end)
+
+    if pulse_sending? do
+      {:error, :worker_in_use}
+    else
+      worker = Map.get(state.running, runtime_key) || running_worker(state, fiber_address(fiber))
+      uuid = worker && worker_session_uuid(worker, fiber)
+
+      current_uuid =
+        if is_binary(uuid), do: Shuttle.SessionBinding.current(session_bindings(), uuid)
+
+      tasks = get_in(state.task_reads, [current_uuid, :tasks]) || []
+
+      case orchestrator_idle_state(worker, fiber, tasks, System.system_time(:millisecond)) do
+        {:idle, since, _prev} when since <= cutoff_ms -> :ok
+        _ -> {:error, :worker_in_use}
+      end
     end
   end
 

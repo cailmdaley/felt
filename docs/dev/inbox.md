@@ -257,7 +257,7 @@ Only a close or ask requested by the orchestrator's own worker asks that fiber f
 Such a result is consumed like any `ask` entry: a busy Codex or Pi orchestrator gets it in its turn as a terminal follow-up or steering, and a busy Claude orchestrator through its hook or, after 30 seconds without an offer, a native wake.
 When waking an idle orchestrator is costly, its fresh session is an inbox launch under the gate (`inbox_replace`): the boot quarantine, a full host, or a closed, resting or unarmed orchestrator refuses it, and the orchestrator is woken instead, whatever the cost.
 That session's launch prompt names the previous session and its cost, and says to read Status first, then `shuttle show` the previous session for what it holds that Status does not.
-Results nobody asked for and unblock notes are quiet context.
+Results nobody asked for, `close --quiet` results and unblock notes are quiet context; an unread close for a thread awaiting its orchestrator's review still escalates after the unread-close window below when the orchestrator sits idle.
 When a different session asked, capture also writes that session an asker notice, id `<id>-asker`, into the routing inbox.
 A waking result keeps its asking fiber and session (`asked_by`); when `inbox route` resolves the recipient past that fiber, as past an archived asking parent, it stores the asker notice and turns the result quiet before it places or forwards it.
 `inbox route` answers `session` for a current notice, and the daemon sends it through the waking session transport, with `wake` and `context_if_busy` (so a costly idle Claude asker holds it as context), under the notice's own id.
@@ -309,7 +309,12 @@ A tracked worker whose conversation is not yet known is consumed as `-` with its
 
 A cost hold does not strand an `ask`: once it has been due for the escalation window (an hour; `SHUTTLE_COST_HOLD_ESCALATE_SEC` in the consumer's environment, when finite and nonnegative), it counts as `if_costly: fresh`, so it gets a fresh session when the gate allows and otherwise wakes the worker.
 Its age runs from the later of `queued_at` and `not_before`, so a daemon restart does not reset it, and the poll's consume of every live worker is what notices it.
-A `none` entry is never escalated, and an entry the worker's hook took in time is no longer pending.
+Cost-hold escalation applies only to `ask` entries (`Consume` never escalates a `none` entry), and an entry the worker's hook took in time is no longer pending.
+
+An unread thread close does not strand a review either (`Threads.escalate_unread_closes/3`, run on each poll's delivery task).
+When a closed non-standing thread awaiting its orchestrator's review (no verdict, no `--review` mark) has a `closed_at` past the escalation window (three hours; `SHUTTLE_UNREAD_CLOSE_ESCALATE_SEC`, when finite and nonnegative) and newer than the current active review orchestrator's last turn or dispatch, and that orchestrator is idle past the window, Shuttle starts one fresh session (`inbox_replace: true`, `resume_mode: "fresh"`) naming every unread closed thread awaiting its review — replacing an idle live worker when one is tracked.
+The launch obeys the armed-document, boot-quarantine, host-capacity and agent launch gates, never reopens a closed or resting orchestrator, and starts at most one orchestrator per poll (oldest due close first).
+Because the launch stamps `dispatched_at` after every closed thread it covers, the same close never escalates twice and a refused launch retries automatically once the gate opens; `close --quiet` suppresses the immediate wake at close time while still escalating after the window.
 
 A launch reservation is kept apart from the batches, in the inbox's `launch.json`: the reserving receiver (`-` and epoch 0 for a fiber with no worker), the asking entries it was requested for, and when, leased for two minutes.
 Reserving a launch never rewrites a batch's manifest.
