@@ -194,3 +194,32 @@ func TestTranscriptSinceDaysAndInvalidFlagBeforeIndexAccess(t *testing.T) {
 		}
 	}
 }
+
+// Labelling a page of hits reads the stores once: a fiber the ledger names by an
+// old id is named through its UID, and one another host owns by its slug.
+func TestTranscriptSearchNamesLedgerFibersByUID(t *testing.T) {
+	env := indexedTranscriptEnv(t)
+	dir, _ := newStore(t)
+	if err := os.MkdirAll(filepath.Join(dir, ".felt", "work", "moved"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".felt", "work", "moved", "moved.md"), []byte("---\nid: 01M91HB1D4R2P9CZ6C8FQA294G\nname: The fiber as it is called now\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	daemonStub(t, env, map[string]http.HandlerFunc{sessionsCompositePath: jsonBody(`{"records":[
+ {"fiber":"work/old","uid":"01M91HB1D4R2P9CZ6C8FQA294G","session":"22222222-2222-4222-8222-222222222222","harness":"codex","host":"node"},
+ {"fiber":"elsewhere/remote-work","uid":"01M91HB1D4R2P9CZ6C8FQA2999","session":"22222222-2222-4222-8222-222222222222","harness":"codex","host":"other"}
+ ]}`)})
+	out, _, err := executeIn(t, env, dir, "transcript", "search", "VMPZ", "--session", "22222222-2222-4222-8222-222222222222", "--no-index", "--json")
+	if err != nil {
+		t.Fatalf("search: %v %s", err, out)
+	}
+	var got transcriptSearchResult
+	if err = json.Unmarshal([]byte(out), &got); err != nil || len(got.Hits) != 1 {
+		t.Fatalf("%v %s", err, out)
+	}
+	want := []transcriptFiber{{ID: "work/old", Name: "The fiber as it is called now"}, {ID: "elsewhere/remote-work", Name: "remote-work"}}
+	if !reflect.DeepEqual(got.Hits[0].Fibers, want) {
+		t.Fatalf("fibers=%+v want %+v", got.Hits[0].Fibers, want)
+	}
+}

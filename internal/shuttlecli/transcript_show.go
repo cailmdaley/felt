@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/cailmdaley/felt/internal/felt"
 	"github.com/cailmdaley/felt/internal/transcriptindex"
 	"github.com/cailmdaley/felt/internal/transcriptsearch"
 	"github.com/spf13/cobra"
@@ -76,12 +77,43 @@ type sessionLabels struct {
 	a      *app
 	idx    *transcriptindex.Index
 	ledger *sessionLedgerResponse
-	names  map[string]string
+	// byUID and byID hold every configured store's fiber names, read in one
+	// metadata walk the first time a fiber needs naming.
+	byUID map[string]string
+	byID  map[string]string
 }
 
 func (a *app) newSessionLabels(idx *transcriptindex.Index) (*sessionLabels, error) {
 	ledger, err := a.fetchSessionLedger()
-	return &sessionLabels{a: a, idx: idx, ledger: ledger, names: map[string]string{}}, err
+	return &sessionLabels{a: a, idx: idx, ledger: ledger}, err
+}
+
+// fiberName names a ledger fiber by its UID, then by its id, then by its slug:
+// a fiber another host owns is named by its slug.
+func (l *sessionLabels) fiberName(id, uid string) string {
+	if l.byUID == nil {
+		l.byUID, l.byID = map[string]string{}, map[string]string{}
+		stores, _ := l.a.shuttleStores()
+		for _, store := range stores {
+			fibers, err := felt.NamespaceStorage(felt.NewStorage(store)).ListMetadata()
+			if err != nil {
+				continue
+			}
+			for _, f := range fibers {
+				if f.UID != "" {
+					l.byUID[strings.ToUpper(f.UID)] = f.Name
+				}
+				l.byID[f.ID] = f.Name
+			}
+		}
+	}
+	if name := l.byUID[strings.ToUpper(uid)]; uid != "" && name != "" {
+		return name
+	}
+	if name := l.byID[id]; name != "" {
+		return name
+	}
+	return filepath.Base(id)
 }
 
 func (l *sessionLabels) fibers(session string) []transcriptFiber {
@@ -99,15 +131,7 @@ func (l *sessionLabels) fibers(session string) []transcriptFiber {
 			continue
 		}
 		seen[id] = true
-		name, ok := l.names[id]
-		if !ok {
-			name = filepath.Base(id)
-			if f, e := l.a.shuttleAddressFiber(id); e == nil {
-				name = f.Name
-			}
-			l.names[id] = name
-		}
-		out = append(out, transcriptFiber{ID: id, Name: name})
+		out = append(out, transcriptFiber{ID: id, Name: l.fiberName(id, row.UID)})
 	}
 	return out
 }
