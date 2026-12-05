@@ -4543,7 +4543,7 @@ export class MapPage {
       return p.x >= 0 && p.x <= vp.w && p.y >= 0 && p.y <= vp.h
     }
     if (this.pinGroup?.visible && on(this.pinGroup.position.x, this.pinGroup.position.y, this.pinGroup.position.z)) return true
-    for (const b of this.boats) if (b.hull.mesh?.visible && b.pts.some(p => on(p.x, b.y0, p.z))) return true
+    for (const b of this.boats) if (b.hull.mesh?.visible && on(b.hull.x, b.hull.y, b.hull.z)) return true
     for (const s of this.smokes) if (s.item.mesh?.visible && on(s.baseX, s.base, s.item.z)) return true
     for (const s of this.signals) {
       if (AMBIENT_SIGNALS.has(s.type) && s.m.visible && on(s.n.x, s.n.elevation, s.n.z)) return true
