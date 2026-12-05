@@ -2,7 +2,7 @@
 // Mountains rise organically out of the continuous Delaunay geomorphology mesh; this module
 // computes the tectonic spine field and populates alpine/foothill conifer belts respecting
 // terrain elevation, slope, and lakes.
-import { buildTree } from './assets.js'
+import { TREE_CLEAR, buildTree, type Clearance } from './assets.js'
 import { DIRECTIONS, RADIUS, hash, key } from './layout.js'
 import { fbm2 } from './terrainMesh.js'
 import type {
@@ -629,12 +629,13 @@ export function computeMountainField(
 
 /**
  * Populate slope-checked foothill & timberline conifer belts on mountain flanks
- * (never floating on steep granite cliffs or submerged in alpine lakes).
+ * (never floating on steep granite cliffs, submerged in alpine lakes, or standing in a building).
  */
 export function buildAlpineConiferBelts(
   ctx: AssetContext,
   mField: MountainField,
   ownerForTile: (t: FineTile) => PickOwner,
+  blocked: Clearance,
   tier: RenderTier = 'l12',
 ): void {
   const { ao, sampleHeight, sampleSlope, isInWater } = ctx
@@ -658,7 +659,7 @@ export function buildAlpineConiferBelts(
       const r = (0.14 + Math.sqrt((j + 0.35) / count) * 0.72) * (isFoothill ? 1.0 : 0.92)
       const px = t.x + Math.cos(a) * r
       const pz = t.z + Math.sin(a) * r
-      if (isInWater(px, pz)) continue
+      if (blocked(px, pz, TREE_CLEAR) || isInWater(px, pz)) continue
       const py = sampleHeight(px, pz)
       // Stay below high alpine snowline and above coastal beach
       if (py < -0.06 || py > 1.38) continue

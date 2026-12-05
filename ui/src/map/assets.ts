@@ -4,7 +4,7 @@
 // plus soft radial contact-AO discs so every structure sits flush on the eroded Delaunay terrain.
 import * as THREE from 'three'
 import { hash, key } from './layout.js'
-import { FOOTING, FOOTPRINT, PROP, SITE_REACH, SITE_SLOPE, STEP_RELIEF, TREE } from './scale.js'
+import { CHALET_HEIGHT, CHALET_SLOPE, FOOTING, FOOTPRINT, PROP, SITE_REACH, SITE_SLOPE, STEP_RELIEF, TREE } from './scale.js'
 import { SEA_Y, fbm2 } from './terrainMesh.js'
 import type {
   AreaInput,
@@ -23,9 +23,19 @@ import type {
 } from './types.js'
 
 const MAX_TREE_SLOPE = 0.62
-/** Trees keep this far from a building's middle. */
-const CLEAR_OF_BUILDING = 0.3
-const MIN_TREE_Y = SEA_Y + 0.14
+export const MIN_TREE_Y = SEA_Y + 0.14
+/** The widest tree crown's radius (a tall pine's), world units. */
+export const TREE_CLEAR = 0.1
+/** How far a village's own grove spreads, world units. */
+const VILLAGE_GROVE_SPREAD = 0.12
+
+/** A building's site: a context in its builder's units, and the world it stands in. */
+export interface SiteContext extends AssetContext {
+  /** The context the site was made from. */
+  ground: AssetContext
+  /** Where a point of the site lies in `ground`. */
+  toGround(x: number, z: number): WorldXZ
+}
 
 /**
  * A building's site: the context `ctx` seen from a builder that models in its own
@@ -34,7 +44,7 @@ const MIN_TREE_Y = SEA_Y + 0.14
  * samples come back in its units, so a builder sits parts on the ground as if
  * nothing were scaled.
  */
-export function site(ctx: AssetContext, ax: number, ay: number, az: number, s: number, turn = 0): AssetContext {
+export function site(ctx: AssetContext, ax: number, ay: number, az: number, s: number, turn = 0): SiteContext {
   const c = Math.cos(turn)
   const sn = Math.sin(turn)
   const X = (x: number, z: number): number => ax + ((x - ax) * c + (z - az) * sn) * s
@@ -43,6 +53,8 @@ export function site(ctx: AssetContext, ax: number, ay: number, az: number, s: n
   let group: THREE.Group | null = null
   return {
     ...ctx,
+    ground: ctx,
+    toGround: (x, z) => ({ x: X(x, z), z: Z(x, z) }),
     scale: ctx.scale * s,
     put: (kind, role, x, y, z, sx, sy, sz, owner, rotation = 0, glow, custom, tier) =>
       ctx.put(kind, role, X(x, z), Y(y), Z(x, z), sx * s, sy * s, sz * s, owner, rotation + turn, glow, custom, tier),
@@ -63,12 +75,39 @@ export function site(ctx: AssetContext, ax: number, ay: number, az: number, s: n
       }
       return group
     },
-    smoke: (item, n, baseX, k, drift, rise) => ctx.smoke(item, n, X(baseX, az), k, drift * s, rise * s),
+    smoke: (item, n, k, sway, rise) => ctx.smoke(item, n, k, sway * s, rise * s),
     halo: (n, x, y, z, ask) => ctx.halo(n, X(x, z), Y(y), Z(x, z), ask),
     sampleHeight: (x, z) => ay + (ctx.sampleHeight(X(x, z), Z(x, z)) - ay) / s,
     sampleSlope: (x, z) => ctx.sampleSlope(X(x, z), Z(x, z)),
     isInRiver: (x, z) => ctx.isInRiver(X(x, z), Z(x, z)),
     isInWater: (x, z) => ctx.isInWater(X(x, z), Z(x, z)),
+  }
+}
+
+/** Whether a thing of radius `r` at (x, z) would stand in a building, world units. */
+export type Clearance = (x: number, z: number, r: number) => boolean
+
+/** Clearance against the circles of ground buildings stand on: any circle and thing together narrower than a cell. */
+export function clearance(taken: ReadonlyArray<WorldXZ & { r: number }>): Clearance {
+  const CELL = 1
+  const grid = new Map<string, Array<WorldXZ & { r: number }>>()
+  for (const c of taken) {
+    const k = `${Math.floor(c.x / CELL)},${Math.floor(c.z / CELL)}`
+    const cell = grid.get(k)
+    if (cell) cell.push(c)
+    else grid.set(k, [c])
+  }
+  return (x, z, r) => {
+    const i = Math.floor(x / CELL)
+    const j = Math.floor(z / CELL)
+    for (let di = -1; di <= 1; di++) {
+      for (let dj = -1; dj <= 1; dj++) {
+        for (const c of grid.get(`${i + di},${j + dj}`) ?? []) {
+          if (Math.hypot(x - c.x, z - c.z) < c.r + r) return true
+        }
+      }
+    }
+    return false
   }
 }
 
@@ -150,7 +189,7 @@ function buildGroveCluster(
   coniferBias: number,
   tier: RenderTier,
   seedKey: string,
-  clear: WorldXZ | null = null,
+  blocked: Clearance | null = null,
 ): number {
   const { ao, sampleHeight, sampleSlope, isInWater } = ctx
   if (isInWater(cx, cz)) return 0
@@ -164,7 +203,7 @@ function buildGroveCluster(
     const r = i === 0 ? hash(seedKey + ':r0') * spread * 0.28 : spread * (0.58 + hash(seedKey + ':r' + i) * 0.42)
     const px = cx + Math.cos(a) * r
     const pz = cz + Math.sin(a) * r
-    if (clear && Math.hypot(px - clear.x, pz - clear.z) < CLEAR_OF_BUILDING) continue
+    if (blocked?.(px, pz, TREE_CLEAR)) continue
     if (isInWater(px, pz)) continue
     const py = sampleHeight(px, pz)
     if (py < MIN_TREE_Y || py > 1.35 || sampleSlope(px, pz) > MAX_TREE_SLOPE) continue
@@ -272,7 +311,7 @@ export function buildCitadel(ctx: AssetContext, n: PlacedCity, x: number, y: num
         null,
         tier,
       )
-      ctx.smoke(item, n, cx, k, 0.045, 0.48)
+      ctx.smoke(item, n, k, 0.045, 0.48)
     }
     halo(n, x, y, z, false)
   }
@@ -344,7 +383,7 @@ export function buildForge(ctx: AssetContext, n: PlacedCity, x: number, y: numbe
       null,
       tier,
     )
-    ctx.smoke(item, n, cx, k, 0.06, 0.7)
+    ctx.smoke(item, n, k, 0.06, 0.7)
   }
 
   box('trim', x - 0.56, y + 0.16, z + 0.18, 0.22, 0.18, 0.22, n, 0, 0.2, tier)
@@ -615,61 +654,126 @@ export function buildCottage(
   put('hipCap', 'roof', x + 0.42, y + 0.6, z + d / 2 + 0.2, 0.16, 0.075, 0.16, n, 0, 0, null, tier)
 }
 
+/** How far each step of a stepped footing reaches past the one above, in builder units. */
+const STEP_OUT = 0.12
+
+/** Whether the ground within `r` of (x, z) is dry: its middle and sixteen points on that circle. */
+export function dryWithin(ground: Pick<TerrainSampler, 'isInWater'>, x: number, z: number, r: number): boolean {
+  if (ground.isInWater(x, z)) return false
+  for (let k = 0; k < 16; k++) {
+    const a = (k * Math.PI) / 8
+    if (ground.isInWater(x + Math.cos(a) * r, z + Math.sin(a) * r)) return false
+  }
+  return true
+}
+
 /**
- * Where a building placed at (x, z) stands: there, if its footprint is dry and no
- * steeper than SITE_SLOPE; otherwise the spot within SITE_REACH that is, nearest
- * first. Rivers and lakes are never moved for a building; the building moves to
- * the bank.
+ * Where a building placed at (x, z) stands: there, if the ground its largest
+ * footing could cover is dry and no steeper than SITE_SLOPE; otherwise the spot
+ * within SITE_REACH that is, nearest first. Rivers and lakes are never moved for
+ * a building; the building moves to the bank.
  */
 export function settle(sampler: TerrainSampler, x: number, z: number): WorldXZ {
-  const r = FOOTPRINT.citadel * PROP
-  const e = 0.15
-  const wet = (px: number, pz: number): boolean =>
-    sampler.isInWater(px, pz) || [[r, r], [-r, r], [r, -r], [-r, -r]].some(([dx, dz]) => sampler.isInWater(px + dx, pz + dz))
-  const steepness = (px: number, pz: number): number =>
-    Math.hypot(
-      sampler.sampleHeight(px + e, pz) - sampler.sampleHeight(px - e, pz),
-      sampler.sampleHeight(px, pz + e) - sampler.sampleHeight(px, pz - e),
-    ) / (2 * e)
-  const score = (px: number, pz: number, d: number): number =>
-    wet(px, pz) ? Infinity : d + 2 * Math.max(0, steepness(px, pz) - SITE_SLOPE)
+  // A citadel's stepped footing, at any turn
+  const r = ((FOOTPRINT.citadel + 2 * STEP_OUT) * PROP + FOOTING.margin) * Math.SQRT2
   let best = { x, z }
-  let bestScore = score(x, z, 0)
-  if (bestScore === 0) return best
+  let bestScore = Infinity
+  const consider = (px: number, pz: number, d: number): void => {
+    const sc = d + 2 * Math.max(0, sampler.sampleSlope(px, pz) - SITE_SLOPE)
+    if (sc < bestScore && dryWithin(sampler, px, pz, r)) {
+      best = { x: px, z: pz }
+      bestScore = sc
+    }
+  }
+  consider(x, z, 0)
   for (let ring = 1; ring <= 6; ring++) {
     const d = (ring / 6) * SITE_REACH
+    if (d >= bestScore) break
     for (let k = 0; k < 12; k++) {
       const a = (k * Math.PI) / 6 + ring * 0.26
-      const px = x + Math.cos(a) * d
-      const pz = z + Math.sin(a) * d
-      const sc = score(px, pz, d)
-      if (sc < bestScore) {
-        best = { x: px, z: pz }
-        bestScore = sc
-      }
+      consider(x + Math.cos(a) * d, z + Math.sin(a) * d, d)
     }
   }
   return best
 }
 
+export type BuildingForm = keyof typeof FOOTPRINT
+
+/** The building a thread's state calls for. */
+export function buildingForm(n: PlacedCity): BuildingForm {
+  if (n.state === 'closed' || n.state === 'settled') return n.tempered === false ? 'ruin' : 'village'
+  if (n.state === 'ask') return 'lighthouse'
+  if (n.state === 'review') return 'pavilion'
+  if (n.isOrchestrator) return 'citadel'
+  return n.state === 'working' ? 'forge' : 'cottage'
+}
+
+/** How a thread's building stands on its ground. */
+export interface BuildingSite {
+  form: BuildingForm
+  chalet: boolean
+  /** Footprint half-size, builder units. */
+  half: number
+  /** The building's context: builder units about its ground point, turned to face downhill where it steps. */
+  ctx: SiteContext
+  /** Floor and lowest ground under the footing, in `ctx`'s units. */
+  base: number
+  low: number
+  /** The floor, world units. */
+  elevation: number
+}
+
+/**
+ * Where a thread's building stands at its settled (x, z): drawn at PROP of its
+ * builder's size, its floor at the highest point of its footprint on a footing
+ * that reaches below the lowest. Where that footing would step, the building
+ * turns to face downhill so its terraces step down the slope; on high or steep
+ * ground a resting thread's cottage is a chalet.
+ */
+export function siteBuilding(world: AssetContext, n: PlacedCity): BuildingSite {
+  const { x, z } = n
+  const form = buildingForm(n)
+  const h0 = world.sampleHeight(x, z)
+  const e = SITE_GRADIENT_SPAN
+  const gx = (world.sampleHeight(x + e, z) - world.sampleHeight(x - e, z)) / (2 * e)
+  const gz = (world.sampleHeight(x, z + e) - world.sampleHeight(x, z - e)) / (2 * e)
+  const chalet = form === 'cottage' && (h0 - SEA_Y > CHALET_HEIGHT || Math.hypot(gx, gz) > CHALET_SLOPE)
+  const half = FOOTPRINT[chalet ? 'chalet' : form]
+  const on = (turn: number) => {
+    const ctx = site(world, x, h0, z, PROP, turn)
+    return { ctx, ...groundUnder(ctx, x, z, half, footingReach(ctx, half)) }
+  }
+  const houses = form === 'cottage' || form === 'village'
+  let g = on(houses ? (Math.floor(hash(n.id) * 6) * Math.PI) / 3 : 0)
+  if ((g.base - g.low) * PROP >= STEP_RELIEF) g = on(Math.atan2(-gx, -gz))
+  return { form, chalet, half, ...g, elevation: h0 + (g.base - h0) * PROP }
+}
+
+/** Half the span over which a site's downhill direction is measured: about a footing's reach. */
+const SITE_GRADIENT_SPAN = 0.25
+
+/** Ground samples per side of a footprint: the terrain's triangles are about as wide as a citadel, so this catches the vertices inside it. */
+const GROUND_GRID = 5
+
 /**
  * The ground under a footprint of half-size `half` centred at (x, z), in `ctx`'s
- * units: `base`, the highest of its four corners and centre, where the floor goes,
- * so no door is buried; and `low`, the lowest ground within `reach`, where the
+ * units, sampled on a grid: `base`, its highest point, where the floor goes, so
+ * no door is buried; and `low`, the lowest ground within `reach`, where the
  * footing must reach, so nothing floats.
  */
 export function groundUnder(ctx: AssetContext, x: number, z: number, half: number, reach = half): { base: number; low: number } {
-  let base = ctx.sampleHeight(x, z)
-  let low = base
-  for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]] as const) {
-    base = Math.max(base, ctx.sampleHeight(x + sx * half, z + sz * half))
-    low = Math.min(low, ctx.sampleHeight(x + sx * reach, z + sz * reach))
+  let base = -Infinity
+  let low = Infinity
+  for (let i = 0; i < GROUND_GRID; i++) {
+    for (let j = 0; j < GROUND_GRID; j++) {
+      const u = (2 * i) / (GROUND_GRID - 1) - 1
+      const v = (2 * j) / (GROUND_GRID - 1) - 1
+      base = Math.max(base, ctx.sampleHeight(x + u * half, z + v * half))
+      low = Math.min(low, ctx.sampleHeight(x + u * reach, z + v * reach))
+    }
   }
   return { base, low: Math.min(low, base) }
 }
-
-/** How far each step of a stepped footing reaches past the one above, in builder units. */
-const STEP_OUT = 0.12
 
 /** The footing's outermost reach from a footprint's centre, in `ctx`'s units. */
 export function footingReach(ctx: AssetContext, half: number): number {
@@ -708,7 +812,7 @@ export function buildFooting(
 
 // 6. Tempered Village (pitched gable cottages + organic grove clusters)
 export function buildTemperedVillage(
-  ctx: AssetContext,
+  ctx: SiteContext,
   n: PlacedCity,
   x: number,
   y: number,
@@ -722,6 +826,11 @@ export function buildTemperedVillage(
   const variant = Math.floor(seed * 4)
   n.scenery = ['village', 'plaza', 'courtyard', 'village'][variant]
   const biome = ctx.biomeOf(n.continent)
+  // A grove of the village's own, in the world, so it is sized and sited as any wood is
+  const grove = (gx: number, gz: number, count: number, bias: number, seedKey: string): void => {
+    const g = ctx.toGround(gx, gz)
+    buildGroveCluster(ctx.ground, g.x, g.z, count, VILLAGE_GROVE_SPREAD, 0.36, 0.5, n, biome, bias, tier, seedKey)
+  }
 
   if (hash(n.id + ':green') < 0.56) {
     const [cx, cz] = at(-0.24, -0.18)
@@ -733,7 +842,7 @@ export function buildTemperedVillage(
     const [hx, hz] = at(-0.2, 0.06)
     put('canopy', 'leaf', hx, y + 0.075, hz, 0.3, 0.1, 0.13, n, 0, 0, null, tier)
     const [gx, gz] = at(0.18, 0.18)
-    buildGroveCluster(ctx, gx, gz, seed > 0.44 ? 3 : 2, 0.3, 0.36, 0.5, n, biome, 0.12, tier, n.id + ':gg')
+    grove(gx, gz, seed > 0.44 ? 3 : 2, 0.12, n.id + ':gg')
     if (hash(n.id + ':ob') < 0.14) {
       const [ox, oz] = at(0.24, -0.22)
       put('hex', 'rock', ox, y + 0.03, oz, 0.2, 0.06, 0.2, n, 0, 0, null, tier)
@@ -804,12 +913,7 @@ export function buildTemperedVillage(
     buildTree(ctx, tx, y + 0.035, tz, 0.42, n, 'cypress', 'leaf', tier)
   }
 
-  if (y > MIN_TREE_Y && rawH < 1.38) {
-    const ang = 0.65
-    const gx = x + Math.cos(ang) * 0.66
-    const gz = z + Math.sin(ang) * 0.66
-    buildGroveCluster(ctx, gx, gz, seed > 0.52 ? 3 : 2, 0.3, 0.36, 0.5, n, biome, 0.16, tier, n.id + ':vg')
-  }
+  if (rawH < 1.38) grove(x + Math.cos(0.65) * 0.66, z + Math.sin(0.65) * 0.66, seed > 0.52 ? 3 : 2, 0.16, n.id + ':vg')
 }
 
 // 7. Discarded closed work: weathered corner ruins
@@ -818,23 +922,22 @@ export function buildDiscardedRuin(ctx: AssetContext, n: PlacedCity, x: number, 
   const seed = hash(n.id + ':r')
   const angle = (Math.floor(seed * 6) * Math.PI) / 3 + 0.35
   n.scenery = 'ruin'
-  const rx = x + Math.cos(angle) * 0.37
-  const rz = z + Math.sin(angle) * 0.37
-  ao(rx, y, rz, 0.52, tier)
-  box('rock', rx, y + 0.085, rz, 0.19, 0.17, 0.16, n, 0, angle, tier)
-  box('wall', rx + Math.cos(angle + 1.35) * 0.16, y + 0.06, rz + Math.sin(angle + 1.35) * 0.16, 0.16, 0.12, 0.14, n, 0, angle + 0.45, tier)
-  box('rock', rx + Math.cos(angle - 1.25) * 0.15, y + 0.045, rz + Math.sin(angle - 1.25) * 0.15, 0.14, 0.09, 0.12, n, 0, angle - 0.35, tier)
-  put('canopy', 'leaf', rx - Math.cos(angle) * 0.13, y + 0.06, rz - Math.sin(angle) * 0.13, 0.18, 0.11, 0.18, n, angle, 0, null, tier)
+  ao(x, y, z, 0.52, tier)
+  box('rock', x, y + 0.085, z, 0.19, 0.17, 0.16, n, 0, angle, tier)
+  box('wall', x + Math.cos(angle + 1.35) * 0.16, y + 0.06, z + Math.sin(angle + 1.35) * 0.16, 0.16, 0.12, 0.14, n, 0, angle + 0.45, tier)
+  box('rock', x + Math.cos(angle - 1.25) * 0.15, y + 0.045, z + Math.sin(angle - 1.25) * 0.15, 0.14, 0.09, 0.12, n, 0, angle - 0.35, tier)
+  put('canopy', 'leaf', x - Math.cos(angle) * 0.13, y + 0.06, z - Math.sin(angle) * 0.13, 0.18, 0.11, 0.18, n, angle, 0, null, tier)
 }
 
-// 8. Harbor Pier & Waterfront Warehouse (pitched gable roof)
+// 8. Harbor Pier & Waterfront Warehouse (pitched gable roof), at a building's scale about the shore at sea level
 export function buildHarborPier(
-  ctx: AssetContext,
+  world: AssetContext,
   shorePt: WorldXZ,
   seaPt: WorldXZ,
   owner: PickOwner,
   tier: RenderTier = 'all',
 ): void {
+  const ctx = site(world, shorePt.x, SEA_Y, shorePt.z, PROP)
   const { box, cyl, put, ao } = ctx
   const angle = Math.atan2(seaPt.x - shorePt.x, seaPt.z - shorePt.z)
   const ux = Math.sin(angle)
@@ -873,8 +976,10 @@ export function buildHarborPier(
   if (owner?.shared) {
     const cx = shorePt.x - ux * 0.24 + px * 0.44
     const cz = shorePt.z - uz * 0.24 + pz * 0.44
-    const cy = ctx.sampleHeight(cx, cz)
-    if (cy > MIN_TREE_Y && !ctx.isInWater(cx, cz)) buildSharedBoundaryCairn(ctx, cx, cy, cz, owner, angle, tier)
+    const g = ctx.toGround(cx, cz)
+    if (world.sampleHeight(g.x, g.z) > MIN_TREE_Y && !ctx.isInWater(cx, cz)) {
+      buildSharedBoundaryCairn(ctx, cx, ctx.sampleHeight(cx, cz), cz, owner, angle, tier)
+    }
   }
 }
 
@@ -938,7 +1043,7 @@ export function buildCountryside(
   owner: PickOwner,
   area: Pick<AreaInput, 'recentRatio' | 'decisionCount'> | undefined,
   tier: RenderTier,
-  clear: WorldXZ | null = null,
+  blocked: Clearance,
 ): void {
   const { box, ao, sampleHeight, sampleSlope, isInWater, isNearMountain } = ctx
   const k = key(t)
@@ -952,10 +1057,10 @@ export function buildCountryside(
   if (isInWater(x, z) || sampleSlope(x, z) > MAX_TREE_SLOPE) return
 
   const obeliskChance = Math.min(0.11, 0.024 + decisionCount * 0.0038)
-  if (!clear && decisionCount > 0 && !t.coast && !t.river && hash(k + 'obelisk') < obeliskChance) {
+  if (decisionCount > 0 && !t.coast && !t.river && hash(k + 'obelisk') < obeliskChance) {
     const ox = x + (hash(k + 'ox') - 0.5) * 0.18
     const oz = z + (hash(k + 'oz') - 0.5) * 0.18
-    if (isInWater(ox, oz) || sampleSlope(ox, oz) > 0.45) return
+    if (blocked(ox, oz, 0.7 * PROP) || isInWater(ox, oz) || sampleSlope(ox, oz) > 0.45) return
     const oy = groundAt(ox, oz)
     if (oy < MIN_TREE_Y || oy > 1.25) return
     // A decision stone and its ring of stakes, at a building's scale
@@ -968,8 +1073,8 @@ export function buildCountryside(
     o.put('hipCap', 'white', ox, oy + 0.53, oz, 0.12, 0.13, 0.12, owner, turn, 0, null, tier)
     for (let s = 0; s < 3; s++) {
       const a = turn + s * ((Math.PI * 2) / 3) + 0.4
-      const sx = ox + Math.cos(a) * 0.36
-      const sz = oz + Math.sin(a) * 0.36
+      const sx = ox + Math.cos(a) * 0.6
+      const sz = oz + Math.sin(a) * 0.6
       if (o.isInWater(sx, sz) || o.sampleSlope(sx, sz) > MAX_TREE_SLOPE) continue
       const sy = o.sampleHeight(sx, sz)
       if (s === 0) {
@@ -990,7 +1095,7 @@ export function buildCountryside(
   const coastPenalty = t.coast ? -0.24 : 0
   const woodScore = groveNoise + maturityBoost + valleyBoost + foothillBoost + citeBoost + coastPenalty
 
-  if (!clear && recentRatio >= 0.22 && !t.coast && !t.river && woodScore < 0.28 && seed > 0.56 && sampleSlope(x, z) < 0.32) {
+  if (recentRatio >= 0.22 && !t.coast && !t.river && woodScore < 0.28 && seed > 0.56 && sampleSlope(x, z) < 0.32 && !blocked(x, z, 0.5)) {
     const gy = groundAt(x, z)
     if (gy < MIN_TREE_Y || gy > 0.85) return
     ao(x, gy, z, 0.96, tier)
@@ -1027,7 +1132,7 @@ export function buildCountryside(
       const d = subCount === 2 ? 0.34 : 0.39
       const sx = x + Math.cos(a) * d
       const sz = z + Math.sin(a) * d
-      buildGroveCluster(ctx, sx, sz, 6, 0.32, 0.64, 0.92, owner, biome, coniferBias, tier, `${k}:dg${s}`, clear)
+      buildGroveCluster(ctx, sx, sz, 6, 0.32, 0.64, 0.92, owner, biome, coniferBias, tier, `${k}:dg${s}`, blocked)
     }
   } else if (woodScore > 0.06) {
     const subCount = seed > 0.42 ? 2 : 1
@@ -1036,7 +1141,7 @@ export function buildCountryside(
       const d = subCount === 1 ? 0.14 : 0.34
       const sx = x + Math.cos(a) * d
       const sz = z + Math.sin(a) * d
-      buildGroveCluster(ctx, sx, sz, 5, 0.3, 0.58, 0.84, owner, biome, coniferBias, tier, `${k}:mg${s}`, clear)
+      buildGroveCluster(ctx, sx, sz, 5, 0.3, 0.58, 0.84, owner, biome, coniferBias, tier, `${k}:mg${s}`, blocked)
     }
   } else if (!t.coast && seed > 0.8) {
     const a = turn + seed * 3.1
@@ -1053,7 +1158,7 @@ export function buildCountryside(
       coniferBias * 0.5,
       tier,
       k + ':cp',
-      clear,
+      blocked,
     )
   }
   void y
@@ -1115,11 +1220,12 @@ export function buildRiparianFlora(
         if (!nearBlocked(rx, rz) && !sampler.isInLake(rx, rz) && sampleSlope(rx, rz) < 0.55) {
           const ry = sampleHeight(rx, rz)
           if (ry > SEA_Y + 0.08 && ry < 1.1) {
+            // A tuft about a third of a cottage's height
             for (let b = 0; b < 3; b++) {
-              const bx = rx + (b - 1) * 0.055 * (tx / tLen)
-              const bz = rz + (b - 1) * 0.055 * (tz / tLen)
-              const bh = 0.14 + (b === 1 ? 0.07 : 0.02)
-              box(b === 1 ? 'canopyLight' : 'valley', bx, ry + bh * 0.5, bz, 0.052, bh, 0.052, rp.owner, 0, b * 0.4, 'l12')
+              const bx = rx + (b - 1) * 0.022 * (tx / tLen)
+              const bz = rz + (b - 1) * 0.022 * (tz / tLen)
+              const bh = 0.056 + (b === 1 ? 0.028 : 0.008)
+              box(b === 1 ? 'canopyLight' : 'valley', bx, ry + bh * 0.5, bz, 0.021, bh, 0.021, rp.owner, 0, b * 0.4, 'l12')
             }
           }
         }
@@ -1142,7 +1248,7 @@ export function buildRiparianFlora(
           const species = hSide > 0.62 ? 'willow' : biome === 'nordic' ? 'pine' : 'oak'
           const tint = species === 'pine' ? 'valley' : hSide > 0.8 ? 'canopyLight' : 'leaf'
           const sc = 0.58 + hash(`rtsc:${rIdx}:${i}:${side}`) * 0.24
-          ao(px, s.h, pz, 0.78, 'l12')
+          ao(px, s.h, pz, sc * TREE * 1.25, 'l12')
           buildTree(ctx, px, s.h, pz, sc, rp.owner, species, tint, 'l12', hSide * 3.1)
           placedTrees.push({ x: px, z: pz })
         }
@@ -1160,7 +1266,8 @@ export function buildRiverBridge(
   bz: number,
   waterY: number,
   owner: PickOwner | null,
-  tier: RenderTier = 'l12',
+  tier: RenderTier,
+  deckW: number,
 ): void {
   const { box, sampleHeight } = ctx
   const dx = bx - ax
@@ -1188,8 +1295,7 @@ export function buildRiverBridge(
   const abutY = Math.max(effWaterY + 0.04, Math.max(bankA, bankB) + 0.018)
   const crownY = Math.max(effWaterY + 0.075, abutY + 0.03)
 
-  const deckW = 0.12
-  const railOff = 0.055
+  const railOff = deckW * 0.46
 
   for (const sgn of [-1, 1]) {
     const px0 = mx + ux * sgn * (halfSpan - 0.04)

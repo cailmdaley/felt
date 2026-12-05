@@ -18,10 +18,15 @@ import {
   buildTemperedVillage,
   buildFooting,
   buildTree,
+  buildingForm,
+  clearance,
+  dryWithin,
+  MIN_TREE_Y,
   footingReach,
   groundUnder,
   settle,
-  site,
+  siteBuilding,
+  type BuildingSite,
 } from '../map/assets.js'
 import {
   DIRECTIONS,
@@ -77,10 +82,6 @@ import {
   ASK_HALO,
   BEACON,
   beaconAlpha,
-  BUILDING_HALF_WIDTH,
-  CHALET_HEIGHT,
-  CHALET_SLOPE,
-  CONTOUR_SLOPE,
   FOOTPRINT,
   PIN_RADIUS,
   PROP,
@@ -151,6 +152,13 @@ const DISCARD_ARMED_MS = 4000
 /** The longest orchestration road drawn, in L2 tiles. */
 const ROAD_MAX_TILES = 4
 const FLAT_ROLES = ['shallow', 'foam', 'road', 'river', 'smoke', 'lane', 'ao']
+/** Foliage and trunks: a tree in a building's garden is not its roof. */
+const TREE_ROLES = ['leaf', 'spruce', 'valley', 'canopyLight', 'meadow']
+
+/** Where the tapestry observatory of a building of half-size `half` at (x, z) stands, in its site's units. */
+function observatoryAt({ x, z }: WorldXZ, half: number): WorldXZ {
+  return { x: x - 0.58 - half, z: z - 0.36 }
+}
 export const TERRAIN_TIMEOUT_MS = 45_000
 const AUTO_LIGHT_MS = 60_000
 
@@ -653,6 +661,8 @@ export class MapPage {
     key: string
     geoResult: GeomorphologyResult
     mountainField: MountainField
+    /** Where a building laid out at "x,z" stands on this terrain. */
+    settled: Map<string, WorldXZ>
   } | null = null
 
   // Three.js engine state (created once terrain loads)
@@ -1760,7 +1770,7 @@ export class MapPage {
   ): BatchItem => this.put('cyl', role, x, y, z, r, h, r, owner, 0, g, null, tier)
 
   private ao = (x: number, y: number, z: number, r = 1.2, tier: RenderTier = 'all'): BatchItem =>
-    this.put('ao', 'ao', x, y + 0.012, z, r, 1, r, null, 0, 0, null, tier)
+    this.put('ao', 'ao', x, y + 0.003, z, r, 1, r, null, 0, 0, null, tier)
 
   private heightAt(p: Axial): number {
     return this.heights.get(key(p)) ?? 0.26
@@ -1831,7 +1841,7 @@ export class MapPage {
       textures: this.textures!,
       hostColor: h => (h ? hostColor(h) : null),
       biomeOf: id => biomeOf(id, this.contMap),
-      smoke: (item, n, baseX, k, drift, rise) => this.smokes.push({ item, n, base: item.y, baseX, k, drift, rise, sway: drift }),
+      smoke: (item, n, k, sway, rise) => this.smokes.push({ item, n, base: item.y, baseX: item.x, k, rise, sway }),
       boats: this.boats,
       signals: this.signals,
       halo: this.halo,
@@ -1859,6 +1869,7 @@ export class MapPage {
     placedBridges: Set<string> | null = null,
     assetCtx: AssetContext | null = null,
     placedBridgePts: WorldXZ[] | null = null,
+    ends: Map<string, WorldXZ> | null = null,
   ): void {
     const stepsPerEdge = 6
     let wetRun: { ax: number; az: number; bx: number; bz: number; waterY: number } | null = null
@@ -1879,7 +1890,7 @@ export class MapPage {
           const sbz = az + (bz - az) * f1
           const mx = (sax + sbx) * 0.5
           const mz = (saz + sbz) * 0.5
-          const bKey = `${Math.round(mx * 1.35)},${Math.round(mz * 1.35)}`
+          const bKey = `${tier}:${Math.round(mx * 1.35)},${Math.round(mz * 1.35)}`
           if (!placedBridges.has(bKey)) {
             placedBridges.add(bKey)
             if (placedBridgePts) placedBridgePts.push({ x: mx, z: mz })
@@ -1891,7 +1902,7 @@ export class MapPage {
                   this.terrainSampler.riverSurfaceY(sbx, sbz),
                 )
               : waterY
-            buildRiverBridge(assetCtx, sax, saz, sbx, sbz, wy, owner, tier)
+            buildRiverBridge(assetCtx, sax, saz, sbx, sbz, wy, owner, tier, w + 0.03)
           }
         }
       }
@@ -1900,8 +1911,9 @@ export class MapPage {
     for (let i = 1; i < points.length; i++) {
       const a = points[i - 1]
       const b = points[i]
-      const A = world(a)
-      const B = world(b)
+      // A road ends at the building it serves, where that building settled
+      const A = (i === 1 && ends?.get(key(a))) || world(a)
+      const B = (i === points.length - 1 && ends?.get(key(b))) || world(b)
       const tileA = this.tileMap.get(key(a))
       const tileB = this.tileMap.get(key(b))
       const nearRiverTile = Boolean(tileA?.river || tileB?.river)
@@ -1914,11 +1926,14 @@ export class MapPage {
         const bz = A.z + (B.z - A.z) * f1
         const mx = (ax + bx) * 0.5
         const mz = (az + bz) * 0.5
+        const ts = this.terrainSampler
+        const lakeY = ts?.lakeSurfaceY(mx, mz) ?? null
         const inRiv =
-          Boolean(this.terrainSampler?.isInRiver(mx, mz)) ||
-          (nearRiverTile && Boolean(this.terrainSampler?.isInRiver(ax, az) && this.terrainSampler?.isInRiver(bx, bz)))
+          lakeY !== null ||
+          Boolean(ts?.isInRiver(mx, mz)) ||
+          (nearRiverTile && Boolean(ts?.isInRiver(ax, az) && ts?.isInRiver(bx, bz)))
         if (inRiv) {
-          const wy = this.terrainSampler ? this.terrainSampler.riverSurfaceY(mx, mz) : 0.1
+          const wy = ts ? Math.max(ts.riverSurfaceY(mx, mz), lakeY ?? -Infinity) : 0.1
           if (!wetRun) wetRun = { ax, az, bx, bz, waterY: wy }
           else {
             wetRun.bx = bx
@@ -1969,7 +1984,9 @@ export class MapPage {
       ['disc', ['working']],
       ['diamond', ['ask', 'review']],
     ] as const) {
-      const marked = fibers.filter(f => (states as readonly string[]).includes(f.state))
+      // Drawn in reverse order of `states`, so an asking diamond lies over a review diamond beside it
+      const order = states as readonly string[]
+      const marked = fibers.filter(f => order.includes(f.state)).sort((a, b) => order.indexOf(b.state) - order.indexOf(a.state))
       if (!marked.length) continue
       const pos = new Float32Array(marked.length * 3)
       const col = new Float32Array(marked.length * 4)
@@ -2010,63 +2027,29 @@ export class MapPage {
     }
   }
 
-  /**
-   * A thread's building, built into its ground: drawn at PROP of its builder's
-   * size, turned to follow the contour where the land slopes, its floor at the
-   * highest corner of its footprint on a footing that reaches below the lowest;
-   * on high or steep ground a resting thread's cottage is a chalet.
-   */
-  private buildCityStructure(n: PlacedCity): void {
+  /** A thread's building on its site, with its observatory and garden tree. */
+  private buildCityStructure(n: PlacedCity, { form, chalet, half, ctx, base, low, elevation }: BuildingSite): void {
     const { x, z } = n
     const seed = hash(n.id)
     n.shared = Boolean(this.contMap.get(n.continent)?.shared || this.areaMap.get(n.area)?.shared)
-    const working = n.state === 'working'
-    const asking = n.state === 'ask'
-    const reviewing = n.state === 'review'
-    const settled = n.state === 'closed' || n.state === 'settled'
-    const form: keyof typeof FOOTPRINT = settled
-      ? n.tempered === false
-        ? 'ruin'
-        : 'village'
-      : asking
-        ? 'lighthouse'
-        : reviewing
-          ? 'pavilion'
-          : n.isOrchestrator
-            ? 'citadel'
-            : working
-              ? 'forge'
-              : 'cottage'
-
-    const world = this.getAssetCtx()
-    const h0 = world.sampleHeight(x, z)
-    const e = 0.15
-    const gx = (world.sampleHeight(x + e, z) - world.sampleHeight(x - e, z)) / (2 * e)
-    const gz = (world.sampleHeight(x, z + e) - world.sampleHeight(x, z - e)) / (2 * e)
-    const slope = Math.hypot(gx, gz)
-    const houses = form === 'cottage' || form === 'village'
-    const turn = slope > CONTOUR_SLOPE ? Math.atan2(-gx, -gz) : houses ? (Math.floor(seed * 6) * Math.PI) / 3 : 0
-    const chalet = form === 'cottage' && (h0 - SEA_Y > CHALET_HEIGHT || slope > CHALET_SLOPE)
-    const half = FOOTPRINT[chalet ? 'chalet' : form]
-    const ctx = site(world, x, h0, z, PROP, turn)
-    const { base, low } = groundUnder(ctx, x, z, half, footingReach(ctx, half))
     const y = base
-    n.elevation = h0 + (base - h0) * PROP
-    const tier: RenderTier = settled ? 'l12' : asking || working || n.isOrchestrator ? 'all' : 'l12'
+    n.elevation = elevation
+    const settled = form === 'ruin' || form === 'village'
+    const tier: RenderTier = settled ? 'l12' : n.state === 'ask' || n.state === 'working' || n.isOrchestrator ? 'all' : 'l12'
     buildFooting(ctx, n, x, base, low, z, half, tier)
 
     const lensRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.94, 1.04, 36),
+      new THREE.RingGeometry(0.94 * PROP, 1.04 * PROP, 36),
       new THREE.MeshBasicMaterial({
-        color: reviewing ? '#7dd3c4' : '#ffce63',
+        color: form === 'pavilion' ? '#7dd3c4' : '#ffce63',
         transparent: true,
         opacity: 1,
         depthWrite: false,
       }),
     )
     lensRing.rotation.x = -Math.PI / 2
-    lensRing.position.set(x, y + 0.1, z)
-    ctx.root.add(lensRing)
+    lensRing.position.set(x, elevation + 0.1 * PROP, z)
+    this.root!.add(lensRing)
     this.signals.push({ type: 'lens-ring', m: lensRing, n })
 
     if (form === 'ruin') return buildDiscardedRuin(ctx, n, x, y, z, tier)
@@ -2077,20 +2060,20 @@ export class MapPage {
     else if (form === 'forge') buildForge(ctx, n, x, y, z, tier)
     else buildCottage(ctx, n, x, y, z, tier, chalet)
     if (n.hasTapestry) {
-      const ox = x - 0.58 - half
-      const oz = z - 0.36
-      if (!ctx.isInWater(ox, oz)) {
-        const g = groundUnder(ctx, ox, oz, FOOTPRINT.observatory, footingReach(ctx, FOOTPRINT.observatory))
-        buildFooting(ctx, n, ox, g.base, g.low, oz, FOOTPRINT.observatory, tier)
-        buildObservatory(ctx, n, ox, g.base, oz, seed, tier)
+      const o = observatoryAt(n, half)
+      const reach = footingReach(ctx, FOOTPRINT.observatory)
+      if (dryWithin(ctx, o.x, o.z, reach * Math.SQRT2)) {
+        const g = groundUnder(ctx, o.x, o.z, FOOTPRINT.observatory, reach)
+        buildFooting(ctx, n, o.x, g.base, g.low, o.z, FOOTPRINT.observatory, tier)
+        buildObservatory(ctx, n, o.x, g.base, o.z, seed, tier)
       }
     }
     const tx = x + 0.4 + half
     const tz = z - 0.54
-    if (!ctx.isInWater(tx, tz) && ctx.sampleSlope(tx, tz) <= 0.62) {
-      const ty = ctx.sampleHeight(tx, tz)
+    const at = ctx.toGround(tx, tz)
+    if (!ctx.isInWater(tx, tz) && ctx.sampleSlope(tx, tz) <= 0.62 && ctx.ground.sampleHeight(at.x, at.z) > MIN_TREE_Y) {
       const sp = seed > 0.62 ? 'cypress' : seed > 0.32 ? 'oak' : 'pine'
-      buildTree(ctx, tx, ty, tz, 0.62 + seed * 0.22, n, sp, 'leaf', 'l12', seed * Math.PI * 2)
+      buildTree(ctx, tx, ctx.sampleHeight(tx, tz), tz, 0.62 + seed * 0.22, n, sp, 'leaf', 'l12', seed * Math.PI * 2)
     }
   }
 
@@ -2194,26 +2177,23 @@ export class MapPage {
 
     const tpKey = this.terrainParamsKey(this.terrainParams)
     const geoCacheKey = `${tpKey}##${this.tileLayoutKey(atlas)}`
-    let geoResult: GeomorphologyResult
-    if (this.geoCache && this.geoCache.key === geoCacheKey) {
-      this.mountainField = this.geoCache.mountainField
-      geoResult = this.geoCache.geoResult
-    } else {
-      this.mountainField = computeMountainField(atlas, this.tileMap, cityAt)
-      geoResult = solveArchipelagoGeomorphology(
-        atlas,
-        this.tileMap,
-        this.contMap,
-        this.mountainField,
-        this.terrainParams,
-      )
-      this.geoCache = { key: geoCacheKey, geoResult, mountainField: this.mountainField }
+    if (this.geoCache?.key !== geoCacheKey) {
+      const mountainField = computeMountainField(atlas, this.tileMap, cityAt)
+      const geoResult = solveArchipelagoGeomorphology(atlas, this.tileMap, this.contMap, mountainField, this.terrainParams)
+      this.geoCache = { key: geoCacheKey, geoResult, mountainField, settled: new Map() }
     }
+    const { geoResult, settled } = this.geoCache
+    this.mountainField = this.geoCache.mountainField
     this.lastAssembledTerrainParamsKey = tpKey
     this.lastSolveMs = geoResult.stats.solveMs
     this.terrainTimeEl.textContent = `${Math.round(this.lastSolveMs)} ms`
     this.terrainSampler = geoResult.sampler
-    for (const n of atlas.fibers) Object.assign(n, settle(this.terrainSampler, n.x, n.z))
+    for (const n of atlas.fibers) {
+      const laid = `${n.x},${n.z}`
+      let at = settled.get(laid)
+      if (!at) settled.set(laid, (at = settle(this.terrainSampler, n.x, n.z)))
+      Object.assign(n, at)
+    }
     this.heights = new Map()
     for (const t of atlas.tiles) {
       const tk = key(t)
@@ -2268,9 +2248,7 @@ export class MapPage {
       }
     }
 
-    const l2OwnerFor = (t: FineTile): PickOwner => {
-      const city = cityAt.get(key(t))
-      if (city) return city
+    const districtOwnerFor = (t: FineTile): TileOwner => {
       const cont = this.contMap.get(t.continent)
       const area = (t.subArea && subAreaById.get(t.subArea)) ||
         this.areaMap.get(t.area) || {
@@ -2301,6 +2279,8 @@ export class MapPage {
         sampleFibers: area.sampleFibers || [],
       }
     }
+
+    const l2OwnerFor = (t: FineTile): PickOwner => cityAt.get(key(t)) ?? districtOwnerFor(t)
 
     const l3OwnerFor = (m: MicroHex): PickOwner => {
       const city = m.cityId ? cityAt.get(m.parentTile) : undefined
@@ -2400,14 +2380,23 @@ export class MapPage {
     this.pinGroup.visible = false
     this.root.add(this.pinGroup)
 
-    buildAlpineConiferBelts(assetCtx, this.mountainField, l2OwnerFor, 'l12')
+    // Every building's site, so the countryside keeps clear of the ground they stand on
+    const sites = new Map(atlas.fibers.map(n => [n, siteBuilding(assetCtx, n)]))
+    const taken: Array<WorldXZ & { r: number }> = []
+    for (const [n, b] of sites) {
+      taken.push({ x: n.x, z: n.z, r: footingReach(b.ctx, b.half) * PROP })
+      if (n.hasTapestry) {
+        const o = observatoryAt(n, b.half)
+        taken.push({ ...b.ctx.toGround(o.x, o.z), r: footingReach(b.ctx, FOOTPRINT.observatory) * PROP })
+      }
+    }
+    const blocked = clearance(taken)
+    buildAlpineConiferBelts(assetCtx, this.mountainField, districtOwnerFor, blocked, 'l12')
 
     for (const t of atlas.level2) {
-      const tk = key(t)
-      if (!this.mountainField.l2.has(tk)) {
-        const owner = l2OwnerFor(t)
+      if (!this.mountainField.l2.has(key(t))) {
         const area = (t.subArea && subAreaById.get(t.subArea)) || this.areaMap.get(t.area)
-        buildCountryside(assetCtx, t, t.x, this.heightAt(t), t.height, t.z, owner, area, 'l12', cityAt.get(tk) ?? null)
+        buildCountryside(assetCtx, t, t.x, this.heightAt(t), t.height, t.z, districtOwnerFor(t), area, 'l12', blocked)
       }
     }
 
@@ -2432,7 +2421,7 @@ export class MapPage {
         shared: Boolean(c?.shared || cTo?.shared),
       }
       const w = r.isthmus ? 0.105 : 0.045
-      this.emitRoadPath(r.points, w, 'road', 0, owner, r.isthmus ? 'l12' : 'l2_only', placedBridges, assetCtx, placedBridgePts)
+      this.emitRoadPath(r.points, w, 'road', 0, owner, r.isthmus ? 'l12' : 'l2_only', placedBridges, assetCtx, placedBridgePts, cityAt)
     }
 
     buildRiparianFlora(assetCtx, this.terrainSampler, atlas, this.mountainField, placedBridgePts)
@@ -2602,11 +2591,11 @@ export class MapPage {
       this.seaLaneLines.push(laneMesh)
     }
 
-    for (const n of atlas.fibers) this.buildCityStructure(n)
+    for (const [n, b] of sites) this.buildCityStructure(n, b)
 
     this.roofs = new Map()
     for (const batch of this.batches.values()) {
-      if (!FLAT_ROLES.includes(batch.role)) {
+      if (!FLAT_ROLES.includes(batch.role) && batch.kind !== 'trunk' && !TREE_ROLES.includes(batch.role)) {
         const geo = this.geos[batch.kind]
         if (!geo.boundingBox) geo.computeBoundingBox()
         const top = geo.boundingBox!.max.y
@@ -3818,7 +3807,7 @@ export class MapPage {
     this.pinned = resolved.item
     this.pinnedPos = resolved.pos
     if (this.pinGroup) {
-      this.pinGroup.position.set(resolved.pos.x, Math.max(SEA_Y + 0.08, resolved.pos.y) + 0.085, resolved.pos.z)
+      this.pinGroup.position.set(resolved.pos.x, Math.max(SEA_Y + 0.08, resolved.pos.y) + 0.085 * PROP, resolved.pos.z)
       this.pinGroup.visible = true
     }
     this.renderSelection()
@@ -3840,7 +3829,7 @@ export class MapPage {
       (this.terrainSampler ? this.terrainSampler.sampleHeight(px, pz) : 0.18)
     this.pinnedPos = { x: px, y: py, z: pz }
     if (this.pinGroup) {
-      this.pinGroup.position.set(px, Math.max(SEA_Y + 0.08, py) + 0.085, pz)
+      this.pinGroup.position.set(px, Math.max(SEA_Y + 0.08, py) + 0.085 * PROP, pz)
       this.pinGroup.visible = true
     }
 
@@ -3961,9 +3950,9 @@ export class MapPage {
     if (!this.atlas || !this.camera) return []
     const { w, h } = this.vp()
     const v = new THREE.Vector3()
-    const r = BUILDING_HALF_WIDTH / this.view.upp
     const out: CityPoint<PlacedCity>[] = []
     for (const n of this.atlas.fibers) {
+      const r = (FOOTPRINT[buildingForm(n)] * PROP) / this.view.upp
       v.set(n.x, (n.elevation + this.roofOf(n)) / 2, n.z).project(this.camera)
       if (v.z < -1 || v.z > 1) continue
       out.push({ p: { x: ((v.x + 1) / 2) * w, y: ((1 - v.y) / 2) * h }, r, item: n })
@@ -4283,7 +4272,9 @@ export class MapPage {
       this.onSettle()
     }
 
-    const shadowExtent = Math.round(Math.min(150, Math.max(SHADOW_EXTENT_MIN, this.span * 0.85)) * 2) / 2
+    // The sun's square must hold the ground's whole view, corners included, at any heading
+    const shadowReach = Math.hypot((this.view.upp * width) / 2, this.span * 0.85)
+    const shadowExtent = Math.round(Math.min(150, Math.max(SHADOW_EXTENT_MIN, shadowReach)) * 2) / 2
     const shadowTexel = (2 * shadowExtent) / this.shadowSize
     const sunU = Math.round(this.renderCenter.dot(this.sunRight) / shadowTexel) * shadowTexel
     const sunV = Math.round(this.renderCenter.dot(this.sunUp) / shadowTexel) * shadowTexel
@@ -4346,7 +4337,7 @@ export class MapPage {
     for (const s of this.smokes) {
       const phase = (t * 0.4 + s.k * 0.2) % 1
       s.item.y = s.base + phase * s.rise
-      s.item.x = s.baseX + s.k * s.drift + Math.sin(t * 0.5 + s.k) * s.sway
+      s.item.x = s.baseX + Math.sin(t * 0.5 + s.k) * s.sway
       this.applyMatrix(s.item)
       if (s.item.mesh && s.item.index !== undefined) {
         s.item.mesh.setMatrixAt(s.item.index, this.dummy.matrix)

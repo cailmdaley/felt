@@ -578,14 +578,13 @@ export interface BatchGroup {
   items: BatchItem[]
 }
 
-/** A smoke puff, in world units: it rises `rise` from `base` and drifts `drift` per puff from `baseX`, swaying by `sway`. */
+/** A smoke puff, in world units: it rises `rise` from `base` and sways by `sway` about `baseX`. */
 export interface SmokeEntry {
   item: BatchItem
   n: PlacedCity
   base: number
   baseX: number
   k: number
-  drift: number
   rise: number
   sway: number
 }
@@ -660,8 +659,8 @@ export interface AssetContext {
   scale: number
   /** The group raw meshes join, in this context's units. */
   root: THREE.Group
-  /** Animate a smoke puff placed at `item`, rising from `baseX` in this context's units. */
-  smoke(item: BatchItem, n: PlacedCity, baseX: number, k: number, drift: number, rise: number): void
+  /** Animate the `k`th smoke puff, placed at `item`: it sways by `sway` and rises `rise`, in this context's units. */
+  smoke(item: BatchItem, n: PlacedCity, k: number, sway: number, rise: number): void
   textures: MapTextures
   hostColor(host: string | undefined): string | null
   biomeOf(continentId: string | undefined): BiomeId

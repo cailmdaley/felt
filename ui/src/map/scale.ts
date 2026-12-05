@@ -23,8 +23,6 @@ export const CHALET_SLOPE = 0.32
 /** A building moves at most this far from where the layout put it, off water and onto ground no steeper than SITE_SLOPE. */
 export const SITE_REACH = 0.9
 export const SITE_SLOPE = 0.5
-/** Slope above which a building turns to follow the contour. */
-export const CONTOUR_SLOPE = 0.08
 
 /** Footprint half-size of each building form, in builder units. */
 export const FOOTPRINT = {
@@ -45,9 +43,6 @@ export const ASK_HALO = 1.1
 
 /** The selection pin's outer radius. */
 export const PIN_RADIUS = 0.5
-
-/** Half a building's width for the picker. */
-export const BUILDING_HALF_WIDTH = 0.4 * PROP
 
 /** Beacons: a screen-space mark on asking, review and working threads, so attention is findable from far out. */
 export const BEACON = {

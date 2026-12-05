@@ -8,7 +8,11 @@
 import { describe, expect, it } from 'vitest'
 import fc from 'fast-check'
 import * as THREE from 'three'
-import { buildFooting, footingReach, groundUnder, site } from './assets.js'
+import { loomFixture } from '../../scripts/map-fixture-gen.js'
+import { buildFooting, dryWithin, footingReach, groundUnder, settle, site, siteBuilding } from './assets.js'
+import { solveArchipelagoGeomorphology } from './geomorphology.js'
+import { key, layout } from './layout.js'
+import { computeMountainField } from './mountains.js'
 import { BEACON, COTTAGE_WIDTH, FOOTPRINT, PROP, beaconAlpha } from './scale.js'
 import type { AssetContext, BatchItem, PickOwner } from './types.js'
 
@@ -22,7 +26,10 @@ interface Placed {
   rotation: number
 }
 
-function world(height: (x: number, z: number) => number): { ctx: AssetContext; boxes: Placed[] } {
+function world(
+  height: (x: number, z: number) => number,
+  ground: Pick<AssetContext, 'sampleSlope' | 'isInRiver' | 'isInWater'> = { sampleSlope: () => 0, isInRiver: () => false, isInWater: () => false },
+): { ctx: AssetContext; boxes: Placed[] } {
   const boxes: Placed[] = []
   const put = (_kind: string, _role: string, x: number, y: number, z: number, sx: number, sy: number, sz: number, _o?: unknown, rotation = 0): BatchItem => {
     boxes.push({ x, y, z, sx, sy, sz, rotation })
@@ -36,22 +43,24 @@ function world(height: (x: number, z: number) => number): { ctx: AssetContext; b
     cyl: (role: string, x: number, y: number, z: number, r: number, h: number) => put('cyl', role, x, y, z, r, h, r),
     ao: (x: number, y: number, z: number, r = 1) => put('ao', 'ao', x, y, z, r, 1, r),
     sampleHeight: height,
-    sampleSlope: () => 0,
-    isInRiver: () => false,
-    isInWater: () => false,
+    ...ground,
   } as unknown as AssetContext
   return { ctx, boxes }
 }
 
-/** The world corners of a placed box's footprint. */
-function corners(b: Placed): [number, number][] {
+/** Points of a placed box's footprint in the world: its corners, or with `k` an evenly spaced (2k+1)² grid. */
+function corners(b: Pick<Placed, 'x' | 'z' | 'sx' | 'sz' | 'rotation'>, k = 1): [number, number][] {
   const c = Math.cos(b.rotation)
   const s = Math.sin(b.rotation)
-  return [[-1, -1], [1, -1], [-1, 1], [1, 1]].map(([i, j]) => {
-    const dx = (i * b.sx) / 2
-    const dz = (j * b.sz) / 2
-    return [b.x + dx * c + dz * s, b.z - dx * s + dz * c]
-  })
+  const out: [number, number][] = []
+  for (let i = -k; i <= k; i += k === 1 ? 2 : 1) {
+    for (let j = -k; j <= k; j += k === 1 ? 2 : 1) {
+      const dx = ((i / k) * b.sx) / 2
+      const dz = ((j / k) * b.sz) / 2
+      out.push([b.x + dx * c + dz * s, b.z - dx * s + dz * c])
+    }
+  }
+  return out
 }
 
 const ground = fc.record({
@@ -90,6 +99,63 @@ describe('a building built into its ground', () => {
         }
       }),
     )
+  })
+})
+
+// The same, on the ground the loom fixture's own buildings stand on: an eroded
+// Delaunay mesh whose triangles are about as wide as a citadel, with rivers,
+// lakes and coasts beside them.
+describe("the loom fixture's buildings on their ground", { timeout: 60_000 }, () => {
+  const atlas = layout(loomFixture(), { heightMode: 'citations' })
+  const tileMap = new Map(atlas.tiles.map(t => [key(t), t]))
+  const contMap = new Map(atlas.continents.map(c => [c.id, c]))
+  const mField = computeMountainField(atlas, tileMap, new Map(atlas.fibers.map(n => [key(n), n])))
+  const { sampler, stats } = solveArchipelagoGeomorphology(atlas, tileMap, contMap, mField)
+  for (const n of atlas.fibers) Object.assign(n, settle(sampler, n.x, n.z))
+  const { ctx: w, boxes } = world(sampler.sampleHeight, sampler)
+  const sites = atlas.fibers.map(n => {
+    boxes.length = 0
+    const b = siteBuilding(w, n)
+    buildFooting(b.ctx, n, n.x, b.base, b.low, n.z, b.half, 'all')
+    return { n, ...b, footing: [...boxes] }
+  })
+
+  it('drain their hills: the plains between them do not pond', () => {
+    expect(stats.lakeCount).toBeLessThanOrEqual(8)
+  })
+
+  it('stand on dry footings wherever dry ground lies within reach', () => {
+    const r = ((FOOTPRINT.citadel + 0.24) * PROP + 0.04) * Math.SQRT2
+    const stranded = sites.filter(s => !dryWithin(sampler, s.n.x, s.n.z, r))
+    expect(stranded.length).toBeLessThanOrEqual(atlas.fibers.length / 100)
+    for (const s of sites) {
+      if (stranded.includes(s)) continue
+      for (const b of s.footing) for (const [x, z] of corners(b)) expect(sampler.isInWater(x, z), s.n.id).toBe(false)
+    }
+  })
+
+  it('have floors no ground pokes through and footings that reach the ground', () => {
+    for (const s of sites) {
+      const turn = s.footing[0].rotation
+      const footprint = { x: s.n.x, z: s.n.z, sx: 2 * s.half * PROP, sz: 2 * s.half * PROP, rotation: turn }
+      for (const [x, z] of corners(footprint, 4)) expect(sampler.sampleHeight(x, z) - s.elevation, s.n.id).toBeLessThan(0.04)
+      for (const b of s.footing) {
+        for (const [x, z] of corners(b, 4)) expect(b.y - b.sy / 2, s.n.id).toBeLessThanOrEqual(sampler.sampleHeight(x, z) + 1e-6)
+      }
+    }
+  })
+
+  it('step their terraces down the slope', () => {
+    const stepped = sites.filter(s => s.footing.length > 1)
+    const uphill = stepped.filter(s => {
+      const back = s.footing[0]
+      const r = back.sz / 2
+      const c = Math.cos(back.rotation)
+      const sn = Math.sin(back.rotation)
+      return sampler.sampleHeight(s.n.x + sn * r, s.n.z + c * r) >= sampler.sampleHeight(s.n.x - sn * r, s.n.z - c * r)
+    })
+    expect(stepped.length).toBeGreaterThan(atlas.fibers.length / 2)
+    expect(uphill.length).toBeLessThanOrEqual(stepped.length / 100)
   })
 })
 
