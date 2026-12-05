@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { CITY_RADIUS, LABEL_TARGET, pickAt, type CityPoint, type PlacedLabel } from './pick.js'
 
 const label = (item: string, x: number, y: number, w: number, h: number): PlacedLabel<string> => ({ rect: { x, y, w, h }, item })
-const city = (item: string, x: number, y: number): CityPoint<string> => ({ p: { x, y }, item })
+const city = (item: string, x: number, y: number, r = 0): CityPoint<string> => ({ p: { x, y }, r, item })
 
 describe('pickAt', () => {
   // A 20 px tall name pill is a 44 px tall target.
@@ -25,6 +25,19 @@ describe('pickAt', () => {
 
   it('a label wins over a town under it', () => {
     expect(pickAt({ x: 140, y: 110 }, 'touch', [label('name', 100, 100, 80, 20)], [city('town', 140, 112)], 2)).toBe('name')
+  })
+
+  it('a tap on a building is that building, though a neighbour\'s label margin reaches over it', () => {
+    const below = label('below', 100, 130, 80, 20)
+    const roof = city('roof', 140, 118, 12)
+    expect(pickAt({ x: 140, y: 124 }, 'touch', [below], [roof], 2)).toBe('roof')
+    expect(pickAt({ x: 140, y: 131 }, 'touch', [below], [roof], 2)).toBe('below')
+  })
+
+  it('picks the town nearest the tap, measured to the edge of its building', () => {
+    const towns = [city('small', 100, 100, 2), city('big', 130, 100, 14)]
+    expect(pickAt({ x: 112, y: 100 }, 'touch', [], towns, 1)).toBe('big')
+    expect(pickAt({ x: 108, y: 100 }, 'touch', [], towns, 1)).toBe('small')
   })
 
   it('picks the nearest town within the pointer radius', () => {

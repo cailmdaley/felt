@@ -130,7 +130,8 @@ export function districtOf(atlas: AtlasLayout, city: PlacedCity): { area: Placed
   return area ? { area, continent } : null
 }
 
-function threadsIn(atlas: AtlasLayout, area: PlacedArea): PlacedCity[] {
+/** The threads that stand in a district. */
+export function threadsIn(atlas: AtlasLayout, area: PlacedArea): PlacedCity[] {
   return atlas.fibers.filter(city => districtOf(atlas, city)?.area.id === area.id || city.area === area.id)
 }
 

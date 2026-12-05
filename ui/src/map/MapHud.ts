@@ -55,7 +55,11 @@ export class MapHud {
     glass.textContent = '⌕'
     const kbd = document.createElement('kbd')
     kbd.textContent = '/'
-    this.searchBtn.append(glass, document.createTextNode('Search'), kbd)
+    const word = document.createElement('span')
+    word.className = 'map-search-word'
+    word.textContent = 'Search'
+    this.searchBtn.setAttribute('aria-label', 'Search')
+    this.searchBtn.append(glass, word, kbd)
     this.searchBtn.onclick = () => this.hooks.onSearch()
 
     this.menuWrap.className = 'map-menu-wrap'

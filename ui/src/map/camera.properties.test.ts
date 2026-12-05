@@ -16,6 +16,7 @@ import {
   ease,
   ensureVisible,
   fitBox,
+  groundOf,
   groundToScreen,
   pan,
   pinch,
@@ -108,6 +109,22 @@ describe('the affine map agrees with the renderer', () => {
           const g = screenToGround(v, vp, p)
           const ndc = new THREE.Vector3(g.x, 0, g.z).project(threeCamera(v, vp))
           const s = groundToScreen(v, vp, g)
+          close(s.x, ((ndc.x + 1) / 2) * vp.w, 1e-6)
+          close(s.y, ((1 - ndc.y) / 2) * vp.h, 1e-6)
+        },
+      ),
+      opts,
+    )
+  })
+
+  it('groundOf puts a raised point where the THREE camera projects it', () => {
+    fc.assert(
+      fc.property(
+        viewport.chain(vp => fc.tuple(fc.constant(vp), view, pointIn(vp), fc.double({ min: -2, max: 12, noNaN: true }))),
+        ([vp, v, p, y]) => {
+          const g = screenToGround(v, vp, p)
+          const ndc = new THREE.Vector3(g.x, y, g.z).project(threeCamera(v, vp))
+          const s = groundToScreen(v, vp, groundOf(g.x, y, g.z))
           close(s.x, ((ndc.x + 1) / 2) * vp.w, 1e-6)
           close(s.y, ((1 - ndc.y) / 2) * vp.h, 1e-6)
         },

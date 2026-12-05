@@ -1,9 +1,11 @@
 // What a tap on the Fleet Map means, before the terrain is asked.
 //
-// Labels are drawn, not hit: a tap inside a placed label's rect, grown to a
-// 44 px touch target, picks that label. Failing that, the nearest town's roof
-// within a pointer-sized radius picks the town. Failing both, the caller asks
-// the terrain under the point.
+// Labels are drawn, not hit. A tap inside a placed label picks it. Otherwise
+// the nearest named thing within a finger's reach wins: a label whose rect,
+// grown to a 44 px touch target, holds the tap, measured to its real rect; or
+// a town, measured to the edge of its building, so a tap on a building is
+// that building's even where a neighbour's label margin reaches over it.
+// Failing both, the caller asks the terrain under the point.
 
 import type { Point } from './camera.js'
 import type { PointerKind } from './gestures.js'
@@ -22,7 +24,10 @@ export interface PlacedLabel<T> {
 }
 
 export interface CityPoint<T> {
+  /** The building's middle on screen. */
   p: Point
+  /** How far its building reaches from `p`, in px. */
+  r: number
   item: T
 }
 
@@ -51,27 +56,26 @@ function distanceTo(p: Point, r: LabelRect): number {
  * and the land under a tap means its continent.
  */
 export function pickAt<T>(p: Point, kind: PointerKind, labels: readonly PlacedLabel<T>[], cities: readonly CityPoint<T>[], tier: number): T | null {
-  let best: PlacedLabel<T> | null = null
+  const on = labels.find(l => inside(p, l.rect))
+  if (on) return on.item
+  let best: T | null = null
   let bestD = Infinity
   for (const l of labels) {
     if (!inside(p, grown(l.rect))) continue
     const d = distanceTo(p, l.rect)
     if (d < bestD) {
-      best = l
+      best = l.item
       bestD = d
     }
   }
-  if (best) return best.item
-  if (tier === 0) return null
-  const r = CITY_RADIUS[kind]
-  let city: T | null = null
-  let cityD = Infinity
+  if (tier === 0) return best
+  const reach = CITY_RADIUS[kind]
   for (const c of cities) {
-    const d = Math.hypot(c.p.x - p.x, c.p.y - p.y)
-    if (d <= r && d < cityD) {
-      city = c.item
-      cityD = d
+    const d = Math.max(0, Math.hypot(c.p.x - p.x, c.p.y - p.y) - c.r)
+    if (d <= reach && d < bestD) {
+      best = c.item
+      bestD = d
     }
   }
-  return city
+  return best
 }

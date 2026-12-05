@@ -46,6 +46,7 @@ import {
   ease,
   ensureVisible,
   fitBox,
+  groundOf,
   pan,
   renderTier,
   sameView,
@@ -54,6 +55,7 @@ import {
   visibleRect,
   zoomAbout,
   type Box,
+  type Ground,
   type Insets,
   type Point,
   type Rect,
@@ -62,7 +64,7 @@ import {
 } from '../map/camera.js'
 import { IDLE, busy, doubleTapView, step, type GestureEvent, type GestureState, type PointerKind } from '../map/gestures.js'
 import { MapHud } from '../map/MapHud.js'
-import { pickAt, type PlacedLabel } from '../map/pick.js'
+import { pickAt, type CityPoint, type PlacedLabel } from '../map/pick.js'
 import { SelectionSurface } from '../map/SelectionSurface.js'
 import { buildAlpineConiferBelts, computeMountainField } from '../map/mountains.js'
 import { cityState, collectHosts, hostColor, mergeCompositeSnapshot } from '../map/states.js'
@@ -113,7 +115,7 @@ import type {
 import { readFiber } from '../board/workspace/fiberSource.js'
 import { renderMarkdown } from '../board/utils.js'
 import { searchAtlas, type SearchResult } from '../map/search.js'
-import { fiberView, formatCount, selectionView, stateWord, threadKey, type Target } from '../map/selection.js'
+import { fiberView, findDistrict, formatCount, selectionView, stateWord, threadKey, threadsIn, type Target } from '../map/selection.js'
 import { renderHeader, renderSections, type SelectionHandlers } from '../map/selectionDom.js'
 import { openFiber } from './openFiber.js'
 import { fiberHref, type PageRoute } from './route.js'
@@ -121,6 +123,12 @@ import { fiberHref, type PageRoute } from './route.js'
 export const MAP_POLL_MS = 30_000
 /** sessionStorage key for the view, selection and lens a tab comes back to. */
 const VIEW_KEY = 'fleet-map:view'
+/** The closest a place's fit comes: a town's every name shows, its streets still around it. */
+const TOWN_UPP = 0.014
+/** Half a town building's width in world units: a tap that close to its middle is on it. */
+const BUILDING_HALF_WIDTH = 0.4
+/** Batches that lie on the ground or drift above it: they cast no shadow and raise no roof. */
+const FLAT_ROLES = ['shallow', 'foam', 'road', 'river', 'smoke', 'lane', 'ao']
 export const TERRAIN_TIMEOUT_MS = 45_000
 const AUTO_LIGHT_MS = 60_000
 
@@ -653,6 +661,8 @@ export class MapPage {
   private signals: SignalEntry[] = []
   private pickables: THREE.Object3D[] = []
   private labelEls: LabelEntry[] = []
+  /** Each thread's highest roof, by id: where its label's stem lands and what the picker aims at. */
+  private roofs = new Map<string, number>()
   /** The labels the last frame placed, for the picker. */
   private placedLabels: PlacedLabel<LabelEntry>[] = []
   private terrainSampler: TerrainSampler | null = null
@@ -759,6 +769,7 @@ export class MapPage {
     this.abortController = null
 
     window.removeEventListener('resize', this.onResize)
+    window.visualViewport?.removeEventListener('resize', this.fitSearchToKeyboard)
     window.removeEventListener('keydown', this.onWindowKeydown)
     document.removeEventListener('click', this.onDocumentClick)
     document.removeEventListener('visibilitychange', this.onVisibilityChange)
@@ -925,8 +936,16 @@ export class MapPage {
     this.searchInput.spellcheck = false
     this.searchCount.className = 'map-search-count'
     this.searchClose.className = 'map-search-close'
+    this.searchClose.type = 'button'
     this.searchClose.title = 'Close search (Esc)'
-    this.searchClose.textContent = 'ESC'
+    this.searchClose.setAttribute('aria-label', 'Close search')
+    const key = document.createElement('span')
+    key.className = 'key'
+    key.textContent = 'ESC'
+    const word = document.createElement('span')
+    word.className = 'word'
+    word.textContent = 'Cancel'
+    this.searchClose.append(key, word)
     searchBar.append(slashSpan, this.searchInput, this.searchCount, this.searchClose)
     this.searchList.className = 'map-search-results'
     this.searchList.setAttribute('role', 'listbox')
@@ -945,10 +964,11 @@ export class MapPage {
     this.retryBtn.hidden = true
     this.loadingEl.append(this.loadingMsg, this.retryBtn)
 
+    // The top bar comes first in the tab order; its z-index keeps it over the labels.
     this.el.append(
       this.canvasHost,
-      this.labelsEl,
       this.hud.top,
+      this.labelsEl,
       this.hud.chips,
       this.surface.el,
       this.searchModal,
@@ -981,9 +1001,6 @@ export class MapPage {
       } else if (e.key === 'Enter') {
         e.preventDefault()
         if (this.searchResults[this.searchIndex]) this.activateSearchResult(this.searchResults[this.searchIndex])
-      } else if (e.key === 'Escape') {
-        e.preventDefault()
-        this.closeSearch()
       }
     })
 
@@ -991,6 +1008,7 @@ export class MapPage {
     document.addEventListener('visibilitychange', this.onVisibilityChange)
     window.addEventListener('keydown', this.onWindowKeydown)
     window.addEventListener('resize', this.onResize)
+    window.visualViewport?.addEventListener('resize', this.fitSearchToKeyboard)
 
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver(() => this.onResize())
@@ -2035,7 +2053,7 @@ export class MapPage {
       atlas.continents.some(c => Boolean(c.shared)),
     )
     this.syncHosts()
-    this.worldBox = this.boxOf(atlas.tiles)
+    this.worldBox = this.boxOf(atlas.tiles.map(t => ({ x: t.x, y: 0, z: t.z })))
 
     const cityAt = new Map(atlas.fibers.map(n => [key(n), n]))
     const subAreaById = new Map<string, PlacedArea>()
@@ -2453,6 +2471,19 @@ export class MapPage {
 
     for (const n of atlas.fibers) this.buildCityStructure(n)
 
+    this.roofs = new Map()
+    for (const batch of this.batches.values()) {
+      if (!FLAT_ROLES.includes(batch.role)) {
+        const geo = this.geos[batch.kind]
+        if (!geo.boundingBox) geo.computeBoundingBox()
+        const top = geo.boundingBox!.max.y
+        for (const item of batch.items) {
+          const owner = item.owner
+          if (!owner || owner.isTile || owner.isContinent) continue
+          this.roofs.set(owner.id, Math.max(this.roofs.get(owner.id) ?? owner.elevation, item.y + item.sy * top))
+        }
+      }
+    }
     for (const batch of this.batches.values()) {
       let material: THREE.Material
       if (batch.role === 'ao') {
@@ -2518,7 +2549,7 @@ export class MapPage {
         material = stdMat
       }
       const m = new THREE.InstancedMesh(this.geos[batch.kind], material, batch.items.length)
-      m.castShadow = !['shallow', 'foam', 'road', 'river', 'smoke', 'lane', 'ao'].includes(batch.role)
+      m.castShadow = !FLAT_ROLES.includes(batch.role)
       m.receiveShadow = batch.role !== 'ao'
       m.userData.batch = batch
       batch.items.forEach((item, i) => {
@@ -2746,21 +2777,25 @@ export class MapPage {
     }
   }
 
-  /** The bounding box of `tiles`, padded by a tile and at least `min` across. */
-  private boxOf(tiles: ReadonlyArray<{ x: number; z: number }>, min = 0): Box | null {
-    if (!tiles.length) return null
+  /**
+   * The ground box that frames `points` as the camera sees them (a raised point
+   * frames as the ground it hides), padded by `pad` and at least `min` across.
+   */
+  private boxOf(points: ReadonlyArray<{ x: number; y: number; z: number }>, min = 0, pad = RADIUS): Box | null {
+    if (!points.length) return null
     let minX = Infinity
     let maxX = -Infinity
     let minZ = Infinity
     let maxZ = -Infinity
-    for (const t of tiles) {
-      minX = Math.min(minX, t.x)
-      maxX = Math.max(maxX, t.x)
-      minZ = Math.min(minZ, t.z)
-      maxZ = Math.max(maxZ, t.z)
+    for (const p of points) {
+      const g = groundOf(p.x, p.y, p.z)
+      minX = Math.min(minX, g.x)
+      maxX = Math.max(maxX, g.x)
+      minZ = Math.min(minZ, g.z)
+      maxZ = Math.max(maxZ, g.z)
     }
-    const padX = RADIUS + Math.max(0, min - (maxX - minX)) / 2
-    const padZ = RADIUS + Math.max(0, min - (maxZ - minZ)) / 2
+    const padX = pad + Math.max(0, min - (maxX - minX)) / 2
+    const padZ = pad + Math.max(0, min - (maxZ - minZ)) / 2
     return { minX: minX - padX, maxX: maxX + padX, minZ: minZ - padZ, maxZ: maxZ + padZ }
   }
 
@@ -2768,15 +2803,43 @@ export class MapPage {
     return this.worldBox ? fitBox(this.worldBox, this.vp(), this.insets(), this.uppMax()) : null
   }
 
-  /** The ground a selection stands on, for framing it. */
+  /** The land under tiles, at the height the camera sees it. */
+  private landOf(tiles: ReadonlyArray<{ x: number; z: number }>): { x: number; y: number; z: number }[] {
+    return tiles.map(t => ({ x: t.x, y: this.terrainSampler ? Math.max(0, this.terrainSampler.sampleHeight(t.x, t.z)) : 0, z: t.z }))
+  }
+
+  /** A town's footprint and roofs. */
+  private townOf(cities: ReadonlyArray<PlacedCity>): { x: number; y: number; z: number }[] {
+    return cities.flatMap(c => [
+      { x: c.x, y: c.elevation, z: c.z },
+      { x: c.x, y: this.roofOf(c), z: c.z },
+    ])
+  }
+
+  /** What framing a selection shows: a continent's land, a district's town (its land when it has none). */
   private boxFor(item: PinSelectionItem): Box | null {
     if (!this.atlas) return null
-    if (item.isContinent) return this.boxOf(this.atlas.tiles.filter(t => t.continent === item.id && !t.isthmus), 12)
+    if (item.isContinent) return this.boxOf(this.landOf(this.atlas.tiles.filter(t => t.continent === item.id && !t.isthmus)), 12)
     if (item.isTile) {
       const id = item.id
-      return this.boxOf(this.atlas.tiles.filter(t => t.area === id || t.subArea === id), 10)
+      const found = id ? findDistrict(this.atlas, id) : null
+      const town = found ? threadsIn(this.atlas, found.area) : []
+      if (town.length) return this.boxOf(this.townOf(town), 6, 1.6)
+      return this.boxOf(this.landOf(this.atlas.tiles.filter(t => t.area === id || t.subArea === id)), 10)
     }
     return null
+  }
+
+  private roofOf(city: PlacedCity): number {
+    return this.roofs.get(city.id) ?? city.elevation + 1
+  }
+
+  /** The ground point that shows where the selection stands: a thread's roof, a place's pin. */
+  private pinGround(): Ground | null {
+    const p = this.pinnedPos
+    if (!p || !this.pinned) return null
+    const roof = !this.pinned.isTile && !this.pinned.isContinent ? this.roofOf(this.pinned) : p.y
+    return groundOf(p.x, roof, p.z)
   }
 
   /** Write the camera now; any flight in progress ends. */
@@ -2822,6 +2885,7 @@ export class MapPage {
   }
 
   private onCrumb(depth: number): void {
+    if (this.surface.narrow && this.surface.detent === 'full') this.surface.setDetent('peek')
     if (depth === 0) {
       this.flyWorld()
       return
@@ -2830,19 +2894,21 @@ export class MapPage {
     if (item) this.select(item, 'fit')
   }
 
-  /** Name the place under the centre of the visible map in the breadcrumb. */
+  /** Name where the map is in the breadcrumb: the selection's place, else the place under the centre of the visible map. */
   private syncCrumbs(): void {
     const r = this.visibleRect()
     const world = this.worldView()
     const near = renderTier(this.view.upp) > 0 && (!world || this.view.upp < world.upp * 0.8)
-    const owner = r && near ? this.hitAt({ x: (r.x0 + r.x1) / 2, y: (r.y0 + r.y1) / 2 }, 1)?.owner : null
+    const pinned = this.pinned
+    const owner = pinned ?? (r && near ? this.hitAt({ x: (r.x0 + r.x1) / 2, y: (r.y0 + r.y1) / 2 }, 1)?.owner : null)
     const targets: PinSelectionItem[] = []
     if (owner) {
-      const cont = this.continentSelection(owner.continent)
+      const cont = this.continentSelection(owner.isContinent ? owner.id : owner.continent)
       if (cont) targets.push(cont)
-      if (this.view.upp <= NAMES_ALL) {
-        const district = this.districtSelection(owner.isTile ? owner.id : owner.area)
-        if (district) targets.push(district)
+      if (pinned ? !pinned.isContinent : this.view.upp <= NAMES_ALL) {
+        const district = this.districtSelection(owner.isTile ? owner.id : owner.isContinent ? undefined : owner.area)
+        // A continent whose one district bears its name is one place.
+        if (district && district.areaName !== cont?.name) targets.push(district)
       }
     }
     this.crumbTargets = targets
@@ -2892,13 +2958,15 @@ export class MapPage {
   select(item: PinSelectionItem, how: 'fit' | 'ensure' | 'search' | 'restore', at?: { x: number; y: number; z: number }): void {
     this.pinSelection(item, at ?? null)
     if (how === 'restore') return
-    const g = { x: this.pinnedPos?.x ?? 0, z: this.pinnedPos?.z ?? 0 }
+    const g = this.pinGround()
     const vp = this.vp()
     const insets = this.insets()
-    if (!visibleRect(vp, insets)) return
+    if (!g || !visibleRect(vp, insets)) return
     const box = this.boxFor(item)
     if (box && (how === 'fit' || how === 'search')) {
-      this.fly(fitBox(box, vp, insets, this.uppMax()))
+      const fit = fitBox(box, vp, insets, this.uppMax())
+      // A small town fits closer than its names need; stop where a street begins.
+      this.fly(fit && fit.upp < TOWN_UPP ? centreOn({ x: (box.minX + box.maxX) / 2, z: (box.minZ + box.maxZ) / 2 }, TOWN_UPP, vp, insets) : fit)
     } else if (how === 'search') {
       this.fly(centreOn(g, Math.min(this.view.upp, NAMES_ALL * 0.8), vp, insets))
     } else {
@@ -2977,6 +3045,19 @@ export class MapPage {
     }
   }
 
+  /** After the map changes shape: the zoom inside its new limits, the selection inside what is left visible. */
+  private keepInView(): void {
+    if (!this.worldBox) return
+    const vp = this.vp()
+    const insets = this.insets()
+    const max = this.uppMax()
+    let v = this.flight?.to ?? this.view
+    if (v.upp > max) v = zoomAbout(v, vp, { x: vp.w / 2, y: vp.h / 2 }, max / v.upp, max)
+    const g = this.pinGround()
+    if (g) v = ensureVisible(v, vp, insets, g)
+    if (!sameView(v, this.view)) this.setView(v)
+  }
+
   private readonly onResize = (): void => {
     const { width, height } = this.viewportSize()
     const narrow = this.surface.narrow
@@ -2985,6 +3066,7 @@ export class MapPage {
     // A sheet and a panel read a selection differently.
     if (narrow !== this.surface.narrow) this.renderSelection()
     this.dispatch({ type: 'cancelAll', t: performance.now() })
+    this.keepInView()
     if (!this.renderer) return
     this.dpr = Math.min(window.devicePixelRatio || 1, 2)
     this.renderer.setPixelRatio(this.dpr)
@@ -3055,7 +3137,8 @@ export class MapPage {
       .flatMap(c => {
         const candidates = [
           ...c.areas
-            .filter(a => !a.id.endsWith('#outskirts') && (a.id !== c.id || c.areas.length === 1))
+            // A district that bears its continent's name is the continent's own label.
+            .filter(a => !a.id.endsWith('#outskirts') && (a.id !== c.id || c.areas.length === 1) && a.name !== c.name)
             .map(a => ({ a, c, isSub: false, qualifiesOverview: false })),
           ...(c.subAreas || [])
             .filter(a => a.mass >= 2 || a.citedBy > 0)
@@ -3105,7 +3188,7 @@ export class MapPage {
       this.addLabel({
         kind: 'node',
         el: b,
-        p: new THREE.Vector3(n.x, n.elevation + (n.state === 'ask' ? 2.5 : n.state === 'review' ? 1.55 : n.isOrchestrator ? 2.8 : 2.4), n.z),
+        p: new THREE.Vector3(n.x, this.roofOf(n) + 0.1, n.z),
         node: n,
         continent: this.contMap.get(n.continent),
         sizes: [],
@@ -3135,8 +3218,10 @@ export class MapPage {
   }
 
   /** Which labels show at this zoom: the selection's always, else by band (section 4 of the design). */
-  private labelWanted(l: LabelEntry, selected: boolean): boolean {
+  private labelWanted(l: LabelEntry, selected: boolean, town: ReadonlySet<string>): boolean {
     if (selected) return true
+    // A district's threads are what selecting it is for.
+    if (l.node && town.has(l.node.id) && this.matches(l.node)) return true
     const upp = this.view.upp
     const lens = this.lens
     if (l.kind === 'continent') return upp > NAMES_ALL
@@ -3181,6 +3266,9 @@ export class MapPage {
         (l.kind === 'area' && pinnedKey === `district:${l.area?.id}`) ||
         (l.kind === 'node' && pinnedKey === `thread:${l.node?.uid || l.node?.id}`))
     const zoomedIn = this.view.upp <= NAMES_PRIORITY
+    const district = this.pinned?.isTile && this.pinned.id && this.atlas ? findDistrict(this.atlas, this.pinned.id) : null
+    const town = new Set(district && this.atlas ? threadsIn(this.atlas, district.area).map(c => c.id) : [])
+    const lensed = this.lens && this.lens.type !== 'search' && this.atlas ? new Set(this.atlas.fibers.filter(this.matches).map(c => c.continent)) : null
     const offsets: Record<LabelEntry['kind'], ReadonlyArray<[number, number]>> = {
       continent: [[0, 0], [0, -16], [0, 16], [-30, -10], [30, -10], [-30, 10], [30, 10], [0, -34], [0, 34], [-60, 0], [60, 0]],
       area: [[0, 0], [0, -18], [0, 18], [-30, -12], [30, -12], [-30, 12], [30, 12], [-46, 0], [46, 0], [0, -34], [0, 34]],
@@ -3189,13 +3277,16 @@ export class MapPage {
 
     const order = this.labelEls
       .map(l => ({ l, sel: isSelected(l) }))
-      .map(x => ({ ...x, want: this.labelWanted(x.l, x.sel), rank: this.labelRank(x.l, x.sel) }))
+      .map(x => ({ ...x, want: this.labelWanted(x.l, x.sel, town), rank: this.labelRank(x.l, x.sel) }))
       .sort((a, b) => a.rank - b.rank)
     // Hide every label first: what is shown is decided against what is already placed.
     for (const { l } of order) l.el.style.display = 'none'
     this.placedLabels = []
     for (const { l, sel, want } of order) {
-      if (l.kind === 'continent') l.el.classList.toggle('zoomed-in', zoomedIn)
+      if (l.kind === 'continent') {
+        l.el.classList.toggle('zoomed-in', zoomedIn)
+        l.el.classList.toggle('dim', Boolean(lensed && l.continent && !lensed.has(l.continent.id)))
+      }
       l.el.classList.toggle('selected', sel)
       l.el.tabIndex = -1
       if (!want) continue
@@ -3307,6 +3398,15 @@ export class MapPage {
     // Focus inside the tap that opened search, so a phone raises its keyboard.
     this.searchInput.focus()
     this.updateSearch(this.searchInput.value)
+    this.fitSearchToKeyboard()
+  }
+
+  /** Search's results end above a phone's keyboard; the map under them stays where it is. */
+  private readonly fitSearchToKeyboard = (): void => {
+    const vv = window.visualViewport
+    if (!vv || !this.searchOpen) return
+    const top = this.searchList.getBoundingClientRect().top
+    this.searchModal.style.setProperty('--search-room', `${Math.max(120, Math.round(vv.offsetTop + vv.height - top - 12))}px`)
   }
 
   private closeSearch(): void {
@@ -3326,6 +3426,7 @@ export class MapPage {
     if (this.pinGroup) this.pinGroup.visible = false
     if (this.surface.isOpen) this.surface.close()
     this.rdBody.replaceChildren()
+    this.syncCrumbs()
   }
 
   /** The thread page of `fiber` as a link from the map. */
@@ -3572,6 +3673,7 @@ export class MapPage {
 
     this.renderSelection()
     this.surface.open(this.surface.isOpen && this.surface.detent !== 'full' ? this.surface.detent : 'peek')
+    this.syncCrumbs()
   }
 
   /** Temper or discard a thread in review from the surface, one verdict at a time. */
@@ -3663,18 +3765,36 @@ export class MapPage {
     return tileHit
   }
 
-  /** Town roofs on screen, for the picker. */
-  private cityPoints(): { p: Point; item: PlacedCity }[] {
+  /** Town buildings on screen, for the picker: each one's middle, and how far it reaches. */
+  private cityPoints(): CityPoint<PlacedCity>[] {
     if (!this.atlas || !this.camera) return []
     const { w, h } = this.vp()
     const v = new THREE.Vector3()
-    const out: { p: Point; item: PlacedCity }[] = []
+    const r = BUILDING_HALF_WIDTH / this.view.upp
+    const out: CityPoint<PlacedCity>[] = []
     for (const n of this.atlas.fibers) {
-      v.set(n.x, n.elevation + 0.6, n.z).project(this.camera)
+      v.set(n.x, (n.elevation + this.roofOf(n)) / 2, n.z).project(this.camera)
       if (v.z < -1 || v.z > 1) continue
-      out.push({ p: { x: ((v.x + 1) / 2) * w, y: ((1 - v.y) / 2) * h }, item: n })
+      out.push({ p: { x: ((v.x + 1) / 2) * w, y: ((1 - v.y) / 2) * h }, r, item: n })
     }
     return out
+  }
+
+  /** What a press at `p` lands on: a label, a town, the land (a continent at world zoom, else a district), or the sea. */
+  private pickTarget(
+    p: Point,
+    kind: PointerKind,
+  ): { label: LabelEntry } | { item: PinSelectionItem; how: 'ensure'; at?: { x: number; y: number; z: number } } | null {
+    const tier = renderTier(this.view.upp)
+    const picked = pickAt<LabelEntry | PlacedCity>(p, kind, this.placedLabels, this.cityPoints(), tier)
+    if (picked && 'kind' in picked && 'el' in picked) return { label: picked }
+    if (picked) return { item: picked as PlacedCity, how: 'ensure' }
+    const res = this.hitAt(p, tier === 0 ? 0 : 1)
+    if (!res) return null
+    const at = { x: res.point.x, y: res.point.y, z: res.point.z }
+    if (!res.owner.isTile && tier > 0) return { item: res.owner, how: 'ensure' }
+    const item = tier === 0 ? this.continentSelection(res.owner.continent) : this.districtSelection(res.owner.id)
+    return { item: item ?? res.owner, how: 'ensure', at }
   }
 
   /** A tap on the map: a label, a town, the land under it, or the sea. */
@@ -3691,52 +3811,34 @@ export class MapPage {
       this.surface.setDetent('peek')
       return
     }
-    const tier = renderTier(this.view.upp)
-    const picked = pickAt<LabelEntry | PlacedCity>(p, kind, this.placedLabels, this.cityPoints(), tier)
-    if (picked && 'kind' in picked && 'el' in picked) {
-      this.selectLabel(picked)
-      return
-    }
-    if (picked) {
-      this.select(picked as PlacedCity, 'ensure')
-      return
-    }
-    const res = this.hitAt(p, tier === 0 ? 0 : 1)
-    if (!res) {
-      this.clearPin()
-      return
-    }
-    const at = { x: res.point.x, y: res.point.y, z: res.point.z }
-    if (!res.owner.isTile) {
-      if (tier > 0) this.select(res.owner, 'ensure')
-      else {
-        const c = this.continentSelection(res.owner.continent)
-        if (c) this.select(c, 'ensure', at)
-      }
-      return
-    }
-    const item = tier === 0 ? this.continentSelection(res.owner.continent) : this.districtSelection(res.owner.id)
-    this.select(item ?? res.owner, 'ensure', at)
+    const target = this.pickTarget(p, kind)
+    if (!target) this.clearPin()
+    else if ('label' in target) this.selectLabel(target.label)
+    else this.select(target.item, target.how, target.at)
   }
 
+  /** A mouse at rest names what a click there would select, unless a label already does. */
   private onHover(p: Point): void {
     if (!this.renderer) return
-    const n = this.hitAt(p, this.lodTier)?.owner || null
-    this.renderer.domElement.style.cursor = n ? 'pointer' : 'grab'
-    this.tooltipEl.style.display = n ? 'block' : 'none'
-    if (!n) return
+    const target = this.pickTarget(p, 'mouse')
+    this.renderer.domElement.style.cursor = target ? 'pointer' : 'grab'
+    const item = target && 'item' in target ? target.item : null
+    this.tooltipEl.style.display = item ? 'block' : 'none'
+    if (!item) return
     this.tooltipEl.replaceChildren()
     const row = document.createElement('div')
     row.className = 'tt-row'
     const title = document.createElement('strong')
     const sub = document.createElement('small')
-    if (!n.isTile) {
-      const hostName = n.origin || n.host
-      title.textContent = n.name
-      sub.textContent = [stateWord(n), hostName].filter(Boolean).join(' · ')
+    if (item.isContinent) {
+      title.textContent = item.name
+      sub.textContent = [`${formatCount(item.total)} fibers`, item.cities ? `${item.cities} threads` : ''].filter(Boolean).join(' · ')
+    } else if (item.isTile) {
+      title.textContent = `${item.continentName} › ${item.areaName}`
+      sub.textContent = `${formatCount(item.mass || 0)} fibers`
     } else {
-      title.textContent = `${n.continentName} › ${n.areaName}`
-      sub.textContent = `${formatCount(n.mass || 0)} fibers`
+      title.textContent = item.name
+      sub.textContent = [stateWord(item), item.origin || item.host].filter(Boolean).join(' · ')
     }
     row.append(title, sub)
     this.tooltipEl.append(row)
@@ -3789,6 +3891,7 @@ export class MapPage {
       e => {
         e.preventDefault()
         this.flight = null
+        this.tooltipEl.style.display = 'none'
         const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? this.vp().h : 1
         this.dispatch({ type: 'wheel', p: this.canvasPoint(e), dy: e.deltaY * unit, ctrl: e.ctrlKey, t: e.timeStamp })
       },

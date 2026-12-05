@@ -261,6 +261,10 @@ html.map-page body {
   color: var(--map-muted);
 }
 
+.pg-map .map-search-close .word {
+  display: none;
+}
+
 .pg-map .map-search-close:hover {
   background: var(--map-ink);
   color: var(--map-paper);
@@ -385,6 +389,11 @@ html.map-page body {
   background: color-mix(in srgb, var(--map-paper) 78%, transparent);
   border-color: color-mix(in srgb, var(--map-ink) 14%, transparent);
   box-shadow: none;
+}
+
+/* A lens that finds nothing on a continent quiets its name. */
+.pg-map .continent-label.dim {
+  opacity: 0.45;
 }
 
 .pg-map .continent-label.zoomed-in {
@@ -532,13 +541,6 @@ html.map-page body {
 .pg-map .node-label.ask {
   border-color: color-mix(in srgb, var(--map-gold) 72%, var(--map-line));
   box-shadow: 0 2px 9px #0f242c24;
-}
-
-.pg-map .continent-label.selected,
-.pg-map .area-label.selected,
-.pg-map .node-label.selected {
-  border-color: var(--map-gold);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--map-gold) 40%, transparent);
 }
 
 .pg-map .continent-label:focus-visible,
@@ -1011,6 +1013,14 @@ html.map-page body {
   background: var(--map-gold);
 }
 
+/* The selection's label, by day and by night. */
+.pg-map .continent-label.selected,
+.pg-map .area-label.selected,
+.pg-map .node-label.selected {
+  border-color: var(--map-gold);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--map-gold) 40%, transparent);
+}
+
 /* ── Chrome ───────────────────────────────────────────────────────────────── */
 
 /* The top bar passes taps between its pills through to the map. */
@@ -1025,7 +1035,7 @@ html.map-page body {
   gap: 8px;
   padding: calc(env(safe-area-inset-top, 0px) + 12px) calc(env(safe-area-inset-right, 0px) + 12px) 0 calc(env(safe-area-inset-left, 0px) + 12px);
   pointer-events: none;
-  z-index: 20;
+  z-index: 21;
 }
 
 .pg-map .map-top > * {
@@ -1065,7 +1075,7 @@ html.map-page body {
 
 .pg-map .map-crumb.here {
   font-weight: 600;
-  flex-shrink: 1;
+  flex-shrink: 0;
 }
 
 .pg-map .map-crumb.world {
@@ -1322,7 +1332,8 @@ html.map-page body {
   font-size: var(--type-note);
   font-variant-caps: all-small-caps;
   letter-spacing: var(--track-kicker);
-  color: var(--map-muted);
+  color: color-mix(in srgb, var(--map-ink) 72%, transparent);
+  text-shadow: 0 0 2px var(--map-paper), 0 0 8px var(--map-paper);
   padding: 0 6px;
 }
 
@@ -1377,24 +1388,26 @@ html.map-page body {
 }
 
 .pg-map .ms-head {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
+  position: relative;
   flex-shrink: 0;
-  padding: 14px 10px 12px 20px;
+  padding: 14px 20px 12px;
   border-bottom: 1px solid var(--map-line);
 }
 
 .pg-map .ms-header {
-  flex: 1;
   min-width: 0;
 }
 
+.pg-map .ms-header .rd-title-row {
+  padding-right: 40px;
+}
+
 .pg-map .ms-close {
-  flex-shrink: 0;
+  position: absolute;
+  top: 6px;
+  right: 8px;
   width: 44px;
   height: 44px;
-  margin: -8px 0 -8px 0;
   border-radius: 22px;
   font-size: var(--type-title);
   line-height: var(--leading-solid);
@@ -1445,6 +1458,10 @@ html.map-page body {
   touch-action: none;
 }
 
+.pg-map .map-surface.sheet .ms-close {
+  top: 0;
+}
+
 /* The chips give way to an open sheet; a held lens stays applied. */
 .pg-map[data-sheet='peek'] .map-lenses,
 .pg-map[data-sheet='full'] .map-lenses {
@@ -1481,7 +1498,28 @@ html.map-page body {
     min-width: 44px;
   }
 
-  .pg-map .map-search-btn kbd {
+  .pg-map .map-search-btn kbd,
+  .pg-map .map-search-close .key {
+    display: none;
+  }
+
+  .pg-map .map-search-close {
+    min-height: 44px;
+    padding: 0 12px;
+    border: 0;
+    font: 600 var(--type-note)/var(--leading-solid) var(--font-serif);
+    color: var(--map-ink);
+  }
+
+  .pg-map .map-search-close .word {
+    display: inline;
+  }
+}
+
+/* A phone's top bar: Search is its glass, and the breadcrumb starts at ⌂. */
+@media (max-width: 479px) {
+  .pg-map .map-search-word,
+  .pg-map .map-crumb.world:not(.here) .map-crumb-text {
     display: none;
   }
 }
@@ -1517,7 +1555,7 @@ html.map-page body {
   }
 
   .pg-map .map-search-results {
-    max-height: 60dvh;
+    max-height: min(60dvh, var(--search-room, 60dvh));
     touch-action: pan-y;
     overscroll-behavior: contain;
   }

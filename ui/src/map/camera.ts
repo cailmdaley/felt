@@ -79,6 +79,16 @@ export function clampUpp(upp: number, uppMax: number): number {
   return Math.min(Math.max(upp, UPP_MIN), Math.max(UPP_MIN, uppMax))
 }
 
+/**
+ * The ground point that lands on the screen where the raised point (x, y, z)
+ * does: a height y looks like ground y·z/y_dir nearer the camera's top edge.
+ * Towns, roofs and labels stand above the ground, so a fit or a pan that must
+ * show them frames these points.
+ */
+export function groundOf(x: number, y: number, z: number): Ground {
+  return { x, z: z - (y * VIEW_DIRECTION.z) / VIEW_DIRECTION.y }
+}
+
 export function screenToGround(v: View, vp: Viewport, p: Point): Ground {
   return { x: v.cx + v.upp * (p.x - vp.w / 2), z: v.cz + v.upp * K * (p.y - vp.h / 2) }
 }
