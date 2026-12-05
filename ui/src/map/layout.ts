@@ -137,7 +137,7 @@ const cmpNum = (a: number, b: number): number => (a < b ? -1 : a > b ? 1 : 0)
 function sortEldest<T extends { uid?: string; id: string; createdAt?: string }>(items: readonly T[]): T[] {
   if (items.length <= 1) return items.slice()
   const keyed = items.map(item => ({ item, b: birth(item), k: String(item.uid || item.id) }))
-  keyed.sort((a, b) => cmpNum(a.b, b.b) || a.k.localeCompare(b.k))
+  keyed.sort((a, b) => cmpNum(a.b, b.b) || cmp(a.k, b.k))
   return keyed.map(x => x.item)
 }
 const add = (a: Axial, b: Axial): Axial => ({ q: a.q + b.q, r: a.r + b.r })
@@ -629,7 +629,7 @@ function shapeContinent(
           const dz = pts[j].z - pts[i].z
           const d = Math.hypot(dx, dz)
           if (d >= TOWN_GAP) continue
-          const a = d > 1e-9 ? Math.atan2(dz, dx) : 2 * Math.PI * hashUid(`apart:${members[i].id}:${members[j].id}`)
+          const a = d > 1e-9 ? Math.atan2(dz, dx) : 2 * Math.PI * hashUid(`apart:${members[i].uid || members[i].id}:${members[j].uid || members[j].id}`)
           const push = (TOWN_GAP - d) / 2
           pts[i] = { x: pts[i].x - Math.cos(a) * push, z: pts[i].z - Math.sin(a) * push }
           pts[j] = { x: pts[j].x + Math.cos(a) * push, z: pts[j].z + Math.sin(a) * push }
@@ -1166,9 +1166,13 @@ export function layout(
     const inCont = new Set(inputs.map(a => a.id))
     const pairs = areaLinks
       .filter(l => inCont.has(l.a) && inCont.has(l.b))
-      .map(l => ({ ...l, a: regionFor(l.a), b: regionFor(l.b) }))
+      .map(l => {
+        const ra = regionFor(l.a)
+        const rb = regionFor(l.b)
+        return cmp(ra, rb) <= 0 ? { ...l, a: ra, b: rb } : { ...l, a: rb, b: ra }
+      })
       .filter(l => l.a !== l.b && stats.has(l.a) && stats.has(l.b))
-      .sort((x, y) => y.w - x.w || cmp(x.a + x.b, y.a + y.b))
+      .sort((x, y) => y.w - x.w || cmp(pairKey(x.a, x.b), pairKey(y.a, y.b)))
     const seen = new Set<string>()
     const chosen: Array<[RegionStats, RegionStats, number]> = []
     for (const l of pairs) {
@@ -1314,7 +1318,10 @@ export function layout(
 
     const elevationAt = (p: WorldXZ): number => fineHeight.get(key(parent(unworld(p, L3)))) ?? 0.5
     const seatCentre = shape.regions.get(c.id)!.centre
-    const areas: PlacedArea[] = inputs.map(a => {
+    const areas: PlacedArea[] = inputs
+      .slice()
+      .sort((a, b) => cmp(a.id, b.id))
+      .map(a => {
       const r = a.id !== c.id ? shape.regions.get(a.id) : undefined
       const at = r?.centre ?? seatCentre
       return {
@@ -1415,9 +1422,10 @@ export function layout(
   const DASH_CYCLE = 1.8
   const HALF_STEP = DASH_CYCLE / 2
   const lanes: SeaLane[] = []
-  const crossOceanLinks = [...domain]
+  const crossOceanLinks = domain
     .filter(l => !isthmusPairSet.has(pairKey(l.a, l.b)) && l.w >= 2)
-    .sort((a, b) => b.w - a.w || cmp(a.a + a.b, b.a + b.b))
+    .map(l => (cmp(l.a, l.b) <= 0 ? l : { ...l, a: l.b, b: l.a }))
+    .sort((a, b) => b.w - a.w || cmp(pairKey(a.a, a.b), pairKey(b.a, b.b)))
     .slice(0, laneCount)
 
   for (const l of crossOceanLinks) {
@@ -1483,7 +1491,7 @@ export function layout(
       return { totalLen, stepLen, points, seaCount, landHits, score }
     }
 
-    const pref = hash(l.a + l.b) > 0.5 ? 1 : -1
+    const pref = hash(pairKey(l.a, l.b)) > 0.5 ? 1 : -1
     let best: ReturnType<typeof sampleArc> | null = null
     for (let ia = 0; ia < topA.length; ia += 3) {
       for (let ib = 0; ib < topB.length; ib += 3) {
