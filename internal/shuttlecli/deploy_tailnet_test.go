@@ -205,7 +205,9 @@ func TestDeployTailnetDialsLocalAPISocket(t *testing.T) {
 	f.git(t, f.repo, "commit", "-m", "routes")
 	f.git(t, f.repo, "push")
 	f.sha = f.git(t, f.repo, "rev-parse", "HEAD")
-	sock := filepath.Join(t.TempDir(), "tailscaled.sock")
+	// macOS caps a socket path at 104 bytes, which t.TempDir() under
+	// /var/folders exceeds.
+	sock := filepath.Join(shortSocketDir(t), "tailscaled.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
