@@ -2158,7 +2158,10 @@ export class MapPage {
     const sharedGeos = new Set<THREE.BufferGeometry>(Object.values(this.geos ?? {}))
     for (const group of this.retired.splice(0)) {
       group.traverse(o => {
-        if (o instanceof THREE.InstancedMesh) o.dispose()
+        if (o instanceof THREE.InstancedMesh) {
+          o.dispose()
+          o.userData.batch = null
+        }
         const meshObj = o as { material?: THREE.Material | THREE.Material[]; geometry?: THREE.BufferGeometry }
         if (meshObj.material) {
           if (Array.isArray(meshObj.material)) meshObj.material.forEach(m => m.dispose())
@@ -2281,12 +2284,12 @@ export class MapPage {
     return stamped
   }
 
-  /** Puts a stamp's items into the stage's batches. */
+  /** Puts copies of a stamp's items into the stage's batches, so the stamp holds no mesh they are drawn in. */
   private pour(stamp: Map<string, BatchGroup>): void {
     for (const [k, g] of stamp) {
       let group = this.batches.get(k)
       if (!group) this.batches.set(k, (group = { ...g, items: [] }))
-      group.items.push(...g.items)
+      for (const item of g.items) group.items.push({ ...item })
     }
   }
 
