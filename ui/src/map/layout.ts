@@ -276,10 +276,12 @@ function placeProjects(projects: WorkingContinent[], links: GraphLink[]): Axial[
 
   const fx = new Float64Array(n)
   const fz = new Float64Array(n)
+  const stiff = new Float64Array(n)
   for (let it = 0; it < 1400; it++) {
     const cool = it < 1000 ? 1 : Math.max(0, (1400 - it) / 400)
     fx.fill(0)
     fz.fill(0)
+    stiff.fill(0)
     for (let i = 0; i < n; i++) {
       for (let j = i + 1; j < n; j++) {
         const dx = P[j].x - P[i].x
@@ -289,31 +291,34 @@ function placeProjects(projects: WorkingContinent[], links: GraphLink[]): Axial[
         const ux = dx / d
         const uz = dz / d
         let f = 0
+        let kst = 0
         if (d < w) {
-          f = -(w - d) * 0.25 * cool
+          kst = 0.25 * cool
+          f = -(w - d) * kst
         } else {
           const k = pull[i * n + j]
           const sameSea = sameSeaOf(i, j)
           const linkPull = sameSea ? Math.max(k, 0.25) : k * 0.35
-          f = (0.11 * linkPull * (d - w) - (1 - linkPull) * Math.min(0.8, 10 / (d * d))) * cool
+          kst = 0.11 * linkPull * cool
+          f = kst * (d - w) - (1 - linkPull) * Math.min(0.8, 10 / (d * d)) * cool
         }
         fx[i] += ux * f
         fz[i] += uz * f
         fx[j] -= ux * f
         fz[j] -= uz * f
+        stiff[i] += kst
+        stiff[j] += kst
       }
     }
     for (let i = 0; i < n; i++) {
-      P[i].x += fx[i]
-      P[i].z += fz[i]
       const anc = projects[i].anchor
-      if (anc) {
-        P[i].x += (anc.x - P[i].x) * 0.045 * cool
-        P[i].z += (anc.z - P[i].z) * 0.045 * cool
-      } else {
-        P[i].x *= 1 - 0.006 * cool
-        P[i].z *= 1 - 0.006 * cool
-      }
+      const kt = (anc ? 0.045 : 0.006) * cool
+      const tx = anc ? (anc.x - P[i].x) * kt : -P[i].x * kt
+      const tz = anc ? (anc.z - P[i].z) * kt : -P[i].z * kt
+      // Bound each node's Jacobi step by 2·Σk_ij + k_tether so the iteration stays contractive on dense graphs.
+      const step = 1 / Math.max(1, 2 * stiff[i] + kt)
+      P[i].x += (fx[i] + tx) * step
+      P[i].z += (fz[i] + tz) * step
     }
   }
   return P.map(p => round({ q: (Math.sqrt(3) / 3) * p.x - p.z / 3, r: (2 / 3) * p.z }))

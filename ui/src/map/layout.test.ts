@@ -287,6 +287,34 @@ describe('map layout geometry & determinism', () => {
     const atlasCont = contMap.get('atlas')!
     expect(() => layout(withConfig, { pins: { beacon: { q: atlasCont.q, r: atlasCont.r } } })).toThrow(/Ocean buffer/)
   })
+
+  it('keeps dense same-sea spring graphs finite and bounded', () => {
+    const continents = Array.from({ length: 32 }, (_, i) => ({
+      id: `p${String(i).padStart(2, '0')}`,
+      uid: `01ARZ3NDEKTSV4RRFFQ69G${String(i).padStart(4, '0')}`,
+      bornAt: new Date(Date.UTC(2025, 0, 1) + i * 86_400_000).toISOString(),
+      name: `P${i}`,
+      kind: 'project',
+      total: 100,
+      cities: 0,
+    }))
+    const seas = Object.fromEntries(continents.map(c => [c.id, 'science']))
+    for (const w of [300, 10_000]) {
+      const domainLinks: Array<{ a: string; b: string; w: number }> = []
+      for (let i = 0; i < continents.length; i++) {
+        for (let j = i + 1; j < continents.length; j++) {
+          domainLinks.push({ a: continents[i].id, b: continents[j].id, w })
+        }
+      }
+      const atlas = layout({ continents, areas: [], areaLinks: [], domainLinks, cities: [], mapConfig: { seas } })
+      expect(atlas.continents).toHaveLength(32)
+      for (const c of atlas.continents) {
+        expect(Number.isFinite(c.q) && Number.isFinite(c.r), `${c.id} w=${w}`).toBe(true)
+        expect(Number.isFinite(c.x) && Number.isFinite(c.z), `${c.id} w=${w}`).toBe(true)
+        expect(Math.max(Math.abs(c.q), Math.abs(c.r)), `${c.id} w=${w}`).toBeLessThanOrEqual(80)
+      }
+    }
+  })
 })
 
 describe('the world is built from structure alone', () => {
