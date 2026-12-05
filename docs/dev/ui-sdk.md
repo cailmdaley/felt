@@ -26,6 +26,10 @@ The board owns actions, presentation, the gestures that ask for a popup, and its
 | The console above a phone's on-screen keyboard | `board/workspace/Dock.ts` | core `bindAvoidKeyboard` |
 | Form dialog, parent picker, tag chips | `forms/AppDialog.tsx`, `forms/StashForm.tsx` | `@ui-sdk/react` dialog, autocomplete, combobox |
 | The primitives' action menu, lifecycle verbs and composer modes | `sdk/primitives/actionMenu.ts`, `lifecycleBar.ts`, `composer.ts` | `@ui-sdk/web/menu`, `toolbar`, `segmented-control` |
+| Fleet Map options popover (lighting, hosts, terrain) and terrain tuning disclosure | `map/MapHud.ts` | `@ui-sdk/web/popover`, `collapsible` |
+| Fleet Map Lighting mode | `map/MapHud.ts` | `@ui-sdk/web/segmented-control` |
+| Fleet Map lens bar and host toggles | `map/MapHud.ts` | `@ui-sdk/web/toolbar`, `toggle` |
+| Fleet Map Search and options button tooltips | `map/MapHud.ts` | `@ui-sdk/web/tooltip` |
 
 These stay the board's own, each for a reason that still holds:
 
@@ -36,6 +40,7 @@ These stay the board's own, each for a reason that still holds:
 - Regions that are visible text as well as live regions (Dock save status, receipts, the aim readout) stay in place.
 - Focus across a poll repaint is restored by identity (`DeskKeyboard.focusedRow()` and `refocus()`): renderers that rebuild with `innerHTML` have no per-row bindings for `createFocusRecovery`.
 - Native radios in a `radiogroup` (the forms' kind control, the settings fieldsets) already have arrow keys and one tab stop.
+- The Fleet Map's 3D labels (`pages/MapPage.ts`), canvas pointer/touch gestures (`map/gestures.ts`), and selection sheet drag detents (`map/SelectionSurface.ts`) stay the map's own: labels project from Three.js world coordinates and are hit-tested against terrain by `pickAt`, gestures feed an orthographic camera reducer directly, and the sheet's peek/full detents keep the live map interactive above it. The map's canvas hover readout and `/` atlas search dialog likewise follow camera coordinates and custom atlas ranking.
 
 ## Choose the smallest fit
 

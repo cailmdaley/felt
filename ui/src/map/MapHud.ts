@@ -1,7 +1,14 @@
 // The Fleet Map's chrome: a breadcrumb naming the place at the centre of the
-// map, Search, a ⋯ menu (lighting, hosts, terrain tuning), and the lens chips
-// along the bottom. The page owns the state; the HUD draws it and reports taps.
+// map, Search, a ⋯ popover (lighting, hosts, terrain tuning), and the lens
+// toolbar along the bottom. The page owns the state; the HUD draws it and
+// reports interactions.
 
+import '@ui-sdk/web/collapsible'
+import '@ui-sdk/web/popover'
+import '@ui-sdk/web/segmented-control'
+import '@ui-sdk/web/toggle'
+import '@ui-sdk/web/toolbar'
+import '@ui-sdk/web/tooltip'
 import type { LensState, LightingMode } from './types.js'
 
 export interface HudHooks {
@@ -13,7 +20,7 @@ export interface HudHooks {
   onHold(lens: LensState): void
   /** A hover or focus previews a lens; null ends the preview. */
   onPreview(lens: LensState | null): void
-  /** The ⋯ menu or its terrain panel opened or closed. */
+  /** The ⋯ popover or its terrain panel opened or closed. */
   onMenuChange(): void
 }
 
@@ -22,26 +29,52 @@ export const lensKey = (lens: LensState | null): string => (lens ? `${lens.type}
 
 const canHover = (): boolean => typeof matchMedia === 'function' && matchMedia('(hover: hover)').matches
 
+interface LensEntry {
+  toggle: HTMLElementTagNameMap['ui-toggle']
+  button: HTMLButtonElement
+}
+
+function withTooltip(button: HTMLButtonElement, text: string): HTMLElementTagNameMap['ui-tooltip'] {
+  const tip = document.createElement('ui-tooltip')
+  tip.setAttribute('type', 'description')
+  const trigger = document.createElement('ui-tooltip-trigger')
+  trigger.append(button)
+  const content = document.createElement('ui-tooltip-content')
+  content.className = 'map-tip'
+  content.setAttribute('side', 'bottom')
+  content.setAttribute('align', 'end')
+  content.setAttribute('side-offset', '8')
+  content.textContent = text
+  tip.append(trigger, content)
+  return tip
+}
+
 export class MapHud {
   /** The top bar: breadcrumb at the left, Search and ⋯ at the right. */
   readonly top = document.createElement('nav')
-  /** The lens chips along the bottom. */
-  readonly chips = document.createElement('div')
+  /** The lens toolbar along the bottom. */
+  readonly chips = document.createElement('ui-toolbar')
+  /** The ⋯ options popover content, for label avoidance measurement. */
+  readonly menu = document.createElement('ui-popover-content')
   /** Where the page puts its terrain tuning panel. */
-  readonly terrainSlot = document.createElement('div')
+  readonly terrainSlot = document.createElement('ui-collapsible-panel')
   private readonly crumbs = document.createElement('div')
   private readonly searchBtn = document.createElement('button')
-  private readonly menuWrap = document.createElement('div')
+  private readonly popover = document.createElement('ui-popover')
   private readonly menuBtn = document.createElement('button')
-  private readonly menu = document.createElement('div')
-  private readonly lightButtons = new Map<LightingMode, HTMLButtonElement>()
+  private readonly lightingControl = document.createElement('ui-segmented-control')
   private readonly hostsSection = document.createElement('section')
   private readonly hostList = document.createElement('div')
+  private readonly terrainCollapsible = document.createElement('ui-collapsible')
   private readonly terrainToggle = document.createElement('button')
+  private readonly chipToggles = new Map<string, LensEntry>()
+  private readonly hostToggles = new Map<string, LensEntry>()
   private readonly hooks: HudHooks
   private crumbKey = ''
   private hostsKey = ''
   private chipKey = ''
+  private lastShown: LensState | null = null
+  private lastHeld: LensState | null = null
 
   constructor(hooks: HudHooks) {
     this.hooks = hooks
@@ -53,7 +86,6 @@ export class MapHud {
     right.className = 'map-top-right'
     this.searchBtn.type = 'button'
     this.searchBtn.className = 'map-pill map-search-btn'
-    this.searchBtn.title = 'Search continents, districts and threads (/)'
     const glass = document.createElement('span')
     glass.className = 'map-search-glass'
     glass.setAttribute('aria-hidden', 'true')
@@ -66,22 +98,39 @@ export class MapHud {
     this.searchBtn.setAttribute('aria-label', 'Search')
     this.searchBtn.append(glass, word, kbd)
     this.searchBtn.onclick = () => this.hooks.onSearch()
+    const searchTip = withTooltip(this.searchBtn, 'Search continents, districts and threads (/)')
 
-    this.menuWrap.className = 'map-menu-wrap'
+    this.popover.setAttribute('modal', 'false')
     this.menuBtn.type = 'button'
     this.menuBtn.className = 'map-pill map-menu-btn'
-    this.menuBtn.title = 'Lighting, hosts and terrain'
     this.menuBtn.setAttribute('aria-label', 'Map options')
-    this.menuBtn.setAttribute('aria-haspopup', 'true')
-    this.menuBtn.setAttribute('aria-expanded', 'false')
     this.menuBtn.textContent = '⋯'
-    this.menuBtn.onclick = () => this.setMenu(!this.menuOpen, false)
+    const popTrigger = document.createElement('ui-popover-trigger')
+    popTrigger.append(this.menuBtn)
+    const menuTip = document.createElement('ui-tooltip')
+    menuTip.setAttribute('type', 'description')
+    const menuTipTrigger = document.createElement('ui-tooltip-trigger')
+    menuTipTrigger.append(popTrigger)
+    const menuTipContent = document.createElement('ui-tooltip-content')
+    menuTipContent.className = 'map-tip'
+    menuTipContent.setAttribute('side', 'bottom')
+    menuTipContent.setAttribute('align', 'end')
+    menuTipContent.setAttribute('side-offset', '8')
+    menuTipContent.textContent = 'Lighting, hosts and terrain'
+    menuTip.append(menuTipTrigger, menuTipContent)
+
     this.menu.className = 'map-menu'
-    this.menu.setAttribute('role', 'dialog')
     this.menu.setAttribute('aria-label', 'Map options')
+    this.menu.setAttribute('side', 'bottom')
+    this.menu.setAttribute('align', 'end')
+    this.menu.setAttribute('side-offset', '8')
+    this.menu.setAttribute('collision-padding', '12')
     this.buildMenu()
-    this.menuWrap.append(this.menuBtn, this.menu)
-    right.append(this.searchBtn, this.menuWrap)
+    this.popover.append(menuTip, this.menu)
+    this.popover.addEventListener('openchange', () => this.hooks.onMenuChange())
+    this.popover.addEventListener('openchangecomplete', () => this.hooks.onMenuChange())
+
+    right.append(searchTip, this.popover)
     this.top.append(this.crumbs, right)
 
     this.chips.className = 'map-lenses'
@@ -90,24 +139,30 @@ export class MapHud {
   }
 
   get menuOpen(): boolean {
-    return this.menuWrap.classList.contains('open')
+    return this.popover.open
   }
 
   get terrainOpen(): boolean {
-    return this.menuOpen && this.menu.classList.contains('terrain')
-  }
-
-  /** Whether `node` belongs to the ⋯ menu or its button. */
-  containsMenu(node: Node): boolean {
-    return this.menuWrap.contains(node)
+    return this.menuOpen && this.terrainCollapsible.open
   }
 
   setMenu(open: boolean, terrain: boolean): void {
     const wasOpen = this.menuOpen
     const wasTerrain = this.terrainOpen
-    this.menuWrap.classList.toggle('open', open)
-    this.menuBtn.setAttribute('aria-expanded', String(open))
-    if (open) this.setTerrainExpanded(terrain || this.menu.classList.contains('terrain'), false)
+    if (open) {
+      if (terrain) this.terrainCollapsible.open = true
+      if (!wasOpen) {
+        if (this.popover.isConnected) {
+          this.menuBtn.focus({ preventScroll: true })
+          void this.popover.api.open()
+        } else {
+          this.popover.open = true
+        }
+      }
+    } else if (wasOpen) {
+      if (this.popover.isConnected) this.popover.api.close()
+      else this.popover.open = false
+    }
     if (this.menuOpen !== wasOpen || this.terrainOpen !== wasTerrain) this.hooks.onMenuChange()
   }
 
@@ -155,10 +210,7 @@ export class MapHud {
   }
 
   setLighting(mode: LightingMode): void {
-    for (const [m, b] of this.lightButtons) {
-      b.classList.toggle('selected', m === mode)
-      b.setAttribute('aria-pressed', String(m === mode))
-    }
+    this.lightingControl.value = mode
   }
 
   /** Redraw the chips: Working, Asking n, In review n, Resting, Tapestry, and Shared when any territory is. */
@@ -166,6 +218,7 @@ export class MapHud {
     const key = `${counts.ask}/${counts.review}/${shared}`
     if (key === this.chipKey) return
     this.chipKey = key
+    this.chipToggles.clear()
     this.chips.replaceChildren()
     const caption = document.createElement('span')
     caption.className = 'map-lens-caption'
@@ -180,25 +233,27 @@ export class MapHud {
     ]
     if (shared) items.push(['❖', 'Shared', { type: 'shared', value: 'shared' }])
     for (const [icon, label, lens] of items) {
-      const b = this.lensButton(lens)
-      b.className = 'map-chip'
+      const entry = this.lensToggle(lens, 'map-chip')
       const mark = document.createElement('b')
       mark.setAttribute('aria-hidden', 'true')
       mark.textContent = icon
-      b.append(mark, document.createTextNode(label))
-      this.chips.append(b)
+      entry.button.append(mark, document.createTextNode(label))
+      this.chipToggles.set(lensKey(lens), entry)
+      this.chips.append(entry.toggle)
     }
+    this.showLens(this.lastShown, this.lastHeld)
   }
 
   setHosts(hosts: string[], color: (host: string) => string): void {
     const key = hosts.join('\0')
     if (key === this.hostsKey) return
     this.hostsKey = key
+    this.hostToggles.clear()
     this.hostList.replaceChildren()
     this.hostsSection.hidden = hosts.length === 0
     for (const h of hosts) {
-      const b = this.lensButton({ type: 'host', value: h })
-      b.className = 'map-host'
+      const lens: LensState = { type: 'host', value: h }
+      const entry = this.lensToggle(lens, 'map-host')
       const dot = document.createElement('span')
       dot.className = 'map-host-dot'
       dot.style.background = color(h)
@@ -209,32 +264,42 @@ export class MapHud {
       check.className = 'map-host-check'
       check.setAttribute('aria-hidden', 'true')
       check.textContent = '✓'
-      b.append(dot, name, check)
-      this.hostList.append(b)
+      entry.button.append(dot, name, check)
+      this.hostToggles.set(lensKey(lens), entry)
+      this.hostList.append(entry.toggle)
     }
+    this.showLens(this.lastShown, this.lastHeld)
   }
 
   /** Mark the lens shown and the lens held on every chip and host. */
   showLens(shown: LensState | null, held: LensState | null): void {
-    for (const b of [...this.chips.querySelectorAll<HTMLElement>('[data-lens]'), ...this.hostList.querySelectorAll<HTMLElement>('[data-lens]')]) {
-      b.classList.toggle('selected', b.dataset.lens === lensKey(shown))
-      b.setAttribute('aria-pressed', String(b.dataset.lens === lensKey(held)))
+    this.lastShown = shown
+    this.lastHeld = held
+    const shownKey = lensKey(shown)
+    const heldKey = lensKey(held)
+    for (const [key, { toggle, button }] of [...this.chipToggles, ...this.hostToggles]) {
+      button.classList.toggle('selected', key === shownKey)
+      toggle.pressed = key === heldKey
     }
   }
 
-  private lensButton(lens: LensState): HTMLButtonElement {
-    const b = document.createElement('button')
-    b.type = 'button'
-    b.dataset.lens = lensKey(lens)
-    b.setAttribute('aria-pressed', 'false')
-    b.onclick = () => this.hooks.onHold(lens)
-    b.onmouseenter = () => {
+  private lensToggle(lens: LensState, className: string): LensEntry {
+    const toggle = document.createElement('ui-toggle')
+    const key = lensKey(lens)
+    toggle.setAttribute('value', key)
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = className
+    button.dataset.lens = key
+    button.onmouseenter = () => {
       if (canHover()) this.hooks.onPreview(lens)
     }
-    b.onmouseleave = () => {
+    button.onmouseleave = () => {
       if (canHover()) this.hooks.onPreview(null)
     }
-    return b
+    toggle.addEventListener('pressedchange', () => this.hooks.onHold(lens))
+    toggle.append(button)
+    return { toggle, button }
   }
 
   private buildMenu(): void {
@@ -242,24 +307,30 @@ export class MapHud {
     light.className = 'map-menu-section'
     const lightTitle = document.createElement('h3')
     lightTitle.textContent = 'Lighting'
-    const seg = document.createElement('div')
-    seg.className = 'map-segmented'
-    seg.setAttribute('role', 'group')
-    seg.setAttribute('aria-label', 'Lighting')
+    this.lightingControl.className = 'map-segmented'
+    this.lightingControl.setAttribute('aria-label', 'Lighting')
+    this.lightingControl.setAttribute('default-value', 'auto')
     for (const [mode, label] of [
       ['auto', 'Auto'],
       ['day', 'Day'],
       ['night', 'Night'],
     ] as const) {
-      const b = document.createElement('button')
-      b.type = 'button'
-      b.dataset.mode = mode
-      b.textContent = label
-      b.onclick = () => this.hooks.onLighting(mode)
-      this.lightButtons.set(mode, b)
-      seg.append(b)
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.className = 'map-segment'
+      btn.dataset.mode = mode
+      btn.textContent = label
+      const item = document.createElement('ui-segmented-control-item')
+      item.setAttribute('value', mode)
+      item.setAttribute('as-child', '')
+      item.append(btn)
+      this.lightingControl.append(item)
     }
-    light.append(lightTitle, seg)
+    this.lightingControl.addEventListener('valuechange', event => {
+      const mode = event.detail.value as LightingMode | null
+      if (mode) this.hooks.onLighting(mode)
+    })
+    light.append(lightTitle, this.lightingControl)
 
     this.hostsSection.className = 'map-menu-section'
     this.hostsSection.hidden = true
@@ -270,22 +341,19 @@ export class MapHud {
 
     const terrain = document.createElement('section')
     terrain.className = 'map-menu-section'
+    this.terrainCollapsible.className = 'map-terrain-collapsible'
     this.terrainToggle.type = 'button'
     this.terrainToggle.className = 'map-disclosure'
-    this.terrainToggle.setAttribute('aria-expanded', 'false')
     this.terrainToggle.textContent = 'Terrain tuning'
     this.terrainToggle.title = 'Terrain tuning (T)'
-    this.terrainToggle.onclick = () => this.setTerrainExpanded(!this.menu.classList.contains('terrain'))
+    const terrainTrigger = document.createElement('ui-collapsible-trigger')
+    terrainTrigger.append(this.terrainToggle)
     this.terrainSlot.className = 'map-terrain-slot'
-    terrain.append(this.terrainToggle, this.terrainSlot)
+    this.terrainSlot.hidden = true
+    this.terrainCollapsible.append(terrainTrigger, this.terrainSlot)
+    this.terrainCollapsible.addEventListener('openchange', () => this.hooks.onMenuChange())
+    terrain.append(this.terrainCollapsible)
 
     this.menu.append(light, this.hostsSection, terrain)
-  }
-
-  private setTerrainExpanded(open: boolean, notify = true): void {
-    const was = this.menu.classList.contains('terrain')
-    this.menu.classList.toggle('terrain', open)
-    this.terrainToggle.setAttribute('aria-expanded', String(open))
-    if (notify && open !== was) this.hooks.onMenuChange()
   }
 }

@@ -1,0 +1,128 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { settle } from '../board/testFixtures.js'
+import { MapHud, lensKey } from './MapHud.js'
+import type { LensState, LightingMode } from './types.js'
+
+function key(target: Element, k: string): void {
+  target.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }))
+}
+
+describe('MapHud UI SDK controls', () => {
+  afterEach(() => {
+    document.body.replaceChildren()
+  })
+
+  function mountHud() {
+    const onCrumb = vi.fn()
+    const onSearch = vi.fn()
+    const onLighting = vi.fn()
+    let held: LensState | null = null
+    const onHold = vi.fn((lens: LensState) => {
+      held = lensKey(held) === lensKey(lens) ? null : lens
+      hud.showLens(held, held)
+    })
+    const onPreview = vi.fn()
+    const onMenuChange = vi.fn()
+    const hud = new MapHud({ onCrumb, onSearch, onLighting, onHold, onPreview, onMenuChange })
+    hud.setLighting('auto')
+    hud.setChips({ ask: 3, review: 7 }, true)
+    hud.setHosts(['basalt', 'kelvin'], () => '#888')
+    const root = document.createElement('div')
+    root.className = 'pg-map'
+    root.append(hud.top, hud.chips)
+    document.body.append(root)
+    return { hud, root, onLighting, onHold, onMenuChange, getHeld: () => held }
+  }
+
+  it('opens the options popover from its button, moves lighting with arrow keys, and returns focus on Escape', async () => {
+    const { hud, root, onLighting } = mountHud()
+    await settle()
+
+    const opener = root.querySelector<HTMLButtonElement>('button[aria-label="Map options"]')!
+    expect(opener).toBeTruthy()
+    expect(hud.menuOpen).toBe(false)
+
+    opener.focus()
+    opener.click()
+    await settle()
+    expect(hud.menuOpen).toBe(true)
+    expect(opener.getAttribute('aria-expanded')).toBe('true')
+    expect(hud.menu.getAttribute('role')).toBe('dialog')
+
+    const lighting = root.querySelector<HTMLElement>('[role="radiogroup"][aria-label="Lighting"]')!
+    expect(lighting).toBeTruthy()
+    const autoBtn = lighting.querySelector<HTMLButtonElement>('[data-mode="auto"]')!
+    const dayBtn = lighting.querySelector<HTMLButtonElement>('[data-mode="day"]')!
+    const nightBtn = lighting.querySelector<HTMLButtonElement>('[data-mode="night"]')!
+    expect(autoBtn.getAttribute('aria-checked')).toBe('true')
+
+    autoBtn.focus()
+    key(autoBtn, 'ArrowRight')
+    await settle()
+    expect(onLighting).toHaveBeenLastCalledWith('day' satisfies LightingMode)
+    expect(dayBtn.getAttribute('aria-checked')).toBe('true')
+    expect(document.activeElement).toBe(dayBtn)
+
+    key(dayBtn, 'ArrowRight')
+    await settle()
+    expect(onLighting).toHaveBeenLastCalledWith('night' satisfies LightingMode)
+    expect(nightBtn.getAttribute('aria-checked')).toBe('true')
+
+    key(document.activeElement!, 'Escape')
+    await settle()
+    expect(hud.menuOpen).toBe(false)
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it('expands terrain tuning inside the popover and keeps Search and options tooltips wired', async () => {
+    const { hud, root } = mountHud()
+    await settle()
+
+    const tips = [...root.querySelectorAll('[role="tooltip"]')].map(el => el.textContent)
+    expect(tips).toContain('Search continents, districts and threads (/)')
+    expect(tips).toContain('Lighting, hosts and terrain')
+
+    hud.setMenu(true, true)
+    await settle()
+    expect(hud.menuOpen).toBe(true)
+    expect(hud.terrainOpen).toBe(true)
+    expect(hud.terrainSlot.hidden).toBe(false)
+
+    const toggle = root.querySelector<HTMLButtonElement>('.map-disclosure')!
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    toggle.click()
+    await settle()
+    expect(hud.terrainOpen).toBe(false)
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('drives lens chips through an SDK toolbar of toggle buttons and syncs host toggles', async () => {
+    const { hud, root, onHold, getHeld } = mountHud()
+    await settle()
+
+    expect(hud.chips.getAttribute('role')).toBe('toolbar')
+    const working = root.querySelector<HTMLButtonElement>('.map-chip[data-lens="state:working"]')!
+    const asking = root.querySelector<HTMLButtonElement>('.map-chip[data-lens="state:ask"]')!
+    const basalt = root.querySelector<HTMLButtonElement>('.map-host[data-lens="host:basalt"]')!
+
+    working.focus()
+    key(working, 'ArrowRight')
+    await settle()
+    expect(document.activeElement).toBe(asking)
+    expect(onHold).not.toHaveBeenCalled()
+
+    asking.click()
+    await settle()
+    expect(getHeld()).toEqual({ type: 'state', value: 'ask' })
+    expect(asking.getAttribute('aria-pressed')).toBe('true')
+    expect(working.getAttribute('aria-pressed')).toBe('false')
+
+    // Holding a host lens unpresses the bottom lens chip.
+    basalt.click()
+    await settle()
+    expect(getHeld()).toEqual({ type: 'host', value: 'basalt' })
+    expect(basalt.getAttribute('aria-pressed')).toBe('true')
+    expect(asking.getAttribute('aria-pressed')).toBe('false')
+  })
+})

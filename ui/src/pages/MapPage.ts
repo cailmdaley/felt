@@ -900,7 +900,6 @@ export class MapPage {
     window.visualViewport?.removeEventListener('resize', this.fitSearchToKeyboard)
     window.visualViewport?.removeEventListener('scroll', this.fitSearchToKeyboard)
     window.removeEventListener('keydown', this.onWindowKeydown)
-    document.removeEventListener('click', this.onDocumentClick)
     document.removeEventListener('visibilitychange', this.onVisibilityChange)
     this.resizeObserver?.disconnect()
     this.resizeObserver = null
@@ -1139,7 +1138,6 @@ export class MapPage {
       }
     })
 
-    document.addEventListener('click', this.onDocumentClick)
     document.addEventListener('visibilitychange', this.onVisibilityChange)
     window.addEventListener('keydown', this.onWindowKeydown)
     window.addEventListener('resize', this.onResize)
@@ -3650,7 +3648,7 @@ export class MapPage {
     const root = this.el.getBoundingClientRect()
     const pad = 8
     const occupied: Rect[] = []
-    for (const el of [this.searchOpen ? this.searchModal : null, this.hud.menuOpen ? this.hud.top.querySelector('.map-menu') : null]) {
+    for (const el of [this.searchOpen ? this.searchModal : null, this.hud.menuOpen ? this.hud.menu : null]) {
       const r = el?.getBoundingClientRect()
       if (r && r.width > 0) occupied.push({ x0: r.left - root.left, y0: r.top - root.top, x1: r.right - root.left, y1: r.bottom - root.top })
     }
@@ -4726,11 +4724,8 @@ export class MapPage {
     )
   }
 
-  private readonly onDocumentClick = (e: MouseEvent): void => {
-    if (this.hud.menuOpen && !this.hud.containsMenu(e.target as Node)) this.hud.setMenu(false, false)
-  }
-
   private readonly onWindowKeydown = (e: KeyboardEvent): void => {
+    if (e.defaultPrevented) return
     const active = document.activeElement
     const typing = Boolean(
       active &&
@@ -4770,6 +4765,7 @@ export class MapPage {
       e.preventDefault()
       this.flyWorld()
     } else if (arrows[e.key]) {
+      if (active instanceof Element && active.closest('[role="radiogroup"], [role="toolbar"], [role="dialog"]')) return
       e.preventDefault()
       const d = arrows[e.key]
       this.fly(pan(this.flight?.to ?? this.view, vp, { x: 0, y: 0 }, d))

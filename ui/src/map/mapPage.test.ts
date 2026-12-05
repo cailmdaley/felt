@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import * as THREE from 'three'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { settle } from '../board/testFixtures.js'
 import { mapTerrainFixture } from '../../harness/map-fixtures.js'
 import { layout } from './layout.js'
 import { MapPage } from '../pages/MapPage.js'
@@ -47,11 +48,10 @@ function mountPageWithMockRenderer(): {
     page,
     render,
     flushRaf(now: number): boolean {
-      const entry = pending.entries().next()
-      if (entry.done) return false
-      const [id, cb] = entry.value
-      pending.delete(id)
-      cb(now)
+      if (pending.size === 0) return false
+      const batch = [...pending.entries()]
+      pending.clear()
+      for (const [, cb] of batch) cb(now)
       return true
     },
     hasPendingRaf: () => pending.size > 0,
@@ -139,9 +139,10 @@ describe('MapPage render loop', () => {
     expect(hasPendingRaf()).toBe(true)
   })
 
-  it('wakes a sleeping page when global T / Escape shortcuts toggle the menu with focus outside the map', () => {
+  it('wakes a sleeping page when global T / Escape shortcuts toggle the menu with focus outside the map', async () => {
     const { page, render, flushRaf, hasPendingRaf } = mountPageWithMockRenderer()
     pages.push(page)
+    await settle()
 
     const p = page as unknown as Record<string, unknown>
     p.settledKey = '0.000,0.000,0.20000'
@@ -156,21 +157,27 @@ describe('MapPage render loop', () => {
     // Focus stays on document.body (outside page.el); pressing T on window opens terrain menu and wakes the loop.
     expect(document.activeElement).toBe(document.body)
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'T', bubbles: true }))
-    expect(page.el.querySelector('.map-menu-wrap')?.classList.contains('open')).toBe(true)
-    expect(page.el.querySelector('.map-menu')?.classList.contains('terrain')).toBe(true)
+    await settle()
+    const popover = page.el.querySelector('ui-popover') as HTMLElementTagNameMap['ui-popover']
+    const collapsible = page.el.querySelector('ui-collapsible') as HTMLElementTagNameMap['ui-collapsible']
+    expect(popover.open).toBe(true)
+    expect(collapsible.open).toBe(true)
     expect(hasPendingRaf()).toBe(true)
 
-    flushRaf(220)
+    let now = 220
+    flushRaf(now)
     expect(render.mock.calls.length).toBeGreaterThan(beforeT)
-    flushRaf(280)
+    for (let i = 0; i < 10 && hasPendingRaf(); i++) flushRaf((now += 60))
     expect(hasPendingRaf()).toBe(false)
     const beforeEsc = render.mock.calls.length
 
-    // Pressing Escape on window closes the menu and wakes the loop again.
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-    expect(page.el.querySelector('.map-menu-wrap')?.classList.contains('open')).toBe(false)
+    // Pressing Escape on the focused control closes the popover, returns focus to ⋯, and wakes the loop again.
+    ;(document.activeElement ?? window).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await settle()
+    expect(popover.open).toBe(false)
+    expect(document.activeElement).toBe(page.el.querySelector('.map-menu-btn'))
     expect(hasPendingRaf()).toBe(true)
-    flushRaf(340)
+    flushRaf((now += 60))
     expect(render.mock.calls.length).toBeGreaterThan(beforeEsc)
   })
 
