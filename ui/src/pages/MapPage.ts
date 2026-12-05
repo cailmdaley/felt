@@ -163,7 +163,7 @@ const DISCARD_ARMED_MS = 4000
 /** A country is named from this many CSS px across until it spans the view. */
 const COUNTRY_NAMED = 120
 /** The letter spacing of a country's name, in CSS px: its least, and its most when its land is wide. */
-const COUNTRY_SPREAD = [4, 10] as const
+const COUNTRY_SPREAD = [2, 6] as const
 /** Sets a region name's letters (one span each) `px` further apart than their tracking. */
 const spreadLetters = (el: HTMLElement, px: number): void => {
   el.style.gap = `${px.toFixed(1)}px`
@@ -3481,8 +3481,8 @@ export class MapPage {
     if (!n) return false
     if (lens?.type === 'search' && lens.cityIds.has(n.id) && lens.cityIds.size <= 18) return true
     if (!this.matches(n)) return false
-    if (upp <= NAMES_ALL) return true
-    return upp <= NAMES_PRIORITY && (n.state === 'ask' || n.state === 'review')
+    // A thread's name waits for street zoom, a hover or a selection: from farther out the land is named by its countries.
+    return upp <= NAMES_ALL
   }
 
   /** Placement order: the selection and, for a continent, its countries; what needs a human, what is working, then places, then the resting. */

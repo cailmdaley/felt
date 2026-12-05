@@ -353,10 +353,13 @@ html.map-page body {
   cursor: default;
 }
 
-/* Map labels: drawn over the canvas, never hit by a pointer (the picker reads their rects). */
+/* Map labels: drawn over the canvas, never hit by a pointer (the picker reads their rects). Lettering
+   on the land reads through a tight opaque halo that fades out, as on a printed map. */
 .pg-map .continent-label,
 .pg-map .area-label,
 .pg-map .node-label {
+  --map-halo: 0 0 1px var(--country-halo), 0 0 1px var(--country-halo), 0 0 2px var(--country-halo),
+    0 0 3px var(--country-halo), 0 0 6px color-mix(in srgb, var(--country-halo) 70%, transparent);
   position: absolute;
   transform: translate(-50%, -100%);
   white-space: nowrap;
@@ -429,7 +432,7 @@ html.map-page body {
 
 .pg-map .area-label {
   --country-ink: #3b2c1c;
-  --country-halo: #f4efdccc;
+  --country-halo: #f4efdc;
   display: inline-flex;
   padding: 0 0 0 var(--track-region);
   background: none;
@@ -440,26 +443,27 @@ html.map-page body {
   font-variant-caps: all-small-caps;
   letter-spacing: var(--track-region);
   line-height: var(--leading-solid);
-  color: color-mix(in srgb, var(--country-ink) 78%, transparent);
-  text-shadow: 0 0 2px var(--country-halo), 0 0 5px var(--country-halo), 0 0 9px var(--country-halo);
+  color: var(--country-ink);
+  text-shadow: var(--map-halo);
 }
 
 .pg-map .area-label.shared {
   --country-ink: #6b4b12;
 }
 
+/* A thread's name is lettered on the map, not carded over it: small ink on a soft halo, so buildings show through. */
 .pg-map .node-label {
+  --country-halo: #f4efdc;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  max-width: min(60vw, 280px);
-  font-size: var(--type-note);
+  gap: 5px;
+  max-width: min(50vw, 220px);
+  font-size: 13px;
+  font-weight: 600;
   line-height: var(--leading-tight);
-  padding: 4px 9px;
-  background: var(--map-paper);
-  border: 1px solid color-mix(in srgb, var(--map-ink) 20%, transparent);
-  border-radius: 4px;
-  box-shadow: 0 2px 7px #0f242c1a;
+  padding: 1px 3px 5px;
+  color: var(--map-ink);
+  text-shadow: var(--map-halo);
 }
 
 .pg-map .node-label .nl-text {
@@ -494,10 +498,6 @@ html.map-page body {
   transform: rotate(45deg);
 }
 
-.pg-map .node-label.review {
-  border-color: color-mix(in srgb, #4c8b82 48%, var(--map-line));
-}
-
 .pg-map .node-label.orchestrator .nl-dot {
   border-radius: 1px;
   transform: rotate(45deg);
@@ -507,8 +507,8 @@ html.map-page body {
   background: var(--map-gold);
 }
 
-/* The stem from a thread's name down to its roof. */
-.pg-map .node-label::after {
+/* The stem from the selected thread's card down to its roof. */
+.pg-map .node-label.selected::after {
   content: '';
   position: absolute;
   left: var(--tail-x, 50%);
@@ -522,7 +522,7 @@ html.map-page body {
   transform: translate(-50%, -3.5px) rotate(45deg);
 }
 
-.pg-map .node-label.tail-up::after {
+.pg-map .node-label.selected.tail-up::after {
   top: 0;
   border-right: 0;
   border-bottom: 0;
@@ -533,13 +533,6 @@ html.map-page body {
 
 .pg-map .node-label.orchestrator {
   font-weight: 600;
-  border-color: color-mix(in srgb, var(--map-gold) 55%, var(--map-line));
-}
-
-.pg-map .node-label.working,
-.pg-map .node-label.ask {
-  border-color: color-mix(in srgb, var(--map-gold) 72%, var(--map-line));
-  box-shadow: 0 2px 9px #0f242c24;
 }
 
 .pg-map .continent-label:focus-visible,
@@ -997,11 +990,12 @@ html.map-page body {
 
 .pg-map.night .area-label {
   --country-ink: #efe2c0;
-  --country-halo: #0b1822cc;
+  --country-halo: #0b1822;
 }
 
 .pg-map.night .node-label {
-  box-shadow: 0 2px 9px #040c1444;
+  --country-halo: #0b1822;
+  color: #efe6cf;
 }
 
 .pg-map.night .node-label.working .nl-dot {
@@ -1038,6 +1032,17 @@ html.map-page body {
 .pg-map .node-label.selected {
   border-color: var(--map-gold);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--map-gold) 40%, transparent);
+}
+
+/* The selected thread keeps its card. */
+.pg-map .node-label.selected {
+  font-size: var(--type-note);
+  padding: 4px 9px;
+  color: var(--map-ink);
+  text-shadow: none;
+  background: var(--map-paper);
+  border: 1px solid var(--map-gold);
+  border-radius: 4px;
 }
 
 /* ── Chrome ───────────────────────────────────────────────────────────────── */
