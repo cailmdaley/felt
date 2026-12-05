@@ -41,12 +41,13 @@ export function threadHref(href: string, fiber: { uid: string; host: string }): 
 /**
  * The thread page of `fiber` as a link from the page at `href`: the page's own
  * `in` stays unless it is the map's frame, whose links open in the whole tab,
- * and `from` names the page to come back to.
+ * and `from` names the page to come back to (none, when not given).
  */
 export function fiberHref(href: string, fiber: { uid: string; host: string }, from?: string): string {
   const url = new URL(threadHref(href, fiber))
   if (url.searchParams.get('in') === 'map') url.searchParams.delete('in')
   if (from) url.searchParams.set('from', from)
+  else url.searchParams.delete('from')
   return url.href
 }
 

@@ -153,7 +153,7 @@ export class ChannelsPage {
 
   private goTo(card: KanbanCard): void {
     const fiber = owned(card)
-    openFiber({ ...this.opts, say: text => this.say(text) }, fiber, card.name || fiber.uid)
+    openFiber({ ...this.opts, say: text => this.say(text) }, fiber, card.name || fiber.uid, 'channels')
   }
 
   /** A passing word at the foot of the page, over it: what `go` could not do. */

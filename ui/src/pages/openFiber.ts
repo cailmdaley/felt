@@ -17,7 +17,9 @@ export interface FiberOpener {
  */
 export function openFiber(page: FiberOpener, fiber: { uid: string; host: string }, name: string, from?: string): void {
   if (!page.route.inRex) {
-    page.navigate(fiberHref(window.location.href, fiber, from))
+    const href = fiberHref(window.location.href, fiber, from)
+    if (from) leftFor(href)
+    page.navigate(href)
     return
   }
   go(page.base, fiber).then(
@@ -26,4 +28,24 @@ export function openFiber(page: FiberOpener, fiber: { uid: string; host: string 
     },
     (error: unknown) => page.say(error instanceof Error ? error.message : String(error)),
   )
+}
+
+const LEFT_KEY = 'pages:left-for'
+
+/** Note that this tab left a page for `href`, so the page at `href` can go back rather than forward. */
+function leftFor(href: string): void {
+  try {
+    sessionStorage.setItem(LEFT_KEY, href)
+  } catch {
+    // Storage refused: the way back navigates forward instead.
+  }
+}
+
+/** Whether the history entry before `href` is the page that opened it through `openFiber`. */
+export function openedFrom(href: string): boolean {
+  try {
+    return sessionStorage.getItem(LEFT_KEY) === href
+  } catch {
+    return false
+  }
 }

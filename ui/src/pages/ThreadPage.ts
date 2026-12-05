@@ -36,7 +36,7 @@ import '../board/workspace/dock.css'
 import { isMobileViewport } from '../board/mobile.js'
 import type { PageFeed } from './feed.js'
 import { consoleLabel, consoleRoute, openConsole } from './console.js'
-import { openFiber } from './openFiber.js'
+import { openFiber, openedFrom } from './openFiber.js'
 import { PageActions, pageActLabel, pageActsFor } from './pageActions.js'
 import { openFloating } from './floating.js'
 import { pageHref, threadHref, type PageRoute } from './route.js'
@@ -201,10 +201,13 @@ export class ThreadPage {
     this.nav.setAttribute('aria-label', 'Thread navigation')
     this.backBtn.type = 'button'
     this.backBtn.className = 'pg-back'
-    const back = opts.route.from === 'map' ? { page: 'map', name: 'Map' } : { page: 'desk', name: 'Desk' }
+    const back = opts.route.from === 'map' ? { page: 'map', name: 'Map' } : opts.route.from === 'channels' ? { page: 'channels', name: 'Channels' } : { page: 'desk', name: 'Desk' }
     this.backBtn.textContent = `← ${back.name}`
     this.backBtn.setAttribute('aria-label', `Back to ${back.name}`)
-    this.backBtn.addEventListener('click', () => this.opts.navigate(pageHref(window.location.href, back.page)))
+    // Back to the page that opened this one is the browser's back, so the history stays one deep.
+    this.backBtn.addEventListener('click', () =>
+      opts.route.from && openedFrom(window.location.href) ? window.history.back() : this.opts.navigate(pageHref(window.location.href, back.page)),
+    )
     this.navTitle.className = 'pg-bar-title'
     // In a Rex pane or the map's panel the page is framed by its host, which draws the way back.
     const framed = opts.route.inRex || opts.route.inMap

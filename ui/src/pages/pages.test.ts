@@ -7,6 +7,7 @@ import { servedFeed, settle } from '../board/testFixtures.js'
 import { DeskPage } from './DeskPage.js'
 import { PageFeed, POLL_MS, SENDS_POLL_MS } from './feed.js'
 import { mountPage } from './mount.js'
+import { openFiber } from './openFiber.js'
 import { fiberHref, pageHref, parsePageRoute, threadHref } from './route.js'
 import { AUTO_ADVANCE_IDLE_MS, PageVoice, ThreadPage } from './ThreadPage.js'
 import { LANDING_MS } from '../board/workspace/DocumentBridge.js'
@@ -58,6 +59,7 @@ describe('a page\'s address', () => {
     expect(fiberHref('http://127.0.0.1:4000/map', { uid: 'b', host: 'g' }, 'map')).toBe('http://127.0.0.1:4000/thread?f=b%40g&from=map')
     expect(fiberHref('http://127.0.0.1:4000/map?in=rex', { uid: 'b', host: 'g' }, 'map')).toBe('http://127.0.0.1:4000/thread?in=rex&f=b%40g&from=map')
     expect(fiberHref('http://127.0.0.1:4000/thread?f=a@h&in=map', { uid: 'b', host: 'g' }, 'map')).toBe('http://127.0.0.1:4000/thread?f=b%40g&from=map')
+    expect(fiberHref('http://127.0.0.1:4000/thread?f=a@h&from=map', { uid: 'b', host: 'g' })).toBe('http://127.0.0.1:4000/thread?f=b%40g')
     expect(pageHref('http://127.0.0.1:4000/thread?f=a@h&from=map', 'map')).toBe('http://127.0.0.1:4000/map')
   })
 })
@@ -242,6 +244,20 @@ describe('the thread page', () => {
     expect(back.textContent).toBe('← Map')
     back.click()
     expect(navigate).toHaveBeenCalledWith(`${window.location.origin}/map`)
+  })
+
+  it('opened by the map, its ← Map is the browser\'s back, so the map is one entry behind and not one ahead', async () => {
+    window.history.replaceState(null, '', '/map')
+    const leave = vi.fn((href: string) => window.history.pushState(null, '', href))
+    openFiber({ base: '', route: parsePageRoute(window.location), navigate: leave, say: () => {} }, { uid: WORKSPACE_UID, host: WORKSPACE_HOST }, 'workspace', 'map')
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => {})
+    const { page, navigate } = await open(window.location.search)
+    page.el.querySelector<HTMLButtonElement>('.pg-back')!.click()
+    expect(back).toHaveBeenCalledOnce()
+    expect(navigate).not.toHaveBeenCalled()
+    back.mockRestore()
+    sessionStorage.clear()
+    window.history.replaceState(null, '', '/')
   })
 
   it('framed in the map\'s panel, it draws no bar of its own and a row opens that fiber\'s page from the map', async () => {
