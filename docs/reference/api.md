@@ -128,6 +128,7 @@ stay stale until a warm feed arrives. Dispatch never reads them.
 Each constitution entry in the owner's Desk feed has `orchestrator`: the wire id of its nearest strict ancestor carrying a `shuttle:` block and no tempered or discarded verdict, or null for a top-level constitution.
 The relation skips intervening ordinary fibers and retains ancestors owned by another host, even though those ancestors do not appear in this owner's rows.
 Containment uses canonical slugs within each felt store; existing fiber, path, report and runtime fields remain unchanged.
+A fiber with an `outcome-at` frontmatter stamp carries `fiber.outcome_at`, the instant its outcome was written; the field is absent without a stamp.
 
 Every constitution entry a daemon serves (its owner feed, `/fibers/:id`, and
 the listings) carries `column` and `turn`, read against the worker runtime

@@ -63,6 +63,8 @@ export interface KanbanCard {
   /** Whose move it is, as its owner serves it; `turnOf` adds what only this board knows. */
   turn: Turn
   outcome?: string
+  /** When the outcome was written (`outcome_at`). */
+  outcomeAt?: string
   /** Bundled theme for this channel; Desk surfaces do not consume it. */
   theme?: string
   due?: string

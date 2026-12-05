@@ -42,7 +42,7 @@ const plain = (markdown: string): string => {
  * What a thread is doing, in a line, and when that was said: what it wants
  * of the human; else what it last said, when its live worker said it since
  * its launch; else the newer of the last thing it said and its outcome
- * (timed by its file's last write, which a lifecycle write moves); else its
+ * (timed by the outcome's write, or the file's last write when absent); else its
  * faint word when quiet, or its turn's word, timed from its launch while it
  * works and from when it last moved otherwise.
  */
@@ -52,7 +52,7 @@ export function doing(card: KanbanCard, waits: Waits, said?: { text: string; at:
   const spoken = said?.text.trim() ? said : undefined
   const since = hasLiveWorker(card) ? instantMs(card.dispatchedAt) : undefined
   if (spoken && since !== undefined && spoken.at >= since) return { text: plain(spoken.text), at: spoken.at }
-  const outcome = card.outcome?.trim() ? { text: card.outcome, at: instantMs(card.modifiedAt) ?? lastActive(card) } : undefined
+  const outcome = card.outcome?.trim() ? { text: card.outcome, at: instantMs(card.outcomeAt ?? card.modifiedAt) ?? lastActive(card) } : undefined
   const latest = [spoken, outcome].filter(each => each !== undefined).sort((a, b) => b.at - a.at)[0]
   if (latest) return { text: plain(latest.text), at: latest.at }
   return { text: (attentionOf(card, waits) === 'quiet' && quietWord(card)) || TURN_WORD[turnOf(card).turn], at: since ?? lastActive(card) }

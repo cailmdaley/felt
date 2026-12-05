@@ -19,6 +19,7 @@ export interface Fiber {
   createdAt: string; // ISO date from frontmatter
   body?: string;     // markdown body after frontmatter
   outcome?: string;  // outcome from frontmatter
+  outcomeAt?: string; // when the outcome was written
   theme?: string;    // bundled workspace theme from frontmatter
   closedAt?: string; // ISO date from frontmatter
   modifiedAt?: string; // file mtime felt reports as `modified_at`.
@@ -147,6 +148,7 @@ export function mapFeltJsonToFiber(item: unknown): Fiber | null {
 
   const createdAt = pickIsoString(f, 'created_at') ?? '';
   const closedAt = pickIsoString(f, 'closed_at');
+  const outcomeAt = pickIsoString(f, 'outcome_at');
   const modifiedAt = pickIsoString(f, 'modified_at');
 
   const tags = stringList(f.tags);
@@ -289,6 +291,7 @@ export function mapFeltJsonToFiber(item: unknown): Fiber | null {
     closedAt,
     modifiedAt,
     outcome,
+    outcomeAt,
     body,
     theme: typeof f.theme === 'string' && f.theme.trim() ? f.theme.trim() : undefined,
     due,

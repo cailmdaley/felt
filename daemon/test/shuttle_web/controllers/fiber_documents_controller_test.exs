@@ -1674,6 +1674,37 @@ defmodule ShuttleWeb.FiberDocumentsControllerTest do
     assert by_origin["candide"]["orchestrator"] == hub_id
   end
 
+  test "the board feed carries an outcome's own time, but no time for an unstamped outcome",
+       %{store: store} do
+    for {slug, stamp} <- [{"stamped", "outcome-at: 2026-10-01T10:00:00Z\n"}, {"unstamped", ""}] do
+      write_fiber!(store, "tests/#{slug}", """
+      ---
+      name: #{slug}
+      status: open
+      outcome: A finding.
+      #{stamp}shuttle:
+        kind: oneshot
+        host: test-host
+      ---
+
+      Body.
+      """)
+    end
+
+    warm_poller!(store)
+
+    for path <- ["/api/v1/fibers?shuttle=true", "/api/v1/fibers/composite"] do
+      conn = get(api_conn(), path)
+      assert conn.status == 200
+
+      fibers =
+        Map.new(Jason.decode!(conn.resp_body)["fibers"], &{&1["fiber"]["name"], &1["fiber"]})
+
+      assert fibers["stamped"]["outcome_at"] == "2026-10-01T10:00:00Z"
+      refute Map.has_key?(fibers["unstamped"], "outcome_at")
+    end
+  end
+
   test "GET /api/v1/fibers/composite carries owned shuttle work plus human due cards, deduped",
        %{store: store} do
     write_fiber!(store, "tests/managed", """

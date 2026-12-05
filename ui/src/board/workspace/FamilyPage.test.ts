@@ -74,7 +74,7 @@ describe('a constitution\'s view', () => {
     expect(threads(told).map(([name]) => name)).toContain('r')
     expect(threads(made(root, {}, [...cards, rested]).page).map(([name]) => name)).not.toContain('r')
     // An outcome written after its last post is what it says.
-    const rewrote = made(root, {}, cards.map(each => each === mid ? { ...mid, modifiedAt: new Date(now - 60_000).toISOString() } : each)).page
+    const rewrote = made(root, {}, cards.map(each => each === mid ? { ...mid, outcomeAt: new Date(now - 60_000).toISOString() } : each)).page
     const row = rewrote.el.querySelector<HTMLElement>('.ov-thread[data-fiber="hub/mid"]')!
     expect([row.querySelector('.thread-row-doing')!.textContent, row.querySelector('.thread-row-age')!.textContent, row.title]).toStrictEqual(['Mid came to this.', '1m', 'Mid — Mid came to this.'])
     // Active descendants appear nested under their parent.

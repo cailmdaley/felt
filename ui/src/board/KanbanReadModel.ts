@@ -375,6 +375,7 @@ function toCard(
     column: entry.column,
     turn: entry.turn,
     outcome: f.outcome,
+    outcomeAt: f.outcomeAt,
     theme: f.theme,
     due: f.due,
     tags: f.tags,
