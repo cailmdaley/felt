@@ -54,6 +54,7 @@ import {
   FLIGHT_MS,
   NAMES_ALL,
   NAMES_PRIORITY,
+  TIER0,
   VIEW_DIRECTION,
   centreOn,
   clampUpp,
@@ -3480,6 +3481,7 @@ export class MapPage {
     if (l.kind === 'continent') return upp > NAMES_ALL
     if (l.kind === 'area' && l.area) {
       if (lens?.type === 'search' && lens.areaIds.has(l.area.id)) return true
+      if (upp > TIER0) return false
       if (lens?.type === 'shared' && !(l.continent?.shared || l.area.shared)) return false
       // A country is named while it spans between COUNTRY_NAMED px and the view's width.
       const across = l.area.extent / upp
