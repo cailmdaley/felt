@@ -2143,13 +2143,15 @@ export class MapPage {
 
   /**
    * Takes a stage's group out of the scene, to be freed after the next frame
-   * has drawn its successor: shader programs its materials share with the new
-   * stage's stay linked.
+   * has drawn its successor, so shader programs its materials share with the
+   * new stage's stay linked; with no frame coming (a hidden page), at once.
    */
   private retire(group: THREE.Group | null): void {
     if (!group) return
     this.scene?.remove(group)
     this.retired.push(group)
+    if (document.visibilityState === 'visible' && this.renderer && !this.disposed) this.invalidate()
+    else this.freeRetired()
   }
 
   /** Frees what retired groups alone hold. */
@@ -4307,6 +4309,7 @@ export class MapPage {
       this.dispatch({ type: 'cancelAll', t: performance.now() })
       this.flight = null
       this.stopLoop()
+      this.freeRetired()
       clearTimeout(this.pollTimer)
     }
   }
