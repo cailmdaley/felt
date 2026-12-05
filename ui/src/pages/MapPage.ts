@@ -2747,8 +2747,9 @@ export class MapPage {
     this.hud.setCrumbs(targets.map(t => (t.isTile ? t.areaName : t.name)))
   }
 
-  /** The camera came to rest: name the place, and remember the view for coming back. */
+  /** The camera came to rest: name the place, and remember the view for coming back. Before a world there is neither. */
   private onSettle(): void {
+    if (!this.atlas) return
     this.syncCrumbs()
     this.saveView()
   }
