@@ -191,9 +191,6 @@ describe('Model C+ jittered-Delaunay geomorphology engine', { timeout: 60_000 },
         fibers: [],
         peak: 0.6,
         land: tileCount,
-        active: 0,
-        ask: 0,
-        review: 0,
       }
       const atlas: AtlasLayout = {
         continents: [cont],
@@ -320,9 +317,6 @@ describe('Model C+ jittered-Delaunay geomorphology engine', { timeout: 60_000 },
       fibers: [],
       peak: 0.7,
       land: bigTiles.length,
-      active: 0,
-      ask: 0,
-      review: 0,
     }
     const contSmall: PlacedContinent = {
       id: 'bay-isle',
@@ -348,9 +342,6 @@ describe('Model C+ jittered-Delaunay geomorphology engine', { timeout: 60_000 },
       fibers: [bayCity],
       peak: 0.55,
       land: smallTiles.length,
-      active: 1,
-      ask: 0,
-      review: 0,
     }
 
     const allTiles = [...bigTiles, ...smallTiles]

@@ -79,7 +79,7 @@ describe('a building built into its ground', () => {
         const { ctx: w, boxes } = world(height)
         const half = FOOTPRINT[form]
         const s = site(w, 0, height(0, 0), 0, PROP, turn)
-        const { base, low } = groundUnder(s, 0, 0, half, footingReach(s, half))
+        const { base, low } = groundUnder(s, 0, 0, half, footingReach(s.scale, half))
         buildFooting(s, null as unknown as PickOwner, 0, base, low, 0, half, 'all')
 
         const floor = height(0, 0) + (base - height(0, 0)) * PROP

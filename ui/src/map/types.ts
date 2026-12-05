@@ -183,9 +183,6 @@ export interface PlacedContinent extends ContinentInput {
   fibers: PlacedCity[]
   peak: number
   land: number
-  active: number
-  ask: number
-  review: number
 }
 
 export interface CoarseCell extends Axial, WorldXZ {

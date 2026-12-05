@@ -747,7 +747,7 @@ export function siteBuilding(world: AssetContext, n: PlacedCity): BuildingSite {
   const half = FOOTPRINT[chalet ? 'chalet' : form]
   const on = (turn: number) => {
     const ctx = site(world, x, h0, z, PROP, turn)
-    return { ctx, ...groundUnder(ctx, x, z, half, footingReach(ctx, half)) }
+    return { ctx, ...groundUnder(ctx, x, z, half, footingReach(ctx.scale, half)) }
   }
   const houses = form === 'cottage' || form === 'village'
   let g = on(houses ? (Math.floor(hash(n.id) * 6) * Math.PI) / 3 : 0)
@@ -781,9 +781,9 @@ export function groundUnder(ctx: AssetContext, x: number, z: number, half: numbe
   return { base, low: Math.min(low, base) }
 }
 
-/** The footing's outermost reach from a footprint's centre, in `ctx`'s units. */
-export function footingReach(ctx: AssetContext, half: number): number {
-  return half + FOOTING.margin / ctx.scale + 2 * STEP_OUT
+/** The footing's outermost reach from a footprint's centre, in the units of a context at `scale`. */
+export function footingReach(scale: number, half: number): number {
+  return half + FOOTING.margin / scale + 2 * STEP_OUT
 }
 
 /**

@@ -27,6 +27,7 @@ import {
   footingReach,
   groundUnder,
   settle,
+  site,
   siteBuilding,
   type BuildingSite,
 } from '../map/assets.js'
@@ -40,6 +41,7 @@ import {
   layout,
   nest,
   world,
+  type ShapeCache,
 } from '../map/layout.js'
 import {
   DEFAULT_TERRAIN_PARAMS,
@@ -165,16 +167,29 @@ function countryBorderWidth(upp: number): number {
   return Math.min(2.75, Math.max(1.5, 1.5 * (0.09 / upp) ** 0.35))
 }
 
-/** The longest orchestration road drawn, in L2 tiles. */
-const ROAD_MAX_TILES = 4
 /** Batches that lie on the ground or drift above it: they cast no shadow and raise no roof. */
 const FLAT_ROLES = ['shallow', 'foam', 'road', 'river', 'smoke', 'lane', 'ao']
 /** Foliage and trunks: a tree in a building's garden is not its roof. */
 const TREE_ROLES = ['leaf', 'spruce', 'valley', 'canopyLight', 'meadow']
 
-/** Where the tapestry observatory of a building of half-size `half` at (x, z) stands, in its site's units. */
-function observatoryAt({ x, z }: WorldXZ, half: number): WorldXZ {
-  return { x: x - 0.58 - half, z: z - 0.36 }
+/** Where the tapestry observatory of a thread's building at (x, z) stands, world units: west of it, clear of its widest form. */
+function observatoryAt({ x, z }: WorldXZ): WorldXZ {
+  return { x: x - (0.58 + FOOTPRINT.citadel) * PROP, z: z - 0.36 * PROP }
+}
+
+/** The fields of a thread that polls and verdicts change: its state, and nothing the world is built from. */
+const LIVE_FIELDS = ['state', 'status', 'column', 'turn', 'horizon', 'tempered', 'host', 'origin', 'outcome', 'rexSession'] as const
+
+/** A bridge a road crosses a river on, at its middle, and what it draws. */
+interface Bridge extends WorldXZ {
+  stamp: Map<string, BatchGroup>
+}
+
+/** An orchestration road to the thread `to`, drawn while that thread is open; bridges it shares with another road are drawn once. */
+interface RoadStamp {
+  to: string
+  body: Map<string, BatchGroup>
+  bridges: Map<string, Bridge>
 }
 export const TERRAIN_TIMEOUT_MS = 45_000
 const AUTO_LIGHT_MS = 60_000
@@ -699,9 +714,22 @@ export class MapPage {
   private beaconTextures: Record<'disc' | 'diamond', THREE.CanvasTexture> | null = null
   private geos: Record<GeometryKind, THREE.BufferGeometry> | null = null
 
+  /** The stage being built: where builders add meshes and put batch items. */
   private root: THREE.Group | null = null
   private batches = new Map<string, BatchGroup>()
+  /** The world stage, and the structure it was built from (`structureKey`). */
+  private worldRoot: THREE.Group | null = null
+  private worldKey = ''
+  /** The dress stage, rebuilt on every change. */
+  private dressRoot: THREE.Group | null = null
+  /** Stages taken out of the scene, freed once a frame has drawn without them. */
+  private retired: THREE.Group[] = []
+  private worldInstances: THREE.InstancedMesh[] = []
+  private dressInstances: THREE.InstancedMesh[] = []
   private instances: THREE.InstancedMesh[] = []
+  private roads: RoadStamp[] = []
+  /** Continents' land and countries, kept across layouts while their inputs hold. */
+  private readonly shapes: ShapeCache = new Map()
   private terrainMeshes: ErodedTerrainResult[] = []
   private riverWater: RiverWaterResult | null = null
   private borderLines: Array<THREE.LineSegments | LineSegments2> = []
@@ -1185,6 +1213,7 @@ export class MapPage {
       }
       this.areaMap = new Map(this.bundle.areas.map(a => [a.id, a]))
       this.geoCache = null
+      this.worldKey = ''
 
       if (!this.initThree()) {
         this.loadingMsg.textContent = 'WebGL is unavailable in this environment.'
@@ -1882,9 +1911,8 @@ export class MapPage {
     g = 0,
     owner: PickOwner | null = null,
     tier: RenderTier = 'l12',
-    placedBridges: Set<string> | null = null,
+    bridges: Map<string, Bridge> | null = null,
     assetCtx: AssetContext | null = null,
-    placedBridgePts: WorldXZ[] | null = null,
     ends: Map<string, WorldXZ> | null = null,
   ): void {
     const stepsPerEdge = 6
@@ -1895,7 +1923,7 @@ export class MapPage {
       wetRun = null
       const spanLen = Math.hypot(bx - ax, bz - az)
       if (spanLen < 0.05) return
-      if (assetCtx && placedBridges) {
+      if (assetCtx && bridges) {
         const segs = Math.max(1, Math.ceil(spanLen / 1.45))
         for (let k = 0; k < segs; k++) {
           const f0 = k / segs
@@ -1907,9 +1935,7 @@ export class MapPage {
           const mx = (sax + sbx) * 0.5
           const mz = (saz + sbz) * 0.5
           const bKey = `${tier}:${Math.round(mx * 1.35)},${Math.round(mz * 1.35)}`
-          if (!placedBridges.has(bKey)) {
-            placedBridges.add(bKey)
-            if (placedBridgePts) placedBridgePts.push({ x: mx, z: mz })
+          if (!bridges.has(bKey)) {
             const wy = this.terrainSampler
               ? Math.max(
                   waterY,
@@ -1918,7 +1944,11 @@ export class MapPage {
                   this.terrainSampler.riverSurfaceY(sbx, sbz),
                 )
               : waterY
-            buildRiverBridge(assetCtx, sax, saz, sbx, sbz, wy, owner, tier, w + 0.03)
+            bridges.set(bKey, {
+              x: mx,
+              z: mz,
+              stamp: this.stamp(() => buildRiverBridge(assetCtx, sax, saz, sbx, sbz, wy, owner, tier, w + 0.03)),
+            })
           }
         }
       }
@@ -2076,12 +2106,13 @@ export class MapPage {
     else if (form === 'forge') buildForge(ctx, n, x, y, z, tier)
     else buildCottage(ctx, n, x, y, z, tier, chalet)
     if (n.hasTapestry) {
-      const o = observatoryAt(n, half)
-      const reach = footingReach(ctx, FOOTPRINT.observatory)
-      if (dryWithin(ctx, o.x, o.z, reach * Math.SQRT2)) {
-        const g = groundUnder(ctx, o.x, o.z, FOOTPRINT.observatory, reach)
-        buildFooting(ctx, n, o.x, g.base, g.low, o.z, FOOTPRINT.observatory, tier)
-        buildObservatory(ctx, n, o.x, g.base, o.z, seed, tier)
+      const o = observatoryAt(n)
+      const at = site(ctx.ground, o.x, ctx.ground.sampleHeight(o.x, o.z), o.z, PROP)
+      const reach = footingReach(PROP, FOOTPRINT.observatory)
+      if (dryWithin(at, o.x, o.z, reach * Math.SQRT2)) {
+        const g = groundUnder(at, o.x, o.z, FOOTPRINT.observatory, reach)
+        buildFooting(at, n, o.x, g.base, g.low, o.z, FOOTPRINT.observatory, tier)
+        buildObservatory(at, n, o.x, g.base, o.z, seed, tier)
       }
     }
     const tx = x + 0.4 + half
@@ -2093,23 +2124,45 @@ export class MapPage {
     }
   }
 
+  /**
+   * Takes a stage's group out of the scene, to be freed after the next frame
+   * has drawn its successor: shader programs its materials share with the new
+   * stage's stay linked.
+   */
+  private retire(group: THREE.Group | null): void {
+    if (!group) return
+    this.scene?.remove(group)
+    this.retired.push(group)
+  }
+
+  /** Frees what retired groups alone hold. */
+  private freeRetired(): void {
+    if (!this.retired.length) return
+    const sharedGeos = new Set<THREE.BufferGeometry>(Object.values(this.geos ?? {}))
+    for (const group of this.retired.splice(0)) {
+      group.traverse(o => {
+        if (o instanceof THREE.InstancedMesh) o.dispose()
+        const meshObj = o as { material?: THREE.Material | THREE.Material[]; geometry?: THREE.BufferGeometry }
+        if (meshObj.material) {
+          if (Array.isArray(meshObj.material)) meshObj.material.forEach(m => m.dispose())
+          else meshObj.material.dispose()
+        }
+        if (!(o instanceof THREE.Sprite) && meshObj.geometry && !sharedGeos.has(meshObj.geometry)) {
+          meshObj.geometry.dispose()
+        }
+      })
+    }
+  }
+
   private disposeSceneRoot(): void {
-    if (!this.root || !this.scene) return
-    const sharedGeos = this.geos ? new Set<THREE.BufferGeometry>(Object.values(this.geos)) : new Set<THREE.BufferGeometry>()
-    this.scene.remove(this.root)
-    this.root.traverse(o => {
-      if (o instanceof THREE.InstancedMesh) o.dispose()
-      const meshObj = o as { material?: THREE.Material | THREE.Material[]; geometry?: THREE.BufferGeometry }
-      if (meshObj.material) {
-        if (Array.isArray(meshObj.material)) meshObj.material.forEach(m => m.dispose())
-        else meshObj.material.dispose()
-      }
-      if (!(o instanceof THREE.Sprite) && meshObj.geometry && !sharedGeos.has(meshObj.geometry)) {
-        meshObj.geometry.dispose()
-      }
-    })
+    this.retire(this.worldRoot)
+    this.retire(this.dressRoot)
+    this.freeRetired()
+    this.worldRoot = null
+    this.dressRoot = null
     this.root = null
     this.seaMesh = null
+    this.worldKey = ''
   }
 
   private applyMatrix(item: BatchItem): void {
@@ -2156,34 +2209,85 @@ export class MapPage {
     }
   }
 
+/**
+   * Draws the atlas: the world (land, water, countryside, roads, harbours) when
+   * the fleet's structure or the terrain's parameters changed, and the dress
+   * (buildings, their signals and labels) every time. A change of threads'
+   * states alone redresses the standing world.
+   */
   private assemble(): void {
     if (!this.bundle || !this.scene || !this.geos || !this.textures) return
-    this.disposeSceneRoot()
-    this.root = new THREE.Group()
-    this.scene.add(this.root)
+    const worldKey = this.structureKey()
+    const rebuilt = worldKey !== this.worldKey
+    if (rebuilt) {
+      this.buildWorld()
+      this.worldKey = worldKey
+    } else {
+      this.restate()
+    }
+    this.dress(rebuilt)
+  }
+
+  /** What the world is built from: everything in the fleet but its threads' states, and the terrain's parameters. */
+  private structureKey(): string {
+    const cities = this.bundle!.cities.map(c => {
+      const structure: Record<string, unknown> = { ...c }
+      for (const f of LIVE_FIELDS) delete structure[f]
+      return structure
+    })
+    return JSON.stringify([this.heightMode, this.terrainParamsKey(this.terrainParams), cities])
+  }
+
+  /** Carries the bundle's thread states onto the standing atlas's fibers. */
+  private restate(): void {
+    const byId = new Map(this.bundle!.cities.map(c => [c.id, c]))
+    for (const f of this.atlas!.fibers) Object.assign(f, byId.get(f.id), { depth: f.depth })
+  }
+
+  /** A stage's group, added to the scene and made where its builders put what they draw. */
+  private stage(): THREE.Group {
+    const group = new THREE.Group()
+    this.scene!.add(group)
+    this.root = group
     this.batches = new Map()
-    this.instances = []
+    return group
+  }
+
+  /** The batches `draw` puts, kept aside from the stage's. */
+  private stamp(draw: () => void): Map<string, BatchGroup> {
+    const stage = this.batches
+    this.batches = new Map()
+    draw()
+    const stamped = this.batches
+    this.batches = stage
+    return stamped
+  }
+
+  /** Puts a stamp's items into the stage's batches. */
+  private pour(stamp: Map<string, BatchGroup>): void {
+    for (const [k, g] of stamp) {
+      let group = this.batches.get(k)
+      if (!group) this.batches.set(k, (group = { ...g, items: [] }))
+      group.items.push(...g.items)
+    }
+  }
+
+  /** Land, water, countryside, roads that serve any thread, harbours and boats: what no thread's state changes. */
+  private buildWorld(): void {
+    this.retire(this.worldRoot)
+    this.worldRoot = this.stage()
     this.terrainMeshes = []
     this.riverWater = null
     this.borderLines = []
     this.countryBorders = null
     this.seaLaneLines = []
-    this.smokes = []
     this.boats = []
-    this.signals = []
-    this.pickables = []
 
-    const atlas = layout(this.bundle, { heightMode: this.heightMode })
+    const atlas = layout(this.bundle!, { heightMode: this.heightMode, shapes: this.shapes })
     this.atlas = atlas
     this.contMap = new Map(atlas.continents.map(c => [c.id, c]))
     this.rawHeights = new Map(atlas.tiles.map(t => [key(t), t.height]))
     this.tileMap = new Map(atlas.tiles.map(t => [key(t), t]))
-
-    this.hud.setChips(
-      { ask: atlas.fibers.filter(f => f.state === 'ask').length, review: atlas.fibers.filter(f => f.state === 'review').length },
-      atlas.continents.some(c => Boolean(c.shared)),
-    )
-    this.syncHosts()
     this.worldBox = this.boxOf(atlas.tiles.map(t => ({ x: t.x, y: 0, z: t.z })))
 
     const cityAt = new Map(atlas.fibers.map(n => [key(n), n]))
@@ -2217,7 +2321,7 @@ export class MapPage {
       new THREE.PlaneGeometry(2400, 2400),
       new THREE.MeshStandardMaterial({
         color: SCHEMES.day.sea,
-        map: this.textures.sea,
+        map: this.textures!.sea,
         roughness: 0.38,
         metalness: 0.04,
       }),
@@ -2225,7 +2329,7 @@ export class MapPage {
     sea.rotation.x = -Math.PI / 2
     sea.position.y = SEA_Y
     sea.receiveShadow = true
-    this.root.add(sea)
+    this.worldRoot.add(sea)
     this.seaMesh = sea
 
     const assetCtx = this.getAssetCtx()
@@ -2273,26 +2377,26 @@ export class MapPage {
       contMap: this.contMap,
       detailTexture: this.terrainDetailTex,
     })
-    this.root.add(terrain.mesh, terrain.shoalMesh)
-    if (terrain.lakeMesh) this.root.add(terrain.lakeMesh)
+    this.worldRoot.add(terrain.mesh, terrain.shoalMesh)
+    if (terrain.lakeMesh) this.worldRoot.add(terrain.lakeMesh)
     this.terrainMeshes.push(terrain)
 
-    this.riverWater = buildRiverWaterMesh(this.terrainSampler, this.textures.river)
-    this.root.add(this.riverWater.mesh)
+    this.riverWater = buildRiverWaterMesh(this.terrainSampler, this.textures!.river)
+    this.worldRoot.add(this.riverWater.mesh)
 
     const bL0 = buildDrapedHexBorders(atlas.level1, RADIUS * 2, p => world(nest(p)), this.terrainSampler)
     bL0.userData = { tier: 'l0' }
-    this.root.add(bL0)
+    this.worldRoot.add(bL0)
     this.borderLines.push(bL0)
 
     const bL1 = buildDrapedHexBorders(atlas.level2, RADIUS, p => world(p), this.terrainSampler)
     bL1.userData = { tier: 'l1_only' }
-    this.root.add(bL1)
+    this.worldRoot.add(bL1)
     this.borderLines.push(bL1)
 
     const bL2 = buildDrapedHexBorders(atlas.level3, RADIUS * 0.5, p => world(p, RADIUS * 0.5), this.terrainSampler)
     bL2.userData = { tier: 'l2_only' }
-    this.root.add(bL2)
+    this.worldRoot.add(bL2)
     this.borderLines.push(bL2)
 
     // Country borders, from continent zoom in.
@@ -2300,7 +2404,7 @@ export class MapPage {
     borders.userData = { tier: 'l12', country: true }
     // After the land it lies on, which it does not hide from depth.
     borders.renderOrder = 1
-    this.root.add(borders)
+    this.worldRoot.add(borders)
     this.borderLines.push(borders)
     this.countryBorders = borders
 
@@ -2330,17 +2434,13 @@ export class MapPage {
     this.pinGroup.add(pinInner, pinOuter)
     this.pinGroup.userData = { inner: pinInner, outer: pinOuter }
     this.pinGroup.visible = false
-    this.root.add(this.pinGroup)
+    this.worldRoot.add(this.pinGroup)
 
-    // Every building's site, so the countryside keeps clear of the ground they stand on
-    const sites = new Map(atlas.fibers.map(n => [n, siteBuilding(assetCtx, n)]))
+    // Ground any of a thread's buildings could stand on, and its observatory's, so the countryside keeps clear of it whatever the thread's state
     const taken: Array<WorldXZ & { r: number }> = []
-    for (const [n, b] of sites) {
-      taken.push({ x: n.x, z: n.z, r: footingReach(b.ctx, b.half) * PROP })
-      if (n.hasTapestry) {
-        const o = observatoryAt(n, b.half)
-        taken.push({ ...b.ctx.toGround(o.x, o.z), r: footingReach(b.ctx, FOOTPRINT.observatory) * PROP })
-      }
+    for (const n of atlas.fibers) {
+      taken.push({ x: n.x, z: n.z, r: footingReach(PROP, FOOTPRINT.citadel) * PROP })
+      if (n.hasTapestry) taken.push({ ...observatoryAt(n), r: footingReach(PROP, FOOTPRINT.observatory) * PROP })
     }
     const blocked = clearance(taken)
     buildAlpineConiferBelts(assetCtx, this.mountainField, l2OwnerFor, blocked, 'l12')
@@ -2351,31 +2451,40 @@ export class MapPage {
       }
     }
 
-    const placedBridges = new Set<string>()
-    const placedBridgePts: WorldXZ[] = []
+    // Every orchestration road is stamped here; the dress draws those whose thread is open
+    const bridgePts = new Map<string, WorldXZ>()
+    const isthmusBridges = new Map<string, Bridge>()
+    this.roads = []
     for (const r of atlas.roads) {
-      // An orchestration road is a lane between neighbours; a long one would rule the land in straight lines.
-      if (!r.isthmus && r.points.length > ROAD_MAX_TILES) continue
       const c = this.contMap.get(r.continent)
       const cTo = r.toContinent ? this.contMap.get(r.toContinent) : undefined
-      const label = r.isthmus
-        ? `Overland isthmus road (${c?.name || r.continent} ↔ ${cTo?.name || r.toContinent})`
-        : 'Orchestration road (parent → child)'
       const owner: TileOwner = {
         isTile: true,
         continent: r.continent,
         continentName: c?.name || r.continent,
-        areaName: label,
+        areaName: r.isthmus
+          ? `Overland isthmus road (${c?.name || r.continent} ↔ ${cTo?.name || r.toContinent})`
+          : 'Orchestration road (parent → child)',
         mass: c?.total || 0,
         cities: c?.cities || 0,
         citedBy: c?.citedBy || 0,
         shared: Boolean(c?.shared || cTo?.shared),
       }
-      const w = r.isthmus ? 0.105 : 0.045
-      this.emitRoadPath(r.points, w, 'road', 0, owner, r.isthmus ? 'l12' : 'l2_only', placedBridges, assetCtx, placedBridgePts, cityAt)
+      if (r.isthmus) {
+        this.emitRoadPath(r.points, 0.105, 'road', 0, owner, 'l12', isthmusBridges, assetCtx, cityAt)
+        continue
+      }
+      const bridges = new Map<string, Bridge>()
+      const body = this.stamp(() => this.emitRoadPath(r.points, 0.045, 'road', 0, owner, 'l2_only', bridges, assetCtx, cityAt))
+      this.roads.push({ to: r.to, body, bridges })
+      for (const [k, b] of bridges) bridgePts.set(k, b)
+    }
+    for (const [k, b] of isthmusBridges) {
+      this.pour(b.stamp)
+      bridgePts.set(k, b)
     }
 
-    buildRiparianFlora(assetCtx, this.terrainSampler, atlas, this.mountainField, placedBridgePts)
+    buildRiparianFlora(assetCtx, this.terrainSampler, atlas, this.mountainField, [...bridgePts.values()])
 
     for (const isth of atlas.isthmuses || []) {
       const cA = this.contMap.get(isth.a)
@@ -2530,7 +2639,7 @@ export class MapPage {
       laneGeo.setAttribute('uv', new THREE.Float32BufferAttribute(laneUvs, 2))
       const laneMat = new THREE.MeshBasicMaterial({
         color: SCHEMES.day.lane,
-        map: this.textures.laneDash,
+        map: this.textures!.laneDash,
         transparent: true,
         opacity: 0.42,
         depthWrite: false,
@@ -2538,16 +2647,46 @@ export class MapPage {
       })
       const laneMesh = new THREE.Mesh(laneGeo, laneMat)
       laneMesh.renderOrder = 2
-      this.root.add(laneMesh)
+      this.worldRoot.add(laneMesh)
       this.seaLaneLines.push(laneMesh)
     }
 
-    for (const [n, b] of sites) this.buildCityStructure(n, b)
+    this.worldInstances = this.instantiate(this.worldRoot)
+  }
+
+  /** Buildings, their signals, open threads' roads, beacons and labels: what threads' states draw, on the standing world. */
+  private dress(worldRebuilt: boolean): void {
+    const atlas = this.atlas!
+    this.retire(this.dressRoot)
+    this.dressRoot = this.stage()
+    this.signals = []
+    this.smokes = []
+
+    this.hud.setChips(
+      { ask: atlas.fibers.filter(f => f.state === 'ask').length, review: atlas.fibers.filter(f => f.state === 'review').length },
+      atlas.continents.some(c => Boolean(c.shared)),
+    )
+    this.syncHosts()
+
+    const fiberById = new Map(atlas.fibers.map(n => [n.id, n]))
+    const poured = new Set<string>()
+    for (const r of this.roads) {
+      if (fiberById.get(r.to)?.state === 'closed') continue
+      this.pour(r.body)
+      for (const [k, b] of r.bridges) {
+        if (poured.has(k)) continue
+        poured.add(k)
+        this.pour(b.stamp)
+      }
+    }
+
+    const assetCtx = this.getAssetCtx()
+    for (const n of atlas.fibers) this.buildCityStructure(n, siteBuilding(assetCtx, n))
 
     this.roofs = new Map()
     for (const batch of this.batches.values()) {
       if (!FLAT_ROLES.includes(batch.role) && batch.kind !== 'trunk' && !TREE_ROLES.includes(batch.role)) {
-        const geo = this.geos[batch.kind]
+        const geo = this.geos![batch.kind]
         if (!geo.boundingBox) geo.computeBoundingBox()
         const top = geo.boundingBox!.max.y
         for (const item of batch.items) {
@@ -2558,12 +2697,26 @@ export class MapPage {
       }
     }
     this.buildBeacons(atlas.fibers)
+    this.dressInstances = this.instantiate(this.dressRoot)
+    this.instances = [...this.worldInstances, ...this.dressInstances]
+
+    this.syncLOD()
+    this.createLabels()
+    this.applyColors(worldRebuilt)
+    if (this.pinned) {
+      this.refreshPinnedSelection()
+    }
+  }
+
+  /** The stage's batches as instanced meshes in `group`. */
+  private instantiate(group: THREE.Group): THREE.InstancedMesh[] {
+    const out: THREE.InstancedMesh[] = []
     for (const batch of this.batches.values()) {
       let material: THREE.Material
       if (batch.role === 'ao') {
         material = new THREE.MeshBasicMaterial({
           color: '#ffffff',
-          map: this.textures.ao,
+          map: this.textures!.ao,
           transparent: true,
           opacity: 0.72,
           depthWrite: false,
@@ -2576,7 +2729,7 @@ export class MapPage {
         const archTexRole = batch.role === 'wall' || batch.role === 'roof' || batch.role === 'active'
         const tex =
           batch.kind === 'hex' || rockRole || archTexRole || batch.role === 'river'
-            ? this.textures[rockRole ? 'rock' : batch.role] || null
+            ? this.textures![rockRole ? 'rock' : batch.role] || null
             : null
         const rough =
           batch.role === 'river'
@@ -2622,7 +2775,7 @@ export class MapPage {
         }
         material = stdMat
       }
-      const m = new THREE.InstancedMesh(this.geos[batch.kind], material, batch.items.length)
+      const m = new THREE.InstancedMesh(this.geos![batch.kind], material, batch.items.length)
       m.castShadow = !FLAT_ROLES.includes(batch.role)
       m.receiveShadow = batch.role !== 'ao'
       m.userData.batch = batch
@@ -2633,16 +2786,11 @@ export class MapPage {
         m.setMatrixAt(i, this.dummy.matrix)
       })
       m.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
-      this.root.add(m)
-      this.instances.push(m)
+      group.add(m)
+      out.push(m)
     }
 
-    this.syncLOD()
-    this.createLabels()
-    this.applyColors()
-    if (this.pinned) {
-      this.refreshPinnedSelection()
-    }
+    return out
   }
 
   private matches = (n: PickOwner | null | undefined): boolean => {
@@ -2659,7 +2807,8 @@ export class MapPage {
     return lens.value === 'tapestry' ? Boolean(n.hasTapestry) : n.state === lens.value
   }
 
-  private applyColors(): void {
+  /** Colours the scene for the lighting and lens; with `world` false, only the dress, the world's colours standing. */
+  private applyColors(world = true): void {
     if (!this.scene || !this.renderer || !this.postMat || !this.hemi || !this.sun || !this.seaMesh) return
     const mode = this.night ? 'night' : 'day'
     const p = SCHEMES[mode]
@@ -2667,10 +2816,10 @@ export class MapPage {
     this.tmpShared.set(p.shared)
     this.postMat.uniforms.uNight.value = this.night ? 1.0 : 0.0
 
-    for (const tm of this.terrainMeshes) {
+    for (const tm of world ? this.terrainMeshes : []) {
       tm.updateColors(p, bp, this.lens, this.night, this.matches)
     }
-    if (this.riverWater) {
+    if (world && this.riverWater) {
       this.riverWater.updateColors(p, this.lens, this.night, this.matches)
     }
     for (const line of this.seaLaneLines) {
@@ -2713,7 +2862,7 @@ export class MapPage {
     const dimMul = this.night ? 0.18 : 0.26
     const sharedMix = this.lens?.type === 'search' ? 0.22 : 0.13
 
-    for (const m of this.instances) {
+    for (const m of world ? this.instances : this.dressInstances) {
       const b = m.userData.batch as BatchGroup
       const fallback = b.custom ? new THREE.Color(b.custom) : schemeCols[b.role] || schemeCols.land
       const useBiome = !b.custom && BIOME_ROLES.has(b.role)
@@ -3203,22 +3352,24 @@ export class MapPage {
         b.append(mark)
       }
       b.append(c.name)
-      if (c.ask > 0) {
+      const ask = c.fibers.filter(f => f.state === 'ask').length
+      const review = c.fibers.filter(f => f.state === 'review').length
+      if (ask > 0) {
         const askBadge = document.createElement('em')
         askBadge.className = 'badge-ask'
-        askBadge.textContent = String(c.ask)
+        askBadge.textContent = String(ask)
         b.append(askBadge)
       }
-      if (c.review > 0) {
+      if (review > 0) {
         const reviewBadge = document.createElement('em')
         reviewBadge.className = 'badge-review'
-        reviewBadge.textContent = `◇ ${c.review}`
+        reviewBadge.textContent = `◇ ${review}`
         b.append(reviewBadge)
       }
       const statParts = [`${formatCount(c.total)} fibers`]
       if (c.cities) statParts.push(`${c.cities} threads`)
-      if (c.ask) statParts.push(`${c.ask} asking`)
-      if (c.review) statParts.push(`${c.review} in review`)
+      if (ask) statParts.push(`${ask} asking`)
+      if (review) statParts.push(`${review} in review`)
       if (c.shared) statParts.push('Shared')
       b.setAttribute('aria-label', `${c.name}: ${statParts.join(', ')}`)
 
@@ -4339,5 +4490,6 @@ export class MapPage {
     this.renderer.render(this.scene, this.camera)
     this.renderer.setRenderTarget(null)
     this.renderer.render(this.postScene, this.postCam)
+    this.freeRetired()
   }
 }

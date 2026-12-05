@@ -429,7 +429,12 @@ export interface LayoutOptions {
   lanes?: number
   heightMode?: HeightMode
   mapConfig?: MapConfig
+  /** Each continent's land and countries from earlier layouts, reused while what they were cut from is unchanged. */
+  shapes?: ShapeCache
 }
+
+/** Continent shapes by continent id, each with the key of the inputs it was cut from. */
+export type ShapeCache = Map<string, { key: string; shape: ContinentShape }>
 
 /** An L3 cell's hex radius: half an L2 tile's, the grid land is partitioned on. */
 const L3 = RADIUS / 2
@@ -438,6 +443,8 @@ const TOWN_STEP = 0.62
 /** Buildings closer than this push apart. */
 const TOWN_GAP = 0.45
 const TOWN_STEPS = 10
+/** The longest orchestration road, in L2 tiles. */
+const ROAD_MAX_TILES = 4
 
 /** A country, or a continent's seat, as the land stage sees it; coordinates are the continent's own. */
 interface Region {
@@ -449,7 +456,7 @@ interface Region {
 }
 
 /** A continent's land in its own coordinates (L1, L2 and L3 axial about its centre), cut into countries. */
-interface ContinentShape {
+export interface ContinentShape {
   blob: Map<string, Axial>
   fine: Map<string, Axial>
   land3: Axial[]
@@ -463,6 +470,25 @@ interface ContinentShape {
 const bornAt = (iso: string | undefined): number => {
   const t = Date.parse(iso ?? '')
   return Number.isFinite(t) ? t : 0
+}
+
+/** Everything `shapeContinent` reads, as one string. */
+function shapeKey(
+  c: { id: string; uid?: string; total: number },
+  areas: readonly AreaInput[],
+  cities: readonly CityInput[],
+  links: readonly GraphLink[],
+): string {
+  const own = areas.filter(a => a.id !== c.id)
+  const ids = new Set(own.map(a => a.id))
+  return JSON.stringify([
+    c.id,
+    c.uid,
+    c.total,
+    own.map(a => [a.id, a.uid, a.mass, a.bornAt]),
+    cities.map(n => [n.id, n.uid, n.area, n.createdAt]),
+    links.filter(l => ids.has(l.a) && ids.has(l.b)).map(l => [l.a, l.b, l.w]),
+  ])
 }
 
 /**
@@ -628,7 +654,7 @@ interface ContinentPassState {
  */
 export function layout(
   bundle: TerrainBundle,
-  { pins: optPins, lanes: laneCount = 10, heightMode = 'citations', mapConfig: optMapConfig }: LayoutOptions = {},
+  { pins: optPins, lanes: laneCount = 10, heightMode = 'citations', mapConfig: optMapConfig, shapes: shapeCache }: LayoutOptions = {},
 ): AtlasLayout {
   const cities = bundle.cities || []
   if (new Set(cities.map(n => n.id)).size !== cities.length) throw new Error('Duplicate city id')
@@ -668,7 +694,13 @@ export function layout(
   const shapes = new Map<string, ContinentShape>()
   const workingContinents: WorkingContinent[] = rawContinents
     .map(c => {
-      const shape = shapeContinent(c, areasBy.get(c.id) ?? [], citiesBy.get(c.id) ?? [], areaLinks)
+      const inputs = [c, areasBy.get(c.id) ?? [], citiesBy.get(c.id) ?? [], areaLinks] as const
+      const k = shapeKey(...inputs)
+      let shape = shapeCache?.get(c.id)?.key === k ? shapeCache.get(c.id)!.shape : undefined
+      if (!shape) {
+        shape = shapeContinent(...inputs)
+        shapeCache?.set(c.id, { key: k, shape })
+      }
       shapes.set(c.id, shape)
       const resolved = resolveSeaEntry(c.id, seasConfig?.[c.id])
       return {
@@ -1222,21 +1254,15 @@ export function layout(
       }
     }
 
-    // Roads = Orchestration Hierarchy strictly (parent -> child threads)
+    // Roads = Orchestration Hierarchy strictly (parent -> child threads), between neighbours: a long one would rule the land in straight lines
     for (const n of local) {
-      if (n.state === 'closed') continue
       const p = n.parent ? byID.get(n.parent) : undefined
       if (!p) continue
       const from: Axial = p.local
       if (key(from) === key(n.local) || !fine.has(key(from)) || !fine.has(key(n.local))) continue
-      roads.push({
-        continent: c.id,
-        from: p.id,
-        to: n.id,
-        points: shortest(from, q => key(q) === key(n.local), fine, q => 1 + (valley.get(key(q)) === 0 ? 6 : 0)).map(
-          q => add(F, q),
-        ),
-      })
+      const points = shortest(from, q => key(q) === key(n.local), fine, q => 1 + (valley.get(key(q)) === 0 ? 6 : 0))
+      if (points.length > ROAD_MAX_TILES) continue
+      roads.push({ continent: c.id, from: p.id, to: n.id, points: points.map(q => add(F, q)) })
     }
 
     const elevationAt = (p: WorldXZ): number => fineHeight.get(key(parent(unworld(p, L3)))) ?? 0.5
@@ -1288,9 +1314,6 @@ export function layout(
       fibers: local,
       peak: peakVal,
       land: fine.size,
-      active: local.filter(n => n.state === 'working').length,
-      ask: local.filter(n => n.state === 'ask').length,
-      review: local.filter(n => n.state === 'review').length,
     }
     placedContinents.push(placedCont)
     placedContById.set(c.id, placedCont)
@@ -1306,10 +1329,8 @@ export function layout(
     const midCell = isth.cells[Math.floor(isth.cells.length / 2)]
     const midFine = nest(midCell)
     const pickHub = (c: PlacedContinent): { id?: string; q: number; r: number } => {
-      const liveCities = c.fibers.filter(n => n.state !== 'closed')
-      const pool = liveCities.length ? liveCities : c.fibers
-      if (pool.length) {
-        return pool.slice().sort((x, y) => distance(x, midFine) - distance(y, midFine) || cmp(x.id, y.id))[0]
+      if (c.fibers.length) {
+        return c.fibers.slice().sort((x, y) => distance(x, midFine) - distance(y, midFine) || cmp(x.id, y.id))[0]
       }
       return nest({ q: c.q, r: c.r })
     }

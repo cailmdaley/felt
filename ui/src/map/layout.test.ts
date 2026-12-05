@@ -1,3 +1,4 @@
+import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { localHour, zone } from '../sdk/civilDay.js'
 import {
@@ -14,6 +15,7 @@ import {
   parent,
   RADIUS,
   unworld,
+  type ShapeCache,
 } from './layout.js'
 import { loomFixture } from '../../scripts/map-fixture-gen.js'
 import { cityState, collectHosts, hostColor, mergeCompositeSnapshot } from './states.js'
@@ -262,6 +264,51 @@ describe('map layout geometry & determinism', () => {
   })
 })
 
+describe('the world is built from structure alone', () => {
+  const STATES = ['working', 'ask', 'review', 'resting', 'draft', 'closed']
+  /** Everything a layout puts on the ground. */
+  const ground = (a: AtlasLayout) => ({
+    tiles: a.tiles,
+    cells: a.cells,
+    level3: a.level3,
+    rivers: a.rivers,
+    roads: a.roads,
+    lanes: a.lanes,
+    isthmuses: a.isthmuses,
+    sites: a.fibers.map(n => [n.id, n.x, n.z]),
+  })
+  const base = syntheticBundle()
+  const grown: TerrainBundle = {
+    ...base,
+    cities: [
+      ...base.cities,
+      { id: 'beacon/ui/new', uid: '7ZZZZZZZZZ0000000000000001', name: 'New', continent: 'beacon', area: 'beacon/ui', parent: 'beacon/ui/board', state: 'working' },
+    ],
+    continents: base.continents.map(c => (c.id === 'beacon' ? { ...c, total: c.total + 1 } : c)),
+    areas: base.areas.map(a => (a.id === 'beacon/ui' ? { ...a, mass: a.mass + 1 } : a)),
+  }
+  const cold = new Map([base, grown].map(b => [b, ground(layout(b))]))
+
+  it("threads' states move nothing, and continents' shapes reused from earlier layouts change nothing", () => {
+    const step = fc.record({
+      grown: fc.boolean(),
+      states: fc.array(fc.constantFrom(...STATES), { minLength: grown.cities.length, maxLength: grown.cities.length }),
+      tempered: fc.array(fc.boolean(), { minLength: grown.cities.length, maxLength: grown.cities.length }),
+    })
+    fc.assert(
+      fc.property(fc.array(step, { minLength: 1, maxLength: 4 }), steps => {
+        const shapes: ShapeCache = new Map()
+        for (const s of steps) {
+          const b = s.grown ? grown : base
+          const restated = { ...b, cities: b.cities.map((n, i) => ({ ...n, state: s.states[i], tempered: s.tempered[i] })) }
+          expect(ground(layout(restated, { shapes }))).toEqual(cold.get(b))
+        }
+      }),
+      { numRuns: 25 },
+    )
+  })
+})
+
 describe('countries: every depth-1 directory owns its land', () => {
   const bundle = loomFixture()
   const atlas = layout(bundle)
@@ -370,8 +417,8 @@ describe('cityState & composite snapshot merge', () => {
 
     const atlas = layout({ ...base, cities: merged.cities })
     const atlasCont = atlas.continents.find(c => c.id === 'atlas')!
-    expect(atlasCont.ask).toBe(2)
-    expect(atlasCont.review).toBe(1)
+    expect(atlasCont.fibers.filter(f => f.state === 'ask')).toHaveLength(2)
+    expect(atlasCont.fibers.filter(f => f.state === 'review')).toHaveLength(1)
 
     // Roles/resting urgent turns vs quiet turns, and active-only non-empty ask semantics
     expect(cityState({ column: 'roles', turn: 'question' })).toBe('ask')
@@ -409,7 +456,7 @@ describe('cityState & composite snapshot merge', () => {
     expect(settledReview.cities.find(c => c.id === 'atlas/docs/guide')?.state).toBe('closed')
     expect(settledReview.cities.find(c => c.id === 'atlas/docs/guide')?.tempered).toBe(false)
     const afterAtlas = layout({ ...base, cities: settledReview.cities })
-    expect(afterAtlas.continents.find(c => c.id === 'atlas')?.review).toBe(0)
+    expect(afterAtlas.continents.find(c => c.id === 'atlas')?.fibers.filter(f => f.state === 'review')).toHaveLength(0)
 
     // Host list and deterministic dot colors
     const hosts = collectHosts({ origins: merged.origins, cities: merged.cities })
