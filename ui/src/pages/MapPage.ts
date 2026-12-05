@@ -186,7 +186,7 @@ function observatoryAt({ x, z }: WorldXZ): WorldXZ {
   return { x: x - (0.58 + FOOTPRINT.citadel) * PROP, z: z - 0.36 * PROP }
 }
 
-/** The fields of a thread that polls and verdicts change: its state, and nothing the world is built from. */
+/** The fields of a thread that polls and verdicts change, none of which the world is built from. */
 const LIVE_FIELDS = ['state', 'status', 'column', 'turn', 'horizon', 'tempered', 'host', 'origin', 'outcome', 'rexSession'] as const
 
 /** A bridge a road crosses a river on, at its middle, and what it draws. */
@@ -729,6 +729,8 @@ export class MapPage {
   /** The world stage, and the structure it was built from (`structureKey`). */
   private worldRoot: THREE.Group | null = null
   private worldKey = ''
+  /** Terrain bundles loaded: continents, areas and links change only with a load. */
+  private bundleLoads = 0
   /** The dress stage, rebuilt on every change. */
   private dressRoot: THREE.Group | null = null
   /** Stages taken out of the scene, freed once a frame has drawn without them. */
@@ -1230,7 +1232,7 @@ export class MapPage {
       }
       this.areaMap = new Map(this.bundle.areas.map(a => [a.id, a]))
       this.geoCache = null
-      this.worldKey = ''
+      this.bundleLoads++
 
       if (!this.initThree()) {
         this.loadingMsg.textContent = 'WebGL is unavailable in this environment.'
@@ -2251,20 +2253,31 @@ export class MapPage {
     this.invalidate()
   }
 
-  /** What the world is built from: everything in the fleet but its threads' states, and the terrain's parameters. */
+  /** What the world is built from: the loaded bundle, each thread's place in it, the height mode and the terrain's parameters. */
   private structureKey(): string {
-    const cities = this.bundle!.cities.map(c => {
-      const structure: Record<string, unknown> = { ...c }
-      for (const f of LIVE_FIELDS) delete structure[f]
-      return structure
-    })
-    return JSON.stringify([this.heightMode, this.terrainParamsKey(this.terrainParams), cities])
+    const cities = this.bundle!.cities.map(c => [
+      c.id,
+      c.uid || c.id,
+      c.continent,
+      c.area,
+      c.parent,
+      c.depth,
+      c.createdAt,
+      c.isOrchestrator,
+      c.hasTapestry,
+    ])
+    return JSON.stringify([this.bundleLoads, this.heightMode, this.terrainParams, cities])
   }
 
-  /** Carries the bundle's thread states onto the standing atlas's fibers. */
+  /** Carries the bundle's thread states (and uids, which polls fill in) onto the standing atlas's fibers; the dress sets their scenery afresh. */
   private restate(): void {
     const byId = new Map(this.bundle!.cities.map(c => [c.id, c]))
-    for (const f of this.atlas!.fibers) Object.assign(f, byId.get(f.id), { depth: f.depth })
+    for (const f of this.atlas!.fibers) {
+      const c = byId.get(f.id)!
+      for (const k of LIVE_FIELDS) (f as unknown as Record<string, unknown>)[k] = c[k]
+      f.uid = c.uid
+      delete f.scenery
+    }
   }
 
   /** A stage's group, added to the scene and made where its builders put what they draw. */

@@ -500,10 +500,10 @@ function shapeKey(
   const ids = new Set(own.map(a => a.id))
   return JSON.stringify([
     c.id,
-    c.uid,
+    c.uid || c.id,
     c.total,
-    own.map(a => [a.id, a.uid, a.mass, a.bornAt]),
-    cities.map(n => [n.id, n.uid, n.area, n.createdAt]),
+    own.map(a => [a.id, a.uid || a.id, a.mass, a.bornAt]),
+    cities.map(n => [n.id, n.uid || n.id, n.area, n.createdAt]),
     links.filter(l => ids.has(l.a) && ids.has(l.b)).map(l => [l.a, l.b, l.w]),
   ])
 }
