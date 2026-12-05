@@ -31,6 +31,40 @@ defmodule Shuttle.Harness.Claude do
   @impl true
   def takes_paste?, do: false
 
+  # Claude Code asks whether to trust a folder it has not been opened in, with
+  # "No, exit" selected; the human or orchestrator who chose the project_dir
+  # already trusted it. Only the dialog at the bottom of the screen counts, so
+  # one scrolled away is never answered into the composer.
+  @trust_question "Is this a project you created or one you trust?"
+
+  @impl true
+  def startup_answer(screen) do
+    tail =
+      screen
+      |> String.split("\n")
+      |> Enum.map(&String.trim/1)
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.take(-20)
+
+    # Joined, so a question wrapped by a narrow terminal still reads whole.
+    text = Enum.join(tail, " ")
+
+    cond do
+      not (String.contains?(text, @trust_question) and
+               String.starts_with?(List.last(tail, ""), "Enter to confirm")) ->
+        []
+
+      "❯ No, exit" in tail ->
+        [:down, :enter]
+
+      "❯ Yes, I trust this folder" in tail ->
+        [:enter]
+
+      true ->
+        []
+    end
+  end
+
   # Claude may be a shell function sourced by bash -l, so the wrapper runs as
   # the script's command word. The prompt goes in on stdin.
   @impl true

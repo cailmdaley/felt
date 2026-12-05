@@ -312,7 +312,7 @@ defmodule Shuttle.PollerIdentityTest do
              Poller.cached_fiber_documents(poller)
 
     assert runtime.state == "blocked"
-    assert runtime.launch_error =~ "trust the folder"
+    assert runtime.launch_error =~ "startup prompt"
     assert Shuttle.Lifecycle.turn(fiber, true, runtime, nil, 0) == "blocked"
 
     # A transcript left by an earlier run of the conversation is no sign
@@ -332,6 +332,57 @@ defmodule Shuttle.PollerIdentityTest do
     assert {:ok, %{fibers: [%{runtime: runtime}]}} = Poller.cached_fiber_documents(poller)
     assert runtime.state == "running"
     refute runtime.launch_error
+  end
+
+  # 5 Dec 2026: wire-rorqual-to-amundsen-4747 sat at Claude Code's folder-trust
+  # dialog on rorqual until a human could reach its terminal.
+  test "the daemon answers a new worker's folder-trust dialog (rorqual, 5 Dec)" do
+    id = "tests/trust-answered"
+    root = MockRunner.felt_root()
+    Env.put_env("SHUTTLE_CLAUDE_PROJECTS_DIR", Path.join(root, "claude-projects"))
+    MockRunner.set_fiber(id, make_fiber(id))
+
+    MockRunner.set_shuttle(
+      id,
+      "kind: oneshot\nagent: claude-sonnet\nruntime:\n  session_uuid: 0d5e2c1a-7b3f-4e8a-9c6d-1f2e3a4b5c6d\n  dispatched_at: #{DateTime.to_iso8601(DateTime.utc_now())}\n"
+    )
+
+    session = FiberUid.session(id)
+    MockRunner.add_tmux_session(session)
+    dialog = File.read!(Path.expand("../fixtures/claude/folder-trust-screen.txt", __DIR__))
+    MockRunner.set_screen(dialog)
+
+    {:ok, poller} =
+      start_poller!(
+        runner: MockRunner,
+        own_host_id: "test-host",
+        poll_interval_ms: 60_000,
+        max_concurrent_workers: 0,
+        felt_stores: [root]
+      )
+
+    settle_poller!(poller)
+    sync_poll_cycle!(poller)
+
+    keys = fn ->
+      for {"tmux", ["send-keys", "-t", "=" <> target | keys]} <- MockRunner.commands(),
+          target == session <> ":",
+          do: keys
+    end
+
+    assert_eventually(fn -> assert keys.() != [] end)
+    assert Enum.uniq(keys.()) == [["Down", "Enter"]]
+
+    # Not before the deadline: answering is not a stall.
+    assert {:ok, %{fibers: [%{runtime: runtime}]}} = Poller.cached_fiber_documents(poller)
+    assert runtime.state == "running"
+
+    # A dialog scrolled above the composer is history, not a question.
+    MockRunner.set_screen(dialog <> "\n❯ say hi\n\n⏺ Hi.\n\n❯ \n")
+    answered = length(keys.())
+    sync_poll_cycle!(poller)
+    sync_poll_cycle!(poller)
+    assert length(keys.()) == answered
   end
 
   @tag :pr53_identity

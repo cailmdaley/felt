@@ -933,6 +933,26 @@ defmodule Shuttle.Terminal.Rex do
   end
 
   @impl true
+  def capture(runner, name) do
+    with {:ok, b} <- resolve(runner, name) do
+      Rex.command(runner, ["capture", "-s", b["session_id"], "-b", b["block_id"], "--trim"])
+    end
+  end
+
+  @impl true
+  def send_keys(runner, name, keys) do
+    with {:ok, b} <- resolve(runner, name),
+         {:ok, _} <-
+           Rex.command(
+             runner,
+             ["send-key", "-s", b["session_id"], "-b", b["block_id"]] ++
+               Enum.map(keys, &to_string/1)
+           ) do
+      :ok
+    end
+  end
+
+  @impl true
   def rename(_runner, name, name), do: :ok
   def rename(runner, from, to), do: rename(runner, from, to, [])
 

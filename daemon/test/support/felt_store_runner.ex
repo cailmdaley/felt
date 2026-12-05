@@ -332,6 +332,9 @@ defmodule Shuttle.Test.FeltStoreRunner do
 
   @linger_pid 4242
 
+  @doc "What `tmux capture-pane` shows on every worker's screen."
+  def set_screen(text), do: Agent.update(server(), &Map.put(&1, :screen, text))
+
   def tmux_sessions, do: Agent.get(server(), &MapSet.to_list(&1.tmux_sessions))
 
   def add_tmux_session(session) do
@@ -811,6 +814,9 @@ defmodule Shuttle.Test.FeltStoreRunner do
             {"can't find session", 1}
           end
         end)
+
+      command == "tmux" and hd(args) == "capture-pane" ->
+        {Agent.get(server(), &Map.get(&1, :screen, "")), 0}
 
       command == "tmux" and hd(args) == "rename-session" ->
         ["rename-session", "-t", target, new_name] = args

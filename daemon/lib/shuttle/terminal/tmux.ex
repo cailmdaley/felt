@@ -133,6 +133,31 @@ defmodule Shuttle.Terminal.Tmux do
     end
   end
 
+  @impl true
+  def capture(runner, session) do
+    with {:ok, target} <- pane_target(runner, session),
+         {screen, 0} <-
+           runner.cmd("tmux", ["capture-pane", "-p", "-t", target], stderr_to_stdout: true) do
+      {:ok, screen}
+    else
+      {output, _status} -> {:error, tmux_error(output)}
+      other -> {:error, inspect(other)}
+    end
+  end
+
+  @impl true
+  def send_keys(runner, session, keys) do
+    names = Enum.map(keys, &%{down: "Down", enter: "Enter"}[&1])
+
+    with {:ok, target} <- pane_target(runner, session),
+         {_, 0} <- runner.cmd("tmux", ["send-keys", "-t", target | names], stderr_to_stdout: true) do
+      :ok
+    else
+      {output, _status} -> {:error, tmux_error(output)}
+      other -> {:error, inspect(other)}
+    end
+  end
+
   defp tmux_error(output), do: "tmux: " <> String.trim(to_string(output))
 
   @impl true

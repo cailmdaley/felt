@@ -18,6 +18,10 @@ defmodule Shuttle.Terminal.Backend do
   @doc "Tag failures after input may have reached the terminal {:error, {:unknown, reason}}; other errors confirm nothing was typed."
   @callback paste(runner(), String.t(), String.t()) ::
               :ok | {:error, String.t() | {:unknown, String.t()}}
+  @doc "The text of the terminal's screen, its bottom line last."
+  @callback capture(runner(), String.t()) :: {:ok, String.t()} | {:error, term()}
+  @doc "Press `keys` in the terminal, in order."
+  @callback send_keys(runner(), String.t(), [:down | :enter]) :: :ok | {:error, term()}
   @callback rename(runner(), String.t(), String.t()) :: :ok | {:error, atom()}
   @callback owns_pane?(runner(), String.t(), String.t()) :: boolean()
   @callback identity(runner(), String.t()) :: {:ok, map()} | {:error, :backend_unobservable}

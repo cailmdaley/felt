@@ -403,6 +403,21 @@ defmodule Shuttle.Terminal do
 
   def paste(runner, name, text), do: holder(runner, name).paste(runner, name, text)
 
+  @doc """
+  Answer the startup prompt `harness` shows in terminal `name`, if its screen
+  shows one the harness recognizes: `:answered`, `:none`, or the error.
+  """
+  def answer_startup(runner, name, harness) do
+    backend = holder(runner, name)
+
+    with {:ok, screen} <- backend.capture(runner, name) do
+      case harness.startup_answer(screen) do
+        [] -> :none
+        keys -> with :ok <- backend.send_keys(runner, name, keys), do: :answered
+      end
+    end
+  end
+
   def rename(runner, from, to, opts \\ []) do
     backend = holder(runner, from)
 

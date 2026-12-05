@@ -85,7 +85,13 @@ defmodule Shuttle.Harness do
   has registered yet (`/api/v1/sessions/receiver`).
   """
   @callback resume_args(String.t()) :: [String.t()]
-  @optional_callbacks resume_args: 1
+  @doc """
+  The keys that answer a startup prompt the harness stops at before its first
+  turn, read from the bottom of its terminal `screen`, or `[]` when the screen
+  shows none the daemon answers.
+  """
+  @callback startup_answer(String.t()) :: [:down | :enter]
+  @optional_callbacks resume_args: 1, startup_answer: 1
 
   @modules [
     Shuttle.Harness.Claude,
