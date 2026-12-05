@@ -2834,12 +2834,17 @@ export class MapPage {
     return this.roofs.get(city.id) ?? city.elevation + 1
   }
 
-  /** The ground point that shows where the selection stands: a thread's roof, a place's pin. */
+  /** The ground point that shows where the selection stands: a thread's roof, a continent's name, a district's pin. */
   private pinGround(): Ground | null {
     const p = this.pinnedPos
-    if (!p || !this.pinned) return null
-    const roof = !this.pinned.isTile && !this.pinned.isContinent ? this.roofOf(this.pinned) : p.y
-    return groundOf(p.x, roof, p.z)
+    const pinned = this.pinned
+    if (!p || !pinned) return null
+    if (pinned.isContinent) {
+      const l = this.labelEls.find(e => e.kind === 'continent' && e.continent?.id === pinned.id)
+      const at = l && (this.view.upp <= NAMES_PRIORITY && l.northP ? l.northP : l.p)
+      if (at) return groundOf(at.x, at.y, at.z)
+    }
+    return groundOf(p.x, pinned.isTile || pinned.isContinent ? p.y : this.roofOf(pinned), p.z)
   }
 
   /** Write the camera now; any flight in progress ends. */
