@@ -47,7 +47,6 @@ import {
 import {
   DEFAULT_TERRAIN_PARAMS,
   solveArchipelagoGeomorphology,
-  type GeomorphologyResult,
 } from '../map/geomorphology.js'
 import '../map/map.css'
 import {
@@ -695,14 +694,6 @@ export class MapPage {
   private terrainParams: TerrainParams = { ...DEFAULT_TERRAIN_PARAMS }
   private lastSolveMs = 0
   private terrainRebuildTimer: number | undefined
-  private lastAssembledTerrainParamsKey = ''
-  private geoCache: {
-    key: string
-    geoResult: GeomorphologyResult
-    mountainField: MountainField
-    /** Where a building laid out at "x,z" stands on this terrain. */
-    settled: Map<string, WorldXZ>
-  } | null = null
 
   // Three.js engine state (created once terrain loads)
   private renderer: THREE.WebGLRenderer | null = null
@@ -1125,56 +1116,15 @@ export class MapPage {
     }
   }
 
-  private terrainParamsKey(tp: TerrainParams): string {
-    return [
-      tp.uplift,
-      tp.erosionK,
-      tp.aCrit,
-      tp.valleySmooth,
-      tp.crestSharpness,
-      tp.lakeLevel,
-      tp.seed,
-      tp.iterations,
-    ].join('|')
-  }
-
-  private tileLayoutKey(atlas: AtlasLayout): string {
-    const parts: string[] = [
-      this.heightMode,
-      String(atlas.tiles.length),
-      String(atlas.continents.length),
-      String(atlas.isthmuses.length),
-    ]
-    for (const c of atlas.continents) {
-      parts.push(`${c.id}:${c.land}`)
-    }
-    for (const isth of atlas.isthmuses) {
-      parts.push(`i:${isth.a}-${isth.b}:${isth.cells.length}`)
-    }
-    for (const t of atlas.tiles) {
-      parts.push(`${t.q},${t.r},${t.continent},${t.height.toFixed(3)},${t.citedBy || 0}`)
-    }
-    for (const n of atlas.fibers) {
-      parts.push(`c:${n.q},${n.r},${n.isOrchestrator ? 1 : 0}`)
-    }
-    return parts.join(';')
-  }
-
   private scheduleTerrainRebuild(delayMs: number): void {
     clearTimeout(this.terrainRebuildTimer)
-    if (this.terrainParamsKey(this.terrainParams) === this.lastAssembledTerrainParamsKey) return
+    if (this.structureKey() === this.worldKey) return
     if (delayMs <= 0) {
       if (!this.disposed && this.bundle) this.assemble()
       return
     }
     this.terrainRebuildTimer = window.setTimeout(() => {
-      if (
-        !this.disposed &&
-        this.bundle &&
-        this.terrainParamsKey(this.terrainParams) !== this.lastAssembledTerrainParamsKey
-      ) {
-        this.assemble()
-      }
+      if (!this.disposed && this.bundle) this.assemble()
     }, delayMs)
   }
 
@@ -1232,7 +1182,6 @@ export class MapPage {
         domainLinks: Array.isArray(data.domainLinks) ? data.domainLinks : [],
       }
       this.areaMap = new Map(this.bundle.areas.map(a => [a.id, a]))
-      this.geoCache = null
       this.bundleLoads++
 
       if (!this.initThree()) {
@@ -2329,29 +2278,17 @@ export class MapPage {
 
     const cityAt = new Map(atlas.fibers.map(n => [key(n), n]))
 
-    const tpKey = this.terrainParamsKey(this.terrainParams)
-    const geoCacheKey = `${tpKey}##${this.tileLayoutKey(atlas)}`
-    if (this.geoCache?.key !== geoCacheKey) {
-      const mountainField = computeMountainField(atlas, this.tileMap, cityAt)
-      const geoResult = solveArchipelagoGeomorphology(atlas, this.tileMap, this.contMap, mountainField, this.terrainParams)
-      this.geoCache = { key: geoCacheKey, geoResult, mountainField, settled: new Map() }
-    }
-    const { geoResult, settled } = this.geoCache
-    this.mountainField = this.geoCache.mountainField
-    this.lastAssembledTerrainParamsKey = tpKey
+    this.mountainField = computeMountainField(atlas, this.tileMap, cityAt)
+    const geoResult = solveArchipelagoGeomorphology(atlas, this.tileMap, this.contMap, this.mountainField, this.terrainParams)
     this.lastSolveMs = geoResult.stats.solveMs
     this.terrainTimeEl.textContent = `${Math.round(this.lastSolveMs)} ms`
     this.terrainSampler = geoResult.sampler
     const l3OwnerAt = new Map(atlas.level3.map(m => [key(m), m.area]))
     for (const n of atlas.fibers) {
       const owner = l3OwnerAt.get(key(unworld(n, RADIUS * 0.5)))
-      const laid = `${n.x},${n.z},${owner ?? ''}`
-      let at = settled.get(laid)
-      if (!at) {
-        const inCountry =
-          owner !== undefined ? (px: number, pz: number) => l3OwnerAt.get(key(unworld({ x: px, z: pz }, RADIUS * 0.5))) === owner : undefined
-        settled.set(laid, (at = settle(this.terrainSampler, n.x, n.z, inCountry)))
-      }
+      const inCountry =
+        owner !== undefined ? (px: number, pz: number) => l3OwnerAt.get(key(unworld({ x: px, z: pz }, RADIUS * 0.5))) === owner : undefined
+      const at = settle(this.terrainSampler, n.x, n.z, inCountry)
       if (at.x !== n.x || at.z !== n.z) {
         const abs = unworld(at)
         const cont = this.contMap.get(n.continent)
@@ -2753,6 +2690,8 @@ export class MapPage {
     if (this.pinned) {
       this.refreshPinnedSelection()
     }
+    // An open search reads threads' states and hosts afresh
+    if (this.searchOpen) this.updateSearch(this.searchInput.value, this.searchIndex)
   }
 
   /** The stage's batches as instanced meshes in `group`. */
@@ -2863,33 +2802,35 @@ export class MapPage {
     this.tmpShared.set(p.shared)
     this.postMat.uniforms.uNight.value = this.night ? 1.0 : 0.0
 
-    for (const tm of world ? this.terrainMeshes : []) {
-      tm.updateColors(p, bp, this.lens, this.night, this.matches)
-    }
-    if (world && this.riverWater) {
-      this.riverWater.updateColors(p, this.lens, this.night, this.matches)
-    }
-    for (const line of this.seaLaneLines) {
-      const mat = line.material as THREE.MeshBasicMaterial
-      mat.color.set(p.lane)
-      mat.opacity = this.lens ? 0.08 : this.night ? 0.5 : 0.48
-    }
-    for (const bl of this.borderLines) {
-      const mat = bl.material as THREE.LineBasicMaterial | LineMaterial
-      if (bl.userData.country) {
-        // Opaque, so the round joints of its segments do not darken where they overlap.
-        mat.color.set(this.night ? COUNTRY_BORDER.night : COUNTRY_BORDER.color)
-        if (mat.transparent !== Boolean(this.lens)) {
-          mat.transparent = Boolean(this.lens)
-          mat.needsUpdate = true
-        }
-        mat.opacity = this.lens ? 0.12 : 1
-        continue
+    if (world) {
+      for (const tm of this.terrainMeshes) {
+        tm.updateColors(p, bp, this.lens, this.night, this.matches)
       }
-      mat.color.set(this.night ? '#9cc2d4' : '#1c3438')
-      // The hex seams stay faint beside the country borders.
-      const baseOp = bl.userData.tier === 'l0' ? 0.16 : this.night ? 0.035 : 0.07
-      mat.opacity = this.lens ? 0.04 : baseOp
+      if (this.riverWater) {
+        this.riverWater.updateColors(p, this.lens, this.night, this.matches)
+      }
+      for (const line of this.seaLaneLines) {
+        const mat = line.material as THREE.MeshBasicMaterial
+        mat.color.set(p.lane)
+        mat.opacity = this.lens ? 0.08 : this.night ? 0.5 : 0.48
+      }
+      for (const bl of this.borderLines) {
+        const mat = bl.material as THREE.LineBasicMaterial | LineMaterial
+        if (bl.userData.country) {
+          // Opaque, so the round joints of its segments do not darken where they overlap.
+          mat.color.set(this.night ? COUNTRY_BORDER.night : COUNTRY_BORDER.color)
+          if (mat.transparent !== Boolean(this.lens)) {
+            mat.transparent = Boolean(this.lens)
+            mat.needsUpdate = true
+          }
+          mat.opacity = this.lens ? 0.12 : 1
+          continue
+        }
+        mat.color.set(this.night ? '#9cc2d4' : '#1c3438')
+        // The hex seams stay faint beside the country borders.
+        const baseOp = bl.userData.tier === 'l0' ? 0.16 : this.night ? 0.035 : 0.07
+        mat.opacity = this.lens ? 0.04 : baseOp
+      }
     }
 
     const schemeCols: Record<string, THREE.Color> = {}
@@ -2940,16 +2881,20 @@ export class MapPage {
       }
     }
 
-    const seaMat = this.seaMesh.material as THREE.MeshStandardMaterial
-    seaMat.color.set(p.sea)
-    seaMat.roughness = this.night ? 0.42 : 0.36
-    this.scene.background = new THREE.Color(p.sea)
-    this.hemi.color.set(this.night ? '#b5cae8' : '#fff5dc')
-    this.hemi.groundColor.set(this.night ? '#243748' : '#465c5e')
-    this.hemi.intensity = this.night ? 1.95 : 1.05
-    this.sun.color.set(this.night ? '#a7c2e4' : '#fff0c8')
-    this.sun.intensity = this.night ? 1.95 : 3.25
-    this.renderer.toneMappingExposure = this.night ? 1.16 : 1.08
+    if (world) {
+      const seaMat = this.seaMesh.material as THREE.MeshStandardMaterial
+      seaMat.color.set(p.sea)
+      seaMat.roughness = this.night ? 0.42 : 0.36
+      this.scene.background = new THREE.Color(p.sea)
+      this.hemi.color.set(this.night ? '#b5cae8' : '#fff5dc')
+      this.hemi.groundColor.set(this.night ? '#243748' : '#465c5e')
+      this.hemi.intensity = this.night ? 1.95 : 1.05
+      this.sun.color.set(this.night ? '#a7c2e4' : '#fff0c8')
+      this.sun.intensity = this.night ? 1.95 : 3.25
+      this.renderer.toneMappingExposure = this.night ? 1.16 : 1.08
+    }
+
+
 
     for (const { points, fibers } of this.beacons) {
       const col = points.geometry.getAttribute('color') as THREE.BufferAttribute
@@ -3660,12 +3605,12 @@ export class MapPage {
     }
   }
 
-  private updateSearch(raw: string): void {
+  private updateSearch(raw: string, index = 0): void {
     if (!this.atlas) return
     const q = raw.trim()
     const found = searchAtlas(this.atlas, q)
     this.searchResults = found.results
-    this.searchIndex = 0
+    this.searchIndex = Math.min(index, Math.max(0, found.results.length - 1))
     this.searchCount.textContent = q ? `${found.total} match${found.total === 1 ? '' : 'es'}` : ''
     if (q) {
       const { contIds, areaIds, cityIds, activeContIds } = found
