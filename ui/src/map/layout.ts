@@ -124,8 +124,12 @@ export function birth(node: { uid?: string; id?: string; createdAt?: string }): 
   return Number.isFinite(parsed) ? parsed : -62135596800000
 }
 
-const eldest = (a: { uid?: string; id: string; createdAt?: string }, b: { uid?: string; id: string; createdAt?: string }): number =>
-  birth(a) - birth(b) || String(a.uid || a.id).localeCompare(String(b.uid || b.id))
+function sortEldest<T extends { uid?: string; id: string; createdAt?: string }>(items: readonly T[]): T[] {
+  if (items.length <= 1) return items.slice()
+  const keyed = items.map(item => ({ item, b: birth(item), k: String(item.uid || item.id) }))
+  keyed.sort((a, b) => a.b - b.b || a.k.localeCompare(b.k))
+  return keyed.map(x => x.item)
+}
 const add = (a: Axial, b: Axial): Axial => ({ q: a.q + b.q, r: a.r + b.r })
 const sub = (a: Axial, b: Axial): Axial => ({ q: a.q - b.q, r: a.r - b.r })
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
@@ -235,15 +239,16 @@ function placeProjects(projects: WorkingContinent[], links: GraphLink[]): Axial[
   const n = projects.length
   if (n === 0) return []
   const idx = new Map(projects.map((c, i) => [c.id, i]))
-  const pull = new Map<string, number>()
+  const pull = new Float64Array(n * n)
   for (const l of links) {
     const ia = idx.get(l.a)
     const ib = idx.get(l.b)
     if (ia !== undefined && ib !== undefined) {
-      pull.set(`${Math.min(ia, ib)},${Math.max(ia, ib)}`, l.w / (l.w + LINK_HALF))
+      const w = l.w / (l.w + LINK_HALF)
+      pull[ia * n + ib] = w
+      pull[ib * n + ia] = w
     }
   }
-  const s = (i: number, j: number): number => pull.get(`${Math.min(i, j)},${Math.max(i, j)}`) || 0
   const seed = new Map<string, WorldXZ>()
   let elders = 0
   for (const c of [...projects].sort((a, b) => bornAt(a.bornAt) - bornAt(b.bornAt) || cmp(a.uid || a.id, b.uid || b.id))) {
@@ -272,7 +277,7 @@ function placeProjects(projects: WorkingContinent[], links: GraphLink[]): Axial[
         if (d < w) {
           f = -(w - d) * 0.52
         } else {
-          const k = s(i, j)
+          const k = pull[i * n + j]
           const sameSea = sameSeaOf(i, j)
           const linkPull = sameSea ? Math.max(k, 0.25) : k * 0.35
           f = (0.11 * linkPull * (d - w) - (1 - linkPull) * Math.min(0.8, 10 / (d * d))) * cool
@@ -557,7 +562,9 @@ function shapeContinent(
   const town = new Map<string, CityInput[]>()
   for (const n of cities) {
     const id = n.area !== c.id && regionCells.has(n.area) ? n.area : c.id
-    town.set(id, [...(town.get(id) ?? []), n])
+    let list = town.get(id)
+    if (!list) town.set(id, (list = []))
+    list.push(n)
   }
 
   const regions = new Map<string, Region>()
@@ -583,7 +590,7 @@ function shapeContinent(
     })
     regions.set(id, { id, cells: idx, centre })
 
-    const members = (town.get(id) ?? []).slice().sort(eldest)
+    const members = sortEldest(town.get(id) ?? [])
     const pts = members.map((n, i) => {
       const r = TOWN_STEP * Math.sqrt(i + 0.5)
       const a = 2 * Math.PI * hashUid(`town:${n.uid || n.id}`)
@@ -682,13 +689,21 @@ export function layout(
   const areaLinks = bundle.areaLinks || []
 
   const areasBy = new Map<string, AreaInput[]>()
-  for (const a of bundle.areas || []) areasBy.set(a.continent, [...(areasBy.get(a.continent) ?? []), a])
+  for (const a of bundle.areas || []) {
+    let list = areasBy.get(a.continent)
+    if (!list) areasBy.set(a.continent, (list = []))
+    list.push(a)
+  }
   // A continent listed with no entries of its own is one entry: itself.
   for (const c of rawContinents) {
     if (!areasBy.has(c.id)) areasBy.set(c.id, [{ ...c, continent: c.id, mass: Math.max(1, c.total) }])
   }
   const citiesBy = new Map<string, CityInput[]>()
-  for (const n of cities) citiesBy.set(n.continent, [...(citiesBy.get(n.continent) ?? []), n])
+  for (const n of cities) {
+    let list = citiesBy.get(n.continent)
+    if (!list) citiesBy.set(n.continent, (list = []))
+    list.push(n)
+  }
   if ([...citiesBy.keys()].some(id => !rawContinents.some(c => c.id === id))) throw new Error('Unknown continent in input')
 
   const shapes = new Map<string, ContinentShape>()
@@ -798,7 +813,7 @@ export function layout(
     const shape = shapes.get(c.id)!
     const rootDepth = c.id.split('/').length
     const local: PlacedCity[] = []
-    for (const n of (citiesBy.get(c.id) ?? []).slice().sort(eldest)) {
+    for (const n of sortEldest(citiesBy.get(c.id) ?? [])) {
       const s = shape.sites.get(n.id)!
       const at = { x: O.x + s.x, z: O.z + s.z }
       const abs = unworld(at)

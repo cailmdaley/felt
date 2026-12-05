@@ -709,7 +709,8 @@ export function partitionContinent(
     const area = new Float64Array(K)
     const sumX = new Float64Array(K)
     const sumZ = new Float64Array(K)
-    const rowE = new Float64Array(K)
+    const actIdx = new Int32Array(K)
+    const actVal = new Float64Array(K)
 
     const tauBase = (0.08 * Req * Req) / Math.sqrt(Math.max(1, K))
     const tauFinal = 0.12 * tauBase
@@ -726,6 +727,7 @@ export function partitionContinent(
       const tau = tauBase + (tauFinal - tauBase) * coolT
       const invTau = 1 / tau
       const maxStep = 4 * tau
+      const cutoffSpan = 36 * tau
 
       const doLloyd =
         lloydEvery > 0 &&
@@ -741,38 +743,38 @@ export function partitionContinent(
 
       for (let p = 0; p < numSamples; p++) {
         const row = p * K
-        let maxZ = -Infinity
+        let maxV = -Infinity
         for (let k = 0; k < K; k++) {
-          const zVal = (weights[k] - ds[row + k]) * invTau
-          if (zVal > maxZ) maxZ = zVal
+          const v = weights[k] - ds[row + k]
+          if (v > maxV) maxV = v
         }
+        const cutoff = maxV - cutoffSpan
         let sumE = 0
+        let actLen = 0
         for (let k = 0; k < K; k++) {
-          const diff = (weights[k] - ds[row + k]) * invTau - maxZ
-          if (diff > -36) {
-            const e = Math.exp(diff)
-            rowE[k] = e
+          const v = weights[k] - ds[row + k]
+          if (v > cutoff) {
+            const e = Math.exp((v - maxV) * invTau)
+            actIdx[actLen] = k
+            actVal[actLen] = e
+            actLen++
             sumE += e
-          } else {
-            rowE[k] = 0
           }
         }
         const invSumE = 1 / sumE
         if (doLloyd) {
           const x = psx[p]
           const z = psz[p]
-          for (let k = 0; k < K; k++) {
-            const e = rowE[k] * invSumE
-            if (e > 0) {
-              area[k] += e
-              sumX[k] += e * x
-              sumZ[k] += e * z
-            }
+          for (let a = 0; a < actLen; a++) {
+            const k = actIdx[a]
+            const e = actVal[a] * invSumE
+            area[k] += e
+            sumX[k] += e * x
+            sumZ[k] += e * z
           }
         } else {
-          for (let k = 0; k < K; k++) {
-            const e = rowE[k] * invSumE
-            if (e > 0) area[k] += e
+          for (let a = 0; a < actLen; a++) {
+            area[actIdx[a]] += actVal[a] * invSumE
           }
         }
       }
