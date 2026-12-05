@@ -66,7 +66,6 @@ import {
   pan,
   renderTier,
   sameView,
-  screenToGround,
   tween,
   uppMaxFor,
   visibleRect,
@@ -150,14 +149,12 @@ import { fiberHref, type PageRoute } from './route.js'
 
 export const MAP_POLL_MS = 30_000
 /**
- * The least time between frames that only move the ambient things on screen (water, boats, smoke, a beam, the pin):
+ * The least time between frames that only move the ambient things on screen (boats, smoke, a beam, the pin):
  * 20 fps on a phone; 30 elsewhere, smooth for drift this slow at half a 60 Hz display's draws.
  */
 const AMBIENT_MS = { coarse: 50, fine: 1000 / 30 }
 /** Signals that animate every frame. */
 const AMBIENT_SIGNALS = new Set(['beam', 'ring', 'ask-ring', 'lantern-glow'])
-/** Divisions per side of the screen grid sampled for water. */
-const WATER_GRID = 8
 /** sessionStorage key for the view, selection and lens a tab comes back to. */
 const VIEW_KEY = 'fleet-map:view'
 /** The closest a place's fit comes: a town's every name shows, its streets still around it. */
@@ -4573,7 +4570,7 @@ export class MapPage {
     return true
   }
 
-  /** Whether anything that moves on its own is on screen: water, a boat, smoke, a lighthouse's beam or rings, the pin. */
+  /** Whether anything that moves on its own is on screen: a boat, smoke, a lighthouse's beam or rings, the pin. Water lies calm at rest and flows whenever a frame draws. */
   private ambientOnScreen(): boolean {
     const vp = this.vp()
     const on = (x: number, y: number, z: number): boolean => {
@@ -4585,16 +4582,6 @@ export class MapPage {
     for (const s of this.smokes) if (s.item.mesh?.visible && on(s.baseX, s.base, s.item.z)) return true
     for (const s of this.signals) {
       if (AMBIENT_SIGNALS.has(s.type) && s.m.visible && on(s.n.x, s.n.elevation, s.n.z)) return true
-    }
-    const ts = this.terrainSampler
-    if (!ts) return false
-    if (this.riverWater?.mesh.visible && ts.riverPaths.some(r => r.pts.some(p => on(p.x, SEA_Y, p.z)))) return true
-    // The sea and lakes, on a grid over the screen
-    for (let i = 0; i <= WATER_GRID; i++) {
-      for (let j = 0; j <= WATER_GRID; j++) {
-        const g = screenToGround(this.view, vp, { x: (i / WATER_GRID) * vp.w, y: (j / WATER_GRID) * vp.h })
-        if (ts.isInWater(g.x, g.z)) return true
-      }
     }
     return false
   }
