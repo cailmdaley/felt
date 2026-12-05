@@ -13,6 +13,36 @@ export const FULL_GAP = 56
 export const FLICK = 0.5
 const TAP_SLOP = 6
 
+/** Bounds for the desktop side panel when dragged wider or narrower. */
+export const PANEL_MIN = 320
+export const PANEL_MAP_MIN = 260
+export const PANEL_MAX_FRACTION = 0.75
+export const PANEL_WIDTH_KEY = 'fleet-map:panel-width'
+
+export function clampPanelWidth(width: number, viewportWidth: number): number {
+  const max = Math.max(PANEL_MIN, Math.min(Math.round(viewportWidth * PANEL_MAX_FRACTION), viewportWidth - PANEL_MAP_MIN))
+  return Math.round(Math.min(max, Math.max(PANEL_MIN, width)))
+}
+
+function readPanelWidth(): number | null {
+  try {
+    const raw = localStorage.getItem(PANEL_WIDTH_KEY)
+    if (!raw) return null
+    const n = Number(raw)
+    return Number.isFinite(n) && n > 0 ? n : null
+  } catch {
+    return null
+  }
+}
+
+function writePanelWidth(width: number): void {
+  try {
+    localStorage.setItem(PANEL_WIDTH_KEY, String(Math.round(width)))
+  } catch {
+    // Storage refused: keep the width for this session only.
+  }
+}
+
 /**
  * Where a sheet released at height `h` comes to rest. `vel` is px/ms, positive
  * when the sheet was growing; a flick moves one detent from where the drag
@@ -45,6 +75,7 @@ export class SelectionSurface {
   readonly header = document.createElement('div')
   /** The page's scrolling content. */
   readonly body = document.createElement('div')
+  private readonly edge = document.createElement('div')
   private readonly grab = document.createElement('div')
   private readonly head = document.createElement('header')
   private readonly closeBtn = document.createElement('button')
@@ -54,13 +85,20 @@ export class SelectionSurface {
   private vh = 0
   private detentNow: Detent = 'closed'
   private heightNow = 0
+  private panelWidth: number | null = readPanelWidth()
+  private widthNow = 0
   private drag: { id: number; y0: number; h0: number; from: Detent; samples: { t: number; y: number }[]; moved: boolean; onHandle: boolean } | null = null
+  private edgeDrag: { id: number; x0: number; w0: number } | null = null
 
   constructor(hooks: SurfaceHooks) {
     this.hooks = hooks
     this.el.className = 'map-surface'
     this.el.setAttribute('aria-label', 'Selection')
     this.el.setAttribute('aria-hidden', 'true')
+    this.edge.className = 'ms-edge'
+    this.edge.setAttribute('role', 'separator')
+    this.edge.setAttribute('aria-orientation', 'vertical')
+    this.edge.setAttribute('aria-label', 'Drag to resize panel')
     this.grab.className = 'ms-grab'
     const handle = document.createElement('div')
     handle.className = 'ms-handle'
@@ -76,12 +114,17 @@ export class SelectionSurface {
     this.head.append(this.header, this.closeBtn)
     this.body.className = 'ms-body'
     this.safeProbe.className = 'ms-safe'
-    this.el.append(this.safeProbe, this.grab, this.head, this.body)
+    this.el.append(this.safeProbe, this.edge, this.grab, this.head, this.body)
     this.el.addEventListener('pointerdown', this.onDown)
     this.el.addEventListener('pointermove', this.onMove)
     this.el.addEventListener('pointerup', this.onUp)
     this.el.addEventListener('pointercancel', this.onUp)
     this.el.addEventListener('lostpointercapture', this.onUp)
+    this.edge.addEventListener('pointerdown', this.onEdgeDown)
+    this.edge.addEventListener('pointermove', this.onEdgeMove)
+    this.edge.addEventListener('pointerup', this.onEdgeUp)
+    this.edge.addEventListener('pointercancel', this.onEdgeUp)
+    this.edge.addEventListener('lostpointercapture', this.onEdgeUp)
   }
 
   get narrow(): boolean {
@@ -96,15 +139,17 @@ export class SelectionSurface {
     return this.detentNow !== 'closed'
   }
 
-  /** A finger is moving the sheet. */
+  /** A finger or pointer is moving the sheet or panel edge. */
   get dragging(): boolean {
-    return this.drag !== null
+    return this.drag !== null || this.edgeDrag !== null
   }
 
   /** The map's size, in CSS px. */
   resize(w: number, h: number): void {
     const wasNarrow = this.narrow
     this.drag = null
+    this.edgeDrag = null
+    this.el.classList.remove('resizing')
     this.vw = w
     this.vh = h
     this.el.classList.toggle('sheet', this.narrow)
@@ -113,6 +158,7 @@ export class SelectionSurface {
       this.detentNow = this.narrow ? 'peek' : 'full'
       this.el.dataset.detent = this.detentNow
     }
+    this.applyPanelWidth()
     this.place(this.heightFor(this.detentNow), true)
   }
 
@@ -120,11 +166,14 @@ export class SelectionSurface {
   open(detent: Detent = 'peek'): void {
     this.el.setAttribute('aria-hidden', 'false')
     this.el.classList.add('open')
+    this.applyPanelWidth()
     this.settle(this.narrow ? detent : 'full')
   }
 
   close(): void {
     this.drag = null
+    this.edgeDrag = null
+    this.el.classList.remove('resizing')
     this.detentNow = 'closed'
     this.el.classList.remove('open')
     this.el.setAttribute('aria-hidden', 'true')
@@ -140,8 +189,19 @@ export class SelectionSurface {
   /** CSS px of map the surface covers from below and from the right, at the detent it is headed for. */
   cover(): { bottom: number; right: number } {
     if (!this.isOpen) return { bottom: 0, right: 0 }
-    if (!this.narrow) return { bottom: 0, right: this.el.getBoundingClientRect().width || 0 }
+    if (!this.narrow) return { bottom: 0, right: this.widthNow || this.el.getBoundingClientRect().width || 0 }
     return { bottom: this.drag ? this.heightNow : this.heightFor(this.detentNow), right: 0 }
+  }
+
+  private applyPanelWidth(): void {
+    if (this.narrow || this.panelWidth === null) {
+      this.widthNow = 0
+      this.el.style.removeProperty('width')
+      return
+    }
+    const w = this.vw > 0 ? clampPanelWidth(this.panelWidth, this.vw) : Math.round(this.panelWidth)
+    this.widthNow = w
+    this.el.style.width = `${w}px`
   }
 
   private safeTop(): number {
@@ -223,5 +283,35 @@ export class SelectionSurface {
     const next = released ? settleDetent(this.heightNow, vel, this.peekHeight(), this.fullHeight(), d.from) : d.from
     if (next === 'closed') this.hooks.onClose()
     else this.settle(next)
+  }
+
+  private readonly onEdgeDown = (e: PointerEvent): void => {
+    if (this.edgeDrag || this.narrow || !this.isOpen || (e.pointerType === 'mouse' && e.button !== 0)) return
+    e.preventDefault()
+    e.stopPropagation()
+    this.edge.setPointerCapture?.(e.pointerId)
+    const w0 = this.widthNow || this.el.getBoundingClientRect().width || clampPanelWidth(Math.round(this.vw * 0.32), this.vw)
+    this.edgeDrag = { id: e.pointerId, x0: e.clientX, w0 }
+    this.el.classList.add('resizing')
+  }
+
+  private readonly onEdgeMove = (e: PointerEvent): void => {
+    const d = this.edgeDrag
+    if (!d || e.pointerId !== d.id) return
+    const next = clampPanelWidth(d.w0 + (d.x0 - e.clientX), this.vw)
+    if (next === this.widthNow) return
+    this.panelWidth = next
+    this.widthNow = next
+    this.el.style.width = `${next}px`
+    this.hooks.onCover()
+  }
+
+  private readonly onEdgeUp = (e: PointerEvent): void => {
+    const d = this.edgeDrag
+    if (!d || e.pointerId !== d.id) return
+    this.edgeDrag = null
+    this.el.classList.remove('resizing')
+    if (this.panelWidth !== null) writePanelWidth(this.panelWidth)
+    this.hooks.onSettle()
   }
 }

@@ -4540,6 +4540,7 @@ export class MapPage {
       this.hud.terrainOpen,
       this.el.dataset.sheet,
       this.surface.cover().bottom,
+      this.surface.cover().right,
     ].join('|')
     if (labelsKey !== this.labelsKey) {
       this.labelsKey = labelsKey

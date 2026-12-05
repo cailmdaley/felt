@@ -1512,6 +1512,43 @@ html.map-page body {
   box-shadow: -12px 0 42px #0d222828;
 }
 
+/* Draggable left edge of the desktop panel. */
+.pg-map .ms-edge {
+  display: none;
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 10px;
+  cursor: col-resize;
+  touch-action: none;
+  z-index: 6;
+}
+
+.pg-map .ms-edge::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 3px;
+  background: transparent;
+  transition: background 0.12s;
+}
+
+.pg-map .map-surface.panel .ms-edge {
+  display: block;
+}
+
+.pg-map .map-surface.panel .ms-edge:hover::after,
+.pg-map .map-surface.panel.resizing .ms-edge::after {
+  background: color-mix(in srgb, var(--map-gold) 72%, transparent);
+}
+
+.pg-map .map-surface.panel.resizing iframe {
+  pointer-events: none;
+}
+
 /* A finger gets 44 px targets. */
 @media (pointer: coarse) {
   .pg-map .map-crumb,

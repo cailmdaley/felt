@@ -1,7 +1,18 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import fc from 'fast-check'
-import { FLICK, PEEK_MIN, SelectionSurface, settleDetent, type Detent } from './SelectionSurface.js'
+import {
+  FLICK,
+  PANEL_MAP_MIN,
+  PANEL_MAX_FRACTION,
+  PANEL_MIN,
+  PANEL_WIDTH_KEY,
+  PEEK_MIN,
+  SelectionSurface,
+  clampPanelWidth,
+  settleDetent,
+  type Detent,
+} from './SelectionSurface.js'
 
 const opts = { seed: 20261205, numRuns: 200 }
 const order: Detent[] = ['closed', 'peek', 'full']
@@ -70,5 +81,101 @@ describe('SelectionSurface across the breakpoint', () => {
     surface.resize(1440, 900)
     surface.open()
     expect(surface.el.style.height).toBe('')
+  })
+})
+
+describe('resizable desktop panel', () => {
+  let store: Map<string, string>
+
+  beforeEach(() => {
+    store = new Map()
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+    })
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('clampPanelWidth stays within min/max bounds and is monotone', () => {
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 900, max: 3000 }),
+        fc.double({ min: -500, max: 4000, noNaN: true }),
+        fc.double({ min: -500, max: 4000, noNaN: true }),
+        (vw, a, b) => {
+          const [lo, hi] = a <= b ? [a, b] : [b, a]
+          const cLo = clampPanelWidth(lo, vw)
+          const cHi = clampPanelWidth(hi, vw)
+          const max = Math.max(PANEL_MIN, Math.min(Math.round(vw * PANEL_MAX_FRACTION), vw - PANEL_MAP_MIN))
+          expect(cLo).toBeGreaterThanOrEqual(PANEL_MIN)
+          expect(cHi).toBeLessThanOrEqual(max)
+          expect(cLo).toBeLessThanOrEqual(cHi)
+        },
+      ),
+      opts,
+    )
+  })
+
+  it('drags the panel edge wider, clamps, remembers width in localStorage, and leaves the phone sheet untouched', () => {
+    const onCover = vi.fn()
+    const onSettle = vi.fn()
+    const surface = new SelectionSurface({ onClose() {}, onSettle, onCover })
+    surface.resize(1440, 900)
+    surface.open()
+    onSettle.mockClear()
+    onCover.mockClear()
+
+    const edge = surface.el.querySelector<HTMLElement>('.ms-edge')!
+    const pointer = (type: string, clientX: number): MouseEvent => {
+      const ev = new MouseEvent(type, { bubbles: true, cancelable: true, clientX, button: 0 })
+      Object.defineProperty(ev, 'pointerId', { value: 1 })
+      Object.defineProperty(ev, 'pointerType', { value: 'mouse' })
+      return ev
+    }
+
+    // Default initial width at 1440px is 32% = 461px; drag 220px left -> 681px.
+    edge.dispatchEvent(pointer('pointerdown', 979))
+    expect(surface.dragging).toBe(true)
+    expect(surface.el.classList.contains('resizing')).toBe(true)
+
+    edge.dispatchEvent(pointer('pointermove', 759))
+    expect(surface.el.style.width).toBe('681px')
+    expect(surface.cover()).toEqual({ bottom: 0, right: 681 })
+    expect(onCover).toHaveBeenCalledTimes(1)
+
+    // Drag way past the left edge -> clamped to max (75% of 1440 = 1080px).
+    edge.dispatchEvent(pointer('pointermove', 0))
+    expect(surface.el.style.width).toBe('1080px')
+
+    // Drag back to 760px and release -> persisted and settled.
+    edge.dispatchEvent(pointer('pointermove', 680))
+    edge.dispatchEvent(pointer('pointerup', 680))
+    expect(surface.dragging).toBe(false)
+    expect(surface.el.classList.contains('resizing')).toBe(false)
+    expect(store.get(PANEL_WIDTH_KEY)).toBe('760')
+    expect(onSettle).toHaveBeenCalledTimes(1)
+
+    // A fresh surface restores the remembered width on desktop, and drops inline width on phone.
+    const restored = new SelectionSurface({ onClose() {}, onSettle() {}, onCover() {} })
+    restored.resize(1440, 900)
+    restored.open()
+    expect(restored.el.style.width).toBe('760px')
+    expect(restored.cover()).toEqual({ bottom: 0, right: 760 })
+
+    restored.resize(390, 844)
+    expect(restored.el.style.width).toBe('')
+    expect(restored.cover().right).toBe(0)
+
+    // Smaller desktop viewport clamps rendered width without overwriting stored preference.
+    restored.resize(900, 900)
+    expect(restored.el.style.width).toBe('640px')
+    expect(store.get(PANEL_WIDTH_KEY)).toBe('760')
+    restored.resize(1440, 900)
+    expect(restored.el.style.width).toBe('760px')
   })
 })
