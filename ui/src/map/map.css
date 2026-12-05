@@ -415,8 +415,7 @@ html.map-page body {
 
 .pg-map .area-label.county {
   font-size: var(--type-note);
-  font-style: italic;
-  font-weight: 500;
+  font-weight: 400;
   opacity: 0.88;
 }
 
@@ -425,10 +424,12 @@ html.map-page body {
 }
 
 .pg-map .area-label.estate {
+  padding-left: 0;
   font-size: var(--type-meta);
-  font-weight: 500;
+  font-weight: 400;
   font-variant-caps: normal;
-  opacity: 0.78;
+  letter-spacing: 0;
+  opacity: 0.8;
 }
 
 .pg-map .node-label.plain-fiber {
