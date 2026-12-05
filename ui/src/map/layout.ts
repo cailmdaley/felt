@@ -536,7 +536,21 @@ interface SeatMember {
   hamletId?: string
 }
 
-/** Everything `shapeContinent` reads, as one string. */
+/** A string's 53-bit hash, in base 36. */
+export function hashString(s: string): string {
+  let h1 = 0xdeadbeef
+  let h2 = 0x41c6ce57
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i)
+    h1 = Math.imul(h1 ^ c, 2654435761)
+    h2 = Math.imul(h2 ^ c, 1597334677)
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)
+}
+
+/** Everything `shapeContinent` reads, canonicalised and hashed to a compact key. */
 function shapeKey(
   c: { id: string; uid?: string; total: number },
   contNodes: readonly TreeNode[],
@@ -544,16 +558,23 @@ function shapeKey(
   cities: readonly CityInput[],
   links: readonly SiblingLink[],
 ): string {
-  const own = areas.filter(a => a.id !== c.id)
-  return JSON.stringify([
-    c.id,
-    c.uid || c.id,
-    c.total,
-    contNodes.map(n => [n.id, n.uid, n.parentId, n.mass, n.born, n.isDirectory ? 1 : 0, n.isFiber ? 1 : 0]),
-    own.map(a => [a.id, a.uid || a.id, a.mass, a.bornAt]),
-    cities.map(n => [n.id, n.uid || n.id, n.area, n.createdAt]),
-    links.map(l => [l.a, l.b, l.weight]),
-  ])
+  const sortedNodes = [...contNodes].sort((a, b) => cmp(a.id, b.id))
+  const own = areas.filter(a => a.id !== c.id).sort((a, b) => cmp(a.id, b.id))
+  const sortedCities = [...cities].sort((a, b) => cmp(a.id, b.id))
+  const sortedLinks = links
+    .map(l => (cmp(l.a, l.b) <= 0 ? [l.a, l.b, l.weight] : [l.b, l.a, l.weight]) as [string, string, number])
+    .sort((x, y) => cmp(x[0], y[0]) || cmp(x[1], y[1]) || x[2] - y[2])
+  return hashString(
+    JSON.stringify([
+      c.id,
+      c.uid || c.id,
+      c.total,
+      sortedNodes.map(n => [n.id, n.uid, n.parentId, n.mass, n.born, n.isDirectory ? 1 : 0, n.isFiber ? 1 : 0]),
+      own.map(a => [a.id, a.uid || a.id, a.mass, a.bornAt]),
+      sortedCities.map(n => [n.id, n.uid || n.id, n.area, n.createdAt]),
+      sortedLinks,
+    ]),
+  )
 }
 
 /**
@@ -610,6 +631,7 @@ function shapeContinent(
   }))
 
   const nodeById = new Map<string, TreeNode>(contNodes.map(n => [n.id, n]))
+  const nodeByIndex = new Map<number, TreeNode>(contNodes.map(n => [n.index, n]))
   const dirNodes: PartitionNode[] = []
   const seenDirs = new Set<string>()
   const rootNode = nodeById.get(c.id)
@@ -618,7 +640,7 @@ function shapeContinent(
   // Ensure root node and every directory node at every depth are handed to partitionContinent.
   if (rootNode) {
     const dirMassSum = rootNode.children.reduce((acc, idx) => {
-      const ch = contNodes.find(x => x.index === idx)
+      const ch = nodeByIndex.get(idx)
       return acc + (ch && ch.isDirectory ? ch.mass : 0)
     }, 0)
     const dirIds = new Set(contNodes.filter(n => n.isDirectory).map(n => n.id))
@@ -819,7 +841,7 @@ function shapeContinent(
 
     if (indexMember) {
       ordered.push(indexMember)
-      pts.push({ x: centre.x, z: centre.z })
+      pts.push(clamp({ x: centre.x, z: centre.z }))
     }
     let acc = indexMember ? 1 : 0
     for (const m of direct) {
@@ -854,22 +876,33 @@ function shapeContinent(
       const invCell = 1 / (targetGap * 1.05)
       const gxs = useGrid ? new Int32Array(nPts) : null
       const gzs = useGrid ? new Int32Array(nPts) : null
-      for (let st = 0; st < TOWN_MAX_STEPS; st++) {
+      const dxBuf = new Float64Array(nPts)
+      const dzBuf = new Float64Array(nPts)
+      const maxStepDisp = targetGap * 0.6
+
+      const relaxStep = (useSpatialGrid: boolean): number => {
+        dxBuf.fill(0)
+        dzBuf.fill(0)
         let maxOverlap = 0
-        if (!useGrid) {
+        const pushPair = (i: number, j: number): void => {
+          const dx = pts[j].x - pts[i].x
+          const dz = pts[j].z - pts[i].z
+          const d = Math.hypot(dx, dz)
+          if (d >= targetGap) return
+          const overlap = targetGap - d
+          if (overlap > maxOverlap) maxOverlap = overlap
+          const a = d > 1e-9 ? Math.atan2(dz, dx) : 2 * Math.PI * hashUid(`apart:${ordered[i].uid}:${ordered[j].uid}`)
+          const push = overlap * 0.5
+          const px = Math.cos(a) * push
+          const pz = Math.sin(a) * push
+          dxBuf[i] -= px
+          dzBuf[i] -= pz
+          dxBuf[j] += px
+          dzBuf[j] += pz
+        }
+        if (!useSpatialGrid) {
           for (let i = 0; i < nPts; i++) {
-            for (let j = i + 1; j < nPts; j++) {
-              const dx = pts[j].x - pts[i].x
-              const dz = pts[j].z - pts[i].z
-              const d = Math.hypot(dx, dz)
-              if (d >= targetGap) continue
-              const overlap = targetGap - d
-              if (overlap > maxOverlap) maxOverlap = overlap
-              const a = d > 1e-9 ? Math.atan2(dz, dx) : 2 * Math.PI * hashUid(`apart:${ordered[i].uid}:${ordered[j].uid}`)
-              const push = overlap * 0.5
-              pts[i] = { x: pts[i].x - Math.cos(a) * push, z: pts[i].z - Math.sin(a) * push }
-              pts[j] = { x: pts[j].x + Math.cos(a) * push, z: pts[j].z + Math.sin(a) * push }
-            }
+            for (let j = i + 1; j < nPts; j++) pushPair(i, j)
           }
         } else {
           const grid = new Map<string, number[]>()
@@ -892,24 +925,29 @@ function shapeContinent(
                 if (!bucket) continue
                 for (let bi = 0; bi < bucket.length; bi++) {
                   const j = bucket[bi]
-                  if (j <= i) continue
-                  const dx = pts[j].x - pts[i].x
-                  const dz = pts[j].z - pts[i].z
-                  const d = Math.hypot(dx, dz)
-                  if (d >= targetGap) continue
-                  const overlap = targetGap - d
-                  if (overlap > maxOverlap) maxOverlap = overlap
-                  const a = d > 1e-9 ? Math.atan2(dz, dx) : 2 * Math.PI * hashUid(`apart:${ordered[i].uid}:${ordered[j].uid}`)
-                  const push = overlap * 0.5
-                  pts[i] = { x: pts[i].x - Math.cos(a) * push, z: pts[i].z - Math.sin(a) * push }
-                  pts[j] = { x: pts[j].x + Math.cos(a) * push, z: pts[j].z + Math.sin(a) * push }
+                  if (j > i) pushPair(i, j)
                 }
               }
             }
           }
         }
-        for (let i = 0; i < nPts; i++) pts[i] = clamp(pts[i])
-        if (maxOverlap < 1e-4) break
+        for (let i = 0; i < nPts; i++) {
+          let mx = dxBuf[i]
+          let mz = dzBuf[i]
+          if (mx === 0 && mz === 0) continue
+          const mag = Math.hypot(mx, mz)
+          if (mag > maxStepDisp) {
+            const s = maxStepDisp / mag
+            mx *= s
+            mz *= s
+          }
+          pts[i] = clamp({ x: pts[i].x + mx, z: pts[i].z + mz })
+        }
+        return maxOverlap
+      }
+
+      for (let st = 0; st < TOWN_MAX_STEPS; st++) {
+        if (relaxStep(useGrid) < 1e-4) break
       }
 
       // If a pinched or collinear seat wedged two buildings closer than `gap`, relocate the younger one to the roomiest spot in the seat and finish relaxing.
@@ -964,23 +1002,7 @@ function shapeContinent(
           if (!bestPt) break
           pts[moveIdx] = bestPt
           for (let st = 0; st < 16; st++) {
-            let maxOverlap = 0
-            for (let i = 0; i < nPts; i++) {
-              for (let j = i + 1; j < nPts; j++) {
-                const dx = pts[j].x - pts[i].x
-                const dz = pts[j].z - pts[i].z
-                const d = Math.hypot(dx, dz)
-                if (d >= targetGap) continue
-                const overlap = targetGap - d
-                if (overlap > maxOverlap) maxOverlap = overlap
-                const a = d > 1e-9 ? Math.atan2(dz, dx) : 2 * Math.PI * hashUid(`apart:${ordered[i].uid}:${ordered[j].uid}`)
-                const push = overlap * 0.5
-                pts[i] = { x: pts[i].x - Math.cos(a) * push, z: pts[i].z - Math.sin(a) * push }
-                pts[j] = { x: pts[j].x + Math.cos(a) * push, z: pts[j].z + Math.sin(a) * push }
-              }
-            }
-            for (let i = 0; i < nPts; i++) pts[i] = clamp(pts[i])
-            if (maxOverlap < 1e-4) break
+            if (relaxStep(useGrid) < 1e-4) break
           }
         }
       }
@@ -1067,7 +1089,7 @@ export function layout(
 
   const tree: FiberTree = buildFiberTree(bundle)
   const contTreeNodes = new Map<string, TreeNode[]>()
-  for (const node of tree.nodes) {
+  for (const node of tree.byPre) {
     let arr = contTreeNodes.get(node.continent)
     if (!arr) contTreeNodes.set(node.continent, (arr = []))
     arr.push(node)

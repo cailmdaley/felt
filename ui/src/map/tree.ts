@@ -145,6 +145,11 @@ function finalizeDrafts(drafts: DraftNode[]): FiberTree {
     if (d.parent < 0) roots.push(i)
     else drafts[d.parent].children.push(i)
   }
+  const byDraftId = (a: number, b: number): number => (drafts[a].id < drafts[b].id ? -1 : drafts[a].id > drafts[b].id ? 1 : 0)
+  roots.sort(byDraftId)
+  for (let i = 0; i < n; i++) {
+    if (drafts[i].children.length > 1) drafts[i].children.sort(byDraftId)
+  }
 
   // Assign DFS pre/post numbers and bottom-up mass, min-descendant birth (for virtual dirs), and mean recency.
   let clock = 0
@@ -165,7 +170,7 @@ function finalizeDrafts(drafts: DraftNode[]): FiberTree {
       if (sub.minBorn < minBorn) minBorn = sub.minBorn
     }
     d.post = clock - 1
-    d.isDirectory = d.children.length > 0
+    d.isDirectory = d.isDirectory || d.children.length > 0
     if (d.mass <= 0) d.mass = Math.max(1, mass)
     if (!d.isFiber && !Number.isFinite(d.born) && Number.isFinite(minBorn)) {
       d.born = minBorn

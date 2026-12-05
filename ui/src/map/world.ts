@@ -24,6 +24,7 @@ import {
   TOWN_GAP,
   biomeOf,
   distance,
+  hashString,
   key,
   layout,
   nest,
@@ -122,20 +123,6 @@ export interface WorldStore {
 /** Where the tapestry observatory of a thread's building at (x, z) stands, world units: west of it, clear of its widest form. */
 export function observatoryAt({ x, z }: WorldXZ): WorldXZ {
   return { x: x - (0.58 + FOOTPRINT.citadel) * PROP, z: z - 0.36 * PROP }
-}
-
-/** A string's 53-bit hash, in base 36. */
-function hashString(s: string): string {
-  let h1 = 0xdeadbeef
-  let h2 = 0x41c6ce57
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i)
-    h1 = Math.imul(h1 ^ c, 2654435761)
-    h2 = Math.imul(h2 ^ c, 1597334677)
-  }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
-  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)
 }
 
 /** The key of everything a landmass's solve reads. */
@@ -448,16 +435,31 @@ export function settleBuildings(
   const l3CountryAt = new Map(atlas.level3.map(m => [key(m), m.area]))
 
   const seatCellCounts = new Map<string, number>()
+  const regionCells = new Map<string, AtlasLayout['level3'][number][]>()
+  const countryCells = new Map<string, AtlasLayout['level3'][number][]>()
+  const contCells = new Map<string, AtlasLayout['level3'][number][]>()
   for (const m of atlas.level3) {
     const rid = m.region ?? m.area
     seatCellCounts.set(rid, (seatCellCounts.get(rid) ?? 0) + 1)
+    let rc = regionCells.get(rid)
+    if (!rc) regionCells.set(rid, (rc = []))
+    rc.push(m)
+    let ac = countryCells.get(m.area)
+    if (!ac) countryCells.set(m.area, (ac = []))
+    ac.push(m)
+    let cc = contCells.get(m.continent)
+    if (!cc) contCells.set(m.continent, (cc = []))
+    cc.push(m)
   }
+  const regionById = new Map(atlas.regions.map(r => [r.id, r]))
   const regionTotalCells = new Map(atlas.regions.map(r => [r.id, r.cells]))
 
   type Entry = {
     x: number
     z: number
     regionId: string
+    area: string
+    continent: string
     gap: number
     gx: number
     gz: number
@@ -470,12 +472,12 @@ export function settleBuildings(
   for (const n of atlas.fibers) {
     const rid = n.regionId ?? l3RegionAt.get(key(unworld(n, l3Radius))) ?? n.area
     regionMemberCounts.set(rid, (regionMemberCounts.get(rid) ?? 0) + 1)
-    entries.push({ x: n.x, z: n.z, regionId: rid, gap: TOWN_GAP, gx: 0, gz: 0, city: n })
+    entries.push({ x: n.x, z: n.z, regionId: rid, area: n.area, continent: n.continent, gap: TOWN_GAP, gx: 0, gz: 0, city: n })
   }
   for (const f of atlas.plainFibers) {
     const rid = f.regionId ?? l3RegionAt.get(key(unworld(f, l3Radius))) ?? f.area
     regionMemberCounts.set(rid, (regionMemberCounts.get(rid) ?? 0) + 1)
-    entries.push({ x: f.x, z: f.z, regionId: rid, gap: TOWN_GAP, gx: 0, gz: 0, plain: f })
+    entries.push({ x: f.x, z: f.z, regionId: rid, area: f.area, continent: f.continent, gap: TOWN_GAP, gx: 0, gz: 0, plain: f })
   }
 
   const invCell = 1 / TOWN_GAP
@@ -511,6 +513,51 @@ export function settleBuildings(
     return false
   }
 
+  // Scan candidate points inside `cells` for the nearest dry, properly-spaced spot (footing-dry preferred over bank-dry).
+  const findDryInCells = (
+    cells: readonly AtlasLayout['level3'][number][],
+    origX: number,
+    origZ: number,
+    idx: number,
+    myGap: number,
+    footingOnly = false,
+  ): WorldXZ | null => {
+    let best: WorldXZ | null = null
+    let bestScore = Infinity
+    let bank: WorldXZ | null = null
+    let bankScore = Infinity
+    const consider = (px: number, pz: number): void => {
+      if (tooClose(idx, px, pz, myGap)) return
+      const sc = Math.hypot(px - origX, pz - origZ) + 2 * Math.max(0, sampler.sampleSlope(px, pz) - SITE_SLOPE)
+      if (sc < bestScore && dryWithin(sampler, px, pz, SITE_FOOTING_RADIUS)) {
+        best = { x: px, z: pz }
+        bestScore = sc
+      } else if (!footingOnly && sc < bankScore && !sampler.isInWater(px, pz)) {
+        bank = { x: px, z: pz }
+        bankScore = sc
+      }
+    }
+    const rings = [
+      { r: l3Radius * 0.34, n: 6 },
+      { r: l3Radius * 0.52, n: 12 },
+      { r: l3Radius * 0.72, n: 12 },
+    ]
+    for (const m of cells) {
+      const mk = key(m)
+      const c = world(m, l3Radius)
+      consider(c.x, c.z)
+      for (const { r, n } of rings) {
+        for (let k = 0; k < n; k++) {
+          const a = (k * 2 * Math.PI) / n
+          const px = c.x + Math.cos(a) * r
+          const pz = c.z + Math.sin(a) * r
+          if (key(unworld({ x: px, z: pz }, l3Radius)) === mk) consider(px, pz)
+        }
+      }
+    }
+    return best ?? (footingOnly ? null : bank)
+  }
+
   for (let i = 0; i < entries.length; i++) {
     const e = entries[i]
     if (dryWithin(sampler, e.x, e.z, SITE_FOOTING_RADIUS) && sampler.sampleSlope(e.x, e.z) <= SITE_SLOPE) continue
@@ -523,7 +570,36 @@ export function settleBuildings(
         : country !== undefined
           ? (px: number, pz: number) => l3CountryAt.get(key(unworld({ x: px, z: pz }, l3Radius))) === country
           : undefined
-    const at = settle(sampler, e.x, e.z, inOwn, (px, pz) => tooClose(i, px, pz, e.gap))
+    let at = settle(sampler, e.x, e.z, inOwn, (px, pz) => tooClose(i, px, pz, e.gap))
+    // If local rings missed a footing-dry spot inside the building's own region, scan all of its own cells first.
+    if (!dryWithin(sampler, at.x, at.z, SITE_FOOTING_RADIUS)) {
+      const ownFoot = findDryInCells(regionCells.get(region ?? e.regionId) ?? [], e.x, e.z, i, e.gap, !sampler.isInWater(at.x, at.z))
+      if (ownFoot) at = ownFoot
+    }
+    // If the building is still in water (its own region has no available dry ground), climb ancestor regions.
+    if (sampler.isInWater(at.x, at.z)) {
+      let rescued: WorldXZ | null = null
+      let ancId = regionById.get(region ?? e.regionId)?.parentId ?? null
+      while (ancId && !rescued) {
+        const anc = regionById.get(ancId)
+        rescued = findDryInCells(regionCells.get(ancId) ?? [], e.x, e.z, i, e.gap)
+        if (!rescued && anc && anc.depth >= 1) {
+          const subCells = (contCells.get(anc.continent) ?? []).filter(m => {
+            const r = regionById.get(m.region ?? m.area)
+            return r ? anc.pre <= r.pre && r.pre <= anc.post : false
+          })
+          rescued = findDryInCells(subCells, e.x, e.z, i, e.gap)
+        }
+        ancId = anc?.parentId ?? null
+      }
+      if (!rescued) {
+        rescued = findDryInCells(countryCells.get(country ?? e.area) ?? [], e.x, e.z, i, e.gap)
+      }
+      if (!rescued) {
+        rescued = findDryInCells(contCells.get(e.continent) ?? [], e.x, e.z, i, e.gap)
+      }
+      if (rescued) at = rescued
+    }
     if (at.x === e.x && at.z === e.z) continue
 
     const oldBucket = grid.get(`${e.gx},${e.gz}`)

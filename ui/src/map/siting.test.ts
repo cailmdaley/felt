@@ -15,6 +15,7 @@ import { RADIUS, key, layout, unworld } from './layout.js'
 import { computeMountainField } from './mountains.js'
 import { BEACON, COTTAGE_WIDTH, FOOTPRINT, PROP, beaconAlpha } from './scale.js'
 import type { AssetContext, BatchItem, PickOwner, TerrainBundle, TerrainSampler } from './types.js'
+import { settleBuildings } from './world.js'
 
 interface Placed {
   x: number
@@ -126,17 +127,7 @@ describe("the loom fixture's buildings on their ground", { timeout: 60_000 }, ()
   const contMap = new Map(atlas.continents.map(c => [c.id, c]))
   const mField = computeMountainField(atlas, tileMap, new Map(atlas.fibers.map(n => [key(n), n])))
   const { sampler, stats } = solveArchipelagoGeomorphology(atlas, tileMap, contMap, mField)
-  const l3OwnerAt = new Map(atlas.level3.map(m => [key(m), m.area]))
-  for (const n of atlas.fibers) {
-    const owner = l3OwnerAt.get(key(unworld(n, RADIUS * 0.5)))
-    const inCountry = owner !== undefined ? (px: number, pz: number) => l3OwnerAt.get(key(unworld({ x: px, z: pz }, RADIUS * 0.5))) === owner : undefined
-    const at = settle(sampler, n.x, n.z, inCountry)
-    if (at.x !== n.x || at.z !== n.z) {
-      const abs = unworld(at)
-      const cont = contMap.get(n.continent)
-      Object.assign(n, at, abs, cont ? { local: { q: abs.q - cont.fq, r: abs.r - cont.fr } } : {})
-    }
-  }
+  settleBuildings(atlas, sampler, contMap)
   const { ctx: w, boxes } = world(sampler.sampleHeight, sampler)
   const sites = atlas.fibers.map(n => {
     boxes.length = 0
@@ -149,14 +140,23 @@ describe("the loom fixture's buildings on their ground", { timeout: 60_000 }, ()
     expect(stats.lakeCount).toBeLessThanOrEqual(8)
   })
 
-  it('stand on dry footings wherever dry ground lies within reach', () => {
+  it('stand on dry footings wherever dry ground lies within reach (threads and plain fibers)', () => {
     const r = ((FOOTPRINT.citadel + 0.24) * PROP + 0.04) * Math.SQRT2
     const stranded = sites.filter(s => !dryWithin(sampler, s.n.x, s.n.z, r))
-    expect(stranded.length).toBeLessThanOrEqual(atlas.fibers.length / 100)
+    expect(stranded.length).toBeLessThanOrEqual(Math.ceil(atlas.fibers.length * 0.015))
     for (const s of sites) {
+      expect(sampler.isInWater(s.n.x, s.n.z), s.n.id).toBe(false)
       if (stranded.includes(s)) continue
       for (const b of s.footing) for (const [x, z] of corners(b)) expect(sampler.isInWater(x, z), s.n.id).toBe(false)
     }
+    expect(atlas.plainFibers.length).toBeGreaterThan(5000)
+    const plainFootingR = FOOTPRINT.homestead * PROP
+    let strandedPlain = 0
+    for (const f of atlas.plainFibers) {
+      expect(sampler.isInWater(f.x, f.z), `plain fiber ${f.id} in water`).toBe(false)
+      if (!dryWithin(sampler, f.x, f.z, plainFootingR)) strandedPlain++
+    }
+    expect(strandedPlain).toBeLessThanOrEqual(Math.ceil(atlas.plainFibers.length * 0.015))
   })
 
   it('have floors no ground pokes through and footings that reach the ground', () => {

@@ -63,10 +63,7 @@ defmodule Shuttle.MapTerrain do
   """
   @spec fetch(keyword()) :: {:ok, map()} | {:error, term()}
   def fetch(opts \\ []) do
-    case fetch_entry(opts) do
-      {:ok, payload, _index} -> {:ok, payload}
-      error -> error
-    end
+    fetch_cached(:payload, opts)
   end
 
   @doc """
@@ -85,44 +82,44 @@ defmodule Shuttle.MapTerrain do
         query_citers(index, id, scope)
 
       :error ->
-        case fetch_entry(opts) do
-          {:ok, _payload, index} -> query_citers(index, id, scope)
+        case fetch_cached(:index, opts) do
+          {:ok, index} -> query_citers(index, id, scope)
           error -> error
         end
     end
   end
 
-  defp fetch_entry(opts) do
+  defp fetch_cached(slot, opts) when slot in [:payload, :index] do
     key = cache_key()
     ttl_ms = Keyword.get(opts, :ttl_ms, @ttl_ms)
     mono_now = Keyword.get_lazy(opts, :monotonic_ms, fn -> System.monotonic_time(:millisecond) end)
 
-    case lookup_cache(key, mono_now, ttl_ms) do
-      {:fresh, payload, index} ->
-        {:ok, payload, index}
+    case lookup_cache(slot, key, mono_now, ttl_ms) do
+      {:fresh, value} ->
+        {:ok, value}
 
-      {:stale, payload, index} ->
+      {:stale, value} ->
         maybe_refresh_async(key, opts, ttl_ms)
-        {:ok, payload, index}
+        {:ok, value}
 
       :miss ->
         Lock.transaction({__MODULE__, key}, fn ->
           now_inside =
             Keyword.get_lazy(opts, :monotonic_ms, fn -> System.monotonic_time(:millisecond) end)
 
-          case lookup_cache(key, now_inside, ttl_ms) do
-            {:fresh, payload, index} ->
-              {:ok, payload, index}
+          case lookup_cache(slot, key, now_inside, ttl_ms) do
+            {:fresh, value} ->
+              {:ok, value}
 
-            {:stale, payload, index} ->
+            {:stale, value} ->
               maybe_refresh_async(key, opts, ttl_ms)
-              {:ok, payload, index}
+              {:ok, value}
 
             :miss ->
               case build_with_index(opts) do
                 {:ok, payload, index} ->
                   put_cache(key, now_inside, payload, index)
-                  {:ok, payload, index}
+                  {:ok, if(slot == :payload, do: payload, else: index)}
 
                 error ->
                   error
@@ -138,7 +135,8 @@ defmodule Shuttle.MapTerrain do
     key = cache_key()
 
     try do
-      :ets.delete(@table, key)
+      :ets.delete(@table, {:payload, key})
+      :ets.delete(@table, {:index, key})
       :ets.delete(@table, {:inflight, key})
     rescue
       ArgumentError -> :ok
@@ -173,6 +171,7 @@ defmodule Shuttle.MapTerrain do
       allowed =
         candidates
         |> Enum.uniq_by(& &1.file)
+        |> Enum.uniq_by(& &1.row["id"])
         |> Enum.sort_by(& &1.row["id"])
 
       {payload, index} =
@@ -197,10 +196,10 @@ defmodule Shuttle.MapTerrain do
 
   defp cache_key, do: Env.scope_key({__MODULE__, :cache})
 
-  defp lookup_cache(key, mono_now, ttl_ms) do
-    case :ets.lookup(@table, key) do
-      [{^key, ts, payload, index}] when is_integer(ts) ->
-        if mono_now - ts < ttl_ms, do: {:fresh, payload, index}, else: {:stale, payload, index}
+  defp lookup_cache(slot, key, mono_now, ttl_ms) do
+    case :ets.lookup(@table, {slot, key}) do
+      [{{^slot, ^key}, ts, value}] when is_integer(ts) ->
+        if mono_now - ts < ttl_ms, do: {:fresh, value}, else: {:stale, value}
 
       _ ->
         :miss
@@ -209,8 +208,17 @@ defmodule Shuttle.MapTerrain do
     ArgumentError -> :miss
   end
 
+  defp cache_fresh?(key, mono_now, ttl_ms) do
+    case :ets.lookup_element(@table, {:payload, key}, 2) do
+      ts when is_integer(ts) -> mono_now - ts < ttl_ms
+      _ -> false
+    end
+  rescue
+    ArgumentError -> false
+  end
+
   defp put_cache(key, ts, payload, index) do
-    :ets.insert(@table, {key, ts, payload, index})
+    :ets.insert(@table, [{{:payload, key}, ts, payload}, {{:index, key}, ts, index}])
     :ok
   rescue
     ArgumentError -> :ok
@@ -244,20 +252,18 @@ defmodule Shuttle.MapTerrain do
                 System.monotonic_time(:millisecond)
               end)
 
-            case lookup_cache(key, now_inside, ttl_ms) do
-              {:fresh, _payload, _index} ->
-                :ok
+            if cache_fresh?(key, now_inside, ttl_ms) do
+              :ok
+            else
+              case build_with_index(opts) do
+                {:ok, payload, index} ->
+                  put_cache(key, now_inside, payload, index)
 
-              _ ->
-                case build_with_index(opts) do
-                  {:ok, payload, index} ->
-                    put_cache(key, now_inside, payload, index)
-
-                  {:error, reason} ->
-                    Logger.warning(
-                      "Shuttle.MapTerrain: background refresh failed: #{inspect(reason)}"
-                    )
-                end
+                {:error, reason} ->
+                  Logger.warning(
+                    "Shuttle.MapTerrain: background refresh failed: #{inspect(reason)}"
+                  )
+              end
             end
           end)
         after
@@ -1018,18 +1024,10 @@ defmodule Shuttle.MapTerrain do
            config
          )}
       end)
+      |> stabilize_root_continents()
 
     dropped =
       for {root, nil} <- root_to_continent, into: MapSet.new(), do: root
-
-    rolled_up_continents =
-      for {root, continent} <- root_to_continent,
-          is_binary(continent),
-          continent not in ["guild", "shoals"],
-          continent != root,
-          not Map.has_key?(config.merge, root),
-          into: MapSet.new(),
-          do: continent
 
     slugs =
       Enum.reduce(all_rows, %{}, fn row, acc ->
@@ -1077,7 +1075,7 @@ defmodule Shuttle.MapTerrain do
         id = r["id"]
         root = root_of(id, mount_prefixes)
         continent = root_to_continent[root]
-        area = area_of(id, root, continent, rolled_up_continents)
+        area = area_of(id, root, continent)
         parts = String.split(id, "/")
         root_depth = length(String.split(root, "/"))
         area_depth_base = length(String.split(area, "/"))
@@ -1214,7 +1212,7 @@ defmodule Shuttle.MapTerrain do
               dst_node ->
                 troot = root_of(target, mount_prefixes)
                 tc = root_to_continent[troot]
-                ta = area_of(target, troot, tc, rolled_up_continents)
+                ta = area_of(target, troot, tc)
 
                 link_acc =
                   cond do
@@ -1872,9 +1870,24 @@ defmodule Shuttle.MapTerrain do
     end
   end
 
-  defp area_of(id, root, continent, rolled_up_continents) do
-    if continent in ["guild", "shoals"] or
-         (MapSet.member?(rolled_up_continents, continent) and root != continent) do
+  defp stabilize_root_continents(root_to_continent) do
+    targets =
+      for {_root, cont} <- root_to_continent, is_binary(cont), into: MapSet.new(), do: cont
+
+    updated =
+      Map.new(root_to_continent, fn
+        {root, cont} when is_binary(cont) and cont != root ->
+          if MapSet.member?(targets, root), do: {root, root}, else: {root, cont}
+
+        pair ->
+          pair
+      end)
+
+    if updated == root_to_continent, do: updated, else: stabilize_root_continents(updated)
+  end
+
+  defp area_of(id, root, continent) do
+    if root != continent do
       root
     else
       depth = length(String.split(root, "/"))

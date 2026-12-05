@@ -14,13 +14,14 @@ import {
   normalizeBiome,
   parent,
   RADIUS,
+  seatSpacing,
   unworld,
   type ShapeCache,
 } from './layout.js'
 import { loomFixture } from '../../scripts/map-fixture-gen.js'
 import { COTTAGE_WIDTH } from './scale.js'
 import { cityState, collectHosts, hostColor, mergeCompositeSnapshot } from './states.js'
-import type { AtlasLayout, TerrainBundle } from './types.js'
+import type { AtlasLayout, TerrainBundle, TreeLink, TreeRow } from './types.js'
 
 function syntheticBundle(): TerrainBundle {
   return {
@@ -317,10 +318,81 @@ describe('map layout geometry & determinism', () => {
   })
 })
 
+/** Reverse sibling order at every depth of a wire `tree` and remap `treeLinks` indices to match. */
+function reverseTree(
+  rows: readonly TreeRow[],
+  links?: readonly TreeLink[],
+): { tree: TreeRow[]; treeLinks: TreeLink[] | undefined } {
+  const roots: number[] = []
+  const kids: number[][] = Array.from({ length: rows.length }, () => [])
+  for (let i = 0; i < rows.length; i++) {
+    const p = rows[i][0]
+    if (p < 0) roots.push(i)
+    else kids[p].push(i)
+  }
+  const out: TreeRow[] = []
+  const oldToNew = new Map<number, number>()
+  const visit = (oldIdx: number, newParent: number): void => {
+    const newIdx = out.length
+    oldToNew.set(oldIdx, newIdx)
+    const r = rows[oldIdx]
+    out.push(
+      r.length === 10
+        ? [newParent, r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9]]
+        : [newParent, r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8]],
+    )
+    for (let k = kids[oldIdx].length - 1; k >= 0; k--) visit(kids[oldIdx][k], newIdx)
+  }
+  for (let i = roots.length - 1; i >= 0; i--) visit(roots[i], -1)
+  const treeLinks = links?.map(([a, b, w]) => [oldToNew.get(b)!, oldToNew.get(a)!, w] as TreeLink).reverse()
+  return { tree: out, treeLinks }
+}
+
+/** Extract a compact subset of continents (with their `tree` and `treeLinks`) from a full bundle. */
+function sliceBundle(bundle: TerrainBundle, contIds: readonly string[]): TerrainBundle {
+  const keep = new Set(contIds)
+  const rows = bundle.tree ?? []
+  const rootOfIdx: string[] = new Array(rows.length)
+  const newIndex = new Map<number, number>()
+  const tree: TreeRow[] = []
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i]
+    const root = r[0] < 0 ? r[1] : rootOfIdx[r[0]]
+    rootOfIdx[i] = root
+    if (!keep.has(root)) continue
+    const ni = tree.length
+    newIndex.set(i, ni)
+    const np = r[0] < 0 ? -1 : newIndex.get(r[0])!
+    tree.push(
+      r.length === 10
+        ? [np, r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9]]
+        : [np, r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8]],
+    )
+  }
+  const keptAreaIds = new Set(bundle.areas.filter(a => keep.has(a.continent)).map(a => a.id))
+  const treeLinks: TreeLink[] = []
+  for (const [a, b, w] of bundle.treeLinks ?? []) {
+    const na = newIndex.get(a)
+    const nb = newIndex.get(b)
+    if (na !== undefined && nb !== undefined) treeLinks.push([na, nb, w])
+  }
+  return {
+    ...bundle,
+    continents: bundle.continents.filter(c => keep.has(c.id)),
+    areas: bundle.areas.filter(a => keep.has(a.continent)),
+    cities: bundle.cities.filter(c => keep.has(c.continent)),
+    areaLinks: bundle.areaLinks.filter(l => keptAreaIds.has(l.a) && keptAreaIds.has(l.b)),
+    domainLinks: bundle.domainLinks.filter(l => keep.has(l.a) && keep.has(l.b)),
+    tree,
+    treeLinks,
+  }
+}
+
 describe('the world is built from structure alone', () => {
-  /** Everything a layout puts on the ground, continents' and countries' places included. */
+  /** Everything a layout puts on the ground, continents', regions' and plain fibers' places included. */
   const ground = (a: AtlasLayout) => ({
     continents: a.continents.map(c => [c.id, c.q, c.r, c.x, c.z, c.areas.map(x => [x.id, x.x, x.z, x.cells, x.extent])]),
+    regions: a.regions.map(r => [r.id, r.depth, r.x, r.z, r.cells, r.extent]),
     tiles: a.tiles,
     cells: a.cells,
     level3: a.level3,
@@ -328,7 +400,8 @@ describe('the world is built from structure alone', () => {
     roads: a.roads,
     lanes: a.lanes,
     isthmuses: a.isthmuses,
-    sites: a.fibers.map(n => [n.id, n.q, n.r, n.x, n.z, n.local]),
+    sites: a.fibers.map(n => [n.id, n.q, n.r, n.x, n.z, n.regionId, n.local]),
+    plainFibers: a.plainFibers.map(f => [f.id, f.x, f.z, f.regionId]),
   })
   const base = syntheticBundle()
   const edit = (b: TerrainBundle, f: (b: TerrainBundle) => Partial<TerrainBundle>): TerrainBundle => ({ ...b, ...f(b) })
@@ -363,9 +436,10 @@ describe('the world is built from structure alone', () => {
       expect(shapes.size, `${name}: initial cache size`).toBe(allIds.length)
       const before = new Map(
         allIds.map(id => {
-          const shape = shapes.get(id)?.shape
-          expect(shape, `${name}: initial ${id}`).toBeDefined()
-          return [id, shape]
+          const entry = shapes.get(id)
+          expect(entry?.shape, `${name}: initial ${id}`).toBeDefined()
+          expect(entry!.key.length, `${name}: hashed shapeKey for ${id}`).toBeLessThanOrEqual(32)
+          return [id, entry!.shape]
         }),
       )
       const fresh = ground(layout(bundle))
@@ -403,6 +477,61 @@ describe('the world is built from structure alone', () => {
       }),
       { numRuns: 15 },
     )
+  })
+
+  it('a warm shape cache stays honest across tree and treeLinks mutations on a deep tree bundle', () => {
+    const loom = loomFixture()
+    const [cA, cB] = loom.continents.filter(c => c.total >= 60 && c.total <= 350).slice(0, 2)
+    expect(cA && cB).toBeTruthy()
+    const sliced = sliceBundle(loom, [cA.id, cB.id])
+    expect(sliced.tree && sliced.tree.length > 50).toBe(true)
+
+    const shapes: ShapeCache = new Map()
+    const coldBase = ground(layout(sliced))
+    expect(ground(layout(sliced, { shapes }))).toEqual(coldBase)
+    const shapeA0 = shapes.get(cA.id)!.shape
+    const shapeB0 = shapes.get(cB.id)!.shape
+    expect(shapes.get(cA.id)!.key.length).toBeLessThanOrEqual(32)
+    expect(shapes.get(cB.id)!.key.length).toBeLessThanOrEqual(32)
+
+    // Reordering tree siblings and treeLinks reuses both cached continent shapes without rebuilding.
+    const rev = reverseTree(sliced.tree!, sliced.treeLinks)
+    const reordered: TerrainBundle = { ...sliced, tree: rev.tree, treeLinks: rev.treeLinks }
+    expect(ground(layout(reordered, { shapes }))).toEqual(coldBase)
+    expect(shapes.get(cA.id)!.shape).toBe(shapeA0)
+    expect(shapes.get(cB.id)!.shape).toBe(shapeB0)
+
+    // Mutating a tree node in cA rebuilds cA while preserving cB.
+    const targetIdx = sliced.tree!.findIndex((r, i) => i > 0 && r[0] >= 0 && r[3].length > 0 && (sliced.tree![r[0]][1] === cA.id || r[1].startsWith(`/${cA.id}`)))
+    expect(targetIdx).toBeGreaterThan(0)
+    const mutatedTree: TreeRow[] = sliced.tree!.map((r, i) =>
+      i === targetIdx
+        ? r.length === 10
+          ? [r[0], r[1], r[2], '01ARZ3NDEKTSV4RRFFQ69G5Z99', r[4], r[5], r[6], r[7], r[8] + 100, r[9]]
+          : [r[0], r[1], r[2], '01ARZ3NDEKTSV4RRFFQ69G5Z99', r[4], r[5], r[6], r[7], r[8] + 100]
+        : r,
+    )
+    const mutated: TerrainBundle = { ...sliced, tree: mutatedTree }
+    const coldMutated = ground(layout(mutated))
+    expect(ground(layout(mutated, { shapes }))).toEqual(coldMutated)
+    expect(shapes.get(cA.id)!.shape).not.toBe(shapeA0)
+    expect(shapes.get(cB.id)!.shape).toBe(shapeB0)
+
+    // Adding a deep treeLink inside cA invalidates cA and matches cold.
+    const rootAIdx = mutatedTree.findIndex(r => r[0] < 0 && r[1] === cA.id)
+    const depth2InA = mutatedTree
+      .map((r, idx) => ({ r, idx }))
+      .filter(({ r }) => r[0] >= 0 && mutatedTree[r[0]][0] === rootAIdx && (r[6] & 8) !== 0)
+    if (depth2InA.length >= 2) {
+      const linked: TerrainBundle = {
+        ...mutated,
+        treeLinks: [...(mutated.treeLinks ?? []), [depth2InA[0].idx, depth2InA[1].idx, 50]],
+      }
+      const prevA = shapes.get(cA.id)!.shape
+      expect(ground(layout(linked, { shapes }))).toEqual(ground(layout(linked)))
+      expect(shapes.get(cA.id)!.shape).not.toBe(prevA)
+      expect(shapes.get(cB.id)!.shape).toBe(shapeB0)
+    }
   })
 })
 
@@ -444,15 +573,17 @@ describe('countries: every depth-1 directory owns its land', () => {
   })
 
   it('every building stands in its own directory\'s land, or its continent\'s seat when that has none', () => {
+    const regionsById = new Map(atlas.regions.map(r => [r.id, r]))
     for (const c of atlas.continents) {
       const countries = new Set(c.areas.filter(a => a.cells > 0).map(a => a.id))
       for (const n of c.fibers) {
         const ground = cellAt.get(key(unworld(n, RADIUS / 2)))
         expect(ground?.area, n.id).toBe(countries.has(n.area) ? n.area : c.id)
+        const expectedRegion = n.regionId ?? (countries.has(n.area) ? n.area : c.id)
+        expect(ground?.region ?? ground?.area, `${n.id} deepest region`).toBe(expectedRegion)
       }
     }
     expect(atlas.plainFibers.length).toBeGreaterThan(5000)
-    const regionsById = new Map(atlas.regions.map(r => [r.id, r]))
     expect(atlas.regions.some(r => r.depth === 2)).toBe(true)
     expect(atlas.regions.some(r => r.depth >= 3)).toBe(true)
     for (const f of atlas.plainFibers) {
@@ -460,13 +591,17 @@ describe('countries: every depth-1 directory owns its land', () => {
       expect(ground?.continent, f.id).toBe(f.continent)
       const owner = regionsById.get(f.regionId)
       expect(owner, f.id).toBeDefined()
-      if (ground && owner && owner.depth >= 1) {
-        expect(ground.area, f.id).toBe(f.area)
+      expect(ground?.region ?? ground?.area, `${f.id} deepest region (depth ${owner?.depth})`).toBe(f.regionId)
+      if (owner && owner.depth === 0) {
+        expect(ground?.area, f.id).toBe(f.continent)
+      } else if (owner && owner.depth >= 1) {
+        expect(ground?.area, f.id).toBe(f.area)
       }
     }
   })
 
   it('is deterministic and blind to input order and link direction', () => {
+    const rev = bundle.tree ? reverseTree(bundle.tree, bundle.treeLinks) : { tree: undefined, treeLinks: undefined }
     const again = layout({
       ...bundle,
       continents: [...bundle.continents].reverse(),
@@ -474,11 +609,17 @@ describe('countries: every depth-1 directory owns its land', () => {
       cities: [...bundle.cities].reverse(),
       areaLinks: [...bundle.areaLinks].reverse().map(l => ({ a: l.b, b: l.a, w: l.w })),
       domainLinks: [...bundle.domainLinks].reverse().map(l => ({ a: l.b, b: l.a, w: l.w })),
+      tree: rev.tree,
+      treeLinks: rev.treeLinks,
     })
-    const owners = (x: AtlasLayout) => new Map(x.level3.map(m => [key(m), m.area]))
+    const owners = (x: AtlasLayout) => new Map(x.level3.map(m => [key(m), [m.area, m.county, m.region]]))
     expect(owners(again)).toEqual(owners(atlas))
-    const sites = (x: AtlasLayout) => new Map(x.fibers.map(n => [n.id, [n.x, n.z]]))
+    const regions = (x: AtlasLayout) => new Map(x.regions.map(r => [r.id, [r.depth, r.x, r.z, r.cells]]))
+    expect(regions(again)).toEqual(regions(atlas))
+    const sites = (x: AtlasLayout) => new Map(x.fibers.map(n => [n.id, [n.x, n.z, n.regionId]]))
     expect(sites(again)).toEqual(sites(atlas))
+    const plain = (x: AtlasLayout) => new Map(x.plainFibers.map(f => [f.id, [f.x, f.z, f.regionId]]))
+    expect(plain(again)).toEqual(plain(atlas))
     expect(again.rivers).toEqual(atlas.rivers)
     expect(again.lanes).toEqual(atlas.lanes)
     expect(again.continents.map(c => c.areas.map(a => a.id))).toEqual(atlas.continents.map(c => c.areas.map(a => a.id)))
@@ -509,13 +650,52 @@ describe('countries: every depth-1 directory owns its land', () => {
       })),
     }
     const placed = layout(crowded)
+    const mainCells = placed.level3.filter(m => m.area === 'solo/main')
+    expect(mainCells.length).toBeGreaterThan(45)
     const seatCells = new Set(placed.level3.filter(m => m.area === 'solo').map(m => key(m)))
     expect(seatCells.size).toBeGreaterThanOrEqual(1)
+    expect(seatCells.size).toBeLessThanOrEqual(15)
+    const minGap = seatSpacing(seatCells.size, placed.fibers.length)
     for (let i = 0; i < placed.fibers.length; i++) {
       expect(seatCells.has(key(unworld(placed.fibers[i], RADIUS / 2)))).toBe(true)
       for (let j = i + 1; j < placed.fibers.length; j++) {
         const d = Math.hypot(placed.fibers[i].x - placed.fibers[j].x, placed.fibers[i].z - placed.fibers[j].z)
-        expect(d).toBeGreaterThan(0.1)
+        expect(d).toBeGreaterThanOrEqual(minGap - 1e-6)
+      }
+    }
+  })
+
+  it('repulsion in large seats (> 36 fibers, spatial grid path) is deterministic and respects seat spacing', () => {
+    const count = 48
+    const cities = Array.from({ length: count }, (_, i) => ({
+      id: `dense/c${String(i).padStart(2, '0')}`,
+      uid: `01ARZ3NDEKTSV4RRFFQ69G5D${String(i).padStart(2, '0')}`,
+      name: `D${i}`,
+      continent: 'dense',
+      area: 'dense',
+      state: 'resting',
+    }))
+    const forward = layout({
+      continents: [{ id: 'dense', name: 'Dense', kind: 'project', total: 64, cities: count }],
+      areas: [],
+      areaLinks: [],
+      domainLinks: [],
+      cities,
+    })
+    const reversed = layout({
+      continents: [{ id: 'dense', name: 'Dense', kind: 'project', total: 64, cities: count }],
+      areas: [],
+      areaLinks: [],
+      domainLinks: [],
+      cities: [...cities].reverse(),
+    })
+    const posOf = (a: AtlasLayout) => new Map(a.fibers.map(f => [f.id, [f.x, f.z]]))
+    expect(posOf(reversed)).toEqual(posOf(forward))
+    const gap = seatSpacing(forward.level3.length, count)
+    for (let i = 0; i < forward.fibers.length; i++) {
+      for (let j = i + 1; j < forward.fibers.length; j++) {
+        const d = Math.hypot(forward.fibers[i].x - forward.fibers[j].x, forward.fibers[i].z - forward.fibers[j].z)
+        expect(d).toBeGreaterThanOrEqual(gap - 1e-6)
       }
     }
   })

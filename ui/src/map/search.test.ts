@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { mapTerrainFixture } from '../../harness/map-fixtures.js'
 import { layout } from './layout.js'
 import { scoreSearch, searchAtlas } from './search.js'
+import type { AtlasLayout } from './types.js'
 
 const atlas = layout(mapTerrainFixture())
 
@@ -63,5 +64,46 @@ describe('searching the map', () => {
     })
     const hit = searchAtlas(withoutRootArea, 'root lead').results[0]
     expect(hit).toMatchObject({ title: 'Meridian root lead', meta: 'Meridian · umber', target: { kind: 'thread' } })
+  })
+
+  it('keeps the Hall badge and deep region path when a plain directory index also appears in area.fiberItems', () => {
+    const deep: AtlasLayout = layout({
+      continents: [{ id: 'atlas', name: 'Atlas', kind: 'project', total: 20, cities: 0 }],
+      areas: [
+        {
+          id: 'atlas/core',
+          name: 'Core',
+          continent: 'atlas',
+          mass: 20,
+          cities: 0,
+          fiberItems: [{ id: 'atlas/core/engine', name: 'Engine Hall', status: 'open' }],
+        },
+      ],
+      areaLinks: [],
+      domainLinks: [],
+      cities: [],
+      tree: [
+        [-1, 'atlas', 'Atlas', '', 0, '', 8, 0.5, 20000, 0],
+        [0, 'core', 'Core', '', 0, '', 8, 0.5, 20000, 0],
+        [1, 'engine', 'Engine Hall', '01ARZ3NDEKTSV4RRFFQ69G5H01', 4, 'open', 9, 0.5, 20000, 4],
+        ...Array.from({ length: 18 }, (_, i) => [
+          2,
+          `leaf-${i}`,
+          `Leaf ${i}`,
+          `01ARZ3NDEKTSV4RRFFQ69G5L${String(i).padStart(2, '0')}`,
+          0,
+          'open',
+          1,
+          0.5,
+          20001 + i,
+        ] as [number, string, string, string, number, string, number, number, number]),
+      ],
+    })
+    const hit = searchAtlas(deep, 'Engine Hall').results.find(r => r.key === 'fiber:atlas/core/engine')
+    expect(hit).toMatchObject({
+      badge: 'Hall',
+      meta: 'Hall · Atlas › Core › Engine Hall',
+      target: { kind: 'fiber', id: 'atlas/core/engine', district: 'atlas/core/engine' },
+    })
   })
 })

@@ -149,14 +149,18 @@ export function findRegion(atlas: AtlasLayout, id: string): PlacedRegion | null 
 }
 
 /** The ancestor regions of `regionId` from continent (depth 0) down to `regionId` inclusive. */
-export function regionChain(atlas: AtlasLayout, regionId: string | undefined): PlacedRegion[] {
+export function regionChain(
+  atlas: AtlasLayout,
+  regionId: string | undefined,
+  byId?: ReadonlyMap<string, PlacedRegion>,
+): PlacedRegion[] {
   if (!regionId || !atlas.regions?.length) return []
-  const byId = new Map(atlas.regions.map(r => [r.id, r]))
+  const lookup = byId ?? new Map(atlas.regions.map(r => [r.id, r]))
   const chain: PlacedRegion[] = []
-  let cur = byId.get(regionId)
+  let cur = lookup.get(regionId)
   while (cur) {
     chain.push(cur)
-    cur = cur.parentId ? byId.get(cur.parentId) : undefined
+    cur = cur.parentId ? lookup.get(cur.parentId) : undefined
   }
   chain.reverse()
   return chain

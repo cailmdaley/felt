@@ -548,6 +548,14 @@ defmodule Shuttle.MapTerrainTest do
       assert cont_by_id["unified"]["total"] == 10
       assert cont_by_id["team/quiet-proj"]["total"] == 5
 
+      unified_areas =
+        terrain["areas"]
+        |> Enum.filter(&(&1["continent"] == "unified"))
+        |> Enum.map(& &1["id"])
+        |> Enum.sort()
+
+      assert unified_areas == ["part-a", "part-b"]
+
       all_ids = terrain["areas"] |> Enum.flat_map(& &1["fiberItems"]) |> Enum.map(& &1["id"])
       refute "vault/secret" in all_ids
     end
@@ -829,6 +837,16 @@ defmodule Shuttle.MapTerrainTest do
       assert [%{"total" => 2}] = refreshed["continents"]
       assert Agent.get(counter, & &1) == 2
 
+      # Payload and citers index live under separate ETS keys so citers/2 never copies payload.
+      cache_key = Shuttle.Env.scope_key({MapTerrain, :cache})
+      assert [{_, _, _}] = :ets.lookup(:shuttle_map_terrain_cache, {:payload, cache_key})
+      assert [{_, _, _}] = :ets.lookup(:shuttle_map_terrain_cache, {:index, cache_key})
+      assert :ets.lookup(:shuttle_map_terrain_cache, cache_key) == []
+      :ets.delete(:shuttle_map_terrain_cache, {:payload, cache_key})
+      assert {:ok, %{"id" => "proj/a", "total" => 0}} =
+               MapTerrain.citers("proj/a", opts ++ [monotonic_ms: 121_000])
+      assert Agent.get(counter, & &1) == 2
+
       # clear_cache/0 forces a synchronous rebuild.
       MapTerrain.clear_cache()
       assert {:ok, _after_clear} = MapTerrain.fetch(opts ++ [monotonic_ms: 122_000])
@@ -852,11 +870,15 @@ defmodule Shuttle.MapTerrainTest do
       end)
     end
 
-    test "rebuilds exact fiber ids across nested paths, mounts, guild and shoals, excludes lineal links, counts each citer once, and matches citers/2 for fibers and directories",
+    test "rebuilds exact ids across nested paths, mounts, rollups, merges, guild and shoals and matches citers/2",
          %{tmp_dir: dir} do
       store = Path.join(dir, "store")
       felt = Path.join(store, ".felt")
+      shared_store = Path.join(dir, "shared-store")
+      shared_felt = Path.join(shared_store, ".felt")
       File.mkdir_p!(felt)
+      File.mkdir_p!(shared_felt)
+      File.ln_s!(shared_felt, Path.join(felt, "team"))
 
       # Tree under alpha:
       # alpha (dir index fiber)
@@ -867,7 +889,9 @@ defmodule Shuttle.MapTerrainTest do
       #   alpha/dir2 (dir index fiber)
       #     alpha/dir2/ext1
       #     alpha/dir2/ext2
-      # Plus beta/b1..b5 (another continent), roles/steward (guild), stray/x (shoals).
+      # Plus beta/b1..b5 (another continent), roles/steward (guild), stray/x (shoals),
+      # mounted substore team/ with shared project team/joint/j1..j5 and ownership rollup
+      # team/bob-work/w1 -> team/bob, plus config.merge part-a + part-b -> unified.
       #
       # Links:
       # - Lineal links (MUST NOT count):
@@ -930,29 +954,45 @@ defmodule Shuttle.MapTerrainTest do
       write_fiber(felt, "roles/steward", "---\nname: Steward\n---\nRef [[alpha/dir1/sub/leaf1]].\n")
       write_fiber(felt, "stray/x", "---\nname: Stray X\n---\n")
 
-      rows = [
-        fiber_row("alpha"),
-        fiber_row("alpha/dir1"),
-        fiber_row("alpha/dir1/sub/leaf1", %{"tags" => ["decision"]}),
-        fiber_row("alpha/dir1/sub/leaf2"),
-        fiber_row("alpha/dir2"),
-        fiber_row("alpha/dir2/ext1", %{
-          "status" => "active",
-          "shuttle" => %{"host" => "host-a", "kind" => "oneshot"}
-        }),
-        fiber_row("alpha/dir2/ext2"),
-        fiber_row("beta/b1", %{
-          "status" => "active",
-          "shuttle" => %{"host" => "host-b", "kind" => "oneshot"}
-        }),
-        fiber_row("beta/b2"),
-        fiber_row("beta/b3"),
-        fiber_row("beta/b4"),
-        fiber_row("beta/b5"),
-        fiber_row("roles/steward"),
-        fiber_row("stray/x")
-      ]
+      for n <- 1..5 do
+        write_fiber(shared_felt, "joint/j#{n}", "---\nname: Joint #{n}\n---\n")
+        write_fiber(felt, "part-a/f#{n}", "---\nname: Part A #{n}\n---\n")
+        write_fiber(felt, "part-b/f#{n}", "---\nname: Part B #{n}\n---\nRef [[part-a/f1]].\n")
+      end
 
+      write_fiber(shared_felt, "bob-work/w1", "---\nname: Bob Work\n---\nRef [[team/joint/j1]].\n")
+
+      rows =
+        [
+          fiber_row("alpha"),
+          fiber_row("alpha/dir1"),
+          fiber_row("alpha/dir1/sub/leaf1", %{"tags" => ["decision"]}),
+          fiber_row("alpha/dir1/sub/leaf2"),
+          fiber_row("alpha/dir2"),
+          fiber_row("alpha/dir2/ext1", %{
+            "status" => "active",
+            "shuttle" => %{"host" => "host-a", "kind" => "oneshot"}
+          }),
+          fiber_row("alpha/dir2/ext2"),
+          fiber_row("beta/b1", %{
+            "status" => "active",
+            "shuttle" => %{"host" => "host-b", "kind" => "oneshot"}
+          }),
+          fiber_row("beta/b2"),
+          fiber_row("beta/b3"),
+          fiber_row("beta/b4"),
+          fiber_row("beta/b5"),
+          fiber_row("roles/steward"),
+          fiber_row("stray/x"),
+          fiber_row("team/bob-work/w1", %{"role" => "modeller/bob"})
+        ] ++
+          Enum.map(1..5, &fiber_row("team/joint/j#{&1}")) ++
+          Enum.map(1..5, &fiber_row("part-a/f#{&1}")) ++
+          Enum.map(1..5, &fiber_row("part-b/f#{&1}"))
+
+      {:ok, store_real} = Shuttle.Realpath.resolve(store)
+      {:ok, shared_real} = Shuttle.Realpath.resolve(shared_store)
+      Env.put_app_env(:map_terrain_persons, %{store_real => "alice", shared_real => "alice"})
       Env.put_app_env(:map_terrain_rows, %{store => rows})
 
       assert {:ok, terrain, index} =
@@ -960,14 +1000,26 @@ defmodule Shuttle.MapTerrainTest do
                  stores: [store],
                  runner: CountingRunner,
                  composite: {%{}, %{}},
-                 map_config: %{merge: %{}, display: %{}, seas: %{}, pins: %{}}
+                 map_config: %{
+                   merge: %{"part-a" => "unified", "part-b" => "unified"},
+                   display: %{},
+                   seas: %{},
+                   pins: %{}
+                 }
                )
 
       tree = terrain["tree"]
       id_by_idx = rebuild_tree_ids(tree)
       row_by_id = Map.new(Enum.with_index(tree), fn {row, idx} -> {id_by_idx[idx], row} end)
 
-      # Every input fiber id (plus virtual intermediate dir alpha/dir1/sub and virtual continents guild/shoals) is rebuilt exactly.
+      # Every tree row has a unique id and topological parent index (< idx).
+      assert map_size(row_by_id) == length(tree)
+
+      for {[parent_idx | _], idx} <- Enum.with_index(tree) do
+        assert parent_idx < idx
+      end
+
+      # Every input fiber id (plus virtual dirs, mounts, rollups, merges, guild, shoals) is rebuilt exactly.
       for r <- rows do
         assert Map.has_key?(row_by_id, r["id"]), "missing #{r["id"]} in rebuilt tree"
       end
@@ -975,6 +1027,18 @@ defmodule Shuttle.MapTerrainTest do
       assert Map.has_key?(row_by_id, "alpha/dir1/sub")
       assert Map.has_key?(row_by_id, "guild")
       assert Map.has_key?(row_by_id, "shoals")
+      assert Map.has_key?(row_by_id, "team/joint")
+      assert Map.has_key?(row_by_id, "team/bob")
+      assert Map.has_key?(row_by_id, "team/bob-work")
+      assert Map.has_key?(row_by_id, "unified")
+      assert Map.has_key?(row_by_id, "part-a")
+      assert Map.has_key?(row_by_id, "part-b")
+
+      # Merged continent areas match depth-1 tree nodes and citation counts.
+      assert Enum.find(terrain["areas"], &(&1["id"] == "part-a"))["citedBy"] == 5
+      assert Enum.at(row_by_id["part-a"], 9) == 5
+      assert {:ok, %{"total" => 5}} = MapTerrain.citers("part-a", index: index)
+      assert {:ok, %{"total" => 1}} = MapTerrain.citers("team/joint", index: index)
 
       # Virtual dir has is_fiber=0, is_directory=8
       sub_row = row_by_id["alpha/dir1/sub"]
@@ -1122,6 +1186,123 @@ defmodule Shuttle.MapTerrainTest do
         assert res["total"] == badge, "directory #{id}: badge=#{badge}, citers total=#{res["total"]}"
         assert length(res["citers"]) == badge
       end
+    end
+
+    test "keeps root and child node ids unambiguous when a real root matches a virtual, rollup, or merge continent target",
+         %{tmp_dir: dir} do
+      store = Path.join(dir, "store")
+      felt = Path.join(store, ".felt")
+      shared_store = Path.join(dir, "shared-store")
+      shared_felt = Path.join(shared_store, ".felt")
+      File.mkdir_p!(felt)
+      File.mkdir_p!(shared_felt)
+      File.ln_s!(shared_felt, Path.join(felt, "team"))
+
+      # Case 1: real `guild/note` (1 fiber -> would otherwise route to shoals) + `roles/steward` (-> guild).
+      write_fiber(felt, "guild/note", "---\nname: Guild Note\n---\nRef [[stray/x]].\n")
+      write_fiber(felt, "roles/steward", "---\nname: Steward\n---\nRef [[stray/x]].\n")
+      write_fiber(felt, "stray/x", "---\nname: Stray X\n---\nRef [[roles/steward]].\n")
+
+      # Case 2: real `team/bob/note` (1 unowned fiber -> would otherwise route to shoals) + `team/bob-work/w1` (-> team/bob).
+      write_fiber(shared_felt, "bob/note", "---\nname: Bob Note\n---\n")
+      write_fiber(shared_felt, "bob-work/w1", "---\nname: Bob Work\n---\nRef [[stray/x]].\n")
+
+      # Case 3: merge `src` -> `dest` while `dest/note` (1 fiber -> would otherwise route to shoals).
+      write_fiber(felt, "dest/note", "---\nname: Dest Note\n---\n")
+
+      for n <- 1..5 do
+        write_fiber(felt, "src/s#{n}", "---\nname: Src #{n}\n---\n")
+      end
+
+      rows =
+        [
+          fiber_row("guild/note"),
+          fiber_row("roles/steward"),
+          fiber_row("stray/x"),
+          fiber_row("team/bob/note"),
+          fiber_row("team/bob-work/w1", %{"role" => "modeller/bob"}),
+          fiber_row("dest/note")
+        ] ++ Enum.map(1..5, &fiber_row("src/s#{&1}"))
+
+      {:ok, store_real} = Shuttle.Realpath.resolve(store)
+      {:ok, shared_real} = Shuttle.Realpath.resolve(shared_store)
+      Env.put_app_env(:map_terrain_persons, %{store_real => "alice", shared_real => "alice"})
+      Env.put_app_env(:map_terrain_rows, %{store => rows})
+
+      assert {:ok, terrain, index} =
+               MapTerrain.build_with_index(
+                 stores: [store],
+                 runner: CountingRunner,
+                 composite: {%{}, %{}},
+                 map_config: %{merge: %{"src" => "dest"}, display: %{}, seas: %{}, pins: %{}}
+               )
+
+      tree = terrain["tree"]
+      id_by_idx = rebuild_tree_ids(tree)
+      ids = Enum.map(0..(length(tree) - 1), &Map.fetch!(id_by_idx, &1))
+
+      # Every row has a unique id and topological parent index (< idx).
+      assert length(ids) == length(Enum.uniq(ids))
+
+      for {[parent_idx | _], idx} <- Enum.with_index(tree) do
+        assert parent_idx < idx, "row #{idx} (#{id_by_idx[idx]}) has forward parent #{parent_idx}"
+      end
+
+      row_by_id = Map.new(Enum.with_index(tree), fn {row, idx} -> {id_by_idx[idx], row} end)
+
+      for r <- rows do
+        assert Map.has_key?(row_by_id, r["id"]), "missing #{r["id"]} in tree"
+      end
+
+      # External citation between guild and shoals is preserved (not dropped as lineal).
+      assert Enum.at(row_by_id["stray/x"], 4) == 3
+      assert {:ok, %{"total" => 3}} = MapTerrain.citers("stray/x", index: index)
+      assert {:ok, %{"total" => 1}} = MapTerrain.citers("roles/steward", index: index)
+
+      # Every directory badge matches citers/2.
+      for {id, row} <- row_by_id, length(row) == 10 do
+        badge = Enum.at(row, 9)
+        assert {:ok, res} = MapTerrain.citers(id, index: index)
+        assert res["total"] == badge, "directory #{id}: badge=#{badge}, citers total=#{res["total"]}"
+      end
+    end
+
+    test "deduplicates identical relative fiber ids across multiple base stores so own_citers matches citers/2",
+         %{tmp_dir: dir} do
+      store1 = Path.join(dir, "s1")
+      store2 = Path.join(dir, "s2")
+      felt1 = Path.join(store1, ".felt")
+      felt2 = Path.join(store2, ".felt")
+      File.mkdir_p!(felt1)
+      File.mkdir_p!(felt2)
+
+      write_fiber(felt1, "proj/a", "---\nname: A1\n---\nRef [[proj/b]].\n")
+      write_fiber(felt2, "proj/a", "---\nname: A2\n---\nRef [[proj/b]].\n")
+      write_fiber(felt1, "proj/b", "---\nname: B\n---\n")
+
+      for n <- 1..4 do
+        write_fiber(felt1, "proj/p#{n}", "---\nname: P#{n}\n---\n")
+      end
+
+      Env.put_app_env(:map_terrain_rows, %{
+        store1 => [fiber_row("proj/a"), fiber_row("proj/b")] ++ Enum.map(1..4, &fiber_row("proj/p#{&1}")),
+        store2 => [fiber_row("proj/a")]
+      })
+
+      assert {:ok, terrain, index} =
+               MapTerrain.build_with_index(
+                 stores: [store1, store2],
+                 runner: CountingRunner,
+                 composite: {%{}, %{}},
+                 map_config: %{merge: %{}, display: %{}, seas: %{}, pins: %{}}
+               )
+
+      id_by_idx = rebuild_tree_ids(terrain["tree"])
+      row_by_id = Map.new(Enum.with_index(terrain["tree"]), fn {row, idx} -> {id_by_idx[idx], row} end)
+
+      assert Enum.at(row_by_id["proj/b"], 4) == 1
+      assert {:ok, %{"total" => 1, "citers" => [%{"id" => "proj/a", "count" => 1}]}} =
+               MapTerrain.citers("proj/b", index: index)
     end
   end
 end

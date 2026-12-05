@@ -2,8 +2,8 @@
 // continents, ranked by how well the query matches each one's name, with the
 // match's place in words.
 
-import { districtOf, formatCount, regionChain, stateWord, threadKey, type Target } from './selection.js'
-import type { AtlasLayout } from './types.js'
+import { formatCount, stateWord, threadKey, type Target } from './selection.js'
+import type { AtlasLayout, PlacedCity } from './types.js'
 
 export interface SearchResult {
   key: string
@@ -26,7 +26,41 @@ export interface SearchMatch {
   activeContIds: Set<string>
 }
 
+interface StaticEntry {
+  kind: 'continent' | 'district' | 'fiber'
+  key: string
+  title: string
+  nameLower: string
+  nameWords: readonly string[]
+  otherLower: readonly string[]
+  badge: string
+  tone: string
+  scoreOffset: number
+  contId: string
+  areaId?: string
+  target: Target
+  formatMeta(): string
+}
+
+interface ThreadEntry {
+  key: string
+  city: PlacedCity
+  nameLower: string
+  nameWords: readonly string[]
+  idLower: string
+  where: string
+}
+
+export interface SearchIndex {
+  readonly continentsSorted: readonly SearchResult[]
+  readonly staticEntries: readonly StaticEntry[]
+  readonly threads: readonly ThreadEntry[]
+}
+
 const STATE_TIE: Record<string, number> = { ask: 0.5, review: 0.4, working: 0.3, resting: 0.2 }
+const WORD_SPLIT = /[\s/_-]+/
+
+const indexCache = new WeakMap<AtlasLayout, SearchIndex>()
 
 /**
  * How well `q` matches a thing called `name`: the exact name, then a prefix
@@ -39,136 +73,354 @@ export function scoreSearch(q: string, name: string, other: ReadonlyArray<string
   if (!query) return 0
   if (text === query) return 100
   if (text.startsWith(query)) return 90
-  if (text.split(/[\s/_-]+/).some(word => word.startsWith(query))) return 80
+  if (text.split(WORD_SPLIT).some(word => word.startsWith(query))) return 80
   if (text.includes(query)) return 70
   const words = query.split(/\s+/).filter(Boolean)
   if (words.length > 1 && words.every(w => text.includes(w))) return 60
   return other.some(o => o?.toLowerCase().includes(query)) ? 40 : 0
 }
 
+function scoreIndexed(
+  query: string,
+  queryWords: readonly string[],
+  nameLower: string,
+  nameWords: readonly string[],
+  otherLower: readonly string[],
+): number {
+  if (nameLower === query) return 100
+  if (nameLower.startsWith(query)) return 90
+  for (let i = 0; i < nameWords.length; i++) {
+    if (nameWords[i].startsWith(query)) return 80
+  }
+  if (nameLower.includes(query)) return 70
+  if (queryWords.length > 1) {
+    let all = true
+    for (let i = 0; i < queryWords.length; i++) {
+      if (!nameLower.includes(queryWords[i])) {
+        all = false
+        break
+      }
+    }
+    if (all) return 60
+  }
+  for (let i = 0; i < otherLower.length; i++) {
+    if (otherLower[i].includes(query)) return 40
+  }
+  return 0
+}
+
 function plural(n: number, one: string): string {
   return `${formatCount(n)} ${one}${n === 1 ? '' : 's'}`
 }
 
-/** Everything in `atlas` whose name matches `q`, best first; with no query, the continents by size. */
-export function searchAtlas(atlas: AtlasLayout, q: string, limit = 9): SearchMatch {
-  const match: SearchMatch = { results: [], total: 0, contIds: new Set(), areaIds: new Set(), cityIds: new Set(), activeContIds: new Set() }
-  const all: SearchResult[] = []
-  const continentMeta = (c: AtlasLayout['continents'][number]): string =>
-    [plural(c.total, 'fiber'), c.cities ? plural(c.cities, 'thread') : ''].filter(Boolean).join(' · ')
+function continentMeta(c: AtlasLayout['continents'][number]): string {
+  return [plural(c.total, 'fiber'), c.cities ? plural(c.cities, 'thread') : ''].filter(Boolean).join(' · ')
+}
 
-  if (!q.trim()) {
-    match.results = [...atlas.continents]
-      .sort((a, b) => b.total - a.total)
-      .slice(0, limit)
-      .map(c => ({ key: `continent:${c.id}`, title: c.name, meta: continentMeta(c), badge: 'Continent', tone: 'continent', score: 0, target: { kind: 'continent', id: c.id } }))
-    match.total = match.results.length
-    return match
+/** Build the per-atlas search index once so each keystroke scans pre-tokenized entries in O(N). */
+export function buildSearchIndex(atlas: AtlasLayout): SearchIndex {
+  const contById = new Map(atlas.continents.map(c => [c.id, c]))
+  const regionById = new Map((atlas.regions || []).map(r => [r.id, r]))
+  const regionPath = new Map<string, string>()
+  const pathOf = (id: string | null | undefined): string => {
+    if (!id) return ''
+    const cached = regionPath.get(id)
+    if (cached !== undefined) return cached
+    const reg = regionById.get(id)
+    if (!reg) return ''
+    const parentPath = pathOf(reg.parentId)
+    const full = parentPath ? `${parentPath} › ${reg.name}` : reg.name
+    regionPath.set(id, full)
+    return full
   }
+
+  const areaNameByCont = new Map<string, Map<string, string>>()
+  for (const c of atlas.continents) {
+    const m = new Map<string, string>()
+    for (const a of c.areas) m.set(a.id, a.name)
+    areaNameByCont.set(c.id, m)
+  }
+
+  const continentsSorted: SearchResult[] = [...atlas.continents]
+    .sort((a, b) => b.total - a.total)
+    .map(c => ({
+      key: `continent:${c.id}`,
+      title: c.name,
+      meta: continentMeta(c),
+      badge: 'Continent',
+      tone: 'continent',
+      score: 0,
+      target: { kind: 'continent', id: c.id },
+    }))
+
+  const seenKeys = new Set<string>()
+  const staticEntries: StaticEntry[] = []
 
   for (const c of atlas.continents) {
-    const score = scoreSearch(q, c.name, [c.id])
-    if (!score) continue
-    match.contIds.add(c.id)
-    match.activeContIds.add(c.id)
-    all.push({ key: `continent:${c.id}`, title: c.name, meta: continentMeta(c), badge: 'Continent', tone: 'continent', score, target: { kind: 'continent', id: c.id } })
+    const key = `continent:${c.id}`
+    if (seenKeys.has(key)) continue
+    seenKeys.add(key)
+    const nameLower = c.name.toLowerCase()
+    staticEntries.push({
+      kind: 'continent',
+      key,
+      title: c.name,
+      nameLower,
+      nameWords: nameLower.split(WORD_SPLIT),
+      otherLower: [c.id.toLowerCase()],
+      badge: 'Continent',
+      tone: 'continent',
+      scoreOffset: 0,
+      contId: c.id,
+      target: { kind: 'continent', id: c.id },
+      formatMeta: () => continentMeta(c),
+    })
   }
 
-  const threadIds = new Set(atlas.fibers.map(f => f.id))
+  const threadIds = new Set<string>()
+  const threads: ThreadEntry[] = []
   for (const city of atlas.fibers) {
-    const host = city.origin || city.host
-    const score = scoreSearch(q, city.name, [city.id, host, city.channel])
-    if (!score) continue
-    match.cityIds.add(city.id)
-    match.activeContIds.add(city.continent)
-    const place = districtOf(atlas, city)
-    const continent = place?.continent ?? atlas.continents.find(c => c.id === city.continent)
-    const where = place
-      ? place.area.id === place.continent.id
-        ? place.continent.name
-        : `${place.continent.name} › ${place.area.name}`
-      : (continent?.name ?? '')
-    all.push({
-      key: `thread:${threadKey(city)}`,
-      title: city.name,
-      meta: [where, host].filter(Boolean).join(' · '),
-      badge: stateWord(city),
-      tone: city.state,
-      score: score + (STATE_TIE[city.state] ?? 0),
-      target: { kind: 'thread', id: threadKey(city) },
+    threadIds.add(city.id)
+    const key = `thread:${threadKey(city)}`
+    if (seenKeys.has(key)) continue
+    seenKeys.add(key)
+    const cont = contById.get(city.continent)
+    const areaName = areaNameByCont.get(city.continent)?.get(city.area)
+    const where =
+      cont && areaName !== undefined
+        ? city.area === cont.id
+          ? cont.name
+          : `${cont.name} › ${areaName}`
+        : (cont?.name ?? '')
+    const nameLower = city.name.toLowerCase()
+    threads.push({
+      key,
+      city,
+      nameLower,
+      nameWords: nameLower.split(WORD_SPLIT),
+      idLower: city.id.toLowerCase(),
+      where,
     })
   }
 
   const seenRegionIds = new Set<string>()
+
   for (const c of atlas.continents) {
     for (const area of c.areas) {
-      // A continent's own area is the continent, found as one; the fibers in it are still found.
-      const score = area.id === c.id ? 0 : scoreSearch(q, area.name, [area.id])
-      if (score) {
+      if (area.id !== c.id) {
         seenRegionIds.add(area.id)
-        match.areaIds.add(area.id)
-        match.activeContIds.add(c.id)
-        all.push({ key: `district:${area.id}`, title: area.name, meta: `${c.name} · ${plural(area.mass, 'fiber')}`, badge: 'Country', tone: 'district', score, target: { kind: 'district', id: area.id } })
-      }
-      for (const item of area.fiberItems || []) {
-        if (threadIds.has(item.id)) continue
-        const fs = scoreSearch(q, item.name || '', [item.id])
-        if (!fs) continue
-        match.areaIds.add(area.id)
-        match.activeContIds.add(c.id)
-        all.push({
-          key: `fiber:${item.id}`,
-          title: item.name || item.id,
-          meta: `Fiber · ${c.name} › ${area.name}`,
-          badge: 'Fiber',
-          tone: 'fiber',
-          score: fs - 1,
-          target: { kind: 'fiber', id: item.id, name: item.name || item.id, status: item.status, district: area.id },
-        })
+        const key = `district:${area.id}`
+        if (!seenKeys.has(key)) {
+          seenKeys.add(key)
+          const nameLower = area.name.toLowerCase()
+          staticEntries.push({
+            kind: 'district',
+            key,
+            title: area.name,
+            nameLower,
+            nameWords: nameLower.split(WORD_SPLIT),
+            otherLower: [area.id.toLowerCase()],
+            badge: 'Country',
+            tone: 'district',
+            scoreOffset: 0,
+            contId: c.id,
+            areaId: area.id,
+            target: { kind: 'district', id: area.id },
+            formatMeta: () => `${c.name} · ${plural(area.mass, 'fiber')}`,
+          })
+        }
       }
     }
   }
 
   for (const reg of atlas.regions || []) {
     if (reg.depth < 2 || seenRegionIds.has(reg.id)) continue
-    const score = scoreSearch(q, reg.name, [reg.id])
-    if (!score) continue
-    match.areaIds.add(reg.id)
-    match.activeContIds.add(reg.continent)
-    const chain = regionChain(atlas, reg.parentId ?? undefined).map(r => r.name).join(' › ')
-    all.push({
-      key: `district:${reg.id}`,
+    seenRegionIds.add(reg.id)
+    const key = `district:${reg.id}`
+    if (seenKeys.has(key)) continue
+    seenKeys.add(key)
+    const nameLower = reg.name.toLowerCase()
+    staticEntries.push({
+      kind: 'district',
+      key,
       title: reg.name,
-      meta: [chain, plural(reg.mass, 'fiber')].filter(Boolean).join(' · '),
+      nameLower,
+      nameWords: nameLower.split(WORD_SPLIT),
+      otherLower: [reg.id.toLowerCase()],
       badge: reg.depth === 2 ? 'County' : 'Estate',
       tone: 'district',
-      score,
+      scoreOffset: 0,
+      contId: reg.continent,
+      areaId: reg.id,
       target: { kind: 'district', id: reg.id },
+      formatMeta: () => [pathOf(reg.parentId), plural(reg.mass, 'fiber')].filter(Boolean).join(' · '),
     })
   }
 
-  const contNames = new Map(atlas.continents.map(c => [c.id, c.name]))
+  // Index `plainFibers` before `area.fiberItems` so Hall badges and deep region paths win dedup.
   for (const pf of atlas.plainFibers || []) {
     if (threadIds.has(pf.id)) continue
-    const fs = scoreSearch(q, pf.name || '', [pf.id])
-    if (!fs) continue
-    match.areaIds.add(pf.regionId || pf.area)
-    match.activeContIds.add(pf.continent)
-    const where = regionChain(atlas, pf.regionId || pf.area).map(r => r.name).join(' › ') || contNames.get(pf.continent) || ''
-    all.push({
-      key: `fiber:${pf.id}`,
-      title: pf.name || pf.id,
-      meta: [pf.isDirectory ? 'Hall' : 'Fiber', where].filter(Boolean).join(' · '),
-      badge: pf.isDirectory ? 'Hall' : 'Fiber',
+    const key = `fiber:${pf.id}`
+    if (seenKeys.has(key)) continue
+    seenKeys.add(key)
+    const rawName = pf.name || ''
+    const nameLower = rawName.toLowerCase()
+    const title = rawName || pf.id
+    const district = pf.regionId || pf.area
+    const badge = pf.isDirectory ? 'Hall' : 'Fiber'
+    staticEntries.push({
+      kind: 'fiber',
+      key,
+      title,
+      nameLower,
+      nameWords: nameLower.split(WORD_SPLIT),
+      otherLower: [pf.id.toLowerCase()],
+      badge,
       tone: 'fiber',
-      score: fs - 1,
-      target: { kind: 'fiber', id: pf.id, name: pf.name || pf.id, status: pf.status, district: pf.regionId || pf.area },
+      scoreOffset: -1,
+      contId: pf.continent,
+      areaId: district,
+      target: { kind: 'fiber', id: pf.id, name: title, status: pf.status, district },
+      formatMeta: () => {
+        const where = pathOf(district) || contById.get(pf.continent)?.name || ''
+        return [badge, where].filter(Boolean).join(' · ')
+      },
     })
   }
 
-  const seen = new Set<string>()
-  const unique = all.sort((a, b) => b.score - a.score || a.title.localeCompare(b.title)).filter(r => !seen.has(r.key) && Boolean(seen.add(r.key)))
-  match.total = unique.length
-  match.results = unique.slice(0, limit)
+  for (const c of atlas.continents) {
+    for (const area of c.areas) {
+      for (const item of area.fiberItems || []) {
+        if (threadIds.has(item.id)) continue
+        const key = `fiber:${item.id}`
+        if (seenKeys.has(key)) continue
+        seenKeys.add(key)
+        const rawName = item.name || ''
+        const nameLower = rawName.toLowerCase()
+        const title = rawName || item.id
+        staticEntries.push({
+          kind: 'fiber',
+          key,
+          title,
+          nameLower,
+          nameWords: nameLower.split(WORD_SPLIT),
+          otherLower: [item.id.toLowerCase()],
+          badge: 'Fiber',
+          tone: 'fiber',
+          scoreOffset: -1,
+          contId: c.id,
+          areaId: area.id,
+          target: { kind: 'fiber', id: item.id, name: title, status: item.status, district: area.id },
+          formatMeta: () => `Fiber · ${c.name} › ${area.name}`,
+        })
+      }
+    }
+  }
+
+  return { continentsSorted, staticEntries, threads }
+}
+
+function getSearchIndex(atlas: AtlasLayout): SearchIndex {
+  let idx = indexCache.get(atlas)
+  if (!idx) {
+    idx = buildSearchIndex(atlas)
+    indexCache.set(atlas, idx)
+  }
+  return idx
+}
+
+interface Candidate {
+  score: number
+  title: string
+  build(): SearchResult
+}
+
+function beats(score: number, title: string, other: Candidate): boolean {
+  if (score !== other.score) return score > other.score
+  return title.localeCompare(other.title) < 0
+}
+
+/** Everything in `atlas` whose name matches `q`, best first; with no query, the continents by size. */
+export function searchAtlas(atlas: AtlasLayout, q: string, limit = 9): SearchMatch {
+  const match: SearchMatch = { results: [], total: 0, contIds: new Set(), areaIds: new Set(), cityIds: new Set(), activeContIds: new Set() }
+  const idx = getSearchIndex(atlas)
+  const query = q.trim().toLowerCase()
+
+  if (!query) {
+    match.results = idx.continentsSorted.slice(0, limit)
+    match.total = match.results.length
+    return match
+  }
+
+  const queryWords = query.split(/\s+/).filter(Boolean)
+  const useTopK = limit > 0 && limit <= 64
+  const top: Candidate[] = []
+
+  const pushCandidate = (score: number, title: string, build: () => SearchResult): void => {
+    match.total++
+    if (limit <= 0) return
+    if (!useTopK) {
+      top.push({ score, title, build })
+      return
+    }
+    if (top.length === limit && !beats(score, title, top[limit - 1])) return
+    const cand: Candidate = { score, title, build }
+    let pos = top.length
+    while (pos > 0 && beats(score, title, top[pos - 1])) pos--
+    top.splice(pos, 0, cand)
+    if (top.length > limit) top.pop()
+  }
+
+  for (let i = 0; i < idx.staticEntries.length; i++) {
+    const e = idx.staticEntries[i]
+    const raw = scoreIndexed(query, queryWords, e.nameLower, e.nameWords, e.otherLower)
+    if (!raw) continue
+    if (e.kind === 'continent') {
+      match.contIds.add(e.contId)
+    } else if (e.areaId) {
+      match.areaIds.add(e.areaId)
+    }
+    match.activeContIds.add(e.contId)
+    const score = raw + e.scoreOffset
+    pushCandidate(score, e.title, () => ({
+      key: e.key,
+      title: e.title,
+      meta: e.formatMeta(),
+      badge: e.badge,
+      tone: e.tone,
+      score,
+      target: e.target,
+    }))
+  }
+
+  for (let i = 0; i < idx.threads.length; i++) {
+    const t = idx.threads[i]
+    const city = t.city
+    const host = city.origin || city.host
+    const other: string[] = [t.idLower]
+    if (host) other.push(host.toLowerCase())
+    if (city.channel) other.push(city.channel.toLowerCase())
+    const raw = scoreIndexed(query, queryWords, t.nameLower, t.nameWords, other)
+    if (!raw) continue
+    match.cityIds.add(city.id)
+    match.activeContIds.add(city.continent)
+    const score = raw + (STATE_TIE[city.state] ?? 0)
+    pushCandidate(score, city.name, () => ({
+      key: t.key,
+      title: city.name,
+      meta: [t.where, host].filter(Boolean).join(' · '),
+      badge: stateWord(city),
+      tone: city.state,
+      score,
+      target: { kind: 'thread', id: threadKey(city) },
+    }))
+  }
+
+  if (!useTopK) {
+    top.sort((a, b) => b.score - a.score || a.title.localeCompare(b.title))
+    match.results = top.slice(0, limit).map(c => c.build())
+  } else {
+    match.results = top.map(c => c.build())
+  }
   return match
 }
