@@ -68,9 +68,6 @@ const continent = (areas: PlacedArea[]): PlacedContinent => ({
   fibers: [],
   peak: 0.3,
   land: 10,
-  active: 0,
-  ask: 0,
-  review: 0,
 })
 
 describe('country tints', () => {
