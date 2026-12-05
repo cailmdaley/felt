@@ -16,7 +16,14 @@ import {
   settle,
 } from './assets.js'
 import { Batcher } from './batches.js'
-import { COUNTRY_TINTS, countryTints } from './country.js'
+import { countryTints } from './country.js'
+import {
+  assembleCoverMap,
+  buildLandmassCover,
+  landmassCoverKey,
+  type CoverMapData,
+  type LandmassCover,
+} from './coverMap.js'
 import { groupInputs, makeTerrainSampler, solveGroup, type GroupInput, type GroupSolve, type TerrainPatch } from './geomorphology.js'
 import {
   DIRECTIONS,
@@ -38,7 +45,6 @@ import { FOOTPRINT, PROP, SITE_SLOPE } from './scale.js'
 import {
   SEA_Y,
   hexBorderVerts,
-  regionBorderVerts,
   riverWaterArrays,
   terrainArrays,
   type RiverWaterArrays,
@@ -91,15 +97,14 @@ export interface WorldData {
   patches: TerrainPatch[]
   rivers: SampledRiverPath[]
   terrain: TerrainArrays
+  /** Land cover texture (region pre, border distance, building density) and per-region metadata textures. */
+  coverMap: CoverMapData
   riverWater: RiverWaterArrays
-  /** Draped segment pairs: L1, L2 and L3 hex seams, and country/county/estate borders. */
+  /** Draped segment pairs: faint L1, L2 and L3 hex seams. */
   borders: {
     l0: Float32Array
     l1: Float32Array
     l2: Float32Array
-    country: Float32Array
-    county: Float32Array
-    estate: Float32Array
   }
   /** Plain-fiber building roof heights by fiber id, for screen-space picking and labels. */
   plainRoofs: Map<string, number>
@@ -114,10 +119,11 @@ export interface WorldData {
   solveMs: number
 }
 
-/** Continents' shapes and landmasses' solves from earlier builds, kept while what each was made from holds. */
+/** Continents' shapes, landmasses' solves and cover rasters from earlier builds, kept while what each was made from holds. */
 export interface WorldStore {
   shapes: ShapeCache
   groups: Map<string, { key: string; solve: GroupSolve }>
+  covers: Map<string, { key: string; cover: LandmassCover }>
 }
 
 /** Where the tapestry observatory of a thread's building at (x, z) stands, world units: west of it, clear of its widest form. */
@@ -201,20 +207,51 @@ export function computeWorld({ bundle, heightMode, params }: WorldInput, store: 
     l3Tiles: atlas.level3,
     ownerForL2: l2OwnerFor,
     ownerForL3: l3OwnerFor,
-    tintOf: o => {
-      const t = o.isTile && o.id ? tints.get(o.id) : undefined
-      return t ? COUNTRY_TINTS[t] : null
-    },
     contMap,
   })
-  const regionBorders = regionBorderVerts(atlas.level3, RADIUS * 0.5, sampler)
+
+  // Build or reuse each welded landmass's cached cover raster, then assemble the global RGBA8 cover texture.
+  const l3ByCont = new Map<string, MicroHex[]>()
+  for (const m of atlas.level3) {
+    let arr = l3ByCont.get(m.continent)
+    if (!arr) l3ByCont.set(m.continent, (arr = []))
+    arr.push(m)
+  }
+  const bldgByCont = new Map<string, WorldXZ[]>()
+  for (const n of atlas.fibers) {
+    let arr = bldgByCont.get(n.continent)
+    if (!arr) bldgByCont.set(n.continent, (arr = []))
+    arr.push(n)
+  }
+  for (const f of atlas.plainFibers) {
+    let arr = bldgByCont.get(f.continent)
+    if (!arr) bldgByCont.set(f.continent, (arr = []))
+    arr.push(f)
+  }
+  const activePatchIds = new Set(patches.map(p => p.id))
+  for (const id of store.covers.keys()) if (!activePatchIds.has(id)) store.covers.delete(id)
+  const landmassCovers: LandmassCover[] = patches.map(patch => {
+    const lmCells: MicroHex[] = []
+    const lmBldgs: WorldXZ[] = []
+    for (const cid of patch.continentIds) {
+      const cells = l3ByCont.get(cid)
+      if (cells) for (let i = 0; i < cells.length; i++) lmCells.push(cells[i])
+      const bldgs = bldgByCont.get(cid)
+      if (bldgs) for (let i = 0; i < bldgs.length; i++) lmBldgs.push(bldgs[i])
+    }
+    const ck = landmassCoverKey(lmCells, lmBldgs)
+    const hit = store.covers.get(patch.id)
+    if (hit?.key === ck) return hit.cover
+    const cover = buildLandmassCover(lmCells, lmBldgs)
+    store.covers.set(patch.id, { key: ck, cover })
+    return cover
+  })
+  const coverMap = assembleCoverMap(atlas, landmassCovers, tints)
+
   const borders = {
     l0: hexBorderVerts(atlas.level1, RADIUS * 2, p => world(nest(p)), sampler),
     l1: hexBorderVerts(atlas.level2, RADIUS, p => world(p), sampler),
     l2: hexBorderVerts(atlas.level3, RADIUS * 0.5, p => world(p, RADIUS * 0.5), sampler),
-    country: regionBorders.country,
-    county: regionBorders.county,
-    estate: regionBorders.estate,
   }
 
   const batcher = new Batcher(id => biomeOf(id, contMap))
@@ -409,6 +446,7 @@ export function computeWorld({ bundle, heightMode, params }: WorldInput, store: 
     patches,
     rivers,
     terrain,
+    coverMap,
     riverWater: riverWaterArrays(sampler),
     borders,
     plainRoofs,
@@ -724,11 +762,14 @@ function seaLanes(atlas: AtlasLayout, contMap: ReadonlyMap<string, AtlasLayout['
   return { lane: lanePos.length ? { pos: new Float32Array(lanePos), uvs: new Float32Array(laneUvs) } : null }
 }
 
-/** The buffers of a world's arrays made for it alone: the terrain's, the rivers', the borders' and the lanes'. Patches stay with the store. */
-export function worldTransfer({ terrain, riverWater, borders, lane }: WorldData): ArrayBuffer[] {
+/** The buffers of a world's arrays made for it alone: the terrain's, the cover map's, the rivers', the borders' and the lanes'. Patches and landmass covers stay with the store. */
+export function worldTransfer({ terrain, coverMap, riverWater, borders, lane }: WorldData): ArrayBuffer[] {
   const arrays: ArrayBufferView[] = [
     ...Object.values(terrain).filter(ArrayBuffer.isView),
     ...(terrain.lake ? [terrain.lake.pos, terrain.lake.depths, terrain.lake.ownerIdx] : []),
+    coverMap.data,
+    coverMap.regionMeta,
+    coverMap.regionParents,
     riverWater.positions,
     riverWater.uvs,
     ...Object.values(borders),

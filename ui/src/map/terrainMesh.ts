@@ -1,11 +1,10 @@
 // Continuous Grid-Free Jittered-Delaunay Terrain Mesh, Coastal Bathymetry Apron,
 // Alpine Tarn Lake Mesh, Organic Drainage River Ribbon & Draped Hex Borders.
 import * as THREE from 'three'
-import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js'
-import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js'
-import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js'
+import type { CoverMapData } from './coverMap.js'
+import { attachCoverShader, type CoverShaderController } from './coverShader.js'
 import { SEA_Y, type TerrainPatch } from './geomorphology.js'
-import { DIRECTIONS, RADIUS, biomeOf, key, unworld } from './layout.js'
+import { RADIUS, biomeOf, key, unworld } from './layout.js'
 import { TERRAIN_CHUNK, compactChunkIndices, useFarTerrain, type TerrainChunk } from './lod.js'
 import type {
   Axial,
@@ -27,9 +26,6 @@ export { SEA_Y }
 const CORNER_ANGLES = Array.from({ length: 6 }, (_, k) => (k * Math.PI) / 3 - Math.PI / 6)
 const CORNER_COS = CORNER_ANGLES.map(Math.cos)
 const CORNER_SIN = CORNER_ANGLES.map(Math.sin)
-// Exact integer hex-dual offsets (3q + dq, 3r + dr) for each corner k of a pointy-top hex.
-const CORNER_DQ = [2, 1, -1, -2, -1, 1] as const
-const CORNER_DR = [-1, 1, 2, 1, -1, -2] as const
 
 function hash2i(ix: number, iz: number): number {
   let h = (Math.imul(ix, 374761393) + Math.imul(iz, 668265263)) | 0
@@ -100,10 +96,16 @@ export function makeTerrainDetailTexture(renderer: THREE.WebGLRenderer): THREE.C
   return tex
 }
 
+export interface TerrainColorPalettes {
+  day: { scheme: SchemePalette; biomes: Record<BiomeId, BiomePalette> }
+  night: { scheme: SchemePalette; biomes: Record<BiomeId, BiomePalette> }
+}
+
 export interface ErodedTerrainResult {
   mesh: THREE.Mesh
   shoalMesh: THREE.Mesh
   lakeMesh: THREE.Mesh | null
+  cover: CoverShaderController
   updateColors(
     p: SchemePalette,
     bp: Record<BiomeId, BiomePalette>,
@@ -140,8 +142,6 @@ export interface TerrainArraysOptions {
   l3Tiles: readonly MicroHex[]
   ownerForL2(t: FineTile): PickOwner
   ownerForL3(m: MicroHex): PickOwner
-  /** A country's shift of the land's colour (a hue offset; saturation and lightness scaled by one plus each), or null to leave it. */
-  tintOf(owner: PickOwner): readonly [number, number, number] | null
   contMap: ReadonlyMap<string, PlacedContinent>
 }
 
@@ -170,7 +170,6 @@ export interface TerrainArrays {
   vStrata: Float32Array
   /** Each distinct owner once; vertices index into it. */
   owners: PickOwner[]
-  tints: Array<readonly [number, number, number] | null>
   /** The owner of each L3 cell and each L2 tile, by axial key, for picking. */
   l3Owners: Map<string, PickOwner>
   l2Owners: Map<string, PickOwner>
@@ -301,7 +300,7 @@ function collectFarPatchTris(
  * bathymetry apron, and flat depth-clipped alpine tarn lake mesh.
  */
 export function terrainArrays(opts: TerrainArraysOptions): TerrainArrays {
-  const { patches, tileMap, l3Tiles, ownerForL2, ownerForL3, tintOf, contMap } = opts
+  const { patches, tileMap, l3Tiles, ownerForL2, ownerForL3, contMap } = opts
 
   // One entry per distinct owner, for vertex metadata, lens colouring and O(1) raycast picking.
   const ownerList: PickOwner[] = []
@@ -674,7 +673,6 @@ export function terrainArrays(opts: TerrainArraysOptions): TerrainArrays {
     vFine,
     vStrata,
     owners: ownerList,
-    tints: ownerList.map(o => tintOf(o)),
     l3Owners: l3ByKey,
     l2Owners,
     shoalPos,
@@ -690,14 +688,122 @@ export function terrainArrays(opts: TerrainArraysOptions): TerrainArrays {
   }
 }
 
-/** The indexed, chunk-compacted land, shoal and lake meshes over terrain arrays, with derivative facets and colouring. */
-export function buildDelaunayTerrain(a: TerrainArrays, detailTexture: THREE.CanvasTexture | null = null): ErodedTerrainResult {
-  const { positions, normals, uvs, vOwnerIdx, vBiomeIdx, vHAbove, vHNorm, vSlope, vAo, vRiverMix, vFlags, vNoise, vFine, vStrata } = a
-  const { owners: ownerList, tints: ownerTint, shoalPos, shoalDist, shoalOwnerIdx } = a
+/** Bake untinted elevation/biome/cliff/snow vertex base colours (gamma-2.0 encoded Uint8) once per world load. */
+function bakeBaseColors(
+  a: TerrainArrays,
+  p: SchemePalette,
+  bp: Record<BiomeId, BiomePalette>,
+  night: boolean,
+  out: Uint8Array,
+): void {
+  const { vBiomeIdx, vHAbove, vHNorm, vSlope, vAo, vRiverMix, vFlags, vNoise, vFine, vStrata } = a
+  const totalVerts = a.positions.length / 3
+  const cTmp = new THREE.Color()
+  const cCliff = new THREE.Color()
+  const cShallow = new THREE.Color(p.shallow)
+  const cRiverBed = new THREE.Color(night ? '#263844' : '#4a5a5c')
+  const makePal = (src: BiomePalette) => ({
+    sand: new THREE.Color(src.sand),
+    granite: new THREE.Color(src.granite),
+    slate: new THREE.Color(src.slate),
+    snow: new THREE.Color(src.snow),
+    valley: new THREE.Color(src.valley),
+    meadow: new THREE.Color(src.meadow),
+    land: new THREE.Color(src.land),
+    highland: new THREE.Color(src.highland),
+    alpine: new THREE.Color(src.alpine),
+  })
+  const pals = [makePal(bp.mediterranean), makePal(bp.temperate), makePal(bp.savanna), makePal(bp.nordic)]
+
+  for (let i = 0; i < totalVerts; i++) {
+    const pal = pals[vBiomeIdx[i]]
+    const hAbove = vHAbove[i]
+    const hn = vHNorm[i]
+    const sl = vSlope[i]
+    const flags = vFlags[i]
+    const isLand = (flags & 2) !== 0
+    const isLakeBed = (flags & 1) !== 0
+    const rMix = vRiverMix[i]
+    const nVal = vNoise[i]
+    const fineN = vFine[i]
+
+    if (!isLand || hAbove <= 0.01) {
+      const tShore = smoothstep(-0.34, 0.02, hAbove)
+      cTmp.copy(cShallow).lerp(pal.sand, tShore * 0.85)
+    } else {
+      const hnMod = clamp(hn + nVal * 0.055, 0, 1.2)
+      cTmp.copy(pal.valley).lerp(pal.land, clamp(hnMod / 0.16, 0, 1))
+      if (hnMod > 0.13) {
+        cTmp.lerp(pal.meadow, clamp((hnMod - 0.13) / 0.16, 0, 1) * (0.62 + nVal * 0.28))
+      }
+      if (hnMod > 0.27) {
+        cTmp.lerp(pal.highland, clamp((hnMod - 0.27) / 0.2, 0, 1))
+      }
+      if (hnMod > 0.44) {
+        cTmp.lerp(pal.alpine, clamp((hnMod - 0.44) / 0.22, 0, 1))
+      }
+      if (hAbove < 0.16 && sl < 0.58) {
+        const sandW = (1 - hAbove / 0.16) * (1 - sl / 0.58) * 0.92
+        cTmp.lerp(pal.sand, sandW)
+      }
+      if (rMix > 0.04 && !isLakeBed) {
+        cTmp.lerp(pal.valley, clamp(rMix * 0.72, 0, 0.72))
+        if (rMix > 0.55) {
+          cTmp.lerp(cRiverBed, clamp((rMix - 0.55) * 1.25, 0, 0.55))
+        }
+      }
+      if (isLakeBed) {
+        cTmp.lerp(cRiverBed, 0.58)
+      }
+      if (sl > 0.29 || (hn > 0.46 && hAbove > 1.25)) {
+        const slopeRock = clamp((sl - 0.29) / 0.38, 0, 1)
+        const altRock = clamp((hn - 0.46) / 0.26, 0, 1) * 0.72
+        const rockT = Math.max(slopeRock, altRock) * 0.95
+        const slateT = clamp((sl - 0.55) / 0.62, 0, 1)
+        cCliff.copy(pal.granite).lerp(pal.slate, slateT)
+        cCliff.multiplyScalar(vStrata[i])
+        cTmp.lerp(cCliff, rockT)
+      }
+      if (hn > 0.62 && hAbove > 1.75) {
+        const snowElev = clamp((hn - 0.62) / 0.24, 0, 1)
+        const snowHold = clamp(1 - (sl - 0.48) / 0.68, 0, 1)
+        const crestCap = clamp((hn - 0.82) / 0.16, 0, 1) * 0.58
+        const snowW = clamp(snowElev * (0.22 + 0.78 * snowHold) + crestCap, 0, 1)
+        cTmp.lerp(pal.snow, snowW)
+      }
+      cTmp.multiplyScalar(vAo[i] * (1 + fineN * 0.036))
+    }
+
+    // Gamma-2.0 encode into Uint8 so dark night slopes retain 16-bit shadow precision at half the GPU memory.
+    out[i * 3] = Math.round(Math.sqrt(clamp(cTmp.r, 0, 1)) * 255)
+    out[i * 3 + 1] = Math.round(Math.sqrt(clamp(cTmp.g, 0, 1)) * 255)
+    out[i * 3 + 2] = Math.round(Math.sqrt(clamp(cTmp.b, 0, 1)) * 255)
+  }
+}
+
+/** The indexed, chunk-compacted land, shoal and lake meshes over terrain arrays, with GPU cover tint, borders, and derivative facets. */
+export function buildDelaunayTerrain(
+  a: TerrainArrays,
+  coverData: CoverMapData,
+  detailTexture: THREE.CanvasTexture | null = null,
+  palettes?: TerrainColorPalettes,
+): ErodedTerrainResult {
+  const { positions, normals, uvs } = a
+  const { owners: ownerList, shoalPos, shoalDist, shoalOwnerIdx } = a
   const totalVerts = positions.length / 3
   const shoalVertCount = shoalDist.length
-  const colors = new Float32Array(totalVerts * 3)
+  const dayColors = new Uint8Array(totalVerts * 3)
+  const nightColors = new Uint8Array(totalVerts * 3)
   const shoalCol = new Float32Array(shoalVertCount * 4)
+
+  let bakedDay = false
+  let bakedNight = false
+  if (palettes) {
+    bakeBaseColors(a, palettes.day.scheme, palettes.day.biomes, false, dayColors)
+    bakeBaseColors(a, palettes.night.scheme, palettes.night.biomes, true, nightColors)
+    bakedDay = true
+    bakedNight = true
+  }
 
   const activeIndices = new Uint32Array(Math.max(a.indices.length, a.farIndices.length))
   activeIndices.set(a.indices)
@@ -708,8 +814,10 @@ export function buildDelaunayTerrain(a: TerrainArrays, detailTexture: THREE.Canv
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3))
   geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3))
   geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2))
-  const colorAttr = new THREE.BufferAttribute(colors, 3)
-  geo.setAttribute('color', colorAttr)
+  const dayColorAttr = new THREE.BufferAttribute(dayColors, 3, true)
+  const nightColorAttr = new THREE.BufferAttribute(nightColors, 3, true)
+  geo.setAttribute('color', dayColorAttr)
+  geo.setAttribute('aNightColor', nightColorAttr)
   geo.setIndex(indexAttr)
   geo.setDrawRange(0, a.indices.length)
   geo.computeBoundingSphere()
@@ -721,29 +829,7 @@ export function buildDelaunayTerrain(a: TerrainArrays, detailTexture: THREE.Canv
     roughness: 0.88,
     metalness: 0.02,
   })
-  // Blend screen-space derivative face normals with smooth vertex normals so indexed vertices keep chiseled alpine crag facets.
-  mat.customProgramCacheKey = () => 'terrain-facet-v1'
-  mat.onBeforeCompile = shader => {
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vTerrainWorldPos;')
-      .replace('#include <project_vertex>', '#include <project_vertex>\nvTerrainWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;')
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vTerrainWorldPos;')
-      .replace(
-        '#include <normal_fragment_begin>',
-        `#include <normal_fragment_begin>
-        vec3 tFaceRaw = cross(dFdx(vTerrainWorldPos), dFdy(vTerrainWorldPos));
-        float tFaceLen = length(tFaceRaw);
-        if (tFaceLen > 1e-7) {
-          vec3 tFaceW = tFaceRaw / tFaceLen;
-          if (tFaceW.y < 0.0) tFaceW = -tFaceW;
-          float tHAbove = vTerrainWorldPos.y - (${SEA_Y.toFixed(4)});
-          float tFlatW = (tFaceW.y < 0.84 || (tHAbove > 1.15 && tFaceW.y < 0.92)) ? 0.56 : 0.06;
-          vec3 tFaceV = normalize((viewMatrix * vec4(tFaceW, 0.0)).xyz);
-          normal = normalize(mix(normal, tFaceV, tFlatW));
-        }`,
-      )
-  }
+  const cover = attachCoverShader(mat, coverData)
 
   const mesh = new THREE.Mesh(geo, mat)
   mesh.castShadow = true
@@ -851,19 +937,18 @@ export function buildDelaunayTerrain(a: TerrainArrays, detailTexture: THREE.Canv
   }
 
   // ---------- Fast Sunlit Cartographic Color & Hover-Lens Updater ----------
+  // Terrain day/night & lens colours are driven by GPU uniforms + the tiny per-region
+  // lens texture in `cover`; this updater only refreshes the coastal shoal and lake meshes.
   const cTmp = new THREE.Color()
-  const cCliff = new THREE.Color()
   const cGrey = new THREE.Color()
   const cShared = new THREE.Color()
   const cShallow = new THREE.Color()
   const cFoam = new THREE.Color()
   const cSea = new THREE.Color()
-  const cRiverBed = new THREE.Color()
   const cLakeShallow = new THREE.Color()
   const cLakeDeep = new THREE.Color()
   const cShelf = new THREE.Color()
   const cFoamShallow = new THREE.Color()
-  const hsl = { h: 0, s: 0, l: 0 }
 
   function updateColors(
     p: SchemePalette,
@@ -872,147 +957,36 @@ export function buildDelaunayTerrain(a: TerrainArrays, detailTexture: THREE.Canv
     night: boolean,
     matchesFn: (owner: PickOwner) => boolean,
   ): void {
+    // Lazy bake fallback when `palettes` was not supplied to `buildDelaunayTerrain`.
+    if (!night && !bakedDay) {
+      bakeBaseColors(a, p, bp, false, dayColors)
+      dayColorAttr.needsUpdate = true
+      bakedDay = true
+    } else if (night && !bakedNight) {
+      bakeBaseColors(a, p, bp, true, nightColors)
+      nightColorAttr.needsUpdate = true
+      bakedNight = true
+    }
+
+    // Update GPU uniforms + tiny per-region lens texture (no terrain vertex loop).
+    cover.setLighting(night, lens, p.shared, matchesFn)
+
     cShallow.set(p.shallow)
     cFoam.set(p.foam)
     cSea.set(p.sea)
     cShared.set(p.shared)
-    cRiverBed.set(night ? '#263844' : '#4a5a5c')
     cLakeShallow.set(night ? '#2e6f82' : '#5ab7c2')
     cLakeDeep.set(night ? '#19445c' : '#35809c')
 
-    const makePal = (src: BiomePalette) => ({
-      sand: new THREE.Color(src.sand),
-      rock: new THREE.Color(src.rock),
-      granite: new THREE.Color(src.granite),
-      slate: new THREE.Color(src.slate),
-      snow: new THREE.Color(src.snow),
-      valley: new THREE.Color(src.valley),
-      meadow: new THREE.Color(src.meadow),
-      land: new THREE.Color(src.land),
-      highland: new THREE.Color(src.highland),
-      alpine: new THREE.Color(src.alpine),
-      peak: new THREE.Color(src.peak),
-    })
-
-    const pals = [
-      makePal(bp.mediterranean),
-      makePal(bp.temperate),
-      makePal(bp.savanna),
-      makePal(bp.nordic),
-    ]
-
-    // Precompute lens match status per unique owner once (fast!)
+    // Precompute lens match status per unique owner once for shoal/lake vertices.
     const ownerHit = new Uint8Array(ownerList.length)
-    const ownerHL = new Uint8Array(ownerList.length)
     if (lens) {
       for (let i = 0; i < ownerList.length; i++) {
-        const o = ownerList[i]
-        const hit = matchesFn(o)
-        ownerHit[i] = hit ? 1 : 0
-        if (hit && (lens.type === 'shared' || lens.type === 'search') && o.isTile) {
-          ownerHL[i] = 1
-        }
+        ownerHit[i] = matchesFn(ownerList[i]) ? 1 : 0
       }
     }
 
-    const colArr = colorAttr.array as Float32Array
     const dimMul = night ? 0.18 : 0.26
-    const sharedMix = lens?.type === 'search' ? 0.22 : 0.13
-
-    for (let i = 0; i < totalVerts; i++) {
-      const pal = pals[vBiomeIdx[i]]
-      const hAbove = vHAbove[i]
-      const hn = vHNorm[i]
-      const sl = vSlope[i]
-      const flags = vFlags[i]
-      const isLand = (flags & 2) !== 0
-      const isLakeBed = (flags & 1) !== 0
-      const rMix = vRiverMix[i]
-      const nVal = vNoise[i]
-      const fineN = vFine[i]
-
-      if (!isLand || hAbove <= 0.01) {
-        // Underwater shelf blends seamlessly from turquoise shallow into sandy beach edge
-        const tShore = smoothstep(-0.34, 0.02, hAbove)
-        cTmp.copy(cShallow).lerp(pal.sand, tShore * 0.85)
-      } else {
-        // Organic sunlit elevation ramp: valley -> land -> meadow -> highland -> alpine
-        const hnMod = clamp(hn + nVal * 0.055, 0, 1.2)
-        cTmp.copy(pal.valley).lerp(pal.land, clamp(hnMod / 0.16, 0, 1))
-        if (hnMod > 0.13) {
-          cTmp.lerp(pal.meadow, clamp((hnMod - 0.13) / 0.16, 0, 1) * (0.62 + nVal * 0.28))
-        }
-        if (hnMod > 0.27) {
-          cTmp.lerp(pal.highland, clamp((hnMod - 0.27) / 0.2, 0, 1))
-        }
-        if (hnMod > 0.44) {
-          cTmp.lerp(pal.alpine, clamp((hnMod - 0.44) / 0.22, 0, 1))
-        }
-
-        // Golden coastal beach sand on gentle shores
-        if (hAbove < 0.16 && sl < 0.58) {
-          const sandW = (1 - hAbove / 0.16) * (1 - sl / 0.58) * 0.92
-          cTmp.lerp(pal.sand, sandW)
-        }
-
-        // Lush riparian green banks & dark pebble riverbeds
-        if (rMix > 0.04 && !isLakeBed) {
-          cTmp.lerp(pal.valley, clamp(rMix * 0.72, 0, 0.72))
-          if (rMix > 0.55) {
-            cTmp.lerp(cRiverBed, clamp((rMix - 0.55) * 1.25, 0, 0.55))
-          }
-        }
-        if (isLakeBed) {
-          cTmp.lerp(cRiverBed, 0.58)
-        }
-
-        // Exposed granite & slate rock escarpments on steep slopes with dramatic alpine strata
-        if (sl > 0.29 || (hn > 0.46 && hAbove > 1.25)) {
-          const slopeRock = clamp((sl - 0.29) / 0.38, 0, 1)
-          const altRock = clamp((hn - 0.46) / 0.26, 0, 1) * 0.72
-          const rockT = Math.max(slopeRock, altRock) * 0.95
-          const slateT = clamp((sl - 0.55) / 0.62, 0, 1)
-          cCliff.copy(pal.granite).lerp(pal.slate, slateT)
-          cCliff.multiplyScalar(vStrata[i])
-          cTmp.lerp(cCliff, rockT)
-        }
-
-        // Crisp alpine snow-dusted summits & high arêtes (sheds cleanly off sheer granite cliffs!)
-        if (hn > 0.62 && hAbove > 1.75) {
-          const snowElev = clamp((hn - 0.62) / 0.24, 0, 1)
-          const snowHold = clamp(1 - (sl - 0.48) / 0.68, 0, 1)
-          const crestCap = clamp((hn - 0.82) / 0.16, 0, 1) * 0.58
-          const snowW = clamp(snowElev * (0.22 + 0.78 * snowHold) + crestCap, 0, 1)
-          cTmp.lerp(pal.snow, snowW)
-        }
-
-        // Subtle local concavity AO & micro-grain
-        cTmp.multiplyScalar(vAo[i] * (1 + fineN * 0.036))
-
-        const tint = vOwnerIdx[i] >= 0 ? ownerTint[vOwnerIdx[i]] : null
-        if (tint) {
-          cTmp.getHSL(hsl)
-          cTmp.setHSL(hsl.h + tint[0] + 1, clamp(hsl.s * (1 + tint[1]), 0, 1), clamp(hsl.l * (1 + tint[2]), 0, 1))
-        }
-      }
-
-      if (lens) {
-        const oIdx = vOwnerIdx[i]
-        const isHit = oIdx >= 0 && ownerHit[oIdx] === 1
-        if (!isHit) {
-          const lum = cTmp.r * 0.2126 + cTmp.g * 0.7152 + cTmp.b * 0.0722
-          cGrey.setScalar(lum)
-          cTmp.lerp(cGrey, 0.82).multiplyScalar(dimMul)
-        } else if (ownerHL[oIdx] === 1) {
-          cTmp.lerp(cShared, sharedMix)
-        }
-      }
-
-      colArr[i * 3] = cTmp.r
-      colArr[i * 3 + 1] = cTmp.g
-      colArr[i * 3 + 2] = cTmp.b
-    }
-    colorAttr.needsUpdate = true
 
     // Update coastal shoal & surf foam vertex colors
     const sArr = shoalColAttr.array as Float32Array
@@ -1090,7 +1064,7 @@ export function buildDelaunayTerrain(a: TerrainArrays, detailTexture: THREE.Canv
     }
   }
 
-  return { mesh, shoalMesh, lakeMesh, updateColors, updateVisibleChunks, triCount: a.triCount, farTriCount: a.farTriCount }
+  return { mesh, shoalMesh, lakeMesh, cover, updateColors, updateVisibleChunks, triCount: a.triCount, farTriCount: a.farTriCount }
 }
 
 /**
@@ -1329,148 +1303,4 @@ export function hexBorderVerts<T extends Axial>(
     }
   }
   return new Float32Array(verts)
-}
-
-type CornerMap = Map<string, { corner: WorldXZ; mids: WorldXZ[] }>
-
-function addCornerEdge(atCorner: CornerMap, m: Axial, c: WorldXZ, k: number, radius: number): void {
-  const kn = (k + 1) % 6
-  const ax = c.x + radius * CORNER_COS[k]
-  const az = c.z + radius * CORNER_SIN[k]
-  const bx = c.x + radius * CORNER_COS[kn]
-  const bz = c.z + radius * CORNER_SIN[kn]
-  const mid = { x: (ax + bx) / 2, z: (az + bz) / 2 }
-  for (const [ci, x, z] of [
-    [k, ax, az],
-    [kn, bx, bz],
-  ] as const) {
-    const ck = `${3 * m.q + CORNER_DQ[ci]},${3 * m.r + CORNER_DR[ci]}`
-    let entry = atCorner.get(ck)
-    if (!entry) atCorner.set(ck, (entry = { corner: { x, z }, mids: [] }))
-    entry.mids.push(mid)
-  }
-}
-
-function cornerMapToVerts(atCorner: CornerMap, sampler: TerrainSampler, lift: number, steps = 3): Float32Array {
-  const segs: number[] = []
-  for (const { corner, mids } of atCorner.values()) {
-    if (mids.length === 2) {
-      drape(segs, sampler, mids[0].x, mids[0].z, mids[1].x, mids[1].z, lift, steps)
-    } else {
-      for (const mid of mids) drape(segs, sampler, mid.x, mid.z, corner.x, corner.z, lift, steps)
-    }
-  }
-  return new Float32Array(segs)
-}
-
-export interface RegionBordersVerts {
-  country: Float32Array
-  county: Float32Array
-  estate: Float32Array
-}
-
-/**
- * The lines between regions at every depth: every L3 edge whose two cells
- * diverge at depth 1 (country), depth 2 (county), or depth >= 3 (estate),
- * corner-cut at smooth bends and meeting cleanly at triple junctions and coasts.
- */
-export function regionBorderVerts(cells: readonly MicroHex[], radius: number, sampler: TerrainSampler): RegionBordersVerts {
-  const cellAt = new Map(cells.map(m => [key(m), m]))
-  const countryCorners: CornerMap = new Map()
-  const countyCorners: CornerMap = new Map()
-  const estateCorners: CornerMap = new Map()
-
-  for (const m of cells) {
-    const mk = key(m)
-    const c = { x: Math.sqrt(3) * radius * (m.q + m.r / 2), z: 1.5 * radius * m.r }
-    const mCounty = m.county ?? m.area
-    const mRegion = m.region ?? mCounty
-    for (let k = 0; k < 6; k++) {
-      const [dq, dr] = DIRECTIONS[k]
-      const ok = key({ q: m.q + dq, r: m.r + dr })
-      if (mk > ok) continue
-      const across = cellAt.get(ok)
-      if (!across || across.continent !== m.continent) continue
-      if (across.area !== m.area) {
-        addCornerEdge(countryCorners, m, c, k, radius)
-      } else {
-        const aCounty = across.county ?? across.area
-        if (aCounty !== mCounty) {
-          addCornerEdge(countyCorners, m, c, k, radius)
-        } else {
-          const aRegion = across.region ?? aCounty
-          if (aRegion !== mRegion) {
-            addCornerEdge(estateCorners, m, c, k, radius)
-          }
-        }
-      }
-    }
-  }
-  return {
-    country: cornerMapToVerts(countryCorners, sampler, 0.03, 3),
-    county: cornerMapToVerts(countyCorners, sampler, 0.028, 3),
-    estate: cornerMapToVerts(estateCorners, sampler, 0.025, 2),
-  }
-}
-
-/** Country borders only (depth 1), corner-cut and draped on the ground. */
-export function countryBorderVerts(cells: readonly MicroHex[], radius: number, sampler: TerrainSampler): Float32Array {
-  return regionBorderVerts(cells, radius, sampler).country
-}
-
-/**
- * Outer boundary of an ancestor region `ancestor` (selected via DFS `pre`/`post`
- * containment across the L3 cells of its continent), draped slightly above normal
- * borders so lineage highlights read clearly on selection.
- */
-export function lineageBorderVerts(
-  cells: readonly MicroHex[],
-  radius: number,
-  sampler: TerrainSampler,
-  regionById: ReadonlyMap<string, { pre: number; post: number }>,
-  ancestor: { continent: string; pre: number; post: number },
-): Float32Array {
-  const inside = new Set<string>()
-  const memberCells: MicroHex[] = []
-  for (const m of cells) {
-    if (m.continent !== ancestor.continent) continue
-    const r = regionById.get(m.region ?? m.area)
-    if (!r) continue
-    if (ancestor.pre <= r.pre && r.pre <= ancestor.post) {
-      inside.add(key(m))
-      memberCells.push(m)
-    }
-  }
-  const corners: CornerMap = new Map()
-  for (const m of memberCells) {
-    const c = { x: Math.sqrt(3) * radius * (m.q + m.r / 2), z: 1.5 * radius * m.r }
-    for (let k = 0; k < 6; k++) {
-      const [dq, dr] = DIRECTIONS[k]
-      const ok = key({ q: m.q + dq, r: m.r + dr })
-      if (!inside.has(ok)) addCornerEdge(corners, m, c, k, radius)
-    }
-  }
-  return cornerMapToVerts(corners, sampler, 0.044, 3)
-}
-
-/**
- * Draped `LineSegments2` border mesh with screen-space `linewidth` in CSS px.
- */
-export function buildCountryBorders(segs: Float32Array, color: string, linewidth = 1.5, opacity = 1): LineSegments2 {
-  const geo = new LineSegmentsGeometry().setPositions(segs)
-  const mat = new LineMaterial({
-    color,
-    linewidth,
-    transparent: opacity < 1,
-    opacity,
-    depthWrite: false,
-  })
-  return new LineSegments2(geo, mat)
-}
-
-/** Subtle 1 px hairline borders for estates (depth >= 3). */
-export function buildEstateBorders(segs: Float32Array, color: string, opacity = 0.3): THREE.LineSegments {
-  const geo = new THREE.BufferGeometry()
-  geo.setAttribute('position', new THREE.BufferAttribute(segs, 3))
-  return new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color, transparent: true, opacity, depthWrite: false }))
 }

@@ -145,7 +145,7 @@ describe('settled building spacing and region containment', () => {
   it('holds 0.45 spacing, dry sites, and region containment on mapTerrainFixture after geomorphology settling', { timeout: 60_000 }, () => {
     const w = computeWorld(
       { bundle: mapTerrainFixture(), heightMode: 'citations', params: { ...DEFAULT_TERRAIN_PARAMS } },
-      { shapes: new Map(), groups: new Map() },
+      { shapes: new Map(), groups: new Map(), covers: new Map() },
     )
     const sampler = makeTerrainSampler(w.patches, w.rivers, new Map(w.atlas.tiles.map(t => [key(t), t])))
     assertSettledInvariants(w.atlas, sampler, { expectFullGap: true })
@@ -154,7 +154,7 @@ describe('settled building spacing and region containment', () => {
   it('holds scaled spacing, dry sites, and region containment across all 10k+ buildings on loomFixture after settling', { timeout: 120_000 }, () => {
     const w = computeWorld(
       { bundle: loomFixture(), heightMode: 'citations', params: { ...DEFAULT_TERRAIN_PARAMS } },
-      { shapes: new Map(), groups: new Map() },
+      { shapes: new Map(), groups: new Map(), covers: new Map() },
     )
     const sampler = makeTerrainSampler(w.patches, w.rivers, new Map(w.atlas.tiles.map(t => [key(t), t])))
     assertSettledInvariants(w.atlas, sampler)

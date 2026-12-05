@@ -6,7 +6,7 @@ import type { TerrainBundle, TreeLink, TreeRow } from './types.js'
 import { computeWorld, worldTransfer, type WorldData, type WorldInput, type WorldStore } from './world.js'
 
 const input = (bundle: TerrainBundle): WorldInput => ({ bundle: structuredClone(bundle), heightMode: 'citations', params: { ...DEFAULT_TERRAIN_PARAMS } })
-const empty = (): WorldStore => ({ shapes: new Map(), groups: new Map() })
+const empty = (): WorldStore => ({ shapes: new Map(), groups: new Map(), covers: new Map() })
 /** A world's data, but for how long its solve took. */
 const data = (w: WorldData) => ({ ...w, solveMs: 0 })
 
@@ -73,6 +73,7 @@ describe('the world stage as data', { timeout: 120_000 }, () => {
     computeWorld(input(fewer), store)
     expect(store.shapes.has(gone)).toBe(false)
     expect([...store.groups.keys()].some(id => id.split('+').includes(gone))).toBe(false)
+    expect([...store.covers.keys()].some(id => id.split('+').includes(gone))).toBe(false)
   })
 
   it('transfers and caches tree-bearing worlds (regions, plainFibers, and county/estate borders) without detaching store buffers', () => {
@@ -118,7 +119,9 @@ describe('the world stage as data', { timeout: 120_000 }, () => {
     const built = computeWorld(input(treeBundle), workerStore)
     expect(built.atlas.regions.some(r => r.depth >= 2)).toBe(true)
     expect(built.atlas.plainFibers.length).toBeGreaterThan(50)
-    expect(built.borders.county.length).toBeGreaterThan(0)
+    expect(built.coverMap.regionCount).toBeGreaterThan(5)
+    expect(built.coverMap.data.byteLength).toBe(built.coverMap.width * built.coverMap.height * 4)
+    expect(workerStore.covers.size).toBeGreaterThan(0)
     for (const entry of workerStore.shapes.values()) {
       expect(entry.key.length).toBeLessThanOrEqual(32)
     }

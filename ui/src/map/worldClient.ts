@@ -14,6 +14,7 @@ type Pending = { input: WorldInput; resolve(w: WorldData): void; reject(e: Error
 export function worldBuilder(): WorldBuilder {
   const pending = new Map<number, Pending>()
   const scratchGroups: WorldStore['groups'] = new Map()
+  const scratchCovers: WorldStore['covers'] = new Map()
   let next = 0
   let worker: Worker | null = null
   let local: Promise<WorldCache> | null = null
@@ -27,7 +28,7 @@ export function worldBuilder(): WorldBuilder {
       throw new Error('World builder disposed')
     }
     const persist = isDefaultTerrainParams(input.params)
-    const store: WorldStore = persist ? c.store : { shapes: c.store.shapes, groups: scratchGroups }
+    const store: WorldStore = persist ? c.store : { shapes: c.store.shapes, groups: scratchGroups, covers: scratchCovers }
     const world = computeWorld(input, store)
     if (persist) c.save()
     return world

@@ -1,6 +1,4 @@
 import * as THREE from 'three'
-import type { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js'
-import type { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js'
 import { localHour } from '../sdk/civilDay.js'
 import { daemonErrorMessage, daemonFetch, getDaemonJson, isDaemonBooting, postDaemonJson, responseError } from '../board/daemonApi.js'
 import { ARCHIVE_FEED, LIVE_FEED } from '../board/archive.js'
@@ -85,11 +83,8 @@ import { cityState, collectHosts, hostColor, mergeCompositeSnapshot } from '../m
 import {
   SEA_Y,
   buildDelaunayTerrain,
-  buildCountryBorders,
   buildDrapedHexBorders,
-  buildEstateBorders,
   buildRiverWaterMesh,
-  lineageBorderVerts,
   makeTerrainDetailTexture,
   type ErodedTerrainResult,
   type RiverWaterResult,
@@ -191,18 +186,6 @@ const COUNTRY_SPREAD = [2, 6] as const
 /** Sets a region name's letters (one span each) `px` further apart than their tracking. */
 const spreadLetters = (el: HTMLElement, px: number): void => {
   el.style.gap = `${px.toFixed(1)}px`
-}
-/** Lines drawn between countries (depth 1), counties (depth 2), and estates (depth >= 3). */
-const COUNTRY_BORDER = { color: '#4a3624', night: '#d9c69c' }
-const COUNTY_BORDER = { color: '#5c4632', night: '#c4b28a' }
-const ESTATE_BORDER = { color: '#634f3b', night: '#a89979' }
-/** A country border's width in CSS px: 1.5 at continent zoom, thickening as the land comes closer. */
-function countryBorderWidth(upp: number): number {
-  return Math.min(2.75, Math.max(1.5, 1.5 * (0.09 / upp) ** 0.35))
-}
-/** A county border's width in CSS px: 0.9 at region zoom, staying fainter than country borders. */
-function countyBorderWidth(upp: number): number {
-  return Math.min(1.45, Math.max(0.9, 0.9 * (0.05 / upp) ** 0.25))
 }
 
 /** Foliage and trunks: a tree in a building's garden is not its roof. */
@@ -771,12 +754,8 @@ export class MapPage {
   private roads: RoadStamp[] = []
   private terrainMeshes: ErodedTerrainResult[] = []
   private riverWater: RiverWaterResult | null = null
-  private borderLines: Array<THREE.LineSegments | LineSegments2> = []
-  private countryBorders: LineSegments2 | null = null
-  private countyBorders: LineSegments2 | null = null
+  private borderLines: THREE.LineSegments[] = []
   private worldGen = 0
-  private lineageGroup: THREE.Group | null = null
-  private lineageLines: LineSegments2[] = []
   private lineageRenderedKey = ''
   private level3ByCont = new Map<string, MicroHex[]>()
   private plainFiberGrid = new Map<string, PlacedPlainFiber[]>()
@@ -1999,6 +1978,10 @@ export class MapPage {
     const sharedGeos = new Set<THREE.BufferGeometry>(Object.values(this.geos ?? {}))
     const mats = new Set<THREE.Material>()
     for (const group of this.retired.splice(0)) {
+      if (typeof group.userData.onDispose === 'function') {
+        ;(group.userData.onDispose as () => void)()
+        group.userData.onDispose = null
+      }
       group.traverse(o => {
         if (o instanceof THREE.InstancedMesh) {
           o.dispose()
@@ -2288,11 +2271,7 @@ export class MapPage {
     this.worldRoot = this.stage()
     this.terrainMeshes = []
     this.borderLines = []
-    this.countryBorders = null
-    this.countyBorders = null
     this.worldGen++
-    this.lineageGroup = null
-    this.lineageLines = []
     this.lineageRenderedKey = ''
     this.citersArcsGroup = null
     this.seaLaneLines = []
@@ -2341,7 +2320,12 @@ export class MapPage {
     this.worldRoot.add(sea)
     this.seaMesh = sea
 
-    const terrain = buildDelaunayTerrain(data.terrain, this.terrainDetailTex)
+    const terrain = buildDelaunayTerrain(data.terrain, data.coverMap, this.terrainDetailTex, {
+      day: { scheme: SCHEMES.day, biomes: BIOMES.day },
+      night: { scheme: SCHEMES.night, biomes: BIOMES.night },
+    })
+    terrain.cover.setView(this.view.upp)
+    this.worldRoot.userData.onDispose = () => terrain.cover.dispose()
     this.worldRoot.add(terrain.mesh, terrain.shoalMesh)
     if (terrain.lakeMesh) this.worldRoot.add(terrain.lakeMesh)
     this.terrainMeshes.push(terrain)
@@ -2360,35 +2344,6 @@ export class MapPage {
       this.borderLines.push(lines)
     }
 
-    // Country borders (depth 1), from continent zoom in.
-    const borders = buildCountryBorders(data.borders.country, COUNTRY_BORDER.color, 1.5, 1)
-    borders.userData = { tier: 'l12', borderKind: 'country' }
-    borders.renderOrder = 1
-    this.worldRoot.add(borders)
-    this.borderLines.push(borders)
-    this.countryBorders = borders
-
-    // County borders (depth 2), fainter, from region zoom in.
-    if (data.borders.county.length > 0) {
-      const cBorders = buildCountryBorders(data.borders.county, COUNTY_BORDER.color, 0.9, 0.55)
-      cBorders.userData = { tier: 'r_in', borderKind: 'county' }
-      cBorders.renderOrder = 1
-      this.worldRoot.add(cBorders)
-      this.borderLines.push(cBorders)
-      this.countyBorders = cBorders
-    }
-
-    // Estate borders (depth >= 3), subtler still, from district zoom in.
-    if (data.borders.estate.length > 0) {
-      const eBorders = buildEstateBorders(data.borders.estate, ESTATE_BORDER.color, 0.3)
-      eBorders.userData = { tier: 'l2_only', borderKind: 'estate' }
-      eBorders.renderOrder = 1
-      this.worldRoot.add(eBorders)
-      this.borderLines.push(eBorders)
-    }
-
-    this.lineageGroup = new THREE.Group()
-    this.worldRoot.add(this.lineageGroup)
     this.citersArcsGroup = new THREE.Group()
     this.worldRoot.add(this.citersArcsGroup)
 
@@ -2770,30 +2725,9 @@ export class MapPage {
         mat.opacity = this.lens ? 0.08 : this.night ? 0.5 : 0.48
       }
       for (const bl of this.borderLines) {
-        const mat = bl.material as THREE.LineBasicMaterial | LineMaterial
-        const kind = bl.userData.borderKind as string | undefined
-        if (kind === 'country') {
-          // Opaque, so the round joints of its segments do not darken where they overlap.
-          mat.color.set(this.night ? COUNTRY_BORDER.night : COUNTRY_BORDER.color)
-          if (mat.transparent !== Boolean(this.lens)) {
-            mat.transparent = Boolean(this.lens)
-            mat.needsUpdate = true
-          }
-          mat.opacity = this.lens ? 0.12 : 1
-          continue
-        }
-        if (kind === 'county') {
-          mat.color.set(this.night ? COUNTY_BORDER.night : COUNTY_BORDER.color)
-          mat.opacity = this.lens ? 0.08 : this.night ? 0.48 : 0.55
-          continue
-        }
-        if (kind === 'estate') {
-          mat.color.set(this.night ? ESTATE_BORDER.night : ESTATE_BORDER.color)
-          mat.opacity = this.lens ? 0.05 : this.night ? 0.25 : 0.3
-          continue
-        }
+        const mat = bl.material as THREE.LineBasicMaterial
         mat.color.set(this.night ? '#9cc2d4' : '#1c3438')
-        // The hex seams stay faint beside the region borders.
+        // The hex seams stay faint beside the shader region borders.
         const baseOp = bl.userData.tier === 'l0' ? 0.16 : this.night ? 0.035 : 0.07
         mat.opacity = this.lens ? 0.04 : baseOp
       }
@@ -4050,11 +3984,11 @@ export class MapPage {
     this.renderSelection()
   }
 
-  /** Clear and rebuild the ancestor-border highlight around the currently selected fiber or region. */
+  /** Update the cover shader's lineage uniform around the currently selected fiber or region (no `level3` scan). */
   private updateLineageHighlight(): void {
-    if (!this.lineageGroup) return
+    if (!this.terrainMeshes.length) return
     const regionId =
-      !this.pinned || this.pinned.isContinent || !this.atlas || !this.terrainSampler
+      !this.pinned || this.pinned.isContinent || !this.atlas
         ? ''
         : this.pinned.isTile
           ? (this.pinned.id ?? '')
@@ -4063,39 +3997,20 @@ export class MapPage {
     if (nextKey === this.lineageRenderedKey) return
     this.lineageRenderedKey = nextKey
 
-    while (this.lineageGroup.children.length > 0) {
-      const child = this.lineageGroup.children.pop()!
-      const obj = child as { geometry?: THREE.BufferGeometry; material?: THREE.Material }
-      obj.geometry?.dispose()
-      obj.material?.dispose()
-    }
-    this.lineageLines = []
-    if (!regionId || !this.atlas || !this.terrainSampler) {
+    if (!regionId || !this.atlas) {
+      for (const tm of this.terrainMeshes) tm.cover.setLineage([])
       this.invalidate()
       return
     }
     const chain = regionChain(this.atlas, regionId, this.regionById).filter(r => r.depth >= 1).reverse()
-    if (!chain.length) {
-      this.invalidate()
-      return
+    for (const tm of this.terrainMeshes) {
+      const ancs: Array<{ pre: number; post: number }> = []
+      for (const r of chain) {
+        const entry = tm.cover.regionById.get(r.id)
+        if (entry) ancs.push({ pre: entry.pre, post: entry.post })
+      }
+      tm.cover.setLineage(ancs)
     }
-    const { width, height } = this.viewportSize()
-    const styles = [
-      { color: '#ffd369', width: 2.6, opacity: 0.95 },
-      { color: '#e8b85a', width: 1.9, opacity: 0.65 },
-      { color: '#d4a64e', width: 1.4, opacity: 0.42 },
-    ]
-    chain.forEach((anc, idx) => {
-      const contCells = this.level3ByCont.get(anc.continent) ?? this.atlas!.level3
-      const segs = lineageBorderVerts(contCells, RADIUS * 0.5, this.terrainSampler!, this.regionById, anc)
-      if (!segs.length) return
-      const st = styles[Math.min(idx, styles.length - 1)]
-      const line = buildCountryBorders(segs, st.color, st.width, st.opacity)
-      line.material.resolution.set(width, height)
-      line.renderOrder = 4
-      this.lineageGroup!.add(line)
-      this.lineageLines.push(line)
-    })
     this.invalidate()
   }
 
@@ -4897,16 +4812,8 @@ export class MapPage {
     this.syncRenderTarget(this.span)
     this.syncBeacons()
 
-    if (this.countryBorders) {
-      this.countryBorders.material.resolution.set(width, height)
-      this.countryBorders.material.linewidth = countryBorderWidth(this.view.upp)
-    }
-    if (this.countyBorders) {
-      this.countyBorders.material.resolution.set(width, height)
-      this.countyBorders.material.linewidth = countyBorderWidth(this.view.upp)
-    }
-    for (const line of this.lineageLines) {
-      line.material.resolution.set(width, height)
+    for (const tm of this.terrainMeshes) {
+      tm.cover.setView(this.view.upp)
     }
     this.camera.left = (-this.view.upp * width) / 2
     this.camera.right = (this.view.upp * width) / 2

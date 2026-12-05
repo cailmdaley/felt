@@ -50,7 +50,7 @@ function openDb(onVersionChange: () => void): Promise<IDBDatabase> {
  * fails, the store lives in memory only.
  */
 export async function openWorldCache(version: string): Promise<WorldCache> {
-  const store: WorldStore = { shapes: new Map(), groups: new Map() }
+  const store: WorldStore = { shapes: new Map(), groups: new Map(), covers: new Map() }
   if (import.meta.env?.DEV) return { store, save() {}, close() {} }
   /** The key each stored entry was written under: '' for one from another version. */
   const written = new Map<string, string>()
@@ -68,6 +68,7 @@ export async function openWorldCache(version: string): Promise<WorldCache> {
       if (v !== version) return
       if (name.startsWith('shape:')) store.shapes.set(name.slice(6), { key, shape: value as never })
       else if (name.startsWith('group:')) store.groups.set(name.slice(6), { key, solve: value as never })
+      else if (name.startsWith('cover:')) store.covers.set(name.slice(6), { key, cover: value as never })
     })
   } catch {
     db?.close()
@@ -80,6 +81,7 @@ export async function openWorldCache(version: string): Promise<WorldCache> {
       const held = new Map<string, Omit<Entry, 'version'>>()
       for (const [id, { key, shape }] of store.shapes) held.set(`shape:${id}`, { key, value: shape })
       for (const [id, { key, solve }] of store.groups) held.set(`group:${id}`, { key, value: solve })
+      for (const [id, { key, cover }] of store.covers) held.set(`cover:${id}`, { key, value: cover })
       const pendingWrites: Array<[string, Omit<Entry, 'version'>]> = []
       const pendingDeletes: string[] = []
       for (const [name, entry] of held) {

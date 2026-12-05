@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { loomFixture } from '../../scripts/map-fixture-gen.js'
 import { COUNTRY_TINTS, countryTints } from './country.js'
+import { COVER_MAX_BORDER_DIST, COVER_TEXEL_SIZE, buildLandmassCover } from './coverMap.js'
 import { RADIUS, layout } from './layout.js'
-import { buildCountryBorders, countryBorderVerts } from './terrainMesh.js'
-import type { MicroHex, PlacedArea, PlacedContinent, TerrainBundle, TerrainSampler } from './types.js'
+import type { MicroHex, PlacedArea, PlacedContinent, TerrainBundle } from './types.js'
 
 const cell = (q: number, r: number, area: string): MicroHex => ({
   q,
@@ -124,41 +124,31 @@ describe('country tints', () => {
     expect(countryTints([continent([noUidA])]).get(noUidA.id)).toBe(countryTints([continent([...crowd, noUidB])]).get(noUidB.id))
   })
 
-  it('drapes country borders to coastal corners and forms Y-junctions instead of triple-junction triangles', () => {
-    const flat = {
-      sampleHeight: () => 0.5,
-      sampleSlope: () => 0,
-      isInRiver: () => false,
-      isInWater: () => false,
-      lakeSurfaceY: () => null,
-    } as unknown as TerrainSampler
+  it('rasterises country borders to coastal corners and forms clean Y-junctions in the cover map', () => {
     const r = RADIUS / 2
-    // Single shared edge between (0,0) and (1,0) has two degree-1 coastal endpoints.
-    const pair = buildCountryBorders(countryBorderVerts([cell(0, 0, 'a'), cell(1, 0, 'b')], r, flat), '#000')
-    const pairStart = pair.geometry.attributes.instanceStart
-    const pairEnd = pair.geometry.attributes.instanceEnd
-    expect(pairStart.count).toBe(6) // 2 coastal half-edges × 3 drape steps
-    const corner0 = [r * Math.cos(-Math.PI / 6), r * Math.sin(-Math.PI / 6)]
-    const corner1 = [r * Math.cos(Math.PI / 6), r * Math.sin(Math.PI / 6)]
-    const touches = (attr: typeof pairStart, tx: number, tz: number) => {
-      for (let i = 0; i < attr.count; i++) {
-        if (Math.hypot(attr.getX(i) - tx, attr.getZ(i) - tz) < 1e-4) return true
+    const sampleAt = (lm: ReturnType<typeof buildLandmassCover>, wx: number, wz: number) => {
+      const tx = Math.floor(wx / COVER_TEXEL_SIZE) - lm.ix0
+      const tz = Math.floor(wz / COVER_TEXEL_SIZE) - lm.iz0
+      const off = (tz * lm.width + tx) * 4
+      return {
+        id: lm.data[off] | (lm.data[off + 1] << 8),
+        dist: (lm.data[off + 2] / 255) * COVER_MAX_BORDER_DIST,
       }
-      return false
     }
-    expect(touches(pairEnd, corner0[0], corner0[1])).toBe(true)
-    expect(touches(pairEnd, corner1[0], corner1[1])).toBe(true)
+    // Single shared edge between (0,0) and (1,0): texels on opposite sides take distinct ids and small border distance.
+    const pair = buildLandmassCover([cell(0, 0, 'a'), cell(1, 0, 'b')], [])
+    const left = sampleAt(pair, 0.2, 0)
+    const right = sampleAt(pair, Math.sqrt(3) * r - 0.2, 0)
+    expect(left.id).toBeGreaterThan(0)
+    expect(right.id).toBeGreaterThan(0)
+    expect(left.id).not.toBe(right.id)
+    expect(left.dist).toBeLessThan(0.4)
+    expect(right.dist).toBeLessThan(0.4)
 
-    // Three hexes meeting at corner 1 of (0,0): (0,0), (1,0), (0,1).
-    const tri = buildCountryBorders(countryBorderVerts([cell(0, 0, 'a'), cell(1, 0, 'b'), cell(0, 1, 'c')], r, flat), '#000')
-    const triEnd = tri.geometry.attributes.instanceEnd
-    // Exactly 3 branches (one from each edge midpoint) terminate at corner1 (the Y-junction centre).
-    let hitsCorner1 = 0
-    for (let i = 0; i < triEnd.count; i++) {
-      if (Math.hypot(triEnd.getX(i) - corner1[0], triEnd.getZ(i) - corner1[1]) < 1e-4) hitsCorner1++
-    }
-    expect(hitsCorner1).toBe(3)
-    pair.geometry.dispose()
-    tri.geometry.dispose()
+    // Three regions meeting at corner 1 of (0,0): (0,0), (1,0), (0,1) form a Y-junction with distance near 0 at the corner.
+    const tri = buildLandmassCover([cell(0, 0, 'a'), cell(1, 0, 'b'), cell(0, 1, 'c')], [])
+    const corner1x = r * Math.cos(Math.PI / 6)
+    const corner1z = r * Math.sin(Math.PI / 6)
+    expect(sampleAt(tri, corner1x, corner1z).dist).toBeLessThan(COVER_TEXEL_SIZE)
   })
 })

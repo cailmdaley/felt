@@ -153,7 +153,10 @@ describe('LOD bands and chunk compaction', () => {
 
 describe('Fleet Map phone budget on the synthetic loom fixture', { timeout: 120_000 }, () => {
   const bundle = loomFixture()
-  const world = computeWorld({ bundle, heightMode: 'citations', params: { ...DEFAULT_TERRAIN_PARAMS } }, { shapes: new Map(), groups: new Map() })
+  const world = computeWorld(
+    { bundle, heightMode: 'citations', params: { ...DEFAULT_TERRAIN_PARAMS } },
+    { shapes: new Map(), groups: new Map(), covers: new Map() },
+  )
 
   it('builds a land-only indexed chunked terrain mesh with no submerged sea-only triangles', () => {
     const terr = world.terrain
@@ -183,7 +186,7 @@ describe('Fleet Map phone budget on the synthetic loom fixture', { timeout: 120_
     expect(TERRAIN_CHUNK).toBe(24)
 
     // Regression: updateVisibleChunks must write directly into the geometry's live index BufferAttribute array (not a detached copy).
-    const built = buildDelaunayTerrain(terr)
+    const built = buildDelaunayTerrain(terr, world.coverMap)
     const lastChunk = terr.chunks[terr.chunks.length - 1]
     const res = built.updateVisibleChunks(0.01, lastChunk.minX, lastChunk.maxX, lastChunk.minZ, lastChunk.maxZ)
     expect(res.terrainTris).toBeGreaterThan(0)
@@ -194,6 +197,7 @@ describe('Fleet Map phone budget on the synthetic loom fixture', { timeout: 120_
     expect(liveX).toBeLessThanOrEqual(lastChunk.maxX + TERRAIN_CHUNK)
     expect(liveZ).toBeGreaterThanOrEqual(lastChunk.minZ - TERRAIN_CHUNK)
     expect(liveZ).toBeLessThanOrEqual(lastChunk.maxZ + TERRAIN_CHUNK)
+    built.cover.dispose()
     built.mesh.geometry.dispose()
     built.shoalMesh.geometry.dispose()
     built.lakeMesh?.geometry.dispose()
@@ -360,10 +364,7 @@ describe('Fleet Map phone budget on the synthetic loom fixture', { timeout: 120_
       const borderDraws =
         (tierVisible('l0', v.upp) ? 1 : 0) +
         (tierVisible('l1_only', v.upp) ? 1 : 0) +
-        (tierVisible('l2_only', v.upp) ? 1 : 0) +
-        (tierVisible('l12', v.upp) ? 1 : 0) +
-        (tierVisible('r_in', v.upp) && world.borders.county.length > 0 ? 1 : 0) +
-        (tierVisible('l2_only', v.upp) && world.borders.estate.length > 0 ? 1 : 0)
+        (tierVisible('l2_only', v.upp) ? 1 : 0)
       const staticDraws = 1 + (tTris > 0 ? 1 : 0) + (sTris > 0 ? 1 : 0) + (lakeTris > 0 ? 1 : 0) + 1 + (world.lane ? 1 : 0) + borderDraws
       const totalDraws = staticDraws + instDraws
       const totalTris = tTris + sTris + lakeTris + instTris
