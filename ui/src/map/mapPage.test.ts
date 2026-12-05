@@ -136,4 +136,39 @@ describe('MapPage render loop', () => {
     expect(render.mock.calls.length).toBeGreaterThan(rendersAfterWake)
     expect(hasPendingRaf()).toBe(true)
   })
+
+  it('wakes a sleeping page when global T / Escape shortcuts toggle the menu with focus outside the map', () => {
+    const { page, render, flushRaf, hasPendingRaf } = mountPageWithMockRenderer()
+    pages.push(page)
+
+    const p = page as unknown as Record<string, unknown>
+    p.settledKey = '0.000,0.000,0.20000'
+    page.el.dataset.view = '0.000,0.000,0.20000'
+    // Draw once and let the loop sleep (no boats/ambient things on screen).
+    page.el.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+    flushRaf(100)
+    flushRaf(160)
+    expect(hasPendingRaf()).toBe(false)
+    const beforeT = render.mock.calls.length
+
+    // Focus stays on document.body (outside page.el); pressing T on window opens terrain menu and wakes the loop.
+    expect(document.activeElement).toBe(document.body)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'T', bubbles: true }))
+    expect(page.el.querySelector('.map-menu-wrap')?.classList.contains('open')).toBe(true)
+    expect(page.el.querySelector('.map-menu')?.classList.contains('terrain')).toBe(true)
+    expect(hasPendingRaf()).toBe(true)
+
+    flushRaf(220)
+    expect(render.mock.calls.length).toBeGreaterThan(beforeT)
+    flushRaf(280)
+    expect(hasPendingRaf()).toBe(false)
+    const beforeEsc = render.mock.calls.length
+
+    // Pressing Escape on window closes the menu and wakes the loop again.
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    expect(page.el.querySelector('.map-menu-wrap')?.classList.contains('open')).toBe(false)
+    expect(hasPendingRaf()).toBe(true)
+    flushRaf(340)
+    expect(render.mock.calls.length).toBeGreaterThan(beforeEsc)
+  })
 })

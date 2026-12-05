@@ -825,6 +825,7 @@ export class MapPage {
       onPreview: lens => {
         if (!this.searchOpen) this.setLens(lens ?? this.locked)
       },
+      onMenuChange: () => this.invalidate(),
     })
     this.surface = new SelectionSurface({
       onClose: () => this.clearPin(),

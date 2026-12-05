@@ -13,6 +13,8 @@ export interface HudHooks {
   onHold(lens: LensState): void
   /** A hover or focus previews a lens; null ends the preview. */
   onPreview(lens: LensState | null): void
+  /** The ⋯ menu or its terrain panel opened or closed. */
+  onMenuChange(): void
 }
 
 /** A lens's identity: a search for "working" is not the Working chip. */
@@ -101,9 +103,12 @@ export class MapHud {
   }
 
   setMenu(open: boolean, terrain: boolean): void {
+    const wasOpen = this.menuOpen
+    const wasTerrain = this.terrainOpen
     this.menuWrap.classList.toggle('open', open)
     this.menuBtn.setAttribute('aria-expanded', String(open))
-    if (open) this.setTerrainExpanded(terrain || this.menu.classList.contains('terrain'))
+    if (open) this.setTerrainExpanded(terrain || this.menu.classList.contains('terrain'), false)
+    if (this.menuOpen !== wasOpen || this.terrainOpen !== wasTerrain) this.hooks.onMenuChange()
   }
 
   setSearchOpen(open: boolean): void {
@@ -277,8 +282,10 @@ export class MapHud {
     this.menu.append(light, this.hostsSection, terrain)
   }
 
-  private setTerrainExpanded(open: boolean): void {
+  private setTerrainExpanded(open: boolean, notify = true): void {
+    const was = this.menu.classList.contains('terrain')
     this.menu.classList.toggle('terrain', open)
     this.terrainToggle.setAttribute('aria-expanded', String(open))
+    if (notify && open !== was) this.hooks.onMenuChange()
   }
 }
