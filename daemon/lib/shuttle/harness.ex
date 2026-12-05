@@ -185,6 +185,45 @@ defmodule Shuttle.Harness do
   def names_fiber?(content, fiber_id),
     do: Regex.match?(~r/Fiber: #{Regex.escape(fiber_id)}\.?(?=[\s\\"]|$)/u, content)
 
+  @initial_prompt_bytes 8192
+
+  @doc """
+  Whether `session`'s initial user prompt carries `Fiber: <fiber_id>`, reading
+  only the head of the transcript (line 1 for Antigravity, lines 1–2 for
+  header-prefixed harnesses) so later tool output or subagent context cannot
+  match and large transcripts are never read whole.
+  """
+  @spec initial_prompt_names_fiber?(String.t() | nil, String.t(), String.t()) :: boolean()
+  def initial_prompt_names_fiber?(cli, session, fiber_id)
+      when is_binary(session) and session != "" and is_binary(fiber_id) and fiber_id != "" do
+    case module(cli) do
+      nil ->
+        false
+
+      mod ->
+        max_lines = if normalize(cli) == "antigravity", do: 1, else: 2
+
+        session
+        |> mod.transcript_globs([])
+        |> Enum.flat_map(&Shuttle.FS.wildcard/1)
+        |> Enum.any?(fn path ->
+          case Shuttle.FS.open(path, [:read, :binary], &Shuttle.FS.read(&1, @initial_prompt_bytes)) do
+            {:ok, {:ok, chunk}} ->
+              chunk
+              |> String.split("\n", parts: max_lines + 1)
+              |> Enum.take(max_lines)
+              |> Enum.join("\n")
+              |> names_fiber?(fiber_id)
+
+            _ ->
+              false
+          end
+        end)
+    end
+  end
+
+  def initial_prompt_names_fiber?(_cli, _session, _fiber_id), do: false
+
   @doc "Whether two working directories are the same once expanded and their symlinks resolved."
   def same_directory?(left, right) do
     Shuttle.HarnessPaths.real_path(Shuttle.Env.expand(left)) ==

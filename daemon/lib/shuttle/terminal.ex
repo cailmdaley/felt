@@ -334,11 +334,15 @@ defmodule Shuttle.Terminal do
       {:ok, script_text} = Receipts.put(name, path, script_text)
       Shuttle.FS.write_private!(path, script_text, 0o700)
 
-      case LaunchAttempts.record(name, path, %{
-             "conversation_uuid" =>
-               opts[:conversation_uuid] || get_in(opts, [:prepared_launch, "session_uuid"]),
-             "dispatch" => opts[:prepared_launch]
-           }) do
+      facts = %{
+        "conversation_uuid" =>
+          opts[:conversation_uuid] || get_in(opts, [:prepared_launch, "session_uuid"]),
+        "dispatch" => opts[:prepared_launch]
+      }
+
+      facts = if opts[:quiet_launch] == true, do: Map.put(facts, "quiet", true), else: facts
+
+      case LaunchAttempts.record(name, path, facts) do
         :ok ->
           launch_backend(runner, backend, name, cwd, path, opts)
 

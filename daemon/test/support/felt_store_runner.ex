@@ -485,6 +485,13 @@ defmodule Shuttle.Test.FeltStoreRunner do
                        "cli" => "codex",
                        "wrapper" => "codex",
                        "model" => "gpt-5.5-codex"
+                     },
+                     "agy-neon" => %{
+                       "id" => "agy-neon",
+                       "cli" => "antigravity",
+                       "wrapper" => "agy",
+                       "model" => "gemini-4-neon",
+                       "default_effort" => "medium"
                      }
                    }
                    |> Map.new(fn {id, agent} ->

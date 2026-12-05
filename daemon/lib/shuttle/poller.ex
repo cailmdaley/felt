@@ -3808,7 +3808,8 @@ defmodule Shuttle.Poller do
         cli = worker_cli(meta, fiber)
 
         cond do
-          not is_binary(uuid) or Map.get(meta, :transcript_seen) == uuid ->
+          not is_binary(uuid) or Map.get(meta, :transcript_seen) == uuid or
+              Map.get(meta, :quiet_resume, false) ->
             {key, meta}
 
           worker_began?(uuid, cli, meta, activity) ->
@@ -3926,6 +3927,9 @@ defmodule Shuttle.Poller do
                 |> Map.put(:identity_captured, true)
                 |> Map.delete(:identity_error)
 
+              worker =
+                if current != anchor, do: Map.delete(worker, :start_stall), else: worker
+
               state = put_running(state, key, worker)
 
               refresh_worker_document(state, fiber_id)
@@ -3992,10 +3996,69 @@ defmodule Shuttle.Poller do
 
         matched || succeeded
 
+      can_reconcile_reported_resume?(cli, anchor, meta) ->
+        reconcile_reported_resume(binding, meta, anchor, cli, exclude, procs) || succeeded
+
       true ->
         succeeded
     end
   end
+
+  defp can_reconcile_reported_resume?(cli, anchor, meta) do
+    is_binary(anchor) and not Map.get(meta, :quiet_resume, false) and
+      Shuttle.Harness.call(cli, :identity, [], "assigned") == "reported" and
+      not Shuttle.Harness.call(cli, :receiver_succession?, [], false)
+  end
+
+  # When a prompted resume on a reported-identity harness without receiver
+  # succession (e.g. Antigravity's `--conversation <id> -i`) starts a fresh
+  # conversation instead of continuing `anchor`, locate that conversation from
+  # the in-memory `SessionBinding` launches for this worker's terminal or live
+  # descendant PIDs, then verify its initial user prompt carries `Fiber: <id>`
+  # so subagents sharing the receiver cannot hijack identity.
+  defp reconcile_reported_resume(binding, meta, anchor, cli, exclude, procs) do
+    fiber_id = fiber_address(meta)
+    since_ms = DateTime.to_unix(meta.started_at, :millisecond)
+    harness = if is_binary(cli) and cli != "", do: Shuttle.Harness.normalize(cli)
+    excluded = MapSet.put(exclude, anchor)
+
+    candidates =
+      Shuttle.SessionBinding.matching_launches(binding, since_ms,
+        session: meta.session,
+        uid: metadata_uid(meta),
+        harness: harness,
+        exclude: excluded
+      ) ++
+        reconcile_reported_launches_by_pid(binding, meta, since_ms, harness, excluded, procs)
+
+    candidates
+    |> Enum.uniq()
+    |> Enum.find(&Shuttle.Harness.initial_prompt_names_fiber?(cli, &1, fiber_id))
+  end
+
+  defp reconcile_reported_launches_by_pid(binding, meta, since_ms, harness, exclude, {:ok, list}) do
+    if Shuttle.SessionBinding.has_pid_launch_since?(binding, since_ms,
+         harness: harness,
+         exclude: exclude
+       ) do
+      pids = Shuttle.WorkerProcess.descendant_pids(list, meta.session)
+
+      if MapSet.size(pids) > 0 do
+        Shuttle.SessionBinding.matching_launches(binding, since_ms,
+          pids: pids,
+          harness: harness,
+          exclude: exclude
+        )
+      else
+        []
+      end
+    else
+      []
+    end
+  end
+
+  defp reconcile_reported_launches_by_pid(_binding, _meta, _since_ms, _harness, _exclude, _procs),
+    do: []
 
   defp reconcile_launch_by_pid(binding, meta, since_ms, harness, exclude, {:ok, list}) do
     if Shuttle.SessionBinding.has_pid_launch_since?(binding, since_ms,
@@ -5263,8 +5326,23 @@ defmodule Shuttle.Poller do
 
         # The successful launch identifies this run even when its document mirror
         # failed. Keep those prepared facts in the observation used on exit.
+        launch_attempt = Shuttle.Terminal.LaunchAttempts.get(session)
+        quiet_resume = match?({:ok, %{"quiet" => true}}, launch_attempt)
+
+        prepared_started_at =
+          case launch_attempt do
+            {:ok, %{"dispatch" => %{"dispatched_at" => stamp}}} when is_binary(stamp) ->
+              case DateTime.from_iso8601(stamp) do
+                {:ok, ts, _} -> ts
+                _ -> nil
+              end
+
+            _ ->
+              nil
+          end
+
         dispatched_fiber =
-          case Shuttle.Terminal.LaunchAttempts.get(session) do
+          case launch_attempt do
             {:ok, %{"dispatch" => facts}} ->
               runtime = get_in(dispatched_fiber, ["shuttle", "runtime"]) || %{}
 
@@ -5284,6 +5362,10 @@ defmodule Shuttle.Poller do
           |> Map.merge(running_prompt_metadata(prompt_context))
           |> Map.put(:identity_token, identity_token)
           |> Map.put(:session_uuid, nil)
+          |> Map.put(:quiet_resume, quiet_resume)
+          |> then(fn meta ->
+            if prepared_started_at, do: Map.put(meta, :started_at, prepared_started_at), else: meta
+          end)
 
         case register_running(state, fiber_id, runtime_key, running_meta) do
           {:ok, state} ->
@@ -6822,7 +6904,21 @@ defmodule Shuttle.Poller do
 
     old = migration_metadata(entry, vacated, vacated_session)
     new = migration_metadata(entry, target, target_session)
-    new = if live_worker, do: Map.put(new, :pid, live_worker.pid), else: new
+
+    new =
+      if live_worker do
+        new
+        |> Map.put(:pid, live_worker.pid)
+        |> Map.put(:quiet_resume, Map.get(live_worker, :quiet_resume, false))
+        |> then(fn meta ->
+          case Map.get(live_worker, :transcript_seen) do
+            seen when is_binary(seen) -> Map.put(meta, :transcript_seen, seen)
+            _ -> meta
+          end
+        end)
+      else
+        new
+      end
 
     with true <- entry["host"] == state.own_host_id,
          :ok <- Shuttle.Migration.reconcile_backend(state, entry),

@@ -181,6 +181,9 @@ defmodule Shuttle.Poller.SessionReconciliation do
           now
       end
 
+    quiet_resume =
+      match?({:ok, %{"quiet" => true}}, Shuttle.Terminal.LaunchAttempts.get(session))
+
     running_meta = %{
       state: "running",
       launch_error: nil,
@@ -192,7 +195,8 @@ defmodule Shuttle.Poller.SessionReconciliation do
       uid: uid,
       felt_store: Poller.owning_store(fiber_id, state),
       started_at: started_at,
-      last_activity_at: started_at
+      last_activity_at: started_at,
+      quiet_resume: quiet_resume
     }
 
     # Restore the owned receiver only for an assignment we still supervise.

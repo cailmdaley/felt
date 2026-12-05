@@ -1322,7 +1322,11 @@ defmodule Shuttle.Dispatcher do
 
             resumed_at = DateTime.utc_now()
             prepared = prepared_dispatch("resume", session_id, resumed_at, agent, opts)
-            opts = Keyword.put(opts, :prepared_launch, prepared)
+
+            opts =
+              opts
+              |> Keyword.put(:prepared_launch, prepared)
+              |> Keyword.put(:quiet_launch, quiet?)
 
             fallback_signal =
               if fallback == :recapture and not Keyword.get(opts, :restoration),
@@ -1493,7 +1497,8 @@ defmodule Shuttle.Dispatcher do
         :felt_store,
         :launch_evidence,
         :conversation_uuid,
-        :prepared_launch
+        :prepared_launch,
+        :quiet_launch
       ])
       |> Keyword.put(:preflighted, true)
 

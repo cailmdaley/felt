@@ -155,6 +155,17 @@ defmodule Shuttle.SessionBinding do
   succession to the session's current id.
   """
   def latest_launch(state, since_ms, opts \\ []) when is_integer(since_ms) do
+    state |> matching_launches(since_ms, opts) |> List.first()
+  end
+
+  @doc """
+  Non-retired session ids that started at or after `since_ms` matching this
+  worker's terminal (`:session` or `:uid`) or, when the launch has no tmux
+  session, live descendant `:pids`, optionally filtered by normalized
+  `:harness` and excluding ids in `:exclude`. Ordered earliest first, each
+  resolved through receiver succession.
+  """
+  def matching_launches(state, since_ms, opts \\ []) when is_integer(since_ms) do
     session = Keyword.get(opts, :session)
     uid = Keyword.get(opts, :uid)
     harness = Keyword.get(opts, :harness)
@@ -170,11 +181,9 @@ defmodule Shuttle.SessionBinding do
         harness_matches?(Map.get(launch, :harness), harness) and
         launch_matches?(launch, session, uid, pids)
     end)
-    |> Enum.min_by(fn {_id, launch} -> launch.at end, fn -> nil end)
-    |> case do
-      {id, _launch} -> current(state, id)
-      nil -> nil
-    end
+    |> Enum.sort_by(fn {_id, launch} -> launch.at end)
+    |> Enum.map(fn {id, _launch} -> current(state, id) end)
+    |> Enum.uniq()
   end
 
   @doc """

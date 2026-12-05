@@ -1340,4 +1340,236 @@ defmodule Shuttle.PollerIdentityTest do
     assert runtime.state == "blocked"
     assert runtime.launch_error =~ "startup prompt"
   end
+
+  test "quiet Antigravity resume stays idle instead of blocked, including across daemon restart" do
+    id = "tests/agy-quiet-resume"
+    root = MockRunner.felt_root()
+    brain = Path.join(root, "agy-brain")
+    Env.put_env("SHUTTLE_ANTIGRAVITY_BRAIN_DIR", brain)
+    Env.put_app_env(:start_stall_ms, 0)
+
+    old_uuid = "978ae455-4a4d-40bb-8a40-192b7fec1449"
+    now = DateTime.utc_now()
+    old_ms = DateTime.to_unix(DateTime.add(now, -3600, :second), :millisecond)
+
+    MockRunner.set_fiber(id, make_fiber(id))
+
+    MockRunner.set_shuttle(
+      id,
+      "kind: oneshot\nagent: agy-neon\nproject_dir: #{root}\nruntime:\n  session_uuid: #{old_uuid}\n  dispatched_at: #{DateTime.to_iso8601(DateTime.add(now, -3600, :second))}\n"
+    )
+
+    old_transcript = Path.join([brain, old_uuid, ".system_generated", "logs", "transcript_full.jsonl"])
+    File.mkdir_p!(Path.dirname(old_transcript))
+    File.write!(old_transcript, "{}\n")
+    File.touch!(old_transcript, System.os_time(:second) - 3600)
+
+    # Prior session ended its turn cleanly and is waiting on the human.
+    Env.put_app_env(:waiting_phases_source, fn ->
+      %{old_uuid => %{phase: "waiting", last_event_at: old_ms, since: old_ms}}
+    end)
+
+    opts = [
+      runner: MockRunner,
+      own_host_id: "test-host",
+      poll_interval_ms: 60_000,
+      felt_stores: [root]
+    ]
+
+    {:ok, first} = start_poller!(opts)
+    sync_poll_cycle!(first)
+    sync_poll_cycle!(first)
+
+    session = FiberUid.session(id)
+    assert {:ok, %{"quiet" => true}} = Shuttle.Terminal.LaunchAttempts.get(session)
+    assert {:ok, %{fibers: [%{runtime: runtime} = doc]}} = Poller.cached_fiber_documents(first)
+    assert runtime.state == "running"
+    refute runtime.launch_error
+    assert doc.turn == "idle"
+
+    # Restart the daemon; adoption must preserve quiet_resume even after finish_dispatch.
+    GenServer.stop(first)
+    {:ok, second} = start_poller!(Keyword.put(opts, :max_concurrent_workers, 0))
+    settle_poller!(second)
+    sync_poll_cycle!(second)
+
+    assert {:ok, %{fibers: [%{runtime: runtime2} = doc2]}} = Poller.cached_fiber_documents(second)
+    assert runtime2.state == "running"
+    refute runtime2.launch_error
+    assert doc2.turn == "idle"
+  end
+
+  test "prompted Antigravity resume that forks a fresh conversation reconciles via binding and ignores subagents" do
+    id = "tests/agy-forked-resume"
+    root = MockRunner.felt_root()
+    brain = Path.join(root, "agy-brain")
+    Env.put_env("SHUTTLE_ANTIGRAVITY_BRAIN_DIR", brain)
+    Env.put_app_env(:start_stall_ms, 0)
+
+    old_uuid = "58473d43-1111-4222-8333-444455556666"
+    subagent_uuid = "subagent-1111-4222-8333-444455556666"
+    forked_uuid = "3a941574-1111-4222-8333-444455556666"
+    now = DateTime.utc_now()
+    now_ms = DateTime.to_unix(now, :millisecond)
+
+    MockRunner.set_fiber(id, make_fiber(id))
+
+    MockRunner.set_shuttle(
+      id,
+      "kind: oneshot\nagent: agy-neon\nproject_dir: #{root}\nruntime:\n  session_uuid: #{old_uuid}\n  dispatched_at: #{DateTime.to_iso8601(now)}\n"
+    )
+
+    session = FiberUid.session(id)
+    script = Path.join(root, "shuttle-run-#{session}.42.sh")
+    File.write!(script, "sleep 300")
+    assert :ok = Shuttle.Terminal.LaunchAttempts.record(session, script, %{})
+    MockRunner.add_tmux_session(session)
+    MockRunner.set_ps_result({"812 1 bash -l #{script}\n901 812 agy --conversation #{old_uuid}\n", 0})
+
+    # Predecessor transcript predates the resume.
+    old_transcript = Path.join([brain, old_uuid, ".system_generated", "logs", "transcript_full.jsonl"])
+    File.mkdir_p!(Path.dirname(old_transcript))
+    File.write!(old_transcript, "{}\n")
+    File.touch!(old_transcript, System.os_time(:second) - 3600)
+
+    # Subagent starts earlier in the same receiver PID and even quotes Fiber: <id> on step 2,
+    # but NOT in its initial prompt (line 1). Forked resume carries Fiber: <id> on line 1.
+    sub_transcript = Path.join([brain, subagent_uuid, ".system_generated", "logs", "transcript_full.jsonl"])
+    File.mkdir_p!(Path.dirname(sub_transcript))
+
+    File.write!(
+      sub_transcript,
+      Jason.encode!(%{"content" => "Investigate subagent task"}) <>
+        "\n" <>
+        Jason.encode!(%{"content" => "Copied parent context: Fiber: #{id}"}) <> "\n"
+    )
+
+    forked_transcript = Path.join([brain, forked_uuid, ".system_generated", "logs", "transcript_full.jsonl"])
+    File.mkdir_p!(Path.dirname(forked_transcript))
+
+    File.write!(
+      forked_transcript,
+      Jason.encode!(%{"content" => "Mode: resume\nFiber: #{id}\nContinue."}) <> "\n"
+    )
+
+    binding =
+      Enum.reduce(
+        [
+          %{
+            "type" => "session_start",
+            "harness" => "antigravity",
+            "sessionId" => subagent_uuid,
+            "tmuxSession" => "",
+            "receiverPid" => 901,
+            "receiverBirth" => "birth-agy",
+            "timestamp" => now_ms + 500
+          },
+          %{
+            "type" => "session_start",
+            "harness" => "antigravity",
+            "sessionId" => forked_uuid,
+            "tmuxSession" => "",
+            "receiverPid" => 901,
+            "receiverBirth" => "birth-agy",
+            "timestamp" => now_ms + 1_000
+          }
+        ],
+        Shuttle.SessionBinding.new(),
+        &Shuttle.SessionBinding.apply_event(&2, &1, now_ms + 2_000)
+      )
+
+    Env.put_app_env(:session_bindings_source, fn -> binding end)
+
+    Env.put_app_env(:waiting_phases_source, fn ->
+      %{forked_uuid => %{phase: "working", last_event_at: now_ms + 2_000, since: now_ms + 1_000}}
+    end)
+
+    {:ok, poller} =
+      start_poller!(
+        runner: MockRunner,
+        own_host_id: "test-host",
+        poll_interval_ms: 60_000,
+        max_concurrent_workers: 0,
+        felt_stores: [root]
+      )
+
+    settle_poller!(poller)
+    sync_poll_cycle!(poller)
+
+    assert Poller.session_uuid(poller, id) == forked_uuid
+    assert get_in(MockRunner.fiber(id), ["shuttle", "runtime", "session_uuid"]) == forked_uuid
+    assert {:ok, %{fibers: [%{runtime: runtime}]}} = Poller.cached_fiber_documents(poller)
+    assert runtime.state == "running"
+    refute runtime.launch_error
+  end
+
+  test "prompted Antigravity resume with only a subagent session_start still reads as blocked" do
+    id = "tests/agy-stalled-resume"
+    root = MockRunner.felt_root()
+    brain = Path.join(root, "agy-brain")
+    Env.put_env("SHUTTLE_ANTIGRAVITY_BRAIN_DIR", brain)
+    Env.put_app_env(:start_stall_ms, 0)
+
+    old_uuid = "58473d43-2222-4222-8333-444455556666"
+    subagent_uuid = "subagent-2222-4222-8333-444455556666"
+    now = DateTime.utc_now()
+    now_ms = DateTime.to_unix(now, :millisecond)
+
+    MockRunner.set_fiber(id, make_fiber(id))
+
+    MockRunner.set_shuttle(
+      id,
+      "kind: oneshot\nagent: agy-neon\nproject_dir: #{root}\nruntime:\n  session_uuid: #{old_uuid}\n  dispatched_at: #{DateTime.to_iso8601(now)}\n"
+    )
+
+    session = FiberUid.session(id)
+    MockRunner.add_tmux_session(session)
+
+    old_transcript = Path.join([brain, old_uuid, ".system_generated", "logs", "transcript_full.jsonl"])
+    File.mkdir_p!(Path.dirname(old_transcript))
+    File.write!(old_transcript, "{}\n")
+    File.touch!(old_transcript, System.os_time(:second) - 3600)
+
+    sub_transcript = Path.join([brain, subagent_uuid, ".system_generated", "logs", "transcript_full.jsonl"])
+    File.mkdir_p!(Path.dirname(sub_transcript))
+
+    File.write!(
+      sub_transcript,
+      Jason.encode!(%{"content" => "Subagent prompt"}) <>
+        "\n" <>
+        Jason.encode!(%{"content" => "Mentioning Fiber: #{id} later"}) <> "\n"
+    )
+
+    binding =
+      Shuttle.SessionBinding.apply_event(
+        Shuttle.SessionBinding.new(),
+        %{
+          "type" => "session_start",
+          "harness" => "antigravity",
+          "sessionId" => subagent_uuid,
+          "tmuxSession" => session,
+          "timestamp" => now_ms + 1_000
+        },
+        now_ms + 2_000
+      )
+
+    Env.put_app_env(:session_bindings_source, fn -> binding end)
+
+    {:ok, poller} =
+      start_poller!(
+        runner: MockRunner,
+        own_host_id: "test-host",
+        poll_interval_ms: 60_000,
+        max_concurrent_workers: 0,
+        felt_stores: [root]
+      )
+
+    settle_poller!(poller)
+    sync_poll_cycle!(poller)
+
+    assert Poller.session_uuid(poller, id) == old_uuid
+    assert {:ok, %{fibers: [%{runtime: runtime}]}} = Poller.cached_fiber_documents(poller)
+    assert runtime.state == "blocked"
+    assert runtime.launch_error =~ "startup prompt"
+  end
 end
