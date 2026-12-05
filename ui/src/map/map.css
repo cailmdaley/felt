@@ -430,15 +430,16 @@ html.map-page body {
 .pg-map .area-label {
   --country-ink: #3b2c1c;
   --country-halo: #f4efdccc;
-  padding: 0 0 0 var(--spread, 0.3em);
+  display: inline-flex;
+  padding: 0 0 0 var(--track-region);
   background: none;
   border: 0;
   font-family: var(--font-serif);
-  font-size: 19px;
+  font-size: var(--type-title);
   font-weight: 600;
   font-variant-caps: all-small-caps;
-  letter-spacing: var(--spread, 0.3em);
-  line-height: 1;
+  letter-spacing: var(--track-region);
+  line-height: var(--leading-solid);
   color: color-mix(in srgb, var(--country-ink) 78%, transparent);
   text-shadow: 0 0 2px var(--country-halo), 0 0 5px var(--country-halo), 0 0 9px var(--country-halo);
 }

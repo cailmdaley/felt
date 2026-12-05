@@ -154,6 +154,10 @@ const DISCARD_ARMED_MS = 4000
 const COUNTRY_NAMED = 120
 /** The letter spacing of a country's name, in CSS px: its least, and its most when its land is wide. */
 const COUNTRY_SPREAD = [4, 10] as const
+/** Sets a region name's letters (one span each) `px` further apart than their tracking. */
+const spreadLetters = (el: HTMLElement, px: number): void => {
+  el.style.gap = `${px.toFixed(1)}px`
+}
 /** The line drawn between two countries. */
 const COUNTRY_BORDER = { color: '#4a3624', night: '#d9c69c' }
 /** A country border's width in CSS px: 1.5 at continent zoom, thickening as the land comes closer. */
@@ -3247,7 +3251,7 @@ export class MapPage {
       const b = document.createElement('button')
       b.type = 'button'
       b.className = 'area-label' + (c.shared || a.shared ? ' shared' : '')
-      b.textContent = a.name
+      b.replaceChildren(...[...a.name].map(ch => Object.assign(document.createElement('span'), { textContent: ch === ' ' ? '\u00a0' : ch })))
       b.setAttribute('aria-label', `${a.name}, ${c.name}: ${formatCount(a.mass)} fibers`)
       const ay = this.terrainSampler ? Math.max(0.2, this.terrainSampler.sampleHeight(a.x, a.z)) : visH(a.elevation || 0.6)
       this.addLabel({ kind: 'area', el: b, p: new THREE.Vector3(a.x, ay + 0.1, a.z), area: a, continent: c, sizes: [] })
@@ -3383,14 +3387,14 @@ export class MapPage {
       const y0 = (-v.y * 0.5 + 0.5) * height
       l.el.style.display = ''
       const slot = zoomedIn ? 1 : 0
-      if (l.kind === 'area' && !l.sizes[slot]) l.el.style.setProperty('--spread', `${COUNTRY_SPREAD[0]}px`)
+      if (l.kind === 'area' && !l.sizes[slot]) spreadLetters(l.el, COUNTRY_SPREAD[0])
       let [w, h] = (l.sizes[slot] ??= [l.el.offsetWidth, l.el.offsetHeight])
       if (l.kind === 'area' && l.area) {
         // A country's name spreads its letters across half its land.
         const gaps = (l.el.textContent ?? '').length + 1
         const [lo, hi] = COUNTRY_SPREAD
         const spread = Math.min(hi, Math.max(lo, lo + ((0.5 * l.area.extent) / this.view.upp - w) / gaps))
-        l.el.style.setProperty('--spread', `${spread.toFixed(1)}px`)
+        spreadLetters(l.el, spread)
         w += gaps * (spread - lo)
       }
       // A word's width of clear ground either side, so two names never read as one.
