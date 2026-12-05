@@ -718,6 +718,7 @@ export function worldTransfer({ terrain, coverMap, riverWater, lane }: WorldData
     coverMap.regionParents,
     riverWater.positions,
     riverWater.uvs,
+    riverWater.widths,
     ...(lane ? [lane.pos, lane.uvs] : []),
   ]
   return arrays.map(a => a.buffer as ArrayBuffer)

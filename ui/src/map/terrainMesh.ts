@@ -121,6 +121,8 @@ export interface ErodedTerrainResult {
 
 export interface RiverWaterResult {
   mesh: THREE.Mesh
+  /** Update zoom-dependent river width thinning, tributary hierarchy fade, and emissive softening. */
+  setView(upp: number): void
   updateColors(
     p: SchemePalette,
     lens: LensState | null,
@@ -318,7 +320,7 @@ function emitConformingHalf(
   }
 }
 
-/** Emit a 1x1 fine quad split along its shorter XZ diagonal. */
+/** Emit a 1x1 fine quad split along its shorter XZ diagonal (preferring an all-lake diagonal when straddling a shoreline). */
 function emitFineQuad(
   out: number[],
   vx: Float64Array,
@@ -327,10 +329,14 @@ function emitFineQuad(
   q10: number,
   q01: number,
   q11: number,
+  lakeId?: Int32Array,
 ): void {
   const d0 = (vx[q11] - vx[q00]) ** 2 + (vz[q11] - vz[q00]) ** 2
   const d1 = (vx[q01] - vx[q10]) ** 2 + (vz[q01] - vz[q10]) ** 2
-  if (d0 <= d1) {
+  const d0Lake = lakeId !== undefined && lakeId[q00] >= 0 && lakeId[q11] >= 0
+  const d1Lake = lakeId !== undefined && lakeId[q01] >= 0 && lakeId[q10] >= 0
+  const useD0 = d0Lake !== d1Lake ? d0Lake : d0 <= d1
+  if (useD0) {
     pushUpTri(out, vx, vz, q00, q01, q11)
     pushUpTri(out, vx, vz, q00, q11, q10)
   } else {
@@ -341,10 +347,11 @@ function emitFineQuad(
 
 /**
  * Emit a conforming adaptive far terrain mesh over a patch's `(nx, nz)` grid.
- * Retains full resolution on every coastal super-cell and every interior cell
- * whose coarse surface exceeds `FAR_TERRAIN_MAX_ERR` or submerges land, stitches
- * refined-to-coarse boundaries with conforming edges, and returns per-vertex
- * `farY` heights so the near mesh geomorphs continuously out of the far surface.
+ * Retains full resolution on every coastal and lake super-cell and every
+ * interior cell whose coarse surface exceeds `FAR_TERRAIN_MAX_ERR` or submerges
+ * land, stitches refined-to-coarse boundaries with conforming edges, and
+ * returns per-vertex `farY` heights so the near mesh geomorphs continuously out
+ * of the far surface.
  */
 function collectAdaptiveFarTerrain(
   nx: number,
@@ -353,6 +360,7 @@ function collectAdaptiveFarTerrain(
   vz: Float64Array,
   h: Float32Array,
   land: Uint8Array,
+  lakeId: Int32Array,
 ): { tris: number[]; farY: Float32Array } {
   const cols = Math.ceil((nx - 1) / 2)
   const rows = Math.ceil((nz - 1) / 2)
@@ -367,16 +375,19 @@ function collectAdaptiveFarTerrain(
       const i1 = Math.min(i0 + 2, nx - 1)
       let anyLand = false
       let anySea = false
+      let anyLake = false
       for (let j = j0; j <= j1; j++) {
         for (let i = i0; i <= i1; i++) {
-          if (land[j * nx + i] === 1) anyLand = true
+          const u = j * nx + i
+          if (land[u] === 1) anyLand = true
           else anySea = true
+          if (lakeId[u] >= 0) anyLake = true
         }
       }
       if (!anyLand) continue
       const idx = cj * cols + ci
       active[idx] = 1
-      if (anySea) {
+      if (anySea || anyLake) {
         split[idx] = 1
         continue
       }
@@ -434,7 +445,7 @@ function collectAdaptiveFarTerrain(
               const q01 = q00 + nx
               const q11 = q01 + 1
               if (land[q00] === 1 || land[q10] === 1 || land[q01] === 1 || land[q11] === 1) {
-                emitFineQuad(out, vx, vz, q00, q10, q01, q11)
+                emitFineQuad(out, vx, vz, q00, q10, q01, q11, lakeId)
               }
             }
           }
@@ -663,7 +674,7 @@ export function terrainArrays(opts: TerrainArraysOptions): TerrainArrays {
   let totalLakeTris = 0
 
   for (const patch of patches) {
-    const { mesh, distSea, distInland, h, land } = patch
+    const { mesh, distSea, distInland, h, land, lakeId } = patch
     const { V, T, nx, nz, vx, vz, verts } = mesh
 
     const nearTris: number[] = []
@@ -687,7 +698,7 @@ export function terrainArrays(opts: TerrainArraysOptions): TerrainArrays {
       }
     }
 
-    const { tris: farTris, farY: pFarY } = collectAdaptiveFarTerrain(nx, nz, vx, vz, h, land)
+    const { tris: farTris, farY: pFarY } = collectAdaptiveFarTerrain(nx, nz, vx, vz, h, land, lakeId)
 
     const shoalFar = collectAdaptiveFarShoal(nx, nz, vx, vz, distSea, distInland, h, land)
 
@@ -1370,14 +1381,27 @@ export function buildDelaunayTerrain(
 export interface RiverWaterArrays {
   positions: Float32Array
   uvs: Float32Array
+  /** Per-vertex river half-width in world units, used for zoom-aware thinning and tributary hierarchy. */
+  widths: Float32Array
   /** Each triangle's owner. */
   owners: TileOwner[]
+}
+
+/** Smooth `[0, 1]` transition across region-to-continent zoom where rivers narrow and subordinate tributaries recede. */
+export function riverZoomFactor(upp: number): number {
+  return smoothstep(0.04, 0.09, upp)
+}
+
+/** Smooth `[0, 1]` world-zoom fade so continental drainage stays quiet when viewing the whole archipelago. */
+export function riverWorldFade(upp: number): number {
+  return smoothstep(0.1, 0.2, upp)
 }
 
 /** The rivers' ribbons as arrays, each laid on the ground it runs over. */
 export function riverWaterArrays(sampler: TerrainSampler): RiverWaterArrays {
   const positions: number[] = []
   const uvs: number[] = []
+  const widths: number[] = []
   const owners: TileOwner[] = []
 
   for (const rp of sampler.riverPaths) {
@@ -1420,6 +1444,7 @@ export function riverWaterArrays(sampler: TerrainSampler): RiverWaterArrays {
     const leftPts: Array<{ x: number; y: number; z: number }> = []
     const rightPts: Array<{ x: number; y: number; z: number }> = []
     const vCoords: number[] = []
+    const halfWidths: number[] = []
     for (let i = 0; i < pts.length; i++) {
       const p = pts[i]
       const prev = pts[Math.max(0, i - 1)]
@@ -1435,6 +1460,7 @@ export function riverWaterArrays(sampler: TerrainSampler): RiverWaterArrays {
       leftPts.push({ x: p.x - nx * halfW, y: waterY, z: p.z - nz * halfW })
       rightPts.push({ x: p.x + nx * halfW, y: waterY, z: p.z + nz * halfW })
       vCoords.push((p.arc || 0) * 0.45)
+      halfWidths.push(halfW)
     }
 
     for (let i = 0; i < pts.length - 1; i++) {
@@ -1444,31 +1470,46 @@ export function riverWaterArrays(sampler: TerrainSampler): RiverWaterArrays {
       const r1 = rightPts[i + 1]
       const v0 = vCoords[i]
       const v1 = vCoords[i + 1]
+      const w0 = halfWidths[i]
+      const w1 = halfWidths[i + 1]
 
       positions.push(l0.x, l0.y, l0.z, r0.x, r0.y, r0.z, l1.x, l1.y, l1.z)
       uvs.push(0, v0, 1, v0, 0, v1)
+      widths.push(w0, w0, w1)
       owners.push(rp.owner)
 
       positions.push(r0.x, r0.y, r0.z, r1.x, r1.y, r1.z, l1.x, l1.y, l1.z)
       uvs.push(1, v0, 1, v1, 0, v1)
+      widths.push(w0, w1, w1)
       owners.push(rp.owner)
     }
   }
-  return { positions: new Float32Array(positions), uvs: new Float32Array(uvs), owners }
+  return {
+    positions: new Float32Array(positions),
+    uvs: new Float32Array(uvs),
+    widths: new Float32Array(widths),
+    owners,
+  }
 }
 
-/** The rivers' water mesh over its arrays, with its colouring. */
+/** The rivers' water mesh over its arrays, with zoom-aware thinning and colouring. */
 export function buildRiverWaterMesh(
-  { positions, uvs, owners }: RiverWaterArrays,
+  { positions, uvs, widths, owners }: RiverWaterArrays,
   riverTexture: THREE.CanvasTexture | null,
 ): RiverWaterResult {
   const geo = new THREE.BufferGeometry()
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3))
   geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2))
+  geo.setAttribute('aRiverHalfW', new THREE.BufferAttribute(widths, 1))
   const colors = new Float32Array(positions.length)
   const colorAttr = new THREE.Float32BufferAttribute(colors, 3)
   geo.setAttribute('color', colorAttr)
   geo.computeVertexNormals()
+
+  const uniforms = {
+    uRiverZoom: { value: 0.0 },
+    uRiverWorldFade: { value: 0.0 },
+  }
 
   const mat = new THREE.MeshStandardMaterial({
     color: '#ffffff',
@@ -1478,11 +1519,58 @@ export function buildRiverWaterMesh(
     metalness: 0.14,
     emissive: '#1e5b6e',
     emissiveIntensity: 0.09,
+    transparent: true,
+    depthWrite: false,
     side: THREE.DoubleSide,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
   })
+
+  mat.customProgramCacheKey = () => 'river-water-v1'
+  mat.onBeforeCompile = shader => {
+    Object.assign(shader.uniforms, uniforms)
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+attribute float aRiverHalfW;
+varying float vRiverHalfW;
+varying float vRiverU;`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+vRiverHalfW = aRiverHalfW;
+#ifdef USE_UV
+vRiverU = uv.x;
+#else
+vRiverU = 0.5;
+#endif`,
+      )
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+uniform float uRiverZoom;
+uniform float uRiverWorldFade;
+varying float vRiverHalfW;
+varying float vRiverU;`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+float rBankDist = abs(vRiverU - 0.5) * 2.0;
+float rOuter = mix(1.0, 0.52, uRiverZoom);
+float rInner = mix(0.88, 0.12, uRiverZoom);
+float rProfile = 1.0 - smoothstep(rInner, rOuter, rBankDist);
+float rProm = smoothstep(0.085, 0.19, vRiverHalfW);
+float rScaleAlpha = mix(1.0, mix(0.20, 0.64, rProm), uRiverZoom);
+float rWorldAlpha = mix(1.0, mix(0.12, 0.48, rProm), uRiverWorldFade);
+diffuseColor.a *= rProfile * rScaleAlpha * rWorldAlpha;
+if (diffuseColor.a < 0.015) discard;`,
+      )
+  }
 
   const mesh = new THREE.Mesh(geo, mat)
   mesh.receiveShadow = true
@@ -1495,6 +1583,14 @@ export function buildRiverWaterMesh(
   const cGrey = new THREE.Color()
   const cShared = new THREE.Color()
   const cHit = new THREE.Color()
+  let baseEmissive = 0.09
+
+  function setView(upp: number): void {
+    const z = riverZoomFactor(upp)
+    uniforms.uRiverZoom.value = z
+    uniforms.uRiverWorldFade.value = riverWorldFade(upp)
+    mat.emissiveIntensity = baseEmissive * (1 - 0.7 * z)
+  }
 
   function updateColors(
     p: SchemePalette,
@@ -1512,7 +1608,8 @@ export function buildRiverWaterMesh(
     mat.emissive.set(night ? '#123850' : '#1e5b6e')
     mat.roughness = night ? 0.22 : 0.2
     mat.metalness = 0.14
-    mat.emissiveIntensity = lens ? 0.03 : night ? 0.16 : 0.09
+    baseEmissive = lens ? 0.03 : night ? 0.16 : 0.09
+    mat.emissiveIntensity = baseEmissive * (1 - 0.7 * uniforms.uRiverZoom.value)
 
     const arr = colorAttr.array as Float32Array
     const sharedMix = lens?.type === 'search' ? 0.16 : 0.1
@@ -1541,5 +1638,5 @@ export function buildRiverWaterMesh(
     colorAttr.needsUpdate = true
   }
 
-  return { mesh, updateColors }
+  return { mesh, setView, updateColors }
 }

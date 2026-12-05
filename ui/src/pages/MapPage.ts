@@ -2247,6 +2247,7 @@ export class MapPage {
     this.terrainMeshes.push(terrain)
 
     this.riverWater = buildRiverWaterMesh(data.riverWater, this.textures!.river)
+    this.riverWater.setView(this.view.upp)
     this.worldRoot.add(this.riverWater.mesh)
 
     this.citersArcsGroup = new THREE.Group()
@@ -5010,6 +5011,7 @@ export class MapPage {
     for (const tm of this.terrainMeshes) {
       tm.cover.setView(this.view.upp, dpr)
     }
+    this.riverWater?.setView(this.view.upp)
     this.syncCamera()
     if (settling) {
       this.settledKey = this.el.dataset.view ?? ''

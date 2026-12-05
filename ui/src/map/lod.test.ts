@@ -45,7 +45,13 @@ import {
 } from './lod.js'
 import { ASK_HALO, FOOTPRINT, PROP, WORK_HALO, beaconAlpha } from './scale.js'
 import { buildSignalBatches } from './signals.js'
-import { FAR_TERRAIN_MAX_ERR, buildDelaunayTerrain } from './terrainMesh.js'
+import {
+  FAR_TERRAIN_MAX_ERR,
+  buildDelaunayTerrain,
+  buildRiverWaterMesh,
+  riverWorldFade,
+  riverZoomFactor,
+} from './terrainMesh.js'
 import type { AssetContext, BatchGroup, BatchItem, GeometryKind, RenderTier, SignalEntry } from './types.js'
 import { computeWorld, observatoryAt } from './world.js'
 
@@ -310,6 +316,139 @@ describe('Fleet Map phone budget on the synthetic loom fixture', { timeout: 120_
     built.mesh.geometry.dispose()
     built.shoalMesh.geometry.dispose()
     built.lakeMesh?.geometry.dispose()
+  })
+
+  it('preserves all lake geometry and keeps the far terrain surface below lake water level inside every shoreline', () => {
+    const terr = world.terrain
+    const expectedLakeTris = world.patches.reduce(
+      (sum, p) => sum + p.lakes.reduce((s, l) => s + l.triIndices.length, 0),
+      0,
+    )
+    expect(expectedLakeTris).toBeGreaterThan(0)
+    expect(terr.lake).not.toBeNull()
+    expect(terr.lake!.pos.length / 9).toBe(expectedLakeTris)
+
+    const built = buildDelaunayTerrain(terr, world.coverMap)
+    expect(built.lakeMesh).not.toBeNull()
+    expect(built.lakeMesh!.geometry.getAttribute('position').count / 3).toBe(expectedLakeTris)
+    built.cover.dispose()
+    built.mesh.geometry.dispose()
+    built.shoalMesh.geometry.dispose()
+    built.lakeMesh?.geometry.dispose()
+
+    // Map each (x, z) vertex in `terr.positions` so we can verify per-vertex `farY` for every lake vertex.
+    const vertIndex = new Map<string, number>()
+    const vertCount = terr.positions.length / 3
+    for (let vi = 0; vi < vertCount; vi++) {
+      vertIndex.set(`${terr.positions[vi * 3]},${terr.positions[vi * 3 + 2]}`, vi)
+    }
+
+    // Build a quick spatial index of far-mesh triangles to evaluate the actual far surface height inside lakes.
+    const CELL = 2
+    const farGrid = new Map<string, number[]>()
+    for (let k = 0; k < terr.farIndices.length; k += 3) {
+      const a = terr.farIndices[k]
+      const b = terr.farIndices[k + 1]
+      const c = terr.farIndices[k + 2]
+      const minX = Math.floor(Math.min(terr.positions[a * 3], terr.positions[b * 3], terr.positions[c * 3]) / CELL)
+      const maxX = Math.floor(Math.max(terr.positions[a * 3], terr.positions[b * 3], terr.positions[c * 3]) / CELL)
+      const minZ = Math.floor(Math.min(terr.positions[a * 3 + 2], terr.positions[b * 3 + 2], terr.positions[c * 3 + 2]) / CELL)
+      const maxZ = Math.floor(Math.max(terr.positions[a * 3 + 2], terr.positions[b * 3 + 2], terr.positions[c * 3 + 2]) / CELL)
+      for (let gx = minX; gx <= maxX; gx++) {
+        for (let gz = minZ; gz <= maxZ; gz++) {
+          const gk = `${gx},${gz}`
+          let arr = farGrid.get(gk)
+          if (!arr) farGrid.set(gk, (arr = []))
+          arr.push(k)
+        }
+      }
+    }
+
+    const farSurfaceAt = (px: number, pz: number): number | null => {
+      const arr = farGrid.get(`${Math.floor(px / CELL)},${Math.floor(pz / CELL)}`)
+      if (!arr) return null
+      let bestW = -1e-4
+      let bestY: number | null = null
+      for (let i = 0; i < arr.length; i++) {
+        const k = arr[i]
+        const a = terr.farIndices[k]
+        const b = terr.farIndices[k + 1]
+        const c = terr.farIndices[k + 2]
+        const x0 = terr.positions[a * 3]
+        const z0 = terr.positions[a * 3 + 2]
+        const x1 = terr.positions[b * 3]
+        const z1 = terr.positions[b * 3 + 2]
+        const x2 = terr.positions[c * 3]
+        const z2 = terr.positions[c * 3 + 2]
+        const den = (z1 - z2) * (x0 - x2) + (x2 - x1) * (z0 - z2)
+        if (Math.abs(den) < 1e-12) continue
+        const w0 = ((z1 - z2) * (px - x2) + (x2 - x1) * (pz - z2)) / den
+        const w1 = ((z2 - z0) * (px - x2) + (x0 - x2) * (pz - z2)) / den
+        const w2 = 1 - w0 - w1
+        const minW = Math.min(w0, w1, w2)
+        if (minW > bestW) {
+          bestW = minW
+          bestY = w0 * terr.positions[a * 3 + 1] + w1 * terr.positions[b * 3 + 1] + w2 * terr.positions[c * 3 + 1]
+        }
+      }
+      return bestY
+    }
+
+    let occludedVerts = 0
+    let occludedCentroids = 0
+    for (const patch of world.patches) {
+      const { mesh, h, lakeId, lakes } = patch
+      for (let u = 0; u < mesh.V; u++) {
+        const lid = lakeId[u]
+        if (lid < 0) continue
+        const wy = lakes[lid].waterY
+        if (h[u] >= wy) continue
+        const vi = vertIndex.get(`${Math.fround(mesh.vx[u])},${Math.fround(mesh.vz[u])}`)
+        expect(vi).toBeDefined()
+        if (terr.farY[vi!] >= wy - 1e-5) occludedVerts++
+        const fy = farSurfaceAt(mesh.vx[u], mesh.vz[u])
+        if (fy !== null && fy >= wy - 1e-5) occludedVerts++
+      }
+      for (const lake of lakes) {
+        const wy = lake.waterY
+        for (let k = 0; k < lake.triIndices.length; k++) {
+          const t = lake.triIndices[k]
+          const a = mesh.verts[3 * t]
+          const b = mesh.verts[3 * t + 1]
+          const c = mesh.verts[3 * t + 2]
+          if (lakeId[a] !== lake.id || lakeId[b] !== lake.id || lakeId[c] !== lake.id) continue
+          if (h[a] >= wy || h[b] >= wy || h[c] >= wy) continue
+          const cx = (mesh.vx[a] + mesh.vx[b] + mesh.vx[c]) / 3
+          const cz = (mesh.vz[a] + mesh.vz[b] + mesh.vz[c]) / 3
+          const fy = farSurfaceAt(cx, cz)
+          if (fy !== null && fy >= wy - 1e-5) occludedCentroids++
+        }
+      }
+    }
+    expect(occludedVerts).toBe(0)
+    expect(occludedCentroids).toBe(0)
+
+    // Regression: river ribbons carry per-vertex half-widths and soften/narrow smoothly from region to continent zoom.
+    expect(world.riverWater.widths.length).toBe(world.riverWater.positions.length / 3)
+    expect(world.riverWater.widths.length).toBeGreaterThan(0)
+    expect(riverZoomFactor(0.03)).toBe(0)
+    expect(riverZoomFactor(0.048)).toBeGreaterThan(0)
+    expect(riverZoomFactor(0.048)).toBeLessThan(riverZoomFactor(0.052))
+    expect(riverZoomFactor(0.08)).toBeGreaterThan(0.75)
+    expect(riverWorldFade(0.08)).toBe(0)
+    expect(riverWorldFade(0.2)).toBe(1)
+
+    const riverBuilt = buildRiverWaterMesh(world.riverWater, null)
+    expect(riverBuilt.mesh.geometry.getAttribute('aRiverHalfW')?.array).toBe(world.riverWater.widths)
+    const mat = riverBuilt.mesh.material as THREE.MeshStandardMaterial
+    expect(mat.transparent).toBe(true)
+    expect(mat.depthWrite).toBe(false)
+    riverBuilt.setView(0.03)
+    const nearEmissive = mat.emissiveIntensity
+    riverBuilt.setView(0.08)
+    expect(mat.emissiveIntensity).toBeLessThan(nearEmissive * 0.5)
+    riverBuilt.mesh.geometry.dispose()
+    mat.dispose()
   })
 
   it('stays under the §8 phone budget (< 300k triangles per pass, < 50 draw calls per pass) across W, C, R, and S including signals, beacons, water, and shadow pass', () => {
