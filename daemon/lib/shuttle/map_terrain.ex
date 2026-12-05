@@ -3,11 +3,12 @@ defmodule Shuttle.MapTerrain do
   Builds and caches the Fleet Map terrain payload (`GET /api/v1/map/terrain`).
 
   Scans configured base felt stores via `shuttle ls`, filters out
-  `.gitignore`-matched paths and optional `exclude` entries from
-  `~/.config/shuttle/map.json` in pure Elixir (never invoking `git`), overlays
-  live cross-host worker state from the Poller and `Shuttle.RemoteFiberRegistry`,
-  and aggregates fibers, wikilinks, and constitutions into continents, areas,
-  links, and cities.
+  `.gitignore`-matched paths in pure Elixir and optional `exclude` entries from
+  `~/.config/shuttle/map.json`, overlays live cross-host worker state from the
+  Poller and `Shuttle.RemoteFiberRegistry`, rolls up subtrees in shared stores
+  that contain no fibers belonging to this checkout's `felt.person` into one
+  continent per other person, and aggregates fibers, wikilinks, and
+  constitutions into continents, areas, links, and cities.
 
   Cached in the named ETS table `:shuttle_map_terrain_cache` with a 120 s TTL
   and stale-while-revalidate background refresh.
@@ -123,7 +124,8 @@ defmodule Shuttle.MapTerrain do
     {live_by_uid, origins} =
       Keyword.get_lazy(opts, :composite, fn -> load_composite(now_ms) end)
 
-    with {:ok, {all_rows, candidates, mount_prefixes}} <- collect_stores(stores, excludes, opts) do
+    with {:ok, {all_rows, candidates, mount_prefixes, own_persons}} <-
+           collect_stores(stores, excludes, opts) do
       allowed =
         candidates
         |> Enum.uniq_by(& &1.file)
@@ -134,6 +136,7 @@ defmodule Shuttle.MapTerrain do
           all_rows,
           allowed,
           mount_prefixes,
+          own_persons,
           excludes,
           live_by_uid,
           origins,
@@ -238,7 +241,6 @@ defmodule Shuttle.MapTerrain do
       display: %{},
       seas: %{},
       pins: %{},
-      shared_rollup: nil,
       exclude: [],
       guild_roots: []
     }
@@ -254,7 +256,6 @@ defmodule Shuttle.MapTerrain do
               display: string_map(map["display"]),
               seas: map_or_empty(map["seas"]),
               pins: map_or_empty(map["pins"]),
-              shared_rollup: parse_shared_rollup(map["shared_rollup"]),
               exclude: normalize_excludes(map["exclude"]),
               guild_roots: string_list(map["guild_roots"])
             }
@@ -302,19 +303,6 @@ defmodule Shuttle.MapTerrain do
   defp map_or_empty(map) when is_map(map), do: map
   defp map_or_empty(_), do: %{}
 
-  defp parse_shared_rollup(%{"mount" => mount, "target" => target} = cfg)
-       when is_binary(mount) and mount != "" and is_binary(target) and target != "" do
-    max_cities =
-      case cfg["max_cities"] do
-        n when is_integer(n) and n >= 0 -> n
-        _ -> 2
-      end
-
-    %{mount: String.trim_trailing(mount, "/"), target: target, max_cities: max_cities}
-  end
-
-  defp parse_shared_rollup(_), do: nil
-
   # ── Store enumeration & allowlisting ──
 
   defp active_base_stores do
@@ -327,23 +315,26 @@ defmodule Shuttle.MapTerrain do
   end
 
   defp collect_stores(stores, excludes, opts) do
+    runner = Keyword.get(opts, :runner, Shuttle.Runner.Default)
+
     cli_opts =
       [timeout_ms: @ls_timeout_ms, stderr_to_stdout: false] ++
         if(opts[:runner], do: [runner: opts[:runner]], else: [])
 
-    {rows, cands, mounts, ok_count, last_error} =
-      Enum.reduce(stores, {[], [], MapSet.new(), 0, nil}, fn store,
-                                                             {rows_acc, cand_acc, mounts_acc, ok_n,
-                                                              err_acc} ->
+    {rows, cands, mounts, own_persons, ok_count, last_error} =
+      Enum.reduce(stores, {[], [], MapSet.new(), %{}, 0, nil}, fn store,
+                                                                  {rows_acc, cand_acc, mounts_acc,
+                                                                   persons_acc, ok_n, err_acc} ->
         expanded = Env.expand(store)
 
         if FS.protected?(expanded) or FS.protected?(FeltStores.store_felt_realpath(expanded)) do
-          {rows_acc, cand_acc, mounts_acc, ok_n, err_acc}
+          {rows_acc, cand_acc, mounts_acc, persons_acc, ok_n, err_acc}
         else
           case list_store(expanded, cli_opts) do
             {:ok, rows} ->
               {base_ctx, substores} = inspect_store(expanded, excludes)
               top_mounts = for s <- substores, s.top_level?, into: MapSet.new(), do: s.mount
+              persons = collect_own_persons(base_ctx, substores, runner, persons_acc)
 
               candidates =
                 Enum.reduce(rows, [], fn row, acc ->
@@ -354,11 +345,11 @@ defmodule Shuttle.MapTerrain do
                 end)
 
               {rows_acc ++ rows, cand_acc ++ Enum.reverse(candidates),
-               MapSet.union(mounts_acc, top_mounts), ok_n + 1, err_acc}
+               MapSet.union(mounts_acc, top_mounts), persons, ok_n + 1, err_acc}
 
             {:error, reason} ->
               Logger.warning("Shuttle.MapTerrain: skipping store #{expanded}: #{inspect(reason)}")
-              {rows_acc, cand_acc, mounts_acc, ok_n, reason}
+              {rows_acc, cand_acc, mounts_acc, persons_acc, ok_n, reason}
           end
         end
       end)
@@ -366,8 +357,45 @@ defmodule Shuttle.MapTerrain do
     if ok_count == 0 and last_error != nil do
       {:error, last_error}
     else
-      {:ok, {rows, cands, mounts}}
+      {:ok, {rows, cands, mounts, own_persons}}
     end
+  end
+
+  defp collect_own_persons(base_ctx, substores, runner, acc) do
+    acc =
+      case read_felt_person(base_ctx.repo_root, runner) do
+        nil -> acc
+        person -> Map.put_new(acc, nil, person)
+      end
+
+    Enum.reduce(substores, acc, fn sub, map ->
+      if sub.top_level? do
+        case read_felt_person(sub.repo_root, runner) do
+          nil -> map
+          person -> Map.put(map, sub.mount, person)
+        end
+      else
+        map
+      end
+    end)
+  end
+
+  defp read_felt_person(repo_root, runner) do
+    case runner.cmd("git", ["-C", repo_root, "config", "--get", "felt.person"],
+           timeout_ms: 5_000,
+           stderr_to_stdout: false
+         ) do
+      {output, 0} ->
+        case String.trim(output) do
+          "" -> nil
+          person -> String.downcase(person)
+        end
+
+      _ ->
+        nil
+    end
+  rescue
+    _ -> nil
   end
 
   defp list_store(store, cli_opts) do
@@ -869,6 +897,7 @@ defmodule Shuttle.MapTerrain do
          all_rows,
          allowed,
          mount_prefixes,
+         own_persons,
          excludes,
          live_by_uid,
          origins,
@@ -893,22 +922,46 @@ defmodule Shuttle.MapTerrain do
         |> MapSet.put("#{mount}/#{mount}")
       end)
 
-    {root_size, root_cities, root_active_cities} =
-      Enum.reduce(allowed, {%{}, %{}, %{}}, fn %{row: r}, {sizes, cities, active} ->
-        root = root_of(r["id"], mount_prefixes)
-        sizes = Map.update(sizes, root, 1, &(&1 + 1))
+    known_offices =
+      Enum.reduce(allowed, %{}, fn %{row: r}, acc ->
+        mount = mount_of(root_of(r["id"], mount_prefixes), mount_prefixes)
 
-        case r["shuttle"] do
-          %{} = s ->
-            cities = Map.update(cities, root, 1, &(&1 + 1))
-            l = live_by_uid[r["uid"]]
-            st = city_state(l && l.column, l && l.turn, r["status"], r["horizon"], s["kind"], s["ask"])
-            active = if st in ["closed", "settled"], do: active, else: Map.update(active, root, 1, &(&1 + 1))
-            {sizes, cities, active}
+        case role_segments(r["role"]) do
+          [office, _person] ->
+            Map.update(acc, mount, MapSet.new([office]), &MapSet.put(&1, office))
 
           _ ->
-            {sizes, cities, active}
+            acc
         end
+      end)
+
+    {root_size, root_cities, root_people} =
+      Enum.reduce(allowed, {%{}, %{}, %{}}, fn %{row: r}, {sizes, cities, people} ->
+        root = root_of(r["id"], mount_prefixes)
+        mount = mount_of(root, mount_prefixes)
+        sizes = Map.update(sizes, root, 1, &(&1 + 1))
+
+        cities =
+          case r["shuttle"] do
+            %{} -> Map.update(cities, root, 1, &(&1 + 1))
+            _ -> cities
+          end
+
+        offices = Map.get(known_offices, mount, MapSet.new())
+        own_person = Map.get(own_persons, mount)
+
+        people =
+          case role_person(r["role"], offices, own_person) do
+            nil ->
+              people
+
+            person ->
+              Map.update(people, root, %{person => 1}, fn counts ->
+                Map.update(counts, person, 1, &(&1 + 1))
+              end)
+          end
+
+        {sizes, cities, people}
       end)
 
     root_to_continent =
@@ -920,7 +973,8 @@ defmodule Shuttle.MapTerrain do
            guild_roots,
            root_size,
            root_cities,
-           root_active_cities,
+           root_people,
+           own_persons,
            by_id,
            config
          )}
@@ -929,7 +983,14 @@ defmodule Shuttle.MapTerrain do
     dropped =
       for {root, nil} <- root_to_continent, into: MapSet.new(), do: root
 
-    rollup_target = config.shared_rollup && config.shared_rollup.target
+    rolled_up_continents =
+      for {root, continent} <- root_to_continent,
+          is_binary(continent),
+          continent not in ["guild", "shoals"],
+          continent != root,
+          not Map.has_key?(config.merge, root),
+          into: MapSet.new(),
+          do: continent
 
     slugs =
       Enum.reduce(all_rows, %{}, fn row, acc ->
@@ -970,7 +1031,7 @@ defmodule Shuttle.MapTerrain do
           acc
         else
           continent = root_to_continent[root]
-          area = area_of(id, root, continent, rollup_target)
+          area = area_of(id, root, continent, rolled_up_continents)
           parts = String.split(id, "/")
           root_depth = length(String.split(root, "/"))
           area_depth_base = length(String.split(area, "/"))
@@ -1103,7 +1164,7 @@ defmodule Shuttle.MapTerrain do
                 link_acc
               else
                 tc = root_to_continent[troot]
-                ta = area_of(target, troot, tc, rollup_target)
+                ta = area_of(target, troot, tc, rolled_up_continents)
 
                 link_acc = %{
                   link_acc
@@ -1302,9 +1363,32 @@ defmodule Shuttle.MapTerrain do
     end
   end
 
-  defp shared_root?(root, mount_prefixes) do
+  defp mount_of(root, mount_prefixes) do
     first = root |> String.split("/") |> List.first("")
-    MapSet.member?(mount_prefixes, first)
+    if MapSet.member?(mount_prefixes, first), do: first, else: nil
+  end
+
+  defp shared_root?(root, mount_prefixes), do: mount_of(root, mount_prefixes) != nil
+
+  defp role_segments(role) when is_binary(role) do
+    role |> String.trim() |> String.downcase() |> String.split("/", trim: true)
+  end
+
+  defp role_segments(_), do: []
+
+  # Person named by a fiber's `role:` (`<office>/<person>` -> person; bare `<person>` -> person).
+  # A bare segment known to be an office in the same store names nobody yet.
+  defp role_person(role, known_offices, own_person) do
+    case role_segments(role) do
+      [_office, person] ->
+        person
+
+      [single] ->
+        if single != own_person and MapSet.member?(known_offices, single), do: nil, else: single
+
+      _ ->
+        nil
+    end
   end
 
   defp classify_continent(
@@ -1313,7 +1397,8 @@ defmodule Shuttle.MapTerrain do
          guild_roots,
          root_size,
          root_cities,
-         root_active_cities,
+         root_people,
+         own_persons,
          by_id,
          config
        ) do
@@ -1323,6 +1408,9 @@ defmodule Shuttle.MapTerrain do
 
       Map.has_key?(config.merge, root) ->
         config.merge[root]
+
+      target = ownership_rollup_target(root, mount_prefixes, root_people, own_persons) ->
+        target
 
       Map.get(root_size, root, 0) <= 4 and Map.get(root_cities, root, 0) == 0 ->
         tags =
@@ -1337,29 +1425,35 @@ defmodule Shuttle.MapTerrain do
           "shoals"
         end
 
-      matches_shared_rollup?(root, root_cities, root_active_cities, config.shared_rollup) ->
-        config.shared_rollup.target
-
       true ->
         root
     end
   end
 
-  defp matches_shared_rollup?(_root, _root_cities, _root_active_cities, nil), do: false
+  defp ownership_rollup_target(root, mount_prefixes, root_people, own_persons) do
+    mount = mount_of(root, mount_prefixes)
+    own_person = Map.get(own_persons, mount)
+    people = Map.get(root_people, root, %{})
 
-  defp matches_shared_rollup?(root, root_cities, root_active_cities, %{
-         mount: mount,
-         target: target,
-         max_cities: max_cities
-       }) do
-    String.starts_with?(root, mount <> "/") and
-      root != target and
-      Map.get(root_active_cities, root, 0) == 0 and
-      Map.get(root_cities, root, 0) <= max_cities
+    cond do
+      is_nil(own_person) ->
+        nil
+
+      Map.has_key?(people, own_person) ->
+        nil
+
+      map_size(people) == 0 ->
+        nil
+
+      true ->
+        {other, _count} = Enum.min_by(people, fn {person, count} -> {-count, person} end)
+        if mount, do: "#{mount}/#{other}", else: other
+    end
   end
 
-  defp area_of(id, root, continent, rollup_target) do
-    if continent in ["guild", "shoals"] or (is_binary(rollup_target) and continent == rollup_target) do
+  defp area_of(id, root, continent, rolled_up_continents) do
+    if continent in ["guild", "shoals"] or
+         (MapSet.member?(rolled_up_continents, continent) and root != continent) do
       root
     else
       depth = length(String.split(root, "/"))

@@ -26,6 +26,15 @@ defmodule Shuttle.MapTerrainTest do
       end
     end
 
+    def cmd("git", ["-C", dir, "config", "--get", "felt.person"], _opts) do
+      persons = Shuttle.Env.app(:map_terrain_persons, %{})
+
+      case Map.get(persons, dir) do
+        person when is_binary(person) and person != "" -> {person <> "\n", 0}
+        _ -> {"", 1}
+      end
+    end
+
     defp store_arg(["-C", store | _]), do: store
     defp store_arg([_ | rest]), do: store_arg(rest)
     defp store_arg([]), do: nil
@@ -232,7 +241,6 @@ defmodule Shuttle.MapTerrainTest do
                    display: %{},
                    seas: %{},
                    pins: %{},
-                   shared_rollup: nil,
                    exclude: ["private-zone", "scratch/drafts"],
                    guild_roots: []
                  }
@@ -381,7 +389,7 @@ defmodule Shuttle.MapTerrainTest do
                  stores: [store],
                  runner: CountingRunner,
                  composite: {live_by_uid, origins},
-                 map_config: %{merge: %{}, display: %{}, seas: %{}, pins: %{}, shared_rollup: nil}
+                 map_config: %{merge: %{}, display: %{}, seas: %{}, pins: %{}}
                )
 
       assert terrain["origins"] == origins
@@ -460,7 +468,7 @@ defmodule Shuttle.MapTerrainTest do
                  stores: [store],
                  runner: CountingRunner,
                  composite: {%{}, %{}},
-                 map_config: %{merge: %{}, display: %{}, seas: %{}, pins: %{}, shared_rollup: nil}
+                 map_config: %{merge: %{}, display: %{}, seas: %{}, pins: %{}}
                )
 
       area_by_id = Map.new(terrain["areas"], &{&1["id"], &1})
@@ -474,7 +482,7 @@ defmodule Shuttle.MapTerrainTest do
       assert area_by_id["gamma/empty-uid"]["bornAt"] == "2026-11-15T12:00:00.000Z"
     end
 
-    test "applies optional map.json merge, display, seas, pins, shared_rollup, exclude, and guild_roots",
+    test "applies optional map.json merge, display, seas, pins, exclude, and guild_roots, ignoring unknown keys",
          %{tmp_dir: dir} do
       store = Path.join(dir, "store")
       felt = Path.join(store, ".felt")
@@ -505,7 +513,7 @@ defmodule Shuttle.MapTerrainTest do
         config_path,
         Jason.encode!(%{
           "merge" => %{"part-a" => "unified", "part-b" => "unified"},
-          "display" => %{"unified" => "Unified Lab", "team/archive" => "Team Archive"},
+          "display" => %{"unified" => "Unified Lab"},
           "seas" => %{"unified" => %{"sea" => "north", "x" => -5, "z" => 4}},
           "pins" => %{"unified" => %{"q" => 1, "r" => -1}},
           "exclude" => ["vault"],
@@ -534,15 +542,147 @@ defmodule Shuttle.MapTerrainTest do
              }
 
       cont_by_id = Map.new(terrain["continents"], &{&1["id"], &1})
-      assert Map.keys(cont_by_id) |> Enum.sort() == ["guild", "team/archive", "unified"]
+      assert Map.keys(cont_by_id) |> Enum.sort() == ["guild", "team/quiet-proj", "unified"]
       assert cont_by_id["guild"]["total"] == 1
       assert cont_by_id["unified"]["name"] == "Unified Lab"
       assert cont_by_id["unified"]["total"] == 10
-      assert cont_by_id["team/archive"]["name"] == "Team Archive"
-      assert cont_by_id["team/archive"]["total"] == 5
+      assert cont_by_id["team/quiet-proj"]["total"] == 5
 
       all_ids = terrain["areas"] |> Enum.flat_map(& &1["fiberItems"]) |> Enum.map(& &1["id"])
       refute "vault/secret" in all_ids
+    end
+
+    test "rolls up shared-mount subtrees owned solely by another person into one continent per person without config",
+         %{tmp_dir: dir} do
+      store = Path.join(dir, "store")
+      felt = Path.join(store, ".felt")
+      shared_store = Path.join(dir, "shared-store")
+      shared_felt = Path.join(shared_store, ".felt")
+      File.mkdir_p!(felt)
+      File.mkdir_p!(shared_felt)
+      File.ln_s!(shared_felt, Path.join(felt, "team"))
+
+      # Subtree owned solely by Bob (with >2 active cities and qualified + bare roles) -> rolls into team/bob.
+      for n <- 1..5 do
+        write_fiber(shared_felt, "bob-big/c#{n}", "---\nname: Bob Big #{n}\n---\n")
+      end
+
+      # Small subtree owned solely by Bob (<=4 fibers, 0 cities) -> rolls into team/bob rather than shoals.
+      write_fiber(shared_felt, "bob-small/note", "---\nname: Bob Small\n---\n")
+
+      # Subtree owned solely by Carol -> rolls into team/carol (separate continent).
+      for n <- 1..5 do
+        write_fiber(shared_felt, "carol-proj/c#{n}", "---\nname: Carol #{n}\n---\n")
+      end
+
+      # Joint subtree with both Alice (own person) and Bob -> stays its own continent.
+      for n <- 1..5 do
+        write_fiber(shared_felt, "joint/j#{n}", "---\nname: Joint #{n}\n---\n")
+      end
+
+      # Unowned subtree (no roles at all) -> stays its own continent.
+      for n <- 1..5 do
+        write_fiber(shared_felt, "reference/r#{n}", "---\nname: Ref #{n}\n---\n")
+      end
+
+      # Bare-office-only subtree where "modeller" is a known office in the mount -> unowned, stays its own continent.
+      for n <- 1..5 do
+        write_fiber(shared_felt, "office-only/o#{n}", "---\nname: Office #{n}\n---\n")
+      end
+
+      rows =
+        Enum.map(1..5, fn n ->
+          fiber_row("team/bob-big/c#{n}", %{
+            "role" => if(rem(n, 2) == 0, do: "modeller/bob", else: "bob"),
+            "status" => "active",
+            "shuttle" => %{"host" => "partner-box", "kind" => "oneshot"}
+          })
+        end) ++
+          [fiber_row("team/bob-small/note", %{"role" => "analyst/bob"})] ++
+          Enum.map(1..5, &fiber_row("team/carol-proj/c#{&1}", %{"role" => "carol"})) ++
+          [
+            fiber_row("team/joint/j1", %{"role" => "alice"}),
+            fiber_row("team/joint/j2", %{"role" => "modeller/bob"}),
+            fiber_row("team/joint/j3", %{"role" => "modeller/bob"}),
+            fiber_row("team/joint/j4"),
+            fiber_row("team/joint/j5")
+          ] ++
+          Enum.map(1..5, &fiber_row("team/reference/r#{&1}")) ++
+          Enum.map(1..5, &fiber_row("team/office-only/o#{&1}", %{"role" => "modeller"}))
+
+      {:ok, shared_real} = Shuttle.Realpath.resolve(shared_store)
+      Env.put_app_env(:map_terrain_persons, %{shared_real => "alice"})
+      Env.put_app_env(:map_terrain_rows, %{store => rows})
+
+      assert {:ok, terrain} =
+               MapTerrain.build(
+                 stores: [store],
+                 runner: CountingRunner,
+                 composite: {%{}, %{}},
+                 map_config: %{merge: %{}, display: %{}, seas: %{}, pins: %{}}
+               )
+
+      cont_by_id = Map.new(terrain["continents"], &{&1["id"], &1})
+
+      assert Map.keys(cont_by_id) |> Enum.sort() == [
+               "team/bob",
+               "team/carol",
+               "team/joint",
+               "team/office-only",
+               "team/reference"
+             ]
+
+      assert cont_by_id["team/bob"]["name"] == "Bob"
+      assert cont_by_id["team/bob"]["shared"] == true
+      assert cont_by_id["team/bob"]["total"] == 6
+      assert cont_by_id["team/bob"]["cities"] == 5
+
+      assert cont_by_id["team/carol"]["name"] == "Carol"
+      assert cont_by_id["team/carol"]["total"] == 5
+
+      bob_areas =
+        terrain["areas"]
+        |> Enum.filter(&(&1["continent"] == "team/bob"))
+        |> Enum.map(& &1["id"])
+        |> Enum.sort()
+
+      assert bob_areas == ["team/bob-big", "team/bob-small"]
+    end
+
+    test "reads felt.person from a real shared git repository when rolling up", %{tmp_dir: dir} do
+      store = Path.join(dir, "store")
+      felt = Path.join(store, ".felt")
+      shared_store = Path.join(dir, "shared-repo")
+      shared_felt = Path.join(shared_store, ".felt")
+      File.mkdir_p!(felt)
+      File.mkdir_p!(shared_felt)
+      File.ln_s!(shared_felt, Path.join(felt, "team"))
+
+      {_, 0} = System.cmd("git", ["-C", shared_store, "init", "-q"])
+      {_, 0} = System.cmd("git", ["-C", shared_store, "config", "felt.person", "alice"])
+
+      for n <- 1..5 do
+        write_fiber(shared_felt, "other-work/w#{n}", "---\nname: Work #{n}\n---\n")
+      end
+
+      rows = Enum.map(1..5, &fiber_row("team/other-work/w#{&1}", %{"role" => "modeller/bob"}))
+      Env.put_app_env(:map_terrain_rows, %{store => rows})
+
+      defmodule GitDelegatingRunner do
+        @behaviour Shuttle.Runner
+        def cmd("shuttle", args, opts), do: CountingRunner.cmd("shuttle", args, opts)
+        def cmd("git", args, opts), do: Shuttle.Runner.Default.cmd("git", args, opts)
+      end
+
+      assert {:ok, terrain} =
+               MapTerrain.build(
+                 stores: [store],
+                 runner: GitDelegatingRunner,
+                 composite: {%{}, %{}},
+                 map_config: %{merge: %{}, display: %{}, seas: %{}, pins: %{}}
+               )
+
+      assert [%{"id" => "team/bob", "name" => "Bob", "total" => 5}] = terrain["continents"]
     end
 
     test "returns {:error, reason} when configured stores are non-empty and every store fails, and {:ok, empty} when stores is []",
@@ -562,7 +702,7 @@ defmodule Shuttle.MapTerrainTest do
                  stores: [store1, store2],
                  runner: CountingRunner,
                  composite: {%{}, %{}},
-                 map_config: %{merge: %{}, display: %{}, seas: %{}, pins: %{}, shared_rollup: nil}
+                 map_config: %{merge: %{}, display: %{}, seas: %{}, pins: %{}}
                )
 
       assert {:ok, empty} =
@@ -570,7 +710,7 @@ defmodule Shuttle.MapTerrainTest do
                  stores: [],
                  runner: CountingRunner,
                  composite: {%{}, %{}},
-                 map_config: %{merge: %{}, display: %{}, seas: %{}, pins: %{}, shared_rollup: nil}
+                 map_config: %{merge: %{}, display: %{}, seas: %{}, pins: %{}}
                )
 
       assert empty["continents"] == []
@@ -598,7 +738,7 @@ defmodule Shuttle.MapTerrainTest do
                  stores: [store],
                  runner: CountingRunner,
                  composite: {%{}, %{}},
-                 map_config: %{merge: %{}, display: %{}, seas: %{}, pins: %{}, shared_rollup: nil}
+                 map_config: %{merge: %{}, display: %{}, seas: %{}, pins: %{}}
                )
 
       assert [%{"lastUpdated" => nil}] = terrain["continents"]
