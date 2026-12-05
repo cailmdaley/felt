@@ -200,7 +200,7 @@ export function buildAlpineConiferBelts(
   mField: MountainField,
   ownerForTile: (t: FineTile) => PickOwner,
   blocked: Clearance,
-  tier: RenderTier = 'l12',
+  tier: RenderTier = 'r_in',
 ): void {
   const { ao, sampleHeight, sampleSlope, isInWater } = ctx
 

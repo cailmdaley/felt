@@ -8,6 +8,7 @@ import {
   buildCottage,
   buildDiscardedRuin,
   buildForge,
+  buildHostPennant,
   buildLighthouse,
   buildObservatory,
   buildReviewPavilion,
@@ -82,6 +83,7 @@ import {
   SHADOW_EXTENT_MIN,
   WORK_HALO,
 } from '../map/scale.js'
+import { countryFamily } from '../map/country.js'
 import { cityState, collectHosts, hostColor, mergeCompositeSnapshot } from '../map/states.js'
 import {
   SEA_Y,
@@ -1754,17 +1756,17 @@ export class MapPage {
     c.width = c.height = 64
     const g = c.getContext('2d')!
     g.beginPath()
-    if (shape === 'disc') g.arc(32, 32, 26, 0, Math.PI * 2)
+    if (shape === 'disc') g.arc(30, 34, 22, 0, Math.PI * 2)
     else {
-      g.moveTo(32, 2)
-      g.lineTo(62, 32)
-      g.lineTo(32, 62)
-      g.lineTo(2, 32)
+      g.moveTo(30, 8)
+      g.lineTo(56, 34)
+      g.lineTo(30, 60)
+      g.lineTo(4, 34)
       g.closePath()
     }
     g.fillStyle = '#ffffff'
     g.fill()
-    g.lineWidth = 7
+    g.lineWidth = 6
     g.strokeStyle = 'rgba(70,52,40,.9)'
     g.stroke()
     return new THREE.CanvasTexture(c)
@@ -1784,27 +1786,54 @@ export class MapPage {
       if (!marked.length) continue
       const pos = new Float32Array(marked.length * 3)
       const col = new Float32Array(marked.length * 4)
+      const hostCol = new Float32Array(marked.length * 4)
       const c = new THREE.Color()
+      const hc = new THREE.Color()
       marked.forEach((f, i) => {
         pos.set([f.x, this.roofOf(f) + 0.05, f.z], i * 3)
         c.set(colour[f.state])
         col.set([c.r, c.g, c.b, 1], i * 4)
+        const h = f.origin || f.host
+        if (h) {
+          hc.set(hostColor(h))
+          hostCol.set([hc.r, hc.g, hc.b, 1], i * 4)
+        }
       })
       const geo = new THREE.BufferGeometry()
       geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
       geo.setAttribute('color', new THREE.BufferAttribute(col, 4))
-      const points = new THREE.Points(
-        geo,
-        new THREE.PointsMaterial({
-          size: BEACON.px,
-          sizeAttenuation: false,
-          vertexColors: true,
-          map: this.beaconTextures[shape],
-          transparent: true,
-          depthTest: false,
-          depthWrite: false,
-        }),
-      )
+      geo.setAttribute('aHostColor', new THREE.BufferAttribute(hostCol, 4))
+      const mat = new THREE.PointsMaterial({
+        size: BEACON.px + 2,
+        sizeAttenuation: false,
+        vertexColors: true,
+        map: this.beaconTextures[shape],
+        transparent: true,
+        depthTest: false,
+        depthWrite: false,
+      })
+      mat.customProgramCacheKey = () => 'map-beacon-host-v1'
+      mat.onBeforeCompile = shader => {
+        shader.vertexShader = shader.vertexShader
+          .replace('#include <common>', '#include <common>\nattribute vec4 aHostColor;\nvarying vec4 vHostColor;')
+          .replace('#include <begin_vertex>', '#include <begin_vertex>\nvHostColor = aHostColor;')
+        shader.fragmentShader = shader.fragmentShader
+          .replace('#include <common>', '#include <common>\nvarying vec4 vHostColor;')
+          .replace(
+            '#include <map_particle_fragment>',
+            `#include <map_particle_fragment>
+if (vHostColor.a > 0.5) {
+  float td = length(gl_PointCoord - vec2(0.79, 0.21));
+  if (td < 0.21) {
+    vec3 tCol = td < 0.145 ? vHostColor.rgb : vec3(0.16, 0.12, 0.09);
+    float ta = 1.0 - smoothstep(0.175, 0.21, td);
+    diffuseColor.rgb = mix(diffuseColor.rgb, tCol, ta);
+    diffuseColor.a = max(diffuseColor.a, ta * opacity * vColor.a);
+  }
+}`,
+          )
+      }
+      const points = new THREE.Points(geo, mat)
       points.renderOrder = 20
       points.frustumCulled = false
       this.root!.add(points)
@@ -1874,18 +1903,21 @@ export class MapPage {
   private buildCityStructure(n: PlacedCity, { form, chalet, half, ctx, base, low, elevation }: BuildingSite): void {
     const { x, z } = n
     const seed = hash(n.id)
-    n.shared = Boolean(this.contMap.get(n.continent)?.shared || this.areaMap.get(n.area)?.shared)
+    const areaObj = this.areaMap.get(n.area)
+    n.shared = Boolean(this.contMap.get(n.continent)?.shared || areaObj?.shared)
+    const family = areaObj && n.area !== n.continent ? countryFamily(areaObj.uid || areaObj.id) : null
     const y = base
     n.elevation = elevation
     const settled = form === 'ruin' || form === 'village'
     const tier: RenderTier = settled ? 'l12' : n.state === 'ask' || n.state === 'working' || n.isOrchestrator ? 'all' : 'l12'
-    buildFooting(ctx, n, x, base, low, z, half, tier)
+    buildFooting(ctx, n, x, base, low, z, half, tier, family)
     this.signals.push({ type: 'lens-ring', n, x, y: elevation + 0.1 * PROP, z, scale: PROP, pavilion: form === 'pavilion' })
 
     if (form === 'ruin') return buildDiscardedRuin(ctx, n, x, y, z, tier)
     if (form === 'village') return buildTemperedVillage(ctx, n, x, y, z, this.rawHeightAt(n), tier)
     if (form === 'temple') {
       buildSummitTemple(ctx, n, x, y, z, tier)
+      buildHostPennant(ctx, n, x + 0.34, y + 0.92, z - 0.14)
       if (n.state === 'ask') this.halo(n, x, y, z, true)
       else if (n.state === 'working') this.halo(n, x, y, z, false)
     } else if (form === 'lighthouse') buildLighthouse(ctx, n, x, y, z, tier)
@@ -1899,7 +1931,7 @@ export class MapPage {
       const reach = footingReach(PROP, FOOTPRINT.observatory)
       if (dryWithin(at, o.x, o.z, reach * Math.SQRT2)) {
         const g = groundUnder(at, o.x, o.z, FOOTPRINT.observatory, reach)
-        buildFooting(at, n, o.x, g.base, g.low, o.z, FOOTPRINT.observatory, tier)
+        buildFooting(at, n, o.x, g.base, g.low, o.z, FOOTPRINT.observatory, tier, family)
         buildObservatory(at, n, o.x, g.base, o.z, seed, tier)
       }
     }
@@ -1908,7 +1940,7 @@ export class MapPage {
     const at = ctx.toGround(tx, tz)
     if (!ctx.isInWater(tx, tz) && ctx.sampleSlope(tx, tz) <= 0.62 && ctx.ground.sampleHeight(at.x, at.z) > MIN_TREE_Y) {
       const sp = seed > 0.62 ? 'cypress' : seed > 0.32 ? 'oak' : 'pine'
-      buildTree(ctx, tx, ctx.sampleHeight(tx, tz), tz, 0.62 + seed * 0.22, n, sp, 'leaf', 'l12', seed * Math.PI * 2)
+      buildTree(ctx, tx, ctx.sampleHeight(tx, tz), tz, 0.62 + seed * 0.22, n, sp, 'leaf', 'r_in', seed * Math.PI * 2)
     }
   }
 

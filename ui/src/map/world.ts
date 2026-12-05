@@ -3,7 +3,7 @@
 // be built in a worker and sent to the page as arrays and plain objects.
 import {
   SITE_FOOTING_RADIUS,
-  buildCountryside,
+  buildCoverFlora,
   buildHarborPier,
   buildPlainFiberStructure,
   buildRiparianFlora,
@@ -16,7 +16,7 @@ import {
   settle,
 } from './assets.js'
 import { Batcher } from './batches.js'
-import { countryTints } from './country.js'
+import { countryTints, resolveRegionCovers } from './country.js'
 import {
   assembleCoverMap,
   buildLandmassCover,
@@ -156,7 +156,6 @@ export function computeWorld({ bundle, heightMode, params }: WorldInput, store: 
   const atlas = layout(bundle, { heightMode, shapes: store.shapes })
   const contMap = new Map(atlas.continents.map(c => [c.id, c]))
   const tileMap = new Map(atlas.tiles.map(t => [key(t), t]))
-  const areaMap = new Map(bundle.areas.map(a => [a.id, a]))
   const cityAt = new Map(atlas.fibers.map(n => [key(n), n]))
 
   const { solves, solveMs } = solveIslands(islandInputs(atlas, contMap, params), store)
@@ -166,7 +165,6 @@ export function computeWorld({ bundle, heightMode, params }: WorldInput, store: 
   const mountainField = classifyMountainField(atlas, sampler)
 
   settleBuildings(atlas, sampler, contMap)
-  const heights = new Map(atlas.tiles.map(t => [key(t), sampler.sampleHeight(t.x, t.z)]))
 
   // Land belongs to a country, or to its continent where it is the continent's seat.
   const landOwners = new Map<string, TileOwner>()
@@ -238,6 +236,7 @@ export function computeWorld({ bundle, heightMode, params }: WorldInput, store: 
     return cover
   })
   const coverMap = assembleCoverMap(atlas, landmassCovers, tints)
+  const coverSpecs = resolveRegionCovers(atlas.regions)
 
   const batcher = new Batcher(id => biomeOf(id, contMap))
   const boats: BoatEntry[] = []
@@ -276,20 +275,15 @@ export function computeWorld({ bundle, heightMode, params }: WorldInput, store: 
     if (form !== 'field') {
       taken.push({ x: f.x, z: f.z, r: footingReach(PROP, FOOTPRINT[form]) * PROP })
     }
-    plainRoofs.set(f.id, buildPlainFiberStructure(ctx, f))
+    plainRoofs.set(f.id, buildPlainFiberStructure(ctx, f, coverSpecs.get(f.regionId)))
   }
   // Plain-fiber batches are picked in screen space (not via 3D raycasting).
   for (const batch of batcher.batches.values()) {
     if (batch.tier === 'r_in' || batch.tier === 'r_close' || batch.tier === 'l2_only') batch.pickable = false
   }
   const blocked = clearance(taken)
-  buildAlpineConiferBelts(ctx, mountainField, l2OwnerFor, blocked, 'l12')
-
-  for (const t of atlas.level2) {
-    if (!mountainField.l2.has(key(t))) {
-      buildCountryside(ctx, t, t.x, heights.get(key(t)) ?? 0.26, t.height, t.z, l2OwnerFor(t), areaMap.get(t.area), 'l12', blocked)
-    }
-  }
+  buildAlpineConiferBelts(ctx, mountainField, l2OwnerFor, blocked, 'r_in')
+  buildCoverFlora(ctx, atlas, sampler, mountainField, coverSpecs, l3OwnerFor, blocked)
 
   // A road's boxes along `points`, `w` wide, laid on the ground; where it crosses water, bridges kept in `bridges` by place.
   const emitRoadPath = (points: Axial[], w: number, owner: PickOwner, tier: RenderTier, bridges: Map<string, Bridge>): void => {
@@ -384,7 +378,7 @@ export function computeWorld({ bundle, heightMode, params }: WorldInput, store: 
     for (const [k, b] of bridges) bridgePts.set(k, b)
   }
 
-  buildRiparianFlora(ctx, sampler, atlas, mountainField, [...bridgePts.values()])
+  buildRiparianFlora(ctx, sampler, atlas, mountainField, [...bridgePts.values()], coverSpecs)
 
   return {
     atlas,
@@ -715,6 +709,7 @@ export function worldTransfer({ terrain, coverMap, riverWater, lane }: WorldData
     ...(terrain.lake ? [terrain.lake.pos, terrain.lake.depths, terrain.lake.ownerIdx] : []),
     coverMap.data,
     coverMap.regionMeta,
+    coverMap.regionCover,
     coverMap.regionParents,
     riverWater.positions,
     riverWater.uvs,

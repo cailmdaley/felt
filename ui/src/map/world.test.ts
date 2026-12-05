@@ -139,5 +139,28 @@ describe('the world stage as data', { timeout: 120_000 }, () => {
     // Store survived transfer intact and produces identical world after IndexedDB-style structuredClone.
     const fromIdb: WorldStore = structuredClone(workerStore)
     expect(data(computeWorld(input(treeBundle), fromIdb))).toEqual(data(cold))
+
+    // Changing only recency/wetness redresses regionCover without busting shape, island, or landmass cover caches.
+    const beforeShape = fromIdb.shapes.get(keepIds[0])
+    const beforeIsland = fromIdb.islands.get(keepIds[0])
+    const beforeCover = fromIdb.covers.get(keepIds[0])
+    const driedBundle: TerrainBundle = {
+      ...treeBundle,
+      continents: treeBundle.continents.map(c => ({ ...c, recentRatio: 0.01 })),
+      areas: treeBundle.areas.map(a => ({ ...a, recentRatio: 0.01 })),
+      tree: treeBundle.tree!.map(r =>
+        r.length === 10
+          ? [r[0], r[1], r[2], r[3], r[4], r[5], r[6], 0.01, r[8], r[9]]
+          : [r[0], r[1], r[2], r[3], r[4], r[5], r[6], 0.01, r[8]],
+      ),
+    }
+    const dried = computeWorld(input(driedBundle), fromIdb)
+    expect(dried.solveMs).toBeLessThan(50)
+    expect(fromIdb.shapes.get(keepIds[0])).toBe(beforeShape)
+    expect(fromIdb.islands.get(keepIds[0])).toBe(beforeIsland)
+    expect(fromIdb.covers.get(keepIds[0])).toBe(beforeCover)
+    // Wetness byte in regionCover dropped cleanly without rebuilding any landmass.
+    const sampleReg = dried.coverMap.regions.find(r => r.depth === 1)!
+    expect(dried.coverMap.regionCover[sampleReg.pre * 4 + 1]).toBeLessThan(30)
   })
 })

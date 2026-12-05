@@ -7,6 +7,7 @@ import {
   buildDiscardedRuin,
   buildFooting,
   buildForge,
+  buildHostPennant,
   buildLighthouse,
   buildObservatory,
   buildReviewPavilion,
@@ -22,6 +23,7 @@ import {
 } from './assets.js'
 import { Batcher } from './batches.js'
 import { TIER0, TIER2, groundOf, groundToScreen } from './camera.js'
+import { countryFamily } from './country.js'
 import { DEFAULT_TERRAIN_PARAMS, SEA_Y, makeTerrainSampler } from './geomorphology.js'
 import { biomeOf, hash, key } from './layout.js'
 import {
@@ -455,6 +457,7 @@ describe('Fleet Map phone budget on the synthetic loom fixture', { timeout: 120_
     const tris = geoTriCounts()
     const atlas = world.atlas
     const contMap = new Map(atlas.continents.map(c => [c.id, c]))
+    const areaMap = new Map(atlas.continents.flatMap(c => c.areas.map(a => [a.id, a] as const)))
     const tileMap = new Map(atlas.tiles.map(t => [key(t), t]))
     const sampler = makeTerrainSampler(world.patches, world.rivers, tileMap)
 
@@ -508,15 +511,18 @@ describe('Fleet Map phone budget on the synthetic loom fixture', { timeout: 120_
       const { form, chalet, half, ctx, base, low, elevation } = siteBuilding(assetCtx, n)
       const { x, z } = n
       const seed = hash(n.id)
+      const areaObj = areaMap.get(n.area)
+      const family = areaObj && n.area !== n.continent ? countryFamily(areaObj.uid || areaObj.id) : null
       const settled = form === 'ruin' || form === 'village'
       const tier: RenderTier = settled ? 'l12' : n.state === 'ask' || n.state === 'working' || n.isOrchestrator ? 'all' : 'l12'
-      buildFooting(ctx, n, x, base, low, z, half, tier)
+      buildFooting(ctx, n, x, base, low, z, half, tier, family)
       signals.push({ type: 'lens-ring', n, x, y: elevation + 0.1 * PROP, z, scale: PROP, pavilion: form === 'pavilion' })
       if (form === 'ruin') buildDiscardedRuin(ctx, n, x, base, z, tier)
       else if (form === 'village') buildTemperedVillage(ctx, n, x, base, z, tileMap.get(key(n))?.height ?? 0.5, tier)
       else {
         if (form === 'temple') {
           buildSummitTemple(ctx, n, x, base, z, tier)
+          buildHostPennant(ctx, n, x + 0.34, base + 0.92, z - 0.14)
           if (n.state === 'ask') assetCtx.halo(n, x, base, z, true)
           else if (n.state === 'working') assetCtx.halo(n, x, base, z, false)
         } else if (form === 'lighthouse') buildLighthouse(ctx, n, x, base, z, tier)
@@ -530,7 +536,7 @@ describe('Fleet Map phone budget on the synthetic loom fixture', { timeout: 120_
           const reach = footingReach(PROP, FOOTPRINT.observatory)
           if (dryWithin(at, o.x, o.z, reach * Math.SQRT2)) {
             const g = groundUnder(at, o.x, o.z, FOOTPRINT.observatory, reach)
-            buildFooting(at, n, o.x, g.base, g.low, o.z, FOOTPRINT.observatory, tier)
+            buildFooting(at, n, o.x, g.base, g.low, o.z, FOOTPRINT.observatory, tier, family)
             buildObservatory(at, n, o.x, g.base, o.z, seed, tier)
           }
         }
@@ -539,7 +545,7 @@ describe('Fleet Map phone budget on the synthetic loom fixture', { timeout: 120_
         const at = ctx.toGround(tx, tz)
         if (!ctx.isInWater(tx, tz) && ctx.sampleSlope(tx, tz) <= 0.62 && ctx.ground.sampleHeight(at.x, at.z) > MIN_TREE_Y) {
           const sp = seed > 0.62 ? 'cypress' : seed > 0.32 ? 'oak' : 'pine'
-          buildTree(ctx, tx, ctx.sampleHeight(tx, tz), tz, 0.62 + seed * 0.22, n, sp, 'leaf', 'l12', seed * Math.PI * 2)
+          buildTree(ctx, tx, ctx.sampleHeight(tx, tz), tz, 0.62 + seed * 0.22, n, sp, 'leaf', 'r_in', seed * Math.PI * 2)
         }
       }
     }

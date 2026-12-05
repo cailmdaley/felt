@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest'
 import fc from 'fast-check'
 import * as THREE from 'three'
 import { loomFixture } from '../../scripts/map-fixture-gen.js'
-import { buildFooting, dryWithin, footingReach, groundUnder, settle, site, siteBuilding } from './assets.js'
+import { SITE_FOOTING_RADIUS, buildFooting, dryWithin, footingReach, groundUnder, settle, site, siteBuilding } from './assets.js'
 import { solveArchipelagoGeomorphology } from './geomorphology.js'
 import { RADIUS, key, layout, unworld } from './layout.js'
 import { BEACON, COTTAGE_WIDTH, FOOTPRINT, PROP, beaconAlpha } from './scale.js'
@@ -152,7 +152,7 @@ describe("the loom fixture's buildings on their ground", { timeout: 60_000 }, ()
   })
 
   it('stand on dry footings wherever dry ground lies within reach (threads and plain fibers)', () => {
-    const r = ((FOOTPRINT.citadel + 0.24) * PROP + 0.04) * Math.SQRT2
+    const r = SITE_FOOTING_RADIUS
     const stranded = sites.filter(s => !dryWithin(sampler, s.n.x, s.n.z, r))
     expect(stranded.length).toBeLessThanOrEqual(Math.ceil(atlas.fibers.length * 0.015))
     for (const s of sites) {
@@ -181,17 +181,28 @@ describe("the loom fixture's buildings on their ground", { timeout: 60_000 }, ()
     }
   })
 
-  it('step their terraces down the slope', () => {
-    const stepped = sites.filter(s => s.footing.length > 1)
-    const uphill = stepped.filter(s => {
+  it('orient sloped undercrofts downhill and build wetland footings on timber pilings', () => {
+    const sloped = sites.filter(s => s.footing.length > 1)
+    const uphill = sloped.filter(s => {
       const back = s.footing[0]
       const r = back.sz / 2
       const c = Math.cos(back.rotation)
       const sn = Math.sin(back.rotation)
       return sampler.sampleHeight(s.n.x + sn * r, s.n.z + c * r) >= sampler.sampleHeight(s.n.x - sn * r, s.n.z - c * r)
     })
-    expect(stepped.length).toBeGreaterThan(atlas.fibers.length / 2)
-    expect(uphill.length).toBeLessThanOrEqual(stepped.length / 100)
+    expect(sloped.length).toBeGreaterThan(atlas.fibers.length / 2)
+    expect(uphill.length).toBeLessThanOrEqual(sloped.length / 100)
+
+    // Verify wetland footing uses corner pilings + crib wall, all reaching below lowest ground.
+    const { ctx: wetCtx, boxes: wetBoxes } = world((x, z) => 0.3 + 0.08 * x - 0.05 * z)
+    const s = site(wetCtx, 0, 0.3, 0, PROP, 0)
+    const { base, low } = groundUnder(s, 0, 0, FOOTPRINT.cottage, footingReach(s.scale, FOOTPRINT.cottage))
+    buildFooting(s, null as unknown as PickOwner, 0, base, low, 0, FOOTPRINT.cottage, 'all', 'wetland')
+    expect(wetBoxes.length).toBe(5)
+    for (const b of wetBoxes) {
+      const bottom = b.y - b.sy / 2
+      for (const [x, z] of corners(b)) expect(bottom).toBeLessThanOrEqual(0.3 + 0.08 * x - 0.05 * z + 1e-9)
+    }
   })
 
   it('keeps settled buildings inside their own country on a 100-country continent and updates q/r/local', () => {
