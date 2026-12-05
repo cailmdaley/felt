@@ -36,6 +36,7 @@
 import { addChannelsFixtures, addDeskFixtures } from './channels-fixtures.js'
 import { addChangeFixtures, bakeFixtureChange, listFixturePRs } from './change-fixtures.js'
 import { mapTerrainFixture } from './map-fixtures.js'
+import { loomFixture } from '../scripts/map-fixture-gen.js'
 import { stampLifecycle } from './ownerLifecycle.js'
 import { addNavigationFixtures } from './nav-back-fixtures.js'
 import { addFamilyFixtures, addFrontierFixtures, addRemotePageFixture, addThreadFixtures, addThreadReviewFixtures } from './thread-fixtures.js'
@@ -67,6 +68,8 @@ const now = Date.now()
 const search = new URLSearchParams(window.location.search)
 const example = search.get('example')
 const transcriptScenario = search.get('transcript')
+/** `?map=loom` serves the synthetic loom (about 10.5k fibers) to the Fleet Map instead of the small archipelago. */
+const mapFixture = search.get('map') === 'loom' ? loomFixture : mapTerrainFixture
 if (example === 'channels' && search.has('illuminated')) illuminateChannelNames()
 /** Sets each chaired channel's head, as drawn, letter by letter in the board's illuminated capitals. */
 function illuminateChannelNames(): void {
@@ -1529,12 +1532,12 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     }, 422)
   }
   if (url.includes('/api/v1/map/terrain')) {
-    return json(mapTerrainFixture())
+    return json(mapFixture())
   }
   // A plain fiber the map lists in a district, read in its sheet or panel.
   if (url.includes('/api/v1/fibers/') && url.includes('body=true')) {
     const id = decodeURIComponent(url.split('/api/v1/fibers/')[1].split('?')[0])
-    const item = mapTerrainFixture().areas.flatMap(a => a.fiberItems ?? []).find(f => f.id === id)
+    const item = mapFixture().areas.flatMap(a => a.fiberItems ?? []).find(f => f.id === id)
     if (item) {
       const body = `A synthetic note for the map harness.\n\n## What it holds\n\n- what was decided, and **why**\n- links to the threads that used it\n\nNo operator content.`
       return json({ fibers: [{ origin: LOCAL_HOST, felt_store: '/home/ada/loom', path: `.felt/${id}.md`, fiber: { id, name: item.name, status: item.status, body } }] })
