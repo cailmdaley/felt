@@ -15,6 +15,8 @@ export interface WorldCache {
   store: WorldStore
   /** Writes the entries `store` holds that differ from what was read or last written, and deletes those it no longer holds. */
   save(): void
+  /** Closes the underlying database connection, if open. */
+  close(): void
 }
 
 function request<T>(req: IDBRequest<T>): Promise<T> {
@@ -24,25 +26,39 @@ function request<T>(req: IDBRequest<T>): Promise<T> {
   })
 }
 
-function openDb(): Promise<IDBDatabase> {
-  const req = indexedDB.open(DB_NAME, 1)
-  req.onupgradeneeded = () => req.result.createObjectStore(ENTRIES)
-  return request(req)
+function openDb(onVersionChange: () => void): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, 1)
+    req.onupgradeneeded = () => req.result.createObjectStore(ENTRIES)
+    req.onblocked = () => reject(new Error('blocked'))
+    req.onerror = () => reject(req.error)
+    req.onsuccess = () => {
+      const db = req.result
+      db.onversionchange = () => {
+        db.close()
+        onVersionChange()
+      }
+      resolve(db)
+    }
+  })
 }
 
 /**
  * The world store kept in IndexedDB under `version`, one entry per continent and
  * per welded landmass. Entries made under another version are not read and are
- * replaced or deleted at the next save. With no IndexedDB, or one that fails, the
- * store lives in memory only.
+ * replaced or deleted at the next save. In dev, or with no IndexedDB or one that
+ * fails, the store lives in memory only.
  */
 export async function openWorldCache(version: string): Promise<WorldCache> {
   const store: WorldStore = { shapes: new Map(), groups: new Map() }
+  if (import.meta.env?.DEV) return { store, save() {}, close() {} }
   /** The key each stored entry was written under: '' for one from another version. */
   const written = new Map<string, string>()
   let db: IDBDatabase | null = null
   try {
-    db = await openDb()
+    db = await openDb(() => {
+      db = null
+    })
     const tx = db.transaction(ENTRIES, 'readonly').objectStore(ENTRIES)
     const [ids, entries] = await Promise.all([request(tx.getAllKeys()), request(tx.getAll() as IDBRequest<Entry[]>)])
     ids.forEach((id, i) => {
@@ -51,9 +67,10 @@ export async function openWorldCache(version: string): Promise<WorldCache> {
       written.set(name, v === version ? key : '')
       if (v !== version) return
       if (name.startsWith('shape:')) store.shapes.set(name.slice(6), { key, shape: value as never })
-      else store.groups.set(name.slice(6), { key, solve: value as never })
+      else if (name.startsWith('group:')) store.groups.set(name.slice(6), { key, solve: value as never })
     })
   } catch {
+    db?.close()
     db = null
   }
   return {
@@ -63,21 +80,37 @@ export async function openWorldCache(version: string): Promise<WorldCache> {
       const held = new Map<string, Omit<Entry, 'version'>>()
       for (const [id, { key, shape }] of store.shapes) held.set(`shape:${id}`, { key, value: shape })
       for (const [id, { key, solve }] of store.groups) held.set(`group:${id}`, { key, value: solve })
+      const pendingWrites: Array<[string, Omit<Entry, 'version'>]> = []
+      const pendingDeletes: string[] = []
+      for (const [name, entry] of held) {
+        if (written.get(name) !== entry.key) pendingWrites.push([name, entry])
+      }
+      for (const name of written.keys()) {
+        if (!held.has(name)) pendingDeletes.push(name)
+      }
+      if (!pendingWrites.length && !pendingDeletes.length) return
       try {
-        const os = db.transaction(ENTRIES, 'readwrite').objectStore(ENTRIES)
-        for (const [name, { key, value }] of held) {
-          if (written.get(name) === key) continue
-          os.put({ version, key, value } satisfies Entry, name)
-          written.set(name, key)
+        const tx = db.transaction(ENTRIES, 'readwrite')
+        const os = tx.objectStore(ENTRIES)
+        for (const [name, { key, value }] of pendingWrites) os.put({ version, key, value } satisfies Entry, name)
+        for (const name of pendingDeletes) os.delete(name)
+        tx.oncomplete = () => {
+          for (const [name, { key }] of pendingWrites) written.set(name, key)
+          for (const name of pendingDeletes) written.delete(name)
         }
-        for (const name of written.keys()) {
-          if (held.has(name)) continue
-          os.delete(name)
-          written.delete(name)
+        tx.onabort = tx.onerror = () => {
+          if (tx.error?.name === 'QuotaExceededError') {
+            db?.close()
+            db = null
+          }
         }
       } catch {
         // A full or closed database leaves the store in memory.
       }
+    },
+    close() {
+      db?.close()
+      db = null
     },
   }
 }

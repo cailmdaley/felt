@@ -64,6 +64,8 @@ export interface SelectionContext {
   /** The thread page of `fiber`, as a link from the map. */
   href(fiber: { uid: string; host: string }): string
   inRex: boolean
+  /** Hosts this fleet runs, keyed by host name. When given, threads on other hosts hide verdict actions and Rex navigation. */
+  origins?: Readonly<Record<string, unknown>>
   /** Verdicts under way, by thread uid or id. */
   pending?: ReadonlyMap<string, 'tempered' | 'composted'>
   /** The thread, by uid or id, whose Discard was pressed once and waits for a second press. */
@@ -188,8 +190,9 @@ function threadView(city: PlacedCity, atlas: AtlasLayout, ctx: SelectionContext)
 
   const actions: Action[] = []
   if (address) {
+    const onFleet = !ctx.origins || Object.prototype.hasOwnProperty.call(ctx.origins, address.host)
     const pending = ctx.pending?.get(threadKey(city))
-    if (city.state === 'review') {
+    if (onFleet && city.state === 'review') {
       actions.push(
         pending === 'composted'
           ? { kind: 'discard', label: 'Discarding…', busy: true }
@@ -199,7 +202,7 @@ function threadView(city: PlacedCity, atlas: AtlasLayout, ctx: SelectionContext)
         { kind: 'temper', label: pending === 'tempered' ? 'Tempering…' : 'Temper', busy: Boolean(pending) },
       )
     }
-    actions.push({ kind: 'open', label: ctx.inRex ? 'Show in Rex ›' : 'Open thread ›', primary: true, href: ctx.href(address) })
+    actions.push({ kind: 'open', label: ctx.inRex && onFleet ? 'Show in Rex ›' : 'Open thread ›', primary: true, href: ctx.href(address) })
   }
 
   const open = (c: PlacedCity): boolean => c.state !== 'closed' && threadKey(c) !== threadKey(city)

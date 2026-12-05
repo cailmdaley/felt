@@ -1,7 +1,6 @@
 // The world stage as data: land, water, borders, countryside, roads, harbours and
 // boats, computed from the terrain bundle with no DOM and no GPU, so it can be
 // built in a worker and sent to the page as arrays and plain objects.
-import * as THREE from 'three'
 import {
   buildCountryside,
   buildHarborPier,
@@ -42,7 +41,6 @@ import type {
   SampledRiverPath,
   TerrainBundle,
   TerrainParams,
-  TerrainSampler,
   TileOwner,
   WorldXZ,
 } from './types.js'
@@ -127,7 +125,9 @@ function solveGroups(inputs: GroupInput[], store: WorldStore): { solves: GroupSo
     const k = groupKey(input)
     const hit = store.groups.get(input.id)
     if (hit?.key === k) return hit.solve
-    const solve = solveGroup(input)
+    const solved = solveGroup(input)
+    const { flowAngles: _, ...patch } = solved.patch
+    const solve: GroupSolve = { patch, rivers: solved.rivers }
     store.groups.set(input.id, { key: k, solve })
     return solve
   })
@@ -220,7 +220,7 @@ export function computeWorld({ bundle, heightMode, params }: WorldInput, store: 
     ao: batcher.ao,
     scale: 1,
     // The world's builders put batch items only: no mesh, texture, signal or smoke.
-    root: new THREE.Group(),
+    root: null as unknown as AssetContext['root'],
     textures: {},
     hostColor: () => null,
     biomeOf: id => biomeOf(id, contMap),
@@ -497,11 +497,6 @@ function seaLanes(atlas: AtlasLayout, contMap: ReadonlyMap<string, AtlasLayout['
     }
   }
   return { lane: lanePos.length ? { pos: new Float32Array(lanePos), uvs: new Float32Array(laneUvs) } : null }
-}
-
-/** The sampler over a world's solved ground. */
-export function worldSampler(data: Pick<WorldData, 'atlas' | 'patches' | 'rivers'>): TerrainSampler {
-  return makeTerrainSampler(data.patches, data.rivers, new Map(data.atlas.tiles.map(t => [key(t), t])))
 }
 
 /** The buffers of a world's arrays made for it alone: the terrain's, the rivers', the borders' and the lanes'. Patches stay with the store. */

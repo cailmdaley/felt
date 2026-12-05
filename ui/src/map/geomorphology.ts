@@ -45,6 +45,11 @@ export const DEFAULT_TERRAIN_PARAMS: TerrainParams = {
   seed: 0,
 }
 
+/** Whether `params` match `DEFAULT_TERRAIN_PARAMS` on every knob. */
+export function isDefaultTerrainParams(params: TerrainParams): boolean {
+  return (Object.keys(DEFAULT_TERRAIN_PARAMS) as Array<keyof TerrainParams>).every(k => params[k] === DEFAULT_TERRAIN_PARAMS[k])
+}
+
 const HEX_RING2: ReadonlyArray<readonly [number, number]> = (() => {
   const out: Array<[number, number]> = []
   for (let dq = -2; dq <= 2; dq++) {
@@ -153,7 +158,8 @@ function distSqToSegment(px: number, pz: number, ax: number, az: number, bx: num
 
 // ---------- 1. Exact Lawson-Legalized Jittered Equilateral Delaunay Mesh ----------
 
-export interface DelaunayMesh {
+/** Geometry of a solved landmass mesh kept for rendering and barycentric sampling (no solver adjacency buffers). */
+export interface PatchMesh {
   V: number
   T: number
   nx: number
@@ -166,13 +172,16 @@ export interface DelaunayMesh {
   vx: Float64Array
   vz: Float64Array
   verts: Int32Array
+  flips: number
+  violations: number
+}
+
+export interface DelaunayMesh extends PatchMesh {
   cellArea: Float32Array
   nbrPtr: Int32Array
   nbrIdx: Int32Array
   nbrDist: Float32Array
   nbrCot: Float32Array
-  flips: number
-  violations: number
 }
 
 function inCircle(
@@ -842,22 +851,19 @@ export interface LakeComponent {
 export interface TerrainPatch {
   id: string
   continentIds: string[]
-  mesh: DelaunayMesh
+  mesh: PatchMesh
   land: Uint8Array
   distInland: Float32Array
   distSea: Float32Array
   h: Float32Array
   slope: Float32Array
   ao: Float32Array
-  mtnEnv: Float32Array
   lakeId: Int32Array
   lakeY: Float32Array
   riverMix: Float32Array
-  receiver: Int32Array
-  area: Float32Array
   maxLandHeight: number
   lakes: LakeComponent[]
-  flowAngles: Float32Array
+  flowAngles?: Float32Array
   // Spatial triangle lookup grid
   gridCellSize: number
   gridNx: number
@@ -2046,22 +2052,35 @@ export function solveGroup(input: GroupInput): GroupSolve {
   }
 
   const spatial = buildSpatialGrid(mesh)
+  const patchMesh: PatchMesh = {
+    V: mesh.V,
+    T: mesh.T,
+    nx: mesh.nx,
+    nz: mesh.nz,
+    spacing: mesh.spacing,
+    minX: mesh.minX,
+    maxX: mesh.maxX,
+    minZ: mesh.minZ,
+    maxZ: mesh.maxZ,
+    vx: mesh.vx,
+    vz: mesh.vz,
+    verts: mesh.verts,
+    flips: mesh.flips,
+    violations: mesh.violations,
+  }
   const patch: TerrainPatch = {
     id,
     continentIds,
-    mesh,
+    mesh: patchMesh,
     land,
     distInland,
     distSea,
     h,
     slope,
     ao,
-    mtnEnv,
     lakeId,
     lakeY,
     riverMix,
-    receiver,
-    area,
     maxLandHeight,
     lakes,
     flowAngles: new Float32Array(angles),
@@ -2310,6 +2329,7 @@ export function flowEightFoldBias(patches: readonly TerrainPatch[]): number {
   let count = 0
   for (const p of patches) {
     const arr = p.flowAngles
+    if (!arr) continue
     for (let i = 0; i < arr.length; i++) {
       sum += Math.cos((arr[i] * Math.PI * 8) / 180)
       count++

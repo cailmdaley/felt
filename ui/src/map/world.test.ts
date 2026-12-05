@@ -21,10 +21,29 @@ describe('the world stage as data', { timeout: 120_000 }, () => {
   const store = empty()
   const here = computeWorld(input(bundle), store)
 
-  it('arrives from a worker as the world built in place: same inputs, identical arrays', () => {
-    const built = computeWorld(input(bundle), empty())
+  it('arrives from a worker as the world built in place: preserves shared object identity and keeps store buffers attached', () => {
+    const workerStore = empty()
+    const built = computeWorld(input(bundle), workerStore)
     const sent = structuredClone(built, { transfer: worldTransfer(built) })
     expect(data(sent)).toEqual(data(here))
+
+    // Shared object references the page relies on survive structured cloning.
+    const batchItems = new Set([...sent.batches.values()].flatMap(b => b.items))
+    expect(sent.boats.length).toBeGreaterThan(0)
+    for (const boat of sent.boats) {
+      for (const part of [boat.hull, boat.deck, boat.mast, boat.mainSail, boat.jibSail, boat.wake]) {
+        expect(batchItems.has(part)).toBe(true)
+      }
+    }
+    const atlasFibers = new Set(sent.atlas.fibers)
+    for (const c of sent.atlas.continents) {
+      for (const f of c.fibers) expect(atlasFibers.has(f)).toBe(true)
+    }
+
+    // Transferring `worldTransfer(built)` did not detach any buffer owned by `workerStore`.
+    const again = computeWorld(input(bundle), workerStore)
+    expect(again.solveMs).toBeLessThan(100)
+    expect(data(again)).toEqual(data(here))
   })
 
   it('built from a stored world equals one built afresh, and a thread added re-solves only its landmass', () => {

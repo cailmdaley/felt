@@ -63,8 +63,8 @@ export function settleDetent(h: number, vel: number, peek: number, full: number,
 export interface SurfaceHooks {
   /** The surface was closed from inside it: its ×, a drag down, a flick. */
   onClose(): void
-  /** The surface settled on a new detent or opened as a panel. */
-  onSettle(): void
+  /** The surface settled on a new detent, opened as a panel, closed, or finished a panel resize. */
+  onSettle(reframe?: boolean): void
   /** The map it covers changed size, mid-drag included. */
   onCover(): void
 }
@@ -88,7 +88,7 @@ export class SelectionSurface {
   private panelWidth: number | null = readPanelWidth()
   private widthNow = 0
   private drag: { id: number; y0: number; h0: number; from: Detent; samples: { t: number; y: number }[]; moved: boolean; onHandle: boolean } | null = null
-  private edgeDrag: { id: number; x0: number; w0: number } | null = null
+  private edgeDrag: { id: number; x0: number; w0: number; prev: number | null } | null = null
 
   constructor(hooks: SurfaceHooks) {
     this.hooks = hooks
@@ -178,7 +178,7 @@ export class SelectionSurface {
     this.el.classList.remove('open')
     this.el.setAttribute('aria-hidden', 'true')
     this.place(0, true)
-    this.hooks.onSettle()
+    this.hooks.onSettle(true)
   }
 
   setDetent(d: Detent): void {
@@ -291,7 +291,7 @@ export class SelectionSurface {
     e.stopPropagation()
     this.edge.setPointerCapture?.(e.pointerId)
     const w0 = this.widthNow || this.el.getBoundingClientRect().width || clampPanelWidth(Math.round(this.vw * 0.32), this.vw)
-    this.edgeDrag = { id: e.pointerId, x0: e.clientX, w0 }
+    this.edgeDrag = { id: e.pointerId, x0: e.clientX, w0, prev: this.panelWidth }
     this.el.classList.add('resizing')
   }
 
@@ -311,7 +311,13 @@ export class SelectionSurface {
     if (!d || e.pointerId !== d.id) return
     this.edgeDrag = null
     this.el.classList.remove('resizing')
+    if (e.type !== 'pointerup') {
+      this.panelWidth = d.prev
+      this.applyPanelWidth()
+      this.hooks.onCover()
+      return
+    }
     if (this.panelWidth !== null) writePanelWidth(this.panelWidth)
-    this.hooks.onSettle()
+    this.hooks.onSettle(true)
   }
 }

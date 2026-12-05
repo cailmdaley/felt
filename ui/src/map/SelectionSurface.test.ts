@@ -111,9 +111,9 @@ describe('resizable desktop panel', () => {
           const [lo, hi] = a <= b ? [a, b] : [b, a]
           const cLo = clampPanelWidth(lo, vw)
           const cHi = clampPanelWidth(hi, vw)
-          const max = Math.max(PANEL_MIN, Math.min(Math.round(vw * PANEL_MAX_FRACTION), vw - PANEL_MAP_MIN))
           expect(cLo).toBeGreaterThanOrEqual(PANEL_MIN)
-          expect(cHi).toBeLessThanOrEqual(max)
+          expect(cHi).toBeLessThanOrEqual(vw - PANEL_MAP_MIN)
+          expect(cHi).toBeLessThanOrEqual(Math.round(vw * PANEL_MAX_FRACTION))
           expect(cLo).toBeLessThanOrEqual(cHi)
         },
       ),
@@ -177,5 +177,33 @@ describe('resizable desktop panel', () => {
     expect(store.get(PANEL_WIDTH_KEY)).toBe('760')
     restored.resize(1440, 900)
     expect(restored.el.style.width).toBe('760px')
+  })
+
+  it('reverts width without persisting when an edge drag is cancelled', () => {
+    const onCover = vi.fn()
+    const onSettle = vi.fn()
+    const surface = new SelectionSurface({ onClose() {}, onSettle, onCover })
+    surface.resize(1440, 900)
+    surface.open()
+    onSettle.mockClear()
+    onCover.mockClear()
+
+    const edge = surface.el.querySelector<HTMLElement>('.ms-edge')!
+    const pointer = (type: string, clientX: number): MouseEvent => {
+      const ev = new MouseEvent(type, { bubbles: true, cancelable: true, clientX, button: 0 })
+      Object.defineProperty(ev, 'pointerId', { value: 2 })
+      Object.defineProperty(ev, 'pointerType', { value: 'mouse' })
+      return ev
+    }
+
+    edge.dispatchEvent(pointer('pointerdown', 979))
+    edge.dispatchEvent(pointer('pointermove', 680))
+    expect(surface.el.style.width).toBe('760px')
+    edge.dispatchEvent(pointer('pointercancel', 680))
+    expect(surface.dragging).toBe(false)
+    expect(surface.el.classList.contains('resizing')).toBe(false)
+    expect(surface.el.style.width).toBe('')
+    expect(store.has(PANEL_WIDTH_KEY)).toBe(false)
+    expect(onSettle).not.toHaveBeenCalled()
   })
 })

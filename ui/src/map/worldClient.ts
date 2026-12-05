@@ -1,4 +1,5 @@
-import { computeWorld, type WorldData, type WorldInput } from './world.js'
+import { isDefaultTerrainParams } from './geomorphology.js'
+import { computeWorld, type WorldData, type WorldInput, type WorldStore } from './world.js'
 import { openWorldCache, type WorldCache } from './worldCache.js'
 import WorldWorker from './worldWorker.ts?worker&inline'
 
@@ -12,15 +13,23 @@ type Pending = { input: WorldInput; resolve(w: WorldData): void; reject(e: Error
 
 export function worldBuilder(): WorldBuilder {
   const pending = new Map<number, Pending>()
+  const scratchGroups: WorldStore['groups'] = new Map()
   let next = 0
   let worker: Worker | null = null
   let local: Promise<WorldCache> | null = null
+  let disposed = false
 
   /** The same computation on this thread, against the same cache. */
   const onPage = async (input: WorldInput): Promise<WorldData> => {
     const c = await (local ??= openWorldCache(__MAP_CODE_VERSION__))
-    const world = computeWorld(input, c.store)
-    c.save()
+    if (disposed) {
+      c.close()
+      throw new Error('World builder disposed')
+    }
+    const persist = isDefaultTerrainParams(input.params)
+    const store: WorldStore = persist ? c.store : { shapes: c.store.shapes, groups: scratchGroups }
+    const world = computeWorld(input, store)
+    if (persist) c.save()
     return world
   }
   const fallBack = (): void => {
@@ -39,8 +48,9 @@ export function worldBuilder(): WorldBuilder {
       if (e.data.world) p.resolve(e.data.world)
       else p.reject(new Error(e.data.error))
     }
-    // A worker that cannot load (a blocked script) reports here.
+    // A worker that cannot load (a blocked script) or whose reply cannot deserialize falls back to the page.
     worker.onerror = fallBack
+    worker.onmessageerror = fallBack
   } catch {
     worker = null
   }
@@ -51,13 +61,23 @@ export function worldBuilder(): WorldBuilder {
       const id = next++
       return new Promise((resolve, reject) => {
         pending.set(id, { input, resolve, reject })
-        worker!.postMessage({ id, input })
+        try {
+          worker!.postMessage({ id, input })
+        } catch (err) {
+          pending.delete(id)
+          reject(err instanceof Error ? err : new Error(String(err)))
+        }
       })
     },
     dispose() {
+      disposed = true
       worker?.terminate()
       worker = null
       pending.clear()
+      if (local) {
+        void local.then(c => c.close())
+        local = null
+      }
     },
   }
 }

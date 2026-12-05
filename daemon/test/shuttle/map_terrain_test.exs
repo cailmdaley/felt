@@ -570,9 +570,14 @@ defmodule Shuttle.MapTerrainTest do
       # Small subtree owned solely by Bob (<=4 fibers, 0 cities) -> rolls into team/bob rather than shoals.
       write_fiber(shared_felt, "bob-small/note", "---\nname: Bob Small\n---\n")
 
-      # Subtree owned solely by Carol -> rolls into team/carol (separate continent).
+      # Subtree owned solely by Carol (mix of qualified + bare known person) -> rolls into team/carol.
       for n <- 1..5 do
         write_fiber(shared_felt, "carol-proj/c#{n}", "---\nname: Carol #{n}\n---\n")
+      end
+
+      # Two-collaborator subtree (Bob and Carol, neither Alice) -> stays its own continent.
+      for n <- 1..6 do
+        write_fiber(shared_felt, "bc-collab/x#{n}", "---\nname: Collab #{n}\n---\n")
       end
 
       # Joint subtree with both Alice (own person) and Bob -> stays its own continent.
@@ -585,10 +590,20 @@ defmodule Shuttle.MapTerrainTest do
         write_fiber(shared_felt, "reference/r#{n}", "---\nname: Ref #{n}\n---\n")
       end
 
-      # Bare-office-only subtree where "modeller" is a known office in the mount -> unowned, stays its own continent.
+      # Bare-office-only subtree with an office never seen as <office>/<person> -> unowned, stays its own continent.
       for n <- 1..5 do
         write_fiber(shared_felt, "office-only/o#{n}", "---\nname: Office #{n}\n---\n")
       end
+
+      # Legacy shuttle.role/shuttle.person fallback without top-level role -> rolls into team/bob.
+      write_fiber(shared_felt, "bob-legacy/l1", "---\nname: Bob Legacy\n---\n")
+
+      # Base-store subtree with another person's role and a stray task fiber -> never rolled up, task still drops.
+      for n <- 1..5 do
+        write_fiber(felt, "personal-proj/p#{n}", "---\nname: Personal #{n}\n---\n")
+      end
+
+      write_fiber(felt, "stray-task", "---\nname: Stray Task\ntags: [task]\n---\n")
 
       rows =
         Enum.map(1..5, fn n ->
@@ -598,8 +613,19 @@ defmodule Shuttle.MapTerrainTest do
             "shuttle" => %{"host" => "partner-box", "kind" => "oneshot"}
           })
         end) ++
-          [fiber_row("team/bob-small/note", %{"role" => "analyst/bob"})] ++
-          Enum.map(1..5, &fiber_row("team/carol-proj/c#{&1}", %{"role" => "carol"})) ++
+          [
+            fiber_row("team/bob-small/note", %{"role" => "analyst/bob"}),
+            fiber_row("team/bob-legacy/l1", %{
+              "shuttle" => %{"host" => "partner-box", "kind" => "oneshot", "role" => "modeller", "person" => "bob"}
+            })
+          ] ++
+          Enum.map(1..5, fn n ->
+            fiber_row("team/carol-proj/c#{n}", %{
+              "role" => if(n == 1, do: "analyst/carol", else: "carol")
+            })
+          end) ++
+          Enum.map(1..3, &fiber_row("team/bc-collab/x#{&1}", %{"role" => "modeller/bob"})) ++
+          Enum.map(4..6, &fiber_row("team/bc-collab/x#{&1}", %{"role" => "analyst/carol"})) ++
           [
             fiber_row("team/joint/j1", %{"role" => "alice"}),
             fiber_row("team/joint/j2", %{"role" => "modeller/bob"}),
@@ -608,10 +634,13 @@ defmodule Shuttle.MapTerrainTest do
             fiber_row("team/joint/j5")
           ] ++
           Enum.map(1..5, &fiber_row("team/reference/r#{&1}")) ++
-          Enum.map(1..5, &fiber_row("team/office-only/o#{&1}", %{"role" => "modeller"}))
+          Enum.map(1..5, &fiber_row("team/office-only/o#{&1}", %{"role" => "reviewer"})) ++
+          Enum.map(1..5, &fiber_row("personal-proj/p#{&1}", %{"role" => "modeller/bob"})) ++
+          [fiber_row("stray-task", %{"tags" => ["task"], "role" => "modeller/bob"})]
 
+      {:ok, store_real} = Shuttle.Realpath.resolve(store)
       {:ok, shared_real} = Shuttle.Realpath.resolve(shared_store)
-      Env.put_app_env(:map_terrain_persons, %{shared_real => "alice"})
+      Env.put_app_env(:map_terrain_persons, %{store_real => "alice", shared_real => "alice"})
       Env.put_app_env(:map_terrain_rows, %{store => rows})
 
       assert {:ok, terrain} =
@@ -625,6 +654,8 @@ defmodule Shuttle.MapTerrainTest do
       cont_by_id = Map.new(terrain["continents"], &{&1["id"], &1})
 
       assert Map.keys(cont_by_id) |> Enum.sort() == [
+               "personal-proj",
+               "team/bc-collab",
                "team/bob",
                "team/carol",
                "team/joint",
@@ -634,8 +665,8 @@ defmodule Shuttle.MapTerrainTest do
 
       assert cont_by_id["team/bob"]["name"] == "Bob"
       assert cont_by_id["team/bob"]["shared"] == true
-      assert cont_by_id["team/bob"]["total"] == 6
-      assert cont_by_id["team/bob"]["cities"] == 5
+      assert cont_by_id["team/bob"]["total"] == 7
+      assert cont_by_id["team/bob"]["cities"] == 6
 
       assert cont_by_id["team/carol"]["name"] == "Carol"
       assert cont_by_id["team/carol"]["total"] == 5
@@ -646,7 +677,7 @@ defmodule Shuttle.MapTerrainTest do
         |> Enum.map(& &1["id"])
         |> Enum.sort()
 
-      assert bob_areas == ["team/bob-big", "team/bob-small"]
+      assert bob_areas == ["team/bob-big", "team/bob-legacy", "team/bob-small"]
     end
 
     test "reads felt.person from a real shared git repository when rolling up", %{tmp_dir: dir} do
@@ -764,7 +795,7 @@ defmodule Shuttle.MapTerrainTest do
         stores: [store],
         runner: CountingRunner,
         composite: {%{}, %{}},
-        map_config: %{merge: %{}, display: %{}, seas: %{}, pins: %{}, shared_rollup: nil}
+        map_config: %{merge: %{}, display: %{}, seas: %{}, pins: %{}}
       ]
 
       # Cold miss builds synchronously and populates ETS.

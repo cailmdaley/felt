@@ -30,7 +30,6 @@ import {
   biomeOf,
   hash,
   key,
-  type ShapeCache,
 } from '../map/layout.js'
 import {
   DEFAULT_TERRAIN_PARAMS,
@@ -703,8 +702,6 @@ export class MapPage {
   private dressInstances: THREE.InstancedMesh[] = []
   private instances: THREE.InstancedMesh[] = []
   private roads: RoadStamp[] = []
-  /** Continents' land and countries, kept across layouts while their inputs hold. */
-  private readonly shapes: ShapeCache = new Map()
   private terrainMeshes: ErodedTerrainResult[] = []
   private riverWater: RiverWaterResult | null = null
   private borderLines: Array<THREE.LineSegments | LineSegments2> = []
@@ -802,7 +799,7 @@ export class MapPage {
     })
     this.surface = new SelectionSurface({
       onClose: () => this.clearPin(),
-      onSettle: () => this.onSurfaceSettle(),
+      onSettle: reframe => this.onSurfaceSettle(reframe),
       onCover: () => this.syncCover(),
     })
 
@@ -845,7 +842,6 @@ export class MapPage {
     document.documentElement.classList.remove('map-page')
 
     this.disposeSceneRoot()
-    this.shapes.clear()
     if (this.geos) {
       for (const g of Object.values(this.geos)) g.dispose()
       this.geos = null
@@ -1094,13 +1090,16 @@ export class MapPage {
   private scheduleTerrainRebuild(delayMs: number): void {
     clearTimeout(this.terrainRebuildTimer)
     if (this.structureKey() === this.worldKey) return
+    const run = (): void => {
+      if (this.disposed || !this.bundle || !this.scene || !this.geos || !this.textures) return
+      const worldKey = this.structureKey()
+      if (worldKey !== this.worldKey) this.requestWorld(worldKey)
+    }
     if (delayMs <= 0) {
-      if (!this.disposed && this.bundle) this.assemble()
+      run()
       return
     }
-    this.terrainRebuildTimer = window.setTimeout(() => {
-      if (!this.disposed && this.bundle) this.assemble()
-    }, delayMs)
+    this.terrainRebuildTimer = window.setTimeout(run, delayMs)
   }
 
   private setLens(value: LensState | null): void {
@@ -2030,6 +2029,11 @@ export class MapPage {
             return
           }
           const first = !this.atlas
+          if (first) {
+            this.lighting = 'auto'
+            this.night = isNightHour(localHour())
+            this.hud.setLighting('auto')
+          }
           this.buildWorld(data)
           this.worldKey = key
           this.restate()
@@ -2039,7 +2043,15 @@ export class MapPage {
         },
         (err: unknown) => {
           this.worldBuilding = false
-          if (this.disposed || this.atlas) return
+          if (this.disposed) return
+          if (this.scene) {
+            const now = this.structureKey()
+            if (now !== key && now !== this.worldKey) {
+              this.requestWorld(now)
+              return
+            }
+          }
+          if (this.atlas) return
           this.loadingEl.hidden = false
           this.loadingMsg.textContent = `Could not chart the fleet: ${err instanceof Error ? err.message : String(err)}`
           this.retryBtn.hidden = false
@@ -2047,9 +2059,8 @@ export class MapPage {
       )
   }
 
-  /** Brings the first world on screen: its lighting, the view, the frame loop and the polls. */
+  /** Brings the first world on screen: the view, the frame loop and the polls. */
   private showWorld(): void {
-    this.setMode('auto')
     this.loadingEl.hidden = true
     this.bindCanvas()
     this.onResize()
@@ -2688,15 +2699,16 @@ export class MapPage {
     this.fly(this.worldView())
   }
 
-  private onSurfaceSettle(): void {
+  private onSurfaceSettle(reframe = false): void {
     this.el.dataset.sheet = !this.surface.isOpen ? 'closed' : this.surface.narrow ? this.surface.detent : 'panel'
-    // The panel's width moves the chips, which may wrap: cover first, then measure.
     this.syncCover()
-    this.measureHud()
+    if (reframe && !this.surface.narrow) this.keepInView()
   }
 
   private syncCover(): void {
     this.el.style.setProperty('--cover-right', `${this.surface.cover().right}px`)
+    // The panel's width moves the chips, which may wrap mid-drag: cover first, then measure.
+    this.measureHud()
     this.labelsKey = ''
     this.invalidate()
   }
@@ -3049,9 +3061,9 @@ export class MapPage {
     if (l.kind === 'continent') return upp > NAMES_ALL
     if (l.kind === 'area' && l.area) {
       if (lens?.type === 'search' && lens.areaIds.has(l.area.id)) return true
-      if (upp > TIER0) return false
       if (lens?.type === 'shared' && !(l.continent?.shared || l.area.shared)) return false
       if (this.countryOfSelection(l)) return true
+      if (upp > TIER0) return false
       // A country is named while it spans between COUNTRY_NAMED px and the view's width.
       const across = l.area.extent / upp
       return across >= COUNTRY_NAMED && across <= this.vp().w
@@ -3064,12 +3076,12 @@ export class MapPage {
     return upp <= NAMES_ALL
   }
 
-  /** Placement order: the selection and, for a continent, its countries; what needs a human, what is working, then places, then the resting. */
   /** A selected continent names its countries before anything else: they are where a tap goes next. */
   private countryOfSelection(l: LabelEntry): boolean {
     return l.kind === 'area' && Boolean(this.pinned?.isContinent) && this.pinned!.id === l.continent?.id
   }
 
+  /** Placement order: the selection and, for a continent, its countries; what needs a human, what is working, then places, then the resting. */
   private labelRank(l: LabelEntry, selected: boolean): number {
     if (selected) return 0
     if (this.countryOfSelection(l)) return 0.5
@@ -3115,14 +3127,15 @@ export class MapPage {
       for (const { l } of order) l.el.style.display = 'none'
       return
     }
-    const slotOf = (l: LabelEntry): 0 | 1 => (l.kind === 'continent' && zoomedIn ? 1 : 0)
+    const slotOf = (l: LabelEntry, sel: boolean): 0 | 1 =>
+      (l.kind === 'continent' && zoomedIn) || (l.kind === 'node' && sel) ? 1 : 0
     // Batch DOM writes before measuring unmeasured labels so layout flushes at most once.
     const toMeasure: Array<{ l: LabelEntry; slot: 0 | 1 }> = []
     for (const { l, sel, want } of order) {
       if (l.kind === 'continent') l.el.classList.toggle('zoomed-in', zoomedIn)
       l.el.classList.toggle('selected', sel)
       l.el.tabIndex = -1
-      const slot = slotOf(l)
+      const slot = slotOf(l, sel)
       if (want && !l.sizes[slot]) {
         if (l.kind === 'area') spreadLetters(l.el, COUNTRY_SPREAD[0])
         l.el.style.display = ''
@@ -3133,7 +3146,7 @@ export class MapPage {
     }
     for (const { l, slot } of toMeasure) l.sizes[slot] = [l.el.offsetWidth, l.el.offsetHeight]
 
-    for (const { l, want } of order) {
+    for (const { l, sel, want } of order) {
       if (!want) continue
       const anchor = l.kind === 'continent' && zoomedIn && l.northP ? l.northP : l.p
       const v = anchor.clone().project(this.camera)
@@ -3143,7 +3156,7 @@ export class MapPage {
       }
       const x0 = (v.x * 0.5 + 0.5) * width
       const y0 = (-v.y * 0.5 + 0.5) * height
-      let [w, h] = l.sizes[slotOf(l)]!
+      let [w, h] = l.sizes[slotOf(l, sel)]!
       let spread = COUNTRY_SPREAD[0] as number
       if (l.kind === 'area' && l.area) {
         // A country's name spreads its letters across half its land.
@@ -3332,13 +3345,21 @@ export class MapPage {
     this.surface.open(this.surface.narrow ? 'full' : 'peek')
   }
 
+  /** Whether `host` is a daemon in this fleet's origin table (absent table means unfiltered). */
+  private isOnFleet(host: string): boolean {
+    const origins = this.bundle?.origins
+    return !origins || Object.prototype.hasOwnProperty.call(origins, host)
+  }
+
   /** Leave the map for a thread's page, or show it in Rex. */
   private openThread(city: PlacedCity): void {
     const host = city.origin || city.host
     if (!city.uid || !host) return
     this.saveView()
-    if (this.opts.route.inRex) this.showToast(`Opening in Rex · ${city.name}`)
-    openFiber({ base: this.opts.base, route: this.opts.route, navigate: this.opts.navigate, say: text => this.showToast(text) }, { uid: city.uid, host }, city.name, 'map')
+    const onFleet = this.isOnFleet(host)
+    const route = onFleet ? this.opts.route : { ...this.opts.route, inRex: false }
+    if (route.inRex) this.showToast(`Opening in Rex · ${city.name}`)
+    openFiber({ base: this.opts.base, route, navigate: this.opts.navigate, say: text => this.showToast(text) }, { uid: city.uid, host }, city.name, 'map')
   }
 
   private readonly selectionHandlers: SelectionHandlers = {
@@ -3368,6 +3389,7 @@ export class MapPage {
       : selectionView(this.pinned, this.atlas, {
           href: f => this.fiberLink(f),
           inRex: this.opts.route.inRex,
+          origins: this.bundle?.origins,
           pending: this.pendingVerdicts,
           armed: this.armedDiscard?.key,
         })
@@ -3974,7 +3996,7 @@ export class MapPage {
       this.applyView(tween(f.from, f.to, e))
       if (e >= 1) this.flight = null
     }
-    const moving = busy(this.gesture) || this.flight !== null || this.surface.dragging
+    const moving = busy(this.gesture) || this.flight !== null || (this.surface.narrow && this.surface.dragging)
     const settling = !moving && this.el.dataset.view !== this.settledKey
     const fresh = this.dirty || moving || settling
     if (!fresh) {

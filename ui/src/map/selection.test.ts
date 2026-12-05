@@ -80,6 +80,21 @@ describe('every list the map shows', () => {
     expect(armed.actions[0]).toMatchObject({ kind: 'discard', label: 'Discard?', armed: true })
   })
 
+  it('hides verdict actions and Rex navigation for a thread in review whose host is outside bundle.origins', () => {
+    const base = mapTerrainFixture()
+    const offFleet = atlas.fibers.find(f => f.id === 'solstice/cross/kappa-gal')!
+    expect(offFleet.state).toBe('review')
+    const fleetCtx: SelectionContext = { ...ctx, origins: base.origins }
+    const view = selectionView(offFleet, atlas, fleetCtx)!
+    expect(view.actions.map(a => [a.kind, a.label])).toStrictEqual([['open', 'Open thread ›']])
+    const rexView = selectionView(offFleet, atlas, { ...fleetCtx, inRex: true })!
+    expect(rexView.actions.map(a => [a.kind, a.label])).toStrictEqual([['open', 'Open thread ›']])
+
+    const onFleet = atlas.fibers.find(f => f.id === 'meridian/catalog/mask-audit')!
+    expect(selectionView(onFleet, atlas, fleetCtx)!.actions.map(a => a.kind)).toStrictEqual(['discard', 'temper', 'open'])
+    expect(selectionView(onFleet, atlas, { ...fleetCtx, inRex: true })!.actions.at(-1)!.label).toBe('Show in Rex ›')
+  })
+
   it('keeps the continent crumb for a root-level thread whose continent has no self-area entry', () => {
     const base = mapTerrainFixture()
     const rootThread = {

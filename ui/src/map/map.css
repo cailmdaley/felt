@@ -358,12 +358,16 @@ html.map-page body {
 .pg-map .continent-label,
 .pg-map .area-label,
 .pg-map .node-label {
-  --map-halo: 0 0 1px var(--country-halo), 0 0 1px var(--country-halo), 0 0 2px var(--country-halo),
-    0 0 3px var(--country-halo), 0 0 6px color-mix(in srgb, var(--country-halo) 70%, transparent);
   position: absolute;
   transform: translate(-50%, -100%);
   white-space: nowrap;
   color: var(--map-ink);
+}
+
+.pg-map .area-label,
+.pg-map .node-label {
+  --map-halo: 0 0 1px var(--country-halo), 0 0 1px var(--country-halo), 0 0 2px var(--country-halo),
+    0 0 3px var(--country-halo), 0 0 6px color-mix(in srgb, var(--country-halo) 70%, transparent);
 }
 
 .pg-map .continent-label {
@@ -529,10 +533,6 @@ html.map-page body {
   border-left: 1px solid;
   border-top: 1px solid;
   border-color: inherit;
-}
-
-.pg-map .node-label.orchestrator {
-  font-weight: 600;
 }
 
 .pg-map .continent-label:focus-visible,

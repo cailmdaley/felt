@@ -704,6 +704,7 @@ export function layout(
   if (new Set(cities.map(n => n.id)).size !== cities.length) throw new Error('Duplicate city id')
   const rawContinents = bundle.continents || []
   if (rawContinents.length === 0) {
+    shapeCache?.clear()
     return {
       continents: [],
       fibers: [],

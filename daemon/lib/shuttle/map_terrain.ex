@@ -334,7 +334,7 @@ defmodule Shuttle.MapTerrain do
             {:ok, rows} ->
               {base_ctx, substores} = inspect_store(expanded, excludes)
               top_mounts = for s <- substores, s.top_level?, into: MapSet.new(), do: s.mount
-              persons = collect_own_persons(base_ctx, substores, runner, persons_acc)
+              persons = collect_own_persons(substores, runner, persons_acc)
 
               candidates =
                 Enum.reduce(rows, [], fn row, acc ->
@@ -361,13 +361,7 @@ defmodule Shuttle.MapTerrain do
     end
   end
 
-  defp collect_own_persons(base_ctx, substores, runner, acc) do
-    acc =
-      case read_felt_person(base_ctx.repo_root, runner) do
-        nil -> acc
-        person -> Map.put_new(acc, nil, person)
-      end
-
+  defp collect_own_persons(substores, runner, acc) do
     Enum.reduce(substores, acc, fn sub, map ->
       if sub.top_level? do
         case read_felt_person(sub.repo_root, runner) do
@@ -922,16 +916,20 @@ defmodule Shuttle.MapTerrain do
         |> MapSet.put("#{mount}/#{mount}")
       end)
 
-    known_offices =
-      Enum.reduce(allowed, %{}, fn %{row: r}, acc ->
+    known_people =
+      Enum.reduce(own_persons, %{}, fn {mount, person}, acc ->
+        Map.put(acc, mount, MapSet.new([person]))
+      end)
+
+    known_people =
+      Enum.reduce(allowed, known_people, fn %{row: r}, acc ->
         mount = mount_of(root_of(r["id"], mount_prefixes), mount_prefixes)
 
-        case role_segments(r["role"]) do
-          [office, _person] ->
-            Map.update(acc, mount, MapSet.new([office]), &MapSet.put(&1, office))
-
-          _ ->
-            acc
+        with true <- not is_nil(mount),
+             [_office, person] <- role_segments(row_role(r)) do
+          Map.update(acc, mount, MapSet.new([person]), &MapSet.put(&1, person))
+        else
+          _ -> acc
         end
       end)
 
@@ -947,18 +945,15 @@ defmodule Shuttle.MapTerrain do
             _ -> cities
           end
 
-        offices = Map.get(known_offices, mount, MapSet.new())
-        own_person = Map.get(own_persons, mount)
+        people_in_mount = if mount, do: Map.get(known_people, mount, MapSet.new()), else: MapSet.new()
 
         people =
-          case role_person(r["role"], offices, own_person) do
+          case if(mount, do: role_person(row_role(r), people_in_mount)) do
             nil ->
               people
 
             person ->
-              Map.update(people, root, %{person => 1}, fn counts ->
-                Map.update(counts, person, 1, &(&1 + 1))
-              end)
+              Map.update(people, root, MapSet.new([person]), &MapSet.put(&1, person))
           end
 
         {sizes, cities, people}
@@ -1370,24 +1365,31 @@ defmodule Shuttle.MapTerrain do
 
   defp shared_root?(root, mount_prefixes), do: mount_of(root, mount_prefixes) != nil
 
+  defp row_role(%{"role" => role}) when is_binary(role) and role != "", do: role
+
+  defp row_role(%{"shuttle" => %{"role" => office, "person" => person}})
+       when is_binary(person) and person != "" do
+    if is_binary(office) and office != "" and office != person, do: "#{office}/#{person}", else: person
+  end
+
+  defp row_role(%{"shuttle" => %{"person" => person}}) when is_binary(person) and person != "",
+    do: person
+
+  defp row_role(_), do: nil
+
   defp role_segments(role) when is_binary(role) do
     role |> String.trim() |> String.downcase() |> String.split("/", trim: true)
   end
 
   defp role_segments(_), do: []
 
-  # Person named by a fiber's `role:` (`<office>/<person>` -> person; bare `<person>` -> person).
-  # A bare segment known to be an office in the same store names nobody yet.
-  defp role_person(role, known_offices, own_person) do
+  # Person named by a fiber's role (`<office>/<person>` -> person; bare `<person>` -> person
+  # only when already known as a person in this mount). Any other bare segment is an office.
+  defp role_person(role, known_people) do
     case role_segments(role) do
-      [_office, person] ->
-        person
-
-      [single] ->
-        if single != own_person and MapSet.member?(known_offices, single), do: nil, else: single
-
-      _ ->
-        nil
+      [_office, person] -> person
+      [single] -> if MapSet.member?(known_people, single), do: single, else: nil
+      _ -> nil
     end
   end
 
@@ -1432,22 +1434,12 @@ defmodule Shuttle.MapTerrain do
 
   defp ownership_rollup_target(root, mount_prefixes, root_people, own_persons) do
     mount = mount_of(root, mount_prefixes)
-    own_person = Map.get(own_persons, mount)
-    people = Map.get(root_people, root, %{})
+    own_person = mount && Map.get(own_persons, mount)
+    people = Map.get(root_people, root, MapSet.new())
 
-    cond do
-      is_nil(own_person) ->
-        nil
-
-      Map.has_key?(people, own_person) ->
-        nil
-
-      map_size(people) == 0 ->
-        nil
-
-      true ->
-        {other, _count} = Enum.min_by(people, fn {person, count} -> {-count, person} end)
-        if mount, do: "#{mount}/#{other}", else: other
+    case {own_person, MapSet.to_list(people)} do
+      {own, [other]} when is_binary(own) and other != own -> "#{mount}/#{other}"
+      _ -> nil
     end
   end
 
