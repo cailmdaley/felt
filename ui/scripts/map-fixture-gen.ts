@@ -285,7 +285,7 @@ export function loomFixture(): TerrainBundle {
   const ratio = (ns: Node[]): number => +(ns.reduce((a, x) => a + (x.recent > 0.2 ? 1 : 0), 0) / ns.length).toFixed(3)
   const items = (ns: Node[]): FiberItem[] =>
     [...ns]
-      .sort((a, b) => b.citedBy - a.citedBy || a.id.localeCompare(b.id))
+      .sort((a, b) => b.citedBy - a.citedBy || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
       .slice(0, 24)
       .map(x => ({ id: x.id, name: x.name, status: x.status, citedBy: x.citedBy }))
   const areaOf = (n: Node, continent: string, shared: boolean): AreaInput => {

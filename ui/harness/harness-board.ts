@@ -69,7 +69,10 @@ const search = new URLSearchParams(window.location.search)
 const example = search.get('example')
 const transcriptScenario = search.get('transcript')
 /** `?map=loom` serves the synthetic loom (about 10.5k fibers) to the Fleet Map instead of the small archipelago. */
-const mapFixture = search.get('map') === 'loom' ? loomFixture : mapTerrainFixture
+const mapBundle = search.get('map') === 'loom' ? loomFixture : mapTerrainFixture
+let mapCache: ReturnType<typeof mapBundle> | null = null
+/** The map's fixture, built once: the loom one is ten thousand fibers. */
+const mapFixture = (): ReturnType<typeof mapBundle> => (mapCache ??= mapBundle())
 if (example === 'channels' && search.has('illuminated')) illuminateChannelNames()
 /** Sets each chaired channel's head, as drawn, letter by letter in the board's illuminated capitals. */
 function illuminateChannelNames(): void {
