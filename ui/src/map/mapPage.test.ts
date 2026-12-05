@@ -139,7 +139,7 @@ describe('MapPage render loop', () => {
     expect(hasPendingRaf()).toBe(true)
   })
 
-  it('wakes a sleeping page when global T / Escape shortcuts toggle the menu with focus outside the map', async () => {
+  it('wakes a sleeping page when the options menu opens and closes, and opens shortcut help on ? or menu item', async () => {
     const { page, render, flushRaf, hasPendingRaf } = mountPageWithMockRenderer()
     pages.push(page)
     await settle()
@@ -152,21 +152,21 @@ describe('MapPage render loop', () => {
     flushRaf(100)
     flushRaf(160)
     expect(hasPendingRaf()).toBe(false)
-    const beforeT = render.mock.calls.length
+    const beforeOpen = render.mock.calls.length
 
-    // Focus stays on document.body (outside page.el); pressing T on window opens terrain menu and wakes the loop.
-    expect(document.activeElement).toBe(document.body)
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'T', bubbles: true }))
+    // Opening the ⋯ options popover wakes the loop.
+    const opener = page.el.querySelector<HTMLButtonElement>('.map-menu-btn')!
+    opener.focus()
+    opener.click()
     await settle()
     const popover = page.el.querySelector('ui-popover') as HTMLElementTagNameMap['ui-popover']
-    const collapsible = page.el.querySelector('ui-collapsible') as HTMLElementTagNameMap['ui-collapsible']
     expect(popover.open).toBe(true)
-    expect(collapsible.open).toBe(true)
+    expect(page.el.querySelector('.map-terrain-popover')).toBeNull()
     expect(hasPendingRaf()).toBe(true)
 
     let now = 220
     flushRaf(now)
-    expect(render.mock.calls.length).toBeGreaterThan(beforeT)
+    expect(render.mock.calls.length).toBeGreaterThan(beforeOpen)
     for (let i = 0; i < 10 && hasPendingRaf(); i++) flushRaf((now += 60))
     expect(hasPendingRaf()).toBe(false)
     const beforeEsc = render.mock.calls.length
@@ -175,10 +175,30 @@ describe('MapPage render loop', () => {
     ;(document.activeElement ?? window).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
     await settle()
     expect(popover.open).toBe(false)
-    expect(document.activeElement).toBe(page.el.querySelector('.map-menu-btn'))
+    expect(document.activeElement).toBe(opener)
     expect(hasPendingRaf()).toBe(true)
     flushRaf((now += 60))
     expect(render.mock.calls.length).toBeGreaterThan(beforeEsc)
+
+    // Pressing ? opens the board's KeymapHelp with the Map section, and ? closes it.
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '?', shiftKey: true, bubbles: true, cancelable: true }))
+    await settle()
+    const dialog = document.querySelector('.kbn-keymap-dialog')
+    expect(dialog).toBeTruthy()
+    expect(dialog?.querySelector('.kbn-keymap-sections h3')?.textContent).toBe('Map')
+    expect(dialog?.textContent).toContain('Show or hide place names')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '?', shiftKey: true, bubbles: true, cancelable: true }))
+    await settle()
+    expect(document.querySelector('.kbn-keymap-dialog')).toBeNull()
+
+    // Clicking "Keyboard shortcuts" inside ⋯ closes the popover and opens KeymapHelp.
+    opener.click()
+    await settle()
+    expect(popover.open).toBe(true)
+    page.el.querySelector<HTMLButtonElement>('.map-shortcuts-btn')!.click()
+    await settle()
+    expect(popover.open).toBe(false)
+    expect(document.querySelector('.kbn-keymap-dialog')).toBeTruthy()
   })
 
   it('letters continents across their land with inline state counts and hands over to countries on zoom', () => {
@@ -205,6 +225,7 @@ describe('MapPage render loop', () => {
     expect(shoals).toBeTruthy()
     expect(meridian.nameEl?.childElementCount).toBe('Meridian'.length)
     expect(meridian.el.textContent).toContain('Meridian')
+    expect(meridian.el.querySelector('.shared-mark')).toBeNull()
     expect(meridian.el.querySelector('.cl-counts')).toBeTruthy()
     expect(shoals.el.classList.contains('islet')).toBe(true)
     expect(shoals.nameEl?.childElementCount).toBe('Shoals'.length)
@@ -237,6 +258,18 @@ describe('MapPage render loop', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'N', bubbles: true }))
     expect(p.showNames).toBe(false)
     expect(JSON.parse(sessionStorage.getItem('fleet-map:view') || '{}').names).toBe(false)
+
+    // Continent labels size by on-screen land extent at world zoom and keep full size closer in.
+    const tiers = ['xs', 'sm', 'md', 'lg', 'xl', '2xl']
+    const rankOf = (el: HTMLElement) => tiers.indexOf(el.dataset.size ?? '2xl')
+    p.view = { cx: 0, cz: 0, upp: 0.25 }
+    ;(p.positionLabels as () => void).call(page)
+    expect(rankOf(meridian.el)).toBeGreaterThan(rankOf(shoals.el))
+    expect(rankOf(meridian.el)).toBeLessThan(tiers.indexOf('2xl'))
+
+    p.view = { cx: meridian.continent ? atlas.continents[0].x : 0, cz: meridian.continent ? atlas.continents[0].z : 0, upp: 0.04 }
+    ;(p.positionLabels as () => void).call(page)
+    expect(meridian.el.dataset.size).toBeUndefined()
   })
 
   it('picks the deepest region >= 44 px on land clicks across mouse, touch, and every zoom band', () => {

@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { localHour } from '../sdk/civilDay.js'
 import { daemonErrorMessage, daemonFetch, getDaemonJson, isDaemonBooting, postDaemonJson, responseError } from '../board/daemonApi.js'
+import { KeymapHelp } from '../board/KeymapHelp.js'
 import { ARCHIVE_FEED, LIVE_FEED } from '../board/archive.js'
 import {
   buildCitadel,
@@ -122,7 +123,6 @@ import type {
   SignalEntry,
   SmokeEntry,
   TerrainBundle,
-  TerrainParams,
   TerrainSampler,
   TileOwner,
 } from '../map/types.js'
@@ -183,9 +183,24 @@ const DISCARD_ARMED_MS = 4000
 /** A region is named from this many CSS px across until it spans the view. */
 const COUNTRY_NAMED = 120
 /** The letter spacing of a continent's name, in CSS px: its least, and its most when its land is wide. */
-const CONTINENT_SPREAD = [1.5, 8] as const
+const CONTINENT_SPREAD = [0, 6] as const
 /** The letter spacing of a country's name, in CSS px: its least, and its most when its land is wide. */
-const COUNTRY_SPREAD = [1, 5] as const
+const COUNTRY_SPREAD = [0, 4] as const
+type ContinentSizeTier = 'xs' | 'sm' | 'md' | 'lg' | 'xl' | '2xl'
+const CONTINENT_SIZE_TIERS: readonly ContinentSizeTier[] = ['xs', 'sm', 'md', 'lg', 'xl', '2xl']
+
+/**
+ * Pick a continent's label size tier from its on-screen land extent (`√(land area)` in CSS px).
+ * At world zoom (`upp > TIER0`), cap at `xl` (21px, or `lg` 18px on narrow screens) so large
+ * continents sit modestly on their land while smaller ones step down to `xs` (12px); closer in,
+ * allow `2xl` (34px on desktop, `lg` 18px on narrow screens) as a continent fills the viewport.
+ */
+function continentSizeTier(extPx: number, upp: number, narrow: boolean): number {
+  const maxTier = narrow ? 3 : upp > TIER0 ? 4 : 5
+  let tier = extPx >= 420 ? 5 : extPx >= 210 ? 4 : extPx >= 155 ? 3 : extPx >= 105 ? 2 : extPx >= 60 ? 1 : 0
+  if (narrow && upp <= TIER0 && extPx >= 240) tier = 3
+  return Math.min(tier, maxTier)
+}
 /** Sets a region name's letters (one span each) `px` further apart than their tracking. */
 const spreadLetters = (el: HTMLElement, px: number): void => {
   el.style.gap = `${px.toFixed(1)}px`
@@ -658,8 +673,10 @@ interface LabelEntry {
   region?: PlacedRegion
   node?: PlacedCity
   plain?: PlacedPlainFiber
-  /** Measured width and height, unselected and selected. */
+  /** Measured width and height, indexed by variant or size tier. */
   sizes: Array<[number, number] | undefined>
+  /** For continents, measured width of `.cl-name` per size tier so names stay within their land at world zoom. */
+  nameWidths?: Array<number | undefined>
 }
 
 /**
@@ -676,10 +693,8 @@ export class MapPage {
   private readonly canvasHost = document.createElement('main')
   private readonly labelsEl = document.createElement('div')
   private readonly hud: MapHud
+  private readonly keymapHelp: KeymapHelp
   private readonly surface: SelectionSurface
-  private readonly terrainPopover = document.createElement('div')
-  private readonly terrainTimeEl = document.createElement('span')
-  private readonly terrainInputs = new Map<keyof TerrainParams, { input: HTMLInputElement; val: HTMLSpanElement }>()
   private readonly rdBody = document.createElement('div')
   private readonly searchModal = document.createElement('div')
   private readonly searchInput = document.createElement('input')
@@ -728,9 +743,6 @@ export class MapPage {
   private searchOpen = false
   private searchResults: SearchResult[] = []
   private searchIndex = 0
-  private terrainParams: TerrainParams = { ...DEFAULT_TERRAIN_PARAMS }
-  private lastSolveMs = 0
-  private terrainRebuildTimer: number | undefined
 
   // Three.js engine state (created once terrain loads)
   private renderer: THREE.WebGLRenderer | null = null
@@ -858,11 +870,20 @@ export class MapPage {
   constructor(opts: MapPageOptions) {
     this.opts = opts
     this.sunUp.crossVectors(this.sunDir, this.sunRight).normalize()
+    this.keymapHelp = new KeymapHelp(
+      () => 'view',
+      () => !this.disposed && !this.searchOpen,
+      'Map',
+    )
     this.hud = new MapHud({
       onCrumb: depth => this.onCrumb(depth),
       onSearch: () => (this.searchOpen ? this.closeSearch() : this.openSearch(this.searchInput.value)),
       onLighting: mode => this.setMode(mode),
       onNames: show => this.setNames(show),
+      onShortcuts: () => {
+        this.hud.setMenu(false)
+        this.keymapHelp.open()
+      },
       onHold: lens => {
         this.locked = lensKey(this.locked) === lensKey(lens) ? null : lens
         if (this.searchOpen) this.closeSearch()
@@ -897,12 +918,12 @@ export class MapPage {
 
   dispose(): void {
     this.disposed = true
+    this.keymapHelp.dispose()
     this.worlds.dispose()
     this.stopLoop()
     clearTimeout(this.pollTimer)
     clearInterval(this.autoLightTimer)
     clearTimeout(this.toastTimer)
-    clearTimeout(this.terrainRebuildTimer)
     clearTimeout(this.armedDiscard?.timer)
     this.abortController?.abort()
     this.abortController = null
@@ -962,98 +983,6 @@ export class MapPage {
     this.canvasHost.setAttribute('aria-label', 'Interactive fleet archipelago')
     this.labelsEl.className = 'map-labels'
 
-    // Terrain tuning, inside the ⋯ menu
-    this.terrainPopover.className = 'map-terrain-popover'
-    this.terrainPopover.setAttribute('aria-label', 'Terrain parameters')
-
-    const tpHead = document.createElement('div')
-    tpHead.className = 'tp-head'
-    const tpTitle = document.createElement('span')
-    tpTitle.className = 'tp-title'
-    tpTitle.textContent = 'Last solve'
-    this.terrainTimeEl.className = 'tp-time'
-    this.terrainTimeEl.textContent = '—'
-    tpHead.append(tpTitle, this.terrainTimeEl)
-    this.terrainPopover.append(tpHead)
-
-    const sliderSpecs: ReadonlyArray<{
-      key: keyof TerrainParams
-      label: string
-      min: number
-      max: number
-      step: number
-      fmt: (v: number) => string
-    }> = [
-      { key: 'uplift', label: 'Uplift', min: 0.4, max: 1.8, step: 0.05, fmt: v => v.toFixed(2) },
-      { key: 'erosionK', label: 'Erosion', min: 0.3, max: 2.0, step: 0.05, fmt: v => v.toFixed(2) },
-      { key: 'aCrit', label: 'Valleys', min: 4, max: 36, step: 1, fmt: v => String(Math.round(v)) },
-      { key: 'valleySmooth', label: 'Smoothing', min: 0.3, max: 2.2, step: 0.05, fmt: v => v.toFixed(2) },
-      { key: 'crestSharpness', label: 'Crests', min: 0.5, max: 1.0, step: 0.02, fmt: v => v.toFixed(2) },
-      { key: 'lakeLevel', label: 'Lakes', min: 0.0, max: 1.8, step: 0.05, fmt: v => v.toFixed(2) },
-    ]
-    for (const spec of sliderSpecs) {
-      const row = document.createElement('label')
-      row.className = 'tp-row'
-      const top = document.createElement('div')
-      top.className = 'tp-row-top'
-      const nameSpan = document.createElement('span')
-      nameSpan.textContent = spec.label
-      const valSpan = document.createElement('span')
-      valSpan.className = 'tp-val'
-      valSpan.textContent = spec.fmt(this.terrainParams[spec.key])
-      top.append(nameSpan, valSpan)
-
-      const inp = document.createElement('input')
-      inp.type = 'range'
-      inp.min = String(spec.min)
-      inp.max = String(spec.max)
-      inp.step = String(spec.step)
-      inp.value = String(this.terrainParams[spec.key])
-      inp.addEventListener('input', () => {
-        const nextV = Number(inp.value)
-        this.terrainParams = { ...this.terrainParams, [spec.key]: nextV }
-        valSpan.textContent = spec.fmt(nextV)
-        this.scheduleTerrainRebuild(180)
-      })
-      inp.addEventListener('change', () => {
-        const nextV = Number(inp.value)
-        this.terrainParams = { ...this.terrainParams, [spec.key]: nextV }
-        valSpan.textContent = spec.fmt(nextV)
-        this.scheduleTerrainRebuild(0)
-      })
-      row.append(top, inp)
-      this.terrainPopover.append(row)
-      this.terrainInputs.set(spec.key, { input: inp, val: valSpan })
-    }
-
-    const tpFoot = document.createElement('div')
-    tpFoot.className = 'tp-foot'
-    const seedBtn = document.createElement('button')
-    seedBtn.className = 'tp-btn'
-    seedBtn.textContent = 'New seed'
-    seedBtn.onclick = e => {
-      e.stopPropagation()
-      this.terrainParams = { ...this.terrainParams, seed: (this.terrainParams.seed + 1) % 9999 }
-      this.scheduleTerrainRebuild(0)
-    }
-    const resetBtn = document.createElement('button')
-    resetBtn.className = 'tp-btn'
-    resetBtn.textContent = 'Reset'
-    resetBtn.onclick = e => {
-      e.stopPropagation()
-      this.terrainParams = { ...DEFAULT_TERRAIN_PARAMS }
-      for (const spec of sliderSpecs) {
-        const entry = this.terrainInputs.get(spec.key)
-        if (entry) {
-          entry.input.value = String(this.terrainParams[spec.key])
-          entry.val.textContent = spec.fmt(this.terrainParams[spec.key])
-        }
-      }
-      this.scheduleTerrainRebuild(0)
-    }
-    tpFoot.append(seedBtn, resetBtn)
-    this.terrainPopover.append(tpFoot)
-    this.hud.terrainSlot.append(this.terrainPopover)
     this.hud.setLighting(this.lighting)
 
     // Selection: the surface's header and body hold the reader
@@ -1159,21 +1088,6 @@ export class MapPage {
       this.resizeObserver = new ResizeObserver(() => this.onResize())
       this.resizeObserver.observe(this.el)
     }
-  }
-
-  private scheduleTerrainRebuild(delayMs: number): void {
-    clearTimeout(this.terrainRebuildTimer)
-    if (this.structureKey() === this.worldKey) return
-    const run = (): void => {
-      if (this.disposed || !this.bundle || !this.scene || !this.geos || !this.textures) return
-      const worldKey = this.structureKey()
-      if (worldKey !== this.worldKey) this.requestWorld(worldKey)
-    }
-    if (delayMs <= 0) {
-      run()
-      return
-    }
-    this.terrainRebuildTimer = window.setTimeout(run, delayMs)
   }
 
   private setLens(value: LensState | null): void {
@@ -2238,7 +2152,7 @@ export class MapPage {
     if (this.worldBuilding) return
     this.worldBuilding = true
     this.worlds
-      .build({ bundle: this.bundle!, heightMode: this.heightMode, params: this.terrainParams })
+      .build({ bundle: this.bundle!, heightMode: this.heightMode, params: DEFAULT_TERRAIN_PARAMS })
       .then(
         data => {
           this.worldBuilding = false
@@ -2295,7 +2209,7 @@ export class MapPage {
     }, AUTO_LIGHT_MS)
   }
 
-  /** What the world is built from: the loaded bundle, each thread's place in it, the height mode and the terrain's parameters. */
+  /** What the world is built from: the loaded bundle, each thread's place in it, and the height mode. */
   private structureKey(): string {
     const cities = this.bundle!.cities.map(c => [
       c.id,
@@ -2308,7 +2222,7 @@ export class MapPage {
       c.isOrchestrator,
       c.hasTapestry,
     ])
-    return JSON.stringify([this.bundleLoads, this.heightMode, this.terrainParams, cities])
+    return JSON.stringify([this.bundleLoads, this.heightMode, cities])
   }
 
   /** Carries the bundle's thread states (and uids, which polls fill in) onto the standing atlas's fibers; the dress sets their scenery afresh. */
@@ -2370,8 +2284,6 @@ export class MapPage {
     this.worldBox = this.boxOf(atlas.tiles.map(t => ({ x: t.x, y: 0, z: t.z })))
     this.mountainField = data.mountainField
     this.terrainSampler = makeTerrainSampler(data.patches, data.rivers, this.tileMap)
-    this.lastSolveMs = data.solveMs
-    this.terrainTimeEl.textContent = `${Math.round(this.lastSolveMs)} ms`
 
     const sea = new THREE.Mesh(
       new THREE.PlaneGeometry(2400, 2400),
@@ -3409,13 +3321,6 @@ export class MapPage {
       const b = document.createElement('button')
       b.type = 'button'
       b.className = 'continent-label' + (c.shared ? ' shared' : '') + (isIslet ? ' islet' : '')
-      if (c.shared) {
-        const mark = document.createElement('span')
-        mark.className = 'shared-mark'
-        mark.setAttribute('aria-hidden', 'true')
-        mark.textContent = '❖'
-        b.append(mark)
-      }
       const nameEl = document.createElement('span')
       nameEl.className = 'cl-name'
       nameEl.replaceChildren(...[...c.name].map(ch => Object.assign(document.createElement('span'), { textContent: ch === ' ' ? '\u00a0' : ch })))
@@ -3559,7 +3464,10 @@ export class MapPage {
 
   /** Measure labels afresh: their width limits follow the viewport, and their fonts arrive late. */
   private forgetLabelSizes(): void {
-    for (const l of this.labelEls) l.sizes = []
+    for (const l of this.labelEls) {
+      l.sizes = []
+      l.nameWidths = undefined
+    }
     this.plainLabelSizes.clear()
     this.labelsKey = ''
     this.invalidate()
@@ -3689,6 +3597,28 @@ export class MapPage {
     )
   }
 
+  private applyContinentTier(l: LabelEntry, tier: number): void {
+    const name = CONTINENT_SIZE_TIERS[tier]
+    if (name === '2xl') delete l.el.dataset.size
+    else l.el.dataset.size = name
+  }
+
+  private measureContinentTier(l: LabelEntry, tier: number, sel: boolean): [number, number] {
+    const slot = tier * 2 + (sel ? 1 : 0)
+    if (l.sizes[slot]) return l.sizes[slot]!
+    this.applyContinentTier(l, tier)
+    if (l.nameEl) spreadLetters(l.nameEl, CONTINENT_SPREAD[0])
+    l.el.style.display = ''
+    const size: [number, number] = [l.el.offsetWidth, l.el.offsetHeight]
+    if (l.nameEl) {
+      l.nameWidths ??= []
+      l.nameWidths[tier] = l.nameEl.offsetWidth
+    }
+    l.el.style.display = 'none'
+    l.sizes[slot] = size
+    return size
+  }
+
   private measureAreaVariant(l: LabelEntry, variant: 0 | 1 | 2 | 3, maxWidthPx?: number): [number, number] {
     if (l.sizes[variant]) return l.sizes[variant]!
     const wrapped = variant === 2 || variant === 3
@@ -3756,29 +3686,43 @@ export class MapPage {
       for (const { l } of order) l.el.style.display = 'none'
       return
     }
-    const slotOf = (l: LabelEntry, sel: boolean): 0 | 1 =>
-      sel && (l.kind === 'node' || l.kind === 'continent') ? 1 : 0
+    const narrow = width < 900
+    const continentTierOf = (l: LabelEntry): number => {
+      const regExtent = l.region?.extent ?? (l.continent ? l.continent.rc * 1.6 : 0)
+      const extPx = regExtent > 0 ? regExtent / this.view.upp : 0
+      return continentSizeTier(extPx, this.view.upp, narrow)
+    }
+    const slotOf = (l: LabelEntry, sel: boolean, tier = 0): number =>
+      l.kind === 'continent' ? tier * 2 + (sel ? 1 : 0) : sel && l.kind === 'node' ? 1 : 0
     // Batch DOM writes before measuring unmeasured labels so layout flushes at most once.
-    const toMeasure: Array<{ l: LabelEntry; slot: 0 | 1 }> = []
+    const toMeasure: Array<{ l: LabelEntry; slot: number; tier?: number }> = []
     for (const { l, sel, want } of order) {
       l.el.classList.toggle('selected', sel)
       l.el.tabIndex = -1
-      const slot = slotOf(l, sel)
+      const tier = l.kind === 'continent' ? continentTierOf(l) : 0
+      const slot = slotOf(l, sel, tier)
       if (want && !l.sizes[slot]) {
         if (l.kind === 'area') {
           l.el.classList.remove('wrapped', 'compact')
           l.el.style.maxWidth = ''
           if (l.wordEls) spreadAreaWords(l.el, l.wordEls, COUNTRY_SPREAD[0])
-        } else if (l.kind === 'continent' && l.nameEl) {
-          spreadLetters(l.nameEl, CONTINENT_SPREAD[0])
+        } else if (l.kind === 'continent') {
+          this.applyContinentTier(l, tier)
+          if (l.nameEl) spreadLetters(l.nameEl, CONTINENT_SPREAD[0])
         }
         l.el.style.display = ''
-        toMeasure.push({ l, slot })
+        toMeasure.push({ l, slot, tier: l.kind === 'continent' ? tier : undefined })
       } else {
         l.el.style.display = 'none'
       }
     }
-    for (const { l, slot } of toMeasure) l.sizes[slot] = [l.el.offsetWidth, l.el.offsetHeight]
+    for (const { l, slot, tier } of toMeasure) {
+      l.sizes[slot] = [l.el.offsetWidth, l.el.offsetHeight]
+      if (tier !== undefined && l.nameEl) {
+        l.nameWidths ??= []
+        l.nameWidths[tier] = l.nameEl.offsetWidth
+      }
+    }
 
     // Pixel budget for non-selected, non-search names when zoomed in.
     const mapArea = Math.max(1, (bounds.x1 - bounds.x0) * (bounds.y1 - bounds.y0))
@@ -3917,10 +3861,19 @@ export class MapPage {
         continue
       }
 
-      let [w, h] = l.sizes[slotOf(l, sel)]!
+      const regExtent = l.region?.extent ?? (l.continent ? l.continent.rc * 1.6 : 0)
+      const extPx = regExtent > 0 ? regExtent / this.view.upp : 0
+      let contTier = l.kind === 'continent' ? continentTierOf(l) : 0
+      let [w, h] = l.sizes[slotOf(l, sel, contTier)]!
+      if (l.kind === 'continent' && this.view.upp > TIER0 && extPx > 0) {
+        // Keep continent names within their landmass at world zoom.
+        while (contTier > 0 && (l.nameWidths?.[contTier] ?? w) > extPx * 1.3) {
+          contTier--
+          ;[w, h] = this.measureContinentTier(l, contTier, sel)
+        }
+      }
       const spreadTarget = l.kind === 'continent' ? l.nameEl : undefined
       let spread = CONTINENT_SPREAD[0] as number
-      const regExtent = l.region?.extent ?? (l.continent ? l.continent.rc * 1.6 : 0)
       if (spreadTarget && regExtent > 0) {
         // A continent spreads its letters across half its land.
         const gaps = Math.max(0, spreadTarget.childElementCount - 1)
@@ -3963,6 +3916,7 @@ export class MapPage {
       }
       occupied.push(placed)
       this.placedLabels.push({ rect: { x: placed.x0, y: placed.y0, w, h }, item: l })
+      if (l.kind === 'continent') this.applyContinentTier(l, contTier)
       if (spreadTarget) spreadLetters(spreadTarget, spread)
       l.el.style.display = ''
       l.el.tabIndex = 0
@@ -4860,7 +4814,7 @@ export class MapPage {
     if (dismiss) {
       // A tap that only put something away is no first half of a double-tap.
       this.gesture = { ...this.gesture, lastTap: null }
-      if (this.hud.menuOpen) this.hud.setMenu(false, false)
+      if (this.hud.menuOpen) this.hud.setMenu(false)
       else if (this.searchOpen) this.closeSearch()
       else this.surface.setDetent('peek')
       return
@@ -4968,7 +4922,7 @@ export class MapPage {
   }
 
   private readonly onWindowKeydown = (e: KeyboardEvent): void => {
-    if (e.defaultPrevented) return
+    if (e.defaultPrevented || this.keymapHelp.isOpen) return
     const active = document.activeElement
     const typing = Boolean(
       active &&
@@ -4980,7 +4934,7 @@ export class MapPage {
         this.closeSearch()
       } else if (this.hud.menuOpen) {
         e.preventDefault()
-        this.hud.setMenu(false, false)
+        this.hud.setMenu(false)
       } else if (this.pinned) {
         e.preventDefault()
         this.clearPin()
@@ -4998,9 +4952,6 @@ export class MapPage {
     } else if (e.key === 'n' || e.key === 'N') {
       e.preventDefault()
       this.setNames(!this.showNames, true)
-    } else if (e.key === 't' || e.key === 'T') {
-      e.preventDefault()
-      this.hud.setMenu(!this.hud.terrainOpen, true)
     } else if (e.key === '+' || e.key === '=') {
       e.preventDefault()
       this.fly(zoomAbout(this.flight?.to ?? this.view, vp, mid, 0.5, this.uppMax()))
@@ -5261,7 +5212,6 @@ export class MapPage {
       this.pinned ? this.selectionKey(this.pinned) : '',
       this.searchOpen,
       this.hud.menuOpen,
-      this.hud.terrainOpen,
       this.el.dataset.sheet,
       this.surface.cover().bottom,
       this.surface.cover().right,

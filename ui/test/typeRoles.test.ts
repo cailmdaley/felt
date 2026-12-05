@@ -149,12 +149,14 @@ function clean(value: string): string {
 
 interface Decl { prop: Prop; value: string; offset: number; code: boolean }
 
-/** Case variants other than the kicker's, in font-variant(-caps) or as OpenType features. */
-const OFF_CAPS = /(?<![\w-])(small-caps|all-petite-caps|petite-caps|unicase|titling-caps)\b/
+/** Case variants other than all-small-caps and small-caps, in font-variant(-caps) or as OpenType features. */
+const OFF_CAPS = /(?<![\w-])(all-petite-caps|petite-caps|unicase|titling-caps)\b/
 const CAPS_FEATURE = /(?<![\w-])(smcp|c2sc|pcap|c2pc|unic|titl)\b/
+const ALL_SMALL_CAPS = /(?<![\w-])all-small-caps\b/
+const SMALL_CAPS = /(?<![\w-])small-caps\b/
 
 function capsWhy(value: string): string | undefined {
-  if (OFF_CAPS.test(value)) return 'off-system caps: the kicker is all-small-caps'
+  if (OFF_CAPS.test(value)) return 'off-system caps: use all-small-caps or region small-caps'
   return /^[a-z- ]+$/.test(value) ? undefined : 'raw caps'
 }
 
@@ -402,17 +404,24 @@ function violations(file: string, source: string, defined: Set<string>): string[
     }
 
     // The kicker is all-small-caps at its tracking token, never at meta size (its caps render near 8px).
-    // Tracking belongs to the caps: a tracking token only beside all-small-caps, never on mono.
+    // Map place names are small-caps paired with --track-region.
+    // Tracking belongs to the caps: a tracking token only beside those caps, never on mono.
     const families = [...get('family').map(d => d.value), ...fonts.flatMap(f => f.family ? [f.family] : [])]
-    const tracked = get('track').some(d => TRACK.test(d.value))
-    if (tracked && !caps.some(c => /all-small-caps/.test(c))) at(b.offset, `tracking without the kicker's caps: ${b.selector}`)
+    const tracks = get('track').filter(d => TRACK.test(d.value)).map(d => d.value)
+    const tracked = tracks.length > 0
+    const hasAllSmallCaps = caps.some(c => ALL_SMALL_CAPS.test(c))
+    const hasSmallCaps = caps.some(c => SMALL_CAPS.test(c))
+    if (tracked && !hasAllSmallCaps && !hasSmallCaps) at(b.offset, `tracking without the kicker's caps: ${b.selector}`)
     if (tracked && families.some(f => /--font-mono/.test(f))) at(b.offset, `tracking on mono: ${b.selector}`)
-    if (get('track').some(d => d.value === 'var(--track-nav)') && !sizes.includes('var(--type-title)')) at(b.offset, `nav tracking off the nav size: ${b.selector}`)
+    if (tracks.includes('var(--track-nav)') && !sizes.includes('var(--type-title)')) at(b.offset, `nav tracking off the nav size: ${b.selector}`)
     // The cascade can split a kicker across rules: meta size on a selector some other rule here sets as a kicker.
     if (sizes.includes('var(--type-meta)') && kickers.has(b.selector)) at(b.offset, `kicker at meta size: ${b.selector}`)
-    if (caps.some(c => /all-small-caps/.test(c))) {
-      if (!get('track').some(d => TRACK.test(d.value))) at(b.offset, `kicker without its tracking token: ${b.selector}`)
+    if (hasAllSmallCaps) {
+      if (!tracked) at(b.offset, `kicker without its tracking token: ${b.selector}`)
       if (sizes.includes('var(--type-meta)')) at(b.offset, `kicker at meta size: ${b.selector}`)
+    }
+    if (hasSmallCaps && !tracks.includes('var(--track-region)')) {
+      at(b.offset, `small-caps outside the region role (--track-region): ${b.selector}`)
     }
   }
   return found
@@ -530,10 +539,11 @@ const MUST_PASS: [string, string][] = [
   ['x.css', '.ws-rail-chevron::before { font-size: var(--glyph-small); }'],
   ['x.css', '.decoration::before, .decoration::after { font-size: var(--glyph-small); }'],
   ['x.css', '.ok { font-size: var(--type-title); font-variant-caps: all-small-caps; letter-spacing: var(--track-nav); }'],
+  ['x.css', '.ok { font-size: var(--type-title); font-variant-caps: small-caps; letter-spacing: var(--track-region); }'],
 ]
 
 const PROBE_TOKENS = new Set(['--type-row', '--type-label', '--type-note', '--type-meta', '--type-prose', '--leading-ui', '--leading-prose',
-  '--font-serif', '--font-mono', '--glyph-small', '--glyph-initial', '--track-kicker', '--track-nav', '--type-title'])
+  '--font-serif', '--font-mono', '--glyph-small', '--glyph-initial', '--track-kicker', '--track-nav', '--track-region', '--type-title'])
 it.each(MUST_FAIL)('the type scan rejects off-system form #%#', (file, source) => {
   expect(violations(file, source, PROBE_TOKENS), `${file}: ${source}`).not.toEqual([])
 })

@@ -35,7 +35,7 @@
  * relative one "4m ago"; both are set as mono meta.
  *
  * Case and tracking. Text is set in the case it was written; text-transform is
- * never used. There are two label treatments, both all-small-caps:
+ * never used. There are three label treatments:
  *
  *   kicker   all-small-caps, --track-kicker. Section and group heads,
  *            eyebrows ("Waiting on you"), rail groups, settings group heads, a
@@ -45,15 +45,17 @@
  *   nav      all-small-caps, --track-nav, at --type-title: the view tabs
  *            (Desk, Channels), whose small caps then stand as tall as
  *            capitals at label size.
- *   region   all-small-caps, --track-region, at --type-title: a region's
- *            name on the Fleet Map, set one letter to a span so the map's
- *            placer can open the gaps between them across the land they name.
+ *   region   small-caps, --track-region: a place's name on the Fleet Map
+ *            (continents, countries, counties), set in natural mixed case with
+ *            true small caps and one letter to a span so the map's placer can
+ *            open the gaps between them across the land they name.
  *
- * Caps come only from font-variant-caps: all-small-caps. Other caps variants
- * (small-caps, petite-caps, unicase) and the OpenType caps features (smcp,
- * c2sc, pcap, unic) are never set. A tracking token sits only beside those
- * caps; everything else is untracked (letter-spacing 0, or nothing). Mono is
- * never tracked: its advance is already even.
+ * Caps come only from font-variant-caps: all-small-caps (for kickers and nav)
+ * or font-variant-caps: small-caps (paired with --track-region for map place
+ * names). Other caps variants (petite-caps, unicase) and the OpenType caps
+ * features (smcp, c2sc, pcap, unic) are never set. A tracking token sits only
+ * beside those caps; everything else is untracked (letter-spacing 0, or
+ * nothing). Mono is never tracked: its advance is already even.
  *
  * Glyph tokens size marks drawn from a font (a cross, a dropcap, a chevron),
  * never text.
@@ -103,7 +105,7 @@
   /* Tracking, the third half of a label role (see Case and tracking above). */
   --track-kicker: 0.06em;
   --track-nav: 0.1em;
-  --track-region: 0.12em;
+  --track-region: 0.06em;
 
   /* Leading, the other half of each role. Prose reads at --leading-prose; a
      line of chrome (a row, a label, a note) at --leading-ui; titles and lines

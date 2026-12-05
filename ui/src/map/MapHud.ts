@@ -1,9 +1,8 @@
 // The Fleet Map's chrome: a breadcrumb naming the place at the centre of the
-// map, Search, a ⋯ popover (lighting, hosts, terrain tuning), and the lens
+// map, Search, a ⋯ popover (lighting, labels, hosts, shortcuts), and the lens
 // toolbar along the bottom. The page owns the state; the HUD draws it and
 // reports interactions.
 
-import '@ui-sdk/web/collapsible'
 import '@ui-sdk/web/popover'
 import '@ui-sdk/web/segmented-control'
 import '@ui-sdk/web/toggle'
@@ -18,11 +17,13 @@ export interface HudHooks {
   onLighting(mode: LightingMode): void
   /** Show or hide region and fiber names on the map. */
   onNames(show: boolean): void
+  /** Open the keyboard shortcuts guide. */
+  onShortcuts(): void
   /** A lens chip or host was tapped: hold it, or let it go when it was held. */
   onHold(lens: LensState): void
   /** A hover or focus previews a lens; null ends the preview. */
   onPreview(lens: LensState | null): void
-  /** The ⋯ popover or its terrain panel opened or closed. */
+  /** The ⋯ popover opened or closed. */
   onMenuChange(): void
 }
 
@@ -58,8 +59,6 @@ export class MapHud {
   readonly chips = document.createElement('ui-toolbar')
   /** The ⋯ options popover content, for label avoidance measurement. */
   readonly menu = document.createElement('ui-popover-content')
-  /** Where the page puts its terrain tuning panel. */
-  readonly terrainSlot = document.createElement('ui-collapsible-panel')
   private readonly crumbs = document.createElement('div')
   private readonly searchBtn = document.createElement('button')
   private readonly popover = document.createElement('ui-popover')
@@ -69,8 +68,7 @@ export class MapHud {
   private readonly namesBtn = document.createElement('button')
   private readonly hostsSection = document.createElement('section')
   private readonly hostList = document.createElement('div')
-  private readonly terrainCollapsible = document.createElement('ui-collapsible')
-  private readonly terrainToggle = document.createElement('button')
+  private readonly shortcutsBtn = document.createElement('button')
   private readonly chipToggles = new Map<string, LensEntry>()
   private readonly hostToggles = new Map<string, LensEntry>()
   private readonly hooks: HudHooks
@@ -120,7 +118,7 @@ export class MapHud {
     menuTipContent.setAttribute('side', 'bottom')
     menuTipContent.setAttribute('align', 'end')
     menuTipContent.setAttribute('side-offset', '8')
-    menuTipContent.textContent = 'Lighting, names, hosts and terrain'
+    menuTipContent.textContent = 'Lighting, names, hosts and shortcuts'
     menuTip.append(menuTipTrigger, menuTipContent)
 
     this.menu.className = 'map-menu'
@@ -146,15 +144,9 @@ export class MapHud {
     return this.popover.open
   }
 
-  get terrainOpen(): boolean {
-    return this.menuOpen && this.terrainCollapsible.open
-  }
-
-  setMenu(open: boolean, terrain: boolean): void {
+  setMenu(open: boolean): void {
     const wasOpen = this.menuOpen
-    const wasTerrain = this.terrainOpen
     if (open) {
-      if (terrain) this.terrainCollapsible.open = true
       if (!wasOpen) {
         if (this.popover.isConnected) {
           this.menuBtn.focus({ preventScroll: true })
@@ -167,7 +159,7 @@ export class MapHud {
       if (this.popover.isConnected) this.popover.api.close()
       else this.popover.open = false
     }
-    if (this.menuOpen !== wasOpen || this.terrainOpen !== wasTerrain) this.hooks.onMenuChange()
+    if (this.menuOpen !== wasOpen) this.hooks.onMenuChange()
   }
 
   setSearchOpen(open: boolean): void {
@@ -366,21 +358,21 @@ export class MapHud {
     this.hostList.className = 'map-host-list'
     this.hostsSection.append(hostsTitle, this.hostList)
 
-    const terrain = document.createElement('section')
-    terrain.className = 'map-menu-section'
-    this.terrainCollapsible.className = 'map-terrain-collapsible'
-    this.terrainToggle.type = 'button'
-    this.terrainToggle.className = 'map-disclosure'
-    this.terrainToggle.textContent = 'Terrain tuning'
-    this.terrainToggle.title = 'Terrain tuning (T)'
-    const terrainTrigger = document.createElement('ui-collapsible-trigger')
-    terrainTrigger.append(this.terrainToggle)
-    this.terrainSlot.className = 'map-terrain-slot'
-    this.terrainSlot.hidden = true
-    this.terrainCollapsible.append(terrainTrigger, this.terrainSlot)
-    this.terrainCollapsible.addEventListener('openchange', () => this.hooks.onMenuChange())
-    terrain.append(this.terrainCollapsible)
+    const shortcuts = document.createElement('section')
+    shortcuts.className = 'map-menu-section map-menu-footer'
+    this.shortcutsBtn.type = 'button'
+    this.shortcutsBtn.className = 'map-host map-shortcuts-btn'
+    this.shortcutsBtn.title = 'Keyboard shortcuts (?)'
+    const shortcutsLabel = document.createElement('span')
+    shortcutsLabel.className = 'map-host-name'
+    shortcutsLabel.textContent = 'Keyboard shortcuts'
+    const shortcutsKbd = document.createElement('kbd')
+    shortcutsKbd.className = 'map-kbd'
+    shortcutsKbd.textContent = '?'
+    this.shortcutsBtn.append(shortcutsLabel, shortcutsKbd)
+    this.shortcutsBtn.onclick = () => this.hooks.onShortcuts()
+    shortcuts.append(this.shortcutsBtn)
 
-    this.menu.append(light, labels, this.hostsSection, terrain)
+    this.menu.append(light, labels, this.hostsSection, shortcuts)
   }
 }

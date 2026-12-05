@@ -193,4 +193,13 @@ export const helpSections: readonly HelpSection[] = [
     row(['⌥↑', '⌥↓'], 'Move the channel in the rail', []),
     row(['Menu', '⇧F10'], 'The channel\'s menu: hide, pin, move to the bottom; a long press on a phone', []),
   ] },
+  { title: 'Map', note: 'On the Fleet Map (/map). Click or tap land to select; double-click or scroll to zoom.', rows: [
+    row(['N'], 'Show or hide place names', []),
+    row(['/'], 'Search continents, districts and threads', []),
+    row(['←', '→', '↑', '↓'], 'Pan the map', []),
+    row(['+', '-'], 'Zoom in / out', []),
+    row(['0'], 'Fit the whole world', []),
+    row(['Esc'], 'Close search, options or selection', []),
+    row(['?'], 'This guide', []),
+  ] },
 ]

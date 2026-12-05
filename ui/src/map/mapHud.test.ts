@@ -18,6 +18,7 @@ describe('MapHud UI SDK controls', () => {
     const onSearch = vi.fn()
     const onLighting = vi.fn()
     const onNames = vi.fn()
+    const onShortcuts = vi.fn()
     let held: LensState | null = null
     const onHold = vi.fn((lens: LensState) => {
       held = lensKey(held) === lensKey(lens) ? null : lens
@@ -25,7 +26,7 @@ describe('MapHud UI SDK controls', () => {
     })
     const onPreview = vi.fn()
     const onMenuChange = vi.fn()
-    const hud = new MapHud({ onCrumb, onSearch, onLighting, onNames, onHold, onPreview, onMenuChange })
+    const hud = new MapHud({ onCrumb, onSearch, onLighting, onNames, onShortcuts, onHold, onPreview, onMenuChange })
     hud.setLighting('auto')
     hud.setChips({ ask: 3, review: 7 }, true)
     hud.setHosts(['basalt', 'kelvin'], () => '#888')
@@ -33,7 +34,7 @@ describe('MapHud UI SDK controls', () => {
     root.className = 'pg-map'
     root.append(hud.top, hud.chips)
     document.body.append(root)
-    return { hud, root, onLighting, onNames, onHold, onMenuChange, getHeld: () => held }
+    return { hud, root, onLighting, onNames, onShortcuts, onHold, onMenuChange, getHeld: () => held }
   }
 
   it('opens the options popover from its button, moves lighting with arrow keys, and returns focus on Escape', async () => {
@@ -76,26 +77,26 @@ describe('MapHud UI SDK controls', () => {
     expect(document.activeElement).toBe(opener)
   })
 
-  it('expands terrain tuning inside the popover and keeps Search and options tooltips wired', async () => {
-    const { hud, root } = mountHud()
+  it('keeps Search and options tooltips wired, omits terrain tuning, and triggers keyboard shortcuts from the menu', async () => {
+    const { hud, root, onShortcuts } = mountHud()
     await settle()
 
     const tips = [...root.querySelectorAll('[role="tooltip"]')].map(el => el.textContent)
     expect(tips).toContain('Search continents, districts and threads (/)')
-    expect(tips).toContain('Lighting, names, hosts and terrain')
+    expect(tips).toContain('Lighting, names, hosts and shortcuts')
+    expect(root.querySelector('.map-disclosure')).toBeNull()
+    expect(root.querySelector('ui-collapsible')).toBeNull()
 
-    hud.setMenu(true, true)
+    hud.setMenu(true)
     await settle()
     expect(hud.menuOpen).toBe(true)
-    expect(hud.terrainOpen).toBe(true)
-    expect(hud.terrainSlot.hidden).toBe(false)
 
-    const toggle = root.querySelector<HTMLButtonElement>('.map-disclosure')!
-    expect(toggle.getAttribute('aria-expanded')).toBe('true')
-    toggle.click()
-    await settle()
-    expect(hud.terrainOpen).toBe(false)
-    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    const shortcutsBtn = root.querySelector<HTMLButtonElement>('.map-shortcuts-btn')!
+    expect(shortcutsBtn).toBeTruthy()
+    expect(shortcutsBtn.textContent).toContain('Keyboard shortcuts')
+    expect(shortcutsBtn.querySelector('kbd')?.textContent).toBe('?')
+    shortcutsBtn.click()
+    expect(onShortcuts).toHaveBeenCalledTimes(1)
   })
 
   it('drives lens chips through an SDK toolbar of toggle buttons and syncs host toggles', async () => {

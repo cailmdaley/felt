@@ -38,6 +38,8 @@ describe('shared keyboard table', () => {
   it('describes the constitution view\'s navigation and conversation keys', () => {
     const page = helpSections.find(section => section.title === "A constitution's view")!
     expect(page.rows.map(row => row.keys)).toEqual([['j', 'k', '↓', '↑'], ['Enter', 'l'], ['l'], ['h'], ['c']])
+    const map = helpSections.find(section => section.title === 'Map')!
+    expect(map.rows.map(row => row.keys)).toEqual([['N'], ['/'], ['←', '→', '↑', '↓'], ['+', '-'], ['0'], ['Esc'], ['?']])
   })
   it('routes 1·2 to the same view intents on every surface, without forwarding them into documents', () => {
     const intents = ['desk', 'channels'] as const

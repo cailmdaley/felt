@@ -1769,7 +1769,7 @@ describe('the map page', () => {
     page.dispose()
 
     expect(capturedSignal!.aborted).toBe(true)
-    expect(removeDoc.mock.calls.map(c => c[0])).toEqual(expect.arrayContaining(['click', 'visibilitychange']))
+    expect(removeDoc.mock.calls.map(c => c[0])).toEqual(expect.arrayContaining(['visibilitychange']))
     expect(removeWin.mock.calls.map(c => c[0])).toEqual(expect.arrayContaining(['resize', 'keydown']))
     expect(document.documentElement.classList.contains('map-page')).toBe(false)
   })

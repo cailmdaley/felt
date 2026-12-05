@@ -26,7 +26,7 @@ The board owns actions, presentation, the gestures that ask for a popup, and its
 | The console above a phone's on-screen keyboard | `board/workspace/Dock.ts` | core `bindAvoidKeyboard` |
 | Form dialog, parent picker, tag chips | `forms/AppDialog.tsx`, `forms/StashForm.tsx` | `@ui-sdk/react` dialog, autocomplete, combobox |
 | The primitives' action menu, lifecycle verbs and composer modes | `sdk/primitives/actionMenu.ts`, `lifecycleBar.ts`, `composer.ts` | `@ui-sdk/web/menu`, `toolbar`, `segmented-control` |
-| Fleet Map options popover (lighting, hosts, terrain) and terrain tuning disclosure | `map/MapHud.ts` | `@ui-sdk/web/popover`, `collapsible` |
+| Fleet Map options popover (lighting, labels, hosts, shortcuts) | `map/MapHud.ts` | `@ui-sdk/web/popover` |
 | Fleet Map Lighting mode | `map/MapHud.ts` | `@ui-sdk/web/segmented-control` |
 | Fleet Map lens bar and host toggles | `map/MapHud.ts` | `@ui-sdk/web/toolbar`, `toggle` |
 | Fleet Map Search and options button tooltips | `map/MapHud.ts` | `@ui-sdk/web/tooltip` |
