@@ -12,6 +12,6 @@ export interface GoAnswer { went: boolean; place: string }
  * routes to the fiber's owner. It shows the fiber's live worker in the Mac's
  * Rex app and starts nothing.
  */
-export function go(base: string, fiber: { uid: string; host: string }): Promise<GoAnswer> {
-  return postDaemonJson<GoAnswer>(base, '/api/v1/go', { fiber_id: fiber.uid, origin: fiber.host }, 'Go failed')
+export function go(base: string, fiber: { uid: string; host: string }, liveOnly = false): Promise<GoAnswer> {
+  return postDaemonJson<GoAnswer>(base, '/api/v1/go', { fiber_id: fiber.uid, origin: fiber.host, ...(liveOnly ? { live_only: true } : {}) }, 'Go failed')
 }

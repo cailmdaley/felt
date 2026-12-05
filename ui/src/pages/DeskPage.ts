@@ -216,7 +216,7 @@ export class DeskPage {
   private pick(card: KanbanCard, event?: MouseEvent): void {
     const fiber = owned(card)
     if (!this.opts.route.inRex || event?.altKey || !hasLiveWorker(card) || card.terminalBackend !== 'rex') { this.open(fiber); return }
-    go(this.opts.base, fiber).then(
+    go(this.opts.base, fiber, true).then(
       answer => { if (!answer.went) this.open(fiber) },
       (error: unknown) => this.say(error instanceof Error ? error.message : String(error)),
     )

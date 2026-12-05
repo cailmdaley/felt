@@ -7,6 +7,8 @@ defmodule ShuttleWeb.GoController do
   view-only Rex place (including resting, draft, tempered, or discarded fibers
   when pages are enabled), or `"none"` when pages are disabled and no worker is
   live; `went: false` with `"live"` or `"view"` means Rex could not show it.
+  With `live_only: true`, selects an existing Rex worker window and creates none;
+  a fiber without a live worker answers `went: false, place: "none"`.
   400 for a missing `fiber_id` or an unknown origin, 404 for an unknown fiber,
   502 when Rex or the owner cannot be reached. An owner's refusal is relayed
   verbatim.
@@ -38,7 +40,10 @@ defmodule ShuttleWeb.GoController do
 
   def create(conn, %{"fiber_id" => fiber_id} = params)
       when is_binary(fiber_id) and fiber_id != "" do
-    case Shuttle.Go.go(fiber_id, params["origin"], forwarded: params["forwarded"] == true) do
+    case Shuttle.Go.go(fiber_id, params["origin"],
+           forwarded: params["forwarded"] == true,
+           live_only: params["live_only"] == true
+         ) do
       {:ok, answer} ->
         json(conn, answer)
 

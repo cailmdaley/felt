@@ -9,7 +9,8 @@ defmodule Shuttle.Go do
   selected in the macOS app client attached to that server, and in no other
   client; the daemon the human asked then brings the Rex app forward. A fiber
   without a live worker (including resting, draft, tempered, or discarded
-  fibers) opens a view-only Rex place when pages are enabled. A tmux worker
+  fibers) opens a view-only Rex place when pages are enabled, unless `live_only`
+  requests an existing Rex worker window without creating one. A tmux worker
   opens as the `/attach` viewer (`Shuttle.Opener.open/2`) on the daemon the
   human asked: an owner reached by a forward answers its session name instead,
   since only the asking daemon holds the display.
@@ -39,7 +40,8 @@ defmodule Shuttle.Go do
   Go to `fiber_id`, owned by `origin`. With `forwarded: true` (an owner's leg
   of a hub's request) it selects without bringing the app forward and leaves a
   tmux worker's display to the hub. With `activate: false` it selects the tab
-  quietly without bringing Rex forward.
+  quietly without bringing Rex forward. With `live_only: true` it selects only
+  an existing Rex worker window, creating no window or viewer.
 
   `{:ok, answer}`, `{:forwarded, status, body}` for an owner's refusal relayed
   verbatim, or `{:error, reason}` (`http_error/1`).
@@ -49,11 +51,12 @@ defmodule Shuttle.Go do
   def go(fiber_id, origin, opts \\ []) do
     forwarded? = Keyword.get(opts, :forwarded, false)
     activate? = Keyword.get(opts, :activate, true) and not forwarded?
+    live_only? = Keyword.get(opts, :live_only, false)
 
     case OriginRouter.route(origin) do
       {:error, _} = error -> error
-      :local -> here(fiber_id, not forwarded?, activate?)
-      {:remote, %Remote{} = remote} -> there(remote, fiber_id, activate?)
+      :local -> here(fiber_id, not forwarded?, activate?, live_only?)
+      {:remote, %Remote{} = remote} -> there(remote, fiber_id, activate?, live_only?)
     end
   end
 
@@ -89,11 +92,12 @@ defmodule Shuttle.Go do
   def http_error(reason) when is_binary(reason), do: {502, reason}
   def http_error(reason), do: {502, inspect(reason)}
 
-  defp here(fiber_id, display?, activate?) do
+  defp here(fiber_id, display?, activate?, live_only?) do
     with {:ok, fiber} <- fiber(fiber_id) do
       case Poller.live_worker(fiber["uid"] || fiber_id) do
+        nil when live_only? -> {:ok, @none}
         nil -> show_place(fiber, activate?)
-        worker -> show(worker.session, display?, activate?)
+        worker -> show(worker.session, display?, activate?, live_only?)
       end
     end
   end
@@ -120,15 +124,21 @@ defmodule Shuttle.Go do
     end
   end
 
-  defp show(name, display?, activate?) do
+  defp show(name, display?, activate?, live_only?) do
     runner = runner()
 
     case Terminal.locate_target(runner, name) do
+      {Rex, %{"window_id" => wid} = binding} when live_only? and is_binary(wid) ->
+        select(runner, binding, activate?)
+
+      {Rex, _binding} when live_only? ->
+        {:ok, @unshown}
+
       {Rex, binding} ->
-        with {:ok, moved} <- Rex.select_binding(runner, binding, mac_only: true),
-             :ok <- if(moved and activate?, do: Rex.activate_app(runner), else: :ok) do
-          {:ok, if(moved, do: @live, else: @unshown)}
-        end
+        select(runner, binding, activate?)
+
+      {Terminal.Tmux, _} when live_only? ->
+        {:ok, @unshown}
 
       {Terminal.Tmux, _} when display? ->
         opened(opener().open(name, nil))
@@ -141,8 +151,18 @@ defmodule Shuttle.Go do
     end
   end
 
-  defp there(remote, fiber_id, activate?) do
-    case OriginRouter.forward(remote, "/api/v1/go", %{"fiber_id" => fiber_id, "forwarded" => true}) do
+  defp select(runner, binding, activate?) do
+    with {:ok, moved} <- Rex.select_binding(runner, binding, mac_only: true),
+         :ok <- if(moved and activate?, do: Rex.activate_app(runner), else: :ok) do
+      {:ok, if(moved, do: @live, else: @unshown)}
+    end
+  end
+
+  defp there(remote, fiber_id, activate?, live_only?) do
+    body = %{"fiber_id" => fiber_id, "forwarded" => true}
+    body = if live_only?, do: Map.put(body, "live_only", true), else: body
+
+    case OriginRouter.forward(remote, "/api/v1/go", body) do
       {:forwarded, 200, body} ->
         case Jason.decode(body) do
           {:ok, %{"went" => true} = reply} ->
@@ -151,7 +171,7 @@ defmodule Shuttle.Go do
             with :ok <- if(activate?, do: Rex.activate_app(runner()), else: :ok),
                  do: {:ok, %{went: true, place: place}}
 
-          {:ok, %{"tmux_session" => name}} when is_binary(name) ->
+          {:ok, %{"tmux_session" => name}} when is_binary(name) and not live_only? ->
             opened(opener().open(name, remote.name))
 
           {:ok, %{"went" => false, "place" => place}} when place in ["live", "view", "none"] ->

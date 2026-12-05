@@ -1226,6 +1226,7 @@ describe('the desk page', () => {
   const now = Date.now()
   let requests: Array<{ url: string; method: string; body?: string; headers: Headers }>
   let goAnswer: { went: boolean; place: string }
+  let example: ReturnType<typeof workspaceExample>
   let paletteItems: Array<{ id: string; kind: string; title: string; subtitle?: string | null; detail?: string | null; fiber_id?: string | null; origin?: string | null }>
   let captureStatus: number
   let feeds: PageFeed[]
@@ -1234,9 +1235,8 @@ describe('the desk page', () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     vi.setSystemTime(now)
-    const example = workspaceExample(now)
+    example = workspaceExample(now)
     addThreadFixtures(example, now)
-    const composite = servedFeed(example.feed, now)
     requests = []
     feeds = []
     pages = []
@@ -1255,7 +1255,7 @@ describe('the desk page', () => {
       requests.push({ url, method, body: init.body as string | undefined, headers })
       const json = (body: unknown, extra: Record<string, string> = {}): Response =>
         new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json', ...extra } })
-      if (url.startsWith('/api/v1/fibers/composite')) return json(composite, { ETag: '"d1"' })
+      if (url.startsWith('/api/v1/fibers/composite')) return json(servedFeed(example.feed, now), { ETag: '"d1"' })
       if (url.startsWith('/api/v1/board/family')) return json({ records: [], waiting: {}, reach_ms: 14 * 86_400_000 })
       if (url.startsWith('/api/v1/channels/dismissed')) return json({ dismissed: [], reach_ms: 14 * 86_400_000 })
       if (url === '/api/v1/palette' && method === 'GET') return json({ focused: null, default_project_dir: '/stores/loom', items: paletteItems })
@@ -1337,6 +1337,25 @@ describe('the desk page', () => {
     // Neither Rex nor a session moved: nothing was written, and no page was left.
     expect(posts()).toStrictEqual([])
     expect(navigate).not.toHaveBeenCalled()
+  })
+
+  it('a Rex card selects only an existing window, opening the split when the worker is gone', async () => {
+    const analysis = example.feed.fibers.find(row => (row.fiber as { uid?: string }).uid === 'thread-analysis')!
+    analysis.runtime = { ...analysis.runtime as Record<string, unknown>, terminal: 'rex' }
+    const { page } = await openDesk('?in=rex')
+    const click = async (): Promise<void> => {
+      page.el.querySelector<HTMLElement>('.kbn-family-line[data-card-uid="thread-analysis"]')!.click()
+      for (let i = 0; i < 4; i++) await settle()
+    }
+    await click()
+    expect(beside(page).f).toBeNull()
+    goAnswer = { went: false, place: 'none' }
+    await click()
+    expect(posts().map(each => [each.url, JSON.parse(each.body!)])).toStrictEqual([
+      ['/api/v1/go', { fiber_id: 'thread-analysis', origin: WORKSPACE_HOST, live_only: true }],
+      ['/api/v1/go', { fiber_id: 'thread-analysis', origin: WORKSPACE_HOST, live_only: true }],
+    ])
+    expect(beside(page)).toMatchObject({ f: `thread-analysis@${WORKSPACE_HOST}`, thread: 'analysis' })
   })
 
   it('Escape, the browser\'s back and the thread\'s ← Desk return to the whole Desk, the card last read selected', async () => {

@@ -187,6 +187,67 @@ defmodule ShuttleWeb.GoControllerTest do
     refute_received {:opened, _, _}
   end
 
+  test "live-only go selects an existing Rex worker but creates no place or tmux viewer", %{
+    tmp_dir: dir
+  } do
+    host = Path.join(dir, "host.json")
+    File.write!(host, ~s({"pages":{"enabled":true,"base":"http://hub.test:4000"}}))
+    Env.put_env("SHUTTLE_HOST_CONFIG_FILE", host)
+
+    assert %{"went" => false, "place" => "none"} =
+             go(%{fiber_id: uid("quiet"), live_only: true}) |> json_response(200)
+
+    assert requests("client.perform") == []
+    refute Enum.any?(FakeRex.calls(), fn {_, argv, _} -> "session.create" in argv end)
+    refute activated?()
+
+    assert :ok = Rex.launch(FakeRex, @name, "/tmp", "worker.sh", [])
+
+    assert %{"went" => true, "place" => "live"} =
+             go(%{fiber_id: uid("live"), live_only: true}) |> json_response(200)
+
+    assert [_] = requests("client.perform")
+
+    FakeRex.reply("tmux", {"", 0})
+
+    assert %{"went" => false, "place" => "live"} =
+             go(%{fiber_id: uid("standing"), live_only: true}) |> json_response(200)
+
+    refute_received {:opened, _, _}
+  end
+
+  test "live-only go leaves a hidden Rex worker hidden" do
+    assert :ok = Rex.launch(FakeRex, @name, "/tmp", "worker.sh", [])
+
+    assert {:ok, %{"bindings" => %{@name => %{"session_id" => sid, "block_id" => bid}}}} =
+             Shuttle.Terminal.RexBindings.read()
+
+    assert {:ok, _} =
+             Shuttle.Rex.call(FakeRex, "session.detach_block", %{"block_id" => bid}, session: sid)
+
+    before = length(FakeRex.calls())
+
+    assert %{"went" => false, "place" => "live"} =
+             go(%{fiber_id: uid("live"), live_only: true}) |> json_response(200)
+
+    after_calls = Enum.drop(FakeRex.calls(), before)
+    refute Enum.any?(after_calls, fn {_, args, _} -> "session.new_window" in args end)
+    refute activated?()
+  end
+
+  test "live-only go forwards the restriction to the owner" do
+    Env.put_app_env(:forward_response, {:ok, 200, ~s({"went":false,"place":"none"})})
+
+    assert %{"went" => false, "place" => "none"} =
+             go(%{fiber_id: "far", origin: "remote-a", live_only: true}) |> json_response(200)
+
+    assert_received {:forward, "http://worker.example.test:4000/api/v1/go",
+                     %{"fiber_id" => "far", "forwarded" => true, "live_only" => true}}
+
+    refute activated?()
+    refute_received {:opened, _, _}
+  end
+
   test "a tmux worker opens as the /attach viewer here, and is named to the hub from an owner's leg" do
     FakeRex.reply("tmux", {"", 0})
 
@@ -373,17 +434,24 @@ defmodule ShuttleWeb.GoControllerTest do
 
     # Closing Fleet Map and reconciling records it closed; target: "desk" leaves it closed,
     # while target: "map" explicitly reopens and selects it.
-    assert {:ok, _} = Shuttle.Rex.call(FakeRex, "block.close", %{"block_id" => map_bid}, session: sid)
+    assert {:ok, _} =
+             Shuttle.Rex.call(FakeRex, "block.close", %{"block_id" => map_bid}, session: sid)
+
     assert :ok = Shuttle.Terminal.RexLayout.reconcile(FakeRex, fibers: [])
-    assert {:ok, %{"map" => %{"session_id" => ^sid} = closed}} = Shuttle.Terminal.RexBindings.read()
+
+    assert {:ok, %{"map" => %{"session_id" => ^sid} = closed}} =
+             Shuttle.Terminal.RexBindings.read()
+
     refute Map.has_key?(closed, "window_id")
 
     assert %{"went" => true, "place" => "desk"} = go(%{target: "desk"}) |> json_response(200)
     assert {:ok, %{"map" => ^closed}} = Shuttle.Terminal.RexBindings.read()
 
     assert %{"went" => true, "place" => "map"} = go(%{target: "map"}) |> json_response(200)
+
     assert {:ok, %{"map" => %{"session_id" => ^sid, "window_id" => new_map_wid} = reopened}} =
              Shuttle.Terminal.RexBindings.read()
+
     refute new_map_wid == map_wid
     assert is_binary(reopened["page_block_id"])
 
