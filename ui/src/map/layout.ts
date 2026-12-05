@@ -113,21 +113,31 @@ export function disk(radius: number): Axial[] {
 }
 
 const ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
-export function birth(node: { uid?: string; id?: string; createdAt?: string }): number {
-  const uid = node.uid || node.id || ''
-  if (/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/i.test(uid)) {
-    let n = 0
-    for (const c of uid.slice(0, 10).toUpperCase()) n = n * 32 + ALPHABET.indexOf(c)
-    return n
-  }
-  const parsed = Date.parse(node.createdAt || '')
-  return Number.isFinite(parsed) ? parsed : -62135596800000
+const ULID_RE = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/i
+
+function ulidMs(uid: string | undefined): number {
+  if (!uid || !ULID_RE.test(uid)) return Infinity
+  let n = 0
+  const prefix = uid.slice(0, 10).toUpperCase()
+  for (let i = 0; i < 10; i++) n = n * 32 + ALPHABET.indexOf(prefix[i])
+  return n
 }
+
+export function birth(node: { uid?: string; id?: string; createdAt?: string; bornAt?: string }): number {
+  const iso = node.bornAt || node.createdAt
+  if (iso && !iso.startsWith('0001')) {
+    const parsed = Date.parse(iso)
+    if (Number.isFinite(parsed)) return parsed
+  }
+  return ulidMs(node.uid || node.id)
+}
+
+const cmpNum = (a: number, b: number): number => (a < b ? -1 : a > b ? 1 : 0)
 
 function sortEldest<T extends { uid?: string; id: string; createdAt?: string }>(items: readonly T[]): T[] {
   if (items.length <= 1) return items.slice()
   const keyed = items.map(item => ({ item, b: birth(item), k: String(item.uid || item.id) }))
-  keyed.sort((a, b) => a.b - b.b || a.k.localeCompare(b.k))
+  keyed.sort((a, b) => cmpNum(a.b, b.b) || a.k.localeCompare(b.k))
   return keyed.map(x => x.item)
 }
 const add = (a: Axial, b: Axial): Axial => ({ q: a.q + b.q, r: a.r + b.r })
@@ -251,7 +261,7 @@ function placeProjects(projects: WorkingContinent[], links: GraphLink[]): Axial[
   }
   const seed = new Map<string, WorldXZ>()
   let elders = 0
-  for (const c of [...projects].sort((a, b) => bornAt(a.bornAt) - bornAt(b.bornAt) || cmp(a.uid || a.id, b.uid || b.id))) {
+  for (const c of [...projects].sort((a, b) => cmpNum(birth(a), birth(b)) || cmp(a.uid || a.id, b.uid || b.id))) {
     const r = SEED_STEP * Math.sqrt(elders + c.total / 2)
     const a = 2 * Math.PI * hashUid(`continent:${c.uid || c.id}`)
     seed.set(c.id, { x: Math.cos(a) * r, z: Math.sin(a) * r })
@@ -472,11 +482,6 @@ export interface ContinentShape {
   sites: Map<string, WorldXZ>
 }
 
-const bornAt = (iso: string | undefined): number => {
-  const t = Date.parse(iso ?? '')
-  return Number.isFinite(t) ? t : 0
-}
-
 /** Everything `shapeContinent` reads, as one string. */
 function shapeKey(
   c: { id: string; uid?: string; total: number },
@@ -552,7 +557,7 @@ function shapeContinent(
   const ids = new Set(own.map(a => a.id))
   const nodes: PartitionNode[] = [
     { id: c.id, uid, mass: c.total, born: 0, parent: null },
-    ...own.map(a => ({ id: a.id, uid: a.uid || a.id, mass: a.mass, born: bornAt(a.bornAt), parent: c.id })),
+    ...own.map(a => ({ id: a.id, uid: a.uid || a.id, mass: a.mass, born: birth(a), parent: c.id })),
   ]
   const siblings: SiblingLink[] = links.filter(l => ids.has(l.a) && ids.has(l.b)).map(l => ({ a: l.a, b: l.b, weight: l.w }))
   const part = partitionContinent(cells, nodes, siblings, { maxDepth: 1 })

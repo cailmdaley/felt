@@ -432,6 +432,48 @@ defmodule Shuttle.MapTerrainTest do
       assert b1_city["citedBy"] == 2
     end
 
+    test "identity_fields falls back to ULID timestamp, omits unknown bornAt, and guards empty uid",
+         %{tmp_dir: dir} do
+      store = Path.join(dir, "store")
+      felt = Path.join(store, ".felt")
+      File.mkdir_p!(felt)
+
+      # 01ARZ3NDEKTSV4RRFFQ69G5FAV encodes 2016-07-30T23:54:10.259Z
+      ulid_only = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+
+      for id <- ["gamma/from-ulid", "gamma/non-ulid", "gamma/empty-uid", "gamma/extra1", "gamma/extra2"] do
+        write_fiber(felt, id, "---\nname: #{id}\n---\n")
+      end
+
+      rows = [
+        fiber_row("gamma/from-ulid", %{"uid" => ulid_only, "created_at" => nil}),
+        fiber_row("gamma/non-ulid", %{"uid" => "custom-id", "created_at" => nil}),
+        fiber_row("gamma/empty-uid", %{"uid" => "", "created_at" => "2026-11-15T12:00:00Z"}),
+        fiber_row("gamma/extra1"),
+        fiber_row("gamma/extra2")
+      ]
+
+      Env.put_app_env(:map_terrain_rows, %{store => rows})
+
+      assert {:ok, terrain} =
+               MapTerrain.build(
+                 stores: [store],
+                 runner: CountingRunner,
+                 composite: {%{}, %{}},
+                 map_config: %{merge: %{}, display: %{}, seas: %{}, pins: %{}, shared_rollup: nil}
+               )
+
+      area_by_id = Map.new(terrain["areas"], &{&1["id"], &1})
+      assert area_by_id["gamma/from-ulid"]["uid"] == ulid_only
+      assert area_by_id["gamma/from-ulid"]["bornAt"] == "2016-07-30T23:54:10.259Z"
+
+      assert area_by_id["gamma/non-ulid"]["uid"] == "custom-id"
+      refute Map.has_key?(area_by_id["gamma/non-ulid"], "bornAt")
+
+      refute Map.has_key?(area_by_id["gamma/empty-uid"], "uid")
+      refute Map.has_key?(area_by_id["gamma/empty-uid"], "bornAt")
+    end
+
     test "applies optional map.json merge, display, seas, pins, shared_rollup, exclude, and guild_roots",
          %{tmp_dir: dir} do
       store = Path.join(dir, "store")

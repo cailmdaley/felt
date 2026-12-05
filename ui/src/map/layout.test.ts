@@ -143,6 +143,9 @@ describe('map layout geometry & determinism', () => {
       }
     }
     expect(birth({ uid: '7ZZZZZZZZZ0000000000000000' })).toBeGreaterThan(Date.now())
+    expect(birth({ bornAt: '2026-01-02T03:04:05Z', uid: '7ZZZZZZZZZ0000000000000000' })).toBe(Date.parse('2026-01-02T03:04:05Z'))
+    expect(birth({ uid: '01ARZ3NDEKTSV4RRFFQ69G5FAV' })).toBe(Date.parse('2016-07-30T23:54:10.259Z'))
+    expect(birth({ id: 'no-birth' })).toBe(Infinity)
   })
 
   it('younger arrivals move the buildings already standing by less than a building', () => {

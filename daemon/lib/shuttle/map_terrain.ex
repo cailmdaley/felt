@@ -1537,10 +1537,14 @@ defmodule Shuttle.MapTerrain do
   # else the time in its ULID). A region with no fiber of its own has neither.
   defp identity_fields(by_id, id) do
     case Map.get(by_id, id) do
-      %{row: %{"uid" => uid} = row} when is_binary(uid) ->
+      %{row: %{"uid" => uid} = row} when is_binary(uid) and uid != "" ->
         created = parse_iso_ms(row["created_at"])
         born = if created > 0, do: created, else: ulid_ms(uid)
-        %{"uid" => uid, "bornAt" => ms_to_iso(born)}
+
+        case ms_to_iso(born) do
+          nil -> %{"uid" => uid}
+          iso -> %{"uid" => uid, "bornAt" => iso}
+        end
 
       _ ->
         %{}

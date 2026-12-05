@@ -244,7 +244,7 @@ function cmpStr(a: string, b: string): number {
 }
 
 function cmpNodeBirth(a: PartitionNode, b: PartitionNode): number {
-  return a.born - b.born || cmpStr(a.uid, b.uid)
+  return (a.born < b.born ? -1 : a.born > b.born ? 1 : 0) || cmpStr(a.uid, b.uid)
 }
 
 interface ResolvedOpts {
