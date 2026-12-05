@@ -89,6 +89,7 @@ try {
   assert.deepEqual(await sheet(p), { state: 'peek', title: 'Catalog' })
   assert.equal(await p.locator('.map-crumbs').textContent(), crumbs)
   assert.deepEqual(errors, [])
+  await phone.close()
 
   // ── Desktop ────────────────────────────────────────────────────────────────
   const desk = await browser.newContext({ viewport: { width: 1440, height: 900 } })
