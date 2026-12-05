@@ -9,9 +9,9 @@ import { ChannelsView } from '../board/views/ChannelsView.js'
 import { blockingDialogOpen, type ViewContext } from '../board/views/ViewRegistry.js'
 import type { PageFeed } from './feed.js'
 import { openFloating } from './floating.js'
-import { go } from './go.js'
+import { openFiber } from './openFiber.js'
 import { PageActions } from './pageActions.js'
-import { threadHref, type PageRoute } from './route.js'
+import type { PageRoute } from './route.js'
 import '../board/views/views.css'
 
 export interface ChannelsPageOptions {
@@ -152,12 +152,8 @@ export class ChannelsPage {
   }
 
   private goTo(card: KanbanCard): void {
-    const fiber = owned(card), name = card.name || fiber.uid
-    if (!this.opts.route.inRex) { this.opts.navigate(threadHref(window.location.href, fiber)); return }
-    go(this.opts.base, fiber).then(
-      answer => { if (!answer.went) this.say(answer.place === 'live' || answer.place === 'view' ? `Rex could not show ${name}.` : `${name} is not running.`) },
-      (error: unknown) => this.say(error instanceof Error ? error.message : String(error)),
-    )
+    const fiber = owned(card)
+    openFiber({ ...this.opts, say: text => this.say(text) }, fiber, card.name || fiber.uid)
   }
 
   /** A passing word at the foot of the page, over it: what `go` could not do. */
