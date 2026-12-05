@@ -74,8 +74,9 @@ For daemon Elixir/OTP changes, read the `practices/elixir` felt practice (`felt 
   each backend renders; on Rex, the daemon-written session/window/block binding
   is authoritative, with one session per constitution family and one window per
   worker. Remote Control and Hark use the selected backend too. Shuttle starts a
-  missing Rex server but never stops one, so daemon restarts and CLI installs
-  preserve sessions. Details: [`docs/dev/architecture.md`](docs/dev/architecture.md#platform-story),
+  missing Rex server and stops one only when Rex itself agrees it is idle (no
+  session, no other client), so daemon restarts and CLI installs preserve
+  sessions. Details: [`docs/dev/architecture.md`](docs/dev/architecture.md#platform-story),
   [Rex setup](docs/shuttle/installation.md#rex-terminal-backend).
 - **Execution backends own conversations; shuttle owns task assignment and observation.**
   Claude, Codex, Pi and Antigravity workers use the selected terminal backend. Existing

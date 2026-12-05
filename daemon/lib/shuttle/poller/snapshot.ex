@@ -109,6 +109,9 @@ defmodule Shuttle.Poller.Snapshot do
       # from the one fetch it already makes — the question every fleet deploy
       # ends on — without a `/version` round trip per host.
       build: Shuttle.BuildStamp.stamp(),
+      # The address another machine's Rex app adds for this host, carried the
+      # same way so the hub's fleet view shows it per host.
+      rex_endpoint: Shuttle.RexEndpoint.report(),
       felt_stores: state.felt_stores,
       eligible: with_office(eligible, state),
       blocked: with_office(blocked, state),

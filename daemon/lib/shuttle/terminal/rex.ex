@@ -55,6 +55,25 @@ defmodule Shuttle.Terminal.Rex do
     with :ok <- require_config(), do: ensure_server(runner)
   end
 
+  # A server Shuttle had to start local-only gets its remote endpoint back
+  # here, once per poll at most a minute apart (`Shuttle.RexEndpoint`).
+  defp maintain_endpoint(runner) do
+    with {:ok, identity} <- maintain_server(runner) do
+      case Shuttle.RexEndpoint.refresh(runner) do
+        :ok ->
+          {:ok, identity}
+
+        :restart ->
+          Shuttle.RexEndpoint.forget()
+
+          with {:ok, identity} <- maintain_server(runner) do
+            Shuttle.RexEndpoint.refresh(runner, repair: false)
+            {:ok, identity}
+          end
+      end
+    end
+  end
+
   defp ensure_server(runner) do
     case Rex.whoami(runner) do
       {:ok, identity} ->
@@ -409,7 +428,8 @@ defmodule Shuttle.Terminal.Rex do
               "depth" => entry.depth,
               "fiber" => if(family, do: family.fiber),
               "scope" => if(reused_place || existing, do: "window", else: "session"),
-              "session_id" => if(reused_place, do: reused_place["session_id"], else: if(existing, do: sid))
+              "session_id" =>
+                if(reused_place, do: reused_place["session_id"], else: if(existing, do: sid))
             }
 
             LaunchAttempts.prepare_binding(name, launch.script, intent)
@@ -612,7 +632,7 @@ defmodule Shuttle.Terminal.Rex do
 
   @impl true
   def list(runner) do
-    with {:ok, _identity} <- maintain_server(runner),
+    with {:ok, _identity} <- maintain_endpoint(runner),
          {:ok, doc} <- Bindings.read(),
          :ok <- sweep(runner),
          {:ok, sessions} <- Rex.sessions(runner),

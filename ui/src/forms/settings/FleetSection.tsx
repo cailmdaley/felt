@@ -59,6 +59,19 @@ function ago(iso: string | null): string {
 }
 
 /** How this host reaches that one, in one line. */
+/** What to enter in the Rex app's Add Remote Host for this host, or why there is nothing. */
+function RexEndpointNote({ rex }: { rex: FleetRemote['rex_endpoint'] }): JSX.Element | null {
+  if (!rex) return null
+  if (rex.url) return <span className="set-row-note">Rex · {rex.url}</span>
+  const what = rex.state === 'local_only' ? 'Rex local-only, no other machine can add it' : `Rex ${rex.state.replace('_', ' ')}`
+  return (
+    <span className={`set-row-note${rex.state === 'local_only' ? ' set-row-note-owed' : ''}`}>
+      {what}
+      {rex.detail && ` · ${rex.detail}`}
+    </span>
+  )
+}
+
 function transport(remote: FleetRemote): string {
   if (remote.port) {
     return `:${remote.port} → ${remote.ssh ?? remote.name}:${remote.remote_port ?? 4000}`
@@ -217,6 +230,7 @@ export function FleetSection({ shuttleBase, host, onChanged }: FleetSectionProps
                       ` · booted ${ago(remote.build.booted_at)}`}
                     {h.polled && !remote.build && ' · build unknown (older daemon)'}
                   </span>
+                  <RexEndpointNote rex={remote.rex_endpoint} />
                   {h.last_error && (
                     <span className="set-row-note set-row-note-error">{h.last_error}</span>
                   )}

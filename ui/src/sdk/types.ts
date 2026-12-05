@@ -118,6 +118,13 @@ export interface ShuttleFiberEnvelope {
   fibers: ShuttleFiber[]
 }
 
+/** The URL another machine's Rex app adds for a host's Rex server. */
+export interface ShuttleRexEndpoint {
+  state: 'tailscale' | 'tailscale_pending' | 'tailnet_listener' | 'local_only' | 'unreported' | 'unknown'
+  url: string | null
+  detail: string | null
+}
+
 /** `GET /version`. */
 export interface ShuttleVersion {
   api_level: number
@@ -136,6 +143,7 @@ export interface ShuttleVersion {
   git_short_sha?: string
   built_at?: string
   booted_at?: string
+  rex_endpoint?: ShuttleRexEndpoint | null
   [key: string]: unknown
 }
 
@@ -147,6 +155,7 @@ export interface ShuttleFleetRemote {
   display?: string
   health: { polled: boolean; stale: boolean; last_polled_at: string | null; last_error: string | null }
   build: Record<string, unknown> | null
+  rex_endpoint?: ShuttleRexEndpoint | null
   [key: string]: unknown
 }
 

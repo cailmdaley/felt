@@ -59,6 +59,7 @@ type ReceiptDaemon struct {
 	TailnetDial        *ReceiptTailnetDial `json:"tailnet_dial,omitempty"`
 	Discovery          *daemonDiscovery    `json:"discovery,omitempty"`
 	StoreSync          *ReceiptStoreSync   `json:"store_sync,omitempty"`
+	RexEndpoint        *rexEndpoint        `json:"rex_endpoint,omitempty"`
 }
 
 type ReceiptStoreSync struct {
@@ -124,6 +125,7 @@ type ReceiptRex struct {
 	TailscaleURL    string            `json:"tailscale_url,omitempty"`
 	AppClient       bool              `json:"app_client"`
 	TitleHelper     string            `json:"title_helper,omitempty"`
+	Endpoint        *rexEndpoint      `json:"endpoint,omitempty"`
 }
 
 func (a *app) doctorCmd() *cobra.Command {
@@ -194,6 +196,9 @@ func (a *app) collectDoctorReceipt() DoctorReceipt {
 	receipt.Host = a.collectHostReceiptWhenReady(receipt.Daemon)
 	receipt.TmuxServer = a.collectTmuxServerReceipt()
 	receipt.Rex = a.collectRexReceipt()
+	if receipt.Rex != nil {
+		receipt.Rex.Endpoint = receipt.Daemon.RexEndpoint
+	}
 	pending, err := messaging.OverdueFiberContext(a.env, time.Now(), 10*time.Minute)
 	receipt.PendingContext = pending
 	if err != nil {
@@ -443,6 +448,7 @@ func (a *app) collectDaemonReceipt() ReceiptDaemon {
 		TailnetDial        *ReceiptTailnetDial `json:"tailnet_dial"`
 		Discovery          *daemonDiscovery    `json:"discovery"`
 		StoreSync          *ReceiptStoreSync   `json:"store_sync"`
+		RexEndpoint        *rexEndpoint        `json:"rex_endpoint"`
 		Ready              *bool               `json:"ready"`
 		ReconciliationHold string              `json:"reconciliation_hold"`
 		BootHold           *ReceiptBootHold    `json:"boot_hold"`
@@ -460,6 +466,7 @@ func (a *app) collectDaemonReceipt() ReceiptDaemon {
 	d.TailnetDial, d.Ready = response.TailnetDial, response.Ready
 	d.Discovery = response.Discovery
 	d.StoreSync = response.StoreSync
+	d.RexEndpoint = response.RexEndpoint
 	d.ReconciliationHold = response.ReconciliationHold
 	d.BootHold = response.BootHold
 	if decodeErr != nil {

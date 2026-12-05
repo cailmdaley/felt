@@ -20,6 +20,7 @@
  */
 
 import { daemonErrorMessage, daemonFetch } from '../../board/daemonApi.js'
+import type { ShuttleRexEndpoint } from '../../sdk/types.js'
 
 /** Which operator file. The wire names are the files' own stems. */
 export type ConfigId = 'stores' | 'projects' | 'agents' | 'remotes' | 'host' | 'voice'
@@ -172,6 +173,8 @@ export interface FleetRemote {
   source?: 'configured' | 'discovered'
   health: RemoteHealth
   build: BuildStamp | null
+  /** Absent from an older daemon; null before the remote's first observation. */
+  rex_endpoint?: ShuttleRexEndpoint | null
 }
 
 export interface Fleet {

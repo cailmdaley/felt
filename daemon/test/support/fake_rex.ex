@@ -76,6 +76,7 @@ defmodule Shuttle.Test.FakeRex do
 
   defp run("ps", _, _, state), do: {{"", 0}, state}
   defp run("whoami", _, _, state), do: {fixture("whoami"), state}
+  defp run("server.status", _, _, state), do: {fixture("server_status"), state}
 
   defp run("server.start", _, _, state),
     do: {{"started", 0}, %{state | replies: Map.delete(state.replies, "whoami")}}

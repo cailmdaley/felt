@@ -2285,6 +2285,9 @@
               },
               "poller_publication": {
                 "type": "object"
+              },
+              "rex_endpoint": {
+                "$ref": "#/components/schemas/RexEndpoint"
               }
             },
             "required": [
@@ -2762,6 +2765,9 @@
           "health": {
             "$ref": "#/components/schemas/FleetHealth"
           },
+          "rex_endpoint": {
+            "$ref": "#/components/schemas/RexEndpoint"
+          },
           "build": {
             "type": [
               "object",
@@ -2794,6 +2800,16 @@
           "health",
           "build"
         ]
+      },
+      "RexEndpoint": {
+        "type": ["object", "null"],
+        "description": "The URL another machine's Rex app adds for this host's Rex server (Add Remote Host), observed at most a minute ago. Null before the first observation or on a host without the Rex backend.",
+        "properties": {
+          "state": {"type": "string", "enum": ["tailscale", "tailscale_pending", "tailnet_listener", "local_only", "unreported", "unknown"], "description": "tailscale: embedded Tailscale serves HTTPS; tailscale_pending: it is on but not serving yet; tailnet_listener: the tailnet:// listener is up; local_only: the server takes only its Unix socket, so no other machine can add it; unreported: this Rex does not report its listeners; unknown: its status could not be read."},
+          "url": {"type": ["string", "null"], "description": "The URL to enter in Add Remote Host, when there is one."},
+          "detail": {"type": ["string", "null"], "description": "Why there is no URL, or what is pending."}
+        },
+        "required": ["state", "url", "detail"]
       },
       "Fleet": {
         "type": "object",

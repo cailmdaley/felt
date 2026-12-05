@@ -11,8 +11,32 @@ import (
 // RawMessage preserves fields added by newer daemons, including recovery.
 type remoteListingRow struct {
 	remoteSpec
-	Health json.RawMessage `json:"health"`
-	Build  json.RawMessage `json:"build"`
+	Health      json.RawMessage `json:"health"`
+	Build       json.RawMessage `json:"build"`
+	RexEndpoint *rexEndpoint    `json:"rex_endpoint,omitempty"`
+}
+
+// rexEndpoint is a daemon's `rex_endpoint`: the URL another machine's Rex app
+// adds for that host's Rex server, or the state that leaves it without one.
+type rexEndpoint struct {
+	State  string `json:"state"`
+	URL    string `json:"url"`
+	Detail string `json:"detail"`
+}
+
+// String is what to enter in the Rex app's Add Remote Host, or why there is nothing.
+func (e *rexEndpoint) String() string {
+	if e == nil {
+		return "?"
+	}
+	if e.URL != "" {
+		return e.URL
+	}
+	text := strings.ReplaceAll(e.State, "_", "-")
+	if e.Detail != "" {
+		text += " (" + e.Detail + ")"
+	}
+	return text
 }
 
 func (a *app) fetchRemoteReach() (map[string]remoteListingRow, error) {
@@ -77,4 +101,21 @@ func (r remoteListingRow) reach(now time.Time) string {
 		uptime = duration.Round(time.Second).String()
 	}
 	return fmt.Sprintf("healthy %s up %s", build.SHA, uptime)
+}
+
+// printRexEndpoints lists each remote's Rex endpoint after the fleet table. A
+// remote whose daemon reports none (older, unreachable, or not on Rex) is left
+// out; with none reported, nothing prints.
+func (a *app) printRexEndpoints(rows []remoteListingRow) {
+	header := false
+	for _, r := range rows {
+		if r.RexEndpoint == nil {
+			continue
+		}
+		if !header {
+			fmt.Fprintf(a.env.Stdout, "\n%-16s %s\n", "NAME", "REX (Add Remote Host)")
+			header = true
+		}
+		fmt.Fprintf(a.env.Stdout, "%-16s %s\n", r.Name, r.RexEndpoint)
+	}
 }

@@ -657,3 +657,26 @@ func TestDefaultTailscaleSocket_FleetLayouts(t *testing.T) {
 		})
 	}
 }
+
+// narval's Rex ran local-only for a day with nothing outside its daemon log
+// saying so; the fleet listing names each host's Add Remote Host URL instead.
+func TestRemotesList_PrintsEachHostsRexEndpoint(t *testing.T) {
+	t.Parallel()
+	env := testEnv(t)
+	writeRemotesIn(t, env, `{"remotes":[{"name":"rorqual","port":4005},{"name":"narval","port":4006},{"name":"older","port":4007}]}`)
+	const healthy = `{"polled":true,"stale":false}`
+	serveDiscovery(t, env, `{"state":"ok","via":"localapi","peers":[]}`, `{"remotes":[
+  {"name":"rorqual","health":`+healthy+`,"build":null,"rex_endpoint":{"state":"tailnet_listener","url":"http://rorqual.tail0.ts.net:7297","detail":null}},
+  {"name":"narval","health":`+healthy+`,"build":null,"rex_endpoint":{"state":"local_only","url":null,"detail":"tailscaled is NeedsLogin"}},
+  {"name":"older","health":`+healthy+`,"build":null}
+ ]}`)
+	out := remotesList(t, newApp(env))
+	_, table, ok := strings.Cut(out, "REX (Add Remote Host)\n")
+	if !ok {
+		t.Fatalf("no Rex table:\n%s", out)
+	}
+	want := "rorqual          http://rorqual.tail0.ts.net:7297\nnarval           local-only (tailscaled is NeedsLogin)\n"
+	if table != want {
+		t.Fatalf("Rex table = %q, want %q", table, want)
+	}
+}

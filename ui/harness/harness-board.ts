@@ -1116,8 +1116,8 @@ const mockFleet = (host: string) => {
   const remotes =
     host === LOCAL_HOST
       ? [
-          { name: FOREIGN_HOST, display: FOREIGN_HOST, url: `https://${FOREIGN_HOST}.example.ts.net`, remote_port: 4000, health: { polled: true, stale: false, last_polled_at: new Date(now - 4_000).toISOString(), last_error: null, recovery: { state: 'healthy', attempt: 0, last_error: null } }, build: mockBuild('f0e9d8c', 86_400_000) },
-          { name: 'hub-a', display: 'hub-a', ssh: 'hub-a', port: 4001, remote_port: 4000, url: 'http://127.0.0.1:4001', health: { polled: true, stale: true, last_polled_at: new Date(now - 2_700_000).toISOString(), last_error: 'connection refused', recovery: { state: 'reviving', attempt: 2, last_error: 'ssh exited 255' } }, build: null },
+          { name: FOREIGN_HOST, display: FOREIGN_HOST, url: `https://${FOREIGN_HOST}.example.ts.net`, remote_port: 4000, health: { polled: true, stale: false, last_polled_at: new Date(now - 4_000).toISOString(), last_error: null, recovery: { state: 'healthy', attempt: 0, last_error: null } }, build: mockBuild('f0e9d8c', 86_400_000), rex_endpoint: { state: 'tailnet_listener', url: `http://${FOREIGN_HOST}.example.ts.net:7297`, detail: null } },
+          { name: 'hub-a', display: 'hub-a', ssh: 'hub-a', port: 4001, remote_port: 4000, url: 'http://127.0.0.1:4001', health: { polled: true, stale: true, last_polled_at: new Date(now - 2_700_000).toISOString(), last_error: 'connection refused', recovery: { state: 'reviving', attempt: 2, last_error: 'ssh exited 255' } }, build: null, rex_endpoint: { state: 'local_only', url: null, detail: 'tailscaled is NeedsLogin' } },
         ]
       : []
   return {

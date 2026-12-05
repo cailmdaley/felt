@@ -806,10 +806,13 @@ When `host.json` sets `"rex_tailscale_hostname"` to a valid DNS label, Shuttle i
 After first start, check `rex server status` (or `shuttle doctor`): run `rex server tailscale login` when it reports `needs_login` and approve the machine in your tailnet when it reports `needs_machine_approval`, until HTTPS reports `available`.
 To turn embedded Tailscale on for an already-running server without restarting it, run `rex server tailscale on --hostname <name>` (runtime-only until the next server restart; set `"rex_tailscale_hostname"` in `host.json` to persist it).
 If `rex server start` itself fails, Shuttle logs the failure and tries once without the tailnet listener or embedded Tailscale flags so local workers don't depend on Tailscale; later embedded Tailscale enrollment or runtime errors do not restart the server.
-A running server retains its configuration; Shuttle never restarts it to add a listener.
+A server left local-only gets its endpoint back without losing a session: with `rex_tailscale_hostname`, the daemon turns embedded Tailscale on at runtime; otherwise, once tailscaled is running, it stops the server with Rex's `if_idle`, which Rex refuses while the server holds any session or other client, and starts it again with the listener.
+A server that comes back local-only after that restart is left alone until the daemon restarts.
 
 Run `shuttle doctor` to inspect server reachability, the running server's version, and either embedded Tailscale status (state, available HTTPS URL, and any login, approval, or error warnings) or the port 7297 listener.
 The `:7297` listener check recognizes Rex's loopback refusal; it doesn't verify reachability from another tailnet host.
+Under a userspace tailscaled, Rex binds the listener on `127.0.0.1` and tailscaled forwards tailnet connections to it, so the check reaches the same listener a remote app does.
+`shuttle doctor` also prints the endpoint the daemon reports, or warns that the server is local-only.
 A missing listener or unready embedded Tailscale state doesn't prevent local work.
 Linux diagnostics don't check Apple privacy grants or require an app client.
 To open a remote Rex worker from the board, first add the host in the Rex app ([below](#adding-a-host-to-the-rex-app)).
@@ -817,6 +820,7 @@ The owner selects the worker in the attached app client, and the macOS hub activ
 
 #### Adding a host to the Rex app
 
+Every daemon reports the URL in `/api/v1/version` as `rex_endpoint`: `shuttle remotes list` prints it for each remote, the settings sheet's fleet section shows it under each host, and `shuttle doctor` shows this host's.
 In the Rex app, choose **Add Remote Host…** and enter the host's Rex endpoint:
 
 - `http://<host>.<tailnet>.ts.net:7297` for a server started with the tailnet listener (the default);
@@ -825,10 +829,9 @@ In the Rex app, choose **Add Remote Host…** and enter the host's Rex endpoint:
 `https://<host>.<tailnet>.ts.net` without a port is the Shuttle daemon behind Tailscale Serve, not Rex; the app answers that something answered there but it isn't Rex (HTTP 404).
 To check an endpoint from a Mac without adding it, run `rex -S <endpoint> whoami --json` with the CLI inside the Rex app's server bundle; `rex hosts check` checks the hosts already added.
 
-A connection refused on `:7297` means the server is local-only.
-Shuttle starts it local-only when `rex server start` with the listener fails, most often because the daemon booted before that host's tailscaled was up and logged in; the daemon log says `Rex tailnet listener unavailable; starting local-only server`.
-Shuttle never restarts a running server, so the fallback persists until someone stops it.
-Once tailscaled is up and the host holds no workers you need, run `rex -S unix://<data dir>/rex/server.sock server stop` on the host; the daemon's next poll starts the server again with the listener.
+A connection refused on `:7297` means the server is local-only, and `rex_endpoint` says `local_only` with the reason.
+Shuttle starts it local-only when `rex server start` with the listener fails, most often because the daemon booted before that host's tailscaled was up and logged in; the daemon restarts it with the listener once tailscaled runs and the server is idle.
+A server that stays in use stays local-only; to take the listener sooner, run `rex -S unix://<data dir>/rex/server.sock server stop` on the host, which ends every session, and the daemon's next poll starts the server again with the listener.
 On a host where the kernel refuses the listener's peer checks (no TCP `sock_diag`), use embedded Tailscale instead.
 
 ### macOS
@@ -845,7 +848,7 @@ Workers inherit the selected endpoint, and ordinary Rex requests always disable 
 
 Rex holds worker sessions independently of the daemon, so daemon restarts and CLI installation leave them running.
 A Shuttle-owned server runs with `--restore=false`: Shuttle resumes its workers itself, and a block Rex restored would be a bare shell carrying the worker's label.
-Shuttle only starts missing servers; it never stops a Rex server.
+Shuttle starts missing servers and stops one only to restore a missing endpoint, and only when Rex reports it idle.
 `rex server stop` ends **every session** on that server, and a running server keeps its version until it stops.
 Shuttle observes existing tmux workers on a Rex host when tmux is available, but launches new terminal workers in Rex.
 Claude Remote Control and Listen's Hark recorder use Rex blocks on Rex hosts.

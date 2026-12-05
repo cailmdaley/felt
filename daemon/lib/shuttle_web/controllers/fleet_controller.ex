@@ -134,6 +134,7 @@ defmodule ShuttleWeb.FleetController do
     entry
     |> Map.put("health", if(polled, do: render_health(polled), else: unpolled()))
     |> Map.put("build", build_of(polled))
+    |> Map.put("rex_endpoint", snapshot_field(polled, "rex_endpoint"))
   end
 
   defp join_row(entry, _health), do: entry
@@ -185,6 +186,11 @@ defmodule ShuttleWeb.FleetController do
   end
 
   defp build_of(_), do: nil
+
+  defp snapshot_field(%{snapshot: %{} = snapshot}, key),
+    do: Map.get(snapshot, key) || Map.get(snapshot, String.to_existing_atom(key))
+
+  defp snapshot_field(_, _), do: nil
 
   defp supervisor do
     case :os.type() do

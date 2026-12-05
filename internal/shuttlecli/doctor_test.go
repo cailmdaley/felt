@@ -622,3 +622,23 @@ func TestDoctorStoreSyncWarnings(t *testing.T) {
 		}
 	}
 }
+
+func TestDoctorPrintsTheDaemonsRexEndpoint(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		endpoint *rexEndpoint
+		want     string
+	}{
+		{&rexEndpoint{State: "tailnet_listener", URL: "http://narval.tail0.ts.net:7297"}, "Rex endpoint for another machine's Add Remote Host: http://narval.tail0.ts.net:7297\n"},
+		{&rexEndpoint{State: "local_only", Detail: "tailscaled is NeedsLogin"}, "warning: Rex server is local-only, so no other machine can add it: tailscaled is NeedsLogin\n"},
+		{&rexEndpoint{State: "unreported", Detail: "this Rex does not report its listeners"}, "Rex endpoint: unreported (this Rex does not report its listeners)\n"},
+	} {
+		env := testEnv(t)
+		var stdout bytes.Buffer
+		env.Stdout = &stdout
+		newApp(env).printRexReceipt(&ReceiptRex{Status: receiptHealthy, Reachable: true, Version: "v", Endpoint: tc.endpoint})
+		if !strings.Contains(stdout.String(), tc.want) {
+			t.Fatalf("%+v printed:\n%s", tc.endpoint, stdout.String())
+		}
+	}
+}

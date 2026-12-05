@@ -177,6 +177,15 @@ func (a *app) printRexReceipt(rec *ReceiptRex) {
 	default:
 		fmt.Fprintf(a.env.Stdout, "Rex: %s (reachable=%t, version=%s, app client=%t)\n", rec.Status, rec.Reachable, rec.Version, rec.AppClient)
 	}
+	switch e := rec.Endpoint; {
+	case e == nil:
+	case e.URL != "":
+		fmt.Fprintf(a.env.Stdout, "  Rex endpoint for another machine's Add Remote Host: %s\n", e.URL)
+	case e.State == "local_only":
+		fmt.Fprintf(a.env.Stdout, "warning: Rex server is local-only, so no other machine can add it: %s\n", e.Detail)
+	default:
+		fmt.Fprintf(a.env.Stdout, "  Rex endpoint: %s\n", e)
+	}
 	if len(rec.Privacy) > 0 {
 		fmt.Fprintf(a.env.Stdout, "  Rex Server Full Disk Access: %s\n", rec.Privacy["full_disk_access"])
 	}
@@ -228,6 +237,9 @@ func rexTitleHelperWarning(state string) string {
 
 // A direct loopback request has no Tailscale identity. Rex's tailnet listener
 // refuses it with this response; a successful probe does not prove remote reachability.
+// Under a userspace tailscaled (no TUN device, as on cluster login nodes) Rex
+// binds the listener on 127.0.0.1 and tailscaled forwards tailnet connections
+// there, so the probe reaches the same listener a remote app does.
 func probeRexTailnetListener(endpoint string) bool {
 	client := &http.Client{Timeout: time.Second, Transport: &http.Transport{Proxy: nil}}
 	defer client.CloseIdleConnections()

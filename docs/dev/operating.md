@@ -80,7 +80,7 @@ Shuttle starts a missing server on `unix://<data dir>/rex/server.sock`, keeps it
 To enable embedded Tailscale on a running server without restarting it, run `rex server tailscale on --hostname <name>` (runtime-only until restart).
 If `rex server start` itself fails, the daemon logs the failure and starts local-only; `shuttle doctor` reports the running version and either embedded Tailscale state/URL/warnings or the `:7297` listener status without Apple checks.
 `SHUTTLE_REX_SERVER` overrides the endpoint for both the daemon and CLI, and workers inherit it.
-Shuttle never stops a Rex server: daemon restarts and CLI updates preserve sessions, while `rex server stop` ends every session.
+Shuttle stops a Rex server only when Rex reports it idle, to restore a missing endpoint: daemon restarts and CLI updates preserve sessions, while `rex server stop` ends every session.
 See [Rex setup](../shuttle/installation.md#rex-terminal-backend) for installation, endpoint and macOS privacy configuration.
 
 ## Terminal Codex workers

@@ -753,6 +753,10 @@ health: healthy with build and uptime, stale with the last error, unpolled,
 or ? when unknown. Discovered peers come from the running daemon; when it
 cannot be reached the list is the file alone, and says so.
 
+A REX table follows: for each remote whose daemon reports it, the URL to
+enter in the Rex app's Add Remote Host, or the state that leaves its Rex
+server without one (local-only: no other machine can add it).
+
 --configured lists and validates the file alone, without asking the daemon.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -786,6 +790,7 @@ cannot be reached the list is the file alone, and says so.
 				for i := range rows {
 					observed := reach[rows[i].Name]
 					rows[i].Health, rows[i].Build = observed.Health, observed.Build
+					rows[i].RexEndpoint = observed.RexEndpoint
 				}
 			}
 
@@ -846,6 +851,7 @@ cannot be reached the list is the file alone, and says so.
 						r.Name, defaultRemoteDaemonPort)
 				}
 			}
+			a.printRexEndpoints(rows)
 			return nil
 		},
 	}
