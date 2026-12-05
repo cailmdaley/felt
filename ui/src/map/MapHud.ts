@@ -16,6 +16,8 @@ export interface HudHooks {
   onCrumb(depth: number): void
   onSearch(): void
   onLighting(mode: LightingMode): void
+  /** Show or hide region and fiber names on the map. */
+  onNames(show: boolean): void
   /** A lens chip or host was tapped: hold it, or let it go when it was held. */
   onHold(lens: LensState): void
   /** A hover or focus previews a lens; null ends the preview. */
@@ -63,6 +65,8 @@ export class MapHud {
   private readonly popover = document.createElement('ui-popover')
   private readonly menuBtn = document.createElement('button')
   private readonly lightingControl = document.createElement('ui-segmented-control')
+  private readonly namesToggle = document.createElement('ui-toggle')
+  private readonly namesBtn = document.createElement('button')
   private readonly hostsSection = document.createElement('section')
   private readonly hostList = document.createElement('div')
   private readonly terrainCollapsible = document.createElement('ui-collapsible')
@@ -116,7 +120,7 @@ export class MapHud {
     menuTipContent.setAttribute('side', 'bottom')
     menuTipContent.setAttribute('align', 'end')
     menuTipContent.setAttribute('side-offset', '8')
-    menuTipContent.textContent = 'Lighting, hosts and terrain'
+    menuTipContent.textContent = 'Lighting, names, hosts and terrain'
     menuTip.append(menuTipTrigger, menuTipContent)
 
     this.menu.className = 'map-menu'
@@ -213,6 +217,10 @@ export class MapHud {
     this.lightingControl.value = mode
   }
 
+  setNames(show: boolean): void {
+    this.namesToggle.pressed = show
+  }
+
   /** Redraw the chips: Working, Asking n, In review n, Resting, Tapestry, and Shared when any territory is. */
   setChips(counts: { ask: number; review: number }, shared: boolean): void {
     const key = `${counts.ask}/${counts.review}/${shared}`
@@ -220,10 +228,6 @@ export class MapHud {
     this.chipKey = key
     this.chipToggles.clear()
     this.chips.replaceChildren()
-    const caption = document.createElement('span')
-    caption.className = 'map-lens-caption'
-    caption.textContent = 'Hover to see · click to hold'
-    this.chips.append(caption)
     const items: Array<[string, string, LensState]> = [
       ['◈', 'Working', { type: 'state', value: 'working' }],
       ['✧', counts.ask ? `Asking ${counts.ask}` : 'Asking', { type: 'state', value: 'ask' }],
@@ -332,6 +336,29 @@ export class MapHud {
     })
     light.append(lightTitle, this.lightingControl)
 
+    const labels = document.createElement('section')
+    labels.className = 'map-menu-section'
+    const labelsTitle = document.createElement('h3')
+    labelsTitle.textContent = 'Labels'
+    this.namesToggle.setAttribute('value', 'names')
+    this.namesBtn.type = 'button'
+    this.namesBtn.className = 'map-host map-names-toggle'
+    this.namesBtn.title = 'Toggle region and fiber names (N)'
+    const namesLabel = document.createElement('span')
+    namesLabel.className = 'map-host-name'
+    namesLabel.textContent = 'Place names'
+    const namesKbd = document.createElement('kbd')
+    namesKbd.className = 'map-kbd'
+    namesKbd.textContent = 'N'
+    const namesCheck = document.createElement('span')
+    namesCheck.className = 'map-host-check'
+    namesCheck.setAttribute('aria-hidden', 'true')
+    namesCheck.textContent = '✓'
+    this.namesBtn.append(namesLabel, namesKbd, namesCheck)
+    this.namesToggle.addEventListener('pressedchange', event => this.hooks.onNames(event.detail.value))
+    this.namesToggle.append(this.namesBtn)
+    labels.append(labelsTitle, this.namesToggle)
+
     this.hostsSection.className = 'map-menu-section'
     this.hostsSection.hidden = true
     const hostsTitle = document.createElement('h3')
@@ -354,6 +381,6 @@ export class MapHud {
     this.terrainCollapsible.addEventListener('openchange', () => this.hooks.onMenuChange())
     terrain.append(this.terrainCollapsible)
 
-    this.menu.append(light, this.hostsSection, terrain)
+    this.menu.append(light, labels, this.hostsSection, terrain)
   }
 }

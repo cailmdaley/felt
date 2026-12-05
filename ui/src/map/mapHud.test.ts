@@ -17,6 +17,7 @@ describe('MapHud UI SDK controls', () => {
     const onCrumb = vi.fn()
     const onSearch = vi.fn()
     const onLighting = vi.fn()
+    const onNames = vi.fn()
     let held: LensState | null = null
     const onHold = vi.fn((lens: LensState) => {
       held = lensKey(held) === lensKey(lens) ? null : lens
@@ -24,7 +25,7 @@ describe('MapHud UI SDK controls', () => {
     })
     const onPreview = vi.fn()
     const onMenuChange = vi.fn()
-    const hud = new MapHud({ onCrumb, onSearch, onLighting, onHold, onPreview, onMenuChange })
+    const hud = new MapHud({ onCrumb, onSearch, onLighting, onNames, onHold, onPreview, onMenuChange })
     hud.setLighting('auto')
     hud.setChips({ ask: 3, review: 7 }, true)
     hud.setHosts(['basalt', 'kelvin'], () => '#888')
@@ -32,7 +33,7 @@ describe('MapHud UI SDK controls', () => {
     root.className = 'pg-map'
     root.append(hud.top, hud.chips)
     document.body.append(root)
-    return { hud, root, onLighting, onHold, onMenuChange, getHeld: () => held }
+    return { hud, root, onLighting, onNames, onHold, onMenuChange, getHeld: () => held }
   }
 
   it('opens the options popover from its button, moves lighting with arrow keys, and returns focus on Escape', async () => {
@@ -81,7 +82,7 @@ describe('MapHud UI SDK controls', () => {
 
     const tips = [...root.querySelectorAll('[role="tooltip"]')].map(el => el.textContent)
     expect(tips).toContain('Search continents, districts and threads (/)')
-    expect(tips).toContain('Lighting, hosts and terrain')
+    expect(tips).toContain('Lighting, names, hosts and terrain')
 
     hud.setMenu(true, true)
     await settle()
@@ -124,5 +125,25 @@ describe('MapHud UI SDK controls', () => {
     expect(getHeld()).toEqual({ type: 'host', value: 'basalt' })
     expect(basalt.getAttribute('aria-pressed')).toBe('true')
     expect(asking.getAttribute('aria-pressed')).toBe('false')
+    expect(root.querySelector('.map-lens-caption')).toBeNull()
+    expect(hud.chips.textContent).not.toMatch(/hover to see/i)
+  })
+
+  it('toggles place names inside the options popover and syncs programmatic state', async () => {
+    const { hud, root, onNames } = mountHud()
+    await settle()
+
+    const namesBtn = root.querySelector<HTMLButtonElement>('.map-names-toggle')!
+    expect(namesBtn).toBeTruthy()
+    expect(namesBtn.getAttribute('aria-pressed')).toBe('false')
+
+    namesBtn.click()
+    await settle()
+    expect(onNames).toHaveBeenLastCalledWith(true)
+    expect(namesBtn.getAttribute('aria-pressed')).toBe('true')
+
+    hud.setNames(false)
+    await settle()
+    expect(namesBtn.getAttribute('aria-pressed')).toBe('false')
   })
 })

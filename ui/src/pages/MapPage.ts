@@ -30,6 +30,7 @@ import {
   biomeOf,
   hash,
   key,
+  unworld,
 } from '../map/layout.js'
 import {
   DEFAULT_TERRAIN_PARAMS,
@@ -185,11 +186,17 @@ const COUNTRY_NAMED = 120
 /** The letter spacing of a continent's name, in CSS px: its least, and its most when its land is wide. */
 const CONTINENT_SPREAD = [1.5, 8] as const
 /** The letter spacing of a country's name, in CSS px: its least, and its most when its land is wide. */
-const COUNTRY_SPREAD = [2, 6] as const
+const COUNTRY_SPREAD = [1, 5] as const
 /** Sets a region name's letters (one span each) `px` further apart than their tracking. */
 const spreadLetters = (el: HTMLElement, px: number): void => {
   el.style.gap = `${px.toFixed(1)}px`
 }
+const spreadAreaWords = (el: HTMLElement, words: readonly HTMLSpanElement[], px: number): void => {
+  const g = `${px.toFixed(1)}px`
+  for (const w of words) w.style.gap = g
+  el.style.columnGap = `${(6 + px * 1.6).toFixed(1)}px`
+}
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set()
 
 /** Foliage and trunks: a tree in a building's garden is not its roof. */
 const TREE_ROLES = ['leaf', 'spruce', 'valley', 'canopyLight', 'meadow']
@@ -639,6 +646,10 @@ interface LabelEntry {
   el: HTMLButtonElement
   /** For continents, the letter-spaced name span so counts stay tight beside it. */
   nameEl?: HTMLSpanElement
+  /** For area labels, one inline-flex span per word so long names wrap cleanly at word breaks. */
+  wordEls?: HTMLSpanElement[]
+  /** Inter-letter gaps across words for an area label. */
+  letterGaps?: number
   p: THREE.Vector3
   northP?: THREE.Vector3
   /** Largest depth-1 country extent on a continent, for handover to country names. */
@@ -695,6 +706,8 @@ export class MapPage {
 
   private night = true
   private lighting: LightingMode = 'auto'
+  private showNames = false
+  private cameraViewKey = ''
   private heightMode: HeightMode = 'citations'
   private lens: LensState | null = null
   private locked: LensState | null = null
@@ -852,6 +865,7 @@ export class MapPage {
       onCrumb: depth => this.onCrumb(depth),
       onSearch: () => (this.searchOpen ? this.closeSearch() : this.openSearch(this.searchInput.value)),
       onLighting: mode => this.setMode(mode),
+      onNames: show => this.setNames(show),
       onHold: lens => {
         this.locked = lensKey(this.locked) === lensKey(lens) ? null : lens
         if (this.searchOpen) this.closeSearch()
@@ -2102,6 +2116,7 @@ export class MapPage {
       bl.visible = tierVisible(bl.userData.tier as RenderTier, upp)
     }
     this.syncReviewSignals()
+    this.cameraViewKey = ''
     this.syncVisibleChunks()
     this.pickables = [
       ...this.terrainMeshes.filter(tm => tm.mesh.visible).map(tm => tm.mesh),
@@ -2330,6 +2345,7 @@ export class MapPage {
     this.worldRoot = this.stage()
     this.terrainMeshes = []
     this.borderLines = []
+    this.cameraViewKey = ''
     this.worldGen++
     this.lineageRenderedKey = ''
     this.citersArcsGroup = null
@@ -3318,6 +3334,16 @@ export class MapPage {
     return this.atlas.fibers.find(f => f.uid === id || f.id === id) ?? null
   }
 
+  private setNames(show: boolean, toast = false): void {
+    if (this.showNames === show) return
+    this.showNames = show
+    this.hud.setNames(show)
+    this.labelsKey = ''
+    this.invalidate()
+    if (this.atlas) this.saveView()
+    if (toast) this.showToast(show ? 'Place names on (N)' : 'Place names off (N)', 1800)
+  }
+
   private saveView(): void {
     try {
       sessionStorage.setItem(
@@ -3328,6 +3354,7 @@ export class MapPage {
           upp: this.view.upp,
           selection: this.pinned ? this.selectionKey(this.pinned) : null,
           lens: this.locked && this.locked.type !== 'search' ? this.locked : null,
+          names: this.showNames,
         }),
       )
     } catch {
@@ -3335,15 +3362,19 @@ export class MapPage {
     }
   }
 
-  /** Come back to the view, selection and lens this tab left; false when there is none. */
+  /** Come back to the view, selection, lens and names toggle this tab left; false when there is none. */
   private restoreView(): boolean {
-    let saved: { cx: number; cz: number; upp: number; selection: string | null; lens: LensState | null } | null = null
+    let saved: { cx: number; cz: number; upp: number; selection: string | null; lens: LensState | null; names?: boolean } | null = null
     try {
       saved = JSON.parse(sessionStorage.getItem(VIEW_KEY) || 'null')
     } catch {
       saved = null
     }
     if (!saved || !Number.isFinite(saved.cx) || !Number.isFinite(saved.cz) || !(saved.upp > 0)) return false
+    if (typeof saved.names === 'boolean') {
+      this.showNames = saved.names
+      this.hud.setNames(saved.names)
+    }
     if (saved.lens) {
       this.locked = saved.lens
       this.setLens(saved.lens)
@@ -3398,6 +3429,7 @@ export class MapPage {
     }
     this.onSurfaceSettle()
     this.forgetLabelSizes()
+    this.cameraViewKey = ''
     this.dispatch({ type: 'cancelAll', t: performance.now() })
     this.keepInView()
     this.invalidate()
@@ -3504,11 +3536,35 @@ export class MapPage {
       b.type = 'button'
       const depthCls = r.depth === 2 ? ' county' : r.depth >= 3 ? ' estate' : ''
       b.className = 'area-label' + depthCls + (c.shared || r.shared ? ' shared' : '')
-      b.replaceChildren(...[...r.name].map(ch => Object.assign(document.createElement('span'), { textContent: ch === ' ' ? '\u00a0' : ch })))
+      const words = r.name.split(/\s+/).filter(Boolean)
+      const wordEls: HTMLSpanElement[] = []
+      const children: Node[] = []
+      let letterGaps = 0
+      for (let wi = 0; wi < words.length; wi++) {
+        if (wi > 0) children.push(document.createTextNode(' '))
+        const wEl = document.createElement('span')
+        wEl.className = 'al-word'
+        const chars = [...words[wi]]
+        letterGaps += Math.max(0, chars.length - 1)
+        wEl.replaceChildren(...chars.map(ch => Object.assign(document.createElement('span'), { textContent: ch })))
+        wordEls.push(wEl)
+        children.push(wEl)
+      }
+      b.replaceChildren(...children)
       b.setAttribute('aria-label', `${r.name}, ${c.name}: ${formatCount(r.mass)} fibers`)
       const ay = this.terrainSampler ? Math.max(0.2, this.terrainSampler.sampleHeight(r.x, r.z)) : visH(r.elevation || 0.6)
       const area = c.areas.find(a => a.id === r.id)
-      this.addLabel({ kind: 'area', el: b, p: new THREE.Vector3(r.x, ay + 0.1, r.z), area, region: r, continent: c, sizes: [] })
+      this.addLabel({
+        kind: 'area',
+        el: b,
+        wordEls,
+        letterGaps,
+        p: new THREE.Vector3(r.x, ay + 0.1, r.z),
+        area,
+        region: r,
+        continent: c,
+        sizes: [],
+      })
     }
 
     for (const n of this.atlas.fibers.filter(f => f.state !== 'closed')) {
@@ -3585,20 +3641,26 @@ export class MapPage {
     }
   }
 
-  /** Which labels show at this zoom: the selection's always, else by band (section 4 of the design). */
-  private labelWanted(l: LabelEntry, selected: boolean, town: ReadonlySet<string>): boolean {
+  /** Which labels show at this zoom: selection, its ancestors, world-zoom continents, and search hits always; region and fiber names only when `showNames` is on. */
+  private labelWanted(
+    l: LabelEntry,
+    selected: boolean,
+    town: ReadonlySet<string>,
+    selectedAncestors: ReadonlySet<string> = EMPTY_STRING_SET,
+  ): boolean {
     if (selected) return true
-    // A region's threads are what selecting it is for.
-    if (l.node && town.has(l.node.id) && this.matches(l.node)) return true
     const upp = this.view.upp
     const lens = this.lens
     if (l.kind === 'continent') {
+      if (l.continent && selectedAncestors.has(l.continent.id)) return true
       if (lens?.type === 'search' && l.continent && lens.contIds.has(l.continent.id)) return true
-      if (upp > TIER0) return true
+      const world = this.worldView()
+      if (upp > TIER0 || (world !== null && upp >= world.upp * 0.8)) return true
       if (upp <= NAMES_ALL) return false
       const ext = l.region?.extent ?? (l.continent ? l.continent.rc * 1.6 : 0)
       const across = ext / upp
       const hasCountries = (l.maxChildExtent ?? 0) / upp >= COUNTRY_NAMED
+      if (!this.showNames) return hasCountries && across <= this.vp().w * 0.55
       return across <= (hasCountries ? this.vp().w * 0.55 : this.vp().w)
     }
     if (l.kind === 'area') {
@@ -3607,7 +3669,9 @@ export class MapPage {
       const extent = reg?.extent ?? l.area?.extent ?? 0
       const depth = reg?.depth ?? 1
       const shared = Boolean(l.continent?.shared || reg?.shared || l.area?.shared)
+      if (selectedAncestors.has(id)) return true
       if (lens?.type === 'search' && lens.areaIds.has(id)) return true
+      if (!this.showNames) return false
       if (lens?.type === 'shared' && !shared) return false
       if (depth === 1 && this.countryOfSelection(l)) return true
       if (upp > TIER0) return false
@@ -3618,35 +3682,88 @@ export class MapPage {
     const n = l.node
     if (!n) return false
     if (lens?.type === 'search' && lens.cityIds.has(n.id) && lens.cityIds.size <= 18) return true
+    if (!this.showNames) return false
+    // A region's threads are what selecting it is for when names are on.
+    if (town.has(n.id) && this.matches(n)) return true
     if (!this.matches(n)) return false
     // A thread's name waits for street zoom, a hover or a selection: from farther out the land is named by its regions.
     return upp <= NAMES_ALL
   }
 
-  /** A selected continent names its countries before anything else: they are where a tap goes next. */
+  /** A selected continent names its countries before anything else when names are on. */
   private countryOfSelection(l: LabelEntry): boolean {
     return l.kind === 'area' && (l.region?.depth ?? 1) === 1 && Boolean(this.pinned?.isContinent) && this.pinned!.id === l.continent?.id
   }
 
-  /** Placement order: the selection and, for a continent, its countries; what needs a human, what is working, then places, then the resting. */
-  private labelRank(l: LabelEntry, selected: boolean): number {
+  /** Placement order: selection and its ancestors; then urgent threads, continents, and regions sized for the current zoom band. */
+  private labelRank(
+    l: LabelEntry,
+    selected: boolean,
+    selectedAncestors: ReadonlySet<string> = EMPTY_STRING_SET,
+  ): number {
     if (selected) return 0
-    if (this.countryOfSelection(l)) return 0.5
+    const rid = l.kind === 'continent' ? l.continent?.id : l.kind === 'area' ? (l.region?.id ?? l.area?.id) : ''
+    if (rid && selectedAncestors.has(rid)) return 0.3
+    if (this.showNames && this.countryOfSelection(l)) return 0.5
     if (l.kind === 'continent') return 5
     if (l.kind === 'area') {
-      // Deepest regions first so counties/estates win over their parent country when both are in range.
-      return 6 - Math.min(0.4, ((l.region?.depth ?? 1) - 1) * 0.12)
+      const depth = l.region?.depth ?? 1
+      const sizeBonus = Math.min(0.09, (l.region?.extent ?? 0) / 400)
+      // At continent/region zoom, major countries claim the budget ahead of small counties; at district/street zoom, deepest regions win.
+      if (this.view.upp > TIER2) return 6 + (depth - 1) * 0.2 - sizeBonus
+      return 6 - Math.min(0.4, (depth - 1) * 0.15) - sizeBonus
     }
     const n = l.node!
     return n.state === 'ask' ? 1 : n.state === 'review' ? 2 : n.state === 'working' ? 3 : n.isOrchestrator ? 4 : 7
   }
 
+  /** Whether screen point `(sx, sy)` at terrain elevation `elev` lies over land. */
+  private isOnLand(sx: number, sy: number, elev: number, vp: Viewport): boolean {
+    if (this.l3ByKey.size === 0 && this.tileMap.size === 0) return true
+    const g = screenToGround(this.view, vp, { x: sx, y: sy })
+    const wx = g.x
+    const wz = g.z + (elev * VIEW_DIRECTION.z) / VIEW_DIRECTION.y
+    const c3 = unworld({ x: wx, z: wz }, RADIUS * 0.5)
+    if (this.l3ByKey.has(key(c3))) return true
+    const c2 = unworld({ x: wx, z: wz }, RADIUS)
+    return this.tileMap.has(key(c2))
+  }
+
+  /** Whether an area label's span sits over land (at most ~12 px coastal tolerance at each end). */
+  private fitsOnLand(rect: Rect, elev: number, vp: Viewport): boolean {
+    if (this.l3ByKey.size === 0 && this.tileMap.size === 0) return true
+    const cy = (rect.y0 + rect.y1) / 2
+    const edge = Math.min(12, (rect.x1 - rect.x0) * 0.18)
+    const cx = (rect.x0 + rect.x1) / 2
+    return (
+      this.isOnLand(cx, cy, elev, vp) &&
+      this.isOnLand(rect.x0 + edge, cy, elev, vp) &&
+      this.isOnLand(rect.x1 - edge, cy, elev, vp)
+    )
+  }
+
+  private measureAreaVariant(l: LabelEntry, variant: 0 | 1 | 2 | 3, maxWidthPx?: number): [number, number] {
+    if (l.sizes[variant]) return l.sizes[variant]!
+    const wrapped = variant === 2 || variant === 3
+    const compact = variant === 1 || variant === 3
+    l.el.classList.toggle('wrapped', wrapped)
+    l.el.classList.toggle('compact', compact)
+    l.el.style.maxWidth = wrapped && maxWidthPx ? `${maxWidthPx}px` : ''
+    if (l.wordEls) spreadAreaWords(l.el, l.wordEls, variant === 0 ? COUNTRY_SPREAD[0] : 0)
+    l.el.style.display = ''
+    const size: [number, number] = [l.el.offsetWidth, l.el.offsetHeight]
+    l.el.style.display = 'none'
+    l.sizes[variant] = size
+    return size
+  }
+
   private positionLabels(): void {
     if (!this.camera) return
     const { width, height } = this.viewportSize()
+    const vp: Viewport = { w: width, h: height }
     const bounds = this.visibleRect() ?? { x0: 0, y0: 0, x1: 0, y1: 0 }
     const root = this.el.getBoundingClientRect()
-    const pad = 8
+    const pad = 10
     const occupied: Rect[] = []
     for (const el of [this.searchOpen ? this.searchModal : null, this.hud.menuOpen ? this.hud.menu : null]) {
       const r = el?.getBoundingClientRect()
@@ -3658,11 +3775,22 @@ export class MapPage {
       ((l.kind === 'continent' && pinnedKey === `continent:${l.continent?.id}`) ||
         (l.kind === 'area' && pinnedKey === `district:${l.region?.id ?? l.area?.id}`) ||
         (l.kind === 'node' && pinnedKey === `thread:${l.node?.uid || l.node?.id}`))
+    const selectedAncestors = new Set<string>()
+    if (this.pinned && this.atlas && !this.pinned.isContinent) {
+      const pinnedRegionId = this.pinned.isTile
+        ? this.pinned.id
+        : this.pinned.regionId || this.pinned.area || this.pinned.continent
+      if (pinnedRegionId) {
+        const selfId = this.pinned.isTile ? this.pinned.id : ''
+        const chain = regionChain(this.atlas, pinnedRegionId, this.regionById).filter(r => r.id !== selfId)
+        for (const r of chain.slice(-2)) selectedAncestors.add(r.id)
+      }
+    }
     const pinnedReg = this.pinned?.isTile && this.pinned.id ? this.regionById.get(this.pinned.id) : undefined
     const town = new Set(pinnedReg && this.atlas ? threadsInRegion(this.atlas, pinnedReg).map(c => c.id) : [])
     const offsets: Record<LabelEntry['kind'], ReadonlyArray<[number, number]>> = {
       continent: [[0, 0], [0, -16], [0, 16], [-30, -10], [30, -10], [-30, 10], [30, 10], [0, -34], [0, 34], [-60, 0], [60, 0]],
-      area: [[0, 0], [0, -18], [0, 18], [-30, -12], [30, -12], [-30, 12], [30, 12], [-46, 0], [46, 0], [0, -34], [0, 34]],
+      area: [[0, 0], [0, -18], [0, 18], [-28, -12], [28, -12], [-28, 12], [28, 12], [-44, 0], [44, 0], [0, -32], [0, 32]],
       // A positive dy hangs a thread's label below its roof, its caret pointing up.
       node: [[0, -4], [0, -22], [-32, -12], [32, -12], [0, -36], [-46, -22], [46, -22], [0, 6], [-32, 6], [32, 6]],
       plain: [[0, -4], [0, -18], [-24, -10], [24, -10], [0, 6]],
@@ -3670,7 +3798,11 @@ export class MapPage {
 
     const order = this.labelEls
       .map(l => ({ l, sel: isSelected(l) }))
-      .map(x => ({ ...x, want: this.labelWanted(x.l, x.sel, town), rank: this.labelRank(x.l, x.sel) }))
+      .map(x => ({
+        ...x,
+        want: this.labelWanted(x.l, x.sel, town, selectedAncestors),
+        rank: this.labelRank(x.l, x.sel, selectedAncestors),
+      }))
       .sort((a, b) => a.rank - b.rank)
     this.placedLabels = []
     if (!this.visibleRect()) {
@@ -3686,8 +3818,13 @@ export class MapPage {
       l.el.tabIndex = -1
       const slot = slotOf(l, sel)
       if (want && !l.sizes[slot]) {
-        if (l.kind === 'area') spreadLetters(l.el, COUNTRY_SPREAD[0])
-        else if (l.kind === 'continent' && l.nameEl) spreadLetters(l.nameEl, CONTINENT_SPREAD[0])
+        if (l.kind === 'area') {
+          l.el.classList.remove('wrapped', 'compact')
+          l.el.style.maxWidth = ''
+          if (l.wordEls) spreadAreaWords(l.el, l.wordEls, COUNTRY_SPREAD[0])
+        } else if (l.kind === 'continent' && l.nameEl) {
+          spreadLetters(l.nameEl, CONTINENT_SPREAD[0])
+        }
         l.el.style.display = ''
         toMeasure.push({ l, slot })
       } else {
@@ -3696,12 +3833,47 @@ export class MapPage {
     }
     for (const { l, slot } of toMeasure) l.sizes[slot] = [l.el.offsetWidth, l.el.offsetHeight]
 
+    // Pixel budget for non-selected, non-search names when zoomed in.
+    const mapArea = Math.max(1, (bounds.x1 - bounds.x0) * (bounds.y1 - bounds.y0))
+    const maxNames = Math.max(5, Math.min(12, Math.floor(mapArea / 75_000)))
+    const areaBudget = mapArea * 0.045
+    let placedBudgetCount = 0
+    let placedBudgetArea = 0
+
+    // Pre-project continent centres so coastal area labels can nudge slightly inland toward their landmass.
+    const contScreen = new Map<string, Point>()
+    for (const l of this.labelEls) {
+      if (l.kind !== 'continent' || !l.continent) continue
+      const cv = l.p.clone().project(this.camera)
+      contScreen.set(l.continent.id, { x: (cv.x * 0.5 + 0.5) * width, y: (-cv.y * 0.5 + 0.5) * height })
+    }
+
+    const overlaps = (rect: Rect, room: number): boolean =>
+      occupied.some(r => rect.x0 - room < r.x1 + pad && rect.x1 + room + pad > r.x0 && rect.y0 < r.y1 + pad && rect.y1 + pad > r.y0)
+
+    const insideBounds = (rect: Rect): boolean =>
+      rect.x0 >= bounds.x0 + 4 && rect.x1 <= bounds.x1 - 4 && rect.y0 >= bounds.y0 + 4 && rect.y1 <= bounds.y1 - 4
+
     for (const { l, sel, want } of order) {
       if (!want) continue
+      const rid = l.kind === 'continent' ? l.continent?.id : l.kind === 'area' ? (l.region?.id ?? l.area?.id) : ''
+      const isAncestor = Boolean(rid && selectedAncestors.has(rid))
+      const isSearchHit =
+        this.lens?.type === 'search' &&
+        ((l.kind === 'continent' && Boolean(l.continent && this.lens.contIds.has(l.continent.id))) ||
+          (l.kind === 'area' && Boolean(rid && this.lens.areaIds.has(rid))) ||
+          (l.kind === 'node' && Boolean(l.node && this.lens.cityIds.has(l.node.id))))
+      const budgetExempt = sel || isAncestor || isSearchHit || (l.kind === 'continent' && this.view.upp > TIER0)
+      if (!budgetExempt && placedBudgetCount >= maxNames) {
+        l.el.style.display = 'none'
+        continue
+      }
       const countriesShowing =
         l.kind === 'continent' &&
         Boolean(l.maxChildExtent) &&
-        (sel || (this.view.upp <= TIER0 && l.maxChildExtent! / this.view.upp >= COUNTRY_NAMED))
+        (this.showNames
+          ? sel || (this.view.upp <= TIER0 && l.maxChildExtent! / this.view.upp >= COUNTRY_NAMED)
+          : isAncestor)
       const anchor = countriesShowing && l.northP ? l.northP : l.p
       const v = anchor.clone().project(this.camera)
       if (v.z <= -1 || v.z >= 1) {
@@ -3710,22 +3882,111 @@ export class MapPage {
       }
       const x0 = (v.x * 0.5 + 0.5) * width
       const y0 = (-v.y * 0.5 + 0.5) * height
+
+      if (l.kind === 'area') {
+        const [wBase, hBase] = l.sizes[0]!
+        if (x0 < bounds.x0 || x0 > bounds.x1 || y0 < bounds.y0 || y0 > bounds.y1 + hBase) {
+          l.el.style.display = 'none'
+          continue
+        }
+        const regExtent = l.region?.extent ?? l.area?.extent ?? 0
+        const across = regExtent / this.view.upp
+        const canWrap = Boolean(l.wordEls && l.wordEls.length >= 2)
+        const wrapMax = canWrap ? Math.max(84, Math.ceil(wBase * 0.58)) : undefined
+
+        // Build candidate offsets, starting with anchor and inland nudges toward the continent's centre.
+        const areaOffsets: Array<[number, number]> = [[0, 0]]
+        const cc = l.continent ? contScreen.get(l.continent.id) : undefined
+        if (cc) {
+          const dx = cc.x - x0
+          const dy = cc.y - y0
+          const d = Math.hypot(dx, dy)
+          if (d > 24) {
+            const ux = dx / d
+            const uy = dy / d
+            areaOffsets.push([Math.round(ux * 26), Math.round(uy * 26)], [Math.round(ux * 52), Math.round(uy * 52)])
+          }
+        }
+        for (const off of offsets.area) if (off[0] !== 0 || off[1] !== 0) areaOffsets.push(off)
+
+        // Try variants: normal single-line (when it fits the region's span), wrapped, compact, wrapped+compact.
+        const variants: Array<0 | 1 | 2 | 3> =
+          wBase <= across * 0.9
+            ? canWrap
+              ? [0, 2, 1, 3]
+              : [0, 1]
+            : canWrap
+              ? [2, 1, 3, 0]
+              : [1, 0]
+
+        const tryPlaceArea = (requireLand: boolean): { rect: Rect; w: number; h: number; variant: 0 | 1 | 2 | 3; spread: number } | null => {
+          for (const variant of variants) {
+            const [vw, vh] = variant === 0 ? [wBase, hBase] : this.measureAreaVariant(l, variant, wrapMax)
+            let w = vw
+            const h = vh
+            let spread = variant === 0 ? (COUNTRY_SPREAD[0] as number) : 0
+            if (variant === 0 && regExtent > 0 && l.letterGaps && l.letterGaps > 0 && vw < across * 0.65) {
+              const [lo, hi] = COUNTRY_SPREAD
+              spread = Math.min(hi, Math.max(lo, lo + ((0.45 * across) - vw) / l.letterGaps))
+              w += l.letterGaps * (spread - lo)
+            }
+            if (!budgetExempt && placedBudgetArea + w * h > areaBudget) continue
+            const room = variant === 0 ? 2 * COUNTRY_SPREAD[1] : 6
+            for (const [ox, dy] of areaOffsets) {
+              const x = Math.min(Math.max(x0 + ox, bounds.x0 + 4 + w / 2), bounds.x1 - 4 - w / 2)
+              const y = y0 + dy + h / 2
+              const rect = { x0: x - w / 2, y0: y - h, x1: x + w / 2, y1: y }
+              if (!insideBounds(rect)) continue
+              if (overlaps(rect, room)) continue
+              if (requireLand && !this.fitsOnLand(rect, l.p.y, vp)) continue
+              return { rect, w, h, variant, spread }
+            }
+          }
+          return null
+        }
+
+        const hit = tryPlaceArea(true) ?? (sel || isAncestor ? tryPlaceArea(false) : null)
+        if (!hit) {
+          l.el.style.display = 'none'
+          continue
+        }
+        const room = hit.variant === 0 ? 2 * COUNTRY_SPREAD[1] : 6
+        occupied.push({ ...hit.rect, x0: hit.rect.x0 - room, x1: hit.rect.x1 + room })
+        this.placedLabels.push({ rect: { x: hit.rect.x0, y: hit.rect.y0, w: hit.w, h: hit.h }, item: l })
+        const wrapped = hit.variant === 2 || hit.variant === 3
+        const compact = hit.variant === 1 || hit.variant === 3
+        l.el.classList.toggle('wrapped', wrapped)
+        l.el.classList.toggle('compact', compact)
+        l.el.style.maxWidth = wrapped && wrapMax ? `${wrapMax}px` : ''
+        if (l.wordEls) spreadAreaWords(l.el, l.wordEls, hit.spread)
+        l.el.style.display = ''
+        l.el.tabIndex = 0
+        l.el.style.left = `${(hit.rect.x0 + hit.rect.x1) / 2}px`
+        l.el.style.top = `${hit.rect.y1}px`
+        if (!budgetExempt) {
+          placedBudgetCount++
+          placedBudgetArea += hit.w * hit.h
+        }
+        continue
+      }
+
       let [w, h] = l.sizes[slotOf(l, sel)]!
-      const spreadTarget = l.kind === 'area' ? l.el : l.kind === 'continent' ? l.nameEl : undefined
-      const spreadRange = l.kind === 'continent' ? CONTINENT_SPREAD : COUNTRY_SPREAD
-      let spread = spreadRange[0] as number
-      const regExtent = l.region?.extent ?? l.area?.extent ?? (l.continent ? l.continent.rc * 1.6 : 0)
+      const spreadTarget = l.kind === 'continent' ? l.nameEl : undefined
+      let spread = CONTINENT_SPREAD[0] as number
+      const regExtent = l.region?.extent ?? (l.continent ? l.continent.rc * 1.6 : 0)
       if (spreadTarget && regExtent > 0) {
-        // A continent or region spreads its letters across half its land.
+        // A continent spreads its letters across half its land.
         const gaps = Math.max(0, spreadTarget.childElementCount - 1)
-        const [lo, hi] = spreadRange
+        const [lo, hi] = CONTINENT_SPREAD
         if (gaps > 0) {
           spread = Math.min(hi, Math.max(lo, lo + ((0.5 * regExtent) / this.view.upp - w) / gaps))
           w += gaps * (spread - lo)
         }
       }
-      // A word's width of clear ground either side, so two names never read as one.
-      const room = l.kind === 'area' ? 2 * COUNTRY_SPREAD[1] : 0
+      if (!budgetExempt && placedBudgetArea + w * h > areaBudget) {
+        l.el.style.display = 'none'
+        continue
+      }
       let placed: Rect | null = null
       let at: [number, number] = [0, 0]
       if (x0 < bounds.x0 || x0 > bounds.x1 || y0 < bounds.y0 || y0 > bounds.y1 + h) {
@@ -3743,8 +4004,8 @@ export class MapPage {
               ? y0 + dy + h / 2
               : y0 + dy
         const rect = { x0: x - w / 2, y0: y - h, x1: x + w / 2, y1: y }
-        if (rect.x0 < bounds.x0 + 4 || rect.x1 > bounds.x1 - 4 || rect.y0 < bounds.y0 + 4 || rect.y1 > bounds.y1 - 4) continue
-        if (occupied.some(r => rect.x0 - room < r.x1 + pad && rect.x1 + room + pad > r.x0 && rect.y0 < r.y1 + pad && rect.y1 + pad > r.y0)) continue
+        if (!insideBounds(rect)) continue
+        if (overlaps(rect, 0)) continue
         placed = rect
         at = [dx, dy]
         break
@@ -3753,7 +4014,7 @@ export class MapPage {
         l.el.style.display = 'none'
         continue
       }
-      occupied.push({ ...placed, x0: placed.x0 - room, x1: placed.x1 + room })
+      occupied.push(placed)
       this.placedLabels.push({ rect: { x: placed.x0, y: placed.y0, w, h }, item: l })
       if (spreadTarget) spreadLetters(spreadTarget, spread)
       l.el.style.display = ''
@@ -3764,12 +4025,16 @@ export class MapPage {
         l.el.style.setProperty('--tail-x', `${Math.round(Math.max(11, Math.min(w - 11, w / 2 - at[0])))}px`)
         l.el.classList.toggle('tail-up', at[1] > 0)
       }
+      if (!budgetExempt) {
+        placedBudgetCount++
+        placedBudgetArea += w * h
+      }
     }
 
-    // Plain-fiber names in view at street zoom S (or for a selected plain fiber), using a fixed DOM pool.
+    // Plain-fiber names in view at street zoom S (when names are on) or for a selected plain fiber, using a fixed DOM pool.
     const pinnedPlain = this.pinned?.isPlainFiber ? this.pinned : null
-    if ((this.view.upp <= STREET_UPP || pinnedPlain) && this.atlas && this.plainLabelPool.length > 0) {
-      const vp = { w: width, h: height }
+    const wantStreetPlain = this.showNames && this.view.upp <= STREET_UPP && placedBudgetCount < maxNames
+    if ((wantStreetPlain || pinnedPlain) && this.atlas && this.plainLabelPool.length > 0) {
       const gTL = screenToGround(this.view, vp, { x: bounds.x0 - 40, y: bounds.y0 - 40 })
       const gBR = screenToGround(this.view, vp, { x: bounds.x1 + 40, y: bounds.y1 + 60 })
       const minX = Math.min(gTL.x, gBR.x) - 2
@@ -3785,7 +4050,7 @@ export class MapPage {
       }
       const candidates: PlacedPlainFiber[] = []
       if (pinnedPlain) candidates.push(pinnedPlain)
-      if (this.view.upp <= STREET_UPP) {
+      if (wantStreetPlain) {
         const cx0 = Math.floor(minX / WORLD_CHUNK)
         const cx1 = Math.floor(maxX / WORLD_CHUNK)
         const cz0 = Math.floor(minZ / WORLD_CHUNK)
@@ -3859,6 +4124,12 @@ export class MapPage {
       }
       const vTmp = this.scratchV
       for (const { slot, f, w, h } of measured) {
+        const isSel = Boolean(pinnedPlain && pinnedPlain.id === f.id)
+        if (!isSel && (placedBudgetCount >= maxNames || placedBudgetArea + w * h > areaBudget)) {
+          slot.entry.el.style.display = 'none'
+          slot.entry.el.tabIndex = -1
+          continue
+        }
         vTmp.set(f.x, this.plainRoofOf(f) + 0.08, f.z).project(this.camera)
         if (vTmp.z <= -1 || vTmp.z >= 1) {
           slot.entry.el.style.display = 'none'
@@ -3877,8 +4148,8 @@ export class MapPage {
           const x = Math.min(Math.max(x0 + ox, bounds.x0 + 4 + w / 2), bounds.x1 - 4 - w / 2)
           const y = dy > 0 ? y0 + dy + h : y0 + dy
           const rect = { x0: x - w / 2, y0: y - h, x1: x + w / 2, y1: y }
-          if (rect.x0 < bounds.x0 + 4 || rect.x1 > bounds.x1 - 4 || rect.y0 < bounds.y0 + 4 || rect.y1 > bounds.y1 - 4) continue
-          if (occupied.some(r => rect.x0 < r.x1 + pad && rect.x1 + pad > r.x0 && rect.y0 < r.y1 + pad && rect.y1 + pad > r.y0)) continue
+          if (!insideBounds(rect)) continue
+          if (overlaps(rect, 0)) continue
           placed = rect
           break
         }
@@ -3893,6 +4164,10 @@ export class MapPage {
         slot.entry.el.tabIndex = 0
         slot.entry.el.style.left = `${(placed.x0 + placed.x1) / 2}px`
         slot.entry.el.style.top = `${placed.y1}px`
+        if (!isSel) {
+          placedBudgetCount++
+          placedBudgetArea += w * h
+        }
       }
     } else {
       for (const slot of this.plainLabelPool) {
@@ -4537,9 +4812,30 @@ export class MapPage {
     }, ms)
   }
 
+  /** Keep the orthographic camera matrices and visible terrain chunks in sync with `this.view`. */
+  private syncCamera(): void {
+    if (!this.camera) return
+    const { width, height } = this.viewportSize()
+    const key = `${this.view.cx.toFixed(4)}|${this.view.cz.toFixed(4)}|${this.view.upp.toFixed(6)}|${width}|${height}`
+    if (key === this.cameraViewKey) return
+    this.cameraViewKey = key
+    this.span = this.view.upp * height
+    this.camera.left = (-this.view.upp * width) / 2
+    this.camera.right = (this.view.upp * width) / 2
+    this.camera.top = this.span / 2
+    this.camera.bottom = -this.span / 2
+    this.renderCenter.set(this.view.cx, 0, this.view.cz)
+    this.camera.position.copy(this.renderCenter).addScaledVector(this.direction, 220)
+    this.camera.lookAt(this.renderCenter)
+    this.camera.updateProjectionMatrix()
+    this.camera.updateMatrixWorld()
+    this.syncVisibleChunks()
+  }
+
   /** Raycast terrain and rivers to find the 3D ground hit at screen point `p`, or null over sea. */
   private landHitAt(p: Point): { point: THREE.Vector3 } | null {
     if (!this.camera) return null
+    this.syncCamera()
     const { w, h } = this.vp()
     this.pointer.set((p.x / w) * 2 - 1, 1 - (p.y / h) * 2)
     this.ray.setFromCamera(this.pointer, this.camera)
@@ -4752,6 +5048,9 @@ export class MapPage {
     if (e.key === '/') {
       e.preventDefault()
       this.openSearch('')
+    } else if (e.key === 'n' || e.key === 'N') {
+      e.preventDefault()
+      this.setNames(!this.showNames, true)
     } else if (e.key === 't' || e.key === 'T') {
       e.preventDefault()
       this.hud.setMenu(!this.hud.terrainOpen, true)
@@ -4914,17 +5213,7 @@ export class MapPage {
     for (const tm of this.terrainMeshes) {
       tm.cover.setView(this.view.upp, dpr)
     }
-    this.camera.left = (-this.view.upp * width) / 2
-    this.camera.right = (this.view.upp * width) / 2
-    this.camera.top = this.span / 2
-    this.camera.bottom = -this.span / 2
-    this.renderCenter.set(this.view.cx, 0, this.view.cz)
-
-    this.camera.position.copy(this.renderCenter).addScaledVector(this.direction, 220)
-    this.camera.lookAt(this.renderCenter)
-    this.camera.updateProjectionMatrix()
-    this.camera.updateMatrixWorld()
-    this.syncVisibleChunks()
+    this.syncCamera()
     if (settling) {
       this.settledKey = this.el.dataset.view ?? ''
       this.onSettle()
@@ -5029,6 +5318,7 @@ export class MapPage {
       width,
       height,
       this.labelsGen,
+      this.showNames,
       lensKey(this.lens),
       this.pinned ? this.selectionKey(this.pinned) : '',
       this.searchOpen,

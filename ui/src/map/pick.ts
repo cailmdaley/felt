@@ -19,11 +19,41 @@ export interface RegionLookup {
   readonly regionById: ReadonlyMap<string, PlacedRegion>
 }
 
+const L3_RADIUS = RADIUS * 0.5
+
+function nearestInRings<T extends { x: number; z: number }>(
+  x: number,
+  z: number,
+  q: number,
+  r: number,
+  map: ReadonlyMap<string, T>,
+): T | undefined {
+  for (let ring = 1; ring <= 2; ring++) {
+    let best: T | undefined
+    let bestD2 = Infinity
+    for (let dq = -ring; dq <= ring; dq++) {
+      for (let dr = -ring; dr <= ring; dr++) {
+        if (Math.max(Math.abs(dq), Math.abs(dr), Math.abs(dq + dr)) !== ring) continue
+        const cand = map.get(`${q + dq},${r + dr}`)
+        if (!cand) continue
+        const d2 = (x - cand.x) * (x - cand.x) + (z - cand.z) * (z - cand.z)
+        if (d2 < bestD2) {
+          bestD2 = d2
+          best = cand
+        }
+      }
+    }
+    if (best) return best
+  }
+  return undefined
+}
+
 /**
  * The deepest land-owning region containing world point `(x, z)` whose extent
  * is at least `minWorldSize` world units (e.g. `44 * upp` for a 44 px tap),
- * walking up to the continent when deeper regions are smaller. Returns `null`
- * over sea.
+ * walking up to the continent when deeper regions are smaller. Falls back to
+ * the nearest L3 cell or L2 tile within two hex rings so fractal-warped coast
+ * land still resolves to its owning region. Returns `null` over sea.
  */
 export function regionAt(
   x: number,
@@ -31,14 +61,17 @@ export function regionAt(
   minWorldSize: number,
   lookup: RegionLookup,
 ): PlacedRegion | null {
-  const m = lookup.l3ByKey.get(key(unworld({ x, z }, RADIUS * 0.5)))
-  let regionId = m ? (m.region ?? m.area) : undefined
+  const c3 = unworld({ x, z }, L3_RADIUS)
+  const m = lookup.l3ByKey.get(key(c3)) ?? nearestInRings(x, z, c3.q, c3.r, lookup.l3ByKey)
+  let regionId = m ? (m.region || m.area || m.continent) : undefined
   if (!regionId && lookup.l2ByKey) {
-    const t2 = lookup.l2ByKey.get(key(unworld({ x, z }, RADIUS)))
+    const c2 = unworld({ x, z }, RADIUS)
+    const t2 = lookup.l2ByKey.get(key(c2)) ?? nearestInRings(x, z, c2.q, c2.r, lookup.l2ByKey)
     if (t2) regionId = t2.area || t2.continent
   }
   if (!regionId) return null
   let cur = lookup.regionById.get(regionId)
+  if (!cur && m?.continent) cur = lookup.regionById.get(m.continent)
   while (cur) {
     if (cur.depth === 0 || cur.extent >= minWorldSize) return cur
     cur = cur.parentId ? lookup.regionById.get(cur.parentId) : undefined

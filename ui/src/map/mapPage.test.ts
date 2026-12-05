@@ -3,7 +3,7 @@ import * as THREE from 'three'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { settle } from '../board/testFixtures.js'
 import { mapTerrainFixture } from '../../harness/map-fixtures.js'
-import { layout } from './layout.js'
+import { layout, key } from './layout.js'
 import { MapPage } from '../pages/MapPage.js'
 
 function mountPageWithMockRenderer(): {
@@ -211,16 +211,69 @@ describe('MapPage render loop', () => {
 
     const labelWanted = p.labelWanted as (l: unknown, sel: boolean, town: ReadonlySet<string>) => boolean
     const emptyTown = new Set<string>()
-    // World zoom (upp > TIER0): every continent — including 5-cell islets — is named.
+    // World zoom (upp > TIER0): every continent — including 5-cell islets — is named even with names off.
     p.view = { cx: 0, cz: 0, upp: 0.2 }
     expect(labelWanted.call(page, meridian, false, emptyTown)).toBe(true)
     expect(labelWanted.call(page, shoals, false, emptyTown)).toBe(true)
 
-    // Country zoom where Meridian spans >55% of the 1280px viewport (ext 22 / 0.03 = 733 > 704):
-    // Meridian hands over to its country names unless selected; Shoals (no countries) stays named.
+    // Region names are hidden by default when zoomed in; only selection/ancestors/search show until toggled on.
+    const areaLabel = labelEls.find(l => l.kind === 'area')!
+    expect(areaLabel).toBeTruthy()
     p.view = { cx: 0, cz: 0, upp: 0.03 }
     expect(labelWanted.call(page, meridian, false, emptyTown)).toBe(false)
     expect(labelWanted.call(page, meridian, true, emptyTown)).toBe(true)
+    expect(labelWanted.call(page, shoals, false, emptyTown)).toBe(false)
+    expect(labelWanted.call(page, areaLabel, false, emptyTown)).toBe(false)
+    expect(labelWanted.call(page, areaLabel, true, emptyTown)).toBe(true)
+
+    // Pressing N toggles place names on and persists the choice in sessionStorage.
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true }))
+    expect(p.showNames).toBe(true)
+    expect(labelWanted.call(page, meridian, false, emptyTown)).toBe(false)
+    expect(labelWanted.call(page, meridian, true, emptyTown)).toBe(true)
     expect(labelWanted.call(page, shoals, false, emptyTown)).toBe(true)
+    expect(JSON.parse(sessionStorage.getItem('fleet-map:view') || '{}').names).toBe(true)
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'N', bubbles: true }))
+    expect(p.showNames).toBe(false)
+    expect(JSON.parse(sessionStorage.getItem('fleet-map:view') || '{}').names).toBe(false)
+  })
+
+  it('picks the deepest region >= 44 px on land clicks across mouse, touch, and every zoom band', () => {
+    const { page } = mountPageWithMockRenderer()
+    pages.push(page)
+
+    const atlas = layout(mapTerrainFixture())
+    const p = page as unknown as Record<string, unknown>
+    p.atlas = atlas
+    p.contMap = new Map(atlas.continents.map(c => [c.id, c]))
+    p.regionById = new Map((atlas.regions ?? []).map(r => [r.id, r]))
+    p.l3ByKey = new Map(atlas.level3.map(m => [key(m), m]))
+    p.tileMap = new Map(atlas.tiles.map(t => [key(t), t]))
+
+    // Pick a coastal L3 cell and offset slightly outward into fractal-warped coast space.
+    const sample = atlas.level3.find(m => m.coast && m.region && m.region !== m.continent) ?? atlas.level3[0]
+    const hitPoint = new THREE.Vector3(sample.x + 0.65, 0.25, sample.z + 0.35)
+    p.landHitAt = () => ({ point: hitPoint })
+
+    const pickTarget = p.pickTarget as (pt: { x: number; y: number }, kind: 'mouse' | 'touch') => { item?: { isContinent?: boolean; isTile?: boolean; id?: string; depth?: number } } | null
+
+    for (const kind of ['mouse', 'touch'] as const) {
+      // World zoom (tier 0): selects the continent.
+      p.view = { cx: sample.x, cz: sample.z, upp: 0.2 }
+      const worldHit = pickTarget.call(page, { x: 400, y: 300 }, kind)
+      expect(worldHit?.item?.isContinent).toBe(true)
+      expect(worldHit?.item?.id).toBe(sample.continent)
+
+      // Continent/region/street zoom: selects the deepest region >= 44 px (or continent).
+      for (const upp of [0.09, 0.04, 0.02, 0.01]) {
+        p.view = { cx: sample.x, cz: sample.z, upp }
+        const hit = pickTarget.call(page, { x: 400, y: 300 }, kind)
+        expect(hit?.item).toBeTruthy()
+        const reg = (atlas.regions ?? []).find(r => r.id === hit!.item!.id)!
+        expect(reg).toBeTruthy()
+        expect(reg.depth === 0 || reg.extent >= 44 * upp).toBe(true)
+      }
+    }
   })
 })

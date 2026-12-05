@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
+import { mapTerrainFixture } from '../../harness/map-fixtures.js'
+import { DEFAULT_TERRAIN_PARAMS, SEA_Y } from './geomorphology.js'
+import { key } from './layout.js'
 import { CITY_RADIUS, LABEL_TARGET, pickAt, regionAt, type CityPoint, type PlacedLabel, type RegionLookup } from './pick.js'
 import type { MicroHex, PlacedRegion } from './types.js'
+import { computeWorld } from './world.js'
 
 const label = (item: string, x: number, y: number, w: number, h: number): PlacedLabel<string> => ({ rect: { x, y, w, h }, item })
 const city = (item: string, x: number, y: number, r = 0): CityPoint<string> => ({ p: { x, y }, r, item })
@@ -135,5 +139,42 @@ describe('regionAt', () => {
 
   it('returns null over sea', () => {
     expect(regionAt(500, 500, 1, lookup)).toBeNull()
+  })
+
+  it('snaps fractal-coast points just outside an L3 hex to their nearest owning region', () => {
+    // One hex-ring outside (0,0) in world space: exact L3 key misses, ring-1 fallback resolves it.
+    expect(regionAt(1.0, 0.2, 1.5, lookup)?.id).toBe('c/country/county/estate')
+    expect(regionAt(1.0, 0.2, 4, lookup)?.id).toBe('c/country/county')
+    expect(regionAt(1.0, 0.2, Number.POSITIVE_INFINITY, lookup)?.id).toBe('c')
+  })
+
+  it('resolves every land vertex above sea level on a real fractal-coast world across all zoom bands', () => {
+    const data = computeWorld(
+      { bundle: mapTerrainFixture(), heightMode: 'citations', params: DEFAULT_TERRAIN_PARAMS },
+      { shapes: new Map(), groups: new Map(), covers: new Map() },
+    )
+    const worldLookup: RegionLookup = {
+      l3ByKey: new Map(data.atlas.level3.map(m => [key(m), m])),
+      l2ByKey: new Map(data.atlas.tiles.map(t => [key(t), t])),
+      regionById: new Map((data.atlas.regions || []).map(r => [r.id, r])),
+    }
+    const pos = data.terrain.positions
+    const flags = data.terrain.vFlags
+    let landChecked = 0
+    for (let i = 0; i < flags.length; i++) {
+      if ((flags[i] & 2) === 0) continue
+      const x = pos[i * 3]
+      const y = pos[i * 3 + 1]
+      const z = pos[i * 3 + 2]
+      if (y < SEA_Y) continue
+      landChecked++
+      // World zoom (Infinity) always yields the continent; region zoom (44 * 0.04) yields a region >= 44 px or the continent.
+      const atWorld = regionAt(x, z, Number.POSITIVE_INFINITY, worldLookup)
+      expect(atWorld?.depth).toBe(0)
+      const atRegion = regionAt(x, z, 44 * 0.04, worldLookup)
+      expect(atRegion).not.toBeNull()
+      expect(atRegion!.depth === 0 || atRegion!.extent >= 44 * 0.04).toBe(true)
+    }
+    expect(landChecked).toBeGreaterThan(1000)
   })
 })

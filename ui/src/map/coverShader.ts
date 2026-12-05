@@ -27,14 +27,14 @@ export const CONTOUR_LINE = { color: '#3f2f1e', night: '#d2c29b' } as const
 
 export const MAX_LINEAGE_ANCESTORS = 8
 
-/** A country border's width in CSS px: 1.5 at continent zoom, thickening as the land comes closer. */
+/** A country border's width in CSS px: 1.0 at continent zoom, thickening gently as the land comes closer. */
 export function countryBorderWidth(upp: number): number {
-  return Math.min(2.75, Math.max(1.5, 1.5 * (0.09 / Math.max(upp, 1e-4)) ** 0.35))
+  return Math.min(1.85, Math.max(1.0, 1.0 * (0.09 / Math.max(upp, 1e-4)) ** 0.35))
 }
 
-/** A county border's width in CSS px: 0.9 at region zoom, staying fainter than country borders. */
+/** A county border's width in CSS px: 0.6 at region zoom, staying fainter than country borders. */
 export function countyBorderWidth(upp: number): number {
-  return Math.min(1.45, Math.max(0.9, 0.9 * (0.05 / Math.max(upp, 1e-4)) ** 0.25))
+  return Math.min(1.0, Math.max(0.6, 0.6 * (0.05 / Math.max(upp, 1e-4)) ** 0.25))
 }
 
 export interface CoverShaderController {
@@ -109,13 +109,13 @@ export function attachCoverShader(mat: THREE.MeshStandardMaterial, cover: CoverM
     uLensSharedColor: { value: new THREE.Color('#4aa3a0') },
     uLensSharedMix: { value: 0.13 },
     uCountryColor: { value: new THREE.Color(COUNTRY_BORDER.color) },
-    uCountryWidth: { value: 1.5 },
-    uCountryOpacity: { value: 1.0 },
+    uCountryWidth: { value: 1.0 },
+    uCountryOpacity: { value: 0.86 },
     uCountyColor: { value: new THREE.Color(COUNTY_BORDER.color) },
-    uCountyWidth: { value: 0.9 },
+    uCountyWidth: { value: 0.6 },
     uCountyOpacity: { value: 0.0 },
     uEstateColor: { value: new THREE.Color(ESTATE_BORDER.color) },
-    uEstateWidth: { value: 0.85 },
+    uEstateWidth: { value: 0.45 },
     uEstateOpacity: { value: 0.0 },
     uContourColor: { value: new THREE.Color(CONTOUR_LINE.color) },
     uContourMajorOpacity: { value: 0.0 },
@@ -135,9 +135,9 @@ export function attachCoverShader(mat: THREE.MeshStandardMaterial, cover: CoverM
     uniforms.uUpp.value = upp
     uniforms.uCountryWidth.value = countryBorderWidth(upp)
     uniforms.uCountyWidth.value = countyBorderWidth(upp)
-    uniforms.uCountryOpacity.value = upp <= TIER0 ? (lens ? 0.12 : 1.0) : 0.0
-    uniforms.uCountyOpacity.value = upp <= REGION_UPP ? (lens ? 0.08 : night ? 0.48 : 0.55) : 0.0
-    uniforms.uEstateOpacity.value = upp <= TIER2 ? (lens ? 0.05 : night ? 0.25 : 0.3) : 0.0
+    uniforms.uCountryOpacity.value = upp <= TIER0 ? (lens ? 0.12 : night ? 0.82 : 0.88) : 0.0
+    uniforms.uCountyOpacity.value = upp <= REGION_UPP ? (lens ? 0.08 : night ? 0.38 : 0.44) : 0.0
+    uniforms.uEstateOpacity.value = upp <= TIER2 ? (lens ? 0.05 : night ? 0.18 : 0.22) : 0.0
     uniforms.uCountryColor.value.set(night ? COUNTRY_BORDER.night : COUNTRY_BORDER.color)
     uniforms.uCountyColor.value.set(night ? COUNTY_BORDER.night : COUNTY_BORDER.color)
     uniforms.uEstateColor.value.set(night ? ESTATE_BORDER.night : ESTATE_BORDER.color)
@@ -348,7 +348,8 @@ float coverStroke(
   // Clamp half-width inside the 2x2 texel cell footprint so strokes never clip at cell edges at far zoom.
   float maxHalfPx = 0.46 * uCoverTexelSize / max(uUpp, 1e-4);
   float halfW = min(widthCssPx * 0.5, maxHalfPx);
-  return 1.0 - smoothstep(max(0.0, halfW - 0.55), halfW + 0.55, distCssPx);
+  float aa = 0.55 / uContourDpr;
+  return 1.0 - smoothstep(max(0.0, halfW - aa), halfW + aa, distCssPx);
 }
 
 // Anti-aliased elevation contour stroke at h0 + interval * m for integer m >= 0.
@@ -559,7 +560,8 @@ if (coverInBounds && vTerrainWorldPos.y > ${(SEA_Y + 0.005).toFixed(4)}) {
           else if (uEstateOpacity > 0.001) { w = uEstateWidth; op = uEstateOpacity; col = uEstateColor; }
           if (op > 0.001) {
             float halfW = w * 0.5;
-            float a = 1.0 - smoothstep(max(0.0, halfW - 0.55), halfW + 0.55, distCssPx);
+            float aa = 0.55 / uContourDpr;
+            float a = 1.0 - smoothstep(max(0.0, halfW - aa), halfW + aa, distCssPx);
             if (a > 0.001) gl_FragColor.rgb = mix(gl_FragColor.rgb, col, a * op);
           }
         }
@@ -574,7 +576,8 @@ if (coverInBounds && vTerrainWorldPos.y > ${(SEA_Y + 0.005).toFixed(4)}) {
             float lo = idx == 0 ? 0.95 : (idx == 1 ? 0.65 : 0.42);
             vec3 lc = idx == 0 ? uLineageCol0 : (idx == 1 ? uLineageCol1 : uLineageCol2);
             float halfW = lw * 0.5;
-            float la = 1.0 - smoothstep(max(0.0, halfW - 0.55), halfW + 0.55, distCssPx);
+            float aa = 0.55 / uContourDpr;
+            float la = 1.0 - smoothstep(max(0.0, halfW - aa), halfW + aa, distCssPx);
             if (la > 0.001) gl_FragColor.rgb = mix(gl_FragColor.rgb, lc, la * lo);
           }
         }

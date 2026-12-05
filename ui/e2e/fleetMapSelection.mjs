@@ -60,8 +60,14 @@ try {
   await p.locator('.pg-map .continent-label', { hasText: 'Meridian' }).evaluate(el => el.click())
   await settled(p)
   assert.deepEqual(await sheet(p), { state: 'peek', title: 'Meridian' })
-  const districts = await checkLabels(p, 'Meridian')
-  assert.ok(districts.includes('Catalog'), `district labels by name: ${districts}`)
+  // Region names are hidden by default when zoomed in; toggling N reveals them with no overlaps.
+  const defaultLabels = await checkLabels(p, 'Meridian (names off)')
+  assert.ok(!defaultLabels.includes('Catalog'), `region names stay hidden by default: ${defaultLabels}`)
+  await p.keyboard.press('n')
+  await settled(p)
+  const districts = await checkLabels(p, 'Meridian (names on)')
+  assert.ok(districts.includes('Catalog'), `district labels by name when toggled on: ${districts}`)
+  await p.keyboard.press('n')
 
   await p.locator('.rd-row[data-target="district"]', { hasText: 'Catalog' }).tap()
   await settled(p)

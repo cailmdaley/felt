@@ -442,6 +442,8 @@ html.map-page body {
   --country-ink: #3b2c1c;
   --country-halo: #f4efdc;
   display: inline-flex;
+  align-items: baseline;
+  justify-content: center;
   padding: 0 0 0 var(--track-region);
   background: none;
   border: 0;
@@ -455,6 +457,22 @@ html.map-page body {
   text-shadow: var(--map-halo);
 }
 
+.pg-map .area-label .al-word {
+  display: inline-flex;
+  white-space: nowrap;
+}
+
+.pg-map .area-label.wrapped {
+  flex-wrap: wrap;
+  white-space: normal;
+  row-gap: 2px;
+  line-height: var(--leading-tight);
+}
+
+.pg-map .area-label.compact {
+  font-size: var(--type-note);
+}
+
 .pg-map .area-label.shared {
   --country-ink: #6b4b12;
 }
@@ -465,6 +483,10 @@ html.map-page body {
   font-weight: 500;
   font-variant-caps: normal;
   opacity: 0.88;
+}
+
+.pg-map .area-label.county.compact {
+  font-size: var(--type-meta);
 }
 
 .pg-map .area-label.estate {
@@ -1229,7 +1251,8 @@ html.map-page body {
   outline-offset: 2px;
 }
 
-.pg-map .map-search-btn kbd {
+.pg-map .map-search-btn kbd,
+.pg-map .map-kbd {
   font: 600 var(--type-meta)/var(--leading-solid) var(--font-mono);
   padding: 2px 5px;
   border-radius: 4px;
@@ -1441,21 +1464,7 @@ html.map-page body {
   color: var(--map-paper);
 }
 
-.pg-map .map-lens-caption {
-  display: none;
-  font-size: var(--type-note);
-  font-variant-caps: all-small-caps;
-  letter-spacing: var(--track-kicker);
-  color: color-mix(in srgb, var(--map-ink) 72%, transparent);
-  text-shadow: 0 0 2px var(--map-paper), 0 0 8px var(--map-paper);
-  padding: 0 6px;
-}
-
 @media (hover: hover) and (min-width: 900px) {
-  .pg-map .map-lens-caption {
-    display: inline;
-  }
-
   .pg-map .map-chip:hover {
     background: var(--map-ink);
     color: var(--map-paper);
@@ -1660,6 +1669,7 @@ html.map-page body {
   }
 
   .pg-map .map-search-btn kbd,
+  .pg-map .map-kbd,
   .pg-map .map-search-close .key {
     display: none;
   }
