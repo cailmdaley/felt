@@ -356,15 +356,25 @@ describe('the world is built from structure alone', () => {
 
   it('a warm shape cache gives what a cold layout does after any one input changes, and keeps the untouched continents', () => {
     const cold = ground(layout(base))
+    const allIds = ['atlas', 'beacon', 'harbor', 'guild', 'shoals']
     for (const [name, bundle] of Object.entries(edits)) {
       const shapes: ShapeCache = new Map()
       layout(base, { shapes })
-      const before = new Map([...shapes].map(([id, e]) => [id, e.shape]))
+      expect(shapes.size, `${name}: initial cache size`).toBe(allIds.length)
+      const before = new Map(
+        allIds.map(id => {
+          const shape = shapes.get(id)?.shape
+          expect(shape, `${name}: initial ${id}`).toBeDefined()
+          return [id, shape]
+        }),
+      )
       const fresh = ground(layout(bundle))
       expect(fresh, `${name} changes the ground`).not.toEqual(cold)
       expect(ground(layout(bundle, { shapes })), name).toEqual(fresh)
       const touched = name === 'sibling link' ? 'atlas' : 'beacon'
-      for (const id of ['atlas', 'beacon', 'harbor', 'guild', 'shoals'].filter(id => id !== touched)) {
+      expect(shapes.get(touched)?.shape, `${name}: ${touched} replaced`).toBeDefined()
+      expect(shapes.get(touched)?.shape, `${name}: ${touched} replaced`).not.toBe(before.get(touched))
+      for (const id of allIds.filter(id => id !== touched)) {
         expect(shapes.get(id)?.shape, `${name}: ${id}`).toBe(before.get(id))
       }
     }
