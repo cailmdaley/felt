@@ -45,6 +45,10 @@ export interface OriginInfo {
 
 export interface ContinentInput {
   id: string
+  /** The ULID of the fiber at the continent's path; absent when it has no fiber of its own. */
+  uid?: string
+  /** When that fiber was born (ISO). */
+  bornAt?: string
   name: string
   kind: 'project' | 'guild' | 'shoals' | string
   shared?: boolean
@@ -61,6 +65,10 @@ export interface ContinentInput {
 
 export interface AreaInput {
   id: string
+  /** The ULID of the fiber at the directory's path; absent when it has no fiber of its own. */
+  uid?: string
+  /** When that fiber was born (ISO). */
+  bornAt?: string
   name: string
   continent: string
   mass: number
@@ -122,29 +130,31 @@ export interface TerrainBundle {
   mapConfig?: MapConfig
 }
 
+/**
+ * A depth-1 entry of a continent. A directory big enough owns land: a country,
+ * one connected piece of its continent. A plain fiber, or a directory too small
+ * for land, stands in its continent's seat.
+ */
 export interface PlacedArea extends AreaInput {
   citedBy: number
   maxDepth: number
   topLevelBreadth: number
   decisionCount: number
   recentRatio: number
-  anchor: Axial
-  anchorAbs?: Axial
-  weight: number
+  /** L3 cells of its own land; 0 when it stands in the seat. */
   cells: number
+  /** Where its name goes: inside its land (or the seat), near the middle. */
   x: number
   z: number
-  slug: string
   elevation: number
-  folded?: number
-  isOutskirtsSub?: boolean
+  /** Its land's size across in world units, the square root of its area (0 without land). */
+  extent: number
 }
 
 export interface PlacedCity extends CityInput {
   isTile?: false
   isContinent?: false
   depth: number
-  summitTier: number
   q: number
   r: number
   x: number
@@ -168,7 +178,6 @@ export interface PlacedContinent extends ContinentInput {
   x: number
   z: number
   areas: PlacedArea[]
-  subAreas: PlacedArea[]
   highland: number
   citedBy: number
   fibers: PlacedCity[]
@@ -200,9 +209,8 @@ export interface CoarseCell extends Axial, WorldXZ {
 export interface FineTile extends Axial, WorldXZ {
   level: 2
   continent: string
+  /** The country that owns most of the tile, or the continent where it is the seat's. */
   area: string
-  subArea: string | null
-  subAreaName: string | null
   cell: string
   height: number
   valley: boolean
@@ -213,7 +221,6 @@ export interface FineTile extends Axial, WorldXZ {
   depth: number
   recentRatio: number
   decisionCount: number
-  splitL3: boolean
 }
 
 export interface MicroHex extends Axial, WorldXZ {
@@ -221,9 +228,8 @@ export interface MicroHex extends Axial, WorldXZ {
   parentTile: string
   cell: string
   continent: string
+  /** The country that owns the cell, or the continent where it is the seat's. */
   area: string
-  subArea: string
-  subAreaName: string
   height: number
   valley: boolean
   river: boolean
@@ -231,7 +237,6 @@ export interface MicroHex extends Axial, WorldXZ {
   citedBy: number
   depth: number
   recentRatio: number
-  cityId: string | null
 }
 
 export interface LandRoad {
@@ -298,7 +303,6 @@ export interface TileOwner {
   continent: string
   continentName: string
   areaName: string
-  subAreaName?: string
   mass: number
   cities: number
   citedBy: number

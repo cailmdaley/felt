@@ -206,6 +206,13 @@ export function loomTree(rnd = mulberry32(0x5eed10)): Node[] {
   return roots
 }
 
+/** A fiber's own ULID, from its birth and its id: fixed without drawing on the shared random stream. */
+function uidOf(n: Node): string {
+  let h = 2166136261
+  for (let i = 0; i < n.id.length; i++) h = Math.imul(h ^ n.id.charCodeAt(i), 16777619)
+  return ulid(n.born, mulberry32(h))
+}
+
 function walk(n: Node, f: (n: Node) => void): void {
   f(n)
   for (const c of n.children) walk(c, f)
@@ -292,6 +299,8 @@ export function loomFixture(): TerrainBundle {
     const ns = n.depth === 0 ? [n] : subtree(n)
     return {
       id: n.id,
+      uid: uidOf(n),
+      bornAt: new Date(n.born).toISOString(),
       name: n.depth === 0 ? n.name : n.name[0].toUpperCase() + n.name.slice(1),
       continent,
       mass: ns.length,
@@ -313,6 +322,8 @@ export function loomFixture(): TerrainBundle {
     const shared = ci < 4
     continents.push({
       id: root.id,
+      uid: uidOf(root),
+      bornAt: new Date(root.born).toISOString(),
       name: root.name,
       kind: SHAPE[ci][2],
       shared,

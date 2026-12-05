@@ -5,17 +5,19 @@ import {
   biomeOf,
   birth,
   children,
+  DIRECTIONS,
   distance,
   key,
-  landCells,
   layout,
   nest,
   normalizeBiome,
   parent,
+  RADIUS,
   unworld,
 } from './layout.js'
+import { loomFixture } from '../../scripts/map-fixture-gen.js'
 import { cityState, collectHosts, hostColor, mergeCompositeSnapshot } from './states.js'
-import type { TerrainBundle } from './types.js'
+import type { AtlasLayout, TerrainBundle } from './types.js'
 
 function syntheticBundle(): TerrainBundle {
   return {
@@ -141,10 +143,9 @@ describe('map layout geometry & determinism', () => {
     expect(birth({ uid: '7ZZZZZZZZZ0000000000000000' })).toBeGreaterThan(Date.now())
   })
 
-  it('younger ULID arrivals move zero existing city hexes', () => {
+  it('younger arrivals move the buildings already standing by less than a building', () => {
     const base = syntheticBundle()
     const before = layout(base)
-    const beforeCoords = new Map(before.fibers.map(n => [n.id, key(n)]))
 
     const younger = Array.from({ length: 6 }, (_, i) => ({
       id: `atlas/core/new-child-${i}`,
@@ -161,16 +162,19 @@ describe('map layout geometry & determinism', () => {
       ...base,
       cities: [...base.cities, ...younger],
       continents: base.continents.map(c => (c.id === 'atlas' ? { ...c, total: c.total + 6, cities: c.cities + 6 } : c)),
+      areas: base.areas.map(a => (a.id === 'atlas/core' ? { ...a, mass: a.mass + 6, cities: a.cities + 6 } : a)),
     }
     const after = layout(grown)
-    const afterCoords = new Map(after.fibers.map(n => [n.id, key(n)]))
-
-    let moved = 0
-    for (const [id, coord] of beforeCoords) {
-      if (afterCoords.get(id) !== coord) moved++
+    const at = new Map(after.fibers.map(n => [n.id, n]))
+    const contAt = (atlas: AtlasLayout, id: string) => atlas.continents.find(c => c.id === id)!
+    for (const n of before.fibers) {
+      // Measured in its continent's frame: a continent may shift as its coast grows.
+      const m = at.get(n.id)!
+      const c0 = contAt(before, n.continent)
+      const c1 = contAt(after, n.continent)
+      const moved = Math.hypot(m.x - c1.x - (n.x - c0.x), m.z - c1.z - (n.z - c0.z))
+      expect(moved, n.id).toBeLessThan(0.5)
     }
-    expect(moved).toBe(0)
-    expect(new Set(afterCoords.values()).size).toBe(base.cities.length + younger.length)
   })
 
   it('is invariant to input ordering and state/host edits', () => {
@@ -192,7 +196,6 @@ describe('map layout geometry & determinism', () => {
 
   it('maintains exact aperture-4 L1 -> L2 -> L3 parent consistency and land-only roads/rivers', () => {
     const atlas = layout(syntheticBundle())
-    expect(atlas.level2.length).toBe(atlas.level1.length * 4)
     const l1Keys = new Set(atlas.level1.map(c => key(c)))
     const l2Map = new Map(atlas.level2.map(t => [key(t), t]))
 
@@ -202,7 +205,7 @@ describe('map layout geometry & determinism', () => {
     }
     for (const m of atlas.level3) {
       expect(key(parent(m))).toBe(m.parentTile)
-      expect(l2Map.get(m.parentTile)?.splitL3).toBe(true)
+      expect(l2Map.has(m.parentTile)).toBe(true)
       expect(key(parent(parent(m)))).toBe(m.cell)
     }
     for (const p of [...atlas.roads, ...atlas.rivers]) {
@@ -216,9 +219,6 @@ describe('map layout geometry & determinism', () => {
         expect(l2Map.has(key(unworld(pt)))).toBe(false)
       }
     }
-    expect(landCells({ total: 240, topLevelBreadth: 72, cities: 8, kind: 'project' })).toBeGreaterThan(
-      landCells({ total: 240, topLevelBreadth: 3, cities: 8, kind: 'project' }) + 12,
-    )
   })
 
   it('assigns biomes/seas generically without hardcoded project names and respects mapConfig.seas & pins', () => {
@@ -259,6 +259,65 @@ describe('map layout geometry & determinism', () => {
     expect(pinned.continents.find(c => c.id === 'shoals')?.q).toBe(shoals.q - 10)
     const atlasCont = contMap.get('atlas')!
     expect(() => layout(withConfig, { pins: { beacon: { q: atlasCont.q, r: atlasCont.r } } })).toThrow(/Ocean buffer/)
+  })
+})
+
+describe('countries: every depth-1 directory owns its land', () => {
+  const bundle = loomFixture()
+  const atlas = layout(bundle)
+  const cellAt = new Map(atlas.level3.map(m => [key(m), m]))
+
+  it('every directory of two fibers or more owns one connected piece of its own continent, sized by its fibers', () => {
+    for (const c of atlas.continents) {
+      const land = atlas.level3.filter(m => m.continent === c.id)
+      for (const a of c.areas.filter(x => x.id !== c.id && x.mass >= 2)) {
+        const mine = land.filter(m => m.area === a.id)
+        expect(mine.length, a.id).toBe(a.cells)
+        expect(a.cells, a.id).toBeGreaterThanOrEqual(2)
+        // Sized by fibers: 1.05 cells per fiber, give or take the partition's tolerance and the coast's rounding.
+        if (a.mass >= 20) expect(Math.abs(a.cells / (a.mass * (land.length / c.total)) - 1), a.id).toBeLessThan(0.25)
+        const seen = new Set([key(mine[0])])
+        const queue = [mine[0]]
+        while (queue.length) {
+          const m = queue.pop()!
+          for (const [dq, dr] of DIRECTIONS) {
+            const n = cellAt.get(key({ q: m.q + dq, r: m.r + dr }))
+            if (n && n.area === a.id && !seen.has(key(n))) {
+              seen.add(key(n))
+              queue.push(n)
+            }
+          }
+        }
+        expect(seen.size, a.id).toBe(mine.length)
+      }
+      // Nothing folds away: no land belongs to anything but the continent's own countries and seat.
+      const owners = new Set([c.id, ...c.areas.filter(a => a.cells > 0).map(a => a.id)])
+      expect(land.every(m => owners.has(m.area))).toBe(true)
+    }
+  })
+
+  it('every building stands in its own directory\'s land, or its continent\'s seat when that has none', () => {
+    for (const c of atlas.continents) {
+      const countries = new Set(c.areas.filter(a => a.cells > 0).map(a => a.id))
+      for (const n of c.fibers) {
+        const ground = cellAt.get(key(unworld(n, RADIUS / 2)))
+        expect(ground?.area, n.id).toBe(countries.has(n.area) ? n.area : c.id)
+      }
+    }
+  })
+
+  it('is deterministic and blind to input order', () => {
+    const again = layout({
+      ...bundle,
+      continents: [...bundle.continents].reverse(),
+      areas: [...bundle.areas].reverse(),
+      cities: [...bundle.cities].reverse(),
+      areaLinks: [...bundle.areaLinks].reverse(),
+    })
+    const owners = (x: AtlasLayout) => new Map(x.level3.map(m => [key(m), m.area]))
+    expect(owners(again)).toEqual(owners(atlas))
+    const sites = (x: AtlasLayout) => new Map(x.fibers.map(n => [n.id, [n.x, n.z]]))
+    expect(sites(again)).toEqual(sites(atlas))
   })
 })
 

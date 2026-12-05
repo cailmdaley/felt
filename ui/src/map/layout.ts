@@ -2,11 +2,22 @@
 // one orientation: level-1 coarse cells dilate by 2 into level-2 fine tiles,
 // and deep nested level-2 tiles dilate by 2 again into level-3 micro-hexes
 // (determinant four per tier, zero rotation at every scale).
+import {
+  L3_CELL_AREA,
+  buildLandDisk,
+  continentLandCount,
+  hashUid,
+  partitionContinent,
+  type LandCell,
+  type PartitionNode,
+  type SiblingLink,
+} from './partition.js'
 import type {
   AreaInput,
   AtlasLayout,
   Axial,
   BiomeId,
+  CityInput,
   CoarseCell,
   FineTile,
   GraphLink,
@@ -120,36 +131,6 @@ const sub = (a: Axial, b: Axial): Axial => ({ q: a.q - b.q, r: a.r - b.r })
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
 const pairKey = (a: string, b: string): string => [a, b].sort(cmp).join('↔')
 
-const radiusFor = (n: number): number => {
-  let r = 0
-  while (3 * r * r + 3 * r + 1 < n) r++
-  return r
-}
-
-/**
- * Land footprint scales with top-level breadth (sprawl vs. compact depth) plus
- * log mass; vertical elevation is driven orthogonally by heightMode.
- */
-export function landCells(c: {
-  kind?: string
-  total?: number
-  cities?: number
-  topLevelBreadth?: number
-}): number {
-  if (c.kind === 'shoals') return 2
-  const L = Math.log2(1 + (c.total || 0))
-  const base = Math.round(2.4 * L ** 1.5)
-  const breadth = c.topLevelBreadth ?? Math.max(1, Math.round(L))
-  const B = Math.log2(1 + breadth)
-  const raw = Math.round(1.9 * L ** 1.48 + 1.55 * B ** 1.55)
-  const r0 = radiusFor(Math.max(3, base, Math.ceil((c.cities || 0) / 3.2)))
-  const minRing = r0 > 0 ? 3 * (r0 - 1) * (r0 - 1) + 3 * (r0 - 1) + 2 : 1
-  const maxRing = 3 * r0 * r0 + 3 * r0 + 1
-  const extremeFlat = breadth > 2.2 * L && breadth >= 45
-  const extremeDeep = breadth <= 3 && (c.total || 0) >= 100
-  const clamped = extremeFlat || extremeDeep ? raw : Math.min(maxRing, Math.max(minRing, raw))
-  return Math.max(3, clamped, Math.ceil((c.cities || 0) / 3.2))
-}
 
 /**
  * Minimum coarse distance between two continent centres: each continent's
@@ -216,6 +197,8 @@ export function biomeOf(
 
 interface WorkingContinent {
   id: string
+  uid?: string
+  bornAt?: string
   name: string
   kind: string
   shared?: boolean
@@ -238,29 +221,38 @@ interface WorkingContinent {
   r: number
 }
 
+/** A link pull reaches half its strength at this many cross-project links. */
+const LINK_HALF = 60
+/** An unanchored continent's seed sits SEED_STEP·√(fibers of its elders + half its own) from the origin. */
+const SEED_STEP = 0.6
+
 // Deterministic regional-sea + domain-wikilink spring layout: continents
 // organize by optional mapConfig sea anchors while domain wikilinks pull linked
-// partners together naturally.
+// partners together. Every input enters continuously: a pull is w / (w +
+// LINK_HALF), growing from zero with the first link; unanchored continents start
+// at a radius set by the fibers of their elders and an angle hashed from their uid.
 function placeProjects(projects: WorkingContinent[], links: GraphLink[]): Axial[] {
   const n = projects.length
   if (n === 0) return []
   const idx = new Map(projects.map((c, i) => [c.id, i]))
-  const max = Math.max(1, ...links.map(l => l.w))
   const pull = new Map<string, number>()
   for (const l of links) {
     const ia = idx.get(l.a)
     const ib = idx.get(l.b)
     if (ia !== undefined && ib !== undefined) {
-      pull.set(`${Math.min(ia, ib)},${Math.max(ia, ib)}`, (l.w / max) ** 0.75)
+      pull.set(`${Math.min(ia, ib)},${Math.max(ia, ib)}`, l.w / (l.w + LINK_HALF))
     }
   }
   const s = (i: number, j: number): number => pull.get(`${Math.min(i, j)},${Math.max(i, j)}`) || 0
-  const P = projects.map((c, i) => {
-    if (c.anchor) return { x: c.anchor.x, z: c.anchor.z }
-    const a = i * 2.39996
-    const d = i ? 7 * Math.sqrt(i) * 3 : 0
-    return { x: Math.cos(a) * d, z: Math.sin(a) * d }
-  })
+  const seed = new Map<string, WorldXZ>()
+  let elders = 0
+  for (const c of [...projects].sort((a, b) => bornAt(a.bornAt) - bornAt(b.bornAt) || cmp(a.uid || a.id, b.uid || b.id))) {
+    const r = SEED_STEP * Math.sqrt(elders + c.total / 2)
+    const a = 2 * Math.PI * hashUid(`continent:${c.uid || c.id}`)
+    seed.set(c.id, { x: Math.cos(a) * r, z: Math.sin(a) * r })
+    elders += c.total
+  }
+  const P = projects.map(c => ({ ...(c.anchor ?? seed.get(c.id)!) }))
   const sameSeaOf = (i: number, j: number): boolean =>
     Boolean(projects[i].explicitSea && projects[i].explicitSea === projects[j].explicitSea)
   const want = (i: number, j: number): number =>
@@ -283,7 +275,7 @@ function placeProjects(projects: WorkingContinent[], links: GraphLink[]): Axial[
           const k = s(i, j)
           const sameSea = sameSeaOf(i, j)
           const linkPull = sameSea ? Math.max(k, 0.25) : k * 0.35
-          f = linkPull ? 0.11 * linkPull * (d - w) * cool : -Math.min(0.8, 10 / (d * d)) * cool
+          f = (0.11 * linkPull * (d - w) - (1 - linkPull) * Math.min(0.8, 10 / (d * d))) * cool
         }
         P[i].x += ux * f
         P[i].z += uz * f
@@ -439,24 +431,200 @@ export interface LayoutOptions {
   mapConfig?: MapConfig
 }
 
+/** An L3 cell's hex radius: half an L2 tile's, the grid land is partitioned on. */
+const L3 = RADIUS / 2
+/** A building's seed sits TOWN_STEP·√(elders + ½) from its town's middle: about one building per 1.2 units². */
+const TOWN_STEP = 0.62
+/** Buildings closer than this push apart. */
+const TOWN_GAP = 0.45
+const TOWN_STEPS = 10
+
+/** A country, or a continent's seat, as the land stage sees it; coordinates are the continent's own. */
+interface Region {
+  id: string
+  /** Its land, as indices into the continent's L3 cells. */
+  cells: number[]
+  /** The middle of its town, inside its land. */
+  centre: WorldXZ
+}
+
+/** A continent's land in its own coordinates (L1, L2 and L3 axial about its centre), cut into countries. */
+interface ContinentShape {
+  blob: Map<string, Axial>
+  fine: Map<string, Axial>
+  land3: Axial[]
+  /** Owner of each L3 cell: a country's id, or the continent's for its seat. */
+  owner: string[]
+  regions: Map<string, Region>
+  /** Each building's spot. */
+  sites: Map<string, WorldXZ>
+}
+
+const bornAt = (iso: string | undefined): number => {
+  const t = Date.parse(iso ?? '')
+  return Number.isFinite(t) ? t : 0
+}
+
+/**
+ * A continent's land and its countries. Land is 1.05 L3 cells per fiber, a noisy
+ * disk grown from the centre (`buildLandDisk`), kept as the L2 tiles holding at
+ * least two of its cells; every depth-1 directory big enough owns a connected
+ * piece of it sized by its fibers (`partitionContinent`), and the continent's own
+ * fibers, with directories too small for land, share the seat. Each building
+ * stands in its directory's land (or the seat): its seed at a radius set by how
+ * many elder buildings share the town and an angle hashed from its uid, then
+ * pushed apart from its neighbours and kept inside the land.
+ */
+function shapeContinent(
+  c: { id: string; uid?: string; total: number },
+  areas: readonly AreaInput[],
+  cities: readonly CityInput[],
+  links: readonly GraphLink[],
+): ContinentShape {
+  const uid = c.uid || c.id
+  const disk = buildLandDisk(continentLandCount(c.total), uid, L3)
+  const held = new Map<string, { p: Axial; n: number }>()
+  for (const d of disk) {
+    const p = parent(d)
+    const e = held.get(key(p))
+    if (e) e.n++
+    else held.set(key(p), { p, n: 1 })
+  }
+  // The tiles holding two disk cells or more, as the one piece around the centre.
+  const fine = new Map<string, Axial>([['0,0', { q: 0, r: 0 }]])
+  for (const s of fine.values()) {
+    for (const [dq, dr] of DIRECTIONS) {
+      const k = key({ q: s.q + dq, r: s.r + dr })
+      const e = held.get(k)
+      if (e && e.n >= 2 && !fine.has(k)) fine.set(k, e.p)
+    }
+  }
+  const blob = new Map<string, Axial>()
+  for (const s of fine.values()) blob.set(key(parent(s)), parent(s))
+
+  // Cells in the disk's order, so growth appends at the coast; then the rest of each tile's cells.
+  const land3: Axial[] = []
+  const index = new Map<string, number>()
+  const take = (m: Axial): void => {
+    if (index.has(key(m)) || !fine.has(key(parent(m)))) return
+    index.set(key(m), land3.length)
+    land3.push(m)
+  }
+  for (const d of disk) take(d)
+  for (const s of [...fine.values()].sort((a, b) => cmp(key(a), key(b)))) for (const m of children(s)) take(m)
+  const cells: LandCell[] = land3.map(m => ({
+    ...world(m, L3),
+    neighbors: DIRECTIONS.map(([dq, dr]) => index.get(key({ q: m.q + dq, r: m.r + dr }))).filter((i): i is number => i !== undefined),
+  }))
+
+  const own = areas.filter(a => a.id !== c.id)
+  const ids = new Set(own.map(a => a.id))
+  const nodes: PartitionNode[] = [
+    { id: c.id, uid, mass: c.total, born: 0, parent: null },
+    ...own.map(a => ({ id: a.id, uid: a.uid || a.id, mass: a.mass, born: bornAt(a.bornAt), parent: c.id })),
+  ]
+  const siblings: SiblingLink[] = links.filter(l => ids.has(l.a) && ids.has(l.b)).map(l => ({ a: l.a, b: l.b, weight: l.w }))
+  const part = partitionContinent(cells, nodes, siblings, { maxDepth: 1 })
+
+  const regionCells = new Map<string, number[]>()
+  for (const [id, r] of part.regions) regionCells.set(id, [...(id === c.id ? r.seatCells : r.cells)])
+  const town = new Map<string, CityInput[]>()
+  for (const n of cities) {
+    const id = n.area !== c.id && regionCells.has(n.area) ? n.area : c.id
+    town.set(id, [...(town.get(id) ?? []), n])
+  }
+
+  const regions = new Map<string, Region>()
+  const sites = new Map<string, WorldXZ>()
+  for (const [id, idx] of regionCells) {
+    const inside = new Set(idx.map(i => key(land3[i])))
+    const clamp = (p: WorldXZ): WorldXZ => {
+      if (inside.has(key(unworld(p, L3)))) return p
+      let best = cells[idx[0]]
+      let bd = Infinity
+      for (const i of idx) {
+        const d = (cells[i].x - p.x) ** 2 + (cells[i].z - p.z) ** 2
+        if (d < bd) {
+          bd = d
+          best = cells[i]
+        }
+      }
+      return { x: best.x, z: best.z }
+    }
+    const centre = clamp({
+      x: idx.reduce((acc, i) => acc + cells[i].x, 0) / idx.length,
+      z: idx.reduce((acc, i) => acc + cells[i].z, 0) / idx.length,
+    })
+    regions.set(id, { id, cells: idx, centre })
+
+    const members = (town.get(id) ?? []).slice().sort(eldest)
+    const pts = members.map((n, i) => {
+      const r = TOWN_STEP * Math.sqrt(i + 0.5)
+      const a = 2 * Math.PI * hashUid(`town:${n.uid || n.id}`)
+      return clamp({ x: centre.x + r * Math.cos(a), z: centre.z + r * Math.sin(a) })
+    })
+    for (let step = 0; step < TOWN_STEPS; step++) {
+      for (let i = 0; i < pts.length; i++) {
+        for (let j = i + 1; j < pts.length; j++) {
+          const dx = pts[j].x - pts[i].x
+          const dz = pts[j].z - pts[i].z
+          const d = Math.hypot(dx, dz)
+          if (d >= TOWN_GAP) continue
+          const a = d > 1e-9 ? Math.atan2(dz, dx) : 2 * Math.PI * hashUid(`apart:${members[i].id}:${members[j].id}`)
+          const push = (TOWN_GAP - d) / 2
+          pts[i] = { x: pts[i].x - Math.cos(a) * push, z: pts[i].z - Math.sin(a) * push }
+          pts[j] = { x: pts[j].x + Math.cos(a) * push, z: pts[j].z + Math.sin(a) * push }
+        }
+      }
+      for (let i = 0; i < pts.length; i++) pts[i] = clamp(pts[i])
+    }
+    members.forEach((n, i) => sites.set(n.id, pts[i]))
+  }
+
+  return { blob, fine, land3, owner: [...part.deepestOwner], regions, sites }
+}
+
+/** The owner most of `ids` share, the first-seen on a tie. */
+function majority(ids: readonly string[]): string {
+  const n = new Map<string, number>()
+  let best = ids[0]
+  for (const id of ids) {
+    n.set(id, (n.get(id) ?? 0) + 1)
+    if (n.get(id)! > n.get(best)!) best = id
+  }
+  return best
+}
+
+/** What the heights, rivers and tiles read about a country or a seat. */
+interface RegionStats {
+  id: string
+  citedBy: number
+  mass: number
+  maxDepth: number
+  recentRatio: number
+  decisionCount: number
+  /** Its land in L1 cells' worth. */
+  coarse: number
+  /** The L1 cell and L2 tile at its town's middle, continent-local. */
+  anchor: Axial
+  centreFine: Axial
+}
+
 interface ContinentPassState {
   C: Axial
   F: Axial
-  h: number
-  local: PlacedCity[]
-  used: Set<string>
+  shape: ContinentShape
   blob: Map<string, Axial>
-  areas: PlacedArea[]
-  rest: AreaInput[]
-  areaFor: Map<string, string>
+  fine: Map<string, Axial>
+  local: PlacedCity[]
   isthmusLocal: Set<string>
 }
 
 /**
- * Cities claim fine sites eldest-first near their family's coarse anchor; no
- * state, host, title, input order or land shape takes part, so younger
- * arrivals and state changes never move an existing city. Continent centres
- * come from the spring layout (or pins, in coarse axial coordinates).
+ * Continents are placed by a spring layout (or pins, in coarse axial
+ * coordinates); inside each, every depth-1 directory big enough owns its own
+ * country and every building stands in its directory's land (`shapeContinent`).
+ * Nothing depends on input order, a thread's state or its host.
  */
 export function layout(
   bundle: TerrainBundle,
@@ -485,21 +653,23 @@ export function layout(
   const mapConfig = optMapConfig ?? bundle.mapConfig
   const pins: Record<string, Axial> = { ...(mapConfig?.pins ?? {}), ...(optPins ?? {}) }
   const seasConfig = mapConfig?.seas
+  const areaLinks = bundle.areaLinks || []
 
   const areasBy = new Map<string, AreaInput[]>()
-  for (const a of bundle.areas || []) {
-    let arr = areasBy.get(a.continent)
-    if (!arr) {
-      arr = []
-      areasBy.set(a.continent, arr)
-    }
-    arr.push(a)
+  for (const a of bundle.areas || []) areasBy.set(a.continent, [...(areasBy.get(a.continent) ?? []), a])
+  // A continent listed with no entries of its own is one entry: itself.
+  for (const c of rawContinents) {
+    if (!areasBy.has(c.id)) areasBy.set(c.id, [{ ...c, continent: c.id, mass: Math.max(1, c.total) }])
   }
+  const citiesBy = new Map<string, CityInput[]>()
+  for (const n of cities) citiesBy.set(n.continent, [...(citiesBy.get(n.continent) ?? []), n])
+  if ([...citiesBy.keys()].some(id => !rawContinents.some(c => c.id === id))) throw new Error('Unknown continent in input')
 
+  const shapes = new Map<string, ContinentShape>()
   const workingContinents: WorkingContinent[] = rawContinents
     .map(c => {
-      const topLevelBreadth = c.topLevelBreadth ?? (areasBy.get(c.id)?.length || 1)
-      const coarse = landCells({ ...c, topLevelBreadth })
+      const shape = shapeContinent(c, areasBy.get(c.id) ?? [], citiesBy.get(c.id) ?? [], areaLinks)
+      shapes.set(c.id, shape)
       const resolved = resolveSeaEntry(c.id, seasConfig?.[c.id])
       return {
         ...c,
@@ -507,9 +677,10 @@ export function layout(
         explicitSea: resolved.sea,
         biome: resolved.biome,
         anchor: resolved.anchor,
-        topLevelBreadth,
-        coarse,
-        rc: radiusFor(coarse),
+        topLevelBreadth: c.topLevelBreadth ?? (areasBy.get(c.id)?.length || 1),
+        coarse: shape.blob.size,
+        // Its land reaches at most rc + 1 cells from its centre.
+        rc: Math.max(0, ...[...shape.blob.values()].map(p => distance(p) - 1)),
         q: 0,
         r: 0,
       }
@@ -576,28 +747,6 @@ export function layout(
     }
   }
 
-  const cityById = new Map(cities.map(n => [n.id, n]))
-  const hasChildCity = new Set<string>()
-  for (const n of cities) {
-    if (n.parent) {
-      const par = cityById.get(n.parent)
-      if (par && birth(n) - birth(par) < 365 * 86400e3) {
-        hasChildCity.add(n.parent)
-      }
-    }
-  }
-
-  // Summit-vs-foothills placement priority within each area:
-  // Tier 0: high-citation summit fibers (citedBy >= 6) & orchestrators claim area peaks first.
-  // Tier 1: mid-citation (citedBy >= 3) & parent fibers claim upper-ridge slopes next.
-  // Tier 2: low-citation leaf tasks prefer lower-elevation foothill hexes.
-  const summitTier = (n: { id: string; isOrchestrator?: boolean; citedBy?: number }): number =>
-    n.isOrchestrator || (n.citedBy || 0) >= 6
-      ? 0
-      : (n.citedBy || 0) >= 3 || hasChildCity.has(n.id)
-        ? 1
-        : 2
-
   const fibers: PlacedCity[] = []
   const tiles: FineTile[] = []
   const cells: CoarseCell[] = []
@@ -606,197 +755,41 @@ export function layout(
   const rivers: RiverRoute[] = []
   const land = new Map<string, FineTile>()
 
-  // ---- Pass 1: Stable city placement + core continent blobs + district Voronoi ----
+  // ---- Pass 1: each continent's land and buildings, at its place ----
   const stateByCont = new Map<string, ContinentPassState>()
   const globalCoarseOwner = new Map<string, string>()
 
   for (const c of workingContinents) {
     const C: Axial = { q: c.q, r: c.r }
     const F = nest(C)
-    const h = hash(c.id)
-    const byEldest = cities.filter(n => n.continent === c.id).sort(eldest)
-    const used = new Set<string>()
-    const families = new Map<string, Axial>()
-    const slots = disk(Math.max(1, Math.floor(c.rc * 0.6)))
-    const candidates: Axial[] = []
-    for (const p of disk(2 * c.rc + 1)) {
-      if (distance(parent(p)) <= c.rc) candidates.push(p)
-    }
-    for (const n of byEldest) {
-      if (!families.has(n.area)) families.set(n.area, slots[families.size % slots.length])
-    }
-    const localSorted = byEldest.slice().sort((a, b) => summitTier(a) - summitTier(b) || eldest(a, b))
-    const localPlaced: PlacedCity[] = []
+    const O = world(C, RADIUS * 2)
+    const shape = shapes.get(c.id)!
     const rootDepth = c.id.split('/').length
-
-    for (const n of localSorted) {
-      const anchor = nest(families.get(n.area)!)
-      const tier = summitTier(n)
-      let best: Axial | null = null
-      let bd = Infinity
-      for (const p of candidates) {
-        if (used.has(key(p))) continue
-        const da = distance(p, anchor)
-        const d =
-          tier < 2
-            ? da * 1000 + distance(p) * 12 + ((hash(n.area + key(p)) * 9) | 0)
-            : (da < 2 ? (2 - da) * 2400 : (da - 2) * 1000) -
-              Math.min(6, distance(p)) * 14 +
-              ((hash(n.area + key(p)) * 9) | 0)
-        if (d < bd || (d === bd && best !== null && key(p) < key(best))) {
-          bd = d
-          best = p
-        }
-      }
-      if (!best) throw new Error(`Continent capacity exceeded: ${c.id}`)
-      used.add(key(best))
-      const abs = add(F, best)
-      const depth = n.depth ?? Math.max(0, n.id.split('/').length - rootDepth)
+    const local: PlacedCity[] = []
+    for (const n of (citiesBy.get(c.id) ?? []).slice().sort(eldest)) {
+      const s = shape.sites.get(n.id)!
+      const at = { x: O.x + s.x, z: O.z + s.z }
+      const abs = unworld(at)
       const placedCity: PlacedCity = {
         ...n,
-        depth,
-        summitTier: tier,
+        depth: n.depth ?? Math.max(0, n.id.split('/').length - rootDepth),
         ...abs,
-        ...world(abs),
-        local: best,
+        ...at,
+        local: sub(abs, F),
         elevation: 0.26,
         shared: Boolean(c.shared),
       }
       fibers.push(placedCity)
-      localPlaced.push(placedCity)
+      local.push(placedCity)
     }
-
-    const blob = new Map<string, Axial>()
-    const noisy = (p: Axial): number => {
-      const a = Math.atan2(world(p).z, world(p).x)
-      return (
-        distance(p) +
-        c.rc * (0.16 * Math.sin(3 * a + h * 6.3) + 0.11 * Math.cos(5 * a + h * 2.1)) +
-        hash(c.id + key(p)) * 0.45
-      )
-    }
-    for (const p of disk(c.rc + 1)
-      .sort((a, b) => noisy(a) - noisy(b) || cmp(key(a), key(b)))
-      .slice(0, c.coarse)) {
-      blob.set(key(p), p)
-    }
-    for (const k of used) {
-      const [q, r] = k.split(',').map(Number)
-      const p = parent({ q, r })
-      blob.set(key(p), p)
-    }
-    for (const p of blob.values()) globalCoarseOwner.set(key(add(C, p)), c.id)
-
-    const all = (areasBy.get(c.id) || [])
-      .slice()
-      .sort((a, b) => (b.citedBy || 0) - (a.citedBy || 0) || b.mass - a.mass || cmp(a.id, b.id))
-    const named = all.slice(0, c.kind === 'guild' ? all.length : 7)
-    const namedSet = new Set(named)
-    const rest = all.filter(a => !namedSet.has(a))
-    const areas: PlacedArea[] = named.map(a => ({
-      ...a,
-      citedBy: a.citedBy || 0,
-      maxDepth: a.maxDepth || 0,
-      topLevelBreadth: a.topLevelBreadth || 1,
-      decisionCount: a.decisionCount || 0,
-      recentRatio: a.recentRatio ?? c.recentRatio ?? 0,
-      anchor: { q: 0, r: 0 },
-      weight: 1,
-      cells: 0,
-      x: 0,
-      z: 0,
-      slug: a.id.split('/').at(-1) || a.id,
-      elevation: 0.5,
-    }))
-    if (rest.length) {
-      const restMass = rest.reduce((acc, a) => acc + a.mass, 0)
-      areas.push({
-        id: `${c.id}#outskirts`,
-        name: 'Outskirts',
-        continent: c.id,
-        mass: restMass,
-        cities: rest.reduce((acc, a) => acc + a.cities, 0),
-        citedBy: rest.reduce((acc, a) => acc + (a.citedBy || 0), 0),
-        maxDepth: rest.reduce((m, a) => Math.max(m, a.maxDepth || 0), 0),
-        topLevelBreadth: rest.length,
-        decisionCount: rest.reduce((acc, a) => acc + (a.decisionCount || 0), 0),
-        recentRatio: Number(
-          (
-            rest.reduce((acc, a) => acc + (a.recentRatio ?? c.recentRatio ?? 0) * a.mass, 0) /
-            Math.max(1, restMass)
-          ).toFixed(3),
-        ),
-        lastUpdated:
-          rest
-            .map(a => a.lastUpdated)
-            .filter((v): v is string => Boolean(v))
-            .sort()
-            .at(-1) ||
-          c.lastUpdated ||
-          null,
-        shared: rest.every(a => Boolean(a.shared)),
-        folded: rest.length,
-        sampleFibers: rest.flatMap(a => a.sampleFibers || []).slice(0, 8),
-        fiberItems: rest.flatMap(a => a.fiberItems || []).slice(0, 32),
-        anchor: { q: 0, r: 0 },
-        weight: 1,
-        cells: 0,
-        x: 0,
-        z: 0,
-        slug: 'outskirts',
-        elevation: 0.5,
-      })
-    }
-    if (areas.length === 0) {
-      areas.push({
-        id: c.id,
-        name: c.name,
-        continent: c.id,
-        mass: Math.max(1, c.total),
-        cities: c.cities,
-        citedBy: c.citedBy || 0,
-        maxDepth: c.maxDepth || 0,
-        topLevelBreadth: 1,
-        decisionCount: c.decisionCount || 0,
-        recentRatio: c.recentRatio || 0,
-        lastUpdated: c.lastUpdated || null,
-        shared: Boolean(c.shared),
-        anchor: { q: 0, r: 0 },
-        weight: 1,
-        cells: 0,
-        x: 0,
-        z: 0,
-        slug: c.id.split('/').at(-1) || c.id,
-        elevation: 0.5,
-      })
-    }
-
-    const areaFor = new Map(rest.map(a => [a.id, `${c.id}#outskirts`]))
-    const areaSlots = disk(Math.max(1, Math.round(c.rc * 0.62))).filter(p => blob.has(key(p)))
-    const usedAnchors = new Set<string>()
-    let spare = 0
-    for (const a of areas) {
-      const fam = families.get(a.id)
-      if (fam && blob.has(key(fam)) && !usedAnchors.has(key(fam))) {
-        a.anchor = fam
-      } else {
-        while (spare < areaSlots.length && usedAnchors.has(key(areaSlots[spare]))) spare++
-        a.anchor = areaSlots[spare % Math.max(1, areaSlots.length)] || slots[0] || { q: 0, r: 0 }
-      }
-      usedAnchors.add(key(a.anchor))
-      a.weight = 0.7 + Math.log2(1 + a.mass) / Math.log2(2 + c.total)
-      a.cells = 0
-    }
+    for (const p of shape.blob.values()) globalCoarseOwner.set(key(add(C, p)), c.id)
     stateByCont.set(c.id, {
       C,
       F,
-      h,
-      local: localPlaced,
-      used,
-      blob,
-      areas,
-      rest,
-      areaFor,
+      shape,
+      blob: new Map(shape.blob),
+      fine: new Map(shape.fine),
+      local,
       isthmusLocal: new Set(),
     })
   }
@@ -900,12 +893,14 @@ export function layout(
         const lp = sub(absP, sA.C)
         const lk = key(lp)
         sA.blob.set(lk, lp)
+        for (const f of children(lp)) sA.fine.set(key(f), f)
         sA.isthmusLocal.add(lk)
         globalCoarseOwner.set(k, cA.id)
       } else {
         const lp = sub(absP, sB.C)
         const lk = key(lp)
         sB.blob.set(lk, lp)
+        for (const f of children(lp)) sB.fine.set(key(f), f)
         sB.isthmusLocal.add(lk)
         globalCoarseOwner.set(k, cB.id)
       }
@@ -917,72 +912,91 @@ export function layout(
   // Compute global fine tile ownership across all continents so coastlines wrap around joined supercontinents
   const globalFineOwner = new Map<string, string>()
   for (const c of workingContinents) {
-    const { C, blob } = stateByCont.get(c.id)!
-    for (const p of blob.values()) {
-      const absC = add(C, p)
-      for (const s of children(absC)) globalFineOwner.set(key(s), c.id)
-    }
+    const { F, fine } = stateByCont.get(c.id)!
+    for (const s of fine.values()) globalFineOwner.set(key(add(F, s)), c.id)
   }
 
   // ---- Pass 2: Elevation fields, rivers, L1/L2/L3 terrain hexes, and intra-continent roads ----
   const placedContinents: PlacedContinent[] = []
   const placedContById = new Map<string, PlacedContinent>()
-  const areaLinks = bundle.areaLinks || []
 
   for (const c of workingContinents) {
-    const { C, F, local, used, blob, areas, rest, areaFor, isthmusLocal } = stateByCont.get(c.id)!
-    const owner = new Map<string, PlacedArea>()
-    for (const a of areas) a.cells = 0
+    const { C, F, shape, blob, fine, local, isthmusLocal } = stateByCont.get(c.id)!
+    const O = world(C, RADIUS * 2)
+    const inputs = areasBy.get(c.id) ?? []
+    const countries = inputs.filter(a => a.id !== c.id && shape.regions.has(a.id))
+
+    // Every tile and cell takes the owner most of its land shares; bridge land is the seat's.
+    const ownerOf3 = new Map(shape.land3.map((m, i) => [key(m), shape.owner[i]]))
+    const fineOwner = new Map<string, string>()
+    for (const [k, s] of fine) {
+      const own = children(s).map(m => ownerOf3.get(key(m))).filter((id): id is string => id !== undefined)
+      fineOwner.set(k, own.length ? majority(own) : c.id)
+    }
+    const coarseOwner = new Map<string, string>()
     for (const [k, p] of blob) {
-      let best = areas[0]
-      let bd = Infinity
-      for (const a of areas) {
-        const d = distance(p, a.anchor) / a.weight
-        if (d < bd - 1e-9) {
-          bd = d
-          best = a
-        }
-      }
-      owner.set(k, best)
-      best.cells++
+      const own = children(p).filter(s => fine.has(key(s))).flatMap(s => children(s).map(m => ownerOf3.get(key(m))))
+      const ids = own.filter((id): id is string => id !== undefined)
+      coarseOwner.set(k, ids.length ? majority(ids) : c.id)
     }
 
-    const contCited = c.citedBy ?? areas.reduce((acc, a) => acc + (a.citedBy || 0), 0)
-    const contDepth = c.maxDepth ?? areas.reduce((m, a) => Math.max(m, a.maxDepth || 0), 0)
+    const statsOf = (id: string, a?: AreaInput): RegionStats => {
+      const r = shape.regions.get(id)!
+      const centreFine = parent(unworld(r.centre, L3))
+      return {
+        id,
+        citedBy: a?.citedBy ?? 0,
+        mass: a?.mass ?? 1,
+        maxDepth: a?.maxDepth ?? 0,
+        recentRatio: a?.recentRatio ?? c.recentRatio ?? 0,
+        decisionCount: a?.decisionCount ?? 0,
+        coarse: r.cells.length / 16,
+        anchor: parent(centreFine),
+        centreFine,
+      }
+    }
+    const stats = new Map(countries.map(a => [a.id, statsOf(a.id, a)]))
+    const seat = statsOf(c.id)
+    seat.mass = Math.max(1, c.total - countries.reduce((acc, a) => acc + a.mass, 0))
+    seat.citedBy = Math.max(0, (c.citedBy ?? 0) - countries.reduce((acc, a) => acc + (a.citedBy || 0), 0))
+    seat.maxDepth = c.maxDepth ?? 0
+    seat.decisionCount = Math.max(0, (c.decisionCount ?? 0) - countries.reduce((acc, a) => acc + (a.decisionCount || 0), 0))
+    stats.set(c.id, seat)
+    const regionList = [...stats.values()]
+
+    const contCited = c.citedBy ?? inputs.reduce((acc, a) => acc + (a.citedBy || 0), 0)
+    const contDepth = c.maxDepth ?? inputs.reduce((m, a) => Math.max(m, a.maxDepth || 0), 0)
     const contRecent =
       c.recentRatio ??
-      areas.reduce((acc, a) => acc + (a.recentRatio || 0) * a.mass, 0) / Math.max(1, c.total || 1)
+      inputs.reduce((acc, a) => acc + (a.recentRatio || 0) * a.mass, 0) / Math.max(1, c.total || 1)
     const highland =
       heightMode === 'depth'
         ? Math.min(1, Math.max(0, contDepth / 7.5))
         : heightMode === 'recency'
           ? Math.min(1, Math.max(0, contRecent * 1.35))
           : Math.min(1, Math.max(0, Math.log2(1 + contCited) / 11.2))
-    const anchorKeys = new Set(areas.map(a => key(a.anchor)))
+    const anchorKeys = new Set(regionList.map(a => key(a.anchor)))
     const cellHeight = new Map<string, number>()
 
     for (const [k, p] of blob) {
       const absC = add(C, p)
-      const a = owner.get(k)!
+      const a = stats.get(coarseOwner.get(k)!)!
       const coast = DIRECTIONS.some(([q, r]) => !globalCoarseOwner.has(key(add(absC, { q, r }))))
       const edge = Math.max(0, 1 - distance(p) / (c.rc + 1.5))
       let cellSignal: number
       let contSignal: number
       if (heightMode === 'depth') {
-        const areaDepth = a.maxDepth || 0
-        cellSignal = Math.pow(areaDepth, 1.15) * 1.24
+        cellSignal = Math.pow(a.maxDepth, 1.15) * 1.24
         contSignal = Math.pow(contDepth, 1.05) * 0.96
       } else if (heightMode === 'recency') {
-        const areaRecent = a.recentRatio ?? contRecent ?? 0
-        const recentDensity = Math.log2(1 + (areaRecent * a.mass) / Math.max(1, a.cells * 0.45))
-        cellSignal = Math.pow(areaRecent, 1.45) * 11.2 + recentDensity * 0.58
+        const recentDensity = Math.log2(1 + (a.recentRatio * a.mass) / Math.max(1, a.coarse * 0.45))
+        cellSignal = Math.pow(a.recentRatio, 1.45) * 11.2 + recentDensity * 0.58
         contSignal = Math.pow(contRecent, 1.45) * 12.6
       } else {
-        const areaCited = a.citedBy || 0
-        cellSignal = Math.log2(1 + areaCited / Math.max(1, a.cells * 0.45))
+        cellSignal = Math.log2(1 + a.citedBy / Math.max(1, a.coarse * 0.45))
         contSignal = Math.log2(1 + contCited)
       }
-      const near = Math.max(0, 1 - distance(p, a.anchor) / (1.42 + Math.sqrt(a.cells) * 0.78))
+      const near = Math.max(0, 1 - distance(p, a.anchor) / (1.42 + Math.sqrt(a.coarse) * 0.78))
       const ridge = hash(c.id + k + 'ridge') * 0.08 * (0.35 + highland)
       let height =
         0.26 +
@@ -1014,12 +1028,7 @@ export function layout(
       for (const [k, v] of next) cellHeight.set(k, v)
     }
 
-    // Level-2 fine land: every exact aperture-4 child of a Level-1 coarse cell
-    const fine = new Map<string, Axial>()
-    for (const p of blob.values()) {
-      for (const s of children(p)) fine.set(key(s), s)
-    }
-    const fineAnchorKeys = new Set(areas.map(a => key(nest(a.anchor))))
+    const fineAnchorKeys = new Set(regionList.map(a => key(a.centreFine)))
     const fineCoast = new Set<string>()
     for (const [k, s] of fine) {
       const absS = add(F, s)
@@ -1029,8 +1038,8 @@ export function layout(
     const fineHeight = new Map<string, number>()
     for (const [k, s] of fine) {
       const ps = parent(s)
-      const a = owner.get(key(ps))
-      const dAnchor = a ? distance(s, nest(a.anchor)) : 2
+      const a = stats.get(fineOwner.get(k)!)!
+      const dAnchor = distance(s, a.centreFine)
       const W = world(s)
       let sum = 0
       let wt = 0
@@ -1070,48 +1079,40 @@ export function layout(
       for (const [k, v] of next) fineHeight.set(k, v)
     }
 
-    for (const a of areas) {
-      a.anchorAbs = add(C, a.anchor)
-      const aw = world(nest(a.anchorAbs))
-      a.x = aw.x
-      a.z = aw.z
-      a.slug = a.id.includes('#') ? 'outskirts' : a.id.split('/').at(-1) || a.id
-      a.elevation = fineHeight.get(key(nest(a.anchor))) ?? cellHeight.get(key(a.anchor)) ?? 0.5
-    }
-
     // Rivers = Knowledge/Data Flow downhill from higher-elevation peaks
     const valley = new Map<string, number>()
-    const cityAt = used
+    const cityAt = new Set(local.map(n => key(n.local)))
     const flow = (p: Axial): number => 1 + (fineHeight.get(key(p)) ?? 0.3) * 4 + (cityAt.has(key(p)) ? 30 : 0)
+    const regionFor = (id: string): string => (stats.has(id) ? id : c.id)
+    const inCont = new Set(inputs.map(a => a.id))
     const pairs = areaLinks
-      .map(l => ({ ...l, a: areaFor.get(l.a) || l.a, b: areaFor.get(l.b) || l.b }))
-      .filter(l => l.a !== l.b && areas.some(a => a.id === l.a) && areas.some(a => a.id === l.b))
+      .filter(l => inCont.has(l.a) && inCont.has(l.b))
+      .map(l => ({ ...l, a: regionFor(l.a), b: regionFor(l.b) }))
+      .filter(l => l.a !== l.b && stats.has(l.a) && stats.has(l.b))
       .sort((x, y) => y.w - x.w || cmp(x.a + x.b, y.a + y.b))
     const seen = new Set<string>()
-    const chosen: Array<[PlacedArea, PlacedArea, number]> = []
+    const chosen: Array<[RegionStats, RegionStats, number]> = []
     for (const l of pairs) {
-      const A0 = areas.find(a => a.id === l.a)!
-      const B0 = areas.find(a => a.id === l.b)!
-      const k = [key(A0.anchor), key(B0.anchor)].sort().join('|')
-      if (key(A0.anchor) === key(B0.anchor) || seen.has(k)) continue
+      const A0 = stats.get(l.a)!
+      const B0 = stats.get(l.b)!
+      const k = [key(A0.centreFine), key(B0.centreFine)].sort().join('|')
+      if (key(A0.centreFine) === key(B0.centreFine) || seen.has(k)) continue
       seen.add(k)
-      const hA = fineHeight.get(key(nest(A0.anchor))) ?? 0
-      const hB = fineHeight.get(key(nest(B0.anchor))) ?? 0
-      const [high, low] = (A0.citedBy || 0) >= (B0.citedBy || 0) && hA >= hB - 0.1 ? [A0, B0] : [B0, A0]
+      const hA = fineHeight.get(key(A0.centreFine)) ?? 0
+      const hB = fineHeight.get(key(B0.centreFine)) ?? 0
+      const [high, low] = A0.citedBy >= B0.citedBy && hA >= hB - 0.1 ? [A0, B0] : [B0, A0]
       chosen.push([high, low, l.w])
       if (chosen.length >= (c.coarse >= 40 ? 3 : c.coarse >= 18 ? 1 : 0)) break
     }
     let longest: Axial[] | null = null
     for (const [A, B, w] of chosen) {
-      const from = nest(A.anchor)
-      const to = nest(B.anchor)
+      const from = A.centreFine
+      const to = B.centreFine
       if (!fine.has(key(from)) || !fine.has(key(to))) continue
       const path = shortest(from, p => key(p) === key(to), fine, flow)
       rivers.push({
         continent: c.id,
         link: [A.id, B.id],
-        fromArea: A.id,
-        toArea: B.id,
         weight: w,
         points: path.map(p => add(F, p)),
       })
@@ -1130,13 +1131,11 @@ export function layout(
       }
     }
 
-    const regionFibers = fibers.filter(n => n.continent === c.id)
-    const byID = new Map(regionFibers.map(n => [n.id, n]))
-    const cityByFine = new Map(regionFibers.map(n => [key(n), n]))
+    const byID = new Map(local.map(n => [n.id, n]))
 
     // Level-1 coarse cells (LOD 0)
     for (const [k, p] of blob) {
-      const a = owner.get(k)!
+      const a = stats.get(coarseOwner.get(k)!)!
       const abs = add(C, p)
       const wPos = world(nest(abs))
       const coast = DIRECTIONS.some(([q, r]) => !globalCoarseOwner.has(key(add(abs, { q, r }))))
@@ -1160,58 +1159,15 @@ export function layout(
         isthmus,
         valley: hasValley,
         river: hasRiver,
-        citedBy: a.citedBy || 0,
-        maxDepth: a.maxDepth || 0,
-        recentRatio: a.recentRatio || 0,
-        decisionCount: a.decisionCount || 0,
-        mass: a.mass / Math.max(1, a.cells),
+        citedBy: a.citedBy,
+        maxDepth: a.maxDepth,
+        recentRatio: a.recentRatio,
+        decisionCount: a.decisionCount,
+        mass: a.mass / Math.max(1, a.coarse),
       })
     }
 
-    // Unpack smaller depth-1 directories inside Outskirts
-    const subAreas: PlacedArea[] = []
-    if (rest && rest.length) {
-      const outTiles: Array<{ k: string; s: Axial; abs: Axial; x: number; z: number; h: number }> = []
-      for (const [k, s] of fine) {
-        const cp = parent(s)
-        const a = owner.get(key(cp))
-        if (a && a.id === `${c.id}#outskirts` && !isthmusLocal.has(key(cp))) {
-          const abs = add(F, s)
-          const wPos = world(abs)
-          outTiles.push({ k, s, abs, x: wPos.x, z: wPos.z, h: fineHeight.get(k) ?? 0.4 })
-        }
-      }
-      if (outTiles.length) {
-        const cxOut = outTiles.reduce((acc, t) => acc + t.x, 0) / outTiles.length
-        const czOut = outTiles.reduce((acc, t) => acc + t.z, 0) / outTiles.length
-        outTiles.sort(
-          (a, b) => Math.atan2(a.z - czOut, a.x - cxOut) - Math.atan2(b.z - czOut, b.x - cxOut) || cmp(a.k, b.k),
-        )
-        const maxSubs = Math.min(rest.length, Math.max(1, outTiles.length))
-        for (let i = 0; i < maxSubs; i++) {
-          const sa = rest[i]
-          const slot = outTiles[Math.floor(((i + 0.5) * outTiles.length) / maxSubs) % outTiles.length]
-          subAreas.push({
-            ...sa,
-            slug: sa.id.split('/').at(-1) || sa.id,
-            x: slot.x,
-            z: slot.z,
-            elevation: slot.h,
-            isOutskirtsSub: true,
-            citedBy: sa.citedBy || 0,
-            maxDepth: sa.maxDepth || 0,
-            topLevelBreadth: sa.topLevelBreadth || 1,
-            decisionCount: sa.decisionCount || 0,
-            recentRatio: sa.recentRatio ?? c.recentRatio ?? 0,
-            anchor: slot.s,
-            weight: 1,
-            cells: 1,
-          })
-        }
-      }
-    }
-
-    // Level-2 fine tiles (LOD 1) + Level-3 micro-hex subdivision (LOD 2)
+    // Level-2 fine tiles (LOD 1) + Level-3 micro-hexes (LOD 2), every cell of the continent's own land
     for (const [k, s] of fine) {
       const v = valley.get(k)
       const abs = add(F, s)
@@ -1219,80 +1175,55 @@ export function layout(
       if (v === 0) height = Math.max(0.14, Math.min(height - 0.2, 0.45 + height * 0.22))
       else if (v === 1) height = Math.max(0.2, height - 0.1)
       const cp = parent(s)
-      const a = owner.get(key(cp))!
-      const coast = fineCoast.has(k)
-      const isthmus = isthmusLocal.has(key(cp))
-      const city = cityByFine.get(key(abs))
-      const wPos = world(abs)
-      let tileSubArea: PlacedArea | null = null
-      if (a.id.endsWith('#outskirts') && subAreas.length && !isthmus) {
-        let bestSa = subAreas[0]
-        let bestD = Infinity
-        for (const sa of subAreas) {
-          const d = Math.hypot(wPos.x - sa.x, wPos.z - sa.z)
-          if (d < bestD) {
-            bestD = d
-            bestSa = sa
-          }
-        }
-        tileSubArea = bestSa
-      }
-      const effArea = tileSubArea || a
-      const splitL3 = !isthmus && (Boolean(city) || (v !== 0 && (effArea.mass || 0) > 0))
+      const a = stats.get(fineOwner.get(k)!)!
       const tile: FineTile = {
         ...abs,
-        ...wPos,
+        ...world(abs),
         level: 2,
         continent: c.id,
         area: a.id,
-        subArea: tileSubArea?.id || null,
-        subAreaName: tileSubArea?.name || null,
         cell: key(add(C, cp)),
         height,
         valley: v !== undefined,
         river: v === 0,
-        coast,
-        isthmus,
-        citedBy: city?.citedBy ?? effArea.citedBy ?? 0,
-        depth: city?.depth ?? effArea.maxDepth ?? 0,
-        recentRatio: effArea.recentRatio || 0,
-        decisionCount: effArea.decisionCount || 0,
-        splitL3,
+        coast: fineCoast.has(k),
+        isthmus: isthmusLocal.has(key(cp)),
+        citedBy: a.citedBy,
+        depth: a.maxDepth,
+        recentRatio: a.recentRatio,
+        decisionCount: a.decisionCount,
       }
       tiles.push(tile)
       land.set(key(abs), tile)
 
-      if (splitL3) {
-        for (const [idx, m] of children(abs).entries()) {
-          const mw = world(m, RADIUS / 2)
-          const mh = Math.max(0.14, height + (hash(c.id + key(m) + 'l3') - 0.45) * 0.08 + (idx === 0 ? 0.04 : 0))
-          const isCityCore = Boolean(city && idx === 0)
-          level3.push({
-            ...m,
-            x: mw.x,
-            z: mw.z,
-            level: 3,
-            parentTile: key(abs),
-            cell: tile.cell,
-            continent: c.id,
-            area: a.id,
-            subArea: effArea.id,
-            subAreaName: effArea.name,
-            height: mh,
-            valley: tile.valley,
-            river: tile.river,
-            coast: tile.coast,
-            citedBy: isCityCore ? city!.citedBy || 0 : tile.citedBy,
-            depth: Math.max(2, tile.depth),
-            recentRatio: tile.recentRatio,
-            cityId: isCityCore ? city!.id : null,
-          })
-        }
+      for (const [idx, m] of children(s).entries()) {
+        const owner = ownerOf3.get(key(m))
+        if (owner === undefined) continue
+        const am = stats.get(owner)!
+        const mAbs = add(nest(F), m)
+        const mw = world(mAbs, L3)
+        level3.push({
+          ...mAbs,
+          x: mw.x,
+          z: mw.z,
+          level: 3,
+          parentTile: key(abs),
+          cell: tile.cell,
+          continent: c.id,
+          area: owner,
+          height: Math.max(0.14, height + (hash(c.id + key(mAbs) + 'l3') - 0.45) * 0.08 + (idx === 0 ? 0.04 : 0)),
+          valley: tile.valley,
+          river: tile.river,
+          coast: tile.coast,
+          citedBy: am.citedBy,
+          depth: Math.max(2, am.maxDepth),
+          recentRatio: am.recentRatio,
+        })
       }
     }
 
     // Roads = Orchestration Hierarchy strictly (parent -> child threads)
-    for (const n of regionFibers) {
+    for (const n of local) {
       if (n.state === 'closed') continue
       const p = n.parent ? byID.get(n.parent) : undefined
       if (!p) continue
@@ -1300,13 +1231,33 @@ export function layout(
       if (key(from) === key(n.local) || !fine.has(key(from)) || !fine.has(key(n.local))) continue
       roads.push({
         continent: c.id,
-        from: p?.id || null,
+        from: p.id,
         to: n.id,
         points: shortest(from, q => key(q) === key(n.local), fine, q => 1 + (valley.get(key(q)) === 0 ? 6 : 0)).map(
           q => add(F, q),
         ),
       })
     }
+
+    const elevationAt = (p: WorldXZ): number => fineHeight.get(key(parent(unworld(p, L3)))) ?? 0.5
+    const seatCentre = shape.regions.get(c.id)!.centre
+    const areas: PlacedArea[] = inputs.map(a => {
+      const r = a.id !== c.id ? shape.regions.get(a.id) : undefined
+      const at = r?.centre ?? seatCentre
+      return {
+        ...a,
+        citedBy: a.citedBy || 0,
+        maxDepth: a.maxDepth || 0,
+        topLevelBreadth: a.topLevelBreadth || 1,
+        decisionCount: a.decisionCount || 0,
+        recentRatio: a.recentRatio ?? c.recentRatio ?? 0,
+        cells: r?.cells.length ?? 0,
+        x: O.x + at.x,
+        z: O.z + at.z,
+        elevation: elevationAt(at),
+        extent: r ? Math.sqrt(r.cells.length * L3_CELL_AREA) : 0,
+      }
+    })
 
     const peakVal = fine.size ? Math.max(...[...fine.keys()].map(k => fineHeight.get(k) ?? 0.3)) : 0.3
     const placedCont: PlacedContinent = {
@@ -1332,10 +1283,9 @@ export function layout(
       fr: F.r,
       ...world(F),
       areas,
-      subAreas,
       highland,
       citedBy: contCited,
-      fibers: regionFibers,
+      fibers: local,
       peak: peakVal,
       land: fine.size,
       active: local.filter(n => n.state === 'working').length,
@@ -1345,8 +1295,6 @@ export function layout(
     placedContinents.push(placedCont)
     placedContById.set(c.id, placedCont)
   }
-
-  if (fibers.length !== cities.length) throw new Error('Unknown continent in input')
 
   // ---- Pass 3: Overland Stone Roads crossing each Isthmus Peninsula ----
   for (const isth of isthmuses) {

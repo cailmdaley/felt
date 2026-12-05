@@ -117,21 +117,20 @@ function byRank(a: PlacedCity, b: PlacedCity): number {
   return (RANK[a.state] ?? 6) - (RANK[b.state] ?? 6) || Number(Boolean(b.isOrchestrator)) - Number(Boolean(a.isOrchestrator)) || a.name.localeCompare(b.name)
 }
 
-/** The district `id` names, among a continent's districts and the ones folded into its outskirts. */
+/** The district `id` names, among the continents' depth-1 entries. */
 export function findDistrict(atlas: AtlasLayout, id: string): { area: PlacedArea; continent: PlacedContinent } | null {
   for (const continent of atlas.continents) {
-    const area = continent.areas.find(a => a.id === id) ?? (continent.subAreas || []).find(a => a.id === id)
+    const area = continent.areas.find(a => a.id === id)
     if (area) return { area, continent }
   }
   return null
 }
 
-/** The district a thread stands in: its own, or its continent's outskirts when its own was folded in. */
+/** The district a thread belongs to: its depth-1 entry. */
 export function districtOf(atlas: AtlasLayout, city: PlacedCity): { area: PlacedArea; continent: PlacedContinent } | null {
   const continent = atlas.continents.find(c => c.id === city.continent)
-  if (!continent) return null
-  const area = continent.areas.find(a => a.id === city.area) ?? continent.areas.find(a => a.id === `${continent.id}#outskirts`) ?? continent.areas[0]
-  return area ? { area, continent } : null
+  const area = continent?.areas.find(a => a.id === city.area)
+  return continent && area ? { area, continent } : null
 }
 
 /** The threads that stand in a district. */

@@ -2,12 +2,11 @@
 // Alpine Tarn Lake Mesh, Organic Drainage River Ribbon & Draped Hex Borders.
 import * as THREE from 'three'
 import { SEA_Y, type TerrainPatch } from './geomorphology.js'
-import { RADIUS, biomeOf, key, parent, unworld } from './layout.js'
+import { RADIUS, biomeOf, key, unworld } from './layout.js'
 import type {
   Axial,
   BiomeId,
   BiomePalette,
-  CoarseCell,
   FineTile,
   LensState,
   MicroHex,
@@ -121,11 +120,12 @@ export interface RiverWaterResult {
 export interface BuildDelaunayTerrainOptions {
   patches: readonly TerrainPatch[]
   tileMap: ReadonlyMap<string, FineTile>
-  l1Map: ReadonlyMap<string, CoarseCell>
-  l3Tiles?: readonly MicroHex[] | null
-  ownerForL1(c: CoarseCell): PickOwner
+  /** The land's L3 cells; each vertex, and each tap from continent zoom in, belongs to the cell's owner. */
+  l3Tiles: readonly MicroHex[]
   ownerForL2(t: FineTile): PickOwner
-  ownerForL3?: ((m: MicroHex) => PickOwner) | null
+  ownerForL3(m: MicroHex): PickOwner
+  /** A country's gentle shift of the land's colour (hue, saturation, lightness offsets), or null to leave it. */
+  tintOf(owner: PickOwner): readonly [number, number, number] | null
   contMap: ReadonlyMap<string, PlacedContinent>
   detailTexture?: THREE.CanvasTexture | null
 }
@@ -142,67 +142,48 @@ function biomeIndex(b: BiomeId): number {
  * and flat depth-clipped alpine tarn lake mesh across the entire archipelago.
  */
 export function buildDelaunayTerrain(opts: BuildDelaunayTerrainOptions): ErodedTerrainResult {
-  const { patches, tileMap, l1Map, l3Tiles = null, ownerForL1, ownerForL2, ownerForL3 = null, contMap, detailTexture = null } = opts
+  const { patches, tileMap, l3Tiles, ownerForL2, ownerForL3, tintOf, contMap, detailTexture = null } = opts
 
-  // Pre-build owner caches for fast vertex metadata & O(1) raycast picking
-  const l2OwnerCache = new Map<string, { idx: number; owner: PickOwner; biomeIdx: number }>()
+  // One entry per distinct owner, for vertex metadata, lens colouring and O(1) raycast picking.
   const ownerList: PickOwner[] = []
-
-  const getL2OwnerEntry = (t: FineTile): { idx: number; owner: PickOwner; biomeIdx: number } => {
-    const tk = key(t)
-    const hit = l2OwnerCache.get(tk)
-    if (hit) return hit
-    const owner = ownerForL2(t)
-    const idx = ownerList.length
-    ownerList.push(owner)
-    const entry = { idx, owner, biomeIdx: biomeIndex(biomeOf(t.continent, contMap)) }
-    l2OwnerCache.set(tk, entry)
-    return entry
-  }
-
-  const l1OwnerCache = new Map<string, PickOwner>()
-  const getL1Owner = (c: CoarseCell): PickOwner => {
-    const ck = key(c)
-    const hit = l1OwnerCache.get(ck)
-    if (hit) return hit
-    const o = ownerForL1(c)
-    l1OwnerCache.set(ck, o)
-    return o
-  }
-
-  const l3ByKey = new Map<string, PickOwner>()
-  if (l3Tiles && ownerForL3) {
-    for (const m of l3Tiles) l3ByKey.set(key(m), ownerForL3(m))
-  }
-
-  // Resolve nearest L2 tile for any (x, z) on a patch (used for coastline/shelf vertices too)
-  const resolveNearestL2 = (x: number, z: number, fallbackContId: string): { idx: number; biomeIdx: number } => {
-    const c0 = unworld({ x, z }, RADIUS)
-    const direct = tileMap.get(key(c0))
-    if (direct) {
-      const e = getL2OwnerEntry(direct)
-      return { idx: e.idx, biomeIdx: e.biomeIdx }
+  const ownerIdx = new Map<PickOwner, number>()
+  const indexOf = (owner: PickOwner): number => {
+    let idx = ownerIdx.get(owner)
+    if (idx === undefined) {
+      idx = ownerList.length
+      ownerList.push(owner)
+      ownerIdx.set(owner, idx)
     }
-    let bestT: FineTile | null = null
-    let bestD2 = Infinity
-    for (let dq = -2; dq <= 2; dq++) {
-      for (let dr = -2; dr <= 2; dr++) {
-        if (Math.max(Math.abs(dq), Math.abs(dr), Math.abs(dq + dr)) > 2) continue
-        const t = tileMap.get(`${c0.q + dq},${c0.r + dr}`)
-        if (t) {
-          const d2 = (x - t.x) * (x - t.x) + (z - t.z) * (z - t.z)
-          if (d2 < bestD2) {
-            bestD2 = d2
-            bestT = t
+    return idx
+  }
+  const l3ByKey = new Map<string, PickOwner>()
+  for (const m of l3Tiles) l3ByKey.set(key(m), ownerForL3(m))
+
+  // The owner under (x, z): its L3 cell's, else the nearest L2 tile's (coastline and shelf vertices too).
+  const resolveOwner = (x: number, z: number, fallbackContId: string): { idx: number; biomeIdx: number } => {
+    const c0 = unworld({ x, z }, RADIUS)
+    const m = l3ByKey.get(key(unworld({ x, z }, RADIUS * 0.5)))
+    let bestT = tileMap.get(key(c0)) ?? null
+    if (!bestT) {
+      let bestD2 = Infinity
+      for (let dq = -2; dq <= 2; dq++) {
+        for (let dr = -2; dr <= 2; dr++) {
+          if (Math.max(Math.abs(dq), Math.abs(dr), Math.abs(dq + dr)) > 2) continue
+          const t = tileMap.get(`${c0.q + dq},${c0.r + dr}`)
+          if (t) {
+            const d2 = (x - t.x) * (x - t.x) + (z - t.z) * (z - t.z)
+            if (d2 < bestD2) {
+              bestD2 = d2
+              bestT = t
+            }
           }
         }
       }
     }
-    if (bestT) {
-      const e = getL2OwnerEntry(bestT)
-      return { idx: e.idx, biomeIdx: e.biomeIdx }
-    }
-    return { idx: -1, biomeIdx: biomeIndex(biomeOf(fallbackContId, contMap)) }
+    const biomeIdx = biomeIndex(biomeOf(bestT?.continent ?? fallbackContId, contMap))
+    if (m) return { idx: indexOf(m), biomeIdx }
+    if (bestT) return { idx: indexOf(ownerForL2(bestT)), biomeIdx }
+    return { idx: -1, biomeIdx }
   }
 
   // First pass: count kept terrain triangles, shoal triangles, and lake triangles
@@ -316,7 +297,7 @@ export function buildDelaunayTerrain(opts: BuildDelaunayTerrainOptions): ErodedT
     const pOwnerIdx = new Int32Array(V)
     const pBiomeIdx = new Uint8Array(V)
     for (let u = 0; u < V; u++) {
-      const resolved = resolveNearestL2(vx[u], vz[u], fallbackCont)
+      const resolved = resolveOwner(vx[u], vz[u], fallbackCont)
       pOwnerIdx[u] = resolved.idx
       pBiomeIdx[u] = resolved.biomeIdx
     }
@@ -421,30 +402,21 @@ export function buildDelaunayTerrain(opts: BuildDelaunayTerrainOptions): ErodedT
   mesh.userData.isTerrainMesh = true
   mesh.userData.tier = 'all'
 
-  // Exact hex picking across all 3 LOD tiers (L1 World, L2 Continent, L3 Street)
-  mesh.userData.ownerForHit = (hit: THREE.Intersection, lodTier: number): PickOwner | null => {
+  // A tap on land means its L3 cell's owner; past the cells' edge, the triangle's.
+  mesh.userData.ownerForHit = (hit: THREE.Intersection): PickOwner | null => {
     if (hit.point.y < SEA_Y - 0.05) return null
-    const px = hit.point.x
-    const pz = hit.point.z
-    if (lodTier === 2 && l3ByKey.size) {
-      const mCoord = unworld({ x: px, z: pz }, RADIUS * 0.5)
-      const l3Owner = l3ByKey.get(key(mCoord))
-      if (l3Owner) return l3Owner
-    }
-    const c2 = unworld({ x: px, z: pz }, RADIUS)
-    const t2 = tileMap.get(key(c2))
-    if (lodTier === 0) {
-      const c1 = t2 ? l1Map.get(t2.cell) : l1Map.get(key(parent(c2)))
-      if (c1) return getL1Owner(c1)
-    }
-    if (t2) return getL2OwnerEntry(t2).owner
-    // Fallback for slight coastline organic overhang outside hex boundary
+    const cell = l3ByKey.get(key(unworld({ x: hit.point.x, z: hit.point.z }, RADIUS * 0.5)))
+    if (cell) return cell
+    const t2 = tileMap.get(key(unworld({ x: hit.point.x, z: hit.point.z }, RADIUS)))
+    if (t2) return ownerForL2(t2)
     if (hit.faceIndex !== undefined && hit.faceIndex !== null) {
       const oIdx = vOwnerIdx[hit.faceIndex * 3]
       if (oIdx >= 0 && oIdx < ownerList.length) return ownerList[oIdx]
     }
     return null
   }
+
+  const ownerTint = ownerList.map(o => tintOf(o))
 
   // ---------- Coastal Bathymetry & Surf-Foam Apron (exact Delaunay shoreline!) ----------
   const SHOAL_Y = SEA_Y + 0.01
@@ -579,6 +551,7 @@ export function buildDelaunayTerrain(opts: BuildDelaunayTerrainOptions): ErodedT
   const cLakeDeep = new THREE.Color()
   const cShelf = new THREE.Color()
   const cFoamShallow = new THREE.Color()
+  const hsl = { h: 0, s: 0, l: 0 }
 
   function updateColors(
     p: SchemePalette,
@@ -703,6 +676,12 @@ export function buildDelaunayTerrain(opts: BuildDelaunayTerrainOptions): ErodedT
 
         // Subtle local concavity AO & micro-grain
         cTmp.multiplyScalar(vAo[i] * (1 + fineN * 0.036))
+
+        const tint = vOwnerIdx[i] >= 0 ? ownerTint[vOwnerIdx[i]] : null
+        if (tint) {
+          cTmp.getHSL(hsl)
+          cTmp.setHSL(hsl.h + tint[0] + 1, clamp(hsl.s + tint[1], 0, 1), clamp(hsl.l + tint[2], 0, 1))
+        }
       }
 
       if (lens) {
@@ -975,18 +954,45 @@ export function buildRiverWaterMesh(
   return { mesh, updateColors }
 }
 
+/** A straight segment from (ax, az) to (bx, bz) laid on the eroded surface (or a lake's), `lift` above it, into `verts`. */
+function drape(verts: number[], sampler: TerrainSampler, ax: number, az: number, bx: number, bz: number, lift: number, steps = 4): void {
+  const groundY = (x: number, z: number): number => {
+    const y = sampler.sampleHeight(x, z)
+    const ly = sampler.lakeSurfaceY(x, z)
+    return ly !== null && ly > y ? ly : y
+  }
+  let prevX = ax
+  let prevZ = az
+  let prevY = groundY(ax, az)
+  for (let s = 1; s <= steps; s++) {
+    const f = s / steps
+    const cx = ax + (bx - ax) * f
+    const cz = az + (bz - az) * f
+    const cy = groundY(cx, cz)
+    if (prevY > SEA_Y + 0.02 || cy > SEA_Y + 0.02) {
+      verts.push(prevX, Math.max(SEA_Y + 0.02, prevY) + lift, prevZ, cx, Math.max(SEA_Y + 0.02, cy) + lift, cz)
+    }
+    prevX = cx
+    prevZ = cz
+    prevY = cy
+  }
+}
+
+function drapedLines(verts: number[], color: string, opacity: number): THREE.LineSegments {
+  const geo = new THREE.BufferGeometry()
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3))
+  return new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color, transparent: true, opacity, depthWrite: false }))
+}
+
 /** Whisper-faint draped cartographic hex seams conforming smoothly to the eroded Delaunay surface. */
 export function buildDrapedHexBorders<T extends Axial>(
-  hexList: T[],
+  hexList: readonly T[],
   hexRadius: number,
   toWorld: (h: T) => WorldXZ,
   sampler: TerrainSampler,
 ): THREE.LineSegments {
   const verts: number[] = []
   const seen = new Set<string>()
-  const LIFT = 0.022
-  const STEPS = 4
-
   for (const h of hexList) {
     const c = toWorld(h)
     for (let k = 0; k < 6; k++) {
@@ -995,49 +1001,49 @@ export function buildDrapedHexBorders<T extends Axial>(
       const az = c.z + hexRadius * CORNER_SIN[k]
       const bx = c.x + hexRadius * CORNER_COS[kn]
       const bz = c.z + hexRadius * CORNER_SIN[kn]
-      const mx = (ax + bx) * 0.5
-      const mz = (az + bz) * 0.5
-      const ek = `${Math.round(mx * 40)},${Math.round(mz * 40)}`
+      const ek = `${Math.round((ax + bx) * 20)},${Math.round((az + bz) * 20)}`
       if (seen.has(ek)) continue
       seen.add(ek)
+      drape(verts, sampler, ax, az, bx, bz, 0.022)
+    }
+  }
+  return drapedLines(verts, '#1e3236', 0.09)
+}
 
-      let prevX = ax
-      let prevZ = az
-      let prevY = sampler.sampleHeight(ax, az)
-      const prevLy = sampler.lakeSurfaceY(ax, az)
-      if (prevLy !== null && prevLy > prevY) prevY = prevLy
-
-      for (let s = 1; s <= STEPS; s++) {
-        const f = s / STEPS
-        const cx = ax + (bx - ax) * f
-        const cz = az + (bz - az) * f
-        let cy = sampler.sampleHeight(cx, cz)
-        const cLy = sampler.lakeSurfaceY(cx, cz)
-        if (cLy !== null && cLy > cy) cy = cLy
-        if (prevY > SEA_Y + 0.02 || cy > SEA_Y + 0.02) {
-          verts.push(
-            prevX,
-            Math.max(SEA_Y + 0.02, prevY) + LIFT,
-            prevZ,
-            cx,
-            Math.max(SEA_Y + 0.02, cy) + LIFT,
-            cz,
-          )
-        }
-        prevX = cx
-        prevZ = cz
-        prevY = cy
+/**
+ * The lines between countries: every L3 edge whose two cells have different
+ * owners, drawn corner-cut (each edge's midpoint joined to the midpoints of the
+ * border edges meeting it at a corner), so a border runs smooth rather than in
+ * hex steps.
+ */
+export function buildCountryBorders(cells: readonly MicroHex[], radius: number, sampler: TerrainSampler, color: string, opacity: number): THREE.LineSegments {
+  const ownerAt = new Map(cells.map(m => [key(m), m.area]))
+  const atCorner = new Map<string, WorldXZ[]>()
+  const ck = (x: number, z: number): string => `${Math.round(x * 20)},${Math.round(z * 20)}`
+  for (const m of cells) {
+    const c = { x: Math.sqrt(3) * radius * (m.q + m.r / 2), z: 1.5 * radius * m.r }
+    for (let k = 0; k < 6; k++) {
+      const kn = (k + 1) % 6
+      const ax = c.x + radius * CORNER_COS[k]
+      const az = c.z + radius * CORNER_SIN[k]
+      const bx = c.x + radius * CORNER_COS[kn]
+      const bz = c.z + radius * CORNER_SIN[kn]
+      const mid = { x: (ax + bx) / 2, z: (az + bz) / 2 }
+      const across = ownerAt.get(key(unworld({ x: 2 * mid.x - c.x, z: 2 * mid.z - c.z }, radius)))
+      // Each border edge once, from the side whose key sorts first.
+      if (across === undefined || across === m.area || key(m) > key(unworld({ x: 2 * mid.x - c.x, z: 2 * mid.z - c.z }, radius))) continue
+      for (const [x, z] of [[ax, az], [bx, bz]]) {
+        const list = atCorner.get(ck(x, z)) ?? []
+        list.push(mid)
+        atCorner.set(ck(x, z), list)
       }
     }
   }
-
-  const geo = new THREE.BufferGeometry()
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3))
-  const mat = new THREE.LineBasicMaterial({
-    color: '#1e3236',
-    transparent: true,
-    opacity: 0.09,
-    depthWrite: false,
-  })
-  return new THREE.LineSegments(geo, mat)
+  const verts: number[] = []
+  for (const mids of atCorner.values()) {
+    for (let i = 0; i < mids.length; i++) {
+      for (let j = i + 1; j < mids.length; j++) drape(verts, sampler, mids[i].x, mids[i].z, mids[j].x, mids[j].z, 0.03, 3)
+    }
+  }
+  return drapedLines(verts, color, opacity)
 }

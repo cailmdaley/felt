@@ -95,8 +95,7 @@ export function searchAtlas(atlas: AtlasLayout, q: string, limit = 9): SearchMat
   }
 
   for (const c of atlas.continents) {
-    for (const area of [...c.areas, ...(c.subAreas || [])]) {
-      if (area.id.endsWith('#outskirts')) continue
+    for (const area of c.areas) {
       // A continent's own area is the continent, found as one; the fibers in it are still found.
       const score = area.id === c.id ? 0 : scoreSearch(q, area.name, [area.id])
       if (score) {

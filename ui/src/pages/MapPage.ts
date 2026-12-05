@@ -49,7 +49,6 @@ import {
   FLIGHT_MS,
   NAMES_ALL,
   NAMES_PRIORITY,
-  TIER0,
   VIEW_DIRECTION,
   centreOn,
   clampUpp,
@@ -92,6 +91,7 @@ import { cityState, collectHosts, hostColor, mergeCompositeSnapshot } from '../m
 import {
   SEA_Y,
   buildDelaunayTerrain,
+  buildCountryBorders,
   buildDrapedHexBorders,
   buildRiverWaterMesh,
   makeTerrainDetailTexture,
@@ -108,7 +108,6 @@ import type {
   BiomeId,
   BiomePalette,
   BoatEntry,
-  CoarseCell,
   ContinentSelection,
   FineTile,
   GeometryKind,
@@ -138,6 +137,7 @@ import { renderMarkdown } from '../board/utils.js'
 import { searchAtlas, type SearchResult } from '../map/search.js'
 import { fiberView, findDistrict, formatCount, selectionView, stateWord, threadKey, threadsIn, type Target } from '../map/selection.js'
 import { renderHeader, renderSections, type SelectionHandlers } from '../map/selectionDom.js'
+import { hashUid } from '../map/partition.js'
 import { openFiber } from './openFiber.js'
 import { fiberHref, type PageRoute } from './route.js'
 
@@ -149,6 +149,15 @@ const TOWN_UPP = 0.014
 /** How long a first press on Discard waits for the second. */
 const DISCARD_ARMED_MS = 4000
 /** Batches that lie on the ground or drift above it: they cast no shadow and raise no roof. */
+/** A country is named from this many CSS px across until it spans the view. */
+const COUNTRY_NAMED = 120
+/** The line drawn between two countries. */
+const COUNTRY_BORDER = { color: '#2a1d12', night: '#e8d6b0', opacity: 0.7 }
+
+/** A country's shift of its land's hue, saturation and lightness, hashed from its uid. */
+function countryTint(uid: string): readonly [number, number, number] {
+  return [(hashUid(`tint-h:${uid}`) - 0.5) * 0.12, (hashUid(`tint-s:${uid}`) - 0.5) * 0.3, (hashUid(`tint-l:${uid}`) - 0.5) * 0.12]
+}
 /** The longest orchestration road drawn, in L2 tiles. */
 const ROAD_MAX_TILES = 4
 const FLAT_ROLES = ['shallow', 'foam', 'road', 'river', 'smoke', 'lane', 'ao']
@@ -584,8 +593,6 @@ function tierVisible(tier: RenderTier, lod: number): boolean {
 interface LabelEntry {
   kind: 'continent' | 'area' | 'node'
   isIslet?: boolean
-  isSub?: boolean
-  qualifiesOverview?: boolean
   el: HTMLButtonElement
   p: THREE.Vector3
   northP?: THREE.Vector3
@@ -2170,10 +2177,6 @@ export class MapPage {
     this.worldBox = this.boxOf(atlas.tiles.map(t => ({ x: t.x, y: 0, z: t.z })))
 
     const cityAt = new Map(atlas.fibers.map(n => [key(n), n]))
-    const subAreaById = new Map<string, PlacedArea>()
-    for (const c of atlas.continents) {
-      for (const sa of c.subAreas || []) subAreaById.set(sa.id, sa)
-    }
 
     const tpKey = this.terrainParamsKey(this.terrainParams)
     const geoCacheKey = `${tpKey}##${this.tileLayoutKey(atlas)}`
@@ -2217,116 +2220,46 @@ export class MapPage {
 
     const assetCtx = this.getAssetCtx()
 
-    const l0OwnerFor = (c: CoarseCell): TileOwner => {
-      const cont = this.contMap.get(c.continent)
-      const area = this.areaMap.get(c.area) || {
-        id: c.area,
-        name: 'Outskirts',
-        continent: c.continent,
-        mass: cont?.total || 1,
-        cities: 0,
-        citedBy: cont?.citedBy || 0,
-        maxDepth: cont?.maxDepth || 1,
-        shared: cont?.shared,
-        sampleFibers: [],
-      }
-      return {
+    // Land belongs to a country, or to its continent where it is the continent's seat.
+    const landOwners = new Map<string, TileOwner>()
+    const landOwner = (id: string, continent: string, level: number): TileOwner => {
+      const k = `${level}:${id}`
+      const hit = landOwners.get(k)
+      if (hit) return hit
+      const cont = this.contMap.get(continent)!
+      const a = id === continent ? null : cont.areas.find(x => x.id === id)
+      const owner: TileOwner = {
         isTile: true,
-        level: 1,
-        id: c.area,
-        continent: c.continent,
-        continentName: cont?.name || c.continent,
-        areaName: c.isthmus ? `${area.name} (Isthmus peninsula)` : area.name,
-        mass: area.mass,
-        cities: area.cities,
-        citedBy: c.citedBy || area.citedBy || 0,
-        maxDepth: c.maxDepth || area.maxDepth || 0,
-        recentRatio: c.recentRatio ?? area.recentRatio ?? 0,
-        shared: Boolean(cont?.shared),
-        elevation: c.height,
-        sampleFibers: area.sampleFibers || [],
+        level,
+        id,
+        continent,
+        continentName: cont.name,
+        areaName: a?.name ?? cont.name,
+        mass: a?.mass ?? cont.total,
+        cities: a?.cities ?? cont.cities,
+        citedBy: a?.citedBy ?? cont.citedBy,
+        maxDepth: a?.maxDepth ?? cont.maxDepth,
+        recentRatio: a?.recentRatio ?? cont.recentRatio,
+        shared: Boolean(cont.shared || a?.shared),
+        sampleFibers: a?.sampleFibers ?? [],
       }
+      landOwners.set(k, owner)
+      return owner
     }
+    const l2OwnerFor = (t: FineTile): TileOwner => landOwner(t.area, t.continent, 2)
+    const l3OwnerFor = (m: MicroHex): TileOwner => landOwner(m.area, m.continent, 3)
+    const countryById = new Map(atlas.continents.flatMap(c => c.areas.filter(a => a.cells > 0).map(a => [a.id, a] as const)))
 
-    const districtOwnerFor = (t: FineTile): TileOwner => {
-      const cont = this.contMap.get(t.continent)
-      const area = (t.subArea && subAreaById.get(t.subArea)) ||
-        this.areaMap.get(t.area) || {
-          id: t.area,
-          name: 'Outskirts',
-          continent: t.continent,
-          mass: cont?.total || 1,
-          cities: 0,
-          citedBy: cont?.citedBy || 0,
-          maxDepth: cont?.maxDepth || 1,
-          shared: cont?.shared,
-          sampleFibers: [],
-        }
-      return {
-        isTile: true,
-        level: 2,
-        id: area.id,
-        continent: t.continent,
-        continentName: cont?.name || t.continent,
-        areaName: t.isthmus ? `${area.name} (Isthmus peninsula)` : area.name,
-        mass: area.mass,
-        cities: area.cities,
-        citedBy: t.citedBy || area.citedBy || 0,
-        maxDepth: t.depth || area.maxDepth || 0,
-        recentRatio: t.recentRatio ?? area.recentRatio ?? 0,
-        shared: Boolean(cont?.shared),
-        elevation: t.height,
-        sampleFibers: area.sampleFibers || [],
-      }
-    }
-
-    const l2OwnerFor = (t: FineTile): PickOwner => cityAt.get(key(t)) ?? districtOwnerFor(t)
-
-    const l3OwnerFor = (m: MicroHex): PickOwner => {
-      const city = m.cityId ? cityAt.get(m.parentTile) : undefined
-      if (city) return city
-      const cont = this.contMap.get(m.continent)
-      const area = (m.subArea && subAreaById.get(m.subArea)) ||
-        this.areaMap.get(m.subArea) ||
-        this.areaMap.get(m.area) || {
-          id: m.area,
-          name: 'Outskirts',
-          continent: m.continent,
-          mass: cont?.total || 1,
-          cities: 0,
-          citedBy: cont?.citedBy || 0,
-          maxDepth: cont?.maxDepth || 2,
-          shared: cont?.shared,
-          sampleFibers: [],
-        }
-      return {
-        isTile: true,
-        level: 3,
-        id: area.id,
-        continent: m.continent,
-        continentName: cont?.name || m.continent,
-        areaName: area.name,
-        subAreaName: m.subAreaName || area.name,
-        mass: area.mass,
-        cities: area.cities,
-        citedBy: m.citedBy || 0,
-        maxDepth: m.depth || area.maxDepth || 2,
-        recentRatio: m.recentRatio ?? area.recentRatio ?? 0,
-        shared: Boolean(cont?.shared),
-        elevation: m.height,
-        sampleFibers: area.sampleFibers || [],
-      }
-    }
-
-    const l1Map = new Map(atlas.level1.map(c => [key(c), c]))
     const terrain = buildDelaunayTerrain({
       patches: geoResult.patches,
       tileMap: this.tileMap,
-      l1Map,
       l3Tiles: atlas.level3,
-      ownerForL1: l0OwnerFor,
       ownerForL2: l2OwnerFor,
       ownerForL3: l3OwnerFor,
+      tintOf: o => {
+        const a = o.isTile && o.id ? countryById.get(o.id) : undefined
+        return a ? countryTint(a.uid || a.id) : null
+      },
       contMap: this.contMap,
       detailTexture: this.terrainDetailTex,
     })
@@ -2351,6 +2284,12 @@ export class MapPage {
     bL2.userData = { tier: 'l2_only' }
     this.root.add(bL2)
     this.borderLines.push(bL2)
+
+    // Country borders, from continent zoom in.
+    const borders = buildCountryBorders(atlas.level3, RADIUS * 0.5, this.terrainSampler, COUNTRY_BORDER.color, COUNTRY_BORDER.opacity)
+    borders.userData = { tier: 'l12', country: true }
+    this.root.add(borders)
+    this.borderLines.push(borders)
 
     this.pinGroup = new THREE.Group()
     const pinInner = new THREE.Mesh(
@@ -2391,12 +2330,11 @@ export class MapPage {
       }
     }
     const blocked = clearance(taken)
-    buildAlpineConiferBelts(assetCtx, this.mountainField, districtOwnerFor, blocked, 'l12')
+    buildAlpineConiferBelts(assetCtx, this.mountainField, l2OwnerFor, blocked, 'l12')
 
     for (const t of atlas.level2) {
       if (!this.mountainField.l2.has(key(t))) {
-        const area = (t.subArea && subAreaById.get(t.subArea)) || this.areaMap.get(t.area)
-        buildCountryside(assetCtx, t, t.x, this.heightAt(t), t.height, t.z, districtOwnerFor(t), area, 'l12', blocked)
+        buildCountryside(assetCtx, t, t.x, this.heightAt(t), t.height, t.z, l2OwnerFor(t), this.areaMap.get(t.area), 'l12', blocked)
       }
     }
 
@@ -2729,6 +2667,11 @@ export class MapPage {
     }
     for (const bl of this.borderLines) {
       const mat = bl.material as THREE.LineBasicMaterial
+      if (bl.userData.country) {
+        mat.color.set(this.night ? COUNTRY_BORDER.night : COUNTRY_BORDER.color)
+        mat.opacity = this.lens ? 0.12 : COUNTRY_BORDER.opacity
+        continue
+      }
       mat.color.set(this.night ? '#9cc2d4' : '#1c3438')
       const baseOp = bl.userData.tier === 'l2_only' ? 0.18 : 0.16
       mat.opacity = this.lens ? 0.04 : baseOp
@@ -2957,7 +2900,7 @@ export class MapPage {
       const found = id ? findDistrict(this.atlas, id) : null
       const town = found ? threadsIn(this.atlas, found.area) : []
       if (town.length) return this.boxOf(this.townOf(town), 6, 1.6)
-      return this.boxOf(this.landOf(this.atlas.tiles.filter(t => t.area === id || t.subArea === id)), 10)
+      return this.boxOf(this.landOf(this.atlas.tiles.filter(t => t.area === id)), 10)
     }
     return null
   }
@@ -3073,7 +3016,7 @@ export class MapPage {
   private districtSelection(areaId: string | undefined): TileOwner | null {
     if (!this.atlas || !areaId) return null
     for (const c of this.atlas.continents) {
-      const a = c.areas.find(x => x.id === areaId) || (c.subAreas || []).find(x => x.id === areaId)
+      const a = c.areas.find(x => x.id === areaId)
       if (!a) continue
       return {
         isTile: true,
@@ -3281,42 +3224,18 @@ export class MapPage {
       })
     }
 
-    const allAreas = this.atlas.continents
-      .flatMap(c => {
-        const candidates = [
-          ...c.areas
-            .filter(a => !a.id.endsWith('#outskirts') && (a.id !== c.id || c.areas.length === 1))
-            .map(a => ({ a, c, isSub: false, qualifiesOverview: false })),
-          ...(c.subAreas || [])
-            .filter(a => a.mass >= 2 || a.citedBy > 0)
-            .slice(0, 10)
-            .map(a => ({ a, c, isSub: true, qualifiesOverview: false })),
-        ]
-        let qualCount = 0
-        for (const x of candidates) {
-          if (x.a.mass >= 18 || (x.a.citedBy || 0) >= 20) {
-            x.qualifiesOverview = true
-            qualCount++
-          }
-        }
-        if (qualCount < 2 && c.total >= 30) {
-          const largest = candidates
-            .filter(x => !x.isSub && x.a.mass >= 5)
-            .sort((x, y) => y.a.mass - x.a.mass || (y.a.citedBy || 0) - (x.a.citedBy || 0))[0]
-          if (largest) largest.qualifiesOverview = true
-        }
-        return candidates
-      })
-      .sort((x, y) => Number(x.isSub) - Number(y.isSub) || y.a.mass - x.a.mass || (y.a.citedBy || 0) - (x.a.citedBy || 0))
-
-    for (const { a, c, isSub, qualifiesOverview } of allAreas) {
+    // Countries, largest first: placement keeps the first of two that overlap.
+    const countries = this.atlas.continents
+      .flatMap(c => c.areas.filter(a => a.cells > 0).map(a => ({ a, c })))
+      .sort((x, y) => y.a.extent - x.a.extent || (x.a.id < y.a.id ? -1 : 1))
+    for (const { a, c } of countries) {
       const b = document.createElement('button')
       b.type = 'button'
       b.className = 'area-label' + (c.shared || a.shared ? ' shared' : '')
       b.textContent = a.name
       b.setAttribute('aria-label', `${a.name}, ${c.name}: ${formatCount(a.mass)} fibers`)
       const ay = this.terrainSampler ? Math.max(0.2, this.terrainSampler.sampleHeight(a.x, a.z)) : visH(a.elevation || 0.6)
-      this.addLabel({ kind: 'area', isSub, qualifiesOverview, el: b, p: new THREE.Vector3(a.x, ay + 0.55, a.z), area: a, continent: c, sizes: [] })
+      this.addLabel({ kind: 'area', el: b, p: new THREE.Vector3(a.x, ay + 0.55, a.z), area: a, continent: c, sizes: [] })
     }
 
     for (const n of this.atlas.fibers.filter(f => f.state !== 'closed')) {
@@ -3379,12 +3298,11 @@ export class MapPage {
     const lens = this.lens
     if (l.kind === 'continent') return upp > NAMES_ALL
     if (l.kind === 'area' && l.area) {
-      // A district that bears its continent's name shows only when it is the selection.
-      if (l.area.name === l.continent?.name) return false
       if (lens?.type === 'search' && lens.areaIds.has(l.area.id)) return true
       if (lens?.type === 'shared' && !(l.continent?.shared || l.area.shared)) return false
-      if (upp <= NAMES_ALL || upp > TIER0) return false
-      return upp <= NAMES_PRIORITY ? true : Boolean(l.qualifiesOverview) && !l.isSub
+      // A country is named while it spans between COUNTRY_NAMED px and the view's width.
+      const across = l.area.extent / upp
+      return across >= COUNTRY_NAMED && across <= this.vp().w
     }
     const n = l.node
     if (!n) return false
@@ -3760,7 +3678,7 @@ export class MapPage {
       if (item.id) {
         let area: PlacedArea | undefined
         for (const c of this.atlas.continents) {
-          area = c.areas.find(a => a.id === item.id) || (c.subAreas || []).find(a => a.id === item.id)
+          area = c.areas.find(a => a.id === item.id)
           if (area) break
         }
         if (!area) return null
@@ -3960,7 +3878,7 @@ export class MapPage {
     return out
   }
 
-  /** What a press at `p` lands on: a label, a town, the land (a continent at world zoom, else a district), or the sea. */
+  /** What a press at `p` lands on: a label, a town, the land (a continent at world zoom, else the country under it, or the continent where it is the seat's), or the sea. */
   private pickTarget(
     p: Point,
     kind: PointerKind,
@@ -3973,8 +3891,8 @@ export class MapPage {
     if (!res) return null
     const at = { x: res.point.x, y: res.point.y, z: res.point.z }
     if (!res.owner.isTile && tier > 0) return { item: res.owner, how: 'ensure' }
-    // Roads, bridges and piers belong to no district: they mean their continent.
-    const item = (tier > 0 && this.districtSelection(res.owner.id)) || this.continentSelection(res.owner.continent)
+    // Roads, bridges and piers belong to no country: they mean their continent.
+    const item = (tier > 0 && res.owner.id !== res.owner.continent && this.districtSelection(res.owner.id)) || this.continentSelection(res.owner.continent)
     return item ? { item, how: 'ensure', at } : null
   }
 

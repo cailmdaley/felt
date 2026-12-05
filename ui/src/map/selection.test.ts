@@ -10,7 +10,7 @@ const ctx: SelectionContext = { href: f => `https://map.test/thread?f=${f.uid}@$
 const continents = (): PinSelectionItem[] => atlas.continents.map(c => ({ ...c, isContinent: true }) as ContinentSelection)
 const districts = (): PinSelectionItem[] =>
   atlas.continents.flatMap(c =>
-    [...c.areas, ...(c.subAreas || [])].map(
+    c.areas.map(
       a => ({ isTile: true, id: a.id, continent: c.id, continentName: c.name, areaName: a.name, mass: a.mass, cities: a.cities, citedBy: 0, shared: false }) as TileOwner,
     ),
   )
