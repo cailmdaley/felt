@@ -29,6 +29,8 @@ export interface Action {
   href?: string
   target?: Target
   busy?: boolean
+  /** A discard waiting for its second press. */
+  armed?: boolean
 }
 
 /** One piece of the line under the title; a piece with a target is a place to go to. */
@@ -64,6 +66,8 @@ export interface SelectionContext {
   inRex: boolean
   /** Verdicts under way, by thread uid or id. */
   pending?: ReadonlyMap<string, 'tempered' | 'composted'>
+  /** The thread, by uid or id, whose Discard was pressed once and waits for a second press. */
+  armed?: string
 }
 
 const RANK: Record<string, number> = { ask: 0, review: 1, working: 2, resting: 3, draft: 4, closed: 5 }
@@ -187,7 +191,11 @@ function threadView(city: PlacedCity, atlas: AtlasLayout, ctx: SelectionContext)
     const pending = ctx.pending?.get(threadKey(city))
     if (city.state === 'review') {
       actions.push(
-        { kind: 'discard', label: pending === 'composted' ? 'Discarding…' : 'Discard', busy: Boolean(pending) },
+        pending === 'composted'
+          ? { kind: 'discard', label: 'Discarding…', busy: true }
+          : ctx.armed === threadKey(city)
+            ? { kind: 'discard', label: 'Discard?', armed: true, busy: Boolean(pending) }
+            : { kind: 'discard', label: 'Discard', busy: Boolean(pending) },
         { kind: 'temper', label: pending === 'tempered' ? 'Tempering…' : 'Temper', busy: Boolean(pending) },
       )
     }
@@ -269,6 +277,7 @@ function continentView(continent: PlacedContinent, atlas: AtlasLayout, ctx: Sele
     ['review', 'In review'],
     ['working', 'Working'],
     ['resting', 'Resting'],
+    ['draft', 'Drafts'],
   ] as const) {
     const rows = threads.filter(c => c.state === state).map(c => threadRow(c, ctx, meta(c)))
     if (rows.length) sections.push({ title, rows })

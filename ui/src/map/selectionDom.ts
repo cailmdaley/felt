@@ -51,7 +51,8 @@ export function renderHeader(host: HTMLElement, view: SelectionView, h: Selectio
   if (view.actions.length) {
     const actions = el('div', 'rd-actions')
     for (const action of view.actions) {
-      const node = action.href ? el('a', `rd-btn ${action.kind}${action.primary ? ' primary' : ''}`, action.label) : el('button', `rd-btn ${action.kind}${action.primary ? ' primary' : ''}`, action.label)
+      const cls = `rd-btn ${action.kind}${action.primary ? ' primary' : ''}${action.armed ? ' armed' : ''}`
+      const node = action.href ? el('a', cls, action.label) : el('button', cls, action.label)
       if (node instanceof HTMLAnchorElement) node.href = action.href!
       else {
         node.type = 'button'

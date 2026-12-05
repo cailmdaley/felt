@@ -34,4 +34,12 @@ describe('searching the map', () => {
     const r = searchAtlas(atlas, 'reading list').results.find(each => each.target.kind === 'fiber')!
     expect(r).toMatchObject({ title: 'Catalog reading list', target: { kind: 'fiber', id: 'meridian/catalog/reading', district: 'meridian/catalog' } })
   })
+
+  it('finds the fibers of a continent that is its own one district', () => {
+    const own = layout(mapTerrainFixture())
+    own.continents.find(c => c.id === 'shoals')!.areas[0].fiberItems = [{ id: 'shoals/tides', name: 'Tide tables', status: 'open' }]
+    const r = searchAtlas(own, 'tide').results
+    expect(r.find(each => each.target.kind === 'fiber')).toMatchObject({ title: 'Tide tables', target: { kind: 'fiber', district: 'shoals' } })
+    expect(searchAtlas(own, 'shoals').results.some(each => each.target.kind === 'district')).toBe(false)
+  })
 })

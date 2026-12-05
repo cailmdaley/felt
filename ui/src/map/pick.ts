@@ -2,7 +2,8 @@
 //
 // Labels are drawn, not hit. A tap inside a placed label picks it. Otherwise
 // the nearest named thing within a finger's reach wins: a label whose rect,
-// grown to a 44 px touch target, holds the tap, measured to its real rect; or
+// grown to a 44 px touch target (a mouse gets no margin), holds the tap,
+// measured to its real rect; or
 // a town, measured to the edge of its building, so a tap on a building is
 // that building's even where a neighbour's label margin reaches over it.
 // Failing both, the caller asks the terrain under the point.
@@ -61,7 +62,7 @@ export function pickAt<T>(p: Point, kind: PointerKind, labels: readonly PlacedLa
   let best: T | null = null
   let bestD = Infinity
   for (const l of labels) {
-    if (!inside(p, grown(l.rect))) continue
+    if (!inside(p, kind === 'mouse' ? l.rect : grown(l.rect))) continue
     const d = distanceTo(p, l.rect)
     if (d < bestD) {
       best = l.item
@@ -70,11 +71,15 @@ export function pickAt<T>(p: Point, kind: PointerKind, labels: readonly PlacedLa
   }
   if (tier === 0) return best
   const reach = CITY_RADIUS[kind]
+  // Buildings that overlap under the tap are told apart by their middles.
+  let bestMid = Infinity
   for (const c of cities) {
-    const d = Math.max(0, Math.hypot(c.p.x - p.x, c.p.y - p.y) - c.r)
-    if (d <= reach && d < bestD) {
+    const mid = Math.hypot(c.p.x - p.x, c.p.y - p.y)
+    const d = Math.max(0, mid - c.r)
+    if (d <= reach && (d < bestD || (d === bestD && mid < bestMid))) {
       best = c.item
       bestD = d
+      bestMid = mid
     }
   }
   return best

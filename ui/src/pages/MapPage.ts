@@ -43,10 +43,12 @@ import {
   TIER0,
   VIEW_DIRECTION,
   centreOn,
+  clampUpp,
   ease,
   ensureVisible,
   fitBox,
   groundOf,
+  groundToScreen,
   pan,
   renderTier,
   sameView,
@@ -63,7 +65,7 @@ import {
   type Viewport,
 } from '../map/camera.js'
 import { IDLE, busy, doubleTapView, step, type GestureEvent, type GestureState, type PointerKind } from '../map/gestures.js'
-import { MapHud } from '../map/MapHud.js'
+import { MapHud, lensKey } from '../map/MapHud.js'
 import { pickAt, type CityPoint, type PlacedLabel } from '../map/pick.js'
 import { SelectionSurface } from '../map/SelectionSurface.js'
 import { buildAlpineConiferBelts, computeMountainField } from '../map/mountains.js'
@@ -125,6 +127,8 @@ export const MAP_POLL_MS = 30_000
 const VIEW_KEY = 'fleet-map:view'
 /** The closest a place's fit comes: a town's every name shows, its streets still around it. */
 const TOWN_UPP = 0.014
+/** How long a first press on Discard waits for the second. */
+const DISCARD_ARMED_MS = 4000
 /** Half a town building's width in world units: a tap that close to its middle is on it. */
 const BUILDING_HALF_WIDTH = 0.4
 /** Batches that lie on the ground or drift above it: they cast no shadow and raise no roof. */
@@ -714,6 +718,8 @@ export class MapPage {
   private etag: string | null = null
   private pollEpoch = 0
   private readonly pendingVerdicts = new Map<string, 'tempered' | 'composted'>()
+  /** The thread whose Discard was pressed once; a second press within DISCARD_ARMED_MS discards it. */
+  private armedDiscard: { key: string; timer: number } | null = null
   /** Cities the archive was read for once they left the live read. */
   private readonly archiveAsked = new Set<string>()
   private pollTimer: number | undefined
@@ -731,7 +737,7 @@ export class MapPage {
       onSearch: () => (this.searchOpen ? this.closeSearch() : this.openSearch(this.searchInput.value)),
       onLighting: mode => this.setMode(mode),
       onHold: lens => {
-        this.locked = this.locked?.value === lens.value ? null : lens
+        this.locked = lensKey(this.locked) === lensKey(lens) ? null : lens
         if (this.searchOpen) this.closeSearch()
         else this.setLens(this.locked)
       },
@@ -756,6 +762,9 @@ export class MapPage {
   start(): void {
     document.title = 'Fleet Map'
     void this.loadTerrain()
+    void document.fonts?.ready.then(() => {
+      if (!this.disposed) this.forgetLabelSizes()
+    })
   }
 
   dispose(): void {
@@ -765,11 +774,13 @@ export class MapPage {
     clearInterval(this.autoLightTimer)
     clearTimeout(this.toastTimer)
     clearTimeout(this.terrainRebuildTimer)
+    clearTimeout(this.armedDiscard?.timer)
     this.abortController?.abort()
     this.abortController = null
 
     window.removeEventListener('resize', this.onResize)
     window.visualViewport?.removeEventListener('resize', this.fitSearchToKeyboard)
+    window.visualViewport?.removeEventListener('scroll', this.fitSearchToKeyboard)
     window.removeEventListener('keydown', this.onWindowKeydown)
     document.removeEventListener('click', this.onDocumentClick)
     document.removeEventListener('visibilitychange', this.onVisibilityChange)
@@ -1009,6 +1020,7 @@ export class MapPage {
     window.addEventListener('keydown', this.onWindowKeydown)
     window.addEventListener('resize', this.onResize)
     window.visualViewport?.addEventListener('resize', this.fitSearchToKeyboard)
+    window.visualViewport?.addEventListener('scroll', this.fitSearchToKeyboard)
 
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver(() => this.onResize())
@@ -2716,6 +2728,10 @@ export class MapPage {
     }
 
     this.el.classList.toggle('night', this.night)
+    // A held lens quiets the places it finds nothing in.
+    const lensed = this.lens && this.lens.type !== 'shared' && this.lens.type !== 'search' && this.atlas
+      ? new Set(this.atlas.fibers.filter(this.matches).map(c => c.continent))
+      : null
     for (const l of this.labelEls) {
       if (l.continent) {
         if (!this.lens) l.el.style.opacity = '1'
@@ -2725,7 +2741,7 @@ export class MapPage {
           const hitArea = Boolean(l.area && (this.lens.areaIds.has(l.area.id) || this.lens.contIds.has(l.continent.id)))
           l.el.style.opacity = (l.kind === 'area' ? hitArea : hitCont) ? '1' : '.28'
         } else {
-          l.el.style.opacity = '1'
+          l.el.style.opacity = l.kind === 'node' || lensed?.has(l.continent.id) ? '1' : '.32'
         }
       }
     }
@@ -2871,8 +2887,9 @@ export class MapPage {
 
   private onSurfaceSettle(): void {
     this.el.dataset.sheet = !this.surface.isOpen ? 'closed' : this.surface.narrow ? this.surface.detent : 'panel'
-    this.measureHud()
+    // The panel's width moves the chips, which may wrap: cover first, then measure.
     this.syncCover()
+    this.measureHud()
   }
 
   private syncCover(): void {
@@ -2899,12 +2916,18 @@ export class MapPage {
     if (item) this.select(item, 'fit')
   }
 
-  /** Name where the map is in the breadcrumb: the selection's place, else the place under the centre of the visible map. */
+  /**
+   * Name where the map is in the breadcrumb: the selection's place while it is
+   * in sight, else the place under the centre of the visible map; at world
+   * zoom, the world.
+   */
   private syncCrumbs(): void {
     const r = this.visibleRect()
     const world = this.worldView()
     const near = renderTier(this.view.upp) > 0 && (!world || this.view.upp < world.upp * 0.8)
-    const pinned = this.pinned
+    const g = this.pinGround()
+    const at = g && groundToScreen(this.view, this.vp(), g)
+    const pinned = near && r && at && at.x >= r.x0 && at.x <= r.x1 && at.y >= r.y0 && at.y <= r.y1 ? this.pinned : null
     const owner = pinned ?? (r && near ? this.hitAt({ x: (r.x0 + r.x1) / 2, y: (r.y0 + r.y1) / 2 }, 1)?.owner : null)
     const targets: PinSelectionItem[] = []
     if (owner) {
@@ -3026,7 +3049,7 @@ export class MapPage {
     }
     const item = saved.selection ? this.itemForKey(saved.selection) : null
     if (item) this.select(item, 'restore')
-    this.setView({ cx: saved.cx, cz: saved.cz, upp: saved.upp })
+    this.setView({ cx: saved.cx, cz: saved.cz, upp: clampUpp(saved.upp, this.uppMax()) })
     return true
   }
 
@@ -3067,9 +3090,13 @@ export class MapPage {
     const { width, height } = this.viewportSize()
     const narrow = this.surface.narrow
     this.surface.resize(width, height)
+    // A sheet and a panel read a selection differently; the sheet's peek is measured from what it reads.
+    if (narrow !== this.surface.narrow) {
+      this.renderSelection()
+      if (this.surface.isOpen) this.surface.setDetent(this.surface.detent)
+    }
     this.onSurfaceSettle()
-    // A sheet and a panel read a selection differently.
-    if (narrow !== this.surface.narrow) this.renderSelection()
+    this.forgetLabelSizes()
     this.dispatch({ type: 'cancelAll', t: performance.now() })
     this.keepInView()
     if (!this.renderer) return
@@ -3142,8 +3169,7 @@ export class MapPage {
       .flatMap(c => {
         const candidates = [
           ...c.areas
-            // A district that bears its continent's name is the continent's own label.
-            .filter(a => !a.id.endsWith('#outskirts') && (a.id !== c.id || c.areas.length === 1) && a.name !== c.name)
+            .filter(a => !a.id.endsWith('#outskirts') && (a.id !== c.id || c.areas.length === 1))
             .map(a => ({ a, c, isSub: false, qualifiesOverview: false })),
           ...(c.subAreas || [])
             .filter(a => a.mass >= 2 || a.citedBy > 0)
@@ -3201,6 +3227,12 @@ export class MapPage {
     }
   }
 
+  /** Measure labels afresh: their width limits follow the viewport, and their fonts arrive late. */
+  private forgetLabelSizes(): void {
+    for (const l of this.labelEls) l.sizes = []
+    this.labelsKey = ''
+  }
+
   /** Labels are drawn, never hit by a pointer; the keyboard can still press one. */
   private addLabel(l: LabelEntry): void {
     l.el.tabIndex = -1
@@ -3231,6 +3263,8 @@ export class MapPage {
     const lens = this.lens
     if (l.kind === 'continent') return upp > NAMES_ALL
     if (l.kind === 'area' && l.area) {
+      // A district that bears its continent's name shows only when it is the selection.
+      if (l.area.name === l.continent?.name) return false
       if (lens?.type === 'search' && lens.areaIds.has(l.area.id)) return true
       if (lens?.type === 'shared' && !(l.continent?.shared || l.area.shared)) return false
       if (upp <= NAMES_ALL || upp > TIER0) return false
@@ -3273,11 +3307,11 @@ export class MapPage {
     const zoomedIn = this.view.upp <= NAMES_PRIORITY
     const district = this.pinned?.isTile && this.pinned.id && this.atlas ? findDistrict(this.atlas, this.pinned.id) : null
     const town = new Set(district && this.atlas ? threadsIn(this.atlas, district.area).map(c => c.id) : [])
-    const lensed = this.lens && this.lens.type !== 'search' && this.atlas ? new Set(this.atlas.fibers.filter(this.matches).map(c => c.continent)) : null
     const offsets: Record<LabelEntry['kind'], ReadonlyArray<[number, number]>> = {
       continent: [[0, 0], [0, -16], [0, 16], [-30, -10], [30, -10], [-30, 10], [30, 10], [0, -34], [0, 34], [-60, 0], [60, 0]],
       area: [[0, 0], [0, -18], [0, 18], [-30, -12], [30, -12], [-30, 12], [30, 12], [-46, 0], [46, 0], [0, -34], [0, 34]],
-      node: [[0, -4], [0, -22], [-32, -12], [32, -12], [0, -36], [-46, -22], [46, -22], [0, 14], [-32, 12], [32, 12]],
+      // A positive dy hangs a thread's label below its roof, its caret pointing up.
+      node: [[0, -4], [0, -22], [-32, -12], [32, -12], [0, -36], [-46, -22], [46, -22], [0, 6], [-32, 6], [32, 6]],
     }
 
     const order = this.labelEls
@@ -3287,11 +3321,9 @@ export class MapPage {
     // Hide every label first: what is shown is decided against what is already placed.
     for (const { l } of order) l.el.style.display = 'none'
     this.placedLabels = []
+    if (!this.visibleRect()) return
     for (const { l, sel, want } of order) {
-      if (l.kind === 'continent') {
-        l.el.classList.toggle('zoomed-in', zoomedIn)
-        l.el.classList.toggle('dim', Boolean(lensed && l.continent && !lensed.has(l.continent.id)))
-      }
+      if (l.kind === 'continent') l.el.classList.toggle('zoomed-in', zoomedIn)
       l.el.classList.toggle('selected', sel)
       l.el.tabIndex = -1
       if (!want) continue
@@ -3313,7 +3345,7 @@ export class MapPage {
         // A label near the edge slides inside the visible map rather than vanish.
         const x = Math.min(Math.max(x0 + ox, bounds.x0 + 4 + w / 2), bounds.x1 - 4 - w / 2)
         const dx = x - x0
-        const y = y0 + dy
+        const y = l.kind === 'node' && dy > 0 ? y0 + dy + h : y0 + dy
         const rect = { x0: x - w / 2, y0: y - h, x1: x + w / 2, y1: y }
         if (rect.x0 < bounds.x0 + 4 || rect.x1 > bounds.x1 - 4 || rect.y0 < bounds.y0 + 4 || rect.y1 > bounds.y1 - 4) continue
         if (occupied.some(r => rect.x0 < r.x1 + pad && rect.x1 + pad > r.x0 && rect.y0 < r.y1 + pad && rect.y1 + pad > r.y0)) continue
@@ -3332,7 +3364,7 @@ export class MapPage {
       l.el.style.top = `${placed.y1}px`
       if (l.kind === 'node') {
         l.el.style.setProperty('--tail-x', `${Math.round(Math.max(11, Math.min(w - 11, w / 2 - at[0])))}px`)
-        l.el.classList.toggle('tail-up', at[1] > 10)
+        l.el.classList.toggle('tail-up', at[1] > 0)
       }
     }
   }
@@ -3387,6 +3419,7 @@ export class MapPage {
       li.onclick = () => this.activateSearchResult(r)
       this.searchList.append(li)
     })
+    this.searchList.children[this.searchIndex]?.scrollIntoView({ block: 'nearest' })
   }
 
   private activateSearchResult(r: SearchResult): void {
@@ -3430,6 +3463,7 @@ export class MapPage {
     this.drawerTab = 'thread'
     if (this.pinGroup) this.pinGroup.visible = false
     if (this.surface.isOpen) this.surface.close()
+    this.surface.header.replaceChildren()
     this.rdBody.replaceChildren()
     this.syncCrumbs()
   }
@@ -3497,7 +3531,8 @@ export class MapPage {
       const city = this.pinned && !this.pinned.isTile && !this.pinned.isContinent ? (this.pinned as PlacedCity) : null
       if (action.kind === 'back' && action.target) this.goTarget(action.target)
       else if (action.kind === 'open' && city) this.openThread(city)
-      else if (city && (action.kind === 'temper' || action.kind === 'discard')) void this.runVerdict(city, action.kind === 'temper' ? 'tempered' : 'composted')
+      else if (city && action.kind === 'temper') void this.runVerdict(city, 'tempered')
+      else if (city && action.kind === 'discard') this.pressDiscard(city)
     },
   }
 
@@ -3506,7 +3541,12 @@ export class MapPage {
     if (!this.atlas || !this.pinned) return
     const view = this.note
       ? fiberView(this.note, this.atlas)
-      : selectionView(this.pinned, this.atlas, { href: f => this.fiberLink(f), inRex: this.opts.route.inRex, pending: this.pendingVerdicts })
+      : selectionView(this.pinned, this.atlas, {
+          href: f => this.fiberLink(f),
+          inRex: this.opts.route.inRex,
+          pending: this.pendingVerdicts,
+          armed: this.armedDiscard?.key,
+        })
     if (!view) return
     renderHeader(this.surface.header, view, this.selectionHandlers)
     this.surface.el.dataset.kind = this.note ? 'fiber' : view.tone
@@ -3582,6 +3622,7 @@ export class MapPage {
       },
       (error: unknown) => {
         prose.textContent = error instanceof Error ? error.message : String(error)
+        if (this.noteBody?.el === el) this.noteBody = null
       },
     )
     return el
@@ -3679,6 +3720,24 @@ export class MapPage {
     this.renderSelection()
     this.surface.open(this.surface.isOpen && this.surface.detent !== 'full' ? this.surface.detent : 'peek')
     this.syncCrumbs()
+  }
+
+  /** Discard asks twice: the first press arms it for a moment, the second discards. */
+  private pressDiscard(city: PlacedCity): void {
+    const key = threadKey(city)
+    const armed = this.armedDiscard?.key === key
+    clearTimeout(this.armedDiscard?.timer)
+    this.armedDiscard = null
+    if (armed) {
+      void this.runVerdict(city, 'composted')
+      return
+    }
+    const timer = window.setTimeout(() => {
+      this.armedDiscard = null
+      if (!this.disposed) this.renderSelection()
+    }, DISCARD_ARMED_MS)
+    this.armedDiscard = { key, timer }
+    this.renderSelection()
   }
 
   /** Temper or discard a thread in review from the surface, one verdict at a time. */
@@ -3798,22 +3857,20 @@ export class MapPage {
     if (!res) return null
     const at = { x: res.point.x, y: res.point.y, z: res.point.z }
     if (!res.owner.isTile && tier > 0) return { item: res.owner, how: 'ensure' }
-    const item = tier === 0 ? this.continentSelection(res.owner.continent) : this.districtSelection(res.owner.id)
-    return { item: item ?? res.owner, how: 'ensure', at }
+    // Roads, bridges and piers belong to no district: they mean their continent.
+    const item = (tier > 0 && this.districtSelection(res.owner.id)) || this.continentSelection(res.owner.continent)
+    return item ? { item, how: 'ensure', at } : null
   }
 
   /** A tap on the map: a label, a town, the land under it, or the sea. */
   private onTap(p: Point, kind: PointerKind): void {
-    if (this.hud.menuOpen) {
-      this.hud.setMenu(false, false)
-      return
-    }
-    if (this.searchOpen) {
-      this.closeSearch()
-      return
-    }
-    if (this.surface.narrow && this.surface.detent === 'full') {
-      this.surface.setDetent('peek')
+    const dismiss = this.hud.menuOpen || this.searchOpen || (this.surface.narrow && this.surface.detent === 'full')
+    if (dismiss) {
+      // A tap that only put something away is no first half of a double-tap.
+      this.gesture = { ...this.gesture, lastTap: null }
+      if (this.hud.menuOpen) this.hud.setMenu(false, false)
+      else if (this.searchOpen) this.closeSearch()
+      else this.surface.setDetent('peek')
       return
     }
     const target = this.pickTarget(p, kind)
@@ -3968,6 +4025,9 @@ export class MapPage {
       this.startLoop()
       this.scheduleCompositePoll(true)
     } else {
+      // A page hidden mid-gesture may never hear its pointers leave.
+      this.dispatch({ type: 'cancelAll', t: performance.now() })
+      this.flight = null
       this.stopLoop()
       clearTimeout(this.pollTimer)
     }
@@ -4066,7 +4126,7 @@ export class MapPage {
       this.applyView(tween(f.from, f.to, e))
       if (e >= 1) this.flight = null
     }
-    const moving = busy(this.gesture) || this.flight !== null
+    const moving = busy(this.gesture) || this.flight !== null || this.surface.dragging
     const settling = !moving && this.el.dataset.view !== this.settledKey
     // A phone at rest draws its sea and boats at 20 fps.
     if (this.coarse && !moving && !settling && now - this.lastRenderMs < 50) return
@@ -4195,10 +4255,11 @@ export class MapPage {
       width,
       height,
       this.labelsGen,
-      this.lens?.value,
+      lensKey(this.lens),
       this.pinned ? this.selectionKey(this.pinned) : '',
       this.searchOpen,
       this.hud.menuOpen,
+      this.hud.terrainOpen,
       this.el.dataset.sheet,
       this.surface.cover().bottom,
     ].join('|')

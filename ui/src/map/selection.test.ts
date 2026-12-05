@@ -76,5 +76,7 @@ describe('every list the map shows', () => {
     expect(selectionView(audit, atlas, { ...ctx, inRex: true })!.actions.at(-1)!.label).toBe('Show in Rex ›')
     const pending = selectionView(audit, atlas, { ...ctx, pending: new Map([[audit.uid!, 'tempered']]) })!
     expect(pending.actions.slice(0, 2).map(a => [a.label, a.busy])).toStrictEqual([['Discard', true], ['Tempering…', true]])
+    const armed = selectionView(audit, atlas, { ...ctx, armed: audit.uid! })!
+    expect(armed.actions[0]).toMatchObject({ kind: 'discard', label: 'Discard?', armed: true })
   })
 })

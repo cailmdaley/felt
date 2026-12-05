@@ -15,6 +15,9 @@ export interface HudHooks {
   onPreview(lens: LensState | null): void
 }
 
+/** A lens's identity: a search for "working" is not the Working chip. */
+export const lensKey = (lens: LensState | null): string => (lens ? `${lens.type}:${lens.value}` : '')
+
 const canHover = (): boolean => typeof matchMedia === 'function' && matchMedia('(hover: hover)').matches
 
 export class MapHud {
@@ -209,15 +212,15 @@ export class MapHud {
   /** Mark the lens shown and the lens held on every chip and host. */
   showLens(shown: LensState | null, held: LensState | null): void {
     for (const b of [...this.chips.querySelectorAll<HTMLElement>('[data-lens]'), ...this.hostList.querySelectorAll<HTMLElement>('[data-lens]')]) {
-      b.classList.toggle('selected', b.dataset.lens === shown?.value)
-      b.setAttribute('aria-pressed', String(b.dataset.lens === held?.value))
+      b.classList.toggle('selected', b.dataset.lens === lensKey(shown))
+      b.setAttribute('aria-pressed', String(b.dataset.lens === lensKey(held)))
     }
   }
 
   private lensButton(lens: LensState): HTMLButtonElement {
     const b = document.createElement('button')
     b.type = 'button'
-    b.dataset.lens = lens.value
+    b.dataset.lens = lensKey(lens)
     b.setAttribute('aria-pressed', 'false')
     b.onclick = () => this.hooks.onHold(lens)
     b.onmouseenter = () => {

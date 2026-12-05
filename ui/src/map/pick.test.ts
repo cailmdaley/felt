@@ -40,6 +40,14 @@ describe('pickAt', () => {
     expect(pickAt({ x: 108, y: 100 }, 'touch', [], towns, 1)).toBe('small')
   })
 
+  it('a mouse picks a label only inside it; overlapping buildings go to the nearer middle', () => {
+    const l = label('name', 100, 100, 80, 20)
+    expect(pickAt({ x: 140, y: 96 }, 'mouse', [l], [], 1)).toBeNull()
+    expect(pickAt({ x: 140, y: 96 }, 'touch', [l], [], 1)).toBe('name')
+    const towns = [city('first', 100, 100, 12), city('second', 110, 100, 12)]
+    expect(pickAt({ x: 108, y: 100 }, 'touch', [], towns, 2)).toBe('second')
+  })
+
   it('picks the nearest town within the pointer radius', () => {
     const towns = [city('far', 100, 100), city('near', 112, 100)]
     expect(pickAt({ x: 120, y: 100 }, 'touch', [], towns, 1)).toBe('near')

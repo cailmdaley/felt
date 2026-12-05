@@ -276,6 +276,8 @@ html.map-page body {
   padding: 5px;
   max-height: 290px;
   overflow-y: auto;
+  touch-action: pan-y;
+  overscroll-behavior: contain;
 }
 
 .pg-map .map-search-results li {
@@ -389,11 +391,6 @@ html.map-page body {
   background: color-mix(in srgb, var(--map-paper) 78%, transparent);
   border-color: color-mix(in srgb, var(--map-ink) 14%, transparent);
   box-shadow: none;
-}
-
-/* A lens that finds nothing on a continent quiets its name. */
-.pg-map .continent-label.dim {
-  opacity: 0.45;
 }
 
 .pg-map .continent-label.zoomed-in {
@@ -718,6 +715,13 @@ html.map-page body {
   color: #b85636;
 }
 
+/* Pressed once: the next press discards. */
+.pg-map .rd-btn.discard.armed {
+  border-color: #b85636;
+  background: color-mix(in srgb, #b85636 14%, transparent);
+  color: #b85636;
+}
+
 .pg-map .rd-btn:disabled {
   opacity: 0.55;
   cursor: wait;
@@ -955,15 +959,24 @@ html.map-page body {
 }
 
 .pg-map.night .map-search-results .res-badge.review,
-.pg-map.night .rd-badge.review,
-.pg-map.night .rd-row-dot.review {
+.pg-map.night .rd-badge.review {
   background: color-mix(in srgb, #6bb5aa 22%, transparent);
   color: #9dd4ca;
+}
+
+.pg-map.night .rd-row-dot.review {
+  background: #7bc7bc;
 }
 
 .pg-map.night .rd-btn.temper {
   background: #5ca499;
   color: #10202b;
+}
+
+.pg-map.night .rd-btn.discard.armed {
+  border-color: #e0865c;
+  background: color-mix(in srgb, #e0865c 16%, transparent);
+  color: #e89b74;
 }
 
 .pg-map.night .rd-btn.discard:hover {
@@ -1429,6 +1442,11 @@ html.map-page body {
   flex-direction: column;
 }
 
+/* A link in the sheet or panel keeps the phone's long-press menu (open in a new tab). */
+.pg-map .map-surface a {
+  -webkit-touch-callout: default;
+}
+
 .pg-map .ms-body > .rd-body {
   flex: 1 0 auto;
 }
@@ -1443,6 +1461,11 @@ html.map-page body {
   border-top: 1px solid color-mix(in srgb, var(--map-gold) 38%, var(--map-line));
   box-shadow: 0 -10px 36px #0d222830;
   padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* A sheet's body is as tall as what it holds, so its peek can be measured. */
+.pg-map .map-surface.sheet .ms-body > .rd-body {
+  flex: 0 0 auto;
 }
 
 .pg-map .map-surface.sheet.settling {
@@ -1556,7 +1579,5 @@ html.map-page body {
 
   .pg-map .map-search-results {
     max-height: min(60dvh, var(--search-room, 60dvh));
-    touch-action: pan-y;
-    overscroll-behavior: contain;
   }
 }
