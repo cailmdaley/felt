@@ -339,8 +339,8 @@ export function loomFixture(): TerrainBundle {
     })
     areas.push(areaOf(root, root.id, shared))
     for (const c of root.children) areas.push(areaOf(c, root.id, shared))
-    if (ci < 12) {
-      const a = (ci / 12) * Math.PI * 2 + rnd() * 0.4
+    if (ci < 9) {
+      const a = (ci / 9) * Math.PI * 2 + rnd() * 0.4
       const r = 6 + 14 * rnd()
       seas[root.id] = { sea: SEAS[ci % 4], x: Math.round(Math.cos(a) * r), z: Math.round(Math.sin(a) * r) }
     }

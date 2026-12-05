@@ -154,13 +154,13 @@ describe('country tints', () => {
   })
 
   it('drapes country borders to coastal corners and forms Y-junctions instead of triple-junction triangles', () => {
-    const flat: TerrainSampler = {
+    const flat = {
       sampleHeight: () => 0.5,
       sampleSlope: () => 0,
       isInRiver: () => false,
       isInWater: () => false,
       lakeSurfaceY: () => null,
-    }
+    } as unknown as TerrainSampler
     const r = RADIUS / 2
     // Single shared edge between (0,0) and (1,0) has two degree-1 coastal endpoints.
     const pair = buildCountryBorders([cell(0, 0, 'a'), cell(1, 0, 'b')], r, flat, '#000')

@@ -18,6 +18,7 @@ import {
   type ShapeCache,
 } from './layout.js'
 import { loomFixture } from '../../scripts/map-fixture-gen.js'
+import { COTTAGE_WIDTH } from './scale.js'
 import { cityState, collectHosts, hostColor, mergeCompositeSnapshot } from './states.js'
 import type { AtlasLayout, TerrainBundle } from './types.js'
 
@@ -27,6 +28,8 @@ function syntheticBundle(): TerrainBundle {
     continents: [
       {
         id: 'atlas',
+        uid: '01ARZ3NDEKTSV4RRFFQ69G5C01',
+        bornAt: '2025-01-10T00:00:00Z',
         name: 'Atlas',
         kind: 'project',
         shared: true,
@@ -39,6 +42,8 @@ function syntheticBundle(): TerrainBundle {
       },
       {
         id: 'beacon',
+        uid: '01ARZ3NDEKTSV4RRFFQ69G5C02',
+        bornAt: '2025-02-10T00:00:00Z',
         name: 'Beacon',
         kind: 'project',
         shared: false,
@@ -51,6 +56,8 @@ function syntheticBundle(): TerrainBundle {
       },
       {
         id: 'harbor',
+        uid: '01ARZ3NDEKTSV4RRFFQ69G5C03',
+        bornAt: '2025-03-10T00:00:00Z',
         name: 'Harbor',
         kind: 'project',
         shared: true,
@@ -63,6 +70,8 @@ function syntheticBundle(): TerrainBundle {
       },
       {
         id: 'guild',
+        uid: '01ARZ3NDEKTSV4RRFFQ69G5C04',
+        bornAt: '2025-04-10T00:00:00Z',
         name: 'Guild',
         kind: 'guild',
         shared: false,
@@ -75,6 +84,8 @@ function syntheticBundle(): TerrainBundle {
       },
       {
         id: 'shoals',
+        uid: '01ARZ3NDEKTSV4RRFFQ69G5C05',
+        bornAt: '2025-05-10T00:00:00Z',
         name: 'Shoals',
         kind: 'shoals',
         shared: false,
@@ -87,13 +98,13 @@ function syntheticBundle(): TerrainBundle {
       },
     ],
     areas: [
-      { id: 'atlas/core', name: 'Core', continent: 'atlas', mass: 220, cities: 5, citedBy: 620, maxDepth: 6, sampleFibers: ['Core spec'] },
-      { id: 'atlas/sim', name: 'Sim', continent: 'atlas', mass: 120, cities: 2, citedBy: 210, maxDepth: 4, sampleFibers: ['Sim run'] },
-      { id: 'atlas/docs', name: 'Docs', continent: 'atlas', mass: 80, cities: 1, citedBy: 120, maxDepth: 3, sampleFibers: ['Docs index'] },
-      { id: 'beacon/engine', name: 'Engine', continent: 'beacon', mass: 170, cities: 3, citedBy: 330, maxDepth: 4, sampleFibers: ['Engine loop'] },
-      { id: 'beacon/ui', name: 'UI', continent: 'beacon', mass: 90, cities: 2, citedBy: 150, maxDepth: 3, sampleFibers: ['UI layout'] },
-      { id: 'harbor/dock', name: 'Dock', continent: 'harbor', mass: 140, cities: 3, citedBy: 210, maxDepth: 3, sampleFibers: ['Dock API'] },
-      { id: 'guild/roles', name: 'Roles', continent: 'guild', mass: 180, cities: 2, citedBy: 310, maxDepth: 4, sampleFibers: ['Operator'] },
+      { id: 'atlas/core', uid: '01ARZ3NDEKTSV4RRFFQ69G5A01', bornAt: '2025-01-11T00:00:00Z', name: 'Core', continent: 'atlas', mass: 220, cities: 5, citedBy: 620, maxDepth: 6, sampleFibers: ['Core spec'] },
+      { id: 'atlas/sim', uid: '01ARZ3NDEKTSV4RRFFQ69G5A02', bornAt: '2025-01-20T00:00:00Z', name: 'Sim', continent: 'atlas', mass: 120, cities: 2, citedBy: 210, maxDepth: 4, sampleFibers: ['Sim run'] },
+      { id: 'atlas/docs', uid: '01ARZ3NDEKTSV4RRFFQ69G5A03', bornAt: '2025-02-01T00:00:00Z', name: 'Docs', continent: 'atlas', mass: 80, cities: 1, citedBy: 120, maxDepth: 3, sampleFibers: ['Docs index'] },
+      { id: 'beacon/engine', uid: '01ARZ3NDEKTSV4RRFFQ69G5A04', bornAt: '2025-02-11T00:00:00Z', name: 'Engine', continent: 'beacon', mass: 170, cities: 3, citedBy: 330, maxDepth: 4, sampleFibers: ['Engine loop'] },
+      { id: 'beacon/ui', uid: '01ARZ3NDEKTSV4RRFFQ69G5A05', bornAt: '2025-02-20T00:00:00Z', name: 'UI', continent: 'beacon', mass: 90, cities: 2, citedBy: 150, maxDepth: 3, sampleFibers: ['UI layout'] },
+      { id: 'harbor/dock', uid: '01ARZ3NDEKTSV4RRFFQ69G5A06', bornAt: '2025-03-11T00:00:00Z', name: 'Dock', continent: 'harbor', mass: 140, cities: 3, citedBy: 210, maxDepth: 3, sampleFibers: ['Dock API'] },
+      { id: 'guild/roles', uid: '01ARZ3NDEKTSV4RRFFQ69G5A07', bornAt: '2025-04-11T00:00:00Z', name: 'Roles', continent: 'guild', mass: 180, cities: 2, citedBy: 310, maxDepth: 4, sampleFibers: ['Operator'] },
     ],
     areaLinks: [
       { a: 'atlas/core', b: 'atlas/sim', w: 28 },
@@ -148,7 +159,7 @@ describe('map layout geometry & determinism', () => {
     expect(birth({ id: 'no-birth' })).toBe(Infinity)
   })
 
-  it('younger arrivals move the buildings already standing by less than a building', () => {
+  it('younger arrivals keep existing buildings within 0.35 units and non-overlapping', () => {
     const base = syntheticBundle()
     const before = layout(base)
 
@@ -178,25 +189,36 @@ describe('map layout geometry & determinism', () => {
       const c0 = contAt(before, n.continent)
       const c1 = contAt(after, n.continent)
       const moved = Math.hypot(m.x - c1.x - (n.x - c0.x), m.z - c1.z - (n.z - c0.z))
-      expect(moved, n.id).toBeLessThan(0.5)
+      expect(moved, n.id).toBeLessThan(0.35)
+    }
+    for (let i = 0; i < after.fibers.length; i++) {
+      for (let j = i + 1; j < after.fibers.length; j++) {
+        const d = Math.hypot(after.fibers[i].x - after.fibers[j].x, after.fibers[i].z - after.fibers[j].z)
+        expect(d, `${after.fibers[i].id} / ${after.fibers[j].id}`).toBeGreaterThanOrEqual(COTTAGE_WIDTH)
+      }
     }
   })
 
-  it('is invariant to input ordering and state/host edits', () => {
+  it('is invariant to input ordering, link direction, and state/host edits', () => {
     const base = syntheticBundle()
     const before = layout(base)
-    const beforeCoords = new Map(before.fibers.map(n => [n.id, key(n)]))
+    const beforeCoords = new Map(before.fibers.map(n => [n.id, [n.x, n.z]]))
 
     const permuted: TerrainBundle = {
       ...base,
       continents: [...base.continents].reverse(),
       areas: [...base.areas].reverse(),
       cities: [...base.cities].reverse().map(n => ({ ...n, state: 'ask', host: 'delta' })),
+      areaLinks: [...base.areaLinks].reverse().map(l => ({ a: l.b, b: l.a, w: l.w })),
+      domainLinks: [...base.domainLinks].reverse().map(l => ({ a: l.b, b: l.a, w: l.w })),
     }
     const after = layout(permuted)
-    const afterCoords = new Map(after.fibers.map(n => [n.id, key(n)]))
+    const afterCoords = new Map(after.fibers.map(n => [n.id, [n.x, n.z]]))
 
     expect(afterCoords).toEqual(beforeCoords)
+    expect(after.rivers).toEqual(before.rivers)
+    expect(after.lanes).toEqual(before.lanes)
+    expect(after.continents.map(c => c.areas.map(a => a.id))).toEqual(before.continents.map(c => c.areas.map(a => a.id)))
   })
 
   it('maintains exact aperture-4 L1 -> L2 -> L3 parent consistency and land-only roads/rivers', () => {
@@ -318,14 +340,17 @@ describe('countries: every depth-1 directory owns its land', () => {
   const cellAt = new Map(atlas.level3.map(m => [key(m), m]))
 
   it('every directory of two fibers or more owns one connected piece of its own continent, sized by its fibers', () => {
+    const isthmusTiles = new Set(atlas.tiles.filter(t => t.isthmus).map(t => key(t)))
     for (const c of atlas.continents) {
       const land = atlas.level3.filter(m => m.continent === c.id)
+      const coreLand = land.filter(m => !isthmusTiles.has(m.parentTile))
       for (const a of c.areas.filter(x => x.id !== c.id && x.mass >= 2)) {
         const mine = land.filter(m => m.area === a.id)
         expect(mine.length, a.id).toBe(a.cells)
         expect(a.cells, a.id).toBeGreaterThanOrEqual(2)
-        // Sized by fibers: 1.05 cells per fiber, give or take the partition's tolerance and the coast's rounding.
-        if (a.mass >= 20) expect(Math.abs(a.cells / (a.mass * (land.length / c.total)) - 1), a.id).toBeLessThan(0.25)
+        // Sized by fibers: design §11 promises within 15% of target for regions of >= 8 target cells.
+        const target = a.mass * (coreLand.length / c.total)
+        if (target >= 8) expect(Math.abs(a.cells / target - 1), a.id).toBeLessThanOrEqual(0.15)
         const seen = new Set([key(mine[0])])
         const queue = [mine[0]]
         while (queue.length) {
@@ -356,18 +381,22 @@ describe('countries: every depth-1 directory owns its land', () => {
     }
   })
 
-  it('is deterministic and blind to input order', () => {
+  it('is deterministic and blind to input order and link direction', () => {
     const again = layout({
       ...bundle,
       continents: [...bundle.continents].reverse(),
       areas: [...bundle.areas].reverse(),
       cities: [...bundle.cities].reverse(),
-      areaLinks: [...bundle.areaLinks].reverse(),
+      areaLinks: [...bundle.areaLinks].reverse().map(l => ({ a: l.b, b: l.a, w: l.w })),
+      domainLinks: [...bundle.domainLinks].reverse().map(l => ({ a: l.b, b: l.a, w: l.w })),
     })
     const owners = (x: AtlasLayout) => new Map(x.level3.map(m => [key(m), m.area]))
     expect(owners(again)).toEqual(owners(atlas))
     const sites = (x: AtlasLayout) => new Map(x.fibers.map(n => [n.id, [n.x, n.z]]))
     expect(sites(again)).toEqual(sites(atlas))
+    expect(again.rivers).toEqual(atlas.rivers)
+    expect(again.lanes).toEqual(atlas.lanes)
+    expect(again.continents.map(c => c.areas.map(a => a.id))).toEqual(atlas.continents.map(c => c.areas.map(a => a.id)))
   })
 
   it('omits a phantom 1-cell seat when children cover the continent and keeps crowded buildings from stacking', () => {
