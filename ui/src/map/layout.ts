@@ -451,7 +451,7 @@ export interface LayoutOptions {
   lanes?: number
   heightMode?: HeightMode
   mapConfig?: MapConfig
-  /** Each continent's land and countries from earlier layouts, reused while what they were cut from is unchanged. */
+  /** Each continent's land and countries from earlier layouts, reused while what they were cut from is unchanged; continents gone from the bundle are dropped. */
   shapes?: ShapeCache
 }
 
@@ -739,6 +739,7 @@ export function layout(
   if ([...citiesBy.keys()].some(id => !rawContinents.some(c => c.id === id))) throw new Error('Unknown continent in input')
 
   const shapes = new Map<string, ContinentShape>()
+  for (const id of shapeCache?.keys() ?? []) if (!rawContinents.some(c => c.id === id)) shapeCache!.delete(id)
   const workingContinents: WorkingContinent[] = rawContinents
     .map(c => {
       const inputs = [c, areasBy.get(c.id) ?? [], citiesBy.get(c.id) ?? [], areaLinks] as const

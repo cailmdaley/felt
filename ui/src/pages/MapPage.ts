@@ -879,6 +879,7 @@ export class MapPage {
     document.documentElement.classList.remove('map-page')
 
     this.disposeSceneRoot()
+    this.shapes.clear()
     if (this.geos) {
       for (const g of Object.values(this.geos)) g.dispose()
       this.geos = null
