@@ -14,7 +14,7 @@ import { solveArchipelagoGeomorphology } from './geomorphology.js'
 import { RADIUS, key, layout, unworld } from './layout.js'
 import { computeMountainField } from './mountains.js'
 import { BEACON, COTTAGE_WIDTH, FOOTPRINT, PROP, beaconAlpha } from './scale.js'
-import type { AssetContext, BatchItem, PickOwner, TerrainBundle } from './types.js'
+import type { AssetContext, BatchItem, PickOwner, TerrainBundle, TerrainSampler } from './types.js'
 
 interface Placed {
   x: number
@@ -99,6 +99,21 @@ describe('a building built into its ground', () => {
         }
       }),
     )
+  })
+
+  it('never crosses a country border in settle() when all in-country cells are water', () => {
+    const owned = new Set(['0,0', '1,0'])
+    const inCountry = (px: number, pz: number): boolean => owned.has(key(unworld({ x: px, z: pz }, RADIUS * 0.5)))
+    const waterOnlyInside = {
+      sampleHeight: () => 0,
+      sampleSlope: () => 0,
+      isInRiver: () => false,
+      isInWater: (px: number, pz: number) => inCountry(px, pz),
+      lakeSurfaceY: () => null,
+    } as unknown as TerrainSampler
+    const at = settle(waterOnlyInside, 0, 0, inCountry)
+    expect(at).toEqual({ x: 0, z: 0 })
+    expect(inCountry(at.x, at.z)).toBe(true)
   })
 })
 
