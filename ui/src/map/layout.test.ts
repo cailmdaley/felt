@@ -290,9 +290,9 @@ describe('map layout geometry & determinism', () => {
 })
 
 describe('the world is built from structure alone', () => {
-  const STATES = ['working', 'ask', 'review', 'resting', 'draft', 'closed']
-  /** Everything a layout puts on the ground. */
+  /** Everything a layout puts on the ground, continents' and countries' places included. */
   const ground = (a: AtlasLayout) => ({
+    continents: a.continents.map(c => [c.id, c.q, c.r, c.x, c.z, c.areas.map(x => [x.id, x.x, x.z, x.cells, x.extent])]),
     tiles: a.tiles,
     cells: a.cells,
     level3: a.level3,
@@ -300,36 +300,70 @@ describe('the world is built from structure alone', () => {
     roads: a.roads,
     lanes: a.lanes,
     isthmuses: a.isthmuses,
-    sites: a.fibers.map(n => [n.id, n.x, n.z]),
+    sites: a.fibers.map(n => [n.id, n.q, n.r, n.x, n.z, n.local]),
   })
   const base = syntheticBundle()
-  const grown: TerrainBundle = {
-    ...base,
-    cities: [
-      ...base.cities,
-      { id: 'beacon/ui/new', uid: '7ZZZZZZZZZ0000000000000001', name: 'New', continent: 'beacon', area: 'beacon/ui', parent: 'beacon/ui/board', state: 'working' },
-    ],
-    continents: base.continents.map(c => (c.id === 'beacon' ? { ...c, total: c.total + 1 } : c)),
-    areas: base.areas.map(a => (a.id === 'beacon/ui' ? { ...a, mass: a.mass + 1 } : a)),
+  const edit = (b: TerrainBundle, f: (b: TerrainBundle) => Partial<TerrainBundle>): TerrainBundle => ({ ...b, ...f(b) })
+  const city = (id: string, f: (n: TerrainBundle['cities'][number]) => object) => (b: TerrainBundle) => ({
+    cities: b.cities.map(n => (n.id === id ? { ...n, ...f(n) } : n)),
+  })
+  const area = (id: string, f: (a: TerrainBundle['areas'][number]) => object) => (b: TerrainBundle) => ({
+    areas: b.areas.map(a => (a.id === id ? { ...a, ...f(a) } : a)),
+  })
+  /** One input of one continent's shape changed at a time, each of what `shapeContinent` reads: beacon's, and atlas's sibling links. */
+  const edits: Record<string, TerrainBundle> = {
+    'continent uid': edit(base, b => ({ continents: b.continents.map(c => (c.id === 'beacon' ? { ...c, uid: '01ARZ3NDEKTSV4RRFFQ69G5ZZZ' } : c)) })),
+    'continent total': edit(base, b => ({ continents: b.continents.map(c => (c.id === 'beacon' ? { ...c, total: c.total + 60 } : c)) })),
+    'area uid': edit(base, area('beacon/ui', () => ({ uid: '01ARZ3NDEKTSV4RRFFQ69G5ZZY', bornAt: undefined }))),
+    'area mass': edit(base, area('beacon/ui', a => ({ mass: a.mass + 60 }))),
+    'area bornAt': edit(base, area('beacon/ui', () => ({ bornAt: '2024-01-01T00:00:00Z' }))),
+    'city uid': edit(base, city('beacon/ui/theme', () => ({ uid: '01ARZ3NDEKTSV4RRFFQ69G5ZZX' }))),
+    'city area': edit(base, city('beacon/ui/theme', () => ({ area: 'beacon/engine' }))),
+    'city createdAt': edit(base, city('beacon/ui/theme', () => ({ uid: undefined, createdAt: '2020-01-01T00:00:00Z' }))),
+    'sibling link': edit(base, b => ({ areaLinks: b.areaLinks.map(l => (l.a === 'atlas/sim' ? { ...l, w: 400 } : l)) })),
+    'a city added': edit(base, b => ({
+      cities: [...b.cities, { id: 'beacon/ui/new', uid: '7ZZZZZZZZZ0000000000000001', name: 'New', continent: 'beacon', area: 'beacon/ui', parent: 'beacon/ui/board', state: 'working' }],
+    })),
   }
-  const cold = new Map([base, grown].map(b => [b, ground(layout(b))]))
 
-  it("threads' states move nothing, and continents' shapes reused from earlier layouts change nothing", () => {
-    const step = fc.record({
-      grown: fc.boolean(),
-      states: fc.array(fc.constantFrom(...STATES), { minLength: grown.cities.length, maxLength: grown.cities.length }),
-      tempered: fc.array(fc.boolean(), { minLength: grown.cities.length, maxLength: grown.cities.length }),
+  it('a warm shape cache gives what a cold layout does after any one input changes, and keeps the untouched continents', () => {
+    const cold = ground(layout(base))
+    for (const [name, bundle] of Object.entries(edits)) {
+      const shapes: ShapeCache = new Map()
+      layout(base, { shapes })
+      const before = new Map([...shapes].map(([id, e]) => [id, e.shape]))
+      const fresh = ground(layout(bundle))
+      expect(fresh, `${name} changes the ground`).not.toEqual(cold)
+      expect(ground(layout(bundle, { shapes })), name).toEqual(fresh)
+      const touched = name === 'sibling link' ? 'atlas' : 'beacon'
+      for (const id of ['atlas', 'beacon', 'harbor', 'guild', 'shoals'].filter(id => id !== touched)) {
+        expect(shapes.get(id)?.shape, `${name}: ${id}`).toBe(before.get(id))
+      }
+    }
+  })
+
+  it("threads' live fields move nothing", () => {
+    const live = fc.record({
+      state: fc.constantFrom('working', 'ask', 'review', 'resting', 'draft', 'closed'),
+      status: fc.constantFrom('open', 'active', 'closed'),
+      column: fc.constantFrom('in_flight', 'resting', 'awaiting_review', 'tempered', 'discarded', 'drafts'),
+      turn: fc.constantFrom('working', 'question', 'none', 'idle'),
+      horizon: fc.constantFrom('now', 'stashed'),
+      tempered: fc.boolean(),
+      host: fc.constantFrom('alpha', 'beta', 'delta'),
+      origin: fc.constantFrom('alpha', 'beta', 'delta'),
+      outcome: fc.string(),
+      rexSession: fc.string(),
     })
+    const cold = ground(layout(base))
+    const shapes: ShapeCache = new Map()
     fc.assert(
-      fc.property(fc.array(step, { minLength: 1, maxLength: 4 }), steps => {
-        const shapes: ShapeCache = new Map()
-        for (const s of steps) {
-          const b = s.grown ? grown : base
-          const restated = { ...b, cities: b.cities.map((n, i) => ({ ...n, state: s.states[i], tempered: s.tempered[i] })) }
-          expect(ground(layout(restated, { shapes }))).toEqual(cold.get(b))
-        }
+      fc.property(fc.array(live, { minLength: base.cities.length, maxLength: base.cities.length }), lives => {
+        const restated = { ...base, cities: base.cities.map((n, i) => ({ ...n, ...lives[i] })) }
+        expect(ground(layout(restated))).toEqual(cold)
+        expect(ground(layout(restated, { shapes }))).toEqual(cold)
       }),
-      { numRuns: 25 },
+      { numRuns: 15 },
     )
   })
 })
