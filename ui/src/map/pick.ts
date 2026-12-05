@@ -10,6 +10,41 @@
 
 import type { Point } from './camera.js'
 import type { PointerKind } from './gestures.js'
+import { RADIUS, key, unworld } from './layout.js'
+import type { FineTile, MicroHex, PlacedRegion } from './types.js'
+
+export interface RegionLookup {
+  readonly l3ByKey: ReadonlyMap<string, MicroHex>
+  readonly l2ByKey?: ReadonlyMap<string, FineTile>
+  readonly regionById: ReadonlyMap<string, PlacedRegion>
+}
+
+/**
+ * The deepest land-owning region containing world point `(x, z)` whose extent
+ * is at least `minWorldSize` world units (e.g. `44 * upp` for a 44 px tap),
+ * walking up to the continent when deeper regions are smaller. Returns `null`
+ * over sea.
+ */
+export function regionAt(
+  x: number,
+  z: number,
+  minWorldSize: number,
+  lookup: RegionLookup,
+): PlacedRegion | null {
+  const m = lookup.l3ByKey.get(key(unworld({ x, z }, RADIUS * 0.5)))
+  let regionId = m ? (m.region ?? m.area) : undefined
+  if (!regionId && lookup.l2ByKey) {
+    const t2 = lookup.l2ByKey.get(key(unworld({ x, z }, RADIUS)))
+    if (t2) regionId = t2.area || t2.continent
+  }
+  if (!regionId) return null
+  let cur = lookup.regionById.get(regionId)
+  while (cur) {
+    if (cur.depth === 0 || cur.extent >= minWorldSize) return cur
+    cur = cur.parentId ? lookup.regionById.get(cur.parentId) : undefined
+  }
+  return null
+}
 
 export interface LabelRect {
   x: number

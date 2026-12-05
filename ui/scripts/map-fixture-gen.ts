@@ -10,7 +10,8 @@
 //
 // The harness serves it at `?page=map&map=loom`. Screenshots of it are safe to share.
 
-import type { AreaInput, CityInput, ContinentInput, FiberItem, GraphLink, MapSeaEntry, TerrainBundle } from '../src/map/types.js'
+import type { AreaInput, CityInput, ContinentInput, FiberItem, GraphLink, MapSeaEntry, TerrainBundle, TreeLink, TreeRow } from '../src/map/types.js'
+import { TREE_FLAG_DECISION, TREE_FLAG_DIRECTORY, TREE_FLAG_FIBER, TREE_FLAG_TEMPERED, TREE_FLAG_THREAD } from '../src/map/tree.js'
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0
@@ -381,6 +382,65 @@ export function loomFixture(): TerrainBundle {
   const origins: TerrainBundle['origins'] = {}
   for (const h of HOSTS) origins[h] = { stale: false, fibers: cities.filter(c => c.host === h).length }
 
+  // Emit the full compact `tree` in DFS pre-order and depth >= 2 sibling directory `treeLinks`.
+  const tree: TreeRow[] = []
+  const idxByNode = new Map<Node, number>()
+  const emitTree = (n: Node, parentIdx: number): void => {
+    const idx = tree.length
+    idxByNode.set(n, idx)
+    const isDir = n.children.length > 0
+    const seg = parentIdx < 0 ? n.id : n.id.slice(n.id.lastIndexOf('/') + 1)
+    const uid = n.city?.uid ?? uidOf(n)
+    const flags =
+      TREE_FLAG_FIBER |
+      (n.city ? TREE_FLAG_THREAD : 0) |
+      (n.decision ? TREE_FLAG_DECISION : 0) |
+      (isDir ? TREE_FLAG_DIRECTORY : 0) |
+      (n.city && n.city.tempered !== false ? TREE_FLAG_TEMPERED : 0)
+    const bornDay = Math.floor(n.born / DAY)
+    const recency = Number(n.recent.toFixed(3))
+    const displayName =
+      n.depth === 0
+        ? n.name
+        : isDir && n.name.length > 3
+          ? n.name[0].toUpperCase() + n.name.slice(1)
+          : n.name
+    if (isDir) {
+      const sub = subtree(n)
+      const subtreeCiters = Math.min(240, Math.round(sub.reduce((acc, x) => acc + x.citedBy, 0) * 0.45) + n.citedBy)
+      tree.push([parentIdx, seg, displayName, uid, n.citedBy, n.status, flags, recency, bornDay, subtreeCiters])
+    } else {
+      tree.push([parentIdx, seg, displayName, uid, n.citedBy, n.status, flags, recency, bornDay])
+    }
+    for (const c of n.children) emitTree(c, idx)
+  }
+  for (const r of roots) emitTree(r, -1)
+
+  // Depth >= 2 sibling directory links for link affinity inside countries/counties.
+  const treeLinks: TreeLink[] = []
+  const linkSeen = new Set<string>()
+  const addDeepLinks = (n: Node): void => {
+    const dirKids = n.children.filter(c => c.children.length > 0)
+    if (n.depth >= 1 && dirKids.length >= 2) {
+      const count = Math.round(dirKids.length * 0.9)
+      for (let i = 0; i < count; i++) {
+        const a = dirKids[Math.floor(rnd() * dirKids.length)]
+        const b = dirKids[Math.floor(rnd() * dirKids.length)]
+        if (a === b) continue
+        const ia = idxByNode.get(a)!
+        const ib = idxByNode.get(b)!
+        const lo = Math.min(ia, ib)
+        const hi = Math.max(ia, ib)
+        const lk = `${lo}:${hi}`
+        if (linkSeen.has(lk)) continue
+        linkSeen.add(lk)
+        treeLinks.push([lo, hi, 2 + Math.floor(rnd() * 8)])
+      }
+    }
+    for (const c of n.children) addDeepLinks(c)
+  }
+  for (const r of roots) addDeepLinks(r)
+
   return {
     generatedAt: new Date(NOW).toISOString(),
     origins,
@@ -389,6 +449,8 @@ export function loomFixture(): TerrainBundle {
     cities,
     areaLinks,
     domainLinks,
+    tree,
+    treeLinks,
     mapConfig: { seas, pins: {} },
   }
 }

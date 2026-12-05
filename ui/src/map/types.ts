@@ -4,7 +4,7 @@ export type CityState = 'working' | 'ask' | 'review' | 'resting' | 'draft' | 'cl
 export type BiomeId = 'mediterranean' | 'temperate' | 'savanna' | 'nordic'
 export type HeightMode = 'citations' | 'depth' | 'recency'
 export type LightingMode = 'auto' | 'day' | 'night'
-export type RenderTier = 'all' | 'l0' | 'l1_only' | 'l12' | 'l2_only'
+export type RenderTier = 'all' | 'l0' | 'l1_only' | 'l12' | 'r_in' | 'l2_only'
 export type MountainClass = 'foothill' | 'ridge' | 'peak' | 'high_peak'
 
 export interface Axial {
@@ -119,6 +119,44 @@ export interface GraphLink {
   w: number
 }
 
+/**
+ * Compact wire row in `/api/v1/map/terrain`'s `tree`:
+ * `[parentIndex, segment, name, uid, citers, status, flags, recency, bornDay, subtreeCiters?]`
+ */
+export type TreeRow = readonly [
+  parentIndex: number,
+  segment: string,
+  name: string,
+  uid: string,
+  citers: number,
+  status: string,
+  flags: number,
+  recency: number,
+  bornDay: number,
+  subtreeCiters?: number,
+]
+
+/** Depth >= 2 sibling directory link: `[treeIdxA, treeIdxB, weight]`. */
+export type TreeLink = readonly [number, number, number]
+
+export interface CiterItem {
+  id: string
+  name: string
+  uid?: string | null
+  host?: string | null
+  state?: string
+  isThread?: boolean
+  citers: number
+  count: number
+}
+
+export interface CitersResponse {
+  id: string
+  isDirectory: boolean
+  total: number
+  citers: CiterItem[]
+}
+
 export interface TerrainBundle {
   generatedAt?: string
   origins?: Record<string, OriginInfo>
@@ -127,6 +165,8 @@ export interface TerrainBundle {
   cities: CityInput[]
   areaLinks: GraphLink[]
   domainLinks: GraphLink[]
+  tree?: TreeRow[]
+  treeLinks?: TreeLink[]
   mapConfig?: MapConfig
 }
 
@@ -154,7 +194,13 @@ export interface PlacedArea extends AreaInput {
 export interface PlacedCity extends CityInput {
   isTile?: false
   isContinent?: false
+  isPlainFiber?: false
   depth: number
+  /** Deepest land-owning region id containing this thread. */
+  regionId?: string
+  /** DFS pre/post numbers in the fiber tree. */
+  pre?: number
+  post?: number
   q: number
   r: number
   x: number
@@ -163,6 +209,63 @@ export interface PlacedCity extends CityInput {
   elevation: number
   shared: boolean
   scenery?: string
+}
+
+/** A region at any depth (continent 0, country 1, county 2, estate 3+) that owns land. */
+export interface PlacedRegion {
+  id: string
+  uid: string
+  name: string
+  continent: string
+  parentId: string | null
+  depth: number
+  pre: number
+  post: number
+  mass: number
+  cities: number
+  /** Own index fiber external citers (if an index fiber exists at this path). */
+  citers: number
+  /** Subtree external citers (matches `/api/v1/map/citers?id=<id>`). */
+  subtreeCiters: number
+  cells: number
+  extent: number
+  x: number
+  z: number
+  elevation: number
+  recentRatio: number
+  shared: boolean
+}
+
+/** A plain (non-Shuttle) fiber placed on the map inside its own region's seat. */
+export interface PlacedPlainFiber {
+  isPlainFiber: true
+  isTile?: false
+  isContinent?: false
+  id: string
+  uid: string
+  name: string
+  continent: string
+  /** Depth-1 country id (or continent id for the continent's seat). */
+  area: string
+  /** Deepest land-owning region id containing this fiber. */
+  regionId: string
+  parentId: string | null
+  depth: number
+  pre: number
+  post: number
+  status: string
+  isDirectory: boolean
+  isDecision: boolean
+  citers: number
+  subtreeCiters: number
+  recency: number
+  q: number
+  r: number
+  x: number
+  z: number
+  elevation: number
+  shared: boolean
+  hamletId?: string
 }
 
 export interface PlacedContinent extends ContinentInput {
@@ -225,8 +328,12 @@ export interface MicroHex extends Axial, WorldXZ {
   parentTile: string
   cell: string
   continent: string
-  /** The country that owns the cell, or the continent where it is the seat's. */
+  /** The country (depth 1) that owns the cell, or the continent where it is the seat's. */
   area: string
+  /** The county (depth 2) that owns the cell, or `area` when not subdivided to depth 2. */
+  county?: string
+  /** The deepest region (depth 0..N) that owns the cell. */
+  region?: string
   height: number
   valley: boolean
   river: boolean
@@ -279,6 +386,10 @@ export interface Isthmus {
 export interface AtlasLayout {
   continents: PlacedContinent[]
   fibers: PlacedCity[]
+  /** All land-owning regions at every depth (continents, countries, counties, estates). */
+  regions: PlacedRegion[]
+  /** Every non-Shuttle fiber placed on its own land. */
+  plainFibers: PlacedPlainFiber[]
   tiles: FineTile[]
   cells: CoarseCell[]
   level1: CoarseCell[]
@@ -294,12 +405,18 @@ export interface AtlasLayout {
 export interface TileOwner {
   isTile: true
   isContinent?: false
+  isPlainFiber?: false
   level?: number
   id?: string
   name?: string
   continent: string
   continentName: string
   areaName: string
+  /** Region depth: 0 continent, 1 country, 2 county, 3+ estate. */
+  depth?: number
+  parentId?: string | null
+  pre?: number
+  post?: number
   mass: number
   cities: number
   citedBy: number
@@ -315,10 +432,11 @@ export interface TileOwner {
 export interface ContinentSelection extends PlacedContinent {
   isContinent: true
   isTile?: false
+  isPlainFiber?: false
 }
 
-export type PickOwner = PlacedCity | TileOwner
-export type PinSelectionItem = PlacedCity | TileOwner | ContinentSelection
+export type PickOwner = PlacedCity | PlacedPlainFiber | TileOwner
+export type PinSelectionItem = PlacedCity | PlacedPlainFiber | TileOwner | ContinentSelection
 
 export type LensState =
   | { type: 'state'; value: string }

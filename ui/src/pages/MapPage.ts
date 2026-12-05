@@ -20,6 +20,7 @@ import {
   MIN_TREE_Y,
   footingReach,
   groundUnder,
+  plainFiberForm,
   site,
   siteBuilding,
   type BuildingSite,
@@ -41,6 +42,7 @@ import {
   NAMES_ALL,
   NAMES_PRIORITY,
   TIER0,
+  TIER2,
   VIEW_DIRECTION,
   centreOn,
   clampUpp,
@@ -52,6 +54,7 @@ import {
   pan,
   renderTier,
   sameView,
+  screenToGround,
   tween,
   uppMaxFor,
   visibleRect,
@@ -66,7 +69,7 @@ import {
 } from '../map/camera.js'
 import { IDLE, busy, doubleTapView, step, type GestureEvent, type GestureState, type PointerKind } from '../map/gestures.js'
 import { MapHud, lensKey } from '../map/MapHud.js'
-import { pickAt, type CityPoint, type PlacedLabel } from '../map/pick.js'
+import { pickAt, regionAt, type CityPoint, type PlacedLabel, type RegionLookup } from '../map/pick.js'
 import { SelectionSurface } from '../map/SelectionSurface.js'
 import {
   ASK_HALO,
@@ -84,7 +87,9 @@ import {
   buildDelaunayTerrain,
   buildCountryBorders,
   buildDrapedHexBorders,
+  buildEstateBorders,
   buildRiverWaterMesh,
+  lineageBorderVerts,
   makeTerrainDetailTexture,
   type ErodedTerrainResult,
   type RiverWaterResult,
@@ -99,6 +104,7 @@ import type {
   BiomeId,
   BiomePalette,
   BoatEntry,
+  CitersResponse,
   ContinentSelection,
   FineTile,
   GeometryKind,
@@ -106,12 +112,15 @@ import type {
   LensState,
   LightingMode,
   MapTextures,
+  MicroHex,
   MountainField,
   PickOwner,
   PinSelectionItem,
   PlacedArea,
   PlacedCity,
   PlacedContinent,
+  PlacedPlainFiber,
+  PlacedRegion,
   RenderTier,
   SchemePalette,
   SignalEntry,
@@ -124,7 +133,20 @@ import type {
 import { readFiber } from '../board/workspace/fiberSource.js'
 import { renderMarkdown } from '../board/utils.js'
 import { searchAtlas, type SearchResult } from '../map/search.js'
-import { fiberView, findDistrict, formatCount, selectionView, stateWord, threadKey, threadsIn, type Target } from '../map/selection.js'
+import {
+  citersView,
+  fiberView,
+  findDistrict,
+  formatCount,
+  regionChain,
+  selectionView,
+  stateWord,
+  threadKey,
+  threadsIn,
+  threadsInRegion,
+  type CitersRequest,
+  type Target,
+} from '../map/selection.js'
 import { renderHeader, renderSections, type SelectionHandlers } from '../map/selectionDom.js'
 import { Batcher } from '../map/batches.js'
 import { observatoryAt, type RoadStamp, type WorldData } from '../map/world.js'
@@ -144,9 +166,17 @@ const AMBIENT_SIGNALS = new Set(['beam', 'ring', 'ask-ring', 'lantern-glow'])
 const VIEW_KEY = 'fleet-map:view'
 /** The closest a place's fit comes: a town's every name shows, its streets still around it. */
 const TOWN_UPP = 0.014
+/** Region zoom threshold: county borders and plain-fiber homesteads appear at or below this `upp`. */
+const REGION_UPP = 0.05
+/** Street zoom threshold: every fiber is tappable on touch and plain-fiber names show. */
+const STREET_UPP = 0.014
+/** Spatial chunk width (world units) for frustum-culled dense world instance meshes. */
+const WORLD_CHUNK = 44
+/** Max plain-fiber DOM labels placed simultaneously at street zoom. */
+const PLAIN_LABEL_POOL = 24
 /** How long a first press on Discard waits for the second. */
 const DISCARD_ARMED_MS = 4000
-/** A country is named from this many CSS px across until it spans the view. */
+/** A region is named from this many CSS px across until it spans the view. */
 const COUNTRY_NAMED = 120
 /** The letter spacing of a country's name, in CSS px: its least, and its most when its land is wide. */
 const COUNTRY_SPREAD = [2, 6] as const
@@ -154,15 +184,21 @@ const COUNTRY_SPREAD = [2, 6] as const
 const spreadLetters = (el: HTMLElement, px: number): void => {
   el.style.gap = `${px.toFixed(1)}px`
 }
-/** The line drawn between two countries. */
+/** Lines drawn between countries (depth 1), counties (depth 2), and estates (depth >= 3). */
 const COUNTRY_BORDER = { color: '#4a3624', night: '#d9c69c' }
+const COUNTY_BORDER = { color: '#5c4632', night: '#c4b28a' }
+const ESTATE_BORDER = { color: '#634f3b', night: '#a89979' }
 /** A country border's width in CSS px: 1.5 at continent zoom, thickening as the land comes closer. */
 function countryBorderWidth(upp: number): number {
   return Math.min(2.75, Math.max(1.5, 1.5 * (0.09 / upp) ** 0.35))
 }
+/** A county border's width in CSS px: 0.9 at region zoom, staying fainter than country borders. */
+function countyBorderWidth(upp: number): number {
+  return Math.min(1.45, Math.max(0.9, 0.9 * (0.05 / upp) ** 0.25))
+}
 
 /** Batches that lie on the ground or drift above it: they cast no shadow and raise no roof. */
-const FLAT_ROLES = ['shallow', 'foam', 'road', 'river', 'smoke', 'lane', 'ao']
+const FLAT_ROLES = ['shallow', 'foam', 'road', 'river', 'smoke', 'lane', 'ao', 'field']
 /** Foliage and trunks: a tree in a building's garden is not its roof. */
 const TREE_ROLES = ['leaf', 'spruce', 'valley', 'canopyLight', 'meadow']
 
@@ -208,6 +244,7 @@ const BIOME_ROLES = new Set([
   'leaf',
   'canopyLight',
   'crop',
+  'field',
   'granite',
   'slate',
   'snow',
@@ -582,24 +619,35 @@ function strokeHexBevel(ctx: CanvasRenderingContext2D, S: number, lightA = 0.36,
   ctx.stroke()
 }
 
-function tierVisible(tier: RenderTier, lod: number): boolean {
+function lodBand(upp: number): number {
+  if (upp > TIER0) return 0 // W
+  if (upp > REGION_UPP) return 1 // C
+  if (upp > TIER2) return 2 // R
+  if (upp > STREET_UPP) return 3 // D
+  return 4 // S
+}
+
+function tierVisible(tier: RenderTier, upp: number): boolean {
   if (tier === 'all') return true
-  if (tier === 'l0') return lod === 0
-  if (tier === 'l1_only') return lod === 1
-  if (tier === 'l12') return lod >= 1
-  if (tier === 'l2_only') return lod === 2
+  if (tier === 'l0') return upp > TIER0
+  if (tier === 'l1_only') return upp <= TIER0 && upp > TIER2
+  if (tier === 'l12') return upp <= TIER0
+  if (tier === 'r_in') return upp <= REGION_UPP
+  if (tier === 'l2_only') return upp <= TIER2
   return true
 }
 
 interface LabelEntry {
-  kind: 'continent' | 'area' | 'node'
+  kind: 'continent' | 'area' | 'node' | 'plain'
   isIslet?: boolean
   el: HTMLButtonElement
   p: THREE.Vector3
   northP?: THREE.Vector3
   continent?: PlacedContinent
   area?: PlacedArea
+  region?: PlacedRegion
   node?: PlacedCity
+  plain?: PlacedPlainFiber
   /** Measured width and height, at world zoom and zoomed in. */
   sizes: Array<[number, number] | undefined>
 }
@@ -639,6 +687,10 @@ export class MapPage {
   private areaMap = new Map<string, AreaInput>()
   private contMap = new Map<string, PlacedContinent>()
   private tileMap = new Map<string, FineTile>()
+  private regionById = new Map<string, PlacedRegion>()
+  private l3ByKey = new Map<string, MicroHex>()
+  private plainFiberById = new Map<string, PlacedPlainFiber>()
+  private plainRoofs = new Map<string, number>()
   private rawHeights = new Map<string, number>()
 
   private night = true
@@ -647,6 +699,7 @@ export class MapPage {
   private lens: LensState | null = null
   private locked: LensState | null = null
   private lodTier = 0
+  private lodBandIdx = 0
   private pinned: PinSelectionItem | null = null
   private pinnedPos: { x: number; y: number; z: number } | null = null
   /** The desktop panel's view of a thread: its page, or the threads around it. */
@@ -655,6 +708,9 @@ export class MapPage {
   private note: Extract<Target, { kind: 'fiber' }> | null = null
   /** The note's rendered body, kept while the same fiber shows. */
   private noteBody: { id: string; el: HTMLElement } | null = null
+  /** Active citers list overlay in the sheet, with its fetched rows. */
+  private citersState: { req: CitersRequest; loading: boolean; data: CitersResponse | null; error: string | null } | null = null
+  private citersReqSeq = 0
   /** The selection the surface last drew. */
   private renderedKey = ''
   private searchOpen = false
@@ -706,6 +762,11 @@ export class MapPage {
   private riverWater: RiverWaterResult | null = null
   private borderLines: Array<THREE.LineSegments | LineSegments2> = []
   private countryBorders: LineSegments2 | null = null
+  private countyBorders: LineSegments2 | null = null
+  private lineageGroup: THREE.Group | null = null
+  private lineageLines: LineSegments2[] = []
+  private citersArcsGroup: THREE.Group | null = null
+  private plainLabelPool: Array<{ entry: LabelEntry; txt: HTMLSpanElement }> = []
   private seaLaneLines: THREE.Mesh[] = []
   private smokes: SmokeEntry[] = []
   private boats: BoatEntry[] = []
@@ -1919,6 +1980,7 @@ export class MapPage {
   private freeRetired(): void {
     if (!this.retired.length) return
     const sharedGeos = new Set<THREE.BufferGeometry>(Object.values(this.geos ?? {}))
+    const mats = new Set<THREE.Material>()
     for (const group of this.retired.splice(0)) {
       group.traverse(o => {
         if (o instanceof THREE.InstancedMesh) {
@@ -1927,14 +1989,15 @@ export class MapPage {
         }
         const meshObj = o as { material?: THREE.Material | THREE.Material[]; geometry?: THREE.BufferGeometry }
         if (meshObj.material) {
-          if (Array.isArray(meshObj.material)) meshObj.material.forEach(m => m.dispose())
-          else meshObj.material.dispose()
+          if (Array.isArray(meshObj.material)) meshObj.material.forEach(m => mats.add(m))
+          else mats.add(meshObj.material)
         }
         if (!(o instanceof THREE.Sprite) && meshObj.geometry && !sharedGeos.has(meshObj.geometry)) {
           meshObj.geometry.dispose()
         }
       })
     }
+    for (const m of mats) m.dispose()
   }
 
   private disposeSceneRoot(): void {
@@ -1956,29 +2019,27 @@ export class MapPage {
   }
 
   private syncLOD(): void {
-    this.lodTier = renderTier(this.view.upp)
+    const upp = this.view.upp
+    this.lodTier = renderTier(upp)
+    this.lodBandIdx = lodBand(upp)
     for (const m of this.instances) {
       const b = m.userData.batch as BatchGroup
-      m.visible = tierVisible(b.tier, this.lodTier)
+      m.visible = tierVisible(b.tier, upp)
     }
     for (const tm of this.terrainMeshes) {
-      const vis = tierVisible(tm.mesh.userData.tier as RenderTier, this.lodTier)
+      const vis = tierVisible(tm.mesh.userData.tier as RenderTier, upp)
       tm.mesh.visible = vis
       tm.shoalMesh.visible = vis
       if (tm.lakeMesh) tm.lakeMesh.visible = vis
     }
     if (this.riverWater) {
-      this.riverWater.mesh.visible = tierVisible(this.riverWater.mesh.userData.tier as RenderTier, this.lodTier)
+      this.riverWater.mesh.visible = tierVisible(this.riverWater.mesh.userData.tier as RenderTier, upp)
     }
     for (const bl of this.borderLines) {
-      bl.visible = tierVisible(bl.userData.tier as RenderTier, this.lodTier)
+      bl.visible = tierVisible(bl.userData.tier as RenderTier, upp)
     }
     this.syncReviewSignals()
     this.pickables = [
-      ...this.instances.filter(m => {
-        const b = m.userData.batch as BatchGroup
-        return m.visible && b.pickable !== false && b.items.some(i => i.owner)
-      }),
       ...this.terrainMeshes.filter(tm => tm.mesh.visible).map(tm => tm.mesh),
       ...(this.riverWater && this.riverWater.mesh.visible ? [this.riverWater.mesh] : []),
     ]
@@ -2119,11 +2180,20 @@ export class MapPage {
     this.worldRoot = this.stage()
     this.terrainMeshes = []
     this.borderLines = []
+    this.countryBorders = null
+    this.countyBorders = null
+    this.lineageGroup = null
+    this.lineageLines = []
+    this.citersArcsGroup = null
     this.seaLaneLines = []
 
     const atlas = data.atlas
     this.atlas = atlas
     this.contMap = new Map(atlas.continents.map(c => [c.id, c]))
+    this.regionById = new Map((atlas.regions || []).map(r => [r.id, r]))
+    this.l3ByKey = new Map(atlas.level3.map(m => [key(m), m]))
+    this.plainFiberById = new Map((atlas.plainFibers || []).map(f => [f.id, f]))
+    this.plainRoofs = data.plainRoofs ?? new Map()
     this.rawHeights = new Map(atlas.tiles.map(t => [key(t), t.height]))
     this.tileMap = new Map(atlas.tiles.map(t => [key(t), t]))
     this.worldBox = this.boxOf(atlas.tiles.map(t => ({ x: t.x, y: 0, z: t.z })))
@@ -2166,14 +2236,37 @@ export class MapPage {
       this.borderLines.push(lines)
     }
 
-    // Country borders, from continent zoom in.
-    const borders = buildCountryBorders(data.borders.country, COUNTRY_BORDER.color)
-    borders.userData = { tier: 'l12', country: true }
-    // After the land it lies on, which it does not hide from depth.
+    // Country borders (depth 1), from continent zoom in.
+    const borders = buildCountryBorders(data.borders.country, COUNTRY_BORDER.color, 1.5, 1)
+    borders.userData = { tier: 'l12', borderKind: 'country' }
     borders.renderOrder = 1
     this.worldRoot.add(borders)
     this.borderLines.push(borders)
     this.countryBorders = borders
+
+    // County borders (depth 2), fainter, from region zoom in.
+    if (data.borders.county.length > 0) {
+      const cBorders = buildCountryBorders(data.borders.county, COUNTY_BORDER.color, 0.9, 0.55)
+      cBorders.userData = { tier: 'r_in', borderKind: 'county' }
+      cBorders.renderOrder = 1
+      this.worldRoot.add(cBorders)
+      this.borderLines.push(cBorders)
+      this.countyBorders = cBorders
+    }
+
+    // Estate borders (depth >= 3), subtler still, from district zoom in.
+    if (data.borders.estate.length > 0) {
+      const eBorders = buildEstateBorders(data.borders.estate, ESTATE_BORDER.color, 0.3)
+      eBorders.userData = { tier: 'l2_only', borderKind: 'estate' }
+      eBorders.renderOrder = 1
+      this.worldRoot.add(eBorders)
+      this.borderLines.push(eBorders)
+    }
+
+    this.lineageGroup = new THREE.Group()
+    this.worldRoot.add(this.lineageGroup)
+    this.citersArcsGroup = new THREE.Group()
+    this.worldRoot.add(this.citersArcsGroup)
 
     this.pinGroup = new THREE.Group()
     const pinInner = new THREE.Mesh(
@@ -2225,7 +2318,7 @@ export class MapPage {
       this.seaLaneLines.push(laneMesh)
     }
 
-    this.worldInstances = this.instantiate(this.worldRoot)
+    this.worldInstances = this.instantiate(this.worldRoot, true)
   }
 
   /** Buildings, their signals, open threads' roads, beacons and labels: what threads' states draw, on the standing world. */
@@ -2265,7 +2358,7 @@ export class MapPage {
         const top = geo.boundingBox!.max.y
         for (const item of batch.items) {
           const owner = item.owner
-          if (!owner || owner.isTile || owner.isContinent) continue
+          if (!owner || owner.isTile || owner.isContinent || owner.isPlainFiber) continue
           this.roofs.set(owner.id, Math.max(this.roofs.get(owner.id) ?? owner.elevation, item.y + item.sy * top))
         }
       }
@@ -2284,8 +2377,8 @@ export class MapPage {
     if (this.searchOpen) this.updateSearch(this.searchInput.value, this.searchIndex)
   }
 
-  /** The stage's batches as instanced meshes in `group`. */
-  private instantiate(group: THREE.Group): THREE.InstancedMesh[] {
+  /** The stage's batches as instanced meshes in `group`. When `chunked`, dense region/street batches split into 24-unit frustum-culled chunks. */
+  private instantiate(group: THREE.Group, chunked = false): THREE.InstancedMesh[] {
     const out: THREE.InstancedMesh[] = []
     for (const batch of this.batcher.batches.values()) {
       let material: THREE.Material
@@ -2351,19 +2444,40 @@ export class MapPage {
         }
         material = stdMat
       }
-      const m = new THREE.InstancedMesh(this.geos![batch.kind], material, batch.items.length)
-      m.castShadow = !FLAT_ROLES.includes(batch.role)
-      m.receiveShadow = batch.role !== 'ao'
-      m.userData.batch = batch
-      batch.items.forEach((item, i) => {
-        item.index = i
-        item.mesh = m
-        this.applyMatrix(item)
-        m.setMatrixAt(i, this.dummy.matrix)
-      })
-      m.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
-      group.add(m)
-      out.push(m)
+
+      const emitChunk = (items: BatchItem[], computeBounds: boolean): void => {
+        const subBatch: BatchGroup = items === batch.items ? batch : { ...batch, items }
+        const m = new THREE.InstancedMesh(this.geos![batch.kind], material, items.length)
+        m.castShadow = !FLAT_ROLES.includes(batch.role)
+        m.receiveShadow = batch.role !== 'ao'
+        m.userData.batch = subBatch
+        items.forEach((item, i) => {
+          item.index = i
+          item.mesh = m
+          this.applyMatrix(item)
+          m.setMatrixAt(i, this.dummy.matrix)
+        })
+        m.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+        if (computeBounds) {
+          m.computeBoundingSphere()
+          m.frustumCulled = true
+        }
+        group.add(m)
+        out.push(m)
+      }
+
+      if (chunked && (batch.tier === 'l12' || batch.tier === 'r_in' || batch.tier === 'l2_only') && batch.items.length > 400) {
+        const byChunk = new Map<string, BatchItem[]>()
+        for (const item of batch.items) {
+          const ck = `${Math.floor(item.x / WORLD_CHUNK)},${Math.floor(item.z / WORLD_CHUNK)}`
+          let arr = byChunk.get(ck)
+          if (!arr) byChunk.set(ck, (arr = []))
+          arr.push(item)
+        }
+        for (const items of byChunk.values()) emitChunk(items, true)
+      } else {
+        emitChunk(batch.items, false)
+      }
     }
 
     return out
@@ -2376,9 +2490,12 @@ export class MapPage {
     if (lens.type === 'shared') return Boolean(n.shared)
     if (lens.type === 'search') {
       if (n.isTile) return lens.contIds.has(n.continent) || (Boolean(n.id) && lens.areaIds.has(n.id!))
-      return lens.cityIds.has(n.id) || lens.areaIds.has(n.area) || lens.contIds.has(n.continent)
+      if (n.isPlainFiber) {
+        return lens.areaIds.has(n.regionId) || lens.areaIds.has(n.area) || lens.contIds.has(n.continent)
+      }
+      return lens.cityIds.has(n.id) || lens.areaIds.has(n.area) || (Boolean(n.regionId) && lens.areaIds.has(n.regionId!)) || lens.contIds.has(n.continent)
     }
-    if (n.isTile) return false
+    if (n.isTile || n.isPlainFiber) return false
     if (lens.type === 'host') return (n.origin || n.host) === lens.value
     return lens.value === 'tapestry' ? Boolean(n.hasTapestry) : n.state === lens.value
   }
@@ -2406,7 +2523,8 @@ export class MapPage {
       }
       for (const bl of this.borderLines) {
         const mat = bl.material as THREE.LineBasicMaterial | LineMaterial
-        if (bl.userData.country) {
+        const kind = bl.userData.borderKind as string | undefined
+        if (kind === 'country') {
           // Opaque, so the round joints of its segments do not darken where they overlap.
           mat.color.set(this.night ? COUNTRY_BORDER.night : COUNTRY_BORDER.color)
           if (mat.transparent !== Boolean(this.lens)) {
@@ -2416,8 +2534,18 @@ export class MapPage {
           mat.opacity = this.lens ? 0.12 : 1
           continue
         }
+        if (kind === 'county') {
+          mat.color.set(this.night ? COUNTY_BORDER.night : COUNTY_BORDER.color)
+          mat.opacity = this.lens ? 0.08 : this.night ? 0.48 : 0.55
+          continue
+        }
+        if (kind === 'estate') {
+          mat.color.set(this.night ? ESTATE_BORDER.night : ESTATE_BORDER.color)
+          mat.opacity = this.lens ? 0.05 : this.night ? 0.25 : 0.3
+          continue
+        }
         mat.color.set(this.night ? '#9cc2d4' : '#1c3438')
-        // The hex seams stay faint beside the country borders.
+        // The hex seams stay faint beside the region borders.
         const baseOp = bl.userData.tier === 'l0' ? 0.16 : this.night ? 0.035 : 0.07
         mat.opacity = this.lens ? 0.04 : baseOp
       }
@@ -2442,12 +2570,13 @@ export class MapPage {
 
     for (const m of world ? this.instances : this.dressInstances) {
       const b = m.userData.batch as BatchGroup
-      const fallback = b.custom ? new THREE.Color(b.custom) : schemeCols[b.role] || schemeCols.land
+      const colorRole = b.role === 'field' ? 'crop' : b.role
+      const fallback = b.custom ? new THREE.Color(b.custom) : schemeCols[colorRole] || schemeCols.land
       const useBiome = !b.custom && BIOME_ROLES.has(b.role)
       const items = b.items
       for (let i = 0; i < items.length; i++) {
         const item = items[i]
-        const src = (useBiome && item.biome && biomeCols[item.biome]?.[b.role]) || fallback
+        const src = (useBiome && item.biome && biomeCols[item.biome]?.[colorRole]) || fallback
         this.tmpCol.copy(src)
         if (this.lens) {
           if (!item.owner || !this.matches(item.owner)) {
@@ -2642,12 +2771,25 @@ export class MapPage {
     ])
   }
 
-  /** What framing a selection shows: a continent's land, a district's town (its land when it has none). */
+  /** What framing a selection shows: a continent's land, a region's cells/town, or a plain fiber's neighbourhood. */
   private boxFor(item: PinSelectionItem): Box | null {
     if (!this.atlas) return null
     if (item.isContinent) return this.boxOf(this.landOf(this.atlas.tiles.filter(t => t.continent === item.id && !t.isthmus)), 12)
+    if (item.isPlainFiber) {
+      return this.boxOf([{ x: item.x, y: item.elevation, z: item.z }], 4, 1.2)
+    }
     if (item.isTile) {
       const id = item.id
+      const reg = id ? this.regionById.get(id) : undefined
+      if (reg && reg.depth >= 1) {
+        const cells = this.atlas.level3.filter(m => {
+          if (m.continent !== reg.continent) return false
+          const r = this.regionById.get(m.region ?? m.area)
+          return r ? reg.pre <= r.pre && r.pre <= reg.post : m.area === reg.id
+        })
+        if (cells.length) return this.boxOf(this.landOf(cells), Math.min(10, Math.max(4, reg.extent * 1.1)))
+        return this.boxOf(this.landOf([reg]), 6)
+      }
       const found = id ? findDistrict(this.atlas, id) : null
       const town = found ? threadsIn(this.atlas, found.area) : []
       if (town.length) return this.boxOf(this.townOf(town), 6, 1.6)
@@ -2662,7 +2804,11 @@ export class MapPage {
     return this.roofs.get(city.id) ?? city.elevation + 1
   }
 
-  /** The ground point that shows where the selection stands: a thread's roof, a continent's name, a district's pin. */
+  private plainRoofOf(fiber: PlacedPlainFiber): number {
+    return this.plainRoofs.get(fiber.id) ?? fiber.elevation + 0.25
+  }
+
+  /** The ground point that shows where the selection stands: a building's roof, a continent's name, a region's pin. */
   private pinGround(): Ground | null {
     const p = this.pinnedPos
     const pinned = this.pinned
@@ -2671,6 +2817,9 @@ export class MapPage {
       const l = this.labelEls.find(e => e.kind === 'continent' && e.continent?.id === pinned.id)
       const at = l && (this.view.upp <= NAMES_PRIORITY && l.northP ? l.northP : l.p)
       if (at) return groundOf(at.x, at.y, at.z)
+    }
+    if (pinned.isPlainFiber) {
+      return groundOf(p.x, this.plainRoofOf(pinned), p.z)
     }
     return groundOf(p.x, pinned.isTile || pinned.isContinent ? p.y : this.roofOf(pinned), p.z)
   }
@@ -2732,10 +2881,14 @@ export class MapPage {
     if (item) this.select(item, 'fit')
   }
 
+  private regionLookup(): RegionLookup {
+    return { l3ByKey: this.l3ByKey, l2ByKey: this.tileMap, regionById: this.regionById }
+  }
+
   /**
-   * Name where the map is in the breadcrumb: the selection's place while it is
-   * in sight, else the place under the centre of the visible map; at world
-   * zoom, the world.
+   * Name where the map is in the breadcrumb: the full region path (and fiber
+   * name) of the selection while it is in sight, else the region chain under
+   * the centre of the visible map; at world zoom, the world.
    */
   private syncCrumbs(): void {
     const r = this.visibleRect()
@@ -2744,19 +2897,46 @@ export class MapPage {
     const g = this.pinGround()
     const at = g && groundToScreen(this.view, this.vp(), g)
     const pinned = near && r && at && at.x >= r.x0 && at.x <= r.x1 && at.y >= r.y0 && at.y <= r.y1 ? this.pinned : null
-    const owner = pinned ?? (r && near ? this.hitAt({ x: (r.x0 + r.x1) / 2, y: (r.y0 + r.y1) / 2 }, 1)?.owner : null)
     const targets: PinSelectionItem[] = []
-    if (owner) {
-      const cont = this.continentSelection(owner.isContinent ? owner.id : owner.continent)
-      if (cont) targets.push(cont)
-      if (pinned ? !pinned.isContinent : this.view.upp <= NAMES_ALL) {
-        const district = this.districtSelection(owner.isTile ? owner.id : owner.isContinent ? undefined : owner.area)
-        // A continent's seat area is the continent itself, not a separate district crumb.
-        if (district && district.id !== cont?.id) targets.push(district)
+    const names: string[] = []
+
+    const pushChain = (regionId: string | undefined): void => {
+      if (!this.atlas || !regionId) return
+      const chain = regionChain(this.atlas, regionId)
+      for (const reg of chain) {
+        const sel = reg.depth === 0 ? this.continentSelection(reg.id) : this.districtSelection(reg.id)
+        if (sel) {
+          targets.push(sel)
+          names.push(reg.name)
+        }
       }
     }
+
+    if (pinned) {
+      if (pinned.isContinent) {
+        pushChain(pinned.id)
+      } else if (pinned.isTile) {
+        pushChain(pinned.id ?? pinned.continent)
+      } else if (pinned.isPlainFiber) {
+        const rid = pinned.regionId || pinned.area || pinned.continent
+        pushChain(rid)
+        if (pinned.id !== rid) {
+          targets.push(pinned)
+          names.push(pinned.name)
+        }
+      } else {
+        pushChain(pinned.regionId || pinned.area || pinned.continent)
+        targets.push(pinned)
+        names.push(pinned.name)
+      }
+    } else if (r && near) {
+      const hit = this.landHitAt({ x: (r.x0 + r.x1) / 2, y: (r.y0 + r.y1) / 2 })
+      const reg = hit ? regionAt(hit.point.x, hit.point.z, 44 * this.view.upp, this.regionLookup()) : null
+      if (reg) pushChain(reg.id)
+    }
+
     this.crumbTargets = targets
-    this.hud.setCrumbs(targets.map(t => (t.isTile ? t.areaName : t.name)))
+    this.hud.setCrumbs(names)
   }
 
   /** The camera came to rest: name the place, and remember the view for coming back. Before a world there is neither. */
@@ -2771,10 +2951,34 @@ export class MapPage {
     return cont ? { ...cont, isContinent: true } : null
   }
 
-  private districtSelection(areaId: string | undefined): TileOwner | null {
-    if (!this.atlas || !areaId) return null
+  private districtSelection(regionId: string | undefined): TileOwner | null {
+    if (!this.atlas || !regionId) return null
+    const reg = this.regionById.get(regionId)
+    if (reg && reg.depth >= 1) {
+      const c = this.contMap.get(reg.continent)
+      const area = c?.areas.find(x => x.id === reg.id)
+      return {
+        isTile: true,
+        level: Math.min(3, reg.depth + 1),
+        id: reg.id,
+        continent: reg.continent,
+        continentName: c?.name ?? reg.continent,
+        areaName: reg.name,
+        depth: reg.depth,
+        parentId: reg.parentId,
+        pre: reg.pre,
+        post: reg.post,
+        mass: reg.mass,
+        cities: reg.cities,
+        citedBy: reg.subtreeCiters,
+        shared: Boolean(c?.shared || reg.shared),
+        sampleFibers: area?.sampleFibers || [],
+        x: reg.x,
+        z: reg.z,
+      }
+    }
     for (const c of this.atlas.continents) {
-      const a = c.areas.find(x => x.id === areaId)
+      const a = c.areas.find(x => x.id === regionId)
       if (!a) continue
       return {
         isTile: true,
@@ -2783,6 +2987,8 @@ export class MapPage {
         continent: c.id,
         continentName: c.name,
         areaName: a.name,
+        depth: 1,
+        parentId: c.id,
         mass: a.mass,
         cities: a.cities,
         citedBy: a.citedBy || 0,
@@ -2822,6 +3028,7 @@ export class MapPage {
   private selectionKey(item: PinSelectionItem): string {
     if (item.isContinent) return `continent:${item.id}`
     if (item.isTile) return `district:${item.id ?? ''}`
+    if (item.isPlainFiber) return `fiber:${item.id}`
     return `thread:${item.uid || item.id}`
   }
 
@@ -2831,6 +3038,7 @@ export class MapPage {
     const id = rest.join(':')
     if (kind === 'continent') return this.continentSelection(id)
     if (kind === 'district') return this.districtSelection(id)
+    if (kind === 'fiber') return this.plainFiberById.get(id) ?? null
     return this.atlas.fibers.find(f => f.uid === id || f.id === id) ?? null
   }
 
@@ -2926,7 +3134,9 @@ export class MapPage {
 
   private createLabels(): void {
     for (const l of this.labelEls) l.el.remove()
+    for (const p of this.plainLabelPool) p.entry.el.remove()
     this.labelEls = []
+    this.plainLabelPool = []
     this.placedLabels = []
     this.labelsGen++
     if (!this.atlas) return
@@ -2985,18 +3195,22 @@ export class MapPage {
       })
     }
 
-    // Countries, largest first: placement keeps the first of two that overlap.
-    const countries = this.atlas.continents
-      .flatMap(c => c.areas.filter(a => a.cells > 0).map(a => ({ a, c })))
-      .sort((x, y) => y.a.extent - x.a.extent || (x.a.id < y.a.id ? -1 : 1))
-    for (const { a, c } of countries) {
+    // Regions at every depth (countries, counties, estates), deepest first then largest first.
+    const namedRegions = (this.atlas.regions || [])
+      .filter(r => r.depth >= 1 && r.cells > 0)
+      .sort((x, y) => y.depth - x.depth || y.extent - x.extent || (x.id < y.id ? -1 : 1))
+    for (const r of namedRegions) {
+      const c = this.contMap.get(r.continent)
+      if (!c) continue
       const b = document.createElement('button')
       b.type = 'button'
-      b.className = 'area-label' + (c.shared || a.shared ? ' shared' : '')
-      b.replaceChildren(...[...a.name].map(ch => Object.assign(document.createElement('span'), { textContent: ch === ' ' ? '\u00a0' : ch })))
-      b.setAttribute('aria-label', `${a.name}, ${c.name}: ${formatCount(a.mass)} fibers`)
-      const ay = this.terrainSampler ? Math.max(0.2, this.terrainSampler.sampleHeight(a.x, a.z)) : visH(a.elevation || 0.6)
-      this.addLabel({ kind: 'area', el: b, p: new THREE.Vector3(a.x, ay + 0.1, a.z), area: a, continent: c, sizes: [] })
+      const depthCls = r.depth === 2 ? ' county' : r.depth >= 3 ? ' estate' : ''
+      b.className = 'area-label' + depthCls + (c.shared || r.shared ? ' shared' : '')
+      b.replaceChildren(...[...r.name].map(ch => Object.assign(document.createElement('span'), { textContent: ch === ' ' ? '\u00a0' : ch })))
+      b.setAttribute('aria-label', `${r.name}, ${c.name}: ${formatCount(r.mass)} fibers`)
+      const ay = this.terrainSampler ? Math.max(0.2, this.terrainSampler.sampleHeight(r.x, r.z)) : visH(r.elevation || 0.6)
+      const area = c.areas.find(a => a.id === r.id)
+      this.addLabel({ kind: 'area', el: b, p: new THREE.Vector3(r.x, ay + 0.1, r.z), area, region: r, continent: c, sizes: [] })
     }
 
     for (const n of this.atlas.fibers.filter(f => f.state !== 'closed')) {
@@ -3021,6 +3235,24 @@ export class MapPage {
         sizes: [],
       })
     }
+
+    // Small pooled label set for plain-fiber names at street zoom S (zero DOM bloat farther out).
+    for (let i = 0; i < PLAIN_LABEL_POOL; i++) {
+      const b = document.createElement('button')
+      b.type = 'button'
+      b.className = 'node-label plain-fiber'
+      b.tabIndex = -1
+      b.style.display = 'none'
+      const dot = document.createElement('span')
+      dot.className = 'nl-dot'
+      const txt = document.createElement('span')
+      txt.className = 'nl-text'
+      b.append(dot, txt)
+      const entry: LabelEntry = { kind: 'plain', el: b, p: new THREE.Vector3(), sizes: [] }
+      b.onclick = () => this.selectLabel(entry)
+      this.labelsEl.append(b)
+      this.plainLabelPool.push({ entry, txt })
+    }
   }
 
   /** Measure labels afresh: their width limits follow the viewport, and their fonts arrive late. */
@@ -3044,8 +3276,10 @@ export class MapPage {
       const c = this.continentSelection(l.continent?.id)
       if (c) this.select(c, 'fit')
     } else if (l.kind === 'area') {
-      const d = this.districtSelection(l.area?.id)
+      const d = this.districtSelection(l.region?.id ?? l.area?.id)
       if (d) this.select(d, 'fit')
+    } else if (l.kind === 'plain' && l.plain) {
+      this.select(l.plain, 'ensure')
     } else if (l.node) {
       this.select(l.node, 'ensure')
     }
@@ -3054,31 +3288,36 @@ export class MapPage {
   /** Which labels show at this zoom: the selection's always, else by band (section 4 of the design). */
   private labelWanted(l: LabelEntry, selected: boolean, town: ReadonlySet<string>): boolean {
     if (selected) return true
-    // A district's threads are what selecting it is for.
+    // A region's threads are what selecting it is for.
     if (l.node && town.has(l.node.id) && this.matches(l.node)) return true
     const upp = this.view.upp
     const lens = this.lens
     if (l.kind === 'continent') return upp > NAMES_ALL
-    if (l.kind === 'area' && l.area) {
-      if (lens?.type === 'search' && lens.areaIds.has(l.area.id)) return true
-      if (lens?.type === 'shared' && !(l.continent?.shared || l.area.shared)) return false
-      if (this.countryOfSelection(l)) return true
+    if (l.kind === 'area') {
+      const reg = l.region
+      const id = reg?.id ?? l.area?.id ?? ''
+      const extent = reg?.extent ?? l.area?.extent ?? 0
+      const depth = reg?.depth ?? 1
+      const shared = Boolean(l.continent?.shared || reg?.shared || l.area?.shared)
+      if (lens?.type === 'search' && lens.areaIds.has(id)) return true
+      if (lens?.type === 'shared' && !shared) return false
+      if (depth === 1 && this.countryOfSelection(l)) return true
       if (upp > TIER0) return false
-      // A country is named while it spans between COUNTRY_NAMED px and the view's width.
-      const across = l.area.extent / upp
+      // A region is named while it spans between COUNTRY_NAMED px and the view's width.
+      const across = extent / upp
       return across >= COUNTRY_NAMED && across <= this.vp().w
     }
     const n = l.node
     if (!n) return false
     if (lens?.type === 'search' && lens.cityIds.has(n.id) && lens.cityIds.size <= 18) return true
     if (!this.matches(n)) return false
-    // A thread's name waits for street zoom, a hover or a selection: from farther out the land is named by its countries.
+    // A thread's name waits for street zoom, a hover or a selection: from farther out the land is named by its regions.
     return upp <= NAMES_ALL
   }
 
   /** A selected continent names its countries before anything else: they are where a tap goes next. */
   private countryOfSelection(l: LabelEntry): boolean {
-    return l.kind === 'area' && Boolean(this.pinned?.isContinent) && this.pinned!.id === l.continent?.id
+    return l.kind === 'area' && (l.region?.depth ?? 1) === 1 && Boolean(this.pinned?.isContinent) && this.pinned!.id === l.continent?.id
   }
 
   /** Placement order: the selection and, for a continent, its countries; what needs a human, what is working, then places, then the resting. */
@@ -3086,7 +3325,10 @@ export class MapPage {
     if (selected) return 0
     if (this.countryOfSelection(l)) return 0.5
     if (l.kind === 'continent') return 5
-    if (l.kind === 'area') return 6
+    if (l.kind === 'area') {
+      // Deepest regions first so counties/estates win over their parent country when both are in range.
+      return 6 - Math.min(0.4, ((l.region?.depth ?? 1) - 1) * 0.12)
+    }
     const n = l.node!
     return n.state === 'ask' ? 1 : n.state === 'review' ? 2 : n.state === 'working' ? 3 : n.isOrchestrator ? 4 : 7
   }
@@ -3106,16 +3348,17 @@ export class MapPage {
     const isSelected = (l: LabelEntry): boolean =>
       Boolean(pinnedKey) &&
       ((l.kind === 'continent' && pinnedKey === `continent:${l.continent?.id}`) ||
-        (l.kind === 'area' && pinnedKey === `district:${l.area?.id}`) ||
+        (l.kind === 'area' && pinnedKey === `district:${l.region?.id ?? l.area?.id}`) ||
         (l.kind === 'node' && pinnedKey === `thread:${l.node?.uid || l.node?.id}`))
     const zoomedIn = this.view.upp <= NAMES_PRIORITY
-    const district = this.pinned?.isTile && this.pinned.id && this.atlas ? findDistrict(this.atlas, this.pinned.id) : null
-    const town = new Set(district && this.atlas ? threadsIn(this.atlas, district.area).map(c => c.id) : [])
+    const pinnedReg = this.pinned?.isTile && this.pinned.id ? this.regionById.get(this.pinned.id) : undefined
+    const town = new Set(pinnedReg && this.atlas ? threadsInRegion(this.atlas, pinnedReg).map(c => c.id) : [])
     const offsets: Record<LabelEntry['kind'], ReadonlyArray<[number, number]>> = {
       continent: [[0, 0], [0, -16], [0, 16], [-30, -10], [30, -10], [-30, 10], [30, 10], [0, -34], [0, 34], [-60, 0], [60, 0]],
       area: [[0, 0], [0, -18], [0, 18], [-30, -12], [30, -12], [-30, 12], [30, 12], [-46, 0], [46, 0], [0, -34], [0, 34]],
       // A positive dy hangs a thread's label below its roof, its caret pointing up.
       node: [[0, -4], [0, -22], [-32, -12], [32, -12], [0, -36], [-46, -22], [46, -22], [0, 6], [-32, 6], [32, 6]],
+      plain: [[0, -4], [0, -18], [-24, -10], [24, -10], [0, 6]],
     }
 
     const order = this.labelEls
@@ -3158,12 +3401,13 @@ export class MapPage {
       const y0 = (-v.y * 0.5 + 0.5) * height
       let [w, h] = l.sizes[slotOf(l, sel)]!
       let spread = COUNTRY_SPREAD[0] as number
-      if (l.kind === 'area' && l.area) {
-        // A country's name spreads its letters across half its land.
+      const regExtent = l.region?.extent ?? l.area?.extent ?? 0
+      if (l.kind === 'area' && regExtent > 0) {
+        // A region's name spreads its letters across half its land.
         const gaps = Math.max(0, l.el.childElementCount - 1)
         const [lo, hi] = COUNTRY_SPREAD
         if (gaps > 0) {
-          spread = Math.min(hi, Math.max(lo, lo + ((0.5 * l.area.extent) / this.view.upp - w) / gaps))
+          spread = Math.min(hi, Math.max(lo, lo + ((0.5 * regExtent) / this.view.upp - w) / gaps))
           w += gaps * (spread - lo)
         }
       }
@@ -3201,6 +3445,102 @@ export class MapPage {
       if (l.kind === 'node') {
         l.el.style.setProperty('--tail-x', `${Math.round(Math.max(11, Math.min(w - 11, w / 2 - at[0])))}px`)
         l.el.classList.toggle('tail-up', at[1] > 0)
+      }
+    }
+
+    // Plain-fiber names in view at street zoom S (or for a selected plain fiber), using a fixed DOM pool.
+    for (const slot of this.plainLabelPool) {
+      slot.entry.el.style.display = 'none'
+      slot.entry.el.tabIndex = -1
+      slot.entry.plain = undefined
+    }
+    const pinnedPlain = this.pinned?.isPlainFiber ? this.pinned : null
+    if ((this.view.upp <= STREET_UPP || pinnedPlain) && this.atlas && this.plainLabelPool.length > 0) {
+      const vp = { w: width, h: height }
+      const gTL = screenToGround(this.view, vp, { x: bounds.x0 - 40, y: bounds.y0 - 40 })
+      const gBR = screenToGround(this.view, vp, { x: bounds.x1 + 40, y: bounds.y1 + 60 })
+      const minX = Math.min(gTL.x, gBR.x) - 2
+      const maxX = Math.max(gTL.x, gBR.x) + 2
+      const minZ = Math.min(gTL.z, gBR.z) - 4
+      const maxZ = Math.max(gTL.z, gBR.z) + 4
+      const placedRegions = new Set<string>()
+      for (const l of this.labelEls) {
+        if (l.kind === 'area' && l.el.style.display !== 'none') {
+          const rid = l.region?.id ?? l.area?.id
+          if (rid) placedRegions.add(rid)
+        }
+      }
+      const candidates: PlacedPlainFiber[] = []
+      if (pinnedPlain) candidates.push(pinnedPlain)
+      if (this.view.upp <= STREET_UPP) {
+        for (const f of this.atlas.plainFibers || []) {
+          if (pinnedPlain && f.id === pinnedPlain.id) continue
+          if (f.isDirectory && placedRegions.has(f.id)) continue
+          if (f.x < minX || f.x > maxX || f.z < minZ || f.z > maxZ) continue
+          if (this.lens && !this.matches(f)) continue
+          candidates.push(f)
+        }
+        candidates.sort((a, b) => {
+          const sa = pinnedPlain && a.id === pinnedPlain.id ? 1 : 0
+          const sb = pinnedPlain && b.id === pinnedPlain.id ? 1 : 0
+          if (sa !== sb) return sb - sa
+          if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1
+          if (a.citers !== b.citers) return b.citers - a.citers
+          const oa = a.status === 'closed' ? 0 : 1
+          const ob = b.status === 'closed' ? 0 : 1
+          return ob - oa || a.name.localeCompare(b.name)
+        })
+      }
+      const batch = candidates.slice(0, this.plainLabelPool.length)
+      const measured: Array<{ slot: { entry: LabelEntry; txt: HTMLSpanElement }; f: PlacedPlainFiber; w: number; h: number }> = []
+      for (let i = 0; i < batch.length; i++) {
+        const f = batch[i]
+        const slot = this.plainLabelPool[i]
+        slot.txt.textContent = f.name
+        slot.entry.plain = f
+        slot.entry.el.classList.toggle('hall', f.isDirectory)
+        slot.entry.el.classList.toggle('selected', Boolean(pinnedPlain && pinnedPlain.id === f.id))
+        slot.entry.el.setAttribute('aria-label', `${f.name}: ${f.status}`)
+        slot.entry.el.style.display = ''
+        measured.push({ slot, f, w: 0, h: 0 })
+      }
+      for (const m of measured) {
+        m.w = m.slot.entry.el.offsetWidth
+        m.h = m.slot.entry.el.offsetHeight
+      }
+      const vTmp = new THREE.Vector3()
+      for (const { slot, f, w, h } of measured) {
+        vTmp.set(f.x, this.plainRoofOf(f) + 0.08, f.z).project(this.camera)
+        if (vTmp.z <= -1 || vTmp.z >= 1) {
+          slot.entry.el.style.display = 'none'
+          continue
+        }
+        const x0 = (vTmp.x * 0.5 + 0.5) * width
+        const y0 = (-vTmp.y * 0.5 + 0.5) * height
+        if (x0 < bounds.x0 || x0 > bounds.x1 || y0 < bounds.y0 || y0 > bounds.y1 + h) {
+          slot.entry.el.style.display = 'none'
+          continue
+        }
+        let placed: Rect | null = null
+        for (const [ox, dy] of offsets.plain) {
+          const x = Math.min(Math.max(x0 + ox, bounds.x0 + 4 + w / 2), bounds.x1 - 4 - w / 2)
+          const y = dy > 0 ? y0 + dy + h : y0 + dy
+          const rect = { x0: x - w / 2, y0: y - h, x1: x + w / 2, y1: y }
+          if (rect.x0 < bounds.x0 + 4 || rect.x1 > bounds.x1 - 4 || rect.y0 < bounds.y0 + 4 || rect.y1 > bounds.y1 - 4) continue
+          if (occupied.some(r => rect.x0 < r.x1 + pad && rect.x1 + pad > r.x0 && rect.y0 < r.y1 + pad && rect.y1 + pad > r.y0)) continue
+          placed = rect
+          break
+        }
+        if (!placed) {
+          slot.entry.el.style.display = 'none'
+          continue
+        }
+        occupied.push(placed)
+        this.placedLabels.push({ rect: { x: placed.x0, y: placed.y0, w, h }, item: slot.entry })
+        slot.entry.el.style.display = ''
+        slot.entry.el.tabIndex = 0
+        slot.entry.el.style.left = `${(placed.x0 + placed.x1) / 2}px`
+        slot.entry.el.style.top = `${placed.y1}px`
       }
     }
   }
@@ -3296,8 +3636,12 @@ export class MapPage {
     this.pinned = null
     this.pinnedPos = null
     this.note = null
+    this.citersState = null
+    this.citersReqSeq++
     this.drawerTab = 'thread'
     if (this.pinGroup) this.pinGroup.visible = false
+    this.updateLineageHighlight()
+    this.updateCitersArcs()
     this.invalidate()
     if (this.surface.isOpen) this.surface.close()
     this.surface.header.replaceChildren()
@@ -3323,15 +3667,164 @@ export class MapPage {
     return this.atlas?.fibers.find(c => threadKey(c) === key) ?? null
   }
 
-  /** Go where a row, a crumb or a search result points: select a place or thread, or read a plain fiber. */
+  /** Go where a row, a crumb or a search result points: select a place, thread, or plain fiber on the land. */
   private goTarget(target: Target, how: 'fit' | 'ensure' | 'search' = 'fit'): void {
+    this.citersState = null
+    this.updateCitersArcs()
     if (target.kind === 'fiber') {
+      const placed = this.plainFiberById.get(target.id)
+      if (placed) {
+        this.select(placed, how === 'search' ? 'search' : 'ensure')
+        return
+      }
       this.openNote(target, how)
       return
     }
     const item =
       target.kind === 'thread' ? this.cityFor(target.id) : target.kind === 'district' ? this.districtSelection(target.id) : this.continentSelection(target.id)
     if (item) this.select(item, target.kind === 'thread' && how === 'fit' ? 'ensure' : how)
+  }
+
+  /** Open the citers list subview for a fiber or directory and draw citation arcs on the map. */
+  private openCiters(req: CitersRequest): void {
+    const seq = ++this.citersReqSeq
+    this.citersState = { req, loading: true, data: null, error: null }
+    this.renderSelection()
+    this.surface.open(this.surface.narrow ? 'full' : 'peek')
+    const base = this.opts.base.replace(/\/+$/, '')
+    const qs = `id=${encodeURIComponent(req.id)}${req.scope === 'fiber' ? '&scope=fiber' : ''}`
+    daemonFetch(`${base}/api/v1/map/citers?${qs}`)
+      .then(async resp => {
+        if (!resp.ok) throw new Error(await responseError(resp, 'Could not load citing fibers'))
+        return (await resp.json()) as CitersResponse
+      })
+      .then(data => {
+        if (this.disposed || seq !== this.citersReqSeq || !this.citersState) return
+        this.citersState = { req, loading: false, data, error: null }
+        this.renderSelection()
+        this.updateCitersArcs()
+      })
+      .catch((err: unknown) => {
+        if (this.disposed || seq !== this.citersReqSeq || !this.citersState) return
+        this.citersState = { req, loading: false, data: null, error: daemonErrorMessage(err) }
+        this.renderSelection()
+      })
+  }
+
+  private closeCiters(): void {
+    this.citersState = null
+    this.citersReqSeq++
+    this.updateCitersArcs()
+    this.renderSelection()
+  }
+
+  /** Clear and rebuild the ancestor-border highlight around the currently selected fiber or region. */
+  private updateLineageHighlight(): void {
+    if (!this.lineageGroup) return
+    while (this.lineageGroup.children.length > 0) {
+      const child = this.lineageGroup.children.pop()!
+      const obj = child as { geometry?: THREE.BufferGeometry; material?: THREE.Material }
+      obj.geometry?.dispose()
+      obj.material?.dispose()
+    }
+    this.lineageLines = []
+    if (!this.pinned || this.pinned.isContinent || !this.atlas || !this.terrainSampler) {
+      this.invalidate()
+      return
+    }
+    const regionId = this.pinned.isTile
+      ? this.pinned.id
+      : this.pinned.isPlainFiber
+        ? this.pinned.regionId || this.pinned.area
+        : this.pinned.regionId || this.pinned.area
+    const chain = regionChain(this.atlas, regionId).filter(r => r.depth >= 1).reverse()
+    if (!chain.length) {
+      this.invalidate()
+      return
+    }
+    const { width, height } = this.viewportSize()
+    const styles = [
+      { color: '#ffd369', width: 2.6, opacity: 0.95 },
+      { color: '#e8b85a', width: 1.9, opacity: 0.65 },
+      { color: '#d4a64e', width: 1.4, opacity: 0.42 },
+    ]
+    chain.forEach((anc, idx) => {
+      const segs = lineageBorderVerts(this.atlas!.level3, RADIUS * 0.5, this.terrainSampler!, this.regionById, anc)
+      if (!segs.length) return
+      const st = styles[Math.min(idx, styles.length - 1)]
+      const line = buildCountryBorders(segs, st.color, st.width, st.opacity)
+      line.material.resolution.set(width, height)
+      line.renderOrder = 4
+      this.lineageGroup!.add(line)
+      this.lineageLines.push(line)
+    })
+    this.invalidate()
+  }
+
+  /** Draw curved citation arcs from each citing fiber to the selected target while the citers list is open. */
+  private updateCitersArcs(): void {
+    if (!this.citersArcsGroup) return
+    while (this.citersArcsGroup.children.length > 0) {
+      const child = this.citersArcsGroup.children.pop()!
+      const obj = child as { geometry?: THREE.BufferGeometry; material?: THREE.Material }
+      obj.geometry?.dispose()
+      obj.material?.dispose()
+    }
+    const data = this.citersState?.data
+    if (!data || !data.citers.length || !this.atlas || !this.pinnedPos) {
+      this.invalidate()
+      return
+    }
+    const dst = this.pinnedPos
+    const cityById = new Map(this.atlas.fibers.map(c => [c.id, c]))
+    const verts: number[] = []
+    const SEGMENTS = 16
+    for (const item of data.citers) {
+      const city = cityById.get(item.id)
+      const plain = this.plainFiberById.get(item.id)
+      const reg = this.regionById.get(item.id)
+      const src = city
+        ? { x: city.x, y: this.roofOf(city), z: city.z }
+        : plain
+          ? { x: plain.x, y: this.plainRoofOf(plain), z: plain.z }
+          : reg
+            ? { x: reg.x, y: reg.elevation + 0.3, z: reg.z }
+            : null
+      if (!src) continue
+      const dist = Math.hypot(dst.x - src.x, dst.z - src.z)
+      if (dist < 0.05) continue
+      const mx = (src.x + dst.x) / 2
+      const mz = (src.z + dst.z) / 2
+      const apex = Math.max(src.y, dst.y) + Math.min(8, 0.8 + dist * 0.14)
+      let px = src.x
+      let py = src.y + 0.12
+      let pz = src.z
+      for (let s = 1; s <= SEGMENTS; s++) {
+        const t = s / SEGMENTS
+        const u = 1 - t
+        const nx = u * u * src.x + 2 * u * t * mx + t * t * dst.x
+        const ny = u * u * (src.y + 0.12) + 2 * u * t * apex + t * t * (dst.y + 0.15)
+        const nz = u * u * src.z + 2 * u * t * mz + t * t * dst.z
+        verts.push(px, py, pz, nx, ny, nz)
+        px = nx
+        py = ny
+        pz = nz
+      }
+    }
+    if (verts.length) {
+      const geo = new THREE.BufferGeometry()
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3))
+      const mat = new THREE.LineBasicMaterial({
+        color: this.night ? '#ffd369' : '#b86b24',
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+      })
+      const lines = new THREE.LineSegments(geo, mat)
+      lines.renderOrder = 5
+      this.citersArcsGroup.add(lines)
+    }
+    this.invalidate()
   }
 
   /** Read a plain fiber in the surface, over its district. */
@@ -3373,26 +3866,40 @@ export class MapPage {
     },
     select: target => this.goTarget(target),
     action: action => {
-      const city = this.pinned && !this.pinned.isTile && !this.pinned.isContinent ? (this.pinned as PlacedCity) : null
+      if (this.citersState && action.kind === 'back') {
+        this.closeCiters()
+        return
+      }
+      const city = this.pinned && !this.pinned.isTile && !this.pinned.isContinent && !this.pinned.isPlainFiber ? (this.pinned as PlacedCity) : null
       if (action.kind === 'back' && action.target) this.goTarget(action.target)
       else if (action.kind === 'open' && city) this.openThread(city)
       else if (city && action.kind === 'temper') void this.runVerdict(city, 'tempered')
       else if (city && action.kind === 'discard') this.pressDiscard(city)
     },
+    citers: req => this.openCiters(req),
   }
 
-  /** Draw the selection, or the plain fiber read over it, into the sheet or panel. */
+  /** Draw the selection, the citers list, or the plain fiber read over it, into the sheet or panel. */
   private renderSelection(): void {
     if (!this.atlas || !this.pinned) return
-    const view = this.note
-      ? fiberView(this.note, this.atlas)
-      : selectionView(this.pinned, this.atlas, {
-          href: f => this.fiberLink(f),
-          inRex: this.opts.route.inRex,
-          origins: this.bundle?.origins,
-          pending: this.pendingVerdicts,
-          armed: this.armedDiscard?.key,
-        })
+    const selCtx = {
+      href: (f: { uid: string; host: string }) => this.fiberLink(f),
+      inRex: this.opts.route.inRex,
+      origins: this.bundle?.origins,
+      pending: this.pendingVerdicts,
+      armed: this.armedDiscard?.key,
+    }
+    if (this.citersState) {
+      const view = citersView(this.citersState.req, this.citersState.data, this.citersState.error, this.atlas, selCtx)
+      renderHeader(this.surface.header, view, this.selectionHandlers)
+      this.surface.el.dataset.kind = 'citers'
+      const key = `citers:${this.citersState.req.id}:${this.citersState.req.scope ?? ''}`
+      if (key !== this.renderedKey) this.surface.body.scrollTop = 0
+      this.renderedKey = key
+      this.rdBody.replaceChildren(renderSections(view, this.selectionHandlers, this.surface.narrow))
+      return
+    }
+    const view = this.note ? fiberView(this.note, this.atlas) : selectionView(this.pinned, this.atlas, selCtx)
     if (!view) return
     renderHeader(this.surface.header, view, this.selectionHandlers)
     this.surface.el.dataset.kind = this.note ? 'fiber' : view.tone
@@ -3403,6 +3910,10 @@ export class MapPage {
 
     if (this.note) {
       this.rdBody.replaceChildren(this.noteEl(this.note))
+      return
+    }
+    if (this.pinned.isPlainFiber) {
+      this.rdBody.replaceChildren(this.noteEl({ id: this.pinned.id }))
       return
     }
     const narrow = this.surface.narrow
@@ -3495,26 +4006,18 @@ export class MapPage {
       const y = this.terrainSampler ? this.terrainSampler.sampleHeight(cont.x, cont.z) : 0.5
       return { item: fresh, pos: { x: cont.x, y, z: cont.z } }
     }
+    if (item.isPlainFiber) {
+      const fresh = this.plainFiberById.get(item.id)
+      if (!fresh) return null
+      return { item: fresh, pos: { x: fresh.x, y: fresh.elevation, z: fresh.z } }
+    }
     if (item.isTile) {
       const cont = this.contMap.get(item.continent)
       if (item.id) {
-        let area: PlacedArea | undefined
-        for (const c of this.atlas.continents) {
-          area = c.areas.find(a => a.id === item.id)
-          if (area) break
-        }
-        if (!area) return null
-        const fresh: TileOwner = {
-          ...item,
-          continentName: cont?.name || item.continentName,
-          mass: area.mass,
-          cities: area.cities,
-          citedBy: area.citedBy || item.citedBy,
-          shared: Boolean(cont?.shared || area.shared),
-          sampleFibers: area.sampleFibers || item.sampleFibers,
-        }
-        const px = this.pinnedPos?.x ?? area.x
-        const pz = this.pinnedPos?.z ?? area.z
+        const fresh = this.districtSelection(item.id)
+        if (!fresh) return null
+        const px = this.pinnedPos?.x ?? fresh.x ?? 0
+        const pz = this.pinnedPos?.z ?? fresh.z ?? 0
         const py = this.terrainSampler ? this.terrainSampler.sampleHeight(px, pz) : (this.pinnedPos?.y ?? 0.4)
         return { item: fresh, pos: { x: px, y: py, z: pz } }
       }
@@ -3550,6 +4053,8 @@ export class MapPage {
       this.pinGroup.position.set(resolved.pos.x, Math.max(SEA_Y + 0.08, resolved.pos.y) + 0.085 * PROP, resolved.pos.z)
       this.pinGroup.visible = true
     }
+    this.updateLineageHighlight()
+    this.updateCitersArcs()
     this.renderSelection()
   }
 
@@ -3560,6 +4065,8 @@ export class MapPage {
     }
     this.pinned = item
     this.note = null
+    this.citersState = null
+    this.citersReqSeq++
     this.drawerTab = 'thread'
     const px = worldPos?.x ?? item.x ?? 0
     const pz = worldPos?.z ?? item.z ?? 0
@@ -3572,6 +4079,8 @@ export class MapPage {
       this.pinGroup.position.set(px, Math.max(SEA_Y + 0.08, py) + 0.085 * PROP, pz)
       this.pinGroup.visible = true
     }
+    this.updateLineageHighlight()
+    this.updateCitersArcs()
     this.invalidate()
 
     this.renderSelection()
@@ -3663,59 +4172,66 @@ export class MapPage {
     }, ms)
   }
 
-  /** What the scene shows at map point `p`, its terrain answering at render tier `lod`. */
-  private hitAt(p: Point, lod: number): { owner: PickOwner; point: THREE.Vector3 } | null {
+  /** Raycast terrain and rivers to find the 3D ground hit at screen point `p`, or null over sea. */
+  private landHitAt(p: Point): { point: THREE.Vector3 } | null {
     if (!this.camera) return null
     const { w, h } = this.vp()
     this.pointer.set((p.x / w) * 2 - 1, 1 - (p.y / h) * 2)
     this.ray.setFromCamera(this.pointer, this.camera)
-    let tileHit: { owner: PickOwner; point: THREE.Vector3 } | null = null
     for (const hit of this.ray.intersectObjects(this.pickables, false)) {
-      let n: PickOwner | null = null
-      if (hit.object.userData.isTerrainMesh || hit.object.userData.isRiverMesh) {
-        const fn = hit.object.userData.ownerForHit as ((hit: THREE.Intersection, lod: number) => PickOwner | null) | undefined
-        n = fn ? fn(hit, lod) : null
-      } else if (hit.object.userData.batch && hit.instanceId !== undefined) {
-        const batch = hit.object.userData.batch as BatchGroup
-        n = batch.items[hit.instanceId]?.owner || null
-      }
-      if (!n) continue
-      if (!n.isTile) return { owner: n, point: hit.point }
-      if (!tileHit) tileHit = { owner: n, point: hit.point }
+      if (hit.point.y >= SEA_Y - 0.05) return { point: hit.point }
     }
-    return tileHit
+    return null
   }
 
-  /** Town buildings on screen, for the picker: each one's middle, and how far it reaches. */
-  private cityPoints(): CityPoint<PlacedCity>[] {
+  /** Buildings on screen, for the picker: Shuttle threads from continent zoom in, plus plain fibers at street zoom S (or mouse hover/click at district zoom). */
+  private cityPoints(kind: PointerKind): CityPoint<PlacedCity | PlacedPlainFiber>[] {
     if (!this.atlas || !this.camera) return []
     const { w, h } = this.vp()
     const v = new THREE.Vector3()
-    const out: CityPoint<PlacedCity>[] = []
+    const out: CityPoint<PlacedCity | PlacedPlainFiber>[] = []
     for (const n of this.atlas.fibers) {
       const r = (FOOTPRINT[buildingForm(n)] * PROP) / this.view.upp
       v.set(n.x, (n.elevation + this.roofOf(n)) / 2, n.z).project(this.camera)
       if (v.z < -1 || v.z > 1) continue
       out.push({ p: { x: ((v.x + 1) / 2) * w, y: ((1 - v.y) / 2) * h }, r, item: n })
     }
+    const pickPlain = this.view.upp <= STREET_UPP || (kind === 'mouse' && this.view.upp <= TIER2)
+    if (pickPlain && this.atlas.plainFibers?.length) {
+      const vp = { w, h }
+      const gTL = screenToGround(this.view, vp, { x: -40, y: -40 })
+      const gBR = screenToGround(this.view, vp, { x: w + 40, y: h + 60 })
+      const minX = Math.min(gTL.x, gBR.x) - 2
+      const maxX = Math.max(gTL.x, gBR.x) + 2
+      const minZ = Math.min(gTL.z, gBR.z) - 4
+      const maxZ = Math.max(gTL.z, gBR.z) + 4
+      for (const f of this.atlas.plainFibers) {
+        if (f.x < minX || f.x > maxX || f.z < minZ || f.z > maxZ) continue
+        const r = (FOOTPRINT[plainFiberForm(f)] * PROP) / this.view.upp
+        v.set(f.x, (f.elevation + this.plainRoofOf(f)) / 2, f.z).project(this.camera)
+        if (v.z < -1 || v.z > 1) continue
+        out.push({ p: { x: ((v.x + 1) / 2) * w, y: ((1 - v.y) / 2) * h }, r, item: f })
+      }
+    }
     return out
   }
 
-  /** What a press at `p` lands on: a label, a town, the land (a continent at world zoom, else the country under it, or the continent where it is the seat's), or the sea. */
+  /** What a press or hover at `p` lands on: a label, a building (thread or plain fiber), the region under it via `regionAt`, or the sea. */
   private pickTarget(
     p: Point,
     kind: PointerKind,
   ): { label: LabelEntry } | { item: PinSelectionItem; how: 'ensure'; at?: { x: number; y: number; z: number } } | null {
     const tier = renderTier(this.view.upp)
-    const picked = pickAt<LabelEntry | PlacedCity>(p, kind, this.placedLabels, this.cityPoints(), tier)
+    const picked = pickAt<LabelEntry | PlacedCity | PlacedPlainFiber>(p, kind, this.placedLabels, this.cityPoints(kind), tier)
     if (picked && 'kind' in picked && 'el' in picked) return { label: picked }
-    if (picked) return { item: picked as PlacedCity, how: 'ensure' }
-    const res = this.hitAt(p, tier === 0 ? 0 : 1)
-    if (!res) return null
-    const at = { x: res.point.x, y: res.point.y, z: res.point.z }
-    if (!res.owner.isTile && tier > 0) return { item: res.owner, how: 'ensure' }
-    // Roads, bridges and piers belong to no country: they mean their continent.
-    const item = (tier > 0 && res.owner.id !== res.owner.continent && this.districtSelection(res.owner.id)) || this.continentSelection(res.owner.continent)
+    if (picked) return { item: picked as PlacedCity | PlacedPlainFiber, how: 'ensure' }
+    const hit = this.landHitAt(p)
+    if (!hit) return null
+    const at = { x: hit.point.x, y: hit.point.y, z: hit.point.z }
+    const minWorldSize = tier === 0 ? Number.POSITIVE_INFINITY : 44 * this.view.upp
+    const reg = regionAt(at.x, at.z, minWorldSize, this.regionLookup())
+    if (!reg) return null
+    const item = reg.depth === 0 ? this.continentSelection(reg.id) : this.districtSelection(reg.id)
     return item ? { item, how: 'ensure', at } : null
   }
 
@@ -3752,8 +4268,13 @@ export class MapPage {
     if (item.isContinent) {
       title.textContent = item.name
       sub.textContent = [`${formatCount(item.total)} fibers`, item.cities ? `${item.cities} threads` : ''].filter(Boolean).join(' · ')
+    } else if (item.isPlainFiber) {
+      const path = this.atlas ? regionChain(this.atlas, item.regionId || item.area).map(r => r.name).join(' › ') : item.continent
+      title.textContent = item.name
+      sub.textContent = [path, item.isDirectory ? 'hall' : item.status, item.citers ? `${item.citers} cited` : ''].filter(Boolean).join(' · ')
     } else if (item.isTile) {
-      title.textContent = `${item.continentName} › ${item.areaName}`
+      const path = this.atlas && item.id ? regionChain(this.atlas, item.id).map(r => r.name).join(' › ') : `${item.continentName} › ${item.areaName}`
+      title.textContent = path || `${item.continentName} › ${item.areaName}`
       sub.textContent = `${formatCount(item.mass || 0)} fibers`
     } else {
       title.textContent = item.name
@@ -4011,13 +4532,20 @@ export class MapPage {
 
     const { width, height } = this.viewportSize()
     this.span = this.view.upp * height
-    if (renderTier(this.view.upp) !== this.lodTier) this.syncLOD()
+    if (lodBand(this.view.upp) !== this.lodBandIdx) this.syncLOD()
     this.syncRenderTarget(this.span)
     this.syncBeacons()
 
     if (this.countryBorders) {
       this.countryBorders.material.resolution.set(width, height)
       this.countryBorders.material.linewidth = countryBorderWidth(this.view.upp)
+    }
+    if (this.countyBorders) {
+      this.countyBorders.material.resolution.set(width, height)
+      this.countyBorders.material.linewidth = countyBorderWidth(this.view.upp)
+    }
+    for (const line of this.lineageLines) {
+      line.material.resolution.set(width, height)
     }
     this.camera.left = (-this.view.upp * width) / 2
     this.camera.right = (this.view.upp * width) / 2

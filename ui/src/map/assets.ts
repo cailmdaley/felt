@@ -16,6 +16,7 @@ import type {
   MountainField,
   PickOwner,
   PlacedCity,
+  PlacedPlainFiber,
   RenderTier,
   SeaLane,
   TerrainSampler,
@@ -713,6 +714,91 @@ export function settle(
 }
 
 export type BuildingForm = keyof typeof FOOTPRINT
+
+export type PlainFiberForm = 'hall' | 'stone' | 'homestead' | 'field'
+
+/** The building form a plain (non-Shuttle) fiber calls for. */
+export function plainFiberForm(f: Pick<PlacedPlainFiber, 'isDirectory' | 'isDecision' | 'status'>): PlainFiberForm {
+  if (f.isDirectory) return 'hall'
+  if (f.isDecision) return 'stone'
+  return f.status === 'closed' ? 'field' : 'homestead'
+}
+
+/**
+ * Place a plain (non-Shuttle) fiber's building on its ground, instanced and
+ * lean so thousands of fibers stay inside the phone triangle budget:
+ * - Directory index -> hall with spire (48 tris, visible from continent zoom in)
+ * - Decision -> standing stone (32 tris, visible at district/street zoom)
+ * - Open plain fiber -> homestead or alpine chalet (40 tris, visible from region zoom in)
+ * - Closed plain fiber -> cultivated field strip (12 tris, no shadow, district/street zoom)
+ */
+export function buildPlainFiberStructure(world: AssetContext, f: PlacedPlainFiber): number {
+  const { x, z } = f
+  const form = plainFiberForm(f)
+  const h0 = world.sampleHeight(x, z)
+  const seed = hash(f.uid || f.id)
+
+  if (form === 'field') {
+    const turn = (Math.floor(seed * 6) * Math.PI) / 3
+    const ctx = site(world, x, h0, z, PROP, turn)
+    const w = 0.68 + (seed % 0.2) * 0.9
+    const d = 0.36 + ((seed * 7.3) % 0.14)
+    ctx.box('field', x, h0 + 0.045, z, w, 0.09, d, f, 0, 0, 'l2_only')
+    f.elevation = h0
+    return h0 + 0.09 * PROP
+  }
+
+  const e = SITE_GRADIENT_SPAN
+  const gx = (world.sampleHeight(x + e, z) - world.sampleHeight(x - e, z)) / (2 * e)
+  const gz = (world.sampleHeight(x, z + e) - world.sampleHeight(x, z - e)) / (2 * e)
+  const slope = Math.hypot(gx, gz)
+  const chalet = form === 'homestead' && (h0 - SEA_Y > CHALET_HEIGHT || slope > CHALET_SLOPE)
+  const half = FOOTPRINT[form]
+  const on = (turn: number) => {
+    const ctx = site(world, x, h0, z, PROP, turn)
+    return { ctx, ...groundUnder(ctx, x, z, half, footingReach(ctx.scale, half)) }
+  }
+  let g = on((Math.floor(seed * 6) * Math.PI) / 3)
+  if ((g.base - g.low) * PROP >= STEP_RELIEF) g = on(Math.atan2(-gx, -gz))
+  const { ctx, base, low } = g
+  const elevation = h0 + (base - h0) * PROP
+  f.elevation = elevation
+
+  if (form === 'hall') {
+    const tier: RenderTier = f.depth <= 1 ? 'l12' : 'r_in'
+    buildFooting(ctx, f, x, base, low, z, half, tier)
+    const w = 0.88
+    const d = 0.68
+    const h = 0.68
+    const roofH = 0.42
+    const spireH = 0.48 + Math.min(0.45, Math.log2(1 + Math.max(1, f.citers + 2)) * 0.1)
+    ctx.box('wall', x, base + h * 0.5, z, w, h, d, f, 0, 0, tier)
+    ctx.put('gable', 'roof', x, base + h + roofH * 0.5, z, w + 0.18, roofH, d + 0.16, f, 0, 0, null, tier)
+    ctx.put('hipCap', 'copper', x, base + h + roofH + spireH * 0.45, z, 0.24, spireH, 0.24, f, 0, 0, null, tier)
+    return h0 + (base + h + roofH + spireH - h0) * PROP
+  }
+
+  if (form === 'stone') {
+    const tier: RenderTier = 'l2_only'
+    buildFooting(ctx, f, x, base, low, z, half, tier)
+    const h = 0.64 + (seed % 0.18)
+    ctx.box('rock', x, base + h * 0.5, z, 0.24, h, 0.18, f, 0, 0, tier)
+    ctx.put('hipCap', 'white', x, base + h + 0.09, z, 0.24, 0.18, 0.18, f, 0, 0, null, tier)
+    return h0 + (base + h + 0.18 - h0) * PROP
+  }
+
+  // Open plain fiber -> lean homestead (3 primitives: footing + walls + pitched gable roof; chalet proportions on high/steep ground).
+  const tier: RenderTier = 'r_in'
+  buildFooting(ctx, f, x, base, low, z, half, tier)
+  const w = chalet ? 0.5 : 0.68
+  const d = chalet ? 0.44 : 0.54
+  const h = chalet ? 0.62 : 0.44
+  const roofH = chalet ? 0.48 : 0.3
+  const eaves = chalet ? 0.24 : 0.16
+  ctx.box('wall', x, base + h * 0.5, z, w, h, d, f, 0, 0, tier)
+  ctx.put('gable', seed > 0.72 ? 'copper' : 'roof', x, base + h + roofH * 0.5, z, w + eaves, roofH, d + 0.14, f, 0, 0, null, tier)
+  return h0 + (base + h + roofH - h0) * PROP
+}
 
 /** The building a thread's state calls for. */
 export function buildingForm(n: PlacedCity): BuildingForm {

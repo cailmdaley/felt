@@ -525,7 +525,7 @@ export function terrainArrays(opts: TerrainArraysOptions): TerrainArrays {
 /** The land, shoal and lake meshes over terrain arrays, with their colouring. */
 export function buildDelaunayTerrain(a: TerrainArrays, detailTexture: THREE.CanvasTexture | null = null): ErodedTerrainResult {
   const { positions, normals, uvs, vOwnerIdx, vBiomeIdx, vHAbove, vHNorm, vSlope, vAo, vRiverMix, vFlags, vNoise, vFine, vStrata } = a
-  const { owners: ownerList, tints: ownerTint, l3Owners: l3ByKey, l2Owners, shoalPos, shoalDist, shoalOwnerIdx } = a
+  const { owners: ownerList, tints: ownerTint, shoalPos, shoalDist, shoalOwnerIdx } = a
   const totalVerts = positions.length / 3
   const shoalVertCount = shoalDist.length
   const colors = new Float32Array(totalVerts * 3)
@@ -552,20 +552,6 @@ export function buildDelaunayTerrain(a: TerrainArrays, detailTexture: THREE.Canv
   mesh.receiveShadow = true
   mesh.userData.isTerrainMesh = true
   mesh.userData.tier = 'all'
-
-  // A tap on land means its L3 cell's owner; past the cells' edge, the triangle's.
-  mesh.userData.ownerForHit = (hit: THREE.Intersection): PickOwner | null => {
-    if (hit.point.y < SEA_Y - 0.05) return null
-    const cell = l3ByKey.get(key(unworld({ x: hit.point.x, z: hit.point.z }, RADIUS * 0.5)))
-    if (cell) return cell
-    const t2 = l2Owners.get(key(unworld({ x: hit.point.x, z: hit.point.z }, RADIUS)))
-    if (t2) return t2
-    if (hit.faceIndex !== undefined && hit.faceIndex !== null) {
-      const oIdx = vOwnerIdx[hit.faceIndex * 3]
-      if (oIdx >= 0 && oIdx < ownerList.length) return ownerList[oIdx]
-    }
-    return null
-  }
 
   const shoalGeo = new THREE.BufferGeometry()
   shoalGeo.setAttribute('position', new THREE.BufferAttribute(shoalPos, 3))
@@ -981,10 +967,6 @@ export function buildRiverWaterMesh(
   mesh.renderOrder = 2
   mesh.userData.tier = 'all'
   mesh.userData.isRiverMesh = true
-  mesh.userData.ownerForHit = (hit: THREE.Intersection): PickOwner | null => {
-    if (hit.faceIndex === undefined || hit.faceIndex === null) return null
-    return owners[hit.faceIndex] || null
-  }
 
   const cBase = new THREE.Color()
   const cDim = new THREE.Color()
@@ -1097,60 +1079,146 @@ export function hexBorderVerts<T extends Axial>(
   return new Float32Array(verts)
 }
 
-/**
- * The lines between countries: every L3 edge whose two cells have different
- * owners, corner-cut at straight/bend corners (`deg === 2`) so borders run
- * smoothly rather than in hex steps, and meeting at the exact corner at
- * coastal endpoints (`deg === 1`, reaching the shore) and triple junctions
- * (`deg >= 3`, clean Y-junctions), as segment pairs draped on the ground.
- */
-export function countryBorderVerts(cells: readonly MicroHex[], radius: number, sampler: TerrainSampler): Float32Array {
-  const ownerAt = new Map(cells.map(m => [key(m), m.area]))
-  const atCorner = new Map<string, { corner: WorldXZ; mids: WorldXZ[] }>()
-  for (const m of cells) {
-    const mk = key(m)
-    const c = { x: Math.sqrt(3) * radius * (m.q + m.r / 2), z: 1.5 * radius * m.r }
-    for (let k = 0; k < 6; k++) {
-      const [dq, dr] = DIRECTIONS[k]
-      const ok = key({ q: m.q + dq, r: m.r + dr })
-      const across = ownerAt.get(ok)
-      // Each border edge once, from the side whose key sorts first.
-      if (across === undefined || across === m.area || mk > ok) continue
-      const kn = (k + 1) % 6
-      const ax = c.x + radius * CORNER_COS[k]
-      const az = c.z + radius * CORNER_SIN[k]
-      const bx = c.x + radius * CORNER_COS[kn]
-      const bz = c.z + radius * CORNER_SIN[kn]
-      const mid = { x: (ax + bx) / 2, z: (az + bz) / 2 }
-      for (const [ci, x, z] of [
-        [k, ax, az],
-        [kn, bx, bz],
-      ] as const) {
-        const ck = `${3 * m.q + CORNER_DQ[ci]},${3 * m.r + CORNER_DR[ci]}`
-        let entry = atCorner.get(ck)
-        if (!entry) atCorner.set(ck, (entry = { corner: { x, z }, mids: [] }))
-        entry.mids.push(mid)
-      }
-    }
+type CornerMap = Map<string, { corner: WorldXZ; mids: WorldXZ[] }>
+
+function addCornerEdge(atCorner: CornerMap, m: Axial, c: WorldXZ, k: number, radius: number): void {
+  const kn = (k + 1) % 6
+  const ax = c.x + radius * CORNER_COS[k]
+  const az = c.z + radius * CORNER_SIN[k]
+  const bx = c.x + radius * CORNER_COS[kn]
+  const bz = c.z + radius * CORNER_SIN[kn]
+  const mid = { x: (ax + bx) / 2, z: (az + bz) / 2 }
+  for (const [ci, x, z] of [
+    [k, ax, az],
+    [kn, bx, bz],
+  ] as const) {
+    const ck = `${3 * m.q + CORNER_DQ[ci]},${3 * m.r + CORNER_DR[ci]}`
+    let entry = atCorner.get(ck)
+    if (!entry) atCorner.set(ck, (entry = { corner: { x, z }, mids: [] }))
+    entry.mids.push(mid)
   }
+}
+
+function cornerMapToVerts(atCorner: CornerMap, sampler: TerrainSampler, lift: number, steps = 3): Float32Array {
   const segs: number[] = []
   for (const { corner, mids } of atCorner.values()) {
     if (mids.length === 2) {
-      drape(segs, sampler, mids[0].x, mids[0].z, mids[1].x, mids[1].z, 0.03, 3)
+      drape(segs, sampler, mids[0].x, mids[0].z, mids[1].x, mids[1].z, lift, steps)
     } else {
-      for (const mid of mids) drape(segs, sampler, mid.x, mid.z, corner.x, corner.z, 0.03, 3)
+      for (const mid of mids) drape(segs, sampler, mid.x, mid.z, corner.x, corner.z, lift, steps)
     }
   }
   return new Float32Array(segs)
 }
 
+export interface RegionBordersVerts {
+  country: Float32Array
+  county: Float32Array
+  estate: Float32Array
+}
+
 /**
- * The country borders' lines over segment pairs `segs`. Their material's
- * `linewidth` is in CSS px, at any zoom and on any screen, once its
- * `resolution` holds the viewport's CSS size.
+ * The lines between regions at every depth: every L3 edge whose two cells
+ * diverge at depth 1 (country), depth 2 (county), or depth >= 3 (estate),
+ * corner-cut at smooth bends and meeting cleanly at triple junctions and coasts.
  */
-export function buildCountryBorders(segs: Float32Array, color: string): LineSegments2 {
+export function regionBorderVerts(cells: readonly MicroHex[], radius: number, sampler: TerrainSampler): RegionBordersVerts {
+  const cellAt = new Map(cells.map(m => [key(m), m]))
+  const countryCorners: CornerMap = new Map()
+  const countyCorners: CornerMap = new Map()
+  const estateCorners: CornerMap = new Map()
+
+  for (const m of cells) {
+    const mk = key(m)
+    const c = { x: Math.sqrt(3) * radius * (m.q + m.r / 2), z: 1.5 * radius * m.r }
+    const mCounty = m.county ?? m.area
+    const mRegion = m.region ?? mCounty
+    for (let k = 0; k < 6; k++) {
+      const [dq, dr] = DIRECTIONS[k]
+      const ok = key({ q: m.q + dq, r: m.r + dr })
+      if (mk > ok) continue
+      const across = cellAt.get(ok)
+      if (!across || across.continent !== m.continent) continue
+      if (across.area !== m.area) {
+        addCornerEdge(countryCorners, m, c, k, radius)
+      } else {
+        const aCounty = across.county ?? across.area
+        if (aCounty !== mCounty) {
+          addCornerEdge(countyCorners, m, c, k, radius)
+        } else {
+          const aRegion = across.region ?? aCounty
+          if (aRegion !== mRegion) {
+            addCornerEdge(estateCorners, m, c, k, radius)
+          }
+        }
+      }
+    }
+  }
+  return {
+    country: cornerMapToVerts(countryCorners, sampler, 0.03, 3),
+    county: cornerMapToVerts(countyCorners, sampler, 0.028, 3),
+    estate: cornerMapToVerts(estateCorners, sampler, 0.025, 2),
+  }
+}
+
+/** Country borders only (depth 1), corner-cut and draped on the ground. */
+export function countryBorderVerts(cells: readonly MicroHex[], radius: number, sampler: TerrainSampler): Float32Array {
+  return regionBorderVerts(cells, radius, sampler).country
+}
+
+/**
+ * Outer boundary of an ancestor region `ancestor` (selected via DFS `pre`/`post`
+ * containment across the L3 cells of its continent), draped slightly above normal
+ * borders so lineage highlights read clearly on selection.
+ */
+export function lineageBorderVerts(
+  cells: readonly MicroHex[],
+  radius: number,
+  sampler: TerrainSampler,
+  regionById: ReadonlyMap<string, { pre: number; post: number }>,
+  ancestor: { continent: string; pre: number; post: number },
+): Float32Array {
+  const inside = new Set<string>()
+  const memberCells: MicroHex[] = []
+  for (const m of cells) {
+    if (m.continent !== ancestor.continent) continue
+    const r = regionById.get(m.region ?? m.area)
+    if (!r) continue
+    if (ancestor.pre <= r.pre && r.pre <= ancestor.post) {
+      inside.add(key(m))
+      memberCells.push(m)
+    }
+  }
+  const corners: CornerMap = new Map()
+  for (const m of memberCells) {
+    const c = { x: Math.sqrt(3) * radius * (m.q + m.r / 2), z: 1.5 * radius * m.r }
+    for (let k = 0; k < 6; k++) {
+      const [dq, dr] = DIRECTIONS[k]
+      const ok = key({ q: m.q + dq, r: m.r + dr })
+      if (!inside.has(ok)) addCornerEdge(corners, m, c, k, radius)
+    }
+  }
+  return cornerMapToVerts(corners, sampler, 0.044, 3)
+}
+
+/**
+ * Draped `LineSegments2` border mesh with screen-space `linewidth` in CSS px.
+ */
+export function buildCountryBorders(segs: Float32Array, color: string, linewidth = 1.5, opacity = 1): LineSegments2 {
   const geo = new LineSegmentsGeometry().setPositions(segs)
-  const mat = new LineMaterial({ color, linewidth: 1.5, depthWrite: false })
+  const mat = new LineMaterial({
+    color,
+    linewidth,
+    transparent: opacity < 1,
+    opacity,
+    depthWrite: false,
+  })
   return new LineSegments2(geo, mat)
+}
+
+/** Subtle 1 px hairline borders for estates (depth >= 3). */
+export function buildEstateBorders(segs: Float32Array, color: string, opacity = 0.3): THREE.LineSegments {
+  const geo = new THREE.BufferGeometry()
+  geo.setAttribute('position', new THREE.BufferAttribute(segs, 3))
+  return new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color, transparent: true, opacity, depthWrite: false }))
 }

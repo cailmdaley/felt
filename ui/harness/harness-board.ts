@@ -1552,6 +1552,50 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (url.includes('/api/v1/map/terrain')) {
     return json(mapFixture())
   }
+  if (url.includes('/api/v1/map/citers')) {
+    const q = new URL(url, 'http://harness.local').searchParams
+    const targetId = q.get('id') ?? ''
+    const scope = q.get('scope')
+    const bundle = mapFixture()
+    const cont = bundle.continents.find(c => c.id === targetId)
+    const area = bundle.areas.find(a => a.id === targetId)
+    const city = bundle.cities.find(c => c.id === targetId)
+    let treeCiters: number | undefined
+    let treeSubtreeCiters: number | undefined
+    let treeIsDir = false
+    if (bundle.tree?.length) {
+      const ids: string[] = []
+      for (let i = 0; i < bundle.tree.length; i++) {
+        const row = bundle.tree[i]
+        const pid = row[0] >= 0 ? ids[row[0]] : ''
+        const seg = row[1]
+        const id = row[0] < 0 ? seg : seg.startsWith('/') ? seg.slice(1) : `${pid}/${seg}`
+        ids.push(id)
+        if (id === targetId) {
+          treeCiters = row[4] ?? 0
+          treeSubtreeCiters = row[9] ?? treeCiters
+          treeIsDir = (row[6] & 8) !== 0
+          break
+        }
+      }
+    }
+    const isDir = scope !== 'fiber' && Boolean(cont || (area && area.mass > 1) || treeIsDir)
+    const wanted = isDir
+      ? (treeSubtreeCiters ?? cont?.citedBy ?? area?.citedBy ?? 4)
+      : (treeCiters ?? city?.citedBy ?? 3)
+    const pool = bundle.cities.filter(c => c.id !== targetId && !c.id.startsWith(`${targetId}/`) && !targetId.startsWith(`${c.id}/`))
+    const citers = pool.slice(0, Math.min(wanted, pool.length)).map((c, idx) => ({
+      id: c.id,
+      name: c.name,
+      uid: c.uid ?? null,
+      host: c.origin ?? c.host ?? null,
+      state: c.state,
+      isThread: true,
+      citers: c.citedBy ?? 0,
+      count: isDir && idx === 0 ? 2 : 1,
+    }))
+    return json({ id: targetId, isDirectory: isDir, total: citers.length, citers })
+  }
   // A fiber the map lists (plain note or off-board constitution), read from the local store.
   if (url.includes('/api/v1/fibers/') && url.includes('body=true')) {
     const id = decodeURIComponent(url.split('/api/v1/fibers/')[1].split('?')[0])
@@ -1582,6 +1626,19 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (item) {
       const body = `A synthetic note for the map harness.\n\n## What it holds\n\n- what was decided, and **why**\n- links to the threads that used it\n\nNo operator content.`
       return json({ fibers: [{ origin: LOCAL_HOST, felt_store: '/home/ada/loom', path: `.felt/${id}.md`, fiber: { id, name: item.name, status: item.status, body } }] })
+    }
+    const treeRows = mapFixture().tree
+    if (treeRows?.length) {
+      const ids: string[] = []
+      for (let i = 0; i < treeRows.length; i++) {
+        const [p, seg, name, uid, , status] = treeRows[i]
+        const full = p < 0 ? seg : seg.startsWith('/') ? seg.slice(1) : `${ids[p]}/${seg}`
+        ids.push(full)
+        if (full === id) {
+          const body = `Synthetic fiber note for **${name}**.\n\n- placed on its own land in the Fleet Map\n- read cleanly from the store without leaving the map`
+          return json({ fibers: [{ origin: LOCAL_HOST, felt_store: '/home/ada/loom', path: `.felt/${id}.md`, fiber: { id, uid, name, status: status || 'open', body } }] })
+        }
+      }
     }
   }
   if (url.includes('/api/v1/')) return json({ ok: true })

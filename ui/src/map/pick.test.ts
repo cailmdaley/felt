@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { CITY_RADIUS, LABEL_TARGET, pickAt, type CityPoint, type PlacedLabel } from './pick.js'
+import { CITY_RADIUS, LABEL_TARGET, pickAt, regionAt, type CityPoint, type PlacedLabel, type RegionLookup } from './pick.js'
+import type { MicroHex, PlacedRegion } from './types.js'
 
 const label = (item: string, x: number, y: number, w: number, h: number): PlacedLabel<string> => ({ rect: { x, y, w, h }, item })
 const city = (item: string, x: number, y: number, r = 0): CityPoint<string> => ({ p: { x, y }, r, item })
@@ -65,5 +66,74 @@ describe('pickAt', () => {
 
   it('offers no towns at world zoom, where the land means its continent', () => {
     expect(pickAt({ x: 100, y: 100 }, 'touch', [], [city('town', 100, 100)], 0)).toBeNull()
+  })
+})
+
+describe('regionAt', () => {
+  const reg = (id: string, parentId: string | null, depth: number, extent: number): PlacedRegion => ({
+    id,
+    uid: id,
+    name: id,
+    continent: 'c',
+    parentId,
+    depth,
+    mass: 10,
+    cities: 1,
+    citers: 0,
+    subtreeCiters: 0,
+    pre: 0,
+    post: 0,
+    x: 0,
+    z: 0,
+    elevation: 0.4,
+    extent,
+    cells: 10,
+    recentRatio: 0,
+    shared: false,
+  })
+
+  const lookup: RegionLookup = {
+    l3ByKey: new Map<string, MicroHex>([
+      [
+        '0,0',
+        {
+          q: 0,
+          r: 0,
+          x: 0,
+          z: 0,
+          level: 3,
+          parentTile: '0,0',
+          cell: '0,0',
+          continent: 'c',
+          area: 'c/country',
+          county: 'c/country/county',
+          region: 'c/country/county/estate',
+          height: 0.5,
+          valley: false,
+          river: false,
+          coast: false,
+          citedBy: 0,
+          depth: 3,
+          recentRatio: 0,
+        },
+      ],
+    ]),
+    regionById: new Map<string, PlacedRegion>([
+      ['c', reg('c', null, 0, 40)],
+      ['c/country', reg('c/country', 'c', 1, 18)],
+      ['c/country/county', reg('c/country/county', 'c/country', 2, 6)],
+      ['c/country/county/estate', reg('c/country/county/estate', 'c/country/county', 3, 2)],
+    ]),
+  }
+
+  it('returns the deepest region at least minWorldSize wide, walking up to the continent', () => {
+    expect(regionAt(0, 0, 1.5, lookup)?.id).toBe('c/country/county/estate')
+    expect(regionAt(0, 0, 4, lookup)?.id).toBe('c/country/county')
+    expect(regionAt(0, 0, 10, lookup)?.id).toBe('c/country')
+    expect(regionAt(0, 0, 100, lookup)?.id).toBe('c')
+  })
+
+  it('returns null over sea', () => {
+    expect(regionAt(500, 500, 1, lookup)).toBeNull()
   })
 })

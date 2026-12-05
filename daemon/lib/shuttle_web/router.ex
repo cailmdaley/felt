@@ -52,6 +52,7 @@ defmodule ShuttleWeb.Router do
     # Fleet-wide items and focused-thread lifecycle actions for Rex's native palette.
     get("/palette", PaletteController, :show)
     get("/map/terrain", MapTerrainController, :show)
+    get("/map/citers", MapTerrainController, :citers)
     post("/terminal/reveal", AttachController, :reveal)
     # Start (or find) the tmux session resuming a past harness session on THIS
     # host — the leg /attach forwards to the host that ran it.

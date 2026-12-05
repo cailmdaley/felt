@@ -3,7 +3,7 @@
 // modified click or a long press works natively), a place or a plain fiber a
 // button. The page decides what a plain click does.
 
-import type { Action, Row, SelectionView, Target } from './selection.js'
+import type { Action, CitersRequest, Row, SelectionView, Target } from './selection.js'
 
 export interface SelectionHandlers {
   /** A row was chosen with a plain click; `e` is that click. */
@@ -12,6 +12,8 @@ export interface SelectionHandlers {
   select(target: Target): void
   /** An action was chosen with a plain click. */
   action(action: Action, e: MouseEvent): void
+  /** A citation count was chosen to open the citers list. */
+  citers?(req: CitersRequest): void
 }
 
 /** A click the browser should keep: a new tab, a new window, a download. */
@@ -36,7 +38,15 @@ export function renderHeader(host: HTMLElement, view: SelectionView, h: Selectio
   const context = el('div', 'rd-context')
   view.context.forEach((crumb, i) => {
     if (i > 0) context.append(el('span', 'rd-sep', crumb.target && view.context[i - 1].target ? '›' : '·'))
-    if (crumb.target) {
+    if (crumb.citers) {
+      const req = crumb.citers
+      const b = el('button', 'rd-citers-btn', crumb.text)
+      b.type = 'button'
+      b.dataset.citersId = req.id
+      b.title = `Show fibers citing ${req.title}`
+      b.onclick = () => h.citers?.(req)
+      context.append(b)
+    } else if (crumb.target) {
       const target = crumb.target
       const b = el('button', 'rd-place', crumb.text)
       b.type = 'button'

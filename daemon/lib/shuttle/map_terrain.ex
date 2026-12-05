@@ -32,6 +32,11 @@ defmodule Shuttle.MapTerrain do
   @inline_code_re ~r/`[^`\n]*`/
   @wikilink_re ~r/\[\[([^\]\n]+)\]\]/
   @max_nested_substore_depth 4
+  @flag_fiber 1
+  @flag_thread 2
+  @flag_decision 4
+  @flag_directory 8
+  @flag_tempered 16
 
   @doc false
   def init_cache do
@@ -58,17 +63,47 @@ defmodule Shuttle.MapTerrain do
   """
   @spec fetch(keyword()) :: {:ok, map()} | {:error, term()}
   def fetch(opts \\ []) do
+    case fetch_entry(opts) do
+      {:ok, payload, _index} -> {:ok, payload}
+      error -> error
+    end
+  end
+
+  @doc """
+  Return citing fibers for a fiber or directory `id`, counted by the same
+  lineage-excluding predicate used in the terrain payload.
+
+  Pass `scope: "fiber"` to return direct citers of a directory's own index
+  fiber rather than its subtree.
+  """
+  @spec citers(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def citers(id, opts \\ []) when is_binary(id) do
+    scope = Keyword.get(opts, :scope)
+
+    case Keyword.fetch(opts, :index) do
+      {:ok, index} ->
+        query_citers(index, id, scope)
+
+      :error ->
+        case fetch_entry(opts) do
+          {:ok, _payload, index} -> query_citers(index, id, scope)
+          error -> error
+        end
+    end
+  end
+
+  defp fetch_entry(opts) do
     key = cache_key()
     ttl_ms = Keyword.get(opts, :ttl_ms, @ttl_ms)
     mono_now = Keyword.get_lazy(opts, :monotonic_ms, fn -> System.monotonic_time(:millisecond) end)
 
     case lookup_cache(key, mono_now, ttl_ms) do
-      {:fresh, payload} ->
-        {:ok, payload}
+      {:fresh, payload, index} ->
+        {:ok, payload, index}
 
-      {:stale, payload} ->
+      {:stale, payload, index} ->
         maybe_refresh_async(key, opts, ttl_ms)
-        {:ok, payload}
+        {:ok, payload, index}
 
       :miss ->
         Lock.transaction({__MODULE__, key}, fn ->
@@ -76,18 +111,18 @@ defmodule Shuttle.MapTerrain do
             Keyword.get_lazy(opts, :monotonic_ms, fn -> System.monotonic_time(:millisecond) end)
 
           case lookup_cache(key, now_inside, ttl_ms) do
-            {:fresh, payload} ->
-              {:ok, payload}
+            {:fresh, payload, index} ->
+              {:ok, payload, index}
 
-            {:stale, payload} ->
+            {:stale, payload, index} ->
               maybe_refresh_async(key, opts, ttl_ms)
-              {:ok, payload}
+              {:ok, payload, index}
 
             :miss ->
-              case build(opts) do
-                {:ok, payload} ->
-                  put_cache(key, now_inside, payload)
-                  {:ok, payload}
+              case build_with_index(opts) do
+                {:ok, payload, index} ->
+                  put_cache(key, now_inside, payload, index)
+                  {:ok, payload, index}
 
                 error ->
                   error
@@ -115,6 +150,15 @@ defmodule Shuttle.MapTerrain do
   @doc "Build a fresh terrain payload without reading or writing the cache."
   @spec build(keyword()) :: {:ok, map()} | {:error, term()}
   def build(opts \\ []) do
+    case build_with_index(opts) do
+      {:ok, payload, _index} -> {:ok, payload}
+      error -> error
+    end
+  end
+
+  @doc false
+  @spec build_with_index(keyword()) :: {:ok, map(), map()} | {:error, term()}
+  def build_with_index(opts \\ []) do
     now_dt = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
     now_ms = DateTime.to_unix(now_dt, :millisecond)
     config = Keyword.get_lazy(opts, :map_config, &load_map_config/0)
@@ -131,7 +175,7 @@ defmodule Shuttle.MapTerrain do
         |> Enum.uniq_by(& &1.file)
         |> Enum.sort_by(& &1.row["id"])
 
-      payload =
+      {payload, index} =
         assemble(
           all_rows,
           allowed,
@@ -145,7 +189,7 @@ defmodule Shuttle.MapTerrain do
           now_ms
         )
 
-      {:ok, payload}
+      {:ok, payload, index}
     end
   end
 
@@ -155,8 +199,8 @@ defmodule Shuttle.MapTerrain do
 
   defp lookup_cache(key, mono_now, ttl_ms) do
     case :ets.lookup(@table, key) do
-      [{^key, ts, payload}] when is_integer(ts) ->
-        if mono_now - ts < ttl_ms, do: {:fresh, payload}, else: {:stale, payload}
+      [{^key, ts, payload, index}] when is_integer(ts) ->
+        if mono_now - ts < ttl_ms, do: {:fresh, payload, index}, else: {:stale, payload, index}
 
       _ ->
         :miss
@@ -165,8 +209,8 @@ defmodule Shuttle.MapTerrain do
     ArgumentError -> :miss
   end
 
-  defp put_cache(key, ts, payload) do
-    :ets.insert(@table, {key, ts, payload})
+  defp put_cache(key, ts, payload, index) do
+    :ets.insert(@table, {key, ts, payload, index})
     :ok
   rescue
     ArgumentError -> :ok
@@ -201,13 +245,13 @@ defmodule Shuttle.MapTerrain do
               end)
 
             case lookup_cache(key, now_inside, ttl_ms) do
-              {:fresh, _payload} ->
+              {:fresh, _payload, _index} ->
                 :ok
 
               _ ->
-                case build(opts) do
-                  {:ok, payload} ->
-                    put_cache(key, now_inside, payload)
+                case build_with_index(opts) do
+                  {:ok, payload, index} ->
+                    put_cache(key, now_inside, payload, index)
 
                   {:error, reason} ->
                     Logger.warning(
@@ -1000,15 +1044,25 @@ defmodule Shuttle.MapTerrain do
       end)
       |> Map.new(fn {slug, list} -> {slug, Enum.uniq(list)} end)
 
+    active_allowed =
+      Enum.reject(allowed, fn %{row: r} ->
+        MapSet.member?(dropped, root_of(r["id"], mount_prefixes))
+      end)
+
+    {tree_order, tree_nodes} =
+      build_tree_structure(active_allowed, mount_prefixes, root_to_continent)
+
     state = %{
       continents: %{},
       areas: %{},
       cities: [],
       area_links: %{},
       domain_links: %{},
-      fiber_cited_by: %{},
-      area_cited_by: %{},
-      cont_cited_by: %{},
+      tree_links: %{},
+      reverse_edges: %{},
+      dir_citer_sets: %{},
+      fiber_decay: %{},
+      fiber_meta: %{},
       cont_top_areas: %{},
       area_top_children: %{},
       cont_recency: %{},
@@ -1018,224 +1072,294 @@ defmodule Shuttle.MapTerrain do
     }
 
     final =
-      Enum.reduce(allowed, state, fn %{row: r, file: file, store_name: store_name, shared?: shared?}, acc ->
+      Enum.reduce(active_allowed, state, fn %{row: r, file: file, store_name: store_name, shared?: shared?},
+                                            acc ->
         id = r["id"]
         root = root_of(id, mount_prefixes)
+        continent = root_to_continent[root]
+        area = area_of(id, root, continent, rolled_up_continents)
+        parts = String.split(id, "/")
+        root_depth = length(String.split(root, "/"))
+        area_depth_base = length(String.split(area, "/"))
+        rel_depth = max(0, length(parts) - root_depth)
+        area_depth = max(0, length(parts) - area_depth_base)
+        ts = fiber_timestamp(r, shared?, now_ms)
+        decay = :math.exp(-max(0, now_ms - ts) / (21 * @day_ms))
 
-        if MapSet.member?(dropped, root) do
-          acc
-        else
-          continent = root_to_continent[root]
-          area = area_of(id, root, continent, rolled_up_continents)
-          parts = String.split(id, "/")
-          root_depth = length(String.split(root, "/"))
-          area_depth_base = length(String.split(area, "/"))
-          rel_depth = max(0, length(parts) - root_depth)
-          area_depth = max(0, length(parts) - area_depth_base)
-          ts = fiber_timestamp(r, shared?, now_ms)
-          decay = :math.exp(-max(0, now_ms - ts) / (21 * @day_ms))
+        decision? =
+          is_list(r["tags"]) and Enum.any?(r["tags"], &Regex.match?(~r/decision/i, to_string(&1)))
 
-          decision? =
-            is_list(r["tags"]) and Enum.any?(r["tags"], &Regex.match?(~r/decision/i, to_string(&1)))
-
-          acc =
-            if decision? do
-              acc
-              |> update_in([:area_decisions], &Map.update(&1, area, 1, fn n -> n + 1 end))
-              |> update_in([:cont_decisions], &Map.update(&1, continent, 1, fn n -> n + 1 end))
-            else
-              acc
-            end
-
-          cont_entry =
-            Map.get(acc.continents, continent, %{
-              id: continent,
-              name: nil,
-              total: 0,
-              all_shared: true,
-              cities: 0,
-              stores: MapSet.new(),
-              max_depth: 0
-            })
-
-          cont_name =
-            if id == root and not Map.has_key?(config.display, continent) and continent == root do
-              short_name(r["name"], last_segment(root))
-            else
-              cont_entry.name
-            end
-
-          cont_entry = %{
-            cont_entry
-            | total: cont_entry.total + 1,
-              all_shared: cont_entry.all_shared and shared?,
-              stores: MapSet.put(cont_entry.stores, store_name),
-              max_depth: max(cont_entry.max_depth, rel_depth),
-              name: cont_name
-          }
-
-          area_entry =
-            Map.get(acc.areas, area, %{
-              id: area,
-              name: nil,
-              continent: continent,
-              mass: 0,
-              shared: shared?,
-              cities: 0,
-              max_depth: 0,
-              sample_fibers: [],
-              all_fibers: []
-            })
-
-          fiber_label =
-            (r["name"] || last_segment(id))
-            |> to_string()
-            |> String.trim()
-            |> String.slice(0, 56)
-
-          sample_label = String.slice(fiber_label, 0, 48)
-
-          sample_fibers =
-            if length(area_entry.sample_fibers) < 8 and sample_label != "" and
-                 sample_label not in area_entry.sample_fibers do
-              area_entry.sample_fibers ++ [sample_label]
-            else
-              area_entry.sample_fibers
-            end
-
-          fiber_item = %{
-            id: id,
-            name: if(fiber_label == "", do: last_segment(id), else: fiber_label),
-            status: r["status"] || "open"
-          }
-
-          area_name =
-            if id == area do
-              Map.get(config.display, area) || short_name(r["name"], last_segment(area))
-            else
-              area_entry.name
-            end
-
-          area_entry = %{
-            area_entry
-            | mass: area_entry.mass + 1,
-              max_depth: max(area_entry.max_depth, area_depth),
-              sample_fibers: sample_fibers,
-              all_fibers: [fiber_item | area_entry.all_fibers],
-              name: area_name
-          }
-
-          sub_parts =
-            id
-            |> String.slice(String.length(area)..-1//1)
-            |> String.trim_leading("/")
-            |> String.split("/", trim: true)
-
-          acc = %{
+        acc =
+          if decision? do
             acc
-            | continents: Map.put(acc.continents, continent, cont_entry),
-              areas: Map.put(acc.areas, area, area_entry),
-              cont_recency: update_recency(acc.cont_recency, continent, decay, ts),
-              area_recency: update_recency(acc.area_recency, area, decay, ts),
-              cont_top_areas:
-                Map.update(acc.cont_top_areas, continent, MapSet.new([area]), &MapSet.put(&1, area)),
-              area_top_children:
-                case sub_parts do
-                  [child | _] ->
-                    Map.update(acc.area_top_children, area, MapSet.new([child]), &MapSet.put(&1, child))
+            |> update_in([:area_decisions], &Map.update(&1, area, 1, fn n -> n + 1 end))
+            |> update_in([:cont_decisions], &Map.update(&1, continent, 1, fn n -> n + 1 end))
+          else
+            acc
+          end
 
-                  [] ->
-                    acc.area_top_children
-                end
-          }
+        cont_entry =
+          Map.get(acc.continents, continent, %{
+            id: continent,
+            name: nil,
+            total: 0,
+            all_shared: true,
+            cities: 0,
+            stores: MapSet.new(),
+            max_depth: 0
+          })
 
-          targets = extract_links(r, file, allowed_ids, slugs, mount_prefixes, excludes)
+        cont_name =
+          if id == root and not Map.has_key?(config.display, continent) and continent == root do
+            short_name(r["name"], last_segment(root))
+          else
+            cont_entry.name
+          end
 
-          acc =
-            Enum.reduce(targets, acc, fn target, link_acc ->
-              troot = root_of(target, mount_prefixes)
+        cont_entry = %{
+          cont_entry
+          | total: cont_entry.total + 1,
+            all_shared: cont_entry.all_shared and shared?,
+            stores: MapSet.put(cont_entry.stores, store_name),
+            max_depth: max(cont_entry.max_depth, rel_depth),
+            name: cont_name
+        }
 
-              if MapSet.member?(dropped, troot) do
+        area_entry =
+          Map.get(acc.areas, area, %{
+            id: area,
+            name: nil,
+            continent: continent,
+            mass: 0,
+            shared: shared?,
+            cities: 0,
+            max_depth: 0,
+            sample_fibers: [],
+            all_fibers: []
+          })
+
+        fiber_label =
+          (r["name"] || last_segment(id))
+          |> to_string()
+          |> String.trim()
+          |> String.slice(0, 56)
+
+        display_fiber_name = if(fiber_label == "", do: last_segment(id), else: fiber_label)
+        sample_label = String.slice(fiber_label, 0, 48)
+
+        sample_fibers =
+          if length(area_entry.sample_fibers) < 8 and sample_label != "" and
+               sample_label not in area_entry.sample_fibers do
+            area_entry.sample_fibers ++ [sample_label]
+          else
+            area_entry.sample_fibers
+          end
+
+        fiber_item = %{
+          id: id,
+          name: display_fiber_name,
+          status: r["status"] || "open"
+        }
+
+        area_name =
+          if id == area do
+            Map.get(config.display, area) || short_name(r["name"], last_segment(area))
+          else
+            area_entry.name
+          end
+
+        area_entry = %{
+          area_entry
+          | mass: area_entry.mass + 1,
+            max_depth: max(area_entry.max_depth, area_depth),
+            sample_fibers: sample_fibers,
+            all_fibers: [fiber_item | area_entry.all_fibers],
+            name: area_name
+        }
+
+        sub_parts =
+          id
+          |> String.slice(String.length(area)..-1//1)
+          |> String.trim_leading("/")
+          |> String.split("/", trim: true)
+
+        acc = %{
+          acc
+          | continents: Map.put(acc.continents, continent, cont_entry),
+            areas: Map.put(acc.areas, area, area_entry),
+            fiber_decay: Map.put(acc.fiber_decay, id, decay),
+            cont_recency: update_recency(acc.cont_recency, continent, decay, ts),
+            area_recency: update_recency(acc.area_recency, area, decay, ts),
+            cont_top_areas:
+              Map.update(acc.cont_top_areas, continent, MapSet.new([area]), &MapSet.put(&1, area)),
+            area_top_children:
+              case sub_parts do
+                [child | _] ->
+                  Map.update(acc.area_top_children, area, MapSet.new([child]), &MapSet.put(&1, child))
+
+                [] ->
+                  acc.area_top_children
+              end
+        }
+
+        targets = extract_links(r, file, allowed_ids, slugs, mount_prefixes, excludes)
+        src_node = Map.fetch!(tree_nodes, id)
+
+        acc =
+          Enum.reduce(targets, acc, fn target, link_acc ->
+            case Map.get(tree_nodes, target) do
+              nil ->
                 link_acc
-              else
+
+              dst_node ->
+                troot = root_of(target, mount_prefixes)
                 tc = root_to_continent[troot]
                 ta = area_of(target, troot, tc, rolled_up_continents)
 
-                link_acc = %{
+                link_acc =
+                  cond do
+                    tc == continent and ta != area ->
+                      key = ordered_pair(area, ta)
+                      %{link_acc | area_links: Map.update(link_acc.area_links, key, 1, &(&1 + 1))}
+
+                    tc != continent ->
+                      key = ordered_pair(continent, tc)
+                      %{link_acc | domain_links: Map.update(link_acc.domain_links, key, 1, &(&1 + 1))}
+
+                    true ->
+                      link_acc
+                  end
+
+                if lineal_pre?(src_node, dst_node) do
                   link_acc
-                  | fiber_cited_by: Map.update(link_acc.fiber_cited_by, target, 1, &(&1 + 1)),
-                    area_cited_by: Map.update(link_acc.area_cited_by, ta, 1, &(&1 + 1)),
-                    cont_cited_by: Map.update(link_acc.cont_cited_by, tc, 1, &(&1 + 1))
-                }
+                else
+                  reverse_edges =
+                    Map.update(link_acc.reverse_edges, target, [id], &[id | &1])
 
-                cond do
-                  tc == continent and ta != area ->
-                    key = ordered_pair(area, ta)
-                    %{link_acc | area_links: Map.update(link_acc.area_links, key, 1, &(&1 + 1))}
+                  dir_citer_sets =
+                    record_dir_citers(
+                      dst_node.parent_id,
+                      src_node,
+                      id,
+                      tree_nodes,
+                      link_acc.dir_citer_sets
+                    )
 
-                  tc != continent ->
-                    key = ordered_pair(continent, tc)
-                    %{link_acc | domain_links: Map.update(link_acc.domain_links, key, 1, &(&1 + 1))}
+                  tree_links =
+                    maybe_record_deep_sibling_link(
+                      src_node,
+                      dst_node,
+                      tree_nodes,
+                      link_acc.tree_links
+                    )
 
-                  true ->
+                  %{
                     link_acc
+                    | reverse_edges: reverse_edges,
+                      dir_citer_sets: dir_citer_sets,
+                      tree_links: tree_links
+                  }
                 end
-              end
-            end)
+            end
+          end)
 
-          case r["shuttle"] do
-            %{} = s ->
-              l = live_by_uid[r["uid"]]
-              parent = find_shuttle_parent(parts, by_id)
-              origin = (l && l.origin) || s["host"]
+        case r["shuttle"] do
+          %{} = s ->
+            l = live_by_uid[r["uid"]]
+            parent = find_shuttle_parent(parts, by_id)
+            origin = (l && l.origin) || s["host"]
+            st = city_state(l && l.column, l && l.turn, r["status"], r["horizon"], s["kind"], s["ask"])
 
-              tempered? =
-                not (
-                  (l != nil and l.column == "discarded") or
-                    r["tempered"] == false or
-                    (is_list(r["tags"]) and "discarded" in r["tags"])
-                )
+            tempered? =
+              not (
+                (l != nil and l.column == "discarded") or
+                  r["tempered"] == false or
+                  (is_list(r["tags"]) and "discarded" in r["tags"])
+              )
 
-              city = %{
-                "id" => id,
-                "uid" => r["uid"],
-                "name" =>
-                  (r["name"] || last_segment(id)) |> to_string() |> String.slice(0, 72),
-                "continent" => continent,
-                "area" => area,
-                "parent" => parent,
-                "depth" => rel_depth,
-                "state" => city_state(l && l.column, l && l.turn, r["status"], r["horizon"], s["kind"], s["ask"]),
-                "tempered" => tempered?,
-                "column" => l && l.column,
-                "turn" => l && l.turn,
-                "live" => l != nil,
-                "host" => origin,
-                "origin" => origin,
-                "agent" => s["agent"],
-                "kind" => s["kind"] || "oneshot",
-                "channel" => s["channel"],
-                "isOrchestrator" =>
-                  s["role"] == "orchestrator" or truthy?(s["seat"]) or truthy?(r["seat"]),
-                "rexSession" => l && l.rex_session,
-                "hasTapestry" =>
-                  truthy?(r["report_path"]) or
-                    FS.exists?(Path.join(Path.dirname(file), "tapestry.html")),
-                "createdAt" => valid_iso_or_nil(r["created_at"])
-              }
+            city = %{
+              "id" => id,
+              "uid" => r["uid"],
+              "name" =>
+                (r["name"] || last_segment(id)) |> to_string() |> String.slice(0, 72),
+              "continent" => continent,
+              "area" => area,
+              "parent" => parent,
+              "depth" => rel_depth,
+              "state" => st,
+              "tempered" => tempered?,
+              "column" => l && l.column,
+              "turn" => l && l.turn,
+              "live" => l != nil,
+              "host" => origin,
+              "origin" => origin,
+              "agent" => s["agent"],
+              "kind" => s["kind"] || "oneshot",
+              "channel" => s["channel"],
+              "isOrchestrator" =>
+                s["role"] == "orchestrator" or truthy?(s["seat"]) or truthy?(r["seat"]),
+              "rexSession" => l && l.rex_session,
+              "hasTapestry" =>
+                truthy?(r["report_path"]) or
+                  FS.exists?(Path.join(Path.dirname(file), "tapestry.html")),
+              "createdAt" => valid_iso_or_nil(r["created_at"])
+            }
 
-              %{
-                acc
-                | continents:
-                    Map.update!(acc.continents, continent, &%{&1 | cities: &1.cities + 1}),
-                  areas: Map.update!(acc.areas, area, &%{&1 | cities: &1.cities + 1}),
-                  cities: [city | acc.cities]
-              }
+            meta = %{
+              name: city["name"],
+              uid: r["uid"],
+              host: origin,
+              state: st,
+              is_thread: true
+            }
 
-            _ ->
+            %{
               acc
-          end
+              | continents:
+                  Map.update!(acc.continents, continent, &%{&1 | cities: &1.cities + 1}),
+                areas: Map.update!(acc.areas, area, &%{&1 | cities: &1.cities + 1}),
+                cities: [city | acc.cities],
+                fiber_meta: Map.put(acc.fiber_meta, id, meta)
+            }
+
+          _ ->
+            meta = %{
+              name: display_fiber_name,
+              uid: r["uid"],
+              host: nil,
+              state: r["status"] || "open",
+              is_thread: false
+            }
+
+            %{acc | fiber_meta: Map.put(acc.fiber_meta, id, meta)}
         end
+      end)
+
+    own_citers =
+      Map.new(final.reverse_edges, fn {target, sources} -> {target, length(sources)} end)
+
+    subtree_citers_for = fn id ->
+      case Map.get(tree_nodes, id) do
+        %{is_directory: true} ->
+          case Map.get(final.dir_citer_sets, id) do
+            nil -> 0
+            set -> MapSet.size(set)
+          end
+
+        _ ->
+          Map.get(own_citers, id, 0)
+      end
+    end
+
+    cont_names =
+      Map.new(final.continents, fn {cid, c} ->
+        name =
+          Map.get(config.display, cid) ||
+            Map.get(@default_display, cid) ||
+            c.name ||
+            short_name(nil, last_segment(cid))
+
+        {cid, name}
       end)
 
     continents =
@@ -1245,21 +1369,15 @@ defmodule Shuttle.MapTerrain do
         cr = Map.get(final.cont_recency, c.id, %{weight: 0.0, last_ms: 0})
         kind = continent_kind(c.id)
 
-        name =
-          Map.get(config.display, c.id) ||
-            Map.get(@default_display, c.id) ||
-            c.name ||
-            short_name(nil, last_segment(c.id))
-
         %{
           "id" => c.id,
-          "name" => name,
+          "name" => cont_names[c.id],
           "kind" => kind,
           "shared" => c.total > 0 and c.all_shared and kind == "project",
           "stores" => c.stores |> MapSet.to_list() |> Enum.sort(),
           "total" => c.total,
           "cities" => c.cities,
-          "citedBy" => Map.get(final.cont_cited_by, c.id, 0),
+          "citedBy" => subtree_citers_for.(c.id),
           "maxDepth" => max(c.max_depth, 1),
           "topLevelBreadth" => max(MapSet.size(Map.get(final.cont_top_areas, c.id, MapSet.new())), 1),
           "decisionCount" => Map.get(final.cont_decisions, c.id, 0),
@@ -1288,7 +1406,7 @@ defmodule Shuttle.MapTerrain do
               "id" => f.id,
               "name" => f.name,
               "status" => f.status,
-              "citedBy" => Map.get(final.fiber_cited_by, f.id, 0)
+              "citedBy" => Map.get(own_citers, f.id, 0)
             }
           end)
           |> Enum.sort_by(fn f -> {-f["citedBy"], f["id"]} end)
@@ -1301,7 +1419,7 @@ defmodule Shuttle.MapTerrain do
           "mass" => a.mass,
           "shared" => a.shared,
           "cities" => a.cities,
-          "citedBy" => Map.get(final.area_cited_by, a.id, 0),
+          "citedBy" => subtree_citers_for.(a.id),
           "maxDepth" => a.max_depth,
           "topLevelBreadth" =>
             max(MapSet.size(Map.get(final.area_top_children, a.id, MapSet.new())), 1),
@@ -1328,10 +1446,95 @@ defmodule Shuttle.MapTerrain do
 
     cities =
       final.cities
-      |> Enum.map(&Map.put(&1, "citedBy", Map.get(final.fiber_cited_by, &1["id"], 0)))
+      |> Enum.map(&Map.put(&1, "citedBy", Map.get(own_citers, &1["id"], 0)))
       |> Enum.sort_by(& &1["id"])
 
-    %{
+    tree_rows =
+      Enum.map(tree_order, fn id ->
+        node = Map.fetch!(tree_nodes, id)
+        entry = Map.get(by_id, id)
+        is_fiber = entry != nil
+        is_dir = node.is_directory
+
+        {name, uid, status, flags, recency, born_day} =
+          if is_fiber do
+            r = entry.row
+            uid_val = if is_binary(r["uid"]), do: r["uid"], else: ""
+            created = parse_iso_ms(r["created_at"])
+            born_ms = if created > 0, do: created, else: ulid_ms(uid_val)
+            bday = if born_ms > 0, do: div(born_ms, @day_ms), else: 0
+            decay = Map.get(final.fiber_decay, id, 0.0)
+
+            is_thread = is_map(r["shuttle"])
+
+            is_decision =
+              is_list(r["tags"]) and
+                Enum.any?(r["tags"], &Regex.match?(~r/decision/i, to_string(&1)))
+
+            is_tempered =
+              is_thread and
+                not (
+                  (live_by_uid[uid_val] != nil and live_by_uid[uid_val].column == "discarded") or
+                    r["tempered"] == false or
+                    (is_list(r["tags"]) and "discarded" in r["tags"])
+                )
+
+            f_bits =
+              @flag_fiber +
+                if(is_thread, do: @flag_thread, else: 0) +
+                if(is_decision, do: @flag_decision, else: 0) +
+                if(is_dir, do: @flag_directory, else: 0) +
+                if(is_tempered, do: @flag_tempered, else: 0)
+
+            raw_name =
+              if node.parent_idx == -1 do
+                cont_names[id] || short_name(r["name"], last_segment(id))
+              else
+                trimmed = (r["name"] || "") |> to_string() |> String.trim() |> String.slice(0, 56)
+                if trimmed != "", do: trimmed, else: short_name(nil, last_segment(id))
+              end
+
+            {raw_name, uid_val, r["status"] || "open", f_bits, Float.round(decay, 3), bday}
+          else
+            f_bits = if(is_dir, do: @flag_directory, else: 0)
+
+            raw_name =
+              if node.parent_idx == -1 do
+                cont_names[id] || short_name(nil, last_segment(id))
+              else
+                Map.get(config.display, id) || short_name(nil, last_segment(id))
+              end
+
+            {raw_name, "", "", f_bits, 0, 0}
+          end
+
+        own_c = Map.get(own_citers, id, 0)
+
+        if is_dir do
+          [
+            node.parent_idx,
+            node.segment,
+            name,
+            uid,
+            own_c,
+            status,
+            flags,
+            recency,
+            born_day,
+            subtree_citers_for.(id)
+          ]
+        else
+          [node.parent_idx, node.segment, name, uid, own_c, status, flags, recency, born_day]
+        end
+      end)
+
+    tree_links =
+      final.tree_links
+      |> Enum.filter(fn {_k, w} -> w >= 2 end)
+      |> Enum.map(fn {{a, b}, w} -> [tree_nodes[a].pre, tree_nodes[b].pre, w] end)
+      |> Enum.sort()
+
+    payload = %{
       "generatedAt" => DateTime.to_iso8601(now_dt),
       "origins" => origins,
       "mapConfig" => %{
@@ -1342,8 +1545,230 @@ defmodule Shuttle.MapTerrain do
       "areas" => areas,
       "areaLinks" => area_links,
       "domainLinks" => domain_links,
-      "cities" => cities
+      "cities" => cities,
+      "tree" => tree_rows,
+      "treeLinks" => tree_links
     }
+
+    fiber_meta_with_citers =
+      Map.new(final.fiber_meta, fn {fid, meta} ->
+        {fid, Map.put(meta, :own_citers, Map.get(own_citers, fid, 0))}
+      end)
+
+    citers_index = %{
+      nodes: tree_nodes,
+      nodes_by_pre: List.to_tuple(tree_order),
+      reverse_edges: final.reverse_edges,
+      fiber_meta: fiber_meta_with_citers
+    }
+
+    {payload, citers_index}
+  end
+
+  # ── Tree & lineage-aware citation index ──
+
+  defp build_tree_structure(active_allowed, mount_prefixes, root_to_continent) do
+    {roots_set, children_map, segments_map} =
+      Enum.reduce(active_allowed, {MapSet.new(), %{}, %{}}, fn %{row: r},
+                                                               {roots, children, segs} ->
+        id = r["id"]
+        root = root_of(id, mount_prefixes)
+        continent = root_to_continent[root]
+        chain = tree_chain(id, root, continent)
+
+        roots = MapSet.put(roots, continent)
+        segs = Map.put_new(segs, continent, continent)
+
+        {children, segs} =
+          Enum.reduce(chain, {children, segs}, fn {parent_id, child_id, seg}, {ch, sg} ->
+            ch = Map.update(ch, parent_id, MapSet.new([child_id]), &MapSet.put(&1, child_id))
+            sg = Map.put_new(sg, child_id, seg)
+            {ch, sg}
+          end)
+
+        {roots, children, segs}
+      end)
+
+    sorted_roots = roots_set |> MapSet.to_list() |> Enum.sort()
+
+    {order_rev, nodes, _next_pre} =
+      Enum.reduce(sorted_roots, {[], %{}, 0}, fn root_id, acc ->
+        dfs_tree(root_id, nil, -1, 0, root_id, children_map, segments_map, acc)
+      end)
+
+    {Enum.reverse(order_rev), nodes}
+  end
+
+  defp tree_chain(id, _root, continent) when id == continent, do: []
+
+  defp tree_chain(id, root, continent) do
+    if String.starts_with?(id, continent <> "/") do
+      cont_parts = String.split(continent, "/")
+      rest = id |> String.split("/") |> Enum.drop(length(cont_parts))
+      build_segments_chain(continent, rest, [])
+    else
+      root_parts = String.split(root, "/")
+      rest = id |> String.split("/") |> Enum.drop(length(root_parts))
+      first = {continent, root, "/" <> root}
+      [first | build_segments_chain(root, rest, [])]
+    end
+  end
+
+  defp build_segments_chain(_parent, [], acc), do: Enum.reverse(acc)
+
+  defp build_segments_chain(parent, [seg | rest], acc) do
+    child = parent <> "/" <> seg
+    build_segments_chain(child, rest, [{parent, child, seg} | acc])
+  end
+
+  defp dfs_tree(id, parent_id, parent_idx, depth, continent, children_map, segments_map, {order_rev, nodes, pre}) do
+    kids =
+      children_map
+      |> Map.get(id, MapSet.new())
+      |> MapSet.to_list()
+      |> Enum.sort()
+
+    {order_rev, nodes, after_pre} =
+      Enum.reduce(kids, {[id | order_rev], nodes, pre + 1}, fn kid, acc ->
+        dfs_tree(kid, id, pre, depth + 1, continent, children_map, segments_map, acc)
+      end)
+
+    post = after_pre - 1
+
+    node = %{
+      id: id,
+      parent_id: parent_id,
+      parent_idx: parent_idx,
+      segment: Map.fetch!(segments_map, id),
+      continent: continent,
+      depth: depth,
+      pre: pre,
+      post: post,
+      is_directory: post > pre
+    }
+
+    {order_rev, Map.put(nodes, id, node), after_pre}
+  end
+
+  defp in_subtree?(node, ancestor), do: ancestor.pre <= node.pre and node.pre <= ancestor.post
+
+  defp lineal_pre?(a, b), do: in_subtree?(a, b) or in_subtree?(b, a)
+
+  defp record_dir_citers(nil, _src_node, _src_id, _nodes, sets), do: sets
+
+  defp record_dir_citers(dir_id, src_node, src_id, nodes, sets) do
+    dir_node = Map.fetch!(nodes, dir_id)
+
+    if in_subtree?(src_node, dir_node) do
+      sets
+    else
+      sets = Map.update(sets, dir_id, MapSet.new([src_id]), &MapSet.put(&1, src_id))
+      record_dir_citers(dir_node.parent_id, src_node, src_id, nodes, sets)
+    end
+  end
+
+  defp maybe_record_deep_sibling_link(src_node, dst_node, nodes, tree_links) do
+    if src_node.continent != dst_node.continent do
+      tree_links
+    else
+      case find_sibling_pair(src_node, dst_node, nodes) do
+        {lca_depth, sib_a, sib_b} when lca_depth >= 1 ->
+          node_a = Map.fetch!(nodes, sib_a)
+          node_b = Map.fetch!(nodes, sib_b)
+
+          if node_a.is_directory and node_b.is_directory do
+            Map.update(tree_links, ordered_pair(sib_a, sib_b), 1, &(&1 + 1))
+          else
+            tree_links
+          end
+
+        _ ->
+          tree_links
+      end
+    end
+  end
+
+  defp find_sibling_pair(a, b, nodes) do
+    {a, b} = align_depth(a, b, nodes)
+    climb_to_siblings(a, b, nodes)
+  end
+
+  defp align_depth(a, b, nodes) when a.depth > b.depth,
+    do: align_depth(Map.fetch!(nodes, a.parent_id), b, nodes)
+
+  defp align_depth(a, b, nodes) when b.depth > a.depth,
+    do: align_depth(a, Map.fetch!(nodes, b.parent_id), nodes)
+
+  defp align_depth(a, b, _nodes), do: {a, b}
+
+  defp climb_to_siblings(a, b, _nodes) when a.id == b.id, do: nil
+  defp climb_to_siblings(a, b, _nodes) when a.parent_id == nil or b.parent_id == nil, do: nil
+
+  defp climb_to_siblings(a, b, _nodes) when a.parent_id == b.parent_id,
+    do: {a.depth - 1, a.id, b.id}
+
+  defp climb_to_siblings(a, b, nodes) do
+    climb_to_siblings(Map.fetch!(nodes, a.parent_id), Map.fetch!(nodes, b.parent_id), nodes)
+  end
+
+  defp query_citers(index, id, scope) do
+    case Map.get(index.nodes, id) do
+      nil ->
+        {:error, :not_found}
+
+      target_node ->
+        as_dir? = target_node.is_directory and scope != "fiber"
+
+        counts =
+          if as_dir? do
+            Enum.reduce(target_node.pre..target_node.post, %{}, fn pre, acc ->
+              t_id = elem(index.nodes_by_pre, pre)
+              add_external_citers(acc, t_id, target_node, index)
+            end)
+          else
+            add_external_citers(%{}, id, target_node, index)
+          end
+
+        list =
+          counts
+          |> Enum.map(fn {src_id, count} ->
+            meta = Map.fetch!(index.fiber_meta, src_id)
+
+            %{
+              "id" => src_id,
+              "name" => meta.name,
+              "uid" => meta.uid,
+              "host" => meta.host,
+              "state" => meta.state,
+              "isThread" => meta.is_thread,
+              "citers" => meta.own_citers,
+              "count" => count
+            }
+          end)
+          |> Enum.sort_by(fn c -> {-c["citers"], -c["count"], c["id"]} end)
+
+        {:ok,
+         %{
+           "id" => id,
+           "isDirectory" => as_dir?,
+           "total" => length(list),
+           "citers" => list
+         }}
+    end
+  end
+
+  defp add_external_citers(acc, target_id, scope_node, index) do
+    index.reverse_edges
+    |> Map.get(target_id, [])
+    |> Enum.reduce(acc, fn src_id, counts ->
+      src_node = Map.fetch!(index.nodes, src_id)
+
+      if lineal_pre?(src_node, scope_node) do
+        counts
+      else
+        Map.update(counts, src_id, 1, &(&1 + 1))
+      end
+    end)
   end
 
   # ── Geography & classification helpers ──

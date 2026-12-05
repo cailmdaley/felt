@@ -451,6 +451,19 @@ describe('countries: every depth-1 directory owns its land', () => {
         expect(ground?.area, n.id).toBe(countries.has(n.area) ? n.area : c.id)
       }
     }
+    expect(atlas.plainFibers.length).toBeGreaterThan(5000)
+    const regionsById = new Map(atlas.regions.map(r => [r.id, r]))
+    expect(atlas.regions.some(r => r.depth === 2)).toBe(true)
+    expect(atlas.regions.some(r => r.depth >= 3)).toBe(true)
+    for (const f of atlas.plainFibers) {
+      const ground = cellAt.get(key(unworld(f, RADIUS / 2)))
+      expect(ground?.continent, f.id).toBe(f.continent)
+      const owner = regionsById.get(f.regionId)
+      expect(owner, f.id).toBeDefined()
+      if (ground && owner && owner.depth >= 1) {
+        expect(ground.area, f.id).toBe(f.area)
+      }
+    }
   })
 
   it('is deterministic and blind to input order and link direction', () => {

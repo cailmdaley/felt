@@ -3,13 +3,31 @@
 // list names a fiber or a place by its real name and points at something a
 // tap opens; text that points at nothing is `more`, never a row.
 
-import type { AtlasLayout, FiberItem, PinSelectionItem, PlacedArea, PlacedCity, PlacedContinent } from './types.js'
+import type {
+  AtlasLayout,
+  CiterItem,
+  CitersResponse,
+  FiberItem,
+  PinSelectionItem,
+  PlacedArea,
+  PlacedCity,
+  PlacedContinent,
+  PlacedPlainFiber,
+  PlacedRegion,
+} from './types.js'
 
 export type Target =
   | { kind: 'thread'; id: string }
   | { kind: 'district'; id: string }
   | { kind: 'continent'; id: string }
   | { kind: 'fiber'; id: string; name: string; status?: string; district: string }
+
+export interface CitersRequest {
+  id: string
+  title: string
+  isDirectory: boolean
+  scope?: 'fiber'
+}
 
 export interface Row {
   key: string
@@ -33,10 +51,12 @@ export interface Action {
   armed?: boolean
 }
 
-/** One piece of the line under the title; a piece with a target is a place to go to. */
+/** One piece of the line under the title; a piece with a target or citers opens it. */
 export interface Crumb {
   text: string
   target?: Target
+  /** Clicking opens the list of citing fibers from `/api/v1/map/citers`. */
+  citers?: CitersRequest
 }
 
 export interface Section {
@@ -116,7 +136,30 @@ export function threadKey(city: PlacedCity): string {
 }
 
 function byRank(a: PlacedCity, b: PlacedCity): number {
-  return (RANK[a.state] ?? 6) - (RANK[b.state] ?? 6) || Number(Boolean(b.isOrchestrator)) - Number(Boolean(a.isOrchestrator)) || a.name.localeCompare(b.name)
+  return (
+    (RANK[a.state] ?? 6) - (RANK[b.state] ?? 6) ||
+    Number(Boolean(b.isOrchestrator)) - Number(Boolean(a.isOrchestrator)) ||
+    a.name.localeCompare(b.name)
+  )
+}
+
+/** The region `id` names at any depth (country, county, estate, or continent). */
+export function findRegion(atlas: AtlasLayout, id: string): PlacedRegion | null {
+  return atlas.regions?.find(r => r.id === id) ?? null
+}
+
+/** The ancestor regions of `regionId` from continent (depth 0) down to `regionId` inclusive. */
+export function regionChain(atlas: AtlasLayout, regionId: string | undefined): PlacedRegion[] {
+  if (!regionId || !atlas.regions?.length) return []
+  const byId = new Map(atlas.regions.map(r => [r.id, r]))
+  const chain: PlacedRegion[] = []
+  let cur = byId.get(regionId)
+  while (cur) {
+    chain.push(cur)
+    cur = cur.parentId ? byId.get(cur.parentId) : undefined
+  }
+  chain.reverse()
+  return chain
 }
 
 /** The district `id` names, among the continents' depth-1 entries. */
@@ -135,9 +178,32 @@ export function districtOf(atlas: AtlasLayout, city: PlacedCity): { area: Placed
   return continent && area ? { area, continent } : null
 }
 
-/** The threads that stand in a district. */
+/** The threads that stand in a depth-1 district. */
 export function threadsIn(atlas: AtlasLayout, area: PlacedArea): PlacedCity[] {
   return atlas.fibers.filter(city => city.area === area.id)
+}
+
+/** The threads standing inside `region` (including its descendant subregions). */
+export function threadsInRegion(atlas: AtlasLayout, region: PlacedRegion): PlacedCity[] {
+  if (region.depth === 0) return atlas.fibers.filter(c => c.continent === region.id)
+  if (region.pre > 0 || region.post > 0) {
+    return atlas.fibers.filter(
+      c =>
+        c.continent === region.continent &&
+        (c.pre !== undefined ? region.pre <= c.pre && c.pre <= region.post : c.regionId === region.id || c.area === region.id),
+    )
+  }
+  return atlas.fibers.filter(c => c.regionId === region.id || c.area === region.id)
+}
+
+/** Plain fibers standing inside `region` (including its descendant subregions). */
+export function plainFibersInRegion(atlas: AtlasLayout, region: PlacedRegion): PlacedPlainFiber[] {
+  const list = atlas.plainFibers || []
+  if (region.depth === 0) return list.filter(f => f.continent === region.id)
+  if (region.pre > 0 || region.post > 0) {
+    return list.filter(f => f.continent === region.continent && region.pre <= f.pre && f.pre <= region.post)
+  }
+  return list.filter(f => f.regionId === region.id || f.area === region.id)
 }
 
 function threadRow(city: PlacedCity, ctx: SelectionContext, meta: string): Row {
@@ -152,17 +218,29 @@ function threadRow(city: PlacedCity, ctx: SelectionContext, meta: string): Row {
   }
 }
 
-function fiberRow(item: FiberItem, area: PlacedArea): Row {
+function fiberRow(item: FiberItem, districtId: string): Row {
   const meta = [item.status, item.citedBy ? plural(item.citedBy, 'citation') : ''].filter(Boolean).join(' · ')
   return {
     key: `fiber:${item.id}`,
     name: item.name || item.id,
     meta,
-    target: { kind: 'fiber', id: item.id, name: item.name || item.id, status: item.status, district: area.id },
+    target: { kind: 'fiber', id: item.id, name: item.name || item.id, status: item.status, district: districtId },
   }
 }
 
-function districtRow(area: PlacedArea): Row {
+function plainFiberRow(f: PlacedPlainFiber): Row {
+  const meta = [f.isDirectory ? 'Hall' : f.isDecision ? 'Decision' : f.status, f.citers ? plural(f.citers, 'citation') : '']
+    .filter(Boolean)
+    .join(' · ')
+  return {
+    key: `fiber:${f.id}`,
+    name: f.name || f.id,
+    meta,
+    target: { kind: 'fiber', id: f.id, name: f.name || f.id, status: f.status, district: f.regionId || f.area },
+  }
+}
+
+function districtRow(area: Pick<PlacedArea, 'id' | 'name' | 'mass' | 'cities'>): Row {
   return {
     key: `district:${area.id}`,
     name: area.name,
@@ -171,22 +249,36 @@ function districtRow(area: PlacedArea): Row {
   }
 }
 
+function chainCrumbs(chain: readonly PlacedRegion[]): Crumb[] {
+  return chain.map(r => ({
+    text: r.name,
+    target: r.depth === 0 ? { kind: 'continent', id: r.id } : { kind: 'district', id: r.id },
+  }))
+}
+
 function placeCrumbs(continent: PlacedContinent, area?: PlacedArea): Crumb[] {
   const crumbs: Crumb[] = [{ text: continent.name, target: { kind: 'continent', id: continent.id } }]
   if (area && area.id !== continent.id) crumbs.push({ text: area.name, target: { kind: 'district', id: area.id } })
   return crumbs
 }
 
+function citersCrumb(count: number | undefined, req: CitersRequest): Crumb[] {
+  return count && count > 0 ? [{ text: plural(count, 'citation'), citers: req }] : []
+}
+
 function threadView(city: PlacedCity, atlas: AtlasLayout, ctx: SelectionContext): SelectionView {
   const place = districtOf(atlas, city)
   const continent = place?.continent ?? atlas.continents.find(c => c.id === city.continent)
+  const chain = regionChain(atlas, city.regionId ?? city.area)
   const address = addressOf(city)
   const host = hostOf(city)
   // The badge names the state; the line says where the thread runs and stands.
   const context: Crumb[] = []
   if (host) context.push({ text: host })
   if (!address) context.push({ text: 'No live host' })
-  if (continent) context.push(...placeCrumbs(continent, place?.area))
+  if (chain.length) context.push(...chainCrumbs(chain))
+  else if (continent) context.push(...placeCrumbs(continent, place?.area))
+  context.push(...citersCrumb(city.citedBy, { id: city.id, title: city.name, isDirectory: false, scope: 'fiber' }))
 
   const actions: Action[] = []
   if (address) {
@@ -242,28 +334,87 @@ function threadView(city: PlacedCity, atlas: AtlasLayout, ctx: SelectionContext)
   }
 }
 
+function regionBadge(depth: number): string {
+  if (depth <= 1) return 'Country'
+  if (depth === 2) return 'County'
+  return 'Estate'
+}
+
+function regionView(region: PlacedRegion, atlas: AtlasLayout, ctx: SelectionContext): SelectionView {
+  const parents = regionChain(atlas, region.parentId ?? undefined)
+  const childRegions = (atlas.regions || []).filter(r => r.parentId === region.id).sort((a, b) => b.mass - a.mass)
+  const threads = threadsInRegion(atlas, region).sort(byRank)
+  const threadIds = new Set(threads.map(c => c.id))
+  const plainAll = plainFibersInRegion(atlas, region)
+    .filter(f => !threadIds.has(f.id))
+    .sort((a, b) => b.citers - a.citers || a.name.localeCompare(b.name))
+  const area = findDistrict(atlas, region.id)?.area
+  const fallbackItems = plainAll.length === 0 ? (area?.fiberItems || []).filter(f => !threadIds.has(f.id)) : []
+  const shownFibers = plainAll.length > 0 ? plainAll.slice(0, 24).map(plainFiberRow) : fallbackItems.map(f => fiberRow(f, region.id))
+  const rest = Math.max(0, region.mass - threads.length - shownFibers.length)
+
+  const sections: Section[] = []
+  if (childRegions.length) {
+    sections.push({
+      title: region.depth === 1 ? 'Counties' : 'Estates',
+      rows: childRegions.map(districtRow),
+    })
+  }
+  if (threads.length) {
+    sections.push({
+      title: 'Threads',
+      rows: threads.map(c => threadRow(c, ctx, [stateWord(c), hostOf(c)].filter(Boolean).join(' · '))),
+    })
+  }
+  if (shownFibers.length || rest > 0) {
+    sections.push({
+      title: 'Fibers',
+      rows: shownFibers,
+      ...(rest > 0 ? { more: `and ${plural(rest, shownFibers.length ? 'more fiber' : 'fiber')} in ${region.name}` } : {}),
+    })
+  }
+
+  return {
+    badge: regionBadge(region.depth),
+    tone: 'district',
+    title: region.name,
+    context: [
+      ...chainCrumbs(parents),
+      { text: plural(region.mass, 'fiber') },
+      ...(threads.length ? [{ text: plural(threads.length, 'thread') }] : []),
+      ...citersCrumb(region.subtreeCiters, { id: region.id, title: region.name, isDirectory: true }),
+    ],
+    slug: region.id,
+    actions: [],
+    sections,
+  }
+}
+
 function districtView(area: PlacedArea, continent: PlacedContinent, atlas: AtlasLayout, ctx: SelectionContext): SelectionView {
+  const reg = findRegion(atlas, area.id)
+  if (reg && reg.depth >= 1) return regionView(reg, atlas, ctx)
   const threads = threadsIn(atlas, area).sort(byRank)
   const threadIds = new Set(threads.map(c => c.id))
   const fibers = (area.fiberItems || []).filter(f => !threadIds.has(f.id))
-  const rest = area.mass - threads.length - fibers.length
+  const rest = Math.max(0, area.mass - threads.length - fibers.length)
   const sections: Section[] = []
   if (threads.length) sections.push({ title: 'Threads', rows: threads.map(c => threadRow(c, ctx, [stateWord(c), hostOf(c)].filter(Boolean).join(' · '))) })
   if (fibers.length || rest > 0) {
     sections.push({
       title: 'Fibers',
-      rows: fibers.map(f => fiberRow(f, area)),
+      rows: fibers.map(f => fiberRow(f, area.id)),
       ...(rest > 0 ? { more: `and ${plural(rest, fibers.length ? 'more fiber' : 'fiber')} in ${area.name}` } : {}),
     })
   }
   return {
-    badge: 'District',
+    badge: 'Country',
     tone: 'district',
     title: area.name,
     context: [
       ...placeCrumbs(continent),
       { text: plural(area.mass, 'fiber') },
       ...(threads.length ? [{ text: plural(threads.length, 'thread') }] : []),
+      ...citersCrumb(area.citedBy, { id: area.id, title: area.name, isDirectory: true }),
     ],
     slug: area.id,
     actions: [],
@@ -286,7 +437,7 @@ function continentView(continent: PlacedContinent, atlas: AtlasLayout, ctx: Sele
     if (rows.length) sections.push({ title, rows })
   }
   const districts = [...continent.areas].sort((a, b) => b.mass - a.mass)
-  if (districts.length) sections.push({ title: 'Districts', rows: districts.map(districtRow) })
+  if (districts.length) sections.push({ title: 'Countries', rows: districts.map(districtRow) })
   const asking = threads.filter(c => c.state === 'ask').length
   const review = threads.filter(c => c.state === 'review').length
   return {
@@ -298,6 +449,7 @@ function continentView(continent: PlacedContinent, atlas: AtlasLayout, ctx: Sele
       ...(continent.cities ? [{ text: plural(continent.cities, 'thread') }] : []),
       ...(asking ? [{ text: `${asking} asking` }] : []),
       ...(review ? [{ text: `${review} in review` }] : []),
+      ...citersCrumb(continent.citedBy, { id: continent.id, title: continent.name, isDirectory: true }),
     ],
     slug: continent.id,
     actions: [],
@@ -305,17 +457,142 @@ function continentView(continent: PlacedContinent, atlas: AtlasLayout, ctx: Sele
   }
 }
 
-/** A plain fiber, opened from a district's list: its body is read separately. */
+/** A plain fiber selected directly on the map or opened from a region's list. */
+export function plainFiberView(fiber: PlacedPlainFiber, atlas: AtlasLayout): SelectionView {
+  const chain = regionChain(atlas, fiber.regionId || fiber.area)
+  const parentRegion = chain.at(-1)
+  const badge = fiber.isDirectory ? 'Hall' : fiber.isDecision ? 'Decision' : 'Fiber'
+  const citers: Crumb[] = [
+    ...citersCrumb(fiber.citers, { id: fiber.id, title: fiber.name, isDirectory: false, scope: 'fiber' }),
+    ...(fiber.isDirectory && fiber.subtreeCiters > 0 && fiber.subtreeCiters !== fiber.citers
+      ? [
+          {
+            text: `${formatCount(fiber.subtreeCiters)} in region`,
+            citers: { id: fiber.id, title: fiber.name, isDirectory: true },
+          },
+        ]
+      : []),
+  ]
+  return {
+    badge,
+    tone: 'fiber',
+    title: fiber.name,
+    context: [...(fiber.status ? [{ text: fiber.status }] : []), ...chainCrumbs(chain), ...citers],
+    slug: fiber.id,
+    actions: parentRegion
+      ? [
+          {
+            kind: 'back',
+            label: `← ${parentRegion.name}`,
+            target: parentRegion.depth === 0 ? { kind: 'continent', id: parentRegion.id } : { kind: 'district', id: parentRegion.id },
+          },
+        ]
+      : [],
+    sections: [],
+  }
+}
+
+/** A plain fiber opened from a district's list or search: its body is read separately. */
 export function fiberView(fiber: Extract<Target, { kind: 'fiber' }>, atlas: AtlasLayout): SelectionView {
+  const placed = atlas.plainFibers?.find(f => f.id === fiber.id)
+  if (placed) return plainFiberView(placed, atlas)
+  const reg = findRegion(atlas, fiber.district)
+  const chain = reg ? regionChain(atlas, reg.id) : []
   const place = findDistrict(atlas, fiber.district)
+  const itemCiters = place?.area.fiberItems?.find(f => f.id === fiber.id)?.citedBy
   return {
     badge: 'Fiber',
     tone: 'fiber',
     title: fiber.name,
-    context: [...(fiber.status ? [{ text: fiber.status }] : []), ...(place ? placeCrumbs(place.continent, place.area) : [])],
+    context: [
+      ...(fiber.status ? [{ text: fiber.status }] : []),
+      ...(chain.length ? chainCrumbs(chain) : place ? placeCrumbs(place.continent, place.area) : []),
+      ...citersCrumb(itemCiters, { id: fiber.id, title: fiber.name, isDirectory: false, scope: 'fiber' }),
+    ],
     slug: fiber.id,
-    actions: place ? [{ kind: 'back', label: `← ${place.area.name}`, target: { kind: 'district', id: place.area.id } }] : [],
+    actions: reg
+      ? [{ kind: 'back', label: `← ${reg.name}`, target: reg.depth === 0 ? { kind: 'continent', id: reg.id } : { kind: 'district', id: reg.id } }]
+      : place
+        ? [{ kind: 'back', label: `← ${place.area.name}`, target: { kind: 'district', id: place.area.id } }]
+        : [],
     sections: [],
+  }
+}
+
+/** The citers list subview opened when a citation count is clicked. */
+export function citersView(
+  req: CitersRequest,
+  response: CitersResponse | null,
+  error: string | null,
+  atlas: AtlasLayout,
+  ctx: SelectionContext,
+): SelectionView {
+  const cityById = new Map(atlas.fibers.map(c => [c.id, c]))
+  const plainById = new Map((atlas.plainFibers || []).map(f => [f.id, f]))
+
+  const toRow = (item: CiterItem): Row => {
+    const city = cityById.get(item.id)
+    if (city) {
+      const meta = [stateWord(city), hostOf(city), item.count > 1 ? `links ${item.count} fibers` : ''].filter(Boolean).join(' · ')
+      return threadRow(city, ctx, meta)
+    }
+    if (item.isThread && item.uid && item.host) {
+      const meta = [item.state, item.host, item.count > 1 ? `links ${item.count} fibers` : ''].filter(Boolean).join(' · ')
+      return {
+        key: `thread:${item.uid}`,
+        name: item.name || item.id,
+        meta,
+        state: item.state,
+        target: { kind: 'thread', id: item.uid },
+        href: ctx.href({ uid: item.uid, host: item.host }),
+      }
+    }
+    const plain = plainById.get(item.id)
+    const meta = [
+      item.state,
+      item.citers ? plural(item.citers, 'citation') : '',
+      item.count > 1 ? `links ${item.count} fibers` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ')
+    return {
+      key: `fiber:${item.id}`,
+      name: item.name || plain?.name || item.id,
+      meta,
+      target: {
+        kind: 'fiber',
+        id: item.id,
+        name: item.name || plain?.name || item.id,
+        status: item.state || plain?.status,
+        district: plain?.regionId || plain?.area || item.id.split('/').slice(0, 2).join('/'),
+      },
+    }
+  }
+
+  const isDir = response ? response.isDirectory : req.isDirectory
+  const rows = response ? response.citers.map(toRow) : []
+  const sections: Section[] = []
+  if (error) {
+    sections.push({ title: 'Cited by', rows: [], more: error })
+  } else if (!response) {
+    sections.push({ title: 'Cited by', rows: [], more: 'Loading citing fibers…' })
+  } else if (rows.length) {
+    sections.push({ title: 'Cited by', rows })
+  } else {
+    sections.push({ title: 'Cited by', rows: [], more: 'No external fibers cite this yet.' })
+  }
+
+  return {
+    badge: 'Citations',
+    tone: 'citers',
+    title: req.title,
+    context: response ? [{ text: plural(response.total, 'citing fiber') }] : [{ text: 'Loading…' }],
+    summary: isDir
+      ? `External fibers citing anything in ${req.title} (links between its own fibers don't count for the directory).`
+      : `Fibers outside its own lineage citing ${req.title}.`,
+    slug: req.id,
+    actions: [{ kind: 'back', label: `← ${req.title}` }],
+    sections,
   }
 }
 
@@ -325,9 +602,17 @@ export function selectionView(item: PinSelectionItem, atlas: AtlasLayout, ctx: S
     const continent = atlas.continents.find(c => c.id === item.id)
     return continent ? continentView(continent, atlas, ctx) : null
   }
+  if (item.isPlainFiber) {
+    return plainFiberView(item, atlas)
+  }
   if (item.isTile) {
-    const place = item.id ? findDistrict(atlas, item.id) : null
-    return place ? districtView(place.area, place.continent, atlas, ctx) : null
+    if (item.id) {
+      const reg = findRegion(atlas, item.id)
+      if (reg && reg.depth >= 1) return regionView(reg, atlas, ctx)
+      const place = findDistrict(atlas, item.id)
+      if (place) return districtView(place.area, place.continent, atlas, ctx)
+    }
+    return null
   }
   const city = atlas.fibers.find(c => threadKey(c) === threadKey(item))
   return city ? threadView(city, atlas, ctx) : null

@@ -835,4 +835,216 @@ defmodule Shuttle.MapTerrainTest do
       assert Agent.get(counter, & &1) == 3
     end
   end
+
+  describe "tree emission, lineage-excluding citations, and citers/2" do
+    defp rebuild_tree_ids(rows) do
+      rows
+      |> Enum.with_index()
+      |> Enum.reduce(%{}, fn {[parent_idx, seg | _], idx}, acc ->
+        id =
+          cond do
+            parent_idx == -1 -> seg
+            String.starts_with?(seg, "/") -> String.slice(seg, 1..-1//1)
+            true -> Map.fetch!(acc, parent_idx) <> "/" <> seg
+          end
+
+        Map.put(acc, idx, id)
+      end)
+    end
+
+    test "rebuilds exact fiber ids across nested paths, mounts, guild and shoals, excludes lineal links, counts each citer once, and matches citers/2 for fibers and directories",
+         %{tmp_dir: dir} do
+      store = Path.join(dir, "store")
+      felt = Path.join(store, ".felt")
+      File.mkdir_p!(felt)
+
+      # Tree under alpha:
+      # alpha (dir index fiber)
+      #   alpha/dir1 (dir index fiber)
+      #     alpha/dir1/sub (virtual dir - no index .md!)
+      #       alpha/dir1/sub/leaf1
+      #       alpha/dir1/sub/leaf2
+      #   alpha/dir2 (dir index fiber)
+      #     alpha/dir2/ext1
+      #     alpha/dir2/ext2
+      # Plus beta/b1..b5 (another continent), roles/steward (guild), stray/x (shoals).
+      #
+      # Links:
+      # - Lineal links (MUST NOT count):
+      #   alpha -> alpha/dir1, alpha -> alpha/dir1/sub/leaf1
+      #   alpha/dir1 -> alpha, alpha/dir1 -> alpha/dir1/sub/leaf1
+      #   alpha/dir1/sub/leaf1 -> alpha/dir1, alpha/dir1/sub/leaf1 -> alpha
+      # - Internal sibling link inside alpha/dir1/sub:
+      #   alpha/dir1/sub/leaf1 -> alpha/dir1/sub/leaf2
+      #   (Counts for leaf2, MUST NOT count for alpha/dir1/sub, alpha/dir1, or alpha!)
+      # - External multi-target links from alpha/dir2/ext1:
+      #   ext1 -> leaf1 (twice!) and ext1 -> leaf2 and ext1 -> alpha/dir1
+      #   (Counts once for leaf1, once for leaf2, once for dir1 fiber, ONCE for dir1/sub with count=2, ONCE for dir1 dir with count=3, NOT for alpha!)
+      # - External link from beta/b1:
+      #   beta/b1 -> leaf1 and beta/b1 -> alpha/dir2/ext1
+      #   (Counts for leaf1, dir1/sub, dir1, alpha, ext1, dir2!)
+      write_fiber(
+        felt,
+        "alpha",
+        "---\nname: Alpha Root\n---\n[[alpha/dir1]] [[alpha/dir1/sub/leaf1]]\n"
+      )
+
+      write_fiber(
+        felt,
+        "alpha/dir1",
+        "---\nname: Dir One\n---\n[[alpha]] [[alpha/dir1/sub/leaf1]]\n"
+      )
+
+      write_fiber(
+        felt,
+        "alpha/dir1/sub/leaf1",
+        "---\nname: Leaf One\n---\n[[alpha/dir1]] [[alpha]] [[alpha/dir1/sub/leaf2]]\n"
+      )
+
+      write_fiber(felt, "alpha/dir1/sub/leaf2", "---\nname: Leaf Two\n---\nNo links.\n")
+
+      write_fiber(
+        felt,
+        "alpha/dir2",
+        "---\nname: Dir Two\n---\nLinks [[alpha/dir1/sub/leaf2]]\n"
+      )
+
+      write_fiber(
+        felt,
+        "alpha/dir2/ext1",
+        "---\nname: Ext One\n---\n[[alpha/dir1/sub/leaf1]] [[alpha/dir1/sub/leaf1#sec]] [[alpha/dir1/sub/leaf2]] [[alpha/dir1]]\n"
+      )
+
+      write_fiber(felt, "alpha/dir2/ext2", "---\nname: Ext Two\n---\nPlain.\n")
+
+      write_fiber(
+        felt,
+        "beta/b1",
+        "---\nname: Beta One\n---\n[[alpha/dir1/sub/leaf1]] [[alpha/dir2/ext1]]\n"
+      )
+
+      for n <- 2..5 do
+        write_fiber(felt, "beta/b#{n}", "---\nname: Beta #{n}\n---\nRef [[beta/b1]].\n")
+      end
+
+      write_fiber(felt, "roles/steward", "---\nname: Steward\n---\nRef [[alpha/dir1/sub/leaf1]].\n")
+      write_fiber(felt, "stray/x", "---\nname: Stray X\n---\n")
+
+      rows = [
+        fiber_row("alpha"),
+        fiber_row("alpha/dir1"),
+        fiber_row("alpha/dir1/sub/leaf1", %{"tags" => ["decision"]}),
+        fiber_row("alpha/dir1/sub/leaf2"),
+        fiber_row("alpha/dir2"),
+        fiber_row("alpha/dir2/ext1", %{
+          "status" => "active",
+          "shuttle" => %{"host" => "host-a", "kind" => "oneshot"}
+        }),
+        fiber_row("alpha/dir2/ext2"),
+        fiber_row("beta/b1", %{
+          "status" => "active",
+          "shuttle" => %{"host" => "host-b", "kind" => "oneshot"}
+        }),
+        fiber_row("beta/b2"),
+        fiber_row("beta/b3"),
+        fiber_row("beta/b4"),
+        fiber_row("beta/b5"),
+        fiber_row("roles/steward"),
+        fiber_row("stray/x")
+      ]
+
+      Env.put_app_env(:map_terrain_rows, %{store => rows})
+
+      assert {:ok, terrain, index} =
+               MapTerrain.build_with_index(
+                 stores: [store],
+                 runner: CountingRunner,
+                 composite: {%{}, %{}},
+                 map_config: %{merge: %{}, display: %{}, seas: %{}, pins: %{}}
+               )
+
+      tree = terrain["tree"]
+      id_by_idx = rebuild_tree_ids(tree)
+      row_by_id = Map.new(Enum.with_index(tree), fn {row, idx} -> {id_by_idx[idx], row} end)
+
+      # Every input fiber id (plus virtual intermediate dir alpha/dir1/sub and virtual continents guild/shoals) is rebuilt exactly.
+      for r <- rows do
+        assert Map.has_key?(row_by_id, r["id"]), "missing #{r["id"]} in rebuilt tree"
+      end
+
+      assert Map.has_key?(row_by_id, "alpha/dir1/sub")
+      assert Map.has_key?(row_by_id, "guild")
+      assert Map.has_key?(row_by_id, "shoals")
+
+      # Virtual dir has is_fiber=0, is_directory=8
+      sub_row = row_by_id["alpha/dir1/sub"]
+      assert Enum.at(sub_row, 6) == 8
+      assert length(sub_row) == 10
+
+      # leaf1: cited by ext1 (once despite duplicate link), beta/b1, roles/steward = 3. Lineal links from alpha & alpha/dir1 excluded.
+      leaf1_row = row_by_id["alpha/dir1/sub/leaf1"]
+      assert Enum.at(leaf1_row, 4) == 3
+      assert {:ok, leaf1_citers} = MapTerrain.citers("alpha/dir1/sub/leaf1", index: index)
+      assert leaf1_citers["isDirectory"] == false
+      assert leaf1_citers["total"] == 3
+      assert length(leaf1_citers["citers"]) == 3
+      assert Enum.map(leaf1_citers["citers"], & &1["id"]) |> Enum.sort() == [
+               "alpha/dir2/ext1",
+               "beta/b1",
+               "roles/steward"
+             ]
+
+      # Sorted by citer's own citers desc: beta/b1 has 4 own citers (b2..b5), ext1 has 1 (beta/b1), steward has 0
+      assert Enum.map(leaf1_citers["citers"], & &1["id"]) == [
+               "beta/b1",
+               "alpha/dir2/ext1",
+               "roles/steward"
+             ]
+
+      # leaf2: cited by leaf1 (sibling, non-lineal!), alpha/dir2, alpha/dir2/ext1 = 3.
+      assert Enum.at(row_by_id["alpha/dir1/sub/leaf2"], 4) == 3
+      assert {:ok, leaf2_citers} = MapTerrain.citers("alpha/dir1/sub/leaf2", index: index)
+      assert leaf2_citers["total"] == 3
+
+      # Directory alpha/dir1/sub: external citers are ext1 (count=2: leaf1+leaf2), alpha/dir2 (count=1: leaf2),
+      # beta/b1 (count=1: leaf1), roles/steward (count=1: leaf1) = 4. leaf1->leaf2 internal link excluded!
+      assert Enum.at(sub_row, 9) == 4
+      assert {:ok, sub_citers} = MapTerrain.citers("alpha/dir1/sub", index: index)
+      assert sub_citers["isDirectory"] == true
+      assert sub_citers["total"] == 4
+      assert length(sub_citers["citers"]) == 4
+      ext1_entry = Enum.find(sub_citers["citers"], &(&1["id"] == "alpha/dir2/ext1"))
+      assert ext1_entry["count"] == 2
+      assert ext1_entry["host"] == "host-a"
+      assert ext1_entry["isThread"] == true
+
+      # Directory alpha/dir1: own fiber citers = 1 (ext1 only; alpha & leaf1 are lineal).
+      # Subtree citers = 4 (ext1 with count=3, alpha/dir2 count=1, beta/b1 count=1, roles/steward count=1).
+      dir1_row = row_by_id["alpha/dir1"]
+      assert Enum.at(dir1_row, 4) == 1
+      assert Enum.at(dir1_row, 9) == 4
+      area_dir1 = Enum.find(terrain["areas"], &(&1["id"] == "alpha/dir1"))
+      assert area_dir1["citedBy"] == 4
+
+      assert {:ok, dir1_citers} = MapTerrain.citers("alpha/dir1", index: index)
+      assert dir1_citers["total"] == 4
+      assert Enum.find(dir1_citers["citers"], &(&1["id"] == "alpha/dir2/ext1"))["count"] == 3
+
+      # scope: "fiber" on directory index fiber matches its own fiber count (1)
+      assert {:ok, dir1_fiber_citers} = MapTerrain.citers("alpha/dir1", index: index, scope: "fiber")
+      assert dir1_fiber_citers["isDirectory"] == false
+      assert dir1_fiber_citers["total"] == 1
+      assert Enum.map(dir1_fiber_citers["citers"], & &1["id"]) == ["alpha/dir2/ext1"]
+
+      # Continent alpha: external citers = beta/b1 (count=2) and roles/steward (count=1) = 2.
+      cont_alpha = Enum.find(terrain["continents"], &(&1["id"] == "alpha"))
+      assert cont_alpha["citedBy"] == 2
+      assert {:ok, alpha_citers} = MapTerrain.citers("alpha", index: index)
+      assert alpha_citers["total"] == 2
+      assert length(alpha_citers["citers"]) == 2
+
+      # Missing id returns :not_found
+      assert {:error, :not_found} = MapTerrain.citers("no/such/fiber", index: index)
+    end
+  end
 end

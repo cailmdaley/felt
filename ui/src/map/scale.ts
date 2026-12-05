@@ -35,6 +35,10 @@ export const FOOTPRINT = {
   village: 0.44,
   ruin: 0.4,
   observatory: 0.44,
+  homestead: 0.36,
+  hall: 0.56,
+  field: 0.34,
+  stone: 0.24,
 } as const
 
 /** The glow under a working forge or citadel, and under an asking lighthouse (squares). */

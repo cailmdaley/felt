@@ -2,7 +2,7 @@
 // continents, ranked by how well the query matches each one's name, with the
 // match's place in words.
 
-import { districtOf, formatCount, stateWord, threadKey, type Target } from './selection.js'
+import { districtOf, formatCount, regionChain, stateWord, threadKey, type Target } from './selection.js'
 import type { AtlasLayout } from './types.js'
 
 export interface SearchResult {
@@ -99,14 +99,16 @@ export function searchAtlas(atlas: AtlasLayout, q: string, limit = 9): SearchMat
     })
   }
 
+  const seenRegionIds = new Set<string>()
   for (const c of atlas.continents) {
     for (const area of c.areas) {
       // A continent's own area is the continent, found as one; the fibers in it are still found.
       const score = area.id === c.id ? 0 : scoreSearch(q, area.name, [area.id])
       if (score) {
+        seenRegionIds.add(area.id)
         match.areaIds.add(area.id)
         match.activeContIds.add(c.id)
-        all.push({ key: `district:${area.id}`, title: area.name, meta: `${c.name} · ${plural(area.mass, 'fiber')}`, badge: 'District', tone: 'district', score, target: { kind: 'district', id: area.id } })
+        all.push({ key: `district:${area.id}`, title: area.name, meta: `${c.name} · ${plural(area.mass, 'fiber')}`, badge: 'Country', tone: 'district', score, target: { kind: 'district', id: area.id } })
       }
       for (const item of area.fiberItems || []) {
         if (threadIds.has(item.id)) continue
@@ -125,6 +127,43 @@ export function searchAtlas(atlas: AtlasLayout, q: string, limit = 9): SearchMat
         })
       }
     }
+  }
+
+  for (const reg of atlas.regions || []) {
+    if (reg.depth < 2 || seenRegionIds.has(reg.id)) continue
+    const score = scoreSearch(q, reg.name, [reg.id])
+    if (!score) continue
+    match.areaIds.add(reg.id)
+    match.activeContIds.add(reg.continent)
+    const chain = regionChain(atlas, reg.parentId ?? undefined).map(r => r.name).join(' › ')
+    all.push({
+      key: `district:${reg.id}`,
+      title: reg.name,
+      meta: [chain, plural(reg.mass, 'fiber')].filter(Boolean).join(' · '),
+      badge: reg.depth === 2 ? 'County' : 'Estate',
+      tone: 'district',
+      score,
+      target: { kind: 'district', id: reg.id },
+    })
+  }
+
+  const contNames = new Map(atlas.continents.map(c => [c.id, c.name]))
+  for (const pf of atlas.plainFibers || []) {
+    if (threadIds.has(pf.id)) continue
+    const fs = scoreSearch(q, pf.name || '', [pf.id])
+    if (!fs) continue
+    match.areaIds.add(pf.regionId || pf.area)
+    match.activeContIds.add(pf.continent)
+    const where = regionChain(atlas, pf.regionId || pf.area).map(r => r.name).join(' › ') || contNames.get(pf.continent) || ''
+    all.push({
+      key: `fiber:${pf.id}`,
+      title: pf.name || pf.id,
+      meta: [pf.isDirectory ? 'Hall' : 'Fiber', where].filter(Boolean).join(' · '),
+      badge: pf.isDirectory ? 'Hall' : 'Fiber',
+      tone: 'fiber',
+      score: fs - 1,
+      target: { kind: 'fiber', id: pf.id, name: pf.name || pf.id, status: pf.status, district: pf.regionId || pf.area },
+    })
   }
 
   const seen = new Set<string>()

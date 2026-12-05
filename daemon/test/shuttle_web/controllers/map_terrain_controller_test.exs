@@ -32,7 +32,8 @@ defmodule ShuttleWeb.MapTerrainControllerTest do
     for n <- 1..5 do
       path = Path.join([felt, "atlas/n#{n}", "n#{n}.md"])
       File.mkdir_p!(Path.dirname(path))
-      File.write!(path, "---\nname: Node #{n}\n---\nhello")
+      body = if n >= 2, do: "see [[atlas/n1]]", else: "hello"
+      File.write!(path, "---\nname: Node #{n}\n---\n#{body}")
     end
 
     rows =
@@ -80,6 +81,8 @@ defmodule ShuttleWeb.MapTerrainControllerTest do
     assert is_list(body["areas"])
     assert is_list(body["areaLinks"])
     assert is_list(body["domainLinks"])
+    assert is_list(body["tree"])
+    assert is_list(body["treeLinks"])
     assert [%{"id" => "atlas/n1", "continent" => "atlas", "origin" => "test-host"}] = body["cities"]
     assert Agent.get(counter, & &1) == 1
 
@@ -87,6 +90,27 @@ defmodule ShuttleWeb.MapTerrainControllerTest do
     conn2 = get(api_conn(), "/api/v1/map/terrain?refresh=1")
     assert conn2.status == 200
     assert Agent.get(counter, & &1) == 1
+  end
+
+  test "GET /api/v1/map/citers returns citing fibers and 400 or 404 on invalid or unknown id" do
+    bad = get(api_conn(), "/api/v1/map/citers")
+    assert bad.status == 400
+
+    missing = get(api_conn(), "/api/v1/map/citers?id=atlas/does-not-exist")
+    assert missing.status == 404
+
+    ok = get(api_conn(), "/api/v1/map/citers?id=atlas/n1")
+    assert ok.status == 200
+    payload = Jason.decode!(ok.resp_body)
+    assert payload["id"] == "atlas/n1"
+    assert payload["total"] == 4
+    assert length(payload["citers"]) == 4
+    assert Enum.map(payload["citers"], & &1["id"]) |> Enum.sort() == [
+             "atlas/n2",
+             "atlas/n3",
+             "atlas/n4",
+             "atlas/n5"
+           ]
   end
 
   test "GET /api/v1/map/terrain returns 503 when every configured store fails" do

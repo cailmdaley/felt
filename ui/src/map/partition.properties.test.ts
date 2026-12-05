@@ -750,10 +750,12 @@ describe('stability promises per kind of edit (measured on worst single region)'
         maxD1Disps.push(m.maxD1CentroidSteps)
         worstOverlaps.push(m.worstOverlapD1)
 
-        // Worst single country (not just p95) stays put.
+        // Worst single country (not just p95) stays put; deeper regions stay bounded too.
         expect(m.depth1Churn).toBeLessThan(0.08)
+        expect(m.deepestChurn).toBeLessThan(0.14)
         expect(m.maxD1CentroidSteps).toBeLessThan(2.5)
         expect(m.worstOverlapD1).toBeGreaterThanOrEqual(0.75)
+        expect(m.worstOverlapAll).toBeGreaterThanOrEqual(0.6)
         expect(m.vanishedCount).toBe(0)
       }),
       { seed: 20261209, numRuns: 16 },

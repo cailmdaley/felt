@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { mapTerrainFixture } from '../../harness/map-fixtures.js'
+import { loomFixture } from '../../scripts/map-fixture-gen.js'
 import { layout } from './layout.js'
-import { fiberView, selectionView, type SelectionContext, type SelectionView } from './selection.js'
+import { citersView, fiberView, plainFiberView, selectionView, type SelectionContext, type SelectionView } from './selection.js'
 import type { ContinentSelection, PinSelectionItem, TileOwner } from './types.js'
 
 const atlas = layout(mapTerrainFixture())
@@ -37,12 +38,13 @@ describe('every list the map shows', () => {
     }
   })
 
-  it('a district lists its threads, then its plain fibers, and says how many more it holds as text, not a row', () => {
+  it('a country lists its threads, then its plain fibers, makes its citation count clickable, and says how many more it holds as text', () => {
     const catalog = districts().find(d => d.id === 'meridian/catalog')!
     const view = selectionView(catalog, atlas, ctx)!
     expect(view.title).toBe('Catalog')
-    expect(view.context.map(c => c.text)).toStrictEqual(['Meridian', '190 fibers', '6 threads'])
+    expect(view.context.map(c => c.text)).toStrictEqual(['Meridian', '190 fibers', '6 threads', '520 citations'])
     expect(view.context[0].target).toStrictEqual({ kind: 'continent', id: 'meridian' })
+    expect(view.context[3].citers).toStrictEqual({ id: 'meridian/catalog', title: 'Catalog', isDirectory: true })
     const [threads, fibers] = view.sections
     expect(threads.title).toBe('Threads')
     expect(threads.rows.map(r => r.name)).toContain('Survey mask audit')
@@ -51,16 +53,18 @@ describe('every list the map shows', () => {
     expect(fibers.more).toBe('and 181 more fibers in Catalog')
   })
 
-  it('a plain fiber opened from a district goes back to it', () => {
+  it('a plain fiber opened from a country goes back to it and links its citation count', () => {
     const view = fiberView({ kind: 'fiber', id: 'meridian/catalog/reading', name: 'Catalog reading list', status: 'open', district: 'meridian/catalog' }, atlas)
     expect(view.actions).toStrictEqual([{ kind: 'back', label: '← Catalog', target: { kind: 'district', id: 'meridian/catalog' } }])
-    expect(view.context.map(c => c.text)).toStrictEqual(['open', 'Meridian', 'Catalog'])
+    expect(view.context.map(c => c.text)).toStrictEqual(['open', 'Meridian', 'Catalog', '6 citations'])
+    expect(view.context[3].citers).toStrictEqual({ id: 'meridian/catalog/reading', title: 'Catalog reading list', isDirectory: false, scope: 'fiber' })
   })
 
-  it('a continent lists its threads by what they need, then its districts; Shoals, with no threads, lists its districts', () => {
+  it('a continent lists its threads by what they need, then its countries; Shoals, with no threads, lists its countries', () => {
     const solstice = selectionView(continents().find(c => c.id === 'solstice')!, atlas, ctx)!
-    expect(solstice.sections.map(s => s.title)).toStrictEqual(['Asking', 'In review', 'Working', 'Resting', 'Districts'])
-    expect(solstice.context.map(c => c.text)).toStrictEqual(['430 fibers', '15 threads', '1 asking', '9 in review'])
+    expect(solstice.sections.map(s => s.title)).toStrictEqual(['Asking', 'In review', 'Working', 'Resting', 'Countries'])
+    expect(solstice.context.map(c => c.text)).toStrictEqual(['430 fibers', '15 threads', '1 asking', '9 in review', '980 citations'])
+    expect(solstice.context[4].citers).toStrictEqual({ id: 'solstice', title: 'Solstice', isDirectory: true })
     const shoals = selectionView(continents().find(c => c.id === 'shoals')!, atlas, ctx)!
     expect(shoals.sections.flatMap(s => s.rows).length).toBeGreaterThan(0)
   })
@@ -70,7 +74,8 @@ describe('every list the map shows', () => {
     const view = selectionView(audit, atlas, ctx)!
     expect(view.actions.map(a => a.label)).toStrictEqual(['Discard', 'Temper', 'Open thread ›'])
     expect(view.actions.at(-1)!.primary).toBe(true)
-    expect(view.context.map(c => c.text)).toStrictEqual(['umber', 'Meridian', 'Catalog'])
+    expect(view.context.map(c => c.text)).toStrictEqual(['umber', 'Meridian', 'Catalog', '4 citations'])
+    expect(view.context[3].citers).toStrictEqual({ id: audit.id, title: audit.name, isDirectory: false, scope: 'fiber' })
     expect(view.summary).toMatch(/ready for a human verdict/)
     expect(view.slug).toBe('meridian/catalog/mask-audit')
     expect(selectionView(audit, atlas, { ...ctx, inRex: true })!.actions.at(-1)!.label).toBe('Show in Rex ›')
@@ -115,5 +120,61 @@ describe('every list the map shows', () => {
     const view = selectionView(placed, withoutRootArea, ctx)!
     expect(view.context.map(c => c.text)).toStrictEqual(['umber', 'Meridian'])
     expect(view.context[1].target).toStrictEqual({ kind: 'continent', id: 'meridian' })
+  })
+
+  it('deep regions (counties and estates) and plain fibers show full ancestor crumbs and openable citers lists', () => {
+    const loomAtlas = layout(loomFixture())
+    const county = loomAtlas.regions.find(r => r.depth === 2 && r.subtreeCiters > 0)!
+    expect(county).toBeDefined()
+    const countyView = selectionView(
+      {
+        isTile: true,
+        id: county.id,
+        continent: county.continent,
+        continentName: county.continent,
+        areaName: county.name,
+        mass: county.mass,
+        cities: county.cities,
+        citedBy: county.subtreeCiters,
+        shared: false,
+      },
+      loomAtlas,
+      ctx,
+    )!
+    expect(countyView.badge).toBe('County')
+    expect(countyView.context[0].target).toStrictEqual({ kind: 'continent', id: county.continent })
+    expect(countyView.context[1].target).toStrictEqual({ kind: 'district', id: county.parentId! })
+    const citerCrumb = countyView.context.find(c => c.citers)
+    expect(citerCrumb?.citers).toStrictEqual({ id: county.id, title: county.name, isDirectory: true })
+
+    const plain = loomAtlas.plainFibers.find(f => f.citers > 0 && !f.isDirectory)!
+    expect(plain).toBeDefined()
+    const pView = plainFiberView(plain, loomAtlas)
+    expect(pView.title).toBe(plain.name)
+    expect(pView.context.some(c => c.citers?.id === plain.id && c.citers.scope === 'fiber')).toBe(true)
+
+    const thread = loomAtlas.fibers[0]
+    const otherPlain = loomAtlas.plainFibers.find(f => f.id !== plain.id)!
+    const cView = citersView(
+      { id: county.id, title: county.name, isDirectory: true },
+      {
+        id: county.id,
+        isDirectory: true,
+        total: 2,
+        citers: [
+          { id: thread.id, name: thread.name, uid: thread.uid || '', host: thread.host || '', state: thread.state, isThread: true, citers: 3, count: 2 },
+          { id: otherPlain.id, name: otherPlain.name, uid: otherPlain.uid, host: '', state: otherPlain.status, isThread: false, citers: 1, count: 1 },
+        ],
+      },
+      null,
+      loomAtlas,
+      ctx,
+    )
+    expect(cView.badge).toBe('Citations')
+    expect(cView.summary).toMatch(/links between its own fibers don't count/)
+    expect(cView.sections[0].rows).toHaveLength(2)
+    expect(cView.sections[0].rows[0].href).toMatch(/[?&]from=map/)
+    expect(cView.sections[0].rows[0].meta).toMatch(/links 2 fibers/)
+    expect(cView.sections[0].rows[1].target.kind).toBe('fiber')
   })
 })

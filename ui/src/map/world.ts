@@ -4,11 +4,13 @@
 import {
   buildCountryside,
   buildHarborPier,
+  buildPlainFiberStructure,
   buildRiparianFlora,
   buildRiverBridge,
   buildSailboatsForLane,
   clearance,
   footingReach,
+  plainFiberForm,
   settle,
 } from './assets.js'
 import { Batcher } from './batches.js'
@@ -19,8 +21,8 @@ import { buildAlpineConiferBelts, computeMountainField } from './mountains.js'
 import { FOOTPRINT, PROP } from './scale.js'
 import {
   SEA_Y,
-  countryBorderVerts,
   hexBorderVerts,
+  regionBorderVerts,
   riverWaterArrays,
   terrainArrays,
   type RiverWaterArrays,
@@ -73,8 +75,17 @@ export interface WorldData {
   rivers: SampledRiverPath[]
   terrain: TerrainArrays
   riverWater: RiverWaterArrays
-  /** Draped segment pairs: L1, L2 and L3 hex seams, and country borders. */
-  borders: { l0: Float32Array; l1: Float32Array; l2: Float32Array; country: Float32Array }
+  /** Draped segment pairs: L1, L2 and L3 hex seams, and country/county/estate borders. */
+  borders: {
+    l0: Float32Array
+    l1: Float32Array
+    l2: Float32Array
+    country: Float32Array
+    county: Float32Array
+    estate: Float32Array
+  }
+  /** Plain-fiber building roof heights by fiber id, for screen-space picking and labels. */
+  plainRoofs: Map<string, number>
   /** Countryside, isthmus roads and bridges, harbours and boats. */
   batches: Map<string, BatchGroup>
   roads: RoadStamp[]
@@ -148,16 +159,36 @@ export function computeWorld({ bundle, heightMode, params }: WorldInput, store: 
   const rivers = solves.flatMap(s => s.rivers)
   const sampler = makeTerrainSampler(patches, rivers, tileMap)
 
-  const l3OwnerAt = new Map(atlas.level3.map(m => [key(m), m.area]))
+  const l3RegionAt = new Map(atlas.level3.map(m => [key(m), m.region ?? m.area]))
+  const l3CountryAt = new Map(atlas.level3.map(m => [key(m), m.area]))
   for (const n of atlas.fibers) {
-    const owner = l3OwnerAt.get(key(unworld(n, RADIUS * 0.5)))
-    const inCountry =
-      owner !== undefined ? (px: number, pz: number) => l3OwnerAt.get(key(unworld({ x: px, z: pz }, RADIUS * 0.5))) === owner : undefined
-    const at = settle(sampler, n.x, n.z, inCountry)
+    const k3 = key(unworld(n, RADIUS * 0.5))
+    const region = l3RegionAt.get(k3)
+    const country = l3CountryAt.get(k3)
+    const inOwn =
+      region !== undefined
+        ? (px: number, pz: number) => l3RegionAt.get(key(unworld({ x: px, z: pz }, RADIUS * 0.5))) === region
+        : country !== undefined
+          ? (px: number, pz: number) => l3CountryAt.get(key(unworld({ x: px, z: pz }, RADIUS * 0.5))) === country
+          : undefined
+    const at = settle(sampler, n.x, n.z, inOwn)
     if (at.x !== n.x || at.z !== n.z) {
       const abs = unworld(at)
       const cont = contMap.get(n.continent)
       Object.assign(n, at, abs, cont ? { local: { q: abs.q - cont.fq, r: abs.r - cont.fr } } : {})
+    }
+  }
+  for (const f of atlas.plainFibers) {
+    const k3 = key(unworld(f, RADIUS * 0.5))
+    const region = l3RegionAt.get(k3)
+    const inOwn =
+      region !== undefined
+        ? (px: number, pz: number) => l3RegionAt.get(key(unworld({ x: px, z: pz }, RADIUS * 0.5))) === region
+        : undefined
+    const at = settle(sampler, f.x, f.z, inOwn)
+    if (at.x !== f.x || at.z !== f.z) {
+      const abs = unworld(at)
+      Object.assign(f, at, abs)
     }
   }
   const heights = new Map(atlas.tiles.map(t => [key(t), sampler.sampleHeight(t.x, t.z)]))
@@ -204,11 +235,14 @@ export function computeWorld({ bundle, heightMode, params }: WorldInput, store: 
     },
     contMap,
   })
+  const regionBorders = regionBorderVerts(atlas.level3, RADIUS * 0.5, sampler)
   const borders = {
     l0: hexBorderVerts(atlas.level1, RADIUS * 2, p => world(nest(p)), sampler),
     l1: hexBorderVerts(atlas.level2, RADIUS, p => world(p), sampler),
     l2: hexBorderVerts(atlas.level3, RADIUS * 0.5, p => world(p, RADIUS * 0.5), sampler),
-    country: countryBorderVerts(atlas.level3, RADIUS * 0.5, sampler),
+    country: regionBorders.country,
+    county: regionBorders.county,
+    estate: regionBorders.estate,
   }
 
   const batcher = new Batcher(id => biomeOf(id, contMap))
@@ -235,11 +269,23 @@ export function computeWorld({ bundle, heightMode, params }: WorldInput, store: 
     isNearMountain: t => DIRECTIONS.some(([dq, dr]) => mountainField.l2.has(`${t.q + dq},${t.r + dr}`)),
   }
 
-  // Ground any of a thread's buildings could stand on, and its observatory's, so the countryside keeps clear of it whatever the thread's state
+  // Ground any of a thread's or plain fiber's buildings could stand on, so countryside keeps clear of them.
   const taken: Array<WorldXZ & { r: number }> = []
   for (const n of atlas.fibers) {
     taken.push({ x: n.x, z: n.z, r: footingReach(PROP, FOOTPRINT.citadel) * PROP })
     if (n.hasTapestry) taken.push({ ...observatoryAt(n), r: footingReach(PROP, FOOTPRINT.observatory) * PROP })
+  }
+  const plainRoofs = new Map<string, number>()
+  for (const f of atlas.plainFibers) {
+    const form = plainFiberForm(f)
+    if (form !== 'field') {
+      taken.push({ x: f.x, z: f.z, r: footingReach(PROP, FOOTPRINT[form]) * PROP })
+    }
+    plainRoofs.set(f.id, buildPlainFiberStructure(ctx, f))
+  }
+  // Plain-fiber batches are picked in screen space (not via 3D raycasting).
+  for (const batch of batcher.batches.values()) {
+    if (batch.tier === 'r_in' || batch.tier === 'l2_only') batch.pickable = false
   }
   const blocked = clearance(taken)
   buildAlpineConiferBelts(ctx, mountainField, l2OwnerFor, blocked, 'l12')
@@ -393,6 +439,7 @@ export function computeWorld({ bundle, heightMode, params }: WorldInput, store: 
     terrain,
     riverWater: riverWaterArrays(sampler),
     borders,
+    plainRoofs,
     ...seaLanes(atlas, contMap, ctx),
     batches: batcher.batches,
     roads,

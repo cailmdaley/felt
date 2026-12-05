@@ -455,6 +455,40 @@ html.map-page body {
   --country-ink: #6b4b12;
 }
 
+.pg-map .area-label.county {
+  font-size: var(--type-note);
+  font-style: italic;
+  font-weight: 500;
+  font-variant-caps: normal;
+  opacity: 0.88;
+}
+
+.pg-map .area-label.estate {
+  font-size: var(--type-meta);
+  font-weight: 500;
+  font-variant-caps: normal;
+  opacity: 0.78;
+}
+
+.pg-map .node-label.plain-fiber {
+  font-size: 11px;
+  font-weight: 500;
+  color: color-mix(in srgb, var(--map-ink) 86%, transparent);
+}
+
+.pg-map .node-label.plain-fiber .nl-dot {
+  width: 4px;
+  height: 4px;
+  background: color-mix(in srgb, var(--map-muted) 75%, transparent);
+}
+
+.pg-map .node-label.plain-fiber.hall .nl-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 1px;
+  background: var(--map-gold);
+}
+
 /* A thread's name is lettered on the map, not carded over it: small ink on a soft halo, so buildings show through. */
 .pg-map .node-label {
   --country-halo: #f4efdc;
@@ -657,6 +691,29 @@ html.map-page body {
 }
 
 .pg-map .rd-place:hover {
+  color: var(--map-gold);
+}
+
+.pg-map .rd-citers-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--map-gold) 45%, var(--map-line));
+  background: color-mix(in srgb, var(--map-gold) 12%, transparent);
+  color: var(--map-ink);
+  font: 600 var(--type-meta)/var(--leading-solid) var(--font-mono);
+  cursor: pointer;
+}
+
+.pg-map .rd-citers-btn:hover {
+  background: color-mix(in srgb, var(--map-gold) 24%, transparent);
+  border-color: var(--map-gold);
+}
+
+.pg-map .rd-badge.citers {
+  background: color-mix(in srgb, var(--map-gold) 22%, transparent);
   color: var(--map-gold);
 }
 
@@ -1099,7 +1156,7 @@ html.map-page body {
 
 .pg-map .map-crumb.here {
   font-weight: 600;
-  flex-shrink: 0;
+  flex-shrink: 1;
 }
 
 .pg-map .map-crumb.world {
@@ -1591,6 +1648,24 @@ html.map-page body {
 @media (max-width: 479px) {
   .pg-map .map-search-word,
   .pg-map .map-crumb.world:not(.here) .map-crumb-text {
+    display: none;
+  }
+
+  .pg-map .map-crumb {
+    padding: 0 6px;
+  }
+
+  .pg-map .map-crumb:not(.world):not(.here) {
+    min-width: 34px;
+  }
+
+  .pg-map .map-crumb.here {
+    max-width: 60%;
+  }
+
+  /* When a deep selection has 4+ crumbs on a phone, keep World, parent, and active target legible. */
+  .pg-map .map-crumbs:has(.map-crumb:nth-of-type(4)) > .map-crumb:not(.world):not(:nth-last-child(3)):not(.here),
+  .pg-map .map-crumbs:has(.map-crumb:nth-of-type(4)) > .map-crumb:not(.world):not(:nth-last-child(3)):not(.here) + .map-crumb-sep {
     display: none;
   }
 }
