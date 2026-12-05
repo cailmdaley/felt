@@ -1276,7 +1276,7 @@ export function layout(
       land.set(key(abs), tile)
 
       for (const [idx, m] of children(s).entries()) {
-        const owner = ownerOf3.get(key(m))
+        const owner = ownerOf3.get(key(m)) ?? (tile.isthmus ? c.id : undefined)
         if (owner === undefined) continue
         const am = stats.get(owner)!
         const mAbs = add(nest(F), m)

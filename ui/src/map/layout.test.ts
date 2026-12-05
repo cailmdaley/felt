@@ -372,8 +372,13 @@ describe('countries: every depth-1 directory owns its land', () => {
 
   it('omits a phantom 1-cell seat when children cover the continent and keeps crowded buildings from stacking', () => {
     const syn = layout(syntheticBundle())
-    expect(syn.level3.filter(m => m.continent === 'harbor' && m.area === 'harbor')).toHaveLength(0)
-    expect(syn.level3.filter(m => m.continent === 'guild' && m.area === 'guild')).toHaveLength(0)
+    const isthmusTiles = new Set(syn.tiles.filter(t => t.isthmus).map(t => key(t)))
+    expect(isthmusTiles.size).toBeGreaterThan(0)
+    for (const tk of isthmusTiles) {
+      expect(syn.level3.filter(m => m.parentTile === tk)).toHaveLength(4)
+    }
+    expect(syn.level3.filter(m => m.continent === 'harbor' && m.area === 'harbor' && !isthmusTiles.has(m.parentTile))).toHaveLength(0)
+    expect(syn.level3.filter(m => m.continent === 'guild' && m.area === 'guild' && !isthmusTiles.has(m.parentTile))).toHaveLength(0)
 
     const crowded: TerrainBundle = {
       continents: [{ id: 'solo', name: 'Solo', kind: 'project', total: 60, cities: 8 }],
