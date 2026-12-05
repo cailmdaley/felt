@@ -1,4 +1,6 @@
 import * as THREE from 'three'
+import type { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js'
+import type { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js'
 import { localHour } from '../sdk/civilDay.js'
 import { daemonErrorMessage, daemonFetch, getDaemonJson, isDaemonBooting, postDaemonJson, responseError } from '../board/daemonApi.js'
 import { ARCHIVE_FEED, LIVE_FEED } from '../board/archive.js'
@@ -137,7 +139,7 @@ import { renderMarkdown } from '../board/utils.js'
 import { searchAtlas, type SearchResult } from '../map/search.js'
 import { fiberView, findDistrict, formatCount, selectionView, stateWord, threadKey, threadsIn, type Target } from '../map/selection.js'
 import { renderHeader, renderSections, type SelectionHandlers } from '../map/selectionDom.js'
-import { hashUid } from '../map/partition.js'
+import { COUNTRY_TINTS, countryTints } from '../map/country.js'
 import { openFiber } from './openFiber.js'
 import { fiberHref, type PageRoute } from './route.js'
 
@@ -148,18 +150,20 @@ const VIEW_KEY = 'fleet-map:view'
 const TOWN_UPP = 0.014
 /** How long a first press on Discard waits for the second. */
 const DISCARD_ARMED_MS = 4000
-/** Batches that lie on the ground or drift above it: they cast no shadow and raise no roof. */
 /** A country is named from this many CSS px across until it spans the view. */
 const COUNTRY_NAMED = 120
+/** The letter spacing of a country's name, in CSS px: its least, and its most when its land is wide. */
+const COUNTRY_SPREAD = [4, 10] as const
 /** The line drawn between two countries. */
-const COUNTRY_BORDER = { color: '#2a1d12', night: '#e8d6b0', opacity: 0.6, width: 0.045 }
-
-/** A country's shift of its land's hue, saturation and lightness, hashed from its uid. */
-function countryTint(uid: string): readonly [number, number, number] {
-  return [(hashUid(`tint-h:${uid}`) - 0.5) * 0.12, (hashUid(`tint-s:${uid}`) - 0.5) * 0.3, (hashUid(`tint-l:${uid}`) - 0.5) * 0.12]
+const COUNTRY_BORDER = { color: '#4a3624', night: '#d9c69c' }
+/** A country border's width in CSS px: 1.5 at continent zoom, thickening as the land comes closer. */
+function countryBorderWidth(upp: number): number {
+  return Math.min(2.75, Math.max(1.5, 1.5 * (0.09 / upp) ** 0.35))
 }
+
 /** The longest orchestration road drawn, in L2 tiles. */
 const ROAD_MAX_TILES = 4
+/** Batches that lie on the ground or drift above it: they cast no shadow and raise no roof. */
 const FLAT_ROLES = ['shallow', 'foam', 'road', 'river', 'smoke', 'lane', 'ao']
 /** Foliage and trunks: a tree in a building's garden is not its roof. */
 const TREE_ROLES = ['leaf', 'spruce', 'valley', 'canopyLight', 'meadow']
@@ -696,7 +700,8 @@ export class MapPage {
   private instances: THREE.InstancedMesh[] = []
   private terrainMeshes: ErodedTerrainResult[] = []
   private riverWater: RiverWaterResult | null = null
-  private borderLines: Array<THREE.LineSegments | THREE.Mesh> = []
+  private borderLines: Array<THREE.LineSegments | LineSegments2> = []
+  private countryBorders: LineSegments2 | null = null
   private seaLaneLines: THREE.Mesh[] = []
   private smokes: SmokeEntry[] = []
   private boats: BoatEntry[] = []
@@ -2157,6 +2162,7 @@ export class MapPage {
     this.terrainMeshes = []
     this.riverWater = null
     this.borderLines = []
+    this.countryBorders = null
     this.seaLaneLines = []
     this.smokes = []
     this.boats = []
@@ -2248,7 +2254,7 @@ export class MapPage {
     }
     const l2OwnerFor = (t: FineTile): TileOwner => landOwner(t.area, t.continent, 2)
     const l3OwnerFor = (m: MicroHex): TileOwner => landOwner(m.area, m.continent, 3)
-    const countryById = new Map(atlas.continents.flatMap(c => c.areas.filter(a => a.cells > 0).map(a => [a.id, a] as const)))
+    const tints = countryTints(atlas.level3, atlas.continents)
 
     const terrain = buildDelaunayTerrain({
       patches: geoResult.patches,
@@ -2257,8 +2263,8 @@ export class MapPage {
       ownerForL2: l2OwnerFor,
       ownerForL3: l3OwnerFor,
       tintOf: o => {
-        const a = o.isTile && o.id ? countryById.get(o.id) : undefined
-        return a ? countryTint(a.uid || a.id) : null
+        const t = o.isTile && o.id ? tints.get(o.id) : undefined
+        return t ? COUNTRY_TINTS[t] : null
       },
       contMap: this.contMap,
       detailTexture: this.terrainDetailTex,
@@ -2286,10 +2292,13 @@ export class MapPage {
     this.borderLines.push(bL2)
 
     // Country borders, from continent zoom in.
-    const borders = buildCountryBorders(atlas.level3, RADIUS * 0.5, this.terrainSampler, COUNTRY_BORDER)
+    const borders = buildCountryBorders(atlas.level3, RADIUS * 0.5, this.terrainSampler, COUNTRY_BORDER.color)
     borders.userData = { tier: 'l12', country: true }
+    // After the land it lies on, which it does not hide from depth.
+    borders.renderOrder = 1
     this.root.add(borders)
     this.borderLines.push(borders)
+    this.countryBorders = borders
 
     this.pinGroup = new THREE.Group()
     const pinInner = new THREE.Mesh(
@@ -2666,14 +2675,20 @@ export class MapPage {
       mat.opacity = this.lens ? 0.08 : this.night ? 0.5 : 0.48
     }
     for (const bl of this.borderLines) {
-      const mat = bl.material as THREE.LineBasicMaterial | THREE.MeshBasicMaterial
+      const mat = bl.material as THREE.LineBasicMaterial | LineMaterial
       if (bl.userData.country) {
+        // Opaque, so the round joints of its segments do not darken where they overlap.
         mat.color.set(this.night ? COUNTRY_BORDER.night : COUNTRY_BORDER.color)
-        mat.opacity = this.lens ? 0.12 : COUNTRY_BORDER.opacity
+        if (mat.transparent !== Boolean(this.lens)) {
+          mat.transparent = Boolean(this.lens)
+          mat.needsUpdate = true
+        }
+        mat.opacity = this.lens ? 0.12 : 1
         continue
       }
       mat.color.set(this.night ? '#9cc2d4' : '#1c3438')
-      const baseOp = bl.userData.tier === 'l2_only' ? 0.18 : 0.16
+      // The hex seams stay faint beside the country borders.
+      const baseOp = bl.userData.tier === 'l0' ? 0.16 : this.night ? 0.035 : 0.07
       mat.opacity = this.lens ? 0.04 : baseOp
     }
 
@@ -3235,7 +3250,7 @@ export class MapPage {
       b.textContent = a.name
       b.setAttribute('aria-label', `${a.name}, ${c.name}: ${formatCount(a.mass)} fibers`)
       const ay = this.terrainSampler ? Math.max(0.2, this.terrainSampler.sampleHeight(a.x, a.z)) : visH(a.elevation || 0.6)
-      this.addLabel({ kind: 'area', el: b, p: new THREE.Vector3(a.x, ay + 0.55, a.z), area: a, continent: c, sizes: [] })
+      this.addLabel({ kind: 'area', el: b, p: new THREE.Vector3(a.x, ay + 0.1, a.z), area: a, continent: c, sizes: [] })
     }
 
     for (const n of this.atlas.fibers.filter(f => f.state !== 'closed')) {
@@ -3368,7 +3383,18 @@ export class MapPage {
       const y0 = (-v.y * 0.5 + 0.5) * height
       l.el.style.display = ''
       const slot = zoomedIn ? 1 : 0
-      const [w, h] = (l.sizes[slot] ??= [l.el.offsetWidth, l.el.offsetHeight])
+      if (l.kind === 'area' && !l.sizes[slot]) l.el.style.setProperty('--spread', `${COUNTRY_SPREAD[0]}px`)
+      let [w, h] = (l.sizes[slot] ??= [l.el.offsetWidth, l.el.offsetHeight])
+      if (l.kind === 'area' && l.area) {
+        // A country's name spreads its letters across half its land.
+        const gaps = (l.el.textContent ?? '').length + 1
+        const [lo, hi] = COUNTRY_SPREAD
+        const spread = Math.min(hi, Math.max(lo, lo + ((0.5 * l.area.extent) / this.view.upp - w) / gaps))
+        l.el.style.setProperty('--spread', `${spread.toFixed(1)}px`)
+        w += gaps * (spread - lo)
+      }
+      // A word's width of clear ground either side, so two names never read as one.
+      const room = l.kind === 'area' ? 2 * COUNTRY_SPREAD[1] : 0
       let placed: Rect | null = null
       let at: [number, number] = [0, 0]
       if (x0 < bounds.x0 || x0 > bounds.x1 || y0 < bounds.y0 || y0 > bounds.y1 + h) {
@@ -3382,7 +3408,7 @@ export class MapPage {
         const y = l.kind === 'node' && dy > 0 ? y0 + dy + h : y0 + dy
         const rect = { x0: x - w / 2, y0: y - h, x1: x + w / 2, y1: y }
         if (rect.x0 < bounds.x0 + 4 || rect.x1 > bounds.x1 - 4 || rect.y0 < bounds.y0 + 4 || rect.y1 > bounds.y1 - 4) continue
-        if (occupied.some(r => rect.x0 < r.x1 + pad && rect.x1 + pad > r.x0 && rect.y0 < r.y1 + pad && rect.y1 + pad > r.y0)) continue
+        if (occupied.some(r => rect.x0 - room < r.x1 + pad && rect.x1 + room + pad > r.x0 && rect.y0 < r.y1 + pad && rect.y1 + pad > r.y0)) continue
         placed = rect
         at = [dx, dy]
         break
@@ -3391,7 +3417,7 @@ export class MapPage {
         l.el.style.display = 'none'
         continue
       }
-      occupied.push(placed)
+      occupied.push({ ...placed, x0: placed.x0 - room, x1: placed.x1 + room })
       this.placedLabels.push({ rect: { x: placed.x0, y: placed.y0, w, h }, item: l })
       l.el.tabIndex = 0
       l.el.style.left = `${(placed.x0 + placed.x1) / 2}px`
@@ -4175,6 +4201,10 @@ export class MapPage {
     this.syncRenderTarget(this.span)
     this.syncBeacons()
 
+    if (this.countryBorders) {
+      this.countryBorders.material.resolution.set(width, height)
+      this.countryBorders.material.linewidth = countryBorderWidth(this.view.upp)
+    }
     this.camera.left = (-this.view.upp * width) / 2
     this.camera.right = (this.view.upp * width) / 2
     this.camera.top = this.span / 2

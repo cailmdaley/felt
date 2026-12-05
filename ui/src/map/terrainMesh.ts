@@ -1,6 +1,9 @@
 // Continuous Grid-Free Jittered-Delaunay Terrain Mesh, Coastal Bathymetry Apron,
 // Alpine Tarn Lake Mesh, Organic Drainage River Ribbon & Draped Hex Borders.
 import * as THREE from 'three'
+import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js'
+import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js'
+import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js'
 import { SEA_Y, type TerrainPatch } from './geomorphology.js'
 import { RADIUS, biomeOf, key, unworld } from './layout.js'
 import type {
@@ -124,7 +127,7 @@ export interface BuildDelaunayTerrainOptions {
   l3Tiles: readonly MicroHex[]
   ownerForL2(t: FineTile): PickOwner
   ownerForL3(m: MicroHex): PickOwner
-  /** A country's gentle shift of the land's colour (hue, saturation, lightness offsets), or null to leave it. */
+  /** A country's shift of the land's colour (a hue offset; saturation and lightness scaled by one plus each), or null to leave it. */
   tintOf(owner: PickOwner): readonly [number, number, number] | null
   contMap: ReadonlyMap<string, PlacedContinent>
   detailTexture?: THREE.CanvasTexture | null
@@ -680,7 +683,7 @@ export function buildDelaunayTerrain(opts: BuildDelaunayTerrainOptions): ErodedT
         const tint = vOwnerIdx[i] >= 0 ? ownerTint[vOwnerIdx[i]] : null
         if (tint) {
           cTmp.getHSL(hsl)
-          cTmp.setHSL(hsl.h + tint[0] + 1, clamp(hsl.s + tint[1], 0, 1), clamp(hsl.l + tint[2], 0, 1))
+          cTmp.setHSL(hsl.h + tint[0] + 1, clamp(hsl.s * (1 + tint[1]), 0, 1), clamp(hsl.l * (1 + tint[2]), 0, 1))
         }
       }
 
@@ -1014,15 +1017,15 @@ export function buildDrapedHexBorders<T extends Axial>(
  * The lines between countries: every L3 edge whose two cells have different
  * owners, drawn corner-cut (each edge's midpoint joined to the midpoints of the
  * border edges meeting it at a corner), so a border runs smooth rather than in
- * hex steps. A ribbon `width` world units wide, draped on the ground, so it keeps
- * its weight on a high-density screen where a line would be one device pixel.
+ * hex steps. Its material's `linewidth` is in CSS px, at any zoom and on any
+ * screen, once its `resolution` holds the viewport's CSS size.
  */
 export function buildCountryBorders(
   cells: readonly MicroHex[],
   radius: number,
   sampler: TerrainSampler,
-  style: { color: string; opacity: number; width: number },
-): THREE.Mesh {
+  color: string,
+): LineSegments2 {
   const ownerAt = new Map(cells.map(m => [key(m), m.area]))
   const atCorner = new Map<string, WorldXZ[]>()
   const ck = (x: number, z: number): string => `${Math.round(x * 20)},${Math.round(z * 20)}`
@@ -1052,25 +1055,7 @@ export function buildCountryBorders(
       for (let j = i + 1; j < mids.length; j++) drape(segs, sampler, mids[i].x, mids[i].z, mids[j].x, mids[j].z, 0.03, 3)
     }
   }
-  // Each draped segment becomes a flat quad across its direction.
-  const pos = new Float32Array((segs.length / 6) * 18)
-  const h = style.width / 2
-  for (let i = 0, o = 0; i < segs.length; i += 6) {
-    const [x0, y0, z0, x1, y1, z1] = segs.slice(i, i + 6)
-    const len = Math.hypot(x1 - x0, z1 - z0) || 1
-    const px = (-(z1 - z0) / len) * h
-    const pz = ((x1 - x0) / len) * h
-    for (const [x, y, z] of [
-      [x0 - px, y0, z0 - pz], [x1 - px, y1, z1 - pz], [x1 + px, y1, z1 + pz],
-      [x0 - px, y0, z0 - pz], [x1 + px, y1, z1 + pz], [x0 + px, y0, z0 + pz],
-    ]) {
-      pos[o++] = x
-      pos[o++] = y
-      pos[o++] = z
-    }
-  }
-  const geo = new THREE.BufferGeometry()
-  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
-  const mat = new THREE.MeshBasicMaterial({ color: style.color, transparent: true, opacity: style.opacity, depthWrite: false, side: THREE.DoubleSide })
-  return new THREE.Mesh(geo, mat)
+  const geo = new LineSegmentsGeometry().setPositions(segs)
+  const mat = new LineMaterial({ color, linewidth: 1.5, depthWrite: false })
+  return new LineSegments2(geo, mat)
 }
