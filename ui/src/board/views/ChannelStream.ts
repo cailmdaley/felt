@@ -564,7 +564,7 @@ export class ChannelStream {
       this.lastTop = this.el.scrollTop
     })
     more.dataset.item = 'earlier'
-    more.title = `${hidden} earlier ${hidden === 1 ? 'line' : 'lines'} to you in this channel`
+    more.title = `${hidden} earlier ${hidden === 1 ? 'line' : 'lines'} in this channel`
     row.append(more)
     return row
   }

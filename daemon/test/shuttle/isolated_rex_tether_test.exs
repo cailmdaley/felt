@@ -17,9 +17,10 @@ defmodule Shuttle.IsolatedRexTetherTest do
         Process.sleep(:infinity)
       end)
 
-    assert_receive {:stopped, stopped}
+    assert_receive {:stopped, {stopped, reported}}
     IsolatedRex.await(fn -> server(command) != nil end)
     pid = server(command)
+    assert pid == to_string(reported)
 
     Process.exit(owner, :kill)
     stopped.()

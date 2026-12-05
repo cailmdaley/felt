@@ -127,18 +127,19 @@ defmodule Shuttle.RecorderRexTest do
     Shuttle.Test.Env.put_env("SHUTTLE_REX_SERVER", endpoint)
     Shuttle.Test.Env.put_env("SHUTTLE_DATA_DIR", data_dir)
 
-    port =
-      Port.open({:spawn_executable, RexCLI.bin()}, [
-        :binary,
-        :exit_status,
-        :stderr_to_stdout,
-        args: ["server", "run", "--listen", endpoint, "--state-dir", Path.join(rex_root, "state")]
+    {stopped, pid} =
+      Shuttle.Test.IsolatedRex.run_server([
+        RexCLI.bin(),
+        "server",
+        "run",
+        "--listen",
+        endpoint,
+        "--state-dir",
+        Path.join(rex_root, "state")
       ])
 
-    {:os_pid, pid} = Port.info(port, :os_pid)
-
     on_exit(fn ->
-      System.cmd("kill", ["-TERM", to_string(pid)], stderr_to_stdout: true)
+      stopped.()
       File.rm_rf!(rex_root)
     end)
 

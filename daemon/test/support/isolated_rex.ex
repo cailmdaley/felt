@@ -38,7 +38,7 @@ defmodule Shuttle.Test.IsolatedRex do
 
     # A block that starts tmux without -S must never adopt the operator's
     # default server, even when an environment-forwarding regression lands.
-    stopped =
+    {stopped, _server} =
       run_server(
         ["/usr/bin/env", "-i", "TMUX_TMPDIR=#{root}" | env] ++
           [
@@ -66,9 +66,10 @@ defmodule Shuttle.Test.IsolatedRex do
   # The server runs under a shell that holds the port's stdin. When the port's
   # owner exits, and when the test VM ends however it ends, the pipe closes,
   # `cat` returns and the shell stops the server: no test server outlives the
-  # process that started it.
+  # process that started it. The server's first line on the port is its own
+  # pid, written before it execs.
   @tethered ~S"""
-  "$@" &
+  sh -c 'echo "$$"; exec "$@"' rex-test-server "$@" &
   child=$!
   cat >/dev/null
   kill -TERM "$child" 2>/dev/null
@@ -77,7 +78,8 @@ defmodule Shuttle.Test.IsolatedRex do
 
   @doc """
   Starts `argv` tethered to the calling process. Returns a function, for an
-  `on_exit` callback, that waits until the server has exited.
+  `on_exit` callback, that waits until the server has exited, and the
+  server's OS pid.
   """
   def run_server([command | args]) do
     port =
@@ -85,11 +87,20 @@ defmodule Shuttle.Test.IsolatedRex do
         :binary,
         :exit_status,
         :stderr_to_stdout,
+        {:line, 64},
         args: ["-c", @tethered, "rex-test-server", command | args]
       ])
 
     {:os_pid, shell} = Port.info(port, :os_pid)
-    fn -> await(fn -> not os_process_alive?(shell) end) end
+
+    server =
+      receive do
+        {^port, {:data, {:eol, pid}}} -> String.to_integer(pid)
+      after
+        30_000 -> flunk("tethered server did not report its pid")
+      end
+
+    {fn -> await(fn -> not os_process_alive?(shell) end) end, server}
   end
 
   def os_process_alive?(pid),

@@ -846,6 +846,7 @@ it('opens a channel on its newest lines, back to the oldest it holds unread, and
   const { host, view } = await read(1)
   expect(said(host)).toStrictEqual(posts.slice(4).map(post => post.text))
   expect(host.querySelector('.kbn-ch-earlier-more')?.textContent).toBe('Earlier · 4 more')
+  expect(host.querySelector('.kbn-ch-earlier-more')?.getAttribute('title')).toBe('4 earlier lines in this channel')
   host.querySelector<HTMLButtonElement>('.kbn-ch-earlier-more')!.click()
   expect([said(host).length, host.querySelector('.kbn-ch-earlier')]).toStrictEqual([12, null])
   view.unmount(); document.body.replaceChildren()
