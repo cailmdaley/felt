@@ -88,7 +88,11 @@ path, so the bundle's relative asset base holds:
   reloaded; an older one is disposed. Every thread beside the Desk follows one
   voice (`PageVoice`).
 - **`/map`** shows the Fleet Map terrain view over `GET /api/v1/map/terrain`
-  and opens threads through `POST /api/v1/go`.
+  and opens threads through `POST /api/v1/go`. Its world (layout, the terrain
+  solve, the land's meshes as arrays, countryside and roads) is computed in a
+  Web Worker (`ui/src/map/world.ts`) and cached in the browser's IndexedDB per
+  continent and per welded landmass (`worldCache.ts`); the page wraps the
+  arrays in meshes and dresses the world with buildings.
 - **`/channels`** hosts the board's own Channels view (`ChannelsView`): the
   rail of channels and each channel's stream of what its workers addressed to
   the human, with no workspace and no console. An item, a line or a chair's
