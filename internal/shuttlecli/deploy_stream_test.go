@@ -77,3 +77,41 @@ func TestDeployLoggerDoesNotWaitForEscapedWriters(t *testing.T) {
 		})
 	}
 }
+
+// Trillium's VAST home kept an open file in the runner's temporary directory
+// as .nfs*, so `rm -rf` failed after a completed host transaction and the
+// deploy reported that host as failed.
+func TestDeployRunnerStatusSurvivesUndeletableTempDir(t *testing.T) {
+	t.Parallel()
+	f := newDeployFleet(t)
+	runner, e := os.ReadFile("../../scripts/deploy-run.sh")
+	if e != nil {
+		t.Fatal(e)
+	}
+	script := `mkdir "$SHUTTLE_DEPLOY_TMP/held" && : > "$SHUTTLE_DEPLOY_TMP/held/.nfs0001" && chmod 500 "$SHUTTLE_DEPLOY_TMP/held"
+printf '%s 0\n' "$SHUTTLE_DEPLOY_TOKEN"`
+	var held string
+	t.Cleanup(func() {
+		if held != "" {
+			os.Chmod(held, 0700)
+		}
+	})
+	cmd := exec.Command("bash", "-c", string(runner), "runner", "PROOF_DONE")
+	cmd.Env = f.env
+	r, w, e := os.Pipe()
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer r.Close()
+	defer w.Close()
+	cmd.Stdin = r
+	fmt.Fprintf(w, "%d\n%s", len(script), script)
+	out, e := cmd.CombinedOutput()
+	matches, _ := filepath.Glob(filepath.Join(f.home, ".shuttle/deploy/tools/lock.*/held"))
+	if len(matches) == 1 {
+		held = matches[0]
+	}
+	if e != nil || !strings.Contains(string(out), "PROOF_DONE 0") || held == "" {
+		t.Fatalf("runner: %v held=%q\n%s", e, held, out)
+	}
+}

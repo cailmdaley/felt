@@ -13,11 +13,13 @@ finish() {
   trap '' TERM INT HUP
   trap ':' PIPE
   if [ -n "$child" ]; then kill -TERM "$child" 2>/dev/null || true; wait "$child" || true; fi
-  [ -z "$watcher" ] || kill "$watcher" 2>/dev/null || true
+  [ -z "$watcher" ] || { kill "$watcher" 2>/dev/null; wait "$watcher"; } || true
   printf '\n%s LOG_END\n' "$TOKEN" >&8 2>/dev/null || true
   exec 8>&-
   [ -z "$logger" ] || wait "$logger" || true
-  rm -rf "$tmp" || status=1
+  # On NFS a file some descendant still holds open survives as .nfs*, so the
+  # directory may outlive this run; that never changes the deploy's status.
+  rm -rf "$tmp" 2>/dev/null || echo "deploy: left $tmp behind (a file in it is still open)" >&2
   exit "$status"
 }
 trap finish EXIT
