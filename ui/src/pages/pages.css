@@ -6,7 +6,7 @@
 .pg-thread > .ws-family-page[hidden] { display: none; }
 /* What the page cannot show: a quiet line in its place. */
 .pg-status { margin: 10px 24px 0; color: var(--ws-ink-muted); font: var(--type-note)/var(--leading-ui) var(--font-serif); }
-.pg-status[hidden], .pg-said[hidden], .pg-nav[hidden], .pg-modes[hidden], .pg-mode-tabs[hidden], .pg-mode-pill[hidden], .pg-posts[hidden], .pg-changes[hidden], .pg-changes-bar[hidden], .pg-console[hidden], .pg-actions[hidden], .pg-host-mismatch[hidden] { display: none; }
+.pg-status[hidden], .pg-said[hidden], .pg-nav[hidden], .pg-modes[hidden], .pg-mode-tabs[hidden], .pg-mode-pill[hidden], .pg-posts[hidden], .pg-changes[hidden], .pg-changes-bar[hidden], .pg-local[hidden], .pg-local-note[hidden], .pg-local-tapestry[hidden], .pg-console[hidden], .pg-actions[hidden], .pg-host-mismatch[hidden] { display: none; }
 /* Banner shown instead of the dock composer when a pane's host does not own the fiber. */
 .pg-host-mismatch {
   flex: 0 0 auto;
@@ -215,6 +215,66 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
+}
+/* Local fiber fallback on /thread when the board holds no live row. */
+.pg-local {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--ws-paper);
+}
+.pg-local-note {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px max(24px, env(safe-area-inset-right)) 28px max(24px, env(safe-area-inset-left));
+  max-width: 760px;
+  color: var(--ws-ink);
+  font: var(--type-note)/var(--leading-prose) var(--font-serif);
+}
+.pg-local-title {
+  margin: 0 0 10px;
+  font-size: var(--type-title);
+  font-weight: 600;
+  line-height: var(--leading-tight);
+  color: var(--ws-ink);
+}
+.pg-local-outcome {
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border-left: 2px solid var(--ws-hairline);
+  color: var(--ws-ink-soft);
+  font-size: var(--type-note);
+  line-height: var(--leading-prose);
+}
+.pg-local-outcome > :first-child { margin-top: 0; }
+.pg-local-outcome > :last-child { margin-bottom: 0; }
+.pg-local-note .rd-note-body {
+  font-size: var(--type-note);
+  line-height: var(--leading-prose);
+  color: var(--ws-ink);
+  overflow-wrap: anywhere;
+}
+.pg-local-note .rd-note-body :is(h1, h2, h3) {
+  font-size: var(--type-row);
+  margin: 1em 0 0.4em;
+}
+.pg-local-slug {
+  margin-top: 18px;
+  font: 500 var(--type-meta)/var(--leading-ui) var(--font-mono);
+  color: var(--ws-ink-muted);
+  overflow-wrap: anywhere;
+}
+.pg-local-tapestry {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.pg-local-tapestry > * {
+  flex: 1;
+  min-height: 0;
 }
 /* Full-bleed unfolded tapestry/files on the thread page: edge-to-edge, no card frame. */
 .pg-thread .ov-unfold[data-unfolded] { margin: 8px 0 0; }

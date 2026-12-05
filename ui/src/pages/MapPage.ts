@@ -3805,8 +3805,15 @@ export class MapPage {
       return
     }
     const narrow = this.surface.narrow
+    const isThread = !this.pinned.isContinent && !this.pinned.isTile
     if (!view.thread || narrow) {
-      this.rdBody.replaceChildren(renderSections(view, this.selectionHandlers, narrow))
+      if (isThread && !view.thread) {
+        const hostless = this.noteEl({ id: this.pinned.id })
+        const sections = renderSections(view, this.selectionHandlers, narrow)
+        this.rdBody.replaceChildren(hostless, sections)
+      } else {
+        this.rdBody.replaceChildren(renderSections(view, this.selectionHandlers, narrow))
+      }
       return
     }
     // The desktop panel reads a thread in its own page, with the threads around it a tab away.
@@ -3846,8 +3853,8 @@ export class MapPage {
     this.rdBody.replaceChildren(iframe)
   }
 
-  /** A plain fiber's body, read from the daemon serving the map. */
-  private noteEl(fiber: Extract<Target, { kind: 'fiber' }>): HTMLElement {
+  /** A fiber's note (outcome + body), read from the daemon serving the map. */
+  private noteEl(fiber: { id: string }): HTMLElement {
     if (this.noteBody?.id === fiber.id) return this.noteBody.el
     const el = document.createElement('div')
     el.className = 'rd-pad rd-note'
@@ -3861,8 +3868,12 @@ export class MapPage {
     this.noteBody = { id: fiber.id, el }
     readFiber(this.opts.base.replace(/\/+$/, ''), fiber.id, 'local').then(
       entry => {
-        const text = entry.fiber.body?.trim() || entry.fiber.outcome?.trim() || ''
-        if (text) prose.innerHTML = renderMarkdown(text)
+        const outcome = entry.fiber.outcome?.trim() || ''
+        const body = entry.fiber.body?.trim() || ''
+        const parts: string[] = []
+        if (outcome) parts.push(`> ${outcome.replace(/\n/g, '\n> ')}`)
+        if (body) parts.push(body)
+        if (parts.length) prose.innerHTML = renderMarkdown(parts.join('\n\n'))
         else prose.textContent = 'This fiber has no body yet.'
       },
       (error: unknown) => {

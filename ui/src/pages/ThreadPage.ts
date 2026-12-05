@@ -10,10 +10,11 @@ import { fileTabUrl } from '../board/documentResources.js'
 import { HumanMessageIds, repeatNotice } from '../board/humanMessageId.js'
 import { dispatchFailureMessage, isAgentCard, postForceDispatch, type DispatchFailureBody } from '../board/KanbanModalShared.js'
 import { hasLiveWorker, type KanbanCard } from '../board/KanbanTypes.js'
+import type { CompositeEntry } from '../board/KanbanComposite.js'
 import { lastSaid } from '../board/said.js'
 import { workerOpener } from '../board/sessionHistory.js'
 import { slug } from '../board/threadOutline.js'
-import { basename } from '../board/utils.js'
+import { basename, renderMarkdown } from '../board/utils.js'
 import { ChannelStream, withdraws } from '../board/views/ChannelStream.js'
 import { Voice } from '../board/voice.js'
 import { cardNamed } from '../board/threads.js'
@@ -25,6 +26,7 @@ import { markSeen, unseenSince } from '../board/workspace/DocumentSeen.js'
 import { changeKey, docKey, fiberKey, isExternalHref, linkedFile, parseDocKey, type DocKey } from '../board/workspace/documents.js'
 import type { FiberActs } from '../board/workspace/Dock.js'
 import { FamilyPage, type ViewFeeds } from '../board/workspace/FamilyPage.js'
+import { readFiber } from '../board/workspace/fiberSource.js'
 import { headerIcon } from '../board/workspace/headerIcon.js'
 import { leadVerb, lifecycleVerbsFor, verbSpec } from '../board/workspace/lifecycleVerbs.js'
 import { Leads } from '../board/workspace/leads.js'
@@ -123,6 +125,12 @@ export class ThreadPage {
   private readonly changesBack = document.createElement('button')
   private readonly changesName = document.createElement('span')
   private readonly changesSlot = document.createElement('div')
+  private readonly localPane = document.createElement('section')
+  private readonly localTabs = document.createElement('div')
+  private readonly localNoteBtn = document.createElement('button')
+  private readonly localTapestryBtn = document.createElement('button')
+  private readonly localNote = document.createElement('div')
+  private readonly localTapestry = document.createElement('div')
   private readonly stream: ChannelStream
   private readonly dockBand = document.createElement('div')
   private readonly hostMismatch = document.createElement('div')
@@ -163,6 +171,12 @@ export class ThreadPage {
   private full: { layer: HTMLElement; viewer: HTMLElement; steps?: number; landing?: number } | null = null
   private changesViewer: HTMLElement | null = null
   private changesKey: string | null = null
+  /** Local-store fallback when the board holds no row for this thread (e.g. a collaborator's host). */
+  private localRead: { state: 'loading' } | { state: 'ready'; entry: CompositeEntry } | { state: 'missing' } | null = null
+  private localTab: 'note' | 'tapestry' = 'note'
+  private localRenderedKey: string | null = null
+  private localTapestryViewer: HTMLElement | null = null
+  private localTapestryPath: string | null = null
   private usage: TranscriptUsage | null = null
   private usageSession: string | undefined
   private usageReadAt = -Infinity
@@ -262,6 +276,30 @@ export class ThreadPage {
     this.changesBar.append(this.changesBack, this.changesName)
     this.changesSlot.className = 'pg-changes-slot'
     this.changesPane.append(this.changesBar, this.changesSlot)
+    this.localPane.className = 'pg-local'
+    this.localPane.hidden = true
+    this.localTabs.className = 'pg-modes pg-local-tabs'
+    this.localTabs.hidden = true
+    const localTabList = document.createElement('div')
+    localTabList.className = 'pg-mode-tabs'
+    localTabList.setAttribute('role', 'tablist')
+    localTabList.setAttribute('aria-label', 'Local fiber view')
+    this.localNoteBtn.type = 'button'
+    this.localNoteBtn.className = 'pg-mode-pill'
+    this.localNoteBtn.setAttribute('role', 'tab')
+    this.localNoteBtn.textContent = 'Constitution'
+    this.localNoteBtn.addEventListener('click', () => { this.localTab = 'note'; this.render() })
+    this.localTapestryBtn.type = 'button'
+    this.localTapestryBtn.className = 'pg-mode-pill'
+    this.localTapestryBtn.setAttribute('role', 'tab')
+    this.localTapestryBtn.textContent = 'Tapestry'
+    this.localTapestryBtn.addEventListener('click', () => { this.localTab = 'tapestry'; this.render() })
+    localTabList.append(this.localNoteBtn, this.localTapestryBtn)
+    this.localTabs.append(localTabList)
+    this.localNote.className = 'pg-local-note'
+    this.localTapestry.className = 'pg-local-tapestry'
+    this.localTapestry.hidden = true
+    this.localPane.append(this.localTabs, this.localNote, this.localTapestry)
     this.stream = new ChannelStream({
       shuttleBase: opts.base,
       awake: () => !this.asleep && !this.postsPane.hidden,
@@ -336,7 +374,7 @@ export class ThreadPage {
     this.family.pulls = false
     this.family.unfoldLead = true
     this.family.pinLead = true
-    this.el.append(this.nav, this.status, this.modes, this.postsPane, this.family.el, this.changesPane, this.hostMismatch, this.dockBand, this.said)
+    this.el.append(this.nav, this.status, this.modes, this.postsPane, this.family.el, this.changesPane, this.localPane, this.hostMismatch, this.dockBand, this.said)
     for (const event of INTERACTION_EVENTS) document.addEventListener(event, this.onInteract, { capture: true, passive: true })
     window.addEventListener(CONVERSATION_OPENING_CHANGED, this.onOpeningChanged)
     this.unsubscribe = feed.subscribe(() => this.render())
@@ -353,6 +391,8 @@ export class ThreadPage {
     const card = this.card()
     this.status.hidden = !!card
     if (card) {
+      this.localPane.hidden = true
+      this.disposeLocalTapestry()
       const uid = fiberOf(card)
       const isRoot = !this.feed.index.parentOf(card)
       const hasPostsMode = !archived(card) && (isRoot || this.feed.index.children(card).length > 0)
@@ -435,7 +475,7 @@ export class ThreadPage {
       this.hostMismatch.hidden = true
       this.dockBand.hidden = true
       this.el.removeAttribute('data-dock')
-      this.status.textContent = this.feed.failure ?? (this.feed.loaded ? 'This thread is not on the board.' : 'Reading the board…')
+      this.renderLocalFallback()
     }
   }
 
@@ -510,6 +550,7 @@ export class ThreadPage {
     if (!this.postsPane.hidden) this.stream.suspend()
     if (!this.family.el.hidden) this.familyViewer.suspend()
     suspendFileViewer(this.changesViewer)
+    suspendFileViewer(this.localTapestryViewer)
   }
 
   wake(): void {
@@ -517,6 +558,7 @@ export class ThreadPage {
     this.el.hidden = false
     if (!this.postsPane.hidden) this.stream.resume()
     if (!this.family.el.hidden) this.familyViewer.resume()
+    if (!this.localPane.hidden && !this.localTapestry.hidden) resumeFileViewer(this.localTapestryViewer)
     this.render()
   }
 
@@ -532,6 +574,7 @@ export class ThreadPage {
     this.verbs.dispose()
     this.acts.dispose()
     this.disposeChanges()
+    this.disposeLocalTapestry()
     this.stream.dispose()
     this.listen?.dispose()
     this.voiceUnsub?.()
@@ -657,6 +700,118 @@ export class ThreadPage {
     this.changesViewer = null
     this.changesKey = null
     this.changesSlot.replaceChildren()
+  }
+
+  /** Read and render the local store's copy of a fiber absent from this fleet's board. */
+  private renderLocalFallback(): void {
+    if (this.feed.failure) {
+      this.localPane.hidden = true
+      this.disposeLocalTapestry()
+      this.status.textContent = this.feed.failure
+      return
+    }
+    if (!this.feed.archiveSettled) {
+      this.localPane.hidden = true
+      this.status.textContent = 'Reading the board…'
+      return
+    }
+    const outsideFleet = !this.feed.hasOrigin(this.fiber.host)
+    const notice = outsideFleet ? `Runs on ${this.fiber.host}, outside this fleet.` : 'This thread is not on the board.'
+    if (!this.localRead) {
+      this.localRead = { state: 'loading' }
+      readFiber(this.opts.base.replace(/\/+$/, ''), this.fiber.uid, 'local').then(
+        entry => {
+          this.localRead = { state: 'ready', entry }
+          if (!this.disposed) this.render()
+        },
+        () => {
+          this.localRead = { state: 'missing' }
+          if (!this.disposed) this.render()
+        },
+      )
+    }
+    if (this.localRead.state === 'loading') {
+      this.localPane.hidden = true
+      this.status.textContent = outsideFleet ? `${notice} Reading local copy…` : 'Reading local copy…'
+      return
+    }
+    if (this.localRead.state === 'missing') {
+      this.localPane.hidden = true
+      this.disposeLocalTapestry()
+      this.status.textContent = notice
+      return
+    }
+    const { entry } = this.localRead
+    const fiber = entry.fiber
+    this.navTitle.textContent = fiber.id.split('/').at(-1) || fiber.id
+    this.navTitle.title = fiber.name
+    document.title = fiber.name
+    this.status.textContent = outsideFleet ? notice : 'Not on the board — showing the local copy.'
+    this.localPane.hidden = false
+
+    const noteKey = `${fiber.uid ?? fiber.id}:${fiber.name}:${fiber.outcome ?? ''}:${fiber.body ?? ''}`
+    if (this.localRenderedKey !== noteKey) {
+      this.localRenderedKey = noteKey
+      const parts: HTMLElement[] = []
+      const title = document.createElement('h1')
+      title.className = 'pg-local-title'
+      title.textContent = fiber.name
+      parts.push(title)
+      const outcomeText = fiber.outcome?.trim()
+      if (outcomeText) {
+        const outcome = document.createElement('div')
+        outcome.className = 'pg-local-outcome'
+        outcome.innerHTML = renderMarkdown(outcomeText)
+        parts.push(outcome)
+      }
+      const prose = document.createElement('div')
+      prose.className = 'rd-note-body'
+      const bodyText = fiber.body?.trim()
+      if (bodyText) prose.innerHTML = renderMarkdown(bodyText)
+      else if (!outcomeText) prose.textContent = 'This fiber has no body yet.'
+      if (bodyText || !outcomeText) parts.push(prose)
+      const idEl = document.createElement('div')
+      idEl.className = 'pg-local-slug'
+      idEl.textContent = fiber.id
+      parts.push(idEl)
+      this.localNote.replaceChildren(...parts)
+    }
+
+    const reportPath = entry.reportPath
+    if (!reportPath) {
+      this.localTabs.hidden = true
+      this.localNote.hidden = false
+      this.localTapestry.hidden = true
+      this.disposeLocalTapestry()
+      return
+    }
+    this.localTabs.hidden = false
+    const showTapestry = this.localTab === 'tapestry'
+    this.localNoteBtn.setAttribute('aria-selected', String(!showTapestry))
+    this.localTapestryBtn.setAttribute('aria-selected', String(showTapestry))
+    this.localNoteBtn.toggleAttribute('data-active', !showTapestry)
+    this.localTapestryBtn.toggleAttribute('data-active', showTapestry)
+    this.localNote.hidden = showTapestry
+    this.localTapestry.hidden = !showTapestry
+    if (showTapestry) {
+      if (this.localTapestryPath !== reportPath || !this.localTapestryViewer) {
+        this.disposeLocalTapestry()
+        this.localTapestryPath = reportPath
+        this.localTapestryViewer = buildFileViewer(this.opts.base, reportPath, 'local', undefined, undefined, { active: true })
+        this.localTapestry.replaceChildren(this.localTapestryViewer)
+      } else {
+        resumeFileViewer(this.localTapestryViewer)
+      }
+    } else {
+      suspendFileViewer(this.localTapestryViewer)
+    }
+  }
+
+  private disposeLocalTapestry(): void {
+    disposeFileViewer(this.localTapestryViewer)
+    this.localTapestryViewer = null
+    this.localTapestryPath = null
+    this.localTapestry.replaceChildren()
   }
 
   private async sendReview(card: KanbanCard, message: string): Promise<void> {

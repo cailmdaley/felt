@@ -1515,6 +1515,14 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       ;(request as Record<string, unknown>).status = response.status
       return response
     }
+    const requestedPath = fileUrl.searchParams.get('path') ?? ''
+    if (requestedPath.endsWith('/tapestry.html')) {
+      const title = requestedPath.split('/').slice(-2, -1)[0] ?? 'Tapestry'
+      return new Response(
+        `<!doctype html><html><body style="font-family:Georgia,serif;padding:24px;color:#2c3e3f;background:#f7f4ea"><h1>Tapestry: ${title}</h1><p>Synthetic tapestry served from the local mirror for a fiber running outside this fleet.</p></body></html>`,
+        { headers: { 'Content-Type': 'text/html; charset=utf-8' } },
+      )
+    }
     return new Response('# Daily digest\n\nThree cosmic-shear papers and one CMB-lensing cross-correlation.\n', {
       headers: { 'Content-Type': 'text/plain' },
     })
@@ -1537,9 +1545,32 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (url.includes('/api/v1/map/terrain')) {
     return json(mapFixture())
   }
-  // A plain fiber the map lists in a district, read in its sheet or panel.
+  // A fiber the map lists (plain note or off-board constitution), read from the local store.
   if (url.includes('/api/v1/fibers/') && url.includes('body=true')) {
     const id = decodeURIComponent(url.split('/api/v1/fibers/')[1].split('?')[0])
+    const city = mapFixture().cities.find(c => c.uid === id || c.id === id)
+    if (city) {
+      const dir = `/home/ada/loom/.felt/${city.id}`
+      const body = `## Constitution\n\nSynthetic constitution body for **${city.name}**, read from the local store even when its host is outside this fleet.\n\n- verifies the off-board reader path\n- shows name, outcome, and markdown body`
+      return json({
+        fibers: [{
+          origin: LOCAL_HOST,
+          felt_store: '/home/ada/loom',
+          path: `.felt/${city.id}.md`,
+          dir,
+          ...(city.hasTapestry ? { report_path: `${dir}/tapestry.html` } : {}),
+          fiber: {
+            id: city.id,
+            uid: city.uid,
+            name: city.name,
+            status: city.status ?? 'active',
+            outcome: city.outcome,
+            body,
+            shuttle: { host: city.host, kind: city.kind ?? 'oneshot' },
+          },
+        }],
+      })
+    }
     const item = mapFixture().areas.flatMap(a => a.fiberItems ?? []).find(f => f.id === id)
     if (item) {
       const body = `A synthetic note for the map harness.\n\n## What it holds\n\n- what was decided, and **why**\n- links to the threads that used it\n\nNo operator content.`

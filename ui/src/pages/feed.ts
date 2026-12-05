@@ -113,6 +113,19 @@ export class PageFeed {
     return this.own && cardNamed(this.cards, this.own.uid, this.own.host)
   }
 
+  /** True once both the live feed and (when needed for `own`) the archive have answered. */
+  get archiveSettled(): boolean {
+    if (!this.loaded) return false
+    if (!this.own || this.card()) return true
+    return this.archive.settled
+  }
+
+  /** Whether `host` is served by this fleet (local composer or a known remote origin). */
+  hasOrigin(host: string): boolean {
+    if (!this.live || !host) return false
+    return host === this.live.host || Object.prototype.hasOwnProperty.call(this.live.origins, host)
+  }
+
   /** Reads the board again now: something this page wrote has landed. */
   refresh(): void {
     this.archive.invalidate()

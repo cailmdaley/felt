@@ -26,6 +26,8 @@ const keyOf = (entry: CompositeEntry): string => `${entry.origin}:${entry.fiber.
  */
 export class Archive {
   feed: CompositeFeed | null = null
+  /** True once at least one read of the archive has finished (hit, 304, or error). */
+  settled = false
   private held = false
   private etag: string | null = null
   private readAt = 0
@@ -63,6 +65,7 @@ export class Archive {
   private async read(): Promise<void> {
     if (this.reading) { this.again = true; return }
     this.reading = true
+    let notified = false
     try {
       const headers = new Headers()
       if (this.etag) headers.set('If-None-Match', this.etag)
@@ -72,12 +75,17 @@ export class Archive {
         this.feed = parseCompositeFeed(await res.json())
         this.etag = res.headers.get('ETag')
         this.readAt = Date.now()
+        this.settled = true
+        notified = true
         this.changed()
       }
     } catch {
       // A failed read leaves the archive as it was; the next live read asks again.
     } finally {
       this.reading = false
+      const firstSettle = !this.settled
+      this.settled = true
+      if (firstSettle && !notified) this.changed()
       if (this.again) { this.again = false; void this.read() }
     }
   }

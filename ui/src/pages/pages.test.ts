@@ -69,6 +69,7 @@ describe('the thread page', () => {
   let requests: Array<{ url: string; method: string; body?: string; headers: Headers }>
   let go: { went: boolean; place: string }
   let serveFiles: ((url: string, method: string, headers: Headers) => Response) | undefined
+  let localFibers: Map<string, Record<string, unknown>>
   let boardRecords: Array<{ id: string; kind: string; fiber: string; by: { fiber?: string; label?: string }; to?: { label?: string; fiber?: string }; text?: string; timestamp: number; originName: string; files?: string[] }>
   let sentFiles: Array<{ fullPath: string; basename: string; timestamp: number; sessionId: string; uid: string; host: string; show?: boolean; caption?: string }>
   let usageResponse: Record<string, unknown> | null
@@ -109,6 +110,7 @@ describe('the thread page', () => {
     }
     feeds = []
     serveFiles = undefined
+    localFibers = new Map()
     pages = []
     voices = []
     go = { went: true, place: 'live' }
@@ -122,6 +124,11 @@ describe('the thread page', () => {
         const whole = composite(), archived = (row: { column?: string }) => row.column === 'tempered' || row.column === 'discarded'
         const fibers = part === 'false' ? whole.fibers.filter(row => !archived(row)) : part === 'only' ? whole.fibers.filter(archived) : whole.fibers
         return headers.get('If-None-Match') === etag ? new Response(null, { status: 304 }) : json({ ...whole, fibers }, { ETag: etag })
+      }
+      if (url.startsWith('/api/v1/fibers/') && url.includes('body=true')) {
+        const id = decodeURIComponent(url.split('/api/v1/fibers/')[1].split('?')[0])
+        const found = localFibers.get(id)
+        return found ? json({ fibers: [found] }) : new Response(JSON.stringify({ error: 'not found' }), { status: 404, headers: { 'Content-Type': 'application/json' } })
       }
       if (url.startsWith('/api/v1/board/family')) return json({ family: WORKSPACE_UID, records: boardRecords, waiting: {}, reach_ms: 14 * 86_400_000 })
       if (url.startsWith('/api/v1/channels/dismissed')) return json({ dismissed: [], reach_ms: 14 * 86_400_000 })
@@ -208,6 +215,51 @@ describe('the thread page', () => {
     expect(requests.filter(each => each.url.startsWith('/api/v1/fibers/composite')).map(each => each.url)).toStrictEqual([
       '/api/v1/fibers/composite?archived=false', '/api/v1/fibers/composite?archived=only',
     ])
+  })
+
+  it('a thread outside this fleet reads its local note and tapestry instead of stopping at not on the board', async () => {
+    const uid = '01KVEXTERNAL00000000000001'
+    localFibers.set(uid, {
+      origin: WORKSPACE_HOST,
+      felt_store: '/home/fixture/loom',
+      path: '.felt/shared/external/run.md',
+      dir: '/home/fixture/loom/.felt/shared/external/run',
+      report_path: '/home/fixture/loom/.felt/shared/external/run/tapestry.html',
+      fiber: {
+        id: 'shared/external/run',
+        uid,
+        name: 'External run',
+        status: 'active',
+        outcome: 'Cross-checked on the partner cluster.',
+        body: '## Constitution\n\nInspect the **residual** curve.',
+      },
+    })
+    serveFiles = () => new Response('<html><body><h1>External tapestry</h1></body></html>', { status: 200, headers: { 'Content-Type': 'text/html' } })
+
+    const { page } = await open(`?f=${uid}@partner-box&from=map`)
+    expect(page.el.querySelector('.pg-status')!.textContent).toBe('Runs on partner-box, outside this fleet.')
+    expect(page.el.querySelector<HTMLElement>('.pg-local')!.hidden).toBe(false)
+    expect(page.el.querySelector('.pg-local-title')!.textContent).toBe('External run')
+    expect(page.el.querySelector('.pg-local-outcome')!.textContent).toContain('Cross-checked on the partner cluster.')
+    expect(page.el.querySelector('.rd-note-body')!.textContent).toContain('Inspect the residual curve.')
+    expect(page.el.querySelector('.pg-bar-title')!.textContent).toBe('run')
+
+    const tapestryBtn = [...page.el.querySelectorAll<HTMLButtonElement>('.pg-local-tabs .pg-mode-pill')].find(b => b.textContent === 'Tapestry')!
+    tapestryBtn.click()
+    await settle()
+    expect(page.el.querySelector<HTMLElement>('.pg-local-tapestry')!.hidden).toBe(false)
+    expect(page.el.querySelector<HTMLElement>('.pg-local-note')!.hidden).toBe(true)
+    expect(requests.some(r => r.url.includes('/api/v1/file') && r.url.includes('tapestry.html'))).toBe(true)
+  })
+
+  it('a fiber missing from both the board and the local store explains why plainly', async () => {
+    const { page: foreign } = await open('?f=01KVMISSING000000000000001@partner-box')
+    expect(foreign.el.querySelector('.pg-status')!.textContent).toBe('Runs on partner-box, outside this fleet.')
+    expect(foreign.el.querySelector<HTMLElement>('.pg-local')!.hidden).toBe(true)
+
+    const { page: known } = await open(`?f=01KVMISSING000000000000002@${WORKSPACE_HOST}`)
+    expect(known.el.querySelector('.pg-status')!.textContent).toBe('This thread is not on the board.')
+    expect(known.el.querySelector<HTMLElement>('.pg-local')!.hidden).toBe(true)
   })
 
   it('in a Rex pane, a row asks the owner to go there and the page stays; a fiber with no worker is said to be not running, one Rex could not show is said so', async () => {
