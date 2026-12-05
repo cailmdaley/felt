@@ -66,6 +66,7 @@ import {
   pan,
   renderTier,
   sameView,
+  screenToGround,
   tween,
   uppMaxFor,
   visibleRect,
@@ -148,6 +149,15 @@ import { openFiber } from './openFiber.js'
 import { fiberHref, type PageRoute } from './route.js'
 
 export const MAP_POLL_MS = 30_000
+/**
+ * The least time between frames that only move the ambient things on screen (water, boats, smoke, a beam, the pin):
+ * 20 fps on a phone; 30 elsewhere, smooth for drift this slow at half a 60 Hz display's draws.
+ */
+const AMBIENT_MS = { coarse: 50, fine: 1000 / 30 }
+/** Signals that animate every frame. */
+const AMBIENT_SIGNALS = new Set(['beam', 'ring', 'ask-ring', 'lantern-glow'])
+/** Divisions per side of the screen grid sampled for water. */
+const WATER_GRID = 8
 /** sessionStorage key for the view, selection and lens a tab comes back to. */
 const VIEW_KEY = 'fleet-map:view'
 /** The closest a place's fit comes: a town's every name shows, its streets still around it. */
@@ -785,6 +795,10 @@ export class MapPage {
   private labelsKey = ''
   private labelsGen = 0
   private lastRenderMs = 0
+  /** Whether the scene changed since the last frame drew it. */
+  private dirty = true
+  /** Whether something that moves on its own is on screen, as of the last frame drawn at rest. */
+  private ambient = false
   private readonly coarse = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
   /** The places the breadcrumb names, from the continent down. */
   private crumbTargets: PinSelectionItem[] = []
@@ -1069,6 +1083,10 @@ export class MapPage {
   }
 
   private bindUiEvents(): void {
+    // What a press, a key or an edit opens or closes moves labels, so it draws
+    for (const type of ['pointerdown', 'wheel', 'keydown', 'click', 'input']) {
+      this.el.addEventListener(type, () => this.invalidate(), { capture: true, passive: true })
+    }
     this.retryBtn.onclick = () => void this.loadTerrain()
     this.searchClose.onclick = e => {
       e.stopPropagation()
@@ -2228,6 +2246,7 @@ export class MapPage {
       this.restate()
     }
     this.dress(rebuilt)
+    this.invalidate()
   }
 
   /** What the world is built from: everything in the fleet but its threads' states, and the terrain's parameters. */
@@ -2984,6 +3003,7 @@ export class MapPage {
         }
       }
     }
+    this.invalidate()
   }
 
   private setMode(mode: LightingMode): void {
@@ -3112,6 +3132,7 @@ export class MapPage {
 
   private applyView(v: View): void {
     this.view = v
+    this.invalidate()
     this.el.dataset.view = `${v.cx.toFixed(3)},${v.cz.toFixed(3)},${v.upp.toFixed(5)}`
   }
 
@@ -3120,6 +3141,7 @@ export class MapPage {
     if (!to || sameView(to, this.view)) return
     this.tooltipEl.style.display = 'none'
     this.flight = { from: this.view, to, t0: performance.now() }
+    this.invalidate()
   }
 
   private flyWorld(): void {
@@ -3136,6 +3158,7 @@ export class MapPage {
   private syncCover(): void {
     this.el.style.setProperty('--cover-right', `${this.surface.cover().right}px`)
     this.labelsKey = ''
+    this.invalidate()
   }
 
   private syncHosts(): void {
@@ -3340,6 +3363,7 @@ export class MapPage {
     this.forgetLabelSizes()
     this.dispatch({ type: 'cancelAll', t: performance.now() })
     this.keepInView()
+    this.invalidate()
     if (!this.renderer) return
     this.dpr = Math.min(window.devicePixelRatio || 1, 2)
     this.renderer.setPixelRatio(this.dpr)
@@ -3450,6 +3474,7 @@ export class MapPage {
   private forgetLabelSizes(): void {
     for (const l of this.labelEls) l.sizes = []
     this.labelsKey = ''
+    this.invalidate()
   }
 
   /** Labels are drawn, never hit by a pointer; the keyboard can still press one. */
@@ -3712,6 +3737,7 @@ export class MapPage {
     this.note = null
     this.drawerTab = 'thread'
     if (this.pinGroup) this.pinGroup.visible = false
+    this.invalidate()
     if (this.surface.isOpen) this.surface.close()
     this.surface.header.replaceChildren()
     this.rdBody.replaceChildren()
@@ -3966,6 +3992,7 @@ export class MapPage {
       this.pinGroup.position.set(px, Math.max(SEA_Y + 0.08, py) + 0.085 * PROP, pz)
       this.pinGroup.visible = true
     }
+    this.invalidate()
 
     this.renderSelection()
     this.surface.open(this.surface.isOpen && this.surface.detent !== 'full' ? this.surface.detent : 'peek')
@@ -4163,6 +4190,7 @@ export class MapPage {
   private dispatch(e: GestureEvent): void {
     const r = step(this.gesture, e, { view: this.view, vp: this.vp(), uppMax: this.uppMax() })
     this.gesture = r.state
+    if (busy(r.state)) this.invalidate()
     if (r.view !== this.view) this.setView(r.view)
     for (const fx of r.effects) {
       if (fx.type === 'tap') this.onTap(fx.p, fx.kind)
@@ -4272,7 +4300,7 @@ export class MapPage {
   private readonly onVisibilityChange = (): void => {
     if (this.disposed || !this.bundle) return
     if (document.visibilityState === 'visible') {
-      this.startLoop()
+      this.invalidate()
       this.scheduleCompositePoll(true)
     } else {
       // A page hidden mid-gesture may never hear its pointers leave.
@@ -4350,24 +4378,35 @@ export class MapPage {
     this.lastFrameMs = 0
   }
 
+  /** Asks for a frame: the scene, the camera or what lies over the map changed. */
+  private invalidate(): void {
+    this.dirty = true
+    this.startLoop()
+  }
+
+  /** Runs frames while there is something to draw; with nothing, the loop sleeps until `invalidate`. */
   private startLoop(): void {
     if (this.rafId !== null || this.disposed || !this.renderer || document.visibilityState !== 'visible') return
     this.lastFrameMs = 0
     const tick = (now: number): void => {
-      if (this.disposed || document.visibilityState !== 'visible') {
+      if (this.disposed || document.visibilityState !== 'visible' || !this.frame(now)) {
         this.rafId = null
         this.lastFrameMs = 0
         return
       }
-      this.frame(now)
       this.rafId = requestAnimationFrame(tick)
     }
     this.rafId = requestAnimationFrame(tick)
   }
 
-  private frame(now: number): void {
+  /**
+   * Draws a frame when the scene changed or the camera moves, and at the
+   * ambient rate while something that moves on its own is on screen. Returns
+   * whether frames are still wanted.
+   */
+  private frame(now: number): boolean {
     if (!this.renderer || !this.scene || !this.camera || !this.pixelRT || !this.postScene || !this.postCam || !this.sun || !this.textures) {
-      return
+      return false
     }
     this.dispatch({ type: 'tick', t: now })
     if (this.flight) {
@@ -4378,8 +4417,12 @@ export class MapPage {
     }
     const moving = busy(this.gesture) || this.flight !== null || this.surface.dragging
     const settling = !moving && this.el.dataset.view !== this.settledKey
-    // A phone at rest draws its sea and boats at 20 fps.
-    if (this.coarse && !moving && !settling && now - this.lastRenderMs < 50) return
+    const fresh = this.dirty || moving || settling
+    if (!fresh) {
+      if (!this.ambient) return false
+      if (now - this.lastRenderMs < AMBIENT_MS[this.coarse ? 'coarse' : 'fine']) return true
+    }
+    this.dirty = false
     this.lastRenderMs = now
 
     const dt = this.lastFrameMs > 0 ? Math.min(Math.max(0, (now - this.lastFrameMs) / 1000), 0.05) || 0.016 : 0.016
@@ -4526,5 +4569,33 @@ export class MapPage {
     this.renderer.setRenderTarget(null)
     this.renderer.render(this.postScene, this.postCam)
     this.freeRetired()
+    if (fresh && !moving) this.ambient = this.ambientOnScreen()
+    return true
+  }
+
+  /** Whether anything that moves on its own is on screen: water, a boat, smoke, a lighthouse's beam or rings, the pin. */
+  private ambientOnScreen(): boolean {
+    const vp = this.vp()
+    const on = (x: number, y: number, z: number): boolean => {
+      const p = groundToScreen(this.view, vp, groundOf(x, y, z))
+      return p.x >= 0 && p.x <= vp.w && p.y >= 0 && p.y <= vp.h
+    }
+    if (this.pinGroup?.visible && on(this.pinGroup.position.x, this.pinGroup.position.y, this.pinGroup.position.z)) return true
+    for (const b of this.boats) if (b.hull.mesh?.visible && b.pts.some(p => on(p.x, b.y0, p.z))) return true
+    for (const s of this.smokes) if (s.item.mesh?.visible && on(s.baseX, s.base, s.item.z)) return true
+    for (const s of this.signals) {
+      if (AMBIENT_SIGNALS.has(s.type) && s.m.visible && on(s.n.x, s.n.elevation, s.n.z)) return true
+    }
+    const ts = this.terrainSampler
+    if (!ts) return false
+    if (this.riverWater?.mesh.visible && ts.riverPaths.some(r => r.pts.some(p => on(p.x, SEA_Y, p.z)))) return true
+    // The sea and lakes, on a grid over the screen
+    for (let i = 0; i <= WATER_GRID; i++) {
+      for (let j = 0; j <= WATER_GRID; j++) {
+        const g = screenToGround(this.view, vp, { x: (i / WATER_GRID) * vp.w, y: (j / WATER_GRID) * vp.h })
+        if (ts.isInWater(g.x, g.z)) return true
+      }
+    }
+    return false
   }
 }
