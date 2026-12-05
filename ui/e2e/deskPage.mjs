@@ -99,6 +99,36 @@ try {
     console.log(`PASS desk page (${name})`)
     await context.close()
   }
+
+  // In Rex, a card whose worker Rex holds is shown in its window; any other card, or an ⌥-click, opens beside the Desk.
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
+  const p = await context.newPage()
+  p.setDefaultTimeout(10000)
+  const errors = []
+  p.on('pageerror', error => errors.push(error.message))
+  const goes = () => p.evaluate(() => window.__harness.requests.filter(r => /\/api\/v1\/go$/.test(r.url.split('?')[0])).map(r => JSON.parse(r.body).fiber_id))
+  const split = () => p.locator('.pg-desk[data-split]').count()
+  await p.goto(`${url}&in=rex`)
+  const held = p.locator('.kbn-family[data-card-uid="kinematic"] > .kbn-family-head')
+  await held.click({ position: { x: 40, y: 8 } })
+  await p.waitForFunction(() => window.__harness.requests.some(r => /\/api\/v1\/go/.test(r.url)))
+  assert.deepEqual(await goes(), ['kinematic'], 'a worker Rex holds is shown in its window')
+  assert.equal(await split(), 0, 'and nothing opens beside the Desk')
+  await held.click({ position: { x: 40, y: 8 }, modifiers: ['Alt'] })
+  await p.locator('.pg-desk-thread .pg-bar-title').filter({ hasText: 'kinematic' }).waitFor()
+  assert.deepEqual(await goes(), ['kinematic'], 'an ⌥-click opens its thread beside the Desk instead')
+  await p.keyboard.press('Escape')
+  await p.waitForFunction(() => !document.querySelector('.pg-desk[data-split]'))
+  const quiet = p.locator('.kbn-col-waiting .kbn-family[data-card-uid="move"]')
+  await quiet.click({ position: { x: 40, y: 8 } })
+  await p.locator('.pg-desk-thread .pg-bar-title').filter({ hasText: 'move' }).waitFor()
+  assert.deepEqual(await goes(), ['kinematic'], 'a card with no worker opens beside the Desk')
+  await p.keyboard.press('k')
+  await p.waitForFunction(() => new URL(location.href).searchParams.get('f') !== 'move@umber-workstation')
+  assert.deepEqual(await goes(), ['kinematic'], 'a key moves the thread beside the Desk and never Rex')
+  assert.deepEqual(errors, [])
+  console.log('PASS desk page (rex)')
+  await context.close()
 } finally {
   await browser.close()
 }

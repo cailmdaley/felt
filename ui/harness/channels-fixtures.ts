@@ -14,7 +14,7 @@ interface Row {
   outcome?: string
   /** A live worker: mid-turn, or idle at the end of its turn (Working on the Desk either way). */
   state?: 'working' | 'idle'
-  /** Its live worker has a terminal, so its conversation opens. */
+  /** Its live worker has a Rex terminal, so its conversation opens. */
   terminal?: boolean
   closed?: boolean
   minutes: number
@@ -207,7 +207,7 @@ export function addDeskFixtures(example: WorkspaceExample, now: number): Channel
     { id: 'career-futures/applications', name: 'Fellowship applications', parent: 'career-futures', state: 'idle', minutes: 45, outcome: 'The research statement is drafted; the budget waits on the host institute.' },
     { id: 'career-futures/talks', name: 'Talks', parent: 'career-futures', minutes: 3 * DAY },
     { id: 'career-futures/talks/ice-seminar', name: 'ICE seminar deck', parent: 'career-futures/talks', state: 'working', minutes: 1, outcome: 'Slides 1–14 are drafted; the kinematic lensing forecast is next.' },
-    { id: 'kinematic', name: 'Kinematic lensing', state: 'working', minutes: 4 },
+    { id: 'kinematic', name: 'Kinematic lensing', state: 'working', terminal: true, minutes: 4 },
     { id: 'kinematic/rotation', name: 'Rotation curves', parent: 'kinematic', state: 'working', minutes: 2, outcome: 'Fitting arctan curves to the 412 MaNGA disks.' },
     { id: 'kinematic/tully-fisher', name: 'Tully–Fisher prior', parent: 'kinematic', state: 'idle', minutes: 31, outcome: 'The prior scatter is 0.05 dex after the inclination cut.' },
     { id: 'kinematic/shape-noise', name: 'Shape noise', parent: 'kinematic', state: 'working', minutes: 6 },
@@ -250,7 +250,7 @@ function addBoardFixtures(example: WorkspaceExample, now: number, ROWS: Row[], m
           ask: row.ask ? { text: row.ask, at: iso(row.minutes) } : undefined,
           review: row.review ? { note: row.review, at: iso(row.minutes) } : undefined,
           thread_parent: row.parent ? { uid: row.parent, host: WORKSPACE_HOST, slug: row.parent, name: ROWS.find(parent => parent.id === row.parent)!.name } : undefined } },
-      runtime: live ? { state: 'running', phase: row.state === 'idle' ? 'waiting' : 'working', session_uuid: `session-${row.id}`, tmux_session: row.terminal ? `${row.id}-shuttle` : undefined, phase_since: ms(row.minutes) } : null,
+      runtime: live ? { state: 'running', phase: row.state === 'idle' ? 'waiting' : 'working', session_uuid: `session-${row.id}`, tmux_session: row.terminal ? `${row.id}-shuttle` : undefined, terminal: row.terminal ? 'rex' : undefined, phase_since: ms(row.minutes) } : null,
     }
   })
   for (const row of ROWS) {

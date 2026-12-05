@@ -78,7 +78,7 @@ export function threadRow(card: KanbanCard, { waits, now, density = 'line', said
   }
   row.title = card.unreadable ? `${card.name} — unreadable: ${card.unreadable}` : card.name
   const name = slug(card), office = officeOf(card.shuttleRole)
-  row.append(open ? stateDot(card, waits, open) : stateMark(card, waits), el('span', 'thread-row-slug', name))
+  row.append(open ? stateDot(card, waits, () => open(card)) : stateMark(card, waits), el('span', 'thread-row-slug', name))
   const role = office && office !== name ? office : ''
   if (density === 'line') {
     const { text, at } = doing(card, waits, said)

@@ -2,7 +2,7 @@ import { DeskKeyboard } from '../board/DeskKeyboard.js'
 import { deskOrder } from '../board/deskOrdering.js'
 import '../board/elements/post.css'
 import { KanbanSurfaceRenderer } from '../board/KanbanSurfaces.js'
-import type { KanbanCard } from '../board/KanbanTypes.js'
+import { hasLiveWorker, type KanbanCard } from '../board/KanbanTypes.js'
 import { keyIntent } from '../board/keymap.js'
 import { onMobileChange } from '../board/mobile.js'
 import { workerOpener } from '../board/sessionHistory.js'
@@ -11,6 +11,7 @@ import { blockingDialogOpen } from '../board/views/ViewRegistry.js'
 import { save, stored } from '../board/workspace/changeElements.js'
 import { consoleLabel, consoleRoute, openConsole } from './console.js'
 import type { PageFeed } from './feed.js'
+import { go } from './go.js'
 import { PageActions, pageActsFor } from './pageActions.js'
 import { pageHref, parsePageRoute, type PageRoute } from './route.js'
 import { rowActs, type RowConsole } from './rowActs.js'
@@ -52,8 +53,10 @@ const same = (a: Fiber | undefined, b: Fiber): boolean => a?.uid === b.uid && a.
 /**
  * The Desk, alone at its own address (`/desk`): three columns (Waiting on you,
  * Working, Awaiting review) over a shelf of three (Drafts, Resting, Roles &
- * standing), with no workspace, tabs, voice or Rex following. Clicking a card
- * or a member's line opens that thread beside it (`/desk?f=<uid>@<host>`): the
+ * standing), with no workspace, tabs, voice or Rex following. In Rex, clicking
+ * a card whose worker Rex holds shows that worker's window ({@link pick}).
+ * Clicking any other card or member's line, or ⌥-clicking one, opens that
+ * thread beside the Desk (`/desk?f=<uid>@<host>`): the
  * Desk narrows to the column the card stands in, and the thread's page
  * ({@link ThreadPage}) stands to its right; where the two do not fit, the
  * thread stands alone. Another card, or a key moving the selection, opens its
@@ -126,7 +129,7 @@ export class DeskPage {
     this.acts = new PageActions({ base: opts.base, target: () => this.beside ? undefined : this.selectedCard(), say: text => this.say(text), changed: () => this.feed.refresh(), bareKeys: true, closed: () => { this.pin(); if (this.held) this.render() } })
     this.surfaces = new KanbanSurfaceRenderer({
       waits: () => this.feed.board.waiting,
-      openDetail: card => this.open(owned(card)),
+      openDetail: (card, event) => this.pick(card, event),
       clear: card => {
         void this.feed.board.clear(card.uid ?? card.id).catch((error: unknown) => {
           this.say(error instanceof Error ? error.message : String(error))
@@ -194,6 +197,20 @@ export class DeskPage {
     this.keyboard.dispose()
     this.acts.dispose()
     this.beside?.page.dispose()
+  }
+
+  /**
+   * A click on a card. In Rex, a live worker Rex holds is shown in its own
+   * window (`go`, which opens nothing new for it); anything else, a worker Rex
+   * could not show, or an ⌥-click, opens the thread beside the Desk.
+   */
+  private pick(card: KanbanCard, event?: MouseEvent): void {
+    const fiber = owned(card)
+    if (!this.opts.route.inRex || event?.altKey || !hasLiveWorker(card) || card.terminalBackend !== 'rex') { this.open(fiber); return }
+    go(this.opts.base, fiber).then(
+      answer => { if (!answer.went) this.open(fiber) },
+      (error: unknown) => this.say(error instanceof Error ? error.message : String(error)),
+    )
   }
 
   /** A card's thread opens beside the Desk: in a history entry above the whole Desk's, or in place of the one open. */

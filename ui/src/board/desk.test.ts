@@ -31,7 +31,7 @@ it('draws a waiting post three levels down on its family\'s one card, its ✓ wr
   expect(clear).toHaveBeenCalledExactlyOnceWith(cards[3])
   expect(openDetail).not.toHaveBeenCalled()
   lines[1].querySelector<HTMLElement>('.thread-row-doing')!.click()
-  expect(openDetail).toHaveBeenLastCalledWith(cards[3])
+  expect(openDetail).toHaveBeenLastCalledWith(cards[3], expect.any(MouseEvent))
 })
 
 it('offers no ✓ on a line whose kind the board has not read yet', () => {
@@ -81,7 +81,7 @@ it('keeps a lone waiting post\'s ✓ on its one row: the ✓ clears and opens no
   row.querySelector<HTMLButtonElement>('.kbn-ch-clear')!.click()
   expect([clear.mock.calls, openDetail.mock.calls.length]).toStrictEqual([[[memo]], 0])
   row.querySelector<HTMLElement>('.thread-row-doing')!.click()
-  expect(openDetail).toHaveBeenCalledExactlyOnceWith(memo)
+  expect(openDetail).toHaveBeenCalledExactlyOnceWith(memo, expect.any(MouseEvent))
 })
 
 it('renders a persistent per-host unreadable health line and marks broken cards', () => {

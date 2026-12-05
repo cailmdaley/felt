@@ -63,13 +63,18 @@ path, so the bundle's relative asset base holds:
   review closes its Rex window, its page included
   (`RexLayout.close_place/2`), from whichever surface it was given.
 - **`/desk`** shows the host's Desk page in Rex when `pages.desk` is enabled.
-  The Desk is a list beside a thread: a click on a card or a member's line opens
-  that thread's page beside it, at `/desk?f=<uid>@<host>`, with the Desk narrowed
-  to the column the card stands in; below 900px the thread stands alone with
-  `← Desk`. Another card, `j`/`k` or the arrows open theirs in the same place;
+  In Rex, a click on a card whose live worker Rex holds (`terminal: rex`) shows
+  that worker's window through `POST /api/v1/go`, which creates nothing for a
+  live worker. Any other card or member's line, an ⌥-click, Enter, or any click
+  outside Rex opens that thread's page beside the Desk, at
+  `/desk?f=<uid>@<host>`, with the Desk narrowed to the column the card stands
+  in; the Desk takes a third of the width until its divider is dragged, a share
+  each browser keeps, and below 900px the thread stands alone with `← Desk`.
+  Another card, `j`/`k` or the arrows open theirs in the same place, never Rex;
   Escape, `← Desk` and the browser's back return to the whole Desk where it
-  was, the card last read selected. A click opens no session and moves no Rex:
-  the conversation opens from a Console only, the thread's, a row's, or `c`.
+  was, the card last read selected. Nothing on the Desk starts a session or
+  opens a Rex window that was not open: a conversation opens from a Console
+  only, the thread's, a row's, or `c`.
   The same bare `t`, `s`, `a` and `x` act on its selected row (beside
   a thread, the thread's page answers them for the same card), a right-click on
   a row opens the same menu, and under the pointer or a key a row's acts, every
@@ -98,8 +103,9 @@ phone, and the Desk's, a thread opened beside it ([Where back goes](navigation.m
 The thread page and Channels move Rex with one verb,
 [`POST /api/v1/go`](../reference/api.md#board), and only when their address
 carries `in=rex`; without it, going to another fiber
-opens that fiber's page in place. The Desk never moves Rex: going to a fiber
-from it, or from the thread beside it, opens that thread beside it. `ui/test/pagesImports.test.ts` fails if the
+opens that fiber's page in place. The Desk moves Rex only for a click on a
+card whose worker Rex holds; going to a fiber from the thread beside it opens
+that thread beside it. `ui/test/pagesImports.test.ts` fails if the
 pages entry ever loads the workspace, the board shell, its history or voice.
 
 ## Thread results

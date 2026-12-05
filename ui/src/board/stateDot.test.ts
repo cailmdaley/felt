@@ -17,7 +17,7 @@ it.each([
   expect([dot.dataset.attention, dot.hasAttribute('data-busy')]).toStrictEqual([attention, busy])
   expect(dot.textContent).toBe('')
   dot.click()
-  expect(open).toHaveBeenCalledExactlyOnceWith(constitution)
+  expect(open).toHaveBeenCalledExactlyOnceWith(constitution, expect.any(MouseEvent))
   expect(bubble).not.toHaveBeenCalled()
 })
 

@@ -28,8 +28,8 @@ interface FamilyMember { card: KanbanCard; want?: Want }
 export interface DeskRendererOptions {
   /** What waits on the human, by fiber. */
   waits: () => Waits
-  /** Opens a constitution's view, as a click on it does. */
-  openDetail: (card: KanbanCard) => void
+  /** Opens a constitution's view, as a click on it does; `event` is the click's. */
+  openDetail: (card: KanbanCard, event?: MouseEvent) => void
   /** Clears a waiting post by hand. */
   clear: (card: KanbanCard) => void
   /** A row's acts, which stand in for its age while the pointer is over it or a key has it; none drawn when absent. */
@@ -199,7 +199,7 @@ export class KanbanSurfaceRenderer {
       if ((event.target as Element).closest('button, a')) return
       const line = (event.target as Element).closest<HTMLElement>('.kbn-family-line')
       const member = line && members.find(each => fiber(each.card) === line.dataset.cardUid)
-      this.o.openDetail(member ? member.card : root)
+      this.o.openDetail(member ? member.card : root, event)
     })
     if (own) {
       const head = this.row(own)

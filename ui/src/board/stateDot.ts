@@ -11,7 +11,7 @@ const WORD = { waiting: 'waiting on you', working: 'working', quiet: 'quiet' } a
  * worker is mid-turn, still while idle), hollow when quiet. Its tooltip says
  * what it wants, else its worker's turn. A click opens it.
  */
-export function stateDot(card: KanbanCard, waits: Waits, open: (card: KanbanCard) => void): HTMLButtonElement {
+export function stateDot(card: KanbanCard, waits: Waits, open: (card: KanbanCard, event: MouseEvent) => void): HTMLButtonElement {
   const attention = attentionOf(card, waits), want = wantOf(card, waits), turn = turnOf(card)
   const detail = want ? want.text : attention === 'working' ? `${TURN_WORD[turn.turn]}: ${turn.detail}` : WORD.quiet
   const dot = document.createElement('button')
@@ -23,7 +23,7 @@ export function stateDot(card: KanbanCard, waits: Waits, open: (card: KanbanCard
   dot.setAttribute('aria-label', `Open ${card.name} — ${WORD[attention]}`)
   dot.setAttribute('aria-description', detail)
   dot.addEventListener('pointerdown', event => event.stopPropagation())
-  dot.addEventListener('click', event => { event.stopPropagation(); open(card) })
+  dot.addEventListener('click', event => { event.stopPropagation(); open(card, event) })
   return dot
 }
 
