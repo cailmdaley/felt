@@ -152,7 +152,7 @@ const DISCARD_ARMED_MS = 4000
 /** A country is named from this many CSS px across until it spans the view. */
 const COUNTRY_NAMED = 120
 /** The line drawn between two countries. */
-const COUNTRY_BORDER = { color: '#2a1d12', night: '#e8d6b0', opacity: 0.7 }
+const COUNTRY_BORDER = { color: '#2a1d12', night: '#e8d6b0', opacity: 0.6, width: 0.045 }
 
 /** A country's shift of its land's hue, saturation and lightness, hashed from its uid. */
 function countryTint(uid: string): readonly [number, number, number] {
@@ -696,7 +696,7 @@ export class MapPage {
   private instances: THREE.InstancedMesh[] = []
   private terrainMeshes: ErodedTerrainResult[] = []
   private riverWater: RiverWaterResult | null = null
-  private borderLines: THREE.LineSegments[] = []
+  private borderLines: Array<THREE.LineSegments | THREE.Mesh> = []
   private seaLaneLines: THREE.Mesh[] = []
   private smokes: SmokeEntry[] = []
   private boats: BoatEntry[] = []
@@ -2286,7 +2286,7 @@ export class MapPage {
     this.borderLines.push(bL2)
 
     // Country borders, from continent zoom in.
-    const borders = buildCountryBorders(atlas.level3, RADIUS * 0.5, this.terrainSampler, COUNTRY_BORDER.color, COUNTRY_BORDER.opacity)
+    const borders = buildCountryBorders(atlas.level3, RADIUS * 0.5, this.terrainSampler, COUNTRY_BORDER)
     borders.userData = { tier: 'l12', country: true }
     this.root.add(borders)
     this.borderLines.push(borders)
@@ -2666,7 +2666,7 @@ export class MapPage {
       mat.opacity = this.lens ? 0.08 : this.night ? 0.5 : 0.48
     }
     for (const bl of this.borderLines) {
-      const mat = bl.material as THREE.LineBasicMaterial
+      const mat = bl.material as THREE.LineBasicMaterial | THREE.MeshBasicMaterial
       if (bl.userData.country) {
         mat.color.set(this.night ? COUNTRY_BORDER.night : COUNTRY_BORDER.color)
         mat.opacity = this.lens ? 0.12 : COUNTRY_BORDER.opacity

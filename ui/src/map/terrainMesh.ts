@@ -1014,9 +1014,15 @@ export function buildDrapedHexBorders<T extends Axial>(
  * The lines between countries: every L3 edge whose two cells have different
  * owners, drawn corner-cut (each edge's midpoint joined to the midpoints of the
  * border edges meeting it at a corner), so a border runs smooth rather than in
- * hex steps.
+ * hex steps. A ribbon `width` world units wide, draped on the ground, so it keeps
+ * its weight on a high-density screen where a line would be one device pixel.
  */
-export function buildCountryBorders(cells: readonly MicroHex[], radius: number, sampler: TerrainSampler, color: string, opacity: number): THREE.LineSegments {
+export function buildCountryBorders(
+  cells: readonly MicroHex[],
+  radius: number,
+  sampler: TerrainSampler,
+  style: { color: string; opacity: number; width: number },
+): THREE.Mesh {
   const ownerAt = new Map(cells.map(m => [key(m), m.area]))
   const atCorner = new Map<string, WorldXZ[]>()
   const ck = (x: number, z: number): string => `${Math.round(x * 20)},${Math.round(z * 20)}`
@@ -1029,9 +1035,10 @@ export function buildCountryBorders(cells: readonly MicroHex[], radius: number, 
       const bx = c.x + radius * CORNER_COS[kn]
       const bz = c.z + radius * CORNER_SIN[kn]
       const mid = { x: (ax + bx) / 2, z: (az + bz) / 2 }
-      const across = ownerAt.get(key(unworld({ x: 2 * mid.x - c.x, z: 2 * mid.z - c.z }, radius)))
+      const other = unworld({ x: 2 * mid.x - c.x, z: 2 * mid.z - c.z }, radius)
+      const across = ownerAt.get(key(other))
       // Each border edge once, from the side whose key sorts first.
-      if (across === undefined || across === m.area || key(m) > key(unworld({ x: 2 * mid.x - c.x, z: 2 * mid.z - c.z }, radius))) continue
+      if (across === undefined || across === m.area || key(m) > key(other)) continue
       for (const [x, z] of [[ax, az], [bx, bz]]) {
         const list = atCorner.get(ck(x, z)) ?? []
         list.push(mid)
@@ -1039,11 +1046,31 @@ export function buildCountryBorders(cells: readonly MicroHex[], radius: number, 
       }
     }
   }
-  const verts: number[] = []
+  const segs: number[] = []
   for (const mids of atCorner.values()) {
     for (let i = 0; i < mids.length; i++) {
-      for (let j = i + 1; j < mids.length; j++) drape(verts, sampler, mids[i].x, mids[i].z, mids[j].x, mids[j].z, 0.03, 3)
+      for (let j = i + 1; j < mids.length; j++) drape(segs, sampler, mids[i].x, mids[i].z, mids[j].x, mids[j].z, 0.03, 3)
     }
   }
-  return drapedLines(verts, color, opacity)
+  // Each draped segment becomes a flat quad across its direction.
+  const pos = new Float32Array((segs.length / 6) * 18)
+  const h = style.width / 2
+  for (let i = 0, o = 0; i < segs.length; i += 6) {
+    const [x0, y0, z0, x1, y1, z1] = segs.slice(i, i + 6)
+    const len = Math.hypot(x1 - x0, z1 - z0) || 1
+    const px = (-(z1 - z0) / len) * h
+    const pz = ((x1 - x0) / len) * h
+    for (const [x, y, z] of [
+      [x0 - px, y0, z0 - pz], [x1 - px, y1, z1 - pz], [x1 + px, y1, z1 + pz],
+      [x0 - px, y0, z0 - pz], [x1 + px, y1, z1 + pz], [x0 + px, y0, z0 + pz],
+    ]) {
+      pos[o++] = x
+      pos[o++] = y
+      pos[o++] = z
+    }
+  }
+  const geo = new THREE.BufferGeometry()
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
+  const mat = new THREE.MeshBasicMaterial({ color: style.color, transparent: true, opacity: style.opacity, depthWrite: false, side: THREE.DoubleSide })
+  return new THREE.Mesh(geo, mat)
 }
