@@ -471,7 +471,7 @@ defmodule Shuttle.MapTerrainTest do
       refute Map.has_key?(area_by_id["gamma/non-ulid"], "bornAt")
 
       refute Map.has_key?(area_by_id["gamma/empty-uid"], "uid")
-      refute Map.has_key?(area_by_id["gamma/empty-uid"], "bornAt")
+      assert area_by_id["gamma/empty-uid"]["bornAt"] == "2026-11-15T12:00:00.000Z"
     end
 
     test "applies optional map.json merge, display, seas, pins, shared_rollup, exclude, and guild_roots",

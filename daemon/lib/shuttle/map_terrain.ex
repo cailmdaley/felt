@@ -1534,16 +1534,19 @@ defmodule Shuttle.MapTerrain do
 
   # A region's identity on the map: the uid of the fiber at its path, which
   # survives moves and renames, and when that fiber was born (its created-at,
-  # else the time in its ULID). A region with no fiber of its own has neither.
+  # else the time in its ULID). Each field is emitted independently when known;
+  # a region with no fiber of its own has neither.
   defp identity_fields(by_id, id) do
     case Map.get(by_id, id) do
-      %{row: %{"uid" => uid} = row} when is_binary(uid) and uid != "" ->
+      %{row: row} ->
+        uid = row["uid"]
         created = parse_iso_ms(row["created_at"])
         born = if created > 0, do: created, else: ulid_ms(uid)
+        fields = if is_binary(uid) and uid != "", do: %{"uid" => uid}, else: %{}
 
         case ms_to_iso(born) do
-          nil -> %{"uid" => uid}
-          iso -> %{"uid" => uid, "bornAt" => iso}
+          nil -> fields
+          iso -> Map.put(fields, "bornAt", iso)
         end
 
       _ ->
