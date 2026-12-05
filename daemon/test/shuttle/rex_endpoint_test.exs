@@ -28,6 +28,7 @@ defmodule Shuttle.RexEndpointTest do
     Env.put_app_env(:rex_runner, FakeRex)
     Env.delete_app_env(:tailscale_socket)
     tailscaled("Running")
+    Env.put_app_env(:rex_listener_probe, fn _ -> false end)
     FakeRex.reply("server.stop", {"{}", 0})
     FakeRex.reply("server.tailscale.enable", {"{}", 0})
     :ok
@@ -195,5 +196,50 @@ defmodule Shuttle.RexEndpointTest do
     assert {:ok, []} = Rex.list(FakeRex)
     assert calls("server.stop") == []
     assert %{state: "local_only"} = RexEndpoint.report()
+  end
+
+  test "a Rex too old to report its listeners is found by its loopback refusal on :7297" do
+    FakeRex.reply("server.status", {Jason.encode!(%{"tailscale" => @disabled}), 0})
+    assert {:ok, []} = Rex.list(FakeRex)
+    assert %{state: "unreported"} = RexEndpoint.report()
+
+    Env.put_app_env(:rex_listener_probe, fn 7297 -> true end)
+    RexEndpoint.forget()
+    assert {:ok, []} = Rex.list(FakeRex)
+
+    assert %{state: "tailnet_listener", url: "http://narval.tail0.ts.net:7297"} =
+             RexEndpoint.report()
+
+    assert calls("server.stop") == []
+  end
+
+  test "the loopback probe recognizes Rex's refusal and nothing else" do
+    for {body, want} <- [
+          {~s(HTTP/1.1 403 Forbidden\r\n\r\n{"error":"connection was not classified by its listener"}),
+           true},
+          {"HTTP/1.1 404 Not Found\r\n\r\nnot found", false}
+        ] do
+      {:ok, listen} =
+        :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
+
+      {:ok, port} = :inet.port(listen)
+
+      server =
+        Task.async(fn ->
+          {:ok, socket} = :gen_tcp.accept(listen, 2_000)
+          {:ok, _request} = :gen_tcp.recv(socket, 0, 2_000)
+          :ok = :gen_tcp.send(socket, body)
+          :gen_tcp.close(socket)
+        end)
+
+      assert RexEndpoint.loopback_listener?(port) == want
+      Task.await(server)
+      :gen_tcp.close(listen)
+    end
+
+    {:ok, listen} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
+    {:ok, closed} = :inet.port(listen)
+    :gen_tcp.close(listen)
+    refute RexEndpoint.loopback_listener?(closed)
   end
 end

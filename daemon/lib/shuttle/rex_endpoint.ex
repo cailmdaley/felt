@@ -13,7 +13,8 @@ defmodule Shuttle.RexEndpoint do
       `http://<this node's tailnet name>:<port>`.
     * `local_only` — the server accepts only its Unix socket, so no other
       machine can add it.
-    * `unreported` — this Rex does not report its listeners.
+    * `unreported` — this Rex does not report its listeners, and none
+      answered Rex's loopback refusal on :7297.
     * `unknown` — the server's status could not be read.
 
   A Linux server that is `local_only` while this host asks for a remote
@@ -36,6 +37,8 @@ defmodule Shuttle.RexEndpoint do
   @fallback {__MODULE__, :fallback_with_tailscaled_running}
   @enabled {__MODULE__, :tailscale_enabled_for}
   @interval_ms 60_000
+  # The port Shuttle asks Rex's tailnet listener to take (`Shuttle.Terminal.Rex`).
+  @listener_port 7297
   @keep_ms 86_400_000
 
   @type report :: %{state: String.t(), url: String.t() | nil, detail: String.t() | nil}
@@ -82,7 +85,7 @@ defmodule Shuttle.RexEndpoint do
   defp observe(runner) do
     case Rex.call(runner, "server.status", %{}) do
       {:ok, status} ->
-        report = classify(status)
+        report = status |> classify() |> probe_unreported()
 
         if report.state == "local_only" and not Rex.macos?(),
           do: repair(runner, status, report),
@@ -124,6 +127,63 @@ defmodule Shuttle.RexEndpoint do
 
       true ->
         %{state: "local_only", url: nil, detail: "the server has no tailnet listener"}
+    end
+  end
+
+  # A Rex that predates the `listeners` field still refuses a loopback caller
+  # on its tailnet listener with a recognizable answer: under a userspace
+  # tailscaled the listener is bound on 127.0.0.1 and tailscaled forwards to it.
+  defp probe_unreported(%{state: "unreported"} = report) do
+    with true <- probe(@listener_port),
+         {:ok, name} <- self_dns_name() do
+      %{state: "tailnet_listener", url: "http://#{name}:#{@listener_port}", detail: nil}
+    else
+      _ -> report
+    end
+  end
+
+  defp probe_unreported(report), do: report
+
+  defp probe(port) do
+    case Shuttle.Env.app(:rex_listener_probe) do
+      nil -> loopback_listener?(port)
+      {module, function} -> apply(module, function, [port])
+      fun when is_function(fun, 1) -> fun.(port)
+    end
+  end
+
+  @doc false
+  def no_listener(_port), do: false
+
+  @doc false
+  def loopback_listener?(port) do
+    case :gen_tcp.connect(~c"127.0.0.1", port, [:binary, active: false], 1_000) do
+      {:ok, socket} ->
+        try do
+          :ok = :gen_tcp.send(socket, "GET / HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n")
+          read_refusal(socket, "", System.monotonic_time(:millisecond) + 1_000)
+        after
+          :gen_tcp.close(socket)
+        end
+
+      {:error, _} ->
+        false
+    end
+  end
+
+  defp read_refusal(socket, acc, deadline) do
+    cond do
+      String.contains?(acc, "connection was not classified by its listener") ->
+        true
+
+      byte_size(acc) > 8_192 ->
+        false
+
+      true ->
+        case :gen_tcp.recv(socket, 0, max(deadline - System.monotonic_time(:millisecond), 0)) do
+          {:ok, data} -> read_refusal(socket, acc <> data, deadline)
+          {:error, _} -> false
+        end
     end
   end
 

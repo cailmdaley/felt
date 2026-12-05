@@ -15,6 +15,9 @@ config :shuttle,
   # dispatches the suite asserts on. Quarantine tests pass `boot_quarantine:
   # true` to Poller.start_link explicitly.
   boot_quarantine: false,
+  # The Rex endpoint's loopback probe would reach whatever the developer's
+  # machine runs on :7297; tests that want it inject their own.
+  rex_listener_probe: {Shuttle.RexEndpoint, :no_listener},
   # Same discipline: the event stream is started explicitly by the tests that
   # exercise it, against a tmp fixture rather than the developer's stream.
   start_event_stream: false,
