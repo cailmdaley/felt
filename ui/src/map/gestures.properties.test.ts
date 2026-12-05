@@ -37,7 +37,7 @@ interface Run {
   views: View[]
 }
 
-function run(events: GestureEvent[], state: GestureState = IDLE, view: View = V0, uppMax = 0.5): Run {
+function run(events: Iterable<GestureEvent>, state: GestureState = IDLE, view: View = V0, uppMax = 0.5, stopAtRest = false): Run {
   const results: GestureResult[] = []
   const before: GestureState[] = []
   const views: View[] = [view]
@@ -48,6 +48,7 @@ function run(events: GestureEvent[], state: GestureState = IDLE, view: View = V0
     state = r.state
     view = r.view
     views.push(view)
+    if (stopAtRest && e.type === 'tick' && state.mode === 'idle') break
   }
   return { results, before, views }
 }
@@ -100,24 +101,23 @@ function toEvents(ops: Op[]): GestureEvent[] {
 
 const stream = fc.array(op, { minLength: 1, maxLength: 60 }).map(toEvents)
 
-/** Lift every pointer, then tick for twenty seconds. */
-function drain(events: GestureEvent[]): GestureEvent[] {
+/** Lift every pointer, then tick for up to twenty seconds. */
+function* drain(events: GestureEvent[]): Generator<GestureEvent> {
   let t = events.length ? events[events.length - 1].t : 0
-  const out: GestureEvent[] = []
-  for (let id = 1; id <= 5; id++) out.push({ type: 'up', id, p: { x: 0, y: 0 }, t: ++t })
-  for (let i = 0; i < 1250; i++) out.push({ type: 'tick', t: (t += 16) })
-  return out
+  for (let id = 1; id <= 5; id++) yield { type: 'up', id, p: { x: 0, y: 0 }, t: ++t }
+  for (let i = 0; i < 1250; i++) yield { type: 'tick', t: (t += 16) }
 }
 
 describe('any stream', () => {
   it('never throws, and comes to rest once every pointer leaves', () => {
     fc.assert(
       fc.property(stream, events => {
-        const r = run([...events, ...drain(events)])
+        const streamRun = run(events)
+        const r = run(drain(events), last(streamRun).state, last(streamRun).view, 0.5, true)
         expect(last(r).state.mode).toBe('idle')
         expect(last(r).state.active).toEqual([])
         expect(last(r).state.ignored).toEqual([])
-        for (const v of r.views) expect(Number.isFinite(v.cx) && Number.isFinite(v.cz) && v.upp > 0).toBe(true)
+        for (const v of [...streamRun.views, ...r.views]) expect(Number.isFinite(v.cx) && Number.isFinite(v.cz) && v.upp > 0).toBe(true)
       }),
       opts,
     )

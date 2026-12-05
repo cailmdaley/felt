@@ -22,6 +22,10 @@ func writeTapestry(t *testing.T, storage *felt.Storage, id string) string {
 	if err := os.WriteFile(path, []byte("<p>hi"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	path, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return path
 }
 
