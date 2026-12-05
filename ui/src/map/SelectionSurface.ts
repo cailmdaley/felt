@@ -81,6 +81,7 @@ export class SelectionSurface {
     this.el.addEventListener('pointermove', this.onMove)
     this.el.addEventListener('pointerup', this.onUp)
     this.el.addEventListener('pointercancel', this.onUp)
+    this.el.addEventListener('lostpointercapture', this.onUp)
   }
 
   get narrow(): boolean {
@@ -95,9 +96,15 @@ export class SelectionSurface {
     return this.detentNow !== 'closed'
   }
 
+  /** A finger is moving the sheet. */
+  get dragging(): boolean {
+    return this.drag !== null
+  }
+
   /** The map's size, in CSS px. */
   resize(w: number, h: number): void {
     const wasNarrow = this.narrow
+    this.drag = null
     this.vw = w
     this.vh = h
     this.el.classList.toggle('sheet', this.narrow)
@@ -146,7 +153,10 @@ export class SelectionSurface {
   }
 
   private peekHeight(): number {
-    const content = this.grab.offsetHeight + this.head.offsetHeight + this.body.scrollHeight
+    // The body's own height is the sheet's; what it holds is the sum of its children.
+    let held = 0
+    for (const child of this.body.children) held += (child as HTMLElement).offsetHeight
+    const content = this.grab.offsetHeight + this.head.offsetHeight + held
     return Math.min(Math.max(content, PEEK_MIN), Math.max(PEEK_MIN, this.vh * PEEK_MAX_FRACTION), this.fullHeight())
   }
 
@@ -169,7 +179,7 @@ export class SelectionSurface {
   }
 
   private readonly onDown = (e: PointerEvent): void => {
-    if (!this.narrow || !this.isOpen || (e.pointerType === 'mouse' && e.button !== 0)) return
+    if (this.drag || !this.narrow || !this.isOpen || (e.pointerType === 'mouse' && e.button !== 0)) return
     const target = e.target as Element
     if (!this.grab.contains(target) && !this.head.contains(target)) return
     if (target.closest('button, a, input, select, textarea, [role="tab"]')) return
@@ -201,15 +211,16 @@ export class SelectionSurface {
     const d = this.drag
     if (!d || e.pointerId !== d.id) return
     this.drag = null
+    const released = e.type === 'pointerup'
     if (!d.moved) {
-      if (d.onHandle && e.type === 'pointerup') this.settle(this.detentNow === 'full' ? 'peek' : 'full')
+      if (d.onHandle && released) this.settle(this.detentNow === 'full' ? 'peek' : 'full')
       return
     }
+    // A finger that held still before lifting threw nothing.
     const recent = d.samples.filter(s => s.t >= e.timeStamp - 80)
-    const first = recent[0] ?? d.samples[0]
-    const dt = e.timeStamp - first.t
-    const vel = dt > 0 ? (first.y - e.clientY) / dt : 0
-    const next = e.type === 'pointercancel' ? d.from : settleDetent(this.heightNow, vel, this.peekHeight(), this.fullHeight(), d.from)
+    const dt = recent.length ? e.timeStamp - recent[0].t : 0
+    const vel = dt > 0 ? (recent[0].y - e.clientY) / dt : 0
+    const next = released ? settleDetent(this.heightNow, vel, this.peekHeight(), this.fullHeight(), d.from) : d.from
     if (next === 'closed') this.hooks.onClose()
     else this.settle(next)
   }
