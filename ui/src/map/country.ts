@@ -1,4 +1,4 @@
-import { DIRECTIONS, key } from './layout.js'
+import { DIRECTIONS, birth, key } from './layout.js'
 import { hashUid } from './partition.js'
 import type { MicroHex, PlacedContinent } from './types.js'
 
@@ -18,11 +18,16 @@ export const COUNTRY_TINTS: readonly (readonly [number, number, number])[] = [
   [0, -0.4, 0.3],
 ]
 
+const cmpNum = (a: number, b: number): number => (a < b ? -1 : a > b ? 1 : 0)
+const cmpStr = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
+
 /**
- * Each country's tint, as an index into `COUNTRY_TINTS`: no two countries that
- * share a border wear the same one, nor a country and the seat beside it. The
- * largest countries choose first, each starting from a tint hashed from its uid,
- * so a country keeps its colour while its neighbours come and go.
+ * Each country's tint, as an index `1..COUNTRY_TINTS.length - 1` (leaving 0 for
+ * continent seats). Countries choose greedily in birth order (`born`, then
+ * `uid`), starting from a tint hashed from `uid`, so a younger arrival never
+ * recolours its elders. Each picks the first tint unused by its already-tinted
+ * neighbours, or the least-used tint among them when every departure tint is
+ * taken by neighbours.
  */
 export function countryTints(cells: readonly MicroHex[], continents: readonly PlacedContinent[]): Map<string, number> {
   const ownerAt = new Map(cells.map(m => [key(m), m.area]))
@@ -36,24 +41,31 @@ export function countryTints(cells: readonly MicroHex[], continents: readonly Pl
       s.add(other)
     }
   }
-  const tint = new Map<string, number>(continents.map(c => [c.id, 0]))
+  const tint = new Map<string, number>()
   const countries = continents
     .flatMap(c => c.areas.filter(a => a.cells > 0))
-    .sort((a, b) => b.cells - a.cells || (a.id < b.id ? -1 : 1))
+    .map(a => ({ a, born: birth(a), uid: a.uid || a.id }))
+    .sort((x, y) => cmpNum(x.born, y.born) || cmpStr(x.uid, y.uid))
   const n = COUNTRY_TINTS.length - 1
-  for (const a of countries) {
-    const taken = new Set([...(near.get(a.id) ?? [])].map(o => tint.get(o)))
-    const first = Math.floor(hashUid(`tint:${a.uid || a.id}`) * n)
+  const counts = new Int32Array(n + 1)
+  for (const { a, uid } of countries) {
+    counts.fill(0)
+    for (const other of near.get(a.id) ?? []) {
+      const t = tint.get(other)
+      if (t !== undefined) counts[t]++
+    }
+    const first = Math.floor(hashUid(`tint:${uid}`) * n)
     let pick = 1 + first
+    let bestCount = Infinity
     for (let i = 0; i < n; i++) {
       const t = 1 + ((first + i) % n)
-      if (!taken.has(t)) {
+      if (counts[t] < bestCount) {
+        bestCount = counts[t]
         pick = t
-        break
+        if (bestCount === 0) break
       }
     }
     tint.set(a.id, pick)
   }
-  for (const c of continents) tint.delete(c.id)
   return tint
 }
