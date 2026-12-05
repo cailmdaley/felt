@@ -84,7 +84,7 @@ try {
   assert.equal(await p.locator('.pg-back').textContent(), '← Map')
   await p.locator('.pg-back').tap()
   await p.waitForURL(/page=map/)
-  await p.locator('.pg-map .continent-label').first().waitFor()
+  await p.locator('.pg-map .map-surface.open').waitFor()
   await settled(p)
   assert.deepEqual(await sheet(p), { state: 'peek', title: 'Catalog' })
   assert.equal(await p.locator('.map-crumbs').textContent(), crumbs)
