@@ -369,6 +369,37 @@ describe('countries: every depth-1 directory owns its land', () => {
     const sites = (x: AtlasLayout) => new Map(x.fibers.map(n => [n.id, [n.x, n.z]]))
     expect(sites(again)).toEqual(sites(atlas))
   })
+
+  it('omits a phantom 1-cell seat when children cover the continent and keeps crowded buildings from stacking', () => {
+    const syn = layout(syntheticBundle())
+    expect(syn.level3.filter(m => m.continent === 'harbor' && m.area === 'harbor')).toHaveLength(0)
+    expect(syn.level3.filter(m => m.continent === 'guild' && m.area === 'guild')).toHaveLength(0)
+
+    const crowded: TerrainBundle = {
+      continents: [{ id: 'solo', name: 'Solo', kind: 'project', total: 60, cities: 8 }],
+      areas: [{ id: 'solo/main', name: 'Main', continent: 'solo', mass: 59, cities: 0 }],
+      areaLinks: [],
+      domainLinks: [],
+      cities: Array.from({ length: 8 }, (_, i) => ({
+        id: `solo/c${i}`,
+        uid: `01ARZ3NDEKTSV4RRFFQ69G5F0${i}`,
+        name: `C${i}`,
+        continent: 'solo',
+        area: 'solo',
+        state: 'resting',
+      })),
+    }
+    const placed = layout(crowded)
+    const seatCells = new Set(placed.level3.filter(m => m.area === 'solo').map(m => key(m)))
+    expect(seatCells.size).toBeGreaterThanOrEqual(1)
+    for (let i = 0; i < placed.fibers.length; i++) {
+      expect(seatCells.has(key(unworld(placed.fibers[i], RADIUS / 2)))).toBe(true)
+      for (let j = i + 1; j < placed.fibers.length; j++) {
+        const d = Math.hypot(placed.fibers[i].x - placed.fibers[j].x, placed.fibers[i].z - placed.fibers[j].z)
+        expect(d).toBeGreaterThan(0.1)
+      }
+    }
+  })
 })
 
 describe('cityState & composite snapshot merge', () => {

@@ -482,8 +482,8 @@ export function partitionContinent(
 
     let childMassSum = 0
     for (let i = 0; i < childDirs.length; i++) childMassSum += Math.max(1, childDirs[i].mass)
-    const ownSeatMass = Math.max(1, node.mass - childMassSum)
-    const totalMass = ownSeatMass + childMassSum
+    const ownSeatMass = Math.max(0, node.mass - childMassSum)
+    const totalMass = Math.max(1, ownSeatMass + childMassSum)
 
     const qualifying: PartitionNode[] = []
     const hamlets: PartitionNode[] = []
@@ -514,53 +514,85 @@ export function partitionContinent(
     }
 
     // If a custom minShareCells ever allows more shares than cells, fold smallest into hamlets.
-    if (qualifying.length + 1 > n) {
+    let hasSeat = ownSeatMass > 0 || hamlets.length > 0
+    if (qualifying.length + (hasSeat ? 1 : 0) > n) {
       qualifying.sort((a, b) => a.mass - b.mass || cmpStr(a.uid, b.uid))
-      while (qualifying.length + 1 > n) {
+      while (qualifying.length + (hasSeat ? 1 : 0) > n) {
         hamlets.push(qualifying.shift()!)
+        hasSeat = true
       }
     }
 
     let hamletMass = 0
     for (let i = 0; i < hamlets.length; i++) hamletMass += Math.max(1, hamlets[i].mass)
     const seatMass = ownSeatMass + hamletMass
+    hasSeat = seatMass > 0
 
     // Canonical birth/uid ordering for both shares and hamlets.
     qualifying.sort(cmpNodeBirth)
     hamlets.sort(cmpNodeBirth)
 
-    const shares: ActiveShare[] = [{ id: `${node.id}#seat`, uid: node.uid, mass: seatMass, node: null }]
+    if (!hasSeat && qualifying.length === 1) {
+      const childNode = qualifying[0]
+      const origCells = toCallerIndices(cellIndices)
+      regions.set(node.id, {
+        id: node.id,
+        uid: node.uid,
+        parent: node.parent,
+        depth,
+        cells: origCells,
+        seatCells: [],
+        centroid: { x: cx, z: cz },
+        seed: regionSeed,
+        targetCells,
+        children: [childNode.id],
+        hamlets: [],
+      })
+      subdivide(childNode, cellIndices, depth + 1, { x: cx, z: cz }, n)
+      return
+    }
+
+    const shares: ActiveShare[] = hasSeat
+      ? [{ id: `${node.id}#seat`, uid: node.uid, mass: seatMass, node: null }]
+      : []
     for (let i = 0; i < qualifying.length; i++) {
       const c = qualifying[i]
       shares.push({ id: c.id, uid: c.uid, mass: Math.max(1, c.mass), node: c })
     }
     const K = shares.length
+    const firstChild = hasSeat ? 1 : 0
 
-    // Proportional targets summing strictly to n, with seat floored at 1 cell so every share can be non-empty.
+    // Proportional targets summing strictly to n, with an occupied seat floored at 1 cell.
     const target = new Float64Array(K)
-    const rawSeatTarget = (n * seatMass) / totalMass
-    if (rawSeatTarget >= 1) {
-      target[0] = rawSeatTarget
-      for (let k = 1; k < K; k++) target[k] = (n * shares[k].mass) / totalMass
+    if (hasSeat) {
+      const rawSeatTarget = (n * seatMass) / totalMass
+      if (rawSeatTarget >= 1) {
+        target[0] = rawSeatTarget
+        for (let k = 1; k < K; k++) target[k] = (n * shares[k].mass) / totalMass
+      } else {
+        target[0] = 1
+        const scale = (n - 1) / (n - rawSeatTarget)
+        for (let k = 1; k < K; k++) target[k] = scale * ((n * shares[k].mass) / totalMass)
+      }
     } else {
-      target[0] = 1
-      const scale = (n - 1) / (n - rawSeatTarget)
-      for (let k = 1; k < K; k++) target[k] = scale * ((n * shares[k].mass) / totalMass)
+      for (let k = 0; k < K; k++) target[k] = (n * shares[k].mass) / totalMass
     }
 
-    // Rank-free polar seeds: seat at centroid, children at radius from elder mass and angle from uid hash.
+    // Rank-free polar seeds: seat at centroid when present, children at radius from elder mass and angle from uid hash.
     const Req = Math.sqrt((n * opts.cellArea) / Math.PI)
     const Rr = 0.85 * Req
     const s0x = new Float64Array(K)
     const s0z = new Float64Array(K)
     const sx = new Float64Array(K)
     const sz = new Float64Array(K)
-    s0x[0] = cx
-    s0z[0] = cz
-    sx[0] = cx
-    sz[0] = cz
+    if (hasSeat) {
+      s0x[0] = cx
+      s0z[0] = cz
+      sx[0] = cx
+      sz[0] = cz
+    }
     let accMass = seatMass
-    for (let k = 1; k < K; k++) {
+    for (let k = firstChild; k < K; k++) {
       const m = shares[k].mass
       const r = Rr * Math.sqrt((accMass + m * 0.5) / totalMass)
       const angle = 2 * Math.PI * hashUid(`angle:${shares[k].uid}`)
@@ -581,14 +613,14 @@ export function partitionContinent(
     const shareRad = new Float64Array(K)
     for (let k = 0; k < K; k++) shareRad[k] = Math.sqrt((target[k] * opts.cellArea) / Math.PI)
 
-    if (opts.linkAttraction > 0 && opts.linkRelaxSteps > 0 && linkWeights.size > 0 && K > 2) {
+    if (opts.linkAttraction > 0 && opts.linkRelaxSteps > 0 && linkWeights.size > 0 && qualifying.length >= 2) {
       const edgeU: number[] = []
       const edgeV: number[] = []
       const edgeWU: number[] = []
       const edgeWV: number[] = []
       const denom = new Float64Array(K).fill(1)
 
-      for (let i = 1; i < K; i++) {
+      for (let i = firstChild; i < K; i++) {
         const idA = shares[i].id
         for (let j = i + 1; j < K; j++) {
           const idB = shares[j].id
@@ -616,7 +648,7 @@ export function partitionContinent(
         const fz = new Float64Array(K)
 
         for (let step = 0; step < opts.linkRelaxSteps; step++) {
-          for (let k = 1; k < K; k++) {
+          for (let k = firstChild; k < K; k++) {
             fx[k] = s0x[k] - sx[k]
             fz[k] = s0z[k] - sz[k]
           }
@@ -637,7 +669,7 @@ export function partitionContinent(
               fz[v] -= edgeWV[e] * hz
             }
           }
-          for (let k = 1; k < K; k++) {
+          for (let k = firstChild; k < K; k++) {
             sx[k] += (0.5 * fx[k]) / denom[k]
             sz[k] += (0.5 * fz[k]) / denom[k]
           }
@@ -1028,7 +1060,7 @@ export function partitionContinent(
 
     // 3. Home-preserving, connectivity-preserving area polish for any share >= minRegionCells outside areaTolerance.
     const needsAreaPolish = (): boolean => {
-      for (let k = 1; k < K; k++) {
+      for (let k = firstChild; k < K; k++) {
         if (target[k] >= opts.minRegionCells) {
           if (Math.abs(count[k] - target[k]) > opts.areaTolerance * target[k]) return true
         }
@@ -1097,7 +1129,7 @@ export function partitionContinent(
       for (let move = 0; move < maxMoves; move++) {
         let worstK = -1
         let worstRel = opts.areaTolerance
-        for (let k = 1; k < K; k++) {
+        for (let k = firstChild; k < K; k++) {
           if (target[k] < opts.minRegionCells) continue
           const rel = Math.abs(count[k] - target[k]) / target[k]
           if (rel > worstRel) {
@@ -1233,7 +1265,7 @@ export function partitionContinent(
       parent: node.parent,
       depth,
       cells: toCallerIndices(cellIndices),
-      seatCells: toCallerIndices(cellsByShare[0]),
+      seatCells: hasSeat ? toCallerIndices(cellsByShare[0]) : [],
       centroid: { x: cx, z: cz },
       seed: regionSeed,
       targetCells,
@@ -1241,7 +1273,7 @@ export function partitionContinent(
       hamlets: hamlets.map((h) => h.id),
     })
 
-    for (let k = 1; k < K; k++) {
+    for (let k = firstChild; k < K; k++) {
       const childNode = shares[k].node!
       subdivide(childNode, cellsByShare[k], depth + 1, { x: sx[k], z: sz[k] }, target[k])
     }

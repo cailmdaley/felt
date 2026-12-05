@@ -555,15 +555,22 @@ function shapeContinent(
 
   const own = areas.filter(a => a.id !== c.id)
   const ids = new Set(own.map(a => a.id))
+  const dirIds = new Set(own.filter(a => a.mass > 1).map(a => a.id))
+  const childMassSum = own.reduce((acc, a) => acc + (a.mass > 1 ? a.mass : 0), 0)
+  const seatCities = cities.filter(n => n.area === c.id || !dirIds.has(n.area)).length
+  const rootMass = seatCities > 0 ? Math.max(c.total, childMassSum + seatCities) : c.total
   const nodes: PartitionNode[] = [
-    { id: c.id, uid, mass: c.total, born: 0, parent: null },
+    { id: c.id, uid, mass: rootMass, born: 0, parent: null },
     ...own.map(a => ({ id: a.id, uid: a.uid || a.id, mass: a.mass, born: birth(a), parent: c.id })),
   ]
   const siblings: SiblingLink[] = links.filter(l => ids.has(l.a) && ids.has(l.b)).map(l => ({ a: l.a, b: l.b, weight: l.w }))
   const part = partitionContinent(cells, nodes, siblings, { maxDepth: 1 })
 
   const regionCells = new Map<string, number[]>()
-  for (const [id, r] of part.regions) regionCells.set(id, [...(id === c.id ? r.seatCells : r.cells)])
+  for (const [id, r] of part.regions) {
+    const rc = id === c.id ? r.seatCells : r.cells
+    if (rc.length > 0) regionCells.set(id, [...rc])
+  }
   const town = new Map<string, CityInput[]>()
   for (const n of cities) {
     const id = n.area !== c.id && regionCells.has(n.area) ? n.area : c.id
@@ -572,23 +579,30 @@ function shapeContinent(
     list.push(n)
   }
 
+  const clampIn = (idx: readonly number[], inside: ReadonlySet<string>, p: WorldXZ): WorldXZ => {
+    if (inside.has(key(unworld(p, L3)))) return p
+    let best = cells[idx[0]]
+    let bd = Infinity
+    for (const i of idx) {
+      const d = (cells[i].x - p.x) ** 2 + (cells[i].z - p.z) ** 2
+      if (d < bd) {
+        bd = d
+        best = cells[i]
+      }
+    }
+    const dx = p.x - best.x
+    const dz = p.z - best.z
+    const d = Math.hypot(dx, dz)
+    if (d <= 1e-9) return { x: best.x, z: best.z }
+    const reach = Math.min(d, L3 * 0.75)
+    return { x: best.x + (dx / d) * reach, z: best.z + (dz / d) * reach }
+  }
+
   const regions = new Map<string, Region>()
   const sites = new Map<string, WorldXZ>()
   for (const [id, idx] of regionCells) {
     const inside = new Set(idx.map(i => key(land3[i])))
-    const clamp = (p: WorldXZ): WorldXZ => {
-      if (inside.has(key(unworld(p, L3)))) return p
-      let best = cells[idx[0]]
-      let bd = Infinity
-      for (const i of idx) {
-        const d = (cells[i].x - p.x) ** 2 + (cells[i].z - p.z) ** 2
-        if (d < bd) {
-          bd = d
-          best = cells[i]
-        }
-      }
-      return { x: best.x, z: best.z }
-    }
+    const clamp = (p: WorldXZ): WorldXZ => clampIn(idx, inside, p)
     const centre = clamp({
       x: idx.reduce((acc, i) => acc + cells[i].x, 0) / idx.length,
       z: idx.reduce((acc, i) => acc + cells[i].z, 0) / idx.length,
@@ -617,6 +631,12 @@ function shapeContinent(
       for (let i = 0; i < pts.length; i++) pts[i] = clamp(pts[i])
     }
     members.forEach((n, i) => sites.set(n.id, pts[i]))
+  }
+  if (!regions.has(c.id)) {
+    const rootReg = part.regions.get(c.id)!
+    const allIdx = rootReg.cells
+    const allInside = new Set(allIdx.map(i => key(land3[i])))
+    regions.set(c.id, { id: c.id, cells: [], centre: clampIn(allIdx, allInside, rootReg.centroid) })
   }
 
   return { blob, fine, land3, owner: [...part.deepestOwner], regions, sites }
