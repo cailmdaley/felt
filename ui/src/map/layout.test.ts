@@ -18,6 +18,7 @@ import {
   unworld,
   type ShapeCache,
 } from './layout.js'
+import { mapTerrainFixture } from '../../harness/map-fixtures.js'
 import { loomFixture } from '../../scripts/map-fixture-gen.js'
 import { COTTAGE_WIDTH } from './scale.js'
 import { cityState, collectHosts, hostColor, mergeCompositeSnapshot } from './states.js'
@@ -399,7 +400,6 @@ describe('the world is built from structure alone', () => {
     rivers: a.rivers,
     roads: a.roads,
     lanes: a.lanes,
-    isthmuses: a.isthmuses,
     sites: a.fibers.map(n => [n.id, n.q, n.r, n.x, n.z, n.regionId, n.local]),
     plainFibers: a.plainFibers.map(f => [f.id, f.x, f.z, f.regionId]),
   })
@@ -541,16 +541,14 @@ describe('countries: every depth-1 directory owns its land', () => {
   const cellAt = new Map(atlas.level3.map(m => [key(m), m]))
 
   it('every directory of two fibers or more owns one connected piece of its own continent, sized by its fibers', () => {
-    const isthmusTiles = new Set(atlas.tiles.filter(t => t.isthmus).map(t => key(t)))
     for (const c of atlas.continents) {
       const land = atlas.level3.filter(m => m.continent === c.id)
-      const coreLand = land.filter(m => !isthmusTiles.has(m.parentTile))
       for (const a of c.areas.filter(x => x.id !== c.id && x.mass >= 2)) {
         const mine = land.filter(m => m.area === a.id)
         expect(mine.length, a.id).toBe(a.cells)
         expect(a.cells, a.id).toBeGreaterThanOrEqual(2)
         // Sized by fibers: design §11 promises within 15% of target for regions of >= 8 target cells.
-        const target = a.mass * (coreLand.length / c.total)
+        const target = a.mass * (land.length / c.total)
         if (target >= 8) expect(Math.abs(a.cells / target - 1), a.id).toBeLessThanOrEqual(0.15)
         const seen = new Set([key(mine[0])])
         const queue = [mine[0]]
@@ -625,15 +623,34 @@ describe('countries: every depth-1 directory owns its land', () => {
     expect(again.continents.map(c => c.areas.map(a => a.id))).toEqual(atlas.continents.map(c => c.areas.map(a => a.id)))
   })
 
+  it('keeps every continent an isolated island with a sea gap and connects strong links via sea lanes', () => {
+    const fixAtlas = layout(mapTerrainFixture())
+    for (const [label, a] of [
+      ['synthetic', layout(syntheticBundle())],
+      ['mapTerrainFixture', fixAtlas],
+      ['loomFixture', atlas],
+    ] as const) {
+      const tileAt = new Map(a.tiles.map(t => [key(t), t]))
+      for (const t of a.tiles) {
+        for (let dq = -3; dq <= 3; dq++) {
+          for (let dr = -3; dr <= 3; dr++) {
+            const d = Math.max(Math.abs(dq), Math.abs(dr), Math.abs(dq + dr))
+            if (d === 0 || d > 3) continue
+            const nb = tileAt.get(`${t.q + dq},${t.r + dr}`)
+            if (nb) expect(nb.continent, `${label}: ${t.continent} vs ${nb.continent} at hex dist ${d}`).toBe(t.continent)
+          }
+        }
+      }
+    }
+
+    // Strongly linked same-sea continents (meridian <-> solstice) connect by a dashed sea lane, not land.
+    expect(fixAtlas.lanes.some(l => (l.a === 'meridian' && l.b === 'solstice') || (l.a === 'solstice' && l.b === 'meridian'))).toBe(true)
+  })
+
   it('omits a phantom 1-cell seat when children cover the continent and keeps crowded buildings from stacking', () => {
     const syn = layout(syntheticBundle())
-    const isthmusTiles = new Set(syn.tiles.filter(t => t.isthmus).map(t => key(t)))
-    expect(isthmusTiles.size).toBeGreaterThan(0)
-    for (const tk of isthmusTiles) {
-      expect(syn.level3.filter(m => m.parentTile === tk)).toHaveLength(4)
-    }
-    expect(syn.level3.filter(m => m.continent === 'harbor' && m.area === 'harbor' && !isthmusTiles.has(m.parentTile))).toHaveLength(0)
-    expect(syn.level3.filter(m => m.continent === 'guild' && m.area === 'guild' && !isthmusTiles.has(m.parentTile))).toHaveLength(0)
+    expect(syn.level3.filter(m => m.continent === 'harbor' && m.area === 'harbor')).toHaveLength(0)
+    expect(syn.level3.filter(m => m.continent === 'guild' && m.area === 'guild')).toHaveLength(0)
 
     const crowded: TerrainBundle = {
       continents: [{ id: 'solo', name: 'Solo', kind: 'project', total: 60, cities: 8 }],

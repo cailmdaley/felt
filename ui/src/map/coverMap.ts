@@ -1,5 +1,5 @@
 // Land cover map and per-region parameter textures built in the worker and
-// cached per welded landmass.
+// cached per continent island.
 //
 // Global RGBA8 cover texture (~4 texels per L3 cell over the land box):
 //   R, G : 16-bit dense DFS `pre` id of the owning land region (0 = sea)
@@ -33,7 +33,7 @@ const CORNER_SIN = CORNER_ANGLES.map(Math.sin)
 const CORNER_DQ = [2, 1, -1, -2, -1, 1] as const
 const CORNER_DR = [-1, 1, 2, 1, -1, -2] as const
 
-/** Cached cover raster for one welded landmass (persisted per landmass in IndexedDB). */
+/** Cached cover raster for one continent island (persisted per continent in IndexedDB). */
 export interface LandmassCover {
   ix0: number
   iz0: number
@@ -114,7 +114,7 @@ interface BorderSeg {
 }
 
 /**
- * Rasterize one welded landmass's cover map on the global `COVER_TEXEL_SIZE`
+ * Rasterize one continent island's cover map on the global `COVER_TEXEL_SIZE`
  * grid: exact corner-cut region ownership in R,G, exact Euclidean distance to
  * the corner-cut region/coast boundary in B, and splatted building density in A.
  */

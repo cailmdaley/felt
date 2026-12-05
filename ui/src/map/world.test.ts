@@ -6,7 +6,7 @@ import type { TerrainBundle, TreeLink, TreeRow } from './types.js'
 import { computeWorld, worldTransfer, type WorldData, type WorldInput, type WorldStore } from './world.js'
 
 const input = (bundle: TerrainBundle): WorldInput => ({ bundle: structuredClone(bundle), heightMode: 'citations', params: { ...DEFAULT_TERRAIN_PARAMS } })
-const empty = (): WorldStore => ({ shapes: new Map(), groups: new Map(), covers: new Map() })
+const empty = (): WorldStore => ({ shapes: new Map(), islands: new Map(), covers: new Map() })
 /** A world's data, but for how long its solve took. */
 const data = (w: WorldData) => ({ ...w, solveMs: 0 })
 
@@ -47,22 +47,26 @@ describe('the world stage as data', { timeout: 120_000 }, () => {
     expect(data(again)).toEqual(data(here))
   })
 
-  it('built from a stored world equals one built afresh, and a thread added re-solves only its landmass', () => {
+  it('built from a stored world equals one built afresh, and a fiber added re-solves only its continent', () => {
     // What IndexedDB gives back is a structured clone.
     const read: WorldStore = structuredClone(store)
     expect(data(computeWorld(input(bundle), read))).toEqual(data(here))
 
     const continent = bundle.cities[0].continent
     const grown = plusOne(bundle, continent)
-    const before = new Map(read.groups)
+    const beforeIslands = new Map(read.islands)
+    const beforeCovers = new Map(read.covers)
     const cached = computeWorld(input(grown), read)
     expect(data(cached)).toEqual(data(computeWorld(input(grown), empty())))
     expect(cached.solveMs).toBeGreaterThan(0)
-    const changed = [...read.groups].filter(([id, entry]) => before.get(id) !== entry).map(([id]) => id)
-    expect(changed).toEqual([...read.groups.keys()].filter(id => id.split('+').includes(continent)))
+    const changedIslands = [...read.islands].filter(([id, entry]) => beforeIslands.get(id) !== entry).map(([id]) => id)
+    const changedCovers = [...read.covers].filter(([id, entry]) => beforeCovers.get(id) !== entry).map(([id]) => id)
+    expect(changedIslands).toEqual([continent])
+    expect(changedCovers).toEqual([continent])
+    expect(read.islands.size).toBe(bundle.continents.length)
   })
 
-  it('drops the stored landmasses and continents a bundle no longer holds', () => {
+  it('drops the stored continents a bundle no longer holds', () => {
     const gone = bundle.continents[bundle.continents.length - 1].id
     const fewer: TerrainBundle = {
       ...bundle,
@@ -72,8 +76,8 @@ describe('the world stage as data', { timeout: 120_000 }, () => {
     }
     computeWorld(input(fewer), store)
     expect(store.shapes.has(gone)).toBe(false)
-    expect([...store.groups.keys()].some(id => id.split('+').includes(gone))).toBe(false)
-    expect([...store.covers.keys()].some(id => id.split('+').includes(gone))).toBe(false)
+    expect(store.islands.has(gone)).toBe(false)
+    expect(store.covers.has(gone)).toBe(false)
   })
 
   it('transfers and caches tree-bearing worlds (regions, plainFibers, and county/estate borders) without detaching store buffers', () => {

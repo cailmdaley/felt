@@ -24,17 +24,15 @@ import {
   type CoverMapData,
   type LandmassCover,
 } from './coverMap.js'
-import { groupInputs, makeTerrainSampler, solveGroup, type GroupInput, type GroupSolve, type TerrainPatch } from './geomorphology.js'
+import { islandInputs, makeTerrainSampler, solveIsland, type IslandInput, type IslandSolve, type TerrainPatch } from './geomorphology.js'
 import {
   DIRECTIONS,
   RADIUS,
   TOWN_GAP,
   biomeOf,
-  distance,
   hashString,
   key,
   layout,
-  nest,
   seatSpacing,
   unworld,
   world,
@@ -101,21 +99,21 @@ export interface WorldData {
   riverWater: RiverWaterArrays
   /** Plain-fiber building roof heights by fiber id, for screen-space picking and labels. */
   plainRoofs: Map<string, number>
-  /** Countryside, isthmus roads and bridges, harbours and boats. */
+  /** Countryside, harbours and boats. */
   batches: Map<string, BatchGroup>
   roads: RoadStamp[]
   /** Boats, whose items are in `batches`. */
   boats: BoatEntry[]
   /** The sea lanes' dashed ribbon: positions and uvs, or null with no lane at sea. */
   lane: { pos: Float32Array; uvs: Float32Array } | null
-  /** Milliseconds spent solving landmasses not found in the store. */
+  /** Milliseconds spent solving continent islands not found in the store. */
   solveMs: number
 }
 
-/** Continents' shapes, landmasses' solves and cover rasters from earlier builds, kept while what each was made from holds. */
+/** Continents' shapes, terrain solves and cover rasters from earlier builds, kept while what each was made from holds. */
 export interface WorldStore {
   shapes: ShapeCache
-  groups: Map<string, { key: string; solve: GroupSolve }>
+  islands: Map<string, { key: string; solve: IslandSolve }>
   covers: Map<string, { key: string; cover: LandmassCover }>
 }
 
@@ -124,30 +122,30 @@ export function observatoryAt({ x, z }: WorldXZ): WorldXZ {
   return { x: x - (0.58 + FOOTPRINT.citadel) * PROP, z: z - 0.36 * PROP }
 }
 
-/** The key of everything a landmass's solve reads structurally (tiles, cited summits in whole doublings, city positions, terrain params — never raw citation counts or river owner metadata). */
-export function groupKey(input: GroupInput): string {
-  const { owners: _, ...structural } = input
+/** The key of everything a continent's terrain solve reads structurally (tiles, cited summits in whole doublings, city positions, terrain params — never raw citation counts or river owner metadata). */
+export function islandKey(input: IslandInput): string {
+  const { owner: _, ...structural } = input
   return hashString(JSON.stringify(structural))
 }
 
-/** Each landmass's solve: from `store` where its key holds, else solved and stored; landmasses gone are dropped. */
-function solveGroups(inputs: GroupInput[], store: WorldStore): { solves: GroupSolve[]; solveMs: number } {
+/** Each continent's terrain solve: from `store` where its key holds, else solved and stored; continents gone are dropped. */
+function solveIslands(inputs: IslandInput[], store: WorldStore): { solves: IslandSolve[]; solveMs: number } {
   const t0 = performance.now()
   const ids = new Set(inputs.map(g => g.id))
-  for (const id of store.groups.keys()) if (!ids.has(id)) store.groups.delete(id)
+  for (const id of store.islands.keys()) if (!ids.has(id)) store.islands.delete(id)
   const solves = inputs.map(input => {
-    const k = groupKey(input)
-    const hit = store.groups.get(input.id)
+    const k = islandKey(input)
+    const hit = store.islands.get(input.id)
     if (hit?.key === k) {
       return {
         patch: hit.solve.patch,
-        rivers: hit.solve.rivers.map(r => ({ ...r, owner: input.owners[r.continent] ?? r.owner })),
+        rivers: hit.solve.rivers.map(r => ({ ...r, owner: input.owner })),
       }
     }
-    const solved = solveGroup(input)
+    const solved = solveIsland(input)
     const { flowAngles: _, ...patch } = solved.patch
-    const solve: GroupSolve = { patch, rivers: solved.rivers }
-    store.groups.set(input.id, { key: k, solve })
+    const solve: IslandSolve = { patch, rivers: solved.rivers }
+    store.islands.set(input.id, { key: k, solve })
     return solve
   })
   return { solves, solveMs: performance.now() - t0 }
@@ -161,7 +159,7 @@ export function computeWorld({ bundle, heightMode, params }: WorldInput, store: 
   const areaMap = new Map(bundle.areas.map(a => [a.id, a]))
   const cityAt = new Map(atlas.fibers.map(n => [key(n), n]))
 
-  const { solves, solveMs } = solveGroups(groupInputs(atlas, tileMap, contMap, params), store)
+  const { solves, solveMs } = solveIslands(islandInputs(atlas, contMap, params), store)
   const patches = solves.map(s => s.patch)
   const rivers = solves.flatMap(s => s.rivers)
   const sampler = makeTerrainSampler(patches, rivers, tileMap)
@@ -209,7 +207,7 @@ export function computeWorld({ bundle, heightMode, params }: WorldInput, store: 
     contMap,
   })
 
-  // Build or reuse each welded landmass's cached cover raster, then assemble the global RGBA8 cover texture.
+  // Build or reuse each continent's cached cover raster, then assemble the global RGBA8 cover texture.
   const l3ByCont = new Map<string, MicroHex[]>()
   for (const m of atlas.level3) {
     let arr = l3ByCont.get(m.continent)
@@ -230,18 +228,12 @@ export function computeWorld({ bundle, heightMode, params }: WorldInput, store: 
   const activePatchIds = new Set(patches.map(p => p.id))
   for (const id of store.covers.keys()) if (!activePatchIds.has(id)) store.covers.delete(id)
   const landmassCovers: LandmassCover[] = patches.map(patch => {
-    const lmCells: MicroHex[] = []
-    const lmBldgs: WorldXZ[] = []
-    for (const cid of patch.continentIds) {
-      const cells = l3ByCont.get(cid)
-      if (cells) for (let i = 0; i < cells.length; i++) lmCells.push(cells[i])
-      const bldgs = bldgByCont.get(cid)
-      if (bldgs) for (let i = 0; i < bldgs.length; i++) lmBldgs.push(bldgs[i])
-    }
-    const ck = landmassCoverKey(lmCells, lmBldgs)
+    const cells = l3ByCont.get(patch.id) ?? []
+    const bldgs = bldgByCont.get(patch.id) ?? []
+    const ck = landmassCoverKey(cells, bldgs)
     const hit = store.covers.get(patch.id)
     if (hit?.key === ck) return hit.cover
-    const cover = buildLandmassCover(lmCells, lmBldgs)
+    const cover = buildLandmassCover(cells, bldgs)
     store.covers.set(patch.id, { key: ck, cover })
     return cover
   })
@@ -372,66 +364,26 @@ export function computeWorld({ bundle, heightMode, params }: WorldInput, store: 
 
   // Every orchestration road is stamped here; the dress draws those whose thread is open
   const bridgePts = new Map<string, WorldXZ>()
-  const isthmusBridges = new Map<string, Bridge>()
   const roads: RoadStamp[] = []
   for (const r of atlas.roads) {
     const c = contMap.get(r.continent)
-    const cTo = r.toContinent ? contMap.get(r.toContinent) : undefined
     const owner: TileOwner = {
       isTile: true,
       continent: r.continent,
       continentName: c?.name || r.continent,
-      areaName: r.isthmus
-        ? `Overland isthmus road (${c?.name || r.continent} ↔ ${cTo?.name || r.toContinent})`
-        : 'Orchestration road (parent → child)',
+      areaName: 'Orchestration road (parent → child)',
       mass: c?.total || 0,
       cities: c?.cities || 0,
       citedBy: c?.citedBy || 0,
-      shared: Boolean(c?.shared || cTo?.shared),
-    }
-    if (r.isthmus) {
-      emitRoadPath(r.points, 0.105, owner, 'l12', isthmusBridges)
-      continue
+      shared: Boolean(c?.shared),
     }
     const bridges = new Map<string, Bridge>()
     const body = batcher.stamp(() => emitRoadPath(r.points, 0.045, owner, 'l2_only', bridges))
     roads.push({ to: r.to, body, bridges })
     for (const [k, b] of bridges) bridgePts.set(k, b)
   }
-  for (const [k, b] of isthmusBridges) {
-    batcher.pour(b.stamp)
-    bridgePts.set(k, b)
-  }
 
   buildRiparianFlora(ctx, sampler, atlas, mountainField, [...bridgePts.values()])
-
-  for (const isth of atlas.isthmuses || []) {
-    const cA = contMap.get(isth.a)
-    const cB = contMap.get(isth.b)
-    const owner: TileOwner = {
-      isTile: true,
-      continent: isth.a,
-      continentName: `${cA?.name || isth.a} ↔ ${cB?.name || isth.b}`,
-      areaName: 'Overland isthmus stone road',
-      mass: (cA?.total || 0) + (cB?.total || 0),
-      cities: (cA?.cities || 0) + (cB?.cities || 0),
-      citedBy: (cA?.citedBy || 0) + (cB?.citedBy || 0),
-      shared: Boolean(cA?.shared || cB?.shared),
-    }
-    for (let i = 1; i < isth.cells.length; i++) {
-      const a = isth.cells[i - 1]
-      const b = isth.cells[i]
-      if (distance(a, b) !== 1) continue
-      const A = world(nest(a))
-      const B = world(nest(b))
-      const ah = sampler.sampleHeight(A.x, A.z) + 0.028
-      const bh = sampler.sampleHeight(B.x, B.z) + 0.028
-      const length = Math.hypot(B.x - A.x, B.z - A.z)
-      if (!length) continue
-      const item = batcher.box('road', (A.x + B.x) / 2, (ah + bh) / 2, (A.z + B.z) / 2, 0.15, 0.028, length + 0.04, owner, 0, Math.atan2(B.x - A.x, B.z - A.z), 'l0')
-      item.slope = -Math.atan2(bh - ah, length)
-    }
-  }
 
   return {
     atlas,

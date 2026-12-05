@@ -4,10 +4,10 @@ import { buildingForm, plainFiberForm } from './assets.js'
 import {
   DEFAULT_TERRAIN_PARAMS,
   SEA_Y,
-  groupInputs,
+  islandInputs,
   makeTerrainSampler,
-  solveGroup,
-  type GroupInput,
+  solveIsland,
+  type IslandInput,
 } from './geomorphology.js'
 import { RADIUS, key, layout, world } from './layout.js'
 import { MOUNTAIN_CLASSES, classifyMountainField } from './mountains.js'
@@ -26,23 +26,23 @@ import {
 } from './relief.js'
 import { citerDoublings } from './tree.js'
 import type { TerrainBundle, TreeRow } from './types.js'
-import { computeWorld, groupKey, type WorldStore } from './world.js'
+import { computeWorld, islandKey, type WorldStore } from './world.js'
 
-function makeIslandTiles(id: string, hexR = 8) {
+function makeIslandTiles(hexR = 8) {
   const tiles = []
   for (let q = -hexR; q <= hexR; q++) {
     for (let r = -hexR; r <= hexR; r++) {
       const d = Math.max(Math.abs(q), Math.abs(r), Math.abs(q + r))
       if (d > hexR) continue
       const w = world({ q, r }, RADIUS)
-      tiles.push({ q, r, x: w.x, z: w.z, coast: d === hexR, isthmus: false, continent: id })
+      tiles.push({ q, r, x: w.x, z: w.z, coast: d === hexR })
     }
   }
   return tiles
 }
 
 function solveSynthetic(summits: ReliefSummit[], seed = 0) {
-  const tiles = makeIslandTiles('cal', 8)
+  const tiles = makeIslandTiles(8)
   const owner = {
     isTile: true,
     continent: 'cal',
@@ -53,16 +53,15 @@ function solveSynthetic(summits: ReliefSummit[], seed = 0) {
     citedBy: 0,
     shared: false,
   } as const
-  const input: GroupInput = {
+  const input: IslandInput = {
     id: 'cal',
-    continentIds: ['cal'],
     tiles,
     summits,
     cities: [],
-    owners: { cal: owner },
+    owner,
     params: { ...DEFAULT_TERRAIN_PARAMS, seed },
   }
-  const solved = solveGroup(input)
+  const solved = solveIsland(input)
   const sampler = makeTerrainSampler([solved.patch], solved.rivers, new Map())
   return { patch: solved.patch, sampler }
 }
@@ -148,29 +147,29 @@ describe('citation-driven terrain relief', { timeout: 120_000 }, () => {
       }
     }
 
-    const store: WorldStore = { shapes: new Map(), groups: new Map(), covers: new Map() }
+    const store: WorldStore = { shapes: new Map(), islands: new Map(), covers: new Map() }
     const b4 = makeBundle(4) // k = 2
     const b5 = makeBundle(5) // still k = 2
     const b7 = makeBundle(7) // k = 3
 
     const w4 = computeWorld({ bundle: b4, heightMode: 'citations', params: { ...DEFAULT_TERRAIN_PARAMS } }, store)
-    const entry4 = store.groups.get('isle')!
+    const entry4 = store.islands.get('isle')!
     expect(entry4).toBeDefined()
 
     // Same doubling (4 -> 5): exact cache hit, no re-solve.
     const w5 = computeWorld({ bundle: b5, heightMode: 'citations', params: { ...DEFAULT_TERRAIN_PARAMS } }, store)
-    expect(store.groups.get('isle')).toBe(entry4)
+    expect(store.islands.get('isle')).toBe(entry4)
     expect(w5.solveMs).toBeLessThan(10)
 
     const a4 = layout(b4)
     const a5 = layout(b5)
-    const g4 = groupInputs(a4, new Map(a4.tiles.map(t => [key(t), t])), new Map(a4.continents.map(c => [c.id, c])), DEFAULT_TERRAIN_PARAMS)[0]
-    const g5 = groupInputs(a5, new Map(a5.tiles.map(t => [key(t), t])), new Map(a5.continents.map(c => [c.id, c])), DEFAULT_TERRAIN_PARAMS)[0]
-    expect(groupKey(g5)).toBe(groupKey(g4))
+    const g4 = islandInputs(a4, new Map(a4.continents.map(c => [c.id, c])), DEFAULT_TERRAIN_PARAMS)[0]
+    const g5 = islandInputs(a5, new Map(a5.continents.map(c => [c.id, c])), DEFAULT_TERRAIN_PARAMS)[0]
+    expect(islandKey(g5)).toBe(islandKey(g4))
 
-    // Crossing a doubling (5 -> 7, k = 2 -> 3): cache busts and landmass re-solves higher.
+    // Crossing a doubling (5 -> 7, k = 2 -> 3): cache busts and continent island re-solves higher.
     const w7 = computeWorld({ bundle: b7, heightMode: 'citations', params: { ...DEFAULT_TERRAIN_PARAMS } }, store)
-    expect(store.groups.get('isle')).not.toBe(entry4)
+    expect(store.islands.get('isle')).not.toBe(entry4)
     expect(w7.patches[0].maxLandHeight).toBeGreaterThan(w4.patches[0].maxLandHeight + 0.3)
   })
 
@@ -178,7 +177,7 @@ describe('citation-driven terrain relief', { timeout: 120_000 }, () => {
     const bundle = loomFixture()
     const w = computeWorld(
       { bundle, heightMode: 'citations', params: { ...DEFAULT_TERRAIN_PARAMS } },
-      { shapes: new Map(), groups: new Map(), covers: new Map() },
+      { shapes: new Map(), islands: new Map(), covers: new Map() },
     )
     const tileMap = new Map(w.atlas.tiles.map(t => [key(t), t]))
     const sampler = makeTerrainSampler(w.patches, w.rivers, tileMap)
@@ -188,8 +187,7 @@ describe('citation-driven terrain relief', { timeout: 120_000 }, () => {
       ...w.atlas.fibers.map(f => ({ id: f.id, cont: f.continent, citers: f.citedBy ?? 0, x: f.x, z: f.z })),
       ...w.atlas.plainFibers.map(f => ({ id: f.id, cont: f.continent, citers: f.citers, x: f.x, z: f.z })),
     ]
-    const patchByCont = new Map<string, (typeof w.patches)[number]>()
-    for (const p of w.patches) for (const cid of p.continentIds) patchByCont.set(cid, p)
+    const patchByCont = new Map(w.patches.map(p => [p.id, p]))
 
     // Fibers with >= 16 citers get the summit temple form.
     for (const f of w.atlas.fibers) {
@@ -265,10 +263,6 @@ describe('citation-driven terrain relief', { timeout: 120_000 }, () => {
       let contMax = 0
       for (let u = 0; u < p.h.length; u++) {
         if (p.land[u] === 0) continue
-        if (p.continentIds.length > 1) {
-          const nt = sampler.sampleNatural(p.mesh.vx[u], p.mesh.vz[u]).nearestTile
-          if (nt && nt.continent !== c.id) continue
-        }
         const hh = p.h[u] - SEA_Y
         if (hh > contMax) contMax = hh
       }

@@ -143,7 +143,6 @@ describe('Model C+ jittered-Delaunay geomorphology engine', { timeout: 60_000 },
         valley: false,
         river: false,
         coast: true,
-        isthmus: false,
         depth: 1,
         citedBy: 2,
         recentRatio: 0.4,
@@ -196,7 +195,6 @@ describe('Model C+ jittered-Delaunay geomorphology engine', { timeout: 60_000 },
         roads: [],
         lanes: [],
         rivers: [],
-        isthmuses: [],
         heightMode: 'citations',
       }
       const tileMap = new Map(tiles.map(t => [key(t), t]))
@@ -238,7 +236,6 @@ describe('Model C+ jittered-Delaunay geomorphology engine', { timeout: 60_000 },
         valley: false,
         river: false,
         coast: false,
-        isthmus: false,
         depth: 2,
         citedBy: 4,
         recentRatio: 0.5,
@@ -350,7 +347,6 @@ describe('Model C+ jittered-Delaunay geomorphology engine', { timeout: 60_000 },
       roads: [],
       lanes: [],
       rivers: [],
-      isthmuses: [],
       heightMode: 'citations',
     }
     const tileMap = new Map(allTiles.map(t => [key(t), t]))
@@ -362,7 +358,7 @@ describe('Model C+ jittered-Delaunay geomorphology engine', { timeout: 60_000 },
 
     expect(res.patches.length).toBe(2)
     // Verify small island lies inside crescent's rectangular AABB
-    const crescentPatch = res.patches.find(p => p.continentIds.includes('crescent'))!
+    const crescentPatch = res.patches.find(p => p.id === 'crescent')!
     expect(bayCity.x).toBeGreaterThan(crescentPatch.mesh.minX)
     expect(bayCity.x).toBeLessThan(crescentPatch.mesh.maxX)
     expect(bayCity.z).toBeGreaterThan(crescentPatch.mesh.minZ)
@@ -377,40 +373,36 @@ describe('Model C+ jittered-Delaunay geomorphology engine', { timeout: 60_000 },
     expect(res.sampler.isInWater(bayCity.x, bayCity.z)).toBe(false)
   })
 
-  it('welds isthmus land bridges into a continuous dry crossing above sea level', () => {
+  it('solves every continent as its own island patch with open sea between linked neighbours', () => {
     const bundle = mapTerrainFixture()
     const atlas = layout(bundle)
     const tileMap = new Map(atlas.tiles.map(t => [key(t), t]))
     const contMap = new Map(atlas.continents.map(c => [c.id, c]))
     const res = solveArchipelagoGeomorphology(atlas, tileMap, contMap)
 
-    const isthmusTiles = atlas.tiles.filter(t => t.isthmus)
-    expect(isthmusTiles.length).toBeGreaterThan(0)
-    for (const t of isthmusTiles) {
-      expect(res.sampler.sampleHeight(t.x, t.z)).toBeGreaterThan(SEA_Y)
-      expect(res.sampler.isInWater(t.x, t.z)).toBe(false)
-    }
-    // Check midpoints between adjacent isthmus tiles stay dry too (no seam)
-    const isthSet = new Map(isthmusTiles.map(t => [key(t), t]))
-    const dirs = [
-      [1, 0],
-      [1, -1],
-      [0, -1],
-      [-1, 0],
-      [-1, 1],
-      [0, 1],
-    ] as const
-    let pairsChecked = 0
-    for (const t of isthmusTiles) {
-      for (const [dq, dr] of dirs) {
-        const nb = isthSet.get(`${t.q + dq},${t.r + dr}`)
-        if (!nb) continue
-        const mx = (t.x + nb.x) * 0.5
-        const mz = (t.z + nb.z) * 0.5
-        expect(res.sampler.sampleHeight(mx, mz)).toBeGreaterThan(SEA_Y)
-        pairsChecked++
+    expect(res.patches.length).toBe(atlas.continents.length)
+    expect(new Set(res.patches.map(p => p.id))).toEqual(new Set(atlas.continents.map(c => c.id)))
+
+    // Midpoint between the closest tiles of meridian and solstice (strongly linked same-sea continents) is open ocean.
+    const meridianTiles = atlas.tiles.filter(t => t.continent === 'meridian')
+    const solsticeTiles = atlas.tiles.filter(t => t.continent === 'solstice')
+    let bestA = meridianTiles[0]
+    let bestB = solsticeTiles[0]
+    let bestD = Infinity
+    for (const a of meridianTiles) {
+      for (const b of solsticeTiles) {
+        const d = Math.hypot(a.x - b.x, a.z - b.z)
+        if (d < bestD) {
+          bestD = d
+          bestA = a
+          bestB = b
+        }
       }
     }
-    expect(pairsChecked).toBeGreaterThan(0)
+    expect(bestD).toBeGreaterThan(7.5)
+    const mx = (bestA.x + bestB.x) * 0.5
+    const mz = (bestA.z + bestB.z) * 0.5
+    expect(res.sampler.sampleHeight(mx, mz)).toBeLessThan(SEA_Y)
+    expect(res.sampler.isInWater(mx, mz)).toBe(true)
   })
 })

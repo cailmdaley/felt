@@ -219,25 +219,25 @@ export function evaluateUplift(
 
 /**
  * Extract the canonical sorted list of cited summits (`k >= 1`) belonging to
- * `continentIds`, combining Shuttle threads and plain fibers. Only whole
+ * `continentId`, combining Shuttle threads and plain fibers. Only whole
  * doublings enter, so a citation that does not complete a doubling produces an
  * identical array and cache key.
  */
-export function extractLandmassSummits(
+export function extractContinentSummits(
   fibers: readonly Pick<PlacedCity, 'continent' | 'x' | 'z' | 'citedBy'>[],
   plainFibers: readonly Pick<PlacedPlainFiber, 'continent' | 'x' | 'z' | 'citers'>[],
-  continentIds: ReadonlySet<string>,
+  continentId: string,
 ): ReliefSummit[] {
   const out: ReliefSummit[] = []
   for (let i = 0; i < fibers.length; i++) {
     const f = fibers[i]
-    if (!continentIds.has(f.continent)) continue
+    if (f.continent !== continentId) continue
     const k = citerDoublings(f.citedBy ?? 0)
     if (k >= 1) out.push({ x: f.x, z: f.z, k })
   }
   for (let i = 0; i < plainFibers.length; i++) {
     const f = plainFibers[i]
-    if (!continentIds.has(f.continent)) continue
+    if (f.continent !== continentId) continue
     const k = citerDoublings(f.citers)
     if (k >= 1) out.push({ x: f.x, z: f.z, k })
   }

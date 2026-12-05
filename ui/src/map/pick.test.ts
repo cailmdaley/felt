@@ -151,7 +151,7 @@ describe('regionAt', () => {
   it('resolves every land vertex above sea level on a real fractal-coast world across all zoom bands', () => {
     const data = computeWorld(
       { bundle: mapTerrainFixture(), heightMode: 'citations', params: DEFAULT_TERRAIN_PARAMS },
-      { shapes: new Map(), groups: new Map(), covers: new Map() },
+      { shapes: new Map(), islands: new Map(), covers: new Map() },
     )
     const worldLookup: RegionLookup = {
       l3ByKey: new Map(data.atlas.level3.map(m => [key(m), m])),

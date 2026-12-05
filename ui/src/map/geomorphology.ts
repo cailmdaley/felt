@@ -1,18 +1,18 @@
 // Model C+ Grid-Free Jittered-Delaunay Geomorphology Engine.
-// Builds an isotropic Lawson-legalized jittered equilateral-triangle mesh per connected
-// landmass component (welding isthmus-linked supercontinents seamlessly), then evolves
-// topography via Priority-Flood, Braun-Willett implicit stream-power with hillslope-channel
-// initiation threshold A_crit, nonlinear crest-preserving cotangent-Laplacian diffusion,
-// and thermal talus slumping. Extracts exact flat alpine lakes (tarns), Chaikin-smoothed
-// organic drainage rivers, and an O(1) barycentric TerrainSampler.
-import { DIRECTIONS, RADIUS, hash, key, unworld } from './layout.js'
+// Builds an isotropic Lawson-legalized jittered equilateral-triangle mesh per
+// continent island, then evolves topography via Priority-Flood, Braun-Willett
+// implicit stream-power with hillslope-channel initiation threshold A_crit,
+// nonlinear crest-preserving cotangent-Laplacian diffusion, and thermal talus
+// slumping. Extracts exact flat alpine lakes (tarns), Chaikin-smoothed organic
+// drainage rivers, and an O(1) barycentric TerrainSampler.
+import { RADIUS, hash, key, unworld } from './layout.js'
 import {
   RELIEF_INIT_FRAC,
   RELIEF_SOLVER_SCALE,
   RIDGED_STRENGTH,
   buildReliefIndex,
   evaluateUplift,
-  extractLandmassSummits,
+  extractContinentSummits,
   type ReliefSummit,
 } from './relief.js'
 import type {
@@ -849,8 +849,8 @@ export interface LakeComponent {
 }
 
 export interface TerrainPatch {
+  /** The continent id this island patch belongs to. */
   id: string
-  continentIds: string[]
   mesh: PatchMesh
   land: Uint8Array
   distInland: Float32Array
@@ -1015,36 +1015,7 @@ function samplePatchBarycentric(patch: TerrainPatch, x: number, z: number): Bary
   return null
 }
 
-// ---------- 4. Connected Landmass Grouping & Full Archipelago Solver ----------
-
-function groupConnectedComponents(atlas: AtlasLayout, tileMap: ReadonlyMap<string, FineTile>): FineTile[][] {
-  const seen = new Set<string>()
-  const comps: FineTile[][] = []
-  for (const t of atlas.level2) {
-    const tk = key(t)
-    if (seen.has(tk)) continue
-    seen.add(tk)
-    const q: FineTile[] = [t]
-    const comp: FineTile[] = []
-    while (q.length) {
-      const cur = q.pop()!
-      comp.push(cur)
-      for (const [dq, dr] of DIRECTIONS) {
-        const nk = `${cur.q + dq},${cur.r + dr}`
-        if (!seen.has(nk)) {
-          const nt = tileMap.get(nk)
-          if (nt) {
-            seen.add(nk)
-            q.push(nt)
-          }
-        }
-      }
-    }
-    comps.push(comp)
-  }
-  comps.sort((a, b) => b.length - a.length || key(a[0]).localeCompare(key(b[0])))
-  return comps
-}
+// ---------- 4. Per-Continent Island Inputs & Full Archipelago Solver ----------
 
 function chaikinSmooth(
   pts: Array<{ x: number; z: number; area: number }>,
@@ -1074,25 +1045,24 @@ function chaikinSmooth(
   return cur
 }
 
-/** Everything one welded landmass's solve reads: its L2 tiles, cited summits (whole doublings only), thread sites, river owners, and terrain parameters. */
-export interface GroupInput {
-  /** Its continents' ids, sorted and joined with `+`. */
+/** Everything one continent's terrain solve reads: its L2 tiles, cited summits (whole doublings only), thread sites, river owner, and terrain parameters. */
+export interface IslandInput {
+  /** The continent id. */
   id: string
-  continentIds: string[]
-  tiles: GroupTile[]
-  /** Cited fibers (`k >= 1`) on this landmass: position and whole doublings. */
+  tiles: IslandTile[]
+  /** Cited fibers (`k >= 1`) on this continent: position and whole doublings. */
   summits: ReliefSummit[]
   cities: WorldXZ[]
-  /** The owner a river in each continent is picked as. */
-  owners: Record<string, TileOwner>
+  /** The owner a river on this continent is picked as. */
+  owner: TileOwner
   params: TerrainParams
 }
 
-/** What a landmass's solve reads of an L2 tile (independent of raw citation counts). */
-export type GroupTile = Pick<FineTile, 'q' | 'r' | 'x' | 'z' | 'coast' | 'isthmus' | 'continent'>
+/** What a continent's terrain solve reads of an L2 tile (independent of raw citation counts). */
+export type IslandTile = Pick<FineTile, 'q' | 'r' | 'x' | 'z' | 'coast'>
 
-/** One welded landmass's solved surface and its rivers. */
-export interface GroupSolve {
+/** One continent island's solved surface and its rivers. */
+export interface IslandSolve {
   patch: TerrainPatch
   rivers: SampledRiverPath[]
 }
@@ -1112,57 +1082,65 @@ export function terrainParams(partialParams: Partial<TerrainParams> = {}): Terra
   }
 }
 
-/** The welded landmasses of an atlas, each with exactly what its solve reads. */
-export function groupInputs(
+/** One terrain solve input per continent island, with everything its solve reads. */
+export function islandInputs(
   atlas: AtlasLayout,
-  tileMap: ReadonlyMap<string, FineTile>,
   contMap: ReadonlyMap<string, PlacedContinent>,
   partialParams: Partial<TerrainParams> = {},
-): GroupInput[] {
+): IslandInput[] {
   const params = terrainParams(partialParams)
-  const citiesByCont = new Map<string, WorldXZ[]>()
-  for (const c of atlas.fibers || []) {
-    let arr = citiesByCont.get(c.continent)
-    if (!arr) citiesByCont.set(c.continent, (arr = []))
-    arr.push({ x: c.x, z: c.z })
+  const tilesByCont = new Map<string, FineTile[]>()
+  for (const t of atlas.level2) {
+    let arr = tilesByCont.get(t.continent)
+    if (!arr) tilesByCont.set(t.continent, (arr = []))
+    arr.push(t)
   }
-  return groupConnectedComponents(atlas, tileMap).map(tiles => {
-    const continentIds = [...new Set(tiles.map(t => t.continent))].sort()
-    const contSet = new Set(continentIds)
-    const cities: WorldXZ[] = []
-    const owners: Record<string, TileOwner> = {}
-    for (const cid of continentIds) {
-      const cont = contMap.get(cid)
-      cities.push(...(citiesByCont.get(cid) ?? []))
-      owners[cid] = {
-        isTile: true,
-        continent: cid,
-        continentName: cont?.name || cid,
-        areaName: 'Carved alpine valley river',
-        mass: cont?.total || 0,
-        cities: cont?.cities || 0,
-        citedBy: cont?.citedBy || 0,
-        shared: Boolean(cont?.shared),
-      }
+  const citiesByCont = new Map<string, WorldXZ[]>()
+  const fibersByCont = new Map<string, AtlasLayout['fibers']>()
+  for (const c of atlas.fibers || []) {
+    let coords = citiesByCont.get(c.continent)
+    if (!coords) citiesByCont.set(c.continent, (coords = []))
+    coords.push({ x: c.x, z: c.z })
+    let fs = fibersByCont.get(c.continent)
+    if (!fs) fibersByCont.set(c.continent, (fs = []))
+    fs.push(c)
+  }
+  const plainByCont = new Map<string, AtlasLayout['plainFibers']>()
+  for (const f of atlas.plainFibers || []) {
+    let arr = plainByCont.get(f.continent)
+    if (!arr) plainByCont.set(f.continent, (arr = []))
+    arr.push(f)
+  }
+  const entries = [...tilesByCont.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))
+  return entries.map(([cid, tiles]) => {
+    const cont = contMap.get(cid)
+    const owner: TileOwner = {
+      isTile: true,
+      continent: cid,
+      continentName: cont?.name || cid,
+      areaName: 'Carved alpine valley river',
+      mass: cont?.total || 0,
+      cities: cont?.cities || 0,
+      citedBy: cont?.citedBy || 0,
+      shared: Boolean(cont?.shared),
     }
-    const summits = extractLandmassSummits(atlas.fibers || [], atlas.plainFibers || [], contSet)
+    const summits = extractContinentSummits(fibersByCont.get(cid) ?? [], plainByCont.get(cid) ?? [], cid)
     return {
-      id: continentIds.join('+'),
-      continentIds,
-      tiles: tiles.map(({ q, r, x, z, coast, isthmus, continent }) => ({ q, r, x, z, coast, isthmus, continent })),
+      id: cid,
+      tiles: tiles.map(({ q, r, x, z, coast }) => ({ q, r, x, z, coast })),
       summits,
-      cities,
-      owners,
+      cities: citiesByCont.get(cid) ?? [],
+      owner,
       params,
     }
   })
 }
 
-/** Solves one welded landmass: its mesh, uplift, erosion, lakes and rivers. */
-export function solveGroup(input: GroupInput): GroupSolve {
-  const { id, continentIds, tiles: compTiles, summits, cities: compCities, owners, params } = input
+/** Solves one continent island: its mesh, uplift, erosion, lakes and rivers. */
+export function solveIsland(input: IslandInput): IslandSolve {
+  const { id, tiles: compTiles, summits, cities: compCities, owner, params } = input
   const rivers: SampledRiverPath[] = []
-  const compTileMap = new Map<string, GroupTile>()
+  const compTileMap = new Map<string, IslandTile>()
   let minX = Infinity
   let maxX = -Infinity
   let minZ = Infinity
@@ -1213,13 +1191,12 @@ export function solveGroup(input: GroupInput): GroupSolve {
     const c0 = unworld({ x, z }, RADIUS)
     const ownTile = compTileMap.get(key(c0))
     // Fast-path: interior non-coast land hex is guaranteed land without 19-hex scan
-    if (ownTile && !ownTile.coast && !ownTile.isthmus) {
+    if (ownTile && !ownTile.coast) {
       land[u] = 1
       continue
     }
     let minLandD2 = 1e9
     let minSeaD2 = 1e9
-    const ownIsIsthmus = Boolean(ownTile?.isthmus)
 
     for (let k = 0; k < HEX_RING2.length; k++) {
       const q = c0.q + HEX_RING2[k][0]
@@ -1244,11 +1221,8 @@ export function solveGroup(input: GroupInput): GroupSolve {
     const dSea = minSeaD2 < 1e8 ? Math.sqrt(minSeaD2) : RADIUS * 3.8
     let rawSd = 0.5 * (dSea - dLand) + 0.09
 
-    // Keep isthmuses, city sites & cited summits solidly above water
-    let warpMask = ownIsIsthmus ? 0.12 : 1.0
-    if (ownIsIsthmus && dLand < RADIUS * 0.92) {
-      rawSd = Math.max(rawSd, 0.34)
-    }
+    // Keep city sites & cited summits solidly above water
+    let warpMask = 1.0
     for (let ci = 0; ci < compCities.length; ci++) {
       const dc = Math.hypot(x - compCities[ci].x, z - compCities[ci].z)
       if (dc < RADIUS * 1.15) {
@@ -1326,15 +1300,10 @@ export function solveGroup(input: GroupInput): GroupSolve {
 
     const x = vx[u]
     const z = vz[u]
-    const c0 = unworld({ x, z }, RADIUS)
-    const tile = compTileMap.get(key(c0))
-    const isIsthmus = Boolean(tile?.isthmus)
 
     const rel = evaluateUplift(x, z, distInland[u], reliefIdx, compSeed)
-    const cone = isIsthmus ? rel.cone * 0.2 : rel.cone
-    const weather = isIsthmus ? rel.weather * 0.35 : rel.weather
-    coneEnv[u] = cone
-    uRaw[u] = Math.max(0.15, rel.base + cone + weather)
+    coneEnv[u] = rel.cone
+    uRaw[u] = Math.max(0.15, rel.base + rel.cone + rel.weather)
 
     const rb = ridgedRotated(x + seedOff * 2, z - seedOff * 2, compSeed + 1337, 4, 0.22)
     ridgedVals[u] = rb
@@ -1732,12 +1701,11 @@ export function solveGroup(input: GroupInput): GroupSolve {
         lakeId[node] = lid
         lakeY[node] = surfY
       }
-      const cTile = compTileMap.get(key(unworld({ x: cx, z: cz }, RADIUS)))
       lakes.push({
         id: lid,
         waterY: surfY,
         triIndices: new Int32Array(0),
-        continentId: cTile?.continent || continentIds[0],
+        continentId: id,
         centerX: cx,
         centerZ: cz,
         vertexCount: comp.length,
@@ -1851,10 +1819,6 @@ export function solveGroup(input: GroupInput): GroupSolve {
       )
     }
     const maxArc = Math.max(1e-4, cumArc[cumArc.length - 1])
-    const midPt = smoothed[(smoothed.length / 2) | 0]
-    const midTile = compTileMap.get(key(unworld({ x: midPt.x, z: midPt.z }, RADIUS)))
-    const rContId = midTile?.continent || continentIds[0]
-    const owner = owners[rContId]
 
     const samplePts: RiverSamplePoint[] = smoothed.map((pt, idx) => {
       const frac = cumArc[idx] / maxArc
@@ -1865,7 +1829,7 @@ export function solveGroup(input: GroupInput): GroupSolve {
       return { x: pt.x, z: pt.z, frac, halfW, arc: cumArc[idx] }
     })
 
-    rivers.push({ pts: samplePts, owner, continent: rContId, isOutlet: reachesSea })
+    rivers.push({ pts: samplePts, owner, continent: id, isOutlet: reachesSea })
 
   }
 
@@ -1939,7 +1903,6 @@ export function solveGroup(input: GroupInput): GroupSolve {
   }
   const patch: TerrainPatch = {
     id,
-    continentIds,
     mesh: patchMesh,
     land,
     distInland,
@@ -1965,7 +1928,7 @@ export function solveArchipelagoGeomorphology(
   partialParams: Partial<TerrainParams> = {},
 ): GeomorphologyResult {
   const tStart = typeof performance !== 'undefined' ? performance.now() : Date.now()
-  const solved = groupInputs(atlas, tileMap, contMap, partialParams).map(solveGroup)
+  const solved = islandInputs(atlas, contMap, partialParams).map(solveIsland)
   const patches = solved.map(s => s.patch)
   const tEnd = typeof performance !== 'undefined' ? performance.now() : Date.now()
   return {

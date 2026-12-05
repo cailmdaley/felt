@@ -451,9 +451,9 @@ export function terrainArrays(opts: TerrainArraysOptions): TerrainArrays {
 
   for (let pi = 0; pi < patches.length; pi++) {
     const patch = patches[pi]
-    const { mesh, h, slope, ao, land, riverMix, lakeId, continentIds } = patch
+    const { mesh, h, slope, ao, land, riverMix, lakeId } = patch
     const { V, vx, vz } = mesh
-    const fallbackCont = continentIds[0] || ''
+    const fallbackCont = patch.id
     const nearTris = patchNearTris[pi]
     const farTris = patchFarTris[pi]
     const landMap = patchLandVertMap[pi]

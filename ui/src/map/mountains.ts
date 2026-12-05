@@ -60,7 +60,6 @@ export function classifyMountainField(
   const primary = new Map<string, MountainClass>()
 
   for (const t of atlas.level2) {
-    if (t.isthmus) continue
     const tk = key(t)
     const hAbove = sampler.sampleHeight(t.x, t.z) - SEA_Y
     heights.set(tk, hAbove)
@@ -78,7 +77,6 @@ export function classifyMountainField(
     let cFoot = 0
 
     for (const t of contTiles) {
-      if (t.isthmus) continue
       const tk = key(t)
       const hAbove = heights.get(tk) ?? 0
       let cls: MountainClass | null = primary.get(tk) ?? null
@@ -130,7 +128,6 @@ export function classifyMountainField(
 
   const l1 = new Map<string, MountainL1Entry>()
   for (const c of atlas.level1) {
-    if (c.isthmus) continue
     const ck = key(c)
     const chList = l2ByL1.get(ck)
     if (!chList || chList.length === 0) continue

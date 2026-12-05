@@ -114,7 +114,7 @@ describe('coverMap and coverShader', () => {
   })
 
   it('drives lens and lineage via uniforms / tiny region texture with no vertex loop', () => {
-    const store = { shapes: new Map(), groups: new Map(), covers: new Map() }
+    const store = { shapes: new Map(), islands: new Map(), covers: new Map() }
     const world = computeWorld({ bundle: mapTerrainFixture(), heightMode: 'citations', params: { ...DEFAULT_TERRAIN_PARAMS } }, store)
     const mat = new THREE.MeshStandardMaterial({ vertexColors: true })
     const ctrl = attachCoverShader(mat, world.coverMap)

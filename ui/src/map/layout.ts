@@ -23,7 +23,6 @@ import type {
   FineTile,
   GraphLink,
   HeightMode,
-  Isthmus,
   LandRoad,
   MapConfig,
   MapSeaEntry,
@@ -151,9 +150,8 @@ const pairKey = (a: string, b: string): string => [a, b].sort(cmp).join('↔')
 
 /**
  * Minimum coarse distance between two continent centres: each continent's
- * core land stays within rc+1 of its centre, leaving a 3-coarse-cell channel
- * that either remains open ocean (>=2 fine sea hexes) or is bridged by a
- * plate-tectonic peninsula/isthmus when strongly linked within a supercontinent.
+ * land stays within rc+1 of its centre, leaving at least a 3-coarse-cell
+ * open ocean channel (>=4 fine sea hexes) between every pair of islands.
  */
 const buffer = (a: { rc: number }, b: { rc: number }): number => a.rc + b.rc + 5
 
@@ -383,75 +381,6 @@ function shortest(
     }
   }
   throw new Error('Disconnected land path')
-}
-
-interface IsthmusCandidate {
-  a: string
-  b: string
-  w: number
-  sea: string
-  dist: number
-  score: number
-}
-
-// Select intra-supercontinent isthmus links: strong cross-links within a regional sea
-// join major provinces (coarse >= 6) into connected multi-province supercontinents.
-function selectIsthmusLinks(
-  continents: WorkingContinent[],
-  allDomainLinks: GraphLink[],
-): IsthmusCandidate[] {
-  const linkWeight = new Map<string, number>()
-  for (const l of allDomainLinks) linkWeight.set(pairKey(l.a, l.b), l.w)
-  const chosen: IsthmusCandidate[] = []
-  const hasExplicitSeas = continents.some(c => c.explicitSea !== null)
-  const seas = new Map<string, WorkingContinent[]>()
-  for (const c of continents) {
-    if (c.kind === 'shoals' || c.coarse < 6) continue
-    const groupKey = hasExplicitSeas ? c.explicitSea : '__all__'
-    if (!groupKey) continue
-    let list = seas.get(groupKey)
-    if (!list) {
-      list = []
-      seas.set(groupKey, list)
-    }
-    list.push(c)
-  }
-  const minWeight = hasExplicitSeas ? 7 : 12
-  for (const [sea, provs] of seas) {
-    if (provs.length < 2) continue
-    const candidates: IsthmusCandidate[] = []
-    for (let i = 0; i < provs.length; i++) {
-      for (let j = i + 1; j < provs.length; j++) {
-        const a = provs[i]
-        const b = provs[j]
-        const pk = pairKey(a.id, b.id)
-        const w = linkWeight.get(pk) || 0
-        const dist = distance(a, b) - a.rc - b.rc
-        if (w >= minWeight && dist <= 9) {
-          const score = (a.kind === 'project' && b.kind === 'project' ? 200 : 0) + w * 2 - dist * 12
-          candidates.push({ a: a.id, b: b.id, w, sea: hasExplicitSeas ? sea : a.sea, dist, score })
-        }
-      }
-    }
-    candidates.sort((x, y) => y.score - x.score || cmp(pairKey(x.a, x.b), pairKey(y.a, y.b)))
-    const comp = new Map(provs.map(c => [c.id, c.id]))
-    const find = (x: string): string => {
-      const p = comp.get(x)!
-      if (p === x) return x
-      const r = find(p)
-      comp.set(x, r)
-      return r
-    }
-    for (const e of candidates) {
-      const ra = find(e.a)
-      const rb = find(e.b)
-      if (ra !== rb) {
-        comp.set(ra, rb)
-        chosen.push(e)
-      }
-    }
-  }
-  return chosen
 }
 
 export interface LayoutOptions {
@@ -1044,16 +973,6 @@ interface RegionStats {
   centreFine: Axial
 }
 
-interface ContinentPassState {
-  C: Axial
-  F: Axial
-  shape: ContinentShape
-  blob: Map<string, Axial>
-  fine: Map<string, Axial>
-  local: PlacedCity[]
-  isthmusLocal: Set<string>
-}
-
 /**
  * Continents are placed by a spring layout (or pins, in coarse axial
  * coordinates); inside each, every depth-1 directory big enough owns its own
@@ -1082,7 +1001,6 @@ export function layout(
       roads: [],
       rivers: [],
       lanes: [],
-      isthmuses: [],
       heightMode,
     }
   }
@@ -1235,15 +1153,16 @@ export function layout(
   const land = new Map<string, FineTile>()
   const cityIdSet = new Set(cities.map(n => n.id))
 
-  // ---- Pass 1: each continent's land and buildings, at its place ----
-  const stateByCont = new Map<string, ContinentPassState>()
-  const globalCoarseOwner = new Map<string, string>()
+  // ---- Each continent's island: buildings, elevation fields, rivers, L1/L2/L3 hexes, and intra-continent roads ----
+  const placedContinents: PlacedContinent[] = []
+  const placedContById = new Map<string, PlacedContinent>()
 
   for (const c of workingContinents) {
     const C: Axial = { q: c.q, r: c.r }
     const F = nest(C)
     const O = world(C, RADIUS * 2)
     const shape = shapes.get(c.id)!
+    const { blob, fine } = shape
     const rootDepth = c.id.split('/').length
     const local: PlacedCity[] = []
     for (const n of sortEldest(citiesBy.get(c.id) ?? [])) {
@@ -1266,151 +1185,11 @@ export function layout(
       fibers.push(placedCity)
       local.push(placedCity)
     }
-    for (const p of shape.blob.values()) globalCoarseOwner.set(key(add(C, p)), c.id)
-    stateByCont.set(c.id, {
-      C,
-      F,
-      shape,
-      blob: new Map(shape.blob),
-      fine: new Map(shape.fine),
-      local,
-      isthmusLocal: new Set(),
-    })
-  }
 
-  // ---- Pass 1.5: Plate Tectonics — Organic Peninsulas & Supercontinent Isthmuses ----
-  const isthmusCandidates = selectIsthmusLinks(workingContinents, domainLinks)
-  const isthmuses: Isthmus[] = []
-  const isthmusPairSet = new Set<string>()
-  const clearOfOthers = (absP: Axial, idA: string, idB: string): boolean => {
-    for (let dq = -1; dq <= 1; dq++) {
-      for (let dr = -1; dr <= 1; dr++) {
-        if (distance({ q: dq, r: dr }) > 1) continue
-        const ow = globalCoarseOwner.get(key({ q: absP.q + dq, r: absP.r + dr }))
-        if (ow && ow !== idA && ow !== idB) return false
-      }
-    }
-    return true
-  }
-
-  for (const link of isthmusCandidates) {
-    const cA = byId.get(link.a)
-    const cB = byId.get(link.b)
-    if (!cA || !cB) continue
-    const sA = stateByCont.get(cA.id)!
-    const sB = stateByCont.get(cB.id)!
-    const cellsA = [...sA.blob.values()].map(p => add(sA.C, p))
-    const cellsB = [...sB.blob.values()].map(p => add(sB.C, p))
-    let startA: Axial | null = null
-    let goalB: Axial | null = null
-    let bestD = Infinity
-    for (const a of cellsA) {
-      for (const b of cellsB) {
-        const d = distance(a, b)
-        if (d < bestD || (d === bestD && startA && goalB && cmp(key(a) + key(b), key(startA) + key(goalB)) < 0)) {
-          bestD = d
-          startA = a
-          goalB = b
-        }
-      }
-    }
-    if (!startA || !goalB) continue
-    const mid: Axial = { q: Math.round((startA.q + goalB.q) / 2), r: Math.round((startA.r + goalB.r) / 2) }
-    const searchRadius = distance(startA, goalB) + 4
-    const validCoarse = new Set<string>()
-    for (const d of disk(searchRadius)) {
-      const p = add(mid, d)
-      if (clearOfOthers(p, cA.id, cB.id)) validCoarse.add(key(p))
-    }
-    let spine: Axial[] | null = null
-    try {
-      spine = shortest(
-        startA,
-        p => key(p) === key(goalB!),
-        validCoarse,
-        p => {
-          const ow = globalCoarseOwner.get(key(p))
-          if (ow === cA.id || ow === cB.id) return 0.6
-          return 1 + hash(cA.id + cB.id + key(p)) * 0.25
-        },
-      )
-    } catch {
-      continue
-    }
-    if (!spine || spine.length < 2) continue
-
-    const bridgeMap = new Map<string, Axial>(spine.map(p => [key(p), p]))
-    for (const endIdx of [1, spine.length - 2]) {
-      const center = spine[endIdx]
-      if (!center) continue
-      const hostCont = endIdx === 1 ? cA.id : cB.id
-      for (const [dq, dr] of DIRECTIONS) {
-        const nb = { q: center.q + dq, r: center.r + dr }
-        const nbK = key(nb)
-        if (bridgeMap.has(nbK) || globalCoarseOwner.has(nbK)) continue
-        if (!clearOfOthers(nb, cA.id, cB.id)) continue
-        const touchesHost = DIRECTIONS.some(
-          ([q2, r2]) => globalCoarseOwner.get(key({ q: nb.q + q2, r: nb.r + r2 })) === hostCont,
-        )
-        if (touchesHost) {
-          bridgeMap.set(nbK, nb)
-          break
-        }
-      }
-    }
-
-    const bridgeCells = [...bridgeMap.values()]
-    for (const absP of bridgeCells) {
-      const k = key(absP)
-      const existing = globalCoarseOwner.get(k)
-      if (existing === cA.id) {
-        sA.isthmusLocal.add(key(sub(absP, sA.C)))
-        continue
-      }
-      if (existing === cB.id) {
-        sB.isthmusLocal.add(key(sub(absP, sB.C)))
-        continue
-      }
-      const dA = distance(absP, startA)
-      const dB = distance(absP, goalB)
-      if (dA <= dB) {
-        const lp = sub(absP, sA.C)
-        const lk = key(lp)
-        sA.blob.set(lk, lp)
-        for (const f of children(lp)) sA.fine.set(key(f), f)
-        sA.isthmusLocal.add(lk)
-        globalCoarseOwner.set(k, cA.id)
-      } else {
-        const lp = sub(absP, sB.C)
-        const lk = key(lp)
-        sB.blob.set(lk, lp)
-        for (const f of children(lp)) sB.fine.set(key(f), f)
-        sB.isthmusLocal.add(lk)
-        globalCoarseOwner.set(k, cB.id)
-      }
-    }
-    isthmusPairSet.add(pairKey(cA.id, cB.id))
-    isthmuses.push({ a: cA.id, b: cB.id, sea: cA.sea, weight: link.w, cells: bridgeCells })
-  }
-
-  // Compute global fine tile ownership across all continents so coastlines wrap around joined supercontinents
-  const globalFineOwner = new Map<string, string>()
-  for (const c of workingContinents) {
-    const { F, fine } = stateByCont.get(c.id)!
-    for (const s of fine.values()) globalFineOwner.set(key(add(F, s)), c.id)
-  }
-
-  // ---- Pass 2: Elevation fields, rivers, L1/L2/L3 terrain hexes, and intra-continent roads ----
-  const placedContinents: PlacedContinent[] = []
-  const placedContById = new Map<string, PlacedContinent>()
-
-  for (const c of workingContinents) {
-    const { C, F, shape, blob, fine, local, isthmusLocal } = stateByCont.get(c.id)!
-    const O = world(C, RADIUS * 2)
     const inputs = areasBy.get(c.id) ?? []
     const areaInputById = new Map(inputs.map(a => [a.id, a]))
 
-    // Every tile and cell takes the owner most of its land shares; bridge land is the seat's.
+    // Every tile and cell takes the owner most of its land shares.
     const ownerOf3 = new Map(shape.land3.map((m, i) => [key(m), shape.owner[i]]))
     const countyOf3 = new Map(shape.land3.map((m, i) => [key(m), shape.county[i]]))
     const deepestOf3 = new Map(shape.land3.map((m, i) => [key(m), shape.deepest[i]]))
@@ -1471,9 +1250,8 @@ export function layout(
     const cellHeight = new Map<string, number>()
 
     for (const [k, p] of blob) {
-      const absC = add(C, p)
       const a = stats.get(coarseOwner.get(k)!) ?? seat
-      const coast = DIRECTIONS.some(([q, r]) => !globalCoarseOwner.has(key(add(absC, { q, r }))))
+      const coast = DIRECTIONS.some(([q, r]) => !blob.has(key(add(p, { q, r }))))
       const edge = Math.max(0, 1 - distance(p) / (c.rc + 1.5))
       let cellSignal: number
       let contSignal: number
@@ -1495,8 +1273,7 @@ export function layout(
         0.2 * edge +
         (0.28 * cellSignal + 0.1 * contSignal) * (0.34 + 0.66 * near * near) * (0.55 + 0.45 * edge) +
         ridge
-      if (isthmusLocal.has(k)) height = Math.min(height, 0.38 + hash(k + 'isth') * 0.06)
-      else if (coast) height = Math.min(height, 0.35 + hash(k) * 0.05)
+      if (coast) height = Math.min(height, 0.35 + hash(k) * 0.05)
       cellHeight.set(k, height)
     }
 
@@ -1504,14 +1281,12 @@ export function layout(
     for (let pass = 0; pass < 2; pass++) {
       const next = new Map<string, number>()
       for (const [k, p] of blob) {
-        const absC = add(C, p)
         const h0 = cellHeight.get(k)!
-        const coast = DIRECTIONS.some(([q, r]) => !globalCoarseOwner.has(key(add(absC, { q, r }))))
+        const coast = DIRECTIONS.some(([q, r]) => !blob.has(key(add(p, { q, r }))))
         let nSum = 0
         for (const [dq, dr] of DIRECTIONS) {
           const nh = cellHeight.get(key(add(p, { q: dq, r: dr })))
-          const foreignLand = nh === undefined && globalCoarseOwner.has(key(add(absC, { q: dq, r: dr })))
-          nSum += nh !== undefined ? nh : foreignLand ? 0.34 : 0.2
+          nSum += nh !== undefined ? nh : 0.2
         }
         const nAvg = nSum / 6
         const alpha = anchorKeys.has(k) && !coast ? 0.08 : coast ? 0.46 : 0.4
@@ -1523,8 +1298,7 @@ export function layout(
     const fineAnchorKeys = new Set(regionList.map(a => key(a.centreFine)))
     const fineCoast = new Set<string>()
     for (const [k, s] of fine) {
-      const absS = add(F, s)
-      if (DIRECTIONS.some(([q, r]) => !globalFineOwner.has(key(add(absS, { q, r }))))) fineCoast.add(k)
+      if (DIRECTIONS.some(([q, r]) => !fine.has(key(add(s, { q, r }))))) fineCoast.add(k)
     }
 
     const fineHeight = new Map<string, number>()
@@ -1555,14 +1329,12 @@ export function layout(
     for (let pass = 0; pass < 2; pass++) {
       const next = new Map<string, number>()
       for (const [k, s] of fine) {
-        const absS = add(F, s)
         const h0 = fineHeight.get(k)!
         const isCoast = fineCoast.has(k)
         let nSum = 0
         for (const [dq, dr] of DIRECTIONS) {
           const nh = fineHeight.get(key(add(s, { q: dq, r: dr })))
-          const foreignLand = nh === undefined && globalFineOwner.has(key(add(absS, { q: dq, r: dr })))
-          nSum += nh !== undefined ? nh : foreignLand ? 0.3 : 0.18
+          nSum += nh !== undefined ? nh : 0.18
         }
         const nAvg = nSum / 6
         const alpha = fineAnchorKeys.has(k) && !isCoast ? 0.06 : isCoast ? 0.45 : 0.42
@@ -1634,8 +1406,7 @@ export function layout(
       const a = stats.get(coarseOwner.get(k)!) ?? seat
       const abs = add(C, p)
       const wPos = world(nest(abs))
-      const coast = DIRECTIONS.some(([q, r]) => !globalCoarseOwner.has(key(add(abs, { q, r }))))
-      const isthmus = isthmusLocal.has(k)
+      const coast = DIRECTIONS.some(([q, r]) => !blob.has(key(add(p, { q, r }))))
       const childKeys = children(p).map(key)
       const hasRiver = childKeys.some(ck => valley.get(ck) === 0)
       const hasValley = childKeys.some(ck => valley.has(ck))
@@ -1652,7 +1423,6 @@ export function layout(
         area: a.id,
         height,
         coast,
-        isthmus,
         valley: hasValley,
         river: hasRiver,
         citedBy: a.citedBy,
@@ -1683,7 +1453,6 @@ export function layout(
         valley: v !== undefined,
         river: v === 0,
         coast: fineCoast.has(k),
-        isthmus: isthmusLocal.has(key(cp)),
         citedBy: a.citedBy,
         depth: a.maxDepth,
         recentRatio: a.recentRatio,
@@ -1694,7 +1463,7 @@ export function layout(
 
       for (const [idx, m] of children(s).entries()) {
         const mk = key(m)
-        const owner = ownerOf3.get(mk) ?? (tile.isthmus ? c.id : undefined)
+        const owner = ownerOf3.get(mk)
         if (owner === undefined) continue
         const am = stats.get(owner) ?? seat
         const mAbs = add(nest(F), m)
@@ -1871,57 +1640,12 @@ export function layout(
     placedContById.set(c.id, placedCont)
   }
 
-  // ---- Pass 3: Overland Stone Roads crossing each Isthmus Peninsula ----
-  for (const isth of isthmuses) {
-    const cA = placedContById.get(isth.a)
-    const cB = placedContById.get(isth.b)
-    if (!cA || !cB) continue
-    const pairFine = new Map<string, FineTile>()
-    for (const t of tiles) if (t.continent === cA.id || t.continent === cB.id) pairFine.set(key(t), t)
-    const midCell = isth.cells[Math.floor(isth.cells.length / 2)]
-    const midFine = nest(midCell)
-    const pickHub = (c: PlacedContinent): { id?: string; q: number; r: number } => {
-      if (c.fibers.length) {
-        return c.fibers.slice().sort((x, y) => distance(x, midFine) - distance(y, midFine) || cmp(x.id, y.id))[0]
-      }
-      return nest({ q: c.q, r: c.r })
-    }
-    const hubA = pickHub(cA)
-    const hubB = pickHub(cB)
-    const startPt: Axial = { q: hubA.q, r: hubA.r }
-    const goalPt: Axial = { q: hubB.q, r: hubB.r }
-    if (pairFine.has(key(startPt)) && pairFine.has(key(goalPt)) && key(startPt) !== key(goalPt)) {
-      try {
-        const path = shortest(
-          startPt,
-          p => key(p) === key(goalPt),
-          pairFine,
-          p => {
-            const t = pairFine.get(key(p))
-            return (t?.isthmus ? 0.75 : 1.1) + (t?.river ? 4 : 0) + (t?.coast ? 0.4 : 0)
-          },
-        )
-        isth.road = path
-        roads.push({
-          continent: cA.id,
-          toContinent: cB.id,
-          isthmus: true,
-          from: hubA.id || cA.id,
-          to: hubB.id || cB.id,
-          points: path,
-        })
-      } catch {
-        // Ignore if no land path connects hubs.
-      }
-    }
-  }
-
-  // ---- Pass 4: Cross-Ocean Sea Lanes between distinct sea-separated landmasses ----
+  // ---- Cross-Ocean Sea Lanes between linked continents ----
   const DASH_CYCLE = 1.8
   const HALF_STEP = DASH_CYCLE / 2
   const lanes: SeaLane[] = []
   const crossOceanLinks = domain
-    .filter(l => !isthmusPairSet.has(pairKey(l.a, l.b)) && l.w >= 2)
+    .filter(l => l.w >= 2)
     .map(l => (cmp(l.a, l.b) <= 0 ? l : { ...l, a: l.b, b: l.a }))
     .sort((a, b) => b.w - a.w || cmp(pairKey(a.a, a.b), pairKey(b.a, b.b)))
     .slice(0, laneCount)
@@ -1930,8 +1654,8 @@ export function layout(
     const A = placedContById.get(l.a)
     const B = placedContById.get(l.b)
     if (!A || !B) continue
-    const shoresA = tiles.filter(t => t.continent === A.id && t.coast && !t.isthmus)
-    const shoresB = tiles.filter(t => t.continent === B.id && t.coast && !t.isthmus)
+    const shoresA = tiles.filter(t => t.continent === A.id && t.coast)
+    const shoresB = tiles.filter(t => t.continent === B.id && t.coast)
     if (!shoresA.length || !shoresB.length) continue
     const topA = shoresA
       .slice()
@@ -2024,7 +1748,6 @@ export function layout(
     roads,
     rivers,
     lanes,
-    isthmuses,
     heightMode,
   }
 }

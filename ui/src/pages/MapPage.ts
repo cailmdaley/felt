@@ -2924,7 +2924,7 @@ export class MapPage {
   /** What framing a selection shows: a continent's land, a region's cells/town, or a plain fiber's neighbourhood. */
   private boxFor(item: PinSelectionItem): Box | null {
     if (!this.atlas) return null
-    if (item.isContinent) return this.boxOf(this.landOf(this.atlas.tiles.filter(t => t.continent === item.id && !t.isthmus)), 12)
+    if (item.isContinent) return this.boxOf(this.landOf(this.atlas.tiles.filter(t => t.continent === item.id)), 12)
     if (item.isPlainFiber) {
       return this.boxOf([{ x: item.x, y: item.elevation, z: item.z }], 4, 1.2)
     }
@@ -3353,7 +3353,7 @@ export class MapPage {
       b.setAttribute('aria-label', `${c.name}: ${statParts.join(', ')}`)
 
       const contReg = this.regionById.get(c.id)
-      const coreTiles = this.atlas.tiles.filter(t => t.continent === c.id && !t.isthmus)
+      const coreTiles = this.atlas.tiles.filter(t => t.continent === c.id)
       const cx = contReg ? contReg.x : coreTiles.length ? coreTiles.reduce((acc, t) => acc + t.x, 0) / coreTiles.length : c.x
       const cz = contReg ? contReg.z : coreTiles.length ? coreTiles.reduce((acc, t) => acc + t.z, 0) / coreTiles.length : c.z
       const minZ = coreTiles.length ? Math.min(...coreTiles.map(t => t.z)) : cz - c.rc

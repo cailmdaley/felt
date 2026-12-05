@@ -156,7 +156,7 @@ describe('Fleet Map phone budget on the synthetic loom fixture', { timeout: 120_
   const bundle = loomFixture()
   const world = computeWorld(
     { bundle, heightMode: 'citations', params: { ...DEFAULT_TERRAIN_PARAMS } },
-    { shapes: new Map(), groups: new Map(), covers: new Map() },
+    { shapes: new Map(), islands: new Map(), covers: new Map() },
   )
 
   it('builds a land-only indexed chunked terrain mesh with no submerged sea-only triangles', () => {

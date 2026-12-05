@@ -5,14 +5,14 @@ import { computeWorld, worldTransfer, type WorldInput, type WorldStore } from '.
 import { openWorldCache } from './worldCache.js'
 
 const cache = openWorldCache(__MAP_CODE_VERSION__)
-const scratchGroups: WorldStore['groups'] = new Map()
+const scratchIslands: WorldStore['islands'] = new Map()
 const scratchCovers: WorldStore['covers'] = new Map()
 
 self.onmessage = async (e: MessageEvent<{ id: number; input: WorldInput }>) => {
   const { id, input } = e.data
   const c = await cache
   const persist = isDefaultTerrainParams(input.params)
-  const store: WorldStore = persist ? c.store : { shapes: c.store.shapes, groups: scratchGroups, covers: scratchCovers }
+  const store: WorldStore = persist ? c.store : { shapes: c.store.shapes, islands: scratchIslands, covers: scratchCovers }
   try {
     const world = computeWorld(input, store)
     self.postMessage({ id, world }, { transfer: worldTransfer(world) })

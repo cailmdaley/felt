@@ -296,7 +296,6 @@ export interface CoarseCell extends Axial, WorldXZ {
   area: string
   height: number
   coast: boolean
-  isthmus: boolean
   valley: boolean
   river: boolean
   citedBy: number
@@ -316,7 +315,6 @@ export interface FineTile extends Axial, WorldXZ {
   valley: boolean
   river: boolean
   coast: boolean
-  isthmus: boolean
   citedBy: number
   depth: number
   recentRatio: number
@@ -345,8 +343,6 @@ export interface MicroHex extends Axial, WorldXZ {
 
 export interface LandRoad {
   continent: string
-  toContinent?: string
-  isthmus?: boolean
   from: string | null
   to: string
   points: Axial[]
@@ -374,15 +370,6 @@ export interface SeaLane {
   points: SeaLanePoint[]
 }
 
-export interface Isthmus {
-  a: string
-  b: string
-  sea: string
-  weight: number
-  cells: Axial[]
-  road?: Axial[]
-}
-
 export interface AtlasLayout {
   continents: PlacedContinent[]
   fibers: PlacedCity[]
@@ -398,7 +385,6 @@ export interface AtlasLayout {
   roads: LandRoad[]
   rivers: RiverRoute[]
   lanes: SeaLane[]
-  isthmuses: Isthmus[]
   heightMode: HeightMode
 }
 
