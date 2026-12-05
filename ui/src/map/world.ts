@@ -257,7 +257,7 @@ export function computeWorld({ bundle, heightMode, params }: WorldInput, store: 
   }
   // Plain-fiber batches are picked in screen space (not via 3D raycasting).
   for (const batch of batcher.batches.values()) {
-    if (batch.tier === 'r_in' || batch.tier === 'l2_only') batch.pickable = false
+    if (batch.tier === 'r_in' || batch.tier === 'r_close' || batch.tier === 'l2_only') batch.pickable = false
   }
   const blocked = clearance(taken)
   buildAlpineConiferBelts(ctx, mountainField, l2OwnerFor, blocked, 'l12')

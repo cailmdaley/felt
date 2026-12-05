@@ -6,6 +6,7 @@ import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js'
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js'
 import { SEA_Y, type TerrainPatch } from './geomorphology.js'
 import { DIRECTIONS, RADIUS, biomeOf, key, unworld } from './layout.js'
+import { TERRAIN_CHUNK, compactChunkIndices, useFarTerrain, type TerrainChunk } from './lod.js'
 import type {
   Axial,
   BiomeId,
@@ -110,7 +111,16 @@ export interface ErodedTerrainResult {
     night: boolean,
     matchesFn: (owner: PickOwner) => boolean,
   ): void
+  /** Compact visible 24-unit terrain & shoal chunks for the current zoom and ground bounds into one draw call each. */
+  updateVisibleChunks(
+    upp: number,
+    minX: number,
+    maxX: number,
+    minZ: number,
+    maxZ: number,
+  ): { terrainTris: number; shoalTris: number }
   triCount: number
+  farTriCount: number
 }
 
 export interface RiverWaterResult {
@@ -135,11 +145,17 @@ export interface TerrainArraysOptions {
   contMap: ReadonlyMap<string, PlacedContinent>
 }
 
-/** The land, shoal and lake meshes as arrays, with each vertex's shading inputs and owner. */
+/** The indexed, land-only, chunked terrain, shoal and lake meshes as transferable arrays. */
 export interface TerrainArrays {
   positions: Float32Array
   normals: Float32Array
   uvs: Float32Array
+  /** Near (full-resolution) land-only triangle indices packed contiguously by 24-unit chunk. */
+  indices: Uint32Array
+  chunks: TerrainChunk[]
+  /** Far (2x-decimated) land-only triangle indices over the same vertex buffer, packed by 24-unit chunk. */
+  farIndices: Uint32Array
+  farChunks: TerrainChunk[]
   vOwnerIdx: Int32Array
   vBiomeIdx: Uint8Array
   vHAbove: Float32Array
@@ -158,11 +174,17 @@ export interface TerrainArrays {
   /** The owner of each L3 cell and each L2 tile, by axial key, for picking. */
   l3Owners: Map<string, PickOwner>
   l2Owners: Map<string, PickOwner>
+  /** Indexed, chunked coastal shoal apron (near + 2x-decimated far). */
   shoalPos: Float32Array
   shoalDist: Float32Array
   shoalOwnerIdx: Int32Array
+  shoalIndices: Uint32Array
+  shoalChunks: TerrainChunk[]
+  shoalFarIndices: Uint32Array
+  shoalFarChunks: TerrainChunk[]
   lake: { pos: Float32Array; depths: Float32Array; ownerIdx: Int32Array } | null
   triCount: number
+  farTriCount: number
 }
 
 const BIOME_LIST: readonly BiomeId[] = ['mediterranean', 'temperate', 'savanna', 'nordic']
@@ -172,11 +194,112 @@ function biomeIndex(b: BiomeId): number {
   return idx >= 0 ? idx : 0
 }
 
+/** Group triangle index triples by 24-unit centroid chunk into one contiguous Uint32Array + chunk AABB table. */
+function packChunkedTriangles(
+  rawTris: number[],
+  positions: Float32Array,
+): { indices: Uint32Array; chunks: TerrainChunk[] } {
+  const byChunk = new Map<string, { minX: number; maxX: number; minZ: number; maxZ: number; tris: number[] }>()
+  for (let i = 0; i < rawTris.length; i += 3) {
+    const a = rawTris[i]
+    const b = rawTris[i + 1]
+    const c = rawTris[i + 2]
+    const ax = positions[a * 3]
+    const az = positions[a * 3 + 2]
+    const bx = positions[b * 3]
+    const bz = positions[b * 3 + 2]
+    const cx = positions[c * 3]
+    const cz = positions[c * 3 + 2]
+    const chX = Math.floor((ax + bx + cx) / (3 * TERRAIN_CHUNK))
+    const chZ = Math.floor((az + bz + cz) / (3 * TERRAIN_CHUNK))
+    const ck = `${chX},${chZ}`
+    let bucket = byChunk.get(ck)
+    if (!bucket) {
+      bucket = { minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity, tris: [] }
+      byChunk.set(ck, bucket)
+    }
+    const loX = Math.min(ax, bx, cx)
+    const hiX = Math.max(ax, bx, cx)
+    const loZ = Math.min(az, bz, cz)
+    const hiZ = Math.max(az, bz, cz)
+    if (loX < bucket.minX) bucket.minX = loX
+    if (hiX > bucket.maxX) bucket.maxX = hiX
+    if (loZ < bucket.minZ) bucket.minZ = loZ
+    if (hiZ > bucket.maxZ) bucket.maxZ = hiZ
+    bucket.tris.push(a, b, c)
+  }
+
+  const indices = new Uint32Array(rawTris.length)
+  const chunks: TerrainChunk[] = []
+  let write = 0
+  for (const bucket of byChunk.values()) {
+    const count = bucket.tris.length
+    for (let k = 0; k < count; k++) indices[write + k] = bucket.tris[k]
+    chunks.push({
+      minX: bucket.minX,
+      maxX: bucket.maxX,
+      minZ: bucket.minZ,
+      maxZ: bucket.maxZ,
+      offset: write,
+      count,
+    })
+    write += count
+  }
+  return { indices, chunks }
+}
+
+/** Emit a front-facing (+Y) triangle `(a, b, c)` into `out`, flipping winding if its XZ cross points -Y. */
+function pushUpTri(
+  out: number[],
+  vx: Float64Array,
+  vz: Float64Array,
+  a: number,
+  b: number,
+  c: number,
+): void {
+  // In Three.js Y-up right-handed coords, (p1 - p0) x (p2 - p0) has y = (z1 - z0)(x2 - x0) - (x1 - x0)(z2 - z0).
+  const ny = (vz[b] - vz[a]) * (vx[c] - vx[a]) - (vx[b] - vx[a]) * (vz[c] - vz[a])
+  if (ny >= 0) out.push(a, b, c)
+  else out.push(a, c, b)
+}
+
+/** Emit 2x-decimated coarse quads over a patch's `(nx, nz)` jittered grid wherever `keepQuad(i0, i1, j0, j1)` holds. */
+function collectFarPatchTris(
+  nx: number,
+  nz: number,
+  vx: Float64Array,
+  vz: Float64Array,
+  keepQuad: (i0: number, i1: number, j0: number, j1: number) => boolean,
+): number[] {
+  const out: number[] = []
+  for (let j0 = 0; j0 < nz - 1; j0 += 2) {
+    const j1 = Math.min(j0 + 2, nz - 1)
+    for (let i0 = 0; i0 < nx - 1; i0 += 2) {
+      const i1 = Math.min(i0 + 2, nx - 1)
+      if (!keepQuad(i0, i1, j0, j1)) continue
+      const p00 = j0 * nx + i0
+      const p10 = j0 * nx + i1
+      const p01 = j1 * nx + i0
+      const p11 = j1 * nx + i1
+      // Split along the shorter XZ diagonal to keep coarse triangles well-shaped.
+      const d0 = (vx[p11] - vx[p00]) ** 2 + (vz[p11] - vz[p00]) ** 2
+      const d1 = (vx[p01] - vx[p10]) ** 2 + (vz[p01] - vz[p10]) ** 2
+      if (d0 <= d1) {
+        pushUpTri(out, vx, vz, p00, p01, p11)
+        pushUpTri(out, vx, vz, p00, p11, p10)
+      } else {
+        pushUpTri(out, vx, vz, p00, p01, p10)
+        pushUpTri(out, vx, vz, p10, p01, p11)
+      }
+    }
+  }
+  return out
+}
+
 /**
- * Build the continuous eroded Delaunay terrain mesh, exact shoreline bathymetry apron,
- * and flat depth-clipped alpine tarn lake mesh across the entire archipelago.
+ * Build the indexed, land-only, chunked Delaunay terrain mesh, coastal
+ * bathymetry apron, and flat depth-clipped alpine tarn lake mesh.
  */
-/** The terrain's arrays from solved patches. */
 export function terrainArrays(opts: TerrainArraysOptions): TerrainArrays {
   const { patches, tileMap, l3Tiles, ownerForL2, ownerForL3, tintOf, contMap } = opts
 
@@ -222,87 +345,142 @@ export function terrainArrays(opts: TerrainArraysOptions): TerrainArrays {
     return { idx: -1, biomeIdx }
   }
 
-  // First pass: count kept terrain triangles, shoal triangles, and lake triangles
-  const SHELF_CULL = 2.35
-  const patchKeptTris: number[][] = []
-  const patchShoalTris: number[][] = []
-  let totalTris = 0
-  let totalShoalTris = 0
+  // First pass: collect land-only near triangles, 2x-decimated far triangles, shoals, and lakes per patch.
+  const patchNearTris: number[][] = []
+  const patchFarTris: number[][] = []
+  const patchLandVertMap: Int32Array[] = []
+  const patchShoalNearTris: number[][] = []
+  const patchShoalFarTris: number[][] = []
+  const patchShoalVertMap: Int32Array[] = []
+  let totalLandVerts = 0
+  let totalShoalVerts = 0
   let totalLakeTris = 0
 
   for (const patch of patches) {
     const { mesh, distSea, distInland, h, land } = patch
-    const kept: number[] = []
-    const shoals: number[] = []
-    for (let t = 0; t < mesh.T; t++) {
-      const a = mesh.verts[3 * t]
-      const b = mesh.verts[3 * t + 1]
-      const c = mesh.verts[3 * t + 2]
-      const hasLand = land[a] === 1 || land[b] === 1 || land[c] === 1
-      const minDs = Math.min(distSea[a], distSea[b], distSea[c])
-      if (hasLand || minDs <= SHELF_CULL) {
-        kept.push(t)
+    const { V, T, nx, nz, vx, vz, verts } = mesh
+
+    const nearTris: number[] = []
+    const shoalNear: number[] = []
+    for (let t = 0; t < T; t++) {
+      const a = verts[3 * t]
+      const b = verts[3 * t + 1]
+      const c = verts[3 * t + 2]
+      // Land-only: keep triangles touching at least one land vertex (includes the coastal apron down to SEA_Y, drops submerged sea triangles).
+      if (land[a] === 1 || land[b] === 1 || land[c] === 1) {
+        pushUpTri(nearTris, vx, vz, a, c, b)
       }
-      const minDi = Math.min(distInland[a], distInland[b], distInland[c])
+      // Coastal shoal apron at SEA_Y + 0.01: keep coastal triangles that are not completely buried under land.
+      const minDs = Math.min(distSea[a], distSea[b], distSea[c])
       const minH = Math.min(h[a], h[b], h[c])
-      if (minDs <= 2.3 && (minDi <= 0.65 || minH <= SEA_Y + 0.08)) {
-        shoals.push(t)
+      if (minDs <= 2.3 && minH <= SEA_Y + 0.025) {
+        const minDi = Math.min(distInland[a], distInland[b], distInland[c])
+        if (minDi <= 0.65 || minH <= SEA_Y + 0.025) {
+          pushUpTri(shoalNear, vx, vz, a, c, b)
+        }
       }
     }
-    patchKeptTris.push(kept)
-    patchShoalTris.push(shoals)
-    totalTris += kept.length
-    totalShoalTris += shoals.length
+
+    const farTris = collectFarPatchTris(nx, nz, vx, vz, (i0, i1, j0, j1) => {
+      for (let j = j0; j <= j1; j++) {
+        for (let i = i0; i <= i1; i++) {
+          if (land[j * nx + i] === 1) return true
+        }
+      }
+      return false
+    })
+
+    const shoalFar = collectFarPatchTris(nx, nz, vx, vz, (i0, i1, j0, j1) => {
+      let hasCoast = false
+      let hasLow = false
+      for (let j = j0; j <= j1; j++) {
+        for (let i = i0; i <= i1; i++) {
+          const u = j * nx + i
+          if (distSea[u] <= 2.3 && (distInland[u] <= 0.65 || h[u] <= SEA_Y + 0.025)) hasCoast = true
+          if (h[u] <= SEA_Y + 0.04) hasLow = true
+        }
+      }
+      return hasCoast && hasLow
+    })
+
+    // Compact vertex remap for terrain (shared by near and far index buffers).
+    const landMap = new Int32Array(V).fill(-1)
+    for (let k = 0; k < nearTris.length; k++) {
+      const u = nearTris[k]
+      if (landMap[u] === -1) landMap[u] = totalLandVerts++
+    }
+    for (let k = 0; k < farTris.length; k++) {
+      const u = farTris[k]
+      if (landMap[u] === -1) landMap[u] = totalLandVerts++
+    }
+
+    // Compact vertex remap for shoal (shared by near and far shoal index buffers).
+    const shoalMap = new Int32Array(V).fill(-1)
+    for (let k = 0; k < shoalNear.length; k++) {
+      const u = shoalNear[k]
+      if (shoalMap[u] === -1) shoalMap[u] = totalShoalVerts++
+    }
+    for (let k = 0; k < shoalFar.length; k++) {
+      const u = shoalFar[k]
+      if (shoalMap[u] === -1) shoalMap[u] = totalShoalVerts++
+    }
+
+    patchNearTris.push(nearTris)
+    patchFarTris.push(farTris)
+    patchLandVertMap.push(landMap)
+    patchShoalNearTris.push(shoalNear)
+    patchShoalFarTris.push(shoalFar)
+    patchShoalVertMap.push(shoalMap)
     for (const lake of patch.lakes) totalLakeTris += lake.triIndices.length
   }
 
-  // Allocate terrain mesh buffers (non-indexed for crisp alpine facets + smooth lowlands)
-  const totalVerts = totalTris * 3
-  const positions = new Float32Array(totalVerts * 3)
-  const normals = new Float32Array(totalVerts * 3)
-  const uvs = new Float32Array(totalVerts * 2)
+  // Allocate indexed terrain vertex buffers (flat facets come from dFdx/dFdy in the fragment shader).
+  const positions = new Float32Array(totalLandVerts * 3)
+  const normals = new Float32Array(totalLandVerts * 3)
+  const uvs = new Float32Array(totalLandVerts * 2)
 
-  // Compact per-vertex shading metadata for ultra-fast Day/Night & Lens color updates
-  const vOwnerIdx = new Int32Array(totalVerts)
-  const vBiomeIdx = new Uint8Array(totalVerts)
-  const vHAbove = new Float32Array(totalVerts)
-  const vHNorm = new Float32Array(totalVerts)
-  const vSlope = new Float32Array(totalVerts)
-  const vAo = new Float32Array(totalVerts)
-  const vRiverMix = new Float32Array(totalVerts)
-  const vFlags = new Uint8Array(totalVerts) // bit 0: isLakeBed, bit 1: isLand
-  const vNoise = new Float32Array(totalVerts)
-  const vFine = new Float32Array(totalVerts)
-  const vStrata = new Float32Array(totalVerts)
+  const vOwnerIdx = new Int32Array(totalLandVerts)
+  const vBiomeIdx = new Uint8Array(totalLandVerts)
+  const vHAbove = new Float32Array(totalLandVerts)
+  const vHNorm = new Float32Array(totalLandVerts)
+  const vSlope = new Float32Array(totalLandVerts)
+  const vAo = new Float32Array(totalLandVerts)
+  const vRiverMix = new Float32Array(totalLandVerts)
+  const vFlags = new Uint8Array(totalLandVerts) // bit 0: isLakeBed, bit 1: isLand
+  const vNoise = new Float32Array(totalLandVerts)
+  const vFine = new Float32Array(totalLandVerts)
+  const vStrata = new Float32Array(totalLandVerts)
 
+  const allNearTris: number[] = []
+  const allFarTris: number[] = []
   const patchOwnerIdx: Int32Array[] = []
-  let vi = 0
   const uvScale = 0.22
 
   for (let pi = 0; pi < patches.length; pi++) {
     const patch = patches[pi]
     const { mesh, h, slope, ao, land, riverMix, lakeId, maxLandHeight, continentIds } = patch
-    const { V, vx, vz, verts } = mesh
+    const { V, vx, vz } = mesh
     const fallbackCont = continentIds[0] || ''
-    const kept = patchKeptTris[pi]
+    const nearTris = patchNearTris[pi]
+    const farTris = patchFarTris[pi]
+    const landMap = patchLandVertMap[pi]
 
-    // Precompute smooth area-weighted vertex normals for this patch
+    // Area-weighted smooth vertex normals and incident triangle slope over land-only triangles.
     const smoothNx = new Float32Array(V)
     const smoothNy = new Float32Array(V)
     const smoothNz = new Float32Array(V)
-    for (let k = 0; k < kept.length; k++) {
-      const t = kept[k]
-      const a = verts[3 * t]
-      const b = verts[3 * t + 1]
-      const c = verts[3 * t + 2]
-      // Note: mesh triangles are CCW in (x, z), so in Three.js Y-up right-handed coords,
-      // (A, C, B) faces +Y!
-      const e1x = vx[c] - vx[a]
-      const e1y = h[c] - h[a]
-      const e1z = vz[c] - vz[a]
-      const e2x = vx[b] - vx[a]
-      const e2y = h[b] - h[a]
-      const e2z = vz[b] - vz[a]
+    const triSlopeSum = new Float32Array(V)
+    const triSlopeCnt = new Uint16Array(V)
+    for (let k = 0; k < nearTris.length; k += 3) {
+      const a = nearTris[k]
+      const b = nearTris[k + 1]
+      const c = nearTris[k + 2]
+      const e1x = vx[b] - vx[a]
+      const e1y = h[b] - h[a]
+      const e1z = vz[b] - vz[a]
+      const e2x = vx[c] - vx[a]
+      const e2y = h[c] - h[a]
+      const e2z = vz[c] - vz[a]
       let nx = e1y * e2z - e1z * e2y
       let ny = e1z * e2x - e1x * e2z
       let nz = e1x * e2y - e1y * e2x
@@ -320,18 +498,35 @@ export function terrainArrays(opts: TerrainArraysOptions): TerrainArrays {
       smoothNx[c] += nx
       smoothNy[c] += ny
       smoothNz[c] += nz
-    }
-    for (let u = 0; u < V; u++) {
-      const l = Math.hypot(smoothNx[u], smoothNy[u], smoothNz[u]) || 1
-      smoothNx[u] /= l
-      smoothNy[u] /= l
-      smoothNz[u] /= l
+
+      const fl = Math.hypot(nx, ny, nz) || 1
+      const tSlope = Math.hypot(nx / fl, nz / fl) / Math.max(0.12, ny / fl)
+      triSlopeSum[a] += tSlope
+      triSlopeCnt[a]++
+      triSlopeSum[b] += tSlope
+      triSlopeCnt[b]++
+      triSlopeSum[c] += tSlope
+      triSlopeCnt[c]++
     }
 
-    // Resolve per-vertex owner & biome once per patch vertex
-    const pOwnerIdx = new Int32Array(V)
+    // Resolve owner & biome only for vertices used by land, shoal, or lakes.
+    const shoalMap = patchShoalVertMap[pi]
+    const pOwnerIdx = new Int32Array(V).fill(-1)
     const pBiomeIdx = new Uint8Array(V)
+    const needOwner = new Uint8Array(V)
     for (let u = 0; u < V; u++) {
+      if (landMap[u] !== -1 || shoalMap[u] !== -1) needOwner[u] = 1
+    }
+    for (const lake of patch.lakes) {
+      for (let k = 0; k < lake.triIndices.length; k++) {
+        const t = lake.triIndices[k]
+        needOwner[mesh.verts[3 * t]] = 1
+        needOwner[mesh.verts[3 * t + 1]] = 1
+        needOwner[mesh.verts[3 * t + 2]] = 1
+      }
+    }
+    for (let u = 0; u < V; u++) {
+      if (!needOwner[u]) continue
       const resolved = resolveOwner(vx[u], vz[u], fallbackCont)
       pOwnerIdx[u] = resolved.idx
       pBiomeIdx[u] = resolved.biomeIdx
@@ -339,119 +534,83 @@ export function terrainArrays(opts: TerrainArraysOptions): TerrainArrays {
     patchOwnerIdx.push(pOwnerIdx)
 
     const hScaleRef = Math.max(2.15, maxLandHeight)
+    for (let u = 0; u < V; u++) {
+      const vi = landMap[u]
+      if (vi === -1) continue
+      const px = vx[u]
+      const py = h[u]
+      const pz = vz[u]
+      positions[vi * 3] = px
+      positions[vi * 3 + 1] = py
+      positions[vi * 3 + 2] = pz
+      uvs[vi * 2] = px * uvScale
+      uvs[vi * 2 + 1] = pz * uvScale
 
-    for (let k = 0; k < kept.length; k++) {
-      const t = kept[k]
-      const a = verts[3 * t]
-      const b = verts[3 * t + 1]
-      const c = verts[3 * t + 2]
-
-      // Emit in Y-up front-facing winding (a, c, b)
-      const e1x = vx[c] - vx[a]
-      const e1y = h[c] - h[a]
-      const e1z = vz[c] - vz[a]
-      const e2x = vx[b] - vx[a]
-      const e2y = h[b] - h[a]
-      const e2z = vz[b] - vz[a]
-      let fnx = e1y * e2z - e1z * e2y
-      let fny = e1z * e2x - e1x * e2z
-      let fnz = e1x * e2y - e1y * e2x
-      const fl = Math.hypot(fnx, fny, fnz) || 1
-      fnx /= fl
-      fny /= fl
-      fnz /= fl
-      let i0 = a
-      let i1 = c
-      let i2 = b
-      if (fny < 0) {
-        fnx = -fnx
-        fny = -fny
-        fnz = -fnz
-        i1 = b
-        i2 = c
+      const nl = Math.hypot(smoothNx[u], smoothNy[u], smoothNz[u])
+      if (nl > 1e-6) {
+        normals[vi * 3] = smoothNx[u] / nl
+        normals[vi * 3 + 1] = smoothNy[u] / nl
+        normals[vi * 3 + 2] = smoothNz[u] / nl
+      } else {
+        normals[vi * 3] = 0
+        normals[vi * 3 + 1] = 1
+        normals[vi * 3 + 2] = 0
       }
 
-      const avgHAbove = (h[i0] + h[i1] + h[i2]) / 3 - SEA_Y
-      // Crisp chiseled granite faceting on steep alpine cliffs, silky smooth shading in green valleys!
-      const isCrag = fny < 0.84 || (avgHAbove > 1.15 && fny < 0.92)
-      const flatW = isCrag ? 0.56 : 0.06
-      const smoothW = 1 - flatW
-      const triSlope = Math.hypot(fnx, fnz) / Math.max(0.12, fny)
-
-      const ids = [i0, i1, i2]
-      for (let m = 0; m < 3; m++) {
-        const u = ids[m]
-        const px = vx[u]
-        const py = h[u]
-        const pz = vz[u]
-        positions[vi * 3] = px
-        positions[vi * 3 + 1] = py
-        positions[vi * 3 + 2] = pz
-        uvs[vi * 2] = px * uvScale
-        uvs[vi * 2 + 1] = pz * uvScale
-
-        const nx = fnx * flatW + smoothNx[u] * smoothW
-        const ny = fny * flatW + smoothNy[u] * smoothW
-        const nz = fnz * flatW + smoothNz[u] * smoothW
-        const nl = Math.hypot(nx, ny, nz) || 1
-        normals[vi * 3] = nx / nl
-        normals[vi * 3 + 1] = ny / nl
-        normals[vi * 3 + 2] = nz / nl
-
-        const hAbove = py - SEA_Y
-        vOwnerIdx[vi] = pOwnerIdx[u]
-        vBiomeIdx[vi] = pBiomeIdx[u]
-        vHAbove[vi] = hAbove
-        vHNorm[vi] = Math.max(0, hAbove / hScaleRef)
-        vSlope[vi] = Math.max(slope[u], triSlope * 0.82)
-        vAo[vi] = ao[u]
-        vRiverMix[vi] = riverMix[u]
-        vFlags[vi] = (lakeId[u] >= 0 ? 1 : 0) | (land[u] === 1 ? 2 : 0)
-        vNoise[vi] = noise2(px * 0.24, pz * 0.24)
-        vFine[vi] = noise2(px * 1.35 + 9.2, pz * 1.35 - 4.7)
-        vStrata[vi] = 0.95 + 0.05 * Math.sin(py * 12.5 + px * 0.32 - pz * 0.24)
-        vi++
-      }
+      const hAbove = py - SEA_Y
+      const avgTriSlope = triSlopeCnt[u] > 0 ? triSlopeSum[u] / triSlopeCnt[u] : 0
+      vOwnerIdx[vi] = pOwnerIdx[u]
+      vBiomeIdx[vi] = pBiomeIdx[u]
+      vHAbove[vi] = hAbove
+      vHNorm[vi] = Math.max(0, hAbove / hScaleRef)
+      vSlope[vi] = Math.max(slope[u], avgTriSlope * 0.82)
+      vAo[vi] = ao[u]
+      vRiverMix[vi] = riverMix[u]
+      vFlags[vi] = (lakeId[u] >= 0 ? 1 : 0) | (land[u] === 1 ? 2 : 0)
+      vNoise[vi] = noise2(px * 0.24, pz * 0.24)
+      vFine[vi] = noise2(px * 1.35 + 9.2, pz * 1.35 - 4.7)
+      vStrata[vi] = 0.95 + 0.05 * Math.sin(py * 12.5 + px * 0.32 - pz * 0.24)
     }
+
+    for (let k = 0; k < nearTris.length; k++) allNearTris.push(landMap[nearTris[k]])
+    for (let k = 0; k < farTris.length; k++) allFarTris.push(landMap[farTris[k]])
   }
 
+  const nearPacked = packChunkedTriangles(allNearTris, positions)
+  const farPacked = packChunkedTriangles(allFarTris, positions)
 
-  // ---------- Coastal Bathymetry & Surf-Foam Apron (exact Delaunay shoreline!) ----------
+  // ---------- Indexed, Chunked Coastal Bathymetry & Surf-Foam Apron ----------
   const SHOAL_Y = SEA_Y + 0.01
-  const shoalVertCount = totalShoalTris * 3
-  const shoalPos = new Float32Array(shoalVertCount * 3)
-  const shoalDist = new Float32Array(shoalVertCount)
-  const shoalOwnerIdx = new Int32Array(shoalVertCount)
-  let si = 0
+  const shoalPos = new Float32Array(totalShoalVerts * 3)
+  const shoalDist = new Float32Array(totalShoalVerts)
+  const shoalOwnerIdx = new Int32Array(totalShoalVerts)
+  const allShoalNear: number[] = []
+  const allShoalFar: number[] = []
 
   for (let pi = 0; pi < patches.length; pi++) {
     const patch = patches[pi]
     const { mesh: pm, distSea, distInland } = patch
-    const { vx, vz, verts } = pm
+    const { V, vx, vz } = pm
     const pOwner = patchOwnerIdx[pi]
-    const shoals = patchShoalTris[pi]
+    const shoalMap = patchShoalVertMap[pi]
 
-    for (let k = 0; k < shoals.length; k++) {
-      const t = shoals[k]
-      const a = verts[3 * t]
-      const b = verts[3 * t + 1]
-      const c = verts[3 * t + 2]
-      // Front-facing +Y winding (a, c, b)
-      const ids = [a, c, b]
-      for (let m = 0; m < 3; m++) {
-        const u = ids[m]
-        const px = vx[u]
-        const pz = vz[u]
-        shoalPos[si * 3] = px
-        shoalPos[si * 3 + 1] = SHOAL_Y
-        shoalPos[si * 3 + 2] = pz
-        // Signed coastal distance: 0 right at shoreline, positive out to sea, negative inland
-        shoalDist[si] = distSea[u] > 0 ? distSea[u] : -distInland[u]
-        shoalOwnerIdx[si] = pOwner[u]
-        si++
-      }
+    for (let u = 0; u < V; u++) {
+      const si = shoalMap[u]
+      if (si === -1) continue
+      shoalPos[si * 3] = vx[u]
+      shoalPos[si * 3 + 1] = SHOAL_Y
+      shoalPos[si * 3 + 2] = vz[u]
+      shoalDist[si] = distSea[u] > 0 ? distSea[u] : -distInland[u]
+      shoalOwnerIdx[si] = pOwner[u]
     }
+    const sNear = patchShoalNearTris[pi]
+    const sFar = patchShoalFarTris[pi]
+    for (let k = 0; k < sNear.length; k++) allShoalNear.push(shoalMap[sNear[k]])
+    for (let k = 0; k < sFar.length; k++) allShoalFar.push(shoalMap[sFar[k]])
   }
+
+  const shoalNearPacked = packChunkedTriangles(allShoalNear, shoalPos)
+  const shoalFarPacked = packChunkedTriangles(allShoalFar, shoalPos)
 
   // ---------- Flat Depth-Clipped Alpine Tarn Lakes ----------
   let lake: TerrainArrays['lake'] = null
@@ -499,6 +658,10 @@ export function terrainArrays(opts: TerrainArraysOptions): TerrainArrays {
     positions,
     normals,
     uvs,
+    indices: nearPacked.indices,
+    chunks: nearPacked.chunks,
+    farIndices: farPacked.indices,
+    farChunks: farPacked.chunks,
     vOwnerIdx,
     vBiomeIdx,
     vHAbove,
@@ -517,12 +680,17 @@ export function terrainArrays(opts: TerrainArraysOptions): TerrainArrays {
     shoalPos,
     shoalDist,
     shoalOwnerIdx,
+    shoalIndices: shoalNearPacked.indices,
+    shoalChunks: shoalNearPacked.chunks,
+    shoalFarIndices: shoalFarPacked.indices,
+    shoalFarChunks: shoalFarPacked.chunks,
     lake,
-    triCount: totalTris,
+    triCount: nearPacked.indices.length / 3,
+    farTriCount: farPacked.indices.length / 3,
   }
 }
 
-/** The land, shoal and lake meshes over terrain arrays, with their colouring. */
+/** The indexed, chunk-compacted land, shoal and lake meshes over terrain arrays, with derivative facets and colouring. */
 export function buildDelaunayTerrain(a: TerrainArrays, detailTexture: THREE.CanvasTexture | null = null): ErodedTerrainResult {
   const { positions, normals, uvs, vOwnerIdx, vBiomeIdx, vHAbove, vHNorm, vSlope, vAo, vRiverMix, vFlags, vNoise, vFine, vStrata } = a
   const { owners: ownerList, tints: ownerTint, shoalPos, shoalDist, shoalOwnerIdx } = a
@@ -531,12 +699,19 @@ export function buildDelaunayTerrain(a: TerrainArrays, detailTexture: THREE.Canv
   const colors = new Float32Array(totalVerts * 3)
   const shoalCol = new Float32Array(shoalVertCount * 4)
 
+  const activeIndices = new Uint32Array(Math.max(a.indices.length, a.farIndices.length))
+  activeIndices.set(a.indices)
+  const indexAttr = new THREE.BufferAttribute(activeIndices, 1)
+  indexAttr.setUsage(THREE.DynamicDrawUsage)
+
   const geo = new THREE.BufferGeometry()
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3))
   geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3))
   geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2))
   const colorAttr = new THREE.BufferAttribute(colors, 3)
   geo.setAttribute('color', colorAttr)
+  geo.setIndex(indexAttr)
+  geo.setDrawRange(0, a.indices.length)
   geo.computeBoundingSphere()
 
   const mat = new THREE.MeshStandardMaterial({
@@ -546,18 +721,48 @@ export function buildDelaunayTerrain(a: TerrainArrays, detailTexture: THREE.Canv
     roughness: 0.88,
     metalness: 0.02,
   })
+  // Blend screen-space derivative face normals with smooth vertex normals so indexed vertices keep chiseled alpine crag facets.
+  mat.customProgramCacheKey = () => 'terrain-facet-v1'
+  mat.onBeforeCompile = shader => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vTerrainWorldPos;')
+      .replace('#include <project_vertex>', '#include <project_vertex>\nvTerrainWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;')
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vTerrainWorldPos;')
+      .replace(
+        '#include <normal_fragment_begin>',
+        `#include <normal_fragment_begin>
+        vec3 tFaceRaw = cross(dFdx(vTerrainWorldPos), dFdy(vTerrainWorldPos));
+        float tFaceLen = length(tFaceRaw);
+        if (tFaceLen > 1e-7) {
+          vec3 tFaceW = tFaceRaw / tFaceLen;
+          if (tFaceW.y < 0.0) tFaceW = -tFaceW;
+          float tHAbove = vTerrainWorldPos.y - (${SEA_Y.toFixed(4)});
+          float tFlatW = (tFaceW.y < 0.84 || (tHAbove > 1.15 && tFaceW.y < 0.92)) ? 0.56 : 0.06;
+          vec3 tFaceV = normalize((viewMatrix * vec4(tFaceW, 0.0)).xyz);
+          normal = normalize(mix(normal, tFaceV, tFlatW));
+        }`,
+      )
+  }
 
   const mesh = new THREE.Mesh(geo, mat)
   mesh.castShadow = true
   mesh.receiveShadow = true
+  mesh.frustumCulled = false
   mesh.userData.isTerrainMesh = true
   mesh.userData.tier = 'all'
+
+  const shoalActiveIndices = new Uint32Array(Math.max(a.shoalIndices.length, a.shoalFarIndices.length))
+  shoalActiveIndices.set(a.shoalIndices)
+  const shoalIndexAttr = new THREE.BufferAttribute(shoalActiveIndices, 1)
+  shoalIndexAttr.setUsage(THREE.DynamicDrawUsage)
 
   const shoalGeo = new THREE.BufferGeometry()
   shoalGeo.setAttribute('position', new THREE.BufferAttribute(shoalPos, 3))
   const shoalColAttr = new THREE.BufferAttribute(shoalCol, 4)
   shoalGeo.setAttribute('color', shoalColAttr)
-  shoalGeo.computeVertexNormals()
+  shoalGeo.setIndex(shoalIndexAttr)
+  shoalGeo.setDrawRange(0, a.shoalIndices.length)
   const shoalMat = new THREE.MeshBasicMaterial({
     color: '#ffffff',
     vertexColors: true,
@@ -567,7 +772,54 @@ export function buildDelaunayTerrain(a: TerrainArrays, detailTexture: THREE.Canv
   })
   const shoalMesh = new THREE.Mesh(shoalGeo, shoalMat)
   shoalMesh.renderOrder = 1
+  shoalMesh.frustumCulled = false
   shoalMesh.userData.tier = 'all'
+
+  let terrainFarMode: boolean | null = null
+  let terrainMask = new Uint8Array(Math.max(a.chunks.length, a.farChunks.length))
+  let shoalMask = new Uint8Array(Math.max(a.shoalChunks.length, a.shoalFarChunks.length))
+
+  function updateVisibleChunks(
+    upp: number,
+    minX: number,
+    maxX: number,
+    minZ: number,
+    maxZ: number,
+  ): { terrainTris: number; shoalTris: number } {
+    const far = useFarTerrain(upp)
+    const lodSwitched = far !== terrainFarMode
+    if (lodSwitched) {
+      terrainFarMode = far
+      terrainMask.fill(2)
+      shoalMask.fill(2)
+    }
+
+    const tChunks = far ? a.farChunks : a.chunks
+    const tMaster = far ? a.farIndices : a.indices
+    const tRes = compactChunkIndices(tMaster, tChunks, minX, maxX, minZ, maxZ, activeIndices, terrainMask, lodSwitched)
+    if (tRes.changed) {
+      geo.setDrawRange(0, tRes.count)
+      if (tRes.count > 0) {
+        indexAttr.clearUpdateRanges()
+        indexAttr.addUpdateRange(0, tRes.count)
+        indexAttr.needsUpdate = true
+      }
+    }
+
+    const sChunks = far ? a.shoalFarChunks : a.shoalChunks
+    const sMaster = far ? a.shoalFarIndices : a.shoalIndices
+    const sRes = compactChunkIndices(sMaster, sChunks, minX, maxX, minZ, maxZ, shoalActiveIndices, shoalMask, lodSwitched)
+    if (sRes.changed) {
+      shoalGeo.setDrawRange(0, sRes.count)
+      if (sRes.count > 0) {
+        shoalIndexAttr.clearUpdateRanges()
+        shoalIndexAttr.addUpdateRange(0, sRes.count)
+        shoalIndexAttr.needsUpdate = true
+      }
+    }
+
+    return { terrainTris: tRes.count / 3, shoalTris: sRes.count / 3 }
+  }
 
   let lakeMesh: THREE.Mesh | null = null
   let lakeColAttr: THREE.BufferAttribute | null = null
@@ -838,7 +1090,7 @@ export function buildDelaunayTerrain(a: TerrainArrays, detailTexture: THREE.Canv
     }
   }
 
-  return { mesh, shoalMesh, lakeMesh, updateColors, triCount: a.triCount }
+  return { mesh, shoalMesh, lakeMesh, updateColors, updateVisibleChunks, triCount: a.triCount, farTriCount: a.farTriCount }
 }
 
 /**

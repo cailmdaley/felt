@@ -780,7 +780,7 @@ export function buildPlainFiberStructure(world: AssetContext, f: PlacedPlainFibe
   f.elevation = elevation
 
   if (form === 'hall') {
-    const tier: RenderTier = f.depth <= 1 ? 'l12' : 'r_in'
+    const tier: RenderTier = f.depth <= 1 ? 'l12' : 'r_close'
     buildFooting(ctx, f, x, base, low, z, half, tier)
     const w = 0.88
     const d = 0.68

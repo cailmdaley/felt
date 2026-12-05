@@ -148,6 +148,18 @@ import {
   type Target,
 } from '../map/selection.js'
 import { renderHeader, renderSections, type SelectionHandlers } from '../map/selectionDom.js'
+import {
+  FLAT_ROLES,
+  INSTANCE_CHUNK,
+  STREET_UPP,
+  TERRAIN_CHUNK,
+  lodBand,
+  planMergedBatches,
+  tierVisible,
+  viewGroundBounds,
+  type InstanceChunk,
+  type MergedInstanceItem,
+} from '../map/lod.js'
 import { Batcher } from '../map/batches.js'
 import { observatoryAt, type RoadStamp, type WorldData } from '../map/world.js'
 import { worldBuilder } from '../map/worldClient.js'
@@ -166,12 +178,8 @@ const AMBIENT_SIGNALS = new Set(['beam', 'ring', 'ask-ring', 'lantern-glow'])
 const VIEW_KEY = 'fleet-map:view'
 /** The closest a place's fit comes: a town's every name shows, its streets still around it. */
 const TOWN_UPP = 0.014
-/** Region zoom threshold: county borders and plain-fiber homesteads appear at or below this `upp`. */
-const REGION_UPP = 0.05
-/** Street zoom threshold: every fiber is tappable on touch and plain-fiber names show. */
-const STREET_UPP = 0.014
-/** Spatial chunk width (world units) for frustum-culled dense world instance meshes. */
-const WORLD_CHUNK = 44
+/** Spatial grid width (world units) for plain-fiber lookup. */
+const WORLD_CHUNK = TERRAIN_CHUNK
 /** Max plain-fiber DOM labels placed simultaneously at street zoom. */
 const PLAIN_LABEL_POOL = 24
 /** How long a first press on Discard waits for the second. */
@@ -197,8 +205,6 @@ function countyBorderWidth(upp: number): number {
   return Math.min(1.45, Math.max(0.9, 0.9 * (0.05 / upp) ** 0.25))
 }
 
-/** Batches that lie on the ground or drift above it: they cast no shadow and raise no roof. */
-const FLAT_ROLES = ['shallow', 'foam', 'road', 'river', 'smoke', 'lane', 'ao', 'field']
 /** Foliage and trunks: a tree in a building's garden is not its roof. */
 const TREE_ROLES = ['leaf', 'spruce', 'valley', 'canopyLight', 'meadow']
 
@@ -619,22 +625,26 @@ function strokeHexBevel(ctx: CanvasRenderingContext2D, S: number, lightA = 0.36,
   ctx.stroke()
 }
 
-function lodBand(upp: number): number {
-  if (upp > TIER0) return 0 // W
-  if (upp > REGION_UPP) return 1 // C
-  if (upp > TIER2) return 2 // R
-  if (upp > STREET_UPP) return 3 // D
-  return 4 // S
+interface CompactedPart {
+  items: MergedInstanceItem[]
+  chunks: InstanceChunk[]
+  masterMatrices: Float32Array
+  masterColors: Float32Array
+  masterGlows?: Float32Array
+  lastMask: Uint8Array
 }
 
-function tierVisible(tier: RenderTier, upp: number): boolean {
-  if (tier === 'all') return true
-  if (tier === 'l0') return upp > TIER0
-  if (tier === 'l1_only') return upp <= TIER0 && upp > TIER2
-  if (tier === 'l12') return upp <= TIER0
-  if (tier === 'r_in') return upp <= REGION_UPP
-  if (tier === 'l2_only') return upp <= TIER2
-  return true
+interface CompactedBatchMesh {
+  key: string
+  kind: GeometryKind
+  role: string
+  hasGlow: boolean
+  capacity: number
+  mesh: THREE.InstancedMesh
+  glowAttr?: THREE.InstancedBufferAttribute
+  worldPart: CompactedPart | null
+  dressPart: CompactedPart | null
+  dirty: boolean
 }
 
 interface LabelEntry {
@@ -754,9 +764,10 @@ export class MapPage {
   private dressRoot: THREE.Group | null = null
   /** Stages taken out of the scene, freed once a frame has drawn without them. */
   private retired: THREE.Group[] = []
-  private worldInstances: THREE.InstancedMesh[] = []
-  private dressInstances: THREE.InstancedMesh[] = []
-  private instances: THREE.InstancedMesh[] = []
+  private worldParts = new Map<string, { kind: GeometryKind; role: string; part: CompactedPart }>()
+  private compactedBatches = new Map<string, CompactedBatchMesh>()
+  private worldAnimated: THREE.InstancedMesh[] = []
+  private dressAnimated: THREE.InstancedMesh[] = []
   private roads: RoadStamp[] = []
   private terrainMeshes: ErodedTerrainResult[] = []
   private riverWater: RiverWaterResult | null = null
@@ -2012,6 +2023,10 @@ export class MapPage {
     this.freeRetired()
     this.worldRoot = null
     this.dressRoot = null
+    this.worldParts.clear()
+    this.compactedBatches.clear()
+    this.worldAnimated = []
+    this.dressAnimated = []
     this.root = null
     this.seaMesh = null
     this.worldKey = ''
@@ -2028,7 +2043,7 @@ export class MapPage {
     const upp = this.view.upp
     this.lodTier = renderTier(upp)
     this.lodBandIdx = lodBand(upp)
-    for (const m of this.instances) {
+    for (const m of [...this.worldAnimated, ...this.dressAnimated]) {
       const b = m.userData.batch as BatchGroup
       m.visible = tierVisible(b.tier, upp)
     }
@@ -2045,10 +2060,97 @@ export class MapPage {
       bl.visible = tierVisible(bl.userData.tier as RenderTier, upp)
     }
     this.syncReviewSignals()
+    this.syncVisibleChunks()
     this.pickables = [
       ...this.terrainMeshes.filter(tm => tm.mesh.visible).map(tm => tm.mesh),
       ...(this.riverWater && this.riverWater.mesh.visible ? [this.riverWater.mesh] : []),
     ]
+  }
+
+  /**
+   * Compact visible 24-unit terrain/shoal chunks and merged instance batches for
+   * the current camera ground box and zoom band. No-ops when the visible chunk
+   * set and colours are unchanged.
+   */
+  private syncVisibleChunks(): void {
+    if (!this.terrainMeshes.length && !this.compactedBatches.size) return
+    const vp = this.vp()
+    if (vp.w <= 0 || vp.h <= 0) return
+    const upp = this.view.upp
+    // Terrain needs wider padding on +Z/+X for tall mountains and their sun-direction shadows; instances are low (~0.5 units).
+    const tBox = viewGroundBounds(this.view, vp, 4, 4, 9)
+    for (const tm of this.terrainMeshes) {
+      tm.updateVisibleChunks(upp, tBox.minX, tBox.maxX + 2, tBox.minZ, tBox.maxZ)
+    }
+    const iBox = viewGroundBounds(this.view, vp, 1.5, 1.5, 3)
+    const iMinX = iBox.minX
+    const iMaxX = iBox.maxX + 1.5
+    const iMinZ = iBox.minZ
+    const iMaxZ = iBox.maxZ
+
+    for (const cb of this.compactedBatches.values()) {
+      const wp = cb.worldPart
+      const dp = cb.dressPart
+      let changed = cb.dirty
+      if (wp) {
+        for (let i = 0; i < wp.chunks.length; i++) {
+          const c = wp.chunks[i]
+          const vis = tierVisible(c.tier, upp) && c.maxX >= iMinX && c.minX <= iMaxX && c.maxZ >= iMinZ && c.minZ <= iMaxZ ? 1 : 0
+          if (vis !== wp.lastMask[i]) {
+            wp.lastMask[i] = vis
+            changed = true
+          }
+        }
+      }
+      if (dp) {
+        for (let i = 0; i < dp.chunks.length; i++) {
+          const c = dp.chunks[i]
+          const vis = tierVisible(c.tier, upp) && c.maxX >= iMinX && c.minX <= iMaxX && c.maxZ >= iMinZ && c.minZ <= iMaxZ ? 1 : 0
+          if (vis !== dp.lastMask[i]) {
+            dp.lastMask[i] = vis
+            changed = true
+          }
+        }
+      }
+      if (!changed) continue
+
+      const outMat = cb.mesh.instanceMatrix.array as Float32Array
+      const outCol = cb.mesh.instanceColor!.array as Float32Array
+      const outGlow = cb.glowAttr ? (cb.glowAttr.array as Float32Array) : null
+      let write = 0
+      const append = (part: CompactedPart | null): void => {
+        if (!part) return
+        for (let i = 0; i < part.chunks.length; i++) {
+          if (!part.lastMask[i]) continue
+          const c = part.chunks[i]
+          outMat.set(part.masterMatrices.subarray(c.offset * 16, (c.offset + c.count) * 16), write * 16)
+          outCol.set(part.masterColors.subarray(c.offset * 3, (c.offset + c.count) * 3), write * 3)
+          if (outGlow) {
+            if (part.masterGlows) outGlow.set(part.masterGlows.subarray(c.offset, c.offset + c.count), write)
+            else outGlow.fill(0, write, write + c.count)
+          }
+          write += c.count
+        }
+      }
+      append(wp)
+      append(dp)
+      cb.mesh.count = write
+      cb.mesh.visible = write > 0
+      if (write > 0) {
+        cb.mesh.instanceMatrix.clearUpdateRanges()
+        cb.mesh.instanceMatrix.addUpdateRange(0, write * 16)
+        cb.mesh.instanceMatrix.needsUpdate = true
+        cb.mesh.instanceColor!.clearUpdateRanges()
+        cb.mesh.instanceColor!.addUpdateRange(0, write * 3)
+        cb.mesh.instanceColor!.needsUpdate = true
+        if (cb.glowAttr) {
+          cb.glowAttr.clearUpdateRanges()
+          cb.glowAttr.addUpdateRange(0, write)
+          cb.glowAttr.needsUpdate = true
+        }
+      }
+      cb.dirty = false
+    }
   }
 
   private syncReviewSignals(): void {
@@ -2340,7 +2442,18 @@ export class MapPage {
       this.seaLaneLines.push(laneMesh)
     }
 
-    this.worldInstances = this.instantiate(this.worldRoot, true)
+    const boatItems = new Set<BatchItem>()
+    for (const b of this.boats) {
+      boatItems.add(b.hull)
+      boatItems.add(b.deck)
+      boatItems.add(b.mast)
+      boatItems.add(b.mainSail)
+      boatItems.add(b.jibSail)
+      boatItems.add(b.wake)
+    }
+    this.compactedBatches.clear()
+    this.worldParts = this.buildCompactedParts(boatItems)
+    this.worldAnimated = this.instantiateAnimated(this.worldRoot, boatItems)
   }
 
   /** Buildings, their signals, open threads' roads, beacons and labels: what threads' states draw, on the standing world. */
@@ -2374,7 +2487,7 @@ export class MapPage {
 
     this.roofs = new Map()
     for (const batch of this.batcher.batches.values()) {
-      if (!FLAT_ROLES.includes(batch.role) && batch.kind !== 'trunk' && !TREE_ROLES.includes(batch.role)) {
+      if (!FLAT_ROLES.has(batch.role) && batch.kind !== 'trunk' && !TREE_ROLES.includes(batch.role)) {
         const geo = this.geos![batch.kind]
         if (!geo.boundingBox) geo.computeBoundingBox()
         const top = geo.boundingBox!.max.y
@@ -2386,8 +2499,11 @@ export class MapPage {
       }
     }
     this.buildBeacons(atlas.fibers)
-    this.dressInstances = this.instantiate(this.dressRoot)
-    this.instances = [...this.worldInstances, ...this.dressInstances]
+    const smokeItems = new Set<BatchItem>()
+    for (const s of this.smokes) smokeItems.add(s.item)
+    const dressParts = this.buildCompactedParts(smokeItems)
+    this.syncCompactedBatches(dressParts)
+    this.dressAnimated = this.instantiateAnimated(this.dressRoot, smokeItems)
 
     this.syncLOD()
     this.createLabels()
@@ -2399,110 +2515,220 @@ export class MapPage {
     if (this.searchOpen) this.updateSearch(this.searchInput.value, this.searchIndex)
   }
 
-  /** The stage's batches as instanced meshes in `group`. When `chunked`, dense region/street batches split into 24-unit frustum-culled chunks. */
-  private instantiate(group: THREE.Group, chunked = false): THREE.InstancedMesh[] {
-    const out: THREE.InstancedMesh[] = []
-    for (const batch of this.batcher.batches.values()) {
-      let material: THREE.Material
-      if (batch.role === 'ao') {
-        material = new THREE.MeshBasicMaterial({
-          color: '#ffffff',
-          map: this.textures!.ao,
-          transparent: true,
-          opacity: 0.72,
-          depthWrite: false,
-          polygonOffset: true,
-          polygonOffsetFactor: -1,
-          polygonOffsetUnits: -1,
-        })
-      } else {
-        const rockRole = batch.role === 'rock' || batch.role === 'granite' || batch.role === 'slate'
-        const archTexRole = batch.role === 'wall' || batch.role === 'roof' || batch.role === 'active'
-        const tex =
-          batch.kind === 'hex' || rockRole || archTexRole || batch.role === 'river'
-            ? this.textures![rockRole ? 'rock' : batch.role] || null
-            : null
-        const rough =
-          batch.role === 'river'
-            ? 0.24
-            : batch.role === 'shallow'
-              ? 0.3
-              : batch.role === 'dome' || batch.role === 'copper' || batch.role === 'metal'
-                ? 0.42
-                : batch.role === 'snow'
-                  ? 0.76
-                  : 0.86
-        const metal =
-          batch.role === 'dome' || batch.role === 'copper' || batch.role === 'metal'
-            ? 0.24
-            : batch.role === 'river'
-              ? 0.1
-              : 0
-        const stdMat = new THREE.MeshStandardMaterial({
-          color: '#ffffff',
-          map: tex,
-          roughness: rough,
-          metalness: metal,
-          emissive: '#ffffff',
-          emissiveIntensity: batch.glow,
-          flatShading:
-            batch.kind === 'canopy' ||
-            batch.kind === 'conifer' ||
-            batch.kind === 'gable' ||
-            batch.kind === 'hipCap' ||
-            batch.kind === 'hull' ||
-            batch.kind === 'sail',
-        })
-        stdMat.onBeforeCompile = shader => {
-          shader.fragmentShader = shader.fragmentShader.replace(
+  private makeBatchMaterial(kind: GeometryKind, role: string, glow: number, perInstanceGlow = false): THREE.Material {
+    if (role === 'ao') {
+      return new THREE.MeshBasicMaterial({
+        color: '#ffffff',
+        map: this.textures!.ao,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      })
+    }
+    const rockRole = role === 'rock' || role === 'granite' || role === 'slate'
+    const archTexRole = role === 'wall' || role === 'roof' || role === 'active'
+    const tex =
+      kind === 'hex' || rockRole || archTexRole || role === 'river'
+        ? this.textures![rockRole ? 'rock' : role] || null
+        : null
+    const rough =
+      role === 'river'
+        ? 0.24
+        : role === 'shallow'
+          ? 0.3
+          : role === 'dome' || role === 'copper' || role === 'metal'
+            ? 0.42
+            : role === 'snow'
+              ? 0.76
+              : 0.86
+    const metal =
+      role === 'dome' || role === 'copper' || role === 'metal'
+        ? 0.24
+        : role === 'river'
+          ? 0.1
+          : 0
+    const stdMat = new THREE.MeshStandardMaterial({
+      color: '#ffffff',
+      map: tex,
+      roughness: rough,
+      metalness: metal,
+      emissive: '#ffffff',
+      emissiveIntensity: perInstanceGlow ? 1 : glow,
+      flatShading:
+        kind === 'canopy' ||
+        kind === 'conifer' ||
+        kind === 'gable' ||
+        kind === 'hipCap' ||
+        kind === 'hull' ||
+        kind === 'sail',
+    })
+    if (perInstanceGlow) {
+      stdMat.customProgramCacheKey = () => 'inst-per-glow-v1'
+      stdMat.onBeforeCompile = shader => {
+        shader.vertexShader = shader.vertexShader
+          .replace('#include <common>', '#include <common>\nattribute float aGlow;\nvarying float vGlow;')
+          .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGlow = aGlow;')
+        shader.fragmentShader = shader.fragmentShader
+          .replace('#include <common>', '#include <common>\nvarying float vGlow;')
+          .replace(
             '#include <emissivemap_fragment>',
-            '#include <emissivemap_fragment>\n#if defined(USE_COLOR) || defined(USE_INSTANCING_COLOR)\ntotalEmissiveRadiance *= vColor.rgb;\n#endif',
+            '#include <emissivemap_fragment>\n#if defined(USE_COLOR) || defined(USE_INSTANCING_COLOR)\ntotalEmissiveRadiance *= vColor.rgb * vGlow;\n#else\ntotalEmissiveRadiance *= vGlow;\n#endif',
           )
-        }
-        if (batch.role === 'smoke') {
-          stdMat.transparent = true
-          stdMat.opacity = 0.72
-          stdMat.depthWrite = false
-        }
-        material = stdMat
       }
-
-      const emitChunk = (items: BatchItem[], computeBounds: boolean): void => {
-        const subBatch: BatchGroup = items === batch.items ? batch : { ...batch, items }
-        const m = new THREE.InstancedMesh(this.geos![batch.kind], material, items.length)
-        m.castShadow = !FLAT_ROLES.includes(batch.role)
-        m.receiveShadow = batch.role !== 'ao'
-        m.userData.batch = subBatch
-        items.forEach((item, i) => {
-          item.index = i
-          item.mesh = m
-          this.applyMatrix(item)
-          m.setMatrixAt(i, this.dummy.matrix)
-        })
-        m.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
-        if (computeBounds) {
-          m.computeBoundingSphere()
-          m.frustumCulled = true
-        }
-        group.add(m)
-        out.push(m)
-      }
-
-      if (chunked && (batch.tier === 'l12' || batch.tier === 'r_in' || batch.tier === 'l2_only') && batch.items.length > 400) {
-        const byChunk = new Map<string, BatchItem[]>()
-        for (const item of batch.items) {
-          const ck = `${Math.floor(item.x / WORLD_CHUNK)},${Math.floor(item.z / WORLD_CHUNK)}`
-          let arr = byChunk.get(ck)
-          if (!arr) byChunk.set(ck, (arr = []))
-          arr.push(item)
-        }
-        for (const items of byChunk.values()) emitChunk(items, true)
-      } else {
-        emitChunk(batch.items, false)
+    } else {
+      stdMat.onBeforeCompile = shader => {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <emissivemap_fragment>',
+          '#include <emissivemap_fragment>\n#if defined(USE_COLOR) || defined(USE_INSTANCING_COLOR)\ntotalEmissiveRadiance *= vColor.rgb;\n#endif',
+        )
       }
     }
+    if (role === 'smoke') {
+      stdMat.transparent = true
+      stdMat.opacity = 0.72
+      stdMat.depthWrite = false
+    }
+    return stdMat
+  }
 
+  /** Precompute chunk-ordered matrices and glow values for every static merged batch in `this.batcher`. */
+  private buildCompactedParts(
+    animatedItems: ReadonlySet<BatchItem>,
+  ): Map<string, { kind: GeometryKind; role: string; part: CompactedPart }> {
+    const out = new Map<string, { kind: GeometryKind; role: string; part: CompactedPart }>()
+    const plans = planMergedBatches(this.batcher.batches.values(), it => animatedItems.has(it), INSTANCE_CHUNK)
+    for (const plan of plans) {
+      const n = plan.items.length
+      const masterMatrices = new Float32Array(n * 16)
+      const masterColors = new Float32Array(n * 3)
+      const hasGlow = plan.materialRole !== 'ao' && plan.items.some(e => e.glow > 0)
+      const masterGlows = hasGlow ? new Float32Array(n) : undefined
+      for (let i = 0; i < n; i++) {
+        this.applyMatrix(plan.items[i].item)
+        this.dummy.matrix.toArray(masterMatrices, i * 16)
+        if (masterGlows) masterGlows[i] = plan.items[i].glow
+      }
+      out.set(plan.key, {
+        kind: plan.kind,
+        role: plan.materialRole,
+        part: {
+          items: plan.items,
+          chunks: plan.chunks,
+          masterMatrices,
+          masterColors,
+          masterGlows,
+          lastMask: new Uint8Array(plan.chunks.length).fill(2),
+        },
+      })
+    }
     return out
+  }
+
+  /**
+   * Pair `this.worldParts` and `dressParts` into one shared `InstancedMesh` per
+   * `(kind, materialKey)` on `worldRoot`. Reuses existing GPU buffers in place
+   * across states-only polls unless a new key arrives or dress count outgrows capacity.
+   */
+  private syncCompactedBatches(dressParts: Map<string, { kind: GeometryKind; role: string; part: CompactedPart }>): void {
+    if (!this.worldRoot) return
+    const allKeys = new Set<string>([...this.worldParts.keys(), ...dressParts.keys(), ...this.compactedBatches.keys()])
+    for (const key of allKeys) {
+      const wEntry = this.worldParts.get(key)
+      const dEntry = dressParts.get(key)
+      const existing = this.compactedBatches.get(key)
+      if (!wEntry && !dEntry) {
+        if (existing) {
+          existing.dressPart = null
+          existing.worldPart = null
+          existing.mesh.count = 0
+          existing.mesh.visible = false
+          existing.dirty = false
+        }
+        continue
+      }
+      const kind = (wEntry ?? dEntry)!.kind
+      const role = (wEntry ?? dEntry)!.role
+      const wp = wEntry?.part ?? null
+      const dp = dEntry?.part ?? null
+      const need = (wp?.items.length ?? 0) + (dp?.items.length ?? 0)
+      const hasGlow = Boolean(wp?.masterGlows || dp?.masterGlows)
+
+      if (existing && need <= existing.capacity && (!hasGlow || existing.hasGlow)) {
+        existing.worldPart = wp
+        existing.dressPart = dp
+        existing.dirty = true
+        continue
+      }
+
+      if (existing) {
+        this.worldRoot.remove(existing.mesh)
+        const oldGroup = new THREE.Group()
+        oldGroup.add(existing.mesh)
+        this.retire(oldGroup)
+      }
+      // Allocate modest headroom above dress count so subsequent state polls reuse GPU buffers without reallocating.
+      const capacity = (wp?.items.length ?? 0) + Math.ceil((dp?.items.length ?? 0) * 1.25 + (dp ? 64 : 0))
+      const material = this.makeBatchMaterial(kind, role, 0, hasGlow)
+      let geo = this.geos![kind]
+      let glowAttr: THREE.InstancedBufferAttribute | undefined
+      if (hasGlow) {
+        geo = geo.clone()
+        glowAttr = new THREE.InstancedBufferAttribute(new Float32Array(capacity), 1)
+        glowAttr.setUsage(THREE.DynamicDrawUsage)
+        geo.setAttribute('aGlow', glowAttr)
+      }
+      const m = new THREE.InstancedMesh(geo, material, capacity)
+      m.castShadow = !FLAT_ROLES.has(role)
+      m.receiveShadow = role !== 'ao'
+      m.frustumCulled = false
+      m.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+      m.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 3), 3)
+      m.instanceColor.setUsage(THREE.DynamicDrawUsage)
+      m.count = 0
+      m.visible = false
+      this.worldRoot.add(m)
+      this.compactedBatches.set(key, {
+        key,
+        kind,
+        role,
+        hasGlow,
+        capacity,
+        mesh: m,
+        glowAttr,
+        worldPart: wp,
+        dressPart: dp,
+        dirty: true,
+      })
+    }
+  }
+
+  /** Tiny uncompacted `InstancedMesh`es for per-frame animated items (boats, smoke). */
+  private instantiateAnimated(group: THREE.Group, animatedItems: ReadonlySet<BatchItem>): THREE.InstancedMesh[] {
+    const animated: THREE.InstancedMesh[] = []
+    if (animatedItems.size === 0) return animated
+    for (const batch of this.batcher.batches.values()) {
+      const anim = batch.items.filter(it => animatedItems.has(it))
+      if (!anim.length) continue
+      const material = this.makeBatchMaterial(batch.kind, batch.role, batch.glow)
+      const subBatch: BatchGroup = { ...batch, items: anim }
+      const m = new THREE.InstancedMesh(this.geos![batch.kind], material, anim.length)
+      m.castShadow = !FLAT_ROLES.has(batch.role)
+      m.receiveShadow = batch.role !== 'ao'
+      m.userData.batch = subBatch
+      anim.forEach((item, i) => {
+        item.index = i
+        item.mesh = m
+        this.applyMatrix(item)
+        m.setMatrixAt(i, this.dummy.matrix)
+      })
+      m.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+      group.add(m)
+      animated.push(m)
+    }
+    return animated
   }
 
   private matches = (n: PickOwner | null | undefined): boolean => {
@@ -2590,28 +2816,61 @@ export class MapPage {
     const dimMul = this.night ? 0.18 : 0.26
     const sharedMix = this.lens?.type === 'search' ? 0.22 : 0.13
 
-    for (const m of world ? this.instances : this.dressInstances) {
+    const customCache = new Map<string, THREE.Color>()
+    const colorOf = (role: string, custom: string | null, item: BatchItem): void => {
+      const colorRole = role === 'field' ? 'crop' : role
+      let fallback: THREE.Color
+      if (custom) {
+        let cc = customCache.get(custom)
+        if (!cc) {
+          cc = new THREE.Color(custom)
+          customCache.set(custom, cc)
+        }
+        fallback = cc
+      } else {
+        fallback = schemeCols[colorRole] || schemeCols.land
+      }
+      const useBiome = !custom && BIOME_ROLES.has(role)
+      const src = (useBiome && item.biome && biomeCols[item.biome]?.[colorRole]) || fallback
+      this.tmpCol.copy(src)
+      if (this.lens) {
+        if (!item.owner || !this.matches(item.owner)) {
+          this.tmpGrey.setScalar(this.tmpCol.r * 0.2126 + this.tmpCol.g * 0.7152 + this.tmpCol.b * 0.0722)
+          this.tmpCol.lerp(this.tmpGrey, 0.82).multiplyScalar(dimMul)
+        } else if ((this.lens.type === 'shared' || this.lens.type === 'search') && item.owner.isTile && TERRAIN_ROLES.has(role)) {
+          this.tmpCol.lerp(this.tmpShared, sharedMix)
+        }
+      }
+    }
+
+    const fillPart = (part: CompactedPart | null): void => {
+      if (!part) return
+      const mc = part.masterColors
+      for (let i = 0; i < part.items.length; i++) {
+        const entry = part.items[i]
+        colorOf(entry.role, entry.custom, entry.item)
+        mc[i * 3] = this.tmpCol.r
+        mc[i * 3 + 1] = this.tmpCol.g
+        mc[i * 3 + 2] = this.tmpCol.b
+      }
+    }
+    for (const cb of this.compactedBatches.values()) {
+      if (world) fillPart(cb.worldPart)
+      fillPart(cb.dressPart)
+      if (world || cb.dressPart) cb.dirty = true
+      if (cb.role === 'ao') {
+        ;(cb.mesh.material as THREE.MeshBasicMaterial).opacity = this.night ? 0.52 : 0.72
+      } else {
+        ;(cb.mesh.material as THREE.MeshStandardMaterial).emissiveIntensity = cb.hasGlow ? (this.night ? 1.65 : 0.48) : 0
+      }
+    }
+    this.syncVisibleChunks()
+
+    for (const m of world ? [...this.worldAnimated, ...this.dressAnimated] : this.dressAnimated) {
       const b = m.userData.batch as BatchGroup
-      const colorRole = b.role === 'field' ? 'crop' : b.role
-      const fallback = b.custom ? new THREE.Color(b.custom) : schemeCols[colorRole] || schemeCols.land
-      const useBiome = !b.custom && BIOME_ROLES.has(b.role)
       const items = b.items
       for (let i = 0; i < items.length; i++) {
-        const item = items[i]
-        const src = (useBiome && item.biome && biomeCols[item.biome]?.[colorRole]) || fallback
-        this.tmpCol.copy(src)
-        if (this.lens) {
-          if (!item.owner || !this.matches(item.owner)) {
-            this.tmpGrey.setScalar(this.tmpCol.r * 0.2126 + this.tmpCol.g * 0.7152 + this.tmpCol.b * 0.0722)
-            this.tmpCol.lerp(this.tmpGrey, 0.82).multiplyScalar(dimMul)
-          } else if (
-            (this.lens.type === 'shared' || this.lens.type === 'search') &&
-            item.owner.isTile &&
-            TERRAIN_ROLES.has(b.role)
-          ) {
-            this.tmpCol.lerp(this.tmpShared, sharedMix)
-          }
-        }
+        colorOf(b.role, b.custom, items[i])
         m.setColorAt(i, this.tmpCol)
       }
       if (m.instanceColor) m.instanceColor.needsUpdate = true
@@ -4659,6 +4918,7 @@ export class MapPage {
     this.camera.lookAt(this.renderCenter)
     this.camera.updateProjectionMatrix()
     this.camera.updateMatrixWorld()
+    this.syncVisibleChunks()
     if (settling) {
       this.settledKey = this.el.dataset.view ?? ''
       this.onSettle()

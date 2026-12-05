@@ -4,7 +4,7 @@ export type CityState = 'working' | 'ask' | 'review' | 'resting' | 'draft' | 'cl
 export type BiomeId = 'mediterranean' | 'temperate' | 'savanna' | 'nordic'
 export type HeightMode = 'citations' | 'depth' | 'recency'
 export type LightingMode = 'auto' | 'day' | 'night'
-export type RenderTier = 'all' | 'l0' | 'l1_only' | 'l12' | 'r_in' | 'l2_only'
+export type RenderTier = 'all' | 'l0' | 'l1_only' | 'l12' | 'r_in' | 'r_close' | 'l2_only'
 export type MountainClass = 'foothill' | 'ridge' | 'peak' | 'high_peak'
 
 export interface Axial {
