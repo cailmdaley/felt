@@ -48,7 +48,7 @@ function atlasFixture(): TerrainBundle {
     ['solstice/spectra/fg-clean', '01KVMP00000000000000000202', 'Foreground cleaning pass', 'solstice/spectra', 'solstice/spectra/lead', 'basalt', false],
     ['solstice/spectra/bandpower', '01KVMP00000000000000000203', 'Bandpower binning check', 'solstice/spectra', 'solstice/spectra/lead', 'umber', false],
     ['solstice/spectra/transfer', '01KVMP00000000000000000204', 'Transfer function verify', 'solstice/spectra', 'solstice/spectra/lead', 'cedar', false],
-    ['solstice/cross/kappa-gal', '01KVMP00000000000000000205', 'Kappa-galaxy cross run', 'solstice/cross', 'solstice/spectra/lead', 'basalt', true],
+    ['solstice/cross/kappa-gal', '01KVMP00000000000000000205', 'Kappa-galaxy cross run', 'solstice/cross', 'solstice/spectra/lead', 'partner-cluster', true],
     ['solstice/cross/bias-fit', '01KVMP00000000000000000206', 'Linear bias amplitude', 'solstice/cross', 'solstice/spectra/lead', 'umber', false],
     ['solstice/cross/jackknife', '01KVMP00000000000000000207', 'Jackknife variance check', 'solstice/cross', 'solstice/spectra/lead', 'basalt', false],
     ['solstice/mocks/sim-grid', '01KVMP00000000000000000208', 'Synthetic mock grid', 'solstice/mocks', 'solstice/spectra/lead', 'cedar', false],
@@ -140,7 +140,7 @@ function atlasFixture(): TerrainBundle {
       { id: 'solstice/cross/mask-choice', uid: '01KVMP00000000000000000011', name: 'Apodization threshold ask', continent: 'solstice', area: 'solstice/cross', parent: 'solstice/spectra/lead', citedBy: 11, state: 'ask', column: 'in_flight', turn: 'question', host: 'basalt', origin: 'basalt', channel: 'solstice', outcome: 'Waiting on whether to tighten the galactic plane mask before the final run.' },
       { id: 'solstice/spectra/cov-run', uid: '01KVMP00000000000000000012', name: 'Sim covariance run', continent: 'solstice', area: 'solstice/spectra', parent: 'solstice/spectra/lead', citedBy: 6, state: 'working', column: 'in_flight', turn: 'working', host: 'cedar', origin: 'cedar', channel: 'solstice' },
       { id: 'solstice/cross/nulls', uid: '01KVMP00000000000000000013', name: 'Curl-mode check', continent: 'solstice', area: 'solstice/cross', parent: 'solstice/spectra/lead', citedBy: 4, state: 'working', column: 'in_flight', turn: 'working', host: 'umber', origin: 'umber', channel: 'solstice' },
-      { id: 'solstice/mocks/seed-bank', uid: '01KVMP00000000000000000014', name: 'Seed bank archive', continent: 'solstice', area: 'solstice/mocks', parent: 'solstice/spectra/lead', citedBy: 2, state: 'resting', column: 'resting', turn: 'none', host: 'cedar', origin: 'cedar' },
+      { id: 'solstice/mocks/seed-bank', uid: '01KVMP00000000000000000014', name: 'Seed bank archive', continent: 'solstice', area: 'solstice/mocks', parent: 'solstice/spectra/lead', citedBy: 2, state: 'resting', column: 'resting', turn: 'none', host: 'partner-cluster', origin: 'partner-cluster', outcome: 'Archived mock realization seeds from the partner cluster.' },
       { id: 'solstice/spectra/notes', uid: '01KVMP00000000000000000015', name: 'Window memo', continent: 'solstice', area: 'solstice/spectra', parent: 'solstice/spectra/lead', citedBy: 2, state: 'closed', column: 'tempered', tempered: true, host: 'umber', origin: 'umber' },
       ...solsticeReviews.map(([id, uid, name, area, parent, host, hasTapestry]) => ({
         id,

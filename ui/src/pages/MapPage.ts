@@ -3805,9 +3805,8 @@ export class MapPage {
       return
     }
     const narrow = this.surface.narrow
-    const isThread = !this.pinned.isContinent && !this.pinned.isTile
     if (!view.thread || narrow) {
-      if (isThread && !view.thread) {
+      if (!this.pinned.isContinent && !this.pinned.isTile && !view.thread) {
         const hostless = this.noteEl({ id: this.pinned.id })
         const sections = renderSections(view, this.selectionHandlers, narrow)
         this.rdBody.replaceChildren(hostless, sections)

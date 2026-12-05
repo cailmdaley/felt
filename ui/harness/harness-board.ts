@@ -684,14 +684,21 @@ const MOCK_FEED = {
         tmux_session: `fixture-identity-${i}-shuttle`, started_at: now - 180_000, phase_since: now - 180_000,
       },
     })) : []),
-    // A thread page opened from the map (`f=01KVMP…`) finds the map fixture's threads on the board.
-    ...(search.get('f')?.startsWith('01KVMP') ? mapTerrainFixture().cities.map(c => ({
-      ...fiber({
-        id: c.id, uid: c.uid!, name: c.name, status: c.state === 'working' || c.state === 'ask' ? 'active' : c.state === 'resting' ? 'open' : 'closed',
-        outcome: c.outcome ?? 'Synthetic map thread; no operator content.', shuttle: { ...shuttleBlock(), host: c.origin ?? c.host ?? LOCAL_HOST },
-      }),
-      origin: c.origin ?? c.host ?? LOCAL_HOST,
-    })) : []),
+    // A thread page opened from the map (`f=01KVMP…`) finds fleet-owned map threads on the board;
+    // threads whose host is outside `origins` (e.g. a collaborator's host) stay off-board.
+    ...(search.get('f')?.startsWith('01KVMP') ? (() => {
+      const bundle = mapTerrainFixture()
+      const knownOrigins = bundle.origins ?? {}
+      return bundle.cities
+        .filter(c => Boolean(c.origin && Object.prototype.hasOwnProperty.call(knownOrigins, c.origin)))
+        .map(c => ({
+          ...fiber({
+            id: c.id, uid: c.uid!, name: c.name, status: c.state === 'working' || c.state === 'ask' ? 'active' : c.state === 'resting' ? 'open' : 'closed',
+            outcome: c.outcome ?? 'Synthetic map thread; no operator content.', shuttle: { ...shuttleBlock(), host: c.origin ?? c.host ?? LOCAL_HOST },
+          }),
+          origin: c.origin ?? c.host ?? LOCAL_HOST,
+        }))
+    })() : []),
     // `?turns=all` stages one live worker per turn state, so every worker pill
     // and state dot can be checked against each other at once.
     ...(search.get('turns') === 'all' ? TURN_FIXTURES.map(([slug, name, runtime, ask], i) => ({

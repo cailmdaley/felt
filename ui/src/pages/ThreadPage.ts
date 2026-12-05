@@ -392,6 +392,7 @@ export class ThreadPage {
     this.status.hidden = !!card
     if (card) {
       this.localPane.hidden = true
+      this.el.removeAttribute('data-local')
       this.disposeLocalTapestry()
       const uid = fiberOf(card)
       const isRoot = !this.feed.index.parentOf(card)
@@ -706,12 +707,14 @@ export class ThreadPage {
   private renderLocalFallback(): void {
     if (this.feed.failure) {
       this.localPane.hidden = true
+      this.el.removeAttribute('data-local')
       this.disposeLocalTapestry()
       this.status.textContent = this.feed.failure
       return
     }
     if (!this.feed.archiveSettled) {
       this.localPane.hidden = true
+      this.el.removeAttribute('data-local')
       this.status.textContent = 'Reading the board…'
       return
     }
@@ -732,11 +735,13 @@ export class ThreadPage {
     }
     if (this.localRead.state === 'loading') {
       this.localPane.hidden = true
+      this.el.removeAttribute('data-local')
       this.status.textContent = outsideFleet ? `${notice} Reading local copy…` : 'Reading local copy…'
       return
     }
     if (this.localRead.state === 'missing') {
       this.localPane.hidden = true
+      this.el.removeAttribute('data-local')
       this.disposeLocalTapestry()
       this.status.textContent = notice
       return
@@ -748,6 +753,7 @@ export class ThreadPage {
     document.title = fiber.name
     this.status.textContent = outsideFleet ? notice : 'Not on the board — showing the local copy.'
     this.localPane.hidden = false
+    this.el.toggleAttribute('data-local', true)
 
     const noteKey = `${fiber.uid ?? fiber.id}:${fiber.name}:${fiber.outcome ?? ''}:${fiber.body ?? ''}`
     if (this.localRenderedKey !== noteKey) {

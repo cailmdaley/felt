@@ -217,6 +217,12 @@
   flex-direction: column;
 }
 /* Local fiber fallback on /thread when the board holds no live row. */
+.pg-thread[data-local] > .pg-status {
+  margin: 0;
+  padding: 10px max(24px, env(safe-area-inset-right)) 10px max(24px, env(safe-area-inset-left));
+  background: var(--ws-paper);
+  border-bottom: 1px solid var(--ws-hairline-soft);
+}
 .pg-local {
   flex: 1;
   min-height: 0;
