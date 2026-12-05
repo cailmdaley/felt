@@ -338,7 +338,10 @@ func (a *app) resolveAdoptTerminal(opts adoptSessionOptions) (string, string, er
 		}
 		return sid, bid, nil
 	}
-	if validRexBlock(bid) {
+	if bid != "" {
+		if !validRexBlock(bid) {
+			return "", "", fmt.Errorf("--rex-block %q is not a Rex block reference (block:…)", bid)
+		}
 		sid, err := (&rexTerminal{a: a}).sessionOfBlock(bid)
 		return sid, bid, err
 	}

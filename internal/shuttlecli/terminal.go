@@ -134,7 +134,7 @@ func (a *app) currentTerminal() (terminalRef, error) {
 	for name, binding := range doc.Bindings {
 		if binding.BlockID == bid && (sid == "" || binding.SessionID == sid) {
 			if ref.Name != "" {
-				ref.Name = ""
+				ref.Name, ref.NativeSession = "", sid
 				return ref, fmt.Errorf("ambiguous Rex terminal binding")
 			}
 			ref.Name, ref.NativeSession = name, binding.SessionID

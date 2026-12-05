@@ -81,14 +81,12 @@ defmodule Shuttle.Lifecycle do
   end
 
   defp handed_off_past_grace?(fiber) do
-    runtime = get_in(fiber, ["shuttle", "runtime"]) || %{}
-    handed = Shuttle.Poller.iso_to_unix_ms(runtime["handed_off_at"])
-    dispatched = Shuttle.Poller.iso_to_unix_ms(runtime["dispatched_at"])
+    handed = Shuttle.Continuation.handed_off_at(fiber)
+    grace_ms = Shuttle.Env.app(:handoff_grace_ms, @handoff_grace_ms)
 
-    runtime["thread_exit_verb"] == "handed off" and is_integer(handed) and
-      is_integer(dispatched) and handed >= dispatched and
-      System.os_time(:millisecond) - handed >=
-        Shuttle.Env.app(:handoff_grace_ms, @handoff_grace_ms)
+    get_in(fiber, ["shuttle", "runtime", "thread_exit_verb"]) == "handed off" and
+      not is_nil(handed) and Shuttle.Continuation.clean_handoff_since_dispatch?(fiber) and
+      DateTime.diff(DateTime.utc_now(), handed, :millisecond) >= grace_ms
   end
 
   # An unmarked thread's review belongs to its orchestrator.

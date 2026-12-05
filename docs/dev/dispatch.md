@@ -147,7 +147,7 @@ The operator-facing lifecycle is in [Lifecycle](../shuttle/lifecycle.md).
   act. One that cannot (it says so on stderr and in its receipt) is ended by
   the daemon: each poll stops a running worker whose constitution closed under
   it, or whose worker-written handoff since its launch is 30 seconds old
-  (`Shuttle.Lifecycle.exit_ends_worker?/1`), and the next poll dispatches the
+  (`Shuttle.Lifecycle.exit_ends_worker?/1`), and the same poll dispatches the
   successor.
 
 ## Lifecycle writes

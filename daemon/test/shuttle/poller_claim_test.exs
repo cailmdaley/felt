@@ -322,6 +322,39 @@ defmodule Shuttle.PollerClaimTest do
     assert get_in(fiber, ["shuttle", "runtime", "thread_exit_verb"]) == "handed off"
   end
 
+  test "a claim after a handoff is not reaped as the handed-off worker when its stamp fails" do
+    Env.put_app_env(:handoff_grace_ms, 0)
+    Env.put_app_env(:phantom_runtime_write_fails, true)
+    id = "tests/claim-after-handoff"
+    Env.put_env("SHUTTLE_STORES", MockRunner.felt_root())
+
+    MockRunner.set_shuttle(
+      id,
+      "kind: oneshot\nhost: test-host\nagent: claude-sonnet\nruntime:\n  dispatched_at: 2026-01-02T00:00:00Z\n  handed_off_at: 2026-01-02T01:00:00Z\n  thread_exit_verb: handed off\n",
+      "active"
+    )
+
+    MockRunner.add_tmux_session("capture-human")
+
+    {:ok, poller} =
+      start_poller!(
+        runner: PhantomRunner,
+        felt_stores: [MockRunner.felt_root()],
+        boot_quarantine: true,
+        poll_interval_ms: 600_000
+      )
+
+    await_boot_cycle!(poller)
+
+    assert {:ok, _} =
+             Poller.claim_session(poller, id, "capture-human", session_uuid: "human-uuid")
+
+    sync_poll_cycle!(poller)
+
+    assert %{session_uuid: "human-uuid"} = Poller.worker_status(poller, id)
+    refute Enum.any?(MockRunner.commands(), &match?({"tmux", ["kill-session" | _]}, &1))
+  end
+
   test "watcher exit cannot conclude a newer dispatch than its observation" do
     id = "tests/superseded-standing"
     Env.put_env("SHUTTLE_STORES", MockRunner.felt_root())

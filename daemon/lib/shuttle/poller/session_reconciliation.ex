@@ -7,7 +7,7 @@ defmodule Shuttle.Poller.SessionReconciliation do
   (`reconcile_orphaned_sessions/3`). Terminal and process inventories map each
   worker back to its fiber by the intrinsic uid in its `<leaf>-<uid>-shuttle`
   name, independent of the launch-time leaf. Open fibers acquire a watcher; a
-  worker that already exited by its own verb (`Shuttle.Lifecycle.exit_ends_worker?/2`:
+  worker that already exited by its own verb (`Shuttle.Lifecycle.exit_ends_worker?/1`:
   its fiber closed under it, or it handed off) has its terminal stopped. Failed stops keep a watcher and retry at most
   once a minute. Unknown workers are left alone.
 
@@ -298,7 +298,7 @@ defmodule Shuttle.Poller.SessionReconciliation do
           %{state | closed_session_retries: Map.delete(state.closed_session_retries, session)}
 
         {{:error, reason}, state} ->
-          Logger.warning("Could not stop closed fiber #{fiber_id}: #{reason}; retrying in 60s")
+          Logger.warning("Could not stop the exited worker of #{fiber_id}: #{reason}; retrying in 60s")
 
           state =
             if Map.has_key?(state.running, runtime_key),

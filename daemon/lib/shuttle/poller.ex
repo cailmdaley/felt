@@ -5437,6 +5437,9 @@ defmodule Shuttle.Poller do
       # the predecessor's runtime stamp that log_worker_claim replaces.
       |> Map.put(:session_uuid, present_string(Keyword.get(opts, :session_uuid)))
       |> Map.put(:claim, opts[:claim])
+      # The claim launches this run now, whether or not its runtime mirror
+      # lands, so a predecessor's handoff never reads as this worker's exit.
+      |> Map.update!(:run_observation, &with_launch(&1, DateTime.to_iso8601(DateTime.utc_now())))
 
     case register_running(state, fiber_id, runtime_key_for_fiber(fiber), running_meta) do
       {:ok, state} ->
