@@ -4531,7 +4531,7 @@ export class MapPage {
     this.renderer.setRenderTarget(null)
     this.renderer.render(this.postScene, this.postCam)
     this.freeRetired()
-    if (fresh && !moving) this.ambient = this.ambientOnScreen()
+    if (!moving) this.ambient = this.ambientOnScreen()
     return true
   }
 
