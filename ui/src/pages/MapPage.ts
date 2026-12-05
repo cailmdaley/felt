@@ -121,6 +121,7 @@ import type {
   RenderTier,
   SchemePalette,
   SignalEntry,
+  SignalType,
   SmokeEntry,
   TerrainBundle,
   TerrainSampler,
@@ -149,13 +150,16 @@ import {
   INSTANCE_CHUNK,
   STREET_UPP,
   TERRAIN_CHUNK,
+  compactInstanceParts,
   lodBand,
   planMergedBatches,
+  shadowsEnabled,
   tierVisible,
   viewGroundBounds,
   type InstanceChunk,
   type MergedInstanceItem,
 } from '../map/lod.js'
+import { buildSignalBatches, type SignalBatches } from '../map/signals.js'
 import { Batcher } from '../map/batches.js'
 import { observatoryAt, type RoadStamp, type WorldData } from '../map/world.js'
 import { worldBuilder } from '../map/worldClient.js'
@@ -168,8 +172,6 @@ export const MAP_POLL_MS = 30_000
  * 20 fps on a phone; 30 elsewhere, smooth for drift this slow at half a 60 Hz display's draws.
  */
 const AMBIENT_MS = { coarse: 50, fine: 1000 / 30 }
-/** Signals that animate every frame. */
-const AMBIENT_SIGNALS = new Set(['beam', 'ring', 'ask-ring', 'lantern-glow'])
 /** sessionStorage key for the view, selection and lens a tab comes back to. */
 const VIEW_KEY = 'fleet-map:view'
 /** The closest a place's fit comes: a town's every name shows, its streets still around it. */
@@ -798,6 +800,7 @@ export class MapPage {
   private smokes: SmokeEntry[] = []
   private boats: BoatEntry[] = []
   private signals: SignalEntry[] = []
+  private signalBatches: SignalBatches | null = null
   private pickables: THREE.Object3D[] = []
   private labelEls: LabelEntry[] = []
   /** Each thread's highest roof, by id: where its label's stem lands and what the picker aims at. */
@@ -1249,7 +1252,7 @@ export class MapPage {
       scene.add(hemi)
       const sun = new THREE.DirectionalLight('#fff0cc', 3.25)
       sun.position.copy(this.sunDir).multiplyScalar(240)
-      sun.castShadow = true
+      sun.castShadow = shadowsEnabled(this.view.upp)
       sun.shadow.mapSize.set(this.shadowSize, this.shadowSize)
       Object.assign(sun.shadow.camera, { left: -150, right: 150, top: 150, bottom: -150, near: 10, far: 480 })
       sun.shadow.bias = -0.00022
@@ -1687,8 +1690,7 @@ export class MapPage {
     return this.rawHeights.get(key(p)) ?? 0.5
   }
 
-  private halo = (n: PlacedCity, x: number, y: number, z: number, ask = false): void => {
-    if (!this.root) return
+  private ensureHaloTexture(): THREE.CanvasTexture {
     if (!this.haloTexture) {
       const c = document.createElement('canvas')
       c.width = c.height = 128
@@ -1702,38 +1704,15 @@ export class MapPage {
       ctx.fillRect(0, 0, 128, 128)
       this.haloTexture = new THREE.CanvasTexture(c)
     }
-    const m = new THREE.Mesh(
-      new THREE.PlaneGeometry(ask ? ASK_HALO : WORK_HALO, ask ? ASK_HALO : WORK_HALO),
-      new THREE.MeshBasicMaterial({ map: this.haloTexture, transparent: true, depthWrite: false, opacity: 0.86 }),
-    )
-    m.rotation.x = -Math.PI / 2
-    m.position.set(x, y + 0.055 * PROP, z)
-    this.root.add(m)
-    this.signals.push({ type: 'halo', m, n, ask })
-    if (!ask) {
-      const ring = new THREE.Mesh(
-        new THREE.RingGeometry(0.76 * PROP, 0.9 * PROP, 36),
-        new THREE.MeshBasicMaterial({ color: '#f2b254', transparent: true, opacity: 0.72, depthWrite: false }),
-      )
-      ring.rotation.x = -Math.PI / 2
-      ring.position.set(x, y + 0.062 * PROP, z)
-      this.root.add(ring)
-      this.signals.push({ type: 'forge-ring', m: ring, n })
+    return this.haloTexture
+  }
 
-      const glow = new THREE.Sprite(
-        new THREE.SpriteMaterial({
-          map: this.haloTexture,
-          color: '#ffc86b',
-          transparent: true,
-          opacity: 0.95,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        }),
-      )
-      glow.position.set(x, y + 1.38 * PROP, z)
-      glow.scale.set(2.75 * PROP, 2.75 * PROP, 1)
-      this.root.add(glow)
-      this.signals.push({ type: 'forge-glow', m: glow, n })
+  private halo = (n: PlacedCity, x: number, y: number, z: number, ask = false): void => {
+    if (!this.root) return
+    this.signals.push({ type: 'halo', n, x, y: y + 0.055 * PROP, z, scale: ask ? ASK_HALO : WORK_HALO, ask })
+    if (!ask) {
+      this.signals.push({ type: 'forge-ring', n, x, y: y + 0.062 * PROP, z, scale: PROP })
+      this.signals.push({ type: 'forge-glow', n, x, y: y + 1.38 * PROP, z, scale: 2.75 * PROP })
     }
   }
 
@@ -1751,6 +1730,9 @@ export class MapPage {
       smoke: (item, n, k, sway, rise) => this.smokes.push({ item, n, base: item.y, baseX: item.x, k, rise, sway }),
       boats: this.boats,
       signals: this.signals,
+      signal: (type: SignalType, n, x, y, z, scale = 1, opts) => {
+        this.signals.push({ type, n, x, y, z, scale, ...opts })
+      },
       halo: this.halo,
       sampleHeight: (x, z) => (this.terrainSampler ? this.terrainSampler.sampleHeight(x, z) : 0.26),
       sampleSlope: (x, z) => (this.terrainSampler ? this.terrainSampler.sampleSlope(x, z) : 0),
@@ -1898,20 +1880,7 @@ export class MapPage {
     const settled = form === 'ruin' || form === 'village'
     const tier: RenderTier = settled ? 'l12' : n.state === 'ask' || n.state === 'working' || n.isOrchestrator ? 'all' : 'l12'
     buildFooting(ctx, n, x, base, low, z, half, tier)
-
-    const lensRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.94 * PROP, 1.04 * PROP, 36),
-      new THREE.MeshBasicMaterial({
-        color: form === 'pavilion' ? '#7dd3c4' : '#ffce63',
-        transparent: true,
-        opacity: 1,
-        depthWrite: false,
-      }),
-    )
-    lensRing.rotation.x = -Math.PI / 2
-    lensRing.position.set(x, elevation + 0.1 * PROP, z)
-    this.root!.add(lensRing)
-    this.signals.push({ type: 'lens-ring', m: lensRing, n })
+    this.signals.push({ type: 'lens-ring', n, x, y: elevation + 0.1 * PROP, z, scale: PROP, pavilion: form === 'pavilion' })
 
     if (form === 'ruin') return buildDiscardedRuin(ctx, n, x, y, z, tier)
     if (form === 'village') return buildTemperedVillage(ctx, n, x, y, z, this.rawHeightAt(n), tier)
@@ -1994,6 +1963,7 @@ export class MapPage {
     this.compactedBatches.clear()
     this.worldAnimated = []
     this.dressAnimated = []
+    this.signalBatches = null
     this.root = null
     this.seaMesh = null
     this.worldKey = ''
@@ -2010,6 +1980,7 @@ export class MapPage {
     const upp = this.view.upp
     this.lodTier = renderTier(upp)
     this.lodBandIdx = lodBand(upp)
+    if (this.sun) this.sun.castShadow = shadowsEnabled(upp)
     for (const m of [...this.worldAnimated, ...this.dressAnimated]) {
       const b = m.userData.batch as BatchGroup
       m.visible = tierVisible(b.tier, upp)
@@ -2023,7 +1994,7 @@ export class MapPage {
     if (this.riverWater) {
       this.riverWater.mesh.visible = tierVisible(this.riverWater.mesh.userData.tier as RenderTier, upp)
     }
-    this.syncReviewSignals()
+    this.signalBatches?.updateLighting(this.night, this.lodTier, this.lens, this.matches)
     this.cameraViewKey = ''
     this.syncVisibleChunks()
     this.pickables = [
@@ -2042,63 +2013,36 @@ export class MapPage {
     const vp = this.vp()
     if (vp.w <= 0 || vp.h <= 0) return
     const upp = this.view.upp
-    // Terrain needs wider padding on +Z/+X for tall mountains and their sun-direction shadows; instances are low (~0.5 units).
+    // Terrain needs wider padding on +Z/+X for tall mountains and their sun-direction shadows.
     const tBox = viewGroundBounds(this.view, vp, 4, 4, 9)
     for (const tm of this.terrainMeshes) {
       tm.updateVisibleChunks(upp, tBox.minX, tBox.maxX + 2, tBox.minZ, tBox.maxZ)
     }
-    const iBox = viewGroundBounds(this.view, vp, 1.5, 1.5, 3)
+    // Instance chunk bounds are already projected from 3D transformed geometry into camera ground coordinates.
+    const iBox = viewGroundBounds(this.view, vp, 0.5, 0.5, 0.5)
     const iMinX = iBox.minX
-    const iMaxX = iBox.maxX + 1.5
+    const iMaxX = iBox.maxX + (shadowsEnabled(upp) ? 1.5 : 0)
     const iMinZ = iBox.minZ
     const iMaxZ = iBox.maxZ
 
     for (const cb of this.compactedBatches.values()) {
-      const wp = cb.worldPart
-      const dp = cb.dressPart
-      let changed = cb.dirty
-      if (wp) {
-        for (let i = 0; i < wp.chunks.length; i++) {
-          const c = wp.chunks[i]
-          const vis = tierVisible(c.tier, upp) && c.maxX >= iMinX && c.minX <= iMaxX && c.maxZ >= iMinZ && c.minZ <= iMaxZ ? 1 : 0
-          if (vis !== wp.lastMask[i]) {
-            wp.lastMask[i] = vis
-            changed = true
-          }
-        }
-      }
-      if (dp) {
-        for (let i = 0; i < dp.chunks.length; i++) {
-          const c = dp.chunks[i]
-          const vis = tierVisible(c.tier, upp) && c.maxX >= iMinX && c.minX <= iMaxX && c.maxZ >= iMinZ && c.minZ <= iMaxZ ? 1 : 0
-          if (vis !== dp.lastMask[i]) {
-            dp.lastMask[i] = vis
-            changed = true
-          }
-        }
-      }
-      if (!changed) continue
-
       const outMat = cb.mesh.instanceMatrix.array as Float32Array
       const outCol = cb.mesh.instanceColor!.array as Float32Array
       const outGlow = cb.glowAttr ? (cb.glowAttr.array as Float32Array) : null
-      let write = 0
-      const append = (part: CompactedPart | null): void => {
-        if (!part) return
-        for (let i = 0; i < part.chunks.length; i++) {
-          if (!part.lastMask[i]) continue
-          const c = part.chunks[i]
-          outMat.set(part.masterMatrices.subarray(c.offset * 16, (c.offset + c.count) * 16), write * 16)
-          outCol.set(part.masterColors.subarray(c.offset * 3, (c.offset + c.count) * 3), write * 3)
-          if (outGlow) {
-            if (part.masterGlows) outGlow.set(part.masterGlows.subarray(c.offset, c.offset + c.count), write)
-            else outGlow.fill(0, write, write + c.count)
-          }
-          write += c.count
-        }
-      }
-      append(wp)
-      append(dp)
+      const res = compactInstanceParts(
+        [cb.worldPart, cb.dressPart],
+        upp,
+        iMinX,
+        iMaxX,
+        iMinZ,
+        iMaxZ,
+        outMat,
+        outCol,
+        outGlow,
+        cb.dirty,
+      )
+      if (!res.changed) continue
+      const write = res.count
       cb.mesh.count = write
       cb.mesh.visible = write > 0
       if (write > 0) {
@@ -2115,14 +2059,6 @@ export class MapPage {
         }
       }
       cb.dirty = false
-    }
-  }
-
-  private syncReviewSignals(): void {
-    for (const s of this.signals) {
-      if (s.type !== 'review-glow') continue
-      const hit = !this.lens || this.matches(s.n)
-      s.m.visible = (this.lodTier >= 1 || Boolean(s.n.isOrchestrator)) && hit
     }
   }
 
@@ -2396,6 +2332,12 @@ export class MapPage {
     }
     this.buildBeacons(atlas.fibers)
     this.buildTempleFires(atlas)
+    this.signalBatches = buildSignalBatches(
+      this.signals,
+      this.textures!,
+      this.signals.some(s => s.type === 'halo') ? this.ensureHaloTexture() : this.haloTexture,
+    )
+    this.dressRoot.add(this.signalBatches.group)
     const smokeItems = new Set<BatchItem>()
     for (const s of this.smokes) smokeItems.add(s.item)
     const dressParts = this.buildCompactedParts(smokeItems)
@@ -2770,50 +2712,7 @@ export class MapPage {
       fibers.forEach((f, i) => col.setW(i, !this.lens || this.matches(f) ? 1 : 0.15))
       col.needsUpdate = true
     }
-    for (const s of this.signals) {
-      const hit = !this.lens || this.matches(s.n)
-      const dim = hit ? 1 : 0.06
-      const liveCity = !['closed', 'settled'].includes(s.n.state)
-      const searchDirect = this.lens?.type === 'search' && this.lens.cityIds.has(s.n.id)
-      const reviewLens = this.lens?.type === 'state' && this.lens.value === 'review'
-      s.m.visible =
-        s.type === 'lens-ring'
-          ? Boolean(this.lens) &&
-            this.matches(s.n) &&
-            (this.lens?.type === 'search' ? searchDirect || liveCity : this.lens?.type !== 'shared' || liveCity)
-          : s.type === 'review-glow'
-            ? (this.lodTier >= 1 || Boolean(s.n.isOrchestrator)) && dim > 0.1
-            : dim > 0.1
-      if (s.type === 'review-glow') {
-        ;((s.m as THREE.Sprite).material as THREE.SpriteMaterial).opacity =
-          (reviewLens ? (this.night ? 0.66 : 0.42) : this.night ? 0.46 : 0.22) * dim
-      }
-      if (s.type === 'halo') {
-        ;((s.m as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity =
-          (this.night ? (s.ask ? 0.88 : 0.86) : s.ask ? 0.24 : 0.16) * dim
-      }
-      if (s.type === 'forge-glow') {
-        ;((s.m as THREE.Sprite).material as THREE.SpriteMaterial).opacity = (this.night ? 0.95 : 0.28) * dim
-      }
-      if (s.type === 'forge-ring') {
-        ;((s.m as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = (this.night ? 0.78 : 0.62) * dim
-      }
-      if (s.type === 'ask-ring') {
-        ;((s.m as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = (this.night ? 0.8 : 0.62) * dim
-      }
-      if (s.type === 'ring') {
-        ;((s.m as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = (this.night ? 0.86 : 0.62) * dim
-      }
-      if (s.type === 'lantern-glow') {
-        ;((s.m as THREE.Sprite).material as THREE.SpriteMaterial).opacity = (this.night ? 0.94 : 0.58) * dim
-      }
-      if (s.type === 'beam' && s.mesh) {
-        const bm = s.mesh.material as THREE.MeshBasicMaterial
-        bm.opacity = (this.night ? 0.56 : 0.24) * dim
-        bm.blending = this.night ? THREE.AdditiveBlending : THREE.NormalBlending
-        bm.needsUpdate = true
-      }
-    }
+    this.signalBatches?.updateLighting(this.night, this.lodTier, this.lens, this.matches)
 
     this.el.classList.toggle('night', this.night)
     // A held lens quiets the places it finds nothing in.
@@ -5117,24 +5016,26 @@ export class MapPage {
       this.onSettle()
     }
 
-    // The sun's square must hold the ground's whole view, corners included, at any heading
-    const shadowReach = Math.hypot((this.view.upp * width) / 2, this.span * 0.85)
-    const shadowExtent = Math.round(Math.min(150, Math.max(SHADOW_EXTENT_MIN, shadowReach)) * 2) / 2
-    const shadowTexel = (2 * shadowExtent) / this.shadowSize
-    const sunU = Math.round(this.renderCenter.dot(this.sunRight) / shadowTexel) * shadowTexel
-    const sunV = Math.round(this.renderCenter.dot(this.sunUp) / shadowTexel) * shadowTexel
-    this.shadowCenter.set(0, 0, 0).addScaledVector(this.sunRight, sunU).addScaledVector(this.sunUp, sunV)
-    this.sun.position.copy(this.shadowCenter).addScaledVector(this.sunDir, 240)
-    this.sun.target.position.copy(this.shadowCenter)
-    this.sun.target.updateMatrixWorld()
-    if (this.sun.shadow.camera.right !== shadowExtent) {
-      Object.assign(this.sun.shadow.camera, {
-        left: -shadowExtent,
-        right: shadowExtent,
-        top: shadowExtent,
-        bottom: -shadowExtent,
-      })
-      this.sun.shadow.camera.updateProjectionMatrix()
+    // The sun's square must hold the ground's whole view, corners included, when shadows are active (bands R/D/S).
+    if (this.sun.castShadow) {
+      const shadowReach = Math.hypot((this.view.upp * width) / 2, this.span * 0.85)
+      const shadowExtent = Math.round(Math.min(150, Math.max(SHADOW_EXTENT_MIN, shadowReach)) * 2) / 2
+      const shadowTexel = (2 * shadowExtent) / this.shadowSize
+      const sunU = Math.round(this.renderCenter.dot(this.sunRight) / shadowTexel) * shadowTexel
+      const sunV = Math.round(this.renderCenter.dot(this.sunUp) / shadowTexel) * shadowTexel
+      this.shadowCenter.set(0, 0, 0).addScaledVector(this.sunRight, sunU).addScaledVector(this.sunUp, sunV)
+      this.sun.position.copy(this.shadowCenter).addScaledVector(this.sunDir, 240)
+      this.sun.target.position.copy(this.shadowCenter)
+      this.sun.target.updateMatrixWorld()
+      if (this.sun.shadow.camera.right !== shadowExtent) {
+        Object.assign(this.sun.shadow.camera, {
+          left: -shadowExtent,
+          right: shadowExtent,
+          top: shadowExtent,
+          bottom: -shadowExtent,
+        })
+        this.sun.shadow.camera.updateProjectionMatrix()
+      }
     }
 
     this.simTime += dt
@@ -5190,17 +5091,7 @@ export class MapPage {
       }
     }
 
-    for (const s of this.signals) {
-      if (s.type === 'beam') s.m.rotation.y = t * 0.52 + hash(s.n.id) * 6
-      if (s.type === 'ring' || s.type === 'ask-ring') {
-        const scale = 1 + Math.sin(t * 2.3) * 0.1
-        s.m.scale.setScalar(scale)
-      }
-      if (s.type === 'lantern-glow') {
-        const scale = 1.45 * (1 + Math.sin(t * 2.3 + hash(s.n.id) * 6) * 0.07)
-        s.m.scale.set(scale, scale, 1)
-      }
-    }
+    this.signalBatches?.animate(t)
 
     const labelsKey = [
       this.el.dataset.view,
@@ -5240,9 +5131,7 @@ export class MapPage {
     if (this.lodTier === 0) return false
     for (const b of this.boats) if (b.hull.mesh?.visible && on(b.hull.x, b.hull.y, b.hull.z)) return true
     for (const s of this.smokes) if (s.item.mesh?.visible && on(s.baseX, s.base, s.item.z)) return true
-    for (const s of this.signals) {
-      if (AMBIENT_SIGNALS.has(s.type) && s.m.visible && on(s.n.x, s.n.elevation, s.n.z)) return true
-    }
+    if (this.signalBatches?.hasVisibleAmbient(on)) return true
     return false
   }
 }

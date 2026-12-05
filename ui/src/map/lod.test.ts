@@ -21,26 +21,32 @@ import {
   siteBuilding,
 } from './assets.js'
 import { Batcher } from './batches.js'
-import { TIER0, TIER2 } from './camera.js'
+import { TIER0, TIER2, groundOf, groundToScreen } from './camera.js'
 import { DEFAULT_TERRAIN_PARAMS, SEA_Y, makeTerrainSampler } from './geomorphology.js'
 import { biomeOf, hash, key } from './layout.js'
 import {
+  FLAT_ROLES,
   INSTANCE_CHUNK,
+  LOD_MORPH_END_UPP,
   REGION_CLOSE_UPP,
   REGION_UPP,
   STREET_UPP,
   TERRAIN_CHUNK,
   compactChunkIndices,
-  compactInstanceChunks,
+  compactInstanceParts,
   lodBand,
   planMergedBatches,
+  shadowsEnabled,
+  terrainLodMorph,
   tierVisible,
   useFarTerrain,
   viewGroundBounds,
+  type InstancePartBuffer,
 } from './lod.js'
-import { FOOTPRINT, PROP } from './scale.js'
-import { buildDelaunayTerrain } from './terrainMesh.js'
-import type { AssetContext, BatchItem, GeometryKind, RenderTier } from './types.js'
+import { ASK_HALO, FOOTPRINT, PROP, WORK_HALO, beaconAlpha } from './scale.js'
+import { buildSignalBatches } from './signals.js'
+import { FAR_TERRAIN_MAX_ERR, buildDelaunayTerrain } from './terrainMesh.js'
+import type { AssetContext, BatchGroup, BatchItem, GeometryKind, RenderTier, SignalEntry } from './types.js'
 import { computeWorld, observatoryAt } from './world.js'
 
 function geoTriCounts(): Record<GeometryKind, number> {
@@ -95,6 +101,18 @@ describe('LOD bands and chunk compaction', () => {
     expect(useFarTerrain(REGION_UPP)).toBe(false)
     expect(useFarTerrain(0.01)).toBe(false)
 
+    expect(shadowsEnabled(0.25)).toBe(false)
+    expect(shadowsEnabled(0.09)).toBe(false)
+    expect(shadowsEnabled(REGION_UPP)).toBe(true)
+    expect(shadowsEnabled(0.01)).toBe(true)
+
+    expect(terrainLodMorph(0.09)).toBe(1)
+    expect(terrainLodMorph(REGION_UPP)).toBe(1)
+    expect(terrainLodMorph(0.044)).toBeGreaterThan(0)
+    expect(terrainLodMorph(0.044)).toBeLessThan(1)
+    expect(terrainLodMorph(LOD_MORPH_END_UPP)).toBe(0)
+    expect(terrainLodMorph(0.01)).toBe(0)
+
     expect(tierVisible('r_in', REGION_UPP)).toBe(true)
     expect(tierVisible('r_in', REGION_UPP + 0.001)).toBe(false)
     expect(tierVisible('r_close', REGION_UPP)).toBe(false)
@@ -125,30 +143,105 @@ describe('LOD bands and chunk compaction', () => {
     expect(Array.from(out.slice(0, 6))).toEqual([3, 4, 5, 6, 7, 8])
   })
 
-  it('compacts instance matrices, colours, and glow by tier and chunk', () => {
-    const chunks = [
-      { tier: 'all' as RenderTier, minX: 0, maxX: 5, minZ: 0, maxZ: 5, offset: 0, count: 1 },
-      { tier: 'r_in' as RenderTier, minX: 0, maxX: 5, minZ: 0, maxZ: 5, offset: 1, count: 1 },
-    ]
-    const mMat = new Float32Array(32)
-    mMat[0] = 1
-    mMat[16] = 2
-    const mCol = new Float32Array([0.1, 0.2, 0.3, 0.7, 0.8, 0.9])
-    const mGlow = new Float32Array([0.5, 1.5])
-    const oMat = new Float32Array(32)
-    const oCol = new Float32Array(6)
-    const oGlow = new Float32Array(2)
-    const mask = new Uint8Array(2).fill(2)
+  it('compacts production world + dress instance parts across matrices, colours, glows, and reordered states-only updates', () => {
+    const worldPart: InstancePartBuffer = {
+      chunks: [{ tier: 'all', minX: 0, maxX: 5, minZ: 0, maxZ: 5, offset: 0, count: 1 }],
+      masterMatrices: new Float32Array(16).fill(0),
+      masterColors: new Float32Array([0.1, 0.2, 0.3]),
+      lastMask: new Uint8Array([2]),
+    }
+    worldPart.masterMatrices[0] = 1
 
-    const far = compactInstanceChunks(chunks, 0.09, -10, 10, -10, 10, mMat, mCol, oMat, oCol, mask, false, mGlow, oGlow)
+    const dressPart: InstancePartBuffer = {
+      chunks: [
+        { tier: 'r_in', minX: 0, maxX: 5, minZ: 0, maxZ: 5, offset: 0, count: 1 },
+        { tier: 'all', minX: 50, maxX: 55, minZ: 0, maxZ: 5, offset: 1, count: 1 },
+      ],
+      masterMatrices: new Float32Array(32).fill(0),
+      masterColors: new Float32Array([0.7, 0.8, 0.9, 0.4, 0.5, 0.6]),
+      masterGlows: new Float32Array([1.5, 2.5]),
+      lastMask: new Uint8Array([2, 2]),
+    }
+    dressPart.masterMatrices[0] = 2
+    dressPart.masterMatrices[16] = 3
+
+    const oMat = new Float32Array(48)
+    const oCol = new Float32Array(9)
+    const oGlow = new Float32Array(3).fill(9)
+
+    // At far zoom (0.09), only worldPart's 'all' chunk is visible; worldPart has no glow so oGlow[0] is zero-filled.
+    const far = compactInstanceParts([worldPart, dressPart], 0.09, -10, 10, -10, 10, oMat, oCol, oGlow)
     expect(far).toEqual({ count: 1, changed: true })
     expect(oMat[0]).toBe(1)
-    expect(oGlow[0]).toBe(0.5)
+    expect(Array.from(oCol.slice(0, 3)).map(v => +v.toFixed(2))).toEqual([0.1, 0.2, 0.3])
+    expect(oGlow[0]).toBe(0)
 
-    const near = compactInstanceChunks(chunks, 0.04, -10, 10, -10, 10, mMat, mCol, oMat, oCol, mask, false, mGlow, oGlow)
+    // Repeat query with unchanged visibility is a no-op.
+    expect(compactInstanceParts([worldPart, dressPart], 0.09, -10, 10, -10, 10, oMat, oCol, oGlow)).toEqual({
+      count: 1,
+      changed: false,
+    })
+
+    // At near zoom (0.04), both worldPart and dressPart's r_in chunk pack in order with aligned matrices, colours, and glow.
+    const near = compactInstanceParts([worldPart, dressPart], 0.04, -10, 10, -10, 10, oMat, oCol, oGlow)
     expect(near).toEqual({ count: 2, changed: true })
+    expect(oMat[0]).toBe(1)
     expect(oMat[16]).toBe(2)
-    expect(oGlow[1]).toBe(1.5)
+    expect(Array.from(oCol.slice(0, 6)).map(v => +v.toFixed(2))).toEqual([0.1, 0.2, 0.3, 0.7, 0.8, 0.9])
+    expect(Array.from(oGlow.slice(0, 2))).toEqual([0, 1.5])
+
+    // Reordered states-only dress update (forced) refreshes colours/matrices/glows in place without stale glow leakage.
+    const reorderedDress: InstancePartBuffer = {
+      chunks: [{ tier: 'all', minX: 0, maxX: 5, minZ: 0, maxZ: 5, offset: 0, count: 1 }],
+      masterMatrices: new Float32Array(16).fill(0),
+      masterColors: new Float32Array([0.95, 0.25, 0.15]),
+      lastMask: new Uint8Array([2]),
+    }
+    reorderedDress.masterMatrices[0] = 4
+    const polled = compactInstanceParts([worldPart, reorderedDress], 0.04, -10, 10, -10, 10, oMat, oCol, oGlow, true)
+    expect(polled).toEqual({ count: 2, changed: true })
+    expect(oMat[16]).toBe(4)
+    expect(Array.from(oCol.slice(3, 6)).map(v => +v.toFixed(2))).toEqual([0.95, 0.25, 0.15])
+    expect(oGlow[1]).toBe(0)
+  })
+
+  it('keeps elevated instances visible when their screen projection lies inside the viewport', () => {
+    // Regression for Astra #3: viewport 390x844, view (0, 0, 0.01), singleton at (0, 4, 10.8553) projects to (195, 801).
+    const view = { cx: 0, cz: 0, upp: 0.01 }
+    const vp = { w: 390, h: 844 }
+    const screen = groundToScreen(view, vp, groundOf(0, 4, 10.8553))
+    expect(Math.round(screen.x)).toBe(195)
+    expect(Math.round(screen.y)).toBe(801)
+
+    const batch: BatchGroup = {
+      kind: 'box',
+      role: 'wall',
+      tier: 'all',
+      glow: 0,
+      custom: null,
+      items: [{ x: 0, y: 4, z: 10.8553, sx: 0.2, sy: 0.2, sz: 0.2, rotation: 0, slope: 0, owner: null, biome: null }],
+    }
+    const plans = planMergedBatches([batch], undefined, INSTANCE_CHUNK)
+    expect(plans).toHaveLength(1)
+    const part: InstancePartBuffer = {
+      chunks: plans[0].chunks,
+      masterMatrices: new Float32Array(16),
+      masterColors: new Float32Array(3),
+      lastMask: new Uint8Array(plans[0].chunks.length).fill(2),
+    }
+    const exactBox = viewGroundBounds(view, vp, 0, 0, 0)
+    const res = compactInstanceParts(
+      [part],
+      view.upp,
+      exactBox.minX,
+      exactBox.maxX,
+      exactBox.minZ,
+      exactBox.maxZ,
+      new Float32Array(16),
+      new Float32Array(3),
+      null,
+    )
+    expect(res.count).toBe(1)
   })
 })
 
@@ -166,7 +259,21 @@ describe('Fleet Map phone budget on the synthetic loom fixture', { timeout: 120_
     // Indexed mesh must reuse vertices across triangles (well under 3 * triCount).
     expect(verts).toBeLessThan(terr.triCount)
     expect(terr.chunks.length).toBeGreaterThan(1)
-    expect(terr.farTriCount).toBeLessThan(terr.triCount * 0.4)
+    expect(terr.farTriCount).toBeLessThan(terr.triCount)
+    expect(terr.farY.length).toBe(verts)
+
+    // Regression for Astra #2: far terrain must never submerge land vertices and must stay within FAR_TERRAIN_MAX_ERR.
+    let submergedFar = 0
+    let maxFarErr = 0
+    for (let vi = 0; vi < verts; vi++) {
+      const y = terr.positions[vi * 3 + 1]
+      const fy = terr.farY[vi]
+      const err = Math.abs(y - fy)
+      if (err > maxFarErr) maxFarErr = err
+      if ((terr.vFlags[vi] & 2) !== 0 && fy <= SEA_Y) submergedFar++
+    }
+    expect(submergedFar).toBe(0)
+    expect(maxFarErr).toBeLessThanOrEqual(FAR_TERRAIN_MAX_ERR + 1e-4)
 
     // Every near terrain triangle must touch at least one land vertex (no submerged sea triangles).
     for (let i = 0; i < terr.indices.length; i += 3) {
@@ -188,6 +295,7 @@ describe('Fleet Map phone budget on the synthetic loom fixture', { timeout: 120_
 
     // Regression: updateVisibleChunks must write directly into the geometry's live index BufferAttribute array (not a detached copy).
     const built = buildDelaunayTerrain(terr, world.coverMap)
+    expect(built.mesh.geometry.getAttribute('aFarY')?.array).toBe(terr.farY)
     const lastChunk = terr.chunks[terr.chunks.length - 1]
     const res = built.updateVisibleChunks(0.01, lastChunk.minX, lastChunk.maxX, lastChunk.minZ, lastChunk.maxZ)
     expect(res.terrainTris).toBeGreaterThan(0)
@@ -204,14 +312,14 @@ describe('Fleet Map phone budget on the synthetic loom fixture', { timeout: 120_
     built.lakeMesh?.geometry.dispose()
   })
 
-  it('stays under the §8 phone budget (< 300k triangles per pass, < 50 draw calls) across W, C, R, and S', () => {
+  it('stays under the §8 phone budget (< 300k triangles per pass, < 50 draw calls per pass) across W, C, R, and S including signals, beacons, water, and shadow pass', () => {
     const tris = geoTriCounts()
     const atlas = world.atlas
     const contMap = new Map(atlas.continents.map(c => [c.id, c]))
     const tileMap = new Map(atlas.tiles.map(t => [key(t), t]))
     const sampler = makeTerrainSampler(world.patches, world.rivers, tileMap)
 
-    // Replicate MapPage.dress() batch emission for Shuttle threads and open roads.
+    // Replicate MapPage.dress() batch and signal emission for Shuttle threads and open roads.
     const dressBatcher = new Batcher(id => biomeOf(id, contMap))
     const fiberById = new Map(atlas.fibers.map(n => [n.id, n]))
     const poured = new Set<string>()
@@ -225,6 +333,7 @@ describe('Fleet Map phone budget on the synthetic loom fixture', { timeout: 120_
       }
     }
     const smokeItems = new Set<BatchItem>()
+    const signals: SignalEntry[] = []
     const assetCtx: AssetContext = {
       box: dressBatcher.box,
       cyl: dressBatcher.cyl,
@@ -239,8 +348,17 @@ describe('Fleet Map phone budget on the synthetic loom fixture', { timeout: 120_
         smokeItems.add(item)
       },
       boats: [],
-      signals: [],
-      halo: () => {},
+      signals,
+      signal: (type, n, x, y, z, scale = 1, opts) => {
+        signals.push({ type, n, x, y, z, scale, ...opts })
+      },
+      halo: (n, x, y, z, ask = false) => {
+        signals.push({ type: 'halo', n, x, y: y + 0.055 * PROP, z, scale: ask ? ASK_HALO : WORK_HALO, ask })
+        if (!ask) {
+          signals.push({ type: 'forge-ring', n, x, y: y + 0.062 * PROP, z, scale: PROP })
+          signals.push({ type: 'forge-glow', n, x, y: y + 1.38 * PROP, z, scale: 2.75 * PROP })
+        }
+      },
       sampleHeight: (x, z) => sampler.sampleHeight(x, z),
       sampleSlope: (x, z) => sampler.sampleSlope(x, z),
       isInRiver: (x, z) => sampler.isInRiver(x, z),
@@ -248,17 +366,21 @@ describe('Fleet Map phone budget on the synthetic loom fixture', { timeout: 120_
       isNearMountain: () => false,
     }
     for (const n of atlas.fibers) {
-      const { form, chalet, half, ctx, base, low } = siteBuilding(assetCtx, n)
+      const { form, chalet, half, ctx, base, low, elevation } = siteBuilding(assetCtx, n)
       const { x, z } = n
       const seed = hash(n.id)
       const settled = form === 'ruin' || form === 'village'
       const tier: RenderTier = settled ? 'l12' : n.state === 'ask' || n.state === 'working' || n.isOrchestrator ? 'all' : 'l12'
       buildFooting(ctx, n, x, base, low, z, half, tier)
+      signals.push({ type: 'lens-ring', n, x, y: elevation + 0.1 * PROP, z, scale: PROP, pavilion: form === 'pavilion' })
       if (form === 'ruin') buildDiscardedRuin(ctx, n, x, base, z, tier)
       else if (form === 'village') buildTemperedVillage(ctx, n, x, base, z, tileMap.get(key(n))?.height ?? 0.5, tier)
       else {
-        if (form === 'temple') buildSummitTemple(ctx, n, x, base, z, tier)
-        else if (form === 'lighthouse') buildLighthouse(ctx, n, x, base, z, tier)
+        if (form === 'temple') {
+          buildSummitTemple(ctx, n, x, base, z, tier)
+          if (n.state === 'ask') assetCtx.halo(n, x, base, z, true)
+          else if (n.state === 'working') assetCtx.halo(n, x, base, z, false)
+        } else if (form === 'lighthouse') buildLighthouse(ctx, n, x, base, z, tier)
         else if (form === 'pavilion') buildReviewPavilion(ctx, n, x, base, z, seed, tier)
         else if (form === 'citadel') buildCitadel(ctx, n, x, base, z, tier)
         else if (form === 'forge') buildForge(ctx, n, x, base, z, tier)
@@ -283,6 +405,12 @@ describe('Fleet Map phone budget on the synthetic loom fixture', { timeout: 120_
       }
     }
 
+    // Verify lighthouse signals (ring, lantern-glow, beam, ask-ring, halo) were actually collected and batched.
+    const signalBatches = buildSignalBatches(signals, {}, null)
+    expect(signals.some(s => s.type === 'beam')).toBe(true)
+    expect(signals.some(s => s.type === 'ring')).toBe(true)
+    expect(signals.some(s => s.type === 'lantern-glow')).toBe(true)
+
     const boatItems = new Set<BatchItem>()
     for (const b of world.boats) {
       boatItems.add(b.hull)
@@ -296,19 +424,24 @@ describe('Fleet Map phone budget on the synthetic loom fixture', { timeout: 120_
     const wByKey = new Map(planMergedBatches(world.batches.values(), it => boatItems.has(it), INSTANCE_CHUNK).map(p => [p.key, p]))
     const dByKey = new Map(planMergedBatches(dressBatcher.batches.values(), it => smokeItems.has(it), INSTANCE_CHUNK).map(p => [p.key, p]))
     const allKeys = new Set([...wByKey.keys(), ...dByKey.keys()])
-    const animMeshes: Array<{ tier: RenderTier; tris: number }> = []
+    const animMeshes: Array<{ tier: RenderTier; tris: number; castShadow: boolean }> = []
     for (const [batches, anim] of [
       [world.batches, boatItems],
       [dressBatcher.batches, smokeItems],
     ] as const) {
       for (const b of batches.values()) {
         const cnt = b.items.filter(it => anim.has(it)).length
-        if (cnt > 0) animMeshes.push({ tier: b.tier, tris: cnt * tris[b.kind] })
+        if (cnt > 0) animMeshes.push({ tier: b.tier, tris: cnt * tris[b.kind], castShadow: !FLAT_ROLES.has(b.role) })
       }
     }
 
     const terr = world.terrain
     const lakeTris = terr.lake ? terr.lake.pos.length / 9 : 0
+    const riverTris = world.riverWater.positions.length / 9
+    const laneTris = world.lane ? world.lane.pos.length / 9 : 0
+    const hasWorkingBeacon = atlas.fibers.some(f => f.state === 'working')
+    const hasAttentionBeacon = atlas.fibers.some(f => f.state === 'ask' || f.state === 'review')
+    const hasTempleFires = atlas.fibers.some(f => (f.citedBy ?? 0) >= 16) || (atlas.plainFibers ?? []).some(f => f.citers >= 16)
     const tOut = new Uint32Array(Math.max(terr.indices.length, terr.farIndices.length))
     const sOut = new Uint32Array(Math.max(terr.shoalIndices.length, terr.shoalFarIndices.length))
     const mainCont = [...atlas.continents].sort((a, b) => b.total - a.total)[0]
@@ -323,8 +456,13 @@ describe('Fleet Map phone budget on the synthetic loom fixture', { timeout: 120_
     ]
 
     for (const v of views) {
+      const shadowsOn = shadowsEnabled(v.upp)
+      const lodTier = v.upp > TIER0 ? 0 : v.upp > TIER2 ? 1 : 2
+      signalBatches.updateLighting(false, lodTier, null, () => true)
+
       const tBox = viewGroundBounds({ cx: v.cx, cz: v.cz, upp: v.upp }, vp, 4, 4, 9)
-      const iBox = viewGroundBounds({ cx: v.cx, cz: v.cz, upp: v.upp }, vp, 1.5, 1.5, 3)
+      const iBox = viewGroundBounds({ cx: v.cx, cz: v.cz, upp: v.upp }, vp, 0.5, 0.5, 0.5)
+      const iMaxX = iBox.maxX + (shadowsOn ? 1.5 : 0)
       const far = useFarTerrain(v.upp)
       const tChunks = far ? terr.farChunks : terr.chunks
       const tMaster = far ? terr.farIndices : terr.indices
@@ -340,39 +478,85 @@ describe('Fleet Map phone budget on the synthetic loom fixture', { timeout: 120_
 
       let instTris = 0
       let instDraws = 0
+      let shadowInstTris = 0
+      let shadowInstDraws = 0
       for (const k of allKeys) {
         let keyCnt = 0
+        let castShadow = false
         for (const p of [wByKey.get(k), dByKey.get(k)]) {
           if (!p) continue
+          if (!FLAT_ROLES.has(p.materialRole)) castShadow = true
           let cnt = 0
           for (const c of p.chunks) {
             if (!tierVisible(c.tier, v.upp)) continue
-            if (c.maxX < iBox.minX || c.minX > iBox.maxX + 1.5 || c.maxZ < iBox.minZ || c.minZ > iBox.maxZ) continue
+            if (c.maxX < iBox.minX || c.minX > iMaxX || c.maxZ < iBox.minZ || c.minZ > iBox.maxZ) continue
             cnt += c.count
           }
           if (cnt > 0) {
             keyCnt += cnt
-            instTris += cnt * tris[p.kind]
+            const batchTris = cnt * tris[p.kind]
+            instTris += batchTris
+            if (castShadow) shadowInstTris += batchTris
           }
         }
-        if (keyCnt > 0) instDraws++
+        if (keyCnt > 0) {
+          instDraws++
+          if (castShadow) shadowInstDraws++
+        }
       }
       for (const am of animMeshes) {
         if (!tierVisible(am.tier, v.upp)) continue
         instDraws++
         instTris += am.tris
+        if (am.castShadow) {
+          shadowInstDraws++
+          shadowInstTris += am.tris
+        }
       }
 
-      const borderDraws =
-        (tierVisible('l0', v.upp) ? 1 : 0) +
-        (tierVisible('l1_only', v.upp) ? 1 : 0) +
-        (tierVisible('l2_only', v.upp) ? 1 : 0)
-      const staticDraws = 1 + (tTris > 0 ? 1 : 0) + (sTris > 0 ? 1 : 0) + (lakeTris > 0 ? 1 : 0) + 1 + (world.lane ? 1 : 0) + borderDraws
-      const totalDraws = staticDraws + instDraws
-      const totalTris = tTris + sTris + lakeTris + instTris
+      // Count actual visible signal batches in the assembled signal group.
+      let signalDraws = 0
+      let signalTris = 0
+      for (const child of signalBatches.group.children) {
+        const im = child as THREE.InstancedMesh
+        if (!im.visible || im.count <= 0) continue
+        signalDraws++
+        const g = im.geometry
+        const perInstTris = g.index ? g.index.count / 3 : g.attributes.position.count / 3
+        signalTris += perInstTris * im.count
+      }
+      if (lodTier >= 1) expect(signalDraws, `${v.name} must count visible lighthouse/forge/pavilion signal batches`).toBeGreaterThan(0)
 
-      expect(totalTris, `${v.name} triangles (${totalTris}) must stay under 300k phone budget`).toBeLessThan(300_000)
-      expect(totalDraws, `${v.name} draw calls (${totalDraws}) must stay under 50 phone budget`).toBeLessThan(50)
+      const beaconDraws =
+        (beaconAlpha(v.upp) > 0.01 ? (hasWorkingBeacon ? 1 : 0) + (hasAttentionBeacon ? 1 : 0) : 0) +
+        (v.upp <= TIER0 && hasTempleFires ? 1 : 0)
+      const staticDraws =
+        1 + // sea plane
+        (tTris > 0 ? 1 : 0) +
+        (sTris > 0 ? 1 : 0) +
+        (lakeTris > 0 ? 1 : 0) +
+        (riverTris > 0 ? 1 : 0) +
+        (laneTris > 0 ? 1 : 0) +
+        beaconDraws
+      const mainDraws = staticDraws + instDraws + signalDraws
+      const mainTris = 2 + tTris + sTris + lakeTris + riverTris + laneTris + instTris + signalTris
+      const shadowDraws = shadowsOn ? (tTris > 0 ? 1 : 0) + shadowInstDraws : 0
+      const shadowTris = shadowsOn ? tTris + shadowInstTris : 0
+
+      if (v.name === 'W' || v.name === 'C') {
+        expect(shadowDraws, `${v.name} shadows must be off`).toBe(0)
+        expect(shadowTris, `${v.name} shadow tris must be 0`).toBe(0)
+      }
+      expect(mainTris, `${v.name} main triangles (${mainTris}) must stay under 300k phone budget`).toBeLessThan(300_000)
+      expect(shadowTris, `${v.name} shadow triangles (${shadowTris}) must stay under 300k phone budget`).toBeLessThan(300_000)
+      expect(mainDraws, `${v.name} main draw calls (${mainDraws}) must stay under 50 phone budget`).toBeLessThan(50)
+      expect(shadowDraws, `${v.name} shadow draw calls (${shadowDraws}) must stay under 50 phone budget`).toBeLessThan(50)
+    }
+
+    for (const child of signalBatches.group.children) {
+      const im = child as THREE.InstancedMesh
+      im.geometry.dispose()
+      ;(im.material as THREE.Material).dispose()
     }
   })
 })

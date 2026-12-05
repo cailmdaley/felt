@@ -77,17 +77,17 @@ export interface CoverMapData {
   regions: CoverRegionEntry[]
 }
 
-/** Cache key covering everything a landmass's cover raster reads (L3 ownership and building density). */
+/** Cache key covering everything a landmass's cover raster reads (L3 ownership, continent membership, and building density). */
 export function landmassCoverKey(cells: readonly MicroHex[], buildings: readonly WorldXZ[]): string {
   const parts: string[] = []
   for (let i = 0; i < cells.length; i++) {
     const m = cells[i]
-    parts.push(`${m.q},${m.r}:${m.region ?? m.area}`)
+    parts.push(`${m.q},${m.r}:${m.continent}:${m.region ?? m.area}`)
   }
   parts.push('|')
   for (let i = 0; i < buildings.length; i++) {
     const b = buildings[i]
-    parts.push(`${Math.round(b.x * 4)},${Math.round(b.z * 4)}`)
+    parts.push(`${Math.floor(b.x / COVER_TEXEL_SIZE)},${Math.floor(b.z / COVER_TEXEL_SIZE)}`)
   }
   return hashString(parts.join(';'))
 }
@@ -542,17 +542,22 @@ export function assembleCoverMap(
         }
       }
     } else {
-      for (let tz = 0; tz < lm.height; tz += stride) {
-        const dz = Math.floor((oz + tz) / stride)
-        if (dz < 0 || dz >= height) continue
+      // Sample each destination texel at its global world center `(minIx + (dx + 0.5) * stride) * COVER_TEXEL_SIZE`.
+      const halfStride = Math.floor(stride / 2)
+      const dz0 = Math.max(0, Math.ceil((oz - halfStride) / stride))
+      const dz1 = Math.min(height - 1, Math.floor((oz + lm.height - 1 - halfStride) / stride))
+      const dx0 = Math.max(0, Math.ceil((ox - halfStride) / stride))
+      const dx1 = Math.min(width - 1, Math.floor((ox + lm.width - 1 - halfStride) / stride))
+      for (let dz = dz0; dz <= dz1; dz++) {
+        const tz = dz * stride + halfStride - oz
         const srcRow = tz * lm.width
-        for (let tx = 0; tx < lm.width; tx += stride) {
-          const dx = Math.floor((ox + tx) / stride)
-          if (dx < 0 || dx >= width) continue
+        const dstRow = dz * width
+        for (let dx = dx0; dx <= dx1; dx++) {
+          const tx = dx * stride + halfStride - ox
           const sOff = (srcRow + tx) * 4
           const lid = src[sOff] | (src[sOff + 1] << 8)
           const bDist = src[sOff + 2]
-          const dOff = (dz * width + dx) * 4
+          const dOff = (dstRow + dx) * 4
           if (lid > 0) {
             const gPre = localToGlobal[lid]
             data[dOff] = gPre & 0xff

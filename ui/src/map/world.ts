@@ -255,6 +255,7 @@ export function computeWorld({ bundle, heightMode, params }: WorldInput, store: 
     smoke: () => {},
     boats,
     signals: [],
+    signal: () => {},
     halo: () => {},
     sampleHeight: (x, z) => sampler.sampleHeight(x, z),
     sampleSlope: (x, z) => sampler.sampleSlope(x, z),

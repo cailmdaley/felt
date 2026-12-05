@@ -5,11 +5,12 @@
 //   - per-fragment country HSL tint from the cover map + regionMeta texture
 //   - zero-vertex-recolour lens dimming & shared/search highlight via `uRegionLens`
 //   - analytical sub-texel anti-aliased borders at 3 depths (country, county, estate)
-//   - uniform-driven lineage-on-selection highlight (`uLineageAnc[8]` pre/post ranges)
+//   - uniform-driven continuous near/far terrain geomorph via `aFarY` + `uLodMorph`
+//   - per-region texture-encoded lineage-on-selection highlight (arbitrary depth in `uRegionLens.g`)
 //   - uniform-driven thin gold L3 hex outline around a selected fiber (`uSelectedHex`)
 
 import * as THREE from 'three'
-import { K, TIER0, TIER2 } from './camera.js'
+import { TIER0, TIER2 } from './camera.js'
 import {
   COVER_MAX_BORDER_DIST,
   COVER_REGION_TEX_WIDTH,
@@ -18,7 +19,7 @@ import {
 } from './coverMap.js'
 import { SEA_Y } from './geomorphology.js'
 import { RADIUS } from './layout.js'
-import { REGION_UPP } from './lod.js'
+import { REGION_UPP, terrainLodMorph } from './lod.js'
 import type { LensState, PickOwner, TileOwner } from './types.js'
 
 export const COUNTRY_BORDER = { color: '#4a3624', night: '#d9c69c' } as const
@@ -30,7 +31,90 @@ const L3_RADIUS = RADIUS * 0.5
 const L3_APOTHEM = Math.sqrt(3) * 0.5 * L3_RADIUS
 const L3_HALF_SIDE = 0.5 * L3_RADIUS
 
-export const MAX_LINEAGE_ANCESTORS = 8
+/**
+ * Resolve sub-texel region id from a 2x2 cover-map neighborhood by picking the
+ * candidate id with the highest bilinearly weighted signed border score.
+ * Matches `coverPickBest` in the cover fragment shader identically.
+ */
+export function selectCoverRegion(
+  id00: number,
+  id10: number,
+  id01: number,
+  id11: number,
+  b00: number,
+  b10: number,
+  b01: number,
+  b11: number,
+  tfx: number,
+  tfy: number,
+): number {
+  if (id00 === id10 && id00 === id01 && id00 === id11) return id00
+  const w00 = (1 - tfx) * (1 - tfy) * b00
+  const w10 = tfx * (1 - tfy) * b10
+  const w01 = (1 - tfx) * tfy * b01
+  const w11 = tfx * tfy * b11
+  const sc00 = w00 + (id10 === id00 ? w10 : 0) + (id01 === id00 ? w01 : 0) + (id11 === id00 ? w11 : 0)
+  const sc10 = (id00 === id10 ? w00 : 0) + w10 + (id01 === id10 ? w01 : 0) + (id11 === id10 ? w11 : 0)
+  const sc01 = (id00 === id01 ? w00 : 0) + (id10 === id01 ? w10 : 0) + w01 + (id11 === id01 ? w11 : 0)
+  const sc11 = (id00 === id11 ? w00 : 0) + (id10 === id11 ? w10 : 0) + (id01 === id11 ? w01 : 0) + w11
+  let bestId = id00
+  let bestSc = sc00
+  if (sc10 > bestSc) {
+    bestSc = sc10
+    bestId = id10
+  }
+  if (sc01 > bestSc) {
+    bestSc = sc01
+    bestId = id01
+  }
+  if (sc11 > bestSc) bestId = id11
+  return bestId
+}
+
+/**
+ * Evaluate the cover shader's stroke alpha from a 2x2 signed-distance cell and
+ * screen-space world-XZ derivatives (`dXzDx`, `dXzDy` per framebuffer pixel).
+ * Matches `coverStroke` in the cover fragment shader identically.
+ */
+export function evaluateCoverStroke(
+  s00: boolean,
+  s10: boolean,
+  s01: boolean,
+  s11: boolean,
+  b00: number,
+  b10: number,
+  b01: number,
+  b11: number,
+  tfx: number,
+  tfy: number,
+  texelSize: number,
+  widthCssPx: number,
+  dpr: number,
+  dXzDx: readonly [number, number],
+  dXzDy: readonly [number, number],
+): { distCssPx: number; alpha: number } {
+  if (s00 === s10 && s00 === s01 && s00 === s11) return { distCssPx: Infinity, alpha: 0 }
+  const sd00 = s00 ? b00 : -b00
+  const sd10 = s10 ? b10 : -b10
+  const sd01 = s01 ? b01 : -b01
+  const sd11 = s11 ? b11 : -b11
+  const sd = (sd00 + (sd10 - sd00) * tfx) * (1 - tfy) + (sd01 + (sd11 - sd01) * tfx) * tfy
+  const gx = ((sd10 - sd00) * (1 - tfy) + (sd11 - sd01) * tfy) / texelSize
+  const gz = ((sd01 - sd00) * (1 - tfx) + (sd11 - sd10) * tfx) / texelSize
+  const dpx = gx * dXzDx[0] + gz * dXzDx[1]
+  const dpy = gx * dXzDy[0] + gz * dXzDy[1]
+  const sdPerCssPx = Math.hypot(dpx, dpy) * dpr
+  const distCssPx = Math.abs(sd) / Math.max(sdPerCssPx, 1e-5)
+  const gradLen = Math.max(Math.hypot(gx, gz), 1e-5)
+  const worldPerCssPx = Math.max(sdPerCssPx / gradLen, 1e-4)
+  const maxHalfPx = (0.92 * texelSize) / worldPerCssPx
+  const halfW = Math.min(widthCssPx * 0.5, maxHalfPx)
+  const aa = 0.55 / dpr
+  const e0 = Math.max(0, halfW - aa)
+  const e1 = halfW + aa
+  const t = Math.max(0, Math.min(1, (distCssPx - e0) / Math.max(e1 - e0, 1e-6)))
+  return { distCssPx, alpha: 1 - t * t * (3 - 2 * t) }
+}
 
 /** A country border's width in CSS px: 1.0 at continent zoom, thickening gently as the land comes closer. */
 export function countryBorderWidth(upp: number): number {
@@ -91,12 +175,11 @@ export function attachCoverShader(mat: THREE.MeshStandardMaterial, cover: CoverM
   const regionById = new Map<string, CoverRegionEntry>()
   for (const r of cover.regions) regionById.set(r.id, r)
 
-  const lineageArr = Array.from({ length: MAX_LINEAGE_ANCESTORS }, () => new THREE.Vector2(0, 0))
-
   let curUpp = 0.09
   let curDpr = 1.0
   let curNight = false
   let curLens: LensState | null = null
+  let prevLineageCount = 0
 
   const uniforms = {
     uCoverMap: { value: coverTex },
@@ -111,6 +194,7 @@ export function attachCoverShader(mat: THREE.MeshStandardMaterial, cover: CoverM
     uRegionRows: { value: cover.regionRows },
     uNight: { value: 0.0 },
     uUpp: { value: curUpp },
+    uLodMorph: { value: terrainLodMorph(curUpp) },
     uLensActive: { value: 0.0 },
     uLensDimMul: { value: 0.26 },
     uLensSharedColor: { value: new THREE.Color('#4aa3a0') },
@@ -126,7 +210,6 @@ export function attachCoverShader(mat: THREE.MeshStandardMaterial, cover: CoverM
     uEstateOpacity: { value: 0.0 },
     uDpr: { value: curDpr },
     uLineageCount: { value: 0 },
-    uLineageAnc: { value: lineageArr },
     uLineageCol0: { value: new THREE.Color('#ffd369') },
     uLineageCol1: { value: new THREE.Color('#e8b85a') },
     uLineageCol2: { value: new THREE.Color('#d4a64e') },
@@ -139,6 +222,7 @@ export function attachCoverShader(mat: THREE.MeshStandardMaterial, cover: CoverM
     const lens = curLens
     const night = curNight
     uniforms.uUpp.value = upp
+    uniforms.uLodMorph.value = terrainLodMorph(upp)
     uniforms.uCountryWidth.value = countryBorderWidth(upp)
     uniforms.uCountyWidth.value = countyBorderWidth(upp)
     uniforms.uCountryOpacity.value = upp <= TIER0 ? (lens ? 0.12 : night ? 0.82 : 0.88) : 0.0
@@ -205,11 +289,19 @@ export function attachCoverShader(mat: THREE.MeshStandardMaterial, cover: CoverM
   }
 
   function setLineage(ancestors: ReadonlyArray<{ pre: number; post: number }>): void {
-    const n = Math.min(MAX_LINEAGE_ANCESTORS, ancestors.length)
+    const n = Math.min(255, ancestors.length)
     uniforms.uLineageCount.value = n
-    for (let i = 0; i < n; i++) {
-      lineageArr[i].set(ancestors[i].pre, ancestors[i].post)
+    if (n === 0 && prevLineageCount === 0) return
+    prevLineageCount = n
+    // Encode ancestor rank (1 = outermost, n = innermost, 0 = outside) in `uRegionLens.g` for arbitrary tree depth.
+    for (let p = 0; p <= cover.regionCount; p++) lensData[p * 4 + 1] = 0
+    for (let i = n - 1; i >= 0; i--) {
+      const rank = n - i
+      const lo = Math.max(1, ancestors[i].pre)
+      const hi = Math.min(cover.regionCount, ancestors[i].post)
+      for (let p = lo; p <= hi; p++) lensData[p * 4 + 1] = rank
     }
+    lensTex.needsUpdate = true
   }
 
   function setSelectedHex(center: { x: number; z: number } | null): void {
@@ -217,7 +309,7 @@ export function attachCoverShader(mat: THREE.MeshStandardMaterial, cover: CoverM
     else uniforms.uSelectedHex.value.set(0, 0, 0.0)
   }
 
-  mat.customProgramCacheKey = () => 'terrain-cover-v3'
+  mat.customProgramCacheKey = () => 'terrain-cover-v4'
   mat.onBeforeCompile = shader => {
     Object.assign(shader.uniforms, uniforms)
 
@@ -226,8 +318,15 @@ export function attachCoverShader(mat: THREE.MeshStandardMaterial, cover: CoverM
         '#include <common>',
         `#include <common>
 attribute vec3 aNightColor;
+attribute float aFarY;
+uniform float uLodMorph;
 varying vec3 vTerrainWorldPos;
 varying vec3 vNightColor;`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+transformed.y = mix(transformed.y, aFarY, uLodMorph);`,
       )
       .replace(
         '#include <project_vertex>',
@@ -267,7 +366,6 @@ uniform float uEstateWidth;
 uniform float uEstateOpacity;
 uniform float uDpr;
 uniform int uLineageCount;
-uniform vec2 uLineageAnc[${MAX_LINEAGE_ANCESTORS}];
 uniform vec3 uLineageCol0;
 uniform vec3 uLineageCol1;
 uniform vec3 uLineageCol2;
@@ -284,6 +382,28 @@ vec2 coverRegUv(float pre) {
 
 float coverDecode16(float lo, float hi) {
   return floor(lo * 255.0 + 0.5) + floor(hi * 255.0 + 0.5) * 256.0;
+}
+
+// Resolve sub-texel region id across 2..4 distinct corner ids via bilinearly weighted signed border score.
+float coverPickBest(
+  float id00, float id10, float id01, float id11,
+  float b00, float b10, float b01, float b11, vec2 tf
+) {
+  if (id00 == id10 && id00 == id01 && id00 == id11) return id00;
+  float w00 = (1.0 - tf.x) * (1.0 - tf.y) * b00;
+  float w10 = tf.x * (1.0 - tf.y) * b10;
+  float w01 = (1.0 - tf.x) * tf.y * b01;
+  float w11 = tf.x * tf.y * b11;
+  float sc00 = w00 + (id10 == id00 ? w10 : 0.0) + (id01 == id00 ? w01 : 0.0) + (id11 == id00 ? w11 : 0.0);
+  float sc10 = (id00 == id10 ? w00 : 0.0) + w10 + (id01 == id10 ? w01 : 0.0) + (id11 == id10 ? w11 : 0.0);
+  float sc01 = (id00 == id01 ? w00 : 0.0) + (id10 == id01 ? w10 : 0.0) + w01 + (id11 == id01 ? w11 : 0.0);
+  float sc11 = (id00 == id11 ? w00 : 0.0) + (id10 == id11 ? w10 : 0.0) + (id01 == id11 ? w01 : 0.0) + w11;
+  float bestId = id00;
+  float bestSc = sc00;
+  if (sc10 > bestSc) { bestSc = sc10; bestId = id10; }
+  if (sc01 > bestSc) { bestSc = sc01; bestId = id01; }
+  if (sc11 > bestSc) { bestId = id11; }
+  return bestId;
 }
 
 vec3 coverRgb2Hsl(vec3 c) {
@@ -322,11 +442,12 @@ vec3 coverHsl2Rgb(vec3 hsl) {
   );
 }
 
-// Analytical sub-texel anti-aliased stroke along the zero-crossing of bilinearly interpolated signed border distance.
+// Analytical sub-texel anti-aliased stroke along the zero-crossing of bilinearly interpolated signed border distance,
+// converted to CSS pixels using surface screen-space XZ derivatives so widths stay uniform on slopes.
 float coverStroke(
   bool s00, bool s10, bool s01, bool s11,
   float b00, float b10, float b01, float b11,
-  vec2 tf, float widthCssPx
+  vec2 tf, float widthCssPx, vec2 dXzDx, vec2 dXzDy
 ) {
   if (s00 == s10 && s00 == s01 && s00 == s11) return 0.0;
   float sd00 = s00 ? b00 : -b00;
@@ -334,15 +455,33 @@ float coverStroke(
   float sd01 = s01 ? b01 : -b01;
   float sd11 = s11 ? b11 : -b11;
   float sd = mix(mix(sd00, sd10, tf.x), mix(sd01, sd11, tf.x), tf.y);
-  float dSdDx = mix(sd10 - sd00, sd11 - sd01, tf.y) / uCoverTexelSize;
-  float dSdDz = mix(sd01 - sd00, sd11 - sd10, tf.x) / uCoverTexelSize;
-  float sdPerCssPx = length(vec2(dSdDx * uUpp, dSdDz * uUpp * ${K.toFixed(4)}));
+  vec2 gradSd = vec2(
+    mix(sd10 - sd00, sd11 - sd01, tf.y),
+    mix(sd01 - sd00, sd11 - sd10, tf.x)
+  ) / uCoverTexelSize;
+  float sdPerCssPx = length(vec2(dot(gradSd, dXzDx), dot(gradSd, dXzDy))) * uDpr;
   float distCssPx = abs(sd) / max(sdPerCssPx, 1e-5);
-  // Clamp half-width inside the 2x2 texel cell footprint so strokes never clip at cell edges at far zoom.
-  float maxHalfPx = 0.46 * uCoverTexelSize / max(uUpp, 1e-4);
+  // Clamp half-width inside the 1-texel neighborhood (matching the minB fallback reach) so strokes never clip on slopes or at far zoom.
+  float gradLen = max(length(gradSd), 1e-5);
+  float worldPerCssPx = max(sdPerCssPx / gradLen, 1e-4);
+  float maxHalfPx = 0.92 * uCoverTexelSize / worldPerCssPx;
   float halfW = min(widthCssPx * 0.5, maxHalfPx);
   float aa = 0.55 / uDpr;
   return 1.0 - smoothstep(max(0.0, halfW - aa), halfW + aa, distCssPx);
+}
+
+vec3 coverBlendLineage(
+  vec3 rgb, float thr, float linCountF,
+  float rk00, float rk10, float rk01, float rk11,
+  float b00, float b10, float b01, float b11,
+  vec2 tf, vec2 dXzDx, vec2 dXzDy
+) {
+  float idx = linCountF - thr;
+  float lw = idx < 0.5 ? 2.6 : (idx < 1.5 ? 1.9 : 1.4);
+  float lo = idx < 0.5 ? 0.95 : (idx < 1.5 ? 0.65 : 0.42);
+  vec3 lc = idx < 0.5 ? uLineageCol0 : (idx < 1.5 ? uLineageCol1 : uLineageCol2);
+  float la = coverStroke(rk00 >= thr, rk10 >= thr, rk01 >= thr, rk11 >= thr, b00, b10, b01, b11, tf, lw, dXzDx, dXzDy);
+  return la > 0.001 ? mix(rgb, lc, la * lo) : rgb;
 }
 
 // Exact signed distance to a pointy-top L3 hexagon centred at (0, 0).
@@ -383,18 +522,7 @@ if (coverInBounds) {
   coverB01 = s01.b * ${COVER_MAX_BORDER_DIST.toFixed(4)};
   coverB11 = s11.b * ${COVER_MAX_BORDER_DIST.toFixed(4)};
 
-  // Sub-texel region id matching the exact border zero-crossing so country tint never staircases.
-  float nearId = coverTf.x < 0.5 ? (coverTf.y < 0.5 ? coverId00 : coverId01) : (coverTf.y < 0.5 ? coverId10 : coverId11);
-  coverExactId = nearId;
-  if (coverId00 != nearId || coverId10 != nearId || coverId01 != nearId || coverId11 != nearId) {
-    float otherId = coverId00 != nearId ? coverId00 : (coverId10 != nearId ? coverId10 : (coverId01 != nearId ? coverId01 : coverId11));
-    float sdNear = mix(
-      mix(coverId00 == nearId ? coverB00 : -coverB00, coverId10 == nearId ? coverB10 : -coverB10, coverTf.x),
-      mix(coverId01 == nearId ? coverB01 : -coverB01, coverId11 == nearId ? coverB11 : -coverB11, coverTf.x),
-      coverTf.y
-    );
-    coverExactId = sdNear >= 0.0 ? nearId : otherId;
-  }
+  coverExactId = coverPickBest(coverId00, coverId10, coverId01, coverId11, coverB00, coverB10, coverB01, coverB11, coverTf);
 
   // Country HSL tint on land above sea level.
   if (coverExactId > 0.5 && vTerrainWorldPos.y > ${(SEA_Y + 0.01).toFixed(4)}) {
@@ -444,7 +572,9 @@ if (tFaceLen > 1e-7) {
       )
       .replace(
         '#include <tonemapping_fragment>',
-        `if (coverInBounds && vTerrainWorldPos.y > ${(SEA_Y + 0.005).toFixed(4)}) {
+        `vec2 coverDxzDx = dFdx(vTerrainWorldPos.xz);
+vec2 coverDxzDy = dFdy(vTerrainWorldPos.xz);
+if (coverInBounds && vTerrainWorldPos.y > ${(SEA_Y + 0.005).toFixed(4)}) {
   bool anyDiff = coverId00 != coverId10 || coverId00 != coverId01 || coverId00 != coverId11;
   float minB = min(min(coverB00, coverB10), min(coverB01, coverB11));
   if (anyDiff) {
@@ -468,19 +598,19 @@ if (tFaceLen > 1e-7) {
       float k01 = coverDecode16(p01.b, p01.a);
       float k11 = coverDecode16(p11.b, p11.a);
 
-      float refL = coverTf.x < 0.5 ? (coverTf.y < 0.5 ? l00 : l01) : (coverTf.y < 0.5 ? l10 : l11);
-      float refK = coverTf.x < 0.5 ? (coverTf.y < 0.5 ? k00 : k01) : (coverTf.y < 0.5 ? k10 : k11);
-      float refC = coverTf.x < 0.5 ? (coverTf.y < 0.5 ? c00 : c01) : (coverTf.y < 0.5 ? c10 : c11);
+      float refL = coverPickBest(l00, l10, l01, l11, coverB00, coverB10, coverB01, coverB11, coverTf);
+      float refK = coverPickBest(k00, k10, k01, k11, coverB00, coverB10, coverB01, coverB11, coverTf);
+      float refC = coverPickBest(c00, c10, c01, c11, coverB00, coverB10, coverB01, coverB11, coverTf);
 
       float ca = 0.0, ka = 0.0, ea = 0.0;
       if (uCountryOpacity > 0.001 && (c00 != c10 || c00 != c01 || c00 != c11)) {
-        ca = coverStroke(c00 == refC, c10 == refC, c01 == refC, c11 == refC, coverB00, coverB10, coverB01, coverB11, coverTf, uCountryWidth);
+        ca = coverStroke(c00 == refC, c10 == refC, c01 == refC, c11 == refC, coverB00, coverB10, coverB01, coverB11, coverTf, uCountryWidth, coverDxzDx, coverDxzDy);
       }
       if (uCountyOpacity > 0.001 && (k00 != k10 || k00 != k01 || k00 != k11)) {
-        ka = coverStroke(k00 == refK, k10 == refK, k01 == refK, k11 == refK, coverB00, coverB10, coverB01, coverB11, coverTf, uCountyWidth) * (1.0 - ca);
+        ka = coverStroke(k00 == refK, k10 == refK, k01 == refK, k11 == refK, coverB00, coverB10, coverB01, coverB11, coverTf, uCountyWidth, coverDxzDx, coverDxzDy) * (1.0 - ca);
       }
       if (uEstateOpacity > 0.001) {
-        ea = coverStroke(l00 == refL, l10 == refL, l01 == refL, l11 == refL, coverB00, coverB10, coverB01, coverB11, coverTf, uEstateWidth) * (1.0 - max(ca, ka));
+        ea = coverStroke(l00 == refL, l10 == refL, l01 == refL, l11 == refL, coverB00, coverB10, coverB01, coverB11, coverTf, uEstateWidth, coverDxzDx, coverDxzDy) * (1.0 - max(ca, ka));
       }
       if (ea > 0.001) gl_FragColor.rgb = mix(gl_FragColor.rgb, uEstateColor, ea * uEstateOpacity);
       if (ka > 0.001) gl_FragColor.rgb = mix(gl_FragColor.rgb, uCountyColor, ka * uCountyOpacity);
@@ -489,31 +619,37 @@ if (tFaceLen > 1e-7) {
 
     // Lineage-on-selection highlight (outer to inner so innermost gold dominates; includes coastal edges).
     if (uLineageCount > 0) {
-      for (int idx = ${MAX_LINEAGE_ANCESTORS - 1}; idx >= 0; idx--) {
-        if (idx >= uLineageCount) continue;
-        vec2 anc = uLineageAnc[idx];
-        bool i00 = coverId00 >= anc.x && coverId00 <= anc.y;
-        bool i10 = coverId10 >= anc.x && coverId10 <= anc.y;
-        bool i01 = coverId01 >= anc.x && coverId01 <= anc.y;
-        bool i11 = coverId11 >= anc.x && coverId11 <= anc.y;
-        float lw = idx == 0 ? 2.6 : (idx == 1 ? 1.9 : 1.4);
-        float lo = idx == 0 ? 0.95 : (idx == 1 ? 0.65 : 0.42);
-        vec3 lc = idx == 0 ? uLineageCol0 : (idx == 1 ? uLineageCol1 : uLineageCol2);
-        float la = coverStroke(i00, i10, i01, i11, coverB00, coverB10, coverB01, coverB11, coverTf, lw);
-        if (la > 0.001) gl_FragColor.rgb = mix(gl_FragColor.rgb, lc, la * lo);
+      float rk00 = floor(texture2D(uRegionLens, coverRegUv(coverId00)).g * 255.0 + 0.5);
+      float rk10 = floor(texture2D(uRegionLens, coverRegUv(coverId10)).g * 255.0 + 0.5);
+      float rk01 = floor(texture2D(uRegionLens, coverRegUv(coverId01)).g * 255.0 + 0.5);
+      float rk11 = floor(texture2D(uRegionLens, coverRegUv(coverId11)).g * 255.0 + 0.5);
+      if (rk00 != rk10 || rk00 != rk01 || rk00 != rk11) {
+        float s0 = min(rk00, rk10), s1 = max(rk00, rk10);
+        float s2 = min(rk01, rk11), s3 = max(rk01, rk11);
+        float t0 = min(s0, s2), t2 = max(s0, s2);
+        float t1 = min(s1, s3), t3 = max(s1, s3);
+        float m1 = min(t1, t2), m2 = max(t1, t2);
+        float linCountF = float(uLineageCount);
+        if (m1 > t0) gl_FragColor.rgb = coverBlendLineage(gl_FragColor.rgb, m1, linCountF, rk00, rk10, rk01, rk11, coverB00, coverB10, coverB01, coverB11, coverTf, coverDxzDx, coverDxzDy);
+        if (m2 > m1) gl_FragColor.rgb = coverBlendLineage(gl_FragColor.rgb, m2, linCountF, rk00, rk10, rk01, rk11, coverB00, coverB10, coverB01, coverB11, coverTf, coverDxzDx, coverDxzDy);
+        if (t3 > m2) gl_FragColor.rgb = coverBlendLineage(gl_FragColor.rgb, t3, linCountF, rk00, rk10, rk01, rk11, coverB00, coverB10, coverB01, coverB11, coverTf, coverDxzDx, coverDxzDy);
       }
     }
-  } else if (minB < 0.24) {
+  } else if (minB < 0.96 * uCoverTexelSize) {
     // Border passes close to a texel center so all 4 corners lie on one side; step 1 texel downhill in B to find the neighbor region.
     float dB = mix(mix(coverB00, coverB10, coverTf.x), mix(coverB01, coverB11, coverTf.x), coverTf.y);
-    float dBdx = mix(coverB10 - coverB00, coverB11 - coverB01, coverTf.y) / uCoverTexelSize;
-    float dBdz = mix(coverB01 - coverB00, coverB11 - coverB10, coverTf.x) / uCoverTexelSize;
-    float bPerCssPx = length(vec2(dBdx * uUpp, dBdz * uUpp * ${K.toFixed(4)}));
-    float distCssPx = dB / max(bPerCssPx, uUpp);
+    vec2 grad = vec2(
+      mix(coverB10 - coverB00, coverB11 - coverB01, coverTf.y),
+      mix(coverB01 - coverB00, coverB11 - coverB10, coverTf.x)
+    ) / uCoverTexelSize;
+    float gLen = length(grad);
+    vec2 stepDir = gLen > 1e-4 ? -(grad / gLen) : vec2(0.0);
+    float bPerCssPx = length(vec2(dot(grad, coverDxzDx), dot(grad, coverDxzDy))) * uDpr;
+    float unitPerCssPx = gLen > 1e-4
+      ? bPerCssPx / gLen
+      : max(length(coverDxzDx), length(coverDxzDy)) * uDpr;
+    float distCssPx = dB / max(max(bPerCssPx, unitPerCssPx), 1e-5);
     if (distCssPx < 3.0) {
-      vec2 grad = vec2(dBdx, dBdz);
-      float gLen = length(grad);
-      vec2 stepDir = gLen > 1e-4 ? -(grad / gLen) : vec2(0.0);
       vec2 probeW = vTerrainWorldPos.xz + stepDir * (dB + uCoverTexelSize * 0.55);
       vec2 probeUv = clamp((probeW - uCoverOrigin) / uCoverTexelSize * uCoverInvSize, vec2(0.0), vec2(1.0));
       vec4 sAcross = texture2D(uCoverMap, probeUv);
@@ -541,15 +677,13 @@ if (tFaceLen > 1e-7) {
           }
         }
         if (uLineageCount > 0) {
-          for (int idx = ${MAX_LINEAGE_ANCESTORS - 1}; idx >= 0; idx--) {
-            if (idx >= uLineageCount) continue;
-            vec2 anc = uLineageAnc[idx];
-            bool inMy = myId >= anc.x && myId <= anc.y;
-            bool inAc = acrossId >= anc.x && acrossId <= anc.y;
-            if (inMy == inAc) continue;
-            float lw = idx == 0 ? 2.6 : (idx == 1 ? 1.9 : 1.4);
-            float lo = idx == 0 ? 0.95 : (idx == 1 ? 0.65 : 0.42);
-            vec3 lc = idx == 0 ? uLineageCol0 : (idx == 1 ? uLineageCol1 : uLineageCol2);
+          float rkMy = floor(texture2D(uRegionLens, coverRegUv(myId)).g * 255.0 + 0.5);
+          float rkAc = floor(texture2D(uRegionLens, coverRegUv(acrossId)).g * 255.0 + 0.5);
+          if (rkMy != rkAc) {
+            float idx = float(uLineageCount) - max(rkMy, rkAc);
+            float lw = idx < 0.5 ? 2.6 : (idx < 1.5 ? 1.9 : 1.4);
+            float lo = idx < 0.5 ? 0.95 : (idx < 1.5 ? 0.65 : 0.42);
+            vec3 lc = idx < 0.5 ? uLineageCol0 : (idx < 1.5 ? uLineageCol1 : uLineageCol2);
             float halfW = lw * 0.5;
             float aa = 0.55 / uDpr;
             float la = 1.0 - smoothstep(max(0.0, halfW - aa), halfW + aa, distCssPx);

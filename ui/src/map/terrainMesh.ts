@@ -139,9 +139,14 @@ export interface TerrainArraysOptions {
   contMap: ReadonlyMap<string, PlacedContinent>
 }
 
+/** Maximum vertical height error (world units) allowed in a coarsened far-mesh super-cell (< 1 CSS px at upp = 0.05). */
+export const FAR_TERRAIN_MAX_ERR = 0.06
+
 /** The indexed, land-only, chunked terrain, shoal and lake meshes as transferable arrays. */
 export interface TerrainArrays {
   positions: Float32Array
+  /** Per-vertex target Y on the far terrain surface for continuous geomorph across `FAR_TERRAIN_UPP`. */
+  farY: Float32Array
   normals: Float32Array
   uvs: Float32Array
   /** Near (full-resolution) land-only triangle indices packed contiguously by 24-unit chunk. */
@@ -256,33 +261,340 @@ function pushUpTri(
   else out.push(a, c, b)
 }
 
-/** Emit 2x-decimated coarse quads over a patch's `(nx, nz)` jittered grid wherever `keepQuad(i0, i1, j0, j1)` holds. */
-function collectFarPatchTris(
+function evalTriH(
+  vx: Float64Array,
+  vz: Float64Array,
+  h: Float32Array,
+  a: number,
+  b: number,
+  c: number,
+  px: number,
+  pz: number,
+): { y: number; minW: number } | null {
+  const x0 = vx[a]
+  const z0 = vz[a]
+  const x1 = vx[b]
+  const z1 = vz[b]
+  const x2 = vx[c]
+  const z2 = vz[c]
+  const den = (z1 - z2) * (x0 - x2) + (x2 - x1) * (z0 - z2)
+  if (Math.abs(den) < 1e-12) return null
+  const w0 = ((z1 - z2) * (px - x2) + (x2 - x1) * (pz - z2)) / den
+  const w1 = ((z2 - z0) * (px - x2) + (x0 - x2) * (pz - z2)) / den
+  const w2 = 1 - w0 - w1
+  return { y: w0 * h[a] + w1 * h[b] + w2 * h[c], minW: Math.min(w0, w1, w2) }
+}
+
+/** Emit one half `(a, b, c)` of a 2x2 super-cell, subdividing outer edges `(a, b)` / `(b, c)` where a neighbor is refined. */
+function emitConformingHalf(
+  out: number[],
+  vx: Float64Array,
+  vz: Float64Array,
+  a: number,
+  b: number,
+  c: number,
+  midAB: number,
+  midBC: number,
+): void {
+  if (midAB < 0 && midBC < 0) {
+    pushUpTri(out, vx, vz, a, b, c)
+  } else if (midAB >= 0 && midBC < 0) {
+    pushUpTri(out, vx, vz, a, midAB, c)
+    pushUpTri(out, vx, vz, midAB, b, c)
+  } else if (midAB < 0 && midBC >= 0) {
+    pushUpTri(out, vx, vz, a, b, midBC)
+    pushUpTri(out, vx, vz, a, midBC, c)
+  } else {
+    pushUpTri(out, vx, vz, midAB, b, midBC)
+    const d0 = (vx[c] - vx[midAB]) ** 2 + (vz[c] - vz[midAB]) ** 2
+    const d1 = (vx[midBC] - vx[a]) ** 2 + (vz[midBC] - vz[a]) ** 2
+    if (d0 <= d1) {
+      pushUpTri(out, vx, vz, a, midAB, c)
+      pushUpTri(out, vx, vz, midAB, midBC, c)
+    } else {
+      pushUpTri(out, vx, vz, a, midAB, midBC)
+      pushUpTri(out, vx, vz, a, midBC, c)
+    }
+  }
+}
+
+/** Emit a 1x1 fine quad split along its shorter XZ diagonal. */
+function emitFineQuad(
+  out: number[],
+  vx: Float64Array,
+  vz: Float64Array,
+  q00: number,
+  q10: number,
+  q01: number,
+  q11: number,
+): void {
+  const d0 = (vx[q11] - vx[q00]) ** 2 + (vz[q11] - vz[q00]) ** 2
+  const d1 = (vx[q01] - vx[q10]) ** 2 + (vz[q01] - vz[q10]) ** 2
+  if (d0 <= d1) {
+    pushUpTri(out, vx, vz, q00, q01, q11)
+    pushUpTri(out, vx, vz, q00, q11, q10)
+  } else {
+    pushUpTri(out, vx, vz, q00, q01, q10)
+    pushUpTri(out, vx, vz, q10, q01, q11)
+  }
+}
+
+/**
+ * Emit a conforming adaptive far terrain mesh over a patch's `(nx, nz)` grid.
+ * Retains full resolution on every coastal super-cell and every interior cell
+ * whose coarse surface exceeds `FAR_TERRAIN_MAX_ERR` or submerges land, stitches
+ * refined-to-coarse boundaries with conforming edges, and returns per-vertex
+ * `farY` heights so the near mesh geomorphs continuously out of the far surface.
+ */
+function collectAdaptiveFarTerrain(
   nx: number,
   nz: number,
   vx: Float64Array,
   vz: Float64Array,
-  keepQuad: (i0: number, i1: number, j0: number, j1: number) => boolean,
-): number[] {
-  const out: number[] = []
-  for (let j0 = 0; j0 < nz - 1; j0 += 2) {
+  h: Float32Array,
+  land: Uint8Array,
+): { tris: number[]; farY: Float32Array } {
+  const cols = Math.ceil((nx - 1) / 2)
+  const rows = Math.ceil((nz - 1) / 2)
+  const active = new Uint8Array(cols * rows)
+  const split = new Uint8Array(cols * rows)
+
+  for (let cj = 0; cj < rows; cj++) {
+    const j0 = cj * 2
     const j1 = Math.min(j0 + 2, nz - 1)
-    for (let i0 = 0; i0 < nx - 1; i0 += 2) {
+    for (let ci = 0; ci < cols; ci++) {
+      const i0 = ci * 2
       const i1 = Math.min(i0 + 2, nx - 1)
-      if (!keepQuad(i0, i1, j0, j1)) continue
+      let anyLand = false
+      let anySea = false
+      for (let j = j0; j <= j1; j++) {
+        for (let i = i0; i <= i1; i++) {
+          if (land[j * nx + i] === 1) anyLand = true
+          else anySea = true
+        }
+      }
+      if (!anyLand) continue
+      const idx = cj * cols + ci
+      active[idx] = 1
+      if (anySea) {
+        split[idx] = 1
+        continue
+      }
       const p00 = j0 * nx + i0
       const p10 = j0 * nx + i1
       const p01 = j1 * nx + i0
       const p11 = j1 * nx + i1
-      // Split along the shorter XZ diagonal to keep coarse triangles well-shaped.
       const d0 = (vx[p11] - vx[p00]) ** 2 + (vz[p11] - vz[p00]) ** 2
       const d1 = (vx[p01] - vx[p10]) ** 2 + (vz[p01] - vz[p10]) ** 2
-      if (d0 <= d1) {
-        pushUpTri(out, vx, vz, p00, p01, p11)
-        pushUpTri(out, vx, vz, p00, p11, p10)
+      const tA: [number, number, number] = d0 <= d1 ? [p00, p01, p11] : [p00, p01, p10]
+      const tB: [number, number, number] = d0 <= d1 ? [p00, p11, p10] : [p10, p01, p11]
+      for (let j = j0; j <= j1; j++) {
+        for (let i = i0; i <= i1; i++) {
+          if ((i === i0 || i === i1) && (j === j0 || j === j1)) continue
+          const u = j * nx + i
+          const rA = evalTriH(vx, vz, h, tA[0], tA[1], tA[2], vx[u], vz[u])
+          const rB = evalTriH(vx, vz, h, tB[0], tB[1], tB[2], vx[u], vz[u])
+          const best = !rA ? rB : !rB ? rA : rA.minW >= rB.minW ? rA : rB
+          const ih = best ? best.y : h[u]
+          if (Math.abs(h[u] - ih) > FAR_TERRAIN_MAX_ERR || ih <= SEA_Y) {
+            split[idx] = 1
+            break
+          }
+        }
+        if (split[idx]) break
+      }
+    }
+  }
+
+  const cellStart = new Int32Array(cols * rows)
+  const cellEnd = new Int32Array(cols * rows)
+  let out: number[] = []
+  let farY = new Float32Array(h)
+
+  // Emit conforming triangles and verify every omitted vertex meets FAR_TERRAIN_MAX_ERR (re-splitting the rare transition cell whose edge split shifts center height past the bound).
+  for (let pass = 0; pass < 3; pass++) {
+    out = []
+    for (let cj = 0; cj < rows; cj++) {
+      const j0 = cj * 2
+      const j1 = Math.min(j0 + 2, nz - 1)
+      for (let ci = 0; ci < cols; ci++) {
+        const idx = cj * cols + ci
+        cellStart[idx] = out.length
+        if (!active[idx]) {
+          cellEnd[idx] = out.length
+          continue
+        }
+        const i0 = ci * 2
+        const i1 = Math.min(i0 + 2, nx - 1)
+        if (split[idx]) {
+          for (let j = j0; j < j1; j++) {
+            for (let i = i0; i < i1; i++) {
+              const q00 = j * nx + i
+              const q10 = q00 + 1
+              const q01 = q00 + nx
+              const q11 = q01 + 1
+              if (land[q00] === 1 || land[q10] === 1 || land[q01] === 1 || land[q11] === 1) {
+                emitFineQuad(out, vx, vz, q00, q10, q01, q11)
+              }
+            }
+          }
+        } else {
+          const p00 = j0 * nx + i0
+          const p10 = j0 * nx + i1
+          const p01 = j1 * nx + i0
+          const p11 = j1 * nx + i1
+          const midT = cj > 0 && split[(cj - 1) * cols + ci] === 1 && i1 - i0 === 2 ? j0 * nx + i0 + 1 : -1
+          const midB = cj + 1 < rows && split[(cj + 1) * cols + ci] === 1 && i1 - i0 === 2 ? j1 * nx + i0 + 1 : -1
+          const midL = ci > 0 && split[cj * cols + ci - 1] === 1 && j1 - j0 === 2 ? (j0 + 1) * nx + i0 : -1
+          const midR = ci + 1 < cols && split[cj * cols + ci + 1] === 1 && j1 - j0 === 2 ? (j0 + 1) * nx + i1 : -1
+          const d0 = (vx[p11] - vx[p00]) ** 2 + (vz[p11] - vz[p00]) ** 2
+          const d1 = (vx[p01] - vx[p10]) ** 2 + (vz[p01] - vz[p10]) ** 2
+          if (d0 <= d1) {
+            emitConformingHalf(out, vx, vz, p00, p01, p11, midL, midB)
+            emitConformingHalf(out, vx, vz, p11, p10, p00, midR, midT)
+          } else {
+            emitConformingHalf(out, vx, vz, p10, p00, p01, midT, midL)
+            emitConformingHalf(out, vx, vz, p01, p11, p10, midB, midR)
+          }
+        }
+        cellEnd[idx] = out.length
+      }
+    }
+
+    const usedInFar = new Uint8Array(nx * nz)
+    for (let k = 0; k < out.length; k++) usedInFar[out[k]] = 1
+
+    farY = new Float32Array(h)
+    const assigned = new Uint8Array(nx * nz)
+    let promoted = false
+    for (let cj = 0; cj < rows; cj++) {
+      const j0 = cj * 2
+      const j1 = Math.min(j0 + 2, nz - 1)
+      for (let ci = 0; ci < cols; ci++) {
+        const idx = cj * cols + ci
+        if (!active[idx] || split[idx]) continue
+        const i0 = ci * 2
+        const i1 = Math.min(i0 + 2, nx - 1)
+        for (let j = j0; j <= j1; j++) {
+          for (let i = i0; i <= i1; i++) {
+            const u = j * nx + i
+            if (usedInFar[u] || assigned[u]) continue
+            assigned[u] = 1
+            let bestW = -Infinity
+            let bestY = h[u]
+            const px = vx[u]
+            const pz = vz[u]
+            for (let nIdx = 0; nIdx < 5; nIdx++) {
+              const nci = nIdx === 0 ? ci : nIdx === 1 ? ci - 1 : nIdx === 2 ? ci + 1 : ci
+              const ncj = nIdx === 0 ? cj : nIdx === 3 ? cj - 1 : nIdx === 4 ? cj + 1 : cj
+              if (nci < 0 || nci >= cols || ncj < 0 || ncj >= rows) continue
+              const c = ncj * cols + nci
+              for (let k = cellStart[c]; k < cellEnd[c]; k += 3) {
+                const r = evalTriH(vx, vz, h, out[k], out[k + 1], out[k + 2], px, pz)
+                if (r && r.minW > bestW) {
+                  bestW = r.minW
+                  bestY = r.y
+                }
+              }
+            }
+            farY[u] = bestY
+            if (Math.abs(h[u] - bestY) > FAR_TERRAIN_MAX_ERR || (land[u] === 1 && bestY <= SEA_Y)) {
+              split[idx] = 1
+              promoted = true
+            }
+          }
+        }
+      }
+    }
+    if (!promoted) break
+  }
+
+  return { tris: out, farY }
+}
+
+/** Emit a conforming adaptive far shoal apron: keeps shoreline super-cells at full resolution and coarsens outer water. */
+function collectAdaptiveFarShoal(
+  nx: number,
+  nz: number,
+  vx: Float64Array,
+  vz: Float64Array,
+  distSea: Float32Array,
+  distInland: Float32Array,
+  h: Float32Array,
+  land: Uint8Array,
+): number[] {
+  const cols = Math.ceil((nx - 1) / 2)
+  const rows = Math.ceil((nz - 1) / 2)
+  const active = new Uint8Array(cols * rows)
+  const split = new Uint8Array(cols * rows)
+
+  for (let cj = 0; cj < rows; cj++) {
+    const j0 = cj * 2
+    const j1 = Math.min(j0 + 2, nz - 1)
+    for (let ci = 0; ci < cols; ci++) {
+      const i0 = ci * 2
+      const i1 = Math.min(i0 + 2, nx - 1)
+      let hasCoast = false
+      let hasLow = false
+      let anyLand = false
+      let anySea = false
+      for (let j = j0; j <= j1; j++) {
+        for (let i = i0; i <= i1; i++) {
+          const u = j * nx + i
+          if (distSea[u] <= 2.3 && (distInland[u] <= 0.65 || h[u] <= SEA_Y + 0.025)) hasCoast = true
+          if (h[u] <= SEA_Y + 0.04) hasLow = true
+          if (land[u] === 1) anyLand = true
+          else anySea = true
+        }
+      }
+      if (!hasCoast || !hasLow) continue
+      const idx = cj * cols + ci
+      active[idx] = 1
+      if (anyLand && anySea) split[idx] = 1
+    }
+  }
+
+  const out: number[] = []
+  for (let cj = 0; cj < rows; cj++) {
+    const j0 = cj * 2
+    const j1 = Math.min(j0 + 2, nz - 1)
+    for (let ci = 0; ci < cols; ci++) {
+      const idx = cj * cols + ci
+      if (!active[idx]) continue
+      const i0 = ci * 2
+      const i1 = Math.min(i0 + 2, nx - 1)
+      if (split[idx]) {
+        for (let j = j0; j < j1; j++) {
+          for (let i = i0; i < i1; i++) {
+            const q00 = j * nx + i
+            const q10 = q00 + 1
+            const q01 = q00 + nx
+            const q11 = q01 + 1
+            const minDs = Math.min(distSea[q00], distSea[q10], distSea[q01], distSea[q11])
+            const minH = Math.min(h[q00], h[q10], h[q01], h[q11])
+            if (minDs <= 2.3 && minH <= SEA_Y + 0.025) {
+              emitFineQuad(out, vx, vz, q00, q10, q01, q11)
+            }
+          }
+        }
       } else {
-        pushUpTri(out, vx, vz, p00, p01, p10)
-        pushUpTri(out, vx, vz, p10, p01, p11)
+        const p00 = j0 * nx + i0
+        const p10 = j0 * nx + i1
+        const p01 = j1 * nx + i0
+        const p11 = j1 * nx + i1
+        const midT = cj > 0 && split[(cj - 1) * cols + ci] === 1 && i1 - i0 === 2 ? j0 * nx + i0 + 1 : -1
+        const midB = cj + 1 < rows && split[(cj + 1) * cols + ci] === 1 && i1 - i0 === 2 ? j1 * nx + i0 + 1 : -1
+        const midL = ci > 0 && split[cj * cols + ci - 1] === 1 && j1 - j0 === 2 ? (j0 + 1) * nx + i0 : -1
+        const midR = ci + 1 < cols && split[cj * cols + ci + 1] === 1 && j1 - j0 === 2 ? (j0 + 1) * nx + i1 : -1
+        const d0 = (vx[p11] - vx[p00]) ** 2 + (vz[p11] - vz[p00]) ** 2
+        const d1 = (vx[p01] - vx[p10]) ** 2 + (vz[p01] - vz[p10]) ** 2
+        if (d0 <= d1) {
+          emitConformingHalf(out, vx, vz, p00, p01, p11, midL, midB)
+          emitConformingHalf(out, vx, vz, p11, p10, p00, midR, midT)
+        } else {
+          emitConformingHalf(out, vx, vz, p10, p00, p01, midT, midL)
+          emitConformingHalf(out, vx, vz, p01, p11, p10, midB, midR)
+        }
       }
     }
   }
@@ -338,9 +650,10 @@ export function terrainArrays(opts: TerrainArraysOptions): TerrainArrays {
     return { idx: -1, biomeIdx }
   }
 
-  // First pass: collect land-only near triangles, 2x-decimated far triangles, shoals, and lakes per patch.
+  // First pass: collect land-only near triangles, conforming adaptive far triangles, shoals, and lakes per patch.
   const patchNearTris: number[][] = []
   const patchFarTris: number[][] = []
+  const patchFarY: Float32Array[] = []
   const patchLandVertMap: Int32Array[] = []
   const patchShoalNearTris: number[][] = []
   const patchShoalFarTris: number[][] = []
@@ -374,27 +687,9 @@ export function terrainArrays(opts: TerrainArraysOptions): TerrainArrays {
       }
     }
 
-    const farTris = collectFarPatchTris(nx, nz, vx, vz, (i0, i1, j0, j1) => {
-      for (let j = j0; j <= j1; j++) {
-        for (let i = i0; i <= i1; i++) {
-          if (land[j * nx + i] === 1) return true
-        }
-      }
-      return false
-    })
+    const { tris: farTris, farY: pFarY } = collectAdaptiveFarTerrain(nx, nz, vx, vz, h, land)
 
-    const shoalFar = collectFarPatchTris(nx, nz, vx, vz, (i0, i1, j0, j1) => {
-      let hasCoast = false
-      let hasLow = false
-      for (let j = j0; j <= j1; j++) {
-        for (let i = i0; i <= i1; i++) {
-          const u = j * nx + i
-          if (distSea[u] <= 2.3 && (distInland[u] <= 0.65 || h[u] <= SEA_Y + 0.025)) hasCoast = true
-          if (h[u] <= SEA_Y + 0.04) hasLow = true
-        }
-      }
-      return hasCoast && hasLow
-    })
+    const shoalFar = collectAdaptiveFarShoal(nx, nz, vx, vz, distSea, distInland, h, land)
 
     // Compact vertex remap for terrain (shared by near and far index buffers).
     const landMap = new Int32Array(V).fill(-1)
@@ -420,6 +715,7 @@ export function terrainArrays(opts: TerrainArraysOptions): TerrainArrays {
 
     patchNearTris.push(nearTris)
     patchFarTris.push(farTris)
+    patchFarY.push(pFarY)
     patchLandVertMap.push(landMap)
     patchShoalNearTris.push(shoalNear)
     patchShoalFarTris.push(shoalFar)
@@ -429,6 +725,7 @@ export function terrainArrays(opts: TerrainArraysOptions): TerrainArrays {
 
   // Allocate indexed terrain vertex buffers (flat facets come from dFdx/dFdy in the fragment shader).
   const positions = new Float32Array(totalLandVerts * 3)
+  const farY = new Float32Array(totalLandVerts)
   const normals = new Float32Array(totalLandVerts * 3)
   const uvs = new Float32Array(totalLandVerts * 2)
 
@@ -456,6 +753,7 @@ export function terrainArrays(opts: TerrainArraysOptions): TerrainArrays {
     const fallbackCont = patch.id
     const nearTris = patchNearTris[pi]
     const farTris = patchFarTris[pi]
+    const pFarY = patchFarY[pi]
     const landMap = patchLandVertMap[pi]
 
     // Area-weighted smooth vertex normals and incident triangle slope over land-only triangles.
@@ -537,6 +835,7 @@ export function terrainArrays(opts: TerrainArraysOptions): TerrainArrays {
       positions[vi * 3] = px
       positions[vi * 3 + 1] = py
       positions[vi * 3 + 2] = pz
+      farY[vi] = pFarY[u]
       uvs[vi * 2] = px * uvScale
       uvs[vi * 2 + 1] = pz * uvScale
 
@@ -650,6 +949,7 @@ export function terrainArrays(opts: TerrainArraysOptions): TerrainArrays {
   for (const [k, t] of tileMap) l2Owners.set(k, ownerForL2(t))
   return {
     positions,
+    farY,
     normals,
     uvs,
     indices: nearPacked.indices,
@@ -807,6 +1107,7 @@ export function buildDelaunayTerrain(
 
   const geo = new THREE.BufferGeometry()
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+  geo.setAttribute('aFarY', new THREE.BufferAttribute(a.farY, 1))
   geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3))
   geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2))
   const dayColorAttr = new THREE.BufferAttribute(dayColors, 3, true)

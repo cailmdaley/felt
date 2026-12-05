@@ -78,6 +78,7 @@ export function site(ctx: AssetContext, ax: number, ay: number, az: number, s: n
       return group
     },
     smoke: (item, n, k, sway, rise) => ctx.smoke(item, n, k, sway * s, rise * s),
+    signal: (type, n, x, y, z, scale = 1, opts) => ctx.signal(type, n, X(x, z), Y(y), Z(x, z), scale * s, opts),
     halo: (n, x, y, z, ask) => ctx.halo(n, X(x, z), Y(y), Z(x, z), ask),
     sampleHeight: (x, z) => ay + (ctx.sampleHeight(X(x, z), Z(x, z)) - ay) / s,
     sampleSlope: (x, z) => ctx.sampleSlope(X(x, z), Z(x, z)),
@@ -399,7 +400,7 @@ export function buildForge(ctx: AssetContext, n: PlacedCity, x: number, y: numbe
 
 // 3. Asking Lighthouse (~2.28u total height — smooth tapered stone shaft + conical copper spire)
 export function buildLighthouse(ctx: AssetContext, n: PlacedCity, x: number, y: number, z: number, tier: RenderTier = 'all'): void {
-  const { box, cyl, put, ao, root, textures, signals, halo } = ctx
+  const { box, cyl, put, ao, signal, halo } = ctx
   ao(x, y, z, 1.38, tier)
 
   put('hex', 'rock', x, y + 0.04, z, 0.54, 0.08, 0.54, n, 0, 0, null, tier)
@@ -445,58 +446,10 @@ export function buildLighthouse(ctx: AssetContext, n: PlacedCity, x: number, y: 
   cyl('metal', x, y + 2.2, z, 0.016, 0.13, n, 0, tier)
   box('amber', x, y + 2.27, z, 0.048, 0.048, 0.048, n, 2.5, 0, tier)
 
-  const ring = new THREE.Mesh(
-    new THREE.TorusGeometry(0.42, 0.024, 8, 48),
-    new THREE.MeshBasicMaterial({ color: '#ffe8a8', transparent: true, opacity: 0.82, depthWrite: false }),
-  )
-  ring.rotation.x = Math.PI / 2
-  ring.position.set(x, y + 1.78, z)
-  root.add(ring)
-  signals.push({ type: 'ring', m: ring, n })
-
-  const lanternGlow = new THREE.Sprite(
-    new THREE.SpriteMaterial({
-      map: textures.lanternGlow,
-      color: '#ffd980',
-      transparent: true,
-      opacity: 0.92,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    }),
-  )
-  lanternGlow.position.set(x, y + 1.8, z)
-  lanternGlow.scale.set(1.45, 1.45, 1)
-  root.add(lanternGlow)
-  signals.push({ type: 'lantern-glow', m: lanternGlow, n })
-
-  const pivot = new THREE.Group()
-  pivot.position.set(x, y + 1.78, z)
-  root.add(pivot)
-  const beam = new THREE.Mesh(
-    new THREE.ConeGeometry(0.54, 3.1, 24, 1, true),
-    new THREE.MeshBasicMaterial({
-      map: textures.beam,
-      color: '#ffe49c',
-      transparent: true,
-      opacity: 0.56,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    }),
-  )
-  beam.rotation.z = Math.PI / 2
-  beam.position.x = 1.55
-  pivot.add(beam)
-  signals.push({ type: 'beam', m: pivot, mesh: beam, n })
-
-  const ground = new THREE.Mesh(
-    new THREE.RingGeometry(0.78, 0.88, 48),
-    new THREE.MeshBasicMaterial({ color: '#f5be4e', transparent: true, opacity: 0.72, depthWrite: false }),
-  )
-  ground.rotation.x = -Math.PI / 2
-  ground.position.set(x, y + 0.08, z)
-  root.add(ground)
-  signals.push({ type: 'ask-ring', m: ground, n })
+  signal('ring', n, x, y + 1.78, z, 1)
+  signal('lantern-glow', n, x, y + 1.8, z, 1.45)
+  signal('beam', n, x, y + 1.78, z, 1)
+  signal('ask-ring', n, x, y + 0.08, z, 1)
   halo(n, x, y, z, true)
 }
 
@@ -510,7 +463,7 @@ export function buildReviewPavilion(
   seed: number,
   tier: RenderTier = 'l12',
 ): void {
-  const { box, cyl, put, ao, root, textures, signals } = ctx
+  const { box, cyl, put, ao, signal } = ctx
   const angle = (Math.floor(seed * 6) * Math.PI) / 3
   ao(x, y, z, 1.18, tier)
 
@@ -539,20 +492,7 @@ export function buildReviewPavilion(
   cyl('metal', x, y + 1.2, z, 0.018, 0.09, n, 0, tier)
   box('amber', x, y + 1.25, z, 0.045, 0.045, 0.045, n, 1.1, 0, tier)
 
-  const reviewGlow = new THREE.Sprite(
-    new THREE.SpriteMaterial({
-      map: textures.lanternGlow,
-      color: '#f2d394',
-      transparent: true,
-      opacity: 0.42,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    }),
-  )
-  reviewGlow.position.set(x, y + 0.52, z)
-  reviewGlow.scale.set(0.95, 0.95, 1)
-  root.add(reviewGlow)
-  signals.push({ type: 'review-glow', m: reviewGlow, n })
+  signal('review-glow', n, x, y + 0.52, z, 0.95)
 }
 
 // 4. Tapestry Observatory

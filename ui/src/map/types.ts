@@ -678,12 +678,26 @@ export interface BoatEntry {
   y0: number
 }
 
+export type SignalType =
+  | 'halo'
+  | 'forge-ring'
+  | 'forge-glow'
+  | 'lens-ring'
+  | 'ring'
+  | 'lantern-glow'
+  | 'beam'
+  | 'ask-ring'
+  | 'review-glow'
+
 export interface SignalEntry {
-  type: 'halo' | 'forge-ring' | 'forge-glow' | 'lens-ring' | 'ring' | 'lantern-glow' | 'beam' | 'ask-ring' | 'review-glow'
-  m: THREE.Object3D
-  mesh?: THREE.Mesh
+  type: SignalType
   n: PlacedCity
+  x: number
+  y: number
+  z: number
+  scale: number
   ask?: boolean
+  pavilion?: boolean
 }
 
 export interface MapTextures {
@@ -742,6 +756,15 @@ export interface AssetContext {
   biomeOf(continentId: string | undefined): BiomeId
   boats: BoatEntry[]
   signals: SignalEntry[]
+  signal(
+    type: SignalType,
+    n: PlacedCity,
+    x: number,
+    y: number,
+    z: number,
+    scale?: number,
+    opts?: { ask?: boolean; pavilion?: boolean },
+  ): void
   halo(n: PlacedCity, x: number, y: number, z: number, ask?: boolean): void
   sampleHeight(x: number, z: number): number
   sampleSlope(x: number, z: number): number
