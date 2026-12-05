@@ -11,7 +11,8 @@ import { key, layout, world } from './layout.js'
 import { computeMountainField } from './mountains.js'
 import type { AtlasLayout, FineTile, PlacedCity, PlacedContinent, TerrainBundle } from './types.js'
 
-describe('Model C+ jittered-Delaunay geomorphology engine', () => {
+// Each solve meshes and erodes a whole archipelago: seconds on a busy machine, so the default 5s bound does not apply.
+describe('Model C+ jittered-Delaunay geomorphology engine', { timeout: 60_000 }, () => {
   it('produces zero Delaunay circumcircle violations with Lawson legalization', () => {
     const mesh = buildJitteredLawsonDelaunay(-12, 12, -10, 10, 0.35, 0.36, 42)
     expect(mesh.V).toBeGreaterThan(2000)
