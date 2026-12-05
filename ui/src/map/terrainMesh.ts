@@ -123,7 +123,7 @@ export interface RiverWaterResult {
   ): void
 }
 
-export interface BuildDelaunayTerrainOptions {
+export interface TerrainArraysOptions {
   patches: readonly TerrainPatch[]
   tileMap: ReadonlyMap<string, FineTile>
   /** The land's L3 cells; each vertex, and each tap from continent zoom in, belongs to the cell's owner. */
@@ -133,7 +133,36 @@ export interface BuildDelaunayTerrainOptions {
   /** A country's shift of the land's colour (a hue offset; saturation and lightness scaled by one plus each), or null to leave it. */
   tintOf(owner: PickOwner): readonly [number, number, number] | null
   contMap: ReadonlyMap<string, PlacedContinent>
-  detailTexture?: THREE.CanvasTexture | null
+}
+
+/** The land, shoal and lake meshes as arrays, with each vertex's shading inputs and owner. */
+export interface TerrainArrays {
+  positions: Float32Array
+  normals: Float32Array
+  uvs: Float32Array
+  vOwnerIdx: Int32Array
+  vBiomeIdx: Uint8Array
+  vHAbove: Float32Array
+  vHNorm: Float32Array
+  vSlope: Float32Array
+  vAo: Float32Array
+  vRiverMix: Float32Array
+  /** Bit 0: lake bed; bit 1: land. */
+  vFlags: Uint8Array
+  vNoise: Float32Array
+  vFine: Float32Array
+  vStrata: Float32Array
+  /** Each distinct owner once; vertices index into it. */
+  owners: PickOwner[]
+  tints: Array<readonly [number, number, number] | null>
+  /** The owner of each L3 cell and each L2 tile, by axial key, for picking. */
+  l3Owners: Map<string, PickOwner>
+  l2Owners: Map<string, PickOwner>
+  shoalPos: Float32Array
+  shoalDist: Float32Array
+  shoalOwnerIdx: Int32Array
+  lake: { pos: Float32Array; depths: Float32Array; ownerIdx: Int32Array } | null
+  triCount: number
 }
 
 const BIOME_LIST: readonly BiomeId[] = ['mediterranean', 'temperate', 'savanna', 'nordic']
@@ -147,8 +176,9 @@ function biomeIndex(b: BiomeId): number {
  * Build the continuous eroded Delaunay terrain mesh, exact shoreline bathymetry apron,
  * and flat depth-clipped alpine tarn lake mesh across the entire archipelago.
  */
-export function buildDelaunayTerrain(opts: BuildDelaunayTerrainOptions): ErodedTerrainResult {
-  const { patches, tileMap, l3Tiles, ownerForL2, ownerForL3, tintOf, contMap, detailTexture = null } = opts
+/** The terrain's arrays from solved patches. */
+export function terrainArrays(opts: TerrainArraysOptions): TerrainArrays {
+  const { patches, tileMap, l3Tiles, ownerForL2, ownerForL3, tintOf, contMap } = opts
 
   // One entry per distinct owner, for vertex metadata, lens colouring and O(1) raycast picking.
   const ownerList: PickOwner[] = []
@@ -231,7 +261,6 @@ export function buildDelaunayTerrain(opts: BuildDelaunayTerrainOptions): ErodedT
   const positions = new Float32Array(totalVerts * 3)
   const normals = new Float32Array(totalVerts * 3)
   const uvs = new Float32Array(totalVerts * 2)
-  const colors = new Float32Array(totalVerts * 3)
 
   // Compact per-vertex shading metadata for ultra-fast Day/Night & Lens color updates
   const vOwnerIdx = new Int32Array(totalVerts)
@@ -386,49 +415,11 @@ export function buildDelaunayTerrain(opts: BuildDelaunayTerrainOptions): ErodedT
     }
   }
 
-  const geo = new THREE.BufferGeometry()
-  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3))
-  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3))
-  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2))
-  const colorAttr = new THREE.BufferAttribute(colors, 3)
-  geo.setAttribute('color', colorAttr)
-  geo.computeBoundingSphere()
-
-  const mat = new THREE.MeshStandardMaterial({
-    color: '#ffffff',
-    vertexColors: true,
-    map: detailTexture,
-    roughness: 0.88,
-    metalness: 0.02,
-  })
-
-  const mesh = new THREE.Mesh(geo, mat)
-  mesh.castShadow = true
-  mesh.receiveShadow = true
-  mesh.userData.isTerrainMesh = true
-  mesh.userData.tier = 'all'
-
-  // A tap on land means its L3 cell's owner; past the cells' edge, the triangle's.
-  mesh.userData.ownerForHit = (hit: THREE.Intersection): PickOwner | null => {
-    if (hit.point.y < SEA_Y - 0.05) return null
-    const cell = l3ByKey.get(key(unworld({ x: hit.point.x, z: hit.point.z }, RADIUS * 0.5)))
-    if (cell) return cell
-    const t2 = tileMap.get(key(unworld({ x: hit.point.x, z: hit.point.z }, RADIUS)))
-    if (t2) return ownerForL2(t2)
-    if (hit.faceIndex !== undefined && hit.faceIndex !== null) {
-      const oIdx = vOwnerIdx[hit.faceIndex * 3]
-      if (oIdx >= 0 && oIdx < ownerList.length) return ownerList[oIdx]
-    }
-    return null
-  }
-
-  const ownerTint = ownerList.map(o => tintOf(o))
 
   // ---------- Coastal Bathymetry & Surf-Foam Apron (exact Delaunay shoreline!) ----------
   const SHOAL_Y = SEA_Y + 0.01
   const shoalVertCount = totalShoalTris * 3
   const shoalPos = new Float32Array(shoalVertCount * 3)
-  const shoalCol = new Float32Array(shoalVertCount * 4)
   const shoalDist = new Float32Array(shoalVertCount)
   const shoalOwnerIdx = new Int32Array(shoalVertCount)
   let si = 0
@@ -462,37 +453,14 @@ export function buildDelaunayTerrain(opts: BuildDelaunayTerrainOptions): ErodedT
     }
   }
 
-  const shoalGeo = new THREE.BufferGeometry()
-  shoalGeo.setAttribute('position', new THREE.BufferAttribute(shoalPos, 3))
-  const shoalColAttr = new THREE.BufferAttribute(shoalCol, 4)
-  shoalGeo.setAttribute('color', shoalColAttr)
-  shoalGeo.computeVertexNormals()
-  const shoalMat = new THREE.MeshBasicMaterial({
-    color: '#ffffff',
-    vertexColors: true,
-    transparent: true,
-    depthWrite: false,
-    side: THREE.FrontSide,
-  })
-  const shoalMesh = new THREE.Mesh(shoalGeo, shoalMat)
-  shoalMesh.renderOrder = 1
-  shoalMesh.userData.tier = 'all'
-
-  // ---------- Flat Depth-Clipped Alpine Tarn Lakes Mesh ----------
-  let lakeMesh: THREE.Mesh | null = null
-  let lakeColAttr: THREE.BufferAttribute | null = null
-  let lakeDepths: Float32Array | null = null
-  let lakeOwnerIdxs: Int32Array | null = null
-  let lakeVertCount = 0
-
+  // ---------- Flat Depth-Clipped Alpine Tarn Lakes ----------
+  let lake: TerrainArrays['lake'] = null
   if (totalLakeTris > 0) {
-    lakeVertCount = totalLakeTris * 3
+    const lakeVertCount = totalLakeTris * 3
     const lakePos = new Float32Array(lakeVertCount * 3)
-    const lakeCol = new Float32Array(lakeVertCount * 3)
-    lakeDepths = new Float32Array(lakeVertCount)
-    lakeOwnerIdxs = new Int32Array(lakeVertCount)
+    const lakeDepths = new Float32Array(lakeVertCount)
+    const lakeOwnerIdxs = new Int32Array(lakeVertCount)
     let li = 0
-
     for (let pi = 0; pi < patches.length; pi++) {
       const patch = patches[pi]
       const { mesh: pm, h } = patch
@@ -522,8 +490,108 @@ export function buildDelaunayTerrain(opts: BuildDelaunayTerrainOptions): ErodedT
       }
     }
 
+    lake = { pos: lakePos, depths: lakeDepths, ownerIdx: lakeOwnerIdxs }
+  }
+
+  const l2Owners = new Map<string, PickOwner>()
+  for (const [k, t] of tileMap) l2Owners.set(k, ownerForL2(t))
+  return {
+    positions,
+    normals,
+    uvs,
+    vOwnerIdx,
+    vBiomeIdx,
+    vHAbove,
+    vHNorm,
+    vSlope,
+    vAo,
+    vRiverMix,
+    vFlags,
+    vNoise,
+    vFine,
+    vStrata,
+    owners: ownerList,
+    tints: ownerList.map(o => tintOf(o)),
+    l3Owners: l3ByKey,
+    l2Owners,
+    shoalPos,
+    shoalDist,
+    shoalOwnerIdx,
+    lake,
+    triCount: totalTris,
+  }
+}
+
+/** The land, shoal and lake meshes over terrain arrays, with their colouring. */
+export function buildDelaunayTerrain(a: TerrainArrays, detailTexture: THREE.CanvasTexture | null = null): ErodedTerrainResult {
+  const { positions, normals, uvs, vOwnerIdx, vBiomeIdx, vHAbove, vHNorm, vSlope, vAo, vRiverMix, vFlags, vNoise, vFine, vStrata } = a
+  const { owners: ownerList, tints: ownerTint, l3Owners: l3ByKey, l2Owners, shoalPos, shoalDist, shoalOwnerIdx } = a
+  const totalVerts = positions.length / 3
+  const shoalVertCount = shoalDist.length
+  const colors = new Float32Array(totalVerts * 3)
+  const shoalCol = new Float32Array(shoalVertCount * 4)
+
+  const geo = new THREE.BufferGeometry()
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3))
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2))
+  const colorAttr = new THREE.BufferAttribute(colors, 3)
+  geo.setAttribute('color', colorAttr)
+  geo.computeBoundingSphere()
+
+  const mat = new THREE.MeshStandardMaterial({
+    color: '#ffffff',
+    vertexColors: true,
+    map: detailTexture,
+    roughness: 0.88,
+    metalness: 0.02,
+  })
+
+  const mesh = new THREE.Mesh(geo, mat)
+  mesh.castShadow = true
+  mesh.receiveShadow = true
+  mesh.userData.isTerrainMesh = true
+  mesh.userData.tier = 'all'
+
+  // A tap on land means its L3 cell's owner; past the cells' edge, the triangle's.
+  mesh.userData.ownerForHit = (hit: THREE.Intersection): PickOwner | null => {
+    if (hit.point.y < SEA_Y - 0.05) return null
+    const cell = l3ByKey.get(key(unworld({ x: hit.point.x, z: hit.point.z }, RADIUS * 0.5)))
+    if (cell) return cell
+    const t2 = l2Owners.get(key(unworld({ x: hit.point.x, z: hit.point.z }, RADIUS)))
+    if (t2) return t2
+    if (hit.faceIndex !== undefined && hit.faceIndex !== null) {
+      const oIdx = vOwnerIdx[hit.faceIndex * 3]
+      if (oIdx >= 0 && oIdx < ownerList.length) return ownerList[oIdx]
+    }
+    return null
+  }
+
+  const shoalGeo = new THREE.BufferGeometry()
+  shoalGeo.setAttribute('position', new THREE.BufferAttribute(shoalPos, 3))
+  const shoalColAttr = new THREE.BufferAttribute(shoalCol, 4)
+  shoalGeo.setAttribute('color', shoalColAttr)
+  shoalGeo.computeVertexNormals()
+  const shoalMat = new THREE.MeshBasicMaterial({
+    color: '#ffffff',
+    vertexColors: true,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.FrontSide,
+  })
+  const shoalMesh = new THREE.Mesh(shoalGeo, shoalMat)
+  shoalMesh.renderOrder = 1
+  shoalMesh.userData.tier = 'all'
+
+  let lakeMesh: THREE.Mesh | null = null
+  let lakeColAttr: THREE.BufferAttribute | null = null
+  const lakeDepths = a.lake?.depths ?? null
+  const lakeOwnerIdxs = a.lake?.ownerIdx ?? null
+  const lakeVertCount = lakeDepths?.length ?? 0
+  if (a.lake) {
+    const lakeCol = new Float32Array(lakeVertCount * 3)
     const lakeGeo = new THREE.BufferGeometry()
-    lakeGeo.setAttribute('position', new THREE.BufferAttribute(lakePos, 3))
+    lakeGeo.setAttribute('position', new THREE.BufferAttribute(a.lake.pos, 3))
     lakeColAttr = new THREE.BufferAttribute(lakeCol, 3)
     lakeGeo.setAttribute('color', lakeColAttr)
     lakeGeo.computeVertexNormals()
@@ -784,17 +852,22 @@ export function buildDelaunayTerrain(opts: BuildDelaunayTerrainOptions): ErodedT
     }
   }
 
-  return { mesh, shoalMesh, lakeMesh, updateColors, triCount: totalTris }
+  return { mesh, shoalMesh, lakeMesh, updateColors, triCount: a.triCount }
 }
 
 /**
  * Build continuous Chaikin-smoothed organic drainage river ribbons tucked neatly
  * inside carved valleys, tapering from alpine brooks to flared coastal estuaries.
  */
-export function buildRiverWaterMesh(
-  sampler: TerrainSampler,
-  riverTexture: THREE.CanvasTexture | null,
-): RiverWaterResult {
+export interface RiverWaterArrays {
+  positions: Float32Array
+  uvs: Float32Array
+  /** Each triangle's owner. */
+  owners: TileOwner[]
+}
+
+/** The rivers' ribbons as arrays, each laid on the ground it runs over. */
+export function riverWaterArrays(sampler: TerrainSampler): RiverWaterArrays {
   const positions: number[] = []
   const uvs: number[] = []
   const owners: TileOwner[] = []
@@ -873,10 +946,17 @@ export function buildRiverWaterMesh(
       owners.push(rp.owner)
     }
   }
+  return { positions: new Float32Array(positions), uvs: new Float32Array(uvs), owners }
+}
 
+/** The rivers' water mesh over its arrays, with its colouring. */
+export function buildRiverWaterMesh(
+  { positions, uvs, owners }: RiverWaterArrays,
+  riverTexture: THREE.CanvasTexture | null,
+): RiverWaterResult {
   const geo = new THREE.BufferGeometry()
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2))
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2))
   const colors = new Float32Array(positions.length)
   const colorAttr = new THREE.Float32BufferAttribute(colors, 3)
   geo.setAttribute('color', colorAttr)
@@ -984,19 +1064,20 @@ function drape(verts: number[], sampler: TerrainSampler, ax: number, az: number,
   }
 }
 
-function drapedLines(verts: number[], color: string, opacity: number): THREE.LineSegments {
+/** Whisper-faint draped cartographic hex seams over segment pairs `verts`. */
+export function buildDrapedHexBorders(verts: Float32Array): THREE.LineSegments {
   const geo = new THREE.BufferGeometry()
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3))
-  return new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color, transparent: true, opacity, depthWrite: false }))
+  geo.setAttribute('position', new THREE.BufferAttribute(verts, 3))
+  return new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: '#1e3236', transparent: true, opacity: 0.09, depthWrite: false }))
 }
 
-/** Whisper-faint draped cartographic hex seams conforming smoothly to the eroded Delaunay surface. */
-export function buildDrapedHexBorders<T extends Axial>(
+/** Hex seams conforming smoothly to the eroded Delaunay surface, as segment pairs. */
+export function hexBorderVerts<T extends Axial>(
   hexList: readonly T[],
   hexRadius: number,
   toWorld: (h: T) => WorldXZ,
   sampler: TerrainSampler,
-): THREE.LineSegments {
+): Float32Array {
   const verts: number[] = []
   const seen = new Set<string>()
   for (const h of hexList) {
@@ -1013,7 +1094,7 @@ export function buildDrapedHexBorders<T extends Axial>(
       drape(verts, sampler, ax, az, bx, bz, 0.022)
     }
   }
-  return drapedLines(verts, '#1e3236', 0.09)
+  return new Float32Array(verts)
 }
 
 /**
@@ -1021,15 +1102,9 @@ export function buildDrapedHexBorders<T extends Axial>(
  * owners, corner-cut at straight/bend corners (`deg === 2`) so borders run
  * smoothly rather than in hex steps, and meeting at the exact corner at
  * coastal endpoints (`deg === 1`, reaching the shore) and triple junctions
- * (`deg >= 3`, clean Y-junctions). Its material's `linewidth` is in CSS px, at
- * any zoom and on any screen, once its `resolution` holds the viewport's CSS size.
+ * (`deg >= 3`, clean Y-junctions), as segment pairs draped on the ground.
  */
-export function buildCountryBorders(
-  cells: readonly MicroHex[],
-  radius: number,
-  sampler: TerrainSampler,
-  color: string,
-): LineSegments2 {
+export function countryBorderVerts(cells: readonly MicroHex[], radius: number, sampler: TerrainSampler): Float32Array {
   const ownerAt = new Map(cells.map(m => [key(m), m.area]))
   const atCorner = new Map<string, { corner: WorldXZ; mids: WorldXZ[] }>()
   for (const m of cells) {
@@ -1066,6 +1141,15 @@ export function buildCountryBorders(
       for (const mid of mids) drape(segs, sampler, mid.x, mid.z, corner.x, corner.z, 0.03, 3)
     }
   }
+  return new Float32Array(segs)
+}
+
+/**
+ * The country borders' lines over segment pairs `segs`. Their material's
+ * `linewidth` is in CSS px, at any zoom and on any screen, once its
+ * `resolution` holds the viewport's CSS size.
+ */
+export function buildCountryBorders(segs: Float32Array, color: string): LineSegments2 {
   const geo = new LineSegmentsGeometry().setPositions(segs)
   const mat = new LineMaterial({ color, linewidth: 1.5, depthWrite: false })
   return new LineSegments2(geo, mat)

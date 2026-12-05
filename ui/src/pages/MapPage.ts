@@ -7,26 +7,19 @@ import { ARCHIVE_FEED, LIVE_FEED } from '../board/archive.js'
 import {
   buildCitadel,
   buildCottage,
-  buildCountryside,
   buildDiscardedRuin,
   buildForge,
-  buildHarborPier,
   buildLighthouse,
   buildObservatory,
   buildReviewPavilion,
-  buildRiparianFlora,
-  buildRiverBridge,
-  buildSailboatsForLane,
   buildTemperedVillage,
   buildFooting,
   buildTree,
   buildingForm,
-  clearance,
   dryWithin,
   MIN_TREE_Y,
   footingReach,
   groundUnder,
-  settle,
   site,
   siteBuilding,
   type BuildingSite,
@@ -35,18 +28,13 @@ import {
   DIRECTIONS,
   RADIUS,
   biomeOf,
-  distance,
   hash,
   key,
-  layout,
-  nest,
-  unworld,
-  world,
   type ShapeCache,
 } from '../map/layout.js'
 import {
   DEFAULT_TERRAIN_PARAMS,
-  solveArchipelagoGeomorphology,
+  makeTerrainSampler,
 } from '../map/geomorphology.js'
 import '../map/map.css'
 import {
@@ -81,7 +69,6 @@ import { IDLE, busy, doubleTapView, step, type GestureEvent, type GestureState, 
 import { MapHud, lensKey } from '../map/MapHud.js'
 import { pickAt, type CityPoint, type PlacedLabel } from '../map/pick.js'
 import { SelectionSurface } from '../map/SelectionSurface.js'
-import { buildAlpineConiferBelts, computeMountainField } from '../map/mountains.js'
 import {
   ASK_HALO,
   BEACON,
@@ -120,7 +107,6 @@ import type {
   LensState,
   LightingMode,
   MapTextures,
-  MicroHex,
   MountainField,
   PickOwner,
   PinSelectionItem,
@@ -135,14 +121,15 @@ import type {
   TerrainParams,
   TerrainSampler,
   TileOwner,
-  WorldXZ,
 } from '../map/types.js'
 import { readFiber } from '../board/workspace/fiberSource.js'
 import { renderMarkdown } from '../board/utils.js'
 import { searchAtlas, type SearchResult } from '../map/search.js'
 import { fiberView, findDistrict, formatCount, selectionView, stateWord, threadKey, threadsIn, type Target } from '../map/selection.js'
 import { renderHeader, renderSections, type SelectionHandlers } from '../map/selectionDom.js'
-import { COUNTRY_TINTS, countryTints } from '../map/country.js'
+import { Batcher } from '../map/batches.js'
+import { observatoryAt, type RoadStamp, type WorldData } from '../map/world.js'
+import { worldBuilder } from '../map/worldClient.js'
 import { openFiber } from './openFiber.js'
 import { fiberHref, type PageRoute } from './route.js'
 
@@ -180,25 +167,9 @@ const FLAT_ROLES = ['shallow', 'foam', 'road', 'river', 'smoke', 'lane', 'ao']
 /** Foliage and trunks: a tree in a building's garden is not its roof. */
 const TREE_ROLES = ['leaf', 'spruce', 'valley', 'canopyLight', 'meadow']
 
-/** Where the tapestry observatory of a thread's building at (x, z) stands, world units: west of it, clear of its widest form. */
-function observatoryAt({ x, z }: WorldXZ): WorldXZ {
-  return { x: x - (0.58 + FOOTPRINT.citadel) * PROP, z: z - 0.36 * PROP }
-}
-
 /** The fields of a thread that polls and verdicts change, none of which the world is built from. */
 const LIVE_FIELDS = ['state', 'status', 'column', 'turn', 'horizon', 'tempered', 'host', 'origin', 'outcome', 'rexSession'] as const
 
-/** A bridge a road crosses a river on, at its middle, and what it draws. */
-interface Bridge extends WorldXZ {
-  stamp: Map<string, BatchGroup>
-}
-
-/** An orchestration road to the thread `to`, drawn while that thread is open; bridges it shares with another road are drawn once. */
-interface RoadStamp {
-  to: string
-  body: Map<string, BatchGroup>
-  bridges: Map<string, Bridge>
-}
 export const TERRAIN_TIMEOUT_MS = 45_000
 const AUTO_LIGHT_MS = 60_000
 
@@ -669,7 +640,6 @@ export class MapPage {
   private areaMap = new Map<string, AreaInput>()
   private contMap = new Map<string, PlacedContinent>()
   private tileMap = new Map<string, FineTile>()
-  private heights = new Map<string, number>()
   private rawHeights = new Map<string, number>()
 
   private night = true
@@ -716,10 +686,13 @@ export class MapPage {
 
   /** The stage being built: where builders add meshes and put batch items. */
   private root: THREE.Group | null = null
-  private batches = new Map<string, BatchGroup>()
+  private readonly batcher = new Batcher(id => biomeOf(id, this.contMap))
   /** The world stage, and the structure it was built from (`structureKey`). */
   private worldRoot: THREE.Group | null = null
   private worldKey = ''
+  /** Builds worlds in a worker; one build is under way at a time. */
+  private readonly worlds = worldBuilder()
+  private worldBuilding = false
   /** Terrain bundles loaded: continents, areas and links change only with a load. */
   private bundleLoads = 0
   /** The dress stage, rebuilt on every change. */
@@ -851,6 +824,7 @@ export class MapPage {
 
   dispose(): void {
     this.disposed = true
+    this.worlds.dispose()
     this.stopLoop()
     clearTimeout(this.pollTimer)
     clearInterval(this.autoLightTimer)
@@ -1138,7 +1112,8 @@ export class MapPage {
 
   private async loadTerrain(): Promise<void> {
     if (this.disposed) return
-    this.loadingEl.hidden = false
+    // A world on screen stays there while the next one loads.
+    this.loadingEl.hidden = Boolean(this.atlas)
     this.retryBtn.hidden = true
     this.loadingMsg.textContent = 'Charting the fleet…'
 
@@ -1192,27 +1167,17 @@ export class MapPage {
       }
 
       this.assemble()
-      this.setMode('auto')
-      this.loadingEl.hidden = true
-      this.bindCanvas()
-      this.onResize()
-      if (!this.restoreView()) this.setView(this.worldView() ?? this.view)
-      this.syncLOD()
-
-      this.startLoop()
-      this.scheduleCompositePoll(true)
-      clearInterval(this.autoLightTimer)
-      this.autoLightTimer = window.setInterval(() => {
-        if (this.lighting === 'auto') this.setMode('auto')
-      }, AUTO_LIGHT_MS)
+      if (this.atlas) this.scheduleCompositePoll(true)
     } catch (err) {
       if (this.disposed) return
-      if (timedOut || ctrl.signal.reason === 'timeout') {
+      const timeout = timedOut || ctrl.signal.reason === 'timeout'
+      if (!timeout && (ctrl.signal.aborted || (err instanceof DOMException && err.name === 'AbortError'))) return
+      this.loadingEl.hidden = false
+      if (timeout) {
         this.loadingMsg.textContent = 'Timed out loading fleet map after 45s.'
         this.retryBtn.hidden = false
         return
       }
-      if (ctrl.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) return
       this.loadingMsg.textContent = isDaemonBooting(err)
         ? 'The daemon is starting…'
         : `Could not load fleet map: ${daemonErrorMessage(err)}`
@@ -1731,66 +1696,6 @@ export class MapPage {
     return T_MAP
   }
 
-  private put = (
-    kind: GeometryKind,
-    role: string,
-    x: number,
-    y: number,
-    z: number,
-    sx: number,
-    sy: number,
-    sz: number,
-    owner: PickOwner | null = null,
-    rotation = 0,
-    glow = 0,
-    custom: string | null = null,
-    tier: RenderTier = 'all',
-  ): BatchItem => {
-    const k = [kind, role, glow, custom || '', tier].join('/')
-    let group = this.batches.get(k)
-    if (!group) {
-      group = { kind, role, glow, custom, tier, items: [] }
-      this.batches.set(k, group)
-    }
-    const biome = owner?.continent ? biomeOf(owner.continent, this.contMap) : null
-    const item: BatchItem = { x, y, z, sx, sy, sz, owner, biome, rotation }
-    group.items.push(item)
-    return item
-  }
-
-  private box = (
-    role: string,
-    x: number,
-    y: number,
-    z: number,
-    w: number,
-    h: number,
-    d: number,
-    owner: PickOwner | null = null,
-    g = 0,
-    rot = 0,
-    tier: RenderTier = 'all',
-  ): BatchItem => this.put('box', role, x, y, z, w, h, d, owner, rot, g, null, tier)
-
-  private cyl = (
-    role: string,
-    x: number,
-    y: number,
-    z: number,
-    r: number,
-    h: number,
-    owner: PickOwner | null = null,
-    g = 0,
-    tier: RenderTier = 'all',
-  ): BatchItem => this.put('cyl', role, x, y, z, r, h, r, owner, 0, g, null, tier)
-
-  private ao = (x: number, y: number, z: number, r = 1.2, tier: RenderTier = 'all'): BatchItem =>
-    this.put('ao', 'ao', x, y + 0.003, z, r, 1, r, null, 0, 0, null, tier)
-
-  private heightAt(p: Axial): number {
-    return this.heights.get(key(p)) ?? 0.26
-  }
-
   private rawHeightAt(p: Axial): number {
     return this.rawHeights.get(key(p)) ?? 0.5
   }
@@ -1847,10 +1752,10 @@ export class MapPage {
 
   private getAssetCtx(): AssetContext {
     return {
-      box: this.box,
-      cyl: this.cyl,
-      put: this.put,
-      ao: this.ao,
+      box: this.batcher.box,
+      cyl: this.batcher.cyl,
+      put: this.batcher.put,
+      ao: this.batcher.ao,
       scale: 1,
       root: this.root!,
       textures: this.textures!,
@@ -1872,102 +1777,6 @@ export class MapPage {
         return false
       },
     }
-  }
-
-  private emitRoadPath(
-    points: Axial[],
-    w: number,
-    role = 'road',
-    g = 0,
-    owner: PickOwner | null = null,
-    tier: RenderTier = 'l12',
-    bridges: Map<string, Bridge> | null = null,
-    assetCtx: AssetContext | null = null,
-    ends: Map<string, WorldXZ> | null = null,
-  ): void {
-    const stepsPerEdge = 6
-    let wetRun: { ax: number; az: number; bx: number; bz: number; waterY: number } | null = null
-    const flushWet = (): void => {
-      if (!wetRun) return
-      const { ax, az, bx, bz, waterY } = wetRun
-      wetRun = null
-      const spanLen = Math.hypot(bx - ax, bz - az)
-      if (spanLen < 0.05) return
-      if (assetCtx && bridges) {
-        const segs = Math.max(1, Math.ceil(spanLen / 1.45))
-        for (let k = 0; k < segs; k++) {
-          const f0 = k / segs
-          const f1 = (k + 1) / segs
-          const sax = ax + (bx - ax) * f0
-          const saz = az + (bz - az) * f0
-          const sbx = ax + (bx - ax) * f1
-          const sbz = az + (bz - az) * f1
-          const mx = (sax + sbx) * 0.5
-          const mz = (saz + sbz) * 0.5
-          const bKey = `${tier}:${Math.round(mx * 1.35)},${Math.round(mz * 1.35)}`
-          if (!bridges.has(bKey)) {
-            const wy = this.terrainSampler
-              ? Math.max(
-                  waterY,
-                  this.terrainSampler.riverSurfaceY(mx, mz),
-                  this.terrainSampler.riverSurfaceY(sax, saz),
-                  this.terrainSampler.riverSurfaceY(sbx, sbz),
-                )
-              : waterY
-            bridges.set(bKey, {
-              x: mx,
-              z: mz,
-              stamp: this.stamp(() => buildRiverBridge(assetCtx, sax, saz, sbx, sbz, wy, owner, tier, w + 0.03)),
-            })
-          }
-        }
-      }
-    }
-
-    for (let i = 1; i < points.length; i++) {
-      const a = points[i - 1]
-      const b = points[i]
-      // A road ends at the building it serves, where that building settled
-      const A = (i === 1 && ends?.get(key(a))) || world(a)
-      const B = (i === points.length - 1 && ends?.get(key(b))) || world(b)
-      const tileA = this.tileMap.get(key(a))
-      const tileB = this.tileMap.get(key(b))
-      const nearRiverTile = Boolean(tileA?.river || tileB?.river)
-      for (let s = 0; s < stepsPerEdge; s++) {
-        const f0 = s / stepsPerEdge
-        const f1 = (s + 1) / stepsPerEdge
-        const ax = A.x + (B.x - A.x) * f0
-        const az = A.z + (B.z - A.z) * f0
-        const bx = A.x + (B.x - A.x) * f1
-        const bz = A.z + (B.z - A.z) * f1
-        const mx = (ax + bx) * 0.5
-        const mz = (az + bz) * 0.5
-        const ts = this.terrainSampler
-        const lakeY = ts?.lakeSurfaceY(mx, mz) ?? null
-        const inRiv =
-          lakeY !== null ||
-          Boolean(ts?.isInRiver(mx, mz)) ||
-          (nearRiverTile && Boolean(ts?.isInRiver(ax, az) && ts?.isInRiver(bx, bz)))
-        if (inRiv) {
-          const wy = ts ? Math.max(ts.riverSurfaceY(mx, mz), lakeY ?? -Infinity) : 0.1
-          if (!wetRun) wetRun = { ax, az, bx, bz, waterY: wy }
-          else {
-            wetRun.bx = bx
-            wetRun.bz = bz
-            wetRun.waterY = Math.max(wetRun.waterY, wy)
-          }
-        } else {
-          flushWet()
-          const ah = (this.terrainSampler ? this.terrainSampler.sampleHeight(ax, az) : this.heightAt(a)) + 0.026
-          const bh = (this.terrainSampler ? this.terrainSampler.sampleHeight(bx, bz) : this.heightAt(b)) + 0.026
-          const length = Math.hypot(bx - ax, bz - az)
-          if (!length) continue
-          const item = this.box(role, mx, (ah + bh) / 2, mz, w, 0.024, length + 0.05, owner, g, Math.atan2(bx - ax, bz - az), tier)
-          item.slope = -Math.atan2(bh - ah, length)
-        }
-      }
-    }
-    flushWet()
   }
 
   /** A beacon's sprite: a disc (working) or a diamond (asking, review), white so the state colour shows through, with a darker rim. */
@@ -2193,15 +2002,66 @@ export class MapPage {
   private assemble(): void {
     if (!this.bundle || !this.scene || !this.geos || !this.textures) return
     const worldKey = this.structureKey()
-    const rebuilt = worldKey !== this.worldKey
-    if (rebuilt) {
-      this.buildWorld()
-      this.worldKey = worldKey
-    } else {
-      this.restate()
-    }
-    this.dress(rebuilt)
+    if (worldKey !== this.worldKey) this.requestWorld(worldKey)
+    if (!this.atlas) return
+    this.restate()
+    this.dress(false)
     this.invalidate()
+  }
+
+  /**
+   * Builds the world for structure `key` off the page's thread, unless a build
+   * is under way. When it lands it replaces the standing world if the structure
+   * still holds; if the structure moved meanwhile, it is dropped and the newest
+   * structure built.
+   */
+  private requestWorld(key: string): void {
+    if (this.worldBuilding) return
+    this.worldBuilding = true
+    this.worlds
+      .build({ bundle: this.bundle!, heightMode: this.heightMode, params: this.terrainParams })
+      .then(
+        data => {
+          this.worldBuilding = false
+          if (this.disposed || !this.scene) return
+          const now = this.structureKey()
+          if (now !== key) {
+            if (now !== this.worldKey) this.requestWorld(now)
+            return
+          }
+          const first = !this.atlas
+          this.buildWorld(data)
+          this.worldKey = key
+          this.restate()
+          this.dress(true)
+          this.invalidate()
+          if (first) this.showWorld()
+        },
+        (err: unknown) => {
+          this.worldBuilding = false
+          if (this.disposed || this.atlas) return
+          this.loadingEl.hidden = false
+          this.loadingMsg.textContent = `Could not chart the fleet: ${err instanceof Error ? err.message : String(err)}`
+          this.retryBtn.hidden = false
+        },
+      )
+  }
+
+  /** Brings the first world on screen: its lighting, the view, the frame loop and the polls. */
+  private showWorld(): void {
+    this.setMode('auto')
+    this.loadingEl.hidden = true
+    this.bindCanvas()
+    this.onResize()
+    if (!this.restoreView()) this.setView(this.worldView() ?? this.view)
+    this.syncLOD()
+
+    this.startLoop()
+    this.scheduleCompositePoll(true)
+    clearInterval(this.autoLightTimer)
+    this.autoLightTimer = window.setInterval(() => {
+      if (this.lighting === 'auto') this.setMode('auto')
+    }, AUTO_LIGHT_MS)
   }
 
   /** What the world is built from: the loaded bundle, each thread's place in it, the height mode and the terrain's parameters. */
@@ -2224,7 +2084,9 @@ export class MapPage {
   private restate(): void {
     const byId = new Map(this.bundle!.cities.map(c => [c.id, c]))
     for (const f of this.atlas!.fibers) {
-      const c = byId.get(f.id)!
+      // A thread gone from the bundle stays as it was until the world built without it lands.
+      const c = byId.get(f.id)
+      if (!c) continue
       for (const k of LIVE_FIELDS) (f as unknown as Record<string, unknown>)[k] = c[k]
       f.uid = c.uid
       delete f.scenery
@@ -2236,71 +2098,28 @@ export class MapPage {
     const group = new THREE.Group()
     this.scene!.add(group)
     this.root = group
-    this.batches = new Map()
+    this.batcher.batches = new Map()
     return group
   }
 
-  /** The batches `draw` puts, kept aside from the stage's. */
-  private stamp(draw: () => void): Map<string, BatchGroup> {
-    const stage = this.batches
-    this.batches = new Map()
-    draw()
-    const stamped = this.batches
-    this.batches = stage
-    return stamped
-  }
-
-  /** Puts copies of a stamp's items into the stage's batches, so the stamp holds no mesh they are drawn in. */
-  private pour(stamp: Map<string, BatchGroup>): void {
-    for (const [k, g] of stamp) {
-      let group = this.batches.get(k)
-      if (!group) this.batches.set(k, (group = { ...g, items: [] }))
-      for (const item of g.items) group.items.push({ ...item })
-    }
-  }
-
-  /** Land, water, countryside, roads that serve any thread, harbours and boats: what no thread's state changes. */
-  private buildWorld(): void {
+  /** Wraps a world's data in meshes on a new world stage, retiring the old one: land, water, countryside, roads that serve any thread, harbours and boats. */
+  private buildWorld(data: WorldData): void {
     this.retire(this.worldRoot)
     this.worldRoot = this.stage()
     this.terrainMeshes = []
-    this.riverWater = null
     this.borderLines = []
-    this.countryBorders = null
     this.seaLaneLines = []
-    this.boats = []
 
-    const atlas = layout(this.bundle!, { heightMode: this.heightMode, shapes: this.shapes })
+    const atlas = data.atlas
     this.atlas = atlas
     this.contMap = new Map(atlas.continents.map(c => [c.id, c]))
     this.rawHeights = new Map(atlas.tiles.map(t => [key(t), t.height]))
     this.tileMap = new Map(atlas.tiles.map(t => [key(t), t]))
     this.worldBox = this.boxOf(atlas.tiles.map(t => ({ x: t.x, y: 0, z: t.z })))
-
-    const cityAt = new Map(atlas.fibers.map(n => [key(n), n]))
-
-    this.mountainField = computeMountainField(atlas, this.tileMap, cityAt)
-    const geoResult = solveArchipelagoGeomorphology(atlas, this.tileMap, this.contMap, this.mountainField, this.terrainParams)
-    this.lastSolveMs = geoResult.stats.solveMs
+    this.mountainField = data.mountainField
+    this.terrainSampler = makeTerrainSampler(data.patches, data.rivers, this.tileMap)
+    this.lastSolveMs = data.solveMs
     this.terrainTimeEl.textContent = `${Math.round(this.lastSolveMs)} ms`
-    this.terrainSampler = geoResult.sampler
-    const l3OwnerAt = new Map(atlas.level3.map(m => [key(m), m.area]))
-    for (const n of atlas.fibers) {
-      const owner = l3OwnerAt.get(key(unworld(n, RADIUS * 0.5)))
-      const inCountry =
-        owner !== undefined ? (px: number, pz: number) => l3OwnerAt.get(key(unworld({ x: px, z: pz }, RADIUS * 0.5))) === owner : undefined
-      const at = settle(this.terrainSampler, n.x, n.z, inCountry)
-      if (at.x !== n.x || at.z !== n.z) {
-        const abs = unworld(at)
-        const cont = this.contMap.get(n.continent)
-        Object.assign(n, at, abs, cont ? { local: { q: abs.q - cont.fq, r: abs.r - cont.fr } } : {})
-      }
-    }
-    this.heights = new Map()
-    for (const t of atlas.tiles) {
-      const tk = key(t)
-      this.heights.set(tk, this.terrainSampler.sampleHeight(t.x, t.z))
-    }
 
     const sea = new THREE.Mesh(
       new THREE.PlaneGeometry(2400, 2400),
@@ -2317,75 +2136,27 @@ export class MapPage {
     this.worldRoot.add(sea)
     this.seaMesh = sea
 
-    const assetCtx = this.getAssetCtx()
-
-    // Land belongs to a country, or to its continent where it is the continent's seat.
-    const landOwners = new Map<string, TileOwner>()
-    const landOwner = (id: string, continent: string, level: number): TileOwner => {
-      const k = `${level}:${id}`
-      const hit = landOwners.get(k)
-      if (hit) return hit
-      const cont = this.contMap.get(continent)!
-      const a = id === continent ? null : cont.areas.find(x => x.id === id)
-      const owner: TileOwner = {
-        isTile: true,
-        level,
-        id,
-        continent,
-        continentName: cont.name,
-        areaName: a?.name ?? cont.name,
-        mass: a?.mass ?? cont.total,
-        cities: a?.cities ?? cont.cities,
-        citedBy: a?.citedBy ?? cont.citedBy,
-        maxDepth: a?.maxDepth ?? cont.maxDepth,
-        recentRatio: a?.recentRatio ?? cont.recentRatio,
-        shared: Boolean(cont.shared || a?.shared),
-        sampleFibers: a?.sampleFibers ?? [],
-      }
-      landOwners.set(k, owner)
-      return owner
-    }
-    const l2OwnerFor = (t: FineTile): TileOwner => landOwner(t.area, t.continent, 2)
-    const l3OwnerFor = (m: MicroHex): TileOwner => landOwner(m.area, m.continent, 3)
-    const tints = countryTints(atlas.continents)
-
-    const terrain = buildDelaunayTerrain({
-      patches: geoResult.patches,
-      tileMap: this.tileMap,
-      l3Tiles: atlas.level3,
-      ownerForL2: l2OwnerFor,
-      ownerForL3: l3OwnerFor,
-      tintOf: o => {
-        const t = o.isTile && o.id ? tints.get(o.id) : undefined
-        return t ? COUNTRY_TINTS[t] : null
-      },
-      contMap: this.contMap,
-      detailTexture: this.terrainDetailTex,
-    })
+    const terrain = buildDelaunayTerrain(data.terrain, this.terrainDetailTex)
     this.worldRoot.add(terrain.mesh, terrain.shoalMesh)
     if (terrain.lakeMesh) this.worldRoot.add(terrain.lakeMesh)
     this.terrainMeshes.push(terrain)
 
-    this.riverWater = buildRiverWaterMesh(this.terrainSampler, this.textures!.river)
+    this.riverWater = buildRiverWaterMesh(data.riverWater, this.textures!.river)
     this.worldRoot.add(this.riverWater.mesh)
 
-    const bL0 = buildDrapedHexBorders(atlas.level1, RADIUS * 2, p => world(nest(p)), this.terrainSampler)
-    bL0.userData = { tier: 'l0' }
-    this.worldRoot.add(bL0)
-    this.borderLines.push(bL0)
-
-    const bL1 = buildDrapedHexBorders(atlas.level2, RADIUS, p => world(p), this.terrainSampler)
-    bL1.userData = { tier: 'l1_only' }
-    this.worldRoot.add(bL1)
-    this.borderLines.push(bL1)
-
-    const bL2 = buildDrapedHexBorders(atlas.level3, RADIUS * 0.5, p => world(p, RADIUS * 0.5), this.terrainSampler)
-    bL2.userData = { tier: 'l2_only' }
-    this.worldRoot.add(bL2)
-    this.borderLines.push(bL2)
+    for (const [verts, tier] of [
+      [data.borders.l0, 'l0'],
+      [data.borders.l1, 'l1_only'],
+      [data.borders.l2, 'l2_only'],
+    ] as const) {
+      const lines = buildDrapedHexBorders(verts)
+      lines.userData = { tier }
+      this.worldRoot.add(lines)
+      this.borderLines.push(lines)
+    }
 
     // Country borders, from continent zoom in.
-    const borders = buildCountryBorders(atlas.level3, RADIUS * 0.5, this.terrainSampler, COUNTRY_BORDER.color)
+    const borders = buildCountryBorders(data.borders.country, COUNTRY_BORDER.color)
     borders.userData = { tier: 'l12', country: true }
     // After the land it lies on, which it does not hide from depth.
     borders.renderOrder = 1
@@ -2421,207 +2192,14 @@ export class MapPage {
     this.pinGroup.visible = false
     this.worldRoot.add(this.pinGroup)
 
-    // Ground any of a thread's buildings could stand on, and its observatory's, so the countryside keeps clear of it whatever the thread's state
-    const taken: Array<WorldXZ & { r: number }> = []
-    for (const n of atlas.fibers) {
-      taken.push({ x: n.x, z: n.z, r: footingReach(PROP, FOOTPRINT.citadel) * PROP })
-      if (n.hasTapestry) taken.push({ ...observatoryAt(n), r: footingReach(PROP, FOOTPRINT.observatory) * PROP })
-    }
-    const blocked = clearance(taken)
-    buildAlpineConiferBelts(assetCtx, this.mountainField, l2OwnerFor, blocked, 'l12')
+    this.roads = data.roads
+    this.boats = data.boats
+    this.batcher.batches = data.batches
 
-    for (const t of atlas.level2) {
-      if (!this.mountainField.l2.has(key(t))) {
-        buildCountryside(assetCtx, t, t.x, this.heightAt(t), t.height, t.z, l2OwnerFor(t), this.areaMap.get(t.area), 'l12', blocked)
-      }
-    }
-
-    // Every orchestration road is stamped here; the dress draws those whose thread is open
-    const bridgePts = new Map<string, WorldXZ>()
-    const isthmusBridges = new Map<string, Bridge>()
-    this.roads = []
-    for (const r of atlas.roads) {
-      const c = this.contMap.get(r.continent)
-      const cTo = r.toContinent ? this.contMap.get(r.toContinent) : undefined
-      const owner: TileOwner = {
-        isTile: true,
-        continent: r.continent,
-        continentName: c?.name || r.continent,
-        areaName: r.isthmus
-          ? `Overland isthmus road (${c?.name || r.continent} ↔ ${cTo?.name || r.toContinent})`
-          : 'Orchestration road (parent → child)',
-        mass: c?.total || 0,
-        cities: c?.cities || 0,
-        citedBy: c?.citedBy || 0,
-        shared: Boolean(c?.shared || cTo?.shared),
-      }
-      if (r.isthmus) {
-        this.emitRoadPath(r.points, 0.105, 'road', 0, owner, 'l12', isthmusBridges, assetCtx, cityAt)
-        continue
-      }
-      const bridges = new Map<string, Bridge>()
-      const body = this.stamp(() => this.emitRoadPath(r.points, 0.045, 'road', 0, owner, 'l2_only', bridges, assetCtx, cityAt))
-      this.roads.push({ to: r.to, body, bridges })
-      for (const [k, b] of bridges) bridgePts.set(k, b)
-    }
-    for (const [k, b] of isthmusBridges) {
-      this.pour(b.stamp)
-      bridgePts.set(k, b)
-    }
-
-    buildRiparianFlora(assetCtx, this.terrainSampler, atlas, this.mountainField, [...bridgePts.values()])
-
-    for (const isth of atlas.isthmuses || []) {
-      const cA = this.contMap.get(isth.a)
-      const cB = this.contMap.get(isth.b)
-      const owner: TileOwner = {
-        isTile: true,
-        continent: isth.a,
-        continentName: `${cA?.name || isth.a} ↔ ${cB?.name || isth.b}`,
-        areaName: 'Overland isthmus stone road',
-        mass: (cA?.total || 0) + (cB?.total || 0),
-        cities: (cA?.cities || 0) + (cB?.cities || 0),
-        citedBy: (cA?.citedBy || 0) + (cB?.citedBy || 0),
-        shared: Boolean(cA?.shared || cB?.shared),
-      }
-      for (let i = 1; i < isth.cells.length; i++) {
-        const a = isth.cells[i - 1]
-        const b = isth.cells[i]
-        if (distance(a, b) !== 1) continue
-        const A = world(nest(a))
-        const B = world(nest(b))
-        const ah = this.terrainSampler.sampleHeight(A.x, A.z) + 0.028
-        const bh = this.terrainSampler.sampleHeight(B.x, B.z) + 0.028
-        const length = Math.hypot(B.x - A.x, B.z - A.z)
-        if (!length) continue
-        const item = this.box(
-          'road',
-          (A.x + B.x) / 2,
-          (ah + bh) / 2,
-          (A.z + B.z) / 2,
-          0.15,
-          0.028,
-          length + 0.04,
-          owner,
-          0,
-          Math.atan2(B.x - A.x, B.z - A.z),
-          'l0',
-        )
-        item.slope = -Math.atan2(bh - ah, length)
-      }
-    }
-
-    // Portolan dashed ribbon sea lanes + harbor piers + sailboats
-    const placedHarbors = new Set<string>()
-    const lanePos: number[] = []
-    const laneUvs: number[] = []
-    const LANE_Y = SEA_Y + 0.025
-    const LANE_HALF_W = 0.08
-    const DASH_LEN = 1.22
-    const GAP_LEN = 0.74
-    const PERIOD = DASH_LEN + GAP_LEN
-
-    const emitDashedRibbon = (run: WorldXZ[]): void => {
-      if (run.length < 2) return
-      const cum = [0]
-      for (let i = 1; i < run.length; i++) {
-        cum.push(cum[i - 1] + Math.hypot(run[i].x - run[i - 1].x, run[i].z - run[i - 1].z))
-      }
-      const total = cum[cum.length - 1]
-      if (total < 0.6) return
-      const sampleAt = (s: number) => {
-        const sc = Math.max(0, Math.min(total, s))
-        let i = 0
-        while (i < cum.length - 2 && cum[i + 1] < sc) i++
-        const segL = cum[i + 1] - cum[i] || 1
-        const f = (sc - cum[i]) / segL
-        const a = run[i]
-        const b = run[i + 1]
-        const tx = (b.x - a.x) / segL
-        const tz = (b.z - a.z) / segL
-        return { x: a.x + (b.x - a.x) * f, z: a.z + (b.z - a.z) * f, nx: -tz, nz: tx }
-      }
-      for (let s0 = 0.25; s0 < total - 0.25; s0 += PERIOD) {
-        const s1 = Math.min(total - 0.2, s0 + DASH_LEN)
-        if (s1 - s0 < 0.25) continue
-        const steps = Math.max(1, Math.ceil((s1 - s0) / 0.45))
-        let prev = sampleAt(s0)
-        let prevV = 0
-        for (let k = 1; k <= steps; k++) {
-          const v = k / steps
-          const cur = sampleAt(s0 + (s1 - s0) * v)
-          const pLx = prev.x - prev.nx * LANE_HALF_W
-          const pLz = prev.z - prev.nz * LANE_HALF_W
-          const pRx = prev.x + prev.nx * LANE_HALF_W
-          const pRz = prev.z + prev.nz * LANE_HALF_W
-          const cLx = cur.x - cur.nx * LANE_HALF_W
-          const cLz = cur.z - cur.nz * LANE_HALF_W
-          const cRx = cur.x + cur.nx * LANE_HALF_W
-          const cRz = cur.z + cur.nz * LANE_HALF_W
-          lanePos.push(pLx, LANE_Y, pLz, pRx, LANE_Y, pRz, cLx, LANE_Y, cLz)
-          laneUvs.push(0, prevV, 1, prevV, 0, v)
-          lanePos.push(pRx, LANE_Y, pRz, cRx, LANE_Y, cRz, cLx, LANE_Y, cLz)
-          laneUvs.push(1, prevV, 1, v, 0, v)
-          prev = cur
-          prevV = v
-        }
-      }
-    }
-
-    for (const [laneIdx, l] of atlas.lanes.entries()) {
-      const pts = l.points
-      let run: WorldXZ[] = []
-      const flushRun = (): void => {
-        emitDashedRibbon(run)
-        run = []
-      }
-      for (const p of pts) {
-        if (p.sea) run.push(p)
-        else flushRun()
-      }
-      flushRun()
-      if (pts.length >= 4) {
-        const cA = this.contMap.get(l.a)
-        const cB = this.contMap.get(l.b)
-        const portKeyA = `${Math.round(pts[0].x * 0.5)},${Math.round(pts[0].z * 0.5)}`
-        if (!placedHarbors.has(portKeyA)) {
-          placedHarbors.add(portKeyA)
-          const ownerA: TileOwner = {
-            isTile: true,
-            continent: l.a,
-            continentName: cA?.name || l.a,
-            areaName: `Harbor Pier (${cA?.name || l.a} ↔ ${cB?.name || l.b} sea lane)`,
-            mass: cA?.total || 0,
-            cities: cA?.cities || 0,
-            citedBy: cA?.citedBy || 0,
-            shared: Boolean(cA?.shared),
-          }
-          buildHarborPier(assetCtx, pts[0], pts[Math.min(2, pts.length - 1)], ownerA, 'all')
-        }
-        const lastIdx = pts.length - 1
-        const portKeyB = `${Math.round(pts[lastIdx].x * 0.5)},${Math.round(pts[lastIdx].z * 0.5)}`
-        if (!placedHarbors.has(portKeyB)) {
-          placedHarbors.add(portKeyB)
-          const ownerB: TileOwner = {
-            isTile: true,
-            continent: l.b,
-            continentName: cB?.name || l.b,
-            areaName: `Harbor Pier (${cB?.name || l.b} ↔ ${cA?.name || l.a} sea lane)`,
-            mass: cB?.total || 0,
-            cities: cB?.cities || 0,
-            citedBy: cB?.citedBy || 0,
-            shared: Boolean(cB?.shared),
-          }
-          buildHarborPier(assetCtx, pts[lastIdx], pts[Math.max(0, lastIdx - 2)], ownerB, 'all')
-        }
-        buildSailboatsForLane(assetCtx, l, laneIdx)
-      }
-    }
-
-    if (lanePos.length) {
+    if (data.lane) {
       const laneGeo = new THREE.BufferGeometry()
-      laneGeo.setAttribute('position', new THREE.Float32BufferAttribute(lanePos, 3))
-      laneGeo.setAttribute('uv', new THREE.Float32BufferAttribute(laneUvs, 2))
+      laneGeo.setAttribute('position', new THREE.BufferAttribute(data.lane.pos, 3))
+      laneGeo.setAttribute('uv', new THREE.BufferAttribute(data.lane.uvs, 2))
       const laneMat = new THREE.MeshBasicMaterial({
         color: SCHEMES.day.lane,
         map: this.textures!.laneDash,
@@ -2657,11 +2235,11 @@ export class MapPage {
     const poured = new Set<string>()
     for (const r of this.roads) {
       if (fiberById.get(r.to)?.state === 'closed') continue
-      this.pour(r.body)
+      this.batcher.pour(r.body)
       for (const [k, b] of r.bridges) {
         if (poured.has(k)) continue
         poured.add(k)
-        this.pour(b.stamp)
+        this.batcher.pour(b.stamp)
       }
     }
 
@@ -2669,7 +2247,7 @@ export class MapPage {
     for (const n of atlas.fibers) this.buildCityStructure(n, siteBuilding(assetCtx, n))
 
     this.roofs = new Map()
-    for (const batch of this.batches.values()) {
+    for (const batch of this.batcher.batches.values()) {
       if (!FLAT_ROLES.includes(batch.role) && batch.kind !== 'trunk' && !TREE_ROLES.includes(batch.role)) {
         const geo = this.geos![batch.kind]
         if (!geo.boundingBox) geo.computeBoundingBox()
@@ -2698,7 +2276,7 @@ export class MapPage {
   /** The stage's batches as instanced meshes in `group`. */
   private instantiate(group: THREE.Group): THREE.InstancedMesh[] {
     const out: THREE.InstancedMesh[] = []
-    for (const batch of this.batches.values()) {
+    for (const batch of this.batcher.batches.values()) {
       let material: THREE.Material
       if (batch.role === 'ao') {
         material = new THREE.MeshBasicMaterial({

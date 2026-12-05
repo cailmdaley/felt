@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { loomFixture } from '../../scripts/map-fixture-gen.js'
 import { COUNTRY_TINTS, countryTints } from './country.js'
 import { RADIUS, layout } from './layout.js'
-import { buildCountryBorders } from './terrainMesh.js'
+import { buildCountryBorders, countryBorderVerts } from './terrainMesh.js'
 import type { MicroHex, PlacedArea, PlacedContinent, TerrainBundle, TerrainSampler } from './types.js'
 
 const cell = (q: number, r: number, area: string): MicroHex => ({
@@ -134,7 +134,7 @@ describe('country tints', () => {
     } as unknown as TerrainSampler
     const r = RADIUS / 2
     // Single shared edge between (0,0) and (1,0) has two degree-1 coastal endpoints.
-    const pair = buildCountryBorders([cell(0, 0, 'a'), cell(1, 0, 'b')], r, flat, '#000')
+    const pair = buildCountryBorders(countryBorderVerts([cell(0, 0, 'a'), cell(1, 0, 'b')], r, flat), '#000')
     const pairStart = pair.geometry.attributes.instanceStart
     const pairEnd = pair.geometry.attributes.instanceEnd
     expect(pairStart.count).toBe(6) // 2 coastal half-edges × 3 drape steps
@@ -150,7 +150,7 @@ describe('country tints', () => {
     expect(touches(pairEnd, corner1[0], corner1[1])).toBe(true)
 
     // Three hexes meeting at corner 1 of (0,0): (0,0), (1,0), (0,1).
-    const tri = buildCountryBorders([cell(0, 0, 'a'), cell(1, 0, 'b'), cell(0, 1, 'c')], r, flat, '#000')
+    const tri = buildCountryBorders(countryBorderVerts([cell(0, 0, 'a'), cell(1, 0, 'b'), cell(0, 1, 'c')], r, flat), '#000')
     const triEnd = tri.geometry.attributes.instanceEnd
     // Exactly 3 branches (one from each edge midpoint) terminate at corner1 (the Y-junction centre).
     let hitsCorner1 = 0

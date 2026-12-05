@@ -2,6 +2,7 @@ import { type Plugin } from 'vite'
 import { defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 import { changeAliases } from './change-build.js'
+import { mapCodeVersion } from './map-version.js'
 import { brotliCompressSync, constants, gzipSync } from 'node:zlib'
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -76,6 +77,7 @@ export default defineConfig({
   base: '',
   test: { setupFiles: ['./test/setup.ts'] },
   resolve: { alias: changeAliases },
+  define: { __MAP_CODE_VERSION__: JSON.stringify(mapCodeVersion()) },
   plugins: [react(), framedRuntime(), precompress()],
   server: {
     port: 5174,

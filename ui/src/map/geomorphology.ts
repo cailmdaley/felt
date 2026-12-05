@@ -11,8 +11,8 @@ import type {
   AtlasLayout,
   FineTile,
   MountainField,
+  MountainL2Cell,
   NaturalSample,
-  PlacedCity,
   PlacedContinent,
   RiverSamplePoint,
   RiverSegment,
@@ -21,6 +21,7 @@ import type {
   TerrainSample,
   TerrainSampler,
   TileOwner,
+  WorldXZ,
 } from './types.js'
 
 /** Rolling hills on all land: their height and spacing, world units. */
@@ -1083,15 +1084,42 @@ function chaikinSmooth(
   return cur
 }
 
-export function solveArchipelagoGeomorphology(
-  atlas: AtlasLayout,
-  tileMap: ReadonlyMap<string, FineTile>,
-  contMap: ReadonlyMap<string, PlacedContinent>,
-  mountainField: MountainField,
-  partialParams: Partial<TerrainParams> = {},
-): GeomorphologyResult {
-  const tStart = typeof performance !== 'undefined' ? performance.now() : Date.now()
-  const params: TerrainParams = {
+/** Everything one welded landmass's solve reads: its L2 tiles, their mountain cells, the buildings on it, its continents' orogeny and river owners, and the terrain's parameters. */
+export interface GroupInput {
+  /** Its continents' ids, sorted and joined with `+`. */
+  id: string
+  continentIds: string[]
+  tiles: GroupTile[]
+  mountains: GroupMountain[]
+  cities: WorldXZ[]
+  /** The greatest orogeny among its continents. */
+  orogeny: number
+  /** The owner a river in each continent is picked as. */
+  owners: Record<string, TileOwner>
+  params: TerrainParams
+}
+
+/** What a landmass's solve reads of an L2 tile. */
+export type GroupTile = Pick<FineTile, 'q' | 'r' | 'x' | 'z' | 'height' | 'coast' | 'isthmus' | 'continent'>
+
+/** What a landmass's solve reads of a tile's mountain cell: its class and strength, and the cells its ridge runs on to. */
+export interface GroupMountain {
+  key: string
+  mClass: MountainL2Cell['mClass']
+  mStrength: number
+  orogeny: number
+  ridge: string[]
+}
+
+/** One welded landmass's solved surface and its rivers. */
+export interface GroupSolve {
+  patch: TerrainPatch
+  rivers: SampledRiverPath[]
+}
+
+/** The terrain parameters, each clamped to its range. */
+export function terrainParams(partialParams: Partial<TerrainParams> = {}): TerrainParams {
+  return {
     uplift: clamp(partialParams.uplift ?? DEFAULT_TERRAIN_PARAMS.uplift, 0.3, 2.2),
     erosionK: clamp(partialParams.erosionK ?? DEFAULT_TERRAIN_PARAMS.erosionK, 0.2, 2.4),
     aCrit: clamp(partialParams.aCrit ?? DEFAULT_TERRAIN_PARAMS.aCrit, 3, 45),
@@ -1102,650 +1130,549 @@ export function solveArchipelagoGeomorphology(
     iterations: Math.round(clamp(partialParams.iterations ?? DEFAULT_TERRAIN_PARAMS.iterations, 8, 60)),
     seed: Math.round(partialParams.seed ?? DEFAULT_TERRAIN_PARAMS.seed),
   }
+}
 
-  const comps = groupConnectedComponents(atlas, tileMap)
-  const patches: TerrainPatch[] = []
-  const riverPaths: SampledRiverPath[] = []
-  const RIVER_CELL = 4.0
-  const riverGrid = new Map<number, RiverSegment[]>()
-
-  let totalVerts = 0
-  let totalLandVerts = 0
-  let totalTris = 0
-  let totalLakes = 0
-  let totalViolations = 0
-
-  const citiesByCont = new Map<string, PlacedCity[]>()
+/** The welded landmasses of an atlas, each with exactly what its solve reads. */
+export function groupInputs(
+  atlas: AtlasLayout,
+  tileMap: ReadonlyMap<string, FineTile>,
+  contMap: ReadonlyMap<string, PlacedContinent>,
+  mountainField: MountainField,
+  partialParams: Partial<TerrainParams> = {},
+): GroupInput[] {
+  const params = terrainParams(partialParams)
+  const citiesByCont = new Map<string, WorldXZ[]>()
   for (const c of atlas.fibers || []) {
     let arr = citiesByCont.get(c.continent)
-    if (!arr) {
-      arr = []
-      citiesByCont.set(c.continent, arr)
-    }
-    arr.push(c)
+    if (!arr) citiesByCont.set(c.continent, (arr = []))
+    arr.push({ x: c.x, z: c.z })
   }
-
-  const makeRiverOwner = (contId: string): TileOwner => {
-    const cont = contMap.get(contId)
-    return {
-      isTile: true,
-      continent: contId,
-      continentName: cont?.name || contId,
-      areaName: 'Carved alpine valley river',
-      mass: cont?.total || 0,
-      cities: cont?.cities || 0,
-      citedBy: cont?.citedBy || 0,
-      shared: Boolean(cont?.shared),
-    }
-  }
-
-  for (let compIdx = 0; compIdx < comps.length; compIdx++) {
-    const compTiles = comps[compIdx]
-    const compTileMap = new Map<string, FineTile>()
-    const compContSet = new Set<string>()
-    let minX = Infinity
-    let maxX = -Infinity
-    let minZ = Infinity
-    let maxZ = -Infinity
-    let maxRawH = 0.4
-
-    for (const t of compTiles) {
-      compTileMap.set(key(t), t)
-      compContSet.add(t.continent)
-      if (t.x < minX) minX = t.x
-      if (t.x > maxX) maxX = t.x
-      if (t.z < minZ) minZ = t.z
-      if (t.z > maxZ) maxZ = t.z
-      if (t.height > maxRawH) maxRawH = t.height
-    }
-
-    const continentIds = [...compContSet].sort()
-    const compCities: PlacedCity[] = []
-    let maxOrogeny = 0
+  return groupConnectedComponents(atlas, tileMap).map(tiles => {
+    const continentIds = [...new Set(tiles.map(t => t.continent))].sort()
+    const cities: WorldXZ[] = []
+    const owners: Record<string, TileOwner> = {}
+    let orogeny = 0
     for (const cid of continentIds) {
-      const c = contMap.get(cid)
-      if (c) maxOrogeny = Math.max(maxOrogeny, continentOrogeny(c))
-      const cl = citiesByCont.get(cid)
-      if (cl) compCities.push(...cl)
+      const cont = contMap.get(cid)
+      if (cont) orogeny = Math.max(orogeny, continentOrogeny(cont))
+      cities.push(...(citiesByCont.get(cid) ?? []))
+      owners[cid] = {
+        isTile: true,
+        continent: cid,
+        continentName: cont?.name || cid,
+        areaName: 'Carved alpine valley river',
+        mass: cont?.total || 0,
+        cities: cont?.cities || 0,
+        citedBy: cont?.citedBy || 0,
+        shared: Boolean(cont?.shared),
+      }
+    }
+    const mountains = tiles.flatMap(t => {
+      const m = mountainField.l2.get(key(t))
+      return m ? [{ key: m.key, mClass: m.mClass, mStrength: m.mStrength, orogeny: m.orogeny, ridge: m.ridgeNeighbors.map(nb => nb.key) }] : []
+    })
+    return {
+      id: continentIds.join('+'),
+      continentIds,
+      tiles: tiles.map(({ q, r, x, z, height, coast, isthmus, continent }) => ({ q, r, x, z, height, coast, isthmus, continent })),
+      mountains,
+      cities,
+      orogeny,
+      owners,
+      params,
+    }
+  })
+}
+
+/** Solves one welded landmass: its mesh, uplift, erosion, lakes and rivers. */
+export function solveGroup(input: GroupInput): GroupSolve {
+  const { id, continentIds, tiles: compTiles, cities: compCities, orogeny: maxOrogeny, owners, params } = input
+  const mountainAt = new Map(input.mountains.map(m => [m.key, m]))
+  const rivers: SampledRiverPath[] = []
+  const compTileMap = new Map<string, GroupTile>()
+  let minX = Infinity
+  let maxX = -Infinity
+  let minZ = Infinity
+  let maxZ = -Infinity
+  let maxRawH = 0.4
+
+  for (const t of compTiles) {
+    compTileMap.set(key(t), t)
+    if (t.x < minX) minX = t.x
+    if (t.x > maxX) maxX = t.x
+    if (t.z < minZ) minZ = t.z
+    if (t.z > maxZ) maxZ = t.z
+    if (t.height > maxRawH) maxRawH = t.height
+  }
+
+  const margin = RADIUS * 2.55
+  minX -= margin
+  maxX += margin
+  minZ -= margin
+  maxZ += margin
+
+  // Adaptive spacing: crisp sub-hex detail while solving the entire archipelago in <350ms
+  let spacing = compTiles.length >= 110 ? 0.34 : compTiles.length >= 35 ? 0.305 : 0.255
+  const boxArea = (maxX - minX) * (maxZ - minZ)
+  const maxVertsPatch = compTiles.length >= 220 ? 19500 : 14500
+  const estVerts = boxArea / (spacing * spacing * SQRT3 * 0.5)
+  if (estVerts > maxVertsPatch) {
+    spacing = Math.sqrt(boxArea / (maxVertsPatch * SQRT3 * 0.5))
+  }
+
+  const compSeed = params.seed + Math.floor(hash(id) * 10000)
+  const mesh = buildJitteredLawsonDelaunay(minX, maxX, minZ, maxZ, spacing, 0.36, compSeed)
+
+  const { V, nx, nz, vx, vz, cellArea, nbrPtr, nbrIdx, nbrDist, nbrCot } = mesh
+
+  // 1. Organic land mask from exact L2 hex footprint + noise-warped coastline
+  const land = new Uint8Array(V)
+  const seedOff = (compSeed % 997) * 0.13
+  for (let u = 0; u < V; u++) {
+    const j = (u / nx) | 0
+    const i = u - j * nx
+    if (i === 0 || i === nx - 1 || j === 0 || j === nz - 1) {
+      land[u] = 0
+      continue
+    }
+    const x = vx[u]
+    const z = vz[u]
+    const c0 = unworld({ x, z }, RADIUS)
+    const ownTile = compTileMap.get(key(c0))
+    // Fast-path: interior non-coast land hex is guaranteed land without 19-hex scan
+    if (ownTile && !ownTile.coast && !ownTile.isthmus) {
+      land[u] = 1
+      continue
+    }
+    let minLandD2 = 1e9
+    let minSeaD2 = 1e9
+    const ownIsIsthmus = Boolean(ownTile?.isthmus)
+
+    for (let k = 0; k < HEX_RING2.length; k++) {
+      const q = c0.q + HEX_RING2[k][0]
+      const r = c0.r + HEX_RING2[k][1]
+      const hx = SQRT3 * RADIUS * (q + r * 0.5)
+      const hz = 1.5 * RADIUS * r
+      const dx = x - hx
+      const dz = z - hz
+      const d2 = dx * dx + dz * dz
+      if (compTileMap.has(`${q},${r}`)) {
+        if (d2 < minLandD2) minLandD2 = d2
+      } else {
+        if (d2 < minSeaD2) minSeaD2 = d2
+      }
     }
 
-    const margin = RADIUS * 2.55
-    minX -= margin
-    maxX += margin
-    minZ -= margin
-    maxZ += margin
+    if (minLandD2 > 1e8) {
+      land[u] = 0
+      continue
+    }
+    const dLand = Math.sqrt(minLandD2)
+    const dSea = minSeaD2 < 1e8 ? Math.sqrt(minSeaD2) : RADIUS * 3.8
+    let rawSd = 0.5 * (dSea - dLand) + 0.09
 
-    // Adaptive spacing: crisp sub-hex detail while solving the entire archipelago in <350ms
-    let spacing = compTiles.length >= 110 ? 0.34 : compTiles.length >= 35 ? 0.305 : 0.255
-    const boxArea = (maxX - minX) * (maxZ - minZ)
-    const maxVertsPatch = compTiles.length >= 220 ? 19500 : 14500
-    const estVerts = boxArea / (spacing * spacing * SQRT3 * 0.5)
-    if (estVerts > maxVertsPatch) {
-      spacing = Math.sqrt(boxArea / (maxVertsPatch * SQRT3 * 0.5))
+    // Keep isthmuses & city sites solidly above water
+    let warpMask = ownIsIsthmus ? 0.12 : 1.0
+    if (ownIsIsthmus && dLand < RADIUS * 0.92) {
+      rawSd = Math.max(rawSd, 0.34)
+    }
+    for (let ci = 0; ci < compCities.length; ci++) {
+      const dc = Math.hypot(x - compCities[ci].x, z - compCities[ci].z)
+      if (dc < RADIUS * 1.15) {
+        warpMask *= smoothstep(RADIUS * 0.55, RADIUS * 1.15, dc)
+        if (dc < RADIUS * 0.72) rawSd = Math.max(rawSd, 0.36)
+      }
     }
 
-    const compSeed = params.seed + Math.floor(hash(continentIds.join('+')) * 10000)
-    const mesh = buildJitteredLawsonDelaunay(minX, maxX, minZ, maxZ, spacing, 0.36, compSeed)
-    totalVerts += mesh.V
-    totalTris += mesh.T
-    totalViolations += mesh.violations
+    const coastWarp = (fbmRotated(x * 0.36 + seedOff, z * 0.36 - seedOff, compSeed + 17, 3) - 0.5) * 0.62 * warpMask
+    land[u] = rawSd + coastWarp > 0 ? 1 : 0
+  }
 
-    const { V, nx, nz, vx, vz, cellArea, nbrPtr, nbrIdx, nbrDist, nbrCot } = mesh
-
-    // 1. Organic land mask from exact L2 hex footprint + noise-warped coastline
-    const land = new Uint8Array(V)
-    const seedOff = (compSeed % 997) * 0.13
-    for (let u = 0; u < V; u++) {
-      const j = (u / nx) | 0
-      const i = u - j * nx
-      if (i === 0 || i === nx - 1 || j === 0 || j === nz - 1) {
-        land[u] = 0
-        continue
+  // Flood-fill outer ocean from boundary so tiny enclosed saltwater pinholes become land
+  const oceanReached = new Uint8Array(V)
+  const bfsQ = new Int32Array(V)
+  let bHead = 0
+  let bTail = 0
+  for (let u = 0; u < V; u++) {
+    const j = (u / nx) | 0
+    const i = u - j * nx
+    if ((i === 0 || i === nx - 1 || j === 0 || j === nz - 1) && land[u] === 0) {
+      oceanReached[u] = 1
+      bfsQ[bTail++] = u
+    }
+  }
+  while (bHead < bTail) {
+    const u = bfsQ[bHead++]
+    const p0 = nbrPtr[u]
+    const p1 = nbrPtr[u + 1]
+    for (let p = p0; p < p1; p++) {
+      const v = nbrIdx[p]
+      if (land[v] === 0 && oceanReached[v] === 0) {
+        oceanReached[v] = 1
+        bfsQ[bTail++] = v
       }
-      const x = vx[u]
-      const z = vz[u]
-      const c0 = unworld({ x, z }, RADIUS)
-      const ownTile = compTileMap.get(key(c0))
-      // Fast-path: interior non-coast land hex is guaranteed land without 19-hex scan
-      if (ownTile && !ownTile.coast && !ownTile.isthmus) {
-        land[u] = 1
-        continue
-      }
-      let minLandD2 = 1e9
-      let minSeaD2 = 1e9
-      const ownIsIsthmus = Boolean(ownTile?.isthmus)
+    }
+  }
+  for (let u = 0; u < V; u++) {
+    if (land[u] === 0 && oceanReached[u] === 0) land[u] = 1
+  }
 
-      for (let k = 0; k < HEX_RING2.length; k++) {
-        const q = c0.q + HEX_RING2[k][0]
-        const r = c0.r + HEX_RING2[k][1]
-        const hx = SQRT3 * RADIUS * (q + r * 0.5)
-        const hz = 1.5 * RADIUS * r
-        const dx = x - hx
-        const dz = z - hz
-        const d2 = dx * dx + dz * dz
-        if (compTileMap.has(`${q},${r}`)) {
-          if (d2 < minLandD2) minLandD2 = d2
-        } else {
-          if (d2 < minSeaD2) minSeaD2 = d2
+  const { distInland, distSea } = computeShoreDistances(mesh, land)
+
+  // 2. Build asymmetric curved tectonic cordillera segments from mountainField.l2
+  const ridgeSegs: RidgeSegment[] = []
+  const segGrid = new Map<number, RidgeSegment[]>()
+  const SEG_CELL = 4.0
+  const addSeg = (seg: RidgeSegment): void => {
+    ridgeSegs.push(seg)
+    const pad = 6.2
+    const i0 = Math.floor((Math.min(seg.ax, seg.bx) - pad) / SEG_CELL)
+    const i1 = Math.floor((Math.max(seg.ax, seg.bx) + pad) / SEG_CELL)
+    const j0 = Math.floor((Math.min(seg.az, seg.bz) - pad) / SEG_CELL)
+    const j1 = Math.floor((Math.max(seg.az, seg.bz) + pad) / SEG_CELL)
+    for (let ix = i0; ix <= i1; ix++) {
+      for (let iz = j0; iz <= j1; iz++) {
+        const gk = cellKey(ix, iz)
+        let arr = segGrid.get(gk)
+        if (!arr) {
+          arr = []
+          segGrid.set(gk, arr)
         }
+        arr.push(seg)
       }
+    }
+  }
 
-      if (minLandD2 > 1e8) {
-        land[u] = 0
-        continue
-      }
-      const dLand = Math.sqrt(minLandD2)
-      const dSea = minSeaD2 < 1e8 ? Math.sqrt(minSeaD2) : RADIUS * 3.8
-      let rawSd = 0.5 * (dSea - dLand) + 0.09
-
-      // Keep isthmuses & city sites solidly above water
-      let warpMask = ownIsIsthmus ? 0.12 : 1.0
-      if (ownIsIsthmus && dLand < RADIUS * 0.92) {
-        rawSd = Math.max(rawSd, 0.34)
-      }
-      for (let ci = 0; ci < compCities.length; ci++) {
-        const dc = Math.hypot(x - compCities[ci].x, z - compCities[ci].z)
-        if (dc < RADIUS * 1.15) {
-          warpMask *= smoothstep(RADIUS * 0.55, RADIUS * 1.15, dc)
-          if (dc < RADIUS * 0.72) rawSd = Math.max(rawSd, 0.36)
+  for (const t of compTiles) {
+    const tk = key(t)
+    const mc = mountainAt.get(tk)
+    if (!mc || !MOUNTAIN_CLASSES.has(mc.mClass)) continue
+    const ampA =
+      mc.mStrength * (0.68 + 0.56 * mc.orogeny) * (mc.mClass === 'high_peak' ? 1.24 : mc.mClass === 'peak' ? 1.08 : 0.92)
+    let addedEdge = false
+    for (const nbKey of mc.ridge) {
+      if (tk < nbKey) {
+        const nbCell = mountainAt.get(nbKey)
+        if (!nbCell) continue
+        const nb = compTileMap.get(nbKey)!
+        const dx = nb.x - t.x
+        const dz = nb.z - t.z
+        const len = Math.hypot(dx, dz) || 1
+        const ux = dx / len
+        const uz = dz / len
+        // Orient scarp normal generally southward (+z, facing camera) for dramatic relief
+        let nxS = -uz
+        let nzS = ux
+        if (nzS < 0 || (Math.abs(nzS) < 0.1 && nxS < 0)) {
+          nxS = -nxS
+          nzS = -nzS
         }
-      }
-
-      const coastWarp = (fbmRotated(x * 0.36 + seedOff, z * 0.36 - seedOff, compSeed + 17, 3) - 0.5) * 0.62 * warpMask
-      land[u] = rawSd + coastWarp > 0 ? 1 : 0
-    }
-
-    // Flood-fill outer ocean from boundary so tiny enclosed saltwater pinholes become land
-    const oceanReached = new Uint8Array(V)
-    const bfsQ = new Int32Array(V)
-    let bHead = 0
-    let bTail = 0
-    for (let u = 0; u < V; u++) {
-      const j = (u / nx) | 0
-      const i = u - j * nx
-      if ((i === 0 || i === nx - 1 || j === 0 || j === nz - 1) && land[u] === 0) {
-        oceanReached[u] = 1
-        bfsQ[bTail++] = u
-      }
-    }
-    while (bHead < bTail) {
-      const u = bfsQ[bHead++]
-      const p0 = nbrPtr[u]
-      const p1 = nbrPtr[u + 1]
-      for (let p = p0; p < p1; p++) {
-        const v = nbrIdx[p]
-        if (land[v] === 0 && oceanReached[v] === 0) {
-          oceanReached[v] = 1
-          bfsQ[bTail++] = v
-        }
-      }
-    }
-    for (let u = 0; u < V; u++) {
-      if (land[u] === 0 && oceanReached[u] === 0) land[u] = 1
-    }
-
-    const { distInland, distSea } = computeShoreDistances(mesh, land)
-
-    // 2. Build asymmetric curved tectonic cordillera segments from mountainField.l2
-    const ridgeSegs: RidgeSegment[] = []
-    const segGrid = new Map<number, RidgeSegment[]>()
-    const SEG_CELL = 4.0
-    const addSeg = (seg: RidgeSegment): void => {
-      ridgeSegs.push(seg)
-      const pad = 6.2
-      const i0 = Math.floor((Math.min(seg.ax, seg.bx) - pad) / SEG_CELL)
-      const i1 = Math.floor((Math.max(seg.ax, seg.bx) + pad) / SEG_CELL)
-      const j0 = Math.floor((Math.min(seg.az, seg.bz) - pad) / SEG_CELL)
-      const j1 = Math.floor((Math.max(seg.az, seg.bz) + pad) / SEG_CELL)
-      for (let ix = i0; ix <= i1; ix++) {
-        for (let iz = j0; iz <= j1; iz++) {
-          const gk = cellKey(ix, iz)
-          let arr = segGrid.get(gk)
-          if (!arr) {
-            arr = []
-            segGrid.set(gk, arr)
-          }
-          arr.push(seg)
-        }
-      }
-    }
-
-    for (const t of compTiles) {
-      const tk = key(t)
-      const mc = mountainField.l2.get(tk)
-      if (!mc || !MOUNTAIN_CLASSES.has(mc.mClass)) continue
-      const ampA =
-        mc.mStrength * (0.68 + 0.56 * mc.orogeny) * (mc.mClass === 'high_peak' ? 1.24 : mc.mClass === 'peak' ? 1.08 : 0.92)
-      let addedEdge = false
-      for (const nb of mc.ridgeNeighbors) {
-        if (tk < nb.key) {
-          const nbCell = mountainField.l2.get(nb.key)
-          if (!nbCell) continue
-          const dx = nb.tile.x - t.x
-          const dz = nb.tile.z - t.z
-          const len = Math.hypot(dx, dz) || 1
-          const ux = dx / len
-          const uz = dz / len
-          // Orient scarp normal generally southward (+z, facing camera) for dramatic relief
-          let nxS = -uz
-          let nzS = ux
-          if (nzS < 0 || (Math.abs(nzS) < 0.1 && nxS < 0)) {
-            nxS = -nxS
-            nzS = -nzS
-          }
-          const ampB =
-            nbCell.mStrength *
-            (0.68 + 0.56 * nbCell.orogeny) *
-            (nbCell.mClass === 'high_peak' ? 1.24 : nbCell.mClass === 'peak' ? 1.08 : 0.92)
-          addSeg({
-            ax: t.x,
-            az: t.z,
-            bx: nb.tile.x,
-            bz: nb.tile.z,
-            ux,
-            uz,
-            nx: nxS,
-            nz: nzS,
-            len,
-            ampA,
-            ampB,
-            sigmaScarp: 1.15,
-            sigmaDip: 2.05,
-          })
-          addedEdge = true
-        }
-      }
-      if (!addedEdge && mc.ridgeNeighbors.length === 0) {
+        const ampB =
+          nbCell.mStrength *
+          (0.68 + 0.56 * nbCell.orogeny) *
+          (nbCell.mClass === 'high_peak' ? 1.24 : nbCell.mClass === 'peak' ? 1.08 : 0.92)
         addSeg({
           ax: t.x,
           az: t.z,
-          bx: t.x + 0.01,
-          bz: t.z,
-          ux: 1,
-          uz: 0,
-          nx: 0,
-          nz: 1,
-          len: 0.01,
+          bx: nb.x,
+          bz: nb.z,
+          ux,
+          uz,
+          nx: nxS,
+          nz: nzS,
+          len,
           ampA,
-          ampB: ampA,
-          sigmaScarp: 1.25,
-          sigmaDip: 1.85,
+          ampB,
+          sigmaScarp: 1.15,
+          sigmaDip: 2.05,
         })
+        addedEdge = true
+      }
+    }
+    if (!addedEdge && mc.ridge.length === 0) {
+      addSeg({
+        ax: t.x,
+        az: t.z,
+        bx: t.x + 0.01,
+        bz: t.z,
+        ux: 1,
+        uz: 0,
+        nx: 0,
+        nz: 1,
+        len: 0.01,
+        ampA,
+        ampB: ampA,
+        sigmaScarp: 1.25,
+        sigmaDip: 1.85,
+      })
+    }
+  }
+
+  // 3. Build tectonic uplift, initial elevation, erodibility & talus fields
+  const mtnEnv = new Float32Array(V)
+  const uplift = new Float32Array(V)
+  const h = new Float32Array(V)
+  const erod = new Float32Array(V)
+  const talus = new Float32Array(V)
+  const hills = new Float32Array(V)
+
+  let landAreaSum = 0
+  let landCount = 0
+
+  for (let u = 0; u < V; u++) {
+    if (land[u] === 0) continue
+    landAreaSum += cellArea[u]
+    landCount++
+
+    const x = vx[u]
+    const z = vz[u]
+    const wx = (fbmRotated(x * 0.16 + 3.1 + seedOff, z * 0.16 - 4.7 - seedOff, compSeed + 2111, 3) - 0.5) * 2.0
+    const wz = (fbmRotated(x * 0.16 - 8.3 - seedOff, z * 0.16 + 6.2 + seedOff, compSeed + 3137, 3) - 0.5) * 2.0
+
+    // Evaluate asymmetric cordillera envelope from nearby ridge segments
+    let me = 0
+    const segs = segGrid.get(cellKey(Math.floor(x / SEG_CELL), Math.floor(z / SEG_CELL)))
+    if (segs) {
+      const xw = x + wx * 0.34
+      const zw = z + wz * 0.34
+      for (let s = 0; s < segs.length; s++) {
+        const sg = segs[s]
+        const rx = xw - sg.ax
+        const rz = zw - sg.az
+        const proj = clamp((rx * sg.ux + rz * sg.uz) / sg.len, 0, 1)
+        const cx = sg.ax + sg.ux * (proj * sg.len)
+        const cz = sg.az + sg.uz * (proj * sg.len)
+        const ex = xw - cx
+        const ez = zw - cz
+        // Signed perpendicular distance for asymmetric scarp vs dip slope
+        const dn = ex * sg.nx + ez * sg.nz
+        const dPerp2 = ex * ex + ez * ez
+        const sig = dn > 0 ? sg.sigmaScarp : sg.sigmaDip
+        const amp = sg.ampA + (sg.ampB - sg.ampA) * proj
+        const val = amp * Math.exp(-dPerp2 / (2 * sig * sig))
+        if (val > me) me = val
       }
     }
 
-    // 3. Build tectonic uplift, initial elevation, erodibility & talus fields
-    const mtnEnv = new Float32Array(V)
-    const uplift = new Float32Array(V)
-    const h = new Float32Array(V)
-    const erod = new Float32Array(V)
-    const talus = new Float32Array(V)
-    const hills = new Float32Array(V)
+    // Gentle citation/height modulation from underlying L2 tile
+    const c0 = unworld({ x, z }, RADIUS)
+    const tile = compTileMap.get(key(c0))
+    const hNorm = tile ? clamp((tile.height - 0.15) / Math.max(0.5, maxRawH), 0, 1) : 0.2
+    const isthmusDamp = tile?.isthmus ? 0.18 : 1.0
 
-    let landAreaSum = 0
-    let landCount = 0
+    me = Math.min(1.32, me) * isthmusDamp
+    mtnEnv[u] = me
 
+    const ct = smoothstep(0, 2.25, distInland[u])
+    const fbmLo = fbmRotated(x * 0.13 + seedOff, z * 0.13 - seedOff, compSeed + 2025, 4)
+    const ridgedBroad = ridgedRotated(x + seedOff * 2, z - seedOff * 2, compSeed + 1337, 4, 0.22)
+    const ridgedSharp = Math.pow(clamp(ridgedBroad * 1.15, 0, 1.2), 1.45)
+    const bedrock = fbmRotated(x * 0.24 + 4.2, z * 0.24 - 7.1, compSeed + 777, 3)
+
+    const uVal =
+      0.042 * ct * (0.62 + 0.52 * fbmLo + 0.26 * hNorm) + 1.18 * me * ct * (0.16 + 0.96 * ridgedSharp)
+    uplift[u] = uVal * 0.32 * params.uplift
+    h[u] =
+      (0.11 * ct * (0.66 + 0.48 * fbmLo + 0.28 * hNorm) + 1.56 * me * ct * (0.15 + 0.98 * ridgedSharp)) * params.uplift
+
+    const kVal = (0.44 - 0.17 * Math.min(1, me)) * (0.76 + 0.48 * bedrock) * params.erosionK
+    erod[u] = kVal
+    talus[u] = (0.56 + 1.05 * Math.min(1, me)) * params.talusSlope
+    hills[u] = ct * smoothstep(0.3, 0.74, fbmRotated(x / HILL_WAVELENGTH + seedOff, z / HILL_WAVELENGTH - seedOff, compSeed + 6131, 2))
+  }
+
+  // Rolling hills rise with the uplift, so erosion drains them as it drains the mountains. Their
+  // rate is set so that, once Stage 5 scales the eroded land to its target peak, they stand
+  // HILL_AMPLITUDE high.
+  const hasMountains = ridgeSegs.length > 0
+  const targetPeak = hasMountains
+    ? (1.85 + 1.75 * maxOrogeny) * params.uplift
+    : (0.42 + 0.48 * clamp(maxRawH, 0.2, 1.5)) * params.uplift
+  const initLand: number[] = []
+  for (let u = 0; u < V; u++) if (land[u] === 1) initLand.push(h[u])
+  const scaleEst = targetPeak / (quantile(initLand, 0.998) * (hasMountains ? PEAK_GROWTH.mountains : PEAK_GROWTH.plains))
+  const dt = 0.78
+  const hillRate = HILL_AMPLITUDE / (scaleEst * params.iterations * dt)
+  for (let u = 0; u < V; u++) uplift[u] += hillRate * hills[u]
+
+  const meanLandArea = landAreaSum / Math.max(1, landCount)
+  const aCrit = params.aCrit * meanLandArea
+
+  // Pre-allocated solver buffers (zero GC pressure inside the hot loop)
+  const hNew = new Float32Array(V)
+  const hTmp = new Float32Array(V)
+  const filled = new Float32Array(V)
+  const closed = new Uint8Array(V)
+  const heapVal = new Float32Array(V)
+  const heapIdx = new Int32Array(V)
+  const receiver = new Int32Array(V)
+  const recDist = new Float32Array(V)
+  const donorCount = new Int32Array(V)
+  const donorPtr = new Int32Array(V + 1)
+  const donors = new Int32Array(V)
+  const cursor = new Int32Array(V)
+  const order = new Int32Array(V)
+  const stack = new Int32Array(V)
+  const area = new Float32Array(V)
+
+  const mExp = 0.48
+  const dHill = 0.00028 * params.valleySmooth
+  const dValley = 0.0028 * params.valleySmooth
+  const crestMult = 0.985 * params.crestSharpness
+
+  // 4. Geomorphology evolution loop (Model C+)
+  for (let it = 0; it < params.iterations; it++) {
+    runPriorityFlood(h, land, nbrPtr, nbrIdx, filled, closed, heapVal, heapIdx, 1e-4)
+    const ordLen = runFlowAndArea(
+      filled,
+      land,
+      cellArea,
+      nbrPtr,
+      nbrIdx,
+      nbrDist,
+      receiver,
+      recDist,
+      donorCount,
+      donorPtr,
+      donors,
+      cursor,
+      order,
+      stack,
+      area,
+    )
+
+    // Braun-Willett implicit stream power with hillslope threshold A_crit
+    hNew.set(h)
+    for (let k = 0; k < ordLen; k++) {
+      const u = order[k]
+      const r = receiver[u]
+      if (r === u || land[u] === 0) continue
+      const aEff = area[u] - aCrit
+      if (aEff > 0) {
+        const alpha = (erod[u] * Math.pow(aEff, mExp) * dt) / recDist[u]
+        hNew[u] = (h[u] + dt * uplift[u] + alpha * hNew[r]) / (1 + alpha)
+      } else {
+        hNew[u] = h[u] + dt * uplift[u]
+      }
+    }
+
+    // Nonlinear cotangent-Laplacian diffusion (2 CFL-safe substeps)
+    let src = hNew
+    let dst = hTmp
+    for (let sub = 0; sub < 2; sub++) {
+      for (let u = 0; u < V; u++) {
+        if (land[u] === 0) {
+          dst[u] = src[u]
+          continue
+        }
+        const hu = src[u]
+        const p0 = nbrPtr[u]
+        const p1 = nbrPtr[u + 1]
+        let lapNum = 0
+        let wSum = 0
+        for (let p = p0; p < p1; p++) {
+          const w = nbrCot[p]
+          lapNum += w * (src[nbrIdx[p]] - hu)
+          wSum += w
+        }
+        const invA = 1 / (cellArea[u] > 1e-6 ? cellArea[u] : 1e-6)
+        const lap = lapNum * invA
+        const lowW = hu < 1.15 ? 1 - hu / 1.15 : 0
+        const isVal = lap > 0 || area[u] > aCrit * 2.2 ? 1 : 0
+        let crest = 0
+        if (lap < 0 && hu > 0.28) {
+          crest = Math.min(1, (hu - 0.28) / 0.55) * Math.min(1, 0.45 + 0.85 * mtnEnv[u])
+        }
+        let dk = (dHill * (0.55 + 1.15 * lowW) + dValley * isVal * (0.3 + 0.7 * lowW)) * (1 - crestMult * crest)
+        const cap = 0.38 / Math.max(wSum * invA, 1e-6)
+        if (dk > cap) dk = cap
+        dst[u] = hu + dk * lap
+      }
+      const tmp = src
+      src = dst
+      dst = tmp
+    }
+
+    // Thermal talus rockfall slump on irregular Delaunay edges
+    h.set(src)
     for (let u = 0; u < V; u++) {
       if (land[u] === 0) continue
-      landAreaSum += cellArea[u]
-      landCount++
-
-      const x = vx[u]
-      const z = vz[u]
-      const wx = (fbmRotated(x * 0.16 + 3.1 + seedOff, z * 0.16 - 4.7 - seedOff, compSeed + 2111, 3) - 0.5) * 2.0
-      const wz = (fbmRotated(x * 0.16 - 8.3 - seedOff, z * 0.16 + 6.2 + seedOff, compSeed + 3137, 3) - 0.5) * 2.0
-
-      // Evaluate asymmetric cordillera envelope from nearby ridge segments
-      let me = 0
-      const segs = segGrid.get(cellKey(Math.floor(x / SEG_CELL), Math.floor(z / SEG_CELL)))
-      if (segs) {
-        const xw = x + wx * 0.34
-        const zw = z + wz * 0.34
-        for (let s = 0; s < segs.length; s++) {
-          const sg = segs[s]
-          const rx = xw - sg.ax
-          const rz = zw - sg.az
-          const proj = clamp((rx * sg.ux + rz * sg.uz) / sg.len, 0, 1)
-          const cx = sg.ax + sg.ux * (proj * sg.len)
-          const cz = sg.az + sg.uz * (proj * sg.len)
-          const ex = xw - cx
-          const ez = zw - cz
-          // Signed perpendicular distance for asymmetric scarp vs dip slope
-          const dn = ex * sg.nx + ez * sg.nz
-          const dPerp2 = ex * ex + ez * ez
-          const sig = dn > 0 ? sg.sigmaScarp : sg.sigmaDip
-          const amp = sg.ampA + (sg.ampB - sg.ampA) * proj
-          const val = amp * Math.exp(-dPerp2 / (2 * sig * sig))
-          if (val > me) me = val
+      const hu = src[u]
+      const sMax = talus[u]
+      const p0 = nbrPtr[u]
+      const p1 = nbrPtr[u + 1]
+      let maxEx = 0
+      let sumEx = 0
+      for (let p = p0; p < p1; p++) {
+        const diff = hu - src[nbrIdx[p]]
+        const lim = sMax * nbrDist[p]
+        if (diff > lim) {
+          const ex = diff - lim
+          sumEx += ex
+          if (ex > maxEx) maxEx = ex
         }
       }
-
-      // Gentle citation/height modulation from underlying L2 tile
-      const c0 = unworld({ x, z }, RADIUS)
-      const tile = compTileMap.get(key(c0))
-      const hNorm = tile ? clamp((tile.height - 0.15) / Math.max(0.5, maxRawH), 0, 1) : 0.2
-      const isthmusDamp = tile?.isthmus ? 0.18 : 1.0
-
-      me = Math.min(1.32, me) * isthmusDamp
-      mtnEnv[u] = me
-
-      const ct = smoothstep(0, 2.25, distInland[u])
-      const fbmLo = fbmRotated(x * 0.13 + seedOff, z * 0.13 - seedOff, compSeed + 2025, 4)
-      const ridgedBroad = ridgedRotated(x + seedOff * 2, z - seedOff * 2, compSeed + 1337, 4, 0.22)
-      const ridgedSharp = Math.pow(clamp(ridgedBroad * 1.15, 0, 1.2), 1.45)
-      const bedrock = fbmRotated(x * 0.24 + 4.2, z * 0.24 - 7.1, compSeed + 777, 3)
-
-      const uVal =
-        0.042 * ct * (0.62 + 0.52 * fbmLo + 0.26 * hNorm) + 1.18 * me * ct * (0.16 + 0.96 * ridgedSharp)
-      uplift[u] = uVal * 0.32 * params.uplift
-      h[u] =
-        (0.11 * ct * (0.66 + 0.48 * fbmLo + 0.28 * hNorm) + 1.56 * me * ct * (0.15 + 0.98 * ridgedSharp)) * params.uplift
-
-      const kVal = (0.44 - 0.17 * Math.min(1, me)) * (0.76 + 0.48 * bedrock) * params.erosionK
-      erod[u] = kVal
-      talus[u] = (0.56 + 1.05 * Math.min(1, me)) * params.talusSlope
-      hills[u] = ct * smoothstep(0.3, 0.74, fbmRotated(x / HILL_WAVELENGTH + seedOff, z / HILL_WAVELENGTH - seedOff, compSeed + 6131, 2))
-    }
-    totalLandVerts += landCount
-
-    // Rolling hills rise with the uplift, so erosion drains them as it drains the mountains. Their
-    // rate is set so that, once Stage 5 scales the eroded land to its target peak, they stand
-    // HILL_AMPLITUDE high.
-    const hasMountains = ridgeSegs.length > 0
-    const targetPeak = hasMountains
-      ? (1.85 + 1.75 * maxOrogeny) * params.uplift
-      : (0.42 + 0.48 * clamp(maxRawH, 0.2, 1.5)) * params.uplift
-    const initLand: number[] = []
-    for (let u = 0; u < V; u++) if (land[u] === 1) initLand.push(h[u])
-    const scaleEst = targetPeak / (quantile(initLand, 0.998) * (hasMountains ? PEAK_GROWTH.mountains : PEAK_GROWTH.plains))
-    const dt = 0.78
-    const hillRate = HILL_AMPLITUDE / (scaleEst * params.iterations * dt)
-    for (let u = 0; u < V; u++) uplift[u] += hillRate * hills[u]
-
-    const meanLandArea = landAreaSum / Math.max(1, landCount)
-    const aCrit = params.aCrit * meanLandArea
-
-    // Pre-allocated solver buffers (zero GC pressure inside the hot loop)
-    const hNew = new Float32Array(V)
-    const hTmp = new Float32Array(V)
-    const filled = new Float32Array(V)
-    const closed = new Uint8Array(V)
-    const heapVal = new Float32Array(V)
-    const heapIdx = new Int32Array(V)
-    const receiver = new Int32Array(V)
-    const recDist = new Float32Array(V)
-    const donorCount = new Int32Array(V)
-    const donorPtr = new Int32Array(V + 1)
-    const donors = new Int32Array(V)
-    const cursor = new Int32Array(V)
-    const order = new Int32Array(V)
-    const stack = new Int32Array(V)
-    const area = new Float32Array(V)
-
-    const mExp = 0.48
-    const dHill = 0.00028 * params.valleySmooth
-    const dValley = 0.0028 * params.valleySmooth
-    const crestMult = 0.985 * params.crestSharpness
-
-    // 4. Geomorphology evolution loop (Model C+)
-    for (let it = 0; it < params.iterations; it++) {
-      runPriorityFlood(h, land, nbrPtr, nbrIdx, filled, closed, heapVal, heapIdx, 1e-4)
-      const ordLen = runFlowAndArea(
-        filled,
-        land,
-        cellArea,
-        nbrPtr,
-        nbrIdx,
-        nbrDist,
-        receiver,
-        recDist,
-        donorCount,
-        donorPtr,
-        donors,
-        cursor,
-        order,
-        stack,
-        area,
-      )
-
-      // Braun-Willett implicit stream power with hillslope threshold A_crit
-      hNew.set(h)
-      for (let k = 0; k < ordLen; k++) {
-        const u = order[k]
-        const r = receiver[u]
-        if (r === u || land[u] === 0) continue
-        const aEff = area[u] - aCrit
-        if (aEff > 0) {
-          const alpha = (erod[u] * Math.pow(aEff, mExp) * dt) / recDist[u]
-          hNew[u] = (h[u] + dt * uplift[u] + alpha * hNew[r]) / (1 + alpha)
-        } else {
-          hNew[u] = h[u] + dt * uplift[u]
-        }
-      }
-
-      // Nonlinear cotangent-Laplacian diffusion (2 CFL-safe substeps)
-      let src = hNew
-      let dst = hTmp
-      for (let sub = 0; sub < 2; sub++) {
-        for (let u = 0; u < V; u++) {
-          if (land[u] === 0) {
-            dst[u] = src[u]
-            continue
-          }
-          const hu = src[u]
-          const p0 = nbrPtr[u]
-          const p1 = nbrPtr[u + 1]
-          let lapNum = 0
-          let wSum = 0
-          for (let p = p0; p < p1; p++) {
-            const w = nbrCot[p]
-            lapNum += w * (src[nbrIdx[p]] - hu)
-            wSum += w
-          }
-          const invA = 1 / (cellArea[u] > 1e-6 ? cellArea[u] : 1e-6)
-          const lap = lapNum * invA
-          const lowW = hu < 1.15 ? 1 - hu / 1.15 : 0
-          const isVal = lap > 0 || area[u] > aCrit * 2.2 ? 1 : 0
-          let crest = 0
-          if (lap < 0 && hu > 0.28) {
-            crest = Math.min(1, (hu - 0.28) / 0.55) * Math.min(1, 0.45 + 0.85 * mtnEnv[u])
-          }
-          let dk = (dHill * (0.55 + 1.15 * lowW) + dValley * isVal * (0.3 + 0.7 * lowW)) * (1 - crestMult * crest)
-          const cap = 0.38 / Math.max(wSum * invA, 1e-6)
-          if (dk > cap) dk = cap
-          dst[u] = hu + dk * lap
-        }
-        const tmp = src
-        src = dst
-        dst = tmp
-      }
-
-      // Thermal talus rockfall slump on irregular Delaunay edges
-      h.set(src)
-      for (let u = 0; u < V; u++) {
-        if (land[u] === 0) continue
-        const hu = src[u]
-        const sMax = talus[u]
-        const p0 = nbrPtr[u]
-        const p1 = nbrPtr[u + 1]
-        let maxEx = 0
-        let sumEx = 0
+      if (sumEx > 0) {
+        const move = 0.145 * maxEx
+        h[u] -= move
+        const invS = move / sumEx
         for (let p = p0; p < p1; p++) {
-          const diff = hu - src[nbrIdx[p]]
-          const lim = sMax * nbrDist[p]
-          if (diff > lim) {
-            const ex = diff - lim
-            sumEx += ex
-            if (ex > maxEx) maxEx = ex
-          }
-        }
-        if (sumEx > 0) {
-          const move = 0.145 * maxEx
-          h[u] -= move
-          const invS = move / sumEx
-          for (let p = p0; p < p1; p++) {
-            const v = nbrIdx[p]
-            if (land[v] === 1) {
-              const diff = hu - src[v]
-              const lim = sMax * nbrDist[p]
-              if (diff > lim) h[v] += (diff - lim) * invS
-            }
+          const v = nbrIdx[p]
+          if (land[v] === 1) {
+            const diff = hu - src[v]
+            const lim = sMax * nbrDist[p]
+            if (diff > lim) h[v] += (diff - lim) * invS
           }
         }
       }
     }
+  }
 
-    // 5. Normalize elevations & sculpt coastal shelf + high-alpine granite rock facets
-    const landVals: number[] = []
+  // 5. Normalize elevations & sculpt coastal shelf + high-alpine granite rock facets
+  const landVals: number[] = []
+  for (let u = 0; u < V; u++) {
+    if (land[u] === 1) landVals.push(h[u])
+  }
+  const peakRef = Math.max(0.25, quantile(landVals, 0.998))
+  const hScale = targetPeak / peakRef
+
+  for (let u = 0; u < V; u++) {
+    if (land[u] === 1) {
+      const hs = Math.max(0, h[u]) * hScale
+      const beach = smoothstep(0, 1.18, distInland[u])
+      h[u] = SEA_Y + hs * (0.04 + 0.96 * beach) + 0.045 * beach
+    } else {
+      h[u] = SEA_Y - 0.56 * (1 - Math.exp(-distSea[u] / 2.25))
+    }
+  }
+
+  // Crisp high-frequency granite rock-facet cragginess on steep alpine slopes & arêtes
+  if (hasMountains && params.crestSharpness > 0.45) {
+    const rockDetail = new Float32Array(V)
     for (let u = 0; u < V; u++) {
-      if (land[u] === 1) landVals.push(h[u])
-    }
-    const peakRef = Math.max(0.25, quantile(landVals, 0.998))
-    const hScale = targetPeak / peakRef
-
-    for (let u = 0; u < V; u++) {
-      if (land[u] === 1) {
-        const hs = Math.max(0, h[u]) * hScale
-        const beach = smoothstep(0, 1.18, distInland[u])
-        h[u] = SEA_Y + hs * (0.04 + 0.96 * beach) + 0.045 * beach
-      } else {
-        h[u] = SEA_Y - 0.56 * (1 - Math.exp(-distSea[u] / 2.25))
+      if (land[u] === 0) continue
+      const hAbove = h[u] - SEA_Y
+      if (hAbove < 0.72) continue
+      const p0 = nbrPtr[u]
+      const p1 = nbrPtr[u + 1]
+      let maxSl = 0
+      for (let p = p0; p < p1; p++) {
+        const sl = Math.abs(h[u] - h[nbrIdx[p]]) / nbrDist[p]
+        if (sl > maxSl) maxSl = sl
+      }
+      if (maxSl > 0.48) {
+        const rf = ridgedRotated(vx[u] + 19.3, vz[u] - 11.7, compSeed + 4219, 3, 0.62)
+        const w = smoothstep(0.48, 1.15, maxSl) * smoothstep(0.72, 1.7, hAbove)
+        rockDetail[u] = w * 0.22 * params.crestSharpness * (rf - 0.34)
       }
     }
+    for (let u = 0; u < V; u++) h[u] += rockDetail[u]
+  }
 
-    // Crisp high-frequency granite rock-facet cragginess on steep alpine slopes & arêtes
-    if (hasMountains && params.crestSharpness > 0.45) {
-      const rockDetail = new Float32Array(V)
-      for (let u = 0; u < V; u++) {
-        if (land[u] === 0) continue
-        const hAbove = h[u] - SEA_Y
-        if (hAbove < 0.72) continue
-        const p0 = nbrPtr[u]
-        const p1 = nbrPtr[u + 1]
-        let maxSl = 0
-        for (let p = p0; p < p1; p++) {
-          const sl = Math.abs(h[u] - h[nbrIdx[p]]) / nbrDist[p]
-          if (sl > maxSl) maxSl = sl
-        }
-        if (maxSl > 0.48) {
-          const rf = ridgedRotated(vx[u] + 19.3, vz[u] - 11.7, compSeed + 4219, 3, 0.62)
-          const w = smoothstep(0.48, 1.15, maxSl) * smoothstep(0.72, 1.7, hAbove)
-          rockDetail[u] = w * 0.22 * params.crestSharpness * (rf - 0.34)
-        }
-      }
-      for (let u = 0; u < V; u++) h[u] += rockDetail[u]
-    }
-
-    // 6. Seat natural foothill glacial tarns (alpine lakes) tucked into valley benches
-    if (hasMountains && params.lakeLevel > 0.05 && compTiles.length >= 50 && maxOrogeny >= 0.34) {
-      // One flow pass to rank high-drainage foothill valley benches
-      runPriorityFlood(h, land, nbrPtr, nbrIdx, filled, closed, heapVal, heapIdx, 1e-4)
-      runFlowAndArea(
-        filled,
-        land,
-        cellArea,
-        nbrPtr,
-        nbrIdx,
-        nbrDist,
-        receiver,
-        recDist,
-        donorCount,
-        donorPtr,
-        donors,
-        cursor,
-        order,
-        stack,
-        area,
-      )
-
-      const maxLakesForPatch = compTiles.length >= 160 ? 3 : compTiles.length >= 90 ? 2 : 1
-      const cands: Array<{ u: number; score: number }> = []
-      for (let u = 0; u < V; u++) {
-        if (land[u] === 0 || distInland[u] < 2.6) continue
-        if (mtnEnv[u] < 0.14 || mtnEnv[u] > 0.55) continue
-        const hAbove = h[u] - SEA_Y
-        if (hAbove < 0.32 || hAbove > 1.75) continue
-        // Stay clear of cities
-        let nearCity = false
-        for (let ci = 0; ci < compCities.length; ci++) {
-          if (Math.hypot(vx[u] - compCities[ci].x, vz[u] - compCities[ci].z) < 2.55) {
-            nearCity = true
-            break
-          }
-        }
-        if (nearCity) continue
-        const score = Math.log1p(area[u] / Math.max(0.05, meanLandArea)) * (0.65 + 0.5 * mtnEnv[u])
-        if (score > 1.8) cands.push({ u, score })
-      }
-      cands.sort((a, b) => b.score - a.score)
-
-      const chosenTarns: Array<{ x: number; z: number; rx: number; rz: number; ang: number }> = []
-      for (const cand of cands) {
-        if (chosenTarns.length >= maxLakesForPatch) break
-        const cx = vx[cand.u]
-        const cz = vz[cand.u]
-        if (chosenTarns.some(l => Math.hypot(l.x - cx, l.z - cz) < 5.6)) continue
-        const ang = (hash(`tarn:${compIdx}:${chosenTarns.length}:${compSeed}`) - 0.5) * Math.PI
-        const scaleL = 0.85 + 0.35 * Math.min(1.4, params.lakeLevel)
-        chosenTarns.push({
-          x: cx,
-          z: cz,
-          rx: (1.05 + hash(`trx:${compIdx}:${chosenTarns.length}:${compSeed}`) * 0.35) * scaleL,
-          rz: (0.66 + hash(`trz:${compIdx}:${chosenTarns.length}:${compSeed}`) * 0.22) * scaleL,
-          ang,
-        })
-      }
-
-      for (const tarn of chosenTarns) {
-        const ca = Math.cos(tarn.ang)
-        const sa = Math.sin(tarn.ang)
-        const ringVals: number[] = []
-        const rBuf = new Float32Array(V)
-        const maxR = Math.max(tarn.rx, tarn.rz) * 2.2
-        for (let u = 0; u < V; u++) {
-          if (land[u] === 0) {
-            rBuf[u] = 99
-            continue
-          }
-          if (Math.abs(vx[u] - tarn.x) > maxR || Math.abs(vz[u] - tarn.z) > maxR) {
-            rBuf[u] = 99
-            continue
-          }
-          const wx = (fbmRotated(vx[u] * 0.55 + 11.3, vz[u] * 0.55 - 6.7, compSeed + 4099, 3) - 0.5) * 1.15
-          const wz = (fbmRotated(vx[u] * 0.55 - 7.4, vz[u] * 0.55 + 13.1, compSeed + 5151, 3) - 0.5) * 1.15
-          const dx = vx[u] - tarn.x + wx * 0.45
-          const dz = vz[u] - tarn.z + wz * 0.45
-          const lx = dx * ca + dz * sa
-          const lz = -dx * sa + dz * ca
-          const r = Math.hypot(lx / tarn.rx, lz / tarn.rz)
-          rBuf[u] = r
-          if (r >= 0.82 && r <= 1.28) ringVals.push(h[u])
-        }
-        if (ringVals.length < 6) continue
-        const spillEst = quantile(ringVals, 0.2)
-        const scourDepth = 0.24 * clamp(params.lakeLevel, 0.3, 1.8)
-        const bedTarget = Math.max(SEA_Y + 0.14, spillEst - scourDepth)
-        for (let u = 0; u < V; u++) {
-          const r = rBuf[u]
-          if (r > 1.75 || land[u] === 0) continue
-          const bowlRaw = clamp(1 - r * r, 0, 1)
-          const bowl = bowlRaw * bowlRaw * (3 - 2 * bowlRaw)
-          // Never scoop out steep uphill headwalls above the valley bench
-          const benchW = clamp((spillEst + 0.42 - h[u]) / 0.42, 0, 1)
-          const wCarve = 0.86 * bowl * benchW
-          const rim = Math.exp(-Math.pow((r - 1.08) / 0.28, 2)) * benchW
-          h[u] = h[u] * (1 - wCarve) + bedTarget * wCarve + 0.1 * params.lakeLevel * rim
-        }
-      }
-    }
-
-    // 7. Final exact Priority-Flood for alpine tarns & organic drainage river extraction
-    const hPf = new Float32Array(V)
-    for (let u = 0; u < V; u++) hPf[u] = land[u] === 1 ? h[u] : SEA_Y
-
-    const wFlat = new Float32Array(V)
-    runPriorityFlood(hPf, land, nbrPtr, nbrIdx, wFlat, closed, heapVal, heapIdx, 0.0)
-    runPriorityFlood(hPf, land, nbrPtr, nbrIdx, filled, closed, heapVal, heapIdx, 1e-4)
+  // 6. Seat natural foothill glacial tarns (alpine lakes) tucked into valley benches
+  if (hasMountains && params.lakeLevel > 0.05 && compTiles.length >= 50 && maxOrogeny >= 0.34) {
+    // One flow pass to rank high-drainage foothill valley benches
+    runPriorityFlood(h, land, nbrPtr, nbrIdx, filled, closed, heapVal, heapIdx, 1e-4)
     runFlowAndArea(
       filled,
       land,
@@ -1764,312 +1691,464 @@ export function solveArchipelagoGeomorphology(
       area,
     )
 
-    // Connected-component alpine lake extraction (keep clear of city cores & tiny puddles)
-    const lakeId = new Int32Array(V).fill(-1)
-    const lakeY = new Float32Array(V).fill(SEA_Y)
-    const lakes: LakeComponent[] = []
-    if (params.lakeLevel > 0.02) {
-      const lakeRaw = new Uint8Array(V)
-      for (let u = 0; u < V; u++) {
-        if (land[u] === 1 && wFlat[u] > SEA_Y + 0.1 && wFlat[u] - h[u] > 0.024) {
-          let nearCity = false
-          for (let ci = 0; ci < compCities.length; ci++) {
-            if (Math.hypot(vx[u] - compCities[ci].x, vz[u] - compCities[ci].z) < 1.65) {
-              nearCity = true
-              break
-            }
-          }
-          if (!nearCity) lakeRaw[u] = 1
-        }
-      }
-      const visited = new Uint8Array(V)
-      const qStack: number[] = []
-      for (let u = 0; u < V; u++) {
-        if (lakeRaw[u] === 0 || visited[u] === 1) continue
-        const comp: number[] = []
-        visited[u] = 1
-        qStack.length = 0
-        qStack.push(u)
-        while (qStack.length) {
-          const cur = qStack.pop()!
-          comp.push(cur)
-          const p0 = nbrPtr[cur]
-          const p1 = nbrPtr[cur + 1]
-          for (let p = p0; p < p1; p++) {
-            const nb = nbrIdx[p]
-            if (lakeRaw[nb] === 1 && visited[nb] === 0) {
-              visited[nb] = 1
-              qStack.push(nb)
-            }
-          }
-        }
-        if (comp.length < 8) continue
-        let maxDepth = 0
-        const wVals: number[] = []
-        let cx = 0
-        let cz = 0
-        for (const node of comp) {
-          const d = wFlat[node] - h[node]
-          if (d > maxDepth) maxDepth = d
-          wVals.push(wFlat[node])
-          cx += vx[node]
-          cz += vz[node]
-        }
-        if (maxDepth < 0.032) continue
-        cx /= comp.length
-        cz /= comp.length
-        const surfY = quantile(wVals, 0.85)
-        const lid = lakes.length
-        for (const node of comp) {
-          lakeId[node] = lid
-          lakeY[node] = surfY
-        }
-        const cTile = compTileMap.get(key(unworld({ x: cx, z: cz }, RADIUS)))
-        lakes.push({
-          id: lid,
-          waterY: surfY,
-          triIndices: new Int32Array(0),
-          continentId: cTile?.continent || continentIds[0],
-          centerX: cx,
-          centerZ: cz,
-          vertexCount: comp.length,
-        })
-      }
-
-      // Collect Delaunay triangles touching each lake component (exact depth-clipped contour!)
-      if (lakes.length > 0) {
-        const triBuckets: number[][] = lakes.map(() => [])
-        for (let t = 0; t < mesh.T; t++) {
-          const a = mesh.verts[3 * t]
-          const b = mesh.verts[3 * t + 1]
-          const c = mesh.verts[3 * t + 2]
-          let lid = lakeId[a]
-          if (lid < 0) lid = lakeId[b]
-          if (lid < 0) lid = lakeId[c]
-          if (lid >= 0) {
-            triBuckets[lid].push(t)
-          }
-        }
-        for (let lid = 0; lid < lakes.length; lid++) {
-          lakes[lid].triIndices = new Int32Array(triBuckets[lid])
-        }
-      }
-      totalLakes += lakes.length
-    }
-
-    // 8. Trace Chaikin-smoothed organic drainage rivers through the Delaunay graph
-    const riverMix = new Float32Array(V)
-    const aRiverMin = Math.max(4.2, aCrit * 2.5)
-    const isRiv = new Uint8Array(V)
+    const maxLakesForPatch = compTiles.length >= 160 ? 3 : compTiles.length >= 90 ? 2 : 1
+    const cands: Array<{ u: number; score: number }> = []
     for (let u = 0; u < V; u++) {
-      if (land[u] === 1 && area[u] >= aRiverMin && lakeId[u] < 0) {
-        isRiv[u] = 1
+      if (land[u] === 0 || distInland[u] < 2.6) continue
+      if (mtnEnv[u] < 0.14 || mtnEnv[u] > 0.55) continue
+      const hAbove = h[u] - SEA_Y
+      if (hAbove < 0.32 || hAbove > 1.75) continue
+      // Stay clear of cities
+      let nearCity = false
+      for (let ci = 0; ci < compCities.length; ci++) {
+        if (Math.hypot(vx[u] - compCities[ci].x, vz[u] - compCities[ci].z) < 2.55) {
+          nearCity = true
+          break
+        }
       }
+      if (nearCity) continue
+      const score = Math.log1p(area[u] / Math.max(0.05, meanLandArea)) * (0.65 + 0.5 * mtnEnv[u])
+      if (score > 1.8) cands.push({ u, score })
     }
-    const rivDonors = new Int32Array(V)
-    for (let u = 0; u < V; u++) {
-      if (isRiv[u] === 1) {
-        const r = receiver[u]
-        if (r !== u && isRiv[r] === 1) rivDonors[r]++
-      }
-    }
+    cands.sort((a, b) => b.score - a.score)
 
-    for (let s = 0; s < V; s++) {
-      if (isRiv[s] === 0) continue
-      if (rivDonors[s] !== 0 && rivDonors[s] < 2) continue
-
-      const rawPts: Array<{ x: number; z: number; area: number; u: number }> = [
-        { x: vx[s], z: vz[s], area: area[s], u: s },
-      ]
-      let cur = s
-      let steps = 0
-      let reachesSea = false
-      let endsInLake = false
-      let endsAtConfluence = false
-      while (steps < V) {
-        const nxt = receiver[cur]
-        if (nxt === cur) break
-        rawPts.push({ x: vx[nxt], z: vz[nxt], area: area[nxt], u: nxt })
-        if (land[nxt] === 0) {
-          reachesSea = true
-          break
-        }
-        if (lakeId[nxt] >= 0) {
-          endsInLake = true
-          break
-        }
-        if (rivDonors[nxt] >= 2) {
-          endsAtConfluence = true
-          break
-        }
-        if (isRiv[nxt] === 0) break
-        cur = nxt
-        steps++
-      }
-
-      if (rawPts.length < 5) continue
-      let totalLen = 0
-      for (let i = 1; i < rawPts.length; i++) {
-        totalLen += Math.hypot(rawPts[i].x - rawPts[i - 1].x, rawPts[i].z - rawPts[i - 1].z)
-      }
-      if (totalLen < 2.8 && !endsInLake) continue
-      if (!reachesSea && !endsInLake && !endsAtConfluence) continue
-
-      const startsAtHeadwater = rivDonors[s] === 0
-
-      // Gently depress river channel & immediate banks into a smooth green valley trough
-      for (const rp of rawPts) {
-        const u = rp.u
-        if (land[u] === 1 && lakeId[u] < 0) {
-          const strength = clamp(Math.pow(Math.max(0, rp.area / aRiverMin - 0.55), 0.42) * 0.58, 0.28, 1.0)
-          if (strength > riverMix[u]) riverMix[u] = strength
-          h[u] = Math.max(SEA_Y + 0.012, h[u] - 0.062 * strength)
-          const p0 = nbrPtr[u]
-          const p1 = nbrPtr[u + 1]
-          for (let p = p0; p < p1; p++) {
-            const nb = nbrIdx[p]
-            if (land[nb] === 1 && lakeId[nb] < 0) {
-              if (strength * 0.48 > riverMix[nb]) riverMix[nb] = strength * 0.48
-              h[nb] = Math.max(SEA_Y + 0.014, h[nb] - 0.022 * strength)
-            }
-          }
-        }
-      }
-
-      const smoothed = chaikinSmooth(rawPts, 2)
-      const cumArc = [0]
-      for (let i = 1; i < smoothed.length; i++) {
-        cumArc.push(
-          cumArc[i - 1] + Math.hypot(smoothed[i].x - smoothed[i - 1].x, smoothed[i].z - smoothed[i - 1].z),
-        )
-      }
-      const maxArc = Math.max(1e-4, cumArc[cumArc.length - 1])
-      const midPt = smoothed[(smoothed.length / 2) | 0]
-      const midTile = compTileMap.get(key(unworld({ x: midPt.x, z: midPt.z }, RADIUS)))
-      const rContId = midTile?.continent || continentIds[0]
-      const owner = makeRiverOwner(rContId)
-
-      const samplePts: RiverSamplePoint[] = smoothed.map((pt, idx) => {
-        const frac = cumArc[idx] / maxArc
-        const widthFactor = Math.min(3.4, Math.pow(Math.max(0, pt.area / aRiverMin - 0.65), 0.44))
-        const mouthFlare = reachesSea ? smoothstep(0.75, 1.0, frac) * 0.09 : 0
-        const headTaper = startsAtHeadwater ? 0.2 + 0.8 * smoothstep(0, 0.24, frac) : 1.0
-        const halfW = (0.062 + 0.044 * widthFactor + mouthFlare) * headTaper
-        return { x: pt.x, z: pt.z, frac, halfW, arc: cumArc[idx] }
+    const chosenTarns: Array<{ x: number; z: number; rx: number; rz: number; ang: number }> = []
+    for (const cand of cands) {
+      if (chosenTarns.length >= maxLakesForPatch) break
+      const cx = vx[cand.u]
+      const cz = vz[cand.u]
+      if (chosenTarns.some(l => Math.hypot(l.x - cx, l.z - cz) < 5.6)) continue
+      const ang = (hash(`tarn:${id}:${chosenTarns.length}:${compSeed}`) - 0.5) * Math.PI
+      const scaleL = 0.85 + 0.35 * Math.min(1.4, params.lakeLevel)
+      chosenTarns.push({
+        x: cx,
+        z: cz,
+        rx: (1.05 + hash(`trx:${id}:${chosenTarns.length}:${compSeed}`) * 0.35) * scaleL,
+        rz: (0.66 + hash(`trz:${id}:${chosenTarns.length}:${compSeed}`) * 0.22) * scaleL,
+        ang,
       })
-
-      riverPaths.push({ pts: samplePts, owner, continent: rContId, isOutlet: reachesSea })
-
-      for (let i = 1; i < samplePts.length; i++) {
-        const a = samplePts[i - 1]
-        const b = samplePts[i]
-        const segHalfW = (a.halfW + b.halfW) * 0.5
-        const seg: RiverSegment = {
-          ax: a.x,
-          az: a.z,
-          bx: b.x,
-          bz: b.z,
-          halfW: segHalfW,
-          frac: (a.frac + b.frac) * 0.5,
-          isOutlet: reachesSea,
-          owner,
-          continent: rContId,
-        }
-        const pad = Math.max(0.95, segHalfW * 3.2)
-        const minCx = Math.floor((Math.min(a.x, b.x) - pad) / RIVER_CELL)
-        const maxCx = Math.floor((Math.max(a.x, b.x) + pad) / RIVER_CELL)
-        const minCz = Math.floor((Math.min(a.z, b.z) - pad) / RIVER_CELL)
-        const maxCz = Math.floor((Math.max(a.z, b.z) + pad) / RIVER_CELL)
-        for (let ix = minCx; ix <= maxCx; ix++) {
-          for (let iz = minCz; iz <= maxCz; iz++) {
-            const gk = cellKey(ix, iz)
-            let arr = riverGrid.get(gk)
-            if (!arr) {
-              arr = []
-              riverGrid.set(gk, arr)
-            }
-            arr.push(seg)
-          }
-        }
-      }
     }
 
-    // 10. Compute per-vertex slope |∇h|, local concavity AO, max height, and flow azimuth angles
-    const slope = new Float32Array(V)
-    const ao = new Float32Array(V)
-    let maxLandHeight = 0.5
-    const angles: number[] = []
-
-    for (let u = 0; u < V; u++) {
-      const hu = h[u]
-      if (land[u] === 1 && hu - SEA_Y > maxLandHeight) maxLandHeight = hu - SEA_Y
-      const p0 = nbrPtr[u]
-      const p1 = nbrPtr[u + 1]
-      // Least-squares gradient estimate on irregular 1-ring
-      let sxx = 0
-      let sxz = 0
-      let szz = 0
-      let sxh = 0
-      let szh = 0
-      let hSum = 0
-      let nCnt = 0
-      for (let p = p0; p < p1; p++) {
-        const v = nbrIdx[p]
-        const dx = vx[v] - vx[u]
-        const dz = vz[v] - vz[u]
-        const dh = h[v] - hu
-        const w = 1 / Math.max(0.04, nbrDist[p] * nbrDist[p])
-        sxx += w * dx * dx
-        sxz += w * dx * dz
-        szz += w * dz * dz
-        sxh += w * dx * dh
-        szh += w * dz * dh
-        hSum += h[v]
-        nCnt++
+    for (const tarn of chosenTarns) {
+      const ca = Math.cos(tarn.ang)
+      const sa = Math.sin(tarn.ang)
+      const ringVals: number[] = []
+      const rBuf = new Float32Array(V)
+      const maxR = Math.max(tarn.rx, tarn.rz) * 2.2
+      for (let u = 0; u < V; u++) {
+        if (land[u] === 0) {
+          rBuf[u] = 99
+          continue
+        }
+        if (Math.abs(vx[u] - tarn.x) > maxR || Math.abs(vz[u] - tarn.z) > maxR) {
+          rBuf[u] = 99
+          continue
+        }
+        const wx = (fbmRotated(vx[u] * 0.55 + 11.3, vz[u] * 0.55 - 6.7, compSeed + 4099, 3) - 0.5) * 1.15
+        const wz = (fbmRotated(vx[u] * 0.55 - 7.4, vz[u] * 0.55 + 13.1, compSeed + 5151, 3) - 0.5) * 1.15
+        const dx = vx[u] - tarn.x + wx * 0.45
+        const dz = vz[u] - tarn.z + wz * 0.45
+        const lx = dx * ca + dz * sa
+        const lz = -dx * sa + dz * ca
+        const r = Math.hypot(lx / tarn.rx, lz / tarn.rz)
+        rBuf[u] = r
+        if (r >= 0.82 && r <= 1.28) ringVals.push(h[u])
       }
-      const det = sxx * szz - sxz * sxz
-      if (Math.abs(det) > 1e-8) {
-        const gx = (szz * sxh - sxz * szh) / det
-        const gz = (sxx * szh - sxz * sxh) / det
-        slope[u] = Math.hypot(gx, gz)
-      }
-      const avgNb = nCnt > 0 ? hSum / nCnt : hu
-      // Concave valley/cirque -> subtle darkening (0.76), convex ridge -> sunlit highlight (1.05)
-      const rel = clamp((hu - avgNb) / Math.max(0.18, spacing * 0.85), -1, 1)
-      ao[u] = clamp(0.95 + rel * 0.14, 0.76, 1.06)
-
-      if (land[u] === 1 && receiver[u] !== u) {
-        const r = receiver[u]
-        const deg = ((Math.atan2(vz[r] - vz[u], vx[r] - vx[u]) * 180) / Math.PI + 360) % 180
-        angles.push(deg)
+      if (ringVals.length < 6) continue
+      const spillEst = quantile(ringVals, 0.2)
+      const scourDepth = 0.24 * clamp(params.lakeLevel, 0.3, 1.8)
+      const bedTarget = Math.max(SEA_Y + 0.14, spillEst - scourDepth)
+      for (let u = 0; u < V; u++) {
+        const r = rBuf[u]
+        if (r > 1.75 || land[u] === 0) continue
+        const bowlRaw = clamp(1 - r * r, 0, 1)
+        const bowl = bowlRaw * bowlRaw * (3 - 2 * bowlRaw)
+        // Never scoop out steep uphill headwalls above the valley bench
+        const benchW = clamp((spillEst + 0.42 - h[u]) / 0.42, 0, 1)
+        const wCarve = 0.86 * bowl * benchW
+        const rim = Math.exp(-Math.pow((r - 1.08) / 0.28, 2)) * benchW
+        h[u] = h[u] * (1 - wCarve) + bedTarget * wCarve + 0.1 * params.lakeLevel * rim
       }
     }
-
-    const spatial = buildSpatialGrid(mesh)
-    patches.push({
-      id: continentIds.join('+'),
-      continentIds,
-      mesh,
-      land,
-      distInland,
-      distSea,
-      h,
-      slope,
-      ao,
-      mtnEnv,
-      lakeId,
-      lakeY,
-      riverMix,
-      receiver,
-      area,
-      maxLandHeight,
-      lakes,
-      flowAngles: new Float32Array(angles),
-      ...spatial,
-    })
   }
 
-  // ---------- 5. Build Fast O(1) Barycentric Archipelago TerrainSampler ----------
+  // 7. Final exact Priority-Flood for alpine tarns & organic drainage river extraction
+  const hPf = new Float32Array(V)
+  for (let u = 0; u < V; u++) hPf[u] = land[u] === 1 ? h[u] : SEA_Y
+
+  const wFlat = new Float32Array(V)
+  runPriorityFlood(hPf, land, nbrPtr, nbrIdx, wFlat, closed, heapVal, heapIdx, 0.0)
+  runPriorityFlood(hPf, land, nbrPtr, nbrIdx, filled, closed, heapVal, heapIdx, 1e-4)
+  runFlowAndArea(
+    filled,
+    land,
+    cellArea,
+    nbrPtr,
+    nbrIdx,
+    nbrDist,
+    receiver,
+    recDist,
+    donorCount,
+    donorPtr,
+    donors,
+    cursor,
+    order,
+    stack,
+    area,
+  )
+
+  // Connected-component alpine lake extraction (keep clear of city cores & tiny puddles)
+  const lakeId = new Int32Array(V).fill(-1)
+  const lakeY = new Float32Array(V).fill(SEA_Y)
+  const lakes: LakeComponent[] = []
+  if (params.lakeLevel > 0.02) {
+    const lakeRaw = new Uint8Array(V)
+    for (let u = 0; u < V; u++) {
+      if (land[u] === 1 && wFlat[u] > SEA_Y + 0.1 && wFlat[u] - h[u] > 0.024) {
+        let nearCity = false
+        for (let ci = 0; ci < compCities.length; ci++) {
+          if (Math.hypot(vx[u] - compCities[ci].x, vz[u] - compCities[ci].z) < 1.65) {
+            nearCity = true
+            break
+          }
+        }
+        if (!nearCity) lakeRaw[u] = 1
+      }
+    }
+    const visited = new Uint8Array(V)
+    const qStack: number[] = []
+    for (let u = 0; u < V; u++) {
+      if (lakeRaw[u] === 0 || visited[u] === 1) continue
+      const comp: number[] = []
+      visited[u] = 1
+      qStack.length = 0
+      qStack.push(u)
+      while (qStack.length) {
+        const cur = qStack.pop()!
+        comp.push(cur)
+        const p0 = nbrPtr[cur]
+        const p1 = nbrPtr[cur + 1]
+        for (let p = p0; p < p1; p++) {
+          const nb = nbrIdx[p]
+          if (lakeRaw[nb] === 1 && visited[nb] === 0) {
+            visited[nb] = 1
+            qStack.push(nb)
+          }
+        }
+      }
+      if (comp.length < 8) continue
+      let maxDepth = 0
+      const wVals: number[] = []
+      let cx = 0
+      let cz = 0
+      for (const node of comp) {
+        const d = wFlat[node] - h[node]
+        if (d > maxDepth) maxDepth = d
+        wVals.push(wFlat[node])
+        cx += vx[node]
+        cz += vz[node]
+      }
+      if (maxDepth < 0.032) continue
+      cx /= comp.length
+      cz /= comp.length
+      const surfY = quantile(wVals, 0.85)
+      const lid = lakes.length
+      for (const node of comp) {
+        lakeId[node] = lid
+        lakeY[node] = surfY
+      }
+      const cTile = compTileMap.get(key(unworld({ x: cx, z: cz }, RADIUS)))
+      lakes.push({
+        id: lid,
+        waterY: surfY,
+        triIndices: new Int32Array(0),
+        continentId: cTile?.continent || continentIds[0],
+        centerX: cx,
+        centerZ: cz,
+        vertexCount: comp.length,
+      })
+    }
+
+    // Collect Delaunay triangles touching each lake component (exact depth-clipped contour!)
+    if (lakes.length > 0) {
+      const triBuckets: number[][] = lakes.map(() => [])
+      for (let t = 0; t < mesh.T; t++) {
+        const a = mesh.verts[3 * t]
+        const b = mesh.verts[3 * t + 1]
+        const c = mesh.verts[3 * t + 2]
+        let lid = lakeId[a]
+        if (lid < 0) lid = lakeId[b]
+        if (lid < 0) lid = lakeId[c]
+        if (lid >= 0) {
+          triBuckets[lid].push(t)
+        }
+      }
+      for (let lid = 0; lid < lakes.length; lid++) {
+        lakes[lid].triIndices = new Int32Array(triBuckets[lid])
+      }
+    }
+  }
+
+  // 8. Trace Chaikin-smoothed organic drainage rivers through the Delaunay graph
+  const riverMix = new Float32Array(V)
+  const aRiverMin = Math.max(4.2, aCrit * 2.5)
+  const isRiv = new Uint8Array(V)
+  for (let u = 0; u < V; u++) {
+    if (land[u] === 1 && area[u] >= aRiverMin && lakeId[u] < 0) {
+      isRiv[u] = 1
+    }
+  }
+  const rivDonors = new Int32Array(V)
+  for (let u = 0; u < V; u++) {
+    if (isRiv[u] === 1) {
+      const r = receiver[u]
+      if (r !== u && isRiv[r] === 1) rivDonors[r]++
+    }
+  }
+
+  for (let s = 0; s < V; s++) {
+    if (isRiv[s] === 0) continue
+    if (rivDonors[s] !== 0 && rivDonors[s] < 2) continue
+
+    const rawPts: Array<{ x: number; z: number; area: number; u: number }> = [
+      { x: vx[s], z: vz[s], area: area[s], u: s },
+    ]
+    let cur = s
+    let steps = 0
+    let reachesSea = false
+    let endsInLake = false
+    let endsAtConfluence = false
+    while (steps < V) {
+      const nxt = receiver[cur]
+      if (nxt === cur) break
+      rawPts.push({ x: vx[nxt], z: vz[nxt], area: area[nxt], u: nxt })
+      if (land[nxt] === 0) {
+        reachesSea = true
+        break
+      }
+      if (lakeId[nxt] >= 0) {
+        endsInLake = true
+        break
+      }
+      if (rivDonors[nxt] >= 2) {
+        endsAtConfluence = true
+        break
+      }
+      if (isRiv[nxt] === 0) break
+      cur = nxt
+      steps++
+    }
+
+    if (rawPts.length < 5) continue
+    let totalLen = 0
+    for (let i = 1; i < rawPts.length; i++) {
+      totalLen += Math.hypot(rawPts[i].x - rawPts[i - 1].x, rawPts[i].z - rawPts[i - 1].z)
+    }
+    if (totalLen < 2.8 && !endsInLake) continue
+    if (!reachesSea && !endsInLake && !endsAtConfluence) continue
+
+    const startsAtHeadwater = rivDonors[s] === 0
+
+    // Gently depress river channel & immediate banks into a smooth green valley trough
+    for (const rp of rawPts) {
+      const u = rp.u
+      if (land[u] === 1 && lakeId[u] < 0) {
+        const strength = clamp(Math.pow(Math.max(0, rp.area / aRiverMin - 0.55), 0.42) * 0.58, 0.28, 1.0)
+        if (strength > riverMix[u]) riverMix[u] = strength
+        h[u] = Math.max(SEA_Y + 0.012, h[u] - 0.062 * strength)
+        const p0 = nbrPtr[u]
+        const p1 = nbrPtr[u + 1]
+        for (let p = p0; p < p1; p++) {
+          const nb = nbrIdx[p]
+          if (land[nb] === 1 && lakeId[nb] < 0) {
+            if (strength * 0.48 > riverMix[nb]) riverMix[nb] = strength * 0.48
+            h[nb] = Math.max(SEA_Y + 0.014, h[nb] - 0.022 * strength)
+          }
+        }
+      }
+    }
+
+    const smoothed = chaikinSmooth(rawPts, 2)
+    const cumArc = [0]
+    for (let i = 1; i < smoothed.length; i++) {
+      cumArc.push(
+        cumArc[i - 1] + Math.hypot(smoothed[i].x - smoothed[i - 1].x, smoothed[i].z - smoothed[i - 1].z),
+      )
+    }
+    const maxArc = Math.max(1e-4, cumArc[cumArc.length - 1])
+    const midPt = smoothed[(smoothed.length / 2) | 0]
+    const midTile = compTileMap.get(key(unworld({ x: midPt.x, z: midPt.z }, RADIUS)))
+    const rContId = midTile?.continent || continentIds[0]
+    const owner = owners[rContId]
+
+    const samplePts: RiverSamplePoint[] = smoothed.map((pt, idx) => {
+      const frac = cumArc[idx] / maxArc
+      const widthFactor = Math.min(3.4, Math.pow(Math.max(0, pt.area / aRiverMin - 0.65), 0.44))
+      const mouthFlare = reachesSea ? smoothstep(0.75, 1.0, frac) * 0.09 : 0
+      const headTaper = startsAtHeadwater ? 0.2 + 0.8 * smoothstep(0, 0.24, frac) : 1.0
+      const halfW = (0.062 + 0.044 * widthFactor + mouthFlare) * headTaper
+      return { x: pt.x, z: pt.z, frac, halfW, arc: cumArc[idx] }
+    })
+
+    rivers.push({ pts: samplePts, owner, continent: rContId, isOutlet: reachesSea })
+
+  }
+
+  // 10. Compute per-vertex slope |∇h|, local concavity AO, max height, and flow azimuth angles
+  const slope = new Float32Array(V)
+  const ao = new Float32Array(V)
+  let maxLandHeight = 0.5
+  const angles: number[] = []
+
+  for (let u = 0; u < V; u++) {
+    const hu = h[u]
+    if (land[u] === 1 && hu - SEA_Y > maxLandHeight) maxLandHeight = hu - SEA_Y
+    const p0 = nbrPtr[u]
+    const p1 = nbrPtr[u + 1]
+    // Least-squares gradient estimate on irregular 1-ring
+    let sxx = 0
+    let sxz = 0
+    let szz = 0
+    let sxh = 0
+    let szh = 0
+    let hSum = 0
+    let nCnt = 0
+    for (let p = p0; p < p1; p++) {
+      const v = nbrIdx[p]
+      const dx = vx[v] - vx[u]
+      const dz = vz[v] - vz[u]
+      const dh = h[v] - hu
+      const w = 1 / Math.max(0.04, nbrDist[p] * nbrDist[p])
+      sxx += w * dx * dx
+      sxz += w * dx * dz
+      szz += w * dz * dz
+      sxh += w * dx * dh
+      szh += w * dz * dh
+      hSum += h[v]
+      nCnt++
+    }
+    const det = sxx * szz - sxz * sxz
+    if (Math.abs(det) > 1e-8) {
+      const gx = (szz * sxh - sxz * szh) / det
+      const gz = (sxx * szh - sxz * sxh) / det
+      slope[u] = Math.hypot(gx, gz)
+    }
+    const avgNb = nCnt > 0 ? hSum / nCnt : hu
+    // Concave valley/cirque -> subtle darkening (0.76), convex ridge -> sunlit highlight (1.05)
+    const rel = clamp((hu - avgNb) / Math.max(0.18, spacing * 0.85), -1, 1)
+    ao[u] = clamp(0.95 + rel * 0.14, 0.76, 1.06)
+
+    if (land[u] === 1 && receiver[u] !== u) {
+      const r = receiver[u]
+      const deg = ((Math.atan2(vz[r] - vz[u], vx[r] - vx[u]) * 180) / Math.PI + 360) % 180
+      angles.push(deg)
+    }
+  }
+
+  const spatial = buildSpatialGrid(mesh)
+  const patch: TerrainPatch = {
+    id,
+    continentIds,
+    mesh,
+    land,
+    distInland,
+    distSea,
+    h,
+    slope,
+    ao,
+    mtnEnv,
+    lakeId,
+    lakeY,
+    riverMix,
+    receiver,
+    area,
+    maxLandHeight,
+    lakes,
+    flowAngles: new Float32Array(angles),
+    ...spatial,
+  }
+  return { patch, rivers }
+}
+
+export function solveArchipelagoGeomorphology(
+  atlas: AtlasLayout,
+  tileMap: ReadonlyMap<string, FineTile>,
+  contMap: ReadonlyMap<string, PlacedContinent>,
+  mountainField: MountainField,
+  partialParams: Partial<TerrainParams> = {},
+): GeomorphologyResult {
+  const tStart = typeof performance !== 'undefined' ? performance.now() : Date.now()
+  const solved = groupInputs(atlas, tileMap, contMap, mountainField, partialParams).map(solveGroup)
+  const patches = solved.map(s => s.patch)
+  const tEnd = typeof performance !== 'undefined' ? performance.now() : Date.now()
+  return {
+    patches,
+    sampler: makeTerrainSampler(patches, solved.flatMap(s => s.rivers), tileMap),
+    params: terrainParams(partialParams),
+    stats: geomorphologyStats(patches, solved.flatMap(s => s.rivers).length, tEnd - tStart),
+  }
+}
+
+/** Counts over solved patches. */
+export function geomorphologyStats(patches: readonly TerrainPatch[], riverCount: number, solveMs: number): GeomorphologyStats {
+  let totalLandVerts = 0
+  for (const p of patches) for (let u = 0; u < p.land.length; u++) totalLandVerts += p.land[u]
+  return {
+    solveMs: Number(solveMs.toFixed(1)),
+    patchCount: patches.length,
+    totalVerts: patches.reduce((n, p) => n + p.mesh.V, 0),
+    totalLandVerts,
+    totalTris: patches.reduce((n, p) => n + p.mesh.T, 0),
+    lakeCount: patches.reduce((n, p) => n + p.lakes.length, 0),
+    riverCount,
+    delaunayViolations: patches.reduce((n, p) => n + p.mesh.violations, 0),
+  }
+}
+
+/** The barycentric sampler over solved patches and their rivers. */
+export function makeTerrainSampler(
+  patches: readonly TerrainPatch[],
+  riverPaths: SampledRiverPath[],
+  tileMap: ReadonlyMap<string, FineTile>,
+): TerrainSampler {
+  const RIVER_CELL = 4.0
+  const riverGrid = new Map<number, RiverSegment[]>()
+  for (const rp of riverPaths) {
+    const samplePts = rp.pts
+    for (let i = 1; i < samplePts.length; i++) {
+      const a = samplePts[i - 1]
+      const b = samplePts[i]
+      const segHalfW = (a.halfW + b.halfW) * 0.5
+      const seg: RiverSegment = {
+        ax: a.x,
+        az: a.z,
+        bx: b.x,
+        bz: b.z,
+        halfW: segHalfW,
+        frac: (a.frac + b.frac) * 0.5,
+        isOutlet: rp.isOutlet,
+        owner: rp.owner,
+        continent: rp.continent,
+      }
+      const pad = Math.max(0.95, segHalfW * 3.2)
+      const minCx = Math.floor((Math.min(a.x, b.x) - pad) / RIVER_CELL)
+      const maxCx = Math.floor((Math.max(a.x, b.x) + pad) / RIVER_CELL)
+      const minCz = Math.floor((Math.min(a.z, b.z) - pad) / RIVER_CELL)
+      const maxCz = Math.floor((Math.max(a.z, b.z) + pad) / RIVER_CELL)
+      for (let ix = minCx; ix <= maxCx; ix++) {
+        for (let iz = minCz; iz <= maxCz; iz++) {
+          const gk = cellKey(ix, iz)
+          let arr = riverGrid.get(gk)
+          if (!arr) {
+            arr = []
+            riverGrid.set(gk, arr)
+          }
+          arr.push(seg)
+        }
+      }
+    }
+  }
+
 
   function nearestRiver(x: number, z: number): { dist: number; seg: RiverSegment } | null {
     const arr = riverGrid.get(cellKey(Math.floor(x / RIVER_CELL), Math.floor(z / RIVER_CELL)))
@@ -2222,22 +2301,7 @@ export function solveArchipelagoGeomorphology(
     riverPaths,
   }
 
-  const tEnd = typeof performance !== 'undefined' ? performance.now() : Date.now()
-  return {
-    patches,
-    sampler,
-    params,
-    stats: {
-      solveMs: Number((tEnd - tStart).toFixed(1)),
-      patchCount: patches.length,
-      totalVerts,
-      totalLandVerts,
-      totalTris,
-      lakeCount: totalLakes,
-      riverCount: riverPaths.length,
-      delaunayViolations: totalViolations,
-    },
-  }
+  return sampler
 }
 
 /** Measure 8-fold grid alignment bias |mean(cos(8*theta))| over flow angles in degrees. */

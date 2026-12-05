@@ -1,5 +1,6 @@
 import { defineConfig, type Plugin } from 'vite'
 import { changeAliases } from './change-build.js'
+import { mapCodeVersion } from './map-version.js'
 import { copyFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
@@ -51,6 +52,7 @@ export default defineConfig({
     // try/catch, so the page comes up blank with no error on it, which is the
     // worst way for this particular artifact to fail.
     'process.env.NODE_ENV': '"production"',
+    __MAP_CODE_VERSION__: JSON.stringify(mapCodeVersion()),
   },
   plugins: [harnessPage('harness/index-board.html')],
   build: {
