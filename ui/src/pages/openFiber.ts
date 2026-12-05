@@ -41,10 +41,16 @@ function leftFor(href: string): void {
   }
 }
 
-/** Whether the history entry before `href` is the page that opened it through `openFiber`. */
+/**
+ * Whether the history entry before `href` is the page that opened it through
+ * `openFiber`. The note is read once: a reload, a new tab or a later visit to
+ * the same address navigates instead.
+ */
 export function openedFrom(href: string): boolean {
   try {
-    return sessionStorage.getItem(LEFT_KEY) === href
+    const left = sessionStorage.getItem(LEFT_KEY)
+    sessionStorage.removeItem(LEFT_KEY)
+    return left === href && window.history.length > 1
   } catch {
     return false
   }

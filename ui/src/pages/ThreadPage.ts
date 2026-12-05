@@ -205,9 +205,8 @@ export class ThreadPage {
     this.backBtn.textContent = `← ${back.name}`
     this.backBtn.setAttribute('aria-label', `Back to ${back.name}`)
     // Back to the page that opened this one is the browser's back, so the history stays one deep.
-    this.backBtn.addEventListener('click', () =>
-      opts.route.from && openedFrom(window.location.href) ? window.history.back() : this.opts.navigate(pageHref(window.location.href, back.page)),
-    )
+    const behind = Boolean(opts.route.from) && openedFrom(window.location.href)
+    this.backBtn.addEventListener('click', () => (behind ? window.history.back() : this.opts.navigate(pageHref(window.location.href, back.page))))
     this.navTitle.className = 'pg-bar-title'
     // In a Rex pane or the map's panel the page is framed by its host, which draws the way back.
     const framed = opts.route.inRex || opts.route.inMap
@@ -751,7 +750,10 @@ export class ThreadPage {
         this.feed.refresh()
         const current = this.card()
         if (!this.opts.route.inRex && !result.warning && current) {
-          this.opts.navigate(threadHref(window.location.href, { uid: current.uid ?? current.id, host: result.host }))
+          const moved = threadHref(window.location.href, { uid: current.uid ?? current.id, host: result.host })
+          // In the map's panel the frame follows the thread; the map around it stays.
+          if (this.opts.route.inMap) window.location.assign(moved)
+          else this.opts.navigate(moved)
         }
       },
     })
