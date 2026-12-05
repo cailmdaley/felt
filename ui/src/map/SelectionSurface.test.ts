@@ -1,6 +1,7 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
 import fc from 'fast-check'
-import { FLICK, PEEK_MIN, settleDetent, type Detent } from './SelectionSurface.js'
+import { FLICK, PEEK_MIN, SelectionSurface, settleDetent, type Detent } from './SelectionSurface.js'
 
 const opts = { seed: 20261205, numRuns: 200 }
 const order: Detent[] = ['closed', 'peek', 'full']
@@ -44,5 +45,30 @@ describe('settleDetent', () => {
     expect(settleDetent(300, 0.1, 200, 760, 'peek')).toBe('peek')
     expect(settleDetent(620, 0.1, 200, 760, 'peek')).toBe('full')
     expect(settleDetent(60, -0.1, 200, 760, 'peek')).toBe('closed')
+  })
+})
+
+describe('SelectionSurface across the breakpoint', () => {
+  it('a peeking sheet widened past 900 px is a whole-height panel, and a sheet again when narrowed', () => {
+    const surface = new SelectionSurface({ onClose() {}, onSettle() {}, onCover() {} })
+    surface.resize(720, 900)
+    surface.open('peek')
+    expect(surface.el.style.height).toBe(`${PEEK_MIN}px`)
+    surface.resize(1440, 900)
+    expect(surface.detent).toBe('full')
+    expect(surface.el.style.height).toBe('')
+    surface.resize(720, 900)
+    expect(surface.detent).toBe('peek')
+    expect(surface.el.style.height).toBe(`${PEEK_MIN}px`)
+  })
+
+  it('a sheet closed on a narrow map opens as a whole-height panel on a wide one', () => {
+    const surface = new SelectionSurface({ onClose() {}, onSettle() {}, onCover() {} })
+    surface.resize(720, 900)
+    surface.open('peek')
+    surface.close()
+    surface.resize(1440, 900)
+    surface.open()
+    expect(surface.el.style.height).toBe('')
   })
 })

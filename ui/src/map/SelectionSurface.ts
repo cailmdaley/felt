@@ -102,9 +102,11 @@ export class SelectionSurface {
     this.vh = h
     this.el.classList.toggle('sheet', this.narrow)
     this.el.classList.toggle('panel', !this.narrow)
-    if (!this.isOpen) return
-    if (wasNarrow !== this.narrow) this.detentNow = this.narrow ? 'peek' : 'full'
-    if (this.narrow) this.place(this.heightFor(this.detentNow), true)
+    if (this.isOpen && wasNarrow !== this.narrow) {
+      this.detentNow = this.narrow ? 'peek' : 'full'
+      this.el.dataset.detent = this.detentNow
+    }
+    this.place(this.heightFor(this.detentNow), true)
   }
 
   /** Open on the selection: peek on a sheet, the whole panel on a wide map. */
@@ -155,7 +157,7 @@ export class SelectionSurface {
   private settle(d: Detent): void {
     this.detentNow = d
     this.el.dataset.detent = d
-    if (this.narrow) this.place(this.heightFor(d), true)
+    this.place(this.heightFor(d), true)
     this.hooks.onSettle()
   }
 
