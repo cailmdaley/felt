@@ -7,10 +7,11 @@
 //   A    : local building density (0..255)
 //
 // Small 256 x H RGBA8 region parameter textures indexed by dense `pre`:
-//   regionMeta    : R, G, B = country HSL tint (dH in [-0.25, 0.25], dS/dL in [-1, 1]), A = depth (0..3)
+//   regionMeta    : R, G, B = country HSL tint + county hue shift (dH in [-0.25, 0.25], dS/dL in [-1, 1]), A = depth (0..3)
+//   regionCover   : R = familyCode (bits 0..2) | fieldSizeQ (bits 3..7), G = wetness (0..255), B = fieldOrient (0..pi), A = canopyDensity (0.65..1.35)
 //   regionParents : R, G = 16-bit country `pre`, B, A = 16-bit county `pre`
 
-import { COUNTRY_TINTS } from './country.js'
+import { COUNTRY_TINTS, resolveRegionCovers } from './country.js'
 import { DIRECTIONS, RADIUS, hashString, key, unworld } from './layout.js'
 import type { AtlasLayout, MicroHex, PlacedRegion, WorldXZ } from './types.js'
 
@@ -54,6 +55,10 @@ export interface CoverRegionEntry {
   post: number
   depth: number
   shared: boolean
+  /** Land-cover family code: 0 = seat, 1..7 = woodland/farmland/pasture/heath/wetland/steppe/orchard. */
+  familyCode: number
+  /** Continuous land wetness in [0, 1] derived from recency. */
+  wetness: number
 }
 
 /** Global cover map + per-region parameter textures transferred from the worker to the page. */
@@ -69,8 +74,10 @@ export interface CoverMapData {
   regionCount: number
   /** Height of the 256-wide region data textures. */
   regionRows: number
-  /** 256 x regionRows RGBA8: R,G,B = encoded country HSL tint, A = depth. */
+  /** 256 x regionRows RGBA8: R,G,B = encoded country HSL tint (+ county hue shift), A = depth. */
   regionMeta: Uint8Array
+  /** 256 x regionRows RGBA8: R = family|fieldSize, G = wetness, B = fieldOrient, A = canopyDensity. */
+  regionCover: Uint8Array
   /** 256 x regionRows RGBA8: R,G = 16-bit country pre, B,A = 16-bit county pre. */
   regionParents: Uint8Array
   /** Dense region list (`regions[pre - 1]` for `pre = 1..regionCount`). */
@@ -422,13 +429,19 @@ export function assembleCoverMap(
 
   const regionRows = Math.max(1, Math.ceil((regionCount + 1) / COVER_REGION_TEX_WIDTH))
   const regionMeta = new Uint8Array(COVER_REGION_TEX_WIDTH * regionRows * 4)
+  const regionCover = new Uint8Array(COVER_REGION_TEX_WIDTH * regionRows * 4)
   const regionParents = new Uint8Array(COVER_REGION_TEX_WIDTH * regionRows * 4)
-  // Row 0 (sea): neutral tint [0, 0, 0] -> [128, 128, 128], depth 0.
+  // Row 0 (sea): neutral tint [0, 0, 0] -> [128, 128, 128], depth 0, family 0, neutral wetness/variant.
   regionMeta[0] = encodeSigned(0, 0.25)
   regionMeta[1] = encodeSigned(0, 1.0)
   regionMeta[2] = encodeSigned(0, 1.0)
   regionMeta[3] = 0
+  regionCover[0] = 16 << 3 // family 0, fieldSize ~1.0
+  regionCover[1] = 128 // neutral wetness
+  regionCover[2] = 0
+  regionCover[3] = 128 // canopyDensity 1.0
 
+  const coverSpecs = resolveRegionCovers(sortedRegions)
   const regions: CoverRegionEntry[] = []
   for (let i = 0; i < regionCount; i++) {
     const r = sortedRegions[i]
@@ -445,14 +458,21 @@ export function assembleCoverMap(
     const countryId = country?.id ?? r.continent
     const countryPre = densePreById.get(countryId) ?? pre
     const countyPre = county ? (densePreById.get(county.id) ?? countryPre) : countryPre
-    const tintIdx = country ? (tints.get(country.id) ?? 0) : 0
+    const spec = coverSpecs.get(r.id)!
+    const tintIdx = country ? (tints.get(country.id) ?? spec.familyCode) : 0
     const tint = COUNTRY_TINTS[tintIdx] ?? COUNTRY_TINTS[0]
 
     const off = pre * 4
-    regionMeta[off] = encodeSigned(tint[0], 0.25)
+    regionMeta[off] = encodeSigned(tint[0] + spec.variant.hueShift, 0.25)
     regionMeta[off + 1] = encodeSigned(tint[1], 1.0)
     regionMeta[off + 2] = encodeSigned(tint[2], 1.0)
     regionMeta[off + 3] = Math.min(3, r.depth)
+
+    const fieldSizeQ = Math.max(0, Math.min(31, Math.round(((spec.variant.fieldSize - 0.75) / 0.6) * 31)))
+    regionCover[off] = (spec.familyCode & 7) | (fieldSizeQ << 3)
+    regionCover[off + 1] = Math.max(0, Math.min(255, Math.round(spec.wetness * 255)))
+    regionCover[off + 2] = Math.max(0, Math.min(255, Math.round((spec.variant.fieldOrient / Math.PI) * 255)))
+    regionCover[off + 3] = Math.max(0, Math.min(255, Math.round(((spec.variant.canopyDensity - 0.65) / 0.7) * 255)))
 
     regionParents[off] = countryPre & 0xff
     regionParents[off + 1] = (countryPre >> 8) & 0xff
@@ -467,6 +487,8 @@ export function assembleCoverMap(
       post: densePost[pre],
       depth: r.depth,
       shared: r.shared,
+      familyCode: spec.familyCode,
+      wetness: spec.wetness,
     })
   }
 
@@ -495,6 +517,7 @@ export function assembleCoverMap(
       regionCount,
       regionRows,
       regionMeta,
+      regionCover,
       regionParents,
       regions,
     }
@@ -582,6 +605,7 @@ export function assembleCoverMap(
     regionCount,
     regionRows,
     regionMeta,
+    regionCover,
     regionParents,
     regions,
   }

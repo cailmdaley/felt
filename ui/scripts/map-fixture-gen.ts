@@ -290,7 +290,19 @@ export function loomFixture(): TerrainBundle {
   }
   const maxDepth = (n: Node): number => (n.children.length ? 1 + Math.max(...n.children.map(maxDepth)) : 0)
   const last = (ns: Node[]): string => new Date(Math.max(...ns.map(x => x.born))).toISOString()
-  const ratio = (ns: Node[]): number => +(ns.reduce((a, x) => a + (x.recent > 0.2 ? 1 : 0), 0) / ns.length).toFixed(3)
+  // Modulate emitted recency per depth-1 country (without touching rnd/born/status)
+  // so every continent shows realistic dormant-vs-tended contrast like a real loom.
+  const countryActivity = (n: Node): number => {
+    let cur: Node | null = n
+    while (cur && cur.depth > 1) cur = cur.parent
+    if (!cur || cur.depth === 0) return n.recent
+    let h = 2166136261
+    for (let i = 0; i < cur.id.length; i++) h = Math.imul(h ^ cur.id.charCodeAt(i), 16777619)
+    const u = ((h ^ (h >>> 16)) >>> 0) / 4294967296
+    const target = u < 0.28 ? 0.01 + u * 0.18 : u < 0.65 ? 0.14 + (u - 0.28) * 1.15 : 0.68 + (u - 0.65) * 0.88
+    return Math.max(0, Math.min(1, target * 0.82 + n.recent * 0.18))
+  }
+  const ratio = (ns: Node[]): number => +(ns.reduce((a, x) => a + countryActivity(x), 0) / ns.length).toFixed(3)
   const items = (ns: Node[]): FiberItem[] =>
     [...ns]
       .sort((a, b) => b.citedBy - a.citedBy || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
@@ -398,7 +410,7 @@ export function loomFixture(): TerrainBundle {
       (isDir ? TREE_FLAG_DIRECTORY : 0) |
       (n.city && n.city.tempered !== false ? TREE_FLAG_TEMPERED : 0)
     const bornDay = Math.floor(n.born / DAY)
-    const recency = Number(n.recent.toFixed(3))
+    const recency = Number(countryActivity(n).toFixed(3))
     const displayName =
       n.depth === 0
         ? n.name

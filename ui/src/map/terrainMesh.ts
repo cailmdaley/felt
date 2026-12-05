@@ -1061,20 +1061,19 @@ function bakeBaseColors(
       if (isLakeBed) {
         cTmp.lerp(cRiverBed, 0.58)
       }
-      if (sl > 0.29 || (hn > 0.46 && hAbove > 1.25)) {
-        const slopeRock = clamp((sl - 0.29) / 0.38, 0, 1)
-        const altRock = clamp((hn - 0.46) / 0.26, 0, 1) * 0.72
+      if (sl > 0.34 || (hn > 0.52 && hAbove > 1.45)) {
+        const slopeRock = clamp((sl - 0.34) / 0.4, 0, 1)
+        const altRock = clamp((hn - 0.52) / 0.26, 0, 1) * 0.72
         const rockT = Math.max(slopeRock, altRock) * 0.95
         const slateT = clamp((sl - 0.55) / 0.62, 0, 1)
         cCliff.copy(pal.granite).lerp(pal.slate, slateT)
         cCliff.multiplyScalar(vStrata[i])
         cTmp.lerp(cCliff, rockT)
       }
-      if (hn > 0.62 && hAbove > 1.75) {
-        const snowElev = clamp((hn - 0.62) / 0.24, 0, 1)
-        const snowHold = clamp(1 - (sl - 0.48) / 0.68, 0, 1)
-        const crestCap = clamp((hn - 0.82) / 0.16, 0, 1) * 0.58
-        const snowW = clamp(snowElev * (0.22 + 0.78 * snowHold) + crestCap, 0, 1)
+      if (hn > 0.72 && hAbove > 2.15) {
+        const snowElev = clamp((hn - 0.72) / 0.24, 0, 1)
+        const snowHold = clamp(1 - (sl - 0.42) / 0.62, 0, 1)
+        const snowW = clamp(snowElev * (0.2 + 0.8 * snowHold), 0, 1)
         cTmp.lerp(pal.snow, snowW)
       }
       cTmp.multiplyScalar(vAo[i] * (1 + fineN * 0.036))

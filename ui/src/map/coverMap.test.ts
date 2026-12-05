@@ -393,6 +393,15 @@ describe('coverMap and coverShader', () => {
     ctrl.setSelectedHex(null)
     expect((shader.uniforms.uSelectedHex.value as THREE.Vector3).z).toBe(0)
 
+    // Verify cover pattern shader stays within the <= 6 tiling-noise sample budget and patches wetness in place.
+    const noiseSamples = (shader.fragmentShader.match(/texture2D\(uCoverNoise\b/g) ?? []).length
+    expect(noiseSamples).toBeGreaterThanOrEqual(1)
+    expect(noiseSamples).toBeLessThanOrEqual(6)
+    const coverBytes = (shader.uniforms.uRegionCover.value as THREE.DataTexture).image.data as Uint8Array
+    expect(coverBytes[sample.pre * 4] & 7).toBe(sample.familyCode)
+    ctrl.setWetness(new Map([[sample.id, 0.12]]))
+    expect(coverBytes[sample.pre * 4 + 1]).toBe(Math.round(0.12 * 255))
+
     ctrl.dispose()
     mat.dispose()
   })

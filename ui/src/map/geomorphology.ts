@@ -5,6 +5,7 @@
 // nonlinear crest-preserving cotangent-Laplacian diffusion, and thermal talus
 // slumping. Extracts exact flat alpine lakes (tarns), Chaikin-smoothed organic
 // drainage rivers, and an O(1) barycentric TerrainSampler.
+import { WETLAND_FAMILY_CODE, countryTints, ruggednessForCode } from './country.js'
 import { RADIUS, hash, key, unworld } from './layout.js'
 import {
   RELIEF_INIT_FRAC,
@@ -1325,8 +1326,11 @@ export interface IslandInput {
   params: TerrainParams
 }
 
-/** What a continent's terrain solve reads of an L2 tile (independent of raw citation counts). */
-export type IslandTile = Pick<FineTile, 'q' | 'r' | 'x' | 'z' | 'coast'>
+/** What a continent's terrain solve reads of an L2 tile (independent of raw citation counts or recency). */
+export type IslandTile = Pick<FineTile, 'q' | 'r' | 'x' | 'z' | 'coast'> & {
+  /** Land-cover family code (`0` = seat, `1..7` = country family hashed from uid); drives ruggedness and wetland lakes. */
+  fam?: number
+}
 
 /** One continent island's solved surface and its rivers. */
 export interface IslandSolve {
@@ -1365,6 +1369,7 @@ export function islandInputs(
   partialParams: Partial<TerrainParams> = {},
 ): IslandInput[] {
   const params = terrainParams(partialParams)
+  const familyByArea = countryTints(atlas.continents)
   const tilesByCont = new Map<string, FineTile[]>()
   for (const t of atlas.level2) {
     let arr = tilesByCont.get(t.continent)
@@ -1408,7 +1413,7 @@ export function islandInputs(
     const sites = (sitesByCont.get(cid) ?? []).sort((a, b) => a.x - b.x || a.z - b.z)
     return {
       id: cid,
-      tiles: tiles.map(({ q, r, x, z, coast }) => ({ q, r, x, z, coast })),
+      tiles: tiles.map(({ q, r, x, z, coast, area }) => ({ q, r, x, z, coast, fam: familyByArea.get(area) ?? 0 })),
       summits,
       cities: citiesByCont.get(cid) ?? [],
       sites,
@@ -1684,6 +1689,36 @@ export function solveIsland(input: IslandInput): IslandSolve {
 
   const { distInland, distSea } = computeShoreDistances(mesh, land)
 
+  // Resolve per-vertex country ruggedness & wetland mask from owning L2 tiles,
+  // then run one light neighbor smoothing pass so hill amplitude transitions cleanly across borders.
+  const vertRug = new Float32Array(V)
+  const vertWet = new Uint8Array(V)
+  let wetlandLandArea = 0
+  for (let u = 0; u < V; u++) {
+    if (land[u] === 0) continue
+    const own = compTileMap.get(key(unworld({ x: vx[u], z: vz[u] }, RADIUS)))
+    const fam = own?.fam ?? 0
+    vertRug[u] = ruggednessForCode(fam)
+    if (fam === WETLAND_FAMILY_CODE) {
+      vertWet[u] = 1
+      wetlandLandArea += cellArea[u]
+    }
+  }
+  const smoothRug = new Float32Array(vertRug)
+  for (let u = 0; u < V; u++) {
+    if (land[u] === 0) continue
+    let sum = vertRug[u] * 2
+    let cnt = 2
+    for (let p = nbrPtr[u]; p < nbrPtr[u + 1]; p++) {
+      const nb = nbrIdx[p]
+      if (land[nb] === 1) {
+        sum += vertRug[nb]
+        cnt++
+      }
+    }
+    smoothRug[u] = sum / cnt
+  }
+
   // 2. Build citation-driven tectonic uplift, initial elevation, erodibility & talus fields
   const coneEnv = new Float32Array(V)
   const apexFade = new Float32Array(V)
@@ -1706,7 +1741,7 @@ export function solveIsland(input: IslandInput): IslandSolve {
     const x = vx[u]
     const z = vz[u]
 
-    const rel = evaluateUplift(x, z, distInland[u], reliefIdx, compSeed)
+    const rel = evaluateUplift(x, z, distInland[u], reliefIdx, compSeed, smoothRug[u])
     coneEnv[u] = rel.cone
     apexFade[u] = rel.apexFade
     uRaw[u] = rel.uplift
@@ -1762,8 +1797,9 @@ export function solveIsland(input: IslandInput): IslandSolve {
     const coneNorm = clamp(coneEnv[u] / 2.0, 0, 1)
     const bedrock = fbmRotated(x * 0.24 + 4.2, z * 0.24 - 7.1, compSeed + 777, 3)
 
-    // Additive zero-mean ridged modulation: `U * (1 + 0.3 * (ridged - mean))` on hills, damped at summit apices so noise never shifts a summit across a contour.
-    const ridgedDelta = RIDGED_STRENGTH * Math.min(uRaw[u], 0.9) * (ridgedVals[u] - ridgedMean) * apexFade[u]
+    // Additive zero-mean ridged modulation: `U * (1 + 0.3 * (ridged - mean))` on hills, damped at summit apices and eased near the lowland ceiling so ruggedness 0.25 stays below the first contour.
+    const lowCap = 1.0 - 0.72 * (1.0 - smoothstep(0.0, 0.35, coneEnv[u])) * smoothstep(0.32, 0.45, uRaw[u])
+    const ridgedDelta = RIDGED_STRENGTH * lowCap * Math.min(uRaw[u], 0.9) * (ridgedVals[u] - ridgedMean) * apexFade[u]
     const uTarget = Math.max(0.15, uRaw[u] + ridgedDelta) * params.uplift
 
     h[u] = RELIEF_INIT_FRAC * uTarget
@@ -1940,20 +1976,23 @@ export function solveIsland(input: IslandInput): IslandSolve {
     area,
   )
 
-  if (params.lakeLevel > 0 && landAreaSum >= 140) {
+  if (params.lakeLevel > 0 && (landAreaSum >= 140 || wetlandLandArea >= 45)) {
     const scaleL = 0.2 + 0.8 * params.lakeLevel
-    const basinBudget = Math.max(1, Math.round(landAreaSum / 340))
-    const alpineTarget = maxSummitK >= 2 && basinBudget >= 2 ? Math.max(1, Math.floor(basinBudget * 0.3)) : 0
-    const valleyTarget = basinBudget - alpineTarget
-    const minSep = Math.max(4.8, Math.min(8.5, Math.sqrt(landAreaSum / basinBudget) * 0.44))
-    const minCandClear = basinBoundRadius(1.1 * (0.85 + 0.15 * Math.min(1.4, scaleL)), 0.76) + SITE_FOOTING_RADIUS
+    const baseBudget = landAreaSum >= 140 ? Math.max(1, Math.round(landAreaSum / 340)) : 0
+    const wetlandTarget = wetlandLandArea >= 45 ? Math.min(2, Math.max(1, Math.round(wetlandLandArea / 130))) : 0
+    const alpineTarget = maxSummitK >= 2 && baseBudget >= 2 ? Math.max(1, Math.floor(baseBudget * 0.3)) : 0
+    const valleyTarget = Math.max(0, baseBudget - alpineTarget)
+    const minSep = Math.max(4.8, Math.min(8.5, Math.sqrt(landAreaSum / Math.max(1, baseBudget + wetlandTarget)) * 0.44))
+    const minCandClear = basinBoundRadius(0.96 * (0.85 + 0.15 * Math.min(1.4, scaleL)), 0.68) + SITE_FOOTING_RADIUS
 
     const valleyCands: Array<{ u: number; score: number }> = []
+    const wetlandCands: Array<{ u: number; score: number }> = []
     const alpineCands: Array<{ u: number; score: number }> = []
     for (let u = 0; u < V; u++) {
-      if (land[u] === 0 || distInland[u] < 2.5) continue
+      const isWet = vertWet[u] === 1
+      if (land[u] === 0 || distInland[u] < (isWet ? 1.8 : 2.5)) continue
       const hu = h[u]
-      if (hu < 0.22 || hu > 1.75) continue
+      if (hu < (isWet ? 0.16 : 0.22) || hu > 1.75) continue
       const x = vx[u]
       const z = vz[u]
       const cone = coneEnv[u]
@@ -1961,8 +2000,11 @@ export function solveIsland(input: IslandInput): IslandSolve {
 
       // Prefer real valley drainage paths (rivers flow into & out of them) and gentle benches
       const drainScore = Math.log1p(area[u] / Math.max(0.15, meanLandArea))
-      const inlandW = smoothstep(2.5, 6.0, distInland[u])
+      const inlandW = smoothstep(isWet ? 1.8 : 2.5, 6.0, distInland[u])
       const jitter = hash2(Math.round(x * 3), Math.round(z * 3), compSeed + 991) * 0.25
+      if (isWet && cone <= 0.45 && hu <= 0.65 && drainScore > 0.45) {
+        wetlandCands.push({ u, score: drainScore * 0.9 + inlandW * 0.8 + jitter })
+      }
       if (cone <= 0.55 && hu <= 0.85) {
         if (drainScore > 1.25) {
           valleyCands.push({ u, score: drainScore * (0.75 + 0.45 * cone) + inlandW * 0.6 + jitter })
@@ -1974,24 +2016,37 @@ export function solveIsland(input: IslandInput): IslandSolve {
       }
     }
     valleyCands.sort((a, b) => b.score - a.score)
+    wetlandCands.sort((a, b) => b.score - a.score)
     alpineCands.sort((a, b) => b.score - a.score)
 
-    const pickBasins = (cands: Array<{ u: number; score: number }>, target: number, alpine: boolean): void => {
+    const pickBasins = (
+      cands: Array<{ u: number; score: number }>,
+      target: number,
+      kind: 'valley' | 'alpine' | 'wetland',
+    ): void => {
       let picked = 0
+      const sep = kind === 'wetland' ? minSep * 0.65 : minSep
       for (let i = 0; i < cands.length && picked < target; i++) {
         const u = cands[i].u
         const bx = vx[u]
         const bz = vz[u]
-        if (activeBasins.some(b => Math.hypot(b.x - bx, b.z - bz) < minSep)) continue
+        if (activeBasins.some(b => Math.hypot(b.x - bx, b.z - bz) < sep)) continue
         const bi = activeBasins.length
         const ang = (hash(`basin-ang:${id}:${bi}:${compSeed}`) - 0.5) * Math.PI
-        const rxBase = alpine
-          ? 1.10 + hash(`basin-rx:${id}:${bi}:${compSeed}`) * 0.32
-          : 1.32 + hash(`basin-rx:${id}:${bi}:${compSeed}`) * 0.44
-        const rzBase = alpine
-          ? 0.76 + hash(`basin-rz:${id}:${bi}:${compSeed}`) * 0.22
-          : 0.88 + hash(`basin-rz:${id}:${bi}:${compSeed}`) * 0.30
-        const sz = 0.85 + 0.15 * Math.min(1.4, scaleL)
+        const rxBase =
+          kind === 'alpine'
+            ? 1.1 + hash(`basin-rx:${id}:${bi}:${compSeed}`) * 0.32
+            : kind === 'wetland'
+              ? 0.96 + hash(`basin-rx:${id}:${bi}:${compSeed}`) * 0.36
+              : 1.32 + hash(`basin-rx:${id}:${bi}:${compSeed}`) * 0.44
+        const rzBase =
+          kind === 'alpine'
+            ? 0.76 + hash(`basin-rz:${id}:${bi}:${compSeed}`) * 0.22
+            : kind === 'wetland'
+              ? 0.68 + hash(`basin-rz:${id}:${bi}:${compSeed}`) * 0.26
+              : 0.88 + hash(`basin-rz:${id}:${bi}:${compSeed}`) * 0.3
+        const localScaleL = kind === 'wetland' ? Math.min(1.8, scaleL * 1.28) : scaleL
+        const sz = 0.85 + 0.15 * Math.min(1.4, localScaleL)
         const rx = rxBase * sz
         const rz = rzBase * sz
         const exclR = basinBoundRadius(rx, rz) + SITE_FOOTING_RADIUS
@@ -2012,11 +2067,11 @@ export function solveIsland(input: IslandInput): IslandSolve {
           if (rv >= 0.85 && rv <= 1.38) ringVals.push(h[v])
         }
         if (ringVals.length < 5) continue
-        const spillH = quantile(ringVals, 0.12)
-        if (spillH < 0.2) continue
-        const depth = (alpine ? 0.29 : 0.26) * scaleL
+        const spillH = quantile(ringVals, kind === 'wetland' ? 0.2 : 0.12)
+        if (spillH < (kind === 'wetland' ? 0.14 : 0.2)) continue
+        const depth = (kind === 'alpine' ? 0.29 : kind === 'wetland' ? 0.22 : 0.26) * localScaleL
         const floorH = Math.max(0.05, spillH - depth)
-        const sillBoost = (alpine ? 0.105 : 0.085) * Math.min(1.3, scaleL)
+        const sillBoost = (kind === 'alpine' ? 0.105 : kind === 'wetland' ? 0.095 : 0.085) * Math.min(1.3, localScaleL)
         activeBasins.push({
           x: bx,
           z: bz,
@@ -2032,8 +2087,9 @@ export function solveIsland(input: IslandInput): IslandSolve {
         picked++
       }
     }
-    pickBasins(valleyCands, valleyTarget, false)
-    pickBasins(alpineCands, alpineTarget, true)
+    pickBasins(wetlandCands, wetlandTarget, 'wetland')
+    pickBasins(valleyCands, valleyTarget, 'valley')
+    pickBasins(alpineCands, alpineTarget, 'alpine')
   }
 
   // Save pre-basin state only when basins were seeded so an offending basin whose final
@@ -2082,7 +2138,8 @@ export function solveIsland(input: IslandInput): IslandSolve {
       if (lid < 0) return -1
       const ly = lakeId[a] >= 0 ? lakeY[a] : lakeId[b] >= 0 ? lakeY[b] : lakeY[c]
       const hh = l1 * h[a] + l2 * h[b] + l3 * h[c]
-      return hh < ly - 0.005 ? lid : -1
+      // Include the 0.062 river-trough depression margin so a shore-bank river carve cannot submerge a site after basin verification.
+      return hh < ly + 0.07 ? lid : -1
     }
     return -1
   }

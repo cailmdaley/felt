@@ -2,7 +2,9 @@
 // MeshStandardMaterial:
 //   - screen-space derivative crag faceting over indexed smooth normals
 //   - zero-cost day/night switch via `uNight` between static day & night base colors
-//   - per-fragment country HSL tint from the cover map + regionMeta texture
+//   - procedural land-cover patterns for all 7 country families, county variants,
+//     and continuous recency wetness from one 256^2 tiling noise texture (3 samples/frag)
+//   - altitude belts (foothill conifer skirt, alpine granite/slate rock strata, summit snow)
 //   - zero-vertex-recolour lens dimming & shared/search highlight via `uRegionLens`
 //   - analytical sub-texel anti-aliased borders at 3 depths (country, county, estate)
 //   - uniform-driven continuous near/far terrain geomorph via `aFarY` + `uLodMorph`
@@ -142,8 +144,107 @@ export interface CoverShaderController {
   setLineage(ancestors: ReadonlyArray<{ pre: number; post: number }>): void
   /** Outline the selected fiber's L3 hex at world centre `(x, z)` in thin gold, or clear with `null`. */
   setSelectedHex(center: { x: number; z: number } | null): void
-  /** Dispose the cover, region metadata, parent, and lens textures. */
+  /** Patch region wetness (`[0, 1]`) directly in `uRegionCover.g` without rebuilding any landmass. */
+  setWetness(wetnessById: ReadonlyMap<string, number>): void
+  /** Dispose the cover, region metadata, cover, parent, noise, and lens textures. */
   dispose(): void
+}
+
+const COVER_NOISE_SIZE = 256
+let cachedNoisePixels: Uint8Array | null = null
+
+function hash2p(ix: number, iz: number, period: number, seed: number): number {
+  const px = ((ix % period) + period) % period
+  const pz = ((iz % period) + period) % period
+  let h = (Math.imul(px, 374761393) + Math.imul(pz, 668265263) + Math.imul(seed, 1442695041)) | 0
+  h = Math.imul(h ^ (h >>> 13), 1274126177) | 0
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296
+}
+
+function tileValueNoise(u: number, v: number, period: number, seed: number): number {
+  const x = u * period
+  const y = v * period
+  const ix = Math.floor(x)
+  const iy = Math.floor(y)
+  const fx = x - ix
+  const fy = y - iy
+  const ux = fx * fx * (3 - 2 * fx)
+  const uy = fy * fy * (3 - 2 * fy)
+  const a = hash2p(ix, iy, period, seed)
+  const b = hash2p(ix + 1, iy, period, seed)
+  const c = hash2p(ix, iy + 1, period, seed)
+  const d = hash2p(ix + 1, iy + 1, period, seed)
+  return a + (b - a) * ux + (c - a + (a - b - c + d) * ux) * uy
+}
+
+function tileWorleyF1(u: number, v: number, period: number, seed: number): number {
+  const x = u * period
+  const y = v * period
+  const ix = Math.floor(x)
+  const iy = Math.floor(y)
+  let best = 4
+  for (let oy = -1; oy <= 1; oy++) {
+    for (let ox = -1; ox <= 1; ox++) {
+      const cx = ix + ox
+      const cy = iy + oy
+      const jx = cx + 0.14 + 0.72 * hash2p(cx, cy, period, seed)
+      const jy = cy + 0.14 + 0.72 * hash2p(cx, cy, period, seed + 97)
+      const dx = x - jx
+      const dy = y - jy
+      const d2 = dx * dx + dy * dy
+      if (d2 < best) best = d2
+    }
+  }
+  return Math.min(1, Math.sqrt(best))
+}
+
+/**
+ * Deterministic 256x256 seamless tiling RGBA8 noise texture shared across all
+ * cover patterns: R = macro fBM, G = fine fBM, B = Worley cellular F1, A = ridged.
+ */
+function buildCoverNoisePixels(): Uint8Array {
+  if (cachedNoisePixels) return cachedNoisePixels
+  const S = COVER_NOISE_SIZE
+  const data = new Uint8Array(S * S * 4)
+  for (let y = 0; y < S; y++) {
+    const v = y / S
+    for (let x = 0; x < S; x++) {
+      const u = x / S
+      const macro =
+        0.56 * tileValueNoise(u, v, 8, 11) +
+        0.3 * tileValueNoise(u, v, 16, 29) +
+        0.14 * tileValueNoise(u, v, 32, 53)
+      const fine =
+        0.5 * tileValueNoise(u, v, 16, 101) +
+        0.32 * tileValueNoise(u, v, 32, 149) +
+        0.18 * tileValueNoise(u, v, 64, 197)
+      const worley = tileWorleyF1(u, v, 12, 251)
+      const r0 = 1 - Math.abs(tileValueNoise(u, v, 12, 311) * 2 - 1)
+      const r1 = 1 - Math.abs(tileValueNoise(u, v, 24, 389) * 2 - 1)
+      const ridged = 0.65 * r0 * r0 + 0.35 * r1 * r1
+
+      const off = (y * S + x) * 4
+      data[off] = Math.max(0, Math.min(255, Math.round(macro * 255)))
+      data[off + 1] = Math.max(0, Math.min(255, Math.round(fine * 255)))
+      data[off + 2] = Math.max(0, Math.min(255, Math.round(worley * 255)))
+      data[off + 3] = Math.max(0, Math.min(255, Math.round(ridged * 255)))
+    }
+  }
+  cachedNoisePixels = data
+  return data
+}
+
+function makeCoverNoiseTex(): THREE.DataTexture {
+  const tex = new THREE.DataTexture(buildCoverNoisePixels(), COVER_NOISE_SIZE, COVER_NOISE_SIZE, THREE.RGBAFormat, THREE.UnsignedByteType)
+  tex.wrapS = THREE.RepeatWrapping
+  tex.wrapT = THREE.RepeatWrapping
+  tex.minFilter = THREE.LinearMipmapLinearFilter
+  tex.magFilter = THREE.LinearFilter
+  tex.generateMipmaps = true
+  tex.flipY = false
+  tex.colorSpace = THREE.NoColorSpace
+  tex.needsUpdate = true
+  return tex
 }
 
 function makeDataTex(data: Uint8Array, width: number, height: number): THREE.DataTexture {
@@ -166,7 +267,10 @@ function makeDataTex(data: Uint8Array, width: number, height: number): THREE.Dat
 export function attachCoverShader(mat: THREE.MeshStandardMaterial, cover: CoverMapData): CoverShaderController {
   const coverTex = makeDataTex(cover.data, cover.width, cover.height)
   const metaTex = makeDataTex(cover.regionMeta, COVER_REGION_TEX_WIDTH, cover.regionRows)
+  const regionCoverData = new Uint8Array(cover.regionCover)
+  const regionCoverTex = makeDataTex(regionCoverData, COVER_REGION_TEX_WIDTH, cover.regionRows)
   const parentsTex = makeDataTex(cover.regionParents, COVER_REGION_TEX_WIDTH, cover.regionRows)
+  const noiseTex = makeCoverNoiseTex()
 
   const lensData = new Uint8Array(COVER_REGION_TEX_WIDTH * cover.regionRows * 4)
   for (let i = 0; i < lensData.length; i += 4) lensData[i] = 128
@@ -184,8 +288,10 @@ export function attachCoverShader(mat: THREE.MeshStandardMaterial, cover: CoverM
   const uniforms = {
     uCoverMap: { value: coverTex },
     uRegionMeta: { value: metaTex },
+    uRegionCover: { value: regionCoverTex },
     uRegionParents: { value: parentsTex },
     uRegionLens: { value: lensTex },
+    uCoverNoise: { value: noiseTex },
     uCoverOrigin: { value: new THREE.Vector2(cover.minX, cover.minZ) },
     uCoverTexelSize: { value: cover.texelSize },
     uCoverInvSize: { value: new THREE.Vector2(1 / cover.width, 1 / cover.height) },
@@ -309,7 +415,22 @@ export function attachCoverShader(mat: THREE.MeshStandardMaterial, cover: CoverM
     else uniforms.uSelectedHex.value.set(0, 0, 0.0)
   }
 
-  mat.customProgramCacheKey = () => 'terrain-cover-v4'
+  function setWetness(wetnessById: ReadonlyMap<string, number>): void {
+    let dirty = false
+    for (const [id, wet] of wetnessById) {
+      const entry = regionById.get(id)
+      if (!entry) continue
+      const b = Math.max(0, Math.min(255, Math.round(Math.max(0, Math.min(1, wet)) * 255)))
+      const off = entry.pre * 4 + 1
+      if (regionCoverData[off] !== b) {
+        regionCoverData[off] = b
+        dirty = true
+      }
+    }
+    if (dirty) regionCoverTex.needsUpdate = true
+  }
+
+  mat.customProgramCacheKey = () => 'terrain-cover-v5'
   mat.onBeforeCompile = shader => {
     Object.assign(shader.uniforms, uniforms)
 
@@ -341,8 +462,10 @@ vNightColor = aNightColor;`,
         `#include <common>
 uniform sampler2D uCoverMap;
 uniform sampler2D uRegionMeta;
+uniform sampler2D uRegionCover;
 uniform sampler2D uRegionParents;
 uniform sampler2D uRegionLens;
+uniform sampler2D uCoverNoise;
 uniform vec2 uCoverOrigin;
 uniform float uCoverTexelSize;
 uniform vec2 uCoverInvSize;
@@ -494,6 +617,136 @@ float coverHexSd(vec2 p) {
   vec2 d = p - vec2(a, clamp(p.y, -h, h));
   return length(d) * sign(p.x - a);
 }
+// Procedural land-cover colour in linear RGB for the 7 country families,
+// modulated by continuous wetness (0 = dry/dormant, 1 = wet/tended), county
+// variant (field orientation, size, canopy density), and zoom attenuation.
+// Uses only 3 samples of uCoverNoise passed in as nMacro, nMid, nFine.
+vec3 coverFamilyColor(
+  float fam, float wet, float fSize, float canopy,
+  vec2 rotP, vec4 nMacro, vec4 nMid, vec4 nFine,
+  float slope, float patMacro, float patDetail, float patFine,
+  out float outPoolShine
+) {
+  outPoolShine = 0.0;
+  // Linear RGB helpers (sRGB^2) for warm cartographic day tones.
+  if (fam < 1.5) {
+    // 1: Woodland — wet broadleaf forest -> dry pine & dusty olive scrub
+    float canopyPatch = smoothstep(0.24, 0.72, (1.0 - nMid.b) * canopy * 0.88 + nMacro.r * 0.32);
+    float clearing = smoothstep(0.62 + wet * 0.14, 0.84, nMacro.r);
+    float dapple = mix(0.45, canopyPatch, patMacro) * (1.0 - clearing * 0.5 * patMacro);
+    float fineCrown = mix(0.5, 1.0 - nFine.b, patDetail * 0.6);
+    vec3 wetDeep = vec3(0.028, 0.115, 0.036);
+    vec3 wetSun = vec3(0.088, 0.235, 0.052);
+    vec3 wetGlade = vec3(0.165, 0.295, 0.078);
+    vec3 dryPine = vec3(0.042, 0.082, 0.058);
+    vec3 dryScrub = vec3(0.185, 0.175, 0.085);
+    vec3 dryClear = vec3(0.32, 0.265, 0.135);
+    vec3 cDark = mix(dryPine, wetDeep, wet);
+    vec3 cLit = mix(dryScrub, wetSun, wet);
+    vec3 cOpen = mix(dryClear, wetGlade, wet);
+    vec3 col = mix(cDark, cLit, clamp(dapple * 0.72 + fineCrown * 0.28, 0.0, 1.0));
+    return mix(col, cOpen, clearing * (0.42 + 0.38 * patMacro));
+  } else if (fam < 2.5) {
+    // 2: Farmland — oriented strip fields & crop quilt -> pale golden stubble
+    vec2 fp = rotP / (0.95 * fSize);
+    float stripIdx = floor(fp.x * 1.1);
+    float blockIdx = floor(fp.y * 0.42 + sin(stripIdx * 1.7) * 0.35);
+    float cellHash = fract(sin(stripIdx * 127.1 + blockIdx * 311.7) * 43758.5453);
+    float stripFx = fract(fp.x * 1.1);
+    float seam = (1.0 - smoothstep(0.0, 0.065, stripFx) * smoothstep(0.0, 0.065, 1.0 - stripFx)) * patDetail;
+    float furrow = (0.5 + 0.5 * sin(fp.x * 24.0)) * patFine * 0.18;
+    vec3 wetWheat = vec3(0.58, 0.44, 0.10);
+    vec3 wetCrop = vec3(0.14, 0.33, 0.068);
+    vec3 wetLoam = vec3(0.26, 0.16, 0.065);
+    vec3 dryStubble = vec3(0.62, 0.50, 0.21);
+    vec3 dryStraw = vec3(0.52, 0.37, 0.13);
+    vec3 dryEarth = vec3(0.35, 0.24, 0.11);
+    vec3 cA = mix(dryStubble, wetWheat, wet);
+    vec3 cB = mix(dryStraw, wetCrop, wet);
+    vec3 cC = mix(dryEarth, wetLoam, wet);
+    float macroPatch = mix(0.45, cellHash, patMacro);
+    vec3 col = macroPatch < 0.45
+      ? mix(cA, cB, macroPatch / 0.45)
+      : mix(cB, cC, (macroPatch - 0.45) / 0.55);
+    col = mix(col, cC * 0.68, seam * 0.62);
+    return col * (1.0 - furrow + (nFine.g - 0.5) * 0.1 * patDetail);
+  } else if (fam < 3.5) {
+    // 3: Pasture — rolling meadow grass & subtle paddocks -> yellow dry grass
+    vec2 pp = rotP / (1.55 * fSize);
+    float padX = min(fract(pp.x), 1.0 - fract(pp.x));
+    float padY = min(fract(pp.y * 0.85), 1.0 - fract(pp.y * 0.85));
+    float hedgeLine = (1.0 - smoothstep(0.018, 0.07, min(padX, padY))) * patDetail;
+    float swell = mix(0.5, nMacro.r * 0.65 + nMid.g * 0.35, patMacro);
+    vec3 wetGrass = vec3(0.21, 0.42, 0.085);
+    vec3 wetSun = vec3(0.33, 0.54, 0.125);
+    vec3 wetHedge = vec3(0.09, 0.22, 0.048);
+    vec3 dryYellow = vec3(0.60, 0.47, 0.12);
+    vec3 dryHay = vec3(0.70, 0.56, 0.17);
+    vec3 dryEdge = vec3(0.32, 0.24, 0.075);
+    vec3 col = mix(mix(dryYellow, wetGrass, wet), mix(dryHay, wetSun, wet), swell);
+    col = mix(col, mix(dryEdge, wetHedge, wet), hedgeLine * 0.62);
+    return col * (1.0 + (nFine.g - 0.5) * 0.12 * patDetail);
+  } else if (fam < 4.5) {
+    // 4: Heath & Moor — purple heather, bog moss & dark peat -> russet bracken & grey-tan moor
+    float heather = smoothstep(0.32, 0.66, nMacro.r * 0.60 + nMid.r * 0.40);
+    float peat = smoothstep(0.50, 0.76, (1.0 - nMacro.r) * 0.5 + nMid.b * 0.5);
+    vec3 wetMoss = vec3(0.095, 0.165, 0.085);
+    vec3 wetHeather = vec3(0.255, 0.115, 0.205);
+    vec3 wetPeat = vec3(0.082, 0.060, 0.048);
+    vec3 dryMoor = vec3(0.36, 0.30, 0.21);
+    vec3 dryBracken = vec3(0.34, 0.185, 0.095);
+    vec3 dryPeat = vec3(0.18, 0.135, 0.095);
+    vec3 col = mix(mix(dryMoor, wetMoss, wet), mix(dryBracken, wetHeather, wet), mix(0.5, heather, patMacro));
+    col = mix(col, mix(dryPeat, wetPeat, wet), peat * (0.35 + 0.45 * patDetail));
+    return col * (1.0 + (nFine.r - 0.5) * 0.14 * patDetail);
+  } else if (fam < 5.5) {
+    // 5: Wetland — lush blue-green fen & shimmering pools -> cracked mudflats & pale chalky salt pans
+    float flatMask = 1.0 - smoothstep(0.16, 0.38, slope);
+    float basinField = (1.0 - nMacro.b) * 0.62 + (1.0 - nMid.r) * 0.38;
+    float poolThresh = mix(0.56, 0.46, wet);
+    float pool = smoothstep(poolThresh, poolThresh + 0.11, basinField) * flatMask * (0.42 + 0.58 * patMacro);
+    vec3 wetSedge = vec3(0.055, 0.195, 0.135);
+    vec3 wetReed = vec3(0.105, 0.285, 0.135);
+    vec3 wetPool = vec3(0.06, 0.29, 0.36);
+    vec3 dryMud = vec3(0.38, 0.33, 0.24);
+    vec3 drySedge = vec3(0.26, 0.23, 0.14);
+    vec3 drySalt = vec3(0.76, 0.73, 0.64);
+    float crack = smoothstep(0.60, 0.80, nFine.a) * (1.0 - wet) * patFine;
+    vec3 landCol = mix(mix(drySedge, wetSedge, wet), mix(dryMud, wetReed, wet), mix(0.5, nMid.g, patMacro));
+    vec3 poolCol = mix(drySalt, wetPool, smoothstep(0.18, 0.52, wet));
+    vec3 col = mix(landCol, poolCol, pool);
+    col = mix(col, dryMud * 0.58, crack * 0.48);
+    outPoolShine = pool * smoothstep(0.25, 0.65, wet);
+    return col;
+  } else if (fam < 6.5) {
+    // 6: Steppe — sage open grassland -> warm golden desert sand with wind-sculpted dune ripples
+    float dryness = 1.0 - wet;
+    float wave = sin(rotP.y * 4.2 / fSize + nMacro.r * 5.0 + nMid.a * 2.4);
+    float ripple = (0.5 + 0.5 * wave);
+    float fineRipple = (0.5 + 0.5 * sin(rotP.y * 13.0 / fSize + nMid.r * 3.0)) * patFine;
+    vec3 wetSage = vec3(0.24, 0.315, 0.135);
+    vec3 wetGrass = vec3(0.38, 0.395, 0.165);
+    vec3 drySand = vec3(0.74, 0.53, 0.21);
+    vec3 drySlip = vec3(0.50, 0.31, 0.11);
+    vec3 dryCrest = vec3(0.86, 0.68, 0.32);
+    vec3 wetCol = mix(wetSage, wetGrass, mix(0.5, nMacro.r * 0.6 + nMid.g * 0.4, patMacro));
+    vec3 dryCol = mix(drySlip, drySand, mix(0.45, ripple, patMacro));
+    dryCol = mix(dryCol, dryCrest, smoothstep(0.58, 0.92, ripple) * (0.28 + 0.52 * patDetail) + fineRipple * 0.14);
+    return mix(wetCol, dryCol, smoothstep(0.05, 0.88, dryness));
+  } else {
+    // 7: Orchard & Vineyard — parallel dotted olive-vine rows on warm soil -> dusty olive on baked terracotta
+    vec2 op = rotP / (0.78 * fSize);
+    float rowWave = 0.5 + 0.5 * cos(op.x * 10.5);
+    float bead = 0.5 + 0.5 * cos(op.y * 9.0 + sin(floor(op.x * 1.67) * 3.1));
+    float rowMask = smoothstep(0.30, 0.70, rowWave * (0.64 + 0.36 * bead * patFine)) * clamp(canopy * 0.88, 0.55, 1.0);
+    float patRow = mix(0.44, rowMask, patDetail * 0.82 + patMacro * 0.18);
+    vec3 wetSoil = vec3(0.38, 0.24, 0.11);
+    vec3 wetVine = vec3(0.10, 0.27, 0.058);
+    vec3 drySoil = vec3(0.54, 0.31, 0.14);
+    vec3 dryOlive = vec3(0.22, 0.265, 0.12);
+    return mix(mix(drySoil, wetSoil, wet), mix(dryOlive, wetVine, wet), patRow);
+  }
+}
 `,
       )
       .replace(
@@ -503,6 +756,16 @@ float coverId00 = 0.0, coverId10 = 0.0, coverId01 = 0.0, coverId11 = 0.0;
 float coverB00 = 1.0, coverB10 = 1.0, coverB01 = 1.0, coverB11 = 1.0;
 vec2 coverTf = vec2(0.0);
 float coverExactId = 0.0;
+float coverPoolShine = 0.0;
+vec3 coverFaceRaw = cross(dFdx(vTerrainWorldPos), dFdy(vTerrainWorldPos));
+float coverFaceLen = length(coverFaceRaw);
+vec3 coverFaceW = vec3(0.0, 1.0, 0.0);
+if (coverFaceLen > 1e-7) {
+  coverFaceW = coverFaceRaw / coverFaceLen;
+  if (coverFaceW.y < 0.0) coverFaceW = -coverFaceW;
+}
+float coverHAbove = vTerrainWorldPos.y - (${SEA_Y.toFixed(4)});
+float coverSlope = sqrt(max(0.0, 1.0 - coverFaceW.y * coverFaceW.y)) / max(coverFaceW.y, 0.15);
 bool coverInBounds = vTerrainWorldPos.x >= uCoverOrigin.x && vTerrainWorldPos.x <= uCoverMaxX
   && vTerrainWorldPos.z >= uCoverOrigin.y && vTerrainWorldPos.z <= uCoverMaxZ;
 if (coverInBounds) {
@@ -524,18 +787,112 @@ if (coverInBounds) {
 
   coverExactId = coverPickBest(coverId00, coverId10, coverId01, coverId11, coverB00, coverB10, coverB01, coverB11, coverTf);
 
-  // Country HSL tint on land above sea level.
-  if (coverExactId > 0.5 && vTerrainWorldPos.y > ${(SEA_Y + 0.01).toFixed(4)}) {
-    vec4 meta = texture2D(uRegionMeta, coverRegUv(coverExactId));
-    float dH = (meta.r * 2.0 - 1.0) * 0.25;
-    float dS = meta.g * 2.0 - 1.0;
-    float dL = meta.b * 2.0 - 1.0;
-    if (abs(dH) > 1e-4 || abs(dS) > 1e-4 || abs(dL) > 1e-4) {
-      vec3 hsl = coverRgb2Hsl(coverBase);
-      hsl.x = fract(hsl.x + dH + 1.0);
-      hsl.y = clamp(hsl.y * (1.0 + dS), 0.0, 1.0);
-      hsl.z = clamp(hsl.z * (1.0 + dL), 0.0, 1.0);
-      coverBase = coverHsl2Rgb(hsl);
+  // Land-cover family patterns, wetness, county variant, and altitude rock/snow belts above sea level.
+  if (coverExactId > 0.5 && coverHAbove > 0.01) {
+    vec2 regUv = coverRegUv(coverExactId);
+    vec4 meta = texture2D(uRegionMeta, regUv);
+    vec4 cov = texture2D(uRegionCover, regUv);
+    float rByte = floor(cov.r * 255.0 + 0.5);
+    float fam = mod(rByte, 8.0);
+    float fSize = 0.75 + floor(rByte / 8.0) * (0.60 / 31.0);
+    float wet = cov.g;
+    float orient = cov.b * 3.14159265;
+    float canopy = 0.65 + cov.a * 0.70;
+
+    float co = cos(orient);
+    float si = sin(orient);
+    vec2 wp = vTerrainWorldPos.xz;
+    vec2 rotP = vec2(wp.x * co - wp.y * si, wp.x * si + wp.y * co);
+
+    // Three samples of the single 256^2 tiling noise texture (<= 6 budget).
+    vec4 nMacro = texture2D(uCoverNoise, wp * 0.075);
+    vec4 nMid = texture2D(uCoverNoise, rotP * 0.24);
+    vec4 nFine = texture2D(uCoverNoise, rotP * 0.92);
+
+    float patMacro = smoothstep(0.22, 0.075, uUpp);
+    float patDetail = smoothstep(0.115, 0.042, uUpp);
+    float patFine = smoothstep(0.044, 0.014, uUpp);
+
+    // Preserve beaches, shallow shores, and riverbeds while applying cover cleanly across inland terrain.
+    float shoreMask = smoothstep(0.06, 0.22, coverHAbove);
+    float baseLum = dot(coverBase, vec3(0.2126, 0.7152, 0.0722));
+    float midLum = mix(0.26, 0.095, uNight);
+    float aoEnv = clamp(0.62 + 0.38 * (baseLum / max(midLum, 0.05)), 0.48, 1.28);
+
+    if (fam > 0.5) {
+      float poolShine = 0.0;
+      vec3 famCol = coverFamilyColor(
+        fam, wet, fSize, canopy, rotP, nMacro, nMid, nFine,
+        coverSlope, patMacro, patDetail, patFine, poolShine
+      );
+      // Night moonlight attenuation while keeping family identity legible.
+      vec3 nightTint = mix(vec3(1.0), vec3(0.30, 0.36, 0.45), uNight);
+      famCol *= nightTint * aoEnv;
+
+      // Blend ~76% family cover over ~24% continent climate base so both country family and climate read clearly.
+      float altFade = 1.0 - smoothstep(1.38, 2.05, coverHAbove);
+      float covW = shoreMask * altFade * (0.72 + 0.12 * patMacro);
+      coverBase = mix(coverBase, famCol, covW);
+      coverPoolShine = poolShine * covW * (1.0 - uNight * 0.5);
+
+      // Subtle county hue shift (±6°).
+      float dH = (meta.r * 2.0 - 1.0) * 0.25;
+      if (abs(dH) > 1e-4) {
+        vec3 hsl = coverRgb2Hsl(coverBase);
+        hsl.x = fract(hsl.x + dH * 0.5 + 1.0);
+        coverBase = coverHsl2Rgb(hsl);
+      }
+    } else {
+      // Continent seat: subtle wetness shift so dormant seats dry gently too.
+      vec3 drySeat = mix(vec3(0.46, 0.39, 0.22), vec3(0.14, 0.15, 0.13), uNight) * aoEnv;
+      coverBase = mix(coverBase, drySeat, (1.0 - wet) * 0.32 * shoreMask * (1.0 - smoothstep(1.3, 1.9, coverHAbove)));
+    }
+
+    // Subtle built-up village blush at far zoom from cover-map building density (A channel).
+    float bldgDens = mix(mix(s00.a, s10.a, coverTf.x), mix(s01.a, s11.a, coverTf.x), coverTf.y);
+    if (bldgDens > 0.04) {
+      vec3 townTint = mix(vec3(0.54, 0.36, 0.20), vec3(0.32, 0.24, 0.16), uNight);
+      float farTown = smoothstep(0.035, 0.11, uUpp) * bldgDens * 0.24;
+      coverBase = mix(coverBase, townTint, farTown);
+    }
+
+    // Height belts on top of family:
+    // 1. Foothill conifer belt (0.85 .. 1.56 above sea, framing cited slopes without washing over lowland countries).
+    float coniferBelt = smoothstep(0.82, 1.08, coverHAbove) * (1.0 - smoothstep(1.32, 1.64, coverHAbove))
+      * (1.0 - smoothstep(0.45, 0.78, coverSlope));
+    if (coniferBelt > 0.01) {
+      float conClump = mix(0.62, 1.0 - nMid.b * 0.65, patMacro);
+      vec3 conCol = mix(vec3(0.034, 0.098, 0.048), vec3(0.016, 0.044, 0.042), uNight) * aoEnv;
+      coverBase = mix(coverBase, conCol, coniferBelt * conClump * 0.48);
+    }
+
+    // 2. Alpine bare rock (fractured granite & dark slate strata on cited peaks and steep cliffs).
+    float altRock = smoothstep(1.28, 1.88, coverHAbove + (nMacro.r - 0.5) * 0.32 + (nMid.a - 0.5) * 0.18);
+    float slopeRock = smoothstep(0.48, 0.88, coverSlope + (nMid.a - 0.5) * 0.18);
+    float rockW = clamp(max(altRock * 0.96, slopeRock * 0.90), 0.0, 1.0) * shoreMask;
+    if (rockW > 0.01) {
+      float strata = 0.5 + 0.5 * sin(coverHAbove * 16.0 + nMacro.r * 4.6 + nMid.a * 2.2);
+      float ridgeCrack = pow(clamp(nMid.a, 0.0, 1.0), 1.45);
+      float screeBand = smoothstep(0.32, 0.74, nMacro.b * 0.55 + strata * 0.45);
+      float crag = clamp(ridgeCrack * 0.52 + screeBand * 0.48 + (nFine.r - 0.5) * 0.28 * patDetail, 0.0, 1.0);
+      vec3 granite = mix(vec3(0.295, 0.295, 0.285), vec3(0.105, 0.132, 0.162), uNight);
+      vec3 slate = mix(vec3(0.068, 0.078, 0.092), vec3(0.026, 0.042, 0.058), uNight);
+      vec3 rockCol = mix(slate, granite, crag) * (0.76 + 0.32 * aoEnv);
+      coverBase = mix(coverBase, rockCol, rockW);
+    }
+
+    // 3. Craggy summit snow caps (high cited summits only, broken by dark granite ribs so peaks never read as bald domes).
+    float snowLine = 2.04 + (nMacro.r - 0.5) * 0.42 + (nMid.a - 0.5) * 0.24;
+    if (coverHAbove > snowLine - 0.22) {
+      float snowAlt = smoothstep(snowLine, snowLine + 0.62, coverHAbove);
+      float snowHold = 1.0 - smoothstep(0.34, 0.74, coverSlope + (1.0 - nMid.a) * 0.26);
+      float rockRib = smoothstep(0.46, 0.76, nMid.a * 0.62 + nMacro.a * 0.38) * (0.48 + 0.52 * smoothstep(0.12, 0.44, coverSlope));
+      float snowDrift = smoothstep(0.28, 0.72, nMacro.r * 0.5 + nFine.g * 0.5);
+      float snowW = clamp(snowAlt * (0.32 + 0.68 * snowHold) * (0.55 + 0.45 * snowDrift) * (1.0 - rockRib * 0.78), 0.0, 1.0);
+      vec3 snowCol = mix(vec3(0.86, 0.90, 0.95), vec3(0.48, 0.58, 0.68), uNight);
+      vec3 snowShadow = mix(vec3(0.56, 0.66, 0.78), vec3(0.26, 0.35, 0.46), uNight);
+      vec3 sCol = mix(snowShadow, snowCol, clamp(0.4 + 0.6 * nFine.g, 0.0, 1.0));
+      coverBase = mix(coverBase, sCol, snowW);
     }
   }
 }
@@ -557,16 +914,16 @@ if (uLensActive > 0.5) {
 diffuseColor.rgb *= coverBase;`,
       )
       .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+roughnessFactor = mix(roughnessFactor, 0.22, coverPoolShine);`,
+      )
+      .replace(
         '#include <normal_fragment_begin>',
         `#include <normal_fragment_begin>
-vec3 tFaceRaw = cross(dFdx(vTerrainWorldPos), dFdy(vTerrainWorldPos));
-float tFaceLen = length(tFaceRaw);
-if (tFaceLen > 1e-7) {
-  vec3 tFaceW = tFaceRaw / tFaceLen;
-  if (tFaceW.y < 0.0) tFaceW = -tFaceW;
-  float tHAbove = vTerrainWorldPos.y - (${SEA_Y.toFixed(4)});
-  float tFlatW = (tFaceW.y < 0.84 || (tHAbove > 1.15 && tFaceW.y < 0.92)) ? 0.56 : 0.06;
-  vec3 tFaceV = normalize((viewMatrix * vec4(tFaceW, 0.0)).xyz);
+if (coverFaceLen > 1e-7) {
+  float tFlatW = (coverFaceW.y < 0.84 || (coverHAbove > 1.25 && coverFaceW.y < 0.96)) ? 0.74 : 0.06;
+  vec3 tFaceV = normalize((viewMatrix * vec4(coverFaceW, 0.0)).xyz);
   normal = normalize(mix(normal, tFaceV, tFlatW));
 }`,
       )
@@ -715,11 +1072,14 @@ if (uSelectedHex.z > 0.5) {
     setLighting,
     setLineage,
     setSelectedHex,
+    setWetness,
     dispose() {
       coverTex.dispose()
       metaTex.dispose()
+      regionCoverTex.dispose()
       parentsTex.dispose()
       lensTex.dispose()
+      noiseTex.dispose()
     },
   }
 }

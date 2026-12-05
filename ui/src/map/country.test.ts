@@ -1,9 +1,20 @@
 import { describe, expect, it } from 'vitest'
+import fc from 'fast-check'
 import { loomFixture } from '../../scripts/map-fixture-gen.js'
-import { COUNTRY_TINTS, countryTints } from './country.js'
+import {
+  COUNTRY_TINTS,
+  FAMILY_RUGGEDNESS,
+  LAND_COVER_FAMILIES,
+  countryFamilies,
+  countryFamily,
+  countryTints,
+  countyVariant,
+  resolveRegionCovers,
+  wetnessFromRecency,
+} from './country.js'
 import { COVER_MAX_BORDER_DIST, COVER_TEXEL_SIZE, buildLandmassCover } from './coverMap.js'
 import { RADIUS, layout } from './layout.js'
-import type { MicroHex, PlacedArea, PlacedContinent, TerrainBundle } from './types.js'
+import type { MicroHex, PlacedArea, PlacedContinent, PlacedRegion, TerrainBundle } from './types.js'
 
 const cell = (q: number, r: number, area: string): MicroHex => ({
   q,
@@ -150,5 +161,93 @@ describe('country tints', () => {
     const corner1x = r * Math.cos(Math.PI / 6)
     const corner1z = r * Math.sin(Math.PI / 6)
     expect(sampleAt(tri, corner1x, corner1z).dist).toBeLessThan(COVER_TEXEL_SIZE)
+  })
+
+  it('assigns all seven land-cover families, ruggedness values, and uid-pure county variants with inheritance', () => {
+    const fams = countryFamilies(atlas.continents)
+    const seen = new Set(fams.values())
+    expect(seen.size).toBe(LAND_COVER_FAMILIES.length)
+    for (const f of LAND_COVER_FAMILIES) expect(seen.has(f)).toBe(true)
+
+    expect(FAMILY_RUGGEDNESS.wetland).toBe(0.05)
+    expect(FAMILY_RUGGEDNESS.steppe).toBe(0.12)
+    expect(FAMILY_RUGGEDNESS.farmland).toBe(0.15)
+    expect(FAMILY_RUGGEDNESS.pasture).toBe(0.2)
+    expect(FAMILY_RUGGEDNESS.woodland).toBe(0.25)
+    expect(FAMILY_RUGGEDNESS.heath).toBe(0.25)
+
+    // Family and county variant are pure functions of uid: rename, move, and sibling additions never alter them.
+    const countryUid = '01ARZ3NDEKTSV4RRFFQ69G5C01'
+    const countyUid = '01ARZ3NDEKTSV4RRFFQ69G5K02'
+    const mkRegion = (id: string, uid: string, depth: number, parentId: string | null, recentRatio = 0.5): PlacedRegion => ({
+      id,
+      uid,
+      name: id,
+      continent: 'c',
+      parentId,
+      depth,
+      pre: depth,
+      post: depth,
+      mass: 10,
+      cities: 0,
+      citers: 0,
+      subtreeCiters: 0,
+      cells: 5,
+      extent: 2,
+      x: 0,
+      z: 0,
+      elevation: 0.3,
+      recentRatio,
+      shared: false,
+    })
+
+    const baseRegions = [
+      mkRegion('c', '01CONT', 0, null, 0.5),
+      mkRegion('c/alpha', countryUid, 1, 'c', 0.2),
+      mkRegion('c/alpha/west', countyUid, 2, 'c/alpha', 0.8),
+      mkRegion('c/alpha/west/est', '01EST', 3, 'c/alpha/west', 0.1),
+    ]
+    const movedRegions = [
+      mkRegion('c', '01CONT', 0, null, 0.5),
+      mkRegion('c/sibling', '01SIB', 1, 'c', 0.9),
+      mkRegion('c/renamed-alpha', countryUid, 1, 'c', 0.2),
+      mkRegion('c/renamed-alpha/sibling-k', '01SIBK', 2, 'c/renamed-alpha', 0.4),
+      mkRegion('c/renamed-alpha/moved-east', countyUid, 2, 'c/renamed-alpha', 0.8),
+      mkRegion('c/renamed-alpha/moved-east/deep-est', '01EST', 3, 'c/renamed-alpha/moved-east', 0.1),
+    ]
+
+    const c1 = resolveRegionCovers(baseRegions)
+    const c2 = resolveRegionCovers(movedRegions)
+    expect(c2.get('c/renamed-alpha')!.family).toBe(c1.get('c/alpha')!.family)
+    expect(c2.get('c/renamed-alpha')!.family).toBe(countryFamily(countryUid))
+    expect(c2.get('c/renamed-alpha/moved-east')!.family).toBe(c1.get('c/alpha/west')!.family)
+    expect(c2.get('c/renamed-alpha/moved-east')!.variant).toEqual(c1.get('c/alpha/west')!.variant)
+    expect(c2.get('c/renamed-alpha/moved-east')!.variant).toEqual(countyVariant(countyUid))
+    // Deeper estates inherit country family and county variant, while carrying their own wetness.
+    expect(c2.get('c/renamed-alpha/moved-east/deep-est')!.family).toBe(c1.get('c/alpha')!.family)
+    expect(c2.get('c/renamed-alpha/moved-east/deep-est')!.variant).toEqual(countyVariant(countyUid))
+    expect(Math.abs(countyVariant(countyUid).hueShift)).toBeLessThanOrEqual(6 / 360 + 1e-9)
+  })
+
+  it('maps recency monotonically and continuously to wetness in [0, 1]', () => {
+    expect(wetnessFromRecency(0)).toBe(0)
+    expect(wetnessFromRecency(-0.5)).toBe(0)
+    expect(wetnessFromRecency(1)).toBe(1)
+    expect(wetnessFromRecency(1.5)).toBe(1)
+    fc.assert(
+      fc.property(
+        fc.double({ min: 0, max: 1, noNaN: true }),
+        fc.double({ min: 0, max: 1, noNaN: true }),
+        (a, b) => {
+          const [lo, hi] = a <= b ? [a, b] : [b, a]
+          const wLo = wetnessFromRecency(lo)
+          const wHi = wetnessFromRecency(hi)
+          expect(wLo).toBeGreaterThanOrEqual(0)
+          expect(wHi).toBeLessThanOrEqual(1)
+          expect(wLo).toBeLessThanOrEqual(wHi)
+          if (hi - lo > 1e-6) expect(wLo).toBeLessThan(wHi)
+        },
+      ),
+    )
   })
 })
