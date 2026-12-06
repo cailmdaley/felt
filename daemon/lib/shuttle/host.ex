@@ -229,9 +229,10 @@ defmodule Shuttle.Host do
 
   @doc """
   Thread pages beside Rex workers, read fresh: `{:ok, %{base: url, desk: boolean}}`
-  when `"pages": {"enabled": true}` is set, nil when pages are off, and
-  `{:error, message}` for an invalid setting, which leaves pages off. `base`
-  defaults to the local daemon, and `desk` defaults to `false`. The caller
+  when enabled (explicitly with `"pages": {"enabled": true}`, or by default when
+  `"terminal": "rex"` unless `"pages": {"enabled": false}`), nil when pages are
+  off, and `{:error, message}` for an invalid setting, which leaves pages off.
+  `base` defaults to the local daemon, and `desk` defaults to `false`. The caller
   decides whether to log the message.
   """
   @spec pages() :: nil | {:ok, %{base: String.t(), desk: boolean()}} | {:error, String.t()}
@@ -239,16 +240,18 @@ defmodule Shuttle.Host do
     path = config_path()
 
     case read_document(path) do
-      {:ok, %{"pages" => %Jason.OrderedObject{values: pairs}}} ->
+      {:ok, %{"pages" => %Jason.OrderedObject{values: pairs}} = doc} ->
         config = Map.new(pairs)
+        rex? = doc["terminal"] == "rex"
+        enabled = Map.get(config, "enabled", if(rex?, do: true, else: :missing))
         base = Map.get(config, "base", "http://127.0.0.1:4000")
         desk = Map.get(config, "desk", false)
 
         cond do
-          config["enabled"] == false ->
+          enabled == false ->
             nil
 
-          config["enabled"] == true and is_binary(base) and
+          enabled == true and is_binary(base) and
             URI.parse(base).scheme in ["http", "https"] and is_boolean(desk) ->
             {:ok, %{base: String.trim_trailing(base, "/"), desk: desk}}
 
@@ -258,6 +261,9 @@ defmodule Shuttle.Host do
 
       {:ok, %{"pages" => _}} ->
         pages_error(path)
+
+      {:ok, %{"terminal" => "rex"}} ->
+        {:ok, %{base: "http://127.0.0.1:4000", desk: false}}
 
       {:ok, _} ->
         nil

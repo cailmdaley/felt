@@ -281,6 +281,7 @@ export class ChannelsView implements TemporalView {
       canRead: () => !this.ctx?.workspace?.isActive && !this.motion.active && !(isMobileViewport() && this.phoneRail),
       openCard: (card, from) => this.openLine(card, from),
       openFile: (from, card, key) => this.openPage(from, card, key),
+      openLink: (card, key, href) => { this.ctx?.workspace?.openLink(card, key, href) },
       lead: card => this.ctx!.workspace!.feeds.lead(card),
       said: card => this.ctx?.workspace?.said(card),
       clearLine: (item, done) => { void this.clearLine(item, done) },

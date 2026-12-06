@@ -180,6 +180,15 @@ defmodule Shuttle.HostTest do
       assert Host.pages() == {:ok, %{base: "http://127.0.0.1:4000", desk: false}}
     end
 
+    test "defaults to enabled on Rex hosts unless explicitly disabled", %{host_file: file} do
+      File.write!(file, ~s({"terminal":"rex"}))
+      assert Host.pages() == {:ok, %{base: "http://127.0.0.1:4000", desk: false}}
+      File.write!(file, ~s({"terminal":"rex","pages":{"base":"https://hub.example/"}}))
+      assert Host.pages() == {:ok, %{base: "https://hub.example", desk: false}}
+      File.write!(file, ~s({"terminal":"rex","pages":{"enabled":false}}))
+      assert Host.pages() == nil
+    end
+
     test "invalid config is an error that leaves pages off", %{host_file: file} do
       for value <- [
             true,

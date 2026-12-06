@@ -250,16 +250,17 @@ live state of each private remote bridge.
 
 ## Thread pages in Rex
 
-On a host whose terminal backend is Rex, `host.json`'s `pages` key puts each
-live worker's thread page beside it:
+On a host whose terminal backend is Rex, thread pages beside live workers are on
+by default (`base` defaults to `http://127.0.0.1:4000`, `desk` to `false`).
+`host.json`'s `pages` key sets a different `base`, enables `desk`, or opts out
+with `"enabled": false`:
 
 ```json
-{"pages": {"enabled": true, "base": "http://127.0.0.1:4000"}}
+{"pages": {"enabled": true, "base": "https://hub.example"}}
 ```
 
-`enabled` is required and pages are off without it; `base` is an `http` or
-`https` address of the daemon that serves the page and defaults to
-`http://127.0.0.1:4000`. The daemon reads the key fresh. See
+`base` is an `http` or `https` address of the daemon that serves the page. The
+daemon reads the key fresh. See
 [Thread pages beside workers](installation.md#thread-pages-beside-workers).
 
 ## Rex embedded Tailscale

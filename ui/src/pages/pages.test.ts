@@ -236,7 +236,7 @@ describe('the thread page', () => {
     })
     serveFiles = () => new Response('<html><body><h1>External tapestry</h1></body></html>', { status: 200, headers: { 'Content-Type': 'text/html' } })
 
-    const { page } = await open(`?f=${uid}@partner-box&from=map`)
+    const { page, navigate } = await open(`?f=${uid}@partner-box&from=map`)
     expect(page.el.querySelector('.pg-status')!.textContent).toBe('Runs on partner-box, outside this fleet.')
     expect(page.el.querySelector<HTMLElement>('.pg-local')!.hidden).toBe(false)
     expect(page.el.querySelector('.pg-local-title')!.textContent).toBe('External run')
@@ -250,6 +250,20 @@ describe('the thread page', () => {
     expect(page.el.querySelector<HTMLElement>('.pg-local-tapestry')!.hidden).toBe(false)
     expect(page.el.querySelector<HTMLElement>('.pg-local-note')!.hidden).toBe(true)
     expect(requests.some(r => r.url.includes('/api/v1/file') && r.url.includes('tapestry.html'))).toBe(true)
+
+    // Links inside the local fallback tapestry route through ThreadPage.link.
+    const localFrame = page.el.querySelector<HTMLIFrameElement>('.pg-local-tapestry .kbn-fileview-frame')!
+    expect(localFrame).not.toBeNull()
+    window.dispatchEvent(new MessageEvent('message', {
+      data: { protocol: 'shuttle-document', version: 1, type: 'ready', payload: {} },
+      source: localFrame.contentWindow,
+    }))
+    window.dispatchEvent(new MessageEvent('message', {
+      data: { protocol: 'shuttle-document', version: 1, type: 'navigate', payload: { href: `#/board/${WORKSPACE_UID}@${WORKSPACE_HOST}` } },
+      source: localFrame.contentWindow,
+    }))
+    await settle()
+    expect(navigate).toHaveBeenCalledWith(`${window.location.origin}/thread?f=${WORKSPACE_UID}%40${WORKSPACE_HOST}`)
   })
 
   it('a fiber missing from both the board and the local store explains why plainly', async () => {
@@ -1035,6 +1049,42 @@ describe('the thread page', () => {
     expect(changesPane.hidden).toBe(false)
     expect(changesPane.querySelector('.pg-changes-name')!.textContent).toBe('pr-7.change.json')
     expect(requests.some(req => decodeURIComponent(req.url).includes('/pr-7.change.json'))).toBe(true)
+  })
+
+  it('follows #/board/ links clicked inside a file unfolded in Posts mode, naming the fiber when go cannot show it', async () => {
+    vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} unobserve() {} })
+    const almanac = `<!doctype html><a href="#/board/thread-review@${WORKSPACE_HOST}">Review</a>`
+    sentFiles = [
+      { fullPath: '/tmp/almanac.html', basename: 'almanac.html', timestamp: now - 1_000, sessionId: 's1', uid: WORKSPACE_UID, host: WORKSPACE_HOST, show: true },
+    ]
+    serveFiles = url => {
+      if (url.startsWith('/api/v1/file-info')) return new Response(JSON.stringify({ exists: true, size: almanac.length, modified_at: Math.floor(now / 1000) }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      return new Response(almanac, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } })
+    }
+    go = { went: false, place: 'none' }
+
+    const { page, navigate } = await open(`?f=${WORKSPACE_UID}@${WORKSPACE_HOST}&in=rex`)
+    const postsPane = page.el.querySelector<HTMLElement>('.pg-posts')!
+    expect(postsPane.hidden).toBe(false)
+    const previewCard = postsPane.querySelector<HTMLButtonElement>('.uf-card')!
+    expect(previewCard).not.toBeNull()
+    previewCard.click()
+    await waitUntil(() => !!postsPane.querySelector<HTMLIFrameElement>('.kbn-fileview-frame'))
+    const frame = postsPane.querySelector<HTMLIFrameElement>('.kbn-fileview-frame')!
+    window.dispatchEvent(new MessageEvent('message', {
+      data: { protocol: 'shuttle-document', version: 1, type: 'ready', payload: {} },
+      source: frame.contentWindow,
+    }))
+    window.dispatchEvent(new MessageEvent('message', {
+      data: { protocol: 'shuttle-document', version: 1, type: 'navigate', payload: { href: `#/board/thread-review@${WORKSPACE_HOST}` } },
+      source: frame.contentWindow,
+    }))
+    await settle(); await settle()
+
+    expect(posts().filter(each => each.url === '/api/v1/go').map(each => JSON.parse(each.body!)))
+      .toStrictEqual([{ fiber_id: 'thread-review', origin: WORKSPACE_HOST }])
+    expect(navigate).not.toHaveBeenCalled()
+    expect(page.el.querySelector('.pg-said')!.textContent).toBe('review is not running.')
   })
 
   it('on a phone a file shown full screen closes on the browser\'s back after a reload left a stale entry under it; its bar\'s back goes on through the file\'s own history, and a change linked from it opens on the page', async () => {

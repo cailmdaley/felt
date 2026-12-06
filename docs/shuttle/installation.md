@@ -860,7 +860,8 @@ See [Opening conversations](conversations.md) for attach and remote limitations.
 ### Thread pages beside workers
 
 With pages on, every live Rex worker's window is split: the worker on the left, its thread's page on the right.
-Pages are off by default; turn them on in `~/.config/shuttle/host.json`, preserving its other keys:
+Pages are on by default on Rex hosts (set `"pages": {"enabled": false}` in `~/.config/shuttle/host.json` to turn them off).
+To serve pages from a hub address or enable global tabs (`desk`), configure `pages` in `~/.config/shuttle/host.json`, preserving its other keys:
 
 ```json
 {"pages": {"enabled": true, "base": "http://127.0.0.1:4000"}}

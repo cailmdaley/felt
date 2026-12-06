@@ -310,6 +310,7 @@ export class ThreadPage {
         if (isChangeFile(file.path)) { this.openChangeFile(file); return }
         this.showFull(key)
       },
+      openLink: (_card, key, href) => this.link(key, href),
       lead: card => this.leads.of(card),
       said: card => { const root = feed.index.rootOf(card); return lastSaid(card, feed.index, feed.board.records([root.uid ?? root.id])) },
       clearLine: (item, done) => { void this.clearLine(item, done) },
@@ -803,7 +804,7 @@ export class ThreadPage {
       if (this.localTapestryPath !== reportPath || !this.localTapestryViewer) {
         this.disposeLocalTapestry()
         this.localTapestryPath = reportPath
-        this.localTapestryViewer = buildFileViewer(this.opts.base, reportPath, 'local', undefined, undefined, { active: true })
+        this.localTapestryViewer = buildFileViewer(this.opts.base, reportPath, 'local', undefined, undefined, { active: true, onNavigate: href => this.link(docKey('local', reportPath, 'local'), href) })
         this.localTapestry.replaceChildren(this.localTapestryViewer)
       } else {
         resumeFileViewer(this.localTapestryViewer)
@@ -1173,7 +1174,12 @@ export class ThreadPage {
   /** A link followed in one of its files: a board address goes to that fiber; anything else opens in a window of its own. */
   private link(source: DocKey, href: string): void {
     const route = parseRoute(href)
-    if (route?.kind === 'channel') { this.goTo({ uid: route.uid, host: route.owner }); return }
+    if (route?.kind === 'channel') {
+      const target = this.feed.cards.find(card => (card.uid ?? card.id) === route.uid && card.originId === route.owner)
+        ?? this.feed.cards.find(card => (card.uid ?? card.id) === route.uid)
+      this.goTo({ uid: route.uid, host: route.owner }, target ? slug(target) : route.uid)
+      return
+    }
     if (route || href.startsWith('#')) return
     const from = parseDocKey(source)
     const file = from && linkedFile(from, href, window.location.href)

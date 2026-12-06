@@ -1,8 +1,10 @@
 import { lastSaid } from '../board/said.js'
 import { fileTabUrl } from '../board/documentResources.js'
 import type { KanbanCard } from '../board/KanbanTypes.js'
+import { slug } from '../board/threadOutline.js'
+import { parseRoute } from '../board/workspace/boardRoute.js'
 import type { Library } from '../board/workspace/Library.js'
-import { parseDocKey, type DocKey } from '../board/workspace/documents.js'
+import { isExternalHref, linkedFile, parseDocKey, type DocKey } from '../board/workspace/documents.js'
 import { markSeen, unseenSince } from '../board/workspace/DocumentSeen.js'
 import { Leads } from '../board/workspace/leads.js'
 import { ChannelsView } from '../board/views/ChannelsView.js'
@@ -121,7 +123,7 @@ export class ChannelsPage {
         look: async () => false,
         openFromDesk: open,
         openPage: (card, doc) => { if (doc) this.openFile(card, doc); else open(card) },
-        openLink: () => false,
+        openLink: (_card, source, href) => this.openLink(source, href),
         feeds: {
           marks: () => undefined,
           reach: () => feed.board.reachMs,
@@ -149,6 +151,26 @@ export class ChannelsPage {
     if (!file) { this.goTo(card); return }
     markSeen([{ key: doc, at: Date.now() }])
     void fileTabUrl(this.opts.base, file.path, file.owner).then(openFloating, (error: unknown) => this.say(error instanceof Error ? error.message : String(error)))
+  }
+
+  /** A link followed in an unfolded file: a board address goes to that fiber; anything else opens in a window of its own. */
+  private openLink(source: DocKey, href: string): boolean {
+    const route = parseRoute(href)
+    if (route?.kind === 'channel') {
+      const target = this.feed.cards.find(card => (card.uid ?? card.id) === route.uid && card.originId === route.owner)
+        ?? this.feed.cards.find(card => (card.uid ?? card.id) === route.uid)
+      openFiber({ ...this.opts, say: text => this.say(text) }, { uid: route.uid, host: route.owner }, target ? slug(target) : route.uid, 'channels')
+      return true
+    }
+    if (route || href.startsWith('#')) return false
+    const from = parseDocKey(source)
+    const file = from && linkedFile(from, href, window.location.href)
+    if (file) {
+      void fileTabUrl(this.opts.base, file.path, file.owner, file.hash).then(openFloating, (error: unknown) => this.say(error instanceof Error ? error.message : String(error)))
+      return true
+    }
+    if (isExternalHref(href)) { window.open(href, '_blank', 'noopener'); return true }
+    return false
   }
 
   private goTo(card: KanbanCard): void {

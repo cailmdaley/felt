@@ -89,6 +89,8 @@ export interface ChannelStreamHost {
   openCard(card: KanbanCard, from: string | null): void
   /** Open a file or tapestry. */
   openFile(from: string, card: KanbanCard, key: DocKey): void
+  /** Follow a link clicked inside a file unfolded in place. */
+  openLink?(card: KanbanCard, source: DocKey, href: string): void
   /** Look up a constitution's lead file (tapestry). */
   lead(card: KanbanCard): Promise<MapFile | undefined | null>
   /** Return the last thing a card said, for the running-threads menu. */
@@ -764,7 +766,7 @@ export class ChannelStream {
     const { card } = item
     const shown = { shuttleBase: this.host.shuttleBase, awake: () => this.host.awake() && this.el.isConnected }
     const unfoldOpts = this.host.inPlace
-      ? { ...shown, full: (key: DocKey) => this.host.openFile(id, card, key), openFigure: (key: DocKey) => this.host.openFile(id, card, key) }
+      ? { ...shown, full: (key: DocKey) => this.host.openFile(id, card, key), openFigure: (key: DocKey) => this.host.openFile(id, card, key), link: (key: DocKey, href: string) => this.host.openLink?.(card, key, href) }
       : { ...shown, open: (key: DocKey) => this.host.openFile(id, card, key) }
     const unfold = this.unfolds.get(id) ?? this.unfolds.set(id, new Unfold(unfoldOpts)).get(id)!
     const files: UnfoldFile[] = item.files.map((file): UnfoldFile => {
