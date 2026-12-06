@@ -25,9 +25,11 @@ it('renders time, speaker, slug and text, including speech with no route', () =>
   expect(transcriptLine({ ...row, fiber_id: 'outside/card' }, slug)).toContain('me → card:')
   expect(transcriptLine({ ...row, slug: 'outside/stored-card' }, () => undefined)).toContain('me → stored-card:')
 })
-it('draws held speech, which reached nobody, apart from speech sent to its card', () => {
+it('draws held and recovered speech, which reached nobody, apart from speech sent to its card', () => {
   expect(transcriptLine({ ...row, held: true }, slug)).toBe('18:30:04 me ⇢ a-card (held): A thought <not markup>')
   expect(transcriptLine({ ...row, held: true }, slug)).not.toContain('→')
+  expect(transcriptLine({ ...row, recovered: true }, slug)).toBe('18:30:04 me ⇢ a-card (recovered): A thought <not markup>')
+  expect(transcriptLine({ ...row, recovered: true }, slug)).not.toContain('→')
 })
 it('opens a readable day panel, filters only when asked, and treats speech as text', async () => {
   const opener = document.createElement('button'); document.body.append(opener)

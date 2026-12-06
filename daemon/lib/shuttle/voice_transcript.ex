@@ -70,6 +70,7 @@ defmodule Shuttle.Voice.Transcript do
              (is_binary(row["fiber_id"]) and Path.basename(row["fiber_id"]) in fibers)) and
             (is_nil(since) or local_time(row["t"]) >= since)
         end)
+        |> Enum.sort_by(&spoken_instant/1, DateTime)
 
       {:ok, %{date: day, rows: rows}}
     else
@@ -110,6 +111,11 @@ defmodule Shuttle.Voice.Transcript do
   end
 
   defp utterance(row), do: Map.take(row, ~w(launch t speaker text))
+
+  defp spoken_instant(row) do
+    {:ok, at, _} = DateTime.from_iso8601(row["t"])
+    at
+  end
 
   defp read_rows(path), do: path |> read_bytes() |> decode_rows()
 

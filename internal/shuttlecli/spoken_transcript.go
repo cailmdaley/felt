@@ -35,12 +35,13 @@ func (a *app) spokenTranscript(cmd *cobra.Command) error {
 	}
 	var answer struct {
 		Rows []struct {
-			Time    time.Time `json:"t"`
-			Speaker string    `json:"speaker"`
-			Text    string    `json:"text"`
-			FiberID string    `json:"fiber_id"`
-			Slug    string    `json:"slug"`
-			Held    bool      `json:"held"`
+			Time      time.Time `json:"t"`
+			Speaker   string    `json:"speaker"`
+			Text      string    `json:"text"`
+			FiberID   string    `json:"fiber_id"`
+			Slug      string    `json:"slug"`
+			Held      bool      `json:"held"`
+			Recovered bool      `json:"recovered"`
 		} `json:"rows"`
 	}
 	if err := json.Unmarshal(body, &answer); err != nil {
@@ -54,9 +55,11 @@ func (a *app) spokenTranscript(cmd *cobra.Command) error {
 		} else if row.FiberID != "" {
 			card = row.FiberID[strings.LastIndex(row.FiberID, "/")+1:]
 		}
-		// Speech that reached nobody is held, drawn as the board draws it.
+		// Speech that reached nobody is held or recovered, drawn as the board draws it.
 		arrow := "→ " + card
-		if row.Held {
+		if row.Recovered {
+			arrow = "⇢ " + card + " (recovered)"
+		} else if row.Held {
 			arrow = "⇢ " + card + " (held)"
 		}
 		text := lineBreaks.Replace(row.Text)

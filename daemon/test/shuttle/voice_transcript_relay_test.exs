@@ -1317,228 +1317,85 @@ defmodule Shuttle.Voice.TranscriptRelayTest do
              TranscriptRelay.status("launch", server: c.name)
   end
 
-  test "words recovered from a mute are never delivered; they reach the board as one document by card",
+  test "words recovered from a mute are never delivered; they enter the day transcript at their spoken time",
        c do
     routes = Path.join(c.root, "routes.jsonl")
     route(routes, "2026-11-06T10:00:00Z", "fiber-a")
     route(routes, "2026-11-06T10:00:10Z", "fiber-b")
     File.write!(c.path, "")
-    {send_file, sent} = sender([:ok])
-    start_monitor(c, routes: routes, send_file: send_file)
-    recovered(c.path, "2026-11-06T10:00:05Z", "the first muted thought, send")
-    recovered(c.path, "2026-11-06T10:00:12Z", "a thought about the second card")
-    recovered(c.path, "2026-11-06T10:00:30Z", "and the last one")
+    start_monitor(c, routes: routes)
+
+    # Live speech arrives first, then a later recovery appends older muted utterances.
     record(c.path, "2026-11-06T10:00:40Z", "live words. Send.")
     poll(c)
-    assert %{sending: nil, config: %{"recovered_sends" => []}} = :sys.get_state(worker(c))
+    sync_tasks(c)
+
+    assert_received {:delivery, %{text: text}}
+    assert text =~ "live words"
+    assert %{heard_at: "2026-11-06T10:00:40Z"} = TranscriptRelay.status("launch", server: c.name)
+
+    recovered(c.path, "2026-11-06T10:00:05Z", "the first muted thought, send")
+    recovered(c.path, "2026-11-06T11:00:12+01:00", "a thought about the second card")
+    recovered(c.path, "2026-11-06T10:00:30Z", "and the last one")
 
     jsonl(c.path, %{
       "wall" => "2026-11-06T10:01:00Z",
       "recovery" => %{"utterances" => 3, "seconds" => 200.0}
     })
 
-    poll(c)
-    sync_tasks(c)
-    sync_sending(c)
-
-    assert_received {:delivery, %{text: text}}
-    assert text =~ "live words"
-    refute_received {:delivery, _}
-    assert [{path, "fiber-b", "voice-recovered-launch", caption}] = sent.()
-    assert caption == "Said while muted, 10:00–10:00 (3 min held): nothing was delivered"
-
-    assert File.read!(path) == """
-           # Said while muted
-
-           Recovered at 10:01 from 3 min of speech held while the mic was muted, said 6 Nov 10:00–10:00. None of it was delivered; forward what you want.
-
-           ## fiber-a
-
-           **10:00:05** the first muted thought, send
-
-           ## fiber-b
-
-           **10:00:12** a thought about the second card
-
-           **10:00:30** and the last one
-           """
-
-    assert {:ok, %{rows: [%{"text" => "live words. Send."}]}} =
-             Shuttle.Voice.Transcript.read(%{"date" => "2026-11-06"})
-
-    # A batch without words sends nothing.
+    # An empty recovery summary is a no-op too.
     jsonl(c.path, %{
       "wall" => "2026-11-06T10:02:00Z",
       "recovery" => %{"utterances" => 0, "seconds" => 4.0}
     })
 
     poll(c)
-    assert %{sending: nil, config: %{"recovered_sends" => []}} = :sys.get_state(worker(c))
-    assert length(sent.()) == 1
-    assert File.ls!(Path.dirname(path)) == [Path.basename(path)]
+    refute_received {:delivery, _}
+
+    # Older recovered timestamps never overwrite heard_at.
+    assert %{heard_at: "2026-11-06T10:00:40Z"} = TranscriptRelay.status("launch", server: c.name)
+
+    assert {:ok, %{rows: rows}} = Shuttle.Voice.Transcript.read(%{"date" => "2026-11-06"})
+
+    assert Enum.map(rows, &{&1["fiber_id"], &1["text"], &1["recovered"]}) == [
+             {"fiber-a", "the first muted thought, send", true},
+             {"fiber-b", "a thought about the second card", true},
+             {"fiber-b", "and the last one", true},
+             {"fiber-b", "live words. Send.", nil}
+           ]
+
+    assert {:ok, %{rows: [%{"text" => "the first muted thought, send", "recovered" => true}]}} =
+             Shuttle.Voice.Transcript.read(%{"date" => "2026-11-06", "fiber" => "fiber-a"})
   end
 
-  test "a recovered document whose send fails is sent again, after a restart too", c do
-    routes = Path.join(c.root, "routes.jsonl")
-    route(routes, "2026-11-06T10:00:00Z", "fiber-a")
-    File.write!(c.path, "")
-    {send_file, sent} = sender([{:error, "events.jsonl is locked"}, :ok])
-    start_monitor(c, routes: routes, send_file: send_file)
-    recovered(c.path, "2026-11-06T10:00:05Z", "a muted thought")
-
-    jsonl(c.path, %{
-      "wall" => "2026-11-06T10:01:00Z",
-      "recovery" => %{"utterances" => 1, "seconds" => 4.0, "left" => 60.0}
-    })
-
-    poll(c)
-    sync_sending(c)
-    assert [{path, "fiber-a", _, _}] = sent.()
-
-    assert File.read!(path) =~
-             "The recovery stopped with 60 s still held; Recover again for the rest."
-
-    assert %{"recovered_sends" => [%{"path" => ^path}]} =
-             Jason.decode!(File.read!(relay_path(c, "launch")))
-
-    stop_supervised!(TranscriptRelay)
-    start_supervised!({TranscriptRelay, Keyword.put(c.opts, :send_file, send_file)})
-    # The coordinator answers once it has restarted the relay's workers.
-    TranscriptRelay.status("launch", server: c.name)
-    poll(c)
-    sync_sending(c)
-    assert [_, {^path, "fiber-a", _, _}] = sent.()
-    assert %{"recovered_sends" => []} = Jason.decode!(File.read!(relay_path(c, "launch")))
-  end
-
-  test "words recovered before the recording stopped still reach the board, without a closing row",
+  test "words recovered before the recording stopped enter the day transcript without a closing row",
        c do
     routes = Path.join(c.root, "routes.jsonl")
     route(routes, "2026-11-06T10:00:00Z", "fiber-a")
     File.write!(c.path, "")
-    {send_file, sent} = sender([:ok])
-    start_monitor(c, routes: routes, send_file: send_file)
-    recovered(c.path, "2026-11-06T10:00:05+01:00", "a first batch's words")
+    start_monitor(c, routes: routes)
+    recovered(c.path, "2026-11-06T11:00:05+01:00", "a first batch's words")
     poll(c)
     Agent.update(c.observation, fn _ -> {:ok, %{capture: nil}} end)
-    poll(c)
-    sync_sending(c)
-    assert [{path, "fiber-a", _, caption}] = sent.()
-    assert caption =~ "the recording stopped"
-
-    assert File.read!(path) =~
-             "Recovered from speech held while the mic was muted, said 6 Nov 10:00–10:00, before the recording stopped. None of it was delivered"
-
-    assert File.read!(path) =~ "**10:00:05** a first batch's words"
-  end
-
-  # A send_file that answers each call with the next of `answers`, and the calls it took.
-  defp sender(answers) do
-    {:ok, calls} = Agent.start_link(fn -> {answers, []} end)
-
-    send_file = fn path, card, session, caption ->
-      Agent.get_and_update(calls, fn {[answer | rest], made} ->
-        {answer, {rest, made ++ [{path, card["fiber_id"], session, caption}]}}
-      end)
-    end
-
-    {send_file, fn -> Agent.get(calls, &elem(&1, 1)) end}
-  end
-
-  # Wait for the worker's recovered-document send, and for the worker to take its answer.
-  defp sync_sending(c) do
     pid = worker(c)
-    state = :sys.get_state(pid)
+    ref = Process.monitor(pid)
+    send(pid, :poll)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
 
-    with {ref, _} <- state.sending do
-      task = state.task_handles[ref]
-      monitor = Process.monitor(task.pid)
+    refute_received {:delivery, _}
 
-      receive do
-        {:DOWN, ^monitor, :process, _, _} -> GenServer.call(pid, :status)
-      after
-        5_000 -> flunk("the recovered-document send did not finish")
-      end
-    end
-  end
-
-  test "a recovered document is filed under a card this host owns, and unaddressed for another host's",
-       c do
-    path = Path.join(c.root, "said-while-muted.md")
-    File.write!(path, "# Said while muted\n")
-    uid = "01KTCA2CG0FB27BDJX3K8G21FP"
-    own = Shuttle.Poller.own_host_id()
-
-    assert :ok =
-             Shuttle.Voice.Recovered.send_file(
-               path,
-               %{"fiber_id" => uid, "origin" => own},
-               "voice-recovered-a",
-               "mine"
-             )
-
-    theirs = Path.join(c.root, "said-while-muted-elsewhere.md")
-    File.write!(theirs, "# Said while muted\n")
-
-    assert :ok =
-             Shuttle.Voice.Recovered.send_file(
-               theirs,
-               %{"fiber_id" => uid, "origin" => "elsewhere"},
-               "voice-recovered-b",
-               "theirs"
-             )
-
-    # A send the event stream already records is not made again, however its path is spelled,
-    # with no event stream running yet.
-    assert :ok =
-             Shuttle.Voice.Recovered.send_file(
-               Path.join([c.root, "elsewhere", "..", Path.basename(path)]),
-               %{"fiber_id" => uid, "origin" => own},
-               "voice-recovered-a",
-               "again"
-             )
-
-    sends =
-      Path.join(c.root, "events.jsonl")
-      |> File.stream!()
-      |> Enum.map(&Jason.decode!/1)
-      |> Enum.filter(&(&1["type"] == "file_sent"))
-      |> Map.new(&{&1["caption"], &1})
-
-    assert Map.keys(sends) |> Enum.sort() == ["mine", "theirs"]
-
-    # The uid the board files a send under: its terminal's ULID, else its session.
-    filed = fn send -> Shuttle.ULID.from_tmux(send["tmuxSession"]) || send["sessionId"] end
-    assert filed.(sends["mine"]) == uid
-    assert filed.(sends["theirs"]) == "voice-recovered-b"
-    assert sends["mine"]["files"] == [path]
-  end
-
-  test "a recovered document groups by card and host, in spoken order across offsets" do
-    routes = [
-      %{"t" => "2026-11-06T10:00:00Z", "fiber_id" => "f", "origin" => "here", "name" => "Here"},
-      %{"t" => "2026-11-06T10:00:10Z", "fiber_id" => "f", "origin" => "there", "name" => "There"},
-      %{"t" => "2026-11-06T10:00:20Z", "fiber_id" => "f", "origin" => "here", "name" => "Here"}
-    ]
-
-    rows = [
-      %{"t" => "2026-11-06T11:00:05+01:00", "speaker" => "mic", "text" => "first here"},
-      %{"t" => "2026-11-06T10:00:12+00:00", "speaker" => "mic", "text" => "there"},
-      %{"t" => "2026-11-06T11:00:25+01:00", "speaker" => "mic", "text" => "here again"}
-    ]
-
-    {_name, markdown} =
-      Shuttle.Voice.Recovered.document(
-        "launch",
-        rows,
-        routes,
-        %{"seconds" => 30.0},
-        "2026-11-06T11:01:00+01:00"
-      )
-
-    assert [_, here, there] = String.split(markdown, "## ")
-    assert here =~ "first here" and here =~ "here again" and not (here =~ "there")
-    assert there =~ "There" and there =~ "**10:00:12** there"
+    assert {:ok,
+            %{
+              rows: [
+                %{
+                  "t" => "2026-11-06T11:00:05+01:00",
+                  "speaker" => "S1",
+                  "fiber_id" => "fiber-a",
+                  "text" => "a first batch's words",
+                  "recovered" => true
+                }
+              ]
+            }} = Shuttle.Voice.Transcript.read(%{"date" => "2026-11-06"})
   end
 
   defp recovered(path, at, text),
@@ -1553,7 +1410,7 @@ defmodule Shuttle.Voice.TranscriptRelayTest do
     end
 
     opts =
-      Keyword.merge(c.opts, Keyword.take(extra, [:deliver, :cold, :closed, :played, :send_file]))
+      Keyword.merge(c.opts, Keyword.take(extra, [:deliver, :cold, :closed, :played]))
 
     start_supervised!({TranscriptRelay, opts})
 

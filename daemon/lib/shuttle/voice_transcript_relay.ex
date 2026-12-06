@@ -381,7 +381,6 @@ defmodule Shuttle.Voice.TranscriptRelay.Worker do
   # "sent" closes too: it is what the transcriber often hears for "send".
   @closing ~r/(?:^\s*|[,;:.!?]\s*)sen[dt][.!?]*\s*$/iu
   @partial_stale_seconds 60
-  @send_retry_ms 30_000
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
 
@@ -413,12 +412,9 @@ defmodule Shuttle.Voice.TranscriptRelay.Worker do
       thresholds: Keyword.get(opts, :thresholds, &Shuttle.Voice.Config.thresholds/0),
       cold: Keyword.get(opts, :cold, &Shuttle.Voice.cold?/1),
       closed: Keyword.get(opts, :closed, &Shuttle.Voice.closed?/1),
-      send_file: Keyword.get(opts, :send_file, &Shuttle.Voice.Recovered.send_file/4),
       clock: Keyword.get(opts, :clock, fn -> System.system_time(:millisecond) end),
       tasks: %{},
       task_handles: %{},
-      sending: nil,
-      send_after: 0,
       timer: nil
     }
 
@@ -471,15 +467,6 @@ defmodule Shuttle.Voice.TranscriptRelay.Worker do
 
   def handle_info({:EXIT, _source, _reason}, state), do: {:noreply, state}
 
-  def handle_info({ref, result}, %{sending: {ref, _}} = state) do
-    Process.demonitor(ref, [:flush])
-    protect(state, fn -> {:noreply, sent_recovered(state, ref, result)} end)
-  end
-
-  def handle_info({:DOWN, ref, :process, _pid, reason}, %{sending: {ref, _}} = state) do
-    protect(state, fn -> {:noreply, sent_recovered(state, ref, {:exit, reason})} end)
-  end
-
   def handle_info({ref, result}, state) when is_reference(ref) do
     Process.demonitor(ref, [:flush])
     protect(state, fn -> {:noreply, complete(state, ref, result)} end)
@@ -508,10 +495,9 @@ defmodule Shuttle.Voice.TranscriptRelay.Worker do
       |> ingest(state)
       |> flush_due(state)
 
-    state = persist!(%{state | config: next}) |> launch_deliveries() |> send_recovered()
+    state = persist!(%{state | config: next}) |> launch_deliveries()
 
-    if state.config["ended"] and state.config["outbox"] == [] and map_size(state.tasks) == 0 and
-         state.config["recovered_sends"] == [] and is_nil(state.sending) do
+    if state.config["ended"] and state.config["outbox"] == [] and map_size(state.tasks) == 0 do
       :ok =
         Shuttle.FS.write_atomic(
           state.file,
@@ -585,8 +571,6 @@ defmodule Shuttle.Voice.TranscriptRelay.Worker do
           "routes" => [],
           "buffers" => [],
           "outbox" => [],
-          "recovered" => [],
-          "recovered_sends" => [],
           "ended" => false
         },
         config
@@ -688,12 +672,14 @@ defmodule Shuttle.Voice.TranscriptRelay.Worker do
 
               {:ok, %{"wall" => wall, "recovered" => %{"text" => text} = said}}
               when is_binary(wall) and is_binary(text) ->
-                row = %{"t" => wall, "speaker" => said["name"] || said["speaker"], "text" => text}
-                Map.update!(acc, "recovered", &(&1 ++ [row]))
+                case DateTime.from_iso8601(wall) do
+                  {:ok, at, _} ->
+                    add_recovered_row(acc, at, wall, said, text)
 
-              {:ok, %{"wall" => wall, "recovery" => summary}}
-              when is_binary(wall) and is_map(summary) ->
-                put_recovered(acc, wall, summary)
+                  _ ->
+                    raise ArgumentError,
+                          "recovered voice utterance needs an absolute wall timestamp"
+                end
 
               {:ok, %{"wall" => wall} = row}
               when is_binary(wall) and not is_map_key(row, "text") ->
@@ -707,7 +693,7 @@ defmodule Shuttle.Voice.TranscriptRelay.Worker do
         :ok = Shuttle.Voice.Transcript.append(next["ingested"])
 
         next =
-          case List.last(next["ingested"]) do
+          case next["ingested"] |> Enum.reject(&(&1["recovered"] == true)) |> List.last() do
             %{"t" => t} -> Map.put(next, "heard_at", t)
             nil -> next
           end
@@ -719,105 +705,22 @@ defmodule Shuttle.Voice.TranscriptRelay.Worker do
     end
   end
 
-  # Words recovered from a mute are never routed: they go before the human as
-  # one document, queued as a send of the card in view now. The queue is part of
-  # the durable config, so a send that fails, or that a restart interrupts, is
-  # tried again (`send_recovered/1`).
-  defp put_recovered(%{"recovered" => []} = config, _wall, _summary), do: config
-
-  defp put_recovered(config, wall, summary) do
-    rows = config["recovered"]
-
-    {name, markdown} =
-      Shuttle.Voice.Recovered.document(config["launch"], rows, config["routes"], summary, wall)
-
-    path = Shuttle.Env.expand(Path.join([Shuttle.data_dir(), "voice-recovered", name]))
-    :ok = Shuttle.FS.mkdir_p(Path.dirname(path))
-    :ok = Shuttle.FS.write_atomic(path, markdown)
-
-    send = %{
-      "path" => path,
-      "card" => List.last(config["routes"]),
-      "session" => "voice-recovered-" <> config["launch"],
-      "caption" => Shuttle.Voice.Recovered.caption(rows, summary)
-    }
-
-    config
-    |> Map.put("recovered", [])
-    |> Map.update!("recovered_sends", fn sends ->
-      if Enum.any?(sends, &(&1["path"] == path)), do: sends, else: sends ++ [send]
-    end)
-  end
-
-  defp end_recovered(%{"recovered" => []} = config), do: config
-
-  defp end_recovered(config),
-    do: put_recovered(config, List.last(config["recovered"])["t"], %{})
-
-  # One recovered document at a time, off the poll; it leaves the queue only
-  # once `shuttle send-file` has recorded it, and a failure waits a while.
-  defp send_recovered(%{sending: nil, config: %{"recovered_sends" => [send | _]}} = state) do
-    if state.clock.() >= state.send_after do
-      send_file = state.send_file
-
-      task =
-        Task.Supervisor.async_nolink(Shuttle.TaskSupervisor, fn ->
-          send_file.(send["path"], send["card"], send["session"], send["caption"])
-        end)
-
-      %{
-        state
-        | sending: {task.ref, send["path"]},
-          task_handles: Map.put(state.task_handles, task.ref, task)
-      }
-    else
-      state
-    end
-  end
-
-  defp send_recovered(state), do: state
-
-  defp sent_recovered(state, ref, result) do
-    {_, path} = state.sending
-    state = %{state | sending: nil, task_handles: Map.delete(state.task_handles, ref)}
-
-    case result do
-      :ok ->
-        config =
-          Map.update!(
-            state.config,
-            "recovered_sends",
-            &Enum.reject(&1, fn send -> send["path"] == path end)
-          )
-
-        persist!(%{state | config: config})
-
-      reason ->
-        Logger.warning(
-          "voice: could not send recovered speech #{path}, trying again: #{inspect(reason)}"
-        )
-
-        %{state | send_after: state.clock.() + @send_retry_ms}
-    end
-  end
-
   defp discarded?(%{"discarded_at" => cut}, at) when is_binary(cut),
     do: DateTime.compare(at, parse_time!(cut)) == :lt
 
   defp discarded?(_config, _at), do: false
 
-  defp add_voice_row(config, at, row, text, speaker, state) do
-    target =
-      Enum.find(
-        Enum.reverse(config["routes"]),
-        &(DateTime.compare(at, parse_time!(&1["t"])) != :lt)
-      )
+  defp route_at(routes, at) do
+    Enum.find(
+      Enum.reverse(routes),
+      &(DateTime.compare(at, parse_time!(&1["t"])) != :lt)
+    )
+  end
 
-    name = row["name"] || speaker
-
-    entry = %{
-      "t" => row["wall_start"] || row["wall"],
-      "speaker" => name,
+  defp transcript_entry(config, target, t, speaker, text) do
+    %{
+      "t" => t,
+      "speaker" => speaker,
       "text" => text,
       "fiber_id" => target && target["fiber_id"],
       "origin" => target && target["origin"],
@@ -825,7 +728,26 @@ defmodule Shuttle.Voice.TranscriptRelay.Worker do
       "slug" => target && target["slug"],
       "launch" => config["launch"]
     }
+  end
 
+  # Words recovered from a mute are never routed or delivered: they enter the
+  # day transcript at their spoken time, marked recovered.
+  defp add_recovered_row(config, at, wall, said, text) do
+    target = route_at(config["routes"], at)
+    speaker = said["name"] || said["speaker"] || "me"
+
+    entry =
+      config
+      |> transcript_entry(target, wall, speaker, text)
+      |> Map.put("recovered", true)
+
+    Map.update!(config, "ingested", &(&1 ++ [entry]))
+  end
+
+  defp add_voice_row(config, at, row, text, speaker, state) do
+    target = route_at(config["routes"], at)
+    name = row["name"] || speaker
+    entry = transcript_entry(config, target, row["wall_start"] || row["wall"], name, text)
     config = Map.update!(config, "ingested", &(&1 ++ [entry]))
 
     if discarded?(config, at) do
@@ -1077,11 +999,9 @@ defmodule Shuttle.Voice.TranscriptRelay.Worker do
       drained
     else
       # An incomplete suffix stays on disk; no recorder remains to finish it.
-      # Words a recovery wrote before the recording stopped still go to the board.
       drained
       |> Map.put("ended", true)
       |> flush_all(state)
-      |> end_recovered()
     end
   end
 

@@ -1220,6 +1220,9 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       { t: iso(-60_000), speaker: 'me', text: 'Let us check the mask split before calling it settled.', ...voiceTarget, launch: 'voice-harness' },
       { t: iso(-45_000), speaker: 'S1', text: 'The covariance looks fine.', ...voiceTarget, launch: 'voice-harness' },
       { t: iso(-30_000), speaker: 'me', text: 'Save the comparison for tomorrow.', fiber_id: 'research/next', origin: WORKSPACE_HOST, name: 'Next steps', launch: 'voice-harness' },
+      ...((mockVoice.muted_speech as { recovering?: boolean } | null)?.recovering
+        ? [{ t: iso(-15_000), speaker: 'me', text: 'Keep the tighter cut on the B-mode null test too.', ...voiceTarget, launch: 'voice-harness', recovered: true }]
+        : []),
     ]
     return json({ date: iso(0).slice(0, 10), rows: rows.filter(row => !filter || row.fiber_id === filter || (filter === WORKSPACE_UID && row.fiber_id === WORKSPACE_ID)), recorder: recorderHost })
   }

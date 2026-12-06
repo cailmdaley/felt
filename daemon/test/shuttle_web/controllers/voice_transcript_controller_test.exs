@@ -81,6 +81,18 @@ defmodule ShuttleWeb.VoiceTranscriptControllerTest do
     assert today == Transcript.today()
   end
 
+  test "recovered rows appended later are returned in chronological spoken order" do
+    live = row("2026-11-06T10:03:00Z", "uid-a", "live later")
+    muted = row("2026-11-06T10:01:00Z", "uid-a", "muted earlier") |> Map.put("recovered", true)
+    assert :ok = Transcript.append([live])
+    assert :ok = Transcript.append([muted])
+
+    assert %{"rows" => [^muted, ^live]} =
+             api_conn()
+             |> get("/api/v1/voice/transcript?date=2026-11-06&fiber=card-a")
+             |> json_response(200)
+  end
+
   test "invalid filters return 422 rather than selecting a caller's file" do
     for query <- ["date=../secret", "date=2026-13-40", "since=25:00", "since=noon"] do
       assert %{"error" => _} =

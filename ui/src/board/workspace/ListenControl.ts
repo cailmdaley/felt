@@ -207,9 +207,9 @@ export class ListenControl {
     this.recoverButton.hidden = speech.recovering
     this.recoverButton.disabled = this.recovering
     this.held.toggleAttribute('data-arriving', this.arriving)
-    this.held.title = speech.recovering ? 'Transcribing it into a document on your board; none of it goes to a worker.'
-      : 'Speech said into the muted mic, held until Listen stops. Recover writes it as a document on your board for you to forward; none of it goes to a worker.'
-    this.recoverButton.title = 'Transcribe what was said while muted into a document on your board'
+    this.held.title = speech.recovering ? "Transcribing it into today's transcript; none of it goes to a worker."
+      : "Speech said into the muted mic, held until Listen stops. Recover puts it into today's transcript; none of it goes to a worker."
+    this.recoverButton.title = "Transcribe what was said while muted into today's transcript"
   }
 
   /** Where words go now, in words. */

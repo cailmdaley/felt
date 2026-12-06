@@ -909,20 +909,17 @@ A board meeting that ends, by `{meeting: false}` or after twenty quiet minutes, 
 Hark registers each recording process in `held/<pid>.json` under its home; `GET /voice` serves the one `meeting.json` names, while Listen is listening, as `muted_speech`, and null otherwise.
 `POST /voice/recover` asks that process to transcribe all of it, through the `held/<pid>.recover` request `hark recover` also creates, and returns the voice state, in which a request not yet taken up already reads `recovering: true`; a request while one is pending or running changes nothing, and one with no listening recorder or nothing held answers 422.
 Hark replays what it held at the request in batches of at most twenty minutes, each in a separate process, so live capture continues, and appends the words to the transcript's JSONL as `recovered` rows at the times they were said, then one `recovery` row for the request; recovered audio is dropped, and a failed batch stops the recovery with its speech still held (`recovery.left`).
-Recovered words are never routed or delivered, and the day transcript does not take them: they may have been muted on purpose.
-At the `recovery` row, or at the capture's end for words a recovery wrote before its recording stopped, the relay writes them as one Markdown document, `<Shuttle.data_dir()>/voice-recovered/<launch>-<time>.md`, grouped by the card and host the route journal had in view when each was said, and sends it with `shuttle send-file` for the card in view now.
-The send waits in the relay's durable record until `send-file` has recorded it: a failed send is tried again after thirty seconds, an interrupted one after a restart, and a send the event files already record is not made again.
-For a card this host owns, the send's terminal is named for the card's uid, as a worker's is, so the document appears in the card's channel, its Sent Files and under the card in the Library.
-A card another host owns lists only its own host's sends in its Sent Files, so for it the document goes unaddressed: it appears in the Library as this host's own file, not in the card's channel.
+Recovered words are never routed or delivered: they may have been muted on purpose.
+Each recovered row enters the recorder-local day transcript as soon as the relay reads it, stamped with the route in force at its spoken time and `recovered: true`, and ordered chronologically alongside live speech; it is readable through `/api/v1/voice/transcript` (`Today's transcript` in the board's Listen menu and `shuttle transcript`).
 
 #### Day transcript
 
 `GET /voice/transcript?recorder=<host>&date=YYYY-MM-DD&fiber=<id-or-slug>&since=HH:MM[:SS]` returns `{date, rows, recorder}` with `Cache-Control: no-store`.
 All filters are optional: `date` defaults to today on the recorder, `fiber` matches an id or slug, and `since` is an inclusive recorder-local time.
-Rows are `{t, speaker, text, fiber_id, origin, name, slug, launch, held?}`; `t` is the spoken-start ISO 8601 timestamp and the four fiber fields are null when speech had no route.
-`held: true` marks speech routed to a card with no live session and dropped without "send": it reached nobody.
+Rows are `{t, speaker, text, fiber_id, origin, name, slug, launch, held?, recovered?}`, ordered chronologically by spoken time; `t` is the spoken-start ISO 8601 timestamp and the four fiber fields are null when speech had no route.
+`held: true` marks speech routed to a card with no live session and dropped without "send", and `recovered: true` marks speech recovered from a muted mic: neither reached a worker.
 `slug` is the resolved fiber path; transcript readers display its last segment.
-The recorder appends every ingested utterance, including cold-dropped and discarded speech, to `<Shuttle.data_dir()>/transcripts/YYYY-MM-DD.jsonl`, using its local date.
+The recorder appends every ingested utterance — live, cold-dropped, discarded, and recovered — to `<Shuttle.data_dir()>/transcripts/YYYY-MM-DD.jsonl`, using its local date.
 Rows survive recording stops and launch changes.
 An empty or absent day returns an empty `rows` list, not 404.
 Invalid filters return 422, an unknown recorder 400, and an unreachable recorder 502; reads never fall back to another host.

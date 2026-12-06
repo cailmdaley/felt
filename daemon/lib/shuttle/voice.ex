@@ -67,8 +67,8 @@ defmodule Shuttle.Voice do
 
   @doc """
   Asks the live recording to transcribe the speech it holds from while the mic
-  was muted. The words never go to a worker: they reach the board as one
-  document (`Shuttle.Voice.Recovered`).
+  was muted. The words never go to a worker: they enter today's transcript
+  marked `recovered: true`.
   """
   def recover(opts \\ []) do
     with :ok <- GenServer.call(server(opts), :recover), do: {:ok, show(opts)}
