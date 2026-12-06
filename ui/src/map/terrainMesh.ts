@@ -4,6 +4,7 @@ import * as THREE from 'three'
 import type { CoverMapData } from './coverMap.js'
 import { attachCoverShader, type CoverShaderController } from './coverShader.js'
 import { compactChunkIndices, useFarTerrain } from './lod.js'
+import { RIVER_LOOK, SUMMIT_LOOK } from './lookTuning.js'
 import {
   FAR_TERRAIN_MAX_ERR,
   SEA_Y,
@@ -179,9 +180,9 @@ function bakeBaseColors(
         cTmp.lerp(pal.sand, sandW)
       }
       if (rMix > 0.04 && !isLakeBed) {
-        cTmp.lerp(pal.valley, clamp(rMix * 0.72, 0, 0.72))
+        cTmp.lerp(pal.valley, clamp(rMix * 0.65, 0, 0.65))
         if (rMix > 0.55) {
-          cTmp.lerp(cRiverBed, clamp((rMix - 0.55) * 1.25, 0, 0.55))
+          cTmp.lerp(cRiverBed, clamp((rMix - 0.55) * 0.85, 0, RIVER_LOOK.bedTintMax))
         }
       }
       if (isLakeBed) {
@@ -196,10 +197,10 @@ function bakeBaseColors(
         cCliff.multiplyScalar(vStrata[i])
         cTmp.lerp(cCliff, rockT)
       }
-      if (hn > 0.72 && hAbove > 2.15) {
-        const snowElev = clamp((hn - 0.72) / 0.24, 0, 1)
+      if (hn > SUMMIT_LOOK.vertexSnowHn && hAbove > SUMMIT_LOOK.vertexSnowHAbove) {
+        const snowElev = clamp((hn - SUMMIT_LOOK.vertexSnowHn) / 0.2, 0, 1)
         const snowHold = clamp(1 - (sl - 0.42) / 0.62, 0, 1)
-        const snowW = clamp(snowElev * (0.2 + 0.8 * snowHold), 0, 1)
+        const snowW = clamp(snowElev * (0.28 + 0.72 * snowHold), 0, 1)
         cTmp.lerp(pal.snow, snowW)
       }
       cTmp.multiplyScalar(vAo[i] * (1 + fineN * 0.036))
@@ -516,16 +517,17 @@ export function buildRiverWaterMesh(
   const uniforms = {
     uRiverZoom: { value: 0.0 },
     uRiverWorldFade: { value: 0.0 },
+    uRiverFarTint: { value: new THREE.Vector3(...RIVER_LOOK.dayFarTint) },
   }
 
   const mat = new THREE.MeshStandardMaterial({
     color: '#ffffff',
     vertexColors: true,
     map: riverTexture || null,
-    roughness: 0.2,
-    metalness: 0.14,
-    emissive: '#1e5b6e',
-    emissiveIntensity: 0.09,
+    roughness: RIVER_LOOK.roughnessNearDay,
+    metalness: 0.12,
+    emissive: RIVER_LOOK.dayEmissive,
+    emissiveIntensity: RIVER_LOOK.dayEmissiveIntensity,
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
@@ -534,7 +536,7 @@ export function buildRiverWaterMesh(
     polygonOffsetUnits: -1,
   })
 
-  mat.customProgramCacheKey = () => 'river-water-v1'
+  mat.customProgramCacheKey = () => 'river-water-v2'
   mat.onBeforeCompile = shader => {
     Object.assign(shader.uniforms, uniforms)
     shader.vertexShader = shader.vertexShader
@@ -561,6 +563,7 @@ vRiverU = 0.5;
         `#include <common>
 uniform float uRiverZoom;
 uniform float uRiverWorldFade;
+uniform vec3 uRiverFarTint;
 varying float vRiverHalfW;
 varying float vRiverU;`,
       )
@@ -568,12 +571,16 @@ varying float vRiverU;`,
         '#include <color_fragment>',
         `#include <color_fragment>
 float rBankDist = abs(vRiverU - 0.5) * 2.0;
-float rOuter = mix(1.0, 0.52, uRiverZoom);
-float rInner = mix(0.88, 0.12, uRiverZoom);
+float rOuter = mix(${RIVER_LOOK.outerNear.toFixed(3)}, ${RIVER_LOOK.outerFar.toFixed(3)}, uRiverZoom);
+rOuter = mix(rOuter, ${RIVER_LOOK.outerWorld.toFixed(3)}, uRiverWorldFade);
+float rInner = mix(${RIVER_LOOK.innerNear.toFixed(3)}, ${RIVER_LOOK.innerFar.toFixed(3)}, uRiverZoom);
 float rProfile = 1.0 - smoothstep(rInner, rOuter, rBankDist);
-float rProm = smoothstep(0.085, 0.19, vRiverHalfW);
-float rScaleAlpha = mix(1.0, mix(0.20, 0.64, rProm), uRiverZoom);
-float rWorldAlpha = mix(1.0, mix(0.12, 0.48, rProm), uRiverWorldFade);
+float rProm = smoothstep(${RIVER_LOOK.prominenceLo.toFixed(3)}, ${RIVER_LOOK.prominenceHi.toFixed(3)}, vRiverHalfW);
+float rScaleAlpha = mix(${RIVER_LOOK.alphaNear.toFixed(3)}, mix(${RIVER_LOOK.alphaFarMinor.toFixed(3)}, ${RIVER_LOOK.alphaFarMajor.toFixed(3)}, rProm), uRiverZoom);
+float rWorldAlpha = mix(1.0, mix(${RIVER_LOOK.alphaWorldMinor.toFixed(3)}, ${RIVER_LOOK.alphaWorldMajor.toFixed(3)}, rProm), uRiverWorldFade);
+float rDesat = clamp(uRiverZoom * ${RIVER_LOOK.farDesatMix.toFixed(3)} + uRiverWorldFade * ${RIVER_LOOK.worldDesatMix.toFixed(3)}, 0.0, 0.85);
+float rLum = dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722));
+diffuseColor.rgb = mix(diffuseColor.rgb, vec3(rLum) * uRiverFarTint, rDesat);
 diffuseColor.a *= rProfile * rScaleAlpha * rWorldAlpha;
 if (diffuseColor.a < 0.015) discard;`,
       )
@@ -590,13 +597,15 @@ if (diffuseColor.a < 0.015) discard;`,
   const cGrey = new THREE.Color()
   const cShared = new THREE.Color()
   const cHit = new THREE.Color()
-  let baseEmissive = 0.09
+  let baseEmissive: number = RIVER_LOOK.dayEmissiveIntensity
+  let baseRoughness: number = RIVER_LOOK.roughnessNearDay
 
   function setView(upp: number): void {
     const z = riverZoomFactor(upp)
     uniforms.uRiverZoom.value = z
     uniforms.uRiverWorldFade.value = riverWorldFade(upp)
-    mat.emissiveIntensity = baseEmissive * (1 - 0.7 * z)
+    mat.emissiveIntensity = baseEmissive * (1 - RIVER_LOOK.farEmissiveDamp * z)
+    mat.roughness = baseRoughness + RIVER_LOOK.roughnessFarBoost * z
   }
 
   function updateColors(
@@ -605,18 +614,25 @@ if (diffuseColor.a < 0.015) discard;`,
     night: boolean,
     matchesFn: (owner: PickOwner) => boolean,
   ): void {
-    cBase.set(night ? '#255c78' : '#4696ab')
+    cBase.set(night ? RIVER_LOOK.nightColor : RIVER_LOOK.dayColor)
+    const farTint = night ? RIVER_LOOK.nightFarTint : RIVER_LOOK.dayFarTint
+    uniforms.uRiverFarTint.value.set(farTint[0], farTint[1], farTint[2])
     cShared.set(p.shared)
     const dimMul = night ? 0.18 : 0.26
     const lum = cBase.r * 0.2126 + cBase.g * 0.7152 + cBase.b * 0.0722
     cGrey.setScalar(lum)
     cDim.copy(cBase).lerp(cGrey, 0.82).multiplyScalar(dimMul)
 
-    mat.emissive.set(night ? '#123850' : '#1e5b6e')
-    mat.roughness = night ? 0.22 : 0.2
-    mat.metalness = 0.14
-    baseEmissive = lens ? 0.03 : night ? 0.16 : 0.09
-    mat.emissiveIntensity = baseEmissive * (1 - 0.7 * uniforms.uRiverZoom.value)
+    mat.emissive.set(night ? RIVER_LOOK.nightEmissive : RIVER_LOOK.dayEmissive)
+    baseRoughness = night ? RIVER_LOOK.roughnessNearNight : RIVER_LOOK.roughnessNearDay
+    mat.roughness = baseRoughness + RIVER_LOOK.roughnessFarBoost * uniforms.uRiverZoom.value
+    mat.metalness = 0.12
+    baseEmissive = lens
+      ? RIVER_LOOK.lensEmissiveIntensity
+      : night
+        ? RIVER_LOOK.nightEmissiveIntensity
+        : RIVER_LOOK.dayEmissiveIntensity
+    mat.emissiveIntensity = baseEmissive * (1 - RIVER_LOOK.farEmissiveDamp * uniforms.uRiverZoom.value)
 
     const arr = colorAttr.array as Float32Array
     const sharedMix = lens?.type === 'search' ? 0.16 : 0.1

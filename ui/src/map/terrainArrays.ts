@@ -4,6 +4,7 @@
 import { SEA_Y, type TerrainPatch } from './geomorphology.js'
 import { RADIUS, biomeOf, key, unworld } from './layout.js'
 import { TERRAIN_CHUNK, type TerrainChunk } from './lod.js'
+import { RIVER_LOOK } from './lookTuning.js'
 import type {
   BiomeId,
   FineTile,
@@ -932,12 +933,12 @@ export interface RiverWaterArrays {
 
 /** Smooth `[0, 1]` transition across region-to-continent zoom where rivers narrow and subordinate tributaries recede. */
 export function riverZoomFactor(upp: number): number {
-  return smoothstep(0.04, 0.09, upp)
+  return smoothstep(RIVER_LOOK.zoomStartUpp, RIVER_LOOK.zoomEndUpp, upp)
 }
 
 /** Smooth `[0, 1]` world-zoom fade so continental drainage stays quiet when viewing the whole archipelago. */
 export function riverWorldFade(upp: number): number {
-  return smoothstep(0.1, 0.2, upp)
+  return smoothstep(RIVER_LOOK.worldFadeStartUpp, RIVER_LOOK.worldFadeEndUpp, upp)
 }
 
 /** The rivers' ribbons as arrays, each laid on the ground it runs over. */

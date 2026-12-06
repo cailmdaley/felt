@@ -24,6 +24,7 @@ import {
 import { SEA_Y } from './geomorphology.js'
 import { RADIUS } from './layout.js'
 import { REGION_UPP, terrainLodMorph } from './lod.js'
+import { COVER_PALETTE, SUMMIT_LOOK, glslVec3 } from './lookTuning.js'
 import type { LensState, PickOwner, TileOwner } from './types.js'
 
 export const COUNTRY_BORDER = { color: '#4a3624', night: '#d9c69c' } as const
@@ -414,7 +415,7 @@ export function attachCoverShader(mat: THREE.MeshStandardMaterial, cover: CoverM
     else uniforms.uSelectedHex.value.set(0, 0, 0.0)
   }
 
-  mat.customProgramCacheKey = () => 'terrain-cover-v6'
+  mat.customProgramCacheKey = () => 'terrain-cover-v7'
   mat.onBeforeCompile = shader => {
     Object.assign(shader.uniforms, uniforms)
 
@@ -619,12 +620,12 @@ vec3 coverFamilyColor(
     float clearing = smoothstep(0.62 + wet * 0.14, 0.84, nMacro.r);
     float dapple = mix(0.45, canopyPatch, patMacro) * (1.0 - clearing * 0.5 * patMacro);
     float fineCrown = mix(0.5, 1.0 - nFine.b, patDetail * 0.6);
-    vec3 wetDeep = vec3(0.028, 0.115, 0.031);
-    vec3 wetSun = vec3(0.098, 0.235, 0.052);
-    vec3 wetGlade = vec3(0.177, 0.295, 0.078);
-    vec3 dryPine = vec3(0.042, 0.082, 0.056);
-    vec3 dryScrub = vec3(0.185, 0.170, 0.085);
-    vec3 dryClear = vec3(0.320, 0.255, 0.135);
+    vec3 wetDeep = ${glslVec3(COVER_PALETTE.woodland.wetDeep)};
+    vec3 wetSun = ${glslVec3(COVER_PALETTE.woodland.wetSun)};
+    vec3 wetGlade = ${glslVec3(COVER_PALETTE.woodland.wetGlade)};
+    vec3 dryPine = ${glslVec3(COVER_PALETTE.woodland.dryPine)};
+    vec3 dryScrub = ${glslVec3(COVER_PALETTE.woodland.dryScrub)};
+    vec3 dryClear = ${glslVec3(COVER_PALETTE.woodland.dryClear)};
     vec3 cDark = mix(dryPine, wetDeep, wet);
     vec3 cLit = mix(dryScrub, wetSun, wet);
     vec3 cOpen = mix(dryClear, wetGlade, wet);
@@ -639,12 +640,12 @@ vec3 coverFamilyColor(
     float stripFx = fract(fp.x * 1.1);
     float seam = (1.0 - smoothstep(0.0, 0.065, stripFx) * smoothstep(0.0, 0.065, 1.0 - stripFx)) * patDetail;
     float furrow = (0.5 + 0.5 * sin(fp.x * 24.0)) * patFine * 0.18;
-    vec3 wetWheat = vec3(0.580, 0.480, 0.100);
-    vec3 wetCrop = vec3(0.118, 0.330, 0.068);
-    vec3 wetLoam = vec3(0.260, 0.176, 0.065);
-    vec3 dryStubble = vec3(0.620, 0.534, 0.210);
-    vec3 dryStraw = vec3(0.520, 0.403, 0.130);
-    vec3 dryEarth = vec3(0.350, 0.260, 0.110);
+    vec3 wetWheat = ${glslVec3(COVER_PALETTE.farmland.wetWheat)};
+    vec3 wetCrop = ${glslVec3(COVER_PALETTE.farmland.wetCrop)};
+    vec3 wetLoam = ${glslVec3(COVER_PALETTE.farmland.wetLoam)};
+    vec3 dryStubble = ${glslVec3(COVER_PALETTE.farmland.dryStubble)};
+    vec3 dryStraw = ${glslVec3(COVER_PALETTE.farmland.dryStraw)};
+    vec3 dryEarth = ${glslVec3(COVER_PALETTE.farmland.dryEarth)};
     vec3 cA = mix(dryStubble, wetWheat, wet);
     vec3 cB = mix(dryStraw, wetCrop, wet);
     vec3 cC = mix(dryEarth, wetLoam, wet);
@@ -652,7 +653,7 @@ vec3 coverFamilyColor(
     vec3 col = macroPatch < 0.45
       ? mix(cA, cB, macroPatch / 0.45)
       : mix(cB, cC, (macroPatch - 0.45) / 0.55);
-    col = mix(col, cC * 0.68, seam * 0.62);
+    col = mix(col, cC * ${COVER_PALETTE.farmland.seamDarken.toFixed(3)}, seam * ${COVER_PALETTE.farmland.seamMix.toFixed(3)});
     return col * (1.0 - furrow + (nFine.g - 0.5) * 0.1 * patDetail);
   } else if (fam < 3.5) {
     // 3: Pasture — rolling meadow grass & subtle paddocks -> yellow dry grass
@@ -661,12 +662,12 @@ vec3 coverFamilyColor(
     float padY = min(fract(pp.y * 0.85), 1.0 - fract(pp.y * 0.85));
     float hedgeLine = (1.0 - smoothstep(0.018, 0.07, min(padX, padY))) * patDetail;
     float swell = mix(0.5, nMacro.r * 0.65 + nMid.g * 0.35, patMacro);
-    vec3 wetGrass = vec3(0.204, 0.420, 0.085);
-    vec3 wetSun = vec3(0.323, 0.540, 0.125);
-    vec3 wetHedge = vec3(0.087, 0.220, 0.048);
-    vec3 dryYellow = vec3(0.600, 0.479, 0.120);
-    vec3 dryHay = vec3(0.700, 0.570, 0.170);
-    vec3 dryEdge = vec3(0.320, 0.244, 0.075);
+    vec3 wetGrass = ${glslVec3(COVER_PALETTE.pasture.wetGrass)};
+    vec3 wetSun = ${glslVec3(COVER_PALETTE.pasture.wetSun)};
+    vec3 wetHedge = ${glslVec3(COVER_PALETTE.pasture.wetHedge)};
+    vec3 dryYellow = ${glslVec3(COVER_PALETTE.pasture.dryYellow)};
+    vec3 dryHay = ${glslVec3(COVER_PALETTE.pasture.dryHay)};
+    vec3 dryEdge = ${glslVec3(COVER_PALETTE.pasture.dryEdge)};
     vec3 col = mix(mix(dryYellow, wetGrass, wet), mix(dryHay, wetSun, wet), swell);
     col = mix(col, mix(dryEdge, wetHedge, wet), hedgeLine * 0.62);
     return col * (1.0 + (nFine.g - 0.5) * 0.12 * patDetail);
@@ -674,14 +675,14 @@ vec3 coverFamilyColor(
     // 4: Heath & Moor — purple heather, bog moss & dark peat -> russet bracken & grey-tan moor
     float heather = smoothstep(0.32, 0.66, nMacro.r * 0.60 + nMid.r * 0.40);
     float peat = smoothstep(0.50, 0.76, (1.0 - nMacro.r) * 0.5 + nMid.b * 0.5);
-    vec3 wetMoss = vec3(0.107, 0.165, 0.085);
-    vec3 wetHeather = vec3(0.255, 0.115, 0.225);
-    vec3 wetPeat = vec3(0.082, 0.055, 0.048);
-    vec3 dryMoor = vec3(0.360, 0.278, 0.210);
-    vec3 dryBracken = vec3(0.340, 0.150, 0.095);
-    vec3 dryPeat = vec3(0.180, 0.123, 0.095);
+    vec3 wetMoss = ${glslVec3(COVER_PALETTE.heath.wetMoss)};
+    vec3 wetHeather = ${glslVec3(COVER_PALETTE.heath.wetHeather)};
+    vec3 wetPeat = ${glslVec3(COVER_PALETTE.heath.wetPeat)};
+    vec3 dryMoor = ${glslVec3(COVER_PALETTE.heath.dryMoor)};
+    vec3 dryBracken = ${glslVec3(COVER_PALETTE.heath.dryBracken)};
+    vec3 dryPeat = ${glslVec3(COVER_PALETTE.heath.dryPeat)};
     vec3 col = mix(mix(dryMoor, wetMoss, wet), mix(dryBracken, wetHeather, wet), mix(0.5, heather, patMacro));
-    col = mix(col, mix(dryPeat, wetPeat, wet), peat * (0.35 + 0.45 * patDetail));
+    col = mix(col, mix(dryPeat, wetPeat, wet), peat * (${COVER_PALETTE.heath.peatWeightBase.toFixed(3)} + ${COVER_PALETTE.heath.peatWeightDetail.toFixed(3)} * patDetail));
     return col * (1.0 + (nFine.r - 0.5) * 0.14 * patDetail);
   } else if (fam < 5.5) {
     // 5: Wetland — lush blue-green fen & shimmering pools -> cracked mudflats & pale chalky salt pans
@@ -689,12 +690,12 @@ vec3 coverFamilyColor(
     float basinField = (1.0 - nMacro.b) * 0.62 + (1.0 - nMid.r) * 0.38;
     float poolThresh = mix(0.56, 0.46, wet);
     float pool = smoothstep(poolThresh, poolThresh + 0.11, basinField) * flatMask * (0.42 + 0.58 * patMacro);
-    vec3 wetSedge = vec3(0.055, 0.195, 0.108);
-    vec3 wetReed = vec3(0.110, 0.285, 0.105);
-    vec3 wetPool = vec3(0.060, 0.348, 0.360);
-    vec3 dryMud = vec3(0.380, 0.303, 0.240);
-    vec3 drySedge = vec3(0.260, 0.207, 0.140);
-    vec3 drySalt = vec3(0.760, 0.707, 0.640);
+    vec3 wetSedge = ${glslVec3(COVER_PALETTE.wetland.wetSedge)};
+    vec3 wetReed = ${glslVec3(COVER_PALETTE.wetland.wetReed)};
+    vec3 wetPool = ${glslVec3(COVER_PALETTE.wetland.wetPool)};
+    vec3 dryMud = ${glslVec3(COVER_PALETTE.wetland.dryMud)};
+    vec3 drySedge = ${glslVec3(COVER_PALETTE.wetland.drySedge)};
+    vec3 drySalt = ${glslVec3(COVER_PALETTE.wetland.drySalt)};
     float crack = smoothstep(0.60, 0.80, nFine.a) * (1.0 - wet) * patFine;
     vec3 landCol = mix(mix(drySedge, wetSedge, wet), mix(dryMud, wetReed, wet), mix(0.5, nMid.g, patMacro));
     vec3 poolCol = mix(drySalt, wetPool, smoothstep(0.18, 0.52, wet));
@@ -708,11 +709,11 @@ vec3 coverFamilyColor(
     float wave = sin(rotP.y * 4.2 / fSize + nMacro.r * 5.0 + nMid.a * 2.4);
     float ripple = (0.5 + 0.5 * wave);
     float fineRipple = (0.5 + 0.5 * sin(rotP.y * 13.0 / fSize + nMid.r * 3.0)) * patFine;
-    vec3 wetSage = vec3(0.216, 0.315, 0.135);
-    vec3 wetGrass = vec3(0.349, 0.395, 0.165);
-    vec3 drySand = vec3(0.740, 0.602, 0.210);
-    vec3 drySlip = vec3(0.500, 0.363, 0.110);
-    vec3 dryCrest = vec3(0.860, 0.753, 0.320);
+    vec3 wetSage = ${glslVec3(COVER_PALETTE.steppe.wetSage)};
+    vec3 wetGrass = ${glslVec3(COVER_PALETTE.steppe.wetGrass)};
+    vec3 drySand = ${glslVec3(COVER_PALETTE.steppe.drySand)};
+    vec3 drySlip = ${glslVec3(COVER_PALETTE.steppe.drySlip)};
+    vec3 dryCrest = ${glslVec3(COVER_PALETTE.steppe.dryCrest)};
     vec3 wetCol = mix(wetSage, wetGrass, mix(0.5, nMacro.r * 0.6 + nMid.g * 0.4, patMacro));
     vec3 dryCol = mix(drySlip, drySand, mix(0.45, ripple, patMacro));
     dryCol = mix(dryCol, dryCrest, smoothstep(0.58, 0.92, ripple) * (0.28 + 0.52 * patDetail) + fineRipple * 0.14);
@@ -724,10 +725,10 @@ vec3 coverFamilyColor(
     float bead = 0.5 + 0.5 * cos(op.y * 9.0 + sin(floor(op.x * 1.67) * 3.1));
     float rowMask = smoothstep(0.30, 0.70, rowWave * (0.64 + 0.36 * bead * patFine)) * clamp(canopy * 0.88, 0.55, 1.0);
     float patRow = mix(0.44, rowMask, patDetail * 0.82 + patMacro * 0.18);
-    vec3 wetSoil = vec3(0.380, 0.234, 0.110);
-    vec3 wetVine = vec3(0.105, 0.270, 0.058);
-    vec3 drySoil = vec3(0.540, 0.300, 0.140);
-    vec3 dryOlive = vec3(0.223, 0.265, 0.120);
+    vec3 wetSoil = ${glslVec3(COVER_PALETTE.orchard.wetSoil)};
+    vec3 wetVine = ${glslVec3(COVER_PALETTE.orchard.wetVine)};
+    vec3 drySoil = ${glslVec3(COVER_PALETTE.orchard.drySoil)};
+    vec3 dryOlive = ${glslVec3(COVER_PALETTE.orchard.dryOlive)};
     return mix(mix(drySoil, wetSoil, wet), mix(dryOlive, wetVine, wet), patRow);
   }
 }
@@ -806,7 +807,7 @@ if (coverInBounds) {
     float shoreMask = smoothstep(0.06, 0.22, coverHAbove);
     float baseLum = dot(coverBase, vec3(0.2126, 0.7152, 0.0722));
     float midLum = mix(0.26, 0.095, uNight);
-    float aoEnv = clamp(0.62 + 0.38 * (baseLum / max(midLum, 0.05)), 0.48, 1.28);
+    float aoEnv = clamp(${COVER_PALETTE.aoBase.toFixed(3)} + ${COVER_PALETTE.aoScale.toFixed(3)} * (baseLum / max(midLum, 0.05)), ${COVER_PALETTE.aoMin.toFixed(3)}, ${COVER_PALETTE.aoMax.toFixed(3)});
 
     if (fam > 0.5) {
       float poolShine = 0.0;
@@ -815,7 +816,7 @@ if (coverInBounds) {
         coverSlope, patMacro, patDetail, patFine, poolShine
       );
       // Night moonlight attenuation while keeping family identity legible.
-      vec3 nightTint = mix(vec3(1.0), vec3(0.30, 0.36, 0.45), uNight);
+      vec3 nightTint = mix(vec3(1.0), ${glslVec3(COVER_PALETTE.nightTint)}, uNight);
       famCol *= nightTint * aoEnv;
 
       // Blend ~76% family cover over ~24% continent climate base so both country family and climate read clearly.
@@ -833,54 +834,69 @@ if (coverInBounds) {
       }
     } else {
       // Continent seat: subtle wetness shift so dormant seats dry gently too.
-      vec3 drySeat = mix(vec3(0.46, 0.39, 0.22), vec3(0.14, 0.15, 0.13), uNight) * aoEnv;
+      vec3 drySeat = mix(${glslVec3(COVER_PALETTE.drySeatDay)}, ${glslVec3(COVER_PALETTE.drySeatNight)}, uNight) * aoEnv;
       coverBase = mix(coverBase, drySeat, (1.0 - wet) * 0.32 * shoreMask * (1.0 - smoothstep(1.3, 1.9, coverHAbove)));
     }
 
     // Subtle built-up village blush at far zoom from cover-map building density (A channel).
     float bldgDens = mix(mix(s00.a, s10.a, coverTf.x), mix(s01.a, s11.a, coverTf.x), coverTf.y);
     if (bldgDens > 0.04) {
-      vec3 townTint = mix(vec3(0.54, 0.36, 0.20), vec3(0.32, 0.24, 0.16), uNight);
+      vec3 townTint = mix(${glslVec3(COVER_PALETTE.townTintDay)}, ${glslVec3(COVER_PALETTE.townTintNight)}, uNight);
       float farTown = smoothstep(0.035, 0.11, uUpp) * bldgDens * 0.24;
       coverBase = mix(coverBase, townTint, farTown);
     }
 
+    // Directional horizontal aspect relative to the NW sun (-72, 62, 48) for Imhof alpine light/shadow relief.
+    vec2 coverHorizN = coverFaceW.xz;
+    float coverHorizLen = length(coverHorizN);
+    float alpineAspect = coverHorizLen > 1e-4
+      ? dot(coverHorizN / coverHorizLen, normalize(vec2(-72.0, 48.0))) * smoothstep(0.08, 0.42, coverSlope)
+      : 0.0;
+
     // Height belts on top of family:
-    // 1. Foothill conifer belt (0.85 .. 1.56 above sea, framing cited slopes without washing over lowland countries).
-    float coniferBelt = smoothstep(0.82, 1.08, coverHAbove) * (1.0 - smoothstep(1.32, 1.64, coverHAbove))
+    // 1. Foothill conifer belt framing cited slopes without washing over lowland countries.
+    float coniferBelt = smoothstep(${SUMMIT_LOOK.coniferLo.toFixed(3)}, ${SUMMIT_LOOK.coniferHi.toFixed(3)}, coverHAbove)
+      * (1.0 - smoothstep(${SUMMIT_LOOK.coniferFadeLo.toFixed(3)}, ${SUMMIT_LOOK.coniferFadeHi.toFixed(3)}, coverHAbove))
       * (1.0 - smoothstep(0.45, 0.78, coverSlope));
     if (coniferBelt > 0.01) {
       float conClump = mix(0.62, 1.0 - nMid.b * 0.65, patMacro);
-      vec3 conCol = mix(vec3(0.034, 0.098, 0.048), vec3(0.016, 0.044, 0.042), uNight) * aoEnv;
-      coverBase = mix(coverBase, conCol, coniferBelt * conClump * 0.48);
+      vec3 conCol = mix(${glslVec3(SUMMIT_LOOK.coniferDay)}, ${glslVec3(SUMMIT_LOOK.coniferNight)}, uNight) * aoEnv;
+      coverBase = mix(coverBase, conCol, coniferBelt * conClump * ${SUMMIT_LOOK.coniferStrength.toFixed(3)});
     }
 
-    // 2. Alpine bare rock (fractured granite & dark slate strata on cited peaks and steep cliffs).
-    float altRock = smoothstep(1.28, 1.88, coverHAbove + (nMacro.r - 0.5) * 0.32 + (nMid.a - 0.5) * 0.18);
-    float slopeRock = smoothstep(0.48, 0.88, coverSlope + (nMid.a - 0.5) * 0.18);
+    // 2. Alpine bare rock (faceted sunlit granite ribs vs cool slate shadows on cited peaks and steep cliffs).
+    float altRock = smoothstep(${SUMMIT_LOOK.rockAltLo.toFixed(3)}, ${SUMMIT_LOOK.rockAltHi.toFixed(3)}, coverHAbove + (nMacro.r - 0.5) * 0.30 + (nMid.a - 0.5) * 0.22);
+    float slopeRock = smoothstep(${SUMMIT_LOOK.rockSlopeLo.toFixed(3)}, ${SUMMIT_LOOK.rockSlopeHi.toFixed(3)}, coverSlope + (nMid.a - 0.5) * 0.20);
     float rockW = clamp(max(altRock * 0.96, slopeRock * 0.90), 0.0, 1.0) * shoreMask;
+    float ribField = nMid.a * 0.62 + nFine.a * 0.38;
+    float sharpRib = smoothstep(0.48, 0.80, ribField);
     if (rockW > 0.01) {
       float strata = 0.5 + 0.5 * sin(coverHAbove * 16.0 + nMacro.r * 4.6 + nMid.a * 2.2);
-      float ridgeCrack = pow(clamp(nMid.a, 0.0, 1.0), 1.45);
-      float screeBand = smoothstep(0.32, 0.74, nMacro.b * 0.55 + strata * 0.45);
-      float crag = clamp(ridgeCrack * 0.52 + screeBand * 0.48 + (nFine.r - 0.5) * 0.28 * patDetail, 0.0, 1.0);
-      vec3 granite = mix(vec3(0.295, 0.295, 0.285), vec3(0.105, 0.132, 0.162), uNight);
-      vec3 slate = mix(vec3(0.068, 0.078, 0.092), vec3(0.026, 0.042, 0.058), uNight);
-      vec3 rockCol = mix(slate, granite, crag) * (0.76 + 0.32 * aoEnv);
+      float ridgeCrack = pow(clamp(ribField, 0.0, 1.0), 1.35);
+      float screeBand = smoothstep(0.30, 0.72, nMacro.b * 0.50 + strata * 0.50);
+      float lightSide = smoothstep(-0.62, 0.58, alpineAspect + (sharpRib - 0.5) * 0.45);
+      float crag = clamp(ridgeCrack * 0.42 + screeBand * 0.23 + lightSide * 0.45 + (nFine.r - 0.5) * 0.24 * patDetail, 0.0, 1.0);
+      vec3 granite = mix(${glslVec3(SUMMIT_LOOK.graniteDay)}, ${glslVec3(SUMMIT_LOOK.graniteNight)}, uNight);
+      vec3 slate = mix(${glslVec3(SUMMIT_LOOK.slateDay)}, ${glslVec3(SUMMIT_LOOK.slateNight)}, uNight);
+      vec3 rockCol = mix(slate, granite, crag) * (0.82 + 0.22 * aoEnv);
       coverBase = mix(coverBase, rockCol, rockW);
     }
 
-    // 3. Craggy summit snow caps (high cited summits only, broken by dark granite ribs so peaks never read as bald domes).
-    float snowLine = 2.04 + (nMacro.r - 0.5) * 0.42 + (nMid.a - 0.5) * 0.24;
-    if (coverHAbove > snowLine - 0.22) {
-      float snowAlt = smoothstep(snowLine, snowLine + 0.62, coverHAbove);
-      float snowHold = 1.0 - smoothstep(0.34, 0.74, coverSlope + (1.0 - nMid.a) * 0.26);
-      float rockRib = smoothstep(0.46, 0.76, nMid.a * 0.62 + nMacro.a * 0.38) * (0.48 + 0.52 * smoothstep(0.12, 0.44, coverSlope));
-      float snowDrift = smoothstep(0.28, 0.72, nMacro.r * 0.5 + nFine.g * 0.5);
-      float snowW = clamp(snowAlt * (0.32 + 0.68 * snowHold) * (0.55 + 0.45 * snowDrift) * (1.0 - rockRib * 0.78), 0.0, 1.0);
-      vec3 snowCol = mix(vec3(0.86, 0.90, 0.95), vec3(0.48, 0.58, 0.68), uNight);
-      vec3 snowShadow = mix(vec3(0.56, 0.66, 0.78), vec3(0.26, 0.35, 0.46), uNight);
-      vec3 sCol = mix(snowShadow, snowCol, clamp(0.4 + 0.6 * nFine.g, 0.0, 1.0));
+    // 3. Sculpted summit snow caps with sunlit ivory/glacial-blue shadow split and exposed granite ribs.
+    float snowLine = ${SUMMIT_LOOK.snowLineBase.toFixed(3)} + (nMacro.r - 0.5) * ${SUMMIT_LOOK.snowLineMacroNoise.toFixed(3)} + (nMid.a - 0.5) * ${SUMMIT_LOOK.snowLineMidNoise.toFixed(3)};
+    if (coverHAbove > snowLine - 0.16) {
+      float snowAlt = smoothstep(snowLine, snowLine + ${SUMMIT_LOOK.snowRamp.toFixed(3)}, coverHAbove);
+      float apexCrown = smoothstep(snowLine + 0.36, snowLine + 0.85, coverHAbove);
+      float snowHold = 1.0 - smoothstep(${SUMMIT_LOOK.snowHoldSlopeLo.toFixed(3)}, ${SUMMIT_LOOK.snowHoldSlopeHi.toFixed(3)}, coverSlope + (1.0 - nMid.a) * 0.22);
+      float rockRib = smoothstep(${SUMMIT_LOOK.snowRibLo.toFixed(3)}, ${SUMMIT_LOOK.snowRibHi.toFixed(3)}, nMid.a * 0.64 + nMacro.a * 0.36)
+        * (0.45 + 0.55 * smoothstep(0.14, 0.46, coverSlope))
+        * (1.0 - apexCrown * 0.22);
+      float snowDrift = smoothstep(0.24, 0.72, nMacro.r * 0.5 + nFine.g * 0.5);
+      float snowW = clamp(snowAlt * (0.24 + 0.76 * snowHold) * (0.64 + 0.36 * snowDrift) * (1.0 - rockRib * ${SUMMIT_LOOK.snowRibCut.toFixed(3)}), 0.0, 1.0);
+      vec3 snowCol = mix(${glslVec3(SUMMIT_LOOK.snowSunDay)}, ${glslVec3(SUMMIT_LOOK.snowSunNight)}, uNight);
+      vec3 snowShadow = mix(${glslVec3(SUMMIT_LOOK.snowShadowDay)}, ${glslVec3(SUMMIT_LOOK.snowShadowNight)}, uNight);
+      float snowLight = smoothstep(-0.58, 0.48, alpineAspect + (nFine.g - 0.5) * 0.26);
+      vec3 sCol = mix(snowShadow, snowCol, snowLight);
       coverBase = mix(coverBase, sCol, snowW);
     }
   }
@@ -911,7 +927,10 @@ roughnessFactor = mix(roughnessFactor, 0.22, coverPoolShine);`,
         '#include <normal_fragment_begin>',
         `#include <normal_fragment_begin>
 if (coverFaceLen > 1e-7) {
-  float tFlatW = (coverFaceW.y < 0.84 || (coverHAbove > 1.25 && coverFaceW.y < 0.96)) ? 0.74 : 0.06;
+  float alpineFacets = smoothstep(${SUMMIT_LOOK.facetAltLo.toFixed(3)}, ${SUMMIT_LOOK.facetAltHi.toFixed(3)}, coverHAbove)
+    * smoothstep(0.992, 0.93, coverFaceW.y);
+  float cliffFacets = smoothstep(0.90, 0.80, coverFaceW.y);
+  float tFlatW = mix(0.06, ${SUMMIT_LOOK.facetFlatWeight.toFixed(3)}, max(alpineFacets, cliffFacets));
   vec3 tFaceV = normalize((viewMatrix * vec4(coverFaceW, 0.0)).xyz);
   normal = normalize(mix(normal, tFaceV, tFlatW));
 }`,

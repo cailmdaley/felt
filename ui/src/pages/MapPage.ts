@@ -280,7 +280,7 @@ const SCHEMES: Record<'day' | 'night', SchemePalette> = {
     crop: '#ceb066',
     trunk: '#7a6a4c',
     road: '#c6b898',
-    river: '#4696ab',
+    river: '#4d8694',
     metal: '#82704a',
     window: '#627b76',
     amber: '#ffc568',
