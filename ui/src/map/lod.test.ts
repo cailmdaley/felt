@@ -11,12 +11,14 @@ import {
   LOD_MORPH_END_UPP,
   REGION_CLOSE_UPP,
   REGION_UPP,
+  SHADOW_RAMP_END_UPP,
   STREET_UPP,
   TERRAIN_CHUNK,
   compactChunkIndices,
   compactInstanceParts,
   lodBand,
   planMergedBatches,
+  shadowIntensity,
   shadowsEnabled,
   terrainLodMorph,
   tierVisible,
@@ -30,6 +32,7 @@ import {
   FAR_TERRAIN_MAX_ERR,
   buildDelaunayTerrain,
   buildRiverWaterMesh,
+  makeSeaLaneMaterial,
   riverWorldFade,
   riverZoomFactor,
 } from './terrainMesh.js'
@@ -93,6 +96,13 @@ describe('LOD bands and chunk compaction', () => {
     expect(shadowsEnabled(REGION_UPP)).toBe(true)
     expect(shadowsEnabled(0.01)).toBe(true)
 
+    expect(shadowIntensity(0.09)).toBe(0)
+    expect(shadowIntensity(REGION_UPP)).toBe(0)
+    expect(shadowIntensity(0.047)).toBeGreaterThan(0)
+    expect(shadowIntensity(0.047)).toBeLessThan(1)
+    expect(shadowIntensity(SHADOW_RAMP_END_UPP)).toBe(1)
+    expect(shadowIntensity(0.01)).toBe(1)
+
     expect(terrainLodMorph(0.09)).toBe(1)
     expect(terrainLodMorph(REGION_UPP)).toBe(1)
     expect(terrainLodMorph(0.044)).toBeGreaterThan(0)
@@ -100,6 +110,10 @@ describe('LOD bands and chunk compaction', () => {
     expect(terrainLodMorph(LOD_MORPH_END_UPP)).toBe(0)
     expect(terrainLodMorph(0.01)).toBe(0)
 
+    expect(tierVisible('l1_only', TIER0 + 0.001)).toBe(false)
+    expect(tierVisible('l1_only', TIER0)).toBe(true)
+    expect(tierVisible('l1_only', REGION_UPP + 0.001)).toBe(true)
+    expect(tierVisible('l1_only', REGION_UPP)).toBe(false)
     expect(tierVisible('r_in', REGION_UPP)).toBe(true)
     expect(tierVisible('r_in', REGION_UPP + 0.001)).toBe(false)
     expect(tierVisible('r_close', REGION_UPP)).toBe(false)
@@ -409,8 +423,9 @@ describe('Fleet Map phone budget on the synthetic loom fixture', { timeout: 120_
     expect(occludedVerts).toBe(0)
     expect(occludedCentroids).toBe(0)
 
-    // Regression: river ribbons carry per-vertex half-widths and soften/narrow smoothly from region to continent zoom.
+    // Regression: river ribbons carry per-vertex half-widths and far-terrain lifts so rivers never dip under the far mesh at C.
     expect(world.riverWater.widths.length).toBe(world.riverWater.positions.length / 3)
+    expect(world.riverWater.farLift.length).toBe(world.riverWater.positions.length / 3)
     expect(world.riverWater.widths.length).toBeGreaterThan(0)
     expect(riverZoomFactor(0.03)).toBe(0)
     expect(riverZoomFactor(0.048)).toBeGreaterThan(0)
@@ -419,11 +434,74 @@ describe('Fleet Map phone budget on the synthetic loom fixture', { timeout: 120_
     expect(riverWorldFade(0.08)).toBe(0)
     expect(riverWorldFade(0.2)).toBe(1)
 
+    const nearGrid = new Map<string, number[]>()
+    for (let k = 0; k < terr.indices.length; k += 3) {
+      const a = terr.indices[k]
+      const b = terr.indices[k + 1]
+      const c = terr.indices[k + 2]
+      const minX = Math.floor(Math.min(terr.positions[a * 3], terr.positions[b * 3], terr.positions[c * 3]) / CELL)
+      const maxX = Math.floor(Math.max(terr.positions[a * 3], terr.positions[b * 3], terr.positions[c * 3]) / CELL)
+      const minZ = Math.floor(Math.min(terr.positions[a * 3 + 2], terr.positions[b * 3 + 2], terr.positions[c * 3 + 2]) / CELL)
+      const maxZ = Math.floor(Math.max(terr.positions[a * 3 + 2], terr.positions[b * 3 + 2], terr.positions[c * 3 + 2]) / CELL)
+      for (let gx = minX; gx <= maxX; gx++) {
+        for (let gz = minZ; gz <= maxZ; gz++) {
+          const gk = `${gx},${gz}`
+          let arr = nearGrid.get(gk)
+          if (!arr) nearGrid.set(gk, (arr = []))
+          arr.push(k)
+        }
+      }
+    }
+    const nearSurfaceAt = (px: number, pz: number): number | null => {
+      const arr = nearGrid.get(`${Math.floor(px / CELL)},${Math.floor(pz / CELL)}`)
+      if (!arr) return null
+      let bestW = -1e-4
+      let bestY: number | null = null
+      for (let i = 0; i < arr.length; i++) {
+        const k = arr[i]
+        const a = terr.indices[k]
+        const b = terr.indices[k + 1]
+        const c = terr.indices[k + 2]
+        const x0 = terr.positions[a * 3]
+        const z0 = terr.positions[a * 3 + 2]
+        const x1 = terr.positions[b * 3]
+        const z1 = terr.positions[b * 3 + 2]
+        const x2 = terr.positions[c * 3]
+        const z2 = terr.positions[c * 3 + 2]
+        const den = (z1 - z2) * (x0 - x2) + (x2 - x1) * (z0 - z2)
+        if (Math.abs(den) < 1e-12) continue
+        const w0 = ((z1 - z2) * (px - x2) + (x2 - x1) * (pz - z2)) / den
+        const w1 = ((z2 - z0) * (px - x2) + (x0 - x2) * (pz - z2)) / den
+        const w2 = 1 - w0 - w1
+        const minW = Math.min(w0, w1, w2)
+        if (minW > bestW) {
+          bestW = minW
+          bestY = w0 * terr.positions[a * 3 + 1] + w1 * terr.positions[b * 3 + 1] + w2 * terr.positions[c * 3 + 1]
+        }
+      }
+      return bestY
+    }
+    let buriedRiversAtFar = 0
+    const rp = world.riverWater.positions
+    const rLift = world.riverWater.farLift
+    for (let vi = 0; vi < rLift.length; vi++) {
+      const px = rp[vi * 3]
+      const py = rp[vi * 3 + 1]
+      const pz = rp[vi * 3 + 2]
+      const ny = nearSurfaceAt(px, pz)
+      if (ny !== null && ny > py) continue
+      const fy = farSurfaceAt(px, pz)
+      if (fy !== null && py + rLift[vi] < fy) buriedRiversAtFar++
+    }
+    expect(buriedRiversAtFar).toBe(0)
+
     const riverBuilt = buildRiverWaterMesh(world.riverWater, null)
     expect(riverBuilt.mesh.geometry.getAttribute('aRiverHalfW')?.array).toBe(world.riverWater.widths)
+    expect(riverBuilt.mesh.geometry.getAttribute('aFarLift')?.array).toBe(world.riverWater.farLift)
     const mat = riverBuilt.mesh.material as THREE.MeshStandardMaterial
     expect(mat.transparent).toBe(true)
     expect(mat.depthWrite).toBe(false)
+    expect(mat.forceSinglePass).toBe(true)
     riverBuilt.setView(0.03)
     const nearEmissive = mat.emissiveIntensity
     riverBuilt.setView(0.08)
@@ -432,7 +510,7 @@ describe('Fleet Map phone budget on the synthetic loom fixture', { timeout: 120_
     mat.dispose()
   })
 
-  it('stays under the §8 phone budget (< 300k triangles per pass, < 50 draw calls per pass) across W, C, R, D, and S including signals, beacons, water, citers arc, and shadow pass', () => {
+  it('stays under the §8 phone budget (< 300k triangles per pass, < 50 draw calls per pass) across a full-fixture camera sweep in W, C, R, D, and S counting double-sided transparent passes as three.js does', () => {
     const tris = geoTriCounts()
     const atlas = world.atlas
     const contMap = new Map(atlas.continents.map(c => [c.id, c]))
@@ -481,11 +559,26 @@ describe('Fleet Map phone budget on the synthetic loom fixture', { timeout: 120_
       rawHeightAt: p => tileMap.get(key(p))?.height ?? 0.5,
     })
 
+    // Verify C-only roof prisms exist (l1_only) and full buildings/trees moved out of C.
+    const hasCPrisms = [...dressBatcher.batches.values()].some(b => b.tier === 'l1_only' && b.kind === 'gable' && b.items.length > 0)
+    expect(hasCPrisms).toBe(true)
+
     // Verify lighthouse signals (ring, lantern-glow, beam, ask-ring, halo) were actually collected and batched.
     const signalBatches = buildSignalBatches(signals, {}, null)
     expect(signals.some(s => s.type === 'beam')).toBe(true)
     expect(signals.some(s => s.type === 'ring')).toBe(true)
     expect(signals.some(s => s.type === 'lantern-glow')).toBe(true)
+
+    // Three.js WebGLRenderer issues two passes (back then front) for transparent DoubleSide materials without forceSinglePass.
+    const passCount = (mat: THREE.Material): number =>
+      mat.transparent && mat.side === THREE.DoubleSide && !mat.forceSinglePass ? 2 : 1
+
+    const riverBuilt = buildRiverWaterMesh(world.riverWater, null)
+    const riverPasses = passCount(riverBuilt.mesh.material as THREE.Material)
+    const laneMat = makeSeaLaneMaterial('#e4f4ee', null)
+    const lanePasses = passCount(laneMat)
+    expect(riverPasses).toBe(1)
+    expect(lanePasses).toBe(1)
 
     const boatItems = new Set<BatchItem>()
     for (const b of world.boats) {
@@ -520,23 +613,59 @@ describe('Fleet Map phone budget on the synthetic loom fixture', { timeout: 120_
     const hasTempleFires = atlas.fibers.some(f => (f.citedBy ?? 0) >= 16) || (atlas.plainFibers ?? []).some(f => f.citers >= 16)
     const tOut = new Uint32Array(Math.max(terr.indices.length, terr.farIndices.length))
     const sOut = new Uint32Array(Math.max(terr.shoalIndices.length, terr.shoalFarIndices.length))
-    const mainCont = [...atlas.continents].sort((a, b) => b.total - a.total)[0]
     const vp = { w: 390, h: 844 }
 
-    const views = [
-      { name: 'W', cx: 0, cz: 0, upp: 0.25 },
-      { name: 'C', cx: mainCont.x, cz: mainCont.z, upp: 0.09 },
-      { name: 'R-far', cx: mainCont.x, cz: mainCont.z, upp: REGION_UPP },
-      { name: 'R', cx: mainCont.x, cz: mainCont.z, upp: 0.04 },
-      { name: 'D-far', cx: mainCont.x, cz: mainCont.z, upp: TIER2 },
-      { name: 'D', cx: mainCont.x, cz: mainCont.z, upp: 0.02 },
-      { name: 'S', cx: mainCont.x, cz: mainCont.z, upp: 0.01 },
-    ]
+    let bx0 = Infinity
+    let bx1 = -Infinity
+    let bz0 = Infinity
+    let bz1 = -Infinity
+    for (const t of atlas.tiles) {
+      if (t.x < bx0) bx0 = t.x
+      if (t.x > bx1) bx1 = t.x
+      if (t.z < bz0) bz0 = t.z
+      if (t.z > bz1) bz1 = t.z
+    }
 
+    // Coarse sweep across the whole fixture land box at every band's edges and middle.
+    const bands: Array<[string, number[]]> = [
+      ['W', [0.25, TIER0 + 0.0001]],
+      ['C', [TIER0, 0.09, REGION_UPP + 0.0001]],
+      ['R', [REGION_UPP, 0.044, REGION_CLOSE_UPP, TIER2 + 0.0001]],
+      ['D', [TIER2, 0.02, STREET_UPP + 0.0001]],
+      ['S', [STREET_UPP, 0.01, 0.0035]],
+    ]
+    const views: Array<{ name: string; cx: number; cz: number; upp: number }> = []
+    for (const [name, upps] of bands) {
+      for (const upp of upps) {
+        const step = Math.max(4, vp.w * upp * 0.5)
+        for (let cx = bx0; cx <= bx1; cx += step) {
+          for (let cz = bz0; cz <= bz1; cz += step) views.push({ name, cx, cz, upp })
+        }
+      }
+    }
+
+    let prevLodTier = -1
+    let signalDraws = 0
+    let signalTris = 0
     for (const v of views) {
       const shadowsOn = shadowsEnabled(v.upp)
       const lodTier = v.upp > TIER0 ? 0 : v.upp > TIER2 ? 1 : 2
-      signalBatches.updateLighting(false, lodTier, null, () => true)
+      if (lodTier !== prevLodTier) {
+        prevLodTier = lodTier
+        signalBatches.updateLighting(false, lodTier, null, () => true)
+        signalDraws = 0
+        signalTris = 0
+        for (const child of signalBatches.group.children) {
+          const im = child as THREE.InstancedMesh
+          if (!im.visible || im.count <= 0) continue
+          const passes = passCount(im.material as THREE.Material)
+          signalDraws += passes
+          const g = im.geometry
+          const perInstTris = g.index ? g.index.count / 3 : g.attributes.position.count / 3
+          signalTris += perInstTris * im.count * passes
+        }
+        if (lodTier >= 1) expect(signalDraws, `${v.name} must count visible signal batches`).toBeGreaterThan(0)
+      }
 
       const tBox = viewGroundBounds({ cx: v.cx, cz: v.cz, upp: v.upp }, vp, 4, 4, 9)
       const iBox = viewGroundBounds({ cx: v.cx, cz: v.cz, upp: v.upp }, vp, 0.5, 0.5, 0.5)
@@ -592,19 +721,6 @@ describe('Fleet Map phone budget on the synthetic loom fixture', { timeout: 120_
         }
       }
 
-      // Count actual visible signal batches in the assembled signal group.
-      let signalDraws = 0
-      let signalTris = 0
-      for (const child of signalBatches.group.children) {
-        const im = child as THREE.InstancedMesh
-        if (!im.visible || im.count <= 0) continue
-        signalDraws++
-        const g = im.geometry
-        const perInstTris = g.index ? g.index.count / 3 : g.attributes.position.count / 3
-        signalTris += perInstTris * im.count
-      }
-      if (lodTier >= 1) expect(signalDraws, `${v.name} must count visible lighthouse/forge/pavilion signal batches`).toBeGreaterThan(0)
-
       const beaconDraws =
         (beaconAlpha(v.upp) > 0.01 ? (hasWorkingBeacon ? 1 : 0) + (hasAttentionBeacon ? 1 : 0) : 0) +
         (v.upp <= TIER0 && hasTempleFires ? 1 : 0)
@@ -614,25 +730,29 @@ describe('Fleet Map phone budget on the synthetic loom fixture', { timeout: 120_
         (tTris > 0 ? 1 : 0) +
         (sTris > 0 ? 1 : 0) +
         (lakeTris > 0 ? 1 : 0) +
-        (riverTris > 0 ? 1 : 0) +
-        (laneTris > 0 ? 1 : 0) +
+        (riverTris > 0 ? riverPasses : 0) +
+        (laneTris > 0 ? lanePasses : 0) +
         beaconDraws +
         citersArcDraws
       const mainDraws = staticDraws + instDraws + signalDraws
-      const mainTris = 2 + tTris + sTris + lakeTris + riverTris + laneTris + instTris + signalTris
+      const mainTris = 2 + tTris + sTris + lakeTris + riverTris * riverPasses + laneTris * lanePasses + instTris + signalTris
       const shadowDraws = shadowsOn ? (tTris > 0 ? 1 : 0) + shadowInstDraws : 0
       const shadowTris = shadowsOn ? tTris + shadowInstTris : 0
+      const tag = `${v.name} (${v.cx.toFixed(1)},${v.cz.toFixed(1)}@${v.upp})`
 
       if (v.name === 'W' || v.name === 'C') {
-        expect(shadowDraws, `${v.name} shadows must be off`).toBe(0)
-        expect(shadowTris, `${v.name} shadow tris must be 0`).toBe(0)
+        expect(shadowDraws, `${tag} shadows must be off`).toBe(0)
+        expect(shadowTris, `${tag} shadow tris must be 0`).toBe(0)
       }
-      expect(mainTris, `${v.name} main triangles (${mainTris}) must stay under 300k phone budget`).toBeLessThan(300_000)
-      expect(shadowTris, `${v.name} shadow triangles (${shadowTris}) must stay under 300k phone budget`).toBeLessThan(300_000)
-      expect(mainDraws, `${v.name} main draw calls (${mainDraws}) must stay under 50 phone budget`).toBeLessThan(50)
-      expect(shadowDraws, `${v.name} shadow draw calls (${shadowDraws}) must stay under 50 phone budget`).toBeLessThan(50)
+      expect(mainTris, `${tag} main triangles (${mainTris}) must stay under 300k phone budget`).toBeLessThan(300_000)
+      expect(shadowTris, `${tag} shadow triangles (${shadowTris}) must stay under 300k phone budget`).toBeLessThan(300_000)
+      expect(mainDraws, `${tag} main draw calls (${mainDraws}) must stay under 50 phone budget`).toBeLessThan(50)
+      expect(shadowDraws, `${tag} shadow draw calls (${shadowDraws}) must stay under 50 phone budget`).toBeLessThan(50)
     }
 
+    riverBuilt.mesh.geometry.dispose()
+    ;(riverBuilt.mesh.material as THREE.Material).dispose()
+    laneMat.dispose()
     for (const child of signalBatches.group.children) {
       const im = child as THREE.InstancedMesh
       im.geometry.dispose()

@@ -68,6 +68,7 @@ import {
   SEA_Y,
   buildDelaunayTerrain,
   buildRiverWaterMesh,
+  makeSeaLaneMaterial,
   makeTerrainDetailTexture,
   type ErodedTerrainResult,
   type RiverWaterResult,
@@ -133,6 +134,7 @@ import {
   compactInstanceParts,
   lodBand,
   planMergedBatches,
+  shadowIntensity,
   shadowsEnabled,
   tierVisible,
   viewGroundBounds,
@@ -1169,7 +1171,7 @@ export class MapPage {
       renderer.setPixelRatio(this.dpr)
       renderer.setSize(width, height)
       renderer.shadowMap.enabled = true
-      renderer.shadowMap.type = THREE.PCFSoftShadowMap
+      renderer.shadowMap.type = THREE.PCFShadowMap
       renderer.toneMapping = THREE.ACESFilmicToneMapping
       renderer.toneMappingExposure = 1.12
       this.canvasHost.replaceChildren(renderer.domElement)
@@ -1236,6 +1238,7 @@ export class MapPage {
       const sun = new THREE.DirectionalLight('#fff0cc', 3.25)
       sun.position.copy(this.sunDir).multiplyScalar(240)
       sun.castShadow = shadowsEnabled(this.view.upp)
+      sun.shadow.intensity = shadowIntensity(this.view.upp)
       sun.shadow.mapSize.set(this.shadowSize, this.shadowSize)
       Object.assign(sun.shadow.camera, { left: -150, right: 150, top: 150, bottom: -150, near: 10, far: 480 })
       sun.shadow.bias = -0.00022
@@ -1787,10 +1790,20 @@ if (vHostColor.a > 0.5) {
     return mat
   }
 
+  private peekSavedUpp(): number | null {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(VIEW_KEY) || 'null') as { upp?: unknown } | null
+      return typeof saved?.upp === 'number' && Number.isFinite(saved.upp) && saved.upp > 0 ? saved.upp : null
+    } catch {
+      return null
+    }
+  }
+
   /**
-   * Kick off asynchronous compilation of the map's shader programs while the
-   * initial world builds in the worker, so the GPU process links shaders in
-   * parallel with world generation and the first frame draws without stalling.
+   * Kick off asynchronous compilation of the map's shader programs (both
+   * shadows-off and shadows-on variants) while the initial world builds in the
+   * worker, so the GPU process links shaders in parallel with world generation
+   * and neither the first frame nor zooming into region view stalls.
    */
   private warmupShaders(): void {
     if (this.warmupGroup || !this.renderer || !this.scene || !this.camera || !this.postScene || !this.postCam || !this.geos || !this.textures) return
@@ -1827,7 +1840,7 @@ if (vHostColor.a > 0.5) {
       data: new Uint8Array(4),
       regionCount: 0,
       regionRows: 1,
-      regionMeta: new Uint8Array(COVER_REGION_TEX_WIDTH * 4),
+      regionMeta: new Uint8Array(COVER_REGION_TEX_WIDTH),
       regionCover: new Uint8Array(COVER_REGION_TEX_WIDTH * 4),
       regionParents: new Uint8Array(COVER_REGION_TEX_WIDTH * 4),
       regions: [],
@@ -1861,17 +1874,12 @@ if (vHostColor.a > 0.5) {
     group.add(lake)
 
     const river = buildRiverWaterMesh(
-      { positions: new Float32Array(9), uvs: new Float32Array(6), widths: new Float32Array(3), owners: [] },
+      { positions: new Float32Array(9), uvs: new Float32Array(6), widths: new Float32Array(3), farLift: new Float32Array(3), owners: [] },
       this.textures.river,
     )
     group.add(river.mesh)
 
-    group.add(
-      new THREE.Mesh(
-        new THREE.PlaneGeometry(1, 1),
-        new THREE.MeshBasicMaterial({ color: SCHEMES.day.lane, map: this.textures.laneDash, transparent: true, opacity: 0.42, depthWrite: false, side: THREE.DoubleSide }),
-      ),
-    )
+    group.add(new THREE.Mesh(new THREE.PlaneGeometry(1, 1), makeSeaLaneMaterial(SCHEMES.day.lane, this.textures.laneDash)))
 
     const beaconGeo = new THREE.BufferGeometry()
     beaconGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(3), 3))
@@ -1900,12 +1908,24 @@ if (vHostColor.a > 0.5) {
     }
 
     this.warmupGroup = group
-    this.renderer.setRenderTarget(this.pixelRT)
-    const sceneCompile = this.renderer.compileAsync(group, this.camera, this.scene)
-    this.renderer.setRenderTarget(null)
-    const postCompile = this.renderer.compileAsync(this.postScene, this.postCam)
-    this.warmupPromise = Promise.all([sceneCompile, postCompile])
-    this.renderer.getContext?.().flush()
+    const savedUpp = this.peekSavedUpp()
+    const wantShadow = shadowsEnabled(savedUpp ?? this.view.upp)
+    const run = async (): Promise<void> => {
+      for (const cast of [!wantShadow, wantShadow]) {
+        if (this.disposed || !this.renderer || !this.scene || !this.camera) return
+        if (this.sun) this.sun.castShadow = cast
+        this.renderer.setRenderTarget(this.pixelRT)
+        const p = this.renderer.compileAsync(group, this.camera, this.scene)
+        this.renderer.setRenderTarget(null)
+        this.renderer.getContext?.().flush()
+        await p
+      }
+      if (this.disposed || !this.renderer || !this.postScene || !this.postCam) return
+      const postCompile = this.renderer.compileAsync(this.postScene, this.postCam)
+      this.renderer.getContext?.().flush()
+      await postCompile
+    }
+    this.warmupPromise = run()
   }
 
   private buildBeacons(fibers: readonly PlacedCity[]): void {
@@ -2079,7 +2099,10 @@ if (vHostColor.a > 0.5) {
     const upp = this.view.upp
     this.lodTier = renderTier(upp)
     this.lodBandIdx = lodBand(upp)
-    if (this.sun) this.sun.castShadow = shadowsEnabled(upp)
+    if (this.sun) {
+      this.sun.castShadow = shadowsEnabled(upp)
+      this.sun.shadow.intensity = shadowIntensity(upp)
+    }
     for (const m of [...this.worldAnimated, ...this.dressAnimated]) {
       const b = m.userData.batch as BatchGroup
       m.visible = tierVisible(b.tier, upp)
@@ -2228,12 +2251,13 @@ if (vHostColor.a > 0.5) {
       )
   }
 
-  /** Brings the first world on screen: finishes async shader compilation, then starts the frame loop and polls. */
+  /** Brings the first world on screen: restores view, precompiles both shadow variants, renders one hidden shadow frame behind the loader, then starts the frame loop and polls. */
   private async showWorld(): Promise<void> {
     this.compiling = true
     this.stopLoop()
     try {
       this.onResize()
+      if (!this.restoreView()) this.setView(this.worldView() ?? this.view)
       this.syncLOD()
       if (this.warmupPromise) {
         await this.warmupPromise
@@ -2241,16 +2265,51 @@ if (vHostColor.a > 0.5) {
         if (this.disposed) return
       }
       if (typeof this.renderer?.compileAsync === 'function' && this.scene && this.camera && this.postScene && this.postCam) {
-        this.renderer.setRenderTarget(this.pixelRT)
-        const sceneCompile = this.renderer.compileAsync(this.scene, this.camera)
-        this.renderer.setRenderTarget(null)
+        const wantShadow = shadowsEnabled(this.view.upp)
+        for (const cast of [true, false]) {
+          if (this.sun) this.sun.castShadow = cast
+          this.renderer.setRenderTarget(this.pixelRT)
+          const sceneCompile = this.renderer.compileAsync(this.scene, this.camera)
+          this.renderer.setRenderTarget(null)
+          this.renderer.getContext?.().flush()
+          await sceneCompile
+          if (this.disposed) return
+        }
         const postCompile = this.renderer.compileAsync(this.postScene, this.postCam)
         this.renderer.getContext?.().flush()
-        await Promise.all([sceneCompile, postCompile])
+        await postCompile
         if (this.disposed) return
         for (const p of this.renderer.info?.programs ?? []) {
           p.getUniforms()
           p.getAttributes()
+        }
+        // Render hidden shadow frames into pixelRT behind the loader so both the shadow-on transition
+        // (`numDirLightShadows = 0` from the preceding shadows-off state) and steady-state (`= 1`) depth programs link now.
+        if (this.sun && this.pixelRT) {
+          const { width } = this.viewportSize()
+          this.syncCamera()
+          this.sun.castShadow = true
+          this.sun.shadow.intensity = 1
+          const restoredMeshes: Array<{ mesh: THREE.InstancedMesh; visible: boolean; count: number }> = []
+          for (const cb of this.compactedBatches.values()) {
+            if (cb.mesh.castShadow && (!cb.mesh.visible || cb.mesh.count === 0) && cb.capacity > 0) {
+              restoredMeshes.push({ mesh: cb.mesh, visible: cb.mesh.visible, count: cb.mesh.count })
+              cb.mesh.count = 1
+              cb.mesh.visible = true
+              break
+            }
+          }
+          this.syncShadowCamera(width)
+          this.renderer.setRenderTarget(this.pixelRT)
+          this.renderer.render(this.scene, this.camera)
+          this.renderer.render(this.scene, this.camera)
+          this.renderer.setRenderTarget(null)
+          for (const r of restoredMeshes) {
+            r.mesh.count = r.count
+            r.mesh.visible = r.visible
+          }
+          this.sun.castShadow = wantShadow
+          this.sun.shadow.intensity = shadowIntensity(this.view.upp)
         }
       }
     } finally {
@@ -2264,8 +2323,8 @@ if (vHostColor.a > 0.5) {
     this.bindCanvas()
     this.onResize()
     this.createLabels()
-    if (!this.restoreView()) this.setView(this.worldView() ?? this.view)
     this.syncLOD()
+    if (this.pinned) this.syncCrumbs()
     this.invalidate()
     this.scheduleCompositePoll(true)
     clearInterval(this.autoLightTimer)
@@ -2390,14 +2449,7 @@ if (vHostColor.a > 0.5) {
       const laneGeo = new THREE.BufferGeometry()
       laneGeo.setAttribute('position', new THREE.BufferAttribute(data.lane.pos, 3))
       laneGeo.setAttribute('uv', new THREE.BufferAttribute(data.lane.uvs, 2))
-      const laneMat = new THREE.MeshBasicMaterial({
-        color: SCHEMES.day.lane,
-        map: this.textures!.laneDash,
-        transparent: true,
-        opacity: 0.42,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      })
+      const laneMat = makeSeaLaneMaterial(SCHEMES.day.lane, this.textures!.laneDash)
       const laneMesh = new THREE.Mesh(laneGeo, laneMat)
       laneMesh.renderOrder = 2
       this.worldRoot.add(laneMesh)
@@ -2467,6 +2519,12 @@ if (vHostColor.a > 0.5) {
     const dressParts = this.buildCompactedParts(smokeItems)
     this.syncCompactedBatches(dressParts)
     this.dressAnimated = this.instantiateAnimated(this.dressRoot, smokeItems)
+    if (attachLabels && !this.compiling && typeof this.renderer?.compile === 'function' && this.scene && this.camera) {
+      // Attach newly created dress materials to the already-linked programs before freeRetired() releases the previous stage.
+      this.renderer.setRenderTarget(this.pixelRT)
+      this.renderer.compile(this.dressRoot, this.camera, this.scene)
+      this.renderer.setRenderTarget(null)
+    }
 
     this.syncLOD()
     if (attachLabels) this.createLabels()
@@ -2491,24 +2549,26 @@ if (vHostColor.a > 0.5) {
         polygonOffsetUnits: -1,
       })
     }
-    const rockRole = role === 'rock' || role === 'granite' || role === 'slate'
-    const archTexRole = role === 'wall' || role === 'roof' || role === 'active'
+    const useTex = kind === 'box' || kind === 'hex' || kind === 'gable'
+    const rockRole = useTex && (role === 'rock' || role === 'granite' || role === 'slate')
+    const archTexRole = useTex && (role === 'wall' || role === 'roof' || role === 'active')
     const tex =
-      kind === 'hex' || rockRole || archTexRole || role === 'river'
+      kind === 'hex' || rockRole || archTexRole || (useTex && role === 'river')
         ? this.textures![rockRole ? 'rock' : role] || null
         : null
+    const isMetal = kind === 'dome' || role === 'dome' || role === 'copper' || role === 'metal'
     const rough =
       role === 'river'
         ? 0.24
         : role === 'shallow'
           ? 0.3
-          : role === 'dome' || role === 'copper' || role === 'metal'
+          : isMetal
             ? 0.42
             : role === 'snow'
               ? 0.76
               : 0.86
     const metal =
-      role === 'dome' || role === 'copper' || role === 'metal'
+      isMetal
         ? 0.24
         : role === 'river'
           ? 0.1
@@ -5105,6 +5165,29 @@ if (vHostColor.a > 0.5) {
     this.rafId = requestAnimationFrame(tick)
   }
 
+  /** Keep the directional sun's shadow frustum snapped to texels around the visible view. */
+  private syncShadowCamera(width: number): void {
+    if (!this.sun) return
+    const shadowReach = Math.hypot((this.view.upp * width) / 2, this.span * 0.85)
+    const shadowExtent = Math.round(Math.min(150, Math.max(SHADOW_EXTENT_MIN, shadowReach)) * 2) / 2
+    const shadowTexel = (2 * shadowExtent) / this.shadowSize
+    const sunU = Math.round(this.renderCenter.dot(this.sunRight) / shadowTexel) * shadowTexel
+    const sunV = Math.round(this.renderCenter.dot(this.sunUp) / shadowTexel) * shadowTexel
+    this.shadowCenter.set(0, 0, 0).addScaledVector(this.sunRight, sunU).addScaledVector(this.sunUp, sunV)
+    this.sun.position.copy(this.shadowCenter).addScaledVector(this.sunDir, 240)
+    this.sun.target.position.copy(this.shadowCenter)
+    this.sun.target.updateMatrixWorld()
+    if (this.sun.shadow.camera.right !== shadowExtent) {
+      Object.assign(this.sun.shadow.camera, {
+        left: -shadowExtent,
+        right: shadowExtent,
+        top: shadowExtent,
+        bottom: -shadowExtent,
+      })
+      this.sun.shadow.camera.updateProjectionMatrix()
+    }
+  }
+
   /**
    * Draws a frame when the scene changed or the camera moves, and at the
    * ambient rate while something that moves on its own is on screen. Returns
@@ -5153,24 +5236,8 @@ if (vHostColor.a > 0.5) {
 
     // The sun's square must hold the ground's whole view, corners included, when shadows are active (bands R/D/S).
     if (this.sun.castShadow) {
-      const shadowReach = Math.hypot((this.view.upp * width) / 2, this.span * 0.85)
-      const shadowExtent = Math.round(Math.min(150, Math.max(SHADOW_EXTENT_MIN, shadowReach)) * 2) / 2
-      const shadowTexel = (2 * shadowExtent) / this.shadowSize
-      const sunU = Math.round(this.renderCenter.dot(this.sunRight) / shadowTexel) * shadowTexel
-      const sunV = Math.round(this.renderCenter.dot(this.sunUp) / shadowTexel) * shadowTexel
-      this.shadowCenter.set(0, 0, 0).addScaledVector(this.sunRight, sunU).addScaledVector(this.sunUp, sunV)
-      this.sun.position.copy(this.shadowCenter).addScaledVector(this.sunDir, 240)
-      this.sun.target.position.copy(this.shadowCenter)
-      this.sun.target.updateMatrixWorld()
-      if (this.sun.shadow.camera.right !== shadowExtent) {
-        Object.assign(this.sun.shadow.camera, {
-          left: -shadowExtent,
-          right: shadowExtent,
-          top: shadowExtent,
-          bottom: -shadowExtent,
-        })
-        this.sun.shadow.camera.updateProjectionMatrix()
-      }
+      this.sun.shadow.intensity = shadowIntensity(this.view.upp)
+      this.syncShadowCamera(width)
     }
 
     this.simTime += dt

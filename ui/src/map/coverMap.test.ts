@@ -2,8 +2,7 @@ import * as THREE from 'three'
 import { describe, expect, it } from 'vitest'
 import { mapTerrainFixture } from '../../harness/map-fixtures.js'
 import { loomFixture } from '../../scripts/map-fixture-gen.js'
-import { K, VIEW_DIRECTION } from './camera.js'
-import { COUNTRY_TINTS, countryTints } from './country.js'
+import { K, TIER0, TIER2, VIEW_DIRECTION } from './camera.js'
 import {
   COVER_MAX_BORDER_DIST,
   COVER_MAX_DIM,
@@ -14,10 +13,10 @@ import {
   landmassCoverKey,
   type LandmassCover,
 } from './coverMap.js'
-import { attachCoverShader, evaluateCoverStroke, selectCoverRegion } from './coverShader.js'
+import { attachCoverShader, borderFade, evaluateCoverStroke, selectCoverRegion } from './coverShader.js'
 import { DEFAULT_TERRAIN_PARAMS } from './geomorphology.js'
 import { RADIUS, layout } from './layout.js'
-import { terrainLodMorph } from './lod.js'
+import { REGION_UPP, terrainLodMorph } from './lod.js'
 import type { AtlasLayout, MicroHex, PlacedRegion } from './types.js'
 import { computeWorld } from './world.js'
 
@@ -211,7 +210,7 @@ describe('coverMap and coverShader', () => {
     }
     const lm2: LandmassCover = { ix0: lm2Ix0, iz0: 0, width: 4, height: 4, localRegionIds: ['c/c', 'c/d'], data: lm2Data }
 
-    const cover = assembleCoverMap(emptyAtlas(), [lm1, lm2], new Map())
+    const cover = assembleCoverMap(emptyAtlas(), [lm1, lm2])
     expect(cover.texelSize).toBeCloseTo(COVER_TEXEL_SIZE * stride, 6)
 
     const preById = new Map(cover.regions.map(r => [r.id, r.pre]))
@@ -275,7 +274,7 @@ describe('coverMap and coverShader', () => {
       })
     }
     const lm = buildLandmassCover([makeCell(0, 0, 'c/r1', 'c/r2', 'c/r10')], [])
-    const cover = assembleCoverMap(emptyAtlas(regions), [lm], new Map())
+    const cover = assembleCoverMap(emptyAtlas(regions), [lm])
     const mat = new THREE.MeshStandardMaterial({ vertexColors: true })
     const ctrl = attachCoverShader(mat, cover)
     const shader = compileCoverShader(mat)
@@ -302,11 +301,10 @@ describe('coverMap and coverShader', () => {
     mat.dispose()
   })
 
-  it('preserves DFS pre/post containment, parent country/county encoding, and tints across the loom fixture', { timeout: 60_000 }, () => {
+  it('preserves DFS pre/post containment, parent country/county encoding, and county hue shifts across the loom fixture', { timeout: 60_000 }, () => {
     const atlas = layout(loomFixture())
-    const tints = countryTints(atlas.continents)
     const lm = buildLandmassCover(atlas.level3, [...atlas.fibers, ...atlas.plainFibers])
-    const cover = assembleCoverMap(atlas, [lm], tints)
+    const cover = assembleCoverMap(atlas, [lm])
 
     expect(cover.width).toBeLessThanOrEqual(2048)
     expect(cover.height).toBeLessThanOrEqual(2048)
@@ -334,19 +332,11 @@ describe('coverMap and coverShader', () => {
       if (r.depth === 1) {
         expect(cPre).toBe(r.pre)
         expect(kPre).toBe(r.pre)
-        // Depth-1 countries encode zero county hue shift (exact byte 128) and country dS/dL in G/B.
-        const tIdx = tints.get(r.id) ?? 0
-        const expectedTint = COUNTRY_TINTS[tIdx]
-        const mOff = r.pre * 4
-        expect(cover.regionMeta[mOff]).toBe(128)
-        const dS = (cover.regionMeta[mOff + 1] / 255) * 2 - 1
-        const dL = (cover.regionMeta[mOff + 2] / 255) * 2 - 1
-        expect(Math.abs(dS - expectedTint[1])).toBeLessThan(0.01)
-        expect(Math.abs(dL - expectedTint[2])).toBeLessThan(0.01)
+        // Depth-1 countries encode zero county hue shift (exact byte 128 in R8 regionMeta).
+        expect(cover.regionMeta[r.pre]).toBe(128)
       } else if (r.depth >= 2) {
-        // Counties and deeper descendants carry only the county's ±6° hue shift (no leftover family hue rotation).
-        const mOff = r.pre * 4
-        const dH = ((cover.regionMeta[mOff] - 128) / 127) * COVER_MAX_HUE_SHIFT
+        // Counties and deeper descendants carry only the county's ±6° hue shift.
+        const dH = ((cover.regionMeta[r.pre] - 128) / 127) * COVER_MAX_HUE_SHIFT
         expect(Math.abs(dH)).toBeLessThanOrEqual(COVER_MAX_HUE_SHIFT + 1e-6)
       }
     }
@@ -368,9 +358,19 @@ describe('coverMap and coverShader', () => {
     expect(shader.uniforms.uUpp.value).toBe(0.04)
     expect(shader.uniforms.uDpr.value).toBe(2)
     expect(shader.uniforms.uLodMorph.value).toBeCloseTo(terrainLodMorph(0.04), 6)
-    expect(shader.uniforms.uCountryOpacity.value).toBeGreaterThan(0)
-    expect(shader.uniforms.uCountyOpacity.value).toBeGreaterThan(0)
+    expect(shader.uniforms.uCountryOpacity.value).toBeCloseTo(0.88, 6)
+    expect(shader.uniforms.uCountyOpacity.value).toBeCloseTo(0.44, 6)
     expect(shader.uniforms.uEstateOpacity.value).toBe(0)
+
+    // Borders fade smoothly across ±10% of upp around each band edge instead of snapping in one frame.
+    expect(borderFade(TIER0 * 1.11, TIER0)).toBe(0)
+    expect(borderFade(TIER0, TIER0)).toBeCloseTo(0.5, 6)
+    expect(borderFade(TIER0 * 0.89, TIER0)).toBe(1)
+    ctrl.setView(REGION_UPP, 2)
+    expect(shader.uniforms.uCountyOpacity.value).toBeCloseTo(0.22, 6)
+    ctrl.setView(TIER2, 2)
+    expect(shader.uniforms.uEstateOpacity.value).toBeCloseTo(0.095, 6)
+    ctrl.setView(0.04, 2)
 
     const sample = world.coverMap.regions.find(r => r.depth >= 1)!
     ctrl.setLighting(

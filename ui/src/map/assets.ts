@@ -1019,6 +1019,31 @@ export function buildFooting(
   }
 }
 
+/**
+ * Single pitched roof prism for continent zoom (band C, tier `l1_only`),
+ * seated on the mid-slope so it keeps compact roof proportions on steep hills
+ * and coloured by thread state using existing `gable` material keys.
+ */
+export function buildRoofPrism(
+  ctx: AssetContext,
+  n: PlacedCity,
+  x: number,
+  base: number,
+  low: number,
+  z: number,
+  half: number,
+  form: BuildingForm,
+  tier: RenderTier = 'l1_only',
+): void {
+  const w = half * (form === 'ruin' ? 1.5 : 1.85)
+  const d = half * (form === 'ruin' ? 1.35 : 1.6)
+  const h = form === 'ruin' ? 0.32 : form === 'pavilion' ? 0.56 : form === 'cottage' ? 0.5 : 0.46
+  const mid = (base + low) * 0.5
+  const role = form === 'pavilion' ? 'dome' : form === 'cottage' ? 'copper' : 'roof'
+  const custom = form === 'ruin' ? '#7e766b' : null
+  ctx.put('gable', role, x, mid + h * 0.35, z, w, h, d, n, 0, 0, custom, tier)
+}
+
 // 6. Tempered Village (pitched gable cottages + organic grove clusters)
 export function buildTemperedVillage(
   ctx: SiteContext,

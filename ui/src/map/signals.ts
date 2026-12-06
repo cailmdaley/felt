@@ -130,6 +130,7 @@ export function buildSignalBatches(
       transparent: true,
       opacity: 0.24,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
       depthWrite: false,
       blending: THREE.NormalBlending,
     }),

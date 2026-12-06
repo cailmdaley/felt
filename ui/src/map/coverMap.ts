@@ -6,12 +6,12 @@
 //   B    : unsigned world distance to the exact corner-cut region border (0..COVER_MAX_BORDER_DIST)
 //   A    : local building density (0..255)
 //
-// Small 256 x H RGBA8 region parameter textures indexed by dense `pre`:
-//   regionMeta    : R = county hue shift (±6° centered at 128), G, B = country dS/dL in [-1, 1], A = depth (0..3)
-//   regionCover   : R = familyCode (bits 0..2) | fieldSizeQ (bits 3..7), G = wetness (0..255), B = fieldOrient (0..pi), A = canopyDensity (0.65..1.35)
-//   regionParents : R, G = 16-bit country `pre`, B, A = 16-bit county `pre`
+// Small 256 x H per-region parameter textures indexed by dense `pre`:
+//   regionMeta    : R8 = county hue shift (±6° centered at 128)
+//   regionCover   : RGBA8 = familyCode (bits 0..2) | fieldSizeQ (bits 3..7), G = wetness (0..255), B = fieldOrient (0..pi), A = canopyDensity (0.65..1.35)
+//   regionParents : RGBA8 = R, G = 16-bit country `pre`, B, A = 16-bit county `pre`
 
-import { COUNTRY_TINTS, resolveRegionCovers } from './country.js'
+import { resolveRegionCovers } from './country.js'
 import { DIRECTIONS, RADIUS, hashString, key, unworld } from './layout.js'
 import type { AtlasLayout, MicroHex, PlacedRegion, WorldXZ } from './types.js'
 
@@ -76,7 +76,7 @@ export interface CoverMapData {
   regionCount: number
   /** Height of the 256-wide region data textures. */
   regionRows: number
-  /** 256 x regionRows RGBA8: R = county hue shift (±6°, 0 at byte 128), G,B = country dS/dL, A = depth. */
+  /** 256 x regionRows R8: county hue shift (±6°, 0 at byte 128). */
   regionMeta: Uint8Array
   /** 256 x regionRows RGBA8: R = family|fieldSize, G = wetness, B = fieldOrient, A = canopyDensity. */
   regionCover: Uint8Array
@@ -344,21 +344,11 @@ function encodeHueShift(v: number): number {
   return Math.max(1, Math.min(255, 128 + Math.round((v / COVER_MAX_HUE_SHIFT) * 127)))
 }
 
-/** Encode a float in `[-halfSpan, halfSpan]` into a byte `0..255`. */
-function encodeSigned(v: number, halfSpan: number): number {
-  const t = (v / halfSpan + 1) * 0.5
-  return Math.max(0, Math.min(255, Math.round(t * 255)))
-}
-
 /**
  * Assemble all cached landmass covers into one global RGBA8 cover texture and
  * compact 256-wide per-region metadata/parent textures indexed by dense DFS `pre`.
  */
-export function assembleCoverMap(
-  atlas: AtlasLayout,
-  landmasses: readonly LandmassCover[],
-  tints: ReadonlyMap<string, number>,
-): CoverMapData {
+export function assembleCoverMap(atlas: AtlasLayout, landmasses: readonly LandmassCover[]): CoverMapData {
   const contById = new Map(atlas.continents.map(c => [c.id, c]))
 
   // Sort land-owning regions in deterministic DFS pre-order grouped by continent.
@@ -435,14 +425,11 @@ export function assembleCoverMap(
   }
 
   const regionRows = Math.max(1, Math.ceil((regionCount + 1) / COVER_REGION_TEX_WIDTH))
-  const regionMeta = new Uint8Array(COVER_REGION_TEX_WIDTH * regionRows * 4)
+  const regionMeta = new Uint8Array(COVER_REGION_TEX_WIDTH * regionRows)
   const regionCover = new Uint8Array(COVER_REGION_TEX_WIDTH * regionRows * 4)
   const regionParents = new Uint8Array(COVER_REGION_TEX_WIDTH * regionRows * 4)
-  // Row 0 (sea): zero county hue shift (byte 128), neutral dS/dL, depth 0, family 0, neutral wetness/variant.
+  // Row 0 (sea): zero county hue shift (byte 128), family 0, neutral wetness/variant.
   regionMeta[0] = encodeHueShift(0)
-  regionMeta[1] = encodeSigned(0, 1.0)
-  regionMeta[2] = encodeSigned(0, 1.0)
-  regionMeta[3] = 0
   regionCover[0] = 16 << 3 // family 0, fieldSize ~1.0
   regionCover[1] = 128 // neutral wetness
   regionCover[2] = 0
@@ -466,14 +453,9 @@ export function assembleCoverMap(
     const countryPre = densePreById.get(countryId) ?? pre
     const countyPre = county ? (densePreById.get(county.id) ?? countryPre) : countryPre
     const spec = coverSpecs.get(r.id)!
-    const tintIdx = country ? (tints.get(country.id) ?? spec.familyCode) : 0
-    const tint = COUNTRY_TINTS[tintIdx] ?? COUNTRY_TINTS[0]
 
     const off = pre * 4
-    regionMeta[off] = encodeHueShift(spec.variant.hueShift)
-    regionMeta[off + 1] = encodeSigned(tint[1], 1.0)
-    regionMeta[off + 2] = encodeSigned(tint[2], 1.0)
-    regionMeta[off + 3] = Math.min(3, r.depth)
+    regionMeta[pre] = encodeHueShift(spec.variant.hueShift)
 
     const fieldSizeQ = Math.max(0, Math.min(31, Math.round(((spec.variant.fieldSize - 0.75) / 0.6) * 31)))
     regionCover[off] = (spec.familyCode & 7) | (fieldSizeQ << 3)

@@ -85,21 +85,6 @@ export const DEFAULT_COUNTY_VARIANT: CountyVariant = {
   hueShift: 0,
 }
 
-/**
- * Coarse HSL tints indexed by family code (`0` = continent seat, `1..7` = the seven families),
- * used for world-zoom country legibility and backwards-compatible tint lookups.
- */
-export const COUNTRY_TINTS: readonly (readonly [number, number, number])[] = [
-  [0, 0, 0], // 0: continent seat
-  [-0.018, 0.14, -0.14], // 1: woodland — deeper forest green
-  [0.028, 0.08, 0.12], // 2: farmland — warm golden-green cultivated strips
-  [0.006, 0.16, 0.08], // 3: pasture — fresh meadow green
-  [-0.048, -0.34, -0.06], // 4: heath — muted heather-olive / moor
-  [-0.065, -0.1, -0.1], // 5: wetland — cool teal-sedge fen
-  [0.045, -0.22, 0.16], // 6: steppe — warm sage / dry grassland
-  [-0.008, 0.18, 0.02], // 7: orchard — bright olive-terracotta rows
-]
-
 /** Hash a country's uid (`uid || id`) to one of the seven land-cover families. */
 export function countryFamily(uid: string): LandCoverFamily {
   const idx = Math.floor(hashUid(`family:${uid}`) * LAND_COVER_FAMILIES.length)
@@ -167,14 +152,14 @@ export function countryFamilies(continents: readonly PlacedContinent[]): Map<str
  * Resolve land-cover family code (`1..7`, leaving `0` for continent seats) for every
  * land-owning country, hashed purely from its uid (`uid || id`).
  */
-export function countryTints(continents: readonly PlacedContinent[]): Map<string, number> {
-  const tint = new Map<string, number>()
+export function countryFamilyCodes(continents: readonly PlacedContinent[]): Map<string, number> {
+  const codes = new Map<string, number>()
   for (const c of continents) {
     for (const a of c.areas) {
-      if (a.cells > 0) tint.set(a.id, countryFamilyCode(a.uid || a.id))
+      if (a.cells > 0) codes.set(a.id, countryFamilyCode(a.uid || a.id))
     }
   }
-  return tint
+  return codes
 }
 
 /** Resolve family, county variant, ruggedness and wetness for every region in `regions` (inheriting downward). */

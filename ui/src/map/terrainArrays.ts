@@ -927,6 +927,8 @@ export interface RiverWaterArrays {
   uvs: Float32Array
   /** Per-vertex river half-width in world units, used for zoom-aware thinning and tributary hierarchy. */
   widths: Float32Array
+  /** Per-vertex Y lift applied at `uLodMorph = 1` so rivers stay above the adaptive far terrain mesh at C/W zoom. */
+  farLift: Float32Array
   /** Each triangle's owner. */
   owners: TileOwner[]
 }
@@ -941,12 +943,91 @@ export function riverWorldFade(upp: number): number {
   return smoothstep(RIVER_LOOK.worldFadeStartUpp, RIVER_LOOK.worldFadeEndUpp, upp)
 }
 
-/** The rivers' ribbons as arrays, each laid on the ground it runs over. */
-export function riverWaterArrays(sampler: TerrainSampler): RiverWaterArrays {
+function makeSurfaceEvaluator(
+  positions: Float32Array,
+  indices: Uint32Array,
+): (px: number, pz: number) => number | null {
+  const CELL = 2
+  const grid = new Map<number, number[]>()
+  const gk = (gx: number, gz: number): number => ((gx + 16384) << 15) | (gz + 16384)
+  for (let k = 0; k < indices.length; k += 3) {
+    const a = indices[k]
+    const b = indices[k + 1]
+    const c = indices[k + 2]
+    const ax = positions[a * 3]
+    const az = positions[a * 3 + 2]
+    const bx = positions[b * 3]
+    const bz = positions[b * 3 + 2]
+    const cx = positions[c * 3]
+    const cz = positions[c * 3 + 2]
+    const x0 = Math.floor(Math.min(ax, bx, cx) / CELL)
+    const x1 = Math.floor(Math.max(ax, bx, cx) / CELL)
+    const z0 = Math.floor(Math.min(az, bz, cz) / CELL)
+    const z1 = Math.floor(Math.max(az, bz, cz) / CELL)
+    for (let gx = x0; gx <= x1; gx++) {
+      for (let gz = z0; gz <= z1; gz++) {
+        const key = gk(gx, gz)
+        let arr = grid.get(key)
+        if (!arr) grid.set(key, (arr = []))
+        arr.push(k)
+      }
+    }
+  }
+  return (px: number, pz: number): number | null => {
+    const arr = grid.get(gk(Math.floor(px / CELL), Math.floor(pz / CELL)))
+    if (!arr) return null
+    let bestW = -1e-4
+    let bestY: number | null = null
+    for (let i = 0; i < arr.length; i++) {
+      const k = arr[i]
+      const a = indices[k]
+      const b = indices[k + 1]
+      const c = indices[k + 2]
+      const x0 = positions[a * 3]
+      const z0 = positions[a * 3 + 2]
+      const x1 = positions[b * 3]
+      const z1 = positions[b * 3 + 2]
+      const x2 = positions[c * 3]
+      const z2 = positions[c * 3 + 2]
+      const den = (z1 - z2) * (x0 - x2) + (x2 - x1) * (z0 - z2)
+      if (Math.abs(den) < 1e-12) continue
+      const w0 = ((z1 - z2) * (px - x2) + (x2 - x1) * (pz - z2)) / den
+      const w1 = ((z2 - z0) * (px - x2) + (x0 - x2) * (pz - z2)) / den
+      const w2 = 1 - w0 - w1
+      const minW = Math.min(w0, w1, w2)
+      if (minW > bestW) {
+        bestW = minW
+        bestY = w0 * positions[a * 3 + 1] + w1 * positions[b * 3 + 1] + w2 * positions[c * 3 + 1]
+      }
+    }
+    return bestY
+  }
+}
+
+/** The rivers' ribbons as arrays, each laid on the ground it runs over and clamped to the far terrain surface when provided. */
+export function riverWaterArrays(
+  sampler: TerrainSampler,
+  terrain?: Pick<TerrainArrays, 'positions' | 'indices' | 'farIndices'>,
+): RiverWaterArrays {
   const positions: number[] = []
   const uvs: number[] = []
   const widths: number[] = []
+  const farLift: number[] = []
   const owners: TileOwner[] = []
+  const nearAt = terrain ? makeSurfaceEvaluator(terrain.positions, terrain.indices) : null
+  const farAt = terrain ? makeSurfaceEvaluator(terrain.positions, terrain.farIndices) : null
+  const edgeLift = (px: number, pz: number, wy: number): number => {
+    if (!farAt || !nearAt) return FAR_TERRAIN_MAX_ERR
+    const fy = farAt(px, pz)
+    if (fy === null) return 0.012
+    const ny = nearAt(px, pz)
+    let lift = ny !== null ? Math.max(0, fy - ny) : Math.max(0, fy - wy)
+    if (ny === null || wy >= ny) {
+      const need = fy + 0.015 - wy
+      if (need > lift) lift = need
+    }
+    return Math.max(0.012, lift)
+  }
 
   for (const rp of sampler.riverPaths) {
     const pts = rp.pts
@@ -985,8 +1066,8 @@ export function riverWaterArrays(sampler: TerrainSampler): RiverWaterArrays {
       return Math.max(rawY[i] - 0.012, yPrev * 0.25 + y * 0.5 + yNext * 0.25)
     })
 
-    const leftPts: Array<{ x: number; y: number; z: number }> = []
-    const rightPts: Array<{ x: number; y: number; z: number }> = []
+    const leftPts: Array<{ x: number; y: number; z: number; lift: number }> = []
+    const rightPts: Array<{ x: number; y: number; z: number; lift: number }> = []
     const vCoords: number[] = []
     const halfWidths: number[] = []
     for (let i = 0; i < pts.length; i++) {
@@ -1000,9 +1081,25 @@ export function riverWaterArrays(sampler: TerrainSampler): RiverWaterArrays {
       const nz = tx / tLen
       const halfW = p.halfW || 0.14
       const waterY = smoothY[i]
+      const lx = p.x - nx * halfW
+      const lz = p.z - nz * halfW
+      const rx = p.x + nx * halfW
+      const rz = p.z + nz * halfW
+      let liftL = edgeLift(lx, lz, waterY)
+      let liftR = edgeLift(rx, rz, waterY)
+      if (farAt) {
+        const fyC = farAt(p.x, p.z)
+        if (fyC !== null) {
+          const midDeficit = fyC + 0.025 - (waterY + 0.5 * (liftL + liftR))
+          if (midDeficit > 0) {
+            liftL += midDeficit
+            liftR += midDeficit
+          }
+        }
+      }
 
-      leftPts.push({ x: p.x - nx * halfW, y: waterY, z: p.z - nz * halfW })
-      rightPts.push({ x: p.x + nx * halfW, y: waterY, z: p.z + nz * halfW })
+      leftPts.push({ x: lx, y: waterY, z: lz, lift: liftL })
+      rightPts.push({ x: rx, y: waterY, z: rz, lift: liftR })
       vCoords.push((p.arc || 0) * 0.45)
       halfWidths.push(halfW)
     }
@@ -1020,11 +1117,13 @@ export function riverWaterArrays(sampler: TerrainSampler): RiverWaterArrays {
       positions.push(l0.x, l0.y, l0.z, r0.x, r0.y, r0.z, l1.x, l1.y, l1.z)
       uvs.push(0, v0, 1, v0, 0, v1)
       widths.push(w0, w0, w1)
+      farLift.push(l0.lift, r0.lift, l1.lift)
       owners.push(rp.owner)
 
       positions.push(r0.x, r0.y, r0.z, r1.x, r1.y, r1.z, l1.x, l1.y, l1.z)
       uvs.push(1, v0, 1, v1, 0, v1)
       widths.push(w0, w1, w1)
+      farLift.push(r0.lift, r1.lift, l1.lift)
       owners.push(rp.owner)
     }
   }
@@ -1032,6 +1131,7 @@ export function riverWaterArrays(sampler: TerrainSampler): RiverWaterArrays {
     positions: new Float32Array(positions),
     uvs: new Float32Array(uvs),
     widths: new Float32Array(widths),
+    farLift: new Float32Array(farLift),
     owners,
   }
 }

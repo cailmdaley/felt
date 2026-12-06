@@ -3,7 +3,7 @@
 import * as THREE from 'three'
 import type { CoverMapData } from './coverMap.js'
 import { attachCoverShader, type CoverShaderController } from './coverShader.js'
-import { compactChunkIndices, useFarTerrain } from './lod.js'
+import { compactChunkIndices, terrainLodMorph, useFarTerrain } from './lod.js'
 import { RIVER_LOOK, SUMMIT_LOOK } from './lookTuning.js'
 import {
   FAR_TERRAIN_MAX_ERR,
@@ -500,15 +500,16 @@ export function buildDelaunayTerrain(
   return { mesh, shoalMesh, lakeMesh, cover, updateColors, updateVisibleChunks, triCount: a.triCount, farTriCount: a.farTriCount }
 }
 
-/** The rivers' water mesh over its arrays, with zoom-aware thinning and colouring. */
+/** The rivers' water mesh over its arrays, with zoom-aware thinning, far-terrain lift, and colouring. */
 export function buildRiverWaterMesh(
-  { positions, uvs, widths, owners }: RiverWaterArrays,
+  { positions, uvs, widths, farLift, owners }: RiverWaterArrays,
   riverTexture: THREE.CanvasTexture | null,
 ): RiverWaterResult {
   const geo = new THREE.BufferGeometry()
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3))
   geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2))
   geo.setAttribute('aRiverHalfW', new THREE.BufferAttribute(widths, 1))
+  geo.setAttribute('aFarLift', new THREE.BufferAttribute(farLift, 1))
   const colors = new Float32Array(positions.length)
   const colorAttr = new THREE.Float32BufferAttribute(colors, 3)
   geo.setAttribute('color', colorAttr)
@@ -518,6 +519,7 @@ export function buildRiverWaterMesh(
     uRiverZoom: { value: 0.0 },
     uRiverWorldFade: { value: 0.0 },
     uRiverFarTint: { value: new THREE.Vector3(...RIVER_LOOK.dayFarTint) },
+    uLodMorph: { value: 0.0 },
   }
 
   const mat = new THREE.MeshStandardMaterial({
@@ -531,12 +533,13 @@ export function buildRiverWaterMesh(
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
+    forceSinglePass: true,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
   })
 
-  mat.customProgramCacheKey = () => 'river-water-v2'
+  mat.customProgramCacheKey = () => 'river-water-v3'
   mat.onBeforeCompile = shader => {
     Object.assign(shader.uniforms, uniforms)
     shader.vertexShader = shader.vertexShader
@@ -544,12 +547,15 @@ export function buildRiverWaterMesh(
         '#include <common>',
         `#include <common>
 attribute float aRiverHalfW;
+attribute float aFarLift;
+uniform float uLodMorph;
 varying float vRiverHalfW;
 varying float vRiverU;`,
       )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
+transformed.y += aFarLift * uLodMorph;
 vRiverHalfW = aRiverHalfW;
 #ifdef USE_UV
 vRiverU = uv.x;
@@ -604,6 +610,7 @@ if (diffuseColor.a < 0.015) discard;`,
     const z = riverZoomFactor(upp)
     uniforms.uRiverZoom.value = z
     uniforms.uRiverWorldFade.value = riverWorldFade(upp)
+    uniforms.uLodMorph.value = terrainLodMorph(upp)
     mat.emissiveIntensity = baseEmissive * (1 - RIVER_LOOK.farEmissiveDamp * z)
     mat.roughness = baseRoughness + RIVER_LOOK.roughnessFarBoost * z
   }
@@ -662,4 +669,17 @@ if (diffuseColor.a < 0.015) discard;`,
   }
 
   return { mesh, setView, updateColors }
+}
+
+/** Single-pass transparent material for portolan dashed sea-lane ribbons. */
+export function makeSeaLaneMaterial(color: string, map: THREE.Texture | null): THREE.MeshBasicMaterial {
+  return new THREE.MeshBasicMaterial({
+    color,
+    map,
+    transparent: true,
+    opacity: 0.42,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    forceSinglePass: true,
+  })
 }

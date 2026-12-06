@@ -358,27 +358,34 @@ describe('MapPage render loop', () => {
     expect(setLineage).toHaveBeenLastCalledWith([])
   })
 
-  it('compiles scene against pixelRT and postScene against null via compileAsync before starting the first frame', async () => {
+  it('restores view before warmup, compiles both shadow variants against pixelRT + postScene, and renders hidden shadow frames behind the loader', async () => {
     const { page, render, flushRaf, hasPendingRaf } = mountPageWithMockRenderer()
     pages.push(page)
     const p = page as unknown as Record<string, unknown>
 
-    let resolveScene!: () => void
-    let resolvePost!: () => void
+    const resolvers: Array<() => void> = []
     let activeTarget: unknown = null
-    const compileTargets: Array<{ target: unknown; scene: unknown }> = []
+    const compileCalls: Array<{ target: unknown; scene: unknown; castShadow: boolean }> = []
+    const hiddenRenderCalls: Array<{ target: unknown; castShadow: boolean; loadingHidden: boolean }> = []
     const getUniforms = vi.fn()
     const getAttributes = vi.fn()
     const renderer = p.renderer as Record<string, unknown>
+    const sun = p.sun as { castShadow: boolean }
+    const loadingEl = p.loadingEl as HTMLElement
+    loadingEl.hidden = false
     renderer.setRenderTarget = vi.fn((rt: unknown) => {
       activeTarget = rt
     })
     renderer.compileAsync = vi.fn((sc: unknown) => {
-      compileTargets.push({ target: activeTarget, scene: sc })
+      compileCalls.push({ target: activeTarget, scene: sc, castShadow: sun.castShadow })
       return new Promise<void>(r => {
-        if (sc === p.scene) resolveScene = r
-        else resolvePost = r
+        resolvers.push(r)
       })
+    })
+    render.mockImplementation(() => {
+      if (loadingEl.hidden === false) {
+        hiddenRenderCalls.push({ target: activeTarget, castShadow: sun.castShadow, loadingHidden: loadingEl.hidden })
+      }
     })
     renderer.info = { programs: [{ getUniforms, getAttributes }] }
     renderer.getContext = () => ({ flush: vi.fn() })
@@ -388,21 +395,33 @@ describe('MapPage render loop', () => {
     // While compiling, frames are held back even if invalidated.
     ;(p.invalidate as () => void).call(page)
     expect(hasPendingRaf()).toBe(false)
-    expect(compileTargets).toStrictEqual([
-      { target: p.pixelRT, scene: p.scene },
-      { target: null, scene: p.postScene },
-    ])
     expect(render).not.toHaveBeenCalled()
 
-    resolveScene()
-    resolvePost()
+    // Step through the sequential compileAsync passes (shadows on, shadows off, postScene).
+    while (resolvers.length > 0) {
+      const next = resolvers.shift()!
+      next()
+      await Promise.resolve()
+      await Promise.resolve()
+    }
     await showPromise
 
+    expect(compileCalls).toStrictEqual([
+      { target: p.pixelRT, scene: p.scene, castShadow: true },
+      { target: p.pixelRT, scene: p.scene, castShadow: false },
+      { target: null, scene: p.postScene, castShadow: false },
+    ])
+    expect(hiddenRenderCalls).toStrictEqual([
+      { target: p.pixelRT, castShadow: true, loadingHidden: false },
+      { target: p.pixelRT, castShadow: true, loadingHidden: false },
+    ])
+    expect(sun.castShadow).toBe(true)
+    expect(loadingEl.hidden).toBe(true)
     expect(getUniforms).toHaveBeenCalledTimes(1)
     expect(getAttributes).toHaveBeenCalledTimes(1)
     expect(hasPendingRaf()).toBe(true)
     flushRaf(100)
-    expect(render).toHaveBeenCalled()
+    expect(render.mock.calls.length).toBeGreaterThan(1)
   })
 
   it('drops removed hosts from origins on composite poll and hides Temper/Discard on a pinned off-fleet review thread', async () => {

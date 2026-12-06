@@ -5,7 +5,7 @@
 // nonlinear crest-preserving cotangent-Laplacian diffusion, and thermal talus
 // slumping. Extracts exact flat alpine lakes (tarns), Chaikin-smoothed organic
 // drainage rivers, and an O(1) barycentric TerrainSampler.
-import { WETLAND_FAMILY_CODE, countryTints, ruggednessForCode } from './country.js'
+import { WETLAND_FAMILY_CODE, countryFamilyCodes, ruggednessForCode } from './country.js'
 import { RADIUS, hash, key, unworld } from './layout.js'
 import {
   BASIN_BOWL_FACTOR,
@@ -1370,7 +1370,7 @@ export function islandInputs(
   partialParams: Partial<TerrainParams> = {},
 ): IslandInput[] {
   const params = terrainParams(partialParams)
-  const familyByArea = countryTints(atlas.continents)
+  const familyByArea = countryFamilyCodes(atlas.continents)
   const tilesByCont = new Map<string, FineTile[]>()
   for (const t of atlas.level2) {
     let arr = tilesByCont.get(t.continent)

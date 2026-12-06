@@ -18,6 +18,7 @@ import {
   buildReviewPavilion,
   buildRiparianFlora,
   buildRiverBridge,
+  buildRoofPrism,
   buildSailboatsForLane,
   buildSummitTemple,
   buildTemperedVillage,
@@ -32,7 +33,7 @@ import {
   siteBuilding,
 } from './assets.js'
 import { Batcher } from './batches.js'
-import { countryFamily, countryTints, resolveRegionCovers } from './country.js'
+import { countryFamily, resolveRegionCovers } from './country.js'
 import {
   assembleCoverMap,
   buildLandmassCover,
@@ -213,7 +214,6 @@ export function computeWorld({ bundle, heightMode, params }: WorldInput, store: 
   }
   const l2OwnerFor = (t: FineTile): TileOwner => landOwner(t.area, t.continent, 2)
   const l3OwnerFor = (m: MicroHex): TileOwner => landOwner(m.area, m.continent, 3)
-  const tints = countryTints(atlas.continents)
 
   const terrain = terrainArrays({
     patches,
@@ -254,7 +254,7 @@ export function computeWorld({ bundle, heightMode, params }: WorldInput, store: 
     store.covers.set(patch.id, { key: ck, cover })
     return cover
   })
-  const coverMap = assembleCoverMap(atlas, landmassCovers, tints)
+  const coverMap = assembleCoverMap(atlas, landmassCovers)
   const coverSpecs = resolveRegionCovers(atlas.regions)
 
   const batcher = new Batcher(id => biomeOf(id, contMap))
@@ -405,7 +405,7 @@ export function computeWorld({ bundle, heightMode, params }: WorldInput, store: 
     rivers,
     terrain,
     coverMap,
-    riverWater: riverWaterArrays(sampler),
+    riverWater: riverWaterArrays(sampler, terrain),
     plainRoofs,
     ...seaLanes(atlas, contMap, ctx),
     batches: batcher.batches,
@@ -759,8 +759,15 @@ export function dressWorld({ atlas, roads, batcher, assetCtx, contMap, rawHeight
     n.shared = Boolean(contMap.get(n.continent)?.shared || areaObj?.shared)
     const family = areaObj && n.area !== n.continent ? countryFamily(areaObj.uid || areaObj.id) : null
     n.elevation = elevation
-    const settled = form === 'ruin' || form === 'village'
-    const tier: RenderTier = settled ? 'l12' : n.state === 'ask' || n.state === 'working' || n.isOrchestrator ? 'all' : 'l12'
+    const landmark = form === 'temple' || n.state === 'ask' || n.state === 'working' || n.isOrchestrator
+    const tier: RenderTier = landmark
+      ? n.state === 'ask' || n.state === 'working' || n.isOrchestrator
+        ? 'all'
+        : 'l12'
+      : 'r_in'
+    if (!landmark) {
+      buildRoofPrism(ctx, n, x, base, low, z, half, form, 'l1_only')
+    }
     buildFooting(ctx, n, x, base, low, z, half, tier, family)
     assetCtx.signals.push({ type: 'lens-ring', n, x, y: elevation + 0.1 * PROP, z, scale: PROP, pavilion: form === 'pavilion' })
 
@@ -815,6 +822,7 @@ export function worldTransfer({ terrain, coverMap, riverWater, lane }: WorldData
     riverWater.positions,
     riverWater.uvs,
     riverWater.widths,
+    riverWater.farLift,
     ...(lane ? [lane.pos, lane.uvs] : []),
   ]
   return arrays.map(a => a.buffer as ArrayBuffer)

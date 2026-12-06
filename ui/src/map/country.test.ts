@@ -2,12 +2,11 @@ import { describe, expect, it } from 'vitest'
 import fc from 'fast-check'
 import { loomFixture } from '../../scripts/map-fixture-gen.js'
 import {
-  COUNTRY_TINTS,
   FAMILY_RUGGEDNESS,
   LAND_COVER_FAMILIES,
   countryFamilies,
   countryFamily,
-  countryTints,
+  countryFamilyCodes,
   countyVariant,
   resolveRegionCovers,
   wetnessFromRecency,
@@ -81,31 +80,31 @@ const continent = (areas: PlacedArea[]): PlacedContinent => ({
   land: 10,
 })
 
-describe('country tints', () => {
+describe('country family codes', () => {
   const atlas = layout(loomFixture())
-  const tints = countryTints(atlas.continents)
+  const codes = countryFamilyCodes(atlas.continents)
 
-  it('tints every country and leaves the seats their land colour', () => {
+  it('assigns every country a family code in 1..7 and leaves the seats their land colour', () => {
     const countries = atlas.continents.flatMap(c => c.areas.filter(a => a.cells > 0))
-    expect(tints.size).toBe(countries.length)
+    expect(codes.size).toBe(countries.length)
     for (const a of countries) {
-      const t = tints.get(a.id)!
-      expect(t).toBeGreaterThanOrEqual(1)
-      expect(t).toBeLessThan(COUNTRY_TINTS.length)
+      const code = codes.get(a.id)!
+      expect(code).toBeGreaterThanOrEqual(1)
+      expect(code).toBeLessThanOrEqual(LAND_COVER_FAMILIES.length)
     }
-    for (const c of atlas.continents) expect(tints.has(c.id)).toBe(false)
+    for (const c of atlas.continents) expect(codes.has(c.id)).toBe(false)
   })
 
   it('depends only on a country\'s uid (falling back to id), never on neighbours, birth, path, or repartitioning', () => {
     const target = area('c/alpha', '01ARZ3NDEKTSV4RRFFQ69G5T01', '2025-01-01T00:00:00Z')
-    const alone = countryTints([continent([target])]).get(target.id)!
+    const alone = countryFamilyCodes([continent([target])]).get(target.id)!
     expect(alone).toBeGreaterThanOrEqual(1)
-    expect(alone).toBeLessThan(COUNTRY_TINTS.length)
+    expect(alone).toBeLessThanOrEqual(LAND_COVER_FAMILIES.length)
 
-    // Same uid under a different path, birth date, and crowded continent keeps the exact tint.
+    // Same uid under a different path, birth date, and crowded continent keeps the exact family code.
     const renamed = area('c/moved/beta', target.uid, '2026-12-01T00:00:00Z')
     const crowd = Array.from({ length: 40 }, (_, i) => area(`c/other-${i}`, `uid-${i}`, `2025-02-01T00:00:0${i % 10}Z`))
-    expect(countryTints([continent([...crowd, renamed])]).get(renamed.id)).toBe(alone)
+    expect(countryFamilyCodes([continent([...crowd, renamed])]).get(renamed.id)).toBe(alone)
 
     // Adding a country that repartitions a 100-country continent recolours zero existing countries.
     const mkAreas = (n: number) =>
@@ -125,14 +124,16 @@ describe('country tints', () => {
       domainLinks: [],
       cities: [],
     })
-    const before = countryTints(layout(mkBundle(100)).continents)
-    const after = countryTints(layout(mkBundle(101)).continents)
-    for (const [id, tint] of before) expect(after.get(id), id).toBe(tint)
+    const before = countryFamilyCodes(layout(mkBundle(100)).continents)
+    const after = countryFamilyCodes(layout(mkBundle(101)).continents)
+    for (const [id, code] of before) expect(after.get(id), id).toBe(code)
 
-    // Without a uid, tint hashes deterministically from id alone.
+    // Without a uid, family code hashes deterministically from id alone.
     const noUidA = area('c/fallback', undefined, '2025-01-01T00:00:00Z')
     const noUidB = area('c/fallback', '', '2026-06-01T00:00:00Z')
-    expect(countryTints([continent([noUidA])]).get(noUidA.id)).toBe(countryTints([continent([...crowd, noUidB])]).get(noUidB.id))
+    expect(countryFamilyCodes([continent([noUidA])]).get(noUidA.id)).toBe(
+      countryFamilyCodes([continent([...crowd, noUidB])]).get(noUidB.id),
+    )
   })
 
   it('rasterises country borders to coastal corners and forms clean Y-junctions in the cover map', () => {
@@ -269,8 +270,8 @@ describe('country tints', () => {
     expect(c2.family).toBe(c1.family)
     expect(c2.ruggedness).toBe(c1.ruggedness)
     // PlacedArea (used by geomorphology ruggedness/wetland & MapPage) also gets the eldest descendant uid.
-    expect(countryTints(a1.continents).get('c/old-dir')).toBe(countryTints(a2.continents).get('c/renamed-dir'))
-    expect(countryTints(a1.continents).get('c/old-dir')).toBe(c1.familyCode)
+    expect(countryFamilyCodes(a1.continents).get('c/old-dir')).toBe(countryFamilyCodes(a2.continents).get('c/renamed-dir'))
+    expect(countryFamilyCodes(a1.continents).get('c/old-dir')).toBe(c1.familyCode)
 
     const k1 = r1.get('c/old-dir/old-sub')!
     const k2 = r2.get('c/renamed-dir/moved-sub')!

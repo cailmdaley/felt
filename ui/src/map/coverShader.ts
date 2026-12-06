@@ -131,6 +131,16 @@ export function countyBorderWidth(upp: number): number {
   return Math.min(1.0, Math.max(0.6, 0.6 * (0.05 / Math.max(upp, 1e-4)) ** 0.25))
 }
 
+/** Smooth `[0, 1]` fade for a border level over ±10% of `upp` around `edge`. */
+export function borderFade(upp: number, edge: number): number {
+  const hi = edge * 1.1
+  const lo = edge * 0.9
+  if (upp >= hi) return 0
+  if (upp <= lo) return 1
+  const t = (hi - upp) / (hi - lo)
+  return t * t * (3 - 2 * t)
+}
+
 export interface CoverShaderController {
   /** Dense DFS region metadata indexed by region id (for O(1) lineage uniform lookup). */
   readonly regionById: ReadonlyMap<string, CoverRegionEntry>
@@ -248,8 +258,13 @@ function makeCoverNoiseTex(): THREE.DataTexture {
   return tex
 }
 
-function makeDataTex(data: Uint8Array, width: number, height: number): THREE.DataTexture {
-  const tex = new THREE.DataTexture(data, width, height, THREE.RGBAFormat, THREE.UnsignedByteType)
+function makeDataTex(
+  data: Uint8Array,
+  width: number,
+  height: number,
+  format: THREE.PixelFormat = THREE.RGBAFormat,
+): THREE.DataTexture {
+  const tex = new THREE.DataTexture(data, width, height, format, THREE.UnsignedByteType)
   tex.minFilter = THREE.NearestFilter
   tex.magFilter = THREE.NearestFilter
   tex.wrapS = THREE.ClampToEdgeWrapping
@@ -267,7 +282,7 @@ function makeDataTex(data: Uint8Array, width: number, height: number): THREE.Dat
  */
 export function attachCoverShader(mat: THREE.MeshStandardMaterial, cover: CoverMapData): CoverShaderController {
   const coverTex = makeDataTex(cover.data, cover.width, cover.height)
-  const metaTex = makeDataTex(cover.regionMeta, COVER_REGION_TEX_WIDTH, cover.regionRows)
+  const metaTex = makeDataTex(cover.regionMeta, COVER_REGION_TEX_WIDTH, cover.regionRows, THREE.RedFormat)
   const regionCoverTex = makeDataTex(cover.regionCover, COVER_REGION_TEX_WIDTH, cover.regionRows)
   const parentsTex = makeDataTex(cover.regionParents, COVER_REGION_TEX_WIDTH, cover.regionRows)
   const noiseTex = makeCoverNoiseTex()
@@ -331,9 +346,9 @@ export function attachCoverShader(mat: THREE.MeshStandardMaterial, cover: CoverM
     uniforms.uLodMorph.value = terrainLodMorph(upp)
     uniforms.uCountryWidth.value = countryBorderWidth(upp)
     uniforms.uCountyWidth.value = countyBorderWidth(upp)
-    uniforms.uCountryOpacity.value = upp <= TIER0 ? (lens ? 0.12 : night ? 0.82 : 0.88) : 0.0
-    uniforms.uCountyOpacity.value = upp <= REGION_UPP ? (lens ? 0.08 : night ? 0.38 : 0.44) : 0.0
-    uniforms.uEstateOpacity.value = upp <= TIER2 ? (lens ? 0.05 : night ? 0.15 : 0.19) : 0.0
+    uniforms.uCountryOpacity.value = borderFade(upp, TIER0) * (lens ? 0.12 : night ? 0.82 : 0.88)
+    uniforms.uCountyOpacity.value = borderFade(upp, REGION_UPP) * (lens ? 0.08 : night ? 0.38 : 0.44)
+    uniforms.uEstateOpacity.value = borderFade(upp, TIER2) * (lens ? 0.05 : night ? 0.15 : 0.19)
     uniforms.uCountryColor.value.set(night ? COUNTRY_BORDER.night : COUNTRY_BORDER.color)
     uniforms.uCountyColor.value.set(night ? COUNTY_BORDER.night : COUNTY_BORDER.color)
     uniforms.uEstateColor.value.set(night ? ESTATE_BORDER.night : ESTATE_BORDER.color)

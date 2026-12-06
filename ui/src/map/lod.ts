@@ -19,6 +19,8 @@ export const INSTANCE_CHUNK = 16
 export const FAR_TERRAIN_UPP = REGION_UPP
 /** Zoom at which the continuous near/far terrain vertex geomorph finishes reaching full near relief. */
 export const LOD_MORPH_END_UPP = REGION_CLOSE_UPP
+/** Zoom at which directional sun shadows reach full intensity after turning on at `REGION_UPP`. */
+export const SHADOW_RAMP_END_UPP = 0.044
 
 /**
  * Five zoom bands (W/C/R/D/S) nested inside the interaction camera's tiers:
@@ -36,7 +38,7 @@ export function lodBand(upp: number): 0 | 1 | 2 | 3 | 4 {
 export function tierVisible(tier: RenderTier, upp: number): boolean {
   if (tier === 'all') return true
   if (tier === 'l0') return upp > TIER0
-  if (tier === 'l1_only') return upp <= TIER0 && upp > TIER2
+  if (tier === 'l1_only') return upp <= TIER0 && upp > REGION_UPP
   if (tier === 'l12') return upp <= TIER0
   if (tier === 'r_in') return upp <= REGION_UPP
   if (tier === 'r_close') return upp <= REGION_CLOSE_UPP
@@ -52,6 +54,14 @@ export function useFarTerrain(upp: number): boolean {
 /** Whether directional sun shadows are enabled (off in bands W and C, on from region zoom R in). */
 export function shadowsEnabled(upp: number): boolean {
   return !useFarTerrain(upp)
+}
+
+/** Continuous shadow intensity in `[0, 1]`, ramping smoothly from `0` at `REGION_UPP` to `1` at `SHADOW_RAMP_END_UPP`. */
+export function shadowIntensity(upp: number): number {
+  if (upp >= REGION_UPP) return 0
+  if (upp <= SHADOW_RAMP_END_UPP) return 1
+  const t = (REGION_UPP - upp) / (REGION_UPP - SHADOW_RAMP_END_UPP)
+  return t * t * (3 - 2 * t)
 }
 
 /**
@@ -145,28 +155,31 @@ export const FLAT_ROLES = new Set(['shallow', 'foam', 'road', 'river', 'smoke', 
 export function instanceMaterialKey(kind: GeometryKind, role: string): string {
   if (role === 'ao') return `${kind}|ao`
   if (role === 'smoke') return `${kind}|smoke`
-  const rockRole = role === 'rock' || role === 'granite' || role === 'slate'
-  const archTexRole = role === 'wall' || role === 'roof' || role === 'active'
+  const useTex = kind === 'box' || kind === 'hex' || kind === 'gable'
+  const rockRole = useTex && (role === 'rock' || role === 'granite' || role === 'slate')
+  const archTexRole = useTex && (role === 'wall' || role === 'roof' || role === 'active')
   const texBucket =
     rockRole
       ? 'rock'
-      : role === 'active'
+      : useTex && role === 'active'
         ? 'roof'
-        : archTexRole || role === 'river'
+        : archTexRole || (useTex && role === 'river')
           ? role
           : kind === 'hex' && (role === 'land' || role === 'meadow' || role === 'valley')
             ? role
             : ''
   const roughBucket =
-    role === 'river'
-      ? 'river'
-      : role === 'shallow'
-        ? 'shallow'
-        : role === 'dome' || role === 'copper' || role === 'metal'
-          ? 'metal'
-          : role === 'snow'
-            ? 'snow'
-            : 'matte'
+    kind === 'dome'
+      ? 'metal'
+      : role === 'river'
+        ? 'river'
+        : role === 'shallow'
+          ? 'shallow'
+          : role === 'dome' || role === 'copper' || role === 'metal'
+            ? 'metal'
+            : role === 'snow'
+              ? 'snow'
+              : 'matte'
   const shadowBit = FLAT_ROLES.has(role) ? '0' : '1'
   return `${kind}|${texBucket}|${roughBucket}|${shadowBit}`
 }
