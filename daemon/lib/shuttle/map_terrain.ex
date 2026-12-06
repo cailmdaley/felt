@@ -365,8 +365,6 @@ defmodule Shuttle.MapTerrain do
   end
 
   defp collect_stores(stores, excludes, opts) do
-    runner = Keyword.get(opts, :runner, Shuttle.Runner.Default)
-
     cli_opts =
       [timeout_ms: @ls_timeout_ms, stderr_to_stdout: false] ++
         if(opts[:runner], do: [runner: opts[:runner]], else: [])
@@ -384,7 +382,7 @@ defmodule Shuttle.MapTerrain do
             {:ok, rows} ->
               {base_ctx, substores} = inspect_store(expanded, excludes)
               top_mounts = for s <- substores, s.top_level?, into: MapSet.new(), do: s.mount
-              persons = collect_own_persons(substores, runner, persons_acc)
+              persons = collect_own_persons(substores, persons_acc)
 
               candidates =
                 Enum.reduce(rows, [], fn row, acc ->
@@ -411,10 +409,10 @@ defmodule Shuttle.MapTerrain do
     end
   end
 
-  defp collect_own_persons(substores, runner, acc) do
+  defp collect_own_persons(substores, acc) do
     Enum.reduce(substores, acc, fn sub, map ->
       if sub.top_level? do
-        case read_felt_person(sub.repo_root, runner) do
+        case read_felt_person(sub.repo_root) do
           nil -> map
           person -> Map.put(map, sub.mount, person)
         end
@@ -424,22 +422,126 @@ defmodule Shuttle.MapTerrain do
     end)
   end
 
-  defp read_felt_person(repo_root, runner) do
-    case runner.cmd("git", ["-C", repo_root, "config", "--get", "felt.person"],
-           timeout_ms: 5_000,
-           stderr_to_stdout: false
-         ) do
-      {output, 0} ->
-        case String.trim(output) do
-          "" -> nil
-          person -> String.downcase(person)
+  @doc false
+  def read_felt_person(repo_root) when is_binary(repo_root) do
+    repo_root
+    |> git_config_paths()
+    |> Enum.reduce(nil, fn path, acc ->
+      case FS.read(path) do
+        {:ok, content} -> parse_felt_person(content) || acc
+        _ -> acc
+      end
+    end)
+  end
+
+  defp git_config_paths(dir) do
+    dot_git = Path.join(dir, ".git")
+
+    cond do
+      FS.dir?(dot_git) ->
+        [Path.join(dot_git, "config")]
+
+      FS.regular?(dot_git) ->
+        case read_gitdir(dot_git, dir) do
+          nil ->
+            []
+
+          gitdir ->
+            common = read_commondir(gitdir) || gitdir
+            [Path.join(common, "config"), Path.join(gitdir, "config.worktree")] |> Enum.uniq()
         end
 
-      _ ->
-        nil
+      true ->
+        parent = Path.dirname(dir)
+        if parent == dir, do: [], else: git_config_paths(parent)
     end
-  rescue
-    _ -> nil
+  end
+
+  defp read_gitdir(dot_git, repo_dir) do
+    with {:ok, content} <- FS.read(dot_git),
+         [_, raw] <- Regex.run(~r/\Agitdir:\s*(.+?)\s*\z/m, content) do
+      Path.expand(raw, repo_dir)
+    else
+      _ -> nil
+    end
+  end
+
+  defp read_commondir(gitdir) do
+    with {:ok, content} <- FS.read(Path.join(gitdir, "commondir")),
+         raw when raw != "" <- String.trim(content) do
+      Path.expand(raw, gitdir)
+    else
+      _ -> nil
+    end
+  end
+
+  @doc false
+  def parse_felt_person(content) when is_binary(content) do
+    content
+    |> String.split("\n")
+    |> Enum.reduce({false, nil}, fn raw_line, {in_felt?, found} ->
+      line = raw_line |> String.trim_trailing("\r") |> String.trim()
+
+      cond do
+        line == "" or String.starts_with?(line, "#") or String.starts_with?(line, ";") ->
+          {in_felt?, found}
+
+        String.starts_with?(line, "[") ->
+          case Regex.run(~r/\A\[\s*([^\s\]"]+)\s*\]/, line) do
+            [_, section] -> {String.downcase(section) == "felt", found}
+            _ -> {false, found}
+          end
+
+        in_felt? ->
+          case Regex.run(~r/\Aperson\s*=\s*(.+)\z/i, line) do
+            [_, raw_val] ->
+              case clean_git_config_value(raw_val) do
+                "" -> {true, found}
+                person -> {true, String.downcase(person)}
+              end
+
+            _ ->
+              {true, found}
+          end
+
+        true ->
+          {false, found}
+      end
+    end)
+    |> elem(1)
+  end
+
+  defp clean_git_config_value(raw) do
+    raw
+    |> strip_git_comment(false, false, [])
+    |> String.trim()
+    |> unquote_git_value()
+  end
+
+  defp strip_git_comment(<<>>, _in_quote, _escaped, acc),
+    do: acc |> Enum.reverse() |> IO.iodata_to_binary()
+
+  defp strip_git_comment(<<?\\, ch, rest::binary>>, true, false, acc),
+    do: strip_git_comment(rest, true, false, [ch, ?\\ | acc])
+
+  defp strip_git_comment(<<?", rest::binary>>, in_quote, false, acc),
+    do: strip_git_comment(rest, not in_quote, false, [?" | acc])
+
+  defp strip_git_comment(<<ch, _rest::binary>>, false, false, acc) when ch in [?#, ?;],
+    do: acc |> Enum.reverse() |> IO.iodata_to_binary()
+
+  defp strip_git_comment(<<ch, rest::binary>>, in_quote, _escaped, acc),
+    do: strip_git_comment(rest, in_quote, false, [ch | acc])
+
+  defp unquote_git_value(val) do
+    if String.starts_with?(val, "\"") and String.ends_with?(val, "\"") and byte_size(val) >= 2 do
+      val
+      |> binary_part(1, byte_size(val) - 2)
+      |> String.replace("\\\"", "\"")
+      |> String.replace("\\\\", "\\")
+    else
+      val
+    end
   end
 
   defp list_store(store, cli_opts) do

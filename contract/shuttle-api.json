@@ -24,6 +24,7 @@
         "POST /go",
         "GET /palette",
         "GET /map/terrain",
+        "GET /map/citers",
         "POST /felt-edit",
         "POST /felt-nest",
         "GET /search",

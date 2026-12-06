@@ -26,18 +26,15 @@ defmodule Shuttle.MapTerrainTest do
       end
     end
 
-    def cmd("git", ["-C", dir, "config", "--get", "felt.person"], _opts) do
-      persons = Shuttle.Env.app(:map_terrain_persons, %{})
-
-      case Map.get(persons, dir) do
-        person when is_binary(person) and person != "" -> {person <> "\n", 0}
-        _ -> {"", 1}
-      end
-    end
-
     defp store_arg(["-C", store | _]), do: store
     defp store_arg([_ | rest]), do: store_arg(rest)
     defp store_arg([]), do: nil
+  end
+
+  defp write_git_person(repo_root, person) do
+    git_dir = Path.join(repo_root, ".git")
+    File.mkdir_p!(git_dir)
+    File.write!(Path.join(git_dir, "config"), "[felt]\n\tperson = #{person}\n")
   end
 
   defp write_fiber(felt_dir, id, content) do
@@ -646,9 +643,8 @@ defmodule Shuttle.MapTerrainTest do
           Enum.map(1..5, &fiber_row("personal-proj/p#{&1}", %{"role" => "modeller/bob"})) ++
           [fiber_row("stray-task", %{"tags" => ["task"], "role" => "modeller/bob"})]
 
-      {:ok, store_real} = Shuttle.Realpath.resolve(store)
-      {:ok, shared_real} = Shuttle.Realpath.resolve(shared_store)
-      Env.put_app_env(:map_terrain_persons, %{store_real => "alice", shared_real => "alice"})
+      write_git_person(store, "alice")
+      write_git_person(shared_store, "alice")
       Env.put_app_env(:map_terrain_rows, %{store => rows})
 
       assert {:ok, terrain} =
@@ -707,21 +703,41 @@ defmodule Shuttle.MapTerrainTest do
       rows = Enum.map(1..5, &fiber_row("team/other-work/w#{&1}", %{"role" => "modeller/bob"}))
       Env.put_app_env(:map_terrain_rows, %{store => rows})
 
-      defmodule GitDelegatingRunner do
-        @behaviour Shuttle.Runner
-        def cmd("shuttle", args, opts), do: CountingRunner.cmd("shuttle", args, opts)
-        def cmd("git", args, opts), do: Shuttle.Runner.Default.cmd("git", args, opts)
-      end
-
       assert {:ok, terrain} =
                MapTerrain.build(
                  stores: [store],
-                 runner: GitDelegatingRunner,
+                 runner: CountingRunner,
                  composite: {%{}, %{}},
                  map_config: %{merge: %{}, display: %{}, seas: %{}, pins: %{}}
                )
 
       assert [%{"id" => "team/bob", "name" => "Bob", "total" => 5}] = terrain["continents"]
+    end
+
+    test "reads felt.person from a linked worktree gitdir and parses quotes and comments", %{
+      tmp_dir: dir
+    } do
+      common = Path.join(dir, "common.git")
+      gitdir = Path.join(common, "worktrees/wt1")
+      wt = Path.join(dir, "wt1")
+      File.mkdir_p!(gitdir)
+      File.mkdir_p!(wt)
+      File.write!(Path.join(wt, ".git"), "gitdir: #{gitdir}\n")
+      File.write!(Path.join(gitdir, "commondir"), "../..\n")
+
+      File.write!(
+        Path.join(common, "config"),
+        """
+        [core]
+        \trepositoryformatversion = 0
+        [felt "other"]
+        \tperson = ignored
+        [Felt]
+        \tperson = "Alice" # inline comment
+        """
+      )
+
+      assert MapTerrain.read_felt_person(wt) == "alice"
     end
 
     test "returns {:error, reason} when configured stores are non-empty and every store fails, and {:ok, empty} when stores is []",
@@ -990,9 +1006,8 @@ defmodule Shuttle.MapTerrainTest do
           Enum.map(1..5, &fiber_row("part-a/f#{&1}")) ++
           Enum.map(1..5, &fiber_row("part-b/f#{&1}"))
 
-      {:ok, store_real} = Shuttle.Realpath.resolve(store)
-      {:ok, shared_real} = Shuttle.Realpath.resolve(shared_store)
-      Env.put_app_env(:map_terrain_persons, %{store_real => "alice", shared_real => "alice"})
+      write_git_person(store, "alice")
+      write_git_person(shared_store, "alice")
       Env.put_app_env(:map_terrain_rows, %{store => rows})
 
       assert {:ok, terrain, index} =
@@ -1224,9 +1239,8 @@ defmodule Shuttle.MapTerrainTest do
           fiber_row("dest/note")
         ] ++ Enum.map(1..5, &fiber_row("src/s#{&1}"))
 
-      {:ok, store_real} = Shuttle.Realpath.resolve(store)
-      {:ok, shared_real} = Shuttle.Realpath.resolve(shared_store)
-      Env.put_app_env(:map_terrain_persons, %{store_real => "alice", shared_real => "alice"})
+      write_git_person(store, "alice")
+      write_git_person(shared_store, "alice")
       Env.put_app_env(:map_terrain_rows, %{store => rows})
 
       assert {:ok, terrain, index} =
