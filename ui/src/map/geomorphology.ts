@@ -8,6 +8,8 @@
 import { WETLAND_FAMILY_CODE, countryTints, ruggednessForCode } from './country.js'
 import { RADIUS, hash, key, unworld } from './layout.js'
 import {
+  BASIN_BOWL_FACTOR,
+  BASIN_WARP_MAX,
   RELIEF_INIT_FRAC,
   RELIEF_SOLVER_SCALE,
   RIDGED_STRENGTH,
@@ -16,6 +18,7 @@ import {
   buildReliefIndex,
   evaluateUplift,
   extractContinentSummits,
+  siteIntersectsWarpedBasin,
   type ReliefSummit,
   type UpliftBasin,
 } from './relief.js'
@@ -1310,17 +1313,15 @@ function chaikinSmooth(
   return cur
 }
 
-/** Everything one continent's terrain solve reads: its L2 tiles, cited summits (whole doublings only), thread and plain building sites, river owner, and terrain parameters. */
+/** Everything one continent's terrain solve reads: its L2 tiles, cited summits (whole doublings only), Shuttle thread sites, river owner, and terrain parameters. */
 export interface IslandInput {
   /** The continent id. */
   id: string
   tiles: IslandTile[]
-  /** Cited fibers (`k >= 1`) on this continent: position and whole doublings. */
+  /** Cited fibers (`k >= 1`, threads and plain fibers) on this continent: position and whole doublings. */
   summits: ReliefSummit[]
   /** Shuttle thread building sites (used for coast protection and lake exclusion). */
   cities: WorldXZ[]
-  /** Plain-fiber building sites (protected from lakes alongside `cities` and `summits`). */
-  sites?: WorldXZ[]
   /** The owner a river on this continent is picked as. */
   owner: TileOwner
   params: TerrainParams
@@ -1387,14 +1388,10 @@ export function islandInputs(
     fs.push(c)
   }
   const plainByCont = new Map<string, AtlasLayout['plainFibers']>()
-  const sitesByCont = new Map<string, WorldXZ[]>()
   for (const f of atlas.plainFibers || []) {
     let arr = plainByCont.get(f.continent)
     if (!arr) plainByCont.set(f.continent, (arr = []))
     arr.push(f)
-    let coords = sitesByCont.get(f.continent)
-    if (!coords) sitesByCont.set(f.continent, (coords = []))
-    coords.push({ x: f.x, z: f.z })
   }
   const entries = [...tilesByCont.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))
   return entries.map(([cid, tiles]) => {
@@ -1410,13 +1407,11 @@ export function islandInputs(
       shared: Boolean(cont?.shared),
     }
     const summits = extractContinentSummits(fibersByCont.get(cid) ?? [], plainByCont.get(cid) ?? [], cid)
-    const sites = (sitesByCont.get(cid) ?? []).sort((a, b) => a.x - b.x || a.z - b.z)
     return {
       id: cid,
       tiles: tiles.map(({ q, r, x, z, coast, area }) => ({ q, r, x, z, coast, fam: familyByArea.get(area) ?? 0 })),
       summits,
       cities: citiesByCont.get(cid) ?? [],
-      sites,
       owner,
       params,
     }
@@ -1489,7 +1484,7 @@ export function carveBasinsAndReflood(
 
 /** Solves one continent island: its mesh, uplift, erosion, lakes and rivers. */
 export function solveIsland(input: IslandInput): IslandSolve {
-  const { id, tiles: compTiles, summits, cities: compCities, sites: compSites = [], owner } = input
+  const { id, tiles: compTiles, summits, cities: compCities, owner } = input
   const params = terrainParams(input.params)
   const rivers: SampledRiverPath[] = []
   const compTileMap = new Map<string, IslandTile>()
@@ -1751,10 +1746,10 @@ export function solveIsland(input: IslandInput): IslandSolve {
     ridgedSum += rb
   }
 
-  // Spatial index over all protected building sites (threads, plain fibers, cited summits) for lake exclusion
+  // Spatial index over protected building sites (Shuttle threads and cited summits, k >= 1) for lake exclusion;
+  // uncited plain fibers have no citation cone and settle to dry ground after the solve.
   const protectedSites: WorldXZ[] = []
   for (let i = 0; i < compCities.length; i++) protectedSites.push(compCities[i])
-  for (let i = 0; i < compSites.length; i++) protectedSites.push(compSites[i])
   for (let i = 0; i < summits.length; i++) protectedSites.push({ x: summits[i].x, z: summits[i].z })
 
   const siteCell = 2.0
@@ -1766,20 +1761,32 @@ export function solveIsland(input: IslandInput): IslandSolve {
     if (!arr) siteGrid.set(gk, (arr = []))
     arr.push(s)
   }
-  const hasProtectedWithin = (x: number, z: number, r: number): boolean => {
+  const basinHitsProtected = (
+    bx: number,
+    bz: number,
+    rx: number,
+    rz: number,
+    cos: number,
+    sin: number,
+  ): boolean => {
     if (protectedSites.length === 0) return false
-    const r2 = r * r
-    const span = Math.ceil(r / siteCell)
-    const cx = Math.floor(x / siteCell)
-    const cz = Math.floor(z / siteCell)
+    const bound = Math.max(rx, rz) * BASIN_BOWL_FACTOR + BASIN_WARP_MAX + 0.02 + SITE_FOOTING_RADIUS
+    const b2 = bound * bound
+    const span = Math.ceil(bound / siteCell)
+    const cx = Math.floor(bx / siteCell)
+    const cz = Math.floor(bz / siteCell)
     for (let dx = -span; dx <= span; dx++) {
       for (let dz = -span; dz <= span; dz++) {
         const arr = siteGrid.get(cellKey(cx + dx, cz + dz))
         if (!arr) continue
         for (let i = 0; i < arr.length; i++) {
-          const ex = x - arr[i].x
-          const ez = z - arr[i].z
-          if (ex * ex + ez * ez < r2) return true
+          const s = arr[i]
+          const ex = bx - s.x
+          const ez = bz - s.z
+          if (ex * ex + ez * ez >= b2) continue
+          if (siteIntersectsWarpedBasin(s.x, s.z, SITE_FOOTING_RADIUS, bx, bz, rx, rz, cos, sin, compSeed, BASIN_BOWL_FACTOR)) {
+            return true
+          }
         }
       }
     }
@@ -1954,8 +1961,9 @@ export function solveIsland(input: IslandInput): IslandSolve {
     evolveOneStep(ordLen)
   }
 
-  // Seed valley basins & alpine tarns into the evolved drainage network, rejecting any basin
-  // whose warped bowl+rim bounding radius intersects any protected building footprint.
+  // Seed valley basins, wetland meres & alpine tarns into the evolved drainage network, rejecting any
+  // basin whose exact warped bowl intersects a protected site (cited fiber k >= 1 or Shuttle thread)
+  // or its footing perimeter. Uncited plain fibers settle to dry ground after the solve.
   let activeBasins: UpliftBasin[] = []
   runPriorityFlood(h, land, nbrPtr, nbrIdx, filled, closed, heapVal, heapIdx, 1e-4)
   let baseOrdLen = runFlowAndArea(
@@ -1983,7 +1991,6 @@ export function solveIsland(input: IslandInput): IslandSolve {
     const alpineTarget = maxSummitK >= 2 && baseBudget >= 2 ? Math.max(1, Math.floor(baseBudget * 0.3)) : 0
     const valleyTarget = Math.max(0, baseBudget - alpineTarget)
     const minSep = Math.max(4.8, Math.min(8.5, Math.sqrt(landAreaSum / Math.max(1, baseBudget + wetlandTarget)) * 0.44))
-    const minCandClear = basinBoundRadius(0.96 * (0.85 + 0.15 * Math.min(1.4, scaleL)), 0.68) + SITE_FOOTING_RADIUS
 
     const valleyCands: Array<{ u: number; score: number }> = []
     const wetlandCands: Array<{ u: number; score: number }> = []
@@ -1996,7 +2003,6 @@ export function solveIsland(input: IslandInput): IslandSolve {
       const x = vx[u]
       const z = vz[u]
       const cone = coneEnv[u]
-      if (hasProtectedWithin(x, z, minCandClear)) continue
 
       // Prefer real valley drainage paths (rivers flow into & out of them) and gentle benches
       const drainScore = Math.log1p(area[u] / Math.max(0.15, meanLandArea))
@@ -2049,11 +2055,9 @@ export function solveIsland(input: IslandInput): IslandSolve {
         const sz = 0.85 + 0.15 * Math.min(1.4, localScaleL)
         const rx = rxBase * sz
         const rz = rzBase * sz
-        const exclR = basinBoundRadius(rx, rz) + SITE_FOOTING_RADIUS
-        if (hasProtectedWithin(bx, bz, exclR)) continue
-
         const cosA = Math.cos(ang)
         const sinA = Math.sin(ang)
+        if (basinHitsProtected(bx, bz, rx, rz, cosA, sinA)) continue
         const maxR = Math.max(rx, rz) * 1.45
         const ringVals: number[] = []
         for (let v = 0; v < V; v++) {
@@ -2366,27 +2370,30 @@ export function solveIsland(input: IslandInput): IslandSolve {
         }
       }
       if (badLakes.size > 0) {
+        // Drop only seeded basins whose influence zone actually overlaps an offending lake component.
+        const dropIdx = new Set<number>()
         if (activeBasins.length > 0) {
-          // Skip the basin(s) responsible for the offending flooded lake(s) and re-run the post-basin tail.
-          const dropIdx = new Set<number>()
-          for (const lid of badLakes) {
-            const lk = lakes[lid]
-            let bestBi = 0
-            let bestD2 = Infinity
-            for (let bi = 0; bi < activeBasins.length; bi++) {
-              const b = activeBasins[bi]
-              const d2 = (b.x - lk.centerX) * (b.x - lk.centerX) + (b.z - lk.centerZ) * (b.z - lk.centerZ)
-              if (d2 < bestD2) {
-                bestD2 = d2
-                bestBi = bi
+          for (let bi = 0; bi < activeBasins.length; bi++) {
+            const b = activeBasins[bi]
+            const br = basinBoundRadius(b.rx, b.rz)
+            const br2 = br * br
+            for (let u = 0; u < V; u++) {
+              const lid = lakeId[u]
+              if (lid < 0 || !badLakes.has(lid)) continue
+              const dx = vx[u] - b.x
+              const dz = vz[u] - b.z
+              if (dx * dx + dz * dz <= br2) {
+                dropIdx.add(bi)
+                break
               }
             }
-            dropIdx.add(bestBi)
           }
+        }
+        if (dropIdx.size > 0) {
           activeBasins = activeBasins.filter((_, bi) => !dropIdx.has(bi))
           continue
         }
-        // Residual unseeded depression intersecting a protected footprint: suppress the lake component.
+        // Remaining bad lakes are unseeded depressions intersecting a protected footprint: suppress them directly.
         const remap = new Int32Array(lakes.length).fill(-1)
         const kept: LakeComponent[] = []
         for (let lid = 0; lid < lakes.length; lid++) {

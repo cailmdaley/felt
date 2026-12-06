@@ -55,14 +55,51 @@ export const WEATHER_AMPLITUDE = 0.14
 export const RIDGED_STRENGTH = 0.3
 /** External citer threshold at which a fiber earns a summit temple with a beacon fire. */
 export const SUMMIT_TEMPLE_CITERS = 16
-/** Coordinate warp amplitude and rim cutoff factor for seeded closed-basin depressions. */
+/** Coordinate warp amplitude, bowl cutoff, and rim cutoff factor for seeded closed-basin depressions. */
 export const BASIN_WARP_AMPLITUDE = 0.52
+export const BASIN_BOWL_FACTOR = 1.05
 export const BASIN_RIM_FACTOR = 1.6
 export const BASIN_WARP_MAX = Math.SQRT2 * BASIN_WARP_AMPLITUDE
 
 /** Conservative outer bounding radius of a warped basin's carved bowl and surrounding rim. */
 export function basinBoundRadius(rx: number, rz: number): number {
   return Math.max(rx, rz) * BASIN_RIM_FACTOR + BASIN_WARP_MAX + 0.02
+}
+
+/**
+ * Whether a site at `(sx, sz)` or its footing perimeter (16 points at `footingR`)
+ * falls inside the warped ellipse `(bx, bz, rx, rz, cos, sin)` within normalized
+ * radius `rLimit`. Uses the exact same coordinate warp as `applyBasinsToUplift`.
+ */
+export function siteIntersectsWarpedBasin(
+  sx: number,
+  sz: number,
+  footingR: number,
+  bx: number,
+  bz: number,
+  rx: number,
+  rz: number,
+  cos: number,
+  sin: number,
+  seed: number,
+  rLimit = BASIN_RIM_FACTOR,
+): boolean {
+  const hitPt = (px: number, pz: number): boolean => {
+    const wx = vnoise2(px * 0.62 + 11.3, pz * 0.62 - 6.7, seed + 4099) * BASIN_WARP_AMPLITUDE
+    const wz = vnoise2(px * 0.62 - 7.4, pz * 0.62 + 13.1, seed + 5151) * BASIN_WARP_AMPLITUDE
+    const dx = px - bx + wx
+    const dz = pz - bz + wz
+    const lx = dx * cos + dz * sin
+    const lz = -dx * sin + dz * cos
+    return Math.hypot(lx / rx, lz / rz) < rLimit
+  }
+  if (hitPt(sx, sz)) return true
+  if (footingR <= 0) return false
+  for (let k = 0; k < 16; k++) {
+    const a = (k * Math.PI) / 8
+    if (hitPt(sx + Math.cos(a) * footingR, sz + Math.sin(a) * footingR)) return true
+  }
+  return false
 }
 
 /** One shallow closed-basin depression seeded into a landmass's uplift in world units. */
@@ -289,8 +326,8 @@ export function applyBasinsToUplift(
     if (r >= BASIN_RIM_FACTOR) continue
     const coneFade = 1 - smoothstep(b.centerCone + 0.22, b.centerCone + 0.68, cone)
     if (coneFade <= 0) continue
-    if (r < 1.05) {
-      const t = clamp(1 - (r / 1.05) * (r / 1.05), 0, 1)
+    if (r < BASIN_BOWL_FACTOR) {
+      const t = clamp(1 - (r / BASIN_BOWL_FACTOR) * (r / BASIN_BOWL_FACTOR), 0, 1)
       const bowl = t * t * (3 - 2 * t)
       const carved = u * (1 - 0.94 * bowl * coneFade) + b.floorU * (0.94 * bowl * coneFade)
       if (carved < u) u = carved

@@ -122,7 +122,7 @@ export function observatoryAt({ x, z }: WorldXZ): WorldXZ {
   return { x: x - (0.58 + FOOTPRINT.citadel) * PROP, z: z - 0.36 * PROP }
 }
 
-/** The key of everything a continent's terrain solve reads structurally (tiles, cited summits in whole doublings, protected building positions, normalized terrain params — never raw citation counts or river owner metadata). */
+/** The key of everything a continent's terrain solve reads structurally (tiles, cited summits in whole doublings, Shuttle thread positions, normalized terrain params — never uncited plain fibers, raw citation counts, or river owner metadata). */
 export function islandKey(input: IslandInput): string {
   const { owner: _, params, ...structural } = input
   return hashString(JSON.stringify({ ...structural, params: terrainParams(params) }))

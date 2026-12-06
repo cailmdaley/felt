@@ -134,7 +134,8 @@ describe("the loom fixture's buildings on their ground", { timeout: 60_000 }, ()
     return { n, ...b, footing: [...boxes] }
   })
 
-  it('keeps any lakes strictly inland without ponding the plains or spilling into the sea', () => {
+  it('hold a believable lake population without ponding the plains or spilling into the sea', () => {
+    expect(stats.lakeCount).toBeGreaterThanOrEqual(12)
     expect(stats.lakeCount).toBeLessThanOrEqual(40)
     let lakeVerts = 0
     for (const p of patches) {

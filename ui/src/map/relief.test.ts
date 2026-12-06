@@ -52,11 +52,10 @@ function makeSyntheticInput(
     seed?: number
     hexR?: number
     cities?: WorldXZ[]
-    sites?: WorldXZ[]
     params?: Partial<TerrainParams>
   } = {},
 ): IslandInput {
-  const { seed = 0, hexR = 8, cities = [], sites = [], params = {} } = opts
+  const { seed = 0, hexR = 8, cities = [], params = {} } = opts
   const tiles = makeIslandTiles(hexR)
   const owner = {
     isTile: true,
@@ -73,7 +72,6 @@ function makeSyntheticInput(
     tiles,
     summits,
     cities,
-    sites,
     owner,
     params: { ...DEFAULT_TERRAIN_PARAMS, seed, ...params },
   }
@@ -213,16 +211,15 @@ describe('citation-driven terrain relief', { timeout: 120_000 }, () => {
     }
   })
 
-  it('protects all building sites and footing footprints from lakes before settlement and keys protected sites at true resolution', () => {
+  it('protects cited sites (k >= 1) and threads from lakes pre-settlement while leaving uncited plain fibers unprotected until settlement', () => {
     const site: WorldXZ = { x: 0.6730118376225298, z: 0.919310363437353 }
-    const cases: Array<{ label: string; summits: ReliefSummit[]; cities: WorldXZ[]; sites: WorldXZ[] }> = [
-      { label: 'thread in cities', summits: [], cities: [site], sites: [] },
-      { label: 'plain fiber in sites', summits: [], cities: [], sites: [site] },
-      { label: 'k=1 summit', summits: [{ ...site, k: 1 }], cities: [], sites: [] },
-      { label: 'k=2 summit', summits: [{ ...site, k: 2 }], cities: [], sites: [] },
+    const cases: Array<{ label: string; summits: ReliefSummit[]; cities: WorldXZ[] }> = [
+      { label: 'thread in cities', summits: [], cities: [site] },
+      { label: 'k=1 summit', summits: [{ ...site, k: 1 }], cities: [] },
+      { label: 'k=2 summit', summits: [{ ...site, k: 2 }], cities: [] },
     ]
     for (const c of cases) {
-      const { sampler } = solveSynthetic(c.summits, { cities: c.cities, sites: c.sites, seed: 0 })
+      const { sampler } = solveSynthetic(c.summits, { cities: c.cities, seed: 0 })
       expect(sampler.isInLake(site.x, site.z), `${c.label} center`).toBe(false)
       for (let a = 0; a < 16; a++) {
         const ang = (a * Math.PI) / 8
@@ -233,10 +230,92 @@ describe('citation-driven terrain relief', { timeout: 120_000 }, () => {
       }
     }
 
-    // Protected plain-fiber sites enter the island key at full resolution.
-    const kA = islandKey(makeSyntheticInput([], { sites: [{ x: 1.0, z: 2.0 }] }))
-    const kB = islandKey(makeSyntheticInput([], { sites: [{ x: 1.01, z: 2.0 }] }))
-    expect(kB).not.toBe(kA)
+    // Protected thread and summit coordinates enter the island key at full resolution.
+    const kCityA = islandKey(makeSyntheticInput([], { cities: [{ x: 1.0, z: 2.0 }] }))
+    const kCityB = islandKey(makeSyntheticInput([], { cities: [{ x: 1.01, z: 2.0 }] }))
+    expect(kCityB).not.toBe(kCityA)
+    const kSumA = islandKey(makeSyntheticInput([{ x: 1.0, z: 2.0, k: 1 }]))
+    const kSumB = islandKey(makeSyntheticInput([{ x: 1.01, z: 2.0, k: 1 }]))
+    expect(kSumB).not.toBe(kSumA)
+
+    // Product path: a continent densely packed with uncited plain fibers still forms lakes and settles
+    // any uncited fiber in a basin onto dry ground, while keeping threads and cited plain fibers dry
+    // pre-settlement and leaving islandKey invariant to uncited plain-fiber changes.
+    const makePlainDenseBundle = (extraUncited: number): TerrainBundle => {
+      const nUncited = 180 + extraUncited
+      const tree: TreeRow[] = [
+        [-1, 'vale', 'Vale', '01ARZ3NDEKTSV4RRFFQ69V0001', 0, 'open', 9, 0.5, 20000, 12],
+        [0, 'meadow', 'Meadow', '01ARZ3NDEKTSV4RRFFQ69V0002', 0, 'open', 8, 0.5, 20001, 12],
+        [1, 'cited-note', 'Cited note', '01ARZ3NDEKTSV4RRFFQ69V0003', 3, 'open', 1, 0.8, 20002],
+        [1, 'anchor-thread', 'Anchor thread', '01ARZ3NDEKTSV4RRFFQ69V0004', 0, 'active', 3, 0.9, 20003],
+      ]
+      for (let i = 0; i < nUncited; i++) {
+        tree.push([1, `plain-${i}`, `Plain ${i}`, `01ARZ3NDEKTSV4RRFFQ69P${String(i).padStart(4, '0')}`, 0, 'open', 1, 0.4, 20010 + i])
+      }
+      return {
+        continents: [{ id: 'vale', uid: '01ARZ3NDEKTSV4RRFFQ69V0001', name: 'Vale', kind: 'project', total: nUncited + 2, cities: 1, citedBy: 12 }],
+        areas: [
+          { id: 'vale', uid: '01ARZ3NDEKTSV4RRFFQ69V0001', name: 'Vale', continent: 'vale', mass: 4, cities: 0, citedBy: 0 },
+          { id: 'vale/meadow', uid: '01ARZ3NDEKTSV4RRFFQ69V0002', name: 'Meadow', continent: 'vale', mass: nUncited + 2, cities: 1, citedBy: 12 },
+        ],
+        cities: [
+          {
+            id: 'vale/meadow/anchor-thread',
+            uid: '01ARZ3NDEKTSV4RRFFQ69V0004',
+            name: 'Anchor thread',
+            continent: 'vale',
+            area: 'vale/meadow',
+            state: 'working',
+            citedBy: 0,
+          },
+        ],
+        areaLinks: [],
+        domainLinks: [],
+        tree,
+      }
+    }
+
+    const denseBundle = makePlainDenseBundle(0)
+    const rawAtlas = layout(denseBundle, { heightMode: 'citations' })
+    const rawContMap = new Map(rawAtlas.continents.map(c => [c.id, c]))
+    const rawInp = islandInputs(rawAtlas, rawContMap, DEFAULT_TERRAIN_PARAMS)[0]
+    const rawSolved = solveIsland(rawInp)
+    expect(rawSolved.patch.lakes.length).toBeGreaterThanOrEqual(1)
+    const rawSampler = makeTerrainSampler([rawSolved.patch], rawSolved.rivers, new Map(rawAtlas.tiles.map(t => [key(t), t])))
+
+    // Protected sites (threads + cited plain fibers) are dry of lakes pre-settlement across their footing.
+    for (const s of [...rawAtlas.fibers, ...rawAtlas.plainFibers.filter(f => f.citers > 0)]) {
+      expect(rawSampler.isInLake(s.x, s.z), `protected ${s.id} center`).toBe(false)
+      for (let a = 0; a < 16; a++) {
+        const ang = (a * Math.PI) / 8
+        expect(
+          rawSampler.isInLake(s.x + Math.cos(ang) * SITE_FOOTING_RADIUS, s.z + Math.sin(ang) * SITE_FOOTING_RADIUS),
+          `protected ${s.id} footing ${a}`,
+        ).toBe(false)
+      }
+    }
+
+    // Full product computeWorld settles every building (including uncited plain fibers) onto dry land.
+    const wDense = computeWorld(
+      { bundle: denseBundle, heightMode: 'citations', params: { ...DEFAULT_TERRAIN_PARAMS } },
+      { shapes: new Map(), islands: new Map(), covers: new Map() },
+    )
+    expect(wDense.patches.reduce((n, p) => n + p.lakes.length, 0)).toBeGreaterThanOrEqual(1)
+    const settledSampler = makeTerrainSampler(wDense.patches, wDense.rivers, new Map(wDense.atlas.tiles.map(t => [key(t), t])))
+    for (const b of [...wDense.atlas.fibers, ...wDense.atlas.plainFibers]) {
+      expect(settledSampler.isInWater(b.x, b.z), `post-settlement ${b.id} in water`).toBe(false)
+    }
+
+    // Island key depends on protected sites (summits + threads), not uncited plain fibers.
+    const denseWithRenamedUncited: TerrainBundle = {
+      ...denseBundle,
+      tree: denseBundle.tree!.map((row, idx) =>
+        idx === 4 ? ([row[0], 'plain-0-moved', row[2], '01ARZ3NDEKTSV4RRFFQ69Z9999', row[4], row[5], row[6], row[7], row[8]] as TreeRow) : row,
+      ),
+    }
+    const movedAtlas = layout(denseWithRenamedUncited, { heightMode: 'citations' })
+    const movedInp = islandInputs(movedAtlas, new Map(movedAtlas.continents.map(c => [c.id, c])), DEFAULT_TERRAIN_PARAMS)[0]
+    expect(islandKey(movedInp)).toBe(islandKey(rawInp))
   })
 
   it('caches landmass solves by whole doublings and normalizes lakeLevel plateaus before solving and keying', () => {
@@ -328,17 +407,27 @@ describe('citation-driven terrain relief', { timeout: 120_000 }, () => {
   it('attributes >= 90% of >= 4-citer fibers without shadow shortcuts, keeps pre-settlement sites dry, and keeps each continent top fiber within 0.3 of its peak on loomFixture', () => {
     const bundle = loomFixture()
 
-    // Check pre-settlement lake protection across every thread and plain fiber on loomFixture.
+    // Check pre-settlement lake protection across every thread and cited plain fiber (k >= 1) on loomFixture,
+    // while confirming a healthy lake population survives without uncited plain fibers blocking basins.
     const rawAtlas = layout(bundle, { heightMode: 'citations' })
     const rawContMap = new Map(rawAtlas.continents.map(c => [c.id, c]))
     const rawSolves = islandInputs(rawAtlas, rawContMap, DEFAULT_TERRAIN_PARAMS).map(solveIsland)
+    const rawLakeCount = rawSolves.reduce((n, s) => n + s.patch.lakes.length, 0)
+    expect(rawLakeCount).toBeGreaterThanOrEqual(18)
     const rawSampler = makeTerrainSampler(
       rawSolves.map(s => s.patch),
       rawSolves.flatMap(s => s.rivers),
       new Map(rawAtlas.tiles.map(t => [key(t), t])),
     )
-    for (const s of [...rawAtlas.fibers, ...rawAtlas.plainFibers]) {
-      expect(rawSampler.isInLake(s.x, s.z), `pre-settlement site ${s.id} in lake`).toBe(false)
+    for (const s of [...rawAtlas.fibers, ...rawAtlas.plainFibers.filter(f => f.citers > 0)]) {
+      expect(rawSampler.isInLake(s.x, s.z), `pre-settlement protected site ${s.id} in lake`).toBe(false)
+      for (let a = 0; a < 16; a++) {
+        const ang = (a * Math.PI) / 8
+        expect(
+          rawSampler.isInLake(s.x + Math.cos(ang) * SITE_FOOTING_RADIUS, s.z + Math.sin(ang) * SITE_FOOTING_RADIUS),
+          `pre-settlement protected site ${s.id} footing ${a} in lake`,
+        ).toBe(false)
+      }
     }
 
     const w = computeWorld(
@@ -347,6 +436,9 @@ describe('citation-driven terrain relief', { timeout: 120_000 }, () => {
     )
     const tileMap = new Map(w.atlas.tiles.map(t => [key(t), t]))
     const sampler = makeTerrainSampler(w.patches, w.rivers, tileMap)
+    for (const b of [...w.atlas.fibers, ...w.atlas.plainFibers]) {
+      expect(sampler.isInWater(b.x, b.z), `post-settlement building ${b.id} in water`).toBe(false)
+    }
     const mField = classifyMountainField(w.atlas, sampler)
 
     const allFibers = [
