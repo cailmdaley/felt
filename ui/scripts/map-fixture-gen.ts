@@ -392,7 +392,11 @@ export function loomFixture(): TerrainBundle {
   }
 
   const origins: TerrainBundle['origins'] = {}
-  for (const h of HOSTS) origins[h] = { stale: false, fibers: cities.filter(c => c.host === h).length }
+  // Keep `marl` outside origins so the loom harness exercises off-fleet threads alongside fleet hosts.
+  for (const h of HOSTS) {
+    if (h === 'marl') continue
+    origins[h] = { stale: false, fibers: cities.filter(c => c.host === h).length }
+  }
 
   // Emit the full compact `tree` in DFS pre-order and depth >= 2 sibling directory `treeLinks`.
   const tree: TreeRow[] = []

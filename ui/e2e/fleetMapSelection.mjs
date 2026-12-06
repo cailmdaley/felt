@@ -114,6 +114,27 @@ try {
   assert.equal((await sheet(d)).title, 'Apodization threshold ask')
   assert.match(await d.locator('iframe.rd-preview-frame').getAttribute('src'), /page=thread&f=01KVMP0+11%40basalt&in=map/)
   await checkLabels(d, 'desktop thread')
+
+  // Off-fleet review thread offers only Open (no Temper/Discard) while its page names the foreign host;
+  // on-fleet review thread offers Discard, Temper, and Open.
+  await d.locator('.pg-map .continent-label', { hasText: 'Solstice' }).evaluate(el => el.click())
+  await settled(d)
+  await d.locator('.rd-row[data-target="thread"]', { hasText: 'Kappa-galaxy cross run' }).click()
+  await settled(d)
+  assert.deepEqual(
+    await d.locator('.map-surface .rd-actions button, .map-surface .rd-actions a').allTextContents(),
+    ['Open thread ›'],
+  )
+  await d.frameLocator('iframe.rd-preview-frame').locator('.pg-status', { hasText: 'Runs on partner-cluster, outside this fleet.' }).waitFor()
+
+  await d.locator('.pg-map .continent-label', { hasText: 'Solstice' }).evaluate(el => el.click())
+  await settled(d)
+  await d.locator('.rd-row[data-target="thread"]', { hasText: 'Beam window function' }).click()
+  await settled(d)
+  assert.deepEqual(
+    await d.locator('.map-surface .rd-actions button, .map-surface .rd-actions a').allTextContents(),
+    ['Discard', 'Temper', 'Open thread ›'],
+  )
   console.log('fleetMapSelection: ok')
 } finally {
   await browser.close()

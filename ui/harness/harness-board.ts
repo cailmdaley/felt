@@ -684,13 +684,17 @@ const MOCK_FEED = {
         tmux_session: `fixture-identity-${i}-shuttle`, started_at: now - 180_000, phase_since: now - 180_000,
       },
     })) : []),
-    // A thread page opened from the map (`f=01KVMP…`) finds fleet-owned map threads on the board;
+    // A thread page opened from the map (`f=01KVMP…` or `?map=loom`) finds fleet-owned map threads on the board;
     // threads whose host is outside `origins` (e.g. a collaborator's host) stay off-board.
-    ...(search.get('f')?.startsWith('01KVMP') ? (() => {
-      const bundle = mapTerrainFixture()
+    ...((search.get('f')?.startsWith('01KVMP') || (search.get('page') === 'thread' && search.get('map') === 'loom')) ? (() => {
+      const bundle = mapFixture()
       const knownOrigins = bundle.origins ?? {}
+      const reqUid = search.get('f')?.split('@')[0]
       return bundle.cities
-        .filter(c => Boolean(c.origin && Object.prototype.hasOwnProperty.call(knownOrigins, c.origin)))
+        .filter(c =>
+          Boolean(c.origin && Object.prototype.hasOwnProperty.call(knownOrigins, c.origin)) &&
+          (search.get('map') !== 'loom' || c.uid === reqUid),
+        )
         .map(c => ({
           ...fiber({
             id: c.id, uid: c.uid!, name: c.name, status: c.state === 'working' || c.state === 'ask' ? 'active' : c.state === 'resting' ? 'open' : 'closed',
@@ -1234,7 +1238,22 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   }
   // The board's composite feed, split as the daemon splits it: the live read leaves tempered and discarded fibers out, the archive holds them alone.
   if (url.includes('/api/v1/fibers/composite')) {
-    const feed = workspaceFixture?.feed ?? docsExample?.feed ?? MOCK_FEED
+    const baseFeed = workspaceFixture?.feed ?? docsExample?.feed ?? MOCK_FEED
+    const useMapOrigins =
+      !workspaceFixture &&
+      !docsExample &&
+      (search.get('page') === 'map' || search.get('map') === 'loom' || Boolean(search.get('f')?.startsWith('01KVMP')))
+    const feed = useMapOrigins
+      ? {
+          ...baseFeed,
+          origins: Object.fromEntries(
+            Object.entries(mapFixture().origins ?? {}).map(([host, info]) => [
+              host,
+              { kind: 'remote', stale: Boolean(info.stale), fiber_count: info.fibers ?? 0 },
+            ]),
+          ),
+        }
+      : baseFeed
     const part = new URL(url, 'http://harness').searchParams.get('archived')
     const archived = (row: { column?: unknown }): boolean => row.column === 'tempered' || row.column === 'discarded'
     const rows = feed.fibers as Array<{ column?: unknown }>

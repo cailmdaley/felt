@@ -404,4 +404,49 @@ describe('MapPage render loop', () => {
     flushRaf(100)
     expect(render).toHaveBeenCalled()
   })
+
+  it('drops removed hosts from origins on composite poll and hides Temper/Discard on a pinned off-fleet review thread', async () => {
+    const { page } = mountPageWithMockRenderer()
+    pages.push(page)
+    const p = page as unknown as Record<string, unknown>
+
+    const base = mapTerrainFixture()
+    const reviewCity = base.cities.find(c => c.id === 'solstice/cross/kappa-gal')!
+    expect(reviewCity.state).toBe('review')
+    expect(reviewCity.origin).toBe('partner-cluster')
+
+    // Initially terrain claims partner-cluster is in origins (stale terrain cache).
+    const staleBundle = {
+      ...base,
+      origins: { ...base.origins, 'partner-cluster': { stale: false, fibers: 1 } },
+    }
+    const atlas = layout(staleBundle)
+    p.bundle = staleBundle
+    p.atlas = atlas
+    p.contMap = new Map(atlas.continents.map(c => [c.id, c]))
+    p.regionById = new Map((atlas.regions ?? []).map(r => [r.id, r]))
+    const placed = atlas.fibers.find(f => f.id === reviewCity.id)!
+    p.pinned = placed
+    ;(p.renderSelection as () => void).call(page)
+
+    const actionLabels = () =>
+      [...page.el.querySelectorAll('.map-surface .rd-actions button, .map-surface .rd-actions a')].map(el => el.textContent)
+    expect(actionLabels()).toStrictEqual(['Discard', 'Temper', 'Open thread ›'])
+
+    // Live composite poll reports the authoritative fleet origins without partner-cluster.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(JSON.stringify({ origins: base.origins, fibers: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      ),
+    )
+
+    await (p.pollComposite as () => Promise<void>).call(page)
+
+    expect(Object.keys((p.bundle as { origins: Record<string, unknown> }).origins)).not.toContain('partner-cluster')
+    expect(actionLabels()).toStrictEqual(['Open thread ›'])
+  })
 })

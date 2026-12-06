@@ -5052,15 +5052,24 @@ if (vHostColor.a > 0.5) {
         }
       }
       if (nextEtag) this.etag = nextEtag
-      const mergedOrigins = merged.origins ? { ...(this.bundle.origins || {}), ...merged.origins } : this.bundle.origins
+      const prevOrigins = this.bundle.origins
+      const nextOrigins = merged.origins ?? prevOrigins
+      const originsChanged =
+        nextOrigins !== prevOrigins &&
+        (!prevOrigins ||
+          !nextOrigins ||
+          Object.keys(prevOrigins).length !== Object.keys(nextOrigins).length ||
+          Object.keys(nextOrigins).some(k => !Object.prototype.hasOwnProperty.call(prevOrigins, k)))
       this.bundle = {
         ...this.bundle,
-        origins: mergedOrigins,
+        origins: nextOrigins,
         cities: merged.cities,
       }
       this.syncHosts()
       if (merged.changed) {
         this.assemble()
+      } else if (originsChanged && this.pinned) {
+        this.renderSelection()
       }
     } catch {
       // Transient poll failure leaves current atlas undisturbed until next tick.
