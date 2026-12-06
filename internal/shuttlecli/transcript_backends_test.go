@@ -314,7 +314,7 @@ func TestTranscriptStoreApplyAndQueryCLI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("store query: %v\n%s", err, out)
 	}
-	if !strings.Contains(out, `"host": "node-1"`) || !strings.Contains(out, "«baryon»") {
+	if !strings.Contains(out, `"host": "node-1"`) || !strings.Contains(out, "«baryon") {
 		t.Fatalf("unexpected query output: %s", out)
 	}
 }

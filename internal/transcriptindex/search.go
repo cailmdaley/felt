@@ -30,16 +30,24 @@ type Hit struct {
 
 // LiteralQuery quotes whitespace-separated terms, so operator names are
 // ordinary words, and punctuation-separated path fragments stay adjacent.
-// SQLite applies the index's tokenizer inside each quoted term.
+// SQLite applies the index's tokenizer inside each quoted term. A message
+// matches when it holds every term; a multi-term query also matches the terms
+// as one phrase, an alternative a message can satisfy only by also holding
+// every term, so it adds to BM25 and ranks the exact sequence first.
 func LiteralQuery(query string) string {
-	var terms []string
+	var words, terms []string
 	for _, word := range strings.Fields(query) {
 		if !strings.ContainsFunc(word, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) || r == '_' }) {
 			continue
 		}
-		terms = append(terms, "\""+strings.ReplaceAll(word, "\"", "\"\"")+"\"")
+		word = strings.ReplaceAll(word, "\"", "\"\"")
+		words = append(words, word)
+		terms = append(terms, "\""+word+"\"")
 	}
-	return strings.Join(terms, " AND ")
+	if len(terms) < 2 {
+		return strings.Join(terms, "")
+	}
+	return "\"" + strings.Join(words, " ") + "\" OR (" + strings.Join(terms, " AND ") + ")"
 }
 func (i *Index) Search(ctx context.Context, query string, opts Options) ([]Hit, error) {
 	hits := []Hit{}

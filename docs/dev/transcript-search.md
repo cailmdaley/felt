@@ -148,7 +148,9 @@ HTTP and `exec` backends share the exact same JSON payloads:
 
 Ranking and grouping contract:
 - Whitespace-separated terms are literal-ANDed (FTS operators are not evaluated);
-  tokenization matches SQLite `unicode61 remove_diacritics 2 tokenchars '_'`.
+  a multi-term query is also matched as one phrase (`"a b" OR ("a" AND "b")`),
+  which leaves the matching messages unchanged and ranks the exact sequence
+  first; tokenization matches SQLite `unicode61 remove_diacritics 2 tokenchars '_'`.
 - `score` is higher-is-better (`-bm25 * 1.5` for `user`/`assistant`, `-bm25 * 1.0`
   for `tool_call`/`tool_result`).
 - `snippet` marks matched spans with `«` and `»`.

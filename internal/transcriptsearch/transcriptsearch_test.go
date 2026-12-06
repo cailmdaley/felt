@@ -203,7 +203,7 @@ func TestShardStoreMultiHostPushSearchPruneShowAndIdempotency(t *testing.T) {
 				t.Fatalf("expected 2 matches (main + subagent), got %d", h.Matches)
 			}
 		}
-		if !strings.Contains(h.Snippet, "«covariance»") {
+		if !strings.Contains(h.Snippet, "«covariance") {
 			t.Fatalf("snippet missing markers: %q", h.Snippet)
 		}
 	}

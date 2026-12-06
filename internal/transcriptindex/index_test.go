@@ -109,7 +109,7 @@ func TestNativeFixturesRolesAndSkippedPayloads(t *testing.T) {
 			}
 			hits := search(t, i, "VMPZ convention", Options{})
 			// Antigravity's transcript records no working directory.
-			if len(hits) != 1 || (hits[0].Project == "") != (h == "antigravity") || !strings.Contains(hits[0].Snippet, "«VMPZ»") {
+			if len(hits) != 1 || (hits[0].Project == "") != (h == "antigravity") || !strings.Contains(hits[0].Snippet, "«VMPZ convention»") {
 				t.Fatalf("hit metadata/snippet: %+v", hits)
 			}
 			if hits[0].Line < 2 || hits[0].Timestamp == "" || hits[0].Session == "" {

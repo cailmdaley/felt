@@ -167,3 +167,41 @@ func TestGrowingPrefixRewriteWithUnchangedTail(t *testing.T) {
 		t.Fatal("prefix rewrite kept stale text")
 	}
 }
+
+// An agent searched "falling back to local" and got messages that held the
+// four words apart, ahead of the ones that said the phrase.
+func TestExactPhraseRanksAboveScatteredWords(t *testing.T) {
+	i := testIndex(t)
+	path := filepath.Join(t.TempDir(), "phrase.jsonl")
+	text := userLine("the local suite is back to green after the falling clock test was fixed") +
+		userLine("the client tried the daemon first, then started falling back to local frontmatter writes when the socket was gone")
+	for n := range 20 { // BM25 weighs a phrase by its rarity across the corpus.
+		text += userLine(fmt.Sprintf("unrelated message %d about shard pruning", n))
+	}
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := i.IndexFile(ctx, path, "claude"); err != nil {
+		t.Fatal(err)
+	}
+	hits := search(t, i, "falling back to local", Options{PerMessage: true})
+	if len(hits) != 2 || hits[0].Line != 2 {
+		t.Fatalf("exact phrase did not rank first: %+v", hits)
+	}
+}
+
+// The Colab plugin builds the same FTS5 expression in Python
+// (extensions/search-colab, test_literal_query_and_agent_key); the two
+// backends rank alike only while these strings agree.
+func TestLiteralQueryMatchesColabPlugin(t *testing.T) {
+	for q, want := range map[string]string{
+		"socket timeout":    `"socket timeout" OR ("socket" AND "timeout")`,
+		`foo_bar "baz" ---`: `"foo_bar ""baz""" OR ("foo_bar" AND """baz""")`,
+		"S2:":               `"S2:"`,
+		"   ...   ":         "",
+	} {
+		if got := LiteralQuery(q); got != want {
+			t.Errorf("LiteralQuery(%q) = %s, want %s", q, got, want)
+		}
+	}
+}

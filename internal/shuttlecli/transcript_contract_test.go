@@ -86,7 +86,7 @@ func TestTranscriptSearchJSONContractAndFiberThreadAliases(t *testing.T) {
 		t.Fatalf("fiber alias filter: %v %s", err, out)
 	}
 	exactJSONKeys(t, hits[0], "host", "session", "harness", "project", "path", "line", "timestamp", "role", "score", "snippet", "matches", "address", "fibers")
-	if string(hits[0]["session"]) != `"22222222-2222-4222-8222-222222222222"` || !strings.Contains(string(hits[0]["snippet"]), "«VMPZ»") {
+	if string(hits[0]["session"]) != `"22222222-2222-4222-8222-222222222222"` || !strings.Contains(string(hits[0]["snippet"]), "«VMPZ convention»") {
 		t.Fatal(out)
 	}
 	var refs []map[string]json.RawMessage
@@ -165,7 +165,7 @@ func TestTranscriptSearchNonTTYOutputNamesTheSessionAndHowToOpenIt(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, part := range []string{"2026-10-03", "· fleet", "«VMPZ» «convention»", "→ shuttle show 33333333:3"} {
+	for _, part := range []string{"2026-10-03", "· fleet", "«VMPZ convention»", "→ shuttle show 33333333:3"} {
 		if !strings.Contains(out, part) {
 			t.Errorf("missing %q: %s", part, out)
 		}

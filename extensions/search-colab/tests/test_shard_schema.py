@@ -17,8 +17,8 @@ from shuttle_search_colab.shard_schema import (
 
 
 def test_literal_query_and_agent_key():
-    assert literal_query("socket timeout") == '"socket" AND "timeout"'
-    assert literal_query('foo_bar "baz" ---') == '"foo_bar" AND """baz"""'
+    assert literal_query("socket timeout") == '"socket timeout" OR ("socket" AND "timeout")'
+    assert literal_query('foo_bar "baz" ---') == '"foo_bar ""baz""" OR ("foo_bar" AND """baz""")'
     assert literal_query("   ...   ") == ""
     assert agent_key("/a/b/session.jsonl") == ""
     assert agent_key("/a/subagents/agent-aslide7-rebuild-b75db097fa97b60c.jsonl") == "b75db097"
@@ -92,7 +92,7 @@ def test_idempotent_push_replace_append_delete_and_search(tmp_path: Path):
         assert len(hits) == 1
         assert hits[0]["matches"] == 3
         assert "/subagents/" not in hits[0]["path"]
-        assert "«socket»" in hits[0]["snippet"]
+        assert "«socket" in hits[0]["snippet"]
         assert hits[0]["role"] == "user"
 
         # Per-message mode detects the external_agent_tool_result envelope role.

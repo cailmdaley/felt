@@ -12,7 +12,7 @@ framed between per-invocation nonce markers supplied in the request payload.
 
 from __future__ import annotations
 
-WORKER_VERSION = "2"
+WORKER_VERSION = "3"
 RESULT_BEGIN_PREFIX = "__SHUTTLE_COLAB_JSON_BEGIN_"
 RESULT_END_PREFIX = "__SHUTTLE_COLAB_JSON_END_"
 
@@ -26,7 +26,7 @@ import time
 import urllib.parse
 import urllib.request
 
-_SHUTTLE_COLAB_WORKER_VERSION = "2"
+_SHUTTLE_COLAB_WORKER_VERSION = "3"
 _SHUTTLE_SHARDS_ROOT = "/content/shuttle_shards"
 
 # Persistent kernel-memory caches across colab exec calls:
@@ -56,12 +56,15 @@ def _shuttle_agent_key(path):
 
 
 def _shuttle_literal_query(query):
-    terms = []
+    words = []
     for word in (query or "").split():
         if not any(ch.isalnum() or ch == "_" for ch in word):
             continue
-        terms.append('"' + word.replace('"', '""') + '"')
-    return " AND ".join(terms)
+        words.append(word.replace('"', '""'))
+    terms = ['"' + w + '"' for w in words]
+    if len(terms) < 2:
+        return "".join(terms)
+    return '"' + " ".join(words) + '" OR (' + " AND ".join(terms) + ")"
 
 
 def _shuttle_close_conn(rel):

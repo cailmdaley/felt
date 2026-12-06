@@ -128,7 +128,7 @@ Messages beginning with `[external_agent_tool_result]` or `[external_agent_tool_
 Search resolves these envelopes before ranking and returns the effective role; existing indexes don't need rebuilding.
 Mentions of these markers inside ordinary prose don't change its role.
 
-Whitespace-separated query terms are literal keywords combined with AND; FTS operators are not evaluated.
+Whitespace-separated query terms are literal keywords combined with AND; FTS operators are not evaluated. Messages holding the terms as one consecutive phrase rank first.
 Punctuation within a term separates adjacent tokens, so `daemon/lib/shuttle/harness_paths.ex` matches that sequence of path fragments rather than scattered words.
 Underscores stay inside tokens, preserving exact identifiers such as `handed_off_at`; searching `handed` alone does not match that identifier.
 Repeat `--session <uuid>` to select several sessions, or use `--fiber`, `--since 30d|YYYY-MM-DD`, `--project <path-prefix>`, and `--harness claude|codex|pi|antigravity` to narrow the results.

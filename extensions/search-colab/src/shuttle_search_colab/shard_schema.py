@@ -131,14 +131,18 @@ def agent_key(path: str) -> str:
 
 
 def literal_query(query: str) -> str:
-    """Quote whitespace-separated terms for FTS5 literal-AND matching."""
-    terms: list[str] = []
+    """Quote whitespace-separated terms for FTS5 literal-AND matching; a
+    multi-term query also matches them as one phrase, which ranks the exact
+    sequence first without changing which messages match."""
+    words = []
     for word in (query or "").split():
         if not any(ch.isalnum() or ch == "_" for ch in word):
             continue
-        escaped = word.replace('"', '""')
-        terms.append(f'"{escaped}"')
-    return " AND ".join(terms)
+        words.append(word.replace('"', '""'))
+    terms = ['"' + w + '"' for w in words]
+    if len(terms) < 2:
+        return "".join(terms)
+    return '"' + " ".join(words) + '" OR (' + " AND ".join(terms) + ")"
 
 
 def file_md5(path: Path) -> str:
