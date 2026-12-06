@@ -62,6 +62,8 @@ import {
   WORK_HALO,
 } from '../map/scale.js'
 import { cityState, collectHosts, hostColor, mergeCompositeSnapshot } from '../map/states.js'
+import { attachCoverShader } from '../map/coverShader.js'
+import { COVER_REGION_TEX_WIDTH, type CoverMapData } from '../map/coverMap.js'
 import {
   SEA_Y,
   buildDelaunayTerrain,
@@ -752,6 +754,10 @@ export class MapPage {
   /** Builds worlds in a worker; one build is under way at a time. */
   private readonly worlds = worldBuilder()
   private worldBuilding = false
+  private compiling = false
+  /** Dummy meshes holding precompiled map shaders while the initial world builds in the worker. */
+  private warmupGroup: THREE.Group | null = null
+  private warmupPromise: Promise<unknown> | null = null
   /** Terrain bundles loaded: continents, areas and links change only with a load. */
   private bundleLoads = 0
   /** The dress stage, rebuilt on every change. */
@@ -1133,6 +1139,7 @@ export class MapPage {
       }
 
       this.assemble()
+      if (!this.atlas) this.warmupShaders()
       if (this.atlas) this.scheduleCompositePoll(true)
     } catch (err) {
       if (this.disposed) return
@@ -1746,6 +1753,162 @@ export class MapPage {
     return new THREE.CanvasTexture(c)
   }
 
+  private makeBeaconMaterial(shape: 'disc' | 'diamond'): THREE.PointsMaterial {
+    this.beaconTextures ??= { disc: this.beaconTexture('disc'), diamond: this.beaconTexture('diamond') }
+    const mat = new THREE.PointsMaterial({
+      size: BEACON.px + 2,
+      sizeAttenuation: false,
+      vertexColors: true,
+      map: this.beaconTextures[shape],
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+    })
+    mat.customProgramCacheKey = () => 'map-beacon-host-v1'
+    mat.onBeforeCompile = shader => {
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nattribute vec4 aHostColor;\nvarying vec4 vHostColor;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvHostColor = aHostColor;')
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nvarying vec4 vHostColor;')
+        .replace(
+          '#include <map_particle_fragment>',
+          `#include <map_particle_fragment>
+if (vHostColor.a > 0.5) {
+  float td = length(gl_PointCoord - vec2(0.79, 0.21));
+  if (td < 0.21) {
+    vec3 tCol = td < 0.145 ? vHostColor.rgb : vec3(0.16, 0.12, 0.09);
+    float ta = 1.0 - smoothstep(0.175, 0.21, td);
+    diffuseColor.rgb = mix(diffuseColor.rgb, tCol, ta);
+    diffuseColor.a = max(diffuseColor.a, ta * opacity * vColor.a);
+  }
+}`,
+        )
+    }
+    return mat
+  }
+
+  /**
+   * Kick off asynchronous compilation of the map's shader programs while the
+   * initial world builds in the worker, so the GPU process links shaders in
+   * parallel with world generation and the first frame draws without stalling.
+   */
+  private warmupShaders(): void {
+    if (this.warmupGroup || !this.renderer || !this.scene || !this.camera || !this.postScene || !this.postCam || !this.geos || !this.textures) return
+    if (typeof this.renderer.compileAsync !== 'function') return
+
+    const group = new THREE.Group()
+    const sea = new THREE.Mesh(
+      new THREE.PlaneGeometry(1, 1),
+      new THREE.MeshStandardMaterial({ color: SCHEMES.day.sea, map: this.textures.sea, roughness: 0.38, metalness: 0.04 }),
+    )
+    sea.receiveShadow = true
+    group.add(sea)
+
+    const terrainGeo = new THREE.BufferGeometry()
+    terrainGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(9), 3))
+    terrainGeo.setAttribute('aFarY', new THREE.BufferAttribute(new Float32Array(3), 1))
+    terrainGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]), 3))
+    terrainGeo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(6), 2))
+    terrainGeo.setAttribute('color', new THREE.BufferAttribute(new Uint8Array(9), 3, true))
+    terrainGeo.setAttribute('aNightColor', new THREE.BufferAttribute(new Uint8Array(9), 3, true))
+    const terrainMat = new THREE.MeshStandardMaterial({
+      color: '#ffffff',
+      vertexColors: true,
+      map: this.terrainDetailTex,
+      roughness: 0.88,
+      metalness: 0.02,
+    })
+    const dummyCover: CoverMapData = {
+      minX: 0,
+      minZ: 0,
+      texelSize: 1,
+      width: 1,
+      height: 1,
+      data: new Uint8Array(4),
+      regionCount: 0,
+      regionRows: 1,
+      regionMeta: new Uint8Array(COVER_REGION_TEX_WIDTH * 4),
+      regionCover: new Uint8Array(COVER_REGION_TEX_WIDTH * 4),
+      regionParents: new Uint8Array(COVER_REGION_TEX_WIDTH * 4),
+      regions: [],
+    }
+    const cover = attachCoverShader(terrainMat, dummyCover)
+    group.userData.onDispose = () => cover.dispose()
+    const terrain = new THREE.Mesh(terrainGeo, terrainMat)
+    terrain.castShadow = true
+    terrain.receiveShadow = true
+    group.add(terrain)
+
+    const shoalGeo = new THREE.BufferGeometry()
+    shoalGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(9), 3))
+    shoalGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(12), 4))
+    group.add(
+      new THREE.Mesh(
+        shoalGeo,
+        new THREE.MeshBasicMaterial({ color: '#ffffff', vertexColors: true, transparent: true, depthWrite: false, side: THREE.FrontSide }),
+      ),
+    )
+
+    const lakeGeo = new THREE.BufferGeometry()
+    lakeGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(9), 3))
+    lakeGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]), 3))
+    lakeGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(9), 3))
+    const lake = new THREE.Mesh(
+      lakeGeo,
+      new THREE.MeshStandardMaterial({ color: '#ffffff', vertexColors: true, roughness: 0.14, metalness: 0.16, transparent: true, opacity: 0.93 }),
+    )
+    lake.receiveShadow = true
+    group.add(lake)
+
+    const river = buildRiverWaterMesh(
+      { positions: new Float32Array(9), uvs: new Float32Array(6), widths: new Float32Array(3), owners: [] },
+      this.textures.river,
+    )
+    group.add(river.mesh)
+
+    group.add(
+      new THREE.Mesh(
+        new THREE.PlaneGeometry(1, 1),
+        new THREE.MeshBasicMaterial({ color: SCHEMES.day.lane, map: this.textures.laneDash, transparent: true, opacity: 0.42, depthWrite: false, side: THREE.DoubleSide }),
+      ),
+    )
+
+    const beaconGeo = new THREE.BufferGeometry()
+    beaconGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(3), 3))
+    beaconGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(4), 4))
+    beaconGeo.setAttribute('aHostColor', new THREE.BufferAttribute(new Float32Array(4), 4))
+    group.add(new THREE.Points(beaconGeo, this.makeBeaconMaterial('disc')))
+
+    const addInst = (kind: GeometryKind, role: string, perInstanceGlow: boolean): void => {
+      let geo = this.geos![kind]
+      if (perInstanceGlow) {
+        geo = geo.clone()
+        geo.setAttribute('aGlow', new THREE.InstancedBufferAttribute(new Float32Array(1), 1))
+      }
+      const m = new THREE.InstancedMesh(geo, this.makeBatchMaterial(kind, role, 0, perInstanceGlow), 1)
+      m.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(3), 3)
+      m.receiveShadow = role !== 'ao'
+      group.add(m)
+    }
+    addInst('ao', 'ao', false)
+    for (const kind of ['box', 'canopy'] as const) {
+      for (const role of ['leaf', 'wall'] as const) {
+        for (const perInstanceGlow of [false, true]) {
+          addInst(kind, role, perInstanceGlow)
+        }
+      }
+    }
+
+    this.warmupGroup = group
+    this.renderer.setRenderTarget(this.pixelRT)
+    const sceneCompile = this.renderer.compileAsync(group, this.camera, this.scene)
+    this.renderer.setRenderTarget(null)
+    const postCompile = this.renderer.compileAsync(this.postScene, this.postCam)
+    this.warmupPromise = Promise.all([sceneCompile, postCompile])
+    this.renderer.getContext?.().flush()
+  }
+
   private buildBeacons(fibers: readonly PlacedCity[]): void {
     this.beacons = []
     this.beaconTextures ??= { disc: this.beaconTexture('disc'), diamond: this.beaconTexture('diamond') }
@@ -1777,36 +1940,7 @@ export class MapPage {
       geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
       geo.setAttribute('color', new THREE.BufferAttribute(col, 4))
       geo.setAttribute('aHostColor', new THREE.BufferAttribute(hostCol, 4))
-      const mat = new THREE.PointsMaterial({
-        size: BEACON.px + 2,
-        sizeAttenuation: false,
-        vertexColors: true,
-        map: this.beaconTextures[shape],
-        transparent: true,
-        depthTest: false,
-        depthWrite: false,
-      })
-      mat.customProgramCacheKey = () => 'map-beacon-host-v1'
-      mat.onBeforeCompile = shader => {
-        shader.vertexShader = shader.vertexShader
-          .replace('#include <common>', '#include <common>\nattribute vec4 aHostColor;\nvarying vec4 vHostColor;')
-          .replace('#include <begin_vertex>', '#include <begin_vertex>\nvHostColor = aHostColor;')
-        shader.fragmentShader = shader.fragmentShader
-          .replace('#include <common>', '#include <common>\nvarying vec4 vHostColor;')
-          .replace(
-            '#include <map_particle_fragment>',
-            `#include <map_particle_fragment>
-if (vHostColor.a > 0.5) {
-  float td = length(gl_PointCoord - vec2(0.79, 0.21));
-  if (td < 0.21) {
-    vec3 tCol = td < 0.145 ? vHostColor.rgb : vec3(0.16, 0.12, 0.09);
-    float ta = 1.0 - smoothstep(0.175, 0.21, td);
-    diffuseColor.rgb = mix(diffuseColor.rgb, tCol, ta);
-    diffuseColor.a = max(diffuseColor.a, ta * opacity * vColor.a);
-  }
-}`,
-          )
-      }
+      const mat = this.makeBeaconMaterial(shape)
       const points = new THREE.Points(geo, mat)
       points.renderOrder = 20
       points.frustumCulled = false
@@ -1917,6 +2051,11 @@ if (vHostColor.a > 0.5) {
   private disposeSceneRoot(): void {
     this.retire(this.worldRoot)
     this.retire(this.dressRoot)
+    if (this.warmupGroup) {
+      this.retired.push(this.warmupGroup)
+      this.warmupGroup = null
+      this.warmupPromise = null
+    }
     this.freeRetired()
     this.worldRoot = null
     this.dressRoot = null
@@ -2069,8 +2208,8 @@ if (vHostColor.a > 0.5) {
           this.worldKey = key
           this.restate()
           this.dress(true)
-          this.invalidate()
-          if (first) this.showWorld()
+          if (first) void this.showWorld()
+          else this.invalidate()
         },
         (err: unknown) => {
           this.worldBuilding = false
@@ -2090,15 +2229,42 @@ if (vHostColor.a > 0.5) {
       )
   }
 
-  /** Brings the first world on screen: the view, the frame loop and the polls. */
-  private showWorld(): void {
+  /** Brings the first world on screen: finishes async shader compilation, then starts the frame loop and polls. */
+  private async showWorld(): Promise<void> {
+    this.compiling = true
+    this.stopLoop()
+    try {
+      this.bindCanvas()
+      this.onResize()
+      if (!this.restoreView()) this.setView(this.worldView() ?? this.view)
+      this.syncLOD()
+      if (this.warmupPromise) {
+        await this.warmupPromise
+        this.warmupPromise = null
+        if (this.disposed) return
+      }
+      if (typeof this.renderer?.compileAsync === 'function' && this.scene && this.camera && this.postScene && this.postCam) {
+        this.renderer.setRenderTarget(this.pixelRT)
+        const sceneCompile = this.renderer.compileAsync(this.scene, this.camera)
+        this.renderer.setRenderTarget(null)
+        const postCompile = this.renderer.compileAsync(this.postScene, this.postCam)
+        this.renderer.getContext?.().flush()
+        await Promise.all([sceneCompile, postCompile])
+        if (this.disposed) return
+        for (const p of this.renderer.info?.programs ?? []) {
+          p.getUniforms()
+          p.getAttributes()
+        }
+      }
+    } finally {
+      this.compiling = false
+    }
+    if (this.warmupGroup) {
+      this.retired.push(this.warmupGroup)
+      this.warmupGroup = null
+    }
     this.loadingEl.hidden = true
-    this.bindCanvas()
-    this.onResize()
-    if (!this.restoreView()) this.setView(this.worldView() ?? this.view)
-    this.syncLOD()
-
-    this.startLoop()
+    this.invalidate()
     this.scheduleCompositePoll(true)
     clearInterval(this.autoLightTimer)
     this.autoLightTimer = window.setInterval(() => {
@@ -4914,7 +5080,7 @@ if (vHostColor.a > 0.5) {
 
   /** Runs frames while there is something to draw; with nothing, the loop sleeps until `invalidate`. */
   private startLoop(): void {
-    if (this.rafId !== null || this.disposed || !this.renderer || document.visibilityState !== 'visible') return
+    if (this.compiling || this.rafId !== null || this.disposed || !this.renderer || document.visibilityState !== 'visible') return
     this.lastFrameMs = 0
     const tick = (now: number): void => {
       if (this.disposed || document.visibilityState !== 'visible' || !this.frame(now)) {
@@ -4933,7 +5099,7 @@ if (vHostColor.a > 0.5) {
    * whether frames are still wanted.
    */
   private frame(now: number): boolean {
-    if (!this.renderer || !this.scene || !this.camera || !this.pixelRT || !this.postScene || !this.postCam || !this.sun || !this.textures) {
+    if (this.compiling || !this.renderer || !this.scene || !this.camera || !this.pixelRT || !this.postScene || !this.postCam || !this.sun || !this.textures) {
       return false
     }
     this.dispatch({ type: 'tick', t: now })

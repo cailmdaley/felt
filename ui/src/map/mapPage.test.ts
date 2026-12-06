@@ -357,4 +357,51 @@ describe('MapPage render loop', () => {
     expect(setSelectedHex).toHaveBeenLastCalledWith(null)
     expect(setLineage).toHaveBeenLastCalledWith([])
   })
+
+  it('compiles scene against pixelRT and postScene against null via compileAsync before starting the first frame', async () => {
+    const { page, render, flushRaf, hasPendingRaf } = mountPageWithMockRenderer()
+    pages.push(page)
+    const p = page as unknown as Record<string, unknown>
+
+    let resolveScene!: () => void
+    let resolvePost!: () => void
+    let activeTarget: unknown = null
+    const compileTargets: Array<{ target: unknown; scene: unknown }> = []
+    const getUniforms = vi.fn()
+    const getAttributes = vi.fn()
+    const renderer = p.renderer as Record<string, unknown>
+    renderer.setRenderTarget = vi.fn((rt: unknown) => {
+      activeTarget = rt
+    })
+    renderer.compileAsync = vi.fn((sc: unknown) => {
+      compileTargets.push({ target: activeTarget, scene: sc })
+      return new Promise<void>(r => {
+        if (sc === p.scene) resolveScene = r
+        else resolvePost = r
+      })
+    })
+    renderer.info = { programs: [{ getUniforms, getAttributes }] }
+    renderer.getContext = () => ({ flush: vi.fn() })
+    p.scheduleCompositePoll = vi.fn()
+
+    const showPromise = (p.showWorld as () => Promise<void>).call(page)
+    // While compiling, frames are held back even if invalidated.
+    ;(p.invalidate as () => void).call(page)
+    expect(hasPendingRaf()).toBe(false)
+    expect(compileTargets).toStrictEqual([
+      { target: p.pixelRT, scene: p.scene },
+      { target: null, scene: p.postScene },
+    ])
+    expect(render).not.toHaveBeenCalled()
+
+    resolveScene()
+    resolvePost()
+    await showPromise
+
+    expect(getUniforms).toHaveBeenCalledTimes(1)
+    expect(getAttributes).toHaveBeenCalledTimes(1)
+    expect(hasPendingRaf()).toBe(true)
+    flushRaf(100)
+    expect(render).toHaveBeenCalled()
+  })
 })
