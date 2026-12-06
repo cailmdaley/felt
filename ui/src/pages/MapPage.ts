@@ -2206,7 +2206,7 @@ if (vHostColor.a > 0.5) {
           this.buildWorld(data)
           this.worldKey = key
           this.restate()
-          this.dress(true)
+          this.dress(true, !first)
           if (first) void this.showWorld()
           else this.invalidate()
         },
@@ -2233,9 +2233,7 @@ if (vHostColor.a > 0.5) {
     this.compiling = true
     this.stopLoop()
     try {
-      this.bindCanvas()
       this.onResize()
-      if (!this.restoreView()) this.setView(this.worldView() ?? this.view)
       this.syncLOD()
       if (this.warmupPromise) {
         await this.warmupPromise
@@ -2263,6 +2261,11 @@ if (vHostColor.a > 0.5) {
       this.warmupGroup = null
     }
     this.loadingEl.hidden = true
+    this.bindCanvas()
+    this.onResize()
+    this.createLabels()
+    if (!this.restoreView()) this.setView(this.worldView() ?? this.view)
+    this.syncLOD()
     this.invalidate()
     this.scheduleCompositePoll(true)
     clearInterval(this.autoLightTimer)
@@ -2416,7 +2419,7 @@ if (vHostColor.a > 0.5) {
   }
 
   /** Buildings, their signals, open threads' roads, beacons and labels: what threads' states draw, on the standing world. */
-  private dress(worldRebuilt: boolean): void {
+  private dress(worldRebuilt: boolean, attachLabels = true): void {
     const atlas = this.atlas!
     this.retire(this.dressRoot)
     this.dressRoot = this.stage()
@@ -2466,7 +2469,7 @@ if (vHostColor.a > 0.5) {
     this.dressAnimated = this.instantiateAnimated(this.dressRoot, smokeItems)
 
     this.syncLOD()
-    this.createLabels()
+    if (attachLabels) this.createLabels()
     this.applyColors(worldRebuilt)
     if (this.pinned) {
       this.refreshPinnedSelection(worldRebuilt)
@@ -4229,6 +4232,7 @@ if (vHostColor.a > 0.5) {
       const placed = this.plainFiberById.get(target.id)
       if (placed) {
         this.select(placed, how === 'search' ? 'search' : 'ensure')
+        if (this.surface.narrow) this.surface.setDetent('full')
         return
       }
       this.openNote(target, how)

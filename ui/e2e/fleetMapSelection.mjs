@@ -16,11 +16,13 @@ const sleep = ms => new Promise(done => setTimeout(done, ms))
 async function settled(page) {
   let last = ''
   for (let still = 0, i = 0; i < 80; i++) {
-    const now = await page.evaluate(() => document.querySelector('.pg-map')?.dataset.view)
+    const now = await page.evaluate(
+      () => new Promise(r => requestAnimationFrame(() => r(document.querySelector('.pg-map')?.dataset.view))),
+    )
     still = now && now === last ? still + 1 : 0
     last = now
     if (still >= 3) return
-    await sleep(200)
+    await sleep(120)
   }
   throw new Error('the camera never came to rest')
 }
