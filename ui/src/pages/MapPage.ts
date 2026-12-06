@@ -3,29 +3,7 @@ import { localHour } from '../sdk/civilDay.js'
 import { daemonErrorMessage, daemonFetch, getDaemonJson, isDaemonBooting, postDaemonJson, responseError } from '../board/daemonApi.js'
 import { KeymapHelp } from '../board/KeymapHelp.js'
 import { ARCHIVE_FEED, LIVE_FEED } from '../board/archive.js'
-import {
-  buildCitadel,
-  buildCottage,
-  buildDiscardedRuin,
-  buildForge,
-  buildHostPennant,
-  buildLighthouse,
-  buildObservatory,
-  buildReviewPavilion,
-  buildSummitTemple,
-  buildTemperedVillage,
-  buildFooting,
-  buildTree,
-  buildingForm,
-  dryWithin,
-  MIN_TREE_Y,
-  footingReach,
-  groundUnder,
-  plainFiberForm,
-  site,
-  siteBuilding,
-  type BuildingSite,
-} from '../map/assets.js'
+import { buildingForm, plainFiberForm } from '../map/assets.js'
 import {
   DIRECTIONS,
   RADIUS,
@@ -83,7 +61,6 @@ import {
   SHADOW_EXTENT_MIN,
   WORK_HALO,
 } from '../map/scale.js'
-import { countryFamily } from '../map/country.js'
 import { cityState, collectHosts, hostColor, mergeCompositeSnapshot } from '../map/states.js'
 import {
   SEA_Y,
@@ -94,7 +71,6 @@ import {
   type RiverWaterResult,
 } from '../map/terrainMesh.js'
 import type {
-  AreaInput,
   AssetContext,
   AtlasLayout,
   Axial,
@@ -163,7 +139,7 @@ import {
 } from '../map/lod.js'
 import { buildSignalBatches, type SignalBatches } from '../map/signals.js'
 import { Batcher } from '../map/batches.js'
-import { observatoryAt, type RoadStamp, type WorldData } from '../map/world.js'
+import { dressWorld, type RoadStamp, type WorldData } from '../map/world.js'
 import { worldBuilder } from '../map/worldClient.js'
 import { openFiber } from './openFiber.js'
 import { fiberHref, type PageRoute } from './route.js'
@@ -713,7 +689,6 @@ export class MapPage {
 
   private bundle: TerrainBundle | null = null
   private atlas: AtlasLayout | null = null
-  private areaMap = new Map<string, AreaInput>()
   private contMap = new Map<string, PlacedContinent>()
   private tileMap = new Map<string, FineTile>()
   private regionById = new Map<string, PlacedRegion>()
@@ -1149,7 +1124,6 @@ export class MapPage {
         areaLinks: Array.isArray(data.areaLinks) ? data.areaLinks : [],
         domainLinks: Array.isArray(data.domainLinks) ? data.domainLinks : [],
       }
-      this.areaMap = new Map(this.bundle.areas.map(a => [a.id, a]))
       this.bundleLoads++
 
       if (!this.initThree()) {
@@ -1899,51 +1873,6 @@ if (vHostColor.a > 0.5) {
     }
   }
 
-  /** A thread's building on its site, with its observatory and garden tree. */
-  private buildCityStructure(n: PlacedCity, { form, chalet, half, ctx, base, low, elevation }: BuildingSite): void {
-    const { x, z } = n
-    const seed = hash(n.id)
-    const areaObj = this.areaMap.get(n.area)
-    n.shared = Boolean(this.contMap.get(n.continent)?.shared || areaObj?.shared)
-    const family = areaObj && n.area !== n.continent ? countryFamily(areaObj.uid || areaObj.id) : null
-    const y = base
-    n.elevation = elevation
-    const settled = form === 'ruin' || form === 'village'
-    const tier: RenderTier = settled ? 'l12' : n.state === 'ask' || n.state === 'working' || n.isOrchestrator ? 'all' : 'l12'
-    buildFooting(ctx, n, x, base, low, z, half, tier, family)
-    this.signals.push({ type: 'lens-ring', n, x, y: elevation + 0.1 * PROP, z, scale: PROP, pavilion: form === 'pavilion' })
-
-    if (form === 'ruin') return buildDiscardedRuin(ctx, n, x, y, z, tier)
-    if (form === 'village') return buildTemperedVillage(ctx, n, x, y, z, this.rawHeightAt(n), tier)
-    if (form === 'temple') {
-      buildSummitTemple(ctx, n, x, y, z, tier)
-      buildHostPennant(ctx, n, x + 0.34, y + 0.92, z - 0.14)
-      if (n.state === 'ask') this.halo(n, x, y, z, true)
-      else if (n.state === 'working') this.halo(n, x, y, z, false)
-    } else if (form === 'lighthouse') buildLighthouse(ctx, n, x, y, z, tier)
-    else if (form === 'pavilion') buildReviewPavilion(ctx, n, x, y, z, seed, tier)
-    else if (form === 'citadel') buildCitadel(ctx, n, x, y, z, tier)
-    else if (form === 'forge') buildForge(ctx, n, x, y, z, tier)
-    else buildCottage(ctx, n, x, y, z, tier, chalet)
-    if (n.hasTapestry) {
-      const o = observatoryAt(n)
-      const at = site(ctx.ground, o.x, ctx.ground.sampleHeight(o.x, o.z), o.z, PROP)
-      const reach = footingReach(PROP, FOOTPRINT.observatory)
-      if (dryWithin(at, o.x, o.z, reach * Math.SQRT2)) {
-        const g = groundUnder(at, o.x, o.z, FOOTPRINT.observatory, reach)
-        buildFooting(at, n, o.x, g.base, g.low, o.z, FOOTPRINT.observatory, tier, family)
-        buildObservatory(at, n, o.x, g.base, o.z, seed, tier)
-      }
-    }
-    const tx = x + 0.4 + half
-    const tz = z - 0.54
-    const at = ctx.toGround(tx, tz)
-    if (!ctx.isInWater(tx, tz) && ctx.sampleSlope(tx, tz) <= 0.62 && ctx.ground.sampleHeight(at.x, at.z) > MIN_TREE_Y) {
-      const sp = seed > 0.62 ? 'cypress' : seed > 0.32 ? 'oak' : 'pine'
-      buildTree(ctx, tx, ctx.sampleHeight(tx, tz), tz, 0.62 + seed * 0.22, n, sp, 'leaf', 'r_in', seed * Math.PI * 2)
-    }
-  }
-
   /**
    * Takes a stage's group out of the scene, to be freed after the next frame
    * has drawn its successor, so shader programs its materials share with the
@@ -2335,20 +2264,14 @@ if (vHostColor.a > 0.5) {
     )
     this.syncHosts()
 
-    const fiberById = new Map(atlas.fibers.map(n => [n.id, n]))
-    const poured = new Set<string>()
-    for (const r of this.roads) {
-      if (fiberById.get(r.to)?.state === 'closed') continue
-      this.batcher.pour(r.body)
-      for (const [k, b] of r.bridges) {
-        if (poured.has(k)) continue
-        poured.add(k)
-        this.batcher.pour(b.stamp)
-      }
-    }
-
-    const assetCtx = this.getAssetCtx()
-    for (const n of atlas.fibers) this.buildCityStructure(n, siteBuilding(assetCtx, n))
+    dressWorld({
+      atlas,
+      roads: this.roads,
+      batcher: this.batcher,
+      assetCtx: this.getAssetCtx(),
+      contMap: this.contMap,
+      rawHeightAt: p => this.rawHeightAt(p),
+    })
 
     this.roofs = new Map()
     for (const batch of this.batcher.batches.values()) {
@@ -2714,7 +2637,7 @@ if (vHostColor.a > 0.5) {
       const b = m.userData.batch as BatchGroup
       const items = b.items
       for (let i = 0; i < items.length; i++) {
-        colorOf(b.role, b.custom, items[i])
+        colorOf(b.role, items[i].custom ?? b.custom, items[i])
         m.setColorAt(i, this.tmpCol)
       }
       if (m.instanceColor) m.instanceColor.needsUpdate = true

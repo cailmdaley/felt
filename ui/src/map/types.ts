@@ -640,6 +640,7 @@ export interface BatchItem {
   biome: BiomeId | null
   rotation: number
   slope?: number
+  custom?: string | null
   index?: number
   mesh?: THREE.InstancedMesh
 }

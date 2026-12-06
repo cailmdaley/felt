@@ -1,31 +1,10 @@
 import * as THREE from 'three'
 import { describe, expect, it } from 'vitest'
 import { loomFixture } from '../../scripts/map-fixture-gen.js'
-import {
-  buildCitadel,
-  buildCottage,
-  buildDiscardedRuin,
-  buildFooting,
-  buildForge,
-  buildHostPennant,
-  buildLighthouse,
-  buildObservatory,
-  buildReviewPavilion,
-  buildSummitTemple,
-  buildTemperedVillage,
-  buildTree,
-  dryWithin,
-  footingReach,
-  groundUnder,
-  MIN_TREE_Y,
-  site,
-  siteBuilding,
-} from './assets.js'
 import { Batcher } from './batches.js'
 import { TIER0, TIER2, groundOf, groundToScreen } from './camera.js'
-import { countryFamily } from './country.js'
 import { DEFAULT_TERRAIN_PARAMS, SEA_Y, makeTerrainSampler } from './geomorphology.js'
-import { biomeOf, hash, key } from './layout.js'
+import { biomeOf, key } from './layout.js'
 import {
   FLAT_ROLES,
   INSTANCE_CHUNK,
@@ -45,7 +24,7 @@ import {
   viewGroundBounds,
   type InstancePartBuffer,
 } from './lod.js'
-import { ASK_HALO, FOOTPRINT, PROP, WORK_HALO, beaconAlpha } from './scale.js'
+import { ASK_HALO, PROP, WORK_HALO, beaconAlpha } from './scale.js'
 import { buildSignalBatches } from './signals.js'
 import {
   FAR_TERRAIN_MAX_ERR,
@@ -55,7 +34,7 @@ import {
   riverZoomFactor,
 } from './terrainMesh.js'
 import type { AssetContext, BatchGroup, BatchItem, GeometryKind, RenderTier, SignalEntry } from './types.js'
-import { computeWorld, observatoryAt } from './world.js'
+import { computeWorld, dressWorld } from './world.js'
 
 function geoTriCounts(): Record<GeometryKind, number> {
   const count = (g: THREE.BufferGeometry): number => {
@@ -453,27 +432,14 @@ describe('Fleet Map phone budget on the synthetic loom fixture', { timeout: 120_
     mat.dispose()
   })
 
-  it('stays under the §8 phone budget (< 300k triangles per pass, < 50 draw calls per pass) across W, C, R, and S including signals, beacons, water, and shadow pass', () => {
+  it('stays under the §8 phone budget (< 300k triangles per pass, < 50 draw calls per pass) across W, C, R, D, and S including signals, beacons, water, citers arc, and shadow pass', () => {
     const tris = geoTriCounts()
     const atlas = world.atlas
     const contMap = new Map(atlas.continents.map(c => [c.id, c]))
-    const areaMap = new Map(atlas.continents.flatMap(c => c.areas.map(a => [a.id, a] as const)))
     const tileMap = new Map(atlas.tiles.map(t => [key(t), t]))
     const sampler = makeTerrainSampler(world.patches, world.rivers, tileMap)
 
-    // Replicate MapPage.dress() batch and signal emission for Shuttle threads and open roads.
     const dressBatcher = new Batcher(id => biomeOf(id, contMap))
-    const fiberById = new Map(atlas.fibers.map(n => [n.id, n]))
-    const poured = new Set<string>()
-    for (const r of world.roads) {
-      if (fiberById.get(r.to)?.state === 'closed') continue
-      dressBatcher.pour(r.body)
-      for (const [k, b] of r.bridges) {
-        if (poured.has(k)) continue
-        poured.add(k)
-        dressBatcher.pour(b.stamp)
-      }
-    }
     const smokeItems = new Set<BatchItem>()
     const signals: SignalEntry[] = []
     const assetCtx: AssetContext = {
@@ -507,48 +473,14 @@ describe('Fleet Map phone budget on the synthetic loom fixture', { timeout: 120_
       isInWater: (x, z) => sampler.isInWater(x, z),
       isNearMountain: () => false,
     }
-    for (const n of atlas.fibers) {
-      const { form, chalet, half, ctx, base, low, elevation } = siteBuilding(assetCtx, n)
-      const { x, z } = n
-      const seed = hash(n.id)
-      const areaObj = areaMap.get(n.area)
-      const family = areaObj && n.area !== n.continent ? countryFamily(areaObj.uid || areaObj.id) : null
-      const settled = form === 'ruin' || form === 'village'
-      const tier: RenderTier = settled ? 'l12' : n.state === 'ask' || n.state === 'working' || n.isOrchestrator ? 'all' : 'l12'
-      buildFooting(ctx, n, x, base, low, z, half, tier, family)
-      signals.push({ type: 'lens-ring', n, x, y: elevation + 0.1 * PROP, z, scale: PROP, pavilion: form === 'pavilion' })
-      if (form === 'ruin') buildDiscardedRuin(ctx, n, x, base, z, tier)
-      else if (form === 'village') buildTemperedVillage(ctx, n, x, base, z, tileMap.get(key(n))?.height ?? 0.5, tier)
-      else {
-        if (form === 'temple') {
-          buildSummitTemple(ctx, n, x, base, z, tier)
-          buildHostPennant(ctx, n, x + 0.34, base + 0.92, z - 0.14)
-          if (n.state === 'ask') assetCtx.halo(n, x, base, z, true)
-          else if (n.state === 'working') assetCtx.halo(n, x, base, z, false)
-        } else if (form === 'lighthouse') buildLighthouse(ctx, n, x, base, z, tier)
-        else if (form === 'pavilion') buildReviewPavilion(ctx, n, x, base, z, seed, tier)
-        else if (form === 'citadel') buildCitadel(ctx, n, x, base, z, tier)
-        else if (form === 'forge') buildForge(ctx, n, x, base, z, tier)
-        else buildCottage(ctx, n, x, base, z, tier, chalet)
-        if (n.hasTapestry) {
-          const o = observatoryAt(n)
-          const at = site(ctx.ground, o.x, ctx.ground.sampleHeight(o.x, o.z), o.z, PROP)
-          const reach = footingReach(PROP, FOOTPRINT.observatory)
-          if (dryWithin(at, o.x, o.z, reach * Math.SQRT2)) {
-            const g = groundUnder(at, o.x, o.z, FOOTPRINT.observatory, reach)
-            buildFooting(at, n, o.x, g.base, g.low, o.z, FOOTPRINT.observatory, tier, family)
-            buildObservatory(at, n, o.x, g.base, o.z, seed, tier)
-          }
-        }
-        const tx = x + 0.4 + half
-        const tz = z - 0.54
-        const at = ctx.toGround(tx, tz)
-        if (!ctx.isInWater(tx, tz) && ctx.sampleSlope(tx, tz) <= 0.62 && ctx.ground.sampleHeight(at.x, at.z) > MIN_TREE_Y) {
-          const sp = seed > 0.62 ? 'cypress' : seed > 0.32 ? 'oak' : 'pine'
-          buildTree(ctx, tx, ctx.sampleHeight(tx, tz), tz, 0.62 + seed * 0.22, n, sp, 'leaf', 'r_in', seed * Math.PI * 2)
-        }
-      }
-    }
+    dressWorld({
+      atlas,
+      roads: world.roads,
+      batcher: dressBatcher,
+      assetCtx,
+      contMap,
+      rawHeightAt: p => tileMap.get(key(p))?.height ?? 0.5,
+    })
 
     // Verify lighthouse signals (ring, lantern-glow, beam, ask-ring, halo) were actually collected and batched.
     const signalBatches = buildSignalBatches(signals, {}, null)
@@ -597,6 +529,8 @@ describe('Fleet Map phone budget on the synthetic loom fixture', { timeout: 120_
       { name: 'C', cx: mainCont.x, cz: mainCont.z, upp: 0.09 },
       { name: 'R-far', cx: mainCont.x, cz: mainCont.z, upp: REGION_UPP },
       { name: 'R', cx: mainCont.x, cz: mainCont.z, upp: 0.04 },
+      { name: 'D-far', cx: mainCont.x, cz: mainCont.z, upp: TIER2 },
+      { name: 'D', cx: mainCont.x, cz: mainCont.z, upp: 0.02 },
       { name: 'S', cx: mainCont.x, cz: mainCont.z, upp: 0.01 },
     ]
 
@@ -675,6 +609,7 @@ describe('Fleet Map phone budget on the synthetic loom fixture', { timeout: 120_
       const beaconDraws =
         (beaconAlpha(v.upp) > 0.01 ? (hasWorkingBeacon ? 1 : 0) + (hasAttentionBeacon ? 1 : 0) : 0) +
         (v.upp <= TIER0 && hasTempleFires ? 1 : 0)
+      const citersArcDraws = v.upp <= REGION_UPP ? 1 : 0
       const staticDraws =
         1 + // sea plane
         (tTris > 0 ? 1 : 0) +
@@ -682,7 +617,8 @@ describe('Fleet Map phone budget on the synthetic loom fixture', { timeout: 120_
         (lakeTris > 0 ? 1 : 0) +
         (riverTris > 0 ? 1 : 0) +
         (laneTris > 0 ? 1 : 0) +
-        beaconDraws
+        beaconDraws +
+        citersArcDraws
       const mainDraws = staticDraws + instDraws + signalDraws
       const mainTris = 2 + tTris + sTris + lakeTris + riverTris + laneTris + instTris + signalTris
       const shadowDraws = shadowsOn ? (tTris > 0 ? 1 : 0) + shadowInstDraws : 0

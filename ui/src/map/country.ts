@@ -182,6 +182,25 @@ export function resolveRegionCovers(regions: readonly PlacedRegion[]): Map<strin
   const byId = new Map<string, PlacedRegion>()
   for (const r of regions) byId.set(r.id, r)
 
+  const uidMemo = new Map<string, string>()
+  const effectiveUid = (target: PlacedRegion): string => {
+    const cached = uidMemo.get(target.id)
+    if (cached !== undefined) return cached
+    let res = target.uid
+    if (!res) {
+      let best = ''
+      for (let i = 0; i < regions.length; i++) {
+        const cand = regions[i]
+        if (cand !== target && cand.uid && target.pre <= cand.pre && cand.pre <= target.post) {
+          if (!best || cand.uid < best) best = cand.uid
+        }
+      }
+      res = best || target.id
+    }
+    uidMemo.set(target.id, res)
+    return res
+  }
+
   const out = new Map<string, RegionCoverSpec>()
   for (const r of regions) {
     let cur: PlacedRegion | undefined = r
@@ -192,18 +211,20 @@ export function resolveRegionCovers(regions: readonly PlacedRegion[]): Map<strin
       if (cur.depth === 1 && !country) country = cur
       cur = cur.parentId ? byId.get(cur.parentId) : undefined
     }
-    const family = country ? countryFamily(country.uid || country.id) : null
+    const countryKey = country ? effectiveUid(country) : ''
+    const countyKey = county ? effectiveUid(county) : ''
+    const family = country ? countryFamily(countryKey) : null
     const familyCode = family ? FAMILY_INDEX[family] : 0
     const ruggedness = familyRuggedness(family)
     // Depth-1 countries get a deterministic orientation/scale from their own uid (with 0 hue shift);
     // depth-2 counties (and their descendants) override with the county's variant including ±6° hue shift.
     const variant: CountyVariant = county
-      ? countyVariant(county.uid || county.id)
+      ? countyVariant(countyKey)
       : country
         ? {
-            fieldOrient: hashUid(`orient:${country.uid || country.id}`) * Math.PI,
-            fieldSize: 0.85 + hashUid(`fsize:${country.uid || country.id}`) * 0.3,
-            canopyDensity: 0.85 + hashUid(`canopy:${country.uid || country.id}`) * 0.3,
+            fieldOrient: hashUid(`orient:${countryKey}`) * Math.PI,
+            fieldSize: 0.85 + hashUid(`fsize:${countryKey}`) * 0.3,
+            canopyDensity: 0.85 + hashUid(`canopy:${countryKey}`) * 0.3,
             hueShift: 0,
           }
         : DEFAULT_COUNTY_VARIANT

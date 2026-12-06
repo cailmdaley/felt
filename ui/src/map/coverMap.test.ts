@@ -7,6 +7,7 @@ import { COUNTRY_TINTS, countryTints } from './country.js'
 import {
   COVER_MAX_BORDER_DIST,
   COVER_MAX_DIM,
+  COVER_MAX_HUE_SHIFT,
   COVER_TEXEL_SIZE,
   assembleCoverMap,
   buildLandmassCover,
@@ -333,16 +334,20 @@ describe('coverMap and coverShader', () => {
       if (r.depth === 1) {
         expect(cPre).toBe(r.pre)
         expect(kPre).toBe(r.pre)
-        // Verify HSL tint encoding matches COUNTRY_TINTS.
+        // Depth-1 countries encode zero county hue shift (exact byte 128) and country dS/dL in G/B.
         const tIdx = tints.get(r.id) ?? 0
         const expectedTint = COUNTRY_TINTS[tIdx]
         const mOff = r.pre * 4
-        const dH = ((cover.regionMeta[mOff] / 255) * 2 - 1) * 0.25
+        expect(cover.regionMeta[mOff]).toBe(128)
         const dS = (cover.regionMeta[mOff + 1] / 255) * 2 - 1
         const dL = (cover.regionMeta[mOff + 2] / 255) * 2 - 1
-        expect(Math.abs(dH - expectedTint[0])).toBeLessThan(0.005)
         expect(Math.abs(dS - expectedTint[1])).toBeLessThan(0.01)
         expect(Math.abs(dL - expectedTint[2])).toBeLessThan(0.01)
+      } else if (r.depth >= 2) {
+        // Counties and deeper descendants carry only the county's ±6° hue shift (no leftover family hue rotation).
+        const mOff = r.pre * 4
+        const dH = ((cover.regionMeta[mOff] - 128) / 127) * COVER_MAX_HUE_SHIFT
+        expect(Math.abs(dH)).toBeLessThanOrEqual(COVER_MAX_HUE_SHIFT + 1e-6)
       }
     }
   })
@@ -393,14 +398,18 @@ describe('coverMap and coverShader', () => {
     ctrl.setSelectedHex(null)
     expect((shader.uniforms.uSelectedHex.value as THREE.Vector3).z).toBe(0)
 
-    // Verify cover pattern shader stays within the <= 6 tiling-noise sample budget and patches wetness in place.
-    const noiseSamples = (shader.fragmentShader.match(/texture2D\(uCoverNoise\b/g) ?? []).length
-    expect(noiseSamples).toBeGreaterThanOrEqual(1)
-    expect(noiseSamples).toBeLessThanOrEqual(6)
+    // Verify cover pattern shader stays within the <= 6 tiling-noise sample budget using explicit textureGrad
+    // with gradients computed outside the region branch, and exposes wetness per world build in uRegionCover.
+    const gradSamples = (shader.fragmentShader.match(/textureGrad\(uCoverNoise\b/g) ?? []).length
+    expect(gradSamples).toBeGreaterThanOrEqual(1)
+    expect(gradSamples).toBeLessThanOrEqual(6)
+    expect(shader.fragmentShader).not.toContain('texture2D(uCoverNoise')
+    expect(shader.fragmentShader.indexOf('vec2 coverWpDx = dFdx(coverWp)')).toBeLessThan(
+      shader.fragmentShader.indexOf('if (coverInBounds)'),
+    )
     const coverBytes = (shader.uniforms.uRegionCover.value as THREE.DataTexture).image.data as Uint8Array
     expect(coverBytes[sample.pre * 4] & 7).toBe(sample.familyCode)
-    ctrl.setWetness(new Map([[sample.id, 0.12]]))
-    expect(coverBytes[sample.pre * 4 + 1]).toBe(Math.round(0.12 * 255))
+    expect(coverBytes[sample.pre * 4 + 1]).toBe(Math.round(sample.wetness * 255))
 
     ctrl.dispose()
     mat.dispose()

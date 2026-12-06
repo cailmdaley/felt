@@ -289,7 +289,7 @@ export function planMergedBatches(
         if (gb.minZ < ch.minZ) ch.minZ = gb.minZ
         if (gb.maxZ > ch.maxZ) ch.maxZ = gb.maxZ
       }
-      ch.items.push({ item, role: batch.role, glow: batch.glow, custom: batch.custom })
+      ch.items.push({ item, role: batch.role, glow: batch.glow, custom: item.custom ?? batch.custom })
     }
   }
 

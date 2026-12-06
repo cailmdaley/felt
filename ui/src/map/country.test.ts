@@ -229,6 +229,56 @@ describe('country tints', () => {
     expect(Math.abs(countyVariant(countyUid).hueShift)).toBeLessThanOrEqual(6 / 360 + 1e-9)
   })
 
+  it('derives family, county variant, and ruggedness for uid-less directories from the eldest descendant fiber uid', () => {
+    const eldestCountryFiberUid = '01ARZ3NDEKTSV4RRFFQ69G5E01'
+    const youngerCountryFiberUid = '01ARZ3NDEKTSV4RRFFQ69G5E99'
+    const eldestCountyFiberUid = '01ARZ3NDEKTSV4RRFFQ69G5K10'
+    const mkBundle = (countrySeg: string, countySeg: string): TerrainBundle => ({
+      continents: [{ id: 'c', name: 'C', kind: 'project', total: 30, cities: 0 }],
+      areas: [{ id: `c/${countrySeg}`, name: countrySeg, continent: 'c', mass: 20, cities: 0 }],
+      areaLinks: [],
+      domainLinks: [],
+      cities: [],
+      tree: [
+        [-1, 'c', 'C', '', 0, '', 8, 0, 0, 0],
+        // Empty-uid country directory containing an empty-uid county directory and fibers of different ages.
+        [0, countrySeg, countrySeg, '', 0, '', 8, 0, 0, 0],
+        [1, 'younger', 'Younger', youngerCountryFiberUid, 0, 'open', 1, 0.4, 20050, 0],
+        [1, 'eldest', 'Eldest', eldestCountryFiberUid, 0, 'open', 1, 0.6, 20001, 0],
+        [1, countySeg, countySeg, '', 0, '', 8, 0, 0, 0],
+        [4, 'leaf-b', 'Leaf B', '01ARZ3NDEKTSV4RRFFQ69G5K20', 0, 'open', 1, 0.5, 20030, 0],
+        [4, 'leaf-a', 'Leaf A', eldestCountyFiberUid, 0, 'open', 1, 0.5, 20010, 0],
+        [4, 'leaf-c', 'Leaf C', '01ARZ3NDEKTSV4RRFFQ69G5K21', 0, 'open', 1, 0.5, 20035, 0],
+        [4, 'leaf-d', 'Leaf D', '01ARZ3NDEKTSV4RRFFQ69G5K22', 0, 'open', 1, 0.5, 20036, 0],
+        [4, 'leaf-e', 'Leaf E', '01ARZ3NDEKTSV4RRFFQ69G5K23', 0, 'open', 1, 0.5, 20037, 0],
+        [4, 'leaf-f', 'Leaf F', '01ARZ3NDEKTSV4RRFFQ69G5K24', 0, 'open', 1, 0.5, 20038, 0],
+        [4, 'leaf-g', 'Leaf G', '01ARZ3NDEKTSV4RRFFQ69G5K25', 0, 'open', 1, 0.5, 20039, 0],
+        [4, 'leaf-h', 'Leaf H', '01ARZ3NDEKTSV4RRFFQ69G5K26', 0, 'open', 1, 0.5, 20040, 0],
+        [4, 'leaf-i', 'Leaf I', '01ARZ3NDEKTSV4RRFFQ69G5K27', 0, 'open', 1, 0.5, 20041, 0],
+      ],
+    })
+
+    const a1 = layout(mkBundle('old-dir', 'old-sub'))
+    const a2 = layout(mkBundle('renamed-dir', 'moved-sub'))
+    const r1 = resolveRegionCovers(a1.regions)
+    const r2 = resolveRegionCovers(a2.regions)
+
+    const c1 = r1.get('c/old-dir')!
+    const c2 = r2.get('c/renamed-dir')!
+    expect(c1.family).toBe(countryFamily(eldestCountryFiberUid))
+    expect(c2.family).toBe(c1.family)
+    expect(c2.ruggedness).toBe(c1.ruggedness)
+    // PlacedArea (used by geomorphology ruggedness/wetland & MapPage) also gets the eldest descendant uid.
+    expect(countryTints(a1.continents).get('c/old-dir')).toBe(countryTints(a2.continents).get('c/renamed-dir'))
+    expect(countryTints(a1.continents).get('c/old-dir')).toBe(c1.familyCode)
+
+    const k1 = r1.get('c/old-dir/old-sub')!
+    const k2 = r2.get('c/renamed-dir/moved-sub')!
+    expect(k1.variant).toEqual(countyVariant(eldestCountyFiberUid))
+    expect(k2.variant).toEqual(k1.variant)
+    expect(k2.family).toBe(c1.family)
+  })
+
   it('maps recency monotonically and continuously to wetness in [0, 1]', () => {
     expect(wetnessFromRecency(0)).toBe(0)
     expect(wetnessFromRecency(-0.5)).toBe(0)

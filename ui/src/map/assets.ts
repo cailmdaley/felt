@@ -373,7 +373,7 @@ export function buildForge(ctx: AssetContext, n: PlacedCity, x: number, y: numbe
 
   const fx = x + 0.48
   const fz = z + 0.04
-  box('roof', fx, y + 0.62, fz, 0.36, 0.05, 0.56, n, 0, 0, tier)
+  put('gable', 'roof', fx, y + 0.65, fz, 0.38, 0.08, 0.58, n, 0, 0, null, tier)
   for (const dz of [-0.22, 0.22]) {
     box('trunk', fx + 0.13, y + 0.35, fz + dz, 0.045, 0.52, 0.045, n, 0, 0, tier)
   }
@@ -769,6 +769,11 @@ const FIELD_FAMILY_COLORS: Readonly<Record<LandCoverFamily, readonly [string, st
   orchard: ['#587c3e', '#868258'],
 }
 
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)))
+  return t * t * (3 - 2 * t)
+}
+
 function lerpHex(a: string, b: string, t: number): string {
   const c = Math.max(0, Math.min(1, t))
   const ar = parseInt(a.slice(1, 3), 16)
@@ -803,7 +808,8 @@ export function buildPlainFiberStructure(
   if (form === 'field') {
     const alpine = h0 - SEA_Y > 1.45
     const orient = coverSpec?.variant.fieldOrient ?? (Math.floor(seed * 6) * Math.PI) / 3
-    const turn = slope > 0.18 ? Math.atan2(-gx, -gz) : orient + (seed > 0.72 ? Math.PI * 0.5 : 0)
+    const tilted = slope > 0.12
+    const turn = tilted ? Math.atan2(-gx, -gz) : orient + (seed > 0.72 ? Math.PI * 0.5 : 0)
     const ctx = site(world, x, h0, z, PROP, turn)
     const fScale = coverSpec?.variant.fieldSize ?? 1
     const w = alpine
@@ -811,10 +817,11 @@ export function buildPlainFiberStructure(
       : (family === 'orchard' ? 0.72 : 0.62 + (seed % 0.2) * 0.75) * Math.min(1.15, Math.max(0.85, fScale))
     const d = alpine ? 0.28 + ((seed * 5.1) % 0.12) : family === 'orchard' ? 0.24 : 0.34 + ((seed * 7.3) % 0.12)
     const pair = family ? FIELD_FAMILY_COLORS[family] : null
-    const wetQ = Math.round(wetness * 4) / 4
-    const customCol = alpine ? '#7d8388' : pair ? lerpHex(pair[1], pair[0], wetQ) : null
-    const item = ctx.put('box', 'field', x, h0 + 0.015, z, w, 0.055, d, f, 0, 0, customCol, 'l2_only')
-    if (slope > 0.14) item.slope = Math.atan(slope)
+    const customCol = alpine ? '#7d8388' : pair ? lerpHex(pair[1], pair[0], wetness) : null
+    const drop = tilted ? 0 : slope * Math.hypot(w, d) * 0.5
+    const stripH = 0.055 + drop
+    const item = ctx.put('box', 'field', x, h0 + 0.015 - drop * 0.5, z, w, stripH, d, f, 0, 0, customCol, 'l2_only')
+    if (tilted) item.slope = Math.atan(slope)
     f.elevation = h0
     return h0 + 0.06 * PROP
   }
@@ -877,9 +884,10 @@ export function buildPlainFiberStructure(
   const roofH = chalet ? 0.52 : family === 'steppe' ? 0.22 : 0.3
   const eaves = chalet ? 0.28 : 0.16
   const wallRole = family === 'woodland' && seed > 0.45 ? 'trim' : family === 'steppe' ? 'sand' : 'wall'
-  const roofRole = chalet ? 'trunk' : seed > 0.72 ? 'copper' : 'roof'
+  const roofRole = !chalet && seed > 0.72 ? 'copper' : 'roof'
+  const roofCustom = chalet ? '#6b563e' : null
   ctx.box(wallRole, x, base + h * 0.5, z, w, h, d, f, 0, 0, tier)
-  ctx.put('gable', roofRole, x, base + h + roofH * 0.5, z, w + eaves, roofH, d + 0.14, f, 0, 0, null, tier)
+  ctx.put('gable', roofRole, x, base + h + roofH * 0.5, z, w + eaves, roofH, d + 0.14, f, 0, 0, roofCustom, tier)
   return h0 + (base + h + roofH - h0) * PROP
 }
 
@@ -1303,7 +1311,12 @@ export function buildCoverFlora(
       const my = sampleHeight(mx, mz)
       if (my < MIN_TREE_Y || my > 1.25) continue
       const ang = Math.atan2(Math.cos(a1) - Math.cos(a0), Math.sin(a1) - Math.sin(a0))
-      const hedgeRole = family === 'heath' || family === 'steppe' ? 'rock' : wet < 0.25 ? 'trim' : 'leaf'
+      const hedgeRole =
+        family === 'heath' || family === 'steppe'
+          ? 'rock'
+          : hash(mk + ':hr:' + dir) < smoothstep(0.1, 0.4, wet)
+            ? 'leaf'
+            : 'trim'
       box(hedgeRole, mx, my + 0.032, mz, 0.055, 0.064, l3Radius * 0.68, owner, 0, ang, 'l2_only')
     }
 
@@ -1322,7 +1335,7 @@ export function buildCoverFlora(
         }
       }
       if (nearLake && !blocked(m.x, m.z, 0.12)) {
-        const reedRole = wet > 0.25 ? 'valley' : 'crop'
+        const reedRole = hash(mk + ':lrr') < smoothstep(0.1, 0.4, wet) ? 'valley' : 'crop'
         for (let b = 0; b < 3; b++) {
           const bx = m.x + (b - 1) * 0.028
           const bz = m.z + (h1 - 0.5) * 0.12
@@ -1365,10 +1378,21 @@ export function buildCoverFlora(
           if (blocked(px, pz, TREE_CLEAR) || isInWater(px, pz) || sampleSlope(px, pz) > MAX_TREE_SLOPE) continue
           const py = sampleHeight(px, pz)
           if (py < MIN_TREE_Y || py > 1.32) continue
-          // Dry woodland shifts to pines & olive scrub; wet woodland is lush broadleaf oak.
-          const isPine = wet < 0.35 ? h1 < 0.78 : h1 < 0.24
+          // Dry woodland shifts gradually to pines & olive scrub; wet woodland is lush broadleaf oak.
+          const hSp = hash(`${mk}:wsp${t}`)
+          const hTn = hash(`${mk}:wtn${t}`)
+          const isPine = hSp < 0.24 + 0.54 * (1 - smoothstep(0.15, 0.55, wet))
           const species = isPine ? 'pine' : 'oak'
-          const tint = isPine ? (wet < 0.3 ? 'valley' : 'spruce') : wet < 0.35 ? 'meadow' : h2 > 0.65 ? 'canopyLight' : 'leaf'
+          const wetTint = smoothstep(0.15, 0.5, wet)
+          const tint = isPine
+            ? hTn < wetTint
+              ? 'spruce'
+              : 'valley'
+            : hTn < wetTint
+              ? h2 > 0.65
+                ? 'canopyLight'
+                : 'leaf'
+              : 'meadow'
           const sc = (0.58 + hash(`${mk}:ws${t}`) * 0.28) * (0.85 + wet * 0.2)
           buildTree(ctx, px, py, pz, sc, owner, species, tint, tier, ang)
         }
@@ -1386,17 +1410,17 @@ export function buildCoverFlora(
           if (blocked(px, pz, TREE_CLEAR) || isInWater(px, pz) || sampleSlope(px, pz) > 0.36) continue
           const py = sampleHeight(px, pz)
           if (py < MIN_TREE_Y || py > 1.15) continue
-          const tint = wet < 0.3 ? 'meadow' : t % 2 === 0 ? 'canopyLight' : 'leaf'
+          const tint = hash(`${mk}:otn${t}`) < smoothstep(0.15, 0.45, wet) ? (t % 2 === 0 ? 'canopyLight' : 'leaf') : 'meadow'
           buildTree(ctx, px, py, pz, 0.44 + h2 * 0.12, owner, 'oak', tint, 'r_in', orient)
         }
       }
     } else if (family === 'wetland') {
-      // Willows and marsh reed tufts on flat lowland (drier reeds when dormant).
+      // Willows and marsh reed tufts on flat lowland (drier reeds and cypress share rise smoothly as wetness falls).
       if (h0 < 0.18 && gy < 0.55 && !blocked(m.x, m.z, TREE_CLEAR)) {
-        const species = wet > 0.3 ? 'willow' : 'cypress'
-        buildTree(ctx, m.x, gy, m.z, 0.52 + h1 * 0.18, owner, species, wet > 0.3 ? 'valley' : 'meadow', 'l2_only', h2 * Math.PI * 2)
+        const isWillow = hash(mk + ':wsp') < smoothstep(0.15, 0.45, wet)
+        buildTree(ctx, m.x, gy, m.z, 0.52 + h1 * 0.18, owner, isWillow ? 'willow' : 'cypress', isWillow ? 'valley' : 'meadow', 'l2_only', h2 * Math.PI * 2)
       } else if (h0 < 0.52 && gy < 0.48 && sampleSlope(m.x, m.z) < 0.22 && !blocked(m.x, m.z, 0.12)) {
-        const reedRole = wet > 0.28 ? 'valley' : 'crop'
+        const reedRole = hash(mk + ':wrr') < smoothstep(0.13, 0.43, wet) ? 'valley' : 'crop'
         for (let b = 0; b < 3; b++) {
           const bx = m.x + (b - 1) * 0.032 + (h1 - 0.5) * 0.18
           const bz = m.z + (h2 - 0.5) * 0.18
@@ -1407,7 +1431,8 @@ export function buildCoverFlora(
     } else if (family === 'pasture') {
       // Sparse shade oaks in open meadow.
       if (h0 < 0.11 * canopy && !blocked(m.x, m.z, TREE_CLEAR)) {
-        buildTree(ctx, m.x, gy, m.z, 0.58 + h1 * 0.2, owner, 'oak', wet < 0.3 ? 'meadow' : 'leaf', 'r_in', h2 * Math.PI * 2)
+        const tint = hash(mk + ':ptn') < smoothstep(0.15, 0.45, wet) ? 'leaf' : 'meadow'
+        buildTree(ctx, m.x, gy, m.z, 0.58 + h1 * 0.2, owner, 'oak', tint, 'r_in', h2 * Math.PI * 2)
       }
     } else if (family === 'farmland') {
       // Occasional windbreak cypress/oak at field edges only.
@@ -1420,8 +1445,8 @@ export function buildCoverFlora(
         buildTree(ctx, m.x, gy, m.z, 0.44 + h1 * 0.14, owner, 'pine', 'spruce', 'l2_only', h2 * Math.PI * 2)
       }
     } else if (family === 'steppe') {
-      // Dormant steppe is desert (zero trees); tended steppe gets occasional dry cypress scrub.
-      if (wet > 0.38 && h0 < 0.05 && !blocked(m.x, m.z, TREE_CLEAR)) {
+      // Dormant steppe is desert (zero trees); tended steppe gains occasional dry cypress scrub smoothly with wetness.
+      if (h0 < 0.05 * smoothstep(0.25, 0.55, wet) && !blocked(m.x, m.z, TREE_CLEAR)) {
         buildTree(ctx, m.x, gy, m.z, 0.46 + h1 * 0.14, owner, 'cypress', 'meadow', 'l2_only', h2 * Math.PI * 2)
       }
     } else {
@@ -1523,7 +1548,7 @@ export function buildRiparianFlora(
         const cell = l3ByKey.get(key({ q: Math.round((Math.sqrt(3) / 3 * p.x - p.z / 3) / l3Radius), r: Math.round(((2 / 3) * p.z) / l3Radius) }))
         const spec = cell ? coverSpecs?.get(cell.region ?? cell.area) : undefined
         const isWetland = spec?.family === 'wetland'
-        const isDry = (spec?.wetness ?? 0.5) < 0.25
+        const isDry = hash(`rdr:${rIdx}:${i}`) >= smoothstep(0.1, 0.4, spec?.wetness ?? 0.5)
         nextReedArc = p.arc + (isWetland ? 0.38 : 0.62) + hash(`rd:${rIdx}:${i}`) * 0.44
         const side = hash(`rds:${rIdx}:${i}`) > 0.5 ? 1 : -1
         const dist = hw + 0.13 + hash(`rdd:${rIdx}:${i}`) * 0.08

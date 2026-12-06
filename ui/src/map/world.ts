@@ -2,21 +2,37 @@
 // and boats, computed from the terrain bundle with no DOM and no GPU, so it can
 // be built in a worker and sent to the page as arrays and plain objects.
 import {
+  MIN_TREE_Y,
   SITE_FOOTING_RADIUS,
+  buildCitadel,
+  buildCottage,
   buildCoverFlora,
+  buildDiscardedRuin,
+  buildFooting,
+  buildForge,
   buildHarborPier,
+  buildHostPennant,
+  buildLighthouse,
+  buildObservatory,
   buildPlainFiberStructure,
+  buildReviewPavilion,
   buildRiparianFlora,
   buildRiverBridge,
   buildSailboatsForLane,
+  buildSummitTemple,
+  buildTemperedVillage,
+  buildTree,
   clearance,
   dryWithin,
   footingReach,
+  groundUnder,
   plainFiberForm,
   settle,
+  site,
+  siteBuilding,
 } from './assets.js'
 import { Batcher } from './batches.js'
-import { countryTints, resolveRegionCovers } from './country.js'
+import { countryFamily, countryTints, resolveRegionCovers } from './country.js'
 import {
   assembleCoverMap,
   buildLandmassCover,
@@ -30,6 +46,7 @@ import {
   RADIUS,
   TOWN_GAP,
   biomeOf,
+  hash,
   hashString,
   key,
   layout,
@@ -58,6 +75,8 @@ import type {
   MicroHex,
   MountainField,
   PickOwner,
+  PlacedArea,
+  PlacedContinent,
   RenderTier,
   SampledRiverPath,
   TerrainBundle,
@@ -700,6 +719,89 @@ function seaLanes(atlas: AtlasLayout, contMap: ReadonlyMap<string, AtlasLayout['
     }
   }
   return { lane: lanePos.length ? { pos: new Float32Array(lanePos), uvs: new Float32Array(laneUvs) } : null }
+}
+
+/** What `dressWorld` needs to emit open threads' roads, buildings, and signals onto `batcher`. */
+export interface DressWorldInput {
+  atlas: AtlasLayout
+  roads: readonly RoadStamp[]
+  batcher: Batcher
+  assetCtx: AssetContext
+  contMap: ReadonlyMap<string, PlacedContinent>
+  rawHeightAt: (p: Axial) => number
+}
+
+/**
+ * Emit the standing dress stage — open threads' roads, bridges, buildings,
+ * observatories, garden trees, and signals — onto `batcher` and `assetCtx`.
+ */
+export function dressWorld({ atlas, roads, batcher, assetCtx, contMap, rawHeightAt }: DressWorldInput): void {
+  const areaMap = new Map<string, PlacedArea>()
+  for (const c of atlas.continents) {
+    for (const a of c.areas) areaMap.set(a.id, a)
+  }
+  const fiberById = new Map(atlas.fibers.map(n => [n.id, n]))
+  const poured = new Set<string>()
+  for (const r of roads) {
+    if (fiberById.get(r.to)?.state === 'closed') continue
+    batcher.pour(r.body)
+    for (const [k, b] of r.bridges) {
+      if (poured.has(k)) continue
+      poured.add(k)
+      batcher.pour(b.stamp)
+    }
+  }
+
+  for (const n of atlas.fibers) {
+    const { form, chalet, half, ctx, base, low, elevation } = siteBuilding(assetCtx, n)
+    const { x, z } = n
+    const seed = hash(n.id)
+    const areaObj = areaMap.get(n.area)
+    n.shared = Boolean(contMap.get(n.continent)?.shared || areaObj?.shared)
+    const family = areaObj && n.area !== n.continent ? countryFamily(areaObj.uid || areaObj.id) : null
+    n.elevation = elevation
+    const settled = form === 'ruin' || form === 'village'
+    const tier: RenderTier = settled ? 'l12' : n.state === 'ask' || n.state === 'working' || n.isOrchestrator ? 'all' : 'l12'
+    buildFooting(ctx, n, x, base, low, z, half, tier, family)
+    assetCtx.signals.push({ type: 'lens-ring', n, x, y: elevation + 0.1 * PROP, z, scale: PROP, pavilion: form === 'pavilion' })
+
+    if (form === 'ruin') {
+      buildDiscardedRuin(ctx, n, x, base, z, tier)
+      continue
+    }
+    if (form === 'village') {
+      buildTemperedVillage(ctx, n, x, base, z, rawHeightAt(n), tier)
+      continue
+    }
+    if (form === 'temple') {
+      buildSummitTemple(ctx, n, x, base, z, tier)
+      buildHostPennant(ctx, n, x + 0.34, base + 0.92, z - 0.14)
+      if (n.state === 'ask') assetCtx.halo(n, x, base, z, true)
+      else if (n.state === 'working') assetCtx.halo(n, x, base, z, false)
+    } else if (form === 'lighthouse') buildLighthouse(ctx, n, x, base, z, tier)
+    else if (form === 'pavilion') buildReviewPavilion(ctx, n, x, base, z, seed, tier)
+    else if (form === 'citadel') buildCitadel(ctx, n, x, base, z, tier)
+    else if (form === 'forge') buildForge(ctx, n, x, base, z, tier)
+    else buildCottage(ctx, n, x, base, z, tier, chalet)
+
+    if (n.hasTapestry) {
+      const o = observatoryAt(n)
+      const at = site(ctx.ground, o.x, ctx.ground.sampleHeight(o.x, o.z), o.z, PROP)
+      const reach = footingReach(PROP, FOOTPRINT.observatory)
+      if (dryWithin(at, o.x, o.z, reach * Math.SQRT2)) {
+        const g = groundUnder(at, o.x, o.z, FOOTPRINT.observatory, reach)
+        buildFooting(at, n, o.x, g.base, g.low, o.z, FOOTPRINT.observatory, tier, family)
+        buildObservatory(at, n, o.x, g.base, o.z, seed, tier)
+      }
+    }
+    const tx = x + 0.4 + half
+    const tz = z - 0.54
+    const at = ctx.toGround(tx, tz)
+    if (!ctx.isInWater(tx, tz) && ctx.sampleSlope(tx, tz) <= 0.62 && ctx.ground.sampleHeight(at.x, at.z) > MIN_TREE_Y) {
+      const sp = seed > 0.62 ? 'cypress' : seed > 0.32 ? 'oak' : 'pine'
+      buildTree(ctx, tx, ctx.sampleHeight(tx, tz), tz, 0.62 + seed * 0.22, n, sp, 'leaf', 'r_in', seed * Math.PI * 2)
+    }
+  }
 }
 
 /** The buffers of a world's arrays made for it alone: the terrain's, the cover map's, the rivers' and the lanes'. Patches and landmass covers stay with the store. */

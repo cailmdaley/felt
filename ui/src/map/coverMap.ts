@@ -7,7 +7,7 @@
 //   A    : local building density (0..255)
 //
 // Small 256 x H RGBA8 region parameter textures indexed by dense `pre`:
-//   regionMeta    : R, G, B = country HSL tint + county hue shift (dH in [-0.25, 0.25], dS/dL in [-1, 1]), A = depth (0..3)
+//   regionMeta    : R = county hue shift (±6° centered at 128), G, B = country dS/dL in [-1, 1], A = depth (0..3)
 //   regionCover   : R = familyCode (bits 0..2) | fieldSizeQ (bits 3..7), G = wetness (0..255), B = fieldOrient (0..pi), A = canopyDensity (0.65..1.35)
 //   regionParents : R, G = 16-bit country `pre`, B, A = 16-bit county `pre`
 
@@ -23,6 +23,8 @@ export const COVER_MAX_DIM = 2048
 export const COVER_MAX_BORDER_DIST = 1.0
 /** Fixed width of the 2D per-region parameter textures (256 x rows). */
 export const COVER_REGION_TEX_WIDTH = 256
+/** Maximum county hue shift encoded in `regionMeta.r` (±6° in turns, with exact 0 at byte 128). */
+export const COVER_MAX_HUE_SHIFT = 6 / 360
 
 const L3_RADIUS = RADIUS * 0.5
 const CUT_DIST = 0.75 * L3_RADIUS
@@ -74,7 +76,7 @@ export interface CoverMapData {
   regionCount: number
   /** Height of the 256-wide region data textures. */
   regionRows: number
-  /** 256 x regionRows RGBA8: R,G,B = encoded country HSL tint (+ county hue shift), A = depth. */
+  /** 256 x regionRows RGBA8: R = county hue shift (±6°, 0 at byte 128), G,B = country dS/dL, A = depth. */
   regionMeta: Uint8Array
   /** 256 x regionRows RGBA8: R = family|fieldSize, G = wetness, B = fieldOrient, A = canopyDensity. */
   regionCover: Uint8Array
@@ -337,7 +339,12 @@ export function buildLandmassCover(cells: readonly MicroHex[], buildings: readon
   return { ix0, iz0, width, height, localRegionIds, data }
 }
 
-/** Encode a float in `[lo, hi]` into a byte `0..255`. */
+/** Encode county hue shift in `[-COVER_MAX_HUE_SHIFT, +COVER_MAX_HUE_SHIFT]` with exact 0 at byte 128. */
+function encodeHueShift(v: number): number {
+  return Math.max(1, Math.min(255, 128 + Math.round((v / COVER_MAX_HUE_SHIFT) * 127)))
+}
+
+/** Encode a float in `[-halfSpan, halfSpan]` into a byte `0..255`. */
 function encodeSigned(v: number, halfSpan: number): number {
   const t = (v / halfSpan + 1) * 0.5
   return Math.max(0, Math.min(255, Math.round(t * 255)))
@@ -431,8 +438,8 @@ export function assembleCoverMap(
   const regionMeta = new Uint8Array(COVER_REGION_TEX_WIDTH * regionRows * 4)
   const regionCover = new Uint8Array(COVER_REGION_TEX_WIDTH * regionRows * 4)
   const regionParents = new Uint8Array(COVER_REGION_TEX_WIDTH * regionRows * 4)
-  // Row 0 (sea): neutral tint [0, 0, 0] -> [128, 128, 128], depth 0, family 0, neutral wetness/variant.
-  regionMeta[0] = encodeSigned(0, 0.25)
+  // Row 0 (sea): zero county hue shift (byte 128), neutral dS/dL, depth 0, family 0, neutral wetness/variant.
+  regionMeta[0] = encodeHueShift(0)
   regionMeta[1] = encodeSigned(0, 1.0)
   regionMeta[2] = encodeSigned(0, 1.0)
   regionMeta[3] = 0
@@ -463,7 +470,7 @@ export function assembleCoverMap(
     const tint = COUNTRY_TINTS[tintIdx] ?? COUNTRY_TINTS[0]
 
     const off = pre * 4
-    regionMeta[off] = encodeSigned(tint[0] + spec.variant.hueShift, 0.25)
+    regionMeta[off] = encodeHueShift(spec.variant.hueShift)
     regionMeta[off + 1] = encodeSigned(tint[1], 1.0)
     regionMeta[off + 2] = encodeSigned(tint[2], 1.0)
     regionMeta[off + 3] = Math.min(3, r.depth)

@@ -3,7 +3,8 @@
 //   - screen-space derivative crag faceting over indexed smooth normals
 //   - zero-cost day/night switch via `uNight` between static day & night base colors
 //   - procedural land-cover patterns for all 7 country families, county variants,
-//     and continuous recency wetness from one 256^2 tiling noise texture (3 samples/frag)
+//     and continuous recency wetness (applied per world build, outside every cache key)
+//     from one 256^2 tiling noise texture (3 samples/frag with explicit gradients)
 //   - altitude belts (foothill conifer skirt, alpine granite/slate rock strata, summit snow)
 //   - zero-vertex-recolour lens dimming & shared/search highlight via `uRegionLens`
 //   - analytical sub-texel anti-aliased borders at 3 depths (country, county, estate)
@@ -15,6 +16,7 @@ import * as THREE from 'three'
 import { TIER0, TIER2 } from './camera.js'
 import {
   COVER_MAX_BORDER_DIST,
+  COVER_MAX_HUE_SHIFT,
   COVER_REGION_TEX_WIDTH,
   type CoverMapData,
   type CoverRegionEntry,
@@ -144,8 +146,6 @@ export interface CoverShaderController {
   setLineage(ancestors: ReadonlyArray<{ pre: number; post: number }>): void
   /** Outline the selected fiber's L3 hex at world centre `(x, z)` in thin gold, or clear with `null`. */
   setSelectedHex(center: { x: number; z: number } | null): void
-  /** Patch region wetness (`[0, 1]`) directly in `uRegionCover.g` without rebuilding any landmass. */
-  setWetness(wetnessById: ReadonlyMap<string, number>): void
   /** Dispose the cover, region metadata, cover, parent, noise, and lens textures. */
   dispose(): void
 }
@@ -267,8 +267,7 @@ function makeDataTex(data: Uint8Array, width: number, height: number): THREE.Dat
 export function attachCoverShader(mat: THREE.MeshStandardMaterial, cover: CoverMapData): CoverShaderController {
   const coverTex = makeDataTex(cover.data, cover.width, cover.height)
   const metaTex = makeDataTex(cover.regionMeta, COVER_REGION_TEX_WIDTH, cover.regionRows)
-  const regionCoverData = new Uint8Array(cover.regionCover)
-  const regionCoverTex = makeDataTex(regionCoverData, COVER_REGION_TEX_WIDTH, cover.regionRows)
+  const regionCoverTex = makeDataTex(cover.regionCover, COVER_REGION_TEX_WIDTH, cover.regionRows)
   const parentsTex = makeDataTex(cover.regionParents, COVER_REGION_TEX_WIDTH, cover.regionRows)
   const noiseTex = makeCoverNoiseTex()
 
@@ -415,22 +414,7 @@ export function attachCoverShader(mat: THREE.MeshStandardMaterial, cover: CoverM
     else uniforms.uSelectedHex.value.set(0, 0, 0.0)
   }
 
-  function setWetness(wetnessById: ReadonlyMap<string, number>): void {
-    let dirty = false
-    for (const [id, wet] of wetnessById) {
-      const entry = regionById.get(id)
-      if (!entry) continue
-      const b = Math.max(0, Math.min(255, Math.round(Math.max(0, Math.min(1, wet)) * 255)))
-      const off = entry.pre * 4 + 1
-      if (regionCoverData[off] !== b) {
-        regionCoverData[off] = b
-        dirty = true
-      }
-    }
-    if (dirty) regionCoverTex.needsUpdate = true
-  }
-
-  mat.customProgramCacheKey = () => 'terrain-cover-v5'
+  mat.customProgramCacheKey = () => 'terrain-cover-v6'
   mat.onBeforeCompile = shader => {
     Object.assign(shader.uniforms, uniforms)
 
@@ -635,12 +619,12 @@ vec3 coverFamilyColor(
     float clearing = smoothstep(0.62 + wet * 0.14, 0.84, nMacro.r);
     float dapple = mix(0.45, canopyPatch, patMacro) * (1.0 - clearing * 0.5 * patMacro);
     float fineCrown = mix(0.5, 1.0 - nFine.b, patDetail * 0.6);
-    vec3 wetDeep = vec3(0.028, 0.115, 0.036);
-    vec3 wetSun = vec3(0.088, 0.235, 0.052);
-    vec3 wetGlade = vec3(0.165, 0.295, 0.078);
-    vec3 dryPine = vec3(0.042, 0.082, 0.058);
-    vec3 dryScrub = vec3(0.185, 0.175, 0.085);
-    vec3 dryClear = vec3(0.32, 0.265, 0.135);
+    vec3 wetDeep = vec3(0.028, 0.115, 0.031);
+    vec3 wetSun = vec3(0.098, 0.235, 0.052);
+    vec3 wetGlade = vec3(0.177, 0.295, 0.078);
+    vec3 dryPine = vec3(0.042, 0.082, 0.056);
+    vec3 dryScrub = vec3(0.185, 0.170, 0.085);
+    vec3 dryClear = vec3(0.320, 0.255, 0.135);
     vec3 cDark = mix(dryPine, wetDeep, wet);
     vec3 cLit = mix(dryScrub, wetSun, wet);
     vec3 cOpen = mix(dryClear, wetGlade, wet);
@@ -655,12 +639,12 @@ vec3 coverFamilyColor(
     float stripFx = fract(fp.x * 1.1);
     float seam = (1.0 - smoothstep(0.0, 0.065, stripFx) * smoothstep(0.0, 0.065, 1.0 - stripFx)) * patDetail;
     float furrow = (0.5 + 0.5 * sin(fp.x * 24.0)) * patFine * 0.18;
-    vec3 wetWheat = vec3(0.58, 0.44, 0.10);
-    vec3 wetCrop = vec3(0.14, 0.33, 0.068);
-    vec3 wetLoam = vec3(0.26, 0.16, 0.065);
-    vec3 dryStubble = vec3(0.62, 0.50, 0.21);
-    vec3 dryStraw = vec3(0.52, 0.37, 0.13);
-    vec3 dryEarth = vec3(0.35, 0.24, 0.11);
+    vec3 wetWheat = vec3(0.580, 0.480, 0.100);
+    vec3 wetCrop = vec3(0.118, 0.330, 0.068);
+    vec3 wetLoam = vec3(0.260, 0.176, 0.065);
+    vec3 dryStubble = vec3(0.620, 0.534, 0.210);
+    vec3 dryStraw = vec3(0.520, 0.403, 0.130);
+    vec3 dryEarth = vec3(0.350, 0.260, 0.110);
     vec3 cA = mix(dryStubble, wetWheat, wet);
     vec3 cB = mix(dryStraw, wetCrop, wet);
     vec3 cC = mix(dryEarth, wetLoam, wet);
@@ -677,12 +661,12 @@ vec3 coverFamilyColor(
     float padY = min(fract(pp.y * 0.85), 1.0 - fract(pp.y * 0.85));
     float hedgeLine = (1.0 - smoothstep(0.018, 0.07, min(padX, padY))) * patDetail;
     float swell = mix(0.5, nMacro.r * 0.65 + nMid.g * 0.35, patMacro);
-    vec3 wetGrass = vec3(0.21, 0.42, 0.085);
-    vec3 wetSun = vec3(0.33, 0.54, 0.125);
-    vec3 wetHedge = vec3(0.09, 0.22, 0.048);
-    vec3 dryYellow = vec3(0.60, 0.47, 0.12);
-    vec3 dryHay = vec3(0.70, 0.56, 0.17);
-    vec3 dryEdge = vec3(0.32, 0.24, 0.075);
+    vec3 wetGrass = vec3(0.204, 0.420, 0.085);
+    vec3 wetSun = vec3(0.323, 0.540, 0.125);
+    vec3 wetHedge = vec3(0.087, 0.220, 0.048);
+    vec3 dryYellow = vec3(0.600, 0.479, 0.120);
+    vec3 dryHay = vec3(0.700, 0.570, 0.170);
+    vec3 dryEdge = vec3(0.320, 0.244, 0.075);
     vec3 col = mix(mix(dryYellow, wetGrass, wet), mix(dryHay, wetSun, wet), swell);
     col = mix(col, mix(dryEdge, wetHedge, wet), hedgeLine * 0.62);
     return col * (1.0 + (nFine.g - 0.5) * 0.12 * patDetail);
@@ -690,12 +674,12 @@ vec3 coverFamilyColor(
     // 4: Heath & Moor — purple heather, bog moss & dark peat -> russet bracken & grey-tan moor
     float heather = smoothstep(0.32, 0.66, nMacro.r * 0.60 + nMid.r * 0.40);
     float peat = smoothstep(0.50, 0.76, (1.0 - nMacro.r) * 0.5 + nMid.b * 0.5);
-    vec3 wetMoss = vec3(0.095, 0.165, 0.085);
-    vec3 wetHeather = vec3(0.255, 0.115, 0.205);
-    vec3 wetPeat = vec3(0.082, 0.060, 0.048);
-    vec3 dryMoor = vec3(0.36, 0.30, 0.21);
-    vec3 dryBracken = vec3(0.34, 0.185, 0.095);
-    vec3 dryPeat = vec3(0.18, 0.135, 0.095);
+    vec3 wetMoss = vec3(0.107, 0.165, 0.085);
+    vec3 wetHeather = vec3(0.255, 0.115, 0.225);
+    vec3 wetPeat = vec3(0.082, 0.055, 0.048);
+    vec3 dryMoor = vec3(0.360, 0.278, 0.210);
+    vec3 dryBracken = vec3(0.340, 0.150, 0.095);
+    vec3 dryPeat = vec3(0.180, 0.123, 0.095);
     vec3 col = mix(mix(dryMoor, wetMoss, wet), mix(dryBracken, wetHeather, wet), mix(0.5, heather, patMacro));
     col = mix(col, mix(dryPeat, wetPeat, wet), peat * (0.35 + 0.45 * patDetail));
     return col * (1.0 + (nFine.r - 0.5) * 0.14 * patDetail);
@@ -705,12 +689,12 @@ vec3 coverFamilyColor(
     float basinField = (1.0 - nMacro.b) * 0.62 + (1.0 - nMid.r) * 0.38;
     float poolThresh = mix(0.56, 0.46, wet);
     float pool = smoothstep(poolThresh, poolThresh + 0.11, basinField) * flatMask * (0.42 + 0.58 * patMacro);
-    vec3 wetSedge = vec3(0.055, 0.195, 0.135);
-    vec3 wetReed = vec3(0.105, 0.285, 0.135);
-    vec3 wetPool = vec3(0.06, 0.29, 0.36);
-    vec3 dryMud = vec3(0.38, 0.33, 0.24);
-    vec3 drySedge = vec3(0.26, 0.23, 0.14);
-    vec3 drySalt = vec3(0.76, 0.73, 0.64);
+    vec3 wetSedge = vec3(0.055, 0.195, 0.108);
+    vec3 wetReed = vec3(0.110, 0.285, 0.105);
+    vec3 wetPool = vec3(0.060, 0.348, 0.360);
+    vec3 dryMud = vec3(0.380, 0.303, 0.240);
+    vec3 drySedge = vec3(0.260, 0.207, 0.140);
+    vec3 drySalt = vec3(0.760, 0.707, 0.640);
     float crack = smoothstep(0.60, 0.80, nFine.a) * (1.0 - wet) * patFine;
     vec3 landCol = mix(mix(drySedge, wetSedge, wet), mix(dryMud, wetReed, wet), mix(0.5, nMid.g, patMacro));
     vec3 poolCol = mix(drySalt, wetPool, smoothstep(0.18, 0.52, wet));
@@ -724,11 +708,11 @@ vec3 coverFamilyColor(
     float wave = sin(rotP.y * 4.2 / fSize + nMacro.r * 5.0 + nMid.a * 2.4);
     float ripple = (0.5 + 0.5 * wave);
     float fineRipple = (0.5 + 0.5 * sin(rotP.y * 13.0 / fSize + nMid.r * 3.0)) * patFine;
-    vec3 wetSage = vec3(0.24, 0.315, 0.135);
-    vec3 wetGrass = vec3(0.38, 0.395, 0.165);
-    vec3 drySand = vec3(0.74, 0.53, 0.21);
-    vec3 drySlip = vec3(0.50, 0.31, 0.11);
-    vec3 dryCrest = vec3(0.86, 0.68, 0.32);
+    vec3 wetSage = vec3(0.216, 0.315, 0.135);
+    vec3 wetGrass = vec3(0.349, 0.395, 0.165);
+    vec3 drySand = vec3(0.740, 0.602, 0.210);
+    vec3 drySlip = vec3(0.500, 0.363, 0.110);
+    vec3 dryCrest = vec3(0.860, 0.753, 0.320);
     vec3 wetCol = mix(wetSage, wetGrass, mix(0.5, nMacro.r * 0.6 + nMid.g * 0.4, patMacro));
     vec3 dryCol = mix(drySlip, drySand, mix(0.45, ripple, patMacro));
     dryCol = mix(dryCol, dryCrest, smoothstep(0.58, 0.92, ripple) * (0.28 + 0.52 * patDetail) + fineRipple * 0.14);
@@ -740,10 +724,10 @@ vec3 coverFamilyColor(
     float bead = 0.5 + 0.5 * cos(op.y * 9.0 + sin(floor(op.x * 1.67) * 3.1));
     float rowMask = smoothstep(0.30, 0.70, rowWave * (0.64 + 0.36 * bead * patFine)) * clamp(canopy * 0.88, 0.55, 1.0);
     float patRow = mix(0.44, rowMask, patDetail * 0.82 + patMacro * 0.18);
-    vec3 wetSoil = vec3(0.38, 0.24, 0.11);
-    vec3 wetVine = vec3(0.10, 0.27, 0.058);
-    vec3 drySoil = vec3(0.54, 0.31, 0.14);
-    vec3 dryOlive = vec3(0.22, 0.265, 0.12);
+    vec3 wetSoil = vec3(0.380, 0.234, 0.110);
+    vec3 wetVine = vec3(0.105, 0.270, 0.058);
+    vec3 drySoil = vec3(0.540, 0.300, 0.140);
+    vec3 dryOlive = vec3(0.223, 0.265, 0.120);
     return mix(mix(drySoil, wetSoil, wet), mix(dryOlive, wetVine, wet), patRow);
   }
 }
@@ -758,6 +742,9 @@ vec2 coverTf = vec2(0.0);
 float coverExactId = 0.0;
 float coverPoolShine = 0.0;
 vec3 coverFaceRaw = cross(dFdx(vTerrainWorldPos), dFdy(vTerrainWorldPos));
+vec2 coverWp = vTerrainWorldPos.xz;
+vec2 coverWpDx = dFdx(coverWp);
+vec2 coverWpDy = dFdy(coverWp);
 float coverFaceLen = length(coverFaceRaw);
 vec3 coverFaceW = vec3(0.0, 1.0, 0.0);
 if (coverFaceLen > 1e-7) {
@@ -801,13 +788,15 @@ if (coverInBounds) {
 
     float co = cos(orient);
     float si = sin(orient);
-    vec2 wp = vTerrainWorldPos.xz;
-    vec2 rotP = vec2(wp.x * co - wp.y * si, wp.x * si + wp.y * co);
+    vec2 rotP = vec2(coverWp.x * co - coverWp.y * si, coverWp.x * si + coverWp.y * co);
+    vec2 rotDx = vec2(coverWpDx.x * co - coverWpDx.y * si, coverWpDx.x * si + coverWpDx.y * co);
+    vec2 rotDy = vec2(coverWpDy.x * co - coverWpDy.y * si, coverWpDy.x * si + coverWpDy.y * co);
 
-    // Three samples of the single 256^2 tiling noise texture (<= 6 budget).
-    vec4 nMacro = texture2D(uCoverNoise, wp * 0.075);
-    vec4 nMid = texture2D(uCoverNoise, rotP * 0.24);
-    vec4 nFine = texture2D(uCoverNoise, rotP * 0.92);
+    // Three samples of the single 256^2 tiling noise texture (<= 6 budget) with explicit gradients
+    // computed outside the branch so county orientation jumps never cause coarse mip seams.
+    vec4 nMacro = textureGrad(uCoverNoise, coverWp * 0.075, coverWpDx * 0.075, coverWpDy * 0.075);
+    vec4 nMid = textureGrad(uCoverNoise, rotP * 0.24, rotDx * 0.24, rotDy * 0.24);
+    vec4 nFine = textureGrad(uCoverNoise, rotP * 0.92, rotDx * 0.92, rotDy * 0.92);
 
     float patMacro = smoothstep(0.22, 0.075, uUpp);
     float patDetail = smoothstep(0.115, 0.042, uUpp);
@@ -835,11 +824,11 @@ if (coverInBounds) {
       coverBase = mix(coverBase, famCol, covW);
       coverPoolShine = poolShine * covW * (1.0 - uNight * 0.5);
 
-      // Subtle county hue shift (±6°).
-      float dH = (meta.r * 2.0 - 1.0) * 0.25;
+      // County hue shift (±6°); byte 128 decodes to 0 and skips the HSL round trip.
+      float dH = ((meta.r * 255.0 - 128.0) / 127.0) * ${COVER_MAX_HUE_SHIFT.toFixed(6)};
       if (abs(dH) > 1e-4) {
         vec3 hsl = coverRgb2Hsl(coverBase);
-        hsl.x = fract(hsl.x + dH * 0.5 + 1.0);
+        hsl.x = fract(hsl.x + dH + 1.0);
         coverBase = coverHsl2Rgb(hsl);
       }
     } else {
@@ -1072,7 +1061,6 @@ if (uSelectedHex.z > 0.5) {
     setLighting,
     setLineage,
     setSelectedHex,
-    setWetness,
     dispose() {
       coverTex.dispose()
       metaTex.dispose()

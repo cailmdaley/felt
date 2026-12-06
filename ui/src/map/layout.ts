@@ -1591,8 +1591,10 @@ export function layout(
       .map(a => {
       const r = a.id !== c.id ? shape.regions.get(a.id) : undefined
       const at = r?.centre ?? seatCentre
+      const tn = tree.byId.get(a.id)
       return {
         ...a,
+        uid: a.uid || tn?.uid,
         citedBy: a.citedBy || 0,
         maxDepth: a.maxDepth || 0,
         topLevelBreadth: a.topLevelBreadth || 1,

@@ -151,11 +151,16 @@ function finalizeDrafts(drafts: DraftNode[]): FiberTree {
     if (drafts[i].children.length > 1) drafts[i].children.sort(byDraftId)
   }
 
-  // Assign DFS pre/post numbers and bottom-up mass, min-descendant birth (for virtual dirs), and mean recency.
+  // Assign DFS pre/post numbers and bottom-up mass, min-descendant birth (for virtual dirs),
+  // eldest descendant fiber uid (for uid-less directories), and mean recency.
   let clock = 0
   const byPre: TreeNode[] = new Array(n)
 
-  const dfs = (idx: number, depth: number, continent: string): { mass: number; recSum: number; minBorn: number } => {
+  const dfs = (
+    idx: number,
+    depth: number,
+    continent: string,
+  ): { mass: number; recSum: number; minBorn: number; eldestBorn: number; eldestUid: string } => {
     const d = drafts[idx]
     d.depth = depth
     d.continent = continent
@@ -163,11 +168,20 @@ function finalizeDrafts(drafts: DraftNode[]): FiberTree {
     let mass = d.isFiber ? 1 : 0
     let recSum = d.isFiber ? d.recency : 0
     let minBorn = d.born
+    let eldestBorn = d.isFiber && d.hasUid ? d.born : Number.POSITIVE_INFINITY
+    let eldestUid = d.isFiber && d.hasUid ? d.uid : ''
     for (const cIdx of d.children) {
       const sub = dfs(cIdx, depth + 1, continent)
       mass += sub.mass
       recSum += sub.recSum
       if (sub.minBorn < minBorn) minBorn = sub.minBorn
+      if (
+        sub.eldestUid &&
+        (sub.eldestBorn < eldestBorn || (sub.eldestBorn === eldestBorn && (!eldestUid || sub.eldestUid < eldestUid)))
+      ) {
+        eldestBorn = sub.eldestBorn
+        eldestUid = sub.eldestUid
+      }
     }
     d.post = clock - 1
     d.isDirectory = d.isDirectory || d.children.length > 0
@@ -175,10 +189,13 @@ function finalizeDrafts(drafts: DraftNode[]): FiberTree {
     if (!d.isFiber && !Number.isFinite(d.born) && Number.isFinite(minBorn)) {
       d.born = minBorn
     }
+    if (!d.hasUid && eldestUid) {
+      d.uid = eldestUid
+    }
     if (d.recentRatio <= 0 && mass > 0) {
       d.recentRatio = Math.min(1, recSum / mass)
     }
-    return { mass, recSum, minBorn }
+    return { mass, recSum, minBorn, eldestBorn, eldestUid }
   }
 
   for (const rIdx of roots) {

@@ -1,6 +1,6 @@
 import type { BatchGroup, BatchItem, BiomeId, GeometryKind, PickOwner, RenderTier } from './types.js'
 
-/** A stage's batch items by batch key, each kind, role, glow, custom and tier one instanced mesh. */
+/** A stage's batch items by batch key, each kind, role, glow and tier one group; custom colour rides per item. */
 export class Batcher {
   batches = new Map<string, BatchGroup>()
 
@@ -25,14 +25,16 @@ export class Batcher {
     custom: string | null = null,
     tier: RenderTier = 'all',
   ): BatchItem => {
-    const k = [kind, role, glow, custom || '', tier].join('/')
+    const k = [kind, role, glow, tier].join('/')
     let group = this.batches.get(k)
     if (!group) {
-      group = { kind, role, glow, custom, tier, items: [] }
+      group = { kind, role, glow, custom: null, tier, items: [] }
       this.batches.set(k, group)
     }
     const biome = owner?.continent ? this.biomeOf(owner.continent) : null
-    const item: BatchItem = { x, y, z, sx, sy, sz, owner, biome, rotation }
+    const item: BatchItem = custom
+      ? { x, y, z, sx, sy, sz, owner, biome, rotation, custom }
+      : { x, y, z, sx, sy, sz, owner, biome, rotation }
     group.items.push(item)
     return item
   }

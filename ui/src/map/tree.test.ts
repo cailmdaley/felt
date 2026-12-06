@@ -39,6 +39,8 @@ describe('map/tree', () => {
     expect(roles.mass).toBe(3)
     expect(practices.mass).toBe(1)
     expect(practices.born).toBe(notes.born) // virtual directory inherits earliest descendant birth
+    expect(practices.hasUid).toBe(false)
+    expect(practices.uid).toBe(notes.uid) // uid-less directory falls back to eldest descendant fiber's uid
     expect(roles.citers).toBe(2)
     expect(roles.subtreeCiters).toBe(9)
     expect(archivist.doublings).toBe(citerDoublings(7)) // floor(log2(8)) = 3

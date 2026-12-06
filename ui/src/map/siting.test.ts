@@ -9,11 +9,35 @@ import { describe, expect, it } from 'vitest'
 import fc from 'fast-check'
 import * as THREE from 'three'
 import { loomFixture } from '../../scripts/map-fixture-gen.js'
-import { SITE_FOOTING_RADIUS, buildFooting, dryWithin, footingReach, groundUnder, settle, site, siteBuilding } from './assets.js'
-import { solveArchipelagoGeomorphology } from './geomorphology.js'
-import { RADIUS, key, layout, unworld } from './layout.js'
+import {
+  SITE_FOOTING_RADIUS,
+  buildCoverFlora,
+  buildFooting,
+  buildPlainFiberStructure,
+  dryWithin,
+  footingReach,
+  groundUnder,
+  settle,
+  site,
+  siteBuilding,
+} from './assets.js'
+import { Batcher } from './batches.js'
+import { WETLAND_FAMILY_CODE, type LandCoverFamily, type RegionCoverSpec } from './country.js'
+import { islandInputs, solveArchipelagoGeomorphology, solveIsland } from './geomorphology.js'
+import { RADIUS, key, layout, unworld, world as hexWorld } from './layout.js'
 import { BEACON, COTTAGE_WIDTH, FOOTPRINT, PROP, beaconAlpha } from './scale.js'
-import type { AssetContext, BatchItem, PickOwner, TerrainBundle, TerrainSampler } from './types.js'
+import type {
+  AssetContext,
+  AtlasLayout,
+  BatchItem,
+  MicroHex,
+  MountainField,
+  PickOwner,
+  PlacedPlainFiber,
+  PlacedRegion,
+  TerrainBundle,
+  TerrainSampler,
+} from './types.js'
 import { settleBuildings } from './world.js'
 
 interface Placed {
@@ -115,6 +139,254 @@ describe('a building built into its ground', () => {
     expect(at).toEqual({ x: 0, z: 0 })
     expect(inCountry(at.x, at.z)).toBe(true)
   })
+
+  it('seats field strips cleanly on flat and sloped planes without floating or tilting about the wrong axis', () => {
+    const plain: PlacedPlainFiber = {
+      isPlainFiber: true,
+      id: 'c/farm/f1',
+      uid: '01ARZ3NDEKTSV4RRFFQ69G5F01',
+      name: 'F1',
+      continent: 'c',
+      area: 'c/farm',
+      regionId: 'c/farm/k1',
+      parentId: 'c/farm/k1',
+      depth: 3,
+      pre: 3,
+      post: 3,
+      status: 'closed',
+      isDirectory: false,
+      isDecision: false,
+      citers: 0,
+      subtreeCiters: 0,
+      recency: 0.5,
+      q: 0,
+      r: 0,
+      x: 0,
+      z: 0,
+      elevation: 0.5,
+      shared: false,
+    }
+    const specFor = (orient: number, wetness: number): RegionCoverSpec => ({
+      family: 'farmland',
+      familyCode: 2,
+      ruggedness: 0.15,
+      variant: { fieldOrient: orient, fieldSize: 1.1, canopyDensity: 1, hueShift: 0 },
+      wetness,
+    })
+
+    const euler = new THREE.Euler()
+    const quat = new THREE.Quaternion()
+    const v = new THREE.Vector3()
+    for (const s of [0, 0.05, 0.11, 0.13, 0.16, 0.25, 0.45]) {
+      for (const orient of [0, 0.7, 1.57]) {
+        const height = (x: number, z: number): number => 0.5 + s * x + 0.01 * z
+        const batcher = new Batcher(() => 'temperate')
+        const ctx = {
+          scale: 1,
+          root: new THREE.Group(),
+          put: batcher.put,
+          box: batcher.box,
+          cyl: batcher.cyl,
+          ao: batcher.ao,
+          sampleHeight: height,
+          sampleSlope: () => Math.hypot(s, 0.01),
+          isInRiver: () => false,
+          isInWater: () => false,
+        } as unknown as AssetContext
+        buildPlainFiberStructure(ctx, { ...plain }, specFor(orient, 0.4))
+        const items = [...batcher.batches.values()].flatMap(b => b.items)
+        expect(items).toHaveLength(1)
+        const item = items[0]
+        euler.set(item.slope || 0, item.rotation, 0, 'YXZ')
+        quat.setFromEuler(euler)
+        for (const sx of [-0.5, 0.5]) {
+          for (const sz of [-0.5, 0.5]) {
+            v.set(sx * item.sx, -0.5 * item.sy, sz * item.sz).applyQuaternion(quat)
+            const bx = item.x + v.x
+            const by = item.y + v.y
+            const bz = item.z + v.z
+            expect(by, `bottom corner slope=${s} orient=${orient}`).toBeLessThanOrEqual(height(bx, bz) + 1e-6)
+          }
+        }
+      }
+    }
+
+    // Field strip colours vary continuously with wetness while sharing a single batch group.
+    const batcher = new Batcher(() => 'temperate')
+    const ctx = {
+      scale: 1,
+      root: new THREE.Group(),
+      put: batcher.put,
+      box: batcher.box,
+      cyl: batcher.cyl,
+      ao: batcher.ao,
+      sampleHeight: () => 0.5,
+      sampleSlope: () => 0,
+      isInRiver: () => false,
+      isInWater: () => false,
+    } as unknown as AssetContext
+    const colors: string[] = []
+    for (const w of [0.1, 0.15, 0.2, 0.25, 0.3, 0.35]) {
+      buildPlainFiberStructure(ctx, { ...plain, id: `c/farm/f-${w}`, uid: `uid-${w}` }, specFor(0, w))
+      const last = [...batcher.batches.values()][0].items.at(-1)!
+      colors.push(last.custom!)
+    }
+    expect(batcher.batches.size).toBe(1)
+    expect(new Set(colors).size).toBe(colors.length)
+  })
+
+  it('varies cover flora species, scrub density, and hedge/reed roles smoothly with wetness (no cliff flips)', () => {
+    const l3Radius = RADIUS * 0.5
+    const sampleFamily = (family: LandCoverFamily, wetness: number) => {
+      const cells: MicroHex[] = []
+      const regions: PlacedRegion[] = [
+        {
+          id: 'c/a/e1',
+          uid: 'u1',
+          name: 'E1',
+          continent: 'c',
+          parentId: 'c/a',
+          depth: 3,
+          pre: 1,
+          post: 1,
+          mass: 20,
+          cities: 0,
+          citers: 0,
+          subtreeCiters: 0,
+          cells: 200,
+          extent: 10,
+          x: 0,
+          z: 0,
+          elevation: 0.4,
+          recentRatio: wetness,
+          shared: false,
+        },
+        {
+          id: 'c/a/e2',
+          uid: 'u2',
+          name: 'E2',
+          continent: 'c',
+          parentId: 'c/a',
+          depth: 3,
+          pre: 2,
+          post: 2,
+          mass: 20,
+          cities: 0,
+          citers: 0,
+          subtreeCiters: 0,
+          cells: 200,
+          extent: 10,
+          x: 5,
+          z: 0,
+          elevation: 0.4,
+          recentRatio: wetness,
+          shared: false,
+        },
+      ]
+      for (let q = 0; q < 24; q++) {
+        for (let r = 0; r < 24; r++) {
+          const p = hexWorld({ q, r }, l3Radius)
+          cells.push({
+            q,
+            r,
+            x: p.x,
+            z: p.z,
+            level: 3,
+            parentTile: '0,0',
+            cell: '0,0',
+            continent: 'c',
+            area: 'c/a',
+            region: (q + r) % 2 === 0 ? 'c/a/e1' : 'c/a/e2',
+            height: 0.4,
+            valley: false,
+            river: false,
+            coast: false,
+            citedBy: 0,
+            depth: 3,
+            recentRatio: wetness,
+          })
+        }
+      }
+      const spec: RegionCoverSpec = {
+        family,
+        familyCode: 1,
+        ruggedness: 0.15,
+        variant: { fieldOrient: 0.3, fieldSize: 1, canopyDensity: 1, hueShift: 0 },
+        wetness,
+      }
+      const coverSpecs = new Map<string, RegionCoverSpec>([
+        ['c/a/e1', spec],
+        ['c/a/e2', spec],
+      ])
+      const batcher = new Batcher(() => 'temperate')
+      const ctx = {
+        scale: 1,
+        root: new THREE.Group(),
+        put: batcher.put,
+        box: batcher.box,
+        cyl: batcher.cyl,
+        ao: batcher.ao,
+        sampleHeight: () => 0.4,
+        sampleSlope: () => 0.05,
+        isInRiver: () => false,
+        isInWater: () => false,
+      } as unknown as AssetContext
+      const sampler = { isInLake: () => false } as unknown as TerrainSampler
+      const mountainField: MountainField = { l2: new Map(), l1: new Map(), stats: [] }
+      const atlas = { level3: cells, regions, plainFibers: [] } as unknown as AtlasLayout
+      buildCoverFlora(ctx, atlas, sampler, mountainField, coverSpecs, () => ({ isTile: true, continent: 'c' } as PickOwner), () => false)
+      const count = (kind: string, role?: string) =>
+        [...batcher.batches.values()]
+          .filter(b => b.kind === kind && (role === undefined || b.role === role))
+          .reduce((s, b) => s + b.items.length, 0)
+      return {
+        conifers: count('conifer'),
+        canopies: count('canopy'),
+        leafHedges: count('box', 'leaf'),
+        trimHedges: count('box', 'trim'),
+        greenReeds: count('box', 'valley'),
+        dryReeds: count('box', 'crop'),
+      }
+    }
+
+    const steps = Array.from({ length: 21 }, (_, i) => i * 0.05)
+
+    // Woodland: pine share glides down smoothly with wetness (never a 54% cliff at 0.35).
+    const pineShares = steps.map(w => {
+      const s = sampleFamily('woodland', w)
+      return s.conifers / Math.max(1, s.conifers + s.canopies)
+    })
+    expect(pineShares[0]).toBeGreaterThan(pineShares[pineShares.length - 1] + 0.3)
+    for (let i = 1; i < pineShares.length; i++) {
+      expect(Math.abs(pineShares[i] - pineShares[i - 1])).toBeLessThan(0.25)
+    }
+
+    // Steppe: zero trees at dry end, gradual rise with wetness (never all appearing in one step).
+    const steppeTrees = steps.map(w => sampleFamily('steppe', w).conifers)
+    expect(steppeTrees[0]).toBe(0)
+    expect(steppeTrees[steppeTrees.length - 1]).toBeGreaterThan(10)
+    for (let i = 1; i < steppeTrees.length; i++) {
+      expect(steppeTrees[i]).toBeGreaterThanOrEqual(steppeTrees[i - 1])
+      expect(steppeTrees[i] - steppeTrees[i - 1]).toBeLessThan(steppeTrees[steppeTrees.length - 1] * 0.5)
+    }
+
+    // Wetland: willows/reeds shift smoothly from dry cypress/crop to wet willow/valley.
+    const wetStats = steps.map(w => sampleFamily('wetland', w))
+    const willowShare = wetStats.map(s => s.canopies / Math.max(1, s.canopies + s.conifers))
+    const greenReedShare = wetStats.map(s => s.greenReeds / Math.max(1, s.greenReeds + s.dryReeds))
+    const leafHedgeShare = wetStats.map(s => s.leafHedges / Math.max(1, s.leafHedges + s.trimHedges))
+    expect(willowShare[0]).toBe(0)
+    expect(willowShare[willowShare.length - 1]).toBe(1)
+    expect(greenReedShare[0]).toBe(0)
+    expect(greenReedShare[greenReedShare.length - 1]).toBe(1)
+    expect(leafHedgeShare[0]).toBe(0)
+    expect(leafHedgeShare[leafHedgeShare.length - 1]).toBe(1)
+    for (let i = 1; i < steps.length; i++) {
+      expect(willowShare[i] - willowShare[i - 1]).toBeLessThan(0.45)
+      expect(greenReedShare[i] - greenReedShare[i - 1]).toBeLessThan(0.45)
+      expect(leafHedgeShare[i] - leafHedgeShare[i - 1]).toBeLessThan(0.45)
+    }
+  })
 })
 
 // The same, on the ground the loom fixture's own buildings stand on: an eroded
@@ -150,6 +422,42 @@ describe("the loom fixture's buildings on their ground", { timeout: 60_000 }, ()
       }
     }
     expect(lakeVerts / Math.max(1, stats.totalLandVerts)).toBeLessThan(0.02)
+  })
+
+  it('forms wetland basins on the loom fixture and keeps every settled site out of every lake', () => {
+    const inputs = islandInputs(atlas, contMap, {})
+    const wetlandTileCount = inputs.reduce(
+      (sum, inp) => sum + inp.tiles.filter(t => t.fam === WETLAND_FAMILY_CODE).length,
+      0,
+    )
+    expect(wetlandTileCount).toBeGreaterThan(0)
+
+    // Compare against the same archipelago with wetland tiles replaced by pasture: wetland basins add lakes.
+    const noWetlandLakes = inputs
+      .map(inp => solveIsland({ ...inp, tiles: inp.tiles.map(t => ({ ...t, fam: t.fam === WETLAND_FAMILY_CODE ? 3 : t.fam })) }))
+      .reduce((sum, s) => sum + s.patch.lakes.length, 0)
+    const asBuiltLakes = patches.reduce((sum, p) => sum + p.lakes.length, 0)
+    expect(asBuiltLakes).toBeGreaterThan(noWetlandLakes)
+
+    // Protected sites (Shuttle threads and cited plain fibers, k >= 1) keep their full footing ring clear of every lake,
+    // and every settled plain fiber sits outside every lake.
+    const protectedSites = [
+      ...atlas.fibers.map(f => ({ id: f.id, x: f.x, z: f.z })),
+      ...(atlas.plainFibers ?? []).filter(f => f.citers >= 1).map(f => ({ id: f.id, x: f.x, z: f.z })),
+    ]
+    let protectedInLake = 0
+    for (const s of protectedSites) {
+      let hit = sampler.isInLake(s.x, s.z)
+      for (let k = 0; k < 16 && !hit; k++) {
+        const a = (k * Math.PI) / 8
+        hit = sampler.isInLake(s.x + Math.cos(a) * SITE_FOOTING_RADIUS * 0.99, s.z + Math.sin(a) * SITE_FOOTING_RADIUS * 0.99)
+      }
+      if (hit) protectedInLake++
+    }
+    expect(protectedInLake).toBe(0)
+    for (const f of atlas.plainFibers ?? []) {
+      expect(sampler.isInLake(f.x, f.z), f.id).toBe(false)
+    }
   })
 
   it('stand on dry footings wherever dry ground lies within reach (threads and plain fibers)', () => {

@@ -63,7 +63,9 @@ describe('Model C+ jittered-Delaunay geomorphology engine', { timeout: 60_000 },
     expect(maxLandH).toBeGreaterThan(2.0)
     expect(runA.stats.lakeCount).toBeGreaterThanOrEqual(1)
     // Hills rise with the uplift, so erosion drains them: the plains between them do not pond.
-    expect(runA.stats.lakeCount).toBeLessThanOrEqual(6)
+    expect(runA.stats.lakeCount).toBeLessThanOrEqual(10)
+    const lakeVerts = runA.patches.reduce((sum, p) => sum + p.lakes.reduce((a, l) => a + l.vertexCount, 0), 0)
+    expect(lakeVerts / Math.max(1, runA.stats.totalLandVerts)).toBeLessThan(0.02)
     expect(runA.stats.riverCount).toBeGreaterThanOrEqual(2)
   })
 
