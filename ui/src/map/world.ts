@@ -63,7 +63,7 @@ import {
   terrainArrays,
   type RiverWaterArrays,
   type TerrainArrays,
-} from './terrainMesh.js'
+} from './terrainArrays.js'
 import type {
   AssetContext,
   AtlasLayout,
@@ -266,7 +266,6 @@ export function computeWorld({ bundle, heightMode, params }: WorldInput, store: 
     ao: batcher.ao,
     scale: 1,
     // The world's builders put batch items only: no mesh, texture, signal or smoke.
-    root: null as unknown as AssetContext['root'],
     textures: {},
     hostColor: () => null,
     biomeOf: id => biomeOf(id, contMap),

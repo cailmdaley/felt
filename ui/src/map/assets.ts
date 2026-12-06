@@ -2,12 +2,11 @@
 // Every builder emits instanced primitives (pitched gable roofs, hipped turret caps, tapered stone
 // cylinders, faceted organic tree canopies & conifers, tapered sailboat hulls & triangular sails)
 // plus soft radial contact-AO discs so every structure sits flush on the eroded Delaunay terrain.
-import * as THREE from 'three'
 import type { LandCoverFamily, RegionCoverSpec } from './country.js'
 import { DIRECTIONS, RADIUS, hash, key } from './layout.js'
 import { SUMMIT_TEMPLE_CITERS } from './relief.js'
 import { CHALET_HEIGHT, CHALET_SLOPE, FOOTING, FOOTPRINT, PROP, SITE_FOOTING_RADIUS, SITE_REACH, SITE_SLOPE, STEP_RELIEF, TREE } from './scale.js'
-import { SEA_Y, fbm2 } from './terrainMesh.js'
+import { SEA_Y, fbm2 } from './terrainArrays.js'
 import type {
   AssetContext,
   AtlasLayout,
@@ -52,7 +51,6 @@ export function site(ctx: AssetContext, ax: number, ay: number, az: number, s: n
   const X = (x: number, z: number): number => ax + ((x - ax) * c + (z - az) * sn) * s
   const Z = (x: number, z: number): number => az + (-(x - ax) * sn + (z - az) * c) * s
   const Y = (y: number): number => ay + (y - ay) * s
-  let group: THREE.Group | null = null
   return {
     ...ctx,
     ground: ctx,
@@ -63,20 +61,6 @@ export function site(ctx: AssetContext, ax: number, ay: number, az: number, s: n
     box: (role, x, y, z, w, h, d, owner, g, rot = 0, tier) => ctx.box(role, X(x, z), Y(y), Z(x, z), w * s, h * s, d * s, owner, g, rot + turn, tier),
     cyl: (role, x, y, z, r, h, owner, g, tier) => ctx.cyl(role, X(x, z), Y(y), Z(x, z), r * s, h * s, owner, g, tier),
     ao: (x, y, z, r = 1.2, tier) => ctx.ao(X(x, z), Y(y), Z(x, z), r * s, tier),
-    get root() {
-      if (!group) {
-        group = new THREE.Group()
-        group.position.set(ax, ay, az)
-        group.rotation.y = turn
-        group.scale.setScalar(s)
-        const inner = new THREE.Group()
-        inner.position.set(-ax, -ay, -az)
-        group.add(inner)
-        ctx.root.add(group)
-        group = inner
-      }
-      return group
-    },
     smoke: (item, n, k, sway, rise) => ctx.smoke(item, n, k, sway * s, rise * s),
     signal: (type, n, x, y, z, scale = 1, opts) => ctx.signal(type, n, X(x, z), Y(y), Z(x, z), scale * s, opts),
     halo: (n, x, y, z, ask) => ctx.halo(n, X(x, z), Y(y), Z(x, z), ask),

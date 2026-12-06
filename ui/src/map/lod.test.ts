@@ -448,7 +448,6 @@ describe('Fleet Map phone budget on the synthetic loom fixture', { timeout: 120_
       put: dressBatcher.put,
       ao: dressBatcher.ao,
       scale: 1,
-      root: new THREE.Group(),
       textures: {},
       hostColor: () => '#888888',
       biomeOf: id => biomeOf(id, contMap),

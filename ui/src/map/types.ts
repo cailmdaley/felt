@@ -748,8 +748,6 @@ export interface AssetContext {
   ao(x: number, y: number, z: number, r?: number, tier?: RenderTier): BatchItem
   /** World units per unit of this context: 1 for the world, PROP inside a building's site. */
   scale: number
-  /** The group raw meshes join, in this context's units. */
-  root: THREE.Group
   /** Animate the `k`th smoke puff, placed at `item`: it sways by `sway` and rises `rise`, in this context's units. */
   smoke(item: BatchItem, n: PlacedCity, k: number, sway: number, rise: number): void
   textures: MapTextures

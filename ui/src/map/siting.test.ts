@@ -61,7 +61,6 @@ function world(
   }
   const ctx = {
     scale: 1,
-    root: new THREE.Group(),
     put,
     box: (role: string, x: number, y: number, z: number, w: number, h: number, d: number, o?: unknown, _g?: number, rot = 0) => put('box', role, x, y, z, w, h, d, o, rot),
     cyl: (role: string, x: number, y: number, z: number, r: number, h: number) => put('cyl', role, x, y, z, r, h, r),
@@ -183,7 +182,6 @@ describe('a building built into its ground', () => {
         const batcher = new Batcher(() => 'temperate')
         const ctx = {
           scale: 1,
-          root: new THREE.Group(),
           put: batcher.put,
           box: batcher.box,
           cyl: batcher.cyl,
@@ -215,7 +213,6 @@ describe('a building built into its ground', () => {
     const batcher = new Batcher(() => 'temperate')
     const ctx = {
       scale: 1,
-      root: new THREE.Group(),
       put: batcher.put,
       box: batcher.box,
       cyl: batcher.cyl,
@@ -321,7 +318,6 @@ describe('a building built into its ground', () => {
       const batcher = new Batcher(() => 'temperate')
       const ctx = {
         scale: 1,
-        root: new THREE.Group(),
         put: batcher.put,
         box: batcher.box,
         cyl: batcher.cyl,

@@ -1706,7 +1706,6 @@ export class MapPage {
       put: this.batcher.put,
       ao: this.batcher.ao,
       scale: 1,
-      root: this.root!,
       textures: this.textures!,
       hostColor: h => (h ? hostColor(h) : null),
       biomeOf: id => biomeOf(id, this.contMap),
