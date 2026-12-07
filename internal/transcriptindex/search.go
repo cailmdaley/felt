@@ -31,24 +31,54 @@ type Hit struct {
 // LiteralQuery quotes whitespace-separated terms, so operator names are
 // ordinary words, and punctuation-separated path fragments stay adjacent.
 // SQLite applies the index's tokenizer inside each quoted term. A message
-// matches when it holds every term; a multi-term query also matches the terms
-// as one phrase, an alternative a message can satisfy only by also holding
-// every term, so it adds to BM25 and ranks the exact sequence first.
+// matches when it holds every term. An uppercase OR between two terms makes
+// them alternatives, as web search does: "tuesday OR wednesday seminar" asks
+// for seminar and either day. Without OR, a multi-term query also matches the
+// terms as one phrase, an alternative a message can satisfy only by also
+// holding every term, so it adds to BM25 and ranks the exact sequence first.
 func LiteralQuery(query string) string {
-	var words, terms []string
+	var groups [][]string
+	joining := false
 	for _, word := range strings.Fields(query) {
+		if word == "OR" {
+			joining = len(groups) > 0
+			continue
+		}
 		if !strings.ContainsFunc(word, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) || r == '_' }) {
 			continue
 		}
 		word = strings.ReplaceAll(word, "\"", "\"\"")
-		words = append(words, word)
-		terms = append(terms, "\""+word+"\"")
+		if joining {
+			groups[len(groups)-1] = append(groups[len(groups)-1], word)
+		} else {
+			groups = append(groups, []string{word})
+		}
+		joining = false
+	}
+	var words, terms []string
+	alternatives := false
+	for _, group := range groups {
+		quoted := make([]string, len(group))
+		for k, word := range group {
+			quoted[k] = "\"" + word + "\""
+		}
+		if len(group) == 1 {
+			words = append(words, group[0])
+			terms = append(terms, quoted[0])
+			continue
+		}
+		alternatives = true
+		terms = append(terms, "("+strings.Join(quoted, " OR ")+")")
+	}
+	if alternatives {
+		return strings.Join(terms, " AND ")
 	}
 	if len(terms) < 2 {
 		return strings.Join(terms, "")
 	}
 	return "\"" + strings.Join(words, " ") + "\" OR (" + strings.Join(terms, " AND ") + ")"
 }
+
 func (i *Index) Search(ctx context.Context, query string, opts Options) ([]Hit, error) {
 	hits := []Hit{}
 	match := LiteralQuery(query)

@@ -20,6 +20,11 @@ def test_literal_query_and_agent_key():
     assert literal_query("socket timeout") == '"socket timeout" OR ("socket" AND "timeout")'
     assert literal_query('foo_bar "baz" ---') == '"foo_bar ""baz""" OR ("foo_bar" AND """baz""")'
     assert literal_query("   ...   ") == ""
+    assert literal_query("seminar tuesday OR wednesday OR thursday room") == (
+        '"seminar" AND ("tuesday" OR "wednesday" OR "thursday") AND "room"'
+    )
+    assert literal_query("OR bureau OR") == '"bureau"'
+    assert literal_query("tuesday or friday") == '"tuesday or friday" OR ("tuesday" AND "or" AND "friday")'
     assert agent_key("/a/b/session.jsonl") == ""
     assert agent_key("/a/subagents/agent-aslide7-rebuild-b75db097fa97b60c.jsonl") == "b75db097"
     assert month_from_timestamp("2026-11-15T10:00:00Z") == "2026-11"

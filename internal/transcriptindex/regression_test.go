@@ -199,9 +199,38 @@ func TestLiteralQueryMatchesColabPlugin(t *testing.T) {
 		`foo_bar "baz" ---`: `"foo_bar ""baz""" OR ("foo_bar" AND """baz""")`,
 		"S2:":               `"S2:"`,
 		"   ...   ":         "",
+		"seminar tuesday OR wednesday OR thursday room": `"seminar" AND ("tuesday" OR "wednesday" OR "thursday") AND "room"`,
+		"OR bureau OR":      `"bureau"`,
+		"tuesday or friday": `"tuesday or friday" OR ("tuesday" AND "or" AND "friday")`,
 	} {
 		if got := LiteralQuery(q); got != want {
 			t.Errorf("LiteralQuery(%q) = %s, want %s", q, got, want)
 		}
+	}
+}
+
+// Agents write web-search queries: "Marco seminar Tuesday OR Wednesday OR
+// Thursday time room" (dapmcw68, Dec 2026) asked for any of the days, but
+// OR was a literal word, so a message had to hold "or" and all three days.
+func TestUppercaseORMakesNeighbouringTermsAlternatives(t *testing.T) {
+	i := testIndex(t)
+	path := filepath.Join(t.TempDir(), "or.jsonl")
+	text := userLine("the seminar moved to tuesday") +
+		userLine("seminar on wednesday instead") +
+		userLine("friday seminar or lunch") +
+		userLine("tuesday lunch")
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := i.IndexFile(ctx, path, "claude"); err != nil {
+		t.Fatal(err)
+	}
+	hits := search(t, i, "seminar tuesday OR wednesday", Options{PerMessage: true})
+	lines := map[int64]bool{}
+	for _, h := range hits {
+		lines[h.Line] = true
+	}
+	if len(hits) != 2 || !lines[1] || !lines[2] {
+		t.Fatalf("want the tuesday and wednesday seminars: %+v", hits)
 	}
 }

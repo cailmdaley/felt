@@ -131,14 +131,30 @@ def agent_key(path: str) -> str:
 
 
 def literal_query(query: str) -> str:
-    """Quote whitespace-separated terms for FTS5 literal-AND matching; a
-    multi-term query also matches them as one phrase, which ranks the exact
-    sequence first without changing which messages match."""
-    words = []
+    """Quote whitespace-separated terms for FTS5 literal-AND matching. An
+    uppercase OR between two terms makes them alternatives; without one, a
+    multi-term query also matches the terms as one phrase, which ranks the
+    exact sequence first without changing which messages match."""
+    groups = []
+    joining = False
     for word in (query or "").split():
+        if word == "OR":
+            joining = bool(groups)
+            continue
         if not any(ch.isalnum() or ch == "_" for ch in word):
             continue
-        words.append(word.replace('"', '""'))
+        word = word.replace('"', '""')
+        if joining:
+            groups[-1].append(word)
+        else:
+            groups.append([word])
+        joining = False
+    if any(len(g) > 1 for g in groups):
+        return " AND ".join(
+            '"' + g[0] + '"' if len(g) == 1 else "(" + " OR ".join('"' + w + '"' for w in g) + ")"
+            for g in groups
+        )
+    words = [g[0] for g in groups]
     terms = ['"' + w + '"' for w in words]
     if len(terms) < 2:
         return "".join(terms)

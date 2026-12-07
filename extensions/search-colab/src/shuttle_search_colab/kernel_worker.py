@@ -12,7 +12,7 @@ framed between per-invocation nonce markers supplied in the request payload.
 
 from __future__ import annotations
 
-WORKER_VERSION = "3"
+WORKER_VERSION = "4"
 RESULT_BEGIN_PREFIX = "__SHUTTLE_COLAB_JSON_BEGIN_"
 RESULT_END_PREFIX = "__SHUTTLE_COLAB_JSON_END_"
 
@@ -26,7 +26,7 @@ import time
 import urllib.parse
 import urllib.request
 
-_SHUTTLE_COLAB_WORKER_VERSION = "3"
+_SHUTTLE_COLAB_WORKER_VERSION = "4"
 _SHUTTLE_SHARDS_ROOT = "/content/shuttle_shards"
 
 # Persistent kernel-memory caches across colab exec calls:
@@ -56,11 +56,26 @@ def _shuttle_agent_key(path):
 
 
 def _shuttle_literal_query(query):
-    words = []
+    groups = []
+    joining = False
     for word in (query or "").split():
+        if word == "OR":
+            joining = bool(groups)
+            continue
         if not any(ch.isalnum() or ch == "_" for ch in word):
             continue
-        words.append(word.replace('"', '""'))
+        word = word.replace('"', '""')
+        if joining:
+            groups[-1].append(word)
+        else:
+            groups.append([word])
+        joining = False
+    if any(len(g) > 1 for g in groups):
+        return " AND ".join(
+            '"' + g[0] + '"' if len(g) == 1 else "(" + " OR ".join('"' + w + '"' for w in g) + ")"
+            for g in groups
+        )
+    words = [g[0] for g in groups]
     terms = ['"' + w + '"' for w in words]
     if len(terms) < 2:
         return "".join(terms)
