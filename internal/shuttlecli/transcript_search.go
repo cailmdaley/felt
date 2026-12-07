@@ -250,19 +250,26 @@ func (a *app) transcriptSearchCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringArrayVar(&q.Hosts, "host", nil, "restrict to host ID (repeatable)")
-	cmd.Flags().StringArrayVar(&q.Sessions, "session", nil, "restrict to session ID (repeatable)")
-	cmd.Flags().StringArrayVar(&q.ExcludeSessions, "exclude-session", nil, "exclude session ID even with --include-self (repeatable)")
-	cmd.Flags().BoolVar(&q.IncludeSelf, "include-self", false, "disable automatic exclusion of the calling harness session")
-	cmd.Flags().StringVar(&q.Fiber, "fiber", "", "restrict to sessions linked to this fiber")
-	cmd.Flags().StringVar(&q.Since, "since", "", "restrict by age (30d, 12h, YYYY-MM-DD or RFC3339)")
-	cmd.Flags().StringVar(&q.Project, "project", "", "project path prefix")
-	cmd.Flags().StringVar(&q.Harness, "harness", "", "harness ("+harness.Names()+")")
-	cmd.Flags().StringVar(&q.Backend, "backend", "", "search backend override (default from ~/.config/shuttle/search.json, else local)")
+	addTranscriptFilterFlags(cmd, &q, "")
 	cmd.Flags().IntVarP(&q.Limit, "limit", "n", 20, "maximum sessions (messages with --per-message)")
-	cmd.Flags().BoolVar(&q.PerMessage, "per-message", false, "return individual messages instead of grouping by session")
-	cmd.Flags().BoolVar(&q.NoIndex, "no-index", false, "search without checking for new local transcript content")
 	return cmd
+}
+
+// addTranscriptFilterFlags binds the session filters shared by `shuttle
+// transcript search` and `shuttle find`, each usage prefixed with prefix.
+func addTranscriptFilterFlags(cmd *cobra.Command, q *transcriptQuery, prefix string) {
+	f := cmd.Flags()
+	f.StringArrayVar(&q.Hosts, "host", nil, prefix+"restrict to host ID (repeatable)")
+	f.StringArrayVar(&q.Sessions, "session", nil, prefix+"restrict to session ID (repeatable)")
+	f.StringArrayVar(&q.ExcludeSessions, "exclude-session", nil, prefix+"exclude session ID even with --include-self (repeatable)")
+	f.BoolVar(&q.IncludeSelf, "include-self", false, prefix+"disable automatic exclusion of the calling harness session")
+	f.StringVar(&q.Fiber, "fiber", "", prefix+"restrict to sessions linked to this fiber")
+	f.StringVar(&q.Since, "since", "", prefix+"restrict by age (30d, 12h, YYYY-MM-DD or RFC3339)")
+	f.StringVar(&q.Project, "project", "", prefix+"project path prefix")
+	f.StringVar(&q.Harness, "harness", "", prefix+"harness ("+harness.Names()+")")
+	f.StringVar(&q.Backend, "backend", "", prefix+"search backend override (default from ~/.config/shuttle/search.json, else local)")
+	f.BoolVar(&q.PerMessage, "per-message", false, prefix+"return individual messages instead of grouping by session")
+	f.BoolVar(&q.NoIndex, "no-index", false, prefix+"search without checking for new local transcript content")
 }
 
 // searchTranscripts runs q against the configured transcript search backend

@@ -29,8 +29,7 @@ type findResult struct {
 
 func (a *app) findCmd() *cobra.Command {
 	var fq feltcli.FindQuery
-	var since, kind, project, backend string
-	var hosts []string
+	var tq transcriptQuery
 	cmd := &cobra.Command{
 		Use:   "find <query...>",
 		Short: "Search fibers and session transcripts together",
@@ -48,6 +47,8 @@ first, and tool calls (first 2 KB: commands, paths, written content) and tool
 results (first 4 KB) are searched too. Each session prints the address
 shuttle show opens it at. The transcript half is skipped for a regex (-r) or
 a query-less filter (-t, --has-field).
+The session filters are transcript search's (--fiber, --session, --host,
+--since, ...); they narrow the sessions, not the fibers.
 --limit caps both the enclosing store's fiber block and the session count.
 A half that fails is reported and the other still prints.
 
@@ -55,28 +56,21 @@ felt find searches fibers alone; shuttle transcript search searches sessions
 alone, with more filters.`,
 		Example: `  shuttle find "fish recipe"
   shuttle find covariance --since 30d
+  shuttle find "kappa map" --fiber cmbx/spt-collaborator-mocks
   shuttle find covariance --host cluster-a --project /work/sky
   shuttle find -t decision quarantine --json`,
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			fq.Query = strings.Join(args, " ")
 			fq.Changed(cmd)
-			tq := transcriptQuery{
-				Query:   fq.Query,
-				Hosts:   hosts,
-				Since:   since,
-				Project: project,
-				Harness: kind,
-				Backend: backend,
-				Limit:   fq.Limit,
-			}
+			tq.Query, tq.Limit = fq.Query, fq.Limit
 			if tq.Limit <= 0 {
 				tq.Limit = 100
 			}
-			if kind != "" && !harness.Known(kind) {
+			if tq.Harness != "" && !harness.Known(tq.Harness) {
 				return fmt.Errorf("--harness must be one of %s", harness.Names())
 			}
-			if _, err := parseTranscriptSince(since, a.eventNow()); err != nil {
+			if _, err := parseTranscriptSince(tq.Since, a.eventNow()); err != nil {
 				return err
 			}
 			searchTranscripts := strings.TrimSpace(fq.Query) != "" && !fq.Regex
@@ -155,10 +149,6 @@ alone, with more filters.`,
 	}
 	feltcli.AddFindFlags(cmd, &fq)
 	cmd.Flags().Lookup("limit").Usage = "Cap on fibers printed from the enclosing store and on sessions (0 = fibers uncapped, 100 sessions)"
-	cmd.Flags().StringArrayVar(&hosts, "host", nil, "sessions: restrict to host ID (repeatable)")
-	cmd.Flags().StringVar(&since, "since", "", "sessions: restrict by age (30d, 12h, YYYY-MM-DD or RFC3339)")
-	cmd.Flags().StringVar(&project, "project", "", "sessions: project path prefix")
-	cmd.Flags().StringVar(&kind, "harness", "", "sessions: harness ("+harness.Names()+")")
-	cmd.Flags().StringVar(&backend, "backend", "", "sessions: search backend override (default from search.json, else local)")
+	addTranscriptFilterFlags(cmd, &tq, "sessions: ")
 	return cmd
 }

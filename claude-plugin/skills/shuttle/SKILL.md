@@ -104,13 +104,13 @@ More in [references/operating.md](references/operating.md#threads-on-the-board).
 
 **Transcripts are ground truth; fibers are a hot cache and orientation.** Search transcripts first and often — before trusting a fiber's claim, rule, or decision, before assuming something hasn't been tried, and whenever context looks thin, stale, or surprising. When you distill a rule, decision, or fix into a fiber, cite the transcript address it came from (`<session>[/<agent>][@<host>]:<line>`): provenance gives age and lets the next session check whether it still holds.
 
-Use one command for everything: `shuttle find "<words>"`. It prints the store's matching fibers first (closed ones included, with `felt find`'s flags `-s`, `-t`, `--no-body`, `-r`), then matching Claude, Codex, Pi and Antigravity sessions below — messages, tool calls, and tool results included. Narrow noisy queries with metadata filters (`--host <id>`, `--project <prefix>`, `--since 30d`, `--harness <name>`).
+Use one command for everything: `shuttle find "<words>"`. It prints the store's matching fibers first (closed ones included, with `felt find`'s flags `-s`, `-t`, `--no-body`, `-r`), then matching Claude, Codex, Pi and Antigravity sessions below — messages, tool calls, and tool results included. Narrow the sessions with `--fiber <id>` (sessions that worked a fiber), `--session <id>`, `--host <id>`, `--project <prefix>`, `--since 30d` or `--harness <name>`; `--per-message` lists individual messages.
 
 Every search prints a **`scope:` line** showing which backend answered and what it covers:
 - `scope: local (<host> · …)` — only this host's transcripts were searched. If the answer might live on another machine, a miss here does not rule it out.
 - `scope: fleet via <backend> (<N> hosts: <host> <age>, …)` — fleet-wide coverage is active, with each host's freshness shown.
 
-Open any hit with `shuttle show <address>` (local `<session>[/<agent>]:<line>` or fleet `<session>[/<agent>]@<host>:<line>`), which reads the conversation around that line with earlier/later paging; `shuttle show <session>` outlines every turn the human took. Something decided or built in a session and never filed — a recipe, a workaround, a finding said aloud — lives only in its transcript; once found, file it with its address. `felt find` searches fibers alone; `shuttle transcript search` searches transcripts alone, adding `--fiber`, `--session`, `--per-message`, and `--backend`. `shuttle transcript scope` shows current backend coverage and freshness.
+Open any hit with `shuttle show <address>` (local `<session>[/<agent>]:<line>` or fleet `<session>[/<agent>]@<host>:<line>`), which reads the conversation around that line with earlier/later paging; `shuttle show <session>` outlines every turn the human took. Something decided or built in a session and never filed — a recipe, a workaround, a finding said aloud — lives only in its transcript; once found, file it with its address. `felt find` searches fibers alone; `shuttle transcript search` searches transcripts alone, with the same filters. `shuttle transcript scope` shows current backend coverage and freshness.
 
 ## Talking to others
 

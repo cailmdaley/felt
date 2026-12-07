@@ -79,6 +79,21 @@ func TestFindReturnsFibersThenSessions(t *testing.T) {
 	}
 }
 
+// A worker ran `shuttle find "regen" --fiber …` and got the usage text
+// (0e5cebe5@cineca:33): find takes transcript search's session filters.
+func TestFindTakesTranscriptSearchSessionFilters(t *testing.T) {
+	run := findFixture(t)
+
+	out, err := run("find", "fish recipe", "--session", "11111111-2222-4333-8444-555555555555", "--per-message")
+	if err != nil || !strings.Contains(out, "11111111") {
+		t.Fatalf("find --session: %v\n%s", err, out)
+	}
+	out, err = run("find", "fish recipe", "--session", "99999999-2222-4333-8444-555555555555")
+	if err != nil || !strings.Contains(out, "No sessions matching") || !strings.Contains(out, "kitchen/bar-roti") {
+		t.Fatalf("find --session elsewhere keeps the fiber and finds no session: %v\n%s", err, out)
+	}
+}
+
 func TestFindKeepsOneHalfWhenTheOtherFails(t *testing.T) {
 	run := findFixture(t)
 
