@@ -136,6 +136,7 @@ defmodule Shuttle.TerminalTest do
     {{"can't find session: leaf-shuttle", 1}, {"", 0}, "leaf-shuttle", :gone, true},
     {@absent, {"", 0}, "leaf-shuttle", :gone, true},
     {{"no such session: leaf-shuttle", 1}, {"", 0}, "leaf-shuttle", :gone, true},
+    {{"no current target", 1}, {"", 0}, "leaf-shuttle", :gone, true},
     {{"error connecting to /tmp/tmux-501/default (No such file or directory)", 1}, {"", 0},
      "leaf-shuttle", :gone, true},
     # An unreachable live run script holds only its exact session name.

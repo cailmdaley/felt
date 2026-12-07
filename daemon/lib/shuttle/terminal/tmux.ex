@@ -9,6 +9,7 @@ defmodule Shuttle.Terminal.Tmux do
     "session not found",
     "no server running",
     "no current session",
+    "no current target",
     "error connecting"
   ]
 
