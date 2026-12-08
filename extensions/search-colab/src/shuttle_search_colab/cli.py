@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import socket
@@ -20,6 +21,7 @@ from .sync_job import (
     backup_raw_transcripts,
     flush_dirty_shards,
     load_cached_or_remote_manifest,
+    merge_dirty_into_manifest,
     sync_from_local_index,
     sync_from_store_dir,
 )
@@ -71,9 +73,11 @@ def handle_search(
 ) -> dict[str, Any]:
     cfg = load_config(req.get("config"))
     drive: DriveClientProtocol = drive_factory(cfg)
-    manifest = load_cached_or_remote_manifest(cfg, drive)
+    # Search reads what Drive holds; pushes staged since the last upload reach
+    # it on the next push-time upload or flush timer, never inside a query.
+    manifest = load_cached_or_remote_manifest(cfg, drive, overlay_dirty=False)
     scope = scope_from_manifest(
-        manifest,
+        merge_dirty_into_manifest(cfg, copy.deepcopy(manifest)),
         backend_name=cfg.backend_name,
         local_host=req.get("local_host", ""),
     )
@@ -100,18 +104,6 @@ def handle_search(
             "hits": [],
             "errors": [],
         }
-
-    # Flush any locally staged dirty shards needed by this query so Colab sees fresh data.
-    needed_keys = {f"{s['host']}/{s['month']}" for s in shards}
-    flushed = flush_dirty_shards(cfg, drive, only_keys=needed_keys)
-    if flushed.get("flushed_shards"):
-        manifest = load_cached_or_remote_manifest(cfg, drive, force_refresh=True)
-        scope = scope_from_manifest(
-            manifest,
-            backend_name=cfg.backend_name,
-            local_host=req.get("local_host", ""),
-        )
-        shards = prune_shards(manifest, req.get("hosts"), req.get("since", ""))
 
     mgr = runtime_factory(cfg)
     # Strip plugin config before sending the search request into the Colab kernel.

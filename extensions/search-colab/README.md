@@ -153,8 +153,16 @@ shuttle-search-colab doctor   # Check colab usage, Drive API quota, and runtime 
 | `max_runtime_seconds` | `SHUTTLE_COLAB_MAX_RUNTIME` | `21600` | Maximum VM lifetime before rotation (Colab caps paid runtimes at 24 h) |
 | `exec_timeout_seconds` | `SHUTTLE_COLAB_EXEC_TIMEOUT` | `120` | Per-query `colab exec` timeout |
 | `cache_dir` | `SHUTTLE_COLAB_CACHE_DIR` | `~/.cache/shuttle-search-colab` | Private (`0700`) directory for staging shards, locks, and isolated `colab` session state |
-| `manifest_cache_ttl_seconds` | `SHUTTLE_COLAB_MANIFEST_TTL` | `15` | Short local TTL for `manifest.json` reads (invalidated on local `push`) |
+| `manifest_cache_ttl_seconds` | `SHUTTLE_COLAB_MANIFEST_TTL` | `300` | Local cache of Drive's `manifest.json`; every upload on this host rewrites it, so the TTL only bounds how long a manifest written by another host goes unseen |
+| `drive_upload_min_interval_seconds` | `SHUTTLE_COLAB_UPLOAD_MIN_INTERVAL` | `0` | A push uploads its shard only when this long has passed since that shard's last upload; in between it stays staged as dirty (`0` uploads on every push) |
 | `download_workers` | `SHUTTLE_COLAB_DOWNLOAD_WORKERS` | `4` | Parallel Drive download threads inside Colab on cold start |
+
+A search reads the shards Drive holds and never uploads. Staged pushes reach
+search at the next push-time upload or `sync-shards --flush-dirty` (run it on
+a timer), so `drive_upload_min_interval_seconds` and the timer's period bound
+how far search lags the newest pushes; `scope` already counts staged pushes.
+`show` still flushes the shards it reads, so a session named by a fresh
+address opens.
 
 ## Measured Latency & Compute-Unit Economics
 

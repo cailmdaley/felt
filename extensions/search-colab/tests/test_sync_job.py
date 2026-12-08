@@ -193,7 +193,7 @@ def test_sync_from_wal_mode_store_captures_uncheckpointed_rows(tmp_path: Path):
         writer.close()
 
 
-def test_throttled_push_batches_uploads_and_flushes_on_search(tmp_path: Path):
+def test_throttled_pushes_reach_search_through_the_flush_not_the_query(tmp_path: Path):
     from shuttle_search_colab.cli import handle_push, handle_search
     from shuttle_search_colab.colab_runtime import ColabRuntimeManager
     from shuttle_search_colab.sync_job import flush_dirty_shards
@@ -242,18 +242,25 @@ def test_throttled_push_batches_uploads_and_flushes_on_search(tmp_path: Path):
         )
     assert drive.uploads == 0
 
-    # A search automatically flushes the dirty shard once so all 3 messages are immediately searchable!
-    res = handle_search(
+    search = lambda: handle_search(
         {"protocol": 1, "query": "throttled_batch_msg_3", "limit": 5, "config": opts},
         drive_factory=lambda _: drive,
         runtime_factory=lambda c: ColabRuntimeManager(c, runner=runner, spawn_reaper=False),
     )
+
+    # A search never uploads: it reads what Drive holds, while its scope
+    # already shows the staged pushes.
+    res = search()
+    assert drive.uploads == 0
+    assert res["hits"] == []
+    assert res["scope"]["hosts"][0]["host"] == "cluster-x"
+
+    # The flush timer's upload makes all three messages searchable.
+    flushed = flush_dirty_shards(cfg, drive)
+    assert flushed["flushed_shards"] == 1
+    res = search()
     assert drive.uploads == 1
     assert len(res["hits"]) == 1
     assert "throttled_batch_msg_3" in res["hits"][0]["snippet"]
-
-    # Explicit flush_dirty_shards is now a no-op.
-    flushed = flush_dirty_shards(cfg, drive)
-    assert flushed["flushed_shards"] == 0
 
 

@@ -87,7 +87,7 @@ def _save_dirty_state(cfg: PluginConfig, state: dict[str, Any]) -> None:
     save_manifest_file(_dirty_state_path(cfg), state)
 
 
-def _merge_dirty_into_manifest(cfg: PluginConfig, remote_manifest: dict[str, Any]) -> dict[str, Any]:
+def merge_dirty_into_manifest(cfg: PluginConfig, remote_manifest: dict[str, Any]) -> dict[str, Any]:
     """Overlay locally dirty staged shard metadata onto a remote Drive manifest."""
     dirty_state = _load_dirty_state(cfg)
     dirty = dirty_state.get("dirty") or {}
@@ -116,20 +116,29 @@ def load_cached_or_remote_manifest(
     drive: DriveClientProtocol,
     *,
     force_refresh: bool = False,
+    overlay_dirty: bool = True,
 ) -> dict[str, Any]:
+    """Return the Drive manifest, from a short-lived local cache when fresh.
+
+    The cache holds Drive's manifest as written; every writer on this host
+    refreshes it. ``overlay_dirty`` lays locally staged, not yet uploaded
+    shards over it, which says how fresh pushes are but names shard contents
+    Drive does not hold yet.
+    """
     cache_path = cfg.manifest_cache_path
+    manifest = None
     if not force_refresh and cfg.manifest_cache_ttl_seconds > 0 and cache_path.exists():
         try:
-            age = time.time() - cache_path.stat().st_mtime
-            if age <= cfg.manifest_cache_ttl_seconds:
-                return _merge_dirty_into_manifest(cfg, load_manifest_file(cache_path))
+            if time.time() - cache_path.stat().st_mtime <= cfg.manifest_cache_ttl_seconds:
+                manifest = load_manifest_file(cache_path)
         except Exception:
             # Corrupt or concurrently replaced cache file: treat as a miss.
-            pass
-    manifest = _merge_dirty_into_manifest(cfg, drive.read_manifest())
-    cfg.ensure_cache_dir()
-    save_manifest_file(cache_path, manifest)
-    return manifest
+            manifest = None
+    if manifest is None:
+        manifest = drive.read_manifest()
+        cfg.ensure_cache_dir()
+        save_manifest_file(cache_path, manifest)
+    return merge_dirty_into_manifest(cfg, manifest) if overlay_dirty else manifest
 
 
 def flush_dirty_shards(
@@ -208,9 +217,8 @@ def flush_dirty_shards(
         manifest["updated_at"] = now_str
         drive.write_manifest(manifest)
         _save_dirty_state(cfg, {"dirty": dirty, "last_uploaded": last_uploaded})
-        merged = _merge_dirty_into_manifest(cfg, manifest)
-        save_manifest_file(cfg.staging_dir / "manifest.json", merged)
-        save_manifest_file(cfg.manifest_cache_path, merged)
+        save_manifest_file(cfg.manifest_cache_path, manifest)
+        save_manifest_file(cfg.staging_dir / "manifest.json", merge_dirty_into_manifest(cfg, manifest))
 
     return {
         "flushed_shards": uploaded,
@@ -312,7 +320,7 @@ def apply_push_batch(
         if min_interval > 0 and staged_manifest_path.exists():
             manifest = load_manifest_file(staged_manifest_path)
         else:
-            manifest = _merge_dirty_into_manifest(cfg, drive.read_manifest())
+            manifest = merge_dirty_into_manifest(cfg, drive.read_manifest())
 
         manifest.setdefault("version", PROTOCOL_VERSION)
         if not manifest.get("store_id"):
@@ -404,8 +412,8 @@ def apply_push_batch(
             remote["updated_at"] = now_str
             drive.write_manifest(remote)
             manifest["store_id"] = remote["store_id"]
-            save_manifest_file(staged_manifest_path, _merge_dirty_into_manifest(cfg, remote))
-        save_manifest_file(cfg.manifest_cache_path, manifest)
+            save_manifest_file(cfg.manifest_cache_path, remote)
+            save_manifest_file(staged_manifest_path, merge_dirty_into_manifest(cfg, remote))
         ack["store_id"] = manifest["store_id"]
 
     return ack
