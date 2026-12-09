@@ -236,20 +236,20 @@ function applyRequest(s: LifeState, r: LifeRequest): Applied {
 function transition(s: LifeState, target: TransitionTarget): Applied {
   const close = (tempered?: boolean): Applied => ({
     outcome: 'ok',
-    cli: tempered === undefined ? ['close'] : ['close', `--tempered=${tempered}`],
+    cli: tempered === undefined ? ['close'] : ['close', tempered ? '--temper' : '--discard'],
     next: { ...s, life: tempered === undefined ? 'closed' : tempered ? 'tempered' : 'discarded' },
   })
   // A standing constitution has no review: its runs keep the schedule.
   // Tempered ends the run of an armed one: its ask clears, its run is
   // concluded, and it stays armed for the next tick.
   if (s.kind === 'standing' && target === 'tempered' && s.life === 'active') {
-    return { outcome: 'ok', cli: ['close', '--tempered=true'], next: { ...s, ask: false } }
+    return { outcome: 'ok', cli: ['close', '--temper'], next: { ...s, ask: false } }
   }
   if (s.kind === 'standing' && (target === 'awaitingReview' || target === 'tempered')) return { outcome: 'refused', next: s }
   // An armed seat with a pulse is tempered the same way: tempered ends its
   // session and keeps the pulse.
   if (s.seat === 'pulsed' && target === 'tempered' && s.life === 'active') {
-    return { outcome: 'ok', cli: ['close', '--tempered=true'], next: { ...s, ask: false } }
+    return { outcome: 'ok', cli: ['close', '--temper'], next: { ...s, ask: false } }
   }
   // Moving a thread to review is the human asking to see it: the close marks it.
   if (target === 'awaitingReview' && s.thread !== 'top') {

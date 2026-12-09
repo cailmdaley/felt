@@ -16,11 +16,23 @@ defmodule Shuttle.CLI do
           | {:command_error, non_neg_integer() | :timeout, String.t()}
           | {:error, String.t()}
 
-  @local_verbs ~w(pause rest resume close reopen set-outcome set-model set-agent set-host role seat channel reshape uninstall)
+  @local_verbs ~w(pause rest resume close reopen set-outcome set-agent set-host role seat channel reshape uninstall)
 
-  @doc "Run the `shuttle` executable with raw argv."
+  @doc """
+  Run the `shuttle` executable with raw argv, marked `SHUTTLE_DAEMON_CALL=1`:
+  the CLI then keeps its human-facing notes off stderr, which merges into
+  the output the daemon reads.
+  """
   @spec run([String.t()], keyword()) :: result()
   def run(args, opts \\ []) do
+    opts =
+      Keyword.update(
+        opts,
+        :env,
+        [{"SHUTTLE_DAEMON_CALL", "1"}],
+        &[{"SHUTTLE_DAEMON_CALL", "1"} | &1]
+      )
+
     run_executable("shuttle", args, opts)
   end
 
@@ -40,15 +52,6 @@ defmodule Shuttle.CLI do
   @spec run_lifecycle(String.t(), String.t(), [String.t()], keyword()) :: result()
   def run_lifecycle(verb, fiber_id, args \\ [], opts \\ []) do
     {felt_store, opts} = Keyword.pop(opts, :felt_store)
-
-    opts =
-      Keyword.update(
-        opts,
-        :env,
-        [{"SHUTTLE_DAEMON_CALL", "1"}],
-        &[{"SHUTTLE_DAEMON_CALL", "1"} | &1]
-      )
-
     run_in_store(felt_store, [verb, fiber_id] ++ args ++ local_flag(verb), opts)
   end
 

@@ -262,8 +262,18 @@ func boardPhrase(r boardRow) string {
 
 func (a *app) boardCmd() *cobra.Command {
 	var since string
-	var all, turns bool
+	var all, turns, files bool
 	cmd := &cobra.Command{Use: "board [fiber]", Short: "Read the family board", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		if files {
+			if len(args) == 0 {
+				f, err := a.currentWorkerFiber()
+				if err != nil {
+					return fmt.Errorf("--files lists one fiber's sent files; name it: %w", err)
+				}
+				args = []string{f.ID}
+			}
+			return delegate(cmd, a.sentFilesListCmd(), args)
+		}
 		q := url.Values{}
 		if all {
 			q.Set("all", "true")
@@ -335,6 +345,7 @@ func (a *app) boardCmd() *cobra.Command {
 	}}
 	cmd.Flags().StringVar(&since, "since", "", "Show records since a duration or RFC3339 timestamp")
 	cmd.Flags().BoolVar(&all, "all", false, "Show records across all families")
+	cmd.Flags().BoolVar(&files, "files", false, "List the files the fiber's workers sent, newest first, with their URLs")
 	cmd.Flags().BoolVar(&turns, "turns", false, "Show the human's turns in full instead of counted")
 	cmd.AddCommand(&cobra.Command{
 		Use: "append", Hidden: true, Args: cobra.NoArgs,

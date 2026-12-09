@@ -12,7 +12,7 @@ import (
 func (a *app) shuttleSendFileCmd() *cobra.Command {
 	shuttleSendFileCmd := &cobra.Command{
 		Use:   "send-file <path> [path...]",
-		Short: "Publish local artifacts to Shuttle's sent-files surface",
+		Short: "Put files in front of the human, saying why",
 		Long: `Record an explicit file delivery on this host. Each file is copied into
 the host's copy store (sent-files/ beside the event stream) by this process,
 and the board opens it through the owner-routed file surface: from its
@@ -31,13 +31,15 @@ CLAUDE_SESSION_ID, PI_SESSION_ID); else this tmux session's latest local
 session-ledger entry. A Shuttle worker's tmux
 name also associates the delivery with its fiber. Outside a harness, supply
 --session explicitly. --caption records why the files are sent; the board
-shows it with them. Recording works while the daemon is offline; it does not
-acknowledge that a client has downloaded the file.`,
+shows it with them. --show also puts them on the worker's thread page, as
+pills it advances to when idle. Recording works while the daemon is offline;
+it does not acknowledge that a client has downloaded the file.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			session, _ := cmd.Flags().GetString("session")
 			caption, _ := cmd.Flags().GetString("caption")
-			files, err := a.sendFiles(args, session, caption)
+			show, _ := cmd.Flags().GetBool("show")
+			files, err := a.recordSentFiles(args, session, caption, show)
 			if err != nil {
 				return err
 			}
@@ -49,25 +51,19 @@ acknowledge that a client has downloaded the file.`,
 	}
 	shuttleSendFileCmd.Flags().String("session", "", "Native session ID (otherwise detected from environment or tmux ledger)")
 	shuttleSendFileCmd.Flags().String("caption", "", "Why these files are sent, shown with them")
+	shuttleSendFileCmd.Flags().Bool("show", false, "Also show them on the thread page")
 	return shuttleSendFileCmd
 }
 
+// wrapShowForFiles keeps `shuttle show <path>` working: it records the files
+// as send-file --show does, and says so.
 func (a *app) wrapShowForFiles(show *cobra.Command) *cobra.Command {
 	prevRun := show.RunE
-	show.Use = "show <path [path...] | fiber-id | session[/agent][:line]>"
-	show.Short = "Show local files on the thread page, a fiber, or a session transcript"
-	show.Long += `
-
-Given one or more local file paths (or --caption / --session), show records a
-file_sent event with "show": true so the thread page displays the files as
-pills and auto-advances when idle. It accepts the same --session and --caption
-flags as send-file.`
-	show.Example += `
-  shuttle show report.html --caption "Latest calibration"
-  shuttle show fig1.png fig2.png`
 	show.Args = cobra.MinimumNArgs(1)
 	show.Flags().String("session", "", "files: native session ID (otherwise detected from environment or tmux ledger)")
 	show.Flags().String("caption", "", "files: why these files are shown")
+	_ = show.Flags().MarkHidden("session")
+	_ = show.Flags().MarkHidden("caption")
 	show.RunE = func(cmd *cobra.Command, args []string) error {
 		hasFileFlags := cmd.Flags().Changed("session") || cmd.Flags().Changed("caption")
 		hasViewFlags := a.json ||
@@ -77,6 +73,9 @@ flags as send-file.`
 			cmd.Flags().Changed("citations") || cmd.Flags().Changed("consumers") ||
 			cmd.Flags().Changed("field") || cmd.Flags().Changed("around")
 		if hasFileFlags || (!hasViewFlags && (len(args) > 1 || a.isRegularFileArg(args[0]))) {
+			if a.env.Getenv("SHUTTLE_DAEMON_CALL") == "" {
+				fmt.Fprintln(a.env.Stderr, "note: showing files is now `shuttle send-file --show`")
+			}
 			session, _ := cmd.Flags().GetString("session")
 			caption, _ := cmd.Flags().GetString("caption")
 			files, err := a.recordSentFiles(args, session, caption, true)
@@ -106,10 +105,6 @@ func (a *app) isRegularFileArg(arg string) bool {
 	}
 	info, err := os.Stat(abs)
 	return err == nil && info.Mode().IsRegular()
-}
-
-func (a *app) sendFiles(paths []string, session, caption string) ([]string, error) {
-	return a.recordSentFiles(paths, session, caption, false)
 }
 
 func (a *app) recordSentFiles(paths []string, session, caption string, show bool) ([]string, error) {
@@ -214,4 +209,8 @@ func (a *app) sendFileLedgerSession(tmux string) string {
 		}
 	}
 	return session
+}
+
+func (a *app) sendFiles(paths []string, session, caption string) ([]string, error) {
+	return a.recordSentFiles(paths, session, caption, false)
 }

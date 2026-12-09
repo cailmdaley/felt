@@ -110,8 +110,8 @@ func (a *app) requireThreadsReviewed(f *felt.Felt) error {
 	}
 	slices.Sort(pending)
 	return fmt.Errorf("%s has threads waiting on your review:\n  %s\n"+
-		"Read each against its Desired State, then temper it (shuttle close <thread> --tempered=true), "+
-		"discard it (shuttle close <thread> --tempered=false) or mark it for the human "+
+		"Read each against its Desired State, then temper it (shuttle close <thread> --temper), "+
+		"discard it (shuttle close <thread> --discard) or mark it for the human "+
 		"(shuttle close <thread> --review \"<why>\"); then close again.",
 		f.ID, strings.Join(pending, "\n  "))
 }

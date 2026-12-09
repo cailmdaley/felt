@@ -229,7 +229,7 @@ defmodule Shuttle.ThreadsInboxTest do
     )
 
     Env.put_env("SHUTTLE_AGENTS_FILE", registry)
-    assert {:ok, _} = CLI.run_in_store(store, ["set-model", "hub", "claude-opus", "--local"])
+    assert {:ok, _} = CLI.run_in_store(store, ["set-agent", "hub", "claude-opus", "--local"])
     assert {:ok, _} = CLI.run_in_store(store, ["close", "hub/child", "--local"])
     assert {:ok, %{fibers: entries}} = FiberDocuments.list(felt_stores: [store])
     owner = self()

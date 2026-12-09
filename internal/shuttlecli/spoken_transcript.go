@@ -10,6 +10,27 @@ import (
 	"github.com/spf13/cobra"
 )
 
+func (a *app) listenCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "listen",
+		Short: "Read the day's spoken transcript, with the card each line went to",
+		Long: `Read the day's spoken transcript from the recorder through the local daemon.
+Filter by date, card, recorder, or inclusive spoken time; --json returns the
+complete response. Each voice batch points to its place with --since.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error { return a.spokenTranscript(cmd) },
+	}
+	addSpokenTranscriptFlags(cmd)
+	return cmd
+}
+
+func addSpokenTranscriptFlags(cmd *cobra.Command) {
+	cmd.Flags().String("date", "", "Recorder-local date (YYYY-MM-DD; default today)")
+	cmd.Flags().String("fiber", "", "Card ID, path or slug")
+	cmd.Flags().String("since", "", "Inclusive recorder-local time (HH:MM[:SS])")
+	cmd.Flags().String("recorder", "", "Recorder host (default: local daemon)")
+}
+
 func (a *app) spokenTranscript(cmd *cobra.Command) error {
 	query := url.Values{}
 	for _, flag := range []string{"date", "fiber", "since", "recorder"} {

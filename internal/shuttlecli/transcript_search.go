@@ -230,29 +230,35 @@ func (a *app) transcriptSearchCmd() *cobra.Command {
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			q.Query = strings.Join(args, " ")
-			ctx, cancel := context.WithTimeout(cmd.Context(), 2*time.Minute)
-			defer cancel()
-			result, err := a.searchTranscripts(ctx, q)
-			if err != nil {
-				return err
-			}
-			if a.json {
-				return a.outputJSON(result)
-			}
-			for _, problem := range result.Errors {
-				fmt.Fprintln(a.env.Stderr, "warning:", problem)
-			}
-			fmt.Fprintln(a.env.Stdout, transcriptsearch.FormatScopeLine(result.Scope, a.eventNow()))
-			if len(result.Hits) > 0 {
-				fmt.Fprintln(a.env.Stdout)
-				writeTranscriptHits(a.env.Stdout, result.Hits, result.Scope)
-			}
-			return nil
+			return a.printTranscriptSearch(cmd, q)
 		},
 	}
 	addTranscriptFilterFlags(cmd, &q, "")
 	cmd.Flags().IntVarP(&q.Limit, "limit", "n", 20, "maximum sessions (messages with --per-message)")
 	return cmd
+}
+
+// printTranscriptSearch runs q against the transcript search backend and
+// prints its scope line and hits, or the whole result with --json.
+func (a *app) printTranscriptSearch(cmd *cobra.Command, q transcriptQuery) error {
+	ctx, cancel := context.WithTimeout(cmd.Context(), 2*time.Minute)
+	defer cancel()
+	result, err := a.searchTranscripts(ctx, q)
+	if err != nil {
+		return err
+	}
+	if a.json {
+		return a.outputJSON(result)
+	}
+	for _, problem := range result.Errors {
+		fmt.Fprintln(a.env.Stderr, "warning:", problem)
+	}
+	fmt.Fprintln(a.env.Stdout, transcriptsearch.FormatScopeLine(result.Scope, a.eventNow()))
+	if len(result.Hits) > 0 {
+		fmt.Fprintln(a.env.Stdout)
+		writeTranscriptHits(a.env.Stdout, result.Hits, result.Scope)
+	}
+	return nil
 }
 
 // addTranscriptFilterFlags binds the session filters shared by `shuttle

@@ -78,7 +78,7 @@ func (a *app) shuttleCheckCmd() *cobra.Command {
 				if legacy := felt.MappingValueNode(fiber.ExtraFields[shuttle.FacetKey], "role"); legacy != nil && legacy.Kind == yaml.ScalarNode {
 					issues = append(issues, felt.CheckIssue{
 						Level: felt.CheckLevelWarning, FiberID: fiber.ID, Path: shuttle.FacetKey + ".role",
-						Message: fmt.Sprintf("role is in the shuttle block; `shuttle role %s %s` moves it", fiber.ID, legacy.Value),
+						Message: fmt.Sprintf("role is in the shuttle block; `shuttle set %s role=%s` moves it", fiber.ID, legacy.Value),
 					})
 					if fiber.Role != "" && shuttle.OfficeOf(fiber.Role) != shuttle.OfficeOf(legacy.Value) {
 						issues = append(issues, felt.CheckIssue{

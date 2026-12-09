@@ -713,7 +713,7 @@ errors, duplicate names, and port collisions. ` + "`add`" + ` and ` + "`rm`" + `
 file only.
 
 Examples:
-  shuttle remotes list
+  shuttle remotes ls
   shuttle remotes add hub-c --url https://hub-c.example.ts.net
   shuttle remotes add hub-a --url http://127.0.0.1:4001 --ssh hub-a
   shuttle remotes add hub-b --port 4004
@@ -744,8 +744,9 @@ type remotesListing struct {
 func (a *app) remotesListCmd() *cobra.Command {
 	var remotesListConfigured, remotesListNoReach bool
 	remotesListCmd := &cobra.Command{
-		Use:   "list",
-		Short: "List the fleet: configured remotes and discovered tailnet peers",
+		Use:     "ls",
+		Aliases: []string{"list"},
+		Short:   "List the fleet: configured remotes and discovered tailnet peers",
 		Long: `Lists every remote this host's daemon uses: the fleet file's entries
 (disabled ones included) and the tailnet peers the local daemon discovered,
 with a SOURCE column saying which and REACH from the daemon's cached fleet

@@ -145,41 +145,6 @@ func (a *app) shuttleAddressFiber(query string) (*felt.Felt, error) {
 	return nil, &felt.NoFiberMatchError{Query: query}
 }
 
-func (a *app) sessionNameCmd() *cobra.Command {
-	sessionNameCmd := &cobra.Command{
-		Use:   "session-name <fiber>",
-		Short: "Print the canonical tmux session name for a fiber",
-		Long: `Resolves the fiber and prints the tmux session name shuttle uses for its
-worker: <leaf>-<uid>-shuttle, keyed by the fiber's intrinsic id. A fiber
-without an id has no session name and the command fails. It searches the
--C / --store when set, otherwise every configured store, so it
-works from any directory.`,
-		Args: cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			f, err := a.shuttleAddressFiber(args[0])
-			if err != nil {
-				return err
-			}
-			session := shuttleTmuxSessionName(f.ID, f.UID)
-			if session == "" {
-				return errFiberWithoutUID(f.ID)
-			}
-			if a.json {
-				// Emit the dispatch-canonical id (matches the daemon);
-				// the session name itself is leaf+uid keyed, so prefix-independent.
-				id := f.ID
-				if canonical, err := a.canonicalFiberID(f.Path); err == nil && canonical != "" {
-					id = canonical
-				}
-				return a.outputJSON(map[string]string{"fiber_id": id, "session": session})
-			}
-			fmt.Fprintln(a.env.Stdout, session)
-			return nil
-		},
-	}
-	return sessionNameCmd
-}
-
 func (a *app) prepareWorkerTerminal(f *felt.Felt) (string, error) {
 	endpoint, err := a.daemonEndpoint("/api/v1/sessions/prepare-terminal")
 	if err != nil {

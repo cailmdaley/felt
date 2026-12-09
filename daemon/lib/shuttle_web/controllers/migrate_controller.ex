@@ -46,7 +46,7 @@ defmodule ShuttleWeb.MigrateController do
 
   defp corrective_message("not_installed", from, to, _),
     do:
-      "Both #{from} and #{to} must be installed; run shuttle install <fiber> --disabled for the missing block, then retry."
+      "Both #{from} and #{to} must be installed; run shuttle arm <fiber> --draft for the missing block, then retry."
 
   defp corrective_message("already_running", _, to, _),
     do:

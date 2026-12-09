@@ -68,7 +68,7 @@ func (a *app) ambientSessionContext(input eventHookInput, host string) string {
 	}
 
 	var cmdParts []string
-	cmdParts = append(cmdParts, "shuttle adopt <parent>/<slug> \"<title>\"")
+	cmdParts = append(cmdParts, "shuttle take <parent>/<slug> \"<title>\"")
 	if sid := sanitizeAmbientArg(input.SessionID); sid != "" {
 		cmdParts = append(cmdParts, "--session-uuid", shellQuoteArg(sid))
 	}
@@ -82,7 +82,7 @@ func (a *app) ambientSessionContext(input eventHookInput, host string) string {
 
 	var b strings.Builder
 	b.WriteString("[Shuttle ambient mode]\n")
-	b.WriteString("Load the `felt` skill. Once the user's request turns into substantive work (skip trivial one-off questions or if asked not to track), also load the `shuttle` skill and adopt this session into a fiber:\n")
+	b.WriteString("Load the `felt` skill. Once the user's request turns into substantive work (skip trivial one-off questions or if asked not to track), also load the `shuttle` skill and take this session into a fiber:\n")
 	fmt.Fprintf(&b, "  %s", strings.Join(cmdParts, " "))
 	return b.String()
 }

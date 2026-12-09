@@ -272,7 +272,7 @@ defmodule Shuttle.SessionResume do
       else:
         {:error,
          "session #{plan.session} ran under #{plan.harness}, but #{name}'s agent runs " <>
-           "#{agent_cli}; set its agent (`shuttle set-agent`) to resume it as the worker"}
+           "#{agent_cli}; set its agent (`shuttle set <fiber> agent=<id>`) to resume it as the worker"}
   end
 
   # A terminal of its own that exists but cannot be opened still holds the

@@ -21,13 +21,20 @@ import (
 func (a *app) shuttleInboxCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "inbox",
-		Short: "Enqueue and list the entries waiting in an address's inbox",
+		Short: "List and cancel the messages waiting for a fiber, scheduled ones included",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return fmt.Errorf("expected put, pending, ls, cancel or consume")
+			return fmt.Errorf("expected ls, cancel or put")
 		},
 	}
-	cmd.AddCommand(a.inboxVerbs()...)
+	for _, verb := range a.inboxVerbs() {
+		switch verb.Name() {
+		case "ls", "cancel", "put":
+		default:
+			verb.Hidden = true // the daemon's
+		}
+		cmd.AddCommand(verb)
+	}
 	return cmd
 }
 

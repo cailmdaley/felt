@@ -2,7 +2,7 @@
 -- Shuttle threads, channels, the Desk, Fleet Map and Channels pages, and focused-thread lifecycle
 -- actions (requires Rex API revision 17+).
 --
--- Install with `shuttle rex-setup`, or add to ~/.config/rex/init.lua:
+-- Install with `shuttle host rex-setup`, or add to ~/.config/rex/init.lua:
 --
 --   require("shuttle").setup{}
 --

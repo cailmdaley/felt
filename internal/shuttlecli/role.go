@@ -40,7 +40,7 @@ roles/ before assigning the role; existing charters are preserved.`,
 				}
 				return fmt.Errorf("role must be <office> or <office>/<person>, each a slug, got %q", args[1])
 			}
-			f, st, block, ref, unlock, err := a.resolveOwnedShuttleFiber(args[0], "use 'shuttle install' first")
+			f, st, block, ref, unlock, err := a.resolveOwnedShuttleFiber(args[0], "use 'shuttle arm' first")
 			if err != nil {
 				return err
 			}

@@ -18,7 +18,7 @@ func TestEveryAgentWriteRejectsAnIdTheRegistryDoesNotKnow(t *testing.T) {
 	pdir := t.TempDir()
 	for name, args := range map[string][]string{
 		"set-agent":    {"set-agent", "f", notAnAgent},
-		"set-model":    {"set-model", "f", notAnAgent},
+		"set agent=":   {"set", "f", "agent=" + notAnAgent},
 		"install -m":   {"install", "plain", "--host", "testhost", "--project-dir", pdir, "-m", notAnAgent},
 		"thread agent": {"thread", "f", "Look into it", "--agent", notAnAgent},
 	} {

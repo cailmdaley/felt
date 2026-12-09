@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"os"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
@@ -66,6 +68,8 @@ type shuttleEntry struct {
 
 func (a *app) statusCmd() *cobra.Command {
 	var statusOpts statusOptions
+	var workers bool
+	var workersHost string
 	statusCmd := &cobra.Command{
 		Use:   "status [fiber]",
 		Short: "Status overview, or a detailed report for one fiber",
@@ -86,10 +90,25 @@ felt store; the verdict says so and names the verb that sets one.
 The daemon's boot quarantine can still hold an eligible fiber until
 'shuttle daemon release'; that is the daemon's to report.
 
+--workers lists the live worker terminals instead, one line each with the
+fiber it works on when resolvable (a capture's capture-<hex> and a resumed
+session's resume-<id> have none); --host asks that host's daemon for its own.
+shuttle kill <terminal> stops one.
+
   shuttle status                 # the table
-  shuttle status <fiber>         # one fiber`,
+  shuttle status <fiber>         # one fiber
+  shuttle status --workers       # live worker terminals`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if workers {
+				if len(args) > 0 {
+					return fmt.Errorf("--workers lists every worker terminal; drop the fiber")
+				}
+				return delegate(cmd, a.psCmd(), nil, appendFlag(nil, workersHost != "", "--host", workersHost)...)
+			}
+			if workersHost != "" {
+				return fmt.Errorf("--host goes with --workers")
+			}
 			// The single-fiber report reads one owner, so the flags that
 			// shape the multi-fiber walk have nothing to act on.
 			if len(args) == 1 {
@@ -215,6 +234,8 @@ The daemon's boot quarantine can still hold an eligible fiber until
 		"Show local plus all configured remotes (queries daemon /api/v1/state/composite)")
 	statusCmd.Flags().StringVar(&statusOpts.remote, "remote", "",
 		"Show only the named remote (queries daemon /api/v1/state/composite)")
+	statusCmd.Flags().BoolVar(&workers, "workers", false, "List live worker terminals")
+	statusCmd.Flags().StringVar(&workersHost, "host", "", "With --workers: that host's terminals, through its daemon")
 	statusCmd.MarkFlagsMutuallyExclusive("all", "remote")
 	return statusCmd
 }
@@ -332,7 +353,7 @@ func (a *app) statusAgentRegistry() *shuttle.AgentRegistry {
 
 // agentProblem is why a block's named agent cannot launch, or "" when it
 // names none or one reg knows. The daemon resolves no other name, so a block
-// flagged here fails every dispatch until `shuttle set-agent` fixes it.
+// flagged here fails every dispatch until `shuttle set <fiber> agent=` fixes it.
 func agentProblem(reg *shuttle.AgentRegistry, block *shuttle.Block) string {
 	if reg == nil || block == nil || block.Agent == "" {
 		return ""
@@ -364,7 +385,7 @@ func (a *app) runStatusOneFiber(query string) error {
 		return err
 	}
 	if !ok {
-		return fmt.Errorf("fiber %s has no shuttle: block (use 'shuttle install' / 'repeat' to create one)", query)
+		return fmt.Errorf("fiber %s has no shuttle: block (`shuttle arm` adds one)", query)
 	}
 
 	statusNow := f.Status
@@ -393,6 +414,14 @@ func (a *app) runStatusOneFiber(query string) error {
 			}
 		} else if snapshot.BootQuarantine {
 			assessment = fmt.Sprintf("→ Armed on %s; boot quarantine is holding fresh launches. Run `shuttle daemon release` on that host, or `shuttle dispatch %s` for this fiber.", block.Host, f.ID)
+		}
+	}
+
+	tapestryPath := ""
+	if f.Path != "" && read.Source == "local" {
+		path := filepath.Join(filepath.Dir(f.Path), felt.CompanionNames[0])
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+			tapestryPath = path
 		}
 	}
 
@@ -441,6 +470,9 @@ func (a *app) runStatusOneFiber(query string) error {
 			out["blocked_on"] = block.BlockedOn
 			out["until"] = until
 		}
+		if tapestryPath != "" {
+			out["tapestry"] = tapestryPath
+		}
 		return a.outputJSON(out)
 	}
 
@@ -465,13 +497,16 @@ func (a *app) runStatusOneFiber(query string) error {
 		fmt.Fprintln(a.env.Stdout)
 	}
 	if problem != "" {
-		fmt.Fprintf(a.env.Stdout, "  ! agent:     %s (shuttle set-agent %s <agent>)\n", problem, f.ID)
+		fmt.Fprintf(a.env.Stdout, "  ! agent:     %s (shuttle set %s agent=<agent>)\n", problem, f.ID)
 	}
 	if block.BlockedOn != "" {
 		fmt.Fprintf(a.env.Stdout, "  until:       %s\n", until)
 	}
 	if running {
 		fmt.Fprintf(a.env.Stdout, "  worker:      running (tmux %s)\n", session)
+	}
+	if tapestryPath != "" {
+		fmt.Fprintf(a.env.Stdout, "  tapestry:    %s\n", tapestryPath)
 	}
 	fmt.Fprintln(a.env.Stdout, "")
 	fmt.Fprintln(a.env.Stdout, assessment)
@@ -494,51 +529,49 @@ func projectDirNote(f *felt.Felt, block *shuttle.Block) string {
 	if strings.TrimSpace(block.ProjectDir) != "" {
 		return ""
 	}
-	return fmt.Sprintf(" The block has no project_dir, so its worker starts in the felt store; `shuttle set-agent %s --project-dir <dir>` sets one.", f.ID)
+	return fmt.Sprintf(" The block has no project_dir, so its worker starts in the felt store; `shuttle set %s project_dir=<dir>` sets one.", f.ID)
 }
 
 // lifecycleAssessment is dispatchAssessment's verdict from the fiber's status
 // and column alone.
 func (a *app) lifecycleAssessment(f *felt.Felt, block *shuttle.Block, column, until string) string {
-	arm := func(verb string) string {
-		return fmt.Sprintf("shuttle %s %s", verb, f.ID)
-	}
+	arm := "shuttle arm " + f.ID
 	switch f.Status {
 	case felt.StatusActive:
 		return a.armedAssessment(f, block, column)
 	case felt.StatusClosed:
 		switch column {
 		case "tempered", "discarded":
-			return fmt.Sprintf("→ %s — reviewed and archived; daemon will NOT dispatch. Use `%s` to clear the verdict and arm it.", columnTitle(column), arm("reopen"))
+			return fmt.Sprintf("→ %s — reviewed and archived; daemon will NOT dispatch. Use `%s` to clear the verdict and arm it.", columnTitle(column), arm)
 		case "orchestrator_review":
-			return fmt.Sprintf("→ To review by its orchestrator — a closed thread without a verdict; daemon will NOT dispatch. Its orchestrator tempers it (`shuttle close %[1]s --tempered=true`), discards it (`shuttle close %[1]s --tempered=false`) or marks it for the human (`shuttle close %[1]s --review \"<why>\"`); `%[2]s` arms it again.", f.ID, arm("reopen"))
+			return fmt.Sprintf("→ To review by its orchestrator — a closed thread without a verdict; daemon will NOT dispatch. Its orchestrator tempers it (`shuttle close %[1]s --temper`), discards it (`shuttle close %[1]s --discard`) or marks it for the human (`shuttle close %[1]s --review \"<why>\"`); `%[2]s` arms it again.", f.ID, arm)
 		default:
 			if block.Kind == "standing" {
-				return fmt.Sprintf("→ Closed without a verdict, off its schedule; daemon will NOT dispatch. `%s` resumes the schedule from its next tick; `shuttle close %s --tempered=false` retires it.", arm("reopen"), f.ID)
+				return fmt.Sprintf("→ Closed without a verdict, off its schedule; daemon will NOT dispatch. `%s` resumes the schedule from its next tick; `shuttle close %s --discard` retires it.", arm, f.ID)
 			}
-			return fmt.Sprintf("→ Awaiting review — closed, awaiting the human's verdict; daemon will NOT dispatch. `shuttle close %s --tempered=true|false` records one; `%s` arms it again.", f.ID, arm("reopen"))
+			return fmt.Sprintf("→ Awaiting review — closed, awaiting the human's verdict; daemon will NOT dispatch. `shuttle close %s --temper` or `--discard` records one; `%s` arms it again.", f.ID, arm)
 		}
 	case felt.StatusOpen:
 		switch column {
 		case "resting":
 			if block.Kind == "standing" {
-				return fmt.Sprintf("→ Schedule paused (status: open); daemon will NOT dispatch. Use `%s` to resume the schedule from its next tick.", arm("resume"))
+				return fmt.Sprintf("→ Schedule paused (status: open); daemon will NOT dispatch. Use `%s` to resume the schedule from its next tick.", arm)
 			}
 			if until != "" {
 				until = " until " + until
 			}
-			return fmt.Sprintf("→ Resting%s — put down (status: open, horizon: stashed); daemon will NOT dispatch. Use `%s` to pick it back up and arm it.", until, arm("resume"))
+			return fmt.Sprintf("→ Resting%s — put down (status: open, horizon: stashed); daemon will NOT dispatch. Use `%s` to pick it back up and arm it.", until, arm)
 		case "roles":
-			return fmt.Sprintf("→ Seat at rest (role %s, status: open); daemon will NOT dispatch. Use `%s` to arm it.", block.Role, arm("resume"))
+			return fmt.Sprintf("→ Seat at rest (role %s, status: open); daemon will NOT dispatch. Use `%s` to arm it.", block.Role, arm)
 		case "in_flight":
-			return fmt.Sprintf("→ In flight — a worker is running, though the fiber is not armed (status: open). Use `%s` to arm it.", arm("resume"))
+			return fmt.Sprintf("→ In flight — a worker is running, though the fiber is not armed (status: open). Use `%s` to arm it.", arm)
 		default:
-			return fmt.Sprintf("→ Draft (status: open). Use `%s` to arm it.", arm("resume"))
+			return fmt.Sprintf("→ Draft (status: open). Use `%s` to arm it.", arm)
 		}
 	case "":
-		return fmt.Sprintf("→ Status missing — daemon will NOT dispatch. Use `%s` or set status: active in the markdown.", arm("resume"))
+		return fmt.Sprintf("→ Status missing — daemon will NOT dispatch. Use `%s` or set status: active in the markdown.", arm)
 	default:
-		return fmt.Sprintf("→ Status %q is not armed — daemon will NOT dispatch. Use `%s` to set status: active.", f.Status, arm("resume"))
+		return fmt.Sprintf("→ Status %q is not armed — daemon will NOT dispatch. Use `%s` to set status: active.", f.Status, arm)
 	}
 }
 
@@ -558,7 +591,7 @@ func (a *app) armedAssessment(f *felt.Felt, block *shuttle.Block, column string)
 	case !isSessionULID(f.UID):
 		return fmt.Sprintf("→ %s, but the fiber has no intrinsic id, or its id is not an uppercase ULID — every daemon refuses to dispatch it (a worker's tmux session is <leaf>-<id>-shuttle). Run `felt backfill-ids` or add an `id:` (ULID) to its frontmatter.", lead)
 	case block.Host == "":
-		return fmt.Sprintf("→ %s, but the block has no host — no daemon will dispatch it. Reinstall it with `shuttle uninstall` then install / repeat / pin, which stamp this host.", lead)
+		return fmt.Sprintf("→ %s, but the block has no host — no daemon will dispatch it. Reinstall it with `shuttle uninstall` then `shuttle arm`, which stamps this host.", lead)
 	case block.Host != own:
 		return fmt.Sprintf("→ %s; owned by host %s — eligible for dispatch on that host's daemon, not this one (%s).", lead, block.Host, own)
 	default:
@@ -839,7 +872,7 @@ func (a *app) printStatusTable(rows []FiberStatus, showClosed bool) {
 	}
 	for _, r := range rows {
 		if r.AgentProblem != "" {
-			fmt.Fprintf(a.env.Stdout, "! %s: %s (shuttle set-agent %s <agent>)\n", r.FiberID, r.AgentProblem, r.FiberID)
+			fmt.Fprintf(a.env.Stdout, "! %s: %s (shuttle set %s agent=<agent>)\n", r.FiberID, r.AgentProblem, r.FiberID)
 		}
 	}
 	a.printHiddenClosedTrailer(hidden)

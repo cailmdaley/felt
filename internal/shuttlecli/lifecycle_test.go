@@ -897,7 +897,7 @@ func TestShuttleSetModel_PreservesRuntimeKeys(t *testing.T) {
 		"session_uuid": "abc-123", "dispatched_at": "2026-06-21T00:00:00Z",
 	}, nil)
 
-	if out, err := runIn(t, env, dir, "set-model", "f", "claude-sonnet"); err != nil {
+	if out, err := runIn(t, env, dir, "set", "f", "agent=claude-sonnet"); err != nil {
 		t.Fatalf("set-model: %v\n%s", err, out)
 	}
 	f := mustRead(t, storage, "f")
@@ -921,7 +921,7 @@ func TestShuttleSetModel_PreservesRuntimeKeys(t *testing.T) {
 func TestShuttleSettingsPreserveLifecycle(t *testing.T) {
 	t.Parallel()
 	for _, status := range []string{felt.StatusOpen, felt.StatusActive, felt.StatusClosed} {
-		for _, verb := range []string{"set-agent", "set-model"} {
+		for _, verb := range []string{"set-agent", "set"} {
 			t.Run(status+"/"+verb, func(t *testing.T) {
 				t.Parallel()
 				env := testEnv(t)
@@ -931,9 +931,9 @@ func TestShuttleSettingsPreserveLifecycle(t *testing.T) {
 					"runtime": map[string]any{"session_uuid": "keep-conversation", "dispatched_at": "2026-06-21T00:00:00Z", "handed_off_at": "2026-06-21T01:00:00Z"},
 				}, nil)
 				before := mustRead(t, storage, "f")
-				args := []string{verb, "f", "claude-sonnet"}
-				if verb == "set-agent" {
-					args = append(args, "--effort", "high", "--chrome")
+				args := []string{verb, "f", "claude-sonnet", "--effort", "high", "--chrome"}
+				if verb == "set" {
+					args = []string{verb, "f", "agent=claude-sonnet", "effort=high", "chrome=true"}
 				}
 				if out, err := runIn(t, env, dir, args...); err != nil {
 					t.Fatalf("settings: %v\n%s", err, out)
@@ -959,7 +959,7 @@ func TestShuttleSetModel_RejectsUnknownAgent(t *testing.T) {
 	dir, storage := newStore(t)
 	seedShuttleRole(t, storage, "f", felt.StatusActive, oneshot(), nil)
 
-	if _, err := runIn(t, env, dir, "set-model", "f", "no-such-agent"); err == nil {
+	if _, err := runIn(t, env, dir, "set", "f", "agent=no-such-agent"); err == nil {
 		t.Fatal("set-model with an unknown agent must fail validation")
 	}
 }
@@ -1018,7 +1018,7 @@ func TestShuttleSetModelIgnoresLegacySurface(t *testing.T) {
 		"kind": "oneshot", "agent": "codex-sol", "surface": "app",
 	}, nil)
 
-	if out, err := runIn(t, env, dir, "set-model", "f", "claude-opus"); err != nil {
+	if out, err := runIn(t, env, dir, "set", "f", "agent=claude-opus"); err != nil {
 		t.Fatalf("set-model: %v\n%s", err, out)
 	}
 	if b, _, err := shuttle.BlockOf(mustRead(t, storage, "f")); err != nil || b.Agent != "claude-opus" || b.Surface != "app" {

@@ -74,27 +74,23 @@ func vcsRevision() string {
 }
 
 const (
-	groupOperations = "operations"
-	groupAgents     = "agents"
-	groupHosts      = "hosts"
+	groupWork    = "work"
+	groupMore    = "more"
+	groupOperate = "operate"
 )
 
-const rootLong = `Shuttle dispatches agent work from fibers stored by felt. A fiber with a
-shuttle: block is work the daemon can dispatch; without one it is a note.
-Local write verbs validate before touching disk and work offline. When
-shuttle.host names a configured remote, lifecycle writes, reopen, and dispatch
-route through the local daemon to the owner instead of writing this host's Git
-mirror. Snapshot, dispatch, sessions, transcript, message,
-validate-identity, and status --all talk to the local daemon.
+const rootLong = `Shuttle runs agent work written down as felt fibers. A fiber with a
+shuttle: block is a constitution its owning host's daemon can dispatch; without
+one it is a note. Writes validate before touching disk and work offline; a
+fiber another host owns routes to that host's daemon.
 
-Common paths:
-  shuttle install <fiber> --project-dir "$PWD"   dispatch a fiber once
-  shuttle status <fiber>                         its block and dispatch eligibility
-  shuttle attach <fiber>                         the worker's live tmux session
-  shuttle sessions                               addressable sessions across the fleet
-  shuttle message <address> "text"               deliver to a session and wake it
-  shuttle send-file <path>                       offer a file on Shuttle's board
-  shuttle handoff <fiber>                        a worker's last call: exit cleanly`
+The worker's loop:
+  shuttle find "<words>"              fibers and session transcripts
+  shuttle thread <parent> "<ask>"     a child constitution, armed
+  shuttle arm <fiber>                 make it run, from any state
+  shuttle set <fiber> key=value       its agent, host, schedule, role, ...
+  shuttle message <fiber> "..."       reach its worker
+  shuttle close --post "<conclusion>" done; handoff, ask or rest otherwise`
 
 // app is one shuttle invocation: the process surface it runs against, the
 // root's persistent flags, and the machine probes and clocks its commands
@@ -227,104 +223,114 @@ func (a *app) rootCmd() *cobra.Command {
 		},
 	}
 	root.AddGroup(
-		&cobra.Group{ID: groupOperations, Title: "Dispatch and sessions:"},
-		&cobra.Group{ID: groupAgents, Title: "Agents:"},
-		&cobra.Group{ID: groupHosts, Title: "Hosts and connectivity:"},
+		&cobra.Group{ID: groupWork, Title: "Work:"},
+		&cobra.Group{ID: groupMore, Title: "More:"},
+		&cobra.Group{ID: groupOperate, Title: "Operate:"},
 	)
-	root.SetHelpCommandGroupID(groupOperations)
+	root.SetHelpCommandGroupID(groupOperate)
 	root.PersistentFlags().BoolVarP(&a.json, "json", "j", false, "Output in JSON format")
 	root.PersistentFlags().StringVar(&a.fiberPathHint, "fiber-path", "", "Exact namespace path for a resolved write (verified against its UID when present)")
 	root.PersistentFlags().StringVarP(&a.dir, "store", "C", "", "Felt store root (directory containing .felt/)")
-	for _, command := range []*cobra.Command{
-		a.shuttleAgentsCmd(),
-		a.roleCmd(),
-		a.channelCmd(),
-		feltcli.NewRolesCmd(a.env, a.shuttleViewOptions()),
-		a.askCmd(),
+	in := func(group string, commands ...*cobra.Command) {
+		for _, command := range commands {
+			command.GroupID = group
+			root.AddCommand(command)
+		}
+	}
+	in(groupWork,
+		a.findCmd(),
+		a.wrapShowForFiles(a.wrapShowForTranscripts(feltcli.NewShowCmd(a.env, a.shuttleViewOptions()))),
+		a.statusCmd(),
 		a.boardCmd(),
-		a.channelsCmd(),
+		a.threadsCmd(),
+		a.shuttleSessionsCmd(),
+		a.threadCmd(),
+		a.armCmd(),
+		a.setCmd(),
+		a.closeCmd(),
+		a.askCmd(),
+		a.shuttleHandoffCmd(),
+		a.restCmd(),
+		a.shuttleMessageCmd(),
 		a.postCmd(),
-		a.shuttleCheckCmd(),
-		a.claimCmd(),
-		a.migrateCmd(),
+		a.shuttleSendFileCmd(),
+	)
+	in(groupMore,
+		a.pauseCmd(),
+		a.takeCmd(),
+		a.shuttleInboxCmd(),
+		a.shuttleSayCmd(),
+		a.listenCmd(),
+		a.shuttleMeetingCmd(),
+		a.shuttleAgentsCmd(),
+		a.changeCmd(),
+		a.captureCmd(),
+		a.shuttleDispatchCmd(),
+		a.killCmd(),
+	)
+	in(groupOperate,
+		a.shuttleDaemonCmd(),
+		a.shuttleHostCmd(),
+		a.remotesCmd(),
+		a.doctorCmd(),
+		a.shuttleVersionCmd(),
+		a.attachCmd(),
+		a.uninstallShuttleCmd(),
+		a.shuttleTranscriptCmd(),
+		a.channelsCmd(),
+	)
+	// Renamed verbs: hidden, still working, each naming what replaced it.
+	for _, command := range []*cobra.Command{
+		a.renamed(a.installCmd(), "shuttle arm"),
+		a.renamed(a.repeatCmd(), "shuttle arm --schedule"),
+		a.renamed(a.resumeCmd(), "shuttle arm"),
+		a.renamed(a.reopenCmd(), "shuttle arm"),
+		a.renamed(a.setAgentCmd(), "shuttle set <fiber> agent=… effort=… chrome=… project_dir=…"),
+		a.renamed(a.setHostCmd(), "shuttle set <fiber> host=…"),
+		a.renamed(a.setOutcomeCmd(), "shuttle set <fiber> outcome=…"),
+		a.renamed(a.reshapeCmd(), "shuttle set <fiber> kind=… schedule=… tz=…"),
+		a.renamed(a.roleCmd(), "shuttle set <fiber> role=…"),
+		a.renamed(a.seatCmd(), "shuttle set <fiber> seat=true|false"),
+		a.renamed(a.channelCmd(), "shuttle set <fiber> channel=…"),
+		a.renamed(a.adoptCmd(), "shuttle take"),
+		a.renamed(a.claimCmd(), "shuttle take"),
+		a.renamed(a.migrateCmd(), "shuttle take"),
+		a.renamed(a.psCmd(), "shuttle status --workers"),
+		a.renamed(a.tapestryCmd(), "shuttle status <fiber>"),
+		a.renamed(a.shuttleSnapshotCmd(), "shuttle daemon snapshot"),
+		a.renamed(a.remoteControlCmd(), "shuttle daemon remote-control"),
+		a.renamed(a.rexSetupCmd(), "shuttle host rex-setup"),
+		a.renamed(a.shuttleCheckCmd(), "shuttle doctor --store"),
+		a.renamed(a.validateIdentityCmd(), "shuttle doctor --identity"),
+		a.renamed(a.shuttleVoicesCmd(), "shuttle say --voices"),
+		a.renamed(a.shuttleSentFilesCmd(), "shuttle board --files"),
+		a.renamed(feltcli.NewRolesCmd(a.env, a.shuttleViewOptions()), "felt roles"),
+		a.renamed(feltcli.NewLsCmd(a.env, a.shuttleViewOptions()), "felt ls"),
+	} {
+		command.GroupID = ""
+		root.AddCommand(command)
+	}
+	// Plumbing the daemon and harness hooks call.
+	for _, command := range []*cobra.Command{
 		a.migrateDocumentsCmd(),
 		a.standingTransitionCmd(),
-		a.adoptCmd(),
 		a.patchDocumentCmd(),
 		a.shuttleContractCmd(),
 		a.processIdentityCmd(),
 		a.scanChangesCmd(),
 		a.scanSubstoresCmd(),
-		a.changeCmd(),
-		a.installCmd(),
-		a.threadCmd(),
-		a.threadsCmd(),
 		a.contextMailboxCmd(),
 		a.threadSignalCurrentCmd(),
-		a.repeatCmd(),
-		a.shuttleDaemonCmd(),
-		a.shuttleVersionCmd(),
-		a.shuttleSnapshotCmd(),
-		a.remoteControlCmd(),
-		a.shuttleDispatchCmd(),
-		a.captureCmd(),
-		a.killCmd(),
-		a.doctorCmd(),
-		a.shuttleHandoffCmd(),
 		a.hookCmd(),
-		a.shuttleHostCmd(),
-		a.pauseCmd(),
-		a.restCmd(),
-		a.resumeCmd(),
-		a.closeCmd(),
-		a.reopenCmd(),
-		a.setOutcomeCmd(),
-		a.setModelCmd(),
-		a.setAgentCmd(),
-		a.setHostCmd(),
-		a.seatCmd(),
-		a.reshapeCmd(),
-		a.uninstallShuttleCmd(),
 		a.markRuntimeCmd(),
-		a.shuttleSayCmd(),
-		a.shuttleInboxCmd(),
-		a.shuttleVoicesCmd(),
-		a.shuttleMeetingCmd(),
-		a.shuttleMessageCmd(),
 		a.idleWatchCmd(),
-		a.shuttleSessionsCmd(),
-		a.shuttleTranscriptCmd(),
-		a.findCmd(),
-		a.remotesCmd(),
 		a.resolveDirCmd(),
-		a.shuttleSendFileCmd(),
-		a.shuttleSentFilesCmd(),
-		a.tapestryCmd(),
-		a.sessionNameCmd(),
-		a.attachCmd(),
-		a.statusCmd(),
-		a.psCmd(),
-		a.rexSetupCmd(),
-		a.validateIdentityCmd(),
-		feltcli.NewLsCmd(a.env, a.shuttleViewOptions()),
-		a.wrapShowForFiles(a.wrapShowForTranscripts(feltcli.NewShowCmd(a.env, a.shuttleViewOptions()))),
 	} {
-		addShuttleCommand(root, command)
+		command.Hidden, command.GroupID = true, ""
+		root.AddCommand(command)
 	}
 	clistreams.Bind(root, a.env.Stdin, a.env.Stdout, a.env.Stderr)
 	return root
-}
-
-func addShuttleCommand(root, command *cobra.Command) {
-	switch command.Name() {
-	case "agents":
-		command.GroupID = groupAgents
-	case "daemon", "host", "remotes", "version":
-		command.GroupID = groupHosts
-	default:
-		command.GroupID = groupOperations
-	}
-	root.AddCommand(command)
 }
 
 // Execute runs the shuttle binary. Every process that can deliver an entry
@@ -367,7 +373,10 @@ type cliExitError struct {
 func (e *cliExitError) Error() string { return e.err.Error() }
 func (e *cliExitError) Unwrap() error { return e.err }
 
-func init() { cobra.EnableTraverseRunHooks = true }
+func init() {
+	cobra.EnableTraverseRunHooks = true
+	cobra.EnableCommandSorting = false // help lists verbs in the order root.go reads them
+}
 
 func (a *app) outputJSON(data interface{}) error {
 	enc := json.NewEncoder(a.env.Stdout)

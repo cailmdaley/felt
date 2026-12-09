@@ -35,7 +35,7 @@ closed included; status, outcome, configuration and runtime are untouched.`,
 					return fmt.Errorf("channel name must not start with %q", name[:1])
 				}
 			}
-			f, st, block, ref, unlock, err := a.resolveOwnedShuttleFiber(args[0], "use 'shuttle install' first")
+			f, st, block, ref, unlock, err := a.resolveOwnedShuttleFiber(args[0], "use 'shuttle arm' first")
 			if err != nil {
 				return err
 			}

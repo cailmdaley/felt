@@ -259,7 +259,7 @@ defmodule ShuttleWeb.LifecycleController do
   end
 
   defp args_for("set-model", %{"fiber" => fiber, "agent" => agent}),
-    do: {:ok, ["set-model", fiber, agent]}
+    do: {:ok, ["set-agent", fiber, agent]}
 
   # set-agent composes base agent × effort × chrome in one validated write.
   # The agent positional is optional (omit to mutate only axes); effort and

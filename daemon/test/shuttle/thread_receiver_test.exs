@@ -257,7 +257,7 @@ defmodule Shuttle.ThreadReceiverTest do
       Env.put_env("SHUTTLE_AGENTS_FILE", registry)
 
       assert {:ok, _} =
-               CLI.run_in_store(store, ["set-model", "hub", "receiver-custom", "--local"])
+               CLI.run_in_store(store, ["set-agent", "hub", "receiver-custom", "--local"])
 
       assert {:ok, _} = CLI.run_in_store(store, ["mark-runtime", "hub", "--session", "A"])
       start_tmux!("capture-B")

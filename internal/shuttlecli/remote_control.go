@@ -10,10 +10,9 @@ import (
 
 func (a *app) remoteControlCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:     "remote-control",
-		Short:   "Show the local daemon's Claude Remote Control hosts",
-		GroupID: groupHosts,
-		Args:    cobra.NoArgs,
+		Use:   "remote-control",
+		Short: "Show the local daemon's Claude Remote Control hosts",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			endpoint, err := a.daemonEndpoint("/api/v1/remote_control")
 			if err != nil {
