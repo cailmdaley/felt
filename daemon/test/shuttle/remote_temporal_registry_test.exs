@@ -408,6 +408,26 @@ defmodule Shuttle.RemoteTemporalRegistryTest do
       assert MockClient.calls("/api/v1/sessions") == 1
     end
 
+    # The wait is far beyond the read timeout, so a request that waited on the
+    # held retry could not come back at all.
+    test "a remote whose last attempt failed is retried but not waited for", %{dir: dir} do
+      {clock, advance} = fake_clock()
+      MockClient.reset()
+      {_pid, name} = start_registry(dir, freshness_ms: 50, wait_ms: 600_000, clock: clock)
+      assert candide(name, :sessions).last_error == :not_set
+
+      script(:full)
+      MockClient.hold("/api/v1/sessions")
+      advance.(60)
+
+      assert %{items: [], last_error: :not_set} = candide(name, :sessions)
+      assert_receive {:fetch_held, fetcher}
+      send(fetcher, :release)
+
+      assert wait_until(fn -> candide(name, :sessions).items == [@record] end)
+      assert MockClient.calls("/api/v1/sessions") == 2
+    end
+
     test "an envelope without the list key is zero items, not a failure", %{dir: dir} do
       MockClient.set("/api/v1/sessions", {:ok, Jason.encode!(%{"error" => "nope"})})
       {_pid, name} = start_registry(dir)

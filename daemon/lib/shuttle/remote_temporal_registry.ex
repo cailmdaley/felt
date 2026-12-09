@@ -38,7 +38,9 @@ defmodule Shuttle.RemoteTemporalRegistry do
   GenServer: it is answered once every fetch it is waiting on has landed, or
   after `@wait_ms`, whichever comes first, with whatever the registry then
   holds. A fetch that outlives the wait keeps running and lands for the next
-  request. Concurrent requests for the same feed share the one in-flight
+  request. A remote whose last attempt at the feed failed is fetched but not
+  waited for: one unreachable host would otherwise hold every request for the
+  whole wait, while its retry still lands for the next request. Concurrent requests for the same feed share the one in-flight
   fetch; within the gate, requests are answered from memory at once.
 
   `entries_nowait/1` starts the same gated refresh but immediately returns the
@@ -237,8 +239,9 @@ defmodule Shuttle.RemoteTemporalRegistry do
     state = state |> reload_remotes() |> start_due_fetches(feed)
 
     keys =
-      for {name, _entry} <- state.entries,
+      for {name, entry} <- state.entries,
           Map.has_key?(state.in_flight, {name, feed}),
+          is_nil(entry.feeds[feed].last_error),
           do: {name, feed}
 
     if keys == [] do
