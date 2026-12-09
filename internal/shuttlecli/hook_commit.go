@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -73,6 +74,31 @@ type commitHookInput struct {
 
 // commitReceipt finds the short sha git printed for a commit it made.
 var commitReceipt = regexp.MustCompile(`\[[^\]\s]+(?: \([^)]*\))? ([0-9a-f]{7,40})\]`)
+
+// commitDirPattern finds a directory a command moves its git commit to.
+var commitDirPattern = regexp.MustCompile(`(?:\bgit\s+-C|(?:^|[;&|(]\s*)cd)\s+("[^"]+"|'[^']+'|[^\s;&|)]+)`)
+
+// commitDirs lists where a command's commit may have run: each directory it
+// names, last first, then the session's working directory.
+func (a *app) commitDirs(command, cwd string) []string {
+	home, _ := a.env.UserHomeDir()
+	var dirs []string
+	matches := commitDirPattern.FindAllStringSubmatch(command, -1)
+	for i := len(matches) - 1; i >= 0; i-- {
+		dir := strings.Trim(matches[i][1], `"'`)
+		switch {
+		case dir == "~" || strings.HasPrefix(dir, "~/"):
+			dir = home + dir[1:]
+		case strings.HasPrefix(dir, "$HOME"):
+			dir = home + strings.TrimPrefix(dir, "$HOME")
+		}
+		if !filepath.IsAbs(dir) {
+			dir = filepath.Join(cwd, dir)
+		}
+		dirs = append(dirs, dir)
+	}
+	return append(dirs, cwd)
+}
 
 // madeCommit reports whether the call made the commit now at HEAD. git's
 // receipt in the output settles it when there is one: a commit that failed (a
@@ -191,34 +217,43 @@ func (a *app) recordCommit(input commitHookInput) {
 // and builds the newline-terminated JSONL line for it, or ok=false when there
 // is nothing to record.
 func (a *app) renderCommitLine(input commitHookInput, ledgerPath string) (string, bool) {
-	repoDir := strings.TrimSpace(input.CWD)
-	if repoDir == "" {
+	cwd := strings.TrimSpace(input.CWD)
+	if cwd == "" {
 		wd, err := a.env.Getwd()
 		if err != nil {
 			return "", false
 		}
-		repoDir = wd
+		cwd = wd
 	}
-	// Not a repository, a deleted cwd, no commits yet: all mean "nothing to
-	// record", never "fail".
-	repoRoot, ok := a.gitOutput(repoDir, "rev-parse", "--show-toplevel")
-	if !ok || repoRoot == "" {
-		return "", false
-	}
-	head, ok := a.gitOutput(repoRoot, "log", "-1", "--format=%H%x09%at%x09%ct%x09%s")
-	if !ok {
-		return "", false
-	}
-	// Four tab-separated fields, and the subject may itself contain tabs.
-	parts := strings.SplitN(head, "\t", 4)
-	sha := parts[0]
-	var committed time.Time
-	if len(parts) > 2 {
-		if secs, err := strconv.ParseInt(parts[2], 10, 64); err == nil {
-			committed = time.Unix(secs, 0)
+	// The commit may run in a directory the command names (git -C <dir>, cd
+	// <dir> &&) rather than the session's; the first candidate whose HEAD the
+	// call made is the one. Not a repository, a deleted directory, no commits
+	// yet: all mean "nothing to record", never "fail".
+	var repoRoot, sha string
+	var parts []string
+	for _, dir := range a.commitDirs(input.ToolInput.Command, cwd) {
+		root, ok := a.gitOutput(dir, "rev-parse", "--show-toplevel")
+		if !ok || root == "" {
+			continue
+		}
+		head, ok := a.gitOutput(root, "log", "-1", "--format=%H%x09%at%x09%ct%x09%s")
+		if !ok {
+			continue
+		}
+		// Four tab-separated fields, and the subject may itself contain tabs.
+		fields := strings.SplitN(head, "\t", 4)
+		var committed time.Time
+		if len(fields) > 2 {
+			if secs, err := strconv.ParseInt(fields[2], 10, 64); err == nil {
+				committed = time.Unix(secs, 0)
+			}
+		}
+		if fields[0] != "" && madeCommit(input.ToolResponse, fields[0], committed, a.eventNow()) {
+			repoRoot, sha, parts = root, fields[0], fields
+			break
 		}
 	}
-	if sha == "" || !madeCommit(input.ToolResponse, sha, committed, a.eventNow()) {
+	if sha == "" {
 		return "", false
 	}
 	if ledgerHasSHA(ledgerPath, sha) {

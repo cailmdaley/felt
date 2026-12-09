@@ -240,6 +240,7 @@ func TestCommitRecordingCases(t *testing.T) {
 		t.Fatal(err)
 	}
 	short := string(head[:7])
+	fresh := gitRepo(t, "fresh")
 	// A commit an hour old, as a pull brings in another lane's work.
 	pulled := t.TempDir()
 	if err := initGitRepo(pulled, "base"); err != nil {
@@ -281,6 +282,22 @@ func TestCommitRecordingCases(t *testing.T) {
 				p["tool_response"] = map[string]any{"stdout": "[main " + short + "] subject\n 1 file changed"}
 			},
 			want: 1,
+		},
+		{
+			// The session sits in one directory and commits in another.
+			name:    "a quiet commit behind a cd",
+			command: "cd " + fresh + " && git add . && git commit -q -m x",
+			mutate: func(p map[string]any) {
+				p["cwd"] = notRepo
+				p["tool_response"] = map[string]any{"stdout": ""}
+			},
+			want: 1,
+		},
+		{
+			name:    "a commit in a repository git -C names",
+			command: `git -C "` + fresh + `" commit -m x`,
+			mutate:  func(p map[string]any) { p["cwd"] = notRepo; delete(p, "tool_response") },
+			want:    1,
 		},
 		{
 			// git commit -q prints no receipt; the commit's own time says it was just made.
