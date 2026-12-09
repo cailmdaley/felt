@@ -694,7 +694,7 @@ defmodule ShuttleWeb.APIControllerTest do
       |> Enum.find(&("close" in &1))
 
     assert Enum.take(captured, 2) == ["-C", MockRunner.felt_root()]
-    assert "--tempered=true" in captured
+    assert "--temper" in captured
   end
 
   # Tempering from a thread's page in Rex left its window open: the teardown

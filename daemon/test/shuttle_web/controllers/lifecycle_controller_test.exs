@@ -825,7 +825,7 @@ defmodule ShuttleWeb.LifecycleControllerTest do
     refute File.exists?(args_file)
   end
 
-  test "set-model shells shuttle in the resolved owning store" do
+  test "the set-model wire action shells set-agent in the resolved owning store" do
     store =
       fixture_store!(
         "shuttle-lifecycle-set-model-store",
@@ -855,7 +855,7 @@ defmodule ShuttleWeb.LifecycleControllerTest do
     assert conn.status == 200
 
     assert File.read!(args_file) ==
-             "-C\n#{store}\nset-model\nscience/cmbx/explorations/spt-talk-push\ncodex\n--local\n"
+             "-C\n#{store}\nset-agent\nscience/cmbx/explorations/spt-talk-push\ncodex\n--local\n"
   end
 
   test "command errors collapse duplicated cobra error lines" do
