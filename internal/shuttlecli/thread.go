@@ -15,13 +15,13 @@ func (a *app) threadCmd() *cobra.Command {
 	var disabled, take bool
 	cmd := &cobra.Command{
 		Use:   `thread <parent> "<ask>"`,
-		Short: "Create and install a child constitution",
+		Short: "Create a child constitution under a parent, armed",
 		Long: `Create a thread under a constitution and print its new fiber id.
 The ask becomes its name and lede, followed by empty Desired State and Status
 sections. Host, project_dir, role and agent inherit from the parent unless explicitly
 overridden, except that a lead-only parent agent (` + "`shuttle agents`" + ` marks it
 lead) hands its threads to its thread_agent or the registry default; pass --agent
-to keep the lead's model. Threads are armed (status: active) unless --disabled.
+to keep the lead's model. Threads are armed (status: active) unless --draft.
 
 The calling session is recorded as the one that asked. The thread's close or
 ask wakes that asker alone: the parent's worker when the parent's own session
@@ -35,19 +35,19 @@ against this machine. If that daemon cannot be reached, creation keeps the path
 verbatim and prints a warning. Runtime, schedule, seat and legacy execution
 surface do not inherit. Invalid selections never create or arm a child.
 
---take creates a disabled thread, then moves your live session into it through
-its owning daemon. The source is armed for a fresh worker. If migration fails,
-the child stays created but disabled. --take cannot be combined with --disabled
-or a host different from the caller's.
+--take creates the thread as a draft, then moves your live session into it
+through its owning daemon. The source is armed for a fresh worker. If migration
+fails, the child stays a draft. --take cannot be combined with --draft or a
+host different from the caller's.
 
 --json prints an object with the new id and uid. An armed thread for a remote
 host is created by that host's daemon, which dispatches it on its next poll. A
-remote draft made with --disabled stays in this store while you write it;
-` + "`shuttle resume`" + ` moves it to its owner, which creates and arms it.`,
+remote draft made with --draft stays in this store while you write it;
+` + "`shuttle arm`" + ` moves it to its owner, which creates and arms it.`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if take && disabled {
-				return fmt.Errorf("--take and --disabled are incompatible")
+				return fmt.Errorf("--take and --draft are incompatible")
 			}
 			var source *felt.Felt
 			if take {
@@ -221,7 +221,7 @@ remote draft made with --disabled stays in this store while you write it;
 					if errors.As(err, &uncertain) {
 						return fmt.Errorf("thread %s was created; its assignment is unconfirmed, inspect it before retrying: %w", child.ID, err)
 					}
-					return fmt.Errorf("thread %s was created but remains disabled; migration failed: %w", child.ID, err)
+					return fmt.Errorf("thread %s was created but remains a draft; migration failed: %w", child.ID, err)
 				}
 			}
 			if a.json {
@@ -238,7 +238,9 @@ remote draft made with --disabled stays in this store while you write it;
 	cmd.Flags().StringVar(&role, "role", "", "Role: <office> or <office>/<person> (default: parent's role; a bare office takes this checkout's felt.person)")
 	cmd.Flags().StringVar(&slug, "slug", "", "Child slug (default: derived from ask)")
 	cmd.Flags().BoolVar(&take, "take", false, "Move your live session into the thread and launch a fresh source worker")
-	cmd.Flags().BoolVar(&disabled, "disabled", false, "Create a draft instead of arming it")
+	cmd.Flags().BoolVar(&disabled, "draft", false, "Create a draft instead of arming it")
+	cmd.Flags().BoolVar(&disabled, "disabled", false, "Create a draft instead of arming it (--draft)")
+	_ = cmd.Flags().MarkHidden("disabled")
 	return cmd
 }
 

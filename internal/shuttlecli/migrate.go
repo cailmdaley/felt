@@ -83,7 +83,7 @@ func (a *app) migrateWorker(cmd *cobra.Command, source, target *felt.Felt, rest,
 			return nil, err
 		}
 		if !installed {
-			return nil, fmt.Errorf("not_installed: install %s with shuttle install %s --disabled first", fiber.ID, fiber.ID)
+			return nil, fmt.Errorf("not_installed: give %s a block first with shuttle arm %s --draft", fiber.ID, fiber.ID)
 		}
 		if block.Host != own {
 			return nil, fmt.Errorf("other_host: %s belongs to %q; migrate on its owning host (this host is %q)", fiber.ID, block.Host, own)

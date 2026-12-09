@@ -138,7 +138,7 @@ func TestShuttleCreate_RefusesExistingBlock(t *testing.T) {
 				t.Fatalf("%s over an existing block must refuse; out=%s", tc.name, out)
 			}
 			// The refusal has to name the surgical verbs, or it just blocks the user.
-			for _, verb := range []string{"reshape", "set-model", "uninstall"} {
+			for _, verb := range []string{"shuttle set", "uninstall"} {
 				if !strings.Contains(err.Error(), verb) {
 					t.Fatalf("refusal should point at %s; err=%v", verb, err)
 				}

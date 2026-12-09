@@ -153,6 +153,7 @@ Examples:
 	shuttleHostCmd.AddCommand(a.shuttleHostGlanceCmd())
 	shuttleHostCmd.AddCommand(a.shuttleHostCheckOwnerCmd())
 	shuttleHostCmd.AddCommand(a.shuttleHostSeedCmd())
+	shuttleHostCmd.AddCommand(a.rexSetupCmd())
 	return shuttleHostCmd
 }
 

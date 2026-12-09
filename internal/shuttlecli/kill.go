@@ -22,7 +22,7 @@ The fiber resolves from any directory and must match exactly. A fiber with no
 worker is reported and is not an error. --json prints the daemon's answer,
 {fiber_id, killed, session}.
 
-A worker terminal's name, as shuttle ps lists it, stops that terminal instead:
+A worker terminal's name, as shuttle status --workers lists it, stops that terminal instead:
 the way to end a worker with no fiber, such as a capture-1a2b3c4d that never
 claimed one. --host names the host it runs on (default: this host). Only a
 terminal Shuttle launched is stopped; --json prints {terminal, killed, session}.`,

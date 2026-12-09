@@ -83,7 +83,7 @@ func TestAmbientSessionStartInjection(t *testing.T) {
 		for _, want := range []string{
 			"Load the `felt` skill",
 			"load the `shuttle` skill",
-			"shuttle adopt <parent>/<slug>",
+			"shuttle take <parent>/<slug>",
 			"--session-uuid sess-ambient",
 			"--project-dir " + storeDir,
 			"--store " + storeDir,

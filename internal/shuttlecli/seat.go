@@ -17,7 +17,7 @@ Roles band. The constitution must have shuttle.role. --clear removes the seat
 without changing its role, lifecycle or runtime state.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			f, st, block, ref, unlock, err := a.resolveOwnedShuttleFiber(args[0], "use 'shuttle install' first")
+			f, st, block, ref, unlock, err := a.resolveOwnedShuttleFiber(args[0], "use 'shuttle arm' first")
 			if err != nil {
 				return err
 			}
@@ -34,7 +34,7 @@ without changing its role, lifecycle or runtime state.`,
 				return err
 			}
 			if !clear && !shuttle.ValidRole(block.Role) {
-				return fmt.Errorf("seat requires shuttle.role; use 'shuttle role %s <role>' first", args[0])
+				return fmt.Errorf("seat requires a role; use 'shuttle set %s role=<role>' first", args[0])
 			}
 			var value any
 			if !clear {

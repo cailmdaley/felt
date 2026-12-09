@@ -14,7 +14,7 @@ func (a *app) askCmd() *cobra.Command {
 	var answeredBy, replyTo string
 	askCmd := &cobra.Command{
 		Use:   "ask <fiber> [question]",
-		Short: "Set or clear a worker's outstanding one-line question",
+		Short: "Ask the human a question whose answer would unlock the work",
 		Long: `Writes shuttle.ask {text, at} locally without contacting the daemon.
 The fiber must carry a shuttle: block owned by this host. --clear removes the
 question. Status, outcome and configuration remain unchanged. A question

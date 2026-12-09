@@ -1228,8 +1228,8 @@ defmodule Shuttle.Threads do
       end
 
     action =
-      "Review each against its Desired State, then temper (`shuttle close <thread> --tempered=true`), " <>
-        "discard (`--tempered=false`), or mark it for the human (`--review \"<why>\"`)."
+      "Review each against its Desired State, then temper (`shuttle close <thread> --temper`), " <>
+        "discard (`--discard`), or mark it for the human (`--review \"<why>\"`)."
 
     ([header | unread_lines] ++ [extra_line, action, previous_line])
     |> Enum.reject(&is_nil/1)

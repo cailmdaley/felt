@@ -88,7 +88,7 @@ intrinsic-identity invariants:
   - open/active shuttle fibers have shuttle.host ownership
 
 By default it checks the local daemon (its listener per 'shuttle host')
-plus every configured remote's URL (see 'shuttle remotes list').
+plus every configured remote's URL (see 'shuttle remotes ls').
 Pass --daemon-url repeatedly to validate another set of daemon base URLs.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {

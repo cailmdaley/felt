@@ -25,6 +25,12 @@ A worker is identified from its session; --fiber names the speaker from a
 terminal, and --voice overrides the voice for this line.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if on, _ := cmd.Flags().GetBool("voices"); on {
+				if len(args) != 0 {
+					return fmt.Errorf("--voices takes no text")
+				}
+				return delegate(cmd, a.shuttleVoicesCmd(), nil)
+			}
 			for _, flag := range []string{"held", "play", "next", "stop"} {
 				if on, _ := cmd.Flags().GetBool(flag); on {
 					if len(args) != 0 || cmd.Flags().Changed("fiber") || cmd.Flags().Changed("voice") {
@@ -85,6 +91,7 @@ terminal, and --voice overrides the voice for this line.`,
 	cmd.Flags().Bool("held", false, "List spoken lines held for cards out of view")
 	cmd.Flags().Bool("play", false, "Play the held lines of the card waiting longest")
 	cmd.Flags().Bool("next", false, "Play the next card's held lines")
+	cmd.Flags().Bool("voices", false, "List the voices it can speak in, and the roles holding them")
 	cmd.Flags().Bool("stop", false, "Close spoken playback and leave the rest held")
 	cmd.MarkFlagsMutuallyExclusive("held", "play", "next", "stop")
 	return cmd

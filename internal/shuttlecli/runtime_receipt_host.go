@@ -431,7 +431,7 @@ func (a *app) evaluateHost(ev hostEvidence) ReceiptHost {
 	}
 	if ev.remotesConfigError != "" {
 		mismatch(fmt.Sprintf("cannot read or parse the remotes file: %s", ev.remotesConfigError),
-			"repair the fleet file and rerun `shuttle remotes list` before trusting this receipt")
+			"repair the fleet file and rerun `shuttle remotes ls` before trusting this receipt")
 	}
 	if ev.tailscaleDefaultRefused != "" {
 		mismatch(fmt.Sprintf("the default Tailscale LocalAPI socket is not trusted: %s", ev.tailscaleDefaultRefused),
@@ -439,7 +439,7 @@ func (a *app) evaluateHost(ev hostEvidence) ReceiptHost {
 	}
 	if ev.tailscaleConfigError != "" {
 		mismatch(ev.tailscaleConfigError,
-			"fix the fleet defaults so exactly one valid HTTPS dial transport is configured, then rerun `shuttle remotes list`")
+			"fix the fleet defaults so exactly one valid HTTPS dial transport is configured, then rerun `shuttle remotes ls`")
 	}
 	if ev.daemonVersionReported && h.TailscaleSocket != "" && ev.daemonTailnetDial == nil {
 		mismatch("the running daemon does not report the private Tailscale dial support this host resolves",

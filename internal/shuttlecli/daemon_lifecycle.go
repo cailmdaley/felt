@@ -35,6 +35,8 @@ func (a *app) shuttleDaemonCmd() *cobra.Command {
 		a.daemonSelectReleaseCmd(),
 		a.daemonActivateReleaseCmd(),
 		a.daemonPruneReleasesCmd(),
+		a.shuttleSnapshotCmd(),
+		a.remoteControlCmd(),
 	)
 	return shuttleDaemonCmd
 }

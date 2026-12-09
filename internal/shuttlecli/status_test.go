@@ -222,28 +222,6 @@ func TestShuttlePs_Empty(t *testing.T) {
 	}
 }
 
-// ---- session-name ----------------------------------------------------------
-
-func TestShuttleSessionName(t *testing.T) {
-	t.Parallel()
-	env := testEnv(t)
-	dir, storage := newStore(t)
-	seedFiber(t, storage, "proj/task", "01KTHDNZS287ZSSG8X8V59XKW3", felt.StatusActive, oneshot(), nil)
-	f := mustRead(t, storage, "proj/task")
-	want := shuttleTmuxSessionName(f.ID, f.UID)
-
-	out, err := runIn(t, env, dir, "session-name", "proj/task")
-	if err != nil {
-		t.Fatalf("session-name: %v\n%s", err, out)
-	}
-	if strings.TrimSpace(out) != want {
-		t.Fatalf("session-name = %q, want %q", strings.TrimSpace(out), want)
-	}
-	if !strings.Contains(want, "01KTHDNZS287ZSSG8X8V59XKW3") {
-		t.Fatalf("uid-keyed name expected, got %q", want)
-	}
-}
-
 // stripFiberID rewrites a seeded fiber's file without its `id:` line, bypassing
 // storage (whose writes stamp one) — the shape of a hand-made fiber file.
 func stripFiberID(t *testing.T, storage *felt.Storage, id string) {
@@ -278,7 +256,7 @@ func TestShuttleFiberWithoutUID_HasNoSessionName(t *testing.T) {
 	stripFiberID(t, storage, "task")
 	a, _ := withStubbedTmux(t, env, map[string]bool{"task-shuttle": true})
 
-	for _, verb := range []string{"session-name", "attach"} {
+	for _, verb := range []string{"attach"} {
 		out, _, err := executeApp(t, a, dir, verb, "task")
 		if err == nil {
 			t.Fatalf("%s should refuse a fiber without an id:\n%s", verb, out)

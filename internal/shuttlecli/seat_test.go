@@ -150,7 +150,7 @@ func TestShuttleOffice_SurvivesConfigAndLifecycleWrites(t *testing.T) {
 	block["seat"] = true
 	seedShuttleRole(t, storage, "hub", felt.StatusOpen, block, nil)
 	for _, args := range [][]string{
-		{"set-agent", "hub", "claude-sonnet"}, {"set-model", "hub", "claude-opus"},
+		{"set-agent", "hub", "claude-sonnet"}, {"set", "hub", "agent=claude-opus"},
 		{"reshape", "hub", "standing", "--schedule", "0 8 * * *", "--tz", "UTC"},
 		{"reshape", "hub", "oneshot"}, {"rest", "hub"},
 	} {

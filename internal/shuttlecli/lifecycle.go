@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -456,7 +457,7 @@ felt store.`,
 				if err != nil {
 					if st != nil && ownerFiberMissing(err, owner) {
 						if f.Status == felt.StatusClosed {
-							return fmt.Errorf("fiber %s has status: closed; use 'shuttle reopen %s' to clear verdict fields and arm it", args[0], args[0])
+							return fmt.Errorf("fiber %s has status: closed; 'shuttle arm %s' clears the verdict and arms it", args[0], args[0])
 						}
 						draft := f.Status == felt.StatusOpen
 						if err := a.checkArmable(block); err != nil {
@@ -509,7 +510,7 @@ felt store.`,
 			}
 			statusBefore := f.Status
 			if statusBefore == felt.StatusClosed {
-				return fmt.Errorf("fiber %s has status: closed; use 'shuttle reopen %s' to clear verdict fields and arm it", args[0], args[0])
+				return fmt.Errorf("fiber %s has status: closed; 'shuttle arm %s' clears the verdict and arms it", args[0], args[0])
 			}
 			if err := unclose(f, felt.StatusActive); err != nil {
 				return err
@@ -674,7 +675,7 @@ func (a *app) checkArmable(block *shuttle.Block) error {
 	// logic here that could diverge from Validate's.
 	for _, e := range shuttle.Validate(block, reg) {
 		if e.Field == "agent" {
-			return fmt.Errorf("cannot arm: %s (shuttle set-agent to pick a current one)", e.Message)
+			return fmt.Errorf("cannot arm: %s (shuttle set <fiber> agent=<id> picks a current one)", e.Message)
 		}
 	}
 	return nil
@@ -720,21 +721,21 @@ func setRemoteProjectDirFlag(cmd *cobra.Command, raw string, f *felt.Felt, block
 func (a *app) closeCmd() *cobra.Command {
 	var closeTempered, closeActor, closeReview, closePost string
 	var closeFiles, closeAttached []string
-	var closeQuiet, closeWake bool
+	var closeQuiet, closeWake, closeTemper, closeDiscard bool
 	closeCmd := &cobra.Command{
 		Use:   "close [fiber]",
-		Short: "Close a shuttle-managed fiber and optionally set the human verdict",
-		Long: `Sets status: closed and stamps closed-at when missing. --tempered records a
-verdict. Without one, top-level work waits on the human's Awaiting review and a
-thread waits on its orchestrator's review. Use:
+		Short: "Close a constitution for review, or record a thread's verdict",
+		Long: `Sets status: closed and stamps closed-at when missing. --temper and --discard
+record a verdict. Without one, top-level work waits on the human's Awaiting
+review and a thread waits on its orchestrator's review. Use:
 
+  shuttle close --post "<conclusion>"     # your own fiber, the closing post written as its outcome
+  shuttle close --post "<conclusion>" --wake  # ...asking to reach the human now
   shuttle close <fiber>                   # close for review
-  shuttle close <fiber> --tempered=true   # tempered: accepted
-  shuttle close <fiber> --tempered=false  # discarded
+  shuttle close <thread> --temper         # accepted
+  shuttle close <thread> --discard        # discarded
   shuttle close <thread> --review "<why>" # mark a thread for the human's review
   shuttle close <fiber> --quiet           # context-only result for its orchestrator
-  shuttle close --post "<conclusion>"     # the closing post, written as the outcome
-  shuttle close --post "<conclusion>" --wake  # ...asking to reach the human now
 
 --post is the closing post: its text becomes the fiber's outcome and the
 board's close line, with --file attachments sent beside it. Without it the
@@ -748,7 +749,7 @@ A closed thread is its orchestrator's to review: the orchestrator reads it
 against its Desired State and tempers it, discards it, or marks it for the
 human with --review, whose note says why it is worth the human's look. The
 mark closes the thread if it is open and puts it in Awaiting review; reopening
-clears it. A worker cannot mark its own constitution. --review and --tempered
+clears it. A worker cannot mark its own constitution. --review and a verdict
 are mutually exclusive.
 
 A thread's close reaches its nearest orchestrator as context. It wakes only the
@@ -759,15 +760,15 @@ orchestrator's own session makes is not delivered back to it.
 
 A standing constitution has no review: its runs end with 'shuttle handoff',
 which keeps the schedule, and ask with 'shuttle ask' when they need the human.
-On a standing constitution --tempered=true tempers its current run: the ask
-clears, the run is concluded, and the schedule stays armed for its next tick.
---tempered=false retires the constitution and ends its schedule. 'shuttle
-rest' pauses the schedule instead.
+On a standing constitution --temper tempers its current run: the ask clears,
+the run is concluded, and the schedule stays armed for its next tick.
+--discard retires the constitution and ends its schedule. 'shuttle rest'
+pauses the schedule instead.
 
-A seat with a pulse is tempered the same way: on an armed seat
---tempered=true ends its current session, and the pulse stays armed to start
-a fresh one at its next tick. --tempered=false retires the seat and stops its
-pulse; 'shuttle rest' pauses the pulse.
+A seat with a pulse is tempered the same way: on an armed seat --temper ends
+its current session, and the pulse stays armed to start a fresh one at its next
+tick. --discard retires the seat and stops its pulse; 'shuttle rest' pauses
+the pulse.
 
 A worker closing its own top-level oneshot for review must have written the
 fiber's tapestry.html since it was dispatched; 'shuttle rest' leaves when
@@ -789,7 +790,7 @@ model with no other context. Closing ends the session, so the close holds
 once, printing the answers, for each page version not yet glanced at; run it
 again to close, after fixing the page if the answers miss.
 
-The shuttle block stays installed. Closed oneshots wait for reopen.
+The shuttle block stays installed; 'shuttle arm' opens it again.
 When closing your own fiber from tmux, this command ends your
 session after the close succeeds; make it your final action. Closing another
 fiber leaves your session running.` + workerExitIdentityHelp,
@@ -798,6 +799,12 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 			args, err := a.implicitWorkerArgs(args)
 			if err != nil {
 				return err
+			}
+			if closeTemper || closeDiscard {
+				if cmd.Flags().Changed("tempered") {
+					return fmt.Errorf("--temper and --discard replace --tempered; pass one")
+				}
+				closeTempered = strconv.FormatBool(closeTemper)
 			}
 			tempered, err := parseOptionalBool(closeTempered)
 			if err != nil {
@@ -1092,7 +1099,11 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 		},
 	}
 	closeCmd.Flags().BoolVar(&closeQuiet, "quiet", false, "Deliver the outcome as context without waking the nearest orchestrator")
-	closeCmd.Flags().StringVar(&closeTempered, "tempered", "", "Set tempered verdict (true/false); omit to close for review")
+	closeCmd.Flags().BoolVar(&closeTemper, "temper", false, "Record the verdict: accepted")
+	closeCmd.Flags().BoolVar(&closeDiscard, "discard", false, "Record the verdict: discarded (retires a standing schedule)")
+	closeCmd.MarkFlagsMutuallyExclusive("temper", "discard")
+	closeCmd.Flags().StringVar(&closeTempered, "tempered", "", "The verdict as true or false (--temper or --discard)")
+	_ = closeCmd.Flags().MarkHidden("tempered")
 	closeCmd.Flags().StringVar(&closeReview, "review", "", "Mark a thread for the human's review, saying why it is worth their look")
 	closeCmd.Flags().StringVar(&closePost, "post", "", "The closing post: the conclusion, written as the fiber's outcome")
 	closeCmd.Flags().BoolVar(&closeWake, "wake", false, "Ask for the closing post to reach the human now rather than in their digest (top-level close for review)")
@@ -1109,7 +1120,7 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 // standingCloseError refuses a close that would put a standing constitution
 // up for review: its runs re-arm on exit and ask when they need the human.
 func standingCloseError(id string) error {
-	return fmt.Errorf("%s is a standing constitution and has no review: a run ends with 'shuttle handoff' (the schedule continues) and asks with 'shuttle ask'; temper its current run with 'shuttle close %s --tempered=true', pause the schedule with 'shuttle rest %s' or retire it with 'shuttle close %s --tempered=false'", id, id, id, id)
+	return fmt.Errorf("%s is a standing constitution and has no review: a run ends with 'shuttle handoff' (the schedule continues) and asks with 'shuttle ask'; temper its current run with 'shuttle close %s --temper', pause the schedule with 'shuttle rest %s' or retire it with 'shuttle close %s --discard'", id, id, id, id)
 }
 
 // pulsedSeat reports a seat woken by a pulse: its sessions end and its pulse
@@ -1367,57 +1378,10 @@ func resolveOutcomeValue(cmd *cobra.Command, flagValue string) (string, error) {
 	return strings.TrimRight(string(data), "\r\n"), nil
 }
 
-// ---- set-model -------------------------------------------------------------
-
-func (a *app) setModelCmd() *cobra.Command {
-	setModelCmd := &cobra.Command{
-		Use:   "set-model <fiber> <agent>",
-		Short: "Change only the dispatch agent for a fiber",
-		Long: `Updates shuttle.agent to the given agent ID, validated against the agent
-registry (together with the block's existing effort/chrome axes) before writing.
-Effort and chrome stay as they are — use set-agent to change them
-with the agent. Daemon-owned runtime keys are preserved. This saves the next-launch
-agent without starting or replacing a worker.`,
-		Args: cobra.ExactArgs(2),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			f, st, block, ref, unlock, err := a.resolveOwnedShuttleFiber(args[0], "use 'shuttle repeat' to install first")
-			if err != nil {
-				return err
-			}
-			defer unlock()
-			owner, err := a.routeOwnerForCommand(cmd, args, block.Host)
-			if err != nil {
-				return err
-			}
-			if routed, err := a.forwardLifecycleAction(cmd, args, owner, "set-model", f, map[string]any{"agent": args[1]}); routed || err != nil {
-				return err
-			}
-			reg, err := shuttle.LoadAgentRegistry(a.env)
-			if err != nil {
-				return fmt.Errorf("loading agent registry: %w", err)
-			}
-
-			axes := agentAxes{agent: args[1], effort: block.Effort, chrome: block.Chrome}
-			if err := axes.write(f, reg); err != nil {
-				return err
-			}
-			if err := a.writeFiber(st, f); err != nil {
-				return fmt.Errorf("writing fiber: %w", err)
-			}
-
-			fmt.Fprintf(a.env.Stdout, "set agent for %s%s → %s\n", args[0], ref.Location(), args[1])
-			return nil
-		},
-	}
-	setModelCmd.Flags().Bool("local", false, localFlagUsage)
-	return setModelCmd
-}
-
 // ---- set-agent -------------------------------------------------------------
 
 // setAgentCmd is the axis-aware mutation verb: it composes base agent × effort ×
-// chrome in one validated write. set-model stays the narrow base-agent verb; this
-// is the superset. Each axis is set surgically (a real !!bool for chrome, a
+// chrome in one validated write. Each axis is set surgically (a real !!bool for chrome, a
 // delete for a cleared effort/agent) so the runtime keys are preserved.
 func (a *app) setAgentCmd() *cobra.Command {
 	var setAgentEffort string
@@ -1437,7 +1401,7 @@ Settings apply to the next launch; this command does not start, stop, resume,
 or replace a worker.`,
 		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			f, st, block, ref, unlock, err := a.resolveOwnedShuttleFiber(args[0], "use 'shuttle repeat' to install first")
+			f, st, block, ref, unlock, err := a.resolveOwnedShuttleFiber(args[0], "use 'shuttle arm' first")
 			if err != nil {
 				return err
 			}
@@ -1559,7 +1523,7 @@ runtime session markers when the host changes.`,
 				var fiberArg = args[0]
 				var origin string
 				var fiberPath string
-				if f, _, block, _, unlock, err := a.resolveOwnedShuttleFiber(args[0], "use 'shuttle install' first"); err == nil {
+				if f, _, block, _, unlock, err := a.resolveOwnedShuttleFiber(args[0], "use 'shuttle arm' first"); err == nil {
 					if f.UID != "" {
 						fiberArg = f.UID
 					}
@@ -1641,7 +1605,7 @@ runtime session markers when the host changes.`,
 				return nil
 			}
 
-			f, st, block, ref, unlock, err := a.resolveOwnedShuttleFiber(args[0], "use 'shuttle install' first")
+			f, st, block, ref, unlock, err := a.resolveOwnedShuttleFiber(args[0], "use 'shuttle arm' first")
 			if err != nil {
 				return err
 			}
@@ -1831,7 +1795,7 @@ pause / resume / close / reopen for that.`,
 		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			f, st, block, ref, unlock, err := a.resolveOwnedShuttleFiber(args[0],
-				"use 'shuttle install' / 'repeat' to create one first")
+				"use 'shuttle arm' to create one first")
 			if err != nil {
 				return err
 			}
@@ -1961,7 +1925,7 @@ func (a *app) printPreservedStatus(status string) {
 	}
 	note := "unchanged — a reshape changes shape, not lifecycle"
 	if status == felt.StatusClosed {
-		note = "unchanged — reshape does not arm work; `shuttle reopen` does"
+		note = "unchanged — setting the kind does not arm work; `shuttle arm` does"
 	}
 	fmt.Fprintf(a.env.Stdout, "  status: %s (%s)\n", shown, note)
 }

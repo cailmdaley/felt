@@ -129,12 +129,35 @@ type ReceiptRex struct {
 }
 
 func (a *app) doctorCmd() *cobra.Command {
+	var store, identity bool
+	var daemonURLs []string
 	doctorCmd := &cobra.Command{
 		Use:   "doctor",
 		Short: "Check Shuttle's binary, daemon, host, and runtime health",
-		Long:  "Reports the running shuttle binary and hook resolution alongside the daemon contract and host configuration, including listener and socket evidence. Use felt setup receipt for plugin installation health.",
-		Args:  cobra.NoArgs,
+		Long: `Reports the running shuttle binary and hook resolution alongside the daemon
+contract and host configuration, including listener and socket evidence. Use
+felt setup receipt for plugin installation health.
+
+--store checks this store's shuttle: blocks against Shuttle's schema and
+reports host-name drift. --identity checks the fiber-identity invariants
+across the local daemon's and every remote's feeds (--daemon-url for another
+set): ULID uids, document id equal to uid, one slug per uid, and a host on
+every open constitution.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if store {
+				return delegate(cmd, a.shuttleCheckCmd(), nil)
+			}
+			if identity {
+				var flags []string
+				for _, u := range daemonURLs {
+					flags = append(flags, "--daemon-url", u)
+				}
+				return delegate(cmd, a.validateIdentityCmd(), nil, flags...)
+			}
+			if len(daemonURLs) > 0 {
+				return fmt.Errorf("--daemon-url goes with --identity")
+			}
 			receipt := a.collectDoctorReceipt()
 			if a.json {
 				if err := a.outputJSON(receipt); err != nil {
@@ -166,6 +189,10 @@ func (a *app) doctorCmd() *cobra.Command {
 			return nil
 		},
 	}
+	doctorCmd.Flags().BoolVar(&store, "store", false, "Check this store's shuttle: blocks")
+	doctorCmd.Flags().BoolVar(&identity, "identity", false, "Check fiber-identity invariants across daemon feeds")
+	doctorCmd.Flags().StringArrayVar(&daemonURLs, "daemon-url", nil, "With --identity: a daemon base URL to check (repeatable)")
+	doctorCmd.MarkFlagsMutuallyExclusive("store", "identity")
 	return doctorCmd
 }
 

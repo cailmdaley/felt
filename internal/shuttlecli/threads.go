@@ -94,7 +94,7 @@ Archived threads (a tempered or discarded verdict) are a count.
 
 To review is the orchestrator's own backlog: closed threads without a verdict.
 Read each against its Desired State, then temper it (shuttle close <thread>
---tempered=true), discard it (--tempered=false) or mark it for the human
+--temper), discard it (--discard) or mark it for the human
 (shuttle close <thread> --review "<why>"). For the human are the threads
 so marked, waiting on the human's verdict.
 

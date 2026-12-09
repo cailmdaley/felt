@@ -573,7 +573,7 @@ With a fiber or session argument, reads Shuttle's composite session ledger and r
 belong to a fiber UID, including historical fiber paths, host, harness, and explicit transcript
 availability. It does not read or search transcript content; use the native
 harness jq/rg recipes on the path returned by 'shuttle transcript'; use
-shuttle transcript search for cross-session local full-text search.
+shuttle find --transcripts for cross-session full-text search.
 
 Reverse lookup: pass a session UUID instead of a fiber, or --commit <sha>, to
 resolve the owning fiber and its disposition from the ledgers, then list that
@@ -883,17 +883,18 @@ func transcriptResult(receipt TranscriptReceipt, localPath string) transcriptCom
 func (a *app) shuttleTranscriptCmd() *cobra.Command {
 	shuttleTranscriptCmd := &cobra.Command{
 		Use:   "transcript [session-id]",
-		Short: "Read the day's spoken transcript, with the card each line went to",
-		Long: `Read the day's spoken transcript from the recorder through the local daemon.
-Filter by date, card, recorder, or inclusive spoken time; --json returns the
-complete response. Each voice batch points to its place with --since.
+		Short: "Session transcripts: a session's file, and the search index",
+		Long: `With a session ID, print that session's native transcript path, materializing a
+remote transcript into the local cache, for jq, rg or tail. shuttle show
+<session> reads the conversation; shuttle find searches it.
 
-With a session ID, print that session's native transcript path, materializing a
-remote transcript into the local cache. Use jq/rg/tail to inspect it, or use
-shuttle transcript search to search indexed local session transcripts.`,
+The subcommands keep the transcript search index and its backends.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 {
+				if a.env.Getenv("SHUTTLE_DAEMON_CALL") == "" {
+					fmt.Fprintln(a.env.Stderr, "note: the spoken transcript is now `shuttle listen`")
+				}
 				return a.spokenTranscript(cmd)
 			}
 			for _, flag := range []string{"date", "fiber", "since", "recorder"} {
@@ -943,12 +944,12 @@ shuttle transcript search to search indexed local session transcripts.`,
 			}
 		},
 	}
-	shuttleTranscriptCmd.Flags().String("date", "", "Recorder-local date (YYYY-MM-DD; default today)")
-	shuttleTranscriptCmd.Flags().String("fiber", "", "Card ID, path or slug")
-	shuttleTranscriptCmd.Flags().String("since", "", "Inclusive recorder-local time (HH:MM[:SS])")
-	shuttleTranscriptCmd.Flags().String("recorder", "", "Recorder host (default: local daemon)")
+	addSpokenTranscriptFlags(shuttleTranscriptCmd)
+	for _, flag := range []string{"date", "fiber", "since", "recorder"} {
+		_ = shuttleTranscriptCmd.Flags().MarkHidden(flag)
+	}
 	shuttleTranscriptCmd.AddCommand(
-		a.transcriptSearchCmd(),
+		a.renamed(a.transcriptSearchCmd(), "shuttle find --transcripts"),
 		a.transcriptIndexCmd(),
 		a.transcriptPushCmd(),
 		a.transcriptScopeCmd(),

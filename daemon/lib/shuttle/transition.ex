@@ -171,10 +171,10 @@ defmodule Shuttle.Transition do
     do: run_shuttle("reopen", fiber_id, ["--as-draft"], felt_store)
 
   defp invoke_action(fiber_id, "close-tempered", felt_store),
-    do: run_shuttle("close", fiber_id, ["--tempered=true"], felt_store)
+    do: run_shuttle("close", fiber_id, ["--temper"], felt_store)
 
   defp invoke_action(fiber_id, "close-composted", felt_store),
-    do: run_shuttle("close", fiber_id, ["--tempered=false"], felt_store)
+    do: run_shuttle("close", fiber_id, ["--discard"], felt_store)
 
   defp invoke_action(fiber_id, "dispatch-ad-hoc", _felt_store) do
     case Poller.dispatch_fiber(Poller, fiber_id, force: true, ad_hoc: true) do

@@ -466,7 +466,7 @@ func TestRemoteLifecycleVerbsUseBoardOwnerRoute(t *testing.T) {
 				t.Fatalf("set-outcome payload = %#v", body)
 			}
 		}},
-		{"model", felt.StatusActive, remoteShuttleBlock(project), []string{"set-model", "model", "claude-sonnet"}, "set-model", func(t *testing.T, body map[string]any) {
+		{"model", felt.StatusActive, remoteShuttleBlock(project), []string{"set", "model", "agent=claude-sonnet"}, "set-agent", func(t *testing.T, body map[string]any) {
 			if body["agent"] != "claude-sonnet" {
 				t.Fatalf("set-model payload = %#v", body)
 			}
@@ -678,7 +678,7 @@ func TestShuttleRemoteLifecycleLocalRefusesWithoutRouting(t *testing.T) {
 
 	for _, verb := range [][]string{
 		{"pause"}, {"rest"}, {"resume"}, {"close"}, {"reopen"}, {"set-outcome", "--outcome", "x"},
-		{"set-model", "claude-opus"}, {"set-agent", "claude-opus"}, {"role", "--clear"}, {"seat", "--clear"}, {"channel", "--clear"}, {"reshape", "oneshot"}, {"uninstall"},
+		{"set", "agent=claude-opus"}, {"set-agent", "claude-opus"}, {"role", "--clear"}, {"seat", "--clear"}, {"channel", "--clear"}, {"reshape", "oneshot"}, {"uninstall"},
 	} {
 		argv := append([]string{verb[0], "work/task"}, verb[1:]...)
 		argv = append(argv, "--local")

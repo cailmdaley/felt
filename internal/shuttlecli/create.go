@@ -34,12 +34,11 @@ func (a *app) refuseExistingBlock(fiberID string, f *felt.Felt, b *shuttle.Block
 	if err := a.ensureOwnedHere(f, fiberID); err != nil {
 		return err
 	}
-	return fmt.Errorf(`fiber %s already has a shuttle: block (kind=%s); the create verbs only create. To change it in place:
-  kind or schedule:  shuttle reshape %s [kind] [--schedule ...]
-  agent:             shuttle set-model %s <agent>   (set-agent for effort/chrome)
-  inspect it:        shuttle status %s
-  start over:        shuttle uninstall %s, then install / repeat`,
-		fiberID, shuttleNonEmpty(b.Kind, "(unset)"), fiberID, fiberID, fiberID, fiberID)
+	return fmt.Errorf(`fiber %s already has a shuttle: block (kind=%s). To change it in place:
+  its fields:  shuttle set %s kind=… schedule=… agent=…
+  arm it:      shuttle arm %s
+  start over:  shuttle uninstall %s`,
+		fiberID, shuttleNonEmpty(b.Kind, "(unset)"), fiberID, fiberID, fiberID)
 }
 
 // printShuttleValidationErrors renders a constructed block's validation failures
@@ -145,7 +144,7 @@ schedule, set-model / set-agent for the agent, uninstall to start over).`,
 				}
 			} else {
 				if statusBefore == felt.StatusClosed {
-					return fmt.Errorf("fiber %s has status: closed; use 'shuttle reopen %s' to arm it, or set status: active before installing; use --disabled to park in drafts", args[0], args[0])
+					return fmt.Errorf("fiber %s has status: closed; 'shuttle arm %s' reopens and arms it", args[0], args[0])
 				}
 				if statusBefore != felt.StatusActive {
 					f.Status = felt.StatusActive
@@ -301,7 +300,7 @@ set-model / set-agent for the agent, uninstall to start over.`,
 			statusBefore := f.Status
 			statusChanged := false
 			if statusBefore == felt.StatusClosed {
-				return fmt.Errorf("fiber %s has status: closed; use 'shuttle reopen %s' to clear verdict fields and arm it before installing", args[0], args[0])
+				return fmt.Errorf("fiber %s has status: closed; 'shuttle arm %s' reopens and arms it", args[0], args[0])
 			}
 			if statusBefore != felt.StatusActive {
 				f.Status = felt.StatusActive

@@ -30,12 +30,13 @@ type findResult struct {
 func (a *app) findCmd() *cobra.Command {
 	var fq feltcli.FindQuery
 	var tq transcriptQuery
+	var onlyFibers, onlyTranscripts bool
 	cmd := &cobra.Command{
 		Use:   "find <query...>",
 		Short: "Search fibers and session transcripts together",
 		Long: `find answers "does this exist, was this discussed, where did we put X" in one
-call. It runs felt find over the whole store, then shuttle transcript search
-over the configured search backend (this host's Claude, Codex, Pi and
+call. It runs felt find over the whole store, then a transcript search over
+the configured search backend (this host's Claude, Codex, Pi and
 Antigravity sessions by default, or the fleet-wide index when configured in
 ~/.config/shuttle/search.json), and prints the fibers first and the sessions
 after alongside the scope covered.
@@ -52,12 +53,13 @@ The session filters are transcript search's (--fiber, --session, --host,
 --limit caps both the enclosing store's fiber block and the session count.
 A half that fails is reported and the other still prints.
 
-felt find searches fibers alone; shuttle transcript search searches sessions
-alone, with more filters.`,
+--fibers searches fibers alone, as felt find does. --transcripts searches
+sessions alone (20 by default); --per-message lists individual messages.`,
 		Example: `  shuttle find "fish recipe"
   shuttle find covariance --since 30d
   shuttle find "kappa map" --fiber cmbx/spt-collaborator-mocks
   shuttle find covariance --host cluster-a --project /work/sky
+  shuttle find --transcripts "deploy lock" --per-message
   shuttle find -t decision quarantine --json`,
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -66,6 +68,15 @@ alone, with more filters.`,
 			tq.Query, tq.Limit = fq.Query, fq.Limit
 			if tq.Limit <= 0 {
 				tq.Limit = 100
+				if onlyTranscripts {
+					tq.Limit = 20
+				}
+			}
+			if onlyTranscripts {
+				if strings.TrimSpace(tq.Query) == "" {
+					return fmt.Errorf("--transcripts needs a query")
+				}
+				return a.printTranscriptSearch(cmd, tq)
 			}
 			if tq.Harness != "" && !harness.Known(tq.Harness) {
 				return fmt.Errorf("--harness must be one of %s", harness.Names())
@@ -73,7 +84,7 @@ alone, with more filters.`,
 			if _, err := parseTranscriptSince(tq.Since, a.eventNow()); err != nil {
 				return err
 			}
-			searchTranscripts := strings.TrimSpace(fq.Query) != "" && !fq.Regex
+			searchTranscripts := strings.TrimSpace(fq.Query) != "" && !fq.Regex && !onlyFibers
 
 			var transcripts transcriptSearchResult
 			var transcriptErr error
@@ -150,5 +161,8 @@ alone, with more filters.`,
 	feltcli.AddFindFlags(cmd, &fq)
 	cmd.Flags().Lookup("limit").Usage = "Cap on fibers printed from the enclosing store and on sessions (0 = fibers uncapped, 100 sessions)"
 	addTranscriptFilterFlags(cmd, &tq, "sessions: ")
+	cmd.Flags().BoolVar(&onlyFibers, "fibers", false, "Search fibers alone")
+	cmd.Flags().BoolVar(&onlyTranscripts, "transcripts", false, "Search session transcripts alone")
+	cmd.MarkFlagsMutuallyExclusive("fibers", "transcripts")
 	return cmd
 }

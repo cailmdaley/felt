@@ -14,7 +14,7 @@ import (
 func (a *app) shuttleHandoffCmd() *cobra.Command {
 	shuttleHandoffCmd := &cobra.Command{
 		Use:   "handoff [fiber]",
-		Short: "Stamp the clean-exit handoff signal for a worker",
+		Short: "Leave, so a fresh worker takes the next slice",
 		Long: `Stamps shuttle.runtime.handed_off_at = now into the fiber's frontmatter — the
 signal that tells the daemon this worker exited CLEANLY, so the next dispatch
 starts fresh (and reads the rewritten '## Status' block) instead of resuming a
@@ -155,7 +155,7 @@ func (a *app) successorAgentKnown(f *felt.Felt) error {
 		return nil
 	}
 	if err := reg.NotAnAgent(block.Agent); err != nil {
-		return fmt.Errorf("cannot hand off %s: its successor's agent %w; name one with `shuttle set-agent %s <agent>` and hand off again", f.ID, err, f.ID)
+		return fmt.Errorf("cannot hand off %s: its successor's agent %w; name one with `shuttle set %s agent=<agent>` and hand off again", f.ID, err, f.ID)
 	}
 	return nil
 }

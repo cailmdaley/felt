@@ -66,11 +66,11 @@ func TestThreadTakeCreatesDisabledBeforeMigrating(t *testing.T) {
 				t.Fatalf("migration calls=%d; %v", calls, err)
 			}
 			if name == "rollback_failed" {
-				if err == nil || !strings.Contains(err.Error(), "assignment is unconfirmed") || strings.Contains(err.Error(), "remains disabled") {
+				if err == nil || !strings.Contains(err.Error(), "assignment is unconfirmed") || strings.Contains(err.Error(), "remains a draft") {
 					t.Fatalf("rollback uncertainty misreported: %v", err)
 				}
 			} else if name == "failure" {
-				if err == nil || !strings.Contains(err.Error(), "hub/sidequest was created but remains disabled") {
+				if err == nil || !strings.Contains(err.Error(), "hub/sidequest was created but remains a draft") {
 					t.Fatalf("%v", err)
 				}
 				if mustRead(t, st, "hub/sidequest").Status != felt.StatusOpen {
