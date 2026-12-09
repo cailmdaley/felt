@@ -1,6 +1,9 @@
 package main
 
-import "github.com/cailmdaley/felt/internal/shuttlecli"
+import (
+	_ "github.com/cailmdaley/felt/internal/procs"
+	"github.com/cailmdaley/felt/internal/shuttlecli"
+)
 
 var (
 	version = "dev"

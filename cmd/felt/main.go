@@ -1,6 +1,9 @@
 package main
 
-import "github.com/cailmdaley/felt/internal/feltcli"
+import (
+	"github.com/cailmdaley/felt/internal/feltcli"
+	_ "github.com/cailmdaley/felt/internal/procs"
+)
 
 var (
 	version = "dev"
