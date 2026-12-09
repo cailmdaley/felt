@@ -116,6 +116,7 @@ type eventHookInput struct {
 	// must not take every `stop` line off the stream with it.
 	BackgroundTasks json.RawMessage `json:"background_tasks"`
 	ToolInput       json.RawMessage `json:"tool_input"`
+	ToolResponse    json.RawMessage `json:"tool_response"`
 }
 
 // eventLine is the wire shape, in wire order. Field set and names are pinned

@@ -21,8 +21,8 @@ import (
 // can remind its reader that work landing before anyone else read it was owed
 // one fresh-context review. The commit ledger says which session made a
 // commit; git says whether it landed, by its sha or, after a rebase, by its
-// subject among the branch's commits since dispatch. The fiber's own store is
-// not counted: syncing fibers is not landing work. "" when nothing landed.
+// subject among the branch's commits since dispatch. Felt stores are not
+// counted: syncing fibers is not landing work. "" when nothing landed.
 func (a *app) landedNotice(f *felt.Felt) string {
 	if a.env.Getenv("SHUTTLE_DAEMON_CALL") != "" || (!a.isOwnFiber(f) && !a.dispatchedHere(f)) {
 		return ""
@@ -59,9 +59,16 @@ func (a *app) landedNotice(f *felt.Felt) string {
 		}
 		byRepo[line.Repo] = append(byRepo[line.Repo], line)
 	}
-	store := ""
+	// Felt stores (the fiber's own and every configured one) hold notes, not work.
+	stores := map[string]bool{}
+	storeDirs, _ := a.configuredFeltStores()
 	if f.Path != "" {
-		store, _ = a.gitOutput(filepath.Dir(f.Path), "rev-parse", "--path-format=absolute", "--git-common-dir")
+		storeDirs = append(storeDirs, filepath.Dir(f.Path))
+	}
+	for _, dir := range storeDirs {
+		if common, ok := a.gitOutput(dir, "rev-parse", "--path-format=absolute", "--git-common-dir"); ok {
+			stores[common] = true
+		}
 	}
 	// A worktree is often gone by close; its commits live on in the repository
 	// it belonged to, which is the project directory's when the worktree's own
@@ -82,7 +89,7 @@ func (a *app) landedNotice(f *felt.Felt) string {
 			dir = projectDir
 			common, ok = a.gitOutput(dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
 		}
-		if !ok || common == store {
+		if !ok || stores[common] {
 			continue
 		}
 		if repos[common] == nil {
@@ -110,19 +117,24 @@ func (a *app) landedNotice(f *felt.Felt) string {
 				}
 			}
 		}
-		landed := 0
+		// One change counts once, however many shas it took (an amend, a rebase).
+		landed := map[string]bool{}
 		for _, c := range repo.commits {
-			if (c.Subject != "" && subjects[c.Subject]) || a.reachableFromAny(repo.dir, c.SHA, strings.Fields(refs)) {
-				landed++
+			key := c.Subject
+			if key == "" {
+				key = c.SHA
+			}
+			if a.reachableFromAny(repo.dir, c.SHA, strings.Fields(refs)) || (c.Subject != "" && subjects[c.Subject]) {
+				landed[key] = true
 			}
 		}
-		if landed > 0 {
+		if len(landed) > 0 {
 			word := "commits"
-			if landed == 1 {
+			if len(landed) == 1 {
 				word = "commit"
 			}
 			name := filepath.Base(strings.TrimSuffix(common, string(filepath.Separator)+".git"))
-			parts = append(parts, fmt.Sprintf("%s (%d %s)", name, landed, word))
+			parts = append(parts, fmt.Sprintf("%s (%d %s)", name, len(landed), word))
 		}
 	}
 	if len(parts) == 0 {

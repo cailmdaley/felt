@@ -1,6 +1,7 @@
 package shuttlecli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -66,6 +67,28 @@ type commitHookInput struct {
 	ToolInput     struct {
 		Command string `json:"command"`
 	} `json:"tool_input"`
+	// ToolResponse is the call's output where the harness sends it. git prints
+	// "[<branch> <sha>] <subject>" for a commit it made.
+	ToolResponse json.RawMessage `json:"tool_response"`
+}
+
+// commitReceipt finds the short sha git printed for a commit it made.
+var commitReceipt = regexp.MustCompile(`\[[^\]\s]+(?: \([^)]*\))? ([0-9a-f]{7,40})\]`)
+
+// madeCommit reports whether the call's output, when the harness sent it,
+// shows git making the commit now at HEAD. A commit that failed (a hook, an
+// empty index, --dry-run) prints no receipt, and HEAD is then whatever a
+// pull or checkout left, which is not this session's.
+func madeCommit(response json.RawMessage, head string) bool {
+	if len(bytes.TrimSpace(response)) == 0 || bytes.Equal(bytes.TrimSpace(response), []byte("null")) {
+		return true
+	}
+	for _, m := range commitReceipt.FindAllSubmatch(response, -1) {
+		if strings.HasPrefix(head, string(m[1])) {
+			return true
+		}
+	}
+	return false
 }
 
 // commitLine is the wire shape, in wire order. Field set and names are what
@@ -188,7 +211,7 @@ func (a *app) renderCommitLine(input commitHookInput, ledgerPath string) (string
 	// Three tab-separated fields, and the subject may itself contain tabs.
 	parts := strings.SplitN(head, "\t", 3)
 	sha := parts[0]
-	if sha == "" {
+	if sha == "" || !madeCommit(input.ToolResponse, sha) {
 		return "", false
 	}
 	if ledgerHasSHA(ledgerPath, sha) {

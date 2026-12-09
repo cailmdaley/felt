@@ -29,9 +29,11 @@ import (
 // those answers; nothing is decided on them.
 
 const (
-	glanceWidth   = 1440
-	glanceHeight  = 900
-	glanceTimeout = 2 * time.Minute
+	glanceWidth  = 1440
+	glanceHeight = 900
+	// glanceTimeout bounds the screenshot and the model together, well inside
+	// a harness's default tool timeout.
+	glanceTimeout = 90 * time.Second
 	glanceMaxText = 1500
 )
 
@@ -94,12 +96,14 @@ func (a *app) runGlance(uid, page string) glance {
 		return g
 	}
 	defer os.RemoveAll(tmp)
-	shot, err := a.screenshotFirstScreen(page, tmp)
+	ctx, cancel := context.WithTimeout(context.Background(), glanceTimeout)
+	defer cancel()
+	shot, err := a.screenshotFirstScreen(ctx, page, tmp)
 	if err != nil {
 		g.Skipped = err.Error()
 		return g
 	}
-	answer, err := a.askGlanceModel(agent, shot, tmp)
+	answer, err := a.askGlanceModel(ctx, agent, shot, tmp)
 	if err != nil {
 		g.Skipped = err.Error()
 		return g
@@ -169,7 +173,7 @@ func (a *app) findChrome() (string, error) {
 
 // screenshotFirstScreen renders page at desktop width in headless Chrome and
 // returns the PNG's path.
-func (a *app) screenshotFirstScreen(page, tmp string) (string, error) {
+func (a *app) screenshotFirstScreen(ctx context.Context, page, tmp string) (string, error) {
 	chrome, err := a.findChrome()
 	if err != nil {
 		return "", err
@@ -179,8 +183,6 @@ func (a *app) screenshotFirstScreen(page, tmp string) (string, error) {
 		return "", err
 	}
 	shot := filepath.Join(tmp, "first-screen.png")
-	ctx, cancel := context.WithTimeout(context.Background(), glanceTimeout)
-	defer cancel()
 	cmd := a.env.CommandContext(ctx, chrome,
 		"--headless", "--disable-gpu", "--hide-scrollbars", "--no-first-run", "--no-default-browser-check",
 		"--user-data-dir="+filepath.Join(tmp, "profile"),
@@ -197,8 +199,8 @@ func (a *app) screenshotFirstScreen(page, tmp string) (string, error) {
 
 // askGlanceModel shows the screenshot to agentID's model in one print-mode
 // call of its CLI, with tools, hooks and session state off, and returns the
-// answer.
-func (a *app) askGlanceModel(agentID, shot, tmp string) (string, error) {
+// answer. The CLI may still load its user-level instructions file.
+func (a *app) askGlanceModel(ctx context.Context, agentID, shot, tmp string) (string, error) {
 	registry, err := shuttle.LoadAgentRegistry(a.env)
 	if err != nil {
 		return "", err
@@ -207,8 +209,6 @@ func (a *app) askGlanceModel(agentID, shot, tmp string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("glance agent: %w", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), glanceTimeout)
-	defer cancel()
 
 	var cmd *exec.Cmd
 	var stdin []byte
@@ -233,6 +233,7 @@ func (a *app) askGlanceModel(agentID, shot, tmp string) (string, error) {
 	case "codex":
 		answerFile = filepath.Join(tmp, "answer.txt")
 		args := []string{"exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "-C", tmp,
+			"-c", "features.hooks=false", "-c", "features.plugin_hooks=false",
 			"-i", shot, "-o", answerFile}
 		if rec.Model != "" {
 			args = append(args, "-m", rec.Model)

@@ -228,6 +228,11 @@ func TestCommitRecordingCases(t *testing.T) {
 	t.Parallel()
 	repo := sharedGitRepo(t, "subject")
 	notRepo := t.TempDir()
+	head, err := exec.Command("git", "-C", repo, "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	short := string(head[:7])
 
 	for _, tc := range []struct {
 		name    string
@@ -249,6 +254,24 @@ func TestCommitRecordingCases(t *testing.T) {
 		{name: "commit with a global option", command: "git --no-pager commit -m x", want: 1},
 		{name: "commit on a later line", command: "set -e\ngit commit -m x", want: 1},
 		{name: "heredoc message", command: "git commit -F - <<'EOF'\nsubject\nEOF", want: 1},
+		{
+			name:    "git's receipt for the commit at HEAD",
+			command: "git commit -m subject",
+			mutate: func(p map[string]any) {
+				p["tool_response"] = map[string]any{"stdout": "[main " + short + "] subject\n 1 file changed"}
+			},
+			want: 1,
+		},
+		{
+			// A failed commit leaves HEAD where a pull or checkout put it: another
+			// session's commit, not this one's.
+			name:    "a commit that failed",
+			command: "git pull && git commit -m x",
+			mutate: func(p map[string]any) {
+				p["tool_response"] = map[string]any{"stdout": "nothing to commit, working tree clean"}
+			},
+			want: 0,
+		},
 		{name: "another git verb", command: "git status --short", want: 0},
 		{name: "a word ending in commit", command: "grep -r precommit .", want: 0},
 		{name: "the word alone", command: "echo commit", want: 0},

@@ -330,15 +330,18 @@ user-defined one included; a low-cost model is the point.
 With it on, a worker's own `shuttle close` and `shuttle ask` on a fiber with a
 `tapestry.html` (or another companion page) screenshot the page's first screen
 at 1440×900 in headless Chrome or Chromium, show it to the glance model in one
-print-mode call with no tools, hooks or other context, and print its three
+print-mode call with tools, hooks and MCP servers off and nothing about the
+fiber (the CLI may still load its user-level instructions file), and print its three
 answers: what the page is, where the work stands, what the reader must do.
 `ask` prints them and carries on. `close` ends the worker's session, so it holds
 once for a page it has not glanced at, printing the answers instead of closing;
 the same close run again goes through, and a rewritten page gets a fresh glance.
 The content hash of the last page glanced at is kept under
-`~/.shuttle/glance/<fiber uid>`. When Chrome, the agent or its CLI is missing or
-fails, the verb prints one `glance skipped:` line and proceeds.
-`shuttle tapestry <fiber> --glance` runs the test on demand.
+`~/.shuttle/glance/<fiber uid>`; `shuttle tapestry <fiber> --glance` runs the
+test on demand and writes the same record, so a close after it goes straight
+through. The screenshot and the model share a 90-second limit. When Chrome,
+the agent or its CLI is missing, slow or failing, the verb prints one
+`glance skipped:` line and proceeds.
 
 ## Store auto fast-forward
 
