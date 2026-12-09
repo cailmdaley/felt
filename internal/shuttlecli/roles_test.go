@@ -351,10 +351,10 @@ func TestRoleIsTopLevelAndNamesAPerson(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if !strings.Contains(out, "role is in the shuttle block; `shuttle role old editor` moves it") {
+	if !strings.Contains(out, "role is in the shuttle block; `shuttle set old role=editor` moves it") {
 		t.Fatalf("check:\n%s", out)
 	}
-	if _, err := runIn(t, env, dir, "role", "old", "editor"); err != nil {
+	if _, err := runIn(t, env, dir, "set", "old", "role=editor"); err != nil {
 		t.Fatal(err)
 	}
 	old := mustRead(t, st, "old")

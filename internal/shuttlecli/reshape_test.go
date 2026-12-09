@@ -214,7 +214,7 @@ func TestShuttleReshapeVerb_RequiresExistingBlock(t *testing.T) {
 	if err == nil {
 		t.Fatalf("reshape on a block-less fiber must fail; out=%s", out)
 	}
-	for _, verb := range []string{"install", "repeat"} {
+	for _, verb := range []string{"shuttle arm"} {
 		if !strings.Contains(err.Error(), verb) {
 			t.Fatalf("error should point at %s; err=%v", verb, err)
 		}

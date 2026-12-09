@@ -501,7 +501,7 @@ func TestShuttleStatus_SingleFiber(t *testing.T) {
 			status:       felt.StatusActive,
 			own:          "testhost",
 			noProjectDir: true,
-			want:         []string{"owner testhost dispatch hold unknown", "no project_dir, so its worker starts in the felt store", "shuttle set-agent role --project-dir <dir>"},
+			want:         []string{"owner testhost dispatch hold unknown", "no project_dir, so its worker starts in the felt store", "`shuttle set role project_dir=<dir>` sets one"},
 		},
 		{
 			// A block without a project_dir arms with the bare verb.
@@ -509,21 +509,21 @@ func TestShuttleStatus_SingleFiber(t *testing.T) {
 			status:       felt.StatusClosed,
 			own:          "testhost",
 			noProjectDir: true,
-			want:         []string{"`shuttle reopen role` resumes the schedule", "no project_dir, so its worker starts in the felt store", "shuttle set-agent role --project-dir <dir>"},
+			want:         []string{"`shuttle arm role` resumes the schedule", "no project_dir, so its worker starts in the felt store", "`shuttle set role project_dir=<dir>` sets one"},
 		},
 		{
 			name:     "closed never-run draft",
 			status:   felt.StatusClosed,
 			own:      "testhost",
 			neverRun: true,
-			want:     []string{"closed (NOT armed", "→ Closed without a verdict, off its schedule", "shuttle reopen role"},
+			want:     []string{"closed (NOT armed", "→ Closed without a verdict, off its schedule", "shuttle arm role"},
 		},
 		{
 			name:   "paused",
 			status: felt.StatusOpen,
 			own:    "testhost",
 			want: []string{
-				"status:      open (schedule paused", "→ Schedule paused", "shuttle resume role",
+				"status:      open (schedule paused", "→ Schedule paused", "shuttle arm role",
 			},
 		},
 	} {
@@ -656,13 +656,13 @@ func TestShuttleStatusProseFollowsTheColumn(t *testing.T) {
 	a := withStubbedLiveSessions(t, env, map[string]bool{})
 
 	for id, want := range map[string]string{
-		"proj/kept":    "→ Tempered — reviewed and archived; daemon will NOT dispatch. Use `shuttle reopen proj/kept`",
+		"proj/kept":    "→ Tempered — reviewed and archived; daemon will NOT dispatch. Use `shuttle arm proj/kept` to clear the verdict and arm it.",
 		"proj/dropped": "→ Discarded — reviewed and archived",
 		"proj/review":  "→ Awaiting review — closed, awaiting the human's verdict",
-		"proj/thread":  "Its orchestrator tempers it (`shuttle close proj/thread --tempered=true`), discards it (`shuttle close proj/thread --tempered=false`) or marks it for the human (`shuttle close proj/thread --review \"<why>\"`)",
+		"proj/thread":  "Its orchestrator tempers it (`shuttle close proj/thread --temper`), discards it (`shuttle close proj/thread --discard`) or marks it for the human (`shuttle close proj/thread --review \"<why>\"`)",
 		"proj/armed":   "→ Armed, but the block has no host",
-		"proj/draft":   "→ Draft (status: open). Use `shuttle resume proj/draft` to arm it.",
-		"proj/rest":    "→ Resting — put down (status: open, horizon: stashed); daemon will NOT dispatch. Use `shuttle resume proj/rest`",
+		"proj/draft":   "→ Draft (status: open). Use `shuttle arm proj/draft` to arm it.",
+		"proj/rest":    "→ Resting — put down (status: open, horizon: stashed); daemon will NOT dispatch. Use `shuttle arm proj/rest` to pick it back up and arm it.",
 	} {
 		out, _, err := executeApp(t, a, dir, "status", id)
 		if err != nil {

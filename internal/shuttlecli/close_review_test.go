@@ -134,7 +134,7 @@ func TestCloseForReviewHoldsAnOrchestratorWithThreadsToReview(t *testing.T) {
 			t.Fatalf("closed with threads to review:\n%s", out)
 		}
 		msg := err.Error()
-		for _, want := range []string{"hub/fit\n", "hub/fit/deep", "--tempered=true", "--tempered=false", `--review "<why>"`} {
+		for _, want := range []string{"hub/fit\n", "hub/fit/deep", "--temper)", "--discard)", `--review "<why>"`} {
 			if !strings.Contains(msg, want) {
 				t.Errorf("refusal lacks %q:\n%s", want, msg)
 			}

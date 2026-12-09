@@ -181,8 +181,8 @@ func TestRemoteResumeOfClosedFiberMissingOnOwnerPointsAtReopen(t *testing.T) {
 		workerFiberMissing(w)
 	}))
 	_, _, err := executeIn(t, env, dir, "resume", "task")
-	if err == nil || !strings.Contains(err.Error(), "shuttle reopen task") {
-		t.Fatalf("resume error = %v; want a pointer at shuttle reopen", err)
+	if err == nil || !strings.Contains(err.Error(), "shuttle arm task") {
+		t.Fatalf("resume error = %v; want a pointer at shuttle arm", err)
 	}
 }
 

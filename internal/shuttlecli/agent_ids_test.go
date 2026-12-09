@@ -52,7 +52,7 @@ func TestHandoffRefusesABlockNamingAnUnknownAgent(t *testing.T) {
 	seedShuttleRole(t, storage, "f", felt.StatusActive, block, nil)
 
 	_, _, err := executeIn(t, env, dir, "handoff", "f")
-	if err == nil || !strings.Contains(err.Error(), notAnAgentWords) || !strings.Contains(err.Error(), "shuttle set-agent") {
+	if err == nil || !strings.Contains(err.Error(), notAnAgentWords) || !strings.Contains(err.Error(), "shuttle set f agent=") {
 		t.Fatalf("handoff must refuse and name the fix, got %v", err)
 	}
 	if strings.Contains(stringify(mustRead(t, storage, "f").ExtraFields["shuttle"]), "handed_off_at") {
