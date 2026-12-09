@@ -66,11 +66,14 @@ Every thread result reaches that thread's own orchestrator as context for its ne
 A close or ask also wakes, but only the session that asked for the thread (`shuttle thread` records it): the orchestrator when its own worker asked, starting a session for it when it has none and is armed (`active`) and not at rest; a session outside the orchestrator gets a waking notice of its own, sent once to that session.
 A thread result waits on its host through an unresolved parent, an unreachable owner and daemon restarts; a remote handoff finalizes only when the owner confirms a durable enqueue.
 A thread nobody asked for, such as one the human started from the board or took with `--take`, wakes no one.
+An asking orchestrator whose session is at rest, large and cold is not woken either: a fresh session takes the result. A closed thread whose review goes unread for three hours under an idle orchestrator starts a fresh session for it, `close --quiet` included.
 The orchestrator decides whether to pass a result further up; results never wake a chain of ancestors.
 Use `shuttle close <thread> --quiet` for wrap-ups that need no wake.
 Thread messages arrive as `thread <id> <verb>: <outcome or question>`; `unblocked` arrives when the fiber a resting thread waits for (`shuttle rest --until <fiber>`) closes.
 In `shuttle threads`, *Armed* means no worker is running yet; *Armed · host unreachable* means the host is out of this daemon's sight, so the thread may be running there; *N waiting for its next worker* counts results queued until the thread is armed.
-`shuttle thread <parent> "<ask>" --take` moves your live session into a new thread and sends a fresh worker to the source; `shuttle migrate <orchestrator>` carries a thread's session up to its orchestrator.
+`shuttle thread <parent> "<ask>" --take` moves your live session into a new thread and sends a fresh worker to the source; `shuttle migrate <orchestrator>` carries a thread's session up to its orchestrator; after a `migrate`, name the fiber explicitly if `close`, `handoff` or `rest` can't find it.
+
+A worker idle with nothing of its own running shows as the human's turn; one waiting on its background jobs or subagents stays Working.
 
 ## Verbs
 
@@ -166,6 +169,11 @@ shuttle message <target> "…" --message-id <id>      # retry a send without ano
 ```
 
 A target is an address, a session id, or a fiber.
+A fiber message reaches its current worker or queues for the next one; a session-addressed message goes to that one conversation, never to a successor.
+A busy Claude worker receives a fiber message as context on main-thread prompt submission or tool completion; one not offered within 30 seconds, or by the end of the turn, wakes it natively. A busy Codex worker gets a terminal follow-up, and a busy Pi worker steering.
+`--fresh` is deduplicated by message id and obeys the armed-document and quarantine gates: it never reopens a closed fiber, and a refusal fails with its reason, after which the same id may be sent again. The new session gets the text in its launch prompt and is told where the old conversation is.
+A fiber message held as context for cost and still unread after an hour is escalated: a fresh session when the launch gate allows, else a wake.
+
 Every fiber message, attachments and `--notify-when-idle` included, goes to the fiber's durable inbox through its owner, whether its worker is live or dormant. `--notify-when-idle` with no text is no message: the owner subscribes the fiber's live worker at once, and a fiber with no live worker refuses it.
 A wake send is offered to the live worker at once. With none, the owner starts a session that takes it, unless the fiber is not armed (`active`), is at rest, is a standing schedule whose run is due, is held by the owner's boot quarantine, or the owner is at its worker limit; a draft keeps it for whoever arms it.
 Inbox receipts say what became of the message: `woken`, `followed up`, `delivered`, `held as context` for cost, `starting` when a session is starting for it, or `queued`, with a detail for a wake send saying what it waits for; `queued` and `starting` mean not yet delivered.
@@ -175,6 +183,10 @@ A retry under the same `--message-id` returns the original receipt rather than s
 Large context-only messages use a retained full-message file reference.
 Hook acknowledgment isn't transcript confirmation: a crash around acknowledgment can repeat an offer, marked “Possible repeat”, and an interrupt during a slow sibling PostToolUse hook can discard acknowledged context.
 Native wake respects Claude's approval policy. Codex sessions are woken through their terminal and Pi sessions through their native inbox. Use `--wake` to force a wake, `--context-only` to add context without starting a turn, or `--fresh` to start a new session on the fiber with the message. An ordinary send to a Claude session with a cold cache and at least 250k tokens of context is held as context, and its receipt says what waking would cost. `--notify-when-idle` (with or without text) sends you one notice, as context, when the receiver next ends a turn with nothing queued or running, or exits. Idle is not done. A hook-only embedded Codex session cannot be woken, and Shuttle never pastes into its terminal. Without a route to a host, leave a note in the fiber and `felt sync --push`.
+
+**Scheduled check-ins.** `shuttle message "<text>" --in 8h` (or `--at "2026-11-17 09:00"`, in the sending host's local zone) schedules a message to your own fiber. It outlives your session, waits for its time and obeys the agent launch gate; delayed messages take fibers only, never `--fresh` or session addresses. `shuttle inbox ls <fiber> --scheduled` lists pending and overdue check-ins; `shuttle inbox cancel <fiber> <message-id>` cancels one on its owner.
+
+**The family board.** Every constitution tree shares a board of its messages, posts, asks, answers, closes and handoffs, with a count of the human's turns per worker, typed or spoken (`shuttle board --turns` reads the lines). Each turn opens with a few lines of what's new there. Your newest post supersedes the last, for the orchestrator and for waiting; an ask and a close are posts too.
 
 ## Past conversations
 
@@ -191,7 +203,7 @@ See [setup.md](setup.md) and the public [remote setup guide](https://cailmdaley.
 
 **Judge reach through the daemon, never with a shell probe.** On a userspace-Tailscale host, `curl`, `ssh` and `/dev/tcp` from a worker's shell do not route into the tailnet at all, while the daemon dials through the LocalAPI socket; `tailscale ping` answers either way. So a failed probe says nothing about the remote. Ask the local daemon: `curl -s http://127.0.0.1:4000/api/v1/fleet` lists each remote with `health.polled`, `health.stale`, `health.last_error` and its `build`, and `GET /api/v1/peers` lists live sessions on every host. A remote the daemon polls healthy is reachable for every Shuttle verb (`reopen`, `message`, origin-routed reads), whatever the shell says. A worker reaches a remote machine's shell only through those verbs: message a session there, or start one with `reopen`.
 
-**Remote work reaches its owner through the daemon.** Armed `thread`, `install` and `repeat` writes go to the owner's existing create and lifecycle routes, independent of Git archive state. An unreachable owner fails without a local half-copy; `--disabled` keeps a local draft. A missing fiber returns not-found naming its host and identifier. Run `felt sync` explicitly for archive synchronization; no daemon path runs Git or `felt sync`.
+**Remote work reaches its owner through the daemon.** Armed `thread`, `install` and `repeat` writes go to the owner's existing create and lifecycle routes, independent of Git archive state. A remote `resume` or `dispatch` carries the caller's document; the owner's copy stands when it already holds the constitution, and `--carry` overrides. An unreachable owner fails without a local half-copy; `--disabled` keeps a local draft. A missing fiber returns not-found naming its host and identifier. Run `felt sync` explicitly for archive synchronization; no daemon path runs Git or `felt sync`.
 
 From a hub, `shuttle reopen <fiber> --message "<directive>"` starts a worker on the fiber's own host, with the directive as its From User; the other lifecycle verbs reach remote fibers the same way.
 
