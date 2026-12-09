@@ -12,21 +12,22 @@ Peer Shuttle hosts ──(HTTP /v1/*)──▶ Owner host: `shuttle transcript s
                                          │
                                          ├─ Protocol v1 `exec`: `shuttle-search-colab`
                                          │    ├─ `scope` / `push` / `sync-shards` ──▶ Google Drive API v3 (`drive.file`)
-                                         │    └─ `search` / `show` ──▶ `colab new` / `colab exec` / `colab stop`
+                                         │    └─ `search` / `show` ──▶ keeper's held kernel (or `colab exec`); `colab new` / `colab stop`
                                          │                                 │
                                          │                                 ▼
                                          │                       Single warm Colab CPU VM
                                          │                       (NO server, NO tunnel)
                                          │                       Pulls pruned shards ──▶ /content/shuttle_shards/
                                          │                       Runs SQLite FTS5 in persistent kernel
-                                         └─ Idle watchdog stops VM after `idle_timeout_seconds`
+                                         └─ Keeper: holds the kernel connection, stops VM after `idle_timeout_seconds`
 ```
 
 Key design choices:
 
-- **No server or tunnel inside Colab.** Every query executes through Google's
-  official `google-colab-cli` (`colab exec -s <name>`) over Colab's Jupyter
-  kernel channel. The front-door HTTP server lives in Shuttle on the owning
+- **No server or tunnel inside Colab.** Every query executes over Colab's
+  Jupyter kernel channel through Google's official `google-colab-cli`: on the
+  kernel connection the session's keeper holds open (below), or with
+  `colab exec -s <name>` when there is none. The front-door HTTP server lives in Shuttle on the owning
   host (`shuttle transcript serve --backend colab`), so peer hosts query that
   Shuttle host and never touch Colab directly.
 - **Headless Drive v3 API by default (`drive_mode: "api"`).** `colab drivemount`
@@ -44,9 +45,17 @@ Key design choices:
   you manually mount Drive via `colab drivemount`.
 - **Single warm runtime with automatic idle shutdown.** A local file lock
   serializes cold-start provisioning and kernel access so concurrent sessions
-  share one warm VM instead of spawning duplicates. A detached idle watchdog
-  calls `colab stop` after `idle_timeout_seconds` (default 1800 s / 30 min) or
-  `max_runtime_seconds` (default 21600 s / 6 h).
+  share one warm VM instead of spawning duplicates. A detached keeper process
+  per session calls `colab stop` after `idle_timeout_seconds` (default 1800 s /
+  30 min) or `max_runtime_seconds` (default 21600 s / 6 h).
+- **A held kernel connection.** The keeper also holds one websocket to the
+  session's kernel (`colab_cli.runtime.ColabRuntime`) and serves executions on
+  a unix socket in the cache directory (`kernel.sock`, owner-only). A warm
+  query is then one round trip on an open connection, about 0.1 s, instead of
+  starting the colab CLI and reconnecting (1.5 s idle, several seconds on a
+  loaded host). The connection is on the owner host; nothing listens inside
+  Colab. When the keeper has no connection or an execution fails there, the
+  query runs through `colab exec`, which also recovers lost sessions.
 
 ## Prerequisites & Setup
 
@@ -176,7 +185,7 @@ the heavy month shard):
 | `sync-shards` (host → Drive) | 45.1 MB | **7.0 s** (6.5 MB/s) | Resumable upload; MD5 no-op sync: 2.3 s |
 | Cold start (std CPU, 0.08 CU/hr) | 445.8 MB (1 shard) | **13.1 s** | 4.1 s VM boot + 4.6 s Drive→Colab download (97.4 MB/s) + 4.4 s kernel attach + **4.2 ms** FTS5 query |
 | Cold start (`--high-mem`, 0.26 CU/hr) | 490.8 MB (2 shards) | **14.9 s** | 4.6 s VM boot + 5.7 s parallel Drive download (85.8 MB/s) + 4.6 s kernel attach + **3.3 ms** FTS5 query |
-| Warm query (0 shards fetched) | 445.8 MB | **1.6 – 3.2 s** typical (8.8 – 16.3 s reconnect tail) | **0.5 – 2.1 ms** in-kernel FTS5 query; rest is `colab exec` CLI + WebSocket reconnect |
+| Warm query (0 shards fetched) | 445.8 MB | **1.6 – 3.2 s** typical (8.8 – 16.3 s reconnect tail) via `colab exec`; **0.1 – 1.0 s** on the held kernel | **0.5 – 2.1 ms** in-kernel FTS5 query; through `colab exec` the rest is CLI startup + WebSocket reconnect |
 | Warm `show` | 45.1 MB | **1.7 – 2.6 s** | 0 shards fetched, 0 Drive tokens sent |
 
 ### Compute-Unit Cost
@@ -200,8 +209,8 @@ and Colab FAQ:
 - **No server/tunnel inside Colab:** Managed runtimes disallow *"file hosting,
   media serving, or other web service offerings not related to interactive
   compute with Colab"* and connecting to remote proxies. This plugin runs no
-  listening server and no tunnel inside Colab — only `colab exec` calls via
-  Google's official CLI on paid compute units.
+  listening server and no tunnel inside Colab — only kernel executions through
+  Google's official CLI library on paid compute units.
 - **Gray area to keep in mind:** Colab's FAQ notes that managed runtimes
   prioritize interactive compute and reserves unpublished abuse detection
   discretion. Keeping `idle_timeout_seconds` short (15–30 min) so the VM only

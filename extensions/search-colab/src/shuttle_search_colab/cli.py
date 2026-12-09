@@ -15,6 +15,7 @@ from . import PROTOCOL_VERSION
 from .colab_runtime import ColabCLIRunner, ColabRuntimeManager
 from .config import PluginConfig, load_config
 from .drive_client import DriveClient, DriveClientProtocol
+from .kernel_bridge import HeldKernel
 from .shard_schema import literal_query, prune_shards, scope_from_manifest
 from .sync_job import (
     apply_push_batch,
@@ -304,8 +305,15 @@ def main(argv: list[str] | None = None) -> int:
                     "max_runtime_seconds": args.max_runtime,
                 }
             )
-            ColabRuntimeManager(cfg, spawn_reaper=False).run_reaper_loop()
-            return 0
+            try:
+                kernel = HeldKernel(cfg)
+            except Exception as exc:
+                sys.stderr.write(f"shuttle-search-colab keeper: no held kernel ({exc}); queries use colab exec\n")
+                kernel = None
+
+            ColabRuntimeManager(cfg, spawn_reaper=False).run_reaper_loop(kernel=kernel)
+            # The kernel connection's websocket threads would otherwise keep the keeper alive.
+            os._exit(0)
     except Exception as exc:
         sys.stderr.write(f"shuttle-search-colab {args.verb}: {exc}\n")
         return 1

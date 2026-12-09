@@ -5,8 +5,13 @@ from __future__ import annotations
 import base64
 import json
 import re
+import shutil
+import tempfile
 from pathlib import Path
 
+import pytest
+
+from shuttle_search_colab import kernel_bridge
 from shuttle_search_colab.colab_runtime import ColabRuntimeError, ColabRuntimeManager, ExecResult
 from shuttle_search_colab.config import load_config
 
@@ -240,3 +245,104 @@ def test_generic_http_404_does_not_orphan_healthy_vm_and_redacts_token(tmp_path:
     assert "[REDACTED]" in str(exc_info.value)
 
 
+
+
+def _short_cache_dir() -> Path:
+    # A unix socket path must stay under ~104 bytes, which pytest's tmp_path can exceed on macOS.
+    return Path(tempfile.mkdtemp(prefix="scb-", dir="/tmp"))
+
+
+class RunnerKernel:
+    """A held kernel answering like FakeRunner's exec, recording what it ran."""
+
+    def __init__(self, fail: bool = False, time_out: bool = False):
+        self.codes: list[str] = []
+        self.fail = fail
+        self.time_out = time_out
+
+    def execute(self, code: str, timeout: float) -> ExecResult:
+        self.codes.append(code)
+        if self.time_out:
+            raise TimeoutError("no message from the kernel")
+        if self.fail:
+            raise RuntimeError("websocket closed")
+        return FakeRunner().run(["colab", "exec"], stdin_text=code)
+
+
+def _bridged_manager(kernel: RunnerKernel):
+    cache = _short_cache_dir()
+    cfg = load_config({"cache_dir": str(cache), "drive_mode": "api", "idle_timeout_seconds": 600})
+    runner = FakeRunner()
+    mgr = ColabRuntimeManager(cfg, runner=runner, spawn_reaper=False)
+    server = kernel_bridge.serve(cfg.kernel_socket_path, kernel)
+    return mgr, runner, server, cache
+
+
+def test_a_query_runs_on_the_keepers_held_kernel():
+    kernel = RunnerKernel()
+    mgr, runner, server, cache = _bridged_manager(kernel)
+    try:
+        mgr.execute_op("search", {"query": "x"}, [], None)
+        _, meta = mgr.execute_op("search", {"query": "y"}, [], None)
+    finally:
+        server.server_close()
+        shutil.rmtree(cache)
+    assert meta["exec_via"] == "held kernel"
+    assert len(kernel.codes) == 2
+    assert not any("exec" in c for c in runner.calls)
+    # The worker source goes once; the second query only calls it.
+    assert "_SHUTTLE_COLAB_WORKER_VERSION =" in kernel.codes[0]
+    assert "_SHUTTLE_COLAB_WORKER_VERSION =" not in kernel.codes[1]
+
+
+def test_a_failing_held_kernel_falls_back_to_colab_exec():
+    kernel = RunnerKernel(fail=True)
+    mgr, runner, server, cache = _bridged_manager(kernel)
+    try:
+        _, meta = mgr.execute_op("search", {"query": "x"}, [], None)
+    finally:
+        server.server_close()
+        shutil.rmtree(cache)
+    assert meta["exec_via"] == "colab exec"
+    assert len(kernel.codes) == 1
+    assert sum(1 for c in runner.calls if "exec" in c) == 1
+
+
+def test_kernel_errors_read_like_colab_exec_output():
+    res = kernel_bridge.result_from_outputs(
+        [
+            {"output_type": "stream", "name": "stdout", "text": "partial\n"},
+            {"output_type": "error", "ename": "NameError", "evalue": "shuttle_worker_not_loaded", "traceback": ["tb"]},
+        ]
+    )
+    assert res.returncode == 1
+    assert res.stdout == "partial\n"
+    assert "NameError: shuttle_worker_not_loaded" in res.stderr
+
+
+def test_a_held_kernel_timeout_fails_without_rerunning_through_colab_exec():
+    kernel = RunnerKernel(time_out=True)
+    mgr, runner, server, cache = _bridged_manager(kernel)
+    try:
+        with pytest.raises(ColabRuntimeError, match="TimeoutError"):
+            mgr.execute_op("search", {"query": "x"}, [], None)
+    finally:
+        server.server_close()
+        shutil.rmtree(cache)
+    assert not any("exec" in c for c in runner.calls)
+
+
+def test_a_keeper_removes_only_the_socket_it_bound():
+    cache = _short_cache_dir()
+    path = cache / "kernel.sock"
+    try:
+        old = kernel_bridge.serve(path, RunnerKernel())
+        new = kernel_bridge.serve(path, RunnerKernel())
+        old.server_close()
+        kernel_bridge.unlink_own(path, old)
+        assert path.exists()
+        new.server_close()
+        kernel_bridge.unlink_own(path, new)
+        assert not path.exists()
+    finally:
+        shutil.rmtree(cache)

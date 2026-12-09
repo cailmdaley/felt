@@ -2,10 +2,11 @@
 
 Owns one named Colab runtime on this host, serialized across concurrent local
 and HTTP-forwarded queries by a file lock. Keeps the runtime warm across calls,
-runs queries strictly via ``colab exec`` (no server or tunnel inside Colab),
-automatically recovers from Colab-pruned runtimes, and spawns a lightweight
-detached idle-TTL watchdog that shuts the runtime down via ``colab stop`` once
-idle.
+runs queries through the kernel connection its keeper holds
+(``kernel_bridge``), falling back to ``colab exec`` (no server or tunnel inside
+Colab), automatically recovers from Colab-pruned runtimes, and spawns a
+detached keeper per session that holds that connection and shuts the runtime
+down via ``colab stop`` once idle.
 """
 
 from __future__ import annotations
@@ -22,12 +23,13 @@ import subprocess
 import sys
 import tempfile
 import time
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
 
 from .config import PluginConfig
+from . import kernel_bridge
 from .drive_client import DriveClientProtocol
+from .kernel_bridge import ExecResult
 from .kernel_worker import (
     KERNEL_WORKER_SOURCE,
     RESULT_BEGIN_PREFIX,
@@ -38,13 +40,6 @@ from .kernel_worker import (
 
 class ColabRuntimeError(RuntimeError):
     """Raised when a Colab CLI lifecycle or execution step fails."""
-
-
-@dataclass
-class ExecResult:
-    stdout: str
-    stderr: str
-    returncode: int
 
 
 class ColabCLIRunner:
@@ -267,12 +262,7 @@ class ColabRuntimeManager:
             cmd = self._base_cmd() + ["stop", "-s", sname]
             self.runner.run(cmd, timeout=60.0)
         self._scrub_colab_history(sname)
-        reaper_pid = state.get("reaper_pid")
-        if reaper_pid and reaper_pid != os.getpid() and _pid_alive(reaper_pid):
-            try:
-                os.kill(reaper_pid, signal.SIGTERM)
-            except OSError:
-                pass
+        self._stop_keeper(state)
         state["active"] = False
         state["worker_bootstrapped"] = False
         state["drive_mounted"] = False
@@ -280,6 +270,14 @@ class ColabRuntimeManager:
         state["stopped_at"] = self.now_fn()
         state["reaper_pid"] = None
         self.save_state(state)
+
+    def _stop_keeper(self, state: dict[str, Any]) -> None:
+        reaper_pid = state.get("reaper_pid")
+        if reaper_pid and reaper_pid != os.getpid() and _pid_alive(reaper_pid):
+            try:
+                os.kill(reaper_pid, signal.SIGTERM)
+            except OSError:
+                pass
 
     def _ensure_reaper_locked(self, state: dict[str, Any]) -> None:
         if not self.spawn_reaper or self.cfg.idle_timeout_seconds <= 0:
@@ -304,10 +302,10 @@ class ColabRuntimeManager:
             "--max-runtime",
             str(self.cfg.max_runtime_seconds),
         ]
+        # The keeper imports colab_cli into this interpreter, so a login shell's
+        # PYTHONPATH (another Python's site-packages) must not reach it.
         env = dict(os.environ)
-        pkg_root = str(Path(__file__).resolve().parent.parent)
-        existing_pp = env.get("PYTHONPATH", "")
-        env["PYTHONPATH"] = f"{pkg_root}{os.pathsep}{existing_pp}" if existing_pp else pkg_root
+        env["PYTHONPATH"] = str(Path(__file__).resolve().parent.parent)
         proc = subprocess.Popen(
             cmd,
             stdin=subprocess.DEVNULL,
@@ -423,14 +421,20 @@ class ColabRuntimeManager:
                     str(self.cfg.exec_timeout_seconds),
                 ]
                 t_exec0 = time.monotonic()
-                try:
-                    res = self.runner.run(
-                        cmd,
-                        stdin_text=code,
-                        timeout=float(self.cfg.exec_timeout_seconds) + 30.0,
-                    )
-                finally:
-                    self._scrub_colab_history(self.cfg.session_name)
+                res = kernel_bridge.call(
+                    self.cfg.kernel_socket_path, code, float(self.cfg.exec_timeout_seconds)
+                )
+                via = "held kernel"
+                if res is None:
+                    via = "colab exec"
+                    try:
+                        res = self.runner.run(
+                            cmd,
+                            stdin_text=code,
+                            timeout=float(self.cfg.exec_timeout_seconds) + 30.0,
+                        )
+                    finally:
+                        self._scrub_colab_history(self.cfg.session_name)
                 exec_s = time.monotonic() - t_exec0
 
                 combined = _redact_secrets(
@@ -452,6 +456,7 @@ class ColabRuntimeManager:
                         "cold_start": cold_start,
                         "boot_s": round(boot_s, 4),
                         "exec_s": round(exec_s, 4),
+                        "exec_via": via,
                         "wall_s": round(time.monotonic() - t_total0, 4),
                         "session_name": self.cfg.session_name,
                         "high_mem": self.cfg.high_mem,
@@ -466,6 +471,7 @@ class ColabRuntimeManager:
                         continue
                     if _is_lost_session_error(combined):
                         t_new0 = time.monotonic()
+                        self._stop_keeper(state)
                         state = self._create_session_locked()
                         cold_start = True
                         boot_s += time.monotonic() - t_new0
@@ -533,13 +539,27 @@ class ColabRuntimeManager:
                 return True
             return False
 
-    def run_reaper_loop(self, poll_interval: float = 30.0) -> None:
+    def run_reaper_loop(self, poll_interval: float = 30.0, kernel: kernel_bridge.Kernel | None = None) -> None:
+        """Keep the session: serve ``kernel`` to queries until the idle or age limit stops it."""
         step = max(1.0, min(poll_interval, max(1.0, self.cfg.idle_timeout_seconds / 4.0)))
-        while True:
-            try:
-                if self.maybe_reap_once():
-                    return
-            except Exception:
-                # Transient colab stop/lock error: keep watching and retry next tick.
-                pass
-            time.sleep(step)
+        server = kernel_bridge.serve(self.cfg.kernel_socket_path, kernel) if kernel is not None else None
+        if server is not None:
+            # Stopping the session SIGTERMs the keeper; take its socket down with it.
+            def stop(_signum, _frame):
+                kernel_bridge.unlink_own(self.cfg.kernel_socket_path, server)
+                os._exit(0)
+
+            signal.signal(signal.SIGTERM, stop)
+        try:
+            while True:
+                try:
+                    if self.maybe_reap_once():
+                        return
+                except Exception:
+                    # Transient colab stop/lock error: keep watching and retry next tick.
+                    pass
+                time.sleep(step)
+        finally:
+            if server is not None:
+                server.server_close()
+                kernel_bridge.unlink_own(self.cfg.kernel_socket_path, server)

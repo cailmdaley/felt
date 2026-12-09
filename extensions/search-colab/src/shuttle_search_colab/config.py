@@ -115,6 +115,10 @@ class PluginConfig:
         return self.cache_path / "staging"
 
     @property
+    def kernel_socket_path(self) -> Path:
+        return self.cache_path / "kernel.sock"
+
+    @property
     def manifest_cache_path(self) -> Path:
         return self.cache_path / "manifest-cache.json"
 
