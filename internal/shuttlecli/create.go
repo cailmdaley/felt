@@ -79,7 +79,7 @@ arms only a block that has one, so a draft installed without it is armed with
 
 install creates; it never rewrites. A fiber that already has a shuttle: block is
 refused, with a pointer at the verb that edits in place (reshape for kind or
-schedule, set-model / set-agent for the agent, uninstall to start over).`,
+schedule, set-agent for the agent, uninstall to start over).`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			reg, err := shuttle.LoadAgentRegistry(a.env)
@@ -241,7 +241,7 @@ armed (status:active), and a closed fiber is refused — reopen it first.
 
 repeat creates; it never rewrites. A fiber that already has a shuttle: block is
 refused — use 'shuttle reshape' to change its kind or re-time its schedule,
-set-model / set-agent for the agent, uninstall to start over.`,
+set-agent for the agent, uninstall to start over.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			reg, err := shuttle.LoadAgentRegistry(a.env)

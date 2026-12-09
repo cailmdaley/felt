@@ -19,7 +19,7 @@ This reference covers what is specific to standing constitutions. Board gestures
    Pause        │            │ Resume schedule
    schedule     ▼            │
             ┌────────────────┴───────┐
-            │ paused                 │        Retire (close --tempered=false)
+            │ paused                 │        Retire (close --discard)
             │ status: open           │        ends the schedule from any state
             └────────────────────────┘
 ```
@@ -40,13 +40,13 @@ constitution says, for example holding a send until it is answered.
 **Temper run is the human's "seen, done, come back next time".** While a run
 waits on the human — its worker still live (the human was talking with it), or
 its ask open — the board leads with *Temper run* (`t`; `shuttle close <id>
---tempered=true`). It clears the ask, stamps `handed_off_at`, stops the worker,
+--temper`). It clears the ask, stamps `handed_off_at`, stops the worker,
 and leaves the constitution armed for its next tick. A paused or retired
 constitution has no run to temper, and the CLI refuses it.
 
 **Two verbs stop a schedule:** *Pause schedule* (`shuttle rest`, `status:
-open`), undone by *Resume schedule* (`shuttle resume`), and *Retire* (`shuttle
-close --tempered=false`), undone by `shuttle reopen`. Arming either way concludes
+open`), undone by *Resume schedule* (`shuttle arm`), and *Retire* (`shuttle
+close --discard`), also undone by `shuttle arm`. Arming either way concludes
 the run (`handed_off_at = now`), so the constitution next fires at the
 schedule's next tick rather than catching up occurrences it was stopped across.
 `shuttle close` without a verdict refuses a standing constitution.
@@ -84,7 +84,7 @@ there; the daemon owns the runtime block.
 Deliver the run's products, write its digest into `outcome`, rewrite `##
 Status`, and exit with `shuttle handoff` — always. If the constitution asks for
 review under some condition and it holds, `shuttle ask` first. Never close a
-standing constitution yourself: `close` refuses it, and `--tempered=false`
+standing constitution yourself: `close` refuses it, and `--discard`
 retires it for good.
 
 The daemon's exit write is conditional on the run it observed (owner, UID, run
@@ -149,8 +149,8 @@ holds until the ask is answered. Omit it for a role that never needs review.>
 <Special-case rules the worker can't derive from "do the thing.">
 ```
 
-Install via `shuttle repeat <fiber> --schedule "0 9 * * 1-5" --tz
-Europe/Paris`; change the cron later with `shuttle reshape`. The
+Install via `shuttle arm <fiber> --schedule "0 9 * * 1-5" --tz
+Europe/Paris --project-dir <dir>`; change the cron later with `shuttle set <fiber> schedule="<cron>"`. The
 `constitution` / `standing` tags are conventional query handles only —
 dispatch is gated by the `shuttle:` block, never a tag.
 

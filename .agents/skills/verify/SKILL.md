@@ -41,12 +41,12 @@ that browser answers.
 tmp=$(mktemp -d) && go build -o "$tmp/bin/" ./cmd/felt ./cmd/shuttle  # ~1 s warm; never make cli-install, which replaces the host's
 mkdir "$tmp/store" && cd "$tmp/store" && git init -q && "$tmp/bin/felt" init
 "$tmp/bin/felt" add demo "A fiber" -o "the case your change is about"
-"$tmp/bin/shuttle" install demo --disabled && "$tmp/bin/shuttle" channel demo cmbx --local
+"$tmp/bin/shuttle" arm demo --draft --project-dir "$tmp" && "$tmp/bin/shuttle" set demo channel=cmbx --local
 cat .felt/demo/demo.md
 ```
 
 Run the verb your change touches from the built binary and read the file it
-wrote. Stamped hosts are this host's, so keep constitutions `--disabled` and
+wrote. Stamped hosts are this host's, so keep constitutions `--draft` and
 pass `--local` where a verb has it. Verbs that ask a daemon (`snapshot`,
 `dispatch`, `message`, `sessions`) and verbs that write operator files under
 `~/.config/shuttle` belong in the scratch daemon's world below.
@@ -59,7 +59,7 @@ scripts/scratch-daemon.sh         # 5-20 s (it copies the release); prints url (
 root=<the printed root>
 curl -s -X POST -H 'content-type: application/json' \
   -d '{"action":"channel","fiber":"demo","channel":"-bad"}' 127.0.0.1:4190/api/v1/lifecycle
-. "$root/env" && cd "$root/store" && shuttle snapshot   # the CLIs, pointed at the scratch daemon
+. "$root/env" && cd "$root/store" && shuttle daemon snapshot   # the CLIs, pointed at the scratch daemon
 kill <pid> && rm -rf "$root"      # as printed
 ```
 

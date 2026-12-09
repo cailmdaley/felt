@@ -211,7 +211,7 @@ func TestAdoptSessionRejectsActiveFiberWithoutMutating(t *testing.T) {
 		"--tmux-session", "sess",
 		"--session-uuid", "uuid-active",
 	)
-	if err == nil || !strings.Contains(err.Error(), "already active") {
+	if err == nil || !strings.Contains(err.Error(), "is armed; `shuttle pause") {
 		t.Fatalf("expected already-active error, got %v", err)
 	}
 	if claimCalled {

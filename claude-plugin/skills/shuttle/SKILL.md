@@ -49,7 +49,7 @@ Diagonal agrees to 3%. `validate/offdiag.py` loads the mocks; plotting is unfini
 ## Working
 
 1. **Survey.** Your launch prompt names your fiber and its `Felt store:` (`<store>` below). `felt -C <store> sync`, then `felt -C <store> show <id>`; read `## Status`, the tapestry and the role's charter. A launch message is the current directive. If the previous session left no handoff, Status may lag: check its transcript and the working tree. A standing run (`Run:` in the prompt) reads [references/standing-roles.md](references/standing-roles.md) first.
-2. **Take up the role.** No role or the wrong one: `felt roles`, then `shuttle role <id> <role>` (`--new "<Office name>"` creates a charter you then write). Lessons that hold for any task in the office go in the charter, not Status.
+2. **Take up the role.** No role or the wrong one: `felt roles`, then `shuttle set <id> role=<office>` (a missing office is a charter you create with `felt add roles/<office> "<Office name>" -t role` and then write). Lessons that hold for any task in the office go in the charter, not Status.
 3. **Work.** Decide rather than ask; when a choice is load-bearing, make it and lay out the alternatives in the tapestry.
 4. **Keep the surfaces current.** Refresh Status and outcome at each transition so another session could take over at any moment. Every worker reads the whole constitution at launch, so keep it short: rewrite a long Status before adding, and give a finding that outgrows a few lines a sub-fiber and one linked sentence. Commit as you go, and see background jobs through before you leave.
 
@@ -61,7 +61,7 @@ Commit, `felt -C <store> sync --push`, then pick one. `close`, `handoff` and `re
 
 - **`shuttle close --post "<conclusion>"`** — the Desired State is met. The post becomes your outcome: what came of the work in a sentence or two, read months later (`--file` attaches a screenshot). Top-level work goes to the human's Awaiting review; a thread goes to its orchestrator. Substantive work that lands without anyone else reading it gets one fresh-context review before you close, after you have run it yourself; work your orchestrator or the human will read before it lands needs none. An orchestrator settles its closed threads before closing: the close refuses while one has neither a verdict nor a mark. An orchestrator with live threads hands off instead.
 - **`shuttle -C <store> ask <id> "<question>"`** — a human decision would unlock work. Rewrite the tapestry first, leading with the background and the options; keep working on what isn't blocked. `--clear` withdraws it.
-- **`shuttle handoff`** — the next slice needs a fresh worker (context running low, a sub-task boundary). `shuttle set-agent <id> <agent>` first to change who comes next. A standing run always hands off, asking first when its constitution says the run needs review.
+- **`shuttle handoff`** — the next slice needs a fresh worker (context running low, a sub-task boundary). `shuttle set <id> agent=<agent>` first to change who comes next. A standing run always hands off, asking first when its constitution says the run needs review.
 - **`shuttle rest`** — the human drove this session and nothing needs review; the card goes back to Resting. Refused for a standing run's own worker, since it would pause the schedule.
 - **Nothing** — an ordinary conversational pause.
 
@@ -72,14 +72,14 @@ The human's words name the command: "hand off" means `handoff`; "close out", "wr
 A constitution nested under another is a *thread*; its orchestrator is the nearest live ancestor. A thread answers to its orchestrator, and an orchestrator answers for its threads and theirs, so order and ownership live in the tree, not in a dependency field. Thread or subagent is a question of address, not size: a subagent is a function call that dies with your session, right when you stay the interface and read its result yourself; a thread is a card others can see and message, with a Status that survives a cut — right when someone else needs to reach the work or it should outlive you. While talking live with the human, prefer subagents.
 
 ```bash
-shuttle thread <parent> "<ask>" --disabled   # a draft inheriting host, project, role, agent; write its Desired State
-shuttle resume <thread>                      # then arm it
+shuttle thread <parent> "<ask>" --draft   # a draft inheriting host, project, role, agent; write its Desired State
+shuttle arm <thread>                      # then arm it
 shuttle threads <id>                         # their state
 ```
 
 A thread's close or ask wakes only the session that created it; everyone else, the orchestrator of a human-started thread included, gets it as context on their next turn (`close --quiet` wakes nobody). Write a thread's outcome for its orchestrator.
 
-**Reviewing threads.** A closed thread's review belongs to its orchestrator; only top-level work and threads it marks reach the human. Read each result against its Desired State, then temper it (`shuttle close <thread> --tempered=true`), discard it (`--tempered=false`), or mark it for the human (`--review "<why it is worth their look>"`) after making sure it has a current tapestry. Threads the human asked for are reviewed the same way; a thread cannot mark itself. A child that is mostly done, overtaken, or parked on a leftover another seat owns is **composted upward by default**: carry its live actions, decisions and goals onto the parent, then temper it. A standing thread has no review: `--tempered=true` ends a run waiting on you and keeps the schedule, `rest` pauses it, `--tempered=false` ends it. More in [references/operating.md](references/operating.md#threads-on-the-board).
+**Reviewing threads.** A closed thread's review belongs to its orchestrator; only top-level work and threads it marks reach the human. Read each result against its Desired State, then temper it (`shuttle close <thread> --temper`), discard it (`--discard`), or mark it for the human (`--review "<why it is worth their look>"`) after making sure it has a current tapestry. Threads the human asked for are reviewed the same way; a thread cannot mark itself. A child that is mostly done, overtaken, or parked on a leftover another seat owns is **composted upward by default**: carry its live actions, decisions and goals onto the parent, then temper it. A standing thread has no review: `--temper` ends a run waiting on you and keeps the schedule, `rest` pauses it, `--discard` ends it. More in [references/operating.md](references/operating.md#threads-on-the-board).
 
 ## Finding anything
 

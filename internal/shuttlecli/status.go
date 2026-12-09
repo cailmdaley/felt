@@ -654,17 +654,17 @@ func writeBlockSummary(out io.Writer, b *shuttle.Block, f *felt.Felt, armed bool
 
 	switch {
 	case statusNow == "":
-		fmt.Fprintln(out, "  status:      (missing — NOT armed; resume or set status: active in the markdown)")
+		fmt.Fprintln(out, "  status:      (missing — NOT armed; arm or set status: active in the markdown)")
 	case statusNow == felt.StatusClosed:
-		fmt.Fprintln(out, "  status:      closed (NOT armed — reopen to dispatch)")
+		fmt.Fprintln(out, "  status:      closed (NOT armed — arm to dispatch)")
 	case statusNow == felt.StatusOpen && b.Kind == "standing":
-		fmt.Fprintln(out, "  status:      open (schedule paused — NOT armed; resume to dispatch)")
+		fmt.Fprintln(out, "  status:      open (schedule paused — NOT armed; arm to dispatch)")
 	case statusNow == felt.StatusOpen && column == "resting":
-		fmt.Fprintln(out, "  status:      open (resting — NOT armed; resume to dispatch)")
+		fmt.Fprintln(out, "  status:      open (resting — NOT armed; arm to dispatch)")
 	case statusNow == felt.StatusOpen && column == "roles":
-		fmt.Fprintln(out, "  status:      open (seat at rest — NOT armed; resume to dispatch)")
+		fmt.Fprintln(out, "  status:      open (seat at rest — NOT armed; arm to dispatch)")
 	case statusNow == felt.StatusOpen:
-		fmt.Fprintln(out, "  status:      open (draft — NOT armed; resume to dispatch)")
+		fmt.Fprintln(out, "  status:      open (draft — NOT armed; arm to dispatch)")
 	case armed:
 		fmt.Fprintf(out, "  status:      %s (armed)\n", statusNow)
 	default:

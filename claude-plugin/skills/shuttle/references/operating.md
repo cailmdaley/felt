@@ -1,13 +1,13 @@
 # Operating shuttle
 
-What you need to drive shuttle from a session: when a fiber dispatches, the verbs that move it, how to claim a fiber into your own session, how hosts reach each other, and where to look when a card isn't doing what you expect. The operator guide at <https://cailmdaley.github.io/felt/> covers the board and daemon for humans.
+What you need to drive shuttle from a session: when a fiber dispatches, the verbs that move it, how to take a fiber into your own session, how hosts reach each other, and where to look when a card isn't doing what you expect. The operator guide at <https://cailmdaley.github.io/felt/> covers the board and daemon for humans.
 
 ## When a fiber dispatches
 
 A fiber is eligible for a worker when these conditions hold:
 
 1. The fiber lives in a store the daemon polls — from `SHUTTLE_STORES`, else `~/.config/shuttle/stores.json`, with no implicit default. A cross-project store such as `~/loom` brings in the project stores symlinked under it.
-2. It carries a `shuttle:` block, written by `shuttle install` (oneshot) or `repeat` (standing).
+2. It carries a `shuttle:` block, written by `shuttle arm` (oneshot, or standing with `--schedule`).
 3. Its `status` is `active`: `open` is a draft, `closed` is awaiting review or finished, and tags never gate anything.
 4. Its `shuttle.host` exactly matches this daemon's host ID.
 5. The boot quarantine holds fresh autonomous work after a crash loop or a first boot, until `shuttle daemon release`; a restart after a healthy run releases itself. Previously-running workers restore automatically: an active turn resumes with its continuation prompt, while a worker whose turn had ended reopens without a new prompt.
@@ -15,7 +15,7 @@ A fiber is eligible for a worker when these conditions hold:
 Inspect eligible work before releasing: the release applies to the whole host.
 
 `shuttle.agent` chooses what runs, from `shuttle agents`; without one the fiber gets the registry default.
-For work that should wait, create a draft thread with `shuttle thread <parent> "<ask>" --disabled` and arm it with `shuttle resume <thread>` when ready.
+For work that should wait, create a draft thread with `shuttle thread <parent> "<ask>" --draft` and arm it with `shuttle arm <thread>` when ready.
 
 An `active` card can still refuse to dispatch; the daemon shows the reason instead of retrying every poll.
 On macOS, `tmux_server_unavailable` means the terminal-owned tmux server could not be started; `rex_server_unavailable` means the Rex server could not be reached.
@@ -57,7 +57,7 @@ The usual external-action gates still apply, including issues or PRs on repos wh
 
 **Composting upwards.** Parallel work leaves threads mostly done — folded into a larger branch, settled or deferred by a later call, or parked on a timer for one last check another seat already owns.
 Fold them upward by default (don't ask permission) rather than letting review cards pile up or idle workers linger.
-Before running `shuttle close <child> --tempered=true`, glance at the child's outcome, Status, and unread inbox (`shuttle inbox ls <child>`) and check any load-bearing claim against the repo or files, then lift whatever is still live into the parent: outreach or external calls the human still owes into a dedicated human-owed list (never turned into an agent task), decisions and guardrails into the parent or mid-tree hub, open questions into the live tracker, and leftover mechanical steps to the standing seat that owns them (cancelling obsolete timers).
+Before running `shuttle close <child> --temper`, glance at the child's outcome, Status, and unread inbox (`shuttle inbox ls <child>`) and check any load-bearing claim against the repo or files, then lift whatever is still live into the parent: outreach or external calls the human still owes into a dedicated human-owed list (never turned into an agent task), decisions and guardrails into the parent or mid-tree hub, open questions into the live tracker, and leftover mechanical steps to the standing seat that owns them (cancelling obsolete timers).
 Keep a card in Awaiting review only when it holds an unreviewed finding, a genuine judgment call, or a visual artifact the human hasn't seen yet.
 
 Answering in the orchestrator's conversation lets it carry the decision to the relevant thread with `shuttle message <thread> "<decision>"` and keep the whole effort coherent.
@@ -71,7 +71,7 @@ The orchestrator decides whether to pass a result further up; results never wake
 Use `shuttle close <thread> --quiet` for wrap-ups that need no wake.
 Thread messages arrive as `thread <id> <verb>: <outcome or question>`; `unblocked` arrives when the fiber a resting thread waits for (`shuttle rest --until <fiber>`) closes.
 In `shuttle threads`, *Armed* means no worker is running yet; *Armed · host unreachable* means the host is out of this daemon's sight, so the thread may be running there; *N waiting for its next worker* counts results queued until the thread is armed.
-`shuttle thread <parent> "<ask>" --take` moves your live session into a new thread and sends a fresh worker to the source; `shuttle migrate <orchestrator>` carries a thread's session up to its orchestrator; after a `migrate`, name the fiber explicitly if `close`, `handoff` or `rest` can't find it.
+`shuttle thread <parent> "<ask>" --take` moves your live session into a new thread and sends a fresh worker to the source; `shuttle take <orchestrator>` carries a thread's session up to its orchestrator; after a `take`, name the fiber explicitly if `close`, `handoff` or `rest` can't find it.
 
 A worker idle with nothing of its own running shows as the human's turn; one waiting on its background jobs or subagents stays Working.
 
@@ -111,47 +111,31 @@ A tick creates no review card or board event by itself; the worker can still wri
 Every harness Shuttle runs supports pulses.
 
 ```bash
-shuttle install <fiber> [--disabled]   # add a oneshot block, armed (or a draft)
-shuttle repeat  <fiber> --schedule "0 9 * * 1-5" --tz Europe/Paris   # standing
-shuttle reshape <fiber> [kind]         # change kind or schedule in place
-shuttle set-agent <fiber> <agent-id>   # change the agent (--effort, --chrome)
-shuttle pause   <fiber>                # back to draft, schedule kept; kills a live worker unless --no-kill
-shuttle rest    <fiber>                # into Resting without review; pauses a standing schedule; stops a live worker
-shuttle resume  <fiber>                # arm; a standing constitution resumes its schedule from the next tick
-shuttle close   <fiber> [--tempered=true|false]   # standing: true tempers the current run, false retires
-shuttle reopen  <fiber> [--as-draft]   # reopen for active work, or as an unarmed draft
-shuttle uninstall <fiber>              # remove the block (see below)
+shuttle arm <fiber> --project-dir <dir>          # add a oneshot block, armed (--draft: in Drafts)
+shuttle arm <fiber> --schedule "0 9 * * 1-5" --tz Europe/Paris --project-dir <dir>   # standing
+shuttle arm <fiber>                              # from any state: a draft or resting card arms, a closed one reopens,
+                                                 # a standing one resumes its schedule from the next tick
+shuttle set <fiber>                              # every settable field and its value
+shuttle set <fiber> agent=<id> effort=high       # kind=, schedule=, tz=, role=, seat=, channel=, outcome=, host=, project_dir=
+shuttle pause <fiber>                            # back to draft, schedule kept; kills a live worker unless --no-kill
+shuttle rest <fiber>                             # into Resting without review; pauses a standing schedule; stops a live worker
+shuttle close <fiber> [--temper|--discard]       # standing: --temper ends the current run, --discard retires it
+shuttle uninstall <fiber>                        # remove the block (see below)
 
-shuttle status [<fiber>] [--all]       # the block and whether it will dispatch; --all adds remotes
-shuttle ps                             # live workers
-shuttle snapshot                       # the daemon's state
+shuttle status [<fiber>] [--all]                 # the block, its tapestry and whether it will dispatch; --all adds remotes
+shuttle status --workers                         # live workers
+shuttle daemon snapshot                          # the daemon's state
 ```
 
-The daemon acts on each change at its next poll. Lifecycle verbs, from `reshape` to `uninstall`, work from any host in the fleet: for a fiber another host owns, they go through the owner's daemon, as the board does. `resume` keeps the outcome, so a standing constitution's last digest stays the card's headline until the next run writes its own.
+The daemon acts on each change at its next poll. `arm`, `set`, `pause`, `rest`, `close` and `uninstall` work from any host in the fleet: for a fiber another host owns, they go through the owner's daemon, as the board does. Arming keeps the outcome, so a standing constitution's last digest stays the card's headline until the next run writes its own.
 
-## Claiming a fiber into your session
+## Taking a fiber into your session
 
-An interactive session becomes a fiber's worker through `POST /api/v1/claim`, and the daemon then treats it exactly as one it launched: it watches its liveness, shows it In flight, and expects the same two exits. Captures use this to adopt the fiber they just wrote, and a human uses it to drive any fiber from a session shuttle didn't start — a draft to begin now, an Awaiting review card to reopen, a running worker gone cold.
+`shuttle take <fiber> [title]` makes the conversation you are in the fiber's worker, and the daemon then treats it exactly as one it launched: it watches its liveness, shows it In flight, and expects the same exits. Captures use it to take the fiber they just wrote, and a human uses it to drive any fiber from a session Shuttle didn't start — a draft to begin now, an Awaiting review card to reopen, a running worker gone cold. A missing fiber is created; one without a block gets one on this host (`--project-dir`, `--agent`, `--role`). It arms the fiber only after the daemon confirms the claim, so no second worker launches. From a session already working a fiber, `take` moves you to the new one and starts a fresh worker on the one you left (`--rest` or `--draft` instead).
 
-The examples use `http://localhost:4000`. On a shared host the daemon listens on a unix socket (`shuttle host` prints it); pass it to curl and keep the `localhost` host: `curl --unix-socket <path> http://localhost/api/v1/claim ...`.
+A fiber with a live or armed worker is paused first (`shuttle pause <fiber>`), and a closed one reopened as a draft (`shuttle arm <fiber> --draft`); `take` names the step when it refuses. Pausing a live worker loses whatever sat in its input box, so `tmux capture-pane` anything visible first.
 
-```bash
-# 1. only if a worker is live: stop it and park the fiber
-shuttle pause <fiber>
-
-# 2. claim, from inside the tmux session that becomes the worker
-#    (the claim renames it to the worker name <leaf>-<uid>-shuttle)
-curl -s -X POST http://localhost:4000/api/v1/claim -H 'Content-Type: application/json' \
-  -d '{"fiber_id": "<fiber>", "tmux_session": "'"$(tmux display-message -p '#S')"'",
-       "session_uuid": "<your transcript uuid>", "agent": "<registry id>"}'
-
-# 3. arm, only after the claim succeeds
-shuttle resume <fiber>
-```
-
-Keep that order: arming before the claim lets the poller launch a duplicate worker while the daemon can't yet see you. `session_uuid` is optional but enables resume and transcript lineage. The claim is idempotent, so retry a lost response with the same body. Its errors say what to do first: `already_running` (pause the live worker), `closed` (`shuttle reopen`), `not_installed` (`shuttle install`), `session_not_found` (the tmux name didn't resolve). Stopping a live worker loses whatever sat in its input box, so `tmux capture-pane` anything visible first.
-
-From the claim on, you are the worker, and the skill's loop and exits apply.
+From the take on, you are the worker, and the skill's loop and exits apply.
 
 ## Arriving
 
@@ -190,7 +174,7 @@ Native wake respects Claude's approval policy. Codex sessions are woken through 
 
 ## Past conversations
 
-`shuttle find "<phrase>"` searches fibers and transcripts together through the active search backend (configured in `~/.config/shuttle/search.json`; defaults to this host's local index). Every search prints a `scope:` line showing whether it covered only this host (`scope: local`) or a fleet-wide index (`scope: fleet via <backend>`, naming each host and how fresh it is). `shuttle transcript search "<phrase>"` searches transcripts alone (`--host`, `--project`, `--fiber`, `--since 30d`, `--harness`, `--backend`, `--json`; `--per-message` for individual messages); `shuttle show <session>[/<agent>][@<host>][:<line>]` reads a session around a line or outlines the human's turns; `shuttle transcript <session-id>` resolves the raw transcript file; `shuttle transcript scope` shows backend coverage; `shuttle transcript push` pushes incremental deltas to a configured central store. Your own session is excluded unless you pass `--include-self`. `shuttle sessions --since <time> [--host <host>]` lists every session on a host with activity since then, ended ones included, with the fibers each worked on.
+`shuttle find "<phrase>"` searches fibers and transcripts together through the active search backend (configured in `~/.config/shuttle/search.json`; defaults to this host's local index). Every search prints a `scope:` line showing whether it covered only this host (`scope: local`) or a fleet-wide index (`scope: fleet via <backend>`, naming each host and how fresh it is). `--transcripts` or `--fibers` searches one side alone; the session filters are `--host`, `--project`, `--fiber`, `--session`, `--since 30d`, `--harness`, `--backend`, and `--per-message` returns individual messages; `shuttle show <session>[/<agent>][@<host>][:<line>]` reads a session around a line or outlines the human's turns; `shuttle transcript <session-id>` resolves the raw transcript file; `shuttle transcript scope` shows backend coverage; `shuttle transcript push` pushes incremental deltas to a configured central store. Your own session is excluded unless you pass `--include-self`. `shuttle sessions --since <time> [--host <host>]` lists every session on a host with activity since then, ended ones included, with the fibers each worked on.
 
 ## Remote hosts
 
@@ -201,11 +185,11 @@ Verify reach in both directions when workers need to talk back; one configured r
 A userspace Tailscale host uses the private LocalAPI dialing path; do not introduce an unauthenticated outbound proxy on a shared machine.
 See [setup.md](setup.md) and the public [remote setup guide](https://cailmdaley.github.io/felt/shuttle/remotes/) for the supported recipes.
 
-**Judge reach through the daemon, never with a shell probe.** On a userspace-Tailscale host, `curl`, `ssh` and `/dev/tcp` from a worker's shell do not route into the tailnet at all, while the daemon dials through the LocalAPI socket; `tailscale ping` answers either way. So a failed probe says nothing about the remote. Ask the local daemon: `curl -s http://127.0.0.1:4000/api/v1/fleet` lists each remote with `health.polled`, `health.stale`, `health.last_error` and its `build`, and `GET /api/v1/peers` lists live sessions on every host. A remote the daemon polls healthy is reachable for every Shuttle verb (`reopen`, `message`, origin-routed reads), whatever the shell says. A worker reaches a remote machine's shell only through those verbs: message a session there, or start one with `reopen`.
+**Judge reach through the daemon, never with a shell probe.** On a userspace-Tailscale host, `curl`, `ssh` and `/dev/tcp` from a worker's shell do not route into the tailnet at all, while the daemon dials through the LocalAPI socket; `tailscale ping` answers either way. So a failed probe says nothing about the remote. Ask the local daemon: `curl -s http://127.0.0.1:4000/api/v1/fleet` lists each remote with `health.polled`, `health.stale`, `health.last_error` and its `build`, and `GET /api/v1/peers` lists live sessions on every host. A remote the daemon polls healthy is reachable for every Shuttle verb (`arm`, `dispatch`, `message`, origin-routed reads), whatever the shell says. A worker reaches a remote machine's shell only through those verbs: message a session there, or start one with `dispatch`.
 
-**Remote work reaches its owner through the daemon.** Armed `thread`, `install` and `repeat` writes go to the owner's existing create and lifecycle routes, independent of Git archive state. A remote `resume` or `dispatch` carries the caller's document; the owner's copy stands when it already holds the constitution, and `--carry` overrides. An unreachable owner fails without a local half-copy; `--disabled` keeps a local draft. A missing fiber returns not-found naming its host and identifier. Run `felt sync` explicitly for archive synchronization; no daemon path runs Git or `felt sync`.
+**Remote work reaches its owner through the daemon.** Armed `thread` and `arm` writes go to the owner's create and lifecycle routes, independent of Git archive state. A remote `arm` or `dispatch` carries the caller's document; the owner's copy stands when it already holds the constitution, and `--carry` overrides. An unreachable owner fails without a local half-copy; `--draft` keeps a local draft. A missing fiber returns not-found naming its host and identifier. Run `felt sync` explicitly for archive synchronization; no daemon path runs Git or `felt sync`.
 
-From a hub, `shuttle reopen <fiber> --message "<directive>"` starts a worker on the fiber's own host, with the directive as its From User; the other lifecycle verbs reach remote fibers the same way.
+From a hub, `shuttle dispatch <fiber> --message "<directive>"` starts a worker on the fiber's own host, with the directive as its From User (`--force` arms a closed or resting one first); the other lifecycle verbs reach remote fibers the same way.
 
 Cards from a remote host reach the hub's board over this transport, not through git.
 

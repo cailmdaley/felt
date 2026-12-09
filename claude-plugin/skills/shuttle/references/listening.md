@@ -13,16 +13,16 @@ A following batch for a card without a live worker is dropped unless it ends wit
 Pinned listening sends every batch to its card, starting a cold worker if needed.
 Ending a batch with `send` delivers it promptly; names do not trigger delivery.
 
-Each batch arrives as ordinary input: speaker-labelled paragraphs, nothing more. To read around a batch, `shuttle transcript --since HH:MM:SS` (add `--recorder HOST` when the recording is on another host).
+Each batch arrives as ordinary input: speaker-labelled paragraphs, nothing more. To read around a batch, `shuttle listen --since HH:MM:SS` (add `--recorder HOST` when the recording is on another host).
 The recognizer can mangle names and jargon; `me` is a voiceprint match, and other labels can include the user or people in the room.
 Use the conversation to judge who is addressing whom, including colleagues; don't filter requests by speaker label.
 
 Read around a batch, including speech that wasn't delivered, in the day transcript:
 
 ```bash
-shuttle transcript --since 10:30:00
-shuttle transcript --date 2026-11-07 --fiber project/card --recorder <host>
-shuttle transcript --json
+shuttle listen --since 10:30:00
+shuttle listen --date 2026-11-07 --fiber project/card --recorder <host>
+shuttle listen --json
 ```
 
 Times and dates are recorder-local; `--since` is inclusive.
@@ -41,7 +41,7 @@ When they say it is over, run `shuttle meeting end`, which stops the computer's 
 The meeting also ends when Listen stops, when the user follows again, or after twenty minutes with nothing heard.
 For a new topic, the user captures a card first; for an existing card, stay its worker and take notes there or in a child meeting fiber, as fits the work.
 Read the `roles/scribe` charter if one exists.
-Shuttle delivers batches automatically; use `shuttle transcript` to read around them and recover gaps.
+Shuttle delivers batches automatically; use `shuttle listen` to read around them and recover gaps.
 Consolidate when the user asks or the conversation ends.
 
 Keep running notes of topics, explicit decisions, action items, open questions, and their source times and speaker labels.

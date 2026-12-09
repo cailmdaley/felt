@@ -18,7 +18,7 @@ import (
 )
 
 // The lifecycle write verbs — pause/resume/reopen/close/set-outcome/accept/
-// set-model/set-agent/reshape/uninstall. A fiber's lifecycle state remains
+// set-agent/reshape/uninstall. A fiber's lifecycle state remains
 // felt-native: status (the sole dispatch gate) is f.Status, the human verdict is
 // the top-level `tempered` ExtraField, and closed-at is f.ClosedAt. Config verbs
 // update only the configuration fields in the shuttle: block, preserving its
@@ -1715,7 +1715,7 @@ type agentAxes struct {
 // write validates the composition against the registry and sets it on f's
 // shuttle: block — surgically, so the daemon-owned runtime keys survive: a
 // cleared agent or effort drops its key, chrome is a real bool or absent.
-// set-model and set-agent both write through here, so neither can leave a
+// set-agent writes through here, so it cannot leave a
 // block naming a combination its agent cannot run.
 func (a agentAxes) write(f *felt.Felt, reg *shuttle.AgentRegistry) error {
 	name := a.agent
@@ -1759,14 +1759,14 @@ func axisValue(s string) any {
 // reshape is the surgical setter for `kind`. The create verbs rebuild the
 // whole block (re-resolving project_dir and host) and refuse a closed fiber,
 // so they cannot re-shape a constitution in Awaiting review; here kind (and,
-// for a standing constitution, the schedule) is set exactly the way set-model sets agent:
+// for a standing constitution, the schedule) is set exactly the way set-agent sets agent:
 // shuttle.SetField on the live node, so the daemon-owned runtime: keys ride
 // through and nothing else on the block or the fiber is disturbed.
 //
 // Like every other config verb, it NEVER touches felt status / closed_at /
 // tempered / outcome: a constitution sitting in Awaiting review is reshaped in place and
 // stays exactly there. Also like every other config verb, there is no
-// live/dispatched guard — set-model on a running worker has always been legal,
+// live/dispatched guard — set-agent on a running worker has always been legal,
 // and reshape deliberately matches that.
 func (a *app) reshapeCmd() *cobra.Command {
 	var reshapeSchedule string

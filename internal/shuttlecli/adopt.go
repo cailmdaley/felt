@@ -218,10 +218,10 @@ func (a *app) runSessionAdopt(cmd *cobra.Command, args []string, opts adoptSessi
 				return fmt.Errorf("fiber %s is owned by host %q; this host is %q", f.ID, existingBlock.Host, ownHost)
 			}
 			if f.Status == felt.StatusActive {
-				return fmt.Errorf("fiber %s is already active; cannot adopt an active constitution", f.ID)
+				return fmt.Errorf("fiber %s is armed; `shuttle pause %s` parks it (stopping any live worker) before you take it", f.ID, f.ID)
 			}
 			if f.Status == felt.StatusClosed {
-				return fmt.Errorf("fiber %s is closed; reopen it before adopting", f.ID)
+				return fmt.Errorf("fiber %s is closed; `shuttle arm %s --draft` reopens it as a draft to take", f.ID, f.ID)
 			}
 			if existingBlock.ProjectDir == "" && projectDir != "" {
 				if err := shuttle.SetField(f, "project_dir", projectDir); err != nil {

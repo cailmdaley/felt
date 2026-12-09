@@ -81,7 +81,7 @@ belong in a fork or a `Shuttle.WorkSource` adapter once that abstraction lands.
 ## Opening issues
 
 - **Bugs:** include steps to reproduce. For a Shuttle/daemon bug, also include
-  the output of `shuttle snapshot`; a bug isolated to the felt CLI doesn't need it.
+  the output of `shuttle daemon snapshot`; a bug isolated to the felt CLI doesn't need it.
 - **Features:** describe the problem, not just the solution. A concrete
   use-case helps.
 

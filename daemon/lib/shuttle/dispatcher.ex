@@ -671,53 +671,40 @@ defmodule Shuttle.Dispatcher do
   end
 
   defp render_capture_entrypoint(yap, opts) do
-    claim = %{
-      fiber_id: "<fiber id>",
-      agent: Keyword.get(opts, :agent_id, ""),
-      tmux_session: Keyword.fetch!(opts, :session)
-    }
+    q = &Shuttle.Agents.shell_escape/1
 
-    claim =
-      Enum.reduce([:session_uuid], claim, fn key, acc ->
-        case Keyword.get(opts, key) do
-          value when is_binary(value) and value != "" -> Map.put(acc, key, value)
-          _ -> acc
-        end
-      end)
+    take =
+      [
+        "shuttle take <fiber id>",
+        "--project-dir " <> q.(Keyword.fetch!(opts, :project_dir)),
+        "--tmux-session " <> q.(Keyword.fetch!(opts, :session))
+      ] ++
+        present(opts, :agent_id, &("--agent " <> q.(&1))) ++
+        present(opts, :session_uuid, &("--session-uuid " <> q.(&1)))
 
-    install = %{
-      kind: "oneshot",
-      agent: Keyword.get(opts, :agent_id, ""),
-      project_dir: Keyword.fetch!(opts, :project_dir)
-    }
+    set =
+      present(opts, :effort, &("effort=" <> q.(&1))) ++
+        present(opts, :chrome, fn _ -> "chrome=true" end)
 
-    install =
-      Enum.reduce([:host, :effort, :chrome], install, fn key, acc ->
-        case Keyword.get(opts, key) do
-          value when value in [nil, "", false] -> acc
-          value -> Map.put(acc, key, value)
-        end
-      end)
+    lines =
+      [
+        "You are a Shuttle capture worker. Activate the felt and shuttle skills and read shuttle references/capture.md.",
+        "Felt store: #{Keyword.fetch!(opts, :felt_store)}",
+        "Project dir: #{Keyword.fetch!(opts, :project_dir)}",
+        "Headless: #{Keyword.get(opts, :headless, false)}",
+        "Take: " <> Enum.join(take, " ")
+      ] ++ if(set == [], do: [], else: ["Then: shuttle set <fiber id> " <> Enum.join(set, " ")])
 
-    header = """
-    You are a Shuttle capture worker. Activate the felt and shuttle skills and read shuttle references/capture.md.
-    Felt store: #{Keyword.fetch!(opts, :felt_store)}
-    Project dir: #{Keyword.fetch!(opts, :project_dir)}
-    Headless: #{Keyword.get(opts, :headless, false)}
-    Install: #{Jason.encode!(install)}
-    Claim endpoint: #{claim_endpoint(Keyword.get(opts, :listen, Shuttle.listen()))}
-    Claim: #{Jason.encode!(claim)}
-    """
-
-    append_user_message(String.trim_trailing(header), user_message: yap)
+    append_user_message(Enum.join(lines, "\n"), user_message: yap)
   end
 
-  # Where the capture worker POSTs its claim. On a unix listener the worker has
-  # no TCP port to hit, so the line carries the socket form curl understands.
-  defp claim_endpoint("unix://" <> path),
-    do: "http://localhost/api/v1/claim via `curl --unix-socket '#{path}'`"
-
-  defp claim_endpoint("tcp://" <> authority), do: "http://#{authority}/api/v1/claim"
+  # The option's flag words when it carries a value, else none.
+  defp present(opts, key, render) do
+    case Keyword.get(opts, key) do
+      value when value in [nil, "", false] -> []
+      value -> [render.(value)]
+    end
+  end
 
   # `capture-<hex>` — distinguishable, collision-free enough, and crucially
   # not `-shuttle`-suffixed (see `capture/2`).

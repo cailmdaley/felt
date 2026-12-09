@@ -2058,51 +2058,32 @@ defmodule Shuttle.DispatcherTest do
 
   # ── Capture (spawn-without-constitution) ──
 
-  test "render_capture_prompt carries the yap, store, claim data, and skill reference" do
+  test "render_capture_prompt carries the yap, store, the take command, and skill reference" do
     prompt =
       Dispatcher.render_capture_prompt("make the board sing\nwith two lines",
         session: "capture-ab12cd34",
         felt_store: "/Users/x/loom",
-        listen: "tcp://127.0.0.1:4123",
         session_uuid: "uuid-cap-1",
         agent_id: "claude-opus",
         project_dir: "/Users/x/projects/portolan",
         host: "test-host"
       )
 
-    # The yap, verbatim, in the From User block.
     assert prompt =~ "make the board sing\nwith two lines"
     assert prompt =~ "From User"
-    # Launch metadata and anchors.
     assert prompt =~ "Felt store: /Users/x/loom"
     assert prompt =~ "Project dir: /Users/x/projects/portolan"
-    assert prompt =~ ~s("kind":"oneshot")
-    assert prompt =~ ~s("agent":"claude-opus")
-    assert prompt =~ ~s("host":"test-host")
-    # The claim callback, with this session's identity baked in.
-    assert prompt =~ "Claim endpoint: http://127.0.0.1:4123/api/v1/claim"
-    # On a unix listener the worker has no port; the line carries the socket form.
-    unix_prompt =
-      Dispatcher.render_capture_prompt("yap",
-        session: "capture-ab12cd34",
-        felt_store: "/Users/x/loom",
-        listen: "unix:///srv/shuttle/sock/daemon.sock",
-        agent_id: "claude-opus",
-        project_dir: "/Users/x/projects/portolan",
-        host: "test-host"
-      )
 
-    assert unix_prompt =~
-             "Claim endpoint: http://localhost/api/v1/claim via `curl --unix-socket '/srv/shuttle/sock/daemon.sock'`"
+    assert prompt =~
+             "Take: shuttle take <fiber id> --project-dir '/Users/x/projects/portolan' " <>
+               "--tmux-session 'capture-ab12cd34' --agent 'claude-opus' --session-uuid 'uuid-cap-1'"
 
-    assert prompt =~ ~s("tmux_session":"capture-ab12cd34")
-    assert prompt =~ ~s("session_uuid":"uuid-cap-1")
-    refute prompt =~ ~s("meeting")
-    # Capture behavior is defined once in its reference.
+    refute prompt =~ "Then:"
+    refute prompt =~ "api/v1/claim"
     assert prompt =~ "references/capture.md"
   end
 
-  test "capture identity and install metadata name the worker terminal" do
+  test "capture carries requested axes as a set after the take, quoted for the shell" do
     message = "preserve\nindent and quotes"
 
     prompt =
@@ -2110,33 +2091,15 @@ defmodule Shuttle.DispatcherTest do
         session: "capture-one",
         session_uuid: "exact-thread",
         felt_store: "/tmp/store",
-        project_dir: "/tmp/project",
+        project_dir: "/tmp/it's here",
         agent_id: "codex-sol",
-        host: "host-a",
         effort: "high",
-        listen: "tcp://127.0.0.1:4567"
+        chrome: true
       )
 
     assert String.ends_with?(prompt, "From User:\n" <> message)
-    [_, install_json] = Regex.run(~r/^Install: (.+)$/m, prompt)
-    [_, claim_json] = Regex.run(~r/^Claim: (.+)$/m, prompt)
-
-    assert Jason.decode!(install_json) == %{
-             "kind" => "oneshot",
-             "project_dir" => "/tmp/project",
-             "agent" => "codex-sol",
-             "host" => "host-a",
-             "effort" => "high"
-           }
-
-    assert Jason.decode!(claim_json) == %{
-             "fiber_id" => "<fiber id>",
-             "tmux_session" => "capture-one",
-             "session_uuid" => "exact-thread",
-             "agent" => "codex-sol"
-           }
-
-    refute prompt =~ "surface"
+    assert prompt =~ ~S(--project-dir '/tmp/it'\''s here')
+    assert prompt =~ "Then: shuttle set <fiber id> effort='high' chrome=true"
   end
 
   test "every dispatch preserves nonblank user instructions verbatim" do
@@ -2160,12 +2123,9 @@ defmodule Shuttle.DispatcherTest do
         project_dir: "/tmp/project"
       )
 
-    [_, install_json] = Regex.run(~r/^Install: (.+)$/m, prompt)
-    [_, claim_json] = Regex.run(~r/^Claim: (.+)$/m, prompt)
-    install = Jason.decode!(install_json)
-    claim = Jason.decode!(claim_json)
-    for key <- ["host", "chrome", "effort"], do: refute(Map.has_key?(install, key))
-    refute Map.has_key?(claim, "session_uuid")
+    assert prompt =~ "Take: shuttle take <fiber id> --project-dir '/tmp/project' --tmux-session 'capture-one'\n"
+    refute prompt =~ "--session-uuid"
+    refute prompt =~ "Then:"
   end
 
   test "a resolved record without harness facts still hands Claude its session id" do
@@ -2204,15 +2164,15 @@ defmodule Shuttle.DispatcherTest do
     assert Enum.at(args, Enum.find_index(args, &(&1 == "-c")) + 1) == "/tmp"
 
     # The run script (written to disk, handed to tmux) carries the yap and
-    # the claim call with this session's identity baked in.
+    # the take command with this session's identity baked in.
     script = File.read!(List.last(args))
     assert script =~ "an idea"
-    assert script =~ "/api/v1/claim"
+    assert script =~ "shuttle take <fiber id>"
     assert script =~ session
     assert script =~ uuid
   end
 
-  test "capture renders requested axes into the command and install metadata" do
+  test "capture renders requested axes into the command and the set after the take" do
     {:ok, %{session: _}} =
       Dispatcher.capture("an idea",
         runner: MockRunner,
@@ -2232,9 +2192,9 @@ defmodule Shuttle.DispatcherTest do
     # Axes rendered on the CLI invocation.
     assert script =~ "--effort 'xhigh'"
     assert script =~ "--chrome"
-    # Explicit axes survive into the new fiber install metadata.
-    assert script =~ ~s("effort":"xhigh")
-    assert script =~ ~s("chrome":true)
+    # Explicit axes survive into the fiber's block through the set.
+    assert script =~ "Then: shuttle set <fiber id> effort="
+    assert script =~ "chrome=true"
   end
 
   # A wedged shuttle (runner :timeout) is a server-side failure, never a

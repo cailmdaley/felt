@@ -10,8 +10,8 @@ Write one when the desired state is clear, or can be made clear, but the path is
 2. **Create the fiber** under the parent it belongs to: `felt add <root>/<branch>/<slug> "<name>" -t constitution`. The tag lets people browse constitutions (`felt ls -t constitution`); it never gates dispatch.
 3. **Write the spec** (below). The `ideating` skill carries the thinking: name what done *is* before designing how to get there, fence what stays untouched, and test whether the framing is right at all.
 4. **Refine it with the user.** Show the draft, revise it, and check it once more for goal, constraints and success criteria before launch. A live uncertainty can sit in an "Open questions" section until it's resolved; then fold the answer in and delete the section.
-5. **Install the block.** `shuttle install <fiber-id> --model <agent> --project-dir "$PWD"` writes and validates the `shuttle:` block and arms the fiber, an existing open draft included; add `--disabled` to leave it in Drafts. A hand-written block works too but skips validation, and without `status: active` it won't dispatch.
-6. **Give it a role.** `shuttle role <fiber-id> <role>`, choosing or creating the charter that fits ([roles.md](roles.md)). Without one, each worker has to rediscover the playbooks and the human gates.
+5. **Give it a block.** `shuttle arm <fiber-id> --draft --agent <agent> --project-dir "$PWD"` writes and validates the `shuttle:` block and leaves it in Drafts; without `--draft` it arms at once. A hand-written block works too but skips validation, and without `status: active` it won't dispatch.
+6. **Give it a role.** `shuttle set <fiber-id> role=<office>`, choosing or creating the charter that fits ([roles.md](roles.md)). Without one, each worker has to rediscover the playbooks and the human gates.
 
 Workers re-read the constitution at every dispatch, so keep refining it between sessions.
 
@@ -38,19 +38,19 @@ A constitution that shapes an artifact rather than code — documentation, a res
 
 ## Drafts or dispatch
 
-An `active` fiber dispatches on the next poll; `--disabled` (`status: open`) lands it in Drafts, and `shuttle resume` arms it later — keep `--project-dir` on the draft install, since arming refuses a block without one (`resume --project-dir` supplies it late). Default to drafts: most constitutions are stashed now and launched later. Dispatch straight away when the user plainly wants action — they are mid-iteration, name the agent in an action-shaped sentence, or say "launch", "go" or "dispatch now". When the signals are mixed, write the constitution first and then ask; that is the one thing worth confirming.
+An `active` fiber dispatches on the next poll; `--draft` (`status: open`) lands it in Drafts, and `shuttle arm` arms it later — keep `--project-dir` on the draft, since arming refuses a block without one (`arm --project-dir` supplies it late). Default to drafts: most constitutions are stashed now and launched later. Dispatch straight away when the user plainly wants action — they are mid-iteration, name the agent in an action-shaped sentence, or say "launch", "go" or "dispatch now". When the signals are mixed, write the constitution first and then ask; that is the one thing worth confirming.
 
-`install` only creates. On a fiber that already has a block it refuses and points you to `shuttle status` (inspect), `reshape` (kind or schedule), `set-agent` (agent and its settings), or `uninstall` (start over).
+On a fiber that already has a block, `arm` only changes its state; `shuttle set` changes its fields (`shuttle set <fiber>` lists them), and `uninstall` starts over.
 
 ## Threads
 
 A thread is a constitution under its orchestrator, with its own worker and transcript.
 Choose it for work that outlives a session or deserves a Desired State worth writing and an outcome worth tracking; use a subagent for the rest.
-Use `shuttle thread <parent> "<ask>" --disabled` to file it safely: the ask becomes its name and lede, and Desired State starts empty.
+Use `shuttle thread <parent> "<ask>" --draft` to file it safely: the ask becomes its name and lede, and Desired State starts empty.
 Rewrite the lede to say what the thread is for and how it serves the parent; fill `## Desired State` with the conditions the orchestrator will review, including scope and evidence.
-Then arm it with `shuttle resume <thread>`.
-Without `--disabled`, creation arms it immediately; don't leave a worker racing an unwritten contract.
-Draft threads are queued work: leave them disabled until their inputs or decisions are ready, then have the orchestrator arm the next useful one.
+Then arm it with `shuttle arm <thread>`.
+Without `--draft`, creation arms it immediately; don't leave a worker racing an unwritten contract.
+Draft threads are queued work: leave them in Drafts until their inputs or decisions are ready, then have the orchestrator arm the next useful one.
 Closing a sibling does not itself arm a draft.
 
 Host, project directory, role and agent inherit from the parent; runtime, schedule, seat and legacy surface do not.
@@ -58,11 +58,11 @@ A lead-only agent (`claude-fable`, `pi-fable`) is the exception: its threads sta
 Override the agent for the work rather than assuming the orchestrator's model fits every thread.
 Changing `--host` requires `--project-dir` even for a draft: the parent's path belongs to another machine.
 Armed remote work is created by its owning daemon, which validates paths on that host and writes its store directly; an unreachable owner fails without a local copy.
-Use `--disabled` for an offline local draft ([operating.md](operating.md#remote-hosts)).
+Use `--draft` for an offline local draft ([operating.md](operating.md#remote-hosts)).
 Host choice is within the orchestrator's authority, not a separate approval gate.
 
 Every thread has a role.
-Keep the parent's role unless it doesn't fit; assign a fitting office with `--role <role>` or `shuttle role <thread> <role>` when the thread needs different playbooks or continuing responsibility, and supply one before arming if the parent has none.
+Keep the parent's role unless it doesn't fit; assign a fitting office with `--role <role>` or `shuttle set <thread> role=<role>` when the thread needs different playbooks or continuing responsibility, and supply one before arming if the parent has none.
 A separate transcript alone doesn't call for a new charter.
 
 ## The human in the loop
@@ -83,4 +83,4 @@ A resume that falls back to a bare agent because no registry record resolves car
 Codex workers use the terminal harness and support the same per-worker environment configuration as other CLI agents.
 See the [registry configuration reference](https://cailmdaley.github.io/felt/shuttle/installation/#configuring-agents).
 
-Use the agent the user or constitution names; otherwise pick from `shuttle agents`, the registry on this machine (built-ins plus `~/.config/shuttle/agents.json`, read separately on each host). Check the listing before assuming an agent exists, and remember there is no `human` agent — write a human gate instead. Change it with `shuttle set-agent <fiber> <agent-id> [--effort E] [--chrome]`. Claude agents run with `--permission-mode auto`. For headless (`claude -p`) runs, add an alias to the registry, such as `{"id": "claude-opus-headless", "alias_of": "claude-opus", "axes": {"headless": true}}`; no built-in agent is headless.
+Use the agent the user or constitution names; otherwise pick from `shuttle agents`, the registry on this machine (built-ins plus `~/.config/shuttle/agents.json`, read separately on each host). Check the listing before assuming an agent exists, and remember there is no `human` agent — write a human gate instead. Change it with `shuttle set <fiber> agent=<agent-id> [effort=E] [chrome=true]`. Claude agents run with `--permission-mode auto`. For headless (`claude -p`) runs, add an alias to the registry, such as `{"id": "claude-opus-headless", "alias_of": "claude-opus", "axes": {"headless": true}}`; no built-in agent is headless.
