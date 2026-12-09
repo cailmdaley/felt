@@ -68,9 +68,9 @@ felt derives from a title, so a derived slug always conforms; deriving folds
 accented Latin letters to ASCII (`Café résumé` gives `cafe-resume`), in the
 CLI and on the board alike. Every verb that
 creates or changes a slug holds it to the convention and refuses any other,
-naming the conforming form: `felt add`, `felt rename`, `shuttle thread --slug`,
-and `shuttle role --new`. A slug with a dot, a space, an underscore, a capital
-or an accented letter is refused rather than normalized: links and
+naming the conforming form: `felt add`, `felt rename`, and `shuttle thread
+--slug`. A slug with a dot, a space, an underscore, a capital or an accented
+letter is refused rather than normalized: links and
 `inputs.from` carry a slug exactly as it is spelled.
 
 Only the segment being created or changed is checked. A store may hold fibers

@@ -617,7 +617,7 @@ here" rather than as a missing file.
 |---|---|---|
 | `POST /claim` | owner-routed | Register an already-live terminal session as a fiber's running worker |
 | `POST /migrate` | local owner | Move a live worker from one installed fiber to another on the same host, without ending its conversation — see [Worker migration](#worker-migration) |
-| `POST /rehome` | orchestrated | Move a constitution to another host for `shuttle set-host` and the board (`fiber`, `target_host`, optional `origin`, `project_dir`, `fiber_path`); takes over on `target_host` first and releases `origin` best-effort |
+| `POST /rehome` | orchestrated | Move a constitution to another host for `shuttle set <fiber> host=` and the board (`fiber`, `target_host`, optional `origin`, `project_dir`, `fiber_path`); takes over on `target_host` first and releases `origin` best-effort |
 | `POST /sessions/resume` | local | Resume a past session: a constitution's own session as its worker, leaving the card's lifecycle as it was, any other in a terminal of its own; answers the terminal to open |
 | `POST /sessions/input` | host-addressed | Paste `{session_uuid, text}` into the live terminal of a Codex session this host owns, from the session ledger; answers `{status: "submitted"}`, 404 when the session is not running or not owned, 503 when terminal state is unknown or the paste failed before typing (`terminal_input_failed`), 502 `terminal_input_ambiguous` when it failed after text may have reached the composer. A 4xx or 503 means nothing was typed |
 | `POST /sessions/receiver` | host-addressed | Resolve the live native Codex process for `{session_uuid}` and return `{session_uuid, pid, process_start}` from a kernel lifetime probe; 404 means absent or stale, 503 means process state is unknown |
@@ -625,7 +625,7 @@ here" rather than as a missing file.
 | `POST /thread-signals/current` | owner-routed | Check a queued thread lifecycle notice against its owner — see [below](#post-apiv1thread-signalscurrent) |
 | `POST /messages/files` | host-addressed | Deliver a message with receiver-local attachment copies to an exact session address |
 | `GET /state` | local | Full local state: running workers, blocked and `pending_launch` rows, standing constitutions, boot quarantine, contract check and `poll_health` |
-| `GET /terminals` | host-addressed | Live terminals Shuttle launched on the `origin` host, fiberless ones included: `{host, terminals}`, sorted; 503 when the terminal backend cannot list them. `shuttle ps --host` reads it |
+| `GET /terminals` | host-addressed | Live terminals Shuttle launched on the `origin` host, fiberless ones included: `{host, terminals}`, sorted; 503 when the terminal backend cannot list them. `shuttle status --workers --host` reads it |
 | `GET /fibers` | local | Every fiber this daemon's stores expose |
 | `GET /threads/*id` | local, over cached owner feeds | A constitution's threads to every depth, for `shuttle threads` |
 | `POST /project-dir/resolve` | host-addressed | Validate `{path, origin?}` on the named host with `shuttle resolve-dir`; return `{path}` with the expanded absolute directory, or 422 for an invalid directory. Does not create or arm a fiber |
@@ -646,7 +646,7 @@ here" rather than as a missing file.
 The six [ledger feeds](#ledger-feeds) below are fleet routes too.
 
 For Rex terminal claims, `tmux_session` and `tmux_pane` carry the native `session:` and `block:` references respectively.
-`harness_pid`, which `shuttle claim` sends when a harness runs it, names the claiming process: its exit ends the worker, and the daemon then gives the terminal back to the human under its own name (tmux) or the fiber's leaf as its Rex label, rather than closing it.
+`harness_pid`, which `shuttle take` sends when a harness runs it, names the claiming process: its exit ends the worker, and the daemon then gives the terminal back to the human under its own name (tmux) or the fiber's leaf as its Rex label, rather than closing it.
 
 `GET /api/v1/state` serves the Poller's latest published snapshot without waiting
 for its mailbox. It returns a generation ETag; a matching `If-None-Match`
@@ -894,7 +894,7 @@ Names have no routing or delivery meaning.
 The owner decides resume versus first launch from its current document.
 Speaker-labelled paragraphs merge adjacent utterances by the same speaker, without a header, and omit a final `send`.
 A bare `send` delivers nothing.
-Each delivered batch ends with `— shuttle transcript --since HH:MM:SS`, using its first spoken time on the recorder, followed by ` --recorder HOST` when the target's origin is another host.
+A delivered batch is the speaker-labelled text alone; `shuttle listen --since HH:MM:SS`, with `--recorder HOST` when the recording is on another host, reads around it.
 The `/voice/transcript` endpoint reads the corresponding day rows.
 Live workers take terminal input through `/deliver` with `live_input: true`; cold workers receive the same text as their launch directive.
 Batches stay ordered per destination; different destinations proceed independently.
@@ -955,7 +955,7 @@ A request no host can speak answers 400.
 | `GET /speak/voices` | speaker-routed | `{voices: [{name, kind, role}]}`: the voice bank and pocket-tts built-ins, each with the role claiming it |
 | `POST /speak` | speaker-routed | Queue `{fiber_id, text, voice?}`, set `{muted}`, or drive the inbox with `{inbox: "play"\|"next"\|"stop"}` |
 
-`shuttle say` (including `--held`, `--play`, `--next`, `--stop`) and `shuttle voices` drive the spoken outbox (`Shuttle.Speaker`).
+`shuttle say` (including `--held`, `--play`, `--next`, `--stop` and `--voices`) drives the spoken outbox (`Shuttle.Speaker`).
 A request goes to the host that can speak: `recorder=<host>` addresses one, else the receiving daemon answers when it has `afplay`, else the first remote that reports `available`; 400 when none can.
 Every response names that host as `recorder`.
 Lines render with pocket-tts in the voice of their fiber's role (the charter's `voice:`, default `dylan_thomas`) and play one at a time in arrival order.
@@ -1000,4 +1000,4 @@ Timestamps use UTC ISO 8601.
 A dead pane's own death timestamp measures lifetime even when the daemon adopts it later.
 A missing session without that timestamp counts as a short failure.
 Uncertain tmux or process observations hold instead of authorizing a launch.
-`shuttle remote-control [--json]` reads this endpoint using the local daemon transport.
+`shuttle daemon remote-control [--json]` reads this endpoint using the local daemon transport.

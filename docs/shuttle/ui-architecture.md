@@ -18,14 +18,14 @@ Everything Shuttle does with work can be done from a terminal:
 
 | To | Run |
 |---|---|
-| Launch, steer and stop work | `shuttle install`, `resume`, `message`, `attach`, `pause`, `close` |
+| Launch, steer and stop work | `shuttle arm`, `set`, `message`, `attach`, `pause`, `close` |
 | Kill a live worker without recording a verdict | `shuttle kill <fiber>` |
 | Turn a sentence into a constitution | `shuttle capture "<prompt>" --project-dir <dir>` |
 | Run a tree of threads | `shuttle thread <parent> "<ask>"`, `shuttle threads <parent>` |
 | Follow a family of threads | `shuttle board <fiber>`, `shuttle post --fiber <fiber> "<text>"` |
-| Read a report page | `shuttle tapestry <fiber>` with `--path`, `--url`, `--open` or `--json` |
-| List the files a fiber's workers sent | `shuttle sent-files ls <fiber>` |
-| Let your own sessions become threads | `shuttle host ambient on`, then `shuttle adopt` from the session |
+| Find a report page | `shuttle status <fiber>`, whose `tapestry:` line gives its path |
+| List the files a fiber's workers sent | `shuttle board <fiber> --files` |
+| Let your own sessions become threads | `shuttle host ambient on`, then `shuttle take` from the session |
 
 The [CLI reference](../reference/cli.md) has the rest.
 

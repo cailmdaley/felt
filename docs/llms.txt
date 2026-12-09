@@ -3,7 +3,7 @@
 > felt keeps project notes, decisions, and tasks as Markdown files in Git. Shuttle, an optional layer on top, runs coding agents against those notes on one machine or across a fleet.
 
 - **felt** is a Git-backed wiki and memory store: each note is a **fiber** under `.felt/`, managed with `felt init`, `add`, `show`, `edit`, `ls`, `find`, `tree`, `nest`, and `sync`. Works standalone with no background service.
-- **Shuttle** turns fibers carrying a `shuttle:` block (**constitutions**) into live coding-agent sessions (**workers**) launched by a per-host **daemon**. Constitutions nest into parent/child **threads**, communicate via `shuttle message`/`post`/`board`, share files and `tapestry.html` summary pages, and support **ambient mode** (`shuttle host ambient on`) so ordinary sessions can adopt themselves with `shuttle adopt`.
+- **Shuttle** turns fibers carrying a `shuttle:` block (**constitutions**) into live coding-agent sessions (**workers**) launched by a per-host **daemon**. Constitutions nest into parent/child **threads**, communicate via `shuttle message`/`post`/`board`, share files and `tapestry.html` summary pages, and support **ambient mode** (`shuttle host ambient on`) so ordinary sessions can take themselves into a fiber with `shuttle take`.
 - **Three UI layers**: Layer 1 is the `shuttle` CLI and Core HTTP API (`/api/v1/contract`); Layer 2 is the unstyled UI primitives SDK served at `/sdk/shuttle-sdk.js`; Layer 3 is the default board (Desk and Channels) and user-authored pages under `~/.config/shuttle/ui/<name>/`.
 
 ## Agent playbooks

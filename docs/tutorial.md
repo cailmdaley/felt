@@ -75,8 +75,8 @@ Read `shuttle agents --json` (it carries `cost_class`) and choose the first of t
 9. otherwise, any agent with `cost_class: economy`, or whichever fast, small model the registry holds
 
 Never spend a flagship or lead model (`claude-fable`, `claude-opus`, `agy-neon`) on a demo unless the user explicitly asks.
-Omitting the agent does *not* mean cheap: the registry default is a large model. So always pass it: `-m "$CHEAP"` to `shuttle install`, `--agent "$CHEAP"` to `shuttle thread`, `adopt` and `capture`.
-Lower its effort too, before launching, with `shuttle -C "$SANDBOX" set-agent <fiber> --effort low`, where the agent has effort levels. The luna agents default to `max`.
+Omitting the agent does *not* mean cheap: the registry default is a large model. So always pass it: `--agent "$CHEAP"` to `shuttle arm`, `thread`, `take` and `capture`.
+Lower its effort too, before launching, with `shuttle -C "$SANDBOX" set <fiber> effort=low`, where the agent has effort levels. The luna agents default to `max`.
 Tell the user which model you chose and why. Keep the demo prompts tiny.
 Demo launches use your agent subscription or API account.
 
@@ -158,7 +158,7 @@ Commit with `git add .felt && git commit -m "Plan the workshop"`. `felt sync` me
 
 ## Module 2: Ambient mode, where every session is a thread
 
-With ambient mode on, each new Claude Code, Codex or Antigravity session is told how to adopt itself into a fiber once the conversation becomes substantive work. Quick questions stay untracked.
+With ambient mode on, each new Claude Code, Codex or Antigravity session is told how to take itself into a fiber once the conversation becomes substantive work. Quick questions stay untracked.
 
 See the current state:
 
@@ -170,26 +170,26 @@ shuttle host --json
 **[asks first]** Turn it on, remembering what it was: `shuttle host ambient on`.
 That writes `"ambient": true` into `~/.config/shuttle/host.json`. `$SHUTTLE_AMBIENT` (`1` or `0`) overrides the file for one environment. Undo with `shuttle host ambient off`, if that is how you found it.
 
-Have the user open a new agent session in the sandbox, in a second terminal. Its start-of-session context holds a `[Shuttle ambient mode]` note with a complete `shuttle adopt` command. The note appears only when the daemon is reachable and the session isn't already a Shuttle worker. Your own session began before you turned it on, so it has no such note.
+Have the user open a new agent session in the sandbox, in a second terminal. Its start-of-session context holds a `[Shuttle ambient mode]` note with a complete `shuttle take` command. The note appears only when the daemon is reachable and the session isn't already a Shuttle worker. Your own session began before you turned it on, so it has no such note.
 
-**[asks first]** Adopt a session into the sandbox. This needs tmux or Rex. The simplest is for the user to ask that second session: "adopt yourself into `tutorial/session` in this store". To adopt your own session, run:
+**[asks first]** Take a session into the sandbox. This needs tmux or Rex. The simplest is for the user to ask that second session: "take yourself into `tutorial/session` in this store". To take your own session, run:
 
 ```sh
-shuttle -C "$SANDBOX" adopt tutorial/session "Learn felt and Shuttle" \
+shuttle -C "$SANDBOX" take tutorial/session "Learn felt and Shuttle" \
   --project-dir "$SANDBOX" --agent "$CHEAP_SAME_PROGRAM"
 felt -C "$SANDBOX" show tutorial/session
 shuttle -C "$SANDBOX" status tutorial/session
 ```
 
-`CHEAP_SAME_PROGRAM` is the cheapest agent run by the same program as the adopted session.
-One command created the fiber, installed it as a draft, claimed the live session for it and activated it. If the claim fails (the usual reason is no tmux or Rex), the fiber stays a harmless draft; show that instead.
+`CHEAP_SAME_PROGRAM` is the cheapest agent run by the same program as the session being taken.
+One command created the fiber, gave it a block, bound the live session to it as its worker and armed it. If the daemon cannot confirm the session (the usual reason is no tmux or Rex), the fiber stays a harmless draft; show that instead.
 
 From here the session has an address, shows on the board, and can be messaged. Two things to know:
 
 - `shuttle close`, `handoff` and `rest` **end the session** when it runs them on its own fiber. Don't run them in yours.
 - An active fiber whose session exits gets a successor. Park it before cleanup with `shuttle -C "$SANDBOX" pause tutorial/session --no-kill`, which leaves the session running.
 
-**Done when** the user has seen the note or an adopted session, and can turn ambient mode off.
+**Done when** the user has seen the note or a taken session, and can turn ambient mode off.
 
 ## Module 3: Running and steering a Shuttle thread
 
@@ -220,18 +220,18 @@ Not started.
 The Desired State says what must be true at the end. The agent chooses the steps.
 
 ```sh
-shuttle -C "$SANDBOX" install tutorial/guide --disabled \
-  --project-dir "$SANDBOX" -m "$CHEAP"
-shuttle -C "$SANDBOX" set-agent tutorial/guide --effort low
+shuttle -C "$SANDBOX" arm tutorial/guide --draft \
+  --project-dir "$SANDBOX" --agent "$CHEAP"
+shuttle -C "$SANDBOX" set tutorial/guide effort=low
 shuttle -C "$SANDBOX" status tutorial/guide
 felt -C "$SANDBOX" show tutorial/guide
 ```
 
-The fiber now carries a `shuttle:` block and is still a draft; `status` names the verb that arms it. Skip `set-agent` if the agent has no effort levels.
+The fiber now carries a `shuttle:` block and is still a draft; `status` names the verb that arms it. Skip `effort=` if the agent has no effort levels.
 Ask before launching, then:
 
 ```sh
-shuttle -C "$SANDBOX" resume tutorial/guide
+shuttle -C "$SANDBOX" arm tutorial/guide
 shuttle -C "$SANDBOX" status tutorial/guide
 ```
 
@@ -251,7 +251,7 @@ felt -C "$SANDBOX" show tutorial/guide --field outcome
 cat "$SANDBOX/guide.md"
 ```
 
-Let the user decide. `shuttle -C "$SANDBOX" close tutorial/guide --tempered=true` accepts it; `--tempered=false` discards it; `shuttle -C "$SANDBOX" reopen tutorial/guide` sends it back to work. If a worker misbehaves, `shuttle -C "$SANDBOX" pause tutorial/guide` stops it and parks the fiber. `shuttle -C "$SANDBOX" kill tutorial/guide` only kills the worker and records no verdict, so an active fiber can launch again.
+Let the user decide. `shuttle -C "$SANDBOX" close tutorial/guide --temper` accepts it; `--discard` discards it; `shuttle -C "$SANDBOX" arm tutorial/guide` sends it back to work. If a worker misbehaves, `shuttle -C "$SANDBOX" pause tutorial/guide` stops it and parks the fiber. `shuttle -C "$SANDBOX" kill tutorial/guide` only kills the worker and records no verdict, so an active fiber can launch again.
 
 `shuttle capture "<prompt>" --project-dir <dir> --agent "$CHEAP"` is the shortcut for an idea you haven't written up: it launches an agent to write and claim a constitution. Describe it rather than running it, since that agent chooses where to file.
 
@@ -263,22 +263,22 @@ A constitution nested under another is a thread, and its nearest ancestor consti
 
 ```sh
 felt -C "$SANDBOX" add tutorial/host "Prepare to host the workshop" -s open
-shuttle -C "$SANDBOX" install tutorial/host --disabled \
-  --project-dir "$SANDBOX" -m "$CHEAP"
+shuttle -C "$SANDBOX" arm tutorial/host --draft \
+  --project-dir "$SANDBOX" --agent "$CHEAP"
 shuttle -C "$SANDBOX" thread tutorial/host \
-  "List three icebreakers for 25 people" --agent "$CHEAP" --slug icebreakers --disabled
+  "List three icebreakers for 25 people" --agent "$CHEAP" --slug icebreakers --draft
 shuttle -C "$SANDBOX" thread tutorial/host \
-  "List five signs the room needs" --agent "$CHEAP" --slug signs --disabled
+  "List five signs the room needs" --agent "$CHEAP" --slug signs --draft
 felt -C "$SANDBOX" tree tutorial/host
 ```
 
-Each child took its host, project directory and role from the parent. `--disabled` holds it as a draft; without it, `thread` arms the child at once. Write a one-line Desired State into each child's file ("the outcome holds the list"), ask, then start them at low effort and watch:
+Each child took its host, project directory and role from the parent. `--draft` holds it as a draft; without it, `thread` arms the child at once. Write a one-line Desired State into each child's file ("the outcome holds the list"), ask, then start them at low effort and watch:
 
 ```sh
-shuttle -C "$SANDBOX" set-agent tutorial/host/icebreakers --effort low
-shuttle -C "$SANDBOX" set-agent tutorial/host/signs --effort low
-shuttle -C "$SANDBOX" resume tutorial/host/icebreakers
-shuttle -C "$SANDBOX" resume tutorial/host/signs
+shuttle -C "$SANDBOX" set tutorial/host/icebreakers effort=low
+shuttle -C "$SANDBOX" set tutorial/host/signs effort=low
+shuttle -C "$SANDBOX" arm tutorial/host/icebreakers
+shuttle -C "$SANDBOX" arm tutorial/host/signs
 shuttle -C "$SANDBOX" threads tutorial/host
 ```
 
@@ -309,20 +309,18 @@ Send a file. A worker's own `shuttle send-file` is recorded against its fiber. F
 FIBER_ID="$(felt -C "$SANDBOX" show tutorial/guide --field id)"
 shuttle -C "$SANDBOX" send-file "$SANDBOX/guide.md" \
   --session "$FIBER_ID" --caption "The guide, for review"
-shuttle -C "$SANDBOX" sent-files ls tutorial/guide
+shuttle -C "$SANDBOX" board tutorial/guide --files
 ```
 
-`sent-files ls` shows the file's time, path, caption and URL. `sent-files clear` hides the trail and deletes no file.
+`board --files` shows each file's time, path, caption and URL.
 
 A **tapestry** is one page, `tapestry.html`, beside a fiber, showing where its work stands:
 
 ```sh
-shuttle -C "$SANDBOX" tapestry tutorial/guide
-shuttle -C "$SANDBOX" tapestry tutorial/guide --path
-shuttle -C "$SANDBOX" tapestry tutorial/guide --url
+shuttle -C "$SANDBOX" status tutorial/guide
 ```
 
-If the worker left none, write a five-line page at `.felt/tutorial/guide/tapestry.html` and run it again. Ask before `--open`, which opens a window on the user's screen. A daemon on a private socket (a shared server) has no URL to give; use `--path`.
+Once the page exists, the report has a `tapestry:` line with its path. If the worker left none, write a five-line page at `.felt/tutorial/guide/tapestry.html` and run it again. Ask before opening it, which puts a window on the user's screen.
 
 **Done when** the user has read a board line, a sent file and a tapestry from the terminal.
 
@@ -330,7 +328,7 @@ If the worker left none, write a five-line page at `.felt/tutorial/guide/tapestr
 
 ```sh
 shuttle host
-shuttle remotes list
+shuttle remotes ls
 ```
 
 Every machine runs its own daemon and owns the workers it starts. Walk through the list, if any:
@@ -343,11 +341,11 @@ Show the affinity on a draft that never leaves the sandbox, with a remote from t
 
 ```sh
 shuttle -C "$SANDBOX" thread tutorial/host "Print the date" --agent "$CHEAP" \
-  --host <remote> --project-dir /tmp --slug remote-date --disabled
+  --host <remote> --project-dir /tmp --slug remote-date --draft
 felt -C "$SANDBOX" show tutorial/host/remote-date
 ```
 
-A remote draft stays in this store while you write it, and its block names the other host. **Don't resume it**: that would create it in the other machine's store. A real remote run is **[asks first]**, and needs a sandbox registered on that machine as well.
+A remote draft stays in this store while you write it, and its block names the other host. **Don't arm it**: that would create it in the other machine's store. A real remote run is **[asks first]**, and needs a sandbox registered on that machine as well.
 With no remotes, explain the two routes and offer [Connect your machines](shuttle/remotes.md).
 
 **Done when** the user can say which machine runs a given fiber.
@@ -401,7 +399,7 @@ The SDK sets no colors, fonts or layout. It supplies structure, keyboard behavio
 
 Do this in order, and skip what wasn't used:
 
-1. List what could still run: `shuttle -C "$SANDBOX" status`. Stop each armed tutorial fiber with `shuttle -C "$SANDBOX" pause <fiber>`. For a session adopted in Module 2, add `--no-kill`.
+1. List what could still run: `shuttle -C "$SANDBOX" status`. Stop each armed tutorial fiber with `shuttle -C "$SANDBOX" pause <fiber>`. For a session taken in Module 2, add `--no-kill`.
 2. Unregister the sandbox: remove its path from `felt_stores` in `~/.config/shuttle/stores.json`, leaving every other entry.
 3. Put ambient mode back as it was: `shuttle host ambient on` or `off`.
 4. Remove `~/.config/shuttle/ui/tutorial-board/` if you made it.

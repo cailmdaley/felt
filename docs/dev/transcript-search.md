@@ -1,7 +1,7 @@
 # Pluggable Transcript Search Backends & Fleet Index
 
-Shuttle exposes transcript search behind one CLI surface (`shuttle find` and
-`shuttle transcript search`) and one skill text. Per-user configuration selects
+Shuttle exposes transcript search behind one CLI surface (`shuttle find`, with
+`--transcripts` for sessions alone) and one skill text. Per-user configuration selects
 which backend answers queries and where hosts push incremental deltas. With no
 configuration, Shuttle uses each host's local SQLite FTS5 index
 (`~/.cache/felt/transcript-index.sqlite`), so every host works out of the box.
@@ -16,7 +16,7 @@ defaults silently to `backend: "local"` with push disabled. A malformed file or
 unknown key fails loudly naming the file path.
 
 Active query backend precedence:
-1. `--backend <name>` flag on `shuttle find`, `shuttle transcript search`, `shuttle transcript scope`, or `shuttle show`
+1. `--backend <name>` flag on `shuttle find`, `shuttle transcript scope`, or `shuttle show`
 2. `$SHUTTLE_SEARCH_BACKEND`
 3. `"backend"` in `search.json`
 4. `"local"`

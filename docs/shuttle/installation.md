@@ -379,7 +379,7 @@ use `bin/shuttle-deploy --hosts local --ref <commit>` to activate that revision.
 
 ```bash
 curl -s http://127.0.0.1:4000/api/v1/version   # daemon answers
-shuttle ps                                # running workers
+shuttle status --workers                  # running workers
 make logs                                      # tail the daemon log
 make status                                    # ps + a snapshot summary
 ```
@@ -419,18 +419,18 @@ heading-less lede, then a `## Desired State` section stating what "done" looks
 like in checkable terms. See [Writing a
 constitution](constitutions.md#2-write-the-spec) for the shape.
 
-Install the `shuttle:` block. This is what turns the fiber into something the
+Arm it with a `shuttle:` block. This is what turns the fiber into something the
 daemon will pick up:
 
 ```bash
-shuttle install pipeline/first-pass --project-dir "$PWD" --model claude-opus
+shuttle arm pipeline/first-pass --project-dir "$PWD" --agent claude-opus
 shuttle daemon release
 ```
 
 Inspect other eligible tasks before releasing: the release applies to the entire host.
 Open <http://127.0.0.1:4000/> — the fiber shows up as a card, armed. The
 daemon polls every 30 seconds by default, so the card moves to in-flight on
-its own; `shuttle dispatch pipeline/first-pass` skips the wait. `shuttle ps`
+its own; `shuttle dispatch pipeline/first-pass` skips the wait. `shuttle status --workers`
 lists the live worker, and `shuttle attach pipeline/first-pass` opens its terminal.
 
 When the worker closes, the fiber's `outcome` and `## Status` describe the result, and the card waits on you on the Desk for review.
@@ -820,7 +820,7 @@ The owner selects the worker in the attached app client, and the macOS hub activ
 
 #### Adding a host to the Rex app
 
-Every daemon reports the URL in `/api/v1/version` as `rex_endpoint`: `shuttle remotes list` prints it for each remote, the settings sheet's fleet section shows it under each host, and `shuttle doctor` shows this host's.
+Every daemon reports the URL in `/api/v1/version` as `rex_endpoint`: `shuttle remotes ls` prints it for each remote, the settings sheet's fleet section shows it under each host, and `shuttle doctor` shows this host's.
 In the Rex app, choose **Add Remote Host…** and enter the host's Rex endpoint:
 
 - `http://<host>.<tailnet>.ts.net:7297` for a server started with the tailnet listener (the default);
@@ -919,7 +919,7 @@ An invalid setting stops every host and logs a warning.
 The hosts start independently of the boot quarantine because they wait for a human to open a session.
 On Rex hosts they run in Rex blocks; tmux-primary hosts use the same terminal-rooted tmux server policy as workers.
 
-Inspect them with `shuttle remote-control` or `shuttle remote-control --json`.
+Inspect them with `shuttle daemon remote-control` or `shuttle daemon remote-control --json`.
 Each host's status reports the pane PID, start time, starts during this daemon lifetime (`restarts`), last exit status and up to 20 nonempty screen lines, and the next retry time.
 Short-lived hosts retry after 2 seconds, doubling to a 300-second cap; an actual lifetime of at least 60 seconds resets the wait to 2 seconds.
 The daemon retains exit evidence in a dead tmux pane or a Rex launch receipt, and holds rather than spawning when terminal or process liveness is uncertain.

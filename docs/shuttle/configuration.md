@@ -303,11 +303,11 @@ It is off by default.
 `SHUTTLE_AMBIENT` overrides the file (`1`, `true`, `on` or `yes`; `0`, `false`, `off` or `no`), and `shuttle host --json` reports the resolved value.
 A value in the file that isn't a boolean is refused.
 
-With it on, the start-of-session hook of an unattached agent session adds a short note: load the felt skill, and when the request turns into substantive work, run `shuttle adopt <parent>/<slug> "<title>"` with the session's own id, directory, store, and terminal filled in.
-`shuttle adopt` creates the fiber, installs it as a draft, claims the live session, and activates it, in that order; if claiming fails (for instance without tmux or Rex), the fiber stays an open draft so Shuttle never launches a duplicate worker.
-An adopted session ends when it runs `shuttle close`, `handoff`, or `rest` on its own fiber; while active, exiting starts a successor unless you park it first with `shuttle pause <fiber> --no-kill`.
+With it on, the start-of-session hook of an unattached agent session adds a short note: load the felt skill, and when the request turns into substantive work, run `shuttle take <parent>/<slug> "<title>"` with the session's own id, directory, store, and terminal filled in.
+`shuttle take` creates the fiber, gives it a block as a draft, binds the live session as its worker, and arms it, in that order; if the daemon cannot confirm the session (for instance without tmux or Rex), the fiber stays an unarmed draft so Shuttle never launches a duplicate worker.
+A session taken this way ends when it runs `shuttle close`, `handoff`, or `rest` on its own fiber; while active, exiting starts a successor unless you park it first with `shuttle pause <fiber> --no-kill`.
 A session Shuttle launched gets no note, and neither does one whose daemon doesn't answer.
-Nothing is adopted until the agent runs the command.
+Nothing is taken until the agent runs the command.
 
 ## The glance test
 
@@ -376,8 +376,8 @@ the daemon read it at runtime.
 shuttle remotes path                          # ~/.config/shuttle/remotes.json
 shuttle remotes add hub-a --url https://hub-a.example.ts.net
 shuttle remotes add hub-b --url http://127.0.0.1:4001 --ssh hub-b
-shuttle remotes list                          # every peer and its SOURCE; also the validator
-shuttle remotes list --configured             # the file alone, without asking the daemon
+shuttle remotes ls                            # every peer and its SOURCE; also the validator
+shuttle remotes ls --configured               # the file alone, without asking the daemon
 shuttle remotes rm hub-a
 ```
 
@@ -538,7 +538,7 @@ bound with no recorded dial/relay failure; upstream reachability is observed on
 actual requests, not a synthetic probe. Once configured, HTTPS requests fail
 closed without a matching bridge instead of falling back to direct or proxy
 routing.
-`shuttle remotes list` validates the socket path.
+`shuttle remotes ls` validates the socket path.
 
 When `defaults.tailscale_socket` is unset and no `defaults.https_proxy` is
 set, the daemon uses `bin/tailscaled-launch`'s socket,
@@ -550,12 +550,12 @@ co-tenant could plant a fake LocalAPI there. On macOS the default is never
 used: its ACLs do not show in mode bits, and a Mac runs the system
 `tailscaled`, which discovery reaches through the CLI. A socket that fails the check is not used: the daemon
 falls back to the `tailscale` CLI, `/api/v1/version` reports the reason as
-`tailnet_dial.default_socket_refused`, and `shuttle remotes list` and
+`tailnet_dial.default_socket_refused`, and `shuttle remotes ls` and
 `shuttle doctor` report it too. `shuttle doctor` treats it as a mismatch.
 A host running the recipe above therefore needs no `remotes.json` for either
 discovery or private dialing. An explicit path always wins. Set
 `"tailscale_socket": "system"` to use the system `tailscaled` (its CLI and
-kernel route) even when that file exists. `shuttle remotes list` and
+kernel route) even when that file exists. `shuttle remotes ls` and
 `shuttle doctor` print the effective socket with its source (`configured` or
 `default`), and `/api/v1/version` reports it as `tailnet_dial.socket` and
 `tailnet_dial.socket_source`.
@@ -597,7 +597,7 @@ official app, with a kernel route into the tailnet) needs none of this — drop
 `defaults.https_proxy` and the daemon dials `ts.net` addresses directly.
 `$HTTPS_PROXY` is deliberately **not** read for this: a supervised daemon's
 environment is invisible to the person operating it, and `shuttle
-remotes list` validates `remotes.json`, not the daemon's environment, so the
+remotes ls` validates `remotes.json`, not the daemon's environment, so the
 fleet file has to be the single source of truth.
 
 The two values are independent settings in independent files and nothing
@@ -710,7 +710,7 @@ running in one can do anything its user can do through the API; see
 
 ## Configuring transcript search
 
-`shuttle find` and `shuttle transcript search` read `~/.config/shuttle/search.json`
+`shuttle find` reads `~/.config/shuttle/search.json`
 (override: `$SHUTTLE_SEARCH_CONFIG_FILE`). When the file is absent, Shuttle
 searches this host's local SQLite FTS5 index with no extra setup.
 

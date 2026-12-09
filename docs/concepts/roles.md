@@ -14,7 +14,7 @@ store's `.felt/` that is a symlink to a directory: a repository linked in, such
 as one shared with other people ([sharing a store](cross-project.md#sharing-a-store-with-other-people)).
 A charter at `shared/roles/analyst` is the `analyst` office as surely as one at
 `roles/analyst`. When both exist, the store's own `roles/<role>` wins and
-`shuttle check` warns about the one it shadows. A charter two levels down
+`shuttle doctor --store` warns about the one it shadows. A charter two levels down
 (`a/b/roles/<role>`) is not one.
 
 `felt show roles/<role>` reaches a charter in either place, because felt
@@ -27,7 +27,7 @@ A fiber's top-level `role:` names who answers for its open work: `<office>` or
 person the last, so `role: analyst/sam` is Sam in the analyst office and
 `role: sam` is Sam's own desk. A person's desk is an office like any other,
 with its charter at `roles/<person>`: that charter is the person's page, and
-`shuttle check` asks for it as it asks for any office's. An office alone,
+`shuttle doctor --store` asks for it as it asks for any office's. An office alone,
 `role: analyst`, names nobody yet. `felt ls` and the session's open-work
 listing show every fiber whoever holds it, its role as `@analyst/sam` before
 its tags. felt stamps a new open fiber with `git config felt.person` of the
@@ -35,12 +35,12 @@ repository that holds it; handing work over is editing the field. Shuttle reads
 a constitution's office as the role's first segment: its charter is
 `roles/<office>`, and the person's instance `roles/<office>/<person>` is
 optional and never checked. A worker reads the office's charter, then the
-person's instance if it exists. `shuttle role <fiber> analyst` stores
+person's instance if it exists. `shuttle set <fiber> role=analyst` stores
 `analyst/<person>` when the repository names a person.
 
 A role written inside the shuttle block, `shuttle.role`, is read when the fiber
-has no top-level `role:`; `shuttle check` warns about it and `shuttle role`
-moves it. Shuttle's resolved view (`shuttle ls --json`, `shuttle show --json`, the
+has no top-level `role:`; `shuttle doctor --store` warns about it and `shuttle set <fiber> role=`
+moves it. Shuttle's resolved view (`shuttle show --json`, the
 board) gives `shuttle.role` as the office and `shuttle.person` as the person.
 Setting `shuttle.seat: true` marks a constitution as a seat of its office and
 requires a role.

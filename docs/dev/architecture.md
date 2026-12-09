@@ -172,7 +172,7 @@ have intrinsic IDs and no host owner. A task's top-level `role` names its office
 marks whether the constitution is a seat of that office.
 Synchronizing a constitution does not change its `shuttle.host` dispatch gate.
 Armed cross-host creation writes through the owner daemon; dispatch never depends on archive synchronization.
-A remote `shuttle resume` or `shuttle dispatch` carries the caller's copy of the fiber, and the owner runs `shuttle adopt` on it before the verb.
+A remote `shuttle arm` or `shuttle dispatch` carries the caller's copy of the fiber, and the owner runs `shuttle adopt` on it before the verb.
 The owner holds a constitution when its copy has a `shuttle:` block naming the owner; a held copy stands, because the caller's mirror may lag the owner's worker-written state, unless the caller passes `--carry`.
 A copy with no block, or a block for another host, takes the caller's document, and an owner without the fiber has it created from the caller's copy.
 The command output says so whenever the two copies differ.
@@ -343,12 +343,12 @@ registries, `Shuttle.OriginRouter`, messaging, and the dial bridges. A newly
 discovered peer reaches them without a restart, because the discovery
 generation is part of `Shuttle.Remotes.config_token/0`.
 
-The Go CLI does not probe the tailnet. `shuttle remotes list` and every verb
+The Go CLI does not probe the tailnet. `shuttle remotes ls` and every verb
 that routes by host name read the local daemon's discovered peers from
 `/api/v1/version` and merge them with the file through `resolveRemotes`, the Go
 mirror of the Elixir resolver; `daemon/test/fixtures/remotes/` and
 `daemon/test/fixtures/tailnet_peers/` hold the shared parity cases. `shuttle
-remotes list|add|rm|path` manages the file, and `list` doubles as the validator
+remotes ls|add|rm|path` manages the file, and `ls` doubles as the validator
 behind the board's settings sheet. Nothing about hosts is baked into a build.
 When Tailscale is absent, stopped, or failing, the daemon retains verified peers for up to ten minutes after their last successful probe, then uses the file alone.
 It records the reason, and `shuttle doctor` reports it.
@@ -373,7 +373,7 @@ There is no separate recording lifecycle attached to Capture or a scribe claim.
 
 `Shuttle.Voice.TranscriptRelay` ingests Hark JSONL, assigns routes by spoken start, and appends every utterance to recorder-local day files under `<Shuttle.data_dir()>/transcripts/`.
 Cold-dropped, unrouted, discarded, and recovered muted words remain readable through `/api/v1/voice/transcript?date&fiber&since`.
-A delivered batch is the speaker-labelled text alone; `shuttle transcript --since HH:MM:SS` reads around it.
+A delivered batch is the speaker-labelled text alone; `shuttle listen --since HH:MM:SS` reads around it.
 Following drops cold batches unless they close with `send`; pinned batches start cold workers without a trigger.
 Both use at-most-once automatic delivery attempts, with durable offsets, buffers, outboxes and per-destination FIFO ordering under `voice-transcript-relays/`.
 No transcript mirror or worker claim is needed to route speech.

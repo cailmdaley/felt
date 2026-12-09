@@ -132,7 +132,7 @@ does a shell carrying another checkout's release.
 ## Deploying
 
 **Remote hosts are configured in `~/.config/shuttle/remotes.json`** (`shuttle
-remotes list|add|rm|path`). SSH entries name an alias and local forwarded port;
+remotes ls|add|rm|path`). SSH entries name an alias and local forwarded port;
 the daemon reaches their API over that tunnel.
 HTTPS `url` entries use the configured dial transport. When
 `defaults.tailscale_socket` is set, the private LocalAPI bridge is mandatory
@@ -597,7 +597,7 @@ Deploy with `make build` so the daemon and UI come from the same revision.
 
 The `shuttle` Go CLI owns both orchestration commands and daemon lifecycle:
 `shuttle daemon start|stop|status|release|reset|install|uninstall` controls the
-Mix release and its keep-alive, while `shuttle snapshot` and `shuttle dispatch`
+Mix release and its keep-alive, while `shuttle daemon snapshot` and `shuttle dispatch`
 speak to the running daemon.
 
 ## Plugin maintenance and authentication

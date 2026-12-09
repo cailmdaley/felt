@@ -63,13 +63,13 @@ Use the daemon's actual port if you changed it from 4000.
 On the hub, wait up to a minute and check:
 
 ```sh
-shuttle remotes list
+shuttle remotes ls
 shuttle doctor
 ```
 
 The remote should appear with source `discovered`, under its Shuttle host ID.
 The **REACH** column shows the local daemon's cached poll result: `healthy <sha> up <uptime>`, `stale <last_error…>`, `unpolled`, or `?` when the daemon's observation is unknown.
-`shuttle remotes list --json` includes each remote's `health` and `build` objects from `/api/v1/fleet` unchanged, or `null` when unknown.
+`shuttle remotes ls --json` includes each remote's `health` and `build` objects from `/api/v1/fleet` unchanged, or `null` when unknown.
 `--configured` skips the daemon entirely, so reach is unknown.
 Discovery looks for online nodes owned by the same Tailscale user, at their default HTTPS address, that answer as Shuttle daemons.
 Don't assume a tagged device or a device shared by another user will be discovered.
@@ -106,7 +106,7 @@ In another terminal on the hub:
 
 ```sh
 shuttle remotes add workstation --url http://127.0.0.1:4001 --ssh work-ssh
-shuttle remotes list
+shuttle remotes ls
 shuttle doctor
 ```
 
@@ -166,13 +166,13 @@ Read the [host boundaries](configuration.md#host-classes-and-trust-boundaries) a
 **Judge reach through the daemon, never with a shell probe.**
 On a userspace-Tailscale host, `curl`, `ssh` and `/dev/tcp` from a worker's shell do not route into the tailnet at all and can time out, while the daemon dials through the LocalAPI socket.
 A failed probe says nothing about the remote.
-Use `shuttle remotes list` or the local daemon's `/api/v1/fleet` to check reach; on a shared host, use its private Unix socket for API requests.
+Use `shuttle remotes ls` or the local daemon's `/api/v1/fleet` to check reach; on a shared host, use its private Unix socket for API requests.
 Do not introduce an unauthenticated outbound proxy on a shared machine.
 
 **Create remote work through its owning daemon.**
-`shuttle thread --host <remote>` and `shuttle install --host <remote>` send armed work to the owner's existing create and lifecycle routes.
+`shuttle thread --host <remote>` and `shuttle arm --host <remote>` send armed work to the owner's existing create and lifecycle routes.
 The owner validates its paths and writes the document into its own store, even when its Git archive lacks the parent path.
-An unreachable owner fails the command without creating a local copy; `--disabled` can keep a local draft.
+An unreachable owner fails the command without creating a local copy; `--draft` can keep a local draft.
 A missing fiber returns not-found with the owner and identifier.
 The daemon never runs Git or `felt sync`.
 

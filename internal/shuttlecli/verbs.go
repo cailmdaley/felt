@@ -418,7 +418,9 @@ the fiber an unarmed draft, so no second worker launches for it.`,
 	cmd.Flags().StringVar(&role, "role", "", "Role to assign before arming: <office> or <office>/<person>")
 	for name, value := range terminal {
 		cmd.Flags().StringVar(value, name, "", "The session's own "+name+" (default: detected)")
-		_ = cmd.Flags().MarkHidden(name)
+		if name != "session-uuid" {
+			_ = cmd.Flags().MarkHidden(name)
+		}
 	}
 	cmd.MarkFlagsMutuallyExclusive("rest", "draft")
 	return cmd

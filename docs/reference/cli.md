@@ -33,7 +33,7 @@ running daemon's version when reachable, otherwise the local Mix release version
 | Command | Purpose |
 |---|---|
 | `felt ls [query]` | List and search fibers; plain queries search bodies by default, putting name/slug matches before metadata matches and marking body-dependent hits; `--no-body` restores metadata-only search, and `--body` includes matched bodies in JSON output. `--any field:<name>` / `--any tag:<tag>` (repeatable) admits fibers matching at least one any-filter, ANDed with every other filter; a query, tag, field, any-filter, or id-file filter searches every status but closed. `--ids-from <file>` reads canonical ids without a walk and preserves input order. `--json-field` projects JSON output; `--unreadable` adds, with `--json`, a row `{id, path, unreadable}` for each fiber file the walk could not read, in place of the fiber it holds; `-v` expands matches folded under a matching ancestor. Each line shows the fiber's `role` as `@<role>` before its tags, and every listing includes everyone's work; `--person <name>` keeps fibers whose `role` names that person (its last segment) |
-| `felt roles` | List the offices: each charter at `roles/<office>` in the store that holds the charters, or `<mount>/roles/<office>` in a repository linked in at its top ([where a charter lives](../concepts/roles.md#where-a-charter-lives)). `--json` gives `slug`, `id`, `name`, `outcome`; `shuttle roles` is the same command |
+| `felt roles` | List the offices: each charter at `roles/<office>` in the store that holds the charters, or `<mount>/roles/<office>` in a repository linked in at its top ([where a charter lives](../concepts/roles.md#where-a-charter-lives)). `--json` gives `slug`, `id`, `name`, `outcome` |
 | `felt find [query]` | Search the whole store, not just this view — local hits first under their local ids, then the rest of the enclosing store under a separator naming it, each by its full id there (those ids work as arguments to `show`, `edit`, `nest`, `rm`, `tree`). Takes `ls`'s matching and filters (`-t`, `-s`, `-r`, `-e`, `--body`, `--no-body`, `--has-field`, `--person`, `-v`, `--limit`, `-j`) |
 | `felt session` | Print the SessionStart context as plain text |
 | `felt tree [id]` | Show the containment tree, every status included (`-L`/`--depth` caps depth; elided branches show how much is below) |
@@ -89,10 +89,10 @@ people.
 
 ## Session transcript search
 
-`shuttle find "<query>"` searches fibers and transcripts in one call: `felt find`'s fiber hits over the whole store, every status included, then the transcript search's session hits below alongside a `scope:` line showing which backend and hosts were covered. Each session prints its date, title, fibers, host (on fleet-wide backends), its best passage (from the main thread when the main thread matches), and an address `<session>[/<agent>][@<host>]:<line>`. `shuttle show <address>` prints the conversation around that line (including remote-host addresses when the active backend supports `show`), tool calls folded to their names, with earlier and later addresses; `shuttle show <session>` outlines the human's turns and the last reply. A fiber id always wins over a bare session prefix without `@<host>`. It takes `felt find`'s flags, plus `shuttle transcript search`'s session filters (`--fiber`, `--session`, `--host`, `--project`, `--since`, `--harness`, `--per-message`, `--backend`); `--limit` caps both blocks, and `--json` returns `{query, fibers, transcripts, scope, index, errors}`. A regex or a query-less filter skips the sessions; a half that fails is reported under `errors` while the other still answers.
+`shuttle find "<query>"` searches fibers and transcripts in one call: `felt find`'s fiber hits over the whole store, every status included, then the transcript search's session hits below alongside a `scope:` line showing which backend and hosts were covered. Each session prints its date, title, fibers, host (on fleet-wide backends), its best passage (from the main thread when the main thread matches), and an address `<session>[/<agent>][@<host>]:<line>`. `shuttle show <address>` prints the conversation around that line (including remote-host addresses when the active backend supports `show`), tool calls folded to their names, with earlier and later addresses; `shuttle show <session>` outlines the human's turns and the last reply. A fiber id always wins over a bare session prefix without `@<host>`. `--fibers` searches fibers alone, as `felt find` does, and `--transcripts` searches sessions alone. It takes `felt find`'s flags, plus session filters (`--fiber`, `--session`, `--host`, `--project`, `--since`, `--harness`, `--per-message`, `--backend`) that narrow the sessions, not the fibers; `--limit` caps both blocks, and `--json` returns `{query, fibers, transcripts, scope, index, errors}`. A regex or a query-less filter skips the sessions; a half that fails is reported under `errors` while the other still answers.
 
 `shuttle transcript <session-id>` resolves a transcript's native path, materializing a remote transcript into the local cache when needed.
-The same command family indexes, pushes, serves, and searches Claude Code, Codex, Pi and Antigravity JSONL transcripts:
+Its subcommands index, push and serve the Claude Code, Codex, Pi and Antigravity JSONL transcripts that `shuttle find` searches:
 
 ```sh
 shuttle transcript index                 # incremental catch-up (and push if configured)
@@ -100,9 +100,9 @@ shuttle transcript index --rebuild       # discard and rebuild
 shuttle transcript index --no-push       # index locally without pushing
 shuttle transcript push                  # push incremental deltas to configured central store
 shuttle transcript scope                 # show active backend coverage and per-host freshness
-shuttle transcript search "socket timeout" --since 30d
-shuttle transcript search "worker launch" --fiber constitutions/worker-threads
-shuttle transcript search "retry" --host cluster-a --project /work/sky --harness codex -n 5
+shuttle find --transcripts "socket timeout" --since 30d
+shuttle find --transcripts "worker launch" --fiber constitutions/worker-threads
+shuttle find --transcripts "retry" --host cluster-a --project /work/sky --harness codex --limit 5
 shuttle transcript serve --dir /var/lib/shuttle-search --listen 127.0.0.1:4747
 shuttle transcript store apply --dir /var/lib/shuttle-search   # apply PushBatch JSON from stdin
 shuttle transcript store query --dir /var/lib/shuttle-search   # run SearchRequest JSON from stdin
@@ -110,7 +110,7 @@ shuttle transcript store query --dir /var/lib/shuttle-search   # run SearchReque
 
 `shuttle transcript store` operates directly on a local sharded SQLite FTS5 directory (`shuttle transcript store apply` ingests a Protocol v1 `PushBatch` from stdin; `shuttle transcript store query` evaluates a `SearchRequest` from stdin).
 
-Which backend answers `shuttle find` and `shuttle transcript search` comes from `~/.config/shuttle/search.json` (override `$SHUTTLE_SEARCH_CONFIG_FILE`; per-call override `--backend` or `$SHUTTLE_SEARCH_BACKEND`). With no config, Shuttle uses the host's local SQLite FTS5 index. Backends can be `local`, `store` (sharded SQLite FTS5 directory), `http` (a remote `shuttle transcript serve` or compatible endpoint), or `exec` (an external plugin speaking Protocol v1, including auto-discovered `shuttle-search-<name>` executables). See [`docs/dev/transcript-search.md`](../dev/transcript-search.md) for the full Protocol v1 contract and shard layout.
+Which backend answers `shuttle find`'s transcript half comes from `~/.config/shuttle/search.json` (override `$SHUTTLE_SEARCH_CONFIG_FILE`; per-call override `--backend` or `$SHUTTLE_SEARCH_BACKEND`). With no config, Shuttle uses the host's local SQLite FTS5 index. Backends can be `local`, `store` (sharded SQLite FTS5 directory), `http` (a remote `shuttle transcript serve` or compatible endpoint), or `exec` (an external plugin speaking Protocol v1, including auto-discovered `shuttle-search-<name>` executables). See [`docs/dev/transcript-search.md`](../dev/transcript-search.md) for the full Protocol v1 contract and shard layout.
 
 The daemon builds and refreshes the transcript index in the background.
 If the index isn't ready, search reports that it needs a completed build; without a running daemon, run `shuttle transcript index` manually.
@@ -137,7 +137,7 @@ Outside a harness there is no automatic exclusion; board searches have no caller
 `--include-self` disables only automatic exclusion, including when `--session` selects the caller explicitly.
 Repeat `--exclude-session <uuid>` to exclude additional sessions; these exclusions still apply with `--include-self` and intersect all other filters.
 Results contain one row per session by default, ranked by that session's best-scoring message, with `matches` counting all matching messages after filters.
-`-n, --limit` defaults to 20 sessions.
+`--limit` defaults to 20 sessions.
 `--per-message` returns individual message rows instead; the limit counts messages and each row's `matches` is 1.
 A fiber filter resolves through the session ledger and never broadens on ledger failure.
 Ledger enrichment adds linked fibers to hits; an unavailable ledger is reported in `errors` without discarding otherwise valid search results.
@@ -166,21 +166,20 @@ The hidden `shuttle context-mailbox` subcommands (`put`, `get`, `receiver`, `rev
 
 The `shuttle:` block is opaque frontmatter to felt: `felt show -j` and `felt
 ls -j` return it without a resolved facet, and felt never validates its schema.
-`shuttle show` and `shuttle ls` read the local archive and resolve local configuration metadata.
-They are also daemon library reads; they do not report owner-observed lifecycle or worker liveness.
+`shuttle show` reads the local archive and resolves local configuration metadata.
+It is also a daemon library read; it does not report owner-observed lifecycle or worker liveness.
 Use `shuttle status` and `shuttle threads` for operational state from the owning hosts.
 
 `shuttle` owns that schema and the resolved view. Its local write verbs work
 offline and validate before they touch disk. When a fiber's
 `shuttle.host` names a remote in the resolved fleet (an enabled entry in
 `~/.config/shuttle/remotes.json`, or a tailnet peer the local daemon
-discovered),
-`pause`, `resume`, `close`, `reopen`, `set-agent`, `set-model`,
-`set-outcome`, `reshape`, and `uninstall` route through the local daemon to the
-owner; `dispatch` does the same. `snapshot`, `dispatch`, `status --all`/`--remote`,
-`sessions`, `transcript`, `message`, and
-`validate-identity` talk to the local daemon (127.0.0.1:4000 or a unix socket,
-per `shuttle host`). `resume` on a fiber this host owns goes
+discovered), `arm`, `set`, `pause`, `rest`, `close` and `uninstall` route
+through the local daemon to the owner; `dispatch` and `kill` do the same.
+`dispatch`, `status --all`/`--remote`, `status --workers --host`, `sessions`,
+`listen`, `transcript <session-id>`, `message`, `daemon snapshot` and
+`doctor --identity` talk to the local daemon (127.0.0.1:4000 or a unix socket,
+per `shuttle host`). `arm` on a fiber this host owns goes
 through its daemon when it answers, which applies it with `--local` inside
 its Poller, serialized with the Poller's state changes (a poll read in flight
 sees the old document or the new one, written in one atomic step); a daemon
@@ -198,199 +197,87 @@ The daemon refuses an explicit origin outside its own fleet with 400 naming that
 A missing lifecycle, dispatch or single-fiber read returns 404 naming the fiber and owning host.
 The daemon never runs Git or `felt sync`.
 Armed remote creation transfers the document directly through `/fiber/create`; lifecycle changes use the owner's existing routes.
-A remote `resume` or `dispatch` carries this host's copy of the fiber: an owner whose copy already holds the constitution (a `shuttle:` block naming the owner) keeps it and prints how the copies differ, `--carry` sends this host's version anyway, and an owner whose copy has no block, or a block for another host, takes this host's version first.
+A remote `arm` or `dispatch` carries this host's copy of the fiber: an owner whose copy already holds the constitution (a `shuttle:` block naming the owner) keeps it and prints how the copies differ, `--carry` sends this host's version anyway, and an owner whose copy has no block, or a block for another host, takes this host's version first.
 
-### Install / reshape the contract
-
-| Command | Purpose |
-|---|---|
-| `shuttle install <fiber>` | Install as a one-shot dispatch role (`--project-dir` required unless `--disabled`, `-m` agent, `--host`, `--disabled`) |
-| `shuttle repeat <fiber>` | Install as a standing (cron-scheduled) role (`-s/--schedule` and `--project-dir` required, `-z/--tz`, `-m`, `--host`) |
-| `shuttle thread <parent> "<ask>"` | Create a child constitution under `<parent>`, armed unless `--disabled`, and print its id. The ask becomes its name and lede. Host, project_dir, role and agent inherit from the parent, except that a lead-only parent agent (`lead_only` in the registry, e.g. `claude-fable`) hands its threads to its `thread_agent` or the default agent; override with `--host`, `--project-dir`, `--role` (a bare office takes the checkout's `felt.person`), `--agent`; a child given no role is stamped with that person. Changing `--host` requires `--project-dir`. Armed remote creation goes through the owning daemon, which validates paths and writes the fiber in its own store. An unreachable owner fails creation without writing a local copy. `--disabled` keeps a local draft. `--slug` names the child (default: derived from the ask). Runtime, schedule, seat and `surface` do not inherit. `--take` moves the caller's live session into the child and arms its source for a fresh worker; it requires the caller's host and is incompatible with `--disabled`. If migration fails, the child stays created but disabled |
-| `shuttle threads <fiber>` | A constitution's direct threads from this host's daemon, using owner-authoritative feeds; unavailable owners permit a labeled stale local copy in every state. A reachable owner's incomplete cache reads Unknown with its cache state, without an unreachable-host claim. Grouped Waiting, Working, Armed, To review, Draft, Resting. Armed is active with no worker running anywhere the daemon can see; `Armed · host unreachable` means its host is out of the daemon's fleet view. Each row gives the id, state, name, the first sentence of the outcome, and the count of unfinished threads below; a thread resting until something reads `⏸ until <name>`; `N waiting for its next worker` counts the thread results and messages queued for a constitution this host owns that has no live worker, on the header for the orchestrator itself and on each row. Archived threads (a tempered or discarded verdict) are a count; `--all` lists them and every deeper level, indented. `--json` adds each thread's board column and `pending_results` |
-| `shuttle reshape <fiber> [kind]` | Change an existing block's `kind` and/or a standing constitution's schedule (`-s/--schedule`, `-z/--tz`) |
-| `shuttle uninstall <fiber>` | Remove the `shuttle:` block; the fiber, its status, and its tags are untouched, and a live worker keeps running |
-
-`install` and `repeat` are create-only: each refuses a fiber that
-already carries a `shuttle:` block, pointing at `reshape` (kind/schedule),
-`set-model`/`set-agent` (agent), or `uninstall` (start over). A fresh create
-settles status (`install`/`repeat` arm to `active`, `install --disabled`
-parks at `open`); an arming create refuses a closed fiber — arming
-something already reviewed needs an explicit `reopen`. `reshape` touches only the block's shape — `kind`, and a standing
-constitution's schedule — and leaves status and verdict fields exactly as found, so a
-paused or closed constitution can be reshaped in place without being re-armed; `kind`
-is optional, so `reshape <fiber> --schedule "0 7 * * *"` is a schedule-only
-edit. Lifecycle moves (`pause`/`resume`/`close`/`reopen`) are
-untouched by any of this.
-
-### Lifecycle
-
-| Command | Purpose |
-|---|---|
-| `shuttle adopt <fiber-id> [title]` | Atomically create (unless `--existing` or present), install as a draft, claim for the current terminal conversation, and activate a fiber (`--project-dir`, `--host`, `--agent`, `--session-uuid`, `--rex-session`, `--rex-block`, `--tmux-session`, `--tmux-pane`, `--existing`, `--role`, `--json`). Leaves the fiber as an open draft if claim fails |
-| `shuttle claim <fiber>` | Associate the current terminal conversation with an installed draft without launching or activating a worker (`--session <native-id>`, `--tmux-session <name>`, `--json`) |
-| `shuttle migrate <to-fiber>` | Move the caller's live conversation to another installed fiber on the same host without ending it. Infer the source from current session/pane identity; `--from <fiber>` overrides it. The destination must have no live worker. The source gets a fresh worker from `## Status`; `--rest` leaves it resting, or `--disabled` leaves it open in Drafts. The destination receives the session UUID, watcher and current assignment; exact-session messages still reach it. Repeating the same session/destination succeeds without a second move. No conversation context is copied or merged. Supports `--json` |
-| `shuttle pause <fiber>` | Set status to `open`, kill any live worker (`--no-kill` to leave it running) |
-| `shuttle resume <fiber>` | Set status to `active`; a standing constitution resumes its schedule with its run concluded (`handed_off_at`), so it runs at the schedule's next tick; a closed fiber is refused (use `reopen`). `--project-dir <dir>` sets the worker's directory as it arms; remote paths are validated and saved by the owner, without changing the local Git mirror. A block without one arms as it is, and its worker starts in the felt store. A remote resume carries this host's copy (`--carry` insists on it over a copy the owner holds); an owner without the fiber has it created from this host's armed copy, moving a local draft and keeping any other copy here. `--local` skips the daemon |
-| `shuttle rest <fiber>` | Put a constitution in Resting without review: `status: open` + `horizon: stashed`, verdict cleared, run concluded, an arrived `due:` cleared, a live worker stopped. Works in any state, including standing and tempered/discarded. `--until` says what the rest lasts until: a `YYYY-MM-DD` return day, or a fiber or free text it waits for (`shuttle.blocked_on`, a fiber stored by uid, whose close reaches the thread's orchestrator as context and arms nothing); `--until ''` rests undated and waiting for nothing. On a constitution already at rest, `--until` changes only that; `resume` and `close` clear the wait. Routes through the owning daemon, which writes it inside its Poller and stops the worker through its terminal backend; `--local` writes here and stops nothing, and an unreachable daemon is bypassed with a local write and tmux kill |
-| `shuttle reopen <fiber>` | Reopen a closed/reviewed fiber for active work (`--as-draft` for `open` instead). From another host, a default reopen starts a fresh worker on the owner; `--message <text>` or `--message-file <path>` adds its launch directive on that remote route. `--project-dir <dir>` sets the worker's directory as it arms; a block without one arms as it is, and its worker starts in the felt store |
-| `shuttle close <fiber>` | Set status to `closed`; `--tempered=true\|false` records a verdict. Without the flag a oneshot's verdict is cleared. A standing constitution has no review: `close` refuses it without a verdict; `--tempered=true` tempers its current run (clears the ask, concludes the run, keeps the schedule armed) and `--tempered=false` retires it and ends its schedule; `rest` pauses it. A thread wakes only its nearest orchestrator by default; `--quiet` sends its outcome as context without waking. The next ordinary close wakes again; ask always wakes. Results never automatically propagate further. A worker closing its own top-level oneshot for review must have written `tapestry.html` since its dispatch. Without a verdict, top-level work awaits the human's review and a thread its orchestrator's. `--review "<why>"` marks a thread for the human: it closes the thread, writes `shuttle.review: {note, at}`, and puts it before the human for review; the note is required, `--tempered` is exclusive with it, a worker cannot mark its own fiber, and reopening clears it. A worker closing its own constitution for review is refused while a closed, unmarked thread beneath it has no verdict. `--post "<conclusion>"` is the closing post: it is written as the fiber's `outcome` and as the text of the board's close line, with each `--file` attached; without it the outcome stands as it is. `--post` is refused with `--review` and on a standing run's temper. `--wake` with `--post` records `wake: true` on the close line, asking for it to reach the human now; it is accepted only on top-level work closed for review, whose close line is addressed to the human, and starts no session. The close line is addressed to the orchestrator that reviews it, or to the human at the top level; a mark is addressed to the human with its note; a verdict is unaddressed. When a worker closes its own fiber for review with commits ahead of upstream, `close` tries a plain fast-forward `git push` once for the store repository (never for `project_dir`), warns on stderr for any repo still ahead, and appends that line to the outcome and close receipt without blocking. When commits the worker's session made since dispatch (by the commit ledger) reached a remote `main` or `master` branch, by sha or by subject after a rebase, close adds a `Landed on main from this session` line to the outcome and receipt, reminding the reader that work landing before anyone else read it was owed one fresh-context review; the fiber's own store is not counted. With a glance model set (`shuttle host glance`), a worker's own close for review of a fiber with a page shows the page's first screen to that model first and holds once, printing its answers, for each page version it has not glanced at |
-| `shuttle set-agent <fiber> [agent]` | Save next-launch agent and axes (`--effort`, `--chrome`, `--project-dir`); leaves the current session running. The agent is a registry id or alias: any other name, a model name included, is refused with `<id> is not an agent; \`shuttle agents\` lists them`, as `set-model`, `install -m`, `repeat -m` and `thread --agent` refuse it |
-| `shuttle set-host <fiber> <host>` | Move a constitution to another host (`--project-dir` for the working directory on the destination). Without `--local`, orchestrates takeover on the destination host first and best-effort worker stop + release on the previous host; `--local` writes directly offline |
-| `shuttle set-model <fiber> <agent>` | Change only the dispatch agent, preserving runtime keys |
-| `shuttle roles [--json]` | `felt roles` under Shuttle: list role charters ([where a charter lives](../concepts/roles.md#where-a-charter-lives)), with `slug`, `id` (the charter's fiber id in the shared store), `name`, and `outcome`; JSON is an array (empty as `[]`) |
-| `shuttle role <fiber> <office>[/<person>] [--new "Office name"]` | Set the fiber's top-level `role` and remove any `shuttle.role` from its block; a bare office is stored as `<office>/<person>` when the repository's `git config felt.person` names one. The office needs a charter; `--new` creates a missing one, and `--clear` clears both role and seat. Preserves lifecycle and execution settings |
-| `shuttle seat <fiber>` | Set `shuttle.seat: true`; requires a role. `--clear` removes the seat field. Preserves lifecycle and execution settings |
-| `shuttle channel <fiber> <name>` | Set `shuttle.channel` to `<name>`, trimmed and otherwise as given (one line, not empty): constitutions declaring one name speak in one board channel, and a thread inherits its ancestor's. `--clear` removes the key. Works on a constitution of any status, closed included, and preserves lifecycle, outcome, execution settings and runtime. A remote-owned constitution is changed through its owner daemon |
-
-Older CLIs can duplicate UID-less documents and delete the sender's copy when resuming across store views; cross-host documents need an intrinsic `id:` UID.
-
-`roles` and `role` find charters by [the charter rule](../concepts/roles.md#where-a-charter-lives): `roles/<slug>` at the top of the shared store (the enclosing store when the project is a view into it), or `<mount>/roles/<slug>` in a repository linked in at its top level, the store's own winning a collision.
-`role --new` creates a missing charter in the shared store's own `roles/`.
-Nested charter notes are excluded from the list.
-`role --new` validates the slug before creating anything and leaves existing charters untouched.
-A new charter starts with a short lede naming the constitution it serves and asking its holders to grow the charter.
-Without `--new`, assigning a role still requires an existing charter.
-| `shuttle ask <fiber> "<one-line question>"` | Raise a non-blocking question for the human in `shuttle.ask: {text, at}`; the worker keeps working, and the board draws the constitution waiting on you with the question as what it wants. `--clear` removes it. Resume, reopen, and messaging the fiber's worker clear it too. Works offline and accepts `-C <store>`. The same report rule as `close` holds for a question from a worker on its own top-level oneshot |
-| `shuttle set-outcome <fiber>` | Set the `outcome:` field (`--outcome`, or stdin for multi-line) |
-| `shuttle handoff <fiber>` | Stamp the clean-exit signal; a worker's final action before its tmux session ends. A block naming an agent the registry does not know is refused before stamping, so the successor never launches on it: fix it with `shuttle set-agent` and hand off again. When a worker hands off its own fiber with commits ahead of upstream, `handoff` tries a plain fast-forward `git push` once for the store repository (never for `project_dir`), warns on stderr for any repo still ahead, and appends that line to the handoff receipt without blocking |
-
-To adopt your current conversation, install the constitution with
-`shuttle install <fiber> --disabled --project-dir <dir> -m <agent>`, then run
-`shuttle claim <fiber>` and, only after it succeeds, `shuttle resume <fiber>`.
-
-`shuttle handoff`, `shuttle close`, and `shuttle rest` accept an omitted fiber inside a worker.
-Current native session bindings and the exact tmux pane identify its destination after `migrate`, ahead of an inherited dispatch path.
-If the only available identity is `SHUTTLE_FIBER_PATH` (no native session ID or tmux pane), the environment cannot follow the move: pass the destination explicitly to `handoff`, `close`, and `rest`.
-Terminal claims identify the current tmux pane or Rex session and block; `--tmux-session` supplies an
-explicit existing session. App claims use `CODEX_THREAD_ID` or `--session`
-and require the daemon to verify the native conversation. The claimed host
-and surface must match the installed task. If verification fails, leave the
-constitution open; activating it could launch another worker. A claim made
-from inside a harness (its session read from the environment) also names the
-harness process, so the worker ends when that process does, and the terminal
-is then given back to the human rather than closed.
-
-### Read / inspect
-
-| Command | Purpose |
-|---|---|
-| `shuttle ls [query]` | Felt-compatible fiber listing/search with Shuttle's resolved facet in JSON output |
-| `shuttle show <id>` | Felt-compatible fiber read with Shuttle's resolved facet in JSON output |
-| `shuttle check` | Validate every `shuttle:` block in the selected store and report host drift |
-| `shuttle change <fiber> [--pr N \| --base B \| --list]` | Write a Git snapshot and optional reading story as a `.change.json` companion, or into the host cache with `--cache`; with neither `--pr` nor `--base`, the fiber's `shuttle.change` names the change; `--list` reads the PRs it follows from GitHub without baking (`--head`, `--repo`, `--story`, `--name`, `--check`, `--cache`, `--json`) |
-| `shuttle status [fiber]` | One line per shuttle-managed fiber, with remote state read from its owner; unavailable owners permit a labeled stale local copy, while authoritative not-found never does. `--all`/`--remote` include the complete owner inventory, including closed and rested constitutions absent from the local archive. Closed ones hidden from the table (`--closed` shows them; `--json` always includes them; `--all`, `--remote <name>` — mutually exclusive, `--include-orphans`); with a fiber, a detailed single-fiber report ending in a dispatch verdict: eligible on which host (status and host ownership, noting a missing `project_dir`), or the verb that makes it so. Its `--json` adds the board's `column` (`drafts`, `in_flight`, `awaiting_review`, `tempered`, `discarded`, `resting`, `roles`) and the review `verdict` (`tempered`, `discarded` or null), and for a rest that waits, `blocked_on` and the `until` name it reads as. A block naming an agent the registry does not know is flagged, `!` in the table with a line naming the fix, and `agent_problem` in `--json`; the daemon maps no other name to an agent, so such a block fails every dispatch until fixed |
-| `shuttle ps` | Live worker terminals Shuttle launched, with the fiber each works on when resolvable; fiberless workers (a capture's `capture-<hex>`, a resumed session's `resume-<id>`) are listed too. `--host <host>` asks that host's daemon (`GET /terminals`); `--json` gives `[{session, fiber_id?}]` |
-| `shuttle snapshot` | Print the local daemon's state snapshot |
-| `shuttle dispatch <fiber>` | Ask the daemon to dispatch a fiber now (`--ad-hoc`); remote owners route through this host's daemon, carrying this host's copy (`--carry` insists on it over a copy the owner holds), and an owner without the fiber has it created from that copy first. `--message <text>` or `--message-file <path>` adds a launch directive. `--force` starts it as the board does: only host ownership is checked, and an unresolved launch reservation is cleared once no worker is observed running |
-| `shuttle capture <prompt> --project-dir <dir>` | Launch an agent from a prompt; it files and claims its own fiber (`--host` launches on another host, where `--project-dir` then is; `--agent`, `--effort`, `--chrome`; `--json` prints the daemon's answer) |
-| `shuttle kill <fiber\|terminal>` | Stop a fiber's live worker through its owner, writing no status or verdict: a fiber still active stays armed, so its daemon may launch a fresh worker, where `rest` and `close` settle it. A fiber with no worker is not an error (`--json` gives `{fiber_id, killed, session}`). A worker terminal's name as `shuttle ps` lists it (e.g. `capture-1a2b3c4d`) stops that terminal instead, the way to end a worker with no fiber; `--host <host>` names the host it runs on (default: this one). Only a terminal Shuttle launched is stopped (`--json` gives `{terminal, killed, session}`) |
-| `shuttle tapestry <fiber>` | Report a fiber's `tapestry.html`: whether it exists, its path here, the URL that serves it, and the thread page (`--path`, `--url`, `--open`, `--glance`, `--json`) |
-| `shuttle sent-files ls <fiber>` | List the files a fiber's workers sent, newest first, with caption and URL (`--json`) |
-| `shuttle sessions [fiber\|session-uuid]` | With no argument, list live native sessions across the fleet (`--host`, `--harness`, `--json`); JSON rows include `fiber` when the host's session ledger records a pairing. With `--since <time>` (what `shuttle find --since` takes: `30d`, `12h`, a date, or an RFC3339 time), list every Claude, Codex, Pi and Antigravity session on this host — or on `--host <host>`, through that host's daemon — with a transcript message since then, live or ended, newest first: last activity, `live`, harness, the `shuttle show` address on that host, and the fibers it worked on (`--harness`, `--json`). With a fiber or session, show the composite ledger by UID, including historical paths, lifecycle events, hosts, harnesses, staleness, transcript availability, and a canonical `address` when the row can be addressed. A session UUID or `--commit <sha>` reverse-resolves the owning fiber and its disposition; `--materialize [--dir <d>]` resolves every available transcript to an ordinary local file and writes a `manifest.json` |
-| `shuttle message <target> [text\|-]` | Send to a full address, a unique native session ID, or a fiber path, slug, or UID, which sends through its owner's durable inbox (`--attach`, `--file`, `--context-only`, `--notify-when-idle`, `--notify-wake`, `--from`, `--message-id`, `--json`). Session IDs resolve through live discovery and the session ledger; ambiguous IDs list their candidate addresses. `-` and `--file -` read multiline text; repeat `--attach <path>` to include binary files. Receipts print the resolved canonical address and message ID for a safe explicit retry. A fiber message is refused, sending nothing, when the local daemon reports a CLI contract level other than this shuttle's, or when the fiber's owner reports that its own CLIs are at another level than it was built for: such a daemon queues the message and does not deliver it until it runs level with its CLIs |
-| `shuttle transcript [--date YYYY-MM-DD] [--fiber <id\|slug>] [--since HH:MM[:SS]] [--recorder HOST]` | Read the day's spoken transcript, including the card each line went to (`--json` for the daemon response) |
-| `shuttle say "<text>"` | Queue a spoken line on the speaker host, in the voice of the calling worker's role (its charter's `voice:`); playback waits behind queued lines and while the human talks, and a line whose card is out of view is held until its card is in view or `shuttle say --play` opens it. `--fiber` names the speaker from a plain terminal; `--voice` overrides the voice for this line. For voice conversations with the human only |
-| `shuttle voices` | List the voice bank and pocket-tts built-ins on the speaker host, each with the role whose charter claims it |
-| `shuttle say --held` | List spoken lines held because their card is out of view; `shuttle say --play` opens the card waiting longest (routes Listen to it and plays its lines), `--next` moves to the next card, `--stop` leaves the rest held |
-| `shuttle inbox consume <fiber-key> <address-or-dash> <epoch> [--idle] [--unknown] [--busy] [--costly] [--message <id>]` | Consume a fiber's inbox for its live worker, or with `-` and epoch 0 for a fiber with no worker; JSON action is `wait`, `wake`, `context` (quiet entries sent to a receiver without a hook), `fresh` or `launch` (a session to start for the reserved `members`), with `turn` when the worker's idle and cost facts would decide, and `message`, the `--message` entry's state after the pass |
-| `shuttle inbox record-begin [--from <sender>] [--source human\|voice\|pulse\|message] [--fiber <uid> [--ask <question>]] <fiber-key> <id>` | Record a line the daemon transports itself (typed or spoken human input, a pulse tick, an agent's fresh request), read from stdin, and with `--fiber` a human line's family-board row; JSON `created` permits only the first caller to transport it, and `disposition` is the record's outcome |
-| `shuttle inbox record-settle <fiber-key> <id> delivered\|unknown\|undeliverable` | Settle a recorded line without resending it |
-| `shuttle inbox put <address> <message-id> <text>` | Enqueue an entry in this host's inbox for a fiber key or a session's `shuttle://` address, with its delivery wishes (`--source`, `--turn`, `--if-costly`, `--not-before`), `--from` and `--derived`; see [The inbox](../dev/inbox.md) |
-| `shuttle inbox pending <address>... [--waking]` | Print one JSON object of each address's `{count, scheduled}`: the due entries' count and every entry with a delivery time, overdue ones included; `--waking` prints a count per address instead, of only the due entries that ask for a turn, free or held by an open batch, and none while a launch reserved in its lease still owes one |
-| `shuttle inbox rekey <store>...` | Move every Shuttle-managed fiber's inbox still keyed `<store>:<uid>`, for any of the stores, to `fiber:<uid>`, and repoint session links; idempotent, run by the daemon at boot; prints how many moved |
-| `shuttle inbox ls <fiber-or-key> [--scheduled]` | List pending entries with id, time, sender and first text line (`--json`); `--scheduled` includes only entries with a delay, including overdue entries and their wait reason. Fiber ids, slugs and uids use the owner's inbox, and one that names no fiber is an error; raw keys read this host |
-| `shuttle inbox cancel <fiber-or-key> <message-id>` | Cancel a pending entry, so it is never delivered; an in-flight transport attempt cannot be retracted. Fiber references route to the owner; an unreachable owner fails with its host named |
-| `shuttle message [<fiber>] <text> --in <duration>\|--at <time>` | Schedule a durable fiber check-in; omitting the fiber uses the sender's own fiber. Durations accept Go units and `d`; times accept RFC 3339, sender-local `YYYY-MM-DD HH:MM`, or next local `HH:MM`. `--fresh` and session addresses are refused. The receipt prints the resolved sender-local and UTC time; retry with `--message-id <id> --at <that UTC instant>` |
-| `shuttle inbox thread-state` | Establish the thread capture window and print its baseline (exit 3 on a corrupt state) |
-| `shuttle inbox thread-put` | Capture a JSON array of `{id, record, board}` thread publications from stdin into the routing inbox, storing each `board` record in its entry, then append every board line the routing inbox's entries still owe; print the ids created, the publications refused and the board lines that could not be appended |
-| `shuttle inbox routes` | List the routing inbox's pending thread publications |
-| `shuttle inbox route <id> --current true\|false\|unknown` | Advance one routing entry from the daemon's fresh facts (`--record` once its recipient resolves, and `--key` when this host owns it): wait, place, settle as superseded or expired, or answer `forward` or `session` for the daemon's handoff |
-| `shuttle inbox settle <id> forwarded\|delivered\|undeliverable` | Record a routing entry's confirmed handoff |
-| `shuttle meeting start` | Start a meeting: Listen on, unmuted, pinned to the calling worker's card (`--fiber` names one from a terminal), transcribing the computer's audio as well as the mic. The meeting also ends when Listen stops, when Listen follows again, or after twenty minutes with nothing heard |
-| `shuttle meeting end` | End the meeting: stop transcribing the computer's audio and follow the view again; a no-op outside a meeting |
-| `shuttle transcript <session-id>` | Print the native transcript path when local, or verify and materialize an exact remote copy in the managed cache; inspect it with the harness's ordinary `jq`/`rg` recipes (`--json` for metadata and paths) |
-| `shuttle agents` | List the effective agent registry (`--source builtin\|user`) |
-| `shuttle agents resolve <agent>` | Resolve one agent with its axes (`--effort`, `--chrome`) |
-| `shuttle agents init` | Seed `~/.config/shuttle/agents.json` from the built-ins (`--path`, `--force`) |
-| `shuttle agents effort <agent> <level>` | Set an agent's default effort as an `overrides` entry in the user registry (`--reset` removes it) |
-| `shuttle attach <fiber>` | Attach to tmux or ask the local daemon to open a Rex worker in the Rex app; recreate a missing terminal Codex viewer of the same owned thread without starting a turn. Remote Rex has no SSH TTY renderer |
-| `shuttle session-name <fiber>` | Print the canonical worker name for a fiber |
-
-`attach`, `session-name`, `kill`, `tapestry`, `sent-files ls`, and fiber message
-targets require one exact match across configured stores; they refuse guessed paths and duplicate matches.
-
-### `shuttle change <fiber> [--pr N | --base B | --list]`
-
-Bake a change on the host holding the fiber and worktree:
+`shuttle --help` lists its verbs in three groups: **Work**, the verbs a worker
+uses every session; **More**, for the occasions that need them; and
+**Operate**, for the human and the fleet's upkeep. The worker's loop:
 
 ```bash
-shuttle change review-task --base origin/main --story story.json
-shuttle change review-task --base origin/main --head topic/change \
-  --repo "$PWD" --name walkthrough --story story.json --check --json
+shuttle find "<words>"              # fibers and session transcripts
+shuttle thread <parent> "<ask>"     # a child constitution, armed
+shuttle arm <fiber>                 # make it run, from any state
+shuttle set <fiber> key=value       # its agent, host, schedule, role, ...
+shuttle message <fiber> "..."       # reach its worker
+shuttle close --post "<conclusion>" # done; handoff, ask or rest otherwise
 ```
 
-| Option | Meaning |
-|---|---|
-| `--pr N` | GitHub PR number; bakes the PR's head against its base |
-| `--base B` | Commit or ref; compare its merge base with head to head. Without `--pr` or `--base`, the fiber's `shuttle.change` names the change: its first PR, else the checked-out branch as it stands, uncommitted work included, against `change.base` or the remote's default branch |
-| `--head H` | Head commit or ref, default `HEAD` |
-| `--repo DIR` | Git worktree directory, default fiber's `shuttle.project_dir` joined with `shuttle.change.repo`, else cwd |
-| `--story FILE` | Optional JSON reading story with chapters, stops, flags and role overrides |
-| `--name NAME` | Companion filename stem, default slugified head ref, else fiber slug for detached `HEAD` |
-| `--check` | Validate and report without writing |
-| `--cache` | Write the bundle to `$XDG_CACHE_HOME/felt/changes/<fiber-uid>/<name>.change.json` (`~/.cache` when unset); read a story sidecar beside the fiber but write nothing there, and emit no file receipt |
-| `--list` | Read each PR in `shuttle.change.prs` through `gh pr view`, concurrently, and print it in the order named: number, title, head → base, state, checks and line counts, or gh's complaint for a PR it cannot read. Fetches no refs and writes nothing; `--json` prints the list (`[]` for none). Combines with none of `--pr`, `--base`, `--head`, `--story`, `--cache`, `--check` |
-| `--json`, `-j` | Output the validation and hunk-coverage report as JSON |
-
-The command resolves the supplied refs, finds their merge base and writes `<name>.change.json` atomically beside the fiber's Markdown file.
-The patch, files, hunks, coverage and commits all describe the change from that common ancestor to head, like a pull request's three-dot diff.
-The bundle's `base` records the merge-base SHA; `base_ref` preserves the supplied base ref.
-No common ancestor is an error.
-Only committed content enters a `--base` or `--pr` snapshot; dirty and untracked files are excluded. The fiber-named branch view adds them as one `Uncommitted changes` commit, staged through a copy of the index (see [Changes](../concepts/changes.md#the-change-on-open)).
-`repo.name` comes from origin's repository path, falling back to the main worktree directory's basename.
-`repo.forge_url` normalizes HTTP(S) origins and scp-style GitHub/GitLab origins to HTTPS without credentials, query, fragment or `.git`; other origins produce `null`.
-The version 2 bundle contains commits and a file inventory with path-derived roles, one source-row table per file, and hunk/window references for Story and Remaining.
-Other bundle versions need a rebake.
-Go resolves each story stop's excerpt; the reader does not parse Git output or calculate coverage.
-Without a story, `story` is `null` and every changed line remains unshown.
-A successful bake beside the fiber emits a fiber-addressed file receipt, so the change appears among the fiber's sent files without an embed.
-The title comes from the story's optional `title`, otherwise the head commit subject.
-A fiber doesn't need a Shuttle block; a block naming another host requires running the command there.
-The CLI invokes Git directly and makes no model calls.
-
-Story input rejects unknown JSON fields and duplicate chapter ids.
-Validation reports every unknown file and every range that overlaps no hunk on the chosen side.
-Invalid stories exit nonzero and don't replace an existing bundle.
-Changed lines are shown by the union of stop ranges on their own side; context-only stops and flags do not count.
-Go resolves the unshown changed lines into Remaining excerpts with a little context.
-Text output lists changed lines shown of total and each remaining excerpt as `Remaining: path:line`.
-Unshown lines do not fail validation.
-`--json` emits `{valid, covered, total, uncovered, errors}`, with `path` added after a successful write.
-`covered` and `total` count changed lines. Uncovered excerpts include `file`, `old_from`, `old_lines`, `new_from`, `new_lines` and `windows`; each window references the bundle file's source-row table.
-`--check` emits the same report without writing or adding `path`.
-See [Changes](../concepts/changes.md) for the full bundle schema and story-authoring format.
-
-### Daemon and host operations
+### Work: read
 
 | Command | Purpose |
 |---|---|
-| `shuttle doctor` | Diagnose the shuttle binary, host identity/configuration, listener, daemon contract, and tmux integration; warn about local fiber context pending for at least ten minutes and about each fiber in this host's stores that cannot be read |
-| `shuttle daemon start` | Start the local Mix release in the foreground; atomically claims its endpoint and refuses an answering daemon or live start, install or upgrade claim |
-| `shuttle daemon stop [--within <directory>]` | Stop the local daemon using its reported boot path and mark the shutdown intentional; `--within` refuses a missing or out-of-directory release receipt |
-| `shuttle daemon status` | Print daemon state including its booted `release_path`; exits 2 when the daemon is down |
-| `shuttle daemon check` | Compare this host's daemon with these CLIs: a running daemon by the CLI contract level it was built for and its release version (by its contract level alone when a checkout built it), a stopped one by the version of the release it would start (not at all when a checkout built it). Prints both and the command that brings it level when they differ, nothing when they match or no daemon is installed; always exits 0 |
-| `shuttle daemon upgrade` | Replace the selected fetched release with this CLI's version of the release archive, verified by starting its runtime before anything is replaced, and copy its `shuttle-launch` to `~/.local/bin` as the installer does; then stop a running daemon so its supervisor or respawn loop starts the new release. A daemon that is listening but does not report its version, or a `~/.shuttle/owner-node` naming another login node, fails the upgrade before anything is replaced. With no daemon running, the upgrade holds the daemon's ownership claim while it replaces the release, failing first when a daemon is starting, so a `shuttle daemon start` meanwhile fails and its retry starts the new release. When nothing restarts the stopped daemon, the upgrade fails naming `shuttle daemon start`, which runs in the foreground, and then `shuttle daemon release`. The replaced release is kept at `<release>.previous` unless the upgrade sees a daemon running the new one. A download has an overall time limit. The restart arms the boot quarantine. Refuses a release built from a checkout, which `bin/shuttle-deploy` deploys |
-| `shuttle daemon select-release <path>` | Validate a built release and atomically select it in `~/.shuttle/repo` for the next launch; does not cycle a running daemon |
-| `shuttle daemon release` | Release the boot quarantine |
-| `shuttle daemon reset <remote>` | Restart recovery for a tripped, degraded or unreachable remote |
-| `shuttle daemon install [options]` | Install the per-user keep-alive supervisor; `--stores` pins its store list |
-| `shuttle daemon uninstall [--label <name>]` | Remove the per-user keep-alive supervisor |
-| `shuttle version` | Print the running daemon version or, when it is down, the local Mix release version |
+| `shuttle find <query>` | Fibers and session transcripts in one call; `--fibers` or `--transcripts` searches one side (see [Session transcript search](#session-transcript-search)) |
+| `shuttle show <fiber>` | Felt-compatible fiber read with Shuttle's resolved facet in JSON output |
+| `shuttle show <session>[/<agent>][@<host>][:<line>]` | The stretch of a session transcript around a `shuttle find` address, tool calls folded to their names (`--around`); without a line, how the session opened and how it ended |
+| `shuttle status [fiber]` | One line per shuttle-managed fiber, with remote state read from its owner; unavailable owners permit a labeled stale local copy, while authoritative not-found never does. `--all`/`--remote` include the complete owner inventory, including closed and rested constitutions absent from the local archive. Closed ones hidden from the table (`--closed` shows them; `--json` always includes them; `--all`, `--remote <name>` — mutually exclusive, `--include-orphans`); with a fiber, a detailed single-fiber report — key block fields, any running worker, a `tapestry:` line with the path of its `tapestry.html` when one exists — ending in a dispatch verdict: eligible on which host (status and host ownership, noting a missing `project_dir`), or the verb that makes it so. Its `--json` adds the board's `column` (`drafts`, `in_flight`, `awaiting_review`, `tempered`, `discarded`, `resting`, `roles`), the review `verdict` (`tempered`, `discarded` or null), `tapestry`, and for a rest that waits, `blocked_on` and the `until` name it reads as. A block naming an agent the registry does not know is flagged, `!` in the table with a line naming the fix, and `agent_problem` in `--json`; the daemon maps no other name to an agent, so such a block fails every dispatch until fixed |
+| `shuttle status --workers` | Live worker terminals Shuttle launched, with the fiber each works on when resolvable; fiberless workers (a capture's `capture-<hex>`, a resumed session's `resume-<id>`) are listed too. `--host <host>` asks that host's daemon (`GET /terminals`); `--json` gives `[{session, fiber_id?}]` |
+| `shuttle board [fiber]` | Read family activity from the local daemon (below); `--files` lists the files a fiber's workers sent |
+| `shuttle threads <fiber>` | A constitution's direct threads from this host's daemon, using owner-authoritative feeds; unavailable owners permit a labeled stale local copy in every state. A reachable owner's incomplete cache reads Unknown with its cache state, without an unreachable-host claim. Grouped Waiting, Working, Armed, To review, Draft, Resting. Armed is active with no worker running anywhere the daemon can see; `Armed · host unreachable` means its host is out of the daemon's fleet view. Each row gives the id, state, name, the first sentence of the outcome, and the count of unfinished threads below; a thread resting until something reads `⏸ until <name>`; `N waiting for its next worker` counts the thread results and messages queued for a constitution this host owns that has no live worker, on the header for the orchestrator itself and on each row. Archived threads (a tempered or discarded verdict) are a count; `--all` lists them and every deeper level, indented. `--json` adds each thread's board column and `pending_results` |
+| `shuttle sessions [fiber\|session-uuid]` | With no argument, list live native sessions across the fleet (`--host`, `--harness`, `--json`); JSON rows include `fiber` when the host's session ledger records a pairing. With `--since <time>` (what `shuttle find --since` takes: `30d`, `12h`, a date, or an RFC3339 time), list every Claude, Codex, Pi and Antigravity session on this host — or on `--host <host>`, through that host's daemon — with a transcript message since then, live or ended, newest first: last activity, `live`, harness, the `shuttle show` address on that host, and the fibers it worked on (`--harness`, `--json`). With a fiber or session, show the composite ledger by UID, including historical paths, lifecycle events, hosts, harnesses, staleness, transcript availability, and a canonical `address` when the row can be addressed. A session UUID or `--commit <sha>` reverse-resolves the owning fiber and its disposition; `--materialize [--dir <d>]` resolves every available transcript to an ordinary local file and writes a `manifest.json` |
 
-`shuttle` reads ordinary fiber data through felt's Go library. The daemon
-shells out to `felt` for fiber content and writes and to `shuttle` for resolved
-views and Shuttle-owned operations.
+### Work: shape the work
+
+| Command | Purpose |
+|---|---|
+| `shuttle thread <parent> "<ask>"` | Create a child constitution under `<parent>`, armed unless `--draft`, and print its id. The ask becomes its name and lede. Host, project_dir, role and agent inherit from the parent, except that a lead-only parent agent (`lead_only` in the registry, e.g. `claude-fable`) hands its threads to its `thread_agent` or the default agent; override with `--host`, `--project-dir`, `--role` (a bare office takes the checkout's `felt.person`), `--agent`; a child given no role is stamped with that person. Changing `--host` requires `--project-dir`. Armed remote creation goes through the owning daemon, which validates paths and writes the fiber in its own store. An unreachable owner fails creation without writing a local copy. `--draft` keeps a local draft, which `shuttle arm` later moves to its owner. `--slug` names the child (default: derived from the ask). Runtime, schedule, seat and `surface` do not inherit. `--take` moves the caller's live session into the child and arms its source for a fresh worker; it requires the caller's host and is incompatible with `--draft`. If the move fails, the child stays created as a draft |
+| `shuttle arm <fiber>` | Make a fiber run (`status: active`), from whatever state it is in. With no `shuttle:` block it adds one on this host (or `--host`) and arms it: `--project-dir` is required unless `--draft`, `--agent` picks the agent, and `-s/--schedule` (with `-z/--tz`, default UTC) makes it standing. A draft or resting constitution is armed; a standing one resumes its schedule with its run concluded (`handed_off_at`), so it runs at the schedule's next tick. An armed one is re-armed, concluding a standing run that waits on review. A closed one has its verdict cleared and is armed again. `--draft` stops short: a new block lands in Drafts (`status: open`) and a closed fiber reopens there. On an existing block, `--project-dir`, `--agent` and `--schedule` are written first, as `shuttle set` writes them; remote paths are validated and saved by the owner, without changing the local Git mirror. A block without a `project_dir` arms as it is, and its worker starts in the felt store. A remote arm carries this host's copy (`--carry` insists on it over a copy the owner holds); an owner without the fiber has it created from this host's armed copy, moving a local draft and keeping any other copy here. `--local` skips the daemon |
+| `shuttle set <fiber> [key=value ...]` | Read or write a constitution's fields (table below). With no pairs, print every settable field and its current value. Fields apply to the next launch; `set` never starts, stops or arms a worker, and leaves status, verdict and runtime as it finds them. Each group of fields is its own validated, owner-routed write, so a refusal leaves the groups before it written. `--local` writes here and never routes |
+
+| Field | Writes |
+|---|---|
+| `agent=<id>` | The agent that runs it. The agent is a registry id or alias: any other name, a model name included, is refused with `<id> is not an agent; \`shuttle agents\` lists them`, as `arm --agent`, `take --agent` and `thread --agent` refuse it |
+| `effort=<level>` | The agent's effort; empty for the agent's default |
+| `chrome=true\|false` | A Claude worker's browser |
+| `project_dir=<dir>` | The worker's directory on the owning host; with `host=`, the directory on the destination |
+| `kind=oneshot\|standing` | The block's kind; standing needs a schedule |
+| `schedule="<cron>"`, `tz=<zone>` | A standing constitution's 5-field schedule and its IANA timezone. A schedule-only edit (`set <fiber> schedule="0 7 * * *"`) keeps the kind |
+| `role=<office>[/<person>]` | The fiber's top-level `role`, removing any `shuttle.role` from its block; a bare office is stored as `<office>/<person>` when the repository's `git config felt.person` names one. The office needs a charter (see below); an empty value clears both role and seat |
+| `seat=true\|false` | `shuttle.seat: true` makes it a resting seat of its role, in the board's Roles band; it requires a role. `false` removes the field |
+| `channel=<name>` | `shuttle.channel`, trimmed and otherwise as given (one line): constitutions declaring one name speak in one board channel, and a thread inherits its ancestor's. Empty removes the key. Works on a constitution of any status, closed included |
+| `outcome=<text>` | The `outcome:` field, the card's headline |
+| `host=<host>` | Move the constitution to that host's daemon (`project_dir=` for the working directory there). Without `--local`, the destination takes it over first, then the previous host stops any worker and releases it, best effort; `--local` writes directly offline |
+
+`shuttle uninstall <fiber>` (under Operate) removes the block to start over.
+
+`set role=` finds charters by [the charter rule](../concepts/roles.md#where-a-charter-lives): `roles/<slug>` at the top of the shared store (the enclosing store when the project is a view into it), or `<mount>/roles/<slug>` in a repository linked in at its top level, the store's own winning a collision.
+A missing charter is an ordinary fiber: create it with `felt add roles/<office> "<Office name>" -t role` in the shared store, then assign the role.
+`felt roles` lists the charters.
+
+Older CLIs can duplicate UID-less documents and delete the sender's copy when arming across store views; cross-host documents need an intrinsic `id:` UID.
+
+### Work: leave
+
+The last command of a worker's session is one of these.
+
+| Command | Purpose |
+|---|---|
+| `shuttle close [fiber]` | Set status to `closed`; `--temper` or `--discard` records a verdict. Without one a oneshot's verdict is cleared. A standing constitution has no review: `close` refuses it without a verdict; `--temper` tempers its current run (clears the ask, concludes the run, keeps the schedule armed) and `--discard` retires it and ends its schedule; `rest` pauses it. A thread wakes only its nearest orchestrator by default; `--quiet` sends its outcome as context without waking. The next ordinary close wakes again; ask always wakes. Results never automatically propagate further. A worker closing its own top-level oneshot for review must have written `tapestry.html` since its dispatch. Without a verdict, top-level work awaits the human's review and a thread its orchestrator's. `--review "<why>"` marks a thread for the human: it closes the thread, writes `shuttle.review: {note, at}`, and puts it before the human for review; the note is required, a verdict is exclusive with it, a worker cannot mark its own fiber, and arming it again clears it. A worker closing its own constitution for review is refused while a closed, unmarked thread beneath it has no verdict. `--post "<conclusion>"` is the closing post: it is written as the fiber's `outcome` and as the text of the board's close line, with each `--file` attached; without it the outcome stands as it is. `--post` is refused with `--review` and on a standing run's temper. `--wake` with `--post` records `wake: true` on the close line, asking for it to reach the human now; it is accepted only on top-level work closed for review, whose close line is addressed to the human, and starts no session. The close line is addressed to the orchestrator that reviews it, or to the human at the top level; a mark is addressed to the human with its note; a verdict is unaddressed. When a worker closes its own fiber for review with commits ahead of upstream, `close` tries a plain fast-forward `git push` once for the store repository (never for `project_dir`), warns on stderr for any repo still ahead, and appends that line to the outcome and close receipt without blocking. When commits the worker's session made since dispatch (by the commit ledger) reached a remote `main` or `master` branch, by sha or by subject after a rebase, close adds a `Landed on main from this session` line to the outcome and receipt, reminding the reader that work landing before anyone else read it was owed one fresh-context review; the fiber's own store is not counted. With a glance model set (`shuttle host glance`), a worker's own close for review of a fiber with a page shows the page's first screen to that model first and holds once, printing its answers, for each page version it has not glanced at |
+| `shuttle ask [fiber] "<one-line question>"` | Raise a non-blocking question for the human in `shuttle.ask: {text, at}`; the worker keeps working, and the board draws the constitution waiting on you with the question as what it wants. `--clear` removes it. Arming the fiber and messaging its worker clear it too. Works offline and accepts `-C <store>`. The same report rule as `close` holds for a question from a worker on its own top-level oneshot |
+| `shuttle handoff [fiber]` | Stamp the clean-exit signal; a worker's final action before its tmux session ends, so a fresh worker takes the next slice. A block naming an agent the registry does not know is refused before stamping, so the successor never launches on it: fix it with `shuttle set <fiber> agent=<id>` and hand off again. When a worker hands off its own fiber with commits ahead of upstream, `handoff` tries a plain fast-forward `git push` once for the store repository (never for `project_dir`), warns on stderr for any repo still ahead, and appends that line to the handoff receipt without blocking |
+| `shuttle rest [fiber]` | Put a constitution in Resting without review: `status: open` + `horizon: stashed`, verdict cleared, run concluded, an arrived `due:` cleared, a live worker stopped. Works in any state, including standing and tempered/discarded. `--until` says what the rest lasts until: a `YYYY-MM-DD` return day, or a fiber or free text it waits for (`shuttle.blocked_on`, a fiber stored by uid, whose close reaches the thread's orchestrator as context and arms nothing); `--until ''` rests undated and waiting for nothing. On a constitution already at rest, `--until` changes only that; `arm` and `close` clear the wait. Routes through the owning daemon, which writes it inside its Poller and stops the worker through its terminal backend; `--local` writes here and stops nothing, and an unreachable daemon is bypassed with a local write and tmux kill |
+
+`shuttle handoff`, `shuttle close`, `shuttle rest` and `shuttle ask` accept an omitted fiber inside a worker.
+Current native session bindings and the exact tmux pane identify its destination after `take`, ahead of an inherited dispatch path.
+If the only available identity is `SHUTTLE_FIBER_PATH` (no native session ID or tmux pane), the environment cannot follow the move: pass the destination explicitly to `handoff`, `close`, and `rest`.
+
+### Work: talk
+
+| Command | Purpose |
+|---|---|
+| `shuttle message <target> [text\|-]` | Send to a full address, a unique native session ID, or a fiber path, slug, or UID, which sends through its owner's durable inbox (`--attach`, `--file`, `--context-only`, `--fresh`, `--notify-when-idle`, `--notify-wake`, `--from`, `--message-id`, `--json`). Session IDs resolve through live discovery and the session ledger; ambiguous IDs list their candidate addresses. `-` and `--file -` read multiline text; repeat `--attach <path>` to include binary files. Receipts print the resolved canonical address and message ID for a safe explicit retry. A fiber message is refused, sending nothing, when the local daemon reports a CLI contract level other than this shuttle's, or when the fiber's owner reports that its own CLIs are at another level than it was built for: such a daemon queues the message and does not deliver it until it runs level with its CLIs |
+| `shuttle message [<fiber>] <text> --in <duration>\|--at <time>` | Schedule a durable fiber check-in; omitting the fiber uses the sender's own fiber. Durations accept Go units and `d`; times accept RFC 3339, sender-local `YYYY-MM-DD HH:MM`, or next local `HH:MM`. `--fresh` and session addresses are refused. The receipt prints the resolved sender-local and UTC time; retry with `--message-id <id> --at <that UTC instant>` |
+| `shuttle post <text\|->` | Post to a family board without waking anyone (below) |
+| `shuttle send-file <path> [path...]` | Put files in front of the human, saying why (`--caption`); `--show` also puts them on the thread page (below) |
 
 ### Session discovery and messaging
 
@@ -593,38 +480,223 @@ message ID are refused.
 session. `shuttle send-file` publishes artifacts to the human's IDE using
 the existing owner-served file surface.
 
-### Fleet / operator plumbing
+### `shuttle board [fiber] [--since 2h|<RFC3339>] [--all] [--turns] [--files] [--json]`
 
-Judge reach through the daemon, never with a shell probe.
-On a userspace-Tailscale host, `curl`, `ssh` and `/dev/tcp` from a worker's shell do not route into the tailnet at all and can time out, while the daemon dials through the LocalAPI socket.
-Use `shuttle remotes list` or the local daemon's `/api/v1/fleet` to check reach.
-Remote creation and control go through the owning daemon.
-The owner writes an armed constitution into its own store; dispatch does not wait for Git synchronization.
-An unavailable owner fails the request; a missing fiber returns not-found with its host and identifier.
-See [Connect your machines](../shuttle/remotes.md#verify-work-across-the-connection) for reach checks and shared-host API access.
+Read family activity from the local daemon, oldest first.
+Omit the fiber inside a worker to use its own family; `--all` reads across families.
+Each stretch of the human's turns, typed or spoken, reads as one line counting them per worker; `--turns` lists them in full, and `--json` always carries them.
+Times print in the host's zone; a `--since` later than now is refused with the current time.
+
+### `shuttle post <text|-> [--fiber <id>] [--to <address>] [--file <path>]... [--wake]`
+
+Post to a family board without waking anyone. A post is a line in its channel on the board, readable by everyone.
+The current worker identifies the member, or `--fiber` selects one explicitly; `-` reads the text from stdin.
+It prints one line saying it posted, as whom, to whom and with how many files; a post that printed it is on the board, and posting it again shows it twice.
+Its address, the record's `to`, says whose attention it asks for: `--to human` or the human's name (`SHUTTLE_HUMAN`, else the first word of Git's `user.name`) records `{label: <name>}`, a person; `--to <fiber>` records that fiber. Without `--to` a post goes to the poster's orchestrator, and is unaddressed at the top level.
+A post addressed to the human waits on them until they reply or clear it, or the poster says something newer (see `waiting` under [`/board/family`](api.md)).
+Each `--file` attaches a readable regular file: it is recorded as a sent file, as `shuttle send-file` records it, and the post lists its absolute path in `files`.
+`--wake` records `wake: true`: the post should reach the human now rather than in a later digest. It starts no session; whatever notifies the human reads it from the board. It needs a post addressed to the human, and is refused for a fiber address or an unaddressed post.
+Recording works offline.
+
+### `shuttle send-file <path> [path...] [--caption <text>] [--show]`
+
+Publish readable regular files to the Shuttle board and the session/fiber sent-files
+trail. `--show` writes the `file_sent` event with `"show": true` so a
+thread page marks the new file unread and auto-advances to it when idle; without
+it the delivery is recorded without `"show"`. Claude, Codex, Pi and Antigravity sessions use this command. Paths are resolved to absolute
+paths on the owning host. The command copies each file, with its own access,
+into the host's copy store (`sent-files/` beside the event stream, named by
+content digest) and the event names each copy under its path. The board opens
+a sent file from its path while the host's daemon can read it there, so a
+rewritten report stays live, and from the copy otherwise: a file sent from
+`~/Documents`, which a launchd daemon cannot read, or from a scratch directory
+since cleared, still opens. Files over 256 MiB are not copied, nor are the
+files of a send that cannot hold the copy store's lock within 2 seconds; each
+send removes copies untouched for 30 days.
+The command reads the whole batch before recording one `file_sent` event.
+It fails visibly if attribution or recording is unavailable.
+`--caption "<text>"` records why the files are sent on that event; the board
+shows it as the words of a file message that has none of its own.
+
+Session identity comes from `--session`; else the calling harness session;
+else the current tmux session's local ledger. A worker's tmux name identifies
+its fiber. Outside a harness, pass `--session <native-session-id>`.
+
+The calling harness session, which `send-file`, `message`, `find`, `take`,
+`thread` and a bare `handoff`, `close` or `rest` all use, is the
+nearest harness among the process's ancestors that registered a receiver
+through its hooks. Harnesses nest, and a child inherits every parent's
+exported session id, so ancestry decides wherever it can, except that a
+different id exported by the harness ancestry found names a nearer,
+unregistered session of that harness, which is the caller (`message` keeps
+the registered receiver as its sender). Otherwise the
+environment does: `PI_SESSION_ID` when `AI_AGENT=pi` (Pi's own marker, which
+also outranks an ancestry answer from another harness, since a Pi without a
+receiver is invisible to ancestry); else the first set of
+`ANTIGRAVITY_CONVERSATION_ID`, `CODEX_THREAD_ID`, `CLAUDE_CODE_SESSION_ID`,
+`CLAUDE_SESSION_ID`, `PI_SESSION_ID`.
+The event stream uses the same configuration as `shuttle hook event`; recording
+works offline and confirms registration, not a completed client download.
+The daemon also reads `SendUserFile` hook events as sends, with their `caption`;
+`shuttle hook event`, running inside the harness, takes their copies.
+
+### `shuttle board <fiber> --files [--json]`
+
+List a fiber's sent files from its owner, through the local daemon, newest first: when each was sent, its absolute path on the owning host, its caption, and the `/api/v1/file` URL that serves it.
+Each path appears once, at its newest send, and at most 50 are listed.
+`--json` gives `{fiber, uid, host, source, files}`; each file is the daemon's `/sent-files` entry plus `url`.
+
+With the daemon unreachable, a fiber this host owns is read from the host's event stream instead, without URLs (`source` is `events` rather than `daemon`).
+A fiber another host owns needs the daemon.
+A daemon that listens on a unix socket has no URL to give.
+
+### More
 
 | Command | Purpose |
 |---|---|
-| `shuttle remotes list` | List the fleet: the file's entries (disabled ones included) and the local daemon's discovered tailnet peers, with a SOURCE column (`configured` or `discovered`), a REACH column (`healthy <sha> up <uptime>`, `stale <last_error…>`, `unpolled`, or `?` when unknown), and a line on discovery's state; an unreachable daemon lists the file alone and says so. Validates paths, proxy/dial exclusivity, duplicate names, and port collisions. `--configured` lists and validates the file alone without asking the daemon (reach unknown); `--json` adds `discovery` (or `discovery_error`) to the normalized document and each remote's verbatim `health` and `build` objects from `/api/v1/fleet` (`null` when unknown) |
-| `shuttle remotes add <name>` | Add or replace a remote in the file (`--port` or `--url`, `--ssh`, `--remote-port`, `--remote-socket`, `--display`, `--checkout`) |
-| `shuttle remotes rm <name>` | Remove a remote from the file; a discovered peer is suppressed with an `"enabled": false` entry instead |
-| `shuttle remotes path` | Print the fleet file path (`~/.config/shuttle/remotes.json`) |
-| `shuttle remote-control` | Show this daemon's managed Claude Remote Control hosts, one per folder, with each last exit screen and retry time; `--json` returns the full reconciled status from `/api/v1/remote_control` |
+| `shuttle pause <fiber>` | Set status to `open`, clear the verdict so the card lands in Drafts, and kill any live worker through its owner (`--no-kill` to leave it running); the schedule is kept |
+| `shuttle take <fiber> [title]` | Make the conversation you are in the fiber's worker, without ending it or copying its context. When you are a fiber's worker, your session moves to `<fiber>`, which must carry a `shuttle:` block and have no live worker; the fiber you held gets a fresh worker from its `## Status` (`--rest` leaves it Resting, `--draft` in Drafts; `--from <fiber>` names it when detection cannot). The destination receives the session UUID, watcher and current assignment; exact-session messages still reach it, and repeating the same move succeeds without a second one. When you are no fiber's worker, `<fiber>` is created (titled `[title]`) when missing, given a block on this host when it has none (`--project-dir`, default the current directory; `--agent`; `--role`), and armed with your session as its worker; `--session-uuid` names the session when the harness hides its id. Both fibers must belong to this host. A claim the daemon cannot confirm leaves the fiber an unarmed draft, so no second worker launches for it. Supports `--json` |
+| `shuttle tapestry <fiber>` | Where a fiber's `tapestry.html` is: its local path, the URL the local daemon serves it at, and the fiber's thread page. A fiber another host owns is read from its owner, so a tapestry never synced here still has a URL. `--path` prints only the local path, `--url` only the URL (the thread page's when there is no tapestry), `--open` opens it, `--glance` shows its first screen to the glance model (`shuttle host glance`) with no other context and prints what it takes the page to say; `--json` gives `{fiber, uid, host, exists, path, file_url, thread_url, source}` |
+| `shuttle inbox ls <fiber-or-key> [--scheduled]` | List pending entries with id, time, sender and first text line (`--json`); `--scheduled` includes only entries with a delay, including overdue entries and their wait reason. Fiber ids, slugs and uids use the owner's inbox, and one that names no fiber is an error; raw keys read this host |
+| `shuttle inbox cancel <fiber-or-key> <message-id>` | Cancel a pending entry, so it is never delivered; an in-flight transport attempt cannot be retracted. Fiber references route to the owner; an unreachable owner fails with its host named |
+| `shuttle inbox put <address> <message-id> <text>` | Enqueue an entry in this host's inbox for a fiber key or a session's `shuttle://` address, with its delivery wishes (`--source`, `--turn`, `--if-costly`, `--not-before`), `--from` and `--derived`; see [The inbox](../dev/inbox.md) |
+| `shuttle say "<text>"` | Queue a spoken line on the speaker host, in the voice of the calling worker's role (its charter's `voice:`); playback waits behind queued lines and while the human talks, and a line whose card is out of view is held until its card is in view or `shuttle say --play` opens it. `--fiber` names the speaker from a plain terminal; `--voice` overrides the voice for this line. For voice conversations with the human only |
+| `shuttle say --voices` | List the voice bank and pocket-tts built-ins on the speaker host, each with the role whose charter claims it |
+| `shuttle say --held` | List spoken lines held because their card is out of view; `shuttle say --play` opens the card waiting longest (routes Listen to it and plays its lines), `--next` moves to the next card, `--stop` leaves the rest held |
+| `shuttle listen` | Read the day's spoken transcript, including the card each line went to (below) |
+| `shuttle meeting start` | Start a meeting: Listen on, unmuted, pinned to the calling worker's card (`--fiber` names one from a terminal), transcribing the computer's audio as well as the mic. The meeting also ends when Listen stops, when Listen follows again, or after twenty minutes with nothing heard |
+| `shuttle meeting end` | End the meeting: stop transcribing the computer's audio and follow the view again; a no-op outside a meeting |
+| `shuttle agents` | List the effective agent registry (`--source builtin\|user`) |
+| `shuttle agents resolve <agent>` | Resolve one agent with its axes (`--effort`, `--chrome`) |
+| `shuttle agents init` | Seed `~/.config/shuttle/agents.json` from the built-ins (`--path`, `--force`) |
+| `shuttle agents effort <agent> <level>` | Set an agent's default effort as an `overrides` entry in the user registry (`--reset` removes it) |
+| `shuttle change <fiber> [--pr N \| --base B \| --list]` | Write a Git snapshot and optional reading story as a `.change.json` companion, or into the host cache with `--cache`; with neither `--pr` nor `--base`, the fiber's `shuttle.change` names the change; `--list` reads the PRs it follows from GitHub without baking (`--head`, `--repo`, `--story`, `--name`, `--check`, `--cache`, `--json`) |
+| `shuttle capture <prompt> --project-dir <dir>` | Launch an agent from a prompt; it files and claims its own fiber (`--host` launches on another host, where `--project-dir` then is; `--agent`, `--effort`, `--chrome`; `--json` prints the daemon's answer) |
+| `shuttle dispatch <fiber>` | Ask the daemon to dispatch a fiber now (`--ad-hoc`); remote owners route through this host's daemon, carrying this host's copy (`--carry` insists on it over a copy the owner holds), and an owner without the fiber has it created from that copy first. `--message <text>` or `--message-file <path>` adds a launch directive. `--force` starts it as the board does: only host ownership is checked, and an unresolved launch reservation is cleared once no worker is observed running |
+| `shuttle kill <fiber\|terminal>` | Stop a fiber's live worker through its owner, writing no status or verdict: a fiber still active stays armed, so its daemon may launch a fresh worker, where `rest` and `close` settle it. A fiber with no worker is not an error (`--json` gives `{fiber_id, killed, session}`). A worker terminal's name as `shuttle status --workers` lists it (e.g. `capture-1a2b3c4d`) stops that terminal instead, the way to end a worker with no fiber; `--host <host>` names the host it runs on (default: this one). Only a terminal Shuttle launched is stopped (`--json` gives `{terminal, killed, session}`) |
+
+`take` identifies the conversation from the calling harness session (see
+`send-file` above) and the current
+tmux pane or Rex session and block; app sessions use `CODEX_THREAD_ID`, and
+the daemon must verify the native conversation. The host and surface must
+match the fiber's block. If verification fails, the fiber stays an unarmed
+draft; arming it could launch another worker. A take made from inside a
+harness also names the harness process, so the worker ends when that process
+does, and the terminal is then given back to the human rather than closed.
+
+`attach`, `kill`, `status <fiber>`, `board --files`, and fiber message
+targets require one exact match across configured stores; they refuse guessed paths and duplicate matches.
+
+### `shuttle change <fiber> [--pr N | --base B | --list]`
+
+Bake a change on the host holding the fiber and worktree:
+
+```bash
+shuttle change review-task --base origin/main --story story.json
+shuttle change review-task --base origin/main --head topic/change \
+  --repo "$PWD" --name walkthrough --story story.json --check --json
+```
+
+| Option | Meaning |
+|---|---|
+| `--pr N` | GitHub PR number; bakes the PR's head against its base |
+| `--base B` | Commit or ref; compare its merge base with head to head. Without `--pr` or `--base`, the fiber's `shuttle.change` names the change: its first PR, else the checked-out branch as it stands, uncommitted work included, against `change.base` or the remote's default branch |
+| `--head H` | Head commit or ref, default `HEAD` |
+| `--repo DIR` | Git worktree directory, default fiber's `shuttle.project_dir` joined with `shuttle.change.repo`, else cwd |
+| `--story FILE` | Optional JSON reading story with chapters, stops, flags and role overrides |
+| `--name NAME` | Companion filename stem, default slugified head ref, else fiber slug for detached `HEAD` |
+| `--check` | Validate and report without writing |
+| `--cache` | Write the bundle to `$XDG_CACHE_HOME/felt/changes/<fiber-uid>/<name>.change.json` (`~/.cache` when unset); read a story sidecar beside the fiber but write nothing there, and emit no file receipt |
+| `--list` | Read each PR in `shuttle.change.prs` through `gh pr view`, concurrently, and print it in the order named: number, title, head → base, state, checks and line counts, or gh's complaint for a PR it cannot read. Fetches no refs and writes nothing; `--json` prints the list (`[]` for none). Combines with none of `--pr`, `--base`, `--head`, `--story`, `--cache`, `--check` |
+| `--json`, `-j` | Output the validation and hunk-coverage report as JSON |
+
+The command resolves the supplied refs, finds their merge base and writes `<name>.change.json` atomically beside the fiber's Markdown file.
+The patch, files, hunks, coverage and commits all describe the change from that common ancestor to head, like a pull request's three-dot diff.
+The bundle's `base` records the merge-base SHA; `base_ref` preserves the supplied base ref.
+No common ancestor is an error.
+Only committed content enters a `--base` or `--pr` snapshot; dirty and untracked files are excluded. The fiber-named branch view adds them as one `Uncommitted changes` commit, staged through a copy of the index (see [Changes](../concepts/changes.md#the-change-on-open)).
+`repo.name` comes from origin's repository path, falling back to the main worktree directory's basename.
+`repo.forge_url` normalizes HTTP(S) origins and scp-style GitHub/GitLab origins to HTTPS without credentials, query, fragment or `.git`; other origins produce `null`.
+The version 2 bundle contains commits and a file inventory with path-derived roles, one source-row table per file, and hunk/window references for Story and Remaining.
+Other bundle versions need a rebake.
+Go resolves each story stop's excerpt; the reader does not parse Git output or calculate coverage.
+Without a story, `story` is `null` and every changed line remains unshown.
+A successful bake beside the fiber emits a fiber-addressed file receipt, so the change appears among the fiber's sent files without an embed.
+The title comes from the story's optional `title`, otherwise the head commit subject.
+A fiber doesn't need a Shuttle block; a block naming another host requires running the command there.
+The CLI invokes Git directly and makes no model calls.
+
+Story input rejects unknown JSON fields and duplicate chapter ids.
+Validation reports every unknown file and every range that overlaps no hunk on the chosen side.
+Invalid stories exit nonzero and don't replace an existing bundle.
+Changed lines are shown by the union of stop ranges on their own side; context-only stops and flags do not count.
+Go resolves the unshown changed lines into Remaining excerpts with a little context.
+Text output lists changed lines shown of total and each remaining excerpt as `Remaining: path:line`.
+Unshown lines do not fail validation.
+`--json` emits `{valid, covered, total, uncovered, errors}`, with `path` added after a successful write.
+`covered` and `total` count changed lines. Uncovered excerpts include `file`, `old_from`, `old_lines`, `new_from`, `new_lines` and `windows`; each window references the bundle file's source-row table.
+`--check` emits the same report without writing or adding `path`.
+See [Changes](../concepts/changes.md) for the full bundle schema and story-authoring format.
+
+### `shuttle listen [--date YYYY-MM-DD] [--fiber <id|slug>] [--since HH:MM[:SS]] [--recorder HOST] [--json]`
+
+Read a recorder's day transcript through the local daemon.
+Each line shows the spoken time, speaker, card and text; `—` marks an unrouted line.
+It includes speech that wasn't delivered to a worker.
+Date defaults to today on the recorder, and `--since` is inclusive in the recorder's local time.
+`--fiber` filters by UID, path or slug; `--recorder` selects the recording host, defaulting to the local daemon's host.
+`--json` returns the complete response, including the recorder, date, routes and launch IDs.
+Every delivered voice batch points to its first line with `shuttle listen --since HH:MM:SS`, plus `--recorder HOST` when the worker is on another host.
+
+### Operate
+
+| Command | Purpose |
+|---|---|
+| `shuttle daemon start` | Start the local Mix release in the foreground; atomically claims its endpoint and refuses an answering daemon or live start, install or upgrade claim |
+| `shuttle daemon stop [--within <directory>]` | Stop the local daemon using its reported boot path and mark the shutdown intentional; `--within` refuses a missing or out-of-directory release receipt |
+| `shuttle daemon status` | Print daemon state including its booted `release_path`; exits 2 when the daemon is down |
+| `shuttle daemon check` | Compare this host's daemon with these CLIs: a running daemon by the CLI contract level it was built for and its release version (by its contract level alone when a checkout built it), a stopped one by the version of the release it would start (not at all when a checkout built it). Prints both and the command that brings it level when they differ, nothing when they match or no daemon is installed; always exits 0 |
+| `shuttle daemon upgrade` | Replace the selected fetched release with this CLI's version of the release archive, verified by starting its runtime before anything is replaced, and copy its `shuttle-launch` to `~/.local/bin` as the installer does; then stop a running daemon so its supervisor or respawn loop starts the new release. A daemon that is listening but does not report its version, or a `~/.shuttle/owner-node` naming another login node, fails the upgrade before anything is replaced. With no daemon running, the upgrade holds the daemon's ownership claim while it replaces the release, failing first when a daemon is starting, so a `shuttle daemon start` meanwhile fails and its retry starts the new release. When nothing restarts the stopped daemon, the upgrade fails naming `shuttle daemon start`, which runs in the foreground, and then `shuttle daemon release`. The replaced release is kept at `<release>.previous` unless the upgrade sees a daemon running the new one. A download has an overall time limit. The restart arms the boot quarantine. Refuses a release built from a checkout, which `bin/shuttle-deploy` deploys |
+| `shuttle daemon release` | Release the boot quarantine |
+| `shuttle daemon reset <remote>` | Restart recovery for a tripped, degraded or unreachable remote |
+| `shuttle daemon install [options]` | Install the per-user keep-alive supervisor; `--stores` pins its store list |
+| `shuttle daemon uninstall [--label <name>]` | Remove the per-user keep-alive supervisor |
+| `shuttle daemon select-release <path>` | Validate a built release and atomically select it in `~/.shuttle/repo` for the next launch; does not cycle a running daemon |
+| `shuttle daemon snapshot` | Print the local daemon's state snapshot |
+| `shuttle daemon remote-control` | Show this daemon's managed Claude Remote Control hosts, one per folder, with each last exit screen and retry time; `--json` returns the full reconciled status from `/api/v1/remote_control` |
 | `shuttle host` | Print this host's id, class, ambient mode and daemon listener (`--json` gives `{id, class, terminal, class_source, ambient, ambient_source, listen, listen_source, file, data_dir}`; the daemon reads its host id from it at boot) |
-| `shuttle host seed` | Write this host's id to `~/.shuttle/host` (or `$SHUTTLE_HOST_FILE`) unless it already holds one: `$SHUTTLE_HOST`, else the normalized hostname. `shuttle daemon install` runs it |
 | `shuttle host class <class>` | Set this host's trust class in `~/.config/shuttle/host.json` (`single-user`, `shared-multi-user`, `exposed`) |
 | `shuttle host ambient [on\|off]` | Print whether ambient mode is on and what decided it, or set `ambient` in `~/.config/shuttle/host.json`, keeping every other key (`--json` gives `{ambient, ambient_source, file}`; the source is `SHUTTLE_AMBIENT`, `file` or `default`). `$SHUTTLE_AMBIENT` overrides the file, and setting under it warns |
 | `shuttle host glance [<agent>\|off]` | Print the glance model, or set `glance` in `~/.config/shuttle/host.json` to a claude, codex or pi agent id, or remove it with `off` (`--json` gives `{glance}`). With it set, a worker's own `close` and `ask` print what that model, shown the page's first screen cold, takes the page to say ([the glance test](../shuttle/configuration.md#the-glance-test)) |
 | `shuttle host check-owner` | Verify that a socket-class TCP listener belongs to this user, from `/proc/net/tcp{,6}` (a no-op for Unix listeners and off Linux) |
-| `shuttle rex-setup` | Install `share/rex/shuttle.lua` into Rex's config directory (`~/.config/rex/shuttle/init.lua`) and append `require("shuttle").setup{}` to `~/.config/rex/init.lua` if not already present (`--config-dir`, `--source`, `--key`, `--dry-run`) |
-| `shuttle validate-identity` | Check federated fiber UID invariants across daemon feeds (`--daemon-url`, repeatable, to check other hosts) |
-| `shuttle contract` | Print the daemon-facing CLI contract version, used at daemon boot to detect an incompatible CLI |
-| `shuttle mark-runtime <fiber>` | Stamp `shuttle.runtime` continuation fields (`--dispatched-at`, `--session`, `--run-id`, `--handed-off-at`, `--thread-exit-verb`; at least one required); daemon-facing, not for manual use |
+| `shuttle host seed` | Write this host's id to `~/.shuttle/host` (or `$SHUTTLE_HOST_FILE`) unless it already holds one: `$SHUTTLE_HOST`, else the normalized hostname. `shuttle daemon install` runs it |
+| `shuttle host rex-setup` | Install `share/rex/shuttle.lua` into Rex's config directory (`~/.config/rex/shuttle/init.lua`) and append `require("shuttle").setup{}` to `~/.config/rex/init.lua` if not already present (`--config-dir`, `--source`, `--key`, `--dry-run`) |
+| `shuttle remotes ls` | List the fleet: the file's entries (disabled ones included) and the local daemon's discovered tailnet peers, with a SOURCE column (`configured` or `discovered`), a REACH column (`healthy <sha> up <uptime>`, `stale <last_error…>`, `unpolled`, or `?` when unknown), and a line on discovery's state; an unreachable daemon lists the file alone and says so. Validates paths, proxy/dial exclusivity, duplicate names, and port collisions. `--configured` lists and validates the file alone without asking the daemon (reach unknown); `--json` adds `discovery` (or `discovery_error`) to the normalized document and each remote's verbatim `health` and `build` objects from `/api/v1/fleet` (`null` when unknown) |
+| `shuttle remotes add <name>` | Add or replace a remote in the file (`--port` or `--url`, `--ssh`, `--remote-port`, `--remote-socket`, `--display`, `--checkout`) |
+| `shuttle remotes rm <name>` | Remove a remote from the file; a discovered peer is suppressed with an `"enabled": false` entry instead |
+| `shuttle remotes path` | Print the fleet file path (`~/.config/shuttle/remotes.json`) |
+| `shuttle doctor` | Diagnose the shuttle binary, host identity/configuration, listener, daemon contract, and tmux integration; warn about local fiber context pending for at least ten minutes and about each fiber in this host's stores that cannot be read |
+| `shuttle doctor --store` | Validate every `shuttle:` block in the selected store and report host drift |
+| `shuttle doctor --identity` | Check federated fiber UID invariants across daemon feeds (`--daemon-url`, repeatable, to check other hosts) |
+| `shuttle version` | Print the running daemon version or, when it is down, the local Mix release version |
+| `shuttle attach <fiber>` | Attach to tmux or ask the local daemon to open a Rex worker in the Rex app; recreate a missing terminal Codex viewer of the same owned thread without starting a turn. Remote Rex has no SSH TTY renderer |
+| `shuttle uninstall <fiber>` | Remove the `shuttle:` block; the fiber, its status, and its tags are untouched, and a live worker keeps running |
+| `shuttle transcript <session-id>` | Print the native transcript path when local, or verify and materialize an exact remote copy in the managed cache; inspect it with the harness's ordinary `jq`/`rg` recipes (`--json` for metadata and paths). Its subcommands (`shuttle transcript index`, `push`, `scope`, `serve`, `store`) run the search index: see [Session transcript search](#session-transcript-search) |
+| `shuttle channels dismiss <key>` | Set a channel aside in the human's Channels view, hide or show it, unpin it, or clear a line in it (below) |
+| `shuttle channels pin <key>` | Pin a channel in the human's Channels view (below) |
+| `shuttle channels order <key>...` | Order the rail of the human's Channels view (below) |
 
-!!! note
-    `shuttle remotes`, `validate-identity`, `contract`, and
-    `mark-runtime` serve daemon and fleet plumbing. An adopter running
-    shuttle solo will not need them.
+`shuttle` reads ordinary fiber data through felt's Go library. The daemon
+shells out to `felt` for fiber content and writes and to `shuttle` for resolved
+views and Shuttle-owned operations.
+
+Judge reach through the daemon, never with a shell probe.
+On a userspace-Tailscale host, `curl`, `ssh` and `/dev/tcp` from a worker's shell do not route into the tailnet at all and can time out, while the daemon dials through the LocalAPI socket.
+Use `shuttle remotes ls` or the local daemon's `/api/v1/fleet` to check reach.
+Remote creation and control go through the owning daemon.
+The owner writes an armed constitution into its own store; dispatch does not wait for Git synchronization.
+An unavailable owner fails the request; a missing fiber returns not-found with its host and identifier.
+See [Connect your machines](../shuttle/remotes.md#verify-work-across-the-connection) for reach checks and shared-host API access.
 
 ### `shuttle channels dismiss <key> [--fiber <uid>]`
 
@@ -675,75 +747,27 @@ board writes the order when the human moves a channel, and writes it again
 while it stands, so it does not lapse with the board's 14-day reach. Orders
 reach every hub as dismissals do and are omitted from family-board reading.
 
-### `shuttle board [fiber] [--since 2h|<RFC3339>] [--all] [--turns] [--json]`
+### Daemon plumbing
 
-Read family activity from the local daemon, oldest first.
-Omit the fiber inside a worker to use its own family; `--all` reads across families.
-Each stretch of the human's turns, typed or spoken, reads as one line counting them per worker; `--turns` lists them in full, and `--json` always carries them.
-Times print in the host's zone; a `--since` later than now is refused with the current time.
+These commands are hidden from `shuttle --help`: the daemon and harness hooks
+call them, and an adopter running shuttle solo will not need them.
 
-### `shuttle post <text|-> [--fiber <id>] [--to <address>] [--file <path>]... [--wake]`
-
-Post to a family board without waking anyone. A post is a line in its channel on the board, readable by everyone.
-The current worker identifies the member, or `--fiber` selects one explicitly; `-` reads the text from stdin.
-It prints one line saying it posted, as whom, to whom and with how many files; a post that printed it is on the board, and posting it again shows it twice.
-Its address, the record's `to`, says whose attention it asks for: `--to human` or the human's name (`SHUTTLE_HUMAN`, else the first word of Git's `user.name`) records `{label: <name>}`, a person; `--to <fiber>` records that fiber. Without `--to` a post goes to the poster's orchestrator, and is unaddressed at the top level.
-A post addressed to the human waits on them until they reply or clear it, or the poster says something newer (see `waiting` under [`/board/family`](api.md)).
-Each `--file` attaches a readable regular file: it is recorded as a sent file, as `shuttle send-file` records it, and the post lists its absolute path in `files`.
-`--wake` records `wake: true`: the post should reach the human now rather than in a later digest. It starts no session; whatever notifies the human reads it from the board. It needs a post addressed to the human, and is refused for a fiber address or an unaddressed post.
-Recording works offline.
-
-### `shuttle show <path> [path...]` / `shuttle send-file <path> [path...]`
-
-Publish readable regular files to the Shuttle board and the session/fiber sent-files
-trail. `shuttle show` writes the same `file_sent` event with `"show": true` so a
-thread page marks the new file unread and auto-advances to it when idle; `shuttle
-send-file` records the delivery without `"show"`. Claude, Codex, Pi and Antigravity sessions use these commands. Paths are resolved to absolute
-paths on the owning host. The command copies each file, with its own access,
-into the host's copy store (`sent-files/` beside the event stream, named by
-content digest) and the event names each copy under its path. The board opens
-a sent file from its path while the host's daemon can read it there, so a
-rewritten report stays live, and from the copy otherwise: a file sent from
-`~/Documents`, which a launchd daemon cannot read, or from a scratch directory
-since cleared, still opens. Files over 256 MiB are not copied, nor are the
-files of a send that cannot hold the copy store's lock within 2 seconds; each
-send removes copies untouched for 30 days.
-The command reads the whole batch before recording one `file_sent` event.
-It fails visibly if attribution or recording is unavailable.
-`--caption "<text>"` records why the files are sent on that event; the board
-shows it as the words of a file message that has none of its own.
-
-Session identity comes from `--session`; else the calling harness session;
-else the current tmux session's local ledger. A worker's tmux name identifies
-its fiber. Outside a harness, pass `--session <native-session-id>`.
-
-The calling harness session, which `send-file`, `message`, `find`, `claim`,
-`migrate`, `thread` and a bare `handoff`, `close` or `rest` all use, is the
-nearest harness among the process's ancestors that registered a receiver
-through its hooks. Harnesses nest, and a child inherits every parent's
-exported session id, so ancestry decides wherever it can, except that a
-different id exported by the harness ancestry found names a nearer,
-unregistered session of that harness, which is the caller (`message` keeps
-the registered receiver as its sender). Otherwise the
-environment does: `PI_SESSION_ID` when `AI_AGENT=pi` (Pi's own marker, which
-also outranks an ancestry answer from another harness, since a Pi without a
-receiver is invisible to ancestry); else the first set of
-`ANTIGRAVITY_CONVERSATION_ID`, `CODEX_THREAD_ID`, `CLAUDE_CODE_SESSION_ID`,
-`CLAUDE_SESSION_ID`, `PI_SESSION_ID`.
-The event stream uses the same configuration as `shuttle hook event`; recording
-works offline and confirms registration, not a completed client download.
-The daemon also reads `SendUserFile` hook events as sends, with their `caption`;
-`shuttle hook event`, running inside the harness, takes their copies.
-
-### `shuttle sent-files ls <fiber> [--json]`
-
-List a fiber's sent files from its owner, through the local daemon, newest first: when each was sent, its absolute path on the owning host, its caption, and the `/api/v1/file` URL that serves it.
-Each path appears once, at its newest send, and at most 50 are listed.
-`--json` gives `{fiber, uid, host, source, files}`; each file is the daemon's `/sent-files` entry plus `url`.
-
-With the daemon unreachable, a fiber this host owns is read from the host's event stream instead, without URLs (`source` is `events` rather than `daemon`).
-A fiber another host owns needs the daemon.
-A daemon that listens on a unix socket has no URL to give.
+| Command | Purpose |
+|---|---|
+| `shuttle contract` | Print the daemon-facing CLI contract version, used at daemon boot to detect an incompatible CLI |
+| `shuttle mark-runtime <fiber>` | Stamp `shuttle.runtime` continuation fields (`--dispatched-at`, `--session`, `--run-id`, `--handed-off-at`, `--thread-exit-verb`; at least one required) |
+| `shuttle ls [query]`, `shuttle roles` | Felt-compatible listings with Shuttle's resolved facet in JSON output, which the daemon reads; people and workers use `felt ls` and `felt roles` |
+| `shuttle sent-files clear <fiber> [--path <file>]` | Hide a fiber's sent-files trail (below) |
+| `shuttle inbox consume <fiber-key> <address-or-dash> <epoch> [--idle] [--unknown] [--busy] [--costly] [--message <id>]` | Consume a fiber's inbox for its live worker, or with `-` and epoch 0 for a fiber with no worker; JSON action is `wait`, `wake`, `context` (quiet entries sent to a receiver without a hook), `fresh` or `launch` (a session to start for the reserved `members`), with `turn` when the worker's idle and cost facts would decide, and `message`, the `--message` entry's state after the pass |
+| `shuttle inbox record-begin [--from <sender>] [--source human\|voice\|pulse\|message] [--fiber <uid> [--ask <question>]] <fiber-key> <id>` | Record a line the daemon transports itself (typed or spoken human input, a pulse tick, an agent's fresh request), read from stdin, and with `--fiber` a human line's family-board row; JSON `created` permits only the first caller to transport it, and `disposition` is the record's outcome |
+| `shuttle inbox record-settle <fiber-key> <id> delivered\|unknown\|undeliverable` | Settle a recorded line without resending it |
+| `shuttle inbox pending <address>... [--waking]` | Print one JSON object of each address's `{count, scheduled}`: the due entries' count and every entry with a delivery time, overdue ones included; `--waking` prints a count per address instead, of only the due entries that ask for a turn, free or held by an open batch, and none while a launch reserved in its lease still owes one |
+| `shuttle inbox rekey <store>...` | Move every Shuttle-managed fiber's inbox still keyed `<store>:<uid>`, for any of the stores, to `fiber:<uid>`, and repoint session links; idempotent, run by the daemon at boot; prints how many moved |
+| `shuttle inbox thread-state` | Establish the thread capture window and print its baseline (exit 3 on a corrupt state) |
+| `shuttle inbox thread-put` | Capture a JSON array of `{id, record, board}` thread publications from stdin into the routing inbox, storing each `board` record in its entry, then append every board line the routing inbox's entries still owe; print the ids created, the publications refused and the board lines that could not be appended |
+| `shuttle inbox routes` | List the routing inbox's pending thread publications |
+| `shuttle inbox route <id> --current true\|false\|unknown` | Advance one routing entry from the daemon's fresh facts (`--record` once its recipient resolves, and `--key` when this host owns it): wait, place, settle as superseded or expired, or answer `forward` or `session` for the daemon's handoff |
+| `shuttle inbox settle <id> forwarded\|delivered\|undeliverable` | Record a routing entry's confirmed handoff |
 
 ### `shuttle sent-files clear <fiber> [--path <file>]`
 
@@ -759,31 +783,30 @@ A fiber assigned to another host is refused, even with `--local`.
 Run the command on that host.
 Unowned notes can be cleared locally.
 
-### `shuttle tapestry <fiber> [--path | --url | --open | --glance | --json]`
+## Renamed verbs
 
-Report a fiber's `tapestry.html`.
-With no flag, print whether it exists, its path on this machine, the `/api/v1/file` URL the local daemon serves it at, and the fiber's `/thread` page.
+These names still run, hidden from `--help`, each printing one line naming
+its replacement. The daemon's HTTP routes keep their own action names (see
+the [HTTP API](api.md)).
 
-| Flag | Prints |
+| Was | Is |
 |---|---|
-| `--path` | Only the local path; fails when there is no copy here |
-| `--url` | Only the tapestry's URL, or the thread page's when the fiber has no tapestry; fails when the daemon is unreachable or listens on a unix socket |
-| `--open` | Opens it with `open` on macOS, else `xdg-open`: the local file, or the owner's URL for a fiber another host owns |
-| `--glance` | Shows the page's first screen to the glance model (`shuttle host glance`) with no other context and prints what it takes the page to be, where the work stands and what the reader must do |
-| `--json` | `{fiber, uid, host, exists, path, file_url, thread_url, source}`; `source` is `local`, `owner`, or `local_fallback` for a Git copy here answering for an owner that could not be reached |
+| `install <f> --project-dir D [-m A]`, `install --disabled` | `arm <f> --project-dir D [--agent A]`, `arm --draft` |
+| `repeat <f> --schedule S --tz Z` | `arm <f> --schedule S --tz Z` |
+| `resume <f>`, `reopen <f>` (`--as-draft`) | `arm <f>` (`--draft`) |
+| `set-agent <f> <a> [--effort E] [--project-dir D]` | `set <f> agent=<a> effort=E project_dir=D` |
+| `set-host <f> <h>`, `set-outcome <f>` | `set <f> host=<h>`, `set <f> outcome=...` |
+| `reshape <f> <kind> --schedule S` | `set <f> kind=<kind> schedule=S` |
+| `role <f> <office>` (`--new`, `--clear`), `seat <f>`, `channel <f> <name>` | `set <f> role=<office>` (charter: `felt add roles/<office> ... -t role`; clear: `role=`), `set <f> seat=true`, `set <f> channel=<name>` |
+| `adopt`, `claim`, `migrate` | `take <fiber> [title]` (`--rest`, `--draft`) |
+| `transcript search ...`, bare `transcript` (spoken) | `find --transcripts ...`, `listen` |
+| `ps` | `status --workers` |
+| `check`, `validate-identity` | `doctor --store`, `doctor --identity` |
+| `voices`, `sent-files ls <f>` | `say --voices`, `board <f> --files` |
+| `show <path>` (a file) | `send-file --show <path>` |
+| `close --tempered=true\|false`, `thread --disabled` | `close --temper \| --discard`, `thread --draft` |
+| `remotes list` | `remotes ls` |
+| `snapshot`, `remote-control`, `rex-setup` | `daemon snapshot`, `daemon remote-control`, `host rex-setup` |
+| `roles`, `ls` | `felt roles`, `felt ls` |
 
-A fiber another host owns is read from its owner, so its tapestry has a URL without being synced here.
-When the owner can't be reached, a Git copy on this host answers with a warning; without one, or when the owner refuses the read, the command fails.
-`--path` and `--open` on a fiber this host owns don't ask the daemon.
-
-### `shuttle transcript [--date YYYY-MM-DD] [--fiber <id|slug>] [--since HH:MM[:SS]] [--recorder HOST] [--json]`
-
-Read a recorder's day transcript through the local daemon.
-Each line shows the spoken time, speaker, card and text; `—` marks an unrouted line.
-It includes speech that wasn't delivered to a worker.
-Date defaults to today on the recorder, and `--since` is inclusive in the recorder's local time.
-`--fiber` filters by UID, path or slug; `--recorder` selects the recording host, defaulting to the local daemon's host.
-`--json` returns the complete response, including the recorder, date, routes and launch IDs.
-Every delivered voice batch points to its first line with `shuttle transcript --since HH:MM:SS`, plus `--recorder HOST` when the worker is on another host.
-
-With a session UUID instead, the command resolves a [session transcript](#session-transcript-search), not the spoken transcript.
+`set-model` and `session-name` are gone; `set <f> agent=` covers the first.

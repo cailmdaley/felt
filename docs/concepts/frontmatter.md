@@ -17,7 +17,7 @@ The rule: **felt owns the fiber; each additional field has its own owner.**
 | `created-at` | timestamp | felt, on create |
 | `updated-at` | timestamp | felt, on every write |
 | `closed-at` | timestamp | felt, when status becomes closed |
-| `outcome` | string | `felt edit -o/--outcome`; `shuttle set-outcome` |
+| `outcome` | string | `felt edit -o/--outcome`; `shuttle set <fiber> outcome=` |
 | `due` | date | `-D/--due` (`YYYY-MM-DD`) |
 | `description` | string | **file only** — no CLI flag |
 | `role` | `<office>` or `<office>/<person>` | `felt add -R/--role`, `felt edit -R/--role`; on creating open work, felt, from `git config felt.person` in the repository holding the fiber ([sharing a store](cross-project.md#sharing-a-store-with-other-people)) |

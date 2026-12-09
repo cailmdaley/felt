@@ -3,7 +3,7 @@
 A constitution specifies a **desired state**, not a plan. The worker decides the
 steps. You decide what "done" looks like.
 
-Three moves: create the fiber, write the spec, install the dispatch contract.
+Three moves: create the fiber, write the spec, arm the dispatch contract.
 
 ## 1. Create the fiber
 
@@ -88,29 +88,30 @@ Readers also accept existing `report.html` companions and explicit embeds.
 
 Code-shaped work whose story is commits plus an outcome line needs none.
 
-## 3. Install the dispatch contract
+## 3. Arm the dispatch contract
 
 ```bash
-shuttle install pipeline/covariance-loader \
+shuttle arm pipeline/covariance-loader \
   --project-dir "$PWD" \
-  --model claude-opus
+  --agent claude-opus
 ```
 
 This writes the `shuttle:` block, validates the agent against the registry, and
 sets the fiber's `status: active`. The daemon picks it up on the next poll.
 
-Add `--disabled` to stash it as a draft (`status: open`). It sits in the board's
-Desk under Drafts, and waits. `shuttle resume <fiber>` arms it later.
+Add `--draft` to stash it as a draft (`status: open`). It sits in the board's
+Desk under Drafts, and waits. `shuttle arm <fiber>` arms it later.
 
-`install` is create-only. Run it against a fiber that already has a block and
-it refuses, naming the verb you actually wanted — `shuttle status <fiber>`
-to inspect the block's state and the daemon's dispatch assessment, `reshape`
-to change kind or schedule, `set-model`/`set-agent` to change the agent, or
-`uninstall` to start over.
+`arm` makes a fiber run from whatever state it is in: it adds the block when
+there is none, arms a draft or resting one, and clears a closed one's verdict
+and arms it again. Its fields after that are `shuttle set`'s: `shuttle set
+<fiber>` prints them with their current values, and `shuttle set <fiber>
+key=value` changes one. `shuttle status <fiber>` reports the block's state and
+the daemon's dispatch assessment; `shuttle uninstall` starts over.
 
-You can also write the block by hand while drafting. `shuttle install` adds
+You can also write the block by hand while drafting. `shuttle arm` adds
 schema validation, which makes it the canonical path. felt preserves a
-hand-written block without judging it; use `shuttle check` to validate the
+hand-written block without judging it; use `shuttle doctor --store` to validate the
 schema and `shuttle status` to inspect dispatch eligibility. A block without
 `status: active` does not dispatch.
 
@@ -132,15 +133,15 @@ when you want it. A worker puts it there with `shuttle rest` when the session
 ends with nothing to review; see [Lifecycle](lifecycle.md).
 
 ```bash
-shuttle install <fiber> --project-dir "$PWD"
+shuttle arm <fiber> --project-dir "$PWD"
 ```
 
 ### `standing`
 
-Recurring, driven by a cron expression. Installed with the `repeat` verb:
+Recurring, driven by a cron expression. `arm --schedule` makes one:
 
 ```bash
-shuttle repeat <fiber> \
+shuttle arm <fiber> \
   --schedule "0 9 * * 1-5" --tz Europe/Paris --project-dir "$PWD"
 ```
 
@@ -155,15 +156,15 @@ digest, and it fires again at the next tick. A run whose content needs you asks
 its schedule. Say in the constitution's body when a run should ask, and what it
 holds until you answer. When you are done with a run that waits on you — you
 talked with its worker, or answered its question — **Temper run** (`shuttle
-close --tempered=true`) ends it: the ask clears, the worker stops, and the
+close --temper`) ends it: the ask clears, the worker stops, and the
 constitution stays armed for its next tick. Keep runs additive: products go to their own channel (a
 notification, an email, a dated file), not only to a field the next run
 overwrites.
 
 Two verbs stop a schedule. **Pause schedule** (`shuttle rest`, `status: open`)
-is undone by **Resume schedule** (`shuttle resume`), which picks it up from the
-next tick. **Retire** (`shuttle close --tempered=false`) ends it; `shuttle
-reopen` brings it back. `shuttle close` refuses a standing constitution without
+is undone by **Resume schedule** (`shuttle arm`), which picks it up from the
+next tick. **Retire** (`shuttle close --discard`) ends it; `shuttle arm`
+brings it back. `shuttle close` refuses a standing constitution without
 a verdict. A stashed horizon alone does not stop a schedule.
 
 Oneshots alone make a coherent system. Ignore standing until you want it.
@@ -177,8 +178,8 @@ independent of the constitution's role and of where the fiber is filed, so a
 paper filed under one project can speak in another's channel. A thread speaks
 in its orchestrator's channel unless it declares its own; a constitution with
 none above it speaks in the board's catch-all, `#misc`. `shuttle thread` copies
-the parent's channel to the thread. Set it with `shuttle channel <fiber> <name>`
-(`--clear` removes it), or from the board's channel menu.
+the parent's channel to the thread. Set it with `shuttle set <fiber> channel=<name>`
+(`channel=` removes it), or from the board's channel menu.
 
 ### Seats
 
@@ -193,31 +194,32 @@ rather than Drafts or Resting, the board's Desk drawing it under Roles &
 standing) and what it means, never its lifecycle.
 
 ```bash
-shuttle role <fiber> analyst
-shuttle seat <fiber>
-shuttle seat <fiber> --clear
+shuttle set <fiber> role=analyst
+shuttle set <fiber> seat=true
+shuttle set <fiber> seat=false
 ```
 
-`shuttle role <fiber> --clear` clears the role and seat.
+`shuttle set <fiber> role=` clears the role and seat. An office without a
+charter is refused; create the charter first with
+`felt add roles/<office> "<Office name>" -t role`.
 
 ### Changing kind
 
-`install` and `repeat` refuse to clobber an existing block. To convert,
-use `shuttle reshape`:
+To convert an existing block, set its kind:
 
 ```bash
-shuttle reshape <fiber> standing --schedule "0 9 * * 1" --tz UTC
+shuttle set <fiber> kind=standing schedule="0 9 * * 1" tz=UTC
 ```
 
 `kind` is optional — omit it to leave the current kind alone and edit only the
-schedule (`shuttle reshape <fiber> --schedule "0 7 * * *"`). Reshape
-changes only `kind` and the schedule, and leaves the rest of the block —
+schedule (`shuttle set <fiber> schedule="0 7 * * *"`). These fields
+change only `kind` and the schedule, and leaves the rest of the block —
 including the daemon-owned `runtime:` keys — untouched. It never
 touches felt's lifecycle fields (`status`, `tempered`, `outcome`), so a
 constitution closed for review can be reshaped in place without being re-armed. A
-`standing` target needs a schedule, from `--schedule` or echoed from the
+`standing` target needs a schedule, from `schedule=` or echoed from the
 existing block; a `oneshot` target drops the schedule, and passing
-`--schedule`/`--tz` against one is an error.
+`schedule=`/`tz=` with one is an error.
 
 ## Agent selection
 
@@ -235,9 +237,9 @@ Two orthogonal axes layer on the base id: `effort` (validated against the
 resolved agent's allowed levels) and `chrome` (Claude only, for browser work).
 
 ```bash
-shuttle set-agent <fiber> claude-opus --effort high
-shuttle set-agent <fiber> claude-opus --chrome
-shuttle set-model <fiber> codex-luna    # agent-only shorthand
+shuttle set <fiber> agent=claude-opus effort=high
+shuttle set <fiber> agent=claude-opus chrome=true
+shuttle set <fiber> agent=codex-luna
 ```
 
 !!! note "Add your own agents"
@@ -252,14 +254,14 @@ shuttle set-model <fiber> codex-luna    # agent-only shorthand
 
 ## Required gates
 
-You set these three gates by hand. Install refuses, or the daemon ignores the
+You set these three gates by hand. `arm` refuses, or the daemon ignores the
 fiber, unless all three hold. Check them first, but expect more — see
 [Dispatch eligibility](lifecycle.md#dispatch-eligibility) for the full ordered
 list the daemon evaluates.
 
 - **`project_dir`** — the worker's working directory on the target host.
-  `install` and `repeat` require it (install allows omitting it only with
-  `--disabled`). The daemon also checks that the directory exists. It runs that
+  `arm` requires it for a new block (omitting it only with
+  `--draft`). The daemon also checks that the directory exists. It runs that
   gate last, because that gate alone touches the filesystem. On macOS a stat
   inside a synced folder can raise a permission prompt nobody can grant.
 - **`host`** — the owning daemon's host id. A daemon dispatches a block if and
@@ -267,7 +269,7 @@ list the daemon evaluates.
   hostname — consulted once and then written to that file, so the name cannot
   drift. shuttle offers no `"local"`
   default and no wildcard. An absent host leaves the fiber unowned and
-  ineligible on every daemon. `install` and `repeat` stamp it by
+  ineligible on every daemon. `arm` stamps it by
   default.
 - **`status: active`** — the sole dispatch gate. `open` marks a draft or a
   pause. `closed` marks awaiting review (the human's, or a thread's
@@ -277,8 +279,8 @@ One more condition lives outside the block: the fiber must sit in a felt store
 the daemon polls.
 
 Work that should wait for an orchestrator is a draft thread:
-`shuttle thread <parent> "<ask>" --disabled`.
-It stays unarmed until the orchestrator runs `shuttle resume <thread>`.
+`shuttle thread <parent> "<ask>" --draft`.
+It stays unarmed until the orchestrator runs `shuttle arm <thread>`.
 Containment relates the work; it does not gate dispatch.
 
 A thread carries its parent's immutable identity and owner hint in `shuttle.thread_parent`, with the session that asked for it in `asked_by`.

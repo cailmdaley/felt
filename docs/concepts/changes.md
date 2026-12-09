@@ -77,7 +77,7 @@ Tracked edits and untracked files that `.gitignore` does not exclude, up to 1 Mi
 The worktree's own index and refs are never touched; the commit object lands in the object store and is collected like any unreachable object.
 The snapshot commit takes `HEAD`'s identity and dates, so the same work bakes to the same commit and the reader keeps its viewed marks.
 A worktree with no uncommitted work bakes `HEAD` itself.
-`shuttle check` refuses an absolute `repo` or one outside `project_dir`, and a PR number below 1.
+`shuttle doctor --store` refuses an absolute `repo` or one outside `project_dir`, and a PR number below 1.
 
 A change without a story opens on the text it already carries, its `description`: a PR's GitHub body, else the full messages of its commits, oldest first.
 A change with no changed lines says so in one sentence naming its branch, base and head.

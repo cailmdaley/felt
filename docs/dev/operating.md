@@ -17,22 +17,22 @@ shuttle doctor                                   # host, listener, daemon-contra
 shuttle status                            # fibers with shuttle: blocks (closed hidden; --closed)
 shuttle status --all                      # local + every configured remote
 shuttle status --remote <name>            # single remote
-shuttle ps                                # live terminal workers
-shuttle install <fiber> --project-dir "$PWD" [-m <agent-id>] [--disabled]
-shuttle repeat <fiber> --schedule "0 9 * * 1-5" --tz Europe/Paris --project-dir "$PWD"
-shuttle reshape <fiber> [kind] [-s <schedule>] [-z <tz>]  # change an existing block's kind/schedule in place
+shuttle status --workers                  # live terminal workers
+shuttle arm <fiber> --project-dir "$PWD" [--agent <agent-id>] [--draft]
+shuttle arm <fiber> --schedule "0 9 * * 1-5" --tz Europe/Paris --project-dir "$PWD"
+shuttle arm <fiber>                         # arm a draft, resting or closed fiber
+shuttle set <fiber>                         # the block's settable fields and their values
+shuttle set <fiber> agent=<agent-id> effort=E kind=standing schedule="0 7 * * *"
 shuttle pause <fiber>                       # park in drafts + kill live worker; --no-kill preserves it
 shuttle rest <fiber>                        # put down in Resting without review; stops a live worker
-shuttle resume / accept / reopen <fiber>
-shuttle set-agent <fiber> <agent-id> [--effort E] [--chrome]
-shuttle snapshot                            # the daemon's state snapshot
+shuttle daemon snapshot                     # the daemon's state snapshot
 shuttle dispatch <fiber> [--ad-hoc]         # dispatch now
 shuttle handoff <fiber>                     # worker's clean-exit ritual: stamp
                                                 #   shuttle.runtime.handed_off_at (→ next
                                                 #   is fresh) + end own tmux session. The
                                                 #   single final action; folds in kill $PPID.
 shuttle attach <fiber>
-shuttle validate-identity                # fiber UID invariants across daemon feeds
+shuttle doctor --identity                # fiber UID invariants across daemon feeds
 felt setup receipt --json                     # Felt binary and loaded plugin generations
 ```
 
@@ -56,7 +56,7 @@ Symlinked substores are discovered by `shuttle scan-substores`, a concurrent wal
 
 ## Remote Control hosts
 
-`shuttle remote-control` reads this daemon's managed Claude Remote Control hosts; `--json` returns the complete snapshot from `GET /api/v1/remote_control`.
+`shuttle daemon remote-control` reads this daemon's managed Claude Remote Control hosts; `--json` returns the complete snapshot from `GET /api/v1/remote_control`.
 Configure their folders and literal arguments through host.json's `remote_control`, as described in [installation](../shuttle/installation.md#claude-remote-control-hosts).
 Changes take effect within 30 seconds without restarting the daemon.
 Removing a folder stops its host; a daemon restart leaves the listed hosts alive and adopts them.
@@ -74,7 +74,7 @@ For a Rex-held worker on macOS, `shuttle attach <fiber>` opens the local Rex app
 A tmux-held worker attaches in the calling TTY, including on a Rex-configured host.
 The board opens remote tmux workers over SSH; for a remote Rex worker, the owner selects the worker in an attached Rex app client and the macOS hub activates the app.
 First add the owner in the Rex app ([which URL](../shuttle/installation.md#adding-a-host-to-the-rex-app)).
-`shuttle claim` inside a Rex block sends its native session and block references; the daemon binds them to the worker name.
+`shuttle take` inside a Rex block sends its native session and block references; the daemon binds them to the worker name.
 On Linux, install Rex rootlessly with `bin/rex-install` and select `"terminal": "rex"` in `~/.config/shuttle/host.json`.
 Shuttle starts a missing server on `unix://<data dir>/rex/server.sock`, keeps its state in `<data dir>/rex/state`, and requests either embedded Tailscale (`--tailscale --tailscale-hostname <name>` when `host.json` sets `"rex_tailscale_hostname"`) or the Tailscale-identified listener on port 7297.
 To enable embedded Tailscale on a running server without restarting it, run `rex server tailscale on --hostname <name>` (runtime-only until restart).
@@ -159,7 +159,7 @@ The index contains transcript text, so keep its configured cache path private an
 
 ```bash
 shuttle status                      # offline walker view (independent of daemon)
-shuttle snapshot                    # raw JSON snapshot
+shuttle daemon snapshot             # raw JSON snapshot
 make status                              # daemon-side view (ps + snapshot)
 make logs                                # daemon stdout/stderr — ~/Library/Logs/shuttle.log
                                          # (macOS) / ~/.shuttle/shuttle.log (Linux)
@@ -169,14 +169,14 @@ curl -s http://127.0.0.1:4000/api/v1/state | jq
 curl -s http://127.0.0.1:4000/api/v1/state/composite | jq
 felt setup receipt --json | jq                # Felt binary and plugin state
 shuttle doctor                                 # Shuttle binary, host, listener, daemon contract
-shuttle validate-identity           # the local daemon plus every configured remote
+shuttle doctor --identity           # the local daemon plus every configured remote
 ```
 
 Dispatch sanity ladder:
 
 1. `shuttle status` shows the fiber with `KIND oneshot` and an
    active/idle state? → fiber is well-formed and the offline walker sees it.
-2. `shuttle snapshot` lists it under `eligible[]`? → daemon dispatched.
+2. `shuttle daemon snapshot` lists it under `eligible[]`? → daemon dispatched.
 3. Fiber is `active` but sitting in `pending_launch`? → the daemon restarted
    and its boot quarantine held: the heartbeat showed a crash loop, a hold
    nobody lifted, or nothing at all (a first boot). A restart after a healthy
@@ -279,7 +279,7 @@ macOS charges every worker's file access to that binary rather than to a
 process that can hold the TCC grant. The fix is a restart, done from a
 terminal, not from the daemon:
 
-1. **Confirm no worker is live first** — `shuttle ps` or `tmux ls`. A
+1. **Confirm no worker is live first** — `shuttle status --workers` or `tmux ls`. A
    session inside the bad server is still a running worker; killing the
    server under it ends that session mid-thought.
 2. **Kill the server**, not just a session: `tmux kill-server` (with the

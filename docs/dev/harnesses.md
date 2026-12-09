@@ -77,7 +77,7 @@ The events Shuttle relies on:
 
 ### The calling session
 
-A `shuttle` command run by a worker acts for the harness session running it: a bare `close`, `rest` or `handoff` closes that session's fiber, and `message`, `send-file`, `claim`, `migrate`, `thread` and `find` attribute their work to it.
+A `shuttle` command run by a worker acts for the harness session running it: a bare `close`, `rest` or `handoff` closes that session's fiber, and `message`, `send-file`, `take`, `thread` and `find` attribute their work to it.
 `currentSession` in `internal/shuttlecli/messaging.go` is the one place that finds it.
 Harnesses nest, and a child process inherits every parent's exported session id (agy's `ANTIGRAVITY_CONVERSATION_ID` reaches a Claude or Codex process started inside agy), so the environment cannot say which harness is nearest.
 Process ancestry can: each session's hooks register a receiver with the harness's process id, and the nearest live one among the caller's ancestors wins.

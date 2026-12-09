@@ -103,8 +103,8 @@ The operator-facing lifecycle is in [Lifecycle](../shuttle/lifecycle.md).
   A live worker serves an occurrence that falls due while it runs, with one exception (`StandingRoles.conclude_idle_unscheduled_runs/2`): an ad-hoc or inbox run whose worker has been idle for ten minutes (its harness turn ended, the hook phase `waiting` since then, no task of its own open) with no `ask` outstanding is concluded at its dispatch instant and its worker stopped, and the same poll starts the scheduled run fresh.
   Under a contract skew the idle run is left, since the scheduled run would be held.
   An outstanding `ask` does not gate dispatch; the constitution waits on the human between runs.
-  Arming a standing constitution (`resume`, `reopen`, a forced start) stamps `handed_off_at = now` in the same write, resting it until its next tick.
-  `close` refuses a standing constitution except `--tempered=false`, which retires it; `rest` pauses it by writing `status: open`. A stashed horizon alone does not stop a schedule.
+  Arming a standing constitution (`shuttle arm`, a forced start) stamps `handed_off_at = now` in the same write, resting it until its next tick.
+  `close` refuses a standing constitution without a verdict: `--temper` concludes its run and keeps the schedule, `--discard` retires it; `rest` pauses it by writing `status: open`. A stashed horizon alone does not stop a schedule.
 - **A finished run is finished — there is no reopen.** When a oneshot's
   worker is gone, `Dispatcher.check_resume_intent/2` decides between resuming
   its transcript and starting fresh. A `handed_off_at` newer than
@@ -136,8 +136,8 @@ The operator-facing lifecycle is in [Lifecycle](../shuttle/lifecycle.md).
   launches fresh carrying it.
 
   A clean handoff therefore *is* the end of that conversation: the next worker
-  lands on the rewritten `## Status`, and `resume`/`reopen` on a closed or
-  awaiting fiber re-arm the document for a fresh dispatch rather than
+  lands on the rewritten `## Status`, and `shuttle arm` on a closed or
+  awaiting fiber re-arms the document for a fresh dispatch rather than
   reattaching. The only reattach window is while the run is live (`shuttle
   attach`); a worker that wants a human's word before it ends stays alive at
   the checkpoint instead of handing off. This is
@@ -189,7 +189,7 @@ A human's forced start — the board's start, or `shuttle dispatch <fiber> --for
 While liveness is unknown, the forced start refuses with `launch_reserved` too, because a worker running unseen is exactly what the reservation guards against; a forced start after the backend can answer again clears it.
 A worker observed alive refuses with `already_running`, and the release bypasses no other ownership evidence or transcript-holder check.
 Autonomous dispatch never clears the reservation of an unmirrored dispatch.
-Use `shuttle snapshot` to inspect held fibers through the existing `blocked` list.
+Use `shuttle daemon snapshot` to inspect held fibers through the existing `blocked` list.
 
 ## Codex terminal workers
 

@@ -10,8 +10,7 @@ The daemon starts one worker per eligible fiber. A terminal worker is a tmux ses
 running the agent CLI in `shuttle.project_dir`. A fiber without an id has no
 worker name, so the daemon refuses to dispatch it and the board shows it
 blocked; `felt backfill-ids` gives every fiber in a store one, and every felt
-write stamps one on a fiber that lacks it. `shuttle session-name <fiber>`
-prints the name. The daemon composes a deliberately thin
+write stamps one on a fiber that lacks it. The daemon composes a deliberately thin
 prompt: the fiber id, the felt store path, an exit contract, and an optional
 per-dispatch "From User" directive.
 
@@ -87,7 +86,7 @@ Closing puts the work back on a human's desk. It claims nothing about
 completion. A worker should never upgrade a close-out into a continuation
 because the work looks unfinished — unfinished is often exactly why you want it
 back.
-For a standing responsibility, `close --tempered=true` tempers the run waiting on you and keeps the schedule (the board's Temper run), Rest (`status: open`) pauses the schedule (the board's Pause schedule), Resume picks it up from the next tick, and `close --tempered=false` retires it (the board's Retire).
+For a standing responsibility, `close --temper` tempers the run waiting on you and keeps the schedule (the board's Temper run), Rest (`status: open`) pauses the schedule (the board's Pause schedule), `shuttle arm` (the board's Resume schedule) picks it up from the next tick, and `close --discard` retires it (the board's Retire).
 A stashed horizon alone does neither.
 
 ### Tempered — never by the worker itself
@@ -111,15 +110,15 @@ the column `orchestrator_review`, asking nothing of the human on the board, and
 its Desired State and settles it in one of three ways:
 
 ```bash
-shuttle close <thread> --tempered=true            # temper it
-shuttle close <thread> --tempered=false           # discard it
+shuttle close <thread> --temper                   # temper it
+shuttle close <thread> --discard                  # discard it
 shuttle close <thread> --review "<why>"           # mark it for the human
 ```
 
 The mark (`shuttle.review: {note, at}`) closes the thread if it is open and
 puts it before the human: it waits on them, with the note as what it wants. The note is
-required, `--review` and `--tempered` are mutually exclusive, and a worker
-cannot mark its own constitution. Reopening clears the mark. Closing a thread for
+required, `--review` and a verdict are mutually exclusive, and a worker
+cannot mark its own constitution. Arming it again clears the mark. Closing a thread for
 review from its view on the board marks it too, with the note "Moved to review on the board".
 A thread the human asked for is reviewed the same way: the orchestrator marks
 the ones the human would want to see.
@@ -204,8 +203,8 @@ If the old session is busy, that reset waits for it to become idle.
 Keep the fiber's Status current during the day; there is no goodbye turn.
 Pulses apply to any oneshot constitution, including but not limited to seats.
 The daemon resumes the same session after an exit, even when its transcript is cold, unless the session handed off; a handoff starts the successor from the fiber.
-On an armed seat with a pulse, Temper (`shuttle close --tempered=true`) ends the current session and keeps the pulse: the seat waits in Roles, and its next tick starts a fresh session from the fiber.
-Discard (`--tempered=false`) retires the seat and stops its pulse.
+On an armed seat with a pulse, Temper (`shuttle close --temper`) ends the current session and keeps the pulse: the seat waits in Roles, and its next tick starts a fresh session from the fiber.
+Discard (`--discard`) retires the seat and stops its pulse.
 A busy session skips the tick and tries at the next interval, without interrupting or stacking turns.
 Pause, rest and close stop pulses; tempering a seat's session does not.
 Pulse timing persists in daemon operational state across restarts, outside the fiber lifecycle.
@@ -301,11 +300,10 @@ and dispatch can also ask the local daemon. The
 [CLI reference](../reference/cli.md#shuttle-dispatch-layer) lists the commands.
 
 ```bash
-shuttle check                         # validate Shuttle blocks in a store
-shuttle ls --has-field shuttle        # fiber listing with resolved Shuttle data
+shuttle doctor --store                # validate Shuttle blocks in a store
 shuttle show <fiber>                  # read one fiber with its resolved facet
 shuttle status [<fiber>]              # offline eligibility and dispatch state
-shuttle snapshot                      # local daemon snapshot
+shuttle daemon snapshot               # local daemon snapshot
 shuttle dispatch <fiber> [--ad-hoc]   # ask the daemon to dispatch
 
 shuttle daemon start                  # start the local Mix release
@@ -344,7 +342,7 @@ Closing a fiber leaves its block in place, and that is deliberate. Uninstall
 earns its keep in three cases:
 
 1. **Mistake recovery** — wrong slug, immediate undo.
-2. **Full rebuild** — though `shuttle reshape` covers most of the "change the kind or schedule" case in place, without a rebuild.
+2. **Full rebuild** — though `shuttle set <fiber> kind=… schedule=…` covers most of the "change the kind or schedule" case in place, without a rebuild.
 3. **Archiving** — a closed fiber's card leaves the board entirely.
 
 To move a constitution between hosts, keep its block and follow [Moving a constitution between hosts](#moving-a-constitution-between-hosts).
@@ -362,15 +360,15 @@ Use a store containing the constitution and a CLI that can route to both owners.
    Obtain the owner's rested document before editing an archive copy.
 2. On that disarmed document, set `shuttle.host` to the destination's host id and `shuttle.project_dir` to the destination's absolute worker directory.
    Keep `status: open` and preserve the intrinsic `id:` UID.
-3. Run `shuttle resume <fiber>` through the destination.
+3. Run `shuttle arm <fiber>` through the destination.
    If the destination authoritatively reports the draft missing, the CLI transfers it through the create API, preserving its UID.
    It removes an untracked local draft only after the response confirms the identity, owner, armed status and destination path; a draft Git already tracks stays in place, so the owner's copy syncs over it without a conflicting deletion.
-   A separate Git sync is unnecessary for that path; if the destination already has a copy, synchronize the disarmed document there before resuming it.
+   A separate Git sync is unnecessary for that path; if the destination already has a copy, synchronize the disarmed document there before arming it.
    A duplicate UID is refused rather than overwritten.
 4. Confirm the destination's persisted document and execution state, then commit and sync the archive so every copy records the destination owner.
-   A normal resume can remain pending in the destination's boot quarantine.
+   A normal arm can remain pending in the destination's boot quarantine.
 
-If a create or resume response is lost, inspect the destination before retrying: the document may already be armed.
+If a create or arm response is lost, inspect the destination before retrying: the document may already be armed.
 A failure between steps needs inspection; do not assume the transfer rolled back.
 
 ### Unreachable old owner
@@ -379,7 +377,7 @@ Daemon downtime does not prove its terminal worker has stopped.
 Before takeover, have a human confirm that the old execution is gone, or explicitly accept the risk of duplicate execution.
 Keep the local document disarmed (`status: open`), then follow steps 2–4.
 Reconcile the old owner's copy and any surviving worker before it returns to service.
-Do not use `uninstall` followed by `install` as a transfer: uninstall leaves the worker running.
+Do not use `uninstall` followed by `arm` as a transfer: uninstall leaves the worker running.
 The board can collapse rows sharing a UID, so one visible card does not prove there is only one execution.
 
 ## Diagnosing a missing card
@@ -398,6 +396,6 @@ state.
 !!! note "Remotes come from one config file"
     `~/.config/shuttle/remotes.json` lists every remote daemon: its name, its
     local forwarded port, and how to reach it. The CLI and the daemon both read
-    it at runtime. Manage it with `shuttle remotes list|add|rm|path`. A
+    it at runtime. Manage it with `shuttle remotes ls|add|rm|path`. A
     single-machine setup needs no such file — see [Configuring
     remotes](configuration.md#configuring-remotes).

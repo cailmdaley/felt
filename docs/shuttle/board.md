@@ -190,7 +190,7 @@ With Follow me on, whichever of Rex and the board moved last chooses the destina
 Opening a page or a thread moves the destination; hovering, moving a keyboard highlight, opening a channel or returning to the board's window does not.
 With Follow me off, the destination stays pinned while views continue to be remembered; turning it back on resumes the latest view seen while listening.
 Following sends after a short quiet, but words for a card without a live worker go nowhere unless they end with a standalone “send” clause (for example, “check the plot, send”; “sent” is taken as the same word), which starts the worker; pinned listening sends every batch and starts a worker when needed, using its own longer quiet threshold.
-The recorder's day transcript retains all speech, including unrouted or undelivered words, and every delivered batch points to its time in `shuttle transcript`.
+The recorder's day transcript retains all speech, including unrouted or undelivered words, and every delivered batch points to its time in `shuttle listen`.
 
 The receipt feed is `/api/v1/sent-files/all/composite`, which combines each host's event stream.
 The board reads its last thirty days at most once a minute, into one store the Desk's report marks, Channels and the constitution views share; an unchanged feed answers 304.
