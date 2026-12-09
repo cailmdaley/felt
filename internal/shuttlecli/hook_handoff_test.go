@@ -166,7 +166,7 @@ func claudeTranscript(t *testing.T, env *sysenv.Env) string {
 	return filepath.Join(dir, "s.jsonl")
 }
 
-// A Claude Code worker gets the shared notice once per level, at 350k and 400k
+// A Claude Code session gets the shared notice once per level, at 300k and 400k
 // tokens; the turns after a level stay quiet.
 func TestClaudeWorkerHandoffNudges(t *testing.T) {
 	at := func(tokens float64, level string) string {
@@ -179,7 +179,7 @@ func TestClaudeWorkerHandoffNudges(t *testing.T) {
 		steps []int
 		want  []string
 	}{
-		{"defaults", nil, []int{100_000, 349_999, 362_000, 360_000, 380_000, 412_000, 410_000, 900_000}, []string{"", "", soft, "", "", hard, "", ""}},
+		{"defaults", nil, []int{100_000, 299_999, 362_000, 360_000, 380_000, 412_000, 410_000, 900_000}, []string{"", "", soft, "", "", hard, "", ""}},
 		{"both crossed in one turn", nil, []int{412_000, 412_000, 412_000}, []string{
 			at(412_000, "soft"), hard, ""}},
 		{"token overrides", map[string]string{"SHUTTLE_HANDOFF_TOKENS": "1500", "SHUTTLE_HANDOFF_HARD_TOKENS": "200000"}, []int{1_000, 2_000, 150_000, 210_000, 362_000}, []string{"",
@@ -210,18 +210,18 @@ func TestClaudeWorkerHandoffNudges(t *testing.T) {
 	}
 }
 
-// A Claude session outside a Shuttle worker is never nudged, at any size.
-func TestClaudeSessionsOutsideWorkersAreNotNudged(t *testing.T) {
+// An interactive Claude session, outside any Shuttle worker, is nudged too.
+func TestInteractiveClaudeSessionsAreNudged(t *testing.T) {
 	env, _ := envWithHome(t)
 	clearHandoffEnv(env)
 	env.Unset("SHUTTLE_FIBER_PATH")
 	env.Set("SHUTTLE_HANDOFF_STATE_DIR", t.TempDir())
 	transcript := claudeTranscript(t, env)
-	if err := os.WriteFile(transcript, []byte(claudeUsageRow(2_000_000)), 0600); err != nil {
+	if err := os.WriteFile(transcript, []byte(claudeUsageRow(310_000)), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got := runHandoff(t, env, transcript); got != "" {
-		t.Fatalf("interactive Claude session nudged: %s", got)
+	if got := runHandoff(t, env, transcript); !strings.Contains(got, "ask them in chat whether to hand off") {
+		t.Fatalf("interactive Claude session not nudged: %q", got)
 	}
 }
 
@@ -235,7 +235,7 @@ func TestCodexWorkerKeepsCodexDefaults(t *testing.T) {
 	for _, step := range []struct {
 		tokens int
 		want   string
-	}{{412_000, ""}, {600_000, "Context is at 600,000 tokens (window unknown)."}, {700_000, ""}, {760_000, "HARD CONTEXT LIMIT"}} {
+	}{{412_000, ""}, {600_000, "Context is at 600,000 tokens (window unknown)."}, {700_000, ""}, {760_000, "Second context notice"}} {
 		if err := os.WriteFile(transcript, []byte(codexTokenRow(step.tokens, 0)), 0600); err != nil {
 			t.Fatal(err)
 		}

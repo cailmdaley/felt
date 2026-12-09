@@ -25,7 +25,7 @@ and `hooks.json`, the `agy.sh` shim and `shuttle-bin.sh`, and the skills.
   SessionStart (active and recently touched fibers) and PreToolUse
   (`internal/feltcli/hook.go`), and Shuttle hooks for event and commit records.
   **Updating the binaries updates binary-owned hook behavior**; refresh the plugin when its skills or adapter scripts change.
-- Handoff nudges run in felt's Pi extension and the shared Claude Code/Codex `PostToolUse` and `UserPromptSubmit` hooks (which stay silent for Claude Code sessions), independent of a store or running daemon.
+- Handoff nudges run in felt's Pi extension and the shared Claude Code/Codex `PostToolUse` and `UserPromptSubmit` hooks, independent of a store or running daemon.
   Refresh the package/plugin after changing this integration, not just the binaries.
 - `felt update` replaces both Go CLIs as a pair, then reconciles each installed
   integration; Homebrew's `post_install` does the same. Matching payload digests
@@ -39,9 +39,8 @@ and `hooks.json`, the `agy.sh` shim and `shuttle-bin.sh`, and the skills.
 ## Context handoff nudges
 
 Pi and Codex get a first nudge at `min(window × 75%, 500000)` context tokens and a firmer one at `min(window × 88%, 750000)`.
-A Claude Code session running as a Shuttle worker gets a first nudge at 350000 tokens and a firmer one at 400000; Claude transcripts record no window, so only the token limits apply.
-Its notices state the context and threshold, then the next step: at the first, update `## Status` and run `shuttle handoff` at a natural point; at the second, finish the current step, update `## Status`, commit, and run `shuttle handoff`.
-A worker is a session the daemon dispatched or resumed, whose terminal exports `SHUTTLE_FIBER_PATH`; a session that adopted a fiber without that variable is not nudged, nor is any other Claude Code session.
+A Claude Code session, worker or interactive, gets a first nudge at 300000 tokens and a second at 400000; Claude transcripts record no window, so only the token limits apply.
+Its notices state the context, then the next step: look for a natural point to wrap up; a session the human is talking to asks them in chat whether to hand off there, and any other updates `## Status`, commits, and runs `shuttle handoff`. The second adds: finish the piece in hand rather than starting a new one.
 Each level fires once per session, even after resuming or compacting.
 If a turn crosses both thresholds, Pi sends the first nudge and escalates on the next turn if work continues.
 The integration advises a durable handoff; it neither terminates the session nor changes interactive Pi's compaction settings.
@@ -52,9 +51,9 @@ The thresholds can be overridden in the environment:
 | Environment variable | Default |
 |---|---:|
 | `SHUTTLE_HANDOFF_PCT` | 75 |
-| `SHUTTLE_HANDOFF_TOKENS` | 500000 (Claude worker: 350000) |
+| `SHUTTLE_HANDOFF_TOKENS` | 500000 (Claude Code: 300000) |
 | `SHUTTLE_HANDOFF_HARD_PCT` | 88 |
-| `SHUTTLE_HANDOFF_HARD_TOKENS` | 750000 (Claude worker: 400000) |
+| `SHUTTLE_HANDOFF_HARD_TOKENS` | 750000 (Claude Code: 400000) |
 
 Percentages must be positive and at most 100; token limits must be positive.
 Hard settings must be at least their corresponding first-nudge settings.
@@ -62,7 +61,7 @@ Invalid configuration disables nudges without failing tools.
 Pi uses `getContextUsage()` and records `shuttle-handoff` entries in the session; it also honors existing `confer-handoff` entries.
 
 The Claude/Codex shim calls `shuttle hook handoff`; a missing or old binary fails open.
-It does not start Node, and it reads a transcript in Claude Code's tree only for a Shuttle worker.
+It does not start Node.
 It reads the last 256 KiB of the transcript and skips malformed, partial, or oversized records; for Claude, a tail holding neither a turn nor a compaction widens fourfold up to 16 MiB, as the daemon's usage reader does.
 For Claude the context is the newest main-thread assistant turn's `input_tokens + cache_read_input_tokens + cache_creation_input_tokens`; a compaction newer than any turn leaves it unknown until the next turn.
 If that suffix contains no usage record, it emits nothing and tries again at the next hook.

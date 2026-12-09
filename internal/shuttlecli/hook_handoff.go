@@ -39,9 +39,8 @@ func (a *app) hookHandoffCmd() *cobra.Command {
 
 // runHandoffHook nudges a session once per level as its context crosses two
 // thresholds. Codex shares Pi's defaults and wording from
-// claude-plugin/hooks/lib/handoff.mjs. Claude Code is nudged only as a Shuttle
-// worker (SHUTTLE_FIBER_PATH set), at 350k and 400k tokens, toward `shuttle
-// handoff`; any other Claude session returns before its transcript is read.
+// claude-plugin/hooks/lib/handoff.mjs. Claude Code sessions, workers and
+// interactive alike, are nudged at 300k and 400k tokens.
 func (a *app) runHandoffHook(in io.Reader, out io.Writer) error {
 	var input struct {
 		Event      string `json:"hook_event_name"`
@@ -57,10 +56,7 @@ func (a *app) runHandoffHook(in io.Reader, out io.Writer) error {
 	values := []float64{75, 500000, 88, 750000}
 	read := readCodexUsage
 	if harness.ForTranscript(a.env, input.Transcript) == "claude" {
-		if a.env.Getenv("SHUTTLE_FIBER_PATH") == "" {
-			return nil
-		}
-		values = []float64{75, 350000, 88, 400000}
+		values = []float64{75, 300000, 88, 400000}
 		read = readClaudeUsage
 	}
 	usage, err := read(input.Transcript)
@@ -241,9 +237,9 @@ func handoffNotice(usage handoffUsage, level string) string {
 	for i := len(tokens) - 3; i > 0; i -= 3 {
 		tokens = tokens[:i] + "," + tokens[i:]
 	}
-	text := fmt.Sprintf("Context is at %s tokens (%s). If the human is in conversation with you, ask them in chat whether to hand off, and keep working until they answer. Otherwise bring your fiber's `## Status` and commits current, then hand off: a shuttle worker runs `shuttle handoff <fiber>`; a confer worker ends its reply with `HANDOFF: <fiber or none>` and stops.", tokens, percent)
+	text := fmt.Sprintf("Context is at %s tokens (%s). Look for a natural point to wrap up. If the human is in conversation with you, ask them in chat whether to hand off there, and keep working until they answer. Otherwise bring your fiber's `## Status` and commits current, then hand off: a shuttle worker runs `shuttle handoff <fiber>`; a confer worker ends its reply with `HANDOFF: <fiber or none>` and stops.", tokens, percent)
 	if level == "hard" {
-		text = "HARD CONTEXT LIMIT: take on no new work beyond what the human asks. " + text
+		text = "Second context notice: finish the piece in hand rather than starting a new one. " + text
 	}
 	return text
 }

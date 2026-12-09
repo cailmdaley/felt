@@ -17,7 +17,7 @@ A store's review practice holds the project's judgment; this page holds the pass
    - **A clear design.** Someone new to the code can say what each part is for.
 
    Commits read in order and tests pass.
-2. **Get an independent review.** A fresh reviewer of another model family reads the diff against those principles, not your story's conclusions.
+2. **Get an independent review.** A fresh-context reviewer reads the diff against those principles, not your story's conclusions.
    Fix what they find.
    Keep up to three facts needing the human's judgment in `flags`, including merge-time facts that the diff cannot show.
 3. **Write the story and open the PR.** Use the overview, flags and chapter narratives as the PR body, preserving their Markdown and Mermaid source rather than writing another account.
