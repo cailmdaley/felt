@@ -323,7 +323,7 @@ defmodule Shuttle.ThreadsTest do
     assert {:ok, _} = CLI.run_felt(["-C", store, "nest", "hub", "upper"])
 
     assert {:ok, _} =
-             CLI.run_in_store(store, ["close", "upper/hub", "--tempered=true", "--local"])
+             CLI.run_in_store(store, ["close", "upper/hub", "--temper", "--local"])
 
     assert {:ok, _} = CLI.run_in_store(store, ["close", "upper/hub/child", "--local"])
     assert {:ok, %{fibers: entries}} = FiberDocuments.list(felt_stores: [store])

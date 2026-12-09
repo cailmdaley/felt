@@ -57,10 +57,9 @@ defmodule Shuttle.ConfigFilesTest do
     @impl true
     def cmd(command, args, opts) do
       tmp =
-        case Keyword.get(opts, :env, []) do
-          [{_var, path} | _] -> path
-          _ -> nil
-        end
+        Enum.find_value(Keyword.get(opts, :env, []), fn {var, path} ->
+          if String.ends_with?(var, "_FILE"), do: path
+        end)
 
       call = %{
         command: command,
@@ -408,7 +407,7 @@ defmodule Shuttle.ConfigFilesTest do
       call = MockFelt.last()
       assert call.command == "shuttle"
       assert call.args == ["remotes", "list", "--configured", "--json"]
-      assert [{"SHUTTLE_REMOTES_FILE", tmp}] = call.env
+      assert [{"SHUTTLE_DAEMON_CALL", "1"}, {"SHUTTLE_REMOTES_FILE", tmp}] = call.env
       assert call.opts[:timeout_ms] == 15_000
       assert call.opts[:stderr_to_stdout] == true
 
@@ -425,7 +424,7 @@ defmodule Shuttle.ConfigFilesTest do
 
       call = MockFelt.last()
       assert call.args == ["agents", "--json"]
-      assert [{"SHUTTLE_AGENTS_FILE", tmp}] = call.env
+      assert [{"SHUTTLE_DAEMON_CALL", "1"}, {"SHUTTLE_AGENTS_FILE", tmp}] = call.env
       refute tmp == ConfigFiles.path(:agents)
       assert call.staged == {:ok, @agents_doc}
     end
@@ -436,7 +435,7 @@ defmodule Shuttle.ConfigFilesTest do
 
       call = MockFelt.last()
       assert call.args == ["host", "--json"]
-      assert [{"SHUTTLE_HOST_CONFIG_FILE", tmp}] = call.env
+      assert [{"SHUTTLE_DAEMON_CALL", "1"}, {"SHUTTLE_HOST_CONFIG_FILE", tmp}] = call.env
       refute tmp == ConfigFiles.path(:host)
       assert call.staged == {:ok, doc}
     end

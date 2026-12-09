@@ -217,7 +217,8 @@ defmodule ShuttleWeb.LifecycleController do
 
     args =
       case params do
-        %{"tempered" => value} when is_boolean(value) -> args ++ ["--tempered=#{value}"]
+        %{"tempered" => true} -> args ++ ["--temper"]
+        %{"tempered" => false} -> args ++ ["--discard"]
         _ -> args
       end
 

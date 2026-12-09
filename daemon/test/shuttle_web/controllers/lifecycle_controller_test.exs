@@ -421,7 +421,7 @@ defmodule ShuttleWeb.LifecycleControllerTest do
     assert close_conn.status == 200
 
     assert File.read!(close_args) ==
-             "-C\n#{close_store}\nclose\ntests/close-route\n--tempered=true\n--fiber-path\ntests/close-route\n--local\n"
+             "-C\n#{close_store}\nclose\ntests/close-route\n--temper\n--fiber-path\ntests/close-route\n--local\n"
 
     reopen_store =
       fixture_store!("shuttle-lifecycle-reopen-route", "tests/reopen-route", "Reopen route")

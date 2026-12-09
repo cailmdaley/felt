@@ -481,7 +481,7 @@ defmodule Shuttle.DispatchIntegrationStandingTest do
 
     sync_poll_cycle!(poller)
     assert eventually(fn -> match?([%{attempts: 1}], Poller.snapshot(poller).blocked) end)
-    {_, 0} = IntegrationRunner.cmd("shuttle", ["close", id, "--tempered=false", "--local"], [])
+    {_, 0} = IntegrationRunner.cmd("shuttle", ["close", id, "--discard", "--local"], [])
     for _ <- 1..3, do: sync_poll_cycle!(poller)
     assert read_frontmatter(host, id)["status"] == "closed"
     assert eventually(fn -> Poller.snapshot(poller).blocked == [] end)
@@ -490,7 +490,7 @@ defmodule Shuttle.DispatchIntegrationStandingTest do
   test "reopening a retired standing constitution concludes its run and waits for its next tick",
        %{host: host} do
     id = seed_due_standing(host)
-    {_, 0} = IntegrationRunner.cmd("shuttle", ["close", id, "--tempered=false", "--local"], [])
+    {_, 0} = IntegrationRunner.cmd("shuttle", ["close", id, "--discard", "--local"], [])
     {_, 0} = IntegrationRunner.cmd("shuttle", ["reopen", id, "--local"], [])
     fm = read_frontmatter(host, id)
     assert fm["status"] == "active"
@@ -533,7 +533,7 @@ defmodule Shuttle.DispatchIntegrationStandingTest do
       }
     }
 
-    {_, 0} = IntegrationRunner.cmd("shuttle", ["close", id, "--tempered=false", "--local"], [])
+    {_, 0} = IntegrationRunner.cmd("shuttle", ["close", id, "--discard", "--local"], [])
     retired = File.read!(fiber_file(host, id))
     Shuttle.Poller.StandingRoles.reconcile_dead_standing_roles(state, [stale], {:ok, []})
     assert File.read!(fiber_file(host, id)) == retired
@@ -607,7 +607,7 @@ defmodule Shuttle.DispatchIntegrationStandingTest do
 
   test "a retired standing constitution is neither dispatched nor concluded", %{host: host} do
     id = seed_due_standing(host)
-    {_, 0} = IntegrationRunner.cmd("shuttle", ["close", id, "--tempered=false", "--local"], [])
+    {_, 0} = IntegrationRunner.cmd("shuttle", ["close", id, "--discard", "--local"], [])
     retired = File.read!(fiber_file(host, id))
 
     {:ok, poller} =

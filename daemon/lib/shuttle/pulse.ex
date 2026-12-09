@@ -238,7 +238,7 @@ defmodule Shuttle.Pulse do
 
   @doc """
   Whether the human tempered the seat's current session (`shuttle close
-  --tempered=true` on a pulsed seat) and nothing has launched since: its next
+  --temper` on a pulsed seat) and nothing has launched since: its next
   pulse tick starts a fresh session.
   """
   def tempered_session?(fiber) do

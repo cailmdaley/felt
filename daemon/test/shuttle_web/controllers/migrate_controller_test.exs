@@ -17,7 +17,7 @@ defmodule ShuttleWeb.MigrateControllerTest do
   end
 
   for {reason, fix} <- [
-        not_installed: "shuttle install <fiber> --disabled",
+        not_installed: "shuttle arm <fiber> --draft",
         already_running: "migrate that worker elsewhere",
         other_host: "owning host",
         same_fiber: "different destination",

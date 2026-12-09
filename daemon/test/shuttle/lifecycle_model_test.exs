@@ -25,7 +25,8 @@ defmodule Shuttle.LifecycleModelTest do
   # `Shuttle.Actions` invocation → the Shuttle write the model names; a
   # dispatch writes nothing itself.
   defp write(%{verb: "dispatch"}), do: nil
-  defp write(%{verb: "close", tempered: tempered}), do: ["close", "--tempered=#{tempered}"]
+  defp write(%{verb: "close", tempered: true}), do: ["close", "--temper"]
+  defp write(%{verb: "close", tempered: false}), do: ["close", "--discard"]
   defp write(%{verb: "close", review: note}), do: ["close", "--review=#{note}"]
   defp write(%{verb: "reopen", as_draft: true}), do: ["reopen", "--as-draft"]
   defp write(%{verb: verb}), do: [verb]
