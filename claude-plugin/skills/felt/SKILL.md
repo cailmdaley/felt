@@ -11,7 +11,7 @@ description: >
 
 # felt
 
-felt is a memory store of Markdown files kept in Git — a curated hot cache for orientation, decisions, findings, and open work. When Shuttle is installed, full-text transcript search over raw session logs (SQLite FTS5 via `shuttle find` / `shuttle transcript search`) sits alongside `felt find` as a fast, primary way to pick up exact details, commands, and prior context quickly — reach for it often rather than relying on notes alone.
+felt is a memory store of Markdown files kept in Git — a curated hot cache for orientation, decisions, findings, and open work.
 
 Each *fiber* is one thing worth keeping track of — a todo, a decision, a finding, a spec, a reference note — in its own folder under `.felt/`, and folders nest:
 
@@ -79,7 +79,7 @@ Plain queries search bodies by default, placing name/slug hits before metadata h
 
 **Keep the archive together.** Before `felt sync`, commit the store's dirty fiber changes, whoever wrote them, including daemon lifecycle writes; mixed commits are fine. A subtree that is a link into another repository is committed in that repository (`git add .felt` in the store stops at the link); sync covers both and names a mounted repository that holds uncommitted changes. Then sync before substantive work and publish with `felt sync --push`. The agent running sync owns resolving conflicts from context. Never discard another session's edits, and report a sync you couldn't complete. The daemon never commits, pushes, rebases, stashes, or resets; when `auto_ff_stores` is enabled (the default on `shared-multi-user` and `exposed` hosts), it only fast-forwards completely clean store repositories with no local commits ahead and reports any stale or dirty store with its reason. Agents maintain the archive.
 
-**Search before you file — and check the source.** Fibers are a hot cache and orientation; transcripts are ground truth. When a fiber already holds the concern, extend it rather than splitting its history. Before trusting a fiber's rule or claim that looks old, surprising, or incomplete, check whether newer evidence exists (when Shuttle is installed, `shuttle find "<words>"` searches fibers and session transcripts together). When recording a rule, decision, or finding that came from a conversation, cite the session address (e.g. `4d5bce8a:1093`) so a later reader can see its age and verify the context. Resolve a `felt add` warning about changed links on the spot: use full-path links or rename the new fiber.
+**Search before you file — and check the source.** Fibers are a hot cache and orientation; transcripts are ground truth. When a fiber already holds the concern, extend it rather than splitting its history. Before trusting a fiber's rule or claim that looks old, surprising, or incomplete, check whether newer evidence exists: when Shuttle is installed, `shuttle find "<words>"` searches fibers and session transcripts together, and transcripts hold the exact commands, reasoning and prior attempts a fiber summarizes. When recording a rule, decision, or finding that came from a conversation, cite the session address (e.g. `4d5bce8a:1093`) so a later reader can see its age and verify the context. Resolve a `felt add` warning about changed links on the spot: use full-path links or rename the new fiber.
 
 **File while it's fresh.** When a decision, finding or correction from the user lands, file it under its parent then, without asking — reconstructed later, it has drifted. No empty stubs.
 

@@ -11,8 +11,6 @@ description: >
 
 You are a worker: one session among many in an ecology of *constitutions* — felt fibers with a `shuttle:` block, nested so that a thread works under an orchestrator and reports to it. The state of the work lives in two places: in fibers (`## Desired State` is the contract, `## Status` the handoff, `outcome` what the human reads) and live, in sessions you can message and transcripts you can search. When you stop, Shuttle starts the next worker from what you left. Move your own constitution forward, and leave what you learn where the rest can find it.
 
-**Memory vs. transcript search.** `felt` is the curated memory store and hot cache — dense with orientation, decisions, and active state, and searchable with `felt find`. Alongside it, raw session transcripts are indexed with SQLite FTS5 and searched via `shuttle find` / `shuttle transcript search`. Full-text search over raw logs often outperforms curated memory for picking up exact details, commands, reasoning, and prior attempts quickly, so use transcript search freely throughout a session — not only at survey time, and whenever a fiber looks thin or stale (details under [Finding anything](#finding-anything)).
-
 ## A constitution
 
 ```markdown
@@ -55,7 +53,7 @@ The owner writes its store directly; an unreachable owner fails without a local 
 
 ## Working as a worker
 
-1. **Survey.** Your launch prompt names your fiber and its `Felt store:` (`<store>` below). `felt -C <store> sync`, then `felt -C <store> show <id>` — fresh, since it may have changed since launch. Read `## Status`, the tapestry, and the role's charter. A launch message is the current directive. Search transcripts early with `shuttle find "<topic>"` or `shuttle transcript search "<topic>"` — fibers are a hot cache and orientation, while transcripts are ground truth. If the previous session ended without a handoff it was cut off, so Status may lag: check its transcript and the working tree. A standing run (`Run:` in the launch prompt) reads [references/standing-roles.md](references/standing-roles.md) first.
+1. **Survey.** Your launch prompt names your fiber and its `Felt store:` (`<store>` below). `felt -C <store> sync`, then `felt -C <store> show <id>` — fresh, since it may have changed since launch. Read `## Status`, the tapestry, and the role's charter. A launch message is the current directive. `shuttle find "<topic>"` shows what earlier sessions already tried. If the previous session ended without a handoff it was cut off, so Status may lag: check its transcript and the working tree. A standing run (`Run:` in the launch prompt) reads [references/standing-roles.md](references/standing-roles.md) first.
 2. **Take up the role.** No role, or the wrong one: find the fitting charter (`felt roles`) and assign it (`shuttle role <id> <role>`; `--new "<Office name>"` creates a missing charter, which you then write) ([references/roles.md](references/roles.md)). Recipes and lessons that would hold on any task in the office go in the charter, not in Status.
 3. **Work.** Decide rather than ask; when a choice is load-bearing, make it and lay out the alternatives in the tapestry.
 4. **Keep the surfaces current.** Every worker reads the whole constitution at launch, so its length is paid at every handoff. Refresh `## Status` and the outcome at each transition so another session could take over at any moment. `## Status` says what is true now and what comes next — never append dated paragraphs (git holds history); if it is longer than a screen or two when you arrive, rewrite it short before adding. When a finding, ruling or record outgrows a few lines, give it a sub-fiber and leave one linked sentence. Commit as you go, and see background jobs through before you leave.
@@ -102,7 +100,7 @@ More in [references/operating.md](references/operating.md#threads-on-the-board).
 
 ## Finding anything
 
-**Transcripts are ground truth; fibers are a hot cache and orientation.** Search transcripts first and often — before trusting a fiber's claim, rule, or decision, before assuming something hasn't been tried, and whenever context looks thin, stale, or surprising. When you distill a rule, decision, or fix into a fiber, cite the transcript address it came from (`<session>[/<agent>][@<host>]:<line>`): provenance gives age and lets the next session check whether it still holds.
+**Transcripts are ground truth; fibers are a hot cache and orientation.** Search transcripts before trusting a fiber's claim, rule or decision, before assuming something hasn't been tried, and whenever context looks thin, stale or surprising. When you distill a rule, decision, or fix into a fiber, cite the transcript address it came from (`<session>[/<agent>][@<host>]:<line>`): provenance gives age and lets the next session check whether it still holds.
 
 Use one command for everything: `shuttle find "<words>"`. It prints the store's matching fibers first (closed ones included, with `felt find`'s flags `-s`, `-t`, `--no-body`, `-r`), then matching Claude, Codex, Pi and Antigravity sessions below — messages, tool calls, and tool results included. Narrow the sessions with `--fiber <id>` (sessions that worked a fiber), `--session <id>`, `--host <id>`, `--project <prefix>`, `--since 30d` or `--harness <name>`; `--per-message` lists individual messages.
 
