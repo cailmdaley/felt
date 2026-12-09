@@ -5,6 +5,7 @@ import { forwardDocumentKey } from '../workspace/DocumentBridge.js'
 import { documentKind, KIND_GLYPH, parseDocKey, type DocKey } from '../workspace/documents.js'
 import { Thumbnail } from '../workspace/Thumbnail.js'
 import { timeEl } from './time.js'
+import { basename, fileBytesUrl } from '../utils.js'
 import { isMobileViewport } from '../mobile.js'
 import './filePreview.css'
 
@@ -187,6 +188,7 @@ export function openFileList(anchor: HTMLElement, files: readonly UnfoldFile[], 
 const GLYPH = {
   full: '<path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/>',
   fold: '<path d="m4 10 4-4 4 4"/>',
+  download: '<path d="M8 2v8M4.5 6.5 8 10l3.5-3.5M2.5 13.5h11"/>',
 }
 const glyph = (shape: keyof typeof GLYPH): string =>
   `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${GLYPH[shape]}</svg>`
@@ -245,6 +247,7 @@ export class Unfold {
   private readonly next = document.createElement('button')
   private readonly foldBtn: HTMLButtonElement
   private readonly fullBtn: HTMLButtonElement | undefined
+  private readonly download = document.createElement('a')
   private readonly page = document.createElement('div')
   private files: UnfoldFile[] = []
   private readonly cards = new Map<DocKey, { el: HTMLButtonElement; thumbnail?: Thumbnail }>()
@@ -276,7 +279,10 @@ export class Unfold {
     const fold = this.foldBtn = control(document.createElement('button'), glyph('fold'), 'Collapse (Esc)', () => this.fold())
     fold.classList.add('uf-fold')
     full?.classList.add('uf-full')
-    this.bar.append(this.name, this.steps, ...full ? [full] : [], fold)
+    this.download.className = 'uf-control uf-download'
+    this.download.innerHTML = glyph('download')
+    this.download.addEventListener('click', event => event.stopPropagation())
+    this.bar.append(this.name, this.steps, this.download, ...full ? [full] : [], fold)
     this.page.className = 'uf-page'
     this.page.tabIndex = -1
     this.el.append(this.row)
@@ -424,6 +430,13 @@ export class Unfold {
     this.bar.hidden = pinned && this.files.length < 2
     this.name.textContent = file.name
     this.name.title = parseDocKey(file.key)?.path ?? file.name
+    const doc = parseDocKey(file.key)
+    this.download.hidden = !doc
+    if (doc) {
+      this.download.href = fileBytesUrl(this.opts.shuttleBase, doc.path, doc.owner)
+      this.download.download = basename(doc.path)
+      this.download.title = `Download ${basename(doc.path)}`; this.download.setAttribute('aria-label', this.download.title)
+    }
     if (this.fullBtn) { this.fullBtn.title = `Open ${file.name} full screen`; this.fullBtn.setAttribute('aria-label', this.fullBtn.title) }
     this.steps.hidden = this.files.length < 2
     this.count.textContent = `${at + 1} / ${this.files.length}`

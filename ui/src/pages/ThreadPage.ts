@@ -14,7 +14,7 @@ import type { CompositeEntry } from '../board/KanbanComposite.js'
 import { lastSaid } from '../board/said.js'
 import { workerOpener } from '../board/sessionHistory.js'
 import { slug } from '../board/threadOutline.js'
-import { basename, renderMarkdown } from '../board/utils.js'
+import { basename, fileBytesUrl, renderMarkdown } from '../board/utils.js'
 import { ChannelStream, withdraws } from '../board/views/ChannelStream.js'
 import { Voice } from '../board/voice.js'
 import { cardNamed } from '../board/threads.js'
@@ -505,7 +505,14 @@ export class ThreadPage {
     title.className = 'pg-bar-title'
     title.textContent = basename(file.path)
     title.title = file.path
-    bar.append(back, title)
+    const download = document.createElement('a')
+    download.className = 'pg-back pg-download'
+    download.href = fileBytesUrl(this.opts.base, file.path, file.owner)
+    download.download = basename(file.path)
+    download.innerHTML = headerIcon('download')
+    download.title = `Download ${basename(file.path)}`
+    download.setAttribute('aria-label', download.title)
+    bar.append(back, title, download)
     const viewer = buildFileViewer(this.opts.base, file.path, file.owner, undefined, undefined, { active: true, onNavigate: href => this.link(key, href) })
     layer.append(bar, viewer)
     this.el.append(layer)

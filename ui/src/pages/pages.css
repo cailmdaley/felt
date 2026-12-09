@@ -69,6 +69,8 @@
   background: var(--ws-hover);
   outline: none;
 }
+.pg-download { padding: 0 10px; text-decoration: none; }
+.pg-download > svg { width: 16px; height: 16px; }
 .pg-bar-title {
   flex: 1;
   min-width: 0;

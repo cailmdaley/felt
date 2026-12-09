@@ -58,6 +58,19 @@ describe('files that unfold in place', () => {
     expect(unfold.unfolded).toBe('host:/w/c.md')
   })
 
+  it('offers the unfolded file for download under its own name, from its owner, without folding it', () => {
+    const unfold = new Unfold({ shuttleBase: 'http://hub:4000' })
+    document.body.append(unfold.el)
+    unfold.update([{ key: 'basalt:/runs/fit/null_test.html', name: 'Null tests' }])
+    unfold.el.querySelector<HTMLButtonElement>('.uf-card')!.click()
+    const download = unfold.el.querySelector<HTMLAnchorElement>('.uf-bar .uf-download')!
+    expect(download.getAttribute('href')).toBe('http://hub:4000/api/v1/file?path=%2Fruns%2Ffit%2Fnull_test.html&origin=basalt')
+    expect(download.download).toBe('null_test.html')
+    download.addEventListener('click', event => event.preventDefault()) // jsdom does not navigate
+    download.click()
+    expect(unfold.unfolded).toBe('basalt:/runs/fit/null_test.html')
+  })
+
   it('steps from one unfolded page to the next and back, each shown in the one frame it runs in: served, or a declared public page at its own address', async () => {
     const deck = '<!doctype html><head><meta name="shuttle-page" content="https://talks.example.org/deck/"></head><body><h1>Deck</h1></body>'
     const bodies: Record<string, string> = { '/w/a.html': '<h1>Page A</h1>', '/w/deck.html': deck, '/w/c.html': '<h1>Page C</h1>' }
