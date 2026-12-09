@@ -460,6 +460,11 @@ func (a *app) bundleFromActivePlugin(harness string, plugin receiptInstalledPlug
 			b.Status, b.Repair = receiptMismatch, "the harness and plugin manifest disagree; reinstall the felt plugin"
 		}
 	}
+	if harness == "claude" && b.Status == receiptHealthy {
+		if dup := a.marketplaceSkillLinks(true); len(dup) > 0 {
+			b.Status, b.Repair = receiptMismatch, "~/.claude/skills also links "+strings.Join(dup, ", ")+", so Claude Code lists them twice; run `felt setup claude`"
+		}
+	}
 	return b
 }
 

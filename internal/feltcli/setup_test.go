@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -382,6 +383,38 @@ func TestUninstallPluginRemovesMarketplaceAndSkillLinks(t *testing.T) {
 	for link := range escapes {
 		if _, err := os.Lstat(filepath.Join(skillsDir, link)); err != nil {
 			t.Errorf("link %q resolving outside the runtime was removed: %v", link, err)
+		}
+	}
+}
+
+// TestSetupClaudeUnlinksCheckoutSkillLinks is the regression for felt and
+// shuttle listed twice in Claude Code (`felt` and `felt:felt`): an Antigravity
+// session ran `felt setup skills --source <checkout>` while the plugin was
+// installed. Setting up the plugin unlinks a link to a felt skill from any
+// checkout; a link under another name and a real directory stay.
+func TestSetupClaudeUnlinksCheckoutSkillLinks(t *testing.T) {
+	t.Parallel()
+	env, _ := testEnv(t)
+	home := homeOf(t, env)
+	checkout := filepath.Join(home, "dev", "felt", "claude-plugin", "skills")
+	skillsDir := filepath.Join(home, ".claude", "skills")
+	for _, d := range []string{filepath.Join(checkout, "felt"), filepath.Join(checkout, "shuttle"), filepath.Join(skillsDir, "rex")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, target := range map[string]string{"felt": filepath.Join(checkout, "felt"), "shuttle-dev": filepath.Join(checkout, "shuttle")} {
+		if err := os.Symlink(target, filepath.Join(skillsDir, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if got := testApp(t, env).pruneMarketplaceSkillLinks(true); !slices.Equal(got, []string{"felt"}) {
+		t.Fatalf("unlinked %v, want [felt]", got)
+	}
+	for _, kept := range []string{"shuttle-dev", "rex"} {
+		if _, err := os.Lstat(filepath.Join(skillsDir, kept)); err != nil {
+			t.Errorf("%s was removed: %v", kept, err)
 		}
 	}
 }

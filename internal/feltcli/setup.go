@@ -105,8 +105,8 @@ the plugin and its marketplace.`,
 				return err
 			}
 			// The plugin now serves felt's skills; a link to the same skills in
-			// ~/.claude/skills would load them a second time.
-			for _, name := range a.pruneMarketplaceSkillLinks() {
+			// ~/.claude/skills, from any checkout, would list them twice.
+			for _, name := range a.pruneMarketplaceSkillLinks(true) {
 				fmt.Fprintf(a.env.Stdout, "Unlinked skill (served by the plugin): %s\n", name)
 			}
 			return nil
@@ -503,7 +503,7 @@ func (a *app) uninstallPlugin() error {
 	// uninstall retires. Unlink them first, or uninstall leaves dangling
 	// symlinks in ~/.claude/skills — worse residue than the registration we
 	// came to clean up.
-	for _, name := range a.pruneMarketplaceSkillLinks() {
+	for _, name := range a.pruneMarketplaceSkillLinks(false) {
 		fmt.Fprintf(a.env.Stdout, "Unlinked skill: %s\n", name)
 	}
 
@@ -523,12 +523,30 @@ func (a *app) uninstallPlugin() error {
 // already loads while it is installed, and dangles once it is removed.
 // Returns the skill names it unlinked.
 //
-// Deliberately narrow: only symlinks, and only ones resolving inside those
-// directories. A skill linked from a local checkout via --source is left
-// alone; so is anything that is a real directory. A non-default --target is
+// With checkouts set, it also removes links to a felt skill in any checkout
+// (a target ending in claude-plugin/skills/<link name>): while the plugin is
+// installed, those list the same skill a second time.
+//
+// Only symlinks are touched, never a real directory. A non-default --target is
 // not tracked anywhere, so we cannot reach it — best-effort by design, and
 // silent when there is nothing to do.
-func (a *app) pruneMarketplaceSkillLinks() []string {
+func (a *app) pruneMarketplaceSkillLinks(checkouts bool) []string {
+	var pruned []string
+	for _, name := range a.marketplaceSkillLinks(checkouts) {
+		if err := os.Remove(filepath.Join(a.claudeSkillsDir(), name)); err == nil {
+			pruned = append(pruned, name)
+		}
+	}
+	return pruned
+}
+
+func (a *app) claudeSkillsDir() string {
+	dir, _ := a.homePath(".claude", "skills")
+	return dir
+}
+
+// marketplaceSkillLinks names the links pruneMarketplaceSkillLinks removes.
+func (a *app) marketplaceSkillLinks(checkouts bool) []string {
 	// Roots that do not exist hold nothing a link could resolve into.
 	var managed []string
 	runtimeDir, _ := a.pluginRuntimeDir()
@@ -537,16 +555,13 @@ func (a *app) pruneMarketplaceSkillLinks() []string {
 			managed = append(managed, resolved)
 		}
 	}
-	skillsDir, err := a.homePath(".claude", "skills")
-	if err != nil {
-		return nil
-	}
+	skillsDir := a.claudeSkillsDir()
 	entries, err := os.ReadDir(skillsDir)
-	if err != nil {
+	if skillsDir == "" || err != nil {
 		return nil
 	}
 
-	var pruned []string
+	var links []string
 	for _, entry := range entries {
 		path := filepath.Join(skillsDir, entry.Name())
 		if _, err := os.Readlink(path); err != nil {
@@ -559,16 +574,16 @@ func (a *app) pruneMarketplaceSkillLinks() []string {
 		if err != nil {
 			continue
 		}
-		if !slices.ContainsFunc(managed, func(dir string) bool {
+		inManaged := slices.ContainsFunc(managed, func(dir string) bool {
 			return strings.HasPrefix(target, dir+string(filepath.Separator))
-		}) {
+		})
+		fromCheckout := checkouts && strings.HasSuffix(target, filepath.Join("claude-plugin", "skills", entry.Name()))
+		if !inManaged && !fromCheckout {
 			continue
 		}
-		if err := os.Remove(path); err == nil {
-			pruned = append(pruned, entry.Name())
-		}
+		links = append(links, entry.Name())
 	}
-	return pruned
+	return links
 }
 
 // runHarnessCLI invokes a harness CLI, piping stdout/stderr through to the
