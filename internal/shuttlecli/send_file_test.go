@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -248,56 +249,17 @@ func TestSendFilesRejectsFIFOWithoutBlocking(t *testing.T) {
 	}
 }
 
-func TestShowCommandRecordsFileSentWithShowTrue(t *testing.T) {
-	t.Parallel()
-	env, sink, artifact := sendFileTestEnv(t)
-	second := filepath.Join(filepath.Dir(artifact), "plot.png")
-	if err := os.WriteFile(second, []byte("png"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	cmd := NewRootCmd(env)
-	cmd.SetArgs([]string{"show", artifact, second, "--caption", "Fresh plots"})
-	if err := cmd.Execute(); err != nil {
-		t.Fatalf("shuttle show failed: %v", err)
-	}
-	raw, err := os.ReadFile(sink)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var event map[string]any
-	if err := json.Unmarshal(raw, &event); err != nil {
-		t.Fatal(err)
-	}
-	if event["type"] != "file_sent" || event["show"] != true {
-		t.Fatalf("expected file_sent with show=true, got: %s", raw)
-	}
-	if event["caption"] != "Fresh plots" {
-		t.Fatalf("caption = %v, want %q", event["caption"], "Fresh plots")
-	}
-	files, _ := event["files"].([]any)
-	if len(files) != 2 || files[0] != artifact || files[1] != second {
-		t.Fatalf("files = %v, want [%s %s]", files, artifact, second)
-	}
-}
-
-func TestShowCommandSingleFileWithoutFlagsSetsShowTrue(t *testing.T) {
+func TestShowOfAFilePathReadsAndPointsAtSendFile(t *testing.T) {
 	t.Parallel()
 	env, sink, artifact := sendFileTestEnv(t)
 	cmd := NewRootCmd(env)
 	cmd.SetArgs([]string{"show", artifact})
-	if err := cmd.Execute(); err != nil {
-		t.Fatalf("shuttle show single file failed: %v", err)
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "shuttle send-file --show "+artifact) {
+		t.Fatalf("show <file> must fail and name send-file --show, got %v", err)
 	}
-	raw, err := os.ReadFile(sink)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var event map[string]any
-	if err := json.Unmarshal(raw, &event); err != nil {
-		t.Fatal(err)
-	}
-	if event["type"] != "file_sent" || event["show"] != true {
-		t.Fatalf("expected file_sent with show=true, got: %s", raw)
+	if _, statErr := os.Stat(sink); !os.IsNotExist(statErr) {
+		t.Fatalf("show <file> recorded a sent file in %s", sink)
 	}
 }
 

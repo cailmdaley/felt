@@ -55,42 +55,16 @@ it does not acknowledge that a client has downloaded the file.`,
 	return shuttleSendFileCmd
 }
 
-// wrapShowForFiles keeps `shuttle show <path>` working: it records the files
-// as send-file --show does, and says so.
+// wrapShowForFiles points a `shuttle show <path>` that names a file, not a
+// fiber or session, at send-file: show only reads.
 func (a *app) wrapShowForFiles(show *cobra.Command) *cobra.Command {
 	prevRun := show.RunE
-	show.Args = cobra.MinimumNArgs(1)
-	show.Flags().String("session", "", "files: native session ID (otherwise detected from environment or tmux ledger)")
-	show.Flags().String("caption", "", "files: why these files are shown")
-	_ = show.Flags().MarkHidden("session")
-	_ = show.Flags().MarkHidden("caption")
 	show.RunE = func(cmd *cobra.Command, args []string) error {
-		hasFileFlags := cmd.Flags().Changed("session") || cmd.Flags().Changed("caption")
-		hasViewFlags := a.json ||
-			cmd.Flags().Changed("store") || cmd.Flags().Changed("fiber-path") ||
-			cmd.Flags().Changed("exact") || cmd.Flags().Changed("path-hint") ||
-			cmd.Flags().Changed("body") || cmd.Flags().Changed("detail") ||
-			cmd.Flags().Changed("citations") || cmd.Flags().Changed("consumers") ||
-			cmd.Flags().Changed("field") || cmd.Flags().Changed("around")
-		if hasFileFlags || (!hasViewFlags && (len(args) > 1 || a.isRegularFileArg(args[0]))) {
-			if a.env.Getenv("SHUTTLE_DAEMON_CALL") == "" {
-				fmt.Fprintln(a.env.Stderr, "note: showing files is now `shuttle send-file --show`")
-			}
-			session, _ := cmd.Flags().GetString("session")
-			caption, _ := cmd.Flags().GetString("caption")
-			files, err := a.recordSentFiles(args, session, caption, true)
-			if err != nil {
-				return err
-			}
-			for _, path := range files {
-				fmt.Fprintln(a.env.Stdout, "Recorded file:", path)
-			}
-			return nil
+		err := prevRun(cmd, args)
+		if err != nil && len(args) == 1 && a.isRegularFileArg(args[0]) {
+			return fmt.Errorf("%w\n%s is a file: `shuttle send-file --show %s` puts it in front of the human", err, args[0], args[0])
 		}
-		if len(args) != 1 {
-			return fmt.Errorf("accepts 1 arg(s), received %d", len(args))
-		}
-		return prevRun(cmd, args)
+		return err
 	}
 	return show
 }
