@@ -1,7 +1,6 @@
 package shuttlecli
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -75,20 +74,22 @@ type commitHookInput struct {
 // commitReceipt finds the short sha git printed for a commit it made.
 var commitReceipt = regexp.MustCompile(`\[[^\]\s]+(?: \([^)]*\))? ([0-9a-f]{7,40})\]`)
 
-// madeCommit reports whether the call's output, when the harness sent it,
-// shows git making the commit now at HEAD. A commit that failed (a hook, an
-// empty index, --dry-run) prints no receipt, and HEAD is then whatever a
-// pull or checkout left, which is not this session's.
-func madeCommit(response json.RawMessage, head string) bool {
-	if len(bytes.TrimSpace(response)) == 0 || bytes.Equal(bytes.TrimSpace(response), []byte("null")) {
-		return true
-	}
-	for _, m := range commitReceipt.FindAllSubmatch(response, -1) {
-		if strings.HasPrefix(head, string(m[1])) {
-			return true
+// madeCommit reports whether the call made the commit now at HEAD. git's
+// receipt in the output settles it when there is one: a commit that failed (a
+// hook, an empty index, --dry-run) prints none, and HEAD is then whatever a
+// pull or checkout left, which is not this session's. A quiet commit (-q) or a
+// harness that sends no output leaves only the commit's own time: made in the
+// last two minutes.
+func madeCommit(response json.RawMessage, head string, committed, now time.Time) bool {
+	if receipts := commitReceipt.FindAllSubmatch(response, -1); len(receipts) > 0 {
+		for _, m := range receipts {
+			if strings.HasPrefix(head, string(m[1])) {
+				return true
+			}
 		}
+		return false
 	}
-	return false
+	return !committed.IsZero() && now.Sub(committed) < 2*time.Minute
 }
 
 // commitLine is the wire shape, in wire order. Field set and names are what
@@ -204,14 +205,20 @@ func (a *app) renderCommitLine(input commitHookInput, ledgerPath string) (string
 	if !ok || repoRoot == "" {
 		return "", false
 	}
-	head, ok := a.gitOutput(repoRoot, "log", "-1", "--format=%H%x09%at%x09%s")
+	head, ok := a.gitOutput(repoRoot, "log", "-1", "--format=%H%x09%at%x09%ct%x09%s")
 	if !ok {
 		return "", false
 	}
-	// Three tab-separated fields, and the subject may itself contain tabs.
-	parts := strings.SplitN(head, "\t", 3)
+	// Four tab-separated fields, and the subject may itself contain tabs.
+	parts := strings.SplitN(head, "\t", 4)
 	sha := parts[0]
-	if sha == "" || !madeCommit(input.ToolResponse, sha) {
+	var committed time.Time
+	if len(parts) > 2 {
+		if secs, err := strconv.ParseInt(parts[2], 10, 64); err == nil {
+			committed = time.Unix(secs, 0)
+		}
+	}
+	if sha == "" || !madeCommit(input.ToolResponse, sha, committed, a.eventNow()) {
 		return "", false
 	}
 	if ledgerHasSHA(ledgerPath, sha) {
@@ -230,8 +237,8 @@ func (a *app) renderCommitLine(input commitHookInput, ledgerPath string) (string
 		at = a.eventNow().UnixMilli()
 	}
 	var subject string
-	if len(parts) > 2 {
-		subject = parts[2]
+	if len(parts) > 3 {
+		subject = parts[3]
 	}
 	files, insertions, deletions := 0, 0, 0
 	if shortstat, ok := a.gitOutput(repoRoot, "log", "-1", "--shortstat", "--format="); ok {

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/cailmdaley/felt/internal/sysenv"
 	"github.com/cailmdaley/felt/internal/sysenv/sysenvtest"
@@ -116,14 +117,20 @@ func runGit(dir string, args ...string) error {
 }
 
 // commitPayload is the PostToolUse envelope a Bash call produces.
+// commitPayload is a PostToolUse Bash call in cwd whose output carries git's
+// receipt for the commit at cwd's HEAD, when cwd is a repository.
 func commitPayload(cwd, command string) map[string]any {
-	return map[string]any{
+	payload := map[string]any{
 		"hook_event_name": "PostToolUse",
 		"session_id":      "sess-1",
 		"cwd":             cwd,
 		"tool_name":       "Bash",
 		"tool_input":      map[string]any{"command": command},
 	}
+	if head, err := exec.Command("git", "-C", cwd, "rev-parse", "--short=9", "HEAD").Output(); err == nil {
+		payload["tool_response"] = map[string]any{"stdout": "[main " + strings.TrimSpace(string(head)) + "] subject\n"}
+	}
+	return payload
 }
 
 func writeCommit(t *testing.T, env *sysenv.Env, payload map[string]any) {
@@ -233,6 +240,19 @@ func TestCommitRecordingCases(t *testing.T) {
 		t.Fatal(err)
 	}
 	short := string(head[:7])
+	// A commit an hour old, as a pull brings in another lane's work.
+	pulled := t.TempDir()
+	if err := initGitRepo(pulled, "base"); err != nil {
+		t.Fatal(err)
+	}
+	hourAgo := time.Now().Add(-time.Hour).Format(time.RFC3339)
+	old := exec.Command("git", "-C", pulled, "-c", "user.name=felt test", "-c", "user.email=test@example.invalid",
+		"commit", "-q", "--allow-empty", "-m", "another lane")
+	old.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
+		"GIT_AUTHOR_DATE="+hourAgo, "GIT_COMMITTER_DATE="+hourAgo)
+	if out, err := old.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
 
 	for _, tc := range []struct {
 		name    string
@@ -263,11 +283,19 @@ func TestCommitRecordingCases(t *testing.T) {
 			want: 1,
 		},
 		{
+			// git commit -q prints no receipt; the commit's own time says it was just made.
+			name:    "a quiet commit just made",
+			command: "git commit -q -m subject",
+			mutate:  func(p map[string]any) { p["tool_response"] = map[string]any{"stdout": ""} },
+			want:    1,
+		},
+		{
 			// A failed commit leaves HEAD where a pull or checkout put it: another
 			// session's commit, not this one's.
 			name:    "a commit that failed",
 			command: "git pull && git commit -m x",
 			mutate: func(p map[string]any) {
+				p["cwd"] = pulled
 				p["tool_response"] = map[string]any{"stdout": "nothing to commit, working tree clean"}
 			},
 			want: 0,
