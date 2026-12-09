@@ -86,7 +86,7 @@ func charterIDs(root, prefix string) ([]string, error) {
 
 // NoCharterError names where an office's charter may live.
 func NoCharterError(office string) error {
-	return fmt.Errorf("role %q has no charter at roles/%s or <mount>/roles/%s", office, office, office)
+	return fmt.Errorf("role %q has no charter at roles/%s or <mount>/roles/%s; create one with `felt add roles/%s \"<Office name>\" -t role`", office, office, office, office)
 }
 
 // QualifyRole is the role to store for a fiber at file when given role: a
