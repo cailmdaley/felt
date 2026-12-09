@@ -2075,7 +2075,7 @@ defmodule Shuttle.DispatcherTest do
     assert prompt =~ "Project dir: /Users/x/projects/portolan"
 
     assert prompt =~
-             "Take: shuttle take <fiber id> --project-dir '/Users/x/projects/portolan' " <>
+             "Take: shuttle -C '/Users/x/loom' take <fiber id> --project-dir '/Users/x/projects/portolan' " <>
                "--tmux-session 'capture-ab12cd34' --agent 'claude-opus' --session-uuid 'uuid-cap-1'"
 
     refute prompt =~ "Then:"
@@ -2099,7 +2099,7 @@ defmodule Shuttle.DispatcherTest do
 
     assert String.ends_with?(prompt, "From User:\n" <> message)
     assert prompt =~ ~S(--project-dir '/tmp/it'\''s here')
-    assert prompt =~ "Then: shuttle set <fiber id> effort='high' chrome=true"
+    assert prompt =~ "Then: shuttle -C '/tmp/store' set <fiber id> effort='high' chrome=true"
   end
 
   test "every dispatch preserves nonblank user instructions verbatim" do
@@ -2123,7 +2123,7 @@ defmodule Shuttle.DispatcherTest do
         project_dir: "/tmp/project"
       )
 
-    assert prompt =~ "Take: shuttle take <fiber id> --project-dir '/tmp/project' --tmux-session 'capture-one'\n"
+    assert prompt =~ "Take: shuttle -C '/tmp/store' take <fiber id> --project-dir '/tmp/project' --tmux-session 'capture-one'\n"
     refute prompt =~ "--session-uuid"
     refute prompt =~ "Then:"
   end
@@ -2167,7 +2167,7 @@ defmodule Shuttle.DispatcherTest do
     # the take command with this session's identity baked in.
     script = File.read!(List.last(args))
     assert script =~ "an idea"
-    assert script =~ "shuttle take <fiber id>"
+    assert script =~ "take <fiber id>"
     assert script =~ session
     assert script =~ uuid
   end
@@ -2193,7 +2193,7 @@ defmodule Shuttle.DispatcherTest do
     assert script =~ "--effort 'xhigh'"
     assert script =~ "--chrome"
     # Explicit axes survive into the fiber's block through the set.
-    assert script =~ "Then: shuttle set <fiber id> effort="
+    assert script =~ " set <fiber id> effort="
     assert script =~ "chrome=true"
   end
 

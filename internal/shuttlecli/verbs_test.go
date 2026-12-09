@@ -23,6 +23,7 @@ func TestArmArmsFromEveryState(t *testing.T) {
 	}{
 		{"note", func(s *felt.Storage) { seedPlainFiber(t, s, "f", "") }, []string{"--project-dir", pdir}, felt.StatusActive, "oneshot"},
 		{"note as draft", func(s *felt.Storage) { seedPlainFiber(t, s, "f", "") }, []string{"--draft"}, felt.StatusOpen, "oneshot"},
+		{"closed note", func(s *felt.Storage) { seedPlainFiber(t, s, "f", felt.StatusClosed) }, []string{"--project-dir", pdir}, felt.StatusActive, "oneshot"},
 		{"note on a schedule", func(s *felt.Storage) { seedPlainFiber(t, s, "f", "") }, []string{"--project-dir", pdir, "--schedule", "0 9 * * 1-5", "--tz", "Europe/Paris"}, felt.StatusActive, "standing"},
 		{"draft", func(s *felt.Storage) { seedShuttleRole(t, s, "f", felt.StatusOpen, oneshot(), nil) }, nil, felt.StatusActive, "oneshot"},
 		{"armed", func(s *felt.Storage) { seedShuttleRole(t, s, "f", felt.StatusActive, oneshot(), nil) }, nil, felt.StatusActive, "oneshot"},

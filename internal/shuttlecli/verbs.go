@@ -109,10 +109,16 @@ change to its own copy; this host's Git mirror is never written.`,
 				flags = appendFlag(flags, changed("project-dir"), "--project-dir", projectDir)
 				flags = appendFlag(flags, agent != "", "--model", agent)
 				flags = appendFlag(flags, host != "", "--host", host)
-				if draft {
+				// install refuses a closed fiber; a draft install reopens it,
+				// and arming follows.
+				closed := f.Status == felt.StatusClosed
+				if draft || closed {
 					flags = append(flags, "--disabled")
 				}
-				return delegate(cmd, a.installCmd(), args, flags...)
+				if err := delegate(cmd, a.installCmd(), args, flags...); err != nil || draft || !closed {
+					return err
+				}
+				return delegate(cmd, a.resumeCmd(), args)
 			}
 
 			if host != "" && host != block.Host {
@@ -384,10 +390,12 @@ the fiber an unarmed draft, so no second worker launches for it.`,
   shuttle take analysis/follow-up --rest`,
 		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// A session works a fiber only while that fiber is armed: one whose
+			// fiber was closed or put down is free to take another.
 			worker := from != ""
 			if !worker {
-				_, err := a.currentWorkerFiber()
-				worker = err == nil
+				held, err := a.currentWorkerFiber()
+				worker = err == nil && held.Status == felt.StatusActive
 			}
 			if worker {
 				if len(args) > 1 || projectDir != "" || agent != "" || role != "" {

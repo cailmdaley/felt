@@ -12,7 +12,7 @@ import (
 )
 
 // Store resolution for the shuttle aggregate-read verbs (status, ps) and the
-// single-fiber address verbs (session-name, attach). felt's note verbs always
+// single-fiber address verbs (attach). felt's note verbs always
 // operate on one store resolved from -C/cwd; the shuttle read surface needs more:
 // it must see every fiber the daemon would dispatch, from anywhere (e.g. `make
 // status` runs from the felt checkout, not a felt repo). So it mirrors

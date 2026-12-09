@@ -12,8 +12,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// The single-fiber address verbs — session-name and attach. Both resolve a fiber
-// to its canonical id + intrinsic uid (shuttleAddressFiber) and derive the
+// The single-fiber address verb, attach, resolves a fiber
+// to its canonical id + intrinsic uid (shuttleAddressFiber) and derives the
 // worker's tmux session name.
 
 // addressFiberLookup keeps exact matches, rejected guesses and ambiguous slugs
@@ -175,7 +175,7 @@ func (a *app) attachCmd() *cobra.Command {
 		Use:   "attach <fiber>",
 		Short: "Attach to a running worker's terminal",
 		Long: `Resolves the fiber to its worker's tmux session name and execs
-'tmux attach'. Resolves the fiber from any directory, like session-name.
+'tmux attach'. Resolves the fiber from any directory.
 Exits with a clear error if no session is live.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {

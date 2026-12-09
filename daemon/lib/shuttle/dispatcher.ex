@@ -673,9 +673,11 @@ defmodule Shuttle.Dispatcher do
   defp render_capture_entrypoint(yap, opts) do
     q = &Shuttle.Agents.shell_escape/1
 
+    shuttle = "shuttle -C " <> q.(Keyword.fetch!(opts, :felt_store))
+
     take =
       [
-        "shuttle take <fiber id>",
+        shuttle <> " take <fiber id>",
         "--project-dir " <> q.(Keyword.fetch!(opts, :project_dir)),
         "--tmux-session " <> q.(Keyword.fetch!(opts, :session))
       ] ++
@@ -693,7 +695,7 @@ defmodule Shuttle.Dispatcher do
         "Project dir: #{Keyword.fetch!(opts, :project_dir)}",
         "Headless: #{Keyword.get(opts, :headless, false)}",
         "Take: " <> Enum.join(take, " ")
-      ] ++ if(set == [], do: [], else: ["Then: shuttle set <fiber id> " <> Enum.join(set, " ")])
+      ] ++ if(set == [], do: [], else: ["Then: " <> shuttle <> " set <fiber id> " <> Enum.join(set, " ")])
 
     append_user_message(Enum.join(lines, "\n"), user_message: yap)
   end

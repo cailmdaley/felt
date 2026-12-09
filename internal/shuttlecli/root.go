@@ -304,8 +304,6 @@ func (a *app) rootCmd() *cobra.Command {
 		a.renamed(a.validateIdentityCmd(), "shuttle doctor --identity"),
 		a.renamed(a.shuttleVoicesCmd(), "shuttle say --voices"),
 		a.renamed(a.shuttleSentFilesCmd(), "shuttle board --files"),
-		a.renamed(feltcli.NewRolesCmd(a.env, a.shuttleViewOptions()), "felt roles"),
-		a.renamed(feltcli.NewLsCmd(a.env, a.shuttleViewOptions()), "felt ls"),
 	} {
 		command.GroupID = ""
 		root.AddCommand(command)
@@ -325,6 +323,8 @@ func (a *app) rootCmd() *cobra.Command {
 		a.markRuntimeCmd(),
 		a.idleWatchCmd(),
 		a.resolveDirCmd(),
+		feltcli.NewRolesCmd(a.env, a.shuttleViewOptions()),
+		feltcli.NewLsCmd(a.env, a.shuttleViewOptions()),
 	} {
 		command.Hidden, command.GroupID = true, ""
 		root.AddCommand(command)
