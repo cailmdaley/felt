@@ -94,6 +94,7 @@ func fakeHarnessReceipt(t *testing.T, sealed string, bundles ...string) string {
 type harnessDeployCase struct {
 	setupWarning string // stderr from the native setup command
 	receipt      string // `felt setup receipt --json` before setup
+	recovered    string // what that read gives from its second time on (default: receipt)
 	receiptRC    string // its exit status before setup
 	afterRC      string // its exit status once a setup has run
 	after        string // `felt setup receipt --json` once a setup has run (default: receipt)
@@ -132,13 +133,16 @@ func runHarnessDeploy(t *testing.T, c harnessDeployCase) (string, []string, erro
 	if c.after != "" {
 		write(filepath.Join(fake, "receipt.after.json"), c.after, 0o644)
 	}
+	if c.recovered != "" {
+		write(filepath.Join(fake, "receipt.recovered.json"), c.recovered, 0o644)
+	}
 	write(filepath.Join(fake, "version"), c.version, 0o644)
 	write(filepath.Join(checkout, "HEAD_SHA"), harnessHead, 0o644)
 	sysenvtest.LinkScript(t, filepath.Join(bin, "felt"), `#!/bin/sh
 d="$FAKE_DIR"
 case "$*" in
   --version) printf 'felt version %s\n' "$(cat "$d/version")" ;;
-  "setup receipt --json") cat "$d/receipt.json"; exit "$(cat "$d/receipt.rc")" ;;
+  "setup receipt --json") cat "$d/receipt.json"; [ ! -f "$d/receipt.recovered.json" ] || mv "$d/receipt.recovered.json" "$d/receipt.json"; exit "$(cat "$d/receipt.rc")" ;;
   "setup receipt") exit "$(cat "$d/receipt.rc")" ;;
   setup\ *)
     [ ! -s "$d/setup.warning" ] || cat "$d/setup.warning" >&2
@@ -148,6 +152,7 @@ case "$*" in
   *) exit 2 ;;
 esac
 `)
+	sysenvtest.LinkScript(t, filepath.Join(bin, "sleep"), "#!/bin/sh\nexit 0\n")
 	sysenvtest.LinkScript(t, filepath.Join(bin, "git"), `#!/bin/sh
 [ "$1" = -C ] && [ "$3 $4" = "rev-parse HEAD" ] && [ -f "$2/HEAD_SHA" ] || exit 2
 cat "$2/HEAD_SHA"
@@ -299,6 +304,13 @@ func TestDeployHarnessSetup(t *testing.T) {
 			version:    "dev (111111111111)",
 			wantLine:   "harness-fail cannot tell whether codex carries felt's plugin: upgrade codex or repair its plugin list, then rerun `felt setup codex`",
 			wantFailed: true,
+		},
+		"a plugin list that could not run once is read again and set up": {
+			receipt:   fakeHarnessReceipt(t, harnessOld, "claude", "?antigravity"),
+			recovered: fakeHarnessReceipt(t, harnessOld, "claude", "antigravity"), receiptRC: "1", afterRC: "0",
+			version:   "dev (111111111111)",
+			wantLine:  "harness-ok harness plugins: claude antigravity set up",
+			wantCalls: []string{"setup claude --source <checkout>", "setup antigravity --source <checkout>"},
 		},
 		"a bundle known from its config alone is set up": {
 			receipt: fakeHarnessReceipt(t, harnessOld, "~codex"), receiptRC: "1", afterRC: "0",

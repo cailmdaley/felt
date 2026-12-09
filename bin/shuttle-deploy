@@ -855,6 +855,14 @@ summary=
 
 receipt=$(felt setup receipt --json 2>/dev/null)
 healthy=$?
+# A plugin list that could not run (a login node at its process cap, a slow
+# harness) is read again, twice, before it fails the host.
+for pause in 5 15; do
+  case "$receipt" in *'"inspection": "unknown"'*) ;; *) break ;; esac
+  sleep "$pause"
+  receipt=$(felt setup receipt --json 2>/dev/null)
+  healthy=$?
+done
 # felt prints the receipt in one write, so a complete one closes its bundles
 # (null, empty, or a list whose closing bracket arrived) and ends with the
 # top-level object's unindented closing brace. Anything less is unreadable,
