@@ -452,6 +452,16 @@ function M.setup(opts)
     end
   end
 
+  -- Says why a hotkey did nothing, in the palette where the human is looking;
+  -- an error would reach only Rex's server log.
+  local function notice(label, text, subtitle)
+    local _, err = rex.ui.pick({
+      title = "Shuttle: " .. label,
+      items = { { id = "ok", title = text, subtitle = subtitle, icon = "document" } },
+    })
+    if err ~= nil and err ~= "cancelled" then error("shuttle: " .. label .. ": " .. text, 0) end
+  end
+
   local function run_focused_action(ctx, action_name, extra)
     local data = fetch_palette(ctx)
     for _, item in ipairs(data.items) do
@@ -465,10 +475,12 @@ function M.setup(opts)
     end
     local label = action_name:gsub("_", " ")
     if type(data.focused) ~= "table" then
-      error("shuttle: " .. label .. ": no Shuttle thread is focused here", 0)
+      notice(label, "No Shuttle thread is open here",
+        "Open a thread, or choose its line, in this tab first")
+      return
     end
     local title = non_empty_string(data.focused.title) or "the focused thread"
-    error("shuttle: " .. label .. " is not available on " .. title, 0)
+    notice(label, label:gsub("^%l", string.upper) .. " is not available on " .. title)
   end
 
   rex.action({

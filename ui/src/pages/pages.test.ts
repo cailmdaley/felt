@@ -8,6 +8,7 @@ import { DeskPage } from './DeskPage.js'
 import { PageFeed, POLL_MS, SENDS_POLL_MS } from './feed.js'
 import { mountPage } from './mount.js'
 import { openFiber } from './openFiber.js'
+import { reportPageFocus } from './pageFocus.js'
 import { fiberHref, pageHref, parsePageRoute, threadHref } from './route.js'
 import { AUTO_ADVANCE_IDLE_MS, PageVoice, ThreadPage } from './ThreadPage.js'
 import { LANDING_MS } from '../board/workspace/DocumentBridge.js'
@@ -1368,7 +1369,7 @@ describe('the desk page', () => {
         })
       }
       if (url === '/api/v1/go' && method === 'POST') return json(goAnswer)
-      if (/^\/api\/v1\/(transition|lifecycle)$/.test(url) && method === 'POST') return json({ ok: true })
+      if (/^\/api\/v1\/(transition|lifecycle|palette\/focus)$/.test(url) && method === 'POST') return json({ ok: true })
       return new Response('{}', { status: 404 })
     }))
   })
@@ -1485,6 +1486,54 @@ describe('the desk page', () => {
     for (let i = 0; i < 3; i++) await settle()
     expect(beside(page).f).toBeNull()
     expect(window.location.pathname).toBe('/desk')
+  })
+
+  /** What the page last told the daemon its Rex chords act on. */
+  const toldFocus = (): unknown => {
+    const told = posts().filter(each => each.url === '/api/v1/palette/focus').at(-1)
+    return told && JSON.parse(told.body!)
+  }
+
+  it('in Rex, the Desk tells the daemon the thread open beside it, then the card chosen next, so Rex\'s chords act on it', async () => {
+    const { page, feed } = await openDesk(`?in=rex&f=thread-review@${WORKSPACE_HOST}`)
+    const stop = reportPageFocus('', 'desk', feed)
+    await settle()
+    expect(toldFocus()).toStrictEqual({ page: 'desk', fiber_id: 'thread-review', origin: WORKSPACE_HOST })
+    goAnswer = { went: false, place: 'none' }
+    page.el.querySelector<HTMLElement>(`.kbn-family[data-card-uid="${WORKSPACE_UID}"]`)!.click()
+    await vi.advanceTimersByTimeAsync(0)
+    for (let i = 0; i < 4; i++) await settle()
+    expect(beside(page).f).toBe(`${WORKSPACE_UID}@${WORKSPACE_HOST}`)
+    expect(toldFocus()).toStrictEqual({ page: 'desk', fiber_id: WORKSPACE_UID, origin: WORKSPACE_HOST })
+    stop()
+  })
+
+  it('in Rex, Channels tells the daemon the thread of the line last pressed, and none once that line is gone', async () => {
+    window.history.replaceState(null, '', '/channels?in=rex')
+    const { ChannelsPage } = await import('./ChannelsPage.js')
+    const feed = new PageFeed('', undefined, { sends: true, archive: true })
+    feeds.push(feed)
+    const page = new ChannelsPage(feed, { base: '', route: parsePageRoute(window.location), navigate: vi.fn() })
+    document.body.append(page.el)
+    const stop = reportPageFocus('', 'channels', feed)
+    feed.start()
+    for (let i = 0; i < 6; i++) await settle()
+    expect(toldFocus()).toStrictEqual({ page: 'channels' })
+    const line = page.el.querySelector<HTMLElement>('.kbn-ch-item')!
+    const text = line.querySelector<HTMLElement>('.kbn-ch-item-text') ?? line
+    text.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+    text.click()
+    await vi.advanceTimersByTimeAsync(0)
+    for (let i = 0; i < 4; i++) await settle()
+    const card = feed.cards.find(each => (each.uid ?? each.id) === line.dataset.fiber)!
+    expect(toldFocus()).toStrictEqual({ page: 'channels', fiber_id: line.dataset.fiber, origin: card.originId })
+    for (const drawn of page.el.querySelectorAll('.kbn-ch-item, .kbn-ch-station')) drawn.remove()
+    document.body.click()
+    await vi.advanceTimersByTimeAsync(0)
+    await settle()
+    expect(toldFocus()).toStrictEqual({ page: 'channels' })
+    stop()
+    page.dispose()
   })
 
   it('beside a thread, the keys move the selection and the thread with it, and act once on the card shown', async () => {

@@ -51,6 +51,8 @@ defmodule ShuttleWeb.Router do
     post("/go", GoController, :create)
     # Fleet-wide items and focused-thread lifecycle actions for Rex's native palette.
     get("/palette", PaletteController, :show)
+    # A global page in Rex reports the thread its lifecycle keys act on.
+    post("/palette/focus", PaletteController, :focus)
     get("/map/terrain", MapTerrainController, :show)
     get("/map/citers", MapTerrainController, :citers)
     post("/terminal/reveal", AttachController, :reveal)

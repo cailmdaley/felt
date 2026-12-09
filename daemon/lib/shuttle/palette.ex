@@ -4,7 +4,8 @@ defmodule Shuttle.Palette do
 
   Combines Desk (when `pages.desk` is enabled), lifecycle actions for the
   currently focused thread (resolved from `fiber_id` or Rex `session_id` /
-  `window_id` / `block_id`), and channels and threads ordered by attention:
+  `window_id` / `block_id`: a tab bound to one thread names it, and a global
+  page's tab names the thread that page reports open, `Shuttle.PageFocus`), and channels and threads ordered by attention:
   waiting on the human first, then live workers, then channels, then recent
   threads, then tempered and discarded threads.
   """
@@ -32,6 +33,7 @@ defmodule Shuttle.Palette do
     build(fibers,
       desk?: desk?,
       bindings: bindings_doc,
+      page_focus: Shuttle.PageFocus.all(),
       default_project_dir: default_project_dir(),
       fiber_id: non_empty(params["fiber_id"]),
       session_id: non_empty(params["session_id"]),
@@ -60,6 +62,7 @@ defmodule Shuttle.Palette do
       resolve_focused(
         normalized,
         bindings_doc,
+        Keyword.get(opts, :page_focus, %{}),
         Keyword.get(opts, :fiber_id),
         Keyword.get(opts, :session_id),
         Keyword.get(opts, :window_id),
@@ -74,7 +77,8 @@ defmodule Shuttle.Palette do
       |> Enum.sort_by(&sort_key(&1, chosen_roots))
       |> Enum.map(&entry_item(&1, chosen_roots))
 
-    items = Enum.take(desk_items ++ [new_thread_item()] ++ action_items ++ thread_items, @max_items)
+    items =
+      Enum.take(desk_items ++ [new_thread_item()] ++ action_items ++ thread_items, @max_items)
 
     %{
       focused: focused_summary(focused_entry),
@@ -139,7 +143,17 @@ defmodule Shuttle.Palette do
     runtime = field(entry, :runtime)
     live? = runtime != nil
     column = field(entry, :column) || Lifecycle.column(fiber, live?)
-    turn = field(entry, :turn) || Lifecycle.turn(fiber, live?, runtime, field(entry, :dispatch_error), System.system_time(:millisecond))
+
+    turn =
+      field(entry, :turn) ||
+        Lifecycle.turn(
+          fiber,
+          live?,
+          runtime,
+          field(entry, :dispatch_error),
+          System.system_time(:millisecond)
+        )
+
     origin = field(entry, :origin) || get_in(fiber, ["shuttle", "host"])
     uid = non_empty(fiber["uid"])
     slug = non_empty(fiber["slug"]) || non_empty(fiber["id"]) || uid || ""
@@ -182,18 +196,41 @@ defmodule Shuttle.Palette do
 
   # ── Focused thread resolution ──
 
-  defp resolve_focused(entries, _doc, fiber_id, _sid, _wid, _bid) when is_binary(fiber_id) do
+  defp resolve_focused(entries, _doc, _focus, fiber_id, _sid, _wid, _bid)
+       when is_binary(fiber_id) do
     find_entry(entries, fiber_id)
   end
 
-  defp resolve_focused(entries, doc, nil, sid, wid, bid)
+  defp resolve_focused(entries, doc, focus, nil, sid, wid, bid)
        when is_binary(sid) or is_binary(wid) or is_binary(bid) do
-    with ident when is_binary(ident) <- lookup_rex_identifier(doc, sid, wid, bid) do
-      find_entry(entries, ident)
+    case lookup_rex_identifier(doc, sid, wid, bid) do
+      ident when is_binary(ident) -> find_entry(entries, ident)
+      nil -> page_focused(entries, doc, focus, sid, wid, bid)
     end
   end
 
-  defp resolve_focused(_entries, _doc, _fid, _sid, _wid, _bid), do: nil
+  defp resolve_focused(_entries, _doc, _focus, _fid, _sid, _wid, _bid), do: nil
+
+  # A global page's tab (`desk`, `map`, `channels` in rex.json) shows many
+  # threads; its own report says which one is open there. Only a block or
+  # window names the tab: the Desk session alone holds all three.
+  defp page_focused(entries, doc, focus, sid, wid, bid) do
+    targets = Enum.filter([block: bid, window: wid], fn {_kind, id} -> is_binary(id) end)
+
+    with kind when is_binary(kind) <-
+           Enum.find_value(targets, fn target ->
+             Enum.find(
+               Shuttle.Terminal.RexBindings.surface_keys(),
+               &matches_rex_target?(doc[&1], sid, target)
+             )
+           end),
+         %{"fiber_id" => id} = shown <- focus[kind] do
+      matches = Enum.filter(entries, &named?(&1, id))
+      Enum.find(matches, &(&1.origin == shown["origin"])) || List.first(matches)
+    else
+      _ -> nil
+    end
+  end
 
   # What Rex names most exactly is looked for first, everywhere: the block, then
   # its window. A session alone, with neither, names any of its threads.
@@ -252,11 +289,10 @@ defmodule Shuttle.Palette do
     end
   end
 
-  defp find_entry(entries, ident) do
-    Enum.find(entries, fn e ->
-      e.uid == ident or e.fiber["id"] == ident or e.slug == ident or e.fiber_id == ident
-    end)
-  end
+  defp find_entry(entries, ident), do: Enum.find(entries, &named?(&1, ident))
+
+  defp named?(e, ident),
+    do: e.uid == ident or e.fiber["id"] == ident or e.slug == ident or e.fiber_id == ident
 
   # ── Item builders ──
 

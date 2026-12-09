@@ -215,7 +215,8 @@ defmodule Shuttle.Application do
       # Owns the ETS table of per-file open verdicts the file routes probe
       # before they open a path. Pure cache: a restart costs one probe each.
       ShuttleWeb.OpenProbe,
-      ShuttleWeb.PeerGateThrottle
+      ShuttleWeb.PeerGateThrottle,
+      Shuttle.PageFocus
     ]
 
     optional =

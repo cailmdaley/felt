@@ -494,6 +494,58 @@ defmodule ShuttleWeb.PaletteControllerTest do
       assert focused.(session_id: "session:s", block_id: "block:loose") == nil
     end
 
+    test "a global page's tab acts on the thread that page reports open, on the host it names" do
+      uid = FiberUid.for("read-thread")
+
+      entries = [
+        make_entry("read-thread",
+          uid: uid,
+          origin: "host-a",
+          status: "closed",
+          column: "awaiting_review"
+        ),
+        make_entry("read-thread",
+          uid: uid,
+          origin: "fir",
+          status: "closed",
+          column: "awaiting_review"
+        )
+      ]
+
+      desk_session = "session:desk"
+
+      bindings_doc = %{
+        "desk" => %{
+          "session_id" => desk_session,
+          "window_id" => "window:desk",
+          "page_block_id" => "block:desk"
+        },
+        "channels" => %{
+          "session_id" => desk_session,
+          "window_id" => "window:ch",
+          "page_block_id" => "block:ch"
+        }
+      }
+
+      focused = fn focus, target ->
+        Palette.build(entries, [bindings: bindings_doc, page_focus: focus] ++ target).focused
+      end
+
+      shown = %{"channels" => %{"fiber_id" => uid, "origin" => "fir"}}
+
+      assert %{fiber_id: ^uid, origin: "fir"} =
+               focused.(shown, session_id: desk_session, window_id: "window:ch")
+
+      assert %{origin: "fir"} = focused.(shown, block_id: "block:ch")
+      # Another tab of the Desk session shows its own page's thread, here none.
+      assert focused.(shown, session_id: desk_session, window_id: "window:desk") == nil
+      # The session alone holds every page, so it names none of them.
+      assert focused.(shown, session_id: desk_session) == nil
+
+      assert focused.(%{"channels" => nil}, session_id: desk_session, window_id: "window:ch") ==
+               nil
+    end
+
     test "offers Temper on a standing constitution whose run is active" do
       uid = FiberUid.for("watch")
 
@@ -657,6 +709,55 @@ defmodule ShuttleWeb.PaletteControllerTest do
 
       threads = Enum.filter(items, &(&1["kind"] in ["thread", "channel"]))
       assert Enum.map(threads, & &1["title"]) == ["Wait Tab", "Live Tab"]
+    end
+
+    test "POST /api/v1/palette/focus gives the Channels tab's hotkeys the thread open there", %{
+      uid_wait: uid_wait
+    } do
+      Env.start_scoped!(
+        %{id: Shuttle.PageFocus, start: {Agent, :start_link, [fn -> %{} end]}},
+        Shuttle.PageFocus
+      )
+
+      :ok =
+        RexBindings.put_surface(
+          "channels",
+          %{
+            "session_id" => "session:desk",
+            "window_id" => "window:ch",
+            "page_block_id" => "block:ch"
+          },
+          "host-test"
+        )
+
+      palette = fn ->
+        get(
+          api_conn(),
+          "/api/v1/palette?session_id=session:desk&window_id=window:ch&block_id=block:ch"
+        )
+        |> Map.fetch!(:resp_body)
+        |> Jason.decode!()
+      end
+
+      assert palette.()["focused"] == nil
+
+      focus = fn body -> post(api_conn(), "/api/v1/palette/focus", Jason.encode!(body)) end
+
+      assert focus.(%{"page" => "channels", "fiber_id" => uid_wait, "origin" => "test-host"}).status ==
+               200
+
+      body = palette.()
+      assert body["focused"]["fiber_id"] == uid_wait
+
+      assert body["items"]
+             |> Enum.filter(&(&1["kind"] == "action"))
+             |> Enum.map(&{&1["action"], &1["fiber_id"], &1["origin"]})
+             |> Enum.find(&(elem(&1, 0) == "temper")) == {"temper", uid_wait, "test-host"}
+
+      assert focus.(%{"page" => "channels"}).status == 200
+      assert palette.()["focused"] == nil
+
+      assert focus.(%{"page" => "thread", "fiber_id" => uid_wait}).status == 422
     end
 
     test "POST /api/v1/go with target desk creates and selects Desk when enabled", %{

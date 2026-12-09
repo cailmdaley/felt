@@ -1,5 +1,6 @@
 import { DeskPage } from './DeskPage.js'
 import { PageFeed } from './feed.js'
+import { reportPageFocus } from './pageFocus.js'
 import type { PageRoute } from './route.js'
 import { PageVoice, ThreadPage } from './ThreadPage.js'
 import '../styles/type.css'
@@ -14,6 +15,7 @@ export function mountPage(host: HTMLElement, route: PageRoute, base: string): vo
   if (route.page === 'desk') {
     const feed = new PageFeed(base)
     host.append(new DeskPage(feed, { base, route, navigate }).el)
+    if (route.inRex) reportPageFocus(base, route.page, feed)
     feed.start()
     return
   }
@@ -36,6 +38,7 @@ export function mountPage(host: HTMLElement, route: PageRoute, base: string): vo
       .then(({ ChannelsPage }) => {
         const feed = new PageFeed(base, undefined, { sends: true, archive: true })
         host.append(new ChannelsPage(feed, { base, route, navigate }).el)
+        if (route.inRex) reportPageFocus(base, route.page, feed)
         feed.start()
       })
       .catch((error: unknown) => {

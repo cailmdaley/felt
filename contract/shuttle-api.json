@@ -23,6 +23,7 @@
         "POST /attach",
         "POST /go",
         "GET /palette",
+        "POST /palette/focus",
         "GET /map/terrain",
         "GET /map/citers",
         "POST /felt-edit",

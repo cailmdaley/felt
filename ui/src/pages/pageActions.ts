@@ -14,6 +14,7 @@ import type { HeaderIcon } from '../board/workspace/headerIcon.js'
 import { dressAction, dressVerb, lifecycleVerbsFor, verbSpec, VERB_KEY, type LifecycleVerb } from '../board/workspace/lifecycleVerbs.js'
 import { workerStopQuestion, type Verdict } from '../board/workspace/Verdicts.js'
 import '../board/workspace/dock.css'
+import { actsOn } from './pageFocus.js'
 
 /** What a page can do to a constitution: the board's lifecycle verbs, withdrawing its question, and a fresh session. */
 export type PageAct = LifecycleVerb | 'ask-clear' | 'new_session'
@@ -73,9 +74,11 @@ export class PageActions {
   private closeRest?: () => void
   private asking?: ConfirmDialog
   private openMenu?: ActionMenu
+  private readonly unregister: () => void
 
   constructor(opts: PageActionsOptions) {
     this.opts = opts
+    this.unregister = actsOn(() => opts.target())
     document.addEventListener('keydown', this.onChord, true)
     if (opts.bareKeys) document.addEventListener('keydown', this.onKey)
   }
@@ -138,6 +141,7 @@ export class PageActions {
   }
 
   dispose(): void {
+    this.unregister()
     document.removeEventListener('keydown', this.onChord, true)
     document.removeEventListener('keydown', this.onKey)
     this.closeRest?.()

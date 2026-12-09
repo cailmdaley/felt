@@ -56,7 +56,9 @@ path, so the bundle's relative asset base holds:
   up, and `⌥⌘N` for New session wherever the caret is
   (`pages/pageActions.ts`). In Rex, its app-wide `⌥⌘T`, `⌥⌘S`, `⌥⌘A`, `⌥⌘X`
   and `⌥⌘N` (`daemon/share/rex/shuttle.lua`) act on the focused thread from
-  its terminal or tapestry too; the page neither draws nor answers them. The
+  its terminal or tapestry too; the page neither draws nor answers them. A
+  chord with no thread to act on, or one the thread does not offer, says so in
+  Rex's palette. The
   acts write at once, with no undo window. One that would stop a live worker asks first, in a dialog of
   the page's own (`board/ConfirmDialog.ts`): a Rex pane's web view answers
   `window.confirm` false unasked. Tempering, discarding, resting or closing a thread for
@@ -97,7 +99,15 @@ path, so the bundle's relative asset base holds:
   rail of channels and each channel's stream of what its workers addressed to
   the human, with no workspace and no console. An item, a line or a chair's
   name opens that fiber as the other pages do; a file opens in a window of its
-  own.
+  own. Its `⌥⌘` chords act on the line in focus, else the line last pressed
+  while it is still drawn.
+
+In a Rex tab, the Desk and Channels tell the daemon the thread their keys act
+on (`POST /api/v1/palette/focus`, `pages/pageFocus.ts`): beside the Desk the
+thread open there, else its selected row; in Channels the line in focus or last
+pressed. RexWeb hands the `⌥⌘` chords to Rex before the page hears them, and
+Rex's palette (`GET /api/v1/palette` with the tab's window or block) acts on
+that thread, on whichever host owns it (`Shuttle.PageFocus`).
 
 The Desk, the Fleet Map and Channels are the global pages
 (`RexPages.surfaces/0`). In Rex with `pages.desk` enabled, `RexLayout` holds

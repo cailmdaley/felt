@@ -23,6 +23,9 @@ export interface ChannelsPageOptions {
   navigate(href: string): void
 }
 
+/** A line of a channel's stream: a post, or a thread's start or close. */
+const LINE = '.kbn-ch-item, .kbn-ch-station'
+
 const owned = (card: KanbanCard): { uid: string; host: string } => ({ uid: card.uid ?? card.id, host: card.originId })
 
 /**
@@ -53,6 +56,8 @@ export class ChannelsPage {
   /** The feed's read the view was last handed. */
   private handed = -1
   private saidTimer: number | undefined
+  /** The constitution of the line last pressed. */
+  private chosen: string | undefined
 
   constructor(feed: PageFeed, opts: ChannelsPageOptions) {
     this.feed = feed
@@ -67,6 +72,7 @@ export class ChannelsPage {
     this.said.hidden = true
     this.el.append(this.status, this.host, this.said)
     document.addEventListener('keydown', this.onKey)
+    this.host.addEventListener('pointerdown', this.onChoose, true)
     this.unsubscribe = feed.subscribe(() => this.render())
     this.render()
   }
@@ -139,10 +145,18 @@ export class ChannelsPage {
     }
   }
 
-  /** The constitution of the line in focus, which the ⌥⌘ chords act on. */
+  /** The constitution of the line in focus, else of the line last chosen while it is still drawn: what the ⌥⌘ chords act on. */
   private focusedCard(): KanbanCard | undefined {
-    const fiber = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.kbn-ch-item')?.dataset.fiber
+    const focused = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>(LINE)?.dataset.fiber
+    const chosen = this.chosen && this.host.querySelector(`:is(${LINE})[data-fiber="${CSS.escape(this.chosen)}"]`) ? this.chosen : undefined
+    const fiber = focused ?? chosen
     return fiber ? this.feed.cards.find(card => (card.uid ?? card.id) === fiber) : undefined
+  }
+
+  /** A press on a line chooses its constitution, a button or none. */
+  private readonly onChoose = (event: Event): void => {
+    const fiber = (event.target as Element).closest<HTMLElement>(LINE)?.dataset.fiber
+    if (fiber) this.chosen = fiber
   }
 
   /** A file opens in a window of its own; a key that names no file opens its fiber. */
