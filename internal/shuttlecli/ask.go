@@ -21,7 +21,9 @@ question. Status, outcome and configuration remain unchanged. A question
 asked by the thread's own orchestrator is marked so that it is not delivered
 back to that orchestrator (shuttle.runtime.orchestrator_acted_at). A worker
 asking on its own top-level oneshot must have written the fiber's tapestry.html
-since it was dispatched.`,
+since it was dispatched. With a glance model set ('shuttle host glance'), a
+worker's own question also prints what that model, reading the page's first
+screen cold, takes the page to say.`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if answeredBy != "" && !askClear {
 				return fmt.Errorf("--answered-by requires --clear")
@@ -35,6 +37,13 @@ since it was dispatched.`,
 			return cobra.ExactArgs(2)(cmd, args)
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// The glance runs once the question is written and the fiber unlocked.
+			var glanced *felt.Felt
+			defer func() {
+				if glanced != nil {
+					a.glanceAtAsk(glanced)
+				}
+			}()
 			f, st, block, ref, unlock, err := a.resolveOwnedShuttleFiber(args[0], "")
 			if err != nil {
 				return err
@@ -85,6 +94,9 @@ since it was dispatched.`,
 				a.recordBoard(boardRecord{Kind: kind, Fiber: f.UID, By: by, Text: oldAsk.Text})
 			}
 			fmt.Fprintf(a.env.Stdout, "updated question for %s%s\n", args[0], ref.Location())
+			if !askClear {
+				glanced = f
+			}
 			return nil
 		},
 	}
@@ -124,4 +136,17 @@ func (a *app) answersAsk(st *felt.Storage, f *felt.Felt, sender, replyTo string)
 	}
 	to := a.upOrHuman(st, f)
 	return by.Fiber != "" && to != nil && to.Fiber == by.Fiber
+}
+
+// glanceAtAsk prints the glance of a worker's page after its question is up.
+// The worker keeps going, so a page whose glance it has seen is not run again.
+func (a *app) glanceAtAsk(f *felt.Felt) {
+	page := a.glanceWorkerPage(f)
+	switch {
+	case page == "":
+	case a.glanceSeen(f, page):
+		fmt.Fprintln(a.env.Stdout, "glance: the page is unchanged since its last glance")
+	default:
+		a.printGlance(a.runGlance(f.UID, page))
+	}
 }

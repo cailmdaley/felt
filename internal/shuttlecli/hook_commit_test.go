@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -273,18 +274,31 @@ func TestCommitRecordingCases(t *testing.T) {
 			want:    0,
 		},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			env, path := commitLedger(t)
-			payload := commitPayload(repo, tc.command)
-			if tc.mutate != nil {
-				tc.mutate(payload)
-			}
-			writeCommit(t, env, payload)
-			if got := len(readEventLines(t, path)); got != tc.want {
-				t.Fatalf("got %d lines, want %d", got, tc.want)
-			}
-		})
+		// The activity hook keeps the ledger too, for harnesses with no commit hook.
+		for _, hook := range []string{"commit", "event"} {
+			t.Run(hook+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				env, path := commitLedger(t)
+				payload := commitPayload(repo, tc.command)
+				if tc.mutate != nil {
+					tc.mutate(payload)
+				}
+				if hook == "commit" {
+					writeCommit(t, env, payload)
+				} else {
+					env.Set("SHUTTLE_EVENTS", "off")
+					env.Set("SHUTTLE_MESSAGES", "off")
+					env.Set("SHUTTLE_PROGRAM_STATUS", "off")
+					raw, _ := json.Marshal(payload)
+					if err := newApp(env).runEventAndMessageHook(bytes.NewReader(raw), io.Discard); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if got := len(readEventLines(t, path)); got != tc.want {
+					t.Fatalf("got %d lines, want %d", got, tc.want)
+				}
+			})
+		}
 	}
 }
 

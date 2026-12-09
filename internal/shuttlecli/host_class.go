@@ -58,7 +58,8 @@ func (a *app) writeHostClass(class shuttle.HostClass) (string, error) {
 	return a.writeHostKey("class", string(class))
 }
 
-// writeHostKey sets one key in the host file, keeping every other key. A
+// writeHostKey sets one key in the host file, keeping every other key; a nil
+// value removes the key. A
 // malformed file is refused rather than overwritten: it may hold a listener
 // someone chose on purpose. The write is atomic and 0600.
 func (a *app) writeHostKey(key string, value any) (string, error) {
@@ -73,7 +74,9 @@ func (a *app) writeHostKey(key string, value any) (string, error) {
 	if doc == nil {
 		doc = map[string]json.RawMessage{}
 	}
-	if doc[key], err = json.Marshal(value); err != nil {
+	if value == nil {
+		delete(doc, key)
+	} else if doc[key], err = json.Marshal(value); err != nil {
 		return "", err
 	}
 	payload, err := json.MarshalIndent(doc, "", "  ")
@@ -147,6 +150,7 @@ Examples:
 	}
 	shuttleHostCmd.AddCommand(a.shuttleHostClassCmd())
 	shuttleHostCmd.AddCommand(a.shuttleHostAmbientCmd())
+	shuttleHostCmd.AddCommand(a.shuttleHostGlanceCmd())
 	shuttleHostCmd.AddCommand(a.shuttleHostCheckOwnerCmd())
 	shuttleHostCmd.AddCommand(a.shuttleHostSeedCmd())
 	return shuttleHostCmd
@@ -291,4 +295,61 @@ func describeHostSource(source, file string) string {
 		return "class default"
 	}
 	return "default; no class in " + file
+}
+
+func (a *app) shuttleHostGlanceCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "glance [<agent>|off]",
+		Short: "Show, set or turn off the model that reads a worker's page cold at close and ask",
+		Long: `The glance test shows the first screen of a fiber's page (tapestry.html) to a
+model with no other context and prints what it took the page to say: what it
+is, where it stands, what the reader must do. With it on, a worker's own
+'shuttle close' and 'shuttle ask' run it, and 'shuttle tapestry <fiber>
+--glance' runs it on demand.
+
+With no argument, print the glance agent, or off. With an agent id from
+'shuttle agents' (a claude, codex or pi agent; a low-cost one such as
+claude-haiku), set "glance" in the host file, keeping every other key. With
+off, remove the key.`,
+		Example: `  shuttle host glance claude-haiku
+  shuttle host glance off`,
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 1 {
+				var value any
+				if args[0] != "off" {
+					registry, err := shuttle.LoadAgentRegistry(a.env)
+					if err != nil {
+						return err
+					}
+					rec, _, err := registry.Resolve(args[0], "", false)
+					if err != nil {
+						return err
+					}
+					if rec.CLI != "claude" && rec.CLI != "codex" && rec.CLI != "pi" {
+						return fmt.Errorf("%s runs on %q; the glance drives claude, codex and pi agents", args[0], rec.CLI)
+					}
+					value = args[0]
+				}
+				path, err := a.writeHostKey("glance", value)
+				if err != nil {
+					return err
+				}
+				fmt.Fprintf(a.env.Stdout, "glance %s saved to %s\n", args[0], path)
+				return nil
+			}
+			agent, err := a.glanceAgent()
+			if err != nil {
+				return err
+			}
+			if a.json {
+				return a.outputJSON(map[string]any{"glance": agent})
+			}
+			if agent == "" {
+				agent = "off"
+			}
+			fmt.Fprintf(a.env.Stdout, "glance %s\n", agent)
+			return nil
+		},
+	}
 }

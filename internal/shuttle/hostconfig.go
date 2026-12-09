@@ -404,6 +404,22 @@ func hostAmbient(env *sysenv.Env, doc map[string]json.RawMessage, path string) (
 	return false, HostSourceDefault, nil
 }
 
+// HostGlance is the agent registry id host.json's "glance" key names: the
+// model that reads a fiber's page cold when a worker closes or asks. An absent
+// or empty key turns the glance off.
+func HostGlance(env *sysenv.Env) (string, error) {
+	path, err := HostConfigFile(env)
+	if err != nil {
+		return "", err
+	}
+	doc, err := ReadHostFile(path)
+	if err != nil {
+		return "", err
+	}
+	agent, _, err := stringKey(doc, "glance", path)
+	return strings.TrimSpace(agent), err
+}
+
 func hostTerminal(doc map[string]json.RawMessage, path string) (string, error) {
 	raw, ok := doc["terminal"]
 	if !ok {

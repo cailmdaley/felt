@@ -777,7 +777,17 @@ closed thread beneath it without a verdict is tempered, discarded or marked.
 When a worker closes its own fiber for review with commits ahead of upstream,
 close tries a plain fast-forward push for the store repository once (never for
 project_dir), warns on stderr for any repo still ahead, and appends that line
-to the outcome and close receipt without blocking the close.
+to the outcome and close receipt without blocking the close. When commits
+this worker's session made since dispatch (by the commit ledger) reached a
+remote main or master branch, close adds a line saying so to the outcome and
+receipt: work that landed before anyone else read it was owed one
+fresh-context review.
+
+With a glance model set ('shuttle host glance'), a worker's own close for
+review of a fiber with a page first shows the page's first screen to that
+model with no other context. Closing ends the session, so the close holds
+once, printing the answers, for each page version not yet glanced at; run it
+again to close, after fixing the page if the answers miss.
 
 The shuttle block stays installed. Closed oneshots wait for reopen.
 When closing your own fiber from tmux, this command ends your
@@ -817,7 +827,7 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 			if closeWake && !posting {
 				return fmt.Errorf("--wake asks for the closing post to reach the human now: give it with --post")
 			}
-			var unpushedNotice string
+			var closeNotice string
 			if f, st, _, lookupErr := a.shuttleResolveFiberRef(args[0], true); lookupErr == nil {
 				// A fiber found only on its owner has no local storage; the
 				// owner checks --wake when it writes the close.
@@ -845,13 +855,27 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 					if err := a.requireThreadsReviewed(f); err != nil {
 						return err
 					}
-					if blockErr != nil || !hasBlock || block.Kind != "standing" {
-						unpushedNotice = a.settleUnpushedCommits(f)
+					standing := blockErr == nil && hasBlock && block.Kind == "standing"
+					landed := a.landedNotice(f)
+					if page := a.glanceWorkerPage(f); page != "" && !standing && !a.glanceSeen(f, page) {
+						g := a.runGlance(f.UID, page)
+						a.printGlance(g)
+						if g.Answer != "" {
+							if landed != "" {
+								fmt.Fprintln(a.env.Stdout, landed)
+							}
+							return fmt.Errorf("%s is not closed yet: closing ends this session, so the page it leaves gets its glance first.\n"+
+								"Run the same close again to close with the page as it stands, or fix its first screen and run it again (a changed page gets a fresh glance).", f.ID)
+						}
 					}
+					if !standing {
+						closeNotice = a.settleUnpushedCommits(f)
+					}
+					closeNotice = appendOutcomeNote(closeNotice, landed)
 				}
 			}
-			if unpushedNotice != "" && posting {
-				closePost = appendOutcomeNote(closePost, unpushedNotice)
+			if closeNotice != "" && posting {
+				closePost = appendOutcomeNote(closePost, closeNotice)
 			}
 			attached := closeAttached
 			if len(closeFiles) > 0 {
@@ -876,8 +900,8 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 					}
 					if posting {
 						fields["post"] = closePost
-					} else if unpushedNotice != "" {
-						fields["post"] = appendOutcomeNote(candidate.Outcome, unpushedNotice)
+					} else if closeNotice != "" {
+						fields["post"] = appendOutcomeNote(candidate.Outcome, closeNotice)
 					}
 					if closeWake {
 						fields["wake"] = true
@@ -893,8 +917,8 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 						var unknown unknownOwnerError
 						if !(candidate.Status == felt.StatusClosed && tempered != nil && errors.As(err, &unknown)) {
 							if routed && err == nil {
-								if unpushedNotice != "" {
-									fmt.Fprintf(a.env.Stdout, "  %s\n", unpushedNotice)
+								if closeNotice != "" {
+									printIndented(a.env.Stdout, closeNotice)
 								}
 								if marking {
 									a.warnMissingReviewTapestry(candidate)
@@ -934,8 +958,8 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 				}
 				if posting {
 					fields["post"] = closePost
-				} else if unpushedNotice != "" {
-					fields["post"] = appendOutcomeNote(f.Outcome, unpushedNotice)
+				} else if closeNotice != "" {
+					fields["post"] = appendOutcomeNote(f.Outcome, closeNotice)
 				}
 				if closeWake {
 					fields["wake"] = true
@@ -948,8 +972,8 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 				}
 				if routed, err := a.forwardLifecycleAction(cmd, args, owner, "close", f, fields); routed || err != nil {
 					if routed && err == nil {
-						if unpushedNotice != "" {
-							fmt.Fprintf(a.env.Stdout, "  %s\n", unpushedNotice)
+						if closeNotice != "" {
+							printIndented(a.env.Stdout, closeNotice)
 						}
 						if a.isOwnFiber(f) {
 							a.endOwnTerminal()
@@ -983,8 +1007,8 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 			f.Status = felt.StatusClosed
 			if posting {
 				f.SetOutcome(strings.TrimSpace(closePost), time.Now().UTC())
-			} else if unpushedNotice != "" {
-				f.SetOutcome(appendOutcomeNote(f.Outcome, unpushedNotice), time.Now().UTC())
+			} else if closeNotice != "" {
+				f.SetOutcome(appendOutcomeNote(f.Outcome, closeNotice), time.Now().UTC())
 			}
 			if err := setTempered(f, tempered); err != nil {
 				return err
@@ -1042,8 +1066,8 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 			}
 			if posting {
 				record.Text, record.Wake = f.Outcome, closeWake
-			} else if unpushedNotice != "" {
-				record.Text = unpushedNotice
+			} else if closeNotice != "" {
+				record.Text = closeNotice
 			}
 			a.recordBoard(record)
 			fmt.Fprintf(a.env.Stdout, "closed %s%s\n", args[0], ref.Location())
@@ -1058,8 +1082,8 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 			default:
 				fmt.Fprintln(a.env.Stdout, "  tempered: false")
 			}
-			if unpushedNotice != "" {
-				fmt.Fprintf(a.env.Stdout, "  %s\n", unpushedNotice)
+			if closeNotice != "" {
+				printIndented(a.env.Stdout, closeNotice)
 			}
 			if a.isOwnFiber(f) {
 				a.endOwnTerminal()

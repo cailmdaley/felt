@@ -309,6 +309,37 @@ An adopted session ends when it runs `shuttle close`, `handoff`, or `rest` on it
 A session Shuttle launched gets no note, and neither does one whose daemon doesn't answer.
 Nothing is adopted until the agent runs the command.
 
+## The glance test
+
+`host.json`'s `glance` key names a model, by agent id from `shuttle agents`,
+that reads a worker's page cold:
+
+```json
+{"class": "single-user", "glance": "claude-haiku"}
+```
+
+```bash
+shuttle host glance                 # the glance agent, or off
+shuttle host glance claude-haiku    # turn it on with that agent
+shuttle host glance off             # remove the key
+```
+
+It is off by default. Any claude, codex or pi agent in the registry works, a
+user-defined one included; a low-cost model is the point.
+
+With it on, a worker's own `shuttle close` and `shuttle ask` on a fiber with a
+`tapestry.html` (or another companion page) screenshot the page's first screen
+at 1440×900 in headless Chrome or Chromium, show it to the glance model in one
+print-mode call with no tools, hooks or other context, and print its three
+answers: what the page is, where the work stands, what the reader must do.
+`ask` prints them and carries on. `close` ends the worker's session, so it holds
+once for a page it has not glanced at, printing the answers instead of closing;
+the same close run again goes through, and a rewritten page gets a fresh glance.
+The content hash of the last page glanced at is kept under
+`~/.shuttle/glance/<fiber uid>`. When Chrome, the agent or its CLI is missing or
+fails, the verb prints one `glance skipped:` line and proceeds.
+`shuttle tapestry <fiber> --glance` runs the test on demand.
+
 ## Store auto fast-forward
 
 `host.json`'s `auto_ff_stores` boolean controls whether `Shuttle.StoreSync`

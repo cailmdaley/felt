@@ -20,7 +20,7 @@ The tapestry is the constitution's one page: what this work is, whole, as it sta
 
 **Everything hangs from the first screen.** Each part of it is a section of the page, and a reader sees the whole, then chooses where to dig. Disclose in layers: first screen, a short paragraph per part, then `<details>`, nested pages and sub-fibers. Keep the page short: two or three screens below the first.
 
-**Test the glance before a stop the human will review.** Take a headless screenshot of the first screen alone and give it to a fresh agent on the cheapest model you can launch, with no other context. Ask it what this is, where it stands, and what the human needs to do. Rewrite the screen until its answers are right. Look at it where the human reads it, in Shuttle's reader as well as the bare file, at desktop and phone widths.
+**Read the glance.** When the host has a glance model (`shuttle host glance`), your own `shuttle close` and `shuttle ask` screenshot the page's first screen at desktop width and show it to that model with no other context, then print what it took the page to be, where the work stands and what the reader must do. If an answer is wrong, the human will misread the page the same way: fix the first screen. `ask` prints the answers and carries on. Because closing ends your session, `close` holds once for a page it has not glanced at: read the answers, fix the page if they miss, and run the same close again (a changed page gets a fresh glance). `shuttle tapestry <fiber> --glance` runs it whenever you like. Look at the page where the human reads it too, in Shuttle's reader at desktop and phone widths.
 
 A PR description is this page at the scale of one change.
 

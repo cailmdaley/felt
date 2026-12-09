@@ -32,7 +32,7 @@ type tapestry struct {
 }
 
 func (a *app) tapestryCmd() *cobra.Command {
-	var path, link, open bool
+	var path, link, open, glanceIt bool
 	cmd := &cobra.Command{
 		Use:   "tapestry <fiber>",
 		Short: "Find, print or open a fiber's tapestry",
@@ -50,20 +50,22 @@ listens on a unix socket.
            has no tapestry; fails when no URL reaches it
   --open   open it with the OS opener: the local file, or the owner's URL for
            a fiber another host owns
+  --glance show the first screen to the glance model ('shuttle host glance')
+           with no other context and print what it takes the page to say
   --json   {fiber, uid, host, exists, path, file_url, thread_url, source};
            source is local, owner, or local_fallback for that Git copy`,
 		Example: `  shuttle tapestry bao-analysis
   shuttle tapestry bao-analysis --open`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if a.json && (path || link || open) {
-				return errors.New("--json cannot be combined with --path, --url or --open")
+			if a.json && (path || link || open || glanceIt) {
+				return errors.New("--json cannot be combined with --path, --url, --open or --glance")
 			}
 			fiber, err := a.resolveOwnedFiber(args[0])
 			if err != nil {
 				return err
 			}
-			t, err := a.findTapestry(fiber, !path && !open)
+			t, err := a.findTapestry(fiber, !path && !open && !glanceIt)
 			if err != nil {
 				return err
 			}
@@ -91,6 +93,19 @@ listens on a unix socket.
 				return nil
 			case open:
 				return a.openTapestry(t, fiber.Remote)
+			case glanceIt:
+				if t.Path == "" {
+					return t.missing()
+				}
+				agent, err := a.glanceAgent()
+				if err != nil {
+					return err
+				}
+				if agent == "" {
+					return errors.New("no glance model is set; choose one with 'shuttle host glance <agent>'")
+				}
+				a.printGlance(a.runGlance(t.UID, t.Path))
+				return nil
 			}
 			a.printTapestry(t)
 			return nil
@@ -99,7 +114,8 @@ listens on a unix socket.
 	cmd.Flags().BoolVar(&path, "path", false, "Print only the local path")
 	cmd.Flags().BoolVar(&link, "url", false, "Print only the URL")
 	cmd.Flags().BoolVar(&open, "open", false, "Open it with the OS opener")
-	cmd.MarkFlagsMutuallyExclusive("path", "url", "open")
+	cmd.Flags().BoolVar(&glanceIt, "glance", false, "Show its first screen to the glance model and print the answers")
+	cmd.MarkFlagsMutuallyExclusive("path", "url", "open", "glance")
 	return cmd
 }
 

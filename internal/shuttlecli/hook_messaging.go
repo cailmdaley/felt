@@ -36,6 +36,13 @@ func (a *app) runEventAndMessageHook(r io.Reader, w io.Writer) error {
 // envelope the harness reads.
 func (a *app) handleHook(input eventHookInput, emit func(string) error) error {
 	harness := a.messageHookHarness(input)
+	// A subagent's commit is its session's too, so this precedes the child filter.
+	if strings.EqualFold(input.HookEventName, "PostToolUse") && strings.EqualFold(input.ToolName, "Bash") {
+		commit := commitHookInput{HookEventName: input.HookEventName, SessionID: input.SessionID, CWD: input.CWD, ToolName: input.ToolName}
+		if json.Unmarshal(input.ToolInput, &commit.ToolInput) == nil {
+			a.recordCommit(commit)
+		}
+	}
 	// Only Claude child lifecycle/tool events would impersonate the parent's
 	// turn. Other harness events and SendUserFile retain their event trail.
 	if harness == "claude" && input.AgentID != "" {

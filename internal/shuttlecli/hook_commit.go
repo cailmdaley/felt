@@ -136,23 +136,31 @@ func (a *app) runCommitHook(stdin io.Reader) error {
 	if !strings.EqualFold(input.HookEventName, "PostToolUse") || !strings.EqualFold(input.ToolName, "Bash") {
 		return nil
 	}
+	a.recordCommit(input)
+	return nil
+}
+
+// recordCommit appends the commit a Bash call just made, when its command ran
+// git commit. Both `shuttle hook commit` and the activity hook's PostToolUse
+// Bash events call it, so every harness whose hooks reach shuttle keeps the
+// ledger without a hook of its own.
+func (a *app) recordCommit(input commitHookInput) {
 	if !gitCommitPattern.MatchString(input.ToolInput.Command) {
-		return nil
+		return
 	}
 	path, enabled := a.commitsSink()
 	if !enabled {
-		return nil
+		return
 	}
 	line, ok := a.renderCommitLine(input, path)
 	if !ok {
-		return nil
+		return
 	}
 	// No rollover, unlike the event stream: this is the durable record the
 	// board narrates history from, and a commit it drops is one no reader can
 	// recover. It grows by a few hundred bytes per commit, so it does not need
 	// one.
 	_ = appendLine(path, line)
-	return nil
 }
 
 // renderCommitLine reads HEAD back out of the repository the Bash call ran in
