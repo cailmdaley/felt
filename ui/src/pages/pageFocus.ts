@@ -31,10 +31,11 @@ const MOVES = ['click', 'contextmenu', 'keyup', 'focusin', 'focusout', 'popstate
 
 /**
  * Tells the daemon the card the global page `page` (`desk`, `channels`) acts
- * on whenever it changes. It tells again whenever the page regains the
- * window, so the copy last used wins where the same page is open twice, and
- * with each read its feed lands, which also brings the card a page opened at
- * its address and refills a daemon that restarted. Returns its stop.
+ * on whenever it changes. Only a page that has the keyboard tells: it tells
+ * again whenever it regains the window, so the copy last used wins where the
+ * same page is open twice, and with each read its feed lands, which also
+ * brings the card a page opened at its address and refills a daemon that
+ * restarted. Returns its stop.
  */
 export function reportPageFocus(base: string, page: string, feed: { subscribe(listener: () => void): () => void }): () => void {
   let told: string | null = null
@@ -53,8 +54,9 @@ export function reportPageFocus(base: string, page: string, feed: { subscribe(li
   const regained = (): void => tell(true)
   for (const name of MOVES) document.addEventListener(name, moved, true)
   window.addEventListener('focus', regained)
-  const unsubscribe = feed.subscribe(() => { window.setTimeout(() => tell(true), 0) })
-  tell(true)
+  const used = (): void => { if (document.hasFocus()) tell(true) }
+  const unsubscribe = feed.subscribe(() => { window.setTimeout(used, 0) })
+  used()
   return () => {
     for (const name of MOVES) document.removeEventListener(name, moved, true)
     window.removeEventListener('focus', regained)

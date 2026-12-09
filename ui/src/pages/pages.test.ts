@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { addThreadFixtures } from '../../harness/thread-fixtures.js'
 import { WORKSPACE_HOST, WORKSPACE_UID, workspaceExample } from '../../harness/workspace-fixtures.js'
 import { saveConversationOpening } from '../board/conversationOpening.js'
@@ -1495,6 +1495,8 @@ describe('the desk page', () => {
   }
 
   it('in Rex, the Desk tells the daemon the thread open beside it, then the card chosen next, so Rex\'s chords act on it', async () => {
+    const keyboard = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    onTestFinished(() => keyboard.mockRestore())
     const { page, feed } = await openDesk(`?in=rex&f=thread-review@${WORKSPACE_HOST}`)
     const stop = reportPageFocus('', 'desk', feed)
     await settle()
@@ -1508,7 +1510,22 @@ describe('the desk page', () => {
     stop()
   })
 
+  it('in Rex, a Desk without the keyboard never tells, so a second copy of it cannot take the chords from the one in use', async () => {
+    const { feed } = await openDesk(`?in=rex&f=thread-review@${WORKSPACE_HOST}`)
+    const keyboard = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+    onTestFinished(() => keyboard.mockRestore())
+    const before = posts().filter(each => each.url === '/api/v1/palette/focus').length
+    const stop = reportPageFocus('', 'desk', feed)
+    feed.refresh()
+    await vi.advanceTimersByTimeAsync(0)
+    for (let i = 0; i < 4; i++) await settle()
+    expect(posts().filter(each => each.url === '/api/v1/palette/focus')).toHaveLength(before)
+    stop()
+  })
+
   it('in Rex, Channels tells the daemon the thread of the line last pressed, and none once that line is gone', async () => {
+    const keyboard = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    onTestFinished(() => keyboard.mockRestore())
     window.history.replaceState(null, '', '/channels?in=rex')
     const { ChannelsPage } = await import('./ChannelsPage.js')
     const feed = new PageFeed('', undefined, { sends: true, archive: true })
