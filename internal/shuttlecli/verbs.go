@@ -72,8 +72,10 @@ sets it in the same step. --agent and --schedule on an existing block are
 written first, as 'shuttle set' writes them; moving it to another host is
 'shuttle set <fiber> host=<host>'.
 
-A fiber another host owns routes to that host's daemon, which applies the
-change to its own copy; this host's Git mirror is never written.`,
+A fiber another host owns is judged by the owner's copy, since this host's
+Git mirror may predate a close or a reopen there; the change routes to that
+host's daemon, which applies it to its own copy, and the mirror is never
+written.`,
 		Example: `  shuttle arm analysis/scratch --project-dir "$PWD"
   shuttle arm digest --schedule "0 9 * * 1-5" --tz Europe/Paris --project-dir "$PWD"
   shuttle arm analysis/scratch --draft --project-dir "$PWD"
@@ -142,12 +144,16 @@ change to its own copy; this host's Git mirror is never written.`,
 				}
 			}
 
+			status := f.Status
+			if !local {
+				status = a.ownerStatus(f)
+			}
 			switch {
-			case f.Status == felt.StatusClosed:
+			case status == felt.StatusClosed:
 				flags := appendFlag(nil, changed("project-dir"), "--project-dir", projectDir)
 				flags = appendBool(flags, draft, "--as-draft")
 				return delegate(cmd, a.reopenCmd(), args, localFlag(flags)...)
-			case draft && f.Status == felt.StatusActive:
+			case draft && status == felt.StatusActive:
 				return fmt.Errorf("%s is armed; `shuttle pause %s` makes it a draft", fiber, fiber)
 			case draft:
 				if changed("project-dir") {
@@ -155,7 +161,7 @@ change to its own copy; this host's Git mirror is never written.`,
 						return err
 					}
 				}
-				fmt.Fprintf(a.env.Stdout, "%s is a draft (status: %s)\n", fiber, shuttleNonEmpty(f.Status, "unset"))
+				fmt.Fprintf(a.env.Stdout, "%s is a draft (status: %s)\n", fiber, shuttleNonEmpty(status, "unset"))
 				return nil
 			default:
 				flags := appendFlag(nil, changed("project-dir"), "--project-dir", projectDir)
@@ -173,6 +179,16 @@ change to its own copy; this host's Git mirror is never written.`,
 	cmd.Flags().BoolVar(&carry, "carry", false, carryFlagUsage)
 	cmd.Flags().BoolVar(&local, "local", false, localFlagUsage)
 	return cmd
+}
+
+// ownerStatus is f's status on its owning host. A fiber another host owns is
+// read there; an owner that cannot be read leaves this copy's status.
+func (a *app) ownerStatus(f *felt.Felt) string {
+	read, err := a.readStatusOwner(f, true, &statusFeed{})
+	if err != nil {
+		return f.Status
+	}
+	return read.Fiber.Status
 }
 
 func appendFlag(flags []string, when bool, name, value string) []string {

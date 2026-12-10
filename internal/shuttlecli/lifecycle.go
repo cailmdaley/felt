@@ -457,7 +457,7 @@ felt store.`,
 				if err != nil {
 					if st != nil && ownerFiberMissing(err, owner) {
 						if f.Status == felt.StatusClosed {
-							return fmt.Errorf("fiber %s has status: closed; 'shuttle arm %s' clears the verdict and arms it", args[0], args[0])
+							return fmt.Errorf("fiber %s is closed in this host's copy and %s holds none; `felt sync` there brings it over, then `shuttle arm %s` reopens it", args[0], owner, args[0])
 						}
 						draft := f.Status == felt.StatusOpen
 						if err := a.checkArmable(block); err != nil {

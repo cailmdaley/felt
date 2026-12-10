@@ -70,12 +70,13 @@ func TestAdopt(t *testing.T) {
 			carried: func(t *testing.T, f *felt.Felt) {
 				f.Body = "the caller's body"
 				f.Status = felt.StatusClosed
+				f.Outcome = "the caller's stale outcome"
 				if err := shuttle.SetNodeField(f, "runtime", map[string]any{"session": "stale"}); err != nil {
 					t.Fatal(err)
 				}
 			},
 			carry:       true,
-			wantOut:     "fir took the caller's version of task (was: its own constitution, overridden by --carry; differs: body)\n",
+			wantOut:     "fir took the caller's version of task (was: its own constitution, overridden by --carry; differs: body, outcome)\n",
 			wantAdopted: true,
 			check: func(t *testing.T, got *felt.Felt) {
 				if session := shuttleRuntimeMap(t, got)["session"]; session != "owner-session" {
@@ -83,6 +84,9 @@ func TestAdopt(t *testing.T) {
 				}
 				if got.Status == felt.StatusClosed {
 					t.Fatal("the caller's status replaced the owner's")
+				}
+				if got.Outcome != "" {
+					t.Fatalf("outcome = %q; the caller's replaced the owner's", got.Outcome)
 				}
 			},
 		},

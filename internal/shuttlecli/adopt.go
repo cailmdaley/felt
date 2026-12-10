@@ -482,8 +482,10 @@ func (a *app) runCarriedAdopt(fiberArg, documentFile string, carry bool) error {
 	}
 	if held {
 		// The owner's lifecycle is its own: --carry replaces what the
-		// constitution says, not where it stands.
+		// constitution says, not where it stands — its status, its verdict
+		// and the outcome a close wrote there.
 		carried.Status, carried.ClosedAt = local.Status, local.ClosedAt
+		carried.Outcome, carried.OutcomeAt = local.Outcome, local.OutcomeAt
 		for _, key := range []string{"horizon", "tempered"} {
 			if node := local.ExtraFields[key]; node != nil {
 				carried.ExtraFields[key] = node
