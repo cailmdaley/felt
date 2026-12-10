@@ -133,11 +133,7 @@ func TestReleaseSelectionRecognizesCheckoutLoopAndLeavesCompetingManagerDormant(
 	if err := newApp(env).selectDaemonRelease(old); err != nil {
 		t.Fatal(err)
 	}
-	env.Set("LOOP_ARGV", "/bin/sh "+launcher+" --loop")
-	sysenvtest.FakeCommand(t, env, "tmux", "#!/bin/sh\necho 12345\n")
-	sysenvtest.FakeCommand(t, env, "ps", `#!/bin/sh
-case "$1" in -ww) printf '%s\n' "$LOOP_ARGV";; eww) printf '%s SHUTTLE_RESPAWN_LOOP=1\n' "$LOOP_ARGV";; *) exit 1;; esac
-`)
+	fakeDaemonPane(t, env, "/bin/sh "+launcher+" --loop")
 	env.Set("TEST_EVENTS", filepath.Join(home, "manager-events"))
 	for _, manager := range []string{"launchctl", "systemctl"} {
 		sysenvtest.FakeCommand(t, env, manager, "#!/bin/sh\necho BAD-manager-called >> \"$TEST_EVENTS\"\nexit 0\n")

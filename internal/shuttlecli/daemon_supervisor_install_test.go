@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cailmdaley/felt/internal/sysenv"
 	"github.com/cailmdaley/felt/internal/sysenv/sysenvtest"
 )
 
@@ -212,6 +214,27 @@ func TestSupervisorReinstallVerifiesTargetListener(t *testing.T) {
 	}
 }
 
+// fakeDaemonPane makes tmux report a live process with this command line as the
+// daemon session's pane. On Linux any `ps` fails, as it hangs on a host where
+// one process's argv cannot be read.
+func fakeDaemonPane(t *testing.T, env *sysenv.Env, argv string) {
+	t.Helper()
+	pane := exec.Command("/bin/sh")
+	pane.Args = []string{argv}
+	stdin, err := pane.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pane.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = stdin.Close(); _ = pane.Wait() })
+	sysenvtest.FakeCommand(t, env, "tmux", fmt.Sprintf("#!/bin/sh\necho %d\n", pane.Process.Pid))
+	if runtime.GOOS == "linux" {
+		sysenvtest.FakeCommand(t, env, "ps", "#!/bin/sh\nexit 1\n")
+	}
+}
+
 func TestRespawnLoopRejectsMarkerInUnrelatedArgv(t *testing.T) {
 	t.Parallel()
 	env := testEnv(t)
@@ -228,19 +251,13 @@ func TestRespawnLoopRejectsMarkerInUnrelatedArgv(t *testing.T) {
 	if err := os.WriteFile(launcher, source, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\necho 12345\n"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	ps := filepath.Join(bin, "ps")
 	env.Set("PATH", bin+":"+env.Getenv("PATH"))
 	for _, argv := range []string{
 		"/bin/sh -c echo " + launcher + " --loop SHUTTLE_RESPAWN_LOOP=1",
 		"/bin/sh " + launcher + " --loop --other SHUTTLE_RESPAWN_LOOP=1",
 		"/bin/sh /somewhere/else/shuttle-launch --loop SHUTTLE_RESPAWN_LOOP=1",
 	} {
-		if err := os.WriteFile(ps, []byte("#!/bin/sh\nprintf '%s\\n' '"+argv+"'\n"), 0755); err != nil {
-			t.Fatal(err)
-		}
+		fakeDaemonPane(t, env, argv)
 		if daemonRespawnLoopPresent(env) {
 			t.Fatalf("unrelated process accepted: %s", argv)
 		}

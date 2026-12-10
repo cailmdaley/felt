@@ -132,11 +132,10 @@ func daemonRespawnLoopPresent(env *sysenv.Env) bool {
 		if n, err := strconv.Atoi(pid); err != nil || n <= 0 {
 			continue
 		}
-		cmd, err := env.Command("ps", "-ww", "-p", pid, "-o", "command=").Output()
+		command, err := processCommand(env, pid)
 		if err != nil {
 			continue
 		}
-		command := strings.TrimSpace(string(cmd))
 		for _, path := range paths {
 			if !filepath.IsAbs(path) {
 				continue
@@ -148,17 +147,8 @@ func daemonRespawnLoopPresent(env *sysenv.Env) bool {
 			if err != nil || !strings.Contains(string(data), "# shuttle-launch —") || !strings.Contains(string(data), "SHUTTLE_RESPAWN_LOOP=1") {
 				continue
 			}
-			out, err := env.Command("ps", "eww", "-p", pid, "-o", "command=").Output()
-			if err == nil && strings.HasPrefix(strings.TrimSpace(string(out)), command+" ") {
-				for _, field := range strings.Fields(strings.TrimPrefix(strings.TrimSpace(string(out)), command+" ")) {
-					if field == "SHUTTLE_RESPAWN_LOOP=1" {
-						return true
-					}
-				}
-			}
-			// Older launchers export the marker inside the shell, invisible to Linux
-			// ps. Accept only their exact known script path and --loop argv, backed
-			// by the installed launcher's signature, never text inside sh -c.
+			// The exact known script path and --loop argv, backed by the installed
+			// launcher's signature, never text inside sh -c.
 			return true
 		}
 	}

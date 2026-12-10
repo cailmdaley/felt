@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/cailmdaley/felt/internal/shuttle"
+	"github.com/cailmdaley/felt/internal/sysenv"
 )
 
 // ReceiptHost reports the declared class against the observed host.
@@ -265,6 +266,18 @@ func isShuttleDaemonCommand(cmd string, exists func(string) bool) bool {
 	return false
 }
 
+// processCommand is one process's command line. Linux reads its /proc entry:
+// procps `ps -p` reads the argv of every process on the host, so one process
+// whose argv cannot be read hangs it.
+func processCommand(env *sysenv.Env, pid string) (string, error) {
+	if runtime.GOOS == "linux" {
+		raw, err := os.ReadFile(filepath.Join("/proc", pid, "cmdline"))
+		return strings.TrimSpace(strings.ReplaceAll(string(raw), "\x00", " ")), err
+	}
+	out, err := env.Command("ps", "-ww", "-p", pid, "-o", "command=").Output()
+	return strings.TrimSpace(string(out)), err
+}
+
 // attachCommands fills each listener's command line: /proc/<pid>/cmdline on
 // Linux, one `ps` call elsewhere. Unreadable processes keep an empty command.
 func (a *app) attachCommands(ls []rawListener) {
@@ -280,9 +293,9 @@ func (a *app) attachCommands(ls []rawListener) {
 	commands := map[int]string{}
 	if runtime.GOOS == "linux" {
 		for _, p := range pids {
-			if raw, err := os.ReadFile(filepath.Join("/proc", p, "cmdline")); err == nil {
+			if command, err := processCommand(a.env, p); err == nil {
 				pid, _ := strconv.Atoi(p)
-				commands[pid] = strings.TrimSpace(strings.ReplaceAll(string(raw), "\x00", " "))
+				commands[pid] = command
 			}
 		}
 	} else if len(pids) > 0 {
