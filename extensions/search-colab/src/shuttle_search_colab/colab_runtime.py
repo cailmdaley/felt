@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import dataclasses
 import fcntl
 import json
 import os
@@ -271,6 +272,34 @@ class ColabRuntimeManager:
         state["reaper_pid"] = None
         self.save_state(state)
 
+    def spawn_prefetch(self) -> None:
+        """Run the ``prefetch`` verb over the whole manifest in a detached process.
+
+        A query returns without waiting for it; the next one finds the shards
+        already on the runtime's disk.
+        """
+        if not self.spawn_reaper or not self.load_state().get("active"):
+            return
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "shuttle_search_colab.cli", "prefetch"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+            env=self._child_env(),
+        )
+        with proc.stdin:
+            proc.stdin.write(json.dumps({"config": dataclasses.asdict(self.cfg)}).encode("utf-8"))
+
+    def _child_env(self) -> dict[str, str]:
+        # A child imports this package (the keeper also colab_cli) into this
+        # interpreter, so a login shell's PYTHONPATH (another Python's
+        # site-packages) must not reach it.
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(Path(__file__).resolve().parent.parent)
+        return env
+
     def _stop_keeper(self, state: dict[str, Any]) -> None:
         reaper_pid = state.get("reaper_pid")
         if reaper_pid and reaper_pid != os.getpid() and _pid_alive(reaper_pid):
@@ -302,10 +331,7 @@ class ColabRuntimeManager:
             "--max-runtime",
             str(self.cfg.max_runtime_seconds),
         ]
-        # The keeper imports colab_cli into this interpreter, so a login shell's
-        # PYTHONPATH (another Python's site-packages) must not reach it.
-        env = dict(os.environ)
-        env["PYTHONPATH"] = str(Path(__file__).resolve().parent.parent)
+        env = self._child_env()
         proc = subprocess.Popen(
             cmd,
             stdin=subprocess.DEVNULL,
@@ -360,14 +386,49 @@ class ColabRuntimeManager:
 
         Returns ``(result_dict, runtime_meta)``.
         """
+        return self._execute(op, request_dict, shards, drive_client, maintenance=False)
+
+    def prefetch(
+        self,
+        shards: list[dict[str, Any]],
+        drive_client: DriveClientProtocol | None,
+    ) -> dict[str, Any]:
+        """Bring the warm runtime's shard cache up to date with ``shards``.
+
+        Maintenance, not use: it never boots or recovers a runtime and leaves
+        the idle clock alone, so it cannot keep Colab running. Returns the
+        kernel's timing, or why it did nothing.
+        """
+        result, meta = self._execute("prefetch", {}, shards, drive_client, maintenance=True)
+        if "skipped" in meta:
+            return {"skipped": meta["skipped"]}
+        timing = dict(result.get("timing") or {})
+        timing.pop("cached_shards", None)
+        return timing
+
+    def _execute(
+        self,
+        op: str,
+        request_dict: dict[str, Any],
+        shards: list[dict[str, Any]],
+        drive_client: DriveClientProtocol | None,
+        *,
+        maintenance: bool,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
         t_total0 = time.monotonic()
         with self.lock():
             state = self.load_state()
             now = self.now_fn()
             cold_start = False
 
+            if maintenance:
+                if not state.get("active"):
+                    return {}, {"skipped": "runtime cold"}
+                if not self._needs_drive_token(shards, dict(state.get("cached_shards") or {})):
+                    return {}, {"skipped": "shards current"}
+
             # Rotate runtime if max age elapsed or shape/mode/session changed.
-            if state.get("active"):
+            if state.get("active") and not maintenance:
                 booted = float(state.get("booted_at") or 0)
                 if (
                     (now - booted) >= self.cfg.max_runtime_seconds
@@ -446,7 +507,8 @@ class ColabRuntimeManager:
                 if res.returncode == 0 and parsed is not None:
                     state["active"] = True
                     state["worker_bootstrapped"] = True
-                    state["last_used_at"] = self.now_fn()
+                    if not maintenance:
+                        state["last_used_at"] = self.now_fn()
                     timing = parsed.get("timing") or {}
                     if isinstance(timing.get("cached_shards"), dict):
                         state["cached_shards"] = timing["cached_shards"]
@@ -469,7 +531,7 @@ class ColabRuntimeManager:
                         include_worker = True
                         cached_shards = {}
                         continue
-                    if _is_lost_session_error(combined):
+                    if _is_lost_session_error(combined) and not maintenance:
                         t_new0 = time.monotonic()
                         self._stop_keeper(state)
                         state = self._create_session_locked()

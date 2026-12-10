@@ -112,6 +112,9 @@ def handle_search(
     result, meta = mgr.execute_op("search", clean_req, shards, drive)
 
     timing = result.get("timing") or {}
+    if meta.get("cold_start") or timing.get("shards_downloaded"):
+        # This query fetched what it needed; fetch the rest for the next one.
+        mgr.spawn_prefetch()
     mode_tag = "cold" if meta.get("cold_start") else "warm"
     scope["note"] = (
         f"colab {mode_tag} ({meta.get('wall_s', 0):.2f}s wall, "
@@ -130,10 +133,27 @@ def handle_push(
     req: dict[str, Any],
     *,
     drive_factory=DriveClient,
+    runtime_factory=ColabRuntimeManager,
 ) -> dict[str, Any]:
     cfg = load_config(req.get("config"))
     drive: DriveClientProtocol = drive_factory(cfg)
-    return apply_push_batch(cfg, drive, req)
+    ack = apply_push_batch(cfg, drive, req)
+    if ack.get("uploaded_shards"):
+        runtime_factory(cfg).spawn_prefetch()
+    return ack
+
+
+def handle_prefetch(
+    req: dict[str, Any],
+    *,
+    drive_factory=DriveClient,
+    runtime_factory=ColabRuntimeManager,
+) -> dict[str, Any]:
+    """Bring a warm runtime's shard cache up to date with Drive; never boots one."""
+    cfg = load_config(req.get("config"))
+    drive: DriveClientProtocol = drive_factory(cfg)
+    shards = prune_shards(load_cached_or_remote_manifest(cfg, drive, overlay_dirty=False), None, "")
+    return runtime_factory(cfg).prefetch(shards, drive)
 
 
 def handle_show(
@@ -213,6 +233,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("status", help="Show warm Colab runtime state and idle countdown")
     sub.add_parser("stop", help="Immediately stop the warm Colab runtime")
     sub.add_parser("doctor", help="Check Colab auth, compute units, Drive API, and runtime status")
+    sub.add_parser("prefetch", help="Fetch every Drive shard a warm runtime lacks (never boots one)")
 
     p_sync = sub.add_parser("sync-shards", help="Build/sync index shards to Google Drive")
     p_sync.add_argument("--from-store", type=Path, help="Sync from a Shuttle sharded store directory")
@@ -253,6 +274,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.verb == "show":
             _write_json(handle_show(_read_stdin_json()))
             return 0
+        if args.verb == "prefetch":
+            _write_json(handle_prefetch(_read_stdin_json()))
+            return 0
         if args.verb == "status":
             cfg = load_config()
             _write_json(ColabRuntimeManager(cfg).status())
@@ -290,6 +314,8 @@ def main(argv: list[str] | None = None) -> int:
                 out["raw_backup"] = backup_raw_transcripts(cfg, drive, args.backup_raw, host)
             if args.flush_dirty:
                 out["flush_dirty"] = flush_dirty_shards(cfg, drive)
+                if out["flush_dirty"].get("flushed_shards"):
+                    ColabRuntimeManager(cfg).spawn_prefetch()
             if not out:
                 parser.error("sync-shards requires --from-store, --from-local-index, --flush-dirty, and/or --backup-raw")
             _write_json(out)

@@ -10,7 +10,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from shuttle_search_colab.cli import handle_push, handle_scope, handle_search, handle_show
+from shuttle_search_colab.cli import handle_prefetch, handle_push, handle_scope, handle_search, handle_show
 from shuttle_search_colab.colab_runtime import ColabRuntimeManager, ExecResult
 from shuttle_search_colab.shard_schema import file_md5
 
@@ -191,6 +191,7 @@ def test_protocol_v1_push_scope_search_show_roundtrip(tmp_path: Path):
             "config": opts,
         },
         drive_factory=drive_factory,
+        runtime_factory=runtime_factory,
     )
     assert ack_a["accepted_files"] == 1
     assert ack_a["accepted_messages"] == 2
@@ -224,6 +225,7 @@ def test_protocol_v1_push_scope_search_show_roundtrip(tmp_path: Path):
             "config": opts,
         },
         drive_factory=drive_factory,
+        runtime_factory=runtime_factory,
     )
     assert ack_b["accepted_messages"] == 1
 
@@ -316,6 +318,7 @@ def test_protocol_v1_push_scope_search_show_roundtrip(tmp_path: Path):
             "config": opts,
         },
         drive_factory=drive_factory,
+        runtime_factory=runtime_factory,
     )
     res3 = handle_search(
         {"protocol": 1, "query": "heliosphere anomaly", "limit": 10, "config": opts},
@@ -325,6 +328,53 @@ def test_protocol_v1_push_scope_search_show_roundtrip(tmp_path: Path):
     assert len(res3["hits"]) == 1
     assert "1 fetched" in res3["scope"]["note"]
     assert runner.new_calls == 1
+
+    # 6b. Prefetch brings the warm runtime up to date after a push, so the next
+    # query fetches nothing; with nothing new it does not run on the kernel.
+    handle_push(
+        {
+            "protocol": 1,
+            "host": "workstation-a",
+            "sent_at": "2026-12-03T11:01:00Z",
+            "files": [
+                {
+                    "mode": "append",
+                    "path": "/home/u/.claude/projects/sky/aaaa1111-0000-4000-8000-000000000001.jsonl",
+                    "session": "aaaa1111-0000-4000-8000-000000000001",
+                    "harness": "claude",
+                    "project": "/work/sky",
+                    "month": "2026-11",
+                    "messages": [
+                        {
+                            "line": 3,
+                            "seq": 0,
+                            "timestamp": "2026-11-15T10:06:00Z",
+                            "role": "user",
+                            "text": "Now the magnetopause tail",
+                        }
+                    ],
+                }
+            ],
+            "config": opts,
+        },
+        drive_factory=drive_factory,
+        runtime_factory=runtime_factory,
+    )
+    state_path = Path(cache_dir) / "runtime-state.json"
+    last_used = json.loads(state_path.read_text())["last_used_at"]
+    pre = handle_prefetch({"config": opts}, drive_factory=drive_factory, runtime_factory=runtime_factory)
+    assert pre["shards_downloaded"] == 1
+    assert json.loads(state_path.read_text())["last_used_at"] == last_used
+    execs = runner.exec_calls
+    assert handle_prefetch({"config": opts}, drive_factory=drive_factory, runtime_factory=runtime_factory) == {"skipped": "shards current"}
+    assert runner.exec_calls == execs
+    res3b = handle_search(
+        {"protocol": 1, "query": "magnetopause tail", "limit": 10, "config": opts},
+        drive_factory=drive_factory,
+        runtime_factory=runtime_factory,
+    )
+    assert len(res3b["hits"]) == 1
+    assert "0 fetched" in res3b["scope"]["note"]
 
     # 7. Transcript containing sentinel text does NOT break per-invocation nonce framing.
     handle_push(
@@ -354,6 +404,7 @@ def test_protocol_v1_push_scope_search_show_roundtrip(tmp_path: Path):
             "config": opts,
         },
         drive_factory=drive_factory,
+        runtime_factory=runtime_factory,
     )
     res4 = handle_search(
         {"protocol": 1, "query": "nonce_safety_check", "limit": 10, "config": opts},

@@ -346,3 +346,40 @@ def test_a_keeper_removes_only_the_socket_it_bound():
         assert not path.exists()
     finally:
         shutil.rmtree(cache)
+
+
+def test_prefetch_never_boots_recovers_or_keeps_a_runtime_alive(tmp_path: Path):
+    clock = FakeClock(1000.0)
+    runner = FakeRunner()
+    cfg = load_config(
+        {
+            "cache_dir": str(tmp_path / "cache"),
+            "drive_mode": "api",
+            "drive_quota_project": "proj",
+            "idle_timeout_seconds": 600,
+            "max_runtime_seconds": 3600,
+        }
+    )
+    mgr = ColabRuntimeManager(cfg, runner=runner, now_fn=clock, spawn_reaper=False)
+    stale = [{"file": "s1", "md5": "m2", "host": "h", "month": "2026-12", "drive_file_id": "f"}]
+
+    # A cold runtime stays cold.
+    assert mgr.prefetch(stale, None) == {"skipped": "runtime cold"}
+    assert not runner.calls
+
+    mgr.execute_op("search", {"query": "x"}, [], None)
+    last_used = mgr.load_state()["last_used_at"]
+
+    # A warm one fetches, without counting as use: the reaper still stops it on time.
+    clock.advance(500)
+    assert mgr.prefetch(stale, None)["shards_downloaded"] == 0
+    assert mgr.load_state()["last_used_at"] == last_used
+    clock.advance(101)
+    assert mgr.maybe_reap_once() is True
+
+    # A session Colab pruned is left for the next query to recover.
+    mgr.execute_op("search", {"query": "y"}, [], None)
+    runner.fail_next_exec_404 = True
+    with pytest.raises(ColabRuntimeError):
+        mgr.prefetch(stale, None)
+    assert sum(1 for c in runner.calls if "new" in c) == 2

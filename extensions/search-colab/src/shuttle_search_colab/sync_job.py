@@ -303,6 +303,7 @@ def apply_push_batch(
         "accepted_files": 0,
         "accepted_messages": 0,
         "deleted_files": 0,
+        "uploaded_shards": 0,
         "updated_at": now_str,
         "errors": [],
     }
@@ -381,6 +382,7 @@ def apply_push_batch(
                 dirty.pop(key, None)
                 last_uploaded[key] = now_epoch
                 any_uploaded = True
+                ack["uploaded_shards"] += 1
             else:
                 dirty[key] = {"host": host, "month": month, "dirty_since": dirty.get(key, {}).get("dirty_since", now_epoch)}
                 if key not in last_uploaded:

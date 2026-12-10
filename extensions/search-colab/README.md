@@ -41,6 +41,11 @@ Key design choices:
   `/content/shuttle_shards/` SSD and caches open read-only SQLite connections
   in kernel memory. Warm queries with unchanged shards send zero Drive tokens
   and perform zero Drive downloads.
+- **Prefetch keeps a warm runtime's shards current.** After a query that had
+  to fetch (a cold start, or a shard a push changed) and after any upload to
+  Drive, a detached `prefetch` brings every shard in the manifest onto the warm
+  runtime's disk, so the next query fetches nothing. Prefetch never boots or
+  recovers a runtime and does not reset the idle clock.
 - **Optional `drive_mode: "mount"`** is supported for interactive sessions where
   you manually mount Drive via `colab drivemount`.
 - **Single warm runtime with automatic idle shutdown.** A local file lock
@@ -144,6 +149,7 @@ shuttle-search-colab sync-shards --backup-raw ~/.claude/projects --host my-host
 ```sh
 shuttle-search-colab status   # Warm/cold state, age, idle countdown, cached shard count
 shuttle-search-colab stop     # Immediately release the Colab VM
+shuttle-search-colab prefetch # Fetch every shard a warm runtime lacks (never boots one)
 shuttle-search-colab doctor   # Check colab usage, Drive API quota, and runtime state
 ```
 

@@ -6,13 +6,14 @@ SQLite connections so warm queries do zero Drive downloads and zero SQLite
 reopens when shard MD5s have not changed.
 
 There is NO network server, NO listening socket, and NO tunnel inside Colab.
-Every call runs strictly through ``colab exec`` and prints its JSON result
-framed between per-invocation nonce markers supplied in the request payload.
+Every call arrives as code executed on the kernel (through the keeper's held
+connection, else ``colab exec``) and prints its JSON result framed between
+per-invocation nonce markers supplied in the request payload.
 """
 
 from __future__ import annotations
 
-WORKER_VERSION = "4"
+WORKER_VERSION = "5"
 RESULT_BEGIN_PREFIX = "__SHUTTLE_COLAB_JSON_BEGIN_"
 RESULT_END_PREFIX = "__SHUTTLE_COLAB_JSON_END_"
 
@@ -26,7 +27,7 @@ import time
 import urllib.parse
 import urllib.request
 
-_SHUTTLE_COLAB_WORKER_VERSION = "4"
+_SHUTTLE_COLAB_WORKER_VERSION = "5"
 _SHUTTLE_SHARDS_ROOT = "/content/shuttle_shards"
 
 # Persistent kernel-memory caches across colab exec calls:
@@ -427,6 +428,16 @@ def _shuttle_handle(payload):
             "timing": {
                 "download_wall_s": round(t_dl, 4),
                 "total_s": round(time.monotonic() - t_start, 4),
+                "shards_downloaded": downloaded,
+                "cached_shards": dict(_SHUTTLE_FILE_VERSION),
+            },
+        }
+    elif op == "prefetch":
+        res = {
+            "protocol": 1,
+            "errors": errors,
+            "timing": {
+                "download_wall_s": round(t_dl, 4),
                 "shards_downloaded": downloaded,
                 "cached_shards": dict(_SHUTTLE_FILE_VERSION),
             },
