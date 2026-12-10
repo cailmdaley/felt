@@ -53,7 +53,13 @@ defmodule Shuttle.HarnessConformanceTest do
     for %{"name" => name} <- @facts do
       cases = name |> fixture("commands.json") |> File.read!() |> Jason.decode!()
       agent = Agents.from_resolved(cases["agent"])
-      opts = [session_id: cases["session"], work_dir: cases["work_dir"]]
+
+      opts = [
+        session_id: cases["session"],
+        work_dir: cases["work_dir"],
+        felt_stores: cases["felt_stores"] || []
+      ]
+
       expect = cases["expect"]
 
       assert Agents.build_command(agent, cases["prompt"], opts) == expect["launch"], name

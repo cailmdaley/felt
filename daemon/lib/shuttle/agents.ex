@@ -120,6 +120,8 @@ defmodule Shuttle.Agents do
     * `:session_id` — the conversation id, for a harness whose identity is
       assigned at launch (Claude's `--session-id`); others ignore it.
     * `:work_dir` — the worker's working directory.
+    * `:felt_stores` — the stores a worker may work in without being asked
+      (Claude's `--add-dir`); the host's configured stores by default.
   """
   @spec build_command(agent_record(), String.t(), keyword()) :: String.t()
   def build_command(agent, prompt, opts \\ []) do

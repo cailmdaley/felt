@@ -8,7 +8,7 @@ defmodule Shuttle.Harness.Claude do
 
   @behaviour Shuttle.Harness
 
-  alias Shuttle.{Agents, HarnessPaths, TranscriptUsage}
+  alias Shuttle.{Agents, FeltStores, HarnessPaths, Realpath, TranscriptUsage}
 
   @statuses ~w(pending in_progress completed)
 
@@ -75,13 +75,39 @@ defmodule Shuttle.Harness.Claude do
         id -> "--session-id #{Agents.shell_escape(id)} "
       end
 
-    "#{agent.wrapper} #{session_flag}#{flags(agent)} <<< #{Agents.shell_escape(prompt)}"
+    "#{agent.wrapper} #{session_flag}#{store_dirs(opts)}#{flags(agent)} <<< #{Agents.shell_escape(prompt)}"
   end
 
   @impl true
-  def resume_command(agent, session_id, prompt, _opts) do
-    base = "#{agent.wrapper} #{flags(agent)} --resume #{Agents.shell_escape(session_id)}"
+  def resume_command(agent, session_id, prompt, opts) do
+    base =
+      "#{agent.wrapper} #{store_dirs(opts)}#{flags(agent)} --resume #{Agents.shell_escape(session_id)}"
+
     if prompt == "", do: base, else: "#{base} <<< #{Agents.shell_escape(prompt)}"
+  end
+
+  # A project's `.felt` is usually a symlink into a store, and Claude Code stops
+  # at a permission prompt, in auto mode too, for a shell command whose path
+  # leads through a link out of its working directories. Both spellings of each
+  # store are named: Claude Code follows no link at a directory it is given.
+  # `--add-dir` takes every word up to the next flag, so flags must follow it.
+  defp store_dirs(opts) do
+    dirs =
+      opts
+      |> Keyword.get_lazy(:felt_stores, &FeltStores.configured_stores/0)
+      |> Enum.flat_map(&[&1, real(&1)])
+      |> Enum.uniq()
+
+    if dirs == [],
+      do: "",
+      else: "--add-dir #{Enum.map_join(dirs, " ", &Agents.shell_escape/1)} "
+  end
+
+  defp real(dir) do
+    case Realpath.resolve(dir) do
+      {:ok, path} -> path
+      {:error, _} -> dir
+    end
   end
 
   defp flags(agent) do
