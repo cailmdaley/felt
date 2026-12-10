@@ -168,7 +168,7 @@ func runLauncherRestart(t *testing.T, supervisor string, selectedOwner ...string
 	if err != nil {
 		t.Fatal(err)
 	}
-	helper := shellFunction(t, string(script), "respawn_launcher_restart_cmd")
+	helper := shellFunction(t, string(script), "install_launchers_cmd") + shellFunction(t, string(script), "respawn_launcher_restart_cmd")
 	root := t.TempDir()
 	checkout := filepath.Join(root, "checkout")
 	dataDir := filepath.Join(root, "data")

@@ -72,6 +72,12 @@
 # SOCKS route out of a login node. Same exposure, same default: off.
 
 set -u
+# Every tmux call here addresses the default socket under the login's
+# TMUX_TMPDIR, the server the daemon's workers and the human share. An
+# inherited $TMUX would redirect it to whichever server the caller sits in
+# (or to the login-env capture's placeholder), where each "already running?"
+# check misses and starts another loop.
+unset TMUX TMUX_PANE
 
 # A shared home may be visible from several cluster login nodes. Only the
 # node selected during bootstrap may start this host's userspace daemon.

@@ -96,13 +96,23 @@ echo 0
 SH
 }
 
+# Refresh this host's installed launchers from the deployed checkout. The login
+# recovery helpers are refreshed only where shuttle-login-install put them.
+install_launchers_cmd() {
+  local checkout="$1" helper
+  echo "install -m 755 $(shell_quote "$checkout/bin/shuttle-launch") \"\$HOME/.local/bin/shuttle-launch\""
+  for helper in tailscaled-launch shuttle-ensure; do
+    echo "[ ! -e \"\$HOME/.local/bin/$helper\" ] || install -m 755 $(shell_quote "$checkout/bin/$helper") \"\$HOME/.local/bin/$helper\""
+  done
+}
+
 respawn_launcher_restart_cmd() {
   local checkout="$1" owner="${2:-}" mode=""
   [ "$owner" != tmux ] || mode="--tmux"
   cat <<SH
 set -eu
 mkdir -p "\$HOME/.shuttle" "\$HOME/.local/bin"
-install -m 755 $(shell_quote "$checkout/bin/shuttle-launch") "\$HOME/.local/bin/shuttle-launch"
+$(install_launchers_cmd "$checkout")
 PATH="\$HOME/.local/bin:\$PATH"
 export PATH
 "\$HOME/.local/bin/shuttle-launch" $mode
@@ -945,7 +955,7 @@ remote_host_cycle() { # Deployed checkout, previous release root; runs on its ow
     # Keep the live loop; only its listener needs a graceful cycle. Recreating
     # the loop as well can kill the replacement it has just started.
     cycle="set -eu
-install -m 755 $(shell_quote "$checkout/bin/shuttle-launch") \"\$HOME/.local/bin/shuttle-launch\"
+$(install_launchers_cmd "$checkout")
 $(listen_prelude)
 cycle_listener_pids=\$($(daemon_listener_cmd) || true)
 $(disable_competing_supervisors_cmd)
@@ -1102,7 +1112,7 @@ transaction_script() {
   declare -f shell_quote ok bad run_local deploy_step deploy_root_cmd seed_deploy_cache_cmd revision_checkout_cmd \
     build_checkout_cmd install_shipped_cmd config_migration_cmd listen_prelude daemon_call version_json previous_deploy \
     version_ready version_launch_health built_release target_is_live wait_for_sha release_quarantine release_verified_deploy finish_verified_deploy verify_and_release activation_window prune_deploy_cmd \
-    remember_previous_cmd refresh_checkout_cmd harness_setup_cmd refresh_harnesses supervisor_probe_cmd daemon_listener_cmd disable_competing_supervisors_cmd daemon_kill respawn_launcher_restart_cmd \
+    remember_previous_cmd refresh_checkout_cmd harness_setup_cmd refresh_harnesses supervisor_probe_cmd daemon_listener_cmd disable_competing_supervisors_cmd daemon_kill install_launchers_cmd respawn_launcher_restart_cmd \
     remote_host_cycle host_transaction
   # All subsequent commands are host-local and inherit this login shell's PATH.
   printf '%s\n' 'deploy_step "resolve worktree root"' \

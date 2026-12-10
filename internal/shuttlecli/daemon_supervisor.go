@@ -124,45 +124,42 @@ func daemonRespawnLoopPresent(env *sysenv.Env) bool {
 	if cwd, err := env.Getwd(); err == nil {
 		paths = append(paths, filepath.Join(cwd, "bin", "shuttle-launch"))
 	}
-	for _, socket := range [][]string{nil, {"-S", filepath.Join(home, ".shuttle", "tmux.sock")}} {
-		args := append(append([]string{}, socket...), "list-panes", "-t", "shuttle-daemon", "-F", "#{pane_pid}")
-		pids, err := env.Command("tmux", args...).Output()
+	pids, err := env.Command("tmux", "list-panes", "-t", "shuttle-daemon", "-F", "#{pane_pid}").Output()
+	if err != nil {
+		return false
+	}
+	for _, pid := range strings.Fields(string(pids)) {
+		if n, err := strconv.Atoi(pid); err != nil || n <= 0 {
+			continue
+		}
+		cmd, err := env.Command("ps", "-ww", "-p", pid, "-o", "command=").Output()
 		if err != nil {
 			continue
 		}
-		for _, pid := range strings.Fields(string(pids)) {
-			if n, err := strconv.Atoi(pid); err != nil || n <= 0 {
+		command := strings.TrimSpace(string(cmd))
+		for _, path := range paths {
+			if !filepath.IsAbs(path) {
 				continue
 			}
-			cmd, err := env.Command("ps", "-ww", "-p", pid, "-o", "command=").Output()
-			if err != nil {
+			if command != "/bin/sh "+path+" --loop" && command != path+" --loop" {
 				continue
 			}
-			command := strings.TrimSpace(string(cmd))
-			for _, path := range paths {
-				if !filepath.IsAbs(path) {
-					continue
-				}
-				if command != "/bin/sh "+path+" --loop" && command != path+" --loop" {
-					continue
-				}
-				data, err := os.ReadFile(path)
-				if err != nil || !strings.Contains(string(data), "# shuttle-launch —") || !strings.Contains(string(data), "SHUTTLE_RESPAWN_LOOP=1") {
-					continue
-				}
-				out, err := env.Command("ps", "eww", "-p", pid, "-o", "command=").Output()
-				if err == nil && strings.HasPrefix(strings.TrimSpace(string(out)), command+" ") {
-					for _, field := range strings.Fields(strings.TrimPrefix(strings.TrimSpace(string(out)), command+" ")) {
-						if field == "SHUTTLE_RESPAWN_LOOP=1" {
-							return true
-						}
+			data, err := os.ReadFile(path)
+			if err != nil || !strings.Contains(string(data), "# shuttle-launch —") || !strings.Contains(string(data), "SHUTTLE_RESPAWN_LOOP=1") {
+				continue
+			}
+			out, err := env.Command("ps", "eww", "-p", pid, "-o", "command=").Output()
+			if err == nil && strings.HasPrefix(strings.TrimSpace(string(out)), command+" ") {
+				for _, field := range strings.Fields(strings.TrimPrefix(strings.TrimSpace(string(out)), command+" ")) {
+					if field == "SHUTTLE_RESPAWN_LOOP=1" {
+						return true
 					}
 				}
-				// Older launchers export the marker inside the shell, invisible to Linux
-				// ps. Accept only their exact known script path and --loop argv, backed
-				// by the installed launcher's signature, never text inside sh -c.
-				return true
 			}
+			// Older launchers export the marker inside the shell, invisible to Linux
+			// ps. Accept only their exact known script path and --loop argv, backed
+			// by the installed launcher's signature, never text inside sh -c.
+			return true
 		}
 	}
 	return false

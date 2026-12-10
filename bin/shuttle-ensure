@@ -1,6 +1,12 @@
 #!/bin/sh
 # Keep this user's Shuttle host alive when its owner node receives a login.
 set -u
+# Every tmux call here addresses the default socket under the login's
+# TMUX_TMPDIR, the server the daemon's workers and the human share. An
+# inherited $TMUX would redirect it to whichever server the caller sits in
+# (or to the login-env capture's placeholder), where each "already running?"
+# check misses and starts another loop.
+unset TMUX TMUX_PANE
 
 owner_file=${SHUTTLE_OWNER_NODE_FILE:-$HOME/.shuttle/owner-node}
 owner=$(head -n 1 "$owner_file" 2>/dev/null || true)

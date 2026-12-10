@@ -632,7 +632,10 @@ obvious approach failed:
   shared `/tmp`) must reach the daemon too; otherwise the board's Attach finds
   no workers and the daemon cannot reach sessions started from your shell.
   Dropped when empty, so tmux's default applies. `--tmux-tmpdir` overrides the
-  capture, and `--tmux-tmpdir=` omits it.
+  capture, and `--tmux-tmpdir=` omits it. The daemon and the keep-alive
+  launchers (`shuttle-launch`, `tailscaled-launch`, `shuttle-ensure`) ignore an
+  inherited `$TMUX` and always address the default socket under this
+  directory, so every login, deploy and recovery finds the same loops.
 - **`SHUTTLE_LOG`** — the same file `StandardOutPath` redirects to, rendered
   from the same `--log`. launchd never tells a process where its stdout went,
   and the daemon needs to know in order to rotate it (see

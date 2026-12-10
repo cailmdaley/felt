@@ -296,3 +296,73 @@ func TestDeploySelectedTmuxDisablesCompetingSystemd(t *testing.T) {
 		})
 	}
 }
+
+// Regression: the supervisor's login-env capture runs a login shell with
+// TMUX=shuttle-capture, and that login runs shuttle-ensure. tmux reads its
+// socket from $TMUX, so every capture's "is tailscaled running?" check looked
+// at ./shuttle-capture in a fresh directory, missed, and started another
+// tailscaled loop: one leaked tmux server per deploy.
+func TestLoginEnsureFindsTailscaledLoopWhateverTmuxItInherits(t *testing.T) {
+	t.Parallel()
+	tmux, err := exec.LookPath("tmux")
+	if err != nil {
+		t.Skip("tmux unavailable")
+	}
+	root := shortPrivateTempDir(t)
+	home := filepath.Join(root, "home")
+	bin := filepath.Join(home, ".local", "bin")
+	tmuxDir := filepath.Join(root, "t")
+	for _, dir := range []string{bin, tmuxDir, filepath.Join(home, ".shuttle"), filepath.Join(home, ".local", "state", "tailscale")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(path, source string, mode os.FileMode) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(source), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, helper := range []string{"shuttle-ensure", "tailscaled-launch"} {
+		source, err := os.ReadFile("../../bin/" + helper)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(filepath.Join(bin, helper), string(source), 0o755)
+	}
+	write(filepath.Join(bin, "tailscaled"), "#!/bin/sh\nexec sleep 60\n", 0o755)
+	write(filepath.Join(bin, "systemctl"), "#!/bin/sh\nexit 1\n", 0o755)
+	write(filepath.Join(bin, "shuttle"), "#!/bin/sh\nexit 0\n", 0o755)
+	write(filepath.Join(home, ".local", "state", "tailscale", "tailscaled.state"), "{}", 0o600)
+	node, err := exec.Command("sh", "-c", "hostname -s 2>/dev/null || hostname").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(home, ".shuttle", "owner-node"), strings.SplitN(strings.TrimSpace(string(node)), ".", 2)[0]+"\n", 0o600)
+	socket := filepath.Join(tmuxDir, fmt.Sprintf("tmux-%d", os.Getuid()), "default")
+	t.Cleanup(func() { _ = exec.Command(tmux, "-S", socket, "kill-server").Run() })
+
+	for i := 0; i < 3; i++ {
+		cwd := filepath.Join(root, fmt.Sprintf("login-%d", i))
+		if err := os.Mkdir(cwd, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = exec.Command(tmux, "-S", filepath.Join(cwd, "shuttle-capture"), "kill-server").Run() })
+		cmd := exec.Command(filepath.Join(bin, "shuttle-ensure"), "--start")
+		cmd.Dir = cwd
+		cmd.Env = []string{"HOME=" + home, "PATH=" + bin + ":" + filepath.Dir(tmux) + ":/usr/bin:/bin", "TMUX_TMPDIR=" + tmuxDir, "TMUX=shuttle-capture"}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("login %d: %v\n%s", i, err, out)
+		}
+		if _, err := os.Stat(filepath.Join(cwd, "shuttle-capture")); err == nil {
+			t.Fatalf("login %d started a tmux server on the inherited $TMUX socket", i)
+		}
+	}
+	out, err := exec.Command(tmux, "-S", socket, "list-sessions", "-F", "#{session_name}").Output()
+	if err != nil {
+		t.Fatalf("no tailscaled loop on the default socket: %v", err)
+	}
+	if got := strings.Fields(string(out)); len(got) != 1 || got[0] != "tailscaled" {
+		t.Fatalf("default socket sessions = %q, want one tailscaled", got)
+	}
+}

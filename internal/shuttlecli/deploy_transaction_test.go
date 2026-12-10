@@ -783,7 +783,7 @@ respawn_launcher_restart_cmd() { printf 'echo restart'; }
 run_local() { bash -c "$1"; }
 activation_window() { run_local "$1"; }
 bad() { echo "$*" >&2; }
-` + shellFunction(t, string(script), "shell_quote") + shellFunction(t, string(script), "built_release") + shellFunction(t, string(script), "remote_host_cycle") + `remote_host_cycle "$ROOT" ''`
+` + shellFunction(t, string(script), "shell_quote") + shellFunction(t, string(script), "install_launchers_cmd") + shellFunction(t, string(script), "built_release") + shellFunction(t, string(script), "remote_host_cycle") + `remote_host_cycle "$ROOT" ''`
 			cmd := exec.Command("bash", "-c", harness)
 			cmd.Env = append(os.Environ(), "ROOT="+root, "HOME="+filepath.Join(root, "home"), "OWNER="+owner)
 			if owner == "migrated" {
