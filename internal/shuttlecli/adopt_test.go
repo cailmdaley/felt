@@ -62,7 +62,7 @@ func TestAdopt(t *testing.T) {
 				f.Body = "the caller's body"
 				f.Outcome = "the caller's outcome"
 			},
-			wantOut: "note: fir's copy of task differs from the caller's (body, outcome) and stands; --carry sends the caller's version\n",
+			wantOut: "note: fir's copy of task differs from the caller's (body) and stands; --carry sends the caller's version\n",
 		},
 		{
 			name:       "held, carried with --carry",
@@ -76,7 +76,7 @@ func TestAdopt(t *testing.T) {
 				}
 			},
 			carry:       true,
-			wantOut:     "fir took the caller's version of task (was: its own constitution, overridden by --carry; differs: body, outcome)\n",
+			wantOut:     "fir took the caller's version of task (was: its own constitution, overridden by --carry; differs: body)\n",
 			wantAdopted: true,
 			check: func(t *testing.T, got *felt.Felt) {
 				if session := shuttleRuntimeMap(t, got)["session"]; session != "owner-session" {

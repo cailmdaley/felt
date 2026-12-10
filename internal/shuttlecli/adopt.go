@@ -520,7 +520,7 @@ func (a *app) runCarriedAdopt(fiberArg, documentFile string, carry bool) error {
 
 // adoptVolatileKeys change with the lifecycle on either host and say nothing
 // about which version of the constitution a copy is.
-var adoptVolatileKeys = []string{"status", "horizon", "updated-at", "closed-at", "tempered"}
+var adoptVolatileKeys = []string{"status", "horizon", "updated-at", "closed-at", "tempered", "outcome", "outcome-at"}
 
 // documentDifferences names what differs between two copies of a fiber: "body",
 // then each top-level frontmatter key, ignoring the volatile keys and the

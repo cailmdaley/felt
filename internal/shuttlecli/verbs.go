@@ -152,6 +152,7 @@ written.`,
 			case status == felt.StatusClosed:
 				flags := appendFlag(nil, changed("project-dir"), "--project-dir", projectDir)
 				flags = appendBool(flags, draft, "--as-draft")
+				flags = appendBool(flags, carry, "--carry")
 				return delegate(cmd, a.reopenCmd(), args, localFlag(flags)...)
 			case draft && status == felt.StatusActive:
 				return fmt.Errorf("%s is armed; `shuttle pause %s` makes it a draft", fiber, fiber)

@@ -457,7 +457,7 @@ felt store.`,
 				if err != nil {
 					if st != nil && ownerFiberMissing(err, owner) {
 						if f.Status == felt.StatusClosed {
-							return fmt.Errorf("fiber %s is closed in this host's copy and %s holds none; `felt sync` there brings it over, then `shuttle arm %s` reopens it", args[0], owner, args[0])
+							return fmt.Errorf("fiber %s is closed in this host's copy and %s holds none; `felt sync --push` here and `felt sync` there bring it over, then `shuttle arm %s` reopens it", args[0], owner, args[0])
 						}
 						draft := f.Status == felt.StatusOpen
 						if err := a.checkArmable(block); err != nil {
@@ -1188,6 +1188,7 @@ func (a *app) reopenCmd() *cobra.Command {
 	var reopenProjectDir string
 	var reopenMessage string
 	var reopenMessageFile string
+	var reopenCarry bool
 	reopenCmd := &cobra.Command{
 		Use:   "reopen <fiber>",
 		Short: "Reopen a closed or reviewed fiber for active work",
@@ -1204,6 +1205,9 @@ Arming needs an agent the registry resolves. --project-dir sets the worker's
 directory (an existing directory on the owning host for remote fibers) in the
 same step; a block without one arms as it is, and its worker starts in the
 felt store.
+
+--carry sends this host's copy with that launch, as 'shuttle resume --carry'
+does: it replaces what the constitution says and keeps where it stands there.
 
 With --as-draft, sets status = open instead: the card reopens as a PAUSED DRAFT
 — visible on the board, never auto-dispatched.`,
@@ -1230,6 +1234,9 @@ With --as-draft, sets status = open instead: the card reopens as a PAUSED DRAFT
 			}
 			if owner == "" && messageSet {
 				return fmt.Errorf("--message is only supported when `reopen` routes a launch; local reopen only arms the fiber. Use `shuttle dispatch %s --message <text>` to start it with a directive", args[0])
+			}
+			if reopenCarry && owner != "" && reopenAsDraft {
+				return fmt.Errorf("--carry sends this host's copy with a launch, and a draft reopen launches nothing; without --as-draft (or --draft) it reopens %s on %s with this copy", args[0], owner)
 			}
 			if owner != "" && reopenAsDraft && messageSet {
 				return fmt.Errorf("--message cannot be used with --as-draft because that route does not launch a worker")
@@ -1268,6 +1275,11 @@ With --as-draft, sets status = open instead: the card reopens as a PAUSED DRAFT
 					}
 				} else {
 					fields := map[string]any{"force": true, "ad_hoc": true, "resume_mode": "fresh"}
+					if reopenCarry {
+						if err := carryDocument(fields, f, true); err != nil {
+							return err
+						}
+					}
 					if messageSet {
 						fields["user_message"] = message
 					}
@@ -1306,6 +1318,7 @@ With --as-draft, sets status = open instead: the card reopens as a PAUSED DRAFT
 	reopenCmd.Flags().StringVar(&reopenMessage, "message", "", "Launch directive for a remote worker (the From User prompt block)")
 	reopenCmd.Flags().StringVar(&reopenMessageFile, "message-file", "", "Read the launch directive from a file, or - for stdin")
 	reopenCmd.Flags().Bool("local", false, localFlagUsage)
+	reopenCmd.Flags().BoolVar(&reopenCarry, "carry", false, carryFlagUsage)
 	return reopenCmd
 }
 

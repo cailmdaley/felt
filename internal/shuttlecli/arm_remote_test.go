@@ -13,7 +13,8 @@ import (
 // the owner's close. The hub's copy says active, the owner's says closed; arm
 // judged by the hub's copy, sent a resume, and the owner refused it with
 // "shuttle arm clears the verdict" — the command just run. --carry first
-// replaced the owner's closing outcome with the hub's stale one.
+// replaced the owner's closing outcome with the hub's stale one; it now rides
+// the reopen's launch, and the owner's adopt keeps its outcome.
 func TestArmReopensAThreadClosedOnItsOwner(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -63,8 +64,9 @@ func TestArmReopensAThreadClosedOnItsOwner(t *testing.T) {
 			if got["fiber_id"] != mirror.UID || got["origin"] != "worker" || got["force"] != true || got["resume_mode"] != "fresh" {
 				t.Fatalf("dispatch payload = %#v; want the owner's reopen route", got)
 			}
-			if _, carried := got["document"]; carried {
-				t.Fatal("arm carried the hub's copy over the owner's closed one")
+			carry := len(tc.flags) > 0
+			if document, sent := got["document"]; sent != carry || (carry && (document != before || got["carry"] != true)) {
+				t.Fatalf("document sent = %v, want %v (only --carry sends this host's copy)", sent, carry)
 			}
 			if fileText(t, mirror.Path) != before {
 				t.Fatal("arm wrote the hub's mirror")
