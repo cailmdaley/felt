@@ -36,9 +36,9 @@ defmodule Shuttle.Terminal.RexTreeTest do
           do:
             Map.merge(
               RexTree.family(path, [
-                %{"id" => "work/design/rex", "tags" => ["constitution"]},
+                %{"id" => "work/design/rex", "shuttle" => %{}},
                 %{"id" => "work/design/rex/thread", "shuttle" => %{}},
-                %{"id" => "work/design/rex/thread/deep", "tags" => ["constitution"]}
+                %{"id" => "work/design/rex/thread/deep", "shuttle" => %{}}
               ]),
               %{suffix: suffix, session_id: "session:family", window_id: path <> suffix}
             )
@@ -54,6 +54,37 @@ defmodule Shuttle.Terminal.RexTreeTest do
            ]
 
     assert [%{label: "leaf"}] = RexTree.layout([%{fiber: "a/deep/leaf", session_id: "s"}])
+  end
+
+  defmodule CachedPoller do
+    use GenServer
+    def start_link(entries), do: GenServer.start_link(__MODULE__, entries)
+
+    def init(entries) do
+      table = :ets.new(__MODULE__, [:set, :public])
+      :ets.insert(table, {:thread_inputs, %{entries: entries}})
+      :persistent_term.put({:shuttle_poller_published_state, self()}, table)
+      {:ok, nil}
+    end
+
+    def terminate(_, _), do: :persistent_term.erase({:shuttle_poller_published_state, self()})
+  end
+
+  test "a family resolves from the Poller's cached Shuttle fibers, and from the stores for a fiber the cache lacks",
+       %{tmp_dir: dir} do
+    store = Path.join(dir, "family-store")
+
+    cached =
+      for {path, uid} <- [{"x/root", "U-ROOT"}, {"x/root/t", "U-T"}],
+          do: %{fiber: %{"id" => path, "uid" => uid, "shuttle" => %{}}, felt_store: store}
+
+    Env.put_server(Shuttle.Poller, start_supervised!({CachedPoller, cached}))
+
+    # Nothing of x/ is on disk: only the cache knows it.
+    assert {:ok, %{family: "x/root", depth: 1, uid: "U-T"}} = RexTree.resolve("x/root/t")
+
+    assert {:ok, %{family: "work/design/rex", depth: 2}} =
+             RexTree.resolve("work/design/rex/thread/deep")
   end
 
   test "worker and resume terminals resolve through their durable session identity" do

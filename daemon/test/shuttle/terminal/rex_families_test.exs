@@ -153,7 +153,7 @@ defmodule Shuttle.Terminal.RexFamiliesTest do
   test "family resolution uses constitution ancestors even with no live root" do
     rows = [
       %{"id" => "work", "tags" => []},
-      %{"id" => @root, "tags" => ["constitution"]},
+      %{"id" => @root, "shuttle" => %{}},
       %{"id" => @root <> "/a", "shuttle" => %{}},
       %{"id" => @root <> "/a/note", "tags" => []}
     ]

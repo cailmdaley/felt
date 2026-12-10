@@ -21,7 +21,7 @@ defmodule Shuttle.Go do
   the worker's Rex server, or no terminal holding it).
   """
 
-  alias Shuttle.{Env, FiberDocuments, OriginRouter, Poller, Remote, Terminal}
+  alias Shuttle.{Env, FiberDocuments, OpenTrace, OriginRouter, Poller, Remote, Terminal}
   alias Shuttle.Terminal.{Rex, RexLayout}
 
   @none %{went: false, place: "none"}
@@ -53,11 +53,18 @@ defmodule Shuttle.Go do
     activate? = Keyword.get(opts, :activate, true) and not forwarded?
     live_only? = Keyword.get(opts, :live_only, false)
 
-    case OriginRouter.route(origin) do
-      {:error, _} = error -> error
-      :local -> here(fiber_id, not forwarded?, activate?, live_only?)
-      {:remote, %Remote{} = remote} -> there(remote, fiber_id, activate?, live_only?)
-    end
+    OpenTrace.run(
+      fiber_id,
+      origin,
+      fn ->
+        case OriginRouter.route(origin) do
+          {:error, _} = error -> error
+          :local -> here(fiber_id, not forwarded?, activate?, live_only?)
+          {:remote, %Remote{} = remote} -> there(remote, fiber_id, activate?, live_only?)
+        end
+      end,
+      "Go"
+    )
   end
 
   @doc """
@@ -93,7 +100,7 @@ defmodule Shuttle.Go do
   def http_error(reason), do: {502, inspect(reason)}
 
   defp here(fiber_id, display?, activate?, live_only?) do
-    with {:ok, fiber} <- fiber(fiber_id) do
+    with {:ok, fiber} <- OpenTrace.step(:fiber, fn -> fiber(fiber_id) end) do
       case Poller.live_worker(fiber["uid"] || fiber_id) do
         nil when live_only? -> {:ok, @none}
         nil -> show_place(fiber, activate?)
@@ -106,7 +113,7 @@ defmodule Shuttle.Go do
     if Terminal.primary() == Rex and match?({:ok, _}, Shuttle.Host.pages()) do
       runner = runner()
 
-      with {:ok, place} <- RexLayout.ensure_place(runner, fiber),
+      with {:ok, place} <- OpenTrace.step(:place, fn -> RexLayout.ensure_place(runner, fiber) end),
            {:ok, moved} <- Rex.select_binding(runner, place, mac_only: true),
            :ok <- if(moved and activate?, do: Rex.activate_app(runner), else: :ok) do
         {:ok, if(moved, do: @view, else: @unshown_view)}
@@ -162,7 +169,7 @@ defmodule Shuttle.Go do
     body = %{"fiber_id" => fiber_id, "forwarded" => true}
     body = if live_only?, do: Map.put(body, "live_only", true), else: body
 
-    case OriginRouter.forward(remote, "/api/v1/go", body) do
+    case OpenTrace.step(:forward, fn -> OriginRouter.forward(remote, "/api/v1/go", body) end) do
       {:forwarded, 200, body} ->
         case Jason.decode(body) do
           {:ok, %{"went" => true} = reply} ->

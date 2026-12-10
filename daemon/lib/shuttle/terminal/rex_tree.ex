@@ -5,7 +5,7 @@ defmodule Shuttle.Terminal.RexTree do
   alias Shuttle.{Rex, SessionLedger, Terminal}
   alias Shuttle.Terminal.RexBindings, as: Bindings
 
-  @doc "Resolve from all constitutions, including resting roots and non-running ancestors."
+  @doc "The family of the fiber at path `fiber` among `fibers`: its topmost constitution ancestor, resting or not, and its depth below it."
   def family(fiber, fibers) do
     ancestors =
       fibers
@@ -20,25 +20,52 @@ defmodule Shuttle.Terminal.RexTree do
     %{fiber: fiber, family: List.first(ancestors) || fiber, depth: length(ancestors)}
   end
 
-  defp constitution?(row),
-    do: is_map(row["shuttle"]) or "constitution" in (row["tags"] || [])
+  defp constitution?(row), do: is_map(row["shuttle"])
 
   @doc """
-  Read the fiber tree at launch; an unreadable tree cannot authorize a
-  different family. The result also carries the fiber's `uid` when it has one.
+  Resolve a fiber's family, with its `uid` when it has one. A constitution's
+  ancestors that count are constitutions too, so the Poller's cache of every
+  Shuttle fiber in the stores answers without reading them; a fiber that cache
+  doesn't hold, or a cold cache, reads the stores' listing instead. An
+  unreadable tree cannot authorize a different family.
   """
   def resolve(fiber, opts \\ [])
   def resolve(nil, _opts), do: {:ok, nil}
 
   def resolve(fiber, opts) do
-    stores = if opts[:felt_store], do: [felt_stores: [opts[:felt_store]]], else: []
+    cached = cached_rows(opts)
 
-    with {:ok, %{fibers: entries}} <- Shuttle.FiberDocuments.list(stores) do
-      rows = Enum.map(entries, & &1.fiber)
-      row = Enum.find(rows, &((&1["slug"] || &1["id"]) == fiber or &1["id"] == fiber))
-      path = if row, do: row["slug"] || row["id"], else: fiber
-      {:ok, Map.put(family(path, rows), :uid, row && row["uid"])}
+    if row = find(cached, fiber) do
+      {:ok, resolved(fiber, row, cached)}
+    else
+      stores = if opts[:felt_store], do: [felt_stores: [opts[:felt_store]]], else: []
+
+      with {:ok, %{fibers: entries}} <- Shuttle.FiberDocuments.list(stores) do
+        rows = Enum.map(entries, & &1.fiber)
+        {:ok, resolved(fiber, find(rows, fiber), rows)}
+      end
     end
+  end
+
+  @doc "The Shuttle fibers the Poller last listed in the stores (only `opts[:felt_store]`'s when given), or `[]` while it has none."
+  def cached_rows(opts \\ []) do
+    case Shuttle.Poller.shuttle_fibers() do
+      {:ok, entries} ->
+        for %{fiber: fiber} = entry <- entries,
+            opts[:felt_store] in [nil, entry[:felt_store]],
+            do: fiber
+
+      {:error, _} ->
+        []
+    end
+  end
+
+  defp find(rows, fiber),
+    do: Enum.find(rows, &((&1["slug"] || &1["id"]) == fiber or &1["id"] == fiber))
+
+  defp resolved(fiber, row, rows) do
+    path = if row, do: row["slug"] || row["id"], else: fiber
+    Map.put(family(path, rows), :uid, row && row["uid"])
   end
 
   def session_label(root), do: root |> String.split("/") |> Enum.take(-2) |> Enum.join("/")

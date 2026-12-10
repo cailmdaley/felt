@@ -1,9 +1,9 @@
 defmodule Shuttle.OpenTrace do
-  @moduledoc "Request-local timings for terminal opens, logged once by the outermost caller."
+  @moduledoc "Request-local timings for terminal opens and `go`, logged once by the outermost caller."
   require Logger
   @key {__MODULE__, :steps}
 
-  def run(name, host, fun) do
+  def run(name, host, fun, what \\ "Terminal open") do
     if Process.get(@key) do
       fun.()
     else
@@ -19,7 +19,7 @@ defmodule Shuttle.OpenTrace do
         Logger.info(fn ->
           timings = Enum.map_join(steps, " ", fn {step, us} -> "#{step}=#{us / 1000}ms" end)
 
-          "Terminal open name=#{inspect(name)} host=#{inspect(host || "local")} total=#{elapsed}ms #{timings}"
+          "#{what} name=#{inspect(name)} host=#{inspect(host || "local")} total=#{elapsed}ms #{timings}"
         end)
       end
     end

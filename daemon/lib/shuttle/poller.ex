@@ -539,6 +539,21 @@ defmodule Shuttle.Poller do
     end
   end
 
+  @doc """
+  Every Shuttle fiber physically in this host's configured stores, whichever
+  host owns it, as the last poll listed it: `{:ok, entries}` (each
+  `%{fiber: map, felt_store: path}`), or `{:error, :cold}` before the first poll
+  and `{:error, :unavailable}` without a Poller. A pure read of published state.
+  """
+  @spec shuttle_fibers(GenServer.server()) :: {:ok, [map()]} | {:error, :cold | :unavailable}
+  def shuttle_fibers(server \\ Shuttle.Env.server(__MODULE__)) do
+    case published_lookup(server, :thread_inputs, :unavailable) do
+      %{entries: entries} -> {:ok, entries}
+      {:error, :cold} = cold -> cold
+      :unavailable -> {:error, :unavailable}
+    end
+  end
+
   defp thread_owner_feeds(demand \\ :reader) do
     case demand do
       :reader -> Shuttle.RemoteFiberRegistry.feeds()

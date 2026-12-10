@@ -2955,8 +2955,12 @@ defmodule Shuttle.Terminal.RexLayout do
         list
 
       :error ->
-        case FiberDocuments.list(felt_stores: Shuttle.FeltStores.configured_stores()) do
-          {:ok, %{fibers: entries}} -> entries
+        with [] <- Tree.cached_rows(),
+             {:ok, %{fibers: entries}} <-
+               FiberDocuments.list(felt_stores: Shuttle.FeltStores.configured_stores()) do
+          entries
+        else
+          [_ | _] = rows -> rows
           _ -> fallback_fibers
         end
     end
@@ -3007,7 +3011,7 @@ defmodule Shuttle.Terminal.RexLayout do
 
     with {:ok, %{base: base}} <- Shuttle.Host.pages(),
          true <- is_binary(uid) and uid != "" and is_binary(path) and path != "",
-         {:ok, family} <- Tree.resolve(path, opts),
+         {:ok, family} <- Shuttle.OpenTrace.step(:family, fn -> Tree.resolve(path, opts) end),
          {:ok, %{"host_id" => server} = identity} <- Rex.whoami(runner),
          :ok <- Backend.reconcile(runner, identity) do
       root = (family && family.family) || path
