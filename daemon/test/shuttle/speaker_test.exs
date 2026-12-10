@@ -636,4 +636,35 @@ defmodule Shuttle.SpeakerTest do
     assert [_, %{to: stop}] = Speaker.played(server)
     assert is_integer(stop)
   end
+
+  test "starting without a player runs no pkill; with one it stops leftover players", %{
+    opts: opts,
+    tmp_dir: root
+  } do
+    bin = Path.join(root, "bin")
+    ran = Path.join(root, "pkill-ran")
+    File.mkdir_p!(bin)
+
+    script = fn name, body ->
+      File.write!(Path.join(bin, name), "#!/bin/sh\n#{body}\n")
+      File.chmod!(Path.join(bin, name), 0o755)
+    end
+
+    script.("pkill", "echo \"$@\" > '#{ran}'")
+    Shuttle.Test.Env.put_env("PATH", bin)
+
+    start = fn name ->
+      opts =
+        opts |> Keyword.delete(:silence) |> Keyword.put(:name, Module.concat(opts[:name], name))
+
+      start_supervised!({Speaker, opts}, id: name)
+    end
+
+    start.(:NoPlayer)
+    refute File.exists?(ran)
+
+    script.("afplay", "exit 0")
+    start.(:Player)
+    assert File.read!(ran) =~ "-f afplay "
+  end
 end

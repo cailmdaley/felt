@@ -937,9 +937,14 @@ defmodule Shuttle.Speaker do
   defp play(path),
     do: Port.open({:spawn_executable, exe("afplay")}, [:exit_status, args: [path]])
 
+  # `pkill -f` reads the argv of every process on the host and hangs on one that
+  # cannot be read, so a host without a player never runs it.
   defp silence do
-    dir = Path.join(Shuttle.data_dir(), "speaker")
-    Shuttle.Env.cmd("pkill", ["-f", "afplay #{dir}/"])
+    if available?() do
+      dir = Path.join(Shuttle.data_dir(), "speaker")
+      Shuttle.Env.cmd("pkill", ["-f", "afplay #{dir}/"])
+    end
+
     :ok
   end
 
