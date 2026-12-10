@@ -27,11 +27,12 @@
     "wrapper": "claude"
   },
   "expect": {
-    "launch": "FIXTURE_TOKEN='it'\\''s here' claude --session-id '0a1b2c3d-1111-4222-8333-444455556666' --model 'opus' --effort 'high' --chrome --permission-mode auto --allow-dangerously-skip-permissions <<< 'Fiber: demo/task\nIt'\\''s your turn.'",
-    "launch_headless": "FIXTURE_TOKEN='it'\\''s here' claude --session-id '0a1b2c3d-1111-4222-8333-444455556666' -p --model 'opus' --effort 'high' --chrome --permission-mode bypassPermissions --allow-dangerously-skip-permissions <<< 'Fiber: demo/task\nIt'\\''s your turn.'",
-    "resume": "FIXTURE_TOKEN='it'\\''s here' claude --model 'opus' --effort 'high' --chrome --permission-mode auto --allow-dangerously-skip-permissions --resume '0a1b2c3d-1111-4222-8333-444455556666' <<< 'Fiber: demo/task\nIt'\\''s your turn.'",
-    "resume_quiet": "FIXTURE_TOKEN='it'\\''s here' claude --model 'opus' --effort 'high' --chrome --permission-mode auto --allow-dangerously-skip-permissions --resume '0a1b2c3d-1111-4222-8333-444455556666'"
+    "launch": "FIXTURE_TOKEN='it'\\''s here' claude --session-id '0a1b2c3d-1111-4222-8333-444455556666' --settings '{\"permissions\":{\"additionalDirectories\":[\"/stores/loom\",\"/stores/sky'\\''s\"]}}' --model 'opus' --effort 'high' --chrome --permission-mode auto --allow-dangerously-skip-permissions <<< 'Fiber: demo/task\nIt'\\''s your turn.'",
+    "launch_headless": "FIXTURE_TOKEN='it'\\''s here' claude --session-id '0a1b2c3d-1111-4222-8333-444455556666' --settings '{\"permissions\":{\"additionalDirectories\":[\"/stores/loom\",\"/stores/sky'\\''s\"]}}' -p --model 'opus' --effort 'high' --chrome --permission-mode bypassPermissions --allow-dangerously-skip-permissions <<< 'Fiber: demo/task\nIt'\\''s your turn.'",
+    "resume": "FIXTURE_TOKEN='it'\\''s here' claude --settings '{\"permissions\":{\"additionalDirectories\":[\"/stores/loom\",\"/stores/sky'\\''s\"]}}' --model 'opus' --effort 'high' --chrome --permission-mode auto --allow-dangerously-skip-permissions --resume '0a1b2c3d-1111-4222-8333-444455556666' <<< 'Fiber: demo/task\nIt'\\''s your turn.'",
+    "resume_quiet": "FIXTURE_TOKEN='it'\\''s here' claude --settings '{\"permissions\":{\"additionalDirectories\":[\"/stores/loom\",\"/stores/sky'\\''s\"]}}' --model 'opus' --effort 'high' --chrome --permission-mode auto --allow-dangerously-skip-permissions --resume '0a1b2c3d-1111-4222-8333-444455556666'"
   },
+  "felt_stores": ["/stores/loom", "/stores/sky's"],
   "prompt": "Fiber: demo/task\nIt's your turn.",
   "session": "0a1b2c3d-1111-4222-8333-444455556666",
   "work_dir": "/work/sky's project"

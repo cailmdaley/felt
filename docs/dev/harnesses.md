@@ -113,7 +113,7 @@ A new harness's live behaviour is checked once by hand, and what it cannot do is
 
 ## Claude Code
 
-- **Launch**: `claude --session-id <uuid> <flags> <<< '<prompt>'`; the prompt is on stdin, effort is `--effort`, `--chrome` and headless `-p` are Claude-only. A worker that may be a login-shell function runs as the script's command word.
+- **Launch**: `claude --session-id <uuid> <flags> <<< '<prompt>'`; the prompt is on stdin, effort is `--effort`, `--chrome` and headless `-p` are Claude-only. The host's felt stores are working directories for the session through `--settings '{"permissions":{"additionalDirectories":[…]}}'`: a project's `.felt` links into a store, and Claude Code stops at a permission prompt, in auto mode too, for a compound shell command whose path leads out of its working directories through a link. `--add-dir` does the same but asks at every launch whether to trust a directory Claude Code was never opened in. A worker that may be a login-shell function runs as the script's command word.
 - **Identity**: assigned. The daemon generates the UUID and records it before the worker starts.
 - **Resume**: `--resume <uuid>`; a failed resume falls back to a fresh conversation under the same id. The daemon presses Enter two seconds in to dismiss Claude's resume warning.
 - **Delivery**: native, through `CLAUDE_CODE_MESSAGING_SOCKET`; a busy session takes a message as a queued command. Hooks offer queued context on `UserPromptSubmit` and `PostToolUse`.
