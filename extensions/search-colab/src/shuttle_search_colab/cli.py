@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import dataclasses
 import json
 import os
 import socket
@@ -315,7 +316,8 @@ def main(argv: list[str] | None = None) -> int:
             if args.flush_dirty:
                 out["flush_dirty"] = flush_dirty_shards(cfg, drive)
                 if out["flush_dirty"].get("flushed_shards"):
-                    ColabRuntimeManager(cfg).spawn_prefetch()
+                    # Inline, not spawned: a timer's oneshot unit kills what it leaves behind.
+                    out["prefetch"] = handle_prefetch({"config": dataclasses.asdict(cfg)}, drive_factory=lambda _cfg: drive)
             if not out:
                 parser.error("sync-shards requires --from-store, --from-local-index, --flush-dirty, and/or --backup-raw")
             _write_json(out)
