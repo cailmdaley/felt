@@ -50,6 +50,17 @@ defmodule ShuttleWeb.TemporalComposite do
   end
 
   @doc """
+  Every remote's view of `feed` as the registry holds it now, starting the
+  same gated refresh without waiting for it; `%{}` when the registry is not
+  running.
+  """
+  def remote_entries_nowait(feed) do
+    RemoteTemporalRegistry.entries_nowait(feed)
+  catch
+    :exit, _ -> %{}
+  end
+
+  @doc """
   A composite's validator parts: this host's id, `local` (the request's
   parameters and the local sources' file tokens), and each remote's name with
   every field of its view the body reads. The remote's etag stands for its

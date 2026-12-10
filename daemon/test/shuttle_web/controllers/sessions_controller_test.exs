@@ -88,6 +88,43 @@ defmodule ShuttleWeb.SessionsControllerTest do
     assert length(json_response(conn, 200)["records"]) == 2
   end
 
+  # A remote that never answers, standing for one slow behind a relay.
+  defmodule SilentRemote do
+    @behaviour Shuttle.RemoteRegistry.Client
+    @impl true
+    def get(_url, _timeout_ms), do: Process.sleep(:infinity)
+    @impl true
+    def get(_url, _headers, _timeout_ms), do: Process.sleep(:infinity)
+    @impl true
+    def post(_url, _body, _type, _timeout_ms), do: {:error, :unused}
+    @impl true
+    def get_file(_url, _timeout_ms), do: {:error, :unused}
+  end
+
+  test "wait=0 answers from what the registry holds without waiting on a slow remote",
+       %{path: path} do
+    write_jsonl!(path, [record(%{"fiber" => "here", "at" => 100})])
+
+    registry =
+      start_supervised!(
+        {Shuttle.RemoteTemporalRegistry,
+         name: nil,
+         remotes: [%Shuttle.Remote{name: "slow", url: "http://slow"}],
+         client: SilentRemote,
+         wait_ms: 60_000,
+         store_dir:
+           Path.join(System.tmp_dir!(), "sessions_ctrl_#{System.unique_integer([:positive])}")}
+      )
+
+    Shuttle.Test.Env.put_server(Shuttle.RemoteTemporalRegistry, registry)
+
+    {elapsed_us, conn} =
+      :timer.tc(fn -> get(api_conn(), "/api/v1/sessions/composite?wait=0") end)
+
+    assert Enum.map(json_response(conn, 200)["records"], & &1["fiber"]) == ["here"]
+    assert elapsed_us < 5_000_000
+  end
+
   test "200 with an empty list when this host has no ledger yet" do
     conn = get(api_conn(), "/api/v1/sessions?since_ms=0")
     assert json_response(conn, 200)["records"] == []

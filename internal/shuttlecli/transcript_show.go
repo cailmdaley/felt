@@ -84,7 +84,7 @@ type sessionLabels struct {
 }
 
 func (a *app) newSessionLabels(idx *transcriptindex.Index) (*sessionLabels, error) {
-	ledger, err := a.fetchSessionLedger()
+	ledger, err := a.fetchSessionLedgerNoWait()
 	return &sessionLabels{a: a, idx: idx, ledger: ledger}, err
 }
 

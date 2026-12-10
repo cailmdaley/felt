@@ -63,11 +63,18 @@ defmodule ShuttleWeb.SessionsController do
   `at` (oldest first, like the single-host endpoint) rather than a stamping
   exercise. Remote records come from `Shuttle.RemoteTemporalRegistry`, which
   holds each remote's whole ledger; the `since_ms` bound is applied here.
+  `wait=0` answers from what the registry holds without waiting on remotes past
+  the freshness gate (their refresh still starts) — what a reader labelling
+  search hits wants, where a minute-old remote ledger is as good as a fresh one.
   """
   def composite(conn, params) do
     case integer_param(params, "since_ms", default: 0) do
       {:ok, since_ms} ->
-        entries = Composite.remote_entries(:sessions)
+        entries =
+          if params["wait"] == "0",
+            do: Composite.remote_entries_nowait(:sessions),
+            else: Composite.remote_entries(:sessions)
+
         uid = uid_param(params)
         validator = Composite.validator({since_ms, uid, ledger_tokens()}, entries)
 

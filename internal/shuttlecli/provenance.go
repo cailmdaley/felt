@@ -110,7 +110,18 @@ type sessionLedgerResponse struct {
 }
 
 func (a *app) fetchSessionLedger() (*sessionLedgerResponse, error) {
-	endpoint, err := a.daemonEndpoint(sessionsCompositePath)
+	return a.readSessionLedger(sessionsCompositePath)
+}
+
+// fetchSessionLedgerNoWait reads the ledger as the daemon holds it, without
+// waiting on remotes whose copy is past the freshness gate: enough to name the
+// fibers of search hits, and it keeps their fetch out of every search.
+func (a *app) fetchSessionLedgerNoWait() (*sessionLedgerResponse, error) {
+	return a.readSessionLedger(sessionsCompositePath + "?wait=0")
+}
+
+func (a *app) readSessionLedger(path string) (*sessionLedgerResponse, error) {
+	endpoint, err := a.daemonEndpoint(path)
 	if err != nil {
 		return nil, err
 	}
