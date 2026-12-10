@@ -21,4 +21,22 @@ defmodule Shuttle.OwnerPathBoundaryTest do
     assert reason =~ "outside_store"
     assert {:error, _} = Shuttle.FeltStores.resolve_fiber("linked/hub")
   end
+
+  @tag :tmp_dir
+  test "a linked store discovery has not listed still owns its fibers", %{tmp_dir: tmp} do
+    loom = Path.join(tmp, "loom")
+    notes = Path.join(tmp, "notes")
+    uid = "01ARZ3NDEKTSV4RRFFQ69G5FAX"
+    path = Path.join(notes, ".felt/hub/task/task.md")
+    File.mkdir_p!(Path.join(loom, ".felt"))
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, "---\nid: #{uid}\nname: Task\nstatus: open\n---\nBody\n")
+    File.ln_s!(Path.join(notes, ".felt"), Path.join(loom, ".felt/notes"))
+
+    # The store list is loom alone, as after a failed link scan.
+    assert {:ok, %{store: store, fiber_id: "hub/task", uid: ^uid}} =
+             Shuttle.FeltStores.resolve_fiber("notes/hub/task", [loom])
+
+    assert Path.basename(store) == "notes"
+  end
 end

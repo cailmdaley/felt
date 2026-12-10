@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/cailmdaley/felt/internal/felt"
 	"github.com/cailmdaley/felt/internal/shuttle"
@@ -484,20 +487,9 @@ func (a *app) runCarriedAdopt(fiberArg, documentFile string, carry bool) error {
 		// The owner's lifecycle is its own: --carry replaces what the
 		// constitution says, not where it stands — its status, its verdict
 		// and the outcome a close wrote there.
-		carried.Status, carried.ClosedAt = local.Status, local.ClosedAt
-		carried.Outcome, carried.OutcomeAt = local.Outcome, local.OutcomeAt
-		for _, key := range []string{"horizon", "tempered"} {
-			if node := local.ExtraFields[key]; node != nil {
-				carried.ExtraFields[key] = node
-			} else {
-				delete(carried.ExtraFields, key)
-			}
-		}
-	}
-	facet := carried.ExtraFields[shuttle.FacetKey]
-	felt.RemoveMappingKey(facet, shuttle.RuntimeKey)
-	if runtime := felt.MappingValueNode(local.ExtraFields[shuttle.FacetKey], shuttle.RuntimeKey); held && runtime != nil {
-		facet.Content = append(facet.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: shuttle.RuntimeKey}, runtime)
+		takeLifecycle(carried, local, shuttle.RuntimeKey)
+	} else {
+		felt.RemoveMappingKey(carried.ExtraFields[shuttle.FacetKey], shuttle.RuntimeKey)
 	}
 	if err := a.writeFiber(st, carried); err != nil {
 		return fmt.Errorf("writing fiber: %w", err)
@@ -518,23 +510,118 @@ func (a *app) runCarriedAdopt(fiberArg, documentFile string, carry bool) error {
 	return nil
 }
 
+// takeLifecycle gives dst the state src holds — status, verdict, outcome, and
+// the named keys of the shuttle block — and leaves dst's text its own.
+func takeLifecycle(dst, src *felt.Felt, blockKeys ...string) {
+	dst.Status, dst.ClosedAt = src.Status, src.ClosedAt
+	dst.Outcome, dst.OutcomeAt = src.Outcome, src.OutcomeAt
+	for _, key := range []string{"horizon", "tempered"} {
+		if node := src.ExtraFields[key]; node != nil {
+			dst.ExtraFields[key] = node
+		} else {
+			delete(dst.ExtraFields, key)
+		}
+	}
+	facet := dst.ExtraFields[shuttle.FacetKey]
+	for _, key := range blockKeys {
+		felt.RemoveMappingKey(facet, key)
+		if node := felt.MappingValueNode(src.ExtraFields[shuttle.FacetKey], key); node != nil {
+			facet.Content = append(facet.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, node)
+		}
+	}
+}
+
+// carriedVersions bounds how far back a copy's history is read for the
+// version another host still holds.
+const carriedVersions = 50
+
+// placementKeys are the block keys a move itself writes, and the review its
+// owner holds: none says which version of the text a copy is.
+var placementKeys = []string{"host", "project_dir", "review"}
+
+// localCopyStands decides, for a constitution moving to this host, between the
+// copy here and the one carried from its previous host. The local copy stands
+// when the carried text is in its own history; the same text stands here only
+// if this host already owned it. Two copies that each hold something the other
+// lacks are an error while this host's is uncommitted, since nothing else
+// keeps it; once it is committed the carried copy wins and Git holds the
+// other. Outside a Git repository there is no history to judge by, and the
+// carried copy wins.
+func (a *app) localCopyStands(carried, local *felt.Felt, owned bool) (bool, error) {
+	differs, err := documentDifferences(carried, local, placementKeys...)
+	if err != nil {
+		return false, err
+	}
+	if len(differs) == 0 {
+		return owned, nil
+	}
+	path, err := filepath.EvalSymlinks(local.Path)
+	if err != nil {
+		return false, err
+	}
+	dir, base := filepath.Split(path)
+	if !insideGitRepository(dir) {
+		return false, nil
+	}
+	log, err := a.runLocalGit(dir, 10*time.Second, "log", "-n", strconv.Itoa(carriedVersions), "--format=%H", "--", base)
+	if err != nil {
+		return false, fmt.Errorf("this host's copy of %s differs from the previous host's (%s), and Git could not say which is newer: %w", local.ID, strings.Join(differs, ", "), err)
+	}
+	committed := false
+	for i, commit := range strings.Fields(log) {
+		data, err := a.runLocalGit(dir, 10*time.Second, "show", commit+":./"+base)
+		if err != nil {
+			continue
+		}
+		version, err := felt.Parse(local.ID, []byte(data))
+		if err != nil {
+			continue
+		}
+		if d, err := documentDifferences(carried, version, placementKeys...); err == nil && len(d) == 0 {
+			return true, nil
+		}
+		if i == 0 {
+			d, err := documentDifferences(local, version, placementKeys...)
+			committed = err == nil && len(d) == 0
+		}
+	}
+	if committed {
+		fmt.Fprintf(a.env.Stdout, "note: the previous host's copy of %s replaced the one committed here (differs: %s); git log has it\n", local.ID, strings.Join(differs, ", "))
+		return false, nil
+	}
+	return false, fmt.Errorf("this host's copy of %s has uncommitted edits the previous host lacks (differs: %s), and moving would overwrite them; commit and felt sync --push here, felt sync on the previous host, then move it", local.ID, strings.Join(differs, ", "))
+}
+
+// insideGitRepository looks for .git rather than asking git, whose failure
+// would read the same as having no repository.
+func insideGitRepository(dir string) bool {
+	for dir = filepath.Clean(dir); ; dir = filepath.Dir(dir) {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			return true
+		}
+		if dir == filepath.Dir(dir) {
+			return false
+		}
+	}
+}
+
 // adoptVolatileKeys change with the lifecycle on either host and say nothing
 // about which version of the constitution a copy is.
 var adoptVolatileKeys = []string{"status", "horizon", "updated-at", "closed-at", "tempered", "outcome", "outcome-at"}
 
 // documentDifferences names what differs between two copies of a fiber: "body",
 // then each top-level frontmatter key, ignoring the volatile keys and the
-// shuttle block's runtime and ask.
-func documentDifferences(carried, local *felt.Felt) ([]string, error) {
+// shuttle block's runtime, ask and any ignoredBlockKeys.
+func documentDifferences(carried, local *felt.Felt, ignoredBlockKeys ...string) ([]string, error) {
 	var differs []string
 	if strings.TrimRight(carried.Body, " \t\n") != strings.TrimRight(local.Body, " \t\n") {
 		differs = append(differs, "body")
 	}
-	a, err := comparableFrontmatter(carried)
+	a, err := comparableFrontmatter(carried, ignoredBlockKeys)
 	if err != nil {
 		return nil, err
 	}
-	b, err := comparableFrontmatter(local)
+	b, err := comparableFrontmatter(local, ignoredBlockKeys)
 	if err != nil {
 		return nil, err
 	}
@@ -556,7 +643,7 @@ func documentDifferences(carried, local *felt.Felt) ([]string, error) {
 	return differs, nil
 }
 
-func comparableFrontmatter(f *felt.Felt) (map[string]any, error) {
+func comparableFrontmatter(f *felt.Felt, ignoredBlockKeys []string) (map[string]any, error) {
 	data, err := f.Marshal()
 	if err != nil {
 		return nil, err
@@ -575,6 +662,9 @@ func comparableFrontmatter(f *felt.Felt) (map[string]any, error) {
 	if block, ok := fields[shuttle.FacetKey].(map[string]any); ok {
 		delete(block, shuttle.RuntimeKey)
 		delete(block, "ask")
+		for _, key := range ignoredBlockKeys {
+			delete(block, key)
+		}
 	}
 	return fields, nil
 }

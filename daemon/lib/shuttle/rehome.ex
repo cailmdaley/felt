@@ -7,7 +7,8 @@ defmodule Shuttle.Rehome do
 
     1. **Takeover on `target_host` (authoritative)**: optionally carries the
        freshest fiber document exported directly from `origin` (never from a
-       stale hub mirror), and runs a single locked `shuttle set-host --local`
+       stale hub mirror; the CLI keeps `target_host`'s copy when it is the newer
+       one, and refuses to overwrite uncommitted edits there), and runs a single locked `shuttle set-host --local`
        call inside `target_host`'s Poller that validates `project_dir`, applies
        the carried document, and sets `shuttle.host: target_host`. If
        `target_host` is unreachable or rejects `project_dir`, the move fails
@@ -388,7 +389,8 @@ defmodule Shuttle.Rehome do
        ok: false,
        error_code: "fiber_not_found",
        host: host,
-       error: "#{fiber} is not in #{host}'s felt store yet — sync stores (felt sync) on #{host} first."
+       error:
+         "#{fiber} is not in #{host}'s felt store yet — sync stores (felt sync) on #{host} first."
      }}
   end
 

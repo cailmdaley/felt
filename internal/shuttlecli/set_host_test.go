@@ -188,3 +188,209 @@ func TestSetHostOrchestratedCallsRehomeEndpoint(t *testing.T) {
 		t.Fatalf("expected warning on stderr, got: %q", stderr)
 	}
 }
+
+// A move carries the previous host's copy, except over a destination copy that
+// is the later version, and never over uncommitted edits the other lacks.
+func TestSetHostTakeoverKeepsTheNewerCopy(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		versions      []string // bodies committed on the destination, oldest first
+		working       string   // the destination's working copy
+		carried       string
+		want, wantErr string
+	}{
+		{"uncommitted edits over the carried version", []string{"one"}, "two", "one", "two", ""},
+		{"committed edits over the carried version", []string{"one", "two"}, "two", "one", "two", ""},
+		{"the previous host's copy is ahead", []string{"one"}, "one", "two", "two", ""},
+		{"both edited, destination committed", []string{"one", "two"}, "two", "three", "three", ""},
+		{"both edited, destination uncommitted", []string{"one"}, "two", "three", "two", "uncommitted edits"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir, storage := newStore(t)
+			env := remoteLifecycleEnv(t)
+			env.Set("SHUTTLE_HOST", "host-b")
+			git := func(args ...string) {
+				t.Helper()
+				cmd := env.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid"}, args...)...)
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("git %v: %v\n%s", args, err, out)
+				}
+			}
+			f, err := felt.New("task", "Task")
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.Status = felt.StatusOpen
+			if err := shuttle.SetConfig(f, &shuttle.Block{Kind: "oneshot", Host: "host-a", ProjectDir: dir, Agent: "claude-opus"}); err != nil {
+				t.Fatal(err)
+			}
+			write := func(body string) {
+				t.Helper()
+				f.Body = body + "\n"
+				if err := storage.Write(f); err != nil {
+					t.Fatal(err)
+				}
+			}
+			git("init", "-q")
+			for _, body := range tc.versions {
+				write(body)
+				git("add", "-A")
+				git("commit", "-q", "-m", body)
+			}
+			write(tc.working)
+
+			carried := mustRead(t, storage, "task")
+			carried.Body, carried.Outcome = tc.carried+"\n", "where the previous host left it"
+			data, err := carried.Marshal()
+			if err != nil {
+				t.Fatal(err)
+			}
+			file := filepath.Join(t.TempDir(), "carried.md")
+			if err := os.WriteFile(file, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			_, _, err = executeIn(t, env, dir, "set-host", "task", "host-b", "--document-file", file, "--local")
+			got := mustRead(t, storage, "task")
+			if strings.TrimSpace(got.Body) != tc.want {
+				t.Errorf("body = %q, want %q", got.Body, tc.want)
+			}
+			block, _, blockErr := shuttle.BlockOf(got)
+			if blockErr != nil {
+				t.Fatal(blockErr)
+			}
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || block.Host != "host-a" {
+					t.Fatalf("err = %v, host = %q; want a refusal that leaves host-a", err, block.Host)
+				}
+				return
+			}
+			if err != nil || block.Host != "host-b" || got.Outcome != "where the previous host left it" {
+				t.Fatalf("err = %v, host = %q, outcome = %q", err, block.Host, got.Outcome)
+			}
+		})
+	}
+}
+
+// A move rewrites host and project_dir in both copies, so neither decides
+// which text is newer; and an owner's closed constitution survives a retried
+// move carrying the copy of a host that no longer owns it.
+func TestSetHostTakeoverComparesTextAcrossMoves(t *testing.T) {
+	t.Parallel()
+	type doc struct{ host, body, status, outcome, review string }
+	render := func(d doc, dir string) string {
+		out := "---\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAX\nname: Task\nstatus: " + d.status + "\n"
+		if d.outcome != "" {
+			out += "outcome: " + d.outcome + "\n"
+		}
+		out += "shuttle:\n  kind: oneshot\n  host: " + d.host + "\n  project_dir: " + dir + "\n  agent: claude-opus\n"
+		if d.review != "" {
+			out += "  review:\n    note: " + d.review + "\n"
+		}
+		return out + "  runtime:\n    session_uuid: session-of-" + d.host + "\n---\n" + d.body + "\n"
+	}
+	for _, tc := range []struct {
+		name             string
+		committed        []doc
+		working, carried doc
+		breakGit         bool
+		want             doc // host left empty: the move is refused
+		session          string
+	}{
+		{name: "moved away and back before a commit",
+			committed: []doc{{host: "host-b", body: "one", status: "open"}},
+			working:   doc{host: "host-a", body: "one", status: "open"},
+			carried:   doc{host: "host-a", body: "two", status: "open"},
+			want:      doc{host: "host-b", body: "two", status: "open"}},
+		{name: "onward to a host with newer text",
+			committed: []doc{{host: "host-a", body: "one", status: "open"}, {host: "host-a", body: "two", status: "open"}},
+			working:   doc{host: "host-a", body: "two", status: "open"},
+			carried:   doc{host: "host-c", body: "one", status: "open"},
+			want:      doc{host: "host-b", body: "two", status: "open"}},
+		{name: "retried after this host closed it",
+			committed: []doc{{host: "host-a", body: "one", status: "open"}},
+			working:   doc{host: "host-b", body: "one", status: "closed", outcome: "Done here."},
+			carried:   doc{host: "host-a", body: "one", status: "open"},
+			want:      doc{host: "host-b", body: "one", status: "closed", outcome: "Done here."},
+			session:   "session-of-host-b"},
+		{name: "a stale claim of ownership yields to newer text",
+			committed: []doc{{host: "host-b", body: "one", status: "open"}},
+			working:   doc{host: "host-b", body: "one", status: "open"},
+			carried:   doc{host: "host-a", body: "two", status: "closed", outcome: "Done there."},
+			want:      doc{host: "host-b", body: "two", status: "closed", outcome: "Done there."}},
+		{name: "the owner's review follows over older text",
+			committed: []doc{{host: "host-a", body: "one", status: "open"}},
+			working:   doc{host: "host-a", body: "two", status: "open"},
+			carried:   doc{host: "host-a", body: "one", status: "closed", review: "look"},
+			want:      doc{host: "host-b", body: "two", status: "closed", review: "look"}},
+		{name: "Git cannot answer",
+			committed: []doc{{host: "host-a", body: "one", status: "open"}},
+			working:   doc{host: "host-a", body: "two", status: "open"},
+			carried:   doc{host: "host-a", body: "one", status: "open"},
+			breakGit:  true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir, storage := newStore(t)
+			env := remoteLifecycleEnv(t)
+			env.Set("SHUTTLE_HOST", "host-b")
+			path := filepath.Join(dir, ".felt", "task", "task.md")
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			write := func(path string, d doc) {
+				t.Helper()
+				if err := os.WriteFile(path, []byte(render(d, dir)), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			git := func(args ...string) {
+				t.Helper()
+				cmd := env.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid"}, args...)...)
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("git %v: %v\n%s", args, err, out)
+				}
+			}
+			git("init", "-q")
+			for _, d := range tc.committed {
+				write(path, d)
+				git("add", "-A")
+				git("commit", "-q", "-m", d.body)
+			}
+			write(path, tc.working)
+			if tc.breakGit {
+				if err := os.WriteFile(filepath.Join(dir, ".git", "HEAD"), []byte("broken"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			file := filepath.Join(t.TempDir(), "carried.md")
+			write(file, tc.carried)
+
+			_, _, err := executeIn(t, env, dir, "set-host", "task", "host-b", "--document-file", file, "--local")
+			want, refused := tc.want, tc.want.host == ""
+			if refused {
+				want = tc.working
+			}
+			if (err != nil) != refused {
+				t.Fatalf("err = %v, want refused = %v", err, refused)
+			}
+			got := mustRead(t, storage, "task")
+			raw, readErr := os.ReadFile(path)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			block, _, blockErr := shuttle.BlockOf(got)
+			if blockErr != nil {
+				t.Fatal(blockErr)
+			}
+			if block.Host != want.host || strings.TrimSpace(got.Body) != want.body || got.Status != want.status || got.Outcome != want.outcome || strings.Contains(string(raw), "note: look") != (want.review != "") {
+				t.Errorf("want %+v, got:\n%s", want, raw)
+			}
+			if !refused && strings.Contains(string(raw), "session-of-") != (tc.session != "") || !strings.Contains(string(raw), tc.session) {
+				t.Errorf("session = want %q, got:\n%s", tc.session, raw)
+			}
+		})
+	}
+}

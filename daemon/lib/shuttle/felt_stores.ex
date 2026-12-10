@@ -504,7 +504,8 @@ defmodule Shuttle.FeltStores do
   # resolves to the same path from every symlink view; the owning store is the
   # one whose realpath `.felt/` physically contains it. The carried physical
   # path yields the owner-relative `id` that subsequent writes need, rather
-  # than a symlink-view alias.
+  # than a symlink-view alias. A linked store that discovery has not listed
+  # still owns its files: the `.felt` enclosing the path names it.
   # Returns the resolved map, `:timeout` (some store never answered and none
   # resolved — absence is not established), or nil (every store answered "not
   # mine").
@@ -516,7 +517,8 @@ defmodule Shuttle.FeltStores do
       store, acc ->
         case felt_show_json(store, identifier, exact) do
           {:ok, %{"path" => path} = fiber} when is_binary(path) and path != "" ->
-            owner = owning_store(stores, path) || namespace_store(store)
+            owner =
+              owning_store(stores, path) || enclosing_store(path) || namespace_store(store)
 
             case felt_for_path(owner, fiber) do
               {:ok, canonical} -> resolved_from(owner, canonical) || acc
@@ -570,6 +572,13 @@ defmodule Shuttle.FeltStores do
         nil -> store
         felt -> Path.dirname(felt)
       end
+    end
+  end
+
+  defp enclosing_store(path) do
+    case enclosing_felt(path) do
+      nil -> nil
+      felt -> Path.dirname(felt)
     end
   end
 

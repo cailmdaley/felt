@@ -1514,8 +1514,10 @@ project directory (shuttle.project_dir) on the destination host.
 
 Without --local, routes through the local daemon's POST /api/v1/rehome so the
 destination host takes over first (carrying updated content from the previous
-host when reachable, and validating --project-dir on the destination) and the
-previous host stops any running worker and drops its Rex place. The fiber must
+host when reachable, unless the destination's copy is the newer one, and
+refusing to overwrite its uncommitted edits; and validating --project-dir on the
+destination) and the previous host stops any running worker and drops its Rex
+place. The fiber must
 already exist in the destination host's felt store (run felt sync first if it
 does not). If the previous host is unreachable, takeover on the destination
 still succeeds and reports a warning.
@@ -1631,6 +1633,7 @@ runtime session markers when the host changes.`,
 			// it before mutating anything on disk.
 			var targetFiber = f
 			var targetBlock = block
+			fromElsewhere := oldHost != targetHost
 			if documentFile != "" {
 				data, readErr := os.ReadFile(a.env.Resolve(documentFile))
 				if readErr != nil {
@@ -1654,8 +1657,18 @@ runtime session markers when the host changes.`,
 				if carried.UID == "" {
 					carried.UID = f.UID
 				}
-				targetFiber = carried
-				targetBlock = carriedBlock
+				owned := oldHost == targetHost
+				stands, err := a.localCopyStands(carried, f, owned)
+				if err != nil {
+					return err
+				}
+				switch {
+				case !stands:
+					targetFiber, targetBlock, fromElsewhere = carried, carriedBlock, true
+				case !owned:
+					takeLifecycle(f, carried, shuttle.RuntimeKey, "ask", "review")
+					fmt.Fprintf(a.env.Stdout, "note: this host's copy of %s is newer than the previous host's and stands\n", f.ID)
+				}
 			}
 
 			// Validate and normalize project_dir BEFORE writing.
@@ -1694,7 +1707,7 @@ runtime session markers when the host changes.`,
 			if err := shuttle.SetNodeField(targetFiber, "host", targetHost); err != nil {
 				return err
 			}
-			if oldHost != targetHost {
+			if fromElsewhere {
 				// Host-local session coordinates cannot resume across hosts.
 				shuttle.ClearRuntimeField(targetFiber, "session_uuid")
 				shuttle.ClearRuntimeField(targetFiber, "tmux_session")
