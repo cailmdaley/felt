@@ -46,7 +46,7 @@ test("Pi sends one steer per level, survives resume and branch rewinds", () => {
   assert.deepEqual(f.persisted.map((entry) => entry.data.level), ["soft", "hard"]);
   assert.equal(f.messages.length, 2);
   assert.match(f.messages[0].text, /190,000 tokens \(95.0% of the window\)/);
-  assert.match(f.messages[1].text, /^HARD CONTEXT LIMIT:/);
+  assert.match(f.messages[1].text, /^Second context notice:/);
   assert.deepEqual(f.messages.map((m) => m.options), [{ deliverAs: "steer" }, { deliverAs: "steer" }]);
   f.handlers.get("session_start")({}, f.ctx); f.turn(190_000);
   assert.equal(f.messages.length, 2);

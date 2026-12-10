@@ -376,7 +376,7 @@ export function registerTapestryFullScreenJourneys(test) {
     const full = page.locator('.uf-full:visible').first()
     for (const way of ['bar', 'browser', 'reload']) {
       await full.tap()
-      const back = page.locator('.pg-full .pg-back')
+      const back = page.locator('.pg-full button.pg-back')
       await back.waitFor()
       if (way === 'reload') {
         await page.reload()

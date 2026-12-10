@@ -25,23 +25,23 @@ function fixture() {
 
 const codexRow = (tokens, window = 200_000) => JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: { last_token_usage: { total_tokens: tokens }, model_context_window: window } } }) + "\n";
 
-test("a Claude worker is nudged once per level at 350k and 400k; other Claude sessions never", () => {
+test("a Claude session is nudged once per level at 300k and 400k, worker or not", () => {
   const f = fixture();
   try {
     const transcript = path.join(f.root, ".claude", "projects", "repo", "session.jsonl");
     fs.mkdirSync(path.dirname(transcript), { recursive: true });
     const input = { ...f.input, transcript_path: transcript };
     const worker = { SHUTTLE_FIBER_PATH: path.join(f.root, "fiber.md") };
-    const say = (tokens, env = worker) => {
+    const say = (tokens, env = worker, session = input) => {
       fs.writeFileSync(transcript, JSON.stringify({ type: "assistant", message: { role: "assistant", model: "claude", usage: { input_tokens: tokens - 20, cache_read_input_tokens: 10, cache_creation_input_tokens: 10 } } }) + "\n");
-      const out = f.run(input, env);
+      const out = f.run(session, env);
       return out && JSON.parse(out).hookSpecificOutput.additionalContext;
     };
-    assert.equal(say(2_000_000, {}), "", "outside a worker");
-    assert.equal(say(349_999), "");
-    assert.match(say(362_000), /^Context is at 362,000 tokens \(window unknown\)\. If the human is in conversation with you, ask them/);
+    assert.match(say(310_000, {}, { ...input, session_id: "interactive" }), /^Context is at 310,000 tokens/, "outside a worker");
+    assert.equal(say(299_999), "");
+    assert.match(say(362_000), /^Context is at 362,000 tokens \(window unknown\)\. Look for a natural point to wrap up\. If the human is in conversation with you, ask them/);
     assert.equal(say(360_000), "");
-    assert.match(say(412_000), /^HARD CONTEXT LIMIT: take on no new work beyond what the human asks\. Context is at 412,000 tokens/);
+    assert.match(say(412_000), /^Second context notice: finish the piece in hand rather than starting a new one\. Context is at 412,000 tokens/);
     assert.equal(say(410_000), "");
   } finally { f.cleanup(); }
 });
