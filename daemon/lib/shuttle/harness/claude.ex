@@ -51,7 +51,7 @@ defmodule Shuttle.Harness.Claude do
 
     cond do
       not (String.contains?(text, @trust_question) and
-               String.starts_with?(List.last(tail, ""), "Enter to confirm")) ->
+               String.starts_with?(String.downcase(List.last(tail, "")), "enter to confirm")) ->
         []
 
       "❯ No, exit" in tail ->

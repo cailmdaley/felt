@@ -373,6 +373,12 @@ defmodule Shuttle.PollerIdentityTest do
     assert_eventually(fn -> assert keys.() != [] end)
     assert Enum.uniq(keys.()) == [["Down", "Enter"]]
 
+    # Some versions of Claude Code write the footer in lower case.
+    MockRunner.set_screen(String.replace(dialog, "Enter to confirm", "enter to confirm"))
+    capitalized = length(keys.())
+    sync_poll_cycle!(poller)
+    assert_eventually(fn -> assert length(keys.()) > capitalized end)
+
     # Not before the deadline: answering is not a stall.
     assert {:ok, %{fibers: [%{runtime: runtime}]}} = Poller.cached_fiber_documents(poller)
     assert runtime.state == "running"
