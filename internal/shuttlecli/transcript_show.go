@@ -236,6 +236,13 @@ type transcriptView struct {
 	Errors   []string                  `json:"errors"`
 }
 
+// transcriptWindow is how much of a transcript show prints around an
+// address: Before and After user and assistant messages on each side of the
+// line, or, with Tail, the session's last Tail of them.
+type transcriptWindow struct {
+	Before, After, Tail int
+}
+
 type transcriptViewedMessage struct {
 	transcriptindex.Message
 	Hit bool `json:"hit,omitempty"`
@@ -246,7 +253,7 @@ type transcriptViewedMessage struct {
 // opens that transcript instead. An argument that names a fiber is a fiber,
 // except one carrying a :line, which only a transcript address has.
 func (a *app) wrapShowForTranscripts(show *cobra.Command) *cobra.Command {
-	var around int
+	var around, before, after, tail int
 	var backendOverride string
 	fiberRun := show.RunE
 	show.Use = "show <fiber-id | session[/agent][@host][:line]>"
@@ -256,30 +263,43 @@ func (a *app) wrapShowForTranscripts(show *cobra.Command) *cobra.Command {
 Given a transcript address as shuttle find prints it,
 <session>[/<agent>][@<host>][:<line>], show prints that stretch of the session
 transcript: the matching message in full, --around conversational messages on
-each side, and tool calls folded to their names. Without a line it prints how
-the session opened and how it ended. Each message's line is in the margin;
-show <session>:<line> recenters there.`
+each side (--before and --after set one side), and tool calls folded to their
+names. Without a line it prints how the session opened and how it ended;
+--tail N prints its last N conversational messages instead. Each message's line
+is in the margin; show <session>:<line> recenters there.`
 	show.Example += `
   shuttle show 4d5bce8a:1093
-  shuttle show f1d1a7c3/b75db097:651 --around 6`
+  shuttle show f1d1a7c3/b75db097:651 --around 6
+  shuttle show 4d5bce8a:1093 --after 20
+  shuttle show 4d5bce8a --tail 10`
 	show.Flags().IntVar(&around, "around", 3, "transcripts: user and assistant messages to show on each side")
+	show.Flags().IntVar(&before, "before", 0, "transcripts: user and assistant messages to show before the line (default --around)")
+	show.Flags().IntVar(&after, "after", 0, "transcripts: user and assistant messages to show after the line (default --around)")
+	show.Flags().IntVar(&tail, "tail", 0, "transcripts: show the session's last N user and assistant messages")
 	show.Flags().StringVar(&backendOverride, "backend", "", "transcripts: search backend override for remote sessions")
 	show.RunE = func(cmd *cobra.Command, args []string) error {
 		addr, ok := parseTranscriptAddress(args[0])
 		if !ok {
 			return fiberRun(cmd, args)
 		}
-		if addr.Line == 0 && addr.Host == "" {
+		if addr.Line == 0 && addr.Host == "" && tail == 0 {
 			if err := fiberRun(cmd, args); err == nil || !strings.HasPrefix(err.Error(), "no fiber found") {
 				return err
 			}
 		}
-		if around < 0 {
-			return fmt.Errorf("--around must be non-negative")
+		window := transcriptWindow{Before: around, After: around, Tail: tail}
+		if cmd.Flags().Changed("before") {
+			window.Before = before
+		}
+		if cmd.Flags().Changed("after") {
+			window.After = after
+		}
+		if window.Before < 0 || window.After < 0 || window.Tail < 0 {
+			return fmt.Errorf("--around, --before, --after and --tail must be non-negative")
 		}
 		ctx, cancel := context.WithTimeout(cmd.Context(), time.Minute)
 		defer cancel()
-		view, err := a.viewTranscript(ctx, addr, around, backendOverride)
+		view, err := a.viewTranscript(ctx, addr, window, backendOverride)
 		if err != nil {
 			return err
 		}
@@ -295,12 +315,12 @@ show <session>:<line> recenters there.`
 	return show
 }
 
-func (a *app) viewTranscript(ctx context.Context, addr transcriptAddress, around int, backendOverride string) (transcriptView, error) {
+func (a *app) viewTranscript(ctx context.Context, addr transcriptAddress, window transcriptWindow, backendOverride string) (transcriptView, error) {
 	localHost, _ := a.resolveOwnHost("")
 	if addr.Host != "" && addr.Host != localHost {
-		return a.viewTranscriptRemote(ctx, addr, around, localHost, backendOverride)
+		return a.viewTranscriptRemote(ctx, addr, window, localHost, backendOverride)
 	}
-	view, err := a.viewTranscriptLocal(ctx, addr, around, localHost)
+	view, err := a.viewTranscriptLocal(ctx, addr, window, localHost)
 	if err == nil {
 		return view, nil
 	}
@@ -309,7 +329,7 @@ func (a *app) viewTranscript(ctx context.Context, addr transcriptAddress, around
 	if cfg, cfgErr := transcriptsearch.LoadConfig(a.env); cfgErr == nil {
 		bname := cfg.EffectiveBackendName(a.env, backendOverride)
 		if bname != transcriptsearch.DefaultBackendName {
-			if remoteView, remoteErr := a.viewTranscriptRemote(ctx, addr, around, localHost, backendOverride); remoteErr == nil {
+			if remoteView, remoteErr := a.viewTranscriptRemote(ctx, addr, window, localHost, backendOverride); remoteErr == nil {
 				return remoteView, nil
 			}
 		}
@@ -317,7 +337,7 @@ func (a *app) viewTranscript(ctx context.Context, addr transcriptAddress, around
 	return view, err
 }
 
-func (a *app) viewTranscriptLocal(ctx context.Context, addr transcriptAddress, around int, localHost string) (transcriptView, error) {
+func (a *app) viewTranscriptLocal(ctx context.Context, addr transcriptAddress, window transcriptWindow, localHost string) (transcriptView, error) {
 	var view transcriptView
 	path, err := transcriptindex.DefaultPath(a.env)
 	if err != nil {
@@ -348,11 +368,11 @@ func (a *app) viewTranscriptLocal(ctx context.Context, addr transcriptAddress, a
 	}
 	return buildTranscriptView(
 		file.Path, file.Session, file.Harness, file.Project, localHost, localHost,
-		title, subagentDescription(file.Path), fibers, messages, addr.Line, around, errs,
+		title, subagentDescription(file.Path), fibers, messages, addr.Line, window, errs,
 	), nil
 }
 
-func (a *app) viewTranscriptRemote(ctx context.Context, addr transcriptAddress, around int, localHost, backendOverride string) (transcriptView, error) {
+func (a *app) viewTranscriptRemote(ctx context.Context, addr transcriptAddress, window transcriptWindow, localHost, backendOverride string) (transcriptView, error) {
 	var view transcriptView
 	cfg, err := transcriptsearch.LoadConfig(a.env)
 	if err != nil {
@@ -403,13 +423,20 @@ func (a *app) viewTranscriptRemote(ctx context.Context, addr transcriptAddress, 
 	}
 	return buildTranscriptView(
 		shown.File.Path, shown.File.Session, shown.File.Harness, shown.File.Project, host, localHost,
-		shown.File.Title, shown.File.Subagent, fibers, messages, addr.Line, around, errs,
+		shown.File.Title, shown.File.Subagent, fibers, messages, addr.Line, window, errs,
 	), nil
 }
 
-func buildTranscriptView(path, session, harnessName, project, host, localHost, title, subagent string, fibers []transcriptFiber, messages []transcriptindex.Message, targetLine int64, around int, errs []string) transcriptView {
+func buildTranscriptView(path, session, harnessName, project, host, localHost, title, subagent string, fibers []transcriptFiber, messages []transcriptindex.Message, targetLine int64, window transcriptWindow, errs []string) transcriptView {
 	if errs == nil {
 		errs = []string{}
+	}
+	last := len(messages) - 1
+	if window.Tail > 0 {
+		for last > 0 && !conversational(messages[last].Role) {
+			last--
+		}
+		targetLine = messages[last].Line
 	}
 	if fibers == nil {
 		fibers = []transcriptFiber{}
@@ -450,13 +477,16 @@ func buildTranscriptView(path, session, harnessName, project, host, localHost, t
 	for hit < len(messages)-1 && messages[hit].Line < targetLine {
 		hit++
 	}
-	lo, hi := conversationalSpan(messages, hit, around, around)
+	lo, hi := conversationalSpan(messages, hit, window.Before, window.After)
+	if window.Tail > 0 {
+		lo, hi = hit-countBack(messages, hit, window.Tail-1), len(messages)-1
+	}
 	view.Messages = viewed(messages[lo:hi+1], messages[hit].Line)
 	if lo > 0 {
-		view.Earlier = at(max(lo-1-countBack(messages, lo-1, around), 0))
+		view.Earlier = at(max(lo-1-countBack(messages, lo-1, window.Before), 0))
 	}
 	if hi < len(messages)-1 {
-		view.Later = at(min(hi+1+countForward(messages, hi+1, around), len(messages)-1))
+		view.Later = at(min(hi+1+countForward(messages, hi+1, window.After), len(messages)-1))
 	}
 	return view
 }

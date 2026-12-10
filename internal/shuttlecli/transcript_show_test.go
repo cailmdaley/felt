@@ -109,6 +109,38 @@ func TestFindPointsAtTheMainThreadAndShowOpensIt(t *testing.T) {
 	}
 }
 
+// Workers reading on from a hit, or the end of a predecessor's session, reach
+// for --after, --before and --tail.
+func TestShowReadsForwardBackwardAndTheTail(t *testing.T) {
+	run := showFixture(t)
+
+	out, err := run("show", "abcdef01:6", "--before", "0", "--after", "2")
+	if err != nil {
+		t.Fatalf("show --after: %v\n%s", err, out)
+	}
+	for _, want := range []string{"▶    6  user: Write down the fish recipe.", "     8  user: And a side?", "… earlier: shuttle show abcdef01:"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("--before 0 --after 2 is missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "sea bass") || strings.Contains(out, "Charred leeks") {
+		t.Errorf("--before 0 --after 2 printed outside its window:\n%s", out)
+	}
+
+	out, err = run("show", "abcdef01", "--tail", "2")
+	if err != nil {
+		t.Fatalf("show --tail: %v\n%s", err, out)
+	}
+	for _, want := range []string{"abcdef01:9 · ", "     8  user: And a side?", "▶    9  assistant: Charred leeks.", "… earlier: shuttle show abcdef01:"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("--tail 2 is missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "roast whole") || strings.Contains(out, "… later") {
+		t.Errorf("--tail 2 printed more than the last two turns:\n%s", out)
+	}
+}
+
 func TestShowOutlinesASessionAndOpensSubagents(t *testing.T) {
 	run := showFixture(t)
 
