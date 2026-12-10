@@ -3635,7 +3635,8 @@ defmodule Shuttle.Poller do
     end
   end
 
-  defp session_bindings do
+  @doc false
+  def session_bindings do
     case Shuttle.Env.app(:session_bindings_source) do
       fun when is_function(fun, 0) -> fun.()
       _ -> Shuttle.EventStream.session_bindings()

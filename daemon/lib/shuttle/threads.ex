@@ -3,7 +3,7 @@ defmodule Shuttle.Threads do
 
   require Logger
 
-  alias Shuttle.{Delivery, FiberDocuments, Lifecycle, OriginRouter, Remote}
+  alias Shuttle.{BoardFamily, Delivery, FiberDocuments, Lifecycle, OriginRouter, Remote}
 
   @doc """
   Nearest strict ancestor that orchestrates, in the same felt store: one
@@ -1024,7 +1024,8 @@ defmodule Shuttle.Threads do
   @doc """
   Reconcile durable lifecycle signals: capture this poll's publications, route
   what the routing inbox holds, let every owned inbox's worker take what waits
-  for it, and escalate unread thread closes for idle active orchestrators.
+  for it, and escalate unread thread closes for idle active orchestrators. A
+  worker stopped at a prompt with no active orchestrator is posted to the human.
   Only a child's owner publishes its results. Answers the routing records still
   waiting, for `pending_results/3`.
   """
@@ -1040,6 +1041,7 @@ defmodule Shuttle.Threads do
     |> Delivery.flush_owned()
 
     escalate_unread_closes(entries, own_host)
+    post_stops(entries, own_host)
 
     waiting
   end
@@ -1242,14 +1244,15 @@ defmodule Shuttle.Threads do
 
   @doc """
   Capture this poll's publications into the routing inbox, in one `shuttle
-  inbox thread-put` call: each owned thread's close, ask, handoff, rest and
-  verdict, and an unblock note for each owned thread whose `blocked_on`
-  names a fiber that has closed. Signals older than the retention window are
+  inbox thread-put` call: each owned thread's close, ask, handoff, rest,
+  verdict and stop at a prompt, and an unblock note for each owned thread whose
+  `blocked_on` names a fiber that has closed. Signals older than the retention window are
   skipped before the shell; the inbox refuses those at or before its capture
   baseline, and the first capture of an id fixes its publication.
 
-  Every result reaches the orchestrator as context. A close or ask asks for a
-  turn only from the session that asked for the thread
+  Every result reaches the orchestrator as context. A stop at a prompt always
+  asks the orchestrator for a turn, whoever asked for the thread. A close or
+  ask asks for a turn only from the session that asked for the thread
   (`shuttle.thread_parent.asked_by`): the orchestrator, when its own worker
   asked and routing resolves the result to that fiber; otherwise the asking
   session itself, through an asker notice (`<id>-asker`). A thread nobody
@@ -1279,12 +1282,13 @@ defmodule Shuttle.Threads do
 
   defp result_publications(entries, own_host, now) do
     index = index(entries)
+    sessions = sessions()
 
     for entry <- entries,
         get_in(entry.fiber, ["shuttle", "host"]) == own_host,
         parent = capture_parent(entry, index, own_host),
         parent != nil,
-        {verb, stamp, text, wake} <- signals(entry.fiber),
+        {verb, stamp, text, wake} <- signals(entry.fiber, sessions),
         recent?(stamp, now),
         publication <- result_publication(entry, parent, own_host, verb, stamp, text, wake),
         do: publication
@@ -1295,15 +1299,15 @@ defmodule Shuttle.Threads do
 
     text = bounded("thread #{address(entry.fiber)} #{verb}: #{text}")
     parent_uid = Map.fetch!(parent.fiber, "uid")
-    asker = wake && asker(entry.fiber)
-    wake? = is_map(asker) and asker["fiber"] == parent_uid
+    asker = wake == true && asker(entry.fiber)
+    own_asker? = is_map(asker) and asker["fiber"] == parent_uid
 
     record =
       parent
       |> routing_record(own_host, stamp)
       |> Map.merge(%{
         "text" => text,
-        "wake" => wake?,
+        "wake" => own_asker? or wake == :orchestrator,
         "signal" => %{
           "uid" => entry.fiber["uid"] || entry.fiber["id"],
           "verb" => verb,
@@ -1316,7 +1320,7 @@ defmodule Shuttle.Threads do
     # past it (an archived asking parent) turns the result quiet and wakes
     # the asking session instead.
     record =
-      if wake?,
+      if own_asker?,
         do: Map.put(record, "asked_by", Map.take(asker, ["session", "fiber"])),
         else: record
 
@@ -1743,7 +1747,7 @@ defmodule Shuttle.Threads do
   defp matches_signal?(entry, params) do
     fiber = entry.fiber
 
-    Enum.any?(signals(fiber), fn {verb, stamp, _, _} ->
+    Enum.any?(signals(fiber, sessions()), fn {verb, stamp, _, _} ->
       case params["signal"] do
         %{"uid" => uid, "verb" => ^verb, "stamp" => ^stamp} ->
           uid == (fiber["uid"] || fiber["id"])
@@ -1792,7 +1796,85 @@ defmodule Shuttle.Threads do
       else: ""
   end
 
-  defp signals(fiber) do
+  # How long a worker may sit at a prompt before someone is told. Claude Code
+  # answers some prompts itself after two minutes, and goes on.
+  @stopped_ms 150_000
+
+  # This host's session phases and the conversation each receiver now carries.
+  defp sessions, do: {Shuttle.Poller.session_activity(), Shuttle.Poller.session_bindings()}
+
+  # The worker's stop at a permission or question prompt raised by a tool call.
+  # It is current while the session has done nothing since, and is stamped with
+  # when it stopped, so one stop is one signal. No hook reports an approval, so
+  # a call approved and still running looks the same, and the text says so.
+  defp stopped(%{"status" => "closed"}, _sessions), do: []
+
+  defp stopped(fiber, {activity, bindings}) do
+    uuid = get_in(fiber, ["shuttle", "runtime", "session_uuid"])
+
+    with true <- is_binary(uuid),
+         %{phase: "attention", since: since, call: call} when is_integer(since) <-
+           activity[Shuttle.SessionBinding.current(bindings, uuid)],
+         true <- System.system_time(:millisecond) - since >= @stopped_ms do
+      at = DateTime.from_unix!(since, :millisecond)
+      [{"stopped", DateTime.to_iso8601(at), stop_text(fiber, at, call), :orchestrator}]
+    else
+      _ -> []
+    end
+  end
+
+  defp stop_text(fiber, at, call) do
+    id = address(fiber)
+
+    "#{BoardFamily.stop_opening()} at #{Calendar.strftime(at, "%H:%M UTC")} and has done " <>
+      "nothing since. Its last call: #{call}. Unless someone approved that call and it is " <>
+      "still running, answer the prompt with `shuttle attach #{id}`, or replace the session " <>
+      "with `shuttle message #{id} --fresh \"…\"`."
+  end
+
+  # A stop no active orchestrator can act on, top-level work's included, is
+  # posted to the human, once: the board holds the post already made for it.
+  defp post_stops(entries, own_host) do
+    index = index(entries)
+    sessions = sessions()
+
+    stops =
+      for entry <- entries,
+          get_in(entry.fiber, ["shuttle", "host"]) == own_host,
+          uid = entry.fiber["uid"],
+          [{_, stamp, text, _}] <- [stopped(entry.fiber, sessions)],
+          not orchestrated?(entry, index),
+          do: {entry, uid, Shuttle.Poller.iso_to_unix_ms(stamp), text}
+
+    if stops != [] do
+      posts =
+        Shuttle.EventStream.board_records() |> Map.values() |> Enum.filter(&BoardFamily.stop?/1)
+
+      for {entry, uid, since, text} <- stops,
+          not Enum.any?(posts, &(&1["fiber"] == uid and &1["timestamp"] >= since)) do
+        args = ["post", text, "--fiber", uid, "--to", "human", "--wake"]
+
+        case Shuttle.CLI.run_in_store(entry.felt_store, args) do
+          {:ok, _} -> :ok
+          error -> Logger.warning("Posting the stop of #{uid} failed: #{inspect(error)}")
+        end
+      end
+    end
+
+    :ok
+  end
+
+  # Whether an orchestrator can act on a result now. One this host has not
+  # read yet may.
+  defp orchestrated?(entry, index) do
+    case review_orchestrator(entry, index) do
+      nil -> false
+      %{unresolved_parent: true} -> true
+      parent -> active_orchestrator?(parent.fiber)
+    end
+  end
+
+  defp signals(fiber, sessions) do
     status = fiber["status"]
 
     ask =
@@ -1834,7 +1916,7 @@ defmodule Shuttle.Threads do
 
     # The publication the orchestrator's own session made (`shuttle rest`,
     # `close` or `ask` on its thread) is not delivered back to it.
-    Enum.reject(ask ++ exit, fn {_verb, stamp, _text, _wake} ->
+    Enum.reject(ask ++ exit ++ stopped(fiber, sessions), fn {_verb, stamp, _text, _wake} ->
       stamp == runtime["orchestrator_acted_at"]
     end)
   end

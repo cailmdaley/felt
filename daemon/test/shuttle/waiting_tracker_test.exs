@@ -216,6 +216,14 @@ defmodule Shuttle.WaitingTrackerTest do
     assert phase(sessions, "session-a") == "working"
   end
 
+  test "a notice that asks nothing leaves the phase alone" do
+    for kind <- ["push_notification", "auth_success"],
+        {type, phase} <- [{"user_prompt_submit", "working"}, {"stop", "waiting"}] do
+      notice = event("notification", "session-a", %{"notificationKind" => kind})
+      assert phase(fold([event(type), notice]), "session-a") == phase
+    end
+  end
+
   test "prompts and starts clear background work; stop restates it and clears pending" do
     sessions = fold([event("stop", "session-a", %{"backgroundTasks" => 2})])
     assert phase(sessions, "session-a") == "working"

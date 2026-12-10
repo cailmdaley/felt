@@ -144,7 +144,8 @@ defmodule Shuttle.BoardFamily do
 
   @doc """
   Each fiber whose line waits on the human, as `uid => %{"id", "at"}` of that
-  line. A fiber's line is its newest post, question or close; it waits when it
+  line. A fiber's line is its newest post, question or close, other than the
+  daemon's own post for a stop at a prompt; it waits when it
   is addressed to a person (a `to` with a label and no fiber or session) and
   nothing has handled it since: a human line or answer to that fiber, a
   cleared question, a rest, a tempered run, or the human's clear of its line (a `dismissed`
@@ -157,7 +158,7 @@ defmodule Shuttle.BoardFamily do
 
     latest =
       records
-      |> Enum.filter(&(&1["kind"] in @lines and nonempty(&1["fiber"])))
+      |> Enum.filter(&(&1["kind"] in @lines and not stop?(&1) and nonempty(&1["fiber"])))
       |> Enum.group_by(& &1["fiber"])
       |> Map.new(fn {uid, lines} -> {uid, Enum.max_by(lines, order)} end)
 
@@ -176,6 +177,19 @@ defmodule Shuttle.BoardFamily do
         into: %{},
         do: {uid, %{"id" => line["id"], "at" => line["timestamp"]}}
   end
+
+  @stop_opening "The worker stopped at a prompt in its terminal"
+
+  @doc "How the daemon's post for a worker stopped at a prompt opens (`Shuttle.Threads`)."
+  def stop_opening, do: @stop_opening
+
+  @doc """
+  Whether a record is the daemon's post for a worker stopped at a prompt. It
+  tells the human once and is no line of its fiber's: the card shows the stop
+  for as long as it lasts.
+  """
+  def stop?(%{"kind" => "post", "text" => @stop_opening <> _}), do: true
+  def stop?(_record), do: false
 
   defp person?(%{} = to),
     do:

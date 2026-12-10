@@ -253,7 +253,7 @@ Only a 202 answer with `delivery: context` and `queued: true` lets `inbox settle
 An unreachable owner, an ambiguous reply or a lost confirmation leaves the entry pending, and the next poll repeats the same enqueue, which the owner's derived-id dedup makes a no-op.
 The owner stores the result as an ordinary derived entry, which its live-worker and dormant-fiber consumers below take.
 
-Only a close or ask requested by the orchestrator's own worker asks that fiber for a turn (`turn: ask`, `if_costly: fresh`).
+Only a close or ask requested by the orchestrator's own worker, or a worker stopped at a prompt, asks that fiber for a turn (`turn: ask`, `if_costly: fresh`).
 Such a result is consumed like any `ask` entry: a busy Codex or Pi orchestrator gets it in its turn as a terminal follow-up or steering, and a busy Claude orchestrator through its hook or, after 30 seconds without an offer, a native wake.
 When waking an idle orchestrator is costly, its fresh session is an inbox launch under the gate (`inbox_replace`): the boot quarantine, a full host, or a closed, resting or unarmed orchestrator refuses it, and the orchestrator is woken instead, whatever the cost.
 That session's launch prompt names the previous session and its cost, and says to read Status first, then `shuttle show` the previous session for what it holds that Status does not.
@@ -265,6 +265,17 @@ A refusal settles it `undeliverable`; any other answer the session transport rec
 Only an unknown answer the daemon made itself (a 502 or 504: the CLI timed out, failed without a receipt, or a remote owner could not be reached) leaves it for the next poll, across restarts.
 
 `pending_results` counts a fiber's inbox entries no worker has taken plus the routing entries, from the poll's one listing, that routing left waiting with that fiber's `parent_uid`.
+
+### A worker stopped at a prompt
+
+A worker whose turn stopped for `attention` at a tool call, and which has done nothing for 150 seconds since (`Shuttle.WaitingTracker`, see [event-stream.md](event-stream.md)), is taken as stopped at a permission or question prompt; with the poll interval someone hears of it within about three minutes.
+The wait is longer than the two minutes after which Claude Code answers some safety prompts itself and goes on.
+A thread's stop is a publication like its close: verb `stopped`, stamped with the instant the session stopped, so one stop is one message, and current until the session does something.
+It always asks its orchestrator for a turn, whoever asked for the thread, and writes no asker notice.
+Its text names the turn's latest tool call and the ways out, `shuttle attach` and `shuttle message --fresh`.
+No hook reports an approval, so a call approved at the terminal that then runs longer than the wait is reported too; the text says to check for that.
+When no orchestrator is active (top-level work, or an orchestrator archived, closed or at rest), the daemon posts the same text with `shuttle post --to human --wake`, once per stop.
+That post is never the fiber's waiting line (`Shuttle.BoardFamily.waiting/1`): the card shows the stop from the worker's phase for as long as it lasts, and an earlier post keeps waiting.
 
 ### The capture baseline
 

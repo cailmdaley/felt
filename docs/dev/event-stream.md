@@ -183,6 +183,7 @@ from "this session is watching its own shells":
   through. `idle_prompt` is the ~60s "nobody has typed" timer; `permission_prompt`
   and the `elicitation_*` kinds mean the agent really is blocked on a person.
   When absent, including on Codex notifications, a notification sets attention.
+  `push_notification` and `auth_success` ask nothing, and leave the session as it was.
 - **`backgroundTasks`** — how much work a `Stop` or `SubagentStop` reports
   still running. The harness sends its whole background-task registry, already
   filtered to running and pending entries, and every kind counts: an MCP
@@ -199,10 +200,13 @@ The phase is derived from those facts: a pending request is `attention`; an open
 - `session_start` clears counts and pending requests. A known conversation reopens waiting; a first opening has no turn phase until prompt or tool evidence, so the board keeps a fresh launch starting rather than calling it the human's turn.
   A prompt or tool event starts the turn, so a quiet resume of a known waiting session remains the human's turn.
 - `user_prompt_submit` opens the turn and clears background work and pending requests, preserving the Codex child count.
+  An injected one (`machine`) while a request is pending changes nothing: a message queued behind a prompt fires the hook with the prompt still up.
 - `stop` closes the turn, restates the background count, and clears pending requests.
   Claude's `StopFailure` also records `stop`, so an API-failed turn doesn't stay working.
 - Permission, elicitation, and untyped notifications set a pending request.
   `idle_prompt` closes a started turn without clearing an existing request; an unstarted session remains unstarted.
+  While a request is pending the published phase also carries `call`, the turn's latest tool call on one line (the tool and its command, path or question), which names what the prompt is about.
+  A worker that stays there is reported: see [a worker stopped at a prompt](inbox.md#a-worker-stopped-at-a-prompt).
 - Tool progress clears pending requests and opens the turn, except for Codex child activity on an already-closed parent turn with live children.
 - `session_end` ends the turn and clears counts and pending requests.
   Only a new `session_start` can reopen the conversation.

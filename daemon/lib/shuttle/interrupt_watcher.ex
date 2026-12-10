@@ -8,7 +8,8 @@ defmodule Shuttle.InterruptWatcher do
   whose text opens `[Request interrupted by user`, Codex as an `event_msg` of
   type `turn_aborted`.
 
-  Every few seconds this process reads the open turns the event stream
+  Every few seconds this process reads the open turns, those stopped at a
+  prompt included, that the event stream
   publishes (`Shuttle.EventStream.open_turns/1`). For each one that has been
   silent for a moment, it reads the tail of that session's transcript. If the
   transcript's last turn record is an interrupt no older than the session's

@@ -193,81 +193,86 @@ defmodule Shuttle.InterruptWatcherTest do
     refute_receive :success
   end
 
-  @tag :tmp_dir
-  test "a silent open turn whose transcript ends in an interrupt is recorded once", %{
-    tmp_dir: dir
-  } do
-    events = Path.join(dir, "events.jsonl")
-    transcript = Path.join(dir, "s.jsonl")
-    now = @t0 + 60_000
-
-    File.write!(
-      events,
-      line(%{
-        "id" => "1",
-        "type" => "session_start",
-        "sessionId" => "s",
-        "timestamp" => @t0 - 10,
-        "harness" => "claude-code"
-      }) <>
-        line(%{
-          "id" => "2",
-          "type" => "post_tool_use",
-          "sessionId" => "s",
-          "timestamp" => @t0,
-          "harness" => "claude-code"
-        })
-    )
-
-    File.write!(transcript, claude_interrupt(@t0 + 11_386))
-
-    stream = :"stream_#{System.unique_integer([:positive])}"
-
-    start_supervised!(
-      {EventStream,
-       name: stream, events_file: events, poll_interval_ms: 3_600_000, clock: fn -> now end}
-    )
-
-    assert %{"s" => %{phase: "working"}} = EventStream.session_activity(stream)
-
-    test_pid = self()
-
-    emit = fn session, harness, {record, at} ->
-      send(test_pid, {:emitted, session, harness, record, at})
+  for {turn, phase, type} <- [
+        {"open turn", "working", "post_tool_use"},
+        {"turn stopped at a prompt", "attention", "notification"}
+      ] do
+    @tag :tmp_dir
+    test "a silent #{turn} whose transcript ends in an interrupt is recorded once", %{
+      tmp_dir: dir
+    } do
+      events = Path.join(dir, "events.jsonl")
+      transcript = Path.join(dir, "s.jsonl")
+      now = @t0 + 60_000
 
       File.write!(
         events,
         line(%{
-          "id" => "#{session}-interrupted-#{record}",
-          "type" => "interrupted",
-          "sessionId" => session,
-          "timestamp" => at,
-          "harness" => harness
-        }),
-        [:append]
+          "id" => "1",
+          "type" => "session_start",
+          "sessionId" => "s",
+          "timestamp" => @t0 - 10,
+          "harness" => "claude-code"
+        }) <>
+          line(%{
+            "id" => "2",
+            "type" => unquote(type),
+            "sessionId" => "s",
+            "timestamp" => @t0,
+            "harness" => "claude-code"
+          })
       )
+
+      File.write!(transcript, claude_interrupt(@t0 + 11_386))
+
+      stream = :"stream_#{System.unique_integer([:positive])}"
+
+      start_supervised!(
+        {EventStream,
+         name: stream, events_file: events, poll_interval_ms: 3_600_000, clock: fn -> now end}
+      )
+
+      assert %{"s" => %{phase: unquote(phase)}} = EventStream.session_activity(stream)
+
+      test_pid = self()
+
+      emit = fn session, harness, {record, at} ->
+        send(test_pid, {:emitted, session, harness, record, at})
+
+        File.write!(
+          events,
+          line(%{
+            "id" => "#{session}-interrupted-#{record}",
+            "type" => "interrupted",
+            "sessionId" => session,
+            "timestamp" => at,
+            "harness" => harness
+          }),
+          [:append]
+        )
+      end
+
+      state = %{
+        stream: stream,
+        path: fn "s" -> transcript end,
+        emit: emit,
+        clock: fn -> now end,
+        interval_ms: 3_600_000,
+        quiet_ms: 3_000,
+        seen: %{}
+      }
+
+      state = InterruptWatcher.scan(state)
+      assert_received {:emitted, "s", "claude-code", "a6bd7329", at} when at == @t0 + 11_386
+
+      # The stream has not folded the line yet; an unchanged transcript is not reread.
+      InterruptWatcher.scan(state)
+      refute_received {:emitted, _, _, _, _}
+
+      # Reading the stream folds the interrupt.
+      _ = EventStream.sent_events(stream)
+      assert %{"s" => %{phase: "waiting"}} = EventStream.session_activity(stream)
+      assert EventStream.open_turns(stream) == %{}
     end
-
-    state = %{
-      stream: stream,
-      path: fn "s" -> transcript end,
-      emit: emit,
-      clock: fn -> now end,
-      interval_ms: 3_600_000,
-      quiet_ms: 3_000,
-      seen: %{}
-    }
-
-    state = InterruptWatcher.scan(state)
-    assert_received {:emitted, "s", "claude-code", "a6bd7329", at} when at == @t0 + 11_386
-
-    # The stream has not folded the line yet; an unchanged transcript is not reread.
-    InterruptWatcher.scan(state)
-    refute_received {:emitted, _, _, _, _}
-
-    # Reading the stream folds the interrupt.
-    _ = EventStream.sent_events(stream)
-    assert %{"s" => %{phase: "waiting"}} = EventStream.session_activity(stream)
-    assert EventStream.open_turns(stream) == %{}
   end
 end

@@ -744,4 +744,184 @@ defmodule Shuttle.ThreadsDeliveryTest do
 
     assert Shuttle.Test.InboxPublications.pending() == []
   end
+
+  describe "a worker stopped at a prompt" do
+    @describetag first_boot: true
+
+    setup %{data: data} do
+      File.mkdir_p!(Path.join(data, "mailboxes"))
+      hour_ago = DateTime.utc_now() |> DateTime.add(-1, :hour) |> DateTime.to_iso8601()
+      File.write!(Path.join(data, "mailboxes/threads.json"), Jason.encode!(%{baseline: hour_ago}))
+      events = Path.join(data, "events.jsonl")
+      File.write!(events, "")
+      Env.put_env("SHUTTLE_HUMAN", "Sam")
+      Shuttle.Test.EventFiles.scope!(events, poll_interval_ms: 20)
+      {:ok, events: events}
+    end
+
+    test "wakes its orchestrator once, naming the call, and not after the answer", %{
+      store: store,
+      data: data,
+      events: events
+    } do
+      status(store, "open", "active")
+      runs(store, "hub/child", "child-session")
+      call = %{tool: "Bash", toolInput: %{command: "cd ~/notes &&\n cat .felt/a.md"}}
+      hook(events, "child-session", "pre_tool_use", 130, call)
+      hook(events, "child-session", "notification", 120, %{notificationKind: "permission_prompt"})
+      await_phase("child-session", "attention")
+      deliver(store)
+      assert pending(data) == []
+
+      # Past the two minutes in which Claude Code answers some prompts itself.
+      hook(events, "late", "pre_tool_use", 400, call)
+      hook(events, "late", "notification", 300, %{notificationKind: "permission_prompt"})
+      # A peer's message queued behind the prompt leaves it up.
+      hook(events, "late", "user_prompt_submit", 200, %{machine: true})
+      runs(store, "hub/child", "late")
+      await_phase("late", "attention")
+      for _ <- 1..2, do: deliver(store)
+
+      assert [%{"request" => %{"text" => text}, "wishes" => %{"turn" => "ask"}}] = pending(data)
+      assert text =~ "thread hub/child stopped: The worker stopped at a prompt"
+      assert text =~ "Its last call: Bash: cd ~/notes && cat .felt/a.md."
+      assert text =~ "`shuttle attach hub/child`"
+      # An orchestrated thread's stop is not the human's.
+      assert posts() == []
+
+      signal = signal(pending(data))
+      assert Threads.signal_current(signal, felt_stores: [store]) == {:ok, true}
+      hook(events, "late", "post_tool_use", 0, %{tool: "Bash"})
+      await_phase("late", "working")
+      assert Threads.signal_current(signal, felt_stores: [store]) == {:ok, false}
+    end
+
+    test "at the top level is posted to the human once per prompt", %{
+      store: store,
+      data: data,
+      events: events
+    } do
+      runs(store, "hub", "hub-session")
+      question = %{questions: [%{question: "Which kernel?"}]}
+
+      hook(events, "hub-session", "pre_tool_use", 400, %{
+        tool: "AskUserQuestion",
+        toolInput: question
+      })
+
+      hook(events, "hub-session", "notification", 300, %{notificationKind: "permission_prompt"})
+      await_phase("hub-session", "attention")
+      for _ <- 1..2, do: deliver(store)
+
+      assert [%{"text" => text, "to" => %{"label" => "Sam"}, "wake" => true}] = posts()
+      assert text =~ "The worker stopped at a prompt"
+      assert text =~ "Its last call: AskUserQuestion: Which kernel?"
+      assert pending(data) == []
+
+      # It says so once; the card carries the stop while it lasts, and an
+      # earlier post keeps waiting.
+      waiting = fn ->
+        Shuttle.BoardFamily.waiting(Map.values(Shuttle.EventStream.board_records()))
+      end
+
+      assert waiting.() == %{}
+      uid = hd(posts())["fiber"]
+      earlier = System.system_time(:millisecond) - 1_000
+
+      line = %{
+        id: "earlier",
+        type: "board",
+        timestamp: earlier,
+        kind: "post",
+        fiber: uid,
+        to: %{label: "Sam"},
+        text: "Look at this figure."
+      }
+
+      File.write!(events, Jason.encode!(line) <> "\n", [:append])
+      assert waiting.() == %{uid => %{"id" => "earlier", "at" => earlier}}
+    end
+
+    test "under an orchestrator that is not active is posted to the human", %{
+      store: store,
+      events: events
+    } do
+      for id <- ["hub", "hub/child"], do: runs(store, id, Path.basename(id) <> "-session")
+      hook(events, "child-session", "pre_tool_use", 400, %{tool: "Read", toolInput: %{}})
+      hook(events, "child-session", "notification", 300, %{notificationKind: "permission_prompt"})
+      await_phase("child-session", "attention")
+      deliver(store)
+      assert [%{"text" => text}] = posts()
+      assert text =~ "shuttle attach hub/child"
+    end
+
+    test "is nothing to report when the turn had ended", %{
+      store: store,
+      data: data,
+      events: events
+    } do
+      runs(store, "hub", "held")
+      hook(events, "held", "pre_tool_use", 500, %{tool: "Bash", toolInput: %{command: "ls"}})
+      hook(events, "held", "stop", 400, %{})
+      hook(events, "held", "notification", 300, %{notificationKind: "permission_prompt"})
+      await_phase("held", "attention")
+      deliver(store)
+      assert posts() == []
+      assert pending(data) == []
+    end
+
+    defp deliver(store) do
+      assert {:ok, %{fibers: entries}} = FiberDocuments.list(felt_stores: [store])
+      Threads.deliver_results(entries, "test-host")
+    end
+
+    defp posts,
+      do: for({_, %{"kind" => "post"} = post} <- Shuttle.EventStream.board_records(), do: post)
+
+    defp signal([%{"request" => request}]),
+      do: %{
+        "signal" => request["thread_signal"],
+        "message_id" => request["message_id"],
+        "text" => request["text"]
+      }
+
+    defp await_phase(session, phase),
+      do: await(fn -> Shuttle.Poller.session_activity()[session][:phase] == phase end)
+
+    defp hook(events, session, type, seconds_ago, attrs) do
+      line =
+        Map.merge(attrs, %{
+          id: "#{session}-#{System.unique_integer([:positive])}",
+          type: type,
+          sessionId: session,
+          timestamp: System.system_time(:millisecond) - seconds_ago * 1_000,
+          harness: "claude-code"
+        })
+
+      File.write!(events, Jason.encode!(line) <> "\n", [:append])
+    end
+
+    defp status(store, from, to) do
+      path = Path.join(store, ".felt/hub/hub.md")
+      text = File.read!(path)
+      assert text =~ "status: #{from}\n"
+      File.write!(path, String.replace(text, "status: #{from}\n", "status: #{to}\n"))
+    end
+
+    # The fiber's worker runs `session`, as a launch records it.
+    defp runs(store, id, session) do
+      path = Path.join([store, ".felt", id, Path.basename(id) <> ".md"])
+
+      text =
+        path
+        |> File.read!()
+        |> String.replace(~r/    runtime:\n        session_uuid: \S+\n/, "")
+        |> String.replace(
+          ~r/^shuttle:\n/m,
+          "shuttle:\n    runtime:\n        session_uuid: #{session}\n"
+        )
+
+      File.write!(path, text)
+    end
+  end
 end

@@ -7,7 +7,8 @@ defmodule Shuttle.WaitingTracker do
   children, a pending human request, its last activity time, and its harness.
   `phases/2` derives attention, working, or waiting, with the instant the
   session entered that phase: the time of the event that changed it, which
-  events inside the phase leave alone. An `interrupted` line,
+  events inside the phase leave alone, and, in attention, the turn's latest
+  tool call, which is what its prompt is about. An `interrupted` line,
   which the daemon writes from a transcript, closes the turn. Outstanding background
   work or children keep a session working for as long as the tracker holds it,
   since each harness reports their completion with a new event.
@@ -31,6 +32,7 @@ defmodule Shuttle.WaitingTracker do
               bg: 0,
               kids: 0,
               pending: false,
+              call: nil,
               at: 0,
               since: nil,
               harness: nil,
@@ -44,20 +46,27 @@ defmodule Shuttle.WaitingTracker do
 
   @doc """
   Derives each session's last event time, phase, and the instant it entered
-  that phase, at `now`.
+  that phase, at `now`. A session whose turn stopped for attention at a tool
+  call also carries that `call`, on one line: the tool and its command, path or
+  question.
   """
   @spec phases(sessions(), integer()) ::
           %{
             optional(String.t()) => %{
-              last_event_at: integer(),
-              phase: String.t(),
-              since: integer()
+              required(:last_event_at) => integer(),
+              required(:phase) => String.t(),
+              required(:since) => integer(),
+              optional(:call) => String.t()
             }
           }
   def phases(sessions, _now) do
     sessions
     |> Map.new(fn {id, session} ->
-      {id, %{last_event_at: session.at, phase: phase(session), since: session.since}}
+      activity = %{last_event_at: session.at, phase: phase(session), since: session.since}
+
+      if activity.phase == "attention" and session.call,
+        do: {id, Map.put(activity, :call, session.call)},
+        else: {id, activity}
     end)
     |> Map.reject(fn {_id, activity} -> is_nil(activity.phase) end)
   end
@@ -194,6 +203,7 @@ defmodule Shuttle.WaitingTracker do
       bg: 0,
       kids: 0,
       pending: false,
+      call: nil,
       child_events: %{}
     )
   end
@@ -206,6 +216,7 @@ defmodule Shuttle.WaitingTracker do
       bg: 0,
       kids: 0,
       pending: false,
+      call: nil,
       child_events: %{}
     )
   end
@@ -217,9 +228,13 @@ defmodule Shuttle.WaitingTracker do
   # landed. An interrupt older than the session's last activity is stale.
   defp do_transition(session, "interrupted", event, now) do
     if event_at(event, now) >= session.at,
-      do: touch(session, event, now, turn: :closed, bg: 0, kids: 0, pending: false),
+      do: touch(session, event, now, turn: :closed, bg: 0, kids: 0, pending: false, call: nil),
       else: :ignore
   end
+
+  # A message queued behind a prompt fires this hook with the prompt still up.
+  defp do_transition(%{pending: true}, "user_prompt_submit", %{"machine" => true}, _now),
+    do: :ignore
 
   defp do_transition(session, "user_prompt_submit", event, now) do
     touch(session, event, now, turn: :open, bg: 0, pending: false)
@@ -229,7 +244,8 @@ defmodule Shuttle.WaitingTracker do
     touch(session, event, now,
       turn: :closed,
       bg: background_tasks(event),
-      pending: false
+      pending: false,
+      call: nil
     )
   end
 
@@ -241,6 +257,11 @@ defmodule Shuttle.WaitingTracker do
        ) do
     touch(session, event, now, [])
   end
+
+  # Notices that ask nothing of anyone.
+  defp do_transition(_session, "notification", %{"notificationKind" => kind}, _now)
+       when kind in ["push_notification", "auth_success"],
+       do: :ignore
 
   defp do_transition(session, "notification", event, now) do
     pending =
@@ -255,7 +276,8 @@ defmodule Shuttle.WaitingTracker do
 
     touch(session, event, now,
       turn: if(keep_closed, do: :closed, else: :open),
-      pending: if(keep_closed, do: session.pending, else: false)
+      pending: if(keep_closed, do: session.pending, else: false),
+      call: if(type == "pre_tool_use", do: call(event), else: session.call)
     )
   end
 
@@ -275,6 +297,30 @@ defmodule Shuttle.WaitingTracker do
   end
 
   defp do_transition(_session, _type, _event, _now), do: :ignore
+
+  @max_call 200
+
+  defp call(%{"tool" => tool} = event) when is_binary(tool) do
+    detail =
+      case event["toolInput"] do
+        %{"command" => text} -> text
+        %{"file_path" => text} -> text
+        %{"path" => text} -> text
+        %{"url" => text} -> text
+        %{"questions" => [%{"question" => text} | _]} -> text
+        _ -> nil
+      end
+
+    if is_binary(detail) and String.trim(detail) != "" do
+      line = detail |> String.replace(~r/\s+/, " ") |> String.trim()
+      short = String.slice(line, 0, @max_call)
+      "#{tool}: #{short}#{if short != line, do: "…"}"
+    else
+      tool
+    end
+  end
+
+  defp call(_event), do: nil
 
   defp touch(session, event, now, changes) do
     at = max(session.at, event_at(event, now))

@@ -173,20 +173,21 @@ defmodule Shuttle.EventStream do
     do: call(server, :board_records)
 
   @doc """
-  The published phase map: `session => %{last_event_at: ms, phase: phase, since: ms}` over every
+  The published phase map (`Shuttle.WaitingTracker.phases/2`) over every
   tracked harness session UUID. An ETS read, never a call, so it answers at once
   even while the stream is mid-reseed. A stream that is not running is `%{}`.
   """
   @spec session_activity(atom()) ::
           %{
             optional(String.t()) => %{
-              last_event_at: integer(),
-              phase: String.t(),
-              since: integer()
+              required(:last_event_at) => integer(),
+              required(:phase) => String.t(),
+              required(:since) => integer(),
+              optional(:call) => String.t()
             }
           }
   def session_activity(server \\ __MODULE__) when is_atom(server) do
-    case :ets.lookup(server, :activity) do
+    case :ets.lookup(Shuttle.Env.server(server), :activity) do
       [{:activity, phases}] -> phases
       [] -> %{}
     end
@@ -204,7 +205,8 @@ defmodule Shuttle.EventStream do
   end
 
   @doc """
-  The sessions whose turn is open, as `session => %{at: ms, harness: name}`.
+  The sessions whose turn is open or stopped for attention, which an interrupt
+  can end, as `session => %{at: ms, harness: name}`.
   An ETS read like `session_activity/1`; a stream that is not running is `%{}`.
   """
   @spec open_turns(atom()) :: %{
@@ -221,7 +223,7 @@ defmodule Shuttle.EventStream do
 
   @doc "Receiver succession projection, read without entering the stream mailbox."
   def session_bindings(server \\ __MODULE__) do
-    case :ets.lookup(server, :binding) do
+    case :ets.lookup(Shuttle.Env.server(server), :binding) do
       [{:binding, binding}] -> binding
       [] -> SessionBinding.new()
     end
@@ -514,7 +516,8 @@ defmodule Shuttle.EventStream do
     phases = WaitingTracker.phases(waiting, clock.())
 
     turns =
-      for {id, %{turn: :open} = session} <- waiting,
+      for {id, session} <- waiting,
+          session.turn == :open or session.pending,
           into: %{},
           do: {id, %{at: session.at, harness: session.harness}}
 

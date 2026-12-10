@@ -66,6 +66,7 @@ Every thread result reaches that thread's own orchestrator as context for its ne
 A close or ask also wakes, but only the session that asked for the thread (`shuttle thread` records it): the orchestrator when its own worker asked, starting a session for it when it has none and is armed (`active`) and not at rest; a session outside the orchestrator gets a waking notice of its own, sent once to that session.
 A thread result waits on its host through an unresolved parent, an unreachable owner and daemon restarts; a remote handoff finalizes only when the owner confirms a durable enqueue.
 A thread nobody asked for, such as one the human started from the board or took with `--take`, wakes no one.
+A thread whose worker has sat at a permission or question prompt for 150 seconds wakes its orchestrator whoever asked for it: look with `shuttle attach <thread>` first, since an approved call still running looks the same, then answer there or start the thread over with `shuttle message <thread> --fresh "…"`. With no active orchestrator, as at the top level, the stop is posted to the human instead.
 An asking orchestrator whose session is at rest, large and cold is not woken either: a fresh session takes the result. A closed thread whose review goes unread for three hours under an idle orchestrator starts a fresh session for it, `close --quiet` included.
 The orchestrator decides whether to pass a result further up; results never wake a chain of ancestors.
 Use `shuttle close <thread> --quiet` for wrap-ups that need no wake.
