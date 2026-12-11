@@ -2,6 +2,7 @@ package transcriptindex
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"unicode"
@@ -110,16 +111,12 @@ func (i *Index) Search(ctx context.Context, query string, opts Options) ([]Hit, 
  FROM search JOIN messages m ON m.id=search.rowid JOIN files f ON f.id=m.file_id WHERE search MATCH ?`
 	args := []any{match}
 	if opts.Sessions != nil {
-		sql += " AND f.session IN (" + strings.TrimSuffix(strings.Repeat("?,", len(opts.Sessions)), ",") + ")"
-		for _, s := range opts.Sessions {
-			args = append(args, s)
-		}
+		sql += " AND " + SessionMatchSQL
+		args = append(args, SessionMatchArg(opts.Sessions))
 	}
 	if len(opts.ExcludeSessions) > 0 {
-		sql += " AND f.session NOT IN (" + strings.TrimSuffix(strings.Repeat("?,", len(opts.ExcludeSessions)), ",") + ")"
-		for _, s := range opts.ExcludeSessions {
-			args = append(args, s)
-		}
+		sql += " AND NOT " + SessionMatchSQL
+		args = append(args, SessionMatchArg(opts.ExcludeSessions))
 	}
 	if opts.Since != "" {
 		sql += " AND julianday(m.timestamp)>=julianday(?)"
@@ -163,4 +160,16 @@ func (i *Index) Search(ctx context.Context, query string, opts Options) ([]Hit, 
 		hits = append(hits, h)
 	}
 	return hits, rows.Err()
+}
+
+// SessionMatchSQL holds for a message m whose session id starts with one of the
+// ids in its argument, a SessionMatchArg. Search prints sessions by their first
+// eight characters, so a filter takes that form as well as a whole id.
+const SessionMatchSQL = `m.file_id IN (SELECT files.id FROM files, json_each(?) AS want
+ WHERE want.value!='' AND substr(files.session,1,length(want.value))=want.value)`
+
+// SessionMatchArg encodes session ids as SessionMatchSQL's argument.
+func SessionMatchArg(ids []string) string {
+	data, _ := json.Marshal(ids)
+	return string(data)
 }

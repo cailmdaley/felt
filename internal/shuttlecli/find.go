@@ -72,10 +72,10 @@ sessions alone (20 by default); --per-message lists individual messages.`,
 					tq.Limit = 20
 				}
 			}
+			if strings.TrimSpace(tq.Query) == "" && (onlyTranscripts || tq.Since != "") {
+				return fmt.Errorf("find needs words to search for; `shuttle sessions --since 4h [--host <host>]` lists recent sessions")
+			}
 			if onlyTranscripts {
-				if strings.TrimSpace(tq.Query) == "" {
-					return fmt.Errorf("--transcripts needs a query")
-				}
 				return a.printTranscriptSearch(cmd, tq)
 			}
 			if tq.Harness != "" && !harness.Known(tq.Harness) {
@@ -148,7 +148,7 @@ sessions alone (20 by default); --per-message lists individual messages.`,
 			}
 			scopeLine := transcriptsearch.FormatScopeLine(transcripts.Scope, a.eventNow())
 			if len(result.Transcripts) == 0 {
-				fmt.Fprintf(out, "No sessions matching %q (%s)\n", fq.Query, scopeLine)
+				writeNoSessions(out, fq.Query, scopeLine)
 				return nil
 			}
 			fmt.Fprintln(out, "── sessions ──")

@@ -422,6 +422,14 @@ def apply_push_to_shard(
     return summary, acc_files, acc_msgs, del_files
 
 
+# Holds for a message m whose session id starts with one of the ids in the JSON
+# array argument; search prints sessions by their first eight characters.
+SESSION_MATCH_SQL = (
+    "m.file_id IN (SELECT files.id FROM files, json_each(?) AS want "
+    "WHERE want.value!='' AND substr(files.session,1,length(want.value))=want.value)"
+)
+
+
 def query_shard_conn(
     conn: sqlite3.Connection,
     host: str,
@@ -445,14 +453,12 @@ def query_shard_conn(
     args: list[Any] = [match]
     sessions = req.get("sessions") or []
     if sessions:
-        placeholders = ",".join("?" for _ in sessions)
-        sql += f" AND f.session IN ({placeholders})"
-        args.extend(sessions)
+        sql += f" AND {SESSION_MATCH_SQL}"
+        args.append(json.dumps(sessions))
     exclude = req.get("exclude_sessions") or []
     if exclude:
-        placeholders = ",".join("?" for _ in exclude)
-        sql += f" AND f.session NOT IN ({placeholders})"
-        args.extend(exclude)
+        sql += f" AND NOT {SESSION_MATCH_SQL}"
+        args.append(json.dumps(exclude))
     since = req.get("since") or ""
     if since:
         sql += " AND julianday(m.timestamp)>=julianday(?)"

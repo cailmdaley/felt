@@ -739,16 +739,12 @@ func queryShard(ctx context.Context, db *sql.DB, host, match string, req SearchR
  FROM search JOIN messages m ON m.id=search.rowid JOIN files f ON f.id=m.file_id WHERE search MATCH ?`
 	args := []any{match}
 	if len(req.Sessions) > 0 {
-		query += " AND f.session IN (" + strings.TrimSuffix(strings.Repeat("?,", len(req.Sessions)), ",") + ")"
-		for _, sess := range req.Sessions {
-			args = append(args, sess)
-		}
+		query += " AND " + transcriptindex.SessionMatchSQL
+		args = append(args, transcriptindex.SessionMatchArg(req.Sessions))
 	}
 	if len(req.ExcludeSessions) > 0 {
-		query += " AND f.session NOT IN (" + strings.TrimSuffix(strings.Repeat("?,", len(req.ExcludeSessions)), ",") + ")"
-		for _, sess := range req.ExcludeSessions {
-			args = append(args, sess)
-		}
+		query += " AND NOT " + transcriptindex.SessionMatchSQL
+		args = append(args, transcriptindex.SessionMatchArg(req.ExcludeSessions))
 	}
 	if req.Since != "" {
 		query += " AND julianday(m.timestamp)>=julianday(?)"

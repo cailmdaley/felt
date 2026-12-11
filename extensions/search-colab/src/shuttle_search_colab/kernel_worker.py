@@ -13,7 +13,7 @@ per-invocation nonce markers supplied in the request payload.
 
 from __future__ import annotations
 
-WORKER_VERSION = "5"
+WORKER_VERSION = "6"
 RESULT_BEGIN_PREFIX = "__SHUTTLE_COLAB_JSON_BEGIN_"
 RESULT_END_PREFIX = "__SHUTTLE_COLAB_JSON_END_"
 
@@ -27,7 +27,7 @@ import time
 import urllib.parse
 import urllib.request
 
-_SHUTTLE_COLAB_WORKER_VERSION = "5"
+_SHUTTLE_COLAB_WORKER_VERSION = "6"
 _SHUTTLE_SHARDS_ROOT = "/content/shuttle_shards"
 
 # Persistent kernel-memory caches across colab exec calls:
@@ -220,14 +220,19 @@ def _shuttle_query_shard(conn, host, match, req, limit):
         "WHERE search MATCH ?"
     )
     args = [match]
+    # Session ids match by prefix: search prints their first eight characters.
+    session_match = (
+        "m.file_id IN (SELECT files.id FROM files, json_each(?) AS want "
+        "WHERE want.value!='' AND substr(files.session,1,length(want.value))=want.value)"
+    )
     sessions = req.get("sessions") or []
     if sessions:
-        sql += " AND f.session IN (" + ",".join("?" for _ in sessions) + ")"
-        args.extend(sessions)
+        sql += " AND " + session_match
+        args.append(json.dumps(sessions))
     exclude = req.get("exclude_sessions") or []
     if exclude:
-        sql += " AND f.session NOT IN (" + ",".join("?" for _ in exclude) + ")"
-        args.extend(exclude)
+        sql += " AND NOT " + session_match
+        args.append(json.dumps(exclude))
     since = req.get("since") or ""
     if since:
         sql += " AND julianday(m.timestamp)>=julianday(?)"

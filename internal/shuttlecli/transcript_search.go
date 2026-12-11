@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -253,12 +254,24 @@ func (a *app) printTranscriptSearch(cmd *cobra.Command, q transcriptQuery) error
 	for _, problem := range result.Errors {
 		fmt.Fprintln(a.env.Stderr, "warning:", problem)
 	}
-	fmt.Fprintln(a.env.Stdout, transcriptsearch.FormatScopeLine(result.Scope, a.eventNow()))
-	if len(result.Hits) > 0 {
-		fmt.Fprintln(a.env.Stdout)
-		writeTranscriptHits(a.env.Stdout, result.Hits, result.Scope)
+	scopeLine := transcriptsearch.FormatScopeLine(result.Scope, a.eventNow())
+	if len(result.Hits) == 0 {
+		writeNoSessions(a.env.Stdout, q.Query, scopeLine)
+		return nil
 	}
+	fmt.Fprintf(a.env.Stdout, "%s\n\n", scopeLine)
+	writeTranscriptHits(a.env.Stdout, result.Hits, result.Scope)
 	return nil
+}
+
+// writeNoSessions says that no session matched, the likely reason when the
+// query has several words, and what was searched.
+func writeNoSessions(w io.Writer, query, scopeLine string) {
+	hint := ""
+	if len(strings.Fields(query)) > 1 {
+		hint = ": one message must hold every word, so try fewer, or OR between alternatives"
+	}
+	fmt.Fprintf(w, "No sessions matching %q%s (%s)\n", query, hint, scopeLine)
 }
 
 // addTranscriptFilterFlags binds the session filters shared by `shuttle
@@ -266,8 +279,8 @@ func (a *app) printTranscriptSearch(cmd *cobra.Command, q transcriptQuery) error
 func addTranscriptFilterFlags(cmd *cobra.Command, q *transcriptQuery, prefix string) {
 	f := cmd.Flags()
 	f.StringArrayVar(&q.Hosts, "host", nil, prefix+"restrict to host ID (repeatable)")
-	f.StringArrayVar(&q.Sessions, "session", nil, prefix+"restrict to session ID (repeatable)")
-	f.StringArrayVar(&q.ExcludeSessions, "exclude-session", nil, prefix+"exclude session ID even with --include-self (repeatable)")
+	f.StringArrayVar(&q.Sessions, "session", nil, prefix+"restrict to a session: its ID, a prefix of it, or an address search printed (repeatable)")
+	f.StringArrayVar(&q.ExcludeSessions, "exclude-session", nil, prefix+"exclude a session, named as for --session, even with --include-self (repeatable)")
 	f.BoolVar(&q.IncludeSelf, "include-self", false, prefix+"disable automatic exclusion of the calling harness session")
 	f.StringVar(&q.Fiber, "fiber", "", prefix+"restrict to sessions linked to this fiber")
 	f.StringVar(&q.Since, "since", "", prefix+"restrict by age (30d, 12h, YYYY-MM-DD or RFC3339)")
@@ -291,6 +304,12 @@ func (a *app) searchTranscripts(ctx context.Context, q transcriptQuery) (transcr
 	}
 	sinceValue, err := parseTranscriptSince(q.Since, a.eventNow())
 	if err != nil {
+		return none, err
+	}
+	if q.Sessions, err = sessionFilterIDs("session", q.Sessions); err != nil {
+		return none, err
+	}
+	if q.ExcludeSessions, err = sessionFilterIDs("exclude-session", q.ExcludeSessions); err != nil {
 		return none, err
 	}
 	cfg, err := transcriptsearch.LoadConfig(a.env)
@@ -529,12 +548,8 @@ func (a *app) resolveSelectedSessions(q transcriptQuery, ledger *sessionLedgerRe
 			if resolveErr != nil {
 				errs = append(errs, "fiber filter unavailable: "+resolveErr.Error())
 			} else {
-				requested := map[string]bool{}
-				for _, session := range q.Sessions {
-					requested[session] = true
-				}
 				for _, row := range rows {
-					if len(q.Sessions) > 0 && !requested[row.Session] && !requested[row.ThreadID] {
+					if len(q.Sessions) > 0 && !hasAnyPrefix(row.Session, q.Sessions) && !hasAnyPrefix(row.ThreadID, q.Sessions) {
 						continue
 					}
 					selected = append(selected, row.Session)
@@ -550,6 +565,27 @@ func (a *app) resolveSelectedSessions(q transcriptQuery, ledger *sessionLedgerRe
 		return q.Sessions, nil
 	}
 	return nil, nil
+}
+
+// sessionFilterIDs reads --session values: an id or prefix as given, an address
+// (<session>[/<agent>][@<host>][:<line>]) as its session.
+func sessionFilterIDs(flag string, values []string) ([]string, error) {
+	var ids []string
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			return nil, fmt.Errorf("--%s needs a session ID", flag)
+		}
+		if addr, ok := parseTranscriptAddress(value); ok {
+			value = addr.Session
+		}
+		ids = append(ids, value)
+	}
+	return ids, nil
+}
+
+func hasAnyPrefix(s string, prefixes []string) bool {
+	return slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(s, p) })
 }
 
 func hostListContains(hosts []string, want string) bool {

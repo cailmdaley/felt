@@ -214,6 +214,16 @@ func TestShardStoreMultiHostPushSearchPruneShowAndIdempotency(t *testing.T) {
 		t.Fatalf("host filter failed: %+v err=%v", resp.Hits, err)
 	}
 
+	// Session filters match by prefix, the form search prints.
+	resp, err = store.Search(ctx, SearchRequest{Query: "covariance", Sessions: []string{"cccccccc"}, Limit: 10})
+	if err != nil || len(resp.Hits) != 1 || resp.Hits[0].Host != "cluster-a" {
+		t.Fatalf("session prefix filter: %+v err=%v", resp.Hits, err)
+	}
+	resp, err = store.Search(ctx, SearchRequest{Query: "covariance", ExcludeSessions: []string{"cccccccc"}, Limit: 10})
+	if err != nil || len(resp.Hits) != 2 {
+		t.Fatalf("session prefix exclusion: %+v err=%v", resp.Hits, err)
+	}
+
 	// Shard pruning by --since: remove the 2026-10 shard file from disk; a
 	// December-only query must prune it via manifest without touching disk.
 	oldShard := filepath.Join(store.Dir(), "shards", "workstation", "2026-10.sqlite")

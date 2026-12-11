@@ -280,6 +280,15 @@ def test_protocol_v1_push_scope_search_show_roundtrip(tmp_path: Path):
     assert "colab warm" in res2["scope"]["note"]
     assert "0 fetched" in res2["scope"]["note"]
 
+    # Session filters match by prefix, the form search prints.
+    for field, host in (("sessions", "workstation-a"), ("exclude_sessions", "cluster-b")):
+        filtered = handle_search(
+            {"protocol": 1, "query": "jackknife covariance", field: ["aaaa1111"], "limit": 10, "config": opts},
+            drive_factory=drive_factory,
+            runtime_factory=runtime_factory,
+        )
+        assert [h["host"] for h in filtered["hits"]] == [host]
+
     # 5. Show resolves a session by prefix across the warm Colab runtime.
     shown = handle_show(
         {"protocol": 1, "host": "workstation-a", "session": "aaaa1111", "config": opts},

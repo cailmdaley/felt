@@ -94,6 +94,29 @@ func TestFindTakesTranscriptSearchSessionFilters(t *testing.T) {
 	}
 }
 
+// Search prints a session as its first eight characters, so its filters take
+// that form, and the whole address, as well as the full ID.
+func TestFindSessionFiltersTakeWhatSearchPrints(t *testing.T) {
+	run := findFixture(t)
+
+	for _, id := range []string{"11111111", "11111111:1", "11111111/b75db097@cluster-a:1"} {
+		out, err := run("find", "fish recipe", "--transcripts", "--session", id)
+		if err != nil || !strings.Contains(out, "shuttle show 11111111:1") {
+			t.Errorf("--session %s: %v\n%s", id, err, out)
+		}
+		out, err = run("find", "fish recipe", "--transcripts", "--exclude-session", id)
+		if err != nil || !strings.Contains(out, "No sessions matching") {
+			t.Errorf("--exclude-session %s: %v\n%s", id, err, out)
+		}
+	}
+	if out, err := run("find", "fish recipe", "--transcripts", "--session", ""); err == nil {
+		t.Errorf("an empty --session searched everything:\n%s", out)
+	}
+	if _, err := run("find", "", "--since", "3h"); err == nil || !strings.Contains(err.Error(), "shuttle sessions --since") {
+		t.Errorf("find with --since and no words: %v", err)
+	}
+}
+
 func TestFindKeepsOneHalfWhenTheOtherFails(t *testing.T) {
 	run := findFixture(t)
 
