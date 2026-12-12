@@ -104,6 +104,10 @@
 .kbn-family-top > .thread-row-slug { font-weight: 600; color: var(--kbn-ink); }
 .kbn-family-line:hover { background: color-mix(in srgb, var(--kbn-ink) 5%, transparent); }
 :is(.kbn-family-line, .kbn-family-top) > .kbn-ch-clear { flex: none; align-self: center; margin-left: 6px; }
+/* A Desk row keeps inside its card: the doing has only the room the slug leaves, and a slug longer than the row is cut
+   with an ellipsis; the age stands at the edge. */
+:is(.kbn-family-line, .kbn-family-top) > .thread-row-slug { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:is(.kbn-family-line, .kbn-family-top) > .thread-row-doing { flex: 1 1 0; }
 /* A row's acts, where the host gives them, stand in for its age (a quiet head's word) while the pointer is over the
    row or a key has it, the verb its state wants nearest the edge and a post's ✓ standing apart beyond it. On a
    screen nothing hovers, the age stays. */

@@ -4,7 +4,7 @@ import react from '@vitejs/plugin-react'
 import { changeAliases } from './change-build.js'
 import { mapCodeVersion } from './map-version.js'
 import { brotliCompressSync, constants, gzipSync } from 'node:zlib'
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { keepQueriesUncached } from './src/runtime/uncachedQueries.js'
 
@@ -13,8 +13,9 @@ import { keepQueriesUncached } from './src/runtime/uncachedQueries.js'
  *
  * `index.html` → `src/main.ts`: the kanban board and Stash/Capture, with
  * phone audio owned by the board (vanilla TS DOM with React form islands).
- * `pages.html` → `src/pages/main.ts`: the light pages (`/thread`), each one
- * address, which the daemon serves from this one document.
+ * `pages.html` → `src/pages/main.ts`: the light pages (`/desk`, `/thread`,
+ * `/channels`, `/map`), each one address, which the daemon serves from this
+ * one document. The two are built apart ({@link uiConfig}).
  * The vellum/parchment look is hand-rolled CSS.
  *
  * The board fetches the daemon with a *relative* base (`/api/v1/...`):
@@ -34,7 +35,8 @@ const apiTarget = process.env.VITE_SHUTTLE_API ?? 'http://localhost:4000'
  * Write `.gz` and `.br` beside every compressible bundle file (under `subdir`
  * of the output, when given). The daemon's Plug.Static serves them to clients
  * that accept the encoding, so the board crosses the tailnet at about a
- * quarter of its size, with no compression work per request.
+ * quarter of its size, with no compression work per request. A hashed asset
+ * compressed already, by an earlier build into the same `dist/`, is left as is.
  */
 export function precompress(subdir = ''): Plugin {
   const compressible = /\.(js|css|svg|json|ttf|otf|webmanifest)$/
@@ -49,10 +51,58 @@ export function precompress(subdir = ''): Plugin {
       for (const path of walk(join(outDir, subdir))) {
         if (!compressible.test(path)) continue
         const source = readFileSync(path)
-        if (source.length < 1024) continue
+        if (source.length < 1024 || (path.includes('/assets/') && existsSync(`${path}.br`))) continue
         writeFileSync(`${path}.gz`, gzipSync(source, { level: 9 }))
         writeFileSync(`${path}.br`, brotliCompressSync(source, { params: { [constants.BROTLI_PARAM_QUALITY]: 11 } }))
       }
+    },
+  }
+}
+
+/**
+ * Each page's code, asked for with `pages.html` itself. The pages entry draws
+ * a page from a chunk of its own (`src/pages/<Name>Page.ts`, served at
+ * `/<name>`), which the browser would ask for only once the entry had run: a
+ * round trip more before a page can draw. An inline script names, for the page
+ * at the document's path, every script and stylesheet its chunk needs that the
+ * entry does not, and asks for them at once, as the preloads the entry's
+ * `import()` then finds in place. It stands where `pages.html` marks it, ahead
+ * of every stylesheet, since a script after one waits for it to load.
+ */
+const PAGE_CODE = '<!-- page code -->'
+export function pagePreloads(): Plugin {
+  return {
+    name: 'page-preloads',
+    apply: 'build',
+    transformIndexHtml: {
+      order: 'post',
+      handler(html, { bundle, chunk, filename }) {
+        if (!bundle || !chunk || !filename.endsWith('pages.html')) return html
+        const files = (name: string, into = new Set<string>()): Set<string> => {
+          const each = bundle[name]
+          if (each?.type !== 'chunk' || into.has(name)) return into
+          into.add(name)
+          for (const css of each.viteMetadata?.importedCss ?? []) into.add(css)
+          for (const imported of each.imports) files(imported, into)
+          return into
+        }
+        const entry = files(chunk.fileName)
+        const pages: Record<string, string[]> = {}
+        for (const each of Object.values(bundle)) {
+          const name = each.type === 'chunk' && each.isDynamicEntry ? /\/src\/pages\/(\w+)Page\.ts$/.exec(each.facadeModuleId ?? '')?.[1] : undefined
+          if (name) pages[name.toLowerCase()] = [...files(each.fileName)].filter(file => !entry.has(file)).map(file => `./${file}`)
+        }
+        const ask = `(function (pages) {
+  (pages[location.pathname.split('/')[1]] || []).forEach(function (href) {
+    var link = document.createElement('link')
+    if (/\\.css$/.test(href)) { link.rel = 'preload'; link.as = 'style' } else link.rel = 'modulepreload'
+    link.crossOrigin = ''
+    link.href = href
+    document.head.appendChild(link)
+  })
+})(${JSON.stringify(pages)})`
+        return html.replace(PAGE_CODE, `<script>${ask}</script>`)
+      },
     },
   }
 }
@@ -73,21 +123,34 @@ function framedRuntime(): Plugin {
   }
 }
 
-export default defineConfig({
-  base: '',
-  test: { setupFiles: ['./test/setup.ts'] },
-  resolve: { alias: changeAliases },
-  define: { __MAP_CODE_VERSION__: JSON.stringify(mapCodeVersion()) },
-  plugins: [react(), framedRuntime(), precompress()],
-  server: {
-    port: 5174,
-    proxy: {
-      '/api': { target: apiTarget, changeOrigin: true },
+/**
+ * One of the two documents' builds, into the one `dist/`: the board
+ * (`index.html`) first, emptying it, then the pages (`pages.html`,
+ * vite.pages.config.ts). Built apart, each document's chunks are cut by its
+ * own pages alone, not around every module the other shares, so a page asks
+ * for a few files rather than a score.
+ */
+export function uiConfig(entry: 'index' | 'pages') {
+  return defineConfig({
+    base: '',
+    test: { setupFiles: ['./test/setup.ts'] },
+    resolve: { alias: changeAliases },
+    define: { __MAP_CODE_VERSION__: JSON.stringify(mapCodeVersion()) },
+    plugins: [react(), entry === 'index' ? framedRuntime() : pagePreloads(), precompress()],
+    server: {
+      port: 5174,
+      proxy: {
+        '/api': { target: apiTarget, changeOrigin: true },
+      },
     },
-  },
-  build: {
-    outDir: 'dist',
-    emptyOutDir: true,
-    rollupOptions: { input: { index: resolve(__dirname, 'index.html'), pages: resolve(__dirname, 'pages.html') } },
-  },
-})
+    build: {
+      outDir: 'dist',
+      emptyOutDir: entry === 'index',
+      copyPublicDir: entry === 'index',
+      // A chunk smaller than this joins one it is always loaded with: over one HTTP/1.1 connection pool, each file costs a round trip.
+      rollupOptions: { input: { [entry]: resolve(__dirname, `${entry}.html`) }, output: { experimentalMinChunkSize: 20_000 } },
+    },
+  })
+}
+
+export default uiConfig('index')

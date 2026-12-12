@@ -3,7 +3,6 @@ import { marked } from 'marked'
 import createDOMPurify, { type Config } from 'dompurify'
 import type { BoardFeed } from './boardFeed.js'
 import { mathDollars, typesetSanitized } from './mathDollars.js'
-import 'katex/dist/katex.min.css'
 import './math.css'
 
 // Configure marked for safe rendering with KaTeX math support.

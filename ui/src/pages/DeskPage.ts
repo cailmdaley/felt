@@ -15,7 +15,8 @@ import { go } from './go.js'
 import { PageActions, pageActsFor } from './pageActions.js'
 import { pageHref, parsePageRoute, type PageRoute } from './route.js'
 import { rowActs, type RowConsole } from './rowActs.js'
-import { PageVoice, ThreadPage } from './ThreadPage.js'
+import { PageVoice } from './pageVoice.js'
+import type { ThreadPage } from './ThreadPage.js'
 
 export interface DeskPageOptions {
   base: string
@@ -48,6 +49,18 @@ const RAIL_KEY = 'shuttle.desk.rail'
 const RAIL = { initial: 1 / 3, min: 0.15, max: 0.6 }
 /** How many threads read lately stay asleep beside the one shown, so a return to one is instant. */
 const KEPT = 2
+
+/**
+ * The thread page's code, which the Desk's first paint does without: read when
+ * a thread first opens beside it, or once the board has landed, so a click
+ * finds it ready.
+ */
+let ThreadPageClass: typeof ThreadPage | undefined
+let threadPageCode: Promise<void> | undefined
+const loadThreadPage = (): Promise<void> => threadPageCode ??= import('./ThreadPage.js').then(
+  module => { ThreadPageClass = module.ThreadPage },
+  (error: unknown) => { threadPageCode = undefined; throw error },
+)
 
 const owned = (card: KanbanCard): Fiber => ({ uid: card.uid ?? card.id, host: card.originId })
 const same = (a: Fiber | undefined, b: Fiber): boolean => a?.uid === b.uid && a.host === b.host
@@ -100,6 +113,8 @@ export class DeskPage {
   private held = false
   /** The thread open beside the Desk and the column the Desk narrows to; `placed` once its card's row was drawn. */
   private beside: { fiber: Fiber; page: ThreadPage; column?: string; placed?: boolean } | null = null
+  /** The thread last asked to open beside the Desk, shown once the thread page's code is read. */
+  private wanted: Fiber | undefined
   /** The threads read before it, newest first, asleep in the pane ({@link ThreadPage.sleep}); the oldest past {@link KEPT} is disposed. */
   private kept: { fiber: Fiber; page: ThreadPage }[] = []
   /** The voice every thread beside the Desk follows. */
@@ -176,6 +191,7 @@ export class DeskPage {
       return
     }
     this.deskEl.hidden = false
+    void loadThreadPage().catch(() => { /* A thread opened later asks again. */ })
     this.status.hidden = !this.feed.failure
     if (this.feed.failure) this.status.textContent = this.feed.failure
 
@@ -232,7 +248,16 @@ export class DeskPage {
 
   /** Shows `fiber`'s thread beside the Desk, its card selected. */
   private show(fiber: Fiber): void {
+    this.wanted = fiber
     if (same(this.beside?.fiber, fiber)) return
+    const ThreadPage = ThreadPageClass
+    if (!ThreadPage) {
+      void loadThreadPage().then(
+        () => { if (!this.disposed && same(this.wanted, fiber)) this.show(fiber) },
+        (error: unknown) => this.say(`Could not load the thread: ${error instanceof Error ? error.message : String(error)}`),
+      )
+      return
+    }
     if (!this.beside) this.deskScroll = this.captureScroll()
     const column = this.beside?.column
     this.keep()
@@ -277,6 +302,7 @@ export class DeskPage {
 
   /** The whole Desk again, scrolled where it was, the card last read selected. */
   private close(): void {
+    this.wanted = undefined
     const beside = this.beside
     if (!beside) return
     this.keep()

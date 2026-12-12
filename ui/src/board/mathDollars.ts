@@ -25,7 +25,7 @@ function matchInline(src: string): RegExpMatchArray | null {
 // A formula is a placeholder until after sanitizing, in every mode: the sanitizer
 // sees only a span holding the source, and KaTeX's styled output never passes
 // through it. KaTeX is most of the bundle's weight and few pages carry math, so
-// it loads on first need; renderMarkdown typesets placeholders once it is here,
+// it and its stylesheet load on first need; renderMarkdown typesets placeholders once it is here,
 // and the placeholders of a page drawn earlier are typeset when it arrives.
 let katex: typeof Katex | undefined
 let loading: Promise<void> | undefined
@@ -51,7 +51,7 @@ function typesetPlaceholders(root: ParentNode): void {
 
 /** Load KaTeX and typeset any formula drawn while it was loading. */
 export function loadMath(): Promise<void> {
-  loading ??= import('katex').then(module => {
+  loading ??= Promise.all([import('katex'), import('katex/dist/katex.min.css')]).then(([module]) => {
     katex = module.default
     if (typeof document !== 'undefined') typesetPlaceholders(document)
   }, (error: unknown) => {

@@ -10,7 +10,8 @@ import { mountPage } from './mount.js'
 import { openFiber } from './openFiber.js'
 import { reportPageFocus } from './pageFocus.js'
 import { fiberHref, pageHref, parsePageRoute, threadHref } from './route.js'
-import { AUTO_ADVANCE_IDLE_MS, PageVoice, ThreadPage } from './ThreadPage.js'
+import { AUTO_ADVANCE_IDLE_MS, ThreadPage } from './ThreadPage.js'
+import { PageVoice } from './pageVoice.js'
 import { LANDING_MS } from '../board/workspace/DocumentBridge.js'
 
 const dialogIn = (): HTMLElement | null => document.querySelector<HTMLElement>('.kbn-confirm')
@@ -1407,6 +1408,16 @@ describe('the desk page', () => {
     expect(uids).not.toContain('thread-archive')
     expect(uids).not.toContain('thread-discard')
     expect(requests.map(each => new URL(each.url, 'http://d').pathname).filter(path => /voice|attach|terminal/.test(path))).toStrictEqual([])
+  })
+
+  it('draws its first board from the live read the document asked for, reading the family records beside it', async () => {
+    const served = new Response(JSON.stringify(servedFeed(example.feed, now)), { status: 200, headers: { 'Content-Type': 'application/json', ETag: '"d1"' } })
+    ;(window as { shuttleLiveRead?: Promise<Response> }).shuttleLiveRead = Promise.resolve(served)
+    const { page } = await openDesk()
+    expect(page.el.querySelector(`[data-card-uid="${WORKSPACE_UID}"]`)).not.toBeNull()
+    expect(requests.map(each => new URL(each.url, 'http://d').pathname)).not.toContain('/api/v1/fibers/composite')
+    expect(requests.map(each => new URL(each.url, 'http://d').pathname)).toContain('/api/v1/board/family')
+    expect((window as { shuttleLiveRead?: unknown }).shuttleLiveRead).toBeUndefined()
   })
 
   /** The thread open beside the Desk, by the address and by what is drawn. */

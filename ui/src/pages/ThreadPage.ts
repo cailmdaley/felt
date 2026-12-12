@@ -16,7 +16,6 @@ import { workerOpener } from '../board/sessionHistory.js'
 import { slug } from '../board/threadOutline.js'
 import { basename, fileBytesUrl, renderMarkdown } from '../board/utils.js'
 import { ChannelStream, withdraws } from '../board/views/ChannelStream.js'
-import { Voice } from '../board/voice.js'
 import { cardNamed } from '../board/threads.js'
 import { createWorkerStarter } from '../board/workerStart.js'
 import { parseRoute } from '../board/workspace/boardRoute.js'
@@ -38,6 +37,8 @@ import '../board/workspace/dock.css'
 import { isMobileViewport } from '../board/mobile.js'
 import type { PageFeed } from './feed.js'
 import { consoleLabel, consoleRoute, openConsole } from './console.js'
+import type { PageVoice } from './pageVoice.js'
+import type { Voice } from '../board/voice.js'
 import { openFiber, openedFrom } from './openFiber.js'
 import { PageActions, pageActLabel, pageActsFor } from './pageActions.js'
 import { openFloating } from './floating.js'
@@ -52,18 +53,6 @@ export interface ThreadPageOptions {
   navigate(href: string): void
   /** The voice the page's dock follows, shared by every thread page the document shows. */
   voice: PageVoice
-}
-
-/** A document's one {@link Voice}, mounted when a thread's dock first asks for it: one poll and one stream however many threads the document shows. */
-export class PageVoice {
-  private voice: Voice | null = null
-  private readonly base: string
-  constructor(base: string) { this.base = base }
-  get(): Voice {
-    if (!this.voice) { this.voice = new Voice(this.base); this.voice.mount() }
-    return this.voice
-  }
-  dispose(): void { this.voice?.dispose() }
 }
 
 export type ThreadMode = 'posts' | 'files' | 'changes'

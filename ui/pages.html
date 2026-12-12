@@ -19,6 +19,18 @@
         if (dark) document.querySelector('meta[name="theme-color"]').content = theme === 'lamplight' ? '#0F0B0F' : '#0A1019'
       })()
     </script>
+    <!-- The board's live read (LIVE_FEED in src/board/archive.ts), asked for
+         with a visible document so it crosses the network while the bundle does;
+         the page feed's first read takes this answer (src/pages/feed.ts). The
+         marker after it becomes the script that asks for the page's own code
+         (pagePreloads, vite.config.ts). -->
+    <script>
+      if (!document.hidden && !/^\/map\b/.test(location.pathname)) {
+        window.shuttleLiveRead = fetch('/api/v1/fibers/composite?archived=false')
+        window.shuttleLiveRead.catch(function () {})
+      }
+    </script>
+    <!-- page code -->
     <!-- A page alone at its own address: it fills its pane or tab, on the board's paper. -->
     <style>
       html, body { margin: 0; height: 100%; background: var(--ws-paper); color: var(--ws-ink); }

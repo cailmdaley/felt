@@ -8,7 +8,8 @@ import { parseCompositeFeed } from '../board/KanbanComposite.js'
 import { servedFeed } from '../board/testFixtures.js'
 import { boardCards, ThreadIndex } from '../board/threads.js'
 import { PageFeed } from './feed.js'
-import { PageVoice, ThreadPage } from './ThreadPage.js'
+import { ThreadPage } from './ThreadPage.js'
+import { PageVoice } from './pageVoice.js'
 
 function makeCard(overrides: Partial<KanbanCard> = {}): KanbanCard {
   return {

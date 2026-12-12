@@ -37,9 +37,16 @@ frontmatter field. The editorial chain lives in the constitution body's
 
 Beside the board, the UI bundle holds **pages**: small views, each at an
 address of its own, meant to stand in a Rex pane beside a worker's chat or in
-a browser tab. They are a second Vite entry, `ui/pages.html` →
-`ui/src/pages/main.ts`, which the daemon serves at each page's one-segment
-path, so the bundle's relative asset base holds:
+a browser tab. They are a second Vite build, `ui/pages.html` →
+`ui/src/pages/main.ts` (`vite.pages.config.ts`), which the daemon serves at
+each page's one-segment path, so the bundle's relative asset base holds.
+Built apart from the board, the pages share no chunks with it. Each page's code is a
+chunk of its own (`src/pages/<Name>Page.ts`), and `pages.html` asks for it,
+and for the composite's live read, as the document arrives, before the
+entry has run: a cold open over a slow link pays one round trip for code and
+data together rather than three in a row (`pagePreloads` in `vite.config.ts`;
+`PageFeed` takes the early read). The Desk reads the thread page's code once
+its board has landed. The pages:
 
 - **`/thread?f=<uid>@<host>`** shows one constitution as the board's view of
   it (`FamilyPage`): its head, its last post, its live sub-threads and its

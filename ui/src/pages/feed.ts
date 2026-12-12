@@ -12,6 +12,18 @@ export const POLL_MS = 15_000
 /** How often a visible page reads sent files again so new `show` items arrive promptly. */
 export const SENDS_POLL_MS = 10_000
 
+/**
+ * The live read `pages.html` asks for as the document arrives, before any of
+ * the bundle has run; the first read of that address takes it in place of its own.
+ */
+const takeEarlyRead = (url: string): Promise<Response> | undefined => {
+  const holder = window as { shuttleLiveRead?: Promise<Response> }
+  const early = holder.shuttleLiveRead
+  if (url !== LIVE_FEED) return undefined
+  delete holder.shuttleLiveRead
+  return early
+}
+
 /** A tempered or discarded fiber, which a page lists nowhere. */
 const archived = (card: KanbanCard): boolean => card.column === 'tempered' || card.column === 'composted'
 
@@ -85,6 +97,7 @@ export class PageFeed {
     document.addEventListener('visibilitychange', this.onVisibility)
     this.wake()
     if (this.pollsSends) this.pollSends(false)
+    if (this.wholeBoard) this.board.readBoard()
   }
   stop(): void {
     this.stopped = true
@@ -178,9 +191,11 @@ export class PageFeed {
   private async read(): Promise<void> {
     const reading = ++this.reading
     try {
+      const url = `${this.base}${LIVE_FEED}`
       const headers = new Headers()
       if (this.etag) headers.set('If-None-Match', this.etag)
-      const res = await daemonFetch(`${this.base}${LIVE_FEED}`, { headers })
+      const early = takeEarlyRead(url)
+      const res = await daemonFetch(url, { headers }, early ? () => early : undefined)
       if (reading !== this.reading) return
       if (res.status !== 304) {
         if (!res.ok) throw new Error(`The daemon answered ${res.status}`)
@@ -196,7 +211,8 @@ export class PageFeed {
       this.failure = null
       this.reads++
       this.readOwn()
-      if (this.wholeBoard) this.board.readBoard()
+      // The first records are read beside the first board, from `start`.
+      if (this.wholeBoard && this.reads > 1) this.board.readBoard()
     } catch (error) {
       if (reading !== this.reading) return
       this.failure = isDaemonBooting(error) ? 'The daemon is starting…' : daemonErrorMessage(error)
