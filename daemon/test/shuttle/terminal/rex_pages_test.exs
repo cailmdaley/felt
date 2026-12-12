@@ -393,4 +393,36 @@ defmodule Shuttle.Terminal.RexPagesTest do
     assert :present = Backend.probe(FakeRex, @a)
     assert bound(@a)["block_id"] == a["block_id"]
   end
+
+  test "holder_script keeps the remote rexweb title and prints local standalone links for Rex iOS",
+       ctx do
+    holder = Path.join(ctx.tmp_dir, "page-holder.sh")
+    script = RexPages.holder_script("http://localhost:4000")
+    # Replace the blocking loop with immediate exit so we can capture stdout directly.
+    File.write!(holder, String.replace(script, "while :; do IFS= read -r _ || sleep 3600; done", ""))
+
+    remote_url = "https://hub.example.ts.net/thread?f=01ABC%40fir&in=rex"
+    {out, 0} = System.cmd("sh", [holder, remote_url])
+    assert out =~ "\e]2;rexweb #{remote_url}\a"
+    assert out =~ "\e]8;;http://localhost:4000/thread?f=01ABC%40fir\e\\"
+    refute out =~ "\e]8;;#{remote_url}\e\\"
+    assert out =~ "\e]8;;http://localhost:4000/desk\e\\"
+    assert out =~ "\e]8;;http://localhost:4000/channels\e\\"
+    assert out =~ "\e]8;;http://localhost:4000/map\e\\"
+
+    # Desk link itself is not repeated in the footer list.
+    {desk_out, 0} = System.cmd("sh", [holder, "https://hub.example.ts.net/desk?in=rex"])
+    assert length(String.split(desk_out, "\e]8;;http://localhost:4000/desk\e\\")) == 2
+    assert desk_out =~ "\e]8;;http://localhost:4000/channels\e\\"
+    assert desk_out =~ "\e]8;;http://localhost:4000/map\e\\"
+
+    # Without a TCP local base (Unix socket daemon), falls back to the passed URL without in=rex.
+    unix_holder = Path.join(ctx.tmp_dir, "page-holder-unix.sh")
+    unix_script = RexPages.holder_script(nil)
+    File.write!(unix_holder, String.replace(unix_script, "while :; do IFS= read -r _ || sleep 3600; done", ""))
+    {unix_out, 0} = System.cmd("sh", [unix_holder, "https://hub.example.ts.net/desk?in=rex"])
+    assert unix_out =~ "\e]2;rexweb https://hub.example.ts.net/desk?in=rex\a"
+    assert unix_out =~ "\e]8;;https://hub.example.ts.net/desk\e\\"
+    refute unix_out =~ "http://localhost:"
+  end
 end

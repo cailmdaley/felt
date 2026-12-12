@@ -70,6 +70,10 @@ local function strip_trailing_slash(url)
   return (tostring(url):gsub("/+$", ""))
 end
 
+local function localhost_base(url)
+  return (strip_trailing_slash(url):gsub("^(https?://)127%.0%.0%.1(:?)", "%1localhost%2"))
+end
+
 local function non_empty_string(v)
   return type(v) == "string" and v ~= "" and v or nil
 end
@@ -545,6 +549,38 @@ function M.setup(opts)
     run = function(ctx)
       local data = fetch_palette(ctx)
       start_capture(data, nil)
+    end,
+  })
+
+  rex.action({
+    name = "shuttle_open_page",
+    title = "Shuttle: Open Page in Browser",
+    description = "Open the focused thread's page (or the Desk) in the browser — in-app on Rex iOS.",
+    category = "Shuttle",
+    keywords = "shuttle open page browser tapestry desk ios view",
+    run = function(ctx)
+      local data = fetch_palette(ctx)
+      local open_base = localhost_base(base_url)
+      local target = open_base .. "/desk"
+      if type(data.focused) == "table" and non_empty_string(data.focused.fiber_id) then
+        local ref = data.focused.fiber_id
+        if non_empty_string(data.focused.origin) then
+          ref = ref .. "@" .. data.focused.origin
+        end
+        target = open_base .. "/thread?f=" .. url_encode(ref)
+      end
+      local cmd = { "rex", "open" }
+      if non_empty_string(ctx.client_id) then
+        cmd[#cmd + 1] = "-C"
+        cmd[#cmd + 1] = ctx.client_id
+      end
+      cmd[#cmd + 1] = target
+      local res, err = rex.exec(cmd, { timeout = timeout + 5 })
+      if res == nil or not res.ok then
+        local detail = (res and (non_empty_string(res.stderr) or non_empty_string(res.stdout)))
+          or tostring(err or "rex open failed")
+        error("shuttle: open page failed: " .. detail, 0)
+      end
     end,
   })
 

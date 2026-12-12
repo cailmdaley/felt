@@ -27,11 +27,48 @@ defmodule Shuttle.Terminal.RexPages do
   # A split runs off the launch path, in `Shuttle.RexView`.
   @split_timeout_ms 60_000
 
-  @holder ~S"""
-  url=$1; stty -echo 2>/dev/null
-  printf '\033]2;rexweb %s\007\033[?25l\033[2J\033[H  \033]8;;%s\033\\%s\033]8;;\033\\\n' "$url" "$url" "$url"
-  while :; do IFS= read -r _ || sleep 3600; done
-  """
+  @doc "The host's local HTTP base for Rex iOS in-app browser links, or nil on Unix sockets."
+  def local_base do
+    case Shuttle.Host.resolve() do
+      {:ok, %{listen: {:tcp, _ip, port}}} -> "http://localhost:#{port}"
+      _ -> nil
+    end
+  end
+
+  @doc false
+  def holder_script(local_base \\ local_base()) do
+    base = local_base || ""
+
+    """
+    url=$1; local_base='#{base}'; stty -echo 2>/dev/null
+    printf '\\033]2;rexweb %s\\007\\033[?25l\\033[2J\\033[H' "$url"
+    open_url=$url
+    if [ -n "$local_base" ]; then
+      case "$url" in
+        http://*/*|https://*/*)
+          path="/${url#*://*/}"
+          open_url="${local_base}${path}"
+          ;;
+      esac
+    fi
+    case "$open_url" in
+      *\\?in=rex) open_url="${open_url%\\?in=rex}" ;;
+      *\\?in=rex\\&*) open_url="${open_url%%\\?in=rex\\&*}?${open_url#*\\?in=rex\\&}" ;;
+      *\\&in=rex) open_url="${open_url%\\&in=rex}" ;;
+      *\\&in=rex\\&*) open_url="${open_url%%\\&in=rex\\&*}&${open_url#*\\&in=rex\\&}" ;;
+    esac
+    printf '  Shuttle · tap to open in Rex\\n\\n  \\033]8;;%s\\033\\\\%s\\033]8;;\\033\\\\\\n' "$open_url" "$open_url"
+    if [ -n "$local_base" ]; then
+      printf '\\n'
+      for pair in "Desk:${local_base}/desk" "Channels:${local_base}/channels" "Map:${local_base}/map"; do
+        lbl=${pair%%:*}; u=${pair#*:}
+        [ "$u" = "$open_url" ] && continue
+        printf '  %-9s \\033]8;;%s\\033\\\\%s\\033]8;;\\033\\\\\\n' "$lbl" "$u" "$u"
+      done
+    fi
+    while :; do IFS= read -r _ || sleep 3600; done
+    """
+  end
 
   def label, do: @label
   def launch_timeout_ms, do: @launch_timeout_ms
@@ -108,13 +145,14 @@ defmodule Shuttle.Terminal.RexPages do
   defp holder do
     dir = Path.join(Shuttle.data_dir(), "rex")
     path = Path.join(dir, "page-holder.sh")
+    script = holder_script()
 
-    if Shuttle.FS.read(path) == {:ok, @holder} do
+    if Shuttle.FS.read(path) == {:ok, script} do
       {:ok, path}
     else
       with :ok <- Shuttle.FS.mkdir_p(dir),
            :ok <- Shuttle.FS.chmod(dir, 0o700),
-           :ok <- Shuttle.FS.write_atomic(path, @holder),
+           :ok <- Shuttle.FS.write_atomic(path, script),
            do: {:ok, path}
     end
   end
