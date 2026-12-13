@@ -153,6 +153,7 @@ export class ThreadSettings {
   /** Open the settings popover anchored at `anchor` (default: gear button) and pre-select `targetHost`. */
   openHostMove(targetHost: string, anchor: HTMLElement = this.button, container: HTMLElement = this.host): void {
     const drawer = this.ensureDrawer()
+    this.clearError()
     this.paintFacts()
     if (!this.savesPending) {
       for (const fn of this.reseeders) fn()
@@ -169,6 +170,7 @@ export class ThreadSettings {
       return
     }
     const drawer = this.ensureDrawer()
+    this.clearError()
     this.paintFacts()
     if (!this.savesPending) {
       for (const fn of this.reseeders) fn()
@@ -176,6 +178,18 @@ export class ThreadSettings {
     ;(this.menu ??= new SettingsMenu()).show(drawer, this.button, this.host)
     void this.ensureAgents()
     void this.hostMove?.ensureLoaded()
+  }
+
+  private showError(message: string): void {
+    if (!this.errorEl) return
+    this.errorEl.textContent = message
+    this.errorEl.style.display = ''
+  }
+
+  private clearError(): void {
+    if (!this.errorEl) return
+    this.errorEl.textContent = ''
+    this.errorEl.style.display = 'none'
   }
 
   private ensureDrawer(): HTMLElement {
@@ -205,6 +219,8 @@ export class ThreadSettings {
     agentSelect.className = 'kbn-ctl-select kbn-ctl-agent-select'
     agentSelect.setAttribute('aria-label', 'Agent')
     agentSelect.append(new Option(this.card.shuttleAgent || '…', this.card.shuttleAgent ?? ''))
+    agentSelect.addEventListener('mousedown', () => { if (this.agentsState === 'idle') void this.ensureAgents() })
+    agentSelect.addEventListener('focus', () => { if (this.agentsState === 'idle') void this.ensureAgents() })
 
     const effortSelect = this.effortSelect = document.createElement('select')
     effortSelect.className = 'kbn-ctl-select kbn-ctl-effort-select'
@@ -234,12 +250,8 @@ export class ThreadSettings {
         this.paintFacts()
         this.onMoved?.(result)
       },
-      onWarning: (warning) => {
-        if (this.errorEl) {
-          this.errorEl.textContent = warning
-          this.errorEl.style.display = ''
-        }
-      },
+      onWarning: warning => this.showError(warning),
+      onError: message => this.showError(message),
     })
     this.disposers.push(() => hostMove.dispose())
     this.reseeders.push(() => hostMove.reseed())
@@ -484,29 +496,36 @@ export class ThreadSettings {
     const chromeToggle = this.chromeToggle
     const chromeChip = chromeToggle.parentElement
 
-    const freeze = (why: string): void => {
-      for (const el of [agentSelect, effortSelect, chromeToggle]) el.disabled = true
+    const fail = (why: string): void => {
       effortSelect.hidden = effortSelect.options.length === 0
       agentSelect.title = why
+      this.showError(why)
       this.agentsState = 'idle'
     }
 
-    let records: AgentEntry[]
+    let records: AgentEntry[] = []
     try {
-      const agentsUrl = this.card.originId
-        ? `${this.base}/api/v1/agents?origin=${encodeURIComponent(this.card.originId)}`
-        : `${this.base}/api/v1/agents`
-      const raw = await getDaemonJson<AgentEntry[]>(agentsUrl)
-      records = Array.isArray(raw) ? raw : []
+      if (this.card.originId) {
+        try {
+          const raw = await getDaemonJson<AgentEntry[]>(`${this.base}/api/v1/agents?origin=${encodeURIComponent(this.card.originId)}`)
+          if (Array.isArray(raw)) records = raw
+        } catch {
+          // Fall back to the local hub's registry when the fiber's origin is unreachable.
+        }
+      }
+      if (records.length === 0) {
+        const raw = await getDaemonJson<AgentEntry[]>(`${this.base}/api/v1/agents`)
+        records = Array.isArray(raw) ? raw : []
+      }
     } catch {
-      if (!this.disposed) freeze('Agent registry unavailable')
+      if (!this.disposed) fail('Agent registry unavailable')
       return
     }
     if (this.disposed) return
 
     const base = records.filter((a) => !a.alias_of)
     if (base.length === 0) {
-      freeze('No agents in the registry')
+      fail('No agents in the registry')
       return
     }
     this.agentsState = 'loaded'

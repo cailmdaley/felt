@@ -77,6 +77,8 @@ export class HostMoveControl {
     this.hostSelect.className = 'kbn-ctl-select kbn-ctl-host-select'
     this.hostSelect.setAttribute('aria-label', 'Host')
     this.hostSelect.append(new Option(current || '…', current))
+    this.hostSelect.addEventListener('mousedown', () => { if (this.state === 'idle') void this.ensureLoaded() })
+    this.hostSelect.addEventListener('focus', () => { if (this.state === 'idle') void this.ensureLoaded() })
     this.disposeSelect = anchorSelect(this.hostSelect)
     value.append(this.hostSelect)
     this.row.append(label, value)

@@ -20,6 +20,7 @@ import { remotePage, remotePageFrame } from '../sdk/remotePage.js'
 import { thumbnailPreviews } from './workspace/thumbnailPreview.js'
 import { watchLiveFile, type LiveFileSubscription } from './LiveFileRefresh.js'
 import type { ReferenceTarget } from './workspace/ChannelReferences.js'
+import { documentKind, linkedFile } from './workspace/documents.js'
 import { fileKind } from './attachments.js'
 import { getDaemonJson, postDaemonJson } from './daemonApi.js'
 import { drawChangeList, type ChangePRListing } from './workspace/changeList.js'
@@ -670,6 +671,65 @@ function buildHtmlViewer(
   let stagingBridge: FrameBridge | null = null
   const byteWeights = new WeakMap<HTMLIFrameElement, number>()
   const frameWeights = new WeakMap<HTMLIFrameElement, number>()
+  const audioTargets = new Map<string, { owner: string; path: string }>()
+  let inlineAudio: HTMLAudioElement | null = null
+  let inlineCandidate: string | null = null
+  const publishInlinePlayback = (bridge: FrameBridge | null, candidates: string[]): void => {
+    if (!bridge || !candidates.length) return
+    const states = candidates.map(candidate => {
+      const active = candidate === inlineCandidate && inlineAudio !== null
+      const duration = active ? inlineAudio!.duration : 0
+      return {
+        candidate,
+        playing: active && !inlineAudio!.paused && !inlineAudio!.ended,
+        progress: active && Number.isFinite(duration) && duration > 0 ? inlineAudio!.currentTime / duration : 0,
+      }
+    })
+    bridge.command('references:playback', { states })
+  }
+  const resolveInlineAudio = (candidates: string[], bridge: FrameBridge): ReferenceTarget[] => {
+    audioTargets.clear()
+    const targets: ReferenceTarget[] = []
+    for (const candidate of candidates) {
+      if (!candidate.includes('/')) continue
+      const target = linkedFile({ owner: originId, path: fullPath }, candidate, window.location.href)
+      if (!target || documentKind(target.path) !== 'audio') continue
+      audioTargets.set(candidate, { owner: target.owner, path: target.path })
+      targets.push({ candidate, title: basename(target.path), audio: true })
+    }
+    if (inlineCandidate && audioTargets.has(inlineCandidate)) {
+      const current = inlineCandidate
+      queueMicrotask(() => { if (!disposed && embedded.bridge === bridge) publishInlinePlayback(bridge, [current]) })
+    }
+    return targets
+  }
+  const handleInlineAudio = (type: 'select' | 'play' | 'pause', candidate: string): void => {
+    const target = audioTargets.get(candidate)
+    if (!target) return
+    const same = inlineCandidate === candidate && inlineAudio !== null
+    if (type === 'pause' || (type === 'select' && same && !inlineAudio!.paused)) {
+      inlineAudio?.pause()
+      publishInlinePlayback(embedded.bridge, [candidate])
+      return
+    }
+    if (!inlineAudio) {
+      inlineAudio = new Audio()
+      inlineAudio.preload = 'metadata'
+      players.add(inlineAudio)
+      const sync = (): void => { if (!disposed && inlineCandidate) publishInlinePlayback(embedded.bridge, [inlineCandidate]) }
+      for (const event of ['play', 'pause', 'ended', 'timeupdate', 'durationchange', 'loadedmetadata']) {
+        inlineAudio.addEventListener(event, sync)
+      }
+    }
+    const prev = inlineCandidate
+    pauseOtherPlayers()
+    if (!same) {
+      inlineCandidate = candidate
+      inlineAudio.src = fileBytesUrl(shuttleBase, target.path, target.owner)
+    }
+    void inlineAudio.play().catch(() => { if (!disposed && inlineCandidate) publishInlinePlayback(embedded.bridge, [inlineCandidate]) })
+    publishInlinePlayback(embedded.bridge, prev && prev !== candidate ? [prev, candidate] : [candidate])
+  }
   const createFrame = (ready: (frame: HTMLIFrameElement, bridge: FrameBridge) => void): HTMLIFrameElement => {
     const frame = document.createElement('iframe')
     frame.className = 'kbn-fileview-frame'
@@ -759,13 +819,18 @@ function buildHtmlViewer(
       } else if (message.type === 'references' && embedded.bridge === bridge) {
         // The frame bridge validates the bounded candidate batch before dispatch.
         const candidates = message.payload.candidates as string[]
-        const targets = options.resolveReferences?.(candidates) ?? []
+        const targets = options.resolveReferences
+          ? options.resolveReferences(candidates)
+          : !options.onReferenceIntent
+            ? resolveInlineAudio(candidates, bridge)
+            : []
         resolved = new Set(targets.map(target => target.candidate))
         bridge.command('references:resolved', { targets })
       } else if (['select', 'play', 'pause'].includes(message.type) && embedded.bridge === bridge && embedded.active) {
         const candidate = message.payload.candidate
         if (typeof candidate !== 'string' || !resolved.has(candidate)) return
-        options.onReferenceIntent?.(message.type as 'select' | 'play' | 'pause', candidate)
+        if (options.onReferenceIntent) options.onReferenceIntent(message.type as 'select' | 'play' | 'pause', candidate)
+        else if (!options.resolveReferences) handleInlineAudio(message.type as 'select' | 'play' | 'pause', candidate)
       } else if (message.type === 'navigate' && embedded.bridge === bridge && embedded.active) {
         options.onNavigate?.(message.payload.href as string)
       } else if (message.type === 'key' && embedded.bridge === bridge && embedded.active && typeof message.payload.key === 'string') {
@@ -830,6 +895,7 @@ function buildHtmlViewer(
   const heir = (): DocumentHolder | undefined => [...holders].find(other => other !== holder && other.active && !other.live)
   embedded.shown = active => {
     if (active) { if (!holder.live) holder.restore(); return }
+    inlineAudio?.pause()
     if (!holder.live) return
     // Hidden, it gives the document back to a viewer still shown, and keeps no remote page.
     const next = heir()
@@ -978,6 +1044,15 @@ function buildHtmlViewer(
   liveViewSubscriptions.set(wrap, stop)
   viewerDisposers.set(wrap, () => {
     disposed = true
+    if (inlineAudio) {
+      inlineAudio.pause()
+      inlineAudio.removeAttribute('src')
+      inlineAudio.load()
+      players.delete(inlineAudio)
+      inlineAudio = null
+    }
+    inlineCandidate = null
+    audioTargets.clear()
     const held = holder.live
     holder.release()
     embeddedPlayers.delete(embedded)

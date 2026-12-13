@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { buildFileViewer, disposeFileViewer, htmlWithBase, htmlAssetUrl, pinViewportUnits, pageWeight } from './FileViewerPanel.js'
+import { buildFileViewer, disposeFileViewer, suspendFileViewer, htmlWithBase, htmlAssetUrl, pinViewportUnits, pageWeight } from './FileViewerPanel.js'
 import { envelope } from './workspace/DocumentBridge.js'
 import { fileTabUrl, resetDocumentResources } from './documentResources.js'
 import { Thumbnail } from './workspace/Thumbnail.js'
@@ -678,6 +678,69 @@ describe('workspace file viewer hooks', () => {
     window.dispatchEvent(new MessageEvent('message', { source: frame.contentWindow, data: envelope('height', { height: 960 }) }))
     expect(viewer.style.height).toBe('960px')
     disposeFileViewer(viewer)
+  })
+
+  it('plays linked audio files inline through one player when no external reference host is wired', () => {
+    const created: Array<{ src: string; paused: boolean; play: ReturnType<typeof vi.fn>; pause: ReturnType<typeof vi.fn>; listeners: Map<string, () => void> }> = []
+    class FakeAudio {
+      src = ''
+      preload = ''
+      paused = true
+      ended = false
+      currentTime = 0
+      duration = 100
+      listeners = new Map<string, () => void>()
+      play = vi.fn(() => { this.paused = false; this.listeners.get('play')?.(); return Promise.resolve() })
+      pause = vi.fn(() => { this.paused = true; this.listeners.get('pause')?.() })
+      load = vi.fn()
+      removeAttribute = vi.fn((name: string) => { if (name === 'src') this.src = '' })
+      addEventListener = (type: string, fn: () => void) => { this.listeners.set(type, fn) }
+      constructor() { created.push(this) }
+    }
+    vi.stubGlobal('Audio', FakeAudio)
+
+    const viewer = buildFileViewer('http://hub:4000', '/loom/.felt/life/music/tapestry.html', 'host-a')
+    document.body.append(viewer)
+    watch.content!('<a href="/tracks/one.mp3">One</a><a href="./two.mp3">Two</a>')
+    const frame = viewer.querySelector('iframe')!
+    const posted: unknown[] = []
+    Object.defineProperty(frame, 'contentWindow', {
+      value: { postMessage: (data: unknown) => { posted.push(data) } },
+      configurable: true,
+    })
+    ready(frame)
+
+    window.dispatchEvent(new MessageEvent('message', {
+      source: frame.contentWindow,
+      data: envelope('references', { candidates: ['/tracks/one.mp3', './two.mp3', 'bare.mp3', './notes.md'] }),
+    }))
+    const resolvedMsg = posted.find(m => (m as { type?: string })?.type === 'references:resolved') as { payload: { targets: Array<{ candidate: string; audio: boolean }> } }
+    expect(resolvedMsg.payload.targets.map(t => t.candidate)).toEqual(['/tracks/one.mp3', './two.mp3'])
+    expect(resolvedMsg.payload.targets.every(t => t.audio)).toBe(true)
+
+    // Clicking the link text (select) starts inline playback; clicking again pauses it.
+    window.dispatchEvent(new MessageEvent('message', {
+      source: frame.contentWindow,
+      data: envelope('select', { candidate: '/tracks/one.mp3' }),
+    }))
+    expect(created).toHaveLength(1)
+    expect(created[0].src).toBe('http://hub:4000/api/v1/file?path=%2Ftracks%2Fone.mp3&origin=host-a')
+    expect(created[0].paused).toBe(false)
+
+    // Switching to a second track reuses the single player (no layering).
+    window.dispatchEvent(new MessageEvent('message', {
+      source: frame.contentWindow,
+      data: envelope('play', { candidate: './two.mp3' }),
+    }))
+    expect(created).toHaveLength(1)
+    expect(created[0].src).toBe('http://hub:4000/api/v1/file?path=%2Floom%2F.felt%2Flife%2Fmusic%2Ftwo.mp3&origin=host-a')
+    expect(created[0].paused).toBe(false)
+
+    // Suspending pauses playback; disposing clears src.
+    suspendFileViewer(viewer)
+    expect(created[0].paused).toBe(true)
+    disposeFileViewer(viewer)
+    expect(created[0].src).toBe('')
   })
 })
 

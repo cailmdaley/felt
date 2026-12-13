@@ -21,10 +21,12 @@ export function dismissSelectPicker(): boolean {
 export function anchorSelect(select: HTMLSelectElement): () => void {
   let panel: HTMLElement | null = null
   let release: Release | null = null
+  let observer: MutationObserver | null = null
 
   const close = (restore = false): void => {
     if (!panel) return
     if (dismissOpen === restoreClose) dismissOpen = null
+    observer?.disconnect(); observer = null
     release?.(); release = null
     panel.remove(); panel = null
     select.setAttribute('aria-expanded', 'false')
@@ -56,6 +58,7 @@ export function anchorSelect(select: HTMLSelectElement): () => void {
       item.className = 'ws-select-option'
       item.setAttribute('role', 'option')
       item.setAttribute('aria-selected', String(source.value === select.value))
+      item.dataset.value = source.value
       item.textContent = source.textContent
       item.disabled = source.disabled
       item.tabIndex = -1
@@ -63,19 +66,33 @@ export function anchorSelect(select: HTMLSelectElement): () => void {
       items.push(item)
       return item
     }
-    for (const child of select.children) {
-      if (child instanceof HTMLOptGroupElement) {
-        const group = document.createElement('div')
-        group.className = 'ws-select-group'
-        group.setAttribute('role', 'group')
-        group.setAttribute('aria-label', child.label)
-        const label = document.createElement('div')
-        label.className = 'ws-select-group-label'
-        label.textContent = child.label
-        group.append(label, ...[...child.querySelectorAll('option')].map(option))
-        list.append(group)
-      } else if (child instanceof HTMLOptionElement) list.append(option(child))
+    const populate = (): void => {
+      const focusedValue = list.contains(document.activeElement)
+        ? (document.activeElement as HTMLElement).dataset.value
+        : undefined
+      items.length = 0
+      list.replaceChildren()
+      for (const child of select.children) {
+        if (child instanceof HTMLOptGroupElement) {
+          const group = document.createElement('div')
+          group.className = 'ws-select-group'
+          group.setAttribute('role', 'group')
+          group.setAttribute('aria-label', child.label)
+          const label = document.createElement('div')
+          label.className = 'ws-select-group-label'
+          label.textContent = child.label
+          group.append(label, ...[...child.querySelectorAll('option')].map(option))
+          list.append(group)
+        } else if (child instanceof HTMLOptionElement) list.append(option(child))
+      }
+      if (focusedValue !== undefined) {
+        const next = items.find(item => item.dataset.value === focusedValue && !item.disabled)
+          ?? items.find(item => item.getAttribute('aria-selected') === 'true' && !item.disabled)
+          ?? items.find(item => !item.disabled)
+        next?.focus({ preventScroll: true })
+      }
     }
+    populate()
     list.addEventListener('keydown', (event) => {
       const enabled = items.filter(item => !item.disabled)
       const at = enabled.indexOf(document.activeElement as HTMLButtonElement)
@@ -96,6 +113,9 @@ export function anchorSelect(select: HTMLSelectElement): () => void {
     panel = list
     select.setAttribute('aria-expanded', 'true')
     release = anchorPopover(list, select, { placement: 'below-start', matchWidth: true })
+    // Async option loads (e.g. agents or fleet hosts arriving over a slow link) refresh the open list in place.
+    observer = new MutationObserver(() => { if (panel === list) populate() })
+    observer.observe(select, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled', 'label', 'selected'] })
     window.addEventListener('pointerdown', outside, true)
     dismissOpen?.()
     dismissOpen = restoreClose
