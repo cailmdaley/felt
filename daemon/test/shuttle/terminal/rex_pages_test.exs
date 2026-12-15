@@ -462,10 +462,12 @@ defmodule Shuttle.Terminal.RexPagesTest do
     assert logged =~ "trigger=tap"
   end
 
-  test "upgrade_stale_holders replaces existing page blocks once when page-holder.sh changes and is a no-op after",
+  test "upgrade_stale_holders replaces existing page blocks and global surfaces cleanly without invalidating bindings",
        ctx do
-    pages_on(ctx)
+    File.write!(ctx.host, ~s({"pages":{"enabled":true,"base":"http://hub.test:4000","desk":true}}))
     assert :ok = launch(@a, @root <> "/a")
+    assert {:ok, _} = Shuttle.Terminal.RexLayout.ensure_surface(FakeRex, :desk)
+    assert {:ok, _} = Shuttle.Terminal.RexLayout.ensure_surface(FakeRex, :map)
     a = bound(@a)
     sid = a["session_id"]
     old_page = a["page_block_id"]
@@ -476,6 +478,10 @@ defmodule Shuttle.Terminal.RexPagesTest do
 
     assert :ok = RexPages.upgrade_stale_holders(FakeRex)
     assert File.read!(ver_path) == RexPages.holder_version()
+    # Bindings file must remain valid (no :invalid_bindings!) with surfaces dropped for recreate.
+    assert {:ok, doc} = RexBindings.read()
+    refute Map.has_key?(doc, "desk")
+    refute Map.has_key?(doc, "map")
     refute Enum.any?(blocks(sid), &(&1["block_id"] == old_page))
     refute Map.has_key?(bound(@a), "page_block_id")
     refute bound(@a)["page_closed"]

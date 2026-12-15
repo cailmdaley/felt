@@ -99,8 +99,11 @@ defmodule Shuttle.Terminal.RexBindings do
 
         Enum.reduce(surface_keys(), doc, fn key, acc ->
           case acc[key] do
-            entry when is_map(entry) -> Map.put(acc, key, drop_id.(entry))
-            _ -> acc
+            %{"page_block_id" => id} when is_binary(id) ->
+              if MapSet.member?(block_ids, id), do: Map.delete(acc, key), else: acc
+
+            _ ->
+              acc
           end
         end)
       end)
