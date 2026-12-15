@@ -179,6 +179,8 @@ export function bindConstitutionMentions(root: HTMLElement, cards: () => readonl
   const protocol = 'shuttle-constitution-mentions'
   let disposed = false, scheduled = false, index: FiberIndexEntry[] | undefined
   let indexRequest: Promise<void> | null = null
+  /** {@link MentionBindingOptions.frameActive}, refusing a page another person sent: what a page reads of the board, its scripts can send on. */
+  const frameActive = (frame: HTMLIFrameElement): boolean | null => 'received' in frame.dataset ? null : opts.frameActive(frame)
   const rows = () => constitutionMentions(cards(), opts.waits())
   const ensureIndex = (): void => {
     if (index !== undefined || indexRequest) return
@@ -187,7 +189,7 @@ export function bindConstitutionMentions(root: HTMLElement, cards: () => readonl
     }, () => {}).finally(() => { indexRequest = null })
   }
   const send = (frame: HTMLIFrameElement): void => {
-    if (!root.contains(frame) || opts.frameActive(frame) === null) { reports.delete(frame); return }
+    if (!root.contains(frame) || frameActive(frame) === null) { reports.delete(frame); return }
     const candidates = reports.get(frame)
     if (!candidates) return
     if (candidates.size > 0 && index === undefined) ensureIndex()
@@ -224,7 +226,7 @@ export function bindConstitutionMentions(root: HTMLElement, cards: () => readonl
     const data = event.data
     if (!event.source || ![protocol, 'shuttle-document'].includes(data?.protocol)) return
     const frame = [...root.querySelectorAll<HTMLIFrameElement>('iframe')].find(frame => frame.contentWindow === event.source)
-    if (!frame || opts.frameActive(frame) === null) return
+    if (!frame || frameActive(frame) === null) return
     if (data.protocol === 'shuttle-document') {
       if (data.version === 1 && data.type === 'ready') {
         sent.delete(frame)
@@ -240,7 +242,7 @@ export function bindConstitutionMentions(root: HTMLElement, cards: () => readonl
       for (const candidate of data.candidates) candidates.add(candidate)
       reports.set(frame, candidates)
       if (data.done === true) send(frame)
-    } else if (data.type === 'open' && opts.frameActive(frame) === true && typeof data.id === 'string' && typeof data.origin === 'string') {
+    } else if (data.type === 'open' && frameActive(frame) === true && typeof data.id === 'string' && typeof data.origin === 'string') {
       const permitted = resolveConstitutionCandidates([...(reports.get(frame) ?? [])], rows(), index).rows
       if (permitted.some(row => row.id === data.id && row.origin === data.origin)) open(data.id, data.origin)
     }

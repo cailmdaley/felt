@@ -746,6 +746,8 @@ function buildHtmlViewer(
       frameWeights.set(frame, charged)
       if (frame === iframe) { htmlWeight = weight; publishWeight() }
     }
+    // A file another person's post carried (`received-posts` under the host's data directory).
+    if (fullPath.includes('/received-posts/')) frame.dataset.received = ''
     const bridge = connectDocumentFrame(frame, message => {
       if (disposed) return
       if (message.type === 'pdf:layout' && frame === iframe) {

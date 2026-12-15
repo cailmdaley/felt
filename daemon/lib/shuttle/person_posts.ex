@@ -8,7 +8,7 @@ defmodule Shuttle.PersonPosts do
   stream as a `post` whose `by` names the `person` who wrote, addressed to this
   fleet's human. From there it is a board record like any other.
 
-  Its fiber belongs to the other fleet, so no daemon here serves it. `rows/1`
+  Its fiber mostly belongs to the other fleet, so no daemon here serves it. `rows/2`
   gives such a fiber a row of its own on the board, and `reply/2` sends the
   human's line on that row back as a post. Neither launches anything.
   """
@@ -72,20 +72,17 @@ defmodule Shuttle.PersonPosts do
     reach = System.system_time(:millisecond) - Board.retention_ms()
     own = Poller.own_host_id()
 
-    remote =
-      for {name, entry} <- RemoteTemporalRegistry.entries_nowait(:board),
-          record <- entry.items,
-          Board.from_person?(record),
-          do: {name, record}
+    remote = Enum.sort_by(RemoteTemporalRegistry.person_posts_nowait(), &elem(&1, 0))
 
-    (Enum.map(EventStream.received_posts(), &{own, &1}) ++ Enum.sort_by(remote, &elem(&1, 0)))
+    (Enum.map(EventStream.received_posts(), &{own, &1}) ++ remote)
     |> Enum.filter(fn {_origin, record} -> Board.arrived(record) >= reach end)
     |> Enum.uniq_by(fn {_origin, record} -> record["id"] end)
   end
 
   @doc """
-  One board row per fiber that another person posted from and `known`, a set of
-  uids, lacks. The row is named by the fiber's uid, which no post can make
+  One board row per fiber that another person posted from and `known`, the uids
+  the live board already draws, lacks: a fiber of theirs, or one of this fleet's
+  that has its verdict. The row is named by the fiber's uid, which no post can make
   collide with a fiber of this fleet, and speaks in a channel named for the
   person.
   """
@@ -123,14 +120,14 @@ defmodule Shuttle.PersonPosts do
 
   @doc """
   The newest post from another person's fiber, named by uid or address, when
-  the human's line on it belongs to them: this host holds the post and no host
-  of this fleet owns the fiber. Nil otherwise.
+  the human's line on it belongs to them: this host holds the post and the
+  fiber is no open work of this fleet. Nil otherwise.
   """
   def answerable(fiber_id) do
     with [_ | _] = received <- EventStream.received_posts(),
          uid when is_binary(uid) <- uid(fiber_id),
          [_ | _] = posts <- Enum.filter(received, &(&1["fiber"] == uid)),
-         false <- fleet_owns?(uid) do
+         false <- fleet_works_on?(uid) do
       Enum.max_by(posts, &{&1["timestamp"], &1["id"]})
     else
       _ -> nil
@@ -164,12 +161,16 @@ defmodule Shuttle.PersonPosts do
   @doc "A person's name as a channel shows it."
   def display(person), do: String.capitalize(person)
 
-  defp fleet_owns?(uid) do
+  # A fiber that names no host runs nowhere, and one with a verdict is done.
+  defp fleet_works_on?(uid) do
     case Poller.thread_inputs() do
       {:ok, {entries, _live, _reachable}} ->
-        Enum.any?(entries, fn entry ->
-          entry.fiber["uid"] == uid and
-            not match?({:error, _}, OriginRouter.route(get_in(entry.fiber, ["shuttle", "host"])))
+        Enum.any?(entries, fn %{fiber: fiber} ->
+          host = get_in(fiber, ["shuttle", "host"])
+
+          fiber["uid"] == uid and host not in [nil, ""] and
+            not (fiber["status"] == "closed" and is_boolean(fiber["tempered"])) and
+            not match?({:error, _}, OriginRouter.route(host))
         end)
 
       # Not knowing yet, the line goes where a worker's would.

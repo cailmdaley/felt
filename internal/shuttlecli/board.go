@@ -430,24 +430,24 @@ func (a *app) upOrHuman(st *felt.Storage, f *felt.Felt) *boardParty {
 // name, another person of the shared store that holds f (returned with that
 // store), else a fiber.
 func (a *app) boardAddress(to string, st *felt.Storage, f *felt.Felt) (*boardParty, *sharedStore, error) {
-	to = strings.TrimSpace(to)
-	if strings.EqualFold(to, "human") || strings.EqualFold(to, a.humanLabel()) ||
-		(st != nil && strings.EqualFold(to, felt.PersonAt(st.Path(f.ID)))) {
+	if to = strings.TrimSpace(to); to == "" {
+		return nil, nil, fmt.Errorf("--to names nobody: give the human, another person of this fiber's store, or a fiber")
+	}
+	if strings.EqualFold(to, "human") || strings.EqualFold(to, a.humanLabel()) {
 		return a.humanParty(), nil, nil
 	}
-	store, person, err := a.otherPerson(to, st, f)
-	if err != nil {
-		return nil, nil, err
-	}
-	if store != nil {
-		return &boardParty{Person: person}, store, nil
+	bare := !strings.Contains(to, "/")
+	if bare {
+		if party, store, err := a.addressPerson(to, st, f); err != nil || party != nil {
+			return party, store, err
+		}
 	}
 	target, _, _, err := a.shuttleResolveFiberRef(to, false)
 	if err != nil {
 		return nil, nil, fmt.Errorf("--to %q names neither the human (%s), another person of this fiber's store, nor a fiber: %w", to, a.humanLabel(), err)
 	}
-	// A person nobody's work names yet has only a desk, which reads like an office's charter and reads no post.
-	if !strings.Contains(to, "/") && path.Base(path.Dir(target.ID)) == felt.RolesNamespace {
+	// In a shared store, a person nobody's work names yet has only a desk, which reads like an office's charter and reads no post.
+	if bare && st != nil && felt.PersonAt(st.Path(f.ID)) != "" && path.Base(path.Dir(target.ID)) == felt.RolesNamespace {
 		return nil, nil, fmt.Errorf("--to %q names only the charter %s: no fiber here has a role <office>/%s, so nobody by that name is known; if they work in this store, 'felt sync' may bring their work in", to, target.ID, strings.ToLower(to))
 	}
 	if target.UID == "" {

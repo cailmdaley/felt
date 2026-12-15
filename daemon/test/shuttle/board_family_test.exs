@@ -332,6 +332,18 @@ defmodule Shuttle.BoardFamilyTest do
              ]) == "1"
     end
 
+    test "another person's post waits when the human last spoke before it arrived, whenever it was written" do
+      post =
+        &line("p", 10, "post", "t", @cail, %{"by" => %{"person" => "calum"}, "received_at" => &1})
+
+      spoke = &line("h", &1, "human", "t", nil)
+
+      assert %{"t" => %{"id" => "p", "at" => 10}} = BoardFamily.waiting([post.(30), spoke.(20)])
+      assert BoardFamily.waiting([post.(30), spoke.(40)]) == %{}
+      # Two hosts took it up: the human could read it from the first on.
+      assert BoardFamily.waiting([post.(60), spoke.(40), post.(30)]) == %{}
+    end
+
     test "a legacy line with no address waits on no one" do
       assert BoardFamily.waiting([
                %{"id" => "1", "timestamp" => 1, "kind" => "asked", "fiber" => "t"}

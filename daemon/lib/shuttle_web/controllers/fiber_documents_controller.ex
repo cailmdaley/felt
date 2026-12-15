@@ -366,10 +366,11 @@ defmodule ShuttleWeb.FiberDocumentsController do
         cache: cache_state(local_cache)
       })
 
+    fibers = select_archived(fibers, params["archived"])
+
     body = %{
       host: local_origin,
-      fibers:
-        select_archived(fibers, params["archived"]) ++ person_rows(fibers, params["archived"]),
+      fibers: fibers ++ person_rows(fibers, params["archived"]),
       origins: origins
     }
 
@@ -384,8 +385,8 @@ defmodule ShuttleWeb.FiberDocumentsController do
 
   defp select_archived(fibers, _), do: fibers
 
-  # The live board also draws the fibers other people posted from
-  # (`Shuttle.PersonPosts`). The unfiltered feed leaves them out: its readers
+  # The live board also draws the fibers other people posted from that it has no
+  # row for (`Shuttle.PersonPosts`). The unfiltered feed leaves them out: its readers
   # look in it for the host that owns a fiber, and none here does.
   defp person_rows(fibers, "false") do
     known = MapSet.new(fibers, &row_field(&1, :fiber)["uid"])

@@ -191,6 +191,55 @@ func TestPostCrossesToAnotherPersonAndBack(t *testing.T) {
 	if mine := kim.records(t); mine[len(mine)-1].Kind != "human" || mine[len(mine)-1].To.Person != "sam" {
 		t.Fatalf("replier's record %+v", mine)
 	}
+
+	// A text longer than a board line arrives cut, with the whole of it as a file.
+	long := strings.Repeat("Dictated at length. ", 300)
+	if _, stderr, err := kim.run(t, time.Time{}, long, "board", "reply", r.ID); err != nil {
+		t.Fatalf("long reply: %v %s", err, stderr)
+	}
+	sam.pull(t, time.Time{})
+	back = sam.records(t)
+	last := back[len(back)-1]
+	if !strings.HasSuffix(last.Text, "…") || len(last.Files) != 1 {
+		t.Fatalf("long reply %+v", last)
+	}
+	if b, err := os.ReadFile(last.Files[0]); err != nil || string(b) != strings.TrimSpace(long) {
+		t.Fatalf("whole reply: %d bytes, %v", len(b), err)
+	}
+}
+
+func TestPostAddressesTheHumanByTheirNameInASharedStore(t *testing.T) {
+	_, kim, _ := twoPeople(t)
+	private, err := felt.New("diary", "Diary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := felt.NewStorage(kim.config).Write(private); err != nil {
+		t.Fatal(err)
+	}
+	kim.env.Set("SHUTTLE_HUMAN", "Kimberley Z")
+	for _, fiber := range []string{"grove/work/mask", "diary"} {
+		if _, stderr, err := kim.run(t, time.Time{}, "", "post", "words", "--fiber", fiber, "--to", "kim"); err != nil {
+			t.Fatalf("%s: %v %s", fiber, err, stderr)
+		}
+	}
+	for _, r := range kim.records(t) {
+		if r.To.Label != "Kimberley Z" || r.To.Fiber != "" || r.To.Person != "" {
+			t.Fatalf("to %+v", r.To)
+		}
+	}
+}
+
+func TestPostFromACheckoutThatNamesNobody(t *testing.T) {
+	sam, _, _ := twoPeople(t)
+	mustGit(t, sam.store, "config", "--unset", "felt.person")
+	if _, _, err := sam.run(t, time.Time{}, "", "post", "words", "--fiber", "work/lens", "--to", "kim"); err == nil || !strings.Contains(err.Error(), "config felt.person") {
+		t.Errorf("a person there: %v", err)
+	}
+	// Nobody shares this store, so a bare name is a fiber's, a charter's included.
+	if _, stderr, err := sam.run(t, time.Time{}, "", "post", "words", "--fiber", "work/lens", "--to", "analyst"); err != nil {
+		t.Errorf("a charter: %v %s", err, stderr)
+	}
 }
 
 func TestPostToAnotherPersonRefusals(t *testing.T) {
@@ -200,6 +249,10 @@ func TestPostToAnotherPersonRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.Truncate(big, personPostMaxBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	named := filepath.Join(t.TempDir(), strings.Repeat("n", 240)+".png")
+	if err := os.WriteFile(named, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	private, err := felt.New("diary", "Diary")
@@ -217,6 +270,8 @@ func TestPostToAnotherPersonRefusals(t *testing.T) {
 		{sam, []string{"--fiber", "work/lens", "--to", "kim", "--wake"}, "only your own human"},
 		{sam, []string{"--fiber", "work/lens", "--to", "kim", "--file", big}, "20 MB"},
 		{sam, []string{"--fiber", "work/lens", "--to", "kim", "--file", filepath.Dir(big)}, "not a regular file"},
+		{sam, []string{"--fiber", "work/lens", "--to", "kim", "--file", named}, "names of at most"},
+		{sam, []string{"--fiber", "work/lens", "--to", ""}, "names nobody"},
 		{sam, []string{"--fiber", "work/lens", "--to", "alex"}, "another person of this fiber's store"},
 		{sam, []string{"--fiber", "work/lens", "--to", "analyst"}, "nobody by that name"},
 		{kim, []string{"--fiber", "diary", "--to", "sam"}, "--fiber"},
@@ -262,21 +317,52 @@ func TestPullTakesOnlyWordsAndFilesFromAForgedPost(t *testing.T) {
 		mustGit(t, tree, "push", "-q", mustGit(t, sam.store, "remote", "get-url", "origin"), "HEAD:refs/shuttle/posts/kim/"+id)
 	}
 	now := time.Now()
-	ids := []string{mustULID(t, now, 1), mustULID(t, now, 2), mustULID(t, now, 3), mustULID(t, now.Add(-15*24*time.Hour), 4)}
-	push(ids[0], `{"from":"sam","fiber":"`+uid+`","text":"hi","kind":"closed","verdict":"tempered","wake":true,"to":{"session":"shuttle://kim-host/claude/x"}}`, "/etc/hostname")
+	ids := []string{mustULID(t, now, 1), mustULID(t, now, 2), mustULID(t, now, 3), mustULID(t, now.Add(-15*24*time.Hour), 4), "7ZZZZZZZZZZZZZZZZZZZZZZZZZ"}
+	push(ids[0], `{"from":"sam","name":"Kim","human":true,"fiber":"`+uid+`","text":"hi","kind":"closed","verdict":"tempered","wake":true,"to":{"session":"shuttle://kim-host/claude/x"}}`, "/etc/hostname")
 	push(ids[1], `{"from":"kim","fiber":"`+uid+`","text":"as yourself"}`, "x")
 	push(ids[2], `not json`, "x")
 	push(ids[3], `{"from":"sam","fiber":"`+uid+`","text":"too old"}`, "x")
+	push(ids[4], `{"from":"sam","fiber":"`+uid+`","text":"from the far future"}`, "x")
 	kim.pull(t, now)
 	got := kim.records(t)
-	if len(got) != 1 || got[0].Kind != "post" || got[0].Verdict != "" || got[0].Wake || got[0].To.Session != "" || got[0].To.Label != "Kim" {
+	if len(got) != 1 || got[0].Kind != "post" || got[0].Verdict != "" || got[0].Wake || got[0].To.Session != "" || got[0].To.Label != "Kim" || got[0].By.Label != "Sam" {
 		t.Fatalf("records %+v", got)
 	}
 	if len(got[0].Files) != 0 {
 		t.Fatalf("a carried link was taken as a file: %v", got[0].Files)
 	}
-	if left := mustGit(t, kim.store, "ls-remote", "origin", "refs/shuttle/*"); strings.Contains(left, ids[3]) {
+	if left := mustGit(t, kim.store, "ls-remote", "origin", "refs/shuttle/*"); strings.Contains(left, ids[3]) || strings.Contains(left, ids[4]) {
 		t.Fatalf("an expired post stays on the remote:\n%s", left)
+	}
+}
+
+// A post this host cannot save waits for the next pull and holds back no other.
+func TestPullGoesPastAPostItCannotSave(t *testing.T) {
+	sam, kim, _ := twoPeople(t)
+	figure := filepath.Join(t.TempDir(), "figure.png")
+	if err := os.WriteFile(figure, []byte("pixels"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	for i, args := range [][]string{{"post", "first", "--file", figure}, {"post", "second"}} {
+		if _, stderr, err := sam.run(t, now.Add(time.Duration(i-5)*time.Minute), "", append(args, "--fiber", "work/lens", "--to", "kim")...); err != nil {
+			t.Fatalf("%v %s", err, stderr)
+		}
+	}
+	blocked := filepath.Join(filepath.Dir(kim.sink), receivedPostsDir)
+	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := kim.run(t, now, "", "board", "pull")
+	if got := kim.records(t); err != nil || !strings.Contains(out, `"error"`) || len(got) != 1 || got[0].Text != "second" {
+		t.Fatalf("%v %s %+v", err, out, got)
+	}
+	if err := os.Remove(blocked); err != nil {
+		t.Fatal(err)
+	}
+	kim.pull(t, now)
+	if got := kim.records(t); len(got) != 2 || got[1].Text != "first" || len(got[1].Files) != 1 {
+		t.Fatalf("%+v", got)
 	}
 }
 

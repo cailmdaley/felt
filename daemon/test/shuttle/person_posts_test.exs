@@ -221,6 +221,33 @@ defmodule Shuttle.PersonPostsTest do
     refute_received {:ran, "shuttle", ["board", "reply" | _], _}
   end
 
+  test "a fiber of this fleet with a verdict, or with no host, is theirs to answer on" do
+    now = System.system_time(:millisecond)
+    settled = put_in(entry(@ours, "test-host", "pando/ours").fiber["status"], "closed")
+    settled = put_in(settled.fiber["tempered"], true)
+
+    board([settled, entry(@theirs, nil, "pando/shapes/mask")], [
+      received(@ours, "brd-1", now - 2_000, now - 1_000, "one more thing"),
+      received(@theirs, "brd-2", now - 2_000, now - 1_000, "the mask is ready")
+    ])
+
+    # The live board has no row of its own for settled work, so the post brings one.
+    assert %{"from" => "calum", "fiber" => %{"outcome" => "one more thing"}} =
+             Enum.find(rows("?archived=false"), &(&1["fiber"]["uid"] == @ours))
+
+    for {uid, post} <- [{@ours, "brd-1"}, {@theirs, "brd-2"}] do
+      assert %{"posted" => true} =
+               api_conn()
+               |> post(
+                 "/api/v1/dispatch",
+                 Jason.encode!(%{fiber_id: uid, user_message: "noted", force: true})
+               )
+               |> json_response(200)
+
+      assert_received {:ran, "shuttle", ["board", "reply", ^post], "noted"}
+    end
+  end
+
   test "the timer pulls, and logs a store that stays unreachable once" do
     Env.put_app_env(
       :person_posts_answer,

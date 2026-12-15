@@ -188,6 +188,20 @@ defmodule Shuttle.RemoteTemporalRegistry do
   end
 
   @doc """
+  The board records of `entries_nowait/1` that `Shuttle.Board.from_person?/1`
+  picks, as `[{remote, record}]`. They are picked in this process: the board's
+  polled feed asks, and a fleet's whole board is megabytes to copy out.
+  """
+  def person_posts_nowait,
+    do:
+      RegistryCommon.read(
+        Shuttle.Env.server(__MODULE__),
+        :person_posts_nowait,
+        [],
+        RegistryCommon.read_timeout_ms()
+      )
+
+  @doc """
   Synchronously fetches every feed of every remote once, ignoring the gate,
   and returns when all have been handled. Inline (no `Task`) — used by tests to
   prime the registry deterministically against a stub client.
@@ -233,6 +247,18 @@ defmodule Shuttle.RemoteTemporalRegistry do
   def handle_call({:entries_nowait, feed}, _from, state) do
     state = state |> reload_remotes() |> start_due_fetches(feed)
     {:reply, build_view(state, feed), state}
+  end
+
+  def handle_call(:person_posts_nowait, _from, state) do
+    state = state |> reload_remotes() |> start_due_fetches(:board)
+
+    posts =
+      for {name, entry} <- state.entries,
+          record <- entry.feeds[:board].items,
+          Shuttle.Board.from_person?(record),
+          do: {name, record}
+
+    {:reply, posts, state}
   end
 
   def handle_call({:entries, feed}, from, state) do

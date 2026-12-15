@@ -52,6 +52,14 @@ describe('workspace file viewer hooks', () => {
     expect(source.searchParams.get('origin')).toBe('host-b')
     disposeFileViewer(viewer)
   })
+  it('marks a page another person sent, which the board then tells nothing', () => {
+    const marked = (path: string): boolean => {
+      const viewer = buildFileViewer('', path, 'host-b')
+      watch.content!('<p>Report</p>')
+      return 'received' in viewer.querySelector('iframe')!.dataset
+    }
+    expect([marked('/data/received-posts/01KTS/report.html'), marked('/reports/run/report.html')]).toEqual([true, false])
+  })
   it('renders a Markdown file\'s prose without its frontmatter', () => {
     const viewer = buildFileViewer('', '/store/.felt/work/task/task.md', 'host-b')
     watch.content!('---\nname: Task\nstatus: closed\ntempered: true\n---\n\n## Desired State\n\nThe cut is chosen.\n')

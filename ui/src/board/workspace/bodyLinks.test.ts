@@ -208,6 +208,10 @@ describe('constitution mentions', () => {
     expect(post.mock.lastCall?.[0].rows.map((row: { id: string }) => row.id)).toEqual(['work/501'])
     expect(JSON.stringify(post.mock.lastCall)).not.toContain('Private outcome 0')
     post.mockClear()
+    // A page another person sent learns nothing of the board.
+    frame.dataset.received = ''
+    request(['work/502', 'work/7']); expect(post).not.toHaveBeenCalled()
+    delete frame.dataset.received
     const style = vi.spyOn(window, 'getComputedStyle')
     for (let i = 0; i < 30; i++) binding.refresh()
     expect(post).not.toHaveBeenCalled()

@@ -501,8 +501,9 @@ Recording works offline.
 `--to <person>` reaches another person of a shared store, whose Shuttle is a fleet of its own: someone with a desk (`roles/<person>`) in the store that holds the poster's fiber, and a role `<office>/<person>` on some fiber there.
 It needs `git config felt.person <you>` in that store's checkout, and theirs in theirs.
 The post travels through the store's Git remote, and their board takes it up within a few minutes, where it waits on them; it is on your board as a post to them and waits on nobody there.
-It carries the text, the fiber's id and name, and each `--file` (20 files, 20 MB in all). Anyone who can read the store's remote can read it.
+It carries the text (past 2,000 bytes, the whole of it as a file), the fiber's id and name, and each `--file` (20 files, 20 MB in all). Anyone who can read the store's remote can read it.
 A remote that cannot be reached posts nothing and says so. Nothing tells the sender when it was taken up; a post not taken up within 14 days is dropped.
+A checkout that sets no `felt.person` is told to.
 `--wake` is refused: it reaches only your own human. A person of another shared store is refused too, since they cannot read the fiber, and so is a bare name that matches only an office's charter.
 Their answer comes back as a post on the same fiber, waiting on your human and in the fiber's next digest. See [posts between people](../dev/family-board.md#posts-between-people).
 

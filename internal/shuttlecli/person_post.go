@@ -38,6 +38,9 @@ const (
 	personPostRetention = 14 * 24 * time.Hour // the board's reach (Shuttle.Board)
 	personPostMaxBytes  = 20 << 20
 	personPostMaxFiles  = 20
+	personPostMaxName   = 200               // bytes; a longer one leaves no room for the suffix of an atomic write
+	personPostSkew      = 24 * time.Hour    // how far ahead of this host's clock a sender's may run
+	personPostWhole     = "full message.md" // carries a text longer than a board line
 	personPostTimeout   = 60 * time.Second
 	receivedPostsDir    = "received-posts"
 )
@@ -47,13 +50,17 @@ const (
 // for a reader whose checkout does not hold it yet.
 type personPost struct {
 	From  string `json:"from"`
-	Name  string `json:"name,omitempty"`
 	Human bool   `json:"human,omitempty"`
 	Fiber string `json:"fiber"`
 	ID    string `json:"id,omitempty"`
 	Title string `json:"title,omitempty"`
 	Text  string `json:"text"`
 }
+
+// personLabel is a person's name as a board shows it. It comes from the name
+// in the post's address and nothing the post says of itself, so no post can
+// speak as someone else.
+func personLabel(person string) string { return strings.ToUpper(person[:1]) + person[1:] }
 
 // sharedStore is a felt store whose repository names the person this checkout
 // works for (felt.person).
@@ -62,7 +69,7 @@ type sharedStore struct {
 	Repo, Felt string
 	// Mount is the id prefix its fibers have in the configured store it was reached through, "" for that store itself.
 	Mount string
-	// Person is felt.person: who works here.
+	// Person is felt.person: who works here, "" where the repository names nobody.
 	Person string
 }
 
@@ -92,9 +99,8 @@ func (a *app) postGit(repo string, stdin []byte, args ...string) ([]byte, error)
 	return out, nil
 }
 
-// sharedStoreAt is the shared store holding feltDir, a .felt directory, or nil
-// when its repository names no person.
-func (a *app) sharedStoreAt(feltDir string) *sharedStore {
+// storeAt is the store of feltDir, a .felt directory, or nil outside a repository.
+func (a *app) storeAt(feltDir string) *sharedStore {
 	real, err := filepath.EvalSymlinks(feltDir)
 	if err != nil || filepath.Base(real) != ".felt" {
 		return nil
@@ -103,11 +109,7 @@ func (a *app) sharedStoreAt(feltDir string) *sharedStore {
 	if err != nil {
 		return nil
 	}
-	person := felt.PersonAt(filepath.Join(real, "x"))
-	if person == "" {
-		return nil
-	}
-	return &sharedStore{Repo: strings.TrimSpace(string(out)), Felt: real, Person: person}
+	return &sharedStore{Repo: strings.TrimSpace(string(out)), Felt: real, Person: felt.PersonAt(filepath.Join(real, "x"))}
 }
 
 // sharedStores lists the configured stores, and the stores mounted at their
@@ -120,7 +122,7 @@ func (a *app) sharedStores() ([]sharedStore, error) {
 	var stores []sharedStore
 	seen := map[string]bool{}
 	add := func(dir, mount string) {
-		if store := a.sharedStoreAt(dir); store != nil && !seen[store.Repo] {
+		if store := a.storeAt(dir); store != nil && store.Person != "" && !seen[store.Repo] {
 			seen[store.Repo] = true
 			store.Mount = mount
 			stores = append(stores, *store)
@@ -175,36 +177,53 @@ func (a *app) postRemote(repo string) string {
 	return "origin"
 }
 
-// otherPerson resolves name as someone other than this checkout's person in
-// the shared store that holds f. It returns nil when name is nobody there. A
-// person of another shared store is an error: they cannot read f.
-func (a *app) otherPerson(name string, st *felt.Storage, f *felt.Felt) (*sharedStore, string, error) {
-	name = strings.ToLower(strings.TrimSpace(name))
+// addressPerson resolves name, what f's post says in --to, as a person: the
+// human here under the name a shared store knows them by, or someone else in
+// the shared store that holds f, returned with that store. It answers nil when
+// name is nobody. A person f's post cannot reach is an error: one of another
+// shared store, who cannot read f, or one of a checkout that does not say who
+// works in it.
+func (a *app) addressPerson(name string, st *felt.Storage, f *felt.Felt) (*boardParty, *sharedStore, error) {
+	name = strings.ToLower(name)
 	var own *sharedStore
 	if st != nil {
 		if file, err := filepath.EvalSymlinks(st.Path(f.ID)); err == nil {
 			if root := workerStoreRoot(file); root != "" {
-				own = a.sharedStoreAt(filepath.Join(root, ".felt"))
+				own = a.storeAt(filepath.Join(root, ".felt"))
 			}
 		}
 	}
-	if own != nil && name != own.Person && own.hasPerson(name) {
-		return own, name, nil
+	known := own != nil && own.hasPerson(name)
+	if own != nil && own.Person != "" {
+		if name == own.Person {
+			return a.humanParty(), nil, nil
+		}
+		if known {
+			return &boardParty{Person: name}, own, nil
+		}
 	}
 	stores, err := a.sharedStores()
 	if err != nil {
-		return nil, "", nil
+		return nil, nil, nil
 	}
 	for _, store := range stores {
-		if (own == nil || store.Repo != own.Repo) && name != store.Person && store.hasPerson(name) {
+		if name == store.Person {
+			return a.humanParty(), nil, nil
+		}
+	}
+	if known {
+		return nil, nil, fmt.Errorf("%s works in %s, but this checkout does not say who you are there: run 'git -C %s config felt.person <your name>' and post again", name, own.Repo, own.Repo)
+	}
+	for _, store := range stores {
+		if (own == nil || store.Repo != own.Repo) && store.hasPerson(name) {
 			where := store.Mount
 			if where == "" {
 				where = store.Repo
 			}
-			return nil, "", fmt.Errorf("%s reads %s, and %s is not in it: post from a fiber there, with --fiber <id>", name, where, f.ID)
+			return nil, nil, fmt.Errorf("%s reads %s, and %s is not in it: post from a fiber there, with --fiber <id>", name, where, f.ID)
 		}
 	}
-	return nil, "", nil
+	return nil, nil, nil
 }
 
 // storeFiberID is f's id in its own repository's store, whatever mount f was reached through.
@@ -248,6 +267,9 @@ func (a *app) readPostFiles(paths []string) (names []string, blobs map[string][]
 			return nil, nil, err
 		}
 		name := filepath.Base(abs)
+		if len(name) > personPostMaxName {
+			return nil, nil, fmt.Errorf("the name of %s is %d bytes long, and a post to another person carries names of at most %d", file, len(name), personPostMaxName)
+		}
 		ext := filepath.Ext(name)
 		for n := 2; blobs[name] != nil; n++ {
 			name = fmt.Sprintf("%s-%d%s", strings.TrimSuffix(filepath.Base(abs), ext), n, ext)
@@ -314,14 +336,18 @@ func (a *app) sendPersonPost(store *sharedStore, to string, post personPost, att
 	if err != nil {
 		return "", err
 	}
+	// A board line is cut at its limit; the whole text then goes along as a file.
+	if whole := strings.TrimSpace(post.Text); len(whole) > len(boardText(whole)) {
+		if blobs[personPostWhole] == nil {
+			names = append(names, personPostWhole)
+		}
+		blobs[personPostWhole] = []byte(whole)
+	}
 	id, err := ulid.New(ulid.Timestamp(a.eventNow()), a.boardEntropy)
 	if err != nil {
 		return "", fmt.Errorf("generate post id: %w", err)
 	}
-	post.From, post.Name, post.Text = store.Person, a.humanLabel(), boardText(post.Text)
-	if strings.EqualFold(post.Name, "human") {
-		post.Name = store.Person
-	}
+	post.From, post.Text = store.Person, boardText(post.Text)
 	if err := a.pushPersonPost(store, to, id, post, names, blobs); err != nil {
 		return "", err
 	}
@@ -365,7 +391,9 @@ func listPostRefs(out []byte, person string) map[ulid.ULID]string {
 
 // pullPersonPosts records every post to the store's person that this
 // repository has not seen, oldest first. The same ref kept locally marks a
-// post as recorded; a post past the board's reach is removed from both sides.
+// post as recorded. One that cannot be taken up now holds back no other and is
+// tried again at the next pull. A post past the board's reach, or dated where
+// no clock is, is removed from both sides.
 func (a *app) pullPersonPosts(store *sharedStore) ([]receivedPost, error) {
 	if !felt.ValidRole(store.Person) || strings.Contains(store.Person, "/") {
 		return nil, fmt.Errorf("felt.person %q is not a person's name", store.Person)
@@ -383,10 +411,12 @@ func (a *app) pullPersonPosts(store *sharedStore) ([]receivedPost, error) {
 		return nil, err
 	}
 	there, here := listPostRefs(listed, store.Person), listPostRefs(held, store.Person)
-	expired := func(id ulid.ULID) bool { return a.eventNow().Sub(ulid.Time(id.Time())) > personPostRetention }
+	expired := func(id ulid.ULID) bool {
+		age := a.eventNow().Sub(ulid.Time(id.Time()))
+		return age > personPostRetention || age < -personPostSkew
+	}
 
 	var fresh []ulid.ULID
-	fetch := []string{"fetch", "--quiet", "--no-tags", "--no-write-fetch-head", remote}
 	drop := []string{"push", "--quiet", "--no-verify", remote}
 	for id := range there {
 		switch {
@@ -394,27 +424,17 @@ func (a *app) pullPersonPosts(store *sharedStore) ([]receivedPost, error) {
 			drop = append(drop, ":"+prefix+id.String())
 		case here[id] == "":
 			fresh = append(fresh, id)
-			fetch = append(fetch, prefix+id.String())
 		}
 	}
+	sort.Slice(fresh, func(i, j int) bool { return fresh[i].Compare(fresh[j]) < 0 })
 	var received []receivedPost
-	if len(fresh) > 0 {
-		if _, err := a.postGit(store.Repo, nil, fetch...); err != nil {
-			return nil, err
-		}
-		sort.Slice(fresh, func(i, j int) bool { return fresh[i].Compare(fresh[j]) < 0 })
-		for _, id := range fresh {
-			post, err := a.receivePersonPost(store, id, there[id])
-			if err != nil {
-				fmt.Fprintf(a.env.Stderr, "warning: post %s%s is unreadable and was skipped: %v\n", prefix, id, err)
-			} else if err := a.recordReceivedPost(store, id, there[id], post); err != nil {
-				return received, err
-			} else {
-				received = append(received, receivedPost{ID: "brd-" + id.String(), From: post.From, Fiber: post.Fiber})
-			}
-			if _, err := a.postGit(store.Repo, nil, "update-ref", prefix+id.String(), there[id]); err != nil {
-				return received, err
-			}
+	var failed error
+	for _, id := range fresh {
+		post, err := a.takeUpPost(store, remote, prefix+id.String(), id, there[id])
+		if err != nil {
+			failed = errors.Join(failed, fmt.Errorf("post %s: %w", id, err))
+		} else if post != nil {
+			received = append(received, *post)
 		}
 	}
 	for id := range here {
@@ -429,7 +449,26 @@ func (a *app) pullPersonPosts(store *sharedStore) ([]receivedPost, error) {
 		// Another of the person's hosts may have removed them first.
 		_, _ = a.postGit(store.Repo, nil, drop...)
 	}
-	return received, nil
+	return received, failed
+}
+
+// takeUpPost fetches one post, records it and marks it as recorded. A post
+// that says nothing a board can show is marked too, and answered as nil.
+func (a *app) takeUpPost(store *sharedStore, remote, ref string, id ulid.ULID, commit string) (*receivedPost, error) {
+	if _, err := a.postGit(store.Repo, nil, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", remote, ref); err != nil {
+		return nil, err
+	}
+	var received *receivedPost
+	post, err := a.receivePersonPost(store, commit)
+	if err != nil {
+		fmt.Fprintf(a.env.Stderr, "warning: %s is unreadable and was skipped: %v\n", ref, err)
+	} else if err := a.recordReceivedPost(store, id, commit, post); err != nil {
+		return nil, err
+	} else {
+		received = &receivedPost{ID: "brd-" + id.String(), From: post.From, Fiber: post.Fiber}
+	}
+	_, err = a.postGit(store.Repo, nil, "update-ref", ref, commit)
+	return received, err
 }
 
 func (a *app) receivedPostDir(id ulid.ULID) (string, error) {
@@ -442,7 +481,7 @@ func (a *app) receivedPostDir(id ulid.ULID) (string, error) {
 
 // receivePersonPost reads and checks a fetched post. Whoever can push to the
 // store can write one, so every field is held to what a post may say.
-func (a *app) receivePersonPost(store *sharedStore, id ulid.ULID, commit string) (*personPost, error) {
+func (a *app) receivePersonPost(store *sharedStore, commit string) (*personPost, error) {
 	size, err := a.postGit(store.Repo, nil, "cat-file", "-s", commit+":"+personPostEnvelope)
 	if err != nil {
 		return nil, err
@@ -469,10 +508,6 @@ func (a *app) receivePersonPost(store *sharedStore, id ulid.ULID, commit string)
 	case post.ID != "" && (path.Clean(post.ID) != post.ID || path.IsAbs(post.ID) || strings.HasPrefix(post.ID, "..")):
 		return nil, fmt.Errorf("its fiber id is %q", post.ID)
 	}
-	post.Name = strings.TrimSpace(boardSingleLine(post.Name))
-	if post.Name == "" || len(post.Name) > 60 {
-		post.Name = post.From
-	}
 	post.Title = boardSingleLine(boardText(post.Title))
 	return &post, nil
 }
@@ -493,14 +528,14 @@ func (a *app) saveReceivedFiles(store *sharedStore, id ulid.ULID, commit string)
 	for _, entry := range strings.Split(string(out), "\x00") {
 		meta, name, ok := strings.Cut(entry, "\t")
 		fields := strings.Fields(meta)
-		if !ok || len(fields) != 4 || fields[1] != "blob" || !strings.HasPrefix(fields[0], "100") || name != filepath.Base(name) || strings.HasPrefix(name, ".") || strings.ContainsAny(name, "\\\n\r") {
+		if !ok || len(fields) != 4 || fields[1] != "blob" || !strings.HasPrefix(fields[0], "100") || name != filepath.Base(name) || strings.HasPrefix(name, ".") || strings.ContainsAny(name, "\\\n\r") || len(name) > personPostMaxName {
 			continue
 		}
 		var size int64
 		if _, err := fmt.Sscan(fields[3], &size); err != nil {
 			continue
 		}
-		if total += size; total > personPostMaxBytes || len(files) == personPostMaxFiles {
+		if total += size; total > personPostMaxBytes || len(files) > personPostMaxFiles { // one more than --file allows, for personPostWhole
 			return files, nil
 		}
 		data, err := a.postGit(store.Repo, nil, "cat-file", "blob", fields[2])
@@ -527,7 +562,7 @@ func (a *app) recordReceivedPost(store *sharedStore, id ulid.ULID, commit string
 	if err != nil {
 		return err
 	}
-	label, fiberID := post.Name, post.ID
+	label, fiberID := personLabel(post.From), post.ID
 	if !post.Human {
 		label += "’s agent"
 	}
@@ -619,7 +654,7 @@ func (a *app) findReceivedPost(id ulid.ULID) (*sharedStore, *personPost, error) 
 			if err != nil {
 				continue
 			}
-			post, err := a.receivePersonPost(&store, id, strings.TrimSpace(string(commit)))
+			post, err := a.receivePersonPost(&store, strings.TrimSpace(string(commit)))
 			return &store, post, err
 		}
 		return nil, nil, nil

@@ -1,7 +1,7 @@
 defmodule Shuttle.BoardFamily do
   @moduledoc "Resolve board records against the current constitution tree."
 
-  alias Shuttle.{EventStream, Messaging, SessionBinding, Threads}
+  alias Shuttle.{Board, EventStream, Messaging, SessionBinding, Threads}
 
   @doc "Build a session index from cached worker identities and receiver succession."
   def session_index(entries, own_host, bindings \\ EventStream.session_bindings()) do
@@ -163,7 +163,8 @@ defmodule Shuttle.BoardFamily do
 
   A post to another person (`to.person`) is on their board and no line here.
   A post from one is that person's line: it supersedes nothing the fiber's own
-  worker said, and waits when no line of the worker's does.
+  worker said, and waits when no line of the worker's does. What the human did
+  before it arrived did not answer it, however long ago it was written.
   """
   def waiting(records) do
     records = Enum.filter(records, &(is_binary(&1["id"]) and is_integer(&1["timestamp"])))
@@ -186,11 +187,19 @@ defmodule Shuttle.BoardFamily do
       |> Enum.group_by(& &1["fiber"], order)
       |> Map.new(fn {uid, stamps} -> {uid, Enum.max(stamps)} end)
 
+    # Each host that took a post up says when; the human could read it from the first.
+    arrivals =
+      for %{"received_at" => at} = record when is_integer(at) <- records,
+          Board.from_person?(record),
+          reduce: %{},
+          do: (acc -> Map.update(acc, record["id"], at, &min(&1, at)))
+
+    said = &{Map.get(arrivals, &1["id"], &1["timestamp"]), &1["id"]}
     cleared = cleared_to(records)
 
     for {uid, line} <- latest,
         person?(line["to"]),
-        not (Map.has_key?(handled, uid) and Map.fetch!(handled, uid) > order.(line)),
+        not (Map.has_key?(handled, uid) and Map.fetch!(handled, uid) > said.(line)),
         Map.get(cleared, uid, -1) < line["timestamp"],
         into: %{},
         do: {uid, %{"id" => line["id"], "at" => line["timestamp"]}}
