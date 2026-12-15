@@ -40,7 +40,7 @@ const plain = (markdown: string): string => {
 
 /**
  * What a thread is doing, in a line, and when that was said: what it wants
- * of the human; else what it last said, when its live worker said it since
+ * of the human, after the name of another person who wrote it; else what it last said, when its live worker said it since
  * its launch; else the newer of the last thing it said and its outcome
  * (timed by the outcome's write, or the file's last write when absent); else its
  * faint word when quiet, or its turn's word, timed from its launch while it
@@ -48,7 +48,7 @@ const plain = (markdown: string): string => {
  */
 export function doing(card: KanbanCard, waits: Waits, said?: { text: string; at: number }): { text: string; at: number } {
   const want = wantOf(card, waits)
-  if (want) return { text: plain(want.text), at: want.at > 1 ? want.at : lastActive(card) }
+  if (want) return { text: `${want.line?.from ? `${want.line.from}: ` : ''}${plain(want.text)}`, at: want.at > 1 ? want.at : lastActive(card) }
   const spoken = said?.text.trim() ? said : undefined
   const since = hasLiveWorker(card) ? instantMs(card.dispatchedAt) : undefined
   if (spoken && since !== undefined && spoken.at >= since) return { text: plain(spoken.text), at: spoken.at }

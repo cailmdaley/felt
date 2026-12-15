@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { card } from '../testFixtures.js'
 import { threadRow } from './threadRow.js'
+import { BoardFeed } from '../boardFeed.js'
 import { parseCompositeFeed } from '../KanbanComposite.js'
 import { cardFromCompositeEntry } from '../KanbanReadModel.js'
 
@@ -34,6 +35,15 @@ describe('threadRow', () => {
     const launched = threadRow({ ...busy, dispatchedAt: when(23) }, { waits: new Map(), now })
     expect([launched.querySelector('.thread-row-doing')!.textContent, launched.querySelector('.thread-row-age')!.textContent]).toStrictEqual(['working', '23h'])
     expect(threadRow(card({ id: 'office', column: 'roles' }), { waits: new Map(), now }).querySelector('.thread-row-doing')!.textContent).toBe('seat')
+  })
+  it('says who wrote a line that waits when another person did, as the board feed names them', async () => {
+    const posted = { id: 'p', type: 'board', kind: 'post', timestamp: now - hour, fiber: 'mask', text: 'The **v2** mask is out.', by: { person: 'robin', label: 'Robin’s agent', fiber: 'mask' }, to: { label: 'Sam' } }
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ family: null, viewer: null, records: [posted], reach_ms: 86_400_000, waiting: { mask: { id: 'p', at: now - hour } } }))))
+    const feed = new BoardFeed('')
+    feed.readBoard()
+    await vi.waitFor(() => expect(feed.waiting.get('mask')?.text).toBeDefined())
+    expect(threadRow(card({ id: 'mask', uid: 'mask' }), { waits: feed.waiting, now }).querySelector('.thread-row-doing')!.textContent).toBe('Robin’s agent: The v2 mask is out.')
+    vi.unstubAllGlobals()
   })
   it('ages and orders an outcome by its own time through the board feed, falling back only when absent', () => {
     const fromFeed = (outcome_at?: string) => cardFromCompositeEntry(parseCompositeFeed({ fibers: [{

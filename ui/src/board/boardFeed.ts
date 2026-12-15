@@ -26,9 +26,10 @@ export interface BoardRecord {
 /**
  * The line a fiber waits on the human with: its record's id and time, and,
  * once its family's records hold it, its kind (`post`, `asked` or `closed`),
- * its words and the files it attached.
+ * its words, the files it attached, and who wrote it when that is another
+ * person or their agent.
  */
-export interface Wait { id: string; at: number; kind?: string; text?: string; files?: string[] }
+export interface Wait { id: string; at: number; kind?: string; text?: string; files?: string[]; from?: string }
 
 /** When a record reached this daemon: its arrival, for a remote one, else its time. */
 export const arrived = (record: BoardRecord): number => record.received_at ?? record.timestamp
@@ -111,7 +112,7 @@ export class BoardFeed {
     for (const [uid, line] of this.lines) {
       if ((this.cleared.get(uid) ?? -Infinity) >= line.at) continue
       const record = this.record(line.id)
-      waits.set(uid, record ? { ...line, kind: record.kind, text: record.text, files: record.files } : line)
+      waits.set(uid, record ? { ...line, kind: record.kind, text: record.text, files: record.files, ...record.by?.person ? { from: record.by.label ?? record.by.person } : {} } : line)
     }
     const changed = waits.size !== this.waits.size || [...waits].some(([uid, wait]) => this.waits.get(uid)?.id !== wait.id || this.waits.get(uid)?.kind !== wait.kind)
     this.waits = waits
