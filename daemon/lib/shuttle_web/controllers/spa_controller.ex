@@ -26,7 +26,7 @@ defmodule ShuttleWeb.SpaController do
   defp page(conn, file) do
     path = Path.join(ShuttleWeb.Assets.dist(), file)
 
-    case File.stat(path, time: :posix) do
+    case Shuttle.FS.stat(path, time: :posix) do
       {:ok, %File.Stat{type: :regular, size: size, mtime: mtime}} ->
         etag = ~s(W/"#{size}-#{mtime}")
         conn = conn |> put_resp_header("etag", etag) |> put_resp_header("cache-control", "no-cache")

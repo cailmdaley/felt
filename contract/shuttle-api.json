@@ -22,6 +22,7 @@
         "POST /transition",
         "POST /attach",
         "POST /go",
+        "POST /rex/page-focus",
         "GET /palette",
         "POST /palette/focus",
         "GET /map/terrain",
