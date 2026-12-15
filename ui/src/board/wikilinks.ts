@@ -59,39 +59,37 @@ export function fiberIndex(shuttleBase: string): Promise<FiberIndexEntry[]> {
  * Ambiguity resolves to nothing. Two fibers ending `…/triage` mean the writer
  * has to say which, and an inert `[[triage]]` says so honestly.
  *
- * `[[store:path]]` names one fiber in one store and is matched exactly. It
- * answers with the fiber's uid, since another store may hold its own fiber at
- * the same id.
+ * `[[store:path]]` names one fiber in one store and is matched exactly. A bare
+ * link is read in `from`, the store that holds the fiber citing it, before the
+ * rest of the index. The answer is the fiber's id, or its uid when two stores
+ * each hold a fiber at that id.
  */
-export function resolveWikilink(target: string, index: FiberIndexEntry[]): string | null {
+export function resolveWikilink(target: string, index: FiberIndexEntry[], from?: string): string | null {
   const raw = target.trim().replace(/^\/+|\/+$/g, '')
   if (!raw) return null
 
   const qualified = /^([a-z][a-z0-9-]*):([^/].*)$/.exec(raw)
-  if (qualified) {
-    const [, store, id] = qualified
-    const row = index.find((r) => r.store === store && r.id === id)
-    if (row) return row.uid ?? (index.filter((r) => r.id === id).length === 1 ? id : null)
-  }
+  const row = (qualified && index.find((r) => r.store === qualified[1] && r.id === qualified[2]))
+    ?? (from ? bareMatch(raw, index.filter((r) => r.store === from)) : undefined)
+    ?? bareMatch(raw, index)
+  if (!row) return null
+  return row.uid && index.some((r) => r !== row && r.id === row.id) ? row.uid : row.id
+}
 
-  for (const row of index) if (row.id === raw) return row.id
+function bareMatch(raw: string, index: FiberIndexEntry[]): FiberIndexEntry | undefined {
+  const exact = index.find((r) => r.id === raw)
+  if (exact) return exact
 
   const lower = raw.toLowerCase()
-  const ciId = index.filter((r) => r.id.toLowerCase() === lower)
-  if (ciId.length === 1) return ciId[0].id
-
-  if (!raw.includes('/')) {
-    const bySegment = index.filter((r) => r.id.toLowerCase().endsWith('/' + lower))
-    if (bySegment.length === 1) return bySegment[0].id
-  } else {
-    const bySuffix = index.filter((r) => r.id.toLowerCase().endsWith('/' + lower))
-    if (bySuffix.length === 1) return bySuffix[0].id
+  for (const matches of [
+    (r: FiberIndexEntry) => r.id.toLowerCase() === lower,
+    (r: FiberIndexEntry) => r.id.toLowerCase().endsWith('/' + lower),
+    (r: FiberIndexEntry) => r.name.toLowerCase() === lower,
+  ]) {
+    const rows = index.filter(matches)
+    if (rows.length === 1) return rows[0]
   }
-
-  const byName = index.filter((r) => r.name.toLowerCase() === lower)
-  if (byName.length === 1) return byName[0].id
-
-  return null
+  return undefined
 }
 
 /**
@@ -107,6 +105,8 @@ export async function installWikilinks(
   opts: {
     shuttleBase: string
     onOpen: (fiberId: string) => void
+    /** The uid of the fiber being read, whose store its bare links are read in. */
+    citing?: string
     /** Resolve targets with this instead of the wikilink rules; null leaves one plain. */
     resolve?: (target: string, index: FiberIndexEntry[]) => string | null
     /** Guard against a panel that closed (or re-rendered) while we awaited. */
@@ -127,10 +127,11 @@ export async function installWikilinks(
   }
   if (opts.stillCurrent && !opts.stillCurrent()) return
 
+  const from = opts.citing ? index.find((r) => r.uid === opts.citing)?.store : undefined
   for (const a of links) {
     if (a.dataset.constitution) continue
     const target = a.dataset.fiber ?? ''
-    const id = (opts.resolve ?? resolveWikilink)(target, index)
+    const id = opts.resolve ? opts.resolve(target, index) : resolveWikilink(target, index, from)
     if (!id) {
       deaden(a)
       continue
@@ -139,7 +140,7 @@ export async function installWikilinks(
     a.classList.add('kbn-wikilink-live')
     a.setAttribute('role', 'link')
     a.setAttribute('tabindex', '0')
-    a.title = target.includes(':') ? target : id
+    a.title = index.some((r) => r.uid === id) ? target : id
     a.addEventListener('click', (e) => {
       e.preventDefault()
       e.stopPropagation()

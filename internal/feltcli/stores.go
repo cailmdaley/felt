@@ -22,11 +22,10 @@ Naming a store lets felt read it and grants nothing else.`,
 		Example: `  felt stores`,
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			storage, _, err := felt.RequireStore(a.env, a.dir)
+			stores, err := felt.NamedStores(a.env, a.dir)
 			if err != nil {
 				return err
 			}
-			stores := storage.RegisteredStores()
 			if a.json {
 				return a.outputJSON(stores)
 			}

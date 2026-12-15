@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/cailmdaley/felt/internal/sysenv"
 )
 
 // StoreConfigPrefix starts the git config keys that name this machine's
@@ -37,6 +39,19 @@ func (r RegisteredStore) Storage() *Storage { return NewStorage(r.Dir) }
 func (s *Storage) RegisteredStores() []RegisteredStore {
 	s.storesOnce.Do(func() { s.stores = readRegisteredStores(s.root) })
 	return slices.Clone(s.stores)
+}
+
+// NamedStores lists the named stores as git config reads them in dir (the
+// working directory when empty), which need not be inside a store.
+func NamedStores(env *sysenv.Env, dir string) ([]RegisteredStore, error) {
+	if storage, _, err := RequireStore(env, dir); err == nil {
+		return storage.RegisteredStores(), nil
+	}
+	dir, err := env.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	return readRegisteredStores(dir), nil
 }
 
 func readRegisteredStores(from string) []RegisteredStore {

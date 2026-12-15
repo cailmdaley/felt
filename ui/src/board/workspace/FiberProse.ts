@@ -145,7 +145,7 @@ export function buildFiberProse(
     }
   }
   installBodyFileLinks(body, opts.onFile)
-  void installWikilinks(body, { shuttleBase: opts.shuttleBase, onOpen: opts.onFiber })
+  for (const prose of [outcome, body]) void installWikilinks(prose, { shuttleBase: opts.shuttleBase, onOpen: opts.onFiber, citing: card.uid })
   const ledger = opts.holds ? buildRoleLedger(opts.holds, { onCard: opts.onCard ?? (() => {}) }) : null
   article.append(...(header.childElementCount ? [header] : []), ...(outcomeText.trim() ? [outcome] : []), ...(ledger ? [ledger] : []), body)
   scroller.append(article)

@@ -181,7 +181,8 @@ export interface RenderMarkdownOptions {
 
 // Only prose, code, tables and math placeholders belong in Markdown output.
 // No SVG/MathML, embedded documents, forms, arbitrary data attributes or handlers.
-// A placeholder's `data-tex` is TeX, never a URL, so URI rules do not apply to it.
+// A placeholder's `data-tex` is TeX and a wikilink's `data-fiber` a fiber address
+// (`store:path` looks like a URL's scheme); neither is a URL, so URI rules do not apply.
 const MARKDOWN_SANITIZER: Config = {
   ALLOWED_TAGS: [
     'a', 'b', 'blockquote', 'br', 'code', 'del', 'details', 'div', 'em',
@@ -195,7 +196,7 @@ const MARKDOWN_SANITIZER: Config = {
     'data-fiber', 'data-wikilink-raw', 'data-file-path', 'data-file-url-alt',
     'data-file-path-alt', 'data-tex', 'data-display',
   ],
-  ADD_URI_SAFE_ATTR: ['data-tex'],
+  ADD_URI_SAFE_ATTR: ['data-tex', 'data-fiber'],
   ALLOW_DATA_ATTR: false,
   ALLOW_ARIA_ATTR: false,
 }

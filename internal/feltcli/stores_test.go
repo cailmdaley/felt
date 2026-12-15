@@ -84,3 +84,19 @@ func TestNamedStoresFromEveryVerb(t *testing.T) {
 	contains(run(loom, "show", "work", "--body"), "[[pando:covariance]]")
 	sound()
 }
+
+// Names live in git config, so a directory that holds no store lists them too.
+func TestStoresListsNamesOutsideAStore(t *testing.T) {
+	t.Parallel()
+	dirs := namedStores(t, "loom", "pando")
+	repo := t.TempDir()
+	for _, args := range [][]string{{"init", "-q"}, {"config", felt.StoreConfigPrefix + "pando", dirs["pando"]}} {
+		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	out, err := runCommand(t, repo, "stores")
+	if err != nil || !strings.Contains(out, "pando\t"+dirs["pando"]) {
+		t.Fatalf("felt stores outside a store: %v\n%s", err, out)
+	}
+}

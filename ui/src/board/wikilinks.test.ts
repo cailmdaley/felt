@@ -31,6 +31,10 @@ describe('rendering a wikilink', () => {
     expect(a).toContain('>the shear paper</a>')
   })
 
+  it('keeps a target in a named store, which is spelled like a URL scheme', () => {
+    expect(attr(anchorIn(renderMarkdown('[[pando:cmbx/covariance]]', ON)), 'data-fiber')).toBe('pando:cmbx/covariance')
+  })
+
   it('leaves an ordinary markdown link alone', () => {
     expect(renderMarkdown('[a](https://x.test)', ON)).not.toContain('kbn-wikilink')
   })
@@ -72,7 +76,7 @@ describe('resolving a wikilink against the fiber index', () => {
   ]
 
   it('resolves a target only to the one fiber it names, after normalization', () => {
-    const cases: [target: string, resolves: string | null, why: string][] = [
+    const cases: [target: string, resolves: string | null, why: string, from?: string][] = [
       ['ai-futures/forth-crete-tutorial', 'ai-futures/forth-crete-tutorial', 'an exact id'],
       ['shear_2d', 'science/unions/shear_2d', 'a unique trailing segment — how a body names a sibling'],
       ['FORTH Crete tutorial', 'ai-futures/forth-crete-tutorial', 'a unique exact name — a body citing by title'],
@@ -86,9 +90,12 @@ describe('resolving a wikilink against the fiber index', () => {
       ['loom:roles/editor', 'UID-LOOM', "the named store's fiber, not its namesake"],
       ['pando:covariance', null, 'a path in a named store is exact'],
       ['wiki:cmbx/covariance', null, 'a store this machine does not hold'],
+      ['roles/editor', 'UID-PANDO', "a bare link names the citing store's own fiber", 'pando'],
+      ['roles/editor', 'UID-LOOM', "a bare link names the citing store's own fiber", 'loom'],
+      ['covariance', 'cmbx/covariance', 'a bare link its own store cannot answer is read in the others', 'loom'],
     ]
-    const failures = cases.flatMap(([target, want, why]) => {
-      const got = resolveWikilink(target, index)
+    const failures = cases.flatMap(([target, want, why, from]) => {
+      const got = resolveWikilink(target, index, from)
       return got === want ? [] : [`${why}: [[${target}]] → ${got}, want ${want}`]
     })
     expect(failures).toEqual([])

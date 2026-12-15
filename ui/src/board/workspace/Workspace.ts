@@ -998,7 +998,7 @@ export class Workspace {
       const wasLoaded = state.loaded
       const read = () => {
         timeout = window.setTimeout(() => controller.abort(), 25000)
-        return readFiber(this.opts.shuttleBase, state.card.id, state.channel.owner, controller.signal)
+        return readFiber(this.opts.shuttleBase, state.card.uid ?? state.card.id, state.channel.owner, controller.signal)
       }
       try {
         const entry = await (refresh ? inLane('slow', read) : read())
