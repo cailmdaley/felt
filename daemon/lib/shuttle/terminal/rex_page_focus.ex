@@ -1,0 +1,240 @@
+defmodule Shuttle.Terminal.RexPageFocus do
+  @moduledoc """
+  Handles Rex iOS focus/tap notifications from `page-holder.sh` panes
+  (`POST /api/v1/rex/page-focus`).
+
+  Strict invariants:
+  - Only opens loopback URLs (`http://localhost:<port>/...` or `http://127.0.0.1:<port>/...`),
+    so Rex iOS always opens its built-in in-app browser and never kicks out to external Safari.
+  - Only acts when the pane block's current `owner` in Rex is a connected `platform == "ios"`
+    app client, keeping macOS RexWeb completely untouched.
+  - For worker split panes (`[chat | page]`), fires `pane.focus.left` and `client.url.open`
+    concurrently so dismissing the in-app browser sheet (`✓`) drops the user cleanly back
+    into Chat with no loop.
+  - For single-pane global/view tabs (`Desk`, `Fleet Map`, `Channels`, or view-only places),
+    tracks `single_open[client_id]` so the Focus-In arriving right after `✓` dismissal is
+    suppressed once (no loop), while explicit taps (`trigger: "tap"`) always open and
+    switching sessions re-arms auto-open.
+  """
+  use Agent
+
+  alias Shuttle.Rex
+  alias Shuttle.Terminal.{RexBindings, RexPages}
+
+  @focus_debounce_ms 1_500
+  @tap_debounce_ms 800
+
+  def start_link(_opts \\ []),
+    do: Agent.start_link(fn -> %{recent: %{}, single_open: %{}} end, name: __MODULE__)
+
+  @doc "Clear suppressed single-pane dismiss state after iOS navigates elsewhere (e.g. Go)."
+  def clear_single_open do
+    Agent.update(server(), &%{&1 | single_open: %{}})
+  catch
+    :exit, _ -> :ok
+  end
+
+  @doc "Process a focus or tap event from a Rex page-holder pane."
+  @spec handle(module(), String.t(), String.t(), String.t(), keyword()) ::
+          {:ok, map()} | {:error, term()}
+  def handle(runner, block_id, url, trigger \\ "focus", opts \\ []) do
+    now_ms = Keyword.get_lazy(opts, :now_ms, fn -> System.monotonic_time(:millisecond) end)
+    trigger = if trigger == "tap", do: "tap", else: "focus"
+
+    with {:ok, direct_url} <- normalize_loopback(url),
+         {:ok, kind, sid} <- locate_page_block(block_id),
+         {:ok, owner} <- ios_block_owner(runner, sid, block_id) do
+      case decide(owner, block_id, kind, trigger, now_ms) do
+        {:skip, reason} ->
+          {:ok, %{opened: false, reason: reason}}
+
+        :open ->
+          case open_in_ios(runner, owner, direct_url, kind) do
+            :ok ->
+              {:ok, %{opened: true, bounced: kind == :split, client_id: owner, url: direct_url}}
+
+            {:error, _} = error ->
+              rollback_open(owner, block_id)
+              error
+          end
+      end
+    else
+      {:skip, reason} -> {:ok, %{opened: false, reason: reason}}
+      {:error, _} = error -> error
+    end
+  end
+
+  @doc false
+  def normalize_loopback(url) when is_binary(url) do
+    case URI.parse(url) do
+      %URI{scheme: "http", host: host, port: port} = uri
+      when host in ["localhost", "127.0.0.1"] and is_integer(port) and port > 0 ->
+        {:ok, URI.to_string(%{uri | host: "127.0.0.1"})}
+
+      _ ->
+        {:skip, "non_loopback"}
+    end
+  end
+
+  def normalize_loopback(_), do: {:skip, "non_loopback"}
+
+  defp locate_page_block(block_id) do
+    case RexBindings.read() do
+      {:ok, doc} ->
+        cond do
+          sid = binding_session(doc["bindings"], block_id) ->
+            {:ok, :split, sid}
+
+          sid = place_session(doc["places"], block_id) ->
+            {:ok, :single, sid}
+
+          sid = place_session(doc["views"], block_id) ->
+            {:ok, :single, sid}
+
+          sid = surface_session(doc, block_id) ->
+            {:ok, :single, sid}
+
+          true ->
+            {:skip, "unknown_block"}
+        end
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp binding_session(bindings, block_id) when is_map(bindings) do
+    Enum.find_value(bindings, fn
+      {_, %{"page_block_id" => ^block_id, "session_id" => sid}} when is_binary(sid) -> sid
+      _ -> nil
+    end)
+  end
+
+  defp binding_session(_, _), do: nil
+
+  defp place_session(places, block_id) when is_map(places) do
+    Enum.find_value(places, fn
+      {_, %{"page_block_id" => ^block_id, "session_id" => sid}} when is_binary(sid) -> sid
+      _ -> nil
+    end)
+  end
+
+  defp place_session(_, _), do: nil
+
+  defp surface_session(doc, block_id) when is_map(doc) do
+    Enum.find_value(RexPages.surface_kinds(), fn kind ->
+      case doc[Atom.to_string(kind)] do
+        %{"page_block_id" => ^block_id, "session_id" => sid} when is_binary(sid) -> sid
+        _ -> nil
+      end
+    end)
+  end
+
+  defp ios_block_owner(runner, sid, block_id) do
+    with {:ok, clients} <- Rex.clients(runner) do
+      ios_ids =
+        for %{"client_id" => cid, "info" => %{"kind" => "app", "platform" => "ios"}} = c <-
+              clients,
+            Map.get(c, "connection_state", "connected") == "connected",
+            into: MapSet.new(),
+            do: cid
+
+      if MapSet.size(ios_ids) == 0 do
+        {:skip, "no_ios_client"}
+      else
+        case Rex.blocks(runner, sid) do
+          {:ok, blocks} ->
+            case Enum.find(blocks, &(&1["block_id"] == block_id)) do
+              %{"owner" => owner} when is_binary(owner) ->
+                if MapSet.member?(ios_ids, owner),
+                  do: {:ok, owner},
+                  else: {:skip, "not_ios_owner"}
+
+              _ ->
+                {:skip, "not_ios_owner"}
+            end
+
+          {:error, :not_found} ->
+            {:skip, "unknown_block"}
+
+          {:error, _} = error ->
+            error
+        end
+      end
+    end
+  end
+
+  defp decide(owner, block_id, kind, trigger, now_ms) do
+    debounce_ms = if trigger == "tap", do: @tap_debounce_ms, else: @focus_debounce_ms
+
+    Agent.get_and_update(server(), fn state ->
+      last = Map.get(state.recent, {owner, block_id})
+
+      cond do
+        kind == :single and trigger == "focus" and Map.get(state.single_open, owner) == block_id ->
+          next_single = Map.delete(state.single_open, owner)
+          {{:skip, "dismiss_suppressed"}, %{state | single_open: next_single}}
+
+        is_integer(last) and now_ms - last < debounce_ms ->
+          {{:skip, "debounced"}, state}
+
+        true ->
+          next_recent = Map.put(state.recent, {owner, block_id}, now_ms)
+
+          next_single =
+            if kind == :single,
+              do: Map.put(state.single_open, owner, block_id),
+              else: Map.delete(state.single_open, owner)
+
+          {:open, %{state | recent: next_recent, single_open: next_single}}
+      end
+    end)
+  catch
+    :exit, _ -> :open
+  end
+
+  defp rollback_open(owner, block_id) do
+    Agent.update(server(), fn state ->
+      %{
+        state
+        | recent: Map.delete(state.recent, {owner, block_id}),
+          single_open:
+            if(Map.get(state.single_open, owner) == block_id,
+              do: Map.delete(state.single_open, owner),
+              else: state.single_open
+            )
+      }
+    end)
+  catch
+    :exit, _ -> :ok
+  end
+
+  defp open_in_ios(runner, client_id, direct_url, :split) do
+    focus_task = Task.async(fn -> Rex.perform(runner, client_id, "pane.focus.left") end)
+
+    open_task =
+      Task.async(fn ->
+        Rex.perform(runner, client_id, "client.url.open", %{"url" => direct_url})
+      end)
+
+    results = Task.yield_many([focus_task, open_task], 7_500)
+
+    for {task, nil} <- results, do: Task.shutdown(task, :brutal_kill)
+
+    case List.last(results) do
+      {_, {:ok, {:ok, _}}} -> :ok
+      {_, {:ok, {:error, reason}}} -> {:error, reason}
+      {_, {:exit, reason}} -> {:error, reason}
+      {_, nil} -> {:error, :timeout}
+    end
+  end
+
+  defp open_in_ios(runner, client_id, direct_url, :single) do
+    case Rex.perform(runner, client_id, "client.url.open", %{"url" => direct_url}) do
+      {:ok, _} -> :ok
+      {:error, _} = error -> error
+    end
+  end
+
+  defp server, do: Shuttle.Env.server(__MODULE__)
+end

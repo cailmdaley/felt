@@ -103,6 +103,23 @@ defmodule ShuttleWeb.SpaControllerTest do
       channels = get(local_conn(), "/channels?in=rex")
       assert {channels.status, channels.resp_body} == {200, "the pages"}
       assert redirected_to(get(local_conn(), "/channels/")) == "/channels"
+
+      # pages.html emits a weak ETag and answers 304 Not Modified on a matching If-None-Match.
+      [etag] = get_resp_header(desk, "etag")
+      assert get_resp_header(desk, "cache-control") == ["no-cache"]
+
+      not_mod =
+        local_conn()
+        |> put_req_header("if-none-match", etag)
+        |> get("/desk?in=rex")
+
+      assert not_mod.status == 304
+      assert not_mod.resp_body == ""
+
+      # sw.js is served as a root static file for the pages Service Worker.
+      File.write!(Path.join(dist, "sw.js"), "// sw")
+      sw = get(local_conn(), "/sw.js")
+      assert {sw.status, sw.resp_body} == {200, "// sw"}
     end
 
     test "an unhashed file is served precompressed and revalidated" do

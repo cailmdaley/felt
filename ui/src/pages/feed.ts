@@ -11,6 +11,9 @@ import type { KanbanCard, KanbanResponse } from '../board/KanbanTypes.js'
 export const POLL_MS = 15_000
 /** How often a visible page reads sent files again so new `show` items arrive promptly. */
 export const SENDS_POLL_MS = 10_000
+/** Same-origin localStorage keys for stale-while-revalidate boot of the live composite feed. */
+export const LIVE_FEED_CACHE_KEY = 'shuttle.pages.live-feed.v1'
+export const LIVE_FEED_ETAG_KEY = 'shuttle.pages.live-feed.etag.v1'
 
 /**
  * The live read `pages.html` asks for as the document arrives, before any of
@@ -83,6 +86,33 @@ export class PageFeed {
     this.sends = new FiberSends(base, { intervalMs: SENDS_POLL_MS })
     this.board.subscribe(() => this.changed())
     this.sends.subscribe(() => this.changed())
+    this.hydrateCachedLive()
+  }
+
+  private hydrateCachedLive(): void {
+    if (this.base !== '') return
+    try {
+      const raw = globalThis.localStorage?.getItem(LIVE_FEED_CACHE_KEY)
+      if (!raw) return
+      const parsed = parseCompositeFeed(JSON.parse(raw))
+      this.live = parsed
+      this.etag = globalThis.localStorage?.getItem(LIVE_FEED_ETAG_KEY) || null
+      this.classify(parsed)
+      this.loaded = true
+    } catch {
+      // Corrupt or unavailable storage: fall through to the network read cleanly.
+    }
+  }
+
+  private persistCachedLive(body: unknown, etag: string | null): void {
+    if (this.base !== '') return
+    try {
+      globalThis.localStorage?.setItem(LIVE_FEED_CACHE_KEY, JSON.stringify(body))
+      if (etag) globalThis.localStorage?.setItem(LIVE_FEED_ETAG_KEY, etag)
+      else globalThis.localStorage?.removeItem(LIVE_FEED_ETAG_KEY)
+    } catch {
+      // Storage disabled or over quota: skip caching without affecting the live page.
+    }
   }
 
   subscribe(listener: () => void): () => void {
@@ -95,6 +125,7 @@ export class PageFeed {
   start(): void {
     this.stopped = false
     document.addEventListener('visibilitychange', this.onVisibility)
+    if (this.live) this.readOwn()
     this.wake()
     if (this.pollsSends) this.pollSends(false)
     if (this.wholeBoard) this.board.readBoard()
@@ -130,7 +161,7 @@ export class PageFeed {
   get archiveSettled(): boolean {
     if (!this.loaded) return false
     if (!this.own || this.card()) return true
-    return this.archive.settled
+    return this.reads > 0 && this.archive.settled
   }
 
   /** Whether `host` is served by this fleet (local composer or a known remote origin). */
@@ -183,7 +214,7 @@ export class PageFeed {
   private readOwn(): void {
     const own = this.own, live = this.live
     if (!own || !live) return
-    if (!live.entries.some(entry => entry.fiber.uid === own.uid || (entry.fiber.id === own.uid && entry.origin === own.host))) this.archive.want()
+    if (this.reads > 0 && !live.entries.some(entry => entry.fiber.uid === own.uid || (entry.fiber.id === own.uid && entry.origin === own.host))) this.archive.want()
     const card = this.card()
     if (card) { const root = this.index.rootOf(card); this.board.read([root.uid ?? root.id]) }
   }
@@ -195,8 +226,13 @@ export class PageFeed {
       const headers = new Headers()
       if (this.etag) headers.set('If-None-Match', this.etag)
       const early = takeEarlyRead(url)
-      const res = await daemonFetch(url, { headers }, early ? () => early : undefined)
+      let res = await daemonFetch(url, { headers }, early ? () => early : undefined)
       if (reading !== this.reading) return
+      if (res.status === 304 && !this.live) {
+        this.etag = null
+        res = await daemonFetch(url, {})
+        if (reading !== this.reading) return
+      }
       if (res.status !== 304) {
         if (!res.ok) throw new Error(`The daemon answered ${res.status}`)
         const body: unknown = await res.json()
@@ -205,6 +241,7 @@ export class PageFeed {
         this.live = parseCompositeFeed(body)
         this.classify(this.live)
         this.loaded = true
+        this.persistCachedLive(body, this.etag)
       }
       this.archive.polled(res.status !== 304)
       if (this.wantsArchive) this.archive.want()

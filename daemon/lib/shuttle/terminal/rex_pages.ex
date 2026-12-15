@@ -57,13 +57,57 @@ defmodule Shuttle.Terminal.RexPages do
       *\\&in=rex) open_url="${open_url%\\&in=rex}" ;;
       *\\&in=rex\\&*) open_url="${open_url%%\\&in=rex\\&*}&${open_url#*\\&in=rex\\&}" ;;
     esac
-    printf '  Shuttle · tap to open in Rex\\n\\n  \\033]8;;%s\\033\\\\%s\\033]8;;\\033\\\\\\n' "$open_url" "$open_url"
+    printf '  Shuttle · swipe or tap to open in Rex\\n\\n  \\033]8;;%s\\033\\\\Open page\\033]8;;\\033\\\\\\n' "$open_url"
+    row_urls=()
+    row_urls[3]="$open_url"
     if [ -n "$local_base" ]; then
       printf '\\n'
+      row=5
       for pair in "Desk:${local_base}/desk" "Channels:${local_base}/channels" "Map:${local_base}/map"; do
         lbl=${pair%%:*}; u=${pair#*:}
         [ "$u" = "$open_url" ] && continue
-        printf '  %-9s \\033]8;;%s\\033\\\\%s\\033]8;;\\033\\\\\\n' "$lbl" "$u" "$u"
+        printf '  \\033]8;;%s\\033\\\\%s\\033]8;;\\033\\\\\\n' "$u" "$lbl"
+        row_urls[$row]="$u"
+        row=$((row + 1))
+      done
+    fi
+    if [ -n "$local_base" ] && [ -n "${REX_BLOCK:-}" ] && { [ -t 0 ] || [ "${REX_PAGE_FORCE_READ:-}" = "1" ]; }; then
+      notify_base="${local_base/localhost/127.0.0.1}"
+      notify() {
+        curl -sS -m 4 -X POST \\
+          --data-urlencode "block_id=$REX_BLOCK" \\
+          --data-urlencode "url=$2" \\
+          --data-urlencode "trigger=$1" \\
+          "${notify_base}/api/v1/rex/page-focus" >/dev/null 2>&1 &
+      }
+      printf '\\033[?1004h\\033[?1000h\\033[?1006h'
+      stty raw -echo 2>/dev/null
+      buf=""
+      while IFS= read -rsn1 ch; do
+        buf="${buf}${ch}"
+        if [ "${#buf}" -gt 32 ]; then
+          buf="${buf: -24}"
+        fi
+        case "$buf" in
+          *$'\\033[I')
+            buf=""
+            notify focus "$open_url"
+            ;;
+          *$'\\033[O')
+            buf=""
+            ;;
+          *$'\\033[<0;'*m)
+            seq="${buf##*$'\\033[<0;'}"
+            seq="${seq%m}"
+            row="${seq#*;}"
+            buf=""
+            target="$open_url"
+            if [[ "$row" =~ ^[0-9]+$ ]] && [ -n "${row_urls[$row]:-}" ]; then
+              target="${row_urls[$row]}"
+            fi
+            notify tap "$target"
+            ;;
+        esac
       done
     fi
     while :; do IFS= read -r _ || sleep 3600; done
@@ -135,7 +179,7 @@ defmodule Shuttle.Terminal.RexPages do
          "label" => @label,
          "options" => %{
            "shell" => "none",
-           "command" => ["sh", holder, url],
+           "command" => ["bash", holder, url],
            "exit" => %{"on_completion" => false}
          }
        }}

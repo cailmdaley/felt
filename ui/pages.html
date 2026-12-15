@@ -26,14 +26,25 @@
          (pagePreloads, vite.config.ts). -->
     <script>
       if (!document.hidden && !/^\/map\b/.test(location.pathname)) {
-        window.shuttleLiveRead = fetch('/api/v1/fibers/composite?archived=false')
+        var etag = null
+        try {
+          var cachedEtag = localStorage.getItem('shuttle.pages.live-feed.etag.v1')
+          if (cachedEtag && localStorage.getItem('shuttle.pages.live-feed.v1')) etag = cachedEtag
+        } catch (e) {}
+        window.shuttleLiveRead = fetch(
+          '/api/v1/fibers/composite?archived=false',
+          etag ? { headers: { 'If-None-Match': etag } } : undefined,
+        )
         window.shuttleLiveRead.catch(function () {})
       }
     </script>
     <!-- page code -->
     <!-- A page alone at its own address: it fills its pane or tab, on the board's paper. -->
     <style>
-      html, body { margin: 0; height: 100%; background: var(--ws-paper); color: var(--ws-ink); }
+      html, body { margin: 0; height: 100%; background: var(--ws-paper, #EDE2CE); color: var(--ws-ink, #2B241B); }
+      html[data-ws-appearance="dark"] { background: var(--ws-paper, #121B25); color: var(--ws-ink, #E6DFD1); }
+      html[data-ws-appearance="dark"][data-ws-dark-theme="lamplight"] { background: var(--ws-paper, #191419); }
+      html[data-ws-appearance="dark"] body { background: transparent; color: inherit; }
       #app { height: 100%; }
     </style>
     <title>Shuttle</title>

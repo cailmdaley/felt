@@ -9,6 +9,7 @@ import { attachConversationPicker, openActionMenu, type ConversationAction } fro
 import { canOpenDesktopApp } from '../conversationLinks.js'
 import { confirmWorkerStop, markVerdictHost, type Verdict } from './Verdicts.js'
 import { CONVERSATION_OPENING_CHANGED, conversationDestinations, conversationDevice, conversationOpening, linkDestination, resolveDestination, openDestination, type ConversationDestination, type WorkerOpener } from '../conversationOpening.js'
+import { go } from '../../pages/go.js'
 import { hasLiveWorker, type KanbanCard, type ShuttleKind } from '../KanbanTypes.js'
 import { agentGroups } from '../../forms/agents.js'
 import { dispatchFailureMessage, isAgentCard, postForceDispatch, type DispatchFailureBody, type PastedImage } from '../KanbanModalShared.js'
@@ -585,8 +586,21 @@ export class Dock {
    * reopened in a terminal on its host. A link the human chose still wins over
    * reopening. Null when there is nowhere to go.
    */
+  private openRexOnPhone(card: KanbanCard): () => void {
+    return () => {
+      const who = slug(card)
+      void go(this.shuttleBase, { uid: card.uid ?? card.id, host: card.originId ?? card.shuttleHost ?? '' }, { platform: 'ios' }).then(
+        answer => {
+          if (answer.went) showToast(`Switched Rex to ${who}`, 'success')
+          else showToast(answer.place === 'none' ? `${who} is not running.` : 'Rex on iPhone is not connected.', 'error')
+        },
+        (error: unknown) => showToast(error instanceof Error ? error.message : String(error), 'error'),
+      )
+    }
+  }
+
   private conversationRoute(card: KanbanCard): { reopen: false; destination: ConversationDestination } | { reopen: true } | null {
-    const destination = resolveDestination(conversationDestinations(card, conversationDevice(), this.onOpenWorker))
+    const destination = resolveDestination(conversationDestinations(card, conversationDevice(), this.onOpenWorker, this.openRexOnPhone(card)))
     if (conversationDevice().desktop && card.sessionUuid && !hasLiveWorker(card) && destination?.id !== conversationOpening()) return { reopen: true }
     return destination ? { reopen: false, destination } : null
   }
@@ -630,7 +644,10 @@ export class Dock {
       if (el.hasAttribute('href') || (event.key !== 'Enter' && event.key !== ' ')) return
       event.preventDefault(); el.click()
     })
-    const dispose = attachConversationPicker(el, () => conversationDestinations(target(), conversationDevice(), this.onOpenWorker))
+    const dispose = attachConversationPicker(el, () => {
+      const card = target()
+      return conversationDestinations(card, conversationDevice(), this.onOpenWorker, this.openRexOnPhone(card))
+    })
     const paint = (): void => {
       const card = target(), route = this.conversationRoute(card)
       el.hidden = !route

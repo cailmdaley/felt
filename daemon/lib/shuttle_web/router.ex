@@ -47,8 +47,10 @@ defmodule ShuttleWeb.Router do
     # Open a worker or resumed session on the board's display. Remote Rex
     # workers are selected by their owner through the reveal route.
     post("/attach", AttachController, :create)
-    # Move the Mac's Rex app to a fiber's live worker (owner-routed); a page's one verb.
+    # Move Rex (macOS or iOS) to a fiber's live worker (owner-routed); a page's one verb.
     post("/go", GoController, :create)
+    # Rex iOS page-holder pane swipe/tap notification (local host only).
+    post("/rex/page-focus", RexPageFocusController, :create)
     # Fleet-wide items and focused-thread lifecycle actions for Rex's native palette.
     get("/palette", PaletteController, :show)
     # A global page in Rex reports the thread its lifecycle keys act on.

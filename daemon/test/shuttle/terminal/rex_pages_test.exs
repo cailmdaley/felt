@@ -103,7 +103,7 @@ defmodule Shuttle.Terminal.RexPagesTest do
              "label" => "rexweb shuttle",
              "options" => %{
                "shell" => "none",
-               "command" => ["sh", holder, url],
+               "command" => ["bash", holder, url],
                "exit" => %{"on_completion" => false}
              }
            }
@@ -402,7 +402,7 @@ defmodule Shuttle.Terminal.RexPagesTest do
     File.write!(holder, String.replace(script, "while :; do IFS= read -r _ || sleep 3600; done", ""))
 
     remote_url = "https://hub.example.ts.net/thread?f=01ABC%40fir&in=rex"
-    {out, 0} = System.cmd("sh", [holder, remote_url])
+    {out, 0} = System.cmd("bash", [holder, remote_url])
     assert out =~ "\e]2;rexweb #{remote_url}\a"
     assert out =~ "\e]8;;http://localhost:4000/thread?f=01ABC%40fir\e\\"
     refute out =~ "\e]8;;#{remote_url}\e\\"
@@ -411,7 +411,7 @@ defmodule Shuttle.Terminal.RexPagesTest do
     assert out =~ "\e]8;;http://localhost:4000/map\e\\"
 
     # Desk link itself is not repeated in the footer list.
-    {desk_out, 0} = System.cmd("sh", [holder, "https://hub.example.ts.net/desk?in=rex"])
+    {desk_out, 0} = System.cmd("bash", [holder, "https://hub.example.ts.net/desk?in=rex"])
     assert length(String.split(desk_out, "\e]8;;http://localhost:4000/desk\e\\")) == 2
     assert desk_out =~ "\e]8;;http://localhost:4000/channels\e\\"
     assert desk_out =~ "\e]8;;http://localhost:4000/map\e\\"
@@ -420,9 +420,45 @@ defmodule Shuttle.Terminal.RexPagesTest do
     unix_holder = Path.join(ctx.tmp_dir, "page-holder-unix.sh")
     unix_script = RexPages.holder_script(nil)
     File.write!(unix_holder, String.replace(unix_script, "while :; do IFS= read -r _ || sleep 3600; done", ""))
-    {unix_out, 0} = System.cmd("sh", [unix_holder, "https://hub.example.ts.net/desk?in=rex"])
+    {unix_out, 0} = System.cmd("bash", [unix_holder, "https://hub.example.ts.net/desk?in=rex"])
     assert unix_out =~ "\e]2;rexweb https://hub.example.ts.net/desk?in=rex\a"
     assert unix_out =~ "\e]8;;https://hub.example.ts.net/desk\e\\"
     refute unix_out =~ "http://localhost:"
+
+    # Focus-In (\e[I) and SGR mouse tap (\e[<0;10;5m on row 5 = Desk) both trigger curl POSTs.
+    bin_dir = Path.join(ctx.tmp_dir, "stub-bin")
+    curl_log = Path.join(ctx.tmp_dir, "curl.log")
+    File.mkdir_p!(bin_dir)
+    stub_curl = Path.join(bin_dir, "curl")
+
+    File.write!(stub_curl, """
+    #!/usr/bin/env bash
+    printf '%s\\n' "$*" >> "#{curl_log}"
+    """)
+
+    File.chmod!(stub_curl, 0o755)
+    runner = Path.join(ctx.tmp_dir, "feed-input.sh")
+
+    File.write!(runner, """
+    #!/usr/bin/env bash
+    printf '\\033[I\\033[<0;10;5m' | bash "#{holder}" "#{remote_url}"
+    sleep 0.15
+    """)
+
+    {_out, 0} =
+      System.cmd("bash", [runner],
+        env: [
+          {"PATH", "#{bin_dir}:#{System.get_env("PATH")}"},
+          {"REX_BLOCK", "block:test-1"},
+          {"REX_PAGE_FORCE_READ", "1"}
+        ]
+      )
+
+    logged = File.read!(curl_log)
+    assert logged =~ "block_id=block:test-1"
+    assert logged =~ "url=http://localhost:4000/thread?f=01ABC%40fir"
+    assert logged =~ "trigger=focus"
+    assert logged =~ "url=http://localhost:4000/desk"
+    assert logged =~ "trigger=tap"
   end
 end

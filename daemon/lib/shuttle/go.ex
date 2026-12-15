@@ -22,7 +22,7 @@ defmodule Shuttle.Go do
   """
 
   alias Shuttle.{Env, FiberDocuments, OpenTrace, OriginRouter, Poller, Remote, Terminal}
-  alias Shuttle.Terminal.{Rex, RexLayout}
+  alias Shuttle.Terminal.{Rex, RexLayout, RexPageFocus}
 
   @none %{went: false, place: "none"}
   @live %{went: true, place: "live"}
@@ -50,7 +50,8 @@ defmodule Shuttle.Go do
           {:ok, answer()} | {:forwarded, non_neg_integer(), String.t()} | {:error, term()}
   def go(fiber_id, origin, opts \\ []) do
     forwarded? = Keyword.get(opts, :forwarded, false)
-    activate? = Keyword.get(opts, :activate, true) and not forwarded?
+    platform = Keyword.get(opts, :platform, :macos)
+    activate? = Keyword.get(opts, :activate, true) and not forwarded? and platform == :macos
     live_only? = Keyword.get(opts, :live_only, false)
 
     OpenTrace.run(
@@ -58,9 +59,14 @@ defmodule Shuttle.Go do
       origin,
       fn ->
         case OriginRouter.route(origin) do
-          {:error, _} = error -> error
-          :local -> here(fiber_id, not forwarded?, activate?, live_only?)
-          {:remote, %Remote{} = remote} -> there(remote, fiber_id, activate?, live_only?)
+          {:error, _} = error ->
+            error
+
+          :local ->
+            here(fiber_id, not forwarded? and platform == :macos, activate?, live_only?, platform)
+
+          {:remote, %Remote{} = remote} ->
+            there(remote, fiber_id, activate?, live_only?, platform)
         end
       end,
       "Go"
@@ -71,14 +77,19 @@ defmodule Shuttle.Go do
   Go to a global page's tab in Rex (`RexPages.surfaces/0`: the Desk, the
   Fleet Map, Channels) when `pages.desk` is enabled.
   """
-  @spec surface(atom()) :: {:ok, answer()} | {:error, term()}
-  def surface(kind) do
+  @spec surface(atom(), keyword()) :: {:ok, answer()} | {:error, term()}
+  def surface(kind, opts \\ []) do
+    platform = Keyword.get(opts, :platform, :macos)
+    activate? = Keyword.get(opts, :activate, true) and platform == :macos
+
     if Terminal.primary() == Rex and match?({:ok, %{desk: true}}, Shuttle.Host.pages()) do
       runner = runner()
 
+      if platform == :ios, do: RexPageFocus.clear_single_open()
+
       with {:ok, entry} <- RexLayout.ensure_surface(runner, kind),
-           {:ok, moved} <- Rex.select_binding(runner, entry, mac_only: true),
-           :ok <- if(moved, do: Rex.activate_app(runner), else: :ok) do
+           {:ok, moved} <- Rex.select_binding(runner, entry, platform: platform),
+           :ok <- if(moved and activate?, do: Rex.activate_app(runner), else: :ok) do
         {:ok, %{went: moved, place: Atom.to_string(kind)}}
       end
     else
@@ -99,22 +110,24 @@ defmodule Shuttle.Go do
   def http_error(reason) when is_binary(reason), do: {502, reason}
   def http_error(reason), do: {502, inspect(reason)}
 
-  defp here(fiber_id, display?, activate?, live_only?) do
+  defp here(fiber_id, display?, activate?, live_only?, platform) do
     with {:ok, fiber} <- OpenTrace.step(:fiber, fn -> fiber(fiber_id) end) do
       case Poller.live_worker(fiber["uid"] || fiber_id) do
         nil when live_only? -> {:ok, @none}
-        nil -> show_place(fiber, activate?)
-        worker -> show(worker.session, display?, activate?, live_only?)
+        nil -> show_place(fiber, activate?, platform)
+        worker -> show(worker.session, display?, activate?, live_only?, platform)
       end
     end
   end
 
-  defp show_place(fiber, activate?) do
+  defp show_place(fiber, activate?, platform) do
     if Terminal.primary() == Rex and match?({:ok, _}, Shuttle.Host.pages()) do
       runner = runner()
 
+      if platform == :ios, do: RexPageFocus.clear_single_open()
+
       with {:ok, place} <- OpenTrace.step(:place, fn -> RexLayout.ensure_place(runner, fiber) end),
-           {:ok, moved} <- Rex.select_binding(runner, place, mac_only: true),
+           {:ok, moved} <- Rex.select_binding(runner, place, platform: platform),
            :ok <- if(moved and activate?, do: Rex.activate_app(runner), else: :ok) do
         {:ok, if(moved, do: @view, else: @unshown_view)}
       end
@@ -131,18 +144,18 @@ defmodule Shuttle.Go do
     end
   end
 
-  defp show(name, display?, activate?, live_only?) do
+  defp show(name, display?, activate?, live_only?, platform) do
     runner = runner()
 
     case Terminal.locate_target(runner, name) do
       {Rex, %{"window_id" => wid} = binding} when live_only? and is_binary(wid) ->
-        select(runner, binding, activate?)
+        select(runner, binding, activate?, platform)
 
       {Rex, _binding} when live_only? ->
         {:ok, @unshown}
 
       {Rex, binding} ->
-        select(runner, binding, activate?)
+        select(runner, binding, activate?, platform)
 
       {Terminal.Tmux, _} when live_only? ->
         {:ok, @unshown}
@@ -158,16 +171,20 @@ defmodule Shuttle.Go do
     end
   end
 
-  defp select(runner, binding, activate?) do
-    with {:ok, moved} <- Rex.select_binding(runner, binding, mac_only: true),
+  defp select(runner, binding, activate?, platform) do
+    if platform == :ios, do: RexPageFocus.clear_single_open()
+
+    with {:ok, moved} <- Rex.select_binding(runner, binding, platform: platform),
          :ok <- if(moved and activate?, do: Rex.activate_app(runner), else: :ok) do
       {:ok, if(moved, do: @live, else: @unshown)}
     end
   end
 
-  defp there(remote, fiber_id, activate?, live_only?) do
+  defp there(remote, fiber_id, activate?, live_only?, platform) do
+    if platform == :ios, do: RexPageFocus.clear_single_open()
     body = %{"fiber_id" => fiber_id, "forwarded" => true}
     body = if live_only?, do: Map.put(body, "live_only", true), else: body
+    body = if platform == :ios, do: Map.put(body, "platform", "ios"), else: body
 
     case OpenTrace.step(:forward, fn -> OriginRouter.forward(remote, "/api/v1/go", body) end) do
       {:forwarded, 200, body} ->
@@ -178,7 +195,8 @@ defmodule Shuttle.Go do
             with :ok <- if(activate?, do: Rex.activate_app(runner()), else: :ok),
                  do: {:ok, %{went: true, place: place}}
 
-          {:ok, %{"tmux_session" => name}} when is_binary(name) and not live_only? ->
+          {:ok, %{"tmux_session" => name}}
+          when is_binary(name) and not live_only? and platform == :macos ->
             opened(opener().open(name, remote.name))
 
           {:ok, %{"went" => false, "place" => place}} when place in ["live", "view", "none"] ->

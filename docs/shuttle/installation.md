@@ -874,7 +874,7 @@ To serve pages from a hub address or enable global tabs (`desk`), configure `pag
 The daemon reads the setting fresh, so no restart is needed; an invalid value logs a warning and leaves pages off.
 
 The page block is a small holder labelled `rexweb shuttle` that runs `<data dir>/rex/page-holder.sh <url>`.
-It titles its terminal `rexweb <url>` (where `<url>` is `<base>/thread?f=<uid>@<host>&in=rex`) so RexWeb draws the page over any block with that label and title; without RexWeb (such as in Rex on iOS), the block prints standalone `http://localhost:<port>/...` links (without `in=rex`) so tapping opens the page in Rex's built-in in-app browser via automatic port forwarding.
+It titles its terminal `rexweb <url>` (where `<url>` is `<base>/thread?f=<uid>@<host>&in=rex`) so RexWeb draws the page over any block with that label and title; without RexWeb (such as in Rex on iOS), the block prints standalone `http://localhost:<port>/...` links (without `in=rex`) and notifies the daemon on Focus-In or tap (`POST /api/v1/rex/page-focus`) so swiping onto the page pane on iOS opens the page automatically in Rex's built-in in-app browser and bounces focus back to the worker pane.
 
 A new worker's window is created with both blocks.
 Workers already running get their page within 30 seconds, and a worker put back in view after hiding gets a new one.

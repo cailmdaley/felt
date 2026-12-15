@@ -26,14 +26,23 @@ defmodule ShuttleWeb.SpaController do
   defp page(conn, file) do
     path = Path.join(ShuttleWeb.Assets.dist(), file)
 
-    if Shuttle.FS.regular?(path) do
-      conn
-      |> put_resp_content_type("text/html")
-      |> send_file(200, path)
-    else
-      conn
-      |> put_resp_content_type("text/plain")
-      |> send_resp(404, "Shuttle UI bundle not built — run: cd ui && npm run build")
+    case File.stat(path, time: :posix) do
+      {:ok, %File.Stat{type: :regular, size: size, mtime: mtime}} ->
+        etag = ~s(W/"#{size}-#{mtime}")
+        conn = conn |> put_resp_header("etag", etag) |> put_resp_header("cache-control", "no-cache")
+
+        if ShuttleWeb.RelayHelpers.if_none_match?(conn, etag) do
+          send_resp(conn, 304, "")
+        else
+          conn
+          |> put_resp_content_type("text/html")
+          |> send_file(200, path)
+        end
+
+      _ ->
+        conn
+        |> put_resp_content_type("text/plain")
+        |> send_resp(404, "Shuttle UI bundle not built — run: cd ui && npm run build")
     end
   end
 end

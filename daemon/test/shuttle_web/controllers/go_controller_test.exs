@@ -471,4 +471,39 @@ defmodule ShuttleWeb.GoControllerTest do
     File.write!(host, ~s({"pages":{"enabled":true,"base":"http://hub.test:4000","desk":false}}))
     assert %{"went" => false, "place" => "none"} = go(%{target: "map"}) |> json_response(200)
   end
+
+  test "platform ios selects the iOS Rex app locally and remotely without macOS activation" do
+    assert :ok = Rex.launch(FakeRex, @name, "/tmp", "worker.sh", [])
+
+    assert %{"went" => true, "place" => "live"} =
+             go(%{fiber_id: uid("live"), origin: "test-host", platform: "ios"})
+             |> json_response(200)
+
+    assert [
+             %{
+               "args" => %{
+                 "client_id" => "client:phone",
+                 "action" => "session.select"
+               }
+             }
+           ] = requests("client.perform")
+
+    refute activated?()
+
+    # Forwards platform: "ios" to remote owners and never activates macOS Rex.
+    Env.put_app_env(:forward_response, {:ok, 200, ~s({"went":true,"place":"live"})})
+
+    assert %{"went" => true, "place" => "live"} =
+             go(%{fiber_id: "far", origin: "remote-a", platform: "ios"})
+             |> json_response(200)
+
+    assert_received {:forward, "http://worker.example.test:4000/api/v1/go",
+                     %{"fiber_id" => "far", "forwarded" => true, "platform" => "ios"}}
+
+    refute activated?()
+
+    # Unknown platform is rejected with 400.
+    assert %{"went" => false} =
+             go(%{fiber_id: uid("live"), platform: "android"}) |> json_response(400)
+  end
 end

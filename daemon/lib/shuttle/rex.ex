@@ -222,42 +222,69 @@ defmodule Shuttle.Rex do
   def send_key(runner, sid, bid, key),
     do: command(runner, ["send-key", "-s", sid, "-b", bid, key])
 
-  @doc """
-  The app client a selection moves: the Mac's Rex app when one is attached,
-  else any attached app (a phone's, when it is the only one). With
-  `mac_only: true` only the Mac's app answers.
-  """
-  def app_client(runner, opts \\ []) do
-    {mac_only?, opts} = Keyword.pop(opts, :mac_only, false)
-
-    with {:ok, %{"clients" => clients}} when is_list(clients) <-
-           json_command(runner, ["client", "ls", "--json"], opts) do
-      apps = Enum.filter(clients, &match?(%{"info" => %{"kind" => "app"}}, &1))
-      mac = Enum.find(apps, &match?(%{"info" => %{"platform" => "macos"}}, &1))
-
-      case if(mac_only?, do: mac, else: mac || List.first(apps)) do
-        %{"client_id" => id} -> {:ok, id}
-        nil -> {:error, :not_found}
-        _ -> {:error, {:unknown, "invalid Rex client"}}
-      end
-    else
+  @doc "Every client currently attached to the Rex server."
+  def clients(runner, opts \\ []) do
+    case json_command(runner, ["client", "ls", "--json"], opts) do
+      {:ok, %{"clients" => clients}} when is_list(clients) -> {:ok, clients}
       {:ok, _} -> {:error, {:unknown, "invalid Rex client list"}}
       error -> error
     end
   end
 
+  @doc """
+  The app client a selection moves. With `platform: :macos` (or `mac_only: true`)
+  only a connected macOS Rex app answers; with `platform: :ios` only a connected
+  iOS Rex app answers; by default a macOS app is preferred over any other attached app.
+  """
+  def app_client(runner, opts \\ []) do
+    {platform, opts} =
+      case Keyword.pop(opts, :platform) do
+        {nil, rest} ->
+          case Keyword.pop(rest, :mac_only, false) do
+            {true, rest2} -> {:macos, rest2}
+            {false, rest2} -> {:any, rest2}
+          end
+
+        {p, rest} ->
+          {p, rest}
+      end
+
+    with {:ok, clients} <- clients(runner, opts) do
+      apps =
+        Enum.filter(clients, fn c ->
+          match?(%{"info" => %{"kind" => "app"}}, c) and
+            Map.get(c, "connection_state", "connected") == "connected"
+        end)
+
+      pick =
+        case platform do
+          :macos -> Enum.find(apps, &match?(%{"info" => %{"platform" => "macos"}}, &1))
+          :ios -> Enum.find(apps, &match?(%{"info" => %{"platform" => "ios"}}, &1))
+          :any -> Enum.find(apps, &match?(%{"info" => %{"platform" => "macos"}}, &1)) || List.first(apps)
+        end
+
+      case pick do
+        %{"client_id" => id} -> {:ok, id}
+        nil -> {:error, :not_found}
+        _ -> {:error, {:unknown, "invalid Rex client"}}
+      end
+    end
+  end
+
+  @doc "Invoke a Rex client action on `client` via `client.perform`."
+  def perform(runner, client, action, args \\ nil, opts \\ []) do
+    payload = %{"client_id" => client, "action" => action, "timeout_ms" => 5_000}
+    payload = if is_map(args), do: Map.put(payload, "args", args), else: payload
+    call(runner, "client.perform", payload, opts)
+  end
+
   def select(runner, client, sid, wid \\ nil, opts \\ []),
     do:
-      call(
+      perform(
         runner,
-        "client.perform",
-        %{
-          "client_id" => client,
-          "action" => "session.select",
-          "args" =>
-            if(wid, do: %{"session_id" => sid, "window_id" => wid}, else: %{"session_id" => sid}),
-          "timeout_ms" => 5_000
-        },
+        client,
+        "session.select",
+        if(wid, do: %{"session_id" => sid, "window_id" => wid}, else: %{"session_id" => sid}),
         opts
       )
 

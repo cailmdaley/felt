@@ -217,7 +217,8 @@ defmodule Shuttle.Application do
       # before they open a path. Pure cache: a restart costs one probe each.
       ShuttleWeb.OpenProbe,
       ShuttleWeb.PeerGateThrottle,
-      Shuttle.PageFocus
+      Shuttle.PageFocus,
+      Shuttle.Terminal.RexPageFocus
     ]
 
     optional =

@@ -36,7 +36,7 @@ import { WorkerActions, type StartWorker } from '../board/workspace/workerAction
 import '../board/workspace/dock.css'
 import { isMobileViewport } from '../board/mobile.js'
 import type { PageFeed } from './feed.js'
-import { consoleLabel, consoleRoute, openConsole } from './console.js'
+import { consoleLabel, consoleRoute, openConsole, rexPhoneOpener } from './console.js'
 import type { PageVoice } from './pageVoice.js'
 import type { Voice } from '../board/voice.js'
 import { openFiber, openedFrom } from './openFiber.js'
@@ -1115,7 +1115,7 @@ export class ThreadPage {
       if (pending) return
       const card = target()
       if (!card) return
-      const route = consoleRoute(card, this.openWorker)
+      const route = consoleRoute(card, this.openWorker, rexPhoneOpener(this.opts.base, card, message => this.say(message)))
       if (!route) return
       pending = route.reopen
       if (pending) el.dataset.pending = ''
@@ -1135,11 +1135,11 @@ export class ThreadPage {
     })
     const dispose = attachConversationPicker(el, () => {
       const card = target()
-      return card ? conversationDestinations(card, conversationDevice(), this.openWorker) : []
+      return card ? conversationDestinations(card, conversationDevice(), this.openWorker, rexPhoneOpener(this.opts.base, card, message => this.say(message))) : []
     })
     const paint = (): void => {
       const card = target()
-      const route = card ? consoleRoute(card, this.openWorker) : null
+      const route = card ? consoleRoute(card, this.openWorker, rexPhoneOpener(this.opts.base, card, message => this.say(message))) : null
       el.hidden = !route
       const href = route && !route.reopen ? route.destination.href : undefined
       el.removeAttribute('href'); el.removeAttribute('target'); el.removeAttribute('rel')

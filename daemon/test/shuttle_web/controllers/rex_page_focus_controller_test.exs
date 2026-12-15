@@ -1,0 +1,191 @@
+defmodule ShuttleWeb.RexPageFocusControllerTest do
+  use ExUnit.Case, async: true
+  import Phoenix.ConnTest
+  import Shuttle.Test.ApiConn
+  alias Shuttle.Test.{Env, FakeRex, RexFamilyStore}
+  alias Shuttle.Terminal.{RexBindings, RexLayout, RexPageFocus}
+  alias Shuttle.Terminal.Rex, as: Backend
+
+  @endpoint ShuttleWeb.Endpoint
+  @moduletag :tmp_dir
+  @root "work/design/family"
+  @uid "01JABCDEFGHJKMNPQRSTVWXYZ0"
+  @worker "a-#{@uid}-shuttle"
+
+  setup %{tmp_dir: dir} do
+    Env.put_app_env(:os_type, {:unix, :darwin})
+    Env.put_env("SHUTTLE_DATA_DIR", dir)
+    Env.put_env("SHUTTLE_REX_BIN", "/bin/echo")
+    Env.put_app_env(:fake_rex, start_supervised!({FakeRex, []}))
+    Env.put_app_env(:rex_runner, FakeRex)
+    host = Path.join(dir, "host.json")
+    File.write!(host, ~s({"pages":{"enabled":true,"base":"http://hub.test:4000","desk":true}}))
+    Env.put_env("SHUTTLE_HOST_CONFIG_FILE", host)
+    RexFamilyStore.write(dir, [@root, @root <> "/a"])
+
+    # Isolate the focus state agent per test.
+    focus_pid = start_supervised!({Agent, fn -> %{recent: %{}, single_open: %{}} end})
+    Env.put_app_env(RexPageFocus, focus_pid)
+
+    FakeRex.clients([
+      %{
+        "client_id" => "client:mac",
+        "info" => %{"kind" => "app", "platform" => "macos"},
+        "connection_state" => "connected"
+      },
+      %{
+        "client_id" => "client:ios",
+        "info" => %{"kind" => "app", "platform" => "ios"},
+        "connection_state" => "connected"
+      }
+    ])
+
+    :ok
+  end
+
+  defp post_focus(body), do: post(api_conn(), "/api/v1/rex/page-focus", Jason.encode!(body))
+
+  defp set_owner(sid, bid, owner) do
+    sessions =
+      Map.update!(FakeRex.state().sessions, sid, fn s ->
+        %{
+          s
+          | blocks:
+              Enum.map(s.blocks, fn b ->
+                if b["block_id"] == bid, do: Map.put(b, "owner", owner), else: b
+              end)
+        }
+      end)
+
+    FakeRex.sessions(sessions)
+  end
+
+  defp performs do
+    for {_, _, opts} <- FakeRex.calls(),
+        opts[:input],
+        {:ok, %{"action" => _} = payload} <- [Jason.decode(opts[:input])],
+        do: payload
+  end
+
+  test "worker split pane owned by iOS bounces left and opens loopback URL concurrently; Mac owner is ignored" do
+    assert :ok = Backend.launch(FakeRex, @worker, "/tmp", "worker.sh", fiber: @root <> "/a")
+    {:ok, doc} = RexBindings.read()
+    %{"session_id" => sid, "page_block_id" => page_bid} = doc["bindings"][@worker]
+    url = "http://localhost:4000/thread?f=#{@uid}@hub"
+
+    # Owned by Mac: completely ignored (Mac-safe).
+    set_owner(sid, page_bid, "client:mac")
+
+    assert %{"opened" => false, "reason" => "not_ios_owner"} =
+             post_focus(%{block_id: page_bid, url: url}) |> json_response(200)
+
+    assert performs() == []
+
+    # Owned by iOS: bounces pane left and opens http://127.0.0.1:4000/... in Rex iOS.
+    set_owner(sid, page_bid, "client:ios")
+
+    assert %{
+             "opened" => true,
+             "bounced" => true,
+             "client_id" => "client:ios",
+             "url" => "http://127.0.0.1:4000/thread?f=" <> _
+           } = post_focus(%{block_id: page_bid, url: url}) |> json_response(200)
+
+    actions = performs() |> Enum.map(& &1["action"]) |> Enum.sort()
+    assert actions == ["client.url.open", "pane.focus.left"]
+
+    # Immediate duplicate Focus-In is debounced.
+    assert %{"opened" => false, "reason" => "debounced"} =
+             post_focus(%{block_id: page_bid, url: url}) |> json_response(200)
+  end
+
+  test "single-pane Desk tab auto-opens on entry, suppresses the dismiss Focus-In, and always opens on tap" do
+    assert {:ok, %{"session_id" => sid, "page_block_id" => desk_bid}} =
+             RexLayout.ensure_surface(FakeRex, :desk)
+
+    set_owner(sid, desk_bid, "client:ios")
+    url = "http://localhost:4000/desk"
+
+    # 1. Enter Desk tab -> opens without bouncing left.
+    assert {:ok, %{opened: true, bounced: false}} =
+             RexPageFocus.handle(FakeRex, desk_bid, url, "focus", now_ms: 10_000)
+
+    assert [%{"action" => "client.url.open", "args" => %{"url" => "http://127.0.0.1:4000/desk"}}] =
+             performs()
+
+    # 2. Fast dismiss (< 1.5s) still clears single_open rather than getting stuck behind debounce.
+    assert {:ok, %{opened: false, reason: "dismiss_suppressed"}} =
+             RexPageFocus.handle(FakeRex, desk_bid, url, "focus", now_ms: 10_500)
+
+    # 3. Switching away and returning to Desk -> auto-opens again cleanly!
+    assert {:ok, %{opened: true, bounced: false}} =
+             RexPageFocus.handle(FakeRex, desk_bid, url, "focus", now_ms: 25_000)
+
+    # 4. Explicit tap always opens (even while single_open is set) and re-arms dismiss suppression.
+    assert {:ok, %{opened: true, bounced: false}} =
+             RexPageFocus.handle(FakeRex, desk_bid, url, "tap", now_ms: 26_500)
+
+    assert {:ok, %{opened: false, reason: "dismiss_suppressed"}} =
+             RexPageFocus.handle(FakeRex, desk_bid, url, "focus", now_ms: 30_000)
+
+    # 5. External iOS navigation clears single_open so returning to Desk auto-opens immediately.
+    assert {:ok, %{opened: true}} =
+             RexPageFocus.handle(FakeRex, desk_bid, url, "focus", now_ms: 35_000)
+
+    RexPageFocus.clear_single_open()
+
+    assert {:ok, %{opened: true}} =
+             RexPageFocus.handle(FakeRex, desk_bid, url, "focus", now_ms: 40_000)
+
+    # 6. Transient client.url.open failure rolls back single_open so the next focus still opens.
+    RexPageFocus.clear_single_open()
+    FakeRex.reply("client.perform", {"transient error", 1})
+
+    assert {:error, _} =
+             RexPageFocus.handle(FakeRex, desk_bid, url, "focus", now_ms: 45_000)
+
+    FakeRex.clear_reply("client.perform")
+
+    assert {:ok, %{opened: true}} =
+             RexPageFocus.handle(FakeRex, desk_bid, url, "focus", now_ms: 45_200)
+  end
+
+  test "recognizes Tab 1 family views stored in bindings doc[\"views\"]" do
+    sid = "session:view-1"
+    view_bid = "block:view-page-1"
+
+    FakeRex.sessions(%{
+      sid => %{
+        label: "design/family",
+        windows: [%{"window_id" => "window:v1", "label" => "family"}],
+        blocks: [
+          %{
+            "block_id" => view_bid,
+            "label" => "rexweb shuttle",
+            "window_id" => "window:v1",
+            "owner" => "client:ios"
+          }
+        ]
+      }
+    })
+
+    assert :ok =
+             RexBindings.put_view(
+               @root,
+               %{"session_id" => sid, "window_id" => "window:v1", "page_block_id" => view_bid},
+               "test-server"
+             )
+
+    assert %{"opened" => true, "bounced" => false} =
+             post_focus(%{block_id: view_bid, url: "http://localhost:4000/thread?f=#{@uid}@hub"})
+             |> json_response(200)
+  end
+
+  test "rejects non-loopback URLs and missing parameters" do
+    assert %{"opened" => false, "reason" => "non_loopback"} =
+             post_focus(%{block_id: "block:1", url: "https://example.com/desk"})
+             |> json_response(200)
+
+    assert %{"opened" => false} = post_focus(%{block_id: "block:1"}) |> json_response(400)
+  end
+end

@@ -108,7 +108,7 @@ try {
       assert.equal(await opener(p).evaluate(el => getComputedStyle(el).userSelect), 'none', 'the held console is a picker anchor, not text')
       await longPress(p, context, opener(p))
       assert.deepEqual(await items(p).locator('.kbn-conversation-label').allTextContents(), ['Open in Claude browser', 'Open in Rex'])
-      assert.equal(await items(p).nth(1).getAttribute('href'), 'shortcuts://run-shortcut?name=Rex', 'Rex for iOS opens through its Shortcut')
+      assert.equal(await items(p).nth(1).getAttribute('href'), null, 'Rex for iOS switches sessions directly via /api/v1/go instead of a URL scheme')
       await shot(p, 'phone-console-picker')
       await p.keyboard.press('Escape')
       await p.goto(base)

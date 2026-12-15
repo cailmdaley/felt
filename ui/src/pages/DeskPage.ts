@@ -9,7 +9,7 @@ import { workerOpener } from '../board/sessionHistory.js'
 import { cardNamed } from '../board/threads.js'
 import { blockingDialogOpen } from '../board/views/ViewRegistry.js'
 import { save, stored } from '../board/workspace/changeElements.js'
-import { consoleLabel, consoleRoute, openConsole } from './console.js'
+import { consoleLabel, consoleRoute, openConsole, rexPhoneOpener } from './console.js'
 import type { PageFeed } from './feed.js'
 import { go } from './go.js'
 import { PageActions, pageActsFor } from './pageActions.js'
@@ -141,10 +141,11 @@ export class DeskPage {
     this.buildDivider()
 
     const openWorker = workerOpener(opts.base, text => this.say(text))
+    const openRexPhone = (card: KanbanCard) => rexPhoneOpener(opts.base, card, text => this.say(text))
     this.console = {
-      label: card => { const route = consoleRoute(card, openWorker); return route ? consoleLabel(card, route) : undefined },
+      label: card => { const route = consoleRoute(card, openWorker, openRexPhone(card)); return route ? consoleLabel(card, route) : undefined },
       open: card => {
-        const route = consoleRoute(card, openWorker)
+        const route = consoleRoute(card, openWorker, openRexPhone(card))
         if (route) void openConsole(opts.base, card, route, text => this.say(text))
       },
     }
@@ -232,7 +233,7 @@ export class DeskPage {
   private pick(card: KanbanCard, event?: MouseEvent): void {
     const fiber = owned(card)
     if (!this.opts.route.inRex || event?.altKey || !hasLiveWorker(card) || card.terminalBackend !== 'rex') { this.open(fiber); return }
-    go(this.opts.base, fiber, true).then(
+    go(this.opts.base, fiber, { liveOnly: true }).then(
       answer => { if (!answer.went) this.open(fiber) },
       (error: unknown) => this.say(error instanceof Error ? error.message : String(error)),
     )

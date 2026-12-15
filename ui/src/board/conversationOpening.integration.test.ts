@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import fc from 'fast-check'
 import type { KanbanCard } from './KanbanTypes'
 import { Dock } from './workspace/Dock'
-import { conversationOpening, CLAUDE_OPENING_KEY, saveConversationOpening, conversationDestinations, resolveDestination, REX_PHONE_SHORTCUT, type ConversationOpening, type WorkerOpener } from './conversationOpening'
+import { conversationOpening, CLAUDE_OPENING_KEY, saveConversationOpening, conversationDestinations, resolveDestination, type ConversationOpening, type WorkerOpener } from './conversationOpening'
 import { sessionTargets } from './sessionHistory'
 import { card } from './testFixtures'
 
@@ -90,18 +90,20 @@ describe('conversation opening', () => {
     expect(conversationOpening()).toBe('rex')
   })
 
-  it('offers a phone Rex for iOS through its Shortcut, after the exact Claude session', () => {
+  it('offers native Rex iOS navigation via run callback on phone when provided, with no Apple Shortcut', () => {
     const phone = { desktop: false, userAgent: 'iPhone', coarse: true }
     const rexWorker = { ...worker, terminalBackend: 'rex' as const, sessionLink: bridge }
-    expect(conversationDestinations(rexWorker, phone, vi.fn()).map(d => [d.id, d.href])).toEqual([['browser', bridge], ['rex', REX_PHONE_SHORTCUT]])
-    expect(conversationDestinations({ ...rexWorker, terminalBackend: 'tmux' }, phone, vi.fn()).map(d => d.id)).toEqual(['browser'])
-    expect(resolveDestination(conversationDestinations(rexWorker, phone, vi.fn()), 'terminal')?.id).toBe('browser')
-  })
-
-  it('hands the phone Rex Shortcut the worker family session to open', () => {
-    const phone = { desktop: false, userAgent: 'iPhone', coarse: true }
-    const rex = conversationDestinations({ ...worker, rexSession: 'ai-futures/felt' }, phone, vi.fn()).find(d => d.id === 'rex')
-    expect(rex?.href).toBe(`${REX_PHONE_SHORTCUT}&input=text&text=ai-futures%2Ffelt`)
+    const goPhone = vi.fn()
+    const dests = conversationDestinations(rexWorker, phone, vi.fn(), goPhone)
+    expect(dests.map(d => d.id)).toEqual(['browser', 'rex'])
+    const rex = dests.find(d => d.id === 'rex')!
+    expect(rex.href).toBeUndefined()
+    rex.run?.()
+    expect(goPhone).toHaveBeenCalledOnce()
+    // Without an iOS opener or for tmux workers, Rex is not offered.
+    expect(conversationDestinations(rexWorker, phone, vi.fn()).map(d => d.id)).toEqual(['browser'])
+    expect(conversationDestinations({ ...rexWorker, terminalBackend: 'tmux' }, phone, vi.fn(), goPhone).map(d => d.id)).toEqual(['browser'])
+    expect(resolveDestination(dests, 'terminal')?.id).toBe('browser')
   })
 
   it.each(['javascript:alert(1)', 'https://claude.ai.evil.example/code/session_test', `${bridge}\n`])('never opens an unsafe session link: %s', (sessionLink) => {

@@ -6,7 +6,7 @@ type Choice = { id: ConversationOpening; label: string; note: string }
 const TERMINAL: Choice = { id: 'terminal', label: 'Terminal', note: 'Open in Rex (use shuttle attach on tmux-only hosts)' }
 const BROWSER: Choice = { id: 'browser', label: 'Claude browser', note: 'Continue through Remote Control' }
 const APP: Choice = { id: 'app', label: 'Claude app', note: 'Open the installed desktop app' }
-const REX: Choice = { id: 'rex', label: 'Rex', note: 'Open Rex for iOS through a Shortcut named “Rex” (one action: Open App → Rex)' }
+const REX: Choice = { id: 'rex', label: 'Rex', note: 'Switch Rex on iPhone directly to this worker session' }
 
 /** The preference is per browser, so it offers only what this device can open,
  *  in the order opening falls back through them. */
@@ -52,7 +52,7 @@ export function ConversationsSection(): JSX.Element {
       <details className="set-opening-details">
         <summary>Conversation setup</summary>
         <p>Enable Remote Control in Claude Code to get a browser or app link. The installed Claude desktop app can open supported session links.</p>
-        <p>Phones open Claude workers by their Remote Control link, which hands off to the Claude app. Workers on a Rex host can also open Rex for iOS: it registers no link of its own, so make a Shortcut named “Rex” whose one action opens the Rex app. The board runs it; pick the session there, named after its constitution family.</p>
+        <p>Phones open Claude workers by their Remote Control link, which hands off to the Claude app. Workers on a Rex host can also switch Rex on iPhone directly to their session via the daemon.</p>
         <a href="https://cailmdaley.github.io/felt/shuttle/conversations/" target="_blank" rel="noopener noreferrer">Conversation setup guide ↗</a>
       </details>
     </>

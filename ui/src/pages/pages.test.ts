@@ -5,7 +5,7 @@ import { WORKSPACE_HOST, WORKSPACE_UID, workspaceExample } from '../../harness/w
 import { saveConversationOpening } from '../board/conversationOpening.js'
 import { servedFeed, settle } from '../board/testFixtures.js'
 import { DeskPage } from './DeskPage.js'
-import { PageFeed, POLL_MS, SENDS_POLL_MS } from './feed.js'
+import { LIVE_FEED_CACHE_KEY, LIVE_FEED_ETAG_KEY, PageFeed, POLL_MS, SENDS_POLL_MS } from './feed.js'
 import { mountPage } from './mount.js'
 import { openFiber } from './openFiber.js'
 import { reportPageFocus } from './pageFocus.js'
@@ -880,9 +880,16 @@ describe('the thread page', () => {
     expect(phoneConsole.hidden).toBe(false)
     phonePage.el.querySelector<HTMLButtonElement>('.pg-mode-pill[data-mode="changes"]')!.click()
     expect(phoneConsole.hidden).toBe(false)
-    // Switching destination preference to Rex updates href immediately.
+    // Switching destination preference to Rex switches the console button to invoke POST /api/v1/go with platform: 'ios'.
     saveConversationOpening('rex')
-    expect(phoneConsole.getAttribute('href')).toBe('shortcuts://run-shortcut?name=Rex&input=text&text=calibration-report')
+    expect(phoneConsole.hasAttribute('href')).toBe(false)
+    expect(phoneConsole.getAttribute('role')).toBe('button')
+    requests.length = 0
+    phoneConsole.click()
+    await settle()
+    const goCalls = posts().filter(each => each.url === '/api/v1/go')
+    expect(goCalls).toHaveLength(1)
+    expect(JSON.parse(goCalls[0].body!)).toEqual({ fiber_id: WORKSPACE_UID, origin: WORKSPACE_HOST, platform: 'ios' })
     // Tapping ← Desk navigates to /desk.
     back.click()
     expect(navigate).toHaveBeenCalledWith(`${window.location.origin}/desk`)
@@ -1848,6 +1855,49 @@ describe('the desk page', () => {
     for (let i = 0; i < 4; i++) await settle()
     expect(host.querySelector('.pg-map')).not.toBeNull()
     expect(requests.some(r => r.url === '/api/v1/map/terrain')).toBe(true)
+  })
+
+  it('hydrates PageFeed immediately from localStorage SWR cache, sends If-None-Match, and keeps cards on 304', async () => {
+    const first = new PageFeed('')
+    feeds.push(first)
+    first.start()
+    await settle()
+    expect(first.loaded).toBe(true)
+    expect(first.cards.length).toBeGreaterThan(0)
+    expect(localStorage.getItem(LIVE_FEED_CACHE_KEY)).toBeTruthy()
+    expect(localStorage.getItem(LIVE_FEED_ETAG_KEY)).toBe('"d1"')
+
+    // A second page boot hydrates synchronously before any fetch resolves.
+    requests.length = 0
+    const second = new PageFeed('')
+    feeds.push(second)
+    expect(second.loaded).toBe(true)
+    expect(second.cards.length).toBe(first.cards.length)
+
+    // First read sends the cached ETag and stays populated on 304 Not Modified.
+    second.start()
+    await settle()
+    const liveReq = requests.find(r => r.url === '/api/v1/fibers/composite?archived=false')
+    expect(liveReq?.headers.get('If-None-Match')).toBe('"d1"')
+    expect(second.loaded).toBe(true)
+    expect(second.reads).toBe(1)
+    expect(second.cards.length).toBe(first.cards.length)
+
+    // Opening a brand-new thread absent from the cached snapshot waits for the first live read
+    // before settling archive lookup or fetching archived=only.
+    requests.length = 0
+    const unseen = new PageFeed('', { uid: '01BRANDNEW0000000000000000', host: WORKSPACE_HOST })
+    feeds.push(unseen)
+    expect(unseen.loaded).toBe(true)
+    expect(unseen.archiveSettled).toBe(false)
+    unseen.start()
+    expect(requests.some(r => r.url.includes('archived=only'))).toBe(false)
+
+    // Corrupt storage is ignored cleanly without crashing construction.
+    localStorage.setItem(LIVE_FEED_CACHE_KEY, '{not-json')
+    const third = new PageFeed('')
+    feeds.push(third)
+    expect(third.loaded).toBe(false)
   })
 })
 

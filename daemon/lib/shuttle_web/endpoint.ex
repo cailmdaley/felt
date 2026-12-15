@@ -48,7 +48,7 @@ defmodule ShuttleWeb.Endpoint do
   plug(Plug.Static,
     at: "/",
     from: {ShuttleWeb.Assets, :dist, []},
-    only: ~w(sdk fonts index.html favicon.ico apple-touch-icon.png manifest.webmanifest),
+    only: ~w(sdk fonts index.html sw.js favicon.ico apple-touch-icon.png manifest.webmanifest),
     brotli: true,
     gzip: true
   )
