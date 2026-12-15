@@ -2,6 +2,8 @@ package feltcli
 
 import (
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -199,5 +201,82 @@ func TestNestInViewRewritesEnclosingStore(t *testing.T) {
 	want := "Full [[ai-futures/felt/debug/runbook]], suffix [[felt/debug/runbook]], bare [[runbook]]."
 	if got := mustRead(t, loom, "commons/citer").Body; got != want {
 		t.Fatalf("outer citer body = %q, want %q", got, want)
+	}
+}
+
+func TestNestAndRenamePreserveForceAddedGitignoredCompanions(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	dir := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	git("init")
+	git("config", "user.email", "test@example.com")
+	git("config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("*.png\n*.pdf\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	storage := felt.NewStorage(dir)
+	for _, f := range []*felt.Felt{{ID: "a", Name: "A"}, {ID: "b", Name: "B"}} {
+		if err := storage.Write(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	trackedPNG := filepath.Join(dir, ".felt", "a", "plot.png")
+	untrackedPDF := filepath.Join(dir, ".felt", "a", "scratch.pdf")
+	if err := os.WriteFile(trackedPNG, []byte("PNG"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(untrackedPDF, []byte("PDF"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", ".gitignore", ".felt")
+	git("add", "-f", ".felt/a/plot.png")
+	git("commit", "-m", "initial")
+
+	// Nest a -> b/a: force-added plot.png must survive `git add .felt`; untracked scratch.pdf stays untracked.
+	if out, err := runCommand(t, dir, "nest", "a", "b"); err != nil {
+		t.Fatalf("nest: %v\n%s", err, out)
+	}
+	git("add", ".felt")
+	git("commit", "-m", "nest a under b")
+	tracked := git("ls-files", ".felt")
+	if !strings.Contains(tracked, ".felt/b/a/plot.png") {
+		t.Fatalf("force-added companion lost after nest:\n%s", tracked)
+	}
+	if strings.Contains(tracked, "scratch.pdf") {
+		t.Fatalf("untracked gitignored file became tracked after nest:\n%s", tracked)
+	}
+
+	// Rename b/a -> b/alpha: companion still survives `git add .felt`.
+	if out, err := runCommand(t, dir, "rename", "b/a", "alpha"); err != nil {
+		t.Fatalf("rename: %v\n%s", err, out)
+	}
+	git("add", ".felt")
+	git("commit", "-m", "rename b/a to b/alpha")
+	tracked = git("ls-files", ".felt")
+	if !strings.Contains(tracked, ".felt/b/alpha/plot.png") {
+		t.Fatalf("force-added companion lost after rename:\n%s", tracked)
+	}
+
+	// Unnest b/alpha -> alpha: companion still survives `git add .felt`.
+	if out, err := runCommand(t, dir, "unnest", "b/alpha"); err != nil {
+		t.Fatalf("unnest: %v\n%s", err, out)
+	}
+	git("add", ".felt")
+	git("commit", "-m", "unnest b/alpha")
+	tracked = git("ls-files", ".felt")
+	if !strings.Contains(tracked, ".felt/alpha/plot.png") {
+		t.Fatalf("force-added companion lost after unnest:\n%s", tracked)
 	}
 }

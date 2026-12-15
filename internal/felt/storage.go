@@ -1150,7 +1150,8 @@ func (s *Storage) MoveSubtree(oldID, newID string) (*MoveResult, error) {
 	if err := os.MkdirAll(filepath.Dir(newRoot), 0755); err != nil {
 		return nil, fmt.Errorf("creating destination parent %s: %w", filepath.Dir(newRoot), err)
 	}
-	if err := s.saveMove(oldID, newID, symlinks, writes, outsideWrites); err != nil {
+	gitTracked := planTrackedIgnoredMove(oldRoot, newRoot, oldID, newID)
+	if err := s.saveMove(oldID, newID, symlinks, gitTracked, writes, outsideWrites); err != nil {
 		return nil, err
 	}
 	result, _, err := s.recoverMove(oldID, newID)

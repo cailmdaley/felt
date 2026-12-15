@@ -408,7 +408,7 @@ func TestMoveSubtreeRecoversLeafDocumentRename(t *testing.T) {
 			t.Parallel()
 			s := newMoveFixture(t)
 			original := readFiberFile(t, s, "a/x")
-			if err := s.saveMove("a/x", "a/renamed", nil, nil, nil); err != nil {
+			if err := s.saveMove("a/x", "a/renamed", nil, nil, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			if directoryMoved {

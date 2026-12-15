@@ -1,12 +1,14 @@
 package felt
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"sort"
@@ -18,11 +20,20 @@ import (
 // A move journal retains reference-resolution context rather than document
 // images. Replaying it patches current documents and cannot restore an old body.
 type moveJournal struct {
-	OldID    string
-	NewID    string
-	Symlinks []moveSymlink `json:",omitempty"`
-	Inside   moveRewriteGroup
-	Outside  moveRewriteGroup
+	OldID      string
+	NewID      string
+	Symlinks   []moveSymlink   `json:",omitempty"`
+	GitTracked *moveGitTracked `json:",omitempty"`
+	Inside     moveRewriteGroup
+	Outside    moveRewriteGroup
+}
+
+// moveGitTracked records destination paths (relative to Repo) of files that
+// were tracked in git before the move and match .gitignore at their new path.
+// Re-marking them with `git add -N -f` keeps `git add .felt` from dropping them.
+type moveGitTracked struct {
+	Repo  string
+	Paths []string
 }
 
 // moveSymlink records a relative symlink in the moved subtree whose target lies
@@ -53,7 +64,7 @@ func moveDigest(data []byte) string {
 }
 
 func (s *Storage) moveJournalPath() string { return filepath.Join(s.root, ".move-pending.json") }
-func (s *Storage) saveMove(oldID, newID string, symlinks []moveSymlink, inside, outside []pendingWrite) error {
+func (s *Storage) saveMove(oldID, newID string, symlinks []moveSymlink, gitTracked *moveGitTracked, inside, outside []pendingWrite) error {
 	convert := func(writes []pendingWrite) moveRewriteGroup {
 		result := moveRewriteGroup{}
 		for _, w := range writes {
@@ -62,7 +73,7 @@ func (s *Storage) saveMove(oldID, newID string, symlinks []moveSymlink, inside, 
 		}
 		return result
 	}
-	journal := &moveJournal{OldID: oldID, NewID: newID, Symlinks: symlinks, Inside: convert(inside), Outside: convert(outside)}
+	journal := &moveJournal{OldID: oldID, NewID: newID, Symlinks: symlinks, GitTracked: gitTracked, Inside: convert(inside), Outside: convert(outside)}
 	return s.writeMoveJournal(journal)
 }
 
@@ -149,6 +160,9 @@ func (s *Storage) recoverMove(oldID, newID string) (*MoveResult, bool, error) {
 		} else if !os.IsNotExist(err) {
 			return nil, true, err
 		}
+	}
+	if err := restoreGitTrackedIgnored(journal.GitTracked); err != nil {
+		return nil, true, err
 	}
 	s.forgetWalk()
 	result := &MoveResult{}
@@ -255,6 +269,129 @@ func replaceSymlink(linkPath, target string) error {
 	if err := os.Rename(tmpPath, linkPath); err != nil {
 		_ = os.Remove(tmpPath)
 		return err
+	}
+	return nil
+}
+
+// planTrackedIgnoredMove finds files under oldRoot that are tracked in git and
+// match .gitignore at their moved path under newRoot. A store outside git, or a
+// move crossing between two git repositories, returns nil.
+func planTrackedIgnoredMove(oldRoot, newRoot, oldID, newID string) *moveGitTracked {
+	realOldParent, err := filepath.EvalSymlinks(filepath.Dir(oldRoot))
+	if err != nil {
+		return nil
+	}
+	realNewParent, err := filepath.EvalSymlinks(filepath.Dir(newRoot))
+	if err != nil {
+		return nil
+	}
+	repoTop, ok := gitRepoTop(realOldParent)
+	if !ok {
+		return nil
+	}
+	newRepoTop, ok := gitRepoTop(realNewParent)
+	if !ok || newRepoTop != repoTop {
+		return nil
+	}
+	oldAbs := filepath.Join(realOldParent, filepath.Base(oldRoot))
+	newAbs := filepath.Join(realNewParent, filepath.Base(newRoot))
+	oldRel, err := filepath.Rel(repoTop, oldAbs)
+	if err != nil || strings.HasPrefix(oldRel, "..") {
+		return nil
+	}
+	newRel, err := filepath.Rel(repoTop, newAbs)
+	if err != nil || strings.HasPrefix(newRel, "..") {
+		return nil
+	}
+	oldSlash := filepath.ToSlash(oldRel)
+	newSlash := filepath.ToSlash(newRel)
+
+	lsCmd := exec.Command("git", "-C", repoTop, "-c", "core.quotePath=false", "ls-files", "-z", "--", oldSlash)
+	trackedOut, err := lsCmd.Output()
+	if err != nil || len(trackedOut) == 0 {
+		return nil
+	}
+
+	oldBase := path.Base(oldID)
+	newBase := path.Base(newID)
+	var destPaths []string
+	for _, raw := range bytes.Split(trackedOut, []byte{0}) {
+		if len(raw) == 0 {
+			continue
+		}
+		p := string(raw)
+		var dst string
+		switch {
+		case p == oldSlash:
+			dst = newSlash
+		case strings.HasPrefix(p, oldSlash+"/"):
+			suffix := p[len(oldSlash)+1:]
+			if oldBase != newBase && suffix == oldBase+FileExt {
+				suffix = newBase + FileExt
+			}
+			dst = newSlash + "/" + suffix
+		default:
+			continue
+		}
+		destPaths = append(destPaths, dst)
+	}
+	if len(destPaths) == 0 {
+		return nil
+	}
+
+	var stdin bytes.Buffer
+	for _, dst := range destPaths {
+		stdin.WriteString(dst)
+		stdin.WriteByte(0)
+	}
+	checkCmd := exec.Command("git", "-C", repoTop, "check-ignore", "--no-index", "-z", "--stdin")
+	checkCmd.Stdin = &stdin
+	ignoredOut, err := checkCmd.Output()
+	if err != nil || len(ignoredOut) == 0 {
+		return nil
+	}
+	var ignored []string
+	for _, raw := range bytes.Split(ignoredOut, []byte{0}) {
+		if len(raw) > 0 {
+			ignored = append(ignored, string(raw))
+		}
+	}
+	if len(ignored) == 0 {
+		return nil
+	}
+	sort.Strings(ignored)
+	return &moveGitTracked{Repo: repoTop, Paths: ignored}
+}
+
+func gitRepoTop(dir string) (string, bool) {
+	out, err := exec.Command("git", "-C", dir, "rev-parse", "--show-toplevel").Output()
+	if err != nil {
+		return "", false
+	}
+	top, err := filepath.EvalSymlinks(strings.TrimSuffix(string(out), "\n"))
+	if err != nil {
+		return "", false
+	}
+	return top, true
+}
+
+func restoreGitTrackedIgnored(tracked *moveGitTracked) error {
+	if tracked == nil || len(tracked.Paths) == 0 {
+		return nil
+	}
+	var present []string
+	for _, rel := range tracked.Paths {
+		if _, err := os.Lstat(filepath.Join(tracked.Repo, filepath.FromSlash(rel))); err == nil {
+			present = append(present, rel)
+		}
+	}
+	const batchSize = 200
+	for start := 0; start < len(present); start += batchSize {
+		end := min(start+batchSize, len(present))
+		args := append([]string{"-C", tracked.Repo, "add", "-N", "-f", "--"}, present[start:end]...)
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			return fmt.Errorf("preserving tracked gitignored files: %w (%s)", err, strings.TrimSpace(string(out)))
+		}
 	}
 	return nil
 }
