@@ -44,6 +44,11 @@ System.put_env("SHUTTLE_REMOTES_FILE", Path.expand("fixtures/remotes/absent.json
 # suite reads an absent one unless a test writes its own.
 System.put_env("SHUTTLE_HOST_CONFIG_FILE", Path.expand("fixtures/host/absent.json", __DIR__))
 
+# No people file: identity checking is off, as on a host that has never been
+# given one, whatever the developer keeps in ~/.config/shuttle/people.json.
+# Identity tests point SHUTTLE_PEOPLE_FILE at their own files.
+System.put_env("SHUTTLE_PEOPLE_FILE", Path.expand("fixtures/people/absent.json", __DIR__))
+
 # Pin the store registry away from the developer's real one: a fresh tmp
 # path and no SHUTTLE_STORES mean no configured stores. Without this pin, a
 # dispatch that names no store resolves the developer's real

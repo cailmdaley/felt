@@ -108,6 +108,9 @@ defmodule ShuttleWeb.Router do
     # agents effort`, which stays the only writer of that grammar.
     post("/agents/effort", AgentsController, :effort)
     get("/version", VersionController, :show)
+    # Who the daemon takes the caller to be; the one route open to trusted
+    # people as well as the owner (`ShuttleWeb.TrustPlug`).
+    get("/whoami", WhoamiController, :show)
     # The OpenAPI document for the stable routes, the ones a second UI builds on.
     get("/contract", ContractController, :show)
     get("/remote_control", RemoteControlController, :show)

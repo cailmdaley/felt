@@ -178,26 +178,33 @@ type daemonStatusError struct {
 }
 
 func (e daemonStatusError) Error() string {
-	if reason, ok := e.peerRefusal(); ok {
-		return fmt.Sprintf("daemon at %s refused this connection (%d peer_refused): %s", e.url, e.status, reason)
+	if code, reason, ok := e.refusal(); ok {
+		return fmt.Sprintf("daemon at %s refused this connection (%d %s): %s", e.url, e.status, code, reason)
 	}
 	return fmt.Sprintf("daemon at %s returned %d: %s", e.url, e.status, e.body)
 }
 
-// peerRefusal reports the daemon peer gate's reason when the response is its
-// refusal: a 403 whose body is {"error":"peer_refused","reason":...}.
-func (e daemonStatusError) peerRefusal() (string, bool) {
-	if e.status != http.StatusForbidden {
-		return "", false
-	}
+// refusal reports why the daemon turned the caller away before any route
+// ran: the peer gate's 403 {"error":"peer_refused","reason":...}, or the
+// caller check's 401 caller_unknown or 403 owner_only, whose "message" says
+// who the daemon takes the caller to be.
+func (e daemonStatusError) refusal() (code, reason string, ok bool) {
 	var body struct {
-		Error  string `json:"error"`
-		Reason string `json:"reason"`
+		Error   string `json:"error"`
+		Reason  string `json:"reason"`
+		Message string `json:"message"`
 	}
-	if json.Unmarshal([]byte(e.body), &body) != nil || body.Error != "peer_refused" || body.Reason == "" {
-		return "", false
+	if json.Unmarshal([]byte(e.body), &body) != nil {
+		return "", "", false
 	}
-	return body.Reason, true
+	switch {
+	case e.status == http.StatusForbidden && body.Error == "peer_refused" && body.Reason != "":
+		return body.Error, body.Reason, true
+	case e.status == http.StatusUnauthorized && body.Error == "caller_unknown" && body.Message != "",
+		e.status == http.StatusForbidden && body.Error == "owner_only" && body.Message != "":
+		return body.Error, body.Message, true
+	}
+	return "", "", false
 }
 
 // getDaemon and postDaemon are the CLI's only HTTP transport to a shuttle

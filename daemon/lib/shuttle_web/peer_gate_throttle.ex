@@ -25,8 +25,9 @@ defmodule ShuttleWeb.PeerGateThrottle do
   end
 
   @doc false
-  # `uid_or_reason` is the refused uid, or why none was resolved (`:peer_closed`,
-  # `:no_row`); each throttles separately.
+  # `uid_or_reason` is the refused uid, or any other term naming who or what
+  # was refused (`:peer_closed`, `:no_row`, a caller's login); each throttles
+  # separately.
   def allow_warning?(uid_or_reason, now_ms \\ System.monotonic_time(:millisecond)) do
     key =
       if is_integer(uid_or_reason),

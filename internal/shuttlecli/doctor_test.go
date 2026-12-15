@@ -642,3 +642,50 @@ func TestDoctorPrintsTheDaemonsRexEndpoint(t *testing.T) {
 		}
 	}
 }
+
+// Doctor says whether the daemon tells callers apart and where its people
+// file is; a people file the daemon cannot read turns the receipt red, and a
+// daemon that refuses the doctor's own request says why.
+func TestDoctorIdentityReceipt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, identity string
+		status         receiptStatus
+		line, repair   string
+	}{
+		{"off", `{"checking":"off","people_file":"/h/people.json","trusted":null,"error":null}`, receiptHealthy,
+			"identity: off (no /h/people.json): every caller the listener admits is the owner\n", ""},
+		{"on", `{"checking":"on","people_file":"/h/people.json","trusted":2,"error":null}`, receiptHealthy,
+			"identity: on, 2 trusted in /h/people.json\n", ""},
+		{"invalid", `{"checking":"invalid","people_file":"/h/people.json","trusted":null,"error":"/h/people.json: login a@example.com is listed twice"}`, receiptMismatch,
+			"identity: invalid (/h/people.json: login a@example.com is listed twice)\n", "every caller that arrives through a proxy is refused"},
+	} {
+		env := testEnv(t)
+		serveDaemon(t, env, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"ready":true,"contract":{"expected":%d,"observed":%d,"ok":true},"identity":%s}`, ShuttleContractLevel, ShuttleContractLevel, tc.identity)
+		}))
+		a := newApp(env)
+		d := a.collectDaemonReceipt()
+		if d.Status != tc.status || !strings.Contains(d.Repair, tc.repair) {
+			t.Fatalf("%s: status = %s, repair = %q", tc.name, d.Status, d.Repair)
+		}
+		var stdout bytes.Buffer
+		env.Stdout = &stdout
+		a.printIdentityReceipt(d.Identity)
+		if stdout.String() != tc.line {
+			t.Fatalf("%s printed %q, want %q", tc.name, stdout.String(), tc.line)
+		}
+	}
+
+	env := testEnv(t)
+	serveDaemon(t, env, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(401)
+		fmt.Fprint(w, `{"error":"caller_unknown","message":"GET /api/v1/version is for the owner alone, and this daemon does not know who you are: tailscale serve does not hold port 4000."}`)
+	}))
+	d := newApp(env).collectDaemonReceipt()
+	if d.Status != receiptMismatch || !strings.Contains(d.Repair, "the daemon is running and refused this caller: GET /api/v1/version is for the owner alone") {
+		t.Fatalf("refused doctor: status = %s, repair = %q", d.Status, d.Repair)
+	}
+}

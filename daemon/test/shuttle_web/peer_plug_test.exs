@@ -28,7 +28,7 @@ defmodule ShuttleWeb.PeerPlugTest do
              }
     end
 
-    test "a tailscale login header is recorded as forwarded but never trusted" do
+    test "a tailscale login header marks the request forwarded and is recorded as sent" do
       conn =
         conn(:get, "/")
         |> Plug.Conn.put_req_header("tailscale-user-login", "someone@example.com")
@@ -38,7 +38,7 @@ defmodule ShuttleWeb.PeerPlugTest do
                uid: nil,
                uid_error: :no_row,
                forwarded: true,
-               tailscale_login: nil
+               tailscale_login: "someone@example.com"
              }
     end
 

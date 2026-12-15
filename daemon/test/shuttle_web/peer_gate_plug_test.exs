@@ -58,11 +58,10 @@ defmodule ShuttleWeb.PeerGatePlugTest do
   # A gated TCP peer is admitted iff its resolved uid is the configured expected
   # uid: root has no exception, and an unset expected uid admits no one, not
   # even a peer whose uid is also unresolved (fails closed). Rows: peer uid,
-  # expected uid, host class, forwarded login, and the outcome — the admitted
-  # login, or the refusal reason.
+  # expected uid, host class, login header, and the outcome. The header never
+  # bears on admission.
   @admissions [
-    {@expected_uid, @expected_uid, :shared_multi_user, "user@example.com",
-     {:admit, "user@example.com"}},
+    {@expected_uid, @expected_uid, :shared_multi_user, "user@example.com", :admit},
     {@expected_uid, nil, :shared_multi_user, nil, {:refuse, "uid 1000 is not the daemon's uid "}},
     {nil, nil, :shared_multi_user, nil,
      {:refuse, "peer uid unresolved: no matching /proc TCP row"}},
@@ -83,9 +82,8 @@ defmodule ShuttleWeb.PeerGatePlugTest do
         conn = call_gate(uid, class, :tcp, login, expected)
 
         case outcome do
-          {:admit, kept_login} ->
+          :admit ->
             refute conn.halted, inspect(row)
-            assert conn.assigns.peer.tailscale_login == kept_login, inspect(row)
 
           {:refuse, reason} ->
             assert conn.halted, inspect(row)
@@ -132,7 +130,6 @@ defmodule ShuttleWeb.PeerGatePlugTest do
 
     refute conn.halted
     assert conn.status == nil
-    assert conn.assigns.peer.tailscale_login == nil
   end
 
   test "does not gate unix peers" do
@@ -140,7 +137,6 @@ defmodule ShuttleWeb.PeerGatePlugTest do
 
     refute conn.halted
     assert conn.status == nil
-    assert conn.assigns.peer.tailscale_login == "socket-user@example.com"
   end
 
   @tag :linux

@@ -90,6 +90,7 @@
         "GET /transcript",
         "GET /transcript/raw",
         "GET /debug/profile",
+        "GET /whoami",
         "POST /quarantine/release",
         "POST /remotes/{name}/reset",
         "POST /deploy/runs",

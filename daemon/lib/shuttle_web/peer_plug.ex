@@ -10,12 +10,13 @@ defmodule ShuttleWeb.PeerPlug do
         tailscale_login: String.t() | nil
       }
 
-  Facts only — this plug records peer data; `PeerGatePlug` separately decides
-  whether a TCP peer may continue. TCP uid comes from the owned client-side
-  row in `/proc/net/tcp` or `/proc/net/tcp6` (`Shuttle.ProcNetTcp`). When it
-  cannot be resolved, `uid` is `nil` and `uid_error` says why: `:peer_closed`
-  when the client had already closed its socket, `:no_row` when no row names
-  the connection. Both are `nil` where the uid is never looked up.
+  Facts only: `PeerGatePlug` decides whether a TCP peer may continue, and
+  `CallerPlug` decides who the caller is. TCP uid comes from the owned
+  client-side row in `/proc/net/tcp` or `/proc/net/tcp6`
+  (`Shuttle.ProcNetTcp`). When it cannot be resolved, `uid` is `nil` and
+  `uid_error` says why: `:peer_closed` when the client had already closed its
+  socket, `:no_row` when no row names the connection. Both are `nil` where the
+  uid is never looked up.
 
     * `transport` — `:unix` when the listener is a unix socket
       (`Shuttle.Host`), else `:tcp`.
@@ -23,12 +24,9 @@ defmodule ShuttleWeb.PeerPlug do
       `x-forwarded-*`, `forwarded`, or `tailscale-*` header is present. On a
       direct connection nothing sets these, so their presence marks a request
       that arrived through something else.
-    * `tailscale_login` — the `tailscale-user-login` header. On `:unix` it is
-      recorded as an untrusted assertion: the socket's `0700` directory bounds
-      who can connect, but ssh tunnels forward client bytes verbatim. On TCP,
-      `PeerGatePlug` retains it only after the peer uid passes the gate. The
-      header remains an assertion; the uid identifies the process that could
-      provide it.
+    * `tailscale_login` — the `tailscale-user-login` header as it arrived: an
+      assertion by whoever wrote the request. `CallerPlug` says when it is
+      believed.
 
   A loopback TCP row is selected by matching the peer address and ephemeral
   port as the row's local endpoint and the daemon listener as its remote
@@ -75,7 +73,7 @@ defmodule ShuttleWeb.PeerPlug do
       uid: uid,
       uid_error: uid_error,
       forwarded: forwarded?(conn),
-      tailscale_login: if(transport == :unix, do: header(conn, "tailscale-user-login"))
+      tailscale_login: header(conn, "tailscale-user-login")
     })
   end
 

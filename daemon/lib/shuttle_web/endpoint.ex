@@ -18,6 +18,10 @@ defmodule ShuttleWeb.Endpoint do
   plug(Plug.Telemetry, event_prefix: [:phoenix, :endpoint], log: :debug)
   plug(ShuttleWeb.PeerPlug)
   plug(ShuttleWeb.PeerGatePlug)
+  # Who is calling, then whether the route is theirs to use: ahead of the
+  # board's files and the router, so nothing the daemon serves is outside it.
+  plug(ShuttleWeb.CallerPlug)
+  plug(ShuttleWeb.TrustPlug)
 
   plug(ShuttleWeb.PersonalUIPlug)
 

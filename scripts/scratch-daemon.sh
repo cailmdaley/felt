@@ -41,7 +41,7 @@ cat >"$root/env" <<EOF
 for v in \$(env | grep -Eo '^(SHUTTLE|REX|FELT)_[A-Za-z0-9_]*'); do unset "\$v"; done
 unset XDG_CACHE_HOME XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
 export HOME='$root' PATH='$root/bin':"\$PATH" SHUTTLE_HOST=verify-scratch SHUTTLE_PORT=$port
-export SHUTTLE_DATA_DIR='$root/data' SHUTTLE_HOST_CONFIG_FILE='$root/host.json' SHUTTLE_VOICE_FILE='$root/voice.json' HARK_DIR='$root/hark'
+export SHUTTLE_DATA_DIR='$root/data' SHUTTLE_HOST_CONFIG_FILE='$root/host.json' SHUTTLE_VOICE_FILE='$root/voice.json' SHUTTLE_PEOPLE_FILE='$root/people.json' HARK_DIR='$root/hark'
 export SHUTTLE_STORES_FILE='$root/stores.json' SHUTTLE_PROJECTS_FILE='$root/projects.json' SHUTTLE_REMOTES_FILE='$root/remotes.json' SHUTTLE_AGENTS_FILE='$root/agents.json'
 export SHUTTLE_SESSIONS_FILE='$root/sessions.jsonl' SHUTTLE_COMMITS_FILE='$root/commits.jsonl' SHUTTLE_EVENTS_FILE='$root/events.jsonl'
 export CODEX_HOME='$root/codex' CLAUDE_CONFIG_DIR='$root/claude' PI_CODING_AGENT_DIR='$root/pi' TMUX_TMPDIR='$root/tmux'

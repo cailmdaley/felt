@@ -1,13 +1,13 @@
 defmodule ShuttleWeb.PeerGatePlug do
   @moduledoc """
   Refuses TCP peers on shared and exposed hosts unless `/proc` assigns them the
-  daemon's exact expected uid. Root is not a separate admission exception.
+  daemon's exact expected uid, or a uid the host's people file names
+  (`Shuttle.People`): a co-tenant the owner trusts, whom `CallerPlug` then
+  takes to be that person and no one else. Root is not a separate admission exception.
 
   `PeerPlug` gathers transport and uid facts; this plug applies the admission
   policy separately, before static assets or request-body parsing. Unix
-  connections rely on the socket directory's filesystem permissions. The
-  Tailscale login header is retained on TCP only after the uid gate admits the
-  connection.
+  connections rely on the socket directory's filesystem permissions.
 
   The gate identifies the last local TCP process, not the original client. A
   relay running as the daemon's owner can pass co-tenant traffic with that
@@ -47,13 +47,19 @@ defmodule ShuttleWeb.PeerGatePlug do
   end
 
   defp admit_or_refuse(conn, %{uid: uid}, expected_uid)
-       when is_integer(uid) and uid == expected_uid do
-    login = conn |> get_req_header("tailscale-user-login") |> List.first()
-    assign(conn, :peer, Map.put(conn.assigns.peer, :tailscale_login, blank_to_nil(login)))
-  end
+       when is_integer(uid) and uid == expected_uid,
+       do: conn
 
   defp admit_or_refuse(conn, peer, expected_uid) do
     uid = Map.get(peer, :uid)
+
+    if is_integer(uid) and is_integer(expected_uid) and
+         match?({:on, %{^uid => _}}, Shuttle.People.read()),
+       do: conn,
+       else: refuse(conn, peer, uid, expected_uid)
+  end
+
+  defp refuse(conn, peer, uid, expected_uid) do
     uid_error = Map.get(peer, :uid_error)
     reason = refusal_reason(uid, uid_error, expected_uid)
     peer_data = get_peer_data(conn)
@@ -83,9 +89,6 @@ defmodule ShuttleWeb.PeerGatePlug do
   defp expected_uid do
     Shuttle.Env.app(:peer_gate_expected_uid)
   end
-
-  defp blank_to_nil(""), do: nil
-  defp blank_to_nil(value), do: value
 
   defp format_peer(%{address: address, port: port}) do
     "#{format_address(address)}:#{port}"

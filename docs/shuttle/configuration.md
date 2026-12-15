@@ -191,13 +191,14 @@ daemon's address and port as the remote endpoint. A row counts only when an
 owning socket backs it (nonzero inode): a client that has already closed its
 socket leaves an orphaned row the kernel prints as uid 0, and the gate reports
 that as a closed peer, never as root. A peer is admitted only when the row's
-uid is the daemon's effective uid. A foreign uid, a closed peer or an
+uid is the daemon's effective uid, or a uid the host's people file names
+([Who may call the daemon](#who-may-call-the-daemon)). Any other uid, a closed peer or an
 unresolved row receives HTTP 403 with `error: "peer_refused"`; request headers
 cannot bypass the gate. This admits a same-user userspace `tailscaled` and
-refuses a co-tenant connecting directly. The `tailscale_login` header is
-retained on TCP only after uid admission; the header itself is still an
-assertion. `PeerGatePlug` also refuses exposed TCP requests that reach it, but
-the daemon refuses to boot an exposed TCP listener.
+refuses a co-tenant connecting directly. The gate says nothing about who the
+caller is; [Who may call the daemon](#who-may-call-the-daemon) does. `PeerGatePlug` also
+refuses exposed TCP requests that reach it, but the daemon refuses to boot an
+exposed TCP listener.
 
 The gate admits the daemon's effective uid by default. `SHUTTLE_PEER_UID` is
 an explicit override; the daemon logs a warning when it is set, and
@@ -251,6 +252,115 @@ checks worth watching turn the receipt red on purpose: declaring
 a shared host.
 The receipt also reports the configured Tailscale LocalAPI socket and the
 live state of each private remote bridge.
+
+## Who may call the daemon
+
+By default a daemon cannot tell its callers apart: whoever its listener admits
+has every route, including deploy and file reads. A people file changes that.
+With `~/.config/shuttle/people.json` (or `$SHUTTLE_PEOPLE_FILE`) in place, a
+caller is the owner, a trusted person, or nobody:
+
+```json
+{"owner": ["alex@example.com"],
+ "trusted": [
+   {"name": "sam", "uids": [1001]}
+ ]}
+```
+
+`owner` lists your own Tailscale logins, as `tailscale serve` reports them for
+your devices; leave one out and your phone and your other hosts are refused. A
+trusted person is named by a Unix account on the same `shared-multi-user`
+host, for a co-tenant whose own daemon or CLI calls yours over loopback. A uid
+stands for every connection that account opens, including whatever its own
+relays or `tailscaled` forward, and root cannot be named. A trusted person can
+also carry `"logins"`, matched like yours, though
+[the next section](#serve-must-hold-the-daemons-own-port) says why a host
+should not be shared over Tailscale as it stands.
+
+The owner has every route. A trusted person has the routes the daemon opens
+to trusted people, which today is one: `GET /api/v1/whoami`, which tells the
+caller who the daemon takes them to be. Use it to check a new entry from that
+person's own account. Everyone else has nothing. People you only share notes
+with do not belong in the file: their posts travel through Git.
+
+The file is host-local, read on every request, and never synchronized: each
+daemon decides for itself who may reach it. A host without the file behaves as
+it always has. Once a daemon has seen the file, checking stays on until it
+restarts: a file that goes missing is treated as invalid, so removing it and
+restarting the daemon is what turns checking off.
+
+How a caller is resolved:
+
+- **A loopback connection from another Unix account is the trusted person
+  named for that uid**, whatever headers it carries. The daemon reads the uid
+  from `/proc`, as the peer gate does, so this works on a `shared-multi-user`
+  host with a TCP listener; a uid the file does not name is refused by the
+  gate as before. The daemon's own uid is never looked up: `tailscaled` runs
+  under it, and so does everything below.
+- **A request with no proxy headers is the owner.** The CLI, a hook, and an
+  SSH tunnel reach the listener directly, and the listener's own boundary
+  (loopback, the uid gate, the socket directory's mode) already says such a
+  process acts for the owner.
+- **A request with proxy headers is whoever `Tailscale-User-Login` names**, and
+  nobody when the header is absent or names no one in the file. `tailscale
+  serve` sets that header from the tailnet's record of the caller and removes
+  any the client sent. A tagged machine and Funnel traffic carry no login, so
+  they are nobody.
+- **An invalid or missing people file** leaves direct callers the owner and
+  makes every proxied caller nobody.
+
+Nobody receives HTTP 401 `caller_unknown`; a trusted person on one of the
+owner's routes receives 403 `owner_only`. Both bodies say who the daemon takes
+the caller to be, and the daemon logs each refusal with the caller's login or
+uid. `shuttle doctor` prints an `identity:` line saying whether checking is on
+and where the people file is, and `GET /api/v1/version` carries the same under
+`identity`.
+
+### Serve must hold the daemon's own port
+
+A `tailscaled` in userspace-networking mode (the
+[unprivileged recipe](#the-unprivileged-recipe)) relays a tailnet connection
+to port N of its node to `127.0.0.1:N`, for every port serve does not hold.
+The relayed connection comes from `tailscaled`'s own uid and carries the
+client's bytes untouched, so a tailnet peer can reach a loopback TCP daemon
+with no proxy headers, or with a forged `Tailscale-User-Login`. Serving the
+board on 443 does not close this; serve has to hold the daemon's port too:
+
+```bash
+tailscale serve --bg --http=4000 http://127.0.0.1:4000
+```
+
+`tailscaled` then answers port 4000 itself, as serve, with the real identity
+headers. While a people file exists and serve does not hold the port, the
+daemon refuses **every** TCP caller, the local CLI included, and the refusal
+and `shuttle doctor` print the command above. So run the serve command first
+and write the people file second. Only a background (`--bg`) serve counts, and
+removing it takes effect within a second.
+
+The daemon asks the `tailscaled` that `defaults.tailscale_socket` names and
+the one at the [unprivileged recipe](#the-unprivileged-recipe)'s default
+socket, whatever the host dials remotes through. It also refuses every TCP
+caller while serve forwards raw TCP to the daemon's port from another port
+(`tailscale serve --tcp`), which carries no identity, and while
+`defaults.https_proxy` is set: `tailscaled`'s outbound proxy is a loopback
+listener like any other, so the same relay hands it to tailnet peers, who can
+call the daemon through it as a local process. A host with a people file dials
+its remotes through `defaults.tailscale_socket`. A Unix-socket listener is not
+checked, because nothing relays to it.
+
+The relay is a fact about the whole machine, not only the daemon: every
+device on your tailnet reaches every loopback port of such a host, served or
+not. A terminal server, a notebook, an SSH forward or a `--socks5-server`
+there is open to all of them, and any may lead back to the daemon as a local
+process. That is harmless while every device is yours. It is the reason not to
+share such a node with another person under an allow-all tailnet policy:
+Tailscale's documentation says a rule whose `src` is `*` includes the users a
+machine is shared with. A second `tailscaled` on the machine (another node of
+yours, or a system one in userspace mode) relays to the same ports and is not
+asked.
+
+A front proxy other than `tailscale serve` must remove `Tailscale-*` request
+headers itself, and nothing it forwards can be told apart by person.
 
 ## Thread pages in Rex
 
@@ -445,6 +555,8 @@ on a login node where you cannot install a kernel module or a system service:
    tailscale up          # one-time device auth
    # Only when this host has a permitted TCP daemon listener on port 4000:
    tailscale serve --bg 4000
+   # Before giving the host a people file (Who may call the daemon), hold the port too:
+   tailscale serve --bg --http=4000 http://127.0.0.1:4000
    ```
    `tailscale up` prints a login URL the first time; approve it from any
    already-authenticated device or browser. `serve --bg` is what actually

@@ -36,6 +36,7 @@ The routing column names one of the patterns in [How a route is routed](#how-a-r
 | Route | Routing | Purpose |
 |---|---|---|
 | `GET /version` | local; `origin` forwards to that owner | Daemon build stamp and liveness probe — see [Version and boot](#version-and-boot) |
+| `GET /whoami` | local | Who the daemon takes the caller to be: the owner or a trusted person — see [Callers](#callers). The one route open to trusted people. Available while booting |
 | `GET /contract` | local | The OpenAPI document for the stable routes, as built into this daemon. Available while booting |
 | `GET /fleet` | host-addressed | A host's fleet as rows: the normalized fleet file and its discovered tailnet peers (each row's `source` says which), joined to live reachability and each remote's build |
 | `GET /peers` | fleet fan-in | Discover addressable live sessions; `?local=true` serves only this daemon's owner-local sessions |
@@ -54,7 +55,7 @@ The routing column names one of the patterns in [How a route is routed](#how-a-r
 
 ### Version and boot
 
-`GET /version` is the daemon build stamp and liveness probe, including `ready` and boot duration; deploy verifiers require matching `git_short_sha`, fresh `booted_at`, canonical `release_path`, `ready: true`, `contract.ok: true` with `contract.observed` equal to `contract.expected` (`contract.error` says why the latest check could not run), explicit `reconciliation_hold: null` and a nonempty `incarnation`; also carries `host` (the frozen host id this daemon dispatches under, by which other daemons' discovery names it), `listen`, `host_class`, peer-gate mode/uid/source, `tailnet_dial` (with `socket_source`: `configured`, `default`, `system` or `none`, and `default_socket_refused` when an untrusted default socket was passed over), and `discovery` (this daemon's tailnet peer discovery: `enabled`, `state` of `pending`/`ok`/`unavailable`/`disabled`, `via` of `cli`/`localapi`, `error`, `last_run_at`, the `peers` found with `name`, `url`, `dns_name` and `last_seen_at`, and the nodes `rejected` with a `reason`).
+`GET /version` is the daemon build stamp and liveness probe, including `ready` and boot duration; deploy verifiers require matching `git_short_sha`, fresh `booted_at`, canonical `release_path`, `ready: true`, `contract.ok: true` with `contract.observed` equal to `contract.expected` (`contract.error` says why the latest check could not run), explicit `reconciliation_hold: null` and a nonempty `incarnation`; also carries `host` (the frozen host id this daemon dispatches under, by which other daemons' discovery names it), `listen`, `host_class`, peer-gate mode/uid/source, `identity` (see [Callers](#callers)), `tailnet_dial` (with `socket_source`: `configured`, `default`, `system` or `none`, and `default_socket_refused` when an untrusted default socket was passed over), and `discovery` (this daemon's tailnet peer discovery: `enabled`, `state` of `pending`/`ok`/`unavailable`/`disabled`, `via` of `cli`/`localapi`, `error`, `last_run_at`, the `peers` found with `name`, `url`, `dns_name` and `last_seen_at`, and the nodes `rejected` with a `reason`).
 
 ```bash
 curl -s http://127.0.0.1:4000/api/v1/version | jq
@@ -104,6 +105,44 @@ the daemon read the request (its /proc TCP row has no owning socket)"`. The
 (403 peer_refused): <reason>`. The `peer_gate` field on
 `GET /version` reports whether this admission check is active for the daemon's
 bound class and listener.
+
+### Callers
+
+With a [people file](../shuttle/configuration.md#who-may-call-the-daemon) on
+the host, every request is resolved to the owner, a trusted person or nobody
+before static assets are served or a body is parsed. Every route is the
+owner's alone except `GET /whoami`, which a trusted person may also call:
+
+```json
+{"as":"trusted","person":"sam","login":null,"uid":1001,"via":"local","identity":"on","host":"hub"}
+```
+
+`as` is `owner` or `trusted`. A co-tenant named by Unix uid has `uid` set; a
+caller named by Tailscale login has `login` set. `via` is `local` for a
+co-tenant and for a request with no proxy headers, and `proxy` otherwise;
+`identity` is `off` on a host with no people file, where every caller is the
+owner. A caller the daemon cannot name receives 401, and a trusted person on
+one of the owner's routes receives 403:
+
+```json
+{"error":"caller_unknown",
+ "caller":{"as":null,"person":null,"login":"kim@example.net","uid":null,"via":"proxy"},
+ "message":"GET /api/v1/fleet is for the owner alone, and this daemon does not know who you are: the Tailscale login kim@example.net is not in this host's people file."}
+```
+
+```json
+{"error":"owner_only",
+ "caller":{"as":"trusted","person":"sam","login":null,"uid":1001,"via":"local"},
+ "message":"GET /api/v1/fleet is for the owner alone. This daemon takes you to be sam (uid 1001), a trusted person."}
+```
+
+The `shuttle` CLI prints either as `daemon at <url> refused this connection
+(<status> <error>): <message>`. `GET /version` carries `identity`:
+`checking` (`on`, `off`, or `invalid` when the file cannot be read),
+`people_file`, `trusted` (how many trusted people, when on) and `error` (why
+the file is invalid). While tailnet peers can reach a TCP listener around
+`tailscale serve`, every TCP caller but a named co-tenant receives the 401,
+`GET /version` included, and its `message` says why.
 
 ### Fiber feeds
 

@@ -55,7 +55,6 @@ defmodule Shuttle.TailnetPeers do
   @status_timeout_ms 5_000
   @probe_timeout_ms 4_000
   @retain_ms 600_000
-  @max_response_bytes 16 * 1024 * 1024
   @host_id ~r/\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z/
 
   # Where the tailscale CLI lives when it is not on PATH: Homebrew and the
@@ -472,27 +471,7 @@ defmodule Shuttle.TailnetPeers do
   end
 
   defp localapi_status(socket) do
-    request =
-      "GET /localapi/v0/status HTTP/1.0\r\nHost: local-tailscaled.sock\r\n" <>
-        "Sec-Tailscale: localapi\r\n\r\n"
-
-    deadline = deadline(@status_timeout_ms)
-
-    result =
-      case Remotes.connect_socket(socket, [:binary, active: false], @status_timeout_ms) do
-        {:ok, conn} ->
-          try do
-            with :ok <- :gen_tcp.send(conn, request),
-                 {:ok, raw} <- recv_all(&:gen_tcp.recv(conn, 0, &1), deadline) do
-              parse_response(raw)
-            end
-          after
-            :gen_tcp.close(conn)
-          end
-
-        {:error, reason} ->
-          {:error, {:connect, reason}}
-      end
+    result = Shuttle.LocalAPI.get(socket, "/localapi/v0/status", @status_timeout_ms)
 
     case result do
       {:ok, 200, body} -> decode_status(body, "localapi")
@@ -589,7 +568,7 @@ defmodule Shuttle.TailnetPeers do
     do: Shuttle.Env.app(:tailnet_probe_timeout_ms, @probe_timeout_ms)
 
   defp localapi_get(socket, host, path) do
-    deadline = deadline(probe_timeout_ms())
+    deadline = Shuttle.LocalAPI.deadline(probe_timeout_ms())
 
     case Shuttle.TailnetDial.Bridge.open_tls(socket, host, 443) do
       {:ok, tls} ->
@@ -597,8 +576,8 @@ defmodule Shuttle.TailnetPeers do
           request = "GET #{path} HTTP/1.0\r\nHost: #{host}\r\nAccept: application/json\r\n\r\n"
 
           with :ok <- :ssl.send(tls, request),
-               {:ok, raw} <- recv_all(&:ssl.recv(tls, 0, &1), deadline),
-               {:ok, 200, body} <- parse_response(raw) do
+               {:ok, raw} <- Shuttle.LocalAPI.recv_all(&:ssl.recv(tls, 0, &1), deadline),
+               {:ok, 200, body} <- Shuttle.LocalAPI.parse_response(raw) do
             {:ok, body}
           else
             {:ok, code, _body} -> {:error, {:http_status, code}}
@@ -629,39 +608,4 @@ defmodule Shuttle.TailnetPeers do
 
   defp format_reason(reason) when is_binary(reason), do: reason
   defp format_reason(reason), do: inspect(reason)
-
-  # ── HTTP/1.0 over a raw socket ──
-
-  defp deadline(ms), do: System.monotonic_time(:millisecond) + ms
-
-  # Reads until the server closes, which an HTTP/1.0 exchange guarantees.
-  defp recv_all(recv, deadline, acc \\ []) do
-    remaining = deadline - System.monotonic_time(:millisecond)
-
-    cond do
-      remaining <= 0 ->
-        {:error, :timeout}
-
-      IO.iodata_length(acc) > @max_response_bytes ->
-        {:error, :response_too_large}
-
-      true ->
-        case recv.(remaining) do
-          {:ok, data} -> recv_all(recv, deadline, [acc, data])
-          {:error, :closed} -> {:ok, IO.iodata_to_binary(acc)}
-          {:error, reason} -> {:error, reason}
-        end
-    end
-  end
-
-  defp parse_response(raw) do
-    with [head, body] <- :binary.split(raw, "\r\n\r\n"),
-         [status_line | _] <- String.split(head, "\r\n"),
-         ["HTTP/" <> _, code | _] <- String.split(status_line, " ", parts: 3),
-         {code, ""} <- Integer.parse(code) do
-      {:ok, code, body}
-    else
-      _ -> {:error, :malformed_response}
-    end
-  end
 end

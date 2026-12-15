@@ -56,10 +56,21 @@ type ReceiptDaemon struct {
 	PeerGate           string              `json:"peer_gate,omitempty"`
 	PeerGateUID        *int                `json:"peer_gate_uid,omitempty"`
 	PeerGateUIDSource  string              `json:"peer_gate_uid_source,omitempty"`
+	Identity           *ReceiptIdentity    `json:"identity,omitempty"`
 	TailnetDial        *ReceiptTailnetDial `json:"tailnet_dial,omitempty"`
 	Discovery          *daemonDiscovery    `json:"discovery,omitempty"`
 	StoreSync          *ReceiptStoreSync   `json:"store_sync,omitempty"`
 	RexEndpoint        *rexEndpoint        `json:"rex_endpoint,omitempty"`
+}
+
+// ReceiptIdentity is the daemon's report of whether it tells callers apart:
+// "on" with a people file, "off" without one, "invalid" when the file cannot
+// be read as an owner and trusted people.
+type ReceiptIdentity struct {
+	Checking   string `json:"checking"`
+	PeopleFile string `json:"people_file"`
+	Trusted    *int   `json:"trusted,omitempty"`
+	Error      string `json:"error,omitempty"`
 }
 
 type ReceiptStoreSync struct {
@@ -170,6 +181,7 @@ every open constitution.`,
 				}
 				a.printShuttleBinaryReceipt(receipt.ShuttleBinary)
 				a.printHostReceipt(receipt.Host)
+				a.printIdentityReceipt(receipt.Daemon.Identity)
 				a.printTailnetDialReceipt(receipt.Daemon.TailnetDial)
 				a.printDiscoveryReceipt(receipt.Daemon.Discovery)
 				a.printStoreSyncReceipt(receipt.Daemon.StoreSync)
@@ -392,6 +404,26 @@ func (a *app) printTailnetDialReceipt(dial *ReceiptTailnetDial) {
 	}
 }
 
+// printIdentityReceipt says whether the daemon tells callers apart and where
+// its people file is.
+func (a *app) printIdentityReceipt(identity *ReceiptIdentity) {
+	if identity == nil {
+		return
+	}
+	switch identity.Checking {
+	case "on":
+		trusted := 0
+		if identity.Trusted != nil {
+			trusted = *identity.Trusted
+		}
+		fmt.Fprintf(a.env.Stdout, "identity: on, %d trusted in %s\n", trusted, identity.PeopleFile)
+	case "off":
+		fmt.Fprintf(a.env.Stdout, "identity: off (no %s): every caller the listener admits is the owner\n", identity.PeopleFile)
+	default:
+		fmt.Fprintf(a.env.Stdout, "identity: %s (%s)\n", identity.Checking, identity.Error)
+	}
+}
+
 // printDiscoveryReceipt reports the daemon's tailnet peer discovery. A failed
 // or unavailable discovery is a warning, not a doctor failure: the daemon
 // still serves the fleet file's remotes, and a host off the tailnet is a
@@ -472,6 +504,7 @@ func (a *app) collectDaemonReceipt() ReceiptDaemon {
 		PeerGate           string              `json:"peer_gate"`
 		PeerGateUID        *int                `json:"peer_gate_uid"`
 		PeerGateUIDSource  string              `json:"peer_gate_uid_source"`
+		Identity           *ReceiptIdentity    `json:"identity"`
 		TailnetDial        *ReceiptTailnetDial `json:"tailnet_dial"`
 		Discovery          *daemonDiscovery    `json:"discovery"`
 		StoreSync          *ReceiptStoreSync   `json:"store_sync"`
@@ -491,6 +524,7 @@ func (a *app) collectDaemonReceipt() ReceiptDaemon {
 	d.Listen, d.HostClass, d.PeerGate = response.Listen, response.HostClass, response.PeerGate
 	d.PeerGateUID, d.PeerGateUIDSource = response.PeerGateUID, response.PeerGateUIDSource
 	d.TailnetDial, d.Ready = response.TailnetDial, response.Ready
+	d.Identity = response.Identity
 	d.Discovery = response.Discovery
 	d.StoreSync = response.StoreSync
 	d.RexEndpoint = response.RexEndpoint
@@ -536,10 +570,21 @@ func (a *app) collectDaemonReceipt() ReceiptDaemon {
 		d.Status = receiptMismatch
 		d.Repair = "migration recovery holds every launch: " + d.ReconciliationHold + "; inspect the named journal and follow docs/reference/api.md worker migration recovery; daemon release cannot clear this hold"
 	}
+	if d.Identity != nil && d.Identity.Checking == "invalid" {
+		d.Status = receiptMismatch
+		d.Repair = "the people file cannot be read, so every caller that arrives through a proxy is refused: " + d.Identity.Error
+	}
 	return d
 }
 
 func daemonReceiptOnTransportError(daemon ReceiptDaemon, err error) ReceiptDaemon {
+	var statusErr daemonStatusError
+	if errors.As(err, &statusErr) {
+		if _, reason, ok := statusErr.refusal(); ok {
+			daemon.Status, daemon.Repair = receiptMismatch, "the daemon is running and refused this caller: "+reason
+			return daemon
+		}
+	}
 	var ownerErr *daemonTCPOwnerCheckError
 	if errors.As(err, &ownerErr) {
 		switch {

@@ -59,6 +59,7 @@ defmodule ShuttleWeb.VersionController do
       |> Map.put(:peer_gate, Shuttle.Env.app(:peer_gate, "none"))
       |> Map.put(:peer_gate_uid, Shuttle.Env.app(:peer_gate_expected_uid))
       |> Map.put(:peer_gate_uid_source, Shuttle.Env.app(:peer_gate_uid_source))
+      |> Map.put(:identity, identity_status())
       |> Map.put(:tailnet_dial, tailnet_dial_status(readiness.ready))
       |> Map.put(:discovery, Shuttle.TailnetPeers.status())
       |> Map.put(:rex_backend, Shuttle.Terminal.backend_health())
@@ -66,6 +67,31 @@ defmodule ShuttleWeb.VersionController do
       |> Map.put(:transcript_indexer, Shuttle.TranscriptIndexer.status())
       |> Map.put(:store_sync, Shuttle.StoreSync.status())
     )
+  end
+
+  # Whether callers are told apart (`ShuttleWeb.CallerPlug`): `off` without a
+  # people file, `invalid` when it cannot be read.
+  defp identity_status do
+    {checking, trusted, error} =
+      case Shuttle.People.read() do
+        :off ->
+          {"off", nil, nil}
+
+        {:on, people} ->
+          {"on",
+           people |> Map.values() |> Enum.filter(&(&1.as == :trusted)) |> Enum.uniq() |> length(),
+           nil}
+
+        {:invalid, message} ->
+          {"invalid", nil, message}
+      end
+
+    %{
+      checking: checking,
+      people_file: Shuttle.People.config_path(),
+      trusted: trusted,
+      error: error
+    }
   end
 
   defp poller_health(false), do: unavailable_health("booting")

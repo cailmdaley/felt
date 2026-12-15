@@ -24,6 +24,7 @@ try do
         "SHUTTLE_DATA_DIR" => root <> "/data",
         "SHUTTLE_HOST_CONFIG_FILE" => root <> "/host.json",
         "SHUTTLE_VOICE_FILE" => root <> "/voice.json",
+        "SHUTTLE_PEOPLE_FILE" => root <> "/people.json",
         "HARK_DIR" => root <> "/hark",
         "SHUTTLE_STORES_FILE" => root <> "/stores.json",
         "SHUTTLE_PROJECTS_FILE" => root <> "/projects.json",

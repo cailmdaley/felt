@@ -298,8 +298,8 @@ proxy dials the daemon's Unix socket.
 
 On shared TCP listeners, `PeerGatePlug` runs before static assets or
 request-body parsing and admits only a peer whose uid from `/proc/net/tcp` or
-`/proc/net/tcp6` matches the daemon's effective uid. An unresolved or foreign
-uid receives a 403 response. The plug also refuses exposed TCP requests that
+`/proc/net/tcp6` matches the daemon's effective uid or is named in the people
+file. An unresolved or other uid receives a 403 response. The plug also refuses exposed TCP requests that
 reach it, while daemon boot refuses to create an exposed TCP listener.
 
 The gate identifies the last local process, not the original client. A relay
@@ -308,6 +308,77 @@ examples include userspace Tailscale SOCKS/HTTP proxies, `ssh -D`/`-L`, socat,
 and code-server or Jupyter `/proxy/` routes. Operators must not run relays as
 themselves. Root has no separate admission exception; it can already inspect
 or control the daemon process.
+
+### Caller identity
+
+The peer gate answers "may this local process connect"; `CallerPlug` and
+`TrustPlug`, next in the endpoint and still ahead of static assets and the
+router, answer "who is calling, and is this route theirs to use". A caller is
+the owner, a trusted person, or nobody.
+`Shuttle.People` reads the host-local people file
+([Who may call the daemon](../shuttle/configuration.md#who-may-call-the-daemon)); with no
+file every admitted caller is the owner. `TrustPlug` holds the only list of
+routes open to trusted people, so a route added to the router is owner-only
+until it is listed there.
+
+A co-tenant needs none of the Tailscale reasoning below. On a shared TCP
+listener `PeerPlug` already knows which Unix account opened the connection;
+the gate admits a uid the people file names, and `CallerPlug` takes such a
+connection to be that person and ignores its headers. The daemon's own uid is
+excluded, because `tailscaled` and every other local relay run under it.
+
+For everyone else, the rules rest on what `tailscale serve` and a userspace
+`tailscaled` were observed to do (Tailscale 1.106.5, unprivileged `tailscaled` with
+`--tun=userspace-networking`, a loopback server echoing its request headers,
+called from a second node of the same tailnet):
+
+- Through serve a request carries `Tailscale-User-Login`,
+  `Tailscale-User-Name`, `Tailscale-User-Profile-Pic`,
+  `Tailscale-Headers-Info`, `X-Forwarded-For` (the caller's tailnet address),
+  `X-Forwarded-Host` and `X-Forwarded-Proto`. A node owned by a user arrives
+  with that user's login, including the serving node calling its own address.
+- Serve replaces or removes a client's own `Tailscale-User-Login`,
+  `Tailscale-User-Name`, `Tailscale-App-Capabilities`, `X-Forwarded-For` and
+  `Forwarded`. A `Tailscale-*` header it does not know passes through.
+- Serve reuses one backend connection for different callers, so identity is a
+  fact about a request, never about a connection.
+- Without serve on port N, plain TCP to the node's tailnet address on port N
+  is relayed to `127.0.0.1:N` under `tailscaled`'s uid with the bytes
+  untouched: forged headers arrive as written, and the uid gate admits the
+  connection because `tailscaled` runs as the daemon's owner.
+- With `tailscale serve --http=N` holding the port, the same connection is
+  answered by `tailscaled`'s own HTTP server: real identity headers, or 404
+  for a Host it does not serve.
+- The LocalAPI `whois` names the peer of a relayed loopback connection in
+  under a millisecond, but a miss (any local caller) takes 180 to 365 ms and
+  holds `tailscaled`'s main lock. Asking per connection was rejected for that;
+  `Shuttle.TailnetBypass` reads the serve configuration instead, cached for
+  a second.
+
+Read from Tailscale's source at that version and its documentation, not
+observed: a tagged node gets no identity headers; Funnel traffic gets
+`Tailscale-Funnel-Request: ?1` and no identity; identity headers are set for
+a user from another tailnet who accepted a share; the app-capabilities header
+is added for tagged nodes too and never for Funnel.
+
+So a request with no proxy headers on a listener peers cannot reach around
+serve was written by a local process, and one with proxy headers is believed
+only as far as its `Tailscale-User-Login`. A tagged machine is nobody: fleet
+hosts are nodes of the owner's own account and arrive with the owner's login.
+
+"A local process" is as far as the daemon can see. Any relay the owner runs
+on loopback is one, `tailscaled`'s own outbound proxy included, and the
+userspace relay makes each of them reachable from the tailnet. The daemon
+refuses TCP callers while it knows of one (`defaults.https_proxy`); the rest
+is the tailnet policy's to close, as
+[Who may call the daemon](../shuttle/configuration.md#serve-must-hold-the-daemons-own-port)
+says. This part is reasoned from Tailscale's source (the proxy dials
+non-tailnet addresses with the system dialer), not observed.
+
+Checking is off without a people file and never turns off again in a running
+daemon: `Shuttle.People` treats a file that disappears as invalid, so the
+moment an editor renames the old file away does not make every caller the
+owner.
 
 The daemon refuses `defaults.https_proxy` on shared and exposed hosts because
 the local Tailscale HTTP proxy is an unauthenticated loopback gateway to the
