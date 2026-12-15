@@ -801,6 +801,17 @@ it('archives a channel: every constitution that names it, closed ones too, names
   expect(rail(host)).toStrictEqual(['cmbx', 'van'])
 })
 
+it('offers neither Move nor Archive on another person\'s channel, whose fibers nothing here can write', async () => {
+  daemon()
+  const theirs = card({ id: 'UID', uid: 'UID', name: 'Mask', path: 'pando/mask', from: 'robin', shuttleChannel: 'Robin', status: 'open', effectiveHorizon: 'stashed', modifiedAt: at(1) })
+  const { host } = await mount([chair, theirs])
+  host.querySelector('[data-channel="channel:robin"]')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 30 }))
+  await settle()
+  const labels = [...document.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)
+  expect(labels).toContain('Hide')
+  expect(labels.filter(label => /^(Move a thread|Archive)/.test(label ?? ''))).toStrictEqual([])
+})
+
 it('takes a move back and says so when the owner refuses it', async () => {
   const { posts } = daemon(['/api/v1/lifecycle'])
   const { host } = await mount([chair, tsz, van])

@@ -16,7 +16,15 @@ defmodule Shuttle.PersonPosts do
   use GenServer
   require Logger
 
-  alias Shuttle.{Board, CLI, EventStream, OriginRouter, Poller, RemoteTemporalRegistry}
+  alias Shuttle.{
+    Board,
+    CLI,
+    EventStream,
+    FeltStores,
+    OriginRouter,
+    Poller,
+    RemoteTemporalRegistry
+  }
 
   @boot_delay_ms 15_000
   @interval_ms 300_000
@@ -114,13 +122,31 @@ defmodule Shuttle.PersonPosts do
   end
 
   @doc """
-  The newest post from another person's fiber `uid`, when the human's line on
-  it belongs to them: this host holds the post and no host of this fleet owns
-  the fiber. Nil otherwise.
+  The newest post from another person's fiber, named by uid or address, when
+  the human's line on it belongs to them: this host holds the post and no host
+  of this fleet owns the fiber. Nil otherwise.
   """
-  def answerable(uid) do
-    posts = Enum.filter(EventStream.received_posts(), &(&1["fiber"] == uid))
-    if posts != [] and not fleet_owns?(uid), do: Enum.max_by(posts, &{&1["timestamp"], &1["id"]})
+  def answerable(fiber_id) do
+    with [_ | _] = received <- EventStream.received_posts(),
+         uid when is_binary(uid) <- uid(fiber_id),
+         [_ | _] = posts <- Enum.filter(received, &(&1["fiber"] == uid)),
+         false <- fleet_owns?(uid) do
+      Enum.max_by(posts, &{&1["timestamp"], &1["id"]})
+    else
+      _ -> nil
+    end
+  end
+
+  # A page reads the shared checkout's copy of the fiber and names it by address.
+  defp uid(fiber_id) do
+    if Shuttle.ULID.valid?(fiber_id) do
+      fiber_id
+    else
+      case FeltStores.resolve_fiber(fiber_id) do
+        {:ok, %{uid: uid}} -> uid
+        _ -> nil
+      end
+    end
   end
 
   @doc "Send the human's `text` to the person who wrote `post`."

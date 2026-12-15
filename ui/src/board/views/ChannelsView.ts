@@ -79,6 +79,8 @@ function iconButton(className: string, icon: HeaderIcon, label: string, onClick:
 /** Threads in the order a list of them reads: what waits on the human first, then what works, each by its latest activity. */
 const ranked = (cards: KanbanCard[], waits: Waits): KanbanCard[] =>
   cards.sort((a, b) => ATTENTION_ORDER.indexOf(attentionOf(a, waits)) - ATTENTION_ORDER.indexOf(attentionOf(b, waits)) || lastActive(b) - lastActive(a))
+/** Whether a card is this fleet's to write: another person's fiber moves nowhere from here. */
+const ours = (card: KanbanCard): boolean => !card.from
 const stored = (key: string): string | null => { try { return localStorage.getItem(key) } catch { return null } }
 const store = (key: string, value: string): void => { try { localStorage.setItem(key, value) } catch { /* A convenience only. */ } }
 const forget = (key: string): void => { try { localStorage.removeItem(key) } catch { /* A convenience only. */ } }
@@ -820,14 +822,14 @@ export class ChannelsView implements TemporalView {
           : { label: 'Pin', run: () => { void this.pin(channel); this.draw() } },
         { label: 'Move to bottom', run: () => { void this.writeOrder([...this.arrangement().filter(each => each !== key), key]) } },
       ],
-      ...channel.families.length ? [{ label: 'Move a thread to another channel…', run: () => { this.familyMenu(channel, pick, point) } }] : [],
-      ...channel.misc ? [] : [{ label: `Archive #${channel.name}: its threads go to #misc`, run: () => { void this.archive(channel) } }],
+      ...channel.families.length && [...channel.heads].some(ours) ? [{ label: 'Move a thread to another channel…', run: () => { this.familyMenu(channel, pick, point) } }] : [],
+      ...channel.misc || !channel.declarers.some(ours) ? [] : [{ label: `Archive #${channel.name}: its threads go to #misc`, run: () => { void this.archive(channel) } }],
     ], channel.name, point)
   }
   /** The heads a channel holds (each member whose orchestrator speaks elsewhere), each as its row, to choose one to move. */
   private familyMenu(channel: Channel, anchor: HTMLElement, point?: { x: number; y: number }): void {
     const waits = this.ctx!.workspace!.board.waiting, now = Date.now()
-    openActionMenu(anchor, ranked([...channel.heads], waits).map(card => ({
+    openActionMenu(anchor, ranked([...channel.heads].filter(ours), waits).map(card => ({
       label: card.name, content: threadRow(card, { waits, now }), run: () => { this.moveFamily(card, channel) },
     })), `Move a thread from #${channel.name}`, point)
   }
@@ -855,7 +857,7 @@ export class ChannelsView implements TemporalView {
   }
   /** Archives a channel: every constitution that names it, closed ones too, names none; nothing is tempered. */
   private async archive(channel: Channel): Promise<void> {
-    await this.writeChannels(channel.declarers.map(card => ({ card, to: null, was: this.declared(card) })),
+    await this.writeChannels(channel.declarers.filter(ours).map(card => ({ card, to: null, was: this.declared(card) })),
       `#${channel.name} archived: its threads speak in #misc, or in a channel above them.`)
   }
   /**

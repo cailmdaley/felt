@@ -301,7 +301,7 @@ func TestPostToAnUnknownAddressIsRefused(t *testing.T) {
 	dir, st := newStore(t)
 	seedShuttleRole(t, st, "hub", felt.StatusActive, map[string]any{"kind": "oneshot", "host": "host", "project_dir": t.TempDir()}, nil)
 	_, stderr, err := executeIn(t, env, dir, "post", "--fiber", "hub", "--to", "nobody", "hello")
-	if err == nil || !strings.Contains(err.Error()+stderr, "names neither the human (Cail) nor a fiber") {
+	if err == nil || !strings.Contains(err.Error()+stderr, "names neither the human (Cail), another person") {
 		t.Fatalf("err %v %s", err, stderr)
 	}
 }

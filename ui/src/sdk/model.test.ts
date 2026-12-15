@@ -70,6 +70,10 @@ describe('offersFor', () => {
     expect(offersFor(fiber({ column: 'roles' }, { status: 'open', shuttle: seat })).map(offer => offer.label)).toEqual(['Resume schedule'])
   })
 
+  it('offers nothing on another person’s fiber', () => {
+    expect(verbs(fiber({ from: 'robin', column: 'resting' }, { status: 'open' }))).toEqual([])
+  })
+
   it('carries each verb’s request and marks what ends the work', () => {
     const byVerb = Object.fromEntries(offersFor(fiber({ runtime: { state: 'running' } })).map(offer => [offer.verb, offer]))
     expect(byVerb.temper.request).toEqual({ action: 'close', tempered: true })

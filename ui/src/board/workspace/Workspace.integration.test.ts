@@ -978,6 +978,18 @@ describe('workspace reader integration', () => {
     const dispatch = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith('/api/v1/dispatch'))!
     expect(JSON.parse(String(dispatch[1]!.body))).toMatchObject({ fiber_id: 'hub/leaf', user_message: 'Hello', resume_mode: 'continue' })
   })
+  it('keeps another person\'s fiber theirs once its page is read from the synced store', async () => {
+    workspace.dispose()
+    const post = card({ id: 'UID', uid: 'UID', originId: 'host-a', name: 'Mask', path: 'pando/mask', from: 'robin', status: 'open', effectiveHorizon: 'stashed', shuttleKind: 'oneshot' })
+    bodyCards = [card({ id: 'UID', uid: 'UID', originId: 'host-a', name: 'Mask', path: 'mask/mask.md', status: 'active', shuttleKind: 'oneshot', shuttleHost: 'robins-host' })]
+    workspace = makeWorkspace(document.body, { shuttleBase: '', cards: () => [post], threadIndex: () => new ThreadIndex([post]), origin: () => 'desk', onVisibility: visibility, dock: new Dock('', changed) })
+    const queue = vi.spyOn(workspace, 'queueVerdict')
+    workspace.openFromDesk(post); await settle()
+    expect(document.querySelector<HTMLElement>('.ws-worker-message')!.dataset.placeholder).toBe('Message Robin about mask')
+    expect(document.querySelector<HTMLButtonElement>('.ws-worker-primary')!.dataset.verb).toBe('Send')
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true, cancelable: true }))
+    expect(queue).not.toHaveBeenCalled()
+  })
   it('lands every constitution on its own view, first in its run, and a fiber with neither threads nor a shuttle block on its own page', async () => {
     workspace.dispose()
     const thread = (over: Partial<KanbanCard> & Pick<KanbanCard, 'id'>): KanbanCard =>

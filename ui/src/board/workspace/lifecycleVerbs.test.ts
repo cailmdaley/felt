@@ -57,6 +57,10 @@ describe('a standing constitution names its schedule’s verbs', () => {
   })
 })
 
+it('offers no verb on another person’s fiber', () => {
+  expect(lifecycleVerbsFor(card({ id: 'UID', uid: 'UID', from: 'robin', status: 'open', effectiveHorizon: 'stashed' }), true)).toEqual([])
+})
+
 describe('a row’s verb button wears the verb that fits its state', () => {
   const lead = (over: Parameters<typeof card>[0], canRest = true) => leadVerb(card(over), lifecycleVerbsFor(card(over), canRest))
   it('closes working work for review and tempers work awaiting it or at rest', () => {

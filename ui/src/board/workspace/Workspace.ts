@@ -1,6 +1,6 @@
 import { slug } from '../threadOutline.js'
 import { ThreadIndex, cardNamed } from '../threads.js'
-import { hasWorkerToStop, type KanbanCard } from '../KanbanTypes.js'
+import { hasWorkerToStop, personName, type KanbanCard } from '../KanbanTypes.js'
 import type { ConsoleOptions, Dock } from './Dock.js'
 import { Verdicts, confirmWorkerStop, type Verdict } from './Verdicts.js'
 import { onDesk, reviewReachable, verdictReachable } from './fiberPageState.js'
@@ -416,8 +416,9 @@ export class Workspace {
     this.board.read([root.uid ?? root.id])
     return lastSaid(card, index, this.board.records([root.uid ?? root.id]))
   }
-  /** The channel chair's slug, as the console names it, or in the catch-all its family's top-level's; undefined for a card in no channel. */
+  /** The channel chair's slug, as the console names it, or in the catch-all its family's top-level's; for another person's fiber, the person; undefined for a card in no channel. */
   channelHandle(card: KanbanCard): string | undefined {
+    if (card.from) return card.from
     const channel = this.channelOf(card)
     if (!channel) return undefined
     // In the catch-all, which has no chair, a constitution goes by its family's top-level.
@@ -437,9 +438,15 @@ export class Workspace {
     }
     return this.composed
   }
-  /** A card's sent files, and the open channel's other documents, newest first. */
+  /** A card's sent files, the files another person's posts on it carried, and the open channel's other documents, newest first. */
   private mapFiles(card: KanbanCard): MapFile[] {
     const files = new Map(this.sends.sends(card).map((send): [string, MapFile] => [send.key, { key: send.key, name: send.basename, at: send.timestamp, unread: unseenSince(send.key, send.timestamp), caption: send.caption }]))
+    for (const record of card.from ? this.board.records([card.uid ?? card.id]) : []) {
+      for (const path of record.by?.person && record.files || []) {
+        const key = docKey(record.originName ?? card.originId, path, card.originId)
+        files.set(key, { key, name: path.split('/').at(-1)!, at: record.timestamp, unread: unseenSince(key, record.timestamp), caption: record.text })
+      }
+    }
     const documents = this.channels.get(channelId(card.uid ?? card.id, card.originId))?.channel.documents ?? []
     for (const doc of documents) {
       const at = documentActivity(doc)
@@ -997,11 +1004,11 @@ export class Workspace {
         const entry = await (refresh ? inLane('slow', read) : read())
         if (entry) {
           // Body reads carry document metadata; the composite feed owns live
-          // workers, and with them where the card stands and whose turn it is.
+          // workers, and with them where the card stands, whose turn it is and whose fiber it is.
           const feed = this.opts.cards().find(c => (c.uid ?? c.id) === state.channel.uid && c.originId === state.channel.owner)
           const live = feed ?? state.card
           const metadata = cardFromCompositeEntry({ ...entry, origin: state.channel.owner })
-          for (const key of ['workerState', 'workerAgent', 'tmuxSession', 'terminalBackend', 'rexSession', 'runtimePhase', 'lastActivityAt', 'quietSince', 'workerStartedAt', 'sessionLink', 'launchError', 'column', 'turn', 'nextLaunchAt', 'scheduleText'] as const) {
+          for (const key of ['workerState', 'workerAgent', 'tmuxSession', 'terminalBackend', 'rexSession', 'runtimePhase', 'lastActivityAt', 'quietSince', 'workerStartedAt', 'sessionLink', 'launchError', 'column', 'turn', 'from', 'nextLaunchAt', 'scheduleText'] as const) {
             metadata[key] = live[key] as never
           }
           // The feed owns office metadata between body reads.
@@ -1022,7 +1029,9 @@ export class Workspace {
         state.loaded = true
         state.error = undefined
       } catch (error) {
-        state.error = error instanceof Error && /^(Fiber not found on |.+ is unreachable$)/.test(error.message)
+        const { from } = state.card
+        state.error = from && error instanceof Error && error.message.startsWith('Fiber not found') ? `${personName(from)}’s fiber is not in this store until it is synced`
+          : error instanceof Error && /^(Fiber not found on |.+ is unreachable$)/.test(error.message)
           ? error.message : `${state.card.originId} is unreachable`
       } finally { window.clearTimeout(timeout) }
       // The body (or its failure) shows as soon as it lands; the run's order waits for the receipts.

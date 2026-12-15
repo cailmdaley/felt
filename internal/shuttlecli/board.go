@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -242,6 +243,9 @@ func boardPhrase(r boardRow) string {
 	if actor == "" {
 		actor = "someone"
 	}
+	if member == "" && r.By != nil && r.By.ID != "" {
+		member = path.Base(r.By.ID) // another person's fiber this store does not hold
+	}
 	if member == "" {
 		member = "someone"
 	}
@@ -441,6 +445,10 @@ func (a *app) boardAddress(to string, st *felt.Storage, f *felt.Felt) (*boardPar
 	target, _, _, err := a.shuttleResolveFiberRef(to, false)
 	if err != nil {
 		return nil, nil, fmt.Errorf("--to %q names neither the human (%s), another person of this fiber's store, nor a fiber: %w", to, a.humanLabel(), err)
+	}
+	// A person nobody's work names yet has only a desk, which reads like an office's charter and reads no post.
+	if !strings.Contains(to, "/") && path.Base(path.Dir(target.ID)) == felt.RolesNamespace {
+		return nil, nil, fmt.Errorf("--to %q names only the charter %s: no fiber here has a role <office>/%s, so nobody by that name is known; if they work in this store, 'felt sync' may bring their work in", to, target.ID, strings.ToLower(to))
 	}
 	if target.UID == "" {
 		return nil, nil, fmt.Errorf("--to %q: fiber has no uid", to)

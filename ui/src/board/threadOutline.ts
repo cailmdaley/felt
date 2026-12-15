@@ -3,7 +3,7 @@ import type { ThreadIndex } from './threads.js'
 
 /** A fiber's slug: the last step of its id, as Rex's sidebar names it. Another person's fiber has a uid for an id here, and its own address for a path. */
 export const slug = (card: Pick<KanbanCard, 'id'> & Partial<Pick<KanbanCard, 'from' | 'path'>>): string => {
-  const address = card.from && card.path ? card.path : card.id
+  const address = card.from && card.path ? card.path.replace(/\.md$/, '') : card.id
   return address.split('/').pop() ?? address
 }
 

@@ -218,6 +218,7 @@ func TestPostToAnotherPersonRefusals(t *testing.T) {
 		{sam, []string{"--fiber", "work/lens", "--to", "kim", "--file", big}, "20 MB"},
 		{sam, []string{"--fiber", "work/lens", "--to", "kim", "--file", filepath.Dir(big)}, "not a regular file"},
 		{sam, []string{"--fiber", "work/lens", "--to", "alex"}, "another person of this fiber's store"},
+		{sam, []string{"--fiber", "work/lens", "--to", "analyst"}, "nobody by that name"},
 		{kim, []string{"--fiber", "diary", "--to", "sam"}, "--fiber"},
 	} {
 		if _, _, err := tc.who.run(t, time.Time{}, "", append([]string{"post", "words"}, tc.args...)...); err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -231,7 +232,7 @@ func TestPostToAnotherPersonRefusals(t *testing.T) {
 	if records := append(sam.records(t), kim.records(t)...); len(records) != 0 {
 		t.Fatalf("a refused post was recorded: %+v", records)
 	}
-	// An office is not a person: its charter is addressed as the fiber it is.
+	// An office is not a person: its charter is addressed by its id, as any fiber is.
 	if _, stderr, err := sam.run(t, time.Time{}, "", "post", "words", "--fiber", "work/lens", "--to", "roles/analyst"); err != nil {
 		t.Fatalf("%v %s", err, stderr)
 	}

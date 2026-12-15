@@ -11,8 +11,8 @@ defmodule Shuttle.PersonPostsTest do
   alias Shuttle.Test.Env
 
   @endpoint ShuttleWeb.Endpoint
-  @theirs "01KTS0000000000000000THEIR"
-  @ours "01KTS00000000000000000OURS"
+  @theirs "01KTS00000000000000000THEM"
+  @ours "01KTS00000000000000000MYNE"
 
   defmodule FakePoller do
     use GenServer
@@ -50,6 +50,15 @@ defmodule Shuttle.PersonPostsTest do
 
   # Tells the test what the daemon ran, and answers as the test set.
   defmodule Runner do
+    # The shared checkout holds their fiber at this address.
+    def cmd("felt", ["-C", _store, "show", "shapes/mask" | _], _opts) do
+      {Jason.encode!(%{
+         id: "shapes/mask",
+         uid: "01KTS00000000000000000THEM",
+         path: "/store/.felt/shapes/mask/mask.md"
+       }), 0}
+    end
+
     def cmd(exe, args, opts) do
       send(Shuttle.Env.app(:person_posts_test, self()), {:ran, exe, args, opts[:input]})
       Shuttle.Env.app(:person_posts_answer, {"{}", 0})
@@ -58,6 +67,7 @@ defmodule Shuttle.PersonPostsTest do
 
   setup do
     Env.put_app_env(:felt_runner, Runner)
+    Env.put_app_env(:felt_stores_runner, Runner)
     Env.put_app_env(:person_posts_test, self())
     :ok
   end
@@ -102,6 +112,7 @@ defmodule Shuttle.PersonPostsTest do
     path = Path.join(dir, "events.jsonl")
     File.write!(path, Enum.map_join(records, &(Jason.encode!(&1) <> "\n")))
     Shuttle.Test.EventFiles.scope!(path)
+    Env.put_env("SHUTTLE_STORES", dir)
     Env.put_server(Shuttle.Poller, start_supervised!({FakePoller, entries}))
   end
 
@@ -171,6 +182,12 @@ defmodule Shuttle.PersonPostsTest do
              say.(%{user_message: "use the new one"}) |> json_response(200)
 
     assert_received {:ran, "shuttle", ["board", "reply", "brd-2"], "use the new one"}
+
+    # A page that read the checkout's copy names the fiber by its address.
+    assert %{"posted" => true} =
+             say.(%{fiber_id: "shapes/mask", user_message: "by address"}) |> json_response(200)
+
+    assert_received {:ran, "shuttle", ["board", "reply", "brd-2"], "by address"}
 
     assert %{"error" => "a reply to Calum carries text only" <> _} =
              say.(%{user_message: "look", images: [%{name: "a.png", data: "aGk="}]})

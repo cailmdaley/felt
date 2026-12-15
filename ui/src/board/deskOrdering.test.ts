@@ -241,6 +241,13 @@ describe('the Desk: every family once, in the section its members put it in', ()
     expect(cmbx.live.map(card => card.id)).toStrictEqual(['cmbx/kappa', 'cmbx/kappa/beam'])
   })
 
+  it('keeps another person\'s fiber off the Desk unless their post waits', () => {
+    const theirs = new ThreadIndex([node('UID', { from: 'robin', status: 'open', effectiveHorizon: 'stashed', modifiedAt: at(10) })])
+    const uid = theirs.roots()[0].uid!
+    expect(sections(deskOrder(theirs, new Map()))).toMatchObject({ waiting: [], resting: [] })
+    expect(sections(deskOrder(theirs, new Map([[uid, { id: 'p1', at: NOW - 60_000 }]])))).toMatchObject({ waiting: ['UID'], resting: [] })
+  })
+
   it('names a family\'s live members mid-turn first, then by latest activity, whatever section the family stands in', () => {
     const graph = new ThreadIndex([
       node('talks', { status: 'closed', closedAt: at(40) }),

@@ -498,6 +498,14 @@ Each `--file` attaches a readable regular file: it is recorded as a sent file, a
 `--wake` records `wake: true`: the post should reach the human now rather than in a later digest. It starts no session; whatever notifies the human reads it from the board. It needs a post addressed to the human, and is refused for a fiber address or an unaddressed post.
 Recording works offline.
 
+`--to <person>` reaches another person of a shared store, whose Shuttle is a fleet of its own: someone with a desk (`roles/<person>`) in the store that holds the poster's fiber, and a role `<office>/<person>` on some fiber there.
+It needs `git config felt.person <you>` in that store's checkout, and theirs in theirs.
+The post travels through the store's Git remote, and their board takes it up within a few minutes, where it waits on them; it is on your board as a post to them and waits on nobody there.
+It carries the text, the fiber's id and name, and each `--file` (20 files, 20 MB in all). Anyone who can read the store's remote can read it.
+A remote that cannot be reached posts nothing and says so. Nothing tells the sender when it was taken up; a post not taken up within 14 days is dropped.
+`--wake` is refused: it reaches only your own human. A person of another shared store is refused too, since they cannot read the fiber, and so is a bare name that matches only an office's charter.
+Their answer comes back as a post on the same fiber, waiting on your human and in the fiber's next digest. See [posts between people](../dev/family-board.md#posts-between-people).
+
 ### `shuttle send-file <path> [path...] [--caption <text>] [--show]`
 
 Publish readable regular files to the Shuttle board and the session/fiber sent-files

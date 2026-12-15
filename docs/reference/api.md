@@ -39,7 +39,7 @@ The routing column names one of the patterns in [How a route is routed](#how-a-r
 | `GET /contract` | local | The OpenAPI document for the stable routes, as built into this daemon. Available while booting |
 | `GET /fleet` | host-addressed | A host's fleet as rows: the normalized fleet file and its discovered tailnet peers (each row's `source` says which), joined to live reachability and each remote's build |
 | `GET /peers` | fleet fan-in | Discover addressable live sessions; `?local=true` serves only this daemon's owner-local sessions |
-| `GET /fibers/composite` | fan-in | The cross-host board feed, with reconciled per-host liveness. `?archived=false` leaves out tempered and discarded fibers (the board's polled live read); `?archived=only` serves them alone (its archive, read on demand). Both drop `shuttle.resolved.agent` |
+| `GET /fibers/composite` | fan-in | The cross-host board feed, with reconciled per-host liveness. `?archived=false` leaves out tempered and discarded fibers (the board's polled live read); `?archived=only` serves them alone (its archive, read on demand). Both drop `shuttle.resolved.agent`. With `?archived=false`, a fiber another person of a shared store [posted from](../dev/family-board.md#posts-between-people), and no host here owns, has a row with `from: <person>`: its `fiber.id` is the uid, its `outcome` their newest post, and nothing but `/dispatch` or `/deliver` with the human's line applies to it |
 | `GET /fibers/*id` | owner-routed | One fiber by canonical id, body fetched from its owner |
 | `GET /sent-files` | owner-routed | One fiber's sent-files trail from `events.jsonl`, capped at 50 |
 | `GET /file` | owner-routed | Raw bytes by absolute path, with `ETag` / `Last-Modified` conditional GET; HTML, XHTML and SVG carry a CSP sandbox without `allow-same-origin` |
@@ -276,6 +276,7 @@ With `from: human`, the owner records and deduplicates the line before typed ter
 A repeated id submits nothing and answers `duplicate: true` with the first submission's `disposition`: `delivered` (and `delivered: true`), or `unknown` when it may not have arrived (`delivered: null`).
 `POST /dispatch` with `user_message` (including attached image references) uses the same human entry, including `existing_only` review requests.
 The board supplies ids; a caller without one gets an owner-minted id.
+The human's line on a fiber another person [posted from](../dev/family-board.md#posts-between-people) is posted back to them and launches nothing: `/dispatch` answers `{dispatched: false, posted: true, to: <person>, fiber_id}` and `/deliver` `{delivery: "post", delivered: true, to: <person>, fiber_id}`. `/dispatch` answers 502 with the reason when the post did not leave, and 400 when it came with `images`.
 The record writes the line's family-board row; for typed input, the worker's prompt hook clears the ask and replaces that row under the same identity.
 Ambiguous typed input is settled unknown and never re-sent automatically.
 Human launches have forced-start authority; agent inbox launches, including fresh replacements, obey the armed-document and quarantine gates.

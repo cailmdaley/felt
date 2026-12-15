@@ -290,6 +290,26 @@ describe('composeStream', () => {
     expect(said(stream({ records: [...records, ...done] })).slice(-1)).toStrictEqual([['cmbx/beam', 'end', 'tempered']])
   })
 
+  it('says who wrote another person\'s post and whom the human answered, and names the host that holds a file they sent', () => {
+    const theirs = card({ id: 'UID', uid: 'UID', name: 'Mask', path: 'pando/mask', from: 'robin', shuttleChannel: 'Robin', status: 'open', column: 'resting' })
+    const robin = named(compose([chair, theirs]), 'channel:robin')
+    const writer = { fiber: 'UID', person: 'robin', label: 'Robin Roe’s agent' }
+    const received = [
+      record('p1', 'post', 'UID', 30, { by: writer, to: human, text: 'The mask is ready.', files: ['/d/received-posts/1/mask.png'], originName: 'h' }),
+      record('p2', 'human', 'UID', 20, { by: human, to: { person: 'robin' }, text: 'Thanks, using it.' }),
+      record('p3', 'human', 'UID', 15, { by: human, text: 'Said to no one else.' }),
+      record('p4', 'post', 'UID', 10, { by: writer, to: human, text: 'One more figure.' }),
+    ]
+    const items = stream({ channel: robin, records: received, files: [], waits: new Map([['UID', { id: 'p4', at: now - 10 * minute }]]) }).filter((entry): entry is Item => entry.kind !== 'station')
+    expect(items.map(item => [item.id, item.kind, item.party, item.waiting])).toStrictEqual([
+      ['p1', 'post', 'from Robin Roe’s agent', false], ['p2', 'post', 'you to Robin', false], ['p4', 'post', 'from Robin Roe’s agent', true],
+    ])
+    expect(items[0].files.map(file => [file.basename, file.host])).toStrictEqual([['mask.png', 'h']])
+    // Our own worker's post to them says where it went, and waits on nobody here.
+    const sent = stream({ records: [record('s1', 'post', 'K', 3, { to: { person: 'robin' }, text: 'Beam is final.' })], files: [] }).find(entry => entry.id === 's1') as Item
+    expect([sent.party, sent.waiting]).toStrictEqual(['to Robin', false])
+  })
+
   it('shows a grandchild close post and attached figure under a resting intermediate without marking the channel waiting, and never swallows files from unrendered records', () => {
     const blinding = card({ id: 'cmbx/blinding', uid: 'BL', name: 'Blinding', orchestrator: 'C', status: 'open', column: 'resting' })
     const annulus = card({ id: 'cmbx/blinding/uniform-vs-annulus-5x2pt', uid: 'AN', name: 'Uniform vs annulus', orchestrator: 'BL', status: 'closed', column: 'orchestratorReview', closedAt: at(10), outcome: 'Posterior draws beat the flat box.' })

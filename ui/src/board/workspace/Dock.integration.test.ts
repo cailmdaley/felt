@@ -689,6 +689,22 @@ describe('session verbs', () => {
     actions.dispose()
   })
 
+  it('offers only Send on another person\'s fiber, once there is something to say', async () => {
+    const theirs = task({ id: 'UID', uid: 'UID', name: 'Mask', path: 'pando/mask', from: 'robin', status: 'open', effectiveHorizon: 'stashed' })
+    dock.open(theirs)
+    await settle()
+    expect(await shownVerbs(dock, theirs)).toEqual(['Send'])
+    expect(rowActs(dock, theirs).querySelector<HTMLElement>('.ws-acts-settings')!.hidden).toBe(true)
+    expect([messageField().title, session('Send').disabled]).toEqual(['Message Robin about mask', true])
+    type(messageField(), 'Thanks, using it.')
+    expect(session('Send').disabled).toBe(false)
+    vi.mocked(fetch).mockResolvedValue(response({ dispatched: false, posted: true, to: 'robin' }))
+    session('Send').click()
+    await settle()
+    expect(writes().at(-1)).toMatchObject({ fiber_id: 'UID', user_message: 'Thanks, using it.' })
+    expect(messageField().textContent).toBe('')
+  })
+
   it('leaves a started worker closed under a finger', async () => {
     vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('coarse'), addEventListener: vi.fn(), removeEventListener: vi.fn() }))
     dock.open(task())

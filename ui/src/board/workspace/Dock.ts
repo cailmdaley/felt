@@ -683,7 +683,7 @@ export class Dock {
       el.setAttribute('aria-label', `${who}'s acts`)
       verbs?.paint(card, who)
       conversation.paint()
-      settings.hidden = !this.seated || !this.settingsFor
+      settings.hidden = !this.seated || !this.settingsFor || !!card.from
       settings.title = `Settings for ${who}`
       settings.setAttribute('aria-label', settings.title)
     }
