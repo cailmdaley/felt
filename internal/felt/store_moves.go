@@ -97,13 +97,19 @@ func rewriteTargets(f *Felt, targets map[string]string) {
 		}
 		return next, ok
 	})
-	f.Body, _ = rewriteBodyRefsSkipping(f.Body, func(site bodyRefSite) bool {
+	f.Body = rewriteProse(f.Body, targets)
+}
+
+// rewriteProse is rewriteTargets for one Markdown text.
+func rewriteProse(text string, targets map[string]string) string {
+	text, _ = rewriteBodyRefsSkipping(text, func(site bodyRefSite) bool {
 		_, _, qualified := SplitStoreRef(targets[site.ref.Target])
 		return qualified && site.markdownTarget != ""
 	}, func(target string) (string, bool) {
 		next, ok := targets[target]
 		return next, ok
 	})
+	return text
 }
 
 // moveSide is one store of a move between two: what its ids resolve to before

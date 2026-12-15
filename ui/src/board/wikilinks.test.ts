@@ -66,6 +66,9 @@ describe('resolving a wikilink against the fiber index', () => {
     { id: 'science/unions/shear_2d', name: 'Shear 2D' },
     { id: 'work/euclid/euclid-github/triage', name: 'Triage the Euclid backlog' },
     { id: 'loom/email/triage', name: 'Morning mail triage' },
+    { id: 'roles/editor', name: 'Editor', uid: 'UID-LOOM', store: 'loom' },
+    { id: 'roles/editor', name: 'Editor', uid: 'UID-PANDO', store: 'pando' },
+    { id: 'cmbx/covariance', name: 'Covariance', uid: 'UID-COV', store: 'pando' },
   ]
 
   it('resolves a target only to the one fiber it names, after normalization', () => {
@@ -79,6 +82,10 @@ describe('resolving a wikilink against the fiber index', () => {
       ['triage', null, 'an ambiguous segment is refused rather than guessed'],
       ['not/a/fiber', null, 'a target no fiber carries'],
       ['', null, 'an empty target'],
+      ['pando:roles/editor', 'UID-PANDO', "the named store's fiber, not its namesake"],
+      ['loom:roles/editor', 'UID-LOOM', "the named store's fiber, not its namesake"],
+      ['pando:covariance', null, 'a path in a named store is exact'],
+      ['wiki:cmbx/covariance', null, 'a store this machine does not hold'],
     ]
     const failures = cases.flatMap(([target, want, why]) => {
       const got = resolveWikilink(target, index)

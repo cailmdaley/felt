@@ -23,6 +23,12 @@ func TestMigratePeerLinksOutlivesTheMount(t *testing.T) {
 	for _, id := range []string{"cmbx", "shared/note", "unique-slug"} {
 		putFiber(t, pando, id, "")
 	}
+	// The board opens an outcome's links, so they move too.
+	for _, st := range []*Storage{loom, pando} {
+		if err := st.Write(&Felt{ID: "concluded", Name: "Concluded", Outcome: "Settled in [[pando/cmbx]]; see `[[pando/cmbx]]`."}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	putFiber(t, loom, "from-loom", "[[pando/cmbx#f|l]] [[work/plan]] [[unique-slug]] [[pando/gone]] [[pando/old/cmbx]] [[gone]] [t](pando/cmbx) [[pando:cmbx]]")
 	putFiber(t, pando, "from-pando", "[[cmbx]] [[pando/cmbx]] [[work/plan]] [[commons/gone]] [[shared/note]] [[pando/gone]] [[gone/x]] [[old/plan]]")
 
@@ -46,6 +52,10 @@ func TestMigratePeerLinksOutlivesTheMount(t *testing.T) {
 		}
 		if got := bodyOf(t, stores[name], "from-"+name); got != body {
 			t.Errorf("%s:\n got %s\nwant %s", name, got, body)
+		}
+		want := map[string]string{"loom": "[[pando:cmbx]]", "pando": "[[cmbx]]"}[name]
+		if f, err := fresh(name).Read("concluded"); err != nil || f.Outcome != "Settled in "+want+"; see `[[pando/cmbx]]`." {
+			t.Errorf("%s: outcome %+v, %v", name, f, err)
 		}
 		if !maps.Equal(plan.Links, done.Links) {
 			t.Errorf("%s: planned %v, did %v", name, plan.Links, done.Links)

@@ -10,6 +10,10 @@ defmodule Shuttle.MapTerrain do
   continent per other person, and aggregates fibers, wikilinks, and
   constitutions into continents, areas, links, and cities.
 
+  The first configured store's fibers stand at their own ids. Every other store
+  felt names (`felt stores`) stands under its name, as a store mounted there by
+  a symlink does.
+
   Cached in the named ETS table `:shuttle_map_terrain_cache` with a 120 s TTL
   and stale-while-revalidate background refresh.
   """
@@ -166,8 +170,10 @@ defmodule Shuttle.MapTerrain do
     {live_by_uid, origins} =
       Keyword.get_lazy(opts, :composite, fn -> load_composite(now_ms) end)
 
-    with {:ok, {all_rows, candidates, mount_prefixes, own_persons}} <-
-           collect_stores(stores, excludes, opts) do
+    named = Keyword.get_lazy(opts, :named_stores, fn -> FeltStores.named_stores(stores) end)
+
+    with {:ok, {all_rows, candidates, mount_prefixes, own_persons, places}} <-
+           collect_stores(stores, named, excludes, opts) do
       allowed =
         candidates
         |> Enum.uniq_by(& &1.file)
@@ -180,6 +186,7 @@ defmodule Shuttle.MapTerrain do
           allowed,
           mount_prefixes,
           own_persons,
+          places,
           excludes,
           live_by_uid,
           origins,
@@ -364,40 +371,61 @@ defmodule Shuttle.MapTerrain do
     |> Enum.uniq_by(&FeltStores.store_felt_realpath/1)
   end
 
-  defp collect_stores(stores, excludes, opts) do
+  # `places` in the answer says where each named store's fibers stand: their ids'
+  # prefix, "" for the first store's.
+  defp collect_stores(stores, named, excludes, opts) do
     cli_opts =
       [timeout_ms: @ls_timeout_ms, stderr_to_stdout: false] ++
         if(opts[:runner], do: [runner: opts[:runner]], else: [])
 
-    {rows, cands, mounts, own_persons, ok_count, last_error} =
-      Enum.reduce(stores, {[], [], MapSet.new(), %{}, 0, nil}, fn store,
-                                                                  {rows_acc, cand_acc, mounts_acc,
-                                                                   persons_acc, ok_n, err_acc} ->
-        expanded = Env.expand(store)
+    empty = {[], [], MapSet.new(), %{}, [], 0, nil}
 
-        if FS.protected?(expanded) or FS.protected?(FeltStores.store_felt_realpath(expanded)) do
-          {rows_acc, cand_acc, mounts_acc, persons_acc, ok_n, err_acc}
+    {rows, cands, mounts, own_persons, roots, ok_count, last_error} =
+      Enum.reduce(Enum.with_index(stores), empty, fn {store, position},
+                                                     {rows_acc, cand_acc, mounts_acc, persons_acc,
+                                                      roots_acc, ok_n, err_acc} = acc ->
+        expanded = Env.expand(store)
+        root = FeltStores.store_felt_realpath(expanded)
+        name = if position > 0, do: Enum.find_value(named, fn {n, r} -> if r == root, do: n end)
+
+        if FS.protected?(expanded) or FS.protected?(root) do
+          acc
         else
           case list_store(expanded, cli_opts) do
             {:ok, rows} ->
               {base_ctx, substores} = inspect_store(expanded, excludes)
-              top_mounts = for s <- substores, s.top_level?, into: MapSet.new(), do: s.mount
-              persons = collect_own_persons(substores, persons_acc)
+
+              {base_ctx, mounted} =
+                if name do
+                  ctx = %{base_ctx | store_name: name, shared?: true}
+                  {ctx, [Map.merge(ctx, %{mount: name, top_level?: true})]}
+                else
+                  {base_ctx, substores}
+                end
+
+              top_mounts = for s <- mounted, s.top_level?, into: MapSet.new(), do: s.mount
+              persons = collect_own_persons(mounted, persons_acc)
+              roots = [{root, name || ""} | Enum.map(substores, &{&1.felt_real, under(name, &1.mount)})]
 
               candidates =
                 Enum.reduce(rows, [], fn row, acc ->
                   case allowlist_row(row, base_ctx, substores, excludes) do
-                    {:ok, candidate} -> [candidate | acc]
-                    :skip -> acc
+                    {:ok, candidate} ->
+                      row = place(row, name)
+                      if excluded?(row["id"], excludes), do: acc, else: [%{candidate | row: row} | acc]
+
+                    :skip ->
+                      acc
                   end
                 end)
 
-              {rows_acc ++ rows, cand_acc ++ Enum.reverse(candidates),
-               MapSet.union(mounts_acc, top_mounts), persons, ok_n + 1, err_acc}
+              {rows_acc ++ Enum.map(rows, &place(&1, name)),
+               cand_acc ++ Enum.reverse(candidates), MapSet.union(mounts_acc, top_mounts), persons,
+               roots_acc ++ roots, ok_n + 1, err_acc}
 
             {:error, reason} ->
               Logger.warning("Shuttle.MapTerrain: skipping store #{expanded}: #{inspect(reason)}")
-              {rows_acc, cand_acc, mounts_acc, persons_acc, ok_n, reason}
+              {rows_acc, cand_acc, mounts_acc, persons_acc, roots_acc, ok_n, reason}
           end
         end
       end)
@@ -405,9 +433,20 @@ defmodule Shuttle.MapTerrain do
     if ok_count == 0 and last_error != nil do
       {:error, last_error}
     else
-      {:ok, {rows, cands, mounts, own_persons}}
+      places =
+        for {name, root} <- named, {_, prefix} <- [List.keyfind(roots, root, 0)], into: %{} do
+          {name, prefix}
+        end
+
+      {:ok, {rows, cands, mounts, own_persons, places}}
     end
   end
+
+  defp place(%{"id" => id} = row, name) when is_binary(id), do: %{row | "id" => under(name, id)}
+  defp place(row, _name), do: row
+
+  defp under(prefix, id) when prefix in [nil, ""], do: id
+  defp under(prefix, id), do: prefix <> "/" <> id
 
   defp collect_own_persons(substores, acc) do
     Enum.reduce(substores, acc, fn sub, map ->
@@ -1044,6 +1083,7 @@ defmodule Shuttle.MapTerrain do
          allowed,
          mount_prefixes,
          own_persons,
+         places,
          excludes,
          live_by_uid,
          origins,
@@ -1302,7 +1342,7 @@ defmodule Shuttle.MapTerrain do
               end
         }
 
-        targets = extract_links(r, file, allowed_ids, slugs, mount_prefixes, excludes)
+        targets = extract_links(r, file, allowed_ids, slugs, mount_prefixes, places, excludes)
         src_node = Map.fetch!(tree_nodes, id)
 
         acc =
@@ -2053,7 +2093,7 @@ defmodule Shuttle.MapTerrain do
 
   # ── Wikilink & dependency extraction ──
 
-  defp extract_links(row, file, allowed_ids, slugs, mount_prefixes, excludes) do
+  defp extract_links(row, file, allowed_ids, slugs, mount_prefixes, places, excludes) do
     source = row["id"]
 
     {fm_text, body_text} =
@@ -2079,7 +2119,7 @@ defmodule Shuttle.MapTerrain do
         input_targets(row["inputs"])
 
     Enum.reduce(raw_targets, MapSet.new(), fn raw, acc ->
-      case resolve_target(raw, source, allowed_ids, slugs, mount_prefixes, excludes) do
+      case resolve_target(raw, source, allowed_ids, slugs, mount_prefixes, places, excludes) do
         nil -> acc
         ^source -> acc
         resolved -> MapSet.put(acc, resolved)
@@ -2118,7 +2158,7 @@ defmodule Shuttle.MapTerrain do
 
   defp input_targets(_), do: []
 
-  defp resolve_target(raw, source, allowed_ids, slugs, mount_prefixes, excludes) do
+  defp resolve_target(raw, source, allowed_ids, slugs, mount_prefixes, places, excludes) do
     t =
       raw
       |> to_string()
@@ -2131,9 +2171,16 @@ defmodule Shuttle.MapTerrain do
       |> String.replace(~r/\.md$/, "")
       |> String.replace(~r/^\.?\//, "")
 
+    qualified = FeltStores.split_ref(t)
+
     cond do
       t == "" or excluded?(t, excludes) or ".." in String.split(t, "/") ->
         nil
+
+      qualified != nil ->
+        {name, path} = qualified
+        id = if prefix = places[name], do: under(prefix, path)
+        if MapSet.member?(allowed_ids, id), do: id
 
       true ->
         source_mount =
@@ -2143,8 +2190,8 @@ defmodule Shuttle.MapTerrain do
           end
 
         candidates =
-          [t] ++
-            if(source_mount, do: ["#{source_mount}/#{t}"], else: []) ++
+          if(source_mount, do: ["#{source_mount}/#{t}"], else: []) ++
+            [t] ++
             Enum.map(mount_prefixes, &"#{&1}/#{t}")
 
         case Enum.find(candidates, &MapSet.member?(allowed_ids, &1)) do

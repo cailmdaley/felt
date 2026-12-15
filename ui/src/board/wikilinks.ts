@@ -21,14 +21,10 @@
  * once per daemon base and shared — the parent picker already pays for it.
  */
 
-import { fetchFiberIndex } from './fiberSearch.js'
+import { fetchFiberIndex, type FiberIndexEntry } from './fiberSearch.js'
 import { inLane } from './requestLanes.js'
 
-export interface FiberIndexEntry {
-  id: string
-  name: string
-  uid?: string
-}
+export type { FiberIndexEntry }
 
 /** One in-flight/settled index fetch per daemon base, shared by every panel.
  *  A failed fetch is dropped so the next reader retries rather than inheriting
@@ -62,10 +58,21 @@ export function fiberIndex(shuttleBase: string): Promise<FiberIndexEntry[]> {
  *
  * Ambiguity resolves to nothing. Two fibers ending `…/triage` mean the writer
  * has to say which, and an inert `[[triage]]` says so honestly.
+ *
+ * `[[store:path]]` names one fiber in one store and is matched exactly. It
+ * answers with the fiber's uid, since another store may hold its own fiber at
+ * the same id.
  */
 export function resolveWikilink(target: string, index: FiberIndexEntry[]): string | null {
   const raw = target.trim().replace(/^\/+|\/+$/g, '')
   if (!raw) return null
+
+  const qualified = /^([a-z][a-z0-9-]*):([^/].*)$/.exec(raw)
+  if (qualified) {
+    const [, store, id] = qualified
+    const row = index.find((r) => r.store === store && r.id === id)
+    if (row) return row.uid ?? (index.filter((r) => r.id === id).length === 1 ? id : null)
+  }
 
   for (const row of index) if (row.id === raw) return row.id
 
@@ -132,7 +139,7 @@ export async function installWikilinks(
     a.classList.add('kbn-wikilink-live')
     a.setAttribute('role', 'link')
     a.setAttribute('tabindex', '0')
-    a.title = id
+    a.title = target.includes(':') ? target : id
     a.addEventListener('click', (e) => {
       e.preventDefault()
       e.stopPropagation()

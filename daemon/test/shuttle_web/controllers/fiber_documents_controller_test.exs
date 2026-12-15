@@ -223,6 +223,33 @@ defmodule ShuttleWeb.FiberDocumentsControllerTest do
              end)
   end
 
+  test "a store:path address opens the named store's fiber, and the index says which store holds each",
+       %{store: store} do
+    sibling = Path.join(Path.dirname(store), "project")
+    write_fiber!(store, "notes/plan", "---\nname: Ours\n---\n")
+    write_fiber!(sibling, "notes/plan", "---\nname: Theirs\n---\n")
+    {_, 0} = System.cmd("git", ["init", "-q", store])
+
+    for {name, dir} <- [{"loom", store}, {"pando", sibling}] do
+      {_, 0} = System.cmd("git", ["-C", store, "config", "felt.store.#{name}", dir])
+    end
+
+    names = fn path ->
+      %{"fibers" => rows} = get(api_conn(), path) |> Map.fetch!(:resp_body) |> Jason.decode!()
+      Enum.map(rows, &{&1["fiber"]["store"], &1["fiber"]["name"]})
+    end
+
+    # Only a polled store is listed; any named one is read by address.
+    assert names.("/api/v1/fibers?fields=index") == [{"loom", "Ours"}]
+    assert names.("/api/v1/fibers/pando:notes/plan") == [{nil, "Theirs"}]
+    assert names.("/api/v1/fibers/notes/plan") == [{nil, "Ours"}]
+
+    assert {:ok, %{store: ^sibling, fiber_id: "notes/plan"}} =
+             Shuttle.FeltStores.resolve_fiber("pando:notes/plan")
+
+    assert {:error, :not_found} = Shuttle.FeltStores.resolve_fiber("pando:plan")
+  end
+
   test "GET /api/v1/fibers?body=true still finds each fiber's report", %{store: store} do
     # `felt ls --body` omits the native `report_path` that the metadata listing
     # carries, so the body listing must find the report itself.

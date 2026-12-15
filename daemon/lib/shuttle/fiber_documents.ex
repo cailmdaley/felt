@@ -98,11 +98,26 @@ defmodule Shuttle.FiberDocuments do
     collect(opts, Keyword.get(opts, :with_body, false), mode)
   end
 
-  @doc "The all-fiber index, preserving logical ids, canonical slugs and store deduplication."
+  @doc """
+  The all-fiber index, preserving logical ids, canonical slugs and store
+  deduplication. A row in a named store carries its name as `store`, which is
+  what a `[[store:path]]` link is matched against.
+  """
   def index do
     with {:ok, %{fibers: entries} = body} <- collect([], false, :index) do
-      {:ok,
-       %{body | fibers: Enum.map(entries, &%{fiber: Map.take(&1.fiber, ["id", "slug", "name"])})}}
+      named = FeltStores.named_stores(body.felt_stores)
+
+      rows =
+        Enum.map(entries, fn %{fiber: fiber} ->
+          row = Map.take(fiber, ["id", "slug", "name"])
+
+          case FeltStores.name_holding(named, fiber["path"]) do
+            nil -> %{fiber: row}
+            name -> %{fiber: Map.put(row, "store", name)}
+          end
+        end)
+
+      {:ok, %{body | fibers: rows}}
     end
   end
 

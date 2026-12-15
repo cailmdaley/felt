@@ -684,6 +684,67 @@ defmodule Shuttle.MapTerrainTest do
       assert bob_areas == ["team/bob-big", "team/bob-legacy", "team/bob-small"]
     end
 
+    test "a store named beside the first draws as one mounted there by a symlink does", %{tmp_dir: dir} do
+      # One pair of stores twice, the links between them spelled for each arrangement.
+      build = fn arrangement, to_team, to_home ->
+        home = Path.join([dir, arrangement, "home"])
+        team = Path.join([dir, arrangement, "team-repo"])
+
+        for n <- 1..5 do
+          write_fiber(Path.join(home, ".felt"), "plans/p#{n}", "See [[#{to_team}proj/x#{n}]].\n")
+          write_fiber(Path.join(team, ".felt"), "proj/x#{n}", "From [[#{to_home}plans/p#{n}]], with [[proj/x1]].\n")
+          write_fiber(Path.join(team, ".felt"), "bobs/b#{n}", "[[proj/x2]]\n")
+        end
+
+        # One id in both stores: each store's bare link means its own.
+        write_fiber(Path.join(home, ".felt"), "proj/x1", "home's\n")
+        for repo <- [home, team], do: write_git_person(repo, "alice")
+
+        home_rows = [fiber_row("proj/x1") | Enum.map(1..5, &fiber_row("plans/p#{&1}"))]
+
+        team_rows = fn prefix ->
+          for n <- 1..5, {id, role} <- [{"proj/x#{n}", "alice"}, {"bobs/b#{n}", "editor/bob"}] do
+            fiber_row(prefix <> id, %{"role" => role, "uid" => FiberUid.for("team/" <> id)})
+          end
+        end
+
+        {home, team, home_rows, team_rows}
+      end
+
+      terrain = fn stores, named, rows ->
+        Env.put_app_env(:map_terrain_rows, rows)
+
+        {:ok, terrain} =
+          MapTerrain.build(
+            stores: stores,
+            named_stores: named,
+            runner: CountingRunner,
+            composite: {%{}, %{}},
+            now: ~U[2026-12-01 00:00:00Z],
+            map_config: %{merge: %{}, display: %{}, seas: %{}, pins: %{}}
+          )
+
+        terrain
+      end
+
+      {home, team, home_rows, team_rows} = build.("mounted", "team/", "")
+      File.ln_s!(Path.join(team, ".felt"), Path.join(home, ".felt/team"))
+      mounted = terrain.([home], [], %{home => home_rows ++ team_rows.("team/")})
+
+      {home, team, home_rows, team_rows} = build.("named", "team:", "home:")
+      named = [{"home", Path.join(home, ".felt")}, {"team", Path.join(team, ".felt")}]
+      siblings = terrain.([home, team], named, %{home => home_rows, team => team_rows.("")})
+
+      assert "team/bob" in Enum.map(siblings["continents"], & &1["id"])
+
+      assert siblings["domainLinks"] == [
+               %{"a" => "plans", "b" => "team/proj", "w" => 10},
+               %{"a" => "team/bob", "b" => "team/proj", "w" => 5}
+             ]
+
+      assert siblings == mounted
+    end
+
     test "reads felt.person from a real shared git repository when rolling up", %{tmp_dir: dir} do
       store = Path.join(dir, "store")
       felt = Path.join(store, ".felt")

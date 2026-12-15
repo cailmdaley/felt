@@ -115,7 +115,7 @@ func (s *Storage) MigratePeerLinks(dryRun bool) (*LinkMigration, error) {
 			continue
 		}
 		targets := map[string]string{}
-		eachRef(f, view.isCompanionLink, func(target string, site *bodyRefSite) {
+		visit := func(target string, site *bodyRefSite) {
 			if _, _, qualified := SplitStoreRef(target); qualified {
 				return
 			}
@@ -160,7 +160,12 @@ func (s *Storage) MigratePeerLinks(dryRun bool) (*LinkMigration, error) {
 				targets[target] = next
 				result.Links[addr.Store]++
 			}
-		})
+		}
+		eachRef(f, view.isCompanionLink, visit)
+		// No other felt verb reads an outcome's links, but the board opens them.
+		for _, site := range bodyRefSites(f.Outcome) {
+			visit(site.ref.Target, &site)
+		}
 		if len(targets) == 0 {
 			continue
 		}
@@ -168,6 +173,7 @@ func (s *Storage) MigratePeerLinks(dryRun bool) (*LinkMigration, error) {
 		if !dryRun {
 			if _, err := UpdateFiberFile(f.Path, f.ID, func(f *Felt) error {
 				rewriteTargets(f, targets)
+				f.Outcome = rewriteProse(f.Outcome, targets)
 				return nil
 			}); err != nil {
 				return result, fmt.Errorf("respelling links in %s: %w", f.ID, err)

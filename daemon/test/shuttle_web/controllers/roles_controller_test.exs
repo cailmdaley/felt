@@ -35,7 +35,7 @@ defmodule ShuttleWeb.RolesControllerTest do
       "outcome" => "Keeps text true."
     }
 
-    warden = %{"slug" => "warden", "name" => "Warden", "outcome" => ""}
+    warden = %{"slug" => "warden", "id" => "two:roles/warden", "name" => "Warden", "outcome" => ""}
 
     Env.put_app_env(:roles_reply, fn
       ^one -> {Jason.encode!([warden, editor]), 0}
@@ -44,7 +44,7 @@ defmodule ShuttleWeb.RolesControllerTest do
 
     conn = get(api_conn(), "/api/v1/roles")
     assert conn.status == 200
-    assert Jason.decode!(conn.resp_body) == [editor, warden]
+    assert Jason.decode!(conn.resp_body) == [editor, %{warden | "id" => "roles/warden"}]
     assert_receive {:roles_read, ["-C", ^one, "roles", "--json"]}
     assert_receive {:roles_read, ["-C", ^two, "roles", "--json"]}
   end

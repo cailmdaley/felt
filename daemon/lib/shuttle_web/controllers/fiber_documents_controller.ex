@@ -23,8 +23,8 @@ defmodule ShuttleWeb.FiberDocumentsController do
       few hundred owned shuttle fibers. Omitted/unknown => unfiltered (every
       fiber, unowned included) — the content/search/graph readers, not the
       kanban feed.
-    * `fields=index` — keep only each fiber's `id`, `slug` and `name`, in the
-      same envelope: the wikilink and parent-picker index, a few percent of the
+    * `fields=index` — keep only each fiber's `id`, `slug` and `name`, and the
+      `store` that holds it when felt names that store, in the same envelope: the wikilink and parent-picker index, a few percent of the
       full listing's bytes. A daemon that ignores it answers the full rows,
       which carry the same fields.
   """

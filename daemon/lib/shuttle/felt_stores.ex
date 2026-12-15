@@ -38,6 +38,50 @@ defmodule Shuttle.FeltStores do
 
   defp exclusion(path), do: %{path: path, reason: "protected_folder"}
 
+  # A fiber address qualified by its store's name, as felt writes it: a URL's
+  # scheme is followed by a slash and never matches.
+  @store_ref ~r/\A([a-z][a-z0-9-]*):([^\/].*)\z/s
+
+  @doc "Splits `store:path` into the store's name and the fiber's id there; nil for any other reference."
+  @spec split_ref(String.t()) :: {String.t(), String.t()} | nil
+  def split_ref(ref) do
+    case Regex.run(@store_ref, ref, capture: :all_but_first) do
+      [name, id] -> {name, id}
+      nil -> nil
+    end
+  end
+
+  @doc """
+  The stores felt names on this host (`felt stores`), as `{name, root}` with
+  `root` the resolved `.felt`. A name only spells links: what this daemon polls
+  and dispatches from is `configured_stores/0`. Empty when none is named or felt
+  cannot say.
+  """
+  @spec named_stores(store_list()) :: [{String.t(), String.t()}]
+  def named_stores([]), do: []
+
+  def named_stores([store | _]) do
+    with {output, 0} <-
+           runner().cmd("felt", ["-C", store, "stores", "-j"], stderr_to_stdout: false),
+         {:ok, rows} when is_list(rows) <- Jason.decode(output) do
+      for %{"name" => name, "dir" => dir, "mounted" => true} <- rows,
+          do: {name, store_felt_realpath(dir)}
+    else
+      _ -> []
+    end
+  end
+
+  @doc "The name among `named` of the store whose directory holds the resolved `path`, innermost first."
+  @spec name_holding([{String.t(), String.t()}], String.t() | nil) :: String.t() | nil
+  def name_holding(named, path) when is_binary(path) do
+    named
+    |> Enum.filter(fn {_name, root} -> inside?(path, root) end)
+    |> Enum.max_by(fn {_name, root} -> byte_size(root) end, fn -> {nil, nil} end)
+    |> elem(0)
+  end
+
+  def name_holding(_named, _path), do: nil
+
   defp protected_store?(store),
     do: Shuttle.FS.protected?(store) or Shuttle.FS.protected?(store_felt_realpath(store))
 
@@ -399,8 +443,8 @@ defmodule Shuttle.FeltStores do
 
   Resolution asks `felt show -j` for the physical `path`, namespace-relative
   `id`, and intrinsic `uid`.
-  Paths and ULIDs use `--exact`, so an absent path cannot resolve to a same-leaf
-  fiber elsewhere in the store.
+  Paths, `store:path` addresses and ULIDs use `--exact`, so an absent path cannot
+  resolve to a same-leaf fiber elsewhere in the store.
   Bare names on the read surface retain felt's interactive name resolution.
   Lifecycle requests use `resolve_request/1`, which is exact for every identifier.
 
@@ -485,7 +529,10 @@ defmodule Shuttle.FeltStores do
   @spec resolve_fiber(String.t(), store_list()) ::
           {:ok, resolved_fiber()} | {:error, :not_found | :timeout}
   def resolve_fiber(identifier, stores) when is_binary(identifier) and is_list(stores) do
-    exact = String.contains?(identifier, "/") or Shuttle.ULID.valid?(identifier)
+    exact =
+      String.contains?(identifier, "/") or Shuttle.ULID.valid?(identifier) or
+        split_ref(identifier) != nil
+
     resolve_with(identifier, stores, exact)
   end
 
