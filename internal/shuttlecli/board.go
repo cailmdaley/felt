@@ -274,7 +274,7 @@ func (a *app) boardCmd() *cobra.Command {
 			}
 			return delegate(cmd, a.sentFilesListCmd(), args)
 		}
-		q := url.Values{}
+		q := url.Values{"since_by": {"timestamp"}}
 		if all {
 			q.Set("all", "true")
 		}

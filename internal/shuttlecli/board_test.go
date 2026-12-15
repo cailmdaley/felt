@@ -60,7 +60,7 @@ func TestBoardReadsDaemon(t *testing.T) {
 	env, _, _ := sendFileTestEnv(t)
 	const raw = `{"family":{"root_uid":"root","root_id":"work","name":"Work","label":"work"},"viewer":"member","records":[{"id":"brd-test","type":"board","timestamp":1793300000000,"kind":"post","fiber":"member","member":"work/member","actor":"member","delivered":false,"text":"hello","future_field":42},{"kind":"dismissed","text":"hidden-key"},{"kind":"pinned","text":"pinned-key"}],"future":true}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v1/board/family" || r.URL.Query().Get("fiber") != "worker" {
+		if r.URL.Path != "/api/v1/board/family" || r.URL.Query().Get("fiber") != "worker" || r.URL.Query().Get("since_by") != "timestamp" {
 			t.Errorf("unexpected request %s", r.URL)
 		}
 		_, _ = w.Write([]byte(raw))

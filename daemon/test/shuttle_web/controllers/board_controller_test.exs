@@ -301,6 +301,14 @@ defmodule ShuttleWeb.BoardControllerTest do
 
     assert timestamp < since
     assert received_at >= since
+
+    by_ts =
+      api_conn()
+      |> get("/api/v1/board/family?fiber=root&since_ms=#{since}&since_by=timestamp")
+      |> json_response(200)
+
+    assert by_ts["records"] == []
+    assert 400 == get(api_conn(), "/api/v1/board/family?fiber=root&since_by=invalid").status
   end
 
   test "local feed filters and supports conditional requests" do

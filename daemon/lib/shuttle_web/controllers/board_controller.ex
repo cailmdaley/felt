@@ -23,6 +23,7 @@ defmodule ShuttleWeb.BoardController do
 
       true ->
         with {:ok, since_ms} <- integer_param(params, "since_ms", default: default),
+             {:ok, since_by} <- since_by_param(params),
              {:ok, {entries, _, _}} <- thread_inputs() do
           host = Poller.own_host_id()
           sessions = BoardFamily.session_index(entries, host)
@@ -51,12 +52,12 @@ defmodule ShuttleWeb.BoardController do
 
               records =
                 Enum.filter(local, &(&1["timestamp"] >= since_ms)) ++
-                  Enum.filter(remote, &(&1["received_at"] >= since_ms))
+                  Enum.filter(remote, &remote_in_window?(&1, since_ms, since_by))
 
               json(
                 conn,
                 context
-                |> BoardFamily.compose_prepared(records)
+                |> BoardFamily.compose_prepared(records, order: since_by)
                 |> Map.put(:reach_ms, Board.retention_ms())
                 |> Map.put(:waiting, BoardFamily.waiting(local ++ remote))
               )
@@ -131,6 +132,19 @@ defmodule ShuttleWeb.BoardController do
       {:error, reason} -> conn |> put_status(500) |> json(%{error: inspect(reason)})
     end
   end
+
+  defp since_by_param(%{"since_by" => value}) when value in [nil, "", "received_at"],
+    do: {:ok, :received_at}
+
+  defp since_by_param(%{"since_by" => "timestamp"}), do: {:ok, :timestamp}
+  defp since_by_param(%{"since_by" => _}), do: {:error, {:bad_param, "since_by"}}
+  defp since_by_param(_), do: {:ok, :received_at}
+
+  defp remote_in_window?(record, since_ms, :timestamp),
+    do: is_integer(record["timestamp"]) and record["timestamp"] >= since_ms
+
+  defp remote_in_window?(record, since_ms, :received_at),
+    do: record["received_at"] >= since_ms
 
   defp thread_inputs do
     Poller.thread_inputs()
