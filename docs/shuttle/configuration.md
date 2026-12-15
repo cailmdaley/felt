@@ -18,6 +18,10 @@ An explicit `-C` or `--store` selects the store to register; an invalid selectio
 Reinstalling also preserves a fixed store list saved in the supervisor unless a flag or environment override replaces it.
 `--print` previews the service without creating notes or registry files.
 
+Only this list decides what the daemon polls and runs. A store that felt merely names
+(`git config felt.store.<name>`, see [named stores](../concepts/cross-project.md#named-stores))
+can be read and linked to from the board, and nothing in it is dispatched.
+
 Starting the daemon directly doesn't create a store: with no variable or registry it serves an empty board and polls nothing.
 Use **Settings → Notes & tasks** to add collections, or edit the registry before startup.
 

@@ -19,6 +19,9 @@ running daemon's version when reachable, otherwise the local Mix release version
 
 ## Core fiber verbs
 
+Wherever a verb takes a fiber id, `store:path` names one in another
+[named store](../concepts/cross-project.md#named-stores).
+
 | Command | Purpose |
 |---|---|
 | `felt init` | Create or repair the local `.felt/` directory and support files |
@@ -26,15 +29,16 @@ running daemon's version when reachable, otherwise the local Mix release version
 | `felt edit <id>` | Modify a fiber's native metadata (`--name`, `-o`, `-s`, `-t`/`--untag`, `-b` body, `-D`, `-R` role, `--set`/`--unset` for opaque scalars) |
 | `felt show <id>` | Show a fiber at a given detail level (`-d name\|compact\|summary\|full`; compact and summary report the body's line count; `--body`, `--citations`, `--consumers`, `--field <name>`; `--citations` and `--consumers` search the whole store; `--exact` accepts only a ULID or an exact enclosing-store path; `--path-hint <path>` verifies a UID at that exact path before walking for it) |
 | `felt rm <id>` | Delete a fiber's file; nested fibers stay where they are. Refuses a guessed id (one resolving only by its last segment or as a prefix completion) and names the fiber it would have reached |
-| `felt sync [--push]` | Fetch and merge the actual store repository's upstream; optionally publish committed work to that tracking branch. Leaves conflicts for contextual resolution and never stages, stashes, or force-pushes; a diverged upstream makes a merge commit. Then runs the same sync, `--push` included, once in each other git repository that a symlinked directory inside the store points into, naming each; a mount with no remote tracking branch is skipped with a note, a symlink outside git mounts nothing, and a failing mount is reported by its path after the rest have run, with a non-zero exit. `--fetch-timeout <duration>` bounds the network fetch (default: 2m); local merge has no hard deadline. Its last lines name every fiber in the store that no listing can read, with the parse error, and it then exits non-zero although the merge and push completed |
+| `felt sync [--push]` | Fetch and merge the actual store repository's upstream; optionally publish committed work to that tracking branch. Leaves conflicts for contextual resolution and never stages, stashes, or force-pushes; a diverged upstream makes a merge commit. Then runs the same sync, `--push` included, once in each other git repository that a symlinked directory inside the store points into, naming each; a mount with no remote tracking branch is skipped with a note, a symlink outside git mounts nothing, and a failing mount is reported by its path after the rest have run, with a non-zero exit. `--peers` does the same for every other named store. `--fetch-timeout <duration>` bounds the network fetch (default: 2m); local merge has no hard deadline. Its last lines name every fiber in the store that no listing can read, with the parse error, and it then exits non-zero although the merge and push completed |
 
 ## Search and reading
 
 | Command | Purpose |
 |---|---|
 | `felt ls [query]` | List and search fibers; plain queries search bodies by default, putting name/slug matches before metadata matches and marking body-dependent hits; `--no-body` restores metadata-only search, and `--body` includes matched bodies in JSON output. `--any field:<name>` / `--any tag:<tag>` (repeatable) admits fibers matching at least one any-filter, ANDed with every other filter; a query, tag, field, any-filter, or id-file filter searches every status but closed. `--ids-from <file>` reads canonical ids without a walk and preserves input order. `--json-field` projects JSON output; `--unreadable` adds, with `--json`, a row `{id, path, unreadable}` for each fiber file the walk could not read, in place of the fiber it holds; `-v` expands matches folded under a matching ancestor. Each line shows the fiber's `role` as `@<role>` before its tags, and every listing includes everyone's work; `--person <name>` keeps fibers whose `role` names that person (its last segment) |
-| `felt roles` | List the offices: each charter at `roles/<office>` in the store that holds the charters, or `<mount>/roles/<office>` in a repository linked in at its top ([where a charter lives](../concepts/roles.md#where-a-charter-lives)). `--json` gives `slug`, `id`, `name`, `outcome` |
-| `felt find [query]` | Search the whole store, not just this view — local hits first under their local ids, then the rest of the enclosing store under a separator naming it, each by its full id there (those ids work as arguments to `show`, `edit`, `nest`, `rm`, `tree`). Takes `ls`'s matching and filters (`-t`, `-s`, `-r`, `-e`, `--body`, `--no-body`, `--has-field`, `--person`, `-v`, `--limit`, `-j`) |
+| `felt roles` | List the offices: each charter at `roles/<office>` in the store that holds the charters, `<mount>/roles/<office>` in a repository linked in at its top, or `store:roles/<office>` in another named store ([where a charter lives](../concepts/roles.md#where-a-charter-lives)). `--json` gives `slug`, `id`, `name`, `outcome` |
+| `felt stores` | List the [named stores](../concepts/cross-project.md#named-stores): each `git config felt.store.<name> <dir>`, its directory, and whether it is on this machine. `--json` gives `name`, `dir`, `mounted` |
+| `felt find [query]` | Search every store, not just this view — local hits first under their local ids, then the rest of the enclosing store and each other named store under a separator naming it, each by its full id or `store:path` (those work as arguments to `show`, `edit`, `nest`, `rm`, `tree`). Takes `ls`'s matching and filters (`-t`, `-s`, `-r`, `-e`, `--body`, `--no-body`, `--has-field`, `--person`, `-v`, `--limit`, `-j`) |
 | `felt session` | Print the SessionStart context as plain text |
 | `felt tree [id]` | Show the containment tree, every status included (`-L`/`--depth` caps depth; elided branches show how much is below) |
 
@@ -42,8 +46,8 @@ running daemon's version when reachable, otherwise the local Mix release version
 
 | Command | Purpose |
 |---|---|
-| `felt nest <child> <parent>` | Move a fiber subtree under a parent, keeping its basename and rewriting every reference the move would break (wikilinks, markdown links to fibers and to files, `inputs.from`), across the enclosing store too from a view (a repository a larger store links in is one when `git config felt.enclosing` names that store; see [cross-project stores](../concepts/cross-project.md#the-project-as-canonical)); refuses a guessed id. Use `rename` to change the basename |
-| `felt rename <id> <new-slug>` | Change the directory and document basename, preserving the intrinsic id and carrying descendants and references (wikilinks, markdown links to fibers and to files, `inputs.from`), including across linked repositories and, from a repository whose `git config felt.enclosing` names the store that links it in, across that store. Refuses a new slug outside [the slug convention](../concepts/fibers.md#the-slug-convention), naming the conforming form; the fiber renamed may have any slug. Refuses an id it would have to guess at (a prefix or a stale path), existing destinations, and companion-file collisions. Lists the fibers whose text still holds the old path for manual review; does not rewrite prose or opaque project fields |
+| `felt nest <child> <parent>` | Move a fiber subtree under a parent, keeping its basename and rewriting every reference the move would break (wikilinks, markdown links to fibers and to files, `inputs.from`), across the enclosing store and every named store. A parent of `store:path`, or `store:` for its top level, moves the subtree into that store. A repository a larger store mounts counts as a view of it when `git config felt.enclosing` names that store ([mounted stores](../concepts/cross-project.md#a-store-mounted-inside-another)). Refuses a guessed id. Use `rename` to change the basename |
+| `felt rename <id> <new-slug>` | Change the directory and document basename, preserving the intrinsic id and carrying descendants and references (wikilinks, markdown links to fibers and to files, `inputs.from`), across linked repositories, the enclosing store and every named store. Refuses a new slug outside [the slug convention](../concepts/fibers.md#the-slug-convention), naming the conforming form; the fiber renamed may have any slug. Refuses an id it would have to guess at (a prefix or a stale path), existing destinations, and companion-file collisions. Lists the fibers whose text still holds the old path for manual review; does not rewrite prose or opaque project fields |
 | `felt unnest <child>` | Move a nested fiber subtree to the top level, rewriting and refusing as `nest` does |
 | `felt recover-move [--abandon]` | Finish an interrupted subtree move's reference repairs; `--abandon` drops the journal without undoing the move or repairing remaining references |
 
@@ -59,7 +63,7 @@ Store support files `*.md.lock`, `.*.tmp` and `.move-pending.json*` belong in `.
 | Command | Purpose |
 |---|---|
 | `felt check` | Report unparseable fibers, empty names, broken wikilinks, `inputs.from` refs, stale link paths, legacy forms, slug collisions, stray fiber files; exits non-zero on errors. Warns about each fiber outside [the slug convention](../concepts/fibers.md#the-slug-convention) |
-| `felt migrate` | Normalize legacy storage into the current model, folding stray fiber files into their directories; exits non-zero when a stray cannot fold safely (`--dir`, `--dry-run`) |
+| `felt migrate` | Normalize legacy storage into the current model, folding stray fiber files into their directories; exits non-zero when a stray cannot fold safely (`--dir`, `--dry-run`). `--peer-links` respells links that rely on a symlink mount as `store:path` ([from mounts to names](../concepts/cross-project.md#from-mounts-to-names)) |
 | `felt backfill-ids` | Assign ULID ids to fibers missing one (`--dir`, `--dry-run`) |
 
 ## Setup / update
@@ -249,7 +253,7 @@ shuttle close --post "<conclusion>" # done; handoff, ask or rest otherwise
 
 `shuttle uninstall <fiber>` (under Operate) removes the block to start over.
 
-`set role=` finds charters by [the charter rule](../concepts/roles.md#where-a-charter-lives): `roles/<slug>` at the top of the shared store (the enclosing store when the project is a view into it), or `<mount>/roles/<slug>` in a repository linked in at its top level, the store's own winning a collision.
+`set role=` finds charters by [the charter rule](../concepts/roles.md#where-a-charter-lives): `roles/<slug>` at the top of the shared store (the enclosing store when the project is a view into it), `<mount>/roles/<slug>` in a repository linked in at its top level, or `roles/<slug>` in another named store, the store's own winning a collision.
 A missing charter is an ordinary fiber: create it with `felt add roles/<office> "<Office name>" -t role` in the shared store, then assign the role.
 `felt roles` lists the charters.
 

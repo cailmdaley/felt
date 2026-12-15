@@ -6,7 +6,7 @@ What you need to drive shuttle from a session: when a fiber dispatches, the verb
 
 A fiber is eligible for a worker when these conditions hold:
 
-1. The fiber lives in a store the daemon polls — from `SHUTTLE_STORES`, else `~/.config/shuttle/stores.json`, with no implicit default. A cross-project store such as `~/loom` brings in the project stores symlinked under it.
+1. The fiber lives in a store the daemon polls — from `SHUTTLE_STORES`, else `~/.config/shuttle/stores.json`, with no implicit default. A cross-project store such as `~/loom` brings in the project stores symlinked under it; a store felt only names (`felt stores`) is readable, not polled.
 2. It carries a `shuttle:` block, written by `shuttle arm` (oneshot, or standing with `--schedule`).
 3. Its `status` is `active`: `open` is a draft, `closed` is awaiting review or finished, and tags never gate anything.
 4. Its `shuttle.host` exactly matches this daemon's host ID.

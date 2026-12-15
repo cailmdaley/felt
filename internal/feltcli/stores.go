@@ -16,7 +16,8 @@ on this machine. A named store is reached from any other as store:path, in
 commands (felt show pando:cmbx/covariance) and in links
 ([[pando:cmbx/covariance]], inputs.from). The git config key
 felt.store.<name> holds a store's directory; set it globally, so every
-repository on the machine sees the same names. Names are part of the links, so everyone who holds a store uses the same one.
+repository on the machine sees the same names. Names are part of the links, so
+everyone who holds a store uses the same one.
 Naming a store lets felt read it and grants nothing else.`,
 		Example: `  felt stores`,
 		Args:    cobra.NoArgs,

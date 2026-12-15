@@ -38,7 +38,8 @@ by hand.
 mounts in one another and that are becoming named stores. Run it in each
 store while the mounts still exist: a link into the other store becomes
 store:path, a path through the store's own mount loses it, and a link that
-already means the same fiber in the store alone stays. It never writes a
+already means the same fiber in the store alone stays. Links in outcomes move
+too. It never writes a
 guess: links that resolve only by their last segment or as a prefix are listed
 with the spelling to use if the guess is right. A second run changes nothing.`,
 		Example: `  felt migrate --dry-run

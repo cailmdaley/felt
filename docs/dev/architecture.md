@@ -183,8 +183,8 @@ before substantive work and publish committed changes with
 `felt sync --push`. The syncing agent first commits the store's dirty fiber
 changes, whoever wrote them, including daemon lifecycle writes. Mixed commits
 are fine. A worker resolves relevant conflicts with the work's
-context. Role charters at `roles/<role>`, or `<mount>/roles/<role>` in a repository
-linked in at the store's top level ([the rule](../concepts/roles.md#where-a-charter-lives)),
+context. Role charters at `roles/<role>`, in this store, a repository
+linked in at its top level or another named store ([the rule](../concepts/roles.md#where-a-charter-lives)),
 have intrinsic IDs and no host owner. A task's top-level `role` names its office (the first segment, whose charter it is) and the person responsible; `shuttle.seat`
 marks whether the constitution is a seat of that office.
 Synchronizing a constitution does not change its `shuttle.host` dispatch gate.
@@ -214,15 +214,24 @@ never silent. The one thing that never crosses is the **basename rescue** (the
 "your path went stale but the slug is unique" guess): the external probe sits
 above it, so felt never guesses at a fiber and then deletes or moves it.
 
+**Named stores** are siblings: separate repositories, each with its own ids, named
+by `git config felt.store.<name> <dir>` and reached as `name:path`
+(`internal/felt/stores.go`). A fiber belongs to the named store whose real
+directory holds its file, whichever mount or view reached it, so a move can
+respell every link to it (`store_moves.go`). The registry is felt's and only
+spells links. What the daemon polls and dispatches from is `stores.json`, keyed
+by path; `Shuttle.FeltStores.named_stores/1` asks `felt stores` for the names to
+label the board's link index and the map.
+
 The verb contract, in one line each:
 
 - **`felt ls` lists the view.** Every flag filters this store's own listing.
   Fast, local, always — in a substore a filtered ls closes with a line naming
   `felt find` and the store it would search.
-- **`felt find` searches the store.** Local hits first, the rest of the
-  enclosing store under a separator naming it, each by its full id there,
-  capped with an exact remainder count (`--limit`). `-j` merges both halves
-  into one array, each entry naming its `store`.
+- **`felt find` searches every store.** Local hits first, then the rest of the
+  enclosing store and each other named store under a separator naming it, each by
+  its full id or `store:path`, capped with an exact remainder count (`--limit`).
+  `-j` merges them into one array, each entry naming its `store`.
 - **An id reaches anywhere.** `show`, `edit`, `rm`, `nest`, `tree`, and every
   `shuttle` verb acts on the fiber the id names, in the store that holds it.
 

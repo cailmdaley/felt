@@ -15,6 +15,8 @@ func (a *app) checkCmd() *cobra.Command {
   - fibers that fail to parse, which every other command skips
   - empty names
   - wikilinks and inputs.from ids that resolve to no fiber
+  - store:path links that name no fiber in a named store this machine holds;
+    links into any other store are counted in one info line per store
   - absent neighbors declared in the root fiber's neighbors: [store, ...]
     field: one info summary per unmounted neighbor, not broken-link errors
   - a link whose path names no fiber but whose last segment does (a warning:
