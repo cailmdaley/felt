@@ -361,9 +361,18 @@ defmodule Shuttle.FiberDocuments do
     root = String.replace_suffix(path, tail, "")
 
     cond do
-      root == path or Path.basename(root) != ".felt" -> store
-      root == Shuttle.FeltStores.store_felt_realpath(store) -> store
-      true -> Enum.find(stores, Path.dirname(root), &(Shuttle.FeltStores.store_felt_realpath(&1) == root))
+      root == path or Path.basename(root) != ".felt" ->
+        store
+
+      root == Shuttle.FeltStores.store_felt_realpath(store) ->
+        store
+
+      true ->
+        Enum.find(
+          stores,
+          Path.dirname(root),
+          &(Shuttle.FeltStores.store_felt_realpath(&1) == root)
+        )
     end
   end
 
