@@ -1,0 +1,86 @@
+package feltcli
+
+import (
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/cailmdaley/felt/internal/felt"
+)
+
+// namedStores creates a Git-held store per name; each names them all.
+func namedStores(t *testing.T, names ...string) map[string]string {
+	t.Helper()
+	dirs := map[string]string{}
+	git := func(dir string, args ...string) {
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	for _, name := range names {
+		dirs[name], _ = newStore(t)
+		git(dirs[name], "init", "-q")
+	}
+	for _, dir := range dirs {
+		for _, name := range names {
+			git(dir, "config", felt.StoreConfigPrefix+name, dirs[name])
+		}
+	}
+	return dirs
+}
+
+// TestNamedStoresFromEveryVerb walks one fiber through the verbs that reach
+// another store: created there, found, cited, renamed, moved home, with the
+// links between the stores sound after each step.
+func TestNamedStoresFromEveryVerb(t *testing.T) {
+	t.Parallel()
+	dirs := namedStores(t, "loom", "pando")
+	loom, pando := dirs["loom"], dirs["pando"]
+	run := func(dir string, args ...string) string {
+		t.Helper()
+		out, err := runCommand(t, dir, args...)
+		if err != nil {
+			t.Fatalf("felt %v: %v\n%s", args, err, out)
+		}
+		return out
+	}
+	contains := func(out string, wants ...string) {
+		t.Helper()
+		for _, want := range wants {
+			if !strings.Contains(out, want) {
+				t.Fatalf("missing %q in:\n%s", want, out)
+			}
+		}
+	}
+	sound := func() {
+		t.Helper()
+		for _, dir := range dirs {
+			contains(run(dir, "check"), "Check OK")
+		}
+	}
+
+	contains(run(pando, "add", "cmbx", "Cmbx"), "cmbx")
+	contains(run(loom, "add", "pando:cmbx/cov", "Jackknife covariance"), "pando:cmbx/cov")
+	run(loom, "add", "work", "Work", "-b", "[[pando:cmbx/cov]]")
+	run(pando, "add", "roles/analyst", "Analyst")
+	sound()
+
+	contains(run(loom, "find", "jackknife"), "pando:cmbx/cov")
+	contains(run(loom, "find", "jackknife", "--json"), `"id": "cmbx/cov"`, `"store_name": "pando"`)
+	contains(run(pando, "show", "cmbx/cov", "--citations"), "loom:work")
+	contains(run(loom, "roles", "--json"), `"pando:roles/analyst"`)
+	contains(run(loom, "stores"), "loom\t"+loom, "pando\t"+pando)
+	if out, err := runCommand(t, loom, "show", "pando/cmbx/cov"); err == nil || !strings.Contains(err.Error(), "did you mean pando:cmbx/cov?") {
+		t.Fatalf("a path through a store's name: %v\n%s", err, out)
+	}
+
+	contains(run(pando, "rename", "cmbx/cov", "covariance"), "Rewrote references in loom:work")
+	contains(run(loom, "show", "work", "--body"), "[[pando:cmbx/covariance]]")
+	sound()
+	contains(run(pando, "nest", "cmbx/covariance", "loom:work"), "Rewrote references in loom:work")
+	contains(run(loom, "show", "work", "--body"), "[[work/covariance]]")
+	contains(run(loom, "nest", "work/covariance", "pando:"), filepath.Join(pando, felt.DirName))
+	contains(run(loom, "show", "work", "--body"), "[[pando:covariance]]")
+	sound()
+}

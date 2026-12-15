@@ -18,9 +18,9 @@ func (a *app) renameCmd() *cobra.Command {
 		Use:   "rename <id> <new-slug>",
 		Short: "Change a fiber's basename, carrying descendants and links",
 		Long: `Renames the directory and its fiber document, preserving the intrinsic id.
-References are rewritten as with nest, including across the enclosing store:
-the store this one is linked into, or, in a repository a larger store links
-in, the store named by git config felt.enclosing.
+References are rewritten as with nest: in this store, in the store enclosing
+it (the one it is linked into, or the one git config felt.enclosing names), and
+wherever a named store spells one store:path.
 The new slug is one path segment following the slug convention: lowercase
 letters and digits joined by single hyphens; any other is refused with its
 conforming form. The fiber being renamed may have any slug. Guessed ids and
@@ -44,13 +44,10 @@ Remaining occurrences of the old path are listed for manual review, not changed.
 			if err != nil {
 				return err
 			}
-			oldID, _, where := liftPair(storage, ref, ref)
 			// The enclosing namespace also resolves repository-local spellings
 			// in a linked repository, even from a view below its root.
-			if ext := storage.ExternalRefs(); ext != nil && !ref.Elsewhere {
-				oldID = path.Join(ext.Prefix(), oldID)
-				where = felt.Ref{Storage: felt.NamespaceStorage(storage), Elsewhere: true, EnclosingRoot: ext.Root()}
-			}
+			where := lift(ref)
+			oldID := where.ID
 			target := path.Join(felt.ParentPath(oldID), slug)
 			if err := where.Storage.CheckAvailableID(target); err != nil {
 				return err
@@ -114,6 +111,25 @@ func (a *app) printRemainingPaths(storage *felt.Storage, oldID string) error {
 		}
 		if matches {
 			fmt.Fprintf(a.env.Stdout, "Old path remains in %s (manual review)\n", f.ID)
+		}
+	}
+	address, named := storage.Address(oldID)
+	if !named {
+		return nil
+	}
+	pattern := remainingPathPattern(address)
+	for _, peer := range storage.Peers() {
+		mentions, err := peer.Mentioning(address)
+		if err != nil {
+			return err
+		}
+		for _, f := range mentions {
+			if slices.ContainsFunc(fibers, func(own *felt.Felt) bool { return own.Path == f.Path }) {
+				continue
+			}
+			if data, err := os.ReadFile(f.Path); err == nil && pattern.Match(data) {
+				fmt.Fprintf(a.env.Stdout, "Old path remains in %s (manual review)\n", felt.StoreRef(peer.Name, f.ID))
+			}
 		}
 	}
 	return nil

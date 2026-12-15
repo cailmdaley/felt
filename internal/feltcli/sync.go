@@ -41,6 +41,7 @@ type syncFFRepoResult struct {
 func (a *app) syncCmd() *cobra.Command {
 	var syncPush bool
 	var ffOnly bool
+	var syncPeers bool
 	var fetchTimeout time.Duration
 	command := &cobra.Command{
 		Use:   "sync",
@@ -57,6 +58,9 @@ A mounted repository whose branch tracks no remote branch is skipped with a
 note; one that fails is reported by its path after the others have run, and
 sync exits non-zero. Sync commits nothing in a mounted repository either: it
 says when one holds uncommitted fiber changes, which are committed there.
+
+--peers runs the same sync in the repository of every other named store (felt
+stores), after this one's.
 
 sync never stages, stashes, or force-pushes, and commits nothing of yours; a
 diverged upstream makes a merge commit. It refuses to start with
@@ -82,6 +86,7 @@ merge and push completed: such a fiber is invisible to every listing, board and
 daemon until it is fixed.`,
 		Example: `  felt sync                   before substantive work
   felt sync --push            after committing
+  felt sync --push --peers    every named store too
   felt sync --ff-only --json  fast-forward clean store repos only`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -90,6 +95,9 @@ daemon until it is fixed.`,
 			}
 			if ffOnly && syncPush {
 				return fmt.Errorf("--ff-only cannot be combined with --push")
+			}
+			if ffOnly && syncPeers {
+				return fmt.Errorf("--ff-only cannot be combined with --peers")
 			}
 			storage, _, err := felt.RequireStore(a.env, a.dir)
 			if err != nil {
@@ -113,28 +121,37 @@ daemon until it is fixed.`,
 				}
 				return nil
 			}
-			err = a.syncStoreAndMounts(cmd.Context(), storeRoot, syncPush, fetchTimeout, a.env.Stdout)
-			return errors.Join(err, reportUnreadable(storage, a.env.Stdout))
+			var peers []felt.Peer
+			if syncPeers {
+				peers = storage.Peers()
+			}
+			failures := []error{a.syncStoreAndMounts(cmd.Context(), storeRoot, peers, syncPush, fetchTimeout, a.env.Stdout)}
+			failures = append(failures, reportUnreadable(storage, a.env.Stdout))
+			for _, peer := range peers {
+				failures = append(failures, reportUnreadable(peer.Storage, a.env.Stdout))
+			}
+			return errors.Join(failures...)
 		},
 	}
 	command.GroupID = groupStore
 	command.Flags().BoolVar(&syncPush, "push", false, "Push the branch to its tracking branch after a successful merge")
+	command.Flags().BoolVar(&syncPeers, "peers", false, "Also sync the repository of every other named store")
 	command.Flags().BoolVar(&ffOnly, "ff-only", false, "Fast-forward clean store repositories with zero local commits ahead; leave all others untouched")
 	command.Flags().DurationVar(&fetchTimeout, "fetch-timeout", syncGitTimeout, "Deadline for the network fetch only; local merge has no hard deadline")
 	return command
 }
 
 // syncStoreAndMounts syncs the repository holding storeRoot, then each
-// repository mounted in the store. A store-repository failure is returned as
+// repository mounted in the store and each peer's. A store-repository failure is returned as
 // is; mounted-repository failures carry the repository's path, and every
 // mount is attempted before any failure is returned.
-func (a *app) syncStoreAndMounts(parent context.Context, storeRoot string, push bool, fetchTimeout time.Duration, output io.Writer) error {
+func (a *app) syncStoreAndMounts(parent context.Context, storeRoot string, peers []felt.Peer, push bool, fetchTimeout time.Duration, output io.Writer) error {
 	var failures []error
 	if err := a.syncStore(parent, storeRoot, push, fetchTimeout, output); err != nil {
 		failures = append(failures, err)
 	}
-	for _, mount := range a.mountedRepositories(parent, storeRoot) {
-		if _, err := fmt.Fprintf(output, "Syncing %s, mounted at %s…\n", mount.repo, mount.at); err != nil {
+	for _, mount := range append(a.mountedRepositories(parent, storeRoot), a.peerRepositories(parent, storeRoot, peers)...) {
+		if _, err := fmt.Fprintf(output, "Syncing %s, %s…\n", mount.repo, mount.reached()); err != nil {
 			return err
 		}
 		err := a.syncStore(parent, mount.repo, push, fetchTimeout, output)
@@ -145,7 +162,7 @@ func (a *app) syncStoreAndMounts(parent context.Context, storeRoot string, push 
 				return err
 			}
 		case err != nil:
-			failures = append(failures, fmt.Errorf("syncing %s, mounted at %s: %w", mount.repo, mount.at, err))
+			failures = append(failures, fmt.Errorf("syncing %s, %s: %w", mount.repo, mount.reached(), err))
 		}
 		// The store's own `git add .felt` stops at the link, so work in a
 		// mounted repository is committed there or not at all.
@@ -184,6 +201,43 @@ func reportUnreadable(storage *felt.Storage, output io.Writer) error {
 type syncMount struct {
 	repo string // the repository's top-level directory
 	at   string // the symlink's slash-separated path inside the store
+	name string // the store's name, for a repository reached by it
+}
+
+func (m syncMount) reached() string {
+	if m.name != "" {
+		return "the store named " + m.name
+	}
+	return "mounted at " + m.at
+}
+
+// peerRepositories lists the repositories holding peers that syncing storeRoot
+// and its mounts does not already reach, each once.
+func (a *app) peerRepositories(parent context.Context, storeRoot string, peers []felt.Peer) []syncMount {
+	if len(peers) == 0 {
+		return nil
+	}
+	seen := map[string]bool{"": true}
+	toplevel := func(dir string) string {
+		out, _ := a.runSyncGit(parent, dir, syncGitTimeout, "rev-parse", "--show-toplevel")
+		return strings.TrimSpace(out)
+	}
+	seen[toplevel(storeRoot)] = true
+	for _, mount := range a.mountedRepositories(parent, storeRoot) {
+		seen[mount.repo] = true
+	}
+	var repos []syncMount
+	for _, peer := range peers {
+		root, err := filepath.EvalSymlinks(peer.Storage.Root())
+		if err != nil {
+			continue
+		}
+		if repo := toplevel(root); !seen[repo] {
+			seen[repo] = true
+			repos = append(repos, syncMount{repo: repo, name: peer.Name})
+		}
+	}
+	return repos
 }
 
 // mountedRepositories finds the repositories mounted in the store at

@@ -73,6 +73,7 @@ func TestRootCommandSurfaceIsConsolidated(t *testing.T) {
 		"session",
 		"setup",
 		"show",
+		"stores",
 		"sync",
 		"tree",
 		"uninstall",

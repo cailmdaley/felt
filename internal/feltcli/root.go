@@ -109,8 +109,10 @@ role: names who answers for open work, <person> or <office>/<person>; felt
 stamps open fibers with git config felt.person, and bare ls shows yours.
 
 Views and stores: a project .felt that symlinks into a larger store is a view.
-ls lists the view, find searches the whole store, and an id reaches anywhere:
-show, edit, tree, nest, and rm act on the fiber where it lives.
+ls lists the view, find searches the whole store and every named one, and an
+id reaches anywhere: show, edit, tree, nest, and rm act on the fiber where it
+lives. felt stores lists the named stores, siblings reached as store:path, in
+a command or a [[pando:cmbx/covariance]] link.
 
 Common paths:
   felt add analysis/covariance "Covariance method" -o "one-line outcome"
@@ -215,6 +217,7 @@ func (a *app) rootCmd() *cobra.Command {
 		a.renameCmd(),
 		a.unnestCmd(),
 		a.recoverMoveCmd(),
+		a.storesCmd(),
 		a.migrateCmd(),
 		a.backfillIDsCmd(),
 		a.sessionCmd(),

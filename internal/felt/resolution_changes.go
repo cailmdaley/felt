@@ -78,30 +78,37 @@ func (s *Storage) CreationReferenceChanges(id string) ([]ReferenceChange, error)
 	for i, file := range files {
 		ids[i] = file.id
 	}
+	felts, readErr := readContaining(files, path.Base(id))
+	absent, err := s.AbsentNeighbors()
+	if err != nil {
+		return nil, errors.Join(readErr, err)
+	}
+	return referenceChanges(felts, ids, id, s.ExternalRefs(), absent), readErr
+}
+
+// readContaining reads the fibers among files whose bytes hold needle, so a
+// search for references to a name parses only the documents that spell it.
+// Fibers that cannot be read are left out and reported in err.
+func readContaining(files []fiberFile, needle string) (felts []*Felt, err error) {
 	candidates := make([]*Felt, len(files))
 	failures := make([]error, len(files))
-	needle := []byte(path.Base(id))
 	parallelFileWork(len(files), func(i int) {
-		file := files[i]
-		data, err := os.ReadFile(file.path)
+		data, err := os.ReadFile(files[i].path)
 		if err != nil {
 			failures[i] = err
 			return
 		}
-		if !bytes.Contains(data, needle) {
+		if !bytes.Contains(data, []byte(needle)) {
 			return
 		}
-		candidates[i], failures[i] = Parse(file.id, data)
+		if candidates[i], failures[i] = Parse(files[i].id, data); failures[i] == nil {
+			candidates[i].Path = canonicalPath(files[i])
+		}
 	})
-	var felts []*Felt
 	for _, f := range candidates {
 		if f != nil {
 			felts = append(felts, f)
 		}
 	}
-	absent, err := s.AbsentNeighbors()
-	if err != nil {
-		return nil, errors.Join(append(failures, err)...)
-	}
-	return referenceChanges(felts, ids, id, s.ExternalRefs(), absent), errors.Join(failures...)
+	return felts, errors.Join(failures...)
 }

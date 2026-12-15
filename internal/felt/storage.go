@@ -103,9 +103,8 @@ type Storage struct {
 	stores     []RegisteredStore
 	namedMu    sync.Mutex
 	named      map[string]*Storage
-	linksOnce  sync.Once
+	linksMu    sync.Mutex
 	links      *scopedIDResolver
-	linksErr   error
 
 	// skipped is what the most recent listing found on disk and could not
 	// read (see Unreadable).
@@ -622,11 +621,14 @@ func (s *Storage) MemoizeWalk() {
 	s.memoWalk = true
 }
 
-// forgetWalk drops the memoized walk after a write.
+// forgetWalk drops the memoized walk and id index after a write.
 func (s *Storage) forgetWalk() {
 	s.walkMu.Lock()
 	s.walk = nil
 	s.walkMu.Unlock()
+	s.linksMu.Lock()
+	s.links = nil
+	s.linksMu.Unlock()
 }
 
 // Exists returns true if the .felt directory exists.
@@ -906,9 +908,16 @@ func (s *Storage) FindMetadataWithoutGuessing(scopeID, query string) (*Felt, err
 }
 
 // NoFiberMatchError reports that a lookup found no fiber for its exact query.
-type NoFiberMatchError struct{ Query string }
+type NoFiberMatchError struct {
+	Query string
+	// Hint is the store:path that does answer the query, "" when none does.
+	Hint string
+}
 
 func (e *NoFiberMatchError) Error() string {
+	if e.Hint != "" {
+		return fmt.Sprintf("no fiber found matching %q; did you mean %s?", e.Query, e.Hint)
+	}
 	return fmt.Sprintf("no fiber found matching %q", e.Query)
 }
 
@@ -1054,10 +1063,14 @@ func (s *Storage) pruneEmptyDirs(startDir string) error {
 
 // MoveResult names the fibers whose files a move rewrote, by their ids after
 // the move. Outside holds fibers of the enclosing store, outside this view,
-// by their ids there.
+// by their ids there; Stores holds fibers of any named store whose store:path
+// references changed, as store:path. ByHand lists links no spelling can carry
+// between two stores.
 type MoveResult struct {
 	Rewritten []string
 	Outside   []string
+	Stores    []string
+	ByHand    []string
 }
 
 // MoveSubtree moves a fiber and any nested descendants to a new path, rewriting
@@ -1071,7 +1084,8 @@ type MoveResult struct {
 // the same way, in its own coordinates: links from other projects are the ones
 // a move inside a view would otherwise leave behind. Only files whose content
 // changes are written; a moved fiber's id is its location, not its content,
-// so the rename alone moves it.
+// so the rename alone moves it. References by store:path to what moved are
+// rewritten in every named store.
 func (s *Storage) MoveSubtree(oldID, newID string) (*MoveResult, error) {
 	// Namespace entry points have no subtree directory to move. Refuse before
 	// creating recovery state rather than leaving their documents behind.
@@ -1153,6 +1167,16 @@ func (s *Storage) MoveSubtree(oldID, newID string) (*MoveResult, error) {
 	} else if !os.IsNotExist(err) {
 		return nil, fmt.Errorf("checking destination directory %s: %w", newID, err)
 	}
+	// A link moved from place to place leaves the fibers behind it where they
+	// physically are, and so their store:path addresses.
+	var storeWrites []pendingWrite
+	from, fromNamed := s.addressOf(oldID)
+	to, toNamed := s.addressOf(newID)
+	if info, err := os.Lstat(oldRoot); err == nil && info.Mode()&os.ModeSymlink == 0 && fromNamed && toNamed {
+		if storeWrites, err = s.planStoreRewrites(from, to, map[string]bool{}); err != nil {
+			return nil, err
+		}
+	}
 	symlinks, err := planMovedSymlinks(oldRoot, newRoot)
 	if err != nil {
 		return nil, fmt.Errorf("inspecting symlinks under %s: %w", oldID, err)
@@ -1161,11 +1185,11 @@ func (s *Storage) MoveSubtree(oldID, newID string) (*MoveResult, error) {
 		return nil, fmt.Errorf("creating destination parent %s: %w", filepath.Dir(newRoot), err)
 	}
 	gitTracked := planTrackedIgnoredMove(oldRoot, newRoot, oldID, newID)
-	if err := s.saveMove(oldID, newID, symlinks, gitTracked, writes, outsideWrites); err != nil {
+	journal := newMoveJournal(oldID, newID, symlinks, gitTracked, writes, outsideWrites, storeWrites)
+	if err := s.writeMoveJournal(journal); err != nil {
 		return nil, err
 	}
-	result, _, err := s.recoverMove(oldID, newID)
-	return result, err
+	return s.resumeMove(journal)
 }
 
 // moveRewriteContext is what a journaled rewrite needs to replay the plan.
@@ -1194,6 +1218,7 @@ type pendingWrite struct {
 	sourceDir  string
 	stationary bool
 	context    *moveRewriteContext
+	targets    map[string]string // the whole rewrite when set; context is then nil
 }
 
 func (w pendingWrite) writeJournaled(s *Storage, task *moveRewrite, journal *moveJournal) error {
@@ -1201,14 +1226,20 @@ func (w pendingWrite) writeJournaled(s *Storage, task *moveRewrite, journal *mov
 	if path == "" {
 		path = s.Path(w.id)
 	}
-	context := w.context
-	var external *ExternalRefs
-	if context.ExternalRoot != "" {
-		external = &ExternalRefs{root: context.ExternalRoot, prefix: context.ExternalPrefix,
-			cache: map[string]string{}, via: map[string]resolution{}}
+	rewrite := func(f *Felt) { rewriteTargets(f, w.targets) }
+	if context := w.context; w.targets == nil {
+		var external *ExternalRefs
+		if context.ExternalRoot != "" {
+			external = &ExternalRefs{root: context.ExternalRoot, prefix: context.ExternalPrefix,
+				cache: map[string]string{}, via: map[string]resolution{}}
+		}
+		before := newScopedIDResolverIn(context.OldIDs, external, context.AbsentNeighbors)
+		after := newScopedIDResolverIn(context.NewIDs, external, context.AbsentNeighbors)
+		exists := func(linked string) bool { return context.Existing[linked] }
+		rewrite = func(f *Felt) {
+			rewriteMovedFiber(f, before, after, exists, w.sourceOld, w.id, w.sourceDir, w.stationary, context.OldID, context.NewID)
+		}
 	}
-	before := newScopedIDResolverIn(context.OldIDs, external, context.AbsentNeighbors)
-	after := newScopedIDResolverIn(context.NewIDs, external, context.AbsentNeighbors)
 	_, err := updateFiberFile(path, w.id, func(f *Felt) error {
 		if task != nil && task.BeforeSHA256 != "" {
 			current, err := os.ReadFile(path)
@@ -1223,8 +1254,7 @@ func (w pendingWrite) writeJournaled(s *Storage, task *moveRewrite, journal *mov
 				return fmt.Errorf("move rewrite conflict in %s: document changed after the recorded write intent", path)
 			}
 		}
-		exists := func(linked string) bool { return context.Existing[linked] }
-		rewriteMovedFiber(f, before, after, exists, w.sourceOld, w.id, w.sourceDir, w.stationary, context.OldID, context.NewID)
+		rewrite(f)
 		return nil
 	}, func(path string, original, updated []byte) error {
 		if task != nil {

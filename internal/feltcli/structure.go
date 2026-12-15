@@ -2,9 +2,11 @@ package feltcli
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/cailmdaley/felt/internal/felt"
@@ -13,7 +15,7 @@ import (
 
 func (a *app) migrateCmd() *cobra.Command {
 	var migrateDir string
-	var migrateDryRun bool
+	var migrateDryRun, migratePeerLinks bool
 	command := &cobra.Command{
 		Use:   "migrate",
 		Short: "Convert legacy store layouts to the current model",
@@ -30,12 +32,26 @@ func (a *app) migrateCmd() *cobra.Command {
 A stray that cannot fold safely (its target already exists, its <slug> is a
 file or symlink, or the stray is itself a symlink) is left in place with the
 reason; the rest of the pass runs and migrate exits non-zero until it is moved
-by hand.`,
+by hand.
+
+--peer-links is a separate pass, over links alone, for stores that a symlink
+mounts in one another and that are becoming named stores. Run it in each
+store while the mounts still exist: a link into the other store becomes
+store:path, a path through the store's own mount loses it, and a link that
+already means the same fiber in the store alone stays. It never writes a
+guess: links that resolve only by their last segment or as a prefix are listed
+with the spelling to use if the guess is right. A second run changes nothing.`,
+		Example: `  felt migrate --dry-run
+  felt migrate --peer-links --dry-run`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			storage, err := a.resolveMigrationStorage(migrateDir)
 			if err != nil {
 				return err
+			}
+
+			if migratePeerLinks {
+				return a.migrateLinks(storage, migrateDryRun)
 			}
 
 			result, err := storage.Migrate(migrateDryRun)
@@ -92,7 +108,49 @@ by hand.`,
 	command.GroupID = groupStore
 	command.Flags().StringVar(&migrateDir, "dir", "", "Project root or .felt directory to migrate (default: the current store)")
 	command.Flags().BoolVar(&migrateDryRun, "dry-run", false, "Print planned migrations without writing files")
+	command.Flags().BoolVar(&migratePeerLinks, "peer-links", false, "Respell links that rely on a symlink mount as store:path")
 	return command
+}
+
+func (a *app) migrateLinks(storage *felt.Storage, dryRun bool) error {
+	result, err := storage.MigratePeerLinks(dryRun)
+	if err != nil {
+		return err
+	}
+	if a.json {
+		return a.outputJSON(result)
+	}
+	out := a.env.Stdout
+	verb := "Respelled"
+	if dryRun {
+		verb = "Would respell"
+	}
+	for _, id := range result.Fibers {
+		fmt.Fprintf(out, "%s links in %s\n", verb, id)
+	}
+	for _, list := range []struct {
+		heading string
+		links   []felt.LinkCandidate
+	}{
+		{"Only a guess resolves, left as written", result.Unsure},
+		{"Names a fiber in both stores, left to this one", result.Both},
+		{"A markdown link cannot spell another store, left as written", result.Markdown},
+	} {
+		for _, link := range list.links {
+			fmt.Fprintf(out, "%s: %s links %s; the other reading is %s\n", list.heading, link.Fiber, link.Link, link.Candidate)
+		}
+	}
+	for _, count := range []struct {
+		kind  string
+		links map[string]int
+	}{{"links", result.Links}, {"dead links", result.Dead}} {
+		for _, store := range slices.Sorted(maps.Keys(count.links)) {
+			fmt.Fprintf(out, "%s -> %s: %d %s\n", result.Store, store, count.links[store], count.kind)
+		}
+	}
+	fmt.Fprintf(out, "%s links in %d fibers of %s; left %d guesses, %d named twice, %d markdown links\n",
+		verb, len(result.Fibers), result.Store, len(result.Unsure), len(result.Both), len(result.Markdown))
+	return nil
 }
 
 func (a *app) backfillIDsCmd() *cobra.Command {
@@ -148,13 +206,15 @@ func (a *app) retryMove(storage *felt.Storage, args []string, rename bool) (bool
 		stores = append(stores, felt.NewStorage(filepath.Dir(ext.Root())))
 	}
 	for _, candidate := range stores {
-		oldID, newID, err := candidate.PendingMove()
+		pending, err := candidate.PendingMove()
 		if err != nil {
 			return true, err
 		}
-		if oldID == "" {
+		// A move between stores is finished with recover-move.
+		if pending == nil || pending.Store != "" {
 			continue
 		}
+		oldID, newID := pending.OldID, pending.NewID
 		spellings := []string{args[0]}
 		if candidate != storage {
 			spellings = append(spellings, path.Join(storage.ExternalRefs().Prefix(), args[0]))
@@ -201,17 +261,15 @@ func (a *app) recoverMoveCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			oldID, newID, err := storage.PendingMove()
-			if err != nil {
-				return err
-			}
-			if oldID == "" {
-				return fmt.Errorf("no pending move in this store")
-			}
 			if abandon {
+				if pending, err := storage.PendingMove(); err != nil {
+					return err
+				} else if pending == nil {
+					return fmt.Errorf("no pending move in this store")
+				}
 				return storage.AbandonMove()
 			}
-			result, err := storage.MoveSubtree(oldID, newID)
+			result, err := storage.RecoverMove()
 			if result != nil {
 				a.printRewrittenRefs(storage, result)
 			}
@@ -240,9 +298,16 @@ namespace); any other <parent>, and the child, resolve like a fiber id, except
 that an id resolving only by its last segment or as a prefix completion is
 refused, naming the fiber it would have reached. When either side lives
 outside this view, the move happens in the enclosing store.
+
+Between named stores, felt nest loom:work/x pando:cmbx moves the subtree into
+the other repository (pando: alone is its top level): links left behind become
+[[pando:cmbx/x]], the moved fibers' links back become [[loom:...]], and every
+other named store's links follow. Relative file links that cross are listed,
+having no spelling that works on another machine. Commit both repositories.
 Use felt rename <id> <new-slug> to change the basename instead.`,
-		Example: `  felt nest covariance analysis`,
-		Args:    cobra.ExactArgs(2),
+		Example: `  felt nest covariance analysis
+  felt nest loom:work/covariance pando:cmbx`,
+		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			storage, root, err := felt.RequireStore(a.env, a.dir)
 			if err != nil {
@@ -265,7 +330,11 @@ Use felt rename <id> <new-slug> to change the basename instead.`,
 			// enclosing store, with the local side rewritten into its outer
 			// coordinates: it is one namespace and one git repo, so moving a
 			// fiber across a project boundary inside it is an ordinary move.
-			childID, parentID, where := liftPair(storage, childRef, parentRef)
+			where, parent, same := liftPair(childRef, parentRef)
+			childID, parentID := where.ID, parent.ID
+			if !same {
+				return a.nestAcross(where, parent)
+			}
 
 			if childID == parentID {
 				return fmt.Errorf("child and parent must be different fibers")
@@ -290,6 +359,9 @@ Use felt rename <id> <new-slug> to change the basename instead.`,
 				return err
 			}
 
+			if parentID == "" {
+				parentID = "the top level"
+			}
 			fmt.Fprintf(a.env.Stdout, "Nested %s under %s as %s%s\n", childID, parentID, targetID, where.Location())
 			a.printEnclosingWarnings(storage)
 			a.printRewrittenRefs(where.Storage, result)
@@ -300,12 +372,40 @@ Use felt rename <id> <new-slug> to change the basename instead.`,
 	return command
 }
 
+// nestAcross moves child under parent in another named store.
+func (a *app) nestAcross(child, parent felt.Ref) error {
+	targetID := path.Join(parent.ID, path.Base(child.ID))
+	if err := parent.Storage.CheckAvailableID(targetID); err != nil {
+		return err
+	}
+	result, err := child.Storage.MoveAcross(child.ID, parent.Storage, targetID)
+	if err == nil {
+		fmt.Fprintf(a.env.Stdout, "Moved %s (in %s) to %s (in %s); commit both stores\n", child.ID, child.Storage.Root(), targetID, parent.Storage.Root())
+	}
+	if result != nil {
+		a.printRewrittenRefs(child.Storage, result)
+	}
+	return err
+}
+
 // resolveNestParent resolves nest's destination. A path that exists in the
 // store — a fiber's directory, or a namespace directory such as roles/ that
 // holds fibers without a fiber of its own — is the destination exactly as
 // spelled, so a slug rescue elsewhere in the tree cannot capture it. Only a
 // path that exists nowhere falls through to fiber resolution.
 func resolveNestParent(storage *felt.Storage, scopeID, arg string) (felt.Ref, error) {
+	if named, ok, err := storeArg(storage, arg); err != nil {
+		return felt.Ref{}, err
+	} else if ok {
+		if named.ID != "" {
+			ref, err := resolveNestParent(named.Storage, "", named.ID)
+			if err != nil || ref.Elsewhere {
+				return ref, err
+			}
+			named.ID = ref.ID
+		}
+		return named, nil
+	}
 	dir := path.Clean(strings.Trim(strings.TrimSpace(arg), "/"))
 	if dir == felt.RolesNamespace {
 		return felt.Ref{Storage: storage, ID: dir}, nil
@@ -393,6 +493,12 @@ func (a *app) printRewrittenRefs(storage *felt.Storage, result *felt.MoveResult)
 	}
 	for _, id := range result.Outside {
 		fmt.Fprintf(a.env.Stdout, "Rewrote references in %s (in %s)\n", id, storage.ExternalRefs().Root())
+	}
+	for _, id := range result.Stores {
+		fmt.Fprintf(a.env.Stdout, "Rewrote references in %s\n", id)
+	}
+	for _, link := range result.ByHand {
+		fmt.Fprintf(a.env.Stdout, "No spelling reaches across stores, fix by hand: %s\n", link)
 	}
 }
 

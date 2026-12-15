@@ -26,9 +26,11 @@ func NewRolesCmd(env *sysenv.Env, view ViewOptions) *cobra.Command {
 		Short: "List the offices and their charters",
 		Long: `Lists every office with a charter: the fiber roles/<office> at the top of the
 store that holds the charters (the enclosing store when this one is a view), or
-<mount>/roles/<office> in a repository linked in at its top level. The store's
-own charter wins a collision. Each row is the office, its name, its outcome;
---json adds the charter's id.`,
+<mount>/roles/<office> in a repository linked in at its top level, or
+roles/<office> in another named store (felt stores). The store's own charter
+wins a collision, then a mount's, then the first named store's. Each row is the office, its name, its outcome;
+--json adds the charter's id, store:path for a
+named store's.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			storage, _, err := felt.RequireStore(env, view.directory())

@@ -1,0 +1,69 @@
+package felt
+
+import (
+	"maps"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// A store mounted in another reads both as one namespace. Migration spells
+// each link so that it names the same fiber once the mount is gone.
+func TestMigratePeerLinksOutlivesTheMount(t *testing.T) {
+	t.Parallel()
+	stores := siblingStores(t, "loom", "pando")
+	loom, pando := stores["loom"], stores["pando"]
+	mount := filepath.Join(loom.Root(), "pando")
+	if err := os.Symlink(pando.Root(), mount); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"work/plan", "commons", "shared/note", "roles/desk"} {
+		putFiber(t, loom, id, "")
+	}
+	for _, id := range []string{"cmbx", "shared/note", "unique-slug"} {
+		putFiber(t, pando, id, "")
+	}
+	putFiber(t, loom, "from-loom", "[[pando/cmbx#f|l]] [[work/plan]] [[unique-slug]] [[pando/gone]] [[pando/old/cmbx]] [[gone]] [t](pando/cmbx) [[pando:cmbx]]")
+	putFiber(t, pando, "from-pando", "[[cmbx]] [[pando/cmbx]] [[work/plan]] [[commons/gone]] [[shared/note]] [[pando/gone]] [[gone/x]] [[old/plan]]")
+
+	wants := map[string]string{
+		"loom":  "[[pando:cmbx#f|l]] [[work/plan]] [[pando:unique-slug]] [[pando:gone]] [[pando/old/cmbx]] [[gone]] [t](pando/cmbx) [[pando:cmbx]]",
+		"pando": "[[cmbx]] [[cmbx]] [[loom:work/plan]] [[loom:commons/gone]] [[shared/note]] [[gone]] [[gone/x]] [[old/plan]]",
+	}
+	fresh := func(name string) *Storage { return NewStorage(filepath.Dir(stores[name].Root())) }
+	for name, body := range wants {
+		before := bodyOf(t, stores[name], "from-"+name)
+		plan, err := fresh(name).MigratePeerLinks(true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := bodyOf(t, stores[name], "from-"+name); got != before {
+			t.Errorf("%s: a dry run wrote %s", name, got)
+		}
+		done, err := fresh(name).MigratePeerLinks(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := bodyOf(t, stores[name], "from-"+name); got != body {
+			t.Errorf("%s:\n got %s\nwant %s", name, got, body)
+		}
+		if !maps.Equal(plan.Links, done.Links) {
+			t.Errorf("%s: planned %v, did %v", name, plan.Links, done.Links)
+		}
+		if again, err := fresh(name).MigratePeerLinks(true); err != nil || len(again.Fibers) != 0 {
+			t.Errorf("%s: a second run would change %v, %v", name, again.Fibers, err)
+		}
+		if len(done.Unsure) != 1 {
+			t.Errorf("%s: unsure %v", name, done.Unsure)
+		}
+	}
+	if plan, err := fresh("pando").MigratePeerLinks(true); err != nil || len(plan.Both) != 1 || plan.Both[0].Candidate != "loom:shared/note" {
+		t.Errorf("a link naming a fiber in both stores: %+v, %v", plan, err)
+	}
+	if err := os.Remove(mount); err != nil {
+		t.Fatal(err)
+	}
+	if ref, err := ResolveRef(fresh("loom"), "", "pando:cmbx"); err != nil || ref.ID != "cmbx" {
+		t.Errorf("after the mount: %+v, %v", ref, err)
+	}
+}

@@ -20,12 +20,19 @@ import (
 // A move journal retains reference-resolution context rather than document
 // images. Replaying it patches current documents and cannot restore an old body.
 type moveJournal struct {
-	OldID      string
-	NewID      string
+	OldID string
+	NewID string
+	// Destination is the resolved .felt of the store NewID is in, and
+	// DestinationStore its name, when the move leaves this one.
+	Destination      string `json:",omitempty"`
+	DestinationStore string `json:",omitempty"`
+
 	Symlinks   []moveSymlink   `json:",omitempty"`
 	GitTracked *moveGitTracked `json:",omitempty"`
 	Inside     moveRewriteGroup
 	Outside    moveRewriteGroup
+	// Stores holds the store:path references rewritten in any named store.
+	Stores moveRewriteGroup
 }
 
 // moveGitTracked records destination paths (relative to Repo) of files that
@@ -48,11 +55,13 @@ type moveRewriteGroup struct {
 	Writes  []moveRewrite
 }
 type moveRewrite struct {
-	ID           string
-	Path         string
-	SourceOld    string
-	SourceDir    string
-	Stationary   bool `json:",omitempty"`
+	ID         string
+	Path       string
+	SourceOld  string
+	SourceDir  string
+	Stationary bool `json:",omitempty"`
+	// Targets, when set, is the whole rewrite: old spelling to new.
+	Targets      map[string]string `json:",omitempty"`
 	BeforeSHA256 string
 	AfterSHA256  string
 	Done         bool
@@ -64,17 +73,17 @@ func moveDigest(data []byte) string {
 }
 
 func (s *Storage) moveJournalPath() string { return filepath.Join(s.root, ".move-pending.json") }
-func (s *Storage) saveMove(oldID, newID string, symlinks []moveSymlink, gitTracked *moveGitTracked, inside, outside []pendingWrite) error {
+func newMoveJournal(oldID, newID string, symlinks []moveSymlink, gitTracked *moveGitTracked, inside, outside, stores []pendingWrite) *moveJournal {
 	convert := func(writes []pendingWrite) moveRewriteGroup {
 		result := moveRewriteGroup{}
 		for _, w := range writes {
 			result.Context = w.context
-			result.Writes = append(result.Writes, moveRewrite{ID: w.id, Path: w.path, SourceOld: w.sourceOld, SourceDir: w.sourceDir, Stationary: w.stationary})
+			result.Writes = append(result.Writes, moveRewrite{ID: w.id, Path: w.path, SourceOld: w.sourceOld, SourceDir: w.sourceDir, Stationary: w.stationary, Targets: w.targets})
 		}
 		return result
 	}
-	journal := &moveJournal{OldID: oldID, NewID: newID, Symlinks: symlinks, GitTracked: gitTracked, Inside: convert(inside), Outside: convert(outside)}
-	return s.writeMoveJournal(journal)
+	return &moveJournal{OldID: oldID, NewID: newID, Symlinks: symlinks, GitTracked: gitTracked,
+		Inside: convert(inside), Outside: convert(outside), Stores: convert(stores)}
 }
 
 func (s *Storage) writeMoveJournal(journal *moveJournal) error {
@@ -86,21 +95,60 @@ func (s *Storage) writeMoveJournal(journal *moveJournal) error {
 }
 func (s *Storage) finishMove() error { return os.Remove(s.moveJournalPath()) }
 
-// PendingMove returns the canonical endpoints of an unfinished move, or empty
-// endpoints when no journal exists.
-func (s *Storage) PendingMove() (string, string, error) {
+// PendingMove is an unfinished move. Store names the store NewID is in when
+// the move leaves the one that holds its journal.
+type PendingMove struct {
+	OldID string
+	NewID string
+	Store string
+}
+
+func (p *PendingMove) refusal() error {
+	if p.Store != "" {
+		return fmt.Errorf("unfinished move %s -> %s; run felt recover-move in the store it left to finish its rewrites", p.OldID, StoreRef(p.Store, p.NewID))
+	}
+	return fmt.Errorf("unfinished move %s -> %s; repeat that move to finish its rewrites", p.OldID, p.NewID)
+}
+
+// PendingMove returns the unfinished move recorded in this store, or nil.
+func (s *Storage) PendingMove() (*PendingMove, error) {
+	journal, err := s.readMoveJournal()
+	if journal == nil || err != nil {
+		return nil, err
+	}
+	return &PendingMove{journal.OldID, journal.NewID, journal.DestinationStore}, nil
+}
+
+func (s *Storage) readMoveJournal() (*moveJournal, error) {
 	data, err := os.ReadFile(s.moveJournalPath())
 	if os.IsNotExist(err) {
-		return "", "", nil
+		return nil, nil
 	}
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
 	var journal moveJournal
 	if err := json.Unmarshal(data, &journal); err != nil {
-		return "", "", err
+		return nil, err
 	}
-	return journal.OldID, journal.NewID, nil
+	return &journal, nil
+}
+
+// RecoverMove finishes the move recorded in this store's journal.
+func (s *Storage) RecoverMove() (*MoveResult, error) {
+	unlock, err := LockFiberFile(s.moveJournalPath())
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	journal, err := s.readMoveJournal()
+	if err != nil {
+		return nil, err
+	}
+	if journal == nil {
+		return nil, fmt.Errorf("no pending move in this store")
+	}
+	return s.resumeMove(journal)
 }
 
 // AbandonMove removes only the recovery journal. It neither rolls back the
@@ -114,31 +162,36 @@ func (s *Storage) AbandonMove() error {
 	return s.finishMove()
 }
 
-// An interrupted move is resumed by repeating the same move command. A different
-// move is refused while its reference rewrites are pending.
+// recoverMove resumes the interrupted move that oldID -> newID repeats. A
+// different move is refused while its reference rewrites are pending.
 func (s *Storage) recoverMove(oldID, newID string) (*MoveResult, bool, error) {
-	data, err := os.ReadFile(s.moveJournalPath())
-	if os.IsNotExist(err) {
-		return nil, false, nil
+	journal, err := s.readMoveJournal()
+	if journal == nil || err != nil {
+		return nil, err != nil, err
 	}
-	if err != nil {
-		return nil, true, err
+	if journal.OldID != oldID || journal.NewID != newID || journal.Destination != "" {
+		return nil, true, (&PendingMove{journal.OldID, journal.NewID, journal.DestinationStore}).refusal()
 	}
-	var journal moveJournal
-	if err := json.Unmarshal(data, &journal); err != nil {
-		return nil, true, err
-	}
-	if journal.OldID != oldID || journal.NewID != newID {
-		return nil, true, fmt.Errorf("unfinished move %s -> %s; repeat that move to finish its rewrites", journal.OldID, journal.NewID)
+	result, err := s.resumeMove(journal)
+	return result, true, err
+}
+
+// resumeMove takes a journaled move from wherever it stopped to its end. Each
+// step is a no-op once done.
+func (s *Storage) resumeMove(journal *moveJournal) (*MoveResult, error) {
+	oldID, newID := journal.OldID, journal.NewID
+	dest := s
+	if journal.Destination != "" {
+		dest = &Storage{root: journal.Destination}
 	}
 	oldRoot := filepath.Join(s.root, filepath.FromSlash(oldID))
-	newRoot := filepath.Join(s.root, filepath.FromSlash(newID))
+	newRoot := filepath.Join(dest.root, filepath.FromSlash(newID))
 	if _, err := os.Lstat(oldRoot); err == nil {
 		if err := os.Rename(oldRoot, newRoot); err != nil {
-			return nil, true, err
+			return nil, err
 		}
 	} else if !os.IsNotExist(err) {
-		return nil, true, err
+		return nil, err
 	}
 	for _, sl := range journal.Symlinks {
 		linkPath := newRoot
@@ -146,7 +199,7 @@ func (s *Storage) recoverMove(oldID, newID string) (*MoveResult, bool, error) {
 			linkPath = filepath.Join(newRoot, filepath.FromSlash(sl.Rel))
 		}
 		if err := replaceSymlink(linkPath, sl.Target); err != nil {
-			return nil, true, fmt.Errorf("updating symlink %s: %w", linkPath, err)
+			return nil, fmt.Errorf("updating symlink %s: %w", linkPath, err)
 		}
 	}
 	// A leaf change also changes the fiber document's basename. Keep this
@@ -154,31 +207,31 @@ func (s *Storage) recoverMove(oldID, newID string) (*MoveResult, bool, error) {
 	if path.Base(oldID) != path.Base(newID) {
 		oldDocument := filepath.Join(newRoot, path.Base(oldID)+".md")
 		if _, err := os.Stat(oldDocument); err == nil {
-			if err := os.Rename(oldDocument, s.Path(newID)); err != nil {
-				return nil, true, err
+			if err := os.Rename(oldDocument, dest.Path(newID)); err != nil {
+				return nil, err
 			}
 		} else if !os.IsNotExist(err) {
-			return nil, true, err
+			return nil, err
 		}
 	}
 	if err := restoreGitTrackedIgnored(journal.GitTracked); err != nil {
-		return nil, true, err
+		return nil, err
 	}
 	s.forgetWalk()
 	result := &MoveResult{}
 	for _, group := range []struct {
 		rewrites *moveRewriteGroup
 		ids      *[]string
-	}{{&journal.Inside, &result.Rewritten}, {&journal.Outside, &result.Outside}} {
+	}{{&journal.Inside, &result.Rewritten}, {&journal.Outside, &result.Outside}, {&journal.Stores, &result.Stores}} {
 		for i := range group.rewrites.Writes {
 			w := &group.rewrites.Writes[i]
 			if !w.Done {
-				if err := (pendingWrite{w.ID, w.Path, w.SourceOld, w.SourceDir, w.Stationary, group.rewrites.Context}).writeJournaled(s, w, &journal); err != nil {
-					return result, true, fmt.Errorf("unfinished move; repeat %s -> %s: %w", oldID, newID, err)
+				if err := (pendingWrite{w.ID, w.Path, w.SourceOld, w.SourceDir, w.Stationary, group.rewrites.Context, w.Targets}).writeJournaled(s, w, journal); err != nil {
+					return result, fmt.Errorf("unfinished move; repeat %s -> %s: %w", oldID, newID, err)
 				}
 				w.Done = true
-				if err := s.writeMoveJournal(&journal); err != nil {
-					return result, true, err
+				if err := s.writeMoveJournal(journal); err != nil {
+					return result, err
 				}
 			}
 			*group.ids = append(*group.ids, w.ID)
@@ -186,9 +239,9 @@ func (s *Storage) recoverMove(oldID, newID string) (*MoveResult, bool, error) {
 		sort.Strings(*group.ids)
 	}
 	if err := s.finishMove(); err != nil {
-		return result, true, err
+		return result, err
 	}
-	return result, true, s.pruneEmptyDirs(filepath.Dir(oldRoot))
+	return result, s.pruneEmptyDirs(filepath.Dir(oldRoot))
 }
 
 // planMovedSymlinks finds every relative symlink at or inside oldRoot whose

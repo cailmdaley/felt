@@ -22,10 +22,11 @@ func (s *Storage) RoleStorage() *Storage {
 // RoleCharters finds every office's charter in s's role store (see
 // RoleStorage): the fiber at roles/<office> at its top, or at
 // <mount>/roles/<office> where <mount> is a top-level entry of its .felt/ that
-// links to a directory. The store's own charter wins a collision, then mounts
-// in name order; the charters a winner hides are returned as shadowed. It
-// reads those roles/ directories and their charters, never the rest of the
-// store.
+// links to a directory, or at roles/<office> of another named store, its id
+// then store:path. The store's own charter wins a collision, then mounts in
+// name order, then named stores in configuration order; the charters a winner
+// hides are returned as shadowed. It reads those roles/ directories and their
+// charters, never the rest of a store.
 func (s *Storage) RoleCharters() (charters map[string]*Felt, shadowed []*Felt, err error) {
 	st := s.RoleStorage()
 	root := st.Root()
@@ -54,8 +55,28 @@ func (s *Storage) RoleCharters() (charters map[string]*Felt, shadowed []*Felt, e
 	if err != nil {
 		return nil, nil, err
 	}
+	for _, peer := range st.Peers() {
+		ids, err := charterIDs(peer.Storage.Root(), "")
+		if err != nil {
+			return nil, nil, err
+		}
+		named, err := peer.Storage.ListMetadataByIDs(ids, nil, false)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, f := range named {
+			f.ID = StoreRef(peer.Name, f.ID)
+		}
+		found = append(found, named...)
+	}
 	charters = map[string]*Felt{}
+	seen := map[string]bool{}
 	for _, f := range found {
+		// A store both linked in here and named offers one charter, not two.
+		if seen[f.Path] {
+			continue
+		}
+		seen[f.Path] = true
 		office := path.Base(f.ID)
 		if charters[office] != nil {
 			shadowed = append(shadowed, f)
@@ -86,7 +107,7 @@ func charterIDs(root, prefix string) ([]string, error) {
 
 // NoCharterError names where an office's charter may live.
 func NoCharterError(office string) error {
-	return fmt.Errorf("role %q has no charter at roles/%s or <mount>/roles/%s; create one with `felt add roles/%s \"<Office name>\" -t role`", office, office, office, office)
+	return fmt.Errorf("role %q has no charter at roles/%s or <mount>/roles/%s here, nor in a named store; create one with `felt add roles/%s \"<Office name>\" -t role`", office, office, office, office)
 }
 
 // QualifyRole is the role to store for a fiber at file when given role: a

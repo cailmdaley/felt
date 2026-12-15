@@ -2,6 +2,7 @@ package felt
 
 import (
 	"path"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -42,7 +43,8 @@ func (s *Storage) ScanRelationships(targetID string) ([]Citation, []DataFlowCons
 }
 
 // ScanRelationshipsAcrossStore is ScanRelationships plus the enclosing store's
-// backlinks, labelled by their full outer ids.
+// backlinks, labelled by their full outer ids, and the other named stores',
+// labelled store:path.
 //
 // A view narrows what is listed, not what points at you, and in a substore the
 // fibers most likely to cite this one live in the rest of the loom. But the
@@ -60,11 +62,12 @@ func (s *Storage) ScanRelationshipsAcrossStore(targetID string) ([]Citation, []D
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(outerCitations) == 0 && len(outerConsumers) == 0 {
-		return citations, consumers, nil
+	peerCitations, peerConsumers, err := s.peerRelationships(targetID)
+	if err != nil {
+		return nil, nil, err
 	}
-	citations = append(citations, outerCitations...)
-	consumers = append(consumers, outerConsumers...)
+	citations = slices.Concat(citations, outerCitations, peerCitations)
+	consumers = slices.Concat(consumers, outerConsumers, peerConsumers)
 	sortCitations(citations)
 	sortConsumers(consumers)
 	return citations, consumers, nil
@@ -103,6 +106,50 @@ func (s *Storage) outerRelationships(targetID string) ([]Citation, []DataFlowCon
 		return nil, nil, err
 	}
 	citations, consumers := collectRelationships(outside, newScopedIDResolverIn(ids, nil, absent), outerTarget, targetID, outer.isCompanionLink)
+	return citations, consumers, nil
+}
+
+// peerRelationships collects the store:path references to targetID from the
+// named stores, each source labelled by its own address.
+func (s *Storage) peerRelationships(targetID string) (citations []Citation, consumers []DataFlowConsumer, err error) {
+	target, ok := s.addressOf(targetID)
+	if !ok {
+		return nil, nil, nil
+	}
+	holder, err := s.NamedStore(target.Store)
+	if err != nil {
+		return nil, nil, err
+	}
+	seen := map[string]bool{}
+	for _, peer := range s.Peers() {
+		felts, err := peer.Mentioning(target.Store + ":")
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, f := range felts {
+			source, ok := s.addressOfFile(f.Path)
+			if !ok || seen[f.Path] || source.Store == target.Store {
+				continue
+			}
+			seen[f.Path] = true
+			f.ID = StoreRef(source.Store, source.ID)
+			_ = iterRefsResolved([]*Felt{f}, newScopedIDResolverIn(nil, nil), func(r resolvedRef) error {
+				store, id, ok := SplitStoreRef(r.RawTarget)
+				if !ok || store != target.Store {
+					return nil
+				}
+				if found, _, err := holder.resolveStoreLink(store, id); err != nil || found != target.ID {
+					return nil
+				}
+				if r.Kind == refKindReference {
+					citations = append(citations, Citation{f.ID, targetID, r.Fragment, f.DisplayName()})
+				} else {
+					consumers = append(consumers, DataFlowConsumer{f.ID, targetID, r.Fragment, r.InputID, f.DisplayName()})
+				}
+				return nil
+			})
+		}
+	}
 	return citations, consumers, nil
 }
 

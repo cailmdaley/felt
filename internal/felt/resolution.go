@@ -155,7 +155,7 @@ func resolveRefWith(storage *Storage, scopeID, query string, find func(st *Stora
 	}
 	external, ok := AsExternalReference(err)
 	if !ok {
-		return Ref{}, err
+		return Ref{}, hintElsewhere(storage, query, err)
 	}
 	outer := NewStorage(external.ProjectDir)
 	outerFelt, outerErr := outer.FindMetadataInScope("", external.ID)
@@ -220,7 +220,7 @@ func ResolveAddressRef(storage *Storage, query string) (Ref, error) {
 		return Ref{}, err
 	}
 	if !found {
-		return Ref{}, &NoFiberMatchError{Query: query}
+		return Ref{}, hintElsewhere(storage, query, &NoFiberMatchError{Query: query})
 	}
 	return Ref{Storage: storage, ID: f.ID, UID: f.UID}, nil
 }
@@ -271,10 +271,46 @@ func ReadResolved(storage *Storage, scopeID, query string, read func(Ref) (*Felt
 	return ref, f, err
 }
 
-// resolveUIDRef searches the full enclosing namespace because intrinsic
-// identities are global to that store, including fibers outside a project view.
-// It refuses duplicate UIDs instead of choosing whichever path a walk sees first.
+// resolveUIDRef searches the full enclosing namespace, then the other named
+// stores: intrinsic identities are global to the machine's stores, including
+// fibers outside a project view. It refuses a UID two fibers of the namespace
+// share instead of choosing whichever path a walk sees first.
 func resolveUIDRef(storage *Storage, uid string) (Ref, error) {
+	ref, err := resolveNamespaceUIDRef(storage, uid)
+	if !errors.Is(err, errNoFiberUID) {
+		return ref, err
+	}
+	for _, peer := range storage.Peers() {
+		ref, peerErr := resolveNamespaceUIDRef(peer.Storage, uid)
+		if errors.Is(peerErr, errNoFiberUID) {
+			continue
+		}
+		if peerErr == nil {
+			ref.Store, ref.Elsewhere, ref.EnclosingRoot = peer.Name, true, ref.Storage.root
+		}
+		return ref, peerErr
+	}
+	return Ref{}, err
+}
+
+// FindUID names the fiber that carries uid in any store s reaches, for a
+// caller about to give the identity to another. Several carrying it is an
+// error, as it is to ResolveRef.
+func FindUID(storage *Storage, uid string) (address string, found bool, err error) {
+	ref, err := resolveUIDRef(storage, uid)
+	if errors.Is(err, errNoFiberUID) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if ref.Store != "" {
+		return StoreRef(ref.Store, ref.ID), true, nil
+	}
+	return ref.ID, true, nil
+}
+
+func resolveNamespaceUIDRef(storage *Storage, uid string) (Ref, error) {
 	search := storage
 	root, prefix, enclosing := storage.EnclosingStore()
 	if enclosing {

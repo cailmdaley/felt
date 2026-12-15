@@ -179,19 +179,164 @@ func (s *Storage) holdsFiber(id string) bool {
 	return err == nil && !info.IsDir() && s.pathInStore(file)
 }
 
-// linkResolver indexes every id in s, once.
+// linkResolver indexes every id in s, once until s is written.
 func (s *Storage) linkResolver() (*scopedIDResolver, error) {
-	s.linksOnce.Do(func() {
+	s.linksMu.Lock()
+	defer s.linksMu.Unlock()
+	if s.links == nil {
 		files, err := s.listFiberFiles()
 		if err != nil {
-			s.linksErr = err
-			return
+			return nil, err
 		}
 		ids := make([]string, len(files))
 		for i, file := range files {
 			ids[i] = file.id
 		}
 		s.links = newScopedIDResolverIn(ids, nil)
-	})
-	return s.links, s.linksErr
+	}
+	return s.links, nil
+}
+
+// storeAddr is where a fiber physically lives: a named store and its id there,
+// whatever mount or view reached it.
+type storeAddr struct {
+	Store string
+	ID    string
+}
+
+// from spells the address for a fiber in store: bare inside its own.
+func (a storeAddr) from(store string) string {
+	if a.Store == store {
+		return a.ID
+	}
+	return StoreRef(a.Store, a.ID)
+}
+
+// remap carries a across the move of the subtree at from to to.
+func (a storeAddr) remap(from, to storeAddr) (storeAddr, bool) {
+	if a.Store != from.Store {
+		return a, false
+	}
+	id, ok := remapIDPrefix(a.ID, from.ID, to.ID)
+	if !ok {
+		return a, false
+	}
+	return storeAddr{to.Store, id}, true
+}
+
+// storeHolding is the named store whose directory holds the resolved path
+// real, the innermost when one store's directory lies inside another's, and
+// real's slash-separated position in it.
+func (s *Storage) storeHolding(real string) (store RegisteredStore, rel string, ok bool) {
+	for _, r := range s.RegisteredStores() {
+		if !r.Mounted || len(r.root) <= len(store.root) {
+			continue
+		}
+		if inside, under := relativeInside(r.root, real); under {
+			store, rel, ok = r, inside, true
+		}
+	}
+	return store, rel, ok
+}
+
+// addressOf is the address of the fiber at id in s, or the one a fiber
+// created there would have.
+func (s *Storage) addressOf(id string) (storeAddr, bool) { return s.addressIn(s.root, id) }
+
+// addressIn is addressOf for an id of the store at root, under s's names.
+func (s *Storage) addressIn(root, id string) (storeAddr, bool) {
+	dir := filepath.Join(root, filepath.FromSlash(id))
+	rest := ""
+	for {
+		if real, err := filepath.EvalSymlinks(dir); err == nil {
+			dir = filepath.Join(real, rest)
+			break
+		}
+		if filepath.Dir(dir) == dir {
+			return storeAddr{}, false
+		}
+		dir, rest = filepath.Dir(dir), filepath.Join(filepath.Base(dir), rest)
+	}
+	store, rel, ok := s.storeHolding(dir)
+	return storeAddr{store.Name, rel}, ok
+}
+
+// addressOfFile is the address of the fiber whose document is at the resolved
+// path file.
+func (s *Storage) addressOfFile(file string) (storeAddr, bool) {
+	base := strings.TrimSuffix(filepath.Base(file), FileExt)
+	id := filepath.Dir(file)
+	if filepath.Base(id) != base {
+		id = filepath.Join(id, base)
+	}
+	store, rel, ok := s.storeHolding(id)
+	return storeAddr{store.Name, rel}, ok
+}
+
+// Peers opens the named stores this machine holds other than the one s itself
+// is, in configuration order.
+func (s *Storage) Peers() []Peer {
+	own := s.resolvedRoot()
+	var peers []Peer
+	for _, r := range s.RegisteredStores() {
+		if !r.Mounted || r.root == own {
+			continue
+		}
+		if st, err := s.NamedStore(r.Name); err == nil {
+			peers = append(peers, Peer{r.Name, st})
+		}
+	}
+	return peers
+}
+
+// Peer is an open store and the name this machine gives it.
+type Peer struct {
+	Name    string
+	Storage *Storage
+}
+
+// Mentioning lists p's fibers whose documents hold text. One that cannot be
+// read is left out: check reports it.
+func (p Peer) Mentioning(text string) ([]*Felt, error) {
+	files, err := p.Storage.listFiberFiles()
+	if err != nil {
+		return nil, fmt.Errorf("reading store %s: %w", p.Name, err)
+	}
+	felts, _ := readContaining(files, text)
+	return felts, nil
+}
+
+// Address is the store:path other stores know the fiber at id by; ok is false
+// when no named store holds it.
+func (s *Storage) Address(id string) (address string, ok bool) {
+	addr, ok := s.addressOf(id)
+	return StoreRef(addr.Store, addr.ID), ok
+}
+
+// hintElsewhere completes a miss with the address the query has in a named
+// store, when it spells one: pando/cmbx/x for pando:cmbx/x, or an id written
+// out from another store's root. It only stats those paths.
+func hintElsewhere(s *Storage, query string, err error) error {
+	miss, ok := err.(*NoFiberMatchError)
+	if !ok || miss.Hint != "" {
+		return err
+	}
+	query = cleanLookupID(query)
+	if query == "" || !validLookupID(query) {
+		return err
+	}
+	first, rest, _ := strings.Cut(query, "/")
+	for _, peer := range s.Peers() {
+		if peer.Name == first && rest != "" && peer.Storage.holdsFiber(rest) {
+			miss.Hint = StoreRef(peer.Name, rest)
+			return miss
+		}
+	}
+	for _, peer := range s.Peers() {
+		if peer.Storage.holdsFiber(query) {
+			miss.Hint = StoreRef(peer.Name, query)
+			return miss
+		}
+	}
+	return err
 }

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"strings"
 
 	"github.com/cailmdaley/felt/internal/felt"
 	"github.com/cailmdaley/felt/internal/sysenv"
@@ -23,21 +22,23 @@ func (a *app) findCmd() *cobra.Command {
 		Short: "Search the whole store, beyond this view",
 		Long: `find runs ls's matching over the whole store. When this .felt is mounted
 inside a larger store, local hits print first under their local ids, then the
-rest of the store under a separator, each by its full id there; those ids work
-as arguments to show, edit, nest, rm, and tree. In a top-level store find is a
-plain search.
+rest of the store under a separator, each by its full id there. Every other
+store named in git config (felt stores lists them) follows under its own
+separator, its hits spelled store:path. All these ids work as arguments to
+show, edit, nest, rm, and tree.
 
 A query, -t, or --has-field is required. Every status is searched and shown,
 closed included, since closed fibers hold what was found and decided; -s
 narrows to one. Matches under
-a matching ancestor fold into it (-v lists them flat), and --limit caps the
-enclosing store's block.
+a matching ancestor fold into it (-v lists them flat), and --limit caps each
+other store's block.
 
 Plain queries search bodies by default, placing name/slug hits before metadata
 hits and marking body-dependent hits; --no-body restores the metadata-only scope.
 
---json is one array with a "store" field on each fiber, every match and status
-included; --limit caps it only when given.
+--json is one array with a "store" field on each fiber, the .felt directory its
+id is relative to, and "store_name" when the store is named; every match and
+status is included; --limit caps it only when given.
 
 shuttle find runs this same search and adds session transcripts.`,
 		Example: `  felt find covariance
@@ -96,7 +97,7 @@ func AddFindFlags(command *cobra.Command, q *FindQuery) {
 	flags.BoolVarP(&q.Verbose, "verbose", "v", false, "List every match flat, without collapsing matches under a matching ancestor")
 	// Long-only on purpose: ls's -n is --recent, and one letter meaning two
 	// different things across two sibling search verbs is a trap.
-	flags.IntVar(&q.Limit, "limit", findOuterCap, "Cap on entries printed from the enclosing store (0 = no cap)")
+	flags.IntVar(&q.Limit, "limit", findOuterCap, "Cap on entries printed from each other store (0 = no cap)")
 }
 
 // Changed records which of q's flags the caller set explicitly.
@@ -105,22 +106,31 @@ func (q *FindQuery) Changed(command *cobra.Command) {
 	q.LimitExplicit = command.Flags().Changed("limit")
 }
 
-// FindResult is a completed fiber search: the local view's matches, then the
-// enclosing store's.
+// FindResult is a completed fiber search: the local view's matches, then each
+// other store's, the enclosing one first.
 type FindResult struct {
 	query         string
 	jsonMode      bool
 	limit         int
 	limitExplicit bool
 	local         findBlock
-	outer         findBlock
+	outer         []findBlock
 }
 
 type findBlock struct {
 	shown     []*felt.Felt
 	collapsed map[string]int
 	bodyOnly  map[string]bool
-	store     string
+	store     string // the .felt directory its ids are relative to
+	name      string // the store's configured name, for a block reached by it
+}
+
+// id spells a hit's id as an argument from where the search ran.
+func (b findBlock) id(f *felt.Felt) string {
+	if b.name != "" {
+		return felt.StoreRef(b.name, f.ID)
+	}
+	return f.ID
 }
 
 // Find runs q against the store that dir resolves to. jsonMode keeps every
@@ -143,99 +153,130 @@ func Find(env *sysenv.Env, dir string, q FindQuery, jsonMode bool) (*FindResult,
 		return nil, err
 	}
 	search.person = q.Person
-	bodiesLoaded := search.readsBodies()
-	felts, err := listForSearch(storage, nil, jsonMode, search)
-	if err != nil {
+	result := &FindResult{query: query, jsonMode: jsonMode, limit: q.Limit, limitExplicit: q.LimitExplicit}
+	// A fiber prints once, under the first store that reaches it.
+	seen := map[string]bool{}
+	run := func(st *felt.Storage, name string) (findBlock, error) {
+		return findIn(st, name, search, seen, jsonMode, q.Body)
+	}
+	if result.local, err = run(storage, ""); err != nil {
 		return nil, err
 	}
-	shown, collapsed, bodyOnly, _, err := search.run(storage, felts, false, bodiesLoaded)
-	if err != nil {
-		return nil, err
-	}
-	if jsonMode && q.Body && !bodiesLoaded {
-		if shown, err = hydrateBodies(storage, shown); err != nil {
+	if external := storage.ExternalRefs(); external != nil {
+		block, err := run(felt.NewStorage(external.ProjectDir()), "")
+		if err != nil {
 			return nil, err
 		}
+		result.outer = append(result.outer, block)
 	}
-	outerShown, outerCollapsed, outerBodyOnly, outerRoot, err := findOuterHits(storage, search, jsonMode, q.Body)
-	if err != nil {
-		return nil, err
-	}
-	result := &FindResult{
-		query:         query,
-		jsonMode:      jsonMode,
-		limit:         q.Limit,
-		limitExplicit: q.LimitExplicit,
-		local:         findBlock{shown, collapsed, bodyOnly, storage.Root()},
-		outer:         findBlock{outerShown, outerCollapsed, outerBodyOnly, outerRoot},
-	}
-	// Bodies participate in matching by default, but are an output opt-in.
-	if jsonMode && !q.Body {
-		for _, block := range []findBlock{result.local, result.outer} {
-			for _, f := range block.shown {
-				f.Body = ""
-			}
+	for _, peer := range storage.Peers() {
+		block, err := run(peer.Storage, peer.Name)
+		if err != nil {
+			return nil, err
 		}
+		result.outer = append(result.outer, block)
 	}
 	return result, nil
 }
 
-// Hits is the --json answer: local hits, then the enclosing store's, each
+// findIn runs the predicate over one store, passing over the documents in
+// seen and adding those it reads.
+func findIn(storage *felt.Storage, name string, search lsSearch, seen map[string]bool, jsonMode, includeBody bool) (findBlock, error) {
+	block := findBlock{store: storage.Root(), name: name}
+	bodiesLoaded := search.readsBodies()
+	felts, err := listForSearch(storage, nil, jsonMode, search)
+	if err != nil {
+		return block, err
+	}
+	fresh := felts[:0:0]
+	for _, f := range felts {
+		if !seen[f.Path] {
+			seen[f.Path] = true
+			fresh = append(fresh, f)
+		}
+	}
+	block.shown, block.collapsed, block.bodyOnly, _, err = search.run(storage, fresh, false, bodiesLoaded)
+	if err != nil {
+		return block, err
+	}
+	if jsonMode && includeBody && !bodiesLoaded {
+		if block.shown, err = hydrateBodies(storage, block.shown); err != nil {
+			return block, err
+		}
+	}
+	// Bodies participate in matching by default, but are an output opt-in.
+	if jsonMode && !includeBody {
+		for _, f := range block.shown {
+			f.Body = ""
+		}
+	}
+	return block, nil
+}
+
+// Hits is the --json answer: local hits, then each other store's, each
 // carrying the store that holds it.
 func (r *FindResult) Hits() []FindHit {
-	outer := limitOuter(r.outer.shown, r.limit, r.limitExplicit)
-	hits := make([]FindHit, 0, len(r.local.shown)+len(outer))
-	for _, f := range r.local.shown {
-		hits = append(hits, FindHit{Felt: f, Store: r.local.store})
-	}
-	for _, f := range outer {
-		hits = append(hits, FindHit{Felt: f, Store: r.outer.store})
+	hits := make([]FindHit, 0, len(r.local.shown))
+	for i, block := range append([]findBlock{r.local}, r.outer...) {
+		shown := block.shown
+		if i > 0 {
+			shown = limitOuter(shown, r.limit, r.limitExplicit)
+		}
+		for _, f := range shown {
+			hits = append(hits, FindHit{Felt: f, Store: block.store, StoreName: block.name})
+		}
 	}
 	return hits
 }
 
 // Write prints the human form.
 func (r *FindResult) Write(w io.Writer) {
-	shown, outerShown := r.local.shown, r.outer.shown
-	if len(shown) == 0 && len(outerShown) == 0 {
+	printed := len(r.local.shown) > 0
+	for _, f := range r.local.shown {
+		fmt.Fprint(w, formatFeltTwoLine(f, r.local.collapsed[f.ID], r.local.bodyOnly[f.ID]))
+	}
+	for _, block := range r.outer {
+		if len(block.shown) == 0 {
+			continue
+		}
+		if printed {
+			fmt.Fprintln(w)
+			fmt.Fprintf(w, "── elsewhere in %s ──\n", block.store)
+		} else {
+			// With no hits above it the block introduces nothing, so it names
+			// the store plainly rather than pointing "elsewhere" from nowhere.
+			fmt.Fprintf(w, "── in %s ──\n", block.store)
+		}
+		printed = true
+		shown := limitOuter(block.shown, r.limit, true)
+		for _, f := range shown {
+			spelled := *f
+			spelled.ID = block.id(f)
+			fmt.Fprint(w, formatFeltTwoLine(&spelled, block.collapsed[f.ID], block.bodyOnly[f.ID]))
+		}
+		if remainder := len(block.shown) - len(shown); remainder > 0 {
+			fmt.Fprintf(w, "… %d more — refine the query or pass --limit 0\n", remainder)
+		}
+	}
+	if !printed {
 		if r.query != "" {
 			fmt.Fprintf(w, "No fibers matching %q\n", r.query)
 		} else {
 			fmt.Fprintln(w, "No fibers found")
 		}
 	}
-	for _, f := range shown {
-		fmt.Fprint(w, formatFeltTwoLine(f, r.local.collapsed[f.ID], r.local.bodyOnly[f.ID]))
-	}
-	if len(outerShown) > 0 {
-		if len(shown) > 0 {
-			fmt.Fprintln(w)
-			fmt.Fprintf(w, "── elsewhere in %s ──\n", r.outer.store)
-		} else {
-			// With no local hits the block introduces nothing, so it names
-			// the store plainly rather than pointing "elsewhere" from nowhere.
-			fmt.Fprintf(w, "── in %s ──\n", r.outer.store)
-		}
-		printed := limitOuter(outerShown, r.limit, true)
-		for _, f := range printed {
-			fmt.Fprint(w, formatFeltTwoLine(f, r.outer.collapsed[f.ID], r.outer.bodyOnly[f.ID]))
-		}
-		if remainder := len(outerShown) - len(printed); remainder > 0 {
-			fmt.Fprintf(w, "… %d more — refine the query or pass --limit 0\n", remainder)
-		}
-	}
 }
 
 // FindHit is one fiber in --json, carrying the store that holds it alongside
-// the fiber's own fields. A merged array of these is the whole answer: local
-// hits under their local ids, outer hits under their full outer ids, and
-// `store` saying which coordinates each is in.
+// the fiber's own fields. A merged array of these is the whole answer: each
+// fiber under its id in its store, and `store` saying which that is.
 type FindHit struct {
 	*felt.Felt
-	Store string
+	Store     string
+	StoreName string
 }
 
-// MarshalJSON splices `store` into the fiber's own JSON. Felt marshals itself
+// MarshalJSON splices the store into the fiber's own JSON. Felt marshals itself
 // (field order, omitempty, the shuttle facet), so embedding alone would let
 // that method swallow the wrapper and drop the field entirely.
 func (h FindHit) MarshalJSON() ([]byte, error) {
@@ -252,6 +293,11 @@ func (h FindHit) MarshalJSON() ([]byte, error) {
 		return nil, err
 	}
 	fields["store"] = store
+	if h.StoreName != "" {
+		if fields["store_name"], err = json.Marshal(h.StoreName); err != nil {
+			return nil, err
+		}
+	}
 	return json.Marshal(fields)
 }
 
@@ -263,42 +309,4 @@ func limitOuter(outer []*felt.Felt, limit int, apply bool) []*felt.Felt {
 		return outer
 	}
 	return outer[:limit]
-}
-
-// findOuterHits runs the same predicate against the enclosing store, minus
-// this store's own subtree — those fibers are already in the local block, and
-// printing them twice under two different ids is worse than not printing them
-// at all. A top-level store has no enclosing one and returns nothing.
-func findOuterHits(storage *felt.Storage, search lsSearch, jsonMode, includeBody bool) ([]*felt.Felt, map[string]int, map[string]bool, string, error) {
-	external := storage.ExternalRefs()
-	if external == nil {
-		return nil, nil, nil, "", nil
-	}
-	outerStorage := felt.NewStorage(external.ProjectDir())
-	bodiesLoaded := search.readsBodies()
-	felts, err := listForSearch(outerStorage, nil, jsonMode, search)
-	if err != nil {
-		return nil, nil, nil, "", err
-	}
-
-	prefix := external.Prefix()
-	outside := make([]*felt.Felt, 0, len(felts))
-	for _, f := range felts {
-		if f.ID == prefix || strings.HasPrefix(f.ID, prefix+"/") {
-			continue
-		}
-		outside = append(outside, f)
-	}
-
-	shown, collapsed, bodyOnly, _, err := search.run(outerStorage, outside, false, bodiesLoaded)
-	if err != nil {
-		return nil, nil, nil, "", err
-	}
-	if jsonMode && includeBody && !bodiesLoaded {
-		shown, err = hydrateBodies(outerStorage, shown)
-		if err != nil {
-			return nil, nil, nil, "", err
-		}
-	}
-	return shown, collapsed, bodyOnly, external.Root(), nil
 }

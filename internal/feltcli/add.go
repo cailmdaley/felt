@@ -29,7 +29,8 @@ roles/), the fiber lands exactly there. Otherwise a leading segment that is an
 existing fiber's basename places <slug> under that fiber's parent: with
 project/launch in the store, launch/log becomes project/launch/log (reported
 on stderr). An ambiguous match aborts with the candidates; --top-level skips
-resolution and uses <slug> as spelled.
+resolution and uses <slug> as spelled. store:path creates the fiber in that
+named store (felt stores lists them).
 
 If the new name changes existing link resolution, a warning on stderr names
 the affected references and their original targets. Resolve it on the spot:
@@ -51,13 +52,22 @@ start with a dot, with or without --uid.`,
 			}
 
 			storage := felt.NewStorage(root)
+			// Pull [bracketed] tags out of the slug so `felt add "[tag]name"` works
+			extractedTags, cleanSlug := felt.ExtractTags(args[0])
+			slugArg := args[0]
+			printed := func(id string) string { return id }
+			if named, ok, err := storeArg(storage, cleanSlug); err != nil {
+				return err
+			} else if ok {
+				storage, cleanSlug, slugArg = named.Storage, named.ID, named.ID
+				if named.Elsewhere {
+					printed = func(id string) string { return felt.StoreRef(named.Store, id) }
+				}
+			}
 			if addNamespace {
 				storage = felt.NamespaceStorage(storage)
 			}
 			storage.MemoizeWalk()
-
-			// Pull [bracketed] tags out of the slug so `felt add "[tag]name"` works
-			extractedTags, cleanSlug := felt.ExtractTags(args[0])
 
 			f, err := felt.New(cleanSlug, args[1])
 			if err != nil {
@@ -76,21 +86,17 @@ start with a dot, with or without --uid.`,
 					return fmt.Errorf("--uid must be a ULID, got %q", addUID)
 				}
 				f.UID = strings.ToUpper(addUID)
-				// A UID is unique across the enclosing store, the scope felt find searches.
-				scope := storage
-				if external := storage.ExternalRefs(); external != nil {
-					scope = felt.NewStorage(external.ProjectDir())
-				}
-				existing, err := scope.ListMetadataByUID(f.UID)
+				// A UID is unique across every store felt find searches.
+				existing, found, err := felt.FindUID(storage, f.UID)
 				if err != nil {
 					return err
 				}
-				if len(existing) > 0 {
-					return fmt.Errorf("uid %s already belongs to %s", f.UID, existing[0].ID)
+				if found {
+					return fmt.Errorf("uid %s already belongs to %s", f.UID, existing)
 				}
 			}
-			if addNamespace && f.ID != args[0] {
-				return fmt.Errorf("--namespace requires a canonical path (got %q, canonical %q)", args[0], f.ID)
+			if addNamespace && f.ID != slugArg {
+				return fmt.Errorf("--namespace requires a canonical path (got %q, canonical %q)", slugArg, f.ID)
 			}
 			if !addTopLevel && !addNamespace {
 				felts, err := storage.ListMetadata()
@@ -161,7 +167,7 @@ start with a dot, with or without --uid.`,
 				fmt.Fprintf(a.env.Stderr, "Warning: could not inspect all existing references: %v\n", warningErr)
 			}
 			a.printReferenceChanges(changes)
-			fmt.Fprintln(a.env.Stdout, f.ID)
+			fmt.Fprintln(a.env.Stdout, printed(f.ID))
 			return nil
 		},
 	}
