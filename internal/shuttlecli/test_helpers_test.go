@@ -128,7 +128,16 @@ func linkShuttleCLI(t *testing.T, path string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Link(binary, path); err != nil {
+	if os.Link(binary, path) == nil {
+		return
+	}
+	// A hard link cannot cross filesystems, and $TMPDIR and /tmp may be on
+	// two: copy the binary there instead.
+	content, err := os.ReadFile(binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, content, 0o755); err != nil {
 		t.Fatal(err)
 	}
 }
