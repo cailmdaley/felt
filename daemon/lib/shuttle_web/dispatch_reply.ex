@@ -19,6 +19,13 @@ defmodule ShuttleWeb.DispatchReply do
          message_id: id
        }}
 
+  # The human's line went to another person's board; no worker was involved.
+  def render(fiber_id, {:posted, person}),
+    do: {200, %{dispatched: false, posted: true, fiber_id: fiber_id, to: person}}
+
+  def render(fiber_id, {:error, {:post_failed, message}}),
+    do: {502, %{dispatched: false, fiber_id: fiber_id, error: message}}
+
   def render(fiber_id, {:error, {:inbox_record, error}}),
     do:
       {422,

@@ -115,6 +115,7 @@ defmodule Shuttle.EventStream do
       copies_rotated: %{},
       copies_live: %{},
       copies_published: {nil, nil, %{}},
+      received_published: [],
       waiting: %{},
       seed_events: nil,
       binding: SessionBinding.new()
@@ -171,6 +172,21 @@ defmodule Shuttle.EventStream do
   @spec board_records(GenServer.server()) :: %{optional(String.t()) => map()}
   def board_records(server \\ __MODULE__),
     do: call(server, :board_records)
+
+  @doc """
+  The retained posts from other people of the shared stores
+  (`Shuttle.PersonPosts`). An ETS read like `session_activity/1`, so the board's
+  feed never waits on the stream; a stream that is not running has none.
+  """
+  @spec received_posts(atom()) :: [map()]
+  def received_posts(server \\ __MODULE__) when is_atom(server) do
+    case :ets.lookup(Shuttle.Env.server(server), :received_posts) do
+      [{_key, posts}] -> posts
+      [] -> []
+    end
+  rescue
+    ArgumentError -> []
+  end
 
   @doc """
   The published phase map (`Shuttle.WaitingTracker.phases/2`) over every
@@ -503,7 +519,19 @@ defmodule Shuttle.EventStream do
   # Publish reader-sized projections only when the underlying maps change.
   # Event histories stay in this process, rather than being copied out of ETS
   # on every poller and interrupt-watcher read.
-  defp publish(state), do: state |> publish_activity() |> publish_copies()
+  defp publish(state),
+    do: state |> publish_activity() |> publish_copies() |> publish_received_posts()
+
+  defp publish_received_posts(%State{table: table, received_published: before} = state) do
+    posts =
+      for records <- [state.board_rotated, state.board_live],
+          {_id, record} <- records,
+          Board.from_person?(record),
+          do: record
+
+    if posts != before, do: :ets.insert(table, {:received_posts, posts})
+    %{state | received_published: posts}
+  end
 
   defp publish_activity(
          %State{waiting: waiting, binding: binding, published: {waiting, binding}} = state

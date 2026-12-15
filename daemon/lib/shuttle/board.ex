@@ -19,11 +19,24 @@ defmodule Shuttle.Board do
   def prune(records, now),
     do: Map.reject(records, fn {_id, record} -> record["timestamp"] < now - @retention_ms end)
 
-  @doc "Records at or after a timestamp, oldest first."
+  @doc """
+  When a record reached its board: another person's post some time after they
+  wrote it, any other record as it was written.
+  """
+  def arrived(record), do: record["received_at"] || record["timestamp"]
+
+  @doc "Whether a record is a post from another person of a shared store (`Shuttle.PersonPosts`)."
+  def from_person?(%{"kind" => "post", "fiber" => uid, "by" => %{"person" => person}})
+      when is_binary(uid) and uid != "" and is_binary(person) and person != "",
+      do: true
+
+  def from_person?(_record), do: false
+
+  @doc "Records that arrived at or after a timestamp, oldest first."
   def since(records, since_ms) when is_map(records) do
     records
     |> Map.values()
-    |> Enum.filter(&(&1["timestamp"] >= since_ms))
+    |> Enum.filter(&(arrived(&1) >= since_ms))
     |> Enum.sort_by(&{&1["timestamp"], &1["id"]})
   end
 

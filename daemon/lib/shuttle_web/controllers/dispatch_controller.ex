@@ -79,6 +79,7 @@ defmodule ShuttleWeb.DispatchController do
     message = normalize_text(Map.get(params, "user_message"))
 
     with :ok <- if(is_nil(fiber_id), do: {:error, "fiber_id is required"}, else: :ok),
+         :ok <- text_only(fiber_id, params["images"]),
          {:ok, carried} <- CarriedDocument.adopt(params, fiber_id),
          {:ok, message} <- Shuttle.DispatchImages.attach(message, Map.get(params, "images")) do
       result =
@@ -134,6 +135,20 @@ defmodule ShuttleWeb.DispatchController do
         conn |> put_status(400) |> json(%{error: reason})
     end
   end
+
+  # Images land on this host for a worker to open, so a reply to another person cannot carry them.
+  defp text_only(fiber_id, [_ | _]) do
+    case Shuttle.PersonPosts.answerable(fiber_id) do
+      nil ->
+        :ok
+
+      post ->
+        person = Shuttle.PersonPosts.display(post["by"]["person"])
+        {:error, "a reply to #{person} carries text only: send it without the image"}
+    end
+  end
+
+  defp text_only(_fiber_id, _images), do: :ok
 
   defp with_carried(body, ""), do: body
   defp with_carried(body, carried), do: Map.put(body, :carried, String.trim_trailing(carried))

@@ -12,8 +12,10 @@ defmodule Shuttle.ApplicationBootTest do
       :start_tailnet_dial,
       :start_event_stream,
       :start_transcript_indexer,
-      :start_store_sync
+      :start_store_sync,
+      :start_person_posts
     ]
+
     Enum.each(flags, &Shuttle.Test.Env.put_app_env(&1, true))
     Shuttle.Test.Env.put_app_env(:start_voice_transcript_relay, true)
     children = Shuttle.Application.child_specs()
@@ -30,6 +32,7 @@ defmodule Shuttle.ApplicationBootTest do
     assert Shuttle.EventStream in locals
     assert Shuttle.TranscriptIndexer in locals
     assert Shuttle.StoreSync in locals
+    assert Shuttle.PersonPosts in locals
     assert Enum.any?(children, &(&1.id == Shuttle.Voice.TranscriptRelay))
     assert Shuttle.TailnetDial in remotes
     assert Enum.find_index(ids, &(&1 == Shuttle.TaskSupervisor)) < endpoint

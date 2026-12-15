@@ -8,8 +8,8 @@ defmodule ShuttleWeb.BoardController do
   import ShuttleWeb.RelayHelpers,
     only: [integer_param: 3, json_with_validator: 3, bad_param: 2, rotating_file_tokens: 1]
 
-  alias Shuttle.{Board, BoardFamily, CommitLedger, EventStream, Poller, RemoteTemporalRegistry}
-  alias Shuttle.{SessionLedger, ThreadMarks}
+  alias Shuttle.{Board, BoardFamily, CommitLedger, EventStream, PersonPosts, Poller}
+  alias Shuttle.{RemoteTemporalRegistry, SessionLedger, ThreadMarks}
   alias ShuttleWeb.TemporalComposite, as: Composite
 
   def family(conn, params) do
@@ -28,7 +28,8 @@ defmodule ShuttleWeb.BoardController do
           host = Poller.own_host_id()
           sessions = BoardFamily.session_index(entries, host)
 
-          case BoardFamily.prepare(entries, sessions, host, params) do
+          case BoardFamily.prepare(entries, sessions, host, params) ||
+                 person_family(sessions, host, params) do
             nil ->
               json(conn, %{
                 family: nil,
@@ -51,8 +52,7 @@ defmodule ShuttleWeb.BoardController do
               local = Board.all_since(reach)
 
               records =
-                Enum.filter(local, &(&1["timestamp"] >= since_ms)) ++
-                  Enum.filter(remote, &remote_in_window?(&1, since_ms, since_by))
+                Enum.filter(local ++ remote, &in_window?(&1, since_ms, since_by))
 
               json(
                 conn,
@@ -68,6 +68,18 @@ defmodule ShuttleWeb.BoardController do
         end
     end
   end
+
+  # A fiber this fleet does not know may be one another person posted from.
+  defp person_family(sessions, host, %{"fiber" => uid} = params) when uid not in [nil, ""],
+    do:
+      BoardFamily.prepare(
+        PersonPosts.rows(PersonPosts.received(), MapSet.new()),
+        sessions,
+        host,
+        params
+      )
+
+  defp person_family(_sessions, _host, _params), do: nil
 
   @doc """
   `GET /api/v1/board/marks` — every thread's launches and commits over the
@@ -140,11 +152,10 @@ defmodule ShuttleWeb.BoardController do
   defp since_by_param(%{"since_by" => _}), do: {:error, {:bad_param, "since_by"}}
   defp since_by_param(_), do: {:ok, :received_at}
 
-  defp remote_in_window?(record, since_ms, :timestamp),
+  defp in_window?(record, since_ms, :timestamp),
     do: is_integer(record["timestamp"]) and record["timestamp"] >= since_ms
 
-  defp remote_in_window?(record, since_ms, :received_at),
-    do: record["received_at"] >= since_ms
+  defp in_window?(record, since_ms, :received_at), do: Board.arrived(record) >= since_ms
 
   defp thread_inputs do
     Poller.thread_inputs()

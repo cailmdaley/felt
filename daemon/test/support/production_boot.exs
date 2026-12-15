@@ -168,6 +168,8 @@ try do
         Shuttle.LogRotator,
         Shuttle.RemoteControl,
         Shuttle.TranscriptIndexer,
+        Shuttle.StoreSync,
+        Shuttle.PersonPosts,
         Shuttle.TailnetPeers,
         Shuttle.TailnetDial,
         Shuttle.RemoteRegistry,

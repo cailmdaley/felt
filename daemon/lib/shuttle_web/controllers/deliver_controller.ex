@@ -375,6 +375,9 @@ defmodule ShuttleWeb.DeliverController do
          error: Delivery.fresh_refusal(reason, fiber_id)
        }}
 
+  defp reply({:human, {:posted, person}}, fiber_id),
+    do: {200, %{delivery: "post", fiber_id: fiber_id, delivered: true, to: person}}
+
   defp reply({:human, {:ok, _} = result}, fiber_id), do: reply({:input, result}, fiber_id)
 
   defp reply({:human, {:duplicate, _, _} = result}, fiber_id),

@@ -313,6 +313,25 @@ defmodule Shuttle.BoardFamilyTest do
       assert map_size(BoardFamily.waiting([post, clear.("c", "clear:other:5")])) == 1
     end
 
+    test "another person's post waits beside the fiber's own line, and a post to them is no line here" do
+      calum = %{"by" => %{"person" => "calum", "label" => "Calum’s agent"}}
+      received = line("2", 2, "post", "t", @cail, calum)
+      waits = &(BoardFamily.waiting(&1) |> Map.get("t", %{}) |> Map.get("id"))
+
+      assert waits.([received]) == "2"
+      # The worker's own question stands, whichever came first.
+      assert waits.([line("1", 1, "asked", "t", @cail), received]) == "1"
+      assert waits.([line("3", 3, "asked", "t", @cail), received]) == "3"
+      # A worker's line to someone else does not settle what the person said.
+      assert waits.([received, line("3", 3, "post", "t", @chair)]) == "2"
+      assert waits.([received, line("3", 3, "human", "t", nil)]) == nil
+      # A post to the person settles nothing that waits here.
+      assert waits.([
+               line("1", 1, "asked", "t", @cail),
+               line("2", 2, "post", "t", %{"person" => "calum"})
+             ]) == "1"
+    end
+
     test "a legacy line with no address waits on no one" do
       assert BoardFamily.waiting([
                %{"id" => "1", "timestamp" => 1, "kind" => "asked", "fiber" => "t"}

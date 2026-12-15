@@ -11,6 +11,8 @@ config :shuttle,
   start_transcript_indexer: false,
   # Store sync tests start Shuttle.StoreSync explicitly against temp git repos.
   start_store_sync: false,
+  # Pulling posts would reach the shared stores' real Git remotes.
+  start_person_posts: false,
   # Tests boot pollers constantly; quarantining every one would park the very
   # dispatches the suite asserts on. Quarantine tests pass `boot_quarantine:
   # true` to Poller.start_link explicitly.

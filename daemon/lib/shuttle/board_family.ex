@@ -160,6 +160,10 @@ defmodule Shuttle.BoardFamily do
   cleared question, a rest, a tempered run, or the human's clear of its line (a `dismissed`
   `clear:<uid>:<ms>` reaching the line's time, not voided by a newer
   `unclear:<uid>:<ms>`). Pass every record in the board's reach.
+
+  A post to another person (`to.person`) is on their board and no line here.
+  A post from one is that person's line: it supersedes nothing the fiber's own
+  worker said, and waits when no line of the worker's does.
   """
   def waiting(records) do
     records = Enum.filter(records, &(is_binary(&1["id"]) and is_integer(&1["timestamp"])))
@@ -167,9 +171,14 @@ defmodule Shuttle.BoardFamily do
 
     latest =
       records
-      |> Enum.filter(&(&1["kind"] in @lines and not stop?(&1) and nonempty(&1["fiber"])))
-      |> Enum.group_by(& &1["fiber"])
-      |> Map.new(fn {uid, lines} -> {uid, Enum.max_by(lines, order)} end)
+      |> Enum.filter(
+        &(&1["kind"] in @lines and not stop?(&1) and nonempty(&1["fiber"]) != nil and
+            nonempty(get_in(&1, ["to", "person"])) == nil)
+      )
+      |> Enum.group_by(&{&1["fiber"], nonempty(get_in(&1, ["by", "person"]))})
+      # Own lines (no person) sort last, so they win the map built below.
+      |> Enum.sort_by(fn {{uid, person}, _lines} -> {uid, person == nil, person} end)
+      |> Enum.map(fn {{uid, _person}, lines} -> {uid, Enum.max_by(lines, order)} end)
 
     handled =
       records
@@ -359,6 +368,8 @@ defmodule Shuttle.BoardFamily do
 
     subject_viewer = viewer_uid != nil and subject != nil and subject.fiber["uid"] == viewer_uid
     actor_viewer = viewer_uid != nil and by_entry != nil and by_entry.fiber["uid"] == viewer_uid
+    # Another person wrote it, so the fiber's own worker has not heard it.
+    received = nonempty(by["person"]) != nil
 
     recipient_viewer =
       viewer_uid != nil and to_entry != nil and to_entry.fiber["uid"] == viewer_uid
@@ -366,7 +377,7 @@ defmodule Shuttle.BoardFamily do
     silent_clear = record["kind"] == "cleared" and subject_viewer and not actor_viewer
 
     delivered =
-      not silent_clear and viewer_uid != nil and
+      not silent_clear and not received and viewer_uid != nil and
         (subject_viewer or actor_viewer or recipient_viewer or
            (record["kind"] in ~w(asked closed handed_off rested unblocked) and parent != nil and
               parent.fiber["uid"] == viewer_uid))

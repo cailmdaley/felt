@@ -36,10 +36,20 @@ defmodule Shuttle.Delivery do
   default) lets the worker's state choose; any other mode, or nil for the
   dispatcher's own choice, is used as given. `:force` and `:ad_hoc` default to
   true; `:existing_only` and `:project_dir` pass to `Poller.dispatch_fiber/2`.
+
+  The human's line on a fiber another person posted from goes back to them as
+  a post and launches nothing (`Shuttle.PersonPosts`): `{:posted, person}`.
   """
   def human(fiber_id, text, opts \\ []) do
     from = opts[:from] || "human"
+    received = if from == "human" and text, do: Shuttle.PersonPosts.answerable(fiber_id)
 
+    if received,
+      do: Shuttle.PersonPosts.reply(received, text),
+      else: to_worker(fiber_id, text, from, opts)
+  end
+
+  defp to_worker(fiber_id, text, from, opts) do
     sender =
       if from == "human",
         do: [],
