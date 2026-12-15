@@ -461,4 +461,34 @@ defmodule Shuttle.Terminal.RexPagesTest do
     assert logged =~ "url=http://localhost:4000/desk"
     assert logged =~ "trigger=tap"
   end
+
+  test "upgrade_stale_holders replaces existing page blocks once when page-holder.sh changes and is a no-op after",
+       ctx do
+    pages_on(ctx)
+    assert :ok = launch(@a, @root <> "/a")
+    a = bound(@a)
+    sid = a["session_id"]
+    old_page = a["page_block_id"]
+
+    # Simulate an existing host whose page-holder.sh predates page-holder.ver.
+    ver_path = Path.join([ctx.tmp_dir, "rex", "page-holder.ver"])
+    File.rm(ver_path)
+
+    assert :ok = RexPages.upgrade_stale_holders(FakeRex)
+    assert File.read!(ver_path) == RexPages.holder_version()
+    refute Enum.any?(blocks(sid), &(&1["block_id"] == old_page))
+    refute Map.has_key?(bound(@a), "page_block_id")
+    refute bound(@a)["page_closed"]
+
+    # Reconcile immediately recreates the page with the new script.
+    assert :ok = RexPages.reconcile(FakeRex)
+    new_page = bound(@a)["page_block_id"]
+    assert is_binary(new_page)
+    refute new_page == old_page
+
+    # Subsequent calls are a complete no-op with zero Rex calls.
+    before = length(FakeRex.calls())
+    assert :ok = RexPages.upgrade_stale_holders(FakeRex)
+    assert length(FakeRex.calls()) == before
+  end
 end

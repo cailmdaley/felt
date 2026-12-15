@@ -2420,6 +2420,7 @@ defmodule Shuttle.Terminal.RexLayout do
 
         with {:ok, %{"host_id" => server} = identity} <- Rex.whoami(runner),
              :ok <- Backend.reconcile(runner, identity),
+             :ok <- Pages.upgrade_stale_holders(runner),
              {:ok, doc} <- Bindings.read(),
              {:ok, raw_sessions} <- Rex.sessions(runner) do
           chosen_roots =

@@ -114,6 +114,76 @@ defmodule Shuttle.Terminal.RexPages do
     """
   end
 
+  @doc "Short content hash of the current `page-holder.sh` script."
+  def holder_version(local_base \\ local_base()) do
+    :crypto.hash(:sha256, holder_script(local_base))
+    |> Base.encode16(case: :lower)
+    |> binary_part(0, 12)
+  end
+
+  @doc """
+  When `page-holder.sh` on disk predates this daemon's script (recorded by
+  `page-holder.ver`), write the new script, close existing non-closed page
+  holder blocks, and clear their `page_block_id`s so `RexLayout.reconcile/2`
+  immediately recreates them running the new script. Fast no-op once upgraded.
+  """
+  def upgrade_stale_holders(runner) do
+    dir = Path.join(Shuttle.data_dir(), "rex")
+    holder_path = Path.join(dir, "page-holder.sh")
+    ver_path = Path.join(dir, "page-holder.ver")
+    version = holder_version()
+
+    cond do
+      Shuttle.FS.read(ver_path) == {:ok, version} ->
+        :ok
+
+      not Shuttle.FS.regular?(holder_path) ->
+        with {:ok, _} <- holder(),
+             :ok <- Shuttle.FS.write_atomic(ver_path, version),
+             do: :ok
+
+      true ->
+        with {:ok, _} <- holder(),
+             {:ok, doc} <- Bindings.read() do
+          targets = stale_page_targets(doc)
+
+          {closed, failed?} =
+            Enum.reduce(targets, {MapSet.new(), false}, fn {sid, bid}, {acc, err?} ->
+              case close(runner, sid, bid) do
+                :ok -> {MapSet.put(acc, bid), err?}
+                {:error, _} -> {acc, true}
+              end
+            end)
+
+          with :ok <- Bindings.clear_page_blocks(closed) do
+            if failed? do
+              :ok
+            else
+              Shuttle.FS.write_atomic(ver_path, version)
+            end
+          end
+        end
+    end
+  end
+
+  defp stale_page_targets(doc) do
+    section_targets =
+      for section <- ["bindings", "places", "views"],
+          map = doc[section],
+          is_map(map),
+          {_, %{"session_id" => sid, "page_block_id" => bid} = entry} <- map,
+          is_binary(sid) and is_binary(bid) and entry["page_closed"] != true,
+          do: {sid, bid}
+
+    surface_targets =
+      for kind <- surface_kinds(),
+          %{"session_id" => sid, "page_block_id" => bid} <- [doc[Atom.to_string(kind)]],
+          is_binary(sid) and is_binary(bid),
+          do: {sid, bid}
+
+    Enum.uniq(section_targets ++ surface_targets)
+  end
+
   def label, do: @label
   def launch_timeout_ms, do: @launch_timeout_ms
   def split_timeout_ms, do: @split_timeout_ms
@@ -189,14 +259,22 @@ defmodule Shuttle.Terminal.RexPages do
   defp holder do
     dir = Path.join(Shuttle.data_dir(), "rex")
     path = Path.join(dir, "page-holder.sh")
+    ver_path = Path.join(dir, "page-holder.ver")
     script = holder_script()
 
     if Shuttle.FS.read(path) == {:ok, script} do
       {:ok, path}
     else
+      fresh? = not Shuttle.FS.regular?(path)
+
       with :ok <- Shuttle.FS.mkdir_p(dir),
            :ok <- Shuttle.FS.chmod(dir, 0o700),
            :ok <- Shuttle.FS.write_atomic(path, script),
+           :ok <-
+             if(fresh?,
+               do: Shuttle.FS.write_atomic(ver_path, holder_version()),
+               else: :ok
+             ),
            do: {:ok, path}
     end
   end

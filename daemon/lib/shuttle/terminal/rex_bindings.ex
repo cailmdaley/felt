@@ -68,6 +68,46 @@ defmodule Shuttle.Terminal.RexBindings do
   def put_fiber(_, _, _), do: :ok
 
   @doc """
+  Remove `"page_block_id"` (without setting `"page_closed"`) from every entry in
+  `bindings`, `places`, `views`, and global surfaces whose `"page_block_id"` is
+  in `block_ids`. Used when upgrading stale `page-holder.sh` panes so the next
+  reconcile recreates them with the new script.
+  """
+  def clear_page_blocks(%MapSet{} = block_ids) do
+    if MapSet.size(block_ids) == 0 do
+      :ok
+    else
+      drop_id = fn
+        %{"page_block_id" => id} = entry when is_binary(id) ->
+          if MapSet.member?(block_ids, id), do: Map.delete(entry, "page_block_id"), else: entry
+
+        entry ->
+          entry
+      end
+
+      update(fn doc ->
+        doc =
+          Enum.reduce(["bindings", "places", "views"], doc, fn section, acc ->
+            case acc[section] do
+              map when is_map(map) ->
+                Map.put(acc, section, Map.new(map, fn {k, v} -> {k, drop_id.(v)} end))
+
+              _ ->
+                acc
+            end
+          end)
+
+        Enum.reduce(surface_keys(), doc, fn key, acc ->
+          case acc[key] do
+            entry when is_map(entry) -> Map.put(acc, key, drop_id.(entry))
+            _ -> acc
+          end
+        end)
+      end)
+    end
+  end
+
+  @doc """
   Set a binding's page fields when it still equals `observed`: `page_block_id`
   is the page block beside the worker, `page_closed` records that the human
   closed it, and `page_uid` is the fiber uid its page shows when the worker's
