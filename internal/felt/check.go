@@ -28,6 +28,9 @@ type CheckIssue struct {
 
 func (i CheckIssue) String() string {
 	location := i.FiberID
+	if location == "" {
+		return fmt.Sprintf("%s: %s", strings.ToUpper(i.Level), i.Message)
+	}
 	if i.Path != "" {
 		location += " " + i.Path
 	}
@@ -53,7 +56,7 @@ func (i CheckIssue) FixedByMigrate() bool {
 // rescued into a same-named fiber elsewhere.
 func Check(felts []*Felt, external *ExternalRefs, strays ...StrayFiber) []CheckIssue {
 	issues := checkNativeMetadata(felts)
-	issues = append(issues, checkRelationshipIntegrity(felts, external, strays, nil, "", nil)...)
+	issues = append(issues, checkRelationshipIntegrity(felts, external, strays, nil, "", nil, nil)...)
 
 	sortIssues(issues)
 	return issues
@@ -194,7 +197,7 @@ func (s *Storage) Check(felts []*Felt, strays ...StrayFiber) ([]CheckIssue, erro
 	if err != nil {
 		issues = append(issues, CheckIssue{Level: CheckLevelError, FiberID: rootID, Path: "frontmatter.neighbors", Message: err.Error()})
 	}
-	issues = append(issues, checkRelationshipIntegrity(felts, s.ExternalRefs(), strays, absent, rootID, s.isCompanionLink)...)
+	issues = append(issues, checkRelationshipIntegrity(felts, s.ExternalRefs(), strays, absent, rootID, s.isCompanionLink, s.resolveStoreLink)...)
 	sortIssues(issues)
 	return issues, nil
 }
@@ -229,7 +232,7 @@ func (s *Storage) isCompanionLink(source *Felt, site bodyRefSite) bool {
 	return isNonFiberDiskPath(target)
 }
 
-func checkRelationshipIntegrity(felts []*Felt, external *ExternalRefs, strays []StrayFiber, absent map[string]int, neighborRoot string, skip func(*Felt, bodyRefSite) bool) []CheckIssue {
+func checkRelationshipIntegrity(felts []*Felt, external *ExternalRefs, strays []StrayFiber, absent map[string]int, neighborRoot string, skip func(*Felt, bodyRefSite) bool, resolveStoreLink func(store, id string) (string, resolution, error)) []CheckIssue {
 	ids := make([]string, 0, len(felts))
 	byID := make(map[string]*Felt, len(felts))
 	for _, f := range felts {
@@ -250,7 +253,14 @@ func checkRelationshipIntegrity(felts []*Felt, external *ExternalRefs, strays []
 			return rel, ok
 		}
 	}
+	unmounted := map[string]int{}
 	_ = iterRefsResolvedSkipping(felts, resolver, skip, func(r resolvedRef) error {
+		if store, id, ok := SplitStoreRef(r.RawTarget); ok {
+			if issue := checkStoreLink(r, store, id, resolveStoreLink, unmounted); issue != nil {
+				issues = append(issues, *issue)
+			}
+			return nil
+		}
 		// A reference that resolves to a fiber in the enclosing store is not
 		// broken — this store simply cannot see it. Silence, not an issue,
 		// EXCEPT where an INFERRED external hit shadowed a local basename
@@ -337,12 +347,41 @@ func checkRelationshipIntegrity(felts []*Felt, external *ExternalRefs, strays []
 		}
 		return nil
 	})
+	for store, count := range unmounted {
+		issues = append(issues, CheckIssue{Level: CheckLevelInfo, FiberID: neighborRoot, Message: fmt.Sprintf("%s: not mounted, %d %s", store, count, Pluralize(count, "link", "links"))})
+	}
 	for neighbor, count := range absent {
 		if count > 0 {
 			issues = append(issues, CheckIssue{Level: CheckLevelInfo, FiberID: neighborRoot, Message: fmt.Sprintf("%s: not mounted, %d %s", neighbor, count, Pluralize(count, "link", "links"))})
 		}
 	}
 	return issues
+}
+
+// checkStoreLink judges a store:path link in the store it names. One into a
+// store this machine does not hold is counted, not judged.
+func checkStoreLink(r resolvedRef, store, id string, resolve func(store, id string) (string, resolution, error), unmounted map[string]int) *CheckIssue {
+	if resolve == nil {
+		unmounted[store]++
+		return nil
+	}
+	where, kind := "body", "body"
+	if r.Kind == refKindDataFlow {
+		where, kind = r.InputPath, "data-flow"
+	}
+	found, via, err := resolve(store, id)
+	var absent *UnmountedStoreError
+	switch {
+	case errors.As(err, &absent):
+		unmounted[store]++
+		return nil
+	case err != nil:
+		return &CheckIssue{Level: CheckLevelError, FiberID: r.Source.ID, Path: where, Message: fmt.Sprintf("broken %s reference %q", kind, r.Label)}
+	case via != resolvedExact:
+		return &CheckIssue{Level: CheckLevelWarning, FiberID: r.Source.ID, Path: where,
+			Message: fmt.Sprintf("stale path in reference %q: no fiber lives there; it resolves to %s only by its final segment", r.Label, StoreRef(store, found))}
+	}
+	return nil
 }
 
 func hasFrontmatterElement(f *Felt, id string) bool {

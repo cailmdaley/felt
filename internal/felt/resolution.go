@@ -96,12 +96,15 @@ func relativeInside(root, dir string) (string, bool) {
 	return rel, rel != "." && rel != ".." && !strings.HasPrefix(rel, "../")
 }
 
-// Ref identifies a fiber and the store that contains it.
+// Ref identifies a fiber and the store that contains it. Elsewhere is set, with
+// that store's root, when it is another than the one asked.
 type Ref struct {
 	Storage       *Storage
 	ID            string
 	Elsewhere     bool
 	EnclosingRoot string
+	// Store is the name the query gave the store, when it was a store:path.
+	Store string
 	// UID is the intrinsic UID the query resolved through, if it did.
 	UID string
 }
@@ -121,23 +124,32 @@ var errNoFiberUID = errors.New("no fiber matches intrinsic UID")
 // project view cannot see the target. It prefers a matching intrinsic UID and
 // returns the store that actually contains the fiber.
 func ResolveRef(storage *Storage, scopeID, query string) (Ref, error) {
-	return resolveRefWith(storage, scopeID, query, storage.FindMetadataInScope)
+	return resolveRefWith(storage, scopeID, query, (*Storage).FindMetadataInScope)
 }
 
 // ResolveExactRef resolves a fiber query for an operation that must not act on
 // an inferred guess.
 func ResolveExactRef(storage *Storage, scopeID, query string) (Ref, error) {
-	return resolveRefWith(storage, scopeID, query, storage.FindMetadataWithoutGuessing)
+	return resolveRefWith(storage, scopeID, query, (*Storage).FindMetadataWithoutGuessing)
 }
 
-func resolveRefWith(storage *Storage, scopeID, query string, find func(scopeID, query string) (*Felt, error)) (Ref, error) {
+func resolveRefWith(storage *Storage, scopeID, query string, find func(st *Storage, scopeID, query string) (*Felt, error)) (Ref, error) {
+	if store, id, ok := SplitStoreRef(query); ok {
+		return resolveStoreRef(storage, store, id, func(st *Storage) (Ref, error) {
+			f, err := find(st, "", id)
+			if err != nil {
+				return Ref{}, err
+			}
+			return Ref{Storage: st, ID: f.ID}, nil
+		})
+	}
 	if LooksLikeUID(query) {
 		ref, err := resolveUIDRef(storage, query)
 		if err == nil || !errors.Is(err, errNoFiberUID) {
 			return ref, err
 		}
 	}
-	f, err := find(scopeID, query)
+	f, err := find(storage, scopeID, query)
 	if err == nil {
 		return Ref{Storage: storage, ID: f.ID}, nil
 	}
@@ -153,6 +165,25 @@ func resolveRefWith(storage *Storage, scopeID, query string, find func(scopeID, 
 	return Ref{Storage: outer, ID: outerFelt.ID, Elsewhere: true, EnclosingRoot: external.Root}, nil
 }
 
+// resolveStoreRef answers a store:path query in the store it names, where
+// resolve has the freedom it would have asked there directly.
+func resolveStoreRef(storage *Storage, store, id string, resolve func(*Storage) (Ref, error)) (Ref, error) {
+	st, err := storage.NamedStore(store)
+	if err != nil {
+		err.(*UnmountedStoreError).Query = StoreRef(store, id)
+		return Ref{}, err
+	}
+	ref, err := resolve(st)
+	if err != nil {
+		return Ref{}, err
+	}
+	ref.Store = store
+	if !ref.Elsewhere && st != storage && st.root != storage.root {
+		ref.Elsewhere, ref.EnclosingRoot = true, st.root
+	}
+	return ref, nil
+}
+
 // NamespaceStorage is the enclosing store when storage is a project view.
 // Paths exchanged outside a view are relative to this namespace.
 func NamespaceStorage(storage *Storage) *Storage {
@@ -165,6 +196,11 @@ func NamespaceStorage(storage *Storage) *Storage {
 // ResolveAddressRef resolves an intrinsic UID or an exact namespace-relative
 // path. It never completes a prefix, suffix, or basename.
 func ResolveAddressRef(storage *Storage, query string) (Ref, error) {
+	if store, id, ok := SplitStoreRef(query); ok {
+		return resolveStoreRef(storage, store, id, func(st *Storage) (Ref, error) {
+			return ResolveAddressRef(st, id)
+		})
+	}
 	storage = NamespaceStorage(storage)
 	if LooksLikeUID(query) {
 		ref, err := resolveUIDRef(storage, query)

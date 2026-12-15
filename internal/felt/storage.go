@@ -97,6 +97,16 @@ type Storage struct {
 	external          *ExternalRefs
 	enclosingWarnings []string
 
+	// stores are the machine's named stores, named those opened so far, and
+	// links the id index a store:path link into this store is settled against.
+	storesOnce sync.Once
+	stores     []RegisteredStore
+	namedMu    sync.Mutex
+	named      map[string]*Storage
+	linksOnce  sync.Once
+	links      *scopedIDResolver
+	linksErr   error
+
 	// skipped is what the most recent listing found on disk and could not
 	// read (see Unreadable).
 	skippedMu sync.Mutex
@@ -2915,6 +2925,11 @@ func (r *scopedIDResolver) ResolvePath(scopeID, query string) (string, bool) {
 // error is a hard stop (a stray file, an ambiguity, an id that lives in the
 // enclosing store), not an invitation to try the fallbacks in resolve.
 func (r *scopedIDResolver) resolveByPath(scopeID, query string) (string, resolution, bool, error) {
+	// store:path names a fiber by its store; no rule over this store's ids may
+	// answer it (see Storage.resolveStoreLink).
+	if _, _, ok := SplitStoreRef(query); ok {
+		return "", resolvedExact, false, &NoFiberMatchError{Query: query}
+	}
 	if err := absentNeighborError(query, r.absent); err != nil {
 		return "", resolvedExact, false, err
 	}
