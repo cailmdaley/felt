@@ -333,5 +333,14 @@ describe('browser discovery', () => {
     expect(await findBrowser({ ...isolated, platform: 'linux', env: { PATH: '' }, home }))
       .toBe(join(home, '.cache', 'puppeteer', 'chrome', 'linux-154.0.1', 'chrome-linux64', 'chrome'))
   })
+
+  it('finds a newer Playwright Chromium under XDG_CACHE_HOME when the pinned revision is absent', async () => {
+    const xdgCache = temporary(), home = temporary()
+    const newer = join(xdgCache, 'ms-playwright', 'chromium-1259', 'chrome-linux64', 'chrome')
+    install(newer)
+    install(join(xdgCache, 'ms-playwright', 'chromium_headless_shell-1259', 'chrome-headless-shell-linux64', 'chrome-headless-shell'))
+    expect(await findBrowser({ ...isolated, platform: 'linux', env: { XDG_CACHE_HOME: xdgCache, PATH: '' }, home }))
+      .toBe(newer)
+  })
 })
 

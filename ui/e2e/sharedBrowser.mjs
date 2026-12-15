@@ -6,7 +6,7 @@
 // browser id /json/version reports appears in the DevTools line our launch wrote to its log.
 // Mutating commands hold an flock (through perl, which Node lacks), released by the OS when its holder dies.
 import { spawn as spawnProcess, execFileSync } from 'node:child_process'
-import { constants } from 'node:fs'
+import { constants, readFileSync } from 'node:fs'
 import { access, mkdir, open, readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { delimiter, join, resolve } from 'node:path'
@@ -35,6 +35,18 @@ export const system = {
 
 export const timing = { readyMs: 30_000, pollMs: 150, probeMs: 750, graceMs: 5_000, killMs: 2_000, lockMs: 45_000, watchMs: 300_000 }
 
+function needsNoSandbox() {
+  if (typeof process.getuid === 'function' && process.getuid() === 0) return true
+  if (process.platform !== 'linux') return false
+  try {
+    if (readFileSync('/proc/sys/kernel/apparmor_restrict_unprivileged_userns', 'utf8').trim() === '1') return true
+  } catch {}
+  try {
+    if (readFileSync('/proc/sys/kernel/unprivileged_userns_clone', 'utf8').trim() === '0') return true
+  } catch {}
+  return false
+}
+
 export function sharedBrowser({
   env = process.env,
   port = Number(env.SHARED_BROWSER_PORT || 9333),
@@ -55,7 +67,7 @@ export function sharedBrowser({
     '--mute-audio', '--use-mock-keychain', '--password-store=basic',
     '--no-first-run', '--no-default-browser-check', '--no-startup-window',
     '--disable-background-networking', '--disable-sync', '--disable-component-update',
-    ...(typeof process.getuid === 'function' && process.getuid() === 0 ? ['--no-sandbox'] : []),
+    ...(needsNoSandbox() ? ['--no-sandbox'] : []),
   ]
 
   const owned = list => list.filter(item => hasArg(item.command, profileArg))
@@ -232,6 +244,15 @@ async function puppeteerBrowser(root, platform) {
 
 // Playwright installs <root>/chromium-<revision>/<bundle> for the revision its package pins;
 // headless-shell-only installs are not used.
+async function playwrightBrowser(root, platform) {
+  const entries = (await readdir(root).catch(() => [])).filter(name => /^chromium-\d+$/.test(name))
+  entries.sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
+  for (const entry of entries) {
+    for (const candidate of bundles(join(root, entry), platform)) if (await executable(candidate)) return candidate
+  }
+  return null
+}
+
 async function playwrightRevisionPath() {
   try {
     const { chromium } = await import('playwright-core')
@@ -242,7 +263,7 @@ async function playwrightRevisionPath() {
 }
 
 export async function findBrowser({ env = process.env, home = env.HOME || homedir(), platform = process.platform, playwrightPath = playwrightRevisionPath } = {}) {
-  for (const root of new Set([env.PUPPETEER_CACHE_DIR, join(home, '.cache', 'puppeteer'), join(home, 'Library', 'Caches', 'puppeteer')].filter(Boolean))) {
+  for (const root of new Set([env.PUPPETEER_CACHE_DIR, env.XDG_CACHE_HOME && join(env.XDG_CACHE_HOME, 'puppeteer'), join(home, '.cache', 'puppeteer'), join(home, 'Library', 'Caches', 'puppeteer')].filter(Boolean))) {
     const candidate = await puppeteerBrowser(root, platform)
     if (candidate) return candidate
   }
@@ -255,13 +276,17 @@ export async function findBrowser({ env = process.env, home = env.HOME || homedi
   ] : platform === 'linux' ? onPath(['google-chrome-for-testing', 'chrome-for-testing']) : []
   for (const candidate of cft) if (await executable(candidate)) return candidate
 
+  const playwrightRoots = env.PLAYWRIGHT_BROWSERS_PATH === '0'
+    ? [resolve(import.meta.dirname, '..', 'node_modules', 'playwright-core', '.local-browsers')]
+    : env.PLAYWRIGHT_BROWSERS_PATH ? [env.PLAYWRIGHT_BROWSERS_PATH]
+    : [...new Set([env.XDG_CACHE_HOME && join(env.XDG_CACHE_HOME, 'ms-playwright'), join(home, '.cache', 'ms-playwright'), join(home, 'Library', 'Caches', 'ms-playwright')].filter(Boolean))]
   const revision = await playwrightPath()
   if (revision) {
-    const roots = env.PLAYWRIGHT_BROWSERS_PATH === '0'
-      ? [resolve(import.meta.dirname, '..', 'node_modules', 'playwright-core', '.local-browsers')]
-      : env.PLAYWRIGHT_BROWSERS_PATH ? [env.PLAYWRIGHT_BROWSERS_PATH]
-      : [join(home, '.cache', 'ms-playwright'), join(home, 'Library', 'Caches', 'ms-playwright')]
-    for (const root of roots) if (await executable(join(root, revision))) return join(root, revision)
+    for (const root of playwrightRoots) if (await executable(join(root, revision))) return join(root, revision)
+  }
+  for (const root of playwrightRoots) {
+    const candidate = await playwrightBrowser(root, platform)
+    if (candidate) return candidate
   }
 
   if (env.CHROME_PATH) {
