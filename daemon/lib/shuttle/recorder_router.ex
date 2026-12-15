@@ -7,7 +7,8 @@ defmodule Shuttle.RecorderRouter do
   """
   alias Shuttle.{OriginRouter, Poller, RegistryCommon, Remote}
 
-  @probe_ms 800
+  @probe_ms 3_000
+  @read_timeout_ms 5_000
   @max_probes 16
 
   def select(params, opts \\ []) do
@@ -68,11 +69,23 @@ defmodule Shuttle.RecorderRouter do
   end
 
   # Bands poll every 150 ms to 5 s and a probe waits on the slowest remote,
-  # so the choice holds for a while.
+  # so a found recorder holds for 30 s while a miss retries sooner.
   @listener_ms 30_000
+  @listener_miss_ms 5_000
 
-  defp listener(opts),
-    do: Shuttle.RuntimeCache.fetch({__MODULE__, :listener}, @listener_ms, fn -> desktop(opts) end)
+  defp listener(opts) do
+    key = {__MODULE__, :listener}
+
+    case Shuttle.RuntimeCache.peek(key) do
+      {:ok, value} ->
+        value
+
+      :miss ->
+        value = desktop(opts)
+        ttl = if match?({:ok, {:remote, _}}, value), do: @listener_ms, else: @listener_miss_ms
+        Shuttle.RuntimeCache.put(key, value, ttl)
+    end
+  end
 
   defp addressed(host, opts) do
     case OriginRouter.route_host(host, opts) do
@@ -157,7 +170,7 @@ defmodule Shuttle.RecorderRouter do
     url = Remote.url_for(remote, path)
     url = if map_size(query) == 0, do: url, else: url <> "?" <> URI.encode_query(query)
 
-    case OriginRouter.forward_client().get_file(url, 2_000) do
+    case OriginRouter.forward_client().get_file(url, @read_timeout_ms) do
       {:ok, status, _type, body} ->
         {status, stamp(decode(body), remote.name)}
 

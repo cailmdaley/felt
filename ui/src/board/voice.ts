@@ -100,7 +100,7 @@ export class Voice {
   constructor(base: string) { this.base = base }
   subscribe(fn: () => void): () => void { this.listeners.add(fn); return () => this.listeners.delete(fn) }
   private notify(): void {
-    this.recorder = this.status?.recorder ?? this.recorder
+    if (this.status) this.recorder = this.status.available ? (this.status.recorder ?? this.recorder) : undefined
     if (this.status && this.eventsRecorder !== this.status.recorder) {
       this.closeEvents()
       this.openEvents()

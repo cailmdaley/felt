@@ -193,7 +193,9 @@ defmodule Shuttle.RecorderRouterTest do
   test "a host that cannot hear and finds no desktop recorder answers for itself" do
     RecorderClient.set(%{})
     assert {:ok, :local} = RecorderRouter.select_start(%{}, hears: false)
-    assert Enum.count(RecorderClient.calls()) == 3
+    calls = RecorderClient.calls()
+    assert Enum.count(calls) == 3
+    assert Enum.all?(calls, fn {:get, _, _, timeout} -> timeout >= 2_500 end)
   end
 
   test "speaker selection uses addressed capability probes without starting audio" do
