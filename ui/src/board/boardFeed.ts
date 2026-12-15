@@ -11,8 +11,9 @@ export interface BoardRecord {
   /** A remote record's first arrival at this daemon. */
   received_at?: number
   fiber?: string
-  by?: { fiber?: string; session?: string; label?: string }
-  to?: { fiber?: string; session?: string; label?: string }
+  /** `person` names someone of another fleet: who wrote a post received here, or whom one went to. */
+  by?: { fiber?: string; session?: string; label?: string; person?: string }
+  to?: { fiber?: string; session?: string; label?: string; person?: string }
   text?: string
   verdict?: string
   /** Who the daemon says wrote it: a member's path, a label, or a session. */

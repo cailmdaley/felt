@@ -9,9 +9,9 @@ import type { Verdict } from './Verdicts.js'
 export function onDesk(card: KanbanCard): boolean {
   return isAgentCard(card) || card.isCycle
 }
-/** A constitution its column speaks for: Shuttle-managed, and not a cycle, which marks time. */
+/** A constitution its column speaks for: Shuttle-managed here, not another person's, and not a cycle, which marks time. */
 function constitution(card: KanbanCard): boolean {
-  return isAgentCard(card) && !card.isCycle
+  return isAgentCard(card) && !card.isCycle && !card.from
 }
 /** A standing constitution: it runs on its cron, and its lifecycle is its schedule's. */
 export function standing(card: KanbanCard): boolean {
@@ -42,7 +42,7 @@ export function schedulePaused(card: KanbanCard): boolean {
  *  schedule of its own gives Rest something to do there. */
 export function restReachable(card: KanbanCard): boolean {
   if (card.column === 'roles' && !scheduled(card)) return false
-  return isAgentCard(card) && !(standing(card) && card.status === 'closed')
+  return isAgentCard(card) && !card.from && !(standing(card) && card.status === 'closed')
 }
 /** A standing constitution's run that waits on the human: its worker is
  *  still live, or it ended with a question. Temper ends it and keeps the

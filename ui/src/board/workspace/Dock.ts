@@ -837,7 +837,7 @@ export class Dock {
     const page = this.openConstitution
     if (page) actions.push(action('Constitution', 'constitution', page))
     const settings = this.settingsFor
-    if (settings) actions.push(action('Settings', 'settings', () => settings(card, anchor)))
+    if (settings && !card.from) actions.push(action('Settings', 'settings', () => settings(card, anchor)))
     return actions
   }
 

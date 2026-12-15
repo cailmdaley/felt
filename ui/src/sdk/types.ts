@@ -78,6 +78,8 @@ export interface ShuttleFiber {
   fiber: ShuttleFiberDoc
   /** Host id of the daemon that owns the fiber; pass it back as `origin` on writes. */
   origin: string
+  /** The person whose fiber it is, when it belongs to another fleet: a row for what they posted here. */
+  from?: string
   felt_store: string
   path: string
   dir?: string

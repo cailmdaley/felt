@@ -26,9 +26,9 @@ export const GROUP_MS = 5 * 60_000
 export const kindWord = (item: Item): string =>
   item.kind === 'close' ? item.waiting && threadState(item.card) === 'to-review' ? 'for review' : 'closed' : { ask: 'asks', post: '', file: '', blocked: 'blocked' }[item.kind]
 
-/** Whether `item` follows `before` in its group: the same thread less than {@link GROUP_MS} later, asking nothing a head would have to say. */
+/** Whether `item` follows `before` in its group: the same thread and writer less than {@link GROUP_MS} later, asking nothing a head would have to say. */
 export const groups = (before: Item | undefined, item: Item): boolean =>
-  !!before && fiberOf(before.card) === fiberOf(item.card) && item.at - before.at < GROUP_MS && !kindWord(item)
+  !!before && fiberOf(before.card) === fiberOf(item.card) && before.party === item.party && item.at - before.at < GROUP_MS && !kindWord(item)
 
 const el = (tag: string, className: string, text?: string): HTMLElement => {
   const node = document.createElement(tag)
@@ -40,6 +40,7 @@ const el = (tag: string, className: string, text?: string): HTMLElement => {
 /**
  * One line a thread addressed to the human: its state dot; a head with the
  * thread's slug (in its line's colour), its office when that is not its slug,
+ * the other person it came from or went to,
  * what it asks of the human when it asks anything, and its age; its words as
  * Markdown; and the files it carries. A line grouped under the one before it
  * drops its head, its age shown on hover. A line that waits carries what
@@ -63,8 +64,8 @@ export function post(item: Item, { now, dot, open, grouped = false, actions = []
   who.title = `Open ${card.name}`
   const age = timeEl(item.at, now, 'kbn-ch-age')
   const head = el('div', 'kbn-ch-item-head')
-  who.setAttribute('aria-label', [name, kind].filter(Boolean).join(' '))
-  head.append(who, ...office && office !== name ? [el('span', 'kbn-ch-role', office)] : [], ...kind ? [el('span', 'kbn-ch-kind', kind)] : [], age)
+  who.setAttribute('aria-label', [name, item.party, kind].filter(Boolean).join(' '))
+  head.append(who, ...office && office !== name ? [el('span', 'kbn-ch-role', office)] : [], ...item.party ? [el('span', 'kbn-ch-role', item.party)] : [], ...kind ? [el('span', 'kbn-ch-kind', kind)] : [], age)
   if (actions.length) {
     const acts = el('span', 'kbn-ch-actions')
     acts.append(...actions)

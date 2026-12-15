@@ -108,9 +108,10 @@ const offer = (verb: ShuttleOffer['verb'], label: string, request?: ShuttleOffer
  * open question, and stopping a live worker. On a schedule, Rest pauses it and
  * Resume resumes it; a standing fiber is never closed for review, and its run
  * is tempered only while it waits on the human. Temper on an armed pulsed
- * seat ends its session and keeps the pulse.
+ * seat ends its session and keeps the pulse. Another person's fiber offers none.
  */
 export function offersFor(row: ShuttleFiber): ShuttleOffer[] {
+  if (row.from) return []
   const offers: ShuttleOffer[] = []
   const rest = offer('rest', scheduled(row) ? 'Pause schedule' : 'Rest', { action: 'rest' })
   const resume = offer('resume', scheduled(row) ? 'Resume schedule' : 'Resume', { action: 'resume' })

@@ -364,6 +364,7 @@ function toCard(
     uid: f.uid,
     name: f.name,
     path: entry.path,
+    from: entry.from,
     originId: entry.origin,
     feltStore: entry.feltStore,
     // Prefer the fiber's own dir; fall back to the report.html sibling's dir

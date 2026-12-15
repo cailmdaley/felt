@@ -105,6 +105,8 @@ export interface CompositeEntry {
   /** Nearest ancestor constitution, owner-resolved; null is a root. */
   orchestrator?: string | null;
   scheduledMessages?: ScheduledMessage[];
+  /** The person whose Shuttle the fiber belongs to, when it is another fleet's: its row holds what they posted here. */
+  from?: string;
   /** Owning felt store path on the owning host. */
   feltStore: string;
   /** Fiber path relative to the owning `.felt/` root. */
@@ -198,7 +200,8 @@ export function parseCompositeFeed(body: unknown): CompositeFeed {
     const column = WIRE_COLUMN[String(item.column)] ?? 'drafts';
     const turn = TURNS.includes(item.turn as Turn) ? item.turn as Turn : 'none';
     const scheduledMessages = Array.isArray(item.scheduled_messages) ? item.scheduled_messages.filter((e): e is ScheduledMessage => isRecord(e) && typeof e.id === 'string' && typeof e.not_before === 'string' && typeof e.text === 'string') : undefined;
-    entries.push({ origin, orchestrator, scheduledMessages, feltStore, path, fiber, column, turn, runtime, pulse, dispatchError, held, heldSince, dir, reportPath });
+    const from = typeof item.from === 'string' && item.from ? item.from : undefined;
+    entries.push({ origin, orchestrator, from, scheduledMessages, feltStore, path, fiber, column, turn, runtime, pulse, dispatchError, held, heldSince, dir, reportPath });
   }
 
   const origins: Record<string, CompositeOrigin> = {};

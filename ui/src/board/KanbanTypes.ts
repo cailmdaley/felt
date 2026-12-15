@@ -24,6 +24,9 @@ export interface InheritedProjectDir {
 
 export interface ScheduledMessage { id: string; not_before: string; text: string; from?: string }
 
+/** A person of another fleet, as the board names them. */
+export const personName = (person: string): string => person.charAt(0).toUpperCase() + person.slice(1)
+
 export interface KanbanCard {
   scheduledMessages?: ScheduledMessage[]
   /** Nearest ancestor constitution; absent on older feeds and plain notes. */
@@ -42,6 +45,8 @@ export interface KanbanCard {
    * stale badge and the drag-disable when that origin is disconnected.
    */
   originId: string
+  /** The person whose fiber this is, when it belongs to another fleet's Shuttle. The card holds their posts: the human may answer, and nothing here can launch, move or close it. */
+  from?: string
   /**
    * The owning host's felt store path (the feed row's `felt_store`, e.g.
    * `/home/user/store` for a remote-host card). Threaded into owner-routed

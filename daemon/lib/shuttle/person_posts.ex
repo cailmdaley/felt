@@ -93,7 +93,7 @@ defmodule Shuttle.PersonPosts do
 
       %{
         felt_store: "person:" <> person,
-        path: uid,
+        path: last["by"]["id"] || uid,
         origin: origin,
         from: person,
         column: "resting",

@@ -37,7 +37,7 @@ export function pageActsFor(card: KanbanCard): PageAct[] {
   return [
     ...lifecycleVerbsFor(card, true),
     ...card.ask?.text?.trim() ? ['ask-clear' as const] : [],
-    ...isAgentCard(card) ? ['new_session' as const] : [],
+    ...isAgentCard(card) && !card.from ? ['new_session' as const] : [],
   ]
 }
 

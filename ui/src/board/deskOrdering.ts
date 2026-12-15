@@ -99,14 +99,15 @@ export function deskFamily(index: ThreadIndex, root: KanbanCard, waits: Waits): 
  * in its section (`deskFamily`). Families that wait are ordered by their
  * newest wait, seats and schedules by name, the rest by latest activity. A
  * family whose top-level has a verdict stays off the Desk unless something in
- * it still waits or works; a cycle marks time and is never a family.
+ * it still waits or works, and so does another person's fiber; a cycle marks
+ * time and is never a family.
  */
 export function deskOrder(index: ThreadIndex, waits: Waits): DeskOrder {
   const sections = Object.fromEntries(DESK_SECTIONS.map(section => [section, [] as DeskFamily[]])) as Record<DeskSection, DeskFamily[]>
   for (const root of index.roots()) {
     if (root.isCycle) continue
     const family = deskFamily(index, root, waits)
-    if (archived(root) && family.attention === 'quiet') continue
+    if ((archived(root) || root.from) && family.attention === 'quiet') continue
     sections[family.section].push(family)
   }
   const byName = (a: DeskFamily, b: DeskFamily): number => slug(a.root).localeCompare(slug(b.root))

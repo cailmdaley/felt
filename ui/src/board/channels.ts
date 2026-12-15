@@ -1,4 +1,4 @@
-import { hasLiveWorker, type KanbanCard } from './KanbanTypes.js'
+import { hasLiveWorker, personName, type KanbanCard } from './KanbanTypes.js'
 import { clearable, lastActive, wantOf, type Waits } from './attention.js'
 import { arrived, type BoardRecord } from './boardFeed.js'
 import { latestSends, type SentFile } from './sentFiles.js'
@@ -222,6 +222,8 @@ export interface Item {
   at: number
   /** When it reached this daemon: what is new to the reader. */
   arrived: number
+  /** Who wrote it, or whom it went to, when that is another person: `from Calum’s agent`, `to Calum`. */
+  party?: string
   /** The question, the post, a close's review note, or the files' captions; empty for a closing post (the card's outcome) and for files sent without one. */
   text: string
   /** Its files, a path sent more than once at its newest send. */
@@ -248,6 +250,11 @@ const ending = (verdict: string | undefined): Ending => verdict === 'tempered' |
 /** Where an entry stands among others at the same time: a start before what it says, an end after. */
 const RANK: Readonly<Record<string, number>> = { start: 0, tick: 1, item: 2, end: 3 }
 const rank = (entry: Entry): number => RANK[entry.kind === 'station' ? entry.what : 'item']
+
+/** What a line says of the other person in it, if there is one. */
+const partyOf = (record: BoardRecord): { party?: string } =>
+  record.by?.person ? { party: `from ${record.by.label || personName(record.by.person)}` }
+    : record.to?.person ? { party: `${record.kind === 'human' ? 'you ' : ''}to ${personName(record.to.person)}` } : {}
 
 /** The board records that are a fiber's lines, by the item each makes. */
 const LINES: Readonly<Record<string, Item['kind']>> = { asked: 'ask', post: 'post', closed: 'close' }
@@ -311,12 +318,13 @@ export function composeStream(input: {
     const send = files.filter(file => file.fullPath === path && file.uid === record.fiber && distance(file) <= BURST_MS)
       .reduce<SentFile | undefined>((near, file) => near && distance(near) <= distance(file) ? near : file, undefined)
     if (send) claimed.add(send)
-    return send ?? { fullPath: path, basename: path.split('/').pop() ?? path, uid: record.fiber, timestamp: record.timestamp }
+    return send ?? { fullPath: path, basename: path.split('/').pop() ?? path, uid: record.fiber, timestamp: record.timestamp, ...record.by?.person && record.originName ? { host: record.originName } : {} }
   })
   for (const record of records) {
     const card = record.fiber ? named.get(record.fiber) : undefined
     if (!card || record.timestamp < reach) continue
-    const kind = LINES[record.kind]
+    // The human's answer to another person has no conversation to be read in, so the stream says it.
+    const kind = record.kind === 'human' && record.to?.person ? 'post' : LINES[record.kind]
     if (record.kind === 'handed_off') event(card, record.timestamp, 'tick', record.id)
     if (record.kind === 'closed') event(card, record.timestamp, 'close', record.id, record.verdict)
     if (record.kind === 'rested') event(card, record.timestamp, 'rest', record.id)
@@ -342,10 +350,10 @@ export function composeStream(input: {
       const mergedFiles = dupIndex >= 0
         ? latestSends([...list!.splice(dupIndex, 1)[0].files, ...attachedFiles], file => `${file.host ?? ''}\u0000${file.fullPath}`)
         : attachedFiles
-      say({ kind, id: record.id, card, at: record.timestamp, arrived: arrived(record), text: displayText, files: mergedFiles, waiting, ...waiting && clearable(want) ? { clears: fiberOf(card) } : {} })
+      say({ kind, id: record.id, card, at: record.timestamp, arrived: arrived(record), text: displayText, files: mergedFiles, waiting, ...partyOf(record), ...waiting && clearable(want) ? { clears: fiberOf(card) } : {} })
     } else if ((kind === 'post' || (kind === 'close' && !record.verdict)) && (text || hasFiles)) {
       const attachedFiles = attached(record)
-      say({ kind, id: record.id, card, at: record.timestamp, arrived: arrived(record), text, files: attachedFiles, waiting: false })
+      say({ kind, id: record.id, card, at: record.timestamp, arrived: arrived(record), text, files: attachedFiles, waiting: false, ...partyOf(record) })
     }
   }
   for (const card of channel.everyone) {

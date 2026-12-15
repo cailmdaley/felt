@@ -1,6 +1,6 @@
 import './worker-actions.css'
 import { slug } from '../threadOutline.js'
-import { hasLiveWorker, type KanbanCard } from '../KanbanTypes.js'
+import { hasLiveWorker, personName, type KanbanCard } from '../KanbanTypes.js'
 import { isAgentCard, type PastedImage } from '../KanbanModalShared.js'
 import { onDesk } from './fiberPageState.js'
 import { headerIcon, type HeaderIcon } from './headerIcon.js'
@@ -252,24 +252,25 @@ export class WorkerActions {
     this.primary.hidden = !runnable
     const live = hasLiveWorker(card)
     const said = this.said
-    const verb = said || live ? 'Send' : this.resumes ? 'Resume' : 'Start'
+    const verb = said || live || card.from ? 'Send' : this.resumes ? 'Resume' : 'Start'
     if (this.primary.dataset.verb !== verb) {
       this.primary.dataset.verb = verb
       this.primary.querySelector('svg')!.outerHTML = headerIcon(verb === 'Start' ? 'start' : verb === 'Send' ? 'send' : 'resume')
       word(this.primary).textContent = verb
     }
-    const title = live ? `Type this into ${card.name}'s conversation` : said ? `Send this to ${card.name}, resuming its session or starting one` : `${verb} ${card.name}`
+    const title = card.from ? `Post this to ${personName(card.from)}` : live ? `Type this into ${card.name}'s conversation` : said ? `Send this to ${card.name}, resuming its session or starting one` : `${verb} ${card.name}`
     this.primary.title = `${title} (Enter)${verb === 'Resume' && this.note ? ` · ${this.note}` : ''}`
     this.primary.setAttribute('aria-label', `${verb} ${card.name}`)
-    this.primary.disabled = this.busy || (live && !said)
+    this.primary.disabled = this.busy || ((live || !!card.from) && !said)
     this.fresh.hidden = !runnable || !this.resumes
     this.fresh.disabled = this.busy
     this.fresh.title = `A new session for ${card.name}${said ? ', opening with this message' : ''}${live ? '; cuts the running one' : ''}`
     this.fresh.setAttribute('aria-label', `New session for ${card.name}`)
-    this.field.title = `Message ${slug(card)}`
+    const whom = card.from ? `${personName(card.from)} about ${slug(card)}` : slug(card)
+    this.field.title = `Message ${whom}`
     if (this.prompt) delete this.field.dataset.placeholder
-    else this.field.dataset.placeholder = `Message ${slug(card)}`
-    this.field.setAttribute('aria-label', `Message to ${slug(card)}`)
+    else this.field.dataset.placeholder = `Message ${whom}`
+    this.field.setAttribute('aria-label', `Message to ${whom}`)
     this.hint.hidden = !this.hasHint || !runnable || this.message !== '' || this.held.length > 0
     this.paintShelf()
   }
