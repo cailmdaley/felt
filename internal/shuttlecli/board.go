@@ -20,12 +20,21 @@ type boardParty struct {
 	Fiber   string `json:"fiber,omitempty"`
 	Session string `json:"session,omitempty"`
 	Label   string `json:"label,omitempty"`
+	// Person names someone of a shared store who reads their own fleet's board,
+	// not this one: whom a post went to, or who wrote one received here. A
+	// received post's writer also carries its fiber's id and name, for a board
+	// whose store does not hold that fiber.
+	Person string `json:"person,omitempty"`
+	ID     string `json:"id,omitempty"`
+	Name   string `json:"name,omitempty"`
 }
 
 type boardRecord struct {
-	ID         string      `json:"id,omitempty"`
-	Type       string      `json:"type,omitempty"`
-	Timestamp  int64       `json:"timestamp,omitempty"`
+	ID        string `json:"id,omitempty"`
+	Type      string `json:"type,omitempty"`
+	Timestamp int64  `json:"timestamp,omitempty"`
+	// ReceivedAt is when another person's post reached this host; its Timestamp is when they wrote it.
+	ReceivedAt int64       `json:"received_at,omitempty"`
 	OriginName string      `json:"originName,omitempty"`
 	Kind       string      `json:"kind"`
 	By         *boardParty `json:"by,omitempty"`
@@ -38,6 +47,14 @@ type boardRecord struct {
 	Files []string `json:"files,omitempty"`
 	// Keys are the channel keys an `ordered` record lists, in the human's order.
 	Keys []string `json:"keys,omitempty"`
+}
+
+// label is the person a party names, "you" for none.
+func (p *boardParty) label() string {
+	if p == nil || p.Label == "" {
+		return "you"
+	}
+	return p.Label
 }
 
 func boardText(text string) string {
@@ -60,14 +77,20 @@ func (a *app) appendBoard(record boardRecord) error {
 	if err != nil {
 		return fmt.Errorf("generate board id: %w", err)
 	}
+	if record.ID == "" {
+		record.ID = "brd-" + id.String()
+	}
+	record.Timestamp = now.UnixMilli()
+	return a.writeBoard(record)
+}
+
+// writeBoard appends a record that already has its id and time.
+func (a *app) writeBoard(record boardRecord) error {
 	origin, err := a.resolveOwnHost("")
 	if err != nil {
 		return err
 	}
-	if record.ID == "" {
-		record.ID = "brd-" + id.String()
-	}
-	record.Type, record.Timestamp, record.OriginName = "board", now.UnixMilli(), origin
+	record.Type, record.OriginName = "board", origin
 	record.Text = boardText(record.Text)
 	line, err := encodeJSONLine(record)
 	if err != nil {
@@ -230,6 +253,12 @@ func boardPhrase(r boardRow) string {
 		}
 		return actor + " → " + to
 	case "post":
+		if r.By != nil && r.By.Person != "" {
+			return actor + " → " + r.To.label() + " about " + member
+		}
+		if r.To != nil && r.To.Person != "" {
+			return member + " → " + r.To.Person
+		}
 		return member + " posted"
 	case "human":
 		if r.Summary != "" {
@@ -347,7 +376,7 @@ func (a *app) boardCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&all, "all", false, "Show records across all families")
 	cmd.Flags().BoolVar(&files, "files", false, "List the files the fiber's workers sent, newest first, with their URLs")
 	cmd.Flags().BoolVar(&turns, "turns", false, "Show the human's turns in full instead of counted")
-	cmd.AddCommand(&cobra.Command{
+	cmd.AddCommand(a.boardPullCmd(), a.boardReplyCmd(), &cobra.Command{
 		Use: "append", Hidden: true, Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var record boardRecord
@@ -393,20 +422,30 @@ func (a *app) upOrHuman(st *felt.Storage, f *felt.Felt) *boardParty {
 	return a.humanParty()
 }
 
-// boardAddress resolves a --to address: "human" or the human's name, else a fiber.
-func (a *app) boardAddress(to string) (*boardParty, error) {
+// boardAddress resolves what f's post says in --to: "human" or the human's
+// name, another person of the shared store that holds f (returned with that
+// store), else a fiber.
+func (a *app) boardAddress(to string, st *felt.Storage, f *felt.Felt) (*boardParty, *sharedStore, error) {
 	to = strings.TrimSpace(to)
-	if strings.EqualFold(to, "human") || strings.EqualFold(to, a.humanLabel()) {
-		return a.humanParty(), nil
+	if strings.EqualFold(to, "human") || strings.EqualFold(to, a.humanLabel()) ||
+		(st != nil && strings.EqualFold(to, felt.PersonAt(st.Path(f.ID)))) {
+		return a.humanParty(), nil, nil
 	}
-	f, _, _, err := a.shuttleResolveFiberRef(to, false)
+	store, person, err := a.otherPerson(to, st, f)
 	if err != nil {
-		return nil, fmt.Errorf("--to %q names neither the human (%s) nor a fiber: %w", to, a.humanLabel(), err)
+		return nil, nil, err
 	}
-	if f.UID == "" {
-		return nil, fmt.Errorf("--to %q: fiber has no uid", to)
+	if store != nil {
+		return &boardParty{Person: person}, store, nil
 	}
-	return &boardParty{Fiber: f.UID}, nil
+	target, _, _, err := a.shuttleResolveFiberRef(to, false)
+	if err != nil {
+		return nil, nil, fmt.Errorf("--to %q names neither the human (%s), another person of this fiber's store, nor a fiber: %w", to, a.humanLabel(), err)
+	}
+	if target.UID == "" {
+		return nil, nil, fmt.Errorf("--to %q: fiber has no uid", to)
+	}
+	return &boardParty{Fiber: target.UID}, nil, nil
 }
 
 func (a *app) postCmd() *cobra.Command {
@@ -417,10 +456,16 @@ func (a *app) postCmd() *cobra.Command {
 		Use:   "post <text|->",
 		Short: "Post to a family board, addressed to someone, without waking anyone",
 		Long: `Records a post on the family board, readable by everyone. Its address says
-whose attention it asks for: --to the human (by name, or "human") or a fiber;
+whose attention it asks for: --to the human (by name, or "human"), another
+person of the shared store that holds the poster's fiber (by name), or a fiber;
 without --to, the poster's orchestrator (unaddressed at the top level). A
 post addressed to the human waits on them until they reply or clear it, or the
 poster says something newer. A post wakes no session.
+
+A post to another person, such as "--to sam", goes to their board through the
+shared store's Git remote, where it waits on them and not on your human. They
+read and answer it in their own time. It carries the text, the poster's fiber
+and each --file (20 MB in all), and needs the remote to be reachable.
 
 --wake marks a post to the human as one that should reach them now, on their
 phone, rather than in the morning's digest. Keep it for the rare result that
@@ -446,9 +491,10 @@ to wake a fiber, message it.`,
 				return fmt.Errorf("fiber has no uid")
 			}
 			address := a.upParty(st, f)
+			var shared *sharedStore
 			if cmd.Flags().Changed("to") {
 				var err error
-				if address, err = a.boardAddress(to); err != nil {
+				if address, shared, err = a.boardAddress(to, st, f); err != nil {
 					return err
 				}
 			}
@@ -468,6 +514,10 @@ to wake a fiber, message it.`,
 			if strings.TrimSpace(text) == "" {
 				return fmt.Errorf("post text is empty")
 			}
+			record := boardRecord{Kind: "post", Fiber: f.UID, By: &boardParty{Fiber: f.UID}, To: address, Text: text, Wake: wake}
+			if shared != nil {
+				return a.postToPerson(shared, st, f, record, attach)
+			}
 			var files []string
 			if len(attach) > 0 {
 				var err error
@@ -475,7 +525,8 @@ to wake a fiber, message it.`,
 					return err
 				}
 			}
-			if err := a.appendBoard(boardRecord{Kind: "post", Fiber: f.UID, By: &boardParty{Fiber: f.UID}, To: address, Text: text, Files: files, Wake: wake}); err != nil {
+			record.Files = files
+			if err := a.appendBoard(record); err != nil {
 				return err
 			}
 			receipt := "posted as " + f.ID
@@ -492,10 +543,33 @@ to wake a fiber, message it.`,
 		},
 	}
 	cmd.Flags().StringVar(&fiber, "fiber", "", "Post as the named family member")
-	cmd.Flags().StringVar(&to, "to", "", "Whose attention it asks for: the human (by name, or \"human\") or a fiber (default: the poster's orchestrator)")
+	cmd.Flags().StringVar(&to, "to", "", "Whose attention it asks for: the human (by name, or \"human\"), another person of the fiber's shared store (by name), or a fiber (default: the poster's orchestrator)")
 	cmd.Flags().StringArrayVar(&attach, "file", nil, "Attach a file to the post (repeatable); it is also recorded as a sent file")
 	cmd.Flags().BoolVar(&wake, "wake", false, "Ask for the post to reach the human now rather than in their digest (needs --to the human)")
 	return cmd
+}
+
+// postToPerson sends record to another person's board, then keeps it on this
+// one. Once it is sent the post stands, so what fails here afterwards warns.
+func (a *app) postToPerson(store *sharedStore, st *felt.Storage, f *felt.Felt, record boardRecord, attach []string) error {
+	post := personPost{Fiber: f.UID, ID: store.storeFiberID(st.Path(f.ID)), Title: f.Name, Text: record.Text}
+	id, err := a.sendPersonPost(store, record.To.Person, post, attach)
+	if err != nil {
+		return err
+	}
+	if len(attach) > 0 {
+		if record.Files, err = a.sendFiles(attach, "", ""); err != nil {
+			fmt.Fprintf(a.env.Stderr, "warning: the files went with the post, but are not among this fiber's sent files: %v\n", err)
+		}
+	}
+	record.ID = id
+	a.recordBoard(record)
+	receipt := fmt.Sprintf("posted as %s to %s, whose board takes it up at its next pull (every few minutes)", f.ID, record.To.Person)
+	if len(attach) > 0 {
+		receipt += fmt.Sprintf(", with %d file(s)", len(attach))
+	}
+	fmt.Fprintln(a.env.Stdout, receipt)
+	return nil
 }
 
 // humanWakeError says why a post addressed to address cannot ask to wake the
@@ -504,6 +578,8 @@ func humanWakeError(address *boardParty) error {
 	switch {
 	case address == nil:
 		return fmt.Errorf("--wake asks to reach the human now: address the post to them with --to human")
+	case address.Person != "":
+		return fmt.Errorf("--wake reaches only your own human: %s reads posts in their own time, and anything urgent goes to them person to person", address.Person)
 	case address.Fiber != "" || address.Session != "":
 		return fmt.Errorf("--wake asks to reach the human now, not a fiber: to wake a fiber, use 'shuttle message'")
 	}
