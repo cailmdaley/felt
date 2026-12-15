@@ -22,6 +22,16 @@ func (s *Storage) heldStores() []Peer {
 	return held
 }
 
+// movedDocument is where f's document is once its address is to: carried along
+// in directory form when a named store holds it, and where it was when f is
+// only reached through a link to a repository no store names.
+func (s *Storage) movedDocument(f *Felt, to storeAddr) string {
+	if _, held := s.addressOfFile(f.Path); !held {
+		return f.Path
+	}
+	return s.documentAt(to)
+}
+
 // documentAt is the directory-form document path of a named store's fiber.
 func (s *Storage) documentAt(addr storeAddr) string {
 	for _, r := range s.RegisteredStores() {
@@ -70,12 +80,14 @@ func (s *Storage) planStoreRewrites(from, to storeAddr, seen map[string]bool) ([
 	return writes, nil
 }
 
-// eachRef visits the target of every reference f makes to a fiber: the body's,
-// each with its site, then inputs.from.
+// eachRef visits the target of every reference f makes to a fiber: the body's
+// and the outcome's, each with its site, then inputs.from.
 func eachRef(f *Felt, skip func(*Felt, bodyRefSite) bool, visit func(target string, site *bodyRefSite)) {
-	for _, site := range bodyRefSites(f.Body) {
-		if skip == nil || !skip(f, site) {
-			visit(site.ref.Target, &site)
+	for _, text := range []string{f.Body, f.Outcome} {
+		for _, site := range bodyRefSites(text) {
+			if skip == nil || !skip(f, site) {
+				visit(site.ref.Target, &site)
+			}
 		}
 	}
 	for _, input := range f.DataFlowInputs() {
@@ -98,6 +110,7 @@ func rewriteTargets(f *Felt, targets map[string]string) {
 		return next, ok
 	})
 	f.Body = rewriteProse(f.Body, targets)
+	f.Outcome = rewriteProse(f.Outcome, targets)
 }
 
 // rewriteProse is rewriteTargets for one Markdown text.
@@ -129,7 +142,7 @@ func newMoveSide(store *Storage, name string) (*moveSide, error) {
 	}
 	side := &moveSide{store: store, felts: felts, addrBefore: map[string]storeAddr{}}
 	for _, f := range felts {
-		addr, ok := store.addressOfFile(f.Path)
+		addr, ok := store.addressListed(store, f)
 		if !ok {
 			addr = storeAddr{name, f.ID}
 		}
@@ -195,12 +208,8 @@ func (s *Storage) MoveAcross(oldID string, dest *Storage, newID string) (*MoveRe
 		}
 		defer unlock()
 	}
-	for _, st := range []*Storage{s, dest} {
-		if pending, err := st.PendingMove(); err != nil {
-			return nil, err
-		} else if pending != nil {
-			return nil, pending.refusal()
-		}
+	if err := s.refusePendingMoves(); err != nil {
+		return nil, err
 	}
 
 	left, err := newMoveSide(s, from.Store)
@@ -271,7 +280,7 @@ func (s *Storage) MoveAcross(oldID string, dest *Storage, newID string) (*MoveRe
 			}
 			file := f.Path
 			if moved {
-				file = s.documentAt(source)
+				file = s.movedDocument(f, source)
 			}
 			writes = append(writes, pendingWrite{id: StoreRef(source.Store, source.ID), path: file, targets: targets})
 		}
@@ -289,6 +298,11 @@ func (s *Storage) MoveAcross(oldID string, dest *Storage, newID string) (*MoveRe
 	}
 	journal := newMoveJournal(oldID, newID, symlinks, nil, nil, nil, append(writes, others...))
 	journal.Destination, journal.DestinationStore = destRoot, to.Store
+	if ignored, _ := planTrackedIgnoredMove(oldRoot, newRoot, oldID, newID); ignored != nil {
+		for _, file := range ignored.Paths {
+			byHand = append(byHand, fmt.Sprintf("%s: tracked in %s, ignored by git in %s: `git add -f` it there to keep it on other machines", filepath.Join(ignored.Repo, filepath.FromSlash(file)), from.Store, to.Store))
+		}
+	}
 	if err := s.writeMoveJournal(journal); err != nil {
 		return nil, err
 	}

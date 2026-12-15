@@ -84,7 +84,7 @@ func (s *Storage) MigratePeerLinks(dryRun bool) (*LinkMigration, error) {
 		felts, err := st.List()
 		byID := make(map[string]storeAddr, len(felts))
 		for _, f := range felts {
-			if addr, ok := s.addressOfFile(f.Path); ok {
+			if addr, ok := s.addressListed(st, f); ok {
 				byID[f.ID] = addr
 			}
 		}
@@ -139,6 +139,10 @@ func (s *Storage) MigratePeerLinks(dryRun bool) (*LinkMigration, error) {
 				result.Dead[addr.Store]++
 				return
 			}
+			if addr.Store == "" {
+				// An enclosing store nobody named: no store:path spells it.
+				return
+			}
 			if addr.Store == own.Name {
 				// A path through this store's own mount survives alone only as a
 				// guess by its last segment, so it is respelled.
@@ -162,10 +166,6 @@ func (s *Storage) MigratePeerLinks(dryRun bool) (*LinkMigration, error) {
 			}
 		}
 		eachRef(f, view.isCompanionLink, visit)
-		// No other felt verb reads an outcome's links, but the board opens them.
-		for _, site := range bodyRefSites(f.Outcome) {
-			visit(site.ref.Target, &site)
-		}
 		if len(targets) == 0 {
 			continue
 		}
@@ -173,7 +173,6 @@ func (s *Storage) MigratePeerLinks(dryRun bool) (*LinkMigration, error) {
 		if !dryRun {
 			if _, err := UpdateFiberFile(f.Path, f.ID, func(f *Felt) error {
 				rewriteTargets(f, targets)
-				f.Outcome = rewriteProse(f.Outcome, targets)
 				return nil
 			}); err != nil {
 				return result, fmt.Errorf("respelling links in %s: %w", f.ID, err)

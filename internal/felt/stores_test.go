@@ -131,3 +131,19 @@ func TestResolveRefReachesANamedStore(t *testing.T) {
 		t.Errorf("unregistered store: %v", err)
 	}
 }
+
+// A fiber whose own id holds a colon is reached by it, so it can be renamed.
+func TestALocalIDWithAColonIsNotAStore(t *testing.T) {
+	t.Parallel()
+	st := siblingStores(t, "loom")["loom"]
+	putFiber(t, st, "note:old", "")
+	for name, resolve := range map[string]func() (Ref, error){
+		"ref":     func() (Ref, error) { return ResolveRef(st, "", "note:old") },
+		"exact":   func() (Ref, error) { return ResolveExactRef(st, "", "note:old") },
+		"address": func() (Ref, error) { return ResolveAddressRef(st, "note:old") },
+	} {
+		if ref, err := resolve(); err != nil || ref.ID != "note:old" {
+			t.Errorf("%s: %+v, %v", name, ref, err)
+		}
+	}
+}

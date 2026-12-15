@@ -134,7 +134,7 @@ func ResolveExactRef(storage *Storage, scopeID, query string) (Ref, error) {
 }
 
 func resolveRefWith(storage *Storage, scopeID, query string, find func(st *Storage, scopeID, query string) (*Felt, error)) (Ref, error) {
-	if store, id, ok := SplitStoreRef(query); ok {
+	if store, id, ok := SplitStoreRef(query); ok && !storage.holdsFiber(query) {
 		return resolveStoreRef(storage, store, id, func(st *Storage) (Ref, error) {
 			f, err := find(st, "", id)
 			if err != nil {
@@ -196,7 +196,7 @@ func NamespaceStorage(storage *Storage) *Storage {
 // ResolveAddressRef resolves an intrinsic UID or an exact namespace-relative
 // path. It never completes a prefix, suffix, or basename.
 func ResolveAddressRef(storage *Storage, query string) (Ref, error) {
-	if store, id, ok := SplitStoreRef(query); ok {
+	if store, id, ok := SplitStoreRef(query); ok && !storage.holdsFiber(query) {
 		return resolveStoreRef(storage, store, id, func(st *Storage) (Ref, error) {
 			return ResolveAddressRef(st, id)
 		})

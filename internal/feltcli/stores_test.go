@@ -1,6 +1,7 @@
 package feltcli
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -98,5 +99,34 @@ func TestStoresListsNamesOutsideAStore(t *testing.T) {
 	out, err := runCommand(t, repo, "stores")
 	if err != nil || !strings.Contains(out, "pando\t"+dirs["pando"]) {
 		t.Fatalf("felt stores outside a store: %v\n%s", err, out)
+	}
+}
+
+// A document one store lists under two ids is matched by either.
+func TestFindMatchesEveryIDOfADocument(t *testing.T) {
+	t.Parallel()
+	dir, _ := newStore(t)
+	if out, err := runCommand(t, dir, "add", "archive", "Archive"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if out, err := runCommand(t, dir, "add", "archive/cov", "Covariance"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if err := os.Symlink("archive", filepath.Join(dir, ".felt", "shear")); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runCommand(t, dir, "find", "shear"); err != nil || !strings.Contains(out, "shear/cov") {
+		t.Errorf("find by the linked id: %v\n%s", err, out)
+	}
+}
+
+func TestSyncPeersPassesOverAStoreOutsideGit(t *testing.T) {
+	t.Parallel()
+	dirs := namedStores(t, "loom", "plain")
+	if err := os.RemoveAll(filepath.Join(dirs["plain"], ".git")); err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := runCommand(t, dirs["loom"], "sync", "--peers"); strings.Contains(out, "not a git repository") || strings.Contains(out, "plain") {
+		t.Errorf("sync --peers:\n%s", out)
 	}
 }

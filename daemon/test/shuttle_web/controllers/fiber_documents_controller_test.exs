@@ -244,6 +244,14 @@ defmodule ShuttleWeb.FiberDocumentsControllerTest do
     assert names.("/api/v1/fibers/pando:notes/plan") == [{nil, "Theirs"}]
     assert names.("/api/v1/fibers/notes/plan") == [{nil, "Ours"}]
 
+    # The answer's address is in the store that holds the fiber, polled or not.
+    for stores <- [store, Enum.join([store, sibling], ",")] do
+      Shuttle.Test.Env.put_env("SHUTTLE_STORES", stores)
+
+      assert {:ok, %{fibers: [%{felt_store: ^sibling, path: "notes/plan/plan.md"}]}} =
+               Shuttle.FiberDocuments.get("pando:notes/plan")
+    end
+
     assert {:ok, %{store: ^sibling, fiber_id: "notes/plan"}} =
              Shuttle.FeltStores.resolve_fiber("pando:notes/plan")
 

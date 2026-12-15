@@ -7,9 +7,10 @@ import { daemonFetch } from '../daemonApi.js'
  * An office and its charter's id (`roles/<slug>`, or `<mount>/roles/<slug>`
  * in a repository linked in at the store's top level), as `GET /api/v1/roles`
  * lists them. The daemon reads the charter rule where it can see the links;
- * the board takes its answer rather than guessing from a path.
+ * the board takes its answer rather than guessing from a path. `address` is the
+ * charter's `store:path`, when felt names the store that holds it.
  */
-export interface Charter { slug: string; id: string; name?: string }
+export interface Charter { slug: string; id: string; address?: string; name?: string }
 
 /** One catalogue fetch per daemon base. A failed fetch is dropped so the next reader retries. */
 const catalogues = new Map<string, Promise<Charter[]>>()
@@ -39,9 +40,10 @@ export function roleSlug(card: KanbanCard, catalogue: readonly Charter[]): strin
   return catalogue.find(charter => charter.id === card.id)?.slug ?? null
 }
 
-/** The id of an office's charter in the catalogue. */
+/** What opens an office's charter: its address when it has one, else its id. */
 export function charterId(slug: string, catalogue: readonly Charter[]): string | null {
-  return catalogue.find(charter => charter.slug === slug)?.id ?? null
+  const charter = catalogue.find(charter => charter.slug === slug)
+  return charter?.address ?? charter?.id ?? null
 }
 
 /** The Desk's reading order: work awaiting review, in flight, drafts, then the rest. */

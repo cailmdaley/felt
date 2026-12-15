@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
@@ -204,6 +205,9 @@ func TestInterruptedMoveAcrossIsFinished(t *testing.T) {
 	if _, err := loom.MoveSubtree("a", "c"); err == nil || !strings.Contains(err.Error(), "recover-move") {
 		t.Fatalf("another move over a pending one: %v", err)
 	}
+	if _, err := pando.MoveSubtree("x", "y"); err == nil || !strings.Contains(err.Error(), "store loom: unfinished move") {
+		t.Fatalf("a move in the destination over a pending arrival: %v", err)
+	}
 	if _, err := loom.RecoverMove(); err != nil {
 		t.Fatal(err)
 	}
@@ -217,5 +221,79 @@ func TestInterruptedMoveAcrossIsFinished(t *testing.T) {
 	}
 	if pending, err := loom.PendingMove(); pending != nil || err != nil {
 		t.Errorf("journal remains: %+v, %v", pending, err)
+	}
+}
+
+// A repository no store names stays where it is when the link reaching it
+// moves, and its own fibers' links are rewritten there.
+func TestMoveAcrossCarriesALinkToAnUnnamedRepository(t *testing.T) {
+	t.Parallel()
+	stores := siblingStores(t, "loom", "pando")
+	loom, pando := stores["loom"], stores["pando"]
+	foo := NewStorage(t.TempDir())
+	if err := foo.Init(); err != nil {
+		t.Fatal(err)
+	}
+	entry := filepath.Join(foo.Root(), "foo.md")
+	if err := os.WriteFile(entry, []byte("---\nname: Foo\n---\n\n[[plan]]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	putFiber(t, loom, "work", "")
+	putFiber(t, loom, "plan", "")
+	if err := os.Symlink(foo.Root(), filepath.Join(loom.Root(), "work", "foo")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loom.MoveAcross("work", pando, "work"); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(entry); err != nil || !strings.Contains(string(data), "[[loom:plan]]") {
+		t.Errorf("foo.md: %s, %v", data, err)
+	}
+	if pending, err := loom.PendingMove(); pending != nil || err != nil {
+		t.Errorf("journal remains: %+v, %v", pending, err)
+	}
+}
+
+func TestMoveAcrossReportsFilesTheDestinationIgnores(t *testing.T) {
+	t.Parallel()
+	stores := siblingStores(t, "loom", "pando")
+	loom, pando := stores["loom"], stores["pando"]
+	putFiber(t, loom, "work", "")
+	if err := os.WriteFile(filepath.Join(loom.Root(), "work", "fig.pdf"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "-C", filepath.Dir(loom.Root()), "add", ".felt").CombinedOutput(); err != nil {
+		t.Fatalf("git add: %v\n%s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(pando.Root()), ".gitignore"), []byte("*.pdf\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	result, err := loom.MoveAcross("work", pando, "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(result.ByHand, "\n"); !strings.Contains(got, "work/fig.pdf: tracked in loom, ignored by git in pando") {
+		t.Errorf("by hand: %s", got)
+	}
+}
+
+func TestMoveAcrossCarriesOutcomeLinks(t *testing.T) {
+	t.Parallel()
+	stores := siblingStores(t, "loom", "pando")
+	loom, pando := stores["loom"], stores["pando"]
+	putFiber(t, loom, "plan", "")
+	if err := loom.Write(&Felt{ID: "x", Name: "X", Outcome: "Follows [[plan]]."}); err != nil {
+		t.Fatal(err)
+	}
+	if err := pando.Write(&Felt{ID: "b", Name: "B", Outcome: "Uses [[loom:x]]."}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loom.MoveAcross("x", pando, "x"); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{"x": "Follows [[loom:plan]].", "b": "Uses [[x]]."} {
+		if f, err := NewStorage(filepath.Dir(pando.Root())).Read(id); err != nil || f.Outcome != want {
+			t.Errorf("%s: %+v, %v; want %s", id, f, err, want)
+		}
 	}
 }

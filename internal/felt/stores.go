@@ -288,6 +288,31 @@ func (s *Storage) addressOfFile(file string) (storeAddr, bool) {
 	return storeAddr{store.Name, rel}, ok
 }
 
+// addressListed is the address of f as st lists it. A fiber in a repository no
+// store names is known by the mount that reaches it: the innermost directory on
+// the way to it that a named store holds, and the path from there. ok is false
+// when no named store holds even st.
+func (s *Storage) addressListed(st *Storage, f *Felt) (storeAddr, bool) {
+	if addr, ok := s.addressOfFile(f.Path); ok {
+		return addr, true
+	}
+	for at, rest := path.Dir(f.ID), path.Base(f.ID); ; at, rest = path.Dir(at), path.Join(path.Base(at), rest) {
+		if real, err := filepath.EvalSymlinks(filepath.Join(st.root, filepath.FromSlash(at))); err == nil {
+			for _, r := range s.RegisteredStores() {
+				if r.Mounted && r.root == real {
+					return storeAddr{r.Name, rest}, true
+				}
+			}
+			if store, rel, ok := s.storeHolding(real); ok {
+				return storeAddr{store.Name, path.Join(rel, rest)}, true
+			}
+		}
+		if at == "." {
+			return storeAddr{}, false
+		}
+	}
+}
+
 // Peers opens the named stores this machine holds other than the one s itself
 // is, in configuration order.
 func (s *Storage) Peers() []Peer {

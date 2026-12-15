@@ -1113,6 +1113,9 @@ func (s *Storage) MoveSubtree(oldID, newID string) (*MoveResult, error) {
 	if result, recovered, err := s.recoverMove(oldID, newID); recovered || err != nil {
 		return result, err
 	}
+	if err := s.refusePendingMoves(); err != nil {
+		return nil, err
+	}
 	if oldID == "." || oldID == "" || newID == "." || newID == "" {
 		return nil, fmt.Errorf("invalid felt id")
 	}
@@ -1184,7 +1187,10 @@ func (s *Storage) MoveSubtree(oldID, newID string) (*MoveResult, error) {
 	if err := os.MkdirAll(filepath.Dir(newRoot), 0755); err != nil {
 		return nil, fmt.Errorf("creating destination parent %s: %w", filepath.Dir(newRoot), err)
 	}
-	gitTracked := planTrackedIgnoredMove(oldRoot, newRoot, oldID, newID)
+	gitTracked, sameRepo := planTrackedIgnoredMove(oldRoot, newRoot, oldID, newID)
+	if !sameRepo {
+		gitTracked = nil
+	}
 	journal := newMoveJournal(oldID, newID, symlinks, gitTracked, writes, outsideWrites, storeWrites)
 	if err := s.writeMoveJournal(journal); err != nil {
 		return nil, err

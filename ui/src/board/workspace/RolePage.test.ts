@@ -37,6 +37,8 @@ describe('role page', () => {
     expect(roleSlug(role, [])).toBeNull()
     expect(charterId('scribe', catalogue)).toBe('shared/roles/scribe')
     expect(charterId('editor', catalogue)).toBeNull()
+    const named = [{ slug: 'editor', id: 'roles/editor', address: 'pando:roles/editor' }]
+    expect(charterId('editor', named)).toBe('pando:roles/editor')
   })
 
   it('asks for the catalogue only on a page that could be a charter', () => {

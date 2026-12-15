@@ -191,9 +191,13 @@ func findIn(storage *felt.Storage, name string, search lsSearch, seen map[string
 	fresh := felts[:0:0]
 	for _, f := range felts {
 		if !seen[f.Path] {
-			seen[f.Path] = true
 			fresh = append(fresh, f)
 		}
+	}
+	// Only now: one store may list a document under several ids, and the query
+	// may match any of them.
+	for _, f := range fresh {
+		seen[f.Path] = true
 	}
 	block.shown, block.collapsed, block.bodyOnly, _, err = search.run(storage, fresh, false, bodiesLoaded)
 	if err != nil {

@@ -44,7 +44,7 @@ defmodule ShuttleWeb.RolesControllerTest do
 
     conn = get(api_conn(), "/api/v1/roles")
     assert conn.status == 200
-    assert Jason.decode!(conn.resp_body) == [editor, %{warden | "id" => "roles/warden"}]
+    assert Jason.decode!(conn.resp_body) == [editor, Map.merge(warden, %{"id" => "roles/warden", "address" => "two:roles/warden"})]
     assert_receive {:roles_read, ["-C", ^one, "roles", "--json"]}
     assert_receive {:roles_read, ["-C", ^two, "roles", "--json"]}
   end

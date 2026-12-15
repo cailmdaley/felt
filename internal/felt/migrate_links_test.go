@@ -77,3 +77,34 @@ func TestMigratePeerLinksOutlivesTheMount(t *testing.T) {
 		t.Errorf("after the mount: %+v, %v", ref, err)
 	}
 }
+
+// A repository no store names is known by the store that mounts it, so a link
+// to its fibers is neither lost nor taken for a namesake in the named stores.
+func TestMigratePeerLinksThroughAnUnnamedMount(t *testing.T) {
+	t.Parallel()
+	stores := siblingStores(t, "loom", "pando")
+	loom, pando := stores["loom"], stores["pando"]
+	foo := NewStorage(t.TempDir())
+	if err := foo.Init(); err != nil {
+		t.Fatal(err)
+	}
+	putFiber(t, foo, "note", "")
+	putFiber(t, foo, "only", "")
+	for at, st := range map[string]*Storage{"pando": pando, "lib": foo} {
+		if err := os.Symlink(st.Root(), filepath.Join(loom.Root(), at)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	putFiber(t, pando, "lib/note", "")
+	putFiber(t, pando, "from-pando", "[[lib/only]] [[lib/note]]")
+	putFiber(t, loom, "from-loom", "[[lib/note]] [[pando/lib/note]]")
+	for name, want := range map[string]string{"pando": "[[loom:lib/only]] [[lib/note]]", "loom": "[[lib/note]] [[pando:lib/note]]"} {
+		st := NewStorage(filepath.Dir(stores[name].Root()))
+		if _, err := st.MigratePeerLinks(false); err != nil {
+			t.Fatal(err)
+		}
+		if got := bodyOf(t, stores[name], "from-"+name); got != want {
+			t.Errorf("%s:\n got %s\nwant %s", name, got, want)
+		}
+	}
+}

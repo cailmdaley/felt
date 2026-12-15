@@ -296,7 +296,7 @@ defmodule Shuttle.FiberDocuments do
   defp address_lookup(stores, id, {store, address}, with_body?, cli) do
     with true <- store in stores,
          {:ok, [%{fiber: %{"uid" => uid}} = entry | _]} when is_binary(uid) <-
-           show_store(store, address, with_body?, cli),
+           show_store(stores, store, address, with_body?, cli),
          true <- String.upcase(uid) == String.upcase(id) do
       {:ok, entry}
     else
@@ -307,14 +307,14 @@ defmodule Shuttle.FiberDocuments do
   # Direct `show` per store; first store that resolves the id wins.
   defp fast_lookup(stores, id, with_body?, cli) do
     Enum.find_value(stores, :miss, fn store ->
-      case show_store(store, id, with_body?, cli) do
+      case show_store(stores, store, id, with_body?, cli) do
         {:ok, [entry | _]} -> {:ok, entry}
         _ -> nil
       end
     end)
   end
 
-  defp show_store(store, id, with_body?, cli) do
+  defp show_store(stores, store, id, with_body?, cli) do
     # `show -j` emits the full fiber JSON — always `id` and `path`, plus `body`
     # whenever the fiber has one. Do NOT append `--body` for felt: that selector
     # switches felt to a minimal `{body, body_start_line}` shape with NO `id`, so
@@ -334,6 +334,7 @@ defmodule Shuttle.FiberDocuments do
       {output, 0} ->
         case decode(output) do
           {:ok, %{} = fiber} ->
+            store = answering_store(stores, store, fiber)
             learn_address(store, fiber)
             fiber = if with_body?, do: fiber, else: Map.delete(fiber, "body")
             # The single-fiber path may not carry the native `report_path`
@@ -349,6 +350,24 @@ defmodule Shuttle.FiberDocuments do
         :miss
     end
   end
+
+  # felt answers a UID or `store:path` from another store it names, with an id
+  # relative to that store. The fiber's document then sits at that id under a
+  # `.felt` other than the asked store's, and its directory is the store: as
+  # `stores` spells it when polled. A fiber reached through a mount sits at a
+  # shorter path than its id and stays the asked store's.
+  defp answering_store(stores, store, %{"path" => path} = fiber) when is_binary(path) do
+    tail = "/" <> served_wire_path(fiber)
+    root = String.replace_suffix(path, tail, "")
+
+    cond do
+      root == path or Path.basename(root) != ".felt" -> store
+      root == Shuttle.FeltStores.store_felt_realpath(store) -> store
+      true -> Enum.find(stores, Path.dirname(root), &(Shuttle.FeltStores.store_felt_realpath(&1) == root))
+    end
+  end
+
+  defp answering_store(_stores, store, _fiber), do: store
 
   # felt's `id` here is the traversal id `show` resolves in this store; the
   # canonical slug can differ across a symlinked substore.
@@ -400,7 +419,7 @@ defmodule Shuttle.FiberDocuments do
   end
 
   defp matched_entry(store, %{"id" => traversal_id}, with_body?, cli) do
-    case show_store(store, traversal_id, with_body?, cli) do
+    case show_store([store], store, traversal_id, with_body?, cli) do
       {:ok, [entry | _]} -> {:ok, entry}
       _ -> {:error, %{felt_store: store, error: "#{cli} show #{traversal_id} failed after ls"}}
     end

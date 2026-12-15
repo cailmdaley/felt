@@ -119,6 +119,25 @@ func (s *Storage) PendingMove() (*PendingMove, error) {
 	return &PendingMove{journal.OldID, journal.NewID, journal.DestinationStore}, nil
 }
 
+// refusePendingMoves refuses a move while s or any named store on this machine
+// has one unfinished: its recorded rewrites name documents by path, in every
+// store, and another move would carry those away from it.
+func (s *Storage) refusePendingMoves() error {
+	if pending, err := s.PendingMove(); err != nil {
+		return err
+	} else if pending != nil {
+		return pending.refusal()
+	}
+	for _, peer := range s.Peers() {
+		if pending, err := peer.Storage.PendingMove(); err != nil {
+			return fmt.Errorf("store %s: %w", peer.Name, err)
+		} else if pending != nil {
+			return fmt.Errorf("store %s: %w", peer.Name, pending.refusal())
+		}
+	}
+	return nil
+}
+
 func (s *Storage) readMoveJournal() (*moveJournal, error) {
 	data, err := os.ReadFile(s.moveJournalPath())
 	if os.IsNotExist(err) {
@@ -227,7 +246,7 @@ func (s *Storage) resumeMove(journal *moveJournal) (*MoveResult, error) {
 			w := &group.rewrites.Writes[i]
 			if !w.Done {
 				if err := (pendingWrite{w.ID, w.Path, w.SourceOld, w.SourceDir, w.Stationary, group.rewrites.Context, w.Targets}).writeJournaled(s, w, journal); err != nil {
-					return result, fmt.Errorf("unfinished move; repeat %s -> %s: %w", oldID, newID, err)
+					return result, fmt.Errorf("%w: %w", (&PendingMove{oldID, newID, journal.DestinationStore}).refusal(), err)
 				}
 				w.Done = true
 				if err := s.writeMoveJournal(journal); err != nil {
@@ -327,34 +346,35 @@ func replaceSymlink(linkPath, target string) error {
 }
 
 // planTrackedIgnoredMove finds files under oldRoot that are tracked in git and
-// match .gitignore at their moved path under newRoot. A store outside git, or a
-// move crossing between two git repositories, returns nil.
-func planTrackedIgnoredMove(oldRoot, newRoot, oldID, newID string) *moveGitTracked {
+// match .gitignore at their moved path under newRoot, in the repository there.
+// sameRepo reports that it is the one they leave. A store outside git returns
+// nil.
+func planTrackedIgnoredMove(oldRoot, newRoot, oldID, newID string) (ignoredThere *moveGitTracked, sameRepo bool) {
 	realOldParent, err := filepath.EvalSymlinks(filepath.Dir(oldRoot))
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	realNewParent, err := filepath.EvalSymlinks(filepath.Dir(newRoot))
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	repoTop, ok := gitRepoTop(realOldParent)
 	if !ok {
-		return nil
+		return nil, false
 	}
 	newRepoTop, ok := gitRepoTop(realNewParent)
-	if !ok || newRepoTop != repoTop {
-		return nil
+	if !ok {
+		return nil, false
 	}
 	oldAbs := filepath.Join(realOldParent, filepath.Base(oldRoot))
 	newAbs := filepath.Join(realNewParent, filepath.Base(newRoot))
 	oldRel, err := filepath.Rel(repoTop, oldAbs)
 	if err != nil || strings.HasPrefix(oldRel, "..") {
-		return nil
+		return nil, false
 	}
-	newRel, err := filepath.Rel(repoTop, newAbs)
+	newRel, err := filepath.Rel(newRepoTop, newAbs)
 	if err != nil || strings.HasPrefix(newRel, "..") {
-		return nil
+		return nil, false
 	}
 	oldSlash := filepath.ToSlash(oldRel)
 	newSlash := filepath.ToSlash(newRel)
@@ -362,7 +382,7 @@ func planTrackedIgnoredMove(oldRoot, newRoot, oldID, newID string) *moveGitTrack
 	lsCmd := exec.Command("git", "-C", repoTop, "-c", "core.quotePath=false", "ls-files", "-z", "--", oldSlash)
 	trackedOut, err := lsCmd.Output()
 	if err != nil || len(trackedOut) == 0 {
-		return nil
+		return nil, false
 	}
 
 	oldBase := path.Base(oldID)
@@ -389,7 +409,7 @@ func planTrackedIgnoredMove(oldRoot, newRoot, oldID, newID string) *moveGitTrack
 		destPaths = append(destPaths, dst)
 	}
 	if len(destPaths) == 0 {
-		return nil
+		return nil, false
 	}
 
 	var stdin bytes.Buffer
@@ -397,11 +417,11 @@ func planTrackedIgnoredMove(oldRoot, newRoot, oldID, newID string) *moveGitTrack
 		stdin.WriteString(dst)
 		stdin.WriteByte(0)
 	}
-	checkCmd := exec.Command("git", "-C", repoTop, "check-ignore", "--no-index", "-z", "--stdin")
+	checkCmd := exec.Command("git", "-C", newRepoTop, "check-ignore", "--no-index", "-z", "--stdin")
 	checkCmd.Stdin = &stdin
 	ignoredOut, err := checkCmd.Output()
 	if err != nil || len(ignoredOut) == 0 {
-		return nil
+		return nil, false
 	}
 	var ignored []string
 	for _, raw := range bytes.Split(ignoredOut, []byte{0}) {
@@ -410,10 +430,10 @@ func planTrackedIgnoredMove(oldRoot, newRoot, oldID, newID string) *moveGitTrack
 		}
 	}
 	if len(ignored) == 0 {
-		return nil
+		return nil, false
 	}
 	sort.Strings(ignored)
-	return &moveGitTracked{Repo: repoTop, Paths: ignored}
+	return &moveGitTracked{Repo: newRepoTop, Paths: ignored}, newRepoTop == repoTop
 }
 
 func gitRepoTop(dir string) (string, bool) {

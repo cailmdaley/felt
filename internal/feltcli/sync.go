@@ -219,7 +219,10 @@ func (a *app) peerRepositories(parent context.Context, storeRoot string, peers [
 	}
 	seen := map[string]bool{"": true}
 	toplevel := func(dir string) string {
-		out, _ := a.runSyncGit(parent, dir, syncGitTimeout, "rev-parse", "--show-toplevel")
+		out, err := a.runSyncGit(parent, dir, syncGitTimeout, "rev-parse", "--show-toplevel")
+		if err != nil {
+			return "" // outside Git there is nothing to sync
+		}
 		return strings.TrimSpace(out)
 	}
 	seen[toplevel(storeRoot)] = true
