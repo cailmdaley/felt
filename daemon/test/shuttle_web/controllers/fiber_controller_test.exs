@@ -532,6 +532,32 @@ defmodule ShuttleWeb.FiberControllerTest do
     assert error =~ "does not match this daemon host"
   end
 
+  test "POST /api/v1/fiber/create preserves outcome-at without duplicating the key", %{tmp: tmp} do
+    outcome_at = "2026-12-10T11:22:33Z"
+
+    conn =
+      api_conn()
+      |> post(
+        "/api/v1/fiber/create",
+        Jason.encode!(%{
+          id: "tests/with-outcome",
+          name: "With outcome",
+          frontmatter: %{
+            "status" => "active",
+            "outcome" => "Already has an outcome",
+            "outcome-at" => outcome_at,
+            "shuttle" => %{"kind" => "oneshot", "project_dir" => tmp}
+          }
+        })
+      )
+
+    assert conn.status == 200
+    assert %{"path" => path} = Jason.decode!(conn.resp_body)
+    fm = frontmatter(File.read!(path))
+    assert length(Regex.scan(~r/^outcome-at:/m, fm)) == 1
+    assert fm =~ "outcome-at: #{outcome_at}"
+  end
+
   defp frontmatter(content) do
     [_, frontmatter | _] = String.split(content, "---\n", parts: 3)
     frontmatter

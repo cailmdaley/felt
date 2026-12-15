@@ -32,7 +32,7 @@ defmodule ShuttleWeb.FiberController do
   # final patch (transfer identity, description and source timestamps). The
   # generic splice of custom fields excludes them all: felt refuses a document
   # whose frontmatter repeats a key.
-  @felt_native_keys ~w(id name status tags outcome due role description created-at updated-at closed-at)
+  @felt_native_keys ~w(id name status tags outcome outcome-at due role description created-at updated-at closed-at)
 
   def create(conn, params) do
     case OriginRouter.route(Map.get(params, "origin")) do
@@ -258,6 +258,7 @@ defmodule ShuttleWeb.FiberController do
     operations =
       [
         {"id", uid},
+        {"outcome-at", Map.get(frontmatter, "outcome-at")},
         {"description", Map.get(frontmatter, "description")},
         {"created-at", Map.get(frontmatter, "created-at")},
         {"updated-at", Map.get(frontmatter, "updated-at")},

@@ -152,3 +152,48 @@ func TestRemoteResumeMovesDraft(t *testing.T) {
 		})
 	}
 }
+
+func TestRemoteResumeIgnoresUnreadableOwnerPath(t *testing.T) {
+	t.Parallel()
+	env := remoteLifecycleEnv(t)
+	dir, st := newStore(t)
+	seedShuttleRole(t, st, "draft", felt.StatusOpen, remoteShuttleBlock("/remote/project"), nil)
+	local := st.Path("draft")
+
+	// Simulate a remote owner path whose prefix exists locally without traverse
+	// permission (e.g. another host's /home/<user>/... on a multi-user cluster).
+	lockedDir := filepath.Join(t.TempDir(), "remote-home")
+	if err := os.Mkdir(lockedDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	ownerPath := filepath.Join(lockedDir, "loom", ".felt", "draft", "draft.md")
+	if err := os.Chmod(lockedDir, 0000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(lockedDir, 0700) })
+
+	serveDaemon(t, env, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/lifecycle":
+			workerFiberMissing(w)
+		case "/api/v1/state/composite":
+			fmt.Fprint(w, `{"remotes":{}}`)
+		case "/api/v1/fiber/create":
+			var payload map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				t.Error(err)
+				return
+			}
+			fmt.Fprintf(w, `{"id":%q,"uid":%q,"path":%q,"host":"worker","status":"active"}`, payload["id"], payload["uid"], ownerPath)
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+	}))
+
+	if _, _, err := executeIn(t, env, dir, "resume", "draft"); err != nil {
+		t.Fatalf("resume failed on unreadable remote owner path: %v", err)
+	}
+	if _, err := os.Stat(local); !os.IsNotExist(err) {
+		t.Fatalf("uncommitted local draft still exists: %v", err)
+	}
+}
