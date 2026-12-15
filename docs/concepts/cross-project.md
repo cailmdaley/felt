@@ -24,7 +24,7 @@ Two arrangements build this up, and most people end up with both:
 | are yours alone and you control all the sync | a view of your store |
 | are shared with other people | a named store |
 | have their own git remote | a named store |
-| must stay out of your store's history | a named store |
+| are yours, but must stay out of your store's remote | [a mount](#a-store-mounted-inside-another) |
 
 !!! note "Name your cross-project store whatever you like"
     You can call your own store `loom`, for example — felt neither ships that
@@ -199,8 +199,10 @@ A symlink can also place one repository's `.felt/` inside another store:
 
 The outer store then reads the project as one of its subtrees, so a fiber has two
 ids, `<project>/covariance` from outside and `covariance` from inside, and a link
-is sound or broken depending on which side reads it. Named stores have neither
-problem; this section is for stores already arranged this way.
+is sound or broken depending on which side reads it. That costs little when only
+you read both and the project is really part of the store, kept in a repository of
+its own because its files must not go to the store's remote: private notes, say.
+A store you share is better named.
 
 - **`git -C <project> config felt.enclosing ~/store`** makes felt run in the
   project a view of the store that mounts it, so `find`, links and moves reach
