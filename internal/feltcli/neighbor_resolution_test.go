@@ -72,3 +72,38 @@ func TestAbsentNeighborsCannotResolveToLocalTwins(t *testing.T) {
 		t.Fatalf("move failed to repair the real local link: %s", got)
 	}
 }
+
+// An umbrella store lists every store it may mount; a checkout resolves the
+// ones it has mounted and reports only the rest as absent.
+func TestNeighborMountedInsideTheStoreResolves(t *testing.T) {
+	t.Parallel()
+	dir, storage := newStore(t)
+	domain := filepath.Join(t.TempDir(), ".felt")
+	if err := os.MkdirAll(filepath.Join(domain, "topic"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(domain, "topic", "topic.md"), []byte("---\nname: A topic\n---\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(domain, filepath.Join(storage.Root(), "dom")); err != nil {
+		t.Fatal(err)
+	}
+	root := "---\nname: Umbrella\nneighbors: [dom, elsewhere]\n---\n[[dom/topic]] [[elsewhere/thing]]\n"
+	if err := os.WriteFile(filepath.Join(storage.Root(), "umbrella.md"), []byte(root), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runCommand(t, dir, "show", "dom/topic"); err != nil || !strings.Contains(out, "A topic") {
+		t.Fatalf("mounted neighbor did not resolve: %v\n%s", err, out)
+	}
+	out, err := runCommand(t, dir, "check", "--json")
+	if err != nil {
+		t.Fatalf("check: %v: %s", err, out)
+	}
+	var issues []felt.CheckIssue
+	if err := json.Unmarshal([]byte(out), &issues); err != nil {
+		t.Fatal(err)
+	}
+	if len(issues) != 1 || issues[0].Level != felt.CheckLevelInfo || issues[0].Message != "elsewhere: not mounted, 1 link" {
+		t.Fatalf("want only the unmounted neighbor reported: %s", out)
+	}
+}

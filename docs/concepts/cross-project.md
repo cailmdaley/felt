@@ -214,8 +214,10 @@ neighbors: [commons, work]
 For one neighbour, `neighbors: commons` also works.
 `felt check` groups unresolved links starting with those names into one info
 line per absent neighbour, such as `commons: not mounted, 18 links`. A neighbour
-is reachable when the enclosing store has that top-level directory or fiber;
-links into it are checked normally. Other unresolved links remain errors.
+is reachable when this store, or the store enclosing it, has that top-level
+directory or fiber; links into it are checked normally. An umbrella store can
+therefore list every store it may mount, and each checkout resolves the ones
+it has. Other unresolved links remain errors.
 A path starting with an absent neighbour's name stays unresolved, even when
 its final segment matches a local fiber; lookups and move rewrites cannot
 redirect it into that local fiber.

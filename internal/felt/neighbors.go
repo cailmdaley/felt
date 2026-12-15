@@ -17,8 +17,8 @@ func absentNeighborError(query string, absent map[string]int) error {
 	return nil
 }
 
-// AbsentNeighbors returns the root fiber's declared neighbors that cannot be
-// reached through an enclosing store. Each count starts at zero for check.
+// AbsentNeighbors returns the root fiber's declared neighbors that are neither
+// mounted inside this store nor reachable through an enclosing store. Each count starts at zero for check.
 func (s *Storage) AbsentNeighbors() (map[string]int, error) {
 	_, absent, err := s.neighborState()
 	return absent, err
@@ -60,12 +60,15 @@ func (s *Storage) neighborState() (string, map[string]int, error) {
 			return rootID, nil, fmt.Errorf("%s neighbors: %w", rootID, err)
 		}
 	}
-	outer, _, mounted := s.EnclosingStore()
+	stores := []string{s.root}
+	if outer, _, mounted := s.EnclosingStore(); mounted {
+		stores = append(stores, outer)
+	}
 	for _, neighbor := range neighbors {
 		reachable := false
-		if mounted {
+		for _, store := range stores {
 			for _, p := range []string{neighbor, neighbor + FileExt} {
-				if _, err := os.Stat(filepath.Join(outer, p)); err == nil {
+				if _, err := os.Stat(filepath.Join(store, p)); err == nil {
 					reachable = true
 				}
 			}
