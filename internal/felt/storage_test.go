@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -3203,7 +3204,10 @@ func TestDeleteAndMoveKeepSymlinkedMount(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			_, outer := newStore(t)
-			mounted := t.TempDir()
+			mounted := filepath.Join(t.TempDir(), DirName)
+			if err := os.Mkdir(mounted, 0o755); err != nil {
+				t.Fatal(err)
+			}
 			inner := &Storage{root: mounted}
 			if tc.bare {
 				if err := os.WriteFile(filepath.Join(mounted, "doc"+FileExt), []byte(fiber("D", "")), 0o644); err != nil {
@@ -3232,5 +3236,46 @@ func TestDeleteAndMoveKeepSymlinkedMount(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A link anyone can commit to a shared store neither widens the walk past the
+// stores nor fails the listing of a store that mounts theirs.
+func TestWalkFollowsLinksOnlyIntoStores(t *testing.T) {
+	t.Parallel()
+	_, outer := newStore(t)
+	_, shared := newStore(t)
+	writeFiberFile(t, outer, "mine", fiber("Mine", ""))
+	writeFiberFile(t, shared, "theirs", fiber("Theirs", ""))
+	elsewhere := &Storage{root: t.TempDir()}
+	writeFiberFile(t, elsewhere, "stray", fiber("Stray", ""))
+	locked := filepath.Join(t.TempDir(), DirName)
+	if err := os.Mkdir(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(shared.root, "zero"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for link, target := range map[string]string{
+		filepath.Join(outer.root, "shared"):           shared.root,
+		filepath.Join(shared.root, "plain"):           elsewhere.root,
+		filepath.Join(shared.root, "locked"):          locked,
+		filepath.Join(shared.root, "zero", "zero.md"): "/dev/zero",
+	} {
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files, err := outer.listFiberFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, file := range files {
+		ids = append(ids, file.id)
+	}
+	slices.Sort(ids)
+	if want := []string{"mine", "shared/theirs"}; !slices.Equal(ids, want) {
+		t.Fatalf("walked %v, want %v", ids, want)
 	}
 }

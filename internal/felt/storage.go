@@ -2563,6 +2563,11 @@ func (s *Storage) walkStoreOnce() ([]fiberFile, []looseFile, error) {
 			return fmt.Errorf("directory %s was not read", dir)
 		}
 		if directory.err != nil {
+			// Another account's directory behind a link holds nothing this one
+			// can list, and must not fail the store that links it.
+			if idPrefix != "" && errors.Is(directory.err, os.ErrPermission) {
+				return nil
+			}
 			return directory.err
 		}
 		entries := directory.entries
@@ -2582,6 +2587,9 @@ func (s *Storage) walkStoreOnce() ([]fiberFile, []looseFile, error) {
 					continue
 				}
 				if info.IsDir() {
+					if !insideFeltDir(target) {
+						continue
+					}
 					inner, err := filepath.Rel(walkBaseResolved, fullPath)
 					if err != nil {
 						continue
@@ -2590,6 +2598,9 @@ func (s *Storage) walkStoreOnce() ([]fiberFile, []looseFile, error) {
 					if err := walkFn(target, nextPrefix); err != nil {
 						return err
 					}
+					continue
+				}
+				if !info.Mode().IsRegular() {
 					continue
 				}
 				// Symlink to a regular file (e.g. a fiber .md symlinked in from
@@ -2651,6 +2662,14 @@ func (s *Storage) walkStoreOnce() ([]fiberFile, []looseFile, error) {
 		return nil, nil, fmt.Errorf("walking .felt directory: %w", err)
 	}
 	return files, loose, nil
+}
+
+// insideFeltDir reports whether a resolved directory is a `.felt` or inside
+// one. The walk follows a directory link only there: a link to anywhere else
+// (`/`, a data directory) mounts no fibers, and whoever can write to a shared
+// store can commit one.
+func insideFeltDir(dir string) bool {
+	return slices.Contains(strings.Split(filepath.ToSlash(dir), "/"), DirName)
 }
 
 // fiberIDFromRelativePath returns (id, entryPoint, ok). entryPoint is true

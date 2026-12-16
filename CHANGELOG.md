@@ -15,6 +15,7 @@ maintainer declares ([Versioning](docs/dev/releasing.md#versioning)).
 ### Added
 
 - **Each store says whether its notes may start work.** `stores.json` takes a second list, `notes_only`, for stores that are read, searched and shown while nothing in them launches or wakes an agent, so you can share notes with people who must not run agents on your machine ([Which stores may start work](docs/shuttle/configuration.md#which-stores-may-start-work)).
+- **felt follows a directory link only into a `.felt`.** A link inside a store to anywhere else (`/`, a data directory) mounts nothing, a linked directory this account may not read is skipped, and a fiber file linked to a device is not read. One such link committed to a shared store used to fail the listing of every store that mounts it.
 
 ## [2.2.0] — 2026-11-23
 
