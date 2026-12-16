@@ -417,10 +417,14 @@ func (a *app) syncStore(parent context.Context, storeRoot string, push bool, fet
 	}
 	var mergeOutput string
 	var mergeErr error
+	var lastOrigHead string
 	const maxHeadRaceRetries = 2
 	for attempt := 0; attempt <= maxHeadRaceRetries; attempt++ {
 		origHead, headErr := git("rev-parse", "HEAD")
 		origHead = strings.TrimSpace(origHead)
+		if headErr == nil && origHead != "" {
+			lastOrigHead = origHead
+		}
 
 		mergeOutput, mergeErr = git("merge", "--ff", "--no-autostash", "--no-overwrite-ignore", "--no-edit", "FETCH_HEAD")
 		if mergeErr != nil && isIndexLockError(mergeOutput, gitDir) {
@@ -451,6 +455,21 @@ func (a *app) syncStore(parent context.Context, storeRoot string, push bool, fet
 		}
 		if hasUnmergedIndex(git) {
 			return fmt.Errorf("upstream merge has conflicts; resolve and commit them, then retry `felt sync`: %s", strings.TrimSpace(mergeOutput))
+		}
+		// Never leave a stray MERGE_HEAD on disk after a non-conflict merge
+		// failure when nothing extra is staged: another worker running
+		// `git add .felt && git commit` on the same checkout would silently
+		// seal that MERGE_HEAD as an evil merge.
+		if _, statErr := os.Stat(filepath.Join(gitDir, "MERGE_HEAD")); statErr == nil {
+			cleaned := false
+			if lastOrigHead != "" {
+				cleaned, _ = recoverHeadRaceMerge(git, gitDir, lastOrigHead)
+			}
+			if !cleaned {
+				if _, cachedErr := git("diff", "--cached", "--quiet", "--"); cachedErr == nil {
+					_, _ = git("merge", "--abort")
+				}
+			}
 		}
 		return fmt.Errorf("merging felt store upstream failed: %w: %s", mergeErr, strings.TrimSpace(mergeOutput))
 	}
@@ -832,7 +851,15 @@ func (a *app) runSyncGit(parent context.Context, dir string, timeout time.Durati
 		ctx, cancel = context.WithTimeout(parent, timeout)
 		defer cancel()
 	}
-	fullArgs := append([]string{"--no-optional-locks", "-C", dir}, args...)
+	// Keep sync's Git operations single-threaded so low-pid cluster login nodes
+	// do not fail mid-merge with EAGAIN on pthread_create.
+	fullArgs := append([]string{
+		"--no-optional-locks",
+		"-c", "index.threads=1",
+		"-c", "core.preloadindex=false",
+		"-c", "checkout.workers=1",
+		"-C", dir,
+	}, args...)
 	cmd := a.env.CommandContext(ctx, "git", fullArgs...)
 	var extraEnv []string
 	if a.env.Getenv("GIT_TERMINAL_PROMPT") == "" {

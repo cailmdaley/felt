@@ -15,7 +15,15 @@ func TestSyncNetworkTimeoutDoesNotApplyToLocalMerge(t *testing.T) {
 	lock := filepath.Join(t.TempDir(), "index.lock")
 	env.Set("SYNC_INDEX_LOCK", lock)
 	fakeCommand(t, env, "git", `#!/bin/sh
-case "$4" in
+sub=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --no-optional-locks) shift ;;
+    -c|-C) shift 2 ;;
+    *) sub="$1"; break ;;
+  esac
+done
+case "$sub" in
  fetch) exec sleep 30 ;;
  merge)
    : > "$SYNC_INDEX_LOCK"

@@ -1059,4 +1059,43 @@ fi
 			t.Fatalf("MERGE_HEAD should have remained untouched: %v", statErr)
 		}
 	})
+
+	t.Run("exhausted non-conflict merge failure cleans up stray MERGE_HEAD", func(t *testing.T) {
+		t.Parallel()
+		f := newSyncFixture(t)
+		writeSyncFile(t, f.peer, ".felt/peer/peer.md", "---\nname: Peer\n---\n")
+		syncTestGit(t, f.peer, "add", ".felt")
+		syncTestGit(t, f.peer, "commit", "-m", "peer commit")
+		syncTestGit(t, f.peer, "push")
+
+		writeSyncFile(t, f.clone, ".felt/local/local.md", "---\nname: Local\n---\n")
+		syncTestGit(t, f.clone, "add", ".felt")
+		syncTestGit(t, f.clone, "commit", "-m", "local commit")
+
+		// Move HEAD on every merge attempt so all retries fail without conflicts.
+		hookPath := filepath.Join(f.clone, ".git", "hooks", "prepare-commit-msg")
+		if err := os.MkdirAll(filepath.Dir(hookPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		script := `#!/bin/sh
+if [ "$2" = "merge" ]; then
+  PARENT=$(git rev-parse HEAD)
+  NEW=$(printf 'concurrent commit\n' | git commit-tree "$PARENT^{tree}" -p "$PARENT")
+  git update-ref HEAD "$NEW"
+fi
+`
+		if err := os.WriteFile(hookPath, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		env, _ := testEnv(t)
+		a := testApp(t, env)
+		a.dir = f.clone
+		if err := a.syncCmd().Execute(); err == nil {
+			t.Fatal("expected sync to fail once head-race retries are exhausted")
+		}
+		if _, statErr := os.Stat(filepath.Join(f.clone, ".git", "MERGE_HEAD")); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("stray MERGE_HEAD left behind after non-conflict merge failure: %v", statErr)
+		}
+	})
 }
