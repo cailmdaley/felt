@@ -1912,36 +1912,51 @@ defmodule Shuttle.Poller do
          not Map.get(worker, :identity_captured, false) do
       # A capture initializes identity once. Succession is folded before the
       # write so a /clear observed while capture was pending is not lost.
-      current = Shuttle.SessionBinding.current(session_bindings(), uuid)
+      binding = session_bindings()
+      current = Shuttle.SessionBinding.current(binding, uuid)
+      key = running_key(state, fiber_id)
+      exclude = other_worker_sessions(state, binding, key)
 
-      case Shuttle.Continuation.backfill_session_uuid(
-             state.runner,
-             Keyword.get(opts, :felt_store),
-             fiber_id,
-             current
-           ) do
-        :ok ->
-          Dispatcher.complete_resume_fallback(Keyword.get(opts, :fallback_signal), current)
+      if MapSet.member?(exclude, uuid) or MapSet.member?(exclude, current) do
+        Logger.warning(
+          "Refusing to bind captured session #{current} to #{fiber_id}: already owned by another running worker"
+        )
 
-          Shuttle.SessionLedger.record(
-            Keyword.merge(opts, fiber: fiber_id, session: current, kind: :dispatch)
-          )
+        send(
+          state.self_ref,
+          {:identity_capture_failed, fiber_id, token,
+           "captured session #{current} already owned by another running worker"}
+        )
 
-          key = running_key(state, fiber_id)
+        {:noreply, state}
+      else
+        case Shuttle.Continuation.backfill_session_uuid(
+               state.runner,
+               Keyword.get(opts, :felt_store),
+               fiber_id,
+               current
+             ) do
+          :ok ->
+            Dispatcher.complete_resume_fallback(Keyword.get(opts, :fallback_signal), current)
 
-          worker =
-            state.running[key]
-            |> Map.put(:identity_captured, true)
-            |> Map.put(:session_uuid, current)
-            |> Map.delete(:identity_error)
+            Shuttle.SessionLedger.record(
+              Keyword.merge(opts, fiber: fiber_id, session: current, kind: :dispatch)
+            )
 
-          state = put_running(state, key, worker)
+            worker =
+              state.running[key]
+              |> Map.put(:identity_captured, true)
+              |> Map.put(:session_uuid, current)
+              |> Map.delete(:identity_error)
 
-          {:noreply, refresh_worker_document(state, fiber_id)}
+            state = put_running(state, key, worker)
 
-        {:error, reason} ->
-          send(state.self_ref, {:identity_capture_failed, fiber_id, token, inspect(reason)})
-          {:noreply, state}
+            {:noreply, refresh_worker_document(state, fiber_id)}
+
+          {:error, reason} ->
+            send(state.self_ref, {:identity_capture_failed, fiber_id, token, inspect(reason)})
+            {:noreply, state}
+        end
       end
     else
       {:noreply, state}
@@ -3758,7 +3773,8 @@ defmodule Shuttle.Poller do
         uid: metadata_uid(worker),
         harness: Shuttle.SessionLedger.harness_for_cli(cli),
         role: Map.get(worker, :role),
-        fallback_signal: signal
+        fallback_signal: signal,
+        exclude: other_worker_sessions(state, session_bindings(), key)
       ]
 
       with true <- Shuttle.Harness.call(cli, :identity, [], nil) == "reported",
@@ -5331,7 +5347,8 @@ defmodule Shuttle.Poller do
                is_nil(Keyword.get(opts, :user_message)) and
                is_nil(Keyword.get(opts, :resume_mode)) and
                not standing?(fiber) and Shuttle.Continuation.restoration?(fiber),
-           threads: cached_thread_inputs(state)
+           threads: cached_thread_inputs(state),
+           exclude: other_worker_sessions(state, session_bindings(), runtime_key)
          ) do
       {:ok, session} ->
         dispatched_fiber =

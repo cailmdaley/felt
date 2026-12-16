@@ -74,18 +74,22 @@ defmodule Shuttle.Harness.Antigravity do
   end
 
   # The newest `session_start` this harness reported in `work_dir` since the
-  # dispatch, whose conversation carries the dispatch prompt's fiber line.
+  # dispatch, whose initial launch prompt carries the dispatch prompt's fiber
+  # line and whose id is not already owned by another worker.
   @impl true
   def find_session(work_dir, dispatched_after, opts) do
     since = DateTime.to_unix(dispatched_after, :millisecond) - 5_000
     fiber_id = Keyword.fetch!(opts, :fiber_id)
+    exclude = Keyword.get(opts, :exclude, MapSet.new())
 
     session_starts()
     |> Enum.find_value(:error, fn
       %{"sessionId" => id, "cwd" => cwd, "timestamp" => at}
       when is_binary(id) and is_binary(cwd) and is_integer(at) and at >= since ->
-        if Shuttle.Harness.same_directory?(cwd, work_dir) and mentions?(id, fiber_id),
-          do: {:ok, id}
+        if not MapSet.member?(exclude, id) and
+             Shuttle.Harness.same_directory?(cwd, work_dir) and
+             mentions?(id, fiber_id),
+           do: {:ok, id}
 
       _ ->
         nil
@@ -108,18 +112,11 @@ defmodule Shuttle.Harness.Antigravity do
     |> Stream.filter(&match?(%{"type" => "session_start", "harness" => "antigravity"}, &1))
   end
 
-  defp mentions?(id, fiber_id) do
-    Enum.any?(transcript_globs(id, []), fn pattern ->
-      pattern
-      |> Shuttle.FS.wildcard()
-      |> Enum.any?(fn path ->
-        case Shuttle.FS.read(path) do
-          {:ok, content} -> Shuttle.Harness.names_fiber?(content, fiber_id)
-          _ -> false
-        end
-      end)
-    end)
-  end
+  # Match only the conversation's initial prompt (line 1) so an orchestrator
+  # mentioning a child fiber in a later turn or tool output cannot be claimed
+  # by that child.
+  defp mentions?(id, fiber_id),
+    do: Shuttle.Harness.initial_prompt_names_fiber?("antigravity", id, fiber_id)
 
   @impl true
   def transcript_root(opts), do: HarnessPaths.antigravity_brain_root(opts)

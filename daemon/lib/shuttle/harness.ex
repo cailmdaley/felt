@@ -154,19 +154,22 @@ defmodule Shuttle.Harness do
           {:ok, String.t()} | :error
   def scan_session_files(paths, header, work_dir, dispatched_after, opts) do
     fiber_id = Keyword.fetch!(opts, :fiber_id)
+    exclude = Keyword.get(opts, :exclude, MapSet.new())
     earliest = DateTime.add(dispatched_after, -5, :second)
 
     Enum.find_value(paths, :error, fn path ->
       with {:ok, content} <- Shuttle.FS.read(path),
-           [first | _] <- String.split(content, "\n", parts: 2),
+           [first | rest] <- String.split(content, "\n", parts: 3),
            {:ok, record} <- Jason.decode(first),
            {:ok, %{"cwd" => cwd, "timestamp" => stamp, "id" => id}}
            when is_binary(cwd) and is_binary(stamp) and is_binary(id) and id != "" <-
              header.(record),
+           false <- MapSet.member?(exclude, id),
            {:ok, started_at, _} <- DateTime.from_iso8601(stamp),
            true <- same_directory?(cwd, work_dir),
            true <- DateTime.compare(started_at, earliest) != :lt,
-           true <- names_fiber?(content, fiber_id) do
+           head = Enum.join([first | Enum.take(rest, 1)], "\n"),
+           true <- names_fiber?(head, fiber_id) do
         {:ok, id}
       else
         _ -> nil

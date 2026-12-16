@@ -1742,7 +1742,9 @@ defmodule Shuttle.Dispatcher do
          opts,
          deadline
        ) do
-    case capture_session_uuid(cli, work_dir, fiber_id, dispatched_after, deadline) do
+    exclude = Keyword.get(opts, :exclude, MapSet.new())
+
+    case capture_session_uuid(cli, work_dir, fiber_id, dispatched_after, deadline, exclude) do
       {:ok, uuid} ->
         case Keyword.get(opts, :poller) do
           nil ->
@@ -1951,16 +1953,19 @@ defmodule Shuttle.Dispatcher do
 
   # Ask the harness for the conversation this worker started until the
   # elapsed-time deadline (`Shuttle.Harness.find_session/3`).
-  defp capture_session_uuid(cli, work_dir, fiber_id, dispatched_after, deadline) do
+  defp capture_session_uuid(cli, work_dir, fiber_id, dispatched_after, deadline, exclude) do
     if System.monotonic_time(:millisecond) >= deadline do
       {:error, "timed out waiting for the harness to report its session"}
     else
       :timer.sleep(Shuttle.Env.app(:session_capture_poll_ms, @session_capture_poll_ms))
-      find = [fiber_id: fiber_id]
+      find = [fiber_id: fiber_id, exclude: exclude]
 
       case Shuttle.Harness.call(cli, :find_session, [work_dir, dispatched_after, find], :error) do
-        {:ok, uuid} -> {:ok, uuid}
-        :error -> capture_session_uuid(cli, work_dir, fiber_id, dispatched_after, deadline)
+        {:ok, uuid} ->
+          {:ok, uuid}
+
+        :error ->
+          capture_session_uuid(cli, work_dir, fiber_id, dispatched_after, deadline, exclude)
       end
     end
   end

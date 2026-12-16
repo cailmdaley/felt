@@ -1578,4 +1578,60 @@ defmodule Shuttle.PollerIdentityTest do
     assert runtime.state == "blocked"
     assert runtime.launch_error =~ "startup prompt"
   end
+
+  test "captured session belonging to another running worker is never stolen" do
+    root = MockRunner.felt_root()
+    parent_id = "tests/bmodes-parent"
+    child_id = "tests/bmodes-child"
+    parent_uuid = "c128d02b-1111-4111-8111-111111111111"
+    now = DateTime.utc_now() |> DateTime.to_iso8601()
+
+    MockRunner.set_fiber(parent_id, make_fiber(parent_id))
+
+    MockRunner.set_shuttle(
+      parent_id,
+      "kind: oneshot\nagent: agy-neon\nproject_dir: #{root}\nruntime:\n  session_uuid: #{parent_uuid}\n  dispatched_at: #{now}\n"
+    )
+
+    MockRunner.set_fiber(child_id, make_fiber(child_id))
+
+    MockRunner.set_shuttle(
+      child_id,
+      "kind: oneshot\nagent: agy-neon\nproject_dir: #{root}\nruntime:\n  dispatched_at: #{now}\n"
+    )
+
+    MockRunner.add_tmux_session(FiberUid.session(parent_id))
+    MockRunner.add_tmux_session(FiberUid.session(child_id))
+
+    {:ok, poller} =
+      start_poller!(
+        runner: MockRunner,
+        own_host_id: "test-host",
+        poll_interval_ms: 60_000,
+        max_concurrent_workers: 0,
+        felt_stores: [root]
+      )
+
+    settle_poller!(poller)
+    sync_poll_cycle!(poller)
+    assert Poller.session_uuid(poller, parent_id) == parent_uuid
+    assert Poller.session_uuid(poller, child_id) == nil
+
+    state = :sys.get_state(poller)
+
+    child_worker =
+      Enum.find_value(state.running, fn {_k, w} -> if w.fiber_id == child_id, do: w end)
+
+    assert child_worker.identity_token != nil
+
+    send(
+      poller,
+      {:captured_session, child_id, child_worker.identity_token, parent_uuid, [felt_store: root]}
+    )
+
+    settle_poller!(poller)
+    assert Poller.session_uuid(poller, child_id) == nil
+    assert get_in(MockRunner.fiber(child_id), ["shuttle", "runtime", "session_uuid"]) == nil
+    assert Poller.session_uuid(poller, parent_id) == parent_uuid
+  end
 end

@@ -215,6 +215,122 @@ defmodule Shuttle.HarnessConformanceTest do
     end
   end
 
+  @tag :tmp_dir
+  test "find_session ignores later transcript mentions and already-owned sessions", %{
+    tmp_dir: tmp
+  } do
+    work = Path.join(tmp, "work")
+    File.mkdir_p!(work)
+    dispatched = DateTime.utc_now()
+    at = DateTime.to_unix(dispatched, :millisecond)
+
+    orchestrator_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    child_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    parent_fiber = "unions/bmodes"
+    child_fiber = "unions/bmodes/psf-floor-real-sky-lever"
+
+    # Antigravity: orchestrator mentions child fiber only on line 2 (later turn).
+    brain = Path.join(tmp, "brain")
+    events = Path.join(tmp, "events.jsonl")
+    Shuttle.Test.Env.put_env("SHUTTLE_ANTIGRAVITY_BRAIN_DIR", brain)
+    Shuttle.Test.Env.put_env("SHUTTLE_EVENTS_FILE", events)
+
+    orch_logs = Path.join([brain, orchestrator_id, ".system_generated", "logs"])
+    File.mkdir_p!(orch_logs)
+
+    File.write!(
+      Path.join(orch_logs, "transcript_full.jsonl"),
+      Jason.encode!(%{"type" => "USER_INPUT", "content" => "Fiber: #{parent_fiber}\n"}) <>
+        "\n" <>
+        Jason.encode!(%{"type" => "TOOL_OUTPUT", "content" => "Fiber: #{child_fiber}\n"}) <> "\n"
+    )
+
+    child_logs = Path.join([brain, child_id, ".system_generated", "logs"])
+    File.mkdir_p!(child_logs)
+
+    File.write!(
+      Path.join(child_logs, "transcript_full.jsonl"),
+      Jason.encode!(%{"type" => "USER_INPUT", "content" => "Fiber: #{child_fiber}\n"}) <> "\n"
+    )
+
+    File.write!(
+      events,
+      Jason.encode!(%{
+        "type" => "session_start",
+        "harness" => "antigravity",
+        "sessionId" => orchestrator_id,
+        "cwd" => work,
+        "timestamp" => at + 200
+      }) <> "\n"
+    )
+
+    # Child must not bind the orchestrator's session just because line 2 mentions it.
+    assert :error =
+             Harness.Antigravity.find_session(work, dispatched, fiber_id: child_fiber)
+
+    # Once the child's own session starts, it binds cleanly unless excluded.
+    File.write!(
+      events,
+      Jason.encode!(%{
+        "type" => "session_start",
+        "harness" => "antigravity",
+        "sessionId" => child_id,
+        "cwd" => work,
+        "timestamp" => at + 300
+      }) <> "\n",
+      [:append]
+    )
+
+    assert {:ok, ^child_id} =
+             Harness.Antigravity.find_session(work, dispatched, fiber_id: child_fiber)
+
+    assert :error =
+             Harness.Antigravity.find_session(work, dispatched,
+               fiber_id: child_fiber,
+               exclude: MapSet.new([child_id])
+             )
+
+    # Pi: header on line 1, parent prompt on line 2, mention of child on line 3.
+    Shuttle.Test.Env.put_env("SHUTTLE_PI_SESSIONS_DIR", Path.join(tmp, "pi"))
+    pi_sessions = Shuttle.HarnessPaths.pi_sessions_dir(work)
+    File.mkdir_p!(pi_sessions)
+
+    pi_header = fn id ->
+      Jason.encode!(%{
+        "type" => "session",
+        "id" => id,
+        "cwd" => work,
+        "timestamp" => DateTime.to_iso8601(dispatched)
+      })
+    end
+
+    File.write!(
+      Path.join(pi_sessions, "2-orch.jsonl"),
+      pi_header.(orchestrator_id) <>
+        "\n" <>
+        Jason.encode!(%{"type" => "message", "content" => "Fiber: #{parent_fiber}"}) <>
+        "\n" <>
+        Jason.encode!(%{"type" => "message", "content" => "Fiber: #{child_fiber}"}) <> "\n"
+    )
+
+    assert :error = Harness.Pi.find_session(work, dispatched, fiber_id: child_fiber)
+
+    File.write!(
+      Path.join(pi_sessions, "1-child.jsonl"),
+      pi_header.(child_id) <>
+        "\n" <>
+        Jason.encode!(%{"type" => "message", "content" => "Fiber: #{child_fiber}"}) <> "\n"
+    )
+
+    assert {:ok, ^child_id} = Harness.Pi.find_session(work, dispatched, fiber_id: child_fiber)
+
+    assert :error =
+             Harness.Pi.find_session(work, dispatched,
+               fiber_id: child_fiber,
+               exclude: MapSet.new([child_id])
+             )
+  end
+
   test "an Antigravity transcript's tail gives its latest turn's context and cache reads" do
     usage = TranscriptUsage.read(fixture("antigravity", "transcript.jsonl"), "antigravity")
 
