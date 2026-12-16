@@ -3,9 +3,15 @@
 package messaging
 
 import (
+	"context"
+	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/cailmdaley/felt/internal/sysenv"
 )
 
 func TestParseLinuxProcessStatRejectsZombies(t *testing.T) {
@@ -87,5 +93,43 @@ func TestZombieProcessIsNotAlive(t *testing.T) {
 	}
 	if id := ProbeProcessIdentity(pid); id.Status != "gone" {
 		t.Fatalf("ProbeProcessIdentity(%d) = %+v; want status gone", pid, id)
+	}
+}
+
+func TestClaudeDiscoverDropsZombiePID(t *testing.T) {
+	t.Parallel()
+	cmd := exec.Command("/bin/true")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Wait() }()
+	zombiePID := cmd.Process.Pid
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, dead, ok := linuxProcessStat(zombiePID); ok && dead {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, dead, ok := linuxProcessStat(zombiePID); !ok || !dead {
+		t.Fatalf("expected child %d to become zombie", zombiePID)
+	}
+
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "claude")
+	script := fmt.Sprintf("#!/bin/sh\ncat <<'JSON'\n[{\"pid\":%d,\"sessionId\":\"zombie-sess\",\"status\":\"busy\",\"cwd\":\"/tmp\"},{\"pid\":%d,\"sessionId\":\"live-sess\",\"status\":\"idle\",\"cwd\":\"/tmp\"}]\nJSON\n", zombiePID, os.Getpid())
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env := sysenv.New(dir, []string{
+		"PATH=" + dir + ":" + os.Getenv("PATH"),
+		"SHUTTLE_DATA_DIR=" + filepath.Join(dir, "data"),
+	})
+	sessions, err := (claudeAdapter{}).discover(context.Background(), env, "hub")
+	if err != nil {
+		t.Fatalf("discover: %v", err)
+	}
+	if len(sessions) != 1 || sessions[0].ID != "live-sess" {
+		t.Fatalf("discover returned %+v; want only live-sess", sessions)
 	}
 }

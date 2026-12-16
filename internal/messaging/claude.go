@@ -51,6 +51,9 @@ func (claudeAdapter) discover(ctx context.Context, env *sysenv.Env, host string)
 		if id == "" {
 			continue
 		}
+		if pid := intField(m, "pid"); pid > 0 && !processAlive(pid, "") {
+			continue
+		}
 		addr, _ := FormatAddress(host, "claude", id)
 		capabilities := []string{}
 		if MailboxAvailable(env, "claude", id, host) {
@@ -79,6 +82,21 @@ func stringField(m map[string]any, keys ...string) string {
 		}
 	}
 	return ""
+}
+func intField(m map[string]any, keys ...string) int {
+	for _, k := range keys {
+		switch v := m[k].(type) {
+		case float64:
+			if v > 0 && float64(int(v)) == v {
+				return int(v)
+			}
+		case int:
+			if v > 0 {
+				return v
+			}
+		}
+	}
+	return 0
 }
 func (claudeAdapter) send(ctx context.Context, env *sysenv.Env, a Address, r Request) (Receipt, error) {
 	if r.Wake {

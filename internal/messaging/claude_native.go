@@ -264,7 +264,7 @@ func claudeNativeAvailable(env *sysenv.Env, id, host string) bool {
 		return false
 	}
 	st := info.Sys().(*syscall.Stat_t)
-	return uint64(st.Dev) == r.Device && uint64(st.Ino) == r.Inode && r.PID > 0
+	return uint64(st.Dev) == r.Device && uint64(st.Ino) == r.Inode && r.PID > 0 && processAlive(r.PID, "")
 }
 
 // sendClaudeNative writes req to the receiver's native socket and observes its
