@@ -2433,7 +2433,7 @@ func (s *Storage) readExistingPathWithMode(id string, mode ParseMode) (*Felt, bo
 	if err != nil {
 		return nil, false, fmt.Errorf("checking file %s: %w", filePath, err)
 	}
-	if info.IsDir() {
+	if !readableFile(info) {
 		return nil, false, nil
 	}
 
@@ -2552,12 +2552,17 @@ func (s *Storage) walkStoreOnce() ([]fiberFile, []looseFile, error) {
 	// `../../<somewhere>/...`. The convention matches how regular
 	// directories work: the path you place a symlink at *is* its name in
 	// the outer namespace.
-	var walkFn func(walkBase, idPrefix string) error
+	//
+	// `within` holds the roots of the tiers the walk is inside. Below the first,
+	// a link back into any of them is not followed: a mounted store gives its
+	// host's fibers no second address, and cannot chain links between its own
+	// directories into a walk that grows with the square of their number.
+	var walkFn func(walkBase, idPrefix string, within []string) error
 	// walkDirFn flattens one tier's concurrently read directory snapshots in
 	// sequential DFS order. Each snapshot keeps sibling entries together, so
 	// report.html detection reuses the listing rather than statting each fiber.
-	var walkDirFn func(dir, walkBaseResolved, idPrefix string, entriesByDir map[string]tierDirectory) error
-	walkDirFn = func(dir, walkBaseResolved, idPrefix string, entriesByDir map[string]tierDirectory) error {
+	var walkDirFn func(dir, walkBaseResolved, idPrefix string, within []string, entriesByDir map[string]tierDirectory) error
+	walkDirFn = func(dir, walkBaseResolved, idPrefix string, within []string, entriesByDir map[string]tierDirectory) error {
 		directory, ok := entriesByDir[dir]
 		if !ok {
 			return fmt.Errorf("directory %s was not read", dir)
@@ -2587,7 +2592,8 @@ func (s *Storage) walkStoreOnce() ([]fiberFile, []looseFile, error) {
 					continue
 				}
 				if info.IsDir() {
-					if !insideFeltDir(target) {
+					back := idPrefix != "" && slices.ContainsFunc(within, func(base string) bool { return holdsPath(base, target) })
+					if back || !insideFeltDir(target) {
 						continue
 					}
 					inner, err := filepath.Rel(walkBaseResolved, fullPath)
@@ -2595,19 +2601,19 @@ func (s *Storage) walkStoreOnce() ([]fiberFile, []looseFile, error) {
 						continue
 					}
 					nextPrefix := path.Join(idPrefix, filepath.ToSlash(inner))
-					if err := walkFn(target, nextPrefix); err != nil {
+					if err := walkFn(target, nextPrefix, within); err != nil {
 						return err
 					}
 					continue
 				}
-				if !info.Mode().IsRegular() {
+				if !readableFile(info) {
 					continue
 				}
 				// Symlink to a regular file (e.g. a fiber .md symlinked in from
 				// elsewhere): fall through to the normal file handling below.
 			}
 			if d.IsDir() {
-				if err := walkDirFn(fullPath, walkBaseResolved, idPrefix, entriesByDir); err != nil {
+				if err := walkDirFn(fullPath, walkBaseResolved, idPrefix, within, entriesByDir); err != nil {
 					return err
 				}
 				continue
@@ -2646,7 +2652,7 @@ func (s *Storage) walkStoreOnce() ([]fiberFile, []looseFile, error) {
 		}
 		return nil
 	}
-	walkFn = func(walkBase, idPrefix string) error {
+	walkFn = func(walkBase, idPrefix string, within []string) error {
 		walkBaseResolved, err := filepath.EvalSymlinks(walkBase)
 		if err != nil {
 			return nil // skip unresolvable roots
@@ -2656,9 +2662,10 @@ func (s *Storage) walkStoreOnce() ([]fiberFile, []looseFile, error) {
 		}
 		visited[walkBaseResolved] = struct{}{}
 		entriesByDir := readTierDirectories(walkBaseResolved)
-		return walkDirFn(walkBaseResolved, walkBaseResolved, idPrefix, entriesByDir)
+		within = append(slices.Clone(within), walkBaseResolved)
+		return walkDirFn(walkBaseResolved, walkBaseResolved, idPrefix, within, entriesByDir)
 	}
-	if err := walkFn(rootResolved, ""); err != nil {
+	if err := walkFn(rootResolved, "", nil); err != nil {
 		return nil, nil, fmt.Errorf("walking .felt directory: %w", err)
 	}
 	return files, loose, nil
@@ -2670,6 +2677,18 @@ func (s *Storage) walkStoreOnce() ([]fiberFile, []looseFile, error) {
 // store can commit one.
 func insideFeltDir(dir string) bool {
 	return slices.Contains(strings.Split(filepath.ToSlash(dir), "/"), DirName)
+}
+
+// readableFile reports whether a link's target is a file with an end. The
+// kernel's endless and blocking files (`/proc/self/pagemap`) call themselves
+// regular and zero bytes long; an empty file is no fiber either.
+func readableFile(info os.FileInfo) bool {
+	return info.Mode().IsRegular() && info.Size() > 0
+}
+
+// holdsPath reports whether path is dir or inside it; both are resolved.
+func holdsPath(dir, path string) bool {
+	return path == dir || strings.HasPrefix(path, dir+string(filepath.Separator))
 }
 
 // fiberIDFromRelativePath returns (id, entryPoint, ok). entryPoint is true
@@ -3230,8 +3249,10 @@ func readFrontmatterFile(path string) ([]byte, error) {
 	defer file.Close()
 	r := bufio.NewReader(file)
 
-	first, err := r.ReadBytes('\n')
-	if err != nil && err != io.EOF {
+	// The delimiter fits the reader's buffer; a longer line is some other file,
+	// not read to its end.
+	first, err := r.ReadSlice('\n')
+	if err != nil && err != io.EOF && err != bufio.ErrBufferFull {
 		return nil, err
 	}
 	if len(first) == 0 {

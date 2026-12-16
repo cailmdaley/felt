@@ -9,6 +9,7 @@ import (
 	"path"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -556,6 +557,9 @@ func parseFrontmatter(id string, frontmatter []byte) (*Felt, error) {
 			if err := extra[key].Decode(&value); err != nil {
 				return nil, fmt.Errorf("parsing YAML frontmatter field %q: %w", key, err)
 			}
+			if nestsDeeper(value, maxFieldNesting) {
+				return nil, fmt.Errorf("parsing YAML frontmatter field %q: nested more than %d levels deep", key, maxFieldNesting)
+			}
 		}
 		if len(extra) > 0 {
 			f.ExtraFields = extra
@@ -565,6 +569,32 @@ func parseFrontmatter(id string, frontmatter []byte) (*Felt, error) {
 
 	f.canonicalizeName()
 	return f, nil
+}
+
+// maxFieldNesting bounds how deep an opaque frontmatter value nests. Indented
+// JSON grows with the square of the depth, so a few kilobytes of brackets in
+// one note would otherwise cost a listing of its store hundreds of megabytes.
+const maxFieldNesting = 64
+
+func nestsDeeper(value any, levels int) bool {
+	deeper := func(inner any) bool { return levels == 0 || nestsDeeper(inner, levels-1) }
+	switch value := value.(type) {
+	case []any:
+		return slices.ContainsFunc(value, deeper)
+	case map[string]any:
+		for _, inner := range value {
+			if deeper(inner) {
+				return true
+			}
+		}
+	case map[any]any:
+		for _, inner := range value {
+			if deeper(inner) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // frontmatterMappingNode parses frontmatter and returns its top-level mapping

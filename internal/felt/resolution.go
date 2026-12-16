@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/cailmdaley/felt/internal/sysenv"
@@ -274,7 +275,8 @@ func ReadResolved(storage *Storage, scopeID, query string, read func(Ref) (*Felt
 // resolveUIDRef searches the full enclosing namespace, then the other named
 // stores: intrinsic identities are global to the machine's stores, including
 // fibers outside a project view. It refuses a UID two fibers of the namespace
-// share instead of choosing whichever path a walk sees first.
+// share instead of choosing whichever path a walk sees first; asked of a store
+// itself, its one own fiber answers over copies in the stores mounted there.
 func resolveUIDRef(storage *Storage, uid string) (Ref, error) {
 	ref, err := resolveNamespaceUIDRef(storage, uid)
 	if !errors.Is(err, errNoFiberUID) {
@@ -320,6 +322,18 @@ func resolveNamespaceUIDRef(storage *Storage, uid string) (Ref, error) {
 	matches, err := search.ListMetadataByUID(uid)
 	if err != nil {
 		return Ref{}, fmt.Errorf("listing fibers for UID %q: %w", uid, err)
+	}
+	if !enclosing && len(matches) > 1 {
+		// A store's own fiber outranks a copy of it in a store mounted there,
+		// whose writers could otherwise make its identity unreadable.
+		root, err := filepath.EvalSymlinks(search.root)
+		if err != nil {
+			return Ref{}, fmt.Errorf("resolving .felt path: %w", err)
+		}
+		own := slices.DeleteFunc(slices.Clone(matches), func(f *Felt) bool { return !holdsPath(root, f.Path) })
+		if len(own) == 1 {
+			matches = own
+		}
 	}
 	if len(matches) > 1 {
 		ids := make([]string, len(matches))

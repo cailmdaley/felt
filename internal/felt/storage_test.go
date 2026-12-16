@@ -3253,14 +3253,21 @@ func TestWalkFollowsLinksOnlyIntoStores(t *testing.T) {
 	if err := os.Mkdir(locked, 0); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(filepath.Join(shared.root, "zero"), 0o755); err != nil {
-		t.Fatal(err)
+	for _, dir := range []string{"zero", "proc"} {
+		if err := os.Mkdir(filepath.Join(shared.root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for link, target := range map[string]string{
 		filepath.Join(outer.root, "shared"):           shared.root,
 		filepath.Join(shared.root, "plain"):           elsewhere.root,
 		filepath.Join(shared.root, "locked"):          locked,
 		filepath.Join(shared.root, "zero", "zero.md"): "/dev/zero",
+		// Regular and zero bytes long, and never ends.
+		filepath.Join(shared.root, "proc", "proc.md"): "/proc/self/pagemap",
+		// Back into a store the walk is already in: no second address.
+		filepath.Join(shared.root, "back"):  outer.root,
+		filepath.Join(shared.root, "alias"): filepath.Join(shared.root, "theirs"),
 	} {
 		if err := os.Symlink(target, link); err != nil {
 			t.Fatal(err)
@@ -3277,5 +3284,50 @@ func TestWalkFollowsLinksOnlyIntoStores(t *testing.T) {
 	slices.Sort(ids)
 	if want := []string{"mine", "shared/theirs"}; !slices.Equal(ids, want) {
 		t.Fatalf("walked %v, want %v", ids, want)
+	}
+	if f, ok, err := shared.readExistingPathWithMode("proc", ParseFull); ok || err != nil {
+		t.Fatalf("read an endless file: %v, %v", f, err)
+	}
+}
+
+// Brackets nested thousands deep cost a listing megabytes of indented JSON, so
+// the note that holds them is unreadable, with anchors or without.
+func TestDeeplyNestedFieldIsUnreadable(t *testing.T) {
+	t.Parallel()
+	brackets := func(depth int, inner string) string {
+		return strings.Repeat("[", depth) + inner + strings.Repeat("]", depth)
+	}
+	for name, tc := range map[string]struct {
+		field string
+		ok    bool
+	}{
+		"ordinary": {"x: " + brackets(20, ""), true},
+		"deep":     {"x: " + brackets(9000, ""), false},
+		"anchors":  {"a: &a " + brackets(50, "") + "\nb: " + brackets(50, "*a"), false},
+	} {
+		if _, err := Parse("n", []byte("---\nname: n\n"+tc.field+"\n---\n")); (err == nil) != tc.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// A store mounted in mine cannot make my fiber's identity unreadable by copying it.
+func TestOwnFiberOutranksAMountedCopyOfItsUID(t *testing.T) {
+	t.Parallel()
+	_, mine := newStore(t)
+	_, shared := newStore(t)
+	uid := NewULID()
+	for id, s := range map[string]*Storage{"zz": mine, "copy": shared} {
+		writeFiberFile(t, s, id, "---\nid: "+uid+"\nname: "+id+"\n---\n")
+	}
+	if err := os.Symlink(shared.root, filepath.Join(mine.root, "shared")); err != nil {
+		t.Fatal(err)
+	}
+	if ref, err := ResolveAddressRef(mine, uid); err != nil || ref.ID != "zz" {
+		t.Fatalf("resolved %q: %v", ref.ID, err)
+	}
+	writeFiberFile(t, mine, "second", "---\nid: "+uid+"\nname: second\n---\n")
+	if ref, err := ResolveAddressRef(mine, uid); err == nil {
+		t.Fatalf("two fibers of one store answered as %q", ref.ID)
 	}
 }
