@@ -26,6 +26,8 @@ interface Row {
   armed?: boolean
   /** Its last launch could not start, and why. */
   blocked?: string
+  /** In a store whose notes may not start work. */
+  notesOnly?: boolean
 }
 
 const DAY = 1440
@@ -198,6 +200,7 @@ export function addDeskFixtures(example: WorkspaceExample, now: number): Channel
     { id: 'notebook', name: 'Lab notebook', state: 'idle', minutes: 18 },
     { id: 'rerun', name: 'Rerun the mocks', minutes: 33, blocked: 'No project directory on this host: choose one to start.' },
     { id: 'abstract', name: 'Conference abstract', minutes: 2 * DAY },
+    { id: 'visitor', name: 'Visitor request', armed: true, notesOnly: true, minutes: 50 },
     { id: 'reading', name: 'Reading list', minutes: 4 * DAY, rest: '2026-12-01' },
     { id: 'digest', name: 'Weekly digest', standing: true, armed: true, minutes: 3 * DAY },
     { id: 'arxiv', name: 'arXiv watch', standing: true, rest: true, minutes: 6 * DAY },
@@ -242,6 +245,7 @@ function addBoardFixtures(example: WorkspaceExample, now: number, ROWS: Row[], m
     return {
       origin: WORKSPACE_HOST, felt_store: '/fixture-store/workspace', path: `${row.id}/${row.id.split('/').at(-1)}.md`, dir: dir(row.id), orchestrator: row.parent,
       dispatch_error: row.blocked,
+      notes_only: row.notesOnly,
       fiber: { id: row.id, uid: row.id, name: row.name, status: row.closed ? 'closed' : active ? 'active' : 'open', outcome: row.outcome, created_at: iso(row.minutes + DAY), modified_at: iso(row.minutes), closed_at: row.closed ? iso(row.minutes) : undefined,
         horizon: row.rest ? 'stashed' : undefined, due: typeof row.rest === 'string' ? row.rest : undefined,
         shuttle: { runtime: { dispatched_at: iso(launched(row, n)), handed_off_at: live ? undefined : iso(row.minutes) },
