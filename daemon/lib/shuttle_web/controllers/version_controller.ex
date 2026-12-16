@@ -47,7 +47,8 @@ defmodule ShuttleWeb.VersionController do
       |> Map.put(:ready, readiness.ready)
       |> Map.put(:boot_hold, readiness.boot_hold)
       |> Map.put(:boot, readiness.boot)
-      |> Map.put(:stores, Shuttle.FeltStores.report())
+      # Reads the registry, which a booting daemon may still be waiting on.
+      |> Map.put(:stores, if(readiness.ready, do: Shuttle.FeltStores.report(), else: []))
       |> Map.put(:excluded_stores, Shuttle.FeltStores.excluded_stores())
       |> Map.put(:substore_discovery_errors, Shuttle.FeltStores.substore_discovery_errors())
       |> Map.put(:boot_duration_ms, readiness.duration_ms)
