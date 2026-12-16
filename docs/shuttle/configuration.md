@@ -63,8 +63,8 @@ says which stores those are:
 - **`notes_only`** — these stores are read, searched and shown on the board, and
   posts to people in them arrive, but nothing in them starts work, whatever the
   notes say. A forced start and a message are refused too. A note there cannot
-  wake, launch or stop a worker of yours, and is left out of the threads an
-  orchestrator of yours is told about when it starts. List a store here when you
+  wake, launch or stop a worker of yours, and is no thread of an orchestrator of
+  yours; `shuttle threads` lists none of them. List a store here when you
   share it beyond people you trust to run agents as you. A store in both lists
   is notes only.
 - **A store reached only through [a mount](../concepts/cross-project.md#a-store-mounted-inside-another)**
@@ -81,10 +81,11 @@ or parsed, the daemon keeps the lists it last read.
 
 Four things to know before you share a store:
 
-- **Names.** A notes-only note whose id or path is already that of a fiber in a
-  store that starts work is left off the board, and the daemon log names it.
+- **Copies.** A notes-only note that carries the `id:` of a fiber in a store that
+  starts work, as a copied file does, is left off the board.
 - **Workers already running.** Marking a store notes only does not stop a worker
-  in it, and the daemon no longer acts when its note closes. Stop it yourself.
+  in it, and the daemon no longer acts when its note closes. Its card no longer
+  shows the worker. Stop it before you change the mark.
 - **Links.** Someone who can write to a notes-only store can replace its `.felt/`
   with a link to one of yours, which makes yours notes only too. Its cards say
   so; remove the link.

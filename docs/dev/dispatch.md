@@ -18,8 +18,8 @@ The operator-facing lifecycle is in [Lifecycle](../shuttle/lifecycle.md).
   that cannot answer stops the daemon from booting. The host-file and hostname
   chain lives only in the Go CLI (`internal/shuttlecli/host.go`).
 - **Eligibility is pure; the filesystem is the dispatch action's business.**
-  `eligible?/2` reads fiber frontmatter, in-memory runtime maps and the store
-  registry (with the real paths of the stores it lists) and nothing else. Whether a `project_dir` exists is decided inside
+  `eligible?/2` reads fiber frontmatter and in-memory runtime maps and nothing
+  else. Whether a `project_dir` exists is decided inside
   `do_dispatch_fiber/3` — for a fiber that has passed every pure gate and is
   about to have a worker spawned into that directory. The reason is TCC: a
   `project_dir` in a macOS file provider (iCloud Drive,
@@ -53,23 +53,29 @@ The operator-facing lifecycle is in [Lifecycle](../shuttle/lifecycle.md).
 - **Whether a store's notes may start work** is
   `Shuttle.FeltStores.check_starts_work/1`, over the fiber file's real path: the
   innermost listed store holding it decides, `felt_stores` yes and `notes_only`
-  no, and a file in no listed store (an unlisted mount) may not. It is asked in
-  `eligible?/2`, in `force_dispatch_eligible?/2`, in `Delivery.inbox_gate/2`, and
-  by `Dispatcher.dispatch/2` on the document it has just re-read, since an id can
+  no, and a file in no listed store (an unlisted mount) may not. Every explicit
+  start asks it (`dispatch_eligible?/3`), as does a message
+  (`Delivery.inbox_gate/2`), and every launch asks it again in
+  `Dispatcher.dispatch/2` on the document it has just re-read, since an id can
   name another file there than the one admitted. The refusal is
   `{:notes_only, message}`. An unreadable or malformed registry keeps the lists
   last read.
-- **A notes-only row is shown and never acted on.** The poll's passes that act on
-  fibers (pulses, standing runs, eligibility, adoption) take only the rows
-  `FeltStores.split_starting/1` lets through, and no worker is reaped on a
-  notes-only document. `Discovery.candidates/2` drops a notes-only row that takes
-  the uid or id of a row that may start work, so every map keyed by those names
-  holds the owner's. Feed rows carry `notes_only: true`: `Shuttle.Threads`
-  publishes no result, unblock note or escalation from such a row, because those
-  wake the sessions and fibers its frontmatter names, and leaves it out of the
-  roster in an orchestrator's launch prompt. A new pass that acts on a fiber
-  takes the split rows; a new way to start or wake a session asks
-  `check_starts_work/1`.
+- **The Poller acts on no notes-only row.** `Discovery.candidates/2` returns only
+  the rows whose store may start work, and the document cache, the uid, slug and
+  store maps, addresses, pulses, standing runs and thread inputs are all built
+  from it. An outsider's note is in none of them, whatever uid, id, session or
+  parent it claims, so nothing downstream checks. The other rows sit on the
+  Poller's state as `notes_only_rows`, for display: `cached_fiber_documents/2`
+  adds them only when asked with `notes_only: true`, marked and without runtime,
+  pulse or results. The board's feed, the palette and the map ask, then drop a
+  row that copies the uid of a working one (`FiberDocuments.without_copies/1`).
+  A reader that acts on sessions doesn't ask. `Shuttle.Threads` drops the rows a
+  remote owner marks, so `shuttle threads` lists nothing under an orchestrator in
+  a notes-only store.
+- **A listed row sits at the id its file has.** A link inside a mounted store can
+  lead back into the store that mounts it, so `Discovery` keeps a row only when
+  its real path is the one its id names there. A thread's ancestors are likewise
+  read in its own store and only at the path asked for, never by bare name.
 - **Picker projects** are a separate list — `SHUTTLE_PROJECTS` → persisted
   `~/.config/shuttle/projects.json` (`Shuttle.Projects`) — and answer a different
   question: which checkouts a human can file INTO from the Stash/Capture forms.
