@@ -43,6 +43,24 @@ func TestBootstrapSupervisorStoreFreshHomeAndReinstall(t *testing.T) {
 	}
 }
 
+func TestRegisteredStoresIncludeNotesOnly(t *testing.T) {
+	t.Parallel()
+	env, home := envWithHome(t)
+	registry := filepath.Join(home, "stores.json")
+	env.Set("SHUTTLE_STORES_FILE", registry)
+	for config, want := range map[string][]string{
+		`{"felt_stores":["/mine"],"notes_only":["/shared","/mine"]}`: {"/mine", "/shared"},
+		`{"notes_only":["/shared"]}`:                                 {"/shared"},
+	} {
+		if err := os.WriteFile(registry, []byte(config), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if stores, err := newApp(env).registeredFeltStores(); err != nil || !reflect.DeepEqual(stores, want) {
+			t.Fatalf("%s: stores %v: %v", config, stores, err)
+		}
+	}
+}
+
 func TestBootstrapSupervisorStorePreservesOperatorConfiguration(t *testing.T) {
 	t.Parallel()
 	for _, config := range []string{"", `[]`, `{"version":1,"felt_stores":[]}`, `{"felt_stores":["/operator/store"],"extra":true}`, "invalid json"} {

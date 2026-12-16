@@ -729,7 +729,10 @@ defmodule Shuttle.MapTerrainTest do
 
       {home, team, home_rows, team_rows} = build.("mounted", "team/", "")
       File.ln_s!(Path.join(team, ".felt"), Path.join(home, ".felt/team"))
-      mounted = terrain.([home], [], %{home => home_rows ++ team_rows.("team/")})
+      rows = %{home => home_rows ++ team_rows.("team/"), team => team_rows.("")}
+      mounted = terrain.([home], [], rows)
+      # Listed as well, so that its notes may start work, it is still drawn once.
+      assert terrain.([home, team], [], rows) == mounted
 
       {home, team, home_rows, team_rows} = build.("named", "team:", "home:")
       named = [{"home", Path.join(home, ".felt")}, {"team", Path.join(team, ".felt")}]

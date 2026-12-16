@@ -66,10 +66,11 @@ export const TURN_WORD: Readonly<Record<ShuttleTurn, string>> = {
   question: 'question', blocked: 'blocked', idle: 'idle', working: 'working', starting: 'starting', 'no-signal': 'no signal', none: 'no worker',
 }
 
-/** A quiet fiber's faint word: a draft, a rest, a seat, a standing one between runs. */
+/** A quiet fiber's faint word: a draft, an armed one in a notes-only store, a rest, a seat, a standing one between runs. */
 function quietWord(row: ShuttleFiber): string {
   if (row.column === 'drafts') return row.held ? 'held' : 'draft'
   if (row.held) return 'held'
+  if (row.notes_only && active(row)) return 'notes only'
   if (standing(row) && (row.column === 'resting' || row.column === 'roles')) return row.fiber.status === 'open' ? 'paused' : '↻'
   if (row.column === 'roles') return 'seat'
   if (row.column === 'resting') return 'resting'

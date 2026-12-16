@@ -237,7 +237,7 @@ export function dedupeMirroredRows(
     // board would then offer to open and to kill.
     const withLiveness =
       entry.fiber.shuttleHost && !isOwner(entry)
-        ? { ...entry, runtime: undefined, held: undefined, heldSince: undefined }
+        ? { ...entry, runtime: undefined, held: undefined, heldSince: undefined, notesOnly: undefined }
         : entry;
     return others && others.length > 0
       ? { ...withLiveness, mirroredOrigins: others }
@@ -400,6 +400,7 @@ function toCard(
     workerStartedAt: runtime?.startedAt,
     held,
     heldSince,
+    notesOnly: entry.notesOnly,
     mirroredOrigins: entry.mirroredOrigins,
     unreadable: f.unreadable,
     ask: f.shuttleAsk,

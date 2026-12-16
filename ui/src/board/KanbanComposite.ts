@@ -131,6 +131,9 @@ export interface CompositeEntry {
   held?: boolean;
   /** Ms timestamp the hold began (`parked_at`), for a "held Nm" tooltip. */
   heldSince?: number;
+  /** Owner-served: the fiber's store is notes only on the owning host, so
+   * nothing in it starts work there. */
+  notesOnly?: boolean;
   /** Absolute path to the fiber's own directory on the owning host
    * (`dirname(felt.path)`), owner-resolved. The base a relative `:::{embed}` /
    * image in the body resolves against before the `/file` route reads it.
@@ -192,6 +195,7 @@ export function parseCompositeFeed(body: unknown): CompositeFeed {
     const pulse = parsePulseRuntime(item.pulse);
     const held = item.held === true;
     const heldSince = typeof item.held_since === 'number' ? item.held_since : undefined;
+    const notesOnly = item.notes_only === true;
     const dir = typeof item.dir === 'string' ? item.dir : undefined;
     const reportPath = typeof item.report_path === 'string' ? item.report_path : undefined;
 
@@ -201,7 +205,7 @@ export function parseCompositeFeed(body: unknown): CompositeFeed {
     const turn = TURNS.includes(item.turn as Turn) ? item.turn as Turn : 'none';
     const scheduledMessages = Array.isArray(item.scheduled_messages) ? item.scheduled_messages.filter((e): e is ScheduledMessage => isRecord(e) && typeof e.id === 'string' && typeof e.not_before === 'string' && typeof e.text === 'string') : undefined;
     const from = typeof item.from === 'string' && item.from ? item.from : undefined;
-    entries.push({ origin, orchestrator, from, scheduledMessages, feltStore, path, fiber, column, turn, runtime, pulse, dispatchError, held, heldSince, dir, reportPath });
+    entries.push({ origin, orchestrator, from, scheduledMessages, feltStore, path, fiber, column, turn, runtime, pulse, dispatchError, held, heldSince, notesOnly, dir, reportPath });
   }
 
   const origins: Record<string, CompositeOrigin> = {};

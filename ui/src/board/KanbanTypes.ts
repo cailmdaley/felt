@@ -135,6 +135,8 @@ export interface KanbanCard {
   held?: boolean
   /** Ms timestamp the boot-quarantine hold began (`parked_at`), for a tooltip. */
   heldSince?: number
+  /** Its store is notes only on the owning host: no worker starts from it there. */
+  notesOnly?: boolean
   /**
    * `shuttle.runtime.dispatched_at` — the INSTANT the owning daemon launched
    * the most recent worker. Rides the composite feed inside felt's `shuttle`

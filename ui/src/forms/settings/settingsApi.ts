@@ -74,6 +74,10 @@ export interface ConfigFile extends ConfigFileSummary {
    * registry.
    */
   entries: string[] | null
+  /** `stores` only: the listed stores whose notes start no work; `entries` holds those whose notes may. */
+  notes_only?: string[]
+  /** `stores` only: what that host reaches through a mount and lists nowhere. Its notes start no work. */
+  mounted?: string[]
 }
 
 /** One host the settings page can be pointed at. */
@@ -108,14 +112,6 @@ export interface SettingsHost {
    * caller offering the affordance for a remote should say so.
    */
   nativeFolderPicker: boolean
-  /**
-   * The store list AFTER symlinked substores are followed — what the daemon
-   * actually enumerates. Local hosts only: a remote's origin block drops it,
-   * because the hub has no business claiming to know a remote's symlinks.
-   * Usually longer than `feltStores`, and the difference is the thing people
-   * are surprised by ("I configured one store; why does it poll fourteen?").
-   */
-  expandedFeltStores: string[] | null
 }
 
 export interface AgentRecord {
@@ -363,7 +359,6 @@ interface OriginsResponse {
       display?: string
       stale?: boolean
       native_folder_picker?: boolean
-      expanded_felt_stores?: string[]
     }
   >
 }
@@ -372,8 +367,7 @@ interface OriginsResponse {
  * Every host the page can configure, local first, remotes alphabetical.
  *
  * Read off `GET /api/v1/felt-stores`, which is already the fleet's origins map,
- * with each host's staleness, folder-dialog flag and (for the local host) its
- * symlink-expanded store list.
+ * with each host's staleness and folder-dialog flag.
  */
 export async function loadHosts(base: string): Promise<SettingsHost[]> {
   const data = await getJSON<OriginsResponse>(base, '/api/v1/felt-stores', '')
@@ -386,7 +380,6 @@ export async function loadHosts(base: string): Promise<SettingsHost[]> {
       isLocal,
       stale: origin.stale === true,
       nativeFolderPicker: origin.native_folder_picker === true,
-      expandedFeltStores: origin.expanded_felt_stores ?? null,
       hubHost: data.host,
     }
   })
@@ -441,7 +434,8 @@ export const saveConfigFile = (
 // ── The two path lists ──────────────────────────────────────────────────────
 
 /**
- * Replace a host's whole store list.
+ * Replace a host's whole store registry: the stores whose notes may start work,
+ * and the notes-only ones.
  *
  * `expectedDigest` is the digest that came with the list this caller is
  * editing. It is a whole-list REPLACE, so without it two people editing the
@@ -451,13 +445,15 @@ export const saveStores = (
   base: string,
   host: SettingsHost,
   feltStores: string[],
+  notesOnly: string[],
   expectedDigest?: string | null,
-): Promise<{ felt_stores: string[] }> =>
+): Promise<{ felt_stores: string[]; notes_only: string[] }> =>
   postJSON(
     base,
     '/api/v1/felt-stores',
     {
       felt_stores: feltStores,
+      notes_only: notesOnly,
       origin: host.origin,
       ...(expectedDigest === undefined ? {} : { expected_digest: expectedDigest }),
     },

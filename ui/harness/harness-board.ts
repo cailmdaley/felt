@@ -1075,13 +1075,13 @@ const settingsOrigin = (url: string): string =>
 
 /** The two path-list files as a list, the way `ConfigFiles.entries/1` serves
  *  them — which is where the structured editors get their rows. */
-const settingsEntries = (host: string, id: string): string[] | null => {
+const settingsEntries = (host: string, id: string, key = id === 'stores' ? 'felt_stores' : 'projects'): string[] | null => {
   if (id !== 'stores' && id !== 'projects') return null
   const text = settingsFiles[host]?.[id] ?? ''
   if (text === '') return []
   try {
     const doc = JSON.parse(text) as Record<string, unknown>
-    const list = Array.isArray(doc) ? doc : doc[id === 'stores' ? 'felt_stores' : 'projects']
+    const list = Array.isArray(doc) ? doc : doc[key]
     return Array.isArray(list) ? (list as string[]) : []
   } catch {
     return []
@@ -1106,6 +1106,14 @@ const settingsSummary = (host: string, id: string): Record<string, unknown> => {
     // A stable stand-in: the sheet only ever compares it with itself.
     digest: text === '' ? null : `harness-${host}-${id}-${text.length}`,
   }
+}
+
+/** The stores file's other two lists; each host mounts one shared store. */
+const settingsStoreLists = (host: string, id: string): Record<string, string[]> => {
+  if (id !== 'stores') return {}
+  const notesOnly = settingsEntries(host, id, 'notes_only')!
+  const listed = [...settingsEntries(host, id)!, ...notesOnly]
+  return { notes_only: notesOnly, mounted: ['/scratch/you/shared-notes'].filter(path => !listed.includes(path)) }
 }
 
 const MOCK_AGENTS = [
@@ -1334,7 +1342,7 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const list = (body().felt_stores as string[]) ?? []
     settingsFiles[host] = {
       ...(settingsFiles[host] ?? {}),
-      stores: JSON.stringify({ version: 1, felt_stores: list }, null, 2) + '\n',
+      stores: JSON.stringify({ version: 1, felt_stores: list, notes_only: body().notes_only }, null, 2) + '\n',
     }
     return json({ ok: true, host, felt_stores: list })
   }
@@ -1364,7 +1372,6 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
             native_folder_picker: h === LOCAL_HOST,
             browser_capable: h === LOCAL_HOST,
             felt_stores: h === LOCAL_HOST ? ['/home/you/loom'] : ['/scratch/you/loom'],
-            expanded_felt_stores: h === LOCAL_HOST ? ['/home/you/loom', '/home/you/dev/felt'] : undefined,
             projects: h === LOCAL_HOST ? ['/home/you/loom', '/home/you/dev/felt'] : ['/scratch/you/analysis'],
           },
         ]),
@@ -1383,6 +1390,7 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
         ...settingsSummary(host, id),
         text: settingsFiles[host][id],
         entries: settingsEntries(host, id),
+        ...settingsStoreLists(host, id),
       })
     }
     const host = settingsOrigin(url)
@@ -1391,6 +1399,7 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       ...settingsSummary(host, id),
       text: settingsFiles[host]?.[id] ?? '',
       entries: settingsEntries(host, id),
+      ...settingsStoreLists(host, id),
     })
   }
   if (url.includes('/api/v1/config')) {

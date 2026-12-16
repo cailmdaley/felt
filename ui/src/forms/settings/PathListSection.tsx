@@ -73,8 +73,10 @@ const COPY: Record<
   stores: {
     lede: (
       <>
-        Where this daemon reads fibers and finds work to run. Add a directory containing{' '}
-        <code>.felt/</code>; linked projects are included automatically.
+        Where this daemon reads fibers. Add a directory containing <code>.felt/</code>; linked
+        projects are read automatically. Anyone who can write to a store that{' '}
+        <strong>starts work</strong> can launch agents on this host, so leave that off for a store
+        shared beyond people you trust.
       </>
     ),
     addLabel: 'Add a store',
@@ -96,8 +98,18 @@ const COPY: Record<
 /** The list as the owning host holds it, with the digest that guards a replace. */
 interface Loaded {
   paths: string[]
+  /** Stores only: listed, and their notes start no work. */
+  notesOnly: string[]
+  /** Stores only: reached through a mount and not listed. */
+  mounted: string[]
   digest: string | null
   override: ConfigFileSummary['env_override']
+}
+
+interface StoreRow {
+  path: string
+  startsWork: boolean
+  listed: boolean
 }
 
 export function PathListSection({
@@ -121,7 +133,7 @@ export function PathListSection({
       setError(null)
       return loadConfigFile(shuttleBase, host, kind)
         .then((file) => {
-          setLoaded({ paths: file.entries ?? [], digest: file.digest ?? null, override: file.env_override })
+          setLoaded({ paths: file.entries ?? [], notesOnly: file.notes_only ?? [], mounted: file.mounted ?? [], digest: file.digest ?? null, override: file.env_override })
         })
         .catch((err: Error) => {
           setLoaded(null)
@@ -144,14 +156,15 @@ export function PathListSection({
   }, [shuttleBase, host.origin, kind])
 
   const paths = loaded?.paths ?? []
+  const notesOnly = loaded?.notesOnly ?? []
 
-  const persist = async (next: string[]): Promise<boolean> => {
+  const persist = async (next: string[], nextNotesOnly = notesOnly): Promise<boolean> => {
     if (busy || !loaded) return false
     setBusy(true)
     setError(null)
     setNote(null)
     try {
-      if (kind === 'stores') await saveStores(shuttleBase, host, next, loaded.digest)
+      if (kind === 'stores') await saveStores(shuttleBase, host, next, nextNotesOnly, loaded.digest)
       else await saveProjects(shuttleBase, host, next, loaded.digest)
       await read()
       setFileToken((n) => n + 1)
@@ -168,7 +181,7 @@ export function PathListSection({
   const add = async (raw: string): Promise<void> => {
     const path = raw.trim()
     if (!path || !loaded) return
-    if (paths.includes(path)) {
+    if (paths.includes(path) || notesOnly.includes(path)) {
       setError(`${path} is already on the list.`)
       return
     }
@@ -236,21 +249,22 @@ export function PathListSection({
   const overridden = loaded ? loaded.override : summary?.env_override ?? null
   const frozen = busy || overridden !== null || loaded === null
 
-  /**
-   * The symlinked substores the daemon reaches through the roots ABOVE.
-   *
-   * Suppressed under an environment override, and that is not fussiness. The
-   * rows are the FILE's list; `expandedFeltStores` is the expansion of what the
-   * daemon actually polls, which under `SHUTTLE_STORES` is a different list
-   * entirely. Subtracting one from the other then labels whatever the env
-   * expansion has and the file lacks "a symlinked substore of those roots" —
-   * about roots it is not reached through. Two lists that are not about the
-   * same thing should not be subtracted.
-   */
-  const substores =
-    kind === 'stores' && !overridden && host.expandedFeltStores
-      ? host.expandedFeltStores.filter((p) => !paths.includes(p))
-      : []
+  // The file's rows, and for stores whether each one's notes may start work. A
+  // store the daemon reaches only through a mount is shown unticked below them:
+  // ticking it lists it. Under an environment override the file is inactive and
+  // the mounts belong to another list, so only the file's rows are drawn.
+  const rows: StoreRow[] = [
+    ...paths.map((path) => ({ path, startsWork: true, listed: true })),
+    ...notesOnly.map((path) => ({ path, startsWork: false, listed: true })),
+    ...(overridden ? [] : loaded?.mounted ?? []).map((path) => ({ path, startsWork: false, listed: false })),
+  ]
+  const listed = paths.length + notesOnly.length
+
+  const setStartsWork = (path: string, startsWork: boolean): void => {
+    const others = paths.filter((p) => p !== path)
+    const rest = notesOnly.filter((p) => p !== path)
+    void (startsWork ? persist([...others, path], rest) : persist(others, [...rest, path]))
+  }
 
   return (
     <>
@@ -269,36 +283,49 @@ export function PathListSection({
 
       {loaded === null && !error && <div className="set-empty">Reading…</div>}
 
-      {loaded !== null && paths.length > 0 && (
+      {loaded !== null && listed > 0 && (
         <div className="set-section-label">
-          {paths.length} {kind === 'stores' ? 'store' : 'project'}
-          {paths.length === 1 ? '' : 's'}{overridden ? ' saved · inactive' : ' configured'}
+          {listed} {kind === 'stores' ? 'store' : 'project'}
+          {listed === 1 ? '' : 's'}{overridden ? ' saved · inactive' : ' configured'}
         </div>
       )}
 
       {loaded !== null &&
-        (paths.length === 0 ? (
+        (rows.length === 0 ? (
           <div className="set-empty">{overridden ? `No paths saved in ${filename}. The environment setting above is active.` : copy.empty}</div>
         ) : (
           <ul className="set-list">
-            {paths.map((path) => (
+            {rows.map(({ path, startsWork, listed: inFile }) => (
               <li className="set-row" key={path}>
                 <span className="set-row-main">
                   <span className="set-row-path">{path}</span>
-                  {paths.length === 1 && !overridden && (
+                  {!inFile && <span className="set-row-note">Reached through a mount; tick to list it.</span>}
+                  {inFile && listed === 1 && !overridden && (
                     <span className="set-row-note">
                       {kind === 'stores' ? 'Removing this stops polling these fibers.' : 'Removing this restores the default project choices.'}
                     </span>
                   )}
                 </span>
-                {!overridden && (
+                {kind === 'stores' && (
+                  <label className="set-row-mark">
+                    <input
+                      type="checkbox"
+                      checked={startsWork}
+                      disabled={frozen}
+                      aria-label={`Notes in ${path} start work`}
+                      onChange={(e) => setStartsWork(path, e.target.checked)}
+                    />
+                    starts work
+                  </label>
+                )}
+                {!overridden && inFile && (
                   <button
                     type="button"
                     className="set-btn set-btn-drop"
                     disabled={frozen}
                     title={`Remove ${path} from the list`}
                     aria-label={`Remove ${path}`}
-                    onClick={() => void persist(paths.filter((p) => p !== path))}
+                    onClick={() => void persist(paths.filter((p) => p !== path), notesOnly.filter((p) => p !== path))}
                   >
                     ✕
                   </button>
@@ -307,14 +334,6 @@ export function PathListSection({
             ))}
           </ul>
         ))}
-
-      {substores.length > 0 && (
-        <p className="set-row-note" style={{ marginTop: '8px' }}>
-          Plus {substores.length} symlinked substore{substores.length === 1 ? '' : 's'} the
-          daemon reaches through {paths.length === 1 ? 'that root' : 'those roots'}:{' '}
-          <span className="set-mono">{substores.join(', ')}</span>
-        </p>
-      )}
 
       {/* Nothing to add to a list that could not be read. A disabled form under
           "this host has no settings API" is furniture, not an affordance. */}

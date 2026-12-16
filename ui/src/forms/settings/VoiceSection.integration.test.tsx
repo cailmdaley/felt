@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { VoiceSection } from './VoiceSection'
 
 const fetcher = vi.fn()
-const host = { origin: 'recorder', label: 'recorder', isLocal: false, stale: false, host: 'recorder', hubHost: 'hub', nativeFolderPicker: false, expandedFeltStores: [] }
+const host = { origin: 'recorder', label: 'recorder', isLocal: false, stale: false, host: 'recorder', hubHost: 'hub', nativeFolderPicker: false }
 afterEach(() => { document.body.replaceChildren(); vi.clearAllMocks(); vi.unstubAllGlobals() })
 it('saves shared listening settings on the selected host without dropping other keys', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)

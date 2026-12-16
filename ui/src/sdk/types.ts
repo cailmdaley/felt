@@ -91,6 +91,8 @@ export interface ShuttleFiber {
   turn?: ShuttleTurn
   runtime?: ShuttleWorkerRuntime | null
   held?: boolean
+  /** Its store is notes only on the owner, so nothing in it starts work there. */
+  notes_only?: boolean
   pending_results?: number
   dispatch_error?: string | null
 }

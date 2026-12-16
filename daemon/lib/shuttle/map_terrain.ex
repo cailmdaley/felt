@@ -388,7 +388,8 @@ defmodule Shuttle.MapTerrain do
         root = FeltStores.store_felt_realpath(expanded)
         name = if position > 0, do: Enum.find_value(named, fn {n, r} -> if r == root, do: n end)
 
-        if FS.protected?(expanded) or FS.protected?(root) do
+        # A store an earlier one mounts is drawn there already.
+        if FS.protected?(expanded) or FS.protected?(root) or List.keymember?(roots_acc, root, 0) do
           acc
         else
           case list_store(expanded, cli_opts) do

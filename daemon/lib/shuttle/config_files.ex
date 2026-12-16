@@ -164,7 +164,7 @@ defmodule Shuttle.ConfigFiles do
     id
     |> stat_row()
     |> Map.merge(%{text: text || "", digest: text && hash(text), entries: entries(id)})
-    |> put_notes_only(id)
+    |> put_store_lists(id)
   end
 
   @doc """
@@ -187,11 +187,16 @@ defmodule Shuttle.ConfigFiles do
 
   # `stores.json` holds a second list, served beside `entries`: an editor that
   # writes `entries` back writes the stores whose notes may start work, so a
-  # notes-only store never belongs in it.
-  defp put_notes_only(row, :stores),
-    do: Map.put(row, :notes_only, FeltStores.registered_notes_only())
+  # notes-only store never belongs in it. `mounted` is in neither list: the
+  # stores this daemon reaches only through a mount.
+  defp put_store_lists(row, :stores) do
+    Map.merge(row, %{
+      notes_only: FeltStores.registered_notes_only(),
+      mounted: for(%{listed: false, path: path} <- FeltStores.report(), do: path)
+    })
+  end
 
-  defp put_notes_only(row, _id), do: row
+  defp put_store_lists(row, _id), do: row
 
   @doc """
   Check a caller's `expected_digest` against the file as it is now, without

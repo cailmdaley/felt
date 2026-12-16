@@ -155,6 +155,37 @@ defmodule ShuttleWeb.FeltStoresControllerTest do
     assert Jason.decode!(conn.resp_body)["error"] =~ "felt_stores"
   end
 
+  test "keeps the notes-only list through a write that does not name it, and serves every list to the editor" do
+    home = Path.join(System.tmp_dir!(), "fsc-lists-#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm_rf(home) end)
+    [mine, shared, mounted] = for name <- ~w(mine shared mounted), do: Path.join(home, name)
+    for store <- [mine, shared, mounted], do: File.mkdir_p!(Path.join(store, ".felt"))
+    File.ln_s!(Path.join(mounted, ".felt"), Path.join(mine, ".felt/mounted"))
+
+    save = fn body ->
+      conn = post(api_conn(), "/api/v1/felt-stores", Jason.encode!(body))
+      {conn.status, Jason.decode!(conn.resp_body)}
+    end
+
+    assert {200, _} = save.(%{"felt_stores" => [mine], "notes_only" => [shared]})
+    assert {200, %{"notes_only" => [^shared]}} = save.(%{"felt_stores" => [mine]})
+
+    assert %{"entries" => [^mine], "notes_only" => [^shared], "mounted" => [^mounted]} =
+             get(api_conn(), "/api/v1/config/stores") |> json_response(200)
+
+    assert %{"stores" => stores} = get(api_conn(), "/api/v1/version") |> json_response(200)
+
+    assert Map.new(stores, &{&1["path"], {&1["starts_work"], &1["listed"]}}) == %{
+             mine => {true, true},
+             shared => {false, true},
+             mounted => {false, false}
+           }
+
+    assert {400, %{"error" => error}} = save.(%{"felt_stores" => [mine], "notes_only" => shared})
+    assert error =~ "notes_only"
+    assert {200, %{"notes_only" => []}} = save.(%{"felt_stores" => [mine], "notes_only" => []})
+  end
+
   # The GET has always served every origin's list, so the write plane has to be
   # able to reach the one the reader is looking at: a store list describes the
   # daemon that polls it, and only that daemon can save it.
@@ -225,7 +256,6 @@ defmodule ShuttleWeb.FeltStoresControllerTest do
            "kind" => "local",
            "host" => "candide",
            "felt_stores" => ["/remote/loom"],
-           "expanded_felt_stores" => ["/remote/loom/expanded"],
            "projects" => ["/remote/talks"],
            "native_folder_picker" => false,
            "browser_capable" => true
@@ -305,8 +335,6 @@ defmodule ShuttleWeb.FeltStoresControllerTest do
       # Mutation control: stamp the viewer's browser capability onto remote origins.
       assert get_in(body, ["origins", body["host"], "browser_capable"]) == false
       assert get_in(body, ["origins", "candide", "browser_capable"]) == true
-      # The expanded poll list is the owner's business, not the picker's.
-      refute Map.has_key?(get_in(body, ["origins", "candide"]), "expanded_felt_stores")
     end)
   end
 

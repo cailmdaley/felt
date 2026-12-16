@@ -229,6 +229,15 @@ const SHEET = `
   color: var(--kbn-graphite-muted);
   word-break: break-word;
 }
+.set-row-mark {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  font-size: var(--type-meta);
+  color: var(--kbn-graphite-muted);
+  white-space: nowrap;
+}
 .set-row-note-owed { color: var(--kbn-owed-deep); }
 .set-row-note-error { color: var(--kbn-error); word-break: break-word; }
 .set-empty {

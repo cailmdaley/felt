@@ -18,8 +18,8 @@ vi.mock('./PathListSection', () => ({ PathListSection: ({ host }: { host: { labe
 
 let root: Root
 const hosts = [
-  { origin: '', label: 'local-host', isLocal: true, stale: false, host: 'local-host', hubHost: 'local-host', nativeFolderPicker: false, expandedFeltStores: [] },
-  { origin: 'remote-host', label: 'remote-host', isLocal: false, stale: false, host: 'remote-host', hubHost: 'local-host', nativeFolderPicker: false, expandedFeltStores: [] },
+  { origin: '', label: 'local-host', isLocal: true, stale: false, host: 'local-host', hubHost: 'local-host', nativeFolderPicker: false },
+  { origin: 'remote-host', label: 'remote-host', isLocal: false, stale: false, host: 'remote-host', hubHost: 'local-host', nativeFolderPicker: false },
 ]
 const click = (text: string): void => {
   const button = [...document.querySelectorAll('button')].find(button => button.textContent === text)

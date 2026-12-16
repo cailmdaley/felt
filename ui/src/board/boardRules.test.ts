@@ -288,6 +288,12 @@ describe('a mirrored fiber renders as ONE card', () => {
       expect(cards[0].tmuxSession).toBeUndefined()
     })
 
+    it('says notes only for the owner’s store, never for a mirror’s', () => {
+      const marks = (rows: Parameters<typeof feedWith>[0]): unknown => inFlight(feedWith(rows, origins))[0].notesOnly
+      expect(marks([owned('kelvin', { notesOnly: true }), owned('laptop')])).toBe(true)
+      expect(marks([owned('laptop', { notesOnly: true })])).toBeUndefined()
+    })
+
     it('leaves an OWNERLESS mirrored fiber on the old local-first rule', () => {
       // No `shuttle.host` means no owner to defer to — a plain due-card or
       // cycle roots equally in every store, and has no liveness to lose.

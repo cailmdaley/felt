@@ -85,14 +85,23 @@ export const ATTENTION_ORDER: readonly Attention[] = ['waiting', 'working', 'qui
 export const lastActive = (card: KanbanCard): number =>
   Math.max(instant(card.lastActivityAt), instant(card.modifiedAt)) || instant(card.closedAt, card.createdAt)
 
+/** Armed in a store whose notes may not start work on the host it names, so no worker comes. */
+const startsNothing = (card: KanbanCard): boolean => !!card.notesOnly && card.status === 'active'
+
+/** Why an armed card has no worker, where its faint word leaves that unsaid; '' otherwise. */
+export const quietReason = (card: KanbanCard): string => startsNothing(card)
+  ? `Its store is notes only on ${card.originId}, so it starts no work there. Settings → Notes & tasks changes that.`
+  : ''
+
 /**
  * A quiet constitution's faint word, or '' when it has none: a draft, a held
- * launch, a standing one's next run or its paused schedule, a seat, or a
+ * launch, an armed one in a notes-only store, a standing one's next run or its paused schedule, a seat, or a
  * rest with its return day.
  */
 export function quietWord(card: KanbanCard): string {
   if (card.column === 'drafts') return card.held ? 'held' : 'draft'
   if (card.held) return 'held'
+  if (startsNothing(card)) return 'notes only'
   if (card.shuttleKind === 'standing' && (card.column === 'resting' || card.column === 'roles')) {
     if (card.status === 'open') return 'paused'
     const next = instantMs(card.nextLaunchAt)

@@ -131,8 +131,8 @@ defmodule ShuttleWeb.FeltStoresController do
   end
 
   @doc """
-  This host's store-registry origin block: its curated store list, the expanded
-  poll list, the picker projects, and whether it can raise an OS folder dialog.
+  This host's store-registry origin block: its curated store list,
+  the picker projects, and whether it can raise an OS folder dialog.
 
   Public because the owner fiber feed carries it too — that is how a viewer's
   `/api/v1/felt-stores` learns a remote's registry without fetching it live.
@@ -142,7 +142,6 @@ defmodule ShuttleWeb.FeltStoresController do
       kind: "local",
       stale: false,
       felt_stores: FeltStores.configured_base_stores(),
-      expanded_felt_stores: FeltStores.configured_stores(),
       # The curated picker-project list (Stash/Capture cities), separate from the
       # TCC-scoped poll-store list above. Absent/empty → the forms fall back to
       # store-registry + current-cards derivation, so this is purely additive.
@@ -165,7 +164,6 @@ defmodule ShuttleWeb.FeltStoresController do
   # origin, exactly as an unreachable host did.
   defp remote_origin(%Remote{} = remote, %{stores: %{} = stores} = feed) do
     stores
-    |> Map.drop(["expanded_felt_stores"])
     |> Map.put("browser_capable", stores["browser_capable"] == true)
     |> Map.merge(%{
       "kind" => "remote",

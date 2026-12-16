@@ -373,6 +373,9 @@ defmodule Shuttle.ConfigFilesTest do
       assert ConfigFiles.validate(:stores, ~s({"felt_stores":["/tmp/one",42]})) ==
                {:error, ~s("felt_stores"[1] is not a string — every entry must be a path)}
 
+      assert ConfigFiles.validate(:stores, ~s({"felt_stores":[],"notes_only":[42]})) ==
+               {:error, ~s("notes_only"[0] is not a string — every entry must be a path)}
+
       assert ConfigFiles.validate(:projects, ~s([null,"/tmp/talks"])) ==
                {:error, ~s("projects"[0] is not a string — every entry must be a path)}
     end

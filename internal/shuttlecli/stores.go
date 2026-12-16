@@ -69,8 +69,10 @@ func (a *app) feltStoresEnv() []string {
 }
 
 // registeredFeltStores reads the persisted registry (~/.config/shuttle/stores.json,
-// or $SHUTTLE_STORES_FILE) and returns its normalized store list. A missing file or
-// empty list returns an empty slice with no error.
+// or $SHUTTLE_STORES_FILE) and returns every store it lists, those whose notes may
+// start work first and then the notes-only ones, which are read and addressed the
+// same; only the daemon decides what starts. A missing file or empty list returns an
+// empty slice with no error.
 func (a *app) registeredFeltStores() ([]string, error) {
 	path, err := a.feltStoresRegistryPath()
 	if err != nil {
@@ -85,13 +87,14 @@ func (a *app) registeredFeltStores() ([]string, error) {
 	}
 
 	// Tolerate both shapes the Elixir writer accepts:
-	//   {"version": 1, "felt_stores": [...]}  ← canonical
-	//   [...]                                 ← bare list
+	//   {"version": 1, "felt_stores": [...], "notes_only": [...]}  ← canonical
+	//   [...]                                                      ← bare list
 	var wrapped struct {
 		FeltStores []string `json:"felt_stores"`
+		NotesOnly  []string `json:"notes_only"`
 	}
-	if err := json.Unmarshal(content, &wrapped); err == nil && wrapped.FeltStores != nil {
-		return a.normalizeFeltStores(wrapped.FeltStores), nil
+	if err := json.Unmarshal(content, &wrapped); err == nil && (wrapped.FeltStores != nil || wrapped.NotesOnly != nil) {
+		return a.normalizeFeltStores(append(wrapped.FeltStores, wrapped.NotesOnly...)), nil
 	}
 	var bare []string
 	if err := json.Unmarshal(content, &bare); err == nil {

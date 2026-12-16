@@ -1,6 +1,6 @@
 import { announce } from '@ui-sdk/core'
 import type { KanbanCard } from '../KanbanTypes.js'
-import { attentionOf, lastActive, quietWord, wantOf, type Want, type Waits } from '../attention.js'
+import { attentionOf, lastActive, quietReason, quietWord, wantOf, type Want, type Waits } from '../attention.js'
 import type { MapFeeds, MapFile } from '../family/model.js'
 import { htmlEl as el } from '../family/drawing.js'
 import { bindDrawnPage } from '../FileViewerPanel.js'
@@ -423,7 +423,7 @@ export class FamilyPage {
     head.dataset.hue = lineHue(card)
     this.name.textContent = slug(card)
     const waits = this.feeds.waits(), want = wantOf(card, waits), faint = attentionOf(card, waits) === 'quiet' ? quietWord(card) : ''
-    this.facts.replaceChildren(...want && WANT_WORD[want.kind] ? [el('span', 'ov-needs', WANT_WORD[want.kind])] : faint ? [el('span', 'ov-word', faint)] : [], timeEl(doing(card, waits, this.feeds.said(card)).at, now, 'ov-time', true))
+    this.facts.replaceChildren(...want && WANT_WORD[want.kind] ? [el('span', 'ov-needs', WANT_WORD[want.kind])] : faint ? [Object.assign(el('span', 'ov-word', faint), { title: quietReason(card) })] : [], timeEl(doing(card, waits, this.feeds.said(card)).at, now, 'ov-time', true))
     // Its pages are drawn again, the one in focus keeping it; while a list hangs from one, whose focus returns there, they only read their files again.
     if (!this.docs.el.querySelector('[aria-expanded="true"]')) {
       const part = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.ws-doc-button')

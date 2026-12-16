@@ -108,7 +108,6 @@ const local: SettingsHost = {
   isLocal: true,
   stale: false,
   nativeFolderPicker: true,
-  expandedFeltStores: [],
   hubHost: 'laptop',
 }
 
@@ -121,7 +120,6 @@ const remote: SettingsHost = {
   label: 'Candide',
   isLocal: false,
   nativeFolderPicker: false,
-  expandedFeltStores: null,
 }
 
 // ── The host list ────────────────────────────────────────────────────────────
@@ -145,7 +143,6 @@ describe('loadHosts', () => {
         host: 'laptop',
         native_folder_picker: true,
         felt_stores: ['/Users/x/loom'],
-        expanded_felt_stores: ['/Users/x/loom', '/Users/x/loom/sub'],
         projects: ['/Users/x/dev/felt'],
       },
       amundsen: { kind: 'remote', host: 'amundsen' },
@@ -182,22 +179,13 @@ describe('loadHosts', () => {
     expect(rows[0]).toMatchObject({ origin: '', isLocal: true, host: 'laptop' })
   })
 
-  it('carries each host’s own flags and store expansion through untouched', async () => {
+  it('carries each host’s own flags through untouched', async () => {
     const rows = await hosts()
     expect(rows[0]).toMatchObject({
       stale: false,
       nativeFolderPicker: true,
-      expandedFeltStores: ['/Users/x/loom', '/Users/x/loom/sub'],
     })
     expect(rows[2]).toMatchObject({ stale: true })
-  })
-
-  it('leaves a remote’s missing expansion NULL rather than empty', async () => {
-    // null and [] are different claims. [] says "this host follows its
-    // symlinks out to nothing", which the store section would draw as a
-    // difference from the configured list; null says the hub has no claim to
-    // make about a remote's symlinks, which is the truth about every one.
-    expect((await hosts())[2].expandedFeltStores).toBeNull()
   })
 
   it('lets each host answer for its own folder dialog, remotes included', async () => {
@@ -253,8 +241,8 @@ describe('the origin on the wire', () => {
     // An emptied file still sends its text: '' is the content, not an absence.
     ['saveConfigFile', (h) => api.saveConfigFile(BASE, h, 'stores', ''),
       { method: 'POST', path: '/api/v1/config/stores', body: { text: '' } }],
-    ['saveStores', (h) => api.saveStores(BASE, h, ['/x/loom']),
-      { method: 'POST', path: '/api/v1/felt-stores', body: { felt_stores: ['/x/loom'] } }],
+    ['saveStores', (h) => api.saveStores(BASE, h, ['/x/loom'], ['/x/shared']),
+      { method: 'POST', path: '/api/v1/felt-stores', body: { felt_stores: ['/x/loom'], notes_only: ['/x/shared'] } }],
     ['saveProjects', (h) => api.saveProjects(BASE, h, ['/x/dev']),
       { method: 'POST', path: '/api/v1/projects', body: { projects: ['/x/dev'] } }],
     ['addProject', (h) => api.addProject(BASE, h, '/x/dev'),

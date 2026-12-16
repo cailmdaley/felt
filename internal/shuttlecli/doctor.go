@@ -59,8 +59,17 @@ type ReceiptDaemon struct {
 	Identity           *ReceiptIdentity    `json:"identity,omitempty"`
 	TailnetDial        *ReceiptTailnetDial `json:"tailnet_dial,omitempty"`
 	Discovery          *daemonDiscovery    `json:"discovery,omitempty"`
+	Stores             []ReceiptStore      `json:"stores,omitempty"`
 	StoreSync          *ReceiptStoreSync   `json:"store_sync,omitempty"`
 	RexEndpoint        *rexEndpoint        `json:"rex_endpoint,omitempty"`
+}
+
+// ReceiptStore is one store the daemon watches and whether its notes may start
+// work; Listed is false for one reached only through a mount.
+type ReceiptStore struct {
+	Path       string `json:"path"`
+	StartsWork bool   `json:"starts_work"`
+	Listed     bool   `json:"listed"`
 }
 
 // ReceiptIdentity is the daemon's report of whether it tells callers apart:
@@ -184,6 +193,7 @@ every open constitution.`,
 				a.printIdentityReceipt(receipt.Daemon.Identity)
 				a.printTailnetDialReceipt(receipt.Daemon.TailnetDial)
 				a.printDiscoveryReceipt(receipt.Daemon.Discovery)
+				a.printStoresReceipt(receipt.Daemon.Stores)
 				a.printStoreSyncReceipt(receipt.Daemon.StoreSync)
 				a.printTmuxServerReceipt(receipt.TmuxServer)
 				a.printRexReceipt(receipt.Rex)
@@ -456,6 +466,21 @@ func (a *app) printDiscoveryReceipt(discovery *daemonDiscovery) {
 	}
 }
 
+// printStoresReceipt says of each store the daemon watches whether its notes may
+// start work.
+func (a *app) printStoresReceipt(stores []ReceiptStore) {
+	for _, store := range stores {
+		mark := "notes start work"
+		switch {
+		case !store.StartsWork && store.Listed:
+			mark = "notes only"
+		case !store.StartsWork:
+			mark = "notes only (mounted, not listed in stores.json)"
+		}
+		fmt.Fprintf(a.env.Stdout, "store %s: %s\n", store.Path, mark)
+	}
+}
+
 // printStoreSyncReceipt surfaces stale, dirty, diverged, or failed store repos
 // reported by the daemon's Shuttle.StoreSync pass as warnings.
 func (a *app) printStoreSyncReceipt(sync *ReceiptStoreSync) {
@@ -507,6 +532,7 @@ func (a *app) collectDaemonReceipt() ReceiptDaemon {
 		Identity           *ReceiptIdentity    `json:"identity"`
 		TailnetDial        *ReceiptTailnetDial `json:"tailnet_dial"`
 		Discovery          *daemonDiscovery    `json:"discovery"`
+		Stores             []ReceiptStore      `json:"stores"`
 		StoreSync          *ReceiptStoreSync   `json:"store_sync"`
 		RexEndpoint        *rexEndpoint        `json:"rex_endpoint"`
 		Ready              *bool               `json:"ready"`
@@ -526,6 +552,7 @@ func (a *app) collectDaemonReceipt() ReceiptDaemon {
 	d.TailnetDial, d.Ready = response.TailnetDial, response.Ready
 	d.Identity = response.Identity
 	d.Discovery = response.Discovery
+	d.Stores = response.Stores
 	d.StoreSync = response.StoreSync
 	d.RexEndpoint = response.RexEndpoint
 	d.ReconciliationHold = response.ReconciliationHold

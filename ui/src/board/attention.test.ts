@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { attentionOf, clearable, quietWord, wantOf, type Waits } from './attention.js'
+import { attentionOf, clearable, quietReason, quietWord, wantOf, type Waits } from './attention.js'
 import type { Wait } from './boardFeed.js'
 import type { KanbanCard } from './KanbanTypes.js'
 import { card } from './testFixtures.js'
@@ -83,5 +83,9 @@ describe('everything else is working or quiet', () => {
     expect(quietWord(constitution({ id: 'r', status: 'open', effectiveHorizon: 'stashed' }))).toBe('resting')
     expect(quietWord(constitution({ id: 's', status: 'open', effectiveHorizon: 'stashed', shuttleSeat: true, shuttleRole: 'chair' }))).toBe('seat')
     expect(quietWord(constitution({ id: 'h', status: 'active', held: true }))).toBe('held')
+    const outside = constitution({ id: 'n', status: 'active', notesOnly: true, originId: 'kelvin' })
+    expect([attentionOf(outside, none), quietWord(outside)]).toEqual(['quiet', 'notes only'])
+    expect(quietReason(outside)).toContain('notes only on kelvin')
+    expect(quietWord(constitution({ id: 'nd', status: 'open', notesOnly: true }))).toBe('draft')
   })
 })

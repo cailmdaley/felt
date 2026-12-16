@@ -1,6 +1,6 @@
 import '@ui-sdk/web/tabs'
 import { markVerdictHost } from './workspace/Verdicts.js'
-import { clearable, quietWord, type Want, type Waits } from './attention.js'
+import { clearable, quietReason, quietWord, type Want, type Waits } from './attention.js'
 import { dueCivilDay, formatCivilDay } from '../sdk/civilDay.js'
 import { DESK_COLUMNS, DESK_FOLIO_NAME, DESK_SECTION_TITLE, DESK_SECTIONS, type DeskFamily, type DeskOrder, type DeskSection } from './deskOrdering.js'
 import { activeFolioIndex, folioScrollTarget } from './deskMobile.js'
@@ -215,6 +215,7 @@ export class KanbanSurfaceRenderer {
       meta.className = 'kbn-family-meta'
       const word = family.attention === 'quiet' ? quietWord(root) : ''
       meta.textContent = word === SAID[family.section] ? '' : family.section === 'resting' ? word.replace(/^resting /, '') : word
+      if (word) meta.title = quietReason(root)
       if (root.unreadable) {
         const badge = document.createElement('span')
         badge.className = 'kbn-unreadable-badge'
