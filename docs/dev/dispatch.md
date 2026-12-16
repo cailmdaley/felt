@@ -9,8 +9,8 @@ The operator-facing lifecycle is in [Lifecycle](../shuttle/lifecycle.md).
   configured felt store with one projected listing (`shuttle ls --json
   --has-field shuttle --json-field …`), and considers a fiber eligible iff it
   carries a `shuttle:` block owned by this host (`shuttle.host` matches), felt
-  `status` is `active`, and it isn't already running/claimed (see `eligible?/2`
-  in poller.ex). A listing that fails or times out degrades that store to its
+  `status` is `active`, its store may start work, and it isn't already
+  running/claimed (see `eligible?/2` in poller.ex). A listing that fails or times out degrades that store to its
   last-known rows for the tick; there is no broader fallback listing. A shuttle
   CLI too old for the projection flags shows up at boot as a contract skew.
 - **Host identity is shuttle's.** The Poller takes `SHUTTLE_HOST` (trimmed) or
@@ -18,8 +18,8 @@ The operator-facing lifecycle is in [Lifecycle](../shuttle/lifecycle.md).
   that cannot answer stops the daemon from booting. The host-file and hostname
   chain lives only in the Go CLI (`internal/shuttlecli/host.go`).
 - **Eligibility is pure; the filesystem is the dispatch action's business.**
-  `eligible?/2` reads fiber frontmatter and in-memory runtime maps and nothing
-  else. Whether a `project_dir` exists is decided inside
+  `eligible?/2` reads fiber frontmatter, in-memory runtime maps and the store
+  registry (with the real paths of the stores it lists) and nothing else. Whether a `project_dir` exists is decided inside
   `do_dispatch_fiber/3` — for a fiber that has passed every pure gate and is
   about to have a worker spawned into that directory. The reason is TCC: a
   `project_dir` in a macOS file provider (iCloud Drive,
@@ -50,6 +50,17 @@ The operator-facing lifecycle is in [Lifecycle](../shuttle/lifecycle.md).
   `POST /api/v1/felt-stores` rewrites the persisted file. Inside the daemon,
   `Shuttle.FeltStores` maps a fiber to the store that holds it
   (`store_for_fiber`, `resolve_fiber` → `%{store, fiber_id, path, uid}`).
+- **Whether a store's notes may start work** is
+  `Shuttle.FeltStores.check_starts_work/1`, over the fiber file's real path: the
+  innermost listed store holding it decides, `felt_stores` yes and `notes_only`
+  no, and a file in no listed store (an unlisted mount) may not. It is asked in
+  `eligible?/2`, in `force_dispatch_eligible?/2`, in `Delivery.inbox_gate/2`, and
+  by `Dispatcher.dispatch/2` on the document it has just re-read, since an id can
+  name another file there than the one admitted. The refusal is
+  `{:notes_only, message}`. Feed rows carry `notes_only: true`, and
+  `Shuttle.Threads` publishes no result, unblock note or escalation from such a
+  row, because those wake the sessions and fibers its frontmatter names. A new
+  way for a note to start or wake a session asks the same question.
 - **Picker projects** are a separate list — `SHUTTLE_PROJECTS` → persisted
   `~/.config/shuttle/projects.json` (`Shuttle.Projects`) — and answer a different
   question: which checkouts a human can file INTO from the Stash/Capture forms.

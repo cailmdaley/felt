@@ -220,7 +220,8 @@ by `git config felt.store.<name> <dir>` and reached as `name:path`
 directory holds its file, whichever mount or view reached it, so a move can
 respell every link to it (`store_moves.go`). The registry is felt's and only
 spells links. What the daemon polls and dispatches from is `stores.json`, keyed
-by path; `Shuttle.FeltStores.named_stores/1` asks `felt stores` for the names to
+by path: `felt_stores` may start work, `notes_only` and unlisted mounts may not
+(`Shuttle.FeltStores.check_starts_work/1`, [dispatch.md](dispatch.md#how-dispatch-works)); `Shuttle.FeltStores.named_stores/1` asks `felt stores` for the names to
 label the board's link index and the map.
 
 The verb contract, in one line each:

@@ -18,7 +18,7 @@ An explicit `-C` or `--store` selects the store to register; an invalid selectio
 Reinstalling also preserves a fixed store list saved in the supervisor unless a flag or environment override replaces it.
 `--print` previews the service without creating notes or registry files.
 
-Only this list decides what the daemon polls and runs. A store that felt merely names
+Only this list decides what the daemon polls and [what may start work](#which-stores-may-start-work). A store that felt merely names
 (`git config felt.store.<name>`, see [named stores](../concepts/cross-project.md#named-stores))
 can be read and linked to from the board, and nothing in it is dispatched.
 
@@ -42,16 +42,46 @@ and editing should be enabled. Verify the board still contains the expected
 fibers. The restarted daemon releases its own boot quarantine after a healthy
 run.
 
-The registry file takes this canonical shape. A bare JSON array also works.
+The registry file takes this canonical shape. A bare JSON array also works, and
+reads as `felt_stores`.
 
 ```json
 {
   "version": 1,
-  "felt_stores": ["/home/you/dev/myproject"]
+  "felt_stores": ["/home/you/dev/myproject"],
+  "notes_only": ["/home/you/shared"]
 }
 ```
 
-`POST /api/v1/felt-stores` rewrites the file, and the board's store picker uses
+### Which stores may start work
+
+An armed constitution launches an agent on the host it names, so whoever can
+write to a store that starts work can run agents on your machine. The registry
+says which stores those are:
+
+- **`felt_stores`** — the notes in these stores may start work.
+- **`notes_only`** — these stores are read, searched and shown on the board, and
+  posts to people in them arrive, but nothing in them starts work, whatever the
+  notes say. A forced start and a message are refused too, and a note there
+  cannot wake or launch the orchestrator it names. List a store here when you
+  share it beyond people you trust to run agents as you. A store in both lists
+  is notes only.
+- **A store reached only through [a mount](../concepts/cross-project.md#a-store-mounted-inside-another)**
+  is notes only until you list it: add it to `felt_stores` if its notes should
+  start work.
+
+The mark is this host's own. It is keyed by path and kept out of the store,
+where anyone who writes to the store could change it. The innermost listed store
+that holds a note's file decides. A repository cloned as a real directory inside
+a store's `.felt/`, rather than linked there, is part of that store and shares
+its mark. `SHUTTLE_STORES` replaces the whole file, and every store in it may
+start work.
+
+`shuttle doctor` prints each store with its mark, `GET /api/v1/version` lists
+them as `stores`, and **Settings → Notes & tasks** has a tick for each. On the
+board an armed card in a notes-only store reads *notes only*.
+
+`POST /api/v1/felt-stores` rewrites the file, and the board's store settings use
 that endpoint. A store is a directory with a `.felt/` inside it; nothing
 validates that when you register one, and nothing needs to — a directory
 without one is a store with no fibers, which the poller reads as empty rather

@@ -178,7 +178,8 @@ A fiber dispatches if and only if all of these hold. The daemon evaluates them
 in this order (`eligible?/2` and `dispatch_gates_pass?/3` in
 `daemon/lib/shuttle/poller.ex`).
 
-1. It lives in a felt store the daemon polls.
+1. It lives in a felt store the daemon polls, and that store [may start
+   work](configuration.md#which-stores-may-start-work).
 2. It carries a `shuttle:` block. That block alone defines "shuttle-managed";
    no tag predicate exists.
 3. `shuttle.host` equals this daemon's own host id.
@@ -383,8 +384,9 @@ The board can collapse rows sharing a UID, so one visible card does not prove th
 ## Diagnosing a missing card
 
 Most "my card isn't showing" reduces to "no block installed yet." Check in this
-order: is the fiber in a store the daemon polls, does `shuttle status` show
-a block, is `status: active`, does `shuttle.host` match, and is the quarantine
+order: is the fiber in a store the daemon polls (and, for a card that shows but
+never runs, does `shuttle doctor` say that store's notes start work), does
+`shuttle status` show a block, is `status: active`, does `shuttle.host` match, and is the quarantine
 released?
 
 For multi-host setups, remote fibers reach the board over an SSH tunnel from the

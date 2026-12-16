@@ -217,6 +217,9 @@ A store you share is better named.
 - **`felt sync`** in the outer store also syncs each mounted repository, once each.
   `git add .felt` there stops at the link: mounted fibers are committed in their own
   repository, and sync says when one holds uncommitted fiber changes.
+- **A Shuttle daemon that polls the outer store reads the mounted one too**, and
+  starts no work from it until [its own list names
+  it](../shuttle/configuration.md#which-stores-may-start-work).
 - **Keep the link out of the outer store's Git history.** A tracked link makes Git
   replace the directory on every other machine, deleting ignored files beside the
   fibers.
@@ -233,8 +236,8 @@ mounts to learn what each link names, so run it while they still exist:
    move too. Links only a guess resolves are listed, with the spelling to write if
    the guess is right. Paths in prose, code and HTML files are left alone.
 3. If a Shuttle daemon polls the outer store, [add the other stores to its
-   list](../shuttle/configuration.md#configuring-stores): it finds them through the
-   mounts until now.
+   list](../shuttle/configuration.md#configuring-stores), if they are not on it: until
+   now it reads them through the mounts.
 4. Point any project `.felt` that links through the mount straight at its store
    (`~/shared/.felt/<project>`).
 5. Remove the mounts, `felt.enclosing` and `neighbors:`, run `felt check` in each store,
@@ -250,7 +253,8 @@ Give it your cross-project store, which holds every project whose `.felt/` is a 
 of it, and each other store whose work it should run. A name in git config is not
 enough: the daemon polls only what its own list holds. See
 [Configuring stores](../shuttle/configuration.md#configuring-stores) for where
-the store list is set, and its [Sharp edges](../shuttle/troubleshooting.md)
+the store list is set and how to [list a shared store as notes
+only](../shuttle/configuration.md#which-stores-may-start-work), and its [Sharp edges](../shuttle/troubleshooting.md)
 for the macOS constraint that decides the direction: launchd cannot read
 `~/Documents`, `~/Desktop` or `~/Downloads` at all, so a project in one of those
 can only be daemon-visible if its bytes are canonical elsewhere.

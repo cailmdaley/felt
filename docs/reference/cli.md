@@ -698,7 +698,7 @@ Every delivered voice batch points to its first line with `shuttle listen --sinc
 | `shuttle remotes add <name>` | Add or replace a remote in the file (`--port` or `--url`, `--ssh`, `--remote-port`, `--remote-socket`, `--display`, `--checkout`) |
 | `shuttle remotes rm <name>` | Remove a remote from the file; a discovered peer is suppressed with an `"enabled": false` entry instead |
 | `shuttle remotes path` | Print the fleet file path (`~/.config/shuttle/remotes.json`) |
-| `shuttle doctor` | Diagnose the shuttle binary, host identity/configuration, listener, daemon contract, and tmux integration; say whether the daemon tells callers apart (`identity:`, with the people file's path); warn about local fiber context pending for at least ten minutes and about each fiber in this host's stores that cannot be read |
+| `shuttle doctor` | Diagnose the shuttle binary, host identity/configuration, listener, daemon contract, and tmux integration; say whether the daemon tells callers apart (`identity:`, with the people file's path) and whether each store's notes [may start work](../shuttle/configuration.md#which-stores-may-start-work); warn about local fiber context pending for at least ten minutes and about each fiber in this host's stores that cannot be read |
 | `shuttle doctor --store` | Validate every `shuttle:` block in the selected store and report host drift |
 | `shuttle doctor --identity` | Check federated fiber UID invariants across daemon feeds (`--daemon-url`, repeatable, to check other hosts) |
 | `shuttle version` | Print the running daemon version or, when it is down, the local Mix release version |

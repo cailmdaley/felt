@@ -8,6 +8,14 @@ maintainer declares ([Versioning](docs/dev/releasing.md#versioning)).
 
 ## Unreleased
 
+### Upgrading
+
+- **A store mounted inside another by a symlink stops starting work until you list it.** Before upgrading a daemon, add each mounted store whose constitutions should run to `felt_stores` in that host's `~/.config/shuttle/stores.json`, or tick it in **Settings → Notes & tasks** afterwards. `shuttle doctor` prints each store with its mark.
+
+### Added
+
+- **Each store says whether its notes may start work.** `stores.json` takes a second list, `notes_only`, for stores that are read, searched and shown while nothing in them launches or wakes an agent, so you can share notes with people who must not run agents on your machine ([Which stores may start work](docs/shuttle/configuration.md#which-stores-may-start-work)).
+
 ## [2.2.0] — 2026-11-23
 
 What you get: opt-in **ambient mode** (`shuttle host ambient on` + atomic `shuttle adopt`) so any Claude Code, Codex, or Antigravity session can adopt itself into a Shuttle fiber; complete headless CLI access to tapestries, sent files, kill, and capture; a zero-build-step headless **UI Primitives SDK** served at `/sdk/shuttle-sdk.js` on Vercel's `@ui-sdk/*` with pluggable board views (`BoardViewPlugin`); an interactive agent-guided tutorial (`docs/llms.txt` and `docs/tutorial.md`); lifecycle buttons, menus, and `⌥⌘` hotkeys on `/thread` and `/desk` with **Rest** defaulting to no date; Antigravity harness support across hooks, transcripts, and `felt setup`; Fleet Map (`/map`); clean-store auto fast-forward (`Shuttle.StoreSync`); unreadable-fiber reporting; and cold-cache local-feed persistence.
