@@ -88,7 +88,9 @@ Four things to know before you share a store:
   shows the worker. Stop it before you change the mark.
 - **Links.** Someone who can write to a notes-only store can replace its `.felt/`
   with a link to one of yours, which makes yours notes only too. Its cards say
-  so; remove the link.
+  so; remove the link. A notes-only store whose `.felt/` is itself a link is not
+  read at all, so list the checkout that holds the real `.felt/`. Mounts inside
+  a notes-only store are not followed.
 - **Other hosts.** A host on a Shuttle without this setting starts work from
   every store it reads. Upgrade each host that will hold the store first.
 

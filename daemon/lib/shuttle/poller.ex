@@ -504,13 +504,16 @@ defmodule Shuttle.Poller do
 
   @doc """
   The entries of the listed Shuttle fibers whose store may not start work, for
-  display alone, each with its orchestrator among them.
+  display alone, each with its orchestrator among them. A row without a valid
+  uid is left out: it could be addressed only by its slug, which may be that of
+  a fiber whose store may start work.
   """
   @spec notes_only_entries(GenServer.server()) :: [map()]
   def notes_only_entries(server \\ Shuttle.Env.server(__MODULE__)) do
     case published_lookup(server, :feed_inputs, nil) do
       %{notes_only_rows: rows} ->
         rows
+        |> Enum.filter(fn {_store, row} -> Shuttle.ULID.valid?(row["uid"]) end)
         |> Enum.flat_map(fn {store, row} ->
           Shuttle.FiberDocuments.entries_for_fiber(store, row)
         end)
@@ -2755,6 +2758,8 @@ defmodule Shuttle.Poller do
   #   3. `FeltStores.resolve_fiber/2` — the cold-miss fallback only (a uid not
   #      seen since the last poll, or a slug input). Falls back to
   #      `{identifier, identifier}` — the input as-is — when felt can't resolve.
+  # A note in a store that may not start work also keeps the input as-is: its
+  # slug alone may be the address of a fiber in a store that may.
   # This is the single uid↔slug seam; felt stays slug-addressed throughout.
   defp resolve_identity(%State{} = state, identifier) when is_binary(identifier) do
     case running_key(state, identifier) do
@@ -2765,9 +2770,15 @@ defmodule Shuttle.Poller do
 
           _ ->
             case Shuttle.FeltStores.resolve_fiber(identifier, state.felt_stores) do
-              {:ok, %{uid: uid, fiber_id: slug}} when is_binary(uid) and uid != "" -> {uid, slug}
-              {:ok, %{fiber_id: slug}} -> {slug, slug}
-              _ -> {identifier, identifier}
+              {:ok, %{fiber_id: slug} = resolved} ->
+                cond do
+                  Shuttle.FeltStores.notes_only_store(resolved.path) -> {identifier, identifier}
+                  resolved.uid in [nil, ""] -> {slug, slug}
+                  true -> {resolved.uid, slug}
+                end
+
+              _ ->
+                {identifier, identifier}
             end
         end
 
@@ -2789,6 +2800,18 @@ defmodule Shuttle.Poller do
           acc
       end
     end)
+  end
+
+  # `listed` joins the store cache. A cached id keeps its store for as long as
+  # that store may start work.
+  defp merge_fiber_stores(cache, listed) do
+    starting =
+      cache
+      |> Map.values()
+      |> Enum.uniq()
+      |> Enum.filter(&Shuttle.FeltStores.starts_work?/1)
+
+    Map.merge(listed, Map.filter(cache, fn {_id, store} -> store in starting end))
   end
 
   # Where felt reads each polled UID: its listing store and traversal id.
@@ -2980,14 +3003,11 @@ defmodule Shuttle.Poller do
     standing_roles = StandingRoles.standing_roles_from_candidates(candidates)
     Shuttle.FiberAddresses.put_polled(polled_addresses(candidates, new_store_map))
 
-    # Merge newly resolved store entries into the cache. Existing entries
-    # are not evicted — earlier-configured stores win for ID collisions,
-    # and cache entries are stable for the daemon's lifetime.
     state = install_document_cache(state, document_cache)
 
     state = %{
       state
-      | fiber_store_cache: Map.merge(new_store_map, state.fiber_store_cache),
+      | fiber_store_cache: merge_fiber_stores(state.fiber_store_cache, new_store_map),
         notes_only_rows: Discovery.notes_only(state.last_known_listings, felt_stores),
         # Rebuilt (not merged) each poll so a rename or delete can't leave a
         # stale uid→slug entry; an as-yet-unseen uid falls through to felt.
@@ -7400,7 +7420,7 @@ defmodule Shuttle.Poller do
           |> Map.put(:last_known_listings, listings)
           |> Map.put(:notes_only_rows, Discovery.notes_only(listings, state.felt_stores))
           |> Map.put(:uid_slug_index, build_uid_slug_index(candidates))
-          |> Map.put(:fiber_store_cache, Map.merge(stores, state.fiber_store_cache))
+          |> Map.put(:fiber_store_cache, merge_fiber_stores(state.fiber_store_cache, stores))
           |> Map.put(:document_cache_stats, stats)
           |> Map.put(:discovery_overrides, overrides)
 

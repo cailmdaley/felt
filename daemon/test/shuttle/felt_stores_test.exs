@@ -258,7 +258,7 @@ defmodule Shuttle.FeltStoresTest do
       assert FeltStores.configured_stores() == [current_store]
       refute_received {:discovery, _, _}
       key = Shuttle.Env.scope_key({FeltStores, :expanded_stores})
-      assert {[^current_store], [^current_store], _} = :persistent_term.get(key)
+      assert {{[^current_store], []}, [^current_store], _} = :persistent_term.get(key)
     end
 
     for reason <- [:system_limit, :eagain, :emfile], warm? <- [false, true] do

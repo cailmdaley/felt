@@ -49,7 +49,7 @@ defmodule Shuttle.FeltStores do
   def substore_discovery_errors,
     do: :persistent_term.get(Shuttle.Env.scope_key({__MODULE__, :discovery_errors}), [])
 
-  defp exclusion(path), do: %{path: path, reason: "protected_folder"}
+  defp exclusion(path, reason \\ "protected_folder"), do: %{path: path, reason: reason}
 
   # A fiber address qualified by its store's name, as felt writes it: a URL's
   # scheme is followed by a slash and never matches.
@@ -158,23 +158,28 @@ defmodule Shuttle.FeltStores do
     )
   end
 
-  # Cached by base list, so a config change attempts discovery immediately.
+  # Cached by both lists, so a config change attempts discovery immediately,
+  # a store's move from one list to the other included.
   # `:infinity` sorts above every integer, so the read path takes the cached
   # branch whenever an entry for this base exists.
   defp cached_expansion(max_age_ms) do
     now = System.monotonic_time(:millisecond)
 
-    case {read_listed(), :persistent_term.get(Shuttle.Env.scope_key(@expanded_cache_key), :none)} do
-      {{:ok, base}, {base, expanded, walked_at}} when now - walked_at < max_age_ms ->
+    case {read_lists(), :persistent_term.get(Shuttle.Env.scope_key(@expanded_cache_key), :none)} do
+      {{:ok, lists}, {lists, expanded, walked_at}} when now - walked_at < max_age_ms ->
         {:ok, expanded}
 
       {{:error, _reason}, _cached} ->
         {:error, :unavailable}
 
-      {{:ok, base}, cached} ->
-        warm? = match?({^base, _expanded, _walked_at}, cached)
+      {{:ok, {starting, notes_only} = lists}, cached} ->
+        warm? = match?({^lists, _expanded, _walked_at}, cached)
+        base = Enum.uniq(starting ++ notes_only)
         fallback = if warm?, do: elem(cached, 1), else: base
-        {expanded, excluded, failures} = expand_with_symlinked_substores(base, fallback)
+
+        {expanded, excluded, failures} =
+          expand_with_symlinked_substores(base, marks(lists), fallback)
+
         publish_excluded(excluded)
         publish_discovery_errors(failures, warm?)
 
@@ -183,7 +188,7 @@ defmodule Shuttle.FeltStores do
         # retries, never a request read.
         :persistent_term.put(
           Shuttle.Env.scope_key(@expanded_cache_key),
-          {base, expanded, System.monotonic_time(:millisecond)}
+          {lists, expanded, System.monotonic_time(:millisecond)}
         )
 
         {:ok, expanded}
@@ -296,17 +301,23 @@ defmodule Shuttle.FeltStores do
   @typep mark :: {String.t(), String.t(), boolean()}
   defp marks do
     case read_lists() do
-      {:ok, {starting, notes_only}} ->
-        for {stores, starts?} <- [{starting, true}, {notes_only, false}],
-            store <- stores,
-            not protected_store?(store),
-            root <- [store_felt_realpath(store) | if(starts?, do: [], else: [realpath(store)])],
-            do: {root, store, starts?}
-
-      {:error, _reason} ->
-        :unreadable
+      {:ok, lists} -> marks(lists)
+      {:error, _reason} -> :unreadable
     end
   end
+
+  defp marks({starting, notes_only}) do
+    for {stores, starts?} <- [{starting, true}, {notes_only, false}],
+        store <- stores,
+        not protected_store?(store),
+        root <- [store_felt_realpath(store) | if(starts?, do: [], else: [realpath(store)])],
+        do: {root, store, starts?}
+  end
+
+  @doc "Whether the notes of `store` itself may start work."
+  @spec starts_work?(String.t(), [mark()] | :unreadable) :: boolean()
+  def starts_work?(store, marks \\ marks()),
+    do: notes_only_store(store_felt_realpath(store), marks) == nil
 
   @doc "Stamp `notes_only: true` on each entry whose fiber sits in a store that may not start work."
   def stamp_notes_only(entries) do
@@ -372,7 +383,7 @@ defmodule Shuttle.FeltStores do
 
       %{
         path: store,
-        starts_work: notes_only_store(root, marks) == nil,
+        starts_work: starts_work?(store, marks),
         listed: root in listed
       }
     end
@@ -392,19 +403,26 @@ defmodule Shuttle.FeltStores do
   # listed once and no two stores enumerate the same fibers. Dangling symlinks and
   # links resolving back inside the linking store are skipped.
   #
+  # Only links in stores that start work are followed: whoever writes to a
+  # notes-only store could otherwise add any number of stores to this list. For
+  # the same reason a notes-only store whose `.felt` is itself a link is left
+  # out, since the link may lead to any directory on the disk.
+  #
   # When any store's discovery fails, `fallback` — the last expansion for this
   # base, or the base itself — is merged with what the other stores freshly
   # discovered, so the failing store keeps its substores and the rest gain new
   # ones. A link removed meanwhile stays listed until every store discovers
   # cleanly. The failures are returned for reporting.
-  defp expand_with_symlinked_substores(stores, fallback) do
+  defp expand_with_symlinked_substores(stores, marks, fallback) do
     {excluded, stores} = Enum.split_with(stores, &protected_store?/1)
     excluded = Enum.map(excluded, &exclusion/1)
 
-    Enum.reduce(stores, {[], excluded, []}, fn store, {discovered, excluded, failures} ->
+    stores
+    |> Enum.filter(&starts_work?(&1, marks))
+    |> Enum.reduce({[], excluded, []}, fn store, {discovered, excluded, failures} ->
       started = System.monotonic_time(:millisecond)
 
-      case symlinked_substore_roots(store) do
+      case symlinked_substore_roots(store, marks) do
         {:ok, roots, skipped} ->
           {discovered ++ roots, excluded ++ skipped, failures}
 
@@ -424,6 +442,12 @@ defmodule Shuttle.FeltStores do
           &protected_store?/1
         )
 
+      {linked, candidates} =
+        Enum.split_with(candidates, &(felt_symlink?(&1) and not starts_work?(&1, marks)))
+
+      late_excluded =
+        Enum.map(late_excluded, &exclusion/1) ++ Enum.map(linked, &exclusion(&1, "linked_felt"))
+
       expanded =
         candidates
         # The poller skips stores whose `.felt` is a symlink. Prefer the
@@ -431,7 +455,7 @@ defmodule Shuttle.FeltStores do
         |> Enum.sort_by(&felt_symlink?/1)
         |> Enum.uniq_by(&store_felt_realpath/1)
 
-      {expanded, excluded ++ Enum.map(late_excluded, &exclusion/1), failures}
+      {expanded, excluded ++ late_excluded, failures}
     end)
   end
 
@@ -482,7 +506,7 @@ defmodule Shuttle.FeltStores do
   @substore_scan_timeout_ms 60_000
   @substore_scan_max_output_bytes 4 * 1024 * 1024
 
-  defp symlinked_substore_roots(store) do
+  defp symlinked_substore_roots(store, marks) do
     # Resolve the starting directory so a configured symlink-.felt view is
     # scanned too; links within that tree are listed, never followed.
     store_real = store_felt_realpath(store)
@@ -492,6 +516,7 @@ defmodule Shuttle.FeltStores do
         {roots, skipped} =
           output
           |> String.split(<<0>>, trim: true)
+          |> Enum.reject(&notes_only_store(&1, marks))
           |> Enum.reduce({[], []}, fn path, {roots, skipped} ->
             case Shuttle.Realpath.resolve(path) do
               {:ok, real} ->

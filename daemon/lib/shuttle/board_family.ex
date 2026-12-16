@@ -268,7 +268,8 @@ defmodule Shuttle.BoardFamily do
         {root, roots} =
           case Threads.orchestrator(entry, tree) do
             nil -> {entry, roots}
-            parent -> root(parent, tree, roots)
+            # Two fibers can name each other as parent; the walk ends where it began.
+            parent -> root(parent, tree, Map.put(roots, key(entry), entry))
           end
 
         {root, Map.put(roots, key(entry), root)}

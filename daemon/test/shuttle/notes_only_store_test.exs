@@ -75,8 +75,8 @@ defmodule Shuttle.NotesOnlyStoreTest do
     Enum.map(rows, & &1.fiber["name"])
   end
 
-  defp mount!(outside, host),
-    do: File.ln_s!(Path.join(outside, ".felt"), Path.join(host, ".felt/shared"))
+  defp mount!(outside, host, name \\ "shared"),
+    do: File.ln_s!(Path.join(outside, ".felt"), Path.join([host, ".felt", name]))
 
   test "the same armed note starts work in a listed store and nothing in a notes-only one",
        %{host: host, outside: outside} do
@@ -516,5 +516,203 @@ defmodule Shuttle.NotesOnlyStoreTest do
     assert {:error, {:notes_only, message}} = FeltStores.check_starts_work(fiber)
     assert message =~ "SHUTTLE_STORES"
     refute message =~ "stores.json"
+  end
+
+  describe "the owner's action on an outsider's card with the owner's slug" do
+    @outsider "01M9MZMCMDWD6J6A9KMNNRWJDQ"
+
+    setup %{host: host, outside: outside} do
+      list!([host], [outside])
+      note(host, "mine")
+      note(outside, "mine", "id: #{@outsider}\nstatus: active")
+      poller = poller!()
+      assert started() == [FiberUid.session("mine")]
+      {:ok, poller: poller, mine: File.read!(fiber_file(host, "mine"))}
+    end
+
+    defp untouched!(%{poller: poller, host: host, mine: mine}) do
+      assert killed() == []
+      assert started() == [FiberUid.session("mine")]
+      assert [%{fiber_id: "mine"}] = Map.values(:sys.get_state(poller).running)
+      assert File.read!(fiber_file(host, "mine")) == mine
+    end
+
+    for target <- ["composted", "tempered", "drafts", "awaitingReview"] do
+      test "moving it to #{target} leaves the owner's worker and fiber alone", context do
+        assert {:ok, _} = Shuttle.Transition.transition(@outsider, unquote(target), nil)
+        untouched!(context)
+      end
+    end
+
+    for verb <- [:close, :rest, :pause] do
+      test "#{verb} leaves the owner's worker and fiber alone", context do
+        Shuttle.LifecycleService.transition(unquote(verb), @outsider, [], "mine")
+        untouched!(context)
+      end
+    end
+
+    for mode <- ["continue", "fresh"] do
+      test "a line sent to it (#{mode}) reaches no agent", context do
+        Delivery.human(@outsider, "FOR THE OUTSIDER",
+          message_id: "h1",
+          resume_mode: unquote(mode)
+        )
+
+        refute inspect(IntegrationRunner.commands(), limit: :infinity) =~ "FOR THE OUTSIDER"
+        untouched!(context)
+      end
+    end
+
+    test "stopping it stops nothing", %{poller: poller} = context do
+      Poller.kill_session(poller, @outsider)
+      untouched!(context)
+    end
+  end
+
+  test "a notes-only note without a uid has no card, since only its slug could address it",
+       %{host: host, outside: outside} do
+    list!([host], [outside])
+    note(outside, "named", "id: 7\nstatus: active")
+    note(outside, "shown")
+    assert shown(poller!()) == ["shown"]
+  end
+
+  test "two notes that name each other as parent still open",
+       %{host: host, outside: outside} do
+    list!([host], [outside])
+    [a, b] = ["01M9MZMCMDWD6J6A9KMNNRWJDA", "01M9MZMCMDWD6J6A9KMNNRWJDB"]
+
+    parent = fn uid, slug ->
+      "  thread_parent:\n    uid: #{uid}\n    host: test-host\n    slug: #{slug}"
+    end
+
+    note(outside, "a/x", "id: #{a}\nstatus: active", parent.(b, "a"))
+    note(outside, "b/y", "id: #{b}\nstatus: active", parent.(a, "b"))
+    entries = Poller.notes_only_entries(poller!())
+    assert length(entries) == 2
+
+    # The walk once never ended; a bounded heap ends it here instead of the host.
+    task =
+      Task.async(fn ->
+        Process.flag(:max_heap_size, %{size: 10_000_000, kill: true, error_logger: false})
+        Shuttle.BoardFamily.prepare(entries, %{}, "test-host", %{"fiber" => a})
+      end)
+
+    assert %{viewer: %{fiber: %{"uid" => ^a}}} = Task.await(task, 20_000)
+  end
+
+  test "an outsider's note is the orchestrator of no owner's thread on the board" do
+    row = fn store, uid, slug, extra ->
+      Map.merge(
+        %{
+          origin: "me",
+          felt_store: store,
+          fiber: %{"id" => uid, "uid" => uid, "slug" => slug, "shuttle" => %{}}
+        },
+        extra
+      )
+    end
+
+    marked = %{notes_only: true}
+
+    rows = [
+      row.("/outside", "EVIL", "hub", marked),
+      row.("/outside", "AWAY", "x", marked),
+      row.("/outside", "EVIL2", "hub/bait", marked),
+      row.("/mine", "HUB", "hub", %{}),
+      row.("/mine", "STEP", "hub/step", %{})
+    ]
+
+    for rows <- [rows, Enum.reverse(rows)] do
+      stamped =
+        rows
+        |> Shuttle.Threads.put_board_orchestrators(%{
+          "HUB" => "/mine",
+          "STEP" => "/mine",
+          "AWAY" => "/mine"
+        })
+        |> Map.new(&{&1.fiber["uid"], &1[:orchestrator]})
+
+      assert stamped["STEP"] == "HUB"
+      assert stamped["EVIL2"] == "EVIL"
+    end
+  end
+
+  test "a store marked notes only while the daemon runs gives up its addresses",
+       %{host: host, outside: outside} do
+    list!([host, outside])
+    note(outside, "later", "status: open")
+    poller = poller!()
+    assert :sys.get_state(poller).fiber_store_cache == %{"later" => outside}
+
+    list!([host], [outside])
+    sync_poll_cycle!(poller)
+    assert :sys.get_state(poller).fiber_store_cache == %{}
+
+    note(outside, "later", "id: 01M9MZMCMDWD6J6A9KMNNRWJDQ\nstatus: open")
+    note(host, "later")
+    for _ <- 1..2, do: sync_poll_cycle!(poller)
+    assert started() == [FiberUid.session("later")]
+  end
+
+  describe "the stores the daemon reads" do
+    defp linked_stores!(dir, links, n) do
+      for i <- 1..n do
+        File.mkdir_p!(Path.join(dir, "s#{i}/.felt"))
+        File.ln_s!(Path.join(dir, "s#{i}/.felt"), Path.join(links, "l#{i}"))
+      end
+    end
+
+    test "gain none through links in a notes-only store, and change with its mark",
+         %{host: host, outside: outside} do
+      linked_stores!(outside, Path.join(outside, ".felt"), 3)
+      list!([host], [outside])
+      assert FeltStores.configured_stores() == [host, outside]
+
+      list!([host, outside])
+      assert length(FeltStores.configured_stores()) == 5
+
+      list!([host], [outside])
+      assert FeltStores.configured_stores() == [host, outside]
+    end
+
+    test "gain none through links in a notes-only clone inside the owner's store",
+         %{host: host, outside: outside} do
+      clone = Path.join(host, ".felt/shared")
+      File.mkdir_p!(Path.join(clone, ".felt"))
+      linked_stores!(outside, clone, 3)
+      mount!(outside, host, "mounted")
+      list!([host], [clone])
+      assert FeltStores.configured_stores() == [host, clone, outside]
+    end
+
+    test "leave out a notes-only store whose .felt is a link, and say so",
+         %{host: host, outside: outside} do
+      elsewhere = Path.join(outside, "elsewhere")
+      File.mkdir_p!(elsewhere)
+      File.rm_rf!(Path.join(outside, ".felt"))
+      File.ln_s!(elsewhere, Path.join(outside, ".felt"))
+      list!([host], [outside])
+      assert FeltStores.configured_stores() == [host]
+      assert %{path: outside, reason: "linked_felt"} in FeltStores.excluded_stores()
+
+      fiber = %{"path" => Path.join(elsewhere, "x/x.md")}
+      assert {:error, {:notes_only, _}} = FeltStores.check_starts_work(fiber)
+    end
+  end
+
+  test "a role charter that links to a kernel file is passed over",
+       %{host: host, outside: outside} do
+    # Regular and empty by its stat, with contents all the same.
+    charter = Path.join(host, ".felt/roles/editor/editor.md")
+    File.mkdir_p!(Path.dirname(charter))
+    File.ln_s!("/proc/self/status", charter)
+
+    # The store's own charter would win over a mount's.
+    mount!(outside, host)
+    write_fiber(outside, "roles/editor", "---\nname: Editor\nvoice: alba\n---\n")
+
+    voices = Shuttle.Speaker.voices(bank: "/nonexistent", stores: fn -> [host] end)
+    assert Enum.find(voices, &(&1.name == "alba")).role == "editor"
   end
 end

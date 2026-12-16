@@ -207,7 +207,8 @@ defmodule Shuttle.Speaker do
   # Role slug => charter file. A role's charter is roles/<slug> at the top of
   # the store, or <mount>/roles/<slug> where <mount> is a top-level entry of
   # its .felt/ that links to a directory. The store's own charter wins a
-  # collision, then mounts in name order.
+  # collision, then mounts in name order. A file of size zero is skipped: a link
+  # to a kernel file says it is regular and empty, and may never end.
   defp charters(store) do
     felt = Path.join(store, ".felt")
 
@@ -228,7 +229,7 @@ defmodule Shuttle.Speaker do
         {:ok, roles} <- [Shuttle.FS.ls(Path.join(dir, "roles"))],
         role <- Enum.sort(roles),
         charter = Path.join([dir, "roles", role, role <> ".md"]),
-        Shuttle.FS.regular?(charter),
+        match?({:ok, %{type: :regular, size: size}} when size > 0, Shuttle.FS.stat(charter)),
         reduce: %{} do
       found -> Map.put_new(found, role, charter)
     end

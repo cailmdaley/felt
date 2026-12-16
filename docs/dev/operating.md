@@ -50,6 +50,7 @@ State-dependent API routes return 503 until boot completes, while version diagno
 Daemon file operations use caller-owned raw descriptors and direct metadata calls, without a global I/O admission limit.
 Raw streams use read-ahead; stat/lstat default to universal timestamps and preserve explicit local/POSIX options.
 On macOS, Documents, Desktop and Downloads, including resolved store aliases, are excluded from autonomous store walks.
+A `notes_only` store whose `.felt` is itself a symlink is excluded too (`linked_felt`).
 `excluded_stores` in `/api/v1/version` lists omitted paths and reasons; newly excluded paths emit warnings.
 Symlinked substores are discovered by `shuttle scan-substores`, a concurrent walk of each store's `.felt`.
 `substore_discovery_errors` in `/api/v1/version` lists stores whose last discovery failed and why; the daemon warns once per new failure, keeps the failing store's last discovered substores alongside the other stores' fresh discovery, and retries every 30 s until discovery succeeds. A real filesystem error inside the tree fails the scan; a vanished directory is skipped and a permission-denied one is skipped with a warning.

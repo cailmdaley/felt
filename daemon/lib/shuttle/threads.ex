@@ -97,7 +97,8 @@ defmodule Shuttle.Threads do
   every host while its path is host-local, so rows are indexed by store
   identity: each `{origin, felt_store}` location resolves to the local store
   holding the most of its fibers' uids (`local_stores`, uid => felt_store). A
-  location sharing no uid with a local store is a store of its own. The stamp
+  location sharing no uid with a local store is a store of its own, and so are
+  the `notes_only` rows of any location, whatever uids they carry. The stamp
   replaces any `orchestrator` a remote daemon computed over its own feed.
   """
   def put_board_orchestrators(rows, local_stores) do
@@ -109,6 +110,8 @@ defmodule Shuttle.Threads do
     stamp(rows, &Map.fetch!(identities, location(&1)))
   end
 
+  defp identity({_origin, _store, true} = notes_only, _uids, _local_stores), do: notes_only
+
   defp identity(location, uids, local_stores) do
     uids
     |> Enum.flat_map(&List.wrap(Map.get(local_stores, &1)))
@@ -117,7 +120,8 @@ defmodule Shuttle.Threads do
     |> elem(0)
   end
 
-  defp location(row), do: {field(row, :origin), field(row, :felt_store)}
+  defp location(row),
+    do: {field(row, :origin), field(row, :felt_store), field(row, :notes_only) == true}
 
   defp stamp(rows, store_of) do
     index = Map.new(rows, &{{store_of.(&1), address(field(&1, :fiber))}, &1})
