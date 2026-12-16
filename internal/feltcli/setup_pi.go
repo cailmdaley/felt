@@ -108,15 +108,22 @@ func (a *app) piFeltPackage() (piInstallationState, error) {
 	return piInstallationState{}, nil
 }
 
-// harnessListTimeout bounds a harness CLI's listing of its packages or
+// defaultHarnessListTimeout bounds a harness CLI's listing of its packages or
 // plugins; a listing that has not answered by then has failed, and felt's
 // state in that harness is unknown.
-const harnessListTimeout = 5 * time.Second
+const defaultHarnessListTimeout = 20 * time.Second
 
-// harnessList runs a harness CLI's listing within harnessListTimeout, with
+func (a *app) listTimeout() time.Duration {
+	if a.harnessListTimeout > 0 {
+		return a.harnessListTimeout
+	}
+	return defaultHarnessListTimeout
+}
+
+// harnessList runs a harness CLI's listing within listTimeout, with
 // extraEnv added to the environment.
 func (a *app) harnessList(extraEnv []string, name string, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), harnessListTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), a.listTimeout())
 	defer cancel()
 	cmd := a.env.CommandContext(ctx, name, args...)
 	if len(extraEnv) > 0 {

@@ -354,6 +354,7 @@ func TestReceiptBoundsAHangingHarnessList(t *testing.T) {
 	env, _ := testEnv(t)
 	sysenvtest.OnlyPath(env)
 	a := testApp(t, env)
+	a.harnessListTimeout = 300 * time.Millisecond
 	dir, err := a.antigravityPluginDir()
 	if err != nil {
 		t.Fatal(err)
@@ -375,7 +376,7 @@ func TestReceiptBoundsAHangingHarnessList(t *testing.T) {
 			if len(bundles) != 1 || bundles[0].Inspection != inspectionUnknown {
 				t.Fatalf("bundles = %+v, want one unknown", bundles)
 			}
-		case <-time.After(harnessListTimeout + 10*time.Second):
+		case <-time.After(a.harnessListTimeout + 10*time.Second):
 			t.Fatal("a hanging harness list held the receipt")
 		}
 	}

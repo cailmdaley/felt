@@ -29,6 +29,9 @@ type app struct {
 	// trustTimeout bounds each private Codex App Server session the hook-trust
 	// step opens; zero means defaultCodexTrustTimeout.
 	trustTimeout time.Duration
+	// harnessListTimeout bounds a harness CLI's package or plugin listing;
+	// zero means defaultHarnessListTimeout.
+	harnessListTimeout time.Duration
 	// bootTime reports the host's boot instant for stale-lock checks; nil uses hostBootTime.
 	bootTime func() (time.Time, bool)
 }
