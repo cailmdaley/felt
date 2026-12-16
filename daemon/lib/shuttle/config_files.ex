@@ -164,6 +164,7 @@ defmodule Shuttle.ConfigFiles do
     id
     |> stat_row()
     |> Map.merge(%{text: text || "", digest: text && hash(text), entries: entries(id)})
+    |> put_notes_only(id)
   end
 
   @doc """
@@ -183,6 +184,14 @@ defmodule Shuttle.ConfigFiles do
   def entries(:stores), do: FeltStores.registered_stores()
   def entries(:projects), do: Projects.registered_projects()
   def entries(_), do: nil
+
+  # `stores.json` holds a second list, served beside `entries`: an editor that
+  # writes `entries` back writes the stores whose notes may start work, so a
+  # notes-only store never belongs in it.
+  defp put_notes_only(row, :stores),
+    do: Map.put(row, :notes_only, FeltStores.registered_notes_only())
+
+  defp put_notes_only(row, _id), do: row
 
   @doc """
   Check a caller's `expected_digest` against the file as it is now, without
@@ -359,11 +368,24 @@ defmodule Shuttle.ConfigFiles do
     key = json_key(id)
 
     case decoded do
-      %{^key => paths} when is_list(paths) -> all_strings(paths, key)
-      paths when is_list(paths) -> all_strings(paths, key)
-      _ -> {:error, ~s(expected an object with a "#{key}" array, or a bare array of paths)}
+      %{^key => paths} = document when is_list(paths) ->
+        with :ok <- all_strings(paths, key), do: validate_notes_only(id, document)
+
+      paths when is_list(paths) ->
+        all_strings(paths, key)
+
+      _ ->
+        {:error, ~s(expected an object with a "#{key}" array, or a bare array of paths)}
     end
   end
+
+  defp validate_notes_only(:stores, %{"notes_only" => paths}) when is_list(paths),
+    do: all_strings(paths, "notes_only")
+
+  defp validate_notes_only(:stores, %{"notes_only" => _}),
+    do: {:error, ~s("notes_only" must be an array of paths)}
+
+  defp validate_notes_only(_id, _document), do: :ok
 
   defp all_strings(paths, key) do
     case Enum.find_index(paths, &(not is_binary(&1))) do

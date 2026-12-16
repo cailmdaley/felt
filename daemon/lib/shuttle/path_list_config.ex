@@ -15,6 +15,10 @@ defmodule Shuttle.PathListConfig do
     * writes are atomic (tmp + rename), and saving `[]` deletes the file;
     * every path is trimmed, expanded, and de-duplicated, in that order.
 
+  A spec may name a `second_key`, a second list in the same file
+  (`stores.json` keeps `notes_only` beside `felt_stores`). `<ENV>` replaces the
+  whole file, so the second list is empty under it; a bare array has none.
+
   That shape is Go-parity surface: `internal/shuttlecli/stores.go` reimplements it and
   `internal/shuttlecli/status_test.go` pins it. It is not free to change here alone.
 
@@ -28,10 +32,11 @@ defmodule Shuttle.PathListConfig do
   """
 
   @type spec :: %{
-          env: String.t(),
-          config_env: String.t(),
-          default_path: String.t(),
-          json_key: String.t()
+          required(:env) => String.t(),
+          required(:config_env) => String.t(),
+          required(:default_path) => String.t(),
+          required(:json_key) => String.t(),
+          optional(:second_key) => String.t()
         }
 
   @type path_list :: [String.t()]
@@ -40,22 +45,24 @@ defmodule Shuttle.PathListConfig do
   @spec configured(spec()) :: path_list()
   def configured(spec) do
     case read_configured(spec) do
-      {:ok, paths} -> paths
+      {:ok, {paths, _second}} -> paths
       {:error, _reason} -> []
     end
   end
 
   @doc """
-  `configured/1`, except that a file which exists but cannot be read is
+  Both lists as configured, `{paths, second}`, from one read. A file which
+  exists but cannot be read is
   `{:error, reason}` rather than `[]`. A read fails transiently when the
   process is out of file descriptors; a caller that caches the list uses this
   to keep its last good answer instead of caching an empty one.
   """
-  @spec read_configured(spec()) :: {:ok, path_list()} | {:error, Shuttle.FS.posix()}
+  @spec read_configured(spec()) ::
+          {:ok, {path_list(), path_list()}} | {:error, Shuttle.FS.posix()}
   def read_configured(spec) do
     case from_env(spec) do
-      [_ | _] = paths -> {:ok, paths}
-      [] -> read_registered(spec)
+      [_ | _] = paths -> {:ok, {paths, []}}
+      [] -> read_file(spec)
     end
   end
 
@@ -68,63 +75,99 @@ defmodule Shuttle.PathListConfig do
     end
   end
 
+  @doc "The persisted second list, or `[]` as `registered/1` answers it."
+  @spec registered_second(spec()) :: path_list()
+  def registered_second(spec) do
+    case read_file(spec) do
+      {:ok, {_paths, second}} -> second
+      {:error, _reason} -> []
+    end
+  end
+
   @doc "The persisted list, `{:error, reason}` when the file exists but cannot be read."
   @spec read_registered(spec()) :: {:ok, path_list()} | {:error, Shuttle.FS.posix()}
   def read_registered(spec) do
-    key = spec.json_key
+    with {:ok, {paths, _second}} <- read_file(spec), do: {:ok, paths}
+  end
 
+  defp read_file(spec) do
     case Shuttle.RuntimeDocuments.read(config_path(spec)) do
       {:ok, content} ->
         case Jason.decode(content) do
-          {:ok, %{^key => paths}} when is_list(paths) -> {:ok, normalize(paths)}
-          {:ok, paths} when is_list(paths) -> {:ok, normalize(paths)}
-          _ -> {:ok, []}
+          {:ok, %{} = document} ->
+            {:ok, {list_at(document, spec.json_key), list_at(document, spec[:second_key])}}
+
+          {:ok, paths} when is_list(paths) ->
+            {:ok, {normalize(paths), []}}
+
+          _ ->
+            {:ok, {[], []}}
         end
 
       {:error, reason} when reason in [:enoent, :enotdir, :eisdir] ->
-        {:ok, []}
+        {:ok, {[], []}}
 
       {:error, reason} ->
         {:error, reason}
     end
   end
 
+  defp list_at(document, key) do
+    case document do
+      %{^key => paths} when is_list(paths) -> normalize(paths)
+      _ -> []
+    end
+  end
+
   @doc """
-  Persist the list atomically. An empty list deletes the file.
+  Persist the list atomically, with `second` as the second list, or the file's
+  own when nil. Nothing in either deletes the file.
   Returns `{:ok, normalized}` or `{:error, reason}`.
   """
-  @spec save(spec(), path_list()) :: {:ok, path_list()} | {:error, term()}
-  def save(spec, paths) when is_list(paths) do
+  @spec save(spec(), path_list(), path_list() | nil) :: {:ok, path_list()} | {:error, term()}
+  def save(spec, paths, second \\ nil) when is_list(paths) do
     normalized = normalize(paths)
     path = config_path(spec)
 
     Shuttle.RuntimeDocuments.change(path, fn ->
-      try do
-        case normalized do
-          [] ->
-            case Shuttle.FS.rm(path) do
-              :ok -> {:ok, normalized}
-              {:error, :enoent} -> {:ok, normalized}
-              {:error, reason} -> {:error, {:file_error, reason}}
-            end
-
-          _ ->
-            Shuttle.FS.mkdir_p!(Path.dirname(path))
-            # Unique per write, not `<path>.tmp`. A fixed staging name is atomic
-            # against a reader and actively unsafe against a second writer: two
-            # concurrent saves share the file, and the first to rename publishes
-            # whichever bytes were staged last. Both of these lists are now
-            # owner-routed, so two hubs really can save the same host's file at
-            # once.
-            tmp = "#{path}.tmp.#{System.unique_integer([:positive])}"
-            Shuttle.FS.write!(tmp, encode(spec, normalized))
-            Shuttle.FS.rename!(tmp, path)
-            {:ok, normalized}
-        end
-      rescue
-        error -> {:error, error}
-      end
+      with {:ok, second} <- second_to_save(spec, second),
+           do: write(spec, path, normalized, second)
     end)
+  end
+
+  defp second_to_save(_spec, second) when is_list(second), do: {:ok, normalize(second)}
+
+  defp second_to_save(spec, nil) do
+    case read_file(spec) do
+      {:ok, {_paths, second}} -> {:ok, second}
+      {:error, reason} -> {:error, {:file_error, reason}}
+    end
+  end
+
+  defp write(spec, path, normalized, second) do
+    case {normalized, second} do
+      {[], []} ->
+        case Shuttle.FS.rm(path) do
+          :ok -> {:ok, normalized}
+          {:error, :enoent} -> {:ok, normalized}
+          {:error, reason} -> {:error, {:file_error, reason}}
+        end
+
+      _ ->
+        Shuttle.FS.mkdir_p!(Path.dirname(path))
+        # Unique per write, not `<path>.tmp`. A fixed staging name is atomic
+        # against a reader and actively unsafe against a second writer: two
+        # concurrent saves share the file, and the first to rename publishes
+        # whichever bytes were staged last. Both of these lists are now
+        # owner-routed, so two hubs really can save the same host's file at
+        # once.
+        tmp = "#{path}.tmp.#{System.unique_integer([:positive])}"
+        Shuttle.FS.write!(tmp, encode(spec, normalized, second))
+        Shuttle.FS.rename!(tmp, path)
+        {:ok, normalized}
+    end
+  rescue
+    error -> {:error, error}
   end
 
   @doc """
@@ -151,15 +194,21 @@ defmodule Shuttle.PathListConfig do
     end
   end
 
-  # `version` leads, then the list — the file is hand-editable, so the key
+  # `version` leads, then the lists — the file is hand-editable, so the key
   # order is stated here rather than left to whatever order a map iterates in.
-  defp encode(spec, normalized) do
-    body =
-      normalized
-      |> Enum.map_join(",\n", &("    " <> Jason.encode!(&1)))
+  defp encode(spec, normalized, second) do
+    lists =
+      [{spec.json_key, normalized}] ++ if(second == [], do: [], else: [{spec.second_key, second}])
 
-    ~s({\n  "version": 1,\n  "#{spec.json_key}": [\n#{body}\n  ]\n}\n)
+    ~s({\n  "version": 1) <>
+      Enum.map_join(lists, fn {key, paths} -> ~s(,\n  "#{key}": #{encode_list(paths)}) end) <>
+      "\n}\n"
   end
+
+  defp encode_list([]), do: "[]"
+
+  defp encode_list(paths),
+    do: "[\n" <> Enum.map_join(paths, ",\n", &("    " <> Jason.encode!(&1))) <> "\n  ]"
 
   # Trim, drop blanks and non-strings, expand, de-duplicate — in that order.
   defp normalize(paths) do

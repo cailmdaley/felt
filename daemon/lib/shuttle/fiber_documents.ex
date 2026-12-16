@@ -175,7 +175,8 @@ defmodule Shuttle.FiberDocuments do
   "down". The direct (uncached) `list/1` path passes no cache metadata.
 
   Every served row carries its `column` and `turn` (`Shuttle.Lifecycle.stamp/2`),
-  read against whatever runtime the caller stamped on it.
+  read against whatever runtime the caller stamped on it, and `notes_only` when
+  its store may not start work.
   """
   @spec envelope([String.t()], [entry()], map() | nil, [map()] | nil) :: map()
   def envelope(stores, entries, cache \\ nil, unreadable \\ nil) do
@@ -185,7 +186,7 @@ defmodule Shuttle.FiberDocuments do
       host: Shuttle.Poller.own_host_id(),
       felt_stores: stores,
       generated_at: DateTime.to_iso8601(now),
-      fibers: Shuttle.Lifecycle.stamp(entries, now)
+      fibers: entries |> FeltStores.stamp_notes_only() |> Shuttle.Lifecycle.stamp(now)
     }
 
     base = if cache, do: Map.put(base, :cache, cache), else: base

@@ -184,6 +184,12 @@ defmodule Shuttle.Threads do
 
   def address(fiber), do: fiber["slug"] || fiber["id"]
 
+  # A note in a store that may not start work names other fibers and sessions
+  # in its own frontmatter (`thread_parent`, `asked_by`, `blocked_on`). It wakes
+  # and launches none of them: it publishes no result, unblock note or
+  # escalation.
+  defp notes_only?(entry), do: Map.get(entry, :notes_only) == true
+
   @doc "Reconcile thread rows with cached owner feeds without doing network I/O."
   def reconcile_owner_feeds(entries, own_host_id, local_store_by_uid, feeds)
       when is_list(entries) and is_map(local_store_by_uid) and is_map(feeds) do
@@ -273,6 +279,9 @@ defmodule Shuttle.Threads do
   end
 
   defp remote_entries(rows, local_entries, local_store_by_uid, host) when is_list(rows) do
+    notes_only =
+      for entry <- local_entries, notes_only?(entry), into: MapSet.new(), do: entry.fiber["uid"]
+
     Enum.flat_map(rows, fn row ->
       fiber = field(row, :fiber)
 
@@ -289,7 +298,10 @@ defmodule Shuttle.Threads do
               path: field(row, :path),
               pending_results: field(row, :pending_results) || 0,
               dispatch_error: field(row, :dispatch_error),
-              runtime: field(row, :runtime)
+              runtime: field(row, :runtime),
+              # The owner's mark, or this host's on its own copy of the note.
+              notes_only:
+                field(row, :notes_only) == true or MapSet.member?(notes_only, fiber["uid"])
             },
             if(local?, do: %{}, else: %{thread_store: remote_store_key(host, owner_store)})
           )
@@ -1026,7 +1038,8 @@ defmodule Shuttle.Threads do
   what the routing inbox holds, let every owned inbox's worker take what waits
   for it, and escalate unread thread closes for idle active orchestrators. A
   worker stopped at a prompt with no active orchestrator is posted to the human.
-  Only a child's owner publishes its results. Answers the routing records still
+  Only a child's owner publishes its results, and a note in a store that may
+  not start work publishes none. Answers the routing records still
   waiting, for `pending_results/3`.
   """
   def deliver_results(entries, own_host) do
@@ -1136,7 +1149,8 @@ defmodule Shuttle.Threads do
   defp review_candidate(entry) do
     fiber = entry.fiber
 
-    with true <- Map.get(entry, :unknown_owner_state) != true,
+    with false <- notes_only?(entry),
+         true <- Map.get(entry, :unknown_owner_state) != true,
          true <- Map.get(entry, :stale) != true,
          true <- get_in(fiber, ["shuttle", "kind"]) != "standing",
          true <- Lifecycle.column(fiber, false) == "orchestrator_review",
@@ -1286,6 +1300,7 @@ defmodule Shuttle.Threads do
 
     for entry <- entries,
         get_in(entry.fiber, ["shuttle", "host"]) == own_host,
+        not notes_only?(entry),
         parent = capture_parent(entry, index, own_host),
         parent != nil,
         {verb, stamp, text, wake} <- signals(entry.fiber, sessions),
@@ -1351,6 +1366,7 @@ defmodule Shuttle.Threads do
 
     for entry <- entries,
         get_in(entry.fiber, ["shuttle", "host"]) == own_host,
+        not notes_only?(entry),
         blocked = blocked_on(entry.fiber),
         blocked != nil and fiber_ref?(blocked),
         parent = capture_parent(entry, index, own_host),

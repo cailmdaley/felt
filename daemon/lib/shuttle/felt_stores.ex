@@ -10,6 +10,14 @@ defmodule Shuttle.FeltStores do
   The registry is the source of truth — there is no implicit default store. An
   empty env *and* an empty/absent registry resolve to `[]`; register a store
   explicitly. Saving an empty list deletes the registry file.
+
+  The registry also says whose notes may start work. `felt_stores` lists the
+  stores whose notes may; `notes_only` lists stores that are read, searched and
+  shown while their notes start nothing. A store reached only through a mount
+  may not until it is listed in `felt_stores`, since whoever can write to the
+  store holding the mount, or to the mounted one, must not be able to grant it.
+  `SHUTTLE_STORES` replaces the whole file, and every store in it may.
+  `notes_only_store/1` is the one question every launch and wake asks.
   """
 
   alias Shuttle.PathListConfig
@@ -89,7 +97,8 @@ defmodule Shuttle.FeltStores do
     env: "SHUTTLE_STORES",
     config_env: "SHUTTLE_STORES_FILE",
     default_path: "~/.config/shuttle/stores.json",
-    json_key: "felt_stores"
+    json_key: "felt_stores",
+    second_key: "notes_only"
   }
 
   @type store_list :: [String.t()]
@@ -155,8 +164,7 @@ defmodule Shuttle.FeltStores do
   defp cached_expansion(max_age_ms) do
     now = System.monotonic_time(:millisecond)
 
-    case {PathListConfig.read_configured(@spec_),
-          :persistent_term.get(Shuttle.Env.scope_key(@expanded_cache_key), :none)} do
+    case {read_listed(), :persistent_term.get(Shuttle.Env.scope_key(@expanded_cache_key), :none)} do
       {{:ok, base}, {base, expanded, walked_at}} when now - walked_at < max_age_ms ->
         {:ok, expanded}
 
@@ -214,15 +222,121 @@ defmodule Shuttle.FeltStores do
   end
 
   @doc """
-  The configured store list before symlink-substore expansion.
+  The configured store list before symlink-substore expansion, the stores whose
+  notes may start work first.
 
   This is the human-curated registry: `SHUTTLE_STORES` when explicitly set,
-  otherwise the persisted `~/.config/shuttle/stores.json` list. Use this for picker
+  otherwise both persisted `~/.config/shuttle/stores.json` lists. Use this for picker
   surfaces that should reflect the canonical city list. Use `configured_stores/0`
   for daemon polling/resolution, where symlinked substores must be expanded.
   """
   @spec configured_base_stores() :: store_list()
-  def configured_base_stores, do: PathListConfig.configured(@spec_)
+  def configured_base_stores do
+    case read_listed() do
+      {:ok, stores} -> stores
+      {:error, _reason} -> []
+    end
+  end
+
+  defp read_listed do
+    with {:ok, {starting, notes_only}} <- PathListConfig.read_configured(@spec_),
+         do: {:ok, Enum.uniq(starting ++ notes_only)}
+  end
+
+  @doc """
+  The store holding the fiber file at `path` (felt's symlink-resolved one) when
+  its notes may not start work on this host, else nil.
+
+  The innermost listed store whose resolved `.felt` contains the path decides,
+  and a store in both lists is notes only. A path inside no listed store, which
+  is how a store reached only through a mount reads, may not start work. With
+  nothing listed the daemon polls nothing, and this answers nil.
+  """
+  @spec notes_only_store(String.t() | nil, [mark()] | :unreadable) :: String.t() | nil
+  def notes_only_store(path, marks \\ marks())
+  def notes_only_store(_path, []), do: nil
+
+  def notes_only_store(path, marks) do
+    holding =
+      if is_binary(path) and is_list(marks),
+        do: Enum.filter(marks, fn {root, _store, _starts?} -> inside?(path, root) end),
+        else: []
+
+    # `false` sorts before `true`, so a root in both lists reads as notes only.
+    case Enum.min_by(holding, fn {root, _, starts?} -> {-byte_size(root), starts?} end, fn ->
+           nil
+         end) do
+      {_root, _store, true} -> nil
+      {_root, store, false} -> store
+      nil -> (is_binary(path) && enclosing_store(path)) || "an unlisted store"
+    end
+  end
+
+  # Each listed store's resolved `.felt`, the store, and whether its notes may
+  # start work.
+  @typep mark :: {String.t(), String.t(), boolean()}
+  defp marks do
+    case PathListConfig.read_configured(@spec_) do
+      {:ok, {starting, notes_only}} ->
+        for {stores, starts?} <- [{starting, true}, {notes_only, false}],
+            store <- stores,
+            not protected_store?(store),
+            do: {store_felt_realpath(store), store, starts?}
+
+      {:error, _reason} ->
+        :unreadable
+    end
+  end
+
+  @doc "Stamp `notes_only: true` on each entry whose fiber sits in a store that may not start work."
+  def stamp_notes_only(entries) do
+    marks = marks()
+
+    Enum.map(entries, fn entry ->
+      if notes_only_store(entry.fiber["path"], marks),
+        do: Map.put(entry, :notes_only, true),
+        else: entry
+    end)
+  end
+
+  @doc """
+  Whether `fiber`'s store may start work: `:ok`, or a refusal naming the store
+  and the setting, in the shape `Shuttle.Dispatcher.refusal?/2` surfaces render
+  verbatim.
+  """
+  @spec check_starts_work(map()) :: :ok | {:error, {:notes_only, String.t()}}
+  def check_starts_work(fiber) do
+    case notes_only_store(fiber["path"]) do
+      nil ->
+        :ok
+
+      store ->
+        {:error,
+         {:notes_only,
+          "#{store} is notes only on this host: its notes are read and shown but start no work. " <>
+            "To let them, list the store under felt_stores in #{config_path()} " <>
+            "(Settings → Notes & tasks)."}}
+    end
+  end
+
+  @doc """
+  Every store this daemon watches, as `%{path:, starts_work:, listed:}`;
+  `listed` is false for one reached only through a mount.
+  """
+  def report do
+    marks = marks()
+    listed = if is_list(marks), do: MapSet.new(marks, &elem(&1, 0)), else: MapSet.new()
+
+    for store <- configured_stores() do
+      root = store_felt_realpath(store)
+
+      %{
+        path: store,
+        starts_work: notes_only_store(root, marks) == nil,
+        listed: root in listed
+      }
+    end
+  end
 
   # Expand a store list with the project roots of any **symlinked substores**
   # reachable from each store's `.felt/`.
@@ -711,8 +825,10 @@ defmodule Shuttle.FeltStores do
 
   defp ulid_or_nil(_), do: nil
 
-  @spec save(store_list()) :: {:ok, store_list()} | {:error, term()}
-  def save(stores) when is_list(stores), do: PathListConfig.save(@spec_, stores)
+  @doc "Persist the stores whose notes may start work, and the notes-only ones unless nil."
+  @spec save(store_list(), store_list() | nil) :: {:ok, store_list()} | {:error, term()}
+  def save(stores, notes_only \\ nil) when is_list(stores),
+    do: PathListConfig.save(@spec_, stores, notes_only)
 
   @doc """
   Where the registry file resolves: `SHUTTLE_STORES_FILE`, else
@@ -732,4 +848,8 @@ defmodule Shuttle.FeltStores do
   """
   @spec registered_stores() :: store_list()
   def registered_stores, do: PathListConfig.registered(@spec_)
+
+  @doc "The notes-only list persisted in the file, as `registered_stores/0` reads the other."
+  @spec registered_notes_only() :: store_list()
+  def registered_notes_only, do: PathListConfig.registered_second(@spec_)
 end

@@ -2,6 +2,7 @@ defmodule Shuttle.Dispatcher do
   @moduledoc """
   Dispatches a single worker for a felt constitution fiber:
   - Locates the fiber via the Shuttle CLI
+  - Refuses a fiber in a store that may not start work
   - Refuses a fiber without an intrinsic id (its worker would have no name)
   - Checks status (refuses closed)
   - Checks for an existing worker
@@ -51,6 +52,7 @@ defmodule Shuttle.Dispatcher do
   defguard refusal?(tag, message)
            when tag in [
                   :backend_not_ready,
+                  :notes_only,
                   :uid_missing,
                   :wrapper_unresolved,
                   :work_dir_missing,
@@ -112,6 +114,9 @@ defmodule Shuttle.Dispatcher do
 
     with {:ok, fiber} <- fetch_fiber(fiber_id, runner, felt_store),
          :ok <- check_host_owner(fiber, Keyword.get(opts, :own_host_id)),
+         # On the document the worker will read: an id or uid can name a
+         # different file here than the one the Poller admitted.
+         :ok <- Shuttle.FeltStores.check_starts_work(fiber),
          {:ok, restoration?} <- validate_restoration_request(opts, fiber, prompt_context, force),
          :ok <- check_dispatchable(fiber, force, opts),
          {:ok, fiber} <-

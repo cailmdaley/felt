@@ -393,7 +393,15 @@ defmodule Shuttle.DispatcherTest do
               "tags" => fiber.tags,
               "created_at" => "2026-04-28T00:00:00Z",
               "body" => Map.get(fiber, :body, ""),
-              "modified_at" => "2026-04-28T00:00:00Z"
+              "modified_at" => "2026-04-28T00:00:00Z",
+              # The setup's one store, which may start work.
+              "path" =>
+                Path.join([
+                  Shuttle.Env.get("SHUTTLE_STORES"),
+                  ".felt",
+                  fiber_id,
+                  Path.basename(fiber_id) <> ".md"
+                ])
             }
             |> maybe_put("shuttle", fiber.shuttle)
             |> maybe_put("uid", fixture_uid(fiber_id, fiber))

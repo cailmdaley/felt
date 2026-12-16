@@ -4339,6 +4339,11 @@ defmodule Shuttle.Poller do
       status != "active" ->
         false
 
+      # A store listed as notes only, or not listed at all, starts nothing,
+      # whatever its notes say.
+      Shuttle.FeltStores.check_starts_work(fiber) != :ok ->
+        false
+
       # A live worker serves a standing constitution's due occurrence; an idle
       # unscheduled run was already ended this poll
       # (`StandingRoles.conclude_idle_unscheduled_runs/2`).
@@ -4385,8 +4390,9 @@ defmodule Shuttle.Poller do
   #
   #   1. `force: true` — manual human-triggered dispatch from the kanban
   #      "New session" / "Resume" buttons. Bypasses every condition except
-  #      the one intent *can't* override: the shuttle block must be owned by
-  #      this host (no block, or one homed elsewhere, cannot spawn here).
+  #      the two intent *can't* override: the shuttle block must be owned by
+  #      this host (no block, or one homed elsewhere, cannot spawn here), and
+  #      the fiber's store must be one that may start work.
   #      Status, kind, schedule and the breaker cooldowns are all overridden:
   #      closed, draft and not-yet-due fibers dispatch on force.
   #
@@ -4420,7 +4426,9 @@ defmodule Shuttle.Poller do
   # Force-dispatch predicate: only the irreducible requirements. The user
   # explicitly clicked dispatch; honor the intent.
   defp force_dispatch_eligible?(fiber, state) do
-    host_owned?(Map.get(fiber, "shuttle"), state.own_host_id) and not Discovery.unreadable?(fiber)
+    host_owned?(Map.get(fiber, "shuttle"), state.own_host_id) and
+      not Discovery.unreadable?(fiber) and
+      Shuttle.FeltStores.check_starts_work(fiber) == :ok
   end
 
   # Names WHY a dispatch was refused so the kanban can say something true
@@ -4464,6 +4472,7 @@ defmodule Shuttle.Poller do
     # Only for a non-forced dispatch: a force bypasses the cooldown outright
     # (`force_dispatch_eligible?/2`), so it can never be what blocks one.
     remembered = if forced?, do: nil, else: remembered_preflight_refusal(state, fiber)
+    starts_work = Shuttle.FeltStores.check_starts_work(fiber)
 
     cond do
       Discovery.unreadable?(fiber) and
@@ -4475,6 +4484,10 @@ defmodule Shuttle.Poller do
 
       not host_owned?(shuttle, state.own_host_id) ->
         {:not_eligible, {:homed_elsewhere, Map.get(shuttle, "host"), state.own_host_id}}
+
+      starts_work != :ok ->
+        {:error, refusal} = starts_work
+        refusal
 
       # These two only gate a NON-forced dispatch (force overrides status): a
       # draft (status: open) or a closed/awaiting fiber is reported so a plain
@@ -5468,6 +5481,7 @@ defmodule Shuttle.Poller do
       |> Shuttle.Pulse.stamp(pulse_rows(state))
       |> stamp_runtime(state.running)
       |> Snapshot.put_dispatch_errors(state.dispatch_failures)
+      |> Shuttle.FeltStores.stamp_notes_only()
 
     local_store_by_uid =
       for %{fiber: %{"uid" => uid}, felt_store: store} <- entries,

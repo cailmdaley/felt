@@ -16,7 +16,10 @@ defmodule ShuttleWeb.FeltStoresController do
   OS folder dialog (`POST /api/v1/choose-folder`), which is how the board
   decides between the native picker and asking for a typed absolute path.
 
-  POST body: %{"felt_stores" => [string], "origin" => string?}
+  POST body: %{"felt_stores" => [string], "notes_only" => [string]?, "origin" => string?}
+
+  `felt_stores` are the stores whose notes may start work and `notes_only` those
+  whose notes may not; without `notes_only` the file keeps the list it has.
 
   The POST is **owner-routed via `Shuttle.OriginRouter`**, like `/projects`: a
   store list describes the daemon that polls it, and the GET above has always
@@ -24,7 +27,7 @@ defmodule ShuttleWeb.FeltStoresController do
   one the reader is looking at. An absent `origin` still means this host.
 
   Returns:
-    200  %{ok: true, host: string, felt_stores: [string], persisted_at: iso8601}
+    200  %{ok: true, host: string, felt_stores: [string], notes_only: [string], persisted_at: iso8601}
     400  %{error: string}
     500  %{error: string}
     502  %{error: string}   the forward to the owning daemon failed
@@ -73,13 +76,17 @@ defmodule ShuttleWeb.FeltStoresController do
     })
   end
 
+  def create(conn, %{"notes_only" => notes_only}) when not is_list(notes_only) do
+    conn |> put_status(400) |> json(%{error: "notes_only must be an array of host paths"})
+  end
+
   def create(conn, %{"felt_stores" => hosts} = params) when is_list(hosts) do
     case OriginRouter.route_host(Map.get(params, "origin")) do
       {:remote, remote} ->
         relay_json(conn, OriginRouter.forward(remote, "/api/v1/felt-stores", params))
 
       :local ->
-        save_local(conn, hosts, Map.get(params, "expected_digest", :any))
+        save_local(conn, hosts, params["notes_only"], Map.get(params, "expected_digest", :any))
 
       {:error, {:unknown_origin, origin}} ->
         conn |> put_status(400) |> json(%{error: OriginRouter.unknown_origin_message(origin)})
@@ -96,22 +103,23 @@ defmodule ShuttleWeb.FeltStoresController do
   # the same reason: this is a whole-list REPLACE, so a caller working from a
   # list someone else has since changed would silently drop their rows. Absent
   # means last-write-wins, which is every existing caller.
-  defp save_local(conn, hosts, expected) do
+  defp save_local(conn, hosts, notes_only, expected) do
     with :ok <- ConfigFiles.check_digest(:stores, expected) do
-      persist_stores(conn, hosts)
+      persist_stores(conn, hosts, notes_only)
     else
       {:conflict, message} ->
         conn |> put_status(409) |> json(%{ok: false, error: message, conflict: true})
     end
   end
 
-  defp persist_stores(conn, hosts) do
-    case FeltStores.save(hosts) do
+  defp persist_stores(conn, hosts, notes_only) do
+    case FeltStores.save(hosts, notes_only) do
       {:ok, normalized} ->
         json(conn, %{
           ok: true,
           host: Poller.own_host_id(),
           felt_stores: normalized,
+          notes_only: FeltStores.registered_notes_only(),
           persisted_at: DateTime.to_iso8601(DateTime.utc_now())
         })
 

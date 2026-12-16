@@ -156,6 +156,9 @@ defmodule Shuttle.Delivery do
         :not_armed ->
           "#{fiber_id} is not armed"
 
+        {:notes_only, message} ->
+          String.trim_trailing(message, ".")
+
         :paused ->
           "#{fiber_id}'s schedule is paused"
 
@@ -349,10 +352,12 @@ defmodule Shuttle.Delivery do
   @doc """
   Whether a non-human inbox entry may start a session on `fiber`: a
   constitution `own_host` owns that its author has armed (`status: active`),
-  not at rest, and not a standing constitution whose scheduled run is due
-  (that run takes the entries). Arming is the author's to give, so a draft or
-  a constitution at rest keeps its entries for whoever arms it next; an
-  outstanding `ask` does not matter. Answers `:ok` or `{:error, reason}`.
+  not at rest, not a standing constitution whose scheduled run is due
+  (that run takes the entries), and in a store that may start work
+  (`Shuttle.FeltStores.check_starts_work/1`). Arming is the author's to give,
+  so a draft or a constitution at rest keeps its entries for whoever arms it
+  next; an outstanding `ask` does not matter. Answers `:ok` or
+  `{:error, reason}`.
   """
   def inbox_gate(fiber, own_host) do
     standing? = Poller.fiber_kind(fiber) == "standing"
@@ -365,11 +370,13 @@ defmodule Shuttle.Delivery do
       fiber["horizon"] == "stashed" -> {:error, :at_rest}
       status != "active" -> {:error, :not_armed}
       standing? and Shuttle.Poller.StandingRoles.standing_role_due?(fiber) -> {:error, :run_due}
-      true -> :ok
+      true -> Shuttle.FeltStores.check_starts_work(fiber)
     end
   end
 
   @doc "Whether `reason` is an `inbox_gate/2` refusal: the document's policy, not a failed launch."
+  def gate_refusal?({:notes_only, _message}), do: true
+
   def gate_refusal?(reason),
     do: reason in [:not_owner, :closed, :paused, :at_rest, :not_armed, :run_due]
 
@@ -462,6 +469,9 @@ defmodule Shuttle.Delivery do
 
        :not_armed ->
          "#{fiber_id} is not armed; the message waits in its inbox for whoever arms it"
+
+       {:notes_only, message} ->
+         "the message waits in #{fiber_id}'s inbox and starts no session: #{message}"
 
        :paused ->
          "#{fiber_id}'s schedule is paused; the message waits in its inbox for whoever next works on it"
