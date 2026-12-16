@@ -282,7 +282,11 @@ defmodule Shuttle.NotesOnlyStoreTest do
 
     for {field, i} <-
           Enum.with_index(["resolved: hi", "runtime: true", "schedule: [1]", "thread_parent: 7"]) do
-      write_fiber(outside, "typed#{i}", "---\nname: typed\nshuttle:\n  #{field}\n---\n")
+      write_fiber(
+        outside,
+        "typed#{i}",
+        "---\nname: typed\nshuttle:\n  host: test-host\n  #{field}\n---\n"
+      )
     end
 
     File.mkdir_p!(Path.join(outside, ".felt/alias"))
@@ -303,6 +307,12 @@ defmodule Shuttle.NotesOnlyStoreTest do
     assert feed(poller) == ["mine"]
     assert started() == [FiberUid.session("mine")]
     assert killed() == []
+
+    # The board, the palette and a family page still draw them.
+    assert Enum.count(shown(poller), &(&1 == "typed")) == 4
+    assert Enum.count(Shuttle.Palette.fetch().items, &(inspect(&1) =~ "typed")) == 4
+    entries = Poller.notes_only_entries(poller)
+    assert Shuttle.BoardFamily.prepare(entries, %{}, "test-host", %{"fiber" => "clock"}).viewer
   end
 
   test "a link back into the owner's tree gives its fibers no second address",

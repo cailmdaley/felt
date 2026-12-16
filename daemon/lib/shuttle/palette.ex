@@ -179,10 +179,17 @@ defmodule Shuttle.Palette do
   end
 
   defp recency_ms(fiber, runtime) do
+    # Anyone may have written a notes-only row, so its block has any shape.
+    dispatched_at =
+      case fiber do
+        %{"shuttle" => %{"runtime" => %{"dispatched_at" => at}}} -> at
+        _ -> nil
+      end
+
     [
       field(runtime, :last_activity_at),
       field(runtime, :started_at),
-      Poller.iso_to_unix_ms(get_in(fiber, ["shuttle", "runtime", "dispatched_at"])),
+      Poller.iso_to_unix_ms(dispatched_at),
       Poller.iso_to_unix_ms(fiber["modified_at"]),
       Poller.iso_to_unix_ms(fiber["closed_at"]),
       Poller.iso_to_unix_ms(fiber["created_at"])
