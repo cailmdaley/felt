@@ -339,6 +339,7 @@ defmodule ShuttleWeb.FiberDocumentsController do
          Enum.flat_map(remote_feeds, fn {name, feed} ->
            feed.fibers |> Enum.map(&stamp_origin(&1, name)) |> Shuttle.Lifecycle.stamp()
          end))
+      |> Shuttle.FiberDocuments.without_copies()
       |> Shuttle.Threads.put_board_orchestrators(Shuttle.Poller.fiber_stores())
 
     origins =
@@ -462,7 +463,8 @@ defmodule ShuttleWeb.FiberDocumentsController do
   defp cached_owner_feed do
     case Shuttle.Poller.cached_fiber_documents(
            felt_stores: Shuttle.FeltStores.configured_stores(),
-           last_known: true
+           last_known: true,
+           notes_only: true
          ) do
       {:ok, %{fibers: entries} = body} ->
         held = Shuttle.Poller.parked_index()

@@ -194,6 +194,21 @@ defmodule Shuttle.FiberDocuments do
   end
 
   @doc """
+  The rows of a merged feed less each notes-only one that carries the uid of a
+  row that may start work. A board keys its cards by uid, so a copy would stand
+  in the place of the fiber it copies.
+  """
+  @spec without_copies([map()]) :: [map()]
+  def without_copies(rows) do
+    {notes_only, working} =
+      Enum.split_with(rows, &((&1[:notes_only] || &1["notes_only"]) == true))
+
+    key = &String.upcase(to_string((&1[:fiber] || &1["fiber"])["id"]))
+    taken = MapSet.new(working, key)
+    working ++ Enum.reject(notes_only, &MapSet.member?(taken, key.(&1)))
+  end
+
+  @doc """
   Resolve a SINGLE fiber by its canonical id without dragging in the whole
   store. This is the per-fiber dual of `list/1`: the board UI resolves a
   remote fiber's content/owner (kanban card → vellum view) through this

@@ -52,10 +52,12 @@ defmodule Shuttle.Poller.Discovery do
   # passes `tmux has-session` independently → multiple workers on one file.
   #
   # **Rule: a fiber is enumerated only by the store where it is physically
-  # rooted.** `list/5` enforces this by reading felt's carried
-  # `path` (absolute, symlink-resolved) and keeping a fiber iff that path lives
-  # under `realpath(store)/.felt/` — so case 2's loom view drops the fiber (its
-  # realpath roots in lightcone) and the lightcone store claims it. A store
+  # rooted, at the id its file has there.** `list/5` enforces this by reading
+  # felt's carried `path` (absolute, symlink-resolved) and keeping a fiber iff
+  # that path is where its id puts it under `realpath(store)/.felt/` — so case
+  # 2's loom view drops the fiber (its realpath roots in lightcone) and the
+  # lightcone store claims it. A link inside a mounted store that leads back
+  # into this one names nothing here either. A store
   # whose own `.felt/` is a symlink (case 1) owns nothing; the target store
   # enumerates it. Ownership is read from felt's path, never reverse-derived.
   @doc "One poll's discovery over every configured store, as described above."
@@ -155,54 +157,29 @@ defmodule Shuttle.Poller.Discovery do
   end
 
   @doc """
-  The rows of `listings` (`%{store => rows}`) as one list, and the store each id
-  reads from, the earlier of `stores` winning a shared id.
+  The rows of `listings` (`%{store => rows}`) whose store may start work, as one
+  list, and the store each id reads from, the earlier of `stores` winning a
+  shared id.
 
-  A notes-only row that takes the uid or id of a row that may start work is left
-  out (`copies/2`). Workers, clocks, caches and addresses are all kept under
-  those names, so a note an outsider wrote under the name of the owner's fiber
-  would otherwise be read in its place.
+  Everything the Poller acts on or keeps by name comes from here: its workers,
+  clocks, document cache, addresses and threads. A notes-only row is in none of
+  it, whatever uid, id or session it claims; `notes_only/2` has those, for
+  display.
   """
   def candidates(listings, stores) do
-    {kept, _copies} = split_copies(listings, stores)
+    {starting, _notes_only} = split(listings, stores)
 
-    {Enum.map(kept, &elem(&1, 1)),
-     Enum.reduce(kept, %{}, fn {store, row}, map -> Map.put_new(map, row["id"], store) end)}
+    {Enum.map(starting, &elem(&1, 1)),
+     Enum.reduce(starting, %{}, fn {store, row}, map -> Map.put_new(map, row["id"], store) end)}
   end
 
-  @doc "The notes-only rows `candidates/2` leaves out."
-  def copies(listings, stores),
-    do: listings |> split_copies(stores) |> elem(1) |> Enum.map(&elem(&1, 1))
+  @doc "The rows `candidates/2` leaves out, each as `{store, row}`."
+  def notes_only(listings, stores), do: listings |> split(stores) |> elem(1)
 
-  defp split_copies(listings, stores) do
+  defp split(listings, stores) do
     rows = for store <- stores, row <- Map.get(listings, store, []), do: {store, row}
-    {_starting, notes_only} = rows |> Enum.map(&elem(&1, 1)) |> FeltStores.split_starting()
-
-    if notes_only == [] do
-      {rows, []}
-    else
-      notes_only = MapSet.new(notes_only, & &1["path"])
-      notes_only? = fn {_store, row} -> MapSet.member?(notes_only, row["path"]) end
-
-      taken =
-        for {_store, row} = entry <- rows,
-            not notes_only?.(entry),
-            name <- names(row),
-            into: MapSet.new(),
-            do: name
-
-      {copies, kept} =
-        Enum.split_with(rows, fn {_store, row} = entry ->
-          notes_only?.(entry) and Enum.any?(names(row), &MapSet.member?(taken, &1))
-        end)
-
-      {kept, copies}
-    end
+    FeltStores.split_starting(rows)
   end
-
-  # A ULID names the same fiber in either case.
-  defp names(row),
-    do: for(name <- [row["uid"], row["id"]], is_binary(name), do: String.upcase(name))
 
   @doc "Seed each unlisted store from one full listing before the first poll."
   def boot_seed(state) do
@@ -408,10 +385,10 @@ defmodule Shuttle.Poller.Discovery do
   # Read one store's shuttle fibers via Shuttle's JSON, keeping only those
   # PHYSICALLY ROOTED in this store. Ownership is read from felt's carried
   # `path` (absolute, symlink-resolved) — a fiber belongs to `store` iff its
-  # path lives under `realpath(store)/.felt/`. felt enumerates symlink-traversed
-  # fibers too (loom listing a project whose `.felt` is symlinked in), so the
-  # path-prefix check is what keeps each fiber owned by exactly the store that
-  # physically roots it, read from the CLI response, never reverse-derived. A store
+  # path is where its id puts it under `realpath(store)/.felt/`. felt enumerates
+  # symlink-traversed fibers too (loom listing a project whose `.felt` is
+  # symlinked in), so this check is what keeps each fiber owned by exactly the
+  # store that physically roots it, under one id. A store
   # whose own `.felt/` is a symlink owns nothing here: the target store
   # enumerates it canonically.
   defp list(store, state, ids_from, timeout_ms, slow_scan? \\ false) do
@@ -460,15 +437,14 @@ defmodule Shuttle.Poller.Discovery do
     case run_shuttle_ls_for_shuttle(store, state, ids_from, timeout_ms, slow_scan?) do
       {:ok, output} ->
         with {:ok, fibers} when is_list(fibers) <- Shuttle.FiberDocuments.decode(output) do
-          owned_prefix = FeltStores.store_felt_realpath(store) <> "/"
-
+          root = FeltStores.store_felt_realpath(store)
           rows = Enum.filter(fibers, &is_map/1)
-          kept = Enum.filter(rows, &owned_by_store?(&1, owned_prefix))
+          kept = Enum.filter(rows, &owned_by_store?(&1, root))
 
           foreign_ids =
             rows
             |> Enum.filter(fn row ->
-              is_binary(Map.get(row, "path")) and not owned_by_store?(row, owned_prefix)
+              is_binary(Map.get(row, "path")) and not owned_by_store?(row, root)
             end)
             |> Enum.map(&Map.get(&1, "id"))
             |> Enum.filter(&is_binary/1)
@@ -483,12 +459,12 @@ defmodule Shuttle.Poller.Discovery do
     end
   end
 
-  # A fiber is owned by this store iff the carried physical `path` lives under
-  # `realpath(store)/.felt/`. Without a path, ownership cannot be confirmed, so
-  # the fiber is conservatively dropped.
-  defp owned_by_store?(%{"path" => path}, owned_prefix) when is_binary(path) and path != "" do
-    String.starts_with?(path, owned_prefix)
-  end
+  # A fiber is owned by this store iff its carried physical `path` is the file
+  # its id names under `realpath(store)/.felt`: `<id>/<leaf>.md`, or `<id>.md`
+  # for a root entry. Without a path, ownership cannot be confirmed, so the
+  # fiber is conservatively dropped.
+  defp owned_by_store?(%{"path" => path, "id" => id}, root) when is_binary(path) and is_binary(id),
+    do: path in [Path.join([root, id, Path.basename(id) <> ".md"]), Path.join(root, id <> ".md")]
 
   defp owned_by_store?(_, _), do: false
 

@@ -18,11 +18,9 @@ defmodule Shuttle.FeltStores do
   store holding the mount, or to the mounted one, must not be able to grant it.
   `SHUTTLE_STORES` replaces the whole file, and every store in it may.
 
-  `check_starts_work/1` is the question every launch asks of the document it
-  will work from. The Poller's passes that act on a fiber (launch, pulse, adopt,
-  conclude, reap) see only the rows `split_starting/1` lets through, and
-  `Shuttle.Poller.Discovery.candidates/2` leaves out a notes-only row that takes
-  the name of a fiber that may start work.
+  `Shuttle.Poller.Discovery.candidates/2` keeps the rows of notes-only stores
+  out of everything the Poller acts on, and `check_starts_work/1` is the question
+  every launch asks of the document it will work from.
 
   A registry that cannot be read or parsed keeps the lists last read from it.
   """
@@ -321,11 +319,11 @@ defmodule Shuttle.FeltStores do
     end)
   end
 
-  @doc "`fibers` split into those whose store may start work and the notes-only rest."
-  @spec split_starting([map()]) :: {[map()], [map()]}
-  def split_starting(fibers) do
+  @doc "`{store, row}` pairs split into those whose store may start work and the notes-only rest."
+  @spec split_starting([pair]) :: {[pair], [pair]} when pair: {String.t(), map()}
+  def split_starting(pairs) do
     marks = marks()
-    Enum.split_with(fibers, &(notes_only_store(&1["path"], marks) == nil))
+    Enum.split_with(pairs, fn {_store, row} -> notes_only_store(row["path"], marks) == nil end)
   end
 
   @doc """

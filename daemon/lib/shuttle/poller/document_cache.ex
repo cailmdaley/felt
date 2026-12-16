@@ -225,9 +225,9 @@ defmodule Shuttle.Poller.DocumentCache do
     end
   end
 
-  # Merge the Task-built cache over the live cache, preferring a live entry of the
-  # same file whose `modified_at` is strictly newer (a mid-poll `refresh_document`
-  # patch that the Task's pre-mutation snapshot could not see). Only keys the Task build carries
+  # Merge the Task-built cache over the live cache, preferring a live entry whose
+  # `modified_at` is strictly newer (a mid-poll `refresh_document` patch that the
+  # Task's pre-mutation snapshot could not see). Only keys the Task build carries
   # are kept — a fiber the Task evicted (deleted / uninstalled) is not
   # resurrected from the live cache.
   @doc false
@@ -235,10 +235,9 @@ defmodule Shuttle.Poller.DocumentCache do
     Map.new(task_built, fn {key, task_entry} ->
       case Map.get(live, key) do
         %{modified_at: live_mt} = live_entry when is_binary(live_mt) ->
-          if live_entry.entry.fiber["path"] == task_entry.entry.fiber["path"] and
-               modified_after?(live_mt, Map.get(task_entry, :modified_at)),
-             do: {key, live_entry},
-             else: {key, task_entry}
+          if modified_after?(live_mt, Map.get(task_entry, :modified_at)),
+            do: {key, live_entry},
+            else: {key, task_entry}
 
         _ ->
           {key, task_entry}

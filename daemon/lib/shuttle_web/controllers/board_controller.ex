@@ -28,7 +28,10 @@ defmodule ShuttleWeb.BoardController do
           host = Poller.own_host_id()
           sessions = BoardFamily.session_index(entries, host)
 
+          # A note that starts no work has a family of its own kind, so none of
+          # them is in the family of a fiber that does.
           case BoardFamily.prepare(entries, sessions, host, params) ||
+                 BoardFamily.prepare(Poller.notes_only_entries(), sessions, host, params) ||
                  person_family(sessions, host, params) do
             nil ->
               json(conn, %{

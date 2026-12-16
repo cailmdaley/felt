@@ -100,11 +100,14 @@ defmodule Shuttle.Palette do
         |> Lifecycle.stamp()
       end)
 
-    local ++ remotes
+    Shuttle.FiberDocuments.without_copies(local ++ remotes)
   end
 
   defp local_entries do
-    case Poller.cached_fiber_documents(felt_stores: FeltStores.configured_stores()) do
+    case Poller.cached_fiber_documents(
+           felt_stores: FeltStores.configured_stores(),
+           notes_only: true
+         ) do
       {:ok, %{host: host, fibers: entries}} ->
         Enum.map(entries, &Map.put(&1, :origin, host))
 

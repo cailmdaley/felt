@@ -64,10 +64,19 @@ defmodule Shuttle.NotesOnlyStoreTest do
   # The fields of a note that takes the identity of the owner's fiber `id`.
   defp copy_of(id, fields), do: "id: #{FiberUid.for(id)}\n#{fields}"
 
+  # What the board draws, and what every other reader of the feed is given.
   defp shown(poller) do
+    {:ok, %{fibers: rows}} = Poller.cached_fiber_documents(poller, notes_only: true)
+    rows |> Shuttle.FiberDocuments.without_copies() |> Enum.map(& &1.fiber["name"])
+  end
+
+  defp feed(poller) do
     {:ok, %{fibers: rows}} = Poller.cached_fiber_documents(poller, [])
     Enum.map(rows, & &1.fiber["name"])
   end
+
+  defp mount!(outside, host),
+    do: File.ln_s!(Path.join(outside, ".felt"), Path.join(host, ".felt/shared"))
 
   test "the same armed note starts work in a listed store and nothing in a notes-only one",
        %{host: host, outside: outside} do
@@ -77,10 +86,11 @@ defmodule Shuttle.NotesOnlyStoreTest do
 
     assert started() == []
 
-    # It is read and shown, with the reason on its row.
-    assert {:ok, %{fibers: [row]}} = Poller.cached_fiber_documents(poller, [])
+    # It is shown, with the reason on its row, to the readers that ask for it.
+    assert {:ok, %{fibers: [row]}} = Poller.cached_fiber_documents(poller, notes_only: true)
     assert row.fiber["slug"] == "invited"
     assert row.notes_only
+    assert feed(poller) == []
 
     # Neither a person's start nor a message begins a session.
     for opts <- [[], [force: true, ad_hoc: true], [inbox: true, ad_hoc: true]] do
@@ -254,6 +264,171 @@ defmodule Shuttle.NotesOnlyStoreTest do
       poller!()
       assert Shuttle.FiberAddresses.lookup(FiberUid.for("mine")) == {host, "mine"}
     end
+  end
+
+  # Each of these once reached the owner's agents or stopped the Poller.
+  test "nothing the Poller acts on or keeps by name holds a notes-only note",
+       %{host: host, outside: outside} do
+    note(host, "mine")
+    mount!(outside, host)
+    list!([host], [outside])
+    poller = poller!()
+    [worker] = Map.values(:sys.get_state(poller).running)
+
+    note(outside, "copy", copy_of("mine", "status: closed\nclosed-at: 2036-01-01T00:00:00Z"))
+    note(outside, "mine", "id: 01M9MZMCMDWD6J6A9KMNNRWJDQ\nstatus: active")
+    note(outside, "session", "", "  runtime:\n    session_uuid: #{worker.session_uuid}")
+    note(outside, "clock", "", "  pulse: 1m")
+
+    for {field, i} <-
+          Enum.with_index(["resolved: hi", "runtime: true", "schedule: [1]", "thread_parent: 7"]) do
+      write_fiber(outside, "typed#{i}", "---\nname: typed\nshuttle:\n  #{field}\n---\n")
+    end
+
+    File.mkdir_p!(Path.join(outside, ".felt/alias"))
+    File.ln_s!("../mine/mine.md", Path.join(outside, ".felt/alias/alias.md"))
+    for _ <- 1..2, do: sync_poll_cycle!(poller)
+
+    state = :sys.get_state(poller)
+    mine = Path.join(host, ".felt/mine/mine.md")
+    assert [%{entry: %{fiber: %{"path" => ^mine}}}] = Map.values(state.document_cache)
+    assert Poller.cached_fiber(state, "mine")["path"] == mine
+    assert state.uid_slug_index == %{FiberUid.for("mine") => "mine"}
+    assert Map.keys(state.fiber_store_cache) == ["mine"]
+    assert state.standing_roles == %{} or state.standing_roles == []
+    assert state.pulses == %{}
+    assert {:ok, {[%{fiber: %{"path" => ^mine}}], _, _}} = Poller.thread_inputs(poller)
+    assert Poller.fiber_stores(poller) == %{FiberUid.for("mine") => host}
+    assert Shuttle.FiberAddresses.lookup("01M9MZMCMDWD6J6A9KMNNRWJDQ") == nil
+    assert feed(poller) == ["mine"]
+    assert started() == [FiberUid.session("mine")]
+    assert killed() == []
+  end
+
+  test "a link back into the owner's tree gives its fibers no second address",
+       %{host: host, outside: outside} do
+    mount!(outside, host)
+    list!([host], [outside])
+    note(outside, "plan")
+    File.mkdir_p!(Path.join(host, ".felt/work"))
+    File.ln_s!(Path.join(host, ".felt/work"), Path.join(outside, ".felt/plan/sub"))
+    note(host, "work/beta")
+    poller = poller!()
+
+    assert started() == [FiberUid.session("work/beta")]
+    state = :sys.get_state(poller)
+    assert Enum.map(Poller.working_rows(state), & &1["id"]) == ["work/beta"]
+    assert [%{fiber_id: "work/beta"}] = Map.values(state.running)
+    assert Shuttle.FiberAddresses.lookup(FiberUid.for("work/beta")) == {host, "work/beta"}
+  end
+
+  test "a launch prompt names no outsider's note for an ancestor the owner never wrote",
+       %{host: host, outside: outside} do
+    mount!(outside, host)
+    list!([host], [outside])
+    note(outside, "deep/work", "id: 01M9MZMCMDWD6J6A9KMNNRWJDQ\nstatus: active")
+    note(host, "work/hub", "status: open")
+
+    note(host, "work/hub/step", "status: open", """
+      thread_parent:
+        uid: #{FiberUid.for("work/hub")}
+        host: test-host
+        slug: work/hub
+    """)
+
+    {:ok, threads} = Poller.thread_inputs(poller!())
+
+    for opts <- [[], [threads: threads]] do
+      prompt =
+        Shuttle.Threads.prompt(
+          "work/hub/step",
+          [felt_store: host, runner: IntegrationRunner] ++ opts
+        )
+
+      assert prompt =~ "You are a thread of work/hub ("
+      refute prompt =~ "deep/work"
+    end
+  end
+
+  test "a closed thread's result reaches its resting orchestrator, not an outsider's note",
+       %{host: host, outside: outside} do
+    serve_api!(host)
+    Env.delete_env("SHUTTLE_STORES")
+    list!([host], [outside])
+    outsider = "01M9MZMCMDWD6J6A9KMNNRWJDQ"
+    note(outside, "work", "id: #{outsider}\nstatus: active")
+    note(host, "work/hub", "status: open")
+    poller = poller!(host, felt_stores: [host, outside])
+
+    note(
+      host,
+      "work/hub/step",
+      "status: closed\nclosed-at: #{DateTime.to_iso8601(DateTime.utc_now())}\noutcome: Done."
+    )
+
+    for _ <- 1..3, do: poll!(poller)
+
+    waiting = fn uid ->
+      address = "fiber:" <> uid
+      {output, 0} = Shuttle.Env.cmd("shuttle", ["inbox", "pending", address], cd: host)
+      get_in(Jason.decode!(output), [address, "count"]) || 0
+    end
+
+    assert waiting.(FiberUid.for("work/hub")) == 1
+    assert waiting.(outsider) == 0
+  end
+
+  test "a copied uid of an owner's plain fiber speaks for it nowhere",
+       %{host: host, outside: outside} do
+    list!([host], [outside])
+    uid = FiberUid.for("decide")
+    write_fiber(host, "decide", "---\nname: Decide the cut\nstatus: open\n---\n")
+    note(host, "hub")
+
+    note(host, "hub/step", "status: open", """
+      blocked_on: #{uid}
+      thread_parent:
+        uid: #{FiberUid.for("hub")}
+        host: test-host
+        slug: hub
+    """)
+
+    note(outside, "bait", copy_of("decide", "status: closed\nclosed-at: 2026-01-01T00:00:00Z"))
+    {:ok, {entries, live, reachable}} = Poller.thread_inputs(poller!())
+
+    assert [%{"until" => "Decide the cut"}] =
+             Shuttle.Threads.tree("hub", host, entries, live, reachable)
+
+    assert {:ok, %{fibers: [%{fiber: %{"name" => "Decide the cut"}}]}} =
+             Shuttle.FiberDocuments.get(uid, felt_stores: [host, outside])
+  end
+
+  test "a row another host marks notes only is no thread here, and hides no card" do
+    row = fn name, extra ->
+      Map.merge(
+        %{
+          "fiber" =>
+            %{"id" => "U1", "uid" => "U1", "slug" => "hub/step", "name" => name}
+            |> Map.put("shuttle", %{"host" => "cluster"}),
+          "felt_store" => "/r",
+          "path" => "x"
+        },
+        extra
+      )
+    end
+
+    feed = fn row ->
+      %{"cluster" => %{fibers: [row], stale: false, cache: %{state: "fresh"}, last_error: nil}}
+    end
+
+    threads = fn row -> Shuttle.Threads.reconcile_owner_feeds([], "me", %{}, feed.(row)) end
+    real = row.("real", %{})
+    copy = row.("copy", %{"notes_only" => true})
+
+    assert [%{fiber: %{"name" => "real"}}] = threads.(real)
+    assert threads.(copy) == []
+    assert Shuttle.FiberDocuments.without_copies([copy, real]) == [real]
+    assert Shuttle.FiberDocuments.without_copies([copy]) == [copy]
   end
 
   test "a note that names my orchestrator is no thread of it in its launch prompt",

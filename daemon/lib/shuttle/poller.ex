@@ -213,8 +213,9 @@ defmodule Shuttle.Poller do
       # %{fiber_id => felt_store} — populated by `Discovery.discover/2` on each
       # poll cycle. Entries are never evicted.
       fiber_store_cache: %{},
-      # Paths of the notes-only copies the last poll left out (`log_copies/1`).
-      logged_copies: [],
+      # `[{store, row}]`: the listed rows whose store may not start work, held
+      # for display alone (`notes_only_entries/1`).
+      notes_only_rows: [],
       # %{uid => slug} — boundary uid→slug RESOLUTION index, rebuilt each poll
       # from the candidate rows (every row carries both `id` and `uid`). It lets
       # a uid-shaped public call (the kanban action-menu hot path — the UI posts
@@ -432,6 +433,8 @@ defmodule Shuttle.Poller do
     * `:felt_stores` — the envelope's store list (defaults to the Poller's).
     * `:last_known` — until a listing has succeeded, serve the rows of the
       last observed feed (`Shuttle.Poller.LocalFeed`). For display surfaces only.
+    * `:notes_only` — add this host's rows in stores that may not start work,
+      marked `notes_only`. For display surfaces only.
   """
   @spec cached_fiber_documents(keyword() | GenServer.server()) :: {:ok, map()} | {:error, term()}
   def cached_fiber_documents(opts) when is_list(opts),
@@ -477,10 +480,44 @@ defmodule Shuttle.Poller do
             scheduled_messages: scheduled
           })
 
+        # Unstamped: a notes-only row has no worker, clock or result of ours,
+        # whatever uid or id it claims.
+        entries =
+          if Keyword.get(opts, :notes_only, false) do
+            own = own_host_id(server)
+
+            entries ++
+              Enum.filter(
+                notes_only_entries(server),
+                &Shuttle.FiberDocuments.owned_kanban_fiber?(&1.fiber, own)
+              )
+          else
+            entries
+          end
+
         log_cold_feed_once(server, cache)
         stores = Keyword.get(opts, :felt_stores) || default_stores
         unreadable = Map.get(inputs, :unreadable, [])
         {:ok, Shuttle.FiberDocuments.envelope(stores, entries, cache, unreadable)}
+    end
+  end
+
+  @doc """
+  The entries of the listed Shuttle fibers whose store may not start work, for
+  display alone, each with its orchestrator among them.
+  """
+  @spec notes_only_entries(GenServer.server()) :: [map()]
+  def notes_only_entries(server \\ Shuttle.Env.server(__MODULE__)) do
+    case published_lookup(server, :feed_inputs, nil) do
+      %{notes_only_rows: rows} ->
+        rows
+        |> Enum.flat_map(fn {store, row} ->
+          Shuttle.FiberDocuments.entries_for_fiber(store, row)
+        end)
+        |> Shuttle.Threads.put_orchestrators()
+
+      _ ->
+        []
     end
   end
 
@@ -528,7 +565,7 @@ defmodule Shuttle.Poller do
       %{entries: entries, local_live: local_live, own_host_id: own_host_id, fleet: fleet} ->
         entries =
           Shuttle.Threads.reconcile_owner_feeds(
-            Shuttle.FeltStores.stamp_notes_only(entries),
+            entries,
             own_host_id,
             fiber_stores(server),
             thread_owner_feeds()
@@ -1513,6 +1550,7 @@ defmodule Shuttle.Poller do
       :orphans,
       :fiber_store_cache,
       :document_cache,
+      :notes_only_rows,
       :document_fiber_index,
       :document_cache_stats,
       :document_cache_ready,
@@ -1612,6 +1650,7 @@ defmodule Shuttle.Poller do
 
     feed_inputs = %{
       entries: base_entries,
+      notes_only_rows: state.notes_only_rows,
       last_known: state.local_feed,
       cache: cache_meta,
       felt_stores: state.felt_stores,
@@ -1780,6 +1819,7 @@ defmodule Shuttle.Poller do
     |> Map.take([
       :running,
       :document_cache,
+      :notes_only_rows,
       :document_fiber_index,
       :document_cache_ready,
       :document_cache_partial,
@@ -2940,13 +2980,15 @@ defmodule Shuttle.Poller do
     standing_roles = StandingRoles.standing_roles_from_candidates(candidates)
     Shuttle.FiberAddresses.put_polled(polled_addresses(candidates, new_store_map))
 
+    # Merge newly resolved store entries into the cache. Existing entries
+    # are not evicted — earlier-configured stores win for ID collisions,
+    # and cache entries are stable for the daemon's lifetime.
     state = install_document_cache(state, document_cache)
 
     state = %{
       state
-      | # This poll's answer wins, so an id moves with the fiber that holds it;
-        # an id no store lists any more keeps its last one.
-        fiber_store_cache: Map.merge(state.fiber_store_cache, new_store_map),
+      | fiber_store_cache: Map.merge(new_store_map, state.fiber_store_cache),
+        notes_only_rows: Discovery.notes_only(state.last_known_listings, felt_stores),
         # Rebuilt (not merged) each poll so a rename or delete can't leave a
         # stale uid→slug entry; an as-yet-unseen uid falls through to felt.
         uid_slug_index: build_uid_slug_index(candidates),
@@ -2961,13 +3003,7 @@ defmodule Shuttle.Poller do
         resume_loop: evict_stale_by_candidates(state.resume_loop, candidates)
     }
 
-    state = log_copies(state)
-
-    # Everything below acts on fibers, so it sees only those whose store may
-    # start work; notes-only rows are in the caches above, to be read and shown.
-    {working, _notes_only} = Shuttle.FeltStores.split_starting(candidates)
-
-    state = reconcile_pulses(state, working)
+    state = reconcile_pulses(state, candidates)
     state = deliver_thread_results(state)
 
     # Downtime recovery: a standing constitution whose tmux session is gone but
@@ -2976,12 +3012,12 @@ defmodule Shuttle.Poller do
     # role stays armed. Oneshots need no analog: a status:active oneshot with no
     # live session is simply eligible again on the next tick — retries
     # collapsed into the poll loop.
-    state = StandingRoles.reconcile_dead_standing_roles(state, working, sessions)
+    state = StandingRoles.reconcile_dead_standing_roles(state, candidates, sessions)
 
     # A live worker serves the occurrences that fall due while it runs, unless
     # it is an ad-hoc or inbox run left idle with no ask open: that run is
     # concluded and stopped here, so the dispatch below starts the scheduled one.
-    state = StandingRoles.conclude_idle_unscheduled_runs(state, working)
+    state = StandingRoles.conclude_idle_unscheduled_runs(state, candidates)
 
     # Parking is dispatch-authority bookkeeping, not capacity accounting: while
     # quarantined, the parked map is rebuilt from the current dispatchable set
@@ -3003,13 +3039,13 @@ defmodule Shuttle.Poller do
           # polling and already-observed resumes stay alive. Unlike boot
           # quarantine, skew has no release endpoint: it clears when the
           # periodic contract check matches again.
-          working
+          candidates
           |> filter_eligible(state)
           |> sort_candidates()
           |> park_autonomous_launches(state)
 
         available_slots(state) > 0 ->
-          {working |> filter_eligible(state) |> sort_candidates(),
+          {candidates |> filter_eligible(state) |> sort_candidates(),
            %{state | parked_launches: %{}}}
 
         true ->
@@ -3030,7 +3066,7 @@ defmodule Shuttle.Poller do
           dispatch_pulse_or_work(state_acc, fiber)
         end
       end)
-      |> deliver_pulses(working)
+      |> deliver_pulses(candidates)
 
     {state, procs}
   end
@@ -4121,7 +4157,12 @@ defmodule Shuttle.Poller do
   defp refresh_worker_document(state, fiber_id) do
     state = protect_change_read(state, fiber_id)
 
-    case fetch_fiber_full(fiber_id, state) do
+    read =
+      with {:ok, fiber} <- fetch_fiber_full(fiber_id, state),
+           :ok <- Shuttle.FeltStores.check_starts_work(fiber),
+           do: {:ok, fiber}
+
+    case read do
       {:ok, fiber} ->
         {cache, found?} =
           Enum.reduce(state.document_cache, {%{}, false}, fn {key, cached}, {cache, found?} ->
@@ -4221,6 +4262,10 @@ defmodule Shuttle.Poller do
       )
 
     case Shuttle.FiberDocuments.get_shuttle(fiber_id, felt_stores: stores || state.felt_stores) do
+      # The next listing carries it to the board.
+      {:ok, %{fibers: [%{notes_only: true} = entry | _]}} ->
+        announce_id(state, entry.felt_store, entry.fiber["slug"])
+
       {:ok, %{fibers: [entry | _]}} ->
         fiber = Map.get(entry, :fiber, %{})
         key = Shuttle.Poller.DocumentCache.cache_key(fiber)
@@ -4346,11 +4391,6 @@ defmodule Shuttle.Poller do
       status != "active" ->
         false
 
-      # A store listed as notes only, or not listed at all, starts nothing,
-      # whatever its notes say.
-      Shuttle.FeltStores.check_starts_work(fiber) != :ok ->
-        false
-
       # A live worker serves a standing constitution's due occurrence; an idle
       # unscheduled run was already ended this poll
       # (`StandingRoles.conclude_idle_unscheduled_runs/2`).
@@ -4393,13 +4433,13 @@ defmodule Shuttle.Poller do
 
   # Eligibility for an explicit dispatch call (POST /api/v1/dispatch).
   #
-  # Three modes, in priority order:
+  # No mode starts a fiber whose store may not start work. Three modes, in
+  # priority order:
   #
   #   1. `force: true` — manual human-triggered dispatch from the kanban
   #      "New session" / "Resume" buttons. Bypasses every condition except
-  #      the two intent *can't* override: the shuttle block must be owned by
-  #      this host (no block, or one homed elsewhere, cannot spawn here), and
-  #      the fiber's store must be one that may start work.
+  #      the one intent *can't* override: the shuttle block must be owned by
+  #      this host (no block, or one homed elsewhere, cannot spawn here).
   #      Status, kind, schedule and the breaker cooldowns are all overridden:
   #      closed, draft and not-yet-due fibers dispatch on force.
   #
@@ -4418,6 +4458,9 @@ defmodule Shuttle.Poller do
   # `do_dispatch_fiber/2` directly without ever entering this call.
   defp dispatch_eligible?(fiber, state, opts) do
     cond do
+      Shuttle.FeltStores.check_starts_work(fiber) != :ok ->
+        false
+
       Keyword.get(opts, :force, false) ->
         force_dispatch_eligible?(fiber, state)
 
@@ -4433,9 +4476,7 @@ defmodule Shuttle.Poller do
   # Force-dispatch predicate: only the irreducible requirements. The user
   # explicitly clicked dispatch; honor the intent.
   defp force_dispatch_eligible?(fiber, state) do
-    host_owned?(Map.get(fiber, "shuttle"), state.own_host_id) and
-      not Discovery.unreadable?(fiber) and
-      Shuttle.FeltStores.check_starts_work(fiber) == :ok
+    host_owned?(Map.get(fiber, "shuttle"), state.own_host_id) and not Discovery.unreadable?(fiber)
   end
 
   # Names WHY a dispatch was refused so the kanban can say something true
@@ -5488,7 +5529,6 @@ defmodule Shuttle.Poller do
       |> Shuttle.Pulse.stamp(pulse_rows(state))
       |> stamp_runtime(state.running)
       |> Snapshot.put_dispatch_errors(state.dispatch_failures)
-      |> Shuttle.FeltStores.stamp_notes_only()
 
     local_store_by_uid =
       for %{fiber: %{"uid" => uid}, felt_store: store} <- entries,
@@ -7358,8 +7398,9 @@ defmodule Shuttle.Poller do
           state
           |> install_document_cache(cache)
           |> Map.put(:last_known_listings, listings)
+          |> Map.put(:notes_only_rows, Discovery.notes_only(listings, state.felt_stores))
           |> Map.put(:uid_slug_index, build_uid_slug_index(candidates))
-          |> Map.put(:fiber_store_cache, Map.merge(state.fiber_store_cache, stores))
+          |> Map.put(:fiber_store_cache, Map.merge(stores, state.fiber_store_cache))
           |> Map.put(:document_cache_stats, stats)
           |> Map.put(:discovery_overrides, overrides)
 
@@ -7417,29 +7458,8 @@ defmodule Shuttle.Poller do
   end
 
   @doc "The last listed rows whose store may start work."
-  def working_rows(state) do
-    {working, _notes_only} =
-      state.last_known_listings
-      |> Map.values()
-      |> List.flatten()
-      |> Shuttle.FeltStores.split_starting()
-
-    working
-  end
-
-  # A note left out of the board for taking another fiber's name is logged once.
-  defp log_copies(state) do
-    copies = Discovery.copies(state.last_known_listings, state.felt_stores)
-
-    for row <- copies, row["path"] not in state.logged_copies do
-      Logger.warning(
-        "Ignoring #{row["path"]}: its store is notes only, and its id or path is that of a " <>
-          "fiber in a store that starts work"
-      )
-    end
-
-    %{state | logged_copies: Enum.map(copies, & &1["path"])}
-  end
+  def working_rows(state),
+    do: state.last_known_listings |> Discovery.candidates(state.felt_stores) |> elem(0)
 
   defp overlay_rows(rows, changes) do
     Enum.reject(rows, &Map.has_key?(changes, &1["id"])) ++

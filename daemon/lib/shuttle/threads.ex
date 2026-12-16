@@ -184,13 +184,10 @@ defmodule Shuttle.Threads do
 
   def address(fiber), do: fiber["slug"] || fiber["id"]
 
-  # A note in a store that may not start work names other fibers and sessions
-  # in its own frontmatter (`thread_parent`, `asked_by`, `blocked_on`). It wakes
-  # and launches none of them: it publishes no result, unblock note or
-  # escalation.
-  defp notes_only?(entry), do: Map.get(entry, :notes_only) == true
-
-  @doc "Reconcile thread rows with cached owner feeds without doing network I/O."
+  @doc """
+  Reconcile thread rows with cached owner feeds without doing network I/O. A row
+  its owner marks `notes_only` is no thread of anything here.
+  """
   def reconcile_owner_feeds(entries, own_host_id, local_store_by_uid, feeds)
       when is_list(entries) and is_map(local_store_by_uid) and is_map(feeds) do
     {local_entries, remote_mirrors} =
@@ -279,13 +276,11 @@ defmodule Shuttle.Threads do
   end
 
   defp remote_entries(rows, local_entries, local_store_by_uid, host) when is_list(rows) do
-    notes_only =
-      for entry <- local_entries, notes_only?(entry), into: MapSet.new(), do: entry.fiber["uid"]
-
     Enum.flat_map(rows, fn row ->
       fiber = field(row, :fiber)
 
-      if is_map(fiber) and get_in(fiber, ["shuttle", "host"]) == host do
+      if is_map(fiber) and get_in(fiber, ["shuttle", "host"]) == host and
+           field(row, :notes_only) != true do
         owner_store = field(row, :felt_store)
         store = local_store_for(fiber, owner_store, local_entries, local_store_by_uid)
         local? = is_binary(store)
@@ -298,10 +293,7 @@ defmodule Shuttle.Threads do
               path: field(row, :path),
               pending_results: field(row, :pending_results) || 0,
               dispatch_error: field(row, :dispatch_error),
-              runtime: field(row, :runtime),
-              # The owner's mark, or this host's on its own copy of the note.
-              notes_only:
-                field(row, :notes_only) == true or MapSet.member?(notes_only, fiber["uid"])
+              runtime: field(row, :runtime)
             },
             if(local?, do: %{}, else: %{thread_store: remote_store_key(host, owner_store)})
           )
@@ -612,10 +604,6 @@ defmodule Shuttle.Threads do
   (uid, else id) across the fleet; `reachable` is the set of hosts whose
   workers `live` covers (`with_fleet/4`), or nil when the fleet is unknown. An
   Armed thread on a host outside `reachable` is `host_unreachable`.
-
-  A notes-only entry is a thread of a notes-only orchestrator alone. The tree
-  of a fiber that may start work reaches its launch prompt, where an outsider's
-  outcome or ask would be read as its thread's.
   """
   def tree(fiber_id, felt_store, entries, live, reachable \\ nil) do
     index = index(entries)
@@ -625,10 +613,10 @@ defmodule Shuttle.Threads do
       entries
       |> Enum.filter(&is_map(&1.fiber["shuttle"]))
       |> Enum.group_by(fn entry ->
-        parent = orchestrator(entry, index)
-
-        if parent && (notes_only?(parent) or not notes_only?(entry)),
-          do: {store_key(parent), address(parent.fiber)}
+        case orchestrator(entry, index) do
+          nil -> nil
+          parent -> {store_key(parent), address(parent.fiber)}
+        end
       end)
 
     grow(children, {store, fiber_id}, {live, reachable, by_uid(entries)})
@@ -719,6 +707,9 @@ defmodule Shuttle.Threads do
 
       host == Shuttle.Poller.own_host_id() ->
         case FiberDocuments.get_shuttle(uid, felt_stores: stores) do
+          {:ok, %{fibers: [%{notes_only: true}]}} ->
+            {:error, :parent_missing}
+
           {:ok, %{fibers: [%{fiber: %{"uid" => ^uid} = fiber} = entry]}} ->
             current = get_in(fiber, ["shuttle", "host"])
 
@@ -753,9 +744,11 @@ defmodule Shuttle.Threads do
       entry = %{fiber: fiber, felt_store: row["felt_store"], path: row["path"]}
       current = get_in(fiber, ["shuttle", "host"])
 
-      if current == host,
-        do: {:ok, entry},
-        else: fetch_authoritative(uid, current, stores, [host | visited])
+      cond do
+        row["notes_only"] == true -> {:error, :parent_missing}
+        current == host -> {:ok, entry}
+        true -> fetch_authoritative(uid, current, stores, [host | visited])
+      end
     else
       error -> {:error, {:parent_unavailable, error}}
     end
@@ -821,7 +814,8 @@ defmodule Shuttle.Threads do
   end
 
   # A thread without `thread_parent` answers to the nearest active Shuttle-managed
-  # fiber above it on its path, else the nearest non-archived ancestor.
+  # fiber above it on its path in its own store, else the nearest non-archived
+  # ancestor.
   defp resolve_path_ancestor(entry, entries, stores, seen, fallback) do
     host = get_in(entry.fiber, ["shuttle", "host"])
 
@@ -834,7 +828,7 @@ defmodule Shuttle.Threads do
         {:halt, {:error, :parent_missing}}
 
       path, _acc ->
-        case fetch_address(host, path, stores) do
+        case fetch_address(host, entry.felt_store, path, stores) do
           {:ok, %{fiber: %{"shuttle" => shuttle}} = ancestor} when is_map(shuttle) ->
             case resolve_orchestrator(ancestor, entries, stores, seen, fallback) do
               {:ok, resolved} -> {:halt, {:ok, resolved}}
@@ -854,10 +848,17 @@ defmodule Shuttle.Threads do
     end)
   end
 
-  defp fetch_address(host, address, stores) do
+  # The fiber at `address` on `host`, in `felt_store` when that is this one. A
+  # read by address also answers a bare name from anywhere in the store and its
+  # mounts, so the answer counts only at the address asked for.
+  defp fetch_address(host, felt_store, address, stores) do
     if host == Shuttle.Poller.own_host_id() do
-      case FiberDocuments.get_shuttle(address, felt_stores: stores) do
-        {:ok, %{fibers: [%{fiber: fiber} = row]}} -> {:ok, Map.put(row, :fiber, fiber)}
+      with {:ok, %{fibers: [entry]}} <-
+             FiberDocuments.get_shuttle(address, felt_stores: [felt_store]),
+           ^address <- address(entry.fiber),
+           {:ok, %{felt_store: ^felt_store}} = found <- physical(entry, stores) do
+        found
+      else
         _ -> {:error, :parent_missing}
       end
     else
@@ -872,9 +873,16 @@ defmodule Shuttle.Threads do
                   entry = %{fiber: fiber, felt_store: row["felt_store"], path: row["path"]}
                   current = get_in(fiber, ["shuttle", "host"])
 
-                  if current == host,
-                    do: {:ok, entry},
-                    else: fetch_authoritative(uid, current, stores, [host])
+                  cond do
+                    address(fiber) != address or row["notes_only"] == true ->
+                      {:error, :parent_missing}
+
+                    current == host ->
+                      {:ok, entry}
+
+                    true ->
+                      fetch_authoritative(uid, current, stores, [host])
+                  end
 
                 {:ok, %{"fibers" => []}} ->
                   {:error, :parent_missing}
@@ -1042,8 +1050,7 @@ defmodule Shuttle.Threads do
   what the routing inbox holds, let every owned inbox's worker take what waits
   for it, and escalate unread thread closes for idle active orchestrators. A
   worker stopped at a prompt with no active orchestrator is posted to the human.
-  Only a child's owner publishes its results, and a note in a store that may
-  not start work publishes none. Answers the routing records still
+  Only a child's owner publishes its results. Answers the routing records still
   waiting, for `pending_results/3`.
   """
   def deliver_results(entries, own_host) do
@@ -1153,8 +1160,7 @@ defmodule Shuttle.Threads do
   defp review_candidate(entry) do
     fiber = entry.fiber
 
-    with false <- notes_only?(entry),
-         true <- Map.get(entry, :unknown_owner_state) != true,
+    with true <- Map.get(entry, :unknown_owner_state) != true,
          true <- Map.get(entry, :stale) != true,
          true <- get_in(fiber, ["shuttle", "kind"]) != "standing",
          true <- Lifecycle.column(fiber, false) == "orchestrator_review",
@@ -1304,7 +1310,6 @@ defmodule Shuttle.Threads do
 
     for entry <- entries,
         get_in(entry.fiber, ["shuttle", "host"]) == own_host,
-        not notes_only?(entry),
         parent = capture_parent(entry, index, own_host),
         parent != nil,
         {verb, stamp, text, wake} <- signals(entry.fiber, sessions),
@@ -1370,7 +1375,6 @@ defmodule Shuttle.Threads do
 
     for entry <- entries,
         get_in(entry.fiber, ["shuttle", "host"]) == own_host,
-        not notes_only?(entry),
         blocked = blocked_on(entry.fiber),
         blocked != nil and fiber_ref?(blocked),
         parent = capture_parent(entry, index, own_host),

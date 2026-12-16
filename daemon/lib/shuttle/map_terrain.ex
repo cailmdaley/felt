@@ -1003,7 +1003,9 @@ defmodule Shuttle.MapTerrain do
       end)
 
     all_entries =
-      Enum.map(local_entries, &Map.put(&1, :origin, local_host)) ++ remote_entries
+      Shuttle.FiberDocuments.without_copies(
+        Enum.map(local_entries, &Map.put(&1, :origin, local_host)) ++ remote_entries
+      )
 
     live_by_uid =
       Enum.reduce(all_entries, %{}, fn entry, acc ->
@@ -1049,7 +1051,10 @@ defmodule Shuttle.MapTerrain do
   end
 
   defp local_poller_feed do
-    case Poller.cached_fiber_documents(felt_stores: FeltStores.configured_stores()) do
+    case Poller.cached_fiber_documents(
+           felt_stores: FeltStores.configured_stores(),
+           notes_only: true
+         ) do
       {:ok, %{host: host, fibers: entries} = body} ->
         stale? =
           case Map.get(body, :cache) do

@@ -19,7 +19,11 @@ defmodule Shuttle.ServedFibers do
 
     remote =
       Enum.flat_map(feeds.(), fn {host, feed} ->
-        for entry <- feed.fibers, f = fiber.(entry), is_map(f), do: Map.put(f, "origin", host)
+        for entry <- feed.fibers,
+            entry["notes_only"] != true,
+            f = fiber.(entry),
+            is_map(f),
+            do: Map.put(f, "origin", host)
       end)
 
     Enum.map(local, fiber) ++ remote
