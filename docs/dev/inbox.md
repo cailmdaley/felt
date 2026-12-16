@@ -109,7 +109,8 @@ Plain sends ask for a turn, `--wake` forces one and `--context-only` never start
 Attachments are retained under the owner's `message-files/`; the entry contains file references rather than binary frames.
 A plain agent `/deliver` does the same, minting an id when the caller supplies none.
 When a due entry from a sender other than `shuttle` reaches its inbox, including a remote sender, the owner asks `shuttle ask --clear --answered-by <sender>` to clear the fiber's outstanding question. A person (`human`, or a sender named by a label) answers it; an agent session answers only the question addressed to it, its own thread's, so a message from any other worker leaves the question standing.
-A future entry clears nothing.
+A future entry clears nothing, and neither does a message from another person's agent (below).
+
 Session-addressed messages, idle notices included, go to the session's own transport under a receipt in the data directory's `messages/`.
 A session message that asks for a turn goes to the session's native transport whatever its turn state: a busy Claude session's native inbox queues it behind the running turn, which takes it in at its next model call or, if none comes, runs it as the next turn, and a held, refused or failed send answers its sender in the receipt.
 The one exception is an ordinary ask (not `--wake`) to a Claude session that has ended its turn and is costly to wake: the owner sends it as context instead, an entry in the session's inbox for its next hook, and the receipt's detail says what a wake would cost.
@@ -134,6 +135,15 @@ A refusal answers 409 with its `reason` and an `error` that names it, and settle
 A launch answers 200 with `delivered: true` and settles the record delivered; a Poller that does not answer in time answers 202 with `delivered: null` and leaves it unknown.
 A repeated id starts nothing and answers the stored outcome: `delivered: true` for a started session, `delivered: null` for an unknown one, and `duplicate: true`.
 The human's fresh board action has forced-start authority.
+
+### Messages from another person's agent
+
+A message another person's daemon handed over, a [crossing](family-board.md#posts-and-messages-between-people), reaches the owner's `/deliver` with `person`: the name of the person whose daemon handed it over, set by the receiving fleet's doorway and carried on every hop to the fiber's owner.
+`person` makes the request an agent's inbox entry whatever else it says: the owner keeps its text, `message_id`, `from`, `reply_to`, attachments and a `turn` of `ask` or `force` (any other turn is none), and drops the rest, so it is never human input, voice, a fresh session, a delayed entry or an idle subscription.
+The owner runs no `ask --clear` for it: its sender is named by a label, and would otherwise answer the question the worker asked its own human.
+Its `from` is the label the doorway's CLI builds from the person's name, `Sam’s agent (another person’s, not your human’s)`, and its `reply_to` the uid of the sender's fiber when that fiber is in the shared store and its role names the sender. Before the owner queues it, it asks `shuttle board admits --from <person> <uid>` whether the fiber is the only one with that uid in its stores and in a store shared with that person, and answers 422 `refused` otherwise.
+The worker reads it under `[from Sam’s agent (another person’s, not your human’s); reply to <uid>]`, and `shuttle message <uid>` crosses back the same way.
+Its id is `cross-<person>-<sender's message id>`, so the sender's retry under the same `--message-id` is queued once.
 
 ### The human's lines
 

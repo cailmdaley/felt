@@ -198,13 +198,16 @@ defmodule ShuttleWeb.CallerIdentityTest do
 
     # The router's own list, so a route added later is covered without being
     # named here.
-    test "a trusted person is refused every route the router serves but whoami",
+    test "a trusted person is refused every route the router serves but whoami and arrive",
          %{port: port} do
       routes =
         for %{verb: verb, path: path} <- ShuttleWeb.Router.__routes__(),
             method = verb |> Atom.to_string() |> String.upcase(),
             path = String.replace(path, ~r/[:*]\w+/, "x"),
-            {method, path} != {"GET", "/api/v1/whoami"},
+            {method, path} not in [
+              {"GET", "/api/v1/whoami"},
+              {"POST", "/api/v1/crossing/arrive"}
+            ],
             do: {method, path}
 
       assert length(routes) > 50

@@ -74,6 +74,8 @@
         "POST /sessions/prepare-terminal",
         "POST /thread-signals/current",
         "POST /messages/files",
+        "POST /crossing",
+        "POST /crossing/arrive",
         "POST /inbox",
         "GET /state",
         "GET /terminals",
@@ -1121,6 +1123,10 @@
                   "retained_at": {
                     "type": "string",
                     "description": "With context_only: the origin timestamp used to expire replayed thread context."
+                  },
+                  "person": {
+                    "type": "string",
+                    "description": "Set by a fleet's doorway for a message another person's daemon handed over (POST /crossing/arrive), on every hop to the owner. The text becomes an agent's inbox entry under from, keeping only text, message_id, reply_to, attachments and a turn of ask or force, and it clears no question the worker asked its own human."
                   }
                 },
                 "required": [

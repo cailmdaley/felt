@@ -3,10 +3,12 @@ defmodule Shuttle.PersonPosts do
   Posts from other people of the shared stores, such as a collaborator whose
   Shuttle is a separate fleet.
 
-  They arrive through a store's Git remote. This process runs `shuttle board
-  pull` every few minutes, which records each new one in this host's event
-  stream as a `post` whose `by` names the `person` who wrote, addressed to this
-  fleet's human. From there it is a board record like any other.
+  They arrive handed over by that person's daemon (`Shuttle.Crossing`) or
+  through a store's Git remote. For the second, this process runs `shuttle
+  board pull` every few minutes. Either way each new one is recorded in this
+  host's event stream as a `post` whose `by` names the `person` who wrote,
+  addressed to this fleet's human. From there it is a board record like any
+  other.
 
   Its fiber mostly belongs to the other fleet, so no daemon here serves it. `rows/2`
   gives such a fiber a row of its own on the board, and `reply/2` sends the

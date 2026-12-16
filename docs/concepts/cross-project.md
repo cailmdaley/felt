@@ -184,7 +184,7 @@ A role says who answers for a fiber; it hides nothing. `felt ls`, and the open w
 `felt ls --person <name>` keeps one person's, and `felt find --person <name>` narrows a search.
 
 felt carries the notes and nothing else.
-Messages between people's agents, if wanted, travel some other way: the shared repository itself can carry them as files, with each person's own hook delivering what arrives.
+Posts to another person's board and messages to their agents belong to Shuttle, for people who run it ([posts and messages between people](../dev/family-board.md#posts-and-messages-between-people)).
 
 To move an existing subtree of your own store into such a repository, name both stores and run `felt nest <subtree> shared:`. The links follow in both, and files Git ignores move with the fibers.
 

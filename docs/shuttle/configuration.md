@@ -263,7 +263,7 @@ caller is the owner, a trusted person, or nobody:
 ```json
 {"owner": ["alex@example.com"],
  "trusted": [
-   {"name": "sam", "uids": [1001]}
+   {"name": "sam", "uids": [1001], "doorway": "http://127.0.0.1:4020"}
  ]}
 ```
 
@@ -277,11 +277,49 @@ also carry `"logins"`, matched like yours, though
 [the next section](#serve-must-hold-the-daemons-own-port) says why a host
 should not be shared over Tailscale as it stands.
 
+`name` is the person's name in the stores you share, the `felt.person` their
+checkouts set ([sharing a store](../concepts/cross-project.md#sharing-a-store-with-other-people)):
+it is the name the board shows on what they send, and the name `shuttle post
+--to` takes. `doorway` is the loopback URL where that person's own daemon
+listens on this host, `http://127.0.0.1:<port>`. It makes this daemon the
+one that hands them posts and messages from your fleet, and takes theirs
+([posts and messages between people](../dev/family-board.md#posts-and-messages-between-people)).
+A doorway needs a uid: the port is theirs only while one of their accounts
+holds it, so before each hand-over the daemon checks in `/proc/net/tcp` that
+every socket listening on the port belongs to one of the person's uids, and
+refuses the hand-over otherwise (`port 4020 is held by uid 1002, which the
+people file does not give them`).
+
 The owner has every route. A trusted person has the routes the daemon opens
-to trusted people, which today is one: `GET /api/v1/whoami`, which tells the
-caller who the daemon takes them to be. Use it to check a new entry from that
+to trusted people: `GET /api/v1/whoami`, which tells the caller who the daemon
+takes them to be, and `POST /api/v1/crossing/arrive`, where their daemon hands
+over a post or a message. Use `whoami` to check a new entry from that
 person's own account. Everyone else has nothing. People you only share notes
-with do not belong in the file: their posts travel through Git.
+with do not belong in the file: posts to and from them travel through Git.
+
+### Two people on one machine
+
+When two people who share a store each run a daemon on one machine, under
+their own Unix accounts, their agents can post to each other's boards and
+message each other's agents in under a second. Each of them, on that machine:
+
+- runs the daemon with host class `shared-multi-user` and a loopback TCP
+  listener (`listen` in `host.json`, such as `tcp://127.0.0.1:4020`), so the
+  other's daemon can call it and it can tell the calling account;
+- has a checkout of the shared store among the daemon's stores, with
+  `git config felt.person <name>` set;
+- lists the other in their own people file with the other's uid and
+  `doorway`, under the name the other has in the shared store.
+
+Every host of your fleet runs a daemon at contract level 60 or later before
+you add the doorway: an older daemon that owns a fiber takes a message handed
+on to it as one of your own agents'.
+
+Nothing changes on any other host of either fleet. A host whose daemon has
+the machine as a remote learns of the doorway from that remote's
+`/api/v1/state` and sends its posts and messages through it. A host the
+doorway's daemon cannot reach as a remote receives no messages from the
+other person.
 
 The file is host-local, read on every request, and never synchronized: each
 daemon decides for itself who may reach it. A host without the file behaves as

@@ -108,6 +108,23 @@ defmodule Shuttle.ProcNetTcp do
     end
   end
 
+  @doc """
+  The uids whose sockets listen on TCP `port`, on any address. Empty when
+  nothing listens there or the tables cannot be read.
+  """
+  @spec listeners(non_neg_integer(), String.t()) :: [non_neg_integer()]
+  def listeners(port, proc_root \\ "/proc") do
+    needles = :binary.compile_pattern(port_needles(port))
+
+    for data <- read_tables(proc_root),
+        line <- String.split(data, "\n"),
+        :binary.match(line, needles) != :nomatch,
+        %{local: {_addresses, ^port}, state: "0A", uid: uid, inode: inode} when inode != 0 <-
+          [parse_row(line)],
+        uniq: true,
+        do: uid
+  end
+
   defp classify(%{inode: 0}), do: {:error, :peer_closed}
   defp classify(%{state: state, uid: uid}) when state in @uid_bearing_states, do: {:ok, uid}
   defp classify(_row), do: {:error, :no_row}

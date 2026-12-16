@@ -291,6 +291,22 @@ exit 1 means rejected, unknown, or another command error.`,
 			if err != nil {
 				return err
 			}
+			// A fiber another person's fleet runs is reached through the two
+			// daemons, which carry a message as it is and nothing else.
+			if !messageOpts.requestJSON && !messageOpts.local {
+				if f, block := a.messageFiber(request.Address); f != nil {
+					person, store, err := a.otherPersonOf(f, block)
+					if err != nil {
+						return err
+					}
+					if person != "" {
+						if delayed || messageOpts.fresh || request.NotifyWhenIdle {
+							return fmt.Errorf("%s runs %s: a message to another person's fiber goes as it is, without --in, --at, --fresh or --notify-when-idle", person, f.ID)
+						}
+						return a.messageAcross(person, store, f, request, request.Wake && cmd.Flags().Changed("wake"))
+					}
+				}
+			}
 			if delayed {
 				f, block, err := a.inboxFiber(request.Address)
 				if err == nil && f == nil {

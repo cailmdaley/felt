@@ -1119,6 +1119,32 @@ defmodule ShuttleWeb.APIControllerTest do
            ] = body["eligible"]
   end
 
+  # The fleet's other hosts send a crossing to whichever host reports the
+  # person here (`Shuttle.Crossing`).
+  test "state names the people this host has a doorway to" do
+    file = Path.join(MockRunner.felt_root(), "people.json")
+    Env.put_env("SHUTTLE_PEOPLE_FILE", file)
+
+    File.write!(
+      file,
+      Jason.encode!(%{
+        "owner" => ["alex@example.org"],
+        "trusted" => [
+          %{"name" => "sam", "uids" => [1001], "doorway" => "http://127.0.0.1:4020"},
+          %{"name" => "kim", "logins" => ["kim@example.org"]},
+          %{"name" => "jo", "uids" => [1002], "doorway" => "http://127.0.0.1:4021"}
+        ]
+      })
+    )
+
+    send(Shuttle.Env.server(Shuttle.Poller), :run_poll_cycle)
+
+    assert wait_until(fn ->
+             get(api_conn(), "/api/v1/state") |> json_response(200) |> Map.get("doorways") ==
+               ["jo", "sam"]
+           end)
+  end
+
   test "state and delivery reads use the publication while the poller is suspended" do
     poller = Shuttle.Env.server(Shuttle.Poller)
     fiber_id = "tests/suspended-state-read"

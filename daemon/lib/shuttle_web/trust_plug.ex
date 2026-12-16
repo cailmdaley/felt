@@ -20,7 +20,8 @@ defmodule ShuttleWeb.TrustPlug do
 
   # The routes a trusted person may use.
   @trusted [
-    {"GET", ~w(api v1 whoami)}
+    {"GET", ~w(api v1 whoami)},
+    {"POST", ~w(api v1 crossing arrive)}
   ]
 
   @impl true

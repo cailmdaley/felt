@@ -18,20 +18,23 @@ import (
 
 	"github.com/cailmdaley/felt/internal/atomicfile"
 	"github.com/cailmdaley/felt/internal/felt"
+	"github.com/cailmdaley/felt/internal/messaging"
 	"github.com/cailmdaley/felt/internal/shuttle"
 	"github.com/oklog/ulid/v2"
 	"github.com/spf13/cobra"
 )
 
-// A post to a person of a shared store travels through that store's Git
-// remote, the one channel their fleet and this one already share. Each post is
+// A post to a person of a shared store is handed to their daemon by this
+// fleet's (crossing.go) when the two share a machine and trust each other, and
+// otherwise travels through the store's Git remote, the one channel any two
+// fleets of a store share. Through Git each post is
 // one parentless commit under refs/shuttle/posts/<person>/<ulid>: post.json
 // and the files it carries. No branch, index or working tree is touched, so a
 // post leaves from a dirty or diverged checkout and no clone fetches another
 // person's posts. The recipient's daemons run `shuttle board pull`, which turns
 // each post they have not seen into a record of their own event stream. A
-// received post is words and files for a person to read: it names no session,
-// and nothing is launched for it.
+// post received through Git is words and files for a person to read: it names
+// no session, and nothing is launched for it.
 const (
 	personPostRefs      = "refs/shuttle/posts/"
 	personPostEnvelope  = "post.json"
@@ -146,12 +149,15 @@ func (a *app) sharedStores() ([]sharedStore, error) {
 
 // hasPerson reports whether name is someone who works in the store: they have
 // a desk there, roles/<name>, and some fiber's role is <office>/<name>. The
-// second tells a person's desk from an office's charter.
+// second tells a person's desk from an office's charter. Both are files of
+// this repository: what a store mounted inside it holds says who works in
+// that store, not in this one.
 func (s *sharedStore) hasPerson(name string) bool {
 	if !felt.ValidRole(name) || strings.Contains(name, "/") {
 		return false
 	}
-	if info, err := os.Stat(filepath.Join(s.Felt, felt.RolesNamespace, name)); err != nil || !info.IsDir() {
+	desk := filepath.Join(s.Felt, felt.RolesNamespace, name)
+	if info, err := os.Stat(desk); err != nil || !info.IsDir() || !s.holds(desk) {
 		return false
 	}
 	fibers, err := felt.NewStorage(filepath.Dir(s.Felt)).ListMetadataHavingFrontmatterFields([]string{"role"})
@@ -159,11 +165,17 @@ func (s *sharedStore) hasPerson(name string) bool {
 		return false
 	}
 	for _, f := range fibers {
-		if strings.HasSuffix(f.Role, "/"+name) {
+		if strings.HasSuffix(f.Role, "/"+name) && s.holds(f.Path) {
 			return true
 		}
 	}
 	return false
+}
+
+// holds reports whether file is one of this repository's own, however it was reached.
+func (s *sharedStore) holds(file string) bool {
+	real, err := filepath.EvalSymlinks(file)
+	return err == nil && strings.HasPrefix(real, s.Felt+string(filepath.Separator))
 }
 
 // remote is the Git remote the store's branch tracks, else origin.
@@ -330,11 +342,13 @@ func (a *app) pushPersonPost(store *sharedStore, to string, id ulid.ULID, post p
 }
 
 // sendPersonPost posts text to another person of store and returns the id the
-// post has on both boards.
-func (a *app) sendPersonPost(store *sharedStore, to string, post personPost, attach []string) (string, error) {
+// post has on both boards, and whether their daemon took it from this fleet's
+// (crossed) or it went through the store's Git remote, which any failure to
+// cross falls back to. A post that went both ways is taken up once, by id.
+func (a *app) sendPersonPost(store *sharedStore, to string, post personPost, attach []string) (id string, crossed bool, err error) {
 	names, blobs, err := a.readPostFiles(attach)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	// A board line is cut at its limit; the whole text then goes along as a file.
 	if whole := strings.TrimSpace(post.Text); len(whole) > len(boardText(whole)) {
@@ -343,15 +357,24 @@ func (a *app) sendPersonPost(store *sharedStore, to string, post personPost, att
 		}
 		blobs[personPostWhole] = []byte(whole)
 	}
-	id, err := ulid.New(ulid.Timestamp(a.eventNow()), a.boardEntropy)
+	uid, err := ulid.New(ulid.Timestamp(a.eventNow()), a.boardEntropy)
 	if err != nil {
-		return "", fmt.Errorf("generate post id: %w", err)
+		return "", false, fmt.Errorf("generate post id: %w", err)
 	}
 	post.From, post.Text = store.Person, boardText(post.Text)
-	if err := a.pushPersonPost(store, to, id, post, names, blobs); err != nil {
-		return "", err
+	files := make([]messaging.Attachment, len(names))
+	for i, name := range names {
+		files[i] = messaging.Attachment{Name: name, Data: blobs[name]}
 	}
-	return "brd-" + id.String(), nil
+	if _, err := a.cross(to, crossing{ID: uid.String(), Post: post, Files: files}); err == nil {
+		return "brd-" + uid.String(), true, nil
+	} else if refused := (*crossingRefused)(nil); errors.As(err, &refused) && refused.Code != "no_doorway" {
+		fmt.Fprintf(a.env.Stderr, "warning: %s's daemon was not handed the post (%v); it goes through the store\n", to, err)
+	}
+	if err := a.pushPersonPost(store, to, uid, post, names, blobs); err != nil {
+		return "", false, err
+	}
+	return "brd-" + uid.String(), false, nil
 }
 
 // receivedPost is one line of `shuttle board pull`: a post recorded on this
@@ -411,10 +434,7 @@ func (a *app) pullPersonPosts(store *sharedStore) ([]receivedPost, error) {
 		return nil, err
 	}
 	there, here := listPostRefs(listed, store.Person), listPostRefs(held, store.Person)
-	expired := func(id ulid.ULID) bool {
-		age := a.eventNow().Sub(ulid.Time(id.Time()))
-		return age > personPostRetention || age < -personPostSkew
-	}
+	expired := a.postExpired
 
 	var fresh []ulid.ULID
 	drop := []string{"push", "--quiet", "--no-verify", remote}
@@ -440,9 +460,6 @@ func (a *app) pullPersonPosts(store *sharedStore) ([]receivedPost, error) {
 	for id := range here {
 		if expired(id) {
 			_, _ = a.postGit(store.Repo, nil, "update-ref", "-d", prefix+id.String())
-			if dir, err := a.receivedPostDir(id); err == nil {
-				_ = os.RemoveAll(dir)
-			}
 		}
 	}
 	if len(drop) > 4 {
@@ -462,9 +479,11 @@ func (a *app) takeUpPost(store *sharedStore, remote, ref string, id ulid.ULID, c
 	post, err := a.receivePersonPost(store, commit)
 	if err != nil {
 		fmt.Fprintf(a.env.Stderr, "warning: %s is unreadable and was skipped: %v\n", ref, err)
-	} else if err := a.recordReceivedPost(store, id, commit, post); err != nil {
+	} else if files, err := a.gitPostFiles(store, commit); err != nil {
 		return nil, err
-	} else {
+	} else if recorded, err := a.recordReceivedPost(store, id, post, files); err != nil {
+		return nil, err
+	} else if recorded {
 		received = &receivedPost{ID: "brd-" + id.String(), From: post.From, Fiber: post.Fiber}
 	}
 	_, err = a.postGit(store.Repo, nil, "update-ref", ref, commit)
@@ -497,70 +516,147 @@ func (a *app) receivePersonPost(store *sharedStore, commit string) (*personPost,
 	if err := json.Unmarshal(raw, &post); err != nil {
 		return nil, err
 	}
-	post.Text = boardText(post.Text)
-	switch {
-	case !felt.ValidRole(post.From) || strings.Contains(post.From, "/") || post.From == store.Person:
-		return nil, fmt.Errorf("it is from %q", post.From)
-	case !isSessionULID(post.Fiber):
-		return nil, fmt.Errorf("it names no fiber")
-	case post.Text == "":
-		return nil, fmt.Errorf("it says nothing")
-	case post.ID != "" && (path.Clean(post.ID) != post.ID || path.IsAbs(post.ID) || strings.HasPrefix(post.ID, "..")):
-		return nil, fmt.Errorf("its fiber id is %q", post.ID)
+	if err := post.check(store.Person, false); err != nil {
+		return nil, err
 	}
-	post.Title = boardSingleLine(boardText(post.Title))
 	return &post, nil
 }
 
-// saveReceivedFiles writes the files a post carries under this host's data
-// directory, by base name, and returns their paths.
-func (a *app) saveReceivedFiles(store *sharedStore, id ulid.ULID, commit string) ([]string, error) {
+// check holds a received post to what one may say. self is the person it was
+// sent to. A post is trimmed to a board's measure and names its fiber; a
+// message, which goes to a worker whole, may name none to reply to.
+func (post *personPost) check(self string, message bool) error {
+	if !message {
+		post.Text = boardText(post.Text)
+	}
+	switch {
+	case !felt.ValidRole(post.From) || strings.Contains(post.From, "/") || post.From == self:
+		return fmt.Errorf("it is from %q", post.From)
+	case !isSessionULID(post.Fiber) && (!message || post.Fiber != "" || post.ID != "" || post.Title != ""):
+		return fmt.Errorf("it names no fiber")
+	case strings.TrimSpace(post.Text) == "":
+		return fmt.Errorf("it says nothing")
+	case post.ID != "" && (path.Clean(post.ID) != post.ID || path.IsAbs(post.ID) || strings.HasPrefix(post.ID, "..")):
+		return fmt.Errorf("its fiber id is %q", post.ID)
+	}
+	post.Title = boardSingleLine(boardText(post.Title))
+	return nil
+}
+
+// postFile is one file a received post carries: its name as sent, its size,
+// and how to read it.
+type postFile struct {
+	Name string
+	Size int64
+	Read func() ([]byte, error)
+}
+
+// gitPostFiles lists the files of a post fetched through Git.
+func (a *app) gitPostFiles(store *sharedStore, commit string) ([]postFile, error) {
 	out, err := a.postGit(store.Repo, nil, "ls-tree", "-l", "-z", commit+":files")
 	if err != nil {
 		return nil, nil // it carries none
 	}
-	dir, err := a.receivedPostDir(id)
-	if err != nil {
-		return nil, err
-	}
-	var files []string
-	total := int64(0)
+	var files []postFile
 	for _, entry := range strings.Split(string(out), "\x00") {
 		meta, name, ok := strings.Cut(entry, "\t")
 		fields := strings.Fields(meta)
-		if !ok || len(fields) != 4 || fields[1] != "blob" || !strings.HasPrefix(fields[0], "100") || name != filepath.Base(name) || strings.HasPrefix(name, ".") || strings.ContainsAny(name, "\\\n\r") || len(name) > personPostMaxName {
+		if !ok || len(fields) != 4 || fields[1] != "blob" || !strings.HasPrefix(fields[0], "100") {
 			continue
 		}
 		var size int64
 		if _, err := fmt.Sscan(fields[3], &size); err != nil {
 			continue
 		}
-		if total += size; total > personPostMaxBytes || len(files) > personPostMaxFiles { // one more than --file allows, for personPostWhole
-			return files, nil
-		}
-		data, err := a.postGit(store.Repo, nil, "cat-file", "blob", fields[2])
-		if err != nil {
-			return nil, err
-		}
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return nil, err
-		}
-		file := filepath.Join(dir, name)
-		if err := atomicfile.Write(file, data, 0o600); err != nil {
-			return nil, err
-		}
-		files = append(files, file)
+		blob := fields[2]
+		files = append(files, postFile{Name: name, Size: size, Read: func() ([]byte, error) {
+			return a.postGit(store.Repo, nil, "cat-file", "blob", blob)
+		}})
 	}
 	return files, nil
 }
 
-// recordReceivedPost puts a post on this host's board, addressed to its human.
-// Its id and time are the sender's, so every host of the fleet that pulls it
-// holds one and the same record.
-func (a *app) recordReceivedPost(store *sharedStore, id ulid.ULID, commit string, post *personPost) error {
-	files, err := a.saveReceivedFiles(store, id, commit)
+// saveReceivedFiles writes the files a post carries into dir, by base name
+// and within what a sent post may carry, and returns their paths.
+func saveReceivedFiles(dir string, carried []postFile) ([]string, error) {
+	var files []string
+	total := int64(0)
+	for _, file := range carried {
+		name := file.Name
+		if name != filepath.Base(name) || name == "" || strings.HasPrefix(name, ".") || strings.ContainsAny(name, "/\\\n\r") || len(name) > personPostMaxName {
+			continue
+		}
+		if total += file.Size; total > personPostMaxBytes || len(files) > personPostMaxFiles { // one more than --file allows, for personPostWhole
+			return files, nil
+		}
+		data, err := file.Read()
+		if err != nil {
+			return nil, err
+		}
+		path := filepath.Join(dir, name)
+		if err := atomicfile.Write(path, data, 0o600); err != nil {
+			return nil, err
+		}
+		files = append(files, path)
+	}
+	return files, nil
+}
+
+// heldPost is what a host keeps of a post it took up, in the post's directory
+// under received-posts beside the files the post carried: the post as it was
+// checked, and the repository of the store it came for. An answer is
+// addressed from it.
+type heldPost struct {
+	Repo string     `json:"repo"`
+	Post personPost `json:"post"`
+}
+
+// heldPostFile is a name no carried file can have.
+const heldPostFile = ".post.json"
+
+// recordReceivedPost puts a post on this host's board, addressed to its human,
+// and reports whether it did: a post this host already took up, by the other
+// way it can arrive, is left as it stands. Its directory under received-posts
+// says a post was taken up and holds the post and its files. Its id and time
+// are the sender's, so every host of the fleet that holds it has one and the
+// same record.
+func (a *app) recordReceivedPost(store *sharedStore, id ulid.ULID, post *personPost, carried []postFile) (bool, error) {
+	dir, err := a.receivedPostDir(id)
 	if err != nil {
-		return err
+		return false, err
+	}
+	if _, err := os.Stat(dir); err == nil {
+		return false, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+		return false, err
+	}
+	// Written beside its place and moved there whole: a receive that dies
+	// while saving leaves nothing that says the post was taken up.
+	writing, err := os.MkdirTemp(filepath.Dir(dir), id.String()+".")
+	if err != nil {
+		return false, err
+	}
+	defer os.RemoveAll(writing)
+	held, err := json.Marshal(heldPost{Repo: store.Repo, Post: *post})
+	if err != nil {
+		return false, err
+	}
+	if err := atomicfile.Write(filepath.Join(writing, heldPostFile), held, 0o600); err != nil {
+		return false, err
+	}
+	files, err := saveReceivedFiles(writing, carried)
+	if err != nil {
+		return false, err
+	}
+	if err := os.Rename(writing, dir); err != nil {
+		if _, taken := os.Stat(dir); taken == nil {
+			return false, nil // the other arrival got there first
+		}
+		return false, err
+	}
+	for i, file := range files {
+		files[i] = filepath.Join(dir, filepath.Base(file))
 	}
 	label, fiberID := personLabel(post.From), post.ID
 	if !post.Human {
@@ -569,12 +665,38 @@ func (a *app) recordReceivedPost(store *sharedStore, id ulid.ULID, commit string
 	if fiberID != "" {
 		fiberID = path.Join(store.Mount, fiberID)
 	}
-	return a.writeBoard(boardRecord{
+	if err := a.writeBoard(boardRecord{
 		ID: "brd-" + id.String(), Timestamp: int64(id.Time()), ReceivedAt: a.eventNow().UnixMilli(),
 		Kind: "post", Fiber: post.Fiber, Text: post.Text, Files: files,
 		By: &boardParty{Person: post.From, Label: label, Fiber: post.Fiber, ID: fiberID, Name: post.Title},
 		To: a.humanParty(),
-	})
+	}); err != nil {
+		_ = os.RemoveAll(dir) // the next arrival takes it up
+		return false, err
+	}
+	return true, nil
+}
+
+// sweepReceivedPosts removes what the taken-up posts past the board's reach left on this host.
+func (a *app) sweepReceivedPosts() {
+	data, err := shuttle.DataDir(a.env)
+	if err != nil {
+		return
+	}
+	entries, _ := os.ReadDir(filepath.Join(data, receivedPostsDir))
+	for _, entry := range entries {
+		// A directory a receive died writing is named for its post too.
+		name, _, _ := strings.Cut(entry.Name(), ".")
+		if id, err := ulid.ParseStrict(name); err == nil && a.postExpired(id) {
+			_ = os.RemoveAll(filepath.Join(data, receivedPostsDir, entry.Name()))
+		}
+	}
+}
+
+// postExpired reports whether a post's id dates it past the board's reach, or where no clock is.
+func (a *app) postExpired(id ulid.ULID) bool {
+	age := a.eventNow().Sub(ulid.Time(id.Time()))
+	return age > personPostRetention || age < -personPostSkew
 }
 
 func (a *app) boardPullCmd() *cobra.Command {
@@ -596,6 +718,7 @@ func (a *app) pullSharedStores() ([]pulledStore, error) {
 	if err != nil {
 		return nil, err
 	}
+	a.sweepReceivedPosts()
 	pulled := []pulledStore{}
 	for _, store := range stores {
 		received, err := a.pullPersonPosts(&store)
@@ -631,7 +754,7 @@ func (a *app) boardReplyCmd() *cobra.Command {
 				return err
 			}
 			answer := personPost{Human: true, Fiber: post.Fiber, ID: post.ID, Title: post.Title, Text: string(text)}
-			sent, err := a.sendPersonPost(store, post.From, answer, nil)
+			sent, _, err := a.sendPersonPost(store, post.From, answer, nil)
 			if err != nil {
 				return err
 			}
@@ -641,14 +764,30 @@ func (a *app) boardReplyCmd() *cobra.Command {
 	}
 }
 
-// findReceivedPost reads a post this host holds, pulling first when another
-// host of the fleet recorded it and this one has not yet.
+// findReceivedPost reads a post this host holds, from what it kept when it
+// took the post up or else from the post's ref in the store, pulling first
+// when another host of the fleet recorded it and this one has not yet.
 func (a *app) findReceivedPost(id ulid.ULID) (*sharedStore, *personPost, error) {
 	stores, err := a.sharedStores()
 	if err != nil {
 		return nil, nil, err
 	}
+	dir, err := a.receivedPostDir(id)
+	if err != nil {
+		return nil, nil, err
+	}
 	look := func() (*sharedStore, *personPost, error) {
+		if raw, err := os.ReadFile(filepath.Join(dir, heldPostFile)); err == nil {
+			var held heldPost
+			if err := json.Unmarshal(raw, &held); err != nil {
+				return nil, nil, err
+			}
+			for i := range stores {
+				if stores[i].Repo == held.Repo {
+					return &stores[i], &held.Post, nil
+				}
+			}
+		}
 		for _, store := range stores {
 			commit, err := a.postGit(store.Repo, nil, "rev-parse", "--verify", "--quiet", personPostRefs+store.Person+"/"+id.String())
 			if err != nil {

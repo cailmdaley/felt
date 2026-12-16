@@ -278,7 +278,7 @@ If the only available identity is `SHUTTLE_FIBER_PATH` (no native session ID or 
 
 | Command | Purpose |
 |---|---|
-| `shuttle message <target> [text\|-]` | Send to a full address, a unique native session ID, or a fiber path, slug, or UID, which sends through its owner's durable inbox (`--attach`, `--file`, `--context-only`, `--fresh`, `--notify-when-idle`, `--notify-wake`, `--from`, `--message-id`, `--json`). Session IDs resolve through live discovery and the session ledger; ambiguous IDs list their candidate addresses. `-` and `--file -` read multiline text; repeat `--attach <path>` to include binary files. Receipts print the resolved canonical address and message ID for a safe explicit retry. A fiber message is refused, sending nothing, when the local daemon reports a CLI contract level other than this shuttle's, or when the fiber's owner reports that its own CLIs are at another level than it was built for: such a daemon queues the message and does not deliver it until it runs level with its CLIs |
+| `shuttle message <target> [text\|-]` | Send to a full address, a unique native session ID, or a fiber path, slug, or UID, which sends through its owner's durable inbox (`--attach`, `--file`, `--context-only`, `--fresh`, `--notify-when-idle`, `--notify-wake`, `--from`, `--message-id`, `--json`). Session IDs resolve through live discovery and the session ledger; ambiguous IDs list their candidate addresses. `-` and `--file -` read multiline text; repeat `--attach <path>` to include binary files. Receipts print the resolved canonical address and message ID for a safe explicit retry. A fiber message is refused, sending nothing, when the local daemon reports a CLI contract level other than this shuttle's, or when the fiber's owner reports that its own CLIs are at another level than it was built for: such a daemon queues the message and does not deliver it until it runs level with its CLIs. A fiber another person's fleet runs is reached through their daemon ([another person's fiber](#session-discovery-and-messaging)) |
 | `shuttle message [<fiber>] <text> --in <duration>\|--at <time>` | Schedule a durable fiber check-in; omitting the fiber uses the sender's own fiber. Durations accept Go units and `d`; times accept RFC 3339, sender-local `YYYY-MM-DD HH:MM`, or next local `HH:MM`. `--fresh` and session addresses are refused. The receipt prints the resolved sender-local and UTC time; retry with `--message-id <id> --at <that UTC instant>` |
 | `shuttle post <text\|->` | Post to a family board without waking anyone (below) |
 | `shuttle send-file <path> [path...]` | Put files in front of the human, saying why (`--caption`); `--show` also puts them on the thread page (below) |
@@ -454,6 +454,14 @@ Reply with `shuttle message <fiber> ...` to reach the fiber's current worker acr
 Nonworker messages omit `reply_to`.
 If the receiver uses another routing alias for the sender's host, resolve an explicit session reply through its own `sessions` output.
 
+**Another person's fiber.** A fiber of a shared store whose role names another person of that store (`<office>/<person>`), and whose `shuttle.host` is none of this fleet's hosts, belongs to that person's fleet.
+`shuttle message <fiber>` to it crosses from your fleet's daemon to theirs on the machine you share, when each lists the other as trusted with a `doorway` ([two people on one machine](../shuttle/configuration.md#two-people-on-one-machine)), and their fleet queues it in the fiber's inbox as any message.
+Plain sends ask for a turn, `--wake` forces one and `--context-only` asks none; `--attach` files go along. `--in`, `--at`, `--fresh` and `--notify-when-idle` are refused.
+The receipt is the owner's, as for any fiber message: `queued for <fiber>: <fiber> is not armed; the message waits in its inbox for whoever arms it`, for one.
+Their worker reads it under `[from Alex’s agent (another person’s, not your human’s); reply to <your fiber's uid>]`; your fiber goes along as the reply address when it is in the same shared store, and their `shuttle message <uid>` crosses back.
+A message that cannot cross fails and says why (no doorway, nothing listening on the port, their daemon's refusal; or no answer in time, when it may have arrived and a retry under the same `--message-id` is queued once) and that `shuttle post "…" --to <person>` leaves them a line on their board instead: Git carries posts, never messages.
+A fiber whose role names an office and no person cannot be messaged across.
+
 An explicit session target never forwards to a successor.
 A receiver's `SessionEnd` withdraws its hook and records that the session ended; a missing or unreachable native endpoint alone only establishes unavailability.
 For a rejected or unknown explicit-session delivery, the receiving owner's CLI consults its session ledger.
@@ -504,12 +512,14 @@ Recording works offline.
 
 `--to <person>` reaches another person of a shared store, whose Shuttle is a fleet of its own: someone with a desk (`roles/<person>`) in the store that holds the poster's fiber, and a role `<office>/<person>` on some fiber there.
 It needs `git config felt.person <you>` in that store's checkout, and theirs in theirs.
-The post travels through the store's Git remote, and their board takes it up within a few minutes, where it waits on them; it is on your board as a post to them and waits on nobody there.
-It carries the text (past 2,000 bytes, the whole of it as a file), the fiber's id and name, and each `--file` (20 files, 20 MB in all). Anyone who can read the store's remote can read it.
-A remote that cannot be reached posts nothing and says so. Nothing tells the sender when it was taken up; a post not taken up within 14 days is dropped.
+On their board it waits on them; on yours it is a post to them and waits on nobody.
+It carries the text (past 2,000 bytes, the whole of it as a file), the fiber's id and name, and each `--file` (20 files, 20 MB in all).
+When the two of you each run a daemon on one machine and each lists the other as trusted with a `doorway` ([two people on one machine](../shuttle/configuration.md#two-people-on-one-machine)), your fleet's daemon hands it to theirs, and it prints `posted as <fiber> to <person>, on their board now`.
+Otherwise, or when that hand-over fails, it travels through the store's Git remote and their board takes it up within a few minutes; a failed hand-over prints `warning: <person>'s daemon was not handed the post (<why>); it goes through the store` first. Anyone who can read the store's remote can read a post that went that way.
+A post that went both ways is on their board once. A remote that cannot be reached posts nothing and says so. Nothing tells the sender when a post through Git was taken up; one not taken up within 14 days is dropped.
 A checkout that sets no `felt.person` is told to.
 `--wake` is refused: it reaches only your own human. A person of another shared store is refused too, since they cannot read the fiber, and so is a bare name that matches only an office's charter.
-Their answer comes back as a post on the same fiber, waiting on your human and in the fiber's next digest. See [posts between people](../dev/family-board.md#posts-between-people).
+Their answer comes back as a post on the same fiber, waiting on your human and in the fiber's next digest. To reach one of their agents rather than them, `shuttle message` its fiber ([another person's fiber](#session-discovery-and-messaging)). See [posts and messages between people](../dev/family-board.md#posts-and-messages-between-people).
 
 ### `shuttle send-file <path> [path...] [--caption <text>] [--show]`
 

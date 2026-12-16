@@ -200,7 +200,8 @@ defmodule Shuttle.Delivery do
   it as context, woken or replaced by a fresh session; a fiber with no worker
   is started for it when it may be (`start_for_inbox/1`). Without a turn the
   entry is context for whichever worker comes next. `:from` labels the sender
-  (default `"shuttle"`). A `thread-` id names the event it reports, so its first capture
+  (default `"shuttle"`). `:person` names the other person whose daemon handed
+  the entry over (`Shuttle.Crossing`); it clears no ask. A `thread-` id names the event it reports, so its first capture
   stands whatever a retry states. `:not_before` (UTC RFC 3339) is the
   earliest instant the entry may be delivered; an entry that asks for a turn
   then asks with `if_costly: fresh`, so a cold cache does not hold it.
@@ -273,7 +274,8 @@ defmodule Shuttle.Delivery do
         with {:ok, _} <- Shuttle.CLI.run(args, command_opts) do
           # Beside the delivery, outside its budget: the answer does not wait
           # on a lifecycle write.
-          if from != "shuttle" and not future?(opts[:not_before]) do
+          # Another person's agent answers nothing the worker asked its own human.
+          if from != "shuttle" and opts[:person] == nil and not future?(opts[:not_before]) do
             caller = self()
 
             Task.Supervisor.start_child(Shuttle.TaskSupervisor, fn ->

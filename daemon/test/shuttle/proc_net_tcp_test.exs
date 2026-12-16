@@ -162,4 +162,49 @@ defmodule Shuttle.ProcNetTcpTest do
       assert lookup(data, 54_408) == {:ok, 4242}
     end
   end
+
+  describe "listeners" do
+    # A row of either table: `local` and `remote` are {hex address, port}.
+    defp listing_row({local, local_port}, {remote, remote_port}, state, uid, inode \\ 30_001) do
+      hex = fn port -> port |> Integer.to_string(16) |> String.pad_leading(4, "0") end
+
+      "   0: #{local}:#{hex.(local_port)} #{remote}:#{hex.(remote_port)} #{state} " <>
+        "00000000:00000000 00:00000000 00000000 #{uid}        0 #{inode} 1 0000000000000000 100 0 0 10 0\n"
+    end
+
+    test "names the uids listening on the port, on v4 and v6, and nothing else" do
+      proc_root = Path.join(System.tmp_dir!(), "proc-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(Path.join(proc_root, "net"))
+      on_exit(fn -> File.rm_rf!(proc_root) end)
+
+      loopback = native_loopback_hex()
+      any4 = "00000000"
+      any6 = String.duplicate("0", 32)
+
+      File.write!(
+        Path.join([proc_root, "net", "tcp"]),
+        table([
+          listing_row({loopback, 4020}, {any4, 0}, "0A", 1001),
+          # A connection the listener accepted, and a client dialing it.
+          listing_row({loopback, 4020}, {loopback, 54_500}, "01", 1002),
+          listing_row({loopback, 54_500}, {loopback, 4020}, "01", 1003),
+          listing_row({loopback, 4021}, {any4, 0}, "0A", 1004),
+          # A closed listener holds no socket.
+          listing_row({any4, 4020}, {any4, 0}, "0A", 1005, 0)
+        ])
+      )
+
+      File.write!(
+        Path.join([proc_root, "net", "tcp6"]),
+        table([
+          listing_row({any6, 4020}, {any6, 0}, "0A", 1006),
+          listing_row({any6, 4020}, {any6, 0}, "0A", 1001)
+        ])
+      )
+
+      assert Enum.sort(ProcNetTcp.listeners(4020, proc_root)) == [1001, 1006]
+      assert ProcNetTcp.listeners(4022, proc_root) == []
+      assert ProcNetTcp.listeners(4020, Path.join(proc_root, "missing")) == []
+    end
+  end
 end

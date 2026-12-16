@@ -115,6 +115,12 @@ func twoPeople(t *testing.T) (sam, kim *collaborator, uid string) {
 			t.Fatal(err)
 		}
 		f.ID, f.Role = id, role
+		// Each person's fleet runs their own work.
+		if person, ok := strings.CutPrefix(role, "analyst/"); ok {
+			if err := f.SetExtraField("shuttle", map[string]any{"kind": "oneshot", "host": person + "-host"}); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if err := st.Write(f); err != nil {
 			t.Fatal(err)
 		}
@@ -336,8 +342,8 @@ func TestPullTakesOnlyWordsAndFilesFromAForgedPost(t *testing.T) {
 	}
 }
 
-// A post this host cannot save waits for the next pull and holds back no other.
-func TestPullGoesPastAPostItCannotSave(t *testing.T) {
+// A post this host cannot save waits for the next pull.
+func TestPullTakesUpLaterAPostItCannotSave(t *testing.T) {
 	sam, kim, _ := twoPeople(t)
 	figure := filepath.Join(t.TempDir(), "figure.png")
 	if err := os.WriteFile(figure, []byte("pixels"), 0o600); err != nil {
@@ -354,14 +360,15 @@ func TestPullGoesPastAPostItCannotSave(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, _, err := kim.run(t, now, "", "board", "pull")
-	if got := kim.records(t); err != nil || !strings.Contains(out, `"error"`) || len(got) != 1 || got[0].Text != "second" {
+	if got := kim.records(t); err != nil || strings.Count(out, "not a directory") != 2 || len(got) != 0 {
 		t.Fatalf("%v %s %+v", err, out, got)
 	}
 	if err := os.Remove(blocked); err != nil {
 		t.Fatal(err)
 	}
 	kim.pull(t, now)
-	if got := kim.records(t); len(got) != 2 || got[1].Text != "first" || len(got[1].Files) != 1 {
+	kim.pull(t, now)
+	if got := kim.records(t); len(got) != 2 || got[0].Text != "first" || len(got[0].Files) != 1 || got[1].Text != "second" {
 		t.Fatalf("%+v", got)
 	}
 }

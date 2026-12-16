@@ -15,6 +15,14 @@ defmodule ShuttleWeb.DeliverController do
   as human input. A request carrying `origin` is forwarded to that owner's
   identical route.
 
+  `person` marks text another person's daemon handed over
+  (`Shuttle.Crossing`), on every hop to the fiber's owner: it is queued in
+  the fiber's inbox as an agent's message under the `from` the doorway gave
+  it, whatever else the request says, and answers no question the fiber's
+  worker asked its own human. The owner takes it only for a fiber named by
+  uid in a store this host shares with that person (`shuttle board admits`),
+  and answers 422 `refused` otherwise.
+
   `notify_when_idle` with no `text` (absent or null; whitespace text is
   refused as any blank text is) subscribes `from` (or `notify_address`) to one
   idle notice from the fiber's live worker and answers that subscription's
@@ -74,7 +82,8 @@ defmodule ShuttleWeb.DeliverController do
           "turn",
           "thread_signal",
           "retained_at",
-          "not_before"
+          "not_before",
+          "person"
         ])
       )
 
@@ -113,6 +122,28 @@ defmodule ShuttleWeb.DeliverController do
   end
 
   defp local(fiber_id, nil, from, context), do: subscribe_idle(fiber_id, from, context)
+
+  # The host that owns the fiber asks for itself whether the person may
+  # address it: the doorway that routed this here may hold other stores.
+  defp local(fiber_id, text, from, %{"person" => person} = context)
+       when is_binary(person) and person != "" and is_binary(text) do
+    case Shuttle.CLI.run(["board", "admits", "--from", person, "--", fiber_id]) do
+      {:ok, _} ->
+        context_reply(fiber_id, text, context["message_id"],
+          attachments: context["attachments"],
+          turn: if(context["turn"] in ["ask", "force"], do: context["turn"]),
+          from: from,
+          reply_to: context["reply_to"],
+          person: person
+        )
+
+      {:command_error, _status, output} ->
+        {422, %{delivered: false, error: "refused", message: String.trim(output)}}
+
+      error ->
+        {500, %{delivered: false, error: inspect(error)}}
+    end
+  end
 
   defp local(fiber_id, text, _from, %{"live_input" => true} = context) do
     {:human, Delivery.human(fiber_id, text, message_id: context["message_id"], source: "voice")}

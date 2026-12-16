@@ -22,7 +22,7 @@ defmodule Shuttle.Contract do
   require Logger
 
   # Matches internal/shuttlecli/contract.go's ShuttleContractLevel.
-  @expected_level 59
+  @expected_level 60
 
   # The daemon-shelled surface each recent level introduced. A skew reason
   # names every surface above the CLI's level, so an operator sees which verb
@@ -88,7 +88,9 @@ defmodule Shuttle.Contract do
     56 => "set-host (rehome a constitution to another host)",
     57 => "scan-substores (concurrent symlinked-substore discovery)",
     58 => "close --wake (a closing post asking to reach the human now)",
-    59 => "close --temper/--discard (board verdicts); set-model removed (its wire runs set-agent)"
+    59 =>
+      "close --temper/--discard (board verdicts); set-model removed (its wire runs set-agent)",
+    60 => "board receive, board admits (a post or message another person's daemon handed over)"
   }
 
   @doc "The daemon's expected `shuttle contract` level."

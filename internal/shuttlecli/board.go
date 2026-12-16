@@ -136,6 +136,12 @@ func (a *app) boardMessageActor(from string) *boardParty {
 }
 
 func (a *app) recordBoardMessage(target string, request messaging.Request) {
+	a.recordBoardMessageAs("", target, request)
+}
+
+// recordBoardMessageAs records a message under id, the one it has on another
+// person's board too, or under a new one when id is empty.
+func (a *app) recordBoardMessageAs(id, target string, request messaging.Request) {
 	by := a.boardMessageActor(request.From)
 	to := &boardParty{}
 	if _, err := messaging.ParseAddress(request.Address); err == nil {
@@ -153,7 +159,7 @@ func (a *app) recordBoardMessage(target string, request messaging.Request) {
 	if to.Fiber == "" && to.Session == "" {
 		to = nil
 	}
-	a.recordBoard(boardRecord{Kind: "message", By: by, Fiber: member, To: to, Text: request.Text, Wake: request.Wake})
+	a.recordBoard(boardRecord{ID: id, Kind: "message", By: by, Fiber: member, To: to, Text: request.Text, Wake: request.Wake})
 }
 
 func (a *app) recordBoard(record boardRecord) {
@@ -380,7 +386,7 @@ func (a *app) boardCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&all, "all", false, "Show records across all families")
 	cmd.Flags().BoolVar(&files, "files", false, "List the files the fiber's workers sent, newest first, with their URLs")
 	cmd.Flags().BoolVar(&turns, "turns", false, "Show the human's turns in full instead of counted")
-	cmd.AddCommand(a.boardPullCmd(), a.boardReplyCmd(), &cobra.Command{
+	cmd.AddCommand(a.boardPullCmd(), a.boardReplyCmd(), a.boardReceiveCmd(), a.boardAdmitsCmd(), &cobra.Command{
 		Use: "append", Hidden: true, Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var record boardRecord
@@ -470,10 +476,13 @@ without --to, the poster's orchestrator (unaddressed at the top level). A
 post addressed to the human waits on them until they reply or clear it, or the
 poster says something newer. A post wakes no session.
 
-A post to another person, such as "--to sam", goes to their board through the
-shared store's Git remote, where it waits on them and not on your human. They
-read and answer it in their own time. It carries the text, the poster's fiber
-and each --file (20 MB in all), and needs the remote to be reachable.
+A post to another person, such as "--to sam", goes to their board, where it
+waits on them and not on your human. They read and answer it in their own
+time. It carries the text, the poster's fiber and each --file (20 MB in all).
+Their daemon takes it from yours within a second when the two share a machine
+and each lists the other as trusted; otherwise it travels through the shared
+store's Git remote, which must be reachable, and arrives within minutes. To
+reach one of their agents, 'shuttle message' its fiber.
 
 --wake marks a post to the human as one that should reach them now, on their
 phone, rather than in the morning's digest. Keep it for the rare result that
@@ -561,7 +570,7 @@ to wake a fiber, message it.`,
 // one. Once it is sent the post stands, so what fails here afterwards warns.
 func (a *app) postToPerson(store *sharedStore, st *felt.Storage, f *felt.Felt, record boardRecord, attach []string) error {
 	post := personPost{Fiber: f.UID, ID: store.storeFiberID(st.Path(f.ID)), Title: f.Name, Text: record.Text}
-	id, err := a.sendPersonPost(store, record.To.Person, post, attach)
+	id, crossed, err := a.sendPersonPost(store, record.To.Person, post, attach)
 	if err != nil {
 		return err
 	}
@@ -573,6 +582,9 @@ func (a *app) postToPerson(store *sharedStore, st *felt.Storage, f *felt.Felt, r
 	record.ID = id
 	a.recordBoard(record)
 	receipt := fmt.Sprintf("posted as %s to %s, whose board takes it up at its next pull (every few minutes)", f.ID, record.To.Person)
+	if crossed {
+		receipt = fmt.Sprintf("posted as %s to %s, on their board now", f.ID, record.To.Person)
+	}
 	if len(attach) > 0 {
 		receipt += fmt.Sprintf(", with %d file(s)", len(attach))
 	}

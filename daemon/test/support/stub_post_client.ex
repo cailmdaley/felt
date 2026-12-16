@@ -66,9 +66,15 @@ defmodule Shuttle.Test.StubPostClient do
     end
   end
 
-  def post(url, body, _content_type, _timeout_ms) do
+  def post(url, body, content_type, timeout_ms),
+    do: record(%{url: url, body: body}, content_type, timeout_ms)
+
+  @doc "The single-shot POST, which follows no redirect; its request says `once: true`."
+  def post_once(url, body, content_type, timeout_ms),
+    do: record(%{url: url, body: body, once: true}, content_type, timeout_ms)
+
+  defp record(request, _content_type, _timeout_ms) do
     Agent.update(server(), fn state ->
-      request = %{url: url, body: body}
       %{state | last: request, posts: [request | state.posts]}
     end)
 

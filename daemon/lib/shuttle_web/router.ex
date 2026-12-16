@@ -72,6 +72,11 @@ defmodule ShuttleWeb.Router do
     get("/peers", MessagingController, :peers)
     post("/messages", MessagingController, :create)
     post("/messages/files", MessagingController, :create_files)
+    # A post or message to another person: out through this fleet's doorway
+    # to their daemon, and in from it. `arrive` is a trusted person's route
+    # (`ShuttleWeb.TrustPlug`).
+    post("/crossing", CrossingController, :create)
+    post("/crossing/arrive", CrossingController, :arrive)
     get("/state", StateController, :show)
     get("/state/composite", StateController, :composite)
     get("/fibers", FiberDocumentsController, :index)

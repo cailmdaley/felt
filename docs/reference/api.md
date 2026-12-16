@@ -8,7 +8,7 @@ routes it can rely on and which it can ignore.
 |---|---|---|---|
 | [Core](#core) | Reading the fleet and its fibers, and acting on them: what any UI builds on | Stable, described by an OpenAPI contract | 15 |
 | [Board](#board) | What the board UI alone needs | Internal: moves with the board bundle | 31 |
-| [Fleet](#fleet) | Legs the `shuttle` CLI and other daemons call, and operator diagnostics | Internal: moves with the CLI (`contract_level`) | 24 |
+| [Fleet](#fleet) | Legs the `shuttle` CLI and other daemons call, and operator diagnostics | Internal: moves with the CLI (`contract_level`) | 26 |
 | [Extensions](#extensions) | `voice`, `speak`, `rex` and `remote-control`, each needing software beyond a plain daemon | Internal; optional | 13 |
 
 Paths in the tables omit the `/api/v1` prefix.
@@ -36,11 +36,11 @@ The routing column names one of the patterns in [How a route is routed](#how-a-r
 | Route | Routing | Purpose |
 |---|---|---|
 | `GET /version` | local; `origin` forwards to that owner | Daemon build stamp and liveness probe — see [Version and boot](#version-and-boot) |
-| `GET /whoami` | local | Who the daemon takes the caller to be: the owner or a trusted person — see [Callers](#callers). The one route open to trusted people. Available while booting |
+| `GET /whoami` | local | Who the daemon takes the caller to be: the owner or a trusted person — see [Callers](#callers). Open to trusted people. Available while booting |
 | `GET /contract` | local | The OpenAPI document for the stable routes, as built into this daemon. Available while booting |
 | `GET /fleet` | host-addressed | A host's fleet as rows: the normalized fleet file and its discovered tailnet peers (each row's `source` says which), joined to live reachability and each remote's build |
 | `GET /peers` | fleet fan-in | Discover addressable live sessions; `?local=true` serves only this daemon's owner-local sessions |
-| `GET /fibers/composite` | fan-in | The cross-host board feed, with reconciled per-host liveness. `?archived=false` leaves out tempered and discarded fibers (the board's polled live read); `?archived=only` serves them alone (its archive, read on demand). Both drop `shuttle.resolved.agent`. With `?archived=false`, a fiber another person of a shared store [posted from](../dev/family-board.md#posts-between-people) that has no other row in this read has one with `from: <person>`: its `fiber.id` is the uid, its `outcome` their newest post, and nothing but `/dispatch` or `/deliver` with the human's line applies to it |
+| `GET /fibers/composite` | fan-in | The cross-host board feed, with reconciled per-host liveness. `?archived=false` leaves out tempered and discarded fibers (the board's polled live read); `?archived=only` serves them alone (its archive, read on demand). Both drop `shuttle.resolved.agent`. With `?archived=false`, a fiber another person of a shared store [posted from](../dev/family-board.md#posts-and-messages-between-people) that has no other row in this read has one with `from: <person>`: its `fiber.id` is the uid, its `outcome` their newest post, and nothing but `/dispatch` or `/deliver` with the human's line applies to it |
 | `GET /fibers/*id` | owner-routed | One fiber by canonical id, body fetched from its owner |
 | `GET /sent-files` | owner-routed | One fiber's sent-files trail from `events.jsonl`, capped at 50 |
 | `GET /file` | owner-routed | Raw bytes by absolute path, with `ETag` / `Last-Modified` conditional GET; HTML, XHTML and SVG carry a CSP sandbox without `allow-same-origin` |
@@ -111,7 +111,9 @@ bound class and listener.
 With a [people file](../shuttle/configuration.md#who-may-call-the-daemon) on
 the host, every request is resolved to the owner, a trusted person or nobody
 before static assets are served or a body is parsed. Every route is the
-owner's alone except `GET /whoami`, which a trusted person may also call:
+owner's alone except two a trusted person may also call:
+`POST /crossing/arrive`, where their daemon hands over a post or a message
+([below](#crossing)), and `GET /whoami`:
 
 ```json
 {"as":"trusted","person":"sam","login":null,"uid":1001,"via":"local","identity":"on","host":"hub"}
@@ -301,6 +303,7 @@ in its queue and answers **202** `{dispatched: false, queued: true, reason:
 the caller does not send it again.
 
 `POST /deliver` accepts `{fiber_id, text, from?, message_id?, not_before?}` (plus `origin` to forward).
+`person`, set by a doorway for a message another person's daemon handed over ([Crossing](#crossing)) and carried on every hop to the owner, makes the request an agent's inbox entry under its `from`, whatever else it says: only `text`, `message_id`, `reply_to`, `attachments` and a `turn` of `ask` or `force` are kept, and it clears no question the worker asked its own human ([inbox internals](../dev/inbox.md#messages-from-another-persons-agent)).
 A future `not_before` (UTC RFC 3339) answers 202 with `status: scheduled`, `queued: true`, `delivered: false` and `not_before`, without clearing an ask or starting consumption or a launch.
 Agent text goes through the fiber inbox with `turn: ask`.
 `notify_when_idle: true` with no `text` (absent or null; blank text is refused with 400) subscribes `from` (or `notify_address`) to one idle notice from the fiber's live worker, as a session message with no text does (below), and answers that message receipt: 200 with status `subscribed`, or `rejected` with a `detail` when it cannot be made: 200 when the worker cannot take it (a Claude session with no native inbox), 400 for an invalid request, 409 when its `message_id` already names a different message; or 502 or 504 `unknown` when its outcome is not known, to be retried under the same id. It requires a `message_id` (400 without one). A daemon that does not own the fiber, a fiber with no live worker, and a live worker whose delivery address is not yet confirmed answer 409 with an `error` saying which.
@@ -315,7 +318,7 @@ With `from: human`, the owner records and deduplicates the line before typed ter
 A repeated id submits nothing and answers `duplicate: true` with the first submission's `disposition`: `delivered` (and `delivered: true`), or `unknown` when it may not have arrived (`delivered: null`).
 `POST /dispatch` with `user_message` (including attached image references) uses the same human entry, including `existing_only` review requests.
 The board supplies ids; a caller without one gets an owner-minted id.
-The human's line on a fiber another person [posted from](../dev/family-board.md#posts-between-people) is posted back to them and launches nothing: `/dispatch` answers `{dispatched: false, posted: true, to: <person>, fiber_id}` and `/deliver` `{delivery: "post", delivered: true, to: <person>, fiber_id}`. `/dispatch` answers 502 with the reason when the post did not leave, and 400 when it came with `images`.
+The human's line on a fiber another person [posted from](../dev/family-board.md#posts-and-messages-between-people) is posted back to them and launches nothing: `/dispatch` answers `{dispatched: false, posted: true, to: <person>, fiber_id}` and `/deliver` `{delivery: "post", delivered: true, to: <person>, fiber_id}`. `/dispatch` answers 502 with the reason when the post did not leave, and 400 when it came with `images`.
 The record writes the line's family-board row; for typed input, the worker's prompt hook clears the ask and replaces that row under the same identity.
 Ambiguous typed input is settled unknown and never re-sent automatically.
 Human launches have forced-start authority; agent inbox launches, including fresh replacements, obey the armed-document and quarantine gates.
@@ -666,6 +669,8 @@ here" rather than as a missing file.
 | `POST /sessions/prepare-terminal` | host-addressed | Prepare the terminal viewer of an owned Codex thread by fiber UID or recorded tmux name, without starting a turn |
 | `POST /thread-signals/current` | owner-routed | Check a queued thread lifecycle notice against its owner — see [below](#post-apiv1thread-signalscurrent) |
 | `POST /messages/files` | host-addressed | Deliver a message with receiver-local attachment copies to an exact session address |
+| `POST /crossing` | local, or forwarded to the fleet's doorway | Hand a post or message to another person's daemon — see [Crossing](#crossing) |
+| `POST /crossing/arrive` | local | Take a post or message a trusted person's daemon hands over; the one route besides `/whoami` open to trusted people — see [Crossing](#crossing) |
 | `GET /state` | local | Full local state: running workers, blocked and `pending_launch` rows, standing constitutions, boot quarantine, contract check and `poll_health` |
 | `GET /terminals` | host-addressed | Live terminals Shuttle launched on the `origin` host, fiberless ones included: `{host, terminals}`, sorted; 503 when the terminal backend cannot list them. `shuttle status --workers --host` reads it |
 | `GET /fibers` | local | Every fiber this daemon's stores expose |
@@ -705,6 +710,11 @@ plus the latest generation, incarnation and age, for measuring publication rate
 and cost between reads. The timing counters measure elapsed wall time, not CPU
 time.
 
+The snapshot's `doorways` lists, sorted, the people this daemon's people file
+gives a `doorway`: the people it hands posts and messages to
+([Crossing](#crossing)). The fleet's other hosts read it from their cached
+copy of this route to find where to send theirs.
+
 `GET /fibers?fields=index` returns the local wikilink and parent-picker index: only `id`, optional `slug`, `name`, and `store` (the name felt gives the store that holds it, if any) inside each `fiber` row.
 The first request shares one live listing with concurrent callers.
 Warm requests return a pre-encoded in-memory response; after 30 seconds, the next request starts one background refresh and returns the cached response immediately.
@@ -741,6 +751,58 @@ define a transcript reader or search language.
 Ordinary human prompt records retain their prompt boundary even when their text copies a recorded envelope.
 
 `GET /api/v1/debug/profile?seconds=N` is host-scoped and peer-gated; it blocks for 1–300 seconds (default 30), returns OS CPU, VM microstates, process reductions and layered file/port-call attribution, and rejects concurrent profiles with 409. Add `&mode=cpu` for a bounded 1–10 second window (default 10) with selected function counters and route, peer, status, and duration HTTP counts. Function rows include uninstrumented callees and exclude separately instrumented callees; they do not cover total VM CPU. Its `forwarded_for_untrusted` value is an untrusted proxy assertion. Profiler work contributes to the measurement window, so exclude that window from steady-rate comparisons.
+
+#### Crossing
+
+A post or a message from an agent of this fleet to another person, handed
+from one person's daemon to the other's on a machine they share
+([posts and messages between people](../dev/family-board.md#posts-and-messages-between-people)).
+The envelope is the `post.json` a post through Git carries, with its id, files
+and, for a message, its addressee beside it:
+
+```json
+{"id": "01KCX4M7Q8T2V5W9Y3Z6A1B4C7",
+ "post": {"from": "alex", "fiber": "01KCX0A1B2C3D4E5F6G7H8J9K0", "id": "work/plan",
+          "title": "Plan", "text": "The fit converged."},
+ "files": [{"name": "fig.txt", "data": "<base64>", "sha256": "<hex>"}],
+ "to": "01KCX1Z9Y8X7W6V5T4S3R2Q1P0", "turn": "ask", "message_id": "m-1"}
+```
+
+`id` is a ULID within the last 14 days and no more than a day ahead. `to`, a
+fiber's uid, makes the envelope a message to that fiber's worker, with `turn`
+(`ask` or `force`, absent for context alone) and the sender's `message_id`;
+without `to` it is a post for the person's board. Bodies may reach 32 MB.
+
+`POST /crossing` is the owner's: `{person, envelope, relayed?}`, from
+`shuttle post --to <person>` and `shuttle message <fiber>`. The daemon whose
+people file gives `person` a `doorway` checks that only that person's uids
+listen on its port and posts the envelope to the other daemon's
+`/crossing/arrive`. Any other host forwards the request once, with
+`relayed: true`, to the remote whose cached `/state` lists the person under
+`doorways`; a relayed request is handed over or refused, never passed on
+again. It answers as the other daemon did, or:
+
+| Status | `error` | Meaning |
+|---|---|---|
+| 400 | `person and envelope are required` | The request names no person or carries no envelope |
+| 404 | `no_doorway` | No host of this fleet has a doorway to that person |
+| 502 | `doorway_unreachable` | Nothing was handed over: nothing listens on the port, another account holds it, or the connection failed; `message` says which |
+| 504 | `crossing_unconfirmed` | The other daemon did not answer within 45 seconds; it may have taken the envelope |
+
+`POST /crossing/arrive` is a trusted person's, the one route besides
+`/whoami` they may use. The sender is the person the people file names for
+the calling account, never a name in the body: `post.from` is overwritten
+with it. The daemon pipes the envelope to `shuttle board receive --from
+<person>`. A post is recorded on this host's board and answers 200
+`{crossed: true, delivery: "board", id: "brd-<ulid>"}`, also when it was
+already taken up by Git. A message goes to the host that owns its fiber
+through [`/deliver`](#worker-delivery) with `person`, answers as `/deliver`
+does with `crossed: true` added, and is then recorded on this host's board
+under the envelope's id. It answers 422 `{error: "refused", message}` with a
+sentence saying why nothing was taken: blank text, an id outside the 14 days,
+a message to a fiber in no store shared with the sender, to an address that
+is not a uid, with another turn, with a malformed `message_id` or with text
+over 64 KiB, and any call from the owner.
 
 #### Ledger feeds
 

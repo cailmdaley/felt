@@ -35,6 +35,10 @@ defmodule ShuttleWeb.DeliverControllerTest do
       MockRunner.cmd("tmux", args, opts)
     end
 
+    # The owner's own check of who may address a fiber: nobody shares a store with eve.
+    def cmd("shuttle", ["board", "admits", "--from", "eve", "--", fiber], _opts),
+      do: {"fiber #{fiber} is in no store on this host that is shared with eve\n", 1}
+
     def cmd(command, args, opts), do: MockRunner.cmd(command, args, opts)
   end
 
@@ -1413,5 +1417,68 @@ defmodule ShuttleWeb.DeliverControllerTest do
                )
                |> json_response(400)
     end
+  end
+
+  # Another person's agent, handed over by a crossing (`Shuttle.Crossing`):
+  # always an agent's inbox entry, and never an answer to the question the
+  # fiber's worker put to its own human.
+  test "a delivery naming a person is queued as an agent's message and clears no ask" do
+    fiber = "tests/crossed-person"
+    MockRunner.set_fiber(fiber, make_fiber(fiber))
+
+    MockRunner.set_shuttle(
+      fiber,
+      oneshot_shuttle() <> "ask:\n  text: Which?\n  at: \"2026-11-15T10:00:00Z\"\n"
+    )
+
+    clears = fn ->
+      for {"shuttle", args} <- MockRunner.commands(), "--clear" in args, do: args
+    end
+
+    before = launches()
+
+    for {id, extra} <- [
+          {"crossed-voice", %{"from" => "Sam's agent", "live_input" => true}},
+          {"crossed-human", %{"from" => "human"}},
+          {"crossed-fresh", %{"from" => "Sam's agent", "resume_mode" => "fresh"}}
+        ] do
+      body =
+        fiber
+        |> queue_for_fiber(id, Map.merge(%{"person" => "sam", "context_only" => true}, extra))
+        |> json_response(202)
+
+      assert %{"delivery" => "context", "queued" => true} = body, id
+      assert [args] = for(args <- mailbox_puts(), id in args, do: args), id
+      assert ["--from", extra["from"]] -- args == [], id
+    end
+
+    assert launches() == before
+
+    # The owner asks for itself whether the person may address the fiber.
+    assert ["board", "admits", "--from", "sam", "--", fiber] in for(
+             {"shuttle", args} <- MockRunner.commands(),
+             do: args
+           )
+
+    Env.put_app_env(:felt_runner, MessageRunner)
+
+    assert %{"error" => "refused", "message" => message} =
+             fiber
+             |> queue_for_fiber("crossed-stranger", %{"person" => "eve"})
+             |> json_response(422)
+
+    assert message =~ "shared with eve"
+    assert for(args <- mailbox_puts(), "crossed-stranger" in args, do: args) == []
+
+    # The same request without `person` answers the ask.
+    sender = "shuttle://elsewhere/claude/sender"
+    fiber |> queue_for_fiber("plain-sender") |> json_response(202)
+
+    assert Shuttle.Test.PollerCase.wait_until(fn ->
+             Enum.any?(clears.(), &(["--answered-by", sender] -- &1 == []))
+           end)
+
+    assert [clear] = clears.()
+    assert ["--answered-by", sender] -- clear == []
   end
 end

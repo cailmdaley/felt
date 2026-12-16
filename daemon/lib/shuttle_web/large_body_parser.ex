@@ -10,6 +10,8 @@ defmodule ShuttleWeb.LargeBodyParser do
     * `/api/v1/messages/files` — message envelopes with attachments (32 MB).
     * `/api/v1/deliver` — a fiber message with attachments (32 MB).
     * `/api/v1/dispatch` — a start or resume with pasted images (32 MB).
+    * `/api/v1/crossing`, `/api/v1/crossing/arrive` — a post or message to
+      another person with its files (32 MB).
 
   It also waits up to `read_timeout/0` for each socket read instead of the
   default 15 s, so a body arriving over a slow uplink is not cut off with a
@@ -22,7 +24,9 @@ defmodule ShuttleWeb.LargeBodyParser do
   @limits %{
     "/api/v1/messages/files" => 32 * 1024 * 1024,
     "/api/v1/deliver" => 32 * 1024 * 1024,
-    "/api/v1/dispatch" => 32 * 1024 * 1024
+    "/api/v1/dispatch" => 32 * 1024 * 1024,
+    "/api/v1/crossing" => 32 * 1024 * 1024,
+    "/api/v1/crossing/arrive" => 32 * 1024 * 1024
   }
 
   @parsers Map.new(@limits, fn {path, length} ->

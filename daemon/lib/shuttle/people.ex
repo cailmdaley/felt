@@ -8,7 +8,8 @@ defmodule Shuttle.People do
 
       {"owner": ["alex@example.com"],
        "trusted": [
-         {"name": "sam", "logins": ["sam@example.org"], "uids": [1001]}
+         {"name": "sam", "logins": ["sam@example.org"], "uids": [1001],
+          "doorway": "http://127.0.0.1:4020"}
        ]}
 
   `owner` lists the owner's own Tailscale logins. A trusted person is named by
@@ -18,6 +19,12 @@ defmodule Shuttle.People do
   co-tenant who calls over loopback (`ShuttleWeb.CallerPlug`); it stands for
   every connection that account opens, whatever it relays, and root, which a
   system `tailscaled` runs as, cannot be named.
+
+  `name` is the person's name in the stores the two share (their
+  `felt.person`). `doorway` is where that person's own daemon listens on this
+  host, a loopback port, and makes this daemon the one that hands them posts
+  and messages (`Shuttle.Crossing`). It needs a uid: the port is theirs only
+  while one of their accounts holds it.
 
   The owner reaches every route the daemon serves, a trusted person the routes
   `ShuttleWeb.TrustPlug` opens to them, and anyone else nothing.
@@ -34,12 +41,17 @@ defmodule Shuttle.People do
   turning checking off takes removing the file and restarting the daemon.
   """
 
-  @type person :: %{as: :owner | :trusted, name: String.t() | nil}
+  @type person :: %{
+          as: :owner | :trusted,
+          name: String.t() | nil,
+          uids: [pos_integer()],
+          doorway: String.t() | nil
+        }
   @type people :: %{optional(String.t() | pos_integer()) => person()}
 
   @config_env "SHUTTLE_PEOPLE_FILE"
   @default_config_path "~/.config/shuttle/people.json"
-  @shape ~s({"owner": [logins], "trusted": [{"name", "logins", "uids"}, ...]})
+  @shape ~s({"owner": [logins], "trusted": [{"name", "logins", "uids", "doorway"}, ...]})
 
   @doc "Path people.json is read from: `$SHUTTLE_PEOPLE_FILE`, else `~/.config/shuttle/people.json`."
   @spec config_path() :: String.t()
@@ -73,6 +85,23 @@ defmodule Shuttle.People do
     end
   end
 
+  @doc """
+  The trusted people this daemon can hand a post or message to, by name:
+  `%{url: doorway, uids: accounts}`.
+  """
+  @spec doorways() :: %{String.t() => %{url: String.t(), uids: [pos_integer()]}}
+  def doorways do
+    case read() do
+      {:on, people} ->
+        for %{doorway: url, name: name, uids: uids} when is_binary(url) <- Map.values(people),
+            into: %{},
+            do: {name, %{url: url, uids: uids}}
+
+      _ ->
+        %{}
+    end
+  end
+
   defp read(path) do
     # An absent file is settled by a stat: most hosts have none, and the file
     # routes keep whole-file reads off their request path.
@@ -96,7 +125,10 @@ defmodule Shuttle.People do
          trusted when is_list(trusted) <- Map.get(document, "trusted", []),
          true <- logins?(owner) do
       Enum.reduce_while(
-        [{%{as: :owner, name: nil}, owner, []} | Enum.map(trusted, &trusted/1)],
+        [
+          {%{as: :owner, name: nil, uids: [], doorway: nil}, owner, []}
+          | Enum.map(trusted, &trusted/1)
+        ],
         {:ok, %{}},
         fn
           {person, logins, uids}, {:ok, people} ->
@@ -105,7 +137,8 @@ defmodule Shuttle.People do
           :invalid, _people ->
             {:halt,
              {:invalid,
-              "each trusted person needs a name and a list of logins, of uids above 0, or both"}}
+              "each trusted person needs a name and a list of logins, of uids above 0, or both; " <>
+                "a doorway is http://127.0.0.1:<port> and needs a uid"}}
         end
       )
     else
@@ -117,13 +150,20 @@ defmodule Shuttle.People do
     with %{"name" => name} when is_binary(name) and name != "" <- entry,
          logins when is_list(logins) <- Map.get(entry, "logins", []),
          uids when is_list(uids) <- Map.get(entry, "uids", []),
+         doorway = Map.get(entry, "doorway"),
          true <- logins?(logins),
-         true <- Enum.all?(uids, &(is_integer(&1) and &1 > 0)) do
-      {%{as: :trusted, name: name}, logins, uids}
+         true <- Enum.all?(uids, &(is_integer(&1) and &1 > 0)),
+         true <- doorway == nil or (doorway?(doorway) and uids != []) do
+      {%{as: :trusted, name: name, uids: uids, doorway: doorway}, logins, uids}
     else
       _ -> :invalid
     end
   end
+
+  defp doorway?(url),
+    do:
+      is_binary(url) and url =~ ~r|\Ahttp://127\.0\.0\.1:[1-9]\d{0,4}\z| and
+        URI.parse(url).port <= 65_535
 
   defp logins?(logins), do: Enum.all?(logins, &(is_binary(&1) and &1 != ""))
 
