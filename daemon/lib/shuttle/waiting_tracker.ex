@@ -116,16 +116,20 @@ defmodule Shuttle.WaitingTracker do
   def prune(sessions, now) do
     cutoff = now - @max_age_ms
 
-    Enum.reduce(sessions, sessions, fn {id, session}, acc ->
-      cond do
-        session.at < cutoff ->
+    :maps.fold(
+      fn id, session, acc ->
+        if session.at < cutoff do
           Map.delete(acc, id)
-
-        true ->
-          trimmed = trim_events(session, cutoff)
-          if trimmed == session, do: acc, else: Map.put(acc, id, trimmed)
-      end
-    end)
+        else
+          case trim_events(session, cutoff) do
+            :unchanged -> acc
+            {:changed, trimmed} -> Map.put(acc, id, trimmed)
+          end
+        end
+      end,
+      sessions,
+      sessions
+    )
   end
 
   @doc "Replays unseen suffix events onto known facts without rewinding retained prefixes."
@@ -384,8 +388,8 @@ defmodule Shuttle.WaitingTracker do
     end
   end
 
-  defp trim_events(%{oldest_event_at: at} = session, cutoff)
-       when is_integer(at) and at >= cutoff, do: session
+  defp trim_events(%{oldest_event_at: at}, cutoff)
+       when is_integer(at) and at >= cutoff, do: :unchanged
 
   defp trim_events(session, cutoff) do
     children = Map.reject(session.child_events, fn {_id, at} -> at < cutoff end)
@@ -395,7 +399,7 @@ defmodule Shuttle.WaitingTracker do
     oldest =
       Enum.reduce(events, oldest, fn {_key, {_seq, at}}, oldest -> min_timestamp(oldest, at) end)
 
-    %{session | child_events: children, events: events, oldest_event_at: oldest}
+    {:changed, %{session | child_events: children, events: events, oldest_event_at: oldest}}
   end
 
   defp min_timestamp(nil, at), do: at

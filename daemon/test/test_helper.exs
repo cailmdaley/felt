@@ -7,9 +7,14 @@ File.rm_rf!(test_tmp)
 File.mkdir_p!(test_tmp)
 System.put_env("TMPDIR", test_tmp)
 # Real integration probes have a private server world, including callers that
-# use tmux's default socket. An inherited TMUX points at the operator's server.
+# use tmux's default socket. Inherited TMUX or Rex variables point at the
+# operator's server.
 System.put_env("TMUX_TMPDIR", test_tmp)
-System.delete_env("TMUX")
+for key <- ~w(TMUX TMUX_PANE REX_SESSION REX_BLOCK REX_SERVER SHUTTLE_REX_SERVER),
+    do: System.delete_env(key)
+# CLI writes in tests land in per-test temp dirs that need not survive power
+# loss; skip fsync just as the Go test suites do (internal/atomicfile).
+System.put_env("FELT_TEST_FSYNC", "0")
 System.at_exit(fn _ -> File.rm_rf(test_tmp) end)
 
 # A suite run from inside an agent session is not that session: CLI calls that

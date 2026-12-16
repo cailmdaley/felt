@@ -118,7 +118,8 @@ defmodule Shuttle.WorkerProcess do
     with {pid, ""} <- Integer.parse(entry),
          {:ok, %{uid: ^uid}} <- Shuttle.FS.stat(dir),
          {:ok, stat} <- Shuttle.FS.read(Path.join(dir, "stat")),
-         [state, ppid | _] <- stat |> String.split(") ") |> List.last() |> String.split(" "),
+         [state, ppid | _] when state not in ["Z", "X", "x"] <-
+           stat |> String.split(") ") |> List.last() |> String.split(" "),
          {ppid, ""} <- Integer.parse(ppid) do
       [%{pid: pid, ppid: ppid, args: proc_args(dir, state)}]
     else

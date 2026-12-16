@@ -15,18 +15,29 @@ func processAlive(pid int, start string) bool {
 	if pid <= 0 {
 		return false
 	}
-	actual, ok := linuxProcessStartTime(pid)
-	if start != "" {
-		return ok && actual == start
-	}
+	actual, dead, ok := linuxProcessStat(pid)
 	if ok {
+		if dead {
+			return false
+		}
+		if start != "" {
+			return actual == start
+		}
 		return true
+	}
+	if start != "" {
+		return false
 	}
 	err := syscall.Kill(pid, 0)
 	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
-func processSignalZero(pid int) error { return syscall.Kill(pid, 0) }
+func processSignalZero(pid int) error {
+	if _, dead, ok := linuxProcessStat(pid); ok && dead {
+		return syscall.ESRCH
+	}
+	return syscall.Kill(pid, 0)
+}
 
 func processTTYDev(pid int) (int32, bool) {
 	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
@@ -65,7 +76,10 @@ func processTTYPath(pid int, euid int, dev int32) string {
 }
 
 func processStartToken(pid int) string {
-	start, _ := linuxProcessStartTime(pid)
+	start, dead, ok := linuxProcessStat(pid)
+	if !ok || dead {
+		return ""
+	}
 	return start
 }
 
@@ -99,22 +113,34 @@ func processParent(pid int) (int, string, bool) {
 	return ppid, s[openParen+1 : closeParen], true
 }
 
-// linuxProcessStartTime reads field 22 from /proc/<pid>/stat. The command name
-// is parenthesized and may itself contain spaces or parentheses, so split only
-// after its final closing parenthesis.
-func linuxProcessStartTime(pid int) (string, bool) {
+// linuxProcessStat reads field 3 (state) and field 22 (starttime) from
+// /proc/<pid>/stat.
+func linuxProcessStat(pid int) (start string, dead bool, ok bool) {
 	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {
-		return "", false
+		return "", false, false
 	}
-	closeParen := strings.LastIndexByte(string(b), ')')
+	return parseLinuxProcessStat(string(b))
+}
+
+// parseLinuxProcessStat parses state (field 3) and starttime (field 22) from
+// /proc/<pid>/stat. The command name is parenthesized and may itself contain
+// spaces or parentheses, so split only after its final closing parenthesis.
+// Zombie ("Z") and dead ("X"/"x") processes are reported as dead.
+func parseLinuxProcessStat(stat string) (start string, dead bool, ok bool) {
+	closeParen := strings.LastIndexByte(stat, ')')
 	if closeParen < 0 {
-		return "", false
+		return "", false, false
 	}
-	fields := strings.Fields(string(b[closeParen+1:]))
+	fields := strings.Fields(stat[closeParen+1:])
 	// The suffix starts at field 3 (state), so starttime (field 22) is index 19.
 	if len(fields) <= 19 {
-		return "", false
+		return "", false, false
 	}
-	return fields[19], true
+	switch fields[0] {
+	case "Z", "X", "x":
+		return "", true, true
+	default:
+		return fields[19], false, true
+	}
 }

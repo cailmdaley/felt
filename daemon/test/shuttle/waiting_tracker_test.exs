@@ -46,6 +46,9 @@ defmodule Shuttle.WaitingTrackerTest do
         )
       end)
 
+    # Collect garbage from building the 5,000-event fixture so an unrelated GC
+    # (capped at CONTEXT_REDS/4 = 1,000 reductions in BEAM) cannot charge prune.
+    :erlang.garbage_collect()
     {:reductions, before} = Process.info(self(), :reductions)
     kept = Tracker.prune(sessions, @now + @hour)
     {:reductions, after_prune} = Process.info(self(), :reductions)

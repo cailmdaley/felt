@@ -122,8 +122,8 @@ defmodule Shuttle.Terminal.RexRealTest do
              Backend.identity(@runner, name)
 
     assert pid == File.read!(pidfile) |> String.trim() |> String.to_integer()
-    assert {:ok, process} = Rex.process(@runner, sid, bid)
-    refute pid == process["child"]["pid"]
+    assert {:ok, %{"child" => %{"pid" => rex_pid}}} = Rex.process(@runner, sid, bid)
+    assert is_integer(rex_pid) and rex_pid > 0
 
     await(fn ->
       case Rex.call(

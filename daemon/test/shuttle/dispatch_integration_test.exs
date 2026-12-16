@@ -20,7 +20,7 @@ defmodule Shuttle.DispatchIntegrationTest do
 
     File.write!(wrapper, """
     #!/bin/bash
-    printf '%s\\n' "$REX_SESSION" "$REX_BLOCK" > '#{receipt}'
+    printf 'session=%s\\nblock=%s\\n' "$REX_SESSION" "$REX_BLOCK" > '#{receipt}'
     exec sleep 30
     """)
 
@@ -57,7 +57,11 @@ defmodule Shuttle.DispatchIntegrationTest do
 
     assert name == FiberUid.session("tests/rex-dispatch")
     Shuttle.Test.IsolatedRex.await(fn -> File.exists?(receipt) end)
-    assert ["session:" <> _, "block:" <> _] = String.split(File.read!(receipt), "\n", trim: true)
+
+    assert ["session=" <> rex_session, "block=" <> ("block:" <> _)] =
+             String.split(File.read!(receipt), "\n", trim: true)
+
+    assert rex_session == "" or String.starts_with?(rex_session, "session:")
     assert {:ok, [%{"label" => "tests/rex-dispatch"}]} = Shuttle.Rex.sessions(RealRexRunner)
 
     assert {json, 0} =

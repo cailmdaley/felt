@@ -271,7 +271,8 @@ defmodule Shuttle.WorkerProcessTest do
     for {pid, stat, cmdline} <- [
           {812, "812 (bash) S 700 812", "bash\0-l\0/tmp/shuttle-run-leaf-shuttle.42.sh\0"},
           {813, "813 (claude (x)) S 812 813", "claude\0--resume\0#{@uuid}\0"},
-          {814, "814 (claude) D 812 814", "unreadable"}
+          {814, "814 (claude) D 812 814", "unreadable"},
+          {815, "815 (claude) Z 1 815", ""}
         ] do
       File.mkdir_p!(Path.join(dir, "#{pid}"))
       File.write!(Path.join([dir, "#{pid}", "stat"]), stat)
