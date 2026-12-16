@@ -11,6 +11,8 @@ defmodule Shuttle.Poller.Discovery do
 
   require Logger
 
+  alias Shuttle.FeltStores
+
   # Discovers candidate fibers by asking Shuttle for a narrow fiber projection
   # per configured store and keeping the ones physically rooted in that store.
   # No tag predicate — the shuttle: block is the source of truth, matching the
@@ -19,6 +21,7 @@ defmodule Shuttle.Poller.Discovery do
   # Returns {fibers, store_map, store_listings, full_listings, discovery} where:
   #   fibers        — [%{"id" => id, "uid" => uid, "status" => status, "path" => …}] across all stores
   #   store_map     — %{fiber_id => felt_store} for store resolution
+  #                   (both from `candidates/2`)
   #   store_listings — %{store => rows} for stores successfully listed this poll.
   #                   Hot listings are merged with retained rows; full listings
   #                   replace them. A failed store is absent.
@@ -57,10 +60,9 @@ defmodule Shuttle.Poller.Discovery do
   # enumerates it. Ownership is read from felt's path, never reverse-derived.
   @doc "One poll's discovery over every configured store, as described above."
   def discover(state, discovery_plan) do
-    {all_fibers, store_map, store_listings, full_listings, discovery} =
-      Enum.reduce(state.felt_stores, {[], %{}, %{}, %{}, %{}}, fn store,
-                                                                  {all, stores, listings, fulls,
-                                                                   modes} ->
+    {rows_by_store, store_listings, full_listings, discovery} =
+      Enum.reduce(state.felt_stores, {%{}, %{}, %{}, %{}}, fn store,
+                                                              {all, listings, fulls, modes} ->
         previous = Map.get(state.discovery, store, %{})
         now = System.system_time(:millisecond)
         scan = Map.fetch!(discovery_plan, store)
@@ -145,64 +147,116 @@ defmodule Shuttle.Poller.Discovery do
 
         baseline = Map.get(next_fulls, store, Map.get(state.last_full_listings, store, []))
         info = Map.put(info, :hot_size, length(baseline))
-        stores = Map.merge(Map.new(rows, &{&1["id"], store}), stores)
-        {all ++ rows, stores, next_listings, next_fulls, Map.put(modes, store, info)}
+        {Map.put(all, store, rows), next_listings, next_fulls, Map.put(modes, store, info)}
       end)
 
-    {all_fibers, store_map, store_listings, full_listings, discovery}
+    {fibers, store_map} = candidates(rows_by_store, state.felt_stores)
+    {fibers, store_map, store_listings, full_listings, discovery}
   end
+
+  @doc """
+  The rows of `listings` (`%{store => rows}`) as one list, and the store each id
+  reads from, the earlier of `stores` winning a shared id.
+
+  A notes-only row that takes the uid or id of a row that may start work is left
+  out (`copies/2`). Workers, clocks, caches and addresses are all kept under
+  those names, so a note an outsider wrote under the name of the owner's fiber
+  would otherwise be read in its place.
+  """
+  def candidates(listings, stores) do
+    {kept, _copies} = split_copies(listings, stores)
+
+    {Enum.map(kept, &elem(&1, 1)),
+     Enum.reduce(kept, %{}, fn {store, row}, map -> Map.put_new(map, row["id"], store) end)}
+  end
+
+  @doc "The notes-only rows `candidates/2` leaves out."
+  def copies(listings, stores),
+    do: listings |> split_copies(stores) |> elem(1) |> Enum.map(&elem(&1, 1))
+
+  defp split_copies(listings, stores) do
+    rows = for store <- stores, row <- Map.get(listings, store, []), do: {store, row}
+    {_starting, notes_only} = rows |> Enum.map(&elem(&1, 1)) |> FeltStores.split_starting()
+
+    if notes_only == [] do
+      {rows, []}
+    else
+      notes_only = MapSet.new(notes_only, & &1["path"])
+      notes_only? = fn {_store, row} -> MapSet.member?(notes_only, row["path"]) end
+
+      taken =
+        for {_store, row} = entry <- rows,
+            not notes_only?.(entry),
+            name <- names(row),
+            into: MapSet.new(),
+            do: name
+
+      {copies, kept} =
+        Enum.split_with(rows, fn {_store, row} = entry ->
+          notes_only?.(entry) and Enum.any?(names(row), &MapSet.member?(taken, &1))
+        end)
+
+      {kept, copies}
+    end
+  end
+
+  # A ULID names the same fiber in either case.
+  defp names(row),
+    do: for(name <- [row["uid"], row["id"]], is_binary(name), do: String.upcase(name))
 
   @doc "Seed each unlisted store from one full listing before the first poll."
   def boot_seed(state) do
-    Enum.reduce(state.felt_stores, state, fn store, acc ->
-      if Map.has_key?(acc.last_full_listings, store) do
-        acc
-      else
-        now = System.system_time(:millisecond)
-        started = System.monotonic_time(:millisecond)
-        result = list(store, acc, nil, nil)
-        duration = System.monotonic_time(:millisecond) - started
+    state = Enum.reduce(state.felt_stores, state, &seed_store/2)
+    {_rows, store_map} = candidates(state.last_known_listings, state.felt_stores)
+    %{state | fiber_store_cache: Map.merge(state.fiber_store_cache, store_map)}
+  end
 
-        case result do
-          {:ok, %{rows: rows}} ->
-            due = full_scan_due_at(now, duration, acc)
+  defp seed_store(store, acc) do
+    if Map.has_key?(acc.last_full_listings, store) do
+      acc
+    else
+      now = System.system_time(:millisecond)
+      started = System.monotonic_time(:millisecond)
+      result = list(store, acc, nil, nil)
+      duration = System.monotonic_time(:millisecond) - started
 
-            info = %{
-              mode: if(is_nil(due), do: :full, else: :hot),
-              last_full_duration_ms: duration,
-              last_full_completed_at: now + duration,
-              next_full_due_at: due,
-              last_full_timed_out: false,
-              hot_size: length(rows),
-              boot_seeded: true
-            }
+      case result do
+        {:ok, %{rows: rows}} ->
+          due = full_scan_due_at(now, duration, acc)
 
-            %{
-              acc
-              | last_known_listings: Map.put(acc.last_known_listings, store, rows),
-                last_full_listings: Map.put(acc.last_full_listings, store, rows),
-                fiber_store_cache:
-                  Map.merge(Map.new(rows, &{&1["id"], store}), acc.fiber_store_cache),
-                discovery: Map.put(acc.discovery, store, info)
-            }
+          info = %{
+            mode: if(is_nil(due), do: :full, else: :hot),
+            last_full_duration_ms: duration,
+            last_full_completed_at: now + duration,
+            next_full_due_at: due,
+            last_full_timed_out: false,
+            hot_size: length(rows),
+            boot_seeded: true
+          }
 
-          {:error, :timeout} ->
-            info = %{
-              mode: :hot,
-              last_full_duration_ms: duration,
-              last_full_completed_at: nil,
-              next_full_due_at: now,
-              last_full_timed_out: true,
-              hot_size: length(Map.get(acc.last_known_listings, store, []))
-            }
-
-            %{acc | discovery: Map.put(acc.discovery, store, info)}
-
-          {:error, _reason} ->
+          %{
             acc
-        end
+            | last_known_listings: Map.put(acc.last_known_listings, store, rows),
+              last_full_listings: Map.put(acc.last_full_listings, store, rows),
+              discovery: Map.put(acc.discovery, store, info)
+          }
+
+        {:error, :timeout} ->
+          info = %{
+            mode: :hot,
+            last_full_duration_ms: duration,
+            last_full_completed_at: nil,
+            next_full_due_at: now,
+            last_full_timed_out: true,
+            hot_size: length(Map.get(acc.last_known_listings, store, []))
+          }
+
+          %{acc | discovery: Map.put(acc.discovery, store, info)}
+
+        {:error, _reason} ->
+          acc
       end
-    end)
+    end
   end
 
   @doc "Log each store whose discovery mode changed."
@@ -364,7 +418,7 @@ defmodule Shuttle.Poller.Discovery do
     felt_dir = Path.join(store, ".felt")
 
     if Shuttle.FS.protected?(felt_dir) or
-         Shuttle.FS.protected?(Shuttle.FeltStores.store_felt_realpath(store)) do
+         Shuttle.FS.protected?(FeltStores.store_felt_realpath(store)) do
       {:ok, %{rows: [], foreign_ids: []}}
     else
       list_unprotected_shuttle_fibers(store, felt_dir, state, ids_from, timeout_ms, slow_scan?)
@@ -406,7 +460,7 @@ defmodule Shuttle.Poller.Discovery do
     case run_shuttle_ls_for_shuttle(store, state, ids_from, timeout_ms, slow_scan?) do
       {:ok, output} ->
         with {:ok, fibers} when is_list(fibers) <- Shuttle.FiberDocuments.decode(output) do
-          owned_prefix = Shuttle.FeltStores.store_felt_realpath(store) <> "/"
+          owned_prefix = FeltStores.store_felt_realpath(store) <> "/"
 
           rows = Enum.filter(fibers, &is_map/1)
           kept = Enum.filter(rows, &owned_by_store?(&1, owned_prefix))

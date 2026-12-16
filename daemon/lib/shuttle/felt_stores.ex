@@ -17,7 +17,14 @@ defmodule Shuttle.FeltStores do
   may not until it is listed in `felt_stores`, since whoever can write to the
   store holding the mount, or to the mounted one, must not be able to grant it.
   `SHUTTLE_STORES` replaces the whole file, and every store in it may.
-  `notes_only_store/1` is the one question every launch and wake asks.
+
+  `check_starts_work/1` is the question every launch asks of the document it
+  will work from. The Poller's passes that act on a fiber (launch, pulse, adopt,
+  conclude, reap) see only the rows `split_starting/1` lets through, and
+  `Shuttle.Poller.Discovery.candidates/2` leaves out a notes-only row that takes
+  the name of a fiber that may start work.
+
+  A registry that cannot be read or parsed keeps the lists last read from it.
   """
 
   alias Shuttle.PathListConfig
@@ -156,11 +163,6 @@ defmodule Shuttle.FeltStores do
   # Cached by base list, so a config change attempts discovery immediately.
   # `:infinity` sorts above every integer, so the read path takes the cached
   # branch whenever an entry for this base exists.
-  #
-  # A registry that exists but cannot be read (EMFILE under load) is not an
-  # empty one. Caching `[]` from such a read would make every later call see a
-  # changed base and re-walk the whole tree on its request process, so the last
-  # good expansion is served until a read succeeds.
   defp cached_expansion(max_age_ms) do
     now = System.monotonic_time(:millisecond)
 
@@ -168,10 +170,7 @@ defmodule Shuttle.FeltStores do
       {{:ok, base}, {base, expanded, walked_at}} when now - walked_at < max_age_ms ->
         {:ok, expanded}
 
-      {{:error, _reason}, {_base, expanded, _walked_at}} ->
-        {:ok, expanded}
-
-      {{:error, _reason}, :none} ->
+      {{:error, _reason}, _cached} ->
         {:error, :unavailable}
 
       {{:ok, base}, cached} ->
@@ -239,8 +238,30 @@ defmodule Shuttle.FeltStores do
   end
 
   defp read_listed do
-    with {:ok, {starting, notes_only}} <- PathListConfig.read_configured(@spec_),
+    with {:ok, {starting, notes_only}} <- read_lists(),
          do: {:ok, Enum.uniq(starting ++ notes_only)}
+  end
+
+  @lists_key {__MODULE__, :lists}
+
+  # Both lists, `{starting, notes_only}`. A registry that exists but cannot be
+  # read (EMFILE under load) or parsed (half-saved by hand) is not an empty
+  # one: reading it so would drop every store and its mark. The lists last read
+  # stand until a read succeeds; `{:error, reason}` when there are none yet.
+  defp read_lists do
+    key = Shuttle.Env.scope_key(@lists_key)
+
+    case PathListConfig.read_configured(@spec_) do
+      {:ok, lists} ->
+        :persistent_term.put(key, lists)
+        {:ok, lists}
+
+      {:error, _reason} = error ->
+        case :persistent_term.get(key, nil) do
+          nil -> error
+          lists -> {:ok, lists}
+        end
+    end
   end
 
   @doc """
@@ -249,12 +270,10 @@ defmodule Shuttle.FeltStores do
 
   The innermost listed store whose resolved `.felt` contains the path decides,
   and a store in both lists is notes only. A path inside no listed store, which
-  is how a store reached only through a mount reads, may not start work. With
-  nothing listed the daemon polls nothing, and this answers nil.
+  is how a store reached only through a mount reads, may not start work.
   """
   @spec notes_only_store(String.t() | nil, [mark()] | :unreadable) :: String.t() | nil
   def notes_only_store(path, marks \\ marks())
-  def notes_only_store(_path, []), do: nil
 
   def notes_only_store(path, marks) do
     holding =
@@ -273,15 +292,18 @@ defmodule Shuttle.FeltStores do
   end
 
   # Each listed store's resolved `.felt`, the store, and whether its notes may
-  # start work.
+  # start work. A notes-only store is marked at its own directory too: cloned
+  # inside another store's `.felt`, its files outside its inner `.felt` are that
+  # store's notes, and whoever writes to the clone writes them.
   @typep mark :: {String.t(), String.t(), boolean()}
   defp marks do
-    case PathListConfig.read_configured(@spec_) do
+    case read_lists() do
       {:ok, {starting, notes_only}} ->
         for {stores, starts?} <- [{starting, true}, {notes_only, false}],
             store <- stores,
             not protected_store?(store),
-            do: {store_felt_realpath(store), store, starts?}
+            root <- [store_felt_realpath(store) | if(starts?, do: [], else: [realpath(store)])],
+            do: {root, store, starts?}
 
       {:error, _reason} ->
         :unreadable
@@ -299,6 +321,13 @@ defmodule Shuttle.FeltStores do
     end)
   end
 
+  @doc "`fibers` split into those whose store may start work and the notes-only rest."
+  @spec split_starting([map()]) :: {[map()], [map()]}
+  def split_starting(fibers) do
+    marks = marks()
+    Enum.split_with(fibers, &(notes_only_store(&1["path"], marks) == nil))
+  end
+
   @doc """
   Whether `fiber`'s store may start work: `:ok`, or a refusal naming the store
   and the setting, in the shape `Shuttle.Dispatcher.refusal?/2` surfaces render
@@ -306,17 +335,30 @@ defmodule Shuttle.FeltStores do
   """
   @spec check_starts_work(map()) :: :ok | {:error, {:notes_only, String.t()}}
   def check_starts_work(fiber) do
-    case notes_only_store(fiber["path"]) do
+    marks = marks()
+
+    case notes_only_store(fiber["path"], marks) do
       nil ->
         :ok
+
+      _store when marks == :unreadable ->
+        {:error,
+         {:notes_only,
+          "#{config_path()} cannot be read or is not valid JSON, so no store on this host " <>
+            "may start work until it is repaired."}}
 
       store ->
         {:error,
          {:notes_only,
           "#{store} is notes only on this host: its notes are read and shown but start no work. " <>
-            "To let them, list the store under felt_stores in #{config_path()} " <>
-            "(Settings → Notes & tasks)."}}
+            "To let them, #{how_to_list()}."}}
     end
+  end
+
+  defp how_to_list do
+    if PathListConfig.env_override?(@spec_),
+      do: "add the store to SHUTTLE_STORES, which this daemon reads in place of its store file",
+      else: "list the store under felt_stores in #{config_path()} (Settings → Notes & tasks)"
   end
 
   @doc """
@@ -406,11 +448,15 @@ defmodule Shuttle.FeltStores do
   """
   @spec store_felt_realpath(String.t()) :: String.t()
   def store_felt_realpath(store) do
-    felt_dir = store |> Path.join(".felt") |> Shuttle.Env.expand()
+    store |> Path.join(".felt") |> realpath()
+  end
 
-    case Shuttle.Realpath.resolve(felt_dir) do
+  defp realpath(path) do
+    path = Shuttle.Env.expand(path)
+
+    case Shuttle.Realpath.resolve(path) do
       {:ok, resolved} -> resolved
-      {:error, _} -> felt_dir
+      {:error, _} -> path
     end
   end
 

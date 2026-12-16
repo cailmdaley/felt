@@ -10,7 +10,7 @@ maintainer declares ([Versioning](docs/dev/releasing.md#versioning)).
 
 ### Upgrading
 
-- **A store mounted inside another by a symlink stops starting work until you list it.** Before upgrading a daemon, add each mounted store whose constitutions should run to `felt_stores` in that host's `~/.config/shuttle/stores.json`, or tick it in **Settings → Notes & tasks** afterwards. `shuttle doctor` prints each store with its mark.
+- **A store mounted inside another by a symlink stops starting work until you list it.** Before upgrading a daemon, add each mounted store whose constitutions should run to `felt_stores` in that host's `~/.config/shuttle/stores.json`, or tick it in **Settings → Notes & tasks** afterwards. Where `SHUTTLE_STORES` is set it replaces the file, so add the store there. `shuttle doctor` prints each store with its mark.
 
 ### Added
 

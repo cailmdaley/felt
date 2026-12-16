@@ -634,7 +634,7 @@ func TestDoctorSaysWhichStoresStartWork(t *testing.T) {
 	var stdout bytes.Buffer
 	env.Stdout = &stdout
 	a.printStoresReceipt(a.collectDaemonReceipt().Stores)
-	want := "store /s/mine: notes start work\nstore /s/shared: notes only\nstore /s/mounted: notes only (mounted, not listed in stores.json)\n"
+	want := "store /s/mine: notes start work\nstore /s/shared: notes only\nstore /s/mounted: notes only (mounted, not listed)\n"
 	if stdout.String() != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", stdout.String(), want)
 	}

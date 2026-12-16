@@ -475,7 +475,7 @@ func (a *app) printStoresReceipt(stores []ReceiptStore) {
 		case !store.StartsWork && store.Listed:
 			mark = "notes only"
 		case !store.StartsWork:
-			mark = "notes only (mounted, not listed in stores.json)"
+			mark = "notes only (mounted, not listed)"
 		}
 		fmt.Fprintf(a.env.Stdout, "store %s: %s\n", store.Path, mark)
 	}

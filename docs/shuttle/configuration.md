@@ -62,8 +62,9 @@ says which stores those are:
 - **`felt_stores`** — the notes in these stores may start work.
 - **`notes_only`** — these stores are read, searched and shown on the board, and
   posts to people in them arrive, but nothing in them starts work, whatever the
-  notes say. A forced start and a message are refused too, and a note there
-  cannot wake or launch the orchestrator it names. List a store here when you
+  notes say. A forced start and a message are refused too. A note there cannot
+  wake, launch or stop a worker of yours, and is left out of the threads an
+  orchestrator of yours is told about when it starts. List a store here when you
   share it beyond people you trust to run agents as you. A store in both lists
   is notes only.
 - **A store reached only through [a mount](../concepts/cross-project.md#a-store-mounted-inside-another)**
@@ -74,8 +75,24 @@ The mark is this host's own. It is keyed by path and kept out of the store,
 where anyone who writes to the store could change it. The innermost listed store
 that holds a note's file decides. A repository cloned as a real directory inside
 a store's `.felt/`, rather than linked there, is part of that store and shares
-its mark. `SHUTTLE_STORES` replaces the whole file, and every store in it may
-start work.
+its mark, unless you list the clone under `notes_only`. `SHUTTLE_STORES` replaces
+the whole file, and every store in it may start work. If the file cannot be read
+or parsed, the daemon keeps the lists it last read.
+
+Four things to know before you share a store:
+
+- **Names.** A notes-only note whose id or path is already that of a fiber in a
+  store that starts work is left off the board, and the daemon log names it.
+- **Workers already running.** Marking a store notes only does not stop a worker
+  in it, and the daemon no longer acts when its note closes. Stop it yourself.
+- **Links.** Someone who can write to a notes-only store can replace its `.felt/`
+  with a link to one of yours, which makes yours notes only too. Its cards say
+  so; remove the link.
+- **Other hosts.** A host on a Shuttle without this setting starts work from
+  every store it reads. Upgrade each host that will hold the store first.
+
+An agent of yours that opens a shared note still reads what others wrote there.
+The mark stops notes from acting, not from being read.
 
 `shuttle doctor` prints each store with its mark, `GET /api/v1/version` lists
 them as `stores`, and **Settings → Notes & tasks** has a tick for each. On the

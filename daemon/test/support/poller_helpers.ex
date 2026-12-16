@@ -32,6 +32,19 @@ defmodule Shuttle.Test.PollerHelpers do
   end
 
   @doc """
+  List `stores` as this test's own, whose notes may start work. In a registry
+  file, not `SHUTTLE_STORES`: a test's name, commas included, is in its
+  `:tmp_dir`'s.
+  """
+  def list_stores!(stores) do
+    file = Path.join(System.tmp_dir!(), "stores-#{System.unique_integer([:positive])}.json")
+    File.write!(file, Jason.encode!(%{"felt_stores" => stores}))
+    ExUnit.Callbacks.on_exit(fn -> File.rm(file) end)
+    Shuttle.Test.Env.delete_env("SHUTTLE_STORES")
+    Shuttle.Test.Env.put_env("SHUTTLE_STORES_FILE", file)
+  end
+
+  @doc """
   Start a Poller OWNED BY ExUnit's per-test supervisor, so it is terminated
   deterministically at the end of the test (before the next test runs).
 
@@ -54,9 +67,16 @@ defmodule Shuttle.Test.PollerHelpers do
   process scan consumes that test's scripted answers. An `on_exit` stops every
   watcher whose poller is this one. It also stops this Poller's app-supervised
   delivery tasks before the test's scoped host state is removed.
+
+  `felt_stores:` also lists those stores for the test when it lists none
+  itself: only a listed store's notes may start work.
   """
   def start_poller!(opts) do
     isolate_host_state!()
+
+    if opts[:felt_stores] && Shuttle.FeltStores.configured_base_stores() == [],
+      do: list_stores!(opts[:felt_stores])
+
     opts = Keyword.put_new_lazy(opts, :daemon_heartbeat_file, &test_heartbeat_file/0)
     opts = Keyword.put_new(opts, :change_interval_ms, :infinity)
     # A change publishes once the Poller's mailbox drains, not a second later.

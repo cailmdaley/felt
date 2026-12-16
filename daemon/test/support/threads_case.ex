@@ -83,12 +83,7 @@ defmodule Shuttle.Test.ThreadsCase do
     Env.delete_env("SHUTTLE_PORT")
     claim_test_daemon_owner!(home)
     Env.put_env("SHUTTLE_HOST", "test-host")
-    # The registry file, not SHUTTLE_STORES: a test's name, commas included,
-    # is in its directory's.
-    Env.delete_env("SHUTTLE_STORES")
-    stores_file = Path.join(home, "stores.json")
-    File.write!(stores_file, Jason.encode!(%{"felt_stores" => [dir]}))
-    Env.put_env("SHUTTLE_STORES_FILE", stores_file)
+    Shuttle.Test.PollerHelpers.list_stores!([dir])
     unless context[:first_boot], do: Shuttle.Inbox.boot_baseline()
     Env.put_app_env(:felt_runner, Shuttle.Runner.Default)
     assert {:ok, _} = CLI.run_felt(["-C", dir, "init"])

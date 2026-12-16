@@ -382,7 +382,7 @@ defmodule Shuttle.Threads do
           with {:ok, output} <-
                  Shuttle.CLI.run_in_store(
                    opts[:felt_store],
-                   ["show", path, "--json"],
+                   ["show", path, "--json", "--exact"],
                    Keyword.merge([stderr_to_stdout: false], Keyword.take(opts, [:runner]))
                  ),
                {:ok, %{"shuttle" => block} = fiber} when is_map(block) <- Jason.decode(output) do
@@ -612,6 +612,10 @@ defmodule Shuttle.Threads do
   (uid, else id) across the fleet; `reachable` is the set of hosts whose
   workers `live` covers (`with_fleet/4`), or nil when the fleet is unknown. An
   Armed thread on a host outside `reachable` is `host_unreachable`.
+
+  A notes-only entry is a thread of a notes-only orchestrator alone. The tree
+  of a fiber that may start work reaches its launch prompt, where an outsider's
+  outcome or ask would be read as its thread's.
   """
   def tree(fiber_id, felt_store, entries, live, reachable \\ nil) do
     index = index(entries)
@@ -621,10 +625,10 @@ defmodule Shuttle.Threads do
       entries
       |> Enum.filter(&is_map(&1.fiber["shuttle"]))
       |> Enum.group_by(fn entry ->
-        case orchestrator(entry, index) do
-          nil -> nil
-          parent -> {store_key(parent), address(parent.fiber)}
-        end
+        parent = orchestrator(entry, index)
+
+        if parent && (notes_only?(parent) or not notes_only?(entry)),
+          do: {store_key(parent), address(parent.fiber)}
       end)
 
     grow(children, {store, fiber_id}, {live, reachable, by_uid(entries)})

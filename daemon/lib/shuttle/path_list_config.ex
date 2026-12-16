@@ -11,7 +11,7 @@ defmodule Shuttle.PathListConfig do
     * `<ENV>` (comma-separated) wins over the file when non-empty;
     * `<ENV>_FILE` overrides the file's location;
     * the file decodes from `%{"<key>" => [path, ...]}` **or** a bare JSON
-      array; anything else, or an absent/unreadable file, reads as `[]`;
+      array; an absent file reads as `[]`, and anything else is `:malformed`;
     * writes are atomic (tmp + rename), and saving `[]` deletes the file;
     * every path is trimmed, expanded, and de-duplicated, in that order.
 
@@ -52,13 +52,13 @@ defmodule Shuttle.PathListConfig do
 
   @doc """
   Both lists as configured, `{paths, second}`, from one read. A file which
-  exists but cannot be read is
-  `{:error, reason}` rather than `[]`. A read fails transiently when the
-  process is out of file descriptors; a caller that caches the list uses this
-  to keep its last good answer instead of caching an empty one.
+  exists but cannot be read or parsed is `{:error, reason}` rather than `[]`:
+  a read fails transiently when the process is out of file descriptors, and a
+  file edited by hand can be caught half-saved. A caller that keeps its last
+  good answer uses this to tell either from an empty list.
   """
   @spec read_configured(spec()) ::
-          {:ok, {path_list(), path_list()}} | {:error, Shuttle.FS.posix()}
+          {:ok, {path_list(), path_list()}} | {:error, Shuttle.FS.posix() | :malformed}
   def read_configured(spec) do
     case from_env(spec) do
       [_ | _] = paths -> {:ok, {paths, []}}
@@ -84,8 +84,8 @@ defmodule Shuttle.PathListConfig do
     end
   end
 
-  @doc "The persisted list, `{:error, reason}` when the file exists but cannot be read."
-  @spec read_registered(spec()) :: {:ok, path_list()} | {:error, Shuttle.FS.posix()}
+  @doc "The persisted list, `{:error, reason}` when the file exists but cannot be read or parsed."
+  @spec read_registered(spec()) :: {:ok, path_list()} | {:error, Shuttle.FS.posix() | :malformed}
   def read_registered(spec) do
     with {:ok, {paths, _second}} <- read_file(spec), do: {:ok, paths}
   end
@@ -95,13 +95,15 @@ defmodule Shuttle.PathListConfig do
       {:ok, content} ->
         case Jason.decode(content) do
           {:ok, %{} = document} ->
-            {:ok, {list_at(document, spec.json_key), list_at(document, spec[:second_key])}}
+            with {:ok, paths} <- list_at(document, spec.json_key),
+                 {:ok, second} <- list_at(document, spec[:second_key]),
+                 do: {:ok, {paths, second}}
 
           {:ok, paths} when is_list(paths) ->
             {:ok, {normalize(paths), []}}
 
           _ ->
-            {:ok, {[], []}}
+            {:error, :malformed}
         end
 
       {:error, reason} when reason in [:enoent, :enotdir, :eisdir] ->
@@ -113,9 +115,10 @@ defmodule Shuttle.PathListConfig do
   end
 
   defp list_at(document, key) do
-    case document do
-      %{^key => paths} when is_list(paths) -> normalize(paths)
-      _ -> []
+    case Map.get(document, key) do
+      nil -> {:ok, []}
+      paths when is_list(paths) -> {:ok, normalize(paths)}
+      _ -> {:error, :malformed}
     end
   end
 
@@ -136,6 +139,8 @@ defmodule Shuttle.PathListConfig do
   end
 
   defp second_to_save(_spec, second) when is_list(second), do: {:ok, normalize(second)}
+
+  defp second_to_save(spec, nil) when not is_map_key(spec, :second_key), do: {:ok, []}
 
   defp second_to_save(spec, nil) do
     case read_file(spec) do
@@ -169,6 +174,10 @@ defmodule Shuttle.PathListConfig do
   rescue
     error -> {:error, error}
   end
+
+  @doc "Whether `<ENV>` is set, so that the file is not read."
+  @spec env_override?(spec()) :: boolean()
+  def env_override?(spec), do: from_env(spec) != []
 
   @doc """
   Where the file lives: `<ENV>_FILE` when set, else the default.

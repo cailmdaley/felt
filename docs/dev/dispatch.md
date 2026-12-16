@@ -57,10 +57,19 @@ The operator-facing lifecycle is in [Lifecycle](../shuttle/lifecycle.md).
   `eligible?/2`, in `force_dispatch_eligible?/2`, in `Delivery.inbox_gate/2`, and
   by `Dispatcher.dispatch/2` on the document it has just re-read, since an id can
   name another file there than the one admitted. The refusal is
-  `{:notes_only, message}`. Feed rows carry `notes_only: true`, and
-  `Shuttle.Threads` publishes no result, unblock note or escalation from such a
-  row, because those wake the sessions and fibers its frontmatter names. A new
-  way for a note to start or wake a session asks the same question.
+  `{:notes_only, message}`. An unreadable or malformed registry keeps the lists
+  last read.
+- **A notes-only row is shown and never acted on.** The poll's passes that act on
+  fibers (pulses, standing runs, eligibility, adoption) take only the rows
+  `FeltStores.split_starting/1` lets through, and no worker is reaped on a
+  notes-only document. `Discovery.candidates/2` drops a notes-only row that takes
+  the uid or id of a row that may start work, so every map keyed by those names
+  holds the owner's. Feed rows carry `notes_only: true`: `Shuttle.Threads`
+  publishes no result, unblock note or escalation from such a row, because those
+  wake the sessions and fibers its frontmatter names, and leaves it out of the
+  roster in an orchestrator's launch prompt. A new pass that acts on a fiber
+  takes the split rows; a new way to start or wake a session asks
+  `check_starts_work/1`.
 - **Picker projects** are a separate list — `SHUTTLE_PROJECTS` → persisted
   `~/.config/shuttle/projects.json` (`Shuttle.Projects`) — and answer a different
   question: which checkouts a human can file INTO from the Stash/Capture forms.

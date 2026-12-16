@@ -57,6 +57,7 @@ defmodule Shuttle.Test.PollerCase do
     MockRunner.reset()
     mock_felt_root = MockRunner.felt_root()
     on_exit(fn -> File.rm_rf(mock_felt_root) end)
+    Env.put_env("SHUTTLE_STORES", mock_felt_root)
 
     # Isolate the per-host runtime markers (dispatch / handoff / re-arm) under a
     # throwaway SHUTTLE_DATA_DIR so continuation/orphan tests don't bleed across

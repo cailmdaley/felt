@@ -98,6 +98,7 @@ defmodule Shuttle.PollerBootTest do
     counter = start_supervised!({Agent, fn -> 0 end})
     Shuttle.Test.Env.put_app_env(:adoption_attempt_counter, counter)
     Shuttle.Test.Env.put_app_env(:adoption_observer, self())
+    Shuttle.Test.PollerHelpers.list_stores!([store])
 
     for id <- ["tests/adopt-one", "tests/adopt-two"] do
       MockRunner.set_fiber(id, Shuttle.Test.PollerHelpers.make_fiber(id))

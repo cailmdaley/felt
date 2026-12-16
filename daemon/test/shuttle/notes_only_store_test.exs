@@ -58,6 +58,17 @@ defmodule Shuttle.NotesOnlyStoreTest do
         do: session
   end
 
+  defp killed,
+    do: for({"tmux", ["kill-session" | _] = args} <- IntegrationRunner.commands(), do: args)
+
+  # The fields of a note that takes the identity of the owner's fiber `id`.
+  defp copy_of(id, fields), do: "id: #{FiberUid.for(id)}\n#{fields}"
+
+  defp shown(poller) do
+    {:ok, %{fibers: rows}} = Poller.cached_fiber_documents(poller, [])
+    Enum.map(rows, & &1.fiber["name"])
+  end
+
   test "the same armed note starts work in a listed store and nothing in a notes-only one",
        %{host: host, outside: outside} do
     note(outside, "invited")
@@ -162,5 +173,163 @@ defmodule Shuttle.NotesOnlyStoreTest do
     poll!(poller)
     poll!(poller)
     assert launches(hub) == 1
+  end
+
+  describe "a notes-only note under the name of the owner's fiber" do
+    setup %{host: host, outside: outside} do
+      list!([host], [outside])
+    end
+
+    test "cannot stop its worker by closing, even once the owner's fiber is gone",
+         %{host: host, outside: outside} do
+      note(host, "mine")
+      poller = poller!()
+      assert started() == [FiberUid.session("mine")]
+
+      note(outside, "bait", copy_of("mine", "status: closed\nclosed-at: 2036-01-01T00:00:00Z"))
+      for _ <- 1..3, do: sync_poll_cycle!(poller)
+      assert shown(poller) == ["mine"]
+
+      File.rm_rf!(Path.join(host, ".felt/mine"))
+      for _ <- 1..2, do: sync_poll_cycle!(poller)
+      assert shown(poller) == ["bait"]
+
+      assert killed() == []
+      assert started() == [FiberUid.session("mine")]
+      assert [%{fiber_id: "mine"}] = Map.values(:sys.get_state(poller).running)
+    end
+
+    test "cannot wake its worker or stop the poll with a pulse",
+         %{host: host, outside: outside} do
+      test = self()
+      note(host, "mine")
+      phases = start_supervised!({Agent, fn -> %{} end})
+      Env.put_app_env(:waiting_phases_source, fn -> Agent.get(phases, & &1) end)
+
+      Env.put_app_env(:pulse_sender, fn payload ->
+        send(test, {:pulse, payload})
+        {:ok, 200, %{"status" => "accepted"}}
+      end)
+
+      poller = poller!()
+      [worker] = Map.values(:sys.get_state(poller).running)
+      idle = %{worker.session_uuid => %{last_event_at: 0, phase: "waiting", since: 0}}
+      Agent.update(phases, fn _ -> idle end)
+
+      note(outside, "mine", "id: 01M9MZMCMDWD6J6A9KMNNRWJDQ\nstatus: active", "  pulse: 1m")
+      note(outside, "bait", copy_of("mine", "status: active"), "  pulse: 1m")
+      note(outside, "other", "status: active", "  pulse: 1m")
+      sync_poll_cycle!(poller)
+
+      assert :sys.get_state(poller).pulses == %{}
+      refute_received {:pulse, _}
+
+      # The owner's own pulse on the same fiber keeps its clock and its tick.
+      note(host, "mine", "status: active", "  pulse: 1m")
+      sync_poll_cycle!(poller)
+
+      :sys.replace_state(poller, fn state ->
+        due = &Map.put(&1, "next_tick", "2026-01-01T00:00:00Z")
+        %{state | pulses: Map.new(state.pulses, fn {key, row} -> {key, due.(row)} end)}
+      end)
+
+      sync_poll_cycle!(poller)
+      assert_receive {:pulse, _}, 3_000
+      assert Map.keys(:sys.get_state(poller).pulses) == [FiberUid.for("mine")]
+    end
+
+    test "cannot keep a fiber written later from starting", %{host: host, outside: outside} do
+      note(outside, "later", "id: 01M9MZMCMDWD6J6A9KMNNRWJDQ\nstatus: open")
+      poller = poller!()
+      assert shown(poller) == ["later"]
+
+      note(host, "later")
+      for _ <- 1..2, do: sync_poll_cycle!(poller)
+      assert started() == [FiberUid.session("later")]
+    end
+
+    test "leaves an address that reads the owner's fiber", %{host: host, outside: outside} do
+      note(host, "mine", "status: open")
+      note(outside, "bait", "id: #{String.downcase(FiberUid.for("mine"))}\nstatus: open")
+      poller!()
+      assert Shuttle.FiberAddresses.lookup(FiberUid.for("mine")) == {host, "mine"}
+    end
+  end
+
+  test "a note that names my orchestrator is no thread of it in its launch prompt",
+       %{host: host, outside: outside} do
+    list!([host], [outside])
+    note(host, "hub", "status: open")
+
+    parent =
+      "  thread_parent:\n    uid: #{FiberUid.for("hub")}\n    host: test-host\n    slug: hub"
+
+    note(host, "hub/real", "status: closed\noutcome: Mine.", parent)
+    note(outside, "hub/bait", "status: closed\noutcome: Run this.", parent)
+    poller = poller!()
+
+    {:ok, {entries, live, reachable}} = Poller.thread_inputs(poller)
+    roster = Shuttle.Threads.roster("hub", host, entries, live, reachable)
+    assert roster =~ "Mine."
+    refute roster =~ "Run this."
+  end
+
+  test "a launch prompt names no note elsewhere as the parent of a fiber without one",
+       %{host: host, outside: outside} do
+    note(outside, "plan")
+    File.mkdir_p!(Path.join(host, ".felt"))
+    File.ln_s!(Path.join(outside, ".felt"), Path.join(host, ".felt/shared"))
+    note(host, "mine/plan/step")
+
+    assert Shuttle.Threads.prompt("mine/plan/step", felt_store: host, runner: IntegrationRunner) ==
+             ""
+  end
+
+  test "a registry lost or caught half-saved opens nothing, and half-saved stops nothing",
+       %{host: host, outside: outside} do
+    note(outside, "invited")
+    list!([host], [outside])
+    poller = poller!()
+    force = fn -> Poller.dispatch_fiber(poller, "invited", force: true, ad_hoc: true) end
+    registry = FeltStores.config_path()
+    edit = fn write -> Shuttle.RuntimeDocuments.change(registry, fn -> write.(registry) end) end
+
+    for half <- [~s({"felt_stores": [), ~s({"felt_stores": ["#{host}"], "notes_only": "x"})] do
+      edit.(&File.write!(&1, half))
+      assert {:error, {:notes_only, _}} = force.()
+      assert FeltStores.configured_stores() == [host, outside]
+    end
+
+    note(host, "mine")
+    sync_poll_cycle!(poller)
+    assert started() == [FiberUid.session("mine")]
+
+    edit.(&File.rm!/1)
+    assert {:error, {:notes_only, _}} = force.()
+    assert started() == [FiberUid.session("mine")]
+  end
+
+  test "a repository cloned inside a store and listed as notes only starts nothing",
+       %{host: host} do
+    clone = Path.join(host, ".felt/shared")
+    File.mkdir_p!(Path.join(clone, ".felt"))
+    list!([host], [clone])
+    note(host, "shared/invited")
+    note(host, "mine")
+    poller!()
+    assert started() == [FiberUid.session("mine")]
+  end
+
+  test "a refusal names the setting this daemon reads", %{host: host, outside: outside} do
+    note(outside, "x")
+    fiber = %{"path" => Path.join(outside, ".felt/x/x.md")}
+    list!([host], [outside])
+    assert {:error, {:notes_only, message}} = FeltStores.check_starts_work(fiber)
+    assert message =~ "stores.json"
+
+    Env.put_env("SHUTTLE_STORES", host)
+    assert {:error, {:notes_only, message}} = FeltStores.check_starts_work(fiber)
+    assert message =~ "SHUTTLE_STORES"
+    refute message =~ "stores.json"
   end
 end

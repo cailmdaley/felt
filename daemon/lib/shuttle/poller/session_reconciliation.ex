@@ -222,14 +222,13 @@ defmodule Shuttle.Poller.SessionReconciliation do
     end
   end
 
-  # Maps each candidate's intrinsic id back to its fiber, independent of the
-  # terminal's launch-time leaf. A uid claimed by two fibers means a duplicated id
+  # Maps the intrinsic id of each fiber whose store may start work back to it,
+  # independent of the terminal's launch-time leaf. A uid claimed by two fibers means a duplicated id
   # (a copied file): it resolves to `:ambiguous` and is skipped rather than
   # mis-adopted. A candidate without a uid has no worker name and no entry.
   defp candidate_uid_lookup(%State{} = state) do
-    state.last_known_listings
-    |> Map.values()
-    |> List.flatten()
+    state
+    |> Poller.working_rows()
     |> Enum.reduce(%{}, fn fiber, acc ->
       fiber_id = Map.get(fiber, "id")
 
@@ -299,11 +298,13 @@ defmodule Shuttle.Poller.SessionReconciliation do
   # outlived the handoff. Stamp the clean-exit marker when it is missing, then
   # stop the stale session; the exit path dispatches a successor. A worker
   # launched after the closure (`Shuttle.Lifecycle.launched_after_close?/1`) is
-  # not one.
+  # not one. A notes-only document ends no worker: with the owner's own fiber
+  # deleted or moved, a uid can resolve to an outsider's copy of it.
   @doc false
   def reap_exited_session(%State{} = state, fiber_id, fiber, session, runtime_key \\ nil) do
     if is_map(fiber) and Shuttle.Lifecycle.exit_ends_worker?(fiber) and
          Poller.host_owned?(Map.get(fiber, "shuttle", %{}), state.own_host_id) and
+         Shuttle.FeltStores.check_starts_work(fiber) == :ok and
          closed_stop_due?(state, session) do
       runtime_key = runtime_key || Poller.runtime_key_for_fiber(fiber)
       Poller.stamp_handoff_if_stale(state, runtime_key, fiber)

@@ -345,6 +345,7 @@ defmodule Shuttle.PollerDocumentsTest do
           "name" => slug,
           "outcome" => "Preserved",
           "status" => "open",
+          "path" => Path.join(root, ".felt/#{slug}.md"),
           "shuttle" => block
         }
       }
@@ -877,6 +878,7 @@ defmodule Shuttle.PollerDocumentsTest do
         "slug" => "tests/seam",
         "uid" => uid,
         "name" => "patched-newer",
+        "path" => Path.join(MockRunner.felt_root(), ".felt/tests/seam/seam.md"),
         "status" => "active",
         "shuttle" => %{"kind" => "oneshot", "host" => "test-host"}
       }

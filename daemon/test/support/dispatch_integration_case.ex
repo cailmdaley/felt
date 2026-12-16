@@ -269,6 +269,7 @@ defmodule Shuttle.Test.DispatchIntegrationCase do
     test = self()
     host = mk_tmp_felt_store()
     IntegrationRunner.reset(host)
+    Shuttle.Test.Env.put_env("SHUTTLE_STORES", host)
 
     # Isolate the per-host runtime markers (dispatch / handoff / re-arm) under a
     # throwaway SHUTTLE_DATA_DIR — the substrate that replaced felt history. The

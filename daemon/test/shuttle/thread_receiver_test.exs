@@ -71,7 +71,7 @@ defmodule Shuttle.ThreadReceiverTest do
     Env.put_env("SHUTTLE_DATA_DIR", data)
     Env.put_env("SHUTTLE_SESSIONS_FILE", Path.join(data, "sessions.jsonl"))
     Env.put_env("SHUTTLE_HOST", "test-host")
-    Env.put_env("SHUTTLE_STORES", dir)
+    Shuttle.Test.PollerHelpers.list_stores!([dir])
     Env.delete_env("TMUX")
     Env.delete_env("SHUTTLE_FIBER_PATH")
     Env.put_app_env(:felt_runner, IsolatedRunner)
