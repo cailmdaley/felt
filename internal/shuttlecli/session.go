@@ -9,6 +9,7 @@ import (
 	"syscall"
 
 	"github.com/cailmdaley/felt/internal/felt"
+	"github.com/cailmdaley/felt/internal/shuttle"
 	"github.com/spf13/cobra"
 )
 
@@ -83,6 +84,20 @@ func (a *app) lookupShuttleAddressFibers(query string) (addressFiberLookup, erro
 		}
 		var ambiguous *felt.AmbiguousFiberError
 		if errors.As(err, &ambiguous) {
+			if narrow := singleShuttleCandidate(storage, ambiguous.Candidates); narrow != nil {
+				if canonical, canonicalErr := a.canonicalFiberID(narrow.Path); canonicalErr == nil {
+					narrow.ID = canonical
+				}
+				key := narrow.Path
+				if key == "" {
+					key = store + "\x00" + narrow.ID
+				}
+				if !seen[key] {
+					seen[key] = true
+					lookup.Fibers = append(lookup.Fibers, narrow)
+				}
+				continue
+			}
 			lookup.Ambiguous = append(lookup.Ambiguous, ambiguousAddressFiber{Candidates: ambiguous.Candidates, Store: store})
 			continue
 		}
@@ -98,6 +113,27 @@ func (a *app) lookupShuttleAddressFibers(query string) (addressFiberLookup, erro
 		return lookup, fmt.Errorf("resolving fiber %q in store %s: %w", query, store, err)
 	}
 	return lookup, nil
+}
+
+// singleShuttleCandidate narrows an ambiguous bare-slug lookup to the sole
+// candidate that carries a shuttle: block, so plain notes sharing a slug with
+// a Shuttle fiber never block addressing that fiber. Zero or multiple Shuttle
+// candidates return nil so the caller preserves the ambiguity refusal.
+func singleShuttleCandidate(storage *felt.Storage, candidates []string) *felt.Felt {
+	var match *felt.Felt
+	for _, id := range candidates {
+		f, err := storage.FindMetadataInScope("", id)
+		if err != nil {
+			continue
+		}
+		if _, ok, blockErr := shuttle.BlockOf(f); blockErr == nil && ok {
+			if match != nil {
+				return nil
+			}
+			match = f
+		}
+	}
+	return match
 }
 
 func (lookup addressFiberLookup) candidateLabels() []string {

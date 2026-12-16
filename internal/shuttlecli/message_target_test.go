@@ -749,3 +749,46 @@ func TestMessageFiberUniqueNestedSlugResolvesLikeFullPath(t *testing.T) {
 		}
 	}
 }
+
+// A plain note sharing a bare slug with a single Shuttle constitution does not
+// make addressing that constitution ambiguous; two Shuttle constitutions sharing
+// a slug remain refused.
+func TestShuttleAddressFiberNarrowsSlugToSoleShuttleCandidate(t *testing.T) {
+	t.Parallel()
+	env := testEnv(t)
+	store, storage := newStore(t)
+	hub := &felt.Felt{ID: "pando/unions", UID: messageTargetFiberUID, Name: "UNIONS hub"}
+	if err := hub.SetExtraField("shuttle", map[string]any{"kind": "oneshot", "host": "worker-node", "agent": "claude-opus", "project_dir": t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.Write(hub); err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.Write(&felt.Felt{ID: "pando/practices/snakemake/unions", Name: "Snakemake on UNIONS"}); err != nil {
+		t.Fatal(err)
+	}
+	isolateMessageFiberStore(env, store)
+
+	f, err := newApp(env).shuttleAddressFiber("unions")
+	if err != nil {
+		t.Fatalf("shuttleAddressFiber(unions): %v", err)
+	}
+	if f.ID != "pando/unions" || f.UID != messageTargetFiberUID {
+		t.Fatalf("got %+v, want pando/unions (%s)", f, messageTargetFiberUID)
+	}
+	if mf, _ := newApp(env).messageFiber("unions"); mf == nil || mf.UID != messageTargetFiberUID {
+		t.Fatalf("messageFiber(unions) = %+v, want %s", mf, messageTargetFiberUID)
+	}
+
+	// Adding a second Shuttle constitution with the same slug restores refusal.
+	other := &felt.Felt{ID: "pando/other/unions", Name: "Other UNIONS constitution"}
+	if err := other.SetExtraField("shuttle", map[string]any{"kind": "oneshot", "host": "worker-node", "agent": "claude-opus", "project_dir": t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.Write(other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newApp(env).shuttleAddressFiber("unions"); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+		t.Fatalf("expected ambiguity with two shuttle constitutions, got %v", err)
+	}
+}
