@@ -345,15 +345,17 @@ func (a *app) syncStore(parent context.Context, storeRoot string, push bool, fet
 		switch args[0] {
 		case "fetch":
 			timeout = fetchTimeout
-		case "merge", "read-tree", "reset":
-			timeout = 0 // Never cancel a local Git mutation while it holds index.lock.
+		case "merge", "read-tree", "reset", "commit-tree", "update-ref":
+			timeout = 0 // Never cancel a local Git mutation while it holds index.lock or refs.
 		}
 		return a.runSyncGit(parent, storeRoot, timeout, args...)
 	}
 
-	if _, err := git("rev-parse", "--show-toplevel"); err != nil {
+	toplevel, err := git("rev-parse", "--show-toplevel")
+	if err != nil {
 		return fmt.Errorf("finding the felt store's Git root: %w", err)
 	}
+	toplevel = strings.TrimSpace(toplevel)
 	commonDir, err := git("rev-parse", "--git-common-dir")
 	if err != nil {
 		return fmt.Errorf("finding the Git metadata directory: %w", err)
@@ -415,6 +417,12 @@ func (a *app) syncStore(parent context.Context, storeRoot string, push bool, fet
 	if _, err := git("fetch", "--no-tags", remote, mergeRef); err != nil {
 		return fmt.Errorf("fetching felt store upstream failed; sync did not complete: %w", err)
 	}
+	fetchHeadOut, err := git("rev-parse", "--verify", "FETCH_HEAD")
+	if err != nil {
+		return fmt.Errorf("resolving FETCH_HEAD after fetch: %w", err)
+	}
+	fetchHead := strings.TrimSpace(fetchHeadOut)
+
 	var mergeOutput string
 	var mergeErr error
 	var lastOrigHead string
@@ -424,6 +432,27 @@ func (a *app) syncStore(parent context.Context, storeRoot string, push bool, fet
 		origHead = strings.TrimSpace(origHead)
 		if headErr == nil && origHead != "" {
 			lastOrigHead = origHead
+		}
+
+		// Clean fast-forward and clean divergent merges run without creating
+		// .git/MERGE_HEAD so a concurrent `git add .felt && git commit` on the
+		// same checkout can never observe a transient MERGE_HEAD and seal an
+		// evil 2-parent merge that reverts upstream changes.
+		if headErr == nil && origHead != "" {
+			handled, retry, out, err := a.tryMergeWithoutMergeHead(git, toplevel, gitDir, branch, remote, mergeRef, origHead, fetchHead, output)
+			if handled {
+				mergeOutput, mergeErr = out, err
+				if mergeErr == nil {
+					break
+				}
+				if retry && attempt < maxHeadRaceRetries {
+					if _, werr := fmt.Fprintln(output, "HEAD moved during merge (concurrent commit); retrying merge…"); werr != nil {
+						return werr
+					}
+					continue
+				}
+				break
+			}
 		}
 
 		mergeOutput, mergeErr = git("merge", "--ff", "--no-autostash", "--no-overwrite-ignore", "--no-edit", "FETCH_HEAD")
@@ -491,6 +520,125 @@ func (a *app) syncStore(parent context.Context, storeRoot string, push bool, fet
 		}
 	}
 	return nil
+}
+
+// tryMergeWithoutMergeHead handles up-to-date, fast-forward, and clean
+// divergent merges without writing .git/MERGE_HEAD. Returns handled=false when
+// a real conflict or an older Git without `merge-tree --write-tree` requires
+// falling back to ordinary `git merge`.
+func (a *app) tryMergeWithoutMergeHead(
+	git func(...string) (string, error),
+	toplevel, gitDir, branch, remote, mergeRef, origHead, fetchHead string,
+	output io.Writer,
+) (handled bool, retry bool, out string, err error) {
+	if _, ancErr := git("merge-base", "--is-ancestor", fetchHead, origHead); ancErr == nil {
+		return true, false, "Already up to date.", nil
+	}
+	if _, ancErr := git("merge-base", "--is-ancestor", origHead, fetchHead); ancErr == nil {
+		ffOut, ffErr := git("merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", fetchHead)
+		if ffErr != nil && isIndexLockError(ffOut, gitDir) {
+			if lockPath, removed := removeStaleIndexLock(gitDir, a.hostBootTime); removed {
+				if _, werr := fmt.Fprintf(output, "Removed stale Git index lock %s (older than last boot); retrying merge…\n", lockPath); werr != nil {
+					return true, false, ffOut, werr
+				}
+				ffOut, ffErr = git("merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", fetchHead)
+			}
+		}
+		if ffErr != nil {
+			curHead, headErr := git("rev-parse", "HEAD")
+			if headErr == nil && strings.TrimSpace(curHead) != origHead {
+				return true, true, ffOut, ffErr
+			}
+		}
+		return true, false, ffOut, ffErr
+	}
+
+	mtOut, mtErr := git("merge-tree", "--write-tree", "--no-messages", origHead, fetchHead)
+	if mtErr != nil {
+		return false, false, "", nil
+	}
+	mergedTree := strings.TrimSpace(strings.SplitN(strings.TrimSpace(mtOut), "\n", 2)[0])
+	if mergedTree == "" {
+		return false, false, "", nil
+	}
+
+	// Preserve --no-overwrite-ignore semantics: refuse before read-tree if the
+	// merge adds any file whose path already exists on disk (untracked or
+	// gitignored).
+	if addedOut, diffErr := git("diff", "--name-only", "-z", "--diff-filter=A", origHead, mergedTree); diffErr == nil && addedOut != "" {
+		for _, rel := range strings.Split(addedOut, "\x00") {
+			if rel == "" {
+				continue
+			}
+			abs := filepath.Join(toplevel, filepath.FromSlash(rel))
+			if _, statErr := os.Lstat(abs); statErr == nil {
+				msg := fmt.Sprintf("error: The following untracked or ignored working tree file would be overwritten by merge:\n\t%s\nPlease move or remove it before you merge.", rel)
+				return true, false, msg, fmt.Errorf("%s", msg)
+			}
+		}
+	}
+
+	rtOut, rtErr := git("read-tree", "-m", "-u", origHead, mergedTree)
+	if rtErr != nil && isIndexLockError(rtOut, gitDir) {
+		if lockPath, removed := removeStaleIndexLock(gitDir, a.hostBootTime); removed {
+			if _, werr := fmt.Fprintf(output, "Removed stale Git index lock %s (older than last boot); retrying merge…\n", lockPath); werr != nil {
+				return true, false, rtOut, werr
+			}
+			rtOut, rtErr = git("read-tree", "-m", "-u", origHead, mergedTree)
+		}
+	}
+	if rtErr != nil {
+		return true, false, rtOut, rtErr
+	}
+
+	mergeMsg := fmt.Sprintf("Merge branch '%s' of %s", strings.TrimPrefix(mergeRef, "refs/heads/"), remote)
+	commitOut, commitErr := git("commit-tree", mergedTree, "-p", origHead, "-p", fetchHead, "-m", mergeMsg)
+	if commitErr != nil {
+		rollbackMergeTreeIndex(git, origHead, mergedTree)
+		return true, false, commitOut, commitErr
+	}
+	mergeCommit := strings.TrimSpace(commitOut)
+
+	if a.syncBeforeUpdateRef != nil {
+		a.syncBeforeUpdateRef()
+	}
+
+	refOut, refErr := git("update-ref", "-m", "felt sync: "+mergeMsg, "refs/heads/"+branch, mergeCommit, origHead)
+	if refErr == nil {
+		return true, false, "Merge made by the 'ort' strategy.", nil
+	}
+
+	// Compare-and-swap failed: HEAD moved concurrently. Roll back the read-tree
+	// only when the index still holds mergedTree so concurrently staged files
+	// are never touched, then let the caller retry against the new HEAD.
+	curHead, headErr := git("rev-parse", "HEAD")
+	curHead = strings.TrimSpace(curHead)
+	if headErr == nil && curHead != "" && curHead != origHead {
+		if rollbackMergeTreeIndex(git, origHead, mergedTree) {
+			return true, true, refOut, refErr
+		}
+		return true, false, refOut, refErr
+	}
+	rollbackMergeTreeIndex(git, origHead, mergedTree)
+	return true, false, refOut, refErr
+}
+
+// rollbackMergeTreeIndex reverses `read-tree -m -u origHead mergedTree` only
+// when the index still matches mergedTree (meaning no concurrent process
+// staged extra files on top), then resets the index to current HEAD without
+// touching working-tree edits.
+func rollbackMergeTreeIndex(git func(...string) (string, error), origHead, mergedTree string) bool {
+	treeOut, err := git("write-tree")
+	if err != nil || strings.TrimSpace(treeOut) != mergedTree {
+		return false
+	}
+	if _, err := git("read-tree", "-m", "-u", mergedTree, origHead); err != nil {
+		return false
+	}
+	if _, err := git("reset", "--mixed", "HEAD"); err != nil {
+		return false
+	}
+	return true
 }
 
 func rejectGitOperationInProgress(git func(...string) (string, error), gitDir string) error {

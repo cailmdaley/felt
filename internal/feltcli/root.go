@@ -34,6 +34,9 @@ type app struct {
 	harnessListTimeout time.Duration
 	// bootTime reports the host's boot instant for stale-lock checks; nil uses hostBootTime.
 	bootTime func() (time.Time, bool)
+	// syncBeforeUpdateRef, when non-nil (tests only), runs right before
+	// sync's compare-and-swap update-ref to simulate a concurrent commit race.
+	syncBeforeUpdateRef func()
 }
 
 func (a *app) hostBootTime() (time.Time, bool) {

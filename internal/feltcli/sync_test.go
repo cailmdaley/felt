@@ -881,11 +881,37 @@ fi
 		// Unstaged edit and untracked file must survive recovery untouched.
 		writeSyncFile(t, f.clone, "base.md", "local dirty edit\n")
 		writeSyncFile(t, f.clone, "untracked.txt", "keep me\n")
-		installHeadRaceHook(t, f.clone)
 
 		env, streams := testEnv(t)
 		a := testApp(t, env)
 		a.dir = f.clone
+		raced := false
+		a.syncBeforeUpdateRef = func() {
+			if raced {
+				return
+			}
+			raced = true
+			if _, statErr := os.Stat(filepath.Join(f.clone, ".git", "MERGE_HEAD")); !errors.Is(statErr, os.ErrNotExist) {
+				t.Errorf("clean merge wrote MERGE_HEAD before update-ref: %v", statErr)
+			}
+			writeSyncFile(t, f.clone, "concurrent.txt", "concurrent\n")
+			blob := syncTestGit(t, f.clone, "hash-object", "-w", "concurrent.txt")
+			parent := syncTestGit(t, f.clone, "rev-parse", "HEAD")
+			lsTree := syncTestGit(t, f.clone, "ls-tree", parent)
+			mktreeCmd := syncGitCommand(f.clone, "mktree")
+			mktreeCmd.Stdin = strings.NewReader(lsTree + "\n100644 blob " + blob + "\tconcurrent.txt\n")
+			treeOut, err := mktreeCmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("mktree: %v: %s", err, treeOut)
+			}
+			commitCmd := syncGitCommand(f.clone, "commit-tree", strings.TrimSpace(string(treeOut)), "-p", parent)
+			commitCmd.Stdin = strings.NewReader("concurrent commit\n")
+			newCommit, err := commitCmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("commit-tree: %v: %s", err, newCommit)
+			}
+			syncTestGit(t, f.clone, "update-ref", "HEAD", strings.TrimSpace(string(newCommit)))
+		}
 		if err := a.syncCmd().Execute(); err != nil {
 			t.Fatalf("felt sync failed on HEAD race: %v\nstdout: %s", err, streams.Stdout.String())
 		}
@@ -991,30 +1017,26 @@ fi
 		syncTestGit(t, f.clone, "add", ".felt")
 		syncTestGit(t, f.clone, "commit", "-m", "local commit")
 
-		// Hook moves HEAD AND stages an unrelated file into the index; recovery
-		// must refuse to revert because write-tree no longer equals AUTO_MERGE.
-		flagFile := filepath.Join(f.clone, ".git", "raced-once")
-		hookPath := filepath.Join(f.clone, ".git", "hooks", "prepare-commit-msg")
-		if err := os.MkdirAll(filepath.Dir(hookPath), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		script := fmt.Sprintf(`#!/bin/sh
-if [ "$2" = "merge" ] && [ ! -f %q ]; then
-  touch %q
-  printf 'precious\n' > precious.txt
-  git add precious.txt
-  PARENT=$(git rev-parse HEAD)
-  NEW=$(printf 'concurrent commit\n' | git commit-tree "$PARENT^{tree}" -p "$PARENT")
-  git update-ref HEAD "$NEW"
-fi
-`, flagFile, flagFile)
-		if err := os.WriteFile(hookPath, []byte(script), 0o755); err != nil {
-			t.Fatal(err)
-		}
-
 		env, _ := testEnv(t)
 		a := testApp(t, env)
 		a.dir = f.clone
+		raced := false
+		a.syncBeforeUpdateRef = func() {
+			if raced {
+				return
+			}
+			raced = true
+			writeSyncFile(t, f.clone, "precious.txt", "precious\n")
+			syncTestGit(t, f.clone, "add", "precious.txt")
+			parent := syncTestGit(t, f.clone, "rev-parse", "HEAD")
+			commitCmd := syncGitCommand(f.clone, "commit-tree", parent+"^{tree}", "-p", parent)
+			commitCmd.Stdin = strings.NewReader("concurrent commit\n")
+			newCommit, err := commitCmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("commit-tree: %v: %s", err, newCommit)
+			}
+			syncTestGit(t, f.clone, "update-ref", "HEAD", strings.TrimSpace(string(newCommit)))
+		}
 		if err := a.syncCmd().Execute(); err == nil {
 			t.Fatal("expected sync to fail rather than revert concurrently staged precious.txt")
 		}
@@ -1060,7 +1082,7 @@ fi
 		}
 	})
 
-	t.Run("exhausted non-conflict merge failure cleans up stray MERGE_HEAD", func(t *testing.T) {
+	t.Run("exhausted head-race retries leave no MERGE_HEAD behind", func(t *testing.T) {
 		t.Parallel()
 		f := newSyncFixture(t)
 		writeSyncFile(t, f.peer, ".felt/peer/peer.md", "---\nname: Peer\n---\n")
@@ -1072,30 +1094,71 @@ fi
 		syncTestGit(t, f.clone, "add", ".felt")
 		syncTestGit(t, f.clone, "commit", "-m", "local commit")
 
-		// Move HEAD on every merge attempt so all retries fail without conflicts.
-		hookPath := filepath.Join(f.clone, ".git", "hooks", "prepare-commit-msg")
-		if err := os.MkdirAll(filepath.Dir(hookPath), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		script := `#!/bin/sh
-if [ "$2" = "merge" ]; then
-  PARENT=$(git rev-parse HEAD)
-  NEW=$(printf 'concurrent commit\n' | git commit-tree "$PARENT^{tree}" -p "$PARENT")
-  git update-ref HEAD "$NEW"
-fi
-`
-		if err := os.WriteFile(hookPath, []byte(script), 0o755); err != nil {
-			t.Fatal(err)
-		}
-
 		env, _ := testEnv(t)
 		a := testApp(t, env)
 		a.dir = f.clone
+		a.syncBeforeUpdateRef = func() {
+			parent := syncTestGit(t, f.clone, "rev-parse", "HEAD")
+			commitCmd := syncGitCommand(f.clone, "commit-tree", parent+"^{tree}", "-p", parent)
+			commitCmd.Stdin = strings.NewReader("concurrent commit\n")
+			newCommit, err := commitCmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("commit-tree: %v: %s", err, newCommit)
+			}
+			syncTestGit(t, f.clone, "update-ref", "HEAD", strings.TrimSpace(string(newCommit)))
+		}
 		if err := a.syncCmd().Execute(); err == nil {
 			t.Fatal("expected sync to fail once head-race retries are exhausted")
 		}
 		if _, statErr := os.Stat(filepath.Join(f.clone, ".git", "MERGE_HEAD")); !errors.Is(statErr, os.ErrNotExist) {
 			t.Fatalf("stray MERGE_HEAD left behind after non-conflict merge failure: %v", statErr)
+		}
+	})
+
+	t.Run("concurrent git add and commit mid-sync cannot seal an evil merge", func(t *testing.T) {
+		t.Parallel()
+		f := newSyncFixture(t)
+		writeSyncFile(t, f.peer, ".felt/peer/peer.md", "---\nname: Peer\n---\nremote content\n")
+		syncTestGit(t, f.peer, "add", ".felt")
+		syncTestGit(t, f.peer, "commit", "-m", "peer commit")
+		syncTestGit(t, f.peer, "push")
+
+		writeSyncFile(t, f.clone, ".felt/local/local.md", "---\nname: Local\n---\n")
+		syncTestGit(t, f.clone, "add", ".felt")
+		syncTestGit(t, f.clone, "commit", "-m", "local commit")
+
+		env, _ := testEnv(t)
+		a := testApp(t, env)
+		a.dir = f.clone
+		var concurrentSHA string
+		a.syncBeforeUpdateRef = func() {
+			if concurrentSHA != "" {
+				return
+			}
+			writeSyncFile(t, f.clone, ".felt/worker-b/worker-b.md", "---\nname: Worker B\n---\n")
+			syncTestGit(t, f.clone, "add", ".felt")
+			syncTestGit(t, f.clone, "commit", "-m", "worker b commit")
+			concurrentSHA = syncTestGit(t, f.clone, "rev-parse", "HEAD")
+		}
+		// Sync may fail on the first attempt (because worker B mutated the index)
+		// or retry cleanly; either way worker B's commit must be a 1-parent
+		// commit (never an evil 2-parent merge), and a subsequent sync must keep
+		// both peer and worker B intact.
+		if err := a.syncCmd().Execute(); err != nil {
+			a.syncBeforeUpdateRef = nil
+			if err2 := a.syncCmd().Execute(); err2 != nil {
+				t.Fatalf("follow-up sync failed: %v (after %v)", err2, err)
+			}
+		}
+		parents := strings.Fields(syncTestGit(t, f.clone, "show", "-s", "--format=%P", concurrentSHA))
+		if len(parents) != 1 {
+			t.Fatalf("worker B commit %s has %d parents (%v), want 1 (never an evil merge)", concurrentSHA, len(parents), parents)
+		}
+		if got := syncTestGit(t, f.clone, "show", "HEAD:.felt/peer/peer.md"); !strings.Contains(got, "remote content") {
+			t.Fatalf("peer content lost: %q", got)
+		}
+		if got := syncTestGit(t, f.clone, "show", "HEAD:.felt/worker-b/worker-b.md"); !strings.Contains(got, "Worker B") {
+			t.Fatalf("worker B content lost: %q", got)
 		}
 	})
 }
