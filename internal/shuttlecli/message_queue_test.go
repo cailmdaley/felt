@@ -336,3 +336,37 @@ func TestFailedConsumeReceiptSaysQueued(t *testing.T) {
 		})
 	}
 }
+
+// A non-2xx /api/v1/deliver answer (for example 502 when a remote owner is
+// offline) must fail with an error that unmistakably says the message was NOT
+// queued and names the owner host — never phrasing that reads as "queueing in".
+func TestUnreachableOwnerErrorSaysNotQueued(t *testing.T) {
+	t.Parallel()
+	env := testEnv(t)
+	store := writeMessageTargetFiber(t, map[string]any{
+		"kind": "oneshot", "host": "remote-host", "agent": "claude-opus", "project_dir": t.TempDir(),
+	})
+	isolateMessageFiberStore(env, store)
+	deliver, _ := dormantDeliverStub(http.StatusBadGateway, `{"error":"{:tailnet_dial, :localapi_headers, %{bridge: :timeout}}"}`)
+	daemonStub(t, env, map[string]http.HandlerFunc{"/api/v1/deliver": deliver})
+	app := newApp(env)
+	var opts messageOptions
+	cmd := app.messageCmd(&opts)
+	opts.id, opts.from = "msg-offline-502", "test sender"
+	cmd.SetIn(strings.NewReader(""))
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	err := cmd.RunE(cmd, []string{"work/worker", "read this"})
+	if err == nil {
+		t.Fatal("expected error when daemon returns 502")
+	}
+	msg := err.Error()
+	for _, want := range []string{"FAILED", "NOT queued", "work/worker", "owner remote-host", "502"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("error = %q, want substring %q", msg, want)
+		}
+	}
+	if strings.Contains(strings.ToLower(msg), "queueing in") {
+		t.Fatalf("error = %q must not read like queueing succeeded", msg)
+	}
+}

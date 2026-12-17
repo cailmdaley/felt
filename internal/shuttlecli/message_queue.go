@@ -84,7 +84,7 @@ func (a *app) queueInFiber(f *felt.Felt, block *shuttle.Block, request messaging
 	}
 	resp, err := a.daemonHTTPClient(52*time.Second).Post(endpoint, "application/json", bytes.NewReader(payload))
 	if err != nil {
-		return nil, fmt.Errorf("message %s: reaching daemon at %s: %w", request.MessageID, endpoint, err)
+		return nil, fmt.Errorf("message %s: FAILED (NOT queued in %s's inbox; owner %s, reaching daemon at %s): %w", request.MessageID, f.ID, block.Host, endpoint, err)
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxMessageReceiptBytes))
@@ -112,7 +112,7 @@ func (a *app) queueInFiber(f *felt.Felt, block *shuttle.Block, request messaging
 		if detail == "" {
 			detail = strings.TrimSpace(string(body))
 		}
-		return nil, fmt.Errorf("message %s: queueing in %s's inbox: daemon returned %d: %s", request.MessageID, f.ID, resp.StatusCode, detail)
+		return nil, fmt.Errorf("message %s: FAILED (NOT queued in %s's inbox; owner %s, daemon returned %d): %s", request.MessageID, f.ID, block.Host, resp.StatusCode, detail)
 	}
 }
 
@@ -280,7 +280,7 @@ func (a *app) messageFresh(request messaging.Request) error {
 	}
 	resp, err := a.daemonHTTPClient(52*time.Second).Post(endpoint, "application/json", bytes.NewReader(payload))
 	if err != nil {
-		return fmt.Errorf("message %s: reaching daemon at %s: %w", request.MessageID, endpoint, err)
+		return fmt.Errorf("message %s: FAILED (fresh session NOT started on %s; owner %s, reaching daemon at %s): %w", request.MessageID, f.ID, block.Host, endpoint, err)
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxMessageReceiptBytes))
@@ -304,7 +304,7 @@ func (a *app) messageFresh(request messaging.Request) error {
 		if detail == "" {
 			detail = strings.TrimSpace(string(body))
 		}
-		return fmt.Errorf("message %s: starting a fresh session on %s: daemon returned %d: %s", request.MessageID, f.ID, resp.StatusCode, detail)
+		return fmt.Errorf("message %s: FAILED (fresh session NOT started on %s; owner %s, daemon returned %d): %s", request.MessageID, f.ID, block.Host, resp.StatusCode, detail)
 	}
 	if a.json {
 		return a.outputJSON(map[string]string{"message_id": request.MessageID, "fiber": f.ID, "status": "started_fresh"})
