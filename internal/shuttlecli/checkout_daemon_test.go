@@ -143,7 +143,7 @@ func TestCheckoutBuildsAndLinkedRestartsNeverSelectOrCycleHostDaemon(t *testing.
 	if err := os.WriteFile(filepath.Join(main, "daemon", "fixture"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, relative := range []string{"Makefile", "scripts/checkout-daemon.sh", "scripts/build-lock.sh"} {
+	for _, relative := range []string{"Makefile", "scripts/checkout-daemon.sh", "scripts/build-lock.sh", "scripts/dir-lock.sh"} {
 		data, err := os.ReadFile(filepath.Join("../..", relative))
 		if err != nil {
 			t.Fatal(err)
