@@ -2,21 +2,12 @@ defmodule Shuttle.FrontmatterEdit do
   @moduledoc """
   Surgical, line-level edits to YAML frontmatter text.
 
-  The lifecycle store flips one or two frontmatter fields on each transition
-  (`status`, `tempered`, `closed-at`, plus a handful of daemon-owned runtime
-  keys nested under `shuttle:`). Round-tripping the whole document through an
-  emitter would corrupt it: keys reorder on every write (churn across
-  machines), and multi-line block scalars like `outcome: |-` collapse into
-  escaped one-liners that the felt CLI cannot parse — and the fiber vanishes
-  from the kanban.
-
-  This module instead operates on the raw frontmatter text directly. It parses
-  the text into top-level entries (each a `key:` line plus its deeper-indented
-  continuation lines — block scalars and nested maps are carried as opaque,
-  untouched spans), applies the requested edits to just the targeted lines, and
-  re-emits every other byte verbatim. The contract is byte-stability: a
-  no-op-shaped sequence of edits leaves the file identical, and a real edit
-  touches only the affected key's line(s).
+  Round-tripping a fiber document through a general YAML emitter reorders keys
+  across machines and collapses multi-line block scalars like `outcome: |-`.
+  This module instead operates on the raw frontmatter text directly — used by
+  fiber creation (`ShuttleWeb.FiberController`) and document helpers — parsing
+  top-level entries into opaque spans, applying targeted line edits, and
+  re-emitting every untouched byte verbatim.
 
   Operations:
 

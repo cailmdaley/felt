@@ -51,7 +51,7 @@ defmodule Shuttle.Harness do
   nil for a record that says nothing about the turn (`Shuttle.InterruptWatcher`).
   """
   @callback turn_record(map()) :: {:interrupted, String.t(), integer()} | :other | nil
-  @doc "The conversation's own task list and the cursor for the next read (`Shuttle.HarnessTasks`)."
+  @doc "The conversation's own task list and the cursor for the next read (`read_tasks/4`)."
   @callback tasks(String.t(), map(), keyword()) :: {[map()], map()}
   @doc "The working directory a transcript at `path` records (`Shuttle.SessionResume`)."
   @callback transcript_cwd(String.t()) :: String.t() | nil
@@ -231,6 +231,13 @@ defmodule Shuttle.Harness do
   def same_directory?(left, right) do
     Shuttle.HarnessPaths.real_path(Shuttle.Env.expand(left)) ==
       Shuttle.HarnessPaths.real_path(Shuttle.Env.expand(right))
+  end
+
+  @doc "Read one conversation's task list, returning its ordered tasks and the next read's cursor."
+  def read_tasks(cli, session, previous \\ %{}, opts \\ []) do
+    if Shuttle.Transcript.valid_session?(session),
+      do: call(cli, :tasks, [session, previous, opts], {[], %{}}),
+      else: {[], %{}}
   end
 
   @doc false

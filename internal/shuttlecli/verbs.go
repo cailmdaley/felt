@@ -2,6 +2,7 @@ package shuttlecli
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -249,7 +250,7 @@ written.`,
 			for _, pair := range args[1:] {
 				key, value, ok := strings.Cut(pair, "=")
 				key = strings.ReplaceAll(strings.TrimSpace(key), "-", "_")
-				if !ok || !containsString(setKeys, key) {
+				if !ok || !slices.Contains(setKeys, key) {
 					return fmt.Errorf("%q is not key=value with a key among %s", pair, strings.Join(setKeys, ", "))
 				}
 				if _, dup := values[key]; dup {
@@ -335,15 +336,6 @@ written.`,
 	}
 	cmd.Flags().BoolVar(&local, "local", false, localFlagUsage)
 	return cmd
-}
-
-func containsString(list []string, s string) bool {
-	for _, item := range list {
-		if item == s {
-			return true
-		}
-	}
-	return false
 }
 
 // printSettable prints every field set writes, with the value it holds now.

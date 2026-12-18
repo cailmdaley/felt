@@ -175,11 +175,6 @@ export function contoursCrossed(hAbove: number): number {
   return hAbove < CONTOUR_BASE ? 0 : Math.floor((hAbove - CONTOUR_BASE) / CONTOUR_INTERVAL) + 1
 }
 
-/** Whole doublings of external citers (`floor(log2(1 + c))`), matching the contour count. */
-export function summitDoublings(citers: number): number {
-  return citerDoublings(citers)
-}
-
 /** Hill weather term: smooth zero-mean hill noise tapered gently at the shore. */
 export function weatherHeight(
   x: number,

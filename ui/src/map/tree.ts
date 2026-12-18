@@ -304,7 +304,7 @@ export function parseTreeRows(rows: readonly TreeRow[]): FiberTree {
 /**
  * Build a `FiberTree` from a `TerrainBundle`. Uses `bundle.tree` when present;
  * otherwise synthesizes a 2-level tree from continents, areas, cities, and
- * `area.fiberItems` for backwards compatibility with older payloads and fixtures.
+ * `area.fiberItems`.
  */
 export function buildFiberTree(bundle: TerrainBundle): FiberTree {
   if (bundle.tree && bundle.tree.length > 0) {

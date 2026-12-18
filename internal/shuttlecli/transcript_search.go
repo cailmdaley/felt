@@ -692,10 +692,3 @@ func shortSession(s string) string {
 	}
 	return s
 }
-func fiberNames(fs []transcriptFiber) []string {
-	out := []string{}
-	for _, f := range fs {
-		out = append(out, f.Name)
-	}
-	return out
-}

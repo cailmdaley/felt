@@ -1882,11 +1882,6 @@ func (s *Storage) List() ([]*Felt, error) {
 	return s.listWithModeHavingFrontmatterFields(ParseFull, false, nil)
 }
 
-// ListWithModTime returns all felts with full content and file modification times.
-func (s *Storage) ListWithModTime() ([]*Felt, error) {
-	return s.listWithModeHavingFrontmatterFields(ParseFull, true, nil)
-}
-
 // ListHavingFrontmatterFields returns, with full content, the felts whose raw
 // frontmatter contains every requested top-level key (all felts when fields is
 // empty), with modification times when includeModTime. Other fibers cost a

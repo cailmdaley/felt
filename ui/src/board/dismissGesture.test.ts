@@ -1,8 +1,7 @@
 // A dismissing tap must not reach what it dismissed over.
 //
-// No jsdom in this repo, so the scope is a hand-made event target — which is
-// the point: these rules are about listener registration, phase and ordering,
-// none of which needs a layout engine to check.
+// The scope is a hand-made event target: these rules are about listener
+// registration, phase and ordering, none of which needs a layout engine.
 
 import { describe, expect, it } from 'vitest'
 import { onPressRelease, suppressNextClick, type GestureEvent } from './dismissGesture'

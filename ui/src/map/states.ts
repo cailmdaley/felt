@@ -8,7 +8,6 @@ import type { CityInput, CityState, TerrainBundle } from './types.js'
  * as a calm review pavilion (`review`); an idle live worker that asked nothing
  * stays `working`. A constitution with no live row falls back to its document.
  */
-export const STATES: readonly CityState[] = ['working', 'ask', 'review', 'resting', 'draft', 'closed']
 
 export interface CityStateInput {
   column?: string | null

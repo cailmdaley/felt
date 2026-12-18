@@ -255,11 +255,11 @@ export interface KanbanCard {
   nextLaunchAt?: string
   /** The schedule as a person says it (`shuttle.resolved.schedule_text`), when it can be said. */
   scheduleText?: string
-  /** Raw legacy top-level `horizon:` value from fiber frontmatter, if present. */
+  /** Raw top-level `horizon:` value from fiber frontmatter, if present. */
   storedHorizon?: HorizonKind
-  /** Planning surface derived from due date plus legacy stash storage. */
+  /** Planning horizon derived from due date and stored `horizon:` value. */
   effectiveHorizon: HorizonKind
-  /** True when imminent `due:` promotes legacy deferred storage into Now. */
+  /** True when an imminent `due:` promotes a deferred/stashed fiber into Now. */
   drifted: boolean
   /**
    * Other hosts that also serve this fiber (a git-synced store mirrored across

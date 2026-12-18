@@ -44,7 +44,7 @@ export interface GestureTimers {
  * How long an armed click-swallow waits for its click before giving up.
  *
  * A click follows its pointerup within a frame or two on every engine; touch
- * adds the synthesised-click delay, historically up to ~350ms. A window
+ * adds a synthesised-click delay of up to ~350ms. A window
  * generous enough to cover that and no more is the whole art: too short and the
  * click gets through (the bug); too long and a *deliberate* second tap, made
  * after the overlay is gone, is eaten instead (the bug, wearing a hat).

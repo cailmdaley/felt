@@ -33,9 +33,8 @@ export interface Fiber {
    * civil day as an instant loses a day in every negative-offset zone.
    */
   start?: string;
-  horizon?: string;   // legacy project-owned planning field. New Kanban writes
-                      // only persist `stashed`; `now`/`soon` are read for
-                      // compatibility and normalized by KanbanRules.
+  horizon?: string;   // project-owned planning field; Kanban writes persist
+                      // `stashed` and KanbanRules normalizes `now`/`soon`.
   tags?: string[];
   tempered?: boolean;   // human-acceptance signal — agent never sets this itself
   /** True when the fiber has a `shuttle:` frontmatter block. A fiber is
@@ -99,7 +98,7 @@ export interface Fiber {
    * daemon). */
   shuttleHost?: string;
   parentId?: string | null; // parent fiber id (derived from slug path); null for top-level
-  /** Canonical absolute path to the artifact or legacy report sibling, set
+  /** Canonical absolute path to the tapestry/artifact sibling, set
    * from a feed row's `report_path` when the owning daemon resolved it. */
   reportPath?: string;
   /** Path relative to the owning `.felt/` wire root, carried on a feed row so

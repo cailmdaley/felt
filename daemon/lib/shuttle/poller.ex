@@ -732,7 +732,7 @@ defmodule Shuttle.Poller do
         cli = worker_cli(worker, fiber)
 
         if is_binary(uuid),
-          do: turn_state(uuid, cli, elem(Shuttle.HarnessTasks.read(cli, uuid), 0))
+          do: turn_state(uuid, cli, elem(Shuttle.Harness.read_tasks(cli, uuid), 0))
 
       _ ->
         nil
@@ -4252,7 +4252,7 @@ defmodule Shuttle.Poller do
 
       if is_binary(session) do
         previous = Map.get(state.task_reads, session, %{cursor: %{}})
-        {tasks, cursor} = Shuttle.HarnessTasks.read(cli, session, previous.cursor)
+        {tasks, cursor} = Shuttle.Harness.read_tasks(cli, session, previous.cursor)
         Map.put(reads, session, %{tasks: tasks, cursor: cursor})
       else
         reads

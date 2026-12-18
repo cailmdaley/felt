@@ -5,7 +5,6 @@
  * `*.spec.ts`, and nothing outside a test file imports this, so it never
  * enters the production bundle's build graph either.
  */
-import { expect, vi } from 'vitest'
 import type { KanbanCard, KanbanResponse } from './KanbanTypes.js'
 import { WIRE_COLUMN, type CompositeEntry, type CompositeFeed } from './KanbanComposite.js'
 import type { Turn } from './turn.js'
@@ -14,9 +13,7 @@ import { ownerRow, type LifeState } from '../../harness/lifecycleModel.js'
 import { parseCompositeFeed } from './KanbanComposite.js'
 import { cardFromCompositeEntry } from './KanbanReadModel.js'
 import { buildKanbanResponseFromComposite, surfaceTotals, type BuildKanbanResponseOptions } from './KanbanReadModel.js'
-import { civilDayAt, hostZone } from '../sdk/civilDay.js'
 import type { VoiceStatus } from './voice.js'
-import type { Conversations } from './conversationOpening.js'
 
 const realSetTimeout = globalThis.setTimeout
 
@@ -128,87 +125,6 @@ export function response(over: Partial<KanbanResponse> = {}): KanbanResponse {
   }
   return { ...base, totals: over.totals ?? surfaceTotals(base) }
 }
-
-/** A complete owner-addressed `shuttle show` feed envelope for reader tests. */
-export function ownerFiberResponse(options: {
-  owner: string
-  id: string
-  uid?: string
-  name: string
-  body: string
-  outcome?: string
-  status?: string
-  path?: string
-  store?: string
-  dir?: string
-}): Record<string, unknown> {
-  const path = options.path ?? `.felt/${options.id}/${options.id.split('/').at(-1)}.md`
-  const store = options.store ?? `/stores/${options.owner}`
-  return {
-    host: options.owner,
-    generated_at: '2026-10-05T00:00:00Z',
-    fibers: [{
-      origin: options.owner,
-      felt_store: store,
-      path,
-      dir: options.dir ?? `${store}/.felt/${options.id}`,
-      fiber: {
-        id: options.id,
-        uid: options.uid ?? options.id,
-        name: options.name,
-        status: options.status ?? 'closed',
-        created_at: '2026-01-01T09:00:00Z',
-        body: options.body,
-        outcome: options.outcome ?? '',
-        shuttle: { kind: 'oneshot', host: options.owner, agent: 'codex-sol' },
-      },
-    }],
-    origins: { [options.owner]: { kind: 'local', stale: false, fiber_count: 1 } },
-  }
-}
-
-/** An INSTANT at noon on a civil day in the host zone — safely inside that
- *  day's column, unlike a midnight that a DST shift can push over the edge. */
-export function noonOf(dayISO: string): string {
-  const ms = civilDayAt(dayISO, 12)
-  if (ms === undefined) throw new Error(`not a civil day: ${dayISO}`)
-  return new Date(ms).toISOString()
-}
-
-/**
- * The pinned-zone guard for the workspace's suite, which is the one part of
- * the board still reading the ambient zone through `Date` (it sits outside
- * `civilDay.ts`'s reach; see `ui/test/zoneReads.test.ts`). `npm test` pins
- * TZ=America/Los_Angeles, a negative-offset DST zone, so a test that calls
- * this fails loudly when run unpinned rather than passing vacuously. Every
- * other suite passes its zone explicitly and calls nothing of the kind.
- */
-export function expectPinnedZone(): void {
-  expect(hostZone().id, 'run via `npm test` — the zone is what this suite tests').toBe('America/Los_Angeles')
-}
-
-export interface FetchCall {
-  url: string
-  params: URLSearchParams
-}
-
-/** Stub `fetch`, recording each URL. `respond` shapes the reply. */
-export function captureFetch(respond: () => Response): FetchCall[] {
-  const calls: FetchCall[] = []
-  vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
-    const url = String(input)
-    calls.push({ url, params: new URL(url, 'http://daemon.test').searchParams })
-    return respond()
-  })
-  return calls
-}
-
-export const ok = (body: unknown) => () =>
-  new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
-
-/** A surface's conversations as one mock: the explicit open calls it with the card, a click's reach with the card and true. */
-export const conversations = (converse: (card: KanbanCard, click?: true) => unknown = () => false): Conversations =>
-  ({ open: found => !!converse(found), reach: async found => !!converse(found, true) })
 
 /** The card the board builds from the row the owner serves for a lifecycle model state. */
 export function modelCard(s: LifeState, id = 'model/fiber', nowMs = Date.parse('2026-11-09T12:00:00Z')): KanbanCard {

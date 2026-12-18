@@ -426,19 +426,6 @@
     -webkit-touch-callout: none;
   }
 }
-/* The waiting badge is runtime-state
-   info that depends on connection, not on fiber content. Cool grey-blue
-   distinguishes "stale" from the teal of "worker running." */
-.kbn-card-waiting {
-  font-family: var(--font-mono);
-  font-size: var(--type-meta);
-  color: var(--kbn-agent);
-  background: color-mix(in srgb, var(--kbn-agent) 10%, transparent);
-  border: 1px dashed color-mix(in srgb, var(--kbn-agent) 35%, transparent);
-  padding: 4px 6px;
-  border-radius: 2px;
-  margin-top: 2px;
-}
 .kbn-error {
   display: flex;
   align-items: center;

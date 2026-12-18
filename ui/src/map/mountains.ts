@@ -2,7 +2,7 @@
 // elevation above sea level for conifer belts and world-zoom peaks.
 import { TREE_CLEAR, buildTree, type Clearance } from './assets.js'
 import { SEA_Y } from './geomorphology.js'
-import { DIRECTIONS, RADIUS, hash, key } from './layout.js'
+import { DIRECTIONS, hash, key } from './layout.js'
 import type {
   AssetContext,
   AtlasLayout,
@@ -17,7 +17,6 @@ import type {
   TerrainSampler,
 } from './types.js'
 
-export const HEX_DIST = Math.sqrt(3) * RADIUS
 export const MOUNTAIN_CLASSES = new Set<MountainClass>(['ridge', 'peak', 'high_peak'])
 
 /** Solved elevation above sea thresholds aligned with contour rings (`0.6 + 0.5 * j`). */

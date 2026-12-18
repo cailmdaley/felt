@@ -86,4 +86,3 @@ export function openDestination(destination: ConversationDestination): void {
   link.click()
 }
 
-export const REMOTE_CONTROL_REQUIRED = 'No Claude Remote Control link is available. Enable Remote Control in this Claude session to open it in the browser or app.'

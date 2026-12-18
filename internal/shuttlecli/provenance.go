@@ -2,7 +2,7 @@ package shuttlecli
 
 // Session provenance is a client-side composition of the daemon's ledgers and
 // transcript file surface. The daemon owns session identity and host routing;
-// felt filters the composite ledger and materializes remote transcript bytes.
+// shuttle filters the composite ledger and materializes remote transcript bytes.
 // Transcript search uses a separate local, rebuildable index over native JSONL.
 
 import (
@@ -49,9 +49,7 @@ type TranscriptReceipt struct {
 }
 
 // SessionProvenance mirrors the composite session ledger while leaving the
-// transcript receipt beside (rather than inside) the machine pairing. The
-// predecessor/children fields are optional because old ledger rows predate
-// explicit lineage; absence is not interpreted as proof of no lineage.
+// transcript receipt beside (rather than inside) the machine pairing.
 type SessionProvenance struct {
 	Fiber     string `json:"fiber,omitempty"`
 	FiberID   string `json:"fiber_id,omitempty"`

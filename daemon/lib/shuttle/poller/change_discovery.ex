@@ -48,11 +48,13 @@ defmodule Shuttle.Poller.ChangeDiscovery do
   defp scan(state, store, index) do
     previous = if is_binary(index), do: index, else: "{}"
 
-    case state.runner.cmd("shuttle", ["-C", store, "scan-changes"],
+    case Shuttle.CLI.run_in_store(store, ["scan-changes"],
+           runner: state.runner,
            input: previous,
-           timeout_ms: 60_000
+           timeout_ms: 60_000,
+           stderr_to_stdout: false
          ) do
-      {output, 0} ->
+      {:ok, output} ->
         with [header, next] <- String.split(output, "\n", parts: 2),
              {:ok, %{"ids" => ids, "indexed_paths" => indexed_paths}} <- Jason.decode(header),
              true <- is_binary(next) and next != "",
@@ -62,8 +64,11 @@ defmodule Shuttle.Poller.ChangeDiscovery do
           error -> {:error, inspect(error)}
         end
 
-      {output, status} ->
+      {:command_error, status, output} ->
         {:error, "scan-changes exited #{inspect(status)}: #{String.slice(output, 0, 500)}"}
+
+      {:error, reason} ->
+        {:error, "scan-changes failed: #{reason}"}
     end
   end
 end

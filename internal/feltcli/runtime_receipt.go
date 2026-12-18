@@ -510,9 +510,10 @@ func claudeConfiguredSourceFrom(settings receiptClaudeSettings) string {
 	if s, _ := m["source"].(map[string]any); s != nil {
 		kind, _ := s["source"].(string)
 		if kind == "directory" {
-			return receiptStringField(s, "path")
+			v, _ := s["path"].(string)
+			return v
 		}
-		if repo := receiptStringField(s, "repo"); repo != "" {
+		if repo, _ := s["repo"].(string); repo != "" {
 			return kind + ":" + repo
 		}
 	}

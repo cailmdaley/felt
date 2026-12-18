@@ -64,7 +64,6 @@ export const TIER0 = 0.13
 /** At or below this the map shows street detail (render tier 2). */
 export const TIER2 = 0.028
 /** At or below this the priority names (ask, review) show. */
-export const NAMES_PRIORITY = 0.083
 /** At or below this every open thread is named. */
 export const NAMES_ALL = 0.023
 /** How far beyond the whole world the zoom may go out, as a factor of its fit. */
