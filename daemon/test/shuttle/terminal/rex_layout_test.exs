@@ -1181,6 +1181,84 @@ defmodule Shuttle.Terminal.RexLayoutTest do
       {:ok, wins} = Rex.windows(FakeRex, sid)
       assert Enum.map(wins, & &1["window_id"]) == [view_wid, child_wid]
     end
+
+    test "reopening a tempered fiber keeps its new page pane while the Poller cache is still stale" do
+      now = ~U[2026-12-18 20:15:35Z]
+
+      # Launch creates [chat | page] with binding created_at = DateTime.utc_now() (after closed_at).
+      assert :ok = Backend.launch(FakeRex, @name_a, "/tmp", "worker.sh", fiber: @root <> "/a")
+
+      {:ok, doc0} = RexBindings.read()
+      sid = doc0["bindings"][@name_a]["session_id"]
+      page_bid = doc0["bindings"][@name_a]["page_block_id"]
+      assert is_binary(page_bid)
+
+      # Poller cache still holds the pre-reopen tempered row (closed before the new launch).
+      stale_tempered = %{
+        "id" => @uid_a,
+        "uid" => @uid_a,
+        "slug" => @root <> "/a",
+        "status" => "closed",
+        "tempered" => true,
+        "closed_at" => "2026-11-19T10:34:09Z",
+        "shuttle" => %{
+          "host" => "test-host",
+          "kind" => "oneshot",
+          "runtime" => %{"dispatched_at" => "2026-11-19T07:33:01Z"}
+        }
+      }
+
+      assert :ok = RexLayout.reconcile(FakeRex, fibers: [stale_tempered], now: now)
+
+      # The freshly launched page block must survive and stay open.
+      assert Enum.any?(blocks(sid), &(&1["block_id"] == page_bid))
+      {:ok, doc1} = RexBindings.read()
+      assert doc1["bindings"][@name_a]["page_block_id"] == page_bid
+      assert doc1["places"][@uid_a]["page_block_id"] == page_bid
+      refute doc1["places"][@uid_a]["page_closed"] == true
+
+      # Once the Poller refreshes to status: active, the page stays attached with page_closed: false.
+      refreshed_active = %{
+        "id" => @uid_a,
+        "uid" => @uid_a,
+        "slug" => @root <> "/a",
+        "status" => "active",
+        "shuttle" => %{"host" => "test-host", "kind" => "oneshot"}
+      }
+
+      assert :ok = RexLayout.reconcile(FakeRex, fibers: [refreshed_active], now: now)
+      assert Enum.any?(blocks(sid), &(&1["block_id"] == page_bid))
+      {:ok, doc2} = RexBindings.read()
+      assert doc2["places"][@uid_a]["page_block_id"] == page_bid
+      assert doc2["places"][@uid_a]["page_closed"] == false
+    end
+
+    test "tempering a fiber after its worker launched still closes its page without leaving a dangling page_block_id" do
+      now = ~U[2026-12-18 20:15:35Z]
+      assert :ok = Backend.launch(FakeRex, @name_a, "/tmp", "worker.sh", fiber: @root <> "/a")
+
+      {:ok, doc0} = RexBindings.read()
+      sid = doc0["bindings"][@name_a]["session_id"]
+      page_bid = doc0["bindings"][@name_a]["page_block_id"]
+      assert is_binary(page_bid)
+
+      # Tempered AFTER the worker launched (far future closed_at > created_at).
+      tempered_after = %{
+        "id" => @uid_a,
+        "uid" => @uid_a,
+        "slug" => @root <> "/a",
+        "status" => "closed",
+        "tempered" => true,
+        "closed_at" => "2099-01-01T00:00:00Z",
+        "shuttle" => %{"host" => "test-host", "kind" => "oneshot"}
+      }
+
+      assert :ok = RexLayout.reconcile(FakeRex, fibers: [tempered_after], now: now)
+      refute Enum.any?(blocks(sid), &(&1["block_id"] == page_bid))
+      {:ok, doc1} = RexBindings.read()
+      assert doc1["bindings"][@name_a]["page_block_id"] == nil
+      refute doc1["bindings"][@name_a]["page_closed"] == true
+    end
   end
 
   describe "S4: session ordering, marks, chosen channels, and Tab 1 family view" do

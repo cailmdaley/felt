@@ -201,7 +201,7 @@ defmodule Shuttle.Terminal.RexLayout do
       for fiber <- rows,
           uid = fiber["uid"] || fiber["id"],
           is_binary(uid) and uid != "",
-          Lifecycle.column(fiber, Map.has_key?(live_by_uid, uid)) in ["tempered", "discarded"],
+          effective_column(fiber, live_by_uid[uid]) in ["tempered", "discarded"],
           into: MapSet.new(),
           do: uid
 
@@ -213,8 +213,9 @@ defmodule Shuttle.Terminal.RexLayout do
 
         if is_binary(uid) and uid != "" and is_binary(path) and path != "" and
              owned_or_tracked?(fiber, uid, own_host_id, live_by_uid, live_places) do
-          live? = Map.has_key?(live_by_uid, uid)
-          column = Lifecycle.column(fiber, live?)
+          live_entry = live_by_uid[uid]
+          live? = live_entry != nil
+          column = effective_column(fiber, live_entry)
 
           if column not in ["tempered", "discarded"] do
             fam = Tree.family(path, family_rows)
@@ -402,6 +403,28 @@ defmodule Shuttle.Terminal.RexLayout do
       fiber when is_map(fiber) -> fiber
     end)
   end
+
+  # A live worker whose binding was created after a closed fiber's `closed_at`
+  # was just reopened or resumed; keep it in flight even if the cached fiber
+  # row has not refreshed from disk yet.
+  defp effective_column(fiber, live_entry) do
+    if binding_launched_after_close?(live_entry, fiber) do
+      "in_flight"
+    else
+      Lifecycle.column(fiber, live_entry != nil)
+    end
+  end
+
+  defp binding_launched_after_close?({_name, %{"created_at" => created_at}}, fiber)
+       when is_binary(created_at) do
+    created_ms = Poller.iso_to_unix_ms(created_at)
+    closed_ms = Poller.iso_to_unix_ms(fiber["closed_at"] || fiber["closed-at"])
+
+    fiber["status"] == "closed" and is_integer(created_ms) and is_integer(closed_ms) and
+      created_ms > closed_ms
+  end
+
+  defp binding_launched_after_close?(_, _), do: false
 
   defp fiber_uid_by_path(rows, family_rows) do
     for fiber <- family_rows ++ rows,
@@ -1740,6 +1763,11 @@ defmodule Shuttle.Terminal.RexLayout do
   end
 
   defp apply_pure_one({:close_block, %{session_id: sid, block_id: bid}}, obs, meta) do
+    drop_page = fn
+      %{"page_block_id" => ^bid} = entry -> Map.delete(entry, "page_block_id")
+      entry -> entry
+    end
+
     obs =
       obs
       |> update_in([:sessions, sid, :blocks], &Enum.reject(&1, fn b -> b.block_id == bid end))
@@ -1748,6 +1776,9 @@ defmodule Shuttle.Terminal.RexLayout do
         |> Enum.map(&%{&1 | block_ids: List.delete(&1.block_ids, bid)})
         |> Enum.reject(&(&1.block_ids == []))
       end)
+      |> update_in([:bindings], fn m -> Map.new(m || %{}, fn {k, v} -> {k, drop_page.(v)} end) end)
+      |> update_in([:places], fn m -> Map.new(m || %{}, fn {k, v} -> {k, drop_page.(v)} end) end)
+      |> update_in([:views], fn m -> Map.new(m || %{}, fn {k, v} -> {k, drop_page.(v)} end) end)
 
     {obs, meta}
   end
@@ -2288,10 +2319,16 @@ defmodule Shuttle.Terminal.RexLayout do
 
   defp apply_one(runner, {:close_block, %{session_id: sid, block_id: bid} = args}, state, locked?) do
     maybe_lock(locked?, args[:family], fn ->
-      case Rex.call(runner, "block.close", %{"block_id" => bid}, session: sid) do
-        {:ok, _} -> {:ok, state}
-        {:error, :not_found} -> {:ok, state}
-        error -> error
+      result =
+        case Rex.call(runner, "block.close", %{"block_id" => bid}, session: sid) do
+          {:ok, _} -> :ok
+          {:error, :not_found} -> :ok
+          error -> error
+        end
+
+      with :ok <- result,
+           :ok <- Bindings.clear_page_blocks(MapSet.new([bid])) do
+        {:ok, state}
       end
     end)
   end
