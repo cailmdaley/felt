@@ -154,6 +154,11 @@ func (i *Index) CatchUp(ctx context.Context, roots []Root, rebuild bool) ([]stri
 				return nil
 			}
 			if d.IsDir() {
+				if enter := formats[root.Harness].enterDir; enter != nil && path != root.Path {
+					if rel, relErr := filepath.Rel(root.Path, path); relErr == nil && !enter(filepath.ToSlash(rel)) {
+						return filepath.SkipDir
+					}
+				}
 				return nil
 			}
 			if !d.Type().IsRegular() || !strings.HasSuffix(path, ".jsonl") {

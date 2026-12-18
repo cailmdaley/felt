@@ -10,6 +10,9 @@ import (
 // format is how the index reads one harness's transcripts. Every harness in
 // internal/harness has one.
 type format struct {
+	// enterDir reports whether CatchUp descends into a directory at slash-
+	// separated path rel under the harness's root. Nil descends everywhere.
+	enterDir func(rel string) bool
 	// indexes reports whether a .jsonl file under the harness's root holds a
 	// conversation, rather than a copy or a fragment of one.
 	indexes func(path string) bool
@@ -20,13 +23,35 @@ type format struct {
 }
 
 var formats = map[string]format{
-	"claude": {indexes: anyFile, session: uuidSuffix, line: native("claude")},
+	"claude": {enterDir: claudeDir, indexes: anyFile, session: uuidSuffix, line: native("claude")},
 	"codex": {
 		indexes: func(path string) bool { return strings.HasPrefix(filepath.Base(path), "rollout-") },
 		session: uuidSuffix, line: native("codex"),
 	},
 	"pi":          {indexes: anyFile, session: uuidSuffix, line: native("pi")},
-	"antigravity": {indexes: antigravityTranscript, session: antigravitySession, line: antigravityLine},
+	"antigravity": {enterDir: antigravityDir, indexes: antigravityTranscript, session: antigravitySession, line: antigravityLine},
+}
+
+// claudeDir skips tool-results/, which holds raw tool output dumps rather than
+// JSONL transcripts.
+func claudeDir(rel string) bool {
+	return rel != "tool-results" && !strings.HasSuffix(rel, "/tool-results")
+}
+
+// antigravityDir limits CatchUp to brain/<id>/.system_generated/logs so
+// WalkDir skips steps/, tasks/, scratch/ and artifacts/ inside each brain.
+func antigravityDir(rel string) bool {
+	parts := strings.Split(rel, "/")
+	switch len(parts) {
+	case 1:
+		return true
+	case 2:
+		return parts[1] == ".system_generated"
+	case 3:
+		return parts[1] == ".system_generated" && parts[2] == "logs"
+	default:
+		return false
+	}
 }
 
 func parseLine(harness string, line []byte, meta *metadata) ([]message, error) {

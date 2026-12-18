@@ -234,3 +234,82 @@ func TestUppercaseORMakesNeighbouringTermsAlternatives(t *testing.T) {
 		t.Fatalf("want the tuesday and wednesday seminars: %+v", hits)
 	}
 }
+
+// Antigravity stores thousands of step outputs, task logs and scratch files
+// beside brain/<id>/.system_generated/logs/, and Claude writes raw tool dumps
+// into tool-results/. CatchUp must skip those subtrees so cluster NFS walks
+// stay bounded by conversation count instead of step count.
+func TestCatchUpSkipsNonTranscriptSubtrees(t *testing.T) {
+	i := testIndex(t)
+	agRoot := filepath.Join(t.TempDir(), "brain")
+	conv := filepath.Join(agRoot, "e63c2d73-3d33-457e-9457-0ab8670fac39")
+	logsDir := filepath.Join(conv, ".system_generated", "logs")
+	stepsDir := filepath.Join(conv, ".system_generated", "steps")
+	scratchDir := filepath.Join(conv, "scratch")
+	for _, d := range []string{logsDir, stepsDir, scratchDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	src := filepath.Join("..", "..", "daemon", "test", "fixtures", "harnesses", "antigravity", "transcript.jsonl")
+	b, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(logsDir, "transcript_full.jsonl"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Plant transcripts inside skipped subtrees and make them unreadable when
+	// non-root: CatchUp must neither index them nor report walk errors.
+	if err := os.WriteFile(filepath.Join(stepsDir, "stray.jsonl"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(scratchDir, "stray.jsonl"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(stepsDir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(stepsDir, 0o700) })
+	if err := os.Chmod(scratchDir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(scratchDir, 0o700) })
+
+	claudeRoot := filepath.Join(t.TempDir(), "projects")
+	proj := filepath.Join(claudeRoot, "-work-sky")
+	toolResults := filepath.Join(proj, "11111111-1111-4111-8111-111111111111", "tool-results")
+	if err := os.MkdirAll(toolResults, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(proj, "11111111-1111-4111-8111-111111111111.jsonl"), []byte(userLine("claude transcript needle")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(toolResults, "dump.jsonl"), []byte(userLine("ignored tool dump needle")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(toolResults, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(toolResults, 0o700) })
+
+	problems, err := i.CatchUp(ctx, []Root{
+		{Harness: "antigravity", Path: agRoot},
+		{Harness: "claude", Path: claudeRoot},
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(problems) != 0 {
+		t.Fatalf("CatchUp walked skipped subtrees: %v", problems)
+	}
+	if hits := search(t, i, "VMPZ convention", Options{}); len(hits) != 1 {
+		t.Fatalf("want 1 antigravity hit, got %d", len(hits))
+	}
+	if hits := search(t, i, "claude transcript needle", Options{}); len(hits) != 1 {
+		t.Fatalf("want 1 claude hit, got %d", len(hits))
+	}
+	if hits := search(t, i, "ignored tool dump needle", Options{}); len(hits) != 0 {
+		t.Fatalf("indexed tool-results dump: %+v", hits)
+	}
+}
