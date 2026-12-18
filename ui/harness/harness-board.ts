@@ -36,7 +36,7 @@
 import { addChannelsFixtures, addDeskFixtures } from './channels-fixtures.js'
 import { addChangeFixtures, bakeFixtureChange, listFixturePRs } from './change-fixtures.js'
 import { mapTerrainFixture } from './map-fixtures.js'
-import { loomFixture } from '../scripts/map-fixture-gen.js'
+import { loomFixture } from './map-fixture-gen.js'
 import { stampLifecycle } from './ownerLifecycle.js'
 import { addNavigationFixtures } from './nav-back-fixtures.js'
 import { addFamilyFixtures, addFrontierFixtures, addRemotePageFixture, addThreadFixtures, addThreadReviewFixtures } from './thread-fixtures.js'

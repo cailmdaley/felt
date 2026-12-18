@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { mapTerrainFixture } from '../../harness/map-fixtures.js'
-import { loomFixture } from '../../scripts/map-fixture-gen.js'
+import { loomFixture } from '../../harness/map-fixture-gen.js'
 import { layout } from './layout.js'
 import { citersView, fiberView, plainFiberView, selectionView, type SelectionContext, type SelectionView } from './selection.js'
 import type { ContinentSelection, PinSelectionItem, TileOwner } from './types.js'

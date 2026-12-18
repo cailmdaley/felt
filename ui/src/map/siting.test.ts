@@ -8,7 +8,7 @@
 import { describe, expect, it } from 'vitest'
 import fc from 'fast-check'
 import * as THREE from 'three'
-import { loomFixture } from '../../scripts/map-fixture-gen.js'
+import { loomFixture } from '../../harness/map-fixture-gen.js'
 import {
   SITE_FOOTING_RADIUS,
   buildCoverFlora,

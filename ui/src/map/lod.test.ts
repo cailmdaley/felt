@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import { describe, expect, it } from 'vitest'
-import { loomFixture } from '../../scripts/map-fixture-gen.js'
+import { loomFixture } from '../../harness/map-fixture-gen.js'
 import { Batcher } from './batches.js'
 import { TIER0, TIER2, groundOf, groundToScreen } from './camera.js'
 import { DEFAULT_TERRAIN_PARAMS, SEA_Y, makeTerrainSampler } from './geomorphology.js'

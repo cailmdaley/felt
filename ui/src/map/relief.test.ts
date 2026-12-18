@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { loomFixture } from '../../scripts/map-fixture-gen.js'
+import { loomFixture } from '../../harness/map-fixture-gen.js'
 import { buildingForm, plainFiberForm } from './assets.js'
 import {
   DEFAULT_TERRAIN_PARAMS,

@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { describe, expect, it } from 'vitest'
 import { mapTerrainFixture } from '../../harness/map-fixtures.js'
-import { loomFixture } from '../../scripts/map-fixture-gen.js'
+import { loomFixture } from '../../harness/map-fixture-gen.js'
 import { K, TIER0, TIER2, VIEW_DIRECTION } from './camera.js'
 import {
   COVER_MAX_BORDER_DIST,

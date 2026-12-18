@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { mapTerrainFixture } from '../../harness/map-fixtures.js'
-import { loomFixture } from '../../scripts/map-fixture-gen.js'
+import { loomFixture } from '../../harness/map-fixture-gen.js'
 import { DEFAULT_TERRAIN_PARAMS } from './geomorphology.js'
 import type { TerrainBundle, TreeLink, TreeRow } from './types.js'
 import { computeWorld, worldTransfer, type WorldData, type WorldInput, type WorldStore } from './world.js'

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { mapTerrainFixture } from '../../harness/map-fixtures.js'
-import { loomFixture } from '../../scripts/map-fixture-gen.js'
+import { loomFixture } from '../../harness/map-fixture-gen.js'
 import { DEFAULT_TERRAIN_PARAMS, makeTerrainSampler } from './geomorphology.js'
 import { RADIUS, TOWN_GAP, key, layout, seatSpacing, unworld, world } from './layout.js'
 import type { AtlasLayout, TerrainBundle, TerrainSampler } from './types.js'

@@ -19,7 +19,7 @@ import {
   type ShapeCache,
 } from './layout.js'
 import { mapTerrainFixture } from '../../harness/map-fixtures.js'
-import { loomFixture } from '../../scripts/map-fixture-gen.js'
+import { loomFixture } from '../../harness/map-fixture-gen.js'
 import { COTTAGE_WIDTH } from './scale.js'
 import { cityState, collectHosts, hostColor, mergeCompositeSnapshot } from './states.js'
 import type { AtlasLayout, TerrainBundle, TreeLink, TreeRow } from './types.js'
