@@ -11,11 +11,11 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/cailmdaley/felt/internal/atomicfile"
 	"github.com/cailmdaley/felt/internal/shuttle"
+	"github.com/cailmdaley/felt/internal/tailnetdial"
 	"github.com/spf13/cobra"
 )
 
@@ -76,23 +76,7 @@ type remoteDefaults struct {
 	Discover *bool `json:"discover,omitempty"`
 }
 
-// proxyEndpoint is defaults.https_proxy after parsing: a host with no IPv6
-// brackets (that is the form the daemon hands its HTTP client) and a port as an
-// integer. The zero value means "no proxy configured", which is a perfectly
-// ordinary fleet — only a hub whose mesh VPN runs in userspace needs one.
-//
-// Host and port are kept apart rather than joined into one string:
-// "localhost:1055" and "localhost:01055" are the same endpoint but different
-// strings, so the parity fixture asserts the parsed pair.
-type proxyEndpoint struct {
-	Host string
-	Port int
-}
-
-// configured reports whether a proxy was given at all. A half-parsed endpoint
-// never escapes parseProxyEndpoint — it returns an error instead — so host and
-// port are either both set or both zero.
-func (p proxyEndpoint) configured() bool { return p.Host != "" && p.Port != 0 }
+type proxyEndpoint = tailnetdial.ProxyEndpoint
 
 // normalizedTailscaleSocket validates defaults.tailscale_socket using the same
 // path grammar as remote_socket. An absent value, or "system", is an ordinary
@@ -100,7 +84,7 @@ func (p proxyEndpoint) configured() bool { return p.Host != "" && p.Port != 0 }
 // validates the file.
 func (d remoteDefaults) normalizedTailscaleSocket() (string, error) {
 	path := strings.TrimSpace(d.TailscaleSocket)
-	if path == "" || path == systemTailscaleSocket {
+	if path == "" || path == tailnetdial.SystemSocket {
 		return "", nil
 	}
 	if err := validateRemoteSocket(path); err != nil {
@@ -188,71 +172,10 @@ func (a *app) defaultTailscaleSocketCheck() (path, refused string) {
 	if a.hostGOOS != "linux" {
 		return "", "default socket is Linux-only"
 	}
-	if reason := literalSocketProblem(path, home, os.Geteuid()); reason != "" {
+	if reason := tailnetdial.LiteralSocketProblem(path, home, os.Geteuid()); reason != "" {
 		return "", reason
 	}
 	return path, ""
-}
-
-// literalSocketProblem mirrors Shuttle.Host.private_socket_problem/3. top is
-// stat'ed (a cluster's $HOME is often a symlink the system set up) and must
-// pass unsafeDirReason. Every component below it is walked literally with
-// lstat: a symlink anywhere is refused, each directory must pass
-// unsafeDirReason, and the last component must be a Unix socket owned by euid.
-// The socket's own mode is not constrained: it governs who may connect, while
-// who may replace it is decided by the directories above it.
-func literalSocketProblem(path, top string, euid int) string {
-	rel, err := filepath.Rel(top, path)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, "../") {
-		return fmt.Sprintf("%s is not under %s", path, top)
-	}
-	info, err := os.Stat(top)
-	if err != nil {
-		return fmt.Sprintf("%s: %v", top, err)
-	}
-	if !info.IsDir() {
-		return top + ": not a directory"
-	}
-	if reason := unsafeDirReason(info, euid); reason != "" {
-		return fmt.Sprintf("%s: %s", top, reason)
-	}
-	parts := strings.Split(rel, string(filepath.Separator))
-	current := top
-	for i, name := range parts {
-		current = filepath.Join(current, name)
-		info, err := os.Lstat(current)
-		switch {
-		case err != nil:
-			return fmt.Sprintf("%s: %v", current, err)
-		case info.Mode()&os.ModeSymlink != 0:
-			return current + " is a symlink"
-		case i < len(parts)-1:
-			if !info.IsDir() {
-				return current + ": not a directory"
-			}
-			if reason := unsafeDirReason(info, euid); reason != "" {
-				return fmt.Sprintf("%s: %s", current, reason)
-			}
-		case info.Mode()&os.ModeSocket == 0:
-			return current + ": not a Unix socket"
-		default:
-			if st, ok := info.Sys().(*syscall.Stat_t); ok && int(st.Uid) != euid {
-				return fmt.Sprintf("%s: owned by uid %d, not this uid %d", current, st.Uid, euid)
-			}
-		}
-	}
-	return ""
-}
-
-// String is the human form `remotes list` prints and nothing parses back. It
-// goes through net.JoinHostPort so an IPv6 proxy comes out bracketed
-// ("[::1]:1055") and therefore re-parseable if an operator copies the line
-// straight back into the fleet file.
-func (p proxyEndpoint) String() string {
-	if !p.configured() {
-		return ""
-	}
-	return net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
 }
 
 // normalizedHTTPSProxy parses defaults.https_proxy. An absent value yields the
@@ -260,70 +183,11 @@ func (p proxyEndpoint) String() string {
 // `remotes list` is the fleet's validator and a proxy the daemon silently
 // ignores is exactly how every https:// remote goes stale with no explanation.
 func (d remoteDefaults) normalizedHTTPSProxy() (proxyEndpoint, error) {
-	return parseProxyEndpoint(d.HTTPSProxy)
+	return tailnetdial.ParseProxyEndpoint(d.HTTPSProxy)
 }
 
-// parseProxyEndpoint is the shared proxy grammar, in Go.
-// Shuttle.Remotes.parse_proxy/1 implements the same rules on the Elixir side and
-// daemon/test/fixtures/remotes/expected.json asserts the result in both
-// languages, with a mirrored unit table in each suite — a rule that changes in
-// one language has to change in the other or a suite goes red.
-//
-// The grammar is deliberately narrower than a URL: `[scheme://][userinfo@]host:port`.
-//
-//   - The scheme, when present, must be http or https (case-insensitive). This
-//     is an HTTP CONNECT proxy; reading socks5:// as one would produce a client
-//     that quietly talks the wrong protocol, which fails the same silent way a
-//     dropped proxy does.
-//   - Userinfo is accepted and dropped. The daemon's client does not do proxy
-//     auth, and a credential in this file would be a surprise either way.
-//   - A path, query, or fragment is REJECTED rather than ignored. A proxy
-//     address has none, so their presence means the operator pasted something
-//     that is not a proxy address, and ignoring the tail would accept a string
-//     whose meaning we are guessing at.
-//   - The port must be written out and must land in 1..65535. A scheme's default
-//     port is a guess about a local proxy nobody runs on 80, so "https://h" is an
-//     error, not port 443. Leading zeros parse as the integer they denote
-//     ("01055" is 1055), which is precisely why the parsed port, not the source
-//     text, is what both readers compare.
-//   - An IPv6 literal keeps its brackets only in the source text: "[::1]:1055"
-//     yields host "::1".
 func parseProxyEndpoint(raw string) (proxyEndpoint, error) {
-	rest := strings.TrimSpace(raw)
-	if rest == "" {
-		return proxyEndpoint{}, nil
-	}
-
-	if i := strings.Index(rest, "://"); i >= 0 {
-		scheme := strings.ToLower(rest[:i])
-		if scheme != "http" && scheme != "https" {
-			return proxyEndpoint{}, fmt.Errorf("scheme %q is not http or https", rest[:i])
-		}
-		rest = rest[i+len("://"):]
-	}
-
-	// Checked before userinfo is stripped: a "/" or "?" ahead of the "@" is not
-	// a userinfo character either, so there is no input where rejecting early
-	// loses a valid parse.
-	if strings.ContainsAny(rest, "/?#") {
-		return proxyEndpoint{}, fmt.Errorf("a proxy address has no path, query, or fragment")
-	}
-	if i := strings.LastIndex(rest, "@"); i >= 0 {
-		rest = rest[i+1:]
-	}
-
-	host, portText, err := net.SplitHostPort(rest)
-	if err != nil {
-		return proxyEndpoint{}, fmt.Errorf("want host:port with the port written out")
-	}
-	if host == "" {
-		return proxyEndpoint{}, fmt.Errorf("no host")
-	}
-	port, err := shuttle.ParsePort(portText)
-	if err != nil {
-		return proxyEndpoint{}, err
-	}
-	return proxyEndpoint{Host: host, Port: port}, nil
+	return tailnetdial.ParseProxyEndpoint(raw)
 }
 
 // remoteSpec is one entry in the fleet.
@@ -466,7 +330,7 @@ func (a *app) normalizeRemotes(doc *remotesFile) error {
 		if err != nil {
 			return fmt.Errorf("defaults.tailscale_socket %q: %w", strings.TrimSpace(defaults.TailscaleSocket), err)
 		}
-		if proxy.configured() && socket != "" {
+		if proxy.Configured() && socket != "" {
 			return fmt.Errorf("defaults.https_proxy and defaults.tailscale_socket are mutually exclusive")
 		}
 		// "system" stays in the document: it is a choice, not an absent value.
@@ -644,20 +508,8 @@ func privateHTTPSAuthority(raw string) string {
 	return net.JoinHostPort(host, port)
 }
 
-// remoteSocketPattern is the whole alphabet a remote socket path may use.
-var remoteSocketPattern = regexp.MustCompile(`^/[A-Za-z0-9._/@+-]+$`)
-
-// validateRemoteSocket checks a remote socket path: an absolute, clean path in
-// the allowlisted alphabet. Its length is the remote kernel's business and is
-// checked there, by the remote's own `host --json`.
 func validateRemoteSocket(path string) error {
-	if !remoteSocketPattern.MatchString(path) {
-		return fmt.Errorf("must be an absolute path of letters, digits and . _ / @ + - only")
-	}
-	if filepath.Clean(path) != path {
-		return fmt.Errorf("must be a clean path (no '..', '.', '//' or trailing '/')")
-	}
-	return nil
+	return tailnetdial.ValidateSocketPath(path)
 }
 
 func firstNonZero(values ...int) int {
@@ -818,7 +670,7 @@ server without one (local-only: no other machine can add it).
 				return nil
 			}
 			if doc.Defaults != nil {
-				if proxy, _ := doc.Defaults.normalizedHTTPSProxy(); proxy.configured() {
+				if proxy, _ := doc.Defaults.normalizedHTTPSProxy(); proxy.Configured() {
 					fmt.Fprintf(a.env.Stdout, "https:// remotes via proxy %s\n", proxy)
 				}
 			}

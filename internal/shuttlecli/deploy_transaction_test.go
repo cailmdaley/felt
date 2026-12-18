@@ -87,7 +87,7 @@ func newDeployFleet(t *testing.T) *deployFleet {
 		t.Helper()
 		sysenvtest.LinkScript(t, path, body)
 	}
-	for _, relative := range []string{"bin/shuttle-deploy", "go.mod", "scripts/deploy-lock/main.go", "scripts/deploy-relay/main.go", "scripts/deploy-run.sh"} {
+	for _, relative := range []string{"bin/shuttle-deploy", "go.mod", "internal/tailnetdial/tailnetdial.go", "scripts/deploy-lock/main.go", "scripts/deploy-relay/main.go", "scripts/deploy-run.sh"} {
 		data, err := os.ReadFile(filepath.Join("../..", relative))
 		if err != nil {
 			t.Fatal(err)
@@ -153,7 +153,7 @@ exec `+shellQuote(realRm)+` "$@"
 	if err != nil {
 		t.Fatal(err)
 	}
-	link(filepath.Join(f.bin, "go"), "#!/bin/sh\nif [ \"${FAIL_LOCK_BUILD:-0}\" = 1 ] && [ \"${TEST_REMOTE:-0}\" = 1 ]; then echo 'bootstrap-stderr-token' >&2; exit 42; fi\nif [ \"$1\" = build ]; then\n [ \"$GOMAXPROCS\" = 2 ] && [ \"$GOFLAGS\" = -p=2 ] || { echo 'uncapped lock bootstrap' >&2; exit 31; }\n [ \"$2\" = -C ] || { echo 'lock helper builds outside its module' >&2; exit 33; }\n case \"$3\" in \"$HOME\"/.shuttle/deploy/tools/*) ;; *) echo 'lock executable depends on tmp mount' >&2; exit 32;; esac\n grep -q '^toolchain ' \"$3/go.mod\" || { echo 'lock helper has no pinned toolchain' >&2; exit 34; }\nfi\n"+lockBuildCache(realGo)+"exec '"+realGo+"' \"$@\"\n")
+	link(filepath.Join(f.bin, "go"), "#!/bin/sh\nif [ \"${FAIL_LOCK_BUILD:-0}\" = 1 ] && [ \"${TEST_REMOTE:-0}\" = 1 ]; then echo 'bootstrap-stderr-token' >&2; exit 42; fi\nif [ \"$1\" = build ]; then\n [ \"$GOMAXPROCS\" = 2 ] && [ \"$GOFLAGS\" = -p=2 ] || { echo 'uncapped lock bootstrap' >&2; exit 31; }\n [ \"$2\" = -C ] || { echo 'lock helper builds outside its module' >&2; exit 33; }\n out=\"$5\"; case \"$out\" in /*) ;; *) out=\"$3/$out\" ;; esac\n case \"$out\" in \"$HOME\"/.shuttle/deploy/tools/*) ;; *) echo 'lock executable depends on tmp mount' >&2; exit 32;; esac\n grep -q '^toolchain ' \"$3/go.mod\" || { echo 'lock helper has no pinned toolchain' >&2; exit 34; }\nfi\n"+lockBuildCache(realGo)+"exec '"+realGo+"' \"$@\"\n")
 	realSleep, err := exec.LookPath("sleep")
 	if err != nil {
 		t.Fatal(err)

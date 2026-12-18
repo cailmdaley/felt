@@ -1320,9 +1320,7 @@ printf '%s\n' "$LOCK_MOD" > "$LOCAL_TOOL/go.mod"
 GOMAXPROCS=2 GOFLAGS=-p=2 go build -C "$LOCAL_TOOL" -o lock . || exit 1
 for h in $HOSTS; do
   [ "$h" = local ] || uses_ssh "$h" && continue
-  mkdir "$LOCAL_TOOL/relay.src" && cp "$REPO/scripts/deploy-relay/main.go" "$LOCAL_TOOL/relay.src/" &&
-    printf '%s\n' "$LOCK_MOD" > "$LOCAL_TOOL/relay.src/go.mod" &&
-    GOMAXPROCS=2 GOFLAGS=-p=2 go build -C "$LOCAL_TOOL/relay.src" -o ../relay . || exit 1
+  GOMAXPROCS=2 GOFLAGS=-p=2 go build -C "$REPO" -o "$LOCAL_TOOL/relay" ./scripts/deploy-relay || exit 1
   break
 done
 UI_SNAPSHOT="$RUN_DIR/ui"

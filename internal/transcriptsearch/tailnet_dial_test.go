@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/cailmdaley/felt/internal/sysenv"
+	"github.com/cailmdaley/felt/internal/tailnetdial"
 )
 
 func shortTempDir(t *testing.T) string {
@@ -50,8 +51,8 @@ func TestIsTailnetHost(t *testing.T) {
 		{"127.0.0.1", false},
 	}
 	for _, tc := range cases {
-		if got := isTailnetHost(tc.host); got != tc.want {
-			t.Errorf("isTailnetHost(%q) = %v, want %v", tc.host, got, tc.want)
+		if got := tailnetdial.IsTailnetHost(tc.host); got != tc.want {
+			t.Errorf("IsTailnetHost(%q) = %v, want %v", tc.host, got, tc.want)
 		}
 	}
 }

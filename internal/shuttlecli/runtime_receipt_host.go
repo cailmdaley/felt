@@ -32,6 +32,7 @@ import (
 
 	"github.com/cailmdaley/felt/internal/shuttle"
 	"github.com/cailmdaley/felt/internal/sysenv"
+	"github.com/cailmdaley/felt/internal/tailnetdial"
 )
 
 // ReceiptHost reports the declared class against the observed host.
@@ -222,7 +223,7 @@ func (a *app) gatherHostEvidence() hostEvidence {
 			ev.tailscaleConfigError = fmt.Sprintf("invalid defaults.https_proxy: %v", proxyErr)
 		case socketErr != nil:
 			ev.tailscaleConfigError = fmt.Sprintf("invalid defaults.tailscale_socket: %v", socketErr)
-		case proxy.configured() && socket != "":
+		case proxy.Configured() && socket != "":
 			ev.tailscaleConfigError = "defaults.https_proxy and defaults.tailscale_socket are mutually exclusive"
 		case socket != "":
 			ev.tailscaleSocket = socket
@@ -230,7 +231,7 @@ func (a *app) gatherHostEvidence() hostEvidence {
 		if ev.tailscaleSocket != "" && socketErr == nil {
 			ev.tailnetSocketEvidence = a.inspectTailnetSocket(ev.tailscaleSocket, os.Geteuid())
 		}
-		if socket != "" && socketErr == nil && !proxy.configured() {
+		if socket != "" && socketErr == nil && !proxy.Configured() {
 			for _, remote := range doc.Remotes {
 				parsed, err := url.Parse(remote.URL)
 				if remote.enabledOr() && err == nil && strings.EqualFold(parsed.Scheme, "https") {
@@ -1247,24 +1248,11 @@ func firstUnsafeAncestor(dir string, euid int) string {
 		if err != nil {
 			return fmt.Sprintf("%s (unreadable: %v)", p, err)
 		}
-		if reason := unsafeDirReason(info, euid); reason != "" {
+		if reason := tailnetdial.UnsafeDirReason(info, euid); reason != "" {
 			return fmt.Sprintf("%s (%s)", p, reason)
 		}
 		if parent := filepath.Dir(p); parent == p {
 			return ""
 		}
 	}
-}
-
-// unsafeDirReason is StrictModes' test for one directory.
-func unsafeDirReason(info os.FileInfo, euid int) string {
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if ok && int(st.Uid) != euid && st.Uid != 0 {
-		return fmt.Sprintf("owned by uid %d", st.Uid)
-	}
-	mode := info.Mode()
-	if mode.Perm()&0o022 != 0 && mode&os.ModeSticky == 0 {
-		return fmt.Sprintf("mode %04o is group- or other-writable without the sticky bit", mode.Perm())
-	}
-	return ""
 }
