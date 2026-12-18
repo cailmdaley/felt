@@ -19,6 +19,7 @@
 --       rest = "alt+cmd+s",
 --       discard = "alt+cmd+x",
 --       new_session = "alt+cmd+n",
+--       listen = "alt+cmd+v",
 --     },
 --     url = "http://127.0.0.1:4000",  -- local Shuttle daemon base URL
 --     curl = "curl",                  -- curl executable
@@ -36,6 +37,7 @@ local default_keys = {
   rest = "alt+cmd+s",
   discard = "alt+cmd+x",
   new_session = "alt+cmd+n",
+  listen = "alt+cmd+v",
 }
 
 -- The global pages the palette lists, each a tab of Rex's Desk session.
@@ -677,6 +679,39 @@ function M.setup(opts)
     end,
   })
 
+  rex.action({
+    name = "shuttle_listen_toggle",
+    title = "Shuttle: Toggle Mute / Listen",
+    description = "Start Listen if off, or mute/unmute live voice immediately.",
+    category = "Shuttle",
+    keywords = "shuttle voice listen mic mute unmute toggle hark",
+    run = function()
+      http_post_json("/api/v1/voice/toggle", {})
+    end,
+  })
+
+  rex.action({
+    name = "shuttle_listen_stop",
+    title = "Shuttle: Stop Listening",
+    description = "Turn live voice listening completely off.",
+    category = "Shuttle",
+    keywords = "shuttle voice listen mic stop off end hark",
+    run = function()
+      http_post_json("/api/v1/voice", { enabled = false })
+    end,
+  })
+
+  rex.action({
+    name = "shuttle_listen_discard",
+    title = "Shuttle: Discard Spoken Words",
+    description = "Drop buffered spoken words before they are sent.",
+    category = "Shuttle",
+    keywords = "shuttle voice listen discard cancel drop undo hark",
+    run = function()
+      http_post_json("/api/v1/voice/discard", {})
+    end,
+  })
+
   if opts.key then
     rex.bind(opts.key, "shuttle_palette")
   end
@@ -690,6 +725,7 @@ function M.setup(opts)
     { keys.rest, "shuttle_rest" },
     { keys.discard, "shuttle_discard" },
     { keys.new_session, "shuttle_new_session" },
+    { keys.listen, "shuttle_listen_toggle" },
   }
   for _, pair in ipairs(action_bindings) do
     if non_empty_string(pair[1]) then
