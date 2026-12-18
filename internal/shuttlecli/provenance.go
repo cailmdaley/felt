@@ -892,17 +892,23 @@ func transcriptResult(receipt TranscriptReceipt, localPath string) transcriptCom
 }
 
 func (a *app) shuttleTranscriptCmd() *cobra.Command {
+	var hostFlag string
 	shuttleTranscriptCmd := &cobra.Command{
-		Use:   "transcript [session-id]",
+		Use:   "transcript [session-id[@host]]",
 		Short: "Session transcripts: a session's file, and the search index",
 		Long: `With a session ID, print that session's native transcript path, materializing a
-remote transcript into the local cache, for jq, rg or tail. shuttle show
-<session> reads the conversation; shuttle find searches it.
+remote transcript into the local cache, for jq, rg or tail. Pass --host <name>
+or <session-id>@<host> to resolve a session on a remote host that is not in the
+Shuttle dispatch ledger. shuttle show <session> reads the conversation; shuttle
+find searches it.
 
 The subcommands keep the transcript search index and its backends.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 {
+				if cmd.Flags().Changed("host") {
+					return fmt.Errorf("--host requires a session ID")
+				}
 				if a.env.Getenv("SHUTTLE_DAEMON_CALL") == "" {
 					fmt.Fprintln(a.env.Stderr, "note: the spoken transcript is now `shuttle listen`")
 				}
@@ -913,19 +919,34 @@ The subcommands keep the transcript search index and its backends.`,
 					return fmt.Errorf("--%s is for the spoken transcript, not a session ID", flag)
 				}
 			}
-			if !sessionUUIDPattern.MatchString(args[0]) {
+			sessionArg, inlineHost, hasAt := strings.Cut(args[0], "@")
+			inlineHost = strings.TrimSpace(inlineHost)
+			if hasAt && inlineHost == "" {
+				return fmt.Errorf("invalid session ID %q: empty host after @", args[0])
+			}
+			if !sessionUUIDPattern.MatchString(sessionArg) {
 				return fmt.Errorf("invalid session ID %q: expected a UUID", args[0])
 			}
-			host, err := a.transcriptHost(args[0])
-			if err != nil {
-				return err
+			host := strings.TrimSpace(hostFlag)
+			if inlineHost != "" {
+				if host != "" && host != inlineHost {
+					return fmt.Errorf("conflicting hosts: --host %q vs @%s", host, inlineHost)
+				}
+				host = inlineHost
 			}
-			receipt, err := a.fetchTranscriptReceipt(args[0], host)
+			if host == "" {
+				var err error
+				host, err = a.transcriptHost(sessionArg)
+				if err != nil {
+					return err
+				}
+			}
+			receipt, err := a.fetchTranscriptReceipt(sessionArg, host)
 			if err != nil {
 				return err
 			}
 			if receipt.Session == "" {
-				receipt.Session = args[0]
+				receipt.Session = sessionArg
 			}
 			if a.json {
 				return a.runTranscriptJSON(receipt)
@@ -934,27 +955,28 @@ The subcommands keep the transcript search index and its backends.`,
 			case "available_local":
 				path := receipt.SourcePath
 				if path == "" {
-					return fmt.Errorf("transcript %s is available_local but daemon returned no native path", args[0])
+					return fmt.Errorf("transcript %s is available_local but daemon returned no native path", sessionArg)
 				}
 				fmt.Fprintln(a.env.Stdout, path)
 				return nil
 			case "available_remote":
 				path, err := a.fetchRemoteTranscript(receipt)
 				if err != nil {
-					return fmt.Errorf("transferring transcript %s from %s: %w", args[0], receipt.Host, err)
+					return fmt.Errorf("transferring transcript %s from %s: %w", sessionArg, receipt.Host, err)
 				}
 				fmt.Fprintln(a.env.Stdout, path)
 				return nil
 			case "identity_pending", "host_unreachable", "transcript_missing":
-				return fmt.Errorf("transcript %s: %s", args[0], receipt.Availability)
+				return fmt.Errorf("transcript %s: %s", sessionArg, receipt.Availability)
 			default:
 				if receipt.Availability == "" {
-					return fmt.Errorf("transcript %s: daemon returned no availability state", args[0])
+					return fmt.Errorf("transcript %s: daemon returned no availability state", sessionArg)
 				}
-				return fmt.Errorf("transcript %s: %s", args[0], receipt.Availability)
+				return fmt.Errorf("transcript %s: %s", sessionArg, receipt.Availability)
 			}
 		},
 	}
+	shuttleTranscriptCmd.Flags().StringVar(&hostFlag, "host", "", "Remote host that owns the session (bypasses the Shuttle dispatch ledger)")
 	addSpokenTranscriptFlags(shuttleTranscriptCmd)
 	for _, flag := range []string{"date", "fiber", "since", "recorder"} {
 		_ = shuttleTranscriptCmd.Flags().MarkHidden(flag)

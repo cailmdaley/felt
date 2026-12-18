@@ -85,6 +85,10 @@ RestartSec=10
 # (control-group) would kill it — and every worker on it — with the daemon.
 # Workers belong to tmux and outlive any restart.
 KillMode=process
+# A worker OOM-killed inside this cgroup must not trigger systemd's default
+# OOMPolicy=stop, which would stop and restart the healthy daemon into boot
+# quarantine.
+OOMPolicy=continue
 
 # systemd does not create the parent directory for append:; daemon install
 # creates it. append: needs systemd >= 240.

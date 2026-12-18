@@ -560,3 +560,60 @@ func TestMaterialize_LocalWithoutPathIsAnErrorNotAbsence(t *testing.T) {
 		t.Fatalf("pathless local transcript must carry an explicit error: %#v", item)
 	}
 }
+
+func TestShuttleTranscript_ExplicitHostResolvesUnlistedRemoteSession(t *testing.T) {
+	t.Parallel()
+	const session = "a62d21c1-908a-4730-b106-ef6ac0209580"
+	body := []byte("{\"type\":\"user\"}\n")
+	digest := sha256.Sum256(body)
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{name: "host-flag", args: []string{"transcript", session, "--host", "trillium"}},
+		{name: "at-host", args: []string{"transcript", session + "@trillium"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := testEnv(t)
+			var seenHost string
+			daemonStub(t, env, map[string]http.HandlerFunc{
+				sessionsCompositePath: jsonBody(`{"records":[]}`),
+				transcriptPath: func(w http.ResponseWriter, r *http.Request) {
+					seenHost = r.URL.Query().Get("host")
+					if got := r.URL.Query().Get("session"); got != session {
+						t.Errorf("session query = %q, want %q", got, session)
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"session":"` + session + `","availability":"available_remote","host":"trillium","harness":"claude-code","source_path":"/remote/session.jsonl","byte_count":` + strconv.Itoa(len(body)) + `,"sha256":"` + hex.EncodeToString(digest[:]) + `"}`))
+				},
+				"/api/v1/transcript/raw": func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("X-Transcript-Byte-Count", strconv.Itoa(len(body)))
+					w.Header().Set("X-Transcript-SHA256", hex.EncodeToString(digest[:]))
+					_, _ = w.Write(body)
+				},
+			})
+			out, _, err := executeIn(t, env, t.TempDir(), tc.args...)
+			if err != nil {
+				t.Fatalf("transcript %v: %v\n%s", tc.args, err, out)
+			}
+			if seenHost != "trillium" {
+				t.Fatalf("daemon query host = %q, want trillium", seenHost)
+			}
+			gotPath := strings.TrimSpace(out)
+			data, err := os.ReadFile(gotPath)
+			if err != nil || string(data) != string(body) {
+				t.Fatalf("materialized file %q: err=%v data=%q", gotPath, err, data)
+			}
+		})
+	}
+}
+
+func TestShuttleTranscript_ConflictingHostErrors(t *testing.T) {
+	t.Parallel()
+	env := testEnv(t)
+	_, _, err := executeIn(t, env, t.TempDir(), "transcript", provenanceSession+"@trillium", "--host", "nibi")
+	if err == nil || !strings.Contains(err.Error(), "conflicting hosts") {
+		t.Fatalf("want conflicting-hosts error, got %v", err)
+	}
+}
