@@ -25,10 +25,7 @@ jobs:
         uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6
         with:
           distribution: goreleaser
-          # Keep the release tool reproducible. v2.17.1 is the version that
-          # produced the published 1.1.0-rc.3 assets; upgrade it deliberately
-          # alongside the config migration away from the deprecated `brews`
-          # publisher.
+          # Pin GoReleaser alongside .goreleaser.yml's current publisher schema.
           version: "v2.17.1"
           args: release --clean
         env:
@@ -90,10 +87,7 @@ jobs:
           - os: ubuntu-24.04-arm
             container: "almalinux:8"
             artifact: shuttled_Linux_arm64.tar.gz
-          # Intel macOS is macos-15-intel now. macos-13 was retired: a job
-          # targeting it does not fail, it queues forever against a label with
-          # no runners (observed on v1.1.0-rc.1 — 50 minutes, no runner, while
-          # every other platform finished in about a minute).
+          # Intel macOS runner.
           - os: macos-15-intel
             container: ""
             artifact: shuttled_Darwin_x86_64.tar.gz

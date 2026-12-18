@@ -53,8 +53,8 @@ jobs:
       - name: Plugin hook tests
         run: make plugin-hooks-test
 
-      - name: Bootstrap login shell and failure handling
-        run: bash scripts/test-bootstrap.sh
+      - name: Bootstrap and launcher tests
+        run: make bootstrap-test
 
       # The two plugin manifests ship as one plugin; .goreleaser.yml refuses to
       # release when they disagree. Catch the drift at PR time instead.

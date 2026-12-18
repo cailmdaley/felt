@@ -113,23 +113,6 @@ def parse_rfc3339(ts: str) -> _dt.datetime | None:
         return None
 
 
-def is_subagent_path(path: str) -> bool:
-    return "/subagents/" in path.replace("\\", "/")
-
-
-def agent_key(path: str) -> str:
-    if not is_subagent_path(path):
-        return ""
-    base = os.path.basename(path.replace("\\", "/"))
-    if base.startswith("agent-"):
-        base = base[len("agent-"):]
-    if base.endswith(".jsonl"):
-        base = base[:-len(".jsonl")]
-    if "-" in base:
-        base = base.rsplit("-", 1)[1]
-    return base[:8]
-
-
 def literal_query(query: str) -> str:
     """Quote whitespace-separated terms for FTS5 literal-AND matching. An
     uppercase OR between two terms makes them alternatives; without one, a
@@ -203,15 +186,6 @@ def sqlite_ro_uri(path: Path, *, immutable: bool = True) -> str:
     encoded = urllib.parse.quote(str(path), safe="/:")
     suffix = "mode=ro&immutable=1" if immutable else "mode=ro"
     return f"file:{encoded}?{suffix}"
-
-
-def open_shard_ro(path: Path) -> sqlite3.Connection:
-    if not path.exists():
-        raise FileNotFoundError(str(path))
-    conn = sqlite3.connect(sqlite_ro_uri(path, immutable=True), uri=True, timeout=10.0)
-    conn.execute("PRAGMA query_only=ON;")
-    conn.execute("PRAGMA cache_size=-16384;")
-    return conn
 
 
 def empty_manifest() -> dict[str, Any]:
@@ -420,133 +394,3 @@ def apply_push_to_shard(
         "updated_at": now_str,
     }
     return summary, acc_files, acc_msgs, del_files
-
-
-# Holds for a message m whose session id starts with one of the ids in the JSON
-# array argument; search prints sessions by their first eight characters.
-SESSION_MATCH_SQL = (
-    "m.file_id IN (SELECT files.id FROM files, json_each(?) AS want "
-    "WHERE want.value!='' AND substr(files.session,1,length(want.value))=want.value)"
-)
-
-
-def query_shard_conn(
-    conn: sqlite3.Connection,
-    host: str,
-    match: str,
-    req: dict[str, Any],
-    limit: int,
-) -> list[tuple[dict[str, Any], float]]:
-    role_expr = (
-        "CASE "
-        "WHEN substr(m.text,1,28)='[external_agent_tool_result]' THEN 'tool_result' "
-        "WHEN substr(m.text,1,26)='[external_agent_tool_call:' THEN 'tool_call' "
-        "ELSE m.role END"
-    )
-    sql = (
-        f"SELECT f.session,f.harness,f.project,f.path,f.title,f.subagent,m.line,m.timestamp,{role_expr} AS role,"
-        f"-bm25(search) * CASE WHEN ({role_expr}) IN ('user','assistant') THEN 1.5 ELSE 1.0 END AS score,"
-        f"snippet(search,0,'«','»','…',40) AS snippet,m.id AS message_id "
-        "FROM search JOIN messages m ON m.id=search.rowid JOIN files f ON f.id=m.file_id "
-        "WHERE search MATCH ?"
-    )
-    args: list[Any] = [match]
-    sessions = req.get("sessions") or []
-    if sessions:
-        sql += f" AND {SESSION_MATCH_SQL}"
-        args.append(json.dumps(sessions))
-    exclude = req.get("exclude_sessions") or []
-    if exclude:
-        sql += f" AND NOT {SESSION_MATCH_SQL}"
-        args.append(json.dumps(exclude))
-    since = req.get("since") or ""
-    if since:
-        sql += " AND julianday(m.timestamp)>=julianday(?)"
-        args.append(since)
-    project = req.get("project") or ""
-    if project:
-        sql += " AND substr(f.project,1,length(?))=?"
-        args.extend([project, project])
-    harness = req.get("harness") or ""
-    if harness:
-        sql += " AND f.harness=?"
-        args.append(harness)
-
-    per_message = bool(req.get("per_message", False))
-    if per_message:
-        sql = (
-            "SELECT session,harness,project,path,title,subagent,line,timestamp,role,score,snippet,"
-            "1 AS matches,score AS session_score FROM (" + sql + ") ORDER BY score DESC,message_id LIMIT ?"
-        )
-    else:
-        sql = (
-            "WITH matched AS MATERIALIZED (" + sql + "), ranked AS ("
-            "SELECT *, count(*) OVER (PARTITION BY session) AS matches, "
-            "max(score) OVER (PARTITION BY session) AS session_score, "
-            "row_number() OVER (PARTITION BY session ORDER BY instr(path,'/subagents/')=0 DESC,score DESC,message_id) AS position "
-            "FROM matched) "
-            "SELECT session,harness,project,path,title,subagent,line,timestamp,role,score,snippet,matches,session_score "
-            "FROM ranked WHERE position=1 ORDER BY session_score DESC,message_id LIMIT ?"
-        )
-    args.append(limit)
-
-    out: list[tuple[dict[str, Any], float]] = []
-    for row in conn.execute(sql, args):
-        hit: dict[str, Any] = {
-            "host": host,
-            "session": row[0],
-            "harness": row[1],
-            "project": row[2],
-            "path": row[3],
-            "line": int(row[6]),
-            "timestamp": row[7],
-            "role": row[8],
-            "score": float(row[9]),
-            "snippet": row[10],
-            "matches": int(row[11]),
-        }
-        if row[4]:
-            hit["title"] = row[4]
-        if row[5]:
-            hit["subagent"] = row[5]
-        out.append((hit, float(row[12])))
-    return out
-
-
-def merge_hits(
-    all_scored: list[tuple[dict[str, Any], float]],
-    per_message: bool,
-    limit: int,
-) -> list[dict[str, Any]]:
-    if per_message:
-        # Match Go sort order: score DESC, timestamp DESC, host ASC, line ASC.
-        all_scored.sort(key=lambda x: (x[0].get("host", ""), x[0]["line"]))
-        all_scored.sort(key=lambda x: x[0].get("timestamp", ""), reverse=True)
-        all_scored.sort(key=lambda x: x[0]["score"], reverse=True)
-        return [h for h, _ in all_scored[:limit]]
-
-    merged: dict[tuple[str, str], list[Any]] = {}
-    for hit, sscore in all_scored:
-        key = (hit.get("host", ""), hit["session"])
-        existing = merged.get(key)
-        if existing is None:
-            merged[key] = [dict(hit), sscore]
-            continue
-        existing[0]["matches"] += hit["matches"]
-        if sscore > existing[1]:
-            existing[1] = sscore
-        existing_main = not is_subagent_path(existing[0]["path"])
-        cand_main = not is_subagent_path(hit["path"])
-        replace = (cand_main and not existing_main) or (
-            cand_main == existing_main and hit["score"] > existing[0]["score"]
-        )
-        if replace:
-            total_matches = existing[0]["matches"]
-            existing[0] = dict(hit)
-            existing[0]["matches"] = total_matches
-
-    grouped = list(merged.values())
-    grouped.sort(key=lambda x: (x[0].get("host", ""), x[0]["session"]))
-    grouped.sort(key=lambda x: x[0].get("timestamp", ""), reverse=True)
-    grouped.sort(key=lambda x: x[1], reverse=True)
-    return [item[0] for item in grouped[:limit]]

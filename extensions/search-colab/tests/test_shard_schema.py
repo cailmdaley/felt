@@ -3,30 +3,44 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sqlite3
 
+from shuttle_search_colab.kernel_worker import KERNEL_WORKER_SOURCE
 from shuttle_search_colab.shard_schema import (
-    agent_key,
     apply_push_to_shard,
     literal_query,
-    merge_hits,
     month_from_timestamp,
-    open_shard_ro,
     prune_shards,
-    query_shard_conn,
+    sqlite_ro_uri,
 )
 
 
+def _load_kernel_worker() -> dict:
+    ns: dict = {}
+    exec(KERNEL_WORKER_SOURCE, ns)
+    return ns
+
+
 def test_literal_query_and_agent_key():
-    assert literal_query("socket timeout") == '"socket timeout" OR ("socket" AND "timeout")'
-    assert literal_query('foo_bar "baz" ---') == '"foo_bar ""baz""" OR ("foo_bar" AND """baz""")'
-    assert literal_query("   ...   ") == ""
-    assert literal_query("seminar tuesday OR wednesday OR thursday room") == (
-        '"seminar" AND ("tuesday" OR "wednesday" OR "thursday") AND "room"'
-    )
-    assert literal_query("OR bureau OR") == '"bureau"'
-    assert literal_query("tuesday or friday") == '"tuesday or friday" OR ("tuesday" AND "or" AND "friday")'
-    assert agent_key("/a/b/session.jsonl") == ""
-    assert agent_key("/a/subagents/agent-aslide7-rebuild-b75db097fa97b60c.jsonl") == "b75db097"
+    worker = _load_kernel_worker()
+    worker_literal = worker["_shuttle_literal_query"]
+    worker_agent_key = worker["_shuttle_agent_key"]
+    cases = [
+        ("socket timeout", '"socket timeout" OR ("socket" AND "timeout")'),
+        ('foo_bar "baz" ---', '"foo_bar ""baz""" OR ("foo_bar" AND """baz""")'),
+        ("   ...   ", ""),
+        (
+            "seminar tuesday OR wednesday OR thursday room",
+            '"seminar" AND ("tuesday" OR "wednesday" OR "thursday") AND "room"',
+        ),
+        ("OR bureau OR", '"bureau"'),
+        ("tuesday or friday", '"tuesday or friday" OR ("tuesday" AND "or" AND "friday")'),
+    ]
+    for query, expected in cases:
+        assert literal_query(query) == expected
+        assert worker_literal(query) == expected
+    assert worker_agent_key("/a/b/session.jsonl") == ""
+    assert worker_agent_key("/a/subagents/agent-aslide7-rebuild-b75db097fa97b60c.jsonl") == "b75db097"
     assert month_from_timestamp("2026-11-15T10:00:00Z") == "2026-11"
     assert month_from_timestamp("") == "undated"
 
@@ -88,11 +102,15 @@ def test_idempotent_push_replace_append_delete_and_search(tmp_path: Path):
     summary2, _, _, _ = apply_push_to_shard(shard, "host-a", "2026-11-20T12:05:00Z", append_files, [])
     assert summary2["messages"] == 3
 
-    conn = open_shard_ro(shard)
+    worker = _load_kernel_worker()
+    query_shard = worker["_shuttle_query_shard"]
+    merge_hits = worker["_shuttle_merge_hits"]
+    conn = sqlite3.connect(sqlite_ro_uri(shard, immutable=True), uri=True, timeout=10.0)
+    conn.execute("PRAGMA query_only=ON;")
     try:
-        match = literal_query("socket timeout")
+        match = worker["_shuttle_literal_query"]("socket timeout")
         # Grouped by session: main-thread message is preferred over /subagents/, matches=3.
-        grouped = query_shard_conn(conn, "host-a", match, {"limit": 10, "per_message": False}, 10)
+        grouped = query_shard(conn, "host-a", match, {"limit": 10, "per_message": False}, 10)
         hits = merge_hits(grouped, per_message=False, limit=10)
         assert len(hits) == 1
         assert hits[0]["matches"] == 3
@@ -101,7 +119,7 @@ def test_idempotent_push_replace_append_delete_and_search(tmp_path: Path):
         assert hits[0]["role"] == "user"
 
         # Per-message mode detects the external_agent_tool_result envelope role.
-        per_msg = query_shard_conn(conn, "host-a", match, {"limit": 10, "per_message": True}, 10)
+        per_msg = query_shard(conn, "host-a", match, {"limit": 10, "per_message": True}, 10)
         pm_hits = merge_hits(per_msg, per_message=True, limit=10)
         assert len(pm_hits) == 3
         roles = {h["role"] for h in pm_hits}

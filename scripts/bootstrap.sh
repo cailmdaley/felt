@@ -9,10 +9,10 @@
 #
 # Composes what were separate manual steps into one bootstrap:
 #
-#   1. prerequisites   — check (go, elixir/OTP, node, tmux; jq optional)
+#   1. prerequisites   — check (go, elixir/OTP, node, tmux, python3)
 #   2. CLI pair        — make cli-install → ~/.local/bin/{felt,shuttle}
-#   3. daemon release  — mix deps.get + mix release → bin/rel (launched by shuttle)
-#   4. ui/dist         — the served kanban board (built locally with npm)
+#   3. ui/dist         — the served kanban board (built before daemon so it embeds)
+#   4. daemon release  — mix deps.get + mix release → bin/rel-built
 #   5. event stream    — the plugin hook (`shuttle hook event`) the daemon reads
 #   6. keep-alive      — launchd LaunchAgent (macOS) / systemd user unit (Linux),
 #                        falling back to the shuttle-daemon tmux respawn loop
@@ -102,11 +102,6 @@ require "python3" python3 "needed to publish the daemon release symlink." "insta
 require "node"  node "needed to build the served ui/dist board." "install Node 22+ (brew install node / nvm)."
 require "npm"   npm  "needed to build the served ui/dist board." "ships with Node."
 
-# jq is a nicety, not a dependency: the SessionStart hook falls back to
-# `felt hook session` when jq is absent. It only pretty-prints that envelope.
-optional "jq" jq "only used to pretty-print the SessionStart envelope; session.sh falls back to \`felt hook session\`." \
-         "brew install jq  /  apt install jq."
-
 # ── plan / dry-run ───────────────────────────────────────────────────────
 have_systemd_user() { have systemctl && systemctl --user show-environment >/dev/null 2>&1; }
 
@@ -123,9 +118,9 @@ cli_desc() {
 if [ "$DRY_RUN" = 1 ]; then
   step "Plan (dry-run — nothing will change)"
   note "2. CLI pair : $(cli_desc)"
-  note "3. daemon   : make daemon (fetch deps + build) → bin/rel (launched by shuttle)"
-  note "4. ui/dist  : make ui (npm ci when the lockfile moved, then npm run build) → ui/dist"
-  note "5. events   : $([ "$SKIP_HOOK" = 1 ] && echo SKIP || echo 'felt setup claude/codex (plugin hooks) + probe shuttle hook event')"
+  note "3. ui/dist  : make ui (npm ci when the lockfile moved, then npm run build) → ui/dist"
+  note "4. daemon   : make daemon (fetch deps + build + embed ui/dist) → bin/rel-built"
+  note "5. events   : $([ "$SKIP_HOOK" = 1 ] && echo SKIP || echo 'felt setup claude/codex/pi (plugin hooks) + probe shuttle hook event')"
   note "6. keepalive: $(keepalive_desc)"
   if [ "$MISSING_REQUIRED" = 1 ]; then
     printf '\n%s✗ required prerequisites missing — install them before a real run.%s\n' "$RED$BOLD" "$RESET"; exit 1
@@ -168,39 +163,34 @@ esac
 "$FELT_BIN" --version >/dev/null 2>&1 || die "felt CLI is not runnable."
 "$SHUTTLE_BIN" --version >/dev/null 2>&1 || die "shuttle CLI is not runnable."
 
-# ── 3. daemon release ──────────────────────────────────────────────────────
+# ── 3. ui/dist ─────────────────────────────────────────────────────────────
+# Build ui/dist before assembling the daemon release so `make daemon` embeds it
+# into bin/rel-built's priv/ui/dist on every host.
+step "UI bundle (ui/dist)"
+make -C "$REPO" ui || die "UI bundle build failed."
+ok "ui/dist built."
+
+# ── 4. daemon release ──────────────────────────────────────────────────────
 step "Build the daemon release"
 make -C "$REPO" daemon SKIP_CLI=1 || die "daemon release build failed."
 ok "daemon release built → bin/rel-built."
 
 # Builds leave the host selection unchanged; keep-alive installation selects it.
 
-# ── 4. ui/dist ─────────────────────────────────────────────────────────────
-step "UI bundle (ui/dist)"
-make -C "$REPO" ui || die "UI bundle build failed."
-ok "ui/dist built."
-
 # ── 5. event stream ─────────────────────────────────────────────────────────
 # The daemon derives per-session activity + the sent-files trail from this
 # host's own hook stream (~/.shuttle/events.jsonl). The shuttle binary writes it
 # (`shuttle hook event`) and the bundled plugin registers it, so this step is
-# self-contained: install/refresh the plugin, then prove the writer works here.
-#
-# The plugin hook is gated on ~/.shuttle existing — step 3 created it, so the
-# writer is already enabled on every bootstrapped host.
+# self-contained: ensure ~/.shuttle exists, register harnesses, and probe.
 step "Event stream (plugin hook → ~/.shuttle/events.jsonl)"
 if [ "$SKIP_HOOK" = 1 ]; then
   warn "skipped (--skip-hook)."
 else
-  if [ -d "$HOME/.shuttle" ]; then
-    ok "~/.shuttle present — the stream is enabled on this host."
-  else
-    warn "~/.shuttle missing; the hook writes nothing until it exists."
-  fi
+  mkdir -p "$HOME/.shuttle"
+  ok "~/.shuttle present — the stream is enabled on this host."
 
   # Register the plugin from THIS checkout so hooks and binary always match.
-  # Both are idempotent; both need their harness CLI on PATH.
-  for harness in claude codex; do
+  for harness in claude codex pi; do
     if have "$harness"; then
       "$FELT_BIN" setup "$harness" --source "$REPO" >/dev/null 2>&1 \
         && ok "felt plugin registered for $harness." \
@@ -254,7 +244,7 @@ if [ "$OS" = Darwin ]; then
   # The launchd path lives in the Makefile: it captures the real login PATH and
   # the persistent ssh-agent socket, renders the plist, and (re)loads the agent.
   # Reuse it rather than duplicating that subtle env capture here.
-  make -C "$REPO" install-agent INSTALL_DIR="$CLI_INSTALL_DIR" || die "make install-agent failed."
+  make -C "$REPO" install-agent INSTALL_DIR="$CLI_INSTALL_DIR" SKIP_BUILD=1 || die "make install-agent failed."
   ok "launchd agent loaded (KeepAlive + RunAtLoad)."
 else
   # bin/shuttle-launch goes to ~/.local/bin on every Linux host regardless of
@@ -268,9 +258,8 @@ else
   ok "shuttle-launch installed to ~/.local/bin."
 
   # tailscaled-launch goes alongside it, for hosts that front their daemon
-  # with an unprivileged (userspace-networking) tailscaled instead of an SSH
-  # tunnel. Installing it is inert on a host that never joins a tailnet: the
-  # script itself only starts a tmux respawn loop for a tailscaled binary,
+  # with an unprivileged (userspace-networking) tailscaled. Installing it is
+  # inert on a host that never joins a tailnet: the script itself only starts a tmux respawn loop for a tailscaled binary,
   # and does nothing unless someone runs it or the daemon's recovery cascade
   # does. That cascade only ever revives an instance on a host that already
   # has tailscaled state on disk ($HOME/.local/state/tailscale/tailscaled.state).
@@ -301,7 +290,7 @@ else
     [ -n "$OWNER_NODE" ] || die "could not identify the owner login node."
     printf '%s\n' "$OWNER_NODE" > "$HOME/.shuttle/owner-node"
   fi
-  OWNER_NODE=$(head -n 1 "$HOME/.shuttle/owner-node")
+  IFS= read -r OWNER_NODE < "$HOME/.shuttle/owner-node" || OWNER_NODE=""
   CURRENT_NODE=$(hostname -s 2>/dev/null || hostname 2>/dev/null)
   CURRENT_NODE=${CURRENT_NODE%%.*}
 
@@ -333,7 +322,7 @@ PROFILE
     # and renders daemon/share/io.shuttle.daemon.service.template. Stores come
     # from the editable registry. The respawn loop remains the fallback when
     # supervisor installation fails.
-    if make -C "$REPO" install-agent INSTALL_DIR="$CLI_INSTALL_DIR"; then
+    if make -C "$REPO" install-agent INSTALL_DIR="$CLI_INSTALL_DIR" SKIP_BUILD=1; then
       ok "systemd user unit enabled (Restart=always + starts at login)."
       note "survive logout and start at boot:  loginctl enable-linger $(id -un)"
     else

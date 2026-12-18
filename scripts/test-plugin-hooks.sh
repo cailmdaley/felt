@@ -112,7 +112,7 @@ assert_arg "$shuttle_args" 'harness=codex'
 printf '%s\n' '{}' | "${both_env[@]}" "$hooks/remind.sh"
 printf '%s\n' '{}' | "${both_env[@]}" "$hooks/touch.sh"
 
-# With no jq available, session.sh uses Felt's hook adapter.
+# session.sh delegates directly to Felt's hook adapter with no jq dependency.
 session_output="$("${both_env[@]}" "$hooks/session.sh" </dev/null)"
 refute grep -q 'missing or too old' <<<"$session_output"
 assert_arg "$felt_args" 'hook session'
@@ -122,21 +122,6 @@ assert_arg "$shuttle_args" 'hook event'
 refute grep -Fxq 'hook commit' "$shuttle_args"
 refute grep -Eq '^hook (event|commit)$' "$felt_args"
 refute grep -Eq '^hook (pretool|posttool|session)$' "$shuttle_args"
-
-# With jq available, SessionStart takes the felt session-context route and
-# emits exactly one harness envelope.
-jq_path="$tmp_dir/jq-path"
-mkdir -p "$jq_path"
-ln -s "$(command -v dirname)" "$jq_path/dirname"
-cat > "$jq_path/jq" <<'EOF'
-#!/bin/bash
-/bin/cat >/dev/null
-printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"stub"}}\n'
-EOF
-chmod +x "$jq_path/jq"
-jq_output="$(env -i HOME="$both_home" PATH="$jq_path:$bare_path" FELT_BIN= SHUTTLE_BIN= "$hooks/session.sh" </dev/null)"
-[ "$(grep -c hookEventName <<<"$jq_output")" = 1 ]
-assert_arg "$felt_args" 'session'
 
 # ── the agy shim ─────────────────────────────────────────────────────────
 # agy reads any JSON a tool hook prints as a decision ({} denies the tool), so

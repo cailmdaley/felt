@@ -59,7 +59,7 @@ try {
   assert.deepEqual(first.filter((e) => e.type === "custom" && e.customType === "shuttle-handoff").map((e) => e.data.level), ["soft"]);
   const nudges = first.filter((e) => e.message?.role === "user" && /^Context is at /.test(text(e)));
   assert.equal(nudges.length, 1);
-  assert.match(text(nudges[0]), /tokens .*Bring your handoff surfaces current now/);
+  assert.match(text(nudges[0]), /tokens .*Look for a natural point to wrap up/);
   assert.equal(first.some((e) => e.type === "compaction"), false);
   await run("Resume the same session. Reply RESUMED without a handoff line.");
   assert.equal(calls, 3);

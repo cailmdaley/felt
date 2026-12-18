@@ -163,10 +163,8 @@ if [ "${SHUTTLE_DAEMON:-0}" = "1" ]; then
   mv "$TMPDIR/shuttled" "$SHUTTLE_HOME"
 
   # Remote revival over SSH runs `$HOME/.local/bin/shuttle-launch` verbatim
-  # (daemon/lib/shuttle/remote_registry.ex) — a hardcoded path only scripts/bootstrap.sh used
-  # to populate. Without this, a fetched host is supervisable locally but a hub
-  # cannot bring it back after a death, which is the one recovery step that has
-  # no human in it.
+  # (daemon/lib/shuttle/remote_registry.ex). Installing it here ensures a hub
+  # can revive a fetched host after a crash without human intervention.
   if [ -x "${SHUTTLE_HOME}/bin/shuttle-launch" ]; then
     mkdir -p "${HOME}/.local/bin"
     cp "${SHUTTLE_HOME}/bin/shuttle-launch" "${HOME}/.local/bin/shuttle-launch"

@@ -88,10 +88,9 @@ login_path "$WORK/bin:$WORK/node-bin"
 FAIL_UI=1
 if run_bootstrap; then fail 'UI build failure reported success'; fi
 grep -F 'UI bundle build failed.' "$WORK/output" >/dev/null || fail 'UI failure not diagnosed'
-[ "$(wc -l < "$WORK/calls" | tr -d ' ')" = 2 ] || fail 'unexpected build or service operation'
-grep -F ' daemon SKIP_CLI=1' "$WORK/calls" >/dev/null || fail 'daemon build not exercised'
+[ "$(wc -l < "$WORK/calls" | tr -d ' ')" = 1 ] || fail 'UI build failure did not stop before daemon/service operations'
 grep -F ' ui' "$WORK/calls" >/dev/null || fail 'UI build not exercised'
-printf 'PASS: failed UI build aborts before harness/service installation\n'
+printf 'PASS: failed UI build aborts before daemon/harness/service installation\n'
 
 # Exercise the Linux installation with an existing link to the source itself.
 unset FAIL_UI
@@ -105,7 +104,14 @@ ln -s "$REPO/bin/tailscaled-launch" "$WORK/home/.local/bin/tailscaled-launch"
 ln -s "$REPO/bin/shuttle-ensure" "$WORK/home/.local/bin/shuttle-ensure"
 rm -f "$WORK/home/.bash_profile"
 printf 'export PATH=%q\n' "$WORK/bin:$WORK/node-bin" > "$WORK/home/.profile"
+rm -f "$WORK/calls"
 run_bootstrap || fail 'Linux bootstrap could not replace a link to shuttle-launch'
+ui_line=$(grep -n ' ui' "$WORK/calls" | head -n 1 | cut -d: -f1)
+daemon_line=$(grep -n ' daemon SKIP_CLI=1' "$WORK/calls" | head -n 1 | cut -d: -f1)
+[ -n "$ui_line" ] && [ -n "$daemon_line" ] && [ "$ui_line" -lt "$daemon_line" ] \
+  || fail 'bootstrap must build ui before daemon so priv/ui/dist is embedded'
+grep -F 'install-agent' "$WORK/calls" | grep -F 'SKIP_BUILD=1' >/dev/null \
+  || fail 'bootstrap install-agent did not pass SKIP_BUILD=1'
 [ ! -L "$WORK/home/.local/bin/shuttle-launch" ] || fail 'launcher remains a symlink'
 [ ! -L "$WORK/home/.local/bin/tailscaled-launch" ] || fail 'tailscaled launcher remains a symlink'
 [ ! -L "$WORK/home/.local/bin/shuttle-ensure" ] || fail 'ensure remains a symlink'
@@ -113,6 +119,7 @@ cmp "$REPO/bin/shuttle-launch" "$WORK/home/.local/bin/shuttle-launch" || fail 'l
 cmp "$REPO/bin/shuttle-ensure" "$WORK/home/.local/bin/shuttle-ensure" || fail 'ensure differs from source'
 [ "$(cat "$WORK/home/.shuttle/owner-node")" = login-a ] || fail 'owner login node was not recorded'
 grep -F '# shuttle-ensure' "$WORK/home/.profile" >/dev/null || fail 'existing login profile does not invoke ensure'
+rm -f "$WORK/calls"
 SHUTTLE_OWNER_NODE=login-b run_bootstrap || fail 'bootstrap could not update owner-node override'
 [ "$(cat "$WORK/home/.shuttle/owner-node")" = login-b ] || fail 'owner-node override did not replace recorded node'
 ! grep -F 'install-agent' "$WORK/calls" >/dev/null || fail 'bootstrap started a supervisor from the non-owner node'

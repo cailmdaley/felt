@@ -500,7 +500,7 @@ run_go() {
       go build -v ./...
       go run ./cmd/felt setup validate --source .
       go test ./...
-      bash scripts/test-bootstrap.sh
+      make bootstrap-test
       claude=$(jq -r .version claude-plugin/.claude-plugin/plugin.json)
       codex=$(jq -r .version claude-plugin/.codex-plugin/plugin.json)
       if [ "$claude" != "$codex" ]; then

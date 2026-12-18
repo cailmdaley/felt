@@ -58,7 +58,7 @@ PIDPATTERN := [b]in/rel[^/]*/releases/.*/start
 # bin/rel/bin at the head of PATH, plus erl's ROOTDIR/BINDIR/PROGNAME/EMU — and
 # mix under that ERTS dies with "cannot get bootfile .../bin/rel/bin/start.boot".
 # So every mix target drops those variables and every PATH entry under this
-# checkout's bin/rel (and its rel.next / rel.prev siblings).
+# checkout's bin/rel* release directories.
 MIX_PATH := $(shell printf '%s' "$$PATH" | tr ':' '\n' | awk -v r='$(CURDIR)/bin/rel' 'index($$0, r) != 1' | paste -sd: -)
 MIX := env -u ROOTDIR -u BINDIR -u PROGNAME -u EMU PATH='$(MIX_PATH)' mix
 # Keep-alive knobs, all optional and owned by `shuttle daemon install` — labels,
@@ -333,8 +333,13 @@ install:
 # AGENT_LOG is passed explicitly so `make logs` and the supervisor cannot disagree.
 # The release is built first; install checks supervisor availability before
 # stopping anything, so a host without systemd can keep its daemon running.
-install-agent: daemon cli
+# SKIP_BUILD=1 lets scripts/bootstrap.sh install the supervisor using the
+# already-built CLIs and bin/rel-built release without rebuilding them.
+SKIP_BUILD ?=
+install-agent: $(if $(filter 1,$(SKIP_BUILD)),,daemon cli)
+ifneq ($(SKIP_BUILD),1)
 	@$(MAKE) --no-print-directory cli-install
+endif
 	@PATH="$(INSTALL_DIR):$$PATH" SHUTTLE_RELEASE='$(CURDIR)/bin/rel-built' '$(CURDIR)/shuttle' daemon install \
 	 $(if $(strip $(AGENT_STORES)),--stores '$(AGENT_STORES)',) \
 	 $(if $(strip $(AGENT_PATH)),--path '$(AGENT_PATH)',) \
@@ -359,6 +364,6 @@ status: cli
 
 clean:
 	rm -rf daemon/_build
-	rm -rf bin/rel bin/rel.next bin/rel.prev bin/rel.generation-* bin/.rel.assembly-*
+	rm -rf bin/rel bin/rel.generation-* bin/.rel.assembly-*
 	rm -f bin/rel-built
 	rm -f Elixir.*.beam felt felt-linux shuttle shuttle-linux
