@@ -9,9 +9,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
+	"github.com/cailmdaley/felt/internal/filelock"
 	"github.com/cailmdaley/felt/internal/sysenv"
 )
 
@@ -132,15 +132,11 @@ func consumePass(ctx context.Context, env *sysenv.Env, fiber, host string, w Wor
 	if err := ensureDir(root, 0700); err != nil {
 		return Consumption{}, err
 	}
-	lock, err := os.OpenFile(filepath.Join(root, ".lock"), os.O_CREATE|os.O_RDWR, 0600)
+	unlock, err := filelock.Lock(filepath.Join(root, ".lock"))
 	if err != nil {
 		return Consumption{}, err
 	}
-	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		return Consumption{}, err
-	}
-	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	defer unlock()
 	if !dormant && (receiverEpoch(root, w.Address) != w.Epoch || !fiberReceiverMatches(root, a)) {
 		return Consumption{}, errCode("stale_receiver", "superseded worker identity")
 	}
@@ -331,15 +327,11 @@ func verifyUnaddressedReceiver(env *sysenv.Env, fiber, host string, epoch uint64
 	if err := ensureDir(root, 0700); err != nil {
 		return err
 	}
-	lock, err := os.OpenFile(filepath.Join(root, ".lock"), os.O_CREATE|os.O_RDWR, 0600)
+	unlock, err := filelock.Lock(filepath.Join(root, ".lock"))
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		return err
-	}
-	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	defer unlock()
 	receiver, err := readFiberReceiver(root)
 	if err != nil || receiver.Generation != epoch || receiver.Address != (Address{Host: host}) {
 		return errCode("stale_receiver", "superseded worker identity")

@@ -2,7 +2,6 @@ package shuttlecli
 
 import (
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,9 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"reflect"
 	"runtime"
-	"runtime/debug"
 	"syscall"
 	"time"
 
@@ -37,40 +34,7 @@ var releaseDownloadBase = "https://github.com/cailmdaley/felt/releases/download"
 
 func SetVersionInfo(v, commit, date string) {
 	Version = v
-	if commit == "none" {
-		commit = vcsRevision()
-	}
-	switch {
-	case commit == "":
-		versionLine = v
-	case date == "unknown":
-		versionLine = fmt.Sprintf("%s (%s)", v, commit)
-	default:
-		versionLine = fmt.Sprintf("%s (%s, built %s)", v, commit, date)
-	}
-}
-
-func vcsRevision() string {
-	info, ok := debug.ReadBuildInfo()
-	if !ok {
-		return ""
-	}
-	revision, dirty := "", false
-	for _, setting := range info.Settings {
-		switch setting.Key {
-		case "vcs.revision":
-			revision = setting.Value
-		case "vcs.modified":
-			dirty = setting.Value == "true"
-		}
-	}
-	if len(revision) > 12 {
-		revision = revision[:12]
-	}
-	if revision != "" && dirty {
-		revision += "-dirty"
-	}
-	return revision
+	versionLine = clistreams.FormatVersion(v, commit, date)
 }
 
 const (
@@ -379,10 +343,5 @@ func init() {
 }
 
 func (a *app) outputJSON(data interface{}) error {
-	enc := json.NewEncoder(a.env.Stdout)
-	enc.SetIndent("", "  ")
-	if v := reflect.ValueOf(data); v.Kind() == reflect.Slice && v.IsNil() {
-		data = reflect.MakeSlice(v.Type(), 0, 0).Interface()
-	}
-	return enc.Encode(data)
+	return clistreams.WriteJSON(a.env.Stdout, data)
 }

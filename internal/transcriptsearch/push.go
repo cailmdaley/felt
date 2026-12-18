@@ -11,6 +11,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/cailmdaley/felt/internal/atomicfile"
 	"github.com/cailmdaley/felt/internal/transcriptindex"
 )
 
@@ -101,26 +102,7 @@ func savePushState(path string, doc *PushStateDocument) error {
 		return err
 	}
 	data = append(data, '\n')
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".push-state-*.json.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		os.Remove(tmpPath)
-		return err
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		os.Remove(tmpPath)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(tmpPath)
-		return err
-	}
-	return os.Rename(tmpPath, path)
+	return atomicfile.WriteUnsynced(path, data, 0o600)
 }
 
 // fileFingerprintAt mirrors transcriptindex's prefix+checkpoint-tail hash so

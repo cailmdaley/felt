@@ -8,9 +8,9 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
 
+	"github.com/cailmdaley/felt/internal/filelock"
 	"github.com/cailmdaley/felt/internal/harness"
 	"github.com/cailmdaley/felt/internal/sysenv"
 )
@@ -210,15 +210,11 @@ func Enqueue(env *sysenv.Env, e InboxEntry) error {
 	if err := ensureDir(root, 0700); err != nil {
 		return err
 	}
-	lock, err := os.OpenFile(filepath.Join(root, ".lock"), os.O_CREATE|os.O_RDWR, 0600)
+	unlock, err := filelock.Lock(filepath.Join(root, ".lock"))
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		return err
-	}
-	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	defer unlock()
 	for _, state := range []string{"pending", "offered"} {
 		stored, err := readFiberMailboxEntry(filepath.Join(root, state, mailboxKey(r.MessageID)+".json"))
 		if errors.Is(err, os.ErrNotExist) {

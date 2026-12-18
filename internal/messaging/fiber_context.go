@@ -10,9 +10,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
+	"github.com/cailmdaley/felt/internal/filelock"
 	"github.com/cailmdaley/felt/internal/sysenv"
 )
 
@@ -115,18 +115,14 @@ func transitionFiberReceiver(env *sysenv.Env, fiber, host, identity, address str
 			return 0, err
 		}
 	}
-	lock, err := os.OpenFile(filepath.Join(root, ".lock"), os.O_CREATE|os.O_RDWR, 0600)
+	unlock, err := filelock.Lock(filepath.Join(root, ".lock"))
 	if !create && errors.Is(err, os.ErrNotExist) {
 		return 0, nil
 	}
 	if err != nil {
 		return 0, err
 	}
-	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		return 0, err
-	}
-	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	defer unlock()
 	path := filepath.Join(root, "destination.json")
 	bytes, err := readBounded(path, 16384)
 	var old FiberReceiver
@@ -179,18 +175,14 @@ func linkFiberReceiver(env *sysenv.Env, fiber string, a Address) error {
 // corrupt or unreadable records are errors, never permission to reset identity.
 func ReadFiberReceiver(env *sysenv.Env, fiber string) (*FiberReceiver, error) {
 	root := mailboxDir(env, "fiber", fiber)
-	lock, err := os.OpenFile(filepath.Join(root, ".lock"), os.O_CREATE|os.O_RDWR, 0600)
+	unlock, err := filelock.Lock(filepath.Join(root, ".lock"))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		return nil, err
-	}
-	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	defer unlock()
 	receiver, err := readFiberReceiver(root)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil

@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cailmdaley/felt/internal/atomicfile"
 	"github.com/cailmdaley/felt/internal/transcriptindex"
 	_ "modernc.org/sqlite"
 )
@@ -161,26 +162,7 @@ func (s *ShardStore) saveManifestLocked(m *StoreManifest) error {
 		return err
 	}
 	data = append(data, '\n')
-	tmp, err := os.CreateTemp(s.dir, ".manifest-*.json.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		os.Remove(tmpPath)
-		return err
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		os.Remove(tmpPath)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(tmpPath)
-		return err
-	}
-	return os.Rename(tmpPath, s.manifestPath())
+	return atomicfile.WriteUnsynced(s.manifestPath(), data, 0o600)
 }
 
 func openShardDB(path string) (*sql.DB, error) {

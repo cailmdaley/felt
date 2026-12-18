@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/cailmdaley/felt/internal/atomicfile"
 	"github.com/cailmdaley/felt/internal/felt"
 )
 
@@ -40,20 +41,7 @@ func (a *app) bootstrapSupervisorStore(options supervisorOptions, cwd string) er
 		return err
 	}
 	// Publish a complete registry without replacing concurrent operator setup.
-	file, err := os.CreateTemp(filepath.Dir(options.StoresFile), ".stores-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file.Name())
-	_, writeErr := file.Write(append(payload, '\n'))
-	closeErr := file.Close()
-	if writeErr != nil {
-		return writeErr
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if err := os.Link(file.Name(), options.StoresFile); errors.Is(err, os.ErrExist) {
+	if err := atomicfile.WriteNewUnsynced(options.StoresFile, append(payload, '\n'), 0o600); errors.Is(err, os.ErrExist) {
 		return nil
 	} else if err != nil {
 		return err

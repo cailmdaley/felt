@@ -1,12 +1,9 @@
 package feltcli
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
-	"reflect"
-	"runtime/debug"
 	"time"
 
 	"github.com/cailmdaley/felt/internal/clistreams"
@@ -60,40 +57,7 @@ var displayVersion string
 // SetVersionInfo records the release version and display identity for the binary.
 func SetVersionInfo(v, commit, date string) {
 	Version = v
-	if commit == "none" {
-		commit = vcsRevision()
-	}
-	switch {
-	case commit == "":
-		displayVersion = v
-	case date == "unknown":
-		displayVersion = fmt.Sprintf("%s (%s)", v, commit)
-	default:
-		displayVersion = fmt.Sprintf("%s (%s, built %s)", v, commit, date)
-	}
-}
-
-func vcsRevision() string {
-	info, ok := debug.ReadBuildInfo()
-	if !ok {
-		return ""
-	}
-	revision, dirty := "", false
-	for _, setting := range info.Settings {
-		switch setting.Key {
-		case "vcs.revision":
-			revision = setting.Value
-		case "vcs.modified":
-			dirty = setting.Value == "true"
-		}
-	}
-	if len(revision) > 12 {
-		revision = revision[:12]
-	}
-	if revision != "" && dirty {
-		revision += "-dirty"
-	}
-	return revision
+	displayVersion = clistreams.FormatVersion(v, commit, date)
 }
 
 const (
@@ -247,12 +211,7 @@ func (a *app) view() ViewOptions {
 
 // writeJSON encodes data to w, indented, with a nil slice as [].
 func writeJSON(w io.Writer, data interface{}) error {
-	enc := json.NewEncoder(w)
-	enc.SetIndent("", "  ")
-	if v := reflect.ValueOf(data); v.Kind() == reflect.Slice && v.IsNil() {
-		data = reflect.MakeSlice(v.Type(), 0, 0).Interface()
-	}
-	return enc.Encode(data)
+	return clistreams.WriteJSON(w, data)
 }
 
 func (a *app) outputJSON(data interface{}) error {

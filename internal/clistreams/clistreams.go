@@ -11,10 +11,63 @@
 package clistreams
 
 import (
+	"encoding/json"
+	"fmt"
 	"io"
+	"reflect"
+	"runtime/debug"
 
 	"github.com/spf13/cobra"
 )
+
+// FormatVersion formats the release version line shared by felt and shuttle,
+// falling back to embedded VCS build info when commit is "none".
+func FormatVersion(v, commit, date string) string {
+	if commit == "none" {
+		commit = vcsRevision()
+	}
+	switch {
+	case commit == "":
+		return v
+	case date == "unknown":
+		return fmt.Sprintf("%s (%s)", v, commit)
+	default:
+		return fmt.Sprintf("%s (%s, built %s)", v, commit, date)
+	}
+}
+
+func vcsRevision() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return ""
+	}
+	revision, dirty := "", false
+	for _, setting := range info.Settings {
+		switch setting.Key {
+		case "vcs.revision":
+			revision = setting.Value
+		case "vcs.modified":
+			dirty = setting.Value == "true"
+		}
+	}
+	if len(revision) > 12 {
+		revision = revision[:12]
+	}
+	if revision != "" && dirty {
+		revision += "-dirty"
+	}
+	return revision
+}
+
+// WriteJSON encodes data as indented JSON to w, turning nil slices into [].
+func WriteJSON(w io.Writer, data any) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	if v := reflect.ValueOf(data); v.Kind() == reflect.Slice && v.IsNil() {
+		data = reflect.MakeSlice(v.Type(), 0, 0).Interface()
+	}
+	return enc.Encode(data)
+}
 
 // Bind points root's tree at stdin, stdout and stderr. Call it once the tree
 // is complete: it installs the default completion command so it can route it.

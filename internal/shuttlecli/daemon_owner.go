@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cailmdaley/felt/internal/atomicfile"
+	"github.com/cailmdaley/felt/internal/filelock"
 	"github.com/cailmdaley/felt/internal/sysenv"
 )
 
@@ -64,15 +66,11 @@ func (a *app) claimDaemonOwner(settings hostSettings, replacePID int, installing
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0600)
+	unlock, err := filelock.TryLock(path + ".lock")
 	if err != nil {
-		return nil, err
-	}
-	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return nil, fmt.Errorf("another daemon ownership operation is in progress: %w", err)
 	}
-	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	defer unlock()
 	data, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
@@ -111,34 +109,17 @@ func (a *app) claimDaemonOwner(settings hostSettings, replacePID int, installing
 	data, _ = json.Marshal(owner)
 	// Keep the previous complete record if a writer dies during publication.
 	// The stable sidecar, not the replaceable record inode, owns the flock.
-	tmp, err := os.CreateTemp(dir, ".owner-*")
-	if err != nil {
-		return nil, err
-	}
-	defer os.Remove(tmp.Name())
-	_, writeErr := tmp.Write(data)
-	closeErr := tmp.Close()
-	if writeErr != nil {
-		return nil, writeErr
-	}
-	if closeErr != nil {
-		return nil, closeErr
-	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
+	if err := atomicfile.WriteUnsynced(path, data, 0o600); err != nil {
 		return nil, err
 	}
 	return func() {
 		// On exec this closure never runs: the claim follows the unchanged PID.
 		// On a returned start or completed install, remove only our own claim.
-		file, err := os.OpenFile(path+".lock", os.O_RDWR, 0600)
+		unlock, err := filelock.LockExisting(path + ".lock")
 		if err != nil {
 			return
 		}
-		defer file.Close()
-		if syscall.Flock(int(file.Fd()), syscall.LOCK_EX) != nil {
-			return
-		}
-		defer syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
+		defer unlock()
 		current, err := os.ReadFile(path)
 		if err == nil && string(current) == string(data) {
 			_ = os.Remove(path)

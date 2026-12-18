@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/cailmdaley/felt/internal/atomicfile"
+	"github.com/cailmdaley/felt/internal/filelock"
 	"github.com/cailmdaley/felt/internal/harness"
 	"github.com/cailmdaley/felt/internal/sysenv"
 )
@@ -157,15 +158,11 @@ func registerMailboxWith(env *sysenv.Env, name, id, host, cwd string, pid int, a
 	} else if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	lock, err := os.OpenFile(filepath.Join(dir, ".registration.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	unlock, err := filelock.Lock(filepath.Join(dir, ".registration.lock"))
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		return err
-	}
-	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	defer unlock()
 	if current, err := mailboxRegistrationFor(env, name, id); err == nil && current.live() {
 		candidateStart := processStartToken(pid)
 		if current.PID != pid || current.Start != candidateStart {
@@ -258,15 +255,11 @@ func SetMailboxState(env *sysenv.Env, harness, id, host, state string) error {
 		return errCode("invalid_request", "invalid mailbox turn state")
 	}
 	dir := mailboxDir(env, harness, id)
-	lock, err := os.OpenFile(filepath.Join(dir, ".registration.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	unlock, err := filelock.Lock(filepath.Join(dir, ".registration.lock"))
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		return err
-	}
-	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	defer unlock()
 	r, err := mailboxRegistrationFor(env, harness, id)
 	if err != nil || r.ID != id || r.Host != host || !r.live() {
 		return errCode("unavailable", "mailbox session has no live receiver registration")
@@ -293,17 +286,9 @@ func mailboxSessionState(env *sysenv.Env, harness, id, host string) (string, err
 
 func lockMailboxSessionState(env *sysenv.Env, harness, id, host string) (string, func(), error) {
 	dir := mailboxDir(env, harness, id)
-	lock, err := os.OpenFile(filepath.Join(dir, ".registration.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	unlock, err := filelock.Lock(filepath.Join(dir, ".registration.lock"))
 	if err != nil {
 		return "", nil, err
-	}
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		lock.Close()
-		return "", nil, err
-	}
-	unlock := func() {
-		_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
-		_ = lock.Close()
 	}
 	r, err := mailboxRegistrationFor(env, harness, id)
 	if err != nil || r.ID != id || r.Host != host || !r.live() {
@@ -388,15 +373,14 @@ func OfferMailbox(env *sysenv.Env, harness, id, host string, emit func([]Request
 // claims the batch for conversation, emits it and closes the attempt
 // delivered.
 func offerMailboxWithAck(dir, conversation string, accepts func(Request) bool, emit func([]Request) error, current func(context.Context, Request) (bool, error), harness string) error {
-	lock, err := os.OpenFile(filepath.Join(dir, ".lock"), os.O_CREATE|os.O_RDWR, 0600)
+	unlock, err := filelock.TryLock(filepath.Join(dir, ".lock"))
+	if errors.Is(err, filelock.ErrLocked) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		return nil
-	}
-	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	defer unlock()
 	if err := pruneOffered(dir, time.Now()); err != nil {
 		return err
 	}
@@ -655,15 +639,11 @@ func PruneOfferedMailboxes(env *sysenv.Env, now time.Time) error {
 	} else if err != nil {
 		return err
 	}
-	lock, err := os.OpenFile(filepath.Join(data, "mailbox-retention.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	unlock, err := filelock.Lock(filepath.Join(data, "mailbox-retention.lock"))
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		return err
-	}
-	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	defer unlock()
 	marker := filepath.Join(data, "mailbox-retention")
 	if info, err := os.Stat(marker); err == nil && now.Sub(info.ModTime()) < time.Hour {
 		return nil
@@ -695,18 +675,14 @@ func PruneOfferedMailboxes(env *sysenv.Env, now time.Time) error {
 }
 
 func pruneMailboxOfferedLocked(dir string, now time.Time) error {
-	lock, err := os.OpenFile(filepath.Join(dir, ".lock"), os.O_CREATE|os.O_RDWR, 0600)
+	unlock, err := filelock.TryLock(filepath.Join(dir, ".lock"))
+	if errors.Is(err, filelock.ErrLocked) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
-			return nil
-		}
-		return err
-	}
-	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	defer unlock()
 	return pruneOffered(dir, now)
 }
 

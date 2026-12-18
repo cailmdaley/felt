@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cailmdaley/felt/internal/filelock"
 	"github.com/cailmdaley/felt/internal/sysenv"
 )
 
@@ -45,15 +46,11 @@ func RegisterClaudeNative(env *sysenv.Env, id, host, cwd, socket, transcript str
 	if err := ensureDir(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
-	lock, err := os.OpenFile(filepath.Join(filepath.Dir(path), "native.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	unlock, err := filelock.TryLock(filepath.Join(filepath.Dir(path), "native.lock"))
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		return err
-	}
-	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	defer unlock()
 	old, oldErr := readClaudeNative(env, id)
 	if !active {
 		if oldErr != nil || old.Host != host || old.Socket != socket {

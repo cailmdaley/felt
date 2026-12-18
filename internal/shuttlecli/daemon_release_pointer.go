@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/cailmdaley/felt/internal/atomicfile"
+	"github.com/cailmdaley/felt/internal/filelock"
 	"github.com/spf13/cobra"
 )
 
@@ -29,15 +30,11 @@ func (a *app) withReleaseLock(operation func() error) error {
 	if err := os.MkdirAll(filepath.Dir(pointer), 0700); err != nil {
 		return err
 	}
-	file, err := os.OpenFile(filepath.Join(filepath.Dir(pointer), "release.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	unlock, err := filelock.Lock(filepath.Join(filepath.Dir(pointer), "release.lock"))
 	if err != nil {
 		return err
 	}
-	defer file.Close()
-	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX); err != nil {
-		return err
-	}
-	defer syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
+	defer unlock()
 	return operation()
 }
 
