@@ -1,5 +1,5 @@
 import type { KanbanCard } from '../KanbanTypes.js'
-import { mutedAmount, voiceDestination, type MutedSpeech, type Voice, type VoiceUpdate } from '../voice.js'
+import { mutedAmount, voiceDestination, type MutedSpeech, type Voice, type VoiceStatus, type VoiceUpdate } from '../voice.js'
 import type { PhoneListening, PhoneListeningAttempt } from '../phoneListening.js'
 import { coarsePointer } from '../mobile.js'
 import { TranscriptPanel } from '../voiceTranscript.js'
@@ -11,6 +11,7 @@ export interface ListenOptions {
   card: () => KanbanCard
   voice: Voice
   phone?: PhoneListening
+  inRex?: boolean
   shuttleBase: string
   fiberSlug: FiberSlug
 }
@@ -117,6 +118,11 @@ export class ListenControl {
       ?? null
   }
 
+  /** Inside Rex on a phone, prefer the host's Rex Microphone (desktop source) over a short-lived browser mic. */
+  private useBrowserPhoneMic(state: VoiceStatus | null): boolean {
+    return coarsePointer() && !(this.opts.inRex && !!state?.sources.includes('desktop'))
+  }
+
   /** Phone audio opens synchronously in the click, before any network request. */
   private async press(): Promise<void> {
     if (this.starting) return
@@ -127,7 +133,7 @@ export class ListenControl {
     try {
       const start = !state?.enabled
       const unmute = start || !!state?.muted
-      const usePhone = start ? coarsePointer() : state?.source === 'phone'
+      const usePhone = start ? this.useBrowserPhoneMic(state) : state?.source === 'phone'
       if (usePhone && coarsePointer() && unmute) {
         if (!phone) throw new Error('Phone audio is unavailable on this board.')
         if (!phone.session.busy) opening = phone.begin()
@@ -172,10 +178,12 @@ export class ListenControl {
     }
     const mode = listenMode(state)
     const label = on ? muted ? 'Unmute' : 'Mute' : 'Listen'
-    const phoneDevice = coarsePointer()
+    const phoneMic = this.useBrowserPhoneMic(state)
     const title = on ? `${muted ? 'Muted. ' : ''}${this.route()}`
-      : phoneDevice ? 'Listen with this phone’s mic' : 'Listen: words go to the card in view'
-    this.button.disabled = this.starting || (!on && (phoneDevice ? !this.opts.phone : !state?.available || !state.sources.includes('desktop')))
+      : phoneMic ? 'Listen with this phone’s mic'
+      : coarsePointer() && this.opts.inRex ? 'Listen via Rex Microphone: words go to the card in view'
+      : 'Listen: words go to the card in view'
+    this.button.disabled = this.starting || (!on && (phoneMic ? !this.opts.phone : !state?.available || !state.sources.includes('desktop')))
     this.button.title = failure ? `${failure} — ${title}` : title
     this.button.setAttribute('aria-label', label)
     if (on) this.button.setAttribute('aria-pressed', String(muted))

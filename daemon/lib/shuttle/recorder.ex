@@ -105,8 +105,39 @@ defmodule Shuttle.Recorder do
   defp sources(available, opts) do
     cond do
       not available -> []
-      Keyword.get(opts, :os_type, :os.type()) == {:unix, :darwin} -> ~w(desktop phone)
+      desktop_audio_available?(opts) -> ~w(desktop phone)
       true -> ~w(phone)
+    end
+  end
+
+  defp desktop_audio_available?(opts) do
+    case Keyword.fetch(opts, :desktop_audio) do
+      {:ok, value} ->
+        value == true
+
+      :error ->
+        case Keyword.get(opts, :os_type, :os.type()) do
+          {:unix, :darwin} -> true
+          {:unix, :linux} -> pulse_available?()
+          _ -> false
+        end
+    end
+  end
+
+  defp pulse_available? do
+    not is_nil(Shuttle.Env.find_executable("parec")) and pulse_socket_present?()
+  end
+
+  defp pulse_socket_present? do
+    case Shuttle.Env.get("PULSE_SERVER") do
+      server when is_binary(server) and server != "" ->
+        true
+
+      _ ->
+        runtime = Shuttle.Env.get("XDG_RUNTIME_DIR")
+
+        is_binary(runtime) and runtime != "" and
+          Shuttle.FS.exists?(Path.join([runtime, "pulse", "native"]))
     end
   end
 

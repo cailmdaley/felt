@@ -896,6 +896,7 @@ export class ThreadPage {
     this.listen = new ListenControl({
       card: () => this.card() ?? card,
       voice: this.voice,
+      inRex: this.opts.route.inRex,
       shuttleBase: this.opts.base,
       fiberSlug: (fiber, origin) => this.fiberSlug(fiber, origin),
     })

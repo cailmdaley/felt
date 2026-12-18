@@ -114,3 +114,22 @@ it('uses desktop Listen and offers meetings in a narrow desktop pane (<= 700px, 
   control.el.querySelector<HTMLButtonElement>('[aria-label="Listening options"]')!.click()
   expect(items().some(item => item.textContent === 'Start meeting on this card')).toBe(true)
 })
+
+it('uses the host Rex Microphone (desktop source) inside Rex on a phone without needing browser phone audio', () => {
+  control.dispose(); document.body.replaceChildren()
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query.includes('coarse'),
+    addEventListener() {},
+    removeEventListener() {},
+  }))
+  voice = new Voice('')
+  voice.status = voiceStatus({ enabled: false, available: true, sources: ['desktop', 'phone'] })
+  vi.spyOn(voice, 'set').mockResolvedValue(undefined)
+  control = new ListenControl({ card: () => card({ id: 'alpha', name: 'Alpha' }), voice, inRex: true, shuttleBase: '', fiberSlug: id => id })
+  document.body.append(control.el)
+  const mic = control.el.querySelector<HTMLButtonElement>('.listen-mic')!
+  expect(mic.disabled).toBe(false)
+  expect(mic.title).toContain('Rex Microphone')
+  mic.click()
+  expect(voice.set).toHaveBeenCalledWith({ enabled: true, muted: false, source: 'desktop' })
+})

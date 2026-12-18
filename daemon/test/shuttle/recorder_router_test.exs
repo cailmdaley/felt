@@ -57,10 +57,15 @@ defmodule Shuttle.RecorderRouterTest do
     assert RecorderClient.calls() == []
 
     assert {:ok, {:remote, %Remote{name: "mac-recorder"}}} =
-             RecorderRouter.select_start(%{"source" => "phone"})
+             RecorderRouter.select_start(%{"source" => "phone"}, local_desktop: false)
 
     assert Enum.count(RecorderClient.calls()) == 3
     RecorderClient.set(%{})
+
+    assert {:ok, :local} =
+             RecorderRouter.select_start(%{"source" => "phone"}, local_desktop: true)
+
+    assert RecorderClient.calls() == []
 
     assert {:ok, {:remote, %Remote{name: "linux-recorder"}}} =
              RecorderRouter.select_start(%{"recorder" => "linux-recorder", "source" => "phone"})

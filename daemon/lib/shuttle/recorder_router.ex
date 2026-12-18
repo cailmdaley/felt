@@ -97,17 +97,37 @@ defmodule Shuttle.RecorderRouter do
     end
   end
 
-  # The first reachable remote whose desktop can record, else this host.
+  # Prefer local desktop audio when this host has it, else the first reachable
+  # remote whose desktop can record, else this host.
   defp desktop(opts) do
-    case probe(opts, &("/api/v1/voice?recorder=" <> URI.encode_www_form(&1.name)), fn
-           %{"available" => true, "sources" => sources} when is_list(sources) ->
-             "desktop" in sources
+    if local_desktop?(opts) do
+      {:ok, :local}
+    else
+      case probe(opts, &("/api/v1/voice?recorder=" <> URI.encode_www_form(&1.name)), fn
+             %{"available" => true, "sources" => sources} when is_list(sources) ->
+               "desktop" in sources
 
-           _ ->
-             false
-         end) do
-      nil -> {:ok, :local}
-      remote -> {:ok, {:remote, remote}}
+             _ ->
+               false
+           end) do
+        nil -> {:ok, :local}
+        remote -> {:ok, {:remote, remote}}
+      end
+    end
+  end
+
+  defp local_desktop?(opts) do
+    case Keyword.fetch(opts, :local_desktop) do
+      {:ok, value} ->
+        value == true
+
+      :error ->
+        try do
+          snapshot = Shuttle.Voice.snapshot()
+          snapshot[:available] == true and "desktop" in (snapshot[:sources] || [])
+        catch
+          :exit, _ -> false
+        end
     end
   end
 
