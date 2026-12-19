@@ -1853,7 +1853,7 @@ defmodule Shuttle.DispatcherTest do
     script =
       Dispatcher.build_run_script("tests/haiku", "claude --resume 'abc'", "claude-sonnet",
         session: "worker",
-        dismiss_resume_warning: true
+        answer_resume_warning: true
       )
 
     assert script =~ "unset TMUX TMUX_PANE"
@@ -1887,37 +1887,37 @@ defmodule Shuttle.DispatcherTest do
     refute Enum.any?(MockRunner.commands(), &match?({"tmux", ["new-session" | _]}, &1))
   end
 
-  test "build_run_script with dismiss_resume_warning embeds backgrounded send-keys" do
+  test "build_run_script with answer_resume_warning embeds backgrounded send-keys" do
     script =
       Dispatcher.build_run_script("tests/haiku", "claude --resume 'abc'", "claude-sonnet",
-        dismiss_resume_warning: true,
+        answer_resume_warning: true,
         session: "haiku-shuttle"
       )
 
-    assert script =~ "sleep 2"
+    assert script =~ "Resume from summary"
     assert script =~ "tmux send-keys -t '=haiku-shuttle:' Enter"
-    # The dismiss block runs in the background (suffixed with `&`) so it
+    # The answer runs in the background (suffixed with `&`) so it
     # doesn't block the harness command itself.
     assert script =~ ") &"
   end
 
-  test "build_run_script without dismiss_resume_warning emits no send-keys" do
+  test "build_run_script without answer_resume_warning emits no send-keys" do
     script =
       Dispatcher.build_run_script("tests/haiku", "claude --resume 'abc'", "claude-sonnet",
-        dismiss_resume_warning: false,
+        answer_resume_warning: false,
         session: "haiku-shuttle"
       )
 
     refute script =~ "send-keys"
   end
 
-  test "build_run_script for a headless worker skips the client-wait gate and dismiss send-keys" do
+  test "build_run_script for a headless worker skips the client-wait gate and send-keys" do
     # Headless `-p` workers run unattended — no human client ever attaches, so
     # the 10s wait-for-client gate would only burn its timeout, and the
-    # resume-warning dismiss send-keys has no TTY warning page to dismiss.
+    # resume warning never shows without a TTY.
     script =
       Dispatcher.build_run_script("tests/haiku", "claude -p --resume 'abc'", "claude-haiku",
-        dismiss_resume_warning: false,
+        answer_resume_warning: false,
         headless: true,
         session: "haiku-shuttle"
       )
@@ -1928,8 +1928,8 @@ defmodule Shuttle.DispatcherTest do
   end
 
   test "build_run_script with no opts (fresh dispatch path) emits no send-keys" do
-    # Default opts = [] → dismiss_resume_warning defaults to false. This is
-    # the path fresh dispatch takes, so fresh workers never get the dismiss.
+    # Default opts = [] → answer_resume_warning defaults to false. This is
+    # the path fresh dispatch takes, so fresh workers never get the answer.
     script = Dispatcher.build_run_script("tests/haiku", "claude <<< 'hi'", "claude-sonnet")
     refute script =~ "send-keys"
   end

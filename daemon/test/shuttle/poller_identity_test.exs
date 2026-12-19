@@ -391,6 +391,82 @@ defmodule Shuttle.PollerIdentityTest do
     assert length(keys.()) == answered
   end
 
+  # 19 Dec 2026: Claude Code 2.1.353 reworded the question, and a worker in
+  # rorqual's home folder, which is never trusted for longer than a session,
+  # stalled unanswered with nothing in the log.
+  test "the folder-trust dialog is answered by its options, however it is worded" do
+    home = File.read!(Path.expand("../fixtures/claude/home-trust-screen.txt", __DIR__))
+    options = " ❯ No, exit\n   Yes, I trust this folder\n"
+    assert home =~ options
+    answer = &Shuttle.Harness.Claude.startup_answer/1
+    with_options = &String.replace(home, options, &1)
+
+    assert answer.(home) == [:down, :enter]
+    assert answer.(home <> "\n Update available: 2.1.400\n") == [:down, :enter]
+    assert answer.(String.replace(home, "confirm · esc", "confirm ·\n esc")) == [:down, :enter]
+    assert answer.(with_options.("   No, exit\n ❯ Yes, I trust this folder\n")) == [:enter]
+    assert answer.(with_options.(" ❯ Yes, I trust this folder\n   No, exit\n")) == [:enter]
+    assert answer.(with_options.("   Yes, I trust this folder\n ❯ No, exit\n")) == [:up, :enter]
+
+    assert answer.(with_options.(" ❯ 1. No, exit\n   2. Yes, I trust this folder\n")) == [
+             :down,
+             :enter
+           ]
+
+    # Consent the project_dir does not imply is left to the human.
+    assert answer.(with_options.(" ❯ No, exit\n   Yes, I accept\n")) == []
+    assert answer.(home <> "\n❯ \n") == []
+  end
+
+  test "a stall at a prompt the daemon does not answer logs the screen once" do
+    id = "tests/stall-logged"
+    root = MockRunner.felt_root()
+    Env.put_env("SHUTTLE_CLAUDE_PROJECTS_DIR", Path.join(root, "claude-projects"))
+    Env.put_app_env(:start_stall_ms, 0)
+    MockRunner.set_fiber(id, make_fiber(id))
+
+    MockRunner.set_shuttle(
+      id,
+      "kind: oneshot\nagent: claude-sonnet\nruntime:\n  session_uuid: 5c0a7b1e-2d3f-4a6b-8c9d-0e1f2a3b4c5d\n  dispatched_at: #{DateTime.to_iso8601(DateTime.utc_now())}\n"
+    )
+
+    session = FiberUid.session(id)
+    MockRunner.add_tmux_session(session)
+    MockRunner.set_screen("Choose a theme\n\n❯ 1. Dark mode\n")
+
+    captures = fn ->
+      Enum.count(MockRunner.commands(), &match?({"tmux", ["capture-pane" | _]}, &1))
+    end
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        {:ok, poller} =
+          start_poller!(
+            runner: MockRunner,
+            own_host_id: "test-host",
+            poll_interval_ms: 60_000,
+            max_concurrent_workers: 0,
+            felt_stores: [root]
+          )
+
+        settle_poller!(poller)
+        sync_poll_cycle!(poller)
+        sync_poll_cycle!(poller)
+        assert_eventually(fn -> assert captures.() >= 2 end)
+
+        # Other tests' tasks share the supervisor; only this poller's must end.
+        assert_eventually(fn ->
+          assert Enum.filter(Task.Supervisor.children(Shuttle.TaskSupervisor), fn pid ->
+                   {:dictionary, words} = Process.info(pid, :dictionary) || {:dictionary, []}
+                   poller in Keyword.get(words, :"$callers", [])
+                 end) == []
+        end)
+      end)
+
+    assert [_, shown] = String.split(log, "first turn in #{session}; its screen shows:")
+    assert shown =~ "Choose a theme\n❯ 1. Dark mode"
+  end
+
   @tag :pr53_identity
   test "existing-worker claim repairs missing identity without moving dispatch boundary" do
     id = "tests/claim-missing-identity"

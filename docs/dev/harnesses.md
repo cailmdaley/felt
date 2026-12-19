@@ -38,7 +38,7 @@ In the daemon, `Shuttle.Harness` is a behaviour with one module per harness (`Sh
 - `launch_command/3` and `resume_command/4`: the shell command lines, rendered from a resolved agent record. `Shuttle.Agents` puts the record's env assignments in front and renders the flags every harness shares.
 - `find_session/3`: for a harness whose identity is reported, the conversation a worker started, matched by working directory, start time and the dispatch prompt's `Fiber: <id>` line, the id whole (`Shuttle.Harness.names_fiber?/2`), so fiber `a/b` never binds the conversation of `a/b-review`.
 - Transcript readers: `usage_entries/1` (context and cache figures), `turn_record/1` (interrupts), `tasks/3` (the worker's own task list), `transcript_cwd/1` (where a History resume runs), `transcript_root/1` and `transcript_globs/2` (where a conversation's file is).
-- `startup_answer/1` (optional): the keys that answer a startup prompt the harness stops at before its first turn, read from the bottom of its terminal screen. Until a worker's transcript appears, each poll captures its screen through the terminal backend (`capture/2`, tmux or Rex) and presses them (`send_keys/3`). Claude Code's folder-trust dialog is the one answered: the human or orchestrator who chose the `project_dir` trusted it.
+- `startup_answer/1` (optional): the keys that answer a startup prompt the harness stops at before its first turn, read from the bottom of its terminal screen. Until a worker's transcript appears, each poll captures its screen through the terminal backend (`capture/2`, tmux or Rex) and presses them (`send_keys/3`). Claude Code's folder-trust dialog is the one answered, known by its "Yes, I trust this folder" option because the question's wording varies between versions: the human or orchestrator who chose the `project_dir` trusted it. Any other prompt is left to the human; after five minutes the card reads blocked and the daemon's log gets the last 20 lines of the screen.
 - A few answers for sites that hold only a harness's name, such as a ledger row or a stream line: `identity/0`, `idle_signal?/0`, `interrupts?/0`, `takes_paste?/0`, `receiver_succession?/0`, `resume_fallback/0`. The conformance suite holds each one to the Go facts.
 
 In the CLIs, Go's package layering puts the verbs beside their callers: the `felt` binary may not import Shuttle or messaging packages, so one interface cannot hold install, transcript parsing and delivery.
@@ -52,7 +52,7 @@ Some behaviour belongs to one harness and stays outside the adapters, as that ha
 
 - Claude's Remote Control (`Shuttle.RemoteControl`).
 - Codex's hook trust (`internal/feltcli/codex_hook_trust.go`).
-- In `Shuttle.Dispatcher`: Codex refuses a headless agent (`preflight_terminal/3`); a Codex worker's developer instructions merge the record's with the dispatch's; a quiet Claude resume runs interactive; and a Claude resume presses Enter to dismiss the resume warning.
+- In `Shuttle.Dispatcher`: Codex refuses a headless agent (`preflight_terminal/3`); a Codex worker's developer instructions merge the record's with the dispatch's; a quiet Claude resume runs interactive; and a Claude resume answers the resume warning.
 - In `Shuttle.Poller`: a pulse to Claude holds a durable reservation until a later idle event, since Claude's native inbox can race a new turn; a reservation that sees no idle event lapses after one pulse interval, so a lost tick costs one tick rather than every later one.
 
 ### Hooks
@@ -115,7 +115,7 @@ A new harness's live behaviour is checked once by hand, and what it cannot do is
 
 - **Launch**: `claude --session-id <uuid> <flags> <<< '<prompt>'`; the prompt is on stdin, effort is `--effort`, `--chrome` and headless `-p` are Claude-only. The host's felt stores are working directories for the session through `--settings '{"permissions":{"additionalDirectories":[…]}}'`: a project's `.felt` links into a store, and Claude Code stops at a permission prompt, in auto mode too, for a compound shell command whose path leads out of its working directories through a link. `--add-dir` does the same but asks at every launch whether to trust a directory Claude Code was never opened in. A worker that may be a login-shell function runs as the script's command word.
 - **Identity**: assigned. The daemon generates the UUID and records it before the worker starts.
-- **Resume**: `--resume <uuid>`; a failed resume falls back to a fresh conversation under the same id. The daemon presses Enter two seconds in to dismiss Claude's resume warning.
+- **Resume**: `--resume <uuid>`; a failed resume falls back to a fresh conversation under the same id. The run script watches the screen for the first minute and presses Enter when Claude's resume warning ("Resume from summary") shows.
 - **Delivery**: native, through `CLAUDE_CODE_MESSAGING_SOCKET`; a busy session takes a message as a queued command. Hooks offer queued context on `UserPromptSubmit` and `PostToolUse`.
 - **Transcript**: `$CLAUDE_CONFIG_DIR/projects/<slug>/<uuid>.jsonl`; task lists in the tasks root beside it.
 - **Instructions**: `CLAUDE.md`, the plugin's skills.

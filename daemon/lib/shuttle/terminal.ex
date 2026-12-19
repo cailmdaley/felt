@@ -409,17 +409,32 @@ defmodule Shuttle.Terminal do
 
   @doc """
   Answer the startup prompt `harness` shows in terminal `name`, if its screen
-  shows one the harness recognizes: `:answered`, `:none`, or the error.
+  shows one the harness recognizes: `:answered`, `{:none, screen}`, or the
+  error.
   """
   def answer_startup(runner, name, harness) do
     backend = holder(runner, name)
 
     with {:ok, screen} <- backend.capture(runner, name) do
-      case harness.startup_answer(screen) do
-        [] -> :none
+      keys =
+        if Code.ensure_loaded?(harness) and function_exported?(harness, :startup_answer, 1),
+          do: harness.startup_answer(screen),
+          else: []
+
+      case keys do
+        [] -> {:none, screen}
         keys -> with :ok <- backend.send_keys(runner, name, keys), do: :answered
       end
     end
+  end
+
+  @doc "The last 20 lines of `screen` that hold text, trimmed."
+  def screen_tail(screen) do
+    screen
+    |> String.split("\n")
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.take(-20)
   end
 
   def rename(runner, from, to, opts \\ []) do

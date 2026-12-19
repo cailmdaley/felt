@@ -31,38 +31,38 @@ defmodule Shuttle.Harness.Claude do
   @impl true
   def takes_paste?, do: false
 
-  # Claude Code asks whether to trust a folder it has not been opened in, with
-  # "No, exit" selected; the human or orchestrator who chose the project_dir
-  # already trusted it. Only the dialog at the bottom of the screen counts, so
-  # one scrolled away is never answered into the composer.
-  @trust_question "Is this a project you created or one you trust?"
+  # Claude Code asks whether to trust a folder it has not been opened in, and
+  # asks every time in the home folder, with "No, exit" selected; the human or
+  # orchestrator who chose the project_dir already trusted it. The question's
+  # wording varies between versions, so the dialog is known by its Yes option.
+  @trust_option ~r/^(❯\s*)?(\d+[.)]\s*)?Yes, I trust this folder/u
 
+  # The arrow keys from the selected option to Yes, then Enter. The dialog's
+  # footer must follow both: a composer below a dialog scrolled away has the
+  # last ❯ and no footer under it, so nothing is typed into it.
   @impl true
   def startup_answer(screen) do
-    tail =
-      screen
-      |> String.split("\n")
-      |> Enum.map(&String.trim/1)
-      |> Enum.reject(&(&1 == ""))
-      |> Enum.take(-20)
+    lines = Shuttle.Terminal.screen_tail(screen)
+    yes = last_index(lines, &(&1 =~ @trust_option))
+    selected = last_index(lines, &String.starts_with?(&1, "❯"))
 
-    # Joined, so a question wrapped by a narrow terminal still reads whole.
-    text = Enum.join(tail, " ")
-
-    cond do
-      not (String.contains?(text, @trust_question) and
-               String.starts_with?(String.downcase(List.last(tail, "")), "enter to confirm")) ->
-        []
-
-      "❯ No, exit" in tail ->
-        [:down, :enter]
-
-      "❯ Yes, I trust this folder" in tail ->
-        [:enter]
-
-      true ->
-        []
+    if yes && selected && confirm_below?(lines, max(yes, selected)) do
+      arrow = if yes > selected, do: :down, else: :up
+      List.duplicate(arrow, abs(yes - selected)) ++ [:enter]
+    else
+      []
     end
+  end
+
+  defp last_index(lines, match?) do
+    lines
+    |> Enum.with_index()
+    |> Enum.reduce(nil, fn {line, i}, last -> if match?.(line), do: i, else: last end)
+  end
+
+  # Joined, so a footer wrapped by a narrow terminal still reads whole.
+  defp confirm_below?(lines, index) do
+    lines |> Enum.drop(index + 1) |> Enum.join(" ") |> String.downcase() =~ "enter to confirm"
   end
 
   # Claude may be a shell function sourced by bash -l, so the wrapper runs as

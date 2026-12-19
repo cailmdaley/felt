@@ -34,7 +34,9 @@ shuttle daemon release
 the fiber's `shuttle:` block, and both fail quietly, by simply not
 dispatching. `project_dir` is where the worker starts: a block without one
 starts its worker in the felt store, and a declared one missing on the owning
-host refuses the dispatch. `host` is strict: absent or empty leaves the fiber unowned and
+host refuses the dispatch. Claude Code never keeps its trust of a home folder,
+so a `project_dir` that is one depends on the daemon answering the trust dialog
+at every launch; prefer a folder below it. `host` is strict: absent or empty leaves the fiber unowned and
 ineligible on *every* daemon. shuttle offers no `"local"` default and no
 wildcard. The host id is what `shuttle host` reports: `SHUTTLE_HOST`,
 else the file `~/.shuttle/host` (override the path with `SHUTTLE_HOST_FILE`),

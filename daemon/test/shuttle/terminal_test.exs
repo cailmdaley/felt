@@ -1,6 +1,8 @@
 defmodule Shuttle.TerminalTest do
   use ExUnit.Case, async: true
 
+  import Shuttle.Test.PollerCase, only: [assert_eventually: 1]
+
   alias Shuttle.Terminal
   alias Shuttle.Terminal.Tmux
   alias Shuttle.Test.Env
@@ -1099,11 +1101,46 @@ defmodule Shuttle.TerminalTest do
 
       assert output =~ "hello exact worker"
     end
+  end
 
-    snippet = Tmux.script("worker-shuttle").submit_key
-    snippet = String.replace(snippet, "tmux ", "tmux -S '#{socket}' ")
-    assert {output, 0} = System.cmd("bash", ["-c", snippet <> "wait"], stderr_to_stdout: true)
-    assert output == ""
+  # Claude Code asks for trust of the home folder at every launch, a resume
+  # included, and Enter alone chooses the dialog's "No, exit".
+  @tag :tmp_dir
+  @tag skip: is_nil(System.find_executable("tmux"))
+  test "a resumed Claude gets Enter on the resume warning and never the trust dialog",
+       %{tmp_dir: dir} do
+    {scratch, 0} = System.cmd("mktemp", ["-d"])
+    scratch = String.trim(scratch)
+    on_exit(fn -> File.rm_rf!(scratch) end)
+    socket = Path.join(scratch, "tmux.sock")
+    on_exit(fn -> System.cmd("tmux", ["-S", socket, "kill-server"], stderr_to_stdout: true) end)
+    trust = Path.expand("../fixtures/claude/home-trust-screen.txt", __DIR__)
+    asked = Path.join(dir, "asked")
+    entered = Path.join(dir, "entered")
+
+    # The dialog stands until its file is there; the warning then takes one Enter.
+    screen =
+      "cat '#{trust}'; until [ -e '#{asked}' ]; do sleep 0.1; done; " <>
+        "if read -t 0.1 _; then echo trust > '#{entered}'; fi; " <>
+        "echo '❯ Resume from summary (instant, recommended)'; read _; echo warning >> '#{entered}'; cat"
+
+    {_, 0} =
+      System.cmd("tmux", ["-S", socket, "new-session", "-d", "-s", "worker-shuttle", screen])
+
+    snippet =
+      Tmux.script("worker-shuttle").answer_resume_warning
+      |> String.replace("tmux ", "tmux -S '#{socket}' ")
+
+    answer =
+      Task.async(fn ->
+        System.cmd("bash", ["-c", snippet <> "wait"], stderr_to_stdout: true)
+      end)
+
+    Process.sleep(1_500)
+    refute File.exists?(entered)
+    File.write!(asked, "")
+    assert {"", 0} = Task.await(answer, 10_000)
+    assert_eventually(fn -> assert File.read(entered) == {:ok, "warning\n"} end)
   end
 
   test "native references do not overlap tmux names or pane IDs" do

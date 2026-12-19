@@ -319,7 +319,7 @@ defmodule Shuttle.DispatchIntegrationTest do
     assert script =~ "--resume '#{session}'"
     # Claude's dismiss-warning block is present on resume.
     assert script =~ "send-keys"
-    assert script =~ "sleep 2"
+    assert script =~ "Resume from summary"
   end
 
   # An old transcript still resumes when it belongs to the dispatch.
@@ -422,9 +422,9 @@ defmodule Shuttle.DispatchIntegrationTest do
     assert ledger["harness"] == "claude-code"
     assert ledger["tmux"] == FiberUid.session("tests/kanban-resume")
 
-    # Claude's resume warning dismiss block is present.
+    # The answer to Claude's resume warning is present.
     assert script =~ "send-keys"
-    assert script =~ "sleep 2"
+    assert script =~ "Resume from summary"
     # The resume prompt is present (the script also carries a `|| <fresh>`
     # fallback whose full dispatch prompt is exercised in the deadlock test below).
     assert script =~ "Mode: resume"

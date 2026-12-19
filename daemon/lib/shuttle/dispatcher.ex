@@ -991,7 +991,7 @@ defmodule Shuttle.Dispatcher do
 
             run_script =
               build_run_script(fiber_id, command, agent.id,
-                dismiss_resume_warning: agent.cli == "claude" and not headless,
+                answer_resume_warning: agent.cli == "claude" and not headless,
                 session: session,
                 headless: headless,
                 fiber_path: Keyword.get(opts, :fiber_path),

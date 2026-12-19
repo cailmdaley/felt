@@ -88,7 +88,7 @@ defmodule Shuttle.Poller do
   @start_stall_message "The worker has written no transcript since launch, so it never began " <>
                          "its first turn: its harness is likely stopped at a startup prompt " <>
                          "Shuttle could not answer. Look at the worker's terminal and answer " <>
-                         "it there."
+                         "it there; the daemon's log has what its screen showed."
 
   @poll_plan_task_inputs [
     :auto_discover_felt_stores,
@@ -2947,7 +2947,8 @@ defmodule Shuttle.Poller do
   # reads its screen and answers a startup prompt its harness recognizes (Claude
   # Code asking whether to trust the folder). Minutes later with still no sign
   # of a turn, it is stopped at a prompt nobody answered, and its card says so
-  # until a transcript or turn event appears.
+  # until a transcript or turn event appears; the log gets the screen once, as
+  # the stall is first noted.
   defp note_start_stalls(state) do
     now = DateTime.utc_now()
     activity = session_activity()
@@ -2967,28 +2968,47 @@ defmodule Shuttle.Poller do
             {key, meta |> Map.put(:transcript_seen, uuid) |> Map.delete(:start_stall)}
 
           true ->
-            answer_startup_prompt(state.runner, meta.session, Shuttle.Harness.module(cli))
+            stalled? =
+              DateTime.diff(now, meta.started_at, :millisecond) >=
+                Shuttle.Env.app(:start_stall_ms, @start_stall_ms)
 
-            if DateTime.diff(now, meta.started_at, :millisecond) >=
-                 Shuttle.Env.app(:start_stall_ms, @start_stall_ms),
-               do: {key, Map.put(meta, :start_stall, @start_stall_message)},
-               else: {key, meta}
+            answer_startup_prompt(
+              state.runner,
+              meta.session,
+              Shuttle.Harness.module(cli),
+              stalled? and not Map.has_key?(meta, :start_stall)
+            )
+
+            if stalled?,
+              do: {key, Map.put(meta, :start_stall, @start_stall_message)},
+              else: {key, meta}
         end
       end)
 
     %{state | running: running}
   end
 
-  defp answer_startup_prompt(runner, session, harness) do
-    if harness && function_exported?(harness, :startup_answer, 1) do
-      Task.Supervisor.start_child(Shuttle.TaskSupervisor, fn ->
-        case Shuttle.Terminal.answer_startup(runner, session, harness) do
-          :answered -> Logger.info("Answered #{harness.name()}'s startup prompt in #{session}")
-          :none -> :ok
-          error -> Logger.warning("Startup prompt in #{session} unanswered: #{inspect(error)}")
-        end
-      end)
-    end
+  defp answer_startup_prompt(_runner, _session, nil, _log_screen?), do: :ok
+
+  defp answer_startup_prompt(runner, session, harness, log_screen?) do
+    Task.Supervisor.start_child(Shuttle.TaskSupervisor, fn ->
+      case Shuttle.Terminal.answer_startup(runner, session, harness) do
+        :answered ->
+          Logger.info("Answered #{harness.name()}'s startup prompt in #{session}")
+
+        {:none, screen} ->
+          if log_screen? do
+            tail = screen |> Shuttle.Terminal.screen_tail() |> Enum.join("\n")
+
+            Logger.warning(
+              "#{harness.name()} has not begun its first turn in #{session}; its screen shows:\n#{tail}"
+            )
+          end
+
+        error ->
+          Logger.warning("Startup prompt in #{session} unanswered: #{inspect(error)}")
+      end
+    end)
   end
 
   # Whether the worker's own harness has written to the session's transcript

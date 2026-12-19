@@ -766,10 +766,10 @@ defmodule Shuttle.Terminal.RexTest do
     assert snippets.env =~ "unset SHUTTLE_LISTEN"
     refute snippets.env =~ "SECRET_TOKEN"
 
-    assert snippets.submit_key =~
+    assert snippets.answer_resume_warning =~
              ~s(send-key -s "${REX_SESSION:-$REX_BLOCK}" -b "$REX_BLOCK" enter)
 
-    refute snippets.submit_key =~ "tmux"
+    refute snippets.answer_resume_warning =~ "tmux"
   end
 
   test "a failed PID receipt does not abort the worker under set -e", %{tmp_dir: dir} do

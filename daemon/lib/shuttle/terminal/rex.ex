@@ -1120,11 +1120,16 @@ defmodule Shuttle.Terminal.Rex do
     executable = quote_sh(Rex.bin() || "rex")
     flags = Enum.map_join(Rex.flags(), " ", &quote_sh/1)
 
+    block = ~s(-s "${REX_SESSION:-$REX_BLOCK}" -b "$REX_BLOCK")
+
     %{
       wait_for_viewer: "",
       passthrough: "",
-      submit_key:
-        "( sleep 2; #{executable} #{flags} send-key -s \"${REX_SESSION:-$REX_BLOCK}\" -b \"$REX_BLOCK\" enter ) &\n",
+      answer_resume_warning:
+        Shuttle.Terminal.Backend.answer_resume_warning(
+          "#{executable} #{flags} capture #{block} --trim",
+          "#{executable} #{flags} send-key #{block} enter"
+        ),
       env:
         "unset TMUX TMUX_PANE\n" <>
           Rex.environment_script() <>

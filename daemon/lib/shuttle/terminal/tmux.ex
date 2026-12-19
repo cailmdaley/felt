@@ -149,7 +149,7 @@ defmodule Shuttle.Terminal.Tmux do
 
   @impl true
   def send_keys(runner, session, keys) do
-    names = Enum.map(keys, &%{down: "Down", enter: "Enter"}[&1])
+    names = Enum.map(keys, &%{up: "Up", down: "Down", enter: "Enter"}[&1])
 
     with {:ok, target} <- pane_target(runner, session),
          {_, 0} <- runner.cmd("tmux", ["send-keys", "-t", target | names], stderr_to_stdout: true) do
@@ -259,7 +259,11 @@ defmodule Shuttle.Terminal.Tmux do
 
     %{
       wait_for_viewer: wait,
-      submit_key: ~s|( sleep 2; tmux send-keys -t '=#{name}:' Enter ) &\n    |,
+      answer_resume_warning:
+        Shuttle.Terminal.Backend.answer_resume_warning(
+          "tmux capture-pane -p -t '=#{name}:'",
+          "tmux send-keys -t '=#{name}:' Enter"
+        ),
       env: "",
       passthrough: Shuttle.Dispatcher.passthrough_block()
     }

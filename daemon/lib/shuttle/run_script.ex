@@ -25,10 +25,10 @@ defmodule Shuttle.RunScript do
 
   @doc """
   Build the bash script that wraps a dispatched worker command with start/exit
-  banners, optional resume-warning dismissal, and viewer readiness gating.
+  banners, an optional answer to Claude's resume warning, and viewer readiness gating.
   """
   def build_worker_script(fiber_id, command, agent_id, opts \\ []) do
-    dismiss_resume_warning = Keyword.get(opts, :dismiss_resume_warning, false)
+    answer_resume_warning = Keyword.get(opts, :answer_resume_warning, false)
     session = Keyword.get(opts, :session, "")
     headless = Keyword.get(opts, :headless, false)
     display_fiber_id = Keyword.get(opts, :display_fiber_id, fiber_id)
@@ -38,8 +38,8 @@ defmodule Shuttle.RunScript do
 
     fiber_key_block = fiber_path_export(Keyword.get(opts, :fiber_path))
 
-    dismiss_block =
-      if dismiss_resume_warning and session != "", do: snippets.submit_key, else: ""
+    resume_warning_block =
+      if answer_resume_warning and session != "", do: snippets.answer_resume_warning, else: ""
 
     wait_for_client_block =
       if session != "" and not headless, do: snippets.wait_for_viewer, else: ""
@@ -54,7 +54,7 @@ defmodule Shuttle.RunScript do
     echo ""
     echo "Shuttle worker — #{display_fiber_id} — agent=#{agent_id} — $(date '+%H:%M:%S')"
 
-    #{dismiss_block}#{command}
+    #{resume_warning_block}#{command}
 
     echo ""
     echo "Shuttle worker exited (agent=#{agent_id})"

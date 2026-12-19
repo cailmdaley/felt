@@ -90,7 +90,7 @@ defmodule Shuttle.Harness do
   turn, read from the bottom of its terminal `screen`, or `[]` when the screen
   shows none the daemon answers.
   """
-  @callback startup_answer(String.t()) :: [:down | :enter]
+  @callback startup_answer(String.t()) :: [:up | :down | :enter]
   @optional_callbacks resume_args: 1, startup_answer: 1
 
   @modules [
