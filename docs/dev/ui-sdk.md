@@ -150,7 +150,7 @@ The region is real DOM text marked `data-ui-sdk-announcer`; gates that walk ever
 
 ## Known SDK defects in this beta
 
-- A popup opened from code ignores `final-focus` when it closes; see [the reproduction](ui-sdk-final-focus.md). Focus the opener before `api.open()`.
+- A popup opened imperatively via `api.open()` ignores `final-focus` when closed with Escape and returns focus to `document.body` (verified in UI SDK `0.1.0-beta.1` with a non-modal `ui-menu`). Focus the opener before calling `api.open()` so the previous-focus fallback returns focus to it.
 - The docs say setting `value` fires `valuechange` on tabs and segmented controls; it does not.
 - Replacing an autocomplete's items inside an `input` listener registered before the element connects reverts the typed text.
 - A combobox with `multiple` and `allowCustomValue` drops typed text when focus leaves.

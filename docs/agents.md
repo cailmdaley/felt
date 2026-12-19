@@ -1,7 +1,7 @@
 # Working with Agents
 
-felt ships as a plugin for [Claude Code](https://claude.com/claude-code) and
-[Codex](https://developers.openai.com/codex). The plugin makes an agent
+felt ships integrations for [Claude Code](https://claude.com/claude-code),
+[Codex](https://developers.openai.com/codex), pi, and Antigravity CLI (`agy`). The integration makes an agent
 fiber-aware. It shows the agent the active fibers at session start. It nudges
 the agent toward felt instead of raw file edits. It keeps fiber timestamps
 honest when the agent edits a fiber file directly.
@@ -132,10 +132,10 @@ content without the hooks.
 
 ## Plugin contents
 
-`claude-plugin/` supplies the combined Claude plugin and the independently
-projected Codex hook and skills plugins. Pi's repo-root `package.json` points
-at the same skill tree and `extensions/pi/`. All three harnesses receive the
-same two skills; hooks on Claude/Codex correspond to extension events on pi.
+`claude-plugin/` supplies the combined Claude plugin, the independently
+projected Codex hook and skills plugins, and the Antigravity plugin. Pi's repo-root `package.json` points
+at the same skill tree and `extensions/pi/`. All four harnesses receive the
+same two skills; hooks on Claude/Codex/Antigravity correspond to extension events on pi.
 
 ### Skills
 
@@ -160,10 +160,10 @@ plugin.
 | `event.sh` | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `StopFailure`, `SubagentStop`, `Notification`, `SessionEnd` | Calls `shuttle hook event` to append one JSON line to `~/.shuttle/events.jsonl` and handle Shuttle mailbox registration/delivery; writes nothing unless `~/.shuttle` exists |
 
 The logic lives in the owning binary, not the script. `remind.sh` and
-`touch.sh` call `felt hook pretool` and `felt hook posttool`; `event.sh` calls `shuttle hook event`.
-The Claude/Codex plugin records no commits; the Pi extension calls `shuttle hook commit`.
-`session.sh` wraps `felt session` with a `jq -Rs` pipeline, and falls back to
-`felt hook session` when `jq` is absent.
+`touch.sh` call `felt hook pretool` and `felt hook posttool`; `event.sh` calls
+`shuttle hook event`, which also records git commits made by `PostToolUse` Bash
+calls into `~/.shuttle/commits.jsonl`. The Pi extension calls `shuttle hook commit`
+for the same ledger. `session.sh` delegates directly to `felt hook session`.
 `handoff.sh` calls `shuttle hook handoff` without starting Node.
 `remind.sh` delegates unchanged stdin to `felt hook pretool`; payload decoding
 and the transcript-bound activation marker belong to Go. Reused session IDs,

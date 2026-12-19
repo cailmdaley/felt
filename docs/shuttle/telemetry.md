@@ -7,7 +7,7 @@ that record is three append-only JSONL files in the daemon's state directory.
 |---|---|---|
 | `~/.shuttle/events.jsonl` | `shuttle hook event`, from your agent harness (the coding-agent CLI you're running — Claude Code, Codex, …) | one line per harness hook event |
 | `~/.shuttle/sessions.jsonl` | the daemon, at dispatch / claim / resume | one line per session: which fiber it belonged to |
-| `~/.shuttle/commits.jsonl` | the Pi extension, after a `bash` call that committed (`shuttle hook commit`) | one line per commit: sha, subject, repo, `--shortstat` counts, and the session that made it |
+| `~/.shuttle/commits.jsonl` | `shuttle hook event` (PostToolUse Bash calls in Claude Code/Codex) and the Pi extension (`shuttle hook commit`) | one line per commit: sha, subject, repo, `--shortstat` counts, and the session that made it |
 
 All three resolve against `$SHUTTLE_DATA_DIR` (default `~/.shuttle`; the value
 is trimmed and a leading `~` expands to your home), and each has its own
@@ -85,11 +85,11 @@ attributes commits without parsing a fiber name out of a subject line, backing
 provenance and board marks.
 
 The pairing is only knowable inside the session's own process tree, where the
-daemon is not — so the Pi extension writes it after a `bash` call that ran a
-`git commit`: `shuttle hook commit` reads the commit back, dedupes against the
-tail of the ledger, and appends one line. `felt setup pi` installs it. The
-Claude Code and Codex plugin registers no commit recorder, so their commits
-appear only when something else appends them (below).
+daemon is not — so `shuttle hook event` records commits after `PostToolUse` Bash
+calls that ran `git commit` (covering Claude Code and Codex), and the Pi
+extension calls `shuttle hook commit` for the same ledger. Both paths read
+`HEAD` back, dedupe against the tail of the ledger, and append one line. `felt setup`
+installs the hooks.
 
 The file stays absent on a host with no `~/.shuttle` — a felt user who does not
 run shuttle acquires nothing. There is no git log fallback: only recorded, joined commits count, so

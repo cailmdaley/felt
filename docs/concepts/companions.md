@@ -94,7 +94,7 @@ declarations continue to work. New companion pages use `tapestry.html`.
 
 A tapestry can refer to a file already in its constitution's pages, whether the file was embedded or sent.
 In HTML, use a relative link such as `<a href="./take.mp3">Listen to the take</a>` or name the file in `<code>take.mp3</code>`.
-In markdown, use `[Listen to the take](./take.mp3)` or a code span such as `take.mp3`.
+In markdown, use `` `[Listen to the take](./take.mp3)` `` or a code span such as `take.mp3`.
 Plain text panes also recognize filenames in backticks.
 
 The reader makes these references page links: clicking selects the file in the same reader, updating its tabs and address through the normal navigation path.

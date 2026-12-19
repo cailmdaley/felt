@@ -18,9 +18,8 @@ Inspect before asking; reserve questions for real choices such as shared-host ac
 Leave authentication and device permission prompts to the human.
 
 Represent this setup with a fiber named **Set up Shuttle**, reusing an existing setup fiber where appropriate.
-Don't reinstall or claim a setup fiber owned by another live worker.
-Give it a lede, Desired State, and current Status; keep it open while installing its Shuttle block as a draft.
-When this harness can identify and attach its current session, claim it successfully before activating it, as in [capture.md](capture.md).
+Don't re-arm or claim a setup fiber owned by another live worker.
+Give it a lede, Desired State, and current Status, then run `shuttle take <fiber>` when this harness can identify and attach its current session (it creates the draft block, claims it with the daemon, and arms it atomically, as in [capture.md](capture.md)).
 Never guess a conversation ID or launch a duplicate worker to populate the board.
 If adoption is unsupported, leave a visible draft with an honest outcome and continue helping from the current conversation.
 Return the working board URL once the setup card is visible.

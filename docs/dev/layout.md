@@ -19,7 +19,8 @@ felt/
 │   ├── felt/                fiber storage, parsing, and generic frontmatter
 │   ├── shuttle/             Shuttle schema, registry, and orchestration
 │   ├── harness/             each harness's facts and transcript roots (docs/dev/harnesses.md)
-│   └── messaging/           Shuttle session and message transport
+│   ├── messaging/           Shuttle session and message transport
+│   └── tailnetdial/         Tailscale LocalAPI dialer, proxy grammar, and StrictModes checks
 ├── go.mod  go.sum           Go module
 ├── daemon/                  shuttle's Elixir/OTP Mix project
 │   ├── mix.exs  mix.lock  .formatter.exs
@@ -34,6 +35,8 @@ felt/
 ├── ui/                      TypeScript board; npm run build produces ui/dist
 │   ├── src/sdk/             the Shuttle primitives, served as /sdk/shuttle-sdk.js
 │   ├── src/board/views/     the board's registered views (BoardViewPlugin)
+│   ├── src/board/workspace/change/  Git change reader, validation, and review controls
+│   ├── src/map/render/      Three.js theme, texture, and material builders (main thread only)
 │   ├── src/pages/           the pages: one view per address (/thread), no workspace
 │   ├── src/phone/           browser microphone, PCM worklet, relay, and audio session
 │   ├── harness/             offline visual-verification harnesses
@@ -108,7 +111,6 @@ CI runs `npm test`, then type-checks and builds the bundle with
 
 The e2e suites and the `themeScope` test launch a headless Chrome of their own through `ui/e2e/browser.mjs`, never the shared browser: a browser other lanes are driving serialises their work behind ours and skews every timing the suites measure.
 It keeps sandboxed report frames in the page's process (`--disable-features=IsolateSandboxedIframes`), because an out-of-process frame receives input by the compositor's last hit-test map, and a click on a sheet that opened over a report in the same moment would land in the report.
-The one-off scripts under `ui/scripts` retain their own browser launch paths.
 
 The shared browser serves agent-browser lanes. `bin/shared-browser` supports `start`, `endpoint`, `status`, `stop`, and `reap [minutes]`; its logic lives in `ui/e2e/sharedBrowser.mjs`, and `SHARED_BROWSER_PORT` chooses its port (9333 by default).
 The browser it owns is the one whose processes carry its exact `--user-data-dir`, `$XDG_STATE_HOME/shared-browser/profile-<port>` (by default under `~/.local/state`).

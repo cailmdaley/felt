@@ -38,10 +38,10 @@ Both dates are optional, and each omission means something:
 
 The board's read model checks the `cycle` tag first and unconditionally, before
 it reads any column. Its `status`, its `due:`, even a `shuttle:` block someone
-pasted onto it, cannot put it in a Desk column — a cycle routes straight to the
-`cycles` surface. Otherwise an open cycle would read as a draft and a finished
-one as a card that had drifted past its date, and one stray "Autumn 2026" among
-the drafts teaches you to distrust the Desk.
+pasted onto it, cannot put it in a Desk column — it stays out of the Desk and
+is read as a cycle record instead. Otherwise an open cycle would read as a draft
+and a finished one as a card that had drifted past its date, and one stray
+"Autumn 2026" among the drafts teaches you to distrust the Desk.
 
 ## Membership is derived, never assigned
 

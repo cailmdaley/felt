@@ -316,9 +316,9 @@ Syncing the store, reading the fiber and its `## Status`, the exit contract
 predecessor's transcript, and reading role charters are static instructions,
 so they live in the shuttle skill's Survey step rather than in every prompt.
 
-Capture launches point to the shuttle skill's `references/capture.md` and carry
-JSON install metadata and the exact claim endpoint/body. That reference owns the
-open → install → claim → activate ordering and surface-specific claim behavior.
+Capture launches point to the shuttle skill's `references/capture.md`, which
+owns the `shuttle take` flow (open → draft block → claim → active) and
+surface-specific adoption behavior.
 Worker loop, headless handling, and handoff instructions live only in the skill.
 No decorative rules, constitution snapshots, or duplicated exit contracts are
 inlined. Previous transcripts support understanding; they do not supply missing

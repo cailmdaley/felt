@@ -81,6 +81,6 @@ Registry layers replace records wholesale by id; aliases inherit base environmen
 Resolved aliases keep their own id so capture and resume reapply all overlays.
 A resume that falls back to a bare agent because no registry record resolves carries no `env` overrides.
 Codex workers use the terminal harness and support the same per-worker environment configuration as other CLI agents.
-See the [registry configuration reference](https://cailmdaley.github.io/felt/shuttle/installation/#configuring-agents).
+See the [registry configuration reference](https://cailmdaley.github.io/felt/shuttle/configuration/#agents).
 
 Use the agent the user or constitution names; otherwise pick from `shuttle agents`, the registry on this machine (built-ins plus `~/.config/shuttle/agents.json`, read separately on each host). Check the listing before assuming an agent exists, and remember there is no `human` agent — write a human gate instead. Change it with `shuttle set <fiber> agent=<agent-id> [effort=E] [chrome=true]`. Claude agents run with `--permission-mode auto`. For headless (`claude -p`) runs, add an alias to the registry, such as `{"id": "claude-opus-headless", "alias_of": "claude-opus", "axes": {"headless": true}}`; no built-in agent is headless.

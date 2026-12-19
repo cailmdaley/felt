@@ -51,10 +51,18 @@
 ## Development
 
 - [Architecture](https://cailmdaley.github.io/felt/dev/architecture/): stores, the `shuttle:` block, transport/terminal tiers, and pages
-- [UI SDK in the board](https://cailmdaley.github.io/felt/dev/ui-sdk/): how the board uses `@ui-sdk/*`
-- [The board's elements](https://cailmdaley.github.io/felt/dev/elements/): thread row, post, file, and time proportions
-- [Harnesses](https://cailmdaley.github.io/felt/dev/harnesses/): what each agent CLI adapter supports
-- [Dispatch internals](https://cailmdaley.github.io/felt/dev/dispatch/): poller eligibility, prompts, and lifecycle writes
-- [Operating the daemon](https://cailmdaley.github.io/felt/dev/operating/): health checks and symptom debugging
 - [Building and deploying](https://cailmdaley.github.io/felt/dev/build-and-deploy/): make targets and fleet deploys
+- [Dispatch internals](https://cailmdaley.github.io/felt/dev/dispatch/): poller eligibility, prompts, and lifecycle writes
+- [Harnesses](https://cailmdaley.github.io/felt/dev/harnesses/): what each agent CLI adapter supports
+- [Operating the daemon](https://cailmdaley.github.io/felt/dev/operating/): health checks and symptom debugging
+- [The board's elements](https://cailmdaley.github.io/felt/dev/elements/): thread row, post, file, and time proportions
+- [Navigation](https://cailmdaley.github.io/felt/dev/navigation/): board routing and back-stack rules
+- [UI SDK in the board](https://cailmdaley.github.io/felt/dev/ui-sdk/): how the board uses `@ui-sdk/*`
+- [Event stream and ledgers](https://cailmdaley.github.io/felt/dev/event-stream/): host-local activity, session, and commit streams
+- [Transcript search](https://cailmdaley.github.io/felt/dev/transcript-search/): local and remote transcript indexing and search backends
+- [The inbox](https://cailmdaley.github.io/felt/dev/inbox/): durable fiber inbox entries and delivery
+- [Family board](https://cailmdaley.github.io/felt/dev/family-board/): family tree layout and attention states
+- [Releasing](https://cailmdaley.github.io/felt/dev/releasing/): versioned Go CLIs, Mix daemon releases, and plugin distribution
+- [Codebase layout and tests](https://cailmdaley.github.io/felt/dev/layout/): directory map, test suites, and headless browser recipe
+- [Writing tests](https://cailmdaley.github.io/felt/dev/testing/): tiers, fixtures, suite slot, and CI
 - [Contributing](https://github.com/cailmdaley/felt/blob/main/CONTRIBUTING.md): local development setup

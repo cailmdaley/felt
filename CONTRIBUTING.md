@@ -5,8 +5,8 @@ Thank you for your interest in felt.
 felt is one repo with four shipped artifacts — the **felt CLI** (Go; a lean
 fiber and notes tool), the **shuttle CLI** (Go; the orchestration layer built on
 felt), the **shuttle daemon** (Elixir/OTP Mix release; the dispatcher), and the
-served board **UI** (TypeScript; a kanban desk, three temporal views, and a file
-canvas). felt preserves `shuttle:` as opaque frontmatter; Shuttle owns that
+served board **UI** (TypeScript; Desk kanban, Channels, settings sheet, and
+standalone pages). felt preserves `shuttle:` as opaque frontmatter; Shuttle owns that
 schema and behavior. See `AGENTS.md` for the architecture and operator guide.
 
 ## Getting started
@@ -19,7 +19,7 @@ make cli                      # build both Go CLIs
 make build                    # both Go CLIs + UI + daemon release
 ```
 
-Requirements: Go 1.23+, Erlang/OTP 28+, Elixir 1.19+, Node 22+ and npm.
+Requirements: Go 1.26+, Erlang/OTP 28+, Elixir 1.19+, Node 22+ and npm.
 Working on either Go CLI alone needs only Go. `tmux` matters once you touch
 the shuttle daemon or its dispatch path — it launches each worker in a tmux
 session. Node 22+ is needed to

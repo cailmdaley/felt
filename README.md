@@ -119,14 +119,14 @@ felt ls -s all "workshop"
 ```
 
 Status is optional: use it for unfinished work, and leave it off a note that records an existing decision.
-Install your agent's integration with `felt setup claude`, `felt setup codex`, or `felt setup pi`.
+Install your agent's integration with `felt setup claude`, `felt setup codex`, `felt setup pi`, or `felt setup antigravity`.
 
 ## Documentation
 
 The [documentation site](https://cailmdaley.github.io/felt/) covers the next steps:
 
 - [Organize notes and tasks](https://cailmdaley.github.io/felt/concepts/organizing/): nesting, links, statuses, and useful conclusions.
-- [Integrate coding agents](https://cailmdaley.github.io/felt/agents/): Claude Code, Codex, and pi.
+- [Integrate coding agents](https://cailmdaley.github.io/felt/agents/): Claude Code, Codex, pi, and Antigravity.
 - [Keep files with notes](https://cailmdaley.github.io/felt/concepts/companions/): plots, PDFs, and reports.
 - [Run tasks with Shuttle](https://cailmdaley.github.io/felt/shuttle/constitutions/): constitutions, lifecycle, the board, and review.
 - [Look up commands](https://cailmdaley.github.io/felt/reference/cli/).

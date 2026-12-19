@@ -86,16 +86,15 @@ nav:
       - Harnesses: dev/harnesses.md
       - Operating the daemon: dev/operating.md
       - The board's elements: dev/elements.md
+      - Navigation: dev/navigation.md
       - UI SDK in the board: dev/ui-sdk.md
       - Event stream and ledgers: dev/event-stream.md
+      - Transcript search: dev/transcript-search.md
       - The inbox: dev/inbox.md
       - Family board: dev/family-board.md
       - Releasing: dev/releasing.md
       - Codebase layout and tests: dev/layout.md
       - Writing tests: dev/testing.md
       - Artwork: dev/artwork.md
-  - Reference:
-      - CLI: reference/cli.md
-      - Daemon HTTP API: reference/api.md
   - Contributing: https://github.com/cailmdaley/felt/blob/main/CONTRIBUTING.md
   - Architecture (AGENTS.md): https://github.com/cailmdaley/felt/blob/main/AGENTS.md

@@ -22,9 +22,8 @@ On macOS, `tmux_server_unavailable` means the terminal-owned tmux server could n
 Check the selected backend and its terminal app before retrying.
 
 The terminal backend owns workers independently of the daemon, which re-adopts live sessions on boot.
-Restart only with bare `shuttle-launch`, never `shuttle-launch --loop` (the respawn loop inside the `shuttle-daemon` session).
-`shuttle dispatch <fiber>` reconciles a missing worker.
-On Rex, `shuttle attach` opens the local app and a claim carries native session and block references; remote Rex opening is unsupported.
+Use `shuttle daemon start`/`stop` (or `make restart` in a source checkout) to cycle the daemon, and `shuttle dispatch <fiber>` to reconcile a missing worker.
+On Rex, `shuttle attach` selects local workers in the Rex app; remote Rex workers open in Rex once their host is added in the app, and remote tmux workers open in Rex viewer windows over SSH.
 
 ## The columns
 
@@ -42,10 +41,8 @@ The Desk derives each card's column from `status`, `tempered`, `shuttle.kind` an
 
 ## Threads on the board
 
-The Desk gives the top-level orchestrator a card; its **thread badge** counts unfinished threads and draws attention when a descendant needs the human.
-The card's expansion lists threads by name, state and outcome, with waiting threads first; **sub-entries** draw the waiting threads under the root card without hovering, unless that display option is turned off.
-Opening the card lands on its **family map**, a live drawing of its threads with the whole tree folded at its foot.
-Open a thread there to read its report; `l` returns to the map and `b` goes up to its orchestrator.
+The Desk gives each top-level constitution a family card listing every member that waits on the human and then every other live member as thread rows beneath it.
+Opening the card or a member's row enters its constitution view, with its threads, tapestry, documents, and console; `b` goes up to its orchestrator and `l` opens its tapestry or newest sent file.
 On the board a closed thread reads **With orchestrator** until its orchestrator settles it, and **To review** once marked for the human; tempered and discarded threads are archived, folded away rather than counted as unfinished.
 In `shuttle threads` and the launch roster, **To review** is the orchestrator's own backlog (closed threads without a verdict or a mark) and **For the human** counts the marked ones.
 
@@ -144,7 +141,7 @@ A launch prompt may name a `Previous session:`; read it for texture, never for i
 
 ## Asking
 
-`shuttle ask` puts the card at the top of the human's **Your turn** band without pausing the worker, and opens on its report. Write the report for someone returning cold: short background bridging what they know since they last engaged, then the question and its options and tradeoffs, then the summary. A question can be a loose request for a view, not only a choice. In Claude Code, also send a PushNotification with the question. Resuming or messaging the worker clears the ask. A headless run (`Headless: true`) can ask too; the answer arrives as a message.
+`shuttle ask` puts the card in the human's **Waiting on you** column without pausing the worker, and opens on its report. Write the report for someone returning cold: short background bridging what they know since they last engaged, then the question and its options and tradeoffs, then the summary. A question can be a loose request for a view, not only a choice. In Claude Code, also send a PushNotification with the question. Resuming or messaging the worker clears the ask. A headless run (`Headless: true`) can ask too; the answer arrives as a message.
 
 ## Messaging
 

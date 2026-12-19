@@ -14,6 +14,7 @@ A live worker's pill names its turn (**question**, **idle**, **blocked**, **work
 | Claude Code | Selected host's Rex (primary) or tmux (portable baseline) backend | Rex app, `shuttle attach` in any terminal, or Claude browser/app when Remote Control has connected. |
 | Codex | Selected host's Rex (primary) or tmux (portable baseline) backend | Rex app, or `shuttle attach` in any terminal. |
 | Pi | Selected host's Rex (primary) or tmux (portable baseline) backend | Rex app, or `shuttle attach` in any terminal. |
+| Antigravity | Selected host's Rex (primary) or tmux (portable baseline) backend | Rex app, or `shuttle attach` in any terminal. |
 
 ## Choose where conversations open
 

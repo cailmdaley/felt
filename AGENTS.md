@@ -54,7 +54,7 @@ For daemon Elixir changes, read `felt show practices/elixir`.
 - **`shuttle.host` is strict.** A daemon dispatches a block iff
   `block.host == own_host_id` (`SHUTTLE_HOST`, then `~/.shuttle/host`, then the
   normalized hostname; frozen at boot). An absent host is unowned and runs
-  nowhere. `install` and `repeat` stamp the host and require `--project-dir`.
+  nowhere. `shuttle arm` stamps the host and requires `--project-dir`.
 - **Lifecycle writes are serialized with polling** through the CLI's locked
   writer, and `shuttle contract` must match `daemon/lib/shuttle/contract.ex` or
   the daemon holds at boot.
