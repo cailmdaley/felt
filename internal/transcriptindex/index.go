@@ -142,7 +142,10 @@ func (i *Index) CatchUp(ctx context.Context, roots []Root, rebuild bool) ([]stri
 	for _, root := range roots {
 		complete := true
 		seen := map[string]bool{}
-		err := filepath.WalkDir(root.Path, func(path string, d fs.DirEntry, err error) error {
+		// The trailing separator makes WalkDir enter a root that is a symlink, as
+		// on a host that keeps its transcripts on another disk. Files keep their
+		// path under the root as configured.
+		err := filepath.WalkDir(root.Path+string(filepath.Separator), func(path string, d fs.DirEntry, err error) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -154,8 +157,8 @@ func (i *Index) CatchUp(ctx context.Context, roots []Root, rebuild bool) ([]stri
 				return nil
 			}
 			if d.IsDir() {
-				if enter := formats[root.Harness].enterDir; enter != nil && path != root.Path {
-					if rel, relErr := filepath.Rel(root.Path, path); relErr == nil && !enter(filepath.ToSlash(rel)) {
+				if enter := formats[root.Harness].enterDir; enter != nil {
+					if rel, relErr := filepath.Rel(root.Path, path); relErr == nil && rel != "." && !enter(filepath.ToSlash(rel)) {
 						return filepath.SkipDir
 					}
 				}

@@ -313,3 +313,32 @@ func TestCatchUpSkipsNonTranscriptSubtrees(t *testing.T) {
 		t.Fatalf("indexed tool-results dump: %+v", hits)
 	}
 }
+
+// 16 Dec 2026: ~/.claude/projects and Antigravity's brain on lensing became
+// symlinks to a data disk, and nothing written after that was indexed.
+func TestCatchUpFollowsASymlinkedRoot(t *testing.T) {
+	i := testIndex(t)
+	p := fixture(t, "claude")
+	disk := filepath.Dir(p)
+	root := Root{"claude", filepath.Join(t.TempDir(), "projects")}
+	if err := os.Symlink(disk, root.Path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(disk, "moved.jsonl"), []byte(userLine("movedneedle")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := i.CatchUp(ctx, []Root{root}, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(search(t, i, "movedneedle", Options{})) != 1 {
+		t.Fatal("transcript under a symlinked root was not indexed")
+	}
+	// The file keeps its path under the configured root.
+	var path string
+	if err := i.db.QueryRowContext(ctx, "SELECT path FROM files WHERE path LIKE '%moved.jsonl'").Scan(&path); err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(root.Path, "moved.jsonl"); path != want {
+		t.Fatalf("indexed as %s, want %s", path, want)
+	}
+}
