@@ -8,7 +8,6 @@ import {
   DIRECTIONS,
   RADIUS,
   biomeOf,
-  hash,
   key,
   unworld,
   world,
@@ -54,7 +53,6 @@ import { SelectionSurface } from '../map/SelectionSurface.js'
 import { SUMMIT_TEMPLE_CITERS } from '../map/relief.js'
 import {
   ASK_HALO,
-  BEACON,
   beaconAlpha,
   FOOTPRINT,
   PROP,
@@ -80,7 +78,6 @@ import type {
   BatchGroup,
   BatchItem,
   BiomeId,
-  BiomePalette,
   BoatEntry,
   CitersResponse,
   ContinentSelection,
@@ -94,13 +91,11 @@ import type {
   MountainField,
   PickOwner,
   PinSelectionItem,
-  PlacedArea,
   PlacedCity,
   PlacedContinent,
   PlacedPlainFiber,
   PlacedRegion,
   RenderTier,
-  SchemePalette,
   SignalEntry,
   SignalType,
   SmokeEntry,
@@ -138,13 +133,36 @@ import {
   shadowsEnabled,
   tierVisible,
   viewGroundBounds,
-  type InstanceChunk,
-  type MergedInstanceItem,
 } from '../map/lod.js'
 import { buildSignalBatches, type SignalBatches } from '../map/signals.js'
 import { Batcher } from '../map/batches.js'
 import { dressWorld, type RoadStamp, type WorldData } from '../map/world.js'
 import { worldBuilder } from '../map/worldClient.js'
+import {
+  BIOMES,
+  BIOME_ROLES,
+  CONTINENT_SIZE_TIERS,
+  EMPTY_STRING_SET,
+  LIVE_FIELDS,
+  SCHEMES,
+  TERRAIN_ROLES,
+  TREE_ROLES,
+  continentSizeTier,
+  isNightHour,
+  makeCanopyGeometry,
+  makeGableGeometry,
+  makeHipCapGeometry,
+  makeHullGeometry,
+  makeSailGeometry,
+  spreadAreaWords,
+  spreadLetters,
+  visH,
+  type CompactedBatchMesh,
+  type CompactedPart,
+  type LabelEntry,
+} from '../map/render/mapThemes.js'
+import { buildMapTextures, makeBeaconTexture, makeHaloTexture } from '../map/render/mapTextures.js'
+import { makeBatchMaterial, makeBeaconMaterial } from '../map/render/mapMaterials.js'
 import { openFiber } from './openFiber.js'
 import { fiberHref, type PageRoute } from './route.js'
 
@@ -170,497 +188,14 @@ const COUNTRY_NAMED = 120
 const CONTINENT_SPREAD = [0, 6] as const
 /** The letter spacing of a country's name, in CSS px: its least, and its most when its land is wide. */
 const COUNTRY_SPREAD = [0, 4] as const
-type ContinentSizeTier = 'xs' | 'sm' | 'md' | 'lg' | 'xl' | '2xl'
-const CONTINENT_SIZE_TIERS: readonly ContinentSizeTier[] = ['xs', 'sm', 'md', 'lg', 'xl', '2xl']
-
-/**
- * Pick a continent's label size tier from its on-screen land extent (`√(land area)` in CSS px).
- * At world zoom (`upp > TIER0`), cap at `xl` (21px, or `lg` 18px on narrow screens) so large
- * continents sit modestly on their land while smaller ones step down to `xs` (12px); closer in,
- * allow `2xl` (34px on desktop, `lg` 18px on narrow screens) as a continent fills the viewport.
- */
-function continentSizeTier(extPx: number, upp: number, narrow: boolean): number {
-  const maxTier = narrow ? 3 : upp > TIER0 ? 4 : 5
-  let tier = extPx >= 420 ? 5 : extPx >= 210 ? 4 : extPx >= 155 ? 3 : extPx >= 105 ? 2 : extPx >= 60 ? 1 : 0
-  if (narrow && upp <= TIER0 && extPx >= 240) tier = 3
-  return Math.min(tier, maxTier)
-}
-/** Sets a region name's letters (one span each) `px` further apart than their tracking. */
-const spreadLetters = (el: HTMLElement, px: number): void => {
-  el.style.gap = `${px.toFixed(1)}px`
-}
-const spreadAreaWords = (el: HTMLElement, words: readonly HTMLSpanElement[], px: number): void => {
-  const g = `${px.toFixed(1)}px`
-  for (const w of words) w.style.gap = g
-  el.style.columnGap = `${(6 + px * 1.6).toFixed(1)}px`
-}
-const EMPTY_STRING_SET: ReadonlySet<string> = new Set()
-
-/** Foliage and trunks: a tree in a building's garden is not its roof. */
-const TREE_ROLES = ['leaf', 'spruce', 'valley', 'canopyLight', 'meadow']
-
-/** The fields of a thread that polls and verdicts change, none of which the world is built from. */
-const LIVE_FIELDS = ['state', 'status', 'column', 'turn', 'horizon', 'tempered', 'host', 'origin', 'outcome', 'rexSession'] as const
 
 export const TERRAIN_TIMEOUT_MS = 45_000
 const AUTO_LIGHT_MS = 60_000
-
-function isNightHour(hour: number): boolean {
-  return hour < 7 || hour >= 18
-}
 
 export interface MapPageOptions {
   base: string
   route: PageRoute
   navigate(href: string): void
-}
-
-const TERRAIN_ROLES = new Set([
-  'land',
-  'meadow',
-  'valley',
-  'highland',
-  'alpine',
-  'peak',
-  'sand',
-  'rock',
-  'granite',
-  'slate',
-  'snow',
-])
-
-const BIOME_ROLES = new Set([
-  'sand',
-  'rock',
-  'valley',
-  'meadow',
-  'land',
-  'highland',
-  'alpine',
-  'peak',
-  'leaf',
-  'canopyLight',
-  'crop',
-  'field',
-  'granite',
-  'slate',
-  'snow',
-  'spruce',
-  'wall',
-  'trim',
-  'roof',
-  'copper',
-])
-
-const SCHEMES: Record<'day' | 'night', SchemePalette> = {
-  day: {
-    sea: '#68aeb4',
-    shallow: '#86cbc0',
-    foam: '#c7ece0',
-    sand: '#dfcf9c',
-    rock: '#afa080',
-    granite: '#8e9599',
-    slate: '#646d73',
-    snow: '#f1f5f8',
-    spruce: '#234b35',
-    land: '#79945a',
-    meadow: '#a2b074',
-    valley: '#588456',
-    highland: '#969e74',
-    alpine: '#cbbda0',
-    peak: '#f4efe2',
-    lane: '#e4f4ee',
-    shared: '#d9a048',
-    wall: '#f2e5be',
-    trim: '#c4ae7f',
-    roof: '#b85636',
-    active: '#c45f33',
-    dome: '#4c8b82',
-    copper: '#ad6f4b',
-    leaf: '#4e6d42',
-    canopyLight: '#89ad58',
-    crop: '#ceb066',
-    trunk: '#7a6a4c',
-    road: '#c6b898',
-    river: '#4d8694',
-    metal: '#82704a',
-    window: '#627b76',
-    amber: '#ffc568',
-    white: '#fff5d6',
-    smoke: '#dfd4bc',
-    host: '#8b9e91',
-    ao: '#1a2d30',
-  },
-  night: {
-    sea: '#1b374b',
-    shallow: '#284b5c',
-    foam: '#416370',
-    sand: '#5c6964',
-    rock: '#41515f',
-    granite: '#50606c',
-    slate: '#374653',
-    snow: '#c4d3df',
-    spruce: '#183735',
-    land: '#4d5e63',
-    meadow: '#546567',
-    valley: '#3b5e5d',
-    highland: '#637074',
-    alpine: '#7d8888',
-    peak: '#b6c2c0',
-    lane: '#8ab6c8',
-    shared: '#e5ae52',
-    wall: '#8b8b7a',
-    trim: '#505b60',
-    roof: '#3a4651',
-    active: '#bd6b3a',
-    dome: '#39716f',
-    copper: '#9e7755',
-    leaf: '#284445',
-    canopyLight: '#3d645b',
-    crop: '#64634b',
-    trunk: '#39494d',
-    road: '#736854',
-    river: '#255c78',
-    metal: '#b39159',
-    window: '#e5af62',
-    amber: '#ffd080',
-    white: '#eee4c8',
-    smoke: '#99a5a5',
-    host: '#a4a784',
-    ao: '#08131c',
-  },
-}
-
-const BIOMES: Record<'day' | 'night', Record<BiomeId, BiomePalette>> = {
-  day: {
-    mediterranean: {
-      sand: '#e6d5a4',
-      rock: '#8c8e88',
-      granite: '#989a95',
-      slate: '#6e7270',
-      snow: '#f3f6f8',
-      spruce: '#284c32',
-      valley: '#5a7c4b',
-      meadow: '#b0b470',
-      land: '#87985c',
-      highland: '#a8a67e',
-      alpine: '#d6ccb6',
-      peak: '#f8f5ed',
-      leaf: '#4e7342',
-      canopyLight: '#8da952',
-      crop: '#d5b970',
-      wall: '#f6ecd4',
-      trim: '#cab88f',
-      roof: '#c85a35',
-      copper: '#b4764c',
-    },
-    temperate: {
-      sand: '#d2c89c',
-      rock: '#768582',
-      granite: '#889397',
-      slate: '#5c6870',
-      snow: '#eef4f8',
-      spruce: '#1d4933',
-      valley: '#2c6e50',
-      meadow: '#5aa068',
-      land: '#3b8558',
-      highland: '#527b61',
-      alpine: '#96a89b',
-      peak: '#eef5f0',
-      leaf: '#2d6b47',
-      canopyLight: '#66ae61',
-      crop: '#b4bd64',
-      wall: '#efe4c4',
-      trim: '#b8a883',
-      roof: '#a3553e',
-      copper: '#68847c',
-    },
-    savanna: {
-      sand: '#edd496',
-      rock: '#9c8874',
-      granite: '#9e9286',
-      slate: '#746a62',
-      snow: '#f5f2ea',
-      spruce: '#425a34',
-      valley: '#9f8d45',
-      meadow: '#e2c268',
-      land: '#c8a454',
-      highland: '#b98850',
-      alpine: '#d5b38c',
-      peak: '#f6ebd6',
-      leaf: '#c67836',
-      canopyLight: '#e0a844',
-      crop: '#dfb052',
-      wall: '#f2dfb8',
-      trim: '#c5a774',
-      roof: '#9b4a2b',
-      copper: '#a86c40',
-    },
-    nordic: {
-      sand: '#bdc4bc',
-      rock: '#738290',
-      granite: '#8592a0',
-      slate: '#586675',
-      snow: '#eef5fc',
-      spruce: '#1e424b',
-      valley: '#3f6871',
-      meadow: '#749398',
-      land: '#5b7c84',
-      highland: '#728092',
-      alpine: '#adb8c4',
-      peak: '#eff5fb',
-      leaf: '#335c64',
-      canopyLight: '#649488',
-      crop: '#929e76',
-      wall: '#e6ecef',
-      trim: '#9caab4',
-      roof: '#465464',
-      copper: '#5c6d7a',
-    },
-  },
-  night: {
-    mediterranean: {
-      sand: '#656d5d',
-      rock: '#4c575c',
-      granite: '#58646c',
-      slate: '#3d4953',
-      snow: '#c7d5e0',
-      spruce: '#1a3633',
-      valley: '#39554b',
-      meadow: '#5e6d57',
-      land: '#4d5f54',
-      highland: '#68726a',
-      alpine: '#8d958e',
-      peak: '#cbd3ce',
-      leaf: '#2d4d42',
-      canopyLight: '#466a54',
-      crop: '#6a674d',
-      wall: '#94927f',
-      trim: '#5a6367',
-      roof: '#51474e',
-      copper: '#a27c5a',
-    },
-    temperate: {
-      sand: '#52655e',
-      rock: '#3c5059',
-      granite: '#4d5e6a',
-      slate: '#344450',
-      snow: '#bed0de',
-      spruce: '#143331',
-      valley: '#1f4f4b',
-      meadow: '#366a5b',
-      land: '#295950',
-      highland: '#3d635d',
-      alpine: '#687e7d',
-      peak: '#b5ccc9',
-      leaf: '#1d463f',
-      canopyLight: '#346a5a',
-      crop: '#4e634e',
-      wall: '#8c8c7b',
-      trim: '#4f5c62',
-      roof: '#484852',
-      copper: '#5f7d78',
-    },
-    savanna: {
-      sand: '#746850',
-      rock: '#5a514c',
-      granite: '#615c5a',
-      slate: '#454244',
-      snow: '#cacdc9',
-      spruce: '#2a3d34',
-      valley: '#595840',
-      meadow: '#7a6c4a',
-      land: '#6a5e46',
-      highland: '#6f5948',
-      alpine: '#8d7a68',
-      peak: '#cabfa8',
-      leaf: '#7d5438',
-      canopyLight: '#927042',
-      crop: '#7a6846',
-      wall: '#928872',
-      trim: '#5d574d',
-      roof: '#52413e',
-      copper: '#9b7350',
-    },
-    nordic: {
-      sand: '#4d5d69',
-      rock: '#3e4f62',
-      granite: '#506174',
-      slate: '#364658',
-      snow: '#c3d5e7',
-      spruce: '#152e3a',
-      valley: '#284957',
-      meadow: '#415f6c',
-      land: '#355161',
-      highland: '#48586c',
-      alpine: '#728395',
-      peak: '#c1d1e2',
-      leaf: '#214450',
-      canopyLight: '#315f67',
-      crop: '#475856',
-      wall: '#838f98',
-      trim: '#495865',
-      roof: '#313f4f',
-      copper: '#4f606e',
-    },
-  },
-}
-
-function makeCanopyGeometry(): THREE.BufferGeometry {
-  const base = new THREE.IcosahedronGeometry(0.5, 0)
-  const pos = base.attributes.position as THREE.BufferAttribute
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i)
-    const y = pos.getY(i)
-    const z = pos.getZ(i)
-    const k = `${Math.round(x * 100)},${Math.round(y * 100)},${Math.round(z * 100)}`
-    const jitter = 0.89 + hash('canopy:' + k) * 0.22
-    pos.setXYZ(i, x * jitter, y * (0.94 + hash('canopyY:' + k) * 0.14), z * jitter)
-  }
-  const geo = base.index ? base.toNonIndexed() : base
-  if (geo !== base) base.dispose()
-  geo.computeVertexNormals()
-  return geo
-}
-
-function makeGableGeometry(): THREE.BufferGeometry {
-  const shape = new THREE.Shape()
-  shape.moveTo(-0.5, -0.5)
-  shape.lineTo(-0.5, -0.4)
-  shape.lineTo(0, 0.5)
-  shape.lineTo(0.5, -0.4)
-  shape.lineTo(0.5, -0.5)
-  shape.closePath()
-  const geo = new THREE.ExtrudeGeometry(shape, { depth: 1, bevelEnabled: false, steps: 1 })
-  geo.translate(0, 0, -0.5)
-  geo.computeVertexNormals()
-  return geo
-}
-
-function makeHipCapGeometry(): THREE.BufferGeometry {
-  const geo = new THREE.ConeGeometry(Math.SQRT1_2, 1, 4)
-  geo.rotateY(Math.PI / 4)
-  geo.computeVertexNormals()
-  return geo
-}
-
-function makeHullGeometry(): THREE.BufferGeometry {
-  const shape = new THREE.Shape()
-  shape.moveTo(0, 0.5)
-  shape.quadraticCurveTo(0.48, 0.16, 0.42, -0.36)
-  shape.lineTo(0.28, -0.5)
-  shape.lineTo(-0.28, -0.5)
-  shape.lineTo(-0.42, -0.36)
-  shape.quadraticCurveTo(-0.48, 0.16, 0, 0.5)
-  const geo = new THREE.ExtrudeGeometry(shape, { depth: 1, bevelEnabled: false, steps: 1 })
-  geo.rotateX(Math.PI / 2)
-  geo.translate(0, 0.5, 0)
-  geo.computeVertexNormals()
-  return geo
-}
-
-function makeSailGeometry(): THREE.BufferGeometry {
-  const shape = new THREE.Shape()
-  shape.moveTo(-0.48, -0.5)
-  shape.lineTo(0.48, -0.42)
-  shape.quadraticCurveTo(0.08, 0.06, -0.44, 0.5)
-  shape.closePath()
-  const geo = new THREE.ExtrudeGeometry(shape, { depth: 1, bevelEnabled: false, steps: 1 })
-  geo.rotateY(-Math.PI / 2)
-  geo.translate(0.5, 0, 0)
-  geo.computeVertexNormals()
-  return geo
-}
-
-function visH(rawH: number): number {
-  const scaled = Math.max(0.15, Math.min(1.05, rawH * 0.38 + 0.06))
-  return Math.round(scaled / 0.085) * 0.085
-}
-
-function prng(seed: number): () => number {
-  let a = seed >>> 0
-  return () => {
-    a |= 0
-    a = (a + 0x6d2b79f5) | 0
-    let t = Math.imul(a ^ (a >>> 15), 1 | a)
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
-  }
-}
-
-function hexVerts(S: number, r: number): Array<[number, number]> {
-  return Array.from({ length: 6 }, (_, k) => [S * (0.5 + r * Math.cos((k * Math.PI) / 3)), S * (0.5 - r * Math.sin((k * Math.PI) / 3))])
-}
-
-function strokeHexBevel(ctx: CanvasRenderingContext2D, S: number, lightA = 0.36, darkA = 0.22, r = 0.472, lw = 2.2): void {
-  const v = hexVerts(S, r)
-  ctx.lineWidth = lw
-  ctx.lineCap = 'round'
-  ctx.lineJoin = 'round'
-  for (let k = 0; k < 6; k++) {
-    const a = v[k]
-    const b = v[(k + 1) % 6]
-    const sunlit = k >= 3
-    ctx.beginPath()
-    ctx.moveTo(a[0], a[1])
-    ctx.lineTo(b[0], b[1])
-    ctx.strokeStyle = sunlit ? `rgba(255,253,242,${lightA})` : `rgba(38,54,50,${darkA})`
-    ctx.stroke()
-  }
-  const outer = hexVerts(S, 0.492)
-  ctx.beginPath()
-  outer.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])))
-  ctx.closePath()
-  ctx.lineWidth = 1.2
-  ctx.strokeStyle = 'rgba(36,52,48,.16)'
-  ctx.stroke()
-}
-
-interface CompactedPart {
-  items: MergedInstanceItem[]
-  chunks: InstanceChunk[]
-  masterMatrices: Float32Array
-  masterColors: Float32Array
-  masterGlows?: Float32Array
-  lastMask: Uint8Array
-}
-
-interface CompactedBatchMesh {
-  key: string
-  kind: GeometryKind
-  role: string
-  hasGlow: boolean
-  capacity: number
-  mesh: THREE.InstancedMesh
-  glowAttr?: THREE.InstancedBufferAttribute
-  worldPart: CompactedPart | null
-  dressPart: CompactedPart | null
-  dirty: boolean
-}
-
-interface LabelEntry {
-  kind: 'continent' | 'area' | 'node' | 'plain'
-  isIslet?: boolean
-  el: HTMLButtonElement
-  /** For continents, the letter-spaced name span so counts stay tight beside it. */
-  nameEl?: HTMLSpanElement
-  /** For area labels, one inline-flex span per word so long names wrap cleanly at word breaks. */
-  wordEls?: HTMLSpanElement[]
-  /** Inter-letter gaps across words for an area label. */
-  letterGaps?: number
-  p: THREE.Vector3
-  northP?: THREE.Vector3
-  /** Largest depth-1 country extent on a continent, for handover to country names. */
-  maxChildExtent?: number
-  continent?: PlacedContinent
-  area?: PlacedArea
-  region?: PlacedRegion
-  node?: PlacedCity
-  plain?: PlacedPlainFiber
-  /** Measured width and height, indexed by variant or size tier. */
-  sizes: Array<[number, number] | undefined>
-  /** For continents, measured width of `.cl-name` per size tier so names stay within their land at world zoom. */
-  nameWidths?: Array<number | undefined>
 }
 
 /**
@@ -1283,393 +818,8 @@ export class MapPage {
     }
   }
 
-  private makeCanvasTex(
-    renderer: THREE.WebGLRenderer,
-    S: number,
-    draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => void,
-    opts: { w?: number; h?: number; nearest?: boolean; repeat?: [number, number] } = {},
-  ): THREE.CanvasTexture {
-    const c = document.createElement('canvas')
-    c.width = opts.w || S
-    c.height = opts.h || S
-    const ctx = c.getContext('2d')!
-    draw(ctx, c.width, c.height)
-    const tex = new THREE.CanvasTexture(c)
-    tex.colorSpace = THREE.SRGBColorSpace
-    tex.minFilter = THREE.LinearMipmapLinearFilter
-    tex.magFilter = opts.nearest ? THREE.NearestFilter : THREE.LinearFilter
-    tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy())
-    if (opts.repeat) {
-      tex.wrapS = tex.wrapT = THREE.RepeatWrapping
-      tex.repeat.set(opts.repeat[0], opts.repeat[1])
-    }
-    return tex
-  }
-
   private buildTextures(renderer: THREE.WebGLRenderer): MapTextures {
-    const T_MAP: MapTextures = {}
-    const inHex = (x: number, y: number, S: number, r = 0.43): boolean => Math.hypot(x - S / 2, y - S / 2) < S * r
-    for (const [role, seed, base, tufts, dappleA] of [
-      ['land', 101, '#f2f4ed', 14, 0.26],
-      ['meadow', 202, '#f6f6ec', 24, 0.32],
-      ['valley', 303, '#eef4ee', 18, 0.28],
-    ] as const) {
-      T_MAP[role] = this.makeCanvasTex(renderer, 128, (ctx, S) => {
-        const rnd = prng(seed)
-        ctx.fillStyle = base
-        ctx.fillRect(0, 0, S, S)
-        for (let i = 0; i < 24; i++) {
-          const x = rnd() * S
-          const y = rnd() * S
-          const rx = 6 + rnd() * 13
-          const ry = 4 + rnd() * 9
-          ctx.fillStyle = rnd() > 0.48 ? `rgba(255,254,238,${dappleA})` : `rgba(162,184,154,${dappleA * 0.85})`
-          ctx.beginPath()
-          ctx.ellipse(x, y, rx, ry, rnd() * Math.PI, 0, Math.PI * 2)
-          ctx.fill()
-        }
-        for (let i = 0; i < 220; i++) {
-          const x = Math.floor(rnd() * S)
-          const y = Math.floor(rnd() * S)
-          ctx.fillStyle = rnd() > 0.5 ? 'rgba(255,255,246,.22)' : 'rgba(132,156,128,.16)'
-          ctx.fillRect(x, y, 2, 2)
-        }
-        for (let i = 0; i < tufts; i++) {
-          const x = S * 0.14 + rnd() * S * 0.72
-          const y = S * 0.14 + rnd() * S * 0.72
-          if (!inHex(x, y, S, 0.41)) continue
-          ctx.strokeStyle = 'rgba(104,132,98,.34)'
-          ctx.lineWidth = 1.35
-          ctx.lineCap = 'round'
-          ctx.beginPath()
-          ctx.moveTo(x - 2.2, y - 2.5)
-          ctx.lineTo(x, y + 1)
-          ctx.lineTo(x + 2.4, y - 2.2)
-          ctx.stroke()
-          ctx.strokeStyle = 'rgba(255,255,232,.40)'
-          ctx.lineWidth = 1.0
-          ctx.beginPath()
-          ctx.moveTo(x, y + 1)
-          ctx.lineTo(x + 0.4, y - 3.4)
-          ctx.stroke()
-        }
-        strokeHexBevel(ctx, S, 0.36, 0.2)
-      })
-    }
-
-    T_MAP.highland = this.makeCanvasTex(renderer, 128, (ctx, S) => {
-      const rnd = prng(404)
-      ctx.fillStyle = '#f1f2ec'
-      ctx.fillRect(0, 0, S, S)
-      for (let i = 0; i < 7; i++) {
-        const y = 10 + i * 17 + rnd() * 5
-        ctx.fillStyle = i % 2 ? 'rgba(255,254,244,.26)' : 'rgba(176,184,172,.22)'
-        ctx.fillRect(0, y, S, 5 + rnd() * 5)
-      }
-      for (let i = 0; i < 190; i++) {
-        const x = Math.floor(rnd() * S)
-        const y = Math.floor(rnd() * S)
-        const sz = rnd() > 0.8 ? 2 : 1.5
-        ctx.fillStyle = rnd() > 0.48 ? 'rgba(255,255,248,.32)' : 'rgba(118,128,118,.25)'
-        ctx.fillRect(x, y, sz, sz)
-      }
-      strokeHexBevel(ctx, S, 0.42, 0.26)
-    })
-
-    T_MAP.alpine = this.makeCanvasTex(renderer, 128, (ctx, S) => {
-      const rnd = prng(505)
-      ctx.fillStyle = '#f1f2ef'
-      ctx.fillRect(0, 0, S, S)
-      const v = hexVerts(S, 0.48)
-      const cx = S * 0.46
-      const cy = S * 0.46
-      for (let k = 0; k < 6; k++) {
-        const a = v[k]
-        const b = v[(k + 1) % 6]
-        ctx.beginPath()
-        ctx.moveTo(cx, cy)
-        ctx.lineTo(a[0], a[1])
-        ctx.lineTo(b[0], b[1])
-        ctx.closePath()
-        ctx.fillStyle = k >= 3 ? 'rgba(255,255,250,.26)' : 'rgba(148,160,166,.22)'
-        ctx.fill()
-      }
-      for (let i = 0; i < 220; i++) {
-        const x = Math.floor(rnd() * S)
-        const y = Math.floor(rnd() * S)
-        ctx.fillStyle = rnd() > 0.5 ? 'rgba(255,255,255,.36)' : 'rgba(112,122,128,.26)'
-        ctx.fillRect(x, y, 2, 2)
-      }
-      strokeHexBevel(ctx, S, 0.48, 0.3)
-    })
-
-    T_MAP.peak = this.makeCanvasTex(renderer, 128, (ctx, S) => {
-      const rnd = prng(606)
-      ctx.fillStyle = '#f7f9f7'
-      ctx.fillRect(0, 0, S, S)
-      const v = hexVerts(S, 0.48)
-      const cx = S * 0.45
-      const cy = S * 0.44
-      for (let k = 0; k < 6; k++) {
-        const a = v[k]
-        const b = v[(k + 1) % 6]
-        ctx.beginPath()
-        ctx.moveTo(cx, cy)
-        ctx.lineTo(a[0], a[1])
-        ctx.lineTo(b[0], b[1])
-        ctx.closePath()
-        ctx.fillStyle = k >= 3 ? 'rgba(255,255,255,.34)' : 'rgba(164,180,192,.24)'
-        ctx.fill()
-      }
-      for (let i = 0; i < 150; i++) {
-        const x = Math.floor(rnd() * S)
-        const y = Math.floor(rnd() * S)
-        ctx.fillStyle = rnd() > 0.55 ? 'rgba(255,255,255,.42)' : 'rgba(145,158,168,.20)'
-        ctx.fillRect(x, y, 2, 1.5)
-      }
-      strokeHexBevel(ctx, S, 0.52, 0.28)
-    })
-
-    T_MAP.rock = this.makeCanvasTex(renderer, 128, (ctx, S) => {
-      const rnd = prng(707)
-      ctx.fillStyle = '#edece6'
-      ctx.fillRect(0, 0, S, S)
-      for (let i = 0; i < 10; i++) {
-        const y = i * 13 + rnd() * 3
-        const h = 4 + rnd() * 5
-        ctx.fillStyle = i % 2 ? 'rgba(255,253,246,.24)' : 'rgba(118,128,136,.24)'
-        ctx.fillRect(0, y, S, h)
-        ctx.fillStyle = 'rgba(84,94,104,.22)'
-        ctx.fillRect(0, y + h, S, 1.2)
-      }
-      for (let i = 0; i < 200; i++) {
-        const x = Math.floor(rnd() * S)
-        const y = Math.floor(rnd() * S)
-        ctx.fillStyle = rnd() > 0.5 ? 'rgba(255,254,248,.24)' : 'rgba(98,108,116,.24)'
-        ctx.fillRect(x, y, 2, 2)
-      }
-    })
-
-    T_MAP.sand = this.makeCanvasTex(renderer, 128, (ctx, S) => {
-      const rnd = prng(808)
-      ctx.fillStyle = '#f6f3e8'
-      ctx.fillRect(0, 0, S, S)
-      for (let i = 0; i < 300; i++) {
-        const x = Math.floor(rnd() * S)
-        const y = Math.floor(rnd() * S)
-        ctx.fillStyle = rnd() > 0.48 ? 'rgba(255,252,238,.36)' : 'rgba(168,150,114,.24)'
-        ctx.fillRect(x, y, 2, 2)
-      }
-      strokeHexBevel(ctx, S, 0.34, 0.18)
-    })
-
-    T_MAP.foam = this.makeCanvasTex(renderer, 128, (ctx, S) => {
-      const rnd = prng(909)
-      ctx.fillStyle = '#f4f8f6'
-      ctx.fillRect(0, 0, S, S)
-      for (let i = 0; i < 180; i++) {
-        const x = Math.floor(rnd() * S)
-        const y = Math.floor(rnd() * S)
-        ctx.fillStyle = rnd() > 0.45 ? 'rgba(255,255,255,.38)' : 'rgba(155,186,184,.22)'
-        ctx.fillRect(x, y, 2, 2)
-      }
-    })
-
-    T_MAP.shallow = this.makeCanvasTex(renderer, 128, (ctx, S) => {
-      const rnd = prng(1010)
-      ctx.fillStyle = '#eef6f4'
-      ctx.fillRect(0, 0, S, S)
-      for (let i = 0; i < 16; i++) {
-        const x = rnd() * S
-        const y = rnd() * S
-        const len = 10 + rnd() * 18
-        ctx.strokeStyle = i % 2 ? 'rgba(255,255,255,.32)' : 'rgba(130,174,178,.24)'
-        ctx.lineWidth = 1.5
-        ctx.lineCap = 'round'
-        ctx.beginPath()
-        ctx.moveTo(x - len / 2, y)
-        ctx.quadraticCurveTo(x, y - 2.5, x + len / 2, y)
-        ctx.stroke()
-      }
-    })
-
-    T_MAP.sea = this.makeCanvasTex(
-      renderer,
-      256,
-      (ctx, S) => {
-        const rnd = prng(1111)
-        ctx.fillStyle = '#f6f8f8'
-        ctx.fillRect(0, 0, S, S)
-        for (let i = 0; i < 900; i++) {
-          const x = Math.floor(rnd() * S)
-          const y = Math.floor(rnd() * S)
-          ctx.fillStyle = rnd() > 0.5 ? 'rgba(255,255,255,.042)' : 'rgba(92,132,150,.036)'
-          ctx.fillRect(x, y, 2, 1)
-        }
-        ctx.lineCap = 'round'
-        for (let i = 0; i < 44; i++) {
-          const x = rnd() * S
-          const y = rnd() * S
-          const w = 7 + rnd() * 9
-          for (const ox of [-S, 0, S]) {
-            for (const oy of [-S, 0, S]) {
-              ctx.strokeStyle = 'rgba(255,255,255,.11)'
-              ctx.lineWidth = 1.0
-              ctx.beginPath()
-              ctx.moveTo(x + ox - w * 0.5, y + oy)
-              ctx.quadraticCurveTo(x + ox, y + oy - 1.3, x + ox + w * 0.5, y + oy)
-              ctx.stroke()
-              ctx.strokeStyle = 'rgba(84,124,146,.075)'
-              ctx.lineWidth = 0.9
-              ctx.beginPath()
-              ctx.moveTo(x + ox - w * 0.42, y + oy + 1.2)
-              ctx.quadraticCurveTo(x + ox, y + oy + 0.1, x + ox + w * 0.42, y + oy + 1.2)
-              ctx.stroke()
-            }
-          }
-        }
-      },
-      { repeat: [64, 64] },
-    )
-
-    T_MAP.laneDash = this.makeCanvasTex(renderer, 64, (ctx, S) => {
-      ctx.clearRect(0, 0, S, S)
-      const gX = ctx.createLinearGradient(0, 0, S, 0)
-      gX.addColorStop(0, 'rgba(255,255,255,0)')
-      gX.addColorStop(0.16, 'rgba(255,255,255,1)')
-      gX.addColorStop(0.84, 'rgba(255,255,255,1)')
-      gX.addColorStop(1, 'rgba(255,255,255,0)')
-      ctx.fillStyle = gX
-      ctx.fillRect(0, 0, S, S)
-      ctx.globalCompositeOperation = 'destination-in'
-      const gY = ctx.createLinearGradient(0, 0, 0, S)
-      gY.addColorStop(0, 'rgba(255,255,255,0)')
-      gY.addColorStop(0.14, 'rgba(255,255,255,1)')
-      gY.addColorStop(0.86, 'rgba(255,255,255,1)')
-      gY.addColorStop(1, 'rgba(255,255,255,0)')
-      ctx.fillStyle = gY
-      ctx.fillRect(0, 0, S, S)
-    })
-
-    T_MAP.river = this.makeCanvasTex(
-      renderer,
-      64,
-      (ctx, S) => {
-        const rnd = prng(1212)
-        ctx.fillStyle = '#d9ecee'
-        ctx.fillRect(0, 0, S, S)
-        const depth = ctx.createLinearGradient(0, 0, S, 0)
-        depth.addColorStop(0, 'rgba(242,252,250,.48)')
-        depth.addColorStop(0.14, 'rgba(210,238,240,.22)')
-        depth.addColorStop(0.38, 'rgba(92,138,152,.22)')
-        depth.addColorStop(0.5, 'rgba(76,120,136,.30)')
-        depth.addColorStop(0.62, 'rgba(92,138,152,.22)')
-        depth.addColorStop(0.86, 'rgba(210,238,240,.22)')
-        depth.addColorStop(1, 'rgba(242,252,250,.48)')
-        ctx.fillStyle = depth
-        ctx.fillRect(0, 0, S, S)
-        for (let i = 0; i < 12; i++) {
-          const x = 9 + rnd() * (S - 18)
-          const y = rnd() * S
-          const h = 11 + rnd() * 16
-          const w = 1.4 + rnd() * 1.6
-          ctx.fillStyle = rnd() > 0.45 ? 'rgba(240,252,252,.24)' : 'rgba(176,220,228,.20)'
-          for (const oy of [-S, 0, S]) ctx.fillRect(x, y + oy, w, h)
-        }
-      },
-      { repeat: [1, 2] },
-    )
-
-    T_MAP.lanternGlow = this.makeCanvasTex(renderer, 128, (ctx, S) => {
-      const g = ctx.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2)
-      g.addColorStop(0, 'rgba(255,252,228,.98)')
-      g.addColorStop(0.22, 'rgba(255,224,132,.78)')
-      g.addColorStop(0.52, 'rgba(255,192,82,.30)')
-      g.addColorStop(1, 'rgba(255,176,60,0)')
-      ctx.fillStyle = g
-      ctx.fillRect(0, 0, S, S)
-    })
-
-    T_MAP.beam = this.makeCanvasTex(
-      renderer,
-      64,
-      (ctx, W, H) => {
-        const g = ctx.createLinearGradient(0, 0, 0, H)
-        g.addColorStop(0, 'rgba(255,248,214,.88)')
-        g.addColorStop(0.22, 'rgba(255,226,144,.52)')
-        g.addColorStop(0.58, 'rgba(255,200,96,.18)')
-        g.addColorStop(1, 'rgba(255,186,72,0)')
-        ctx.fillStyle = g
-        ctx.fillRect(0, 0, W, H)
-      },
-      { w: 64, h: 128 },
-    )
-
-    T_MAP.wall = this.makeCanvasTex(
-      renderer,
-      128,
-      (ctx, S) => {
-        const rnd = prng(1313)
-        ctx.fillStyle = '#f6f5f0'
-        ctx.fillRect(0, 0, S, S)
-        for (let row = 0; row < 8; row++) {
-          const y = row * 16
-          ctx.fillStyle = row % 2 ? 'rgba(255,254,248,.16)' : 'rgba(155,146,128,.10)'
-          ctx.fillRect(0, y, S, 15)
-          ctx.fillStyle = 'rgba(116,108,94,.13)'
-          ctx.fillRect(0, y + 15, S, 1)
-        }
-        for (let i = 0; i < 240; i++) {
-          const x = Math.floor(rnd() * S)
-          const y = Math.floor(rnd() * S)
-          ctx.fillStyle = rnd() > 0.5 ? 'rgba(255,255,250,.18)' : 'rgba(128,120,106,.12)'
-          ctx.fillRect(x, y, 2, 2)
-        }
-      },
-      { repeat: [1, 1] },
-    )
-
-    T_MAP.roof = this.makeCanvasTex(
-      renderer,
-      128,
-      (ctx, S) => {
-        const rnd = prng(1414)
-        ctx.fillStyle = '#f3f1ee'
-        ctx.fillRect(0, 0, S, S)
-        for (let row = 0; row < 10; row++) {
-          const y = Math.round(row * 12.8)
-          ctx.fillStyle = row % 2 ? 'rgba(255,252,246,.15)' : 'rgba(118,96,88,.14)'
-          ctx.fillRect(0, y, S, 11)
-          ctx.fillStyle = 'rgba(72,56,52,.22)'
-          ctx.fillRect(0, y + 11, S, 1.5)
-          const off = (row % 2) * 8
-          for (let col = 0; col < 8; col++) {
-            ctx.fillStyle = 'rgba(84,66,60,.14)'
-            ctx.fillRect((col * 16 + off) % S, y, 1, 11)
-          }
-        }
-        for (let i = 0; i < 160; i++) {
-          const x = Math.floor(rnd() * S)
-          const y = Math.floor(rnd() * S)
-          ctx.fillStyle = rnd() > 0.5 ? 'rgba(255,250,244,.14)' : 'rgba(92,74,68,.12)'
-          ctx.fillRect(x, y, 2, 2)
-        }
-      },
-      { repeat: [1, 1] },
-    )
-    T_MAP.active = T_MAP.roof
-
-    T_MAP.ao = this.makeCanvasTex(renderer, 64, (ctx, S) => {
-      const g = ctx.createRadialGradient(S / 2, S / 2, S * 0.08, S / 2, S / 2, S * 0.48)
-      g.addColorStop(0, 'rgba(255,255,255,.72)')
-      g.addColorStop(0.45, 'rgba(255,255,255,.38)')
-      g.addColorStop(0.82, 'rgba(255,255,255,.08)')
-      g.addColorStop(1, 'rgba(255,255,255,0)')
-      ctx.fillStyle = g
-      ctx.fillRect(0, 0, S, S)
-    })
-
-    return T_MAP
+    return buildMapTextures(renderer)
   }
 
   private rawHeightAt(p: Axial): number {
@@ -1677,19 +827,7 @@ export class MapPage {
   }
 
   private ensureHaloTexture(): THREE.CanvasTexture {
-    if (!this.haloTexture) {
-      const c = document.createElement('canvas')
-      c.width = c.height = 128
-      const ctx = c.getContext('2d')!
-      const g = ctx.createRadialGradient(64, 64, 0, 64, 64, 64)
-      g.addColorStop(0, 'rgba(255,204,96,.82)')
-      g.addColorStop(0.36, 'rgba(255,180,68,.42)')
-      g.addColorStop(0.72, 'rgba(255,162,52,.14)')
-      g.addColorStop(1, 'rgba(255,155,48,0)')
-      ctx.fillStyle = g
-      ctx.fillRect(0, 0, 128, 128)
-      this.haloTexture = new THREE.CanvasTexture(c)
-    }
+    if (!this.haloTexture) this.haloTexture = makeHaloTexture()
     return this.haloTexture
   }
 
@@ -1733,61 +871,9 @@ export class MapPage {
     }
   }
 
-  /** A beacon's sprite: a disc (working) or a diamond (asking, review), white so the state colour shows through, with a darker rim. */
-  private beaconTexture(shape: 'disc' | 'diamond'): THREE.CanvasTexture {
-    const c = document.createElement('canvas')
-    c.width = c.height = 64
-    const g = c.getContext('2d')!
-    g.beginPath()
-    if (shape === 'disc') g.arc(30, 34, 22, 0, Math.PI * 2)
-    else {
-      g.moveTo(30, 8)
-      g.lineTo(56, 34)
-      g.lineTo(30, 60)
-      g.lineTo(4, 34)
-      g.closePath()
-    }
-    g.fillStyle = '#ffffff'
-    g.fill()
-    g.lineWidth = 6
-    g.strokeStyle = 'rgba(70,52,40,.9)'
-    g.stroke()
-    return new THREE.CanvasTexture(c)
-  }
-
   private makeBeaconMaterial(shape: 'disc' | 'diamond'): THREE.PointsMaterial {
-    this.beaconTextures ??= { disc: this.beaconTexture('disc'), diamond: this.beaconTexture('diamond') }
-    const mat = new THREE.PointsMaterial({
-      size: BEACON.px + 2,
-      sizeAttenuation: false,
-      vertexColors: true,
-      map: this.beaconTextures[shape],
-      transparent: true,
-      depthTest: false,
-      depthWrite: false,
-    })
-    mat.customProgramCacheKey = () => 'map-beacon-host-v1'
-    mat.onBeforeCompile = shader => {
-      shader.vertexShader = shader.vertexShader
-        .replace('#include <common>', '#include <common>\nattribute vec4 aHostColor;\nvarying vec4 vHostColor;')
-        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvHostColor = aHostColor;')
-      shader.fragmentShader = shader.fragmentShader
-        .replace('#include <common>', '#include <common>\nvarying vec4 vHostColor;')
-        .replace(
-          '#include <map_particle_fragment>',
-          `#include <map_particle_fragment>
-if (vHostColor.a > 0.5) {
-  float td = length(gl_PointCoord - vec2(0.79, 0.21));
-  if (td < 0.21) {
-    vec3 tCol = td < 0.145 ? vHostColor.rgb : vec3(0.16, 0.12, 0.09);
-    float ta = 1.0 - smoothstep(0.175, 0.21, td);
-    diffuseColor.rgb = mix(diffuseColor.rgb, tCol, ta);
-    diffuseColor.a = max(diffuseColor.a, ta * opacity * vColor.a);
-  }
-}`,
-        )
-    }
-    return mat
+    this.beaconTextures ??= { disc: makeBeaconTexture('disc'), diamond: makeBeaconTexture('diamond') }
+    return makeBeaconMaterial(this.beaconTextures[shape])
   }
 
   private peekSavedUpp(): number | null {
@@ -1930,7 +1016,7 @@ if (vHostColor.a > 0.5) {
 
   private buildBeacons(fibers: readonly PlacedCity[]): void {
     this.beacons = []
-    this.beaconTextures ??= { disc: this.beaconTexture('disc'), diamond: this.beaconTexture('diamond') }
+    this.beaconTextures ??= { disc: makeBeaconTexture('disc'), diamond: makeBeaconTexture('diamond') }
     const colour: Record<string, string> = { working: '#e0862c', ask: '#e2532d', review: '#4c8b82' }
     for (const [shape, states] of [
       ['disc', ['working']],
@@ -2537,84 +1623,7 @@ if (vHostColor.a > 0.5) {
   }
 
   private makeBatchMaterial(kind: GeometryKind, role: string, glow: number, perInstanceGlow = false): THREE.Material {
-    if (role === 'ao') {
-      return new THREE.MeshBasicMaterial({
-        color: '#ffffff',
-        map: this.textures!.ao,
-        transparent: true,
-        opacity: 0.72,
-        depthWrite: false,
-        polygonOffset: true,
-        polygonOffsetFactor: -1,
-        polygonOffsetUnits: -1,
-      })
-    }
-    const useTex = kind === 'box' || kind === 'hex' || kind === 'gable'
-    const rockRole = useTex && (role === 'rock' || role === 'granite' || role === 'slate')
-    const archTexRole = useTex && (role === 'wall' || role === 'roof' || role === 'active')
-    const tex =
-      kind === 'hex' || rockRole || archTexRole || (useTex && role === 'river')
-        ? this.textures![rockRole ? 'rock' : role] || null
-        : null
-    const isMetal = kind === 'dome' || role === 'dome' || role === 'copper' || role === 'metal'
-    const rough =
-      role === 'river'
-        ? 0.24
-        : role === 'shallow'
-          ? 0.3
-          : isMetal
-            ? 0.42
-            : role === 'snow'
-              ? 0.76
-              : 0.86
-    const metal =
-      isMetal
-        ? 0.24
-        : role === 'river'
-          ? 0.1
-          : 0
-    const stdMat = new THREE.MeshStandardMaterial({
-      color: '#ffffff',
-      map: tex,
-      roughness: rough,
-      metalness: metal,
-      emissive: '#ffffff',
-      emissiveIntensity: perInstanceGlow ? 1 : glow,
-      flatShading:
-        kind === 'canopy' ||
-        kind === 'conifer' ||
-        kind === 'gable' ||
-        kind === 'hipCap' ||
-        kind === 'hull' ||
-        kind === 'sail',
-    })
-    if (perInstanceGlow) {
-      stdMat.customProgramCacheKey = () => 'inst-per-glow-v1'
-      stdMat.onBeforeCompile = shader => {
-        shader.vertexShader = shader.vertexShader
-          .replace('#include <common>', '#include <common>\nattribute float aGlow;\nvarying float vGlow;')
-          .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGlow = aGlow;')
-        shader.fragmentShader = shader.fragmentShader
-          .replace('#include <common>', '#include <common>\nvarying float vGlow;')
-          .replace(
-            '#include <emissivemap_fragment>',
-            '#include <emissivemap_fragment>\n#if defined(USE_COLOR) || defined(USE_INSTANCING_COLOR)\ntotalEmissiveRadiance *= vColor.rgb * vGlow;\n#else\ntotalEmissiveRadiance *= vGlow;\n#endif',
-          )
-      }
-    } else {
-      stdMat.onBeforeCompile = shader => {
-        shader.fragmentShader = shader.fragmentShader.replace(
-          '#include <emissivemap_fragment>',
-          '#include <emissivemap_fragment>\n#if defined(USE_COLOR) || defined(USE_INSTANCING_COLOR)\ntotalEmissiveRadiance *= vColor.rgb;\n#endif',
-        )
-      }
-    }
-    if (role === 'smoke') {
-      stdMat.transparent = true
-      stdMat.opacity = 0.72
-      stdMat.depthWrite = false
-    }
-    return stdMat
+    return makeBatchMaterial(this.textures!, kind, role, glow, perInstanceGlow)
   }
 
   /** Precompute chunk-ordered matrices and glow values for every static merged batch in `this.batcher`. */
