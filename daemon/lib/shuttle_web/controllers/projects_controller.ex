@@ -50,38 +50,28 @@ defmodule ShuttleWeb.ProjectsController do
   """
 
   use Phoenix.Controller, formats: [:json]
-  import ShuttleWeb.RelayHelpers, only: [relay_json: 2]
+  import ShuttleWeb.RelayHelpers, only: [relay_json: 2, route_host: 5, unknown_origin_ok_false: 2]
 
   alias Shuttle.{ConfigFiles, Felt, OriginRouter, Poller, Projects}
 
   def create(conn, %{"path" => path} = params) when is_binary(path) and path != "" do
-    case OriginRouter.route_host(Map.get(params, "origin")) do
-      {:remote, remote} ->
-        relay_json(conn, OriginRouter.forward(remote, "/api/v1/projects", params))
-
-      :local ->
-        register_local(conn, path)
-
-      {:error, {:unknown_origin, origin}} ->
-        conn
-        |> put_status(400)
-        |> json(%{ok: false, error: OriginRouter.unknown_origin_message(origin)})
-    end
+    route_host(
+      conn,
+      Map.get(params, "origin"),
+      fn -> register_local(conn, path) end,
+      fn remote -> relay_json(conn, OriginRouter.forward(remote, "/api/v1/projects", params)) end,
+      &unknown_origin_ok_false/2
+    )
   end
 
   def create(conn, %{"projects" => projects} = params) when is_list(projects) do
-    case OriginRouter.route_host(Map.get(params, "origin")) do
-      {:remote, remote} ->
-        relay_json(conn, OriginRouter.forward(remote, "/api/v1/projects", params))
-
-      :local ->
-        set_local(conn, projects, Map.get(params, "expected_digest", :any))
-
-      {:error, {:unknown_origin, origin}} ->
-        conn
-        |> put_status(400)
-        |> json(%{ok: false, error: OriginRouter.unknown_origin_message(origin)})
-    end
+    route_host(
+      conn,
+      Map.get(params, "origin"),
+      fn -> set_local(conn, projects, Map.get(params, "expected_digest", :any)) end,
+      fn remote -> relay_json(conn, OriginRouter.forward(remote, "/api/v1/projects", params)) end,
+      &unknown_origin_ok_false/2
+    )
   end
 
   def create(conn, _params) do

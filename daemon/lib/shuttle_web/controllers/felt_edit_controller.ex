@@ -38,7 +38,8 @@ defmodule ShuttleWeb.FeltEditController do
   """
 
   use Phoenix.Controller, formats: [:json]
-  import ShuttleWeb.RelayHelpers, only: [relay_text: 2, send_cli_result: 3, store_for_fiber: 1]
+  import ShuttleWeb.RelayHelpers,
+    only: [relay_text: 2, route_origin: 4, send_cli_result: 3, store_for_fiber: 1]
 
   alias Shuttle.{Felt, OriginRouter, Poller, RemoteFiberRegistry}
 
@@ -65,21 +66,19 @@ defmodule ShuttleWeb.FeltEditController do
   end
 
   defp route_edit(conn, fiber_id, params) do
-    case OriginRouter.route(Map.get(params, "origin")) do
-      {:error, {:unknown_origin, origin}} ->
-        ShuttleWeb.RelayHelpers.unknown_origin(conn, origin)
-
-      {:remote, remote} ->
+    route_origin(
+      conn,
+      Map.get(params, "origin"),
+      fn -> create_local(conn, fiber_id, params) end,
+      fn remote ->
         result = OriginRouter.forward(remote, "/api/v1/felt-edit", conn.body_params)
         # The forwarded edit mutated the remote's loom mirror; invalidate the
         # RemoteFiberRegistry feed cache so the board reflects it before the next
         # remote poll.
         RemoteFiberRegistry.refresh_after_forward(remote.name, result)
         relay_text(conn, result)
-
-      :local ->
-        create_local(conn, fiber_id, params)
-    end
+      end
+    )
   end
 
   defp create_local(conn, fiber_id, params) do

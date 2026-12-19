@@ -51,38 +51,35 @@ defmodule ShuttleWeb.ConfigController do
 
   use Phoenix.Controller, formats: [:json]
 
-  import ShuttleWeb.RelayHelpers, only: [relay_bytes: 2, relay_json: 2]
+  import ShuttleWeb.RelayHelpers,
+    only: [relay_bytes: 2, relay_json: 2, route_host: 5, unknown_origin_ok_false: 2]
 
   alias Shuttle.{ConfigFiles, OriginRouter, Poller}
 
   def index(conn, params) do
-    case OriginRouter.route_host(Map.get(params, "origin")) do
-      {:remote, remote} ->
-        relay_get(conn, remote, "/api/v1/config", params)
-
-      :local ->
-        json(conn, %{host: Poller.own_host_id(), files: ConfigFiles.index()})
-
-      {:error, {:unknown_origin, origin}} ->
-        bad_request(conn, OriginRouter.unknown_origin_message(origin))
-    end
+    route_host(
+      conn,
+      Map.get(params, "origin"),
+      fn -> json(conn, %{host: Poller.own_host_id(), files: ConfigFiles.index()}) end,
+      fn remote -> relay_get(conn, remote, "/api/v1/config", params) end,
+      &unknown_origin_ok_false/2
+    )
   end
 
   def show(conn, %{"id" => raw} = params) do
     with {:ok, id} <- parse_id(raw) do
-      case OriginRouter.route_host(Map.get(params, "origin")) do
-        {:remote, remote} ->
-          relay_get(conn, remote, "/api/v1/config/#{id}", params)
-
-        :local ->
+      route_host(
+        conn,
+        Map.get(params, "origin"),
+        fn ->
           case ConfigFiles.read(id) do
             {:ok, file} -> json(conn, Map.merge(file, %{host: Poller.own_host_id()}))
             {:error, message} -> failed(conn, message)
           end
-
-        {:error, {:unknown_origin, origin}} ->
-          bad_request(conn, OriginRouter.unknown_origin_message(origin))
-      end
+        end,
+        fn remote -> relay_get(conn, remote, "/api/v1/config/#{id}", params) end,
+        &unknown_origin_ok_false/2
+      )
     else
       {:error, :unknown_id} -> bad_request(conn, unknown_id_message(raw))
     end
@@ -93,16 +90,15 @@ defmodule ShuttleWeb.ConfigController do
     # here rather than after a round trip to another machine that will refuse
     # it identically.
     with {:ok, id} <- parse_id(raw) do
-      case OriginRouter.route_host(Map.get(params, "origin")) do
-        {:remote, remote} ->
+      route_host(
+        conn,
+        Map.get(params, "origin"),
+        fn -> write_local(conn, id, text, params) end,
+        fn remote ->
           relay_json(conn, OriginRouter.forward(remote, "/api/v1/config/#{id}", params))
-
-        :local ->
-          write_local(conn, id, text, params)
-
-        {:error, {:unknown_origin, origin}} ->
-          bad_request(conn, OriginRouter.unknown_origin_message(origin))
-      end
+        end,
+        &unknown_origin_ok_false/2
+      )
     else
       {:error, :unknown_id} -> bad_request(conn, unknown_id_message(raw))
     end

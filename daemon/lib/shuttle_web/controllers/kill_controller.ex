@@ -29,7 +29,7 @@ defmodule ShuttleWeb.KillController do
   """
 
   use Phoenix.Controller, formats: [:json]
-  import ShuttleWeb.RelayHelpers, only: [relay_json: 3]
+  import ShuttleWeb.RelayHelpers, only: [relay_json: 3, route_origin: 4]
 
   alias Shuttle.{OriginRouter, Poller, RemoteFiberRegistry}
 
@@ -55,22 +55,10 @@ defmodule ShuttleWeb.KillController do
   end
 
   defp route(conn, params, subject, kill) do
-    case OriginRouter.route(Map.get(params, "origin")) do
-      {:error, {:unknown_origin, origin}} ->
-        ShuttleWeb.RelayHelpers.unknown_origin(conn, origin)
-
-      {:remote, remote} ->
-        result = OriginRouter.forward(remote, "/api/v1/kill", conn.body_params)
-        # A forwarded kill tore down the remote's worker; invalidate the
-        # RemoteFiberRegistry feed cache so the board stops showing it live before
-        # the next remote poll.
-        RemoteFiberRegistry.refresh_after_forward(remote.name, result)
-
-        relay_json(conn, result, fn name, reason ->
-          %{error: "forward to #{name} failed: #{inspect(reason)}"}
-        end)
-
-      :local ->
+    route_origin(
+      conn,
+      Map.get(params, "origin"),
+      fn ->
         case kill.() do
           {:ok, :no_session} ->
             json(conn, Map.put(subject, :killed, false))
@@ -83,6 +71,18 @@ defmodule ShuttleWeb.KillController do
             |> put_status(500)
             |> json(Map.merge(subject, %{killed: false, error: reason}))
         end
-    end
+      end,
+      fn remote ->
+        result = OriginRouter.forward(remote, "/api/v1/kill", conn.body_params)
+        # A forwarded kill tore down the remote's worker; invalidate the
+        # RemoteFiberRegistry feed cache so the board stops showing it live before
+        # the next remote poll.
+        RemoteFiberRegistry.refresh_after_forward(remote.name, result)
+
+        relay_json(conn, result, fn name, reason ->
+          %{error: "forward to #{name} failed: #{inspect(reason)}"}
+        end)
+      end
+    )
   end
 end

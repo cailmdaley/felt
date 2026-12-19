@@ -14,12 +14,14 @@ defmodule ShuttleWeb.VersionController do
 
   use Phoenix.Controller, formats: [:json]
 
-  def show(conn, params) do
-    case Shuttle.OriginRouter.route(Map.get(params, "origin")) do
-      :local ->
-        show_local(conn)
+  import ShuttleWeb.RelayHelpers, only: [route_origin: 4]
 
-      {:remote, remote} ->
+  def show(conn, params) do
+    route_origin(
+      conn,
+      Map.get(params, "origin"),
+      fn -> show_local(conn) end,
+      fn remote ->
         case Shuttle.OriginRouter.forward_get(remote, "/api/v1/version", params) do
           {:forwarded, status, content_type, body} ->
             conn |> put_resp_content_type(content_type) |> send_resp(status, body)
@@ -29,10 +31,8 @@ defmodule ShuttleWeb.VersionController do
             |> put_status(502)
             |> json(%{error: "owner version unavailable", detail: inspect(reason)})
         end
-
-      {:error, {:unknown_origin, origin}} ->
-        ShuttleWeb.RelayHelpers.unknown_origin(conn, origin)
-    end
+      end
+    )
   end
 
   defp show_local(conn) do

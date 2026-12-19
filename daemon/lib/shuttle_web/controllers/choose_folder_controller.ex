@@ -40,18 +40,16 @@ defmodule ShuttleWeb.ChooseFolderController do
   """
 
   use Phoenix.Controller, formats: [:json]
-  import ShuttleWeb.RelayHelpers, only: [relay_json: 2]
+  import ShuttleWeb.RelayHelpers, only: [relay_json: 2, route_host: 5, unknown_origin_ok_false: 2]
 
   alias Shuttle.{FolderPicker, OriginRouter}
 
   def create(conn, params) do
-    case OriginRouter.route_host(Map.get(params, "origin")) do
-      {:error, {:unknown_origin, origin}} ->
-        conn
-        |> put_status(400)
-        |> json(%{ok: false, error: OriginRouter.unknown_origin_message(origin)})
-
-      {:remote, remote} ->
+    route_host(
+      conn,
+      Map.get(params, "origin"),
+      fn -> choose_local(conn) end,
+      fn remote ->
         relay_json(
           conn,
           # Longer than `FolderPicker`'s own five-minute bound, so the far side
@@ -62,10 +60,9 @@ defmodule ShuttleWeb.ChooseFolderController do
             forward_timeout_ms: 330_000
           )
         )
-
-      :local ->
-        choose_local(conn)
-    end
+      end,
+      &unknown_origin_ok_false/2
+    )
   end
 
   defp choose_local(conn) do

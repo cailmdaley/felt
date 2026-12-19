@@ -32,7 +32,7 @@ defmodule ShuttleWeb.FiberDocumentsController do
   use Phoenix.Controller, formats: [:json]
 
   import ShuttleWeb.RelayHelpers,
-    only: [relay_bytes: 2, etag_hash: 1, if_none_match?: 2, json_with_validator: 3]
+    only: [relay_bytes: 2, route_origin: 4, etag_hash: 1, if_none_match?: 2, json_with_validator: 3]
 
   import ShuttleWeb.TemporalComposite, only: [stale_since: 2, render_error: 1]
 
@@ -187,16 +187,12 @@ defmodule ShuttleWeb.FiberDocumentsController do
     with_body? = Map.get(params, "body") in ["1", "true", true]
     routed? = Map.get(params, "routed") in ["1", "true", true]
 
-    case OriginRouter.route(Map.get(params, "origin")) do
-      {:error, {:unknown_origin, origin}} ->
-        ShuttleWeb.RelayHelpers.unknown_origin(conn, origin)
-
-      {:remote, remote} ->
-        relay_bytes(conn, forward_show(remote, id, with_body?))
-
-      :local ->
-        show_local(conn, id, with_body?, routed?)
-    end
+    route_origin(
+      conn,
+      Map.get(params, "origin"),
+      fn -> show_local(conn, id, with_body?, routed?) end,
+      fn remote -> relay_bytes(conn, forward_show(remote, id, with_body?)) end
+    )
   end
 
   # Identical concurrent reads share one lookup: a board that re-requests a

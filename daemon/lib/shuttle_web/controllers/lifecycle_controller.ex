@@ -30,7 +30,7 @@ defmodule ShuttleWeb.LifecycleController do
   """
 
   use Phoenix.Controller, formats: [:json]
-  import ShuttleWeb.RelayHelpers, only: [relay_text: 2, send_cli_result: 3]
+  import ShuttleWeb.RelayHelpers, only: [relay_text: 2, route_origin: 4, send_cli_result: 3]
 
   alias Shuttle.{CarriedDocument, FeltStores, LifecycleService, OriginRouter, RemoteFiberRegistry}
 
@@ -39,11 +39,11 @@ defmodule ShuttleWeb.LifecycleController do
   @kinds ~w(oneshot standing)
 
   def create(conn, params) do
-    case OriginRouter.route(Map.get(params, "origin")) do
-      {:error, {:unknown_origin, origin}} ->
-        ShuttleWeb.RelayHelpers.unknown_origin(conn, origin)
-
-      {:remote, remote} ->
+    route_origin(
+      conn,
+      Map.get(params, "origin"),
+      fn -> create_local(conn, params) end,
+      fn remote ->
         result = OriginRouter.forward(remote, "/api/v1/lifecycle", conn.body_params)
         # The forwarded verb (rest/uninstall/…) mutated the remote's loom mirror;
         # invalidate the RemoteFiberRegistry feed cache so the board reflects it
@@ -64,10 +64,8 @@ defmodule ShuttleWeb.LifecycleController do
           _ ->
             relay_text(conn, result)
         end
-
-      :local ->
-        create_local(conn, params)
-    end
+      end
+    )
   end
 
   defp create_local(conn, params) do

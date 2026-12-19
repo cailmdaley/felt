@@ -49,7 +49,8 @@ defmodule ShuttleWeb.FleetController do
 
   use Phoenix.Controller, formats: [:json]
 
-  import ShuttleWeb.RelayHelpers, only: [relay_bytes: 2, relay_json: 2]
+  import ShuttleWeb.RelayHelpers,
+    only: [relay_bytes: 2, relay_json: 2, route_host: 5, unknown_origin_ok_false: 2]
   import ShuttleWeb.TemporalComposite, only: [format_dt: 1, render_error: 1]
 
   alias Shuttle.{CLI, ConfigFiles, OriginRouter, Poller}
@@ -63,16 +64,13 @@ defmodule ShuttleWeb.FleetController do
   # ── Read ─────────────────────────────────────────────────────────────────
 
   def show(conn, params) do
-    case OriginRouter.route_host(Map.get(params, "origin")) do
-      {:remote, remote} ->
-        relay_bytes(conn, OriginRouter.forward_get(remote, "/api/v1/fleet", params))
-
-      :local ->
-        json(conn, local_fleet())
-
-      {:error, {:unknown_origin, origin}} ->
-        bad_request(conn, OriginRouter.unknown_origin_message(origin))
-    end
+    route_host(
+      conn,
+      Map.get(params, "origin"),
+      fn -> json(conn, local_fleet()) end,
+      fn remote -> relay_bytes(conn, OriginRouter.forward_get(remote, "/api/v1/fleet", params)) end,
+      &unknown_origin_ok_false/2
+    )
   end
 
   defp local_fleet do
@@ -203,20 +201,19 @@ defmodule ShuttleWeb.FleetController do
   # ── Write: one remote ────────────────────────────────────────────────────
 
   def upsert(conn, %{"name" => name} = params) when is_binary(name) and name != "" do
-    case OriginRouter.route_host(Map.get(params, "origin")) do
-      {:remote, remote} ->
-        forward(conn, remote, "/api/v1/fleet/remotes", params)
-
-      :local ->
+    route_host(
+      conn,
+      Map.get(params, "origin"),
+      fn ->
         if truthy(Map.get(params, "remove")) do
           run_cli(conn, ["remotes", "rm", name])
         else
           run_cli(conn, ["remotes", "add", name] ++ add_flags(params))
         end
-
-      {:error, {:unknown_origin, origin}} ->
-        bad_request(conn, OriginRouter.unknown_origin_message(origin))
-    end
+      end,
+      fn remote -> forward(conn, remote, "/api/v1/fleet/remotes", params) end,
+      &unknown_origin_ok_false/2
+    )
   end
 
   def upsert(conn, _params) do

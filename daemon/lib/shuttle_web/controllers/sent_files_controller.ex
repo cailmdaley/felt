@@ -36,6 +36,7 @@ defmodule ShuttleWeb.SentFilesController do
   import ShuttleWeb.RelayHelpers,
     only: [
       relay_file_bytes: 2,
+      route_origin: 4,
       integer_param: 3,
       json_with_validator: 3,
       rotating_file_tokens: 1,
@@ -58,11 +59,17 @@ defmodule ShuttleWeb.SentFilesController do
     if Map.has_key?(params, "session") and (not is_binary(session_id) or session_id == "") do
       bad_param(conn, "session")
     else
-      case OriginRouter.route(Map.get(params, "origin")) do
-        {:error, {:unknown_origin, origin}} ->
-          ShuttleWeb.RelayHelpers.unknown_origin(conn, origin)
+      route_origin(
+        conn,
+        Map.get(params, "origin"),
+        fn ->
+          validator = {uid, session_id, sent_files_tokens()}
 
-        {:remote, remote} ->
+          json_with_validator(conn, validator, fn ->
+            %{files: SentFiles.for_uid(uid, session_id: session_id)}
+          end)
+        end,
+        fn remote ->
           query =
             if is_binary(session_id),
               do: %{"uid" => uid, "session" => session_id},
@@ -74,14 +81,8 @@ defmodule ShuttleWeb.SentFilesController do
             conn,
             OriginRouter.forward_file_get(remote, "/api/v1/sent-files", query, headers)
           )
-
-        :local ->
-          validator = {uid, session_id, sent_files_tokens()}
-
-          json_with_validator(conn, validator, fn ->
-            %{files: SentFiles.for_uid(uid, session_id: session_id)}
-          end)
-      end
+        end
+      )
     end
   end
 

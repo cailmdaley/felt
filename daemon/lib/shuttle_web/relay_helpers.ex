@@ -23,6 +23,13 @@ defmodule ShuttleWeb.RelayHelpers do
     |> json(%{error: Shuttle.OriginRouter.unknown_origin_message(origin)})
   end
 
+  @doc "Reject an explicit origin with the settings-plane `%{ok: false, error: …}` envelope."
+  def unknown_origin_ok_false(conn, origin) do
+    conn
+    |> put_status(400)
+    |> json(%{ok: false, error: Shuttle.OriginRouter.unknown_origin_message(origin)})
+  end
+
   @doc """
   Route an endpoint through `Shuttle.OriginRouter.route/1`: invokes `on_local.()`
   for local ownership, `on_remote.(remote)` for a configured remote, or renders

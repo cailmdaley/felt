@@ -20,22 +20,16 @@ defmodule Shuttle.MapTerrain do
 
   require Logger
 
-  alias Shuttle.{CLI, Env, FeltStores, FS, Lifecycle, Lock, Poller, Realpath, RemoteFiberRegistry}
+  alias Shuttle.{Env, FeltStores, FS, Lifecycle, Lock, Poller, RemoteFiberRegistry}
+  alias Shuttle.MapTerrain.{Citations, Discovery}
 
   @table :shuttle_map_terrain_cache
   @ttl_ms 120_000
-  @ls_timeout_ms 30_000
   @day_ms 86_400_000
-  @json_fields "id,uid,name,status,tempered,shuttle,role,seat,created_at,modified_at,horizon,tags,report_path,inputs,depends_on"
   @ulid_re ~r/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/i
   @ulid_alphabet "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
   @base_guild MapSet.new(["roles", "practices", "commons"])
   @default_display %{"guild" => "Guild & Commons", "shoals" => "Unfiled Shoals"}
-  @frontmatter_re ~r/\A---\s*\r?\n(.*?)\r?\n---\s*(?:\r?\n|\z)/s
-  @fenced_code_re ~r/^\s*(```+|~~~+)[^\n]*\n[\s\S]*?^\s*\1[^\n]*(?:\n|$)/m
-  @inline_code_re ~r/`[^`\n]*`/
-  @wikilink_re ~r/\[\[([^\]\n]+)\]\]/
-  @max_nested_substore_depth 4
   @flag_fiber 1
   @flag_thread 2
   @flag_decision 4
@@ -83,11 +77,11 @@ defmodule Shuttle.MapTerrain do
 
     case Keyword.fetch(opts, :index) do
       {:ok, index} ->
-        query_citers(index, id, scope)
+        Citations.query_citers(index, id, scope)
 
       :error ->
         case fetch_cached(:index, opts) do
-          {:ok, index} -> query_citers(index, id, scope)
+          {:ok, index} -> Citations.query_citers(index, id, scope)
           error -> error
         end
     end
@@ -163,9 +157,9 @@ defmodule Shuttle.MapTerrain do
   def build_with_index(opts \\ []) do
     now_dt = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
     now_ms = DateTime.to_unix(now_dt, :millisecond)
-    config = Keyword.get_lazy(opts, :map_config, &load_map_config/0)
-    excludes = config |> Map.get(:exclude, []) |> normalize_excludes()
-    stores = Keyword.get_lazy(opts, :stores, &active_base_stores/0)
+    config = Keyword.get_lazy(opts, :map_config, &Discovery.load_map_config/0)
+    excludes = config |> Map.get(:exclude, []) |> Discovery.normalize_excludes()
+    stores = Keyword.get_lazy(opts, :stores, &Discovery.active_base_stores/0)
 
     {live_by_uid, origins} =
       Keyword.get_lazy(opts, :composite, fn -> load_composite(now_ms) end)
@@ -173,7 +167,7 @@ defmodule Shuttle.MapTerrain do
     named = Keyword.get_lazy(opts, :named_stores, fn -> FeltStores.named_stores(stores) end)
 
     with {:ok, {all_rows, candidates, mount_prefixes, own_persons, places}} <-
-           collect_stores(stores, named, excludes, opts) do
+           Discovery.collect_stores(stores, named, excludes, opts) do
       allowed =
         candidates
         |> Enum.uniq_by(& &1.file)
@@ -283,478 +277,11 @@ defmodule Shuttle.MapTerrain do
     :ok
   end
 
-  # ── Optional map.json config ──
-
-  defp map_config_path do
-    case Env.get("SHUTTLE_MAP_CONFIG") do
-      path when is_binary(path) and path != "" -> Env.expand(path)
-      _ -> Env.expand("~/.config/shuttle/map.json")
-    end
-  end
-
-  defp load_map_config do
-    empty = %{
-      merge: %{},
-      display: %{},
-      seas: %{},
-      pins: %{},
-      exclude: [],
-      guild_roots: []
-    }
-
-    path = map_config_path()
-
-    case FS.read(path) do
-      {:ok, content} ->
-        case Jason.decode(content) do
-          {:ok, map} when is_map(map) ->
-            %{
-              merge: string_map(map["merge"]),
-              display: string_map(map["display"]),
-              seas: map_or_empty(map["seas"]),
-              pins: map_or_empty(map["pins"]),
-              exclude: normalize_excludes(map["exclude"]),
-              guild_roots: string_list(map["guild_roots"])
-            }
-
-          _ ->
-            Logger.warning("Shuttle.MapTerrain: ignoring malformed JSON in #{path}")
-            empty
-        end
-
-      {:error, :enoent} ->
-        empty
-
-      {:error, reason} ->
-        Logger.warning("Shuttle.MapTerrain: cannot read #{path}: #{inspect(reason)}")
-        empty
-    end
-  end
-
-  defp string_map(map) when is_map(map) do
-    for {k, v} <- map, is_binary(k) and is_binary(v), into: %{}, do: {k, v}
-  end
-
-  defp string_map(_), do: %{}
-
-  defp string_list(list) when is_list(list) do
-    list
-    |> Enum.filter(&is_binary/1)
-    |> Enum.map(&(&1 |> String.trim() |> String.trim("/")))
-    |> Enum.reject(&(&1 == ""))
-    |> Enum.uniq()
-  end
-
-  defp string_list(_), do: []
-
-  defp normalize_excludes(list) when is_list(list) do
-    list
-    |> Enum.filter(&is_binary/1)
-    |> Enum.map(&(&1 |> String.trim() |> String.trim("/") |> String.downcase()))
-    |> Enum.reject(&(&1 == ""))
-    |> Enum.uniq()
-  end
-
-  defp normalize_excludes(_), do: []
-
-  defp map_or_empty(map) when is_map(map), do: map
-  defp map_or_empty(_), do: %{}
-
-  # ── Store enumeration & allowlisting ──
-
-  defp active_base_stores do
-    FeltStores.configured_base_stores()
-    |> Enum.map(&Env.expand/1)
-    |> Enum.reject(fn store ->
-      FS.protected?(store) or FS.protected?(FeltStores.store_felt_realpath(store))
-    end)
-    |> Enum.uniq_by(&FeltStores.store_felt_realpath/1)
-  end
-
-  # `places` in the answer says where each named store's fibers stand: their ids'
-  # prefix, "" for the first store's.
-  defp collect_stores(stores, named, excludes, opts) do
-    cli_opts =
-      [timeout_ms: @ls_timeout_ms, stderr_to_stdout: false] ++
-        if(opts[:runner], do: [runner: opts[:runner]], else: [])
-
-    empty = {[], [], MapSet.new(), %{}, [], 0, nil}
-
-    {rows, cands, mounts, own_persons, roots, ok_count, last_error} =
-      Enum.reduce(Enum.with_index(stores), empty, fn {store, position},
-                                                     {rows_acc, cand_acc, mounts_acc, persons_acc,
-                                                      roots_acc, ok_n, err_acc} = acc ->
-        expanded = Env.expand(store)
-        root = FeltStores.store_felt_realpath(expanded)
-        name = if position > 0, do: Enum.find_value(named, fn {n, r} -> if r == root, do: n end)
-
-        # A store an earlier one mounts is drawn there already.
-        if FS.protected?(expanded) or FS.protected?(root) or List.keymember?(roots_acc, root, 0) do
-          acc
-        else
-          case list_store(expanded, cli_opts) do
-            {:ok, rows} ->
-              {base_ctx, substores} = inspect_store(expanded, excludes)
-
-              {base_ctx, mounted} =
-                if name do
-                  ctx = %{base_ctx | store_name: name, shared?: true}
-                  {ctx, [Map.merge(ctx, %{mount: name, top_level?: true})]}
-                else
-                  {base_ctx, substores}
-                end
-
-              top_mounts = for s <- mounted, s.top_level?, into: MapSet.new(), do: s.mount
-              persons = collect_own_persons(mounted, persons_acc)
-              roots = [{root, name || ""} | Enum.map(substores, &{&1.felt_real, under(name, &1.mount)})]
-
-              candidates =
-                Enum.reduce(rows, [], fn row, acc ->
-                  case allowlist_row(row, base_ctx, substores, excludes) do
-                    {:ok, candidate} ->
-                      row = place(row, name)
-                      if excluded?(row["id"], excludes), do: acc, else: [%{candidate | row: row} | acc]
-
-                    :skip ->
-                      acc
-                  end
-                end)
-
-              {rows_acc ++ Enum.map(rows, &place(&1, name)),
-               cand_acc ++ Enum.reverse(candidates), MapSet.union(mounts_acc, top_mounts), persons,
-               roots_acc ++ roots, ok_n + 1, err_acc}
-
-            {:error, reason} ->
-              Logger.warning("Shuttle.MapTerrain: skipping store #{expanded}: #{inspect(reason)}")
-              {rows_acc, cand_acc, mounts_acc, persons_acc, roots_acc, ok_n, reason}
-          end
-        end
-      end)
-
-    if ok_count == 0 and last_error != nil do
-      {:error, last_error}
-    else
-      places =
-        for {name, root} <- named, {_, prefix} <- [List.keyfind(roots, root, 0)], into: %{} do
-          {name, prefix}
-        end
-
-      {:ok, {rows, cands, mounts, own_persons, places}}
-    end
-  end
-
-  defp place(%{"id" => id} = row, name) when is_binary(id), do: %{row | "id" => under(name, id)}
-  defp place(row, _name), do: row
-
-  defp under(prefix, id) when prefix in [nil, ""], do: id
-  defp under(prefix, id), do: prefix <> "/" <> id
-
-  defp collect_own_persons(substores, acc) do
-    Enum.reduce(substores, acc, fn sub, map ->
-      if sub.top_level? do
-        case read_felt_person(sub.repo_root) do
-          nil -> map
-          person -> Map.put(map, sub.mount, person)
-        end
-      else
-        map
-      end
-    end)
-  end
+  @doc false
+  defdelegate read_felt_person(repo_root), to: Discovery
 
   @doc false
-  def read_felt_person(repo_root) when is_binary(repo_root) do
-    repo_root
-    |> git_config_paths()
-    |> Enum.reduce(nil, fn path, acc ->
-      case FS.read(path) do
-        {:ok, content} -> parse_felt_person(content) || acc
-        _ -> acc
-      end
-    end)
-  end
-
-  defp git_config_paths(dir) do
-    dot_git = Path.join(dir, ".git")
-
-    cond do
-      FS.dir?(dot_git) ->
-        [Path.join(dot_git, "config")]
-
-      FS.regular?(dot_git) ->
-        case read_gitdir(dot_git, dir) do
-          nil ->
-            []
-
-          gitdir ->
-            common = read_commondir(gitdir) || gitdir
-            [Path.join(common, "config"), Path.join(gitdir, "config.worktree")] |> Enum.uniq()
-        end
-
-      true ->
-        parent = Path.dirname(dir)
-        if parent == dir, do: [], else: git_config_paths(parent)
-    end
-  end
-
-  defp read_gitdir(dot_git, repo_dir) do
-    with {:ok, content} <- FS.read(dot_git),
-         [_, raw] <- Regex.run(~r/\Agitdir:\s*(.+?)\s*\z/m, content) do
-      Path.expand(raw, repo_dir)
-    else
-      _ -> nil
-    end
-  end
-
-  defp read_commondir(gitdir) do
-    with {:ok, content} <- FS.read(Path.join(gitdir, "commondir")),
-         raw when raw != "" <- String.trim(content) do
-      Path.expand(raw, gitdir)
-    else
-      _ -> nil
-    end
-  end
-
-  @doc false
-  def parse_felt_person(content) when is_binary(content) do
-    content
-    |> String.split("\n")
-    |> Enum.reduce({false, nil}, fn raw_line, {in_felt?, found} ->
-      line = raw_line |> String.trim_trailing("\r") |> String.trim()
-
-      cond do
-        line == "" or String.starts_with?(line, "#") or String.starts_with?(line, ";") ->
-          {in_felt?, found}
-
-        String.starts_with?(line, "[") ->
-          case Regex.run(~r/\A\[\s*([^\s\]"]+)\s*\]/, line) do
-            [_, section] -> {String.downcase(section) == "felt", found}
-            _ -> {false, found}
-          end
-
-        in_felt? ->
-          case Regex.run(~r/\Aperson\s*=\s*(.+)\z/i, line) do
-            [_, raw_val] ->
-              case clean_git_config_value(raw_val) do
-                "" -> {true, found}
-                person -> {true, String.downcase(person)}
-              end
-
-            _ ->
-              {true, found}
-          end
-
-        true ->
-          {false, found}
-      end
-    end)
-    |> elem(1)
-  end
-
-  defp clean_git_config_value(raw) do
-    raw
-    |> strip_git_comment(false, false, [])
-    |> String.trim()
-    |> unquote_git_value()
-  end
-
-  defp strip_git_comment(<<>>, _in_quote, _escaped, acc),
-    do: acc |> Enum.reverse() |> IO.iodata_to_binary()
-
-  defp strip_git_comment(<<?\\, ch, rest::binary>>, true, false, acc),
-    do: strip_git_comment(rest, true, false, [ch, ?\\ | acc])
-
-  defp strip_git_comment(<<?", rest::binary>>, in_quote, false, acc),
-    do: strip_git_comment(rest, not in_quote, false, [?" | acc])
-
-  defp strip_git_comment(<<ch, _rest::binary>>, false, false, acc) when ch in [?#, ?;],
-    do: acc |> Enum.reverse() |> IO.iodata_to_binary()
-
-  defp strip_git_comment(<<ch, rest::binary>>, in_quote, _escaped, acc),
-    do: strip_git_comment(rest, in_quote, false, [ch | acc])
-
-  defp unquote_git_value(val) do
-    if String.starts_with?(val, "\"") and String.ends_with?(val, "\"") and byte_size(val) >= 2 do
-      val
-      |> binary_part(1, byte_size(val) - 2)
-      |> String.replace("\\\"", "\"")
-      |> String.replace("\\\\", "\\")
-    else
-      val
-    end
-  end
-
-  defp list_store(store, cli_opts) do
-    args = ["-C", store, "ls", "--json", "-s", "all", "--json-field", @json_fields]
-
-    case CLI.run(args, cli_opts) do
-      {:ok, output} ->
-        case Jason.decode(output) do
-          {:ok, rows} when is_list(rows) -> {:ok, rows}
-          {:ok, _} -> {:error, :unexpected_json_shape}
-          {:error, reason} -> {:error, {:invalid_json, reason}}
-        end
-
-      {:command_error, status, output} ->
-        {:error, {:command_error, status, String.slice(output, 0, 200)}}
-
-      {:error, reason} ->
-        {:error, reason}
-    end
-  end
-
-  defp inspect_store(store, excludes) do
-    felt_real = FeltStores.store_felt_realpath(store)
-    repo_root = repo_root_for(felt_real)
-
-    base_ctx = %{
-      store_name: Path.basename(repo_root),
-      felt_real: felt_real,
-      repo_root: repo_root,
-      repo_rules: load_gitignore(Path.join(repo_root, ".gitignore")),
-      felt_rules: load_gitignore(Path.join(felt_real, ".gitignore")),
-      shared?: false
-    }
-
-    substores = discover_substores(felt_real, felt_real, "", 0, excludes)
-    {base_ctx, substores}
-  end
-
-  defp repo_root_for(felt_real) do
-    if Path.basename(felt_real) == ".felt", do: Path.dirname(felt_real), else: felt_real
-  end
-
-  # Top-level symlinks under `<store>/.felt/` are mounted shared substores
-  # (`shared?: true`). Deeper symlinks resolving to a `.felt` directory are
-  # project substores (`shared?: false`). Neither follows symlinks while walking.
-  defp discover_substores(dir, store_felt_real, prefix, depth, excludes)
-       when depth < @max_nested_substore_depth do
-    case FS.ls(dir) do
-      {:ok, names} ->
-        Enum.flat_map(names, fn name ->
-          rel = if prefix == "", do: name, else: prefix <> "/" <> name
-
-          cond do
-            String.starts_with?(name, ".") or excluded?(rel, excludes) ->
-              []
-
-            true ->
-              full = Path.join(dir, name)
-
-              case FS.lstat(full) do
-                {:ok, %File.Stat{type: :symlink}} ->
-                  maybe_substore(full, rel, store_felt_real, depth == 0)
-
-                {:ok, %File.Stat{type: :directory}} ->
-                  discover_substores(full, store_felt_real, rel, depth + 1, excludes)
-
-                _ ->
-                  []
-              end
-          end
-        end)
-
-      {:error, _} ->
-        []
-    end
-  end
-
-  defp discover_substores(_dir, _store_felt_real, _prefix, _depth, _excludes), do: []
-
-  defp maybe_substore(link_path, mount_rel, store_felt_real, top_level?) do
-    with {:ok, real} <- Realpath.resolve(link_path),
-         true <- FS.dir?(real),
-         false <- FS.protected?(real),
-         false <- inside?(real, store_felt_real),
-         true <- top_level? or Path.basename(real) == ".felt" do
-      repo_root = repo_root_for(real)
-
-      [
-        %{
-          mount: mount_rel,
-          store_name: if(top_level?, do: mount_rel, else: Path.basename(repo_root)),
-          felt_real: real,
-          repo_root: repo_root,
-          repo_rules: load_gitignore(Path.join(repo_root, ".gitignore")),
-          felt_rules:
-            if(real == repo_root, do: [], else: load_gitignore(Path.join(real, ".gitignore"))),
-          shared?: top_level?,
-          top_level?: top_level?
-        }
-      ]
-    else
-      _ -> []
-    end
-  end
-
-  defp allowlist_row(%{"id" => id} = row, base_ctx, substores, excludes)
-       when is_binary(id) and id != "" do
-    parts = String.split(id, "/")
-
-    cond do
-      excluded?(id, excludes) ->
-        :skip
-
-      Enum.any?(parts, &(&1 in ["", ".", ".."])) ->
-        :skip
-
-      true ->
-        with {:ok, path} <- locate_fiber_file(base_ctx.felt_real, id),
-             {:ok, real} <- Realpath.resolve(path),
-             {:ok, owner} <- owning_context(real, base_ctx, substores),
-             rel_repo <- Path.relative_to(real, owner.repo_root),
-             rel_felt <- Path.relative_to(real, owner.felt_real),
-             false <- excluded?(rel_repo, excludes),
-             false <- excluded?(rel_felt, excludes),
-             false <- ignored?(rel_repo, owner.repo_rules),
-             false <- ignored?(rel_felt, owner.felt_rules) do
-          {:ok,
-           %{
-             row: row,
-             file: real,
-             store_name: owner.store_name,
-             shared?: owner.shared?
-           }}
-        else
-          _ -> :skip
-        end
-    end
-  end
-
-  defp allowlist_row(_row, _base_ctx, _substores, _excludes), do: :skip
-
-  defp locate_fiber_file(felt_real, id) do
-    leaf = Path.basename(id)
-    folder_file = Path.join([felt_real, id, leaf <> ".md"])
-    flat_file = Path.join(felt_real, id <> ".md")
-
-    cond do
-      FS.regular?(folder_file) -> {:ok, folder_file}
-      FS.regular?(flat_file) -> {:ok, flat_file}
-      true -> :error
-    end
-  end
-
-  defp owning_context(real, base_ctx, substores) do
-    case Enum.find(substores, &inside?(real, &1.felt_real)) do
-      nil ->
-        if inside?(real, base_ctx.felt_real), do: {:ok, base_ctx}, else: :error
-
-      sub ->
-        {:ok, sub}
-    end
-  end
-
-  defp inside?(path, prefix), do: path == prefix or String.starts_with?(path, prefix <> "/")
-
-  defp excluded?(_path, []), do: false
-
-  defp excluded?(path, excludes) when is_binary(path) do
-    haystack = "/" <> (path |> String.trim("/") |> String.downcase()) <> "/"
-    Enum.any?(excludes, &String.contains?(haystack, "/" <> &1 <> "/"))
-  end
-
-  defp excluded?(_, _), do: false
+  defdelegate parse_felt_person(content), to: Discovery
 
   @doc false
   defdelegate load_gitignore(path), to: Shuttle.MapTerrain.Gitignore
@@ -885,7 +412,7 @@ defmodule Shuttle.MapTerrain do
     base_guild =
       config
       |> Map.get(:guild_roots, [])
-      |> string_list()
+      |> Discovery.string_list()
       |> Enum.reduce(@base_guild, &MapSet.put(&2, &1))
 
     guild_roots =
@@ -978,7 +505,7 @@ defmodule Shuttle.MapTerrain do
       end)
 
     {tree_order, tree_nodes} =
-      build_tree_structure(active_allowed, mount_prefixes, root_to_continent)
+      Citations.build_tree_structure(active_allowed, mount_prefixes, root_to_continent, &root_of/2)
 
     state = %{
       continents: %{},
@@ -1130,7 +657,8 @@ defmodule Shuttle.MapTerrain do
               end
         }
 
-        targets = extract_links(r, file, allowed_ids, slugs, mount_prefixes, places, excludes)
+        targets =
+          Citations.extract_links(r, file, allowed_ids, slugs, mount_prefixes, places, excludes)
         src_node = Map.fetch!(tree_nodes, id)
 
         acc =
@@ -1158,14 +686,14 @@ defmodule Shuttle.MapTerrain do
                       link_acc
                   end
 
-                if external_citer?(src_node, dst_node) do
+                if Citations.external_citer?(src_node, dst_node) do
                   reverse_edges =
                     Map.update(link_acc.reverse_edges, target, [id], &[id | &1])
 
                   start_dir = if(dst_node.is_directory, do: dst_node.id, else: dst_node.parent_id)
 
                   dir_citer_sets =
-                    record_dir_citers(
+                    Citations.record_dir_citers(
                       start_dir,
                       src_node,
                       id,
@@ -1174,7 +702,7 @@ defmodule Shuttle.MapTerrain do
                     )
 
                   tree_links =
-                    maybe_record_deep_sibling_link(
+                    Citations.maybe_record_deep_sibling_link(
                       src_node,
                       dst_node,
                       tree_nodes,
@@ -1495,214 +1023,6 @@ defmodule Shuttle.MapTerrain do
     {payload, citers_index}
   end
 
-  # ── Tree & lineage-aware citation index ──
-
-  defp build_tree_structure(active_allowed, mount_prefixes, root_to_continent) do
-    {roots_set, children_map, segments_map} =
-      Enum.reduce(active_allowed, {MapSet.new(), %{}, %{}}, fn %{row: r},
-                                                               {roots, children, segs} ->
-        id = r["id"]
-        root = root_of(id, mount_prefixes)
-        continent = root_to_continent[root]
-        chain = tree_chain(id, root, continent)
-
-        roots = MapSet.put(roots, continent)
-        segs = Map.put_new(segs, continent, continent)
-
-        {children, segs} =
-          Enum.reduce(chain, {children, segs}, fn {parent_id, child_id, seg}, {ch, sg} ->
-            ch = Map.update(ch, parent_id, MapSet.new([child_id]), &MapSet.put(&1, child_id))
-            sg = Map.put_new(sg, child_id, seg)
-            {ch, sg}
-          end)
-
-        {roots, children, segs}
-      end)
-
-    sorted_roots = roots_set |> MapSet.to_list() |> Enum.sort()
-
-    {order_rev, nodes, _next_pre} =
-      Enum.reduce(sorted_roots, {[], %{}, 0}, fn root_id, acc ->
-        dfs_tree(root_id, nil, -1, 0, root_id, children_map, segments_map, acc)
-      end)
-
-    {Enum.reverse(order_rev), nodes}
-  end
-
-  defp tree_chain(id, _root, continent) when id == continent, do: []
-
-  defp tree_chain(id, root, continent) do
-    if String.starts_with?(id, continent <> "/") do
-      cont_parts = String.split(continent, "/")
-      rest = id |> String.split("/") |> Enum.drop(length(cont_parts))
-      build_segments_chain(continent, rest, [])
-    else
-      root_parts = String.split(root, "/")
-      rest = id |> String.split("/") |> Enum.drop(length(root_parts))
-      first = {continent, root, "/" <> root}
-      [first | build_segments_chain(root, rest, [])]
-    end
-  end
-
-  defp build_segments_chain(_parent, [], acc), do: Enum.reverse(acc)
-
-  defp build_segments_chain(parent, [seg | rest], acc) do
-    child = parent <> "/" <> seg
-    build_segments_chain(child, rest, [{parent, child, seg} | acc])
-  end
-
-  defp dfs_tree(id, parent_id, parent_idx, depth, continent, children_map, segments_map, {order_rev, nodes, pre}) do
-    kids =
-      children_map
-      |> Map.get(id, MapSet.new())
-      |> MapSet.to_list()
-      |> Enum.sort()
-
-    {order_rev, nodes, after_pre} =
-      Enum.reduce(kids, {[id | order_rev], nodes, pre + 1}, fn kid, acc ->
-        dfs_tree(kid, id, pre, depth + 1, continent, children_map, segments_map, acc)
-      end)
-
-    post = after_pre - 1
-
-    node = %{
-      id: id,
-      parent_id: parent_id,
-      parent_idx: parent_idx,
-      segment: Map.fetch!(segments_map, id),
-      continent: continent,
-      depth: depth,
-      pre: pre,
-      post: post,
-      is_directory: post > pre
-    }
-
-    {order_rev, Map.put(nodes, id, node), after_pre}
-  end
-
-  defp in_subtree?(node, ancestor), do: ancestor.pre <= node.pre and node.pre <= ancestor.post
-
-  defp lineal_pre?(a, b), do: in_subtree?(a, b) or in_subtree?(b, a)
-
-  defp external_citer?(src_node, scope_node), do: not lineal_pre?(src_node, scope_node)
-
-  defp record_dir_citers(nil, _src_node, _src_id, _nodes, sets), do: sets
-
-  defp record_dir_citers(dir_id, src_node, src_id, nodes, sets) do
-    dir_node = Map.fetch!(nodes, dir_id)
-
-    if external_citer?(src_node, dir_node) do
-      sets = Map.update(sets, dir_id, MapSet.new([src_id]), &MapSet.put(&1, src_id))
-      record_dir_citers(dir_node.parent_id, src_node, src_id, nodes, sets)
-    else
-      sets
-    end
-  end
-
-  defp maybe_record_deep_sibling_link(src_node, dst_node, nodes, tree_links) do
-    if src_node.continent != dst_node.continent do
-      tree_links
-    else
-      case find_sibling_pair(src_node, dst_node, nodes) do
-        {lca_depth, sib_a, sib_b} when lca_depth >= 1 ->
-          node_a = Map.fetch!(nodes, sib_a)
-          node_b = Map.fetch!(nodes, sib_b)
-
-          if node_a.is_directory and node_b.is_directory do
-            Map.update(tree_links, ordered_pair(sib_a, sib_b), 1, &(&1 + 1))
-          else
-            tree_links
-          end
-
-        _ ->
-          tree_links
-      end
-    end
-  end
-
-  defp find_sibling_pair(a, b, nodes) do
-    {a, b} = align_depth(a, b, nodes)
-    climb_to_siblings(a, b, nodes)
-  end
-
-  defp align_depth(a, b, nodes) when a.depth > b.depth,
-    do: align_depth(Map.fetch!(nodes, a.parent_id), b, nodes)
-
-  defp align_depth(a, b, nodes) when b.depth > a.depth,
-    do: align_depth(a, Map.fetch!(nodes, b.parent_id), nodes)
-
-  defp align_depth(a, b, _nodes), do: {a, b}
-
-  defp climb_to_siblings(a, b, _nodes) when a.id == b.id, do: nil
-  defp climb_to_siblings(a, b, _nodes) when a.parent_id == nil or b.parent_id == nil, do: nil
-
-  defp climb_to_siblings(a, b, _nodes) when a.parent_id == b.parent_id,
-    do: {a.depth - 1, a.id, b.id}
-
-  defp climb_to_siblings(a, b, nodes) do
-    climb_to_siblings(Map.fetch!(nodes, a.parent_id), Map.fetch!(nodes, b.parent_id), nodes)
-  end
-
-  defp query_citers(index, id, scope) do
-    case Map.get(index.nodes, id) do
-      nil ->
-        {:error, :not_found}
-
-      target_node ->
-        as_dir? = target_node.is_directory and scope != "fiber"
-
-        counts =
-          if as_dir? do
-            Enum.reduce(target_node.pre..target_node.post, %{}, fn pre, acc ->
-              t_id = elem(index.nodes_by_pre, pre)
-              add_external_citers(acc, t_id, target_node, index)
-            end)
-          else
-            add_external_citers(%{}, id, target_node, index)
-          end
-
-        list =
-          counts
-          |> Enum.map(fn {src_id, count} ->
-            meta = Map.fetch!(index.fiber_meta, src_id)
-
-            %{
-              "id" => src_id,
-              "name" => meta.name,
-              "uid" => meta.uid,
-              "host" => meta.host,
-              "state" => meta.state,
-              "isThread" => meta.is_thread,
-              "citers" => meta.own_citers,
-              "count" => count
-            }
-          end)
-          |> Enum.sort_by(fn c -> {-c["citers"], -c["count"], c["id"]} end)
-
-        {:ok,
-         %{
-           "id" => id,
-           "isDirectory" => as_dir?,
-           "total" => length(list),
-           "citers" => list
-         }}
-    end
-  end
-
-  defp add_external_citers(acc, target_id, scope_node, index) do
-    index.reverse_edges
-    |> Map.get(target_id, [])
-    |> Enum.reduce(acc, fn src_id, counts ->
-      src_node = Map.fetch!(index.nodes, src_id)
-
-      if external_citer?(src_node, scope_node) do
-        Map.update(counts, src_id, 1, &(&1 + 1))
-      else
-        counts
-      end
-    end)
-  end
-
   # ── Geography & classification helpers ──
 
   defp root_of(id, mount_prefixes) do
@@ -1878,122 +1198,6 @@ defmodule Shuttle.MapTerrain do
   end
 
   defp find_shuttle_parent(_parts, _by_id), do: nil
-
-  # ── Wikilink & dependency extraction ──
-
-  defp extract_links(row, file, allowed_ids, slugs, mount_prefixes, places, excludes) do
-    source = row["id"]
-
-    {fm_text, body_text} =
-      case FS.read(file) do
-        {:ok, raw} ->
-          case Regex.run(@frontmatter_re, raw) do
-            [full, fm] ->
-              rest = binary_part(raw, byte_size(full), byte_size(raw) - byte_size(full))
-              {fm, strip_code(rest)}
-
-            _ ->
-              {"", strip_code(raw)}
-          end
-
-        {:error, _} ->
-          {"", ""}
-      end
-
-    raw_targets =
-      wikilink_targets(body_text) ++
-        wikilink_targets(fm_text) ++
-        depends_on_targets(row["depends_on"]) ++
-        input_targets(row["inputs"])
-
-    Enum.reduce(raw_targets, MapSet.new(), fn raw, acc ->
-      case resolve_target(raw, source, allowed_ids, slugs, mount_prefixes, places, excludes) do
-        nil -> acc
-        ^source -> acc
-        resolved -> MapSet.put(acc, resolved)
-      end
-    end)
-  end
-
-  defp strip_code(text) do
-    text
-    |> then(&Regex.replace(@fenced_code_re, &1, ""))
-    |> then(&Regex.replace(@inline_code_re, &1, ""))
-  end
-
-  defp wikilink_targets(""), do: []
-
-  defp wikilink_targets(text) do
-    Regex.scan(@wikilink_re, text, capture: :all_but_first)
-    |> List.flatten()
-  end
-
-  defp depends_on_targets(list) when is_list(list), do: Enum.filter(list, &is_binary/1)
-  defp depends_on_targets(_), do: []
-
-  defp input_targets(list) when is_list(list) do
-    Enum.flat_map(list, fn
-      s when is_binary(s) ->
-        [s]
-
-      %{} = inp ->
-        [inp["from"], inp["source"], inp["id"]] |> Enum.filter(&is_binary/1)
-
-      _ ->
-        []
-    end)
-  end
-
-  defp input_targets(_), do: []
-
-  defp resolve_target(raw, source, allowed_ids, slugs, mount_prefixes, places, excludes) do
-    t =
-      raw
-      |> to_string()
-      |> String.trim()
-      |> String.split("|", parts: 2)
-      |> List.first("")
-      |> String.split("#", parts: 2)
-      |> List.first("")
-      |> String.trim()
-      |> String.replace(~r/\.md$/, "")
-      |> String.replace(~r/^\.?\//, "")
-
-    qualified = FeltStores.split_ref(t)
-
-    cond do
-      t == "" or excluded?(t, excludes) or ".." in String.split(t, "/") ->
-        nil
-
-      qualified != nil ->
-        {name, path} = qualified
-        id = if prefix = places[name], do: under(prefix, path)
-        if MapSet.member?(allowed_ids, id), do: id
-
-      true ->
-        source_mount =
-          case String.split(source, "/", parts: 2) do
-            [first, _] -> if MapSet.member?(mount_prefixes, first), do: first, else: nil
-            _ -> nil
-          end
-
-        candidates =
-          if(source_mount, do: ["#{source_mount}/#{t}"], else: []) ++
-            [t] ++
-            Enum.map(mount_prefixes, &"#{&1}/#{t}")
-
-        case Enum.find(candidates, &MapSet.member?(allowed_ids, &1)) do
-          nil ->
-            case Map.get(slugs, t) do
-              [single] -> if MapSet.member?(allowed_ids, single), do: single, else: nil
-              _ -> nil
-            end
-
-          found ->
-            found
-        end
-    end
-  end
 
   # ── Timestamps, names, and formatting ──
 

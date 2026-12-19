@@ -24,21 +24,20 @@ defmodule ShuttleWeb.FeltNestController do
   """
 
   use Phoenix.Controller, formats: [:json]
-  import ShuttleWeb.RelayHelpers, only: [relay_text: 2, send_cli_result: 3, store_for_fiber: 1]
+  import ShuttleWeb.RelayHelpers,
+    only: [relay_text: 2, route_origin: 4, send_cli_result: 3, store_for_fiber: 1]
 
   alias Shuttle.{Felt, FeltStores, OriginRouter}
 
   def create(conn, %{"fiber_id" => fiber_id} = params) when is_binary(fiber_id) do
-    case OriginRouter.route(Map.get(params, "origin")) do
-      {:error, {:unknown_origin, origin}} ->
-        ShuttleWeb.RelayHelpers.unknown_origin(conn, origin)
-
-      {:remote, remote} ->
+    route_origin(
+      conn,
+      Map.get(params, "origin"),
+      fn -> create_local(conn, fiber_id, params) end,
+      fn remote ->
         relay_text(conn, OriginRouter.forward(remote, "/api/v1/felt-nest", conn.body_params))
-
-      :local ->
-        create_local(conn, fiber_id, params)
-    end
+      end
+    )
   end
 
   def create(conn, _params) do

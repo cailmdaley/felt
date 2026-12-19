@@ -25,25 +25,23 @@ defmodule ShuttleWeb.ClaimController do
 
   use Phoenix.Controller, formats: [:json]
 
-  import ShuttleWeb.RelayHelpers, only: [relay_json: 3, present?: 1]
+  import ShuttleWeb.RelayHelpers, only: [relay_json: 3, present?: 1, route_origin: 4]
 
   alias Shuttle.OriginRouter
 
   def create(conn, params) do
-    case OriginRouter.route(Map.get(params, "origin")) do
-      {:error, {:unknown_origin, origin}} ->
-        ShuttleWeb.RelayHelpers.unknown_origin(conn, origin)
-
-      {:remote, remote} ->
+    route_origin(
+      conn,
+      Map.get(params, "origin"),
+      fn -> create_local(conn, params) end,
+      fn remote ->
         relay_json(
           conn,
           OriginRouter.forward(remote, "/api/v1/claim", conn.body_params),
           &claim_failed/2
         )
-
-      :local ->
-        create_local(conn, params)
-    end
+      end
+    )
   end
 
   defp create_local(conn, params) do

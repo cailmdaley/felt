@@ -35,7 +35,7 @@ defmodule ShuttleWeb.FeltStoresController do
 
   use Phoenix.Controller, formats: [:json]
 
-  import ShuttleWeb.RelayHelpers, only: [relay_json: 2]
+  import ShuttleWeb.RelayHelpers, only: [relay_json: 2, route_host: 4]
   import ShuttleWeb.TemporalComposite, only: [render_error: 1]
 
   alias Shuttle.{
@@ -81,16 +81,16 @@ defmodule ShuttleWeb.FeltStoresController do
   end
 
   def create(conn, %{"felt_stores" => hosts} = params) when is_list(hosts) do
-    case OriginRouter.route_host(Map.get(params, "origin")) do
-      {:remote, remote} ->
-        relay_json(conn, OriginRouter.forward(remote, "/api/v1/felt-stores", params))
-
-      :local ->
+    route_host(
+      conn,
+      Map.get(params, "origin"),
+      fn ->
         save_local(conn, hosts, params["notes_only"], Map.get(params, "expected_digest", :any))
-
-      {:error, {:unknown_origin, origin}} ->
-        conn |> put_status(400) |> json(%{error: OriginRouter.unknown_origin_message(origin)})
-    end
+      end,
+      fn remote ->
+        relay_json(conn, OriginRouter.forward(remote, "/api/v1/felt-stores", params))
+      end
+    )
   end
 
   def create(conn, _params) do

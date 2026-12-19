@@ -26,28 +26,22 @@ defmodule ShuttleWeb.QuarantineController do
 
   use Phoenix.Controller, formats: [:json]
 
-  import ShuttleWeb.RelayHelpers, only: [relay_json: 3]
+  import ShuttleWeb.RelayHelpers, only: [relay_json: 3, route_host: 5, unknown_origin_ok_false: 2]
 
   alias Shuttle.{OriginRouter, Remote}
 
   def create(conn, params) do
     origin = Map.get(params, "origin")
 
-    case OriginRouter.route_host(origin) do
-      :local ->
-        release_local(conn, Map.get(params, "expected"))
-
-      {:remote, %Remote{} = remote} ->
-        forward(conn, remote, origin, params)
-
-      # Releasing is dispatch AUTHORITY. An origin this daemon cannot place
-      # must not degrade to "release mine instead" — that is the one degrade
-      # here that starts work running on a machine nobody asked about.
-      {:error, {:unknown_origin, name}} ->
-        conn
-        |> put_status(400)
-        |> json(%{ok: false, error: OriginRouter.unknown_origin_message(name)})
-    end
+    route_host(
+      conn,
+      origin,
+      fn -> release_local(conn, Map.get(params, "expected")) end,
+      fn %Remote{} = remote -> forward(conn, remote, origin, params) end,
+      # Releasing is dispatch AUTHORITY: unknown origins are refused with 400
+      # rather than degrading to local.
+      &unknown_origin_ok_false/2
+    )
   end
 
   defp release_local(conn, expected) do

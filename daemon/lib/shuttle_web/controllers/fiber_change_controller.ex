@@ -30,10 +30,9 @@ defmodule ShuttleWeb.FiberChangeController do
 
   use Phoenix.Controller, formats: [:json]
 
-  import ShuttleWeb.RelayHelpers, only: [relay_json: 2]
+  import ShuttleWeb.RelayHelpers, only: [relay_bytes: 2, relay_json: 2, route_origin: 4]
 
   alias Shuttle.{FeltStores, OriginRouter}
-  alias ShuttleWeb.RelayHelpers
 
   @cli_timeout_ms 120_000
 
@@ -47,19 +46,10 @@ defmodule ShuttleWeb.FiberChangeController do
   def index(conn, %{"id" => segments} = params) do
     id = Enum.join(segments, "/")
 
-    case OriginRouter.route(Map.get(params, "origin")) do
-      {:error, {:unknown_origin, origin}} ->
-        RelayHelpers.unknown_origin(conn, origin)
-
-      {:remote, remote} ->
-        RelayHelpers.relay_bytes(
-          conn,
-          OriginRouter.forward_get(remote, list_path(id), %{},
-            forward_timeout_ms: @cli_timeout_ms + 5_000
-          )
-        )
-
-      :local ->
+    route_origin(
+      conn,
+      Map.get(params, "origin"),
+      fn ->
         with {:ok, %{store: store, fiber_id: address}} <- FeltStores.resolve_request(id),
              {:ok, output} <-
                Shuttle.CLI.run_in_store(store, ["change", address, "--list", "--json"],
@@ -77,28 +67,37 @@ defmodule ShuttleWeb.FiberChangeController do
           other ->
             respond(other, conn)
         end
-    end
+      end,
+      fn remote ->
+        relay_bytes(
+          conn,
+          OriginRouter.forward_get(remote, list_path(id), %{},
+            forward_timeout_ms: @cli_timeout_ms + 5_000
+          )
+        )
+      end
+    )
   end
 
   defp bake(conn, id, params) do
-    case OriginRouter.route(Map.get(params, "origin")) do
-      {:error, {:unknown_origin, origin}} ->
-        RelayHelpers.unknown_origin(conn, origin)
-
-      {:remote, remote} ->
+    route_origin(
+      conn,
+      Map.get(params, "origin"),
+      fn ->
+        case pr_args(params["pr"]) do
+          {:ok, pr} -> bake_local(conn, id, pr)
+          {:error, reason} -> error(conn, 400, reason)
+        end
+      end,
+      fn remote ->
         relay_json(
           conn,
           OriginRouter.forward(remote, change_path(id), Map.take(params, ["pr"]),
             forward_timeout_ms: @cli_timeout_ms + 5_000
           )
         )
-
-      :local ->
-        case pr_args(params["pr"]) do
-          {:ok, pr} -> bake_local(conn, id, pr)
-          {:error, reason} -> error(conn, 400, reason)
-        end
-    end
+      end
+    )
   end
 
   # One bake per fiber and PR at a time: a page reopened while its bake runs shares the run.
