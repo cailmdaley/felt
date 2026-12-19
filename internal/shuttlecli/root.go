@@ -115,6 +115,10 @@ type app struct {
 	// httpProxy picks the proxy for a daemon request that is not the local
 	// socket: net/http's ProxyFromEnvironment.
 	httpProxy func(*http.Request) (*url.URL, error)
+	// quota probe overrides used by tests (empty/nil defaults to live endpoints).
+	quotaHTTPClient *http.Client
+	quotaClaudeURL  string
+	quotaCopilotURL string
 	// versionProbeTimeout bounds each `shuttle --version` the binary receipt
 	// runs against a candidate executable.
 	versionProbeTimeout time.Duration
@@ -228,6 +232,7 @@ func (a *app) rootCmd() *cobra.Command {
 		a.listenCmd(),
 		a.shuttleMeetingCmd(),
 		a.shuttleAgentsCmd(),
+		a.shuttleQuotaCmd(),
 		a.changeCmd(),
 		a.captureCmd(),
 		a.shuttleDispatchCmd(),
