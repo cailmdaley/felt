@@ -1,6 +1,6 @@
 import dogfood from './generated/dogfood.change.json'
 import plain from './generated/dogfood-plain.change.json'
-import type { ChangeBundle } from '../src/board/workspace/changeModel.js'
+import type { ChangeBundle } from '../src/board/workspace/change/changeModel.js'
 import imageData from './fixtures/figure.png?inline'
 import { PR_FOLLOWER_PRS, PR_FOLLOWER_UID, WORKSPACE_HOST, WORKSPACE_ID, WORKSPACE_REPORT, WORKSPACE_UID, blobFor, type WorkspaceExample } from './workspace-fixtures.js'
 

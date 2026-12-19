@@ -1,5 +1,5 @@
-import { hasLiveWorker, type KanbanCard } from '../KanbanTypes.js'
-import { normalizeAbsolutePath, type WorkspaceDocument } from './documents.js'
+import { hasLiveWorker, type KanbanCard } from '../../KanbanTypes.js'
+import { normalizeAbsolutePath, type WorkspaceDocument } from '../documents.js'
 
 type ReviewCard = Pick<KanbanCard, 'id' | 'originId' | 'fiberDir' | 'workerState'>
 /** A link's channel does not own its target file or its review conversation. */

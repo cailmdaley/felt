@@ -1,5 +1,5 @@
 import type { MermaidConfig } from 'mermaid'
-import { APPEARANCE_CHANGED } from '../appearance.js'
+import { APPEARANCE_CHANGED } from '../../appearance.js'
 
 type Mermaid = typeof import('mermaid').default
 

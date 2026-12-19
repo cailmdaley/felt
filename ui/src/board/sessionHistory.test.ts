@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { claudeAppRoute } from './conversationLinks.js'
 import { buildSessionHistory, selectWorker, fiberSessions, linkRequests, parseSessionLinks, sessionTargets, sessionWhen } from './sessionHistory.js'
-import type { SessionRecord } from './views/TemporalData.js'
+import type { SessionRecord } from './sessionRecords.js'
 import { settle } from './testFixtures.js'
 
 const UID = '01KVTXJ3VQYNZ6TYK342ZHV5CK'

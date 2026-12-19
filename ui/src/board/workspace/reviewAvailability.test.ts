@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { expect, it, vi } from 'vitest'
-import { mountChangeReader } from './ChangeReader.js'
-import type { ChangeBundle } from './changeModel.js'
+import { mountChangeReader } from './change/ChangeReader.js'
+import type { ChangeBundle } from './change/changeModel.js'
 vi.mock('@pierre/diffs', () => ({ registerCustomCSSVariableTheme() {}, disposeHighlighter() {}, parsePatchFiles: () => [], FileDiff: class {} }))
 
 it('keeps a review draft readable but disables sending when no worker exists', () => {

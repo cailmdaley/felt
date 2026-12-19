@@ -31,7 +31,6 @@ export {
   viewOrDesk,
   type BoardViewId,
   type BoardViewPlugin,
-  type TemporalView,
   type ViewContext,
 } from './ViewRegistry.js'
 export { createViewFallbackPage } from './ViewPage.js'

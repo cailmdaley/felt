@@ -65,9 +65,6 @@ export interface BoardViewPlugin {
   show?(target: { channel: string; item?: string }): void
 }
 
-/** A registered view. */
-export type TemporalView = BoardViewPlugin
-
 /**
  * What a view is handed: the board's own response, cards, workspace handles and gestures.
  */

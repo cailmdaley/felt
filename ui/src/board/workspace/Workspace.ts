@@ -38,7 +38,7 @@ import { type BoardOpen } from '../voice.js'
 import { parseRoute, viewOfHash, WorkspaceHistory, type WorkspaceOriginView, type WorkspaceRoute } from './route.js'
 import { DESK_VIEW } from '../views/ViewRegistry.js'
 import { ChannelThemes } from './ChannelThemes.js'
-import { changeReviewTarget } from './changeReviewTarget.js'
+import { changeReviewTarget } from './change/changeReviewTarget.js'
 import { daemonFetch } from '../daemonApi.js'
 import type { SwipeSignal } from './PhoneGestures.js'
 

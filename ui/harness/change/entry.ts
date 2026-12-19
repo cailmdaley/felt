@@ -1,5 +1,5 @@
-import { mountChangeReader } from '../../src/board/workspace/ChangeReader.js'
-import { changeIdentity, type ChangeBundle } from '../../src/board/workspace/changeModel.js'
+import { mountChangeReader } from '../../src/board/workspace/change/ChangeReader.js'
+import { changeIdentity, type ChangeBundle } from '../../src/board/workspace/change/changeModel.js'
 import { renderMarkdown } from '../../src/board/utils.js'
 import { isHighlighterLoaded, disposeHighlighter } from '@pierre/diffs'
 

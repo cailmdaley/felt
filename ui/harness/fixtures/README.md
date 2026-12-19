@@ -18,7 +18,7 @@ To inspect a freshly baked bundle instead of the small story fixture, run from `
 ```sh
 CHANGE_BUNDLE=/absolute/path/review.change.json npm run harness:board
 SHOTS_DIR=/tmp/real-change node scripts/capture-change.mjs \
-  internal/shuttle/change_patch.go ui/src/board/workspace/ChangeReader.ts
+  internal/shuttle/change_patch.go ui/src/board/workspace/change/ChangeReader.ts
 ```
 
 The capture script uses headless Chrome.

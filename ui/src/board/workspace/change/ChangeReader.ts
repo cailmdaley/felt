@@ -8,7 +8,7 @@ import {
   type ChangeWindow,
 } from './changeModel.js'
 import './change-reader.css'
-import type { RenderMarkdownOptions } from '../utils.js'
+import type { RenderMarkdownOptions } from '../../utils.js'
 import { el, prose, button, stored, save, revisionLabel } from './changeElements.js'
 import { createChangeReview } from './changeReview.js'
 import { createChangeNavigation } from './changeNavigation.js'

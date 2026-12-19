@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isOriginStale, parseSessions } from './TemporalData.js'
+import { isOriginStale, parseSessions } from './sessionRecords.js'
 
 describe('parseSessions', () => {
   const empty = { host: '', records: [], origins: {} }

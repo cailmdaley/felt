@@ -26,7 +26,7 @@ import { threadRow } from '../elements/threadRow.js'
 import { onDesk } from '../workspace/fiberPageState.js'
 import type { Dock } from '../workspace/Dock.js'
 import { createViewPage } from './ViewPage.js'
-import { isTypingTarget, keystrokeIsSpokenFor, registerView, type TemporalView, type ViewContext } from './ViewRegistry.js'
+import { isTypingTarget, keystrokeIsSpokenFor, registerView, type BoardViewPlugin, type ViewContext } from './ViewRegistry.js'
 import { channelMatches, needleOf } from '../search/match.js'
 import { takeSidewaysWheel } from '../workspace/DocumentBridge.js'
 import type { FindScope } from '../search/scope.js'
@@ -116,7 +116,7 @@ function lastSeen(key: string): number {
  * chair. Opening a channel looks at nothing; only a click on something in it
  * moves Rex and voice. On a phone the rail is the first screen.
  */
-export class ChannelsView implements TemporalView {
+export class ChannelsView implements BoardViewPlugin {
   readonly id = 'channels' as const
   readonly title = 'Channels'
   readonly hotkey = '2'

@@ -120,7 +120,7 @@ func madeCommit(response json.RawMessage, head string, committed, now time.Time)
 
 // commitLine is the wire shape, in wire order. Field set and names are what
 // Shuttle.CommitLedger serves verbatim to /api/v1/commits and the board's
-// CommitRecord (ui/src/board/views/TemporalData.ts) — `host` is the one field
+// CommitRecord (ui/src/board/sessionRecords.ts) — `host` is the one field
 // the line does not carry, stamped by the reader that knows which machine the
 // ledger came from.
 type commitLine struct {

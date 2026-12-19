@@ -1,4 +1,4 @@
-import { renderMarkdown, type RenderMarkdownOptions } from '../utils.js'
+import { renderMarkdown, type RenderMarkdownOptions } from '../../utils.js'
 import { drawMermaid } from './changeMermaid.js'
 
 export function el<K extends keyof HTMLElementTagNameMap>(

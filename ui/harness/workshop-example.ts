@@ -1,4 +1,4 @@
-import type { SessionRecord } from '../src/board/views/TemporalData.js'
+import type { SessionRecord } from '../src/board/sessionRecords.js'
 
 /** Fictional workshop data for documentation screenshots, rendered by the real board. */
 export function workshopExample(now: number) {

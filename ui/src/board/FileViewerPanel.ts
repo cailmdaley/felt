@@ -23,7 +23,7 @@ import type { ReferenceTarget } from './workspace/ChannelReferences.js'
 import { documentKind, linkedFile } from './workspace/documents.js'
 import { fileKind } from './attachments.js'
 import { getDaemonJson, postDaemonJson } from './daemonApi.js'
-import { drawChangeList, type ChangePRListing } from './workspace/changeList.js'
+import { drawChangeList, type ChangePRListing } from './workspace/change/changeList.js'
 import { byteStatus, forgetText, head, peek, recallText, RESOURCE_PRIORITY, text as documentText, type Head, type ResourcePriority } from './documentResources.js'
 import { loadDuration } from './workspace/audioWaveform.js'
 import { carryReading, connectDocumentFrame, frameBridge, DOCUMENT_SANDBOX, withWorkspaceKeyBridge, type DocumentKey, type FrameBridge } from './workspace/DocumentBridge.js'
@@ -141,7 +141,7 @@ export function buildFileViewer(
     }
     const stop = watchLiveFile(src, source => {
       const revision = ++generation
-      void Promise.all([import('./workspace/ChangeReader.js'), import('./workspace/changeValidation.js'), import('./workspace/changeModel.js')]).then(([{ mountChangeReader, releaseChangeHighlighter }, { parseChangeBundle }, { changeIdentity }]) => {
+      void Promise.all([import('./workspace/change/ChangeReader.js'), import('./workspace/change/changeValidation.js'), import('./workspace/change/changeModel.js')]).then(([{ mountChangeReader, releaseChangeHighlighter }, { parseChangeBundle }, { changeIdentity }]) => {
         if (disposed || revision !== generation) return
         releaseHighlighter = releaseChangeHighlighter
         const bundle = parseChangeBundle(source)

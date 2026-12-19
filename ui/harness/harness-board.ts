@@ -54,7 +54,7 @@ import { showToast } from '../src/board/utils.js'
 import type {
   SessionRecord,
   TemporalOrigins,
-} from '../src/board/views/TemporalData.js'
+} from '../src/board/sessionRecords.js'
 
 // ── Mock composite feed ──────────────────────────────────────────────────────
 // Shaped exactly like the daemon's `GET /api/v1/fibers/composite` body, so
