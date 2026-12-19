@@ -284,9 +284,10 @@
     <pre><code>python scripts/cov_compare.py --seeds 200 --out results/cov_compare.json</code></pre>
 
     <figure>
-      <!-- ALWAYS a data URI. Read the PNG, base64 it, paste it in place
-           of the blank placeholder below. A sibling-file src renders
-           broken wherever the report is actually read. -->
+      <!-- embed figures as base64 data URIs rather than sibling-file paths
+           so the report stays portable in standalone and sandboxed viewers
+           where relative paths do not resolve. replace the placeholder below
+           with the base64-encoded PNG. -->
       <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
            alt="Ensemble vs Gaussian diagonal, five tomographic bins">
       <figcaption>The ratio sits below unity only in bins 1–2; the tail bins land on the

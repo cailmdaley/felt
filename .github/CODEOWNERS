@@ -1,0 +1,8 @@
+# CI, guardrails, release tooling, and architectural boundary tests
+/.github/workflows/ @cailmdaley
+/.claude/ @cailmdaley
+/REVIEW.md @cailmdaley
+/scripts/ @cailmdaley
+/internal/feltcli/hygiene_test.go @cailmdaley
+/internal/sysenv/guard_test.go @cailmdaley
+/ui/test/pagesImports.test.ts @cailmdaley

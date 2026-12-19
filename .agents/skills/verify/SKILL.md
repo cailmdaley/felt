@@ -14,6 +14,7 @@ a laptop; a fresh worktree first pays `npm ci` (~15 s) and a cold Mix compile.
 ## The board
 
 ```bash
+# Fresh clone/worktree: cd ui && npm ci
 cd ui && npm run harness:board  # ~18 s; the mocked-daemon bundle in harness-board-dist/
 agent-browser --session verify-<fiber> open "file://$PWD/harness-board-dist/index.html?example=channels"
 agent-browser --session verify-<fiber> press 2                   # 1 Desk, 2 Channels
@@ -41,7 +42,7 @@ that browser answers.
 tmp=$(mktemp -d) && go build -o "$tmp/bin/" ./cmd/felt ./cmd/shuttle  # ~1 s warm; never make cli-install, which replaces the host's
 mkdir "$tmp/store" && cd "$tmp/store" && git init -q && "$tmp/bin/felt" init
 "$tmp/bin/felt" add demo "A fiber" -o "the case your change is about"
-"$tmp/bin/shuttle" arm demo --draft --project-dir "$tmp" && "$tmp/bin/shuttle" set demo channel=cmbx --local
+"$tmp/bin/shuttle" arm demo --draft --project-dir "$tmp" && "$tmp/bin/shuttle" set demo channel=ops --local
 cat .felt/demo/demo.md
 ```
 
@@ -54,6 +55,7 @@ pass `--local` where a verb has it. Verbs that ask a daemon (`snapshot`,
 ## The daemon
 
 ```bash
+# Fresh clone/worktree: cd daemon && mix deps.get
 make daemon                       # ~9 s warm, ~32 s in a fresh worktree; builds bin/rel-built and ./felt ./shuttle
 scripts/scratch-daemon.sh         # 5-20 s (it copies the release); prints url (127.0.0.1:4190), root, env file and stop command
 root=<the printed root>
