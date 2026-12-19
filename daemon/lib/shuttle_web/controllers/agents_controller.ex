@@ -32,7 +32,7 @@ defmodule ShuttleWeb.AgentsController do
 
   use Phoenix.Controller, formats: [:json]
 
-  import ShuttleWeb.RelayHelpers, only: [relay_bytes: 2, relay_json: 2]
+  import ShuttleWeb.RelayHelpers, only: [relay_bytes: 2, relay_json: 2, route_host: 4, route_host: 5]
 
   alias Shuttle.{OriginRouter, Poller}
 
@@ -41,27 +41,21 @@ defmodule ShuttleWeb.AgentsController do
   @cli_timeout_ms 15_000
 
   def show(conn, params) do
-    case OriginRouter.route_host(Map.get(params, "origin")) do
-      {:remote, remote} ->
+    route_host(
+      conn,
+      Map.get(params, "origin"),
+      fn -> json(conn, list_agents()) end,
+      fn remote ->
         relay_bytes(conn, OriginRouter.forward_get(remote, "/api/v1/agents", params))
-
-      :local ->
-        json(conn, list_agents())
-
-      # A registry is a per-host fact, so an origin this daemon cannot place has
-      # no answer here. Degrading would serve THIS host's agents under another
-      # machine's name, which is worse than an error on a picker.
-      {:error, {:unknown_origin, origin}} ->
-        conn |> put_status(400) |> json(%{error: OriginRouter.unknown_origin_message(origin)})
-    end
+      end
+    )
   end
 
   def effort(conn, %{"id" => id} = params) when is_binary(id) and id != "" do
-    case OriginRouter.route_host(Map.get(params, "origin")) do
-      {:remote, remote} ->
-        relay_json(conn, OriginRouter.forward(remote, "/api/v1/agents/effort", params))
-
-      :local ->
+    route_host(
+      conn,
+      Map.get(params, "origin"),
+      fn ->
         case Map.fetch(params, "effort") do
           {:ok, nil} ->
             run_cli(conn, ["agents", "effort", id, "--reset"])
@@ -72,10 +66,12 @@ defmodule ShuttleWeb.AgentsController do
           _ ->
             bad_request(conn, "effort is required — a level, or null to reset")
         end
-
-      {:error, {:unknown_origin, origin}} ->
-        bad_request(conn, OriginRouter.unknown_origin_message(origin))
-    end
+      end,
+      fn remote ->
+        relay_json(conn, OriginRouter.forward(remote, "/api/v1/agents/effort", params))
+      end,
+      fn conn, origin -> bad_request(conn, OriginRouter.unknown_origin_message(origin)) end
+    )
   end
 
   def effort(conn, _params), do: bad_request(conn, "id is required")

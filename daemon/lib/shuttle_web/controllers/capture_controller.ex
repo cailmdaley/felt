@@ -1,27 +1,21 @@
 defmodule ShuttleWeb.CaptureController do
   @moduledoc "Spawn an agent from a free-text prompt; the agent files and claims its constitution."
   use Phoenix.Controller, formats: [:json]
-  import ShuttleWeb.RelayHelpers, only: [relay_json: 3, present?: 1]
+  import ShuttleWeb.RelayHelpers, only: [relay_json: 3, present?: 1, route_host: 4]
   alias Shuttle.OriginRouter
   require Shuttle.Dispatcher
 
   def create(conn, params) do
     params = Map.delete(params, "surface")
 
-    case OriginRouter.route_host(params["origin"]) do
-      {:remote, remote} ->
-        relay_json(
-          conn,
-          OriginRouter.forward(remote, "/api/v1/capture", params),
-          &capture_failed/2
-        )
-
-      :local ->
-        create_local(conn, params)
-
-      {:error, {:unknown_origin, origin}} ->
-        conn |> put_status(400) |> json(%{error: OriginRouter.unknown_origin_message(origin)})
-    end
+    route_host(
+      conn,
+      params["origin"],
+      fn -> create_local(conn, params) end,
+      fn remote ->
+        relay_json(conn, OriginRouter.forward(remote, "/api/v1/capture", params), &capture_failed/2)
+      end
+    )
   end
 
   defp create_local(conn, params) do

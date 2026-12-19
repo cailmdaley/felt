@@ -60,14 +60,6 @@ defmodule Shuttle.Poller do
   # start_link opt override it (config/test.exs sets false so dispatch tests
   # exercise the tick directly; quarantine tests opt back in per-poller).
   @default_boot_quarantine true
-  # The persistent_term namespace `own_host_id/1` freezes each Poller
-  # instance's identity under (keyed further by that instance's self_ref —
-  # see init/1). A plain atom tag, not `__MODULE__`, so it reads unambiguously
-  # in `:persistent_term.info/0` dumps.
-  @own_host_pt_namespace :shuttle_own_host_id
-  # The daemon-wide identity `freeze_daemon_host_id!/1` resolves once at
-  # application start; per-Poller slots fall back to it.
-  @daemon_host_key {@own_host_pt_namespace, :daemon}
   # How long a caller waits on a Poller call that may spawn or stop a worker
   # (dispatch, claim, kill, capture, lifecycle transitions): well past
   # GenServer's 5 s default, since a spawn on a loaded host can take seconds.
@@ -1055,10 +1047,10 @@ defmodule Shuttle.Poller do
 
     host =
       to_string(
-        Keyword.get(opts, :own_host_id, :persistent_term.get(@daemon_host_key, "unresolved"))
+        Keyword.get(opts, :own_host_id, Shuttle.Poller.HostIdentity.cached_daemon_host())
       )
 
-    :persistent_term.put({@own_host_pt_namespace, self_ref}, host)
+    Shuttle.Poller.HostIdentity.put_server_host(self_ref, host)
 
     hold = %{
       stage: "initializing",
@@ -1200,17 +1192,14 @@ defmodule Shuttle.Poller do
     runner = Keyword.get(opts, :runner, Shuttle.Runner.Default)
 
     own_host_id =
-      Keyword.get_lazy(opts, :own_host_id, fn -> resolve_own_host_id(runner: runner) end)
+      Keyword.get_lazy(opts, :own_host_id, fn ->
+        Shuttle.Poller.HostIdentity.resolve_own_host_id(runner: runner)
+      end)
 
     own_host_id = to_string(own_host_id)
     remembered = Shuttle.Poller.LocalFeed.load(own_host_id)
 
-    # Freeze this instance's own_host_id into a persistent_term keyed by
-    # its self_ref, so `own_host_id/1`'s public accessor never re-resolves
-    # the identity per call — see that function's doc. Keyed
-    # per-instance (not one global slot) so distinct named Pollers in the same
-    # BEAM (multi-host tests) never stomp on each other's frozen identity.
-    :persistent_term.put({@own_host_pt_namespace, self_ref}, own_host_id)
+    Shuttle.Poller.HostIdentity.put_server_host(self_ref, own_host_id)
 
     %State{
       self_ref: self_ref,
@@ -1286,105 +1275,17 @@ defmodule Shuttle.Poller do
     }
   end
 
-  defp boot_ring(state, {:ok, hb}),
-    do: DaemonHeartbeat.push_boot(hb["boots"] || [], state.daemon_booted_at)
+  defp boot_ring(state, previous), do: Shuttle.Poller.Boot.boot_ring(state, previous)
+  defp record_boot(state), do: Shuttle.Poller.Boot.record_boot(state)
 
-  defp boot_ring(state, {:error, _}), do: [state.daemon_booted_at]
-
-  # This boot's own record, written before anything is judged: the crash-loop
-  # brake counts boots from the ring on disk, so a boot that cannot record
-  # itself cannot be counted, and holds.
-  defp record_boot(state) do
-    DaemonHeartbeat.write(state.daemon_heartbeat_file,
-      booted_at: state.daemon_booted_at,
-      listen: Shuttle.listen(),
-      host: state.own_host_id,
-      node: DaemonHeartbeat.node_name(),
-      held: state.boot_quarantine,
-      boots: state.daemon_boots
-    )
-  end
-
-  # The boot verdict: was the incarnation before this one healthy and released?
-  # Judged once, at boot, from what this daemon observes of itself (see
-  # `Shuttle.DaemonHeartbeat`).
-  defp judge_previous_incarnation(%State{boot_quarantine: false}, _previous, _recorded),
-    do: nil
-
-  defp judge_previous_incarnation(_state, _previous, {:error, reason}),
-    do: {:hold, "could not record this boot in the daemon heartbeat (#{inspect(reason)})"}
-
-  defp judge_previous_incarnation(%State{} = state, previous, :ok) do
-    DaemonHeartbeat.verdict(previous, %{
-      now_ms: state.daemon_booted_at,
-      listen: Shuttle.listen(),
-      host: state.own_host_id,
-      node: DaemonHeartbeat.node_name()
-    })
-  end
+  defp judge_previous_incarnation(state, previous, recorded),
+    do: Shuttle.Poller.Boot.judge_previous_incarnation(state, previous, recorded)
 
   @doc false
-  # Applies the boot verdict once adoption has established the live workers:
-  # at boot, or at the healthy poll that completes a deferred adoption
-  # (`Shuttle.Poller.SessionReconciliation`). A contract skew or a
-  # reconciliation hold keeps parking fresh work on its own whatever the
-  # verdict, and clears by its own route.
-  def apply_boot_verdict(%State{boot_verdict: nil} = state), do: state
-  def apply_boot_verdict(%State{adopted?: false} = state), do: state
+  defdelegate apply_boot_verdict(state), to: Shuttle.Poller.Boot
 
-  def apply_boot_verdict(%State{boot_quarantine: false} = state),
-    do: %{state | boot_verdict: nil}
-
-  def apply_boot_verdict(%State{boot_verdict: {:release, reason}} = state) do
-    Logger.info("boot quarantine auto-released (#{reason}); fresh dispatch resumes")
-    %{state | boot_quarantine: false, parked_launches: %{}, boot_verdict: nil}
-  end
-
-  def apply_boot_verdict(%State{boot_verdict: {:hold, reason}} = state) do
-    Logger.info("boot quarantine held (#{reason}); awaiting `shuttle daemon release`")
-    %{state | boot_verdict: nil}
-  end
-
-  # Record this incarnation's liveness. Best-effort by contract — the write runs
-  # in a linked writer and never raises, so a misbehaving filesystem costs the
-  # next boot its evidence (holding the quarantine, the safe direction) and
-  # never stalls the Poller. A tick whose previous writer is still alive skips,
-  # so writers never pile up behind a stalled filesystem.
-  defp write_daemon_heartbeat(%State{daemon_heartbeat_writer: pid} = state)
-       when is_pid(pid) do
-    if Process.alive?(pid),
-      do: schedule_daemon_heartbeat(state),
-      else: write_daemon_heartbeat(%{state | daemon_heartbeat_writer: nil})
-  end
-
-  defp write_daemon_heartbeat(%State{} = state) do
-    state |> record_daemon_heartbeat() |> schedule_daemon_heartbeat()
-  end
-
-  # One write, no rescheduling — for the tick above and for the moment a hold
-  # comes off, so a restart seconds after a human release is not judged by a
-  # record that still says "held".
-  defp record_daemon_heartbeat(%State{} = state) do
-    pid =
-      DaemonHeartbeat.write_async(state.daemon_heartbeat_file,
-        booted_at: state.daemon_booted_at,
-        listen: Shuttle.listen(),
-        host: state.own_host_id,
-        node: DaemonHeartbeat.node_name(),
-        held: state.boot_quarantine,
-        boots: state.daemon_boots
-      )
-
-    %{state | daemon_heartbeat_writer: pid}
-  end
-
-  defp schedule_daemon_heartbeat(%State{daemon_heartbeat_interval_ms: interval} = state)
-       when is_integer(interval) and interval > 0 do
-    Process.send_after(self(), :write_daemon_heartbeat, interval)
-    state
-  end
-
-  defp schedule_daemon_heartbeat(state), do: state
+  defp write_daemon_heartbeat(state), do: Shuttle.Poller.Boot.write_daemon_heartbeat(state)
+  defp record_daemon_heartbeat(state), do: Shuttle.Poller.Boot.record_daemon_heartbeat(state)
 
   @impl true
   # Zombie-watcher prevention: `Shuttle.WatcherSupervisor` is a GLOBAL,
@@ -4702,75 +4603,10 @@ defmodule Shuttle.Poller do
   "this daemon's identity". `own_host_id/1` targets a specific `server` for
   a test poller started under a different name.
   """
-  @spec own_host_id() :: String.t()
-  def own_host_id, do: own_host_id(Shuttle.Env.server(__MODULE__))
-
-  @spec own_host_id(GenServer.server()) :: String.t()
-  def own_host_id(server) do
-    case :persistent_term.get({@own_host_pt_namespace, server}, nil) do
-      nil -> daemon_host_id()
-      frozen -> frozen
-    end
-  end
-
-  @doc """
-  Resolves this daemon's identity and freezes it for the daemon's life.
-
-  `Shuttle.Application.start/2` calls this once, before any child starts, so
-  no request, poll read or per-row feed filter ever shells Shuttle for it; the
-  production Poller receives the frozen value as its `:own_host_id`. Raises
-  when Shuttle cannot answer: a daemon with no identity would match no
-  `shuttle.host` and dispatch nothing, silently, so it does not boot.
-  `cli_opts` go to `Shuttle.CLI.run/2`.
-  """
-  @spec freeze_daemon_host_id!(keyword()) :: String.t()
-  def freeze_daemon_host_id!(cli_opts \\ []) do
-    id = resolve_own_host_id(cli_opts)
-    :persistent_term.put(@daemon_host_key, id)
-    id
-  end
-
-  @doc """
-  The daemon identity frozen at application start. Code running with no
-  application (a bare script, a unit test that stopped it) resolves and
-  freezes it on first use, so even there Shuttle is asked at most once.
-  """
-  @spec daemon_host_id() :: String.t()
-  def daemon_host_id do
-    case :persistent_term.get(@daemon_host_key, nil) do
-      nil -> freeze_daemon_host_id!()
-      frozen -> frozen
-    end
-  end
-
-  # `SHUTTLE_HOST` (trimmed) when set — the explicit override and the test
-  # seam — else the answer from `shuttle host --json`. Shuttle resolves the host
-  # identity and OS-hostname fallback, so the CLI's `host:` stamp and this
-  # daemon's dispatch predicate cannot disagree about which machine this is.
-  # Runs once per daemon (`freeze_daemon_host_id!/1`) and once per Poller
-  # started without an `:own_host_id` opt (test pollers; boot passes its
-  # `:runner`).
-  #
-  # Raises when Shuttle cannot answer: a daemon with no identity would match no
-  # `shuttle.host` and dispatch nothing, silently.
-  @spec resolve_own_host_id(keyword()) :: String.t()
-  defp resolve_own_host_id(cli_opts) do
-    case String.trim(Shuttle.Env.get("SHUTTLE_HOST", "")) do
-      "" -> shuttle_host_id(cli_opts)
-      env -> env
-    end
-  end
-
-  defp shuttle_host_id(cli_opts) do
-    with {:ok, output} <- Shuttle.CLI.run(["host", "--json"], cli_opts),
-         {:ok, %{"id" => id}} when is_binary(id) and id != "" <- Jason.decode(output) do
-      id
-    else
-      other ->
-        raise "Shuttle.Poller could not resolve own_host_id from `shuttle host --json`: " <>
-                "#{inspect(other)}. Set SHUTTLE_HOST=<name> or run `shuttle host seed`."
-    end
-  end
+  defdelegate own_host_id(), to: Shuttle.Poller.HostIdentity
+  defdelegate own_host_id(server), to: Shuttle.Poller.HostIdentity
+  defdelegate freeze_daemon_host_id!(cli_opts \\ []), to: Shuttle.Poller.HostIdentity
+  defdelegate daemon_host_id(), to: Shuttle.Poller.HostIdentity
 
   # Resolves which configured felt store owns `fiber_id` — the store root used
   # to shell subsequent felt commands.

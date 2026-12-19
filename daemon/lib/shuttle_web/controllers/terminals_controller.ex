@@ -9,13 +9,15 @@ defmodule ShuttleWeb.TerminalsController do
   """
 
   use Phoenix.Controller, formats: [:json]
-  import ShuttleWeb.RelayHelpers, only: [relay_bytes: 2, unknown_origin: 2]
+  import ShuttleWeb.RelayHelpers, only: [relay_bytes: 2, route_origin: 4]
 
   alias Shuttle.{OriginRouter, Poller, Terminal}
 
   def index(conn, params) do
-    case OriginRouter.route(params["origin"]) do
-      :local ->
+    route_origin(
+      conn,
+      params["origin"],
+      fn ->
         case Terminal.list_launched(runner()) do
           {:ok, names} ->
             json(conn, %{host: Poller.own_host_id(), terminals: Enum.sort(names)})
@@ -23,13 +25,11 @@ defmodule ShuttleWeb.TerminalsController do
           {:error, :unknown} ->
             conn |> put_status(503) |> json(%{error: "worker terminals could not be listed"})
         end
-
-      {:remote, remote} ->
+      end,
+      fn remote ->
         relay_bytes(conn, OriginRouter.forward_get(remote, "/api/v1/terminals", params))
-
-      {:error, {:unknown_origin, origin}} ->
-        unknown_origin(conn, origin)
-    end
+      end
+    )
   end
 
   defp runner, do: Shuttle.Env.app(:terminal_runner, Shuttle.Runner.Default)

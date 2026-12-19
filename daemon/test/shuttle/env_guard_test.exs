@@ -22,7 +22,7 @@ defmodule Shuttle.EnvGuardTest do
     "lib/mix/tasks/shuttle.gen_version.ex" => {:all, "a build-time Mix task, not the daemon"},
     "lib/shuttle/folder_picker.ex" =>
       {[{System, :user_home}], "a nil-tolerant default start dir for a dialog"},
-    "lib/shuttle/remote_registry.ex" =>
+    "lib/shuttle/remote_registry/client.ex" =>
       {[{Application, :compile_env}], "compile-time switch for the test-only CA bundle"}
   }
 

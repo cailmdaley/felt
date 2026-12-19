@@ -24,6 +24,30 @@ defmodule ShuttleWeb.RelayHelpers do
   end
 
   @doc """
+  Route an endpoint through `Shuttle.OriginRouter.route/1`: invokes `on_local.()`
+  for local ownership, `on_remote.(remote)` for a configured remote, or renders
+  400 via `unknown_origin/2` (or a custom `on_unknown.(origin)` callback).
+  """
+  def route_origin(conn, origin, on_local, on_remote, on_unknown \\ &unknown_origin/2) do
+    case Shuttle.OriginRouter.route(origin) do
+      :local -> on_local.()
+      {:remote, remote} -> on_remote.(remote)
+      {:error, {:unknown_origin, name}} -> on_unknown.(conn, name)
+    end
+  end
+
+  @doc """
+  Route a host-scoped endpoint through `Shuttle.OriginRouter.route_host/1`.
+  """
+  def route_host(conn, origin, on_local, on_remote, on_unknown \\ &unknown_origin/2) do
+    case Shuttle.OriginRouter.route_host(origin) do
+      :local -> on_local.()
+      {:remote, remote} -> on_remote.(remote)
+      {:error, {:unknown_origin, name}} -> on_unknown.(conn, name)
+    end
+  end
+
+  @doc """
   Relay a JSON-bodied forward verbatim, or render a 502 tunnel failure.
 
   The forwarded body is already JSON the owning daemon produced, so it is sent
