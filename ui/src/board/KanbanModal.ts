@@ -40,6 +40,7 @@ import { isoDayLocal } from '../sdk/civilDay.js'
 import type { KanbanCard, KanbanResponse } from './KanbanTypes.js'
 import { hasWorkerToStop } from './KanbanTypes.js'
 import { KanbanSurfaceRenderer } from './KanbanSurfaces.js'
+import { captureColumnScroll, restoreColumnScroll } from './KanbanModalShared.js'
 import { boardCards, threadIndexFor } from './threads.js'
 import { deskCardKey, deskOrder, type DeskOrder } from './deskOrdering.js'
 import { ThreadIndex } from './threads.js'
@@ -1245,12 +1246,7 @@ export class KanbanModal {
 
   private captureScrollSnapshot(): KanbanScrollSnapshot | null {
     if (!this.body) return null
-    const columns: Record<string, number> = {}
-    for (const col of this.body.querySelectorAll<HTMLElement>('.kbn-col[data-column]')) {
-      const list = col.querySelector<HTMLElement>('.kbn-col-list')
-      if (list) columns[col.dataset.column!] = list.scrollTop
-    }
-    return { bodyLeft: this.body.scrollLeft, bodyTop: this.body.scrollTop, columns }
+    return { bodyLeft: this.body.scrollLeft, bodyTop: this.body.scrollTop, columns: captureColumnScroll(this.body) }
   }
 
   private restoreScrollSnapshot(snapshot: KanbanScrollSnapshot | null): void {
@@ -1259,10 +1255,7 @@ export class KanbanModal {
       if (!this.body) return
       this.body.scrollLeft = snapshot.bodyLeft
       this.body.scrollTop = snapshot.bodyTop
-      for (const [column, scrollTop] of Object.entries(snapshot.columns)) {
-        const list = this.body.querySelector<HTMLElement>(`.kbn-col[data-column="${column}"] .kbn-col-list`)
-        if (list) list.scrollTop = scrollTop
-      }
+      restoreColumnScroll(this.body, snapshot.columns)
       this.updateBodyScrollAffordance()
     }
     restore()

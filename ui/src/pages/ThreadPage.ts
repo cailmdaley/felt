@@ -30,7 +30,7 @@ import { headerIcon } from '../board/workspace/headerIcon.js'
 import { leadVerb, lifecycleVerbsFor, verbSpec } from '../board/workspace/lifecycleVerbs.js'
 import { Leads } from '../board/workspace/leads.js'
 import { ListenControl } from '../board/workspace/ListenControl.js'
-import { fetchTranscriptUsage, paintUsage, warmUntil, type TranscriptUsage } from '../board/workspace/transcriptUsage.js'
+import { SessionUsageTracker, USAGE_REFRESH_MS, paintUsage, warmUntil } from '../board/workspace/transcriptUsage.js'
 import { VoiceStrip, voiceLine } from '../board/workspace/voiceStrip.js'
 import { WorkerActions, type StartWorker } from '../board/workspace/workerActions.js'
 import '../board/workspace/dock.css'
@@ -60,8 +60,6 @@ export type ThreadMode = 'posts' | 'files' | 'changes'
 /** How long the page must be untouched before a new `show` file auto-advances. */
 export const AUTO_ADVANCE_IDLE_MS = 60_000
 
-/** Minimum cadence between transcript usage refreshes, matching the page feed. */
-const USAGE_REFRESH_MS = 15_000
 
 const INTERACTION_EVENTS = ['pointerdown', 'keydown', 'wheel', 'scroll'] as const
 
@@ -166,10 +164,7 @@ export class ThreadPage {
   private localRenderedKey: string | null = null
   private localTapestryViewer: HTMLElement | null = null
   private localTapestryPath: string | null = null
-  private usage: TranscriptUsage | null = null
-  private usageSession: string | undefined
-  private usageReadAt = -Infinity
-  private usageTimer: number | undefined
+  private readonly usageTracker: SessionUsageTracker
   private disposed = false
   private saidTimer: number | undefined
   private lastInteraction = -Infinity
@@ -182,6 +177,10 @@ export class ThreadPage {
     this.opts = opts
     this.fiber = opts.route.fiber!
     this.leads = new Leads(opts.base, () => this.disposed)
+    this.usageTracker = new SessionUsageTracker(opts.base, () => {
+      const current = this.card()
+      if (!this.disposed && !this.asleep && current && isAgentCard(current)) this.paintDock(current)
+    })
     this.startWorker = createWorkerStarter(opts.base, {
       confirmCut: card => this.acts.confirmCut(card),
       onStarted: () => {
@@ -543,8 +542,7 @@ export class ThreadPage {
     this.asleep = true
     this.el.hidden = true
     this.closeFull()
-    clearInterval(this.usageTimer)
-    this.usageTimer = undefined
+    this.usageTracker.stopWarmTimer()
     if (!this.postsPane.hidden) this.stream.suspend()
     if (!this.family.el.hidden) this.familyViewer.suspend()
     suspendFileViewer(this.changesViewer)
@@ -564,7 +562,7 @@ export class ThreadPage {
     this.disposed = true
     this.closeFull()
     clearTimeout(this.saidTimer)
-    clearInterval(this.usageTimer)
+    this.usageTracker.reset()
     for (const event of INTERACTION_EVENTS) document.removeEventListener(event, this.onInteract, { capture: true })
     window.removeEventListener(CONVERSATION_OPENING_CHANGED, this.onOpeningChanged)
     this.unsubscribe()
@@ -822,48 +820,23 @@ export class ThreadPage {
   }
 
   private followUsage(card: KanbanCard): void {
-    const session = card.sessionUuid
-    if (session !== this.usageSession) {
-      this.usageSession = session
-      this.usage = null
-      this.usageReadAt = -Infinity
-    }
-    if (!session) return
-    if (Date.now() - this.usageReadAt < USAGE_REFRESH_MS) return
-    this.usageReadAt = Date.now()
-    void this.readUsage(card, session)
-  }
-
-  private async readUsage(card: KanbanCard, session: string): Promise<void> {
-    const usage = await fetchTranscriptUsage(this.opts.base, session, card.shuttleHost)
-    if (this.disposed || this.usageSession !== session) return
-    this.usage = usage ?? this.usage
-    const current = this.card()
-    if (!this.asleep && current && isAgentCard(current)) this.paintDock(current)
+    this.usageTracker.follow(card.sessionUuid, card.shuttleHost, { throttleMs: USAGE_REFRESH_MS })
   }
 
   private paintDock(card: KanbanCard): void {
     this.dock.dataset.column = card.column
-    paintUsage(this.contextFact, this.cacheFact, this.usage, card.workerAgent ?? card.shuttleAgent)
+    const usage = this.usageTracker.usage
+    paintUsage(this.contextFact, this.cacheFact, usage, card.workerAgent ?? card.shuttleAgent)
     this.meter.hidden = this.contextFact.hidden && this.cacheFact.hidden
-    const warm = warmUntil(this.usage)
+    const warm = warmUntil(usage)
     const note = warm !== undefined ? `cache warm until ${clockTime(warm)}` : ''
-    if (warm !== undefined && this.usageTimer === undefined) {
-      this.usageTimer = window.setInterval(() => {
-        const current = this.card()
-        if (this.disposed || !current || !isAgentCard(current)) {
-          clearInterval(this.usageTimer)
-          this.usageTimer = undefined
-          return
-        }
-        paintUsage(this.contextFact, this.cacheFact, this.usage, current.workerAgent ?? current.shuttleAgent)
-        this.meter.hidden = this.contextFact.hidden && this.cacheFact.hidden
-        if (warmUntil(this.usage) === undefined) {
-          clearInterval(this.usageTimer)
-          this.usageTimer = undefined
-        }
-      }, USAGE_REFRESH_MS)
-    }
+    this.usageTracker.syncWarmTimer(() => {
+      const current = this.card()
+      if (this.disposed || !current || !isAgentCard(current)) return false
+      paintUsage(this.contextFact, this.cacheFact, this.usageTracker.usage, current.workerAgent ?? current.shuttleAgent)
+      this.meter.hidden = this.contextFact.hidden && this.cacheFact.hidden
+      return true
+    })
     this.ensureDockControls(card)
     this.paintVoice(card)
     this.settings?.update(card)

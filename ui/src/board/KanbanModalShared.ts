@@ -131,3 +131,22 @@ export function dispatchIneligibleReason(body: DispatchIneligibleBody): string {
       return `Not eligible: ${code}`
   }
 }
+
+/** Snapshot each Desk column list's vertical scroll offset under `root`. */
+export function captureColumnScroll(root: HTMLElement): Record<string, number> {
+  const columns: Record<string, number> = {}
+  for (const col of root.querySelectorAll<HTMLElement>('.kbn-col[data-column]')) {
+    const list = col.querySelector<HTMLElement>('.kbn-col-list')
+    if (list) columns[col.dataset.column!] = list.scrollTop
+  }
+  return columns
+}
+
+/** Restore each Desk column list's vertical scroll offset under `root`. */
+export function restoreColumnScroll(root: HTMLElement, columns: Record<string, number>): void {
+  for (const col of root.querySelectorAll<HTMLElement>('.kbn-col[data-column]')) {
+    const list = col.querySelector<HTMLElement>('.kbn-col-list')
+    const top = columns[col.dataset.column!]
+    if (list && top !== undefined) list.scrollTop = top
+  }
+}

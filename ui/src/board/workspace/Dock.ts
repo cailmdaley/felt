@@ -33,7 +33,7 @@ import { WorkerActions, type SessionMode } from './workerActions.js'
 import { SettingsMenu } from './SettingsMenu.js'
 import { HostMoveControl } from './HostMoveControl.js'
 import { VoiceStrip, voiceLine, type FiberSlug } from './voiceStrip.js'
-import { fetchTranscriptUsage, paintUsage, warmUntil, type TranscriptUsage } from './transcriptUsage.js'
+import { SessionUsageTracker, USAGE_REFRESH_MS, paintUsage, warmUntil } from './transcriptUsage.js'
 import { slug } from '../threadOutline.js'
 import { timeEl } from '../elements/time.js'
 import '@ui-sdk/web/autocomplete'
@@ -303,9 +303,6 @@ export interface DockOptions {
 /** What a surface beside the reader asks of its own console. */
 export type ConsoleOptions = Pick<DockOptions, 'keepPlace' | 'onSent'>
 
-/** A warm cache dot drains on this cadence, and the figures follow the session's turns. */
-const USAGE_REFRESH_MS = 15_000
-
 /**
  * The console: the one chat bar of the board, docked at the bottom of the
  * reader under a constitution's pages and of each Channels pane. Two lines
@@ -350,8 +347,7 @@ export class Dock {
   private worker: WorkerActions | null = null
   private settingsSync: ((view: KanbanCard) => void) | null = null
   private historySync: (() => void) | null = null
-  private usage: TranscriptUsage | null = null
-  private usageSession: string | undefined
+  private readonly usageTracker: SessionUsageTracker
   private readonly saves = new SaveStatusQueue()
   private settingStep: { key: string; run: () => void; timer: number } | null = null
   private epoch = 0
@@ -378,6 +374,7 @@ export class Dock {
     opts: DockOptions = {},
   ) {
     this.shuttleBase = shuttleBase
+    this.usageTracker = new SessionUsageTracker(shuttleBase, () => this.actPaint?.())
     this.onSaved = onChanged
     this.onTransition = onTransition ?? (() => {})
     this.onOpenWorker = onWorkerOpen
@@ -480,8 +477,7 @@ export class Dock {
     this.actPaint = null
     this.settingsSync = null
     this.historySync = null
-    this.usage = null
-    this.usageSession = undefined
+    this.usageTracker.reset()
     this.settingStep = null
     this.saves.reset()
     this.root?.replaceChildren()
@@ -741,21 +737,8 @@ export class Dock {
   /** The figures follow the card's session, as the verbs do. */
   private followUsage(): void {
     const card = this.actionCard
-    if (!card || card.sessionUuid === this.usageSession) return
-    this.usageSession = card.sessionUuid
-    this.usage = null
-    void this.readUsage(card)
-  }
-
-  /** Read the card's session usage and repaint; a failed read keeps the last figures, and one that outlives its session or band is dropped. */
-  private async readUsage(card: KanbanCard): Promise<void> {
-    const session = card.sessionUuid
-    if (!session) return
-    const epoch = this.epoch
-    const usage = await fetchTranscriptUsage(this.shuttleBase, session, card.shuttleHost)
-    if (this.epoch !== epoch || this.usageSession !== session) return
-    this.usage = usage ?? this.usage
-    this.actPaint?.()
+    if (!card) return
+    this.usageTracker.follow(card.sessionUuid, card.shuttleHost)
   }
 
   /** Whether the reader seats the console; without it the acts draw no ⚙. */
@@ -967,7 +950,11 @@ export class Dock {
     meter.dataset.part = 'context-meter'
     meter.append(contextFact, cacheFact)
     // A console no one can see (a Channels pane closed or without a worker) reads nothing.
-    const usageRefresh = window.setInterval(() => { if (!document.hidden && !this.el.closest('[hidden]')) void this.readUsage(target()) }, USAGE_REFRESH_MS)
+    const usageRefresh = window.setInterval(() => {
+      if (document.hidden || this.el.closest('[hidden]')) return
+      const act = target()
+      this.usageTracker.refresh(act.sessionUuid, act.shuttleHost)
+    }, USAGE_REFRESH_MS)
     this.disposers.push(() => window.clearInterval(usageRefresh))
     const identity = document.createElement('div'); identity.className = 'ws-band-identity'
     identity.append(title, meter)
@@ -1024,7 +1011,7 @@ export class Dock {
       if (titleThread.textContent !== slug(act)) titleThread.textContent = slug(act)
       title.title = act.name
       this.paintVoice()
-      const usage = this.usage
+      const usage = this.usageTracker.usage
       paintUsage(contextFact, cacheFact, usage, act.workerAgent ?? act.shuttleAgent)
       meter.hidden = contextFact.hidden && cacheFact.hidden
       const warm = warmUntil(usage)

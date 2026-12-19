@@ -39,7 +39,7 @@
 // affected. A fully exact project_dir→substore map needs a daemon-side
 // resolution.
 
-import type { CompositeFeed } from '../board/KanbanComposite.js'
+import { isRecord, type CompositeFeed } from '../board/KanbanComposite.js'
 
 /** Trailing-slash-insensitive path compare — store-root detection. */
 const norm = (p: string): string => p.replace(/\/+$/, '')
@@ -396,10 +396,6 @@ function projectsFromRegistry(
   }
 
   return rank(projects)
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 
 function stringArray(value: unknown): string[] | undefined {

@@ -3,6 +3,8 @@
  * (`/api/v1/sessions/composite`).
  */
 
+import { isRecord } from './KanbanComposite.js'
+
 /**
  * One origin's freshness, matching the fibers composite's `origins` block
  * (`CompositeOrigin` in KanbanComposite.ts).
@@ -104,10 +106,6 @@ function parseOrigins(value: unknown, localHost: string): TemporalOrigins {
   }
   if (localHost && !out[localHost]) out[localHost] = { kind: 'local', stale: false }
   return out
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
 function text(value: unknown): string | null {

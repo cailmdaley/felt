@@ -2,6 +2,7 @@ import { DeskKeyboard } from '../board/DeskKeyboard.js'
 import { deskOrder } from '../board/deskOrdering.js'
 import '../board/elements/post.css'
 import { KanbanSurfaceRenderer } from '../board/KanbanSurfaces.js'
+import { captureColumnScroll, restoreColumnScroll } from '../board/KanbanModalShared.js'
 import { hasLiveWorker, type KanbanCard } from '../board/KanbanTypes.js'
 import { keyIntent } from '../board/keymap.js'
 import { onMobileChange } from '../board/mobile.js'
@@ -625,20 +626,11 @@ export class DeskPage {
   }
 
   private captureScroll(): { top: number; columns: Record<string, number> } {
-    const columns: Record<string, number> = {}
-    for (const col of this.deskEl.querySelectorAll<HTMLElement>('.kbn-col[data-column]')) {
-      const list = col.querySelector<HTMLElement>('.kbn-col-list')
-      if (list) columns[col.dataset.column!] = list.scrollTop
-    }
-    return { top: this.el.scrollTop, columns }
+    return { top: this.el.scrollTop, columns: captureColumnScroll(this.deskEl) }
   }
 
   private restoreScroll(snapshot: { top: number; columns: Record<string, number> }): void {
     this.el.scrollTop = snapshot.top
-    for (const col of this.deskEl.querySelectorAll<HTMLElement>('.kbn-col[data-column]')) {
-      const list = col.querySelector<HTMLElement>('.kbn-col-list')
-      const top = snapshot.columns[col.dataset.column!]
-      if (list && top !== undefined) list.scrollTop = top
-    }
+    restoreColumnScroll(this.deskEl, snapshot.columns)
   }
 }

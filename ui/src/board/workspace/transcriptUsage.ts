@@ -44,6 +44,86 @@ function contextWindow(recorded: number | undefined, agent: string | undefined):
   return recorded || (agent?.startsWith('claude') ? 1_000_000 : undefined)
 }
 
+/** Cadence between transcript usage refreshes and warm-cache dot updates. */
+export const USAGE_REFRESH_MS = 15_000
+
+/** Tracks a card's transcript usage across session changes with stale-read guards and warm-cache timing. */
+export class SessionUsageTracker {
+  private readonly base: string
+  private readonly onUpdate: () => void
+  private value: TranscriptUsage | null = null
+  private session: string | undefined
+  private readAt = -Infinity
+  private generation = 0
+  private warmTimer: number | undefined
+
+  constructor(base: string, onUpdate: () => void) {
+    this.base = base
+    this.onUpdate = onUpdate
+  }
+
+  get usage(): TranscriptUsage | null { return this.value }
+
+  /** Follow `session` on `host`, resetting cached figures on session change and fetching when due. */
+  follow(session: string | undefined, host: string | undefined, opts?: { throttleMs?: number }): void {
+    const changed = session !== this.session
+    if (changed) {
+      this.session = session
+      this.value = null
+      this.readAt = -Infinity
+      this.stopWarmTimer()
+    }
+    if (!session) return
+    const throttleMs = opts?.throttleMs
+    if (!changed && throttleMs === undefined) return
+    if (throttleMs !== undefined && Date.now() - this.readAt < throttleMs) return
+    this.readAt = Date.now()
+    void this.read(session, host)
+  }
+
+  /** Re-read the active session's usage without clearing existing figures on failure. */
+  refresh(session: string | undefined, host: string | undefined): void {
+    if (!session || session !== this.session) return
+    this.readAt = Date.now()
+    void this.read(session, host)
+  }
+
+  /** Keep calling `onTick` on {@link USAGE_REFRESH_MS} while the cache estimate is still warm. */
+  syncWarmTimer(onTick: () => boolean): void {
+    if (warmUntil(this.value) === undefined) {
+      this.stopWarmTimer()
+      return
+    }
+    if (this.warmTimer !== undefined) return
+    this.warmTimer = window.setInterval(() => {
+      if (!onTick() || warmUntil(this.value) === undefined) this.stopWarmTimer()
+    }, USAGE_REFRESH_MS)
+  }
+
+  stopWarmTimer(): void {
+    if (this.warmTimer !== undefined) {
+      clearInterval(this.warmTimer)
+      this.warmTimer = undefined
+    }
+  }
+
+  reset(): void {
+    this.generation++
+    this.value = null
+    this.session = undefined
+    this.readAt = -Infinity
+    this.stopWarmTimer()
+  }
+
+  private async read(session: string, host: string | undefined): Promise<void> {
+    const gen = this.generation
+    const usage = await fetchTranscriptUsage(this.base, session, host)
+    if (this.generation !== gen || this.session !== session) return
+    this.value = usage ?? this.value
+    this.onUpdate()
+  }
+}
+
 /**
  * Paint the session's usage: context as its token count, tinted from verdigris
  * toward red as it fills the window; the cache as a verdigris dot draining as
