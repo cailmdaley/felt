@@ -68,7 +68,10 @@ func (a *app) claimDaemonOwner(settings hostSettings, replacePID int, installing
 	}
 	unlock, err := filelock.TryLock(path + ".lock")
 	if err != nil {
-		return nil, fmt.Errorf("another daemon ownership operation is in progress: %w", err)
+		if errors.Is(err, filelock.ErrLocked) {
+			return nil, fmt.Errorf("another daemon ownership operation is in progress: %w", err)
+		}
+		return nil, err
 	}
 	defer unlock()
 	data, err := os.ReadFile(path)

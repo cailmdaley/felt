@@ -144,7 +144,7 @@ export interface AgentPickerOptions {
     effortSelect: HTMLSelectElement
     chromeToggle: HTMLInputElement
   }
-  current: AgentAxes
+  current: AgentAxes | (() => AgentAxes)
   onCommit: (axes: Partial<AgentAxes>) => Promise<boolean>
   isDisposed?: () => boolean
   onUnavailable?: (reason: string) => void
@@ -201,7 +201,7 @@ export async function loadAgentPicker(opts: AgentPickerOptions): Promise<((axes:
   agentSelect.disabled = false
   agentSelect.title = ''
 
-  const { current } = opts
+  const current = typeof opts.current === 'function' ? opts.current() : opts.current
   const defaultAgent = current.agent ? undefined : base.find((a) => a.default)?.id
   agentSelect.replaceChildren()
   for (const group of agentGroups(base)) {

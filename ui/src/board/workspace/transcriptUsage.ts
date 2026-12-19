@@ -68,6 +68,7 @@ export class SessionUsageTracker {
   follow(session: string | undefined, host: string | undefined, opts?: { throttleMs?: number }): void {
     const changed = session !== this.session
     if (changed) {
+      this.generation++
       this.session = session
       this.value = null
       this.readAt = -Infinity
@@ -116,7 +117,7 @@ export class SessionUsageTracker {
   }
 
   private async read(session: string, host: string | undefined): Promise<void> {
-    const gen = this.generation
+    const gen = ++this.generation
     const usage = await fetchTranscriptUsage(this.base, session, host)
     if (this.generation !== gen || this.session !== session) return
     this.value = usage ?? this.value

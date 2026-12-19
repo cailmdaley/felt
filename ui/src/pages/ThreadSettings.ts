@@ -321,11 +321,11 @@ export class ThreadSettings {
         effortSelect: this.effortSelect,
         chromeToggle: this.chromeToggle,
       },
-      current: {
+      current: () => ({
         agent: this.card.shuttleAgent ?? '',
         effort: this.card.shuttleEffort ?? '',
         chrome: this.card.shuttleChrome ?? false,
-      },
+      }),
       isDisposed: () => this.disposed,
       onUnavailable: (why) => {
         this.showError(why)

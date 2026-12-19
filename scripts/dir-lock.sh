@@ -29,8 +29,13 @@ while ! mkdir "$lock" 2>/dev/null; do
     continue
   fi
   if [ "$waited" -eq 0 ]; then
-    holder_dir=$(cat "$lock/dir" 2>/dev/null || echo '?')
-    printf '%s: %s\n' "$label" "$(printf "$wait_msg" "${holder:-?}" "$holder_dir")" >&2
+    if [ "$record_dir" -eq 1 ]; then
+      holder_dir=$(cat "$lock/dir" 2>/dev/null || echo '?')
+      msg=$(printf "$wait_msg" "${holder:-?}" "$holder_dir")
+    else
+      msg=$(printf "$wait_msg" "${holder:-?}")
+    fi
+    printf '%s: %s\n' "$label" "$msg" >&2
   fi
   waited=$((waited + 1))
   if [ "$waited" -ge 1800 ]; then

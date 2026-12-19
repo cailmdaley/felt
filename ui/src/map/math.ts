@@ -1,6 +1,6 @@
-/** Clamp `v` to `[lo, hi]`, returning `lo` for non-finite inputs. */
+/** Clamp `v` to `[lo, hi]`, returning `lo` for `NaN`. */
 export function clamp(v: number, lo: number, hi: number): number {
-  if (!Number.isFinite(v)) return lo
+  if (Number.isNaN(v)) return lo
   return v < lo ? lo : v > hi ? hi : v
 }
 

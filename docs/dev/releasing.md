@@ -2,7 +2,7 @@
 
 `claude-plugin/` holds the shared hook and skill sources:
 - **Claude Code:** combined plugin from `claude-plugin/`.
-- **Codex:** two independent plugins generated under `.agents/plugins/marketplace.json` — `felt` (hooks + manifest + `pluginHookBasenames` shims only; no Pi JS) and `felt-skills` (skills only). Adapter-format version is independent of CLI release tags.
+- **Codex:** two independent plugins generated under `.agents/plugins/marketplace.json` — `felt` (hooks + manifest + `pluginHookBasenames` shims only; no Pi JS) and `felt-skills` (exposing `felt-skills:felt` and `felt-skills:shuttle`). Adapter-format version is independent of CLI release tags. When manually rolling back to a combined-plugin release, run `codex plugin remove felt-skills@cailmdaley-felt` first.
 - **Pi:** loads the promoted generation directory (`package.json` + `extensions/pi/` + skills).
 - **Antigravity (`agy`):** generated `antigravity/` plugin (`plugin.json`, `hooks.json`, `agy.sh`, `shuttle-bin.sh`, skills).
 

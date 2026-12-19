@@ -33,7 +33,7 @@ defmodule ShuttleWeb.RelayHelpers do
   @doc """
   Route an endpoint through `Shuttle.OriginRouter.route/1`: invokes `on_local.()`
   for local ownership, `on_remote.(remote)` for a configured remote, or renders
-  400 via `unknown_origin/2` (or a custom `on_unknown.(origin)` callback).
+  400 via `unknown_origin/2` (or a custom `on_unknown.(conn, origin)` callback).
   """
   def route_origin(conn, origin, on_local, on_remote, on_unknown \\ &unknown_origin/2) do
     case Shuttle.OriginRouter.route(origin) do
