@@ -1987,13 +1987,8 @@ defmodule Shuttle.Dispatcher do
     Enum.join([g1, g2, g3, g4, g5], "-")
   end
 
-  # POSIX single-quote a value for safe interpolation into the run script's
-  # `export` line. Single-quoting suppresses every shell special char; an
-  # embedded `'` is closed, escaped (`'\''`), and reopened.
   @doc false
-  def shell_single_quote(value) do
-    "'" <> String.replace(value, "'", "'\\''") <> "'"
-  end
+  defdelegate shell_single_quote(value), to: Shuttle.RunScript
 
   defp render_context_prompt(fiber_id, {:standing_run, run_id}, opts) do
     render_standing_run_prompt(fiber_id, run_id, opts)
@@ -2006,133 +2001,17 @@ defmodule Shuttle.Dispatcher do
   defp render_context_prompt(fiber_id, _, opts), do: render_prompt(fiber_id, opts)
 
   @doc false
-  # Public for tests. Builds the bash script that wraps the harness command
-  # with start/exit banners. With `dismiss_resume_warning: true` and a
-  # `session:` name, also schedules the backend's submit key to
-  # dismiss claude --resume's interactive warning page. `release_root:`
-  # overrides the release root the environment scrub filters PATH against
-  # (see `erts_scrub_block/1`).
-  def build_run_script(fiber_id, command, agent_id, opts \\ []) do
-    dismiss_resume_warning = Keyword.get(opts, :dismiss_resume_warning, false)
-    session = Keyword.get(opts, :session, "")
-    # Headless `-p` workers run unattended: no human client attaches, so the
-    # wait-for-client gate below would only burn its full timeout for nothing.
-    headless = Keyword.get(opts, :headless, false)
-    display_fiber_id = Keyword.get(opts, :display_fiber_id, fiber_id)
-    terminal = Keyword.get_lazy(opts, :terminal, &Shuttle.Terminal.primary/0)
-    snippets = terminal.script(session)
-    terminal_session = Keyword.get(opts, :terminal_session, session)
-
-    # The fiber's `.md` path for the worker's `shuttle handoff`: it stamps
-    # `shuttle.handed_off_at` directly into this file (no felt-store resolution,
-    # no ambiguity), so the daemon hands it the path it already resolved at
-    # dispatch. The worker writes the same `shuttle:` block this daemon reads on
-    # the next poll.
-    fiber_key_block =
-      case Keyword.get(opts, :fiber_path) do
-        path when is_binary(path) and path != "" ->
-          "export SHUTTLE_FIBER_PATH=#{shell_single_quote(path)}\n"
-
-        _ ->
-          ""
-      end
-
-    # Dismiss the resume warning after startup, and let interactive workers
-    # wait for a viewer before the harness draws its first screen.
-    dismiss_block =
-      if dismiss_resume_warning and session != "", do: snippets.submit_key, else: ""
-
-    wait_for_client_block =
-      if session != "" and not headless, do: snippets.wait_for_viewer, else: ""
-
-    """
-    #!/bin/bash
-    set -e
-    trap 'rm -f "$0"' EXIT
-
-    export SHUTTLE_TERMINAL_SESSION=#{shell_single_quote(terminal_session)}
-    #{snippets.env}#{erts_scrub_block(Keyword.get_lazy(opts, :release_root, &release_root/0))}#{snippets.passthrough}#{fiber_key_block}#{wait_for_client_block}
-    echo ""
-    echo "Shuttle worker — #{display_fiber_id} — agent=#{agent_id} — $(date '+%H:%M:%S')"
-
-    #{dismiss_block}#{command}
-
-    echo ""
-    echo "Shuttle worker exited (agent=#{agent_id})"
-    """
-  end
-
-  # Scrub the daemon's OWN Erlang runtime out of the worker's environment.
-  #
-  # The daemon is a Mix release with a bundled ERTS, and `erl` exports ROOTDIR,
-  # BINDIR, PROGNAME and EMU into the BEAM's environment — which every tmux
-  # worker then inherits, along with a PATH that leads with the release's
-  # `erts-*/bin` and `bin`. Those point INTO the release, whose ERTS ships no
-  # `mix`, no `start.boot` for anything but the daemon, and no full OTP lib
-  # tree. A worker that runs `mix`, `elixir`, `erl`, `iex` or `escript` then
-  # dies with `cannot get bootfile .../bin/rel/bin/start.boot`.
-  #
-  # `bash -l` does not fix it: the login profile PREPENDS to the inherited
-  # PATH, so the release's erts bin keeps shadowing the real toolchain, and
-  # ROOTDIR survives untouched regardless of PATH order.
-  #
-  # So the script drops the exported vars and removes every PATH entry at or
-  # under the release root before anything else runs. The root is written into
-  # the script when the daemon builds it — the worker's own environment carries
-  # no reliable `RELEASE_ROOT`. A worker with no Erlang on PATH is correct: it
-  # sees whatever the host installs.
-  #
-  # `release_root` is nil when the daemon runs under Mix rather than as a
-  # release: `:code.root_dir/0` is then the host's own OTP install, the very
-  # toolchain workers should keep, so PATH is left alone.
-  #
-  # Harness identity goes too. A tmux server started from inside a Claude, Codex
-  # or Pi session keeps that session's AI_AGENT and *_SESSION_ID / THREAD_ID in
-  # its global environment, and every pane inherits it; `shuttle message`
-  # and `send-file` read those to attribute the sender, so a worker would speak
-  # as the stale session. Each harness sets its own on launch. Antigravity
-  # exports a family of ANTIGRAVITY_* variables (conversation, trajectory,
-  # language server, CSRF token) to every descendant; the bash-only
-  # `${!ANTIGRAVITY_@}` expansion drops them all. Every caller runs the block
-  # under bash.
-  @doc false
-  # Shared with `Shuttle.SessionResume`: any shell the daemon starts in tmux
-  # must drop the release's Erlang first.
-  def erts_scrub_block(release_root \\ release_root()) do
-    path_filter =
-      case release_root do
-        root when is_binary(root) and root != "" ->
-          """
-          PATH=$(printf '%s' "$PATH" | tr ':' '\\n' \\
-            | awk -v r=#{shell_single_quote(root)} '$0 != r && index($0, r "/") != 1' \\
-            | paste -sd: -)
-          export PATH
-          """
-
-        _ ->
-          ""
-      end
-
-    """
-    unset ROOTDIR BINDIR PROGNAME EMU ESCRIPT_NAME
-    #{path_filter}unset RELEASE_ROOT RELEASE_SYS_CONFIG RELEASE_TMP RELEASE_VSN RELEASE_NAME \\
-          RELEASE_NODE RELEASE_COOKIE RELEASE_MODE RELEASE_BOOT_SCRIPT \\
-          RELEASE_BOOT_SCRIPT_CLEAN RELEASE_DISTRIBUTION RELEASE_PROG RELEASE_COMMAND
-    unset AI_AGENT PI_SESSION_ID CLAUDE_CODE_SESSION_ID CLAUDE_SESSION_ID CODEX_THREAD_ID ${!ANTIGRAVITY_@}
-    """
-  end
+  defdelegate build_run_script(fiber_id, command, agent_id, opts \\ []),
+    to: Shuttle.RunScript,
+    as: :build_worker_script
 
   @doc false
-  def passthrough_block do
-    # Passthrough trusts pane output to send raw terminal controls to the outer terminal.
-    ~S([ -n "${TMUX_PANE:-}" ] && tmux set-option -p -t "$TMUX_PANE" allow-passthrough on 2>/dev/null || true) <>
-      "\n"
-  end
+  defdelegate erts_scrub_block(release_root \\ Shuttle.RunScript.release_root()),
+    to: Shuttle.RunScript
 
   @doc false
-  # The root of the release this daemon runs from, or nil under Mix (see
-  # `erts_scrub_block/1`). A release carries no Mix, so its absence is the tell.
-  def release_root do
-    if Code.ensure_loaded?(Mix), do: nil, else: to_string(:code.root_dir())
-  end
+  defdelegate passthrough_block(), to: Shuttle.RunScript
+
+  @doc false
+  defdelegate release_root(), to: Shuttle.RunScript
 end

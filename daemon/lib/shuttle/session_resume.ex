@@ -408,29 +408,7 @@ defmodule Shuttle.SessionResume do
     end
   end
 
-  # The primary backend supplies its environment and viewer readiness gate.
-  # A failed resume pauses so the terminal shows why instead of closing.
-  defp run_script(plan) do
-    snippets = Terminal.primary().script(plan.tmux)
-
-    """
-    #!/bin/bash
-    trap 'rm -f "$0"' EXIT
-
-    #{snippets.env}#{Dispatcher.erts_scrub_block()}#{snippets.passthrough}#{fiber_path_export(plan)}#{snippets.wait_for_viewer}
-    #{plan.command} || {
-      status=$?
-      echo ""
-      echo "resume of #{plan.session} exited $status"
-      read -r -p "press enter to close " _
-    }
-    """
-  end
-
-  defp fiber_path_export(%{fiber_path: path}) when is_binary(path),
-    do: "export SHUTTLE_FIBER_PATH=#{Dispatcher.shell_single_quote(path)}\n"
-
-  defp fiber_path_export(_plan), do: ""
+  defp run_script(plan), do: Shuttle.RunScript.build_resume_script(plan)
 
   # ── the agent ──────────────────────────────────────────────────────────────
 
