@@ -4,6 +4,7 @@
 // their own peaks. Erosion and diffusion smooth the creases. Uncited land is
 // the coastal-to-inland base plus hill weather.
 
+import { clamp, smoothstep } from './math.js'
 import { citerDoublings } from './tree.js'
 import type { PlacedCity, PlacedPlainFiber } from './types.js'
 
@@ -145,15 +146,6 @@ export interface ReliefIndex {
   readonly summits: readonly ReliefSummit[]
   readonly maxK: number
   readonly grid: ReadonlyMap<number, readonly ReliefSummit[]>
-}
-
-function clamp(v: number, lo: number, hi: number): number {
-  return v < lo ? lo : v > hi ? hi : v
-}
-
-function smoothstep(e0: number, e1: number, x: number): number {
-  const t = clamp((x - e0) / (e1 - e0), 0, 1)
-  return t * t * (3 - 2 * t)
 }
 
 function gridKey(ix: number, iz: number): number {

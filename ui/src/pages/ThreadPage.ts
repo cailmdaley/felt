@@ -7,8 +7,8 @@ import { postDaemonJson } from '../board/daemonApi.js'
 import type { MapFile } from '../board/family/model.js'
 import { buildFileViewer, disposeFileViewer, resumeFileViewer, suspendFileViewer } from '../board/FileViewerPanel.js'
 import { fileTabUrl } from '../board/documentResources.js'
-import { HumanMessageIds, repeatNotice } from '../board/humanMessageId.js'
-import { dispatchFailureMessage, isAgentCard, postForceDispatch, type DispatchFailureBody } from '../board/KanbanModalShared.js'
+import { HumanMessageIds } from '../board/humanMessageId.js'
+import { isAgentCard } from '../board/KanbanModalShared.js'
 import { hasLiveWorker, type KanbanCard } from '../board/KanbanTypes.js'
 import type { CompositeEntry } from '../board/KanbanComposite.js'
 import { lastSaid } from '../board/said.js'
@@ -17,7 +17,7 @@ import { slug } from '../board/threadOutline.js'
 import { basename, fileBytesUrl, renderMarkdown } from '../board/utils.js'
 import { ChannelStream, withdraws } from '../board/views/ChannelStream.js'
 import { cardNamed } from '../board/threads.js'
-import { createWorkerStarter } from '../board/workerStart.js'
+import { createWorkerStarter, sendWorkerReview } from '../board/workerStart.js'
 import { parseRoute } from '../board/workspace/boardRoute.js'
 import { FRAME_STEPS, LANDING_MS, onFramePopped } from '../board/workspace/DocumentBridge.js'
 import { changeReviewTarget } from '../board/workspace/changeReviewTarget.js'
@@ -817,27 +817,8 @@ export class ThreadPage {
     this.localTapestry.replaceChildren()
   }
 
-  private async sendReview(card: KanbanCard, message: string): Promise<void> {
-    if (!hasLiveWorker(card)) throw new Error('No live worker. Start or resume one before sending a review.')
-    let res: Response
-    try {
-      res = await postForceDispatch(this.opts.base, card, {
-        user_message: message,
-        message_id: this.reviewMessageIds.for(['review', card.originId, card.id, message].join('\0')),
-        resume_mode: 'previous',
-        existing_only: true,
-      })
-    } catch (err: unknown) {
-      throw new Error(`Shuttle did not answer (${(err as { message?: string })?.message ?? String(err)}), so this may still arrive. Check the worker's conversation before sending again.`)
-    }
-    const body = (await res.json().catch(() => ({}))) as DispatchFailureBody & { duplicate?: boolean; disposition?: string }
-    if (res.ok) {
-      this.reviewMessageIds.sent()
-      const notice = repeatNotice(body)
-      if (notice) throw new Error(notice)
-      return
-    }
-    throw new Error(res.status === 409 ? 'A worker is already running for this fiber.' : dispatchFailureMessage(body, `Requeue failed (${res.status})`, res.status))
+  private sendReview(card: KanbanCard, message: string): Promise<void> {
+    return sendWorkerReview(this.opts.base, this.reviewMessageIds, card, message)
   }
 
   private followUsage(card: KanbanCard): void {

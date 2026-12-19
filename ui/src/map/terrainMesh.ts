@@ -5,6 +5,7 @@ import type { CoverMapData } from './coverMap.js'
 import { attachCoverShader, type CoverShaderController } from './coverShader.js'
 import { compactChunkIndices, terrainLodMorph, useFarTerrain } from './lod.js'
 import { RIVER_LOOK, SUMMIT_LOOK } from './lookTuning.js'
+import { clamp, smoothstep } from './math.js'
 import {
   FAR_TERRAIN_MAX_ERR,
   SEA_Y,
@@ -38,15 +39,6 @@ export {
   type RiverWaterArrays,
   type TerrainArrays,
   type TerrainArraysOptions,
-}
-
-function clamp(v: number, lo: number, hi: number): number {
-  return v < lo ? lo : v > hi ? hi : v
-}
-
-function smoothstep(e0: number, e1: number, x: number): number {
-  const t = clamp((x - e0) / (e1 - e0), 0, 1)
-  return t * t * (3 - 2 * t)
 }
 
 /** Seamless subtle world-space turf/granite micro-grain texture (no baked hex borders). */

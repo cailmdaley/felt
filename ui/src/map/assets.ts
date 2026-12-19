@@ -4,6 +4,7 @@
 // plus soft radial contact-AO discs so every structure sits flush on the eroded Delaunay terrain.
 import type { LandCoverFamily, RegionCoverSpec } from './country.js'
 import { DIRECTIONS, RADIUS, hash, key } from './layout.js'
+import { smoothstep } from './math.js'
 import { SUMMIT_TEMPLE_CITERS } from './relief.js'
 import { CHALET_HEIGHT, CHALET_SLOPE, FOOTING, FOOTPRINT, PROP, SITE_FOOTING_RADIUS, SITE_REACH, SITE_SLOPE, STEP_RELIEF, TREE } from './scale.js'
 import { SEA_Y, fbm2 } from './terrainArrays.js'
@@ -751,11 +752,6 @@ const FIELD_FAMILY_COLORS: Readonly<Record<LandCoverFamily, readonly [string, st
   wetland: ['#487658', '#968c72'],
   steppe: ['#84905e', '#c4a46a'],
   orchard: ['#587c3e', '#868258'],
-}
-
-function smoothstep(edge0: number, edge1: number, x: number): number {
-  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)))
-  return t * t * (3 - 2 * t)
 }
 
 function lerpHex(a: string, b: string, t: number): string {

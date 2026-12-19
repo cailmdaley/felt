@@ -1,74 +1,19 @@
-import '@ui-sdk/web/segmented-control'
 import { dueCivilDay } from '../sdk/civilDay.js'
-import { getDaemonJson, postDaemonJson } from '../board/daemonApi.js'
-import type { KanbanCard, ShuttleKind } from '../board/KanbanTypes.js'
+import { postDaemonJson } from '../board/daemonApi.js'
+import type { KanbanCard } from '../board/KanbanTypes.js'
+import {
+  SaveStatusQueue,
+  buildKindScheduleControls,
+  ctlButton,
+  ctlField,
+  ctlToggle,
+  loadAgentPicker,
+  type AgentAxes,
+} from '../board/workerSettingsControls.js'
 import { headerIcon } from '../board/workspace/headerIcon.js'
 import { HostMoveControl, type RehomeResult } from '../board/workspace/HostMoveControl.js'
 import { anchorSelect } from '../board/workspace/selectPicker.js'
 import { SettingsMenu } from '../board/workspace/SettingsMenu.js'
-import { agentGroups, type AgentEntry } from '../forms/agents.js'
-
-interface AgentAxes {
-  agent: string
-  effort: string
-  chrome: boolean
-}
-
-function ctlButton(label: string, cls: string): HTMLButtonElement {
-  const btn = document.createElement('button')
-  btn.type = 'button'
-  btn.className = `kbn-ctl-btn ${cls}`
-  btn.textContent = label
-  return btn
-}
-
-function ctlToggle(label: string, cls: string): { label: HTMLLabelElement; input: HTMLInputElement } {
-  const el = document.createElement('label')
-  el.className = `kbn-ctl-toggle ${cls}`
-  const input = document.createElement('input')
-  input.type = 'checkbox'
-  const text = document.createElement('span')
-  text.textContent = label
-  el.append(input, text)
-  return { label: el, input }
-}
-
-function segmented(
-  name: string,
-  options: ReadonlyArray<readonly [string, string]>,
-  initial: string,
-): HTMLElementTagNameMap['ui-segmented-control'] {
-  const el = document.createElement('ui-segmented-control')
-  el.className = 'kbn-ctl-segmented'
-  el.setAttribute('default-value', initial)
-  el.setAttribute('aria-label', name)
-  for (const [value, label] of options) {
-    const btn = document.createElement('button')
-    btn.type = 'button'
-    btn.className = 'kbn-ctl-segment'
-    btn.dataset.value = value
-    btn.textContent = label
-    const item = document.createElement('ui-segmented-control-item')
-    item.setAttribute('value', value)
-    item.setAttribute('as-child', '')
-    item.append(btn)
-    el.append(item)
-  }
-  return el
-}
-
-function field(label: string, ...controls: HTMLElement[]): HTMLElement {
-  const row = document.createElement('div')
-  row.className = 'kbn-ctl-field'
-  const name = document.createElement('span')
-  name.className = 'kbn-ctl-label'
-  name.textContent = label
-  const value = document.createElement('div')
-  value.className = 'kbn-ctl-value'
-  value.append(...controls)
-  row.append(name, value)
-  return row
-}
 
 function threadFacts(card: KanbanCard): { text: string; title: string } {
   const norm = (text: string): string => text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
@@ -105,9 +50,7 @@ export class ThreadSettings {
   private hostMove: HostMoveControl | null = null
   private readonly onMoved: ((result: RehomeResult) => void) | undefined
   private agentsState: 'idle' | 'loading' | 'loaded' = 'idle'
-  private savesPending = 0
-  private saveTail: Promise<void> = Promise.resolve()
-  private statusTimer: number | undefined
+  private readonly saves = new SaveStatusQueue()
   private disposed = false
   private readonly reseeders: Array<() => void> = []
   private readonly disposers: Array<() => void> = []
@@ -134,14 +77,14 @@ export class ThreadSettings {
     this.card = card
     if (!this.drawer) return
     this.paintFacts()
-    if (!this.savesPending && !this.drawer.contains(document.activeElement)) {
+    if (!this.saves.pending && !this.drawer.contains(document.activeElement)) {
       for (const fn of this.reseeders) fn()
     }
   }
 
   dispose(): void {
     this.disposed = true
-    clearTimeout(this.statusTimer)
+    this.saves.reset()
     for (const fn of this.disposers) fn()
     this.disposers.length = 0
     this.menu?.dispose()
@@ -155,7 +98,7 @@ export class ThreadSettings {
     const drawer = this.ensureDrawer()
     this.clearError()
     this.paintFacts()
-    if (!this.savesPending) {
+    if (!this.saves.pending) {
       for (const fn of this.reseeders) fn()
     }
     ;(this.menu ??= new SettingsMenu()).show(drawer, anchor, container)
@@ -172,7 +115,7 @@ export class ThreadSettings {
     const drawer = this.ensureDrawer()
     this.clearError()
     this.paintFacts()
-    if (!this.savesPending) {
+    if (!this.saves.pending) {
       for (const fn of this.reseeders) fn()
     }
     ;(this.menu ??= new SettingsMenu()).show(drawer, this.button, this.host)
@@ -190,6 +133,11 @@ export class ThreadSettings {
     if (!this.errorEl) return
     this.errorEl.textContent = ''
     this.errorEl.style.display = 'none'
+  }
+
+  private withSaveStatus(write: () => Promise<void>): Promise<boolean> {
+    if (this.disposed || !this.statusEl || !this.errorEl) return Promise.resolve(false)
+    return this.saves.run(this.statusEl, this.errorEl, write)
   }
 
   private ensureDrawer(): HTMLElement {
@@ -233,7 +181,7 @@ export class ThreadSettings {
     chrome.input.checked = this.card.shuttleChrome === true
     chrome.label.hidden = !chrome.input.checked
 
-    fields.append(field('Agent', agentSelect, effortSelect, chrome.label))
+    fields.append(ctlField('Agent', agentSelect, effortSelect, chrome.label))
 
     // ── Host (rehome) ──────────────────────────────────────────────────────
     const hostMove = this.hostMove = new HostMoveControl({
@@ -256,45 +204,6 @@ export class ThreadSettings {
     this.disposers.push(() => hostMove.dispose())
     this.reseeders.push(() => hostMove.reseed())
     fields.append(hostMove.row, hostMove.confirmRow)
-
-    // ── Kind / Cron / TZ ───────────────────────────────────────────────────
-    const baseline = {
-      kind: (this.card.shuttleKind ?? 'oneshot') as ShuttleKind,
-      schedule: this.card.shuttleSchedule ?? '',
-      tz: this.card.shuttleTz ?? 'Europe/Paris',
-    }
-    const kind = segmented(
-      'Kind',
-      [['oneshot', 'One-shot'], ['standing', 'Standing']],
-      baseline.kind,
-    )
-
-    const cronInput = document.createElement('input')
-    cronInput.type = 'text'
-    cronInput.className = 'kbn-ctl-input kbn-ctl-cron'
-    cronInput.placeholder = '0 9 * * 1-5'
-    cronInput.value = baseline.schedule
-    cronInput.spellcheck = false
-    cronInput.setAttribute('aria-label', 'Cron')
-
-    const tzInput = document.createElement('input')
-    tzInput.type = 'text'
-    tzInput.className = 'kbn-ctl-input kbn-ctl-tz'
-    tzInput.placeholder = 'Europe/Paris'
-    tzInput.value = baseline.tz
-    tzInput.spellcheck = false
-    tzInput.setAttribute('aria-label', 'Timezone')
-
-    const spoken = document.createElement('span')
-    spoken.className = 'kbn-ctl-spoken'
-    const paintSpoken = (): void => {
-      spoken.textContent = cronInput.value.trim() === this.card.shuttleSchedule ? this.card.scheduleText ?? '' : ''
-    }
-    paintSpoken()
-    cronInput.addEventListener('input', paintSpoken)
-
-    const cronRow = field('Cron', cronInput, tzInput, spoken)
-    cronRow.hidden = baseline.kind !== 'standing'
 
     // ── Due date ───────────────────────────────────────────────────────────
     let dueCurrent = dueCivilDay(this.card.due) ?? null
@@ -343,128 +252,41 @@ export class ThreadSettings {
       commitDue(null)
     })
 
-    const dueRow = field(dueLabel, dueInput, dueClear)
-    dueRow.hidden = baseline.kind === 'standing'
+    const dueRow = ctlField(dueLabel, dueInput, dueClear)
+    dueRow.hidden = (this.card.shuttleKind ?? 'oneshot') === 'standing'
 
-    fields.append(field('Kind', kind), cronRow, dueRow)
+    // ── Kind / Cron / TZ ───────────────────────────────────────────────────
+    const kindSchedule = buildKindScheduleControls({
+      card: () => this.card,
+      statusEl,
+      errorEl,
+      savesPending: () => this.saves.pending > 0,
+      onPatch: (changes) => {
+        const card = this.card
+        return this.withSaveStatus(() =>
+          postDaemonJson(this.base, '/api/v1/lifecycle', {
+            action: 'reshape',
+            origin: card.originId,
+            fiber: card.id,
+            kind: changes.shuttleKind,
+            ...(changes.shuttleSchedule ? { schedule: changes.shuttleSchedule } : {}),
+            ...(changes.shuttleTz ? { tz: changes.shuttleTz } : {}),
+          }),
+        )
+      },
+      onCommitted: (changes) => {
+        this.card = { ...this.card, ...changes }
+      },
+      onKindVisualChange: (k) => { dueRow.hidden = k === 'standing' },
+    })
 
+    fields.append(kindSchedule.kindRow, kindSchedule.cronRow, dueRow)
     this.reseeders.push(() => {
-      baseline.kind = this.card.shuttleKind ?? 'oneshot'
-      baseline.schedule = this.card.shuttleSchedule ?? ''
-      baseline.tz = this.card.shuttleTz ?? 'Europe/Paris'
-      kind.value = baseline.kind
-      cronInput.value = baseline.schedule
-      tzInput.value = baseline.tz
-      cronRow.hidden = baseline.kind !== 'standing'
-      dueRow.hidden = baseline.kind === 'standing'
-      paintSpoken()
-
+      kindSchedule.reseed()
       dueCurrent = dueIntended = dueCivilDay(this.card.due) ?? null
       dueInput.value = dueCurrent ?? ''
       paintDue()
     })
-
-    let kindRevision = 0
-    let abandoningPromotion = false
-    const commitKind = (value: ShuttleKind, revision: number): void => {
-      if (value === baseline.kind && !this.savesPending) return
-      if (value === 'standing') {
-        errorEl.style.display = 'none'
-        statusEl.textContent = '↵ to save'
-        return
-      }
-      statusEl.textContent = ''
-      const card = this.card
-      void this.withSaveStatus(() =>
-        postDaemonJson(this.base, '/api/v1/lifecycle', {
-          action: 'reshape',
-          origin: card.originId,
-          fiber: card.id,
-          kind: value,
-        }),
-      ).then((ok) => {
-        if (ok) {
-          baseline.kind = value
-          this.card = { ...this.card, shuttleKind: value }
-          dueRow.hidden = false
-        } else if (revision === kindRevision) {
-          kind.value = baseline.kind
-          cronRow.hidden = baseline.kind !== 'standing'
-          dueRow.hidden = baseline.kind === 'standing'
-        }
-      })
-    }
-
-    kind.addEventListener('valuechange', (event) => {
-      const value = event.detail.value as ShuttleKind
-      const revision = ++kindRevision
-      cronRow.hidden = value !== 'standing'
-      dueRow.hidden = value === 'standing'
-      if (value === 'standing') {
-        if (!cronInput.value.trim()) cronInput.value = '0 9 * * 1-5'
-        if (!tzInput.value.trim()) tzInput.value = 'Europe/Paris'
-        paintSpoken()
-        cronInput.focus()
-        cronInput.select()
-      }
-      commitKind(value, revision)
-    })
-    for (const btn of kind.querySelectorAll('button')) {
-      btn.addEventListener('mousedown', () => {
-        if (btn.dataset.value !== 'standing' && baseline.kind !== 'standing') abandoningPromotion = true
-      })
-      btn.addEventListener('click', () => { abandoningPromotion = false })
-    }
-    kind.addEventListener('keydown', (e) => {
-      const arrow = e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowUp'
-      if (arrow && kind.value === 'standing' && baseline.kind !== 'standing') abandoningPromotion = true
-    }, true)
-
-    const commitSchedule = (): void => {
-      if (abandoningPromotion) {
-        abandoningPromotion = false
-        statusEl.textContent = ''
-        return
-      }
-      if (kind.value !== 'standing') return
-      const schedule = cronInput.value.trim()
-      const tz = tzInput.value.trim() || 'UTC'
-      const promoting = baseline.kind !== 'standing'
-      if (!promoting && schedule === baseline.schedule && tz === baseline.tz) return
-      if (!schedule) {
-        errorEl.textContent = 'A standing constitution needs a cron expression.'
-        errorEl.style.display = ''
-        return
-      }
-      const card = this.card
-      void this.withSaveStatus(() =>
-        postDaemonJson(this.base, '/api/v1/lifecycle', {
-          action: 'reshape',
-          origin: card.originId,
-          fiber: card.id,
-          kind: 'standing',
-          schedule,
-          tz,
-        }),
-      ).then((ok) => {
-        if (!ok) return
-        baseline.kind = 'standing'
-        baseline.schedule = schedule
-        baseline.tz = tz
-        statusEl.textContent = ''
-        this.card = { ...this.card, shuttleKind: 'standing', shuttleSchedule: schedule, shuttleTz: tz }
-        dueRow.hidden = true
-      })
-    }
-    for (const input of [cronInput, tzInput]) {
-      input.addEventListener('blur', commitSchedule)
-      input.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
-          e.preventDefault()
-          input.blur()
-        }
-      })
-    }
 
     const foot = document.createElement('div')
     foot.className = 'kbn-ctl-foot'
@@ -491,143 +313,35 @@ export class ThreadSettings {
   private async ensureAgents(): Promise<void> {
     if (this.agentsState !== 'idle' || !this.agentSelect || !this.effortSelect || !this.chromeToggle) return
     this.agentsState = 'loading'
-    const agentSelect = this.agentSelect
-    const effortSelect = this.effortSelect
-    const chromeToggle = this.chromeToggle
-    const chromeChip = chromeToggle.parentElement
-
-    const fail = (why: string): void => {
-      effortSelect.hidden = effortSelect.options.length === 0
-      agentSelect.title = why
-      this.showError(why)
-      this.agentsState = 'idle'
-    }
-
-    let records: AgentEntry[] = []
-    try {
-      if (this.card.originId) {
-        try {
-          const raw = await getDaemonJson<AgentEntry[]>(`${this.base}/api/v1/agents?origin=${encodeURIComponent(this.card.originId)}`)
-          if (Array.isArray(raw)) records = raw
-        } catch {
-          // Fall back to the local hub's registry when the fiber's origin is unreachable.
-        }
-      }
-      if (records.length === 0) {
-        const raw = await getDaemonJson<AgentEntry[]>(`${this.base}/api/v1/agents`)
-        records = Array.isArray(raw) ? raw : []
-      }
-    } catch {
-      if (!this.disposed) fail('Agent registry unavailable')
-      return
-    }
-    if (this.disposed) return
-
-    const base = records.filter((a) => !a.alias_of)
-    if (base.length === 0) {
-      fail('No agents in the registry')
-      return
-    }
-    this.agentsState = 'loaded'
-    agentSelect.disabled = false
-    agentSelect.title = ''
-
-    const current: AgentAxes = {
-      agent: this.card.shuttleAgent ?? '',
-      effort: this.card.shuttleEffort ?? '',
-      chrome: this.card.shuttleChrome ?? false,
-    }
-    const defaultAgent = current.agent ? undefined : base.find((a) => a.default)?.id
-    agentSelect.replaceChildren()
-    for (const group of agentGroups(base)) {
-      const optgroup = document.createElement('optgroup')
-      optgroup.label = group.label
-      for (const agent of group.agents) {
-        const opt = new Option(agent.id, agent.id)
-        if (agent.model) opt.title = agent.model
-        if (agent.id === current.agent || (!current.agent && agent.id === defaultAgent)) opt.selected = true
-        optgroup.append(opt)
-      }
-      agentSelect.append(optgroup)
-    }
-    if (current.agent && !base.some((a) => a.id === current.agent)) {
-      agentSelect.prepend(new Option(`${current.agent} (custom)`, current.agent, true, true))
-    }
-
-    const recordFor = (id: string): AgentEntry | undefined => records.find((a) => a.id === id)
-    const selectedAgent = (): string => agentSelect.value
-
-    const syncDependents = (agentId: string, effort: string): void => {
-      const rec = recordFor(agentId)
-      const levels = rec?.effort_levels ?? []
-      effortSelect.replaceChildren(...levels.map((lvl) => new Option(lvl, lvl)))
-      effortSelect.disabled = levels.length === 0
-      effortSelect.hidden = levels.length === 0
-      effortSelect.value = levels.includes(effort)
-        ? effort
-        : rec?.default_effort && levels.includes(rec.default_effort)
-          ? rec.default_effort
-          : ''
-
-      const chromeOk = rec?.chrome_capable ?? false
-      chromeToggle.disabled = !chromeOk
-      if (!chromeOk) chromeToggle.checked = false
-      if (chromeChip) chromeChip.hidden = !chromeOk
-    }
-
-    syncDependents(selectedAgent() || current.agent, current.effort)
-    chromeToggle.checked = current.chrome && !chromeToggle.disabled
-
-    let landed: AgentAxes = {
-      agent: selectedAgent(),
-      effort: effortSelect.value,
-      chrome: chromeToggle.checked,
-    }
-    let intended: AgentAxes = { ...landed }
-    let revision = 0
-    const axisRequests: Partial<Record<keyof AgentAxes, number>> = {}
-
-    const paint = (axes: AgentAxes): AgentAxes => {
-      if (axes.agent && ![...agentSelect.options].some((o) => o.value === axes.agent)) {
-        agentSelect.prepend(new Option(`${axes.agent} (custom)`, axes.agent))
-      }
-      agentSelect.value = axes.agent || defaultAgent || ''
-      syncDependents(selectedAgent(), axes.effort)
-      chromeToggle.checked = axes.chrome && !chromeToggle.disabled
-      return { agent: selectedAgent(), effort: effortSelect.value, chrome: chromeToggle.checked }
-    }
-
-    this.reseeders.push(() => {
-      landed = paint({
+    const sync = await loadAgentPicker({
+      base: this.base,
+      originId: this.card.originId,
+      controls: {
+        agentSelect: this.agentSelect,
+        effortSelect: this.effortSelect,
+        chromeToggle: this.chromeToggle,
+      },
+      current: {
         agent: this.card.shuttleAgent ?? '',
         effort: this.card.shuttleEffort ?? '',
         chrome: this.card.shuttleChrome ?? false,
-      })
-      intended = { ...landed }
-    })
-
-    const commit = (axis: keyof AgentAxes): void => {
-      const axes: AgentAxes = { agent: selectedAgent(), effort: effortSelect.value, chrome: chromeToggle.checked }
-      const patch: Partial<AgentAxes> = axis === 'agent'
-        ? Object.fromEntries(Object.entries(axes).filter(([key, value]) => value !== intended[key as keyof AgentAxes]))
-        : { [axis]: axes[axis] }
-      if (!Object.keys(patch).length) return
-      if ('agent' in patch && !patch.agent) return
-      intended = axes
-      const request = ++revision
-      const keys = Object.keys(patch) as Array<keyof AgentAxes>
-      for (const key of keys) axisRequests[key] = request
-      const card = this.card
-      void this.withSaveStatus(() =>
-        postDaemonJson(this.base, '/api/v1/lifecycle', {
-          action: 'set-agent',
-          origin: card.originId,
-          fiber: card.id,
-          ...patch,
-        }),
-      ).then((ok) => {
+      },
+      isDisposed: () => this.disposed,
+      onUnavailable: (why) => {
+        this.showError(why)
+        this.agentsState = 'idle'
+      },
+      onCommit: async (patch: Partial<AgentAxes>) => {
+        const card = this.card
+        const ok = await this.withSaveStatus(() =>
+          postDaemonJson(this.base, '/api/v1/lifecycle', {
+            action: 'set-agent',
+            origin: card.originId,
+            fiber: card.id,
+            ...patch,
+          }),
+        )
         if (ok) {
-          landed = { ...landed, ...patch }
           this.card = {
             ...this.card,
             ...('agent' in patch ? { shuttleAgent: patch.agent } : {}),
@@ -635,57 +349,18 @@ export class ThreadSettings {
             ...('chrome' in patch ? { shuttleChrome: patch.chrome } : {}),
           }
           this.paintFacts()
-        } else {
-          for (const key of keys) if (axisRequests[key] === request) Object.assign(intended, { [key]: landed[key] })
-          intended = paint(intended)
         }
-      })
-    }
-
-    agentSelect.addEventListener('change', () => {
-      syncDependents(selectedAgent(), '')
-      chromeToggle.checked = chromeToggle.checked && !chromeToggle.disabled
-      commit('agent')
+        return ok
+      },
     })
-    effortSelect.addEventListener('change', () => commit('effort'))
-    chromeToggle.addEventListener('change', () => commit('chrome'))
-  }
-
-  private withSaveStatus(write: () => Promise<void>): Promise<boolean> {
-    const statusEl = this.statusEl
-    const errorEl = this.errorEl
-    this.savesPending++
-    const result = this.saveTail.then(async () => {
-      if (this.disposed || !statusEl || !errorEl) return false
-      errorEl.style.display = 'none'
-      statusEl.textContent = 'Saving…'
-      statusEl.classList.remove('kbn-detail-save-status-saved')
-      statusEl.classList.add('kbn-detail-save-status-saving')
-      try {
-        await write()
-        if (this.disposed) return false
-        statusEl.textContent = 'Saved'
-        statusEl.classList.remove('kbn-detail-save-status-saving')
-        statusEl.classList.add('kbn-detail-save-status-saved')
-        clearTimeout(this.statusTimer)
-        this.statusTimer = window.setTimeout(() => {
-          if (statusEl.textContent === 'Saved') {
-            statusEl.textContent = ''
-            statusEl.classList.remove('kbn-detail-save-status-saved')
-          }
-        }, 1500)
-        return true
-      } catch (err: unknown) {
-        if (this.disposed) return false
-        const msg = (err as { message?: string })?.message ?? String(err)
-        errorEl.textContent = msg
-        errorEl.style.display = ''
-        statusEl.textContent = ''
-        statusEl.classList.remove('kbn-detail-save-status-saving')
-        return false
-      }
-    }).finally(() => { this.savesPending-- })
-    this.saveTail = result.then(() => {})
-    return result
+    if (!sync) return
+    this.agentsState = 'loaded'
+    this.reseeders.push(() => {
+      sync({
+        agent: this.card.shuttleAgent ?? '',
+        effort: this.card.shuttleEffort ?? '',
+        chrome: this.card.shuttleChrome ?? false,
+      })
+    })
   }
 }

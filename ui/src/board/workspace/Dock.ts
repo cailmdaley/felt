@@ -1,8 +1,16 @@
-import '@ui-sdk/web/segmented-control'
 import { bindAvoidKeyboard } from '@ui-sdk/core'
-import { HumanMessageIds, repeatNotice } from '../humanMessageId.js'
-import { confirmCut, dispatchWorkerStart } from '../workerStart.js'
+import { HumanMessageIds } from '../humanMessageId.js'
+import { confirmCut, dispatchWorkerStart, sendWorkerReview } from '../workerStart.js'
 export { alreadyRunningMessage } from '../workerStart.js'
+import {
+  buildKindScheduleControls,
+  ctlButton,
+  ctlField as field,
+  ctlToggle,
+  loadAgentPicker,
+  SaveStatusQueue,
+  type AgentAxes,
+} from '../workerSettingsControls.js'
 import { paintAncestry, type Ancestor } from './ancestryTrail.js'
 import { headerIcon, type HeaderIcon } from './headerIcon.js'
 import { attachConversationPicker, openActionMenu, type ConversationAction } from '../conversationMenu.js'
@@ -11,9 +19,8 @@ import { confirmWorkerStop, markVerdictHost, type Verdict } from './Verdicts.js'
 import { CONVERSATION_OPENING_CHANGED, conversationDestinations, conversationDevice, conversationOpening, linkDestination, resolveDestination, openDestination, type ConversationDestination, type WorkerOpener } from '../conversationOpening.js'
 import { go } from '../../pages/go.js'
 import { hasLiveWorker, type KanbanCard, type ShuttleKind } from '../KanbanTypes.js'
-import { agentGroups } from '../../forms/agents.js'
-import { dispatchFailureMessage, isAgentCard, postForceDispatch, type DispatchFailureBody, type PastedImage } from '../KanbanModalShared.js'
-import { getDaemonJson, postDaemonJson } from '../daemonApi.js'
+import { dispatchFailureMessage, isAgentCard, type DispatchFailureBody, type PastedImage } from '../KanbanModalShared.js'
+import { postDaemonJson } from '../daemonApi.js'
 import { buildProjectDirPrompt } from '../projectDirPrompt.js'
 import { fetchFiberIndex, filterParentCandidates } from '../fiberSearch.js'
 import { attachConversation, buildSessionHistory } from '../sessionHistory.js'
@@ -35,8 +42,6 @@ import { ListenControl } from './ListenControl.js'
 import type { PhoneListening } from '../phoneListening.js'
 import './tokens.css'
 import './dock.css'
-
-interface AgentAxes { agent: string; effort: string; chrome: boolean }
 
 export interface SessionWindow {
   text: string
@@ -257,78 +262,6 @@ function buildStrip(card: KanbanCard): HTMLElement {
   return strip
 }
 
-function ctlButton(label: string, cls: string): HTMLButtonElement {
-  const btn = document.createElement('button')
-  btn.type = 'button'
-  btn.className = `kbn-ctl-btn ${cls}`
-  btn.textContent = label
-  return btn
-}
-
-/** An on/off chip over a real checkbox: the checkbox keeps the keyboard and
- *  `.checked`, the chip is its face. */
-function ctlToggle(label: string, cls: string): { label: HTMLLabelElement; input: HTMLInputElement } {
-  const el = document.createElement('label')
-  el.className = `kbn-ctl-toggle ${cls}`
-  const input = document.createElement('input')
-  input.type = 'checkbox'
-  const text = document.createElement('span')
-  text.textContent = label
-  el.append(input, text)
-  return { label: el, input }
-}
-
-/** A row of mutually exclusive choices, all visible at once: one Tab stop,
- *  arrows move the choice. Setting `value` repaints without `valuechange`. */
-function segmented(
-  name: string,
-  options: ReadonlyArray<readonly [string, string]>,
-  initial: string,
-): HTMLElementTagNameMap['ui-segmented-control'] {
-  const el = document.createElement('ui-segmented-control')
-  el.className = 'kbn-ctl-segmented'
-  el.setAttribute('default-value', initial)
-  el.setAttribute('aria-label', name)
-  for (const [value, label] of options) {
-    const btn = document.createElement('button')
-    btn.type = 'button'
-    btn.className = 'kbn-ctl-segment'
-    btn.dataset.value = value
-    btn.textContent = label
-    const item = document.createElement('ui-segmented-control-item')
-    item.setAttribute('value', value)
-    item.setAttribute('as-child', '')
-    item.append(btn)
-    el.append(item)
-  }
-  return el
-}
-
-/** One ledger line: a label, then its controls. */
-function field(label: string, ...controls: HTMLElement[]): HTMLElement {
-  const row = document.createElement('div')
-  row.className = 'kbn-ctl-field'
-  const name = document.createElement('span')
-  name.className = 'kbn-ctl-label'
-  name.textContent = label
-  const value = document.createElement('div')
-  value.className = 'kbn-ctl-value'
-  value.append(...controls)
-  row.append(name, value)
-  return row
-}
-
-interface AgentRecord {
-  id: string
-  cli?: string
-  model?: string
-  default?: boolean
-  effort_levels?: string[]
-  default_effort?: string | null
-  chrome_capable?: boolean
-  alias_of?: string | null
-}
-
 /** The band's links: settings holds the thread's ancestry, the family's head first. */
 export interface BandNav {
   ancestry?: readonly Ancestor[]
@@ -419,8 +352,7 @@ export class Dock {
   private historySync: (() => void) | null = null
   private usage: TranscriptUsage | null = null
   private usageSession: string | undefined
-  private savesPending = 0
-  private saveTail: Promise<void> = Promise.resolve()
+  private readonly saves = new SaveStatusQueue()
   private settingStep: { key: string; run: () => void; timer: number } | null = null
   private epoch = 0
   private readonly timers = new Set<number>()
@@ -551,8 +483,7 @@ export class Dock {
     this.usage = null
     this.usageSession = undefined
     this.settingStep = null
-    this.savesPending = 0
-    this.saveTail = Promise.resolve()
+    this.saves.reset()
     this.root?.replaceChildren()
     this.ancestry = null
     this.worker = null
@@ -909,7 +840,7 @@ export class Dock {
       const reseeders: Array<() => void> = []
       const reseed = (fn: () => void): void => { reseeders.push(fn) }
       if (own) this.settingsSync = (view) => {
-        if (ledger.contains(document.activeElement) || this.savesPending || this.settingStep) return
+        if (ledger.contains(document.activeElement) || this.saves.pending > 0 || this.settingStep) return
         for (const key of ['name', 'due', 'storedHorizon', 'isCycle', 'shuttleAgent', 'shuttleEffort', 'shuttleChrome', 'shuttleKind', 'shuttleSchedule', 'shuttleTz', 'scheduleText', 'nextLaunchAt', 'inheritedProjectDir'] as const) {
           Object.assign(card, { [key]: view[key] })
         }
@@ -1135,6 +1066,7 @@ export class Dock {
     reflect: (patch: Partial<KanbanCard>) => void,
     reseed: (fn: () => void) => void,
   ): HTMLElement {
+    const epoch = this.epoch
     const col = document.createElement('div')
     col.className = 'kbn-ctl-fields'
 
@@ -1178,11 +1110,14 @@ export class Dock {
       col.append(field('Agent', agentSelect, promote))
       // The picker only fills the select the promotion reads; there is no
       // block to write to yet.
-      void this.loadAgentPicker(
-        { agentSelect, effortSelect, chromeToggle: chrome.input },
-        { agent: '', effort: '', chrome: false },
-        async () => true,
-      )
+      void loadAgentPicker({
+        base: this.shuttleBase,
+        controls: { agentSelect, effortSelect, chromeToggle: chrome.input },
+        current: { agent: '', effort: '', chrome: false },
+        onCommit: async () => true,
+        isDisposed: () => epoch !== this.epoch,
+        scheduleCommit: (axis, fn, keyboard) => this.deferSetting(axis, fn, keyboard),
+      })
       return col
     }
 
@@ -1209,14 +1144,15 @@ export class Dock {
     reseed(() => hostMove.reseed())
     void hostMove.ensureLoaded()
     col.append(hostMove.row, hostMove.confirmRow)
-    void this.loadAgentPicker(
-      { agentSelect, effortSelect, chromeToggle: chrome.input },
-      {
+    void loadAgentPicker({
+      base: this.shuttleBase,
+      controls: { agentSelect, effortSelect, chromeToggle: chrome.input },
+      current: {
         agent: card.shuttleAgent ?? '',
         effort: card.shuttleEffort ?? '',
         chrome: card.shuttleChrome ?? false,
       },
-      async (axes) => {
+      onCommit: async (axes) => {
         const ok = await this.commitAxes(card, axes, statusEl, errorEl)
         if (ok) {
           const patch: Partial<KanbanCard> = {}
@@ -1227,7 +1163,9 @@ export class Dock {
         }
         return ok
       },
-    ).then(sync => {
+      isDisposed: () => epoch !== this.epoch,
+      scheduleCommit: (axis, fn, keyboard) => this.deferSetting(axis, fn, keyboard),
+    }).then(sync => {
       if (!sync) return
       const reset = (): void => sync({ agent: card.shuttleAgent ?? '', effort: card.shuttleEffort ?? '',
         chrome: card.shuttleChrome ?? false })
@@ -1236,181 +1174,17 @@ export class Dock {
       if (!card.shuttleEffort && effortSelect.value) reflect({ shuttleEffort: effortSelect.value })
     })
 
-    // ── Kind + cron ──────────────────────────────────────────────────────
-    // The card's kind is read straight through — an absent block reads as
-    // one-shot.
-    const baseline = {
-      kind: (card.shuttleKind ?? 'oneshot') as ShuttleKind,
-      schedule: card.shuttleSchedule ?? '',
-      tz: card.shuttleTz ?? 'Europe/Paris',
-    }
-    const kind = segmented(
-      'Kind',
-      [['oneshot', 'One-shot'], ['standing', 'Standing']],
-      baseline.kind,
-    )
-
-    const cronInput = document.createElement('input')
-    cronInput.type = 'text'
-    cronInput.className = 'kbn-ctl-input kbn-ctl-cron'
-    cronInput.placeholder = '0 9 * * 1-5'
-    cronInput.value = baseline.schedule
-    cronInput.spellcheck = false
-    cronInput.setAttribute('aria-label', 'Cron')
-
-    const tzInput = document.createElement('input')
-    tzInput.type = 'text'
-    tzInput.className = 'kbn-ctl-input kbn-ctl-tz'
-    tzInput.placeholder = 'Europe/Paris'
-    tzInput.value = baseline.tz
-    tzInput.spellcheck = false
-    tzInput.setAttribute('aria-label', 'Timezone')
-
-    // The saved cron as Shuttle says it, beside the expression; an edit in
-    // progress says nothing until Shuttle has read it.
-    const spoken = document.createElement('span')
-    spoken.className = 'kbn-ctl-spoken'
-    const paintSpoken = (): void => {
-      spoken.textContent = cronInput.value.trim() === card.shuttleSchedule ? card.scheduleText ?? '' : ''
-    }
-    paintSpoken()
-    cronInput.addEventListener('input', paintSpoken)
-
-    const cronRow = field('Cron', cronInput, tzInput, spoken)
-    cronRow.hidden = baseline.kind !== 'standing'
-    col.append(field('Kind', kind), cronRow)
-    reseed(() => {
-      baseline.kind = card.shuttleKind ?? 'oneshot'
-      baseline.schedule = card.shuttleSchedule ?? ''
-      baseline.tz = card.shuttleTz ?? 'Europe/Paris'
-      kind.value = baseline.kind
-      cronInput.value = baseline.schedule
-      tzInput.value = baseline.tz
-      cronRow.hidden = baseline.kind !== 'standing'
-      paintSpoken()
+    const { kindRow, cronRow, reseed: reseedKind } = buildKindScheduleControls({
+      card: () => card,
+      statusEl,
+      errorEl,
+      savesPending: () => this.saves.pending > 0,
+      onPatch: (changes) => this.livePatch(card, changes, statusEl, errorEl),
+      onCommitted: (changes) => reflect(changes),
+      deferKind: (fn, keyboard) => this.deferSetting('kind', fn, keyboard),
     })
-
-    const livePatch = (
-      changes: { shuttleKind?: ShuttleKind; shuttleSchedule?: string; shuttleTz?: string },
-      onCommitted: () => void,
-      onFailed?: () => void,
-    ): void => {
-      void this.livePatch(card, changes, statusEl, errorEl).then((ok) => {
-        if (ok) onCommitted()
-        else onFailed?.()
-      })
-    }
-
-    // One-shot commits on the click: it needs nothing the user hasn't given,
-    // and throws away nothing a re-toggle can't restore.
-    //
-    // PROMOTING to Standing does NOT commit on the click. The toggle reveals
-    // and seeds the cron (`0 9 * * 1-5`, Europe/Paris) — seeding is not
-    // choosing — and the promotion is written when the cron is confirmed, on
-    // blur or Enter (`commitSchedule`). A promotion abandoned mid-toggle stays
-    // one-shot on the wire: a schedule is something you state, never
-    // something you're given.
-    let kindRevision = 0
-    const commitKind = (value: ShuttleKind, revision: number): void => {
-      if (value === baseline.kind && !this.savesPending) return
-      if (value === 'standing') {
-        errorEl.style.display = 'none'
-        statusEl.textContent = '↵ to save'
-        return
-      }
-      statusEl.textContent = ''
-      livePatch(
-        { shuttleKind: value },
-        () => {
-          baseline.kind = value
-          reflect({ shuttleKind: value })
-        },
-        // A refused write puts the control back on what the wire says, so
-        // the next click on the same choice retries it.
-        () => {
-          if (revision !== kindRevision) return
-          kind.value = baseline.kind
-          cronRow.hidden = baseline.kind !== 'standing'
-        },
-      )
-    }
-
-    /** Set on mousedown over a non-Standing segment while a promotion is
-     *  staged but uncommitted, so the cron field's blur doesn't commit on the
-     *  way out. */
-    let abandoningPromotion = false
-    kind.addEventListener('valuechange', (event) => {
-      const value = event.detail.value as ShuttleKind
-      const revision = ++kindRevision
-      cronRow.hidden = value !== 'standing'
-      if (value === 'standing') {
-        if (!cronInput.value.trim()) cronInput.value = '0 9 * * 1-5'
-        if (!tzInput.value.trim()) tzInput.value = 'Europe/Paris'
-        paintSpoken()
-        cronInput.focus()
-        cronInput.select()
-      }
-      this.deferSetting('kind', () => commitKind(value, revision), event.detail.reason === 'list-navigation')
-    })
-    for (const btn of kind.querySelectorAll('button')) {
-      // Backing OUT of an uncommitted promotion must write nothing, and the
-      // hazard is the BLUR the click causes: picking Standing focuses the cron
-      // field, and clicking away blurs it, which is what commits. mousedown
-      // runs before blur, so this is where the intent is knowable.
-      btn.addEventListener('mousedown', () => {
-        if (btn.dataset.value !== 'standing' && baseline.kind !== 'standing') {
-          abandoningPromotion = true
-        }
-      })
-      btn.addEventListener('click', () => {
-        abandoningPromotion = false
-      })
-    }
-    // The keyboard twin of that mousedown: an arrow off a staged Standing
-    // moves focus to the next segment before it picks it, and that focus move
-    // is the cron field's blur. Captured ahead of the group's own handler.
-    kind.addEventListener('keydown', (e) => {
-      const arrow = e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowUp'
-      if (arrow && kind.value === 'standing' && baseline.kind !== 'standing') abandoningPromotion = true
-    }, true)
-
-    // Schedule + tz commit on blur and Enter — `input` would patch mid-typed
-    // cron fragments. This is ALSO where a promotion to Standing lands, which
-    // is why the guard reads the kind chosen in the dock rather than the
-    // wire's: confirming the cron IS the act of promoting.
-    const commitSchedule = (): void => {
-      if (abandoningPromotion) {
-        abandoningPromotion = false
-        statusEl.textContent = ''
-        return
-      }
-      if (kind.value !== 'standing') return
-      const schedule = cronInput.value.trim()
-      const tz = tzInput.value.trim() || 'UTC'
-      const promoting = baseline.kind !== 'standing'
-      if (!promoting && schedule === baseline.schedule && tz === baseline.tz) return
-      if (!schedule) {
-        errorEl.textContent = 'A standing constitution needs a cron expression.'
-        errorEl.style.display = ''
-        return
-      }
-      livePatch({ shuttleKind: 'standing', shuttleSchedule: schedule, shuttleTz: tz }, () => {
-        baseline.kind = 'standing'
-        baseline.schedule = schedule
-        baseline.tz = tz
-        statusEl.textContent = ''
-        reflect({ shuttleKind: 'standing', shuttleSchedule: schedule, shuttleTz: tz })
-      })
-    }
-    for (const input of [cronInput, tzInput]) {
-      input.addEventListener('blur', commitSchedule)
-      input.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
-          e.preventDefault()
-          input.blur()
-        }
-      })
-    }
+    col.append(kindRow, cronRow)
+    reseed(reseedKind)
 
     return col
   }
@@ -1621,28 +1395,14 @@ export class Dock {
     return wrap
   }
 
-  /** A review goes to the live worker through the same force dispatch, without start authority. */
+  /** A review goes to the live worker through force dispatch, without start authority. */
   async sendReview(card: KanbanCard, message: string): Promise<void> {
-    if (!hasLiveWorker(card)) throw new Error('No live worker. Start or resume one before sending a review.')
-    let res: Response
-    try {
-      res = await postForceDispatch(this.shuttleBase, card, { user_message: message, message_id: this.messageIds.for(['review', card.originId, card.id, message].join('\0')), resume_mode: 'previous', existing_only: true })
-    } catch (err: unknown) {
-      throw new Error(`Shuttle did not answer (${(err as { message?: string })?.message ?? String(err)}), so this may still arrive. Check the worker's conversation before sending again.`)
-    }
-    const body = (await res.json().catch(() => ({}))) as DispatchFailureBody & { duplicate?: boolean; disposition?: string }
-    if (res.ok) {
-      this.messageIds.sent()
-      const notice = repeatNotice(body)
-      if (notice) throw new Error(notice)
-      this.onSaved()
-      return
-    }
-    throw new Error(res.status === 409 ? 'A worker is already running for this fiber.' : dispatchFailureMessage(body, `Requeue failed (${res.status})`, res.status))
+    await sendWorkerReview(this.shuttleBase, this.messageIds, card, message)
+    this.onSaved()
   }
 
   /**
-   * One force dispatch ({@link postForceDispatch}) with the resume intent. The
+   * One force dispatch with the resume intent. The
    * daemon resolves the session to resume from the fiber's
    * `shuttle.session_uuid`, falling back to fresh when there is nothing to
    * resume. `projectDir` is a directory the human confirmed in the prompt a
@@ -1711,173 +1471,6 @@ export class Dock {
   }
 
   /**
-   * Load the agent registry and wire the composing picker: base agent select
-   * (aliases filtered out, grouped by harness, each named by its id — the
-   * word the board card prints), an effort select whose options come from the
-   * selected agent's `effort_levels`, a chrome toggle gated on
-   * `chrome_capable`, and the session choice, which only a Codex agent has.
-   * An axis the selected agent lacks is hidden rather than shown disabled.
-   * An agent change repopulates dependent controls and writes the changed
-   * axes together; an effort, chrome or session edit writes only that axis.
-   * A refused write restores the last composition that landed. Polls re-seed
-   * the controls while settings are unfocused and no save is pending.
-   *
-   * When the registry can't be read, the controls keep showing the card's own
-   * values, frozen: the fact stays legible even where it can't be edited.
-   */
-  private async loadAgentPicker(
-    controls: {
-      agentSelect: HTMLSelectElement
-      effortSelect: HTMLSelectElement
-      chromeToggle: HTMLInputElement
-    },
-    current: AgentAxes,
-    onCommit: (axes: Partial<AgentAxes>) => Promise<boolean>,
-  ): Promise<((axes: AgentAxes) => void) | undefined> {
-    const { agentSelect, effortSelect, chromeToggle } = controls
-    const chromeChip = chromeToggle.parentElement
-    const freeze = (why: string): void => {
-      for (const el of [agentSelect, effortSelect, chromeToggle]) el.disabled = true
-      effortSelect.hidden = effortSelect.options.length === 0
-      agentSelect.title = why
-    }
-    let records: AgentRecord[]
-    try {
-      // The daemon's registry is a bare array (`shuttle agents --json`,
-      // degrading to `[]` when Shuttle is unavailable). A non-array body is
-      // malformed — treat it as empty rather than trusting it.
-      const raw = await getDaemonJson<AgentRecord[]>(`${this.shuttleBase}/api/v1/agents`)
-      records = Array.isArray(raw) ? raw : []
-    } catch {
-      freeze('Agent registry unavailable')
-      return
-    }
-
-    // Base agents only — alias records are a convenience that the composing
-    // picker supersedes; resolving one to its base + axes belongs to the
-    // registry, not this list.
-    const base = records.filter((a) => !a.alias_of)
-    if (base.length === 0) {
-      freeze('No agents in the registry')
-      return
-    }
-
-    const defaultAgent = current.agent ? undefined : base.find((a) => a.default)?.id
-    agentSelect.replaceChildren()
-    for (const group of agentGroups(base)) {
-      const optgroup = document.createElement('optgroup')
-      optgroup.label = group.label
-      for (const agent of group.agents) {
-        const opt = new Option(agent.id, agent.id)
-        if (agent.model) opt.title = agent.model
-        if (agent.id === current.agent || (!current.agent && agent.id === defaultAgent)) {
-          opt.selected = true
-        }
-        optgroup.append(opt)
-      }
-      agentSelect.append(optgroup)
-    }
-    // A current agent absent from the registry stays selectable as a custom
-    // entry so an unknown id isn't silently rewritten on the next edit.
-    if (current.agent && !base.some((a) => a.id === current.agent)) {
-      const opt = new Option(`${current.agent} (custom)`, current.agent, true, true)
-      agentSelect.prepend(opt)
-    }
-
-    const recordFor = (id: string): AgentRecord | undefined => records.find((a) => a.id === id)
-    const selectedAgent = (): string => agentSelect.value
-
-    // Repopulate effort and chrome from an agent's metadata. The
-    // selected effort is always concrete: an omitted/invalid fiber value
-    // resolves to the agent's registry default, so an agent change writes the
-    // new agent's explicit effective effort.
-    const syncDependents = (agentId: string, effort: string): void => {
-      const rec = recordFor(agentId)
-      const levels = rec?.effort_levels ?? []
-      effortSelect.replaceChildren(...levels.map((lvl) => new Option(lvl, lvl)))
-      effortSelect.disabled = levels.length === 0
-      effortSelect.hidden = levels.length === 0
-      effortSelect.value = levels.includes(effort)
-        ? effort
-        : rec?.default_effort && levels.includes(rec.default_effort)
-          ? rec.default_effort
-          : ''
-
-      const chromeOk = rec?.chrome_capable ?? false
-      chromeToggle.disabled = !chromeOk
-      if (!chromeOk) chromeToggle.checked = false
-      if (chromeChip) chromeChip.hidden = !chromeOk
-
-    }
-
-    syncDependents(selectedAgent() || current.agent, current.effort)
-    chromeToggle.checked = current.chrome && !chromeToggle.disabled
-
-    let landed = {
-      agent: selectedAgent(),
-      effort: effortSelect.value,
-      chrome: chromeToggle.checked,
-    }
-    let intended = { ...landed }
-    let revision = 0
-    const axisRequests: Partial<Record<keyof AgentAxes, number>> = {}
-    const paint = (axes: AgentAxes): AgentAxes => {
-      if (axes.agent && ![...agentSelect.options].some(option => option.value === axes.agent)) {
-        agentSelect.prepend(new Option(`${axes.agent} (custom)`, axes.agent))
-      }
-      agentSelect.value = axes.agent || defaultAgent || ''
-      syncDependents(selectedAgent(), axes.effort)
-      chromeToggle.checked = axes.chrome && !chromeToggle.disabled
-      return { agent: selectedAgent(), effort: effortSelect.value, chrome: chromeToggle.checked }
-    }
-    const sync = (axes: AgentAxes): void => {
-      landed = paint(axes)
-      intended = { ...landed }
-    }
-    const commit = (axis: keyof AgentAxes): void => {
-      const axes: AgentAxes = { agent: selectedAgent(), effort: effortSelect.value, chrome: chromeToggle.checked }
-      const patch: Partial<AgentAxes> = axis === 'agent'
-        ? Object.fromEntries(Object.entries(axes).filter(([key, value]) => value !== intended[key as keyof AgentAxes]))
-        : { [axis]: axes[axis] }
-      if (!Object.keys(patch).length) return
-      intended = axes
-      const request = ++revision
-      const keys = Object.keys(patch) as Array<keyof AgentAxes>
-      for (const key of keys) axisRequests[key] = request
-      void onCommit(patch).then((ok) => {
-        if (ok) landed = { ...landed, ...patch }
-        else {
-          // Restore only refused axes that have no newer intent behind them.
-          for (const key of keys) if (axisRequests[key] === request) Object.assign(intended, { [key]: landed[key] })
-          intended = paint(intended)
-        }
-      })
-    }
-
-    let keyboardChange = false
-    for (const select of [agentSelect, effortSelect]) {
-      select.addEventListener('keydown', event => {
-        keyboardChange = ['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)
-      })
-      select.addEventListener('pointerdown', () => { keyboardChange = false })
-      select.addEventListener('blur', () => { keyboardChange = false })
-    }
-    const scheduleCommit = (axis: keyof AgentAxes, keyboard = keyboardChange): void => {
-      keyboardChange = false
-      this.deferSetting(axis, () => commit(axis), keyboard)
-    }
-    agentSelect.addEventListener('change', () => {
-      // New agent: select its concrete default effort and re-gate chrome.
-      syncDependents(selectedAgent(), '')
-      chromeToggle.checked = chromeToggle.checked && !chromeToggle.disabled
-      scheduleCommit('agent')
-    })
-    effortSelect.addEventListener('change', () => scheduleCommit('effort'))
-    chromeToggle.addEventListener('change', () => scheduleCommit('chrome', false))
-    return sync
-  }
-
-  /**
    * Write only the changed agent axes through `set-agent`. Coupled changes
    * from picking a new agent travel in one validated write; independent axes
    * leave the daemon's other settings untouched.
@@ -1899,52 +1492,12 @@ export class Dock {
     )
   }
 
-  /**
-   * One write queue per band serializes all settings mutations. Each write
-   * clears the error, shows "Saving…", then fades "Saved" or surfaces its
-   * failure verbatim in `errorEl`. The dock stays open through
-   * every outcome — live edits don't close the dock. Returns true on
-   * success so the caller can advance its local baseline.
-   */
   private withSaveStatus(
     statusEl: HTMLElement,
     errorEl: HTMLElement,
     write: () => Promise<void>,
   ): Promise<boolean> {
-    const epoch = this.epoch
-    this.savesPending++
-    const result = this.saveTail.then(async () => {
-      if (epoch !== this.epoch) return false
-      errorEl.style.display = 'none'
-      statusEl.textContent = 'Saving…'
-      statusEl.classList.remove('kbn-detail-save-status-saved')
-      statusEl.classList.add('kbn-detail-save-status-saving')
-      try {
-        await write()
-        this.onSaved()
-        if (epoch !== this.epoch) return false
-        statusEl.textContent = 'Saved'
-        statusEl.classList.remove('kbn-detail-save-status-saving')
-        statusEl.classList.add('kbn-detail-save-status-saved')
-        this.later(() => {
-          if (statusEl.textContent === 'Saved') {
-            statusEl.textContent = ''
-            statusEl.classList.remove('kbn-detail-save-status-saved')
-          }
-        }, 1500)
-        return true
-      } catch (err: unknown) {
-        if (epoch !== this.epoch) return false
-        const msg = (err as { message?: string })?.message ?? String(err)
-        errorEl.textContent = msg
-        errorEl.style.display = ''
-        statusEl.textContent = ''
-        statusEl.classList.remove('kbn-detail-save-status-saving')
-        return false
-      }
-    }).finally(() => { if (epoch === this.epoch) this.savesPending-- })
-    this.saveTail = result.then(() => {})
-    return result
+    return this.saves.run(statusEl, errorEl, write, () => this.onSaved())
   }
 
   /**

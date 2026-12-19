@@ -7,6 +7,7 @@
 // drainage rivers, and an O(1) barycentric TerrainSampler.
 import { WETLAND_FAMILY_CODE, countryFamilyCodes, ruggednessForCode } from './country.js'
 import { RADIUS, hash, key, unworld } from './layout.js'
+import { clamp, smoothstep } from './math.js'
 import {
   BASIN_BOWL_FACTOR,
   BASIN_WARP_MAX,
@@ -69,16 +70,6 @@ const HEX_RING2: ReadonlyArray<readonly [number, number]> = (() => {
   }
   return out
 })()
-
-function clamp(v: number, lo: number, hi: number): number {
-  if (!Number.isFinite(v)) return lo
-  return v < lo ? lo : v > hi ? hi : v
-}
-
-function smoothstep(e0: number, e1: number, x: number): number {
-  const t = clamp((x - e0) / (e1 - e0), 0, 1)
-  return t * t * (3 - 2 * t)
-}
 
 function hash2(ix: number, iz: number, seed: number): number {
   let h = (Math.imul(ix, 374761393) + Math.imul(iz, 668265263) + Math.imul(seed, 1442695041)) | 0

@@ -1,6 +1,6 @@
 import { HumanMessageIds, repeatNotice } from './humanMessageId.js'
 import { dispatchFailureMessage, needsProjectDir, postForceDispatch, type DispatchFailureBody, type PastedImage } from './KanbanModalShared.js'
-import { hasWorkerToStop, type KanbanCard } from './KanbanTypes.js'
+import { hasLiveWorker, hasWorkerToStop, type KanbanCard } from './KanbanTypes.js'
 import type { SessionMode, StartWorker } from './workspace/workerActions.js'
 
 export interface WorkerStartResult {
@@ -109,4 +109,36 @@ export function createWorkerStarter(
       busy = false
     }
   }
+}
+
+/**
+ * Deliver a review note to a card's live worker through `/api/v1/dispatch`
+ * with `existing_only: true` (no start authority).
+ */
+export async function sendWorkerReview(
+  shuttleBase: string,
+  messageIds: HumanMessageIds,
+  card: KanbanCard,
+  message: string,
+): Promise<void> {
+  if (!hasLiveWorker(card)) throw new Error('No live worker. Start or resume one before sending a review.')
+  let res: Response
+  try {
+    res = await postForceDispatch(shuttleBase, card, {
+      user_message: message,
+      message_id: messageIds.for(['review', card.originId, card.id, message].join('\0')),
+      resume_mode: 'previous',
+      existing_only: true,
+    })
+  } catch (err: unknown) {
+    throw new Error(`Shuttle did not answer (${(err as { message?: string })?.message ?? String(err)}), so this may still arrive. Check the worker's conversation before sending again.`)
+  }
+  const body = (await res.json().catch(() => ({}))) as DispatchFailureBody & { duplicate?: boolean; disposition?: string }
+  if (res.ok) {
+    messageIds.sent()
+    const notice = repeatNotice(body)
+    if (notice) throw new Error(notice)
+    return
+  }
+  throw new Error(res.status === 409 ? 'A worker is already running for this fiber.' : dispatchFailureMessage(body, `Requeue failed (${res.status})`, res.status))
 }

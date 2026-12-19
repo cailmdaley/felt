@@ -3,6 +3,7 @@
 import { TREE_CLEAR, buildTree, type Clearance } from './assets.js'
 import { SEA_Y } from './geomorphology.js'
 import { DIRECTIONS, hash, key } from './layout.js'
+import { smoothstep } from './math.js'
 import type {
   AssetContext,
   AtlasLayout,
@@ -24,15 +25,6 @@ const FOOTHILL_H = 0.72
 const RIDGE_H = 1.1
 const PEAK_H = 1.6
 const HIGH_PEAK_H = 2.1
-
-function clamp(v: number, lo: number, hi: number): number {
-  return v < lo ? lo : v > hi ? hi : v
-}
-
-function smoothstep(e0: number, e1: number, x: number): number {
-  const t = clamp((x - e0) / (e1 - e0), 0, 1)
-  return t * t * (3 - 2 * t)
-}
 
 /** Classify a solved height above sea level into a mountain tier, or null for lowland. */
 export function classifyHeight(hAbove: number): MountainClass | null {

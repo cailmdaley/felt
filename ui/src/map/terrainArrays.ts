@@ -5,6 +5,7 @@ import { SEA_Y, type TerrainPatch } from './geomorphology.js'
 import { RADIUS, biomeOf, key, unworld } from './layout.js'
 import { TERRAIN_CHUNK, type TerrainChunk } from './lod.js'
 import { RIVER_LOOK } from './lookTuning.js'
+import { smoothstep } from './math.js'
 import type {
   BiomeId,
   FineTile,
@@ -44,15 +45,6 @@ export function fbm2(x: number, z: number): number {
     0.3 * noise2(x * 2.13 + 17.3, z * 2.13 - 9.1) +
     0.15 * noise2(x * 4.35 - 6.4, z * 4.35 + 12.7)
   )
-}
-
-function clamp(v: number, lo: number, hi: number): number {
-  return v < lo ? lo : v > hi ? hi : v
-}
-
-function smoothstep(e0: number, e1: number, x: number): number {
-  const t = clamp((x - e0) / (e1 - e0), 0, 1)
-  return t * t * (3 - 2 * t)
 }
 
 export interface TerrainArraysOptions {
