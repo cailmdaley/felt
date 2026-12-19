@@ -38,10 +38,17 @@ defmodule Shuttle.Poller do
     WorkerWatcher
   }
 
-  alias Shuttle.Poller.Discovery
-  alias Shuttle.Poller.Snapshot
-  alias Shuttle.Poller.SessionReconciliation
-  alias Shuttle.Poller.StandingRoles
+  alias Shuttle.Poller.{
+    Breakers,
+    Claim,
+    Discovery,
+    Eligibility,
+    Migration,
+    Publisher,
+    SessionReconciliation,
+    Snapshot,
+    StandingRoles
+  }
 
   @default_poll_interval_ms 30_000
   # A stuck felt/SSH read must not permanently stop reconciliation. The
@@ -66,41 +73,10 @@ defmodule Shuttle.Poller do
   # `config :shuttle, :dispatch_call_timeout_ms` overrides it.
   @dispatch_call_timeout_ms 30_000
   @orchestrator_state_call_timeout_ms 30_000
-  @published_state_key :shuttle_poller_published_state
   # How long a change waits to be published, so a burst of transitions
   # encodes the state once. The `:publish_debounce_ms` option overrides it.
   @published_state_debounce_ms 1_000
 
-  # Resume-loop circuit breaker. A still-active oneshot whose worker exits is
-  # re-dispatched on the next poll (resuming the prior transcript on a dirty
-  # death). When a worker dies almost immediately — a stale/unresumable session,
-  # a wrong project_dir, a TCC-blocked cwd — that re-dispatch produces another
-  # near-instant death, and the fiber churns ~every poll forever (observed: one
-  # fiber resumed 125× in a day). The breaker counts CONSECUTIVE rapid exits
-  # (worker lived < threshold) per fiber; after `max` it pauses autonomous
-  # dispatch for a cooldown and surfaces the fiber as `blocked` so a human looks.
-  # A healthy run (lived ≥ threshold) or a human force-dispatch clears the count.
-  # Lifetime-based on purpose: it needs no handoff signal from the worker.
-  @resume_loop_rapid_exit_threshold_ms 90_000
-  @resume_loop_max_rapid_exits 5
-  @resume_loop_cooldown_ms 600_000
-
-  # The dispatch preflight (`Shuttle.Dispatcher`) refuses before anything spawns
-  # when the agent's wrapper does not resolve in a login bash, or the work
-  # directory is not on this host. Both are HOST CONFIG facts: re-testing them 30
-  # seconds later cannot change the answer, and each retry spawns a fresh
-  # `bash -l` synchronously inside this GenServer — seconds per tick on a host
-  # with a heavy login profile.
-  #
-  # They also fall through the resume-loop breaker above, which is why they need
-  # their own. That breaker counts worker EXITS, and a refused dispatch never
-  # spawns a worker to exit.
-  #
-  # So a refusal parks the fiber, same shape as the breaker: it already surfaces
-  # as `blocked`, a human force-dispatch bypasses `eligible?/2` entirely, and a
-  # successful dispatch drops the entry. Shorter window than the resume loop —
-  # the fix is usually a one-line config edit, and re-testing costs one probe.
-  @preflight_cooldown_ms 300_000
   # How long a live worker may go without reporting its session before its run
   # is concluded.
   @session_capture_give_up_ms 1_800_000
@@ -111,7 +87,6 @@ defmodule Shuttle.Poller do
                          "its first turn: its harness is likely stopped at a startup prompt " <>
                          "Shuttle could not answer. Look at the worker's terminal and answer " <>
                          "it there."
-  @dispatch_failure_cooldown_ms 300_000
 
   @poll_plan_task_inputs [
     :auto_discover_felt_stores,
@@ -933,76 +908,20 @@ defmodule Shuttle.Poller do
   end
 
   @doc false
-  @spec published_state(GenServer.server()) :: map()
-  def published_state(server), do: published_lookup(server, :state_map, %{})
+  defdelegate published_state(server), to: Publisher
 
   @doc false
-  def published_state_response(server \\ Shuttle.Env.server(__MODULE__), if_none_match \\ nil) do
-    case published_lookup(server, :state_response, nil) do
-      nil ->
-        {:error, :unavailable}
-
-      response ->
-        age_ms = max(System.monotonic_time(:millisecond) - response.published_at_ms, 0)
-
-        if validator_matches?(if_none_match, response.etag) do
-          {:not_modified, Map.put(response, :age_ms, age_ms)}
-        else
-          {:ok, Map.put(response, :age_ms, age_ms)}
-        end
-    end
-  end
-
-  defp validator_matches?(validators, etag) do
-    validators
-    |> List.wrap()
-    |> Enum.flat_map(&String.split(&1, ","))
-    |> Enum.any?(fn validator ->
-      validator = String.trim(validator)
-      validator == "*" or weak_etag(validator) == weak_etag(etag)
-    end)
-  end
-
-  defp weak_etag("W/" <> etag), do: etag
-  defp weak_etag(etag), do: etag
+  defdelegate published_state_response(
+                server \\ Shuttle.Env.server(__MODULE__),
+                if_none_match \\ nil
+              ),
+              to: Publisher
 
   @doc false
-  def published_state_metrics(server \\ Shuttle.Env.server(__MODULE__)) do
-    metrics =
-      published_lookup(server, :metrics, %{
-        publish_count: 0,
-        encode_us: 0,
-        total_publish_us: 0,
-        last_encode_us: 0,
-        generation: 0,
-        incarnation: nil,
-        age_ms: nil
-      })
-
-    requests = published_lookup(server, :state_request_count, nil)
-    request_count = if requests, do: :atomics.get(requests, 1), else: 0
-
-    metrics
-    |> Map.put(:state_request_count, request_count)
-    |> maybe_put_publication_age()
-  end
+  defdelegate published_state_metrics(server \\ Shuttle.Env.server(__MODULE__)), to: Publisher
 
   @doc false
-  def record_state_request(server \\ Shuttle.Env.server(__MODULE__)) do
-    case published_lookup(server, :state_request_count, nil) do
-      nil -> :ok
-      requests -> :atomics.add(requests, 1, 1)
-    end
-
-    :ok
-  end
-
-  defp maybe_put_publication_age(%{published_at_monotonic_ms: at} = metrics)
-       when is_integer(at) do
-    Map.put(metrics, :age_ms, max(System.monotonic_time(:millisecond) - at, 0))
-  end
-
-  defp maybe_put_publication_age(metrics), do: metrics
+  defdelegate record_state_request(server \\ Shuttle.Env.server(__MODULE__)), to: Publisher
 
   @doc false
   def context_receiver(server \\ Shuttle.Env.server(__MODULE__), fiber_id)
@@ -1341,407 +1260,14 @@ defmodule Shuttle.Poller do
     |> publish_after_transition(message)
   end
 
-  defp initialize_publication(%State{} = state) do
-    table = :ets.new(:shuttle_poller_publication, [:set, :protected, read_concurrency: true])
-    requests = :atomics.new(1, signed: false)
-    cold_feed_logged = :atomics.new(1, signed: false)
-    :ets.insert(table, [{:state_request_count, requests}, {:cold_feed_logged, cold_feed_logged}])
-    incarnation = Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
-    :persistent_term.put({@published_state_key, state.self_ref}, table)
-    :persistent_term.put({@published_state_key, self()}, table)
-
-    state =
-      publish_projection(%{state | published_table: table, published_incarnation: incarnation})
-
-    %{state | published_signature: publication_signature(state)}
-  end
-
-  defp published_lookup(server, key, default) do
-    ref = server_ref(server)
-
-    try do
-      table = :persistent_term.get({@published_state_key, ref})
-
-      case :ets.lookup(table, key) do
-        [{^key, value}] -> value
-        _ -> default
-      end
-    rescue
-      ArgumentError -> default
-    catch
-      :error, :badarg -> default
-    end
-  end
-
-  defp server_ref(server) when is_pid(server), do: server
-  defp server_ref(server) when is_atom(server), do: Process.whereis(server) || server
-  defp server_ref(server), do: GenServer.whereis(server) || server
-
-  defp publish_after_transition({:noreply, state}, message),
-    do: {:noreply, schedule_or_publish(state, message)}
-
-  defp publish_after_transition({:reply, reply, state}, message),
-    do: {:reply, reply, schedule_or_publish(state, message)}
-
-  defp publish_after_transition({:stop, reason, state}, _message),
-    do: {:stop, reason, state}
-
-  defp publish_after_transition({:stop, reason, reply, state}, _message),
-    do: {:stop, reason, reply, state}
-
-  defp schedule_or_publish(%State{published_table: nil} = state, _message), do: state
-
-  defp schedule_or_publish(%State{} = state, message) do
-    signature = publication_signature(state)
-    reader_signature = reader_projection_signature(state)
-
-    state =
-      if reader_signature === state.published_reader_signature do
-        state
-      else
-        state = publish_reader_projections(state)
-        %{state | published_reader_signature: reader_signature}
-      end
-
-    if signature === state.published_signature do
-      state
-    else
-      if immediate_publication?(message) do
-        if state.published_timer_ref, do: Process.cancel_timer(state.published_timer_ref)
-        publish_projection(%{state | published_timer_ref: nil})
-      else
-        if is_nil(state.published_timer_ref) do
-          ref = Process.send_after(self(), :publish_state, state.publish_debounce_ms)
-          %{state | published_timer_ref: ref}
-        else
-          state
-        end
-      end
-    end
-  end
-
-  defp immediate_publication?(message) do
-    case message do
-      {:refresh_document, _} -> true
-      {:refresh_created_document, _, _} -> true
-      {:lifecycle_transition, _, _, _} -> true
-      {:dispatch, _, _} -> true
-      {:admit_inbox_launch, _} -> true
-      {:claim_session, _, _, _} -> true
-      {:migrate, _, _, _} -> true
-      {:kill_session, _} -> true
-      {:kill_terminal, _} -> true
-      {:capture, _, _} -> true
-      :release_boot_quarantine -> true
-      {:release_boot_quarantine, _} -> true
-      {:dispatched_identity, _, _, _} -> true
-      {:captured_session, _, _, _, _} -> true
-      {:fallback_started, _, _, _} -> true
-      {:identity_capture_failed, _, _, _} -> true
-      {:retry_identity, _, _} -> true
-      {:retry_prepared_dispatch, _, _} -> true
-      _ -> false
-    end
-  end
-
-  defp publication_signature(state) do
-    Map.take(state, [
-      :running,
-      :standing_roles,
-      :scheduled_messages,
-      :pulses,
-      :pulse_jobs,
-      :orphans,
-      :fiber_store_cache,
-      :document_cache,
-      :notes_only_rows,
-      :document_fiber_index,
-      :document_cache_stats,
-      :document_cache_ready,
-      :document_cache_partial,
-      :document_cache_refreshed_at,
-      :document_cache_last_refresh_ms,
-      :task_reads,
-      :dispatch_failures,
-      :worker_observation_seq,
-      :resume_loop,
-      :boot_quarantine,
-      :contract_check,
-      :parked_launches,
-      :own_host_id,
-      :felt_stores,
-      :max_concurrent_workers,
-      :reconciliation_hold,
-      :poll_check_in_progress,
-      :poll_stalls,
-      :last_poll_stalled_at,
-      :stall_timeout_ms,
-      :full_scan_budget_ms,
-      :discovery
-    ])
-    # Read from the runtime cache rather than the state, like the snapshot.
-    |> Map.put(:rex_endpoint, Shuttle.RexEndpoint.report())
-  end
-
-  defp publish_projection(%State{} = state) do
-    table = state.published_table
-    generation = state.published_generation + 1
-    started = System.monotonic_time(:microsecond)
-    snapshot = add_poll_health(Snapshot.build_snapshot(state), state)
-    state_map = Map.put(snapshot, :running_detail, Snapshot.running_detail(state))
-    encode_started = System.monotonic_time(:microsecond)
-    state_body = Jason.encode!(state_map)
-    encoded_us = System.monotonic_time(:microsecond) - encode_started
-    state = publish_reader_projections(state)
-    published_at_ms = System.monotonic_time(:millisecond)
-    etag = ~s(W/"#{state.published_incarnation}-#{generation}")
-    publish_us = System.monotonic_time(:microsecond) - started
-
-    metrics = %{
-      incarnation: state.published_incarnation,
-      generation: generation,
-      publish_count: state.published_count + 1,
-      encode_us: state.published_encode_us + encoded_us,
-      last_encode_us: encoded_us,
-      publish_us: publish_us,
-      total_publish_us: state.published_publish_us + publish_us,
-      published_at_monotonic_ms: published_at_ms
-    }
-
-    response = %{
-      body: state_body,
-      etag: etag,
-      generation: generation,
-      published_at_ms: published_at_ms
-    }
-
-    :ets.insert(table, [
-      {:snapshot, snapshot},
-      {:state_map, state_map},
-      {:state_body, state_body},
-      {:state_response, response},
-      {:metrics, metrics}
-    ])
-
-    %{
-      state
-      | published_generation: generation,
-        published_count: metrics.publish_count,
-        published_encode_us: metrics.encode_us,
-        published_publish_us: metrics.total_publish_us,
-        published_signature: publication_signature(state),
-        published_reader_signature: reader_projection_signature(state)
-    }
-  end
-
-  defp publish_reader_projections(state) do
-    table = state.published_table
-
-    {base_entries, state} =
-      if state.document_cache_ready, do: owner_feed_base(state), else: {[], state}
-
-    state = write_local_feed(state, base_entries)
-    cache_meta = document_cache_meta(state)
-
-    previous_ready = published_lookup(self(), :feed_ready, nil)
-
-    if state.document_cache_ready or previous_ready == true do
-      case published_lookup(self(), :cold_feed_logged, nil) do
-        nil -> :ok
-        logged -> :atomics.put(logged, 1, 0)
-      end
-    end
-
-    feed_inputs = %{
-      entries: base_entries,
-      notes_only_rows: state.notes_only_rows,
-      last_known: state.local_feed,
-      cache: cache_meta,
-      felt_stores: state.felt_stores,
-      running: state.running,
-      dispatch_failures: state.dispatch_failures,
-      pending_results: state.pending_results,
-      scheduled_messages: state.scheduled_messages,
-      pulses: pulse_rows(state),
-      unreadable: unreadable_entries(state)
-    }
-
-    binding = session_bindings()
-
-    worker_entries =
-      Enum.map(state.running, fn {runtime_key, worker} ->
-        uid = metadata_uid(worker)
-        fiber_id = fiber_address(worker)
-        fiber_document = cached_fiber(state, fiber_id) || cached_fiber(state, uid) || %{}
-        fiber = Map.take(fiber_document, ["shuttle"])
-        uuid = worker_session_uuid(worker, fiber_document)
-        current_uuid = if is_binary(uuid), do: Shuttle.SessionBinding.current(binding, uuid)
-        tasks = get_in(state.task_reads, [current_uuid, :tasks]) || []
-
-        receiver =
-          case {worker[:context_epoch], worker[:context_address]} do
-            {epoch, address} when is_integer(epoch) and is_binary(address) ->
-              {:ok, address, epoch}
-
-            _ ->
-              {:error, :authority_unknown}
-          end
-
-        projection = %{worker: worker, fiber: fiber, receiver: receiver, tasks: tasks}
-        canonical_aliases = [fiber_id, uid, fiber_document["id"]]
-        fallback_aliases = [fiber_document["slug"]]
-        {runtime_key, projection, canonical_aliases, fallback_aliases}
-      end)
-
-    # A runtime key always wins when one worker's slug happens to equal another
-    # worker's key. Fiber identifiers then win over slug fallbacks.
-    worker_views =
-      Map.new(worker_entries, fn {runtime_key, projection, _, _} -> {runtime_key, projection} end)
-
-    worker_views =
-      Enum.reduce(worker_entries, worker_views, fn {_key, projection, canonical_aliases, _},
-                                                   views ->
-        Enum.reduce(canonical_aliases, views, fn alias_id, aliases ->
-          if is_binary(alias_id) and alias_id != "" do
-            Map.put_new(aliases, alias_id, projection)
-          else
-            aliases
-          end
-        end)
-      end)
-
-    worker_views =
-      Enum.reduce(worker_entries, worker_views, fn {_key, projection, _, fallback_aliases},
-                                                   views ->
-        Enum.reduce(fallback_aliases, views, fn alias_id, aliases ->
-          if is_binary(alias_id) and alias_id != "" do
-            Map.put_new(aliases, alias_id, projection)
-          else
-            aliases
-          end
-        end)
-      end)
-
-    fiber_view_objects =
-      Enum.map(state.document_fiber_index, fn {fiber_id, fiber} ->
-        {{:fiber_view, fiber_id}, Map.take(fiber, ["shuttle"])}
-      end)
-
-    old_fiber_keys =
-      Enum.map(:ets.match_object(table, {{:fiber_view, :_}, :_}), &elem(&1, 0))
-
-    new_fiber_keys = MapSet.new(Enum.map(fiber_view_objects, &elem(&1, 0)))
-
-    :ets.insert(
-      table,
-      [
-        {:feed_inputs, feed_inputs},
-        {:feed_ready, state.document_cache_ready},
-        {:thread_inputs, published_thread_inputs(state)},
-        {:fiber_stores, published_fiber_stores(state)},
-        {:parked_index, Snapshot.parked_index(state.parked_launches)},
-        {:worker_views, worker_views}
-      ] ++ fiber_view_objects
-    )
-
-    Enum.each(old_fiber_keys, fn key ->
-      if not MapSet.member?(new_fiber_keys, key), do: :ets.delete(table, key)
-    end)
-
-    state
-  end
-
-  # The local feed on disk follows the owner feed once a listing has succeeded
-  # (`document_cache_refreshed_at`, set only by a complete successful listing);
-  # until then the remembered rows stay served and the file keeps them, so a
-  # failed first listing cannot erase them. Writes run off the Poller in a
-  # task, one at a time, coalesced by `Shuttle.Poller.LocalFeed.offer/2`. The
-  # feed is offered on every reader publication and every poll, so a failed
-  # write is retried by the next poll even when nothing it shows has changed.
-  defp offer_local_feed(%State{document_cache_ready: true} = state) do
-    {base, state} = owner_feed_base(state)
-    write_local_feed(state, base)
-  end
-
-  defp offer_local_feed(state), do: state
-
-  defp write_local_feed(%State{document_cache_refreshed_at: nil} = state, _base), do: state
-
-  defp write_local_feed(%State{own_host_id: host} = state, base) do
-    Shuttle.Poller.LocalFeed.submit(host, base)
-    %{state | local_feed: []}
-  end
-
-  defp published_fiber_stores(state) do
-    for {_key, %{entry: %{fiber: %{"uid" => uid}, felt_store: store}}} <- state.document_cache,
-        is_binary(uid),
-        into: %{},
-        do: {uid, store}
-  end
-
-  defp published_thread_inputs(%State{document_cache_ready: false}), do: {:error, :cold}
-
-  defp published_thread_inputs(state) do
-    entries =
-      Enum.map(state.document_cache, fn {_key, cached} ->
-        pending_entry(cached.entry, state.pending_results)
-      end)
-      |> Shuttle.Pulse.stamp(pulse_rows(state))
-      |> stamp_runtime(state.running)
-      |> Snapshot.put_dispatch_errors(state.dispatch_failures)
-
-    %{
-      entries: entries,
-      local_live: MapSet.new(Map.keys(state.running)),
-      own_host_id: state.own_host_id,
-      fleet: state.fleet
-    }
-  end
-
-  defp log_cold_feed_once(server, %{state: "cold"}) do
-    case published_lookup(server, :cold_feed_logged, nil) do
-      nil ->
-        :ok
-
-      logged ->
-        if :atomics.compare_exchange(logged, 1, 0, 1) == :ok do
-          Logger.info("owner feed served from COLD document cache (poll not yet warmed)")
-        end
-    end
-  end
-
-  defp log_cold_feed_once(_server, _cache), do: :ok
-
-  defp published_worker_view(server, fiber_id) do
-    server
-    |> published_lookup(:worker_views, %{})
-    |> Map.get(fiber_id)
-  end
-
-  defp reader_projection_signature(state) do
-    state
-    |> Map.take([
-      :running,
-      :document_cache,
-      :notes_only_rows,
-      :document_fiber_index,
-      :document_cache_ready,
-      :document_cache_partial,
-      :document_cache_refreshed_at,
-      :document_cache_last_refresh_ms,
-      :document_cache_stats,
-      :task_reads,
-      :pending_results,
-      :scheduled_messages,
-      :pulses,
-      :pulse_jobs,
-      :fleet,
-      :parked_launches,
-      :felt_stores,
-      :own_host_id
-    ])
-    |> Map.put(:unreadable, unreadable_entries(state))
-  end
+  defp initialize_publication(%State{} = state), do: Publisher.initialize_publication(state)
+  defp published_lookup(server, key, default), do: Publisher.published_lookup(server, key, default)
+  defp publish_after_transition(result, message), do: Publisher.publish_after_transition(result, message)
+  defp publication_signature(state), do: Publisher.publication_signature(state)
+  defp publish_projection(%State{} = state), do: Publisher.publish_projection(state)
+  defp offer_local_feed(state), do: Publisher.offer_local_feed(state)
+  defp log_cold_feed_once(server, cache), do: Publisher.log_cold_feed_once(server, cache)
+  defp published_worker_view(server, fiber_id), do: Publisher.published_worker_view(server, fiber_id)
 
   defp transition_info({:deliver_thread_results, entries, own_host, callers}, state) do
     poller = self()
@@ -2748,12 +2274,14 @@ defmodule Shuttle.Poller do
   def running_key(_, _), do: nil
 
   # Read the harness from the worker or its resolved agent recipe.
-  defp worker_cli(worker, fiber) do
+  @doc false
+  def worker_cli(worker, fiber) do
     Map.get(worker || %{}, :context_harness) ||
       (fiber && get_in(fiber, ["shuttle", "resolved", "agent", "cli"]))
   end
 
-  defp worker_session_uuid(worker, fiber) do
+  @doc false
+  def worker_session_uuid(worker, fiber) do
     worker = worker || %{}
 
     value =
@@ -2770,7 +2298,8 @@ defmodule Shuttle.Poller do
   @doc false
   def cached_fiber(%{document_fiber_index: index}, fiber_id), do: Map.get(index, fiber_id)
 
-  defp running_worker(%State{} = state, fiber_id) do
+  @doc false
+  def running_worker(%State{} = state, fiber_id) do
     case running_key(state, fiber_id) do
       nil -> nil
       key -> Map.get(state.running, key)
@@ -3466,11 +2995,12 @@ defmodule Shuttle.Poller do
   # fiber, or anything else replaced `document_cache`) recomputes once and
   # re-memoizes — there is no separate derived field for a mutation path to
   # forget to update.
-  defp owner_feed_base(%State{owner_feed_cache: {cache, base}, document_cache: cache} = state) do
+  @doc false
+  def owner_feed_base(%State{owner_feed_cache: {cache, base}, document_cache: cache} = state) do
     {base, state}
   end
 
-  defp owner_feed_base(%State{document_cache: document_cache, own_host_id: own_host_id} = state) do
+  def owner_feed_base(%State{document_cache: document_cache, own_host_id: own_host_id} = state) do
     base =
       document_cache
       |> Map.values()
@@ -3580,7 +3110,8 @@ defmodule Shuttle.Poller do
     end)
   end
 
-  defp pending_entry(entry, pending),
+  @doc false
+  def pending_entry(entry, pending),
     do:
       Map.put(
         entry,
@@ -3588,9 +3119,10 @@ defmodule Shuttle.Poller do
         Map.get(pending, entry.fiber["uid"] || entry.fiber["id"], 0)
       )
 
-  defp stamp_runtime(entries, running) when map_size(running) == 0, do: entries
+  @doc false
+  def stamp_runtime(entries, running) when map_size(running) == 0, do: entries
 
-  defp stamp_runtime(entries, running) do
+  def stamp_runtime(entries, running) do
     # `activity` is the `session => %{last_event_at, phase, since}` map derived
     # from this host's events.jsonl: each tracked session's phase category
     # ("attention" / "waiting" / "working"), when it entered it, and its latest
@@ -4075,7 +3607,8 @@ defmodule Shuttle.Poller do
 
   defp reconcile_launch_by_pid(_binding, _meta, _since_ms, _harness, _exclude, _procs), do: nil
 
-  defp refresh_worker_document(state, fiber_id) do
+  @doc false
+  def refresh_worker_document(state, fiber_id) do
     state = protect_change_read(state, fiber_id)
 
     read =
@@ -4169,7 +3702,8 @@ defmodule Shuttle.Poller do
     state
   end
 
-  defp refresh_document_entry(%State{} = state, fiber_id, stores \\ nil) do
+  @doc false
+  def refresh_document_entry(%State{} = state, fiber_id, stores \\ nil) do
     state = protect_change_read(state, fiber_id)
     # A document's `id` is the fiber's uid, so a slug-addressed refresh matches
     # on the carried `slug` too.
@@ -4220,409 +3754,32 @@ defmodule Shuttle.Poller do
     )
   end
 
-  # The autonomous-tick eligibility filter: the shared `eligible?` predicate,
-  # uniform across kinds. Force-dispatch bypasses it entirely.
-  defp filter_eligible(candidates, state) do
-    Enum.filter(candidates, &eligible?(&1, state))
-  end
+  defp filter_eligible(candidates, state), do: Eligibility.filter_eligible(candidates, state)
 
-  # Durable interrupted-worker markers authorize restoration across daemon
-  # restarts when the conversation's transcript is present on this host;
-  # otherwise (e.g. a re-homed constitution) it parks as fresh work.
-  # Dispatcher re-fetches the fiber before restoring its conversation.
-  # Fresh work stays parked; due standing runs and due pulse ticks carry
-  # scheduled authorization.
-  defp park_autonomous_launches(dispatchable, %State{} = state) do
-    now = DateTime.utc_now()
+  defp park_autonomous_launches(dispatchable, %State{} = state),
+    do: Eligibility.park_autonomous_launches(dispatchable, state)
 
-    # A due standing constitution also flows through the boot quarantine: its cron
-    # occurrence is a fixed-time authorization the human already gave, and a
-    # restart that happens to straddle 09:00 must not silently eat the run
-    # (the schedule is bounded — one occurrence, never a stale backlog). A due
-    # pulse tick is the same kind of authorization and flows through too.
-    # Contract skew is the exception: there every shelled write is suspect,
-    # so the role holds like everything else until a contract check matches.
-    # A tempered seat it saw running has no conversation to restore: its next
-    # session is fresh work, authorized only by its due tick.
-    {resume, fresh} =
-      Enum.split_with(dispatchable, fn fiber ->
-        key = runtime_key_for_fiber(fiber)
+  defp standing?(fiber), do: Eligibility.standing?(fiber)
+  defp dispatch_eligible?(fiber, state, opts), do: Eligibility.dispatch_eligible?(fiber, state, opts)
 
-        (MapSet.member?(state.was_running, key) and not Shuttle.Pulse.tempered_session?(fiber)) or
-          (state.contract_check.ok and
-             ((not standing?(fiber) and Shuttle.Continuation.restoration?(fiber)) or
-                StandingRoles.standing_role_due?(fiber) or
-                Shuttle.Pulse.due?(state.pulses[key], now)))
-      end)
+  defp dispatch_ineligible_reason(fiber, state, opts),
+    do: Eligibility.dispatch_ineligible_reason(fiber, state, opts)
 
-    inbox =
-      for {key, %{inbox: true} = entry} <- state.parked_launches,
-          not Map.has_key?(state.running, key),
-          into: %{},
-          do: {key, entry}
-
-    parked =
-      Map.new(fresh, fn fiber ->
-        key = runtime_key_for_fiber(fiber)
-
-        {key,
-         Map.get(state.parked_launches, key) ||
-           %{fiber_id: fiber_address(fiber), uid: metadata_uid(fiber), parked_at: now}}
-      end)
-
-    {resume, %{state | parked_launches: Map.merge(inbox, parked)}}
-  end
-
-  # A STANDING (cron-driven) constitution's exit concludes its run and leaves it
-  # armed for the next tick; a oneshot's exit leaves it to the poll loop.
-  defp standing?(fiber), do: fiber_kind(fiber) == "standing"
-
-  # PURE — fiber frontmatter and in-memory runtime maps only. Every gate that
-  # needs the filesystem (only one: does the project_dir exist) lives in
-  # `do_dispatch_fiber/3`, which runs only for a fiber that is actually being
-  # dispatched. That is the whole TCC story: a project_dir
-  # hosted in a macOS file provider (iCloud Drive, `~/Library/CloudStorage`)
-  # raises an un-grantable "access data from other apps" prompt on every touch,
-  # so a fiber the poller merely LOOKS at each tick must never be touched at
-  # all — however many ticks it sits there, parked, closed, or refused.
-  defp eligible?(fiber, state) do
-    shuttle = Map.get(fiber, "shuttle")
-    status = Map.get(fiber, "status", "")
-    fiber_id = Map.get(fiber, "id", "")
-
-    cond do
-      # Must target this daemon. Exactly `block.host == own_host_id`; an
-      # absent host is unowned and ineligible everywhere (no wildcard, no
-      # "local" default).
-      not host_owned?(shuttle, state.own_host_id) ->
-        false
-
-      # The file no longer parses: this row is the last one read
-      # (`Discovery.carry_unreadable/2`), and a launch would work from it.
-      Discovery.unreadable?(fiber) ->
-        false
-
-      # `status: active` is the SOLE dispatch gate. A fiber is shuttle-managed
-      # iff it carries a shuttle: block;
-      # it dispatches iff status is active. `open` is a draft/paused (not
-      # dispatched); `closed` is awaiting review or a verdict. A standing
-      # constitution stays active between runs; paused (`open`) or retired
-      # (`closed`), it does not dispatch. An existing tempered verdict is never
-      # automatically cleared.
-      status != "active" ->
-        false
-
-      # A live worker serves a standing constitution's due occurrence; an idle
-      # unscheduled run was already ended this poll
-      # (`StandingRoles.conclude_idle_unscheduled_runs/2`).
-      tracked?(state, fiber_id, runtime_key_for_fiber(fiber)) ->
-        false
-
-      Shuttle.Pulse.dormant_wait?(
-        fiber,
-        state.pulses[runtime_key_for_fiber(fiber)],
-        DateTime.utc_now()
-      ) ->
-        false
-
-      # Resume-loop circuit breaker is open: this fiber's workers keep dying
-      # almost immediately, so autonomous re-dispatch is paused for a cooldown
-      # (it surfaces as `blocked`). A human force-dispatch bypasses eligible?
-      # entirely and clears the breaker; a healthy run clears it on exit.
-      resume_loop_open?(state, runtime_key_for_fiber(fiber)) ->
-        false
-
-      # A dispatch preflight refused this fiber recently — its agent's wrapper
-      # does not resolve in a login bash, or its work directory is not on this
-      # host. Neither changes between ticks, and re-probing costs a fresh
-      # `bash -l` every time, so the fiber is parked for a cooldown (it surfaces
-      # as `blocked`, carrying the message that names the fix). A force-dispatch
-      # bypasses eligible? entirely; a successful dispatch drops the entry.
-      preflight_cooldown_open?(state, runtime_key_for_fiber(fiber)) or
-          dispatch_failure_cooldown_open?(state, runtime_key_for_fiber(fiber)) ->
-        false
-
-      # Standing constitutions have additional preconditions; a oneshot that reaches
-      # here has passed every gate.
-      block_kind(shuttle) == "standing" ->
-        StandingRoles.standing_role_due?(fiber)
-
-      true ->
-        true
-    end
-  end
-
-  # Eligibility for an explicit dispatch call (POST /api/v1/dispatch).
-  #
-  # No mode starts a fiber whose store may not start work. Three modes, in
-  # priority order:
-  #
-  #   1. `force: true` — manual human-triggered dispatch from the kanban
-  #      "New session" / "Resume" buttons. Bypasses every condition except
-  #      the one intent *can't* override: the shuttle block must be owned by
-  #      this host (no block, or one homed elsewhere, cannot spawn here).
-  #      Status, kind, schedule and the breaker cooldowns are all overridden:
-  #      closed, draft and not-yet-due fibers dispatch on force.
-  #
-  #   2. `inbox: true` — a session for messages in the fiber's inbox
-  #      (`Shuttle.Delivery.start_for_inbox/1`): the document must pass
-  #      `Shuttle.Delivery.inbox_gate/2` as it stands, since such a launch
-  #      never arms or reopens it. The Poller's own holds were checked by
-  #      `inbox_admission/3` in the same call.
-  #
-  #   3. Default — the full `eligible?` check (host, status, liveness,
-  #      breakers, standing schedule).
-  #
-  # `ad_hoc` alone selects no mode: every caller that sets it also sets `force`
-  # or `inbox` (the controller folds `force: force or ad_hoc`,
-  # `Shuttle.Transition` passes both), and the autonomous tick reaches
-  # `do_dispatch_fiber/2` directly without ever entering this call.
-  defp dispatch_eligible?(fiber, state, opts) do
-    cond do
-      Shuttle.FeltStores.check_starts_work(fiber) != :ok ->
-        false
-
-      Keyword.get(opts, :force, false) ->
-        force_dispatch_eligible?(fiber, state)
-
-      Keyword.get(opts, :inbox, false) ->
-        not Discovery.unreadable?(fiber) and
-          Shuttle.Delivery.inbox_gate(fiber, state.own_host_id) == :ok
-
-      true ->
-        eligible?(fiber, state)
-    end
-  end
-
-  # Force-dispatch predicate: only the irreducible requirements. The user
-  # explicitly clicked dispatch; honor the intent.
-  defp force_dispatch_eligible?(fiber, state) do
-    host_owned?(Map.get(fiber, "shuttle"), state.own_host_id) and not Discovery.unreadable?(fiber)
-  end
-
-  # Names WHY a dispatch was refused so the kanban can say something true
-  # instead of the catch-all "disabled, not yet due, or closed". The most
-  # common confusing case is a remote-homed fiber dispatched against the wrong
-  # daemon: a force-dispatch of a `host: <remote>` fiber that reaches any daemon
-  # whose `own_host_id` differs fails `host_owned?` and is reported as
-  # `:homed_elsewhere`. The reason atoms (`:homed_elsewhere`, `:project_dir_missing`,
-  # `:disabled`, `:closed`, `:no_shuttle_block`,
-  # `:not_due_or_blocked`) are surfaced to the UI as accurate copy.
-  #
-  # A fiber parked by a preflight refusal is the other case worth naming: the
-  # refusal already knows exactly what is wrong and how to fix it, and reporting
-  # "not yet due" instead would send the human to the clock for the length of
-  # the cooldown. `remembered_preflight_refusal/2` hands the recorded refusal
-  # back verbatim, so an explicit dispatch during the cooldown produces the same
-  # 422 (same tag, same message) the autonomous refusal did.
-  #
-  # Only called on the ineligible branch, so the eligible (dispatch-now) path is
-  # untouched. For a force/ad_hoc dispatch the irreducible gate is `force_*`'s;
-  # for a plain dispatch the fuller `eligible?` rules apply, so the reason is
-  # computed against the same `force` intent the caller passed.
-  defp dispatch_ineligible_reason(fiber, state, opts) do
-    if Keyword.get(opts, :inbox, false) and not Keyword.get(opts, :force, false) do
-      if Discovery.unreadable?(fiber) do
-        {:not_eligible, {:unreadable, Map.get(fiber, "path"), fiber["unreadable"]}}
-      else
-        {:error, reason} = Shuttle.Delivery.inbox_gate(fiber, state.own_host_id)
-        reason
-      end
-    else
-      forced_or_plain_ineligible_reason(fiber, state, opts)
-    end
-  end
-
-  defp forced_or_plain_ineligible_reason(fiber, state, opts) do
-    shuttle = Map.get(fiber, "shuttle")
-    status = Map.get(fiber, "status", "")
-    forced? = Keyword.get(opts, :force, false)
-
-    # Only for a non-forced dispatch: a force bypasses the cooldown outright
-    # (`force_dispatch_eligible?/2`), so it can never be what blocks one.
-    remembered = if forced?, do: nil, else: remembered_preflight_refusal(state, fiber)
-    starts_work = Shuttle.FeltStores.check_starts_work(fiber)
-
-    cond do
-      Discovery.unreadable?(fiber) and
-          (not is_map(shuttle) or host_owned?(shuttle, state.own_host_id)) ->
-        {:not_eligible, {:unreadable, Map.get(fiber, "path"), fiber["unreadable"]}}
-
-      not is_map(shuttle) ->
-        {:not_eligible, :no_shuttle_block}
-
-      not host_owned?(shuttle, state.own_host_id) ->
-        {:not_eligible, {:homed_elsewhere, Map.get(shuttle, "host"), state.own_host_id}}
-
-      starts_work != :ok ->
-        {:error, refusal} = starts_work
-        refusal
-
-      # These two only gate a NON-forced dispatch (force overrides status): a
-      # draft (status: open) or a closed/awaiting fiber is reported so a plain
-      # dispatch failure is legible. The one filesystem refusal
-      # (`:project_dir_missing`) is not computed here at all — it comes back
-      # from the dispatch attempt itself, in this same
-      # `{:not_eligible, reason}` shape.
-      not forced? and status == "closed" ->
-        {:not_eligible, :closed}
-
-      not forced? and status != "active" ->
-        {:not_eligible, :disabled}
-
-      remembered != nil ->
-        remembered
-
-      true ->
-        {:not_eligible, :not_due_or_blocked}
-    end
-  end
-
-  # The refusal `preflight_cooldown_open?/2` is parking this fiber on, in the
-  # shape its own surface already renders:
-  #
-  #   * the three message-carrying refusals come back as `{tag, message}` —
-  #     exactly what `Dispatcher.dispatch/2` returned when it refused, so the
-  #     dispatch controller's preflight clause renders the 422 with the tag and
-  #     the operator message rather than a flat `not_eligible`
-  #   * `:project_dir_missing` carries a path, not a message, and the controller
-  #     already renders it as an ineligibility detail, so it keeps that shape
-  #
-  # `nil` when no cooldown is open, or when the recorded reason is something
-  # else (a bare atom like `:watcher_start_failed`) — the caller then falls
-  # through to its own reasons.
-  defp remembered_preflight_refusal(%State{} = state, fiber) do
-    runtime_key = runtime_key_for_fiber(fiber)
-
-    if preflight_cooldown_open?(state, runtime_key) do
-      case Map.get(state.dispatch_failures, runtime_key) do
-        %{reason: {tag, message}} when Dispatcher.refusal?(tag, message) ->
-          {tag, message}
-
-        %{reason: {:project_dir_missing, _dir} = reason} ->
-          {:not_eligible, reason}
-
-        _ ->
-          nil
-      end
-    end
-  end
-
-  # THE single host-ownership predicate. A fiber is owned by this daemon when
-  # its shuttle block carries an explicit `host:` equal to this daemon's
-  # `own_host_id`. There is no `nil`-as-wildcard and no `"local"` default: an
-  # absent or empty `host:` is unowned everywhere and therefore ineligible on
-  # every daemon — loud (the fiber simply never dispatches and the absence is
-  # visible in its frontmatter), never silently mis-dispatched on the wrong
-  # machine. Every dispatch path (poll, force, standing, orphan-resurrection)
-  # routes through this one function. Strict equality: a block is owned by
-  # exactly one named host — no `"local"` default, no `nil`-pin wildcard.
   @doc false
-  def host_owned?(shuttle, own_host_id) when is_map(shuttle) do
-    case Map.get(shuttle, "host") do
-      host when is_binary(host) and host != "" -> host == own_host_id
-      _ -> false
-    end
-  end
+  defdelegate host_owned?(shuttle, own_host_id), to: Eligibility
 
-  def host_owned?(_, _), do: false
-
-  # The declared `project_dir`, expanded. PURE — `Path.expand/1` and nothing
-  # else, so it costs nothing to call for any fiber on any tick. Whether the
-  # directory EXISTS is `project_dir_for_dispatch/1`'s question, asked once, at
-  # the dispatch. An absent/empty project_dir is nil: the worker starts in the
-  # fiber's owning felt store.
-  defp declared_project_dir(shuttle) when is_map(shuttle) do
-    case Map.get(shuttle, "project_dir") do
-      dir when is_binary(dir) and dir != "" -> Shuttle.Env.expand(dir)
-      _ -> nil
-    end
-  end
-
-  defp declared_project_dir(_), do: nil
-
-  # ── The project_dir touch ──
-  #
-  # The place the poller touches `shuttle.project_dir` on disk (with its twin
-  # for a human's start, `check_start_directory/3`), and it runs for a fiber
-  # that has passed every pure gate and is about to have a worker spawned into
-  # that directory. Everything upstream — eligibility,
-  # parking, the snapshot — reads frontmatter and runtime maps alone, so a
-  # fiber the poller merely LOOKS at each tick is never stat'd, however long it
-  # sits there.
-  #
-  # That is a TCC rule, not an optimization: a project_dir in a macOS file
-  # provider (iCloud Drive, `~/Library/CloudStorage`) answers every touch with
-  # an "access data from other apps" prompt that cannot be granted to a
-  # launchd-run daemon, so the cost of a touch is a dialog on someone's screen,
-  # not a syscall. Here the spawn would raise it anyway.
-  #
-  # Returns `{:ok, work_dir}` — the declared `project_dir` when it exists here,
-  # else `nil` for a block that declares none, meaning the worker starts in the
-  # fiber's owning felt store. A declared `project_dir` must exist on THIS host:
-  # present-but-missing means the checkout lives on another machine, and the
-  # dispatch refuses with `:project_dir_missing` rather than downgrading the
-  # worker's cwd to a felt store.
-  #
-  # There is deliberately NO exclusion between workers sharing a checkout: two
-  # (or ten) workers may run in one project_dir.
-  defp project_dir_for_dispatch(fiber) do
-    declared = declared_project_dir(Map.get(fiber, "shuttle"))
-
-    cond do
-      is_nil(declared) -> {:ok, nil}
-      Shuttle.FS.dir?(declared) -> {:ok, declared}
-      true -> {:error, {:project_dir_missing, declared}}
-    end
-  end
+  defp declared_project_dir(shuttle), do: Eligibility.declared_project_dir(shuttle)
+  defp project_dir_for_dispatch(fiber), do: Eligibility.project_dir_for_dispatch(fiber)
 
   @doc """
   This daemon's `own_host_id` — the identity it advertises for the
-  `shuttle.host` dispatch filter. Public so other callers (e.g.
-  `ShuttleWeb.FiberController` when stamping a `host:` on a new fiber) share
-  the exact same resolution.
-
-  This is the daemon's one source of its host identity. Every surface that
-  stamps or matches `shuttle.host` — the dispatch filter, the
-  `/api/v1/fibers` owned feed, the `host:` stamp on new fibers, the
-  state/snapshot endpoints — goes through here, so a daemon's advertised
-  identity is single-valued by construction. Do not derive a hostname
-  anywhere else in the daemon: the identity comes from `SHUTTLE_HOST` or from
-  `shuttle host --json`, the same resolver the CLI stamps with.
-
-  A pure `:persistent_term` read, never a shell. `server`'s own slot (the
-  value its `init/1` froze) wins; otherwise this reads the daemon identity
-  `freeze_daemon_host_id!/1` resolved once at application start, before the
-  endpoint bound. Post-launch drift (an operator editing `~/.shuttle/host`
-  while the daemon runs, a respawn exporting a different `SHUTTLE_HOST`)
-  therefore cannot split routing from ownership mid-run.
-
-  `own_host_id/0` targets the default-named `#{inspect(__MODULE__)}` — the
-  production singleton every external consumer (controllers,
-  `Shuttle.FiberDocuments`, `Shuttle.OriginRouter`) means by
-  "this daemon's identity". `own_host_id/1` targets a specific `server` for
-  a test poller started under a different name.
+  `shuttle.host` dispatch filter.
   """
   defdelegate own_host_id(), to: Shuttle.Poller.HostIdentity
   defdelegate own_host_id(server), to: Shuttle.Poller.HostIdentity
   defdelegate freeze_daemon_host_id!(cli_opts \\ []), to: Shuttle.Poller.HostIdentity
   defdelegate daemon_host_id(), to: Shuttle.Poller.HostIdentity
 
-  # Resolves which configured felt store owns `fiber_id` — the store root used
-  # to shell subsequent felt commands.
-  #
-  # Resolution order:
-  # 1. State cache (fast; populated by `Discovery.discover/2` each poll cycle)
-  # 2. Ask felt: `FeltStores.store_for_fiber/2` (against THIS daemon's
-  #    `state.felt_stores`) shells `felt show -j` (or a uid scan) and reports the
-  #    owning store directly, reading felt's carried path rather than
-  #    reconstructing or globbing candidate files.
-  #
-  # Returns {:ok, store} for the store that owns the fiber, or {:error,
-  # :not_found | :timeout} when no configured store claims it.
-  #
-  # The poll cycle fills the cache from `Discovery.discover/2`'s store map; a
-  # resolution here is not cached.
   defp store_for_fiber(fiber_id, state) do
     case Map.get(state.fiber_store_cache, Map.get(state.uid_slug_index, fiber_id, fiber_id)) do
       store when is_binary(store) -> {:ok, store}
@@ -4630,8 +3787,6 @@ defmodule Shuttle.Poller do
     end
   end
 
-  # The fiber's owning felt store, falling back to the first configured store
-  # when resolution fails (callers need some store to shell Shuttle against).
   @doc false
   def owning_store(fiber_id, state) do
     case store_for_fiber(fiber_id, state) do
@@ -4646,54 +3801,11 @@ defmodule Shuttle.Poller do
     end
   end
 
-  # The agent id for snapshot metadata, read off Shuttle's resolved record.
-  # Prefers the effective `shuttle.resolved.agent.id`, falls back to the raw
-  # `shuttle.agent` name, then `"unknown"` — this is a display/metadata label,
-  # never a dispatch decision, so a best-effort label is correct when Shuttle
-  # emitted no resolution.
   @doc false
-  def agent_id_from_fiber(fiber) when is_map(fiber) do
-    get_in(fiber, ["shuttle", "resolved", "agent", "id"]) ||
-      get_in(fiber, ["shuttle", "agent"]) || "unknown"
-  end
+  defdelegate agent_id_from_fiber(fiber), to: Eligibility
 
-  # A fiber's configured agent is an execution recipe. It makes a useful
-  # running-card label, but it cannot prove what an external claimant was
-  # actually running. Ledger provenance therefore carries only an explicit
-  # claimant assertion, or an agent id already persisted in the ledger.
-  defp explicit_claim_agent(opts) do
-    agent_presence(Keyword.get(opts, :agent))
-  end
-
-  defp agent_presence(agent) when is_binary(agent) do
-    if String.trim(agent) == "", do: nil, else: agent
-  end
-
-  defp agent_presence(_), do: nil
-
-  # `created_at` is an INSTANT, and the store legitimately holds mixed offsets —
-  # a fiber created in Paris reads `+02:00`, the same second in Berkeley reads
-  # `-07:00`. String order resolves inside the time field long before it reaches
-  # the offset suffix, so comparing the raw strings orders by local wall clock
-  # rather than by instant: "2026-07-27T09:00:00-07:00" sorts BELOW
-  # "2026-07-27T18:00:00+02:00" though both are 16:00Z. Parse to a comparable
-  # instant and compare numerically. This is a comparator fix only — the mixed
-  # offsets are correct data that was being read wrongly, so nothing migrates.
-  # A missing or unparseable value keeps its previous position (first), then
-  # ties break on id, so ordering stays total and deterministic.
   @doc false
-  def sort_candidates(candidates) do
-    Enum.sort_by(candidates, fn fiber ->
-      {created_at_key(Map.get(fiber, "created_at")), Map.get(fiber, "id", "")}
-    end)
-  end
-
-  defp created_at_key(value) do
-    case iso_to_unix_ms(value) do
-      ms when is_integer(ms) -> {1, ms}
-      _ -> {0, 0}
-    end
-  end
+  defdelegate sort_candidates(candidates), to: Eligibility
 
   # Serialized question clearing refreshes the cached document after writing.
   defp write_lifecycle(state, verb, slug, args \\ []) do
@@ -5403,455 +4515,16 @@ defmodule Shuttle.Poller do
     {entries, live, reachable}
   end
 
-  # The claim verb's local branch: validate fiber + live session, rename the
-  # session to the canonical worker name, register it in `running` with a
-  # watcher, log the dispatch-shaped history event, and refresh the document
-  # cache so the board reflects the claim immediately.
-  defp do_claim_session(%State{} = state, fiber_id, uid, tmux_session, opts) do
-    state = reconcile_running_fiber(state, fiber_id)
-    canonical = Dispatcher.session_name(fiber_id, uid)
-    interrupted = interrupted_claim?(state.runner, tmux_session, canonical, opts)
-
-    state =
-      if interrupted and running_worker(state, fiber_id) do
-        stop_watcher(running_worker(state, fiber_id))
-        remove_running(state, running_key(state, fiber_id))
-      else
-        state
-      end
-
-    running = running_worker(state, fiber_id)
-
-    # Pass the resolved uid so the pre-check sees the fiber's
-    # `<leaf>-<uid>-shuttle` name — a live session under it for a
-    # not-yet-running fiber is then refused with :already_running instead of
-    # degrading to a rename collision.
-    live_session =
-      case fetch_fiber_full(fiber_id, state) do
-        {:ok, fiber} ->
-          if not interrupted and Dispatcher.worker_present?(fiber, state.runner),
-            do:
-              Shuttle.Terminal.worker_name(
-                state.runner,
-                Dispatcher.session_name(fiber["id"], fiber["uid"])
-              )
-
-        {:error, _} ->
-          nil
-      end
-
-    cond do
-      running != nil and Shuttle.Terminal.native_ref?(tmux_session) ->
-        # Native addresses survive a claim's rename. Let the backend prove
-        # that the canonical binding still belongs to this exact claimant.
-        with true <- Shuttle.ULID.from_tmux(running.session) == uid,
-             Shuttle.Terminal.Rex <- Shuttle.Terminal.locate(state.runner, running.session),
-             {:ok, source} <- claim_terminal_source(state.runner, tmux_session, opts),
-             :ok <- Shuttle.Terminal.rename(state.runner, source, running.session) do
-          repair_claim_identity(state, fiber_id, running, opts)
-        else
-          _ -> {state, {:error, :already_running}}
-        end
-
-      # A renamed-away source is retryable only with the recorded execution
-      # and UUID. Absence of a source name does not identify its successor.
-      running != nil and
-          (running.session == tmux_session or
-             claim_retry?(state.runner, running, tmux_session, opts)) ->
-        repair_claim_identity(state, fiber_id, running, opts)
-
-      running != nil ->
-        {state, {:error, :already_running}}
-
-      # A live canonical-name session that is NOT the claimer means another
-      # worker is already on the fiber. When the claimer *is* the canonical
-      # session (a prior claim renamed it but the watcher failed to start),
-      # fall through — registration is the recovery path.
-      live_session != nil and live_session != tmux_session and
-          (not Shuttle.Terminal.native_ref?(tmux_session) or
-             Shuttle.Terminal.locate(state.runner, live_session) != Shuttle.Terminal.Rex) ->
-        {state, {:error, :already_running}}
-
-      not already_running_session?(state, tmux_session) ->
-        {state, {:error, :session_not_found}}
-
-      true ->
-        case fetch_fiber_full(fiber_id, state) do
-          {:error, _} ->
-            {state, {:error, :not_found}}
-
-          {:ok, fiber} ->
-            cond do
-              Map.get(fiber, "status") == "closed" ->
-                {state, {:error, :closed}}
-
-              # The claim stamps `shuttle.runtime` (dispatched_at, session_uuid)
-              # through `shuttle mark-runtime`, which needs an installed
-              # block to nest under. Claiming an uninstalled fiber would
-              # register a worker whose runtime never lands — no Resume
-              # previous — so install comes first.
-              not is_map(Map.get(fiber, "shuttle")) ->
-                {state, {:error, :not_installed}}
-
-              # The claimed session is renamed to the worker name, which is
-              # keyed by the fiber's uid; without one there is no name to take.
-              Dispatcher.session_name(fiber_id, Map.get(fiber, "uid")) == nil ->
-                {state, {:error, :uid_missing}}
-
-              not host_owned?(Map.get(fiber, "shuttle", %{}), state.own_host_id) ->
-                {state, {:error, :foreign_host}}
-
-              true ->
-                register_claimed_session(state, fiber_id, fiber, tmux_session, opts)
-            end
-        end
-    end
-  end
-
-  defp interrupted_claim?(_runner, source, source, _opts), do: false
-  defp interrupted_claim?(_runner, _source, nil, _opts), do: false
-
-  defp interrupted_claim?(runner, session, canonical, opts) do
-    with {:ok, source} <- claim_terminal_source(runner, session, opts),
-         backend when not is_nil(backend) <- Shuttle.Terminal.locate(runner, source),
-         true <- Enum.all?(Shuttle.Terminal.backends(), &(&1.probe(runner, canonical) == :absent)) do
-      Shuttle.WorkerProcess.interrupted_claim?(runner, claim_script_source(source), canonical)
-    else
-      _ -> false
-    end
-  end
-
-  defp claim_retry?(runner, worker, source, opts) do
-    with %{source: ^source, identity: identity, uuid: uuid} when not is_nil(identity) <-
-           Map.get(worker, :claim),
-         true <- uuid == present_string(opts[:session_uuid]),
-         false <- Shuttle.Terminal.present?(runner, source, launch_evidence: false),
-         {:ok, ^identity} <- Shuttle.Terminal.identity(runner, worker.session) do
-      true
-    else
-      _ -> false
-    end
-  end
-
-  defp repair_claim_identity(state, fiber_id, worker, opts) do
-    uuid = present_string(Keyword.get(opts, :session_uuid))
-    current = worker_session_uuid(worker, cached_fiber(state, fiber_id))
-    result = {:ok, %{session: worker.session, agent_id: Map.get(worker, :agent_id)}}
-
-    if current == nil and uuid != nil do
-      store = owning_store(fiber_id, state)
-
-      case Shuttle.Continuation.backfill_session_uuid(state.runner, store, fiber_id, uuid) do
-        :ok ->
-          key = running_key(state, fiber_id)
-
-          boundary =
-            get_in(cached_fiber(state, fiber_id) || %{}, ["shuttle", "runtime", "dispatched_at"])
-
-          signal = Dispatcher.pending_resume_fallback(worker.session, boundary)
-
-          if signal && Shuttle.FS.exists?(signal),
-            do: Dispatcher.complete_resume_fallback(signal, uuid)
-
-          worker =
-            worker
-            |> Map.put(:session_uuid, uuid)
-            |> Map.put(:identity_captured, true)
-            |> Map.delete(:identity_error)
-
-          Shuttle.SessionLedger.record(
-            fiber: fiber_id,
-            uid: metadata_uid(worker),
-            session: uuid,
-            tmux: worker.session,
-            kind: :claim,
-            agent: explicit_claim_agent(opts),
-            role: Map.get(worker, :role)
-          )
-
-          state = put_running(state, key, worker)
-          {refresh_worker_document(state, fiber_id), result}
-
-        {:error, reason} ->
-          {state, {:error, reason}}
-      end
-    else
-      {state, result}
-    end
-  end
-
-  defp register_claimed_session(%State{} = state, fiber_id, fiber, tmux_session, opts) do
-    # The session is already live; we only need a label for the running-state
-    # entry. Prefer the claim's explicit `:agent` (the worker names itself),
-    # else Shuttle's resolved id, else the raw name / "unknown" — a best-effort
-    # display label, never a dispatch decision.
-    agent_id = Keyword.get(opts, :agent) || agent_id_from_fiber(fiber)
-
-    # Rename to the worker name `<leaf>-<uid>-shuttle` so everything
-    # downstream — restart re-adoption, liveness, the kanban's runtime stamp —
-    # treats the claimed session exactly like a dispatched one.
-    canonical = Dispatcher.session_name(fiber_id, Map.get(fiber, "uid"))
-
-    identity =
-      with {:ok, source} <- claim_terminal_source(state.runner, tmux_session, opts),
-           {:ok, identity} <- Shuttle.Terminal.identity(state.runner, source) do
-        identity
-      else
-        _ -> nil
-      end
-
-    rename_result =
-      case rename_claim_terminal(
-             state.runner,
-             tmux_session,
-             canonical,
-             Keyword.put(opts, :fiber, fiber_id)
-           ) do
-        :ok ->
-          {:ok, canonical}
-
-        {:error, reason} ->
-          # Register only the canonical name so restart adoption can find it.
-          Logger.warning("claim: rename #{tmux_session} → #{canonical} failed: #{reason}")
-          {:error, :rename_failed}
-      end
-
-    case rename_result do
-      {:error, _} = error ->
-        {state, error}
-
-      {:ok, session} ->
-        record_claimed_process(state.runner, fiber_id, session, tmux_session, opts[:harness_pid])
-
-        claim = %{
-          source: tmux_session,
-          identity: identity,
-          uuid: present_string(opts[:session_uuid])
-        }
-
-        register_renamed_session(
-          state,
-          fiber_id,
-          fiber,
-          session,
-          agent_id,
-          Keyword.put(opts, :claim, claim)
-        )
-    end
-  end
-
-  # The claimed terminal is the human's and outlives the harness: its receipt
-  # names that process, so the worker ends with it, and the terminal goes
-  # back under its own name (tmux) or the fiber's leaf as its Rex label.
-  defp record_claimed_process(runner, fiber_id, canonical, source, pid)
-       when is_integer(pid) and pid > 0 do
-    released_as =
-      if Shuttle.Terminal.native_ref?(source),
-        do: fiber_id |> String.split("/") |> List.last(),
-        else: source
-
-    case Shuttle.Terminal.Receipts.claim(runner, canonical, pid, released_as) do
-      :ok ->
-        :ok
-
-      {:error, reason} ->
-        Logger.warning(
-          "claim #{fiber_id}: harness pid #{pid} not recorded (#{inspect(reason)}); " <>
-            "its exit will be seen only through the terminal"
-        )
-    end
-  end
-
-  defp record_claimed_process(_runner, _fiber_id, _canonical, _source, _pid), do: :ok
-
-  defp rename_claim_terminal(runner, session, canonical, opts) do
-    with {:ok, source} <- claim_terminal_source(runner, session, opts) do
-      script_source = claim_script_source(source)
-      aliases = Shuttle.WorkerProcess.claim_aliases(runner, script_source, canonical)
-
-      with :ok <- Shuttle.WorkerProcess.write_migration_aliases(aliases) do
-        case Shuttle.Terminal.rename(runner, source, canonical, fiber: opts[:fiber]) do
-          :ok ->
-            :ok
-
-          error ->
-            Shuttle.WorkerProcess.restore_migration_aliases(aliases)
-            error
-        end
-      end
-    end
-  end
-
-  defp claim_script_source(source) do
-    if Shuttle.Terminal.native_ref?(source) do
-      with {:ok, %{"bindings" => bindings}} <- Shuttle.Terminal.RexBindings.read(),
-           [{name, _}] <-
-             Enum.filter(bindings, fn {_name, binding} ->
-               source in [binding["session_id"], binding["block_id"]]
-             end) do
-        name
-      else
-        _ -> source
-      end
-    else
-      source
-    end
-  end
-
-  defp claim_terminal_source(runner, "session:" <> _ = session, opts) do
-    case opts[:tmux_pane] do
-      nil ->
-        {:ok, session}
-
-      "" ->
-        {:ok, session}
-
-      "block:" <> _ = block ->
-        if Shuttle.Terminal.owns_pane?(runner, session, block),
-          do: {:ok, block},
-          else: {:error, :rename_failed}
-
-      _ ->
-        {:error, :rename_failed}
-    end
-  end
-
-  defp claim_terminal_source(_runner, session, _opts), do: {:ok, session}
-
-  defp register_renamed_session(%State{} = state, fiber_id, fiber, session, agent_id, opts) do
-    running_meta =
-      new_running_meta(fiber_id, fiber, session, agent_id, owning_store(fiber_id, state))
-      # The claim's conversation is authoritative before registration, not
-      # the predecessor's runtime stamp that log_worker_claim replaces.
-      |> Map.put(:session_uuid, present_string(Keyword.get(opts, :session_uuid)))
-      |> Map.put(:claim, opts[:claim])
-      # The claim launches this run now, whether or not its runtime mirror
-      # lands, so a predecessor's handoff never reads as this worker's exit.
-      |> Map.update!(:run_observation, &with_launch(&1, DateTime.to_iso8601(DateTime.utc_now())))
-
-    case register_running(state, fiber_id, runtime_key_for_fiber(fiber), running_meta) do
-      {:ok, state} ->
-        state =
-          case log_worker_claim(state, fiber_id, opts) do
-            :ok ->
-              case fetch_fiber_full(fiber_id, state) do
-                {:ok, current} ->
-                  key = running_key(state, fiber_id)
-
-                  running =
-                    Map.update!(state.running, key, &Map.put(&1, :run_observation, current))
-
-                  %{state | running: running}
-
-                {:error, _} ->
-                  state
-              end
-
-            {:error, reason} ->
-              # Receiver authority is already durable and owns live recovery.
-              # Expose a failed frontmatter mirror and retry it during polling.
-              Logger.warning(
-                "Claim #{fiber_id}: runtime mirror failed; durable receiver retained: #{inspect(reason)}"
-              )
-
-              key = running_key(state, fiber_id)
-              worker = Map.put(state.running[key], :identity_error, inspect(reason))
-              %{state | running: Map.put(state.running, key, worker)}
-          end
-
-        # The structural half: the claim is the moment this host learns that
-        # this externally-spawned session belongs to this fiber. `record/1`
-        # drops a claim that carried no session UUID — there is no pairing to
-        # record then, only the runtime mirror's run window. Receiver authority
-        # remains durable even when that mirror needs a retry.
-        Shuttle.SessionLedger.record(
-          fiber: fiber_id,
-          uid: Map.get(fiber, "uid"),
-          session: Keyword.get(opts, :session_uuid),
-          tmux: session,
-          harness:
-            Shuttle.SessionLedger.harness_for_cli(
-              get_in(fiber, ["shuttle", "resolved", "agent", "cli"])
-            ),
-          kind: :claim,
-          agent: explicit_claim_agent(opts),
-          role: get_in(fiber, ["shuttle", "role"])
-        )
-
-        state = refresh_document_entry(state, fiber_id)
-        Logger.info("Claimed session #{session} for #{fiber_id} (agent=#{agent_id})")
-        {state, {:ok, %{session: session, agent_id: agent_id}}}
-
-      {:error, reason} ->
-        Logger.error("Failed to start watcher for claimed #{fiber_id}: #{inspect(reason)}")
-        {state, {:error, :watcher_start_failed}}
-    end
-  end
-
-  # The claim-time analog of the dispatcher's dispatch write: a self-claimed /
-  # chat-captured session stamps (refreshes) the fiber's `shuttle.runtime`
-  # dispatch fields so the continuation heuristic and "Resume previous" can
-  # recover its session UUID. Routes through `shuttle mark-runtime`. The store/scoped-id pair mirrors the dispatch
-  # path: `store_for_fiber` (the same owning-store the poll enumerated this fiber
-  # from), falling back to the primary configured store. A claim with no captured
-  # session_uuid still stamps `dispatched_at` (the run-window anchor) so a clean
-  # handoff can later be compared against it.
-  defp log_worker_claim(%State{} = state, fiber_id, opts) do
-    felt_store = owning_store(fiber_id, state)
-
-    Shuttle.Continuation.write_dispatch(state.runner, felt_store, fiber_id, %{
-      session_uuid: present_string(Keyword.get(opts, :session_uuid))
-    })
-  end
+  defp do_claim_session(%State{} = state, fiber_id, uid, tmux_session, opts),
+    do: Claim.do_claim_session(state, fiber_id, uid, tmux_session, opts)
 
   defp present_string(value) when is_binary(value) and value != "", do: value
   defp present_string(_value), do: nil
 
-  # Records (or refreshes the attempt count on) a dispatch failure. The map
-  # entry is surfaced in `build_snapshot/1` under `blocked` so the kanban can
-  # show why a fiber is stuck — replacing the silent-warning-log failure mode
-  # where a `:missing_session_id` block could persist for days unnoticed.
-  defp record_dispatch_failure(%State{} = state, fiber, reason) do
-    now = DateTime.utc_now()
-    runtime_key = runtime_key_for_fiber(fiber)
-    slug = fiber_address(fiber)
-    uid = metadata_uid(fiber)
+  defp record_dispatch_failure(%State{} = state, fiber, reason),
+    do: Breakers.record_dispatch_failure(state, fiber, reason)
 
-    previous = Map.get(state.dispatch_failures, runtime_key)
-
-    entry =
-      if previous && dispatch_failure_key(previous.reason) == dispatch_failure_key(reason) do
-        %{previous | reason: reason, attempts: previous.attempts + 1, attempted_at: now}
-      else
-        %{
-          reason: reason,
-          attempts: 1,
-          attempted_at: now,
-          first_attempted_at: now,
-          fiber_id: slug,
-          uid: uid
-        }
-      end
-
-    # Dependency readiness is a retryable wait, not a failed launch. It is
-    # deliberately absent from preflight_cooldown_open?/2's refusal list.
-    entry =
-      case reason do
-        {:backend_not_ready, _} ->
-          Map.merge(entry, %{attempts: 0, waiting: true, retryable: true})
-
-        _ ->
-          entry
-      end
-
-    %{state | dispatch_failures: Map.put(state.dispatch_failures, runtime_key, entry)}
-  end
-
-  # Display age changes between polls; durable reservation facts identify the hold.
-  defp dispatch_failure_key({:launch_reserved, info}),
-    do: {:launch_reserved, Map.delete(info, "age_seconds")}
-
-  defp dispatch_failure_key(reason), do: reason
+  defp dispatch_failure_key(reason), do: Breakers.dispatch_failure_key(reason)
 
   # ── Reconciliation ──
 
@@ -6212,188 +4885,28 @@ defmodule Shuttle.Poller do
     end
   end
 
-  # ── Resume-loop circuit breaker ──
+  defp note_worker_lifetime(state, runtime_key, fiber, meta),
+    do: Breakers.note_worker_lifetime(state, runtime_key, fiber, meta)
 
-  # Record a finished worker's lifetime against the breaker. A healthy run
-  # (lived ≥ threshold) clears the fiber's loop count; a rapid death increments
-  # it and may open the circuit. Scoped to the exits that can be relaunched
-  # without a human: a still-active oneshot's, and a standing run started for
-  # messages.
-  defp note_worker_lifetime(%State{} = state, runtime_key, fiber, meta) do
-    if worker_lifetime_ms(meta) >= @resume_loop_rapid_exit_threshold_ms do
-      %{state | resume_loop: Map.delete(state.resume_loop, runtime_key)}
-    else
-      bump_resume_loop(state, runtime_key, fiber)
-    end
-  end
+  defp note_inbox_run_exit(state, runtime_key, fiber, meta),
+    do: Breakers.note_inbox_run_exit(state, runtime_key, fiber, meta)
 
-  # A standing run started for messages is restarted outside the schedule
-  # while its messages wait, so a run that failed them feeds the breaker that
-  # holds the next launch for the inbox (and the next scheduled run): one that
-  # ended without a clean handoff, or with a turn-asking entry that was due
-  # before it started still pending. A run that took its messages and handed off ends
-  # the sequence, however short it was.
-  defp note_inbox_run_exit(%State{} = state, runtime_key, fiber, meta) do
-    if Shuttle.Continuation.clean_handoff_since_dispatch?(fiber) and
-         not messages_left_waiting?(state, meta, fiber),
-       do: clear_resume_loop(state, runtime_key),
-       else: note_worker_lifetime(state, runtime_key, fiber, meta)
-  end
+  defp clear_resume_loop(state, runtime_key),
+    do: Breakers.clear_resume_loop(state, runtime_key)
 
-  # Whether the fiber's inbox still holds an entry asking for a turn that was
-  # queued, and due, before the worker started. An unreadable inbox counts as holding
-  # one.
-  defp messages_left_waiting?(state, meta, fiber) do
-    started = Map.get(meta, :started_at)
-    key = context_receiver_key(state, meta, fiber)
+  defp resume_loop_open?(state, runtime_key),
+    do: Breakers.resume_loop_open?(state, runtime_key)
 
-    with {:ok, output} <-
-           Shuttle.CLI.run(["inbox", "ls", key, "--json"], stderr_to_stdout: false),
-         {:ok, entries} when is_list(entries) <- Jason.decode(output) do
-      Enum.any?(entries, fn entry ->
-        entry["turn"] != "none" and
-          (not match?(%DateTime{}, started) or
-             (not_after?(entry["queued_at"], started) and
-                not_after?(entry["not_before"], started)))
-      end)
-    else
-      _ -> true
-    end
-  end
+  defp preflight_cooldown_open?(state, runtime_key),
+    do: Breakers.preflight_cooldown_open?(state, runtime_key)
 
-  # Whether a stamp is no later than `started`; an absent or unreadable one is.
-  defp not_after?(stamp, started) do
-    case DateTime.from_iso8601(to_string(stamp)) do
-      {:ok, at, _} -> DateTime.compare(at, started) != :gt
-      _ -> true
-    end
-  end
-
-  # Wall-clock lifetime of a worker from its running metadata. Clamped to ≥ 0 so
-  # a backward clock step (observed on this host) can't read as a huge lifetime
-  # and mask a loop — a non-positive diff counts as a rapid exit. An absent
-  # started_at is treated as healthy (don't trip on missing data).
-  defp worker_lifetime_ms(meta) do
-    case Map.get(meta, :started_at) do
-      %DateTime{} = started -> max(0, DateTime.diff(DateTime.utc_now(), started, :millisecond))
-      _ -> @resume_loop_rapid_exit_threshold_ms
-    end
-  end
-
-  defp bump_resume_loop(%State{} = state, runtime_key, fiber) do
-    now = DateTime.utc_now()
-
-    entry =
-      Map.get(state.resume_loop, runtime_key, %{
-        count: 0,
-        opened_at: nil,
-        fiber_id: fiber_address(fiber),
-        uid: metadata_uid(fiber)
-      })
-
-    count = entry.count + 1
-    tripping? = count >= @resume_loop_max_rapid_exits
-
-    if tripping? do
-      Logger.warning(
-        "Resume-loop breaker open for #{fiber_address(fiber)}: #{count} consecutive rapid " <>
-          "worker exits (each < #{div(@resume_loop_rapid_exit_threshold_ms, 1000)}s) — pausing " <>
-          "autonomous dispatch for #{div(@resume_loop_cooldown_ms, 60_000)}m (force-dispatch to override)"
-      )
-    end
-
-    opened_at = if tripping?, do: now, else: entry.opened_at
-
-    %{
-      state
-      | resume_loop:
-          Map.put(state.resume_loop, runtime_key, %{entry | count: count, opened_at: opened_at})
-    }
-  end
-
-  # True while the breaker is open AND inside its cooldown window. After the
-  # cooldown elapses the fiber is eligible again (one retry); a healthy run then
-  # clears the entry, while another rapid death re-opens it immediately (count is
-  # already past the threshold), so a persistent loop is bounded to one attempt
-  # per cooldown instead of one per poll.
-  defp resume_loop_open?(%State{} = state, runtime_key) do
-    case Map.get(state.resume_loop, runtime_key) do
-      %{opened_at: %DateTime{} = opened} ->
-        DateTime.diff(DateTime.utc_now(), opened, :millisecond) < @resume_loop_cooldown_ms
-
-      _ ->
-        false
-    end
-  end
-
-  # Clear the breaker for a fiber — a human force-dispatch is an explicit "go",
-  # overriding any paused loop, and the next poll's eviction also drops entries
-  # for fibers that left the active candidate set.
-  defp clear_resume_loop(%State{} = state, runtime_key) do
-    %{state | resume_loop: Map.delete(state.resume_loop, runtime_key)}
-  end
-
-  # True while a dispatch-preflight refusal is still inside its cooldown window
-  # (see `@preflight_cooldown_ms`). Read straight off `dispatch_failures` — the
-  # refusal is already recorded there for the `blocked` snapshot, so the breaker
-  # needs no state of its own.
-  #
-  # `record_dispatch_failure/3` refreshes `attempted_at` on each attempt, so the
-  # window restarts from the last *attempt*: the fiber gets one retry per
-  # cooldown while the problem persists, and the moment a dispatch succeeds the
-  # entry is deleted and the fiber is immediately eligible again.
-  #
-  # `:project_dir_missing` rides the same breaker, and for the same reason with
-  # sharper teeth: a checkout that is absent (or that this daemon is DENIED —
-  # the two are one `File.dir?` answer) will not appear between two ticks, and
-  # under a macOS file provider each re-stat costs a TCC prompt on someone's
-  # screen. One attempt per cooldown, not one per tick.
-  #
-  # `:tmux_server_unavailable` rides it too: no tmux server on macOS is a state
-  # only a human can leave (by starting a tmux server from their terminal).
-  #
-  # `:uid_missing` rides it so a fiber without an id logs its refusal once per
-  # cooldown rather than every tick until someone runs `felt backfill-ids`.
-  defp preflight_cooldown_open?(%State{} = state, runtime_key) do
-    case Map.get(state.dispatch_failures, runtime_key) do
-      %{reason: {tag, _detail}, attempted_at: %DateTime{} = at}
-      when tag in [
-             :uid_missing,
-             :wrapper_unresolved,
-             :work_dir_missing,
-             :project_dir_missing,
-             :tmux_server_unavailable,
-             :transcript_held
-           ] ->
-        DateTime.diff(DateTime.utc_now(), at, :millisecond) < @preflight_cooldown_ms
-
-      _ ->
-        false
-    end
-  end
-
-  # Failed launches do not produce worker exits for the resume-loop breaker.
-  # Two identical failures establish a loop; park it for five minutes, while
-  # dependency readiness remains a next-poll retry. Force dispatch bypasses
-  # eligibility, and success clears dispatch_failures through register_running.
-  defp dispatch_failure_cooldown_open?(state, runtime_key) do
-    case Map.get(state.dispatch_failures, runtime_key) do
-      %{reason: {:backend_not_ready, _}} ->
-        false
-
-      %{attempts: attempts, attempted_at: %DateTime{} = at} when attempts >= 2 ->
-        DateTime.diff(DateTime.utc_now(), at, :millisecond) < @dispatch_failure_cooldown_ms
-
-      _ ->
-        false
-    end
-  end
+  defp dispatch_failure_cooldown_open?(state, runtime_key),
+    do: Breakers.dispatch_failure_cooldown_open?(state, runtime_key)
 
   # ── Stale running entries ──
 
-  # Drop `fiber_id`'s running entry when its session is gone, so an explicit
-  # dispatch or claim never bounces off a worker that already died.
-  defp reconcile_running_fiber(%State{} = state, fiber_id) do
+  @doc false
+  def reconcile_running_fiber(%State{} = state, fiber_id) do
     case running_key(state, fiber_id) do
       nil ->
         state
@@ -6427,7 +4940,8 @@ defmodule Shuttle.Poller do
   # entry (nor free its name for a resume) on a transient tmux failure — only a
   # confirmed `:gone` does. The reconcile/liveness twin of dispatch's
   # check_not_running.
-  defp already_running_session?(%State{} = state, session) do
+  @doc false
+  def already_running_session?(%State{} = state, session) do
     Shuttle.WorkerBackend.present?(state.runner, session)
   end
 
@@ -6438,7 +4952,8 @@ defmodule Shuttle.Poller do
   # Does this daemon track a worker for the fiber? Matched by slug and by
   # runtime key: a fiber renamed mid-flight has the OLD slug in its running
   # meta, so only the uid-shaped runtime key finds it.
-  defp tracked?(%State{} = state, fiber_id, runtime_key) do
+  @doc false
+  def tracked?(%State{} = state, fiber_id, runtime_key) do
     running_key(state, fiber_id) != nil or Map.has_key?(state.running, runtime_key)
   end
 
@@ -6479,7 +4994,8 @@ defmodule Shuttle.Poller do
 
   # A worker leaving the registry gives a claimed terminal back to the human
   # once the harness in it has exited.
-  defp remove_running(%State{} = state, runtime_key) do
+  @doc false
+  def remove_running(%State{} = state, runtime_key) do
     if meta = state.running[runtime_key] do
       persist_context_receiver(state, meta, nil)
 
@@ -6608,14 +5124,16 @@ defmodule Shuttle.Poller do
     end
   end
 
-  defp context_receiver_key(state, meta, fiber) do
+  @doc false
+  def context_receiver_key(state, meta, fiber) do
     fiber_id = fiber_address(meta)
     store = Map.get(meta, :felt_store) || owning_store(fiber_id, state)
     uid = metadata_uid(meta) || (fiber && fiber["uid"])
     Shuttle.Delivery.fiber_key(store, uid, (fiber && fiber["id"]) || fiber_id)
   end
 
-  defp persist_context_receiver(state, meta, worker) do
+  @doc false
+  def persist_context_receiver(state, meta, worker) do
     fiber_id = fiber_address(meta)
 
     fiber =
@@ -6753,7 +5271,8 @@ defmodule Shuttle.Poller do
     end
   end
 
-  defp new_running_meta(fiber_id, fiber, session, agent_id, felt_store) do
+  @doc false
+  def new_running_meta(fiber_id, fiber, session, agent_id, felt_store) do
     now = DateTime.utc_now()
 
     %{
@@ -6772,200 +5291,11 @@ defmodule Shuttle.Poller do
     }
   end
 
-  # The one "a worker just started for this fiber" seam, shared by dispatch and
-  # claim: start the liveness watcher and, on success, register the entry.
-  # `running` is an in-memory watcher registry, not persisted — tmux is the
-  # source of truth; a restart re-adopts live sessions.
-  defp migrate_worker(state, plan) do
-    plan = put_in(plan.worker[:context_harness], worker_cli(plan.worker, plan.from))
+  defp migrate_worker(state, plan), do: Migration.migrate_worker(state, plan)
+  defp recover_migrations(state), do: Migration.recover_migrations(state)
 
-    with :ok <- Shuttle.LifecycleStore.apply_migration(plan.documents, "check", state.runner),
-         {:ok, entry} <- Shuttle.MigrationJournal.create(plan, state.own_host_id) do
-      case complete_migration(state, entry, plan.worker) do
-        {:ok, new} ->
-          state = publish_migration(state, plan, new) |> refresh_migration_documents(plan)
-          {{:ok, Shuttle.Migration.reply(plan.from, plan.to, plan.uuid)}, state}
-
-        error ->
-          reverse_migration(state, plan, entry, error)
-      end
-    else
-      {:error, _} = error -> {error, state}
-    end
-  end
-
-  defp reverse_migration(state, plan, entry, cause) do
-    # Direction is durable before the first compensating operation. A crash
-    # during rollback resumes rollback, never the abandoned forward operation.
-    result =
-      with {:ok, reverse} <- Shuttle.MigrationJournal.reverse(entry),
-           {:ok, restored} <- complete_migration(state, reverse, plan.worker),
-           do: {:ok, restored}
-
-    case result do
-      {:ok, restored} ->
-        state = publish_migration(state, plan, restored) |> refresh_migration_documents(plan)
-        {{:error, {:migration_failed, cause}}, state}
-
-      failure ->
-        {{:error, {:rollback_failed, failure}}, %{state | reconciliation_hold: inspect(failure)}}
-    end
-  end
-
-  defp publish_migration(state, plan, worker) do
-    keys = [runtime_key_for_fiber(plan.from), runtime_key_for_fiber(plan.to)]
-    key = worker.uid || worker.fiber_id
-
-    %{
-      state
-      | running: state.running |> Map.drop(keys) |> Map.put(key, worker),
-        dispatch_failures: Map.drop(state.dispatch_failures, keys),
-        resume_loop: Map.drop(state.resume_loop, keys)
-    }
-    |> note_running(key)
-  end
-
-  defp migration_metadata(entry, fiber, session) do
-    captured =
-      Map.new(~w(context_harness agent_id role)a, &{&1, entry["worker"][Atom.to_string(&1)]})
-
-    Map.merge(captured, %{
-      fiber_id: fiber["id"],
-      uid: fiber["uid"],
-      felt_store: fiber["store"],
-      session: session,
-      session_uuid: entry["uuid"],
-      identity_captured: true,
-      started_at: DateTime.utc_now(),
-      last_activity_at: DateTime.utc_now()
-    })
-  end
-
-  defp complete_migration(state, entry, live_worker \\ nil) do
-    forward? = entry["direction"] == "forward"
-
-    {vacated, target, vacated_session, target_session} =
-      if forward? do
-        {entry["from"], entry["to"], entry["worker"]["session"], entry["session"]}
-      else
-        {entry["to"], entry["from"], entry["session"], entry["worker"]["session"]}
-      end
-
-    old = migration_metadata(entry, vacated, vacated_session)
-    new = migration_metadata(entry, target, target_session)
-
-    new =
-      if live_worker do
-        new
-        |> Map.put(:pid, live_worker.pid)
-        |> Map.put(:quiet_resume, Map.get(live_worker, :quiet_resume, false))
-        |> then(fn meta ->
-          case Map.get(live_worker, :transcript_seen) do
-            seen when is_binary(seen) -> Map.put(meta, :transcript_seen, seen)
-            _ -> meta
-          end
-        end)
-      else
-        new
-      end
-
-    with true <- entry["host"] == state.own_host_id,
-         :ok <- Shuttle.Migration.reconcile_backend(state, entry),
-         :ok <-
-           Shuttle.LifecycleStore.apply_migration(
-             entry["documents"],
-             entry["direction"],
-             state.runner
-           ),
-         {:ok, _, _, _} <- persist_context_receiver(state, old, nil),
-         {:ok, epoch, harness, address} <- persist_context_receiver(state, new, new),
-         :ok <- rebind_migration_watcher(new),
-         :ok <-
-           Shuttle.SessionLedger.record_checked(
-             fiber: new.fiber_id,
-             uid: new.uid,
-             session: entry["uuid"],
-             fiber_path: target["path"],
-             tmux: new.session,
-             kind: if(forward?, do: :migrate, else: :resume),
-             host: state.own_host_id,
-             harness: harness,
-             agent: new[:agent_id],
-             role: new[:role]
-           ),
-         :ok <- Shuttle.MigrationJournal.clear(entry) do
-      terminal = if get_in(entry, ["backend", "type"]) == "rex", do: new.session
-
-      with true <- is_binary(terminal),
-           {:ok, %{"bindings" => %{^terminal => _}}} <- Shuttle.Terminal.RexBindings.read(),
-           :ok <- Shuttle.Terminal.RexBindings.put_fiber(terminal, new.fiber_id) do
-        Shuttle.Terminal.RexTree.refresh(state.runner)
-      end
-
-      {:ok,
-       Map.merge(new, %{context_epoch: epoch, context_harness: harness, context_address: address})}
-    else
-      false -> {:error, :journal_other_host}
-      error -> {:error, {:reconciliation_required, error}}
-    end
-  end
-
-  defp rebind_migration_watcher(%{pid: pid} = meta) when is_pid(pid) do
-    WorkerWatcher.migrate(pid, meta.fiber_id, meta.session, meta.uid, meta.felt_store)
-  catch
-    :exit, _ -> {:error, :watcher_unavailable}
-  end
-
-  defp rebind_migration_watcher(_), do: :ok
-
-  defp recover_migrations(state) do
-    result =
-      with {:ok, entries} <- Shuttle.MigrationJournal.pending(state.own_host_id) do
-        Enum.reduce_while(entries, :ok, fn entry, :ok ->
-          case complete_migration(state, entry) do
-            {:ok, _} -> {:cont, :ok}
-            error -> {:halt, error}
-          end
-        end)
-      end
-
-    case result do
-      :ok ->
-        %{state | reconciliation_hold: nil}
-
-      error ->
-        Logger.error("Migration reconciliation holds every launch: #{inspect(error)}")
-        %{state | reconciliation_hold: inspect(error)}
-    end
-  end
-
-  defp refresh_migration_documents(state, plan) do
-    Enum.reduce([plan.from, plan.to], state, fn fiber, state ->
-      state = refresh_document_entry(state, fiber["id"])
-      # Degraded listings are still dispatch inputs. Replace their old runtime
-      # too, so a failed next read cannot resurrect the source's moved UUID.
-      case fetch_fiber_full(fiber["id"], state) do
-        {:ok, fresh} ->
-          listings =
-            Map.new(state.last_known_listings, fn {store, rows} ->
-              {store,
-               Enum.map(rows, fn row -> if row["uid"] == fiber["uid"], do: fresh, else: row end)}
-            end)
-
-          %{state | last_known_listings: listings}
-
-        _ ->
-          listings =
-            Map.new(state.last_known_listings, fn {store, rows} ->
-              {store, Enum.reject(rows, &(&1["uid"] == fiber["uid"]))}
-            end)
-
-          %{state | last_known_listings: listings}
-      end
-    end)
-  end
-
-  defp register_running(%State{} = state, fiber_id, runtime_key, meta) do
+  @doc false
+  def register_running(%State{} = state, fiber_id, runtime_key, meta) do
     case start_watcher(state, fiber_id, meta) do
       {:ok, meta} ->
         state =
@@ -7006,7 +5336,8 @@ defmodule Shuttle.Poller do
     end
   end
 
-  defp stop_watcher(meta) do
+  @doc false
+  def stop_watcher(meta) do
     if is_pid(meta.pid) and Process.alive?(meta.pid) do
       try do
         WorkerWatcher.stop(meta.pid)
@@ -7093,14 +5424,7 @@ defmodule Shuttle.Poller do
   end
 
   @doc false
-  def iso_to_unix_ms(iso) when is_binary(iso) and iso != "" do
-    case DateTime.from_iso8601(iso) do
-      {:ok, dt, _} -> DateTime.to_unix(dt, :millisecond)
-      _ -> nil
-    end
-  end
-
-  def iso_to_unix_ms(_), do: nil
+  defdelegate iso_to_unix_ms(iso), to: Eligibility
 
   defp dispatch_prompt_context(fiber, opts) do
     case StandingRoles.standing_role_from_fiber(fiber) do
@@ -7266,7 +5590,8 @@ defmodule Shuttle.Poller do
     end
   end
 
-  defp unreadable_entries(state) do
+  @doc false
+  def unreadable_entries(state) do
     state.felt_stores
     |> Enum.flat_map(&Map.get(state.last_known_listings, &1, []))
     |> Enum.filter(&Discovery.unreadable?/1)
@@ -7458,50 +5783,6 @@ defmodule Shuttle.Poller do
     stop_poll_task(state.poll_task_pid)
     %{state | poll_task_pid: nil}
   end
-
-  defp add_poll_health(snapshot, %State{} = state) do
-    snapshot
-    |> Map.put(:incarnation, state.daemon_incarnation)
-    |> Map.put(:poll_health, %{
-      state:
-        if(state.reconciliation_hold,
-          do: "reconciliation_required",
-          else: if(state.poll_check_in_progress, do: "reading", else: "idle")
-        ),
-      reconciliation_hold: state.reconciliation_hold,
-      boot_hold: state.boot_hold,
-      stall_timeout_ms: state.stall_timeout_ms,
-      full_scan_budget_ms: state.full_scan_budget_ms,
-      discovery: discovery_snapshot(state),
-      incremental_discovery: %{
-        interval_ms: state.change_interval_ms,
-        stores: state.change_health
-      },
-      stalls: state.poll_stalls,
-      last_stalled_at: iso8601_or_nil(state.last_poll_stalled_at)
-    })
-  end
-
-  defp discovery_snapshot(state) do
-    Map.new(state.felt_stores, fn store ->
-      info = Map.get(state.discovery, store, %{})
-
-      {store,
-       %{
-         mode: Map.get(info, :mode, :full),
-         last_full_duration_ms: Map.get(info, :last_full_duration_ms),
-         last_full_completed_at: epoch_iso(Map.get(info, :last_full_completed_at)),
-         next_full_due_at: epoch_iso(Map.get(info, :next_full_due_at)),
-         hot_set_size: Map.get(info, :hot_size, 0)
-       }}
-    end)
-  end
-
-  defp epoch_iso(ms) when is_integer(ms) do
-    ms |> DateTime.from_unix!(:millisecond) |> DateTime.to_iso8601()
-  end
-
-  defp epoch_iso(_), do: nil
 
   defp schedule_poll_cycle do
     # Small delay to let any pending messages settle
