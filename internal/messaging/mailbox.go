@@ -22,7 +22,10 @@ import (
 	"github.com/cailmdaley/felt/internal/sysenv"
 )
 
-const mailboxRetention = 14 * 24 * time.Hour
+const (
+	mailboxRetention     = 14 * 24 * time.Hour
+	retentionSweepBudget = 2 * time.Second
+)
 
 // claudeHookBatchBytes bounds one Claude hook emission, leaving room for the
 // hook's framing.
@@ -48,9 +51,10 @@ type mailboxRegistration struct {
 }
 
 // live reports whether the registration's receiver process still runs. A
-// registration without a process identity cannot be verified and is not live.
+// registration without a process identity — or reparented to init (PID 1) after
+// its harness exited — cannot be verified and is not live.
 func (r mailboxRegistration) live() bool {
-	return !r.Ended && r.PID > 0 && processAlive(r.PID, r.Start)
+	return !r.Ended && r.PID > 1 && processAlive(r.PID, r.Start)
 }
 
 // hookShells are the launchers a harness may interpose between itself and a
@@ -62,10 +66,10 @@ var hookShells = map[string]bool{
 
 // HookReceiverPID names the harness process running the calling hook: the
 // nearest ancestor that is not a shell. It returns 0 when the chain cannot be
-// read.
+// read or has already been reparented to PID 1.
 func HookReceiverPID() int {
 	pid := os.Getppid()
-	for hops := 0; hops < 8 && pid > 0; hops++ {
+	for hops := 0; hops < 8 && pid > 1; hops++ {
 		ppid, name, ok := processParent(pid)
 		if !ok {
 			return 0
@@ -81,7 +85,7 @@ func HookReceiverPID() int {
 // HookPIDIsAncestor verifies that pid occurs in the calling hook's live
 // parent chain. Hook payloads may name a receiver, but cannot choose one.
 func HookPIDIsAncestor(pid int) bool {
-	if pid <= 0 {
+	if pid <= 1 {
 		return false
 	}
 	for current, hops := os.Getpid(), 0; current > 1 && hops < 64; hops++ {
@@ -223,7 +227,7 @@ func mailboxReceiverEnded(env *sysenv.Env, harness, id, host string) bool {
 	if err != nil || r.ID != id || r.Host != host {
 		return false
 	}
-	if r.Ended {
+	if r.Ended || r.PID == 1 {
 		return true
 	}
 	if r.PID <= 0 || r.Start == "" {
@@ -630,7 +634,10 @@ func pruneOffered(dir string, now time.Time) error {
 }
 
 // PruneOfferedMailboxes expires retained delivery bodies across active and
-// dormant mailboxes. The shared marker bounds the tree walk to once per hour.
+// dormant mailboxes. The shared marker bounds the tree walk to once per hour;
+// callers skip without blocking when the marker is fresh or another sweep holds
+// the lock, and a single sweep stops after retentionSweepBudget so slow shared
+// filesystems never wedge read paths.
 func PruneOfferedMailboxes(env *sysenv.Env, now time.Time) error {
 	data := dataDir(env)
 	root := filepath.Join(data, "mailboxes")
@@ -639,21 +646,33 @@ func PruneOfferedMailboxes(env *sysenv.Env, now time.Time) error {
 	} else if err != nil {
 		return err
 	}
-	unlock, err := filelock.Lock(filepath.Join(data, "mailbox-retention.lock"))
-	if err != nil {
-		return err
-	}
-	defer unlock()
 	marker := filepath.Join(data, "mailbox-retention")
 	if info, err := os.Stat(marker); err == nil && now.Sub(info.ModTime()) < time.Hour {
 		return nil
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	unlock, err := filelock.TryLock(filepath.Join(data, "mailbox-retention.lock"))
+	if errors.Is(err, filelock.ErrLocked) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if info, err := os.Stat(marker); err == nil && now.Sub(info.ModTime()) < time.Hour {
+		return nil
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := mailboxWrite(marker, []byte(now.UTC().Format(time.RFC3339Nano)), false); err != nil {
+		return err
+	}
 	harnesses, err := os.ReadDir(root)
 	if err != nil {
 		return err
 	}
+	deadline := time.Now().Add(retentionSweepBudget)
 	for _, harness := range harnesses {
 		if !harness.IsDir() {
 			continue
@@ -666,12 +685,15 @@ func PruneOfferedMailboxes(env *sysenv.Env, now time.Time) error {
 			if !mailbox.IsDir() {
 				continue
 			}
+			if time.Now().After(deadline) {
+				return nil
+			}
 			if err := pruneMailboxOfferedLocked(filepath.Join(root, harness.Name(), mailbox.Name()), now); err != nil {
 				return err
 			}
 		}
 	}
-	return mailboxWrite(marker, []byte(now.UTC().Format(time.RFC3339Nano)), false)
+	return nil
 }
 
 func pruneMailboxOfferedLocked(dir string, now time.Time) error {

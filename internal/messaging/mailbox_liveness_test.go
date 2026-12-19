@@ -136,6 +136,35 @@ func TestMailboxRegistrationWithoutReceiverProcessIsNotLive(t *testing.T) {
 	}
 }
 
+func TestMailboxRegistrationWithInitPIDIsNotLive(t *testing.T) {
+	t.Parallel()
+	env := testEnv(t)
+	dir := mailboxDir(env, "antigravity", "reparented")
+	if err := ensureDir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	start := processStartToken(1)
+	if start == "" {
+		start = "1"
+	}
+	raw := `{"id":"reparented","host":"host","cwd":"/project","last_seen":1,"pid":1,"start":"` + start + `"}`
+	if err := os.WriteFile(filepath.Join(dir, "receiver.json"), []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := mailboxSessions(env, "antigravity", "host"); len(got) != 0 {
+		t.Fatalf("PID 1 registration discovered as live: %#v", got)
+	}
+	if MailboxAvailable(env, "antigravity", "reparented", "host") {
+		t.Fatal("PID 1 registration advertised as available")
+	}
+	if !mailboxReceiverEnded(env, "antigravity", "reparented", "host") {
+		t.Fatal("PID 1 registration was not treated as ended")
+	}
+	if got := DetectProcessSender(env, "host"); got != "" {
+		t.Fatalf("DetectProcessSender matched PID 1 registration: %q", got)
+	}
+}
+
 func TestRegisterMailboxRefusesAReceiverThatIsNotRunning(t *testing.T) {
 	t.Parallel()
 	env := testEnv(t)
@@ -143,10 +172,13 @@ func TestRegisterMailboxRefusesAReceiverThatIsNotRunning(t *testing.T) {
 	pid := receiver.Process.Pid
 	_ = receiver.Process.Kill()
 	_, _ = receiver.Process.Wait()
-	for _, candidate := range []int{0, -1, pid} {
+	for _, candidate := range []int{0, -1, 1, pid} {
 		if err := RegisterMailbox(env, "claude", "s", "host", "/", candidate, true); err == nil {
 			t.Fatalf("registered receiver pid %d", candidate)
 		}
+	}
+	if HookPIDIsAncestor(1) {
+		t.Fatal("HookPIDIsAncestor accepted PID 1")
 	}
 	if _, err := os.Stat(filepath.Join(mailboxDir(env, "claude", "s"), "receiver.json")); !os.IsNotExist(err) {
 		t.Fatalf("registration written for a missing receiver: %v", err)

@@ -18,7 +18,7 @@ import (
 // this way.
 func DetectProcessSender(env *sysenv.Env, host string) string {
 	ancestors := make(map[int]int)
-	for pid, distance := os.Getpid(), 0; pid > 0 && distance < 64; distance++ {
+	for pid, distance := os.Getpid(), 0; pid > 1 && distance < 64; distance++ {
 		if _, seen := ancestors[pid]; seen {
 			break
 		}
@@ -71,7 +71,7 @@ func detectProcessSenderForThread(env *sysenv.Env, host string, ancestors map[in
 			}
 			b, err := readBounded(filepath.Join(root, entry.Name(), "receiver.json"), 16384)
 			var registration mailboxRegistration
-			if err != nil || json.Unmarshal(b, &registration) != nil || registration.Ended || registration.Host != host || registration.Start == "" {
+			if err != nil || json.Unmarshal(b, &registration) != nil || registration.Ended || registration.Host != host || registration.PID <= 1 || registration.Start == "" {
 				continue
 			}
 			distance, ancestor := ancestors[registration.PID]

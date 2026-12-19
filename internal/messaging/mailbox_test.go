@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/cailmdaley/felt/internal/filelock"
 )
 
 func TestMailboxReservationIgnoresPostLinkCleanupFailures(t *testing.T) {
@@ -261,6 +263,35 @@ func TestHourlyRetentionSweepPrunesDormantMailboxes(t *testing.T) {
 	}
 	if _, err := os.Stat(recentSweepOldPath); !os.IsNotExist(err) {
 		t.Fatalf("later hourly sweep retained dormant body: %v", err)
+	}
+}
+
+func TestPruneOfferedMailboxesSkipsWhenLocked(t *testing.T) {
+	t.Parallel()
+	env := testEnv(t)
+	now := time.Now()
+	offered := filepath.Join(dataDir(env), "mailboxes", "claude", "dormant", "offered")
+	if err := os.MkdirAll(offered, 0700); err != nil {
+		t.Fatal(err)
+	}
+	oldPath := filepath.Join(offered, mailboxKey("locked-old")+".json")
+	if err := os.WriteFile(oldPath, []byte(`{"old":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	old := now.Add(-mailboxRetention - time.Minute)
+	if err := os.Chtimes(oldPath, old, old); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := filelock.Lock(filepath.Join(dataDir(env), "mailbox-retention.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if err := PruneOfferedMailboxes(env, now); err != nil {
+		t.Fatalf("PruneOfferedMailboxes returned error while locked: %v", err)
+	}
+	if _, err := os.Stat(oldPath); err != nil {
+		t.Fatalf("locked sweep unexpectedly mutated offered body: %v", err)
 	}
 }
 
