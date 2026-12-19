@@ -31,7 +31,11 @@ An explicit different fiber stamps that fiber and leaves the caller running.
 When a worker hands off its own fiber with commits ahead of upstream, handoff
 tries a plain fast-forward push for the store repository once (never for
 project_dir), warns on stderr for any repo still ahead, and appends that line
-to the handoff receipt without blocking the handoff.` + workerExitIdentityHelp,
+to the handoff receipt without blocking the handoff.
+
+The successor starts once this worker's terminal has ended, which ends this
+command too. A handoff still running 75 seconds after closing its terminal
+exits non-zero and says that no successor has started.` + workerExitIdentityHelp,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			query := ""
@@ -61,10 +65,18 @@ to the handoff receipt without blocking the handoff.` + workerExitIdentityHelp,
 			// session (no-op outside tmux). The field is already durably on disk, so
 			// the kill loses nothing. A worker stamping a DIFFERENT fiber (e.g. a
 			// dead sibling worker's) stays alive.
-			if self {
-				a.endOwnTerminal()
+			if !self {
+				return nil
 			}
-			return nil
+			worker := a.inWorkerTerminal(path)
+			closeErr := a.endOwnTerminal()
+			if !worker || !a.outlivesHandoff() {
+				return nil
+			}
+			if closeErr == nil {
+				closeErr = fmt.Errorf("its terminal accepted the close and did not end")
+			}
+			return fmt.Errorf("the handoff is stamped in %s, but this session is still running %s later, so no successor has started: %w. One starts only once this terminal ends, which the daemon may still do, so start no new work here; if it stays open, say so to your orchestrator or the human", path, handoffExitWait, closeErr)
 		},
 	}
 	return shuttleHandoffCmd
@@ -183,11 +195,44 @@ func stampHandedOff(path string, check func(*felt.Felt) error) (string, error) {
 // unbound shell or a child with inherited native context cannot close a worker.
 // A daemon-launched worker that cannot close its terminal says so: its daemon
 // ends a handed-off or closed worker's terminal on a later poll.
-func (a *app) endOwnTerminal() {
-	if err := a.closeOwnTerminal(); err != nil && a.env.Getenv("SHUTTLE_TERMINAL_SESSION") != "" {
+func (a *app) endOwnTerminal() error {
+	err := a.closeOwnTerminal()
+	if err != nil && a.env.Getenv("SHUTTLE_TERMINAL_SESSION") != "" {
 		fmt.Fprintf(a.env.Stdout, "  terminal: not closed: %v\n", err)
 		fmt.Fprintf(a.env.Stderr, "warning: this worker's terminal is still running: %v\n", err)
 	}
+	return err
+}
+
+// handoffExitWait outlasts the daemon's own close of a handed-off worker's
+// terminal: 30 s of grace, then its next 30 s poll.
+const handoffExitWait = 75 * time.Second
+
+// waitOutHandoff is app.outlivesHandoff: the terminal's end kills this process,
+// so returning at all means the worker is still running. An isolated
+// environment has no terminal to wait for.
+func (a *app) waitOutHandoff() bool {
+	if !a.env.Live() {
+		return false
+	}
+	time.Sleep(handoffExitWait)
+	return true
+}
+
+// inWorkerTerminal reports whether this process runs in the terminal of the
+// worker of the fiber at path, so that a finished handoff ends it. An app
+// conversation bound to the fiber has no such terminal.
+func (a *app) inWorkerTerminal(path string) bool {
+	if a.currentTerminalPane() != "" && a.samePath(a.env.Getenv("SHUTTLE_FIBER_PATH"), path) {
+		return true
+	}
+	f, err := a.workerFiberAtPath(path, "")
+	if err != nil || f.UID == "" {
+		return false
+	}
+	terminal, _ := a.currentTerminal()
+	return fiberUIDFromTmuxSession(terminal.Name) == f.UID ||
+		fiberUIDFromTmuxSession(a.env.Getenv("SHUTTLE_TERMINAL_SESSION")) == f.UID
 }
 
 func (a *app) closeOwnTerminal() error {

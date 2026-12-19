@@ -942,7 +942,7 @@ defmodule Shuttle.DispatcherTest do
 
     script = File.read!(List.last(args))
     assert script =~ "Mode: resume"
-    assert script =~ "before that turn finished"
+    assert script =~ "before your last turn finished"
     name = Enum.at(args, 2)
     assert {:ok, %{"conversation_uuid" => ^session}} = Shuttle.Terminal.LaunchAttempts.get(name)
     assert script =~ "--resume '#{session}'"

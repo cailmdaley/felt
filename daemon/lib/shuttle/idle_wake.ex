@@ -1,0 +1,129 @@
+defmodule Shuttle.IdleWake do
+  @moduledoc """
+  Wakes an armed oneshot whose worker stopped with nothing left to start its
+  next turn: a worker that ended on "checking again in five minutes" and set
+  no timer.
+
+  A worker is stalled when its last turn ended 90 minutes ago, left no work
+  running and was not started by a human (an idle conversation is the human's
+  turn), and its fiber asks nothing, rests on nothing (`blocked_on`), has no
+  scheduled check-in and has no armed oneshot thread whose close would wake
+  it. Claude's `ScheduleWakeup` reaches at most an hour ahead, so 90 minutes
+  of silence outlasts it; a session holding a cron of its own is left to it.
+
+  The wake is an ordinary inbox entry that asks for a turn, so a large, cold
+  session is replaced by a fresh one. Its id names the fiber and the UTC day,
+  which limits a fiber to one wake a day: a worker that stalls again after
+  being told is told again the next day.
+  """
+
+  alias Shuttle.{Continuation, Delivery, EventStream, Poller, SessionBinding, Threads}
+
+  require Logger
+
+  @stalled_ms 90 * 60 * 1_000
+  # A session reopened with a prompt shows its old turn until the new one starts.
+  @settling_sec 5 * 60
+
+  @doc """
+  Wake each stalled fiber among `entries` that `own_host` owns. `scheduled` is
+  `Threads.pending_results/3`'s, the pending entries with a delivery time.
+  or nil when the inboxes could not be read, which wakes nobody. `sent` holds
+  the ids of wakes already stored; answers it with this pass's.
+  """
+  def run(entries, own_host, scheduled, sent, now_ms \\ System.system_time(:millisecond))
+
+  def run(_entries, _own_host, nil, sent, _now_ms), do: sent
+
+  def run(entries, own_host, scheduled, sent, now_ms) do
+    turns =
+      Map.filter(EventStream.idle_turns(), fn {_, ended} -> now_ms - ended >= @stalled_ms end)
+
+    if turns == %{} do
+      sent
+    else
+      awaited = awaited(entries)
+
+      for entry <- entries,
+          waits_for_nothing?(entry, own_host, scheduled, awaited),
+          settled?(entry.fiber, now_ms),
+          id = "idle-#{key(entry.fiber)}-#{DateTime.to_date(at(now_ms))}",
+          id not in sent,
+          ended = stalled_since(entry, turns),
+          wake(entry, id, ended),
+          into: sent,
+          do: id
+    end
+  end
+
+  # The fibers with an armed oneshot thread: its close wakes them.
+  defp awaited(entries) do
+    index = Threads.index(entries)
+
+    for entry <- entries,
+        entry.fiber["status"] == "active",
+        Poller.fiber_kind(entry.fiber) == "oneshot",
+        parent = Threads.review_orchestrator(entry, index),
+        into: MapSet.new(),
+        do: key(parent.fiber)
+  end
+
+  defp waits_for_nothing?(%{fiber: fiber}, own_host, scheduled, awaited) do
+    shuttle = fiber["shuttle"]
+
+    is_map(shuttle) and Poller.fiber_kind(fiber) == "oneshot" and
+      shuttle["seat"] != true and is_nil(shuttle["pulse"]) and is_nil(shuttle["ask"]) and
+      is_nil(Threads.blocked_on(fiber)) and
+      not Map.has_key?(scheduled, key(fiber)) and key(fiber) not in awaited and
+      Delivery.inbox_gate(fiber, own_host) == :ok
+  end
+
+  defp settled?(fiber, now_ms) do
+    case Continuation.dispatched_at(fiber) do
+      %DateTime{} = dispatched -> DateTime.diff(at(now_ms), dispatched) >= @settling_sec
+      _ -> true
+    end
+  end
+
+  # When the live worker's last turn ended, if that was long enough ago. A task
+  # list left open reads `:unknown` and is as stalled as an empty one.
+  defp stalled_since(entry, turns) do
+    address = Threads.address(entry.fiber)
+
+    with %{session_uuid: uuid} when is_binary(uuid) <- Poller.live_worker(address),
+         ended when is_integer(ended) <-
+           turns[SessionBinding.current(Poller.session_bindings(), uuid)],
+         turn when turn in [:idle, :unknown] <-
+           Poller.worker_turn(Shuttle.Env.server(Poller), address) do
+      ended
+    else
+      _ -> nil
+    end
+  end
+
+  defp wake(entry, id, ended) do
+    # `derived`: an id an earlier daemon stored is a no-op, whatever its text.
+    opts = [turn: "ask", if_costly: "fresh", derived: true]
+
+    case Delivery.context(entry, text(entry, ended), id, opts) do
+      {:ok, _} ->
+        true
+
+      error ->
+        Logger.warning("Waking idle #{id} failed: #{inspect(error)}")
+        false
+    end
+  end
+
+  defp text(entry, ended) do
+    "The last turn on #{Threads.address(entry.fiber)} ended at " <>
+      "#{Calendar.strftime(at(ended), "%H:%M UTC on %-d %B")} and left nothing running and no " <>
+      "check-in scheduled, so nothing was going to start another. If the work waits on " <>
+      "something, check it now, then schedule the next look before you stop: " <>
+      "`shuttle message \"<what to check>\" --in 30m`. Otherwise carry on, or leave by " <>
+      "`shuttle ask`, `close`, `handoff` or `rest`. Shuttle sends this at most once a day."
+  end
+
+  defp key(fiber), do: fiber["uid"] || fiber["id"]
+  defp at(ms), do: DateTime.from_unix!(ms, :millisecond)
+end

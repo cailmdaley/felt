@@ -158,7 +158,7 @@ Inside a worker, omitting `<fiber>` targets the worker's own fiber (resolved fro
 | --- | --- |
 | `shuttle close [fiber]` | Close for review, or record a verdict (`--temper` / `--discard`). Standing runs require a verdict (`--temper` ends the run and keeps the schedule; `--discard` retires it). Options: `--post "<conclusion>"` (writes `outcome` and closing board line, with `--file` and top-level `--wake`), `--review "<why>"` (orchestrator marks child thread for human), `--quiet` (thread closes without waking orchestrator). Top-level closes require a fresh `tapestry.html`, run a fast-forward push on the store repo if ahead, note commits that landed on `main`, and run [the glance test](../shuttle/configuration.md#the-glance-test) if configured |
 | `shuttle ask [fiber] "<question>"` | Raise a non-blocking question (`shuttle.ask`) putting the card in Waiting on you (`--clear` removes it; top-level requires a fresh `tapestry.html`) |
-| `shuttle handoff [fiber]` | Stamp clean-exit handoff so a fresh worker takes the next slice (fast-forward pushes store repo if ahead; refuses unknown registry agents) |
+| `shuttle handoff [fiber]` | Stamp clean-exit handoff so a fresh worker takes the next slice (fast-forward pushes store repo if ahead; refuses unknown registry agents). Exits non-zero if this session is still running 75 seconds after its terminal was closed, since no successor starts until it ends |
 | `shuttle rest [fiber]` | Park in Resting (`status: open`, `horizon: stashed`) and stop any live worker. `--until YYYY-MM-DD\|<fiber>\|<text>` sets a return day or dependency (`--until ''` clears) |
 
 ### Work: talk

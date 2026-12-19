@@ -205,7 +205,9 @@ defmodule Shuttle.Delivery do
   entry is context for whichever worker comes next. `:from` labels the sender
   (default `"shuttle"`). `:person` names the other person whose daemon handed
   the entry over (`Shuttle.Crossing`); it clears no ask. A `thread-` id names the event it reports, so its first capture
-  stands whatever a retry states. `:not_before` (UTC RFC 3339) is the
+  stands whatever a retry states; `:derived` says the same of any other id.
+  `:if_costly` (`"fresh"`) replaces a large, cold session rather than holding
+  the entry for it. `:not_before` (UTC RFC 3339) is the
   earliest instant the entry may be delivered; an entry that asks for a turn
   then asks with `if_costly: fresh`, so a cold cache does not hold it.
 
@@ -251,7 +253,11 @@ defmodule Shuttle.Delivery do
             else: args
 
         args =
-          if String.starts_with?(message_id, "thread-"), do: args ++ ["--derived"], else: args
+          if opts[:derived] || String.starts_with?(message_id, "thread-"),
+            do: args ++ ["--derived"],
+            else: args
+
+        args = if opts[:if_costly], do: args ++ ["--if-costly", opts[:if_costly]], else: args
 
         args =
           if opts[:thread_signal],

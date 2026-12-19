@@ -102,6 +102,9 @@ type app struct {
 	// daemonLifecycleTimeout bounds the local lifecycle POST (resume, accept,
 	// rest); it outlasts the Poller call that serves it (daemonPostTimeout).
 	daemonLifecycleTimeout time.Duration
+	// outlivesHandoff waits for the end of this worker's terminal to end this
+	// process, and reports that it did not (waitOutHandoff).
+	outlivesHandoff func() bool
 	// eventNow and eventRand stamp and break ties between hook events.
 	boardEntropy      io.Reader
 	eventNow          func() time.Time
@@ -161,6 +164,7 @@ func newApp(env *sysenv.Env) *app {
 	a.rexTitleHelper = func() string { return probeRexTitleHelper(a.env) }
 	a.detectTmuxOrigin = a.probeTmuxOrigin
 	a.loginEnvCapture = a.captureLoginEnv
+	a.outlivesHandoff = a.waitOutHandoff
 	a.execDaemonRelease = a.execRelease
 	a.runDaemonReleaseVersion = a.runReleaseVersion
 	return a

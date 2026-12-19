@@ -13,6 +13,12 @@ defmodule Shuttle.WaitingTracker do
   work or children keep a session working for as long as the tracker holds it,
   since each harness reports their completion with a new event.
 
+  Each record also says who started its last turn (`human`) and whether its
+  process ended with work in flight (`cut_off`). A record quiet for 48 hours
+  leaves the phases, and is remembered for 30 days more: after a long outage it
+  is what says whether a restored worker had a turn to continue
+  (`last_phase/2`) and when its last turn ended (`idle_turns/1`).
+
   Event timestamps are activity timestamps, not an ordering authority. Events
   fold in stream order, while `at` never moves backward when timestamps arrive
   out of order. Event identities and their ingestion order distinguish a
@@ -20,6 +26,7 @@ defmodule Shuttle.WaitingTracker do
   """
 
   @max_age_ms 48 * 60 * 60 * 1_000
+  @remember_ms 30 * 24 * 60 * 60 * 1_000
   @unknown_session "unknown"
 
   @doc "How long a session's activity is kept without a new event (ms)."
@@ -29,7 +36,9 @@ defmodule Shuttle.WaitingTracker do
     @moduledoc false
     defstruct turn: :unstarted,
               cut_off: false,
+              human: true,
               bg: 0,
+              crons: 0,
               kids: 0,
               pending: false,
               call: nil,
@@ -48,7 +57,7 @@ defmodule Shuttle.WaitingTracker do
   Derives each session's last event time, phase, and the instant it entered
   that phase, at `now`. A session whose turn stopped for attention at a tool
   call also carries that `call`, on one line: the tool and its command, path or
-  question.
+  question. A session quiet for 48 hours has no phase.
   """
   @spec phases(sessions(), integer()) ::
           %{
@@ -59,16 +68,48 @@ defmodule Shuttle.WaitingTracker do
               optional(:call) => String.t()
             }
           }
-  def phases(sessions, _now) do
-    sessions
-    |> Map.new(fn {id, session} ->
-      activity = %{last_event_at: session.at, phase: phase(session), since: session.since}
+  def phases(sessions, now) do
+    for {id, session} <- sessions,
+        current?(session, now),
+        phase = phase(session),
+        into: %{} do
+      activity = %{last_event_at: session.at, phase: phase, since: session.since}
 
-      if activity.phase == "attention" and session.call,
+      if phase == "attention" and session.call,
         do: {id, Map.put(activity, :call, session.call)},
         else: {id, activity}
-    end)
-    |> Map.reject(fn {_id, activity} -> is_nil(activity.phase) end)
+    end
+  end
+
+  @doc "Whether the session has reported anything in the last 48 hours."
+  def current?(session, now), do: session.at >= now - @max_age_ms
+
+  @doc """
+  The phase `id` was last in, however long ago; nil for one never seen. A
+  session whose process ended inside an open turn, or while work the turn left
+  running had yet to report, is still `working` until it next opens: a closed
+  terminal fires the harness's session-end hook, which settles every other
+  trace of that work.
+  """
+  @spec last_phase(sessions(), String.t()) :: String.t() | nil
+  def last_phase(sessions, id) do
+    case sessions do
+      %{^id => %Session{cut_off: true}} -> "working"
+      %{^id => session} -> phase(session)
+      _ -> nil
+    end
+  end
+
+  @doc """
+  When the last turn ended (ms), for each session at rest whose last turn no
+  human started and left no work running and no timer of the harness's own.
+  """
+  @spec idle_turns(sessions()) :: %{optional(String.t()) => integer()}
+  def idle_turns(sessions) do
+    for {id, session} <- sessions,
+        not session.human and not session.cut_off and session.crons == 0 and phase(session) == "waiting",
+        into: %{},
+        do: {id, session.since}
   end
 
   defp phase(session) do
@@ -80,14 +121,6 @@ defmodule Shuttle.WaitingTracker do
       true -> "waiting"
     end
   end
-
-  @doc """
-  True when the session's process ended inside an open turn. A closed terminal
-  still fires the harness's session-end hook, so this keeps the evidence that
-  `session_end` would otherwise erase until the conversation next opens.
-  """
-  @spec cut_off?(sessions(), String.t()) :: boolean()
-  def cut_off?(sessions, id), do: match?(%{^id => %Session{cut_off: true}}, sessions)
 
   @doc "Applies one decoded event to the session map."
   @spec apply_event(sessions(), map(), integer()) :: sessions()
@@ -111,14 +144,17 @@ defmodule Shuttle.WaitingTracker do
 
   def apply_event(sessions, _event, _now), do: sessions
 
-  @doc "Removes sessions whose last activity is older than 48 hours at `now`."
+  @doc """
+  Drops event identities older than 48 hours at `now`, and sessions whose last
+  activity is 30 days older than that.
+  """
   @spec prune(sessions(), integer()) :: sessions()
   def prune(sessions, now) do
     cutoff = now - @max_age_ms
 
     :maps.fold(
       fn id, session, acc ->
-        if session.at < cutoff do
+        if session.at < cutoff - @remember_ms do
           Map.delete(acc, id)
         else
           case trim_events(session, cutoff) do
@@ -203,8 +239,9 @@ defmodule Shuttle.WaitingTracker do
   defp do_transition(session, "session_end", event, now) do
     touch(session, event, now,
       turn: :ended,
-      cut_off: session.cut_off or session.turn == :open,
+      cut_off: session.cut_off or session.turn == :open or session.bg + session.kids > 0,
       bg: 0,
+      crons: 0,
       kids: 0,
       pending: false,
       call: nil,
@@ -232,7 +269,15 @@ defmodule Shuttle.WaitingTracker do
   # landed. An interrupt older than the session's last activity is stale.
   defp do_transition(session, "interrupted", event, now) do
     if event_at(event, now) >= session.at,
-      do: touch(session, event, now, turn: :closed, bg: 0, kids: 0, pending: false, call: nil),
+      do:
+        touch(session, event, now,
+          turn: :closed,
+          human: true,
+          bg: 0,
+          kids: 0,
+          pending: false,
+          call: nil
+        ),
       else: :ignore
   end
 
@@ -240,14 +285,22 @@ defmodule Shuttle.WaitingTracker do
   defp do_transition(%{pending: true}, "user_prompt_submit", %{"machine" => true}, _now),
     do: :ignore
 
+  # A machine's prompt inside a turn a human started leaves the turn theirs.
   defp do_transition(session, "user_prompt_submit", event, now) do
-    touch(session, event, now, turn: :open, bg: 0, pending: false)
+    touch(session, event, now,
+      turn: :open,
+      human: event["machine"] != true or (session.turn == :open and session.human),
+      bg: 0,
+      pending: false
+    )
   end
 
   defp do_transition(session, "stop", event, now) do
     touch(session, event, now,
       turn: :closed,
-      bg: background_tasks(event),
+      human: human?(session),
+      bg: count(event, "backgroundTasks"),
+      crons: count(event, "sessionCrons"),
       pending: false,
       call: nil
     )
@@ -280,6 +333,7 @@ defmodule Shuttle.WaitingTracker do
 
     touch(session, event, now,
       turn: if(keep_closed, do: :closed, else: :open),
+      human: human?(session),
       pending: if(keep_closed, do: session.pending, else: false),
       call: if(type == "pre_tool_use", do: call(event), else: session.call)
     )
@@ -301,6 +355,11 @@ defmodule Shuttle.WaitingTracker do
   end
 
   defp do_transition(_session, _type, _event, _now), do: :ignore
+
+  # Activity after a turn closed with work running, and no prompt between, is the
+  # agent going on by itself when that work reported.
+  defp human?(session),
+    do: session.human and not (session.turn == :closed and session.bg > 0)
 
   @max_call 200
 
@@ -388,6 +447,9 @@ defmodule Shuttle.WaitingTracker do
     end
   end
 
+  defp trim_events(%{events: events, child_events: children}, _cutoff)
+       when map_size(events) == 0 and map_size(children) == 0, do: :unchanged
+
   defp trim_events(%{oldest_event_at: at}, cutoff)
        when is_integer(at) and at >= cutoff, do: :unchanged
 
@@ -408,10 +470,12 @@ defmodule Shuttle.WaitingTracker do
   defp codex_event?(%{"harness" => "codex"}, _session), do: true
   defp codex_event?(_event, _session), do: false
 
-  defp background_tasks(%{"backgroundTasks" => count}) when is_integer(count) and count > 0,
-    do: count
-
-  defp background_tasks(_event), do: 0
+  defp count(event, field) do
+    case event[field] do
+      count when is_integer(count) and count > 0 -> count
+      _ -> 0
+    end
+  end
 
   defp event_at(%{"timestamp" => at}, _now) when is_integer(at), do: at
   defp event_at(_event, now), do: now

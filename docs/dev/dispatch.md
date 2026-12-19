@@ -147,12 +147,15 @@ The operator-facing lifecycle is in [Lifecycle](../shuttle/lifecycle.md).
 
   A dirty-death restoration is separate from launching another turn. The daemon
   classifies the last durable hook-event state for the session: a `stop` with no
-  later turn activity reopens the same Claude or Pi session with an empty prompt,
-  and reattaches to the same Codex thread without starting a turn. A recorded
-  working phase resumes with the normal continuation prompt. Missing or
-  ambiguous turn evidence reopens quietly. This uses the durable event stream
-  reconstructed at boot, so an idle conversation does not receive a message
-  merely because its terminal or daemon died.
+  later turn activity and no work left running reopens the same Claude or Pi
+  session with an empty prompt, and reattaches to the same Codex thread without
+  starting a turn. A turn cut off, or one whose background work was still
+  running, resumes with a prompt saying that work ended with the terminal,
+  however long the outage lasted. Missing or ambiguous turn evidence reopens
+  quietly. This uses the durable event stream reconstructed at boot, so an idle
+  conversation does not receive a message merely because its terminal or daemon
+  died; a worker reopened quietly on an armed oneshot is covered by [the idle
+  wake](inbox.md#a-worker-that-stopped-with-nothing-to-wake-it).
 
   `resume_mode` overrides the autonomous rule: `"previous"` (the board's
   Resume) resumes unconditionally; `"fresh"` (New session) never resumes but

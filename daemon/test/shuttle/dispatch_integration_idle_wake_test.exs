@@ -1,0 +1,127 @@
+defmodule Shuttle.DispatchIntegrationIdleWakeTest do
+  # 1162233b@nibi:196, 12 Dec 2026: a worker ended its turn on "Checking
+  # results in 5 minutes", set no timer, and sat seven hours until a nightly
+  # run noticed. The daemon wakes such a worker once, through its inbox, and
+  # leaves alone every worker that something else will wake.
+  use Shuttle.Test.DispatchIntegrationCase, async: true
+
+  alias Shuttle.Test.EventFiles
+
+  @hour 60 * 60 * 1_000
+
+  setup %{host: host} do
+    {:ok, events: serve_api!(host)}
+  end
+
+  # A live worker on an armed oneshot, launched three hours ago as the next
+  # daemon adopts it, whose turns are the `turns` its hooks reported. `edit`
+  # changes the fiber between the two daemons.
+  defp stalled!(host, events, turns, extra \\ "", edit \\ fn _id -> :ok end) do
+    id = oneshot(host, "tests/fit", "active", extra)
+    stream = EventFiles.scope!(events)
+    TransportRunner.start!(self())
+    poller = poller!(host, runner: TransportRunner, boot_quarantine: false)
+    assert launches(id) == 1
+    %{session_uuid: uuid} = Poller.live_worker(poller, id)
+    claude_session!(uuid)
+    report!(events, stream, uuid, turns)
+
+    kill_daemon!(poller)
+    write_dispatch_marker(host, id, uuid, ago(3 * 3600))
+    edit.(id)
+    poller = restart!(host, runner: TransportRunner)
+    assert %{session_uuid: ^uuid} = Poller.live_worker(poller, id)
+    %{id: id, uuid: uuid, stream: stream, poller: poller}
+  end
+
+  defp report!(events, stream, uuid, turns) do
+    now = System.system_time(:millisecond)
+
+    lines =
+      for {type, ago_ms, attrs} <- turns do
+        %{type: type, sessionId: uuid, harness: "claude", timestamp: now - ago_ms}
+        |> Map.merge(attrs)
+        |> Jason.encode!()
+      end
+
+    File.write!(events, Enum.map(lines, &(&1 <> "\n")), [:append])
+    Shuttle.EventStream.catch_up_session_phase(uuid, stream)
+  end
+
+  defp promised(ago_ms, attrs \\ %{}) do
+    [{"user_prompt_submit", ago_ms + 60_000, %{machine: true}}, {"stop", ago_ms, attrs}]
+  end
+
+  test "a worker that promised to check back and set no timer is woken once",
+       %{host: host, events: events} do
+    worker = stalled!(host, events, promised(2 * @hour))
+
+    assert_receive {:wake, text}
+    assert text =~ "nothing was going to start another"
+    assert text =~ "--in 30m"
+    assert launches(worker.id) == 1
+
+    # The turn the wake starts ends on the same promise. Later polls, and a
+    # daemon that remembers no wake, leave it until the next day.
+    report!(events, worker.stream, worker.uuid, promised(2 * @hour - 60_000))
+    poll!(worker.poller)
+    kill_daemon!(worker.poller)
+    poller = restart!(host, runner: TransportRunner)
+    poll!(poller)
+    refute_receive {:wake, _}
+  end
+
+  test "a worker something else will wake is left alone", %{host: host, events: events} do
+    worker = stalled!(host, events, promised(@hour))
+    refute_receive {:wake, _}
+
+    # A timer or command still running; a human's turn; a turn under way.
+    for turns <- [
+          promised(2 * @hour, %{backgroundTasks: 1}),
+          [{"user_prompt_submit", 3 * @hour, %{}}, {"stop", 2 * @hour, %{}}],
+          [{"user_prompt_submit", 2 * @hour, %{machine: true}}]
+        ] do
+      report!(events, worker.stream, worker.uuid, turns)
+      poll!(worker.poller)
+      refute_receive {:wake, _}, 100
+    end
+  end
+
+  test "a question, a dependency, a check-in or an armed thread holds the wake",
+       %{host: host, events: events} do
+    scheduled = fn id ->
+      assert {_, 0} = shuttle(["message", id, "check the fit", "--in", "3h", "--from", "x"])
+    end
+
+    worker = stalled!(host, events, promised(2 * @hour), "", scheduled)
+    refute_receive {:wake, _}
+    assert [%{"id" => check_in}] = inbox(worker.id)
+    assert {_, 0} = shuttle(["inbox", "cancel", worker.id, check_in])
+
+    path = fiber_file(host, worker.id)
+    plain = File.read!(path)
+
+    for held <- [
+          ~s(ask: {text: "Which prior?", at: "2026-12-12T00:00:00Z"}),
+          "blocked_on: the mocks"
+        ] do
+      File.write!(path, Regex.replace(~r/^shuttle:\n( +)/m, plain, "shuttle:\n\\1#{held}\n\\1"))
+
+      assert read_frontmatter(host, worker.id)["shuttle"]["runtime"]["session_uuid"] ==
+               worker.uuid
+
+      poll!(worker.poller)
+      refute_receive {:wake, _}, 100
+    end
+
+    File.write!(path, plain)
+    oneshot(host, "tests/fit/mocks", "active")
+    poll!(worker.poller)
+    refute_receive {:wake, _}, 100
+
+    # With the thread gone nothing holds it.
+    oneshot(host, "tests/fit/mocks", "closed")
+    poll!(worker.poller)
+    assert_receive {:wake, _}
+  end
+end

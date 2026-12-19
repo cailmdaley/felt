@@ -32,8 +32,10 @@ defmodule Shuttle.Dispatcher.Prompt do
 
   def render_cut_off_turn_prompt(fiber_id, opts) do
     render_resume_prompt(fiber_id, opts) <>
-      "\n\nYour terminal closed during your last turn, before that turn finished. " <>
-      "Continue it from where it stopped."
+      "\n\nYour terminal closed before your last turn finished, or while work that turn " <>
+      "had left running was still going. That work ended with the terminal, and nothing " <>
+      "else will report it. Check what it finished, restart what it did not, and continue " <>
+      "from where you stopped."
   end
 
   @doc """

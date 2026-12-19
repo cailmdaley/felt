@@ -817,9 +817,12 @@ func TestBackgroundTaskCount(t *testing.T) {
 			env, path := eventStream(t)
 
 			lines := record(t, env, path, map[string]any{
-				"hook_event_name": "Stop", "session_id": "s1", "background_tasks": tc.tasks,
+				"hook_event_name": "Stop", "session_id": "s1", "background_tasks": tc.tasks, "session_crons": tc.tasks,
 			})
 			got, present := lines[0]["backgroundTasks"]
+			if lines[0]["sessionCrons"] != got {
+				t.Fatalf("sessionCrons = %v, want %v", lines[0]["sessionCrons"], got)
+			}
 			if tc.want == 0 {
 				if present {
 					t.Fatalf("backgroundTasks = %v, want omitted", got)

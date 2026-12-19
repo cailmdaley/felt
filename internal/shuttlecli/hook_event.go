@@ -115,8 +115,10 @@ type eventHookInput struct {
 	// shape-constrained field on the payload, and a harness that reshapes it
 	// must not take every `stop` line off the stream with it.
 	BackgroundTasks json.RawMessage `json:"background_tasks"`
-	ToolInput       json.RawMessage `json:"tool_input"`
-	ToolResponse    json.RawMessage `json:"tool_response"`
+	// Claude's Stop lists the session's own crons apart from its tasks.
+	SessionCrons json.RawMessage `json:"session_crons"`
+	ToolInput    json.RawMessage `json:"tool_input"`
+	ToolResponse json.RawMessage `json:"tool_response"`
 }
 
 // eventLine is the wire shape, in wire order. Field set and names are pinned
@@ -142,9 +144,12 @@ type eventLine struct {
 	NotificationKind string `json:"notificationKind,omitempty"`
 	// BackgroundTasks is how much work a `stop` or `subagent_stop` left
 	// running — see countBackgroundTasks. Omitted when zero.
-	BackgroundTasks int             `json:"backgroundTasks,omitempty"`
-	Tool            string          `json:"tool,omitempty"`
-	ToolInput       json.RawMessage `json:"toolInput,omitempty"`
+	BackgroundTasks int `json:"backgroundTasks,omitempty"`
+	// SessionCrons is how many timers of its own the session holds at a `stop`.
+	// Such a session is at rest, and will start its next turn by itself.
+	SessionCrons int             `json:"sessionCrons,omitempty"`
+	Tool         string          `json:"tool,omitempty"`
+	ToolInput    json.RawMessage `json:"toolInput,omitempty"`
 	// Copies names, for each sent file the sender could copy, its copy's
 	// basename in the host's copy store (sent_copies.go). Carried by every
 	// send: `file_sent` lines and a harness's SendUserFile tool call.
@@ -298,6 +303,7 @@ func (a *app) renderEvent(input eventHookInput) (string, bool) {
 	}
 	if eventType == "stop" || eventType == "subagent_stop" {
 		line.BackgroundTasks = countBackgroundTasks(input.BackgroundTasks)
+		line.SessionCrons = countBackgroundTasks(input.SessionCrons)
 	}
 	if input.ToolName != "" {
 		line.Tool = input.ToolName

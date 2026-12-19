@@ -130,6 +130,29 @@ defmodule Shuttle.EventStreamTest do
     assert EventStream.session_activity(name)["s1"].phase == "waiting"
   end
 
+  test "a turn left open before a 60-hour outage catches up as working", %{path: path} do
+    name = :"event_stream_#{System.unique_integer([:positive])}"
+    receiver = %{"harness" => "claude", "receiverPid" => 7, "receiverBirth" => "b"}
+
+    append(path, [
+      ev("session_start", 0, receiver),
+      ev("user_prompt_submit", 0, receiver),
+      ev("stop", 1, Map.put(receiver, "backgroundTasks", 1))
+    ])
+
+    start_supervised!(
+      {EventStream,
+       events_file: path,
+       name: name,
+       clock: fn -> @t0 + 60 * 60 * @m end,
+       poll_interval_ms: 3_600_000}
+    )
+
+    assert EventStream.session_activity(name) == %{}
+    assert EventStream.open_turns(name) == %{}
+    assert EventStream.catch_up_session_phase("s1", name) == "working"
+  end
+
   test "missing event stream evidence stays ambiguous" do
     assert EventStream.catch_up_session_phase("unknown-session", :missing_event_stream) == nil
   end

@@ -119,7 +119,9 @@ func TestNativeWorkerIdentityFollowsLedgerAcrossStores(t *testing.T) {
 			if verb == "rest" {
 				args = append(args, "--local")
 			}
-			if out, err := runIn(t, env, sourceDir, args...); err != nil {
+			// An app conversation lives on after its handoff; that is no failure.
+			a.outlivesHandoff = func() bool { return true }
+			if out, _, err := executeApp(t, a, sourceDir, args...); err != nil {
 				t.Fatalf("%s: %v\n%s", verb, err, out)
 			}
 			if _, err := os.Stat(kills); !os.IsNotExist(err) {

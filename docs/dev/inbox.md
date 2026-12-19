@@ -287,6 +287,18 @@ No hook reports an approval, so a call approved at the terminal that then runs l
 When no orchestrator is active (top-level work, or an orchestrator archived, closed or at rest), the daemon posts the same text with `shuttle post --to human --wake`, once per stop.
 That post is never the fiber's waiting line (`Shuttle.BoardFamily.waiting/1`): the card shows the stop from the worker's phase for as long as it lasts, and an earlier post keeps waiting.
 
+### A worker that stopped with nothing to wake it
+
+A worker can end its turn on "checking again in five minutes" and set no timer.
+`Shuttle.IdleWake`, run on each poll's delivery task, wakes an armed oneshot's live worker when its last turn ended at least 90 minutes ago, was not started by a human, and left no work running and no cron of the session's own.
+A worker launched with a human's message counts as machine-started: a launch is work to finish, not a conversation.
+It leaves the fiber alone while anything else will move it: an outstanding `ask`, a `blocked_on`, a scheduled check-in, or an armed oneshot thread of its own, whose close wakes it.
+Seats and pulsed constitutions keep their own clocks.
+A fiber whose last launch is under five minutes old waits, since a session reopened with a prompt shows its old turn until the new one starts.
+
+The wake is an entry from `shuttle` with `turn: ask` and `if_costly: fresh`, so a large, cold session is replaced by a fresh one.
+Its id is `idle-<uid>-<UTC date>`, which limits a fiber to one wake for each day, across daemon restarts too: a worker that stalls again after being told is told again the next day.
+
 ### The capture baseline
 
 The Poller's first boot step, `inbox thread-state`, establishes the capture baseline in `mailboxes/threads.json`, which holds the baseline alone and never changes it.

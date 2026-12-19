@@ -45,6 +45,12 @@ shuttle close <thread> --review "<why>"   # mark for human review (shuttle.revie
 
 Workers start fresh by default. A session transcript resumes only on explicit Resume, or after a dirty death (`handed_off_at` missing or older than `dispatched_at`) when the transcript exists on this host and post-dates dispatch. New session and standing runs always start fresh.
 
+A worker restored after an outage reopens its conversation. If its turn, or background work that turn left running, was cut off, it is prompted to check that work and continue; an idle one reopens without a prompt.
+
+### Idle workers
+
+A live worker on an armed oneshot that has been idle for 90 minutes with no question, dependency, scheduled check-in or armed thread is woken once a day and told to schedule its next look or leave. A conversation whose last turn you started is yours to continue and is never woken this way.
+
 ## The board
 
 Served at `http://127.0.0.1:4000/` with two views behind hotkeys `1` (**Desk**) and `2` (**Channels**), plus Settings (`⌘,`). See [The board](board.md).

@@ -74,7 +74,7 @@ defmodule Shuttle.SessionBindingTest do
     {state, accepted} =
       Enum.reduce(events, {SessionBinding.new(), []}, fn event, {state, accepted} ->
         state = SessionBinding.apply_event(state, event, @now)
-        {state, [SessionBinding.accept_event?(state, event) | accepted]}
+        {state, [SessionBinding.accept_event?(state, event, @now) | accepted]}
       end)
 
     assert Enum.reverse(accepted) == List.duplicate(true, length(events))
@@ -134,7 +134,7 @@ defmodule Shuttle.SessionBindingTest do
     {state, accepted} =
       Enum.reduce(events, {SessionBinding.new(), []}, fn event, {state, accepted} ->
         state = SessionBinding.apply_event(state, event, @now)
-        {state, [SessionBinding.accept_event?(state, event) | accepted]}
+        {state, [SessionBinding.accept_event?(state, event, @now) | accepted]}
       end)
 
     assert Enum.reverse(accepted) == List.duplicate(true, 6)
@@ -142,11 +142,12 @@ defmodule Shuttle.SessionBindingTest do
 
     refute SessionBinding.accept_event?(
              SessionBinding.apply_event(state, event("s", "stop", @now + 6, 12), @now),
-             event("s", "stop", @now + 6, 12)
+             event("s", "stop", @now + 6, 12),
+             @now
            )
 
     older = SessionBinding.apply_event(state, event("s", "stop", @now + 5, 7), @now)
-    refute SessionBinding.accept_event?(older, event("s", "stop", @now + 5, 7))
+    refute SessionBinding.accept_event?(older, event("s", "stop", @now + 5, 7), @now)
   end
 
   test "old stream joins directly and first receiver hook seeds succession" do

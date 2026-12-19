@@ -538,7 +538,7 @@ defmodule Shuttle.Threads.Results do
   could not list them). `scheduled` is `%{uid_or_id => entries}`, its pending
   entries with a delivery time, overdue ones included, where there are any.
   One `shuttle inbox pending` call answers every inbox; a failed call counts
-  the routing records alone.
+  the routing records alone and leaves `scheduled` nil, for unknown.
   """
   def pending_results(entries, own_host, routing) do
     owned =
@@ -562,7 +562,8 @@ defmodule Shuttle.Threads.Results do
              if(later == [], do: scheduled, else: Map.put(scheduled, id, later))}
         end
       else
-        _ -> {%{}, %{}}
+        [] -> {%{}, %{}}
+        _ -> {%{}, nil}
       end
 
     ids = MapSet.new(owned, &elem(&1, 1))

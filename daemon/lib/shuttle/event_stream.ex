@@ -212,7 +212,10 @@ defmodule Shuttle.EventStream do
     ArgumentError -> %{}
   end
 
-  @doc "Catch up from the durable hook stream before reading one session's turn phase."
+  @doc """
+  Catch up from the durable hook stream, then answer the phase the session was
+  last in, however long ago (`Shuttle.WaitingTracker.last_phase/2`).
+  """
   @spec catch_up_session_phase(String.t(), atom()) :: String.t() | nil
   def catch_up_session_phase(session_id, server \\ __MODULE__) when is_binary(session_id) do
     call(server, {:session_phase, session_id})
@@ -231,6 +234,21 @@ defmodule Shuttle.EventStream do
   def open_turns(server \\ __MODULE__) when is_atom(server) do
     case :ets.lookup(server, :open_turns) do
       [{:open_turns, turns}] -> turns
+      [] -> %{}
+    end
+  rescue
+    ArgumentError -> %{}
+  end
+
+  @doc """
+  When each idle session's last turn ended, for turns no human started that
+  left no work running (`Shuttle.WaitingTracker.idle_turns/1`). An ETS read like
+  `session_activity/1`; a stream that is not running has none.
+  """
+  @spec idle_turns(atom()) :: %{optional(String.t()) => integer()}
+  def idle_turns(server \\ __MODULE__) when is_atom(server) do
+    case :ets.lookup(Shuttle.Env.server(server), :idle_turns) do
+      [{:idle_turns, turns}] -> turns
       [] -> %{}
     end
   rescue
@@ -300,14 +318,7 @@ defmodule Shuttle.EventStream do
 
   def handle_call({:session_phase, session_id}, _from, state) do
     state = state |> follow() |> publish()
-    phases = WaitingTracker.phases(state.waiting, state.clock.())
-
-    phase =
-      if WaitingTracker.cut_off?(state.waiting, session_id),
-        do: "working",
-        else: Map.get(phases, session_id, %{})[:phase]
-
-    {:reply, phase, state}
+    {:reply, WaitingTracker.last_phase(state.waiting, session_id), state}
   end
 
   @impl true
@@ -485,7 +496,7 @@ defmodule Shuttle.EventStream do
     binding = SessionBinding.apply_event(state.binding, event, now)
 
     state =
-      if SessionBinding.accept_event?(binding, event) do
+      if SessionBinding.accept_event?(binding, event, now) do
         case state.seed_events do
           nil -> %{state | waiting: WaitingTracker.apply_event(state.waiting, event, now)}
           events -> %{state | seed_events: [event | events]}
@@ -541,15 +552,22 @@ defmodule Shuttle.EventStream do
   defp publish_activity(
          %State{table: table, waiting: waiting, binding: binding, clock: clock} = state
        ) do
-    phases = WaitingTracker.phases(waiting, clock.())
+    now = clock.()
+    phases = WaitingTracker.phases(waiting, now)
 
     turns =
       for {id, session} <- waiting,
+          WaitingTracker.current?(session, now),
           session.turn == :open or session.pending,
           into: %{},
           do: {id, %{at: session.at, harness: session.harness}}
 
-    :ets.insert(table, [{:activity, phases}, {:open_turns, turns}, {:binding, binding}])
+    :ets.insert(table, [
+      {:activity, phases},
+      {:open_turns, turns},
+      {:idle_turns, WaitingTracker.idle_turns(waiting)},
+      {:binding, binding}
+    ])
     %{state | published: {waiting, binding}}
   end
 

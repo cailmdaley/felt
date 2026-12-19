@@ -55,7 +55,7 @@ defmodule Shuttle.WaitingTrackerTest do
     assert after_prune - before < 1_000
     assert kept == sessions
     assert Tracker.prune(sessions, @now + 48 * @hour) == sessions
-    assert Tracker.prune(sessions, @now + 48 * @hour + 1) == %{}
+    assert Tracker.prune(sessions, @now + 48 * @hour + 1)["session-a"].events == %{}
 
     newer =
       Tracker.apply_event(
@@ -180,24 +180,71 @@ defmodule Shuttle.WaitingTrackerTest do
 
   test "a session ending inside its turn stays cut off until it reopens" do
     sessions = fold([event("session_start"), event("user_prompt_submit"), event("session_end")])
-    assert Tracker.cut_off?(sessions, "session-a")
+    assert Tracker.last_phase(sessions, "session-a") == "working"
     assert phase(sessions, "session-a") == "waiting"
 
     sessions = Tracker.apply_event(sessions, event("session_end"), @now)
-    assert Tracker.cut_off?(sessions, "session-a")
+    assert Tracker.last_phase(sessions, "session-a") == "working"
 
-    refute sessions
+    assert sessions
            |> Tracker.apply_event(event("session_start"), @now)
-           |> Tracker.cut_off?("session-a")
+           |> Tracker.last_phase("session-a") == "waiting"
+  end
+
+  # ea583d67@cineca, 7 Dec 2026: a deploy ended a worker whose turn had closed
+  # on a background agent; it reopened with no prompt and sat 10 hours.
+  test "a session ending while background work runs is cut off, as one left open is" do
+    stop = event("stop", "session-a", %{"backgroundTasks" => 1})
+    left = fold([event("user_prompt_submit"), stop])
+    assert Tracker.last_phase(left, "session-a") == "working"
+
+    ended = Tracker.apply_event(left, event("session_end"), @now)
+    assert Tracker.last_phase(ended, "session-a") == "working"
+    assert Tracker.idle_turns(ended) == %{}
+  end
+
+  # 4d6bb40b@nersc, December 2026: the outage outlasted the phases' 48 hours.
+  test "a session quiet past 48 hours has no phase, and is remembered for 30 days more" do
+    later = @now + 60 * @hour
+    sessions = Tracker.prune(fold([event("user_prompt_submit")]), later)
+
+    assert Tracker.phases(sessions, later) == %{}
+    assert Tracker.last_phase(sessions, "session-a") == "working"
+    assert Tracker.prune(sessions, @now + 33 * 24 * @hour) == %{}
+  end
+
+  test "an idle turn is one no human started that left nothing running, timed by its end" do
+    prompt = event("user_prompt_submit", "session-a", %{"machine" => true})
+    stop = event("stop", "session-a", %{"timestamp" => @now + 5})
+    idle = %{"session-a" => @now + 5}
+
+    assert Tracker.idle_turns(fold([prompt])) == %{}
+    assert Tracker.idle_turns(fold([prompt, stop])) == idle
+    assert Tracker.idle_turns(fold([prompt, Map.put(stop, "backgroundTasks", 1)])) == %{}
+    assert Tracker.idle_turns(fold([prompt, Map.put(stop, "sessionCrons", 1)])) == %{}
+    assert Tracker.idle_turns(fold([event("user_prompt_submit"), stop])) == %{}
+    assert Tracker.idle_turns(fold([event("user_prompt_submit"), prompt, stop])) == %{}
+    assert Tracker.idle_turns(fold([prompt, event("interrupted")])) == %{}
+
+    # Reopening the conversation is not a turn and does not restart the clock.
+    reopened = event("session_start", "session-a", %{"timestamp" => @now + 900})
+    assert Tracker.idle_turns(fold([prompt, stop, event("session_end"), reopened])) == idle
+
+    # A turn the agent took when its own background work reported is its own,
+    # though a human started the one before and it called no tool.
+    for own_turn <- [[event("pre_tool_use"), stop], [stop]] do
+      left = event("stop", "session-a", %{"backgroundTasks" => 1})
+      assert Tracker.idle_turns(fold([event("user_prompt_submit"), left | own_turn])) == idle
+    end
   end
 
   test "a session ending after its turn closed is not cut off" do
     for last <- ["stop", "interrupted"] do
       sessions = fold([event("user_prompt_submit"), event(last), event("session_end")])
-      refute Tracker.cut_off?(sessions, "session-a")
+      assert Tracker.last_phase(sessions, "session-a") == "waiting"
     end
 
-    refute Tracker.cut_off?(%{}, "unknown-session")
+    assert Tracker.last_phase(%{}, "unknown-session") == nil
   end
 
   test "idle notification closes the turn without clearing an existing permission" do
@@ -625,7 +672,9 @@ defmodule Shuttle.WaitingTrackerTest do
   test "prune and replay preserve unmentioned known sessions" do
     old = fold([event("stop", "old", %{"timestamp" => @now - 49 * @hour})])
     fresh = fold([event("stop", "fresh", %{"timestamp" => @now})])
-    assert Tracker.prune(Map.merge(old, fresh), @now) == fresh
+    pruned = Tracker.prune(Map.merge(old, fresh), @now)
+    assert pruned["fresh"] == fresh["fresh"]
+    assert pruned["old"].events == %{}
 
     replayed =
       Tracker.replay_events(

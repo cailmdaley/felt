@@ -170,7 +170,8 @@ So does the first newer hook from a receiver never seen before. A retired predec
 Hooks from a retired receiver cannot mutate the resumed session's turn state.
 The Poller persists a verified successor to `shuttle.runtime.session_uuid` without changing `dispatched_at`, and records the session-to-fiber pairing in the session ledger.
 Capture callbacks are serialized through the Poller and tied to the launch that requested them, so a delayed capture cannot overwrite a later worker's identity.
-Bindings and turn state are retained for 48 hours of activity and are replayed from the hook stream at daemon boot.
+Bindings and session phases are retained for 48 hours of activity and are replayed from the hook stream at daemon boot.
+A session's last turn (whether it was open or left work running, whether a human started it, when it ended) is remembered for 30 days more, so a restoration after a long outage and the [idle wake](inbox.md#a-worker-that-stopped-with-nothing-to-wake-it) can read it.
 
 ### Turn state and outstanding work
 
@@ -184,6 +185,8 @@ from "this session is watching its own shells":
   and the `elicitation_*` kinds mean the agent really is blocked on a person.
   When absent, including on Codex notifications, a notification sets attention.
   `push_notification` and `auth_success` ask nothing, and leave the session as it was.
+- **`sessionCrons`** — how many timers of its own a Claude session holds at a
+  `Stop`. It is at rest, and the idle wake leaves it to them. Omitted when zero.
 - **`backgroundTasks`** — how much work a `Stop` or `SubagentStop` reports
   still running. The harness sends its whole background-task registry, already
   filtered to running and pending entries, and every kind counts: an MCP
@@ -252,8 +255,8 @@ a question. A worker whose process dies is the dispatcher's to observe, not
 the event stream's: a launched worker through its terminal, which ends with
 its run script, and a claimed worker through the harness process its claim
 recorded (`Shuttle.Terminal.Receipts`), since the human's terminal outlives
-it. A stale count from a lost event lasts at most until the 48-hour prune
-drops the session.
+it. A stale count from a lost event lasts at most until the session has been
+quiet for 48 hours, when it loses its phase.
 
 ### Boot and incomplete histories
 

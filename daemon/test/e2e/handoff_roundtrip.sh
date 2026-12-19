@@ -81,7 +81,7 @@ print(s.get('runtime', {}).get('$2', s.get('$2', '')))"
 body_before=$(body_of "$MD")
 
 echo "== CASE 1: clean handoff preserves daemon fields + siblings + body =="
-env -u TMUX SHUTTLE_FIBER_PATH="$MD" "$SHUTTLE_BIN" -C "$STORE" handoff demo/worker-fiber >/dev/null
+env -u TMUX -u REX_BLOCK -u REX_SESSION -u SHUTTLE_TERMINAL_SESSION SHUTTLE_FIBER_PATH="$MD" "$SHUTTLE_BIN" -C "$STORE" handoff demo/worker-fiber >/dev/null
 J=$("$FELT" -C "$STORE" show demo/worker-fiber -j)
 [ -n "$(sh_field "$J" handed_off_at)" ] && pass "handed_off_at stamped" || fail "handed_off_at missing"
 [ "$(sh_field "$J" session_uuid)" = "$SESSION_UUID" ] && pass "session_uuid preserved" || fail "session_uuid lost"
@@ -106,8 +106,8 @@ PY
 
 echo "== CASE 2: idempotent — repeated handoff does not accrete whitespace =="
 lines1=$(wc -l < "$MD")
-env -u TMUX SHUTTLE_FIBER_PATH="$MD" "$SHUTTLE_BIN" -C "$STORE" handoff demo/worker-fiber >/dev/null
-env -u TMUX SHUTTLE_FIBER_PATH="$MD" "$SHUTTLE_BIN" -C "$STORE" handoff demo/worker-fiber >/dev/null
+env -u TMUX -u REX_BLOCK -u REX_SESSION -u SHUTTLE_TERMINAL_SESSION SHUTTLE_FIBER_PATH="$MD" "$SHUTTLE_BIN" -C "$STORE" handoff demo/worker-fiber >/dev/null
+env -u TMUX -u REX_BLOCK -u REX_SESSION -u SHUTTLE_TERMINAL_SESSION SHUTTLE_FIBER_PATH="$MD" "$SHUTTLE_BIN" -C "$STORE" handoff demo/worker-fiber >/dev/null
 lines2=$(wc -l < "$MD")
 [ "$lines1" = "$lines2" ] && pass "line count stable across re-handoffs ($lines1)" || fail "file grew: $lines1 → $lines2"
 [ "$(body_of "$MD")" = "$body_before" ] && pass "body still byte-identical after re-handoffs" || fail "body drifted on re-handoff"
@@ -115,7 +115,7 @@ lines2=$(wc -l < "$MD")
 echo "== CASE 3: no shuttle: block → errors loudly, no silent corruption =="
 NS="$STORE/.felt/demo/no-shuttle/no-shuttle.md"; mkdir -p "$(dirname "$NS")"
 printf -- '---\nid: demo/no-shuttle\nname: NS\nstatus: open\n---\nBody untouched.\n' > "$NS"
-if env -u TMUX SHUTTLE_FIBER_PATH="$NS" "$SHUTTLE_BIN" -C "$STORE" handoff demo/no-shuttle >/dev/null 2>&1; then
+if env -u TMUX -u REX_BLOCK -u REX_SESSION -u SHUTTLE_TERMINAL_SESSION SHUTTLE_FIBER_PATH="$NS" "$SHUTTLE_BIN" -C "$STORE" handoff demo/no-shuttle >/dev/null 2>&1; then
   fail "handoff on a fiber with no shuttle: block should error"
 else
   pass "handoff errors on missing shuttle: block"

@@ -216,6 +216,9 @@ defmodule Shuttle.Poller do
       # constitution with no live worker. Empty until the first report.
       pending_results: %{},
       scheduled_messages: %{},
+      # Ids of the wakes stored for idle workers (`Shuttle.IdleWake`), so a
+      # poll does not ask the inbox about one again.
+      idle_wakes: MapSet.new(),
       # Memoized owner-feed filter+sort: `{document_cache_it_was_built_from,
       # base_rows}`, `nil` until first computed. `owner_feed_base/1` recomputes
       # iff `state.document_cache` is no longer the SAME term this was built
@@ -1273,12 +1276,14 @@ defmodule Shuttle.Poller do
 
   defp transition_info({:deliver_thread_results, entries, own_host, callers}, state) do
     poller = self()
+    sent = state.idle_wakes
 
     Task.Supervisor.start_child(Shuttle.TaskSupervisor, fn ->
       Shuttle.Env.adopt_callers(callers)
       routing = Shuttle.Threads.deliver_results(entries, own_host)
       {counts, scheduled} = Shuttle.Threads.pending_results(entries, own_host, routing)
       send(poller, {:pending_results, counts, scheduled})
+      send(poller, {:idle_wakes, Shuttle.IdleWake.run(entries, own_host, scheduled, sent)})
     end)
 
     {:noreply, state}
@@ -1722,7 +1727,10 @@ defmodule Shuttle.Poller do
   end
 
   defp transition_info({:pending_results, counts, scheduled}, state),
-    do: {:noreply, %{state | pending_results: counts, scheduled_messages: scheduled}}
+    do: {:noreply, %{state | pending_results: counts, scheduled_messages: scheduled || %{}}}
+
+  defp transition_info({:idle_wakes, sent}, state),
+    do: {:noreply, %{state | idle_wakes: MapSet.union(state.idle_wakes, sent)}}
 
   defp transition_info({:fleet, fleet}, state) when is_map(fleet),
     do: {:noreply, %{state | fleet: fleet}}

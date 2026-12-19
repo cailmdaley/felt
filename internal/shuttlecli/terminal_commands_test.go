@@ -71,8 +71,41 @@ func TestRexHandoffClosesOnlyOwnBoundBlockAfterWrite(t *testing.T) {
 	}
 }
 
+// 18 Dec 2026: a handoff stamped its fiber and printed success while its
+// terminal lived on and no successor started. A worker that outlives its
+// handoff fails, whether the close was refused or answered as done.
+func TestHandoffFailsWhenItsOwnSessionSurvives(t *testing.T) {
+	t.Parallel()
+	for _, bound := range []bool{false, true} {
+		env := testEnv(t)
+		dir, st := newStore(t)
+		seedShuttleRole(t, st, "own", "active", oneshot(), nil)
+		f := mustRead(t, st, "own")
+		name := shuttleTmuxSessionName(f.ID, f.UID)
+		env.Chdir(dir)
+		env.Set("SHUTTLE_HOST", "test-host")
+		env.Set("SHUTTLE_FIBER_PATH", f.Path)
+		env.Set("REX_BLOCK", "block:own")
+		want := "no worker binding for this rex terminal"
+		if bound {
+			writeRexBindings(t, env, map[string]rexBinding{name: {SessionID: "session:own", BlockID: "block:own", CreatedAt: "stamp"}})
+			want = "accepted the close and did not end"
+		}
+		stubRex(t, env, `{"sessions":[]}`, 0)
+		a := newApp(env)
+		a.outlivesHandoff = func() bool { return true }
+		_, _, err := executeApp(t, a, dir, "-C", dir, "handoff")
+		if err == nil || !strings.Contains(err.Error(), "no successor has started") || !strings.Contains(err.Error(), want) {
+			t.Fatalf("bound %v: a surviving worker's handoff reported %v", bound, err)
+		}
+		if !workerHasHandoff(mustRead(t, st, "own")) {
+			t.Fatal("the handoff was not stamped")
+		}
+	}
+}
+
 // A worker whose handoff cannot close its terminal says so in its receipt and
-// on stderr; its daemon ends the terminal.
+// on stderr at once; its daemon may still end the terminal.
 func TestHandoffReportsATerminalItCouldNotClose(t *testing.T) {
 	t.Parallel()
 	env := testEnv(t)

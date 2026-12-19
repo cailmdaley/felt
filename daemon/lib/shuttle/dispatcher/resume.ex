@@ -38,10 +38,9 @@ defmodule Shuttle.Dispatcher.Resume do
   end
 
   # Hook state is reconstructed from the host's durable event stream at boot.
-  # A positive working phase means the turn was in flight, including a process
-  # that ended inside its turn when its terminal closed. Missing or closed
-  # evidence reopens quietly, since waking a human's conversation is the costly
-  # ambiguity.
+  # A working phase means the turn, or work it left running, was in flight when
+  # the terminal closed, however long ago. Missing or closed evidence reopens
+  # quietly, since waking a human's conversation is the costly ambiguity.
   def quiet_restoration?(session_id, opts) do
     phase =
       case Keyword.get(opts, :turn_phase) do

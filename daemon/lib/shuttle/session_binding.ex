@@ -101,8 +101,12 @@ defmodule Shuttle.SessionBinding do
     end
   end
 
-  @doc "Whether receiver-bearing evidence belongs to the current session lifetime."
-  def accept_event?(state, event) do
+  @doc """
+  Whether receiver-bearing evidence belongs to the current session lifetime. A
+  receiver is unknown for an event past the retention window, which is then
+  accepted as what its session last reported.
+  """
+  def accept_event?(state, event, now) do
     pid = event["receiverPid"]
     birth = event["receiverBirth"]
     harness = Shuttle.Harness.normalize(event["harness"] || "")
@@ -114,6 +118,10 @@ defmodule Shuttle.SessionBinding do
       case Map.get(state.processes, key) do
         %{current: id, retired: false} ->
           id == event["sessionId"] and Map.get(state.members, id) == key
+
+        nil ->
+          at = event["timestamp"]
+          is_integer(at) and at < now - @max_age_ms
 
         _ ->
           false
