@@ -685,6 +685,64 @@ function M.setup(opts)
     return non_empty_string(dest.name) or non_empty_string(dest.slug) or non_empty_string(dest.fiber_id)
   end
 
+  local function format_seconds(sec)
+    if type(sec) ~= "number" then return nil end
+    if math.floor(sec) == sec then return tostring(math.floor(sec)) .. " s" end
+    return tostring(sec) .. " s"
+  end
+
+  local function open_voice_delay_menu(prefetched)
+    local data = prefetched
+    if type(data) ~= "table" then
+      local raw = http_get("/api/v1/voice")
+      data = rex.json.decode(raw)
+      if type(data) ~= "table" then
+        error("shuttle: unexpected /api/v1/voice response", 0)
+      end
+    end
+
+    local current = type(data.quiet_seconds) == "number" and data.quiet_seconds or nil
+    local presets = {
+      { seconds = 2, subtitle = "Snappy back-and-forth" },
+      { seconds = 4, subtitle = "Fast conversational" },
+      { seconds = 8, subtitle = "Balanced" },
+      { seconds = 15, subtitle = "Think aloud / longer pauses" },
+      { seconds = 30, subtitle = "Long monologue" },
+    }
+    local items = {}
+    for _, preset in ipairs(presets) do
+      local is_current = current ~= nil and math.abs(current - preset.seconds) < 0.001
+      items[#items + 1] = {
+        id = tostring(preset.seconds),
+        title = tostring(preset.seconds) .. " s",
+        subtitle = preset.subtitle,
+        detail = is_current and "current" or nil,
+      }
+    end
+
+    local current_label = format_seconds(current)
+    local title = current_label and ("Voice Send Delay · " .. current_label) or "Voice Send Delay"
+    local choice, pick_err = rex.ui.pick({
+      title = title,
+      placeholder = "Pick silence wait before sending, or type seconds (e.g. 6)…",
+      items = items,
+      allow_other = true,
+    })
+    if choice == nil then
+      if pick_err ~= nil and pick_err ~= "cancelled" then error("shuttle: " .. tostring(pick_err), 0) end
+      return
+    end
+
+    local raw_value = type(choice) == "table" and trim(choice.text or "") or tostring(choice)
+    raw_value = raw_value:gsub("%s*[sS]$", "")
+    local seconds = tonumber(raw_value)
+    if seconds == nil or seconds <= 0 then
+      notice("Voice Send Delay", "Enter a positive number of seconds", "Got: " .. raw_value)
+      return
+    end
+    http_post_json("/api/v1/voice", { quiet_seconds = seconds })
+  end
+
   local function open_voice_menu()
     local raw = http_get("/api/v1/voice")
     local data = rex.json.decode(raw)
@@ -697,6 +755,7 @@ function M.setup(opts)
     local state = non_empty_string(data.state) or (enabled and "listening" or "off")
     local target = voice_target_label(data)
     local pending_words = type(data.pending_words) == "number" and data.pending_words or 0
+    local delay_label = format_seconds(data.quiet_seconds)
     local err_msg = non_empty_string(data.error)
 
     local title
@@ -764,6 +823,13 @@ function M.setup(opts)
       end
     end
 
+    items[#items + 1] = {
+      id = "delay",
+      title = "Set Send Delay…",
+      subtitle = "Silence wait before sending spoken turns",
+      detail = delay_label,
+    }
+
     local choice, pick_err = rex.ui.pick({
       title = title,
       items = items,
@@ -787,6 +853,8 @@ function M.setup(opts)
       http_post_json("/api/v1/voice", { enabled = false })
     elseif choice == "discard" then
       http_post_json("/api/v1/voice/discard", {})
+    elseif choice == "delay" then
+      open_voice_delay_menu(data)
     end
   end
 
@@ -795,8 +863,19 @@ function M.setup(opts)
     title = "Shuttle: Voice…",
     description = "Show live voice status and pick a voice action.",
     category = "Shuttle",
-    keywords = "shuttle voice listen mic status mute unmute start stop discard hark",
+    keywords = "shuttle voice listen mic status mute unmute start stop discard delay latency hark",
     run = open_voice_menu,
+  })
+
+  rex.action({
+    name = "shuttle_listen_delay",
+    title = "Shuttle: Set Voice Delay…",
+    description = "Change the silence wait (quiet_seconds) before spoken turns are sent.",
+    category = "Shuttle",
+    keywords = "shuttle voice listen delay latency quiet seconds pause speed hark",
+    run = function()
+      open_voice_delay_menu(nil)
+    end,
   })
 
   rex.action({
