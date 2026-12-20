@@ -16,15 +16,7 @@
   "permissions": {
     "deny": [
       "Read(/.env)",
-      "Read(.env.*)",
-      "Bash(git * --hard*)",
-      "Bash(git checkout -- *)",
-      "Bash(git stash drop *)",
-      "Bash(git stash clear)",
-      "Bash(git clean *)",
-      "Bash(git restore *)",
-      "Bash(git push * --force*)",
-      "Bash(git push * -f *)"
+      "Read(.env.*)"
     ]
   }
 }

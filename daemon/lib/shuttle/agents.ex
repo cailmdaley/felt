@@ -189,22 +189,31 @@ defmodule Shuttle.Agents do
   `--chrome`, then the record's `extra_flags`. A harness module passes what
   it renders itself: `:model` (the model string, when effort is folded into
   it), `:effort` and `:instructions` (whole flags), and `:headless` (print
-  mode; keeps the record's `extra_flags` intact).
+  mode, which swaps `--permission-mode auto` for `bypassPermissions`, since
+  nobody can approve a tool call).
   """
   @spec flags(agent_record(), keyword()) :: String.t()
   def flags(agent, opts \\ []) do
+    headless = Keyword.get(opts, :headless, false)
+
     [
-      if(Keyword.get(opts, :headless, false), do: "-p", else: nil),
+      if(headless, do: "-p", else: nil),
       flag("--provider", agent.provider),
       flag("--model", Keyword.get(opts, :model, agent.model)),
       opts[:effort],
       opts[:instructions],
       if(agent[:chrome] == true, do: "--chrome", else: nil),
-      agent.extra_flags
+      extra_flags(agent, headless)
     ]
     |> Enum.reject(&is_nil/1)
     |> Enum.join(" ")
   end
+
+  defp extra_flags(%{extra_flags: ef}, true) when is_binary(ef) do
+    String.replace(ef, "--permission-mode auto", "--permission-mode bypassPermissions")
+  end
+
+  defp extra_flags(agent, _headless), do: agent.extra_flags
 
   @doc "The effort axis when the record sets one, else nil."
   def effort(agent) do

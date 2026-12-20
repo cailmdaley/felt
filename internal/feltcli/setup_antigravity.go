@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/cobra"
 )
@@ -54,7 +55,7 @@ its next start. Re-running replaces it. --uninstall removes the directory.`,
 				if err != nil {
 					return err
 				}
-				if err := os.RemoveAll(dir); err != nil {
+				if err := removeAntigravityPluginDir(dir); err != nil {
 					return err
 				}
 				fmt.Fprintf(a.env.Stdout, "✓ Removed %s\n", dir)
@@ -129,9 +130,75 @@ func materializeAntigravityPlugin(dir, pluginDir string) error {
 	return nil
 }
 
+const (
+	antigravityStagingPrefix = ".felt-antigravity-staging-"
+	antigravityRetiredPrefix = ".felt-antigravity-old-"
+)
+
+// antigravityTempParent returns the directory above ~/.gemini/config/plugins/
+// so staging and retired copies share the same filesystem for atomic rename
+// without sitting inside plugins/, where agy scans every subdirectory.
+func antigravityTempParent(dir string) string {
+	return filepath.Dir(filepath.Dir(dir))
+}
+
+func sweepAntigravityTempDirs(parent string) {
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasPrefix(name, antigravityRetiredPrefix) || strings.HasPrefix(name, antigravityStagingPrefix) {
+			_ = os.RemoveAll(filepath.Join(parent, name))
+		}
+	}
+}
+
+// removeAntigravityPluginDir moves dir outside plugins/ before removing it so
+// open hook files on NFS (which trigger silly-rename .nfs* entries that make
+// rmdir fail with ENOTEMPTY) do not block uninstall or rollback.
+func removeAntigravityPluginDir(dir string) error {
+	if _, err := os.Lstat(dir); os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	parent := antigravityTempParent(dir)
+	sweepAntigravityTempDirs(parent)
+	retired, err := reserveAntigravityTempPath(parent, antigravityRetiredPrefix)
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(dir, retired); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	_ = os.RemoveAll(retired)
+	return nil
+}
+
+func reserveAntigravityTempPath(parent, prefix string) (string, error) {
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return "", err
+	}
+	tmp, err := os.MkdirTemp(parent, prefix+"*")
+	if err != nil {
+		return "", err
+	}
+	if err := os.Remove(tmp); err != nil {
+		return "", err
+	}
+	return tmp, nil
+}
+
 // installAntigravityPlugin copies the agy plugin of the generation promoted
 // at current into place beside agy's other plugins and swaps it in, so agy
-// never loads a half-written one.
+// never loads a half-written one. Staging and retirement happen in the parent
+// of plugins/ so agy never scans them and NFS silly-renames on open hook
+// files cannot fail the swap.
 func (a *app) installAntigravityPlugin(current string) error {
 	expected, present, err := promotedGenerationForVerify(current)
 	if err != nil {
@@ -144,21 +211,54 @@ func (a *app) installAntigravityPlugin(current string) error {
 	if err != nil {
 		return err
 	}
-	staging := dir + ".new"
-	if err := os.RemoveAll(staging); err != nil {
+	pluginsDir := filepath.Dir(dir)
+	if err := os.MkdirAll(pluginsDir, 0o755); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+	tempParent := antigravityTempParent(dir)
+	sweepAntigravityTempDirs(tempParent)
+
+	staging, err := os.MkdirTemp(tempParent, antigravityStagingPrefix+"*")
+	if err != nil {
+		return err
+	}
+	if err := os.Chmod(staging, 0o755); err != nil {
+		_ = os.RemoveAll(staging)
 		return err
 	}
 	if err := copyTree(filepath.Join(current, antigravityBundleDir), staging); err != nil {
+		_ = os.RemoveAll(staging)
 		return err
 	}
-	if err := os.RemoveAll(dir); err != nil {
+
+	var retired string
+	if _, err := os.Lstat(dir); err == nil {
+		retired, err = reserveAntigravityTempPath(tempParent, antigravityRetiredPrefix)
+		if err != nil {
+			_ = os.RemoveAll(staging)
+			return err
+		}
+		if err := os.Rename(dir, retired); err != nil {
+			_ = os.RemoveAll(staging)
+			return err
+		}
+	} else if !os.IsNotExist(err) {
+		_ = os.RemoveAll(staging)
 		return err
 	}
+
 	if err := os.Rename(staging, dir); err != nil {
+		if retired != "" {
+			_ = os.Rename(retired, dir)
+		}
+		_ = os.RemoveAll(staging)
 		return err
+	}
+	if retired != "" {
+		// Best-effort cleanup: on NFS an open hook file leaves a .nfs*
+		// silly-rename entry until the process exits; sweepAntigravityTempDirs
+		// collects it on the next run.
+		_ = os.RemoveAll(retired)
 	}
 	fmt.Fprintf(a.env.Stdout, "✓ Installed the felt plugin for agy at %s\n", dir)
 	return nil
@@ -299,6 +399,6 @@ var antigravityHarness = pluginHarness{
 		if err != nil {
 			return err
 		}
-		return os.RemoveAll(dir)
+		return removeAntigravityPluginDir(dir)
 	},
 }

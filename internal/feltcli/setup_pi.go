@@ -110,8 +110,10 @@ func (a *app) piFeltPackage() (piInstallationState, error) {
 
 // defaultHarnessListTimeout bounds a harness CLI's listing of its packages or
 // plugins; a listing that has not answered by then has failed, and felt's
-// state in that harness is unknown.
-const defaultHarnessListTimeout = 20 * time.Second
+// state in that harness is unknown. Sixty seconds covers cold NFS/Lustre paging
+// of large harness binaries (such as agy) on HPC login nodes while still
+// bounding hung processes.
+const defaultHarnessListTimeout = 60 * time.Second
 
 func (a *app) listTimeout() time.Duration {
 	if a.harnessListTimeout > 0 {

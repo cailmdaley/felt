@@ -485,3 +485,85 @@ func TestReceiptReadsAgyPluginList(t *testing.T) {
 		})
 	}
 }
+
+// Reinstalling the agy plugin succeeds even when an entry inside the existing
+// plugin's hooks directory cannot be unlinked (simulating an NFS silly-rename
+// .nfs* file held open by a live hook), and sweeps stale retired copies on a
+// later install without leaving temp dirs inside plugins/.
+func TestSetupAntigravitySwapsPastUnremovableHooksDir(t *testing.T) {
+	t.Parallel()
+	env, _ := testEnv(t)
+	sysenvtest.OnlyPath(env)
+	home := homeOf(t, env)
+	source := copyPluginSource(t)
+
+	if _, stderr, err := executeIn(t, env, t.TempDir(), "setup", "antigravity", "--source", source); err != nil {
+		t.Fatalf("initial setup: %v %s", err, stderr)
+	}
+	dir := filepath.Join(home, ".gemini", "config", "plugins", "felt")
+	hooksDir := filepath.Join(dir, "hooks")
+	if err := os.Chmod(hooksDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	configDir := filepath.Join(home, ".gemini", "config")
+	t.Cleanup(func() {
+		entries, _ := os.ReadDir(configDir)
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), antigravityRetiredPrefix) {
+				_ = os.Chmod(filepath.Join(configDir, e.Name(), "hooks"), 0o755)
+			}
+		}
+		_ = os.Chmod(hooksDir, 0o755)
+	})
+
+	second := copyPluginSource(t)
+	skill := filepath.Join("skills", "felt", "SKILL.md")
+	if err := os.WriteFile(filepath.Join(second, "claude-plugin", skill), []byte("swapped cleanly\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, err := executeIn(t, env, t.TempDir(), "setup", "antigravity", "--source", second); err != nil {
+		t.Fatalf("reinstall past unremovable hooks dir: %v %s", err, stderr)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, skill)); err != nil || string(got) != "swapped cleanly\n" {
+		t.Fatalf("installed skill = %q (%v), want swapped cleanly", got, err)
+	}
+	pluginsEntries, err := os.ReadDir(filepath.Dir(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range pluginsEntries {
+		if e.Name() != "felt" {
+			t.Fatalf("unexpected entry left inside plugins/: %s", e.Name())
+		}
+	}
+
+	// Unlock the retired copy and verify the next install sweeps it away.
+	entries, err := os.ReadDir(configDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var retiredFound bool
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), antigravityRetiredPrefix) {
+			retiredFound = true
+			if err := os.Chmod(filepath.Join(configDir, e.Name(), "hooks"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if !retiredFound {
+		t.Fatalf("expected retired backup under %s while hooks was non-writable", configDir)
+	}
+	if _, stderr, err := executeIn(t, env, t.TempDir(), "setup", "antigravity", "--source", second); err != nil {
+		t.Fatalf("third install sweep: %v %s", err, stderr)
+	}
+	entries, err = os.ReadDir(configDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), antigravityRetiredPrefix) || strings.HasPrefix(e.Name(), antigravityStagingPrefix) {
+			t.Fatalf("stale temp dir survived sweep: %s", e.Name())
+		}
+	}
+}

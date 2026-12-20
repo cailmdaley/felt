@@ -105,7 +105,7 @@ if [ "${SKIP_DOCS_AUDIT:-0}" != "1" ]; then
     PREV_TAG="$(git describe --tags --abbrev=0 2>/dev/null || true)"
     RANGE="${PREV_TAG:+$PREV_TAG..}HEAD"
     echo "→ Docs audit over $RANGE (claude -p, this takes a minute)…"
-    VERDICT="$(claude -p --permission-mode auto --model sonnet "You are the docs-freshness gate for a felt release. Review 'git log --stat $RANGE' for user-facing changes (CLI verbs/flags, frontmatter schema, install steps, daemon behavior) and check whether docs/, docs/mkdocs.yml, and README.md reflect them. Ignore internal refactors. Reply with exactly one line: 'PASS' or 'FAIL: <the drifted claims, briefly>'.")"
+    VERDICT="$(claude -p --model sonnet "You are the docs-freshness gate for a felt release. Review 'git log --stat $RANGE' for user-facing changes (CLI verbs/flags, frontmatter schema, install steps, daemon behavior) and check whether docs/, docs/mkdocs.yml, and README.md reflect them. Ignore internal refactors. Reply with exactly one line: 'PASS' or 'FAIL: <the drifted claims, briefly>'.")"
     echo "$VERDICT"
     case "$VERDICT" in
         PASS*) echo "✓ Docs audit passed" ;;
