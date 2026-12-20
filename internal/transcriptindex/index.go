@@ -121,7 +121,9 @@ func (i *Index) Stats(ctx context.Context) (Stats, error) {
 }
 
 // CatchUp walks only the configured native roots. Unchanged files require a
-// stat, not a transcript read. A missing root is normal on a single-harness host.
+// stat, not a transcript read or a query: each root's checkpoints are read at
+// once, because every SQLite read takes file locks, and on NFS each lock is a
+// server round trip. A missing root is normal on a single-harness host.
 func (i *Index) CatchUp(ctx context.Context, roots []Root, rebuild bool) ([]string, error) {
 	if rebuild {
 		// BEGIN IMMEDIATE serializes rebuild with hook writers before any rows change.
@@ -142,10 +144,14 @@ func (i *Index) CatchUp(ctx context.Context, roots []Root, rebuild bool) ([]stri
 	for _, root := range roots {
 		complete := true
 		seen := map[string]bool{}
+		recorded, err := i.checkpoints(ctx, root.Harness)
+		if err != nil {
+			return problems, err
+		}
 		// The trailing separator makes WalkDir enter a root that is a symlink, as
 		// on a host that keeps its transcripts on another disk. Files keep their
 		// path under the root as configured.
-		err := filepath.WalkDir(root.Path+string(filepath.Separator), func(path string, d fs.DirEntry, err error) error {
+		err = filepath.WalkDir(root.Path+string(filepath.Separator), func(path string, d fs.DirEntry, err error) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -171,6 +177,11 @@ func (i *Index) CatchUp(ctx context.Context, roots []Root, rebuild bool) ([]stri
 				return nil
 			}
 			seen[path] = true
+			if old, ok := recorded[path]; ok {
+				if info, err := os.Stat(path); err == nil && old.matches(info) {
+					return nil
+				}
+			}
 			if err := i.IndexFile(ctx, path, root.Harness); err != nil {
 				if ctx.Err() != nil {
 					return ctx.Err()
@@ -209,6 +220,31 @@ type fileState struct {
 	id, size, mtime, offset, line, messages int64
 	identity, tail                          string
 	meta                                    metadata
+}
+
+// matches reports whether the file on disk is the one this checkpoint covers.
+func (s fileState) matches(info os.FileInfo) bool {
+	return s.size == info.Size() && s.mtime == info.ModTime().UnixNano() && s.identity == identity(info)
+}
+
+// checkpoints reads the size, mtime and identity of every indexed file of one
+// harness in a single query.
+func (i *Index) checkpoints(ctx context.Context, harness string) (map[string]fileState, error) {
+	rows, err := i.db.QueryContext(ctx, `SELECT path,size,mtime,identity FROM files WHERE harness=?`, harness)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]fileState{}
+	for rows.Next() {
+		var path string
+		var s fileState
+		if err := rows.Scan(&path, &s.size, &s.mtime, &s.identity); err != nil {
+			return nil, err
+		}
+		out[path] = s
+	}
+	return out, rows.Err()
 }
 
 func identity(info os.FileInfo) string {
@@ -264,7 +300,7 @@ func (i *Index) IndexFile(ctx context.Context, path, harness string) error {
 	// The optimistic read avoids a write lock and file open on a no-op scan.
 	var old fileState
 	err = i.db.QueryRowContext(ctx, `SELECT size,mtime,identity FROM files WHERE path=?`, path).Scan(&old.size, &old.mtime, &old.identity)
-	if err == nil && old.size == info.Size() && old.mtime == info.ModTime().UnixNano() && old.identity == identity(info) {
+	if err == nil && old.matches(info) {
 		return nil
 	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
