@@ -37,7 +37,7 @@ defmodule Shuttle.Voice do
          do: {:ok, live(view)}
   end
 
-  @doc "Off starts Listen unmuted; otherwise toggle the mic mute."
+  @doc "Off or starting unmuted keeps Listen unmuted; otherwise toggles the mic mute."
   def toggle(opts \\ []), do: update(GenServer.call(server(opts), :toggle), opts)
 
   @doc """
@@ -208,8 +208,14 @@ defmodule Shuttle.Voice do
   defp call(:toggle, _from, state) do
     plan =
       case put_mode(state.snapshot) do
-        %{enabled: true, muted: muted} -> %{"muted" => not muted}
-        %{mode: "off"} -> %{"enabled" => true, "muted" => false}
+        %{enabled: true, state: "starting", muted: false} ->
+          %{"enabled" => true, "muted" => false}
+
+        %{enabled: true, muted: muted} ->
+          %{"muted" => not muted}
+
+        %{mode: "off"} ->
+          %{"enabled" => true, "muted" => false}
       end
 
     {:reply, plan, state}

@@ -146,11 +146,22 @@ defmodule Shuttle.VoiceTest do
     refute File.read!(Path.join(c.root, "voice.json")) =~ "meeting"
   end
 
-  test "toggle starts Listen and flips mute in both follow and pin states" do
-    assert {:ok, %{enabled: true, muted: false}} = Voice.toggle()
+  test "toggle starts Listen and flips mute in both follow and pin states", c do
+    start_voice(c)
+    assert {:ok, %{enabled: true, state: "listening", muted: false}} = Voice.toggle()
     assert {:ok, %{muted: true}} = Voice.toggle()
     assert {:ok, _} = Voice.update(%{"follow" => false})
     assert {:ok, %{mode: "pinned", muted: false}} = Voice.toggle()
+  end
+
+  test "toggle while starting stays unmuted instead of silently muting", c do
+    assert {:ok, %{enabled: true, state: "starting", muted: false}} = Voice.toggle()
+    assert {:ok, %{enabled: true, state: "starting", muted: false}} = Voice.toggle()
+
+    # Once listening, toggle flips mute normally.
+    start_voice(c)
+    assert {:ok, %{enabled: true, state: "listening", muted: false}} = Voice.update(%{})
+    assert {:ok, %{enabled: true, state: "listening", muted: true}} = Voice.toggle()
   end
 
   for control <- [:toggle, :enable] do

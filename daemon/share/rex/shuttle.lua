@@ -679,10 +679,141 @@ function M.setup(opts)
     end,
   })
 
+  local function voice_target_label(data)
+    local dest = type(data.destination) == "table" and data.destination or data.target
+    if type(dest) ~= "table" then return nil end
+    return non_empty_string(dest.name) or non_empty_string(dest.slug) or non_empty_string(dest.fiber_id)
+  end
+
+  local function open_voice_menu()
+    local raw = http_get("/api/v1/voice")
+    local data = rex.json.decode(raw)
+    if type(data) ~= "table" then
+      error("shuttle: unexpected /api/v1/voice response", 0)
+    end
+
+    local enabled = data.enabled == true
+    local muted = data.muted == true
+    local state = non_empty_string(data.state) or (enabled and "listening" or "off")
+    local target = voice_target_label(data)
+    local pending_words = type(data.pending_words) == "number" and data.pending_words or 0
+    local err_msg = non_empty_string(data.error)
+
+    local title
+    local items = {}
+
+    if not enabled then
+      title = state == "failed" and "Shuttle Voice · Failed" or "Shuttle Voice · Off"
+      items[#items + 1] = {
+        id = "start",
+        title = "Start Listening",
+        subtitle = err_msg or "Start live voice capture unmuted",
+      }
+    elseif state == "starting" then
+      title = "Shuttle Voice · Starting…"
+      items[#items + 1] = {
+        id = "keep_starting",
+        title = "Keep Starting (unmuted)",
+        subtitle = "Let live voice finish starting without muting",
+      }
+      items[#items + 1] = {
+        id = "stop",
+        title = "Stop Listening",
+        subtitle = "Cancel startup and turn live voice off",
+      }
+    elseif state == "failed" then
+      title = "Shuttle Voice · Failed"
+      items[#items + 1] = {
+        id = "stop",
+        title = "Stop Listening",
+        subtitle = err_msg or "Turn live voice off so it can be restarted",
+      }
+      items[#items + 1] = {
+        id = "start",
+        title = "Start Listening",
+        subtitle = "Keep live voice enabled and unmuted",
+      }
+    else
+      local suffix = target and (" → " .. target) or ""
+      if muted then
+        title = "Shuttle Voice · Muted" .. suffix
+        items[#items + 1] = {
+          id = "unmute",
+          title = "Unmute Mic",
+          subtitle = "Resume live voice capture",
+        }
+      else
+        title = "Shuttle Voice · Listening" .. suffix
+        items[#items + 1] = {
+          id = "mute",
+          title = "Mute Mic",
+          subtitle = "Pause mic capture while keeping Listen warm",
+        }
+      end
+      items[#items + 1] = {
+        id = "stop",
+        title = "Stop Listening",
+        subtitle = "Turn live voice completely off",
+      }
+      if pending_words > 0 then
+        items[#items + 1] = {
+          id = "discard",
+          title = "Discard Spoken Words (" .. tostring(pending_words) .. ")",
+          subtitle = "Drop buffered spoken words before they are sent",
+        }
+      end
+    end
+
+    local choice, pick_err = rex.ui.pick({
+      title = title,
+      items = items,
+    })
+    if choice == nil then
+      if pick_err ~= nil and pick_err ~= "cancelled" then error("shuttle: " .. tostring(pick_err), 0) end
+      return
+    end
+
+    if choice == "start" then
+      http_post_json("/api/v1/voice", { enabled = true, muted = false })
+    elseif choice == "keep_starting" then
+      if muted then
+        http_post_json("/api/v1/voice", { enabled = true, muted = false })
+      end
+    elseif choice == "mute" then
+      http_post_json("/api/v1/voice", { muted = true })
+    elseif choice == "unmute" then
+      http_post_json("/api/v1/voice", { muted = false })
+    elseif choice == "stop" then
+      http_post_json("/api/v1/voice", { enabled = false })
+    elseif choice == "discard" then
+      http_post_json("/api/v1/voice/discard", {})
+    end
+  end
+
+  rex.action({
+    name = "shuttle_voice",
+    title = "Shuttle: Voice…",
+    description = "Show live voice status and pick a voice action.",
+    category = "Shuttle",
+    keywords = "shuttle voice listen mic status mute unmute start stop discard hark",
+    run = open_voice_menu,
+  })
+
+  rex.action({
+    name = "shuttle_listen_start",
+    title = "Shuttle: Start Listening",
+    description = "Start live voice listening unmuted (safe to press repeatedly).",
+    category = "Shuttle",
+    keywords = "shuttle voice listen mic start on unmute hark",
+    run = function()
+      http_post_json("/api/v1/voice", { enabled = true, muted = false })
+    end,
+  })
+
   rex.action({
     name = "shuttle_listen_toggle",
-    title = "Shuttle: Toggle Mute / Listen",
-    description = "Start Listen if off, or mute/unmute live voice immediately.",
+    title = "Shuttle: Mute / Unmute Mic",
+    description = "Mute or unmute live voice, or start Listen unmuted when off.",
     category = "Shuttle",
     keywords = "shuttle voice listen mic mute unmute toggle hark",
     run = function()
