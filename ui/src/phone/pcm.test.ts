@@ -1,5 +1,17 @@
 import { describe, expect, it } from 'vitest'
-import { CHUNK_SAMPLES, Chunker, Resampler, floatToS16LE, lowPassTaps, mixToMono } from './pcm'
+import {
+  CHUNK_SAMPLES,
+  Chunker,
+  DEFAULT_HANGOVER_CHUNKS,
+  DEFAULT_PRE_ROLL_CHUNKS,
+  DEFAULT_VAD_THRESHOLD,
+  Resampler,
+  SpeechGate,
+  floatToS16LE,
+  lowPassTaps,
+  mixToMono,
+  type PcmChunk,
+} from './pcm'
 
 function tone(rate: number, hz: number, seconds: number, amplitude = 0.5): Float32Array {
   const out = new Float32Array(Math.round(rate * seconds))
@@ -115,9 +127,102 @@ describe('mono and chunking', () => {
     expect(chunks).toHaveLength(1)
     expect(chunks[0].pcm.byteLength).toBe(CHUNK_SAMPLES * 2)
     expect(chunks[0].peak).toBeCloseTo(0.5, 6)
+    expect(chunks[0].rms).toBeGreaterThan(0.24)
     // The 30 samples past the chunk open the next one.
     const next = chunker.push(new Float32Array(CHUNK_SAMPLES - 30))
     expect(next).toHaveLength(1)
     expect(new DataView(next[0].pcm).getInt16(0, true)).toBe(-16384)
+  })
+})
+
+function taggedChunk(id: number, rmsLevel: number): PcmChunk {
+  const buf = new ArrayBuffer(4)
+  new DataView(buf).setInt32(0, id, true)
+  return { pcm: buf, peak: rmsLevel, rms: rmsLevel }
+}
+
+function chunkIds(chunks: PcmChunk[]): number[] {
+  return chunks.map((c) => new DataView(c.pcm).getInt32(0, true))
+}
+
+describe('speech gate (VAD, pre-roll, hangover)', () => {
+  it('holds 2.0 s hangover after speech drops, then enters silence and suppresses quiet chunks', () => {
+    const gate = new SpeechGate()
+    expect(gate.threshold).toBe(DEFAULT_VAD_THRESHOLD)
+    expect(gate.preRollChunks).toBe(DEFAULT_PRE_ROLL_CHUNKS)
+    expect(gate.hangoverChunks).toBe(DEFAULT_HANGOVER_CHUNKS)
+    expect(gate.preRollMs).toBe(400)
+
+    // Active speech keeps the gate open.
+    const speech = gate.push(taggedChunk(0, 0.05))
+    expect(chunkIds(speech.chunks)).toEqual([0])
+    expect(speech.enteredSilence).toBe(false)
+    expect(speech.speaking).toBe(true)
+
+    // 19 quiet chunks stay in hangover and transmit normally.
+    for (let i = 1; i < DEFAULT_HANGOVER_CHUNKS; i++) {
+      const step = gate.push(taggedChunk(i, 0.001))
+      expect(chunkIds(step.chunks)).toEqual([i])
+      expect(step.enteredSilence).toBe(false)
+      expect(gate.silent).toBe(false)
+    }
+
+    // 20th quiet chunk (2.0 s) finishes hangover and signals silence entry.
+    const edge = gate.push(taggedChunk(20, 0.001))
+    expect(chunkIds(edge.chunks)).toEqual([20])
+    expect(edge.enteredSilence).toBe(true)
+    expect(edge.speaking).toBe(false)
+    expect(gate.silent).toBe(true)
+
+    // Subsequent quiet chunks emit nothing over the network.
+    for (let i = 21; i <= 30; i++) {
+      const quiet = gate.push(taggedChunk(i, 0.001))
+      expect(quiet.chunks).toEqual([])
+      expect(quiet.enteredSilence).toBe(false)
+      expect(quiet.speaking).toBe(false)
+    }
+  })
+
+  it('flushes the 400 ms pre-roll ring buffer right before resumed speech so opening syllables are never clipped', () => {
+    const gate = new SpeechGate({ initialSilent: true })
+    expect(gate.silent).toBe(true)
+
+    // Feed 10 silent chunks: only the newest 4 (ids 6, 7, 8, 9) should remain in the ring.
+    for (let i = 0; i < 10; i++) {
+      expect(gate.push(taggedChunk(i, 0.001)).chunks).toEqual([])
+    }
+
+    // Speech resumes on chunk 10: pre-roll 6..9 flushes in order before chunk 10.
+    const resumed = gate.push(taggedChunk(10, 0.02))
+    expect(chunkIds(resumed.chunks)).toEqual([6, 7, 8, 9, 10])
+    expect(resumed.enteredSilence).toBe(false)
+    expect(resumed.speaking).toBe(true)
+    expect(gate.silent).toBe(false)
+  })
+
+  it('flushes only actually suppressed chunks when silence was shorter than pre-roll', () => {
+    const gate = new SpeechGate({ initialSilent: true })
+    gate.push(taggedChunk(100, 0.001))
+    gate.push(taggedChunk(101, 0.001))
+    const resumed = gate.push(taggedChunk(102, 0.05))
+    expect(chunkIds(resumed.chunks)).toEqual([100, 101, 102])
+  })
+
+  it('resets hangover when speech resumes during a mid-utterance pause', () => {
+    const gate = new SpeechGate({ hangoverChunks: 4, preRollChunks: 2 })
+    gate.push(taggedChunk(0, 0.05))
+    // 3 quiet chunks (under 4-chunk hangover)
+    for (let i = 1; i <= 3; i++) {
+      const step = gate.push(taggedChunk(i, 0.001))
+      expect(step.enteredSilence).toBe(false)
+      expect(chunkIds(step.chunks)).toEqual([i])
+    }
+    // Speech returns and resets hangover to 4
+    gate.push(taggedChunk(4, 0.05))
+    for (let i = 5; i <= 7; i++) {
+      expect(gate.push(taggedChunk(i, 0.001)).enteredSilence).toBe(false)
+    }
+    expect(gate.push(taggedChunk(8, 0.001)).enteredSilence).toBe(true)
+    expect(gate.silent).toBe(true)
   })
 })

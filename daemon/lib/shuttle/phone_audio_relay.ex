@@ -36,11 +36,13 @@ defmodule Shuttle.PhoneAudioRelay do
 
               true ->
                 query =
-                  URI.encode_query(%{
+                  %{
                     "recorder" => remote.name,
                     "launch" => params["launch"],
                     "relay" => "1"
-                  })
+                  }
+                  |> maybe_put("codec", params["codec"])
+                  |> URI.encode_query()
 
                 {:remote, Remote.url_for(remote, "/api/v1/voice/audio") <> "?" <> query}
             end
@@ -50,4 +52,7 @@ defmodule Shuttle.PhoneAudioRelay do
         end
     end
   end
+
+  defp maybe_put(map, key, val) when is_binary(val) and val != "", do: Map.put(map, key, val)
+  defp maybe_put(map, _key, _val), do: map
 end

@@ -6,12 +6,22 @@ import {
   parseRelayStatus,
   reconnectDelay,
   relayUrl,
+  withOpusCodec,
 } from './phoneState'
 
 describe('relay status frames', () => {
   it('reads the relay’s states and ignores anything else', () => {
     expect(parseRelayStatus('{"state":"waiting","reason":"hark is loading"}')).toEqual({
       state: 'waiting', reason: 'hark is loading',
+    })
+    expect(parseRelayStatus('{"state":"connected","codec":"opus"}')).toEqual({
+      state: 'connected', reason: null, codec: 'opus',
+    })
+    expect(parseRelayStatus('{"state":"connected","codec":"pcm"}')).toEqual({
+      state: 'connected', reason: null, codec: 'pcm',
+    })
+    expect(parseRelayStatus('{"state":"connected","codec":"unknown"}')).toEqual({
+      state: 'connected', reason: null,
     })
     expect(parseRelayStatus('{"state":"dancing"}')).toBeNull()
     expect(parseRelayStatus('not json')).toBeNull()
@@ -59,5 +69,7 @@ describe('audio health and the relay URL', () => {
     expect(relayUrl('', { protocol: 'https:', host: 'mac.tailnet.example' }, 'a+b/c')).toBe('wss://mac.tailnet.example/api/v1/voice/audio?launch=a%2Bb%2Fc')
     expect(relayUrl('', { protocol: 'http:', host: '127.0.0.1:4000' }, null)).toBe('ws://127.0.0.1:4000/api/v1/voice/audio')
     expect(relayUrl('http://127.0.0.1:4000/', { protocol: 'https:', host: 'x' }, 'L1')).toBe('ws://127.0.0.1:4000/api/v1/voice/audio?launch=L1')
+    expect(relayUrl('', { protocol: 'https:', host: 'mac.tailnet.example' }, 'L1', 'rec', 'opus')).toBe('wss://mac.tailnet.example/api/v1/voice/audio?launch=L1&recorder=rec&codec=opus')
+    expect(withOpusCodec('wss://mac.tailnet.example/api/v1/voice/audio?launch=L1')).toBe('wss://mac.tailnet.example/api/v1/voice/audio?launch=L1&codec=opus')
   })
 })

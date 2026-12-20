@@ -1,4 +1,5 @@
 import { Mic, ScreenLock, audioContextForGesture } from '../phone/mic'
+import { tryCreateOpusChunkEncoder } from '../phone/opus'
 import { RelayLink } from '../phone/relay'
 import { AudioSession } from '../phone/session'
 import { relayUrl } from '../phone/phoneState'
@@ -39,7 +40,9 @@ export class PhoneListening {
         })
       },
       createRelay: (launch, events) => new RelayLink({
-        url: relayUrl(shuttleBase, window.location, launch, this.recorder), ...events,
+        url: relayUrl(shuttleBase, window.location, launch, this.recorder),
+        loadEncoder: tryCreateOpusChunkEncoder,
+        ...events,
       }),
       lock: new ScreenLock(),
       onChange: this.changed,

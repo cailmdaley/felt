@@ -32,7 +32,12 @@ defmodule Shuttle.Test.PhoneAudioRelay.Ingress do
 
       {:local, launch} ->
         socket = opts[:socket] || Shuttle.Test.PhoneAudioRelay.Recorder
-        args = Keyword.put(opts[:socket_opts] || [], :launch, launch)
+
+        args =
+          (opts[:socket_opts] || [])
+          |> Keyword.put(:launch, launch)
+          |> Keyword.put(:codec, conn.query_params["codec"])
+
         conn |> WebSockAdapter.upgrade(socket, args, timeout: 30_000) |> Plug.Conn.halt()
 
       {:error, reason} ->

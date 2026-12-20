@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { BUFFERED_LIMIT, type LinkState } from './phoneState'
-import { RelayLink, type SocketLike } from './relay'
+import type { AudioEncoderLike } from './opus'
+import { BUFFERED_LIMIT, BUFFERED_LIMIT_OPUS, SILENCE_KEEPALIVE_MS, type LinkState } from './phoneState'
+import { RelayLink, type RelayOptions, type SocketLike } from './relay'
 
 class FakeSocket implements SocketLike {
   binaryType: BinaryType = 'blob'
@@ -10,7 +11,9 @@ class FakeSocket implements SocketLike {
   onmessage: ((event: MessageEvent) => void) | null = null
   onclose: ((event: CloseEvent) => void) | null = null
   onerror: ((event: Event) => void) | null = null
+  url: string
   sent: number[] = []
+  sentText: string[] = []
   closedWith: number | null = null
   /** Handlers as first assigned, to fire stale events after the relay detaches. */
   handlers: { onmessage: ((event: MessageEvent) => void) | null; onclose: ((event: CloseEvent) => void) | null } = {
@@ -18,8 +21,16 @@ class FakeSocket implements SocketLike {
     onclose: null,
   }
 
-  send(data: ArrayBuffer): void {
-    this.sent.push(data.byteLength)
+  constructor(url: string) {
+    this.url = url
+  }
+
+  send(data: ArrayBuffer | string): void {
+    if (typeof data === 'string') {
+      this.sentText.push(data)
+    } else {
+      this.sent.push(data.byteLength)
+    }
   }
 
   close(code?: number): void {
@@ -50,7 +61,7 @@ class FakeSocket implements SocketLike {
 
 const OPEN_TIMEOUT = 10_000
 
-function harness() {
+function harness(extra: Partial<RelayOptions> = {}) {
   const sockets: FakeSocket[] = []
   const timers: { run: () => void; ms: number; cleared: boolean }[] = []
   const links: [LinkState, string | null][] = []
@@ -60,21 +71,31 @@ function harness() {
     url: 'wss://example/api/v1/voice/audio?launch=L1',
     onLink: (link, reason) => links.push([link, reason]),
     onLoss: (since, until) => losses.push([since, until]),
-    createSocket: () => {
-      const socket = new FakeSocket()
+    createSocket: (url) => {
+      const socket = new FakeSocket(url)
       sockets.push(socket)
       return socket
     },
     setTimer: (run, ms) => {
-      timers.push({ run, ms, cleared: false })
+      const entry = {
+        run: () => {
+          entry.cleared = true
+          run()
+        },
+        ms,
+        cleared: false,
+      }
+      timers.push(entry)
       return timers.length - 1
     },
     clearTimer: (handle) => { timers[handle as number].cleared = true },
     now: () => clock,
+    ...extra,
   })
-  const backoffs = () => timers.filter((timer) => timer.ms !== OPEN_TIMEOUT).map((timer) => timer.ms)
-  const runBackoff = () => timers.filter((timer) => timer.ms !== OPEN_TIMEOUT && !timer.cleared).at(-1)!.run()
-  return { relay, sockets, timers, links, losses, backoffs, runBackoff, tick: (ms: number) => { clock += ms } }
+  const backoffs = () => timers.filter((timer) => timer.ms !== OPEN_TIMEOUT && timer.ms !== SILENCE_KEEPALIVE_MS).map((timer) => timer.ms)
+  const runBackoff = () => timers.filter((timer) => timer.ms !== OPEN_TIMEOUT && timer.ms !== SILENCE_KEEPALIVE_MS && !timer.cleared).at(-1)!.run()
+  const activeKeepalive = () => timers.filter((timer) => timer.ms === SILENCE_KEEPALIVE_MS && !timer.cleared).at(-1)
+  return { relay, sockets, timers, links, losses, backoffs, runBackoff, activeKeepalive, tick: (ms: number) => { clock += ms } }
 }
 
 describe('relay link', () => {
@@ -215,5 +236,109 @@ describe('relay link', () => {
     expect(sockets[0].closedWith).toBe(1000)
     expect(relay.link).toBe('reconnecting')
     expect(backoffs()).toEqual([500])
+  })
+
+  it('sends silence notification and periodic keepalives while silent, and stops them when speech resumes', () => {
+    const { relay, sockets, activeKeepalive } = harness()
+    relay.open()
+    sockets[0].listening()
+
+    relay.sendSilence(400)
+    expect(sockets[0].sent).toEqual([])
+    expect(sockets[0].sentText).toEqual(['{"type":"silence","pre_roll_ms":400}'])
+
+    // Periodic 10 s keepalive fires while still silent.
+    activeKeepalive()!.run()
+    expect(sockets[0].sentText).toEqual([
+      '{"type":"silence","pre_roll_ms":400}',
+      '{"type":"keepalive"}',
+    ])
+
+    // Speech resumes: keepalive stops and audio bytes flow again.
+    relay.send(new ArrayBuffer(3_200))
+    expect(sockets[0].sent).toEqual([3_200])
+    expect(activeKeepalive()).toBeUndefined()
+  })
+
+  it('re-sends silence after reconnecting while still silent', () => {
+    const { relay, sockets, runBackoff, activeKeepalive } = harness()
+    relay.open()
+    sockets[0].listening()
+    relay.sendSilence(400)
+    sockets[0].drop(1006)
+    expect(activeKeepalive()).toBeUndefined()
+
+    runBackoff()
+    sockets[1].listening()
+    expect(sockets[1].sentText).toEqual(['{"type":"silence","pre_roll_ms":400}'])
+    expect(activeKeepalive()).toBeDefined()
+  })
+
+  it('requests codec=opus when an encoder loads, encodes active chunks, and falls back to PCM when server declines', async () => {
+    let resets = 0
+    let closed = 0
+    const encodedSizes: number[] = []
+    const fakeEncoder: AudioEncoderLike = {
+      encodeChunk: (pcm) => {
+        encodedSizes.push(pcm.byteLength)
+        return new ArrayBuffer(300)
+      },
+      reset: () => { resets += 1 },
+      close: () => { closed += 1 },
+    }
+
+    const { relay, sockets, runBackoff } = harness({
+      loadEncoder: async () => fakeEncoder,
+    })
+    relay.open()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(sockets).toHaveLength(1)
+    expect(sockets[0].url).toBe('wss://example/api/v1/voice/audio?launch=L1&codec=opus')
+
+    sockets[0].open()
+    sockets[0].status({ state: 'connected', codec: 'opus' })
+    expect(relay.codec).toBe('opus')
+    expect(resets).toBe(1)
+
+    relay.send(new ArrayBuffer(3_200))
+    expect(encodedSizes).toEqual([3_200])
+    expect(sockets[0].sent).toEqual([300])
+
+    // Backpressure uses BUFFERED_LIMIT_OPUS in opus mode.
+    sockets[0].bufferedAmount = BUFFERED_LIMIT_OPUS
+    relay.send(new ArrayBuffer(3_200))
+    expect(sockets[0].sent).toEqual([300])
+    sockets[0].bufferedAmount = 0
+
+    // Silence resets encoder state.
+    relay.sendSilence(400)
+    expect(resets).toBe(2)
+
+    // Reconnect where server falls back to PCM: raw PCM is sent without encoding.
+    sockets[0].drop(1006)
+    runBackoff()
+    sockets[1].open()
+    sockets[1].status({ state: 'connected', codec: 'pcm' })
+    expect(relay.codec).toBe('pcm')
+    relay.send(new ArrayBuffer(3_200))
+    expect(sockets[1].sent).toEqual([3_200])
+
+    relay.close()
+    expect(closed).toBe(1)
+  })
+
+  it('omits codec=opus when the encoder loader returns null', async () => {
+    const { relay, sockets } = harness({
+      loadEncoder: async () => null,
+    })
+    relay.open()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(sockets).toHaveLength(1)
+    expect(sockets[0].url).toBe('wss://example/api/v1/voice/audio?launch=L1')
+    sockets[0].listening()
+    relay.send(new ArrayBuffer(3_200))
+    expect(sockets[0].sent).toEqual([3_200])
   })
 })

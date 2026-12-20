@@ -1,24 +1,35 @@
 /**
  * The page's end of `/api/v1/voice/audio`: at most one WebSocket at a time,
- * binary frames of PCM out, the relay's status frames in.
+ * binary frames of PCM (or packed Opus when negotiated) out, the relay's status
+ * frames in.
  *
  * Nothing is held for later. A chunk goes out only while the relay reports
- * `connected` (hark is listening) and the socket keeps up (`BUFFERED_LIMIT`);
- * anything else is dropped. Once hark has listened, a drop starts a loss
- * (`onLoss(since, null)`), and the next chunk that goes out ends it
- * (`onLoss(since, until)`), so the page can say what is missing. A drop that is
- * not one of the relay's terminal closes reconnects with backoff until
- * `close()`; a socket that never opens counts as a drop. Every callback checks
- * it belongs to the current socket, so a late event from an old one changes
- * nothing.
+ * `connected` (hark is listening) and the socket keeps up (`BUFFERED_LIMIT` /
+ * `BUFFERED_LIMIT_OPUS`); anything else is dropped. Once hark has listened, a
+ * drop starts a loss (`onLoss(since, null)`), and the next chunk or silence
+ * transition that goes out ends it (`onLoss(since, until)`), so the page can
+ * say what is missing. During gated silence no audio bytes are sent: one
+ * `{"type":"silence","pre_roll_ms":…}` frame tells the daemon to synthesize
+ * silence locally into hark, and a lightweight `{"type":"keepalive"}` every
+ * 10 s keeps the WebSocket open across the 60 s idle timeout.
+ *
+ * A drop that is not one of the relay's terminal closes reconnects with backoff
+ * until `close()`; a socket that never opens counts as a drop. Every callback
+ * checks it belongs to the current socket, so a late event from an old one
+ * changes nothing.
  */
 
+import type { AudioEncoderLike } from './opus'
 import {
   BUFFERED_LIMIT,
+  BUFFERED_LIMIT_OPUS,
+  SILENCE_KEEPALIVE_MS,
   TERMINAL_LINKS,
   closeMeaning,
   parseRelayStatus,
   reconnectDelay,
+  withOpusCodec,
+  type AudioCodec,
   type LinkState,
   type RelayStatus,
 } from './phoneState'
@@ -32,7 +43,7 @@ export interface SocketLike {
   onmessage: ((event: MessageEvent) => void) | null
   onclose: ((event: CloseEvent) => void) | null
   onerror: ((event: Event) => void) | null
-  send(data: ArrayBuffer): void
+  send(data: ArrayBuffer | string): void
   close(code?: number, reason?: string): void
 }
 
@@ -45,6 +56,11 @@ export interface RelayOptions {
   onLink: (link: LinkState, reason: string | null) => void
   /** Audio stopped reaching hark at `since`; `until` is set once it flows again. */
   onLoss?: (since: number, until: number | null) => void
+  /** Optional Opus encoder loader; if it resolves to an encoder, `codec=opus` is requested. */
+  loadEncoder?: () => Promise<AudioEncoderLike | null>
+  /** Pre-built encoder (for tests or callers that already loaded one). */
+  encoder?: AudioEncoderLike | null
+  keepaliveMs?: number
   createSocket?: (url: string) => SocketLike
   setTimer?: (run: () => void, ms: number) => unknown
   clearTimer?: (handle: unknown) => void
@@ -56,19 +72,30 @@ export class RelayLink {
   private lastStatus: RelayStatus | null = null
   private attempt = 0
   private timer: unknown = null
+  private keepaliveTimer: unknown = null
   private closed = true
   /** hark has listened on this link at least once. */
   private listened = false
+  /** When non-null, the mic is currently in gated silence with this pre-roll window. */
+  private silentPreRollMs: number | null = null
+  private encoder: AudioEncoderLike | null = null
+  private encoderReady = false
+  private openGeneration = 0
   private readonly options: RelayOptions
+  private readonly keepaliveMs: number
   private readonly createSocket: (url: string) => SocketLike
   private readonly setTimer: (run: () => void, ms: number) => unknown
   private readonly clearTimer: (handle: unknown) => void
   private readonly now: () => number
   link: LinkState = 'idle'
+  codec: AudioCodec = 'pcm'
   lostSince: number | null = null
 
   constructor(options: RelayOptions) {
     this.options = options
+    this.encoder = options.encoder ?? null
+    this.encoderReady = options.encoder !== undefined || options.loadEncoder === undefined
+    this.keepaliveMs = options.keepaliveMs ?? SILENCE_KEEPALIVE_MS
     this.createSocket = options.createSocket ?? ((url) => new WebSocket(url))
     this.setTimer = options.setTimer ?? ((run, ms) => setTimeout(run, ms))
     this.clearTimer = options.clearTimer ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>))
@@ -78,28 +105,60 @@ export class RelayLink {
   open(): void {
     if (!this.closed) return
     this.closed = false
-    this.connect()
+    if (this.encoderReady || !this.options.loadEncoder) {
+      this.connect()
+      return
+    }
+    const generation = ++this.openGeneration
+    this.setLink('opening', null)
+    void this.options.loadEncoder().then(
+      (encoder) => {
+        if (this.closed || generation !== this.openGeneration) {
+          encoder?.close()
+          return
+        }
+        this.encoder = encoder
+        this.encoderReady = true
+        this.connect()
+      },
+      () => {
+        if (this.closed || generation !== this.openGeneration) return
+        this.encoder = null
+        this.encoderReady = true
+        this.connect()
+      },
+    )
   }
 
   /** Send one chunk if hark is listening and the socket keeps up; drop it otherwise. */
   send(chunk: ArrayBuffer): void {
     if (this.closed) return
+    this.silentPreRollMs = null
+    this.stopKeepalive()
     const socket = this.socket
-    if (
-      socket &&
-      socket.readyState === OPEN &&
-      this.link === 'connected' &&
-      socket.bufferedAmount + chunk.byteLength <= BUFFERED_LIMIT
-    ) {
-      socket.send(chunk)
-      if (this.lostSince !== null) {
-        const since = this.lostSince
-        this.lostSince = null
-        this.options.onLoss?.(since, this.now())
+    if (socket && socket.readyState === OPEN && this.link === 'connected') {
+      const payload = this.codec === 'opus' && this.encoder ? this.encoder.encodeChunk(chunk) : chunk
+      const limit = this.codec === 'opus' ? BUFFERED_LIMIT_OPUS : BUFFERED_LIMIT
+      if (socket.bufferedAmount + payload.byteLength <= limit) {
+        socket.send(payload)
+        this.clearLoss()
+        return
       }
-      return
     }
     this.markLoss()
+  }
+
+  /** Notify the daemon that gated silence began so it feeds local silence into hark. */
+  sendSilence(preRollMs = 0): void {
+    if (this.closed) return
+    this.silentPreRollMs = preRollMs
+    this.encoder?.reset()
+    const socket = this.socket
+    if (socket && socket.readyState === OPEN && this.link === 'connected') {
+      socket.send(JSON.stringify({ type: 'silence', pre_roll_ms: preRollMs }))
+      this.clearLoss()
+      this.scheduleKeepalive()
+    }
   }
 
   /** Reconnect now rather than at the next backoff tick (the tab came back). */
@@ -112,11 +171,27 @@ export class RelayLink {
 
   close(): void {
     this.closed = true
+    this.openGeneration += 1
+    this.silentPreRollMs = null
+    this.stopKeepalive()
     if (this.timer !== null) this.clearTimer(this.timer)
     this.timer = null
     this.dropSocket(1000, 'mic stopped')
+    if (this.encoder) {
+      this.encoder.close()
+      this.encoder = null
+    }
+    this.codec = 'pcm'
     // A terminal state stays what the page reads; only a live link goes idle.
     if (!TERMINAL_LINKS.has(this.link)) this.setLink('idle', null)
+  }
+
+  private clearLoss(): void {
+    if (this.lostSince !== null) {
+      const since = this.lostSince
+      this.lostSince = null
+      this.options.onLoss?.(since, this.now())
+    }
   }
 
   private markLoss(): void {
@@ -125,7 +200,29 @@ export class RelayLink {
     this.options.onLoss?.(this.lostSince, null)
   }
 
+  private scheduleKeepalive(): void {
+    this.stopKeepalive()
+    if (this.closed || this.silentPreRollMs === null) return
+    const socket = this.socket
+    if (!socket || socket.readyState !== OPEN || this.link !== 'connected') return
+    this.keepaliveTimer = this.setTimer(() => {
+      this.keepaliveTimer = null
+      if (this.closed || this.silentPreRollMs === null) return
+      if (this.socket !== socket || socket.readyState !== OPEN || this.link !== 'connected') return
+      socket.send(JSON.stringify({ type: 'keepalive' }))
+      this.scheduleKeepalive()
+    }, this.keepaliveMs)
+  }
+
+  private stopKeepalive(): void {
+    if (this.keepaliveTimer !== null) {
+      this.clearTimer(this.keepaliveTimer)
+      this.keepaliveTimer = null
+    }
+  }
+
   private dropSocket(code?: number, reason?: string): void {
+    this.stopKeepalive()
     const socket = this.socket
     this.socket = null
     if (!socket) return
@@ -136,13 +233,19 @@ export class RelayLink {
     socket.close(code, reason)
   }
 
+  private dialUrl(): string {
+    return this.encoder ? withOpusCodec(this.options.url) : this.options.url
+  }
+
   private connect(): void {
     if (this.closed || this.socket) return
     this.lastStatus = null
-    this.setLink(this.attempt === 0 && !this.listened ? 'opening' : 'reconnecting', null)
+    this.codec = 'pcm'
+    const nextLink: LinkState = this.attempt === 0 && !this.listened ? 'opening' : 'reconnecting'
+    if (this.link !== nextLink) this.setLink(nextLink, null)
     let socket: SocketLike
     try {
-      socket = this.createSocket(this.options.url)
+      socket = this.createSocket(this.dialUrl())
     } catch (error) {
       this.retry(`could not open the relay: ${(error as Error).message}`)
       return
@@ -164,17 +267,32 @@ export class RelayLink {
       const status = parseRelayStatus(event.data)
       if (!status) return
       this.lastStatus = status
-      if (status.state === 'connected') this.listened = true
+      if (status.state === 'connected') {
+        this.codec = status.codec === 'opus' && this.encoder ? 'opus' : 'pcm'
+        this.encoder?.reset()
+        this.listened = true
+      }
       this.setLink(status.state, status.reason)
+      if (status.state === 'connected' && this.silentPreRollMs !== null && this.socket === socket && socket.readyState === OPEN) {
+        socket.send(JSON.stringify({ type: 'silence', pre_roll_ms: this.silentPreRollMs }))
+        this.clearLoss()
+        this.scheduleKeepalive()
+      }
     }
     socket.onerror = () => {}
     socket.onclose = (event) => {
       this.clearTimer(openTimer)
       if (this.socket !== socket) return
+      this.stopKeepalive()
       this.socket = null
+      this.codec = 'pcm'
       const meaning = closeMeaning(event.code, this.lastStatus)
       if (TERMINAL_LINKS.has(meaning)) {
         this.closed = true
+        if (this.encoder) {
+          this.encoder.close()
+          this.encoder = null
+        }
         this.setLink(meaning, this.lastStatus?.reason ?? event.reason ?? null)
         return
       }

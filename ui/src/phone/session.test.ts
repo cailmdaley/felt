@@ -27,12 +27,14 @@ class FakeRelay implements RelayLike {
   opened = false
   closed = false
   sent = 0
+  silences: number[] = []
   nudges = 0
   launch: string | null
   events: RelayEvents
   constructor(launch: string | null, events: RelayEvents) { this.launch = launch; this.events = events }
   open(): void { this.opened = true }
   send(): void { this.sent += 1 }
+  sendSilence(preRollMs: number): void { this.silences.push(preRollMs) }
   nudge(): void { this.nudges += 1 }
   close(): void { this.closed = true }
   emit(link: LinkState, reason: string | null = null): void { this.events.onLink(link, reason) }
@@ -290,5 +292,25 @@ describe('audio session recovery', () => {
     session.check()
     mic.handlers.onChunk(new ArrayBuffer(4))
     expect(session.warning).toMatch(/Audio may be missing/)
+  })
+
+  it('gated silence with worklet heartbeats does not trigger a false audio-gap warning', async () => {
+    const { session, relays, tick, grant } = harness()
+    const pending = session.begin()
+    const mic = grant()
+    session.stream((await pending)!, 'L1')
+
+    mic.handlers.onSilence?.(400)
+    expect(relays[0].silences).toEqual([400])
+
+    // 10 seconds of gated silence with periodic heartbeats (well past AUDIO_GAP_MS = 3s)
+    for (let i = 0; i < 10; i++) {
+      tick(1_000)
+      mic.handlers.onHeartbeat?.()
+      session.check()
+    }
+    mic.handlers.onChunk(new ArrayBuffer(4))
+    expect(session.warning).toBeNull()
+    expect(relays[0].sent).toBe(1)
   })
 })

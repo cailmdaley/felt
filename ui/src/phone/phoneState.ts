@@ -17,6 +17,9 @@ export type LinkState =
   | 'ended'
   | 'replaced'
 
+/** Negotiated phone audio wire codec. */
+export type AudioCodec = 'pcm' | 'opus'
+
 /** A terminal link state: the relay closed for a reason a retry won't change. */
 export const TERMINAL_LINKS: ReadonlySet<LinkState> = new Set(['refused', 'ended', 'replaced'])
 
@@ -31,9 +34,11 @@ const RELAY_CLOSE_CODES: Readonly<Record<number, LinkState>> = {
 export interface RelayStatus {
   state: 'waiting' | 'connected' | 'refused' | 'ended' | 'replaced'
   reason: string | null
+  codec?: AudioCodec | null
 }
 
 const RELAY_STATES = new Set<RelayStatus['state']>(['waiting', 'connected', 'refused', 'ended', 'replaced'])
+const AUDIO_CODECS = new Set<AudioCodec>(['pcm', 'opus'])
 
 /** One of the relay's JSON status frames, or null for anything else. */
 export function parseRelayStatus(text: string): RelayStatus | null {
@@ -46,10 +51,15 @@ export function parseRelayStatus(text: string): RelayStatus | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const record = raw as Record<string, unknown>
   if (typeof record.state !== 'string' || !RELAY_STATES.has(record.state as RelayStatus['state'])) return null
-  return {
+  const codec = typeof record.codec === 'string' && AUDIO_CODECS.has(record.codec as AudioCodec)
+    ? (record.codec as AudioCodec)
+    : null
+  const status: RelayStatus = {
     state: record.state as RelayStatus['state'],
     reason: typeof record.reason === 'string' ? record.reason : null,
   }
+  if (codec !== null) status.codec = codec
+  return status
 }
 
 /**
@@ -67,9 +77,15 @@ export function reconnectDelay(attempt: number): number {
   return Math.min(500 * 2 ** Math.max(0, attempt), 8_000)
 }
 
-/** An open socket with more than this queued (about 2 s of audio) is not
+/** An open socket with more than this queued (about 2 s of PCM) is not
  *  keeping up; further chunks are dropped and counted as lost. */
 export const BUFFERED_LIMIT = 2 * 16_000 * 2
+
+/** Equivalent ~2.5 s queue ceiling when streaming 24 kbps Opus. */
+export const BUFFERED_LIMIT_OPUS = 8_192
+
+/** Keepalive interval during gated silence (well under the 60 s WS idle timeout). */
+export const SILENCE_KEEPALIVE_MS = 10_000
 
 /** Whether captured audio is still flowing, judged from the track and context. */
 export type AudioHealth = 'ok' | 'muted' | 'suspended' | 'ended'
@@ -93,6 +109,7 @@ export function relayUrl(
   location: Pick<Location, 'protocol' | 'host'>,
   launch: string | null,
   recorder?: string | null,
+  codec?: AudioCodec | null,
 ): string {
   const base = shuttleBase ? new URL(shuttleBase) : null
   const protocol = (base?.protocol ?? location.protocol) === 'https:' ? 'wss:' : 'ws:'
@@ -101,8 +118,16 @@ export function relayUrl(
   const params = new URLSearchParams()
   if (launch) params.set('launch', launch)
   if (recorder) params.set('recorder', recorder)
+  if (codec === 'opus') params.set('codec', 'opus')
   const query = params.size ? `?${params.toString()}` : ''
   return `${protocol}//${host}${prefix}/api/v1/voice/audio${query}`
+}
+
+/** Append `codec=opus` to an existing relay URL unless already present. */
+export function withOpusCodec(url: string): string {
+  const parsed = new URL(url)
+  if (!parsed.searchParams.has('codec')) parsed.searchParams.set('codec', 'opus')
+  return parsed.toString()
 }
 
 /**

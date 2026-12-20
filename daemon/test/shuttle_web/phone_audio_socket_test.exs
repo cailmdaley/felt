@@ -182,6 +182,109 @@ defmodule ShuttleWeb.PhoneAudioSocketTest do
     assert json(status)["state"] == "replaced"
   end
 
+  describe "silence gating and keepalive" do
+    test "feeds local 100 ms zero chunks into hark during silence and stops immediately when speech resumes",
+         %{path: path} do
+      listener = listen(path)
+
+      opts =
+        resolve_to(live(path))
+        |> Keyword.put(:silence_interval_ms, 20)
+
+      assert {:push, [status], state} = Relay.init(opts)
+      assert json(status) == %{"state" => "connected"}
+      peer = accept(listener)
+
+      # Enter silence (no pre-roll offset): first silence tick arrives after silence_interval_ms.
+      assert {:ok, state} = Relay.handle_in({~s({"type":"silence"}), opcode: :text}, state)
+      assert_receive {:silence_tick, _} = tick1, @io_timeout
+      assert {:ok, state} = Relay.handle_info(tick1, state)
+      assert received(peer, 3_200) == :binary.copy(<<0>>, 3_200)
+
+      # Keepalive is a clean no-op that preserves the active silence timer.
+      assert {:ok, state} = Relay.handle_in({~s({"type":"keepalive"}), opcode: :text}, state)
+      assert_receive {:silence_tick, _} = tick2, @io_timeout
+      assert {:ok, state} = Relay.handle_info(tick2, state)
+      assert received(peer, 3_200) == :binary.copy(<<0>>, 3_200)
+
+      # Real audio resumes: cancels the silence timer and relays PCM directly.
+      assert {:ok, state} = Relay.handle_in({<<9, 8, 7, 6>>, opcode: :binary}, state)
+      assert state.silence_timer == nil
+      assert received(peer, 4) == <<9, 8, 7, 6>>
+
+      # Any stale silence tick already in the mailbox is ignored.
+      assert {:ok, ^state} = Relay.handle_info({:silence_tick, make_ref()}, state)
+      assert {:error, :timeout} = :gen_tcp.recv(peer, 0, 80)
+
+      Relay.terminate(:normal, state)
+    end
+
+    test "delays first silence chunk by pre_roll_ms to keep hark wall clock drift-free", %{
+      path: path
+    } do
+      listener = listen(path)
+
+      opts =
+        resolve_to(live(path))
+        |> Keyword.put(:silence_interval_ms, 20)
+
+      {:push, _connected, state} = Relay.init(opts)
+      _peer = accept(listener)
+
+      assert {:ok, state} =
+               Relay.handle_in({~s({"type":"silence","pre_roll_ms":120}), opcode: :text}, state)
+
+      refute_receive {:silence_tick, _}, 80
+      assert_receive {:silence_tick, _}, @io_timeout
+
+      Relay.terminate(:normal, state)
+    end
+  end
+
+  describe "opus codec negotiation" do
+    test "confirms codec=opus and decodes packed Opus frames into 16 kHz s16le PCM", %{
+      path: path
+    } do
+      listener = listen(path)
+      opts = resolve_to(live(path)) |> Keyword.put(:codec, "opus")
+
+      assert {:push, [status], state} = Relay.init(opts)
+      assert json(status) == %{"state" => "connected", "codec" => "opus"}
+      assert state.codec == :opus
+      peer = accept(listener)
+
+      packed = encode_packed_opus_100ms()
+      assert {:ok, state} = Relay.handle_in({packed, opcode: :binary}, state)
+      pcm = received(peer, 3_200)
+      assert byte_size(pcm) == 3_200
+
+      # Silence resets decoder cleanly without error.
+      assert {:ok, state} =
+               Relay.handle_in({~s({"type":"silence","pre_roll_ms":400}), opcode: :text}, state)
+
+      Relay.terminate(:normal, state)
+    end
+
+    test "falls back to codec=pcm when the host cannot open an Opus decoder", %{path: path} do
+      listener = listen(path)
+
+      opts =
+        resolve_to(live(path))
+        |> Keyword.put(:codec, "opus")
+        |> Keyword.put(:open_decoder, fn -> {:error, :no_libopus} end)
+
+      assert {:push, [status], state} = Relay.init(opts)
+      assert json(status) == %{"state" => "connected", "codec" => "pcm"}
+      assert state.codec == :pcm
+      peer = accept(listener)
+
+      assert {:ok, state} = Relay.handle_in({<<1, 2, 3, 4>>, opcode: :binary}, state)
+      assert received(peer, 4) == <<1, 2, 3, 4>>
+
+      Relay.terminate(:normal, state)
+    end
+  end
+
   describe "through the endpoint" do
     setup %{path: path} do
       {:ok, phase} = Agent.start_link(fn -> {:ok, %{path: path, launch: "L1"}} end)
@@ -253,14 +356,34 @@ defmodule ShuttleWeb.PhoneAudioSocketTest do
       {status, _ws} = handshake(port, "https://elsewhere.example")
       assert status =~ "HTTP/1.1 403"
     end
+
+    test "endpoint upgrades with codec=opus and decodes audio into hark", %{
+      path: path,
+      port: port
+    } do
+      listener = listen(path)
+      {status, ws} = handshake(port, "http://127.0.0.1:#{port}", "L1", "opus")
+      assert status =~ "HTTP/1.1 101"
+      peer = accept(listener)
+
+      assert {:text, connected} = read_frame(ws)
+      assert Jason.decode!(connected) == %{"state" => "connected", "codec" => "opus"}
+
+      packed = encode_packed_opus_100ms()
+      :ok = :gen_tcp.send(ws, client_frame(0x2, packed))
+      assert byte_size(received(peer, 3_200)) == 3_200
+
+      :gen_tcp.close(ws)
+    end
   end
 
-  defp handshake(port, origin, launch \\ "L1") do
+  defp handshake(port, origin, launch \\ "L1", codec \\ nil) do
     {:ok, ws} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false], @io_timeout)
     key = Base.encode64(:crypto.strong_rand_bytes(16))
+    query = if codec, do: "launch=#{launch}&codec=#{codec}", else: "launch=#{launch}"
 
     request =
-      "GET /api/v1/voice/audio?launch=#{launch} HTTP/1.1\r\n" <>
+      "GET /api/v1/voice/audio?#{query} HTTP/1.1\r\n" <>
         "Host: 127.0.0.1:#{port}\r\n" <>
         "Origin: #{origin}\r\n" <>
         "Upgrade: websocket\r\nConnection: Upgrade\r\n" <>
@@ -301,10 +424,51 @@ defmodule ShuttleWeb.PhoneAudioSocketTest do
     {%{0x1 => :text, 0x2 => :binary, 0x8 => :close}[opcode], payload}
   end
 
-  # A client frame: masked, as browsers send them.
+  # A client frame: masked, as browsers send them (supports payloads up to 64 KiB).
   defp client_frame(opcode, payload) do
     mask = :crypto.strong_rand_bytes(4)
-    <<1::1, 0::3, opcode::4, 1::1, byte_size(payload)::7>> <> mask <> mask(payload, mask)
+    len = byte_size(payload)
+
+    len_bytes =
+      if len < 126 do
+        <<1::1, len::7>>
+      else
+        <<1::1, 126::7, len::16>>
+      end
+
+    <<1::1, 0::3, opcode::4>> <> len_bytes <> mask <> mask(payload, mask)
+  end
+
+  defp encode_packed_opus_100ms do
+    script = """
+    import ctypes, ctypes.util, math, struct, sys
+    for name in ["libopus.so.0", "libopus.so", "libopus.0.dylib",
+                 "/opt/homebrew/lib/libopus.0.dylib", "/usr/local/lib/libopus.0.dylib",
+                 ctypes.util.find_library("opus")]:
+        if not name: continue
+        try:
+            lib = ctypes.CDLL(name); break
+        except OSError:
+            lib = None
+    lib.opus_encoder_create.argtypes = [ctypes.c_int32, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
+    lib.opus_encoder_create.restype = ctypes.c_void_p
+    lib.opus_encode.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int16), ctypes.c_int, ctypes.c_char_p, ctypes.c_int32]
+    lib.opus_encode.restype = ctypes.c_int32
+    lib.opus_encoder_destroy.argtypes = [ctypes.c_void_p]
+    err = ctypes.c_int(0)
+    enc = lib.opus_encoder_create(16000, 1, 2048, ctypes.byref(err))
+    out_buf = ctypes.create_string_buffer(4000)
+    packed = bytearray()
+    for f in range(5):
+        s = (ctypes.c_int16 * 320)(*[int(12000 * math.sin(2 * math.pi * 440 * (f * 320 + i) / 16000)) for i in range(320)])
+        nb = lib.opus_encode(enc, s, 320, out_buf, 4000)
+        packed.extend(struct.pack(">H", nb) + out_buf.raw[:nb])
+    lib.opus_encoder_destroy(enc)
+    sys.stdout.buffer.write(packed)
+    """
+
+    {packed, 0} = System.cmd("python3", ["-c", script])
+    packed
   end
 
   defp mask(payload, <<a, b, c, d>>) do

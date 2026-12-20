@@ -20,6 +20,10 @@ const MIC_CONSTRAINTS: MediaStreamConstraints = {
 
 export interface MicHandlers {
   onChunk: (pcm: ArrayBuffer) => void
+  /** Speech ended after hangover; the relay may gate silence until speech resumes. */
+  onSilence?: (preRollMs: number) => void
+  /** The worklet processed a silent chunk locally without emitting PCM. */
+  onHeartbeat?: () => void
   /** Peak level of the last chunk, 0–1. */
   onLevel: (peak: number) => void
   /** The system took the audio away: the track ended or muted, or the
@@ -28,6 +32,12 @@ export interface MicHandlers {
   /** The system gave a muted track back. */
   onRecovered?: () => void
 }
+
+type WorkletMessage =
+  | { type: 'audio'; pcm: ArrayBuffer; peak: number }
+  | { type: 'silence'; peak: number; preRollMs: number }
+  | { type: 'heartbeat'; peak: number }
+  | { type?: undefined; pcm: ArrayBuffer; peak: number }
 
 /**
  * Create the AudioContext. Call it synchronously inside the tap that starts
@@ -79,10 +89,19 @@ export class Mic {
       sink.gain.value = 0
       worklet.connect(sink).connect(context.destination)
       const mic = new Mic(context, worklet, sink, handlers)
-      worklet.port.onmessage = (event: MessageEvent<{ pcm: ArrayBuffer; peak: number }>) => {
+      worklet.port.onmessage = (event: MessageEvent<WorkletMessage>) => {
         if (mic.closed) return
-        handlers.onChunk(event.data.pcm)
-        handlers.onLevel(event.data.peak)
+        const msg = event.data
+        if (msg.type === 'silence') {
+          handlers.onSilence?.(msg.preRollMs)
+          handlers.onLevel(msg.peak)
+        } else if (msg.type === 'heartbeat') {
+          handlers.onHeartbeat?.()
+          handlers.onLevel(msg.peak)
+        } else {
+          handlers.onChunk(msg.pcm)
+          handlers.onLevel(msg.peak)
+        }
       }
       context.onstatechange = () => {
         if (!mic.closed && context.state !== 'running') handlers.onInterrupted(`audio ${context.state}`)

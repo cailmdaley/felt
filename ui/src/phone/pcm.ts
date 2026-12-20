@@ -1,12 +1,21 @@
 /**
  * The phone mic's audio arithmetic: the browser's float samples at the
- * device's own rate in, hark's s16le 16 kHz mono out. Pure, so the worklet
- * runs it and the suite tests it.
+ * device's own rate in, hark's s16le 16 kHz mono out, plus energy-based
+ * speech gating with pre-roll and tail hangover. Pure, so the worklet runs
+ * it and the suite tests it.
  */
 
-const TARGET_RATE = 16_000
+export const SAMPLE_RATE = 16_000
 /** 100 ms of 16 kHz audio: one WebSocket frame. */
 export const CHUNK_SAMPLES = 1_600
+export const CHUNK_MS = 100
+
+/** Default RMS speech threshold (~-42 dBFS): catches quiet speech while gating room silence. */
+export const DEFAULT_VAD_THRESHOLD = 0.008
+/** Default pre-roll ring capacity: 4 × 100 ms = 400 ms so opening syllables are never clipped. */
+export const DEFAULT_PRE_ROLL_CHUNKS = 4
+/** Default tail hangover: 20 × 100 ms = 2.0 s so pauses and utterance ends flush cleanly. */
+export const DEFAULT_HANGOVER_CHUNKS = 20
 
 /**
  * Low-pass windowed-sinc taps for a cutoff of `cutoffHz` at `rate`, odd in
@@ -48,7 +57,7 @@ export class Resampler {
   private position = 0
   private previous = 0
 
-  constructor(inRate: number, outRate = TARGET_RATE) {
+  constructor(inRate: number, outRate = SAMPLE_RATE) {
     if (!(inRate > 0) || !(outRate > 0)) throw new Error(`invalid sample rates ${inRate} → ${outRate}`)
     this.inRate = inRate
     this.outRate = outRate
@@ -124,10 +133,11 @@ export function mixToMono(channels: Float32Array[]): Float32Array {
   return out
 }
 
-/** A chunk ready to send, and how loud it was (peak, 0–1). */
+/** A chunk ready to send, and how loud it was (peak and RMS, 0–1). */
 export interface PcmChunk {
   pcm: ArrayBuffer
   peak: number
+  rms: number
 }
 
 /** Gathers resampled audio into fixed-size chunks. */
@@ -151,11 +161,112 @@ export class Chunker {
       offset += take
       if (this.filled === this.size) {
         let peak = 0
-        for (let i = 0; i < this.size; i++) peak = Math.max(peak, Math.abs(this.pending[i]))
-        chunks.push({ pcm: floatToS16LE(this.pending), peak: Math.min(1, peak) })
+        let sumSq = 0
+        for (let i = 0; i < this.size; i++) {
+          const s = this.pending[i]
+          const abs = Math.abs(s)
+          if (abs > peak) peak = abs
+          sumSq += s * s
+        }
+        chunks.push({
+          pcm: floatToS16LE(this.pending),
+          peak: Math.min(1, peak),
+          rms: Math.sqrt(sumSq / this.size),
+        })
         this.filled = 0
       }
     }
     return chunks
+  }
+}
+
+export interface SpeechGateOptions {
+  /** Minimum chunk RMS energy considered speech (default 0.008, ~-42 dBFS). */
+  threshold?: number
+  /** Number of 100 ms chunks retained in the pre-roll ring (default 4 = 400 ms). */
+  preRollChunks?: number
+  /** Number of quiet 100 ms chunks transmitted after speech drops (default 20 = 2.0 s). */
+  hangoverChunks?: number
+  /** Start gated immediately rather than after an initial hangover window. */
+  initialSilent?: boolean
+}
+
+export interface SpeechGateStep {
+  /** Chunks to transmit now (empty while silent; includes flushed pre-roll on onset). */
+  chunks: PcmChunk[]
+  /** True on the single step where hangover expired and the stream entered silence. */
+  enteredSilence: boolean
+  /** Whether the gate is currently transmitting speech/hangover. */
+  speaking: boolean
+}
+
+/**
+ * Energy/RMS speech gate with pre-roll ring buffer and tail hangover.
+ *
+ * Starts active for one hangover window so speech right after tapping Listen
+ * streams immediately. Once `hangoverChunks` consecutive quiet chunks pass,
+ * the gate transitions to silent, buffers the last `preRollChunks` suppressed
+ * chunks, and emits no audio until RMS reaches `threshold`, at which point the
+ * pre-roll flushes immediately before the active chunk so opening syllables
+ * are never clipped.
+ */
+export class SpeechGate {
+  readonly threshold: number
+  readonly preRollChunks: number
+  readonly hangoverChunks: number
+  readonly preRollMs: number
+
+  private _silent: boolean
+  private hangoverRemaining: number
+  private preRoll: PcmChunk[] = []
+
+  constructor(options: SpeechGateOptions = {}) {
+    this.threshold = options.threshold ?? DEFAULT_VAD_THRESHOLD
+    this.preRollChunks = Math.max(0, options.preRollChunks ?? DEFAULT_PRE_ROLL_CHUNKS)
+    this.hangoverChunks = Math.max(0, options.hangoverChunks ?? DEFAULT_HANGOVER_CHUNKS)
+    this.preRollMs = this.preRollChunks * CHUNK_MS
+    this._silent = options.initialSilent ?? false
+    this.hangoverRemaining = this._silent ? 0 : this.hangoverChunks
+  }
+
+  get silent(): boolean {
+    return this._silent
+  }
+
+  push(chunk: PcmChunk): SpeechGateStep {
+    if (chunk.rms >= this.threshold) {
+      this.hangoverRemaining = this.hangoverChunks
+      if (this._silent) {
+        this._silent = false
+        const flushed = this.preRoll
+        this.preRoll = []
+        flushed.push(chunk)
+        return { chunks: flushed, enteredSilence: false, speaking: true }
+      }
+      return { chunks: [chunk], enteredSilence: false, speaking: true }
+    }
+
+    if (!this._silent) {
+      if (this.hangoverRemaining > 0) {
+        this.hangoverRemaining -= 1
+        if (this.hangoverRemaining === 0) {
+          this._silent = true
+          return { chunks: [chunk], enteredSilence: true, speaking: false }
+        }
+        return { chunks: [chunk], enteredSilence: false, speaking: true }
+      }
+      this._silent = true
+      this.bufferPreRoll(chunk)
+      return { chunks: [], enteredSilence: true, speaking: false }
+    }
+
+    this.bufferPreRoll(chunk)
+    return { chunks: [], enteredSilence: false, speaking: false }
+  }
+
+  private bufferPreRoll(chunk: PcmChunk): void {
+    if (this.preRollChunks === 0) return
+    if (this.preRoll.length >= this.preRollChunks) this.preRoll.shift()
+    this.preRoll.push(chunk)
   }
 }

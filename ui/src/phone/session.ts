@@ -21,6 +21,7 @@ export interface MicLike {
 export interface RelayLike {
   open(): void
   send(chunk: ArrayBuffer): void
+  sendSilence?: (preRollMs: number) => void
   nudge(): void
   close(): void
 }
@@ -116,6 +117,15 @@ export class AudioSession {
           if (!current()) return
           this.heard()
           this.relay?.send(pcm)
+        },
+        onSilence: (preRollMs) => {
+          if (!current()) return
+          this.heard()
+          this.relay?.sendSilence?.(preRollMs)
+        },
+        onHeartbeat: () => {
+          if (!current()) return
+          this.heard()
         },
         onLevel: (peak) => { if (current()) this.deps.onLevel(peak) },
         onInterrupted: (why) => { if (current()) this.interrupted(why) },

@@ -35,11 +35,12 @@ defmodule ShuttleWeb.PhoneAudioController do
       true ->
         case Shuttle.PhoneAudioRelay.route(params, routing_opts) do
           {:local, launch} ->
-            upgrade_socket(
-              conn,
-              ShuttleWeb.PhoneAudioSocket,
-              Keyword.put(Shuttle.Env.app(:phone_audio_socket, []), :launch, launch)
-            )
+            opts =
+              Shuttle.Env.app(:phone_audio_socket, [])
+              |> Keyword.put(:launch, launch)
+              |> Keyword.put(:codec, params["codec"])
+
+            upgrade_socket(conn, ShuttleWeb.PhoneAudioSocket, opts)
 
           {:remote, url} ->
             upgrade_socket(conn, ShuttleWeb.PhoneAudioRelaySocket, url: url)

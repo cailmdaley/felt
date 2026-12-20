@@ -118,6 +118,50 @@ defmodule ShuttleWeb.PhoneAudioRelaySocketTest do
 
     assert {:error, {:unknown_origin, "absent"}} =
              PhoneAudioRelay.route(%{"recorder" => "absent", "launch" => "L1"}, opts)
+
+    # codec=opus is preserved across one-hop relays; absent codec is omitted.
+    assert {:remote, plain_url} =
+             PhoneAudioRelay.route(%{"recorder" => "recorder", "launch" => "L1"}, opts)
+
+    refute plain_url =~ "codec="
+
+    assert {:remote, opus_url} =
+             PhoneAudioRelay.route(
+               %{"recorder" => "recorder", "launch" => "L1", "codec" => "opus"},
+               opts
+             )
+
+    assert URI.decode_query(URI.parse(opus_url).query)["codec"] == "opus"
+  end
+
+  test "one-hop relay preserves codec=opus and silence gating into hark" do
+    dir = Path.join(System.tmp_dir!(), "relay-opus-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    path = Path.join(dir, "phone.sock")
+    {:ok, listener} = :gen_tcp.listen(0, [:binary, ifaddr: {:local, path}, active: false])
+    on_exit(fn -> :gen_tcp.close(listener) end)
+
+    {hub, _, _} =
+      fleet(
+        socket: ShuttleWeb.PhoneAudioSocket,
+        socket_opts: [
+          resolve: fn -> {:ok, %{path: path, launch: "L1"}} end,
+          silence_interval_ms: 20
+        ]
+      )
+
+    ws = connect(hub, "recorder=recorder&launch=L1&codec=opus")
+    {:ok, peer} = :gen_tcp.accept(listener, @timeout)
+    assert {:text, connected} = read(ws)
+    assert Jason.decode!(connected) == %{"state" => "connected", "codec" => "opus"}
+
+    # Silence frame crosses the relay and feeds local zeros on the recorder.
+    send_frame(ws, 1, ~s({"type":"silence"}))
+    assert {:ok, zeros} = :gen_tcp.recv(peer, 3_200, @timeout)
+    assert zeros == :binary.copy(<<0>>, 3_200)
+
+    :gen_tcp.close(ws)
   end
 
   defp connect(port, query) do
