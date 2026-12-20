@@ -4,6 +4,7 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/felt-ensure-test.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
+trap 'echo "FAIL: $0:$LINENO: $BASH_COMMAND" >&2' ERR
 mkdir -p "$WORK/bin" "$WORK/home/.local/bin" "$WORK/home/.shuttle" "$WORK/home/.local/state/tailscale" "$WORK/sessions"
 printf 'owner\n' > "$WORK/home/.shuttle/owner-node"
 printf 'state\n' > "$WORK/home/.local/state/tailscale/tailscaled.state"
@@ -79,6 +80,24 @@ run_ensure() {
     "$WORK/home/.local/bin/shuttle-ensure"
 }
 line_count() { wc -l < "$1" | tr -d ' '; }
+# Recovery runs in the background: poll for its result for up to 30 s, so a
+# loaded machine is slow rather than wrong. The checks after each wait decide.
+wait_for() {
+  for _ in $(seq 1 300); do
+    "$@" && return 0
+    sleep 0.1
+  done
+}
+cohort_done() {
+  [ "$(line_count "$WORK/loop-checks")" -ge 3 ] \
+    && [ "$(line_count "$WORK/recovery-args")" -ge 3 ] \
+    && [ "$(line_count "$WORK/completed")" -ge 3 ]
+}
+recovery_done() {
+  grep -Fxq -- '--recover' "$WORK/recovery-args" \
+    && grep -Fxq complete "$WORK/completed" \
+    && [ -d "$WORK/sessions/shuttle-daemon" ]
+}
 
 printf 'other\n' > "$WORK/node"
 # Login-shell output also carries machine-readable SSH replies such as a
@@ -101,12 +120,7 @@ LOOP_COHORT=3 run_ensure >/dev/null & third=$!
 wait "$second"
 wait "$third"
 [ "$SECONDS" -lt 2 ] || { echo 'login ensure waited for supervisor recovery' >&2; exit 1; }
-for _ in $(seq 1 45); do
-  [ "$(line_count "$WORK/loop-checks")" -ge 3 ] \
-    && [ "$(line_count "$WORK/recovery-args")" -ge 3 ] \
-    && [ "$(line_count "$WORK/completed")" -ge 3 ] && break
-  sleep 0.1
-done
+wait_for cohort_done
 [ "$(line_count "$WORK/loop-checks")" = 3 ]
 [ "$(line_count "$WORK/recovery-args")" = 3 ]
 [ "$(line_count "$WORK/completed")" = 3 ]
@@ -119,10 +133,7 @@ done
 : > "$WORK/systemctl-calls"
 : > "$WORK/loop-checks"
 SYSTEMD_MODE=active run_ensure >/dev/null
-for _ in $(seq 1 20); do
-  grep -Fxq active-complete "$WORK/systemctl-calls" && break
-  sleep 0.05
-done
+wait_for grep -Fxq active-complete "$WORK/systemctl-calls"
 [ "$(grep -c '^active-complete$' "$WORK/systemctl-calls")" = 1 ]
 [ ! -s "$WORK/calls" ]
 [ ! -s "$WORK/loop-checks" ]
@@ -131,12 +142,7 @@ rm -rf "$WORK/sessions/shuttle-daemon"
 : > "$WORK/recovery-args"
 : > "$WORK/completed"
 SYSTEMD_MODE=inactive run_ensure >/dev/null
-for _ in $(seq 1 45); do
-  grep -Fxq -- '--recover' "$WORK/recovery-args" \
-    && grep -Fxq complete "$WORK/completed" \
-    && [ -d "$WORK/sessions/shuttle-daemon" ] && break
-  sleep 0.1
-done
+wait_for recovery_done
 grep -Fxq -- '--recover' "$WORK/recovery-args"
 grep -Fxq complete "$WORK/completed"
 printf 'PASS: owner guard, nonblocking recovery, one concurrent supervisor, and systemd paths\n'
