@@ -628,13 +628,17 @@ func TestDoctorSaysWhichStoresStartWork(t *testing.T) {
 	env := testEnv(t)
 	serveDaemon(t, env, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"ready":true,"contract":{"expected":%d,"observed":%d,"ok":true},"stores":[{"path":"/s/mine","starts_work":true,"listed":true},{"path":"/s/shared","starts_work":false,"listed":true},{"path":"/s/mounted","starts_work":false,"listed":false}]}`, ShuttleContractLevel, ShuttleContractLevel)
+		fmt.Fprintf(w, `{"ready":true,"contract":{"expected":%d,"observed":%d,"ok":true},"stores":[{"path":"/s/mine","starts_work":true,"listed":true},{"path":"/s/signed","starts_work":true,"listed":true,"allowed_signers":"/s/signers","allowed_signers_ok":true},{"path":"/s/broken","starts_work":true,"listed":true,"allowed_signers":"/s/missing","allowed_signers_ok":false},{"path":"/s/shared","starts_work":false,"listed":true},{"path":"/s/mounted","starts_work":false,"listed":false}]}`, ShuttleContractLevel, ShuttleContractLevel)
 	}))
 	a := newApp(env)
 	var stdout bytes.Buffer
 	env.Stdout = &stdout
 	a.printStoresReceipt(a.collectDaemonReceipt().Stores)
-	want := "store /s/mine: notes start work\nstore /s/shared: notes only\nstore /s/mounted: notes only (mounted, not listed)\n"
+	want := "store /s/mine: notes start work\n" +
+		"store /s/signed: notes start work (signed commits: /s/signers)\n" +
+		"store /s/broken: notes start work (signed commits: /s/missing — UNREADABLE/INVALID, blocking execution)\n" +
+		"store /s/shared: notes only\n" +
+		"store /s/mounted: notes only (mounted, not listed)\n"
 	if stdout.String() != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", stdout.String(), want)
 	}

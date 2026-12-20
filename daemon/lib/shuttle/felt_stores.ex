@@ -13,10 +13,13 @@ defmodule Shuttle.FeltStores do
 
   The registry also says whose notes may start work. `felt_stores` lists the
   stores whose notes may; `notes_only` lists stores that are read, searched and
-  shown while their notes start nothing. A store reached only through a mount
-  may not until it is listed in `felt_stores`, since whoever can write to the
-  store holding the mount, or to the mounted one, must not be able to grant it.
-  `SHUTTLE_STORES` replaces the whole file, and every store in it may.
+  shown while their notes start nothing; `allowed_signers` maps a listed store
+  to an OpenSSH `allowed_signers` file so only fibers whose latest commit carries
+  a valid SSH signature from one of those keys may start work. A store reached
+  only through a mount may not until it is listed in `felt_stores`, since whoever
+  can write to the store holding the mount, or to the mounted one, must not be
+  able to grant it. `SHUTTLE_STORES` replaces the whole file, and every store in
+  it may.
 
   `Shuttle.Poller.Discovery.candidates/2` keeps the rows of notes-only stores
   out of everything the Poller acts on, and `check_starts_work/1` is the question
@@ -25,7 +28,7 @@ defmodule Shuttle.FeltStores do
   A registry that cannot be read or parsed keeps the lists last read from it.
   """
 
-  alias Shuttle.PathListConfig
+  alias Shuttle.{CommitSignature, PathListConfig}
   require Logger
 
   def excluded_stores,
@@ -103,7 +106,8 @@ defmodule Shuttle.FeltStores do
     config_env: "SHUTTLE_STORES_FILE",
     default_path: "~/.config/shuttle/stores.json",
     json_key: "felt_stores",
-    second_key: "notes_only"
+    second_key: "notes_only",
+    map_key: "allowed_signers"
   }
 
   @type store_list :: [String.t()]
@@ -172,7 +176,7 @@ defmodule Shuttle.FeltStores do
       {{:error, _reason}, _cached} ->
         {:error, :unavailable}
 
-      {{:ok, {starting, notes_only} = lists}, cached} ->
+      {{:ok, {starting, notes_only, _signers} = lists}, cached} ->
         warm? = match?({^lists, _expanded, _walked_at}, cached)
         base = Enum.uniq(starting ++ notes_only)
         fallback = if warm?, do: elem(cached, 1), else: base
@@ -241,20 +245,21 @@ defmodule Shuttle.FeltStores do
   end
 
   defp read_listed do
-    with {:ok, {starting, notes_only}} <- read_lists(),
+    with {:ok, {starting, notes_only, _signers}} <- read_lists(),
          do: {:ok, Enum.uniq(starting ++ notes_only)}
   end
 
   @lists_key {__MODULE__, :lists}
 
-  # Both lists, `{starting, notes_only}`. A registry that exists but cannot be
-  # read (EMFILE under load) or parsed (half-saved by hand) is not an empty
-  # one: reading it so would drop every store and its mark. The lists last read
-  # stand until a read succeeds; `{:error, reason}` when there are none yet.
+  # Both lists and the allowed_signers map, `{starting, notes_only, signers}`.
+  # A registry that exists but cannot be read (EMFILE under load) or parsed
+  # (half-saved by hand) is not an empty one: reading it so would drop every
+  # store and its mark. The last good config stands until a read succeeds;
+  # `{:error, reason}` when there is none yet.
   defp read_lists do
     key = Shuttle.Env.scope_key(@lists_key)
 
-    case PathListConfig.read_configured(@spec_) do
+    case PathListConfig.read_configured_with_map(@spec_) do
       {:ok, lists} ->
         :persistent_term.put(key, lists)
         {:ok, lists}
@@ -279,26 +284,39 @@ defmodule Shuttle.FeltStores do
   def notes_only_store(path, marks \\ marks())
 
   def notes_only_store(path, marks) do
-    holding =
-      if is_binary(path) and is_list(marks),
-        do: Enum.filter(marks, fn {root, _store, _starts?} -> inside?(path, root) end),
-        else: []
-
-    # `false` sorts before `true`, so a root in both lists reads as notes only.
-    case Enum.min_by(holding, fn {root, _, starts?} -> {-byte_size(root), starts?} end, fn ->
-           nil
-         end) do
-      {_root, _store, true} -> nil
-      {_root, store, false} -> store
-      nil -> (is_binary(path) && enclosing_store(path)) || "an unlisted store"
+    case store_policy(path, marks) do
+      {:ok, _store, nil} -> nil
+      {:signed, _store, _signers} -> nil
+      {:notes_only, store} -> store
+      :unreadable -> (is_binary(path) && enclosing_store(path)) || "an unlisted store"
     end
   end
 
-  # Each listed store's resolved `.felt`, the store, and whether its notes may
-  # start work. A notes-only store is marked at its own directory too: cloned
-  # inside another store's `.felt`, its files outside its inner `.felt` are that
-  # store's notes, and whoever writes to the clone writes them.
-  @typep mark :: {String.t(), String.t(), boolean()}
+  defp store_policy(_path, :unreadable), do: :unreadable
+
+  defp store_policy(path, marks) do
+    holding =
+      if is_binary(path) and is_list(marks),
+        do: Enum.filter(marks, fn {root, _store, _starts?, _signers} -> inside?(path, root) end),
+        else: []
+
+    # `false` sorts before `true`, so a root in both lists reads as notes only.
+    case Enum.min_by(holding, fn {root, _, starts?, _} -> {-byte_size(root), starts?} end, fn ->
+           nil
+         end) do
+      {_root, store, true, nil} -> {:ok, store, nil}
+      {_root, store, true, signers} -> {:signed, store, signers}
+      {_root, store, false, _} -> {:notes_only, store}
+      nil -> {:notes_only, (is_binary(path) && enclosing_store(path)) || "an unlisted store"}
+    end
+  end
+
+  # Each listed store's resolved `.felt`, the store, whether its notes may
+  # start work, and its optional `allowed_signers` file. A notes-only store is
+  # marked at its own directory too: cloned inside another store's `.felt`, its
+  # files outside its inner `.felt` are that store's notes, and whoever writes
+  # to the clone writes them.
+  @typep mark :: {String.t(), String.t(), boolean(), String.t() | nil}
   defp marks do
     case read_lists() do
       {:ok, lists} -> marks(lists)
@@ -306,12 +324,58 @@ defmodule Shuttle.FeltStores do
     end
   end
 
-  defp marks({starting, notes_only}) do
-    for {stores, starts?} <- [{starting, true}, {notes_only, false}],
-        store <- stores,
-        not protected_store?(store),
-        root <- [store_felt_realpath(store) | if(starts?, do: [], else: [realpath(store)])],
-        do: {root, store, starts?}
+  defp marks({starting, notes_only, signers}) do
+    # Never resolve a symlinked `.felt` for a restricted store (`notes_only` or
+    # `allowed_signers`), or an attacker replacing `<shared>/.felt` with a link
+    # to another local store could cross-contaminate that store's policy.
+    signers_by_store =
+      Map.new(signers, fn {store, file} -> {realpath(store), file} end)
+
+    signers_by_root =
+      for {store, file} <- signers,
+          not felt_symlink?(store),
+          into: %{},
+          do: {store_felt_realpath(store), file}
+
+    Enum.flat_map([{starting, true}, {notes_only, false}], fn {stores, starts?} ->
+      Enum.flat_map(stores, fn store ->
+        if protected_store?(store) do
+          []
+        else
+          felt_link? = felt_symlink?(store)
+          store_real = realpath(store)
+          felt_root = store_felt_realpath(store)
+          declared_signer = Map.get(signers_by_store, store_real)
+
+          cond do
+            not starts? ->
+              if felt_link?,
+                do: [{store_real, store, false, nil}],
+                else: [{felt_root, store, false, nil}, {store_real, store, false, nil}]
+
+            not is_nil(declared_signer) and felt_link? ->
+              # A signature-gated store whose `.felt` became a symlink is
+              # quarantined at its own directory without touching the link target.
+              [{store_real, store, false, nil}]
+
+            not is_nil(declared_signer) ->
+              # Mark the store directory itself as notes_only so files committed
+              # outside `<store>/.felt` cannot execute via an enclosing unsigned
+              # store (e.g. a signed store nested inside an aggregate store).
+              [{felt_root, store, true, declared_signer}, {store_real, store, false, nil}]
+
+            not felt_link? and Map.has_key?(signers_by_root, felt_root) ->
+              [
+                {felt_root, store, true, Map.fetch!(signers_by_root, felt_root)},
+                {store_real, store, false, nil}
+              ]
+
+            true ->
+              [{felt_root, store, true, nil}]
+          end
+        end
+      end)
+    end)
   end
 
   @doc "Whether the notes of `store` itself may start work."
@@ -319,44 +383,91 @@ defmodule Shuttle.FeltStores do
   def starts_work?(store, marks \\ marks()),
     do: notes_only_store(store_felt_realpath(store), marks) == nil
 
-  @doc "Stamp `notes_only: true` on each entry whose fiber sits in a store that may not start work."
+  defp follows_mounts?(store, marks),
+    do: match?({:ok, _, nil}, store_policy(store_felt_realpath(store), marks))
+
+  @doc "Stamp `notes_only: true` on each entry whose fiber may not start work."
   def stamp_notes_only(entries) do
     marks = marks()
+    verdicts = batch_verify_paths(Enum.map(entries, & &1.fiber["path"]), marks)
 
     Enum.map(entries, fn entry ->
-      if notes_only_store(entry.fiber["path"], marks),
-        do: Map.put(entry, :notes_only, true),
-        else: entry
+      if path_starts_work?(entry.fiber["path"], marks, verdicts),
+        do: entry,
+        else: Map.put(entry, :notes_only, true)
     end)
   end
 
-  @doc "`{store, row}` pairs split into those whose store may start work and the notes-only rest."
+  @doc "`{store, row}` pairs split into those that may start work and the notes-only/unsigned rest."
   @spec split_starting([pair]) :: {[pair], [pair]} when pair: {String.t(), map()}
   def split_starting(pairs) do
     marks = marks()
-    Enum.split_with(pairs, fn {_store, row} -> notes_only_store(row["path"], marks) == nil end)
+    verdicts = batch_verify_paths(Enum.map(pairs, fn {_store, row} -> row["path"] end), marks)
+
+    Enum.split_with(pairs, fn {_store, row} ->
+      path_starts_work?(row["path"], marks, verdicts)
+    end)
+  end
+
+  defp batch_verify_paths(paths, :unreadable), do: Map.new(paths, &{&1, {:error, :unreadable}})
+
+  defp batch_verify_paths(paths, marks) do
+    paths
+    |> Enum.filter(&is_binary/1)
+    |> Enum.uniq()
+    |> Enum.reduce(%{}, fn path, groups ->
+      case store_policy(path, marks) do
+        {:signed, store, signers} ->
+          Map.update(groups, {store, signers}, [path], &[path | &1])
+
+        _ ->
+          groups
+      end
+    end)
+    |> Enum.reduce(%{}, fn {{store, signers}, group_paths}, acc ->
+      Map.merge(acc, CommitSignature.verify_batch(store, group_paths, signers))
+    end)
+  end
+
+  defp path_starts_work?(path, marks, verdicts) do
+    case store_policy(path, marks) do
+      {:ok, _store, nil} -> true
+      {:signed, _store, _signers} -> Map.get(verdicts, path) == :ok
+      _ -> false
+    end
   end
 
   @doc """
-  Whether `fiber`'s store may start work: `:ok`, or a refusal naming the store
-  and the setting, in the shape `Shuttle.Dispatcher.refusal?/2` surfaces render
-  verbatim.
+  Whether `fiber` may start work: `:ok`, or a refusal naming the store and
+  setting (or commit-signature failure), in the shape
+  `Shuttle.Dispatcher.refusal?/2` surfaces render verbatim.
   """
   @spec check_starts_work(map()) :: :ok | {:error, {:notes_only, String.t()}}
   def check_starts_work(fiber) do
     marks = marks()
+    path = fiber["path"]
 
-    case notes_only_store(fiber["path"], marks) do
-      nil ->
+    case store_policy(path, marks) do
+      {:ok, _store, nil} ->
         :ok
 
-      _store when marks == :unreadable ->
+      {:signed, store, signers} ->
+        case CommitSignature.verify_file(store, path, signers) do
+          :ok ->
+            :ok
+
+          {:error, reason} ->
+            {:error,
+             {:notes_only, "#{store} requires commits signed by a key in #{signers}: #{reason}."}}
+        end
+
+      :unreadable ->
         {:error,
          {:notes_only,
           "#{config_path()} cannot be read or is not valid JSON, so no store on this host " <>
             "may start work until it is repaired."}}
 
-      store ->
+      {:notes_only, store} ->
         {:error,
          {:notes_only,
           "#{store} is notes only on this host: its notes are read and shown but start no work. " <>
@@ -371,7 +482,8 @@ defmodule Shuttle.FeltStores do
   end
 
   @doc """
-  Every store this daemon watches, as `%{path:, starts_work:, listed:}`;
+  Every store this daemon watches, as `%{path:, starts_work:, listed:}` plus
+  `allowed_signers` / `allowed_signers_ok` when commit signing is configured;
   `listed` is false for one reached only through a mount.
   """
   def report do
@@ -381,11 +493,22 @@ defmodule Shuttle.FeltStores do
     for store <- configured_stores() do
       root = store_felt_realpath(store)
 
-      %{
+      base = %{
         path: store,
         starts_work: starts_work?(store, marks),
         listed: root in listed
       }
+
+      case store_policy(root, marks) do
+        {:signed, _store, signers} ->
+          Map.merge(base, %{
+            allowed_signers: signers,
+            allowed_signers_ok: CommitSignature.valid_signers_file?(signers)
+          })
+
+        _ ->
+          base
+      end
     end
   end
 
@@ -418,7 +541,7 @@ defmodule Shuttle.FeltStores do
     excluded = Enum.map(excluded, &exclusion/1)
 
     stores
-    |> Enum.filter(&starts_work?(&1, marks))
+    |> Enum.filter(&follows_mounts?(&1, marks))
     |> Enum.reduce({[], excluded, []}, fn store, {discovered, excluded, failures} ->
       started = System.monotonic_time(:millisecond)
 
@@ -443,7 +566,7 @@ defmodule Shuttle.FeltStores do
         )
 
       {linked, candidates} =
-        Enum.split_with(candidates, &(felt_symlink?(&1) and not starts_work?(&1, marks)))
+        Enum.split_with(candidates, &(felt_symlink?(&1) and not follows_mounts?(&1, marks)))
 
       late_excluded =
         Enum.map(late_excluded, &exclusion/1) ++ Enum.map(linked, &exclusion(&1, "linked_felt"))
@@ -516,7 +639,7 @@ defmodule Shuttle.FeltStores do
         {roots, skipped} =
           output
           |> String.split(<<0>>, trim: true)
-          |> Enum.reject(&notes_only_store(&1, marks))
+          |> Enum.filter(&match?({:ok, _, nil}, store_policy(&1, marks)))
           |> Enum.reduce({[], []}, fn path, {roots, skipped} ->
             case Shuttle.Realpath.resolve(path) do
               {:ok, real} ->
@@ -894,10 +1017,11 @@ defmodule Shuttle.FeltStores do
 
   defp ulid_or_nil(_), do: nil
 
-  @doc "Persist the stores whose notes may start work, and the notes-only ones unless nil."
-  @spec save(store_list(), store_list() | nil) :: {:ok, store_list()} | {:error, term()}
-  def save(stores, notes_only \\ nil) when is_list(stores),
-    do: PathListConfig.save(@spec_, stores, notes_only)
+  @doc "Persist the stores whose notes may start work, and notes_only / allowed_signers unless nil."
+  @spec save(store_list(), store_list() | nil, PathListConfig.path_map() | nil) ::
+          {:ok, store_list()} | {:error, term()}
+  def save(stores, notes_only \\ nil, allowed_signers \\ nil) when is_list(stores),
+    do: PathListConfig.save(@spec_, stores, notes_only, allowed_signers)
 
   @doc """
   Where the registry file resolves: `SHUTTLE_STORES_FILE`, else
@@ -921,4 +1045,8 @@ defmodule Shuttle.FeltStores do
   @doc "The notes-only list persisted in the file, as `registered_stores/0` reads the other."
   @spec registered_notes_only() :: store_list()
   def registered_notes_only, do: PathListConfig.registered_second(@spec_)
+
+  @doc "The allowed_signers map persisted in the file."
+  @spec registered_allowed_signers() :: PathListConfig.path_map()
+  def registered_allowed_signers, do: PathListConfig.registered_map(@spec_)
 end

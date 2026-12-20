@@ -2210,9 +2210,14 @@ defmodule Shuttle.Poller do
             case Shuttle.FeltStores.resolve_fiber(identifier, state.felt_stores) do
               {:ok, %{fiber_id: slug} = resolved} ->
                 cond do
-                  Shuttle.FeltStores.notes_only_store(resolved.path) -> {identifier, identifier}
-                  resolved.uid in [nil, ""] -> {slug, slug}
-                  true -> {resolved.uid, slug}
+                  Shuttle.FeltStores.check_starts_work(%{"path" => resolved.path}) != :ok ->
+                    {identifier, identifier}
+
+                  resolved.uid in [nil, ""] ->
+                    {slug, slug}
+
+                  true ->
+                    {resolved.uid, slug}
                 end
 
               _ ->

@@ -368,7 +368,7 @@ func (a *app) sendPersonPost(store *sharedStore, to string, post personPost, att
 	}
 	if _, err := a.cross(to, crossing{ID: uid.String(), Post: post, Files: files}); err == nil {
 		return "brd-" + uid.String(), true, nil
-	} else if refused := (*crossingRefused)(nil); errors.As(err, &refused) && refused.Code != "no_doorway" {
+	} else if refused := (*crossingRefused)(nil); errors.As(err, &refused) && refused.Code != "no_doorway" && refused.Code != "no_daemon" {
 		fmt.Fprintf(a.env.Stderr, "warning: %s's daemon was not handed the post (%v); it goes through the store\n", to, err)
 	}
 	if err := a.pushPersonPost(store, to, uid, post, names, blobs); err != nil {

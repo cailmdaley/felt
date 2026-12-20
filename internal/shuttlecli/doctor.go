@@ -65,11 +65,14 @@ type ReceiptDaemon struct {
 }
 
 // ReceiptStore is one store the daemon watches and whether its notes may start
-// work; Listed is false for one reached only through a mount.
+// work; Listed is false for one reached only through a mount. AllowedSigners,
+// when non-empty, names the OpenSSH allowed_signers file gating execution.
 type ReceiptStore struct {
-	Path       string `json:"path"`
-	StartsWork bool   `json:"starts_work"`
-	Listed     bool   `json:"listed"`
+	Path             string `json:"path"`
+	StartsWork       bool   `json:"starts_work"`
+	Listed           bool   `json:"listed"`
+	AllowedSigners   string `json:"allowed_signers,omitempty"`
+	AllowedSignersOK *bool  `json:"allowed_signers_ok,omitempty"`
 }
 
 // ReceiptIdentity is the daemon's report of whether it tells callers apart:
@@ -476,6 +479,12 @@ func (a *app) printStoresReceipt(stores []ReceiptStore) {
 			mark = "notes only"
 		case !store.StartsWork:
 			mark = "notes only (mounted, not listed)"
+		case store.AllowedSigners != "":
+			if store.AllowedSignersOK != nil && !*store.AllowedSignersOK {
+				mark = fmt.Sprintf("notes start work (signed commits: %s — UNREADABLE/INVALID, blocking execution)", store.AllowedSigners)
+			} else {
+				mark = fmt.Sprintf("notes start work (signed commits: %s)", store.AllowedSigners)
+			}
 		}
 		fmt.Fprintf(a.env.Stdout, "store %s: %s\n", store.Path, mark)
 	}

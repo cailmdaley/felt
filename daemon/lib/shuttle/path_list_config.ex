@@ -16,8 +16,10 @@ defmodule Shuttle.PathListConfig do
     * every path is trimmed, expanded, and de-duplicated, in that order.
 
   A spec may name a `second_key`, a second list in the same file
-  (`stores.json` keeps `notes_only` beside `felt_stores`). `<ENV>` replaces the
-  whole file, so the second list is empty under it; a bare array has none.
+  (`stores.json` keeps `notes_only` beside `felt_stores`), and a `map_key`, a
+  path-to-path map (`stores.json` keeps `allowed_signers` beside them). `<ENV>`
+  replaces the whole file, so the second list and map are empty under it; a bare
+  array has neither.
 
   That shape is Go-parity surface: `internal/shuttlecli/stores.go` reimplements it and
   `internal/shuttlecli/status_test.go` pins it. It is not free to change here alone.
@@ -36,10 +38,12 @@ defmodule Shuttle.PathListConfig do
           required(:config_env) => String.t(),
           required(:default_path) => String.t(),
           required(:json_key) => String.t(),
-          optional(:second_key) => String.t()
+          optional(:second_key) => String.t(),
+          optional(:map_key) => String.t()
         }
 
   @type path_list :: [String.t()]
+  @type path_map :: %{String.t() => String.t()}
 
   @doc "The list from `<ENV>` when set and non-empty, else from the file."
   @spec configured(spec()) :: path_list()
@@ -60,8 +64,17 @@ defmodule Shuttle.PathListConfig do
   @spec read_configured(spec()) ::
           {:ok, {path_list(), path_list()}} | {:error, Shuttle.FS.posix() | :malformed}
   def read_configured(spec) do
+    with {:ok, {paths, second, _map}} <- read_configured_with_map(spec),
+         do: {:ok, {paths, second}}
+  end
+
+  @doc "Both lists and the optional path map, `{paths, second, map}`, from one read."
+  @spec read_configured_with_map(spec()) ::
+          {:ok, {path_list(), path_list(), path_map()}}
+          | {:error, Shuttle.FS.posix() | :malformed}
+  def read_configured_with_map(spec) do
     case from_env(spec) do
-      [_ | _] = paths -> {:ok, {paths, []}}
+      [_ | _] = paths -> {:ok, {paths, [], %{}}}
       [] -> read_file(spec)
     end
   end
@@ -79,15 +92,24 @@ defmodule Shuttle.PathListConfig do
   @spec registered_second(spec()) :: path_list()
   def registered_second(spec) do
     case read_file(spec) do
-      {:ok, {_paths, second}} -> second
+      {:ok, {_paths, second, _map}} -> second
       {:error, _reason} -> []
+    end
+  end
+
+  @doc "The persisted path map, or `%{}` when the file is absent, unreadable or unparseable."
+  @spec registered_map(spec()) :: path_map()
+  def registered_map(spec) do
+    case read_file(spec) do
+      {:ok, {_paths, _second, map}} -> map
+      {:error, _reason} -> %{}
     end
   end
 
   @doc "The persisted list, `{:error, reason}` when the file exists but cannot be read or parsed."
   @spec read_registered(spec()) :: {:ok, path_list()} | {:error, Shuttle.FS.posix() | :malformed}
   def read_registered(spec) do
-    with {:ok, {paths, _second}} <- read_file(spec), do: {:ok, paths}
+    with {:ok, {paths, _second, _map}} <- read_file(spec), do: {:ok, paths}
   end
 
   defp read_file(spec) do
@@ -97,22 +119,25 @@ defmodule Shuttle.PathListConfig do
           {:ok, %{} = document} ->
             with {:ok, paths} <- list_at(document, spec.json_key),
                  {:ok, second} <- list_at(document, spec[:second_key]),
-                 do: {:ok, {paths, second}}
+                 {:ok, map} <- map_at(document, spec[:map_key]),
+                 do: {:ok, {paths, second, map}}
 
           {:ok, paths} when is_list(paths) ->
-            {:ok, {normalize(paths), []}}
+            {:ok, {normalize(paths), [], %{}}}
 
           _ ->
             {:error, :malformed}
         end
 
       {:error, reason} when reason in [:enoent, :enotdir, :eisdir] ->
-        {:ok, {[], []}}
+        {:ok, {[], [], %{}}}
 
       {:error, reason} ->
         {:error, reason}
     end
   end
+
+  defp list_at(_document, nil), do: {:ok, []}
 
   defp list_at(document, key) do
     case Map.get(document, key) do
@@ -122,19 +147,32 @@ defmodule Shuttle.PathListConfig do
     end
   end
 
+  defp map_at(_document, nil), do: {:ok, %{}}
+
+  defp map_at(document, key) do
+    case Map.get(document, key) do
+      nil -> {:ok, %{}}
+      %{} = map -> normalize_map(map)
+      _ -> {:error, :malformed}
+    end
+  end
+
   @doc """
-  Persist the list atomically, with `second` as the second list, or the file's
-  own when nil. Nothing in either deletes the file.
+  Persist the list atomically, with `second` as the second list and `path_map`
+  as the optional map, each keeping the file's own when nil. Nothing in any of
+  them deletes the file.
   Returns `{:ok, normalized}` or `{:error, reason}`.
   """
-  @spec save(spec(), path_list(), path_list() | nil) :: {:ok, path_list()} | {:error, term()}
-  def save(spec, paths, second \\ nil) when is_list(paths) do
+  @spec save(spec(), path_list(), path_list() | nil, path_map() | nil) ::
+          {:ok, path_list()} | {:error, term()}
+  def save(spec, paths, second \\ nil, path_map \\ nil) when is_list(paths) do
     normalized = normalize(paths)
     path = config_path(spec)
 
     Shuttle.RuntimeDocuments.change(path, fn ->
       with {:ok, second} <- second_to_save(spec, second),
-           do: write(spec, path, normalized, second)
+           {:ok, path_map} <- map_to_save(spec, path_map),
+           do: write(spec, path, normalized, second, path_map)
     end)
   end
 
@@ -144,14 +182,30 @@ defmodule Shuttle.PathListConfig do
 
   defp second_to_save(spec, nil) do
     case read_file(spec) do
-      {:ok, {_paths, second}} -> {:ok, second}
+      {:ok, {_paths, second, _map}} -> {:ok, second}
       {:error, reason} -> {:error, {:file_error, reason}}
     end
   end
 
-  defp write(spec, path, normalized, second) do
-    case {normalized, second} do
-      {[], []} ->
+  defp map_to_save(_spec, path_map) when is_map(path_map) do
+    case normalize_map(path_map) do
+      {:ok, normalized} -> {:ok, normalized}
+      {:error, reason} -> {:error, {:file_error, reason}}
+    end
+  end
+
+  defp map_to_save(spec, nil) when not is_map_key(spec, :map_key), do: {:ok, %{}}
+
+  defp map_to_save(spec, nil) do
+    case read_file(spec) do
+      {:ok, {_paths, _second, map}} -> {:ok, map}
+      {:error, reason} -> {:error, {:file_error, reason}}
+    end
+  end
+
+  defp write(spec, path, normalized, second, path_map) do
+    case {normalized, second, map_size(path_map)} do
+      {[], [], 0} ->
         case Shuttle.FS.rm(path) do
           :ok -> {:ok, normalized}
           {:error, :enoent} -> {:ok, normalized}
@@ -167,7 +221,7 @@ defmodule Shuttle.PathListConfig do
         # owner-routed, so two hubs really can save the same host's file at
         # once.
         tmp = "#{path}.tmp.#{System.unique_integer([:positive])}"
-        Shuttle.FS.write!(tmp, encode(spec, normalized, second))
+        Shuttle.FS.write!(tmp, encode(spec, normalized, second, path_map))
         Shuttle.FS.rename!(tmp, path)
         {:ok, normalized}
     end
@@ -203,14 +257,20 @@ defmodule Shuttle.PathListConfig do
     end
   end
 
-  # `version` leads, then the lists — the file is hand-editable, so the key
-  # order is stated here rather than left to whatever order a map iterates in.
-  defp encode(spec, normalized, second) do
+  # `version` leads, then the lists and optional map — the file is hand-editable,
+  # so key order is stated here rather than left to map iteration order.
+  defp encode(spec, normalized, second, path_map) do
     lists =
       [{spec.json_key, normalized}] ++ if(second == [], do: [], else: [{spec.second_key, second}])
 
+    map_part =
+      if is_binary(spec[:map_key]) and map_size(path_map) > 0,
+        do: ~s(,\n  "#{spec.map_key}": #{encode_map(path_map)}),
+        else: ""
+
     ~s({\n  "version": 1) <>
       Enum.map_join(lists, fn {key, paths} -> ~s(,\n  "#{key}": #{encode_list(paths)}) end) <>
+      map_part <>
       "\n}\n"
   end
 
@@ -218,6 +278,32 @@ defmodule Shuttle.PathListConfig do
 
   defp encode_list(paths),
     do: "[\n" <> Enum.map_join(paths, ",\n", &("    " <> Jason.encode!(&1))) <> "\n  ]"
+
+  defp encode_map(map) do
+    entries =
+      map
+      |> Enum.sort_by(&elem(&1, 0))
+      |> Enum.map_join(",\n", fn {k, v} -> "    #{Jason.encode!(k)}: #{Jason.encode!(v)}" end)
+
+    "{\n" <> entries <> "\n  }"
+  end
+
+  defp normalize_map(map) do
+    Enum.reduce_while(map, {:ok, %{}}, fn {k, v}, {:ok, acc} ->
+      if is_binary(k) and is_binary(v) do
+        key = String.trim(k)
+        val = String.trim(v)
+
+        if key != "" and val != "" do
+          {:cont, {:ok, Map.put(acc, Shuttle.Env.expand(key), Shuttle.Env.expand(val))}}
+        else
+          {:halt, {:error, :malformed}}
+        end
+      else
+        {:halt, {:error, :malformed}}
+      end
+    end)
+  end
 
   # Trim, drop blanks and non-strings, expand, de-duplicate — in that order.
   defp normalize(paths) do

@@ -154,8 +154,8 @@ func TestPostCrossesToAnotherPersonAndBack(t *testing.T) {
 	head := mustGit(t, sam.store, "rev-parse", "HEAD")
 	sent := time.Now().Add(-10 * time.Minute)
 	out, stderr, err := sam.run(t, sent, "", "post", "The mask fixes it.", "--fiber", "work/lens", "--to", "Kim", "--file", figure)
-	if err != nil || !strings.Contains(out, "to kim") {
-		t.Fatalf("post: %v %q %s", err, out, stderr)
+	if err != nil || stderr != "" || !strings.Contains(out, "to kim") {
+		t.Fatalf("post: %v %q %q", err, out, stderr)
 	}
 	if mustGit(t, sam.store, "rev-parse", "HEAD") != head || mustGit(t, sam.store, "status", "--porcelain") != "?? .felt/dirty.txt" {
 		t.Fatal("posting moved the sender's branch or working tree")

@@ -3,12 +3,15 @@ package shuttlecli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/cailmdaley/felt/internal/felt"
@@ -65,7 +68,11 @@ func (a *app) cross(person string, c crossing) (map[string]any, error) {
 	}
 	resp, err := a.daemonHTTPClient(60*time.Second).Post(endpoint, "application/json", bytes.NewReader(payload))
 	if err != nil {
-		return nil, &crossingRefused{Message: fmt.Sprintf("reaching daemon at %s: %v", endpoint, err)}
+		code := ""
+		if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, os.ErrNotExist) {
+			code = "no_daemon"
+		}
+		return nil, &crossingRefused{Code: code, Message: fmt.Sprintf("reaching daemon at %s: %v", endpoint, err)}
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxMessageReceiptBytes))

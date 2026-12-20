@@ -374,7 +374,9 @@ defmodule Shuttle.ConfigFiles do
 
     case decoded do
       %{^key => paths} = document when is_list(paths) ->
-        with :ok <- all_strings(paths, key), do: validate_notes_only(id, document)
+        with :ok <- all_strings(paths, key),
+             :ok <- validate_notes_only(id, document),
+             do: validate_allowed_signers(id, document)
 
       paths when is_list(paths) ->
         all_strings(paths, key)
@@ -391,6 +393,26 @@ defmodule Shuttle.ConfigFiles do
     do: {:error, ~s("notes_only" must be an array of paths)}
 
   defp validate_notes_only(_id, _document), do: :ok
+
+  defp validate_allowed_signers(:stores, %{"allowed_signers" => %{} = signers}) do
+    Enum.find_value(signers, :ok, fn {store, file} ->
+      cond do
+        not is_binary(store) or String.trim(store) == "" ->
+          {:error, ~s("allowed_signers" keys must be non-empty store paths)}
+
+        not is_binary(file) or String.trim(file) == "" ->
+          {:error, ~s("allowed_signers"["#{store}"] must be a non-empty file path)}
+
+        true ->
+          nil
+      end
+    end)
+  end
+
+  defp validate_allowed_signers(:stores, %{"allowed_signers" => _}),
+    do: {:error, ~s("allowed_signers" must be an object mapping store paths to signers files)}
+
+  defp validate_allowed_signers(_id, _document), do: :ok
 
   defp all_strings(paths, key) do
     case Enum.find_index(paths, &(not is_binary(&1))) do

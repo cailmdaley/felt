@@ -34,8 +34,11 @@ The daemon resolves polled stores in order:
 ```json
 {
   "version": 1,
-  "felt_stores": ["/home/you/dev/myproject"],
-  "notes_only": ["/home/you/shared"]
+  "felt_stores": ["/home/you/dev/myproject", "/home/you/shared-signed"],
+  "notes_only": ["/home/you/shared"],
+  "allowed_signers": {
+    "/home/you/shared-signed": "~/.config/shuttle/shared-signed.allowed_signers"
+  }
 }
 ```
 
@@ -47,21 +50,23 @@ If a supervisor was installed with `--stores`, copy the daemon's currently effec
 
 ### Which stores may start work
 
-Because armed constitutions run agents as you, `stores.json` separates executable stores from read-only shared stores:
+Because armed constitutions run agents as you, `stores.json` separates executable stores from read-only or signature-gated shared stores:
 
 - **`felt_stores`** — fibers here may start workers.
 - **`notes_only`** — read, searched, and shown on the board (and posts to people arrive), but nothing here starts, wakes, messages, or stops workers; `shuttle threads` excludes them. A store in both lists is `notes_only`.
+- **`allowed_signers`** — maps a store in `felt_stores` to an OpenSSH `allowed_signers` file (one `<principal> <key-type> <pubkey>` line per allowed key). Every tracked fiber in that store starts work only when the latest Git commit touching that file carries a valid SSH signature (`git log -1 --format=%G?` = `G`, Git ≥ 2.34) from a key in that file; unsigned commits, commits signed by other keys, missing/empty signers files, and non-Git stores fail closed into the same quarantine as `notes_only`. Locally created files not in `HEAD` are allowed, and symlinked substores inside a signature-gated store are not followed. Note contributors do not need to sign commits; only hosts authoring executable constitutions configure `gpg.format=ssh`, `user.signingkey`, and `commit.gpgsign=true`.
 - **Mounted substores** reached only through [a mount](../concepts/cross-project.md#a-store-mounted-inside-another) are `notes_only` until explicitly listed in `felt_stores`.
 
 The mark is host-local (keyed by path outside the store); the innermost listed store wins. `SHUTTLE_STORES` treats every listed store as executable.
 
 Before sharing a store:
+- **Executables and hooks:** move `.githooks/`, scripts, and plugins out of any Git repository shared with note contributors, and unset `core.hooksPath` in that checkout, so `git pull` / `felt sync` executes nothing automatically.
 - **Copies:** a notes-only fiber sharing a UID with a fiber in an executable store is hidden from the board.
 - **Live workers:** marking a store `notes_only` stops future orchestration but does not kill an already-running worker — stop it first.
-- **Symlinks:** mounts inside a `notes_only` store are ignored, and a `notes_only` store whose `.felt/` is a symlink is skipped.
-- **Other hosts:** upgrade every host holding the shared store before relying on `notes_only`.
+- **Symlinks:** mounts inside a `notes_only` or `allowed_signers` store are ignored, and a `notes_only` store whose `.felt/` is a symlink is skipped.
+- **Other hosts:** upgrade every host holding the shared store before relying on `notes_only` or `allowed_signers`.
 
-`shuttle doctor`, `GET /api/v1/version` (`stores`), and **Settings → Notes & tasks** show each store's mark. Armed cards in a `notes_only` store read *notes only*.
+`shuttle doctor`, `GET /api/v1/version` (`stores`), and **Settings → Notes & tasks** show each store's mark. Armed cards in a `notes_only` store or failing signature verification read *notes only*.
 
 ## Configuring agents
 

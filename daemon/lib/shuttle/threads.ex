@@ -373,6 +373,12 @@ defmodule Shuttle.Threads do
   defp path_depth(path) when is_binary(path), do: length(String.split(path, "/", trim: true))
   defp path_depth(_), do: 0
 
+  defp check_ancestor_starts_work(%{"path" => path} = fiber)
+       when is_binary(path) and path != "",
+       do: Shuttle.FeltStores.check_starts_work(fiber)
+
+  defp check_ancestor_starts_work(_fiber), do: :ok
+
   @doc "The current containment relation in fresh, resumed and standing dispatch prompts."
   def prompt(fiber_id, opts) do
     parent =
@@ -385,7 +391,8 @@ defmodule Shuttle.Threads do
                    ["show", path, "--json", "--exact"],
                    Keyword.merge([stderr_to_stdout: false], Keyword.take(opts, [:runner]))
                  ),
-               {:ok, %{"shuttle" => block} = fiber} when is_map(block) <- Jason.decode(output) do
+               {:ok, %{"shuttle" => block} = fiber} when is_map(block) <- Jason.decode(output),
+               :ok <- check_ancestor_starts_work(fiber) do
             %{fiber: fiber}
           else
             _ -> nil
