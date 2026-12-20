@@ -765,54 +765,42 @@ function M.setup(opts)
       title = state == "failed" and "Shuttle Voice · Failed" or "Shuttle Voice · Off"
       items[#items + 1] = {
         id = "start",
-        title = "Start Listening",
-        subtitle = err_msg or "Start live voice capture unmuted",
+        title = "Turn Listening On",
+        subtitle = err_msg or "Start live voice capture",
       }
     elseif state == "starting" then
       title = "Shuttle Voice · Starting…"
       items[#items + 1] = {
-        id = "keep_starting",
-        title = "Keep Starting (unmuted)",
-        subtitle = "Let live voice finish starting without muting",
-      }
-      items[#items + 1] = {
         id = "stop",
-        title = "Stop Listening",
+        title = "Turn Listening Off",
         subtitle = "Cancel startup and turn live voice off",
       }
     elseif state == "failed" then
       title = "Shuttle Voice · Failed"
       items[#items + 1] = {
         id = "stop",
-        title = "Stop Listening",
-        subtitle = err_msg or "Turn live voice off so it can be restarted",
+        title = "Turn Listening Off",
+        subtitle = err_msg or "Reset live voice so it can be restarted",
       }
       items[#items + 1] = {
         id = "start",
-        title = "Start Listening",
-        subtitle = "Keep live voice enabled and unmuted",
+        title = "Turn Listening On",
+        subtitle = "Retry live voice capture",
       }
     else
       local suffix = target and (" → " .. target) or ""
+      title = (muted and "Shuttle Voice · Muted" or "Shuttle Voice · Listening") .. suffix
       if muted then
-        title = "Shuttle Voice · Muted" .. suffix
         items[#items + 1] = {
-          id = "unmute",
-          title = "Unmute Mic",
+          id = "start",
+          title = "Turn Listening On",
           subtitle = "Resume live voice capture",
-        }
-      else
-        title = "Shuttle Voice · Listening" .. suffix
-        items[#items + 1] = {
-          id = "mute",
-          title = "Mute Mic",
-          subtitle = "Pause mic capture while keeping Listen warm",
         }
       end
       items[#items + 1] = {
         id = "stop",
-        title = "Stop Listening",
-        subtitle = "Turn live voice completely off",
+        title = "Turn Listening Off",
+        subtitle = "Stop live voice capture and free recorder resources",
       }
       if pending_words > 0 then
         items[#items + 1] = {
@@ -841,14 +829,6 @@ function M.setup(opts)
 
     if choice == "start" then
       http_post_json("/api/v1/voice", { enabled = true, muted = false })
-    elseif choice == "keep_starting" then
-      if muted then
-        http_post_json("/api/v1/voice", { enabled = true, muted = false })
-      end
-    elseif choice == "mute" then
-      http_post_json("/api/v1/voice", { muted = true })
-    elseif choice == "unmute" then
-      http_post_json("/api/v1/voice", { muted = false })
     elseif choice == "stop" then
       http_post_json("/api/v1/voice", { enabled = false })
     elseif choice == "discard" then
@@ -858,12 +838,41 @@ function M.setup(opts)
     end
   end
 
+  local function toggle_listening()
+    local raw = http_get("/api/v1/voice")
+    local data = rex.json.decode(raw)
+    if type(data) ~= "table" then
+      error("shuttle: unexpected /api/v1/voice response", 0)
+    end
+
+    local enabled = data.enabled == true
+    local muted = data.muted == true
+    local state = non_empty_string(data.state)
+
+    if not enabled then
+      http_post_json("/api/v1/voice", { enabled = true, muted = false })
+    elseif state == "starting" and not muted then
+      return
+    else
+      http_post_json("/api/v1/voice", { enabled = false })
+    end
+  end
+
+  rex.action({
+    name = "shuttle_listen_toggle",
+    title = "Shuttle: Listen On / Off",
+    description = "Start live voice listening if off, or stop it completely if on.",
+    category = "Shuttle",
+    keywords = "shuttle voice listen mic on off start stop mute toggle hark",
+    run = toggle_listening,
+  })
+
   rex.action({
     name = "shuttle_voice",
     title = "Shuttle: Voice…",
     description = "Show live voice status and pick a voice action.",
     category = "Shuttle",
-    keywords = "shuttle voice listen mic status mute unmute start stop discard delay latency hark",
+    keywords = "shuttle voice listen mic status on off start stop discard delay latency hark",
     run = open_voice_menu,
   })
 
@@ -875,39 +884,6 @@ function M.setup(opts)
     keywords = "shuttle voice listen delay latency quiet seconds pause speed hark",
     run = function()
       open_voice_delay_menu(nil)
-    end,
-  })
-
-  rex.action({
-    name = "shuttle_listen_start",
-    title = "Shuttle: Start Listening",
-    description = "Start live voice listening unmuted (safe to press repeatedly).",
-    category = "Shuttle",
-    keywords = "shuttle voice listen mic start on unmute hark",
-    run = function()
-      http_post_json("/api/v1/voice", { enabled = true, muted = false })
-    end,
-  })
-
-  rex.action({
-    name = "shuttle_listen_toggle",
-    title = "Shuttle: Mute / Unmute Mic",
-    description = "Mute or unmute live voice, or start Listen unmuted when off.",
-    category = "Shuttle",
-    keywords = "shuttle voice listen mic mute unmute toggle hark",
-    run = function()
-      http_post_json("/api/v1/voice/toggle", {})
-    end,
-  })
-
-  rex.action({
-    name = "shuttle_listen_stop",
-    title = "Shuttle: Stop Listening",
-    description = "Turn live voice listening completely off.",
-    category = "Shuttle",
-    keywords = "shuttle voice listen mic stop off end hark",
-    run = function()
-      http_post_json("/api/v1/voice", { enabled = false })
     end,
   })
 
