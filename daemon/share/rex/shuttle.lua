@@ -754,7 +754,6 @@ function M.setup(opts)
     local muted = data.muted == true
     local state = non_empty_string(data.state) or (enabled and "listening" or "off")
     local target = voice_target_label(data)
-    local pending_words = type(data.pending_words) == "number" and data.pending_words or 0
     local delay_label = format_seconds(data.quiet_seconds)
     local err_msg = non_empty_string(data.error)
 
@@ -802,13 +801,6 @@ function M.setup(opts)
         title = "Turn Listening Off",
         subtitle = "Stop live voice capture and free recorder resources",
       }
-      if pending_words > 0 then
-        items[#items + 1] = {
-          id = "discard",
-          title = "Discard Spoken Words (" .. tostring(pending_words) .. ")",
-          subtitle = "Drop buffered spoken words before they are sent",
-        }
-      end
     end
 
     items[#items + 1] = {
@@ -831,8 +823,6 @@ function M.setup(opts)
       http_post_json("/api/v1/voice", { enabled = true, muted = false })
     elseif choice == "stop" then
       http_post_json("/api/v1/voice", { enabled = false })
-    elseif choice == "discard" then
-      http_post_json("/api/v1/voice/discard", {})
     elseif choice == "delay" then
       open_voice_delay_menu(data)
     end
@@ -872,7 +862,7 @@ function M.setup(opts)
     title = "Shuttle: Voice…",
     description = "Show live voice status and pick a voice action.",
     category = "Shuttle",
-    keywords = "shuttle voice listen mic status on off start stop discard delay latency hark",
+    keywords = "shuttle voice listen mic status on off start stop delay latency hark",
     run = open_voice_menu,
   })
 
@@ -884,17 +874,6 @@ function M.setup(opts)
     keywords = "shuttle voice listen delay latency quiet seconds pause speed hark",
     run = function()
       open_voice_delay_menu(nil)
-    end,
-  })
-
-  rex.action({
-    name = "shuttle_listen_discard",
-    title = "Shuttle: Discard Spoken Words",
-    description = "Drop buffered spoken words before they are sent.",
-    category = "Shuttle",
-    keywords = "shuttle voice listen discard cancel drop undo hark",
-    run = function()
-      http_post_json("/api/v1/voice/discard", {})
     end,
   })
 
