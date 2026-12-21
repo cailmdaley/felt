@@ -163,8 +163,11 @@ defmodule Shuttle.Rex do
 
   def create(runner, spec, opts \\ []), do: call(runner, "session.create", spec, opts)
 
+  def view(runner, sid, opts \\ []),
+    do: call(runner, "session.view", %{}, Keyword.put(opts, :session, sid))
+
   def windows(runner, sid, opts \\ []) do
-    case call(runner, "session.view", %{}, Keyword.put(opts, :session, sid)) do
+    case view(runner, sid, opts) do
       {:ok, view} -> {:ok, view["windows"] || []}
       error -> error
     end
@@ -258,9 +261,15 @@ defmodule Shuttle.Rex do
 
       pick =
         case platform do
-          :macos -> Enum.find(apps, &match?(%{"info" => %{"platform" => "macos"}}, &1))
-          :ios -> Enum.find(apps, &match?(%{"info" => %{"platform" => "ios"}}, &1))
-          :any -> Enum.find(apps, &match?(%{"info" => %{"platform" => "macos"}}, &1)) || List.first(apps)
+          :macos ->
+            Enum.find(apps, &match?(%{"info" => %{"platform" => "macos"}}, &1))
+
+          :ios ->
+            Enum.find(apps, &match?(%{"info" => %{"platform" => "ios"}}, &1))
+
+          :any ->
+            Enum.find(apps, &match?(%{"info" => %{"platform" => "macos"}}, &1)) ||
+              List.first(apps)
         end
 
       case pick do

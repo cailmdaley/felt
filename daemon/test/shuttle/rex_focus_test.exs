@@ -20,6 +20,19 @@ defmodule Shuttle.RexFocusTest do
     }
   end
 
+  defp owner_event(sid, bid, owner \\ "client:app", reason \\ "take") do
+    payload = %{"block_id" => bid, "reason" => reason}
+    payload = if is_nil(owner), do: payload, else: Map.put(payload, "owner", owner)
+
+    %{
+      "type" => "session_event",
+      "payload" => %{
+        "session_id" => sid,
+        "event" => %{"type" => "block_owner_changed", "payload" => payload}
+      }
+    }
+  end
+
   defp bindings do
     %{
       "bindings" => %{
@@ -745,6 +758,387 @@ defmodule Shuttle.RexFocusTest do
     send(watcher, {port, {:data, {:eol, ~s({"type":"client_joined"})}}})
     :sys.get_state(watcher)
     refute_receive :inventoried
+
+    send(
+      watcher,
+      {port,
+       {:data, {:eol, Jason.encode!(owner_event("session:a", "block:a", "client:app", "create"))}}}
+    )
+
+    :sys.get_state(watcher)
+    refute_receive :inventoried
+  end
+
+  test "block_owner_changed maps worker, place and view blocks on take and ignores create, disconnect, empty owner and Desk" do
+    root = %{
+      "id" => "01ROOT",
+      "uid" => "01ROOT",
+      "slug" => "project/root",
+      "name" => "Root",
+      "shuttle" => %{"host" => "test-host"}
+    }
+
+    worker = %{
+      "id" => "01WORK",
+      "uid" => "01WORK",
+      "slug" => "project/root/work",
+      "name" => "Work",
+      "shuttle" => %{"host" => "test-host"}
+    }
+
+    child = %{
+      "id" => "01CHILD",
+      "uid" => "01CHILD",
+      "slug" => "project/root/sub",
+      "name" => "Sub",
+      "shuttle" => %{"host" => "test-host"}
+    }
+
+    doc = %{
+      "bindings" => %{
+        "worker" => %{
+          "session_id" => "session:fam",
+          "window_id" => "window:work",
+          "block_id" => "block:work-chat",
+          "page_block_id" => "block:work-page",
+          "fiber" => "project/root/work",
+          "family" => "project/root",
+          "depth" => 1
+        }
+      },
+      "places" => %{
+        "01CHILD" => %{
+          "session_id" => "session:fam",
+          "window_id" => "window:place",
+          "page_block_id" => "block:place-page",
+          "family" => "project/root",
+          "fiber" => "project/root/sub",
+          "depth" => 1
+        }
+      },
+      "views" => %{
+        "project/root" => %{
+          "session_id" => "session:fam",
+          "window_id" => "window:view",
+          "page_block_id" => "block:view-page",
+          "family" => "project/root",
+          "fiber" => "project/root",
+          "uid" => "01ROOT"
+        }
+      },
+      "desk" => %{
+        "session_id" => "session:desk",
+        "window_id" => "window:desk",
+        "page_block_id" => "block:desk"
+      }
+    }
+
+    fibers = [root, worker, child]
+
+    assert %{"fiber_id" => "01WORK", "origin" => "test-host", "name" => "Work"} =
+             RexFocus.target(owner_event("session:fam", "block:work-chat"), doc, fibers)
+
+    assert %{"fiber_id" => "01WORK", "origin" => "test-host", "name" => "Work"} =
+             RexFocus.target(owner_event("session:fam", "block:work-page"), doc, fibers)
+
+    assert %{"fiber_id" => "01CHILD", "origin" => "test-host", "name" => "Sub"} =
+             RexFocus.target(owner_event("session:fam", "block:place-page"), doc, fibers)
+
+    assert %{"fiber_id" => "01ROOT", "origin" => "test-host", "name" => "Root"} =
+             RexFocus.target(owner_event("session:fam", "block:view-page"), doc, fibers)
+
+    # Ignored reasons, empty/missing owners, Desk blocks, and unknown blocks
+    assert nil ==
+             RexFocus.target(
+               owner_event("session:fam", "block:work-chat", "client:app", "create"),
+               doc,
+               fibers
+             )
+
+    assert nil ==
+             RexFocus.target(
+               owner_event("session:fam", "block:work-chat", "client:app", "disconnect"),
+               doc,
+               fibers
+             )
+
+    assert nil ==
+             RexFocus.target(
+               owner_event("session:fam", "block:work-chat", nil, "take"),
+               doc,
+               fibers
+             )
+
+    assert nil ==
+             RexFocus.target(
+               owner_event("session:fam", "block:work-chat", "", "take"),
+               doc,
+               fibers
+             )
+
+    assert nil ==
+             RexFocus.target(
+               put_in(
+                 owner_event("session:fam", "block:work-chat"),
+                 ["payload", "event", "payload", "owner"],
+                 nil
+               ),
+               doc,
+               fibers
+             )
+
+    assert nil == RexFocus.target(owner_event("session:desk", "block:desk"), doc, fibers)
+    assert nil == RexFocus.target(owner_event("session:fam", "block:unknown"), doc, fibers)
+  end
+
+  test "stream routes cross-session block_owner_changed events when title polling is inactive",
+       c do
+    other = %{
+      "session_id" => "session:b",
+      "window_id" => "window:b",
+      "block_id" => "block:b-chat",
+      "page_block_id" => "block:b-page",
+      "fiber" => "other/work",
+      "family" => "other/work",
+      "depth" => 0
+    }
+
+    doc = put_in(bindings(), ["bindings", "other"], other)
+
+    all_fibers =
+      fibers() ++
+        [%{"id" => "other/work", "name" => "Work", "shuttle" => %{"host" => "test-host"}}]
+
+    {watcher, _active, _pids} =
+      watcher(c.tmp_dir, true,
+        poll_ms: 60_000,
+        bindings: fn -> {:ok, doc} end,
+        fibers: fn -> all_fibers end
+      )
+
+    assert_receive {:selected, %{"fiber_id" => "project/task"}}
+    port = :sys.get_state(watcher).port
+
+    # Daemon creation and disconnect events do not steal focus.
+    send(
+      watcher,
+      {port,
+       {:data,
+        {:eol, Jason.encode!(owner_event("session:b", "block:b-chat", "client:app", "create"))}}}
+    )
+
+    send(
+      watcher,
+      {port,
+       {:data,
+        {:eol,
+         Jason.encode!(owner_event("session:b", "block:b-chat", "client:app", "disconnect"))}}}
+    )
+
+    :sys.get_state(watcher)
+    refute_receive {:selected, _}, 30
+
+    # Switching sessions on Rex iOS claims ownership with reason: "take".
+    send(
+      watcher,
+      {port,
+       {:data,
+        {:eol, Jason.encode!(owner_event("session:b", "block:b-page", "client:ios", "take"))}}}
+    )
+
+    assert_receive {:selected, %{"fiber_id" => "other/work", "origin" => "test-host"}}
+  end
+
+  test "initial owner sync routes on stream start and drops stale results after stop or live event",
+       c do
+    parent = self()
+    silent_script = Path.join(c.tmp_dir, "silent.sh")
+    File.write!(silent_script, "#!/bin/sh\nexec sleep 300\n")
+    File.chmod!(silent_script, 0o700)
+
+    initial_target = %{
+      "fiber_id" => "project/task",
+      "origin" => "test-host",
+      "name" => "Task"
+    }
+
+    # 1. Routes when Listen turns on and initial owner probe resolves.
+    {watcher, active, _pids} =
+      watcher(c.tmp_dir, true,
+        poll_ms: 60_000,
+        command: fn -> {silent_script, []} end,
+        initial_owner: fn _doc, _fibers -> initial_target end
+      )
+
+    assert_receive {:selected, ^initial_target}
+
+    # 2. Stale result after Listen stops never applies.
+    Agent.update(active, fn _ -> false end)
+    send(watcher, :tick)
+    :sys.get_state(watcher)
+
+    :sys.replace_state(watcher, fn s ->
+      %{
+        s
+        | initial_owner: fn _doc, _fibers ->
+            send(parent, {:probe_started, self()})
+
+            receive do
+              :release -> initial_target
+            end
+          end
+      }
+    end)
+
+    Agent.update(active, fn _ -> true end)
+    send(watcher, :tick)
+    assert_receive {:probe_started, probe_pid}
+
+    Agent.update(active, fn _ -> false end)
+    send(watcher, :tick)
+    :sys.get_state(watcher)
+
+    send(probe_pid, :release)
+    :sys.get_state(watcher)
+    refute_receive {:selected, _}, 30
+
+    # 3. Stale initial probe result after a live event already arrived never overwrites it.
+    other = %{
+      "session_id" => "session:b",
+      "window_id" => "window:b",
+      "block_id" => "block:b-chat",
+      "fiber" => "other/work",
+      "family" => "other/work",
+      "depth" => 0
+    }
+
+    doc = put_in(bindings(), ["bindings", "other"], other)
+
+    all_fibers =
+      fibers() ++
+        [%{"id" => "other/work", "name" => "Work", "shuttle" => %{"host" => "test-host"}}]
+
+    :sys.replace_state(watcher, fn s ->
+      %{s | bindings: fn -> {:ok, doc} end, fibers: fn -> all_fibers end}
+    end)
+
+    Agent.update(active, fn _ -> true end)
+    send(watcher, :tick)
+    assert_receive {:probe_started, probe_pid2}
+    port = :sys.get_state(watcher).port
+
+    send(
+      watcher,
+      {port,
+       {:data,
+        {:eol, Jason.encode!(owner_event("session:b", "block:b-chat", "client:ios", "take"))}}}
+    )
+
+    assert_receive {:selected, %{"fiber_id" => "other/work"}}
+
+    send(probe_pid2, :release)
+    :sys.get_state(watcher)
+    refute_receive {:selected, _}, 30
+  end
+
+  test "resolve_owned_target resolves unique app-owned fiber and rejects Desk, CLI and ambiguous ownership" do
+    doc = %{
+      "bindings" => %{
+        "worker-a" => %{
+          "session_id" => "session:a",
+          "window_id" => "window:a",
+          "block_id" => "block:a-chat",
+          "page_block_id" => "block:a-page",
+          "fiber" => "project/task",
+          "family" => "project/task"
+        },
+        "worker-b" => %{
+          "session_id" => "session:b",
+          "window_id" => "window:b",
+          "block_id" => "block:b-chat",
+          "fiber" => "other/work",
+          "family" => "other/work"
+        }
+      },
+      "desk" => %{
+        "session_id" => "session:desk",
+        "window_id" => "window:desk",
+        "page_block_id" => "block:desk"
+      }
+    }
+
+    all_fibers =
+      fibers() ++
+        [%{"id" => "other/work", "name" => "Work", "shuttle" => %{"host" => "test-host"}}]
+
+    app = %{
+      "client_id" => "client:ios",
+      "info" => %{"kind" => "app", "platform" => "ios"},
+      "connection_state" => "connected"
+    }
+
+    disconnected_app = %{
+      "client_id" => "client:old-ios",
+      "info" => %{"kind" => "app", "platform" => "ios"},
+      "connection_state" => "disconnected"
+    }
+
+    cli = %{
+      "client_id" => "client:cli",
+      "info" => %{"kind" => "cli", "platform" => "linux"},
+      "connection_state" => "connected"
+    }
+
+    view_with = fn blocks -> %{"windows" => [%{"layers" => [%{"blocks" => blocks}]}]} end
+
+    # Unique app-owned fiber (chat + page block + unrelated shell block in same window).
+    views = %{
+      "session:a" =>
+        view_with.([
+          %{"block_id" => "block:a-chat", "owner" => "client:ios"},
+          %{"block_id" => "block:a-page", "owner" => "client:ios"},
+          %{"block_id" => "block:extra-shell", "owner" => "client:ios"}
+        ]),
+      "session:b" => view_with.([%{"block_id" => "block:b-chat"}])
+    }
+
+    assert %{"fiber_id" => "project/task", "origin" => "test-host", "name" => "Task"} =
+             RexFocus.resolve_owned_target([app, cli], views, doc, all_fibers)
+
+    # Desk-only ownership returns nil.
+    desk_views = %{
+      "session:desk" => view_with.([%{"block_id" => "block:desk", "owner" => "client:ios"}]),
+      "session:a" => view_with.([%{"block_id" => "block:a-chat"}])
+    }
+
+    assert nil == RexFocus.resolve_owned_target([app], desk_views, doc, all_fibers)
+
+    # Ambiguous multi-fiber ownership returns nil.
+    ambiguous_views = %{
+      "session:a" => view_with.([%{"block_id" => "block:a-chat", "owner" => "client:ios"}]),
+      "session:b" => view_with.([%{"block_id" => "block:b-chat", "owner" => "client:ios"}])
+    }
+
+    assert nil == RexFocus.resolve_owned_target([app], ambiguous_views, doc, all_fibers)
+
+    # Non-app CLI owner and disconnected app clients are ignored.
+    cli_views = %{
+      "session:a" => view_with.([%{"block_id" => "block:a-chat", "owner" => "client:cli"}])
+    }
+
+    assert nil == RexFocus.resolve_owned_target([app, cli], cli_views, doc, all_fibers)
+
+    disconnected_views = %{
+      "session:a" => view_with.([%{"block_id" => "block:a-chat", "owner" => "client:old-ios"}])
+    }
+
+    assert nil ==
+             RexFocus.resolve_owned_target(
+               [disconnected_app, cli],
+               disconnected_views,
+               doc,
+               all_fibers
+             )
   end
 
   defp watcher(root, enabled \\ true, overrides \\ []) do
@@ -779,6 +1173,7 @@ defmodule Shuttle.RexFocusTest do
              command: fn -> {script, [pids, event_file]} end,
              bindings: fn -> {:ok, bindings()} end,
              fibers: &fibers/0,
+             initial_owner: nil,
              target: fn target ->
                send(parent, {:selected, target})
                {:ok, %{}}

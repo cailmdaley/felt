@@ -9,12 +9,20 @@ defmodule Shuttle.RexFocus do
   RexWeb (`dev.coey.rexweb`) is frontmost, and returning to the front
   re-asserts the focused fiber. `lsappinfo` tracks the frontmost app without a
   grant: one read when the watch begins, then its `listen` stream of frontmost
-  changes. Other hosts, and macOS without that grant, use Rex's per-session
-  active-window events.
+  changes.
 
-  Windows map through `rex.json` (`bindings`, `places`, `views`, `desk`):
-  worker and thread tabs target their fiber, a family Tab 1 view targets the
-  family root, and the `Desk` session leaves the voice target unchanged.
+  Other hosts, and macOS without that grant, follow Rex's event stream:
+  `active_window_changed` tracks tab switches within a session and
+  `block_owner_changed` (`reason: "take"`) tracks session switches as a Rex
+  client claims the visible window's blocks. When the stream starts, an
+  asynchronous probe checks blocks currently owned by connected Rex app clients
+  so voice picks up an already-viewed session without waiting for the next
+  switch.
+
+  Windows and blocks map through `rex.json` (`bindings`, `places`, `views`,
+  `desk`): worker and thread tabs target their fiber, a family Tab 1 view
+  targets the family root, and the `Desk` session leaves the voice target
+  unchanged.
   """
   use GenServer
 
@@ -66,6 +74,8 @@ defmodule Shuttle.RexFocus do
       command: Keyword.get(opts, :command, &command/0),
       bindings: Keyword.get(opts, :bindings, &Shuttle.Terminal.RexBindings.read/0),
       fibers: Keyword.get(opts, :fibers, &Shuttle.ServedFibers.all/0),
+      initial_owner: Keyword.get(opts, :initial_owner, &initial_owner_target/2),
+      initial_owner_ref: nil,
       target: Keyword.get(opts, :target, &Shuttle.Voice.target/1)
     }
 
@@ -115,24 +125,41 @@ defmodule Shuttle.RexFocus do
     do: {:noreply, %{state | discard: true}}
 
   def handle_info({port, {:data, {:eol, line}}}, %{port: port} = state) do
-    if not state.discard and not state.title_ready do
-      with {:ok, %{"payload" => %{"event" => %{"type" => "active_window_changed"}}} = event} <-
-             Jason.decode(line),
-           true <- state.active?.(),
-           {:ok, bindings} <- state.bindings.(),
-           target when not is_nil(target) <- target(event, bindings, state.fibers.()) do
-        state.target.(target)
+    state =
+      if not state.discard and not state.title_ready do
+        with {:ok, event} <- Jason.decode(line),
+             true <- focus_event?(event),
+             true <- state.active?.(),
+             {:ok, bindings} <- state.bindings.(),
+             target when not is_nil(target) <- target(event, bindings, state.fibers.()) do
+          state.target.(target)
+          %{state | initial_owner_ref: nil}
+        else
+          _ -> state
+        end
+      else
+        state
       end
-    end
 
     {:noreply, %{state | discard: false}}
   end
 
+  def handle_info({:initial_owner_target, ref, target}, %{initial_owner_ref: ref} = state)
+      when not is_nil(ref) do
+    if not is_nil(target) and not state.title_ready and state.active?.() do
+      state.target.(target)
+    end
+
+    {:noreply, %{state | initial_owner_ref: nil}}
+  end
+
+  def handle_info({:initial_owner_target, _ref, _target}, state), do: {:noreply, state}
+
   def handle_info({port, {:exit_status, _}}, %{port: port} = state),
-    do: {:noreply, %{state | port: nil, discard: false}}
+    do: {:noreply, %{state | port: nil, discard: false, initial_owner_ref: nil}}
 
   def handle_info({:EXIT, port, _}, %{port: port} = state),
-    do: {:noreply, %{state | port: nil, discard: false}}
+    do: {:noreply, %{state | port: nil, discard: false, initial_owner_ref: nil}}
 
   # Closing a port can leave its exit receipt already queued.
   def handle_info({port, _}, state) when is_port(port), do: {:noreply, state}
@@ -140,6 +167,31 @@ defmodule Shuttle.RexFocus do
 
   @impl true
   def terminate(_reason, state), do: state |> stop_stream() |> stop_front() |> warning(nil)
+
+  defp focus_event?(%{
+         "type" => "session_event",
+         "payload" => %{
+           "session_id" => sid,
+           "event" => %{"type" => "active_window_changed", "payload" => %{"window_id" => wid}}
+         }
+       })
+       when is_binary(sid) and is_binary(wid),
+       do: true
+
+  defp focus_event?(%{
+         "type" => "session_event",
+         "payload" => %{
+           "session_id" => sid,
+           "event" => %{
+             "type" => "block_owner_changed",
+             "payload" => %{"block_id" => bid, "owner" => owner, "reason" => "take"}
+           }
+         }
+       })
+       when is_binary(sid) and is_binary(bid) and is_binary(owner) and owner != "",
+       do: true
+
+  defp focus_event?(_), do: false
 
   @doc false
   def target(
@@ -153,29 +205,134 @@ defmodule Shuttle.RexFocus do
         doc,
         fibers
       )
-      when is_map(doc) do
-    if get_in(doc, ["desk", "session_id"]) == sid do
-      nil
-    else
-      binding_target(doc["bindings"], sid, wid, fibers) ||
-        place_target(doc["places"], sid, wid, fibers) ||
-        view_target(doc["views"], sid, wid, fibers)
-    end
+      when is_map(doc) and is_binary(sid) and is_binary(wid) do
+    match_doc(doc, sid, fibers, &(&1["window_id"] == wid))
+  end
+
+  def target(
+        %{
+          "type" => "session_event",
+          "payload" => %{
+            "session_id" => sid,
+            "event" => %{
+              "type" => "block_owner_changed",
+              "payload" => %{"block_id" => bid, "owner" => owner, "reason" => "take"}
+            }
+          }
+        },
+        doc,
+        fibers
+      )
+      when is_map(doc) and is_binary(sid) and is_binary(bid) and is_binary(owner) and owner != "" do
+    block_target(doc, sid, bid, fibers)
   end
 
   def target(_, _, _), do: nil
 
-  defp binding_target(bindings, sid, wid, fibers) when is_map(bindings) do
-    case Enum.find(bindings, fn {_, b} -> b["session_id"] == sid and b["window_id"] == wid end) do
+  defp block_target(doc, sid, bid, fibers)
+       when is_map(doc) and is_binary(sid) and is_binary(bid) do
+    match_doc(doc, sid, fibers, &(bid in [&1["block_id"], &1["page_block_id"]]))
+  end
+
+  defp block_target(_, _, _, _), do: nil
+
+  @doc false
+  def resolve_owned_target(clients, views_by_session, doc, fibers)
+      when is_list(clients) and is_map(doc) and is_list(fibers) do
+    app_clients = connected_app_clients(clients)
+
+    if MapSet.size(app_clients) == 0 do
+      nil
+    else
+      targets =
+        for {sid, %{"windows" => windows}} <- views_by_session,
+            is_binary(sid) and is_list(windows),
+            %{"layers" => layers} <- windows,
+            is_list(layers),
+            %{"blocks" => blocks} <- layers,
+            is_list(blocks),
+            %{"block_id" => bid, "owner" => owner} <- blocks,
+            is_binary(bid) and MapSet.member?(app_clients, owner),
+            target = block_target(doc, sid, bid, fibers),
+            not is_nil(target),
+            do: target
+
+      case Enum.uniq_by(targets, &target_identity/1) do
+        [target] -> target
+        _ -> nil
+      end
+    end
+  end
+
+  def resolve_owned_target(_, _, _, _), do: nil
+
+  defp initial_owner_target(doc, fibers) do
+    runner = Shuttle.Env.app(:rex_runner, Shuttle.Runner.Default)
+
+    case tracked_sessions(doc) do
+      [] ->
+        nil
+
+      sessions ->
+        with {:ok, clients} <- Shuttle.Rex.clients(runner),
+             true <- MapSet.size(connected_app_clients(clients)) > 0 do
+          views_by_session =
+            for sid <- sessions,
+                {:ok, view} <- [Shuttle.Rex.view(runner, sid)],
+                into: %{},
+                do: {sid, view}
+
+          resolve_owned_target(clients, views_by_session, doc, fibers)
+        else
+          _ -> nil
+        end
+    end
+  end
+
+  defp connected_app_clients(clients) do
+    for %{"client_id" => id, "info" => %{"kind" => "app"}} = client <- clients,
+        is_binary(id) and id != "",
+        Map.get(client, "connection_state", "connected") == "connected",
+        into: MapSet.new(),
+        do: id
+  end
+
+  defp tracked_sessions(doc) when is_map(doc) do
+    desk_sid = get_in(doc, ["desk", "session_id"])
+
+    for section <- ["bindings", "places", "views"],
+        entries when is_map(entries) <- [doc[section]],
+        {_, %{"session_id" => sid}} <- entries,
+        is_binary(sid) and sid != "" and sid != desk_sid,
+        uniq: true,
+        do: sid
+  end
+
+  defp tracked_sessions(_), do: []
+
+  defp match_doc(doc, sid, fibers, match?) when is_map(doc) and is_binary(sid) do
+    if get_in(doc, ["desk", "session_id"]) == sid do
+      nil
+    else
+      find_binding(doc["bindings"], sid, match?, fibers) ||
+        find_place(doc["places"], sid, match?, fibers) ||
+        find_view(doc["views"], sid, match?, fibers)
+    end
+  end
+
+  defp match_doc(_, _, _, _), do: nil
+
+  defp find_binding(bindings, sid, match?, fibers) when is_map(bindings) do
+    case Enum.find(bindings, fn {_, b} -> b["session_id"] == sid and match?.(b) end) do
       {_, %{"fiber" => id}} -> fiber_target(id, fibers)
       _ -> nil
     end
   end
 
-  defp binding_target(_, _, _, _), do: nil
+  defp find_binding(_, _, _, _), do: nil
 
-  defp place_target(places, sid, wid, fibers) when is_map(places) do
-    case Enum.find(places, fn {_, p} -> p["session_id"] == sid and p["window_id"] == wid end) do
+  defp find_place(places, sid, match?, fibers) when is_map(places) do
+    case Enum.find(places, fn {_, p} -> p["session_id"] == sid and match?.(p) end) do
       {uid, place} ->
         fiber_target(uid, fibers) || (place["fiber"] && fiber_target(place["fiber"], fibers))
 
@@ -184,10 +341,10 @@ defmodule Shuttle.RexFocus do
     end
   end
 
-  defp place_target(_, _, _, _), do: nil
+  defp find_place(_, _, _, _), do: nil
 
-  defp view_target(views, sid, wid, fibers) when is_map(views) do
-    case Enum.find(views, fn {_, v} -> v["session_id"] == sid and v["window_id"] == wid end) do
+  defp find_view(views, sid, match?, fibers) when is_map(views) do
+    case Enum.find(views, fn {_, v} -> v["session_id"] == sid and match?.(v) end) do
       {root, view} ->
         (view["uid"] && fiber_target(view["uid"], fibers)) ||
           fiber_target(view["fiber"] || root, fibers)
@@ -197,7 +354,7 @@ defmodule Shuttle.RexFocus do
     end
   end
 
-  defp view_target(_, _, _, _), do: nil
+  defp find_view(_, _, _, _), do: nil
 
   @doc """
   The constitution a Rex window title names. Local `bindings`, `places` and
@@ -459,16 +616,43 @@ defmodule Shuttle.RexFocus do
 
   defp start_stream(state) do
     case state.command.() do
-      nil -> state
-      {bin, args} -> %{state | port: open_stream(bin, args), discard: false}
+      nil ->
+        state
+
+      {bin, args} ->
+        %{state | port: open_stream(bin, args), discard: false}
+        |> start_initial_owner()
     end
   end
 
-  defp stop_stream(%{port: nil} = state), do: state
+  defp start_initial_owner(%{initial_owner: nil} = state),
+    do: %{state | initial_owner_ref: nil}
+
+  defp start_initial_owner(state) do
+    ref = make_ref()
+    parent = self()
+    bindings = state.bindings
+    fibers = state.fibers
+    initial_owner = state.initial_owner
+
+    Task.start(fn ->
+      target =
+        case bindings.() do
+          {:ok, doc} -> initial_owner.(doc, fibers.())
+          _ -> nil
+        end
+
+      send(parent, {:initial_owner_target, ref, target})
+    end)
+
+    %{state | initial_owner_ref: ref}
+  end
+
+  defp stop_stream(%{port: nil, initial_owner_ref: nil} = state), do: state
 
   defp stop_stream(state) do
-    close(state.port)
-    %{state | port: nil, discard: false}
+    if is_port(state.port), do: close(state.port)
+    %{state | port: nil, discard: false, initial_owner_ref: nil}
   end
 
   # The frontmost app is read once as its listener starts, then follows the
