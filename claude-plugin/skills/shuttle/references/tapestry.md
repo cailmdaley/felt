@@ -8,11 +8,11 @@ The tapestry is the constitution's one page: what this work is, whole, as it sta
 
 **A tapestry opens on one screen that can be read at a glance.** The human comes back after hours or days away, with hundreds of chat lines unread, and this screen is what fills their display. Without scrolling, it tells them what this work is, where it stands, and what needs them, if anything.
 
-**Make it beautiful, and make the beauty carry the state.** The human wants to open their work and enjoy looking at it. Choose the form that fits the shape of this work, and be inventive: a diagram of a pipeline's stages, a chart of a territory, a column of strata, a board, a list set like a page of a good book. Draw it in code: inline SVG, canvas, or the watercolor-and-ink kit in [tapestry_map.py](../assets/tapestry_map.py). The test of any form is that the picture is the summary. A drawing the reader admires and then scrolls past to learn what happened has failed, and so has a status list nobody enjoys opening. For a morning's email, the first screen is the messages that need an answer.
+**Make it beautiful, and make the beauty carry the state.** The human wants to open their work and enjoy looking at it. Play, wonder, and eeriness belong on the first screen too, as long as it still reads at a glance. Choose the form that fits the shape of this work, and be inventive: a diagram of a pipeline's stages, a chart of a territory, a column of strata, a board, a list set like a page of a good book. Draw it in code: inline SVG, canvas, or the watercolor-and-ink kit in [tapestry_map.py](../assets/tapestry_map.py). The test of any form is that the picture is the summary. A drawing the reader admires and then scrolls past to learn what happened has failed, and so has a status list nobody enjoys opening. For a morning's email, the first screen is the messages that need an answer.
 
 **Set what needs the human in reading type.** In a drawn first screen, the items that need the human sit together as a short list at body size on a plain ground, such as a cartouche or a plate. Captions scattered across the picture don't count. Every label over drawn ground gets a plate or a halo, and none may collide at desktop or phone width.
 
-**Let the ornament count.** A repeated mark (trees, sails, houses, reeds) stands one for each thing it represents, so the reader can count it; a fixed number of trees is decoration that competes with the counts beside it. Write numbers in ordinary numerals.
+**Let the ornament count.** A repeated mark (trees, sails, houses, reeds) stands one for each thing it represents, so the reader can count it; a fixed number of trees competes with the counts beside it. Write numbers in ordinary numerals.
 
 **Explain an allegory once.** When the form borrows a reference or names its parts with puns, tell the human what the reference is and what each part means the first time they see it. Keep the key in the code that draws it, not on the page.
 
@@ -83,7 +83,7 @@ Without an outstanding ask, the default skeleton is:
 
 **Length tracks what it takes to hold the work, not effort.** A session that confirmed the plan changes the state on the first screen, nothing more.
 
-**Every element earns its place** by changing what the reader understands or decides next. Status badges, provenance panels, effort logs, review histories and considered-alternatives sections rarely do.
+**Cut bureaucratic furniture.** Status badges, provenance panels, effort logs, review histories and considered-alternatives sections rarely earn their keep.
 
 ## Open questions are worked, then written
 
@@ -107,7 +107,7 @@ Never `<img src="recovery.png">`. A report travels alone: sent as a file, opened
 
 Inline at write time — read the PNG, base64 it, write the tag. If a plot is too heavy to inline comfortably, shrink the plot, not the rule.
 
-**Every figure earns a caption-level claim.** The caption says what the reader should *see*: "the B-mode null sits within 1σ of zero in all five bins; the ℓ≈84.5 outlier is the known SPT spike" — not "B-mode spectra". A figure with no claim attached is decoration. Cut it, or find its claim.
+**A figure offered as evidence carries a claim.** The caption says what the reader should *see*: "the B-mode null sits within 1σ of zero in all five bins; the ℓ≈84.5 outlier is the known SPT spike" — not "B-mode spectra". A figure offered for delight doesn't need one, and shouldn't pass for evidence.
 
 ## Mechanics
 
