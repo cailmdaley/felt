@@ -24,12 +24,12 @@ defmodule Shuttle.MapTerrain do
   require Logger
 
   alias Shuttle.{Env, FeltStores, FS, Lifecycle, Lock, Poller, RemoteFiberRegistry}
-  alias Shuttle.MapTerrain.{Citations, Discovery}
+  alias Shuttle.MapTerrain.{Citations, Discovery, Wire}
 
   @table :shuttle_map_terrain_cache
-  @slots [:payload, :index, :body]
+  @slots [:payload, :index, :body, :names]
   # Bump when the payload or index changes shape: an older file is then ignored.
-  @snapshot_version 1
+  @snapshot_version 2
   @ttl_ms 120_000
   @day_ms 86_400_000
   @ulid_re ~r/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/i
@@ -74,16 +74,26 @@ defmodule Shuttle.MapTerrain do
   end
 
   @doc """
-  Return the terrain payload as it travels: `%{gzip: bytes, etag: validator}`,
-  encoded once per build, with `:fresh` or `:stale`. A stale answer has a refresh
-  running behind it, so asking again shortly gets the newer one.
-
-  The validator covers everything but `generatedAt`, so an unchanged map keeps
-  its validator across rebuilds and restarts.
+  Return the terrain payload as it travels (`Shuttle.MapTerrain.Wire`):
+  `%{gzip: bytes, etag: validator}`, encoded once per build, with `:fresh` or
+  `:stale`. A stale answer has a refresh running behind it, so asking again
+  shortly gets the newer one.
   """
   @spec fetch_body(keyword()) ::
           {:ok, %{gzip: binary(), etag: String.t()}, :fresh | :stale} | {:error, term()}
   def fetch_body(opts \\ []), do: fetch_cached(:body, opts)
+
+  @doc """
+  Return the titles and uids the terrain body leaves out, for the subtree at
+  `id`, or for the whole map when it is nil.
+  """
+  @spec names(String.t() | nil, keyword()) ::
+          {:ok, %{gzip: binary(), etag: String.t()}} | {:error, term()}
+  def names(id, opts \\ []) do
+    with {:ok, names, _state} <- fetch_cached(:names, opts),
+         :error <- Wire.named(names, id),
+         do: {:error, :not_found}
+  end
 
   @doc """
   Return citing fibers for a fiber or directory `id`, counted by the same
@@ -151,24 +161,17 @@ defmodule Shuttle.MapTerrain do
 
   defp build_and_store(key, now, opts) do
     with {:ok, payload, index} <- build_with_index(opts) do
-      built = %{payload: payload, index: index, body: encode_body(payload)}
+      built = %{
+        payload: payload,
+        index: index,
+        body: Wire.body(payload, index),
+        names: Wire.names(payload, index)
+      }
+
       put_cache(key, now, built)
       write_snapshot(snapshot_fingerprint(opts), built)
       {:ok, built}
     end
-  end
-
-  defp encode_body(payload) do
-    digest =
-      :crypto.hash(
-        :sha256,
-        payload |> Map.delete("generatedAt") |> :erlang.term_to_binary([:deterministic])
-      )
-
-    %{
-      gzip: payload |> Jason.encode_to_iodata!() |> :zlib.gzip(),
-      etag: ~s(W/"#{digest |> Base.encode16(case: :lower) |> binary_part(0, 32)}")
-    }
   end
 
   @doc "Clear the scoped terrain cache and its snapshot."
@@ -333,9 +336,11 @@ defmodule Shuttle.MapTerrain do
   defp read_snapshot(fingerprint) do
     # `:safe` refuses atoms this VM has not met; these modules name them all.
     Code.ensure_loaded(Citations)
+    Code.ensure_loaded(Wire)
 
     with {:ok, bytes} <- FS.read(snapshot_path()),
-         {@snapshot_version, ^fingerprint, %{payload: %{}, index: %{}, body: %{}} = built} <-
+         {@snapshot_version, ^fingerprint,
+          %{payload: %{}, index: %{}, body: %{}, names: %{}} = built} <-
            :erlang.binary_to_term(bytes, [:safe]) do
       {:ok, built}
     else

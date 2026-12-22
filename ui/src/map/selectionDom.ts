@@ -30,9 +30,41 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, te
   return node
 }
 
+/**
+ * Shows `next` in `host`, keeping what is there already where it stands for
+ * the same thing. The sheet is drawn again whenever the fleet or a note's name
+ * comes in, and a button must not go from under a finger that is on it.
+ */
+export function show(host: Element, next: HTMLElement): void {
+  if (host.childNodes.length === 1 && alike(host.firstChild!, next)) become(host.firstChild!, next)
+  else host.replaceChildren(next)
+}
+
+const alike = (a: Node, b: Node): boolean =>
+  a.nodeName === b.nodeName && (!(a instanceof HTMLElement) || a.dataset.key === (b as HTMLElement).dataset.key)
+
+function become(node: Node, next: Node): void {
+  if (!(node instanceof HTMLElement) || !(next instanceof HTMLElement)) {
+    if (node.nodeValue !== next.nodeValue) node.nodeValue = next.nodeValue
+    return
+  }
+  for (const { name } of [...node.attributes]) if (!next.hasAttribute(name)) node.removeAttribute(name)
+  for (const { name, value } of [...next.attributes]) if (node.getAttribute(name) !== value) node.setAttribute(name, value)
+  node.onclick = next.onclick
+  const old = [...node.childNodes]
+  const wanted = [...next.childNodes]
+  wanted.forEach((child, i) => {
+    if (!old[i]) node.append(child)
+    else if (alike(old[i], child)) become(old[i], child)
+    else old[i].replaceWith(child)
+  })
+  for (const extra of old.slice(wanted.length)) extra.remove()
+}
+
 /** The title, the line that places it, and the actions. */
 export function renderHeader(host: HTMLElement, view: SelectionView, h: SelectionHandlers): void {
   const head = el('div', 'rd-header')
+  head.dataset.key = view.slug ?? ''
   if (view.tabs) {
     const tabs = el('div', 'rd-tabs')
     tabs.setAttribute('role', 'tablist')
@@ -78,6 +110,7 @@ export function renderHeader(host: HTMLElement, view: SelectionView, h: Selectio
     for (const action of view.actions) {
       const cls = `rd-btn ${action.kind}${action.primary ? ' primary' : ''}${action.armed ? ' armed' : ''}`
       const node = action.href ? el('a', cls, action.label) : el('button', cls, action.label)
+      node.dataset.key = action.kind
       if (node instanceof HTMLAnchorElement) node.href = action.href!
       else {
         node.type = 'button'
@@ -92,7 +125,7 @@ export function renderHeader(host: HTMLElement, view: SelectionView, h: Selectio
     }
     head.append(actions)
   }
-  host.replaceChildren(head)
+  show(host, head)
 }
 
 /**
@@ -101,6 +134,7 @@ export function renderHeader(host: HTMLElement, view: SelectionView, h: Selectio
  */
 export function renderSections(view: SelectionView, h: SelectionHandlers, locate: boolean): HTMLElement {
   const pad = el('div', 'rd-pad')
+  pad.dataset.key = view.slug ?? ''
   if (view.summary) pad.append(el('p', 'rd-summary', view.summary))
   for (const section of view.sections) {
     const block = el('section', 'rd-section')
@@ -120,6 +154,7 @@ export function renderSections(view: SelectionView, h: SelectionHandlers, locate
 
 function rowItem(row: Row, h: SelectionHandlers, locate: boolean): HTMLLIElement {
   const li = el('li', 'rd-row-item')
+  li.dataset.key = row.key
   const link = row.href ? el('a', 'rd-row') : el('button', 'rd-row')
   if (link instanceof HTMLAnchorElement) link.href = row.href!
   else link.type = 'button'
@@ -149,12 +184,12 @@ function rowItem(row: Row, h: SelectionHandlers, locate: boolean): HTMLLIElement
   li.append(link)
   if (locate && row.target.kind === 'thread') {
     const target = row.target
-    const show = el('button', 'rd-row-locate', '⌖')
-    show.type = 'button'
-    show.title = `Show ${row.name} on the map`
-    show.setAttribute('aria-label', `Show ${row.name} on the map`)
-    show.onclick = () => h.select(target)
-    li.append(show)
+    const find = el('button', 'rd-row-locate', '⌖')
+    find.type = 'button'
+    find.title = `Show ${row.name} on the map`
+    find.setAttribute('aria-label', `Show ${row.name} on the map`)
+    find.onclick = () => h.select(target)
+    li.append(find)
   }
   return li
 }

@@ -27,6 +27,7 @@
         "GET /now",
         "POST /palette/focus",
         "GET /map/terrain",
+        "GET /map/names",
         "GET /map/citers",
         "POST /felt-edit",
         "POST /felt-nest",

@@ -1,7 +1,9 @@
 defmodule ShuttleWeb.MapTerrainController do
   @moduledoc """
   `GET /api/v1/map/terrain` — serves the filtered Fleet Map terrain graph
-  (`Shuttle.MapTerrain`).
+  (`Shuttle.MapTerrain`), without the titles and uids of its leaves.
+  `GET /api/v1/map/names?under=<id>` answers with those, for one place or, with
+  no `under`, for the whole map.
   `GET /api/v1/map/citers?id=<fiber or directory>` — returns external citing
   fibers counted by the same lineage-excluding predicate.
   """
@@ -15,29 +17,54 @@ defmodule ShuttleWeb.MapTerrainController do
   def show(conn, _params) do
     case Shuttle.MapTerrain.fetch_body() do
       {:ok, body, state} ->
-        conn =
-          conn
-          |> put_resp_header("etag", body.etag)
-          |> put_resp_header("cache-control", "no-cache")
-          |> put_resp_header("vary", "accept-encoding")
-          |> put_resp_header("x-shuttle-cache", to_string(state))
-          |> put_resp_content_type("application/json")
-
-        cond do
-          if_none_match?(conn, body.etag) ->
-            send_resp(conn, 304, "")
-
-          accepts_gzip?(conn) ->
-            conn |> put_resp_header("content-encoding", "gzip") |> send_resp(200, body.gzip)
-
-          true ->
-            send_resp(conn, 200, :zlib.gunzip(body.gzip))
-        end
+        conn
+        |> put_resp_header("x-shuttle-cache", to_string(state))
+        |> send_validated(body)
 
       {:error, reason} ->
         conn
         |> put_status(:service_unavailable)
         |> json(%{error: "map_terrain_failed", reason: inspect(reason)})
+    end
+  end
+
+  def names(conn, params) do
+    under = with id when is_binary(id) <- params["under"], do: String.trim(id)
+
+    case Shuttle.MapTerrain.names(if(under == "", do: nil, else: under)) do
+      {:ok, body} ->
+        send_validated(conn, body)
+
+      {:error, :not_found} ->
+        conn
+        |> put_status(:not_found)
+        |> json(%{error: "not_found", id: under})
+
+      {:error, reason} ->
+        conn
+        |> put_status(:service_unavailable)
+        |> json(%{error: "map_names_failed", reason: inspect(reason)})
+    end
+  end
+
+  # JSON that compresses well and that the client keeps, revalidating it each time.
+  defp send_validated(conn, %{gzip: gzip, etag: etag}) do
+    conn =
+      conn
+      |> put_resp_header("etag", etag)
+      |> put_resp_header("cache-control", "no-cache")
+      |> put_resp_header("vary", "accept-encoding")
+      |> put_resp_content_type("application/json")
+
+    cond do
+      if_none_match?(conn, etag) ->
+        send_resp(conn, 304, "")
+
+      accepts_gzip?(conn) ->
+        conn |> put_resp_header("content-encoding", "gzip") |> send_resp(200, gzip)
+
+      true ->
+        send_resp(conn, 200, :zlib.gunzip(gzip))
     end
   end
 

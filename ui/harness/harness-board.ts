@@ -37,6 +37,7 @@ import { addChannelsFixtures, addDeskFixtures } from './channels-fixtures.js'
 import { addChangeFixtures, bakeFixtureChange, listFixturePRs } from './change-fixtures.js'
 import { mapTerrainFixture } from './map-fixtures.js'
 import { loomFixture } from './map-fixture-gen.js'
+import { namesUnder, wireTerrain } from './map-wire.js'
 import { stampLifecycle } from './ownerLifecycle.js'
 import { addNavigationFixtures } from './nav-back-fixtures.js'
 import { addFamilyFixtures, addFrontierFixtures, addRemotePageFixture, addThreadFixtures, addThreadReviewFixtures } from './thread-fixtures.js'
@@ -1603,7 +1604,12 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     }, 422)
   }
   if (url.includes('/api/v1/map/terrain')) {
-    return json(mapFixture())
+    return json(wireTerrain(mapFixture()))
+  }
+  if (url.includes('/api/v1/map/names')) {
+    const under = new URL(url, 'http://harness.local').searchParams.get('under')
+    const names = namesUnder(mapFixture(), under)
+    return names ? json(names) : json({ error: 'not_found', id: under }, 404)
   }
   if (url.includes('/api/v1/map/citers')) {
     const q = new URL(url, 'http://harness.local').searchParams
