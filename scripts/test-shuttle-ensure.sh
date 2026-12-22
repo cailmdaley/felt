@@ -16,17 +16,19 @@ printf 'owner\n' > "$WORK/node"
 : > "$WORK/completed"
 : > "$WORK/calls"
 
+# A session is a file made with noclobber, so exactly one racer makes it. The
+# Rust mkdir of Ubuntu 26.04 can report success to several.
 cat > "$WORK/bin/hostname" <<'STUB'
 #!/bin/sh
 cat "$SHUTTLE_TEST_NODE"
 STUB
 cat > "$WORK/bin/tmux" <<'STUB'
 #!/bin/sh
-[ -d "$SHUTTLE_TEST_SESSIONS/$3" ]
+[ -e "$SHUTTLE_TEST_SESSIONS/$3" ]
 STUB
 cat > "$WORK/bin/tailscaled-launch" <<'STUB'
 #!/bin/sh
-if mkdir "$SHUTTLE_TEST_SESSIONS/tailscaled" 2>/dev/null; then
+if (set -C; : > "$SHUTTLE_TEST_SESSIONS/tailscaled") 2>/dev/null; then
   printf '%s\n' tailscaled >> "$SHUTTLE_TEST_CREATED"
 fi
 STUB
@@ -39,7 +41,7 @@ if [ "$SHUTTLE_TEST_LOOP_COHORT" -gt 0 ]; then
     sleep 0.05
   done
 fi
-[ -d "$SHUTTLE_TEST_SESSIONS/shuttle-daemon" ]
+[ -e "$SHUTTLE_TEST_SESSIONS/shuttle-daemon" ]
 STUB
 cat > "$WORK/bin/systemctl" <<'STUB'
 #!/bin/sh
@@ -58,7 +60,7 @@ cat > "$WORK/bin/shuttle-launch" <<'STUB'
 printf '%s\n' attempted >> "$SHUTTLE_TEST_CALLS"
 printf '%s\n' "$*" >> "$SHUTTLE_TEST_RECOVERY_ARGS"
 sleep 2
-if mkdir "$SHUTTLE_TEST_SESSIONS/shuttle-daemon" 2>/dev/null; then
+if (set -C; : > "$SHUTTLE_TEST_SESSIONS/shuttle-daemon") 2>/dev/null; then
   printf '%s\n' shuttle >> "$SHUTTLE_TEST_CREATED"
 fi
 printf '%s\n' complete >> "$SHUTTLE_TEST_COMPLETED"
@@ -96,7 +98,7 @@ cohort_done() {
 recovery_done() {
   grep -Fxq -- '--recover' "$WORK/recovery-args" \
     && grep -Fxq complete "$WORK/completed" \
-    && [ -d "$WORK/sessions/shuttle-daemon" ]
+    && [ -e "$WORK/sessions/shuttle-daemon" ]
 }
 
 printf 'other\n' > "$WORK/node"
