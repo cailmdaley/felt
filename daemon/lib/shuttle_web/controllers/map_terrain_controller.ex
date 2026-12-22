@@ -8,10 +8,31 @@ defmodule ShuttleWeb.MapTerrainController do
 
   use Phoenix.Controller, formats: [:json]
 
+  import ShuttleWeb.RelayHelpers, only: [if_none_match?: 2]
+
+  # The body is encoded and compressed once per build. `x-shuttle-cache: stale`
+  # says a refresh is running, so the page knows to ask again.
   def show(conn, _params) do
-    case Shuttle.MapTerrain.fetch() do
-      {:ok, payload} ->
-        json(conn, payload)
+    case Shuttle.MapTerrain.fetch_body() do
+      {:ok, body, state} ->
+        conn =
+          conn
+          |> put_resp_header("etag", body.etag)
+          |> put_resp_header("cache-control", "no-cache")
+          |> put_resp_header("vary", "accept-encoding")
+          |> put_resp_header("x-shuttle-cache", to_string(state))
+          |> put_resp_content_type("application/json")
+
+        cond do
+          if_none_match?(conn, body.etag) ->
+            send_resp(conn, 304, "")
+
+          accepts_gzip?(conn) ->
+            conn |> put_resp_header("content-encoding", "gzip") |> send_resp(200, body.gzip)
+
+          true ->
+            send_resp(conn, 200, :zlib.gunzip(body.gzip))
+        end
 
       {:error, reason} ->
         conn
@@ -19,6 +40,18 @@ defmodule ShuttleWeb.MapTerrainController do
         |> json(%{error: "map_terrain_failed", reason: inspect(reason)})
     end
   end
+
+  defp accepts_gzip?(conn) do
+    conn
+    |> get_req_header("accept-encoding")
+    |> Enum.flat_map(&Plug.Conn.Utils.list/1)
+    |> Enum.any?(&(&1 |> String.downcase() |> String.replace(" ", "") |> gzip_coding?()))
+  end
+
+  defp gzip_coding?("gzip"), do: true
+  defp gzip_coding?("gzip;q=0" <> rest), do: rest =~ ~r/[1-9]/
+  defp gzip_coding?("gzip;" <> _), do: true
+  defp gzip_coding?(_), do: false
 
   def citers(conn, params) do
     id = (params["id"] || "") |> to_string() |> String.trim()

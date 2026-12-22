@@ -34,7 +34,7 @@ defmodule ShuttleWeb.CORSPlug do
 
   @allowed_methods "GET, HEAD, POST, OPTIONS"
   @allowed_headers "Content-Type, Accept, If-None-Match, If-Modified-Since"
-  @exposed_headers "ETag, Last-Modified"
+  @exposed_headers "ETag, Last-Modified, X-Shuttle-Cache"
   @max_age "3600"
   @unsafe_methods ~w(POST PUT PATCH DELETE)
   @forbidden_body "origin not allowed"

@@ -934,6 +934,76 @@ defmodule Shuttle.MapTerrainTest do
     end
   end
 
+  describe "the snapshot of the last build" do
+    setup %{tmp_dir: dir} do
+      store = Path.join(dir, "store")
+      felt = Path.join(store, ".felt")
+      File.mkdir_p!(felt)
+      write_fiber(felt, "proj/a", "---\nname: A\n---\n")
+      write_fiber(felt, "proj/b", "---\nname: B\n---\nsee [[proj/a]]\n")
+
+      counter = start_supervised!({Agent, fn -> 0 end})
+      Env.put_env("SHUTTLE_DATA_DIR", Path.join(dir, "data"))
+      Env.put_app_env(:map_terrain_counter, counter)
+      Env.put_app_env(:map_terrain_rows, %{store => [fiber_row("proj/a"), fiber_row("proj/b")]})
+      on_exit(fn -> MapTerrain.clear_cache() end)
+
+      opts = [
+        stores: [store],
+        runner: CountingRunner,
+        composite: {%{}, %{}},
+        map_config: %{merge: %{}, display: %{}, seas: %{}, pins: %{}}
+      ]
+
+      {:ok, opts: opts, counter: counter}
+    end
+
+    defp restart_daemon do
+      key = Shuttle.Env.scope_key({MapTerrain, :cache})
+      for slot <- [:payload, :index, :body], do: :ets.delete(:shuttle_map_terrain_cache, {slot, key})
+    end
+
+    test "answers a restarted daemon at once, with a refresh behind it", %{
+      opts: opts,
+      counter: counter
+    } do
+      assert {:ok, body, :fresh} = MapTerrain.fetch_body(opts)
+      assert {:ok, first} = MapTerrain.fetch(opts)
+      assert Agent.get(counter, & &1) == 1
+
+      restart_daemon()
+      parent = self()
+      opts = opts ++ [on_refresh: fn -> send(parent, :refreshed) end]
+      assert {:ok, ^body, :stale} = MapTerrain.fetch_body(opts)
+      assert_receive :refreshed, 5_000
+      assert Agent.get(counter, & &1) == 2
+
+      # Nothing changed, so the rebuilt map keeps its validator.
+      assert {:ok, rebuilt, :fresh} = MapTerrain.fetch_body(opts)
+      assert rebuilt.etag == body.etag
+
+      assert Jason.decode!(:zlib.gunzip(body.gzip)) ==
+               first |> Jason.encode!() |> Jason.decode!()
+    end
+
+    test "is ignored when it was built from another map config, or cannot be read", %{
+      opts: opts,
+      counter: counter
+    } do
+      assert {:ok, _body, :fresh} = MapTerrain.fetch_body(opts)
+      restart_daemon()
+
+      other = Keyword.put(opts, :map_config, %{exclude: ["proj/b"]} |> Map.merge(opts[:map_config]))
+      assert {:ok, _body, :fresh} = MapTerrain.fetch_body(other)
+      assert Agent.get(counter, & &1) == 2
+
+      restart_daemon()
+      File.write!(Path.join(Shuttle.data_dir(), "map-terrain.snapshot"), "not a term")
+      assert {:ok, _body, :fresh} = MapTerrain.fetch_body(other)
+      assert Agent.get(counter, & &1) == 3
+    end
+  end
+
   describe "tree emission, lineage-excluding citations, and citers/2" do
     defp rebuild_tree_ids(rows) do
       rows

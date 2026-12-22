@@ -92,6 +92,36 @@ defmodule ShuttleWeb.MapTerrainControllerTest do
     assert Agent.get(counter, & &1) == 1
   end
 
+  test "GET /api/v1/map/terrain compresses for a client that takes gzip and answers 304 to a known map" do
+    plain = get(api_conn(), "/api/v1/map/terrain")
+    assert Plug.Conn.get_resp_header(plain, "content-encoding") == []
+    assert Plug.Conn.get_resp_header(plain, "x-shuttle-cache") == ["fresh"]
+    assert [etag] = Plug.Conn.get_resp_header(plain, "etag")
+
+    gzip =
+      api_conn()
+      |> Plug.Conn.put_req_header("accept-encoding", "br, gzip;q=0.8")
+      |> get("/api/v1/map/terrain")
+
+    assert Plug.Conn.get_resp_header(gzip, "content-encoding") == ["gzip"]
+    assert :zlib.gunzip(gzip.resp_body) == plain.resp_body
+
+    refused =
+      api_conn()
+      |> Plug.Conn.put_req_header("accept-encoding", "gzip;q=0")
+      |> get("/api/v1/map/terrain")
+
+    assert refused.resp_body == plain.resp_body
+
+    known =
+      api_conn()
+      |> Plug.Conn.put_req_header("if-none-match", etag)
+      |> get("/api/v1/map/terrain")
+
+    assert known.status == 304
+    assert known.resp_body == ""
+  end
+
   test "GET /api/v1/map/citers returns citing fibers and 400 or 404 on invalid or unknown id" do
     bad = get(api_conn(), "/api/v1/map/citers")
     assert bad.status == 400

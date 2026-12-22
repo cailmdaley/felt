@@ -190,6 +190,12 @@ const CONTINENT_SPREAD = [0, 6] as const
 const COUNTRY_SPREAD = [0, 4] as const
 
 export const TERRAIN_TIMEOUT_MS = 45_000
+/** Reads tried before the page offers Retry: the daemon keeps building past a page's timeout, so the next read usually finds the map done. */
+const TERRAIN_TRIES = 3
+/** Pause before asking again for terrain the daemon said it was refreshing. */
+const TERRAIN_REFRESH_MS = 5_000
+const TERRAIN_REFRESH_TRIES = 24
+const TERRAIN_TIMEOUT = 'timeout'
 const AUTO_LIGHT_MS = 60_000
 
 export interface MapPageOptions {
@@ -376,6 +382,9 @@ export class MapPage {
   private simTime = 0
   private rafId: number | null = null
 
+  /** The validator of the terrain on screen. */
+  private terrainEtag: string | null = null
+  private refreshTimer: number | undefined
   private etag: string | null = null
   private pollEpoch = 0
   private readonly pendingVerdicts = new Map<string, 'tempered' | 'composted'>()
@@ -445,6 +454,7 @@ export class MapPage {
     this.worlds.dispose()
     this.stopLoop()
     clearTimeout(this.pollTimer)
+    clearTimeout(this.refreshTimer)
     clearInterval(this.autoLightTimer)
     clearTimeout(this.toastTimer)
     clearTimeout(this.armedDiscard?.timer)
@@ -576,7 +586,7 @@ export class MapPage {
     for (const type of ['pointerdown', 'wheel', 'keydown', 'click', 'input']) {
       this.el.addEventListener(type, () => this.invalidate(), { capture: true, passive: true })
     }
-    this.retryBtn.onclick = () => void this.loadTerrain()
+    this.retryBtn.onclick = () => void this.loadTerrain('default')
     this.searchClose.onclick = e => {
       e.stopPropagation()
       this.closeSearch()
@@ -620,7 +630,12 @@ export class MapPage {
     this.applyColors()
   }
 
-  private async loadTerrain(): Promise<void> {
+  /**
+   * Draws the map from the browser's stored copy when it has one, however old,
+   * and from the daemon otherwise. {@link refreshTerrain} brings a stored copy
+   * up to date once its world stands.
+   */
+  private async loadTerrain(cache: RequestCache = 'force-cache'): Promise<void> {
     if (this.disposed) return
     // A world on screen stays there while the next one loads.
     this.loadingEl.hidden = Boolean(this.atlas)
@@ -628,72 +643,118 @@ export class MapPage {
     this.loadingMsg.textContent = 'Charting the fleet…'
 
     this.abortController?.abort()
-    const ctrl = new AbortController()
-    this.abortController = ctrl
+    const owner = new AbortController()
+    this.abortController = owner
 
-    let timedOut = false
-    const timeoutId = window.setTimeout(() => {
-      timedOut = true
-      ctrl.abort('timeout')
-    }, TERRAIN_TIMEOUT_MS)
-
-    try {
-      const url = `${this.opts.base.replace(/\/+$/, '')}/api/v1/map/terrain`
-      const resp = await daemonFetch(url, { signal: ctrl.signal })
-      if (!resp.ok) {
-        throw new Error(await responseError(resp, 'Could not load map terrain'))
-      }
-      const data = (await resp.json()) as TerrainBundle
-      if (this.disposed) return
-
-      this.bundle = {
-        ...data,
-        continents: Array.isArray(data.continents) ? data.continents : [],
-        areas: Array.isArray(data.areas) ? data.areas : [],
-        cities: Array.isArray(data.cities)
-          ? data.cities.map(n => ({
-              ...n,
-              state: n.column
-                ? cityState({
-                    column: n.column,
-                    turn: n.turn,
-                    status: n.status,
-                    horizon: n.horizon,
-                    kind: n.kind,
-                  })
-                : n.state,
-            }))
-          : [],
-        areaLinks: Array.isArray(data.areaLinks) ? data.areaLinks : [],
-        domainLinks: Array.isArray(data.domainLinks) ? data.domainLinks : [],
-      }
-      this.bundleLoads++
-
-      if (!this.initThree()) {
-        this.loadingMsg.textContent = 'WebGL is unavailable in this environment.'
-        this.retryBtn.hidden = true
+    for (let tries = 1; ; tries++) {
+      try {
+        const { data, etag } = await this.readTerrain(owner.signal, cache)
+        if (this.disposed || this.abortController !== owner) return
+        this.drawTerrain(data, etag)
         return
-      }
-
-      this.assemble()
-      if (!this.atlas) this.warmupShaders()
-      if (this.atlas) this.scheduleCompositePoll(true)
-    } catch (err) {
-      if (this.disposed) return
-      const timeout = timedOut || ctrl.signal.reason === 'timeout'
-      if (!timeout && (ctrl.signal.aborted || (err instanceof DOMException && err.name === 'AbortError'))) return
-      this.loadingEl.hidden = false
-      if (timeout) {
-        this.loadingMsg.textContent = 'Timed out loading fleet map after 45s.'
+      } catch (err) {
+        if (this.disposed || owner.signal.aborted) return
+        const timedOut = err === TERRAIN_TIMEOUT
+        if (timedOut && tries < TERRAIN_TRIES) {
+          this.loadingMsg.textContent = 'Still charting: the first map of a large store takes a while…'
+          continue
+        }
+        // Whatever stands is worth more than the reason it could not be replaced.
+        if (this.atlas) return
+        this.loadingEl.hidden = false
+        this.loadingMsg.textContent = timedOut
+          ? `Timed out loading fleet map after ${(TERRAIN_TIMEOUT_MS * TERRAIN_TRIES) / 1000}s.`
+          : isDaemonBooting(err)
+            ? 'The daemon is starting…'
+            : `Could not load fleet map: ${daemonErrorMessage(err)}`
         this.retryBtn.hidden = false
         return
       }
-      this.loadingMsg.textContent = isDaemonBooting(err)
-        ? 'The daemon is starting…'
-        : `Could not load fleet map: ${daemonErrorMessage(err)}`
-      this.retryBtn.hidden = false
+    }
+  }
+
+  private async readTerrain(
+    signal: AbortSignal,
+    cache: RequestCache,
+  ): Promise<{ data: TerrainBundle; etag: string | null; stale: boolean }> {
+    const ctrl = new AbortController()
+    const onAbort = () => ctrl.abort(signal.reason)
+    signal.addEventListener('abort', onAbort, { once: true })
+    const timer = window.setTimeout(() => ctrl.abort(TERRAIN_TIMEOUT), TERRAIN_TIMEOUT_MS)
+    try {
+      const url = `${this.opts.base.replace(/\/+$/, '')}/api/v1/map/terrain`
+      const resp = await daemonFetch(url, { signal: ctrl.signal, cache })
+      if (!resp.ok) throw new Error(await responseError(resp, 'Could not load map terrain'))
+      return {
+        data: (await resp.json()) as TerrainBundle,
+        etag: resp.headers?.get('ETag') ?? null,
+        stale: resp.headers?.get('X-Shuttle-Cache') === 'stale',
+      }
+    } catch (err) {
+      throw ctrl.signal.reason === TERRAIN_TIMEOUT ? TERRAIN_TIMEOUT : err
     } finally {
-      clearTimeout(timeoutId)
+      clearTimeout(timer)
+      signal.removeEventListener('abort', onAbort)
+    }
+  }
+
+  private drawTerrain(data: TerrainBundle, etag: string | null): void {
+    this.bundle = {
+      ...data,
+      continents: Array.isArray(data.continents) ? data.continents : [],
+      areas: Array.isArray(data.areas) ? data.areas : [],
+      cities: Array.isArray(data.cities)
+        ? data.cities.map(n => ({
+            ...n,
+            state: n.column
+              ? cityState({
+                  column: n.column,
+                  turn: n.turn,
+                  status: n.status,
+                  horizon: n.horizon,
+                  kind: n.kind,
+                })
+              : n.state,
+          }))
+        : [],
+      areaLinks: Array.isArray(data.areaLinks) ? data.areaLinks : [],
+      domainLinks: Array.isArray(data.domainLinks) ? data.domainLinks : [],
+    }
+    this.bundleLoads++
+    this.terrainEtag = etag
+    // The bundle's thread states are as old as it is, so the next poll reads them all.
+    this.etag = null
+    this.pollEpoch++
+
+    if (!this.initThree()) {
+      this.loadingMsg.textContent = 'WebGL is unavailable in this environment.'
+      this.retryBtn.hidden = true
+      return
+    }
+
+    this.assemble()
+    if (!this.atlas) this.warmupShaders()
+    if (this.atlas) this.scheduleCompositePoll(true)
+  }
+
+  /**
+   * Asks the daemon whether the terrain on screen is current, draws the newer
+   * one if not, and asks again while the daemon says it is refreshing its own.
+   * A failed read leaves the map as it stands.
+   */
+  private async refreshTerrain(tries = TERRAIN_REFRESH_TRIES): Promise<void> {
+    if (this.disposed) return
+    const owner = new AbortController()
+    this.abortController = owner
+    try {
+      const { data, etag, stale } = await this.readTerrain(owner.signal, 'default')
+      if (this.disposed || this.abortController !== owner) return
+      if (etag && etag !== this.terrainEtag) this.drawTerrain(data, etag)
+      if (stale && tries > 1) {
+        this.refreshTimer = window.setTimeout(() => void this.refreshTerrain(tries - 1), TERRAIN_REFRESH_MS)
+      }
+    } catch {
+      // The standing map is still the best one here.
     }
   }
 
@@ -1413,6 +1474,7 @@ export class MapPage {
     if (this.pinned) this.syncCrumbs()
     this.invalidate()
     this.scheduleCompositePoll(true)
+    void this.refreshTerrain()
     clearInterval(this.autoLightTimer)
     this.autoLightTimer = window.setInterval(() => {
       if (this.lighting === 'auto') this.setMode('auto')
