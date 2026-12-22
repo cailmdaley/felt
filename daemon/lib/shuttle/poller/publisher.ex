@@ -126,15 +126,7 @@ defmodule Shuttle.Poller.Publisher do
 
   def schedule_or_publish(%State{} = state, message) do
     signature = publication_signature(state)
-    reader_signature = reader_projection_signature(state)
-
-    state =
-      if reader_signature === state.published_reader_signature do
-        state
-      else
-        state = publish_reader_projections(state)
-        %{state | published_reader_signature: reader_signature}
-      end
+    state = publish_changed_reader_projections(state)
 
     if signature === state.published_signature do
       state
@@ -200,7 +192,7 @@ defmodule Shuttle.Poller.Publisher do
     encode_started = System.monotonic_time(:microsecond)
     state_body = Jason.encode!(state_map)
     encoded_us = System.monotonic_time(:microsecond) - encode_started
-    state = publish_reader_projections(state)
+    state = publish_changed_reader_projections(state)
     published_at_ms = System.monotonic_time(:millisecond)
     etag = ~s(W/"#{state.published_incarnation}-#{generation}")
     publish_us = System.monotonic_time(:microsecond) - started
@@ -237,8 +229,7 @@ defmodule Shuttle.Poller.Publisher do
         published_count: metrics.publish_count,
         published_encode_us: metrics.encode_us,
         published_publish_us: metrics.total_publish_us,
-        published_signature: publication_signature(state),
-        published_reader_signature: reader_projection_signature(state)
+        published_signature: publication_signature(state)
     }
   end
 
@@ -270,6 +261,19 @@ defmodule Shuttle.Poller.Publisher do
       stalls: state.poll_stalls,
       last_stalled_at: iso8601_or_nil(state.last_poll_stalled_at)
     })
+  end
+
+  # The state body is debounced and the reader projections are not, so by the
+  # time a change's body is published its projections usually already are.
+  defp publish_changed_reader_projections(state) do
+    signature = reader_projection_signature(state)
+
+    if signature === state.published_reader_signature do
+      state
+    else
+      state = publish_reader_projections(state)
+      %{state | published_reader_signature: signature}
+    end
   end
 
   defp publish_reader_projections(state) do
@@ -433,6 +437,7 @@ defmodule Shuttle.Poller.Publisher do
       :document_cache_last_refresh_ms,
       :document_cache_stats,
       :task_reads,
+      :dispatch_failures,
       :pending_results,
       :scheduled_messages,
       :pulses,
