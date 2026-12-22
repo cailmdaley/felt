@@ -268,9 +268,7 @@ func (s *Storage) listFilesWithMode(mode ParseMode, includeModTime bool, fields 
 				evicted++
 			} else {
 				skipped = append(skipped, Unreadable{ID: file.id, Path: canonicalPath(file), Error: parseFailureDetail(file.path, issues[i])})
-				if !s.quietWalk {
-					fmt.Fprintf(os.Stderr, "warning: failed to parse %s: %v\n", file.path, issues[i])
-				}
+				s.warnUnparsed(file.path, issues[i])
 			}
 		}
 		if results[i] != nil {
@@ -287,6 +285,13 @@ func (s *Storage) listFilesWithMode(mode ParseMode, includeModTime bool, fields 
 	}
 
 	return felts, nil
+}
+
+// warnUnparsed says on stderr that a listing left out the fiber at path.
+func (s *Storage) warnUnparsed(path string, err error) {
+	if !s.quietWalk {
+		fmt.Fprintf(os.Stderr, "warning: failed to parse %s: %v\n", path, err)
+	}
 }
 
 // isEvictedFileError reports whether err is the failure signature of an

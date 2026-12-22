@@ -1,6 +1,8 @@
 package felt
 
 import (
+	"bytes"
+	"os"
 	"path"
 	"slices"
 	"sort"
@@ -27,11 +29,11 @@ type DataFlowConsumer struct {
 }
 
 // ScanRelationships answers both reverse-reference queries for a target in a
-// single markdown walk: one List() plus one iterRefs pass, since iterRefs
-// already yields both edge kinds. Callers needing only one side discard the
-// other — the walk cost is the same either way.
+// single markdown walk, since one pass over the references yields both edge
+// kinds. Callers needing only one side discard the other — the walk cost is
+// the same either way.
 func (s *Storage) ScanRelationships(targetID string) ([]Citation, []DataFlowConsumer, error) {
-	felts, err := s.List()
+	files, err := s.listFiberFiles()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -39,7 +41,11 @@ func (s *Storage) ScanRelationships(targetID string) ([]Citation, []DataFlowCons
 	if err != nil {
 		return nil, nil, err
 	}
-	return relationshipsFromFeltsSkipping(felts, targetID, s.ExternalRefs(), s.isCompanionLink, absent)
+	resolver := newScopedIDResolverIn(sortedFileIDs(files), s.ExternalRefs(), absent)
+	citations, consumers := s.collectRelationships(files, resolver, targetID, targetID)
+	sortCitations(citations)
+	sortConsumers(consumers)
+	return citations, consumers, nil
 }
 
 // ScanRelationshipsAcrossStore is ScanRelationships plus the enclosing store's
@@ -85,27 +91,27 @@ func (s *Storage) outerRelationships(targetID string) ([]Citation, []DataFlowCon
 	}
 	prefix := external.Prefix()
 	outer := &Storage{root: external.root}
-	felts, err := outer.List()
+	files, err := outer.listFiberFiles()
 	if err != nil {
 		return nil, nil, err
 	}
-	outside := make([]*Felt, 0, len(felts))
-	for _, f := range felts {
-		if f.ID == prefix || strings.HasPrefix(f.ID, prefix+"/") {
+	outside := make([]fiberFile, 0, len(files))
+	for _, file := range files {
+		if file.id == prefix || strings.HasPrefix(file.id, prefix+"/") {
 			continue
 		}
-		outside = append(outside, f)
+		outside = append(outside, file)
 	}
 	// The resolver needs every outer id, including this store's own, so a link
 	// out there still resolves to the target; only the SOURCES are narrowed.
-	ids := sortedFeltIDs(felts)
+	ids := sortedFileIDs(files)
 	outerTarget := path.Join(prefix, targetID)
 
 	absent, err := outer.AbsentNeighbors()
 	if err != nil {
 		return nil, nil, err
 	}
-	citations, consumers := collectRelationships(outside, newScopedIDResolverIn(ids, nil, absent), outerTarget, targetID, outer.isCompanionLink)
+	citations, consumers := outer.collectRelationships(outside, newScopedIDResolverIn(ids, nil, absent), outerTarget, targetID)
 	return citations, consumers, nil
 }
 
@@ -153,30 +159,48 @@ func (s *Storage) peerRelationships(targetID string) (citations []Citation, cons
 	return citations, consumers, nil
 }
 
-// collectRelationships walks sources in one iterRefsResolved pass, keeping the
-// refs that resolve to matchID and reporting them against reportID.
-func collectRelationships(sources []*Felt, resolver *scopedIDResolver, matchID, reportID string, skip func(*Felt, bodyRefSite) bool) ([]Citation, []DataFlowConsumer) {
-	var citations []Citation
-	var consumers []DataFlowConsumer
-	_ = iterRefsResolvedSkipping(sources, resolver, skip, func(r resolvedRef) error {
+// collectRelationships keeps the references among files that resolve to matchID
+// and reports them against reportID. A source is parsed only when it holds
+// one: the rest of the store costs its bytes, not its YAML. One that does not
+// parse is no source, and is reported by the read that found it out.
+func (s *Storage) collectRelationships(files []fiberFile, resolver *scopedIDResolver, matchID, reportID string) (citations []Citation, consumers []DataFlowConsumer) {
+	seen := map[Citation]bool{}
+	names := map[string]string{}
+	name := func(source *Felt) (string, bool) {
+		if name, ok := names[source.ID]; ok {
+			return name, name != ""
+		}
+		names[source.ID] = ""
+		f, err := readFiberAt(source.Path, source.Path, source.ID, ParseMetadataOnly)
+		if err != nil {
+			s.warnUnparsed(source.Path, err)
+			return "", false
+		}
+		names[source.ID] = f.DisplayName()
+		return names[source.ID], true
+	}
+	_ = iterRefsResolvedSkipping(s.readReferring(files), resolver, s.isCompanionLink, func(r resolvedRef) error {
 		if r.ResolveErr != nil || r.ResolvedID != matchID {
+			return nil
+		}
+		sourceName, ok := name(r.Source)
+		if !ok {
 			return nil
 		}
 		switch r.Kind {
 		case refKindReference:
-			citations = append(citations, Citation{
-				SourceID:   r.Source.ID,
-				TargetID:   reportID,
-				Fragment:   r.Fragment,
-				SourceName: r.Source.DisplayName(),
-			})
+			citation := Citation{SourceID: r.Source.ID, TargetID: reportID, Fragment: r.Fragment, SourceName: sourceName}
+			if !seen[citation] {
+				seen[citation] = true
+				citations = append(citations, citation)
+			}
 		case refKindDataFlow:
 			consumers = append(consumers, DataFlowConsumer{
 				SourceID:   r.Source.ID,
 				TargetID:   reportID,
 				OutputID:   r.Fragment,
 				InputID:    r.InputID,
-				SourceName: r.Source.DisplayName(),
+				SourceName: sourceName,
 			})
 		}
 		return nil
@@ -184,18 +208,40 @@ func collectRelationships(sources []*Felt, resolver *scopedIDResolver, matchID, 
 	return citations, consumers
 }
 
-// RelationshipsFromFelts collects citations and consumers for targetID in one
-// iterRefs pass, dispatching each yielded ref to the matching accumulator.
-func RelationshipsFromFelts(felts []*Felt, targetID string, external *ExternalRefs, absent ...map[string]int) ([]Citation, []DataFlowConsumer, error) {
-	return relationshipsFromFeltsSkipping(felts, targetID, external, nil, absent...)
-}
-
-func relationshipsFromFeltsSkipping(felts []*Felt, targetID string, external *ExternalRefs, skip func(*Felt, bodyRefSite) bool, absent ...map[string]int) ([]Citation, []DataFlowConsumer, error) {
-	ids := sortedFeltIDs(felts)
-	citations, consumers := collectRelationships(felts, newScopedIDResolverIn(ids, external, absent...), targetID, targetID, skip)
-	sortCitations(citations)
-	sortConsumers(consumers)
-	return citations, consumers, nil
+// readReferring reads the fibers among files that may refer to another, each
+// carrying only its id, path, body and inputs. Everything a body refers to is
+// in its bytes, so only a frontmatter that may spell an inputs field is parsed.
+func (s *Storage) readReferring(files []fiberFile) []*Felt {
+	felts := make([]*Felt, len(files))
+	failures := make([]error, len(files))
+	parallelFileWork(len(files), func(i int) {
+		data, err := os.ReadFile(files[i].path)
+		if err != nil {
+			failures[i] = err
+			return
+		}
+		frontmatter, body, err := SplitFrontmatter(data, true)
+		if err != nil {
+			failures[i] = err
+			return
+		}
+		f := &Felt{ID: files[i].id, Body: body}
+		if bytes.Contains(frontmatter, []byte("inputs")) {
+			if f, failures[i] = Parse(files[i].id, data); failures[i] != nil {
+				return
+			}
+		} else if !mayHoldRefs(body) {
+			return
+		}
+		f.Path = canonicalPath(files[i])
+		felts[i] = f
+	})
+	for i, err := range failures {
+		if err != nil {
+			s.warnUnparsed(files[i].path, err)
+		}
+	}
+	return slices.DeleteFunc(felts, func(f *Felt) bool { return f == nil })
 }
 
 // Ref edge-kind discriminants, matching the link table's edge_type values.
@@ -317,10 +363,10 @@ func sortConsumers(consumers []DataFlowConsumer) {
 	})
 }
 
-func sortedFeltIDs(felts []*Felt) []string {
-	ids := make([]string, 0, len(felts))
-	for _, f := range felts {
-		ids = append(ids, f.ID)
+func sortedFileIDs(files []fiberFile) []string {
+	ids := make([]string, 0, len(files))
+	for _, file := range files {
+		ids = append(ids, file.id)
 	}
 	sort.Strings(ids)
 	return ids
