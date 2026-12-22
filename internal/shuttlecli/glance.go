@@ -367,9 +367,5 @@ func failureLine(err error, out []byte) string {
 }
 
 func oneLine(text string) string {
-	text = strings.Join(strings.Fields(text), " ")
-	if len(text) > 240 {
-		text = text[:240] + "…"
-	}
-	return text
+	return clip(strings.Join(strings.Fields(text), " "), 240)
 }

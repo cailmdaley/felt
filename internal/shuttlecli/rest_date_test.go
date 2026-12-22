@@ -35,4 +35,7 @@ func TestRestUntil(t *testing.T) {
 	if _, err := runIn(t, env, dir, "rest", "f", "--until", "2026-02-30", "--local"); err == nil {
 		t.Fatal("accepted an invalid date")
 	}
+	if out, err := runIn(t, env, dir, "rest", "f", "--until", "2020-01-31", "--local"); err == nil {
+		t.Fatalf("a day already past was accepted as a return day: %s", out)
+	}
 }

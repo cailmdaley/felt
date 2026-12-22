@@ -7,8 +7,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/cailmdaley/felt/internal/shuttle"
 	"github.com/spf13/cobra"
+
+	"github.com/cailmdaley/felt/internal/atomicfile"
+	"github.com/cailmdaley/felt/internal/shuttle"
 )
 
 // shuttle agents — the registry surface. Shuttle owns the agent registry (the
@@ -217,7 +219,7 @@ field across several harnesses — edit it in place.`,
 			if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 				return fmt.Errorf("creating %s: %w", filepath.Dir(path), err)
 			}
-			if err := os.WriteFile(path, append(payload, '\n'), 0644); err != nil {
+			if err := atomicfile.Write(path, append(payload, '\n'), 0644); err != nil {
 				return fmt.Errorf("writing %s: %w", path, err)
 			}
 			fmt.Fprintln(a.env.Stdout, path)

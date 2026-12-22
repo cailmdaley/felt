@@ -13,10 +13,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/spf13/cobra"
+
 	"github.com/cailmdaley/felt/internal/atomicfile"
 	"github.com/cailmdaley/felt/internal/shuttle"
 	"github.com/cailmdaley/felt/internal/tailnetdial"
-	"github.com/spf13/cobra"
 )
 
 // The remote-daemon fleet: which other shuttle daemons this host knows about,
@@ -184,10 +185,6 @@ func (a *app) defaultTailscaleSocketCheck() (path, refused string) {
 // ignores is exactly how every https:// remote goes stale with no explanation.
 func (d remoteDefaults) normalizedHTTPSProxy() (proxyEndpoint, error) {
 	return tailnetdial.ParseProxyEndpoint(d.HTTPSProxy)
-}
-
-func parseProxyEndpoint(raw string) (proxyEndpoint, error) {
-	return tailnetdial.ParseProxyEndpoint(raw)
 }
 
 // remoteSpec is one entry in the fleet.

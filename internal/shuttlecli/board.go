@@ -11,10 +11,11 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/cailmdaley/felt/internal/felt"
-	"github.com/cailmdaley/felt/internal/messaging"
 	"github.com/oklog/ulid/v2"
 	"github.com/spf13/cobra"
+
+	"github.com/cailmdaley/felt/internal/felt"
+	"github.com/cailmdaley/felt/internal/messaging"
 )
 
 type boardParty struct {
@@ -329,14 +330,13 @@ func (a *app) boardCmd() *cobra.Command {
 			q.Set("fiber", f.UID)
 		}
 		if since != "" {
-			var at time.Time
-			if d, err := time.ParseDuration(since); err == nil {
-				at = a.eventNow().Add(-d)
-			} else {
-				at, err = time.Parse(time.RFC3339, since)
-				if err != nil {
-					return fmt.Errorf("invalid --since: %w", err)
-				}
+			parsed, err := parseTranscriptSince(since, a.eventNow())
+			if err != nil {
+				return err
+			}
+			at, err := time.Parse(time.RFC3339, parsed)
+			if err != nil {
+				return err
 			}
 			if now := a.eventNow(); at.After(now) {
 				return fmt.Errorf("--since %s is in the future: it is now %s", since, now.Local().Format(time.RFC3339))

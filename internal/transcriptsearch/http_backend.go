@@ -184,7 +184,7 @@ func (h *HTTPBackend) doJSON(httpReq *http.Request, out any) error {
 			msg = errDoc.Error
 		}
 		if len(msg) > 500 {
-			msg = msg[:500] + "…"
+			msg = strings.ToValidUTF8(msg[:500], "") + "…"
 		}
 		return fmt.Errorf("search backend %q returned HTTP %d: %s", h.name, resp.StatusCode, msg)
 	}

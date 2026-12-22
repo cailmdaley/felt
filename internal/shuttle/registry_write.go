@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/cailmdaley/felt/internal/atomicfile"
 	"github.com/cailmdaley/felt/internal/sysenv"
 )
 
@@ -98,7 +99,7 @@ func SetEffortOverride(env *sysenv.Env, name, level string) (path, id string, ch
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return "", "", false, fmt.Errorf("creating %s: %w", filepath.Dir(path), err)
 	}
-	if err := os.WriteFile(path, out, 0644); err != nil {
+	if err := atomicfile.Write(path, out, 0o644); err != nil {
 		return "", "", false, fmt.Errorf("writing %s: %w", path, err)
 	}
 	return path, id, true, nil

@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -790,5 +792,33 @@ func TestShuttleAddressFiberNarrowsSlugToSoleShuttleCandidate(t *testing.T) {
 	}
 	if _, err := newApp(env).shuttleAddressFiber("unions"); err == nil || !strings.Contains(err.Error(), "ambiguous") {
 		t.Fatalf("expected ambiguity with two shuttle constitutions, got %v", err)
+	}
+}
+
+// A hook passes over ledger rows that do not mention its session. What it reads
+// must name the same worker as the whole ledger does, for every id and tie.
+func TestSessionLedgerRowsBindLikeTheWholeLedger(t *testing.T) {
+	random := rand.New(rand.NewPCG(1, 2))
+	ids := []string{"a", "ab", "019b-7cfd", "x/y", "é", "a<b", "q\"q"}
+	pick := func(values ...string) string { return values[random.IntN(len(values))] }
+	for round := range 200 {
+		records := make([]SessionProvenance, 12)
+		for i := range records {
+			records[i] = SessionProvenance{
+				Fiber: pick("one", "two", "ab"), UID: pick("", "u1", "u2"), Session: pick(ids...), ThreadID: pick(append(ids, "", "", "")...),
+				Harness: pick("claude", "codex"), Host: "host", Kind: pick("dispatch", "claim", "stop"), At: int64(random.IntN(4)),
+			}
+		}
+		env := testEnv(t)
+		writeMessageIdentityLedger(t, env, records)
+		a := newApp(env)
+		for _, id := range ids {
+			address := messaging.Address{Host: "host", Harness: "claude", ID: id}
+			want, wantErr := currentSessionBinding(address, a.localMessageLedger())
+			got, gotErr := currentSessionBinding(address, a.sessionLedgerRows(id))
+			if !reflect.DeepEqual(got, want) || (gotErr == nil) != (wantErr == nil) {
+				t.Fatalf("round %d, session %q: hook binding %+v (%v), ledger binding %+v (%v)", round, id, got, gotErr, want, wantErr)
+			}
+		}
 	}
 }

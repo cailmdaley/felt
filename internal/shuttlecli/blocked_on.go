@@ -37,6 +37,9 @@ func parseRestUntil(raw string) (restUntil, error) {
 		if err != nil {
 			return restUntil{}, fmt.Errorf("invalid --until date %q: use a real YYYY-MM-DD", raw)
 		}
+		if today := time.Now().Format("2006-01-02"); raw < today {
+			return restUntil{}, fmt.Errorf("--until %s is in the past: today is %s", raw, today)
+		}
 		return restUntil{date: &date}, nil
 	case strings.ContainsAny(raw, "\r\n"):
 		return restUntil{}, fmt.Errorf("--until must be a single line")

@@ -279,7 +279,7 @@ func TestCommitRecordingCases(t *testing.T) {
 			name:    "git's receipt for the commit at HEAD",
 			command: "git commit -m subject",
 			mutate: func(p map[string]any) {
-				p["tool_response"] = map[string]any{"stdout": "[main " + short + "] subject\n 1 file changed"}
+				p["tool_response"] = map[string]any{"stdout": "[detached HEAD " + short + "] subject\n 1 file changed"}
 			},
 			want: 1,
 		},

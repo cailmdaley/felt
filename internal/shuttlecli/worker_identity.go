@@ -32,7 +32,7 @@ func (a *app) currentWorkerFiber() (*felt.Felt, error) {
 		if err != nil {
 			return nil, err
 		}
-		row, err := currentSessionBinding(messaging.Address{Host: host, Harness: harness, ID: id}, a.localMessageLedger())
+		row, err := currentSessionBinding(messaging.Address{Host: host, Harness: harness, ID: id}, a.sessionLedgerRows(id))
 		if err != nil {
 			return nil, err
 		}

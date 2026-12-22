@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/cailmdaley/felt/internal/tailnetdial"
 )
 
 // remoteFixture is one row of daemon/test/fixtures/remotes/expected.json — the shared
@@ -450,18 +452,18 @@ func TestParseProxyEndpoint(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := parseProxyEndpoint(tc.in)
+			got, err := tailnetdial.ParseProxyEndpoint(tc.in)
 			if tc.wantErr {
 				if err == nil {
-					t.Fatalf("parseProxyEndpoint(%q) = %+v, want an error", tc.in, got)
+					t.Fatalf("ParseProxyEndpoint(%q) = %+v, want an error", tc.in, got)
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("parseProxyEndpoint(%q): %v", tc.in, err)
+				t.Fatalf("ParseProxyEndpoint(%q): %v", tc.in, err)
 			}
 			if got != tc.want {
-				t.Fatalf("parseProxyEndpoint(%q) = %+v, want %+v", tc.in, got, tc.want)
+				t.Fatalf("ParseProxyEndpoint(%q) = %+v, want %+v", tc.in, got, tc.want)
 			}
 		})
 	}
