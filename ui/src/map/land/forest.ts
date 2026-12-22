@@ -26,7 +26,7 @@ const KINDS = 8,
 /** Squares along a side of the map of what people keep clear of trees. */
 const CLEAR = 1024
 
-/** A leaf cluster of a model: place, size, the way it faces, tint and openness to the sky. */
+/** A leaf cluster of a model: place, size, the way it faces, tint and openness to the sky; `wood` is 1 for bark, 0 for leaves, below zero for needles. */
 type Leaf = [x: number, y: number, z: number, size: number, nx: number, ny: number, nz: number, tint: number, open: number, wood: number]
 
 function random(seed: number): () => number {
@@ -46,27 +46,46 @@ function trunk(out: Leaf[], height: number, width: number, lean: number): void {
   }
 }
 
-/** A spruce: whorls of drooping boughs, each a spray of needles. */
+/** A spruce: whorls of boughs that droop and lift again at their tips, dark between one whorl and the next, under a bare leader. */
 function spruce(seed: number, wide: number): Leaf[] {
   const r = random(seed),
     out: Leaf[] = []
-  trunk(out, 0.9, 0.02, 0)
-  for (let y = 0.07; y < 0.985; y += 0.03 + 0.022 * (1 - y)) {
-    const reach = wide * pow(1 - y, 0.82) * (0.8 + 0.35 * r()) + 0.008,
-      boughs = 6 + floor(6 * (1 - y))
-    for (let b = 0, a = r() * 6; b < boughs; b++, a += (2 * PI) / boughs + (r() - 0.5) * 0.5) {
-      const long = reach * (0.72 + 0.42 * r()),
-        n = 3 + floor(long * 52)
+  trunk(out, 0.93, 0.017, 0)
+  /** A spray of needles at a point, lying along a direction: its slant in the portrait, less 7, goes in `wood`. */
+  const spray = (x: number, y: number, z: number, size: number, dx: number, dy: number, dz: number, tint: number, open: number): void => {
+    const slant = Math.atan2(dy * cos(PITCH) - dz * sin(PITCH), dx)
+    out.push([x, y, z, size, dx * 0.8, 0.5, dz * 0.8, tint, open, slant - 7])
+  }
+  for (let y = 0.16; y < 0.97; y += 0.026 + 0.026 * (1 - y)) {
+    const reach = wide * pow(1 - y, 0.8) * min(1, 0.6 + 2.4 * (y - 0.16)) + 0.006,
+      boughs = 5 + floor(6 * (1 - y)),
+      size = 0.007 + 0.0075 * (1 - y)
+    for (let b = 0, a = r() * 6; b < boughs; b++, a += (2 * PI) / boughs + (r() - 0.5) * 0.6) {
+      const long = reach * (0.62 + 0.5 * r()),
+        from = y + (r() - 0.5) * 0.02,
+        droop = 0.45 + 0.25 * r(),
+        tint = 0.4 + 0.2 * r(),
+        n = 4 + floor(long * 95)
       for (let k = 1; k <= n; k++) {
         const t = k / n,
-          side = (r() - 0.5) * long * 0.5 * (1 - t * 0.55),
-          x = cos(a) * long * t - sin(a) * side,
-          z = sin(a) * long * t + cos(a) * side,
-          drop = -0.32 * long * t * t + (r() - 0.5) * 0.012
-        out.push([x, y + drop, z, 0.013 + 0.010 * (1 - y), cos(a) * 0.75, 0.62, sin(a) * 0.75, 0.72 + 0.5 * t * (0.6 + 0.4 * r()), 0.18 + 0.82 * pow(t, 0.8), 0])
+          fan = ((k % 2) * 2 - 1) * (0.35 + 0.5 * r()),
+          side = fan * long * 0.42 * t * (1.15 - t),
+          turn = a + fan * 0.75
+        spray(
+          cos(a) * long * t - sin(a) * side,
+          from - droop * long * t * (1.25 - 0.55 * t) + (r() - 0.5) * 0.006,
+          sin(a) * long * t + cos(a) * side,
+          size * (0.8 + 0.5 * r()),
+          cos(turn),
+          -droop * (1.25 - 1.1 * t),
+          sin(turn),
+          tint + 0.36 * t * t * (0.6 + 0.4 * r()),
+          0.06 + 0.94 * pow(t, 1.5),
+        )
       }
     }
   }
+  for (let i = 0; i < 7; i++) spray(0, 0.945 + i * 0.009, 0, 0.0065 - i * 0.0005, 0.12 * (i % 2 ? 1 : -1), 1, 0, 0.85, 0.9)
   return out
 }
 
@@ -135,7 +154,7 @@ function* stand(of: Leaf[][], seed: number, high: boolean): Steps<Leaf[]> {
       z = sin(a) * far,
       s = 0.3 + 0.17 * r(),
       m = of[(high ? 0 : 4) + floor(r() * 4)]
-    for (const l of m) if (r() < 0.45) out.push([x + l[0] * s, l[1] * s, z + l[2] * s, l[3] * s * 1.6, l[4], l[5], l[6], l[7], l[8] * (0.45 + 0.55 * min(1, l[1] * 1.6)), l[9]])
+    for (const l of m) if (r() < (l[9] < 0 ? 0.6 : 0.45)) out.push([x + l[0] * s, l[1] * s, z + l[2] * s, l[3] * s * (l[9] < 0 ? 1.35 : 1.6), l[4], l[5], l[6], l[7], l[8] * (0.45 + 0.55 * min(1, l[1] * 1.6)), l[9]])
     yield
   }
   return out
@@ -145,7 +164,7 @@ const PORTRAIT_VS = `#version 300 es
 precision highp float;
 layout(location=0) in vec4 aP; layout(location=1) in vec4 aN; layout(location=2) in vec3 aT; // place, size · normal, tint · openness, wood, cell
 uniform vec2 uLean; out vec2 vQ, vG; flat out vec4 vN; flat out vec3 vT;
-void main(){ vec2 q=vec2(gl_VertexID&1,gl_VertexID>>1)*2.-1.; float a=fract(sin(dot(aP.xyz,vec3(127.1,311.7,74.7)))*43758.5)*6.28; if(aT.y>.5) a=0.; vec2 r=mat2(cos(a),sin(a),-sin(a),cos(a))*q*vec2(1.,aT.y>.5?1.9:.62)*aP.w*1.45;
+void main(){ vec2 q=vec2(gl_VertexID&1,gl_VertexID>>1)*2.-1.; bool spray=aT.y<0.; float a=spray?aT.y+7.:aT.y>.5?0.:fract(sin(dot(aP.xyz,vec3(127.1,311.7,74.7)))*43758.5)*6.28; vec2 r=mat2(cos(a),sin(a),-sin(a),cos(a))*(q*(spray?vec2(1.7,.5):vec2(1.,aT.y>.5?1.9:.62)))*aP.w*1.45;
   vec2 p=vec2(aP.x,aP.y*uLean.x-aP.z*uLean.y)+r; float toward=aP.y*uLean.y+aP.z*uLean.x;
   vec2 c=vec2(mod(aT.z,${KINDS}.),floor(aT.z/${KINDS}.)); vG=vec2(p.x*.92+.5,p.y*.92+(c.y>0.?.22:.05)); vec2 g=(c+vG)/vec2(${KINDS}.,2.); vQ=q; vN=aN; vT=aT; gl_Position=vec4(g*2.-1.,-toward*.5,1.); }`
 const PORTRAIT_FS = `#version 300 es
