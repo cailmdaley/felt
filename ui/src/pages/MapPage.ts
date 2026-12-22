@@ -28,6 +28,7 @@ import {
   ease,
   ensureVisible,
   fitBox,
+  flatMoves,
   groundOf,
   groundToScreen,
   pan,
@@ -4154,7 +4155,8 @@ export class MapPage {
 
   /** Feed one event to the gesture reducer and act on what it says. */
   private dispatch(e: GestureEvent): void {
-    const r = step(this.gesture, e, { view: this.view, vp: this.vp(), uppMax: this.uppMax() })
+    const moves = flatMoves(this.vp(), this.uppMax())
+    const r = step(this.gesture, e, { view: this.view, moves })
     if (r.state.mode === 'zooming' && this.gesture.mode !== 'zooming') this.undoTap()
     this.gesture = r.state
     if (busy(r.state)) this.invalidate()
@@ -4165,8 +4167,8 @@ export class MapPage {
         this.onTap(fx.p, fx.kind)
       } else if (fx.type === 'doubleTap') {
         this.undoTap()
-        this.fly(doubleTapView(this.view, this.vp(), fx.p, this.uppMax()))
-      } else if (fx.type === 'pairTap') this.fly(pairTapView(this.view, this.vp(), fx.p, this.uppMax()))
+        this.fly(doubleTapView(this.view, moves, fx.p))
+      } else if (fx.type === 'pairTap') this.fly(pairTapView(this.view, moves, fx.p))
       else this.onHover(fx.p)
     }
   }

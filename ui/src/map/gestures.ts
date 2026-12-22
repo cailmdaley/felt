@@ -1,5 +1,8 @@
 // The Fleet Map's gesture reducer: pointer events in, camera views and taps out.
 //
+// It never looks inside a view. A camera hands it `Moves`, the three ways a
+// finger can move that camera, so the same gestures drive any of them.
+//
 // One reducer serves mouse, pen and touch. Moves only record where each pointer
 // is; the camera follows on `tick`, once per animation frame, from where each
 // pointer was last applied to where it is now. A down, up or cancel first
@@ -13,7 +16,17 @@
 // Two gestures serve the hand that holds the phone: a double-tap held and
 // dragged zooms with one thumb, and a tap with two fingers steps back out.
 
-import { pan, pinch, zoomAbout, type Point, type View, type Viewport } from './camera.js'
+import type { Point } from './camera.js'
+
+/** The ways a finger moves a camera whose views are `V`. */
+export interface Moves<V> {
+  /** Carry the ground under `from` to `to`. */
+  pan(v: V, from: Point, to: Point): V
+  /** Step back by the factor `f` (closer below 1); the ground under `p` stays there. */
+  zoomAbout(v: V, p: Point, f: number): V
+  /** From one finger pair to the next: zoom by their spread, pan by their midpoint. */
+  pinch(v: V, a0: Point, b0: Point, a1: Point, b1: Point): V
+}
 
 export type PointerKind = 'mouse' | 'touch' | 'pen'
 
@@ -53,6 +66,8 @@ export interface GestureState {
   samples: { t: number; p: Point }[]
   /** Coast velocity, px/ms. */
   vel: Point
+  /** Where the finger let go: a coast carries on from there. */
+  from: Point
   /** When the coast was last advanced. */
   clock: number
   lastTap: { p: Point; t: number } | null
@@ -62,15 +77,14 @@ export interface GestureState {
   pair: { p: Point; t: number } | null
 }
 
-export interface GestureContext {
-  view: View
-  vp: Viewport
-  uppMax: number
+export interface GestureContext<V> {
+  view: V
+  moves: Moves<V>
 }
 
-export interface GestureResult {
+export interface GestureResult<V> {
   state: GestureState
-  view: View
+  view: V
   effects: GestureEffect[]
 }
 
@@ -85,6 +99,8 @@ export const THUMB_ZOOM_PX = 130
 export const VELOCITY_WINDOW_MS = 80
 /** Release speed above which a touch drag coasts, px/ms. */
 export const COAST_START = 0.25
+/** A coast never starts faster than this, px/ms, however hard the flick. */
+export const COAST_MAX = 3
 /** Speed below which a coast stops, px/ms. */
 export const COAST_STOP = 0.02
 /** Time constant of the coast's exponential decay, ms. */
@@ -99,6 +115,7 @@ export const IDLE: GestureState = {
   tappable: false,
   samples: [],
   vel: { x: 0, y: 0 },
+  from: { x: 0, y: 0 },
   clock: 0,
   lastTap: null,
   second: false,
@@ -109,13 +126,13 @@ const slop = (kind: PointerKind): number => (kind === 'mouse' ? SLOP_MOUSE : SLO
 const dist = (a: Point, b: Point): number => Math.hypot(a.x - b.x, a.y - b.y)
 
 /** The view a double-tap at `p` flies to: twice as close, `p` kept in place. */
-export function doubleTapView(view: View, vp: Viewport, p: Point, uppMax: number): View {
-  return zoomAbout(view, vp, p, 0.5, uppMax)
+export function doubleTapView<V>(view: V, moves: Moves<V>, p: Point): V {
+  return moves.zoomAbout(view, p, 0.5)
 }
 
 /** The view a two-finger tap at `p` flies to: twice as far, `p` kept in place. */
-export function pairTapView(view: View, vp: Viewport, p: Point, uppMax: number): View {
-  return zoomAbout(view, vp, p, 2, uppMax)
+export function pairTapView<V>(view: V, moves: Moves<V>, p: Point): V {
+  return moves.zoomAbout(view, p, 2)
 }
 
 /** Displacement over the last VELOCITY_WINDOW_MS of samples ending at `t`, in px/ms. */
@@ -129,8 +146,9 @@ function releaseVelocity(samples: { t: number; p: Point }[], t: number): Point {
   return { x: (end.p.x - ref.p.x) / dt, y: (end.p.y - ref.p.y) / dt }
 }
 
-export function step(state: GestureState, e: GestureEvent, ctx: GestureContext): GestureResult {
+export function step<V>(state: GestureState, e: GestureEvent, ctx: GestureContext<V>): GestureResult<V> {
   const s: GestureState = { ...state, active: state.active.map(t => ({ ...t })), ignored: [...state.ignored], samples: [...state.samples] }
+  const { moves } = ctx
   let view = ctx.view
   const effects: GestureEffect[] = []
 
@@ -139,18 +157,18 @@ export function step(state: GestureState, e: GestureEvent, ctx: GestureContext):
     if (s.mode === 'panning' && s.active.length === 1) {
       const [a] = s.active
       if (a.applied === a.cur) return
-      view = pan(view, ctx.vp, a.applied, a.cur)
+      view = moves.pan(view, a.applied, a.cur)
       a.applied = a.cur
     } else if (s.mode === 'zooming' && s.active.length === 1) {
       // Down comes closer, up steps back, as on every map a thumb has learned.
       const [a] = s.active
       if (a.applied === a.cur) return
-      view = zoomAbout(view, ctx.vp, a.start, Math.exp((a.applied.y - a.cur.y) / THUMB_ZOOM_PX), ctx.uppMax)
+      view = moves.zoomAbout(view, a.start, Math.exp((a.applied.y - a.cur.y) / THUMB_ZOOM_PX))
       a.applied = a.cur
     } else if (s.mode === 'pinching' && s.active.length === 2) {
       const [a, b] = s.active
       if (a.applied === a.cur && b.applied === b.cur) return
-      view = pinch(view, ctx.vp, a.applied, b.applied, a.cur, b.cur, ctx.uppMax)
+      view = moves.pinch(view, a.applied, b.applied, a.cur, b.cur)
       a.applied = a.cur
       b.applied = b.cur
     }
@@ -173,9 +191,12 @@ export function step(state: GestureState, e: GestureEvent, ctx: GestureContext):
     }
     if (released && s.mode === 'panning' && gone.kind !== 'mouse') {
       const vel = releaseVelocity(s.samples, t)
-      if (Math.hypot(vel.x, vel.y) > COAST_START) {
+      const speed = Math.hypot(vel.x, vel.y)
+      if (speed > COAST_START) {
+        const k = Math.min(1, COAST_MAX / speed)
         s.mode = 'coasting'
-        s.vel = vel
+        s.vel = { x: vel.x * k, y: vel.y * k }
+        s.from = gone.cur
         s.clock = t
         s.samples = []
         return
@@ -286,7 +307,7 @@ export function step(state: GestureState, e: GestureEvent, ctx: GestureContext):
         if (dt > 0) {
           const a = Math.exp(-dt / COAST_TAU)
           const d = { x: s.vel.x * COAST_TAU * (1 - a), y: s.vel.y * COAST_TAU * (1 - a) }
-          view = pan(view, ctx.vp, { x: 0, y: 0 }, d)
+          view = moves.pan(view, s.from, { x: s.from.x + d.x, y: s.from.y + d.y })
           s.vel = { x: s.vel.x * a, y: s.vel.y * a }
           s.clock = e.t
           if (Math.hypot(s.vel.x, s.vel.y) < COAST_STOP) {
@@ -298,7 +319,7 @@ export function step(state: GestureState, e: GestureEvent, ctx: GestureContext):
       break
     }
     case 'wheel': {
-      view = zoomAbout(view, ctx.vp, e.p, Math.exp(e.dy * (e.ctrl ? PINCH_WHEEL_ZOOM : WHEEL_ZOOM)), ctx.uppMax)
+      view = moves.zoomAbout(view, e.p, Math.exp(e.dy * (e.ctrl ? PINCH_WHEEL_ZOOM : WHEEL_ZOOM)))
       s.lastTap = null
       if (s.mode === 'coasting') {
         s.mode = 'idle'

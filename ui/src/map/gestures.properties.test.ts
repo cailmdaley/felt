@@ -6,7 +6,7 @@
 
 import { describe, expect, it } from 'vitest'
 import fc from 'fast-check'
-import { UPP_MIN, groundToScreen, screenToGround, type Point, type View } from './camera.js'
+import { UPP_MIN, flatMoves, groundToScreen, screenToGround, type Point, type View } from './camera.js'
 import {
   COAST_STOP,
   COAST_TAU,
@@ -33,18 +33,18 @@ const BIG = 1e9
 const close = (a: number, b: number, tol = 1e-6) => expect(Math.abs(a - b)).toBeLessThanOrEqual(tol)
 
 interface Run {
-  results: GestureResult[]
+  results: GestureResult<View>[]
   before: GestureState[]
   views: View[]
 }
 
 function run(events: Iterable<GestureEvent>, state: GestureState = IDLE, view: View = V0, uppMax = 0.5, stopAtRest = false): Run {
-  const results: GestureResult[] = []
+  const results: GestureResult<View>[] = []
   const before: GestureState[] = []
   const views: View[] = [view]
   for (const e of events) {
     before.push(state)
-    const r = step(state, e, { view, vp, uppMax })
+    const r = step(state, e, { view, moves: flatMoves(vp, uppMax) })
     results.push(r)
     state = r.state
     view = r.view
@@ -215,8 +215,8 @@ describe('taps', () => {
       fc.property(session, point, (events, q) => {
         const r = run(events)
         expect(taps(r)).toEqual([])
-        const later = step(last(r).state, { type: 'down', id: 9, kind: 'touch', p: q, t: 5000, button: 0 }, { view: V0, vp, uppMax: 1 })
-        const up = step(later.state, { type: 'up', id: 9, p: q, t: 5050 }, { view: V0, vp, uppMax: 1 })
+        const later = step(last(r).state, { type: 'down', id: 9, kind: 'touch', p: q, t: 5000, button: 0 }, { view: V0, moves: flatMoves(vp, 1) })
+        const up = step(later.state, { type: 'up', id: 9, p: q, t: 5050 }, { view: V0, moves: flatMoves(vp, 1) })
         expect(up.effects).toEqual([{ type: 'tap', p: q, kind: 'touch' }])
       }),
       opts,
@@ -235,7 +235,7 @@ describe('taps', () => {
         expect(taps(r).map(e => e.type)).toEqual(['tap', 'doubleTap', 'tap'])
         const dbl = taps(r)[1] as { type: 'doubleTap'; p: Point }
         expect(dbl.p).toEqual(q)
-        const to = doubleTapView(V0, vp, q, BIG)
+        const to = doubleTapView(V0, flatMoves(vp, BIG), q)
         close(to.upp, V0.upp / 2, 1e-12)
         const g = screenToGround(V0, vp, q)
         const back = groundToScreen(to, vp, g)
@@ -475,7 +475,7 @@ describe('coasting', () => {
   it('stops for a touch or a wheel', () => {
     const coasting = run(flick(1.5))
     expect(last(coasting).state.mode).toBe('coasting')
-    const ctx = { view: V0, vp, uppMax: 1 }
+    const ctx = { view: V0, moves: flatMoves(vp, 1) }
     const touched = step(last(coasting).state, { type: 'down', id: 3, kind: 'touch', p: { x: 1, y: 1 }, t: 120, button: 0 }, ctx)
     expect(touched.state.mode).toBe('pressed')
     expect(step(touched.state, { type: 'tick', t: 140 }, ctx).view).toBe(V0)
