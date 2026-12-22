@@ -1,0 +1,101 @@
+import { describe, expect, it } from 'vitest'
+import { CountingGl, textureReads } from './countingGl'
+import { Engine, type Eye } from './engine'
+import { MOVING_PIXELS, Pace } from './pace'
+import { raise, type LandSource } from './raise'
+import { TERRAIN_FS, WATER_FS } from './shaders'
+
+// What the map may cost on a phone. It is a page people leave open in their hand, so heat and
+// memory count as much as frames do. A change that breaks a limit here has to save elsewhere.
+const PHONE = { w: 390, h: 844, bw: 780, bh: 1688 }
+const LIMIT = {
+  /** While the eye travels, the whole scene: ground, all that stands on it, water and lights. */
+  triangles: 180_000,
+  draws: 30,
+  /** Of the canvas: every pass of a frame together, small ones too. */
+  passes: 3.2,
+  /** The passes of a resting map whose lights breathe. */
+  breath: 3.2,
+  megabytes: 80,
+  groundReads: 30,
+  waterReads: 26,
+}
+
+function world(): LandSource {
+  const x: number[] = [],
+    z: number[] = []
+  for (let i = -30; i <= 30; i++) {
+    for (let j = -30; j <= 30; j++) {
+      const a = i * 2 + (j & 1),
+        b = j * 1.75
+      if (Math.hypot(a / 56, b / 46) < 1 + 0.2 * Math.sin(Math.atan2(b, a) * 3)) x.push(a), z.push(b)
+    }
+  }
+  const all = (f: (i: number) => number) => Float32Array.from(x, (_, i) => f(i))
+  const at = { x: Float32Array.from(x), z: Float32Array.from(z) }
+  return {
+    size: 157, x0: -78.5, z0: -78.5,
+    note: { ...at, cited: all((i) => (i % 7 ? 0 : 5)), fresh: all((i) => (i % 10) / 10), flag: all(() => 0) },
+    tile: { ...at, tone: all(() => 0.5) },
+  }
+}
+
+const gl = new CountingGl(PHONE.bw, PHONE.bh),
+  engine = new Engine(gl.context, true),
+  pace = new Pace(true)
+for (const land of raise(world(), 512)) if (land) engine.setLand(land)
+engine.setLights(Array.from({ length: 40 }, (_, i) => ({ x: i - 20, z: i % 9, kind: i % 9 ? 'review' : 'ask' })))
+const eye = (dist: number): Eye => ({ x: 0, z: 0, dist, pitch: 0.34 + 0.46 * Math.min(1, dist / 150), fov: 0.8 })
+const canvas = PHONE.bw * PHONE.bh
+let clock = 0
+const draw = (scale: number, flow: number) =>
+  gl.measure(() => {
+    engine.flow = flow
+    engine.render((clock += 0.016), PHONE.w, PHONE.h, PHONE.bw, PHONE.bh, scale)
+  })
+const moving = pace.scale(PHONE.bw, PHONE.bh)
+
+describe('what the map costs a phone', () => {
+  for (const dist of [180, 60, 18, 7]) {
+    it(`keeps a moving frame small from ${dist} away`, () => {
+      engine.eye = eye(dist)
+      draw(moving, 1)
+      engine.eye = { ...eye(dist), x: 0.1 }
+      const work = draw(moving, 1)
+      expect(work.triangles).toBeLessThan(LIMIT.triangles)
+      expect(work.draws).toBeLessThanOrEqual(LIMIT.draws)
+      expect(work.pixels / canvas).toBeLessThan(LIMIT.passes)
+      expect(canvas * moving ** 2).toBeLessThanOrEqual(MOVING_PIXELS.small * 1.001)
+    })
+  }
+  it('keeps the ground while nothing but water moves', () => {
+    engine.eye = eye(60)
+    draw(1, 1)
+    const { stood } = engine.stats
+    expect(draw(1, 1).triangles).toBeLessThan(200)
+    expect(engine.stats.stood).toBe(stood)
+  })
+  it('draws only lights over a kept picture at rest', () => {
+    engine.eye = eye(60)
+    draw(1, 1)
+    draw(1, 0)
+    draw(1, 0)
+    expect(draw(1, 0).pixels / canvas).toBeLessThan(LIMIT.breath)
+  })
+  it('opens the water again when the eye or the water moves', () => {
+    const { stood } = engine.stats
+    draw(1, 1)
+    expect(engine.stats.stood).toBe(stood + 1)
+  })
+  it('holds little memory at rest', () => {
+    engine.eye = { ...eye(60), x: 1 }
+    draw(moving, 1)
+    draw(1, 0)
+    draw(1, 0)
+    expect(gl.bytes / 1e6).toBeLessThan(LIMIT.megabytes)
+  })
+  it('reads few textures for a pixel of ground or water', () => {
+    expect(textureReads(TERRAIN_FS)).toBeLessThanOrEqual(LIMIT.groundReads)
+    expect(textureReads(WATER_FS)).toBeLessThanOrEqual(LIMIT.waterReads)
+  })
+})
