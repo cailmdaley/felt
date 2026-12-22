@@ -180,6 +180,8 @@ export const MAP_POLL_MS = 30_000
  * 20 fps on a phone; 30 elsewhere, smooth for drift this slow at half a 60 Hz display's draws.
  */
 const AMBIENT_MS = { coarse: 50, fine: 1000 / 30 }
+/** The Next pill and the gap under it, px (`.map-next`). */
+const NEXT_PILL_PX = 54
 /** sessionStorage key for the view, selection and lens a tab comes back to. */
 const VIEW_KEY = 'fleet-map:view'
 /** localStorage key for the threads as they stood when the human last looked away. */
@@ -746,7 +748,9 @@ export class MapPage {
   private syncBeaconMarkers(): void {
     if (!this.dock) return
     const r = this.visibleRect()
-    this.dock.setBeacons(r && !this.searchOpen ? edgeBeacons(this.stops('ask'), this.view, this.vp(), r) : [])
+    // Markers stay clear of the Next pill over the sheet.
+    const open = r && { ...r, y1: r.y1 - (this.dock.next.hidden ? 0 : NEXT_PILL_PX) }
+    this.dock.setBeacons(open && !this.searchOpen ? edgeBeacons(this.stops('ask'), this.view, this.vp(), open) : [])
   }
 
   /**

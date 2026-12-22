@@ -1744,7 +1744,7 @@ html.map-page body {
     min-width: 34px;
   }
 
-  .pg-map .map-crumb.here {
+  .pg-map .map-crumb.here:not(.world) {
     max-width: 60%;
   }
 
@@ -1827,6 +1827,7 @@ html.map-page body {
 }
 
 .pg-map.has-dock .map-top .map-search-btn,
+.pg-map.has-dock .search-slash,
 .pg-map.has-dock .map-menu-footer {
   display: none;
 }
@@ -1866,6 +1867,11 @@ html.map-page body {
   display: inline-flex;
   align-items: center;
   font: 600 var(--type-title)/var(--leading-solid) var(--font-serif);
+}
+
+.pg-map .map-dock .map-search-btn .map-dock-icon,
+.pg-map .map-dock .map-dock-lenses .map-dock-icon {
+  transform: scale(1.5);
 }
 
 .pg-map .map-dock-word {
