@@ -21,7 +21,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { KanbanModal } from './KanbanModal.js'
-import { Dock } from './workspace/Dock.js'
+import { SettingsLedger } from './workspace/SettingsLedger.js'
 import { dueCivilDay, isoDayLocal } from '../sdk/civilDay.js'
 import type { KanbanCard, KanbanResponse } from './KanbanTypes.js'
 import { card as baseCard, response } from './testFixtures.js'
@@ -178,8 +178,6 @@ type Private = {
   livePatch: (
     c: KanbanCard,
     changes: Record<string, unknown>,
-    statusEl: HTMLElement,
-    errorEl: HTMLElement,
   ) => Promise<boolean>
 }
 const asPrivate = <T>(o: T): Private => o as unknown as Private
@@ -258,16 +256,14 @@ describe('verdicts stop workers before changing the card lifecycle', () => {
 
 // ── The fiber controls' due editor ────────────────────────────────────────────────
 
-describe('Dock.livePatch — the due branch', () => {
-  const makePanel = (): Dock => new Dock(BASE, () => {})
+describe('SettingsLedger.livePatch — the due branch', () => {
+  const makePanel = (): SettingsLedger => new SettingsLedger(BASE, fakeEl(), fakeEl(), () => {})
 
   it('posts a bare civil day to /felt-edit', async () => {
     const day = dayFromNow(21)
     const ok = await asPrivate(makePanel()).livePatch(
       card(),
       { due: day },
-      fakeEl(),
-      fakeEl(),
     )
 
     expect(ok).toBe(true)
@@ -283,7 +279,7 @@ describe('Dock.livePatch — the due branch', () => {
   })
 
   it('posts null when the date is cleared', async () => {
-    await asPrivate(makePanel()).livePatch(card(), { due: null }, fakeEl(), fakeEl())
+    await asPrivate(makePanel()).livePatch(card(), { due: null })
 
     expect(wire.writes()[0].body).toEqual({ fiber_id: 'fiber-1', origin: 'local', due: null })
   })
@@ -298,19 +294,19 @@ describe('Dock.livePatch — the due branch', () => {
     const c = card({ due: stored })
     const seeded = dueCivilDay(c.due) // what the date input holds on open
 
-    await asPrivate(makePanel()).livePatch(c, { due: seeded }, fakeEl(), fakeEl())
+    await asPrivate(makePanel()).livePatch(c, { due: seeded })
 
     expect(wire.writes()[0].body!.due).toBe('2026-08-20')
   })
 
   it('makes no request at all when `due` is not among the changes', async () => {
-    await asPrivate(makePanel()).livePatch(card(), {}, fakeEl(), fakeEl())
+    await asPrivate(makePanel()).livePatch(card(), {})
     expect(wire.calls).toEqual([])
   })
 
   it('reports failure without swallowing it', async () => {
     wire.fail('/api/v1/felt-edit', 422, 'no such fiber')
-    const ok = await asPrivate(makePanel()).livePatch(card(), { due: null }, fakeEl(), fakeEl())
+    const ok = await asPrivate(makePanel()).livePatch(card(), { due: null })
     expect(ok).toBe(false)
   })
 })
@@ -324,8 +320,8 @@ describe('Dock.livePatch — the due branch', () => {
 // These pin the wire. The selected-segment rendering is not covered here — the
 // suite has no DOM (see bodyLinks.test.ts on why the shims were removed).
 
-describe('Dock.livePatch — the kind branch', () => {
-  const makePanel = (): Dock => new Dock(BASE, () => {})
+describe('SettingsLedger.livePatch — the kind branch', () => {
+  const makePanel = (): SettingsLedger => new SettingsLedger(BASE, fakeEl(), fakeEl(), () => {})
   const standing = (over: Partial<KanbanCard> = {}): KanbanCard =>
     card({
       id: 'role-1', status: 'active', shuttleKind: 'standing', shuttleAgent: 'claude',
@@ -336,8 +332,6 @@ describe('Dock.livePatch — the kind branch', () => {
     const ok = await asPrivate(makePanel()).livePatch(
       standing(),
       { shuttleKind: 'oneshot' },
-      fakeEl(),
-      fakeEl(),
     )
 
     expect(ok).toBe(true)
@@ -354,8 +348,6 @@ describe('Dock.livePatch — the kind branch', () => {
     await asPrivate(makePanel()).livePatch(
       standing({ workerState: 'running', tmuxSession: 'tmux-42' }),
       { shuttleKind: 'oneshot' },
-      fakeEl(),
-      fakeEl(),
     )
 
     expect(wire.writes().map((w) => w.url)).toEqual([`${BASE}/api/v1/lifecycle`])
@@ -366,8 +358,6 @@ describe('Dock.livePatch — the kind branch', () => {
     await asPrivate(makePanel()).livePatch(
       standing(),
       { shuttleTz: 'Europe/Paris' },
-      fakeEl(),
-      fakeEl(),
     )
 
     expect(wire.bodiesTo('/api/v1/lifecycle')).toEqual([
@@ -380,8 +370,6 @@ describe('Dock.livePatch — the kind branch', () => {
     const ok = await asPrivate(makePanel()).livePatch(
       standing(),
       { shuttleKind: 'oneshot' },
-      fakeEl(),
-      fakeEl(),
     )
     expect(ok).toBe(false)
   })
