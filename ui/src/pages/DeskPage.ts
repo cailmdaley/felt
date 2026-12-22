@@ -1,3 +1,4 @@
+import { conversationDevice } from '../board/conversationOpening.js'
 import { DeskKeyboard } from '../board/DeskKeyboard.js'
 import { deskOrder } from '../board/deskOrdering.js'
 import '../board/elements/post.css'
@@ -584,15 +585,18 @@ export class DeskPage {
     }
   }
 
+  /** Starts a thread from `prompt`. On a phone Rex there moves to it, since the page has no window of its own to show it in. */
   private async startCapture(prompt: string): Promise<void> {
+    const phone = !conversationDevice().desktop
     try {
       const response = await fetch(`${this.opts.base}/api/v1/capture`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt }),
+        body: JSON.stringify({ prompt, ...(phone ? { focus: true, platform: 'ios' } : {}) }),
       })
       if (response.ok) {
-        this.say('Started capture session…')
+        const answer = await response.json().catch(() => ({})) as { went?: boolean }
+        this.say(phone && answer.went ? 'Started a new thread in Rex — tap ✓' : 'Started a new thread.')
         return
       }
       let message = `Could not start capture (${response.status}).`
