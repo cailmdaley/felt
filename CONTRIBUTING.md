@@ -19,7 +19,7 @@ make cli                      # build both Go CLIs
 make build                    # both Go CLIs + UI + daemon release
 ```
 
-Requirements: Go 1.26+, Erlang/OTP 28+, Elixir 1.19+, Node 22+ and npm.
+Requirements: Go 1.26+, Erlang/OTP 28+, Elixir 1.19+, Node 22+ and npm, and Python 3.
 Working on either Go CLI alone needs only Go. `tmux` matters once you touch
 the shuttle daemon or its dispatch path — it launches each worker in a tmux
 session. Node 22+ is needed to
@@ -37,12 +37,14 @@ go test ./...                       # Go (felt and shuttle CLIs)
 make mix-test                       # Elixir (daemon)
 (cd ui && npm test)                 # TypeScript (board), under TZ=America/Los_Angeles
 bash scripts/test-plugin-hooks.sh   # shell hook shims (claude-plugin/hooks/*)
-make test                           # all four
+make bootstrap-test                 # bootstrap and launcher scripts, every tool stubbed
+make test                           # all of these
 ```
 
-CI runs `go build`/`go test ./...`, `scripts/test-plugin-hooks.sh`, a check
-that the two plugin manifests agree on version, `mix compile
---warnings-as-errors` + `mix test`, and both `npm test` and `npm run build` for the board on every PR.
+On every PR and every push to `main`, CI runs those suites, the Go integration
+test, a check that the two plugin manifests agree on version, `npm run build`
+for the board, its browser journeys (`npm run e2e`) and the dependency
+advisories for all three languages.
 Mix commands run inside `daemon/`.
 
 ## Invariants

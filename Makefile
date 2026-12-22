@@ -108,7 +108,7 @@ help:
 	@echo "  make install-agent   — durable keep-alive: launchd (macOS) / systemd user unit (Linux)"
 	@echo "  make uninstall-agent — remove it"
 	@echo "  make logs        — tail -f the daemon log"
-	@echo "  make status      — shuttle ps + snapshot summary"
+	@echo "  make status      — live workers + snapshot summary"
 	@echo "  make clean       — remove daemon/_build, stray .beam files, built binaries"
 
 # ── build ──────────────────────────────────────────────────────────────────
@@ -354,7 +354,7 @@ logs:
 	@tail -f $(LOG)
 
 status: cli
-	@PATH="$(INSTALL_DIR):$$PATH" '$(CURDIR)/shuttle' ps 2>/dev/null || echo "(shuttle ps unavailable)"
+	@PATH="$(INSTALL_DIR):$$PATH" '$(CURDIR)/shuttle' status --workers 2>/dev/null || echo "(live workers unavailable)"
 	@echo
 	@PATH="$(INSTALL_DIR):$$PATH" '$(CURDIR)/shuttle' snapshot 2>/dev/null | python3 -c "import json,sys; o=json.load(sys.stdin); \
 	  print('felt_stores:', o.get('felt_stores','MISSING')); \

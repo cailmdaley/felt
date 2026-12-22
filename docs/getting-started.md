@@ -80,7 +80,7 @@ If you installed your agent CLI after felt, register its integration with:
 
 ```sh
 felt setup claude
-# Or: felt setup codex | felt setup pi
+# Or: felt setup codex | felt setup antigravity | felt setup pi
 ```
 
 ## Read the in-depth documentation
