@@ -151,12 +151,6 @@ mv "$TMPDIR/shuttle" "$INSTALL_DIR/shuttle"
 echo "felt ${TAG} installed to ${INSTALL_DIR}/felt"
 echo "shuttle ${TAG} installed to ${INSTALL_DIR}/shuttle"
 
-# Check PATH
-case ":${PATH}:" in
-  *":${INSTALL_DIR}:"*) ;;
-  *) echo "Add ${INSTALL_DIR} to your PATH:  export PATH=\"${INSTALL_DIR}:\$PATH\"" ;;
-esac
-
 if [ "${SHUTTLE_DAEMON:-0}" = "1" ]; then
   rm -rf "$SHUTTLE_HOME"
   mkdir -p "$(dirname "$SHUTTLE_HOME")"
@@ -247,3 +241,14 @@ if command -v pi >/dev/null 2>&1; then
   "${INSTALL_DIR}/felt" setup pi || \
     echo "  (pi setup failed; run 'felt setup pi' manually)"
 fi
+
+# Last, so it is what the reader sees: every command printed above needs it.
+case ":${PATH}:" in
+  *":${INSTALL_DIR}:"*) ;;
+  *)
+    echo
+    echo "Your PATH does not have ${INSTALL_DIR} yet, so your shell won't find felt or shuttle."
+    echo "Run this line, and add it to your shell's startup file (~/.bashrc or ~/.zshrc):"
+    echo "  export PATH=\"${INSTALL_DIR}:\$PATH\""
+    ;;
+esac

@@ -4,7 +4,7 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/felt-ensure-test.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
-trap 'echo "FAIL: $0:$LINENO: $BASH_COMMAND" >&2' ERR
+trap 'echo "FAIL: $0:$LINENO: $BASH_COMMAND" >&2; tail -n +1 "$WORK/created" "$WORK/completed" "$WORK/recovery-args" >&2' ERR
 mkdir -p "$WORK/bin" "$WORK/home/.local/bin" "$WORK/home/.shuttle" "$WORK/home/.local/state/tailscale" "$WORK/sessions"
 printf 'owner\n' > "$WORK/home/.shuttle/owner-node"
 printf 'state\n' > "$WORK/home/.local/state/tailscale/tailscaled.state"
