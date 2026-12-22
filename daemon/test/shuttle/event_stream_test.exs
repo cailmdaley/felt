@@ -100,6 +100,21 @@ defmodule Shuttle.EventStreamTest do
     assert after_read - before < 1_000
   end
 
+  test "a retained string does not hold the read it arrived in", %{path: path} do
+    name = start(path)
+
+    text =
+      "a retained board post of more than sixty-four bytes, which stays shared between processes"
+
+    append(path, [
+      ev("pre_tool_use", 0, %{"filler" => String.duplicate("x", 200_000)}),
+      ev("board", 0, %{"id" => "p1", "text" => text, "timestamp" => 9_000_000_000_000})
+    ])
+
+    assert %{"p1" => %{"text" => ^text = kept}} = EventStream.board_records(name)
+    assert :binary.referenced_byte_size(kept) == byte_size(text)
+  end
+
   test "catch-up phase reads include a durable stop before the next poll", %{path: path} do
     append(path, [ev("user_prompt_submit", 0)])
     name = :event_stream_catch_up_phase

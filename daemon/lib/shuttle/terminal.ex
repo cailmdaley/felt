@@ -2,10 +2,11 @@ defmodule Shuttle.Terminal do
   @moduledoc """
   Worker terminal lifecycle and conservative liveness policy.
 
-  A terminal or run-script process gives positive `:alive` evidence. A
-  worker's launch receipt (`Shuttle.Terminal.Receipts`) is decisive both ways:
-  its recorded pid running the run script is `:alive`, that pid gone is
-  `:gone`, with no process-table scan. Without a receipt, only positive
+  The worker's receipt (`Shuttle.Terminal.Receipts`) is asked first: its
+  recorded pid still running is `:alive`, with no terminal probe. Only when it
+  does not show the worker alive are the terminals asked. A terminal or
+  run-script process gives positive `:alive` evidence; with no terminal, a
+  receipt whose pid is gone is `:gone`. Without a receipt, only positive
   absence from every backend AND a successful process scan finding no run
   script gives `:gone` — or, when the scan fails, a pre-receipt launch whose
   reserved script is gone. Every other observation is `:unknown`.
@@ -17,8 +18,8 @@ defmodule Shuttle.Terminal do
   the worker `:gone` while its terminal is still present. `release_exited/2`
   then gives the terminal back under its own name instead of closing it.
   The worker's exit, a stop and the next launch under the name all release.
-  Only process receipts are read while a terminal is present; a launch
-  receipt is consulted only when none is.
+  A launch receipt whose pid is gone does not end a worker whose terminal is
+  still present.
 
   Backends own terminal primitives. This facade owns the process fallback,
   per-name launch serialization, run scripts, and the stop signal ladder.
@@ -66,6 +67,17 @@ defmodule Shuttle.Terminal do
 
   @spec status(module(), String.t(), keyword()) :: status()
   def status(runner, name, opts \\ []) do
+    receipt = Receipts.status(runner, name)
+
+    cond do
+      # The common answer, for a live worker, starts no process on Linux.
+      receipt == :running -> :alive
+      receipt == :exited and match?({:ok, _}, Receipts.process_receipt(name)) -> :gone
+      true -> terminal_status(runner, name, receipt, opts)
+    end
+  end
+
+  defp terminal_status(runner, name, receipt, opts) do
     backends = Keyword.get_lazy(opts, :backends, &backends/0)
 
     observations =
@@ -77,25 +89,15 @@ defmodule Shuttle.Terminal do
         if probe == :present, do: {:halt, observations}, else: {:cont, observations}
       end)
 
-    probes = Enum.map(observations, &elem(&1, 1))
+    holder = Enum.find_value(observations, fn {b, probe} -> if probe == :present, do: b end)
+    remember_holder(name, holder)
 
-    remember_holder(
-      name,
-      Enum.find_value(observations, fn {backend, probe} -> if probe == :present, do: backend end)
-    )
-
-    if :present in probes do
-      if claimed_exited?(runner, name), do: :gone, else: :alive
-    else
-      case Receipts.status(runner, name) do
-        :exited -> :gone
-        :running -> unreachable(name, hd(backends))
-        :none -> process_status(runner, name, observations, hd(backends))
-      end
+    cond do
+      holder -> :alive
+      receipt == :exited -> :gone
+      true -> process_status(runner, name, observations, hd(backends))
     end
   end
-
-  defp claimed_exited?(runner, name), do: Receipts.process_status(runner, name) == :exited
 
   @doc """
   Give a claimed terminal whose harness has exited back to the human: the
@@ -123,14 +125,6 @@ defmodule Shuttle.Terminal do
     :ok
   end
 
-  defp unreachable(name, backend) do
-    WorkerProcess.warn_once({:unreachable, name}, fn ->
-      "#{backend.id()} cannot see session #{name}, but its process is running"
-    end)
-
-    :alive
-  end
-
   # Bound Rex addresses win. For unbound names, a positive tmux probe avoids
   # scanning Rex's session/block labels for every pre-flip worker and viewer.
   defp observation_order(backends, name) do
@@ -156,17 +150,20 @@ defmodule Shuttle.Terminal do
             else: :unknown
 
         proc ->
-          WorkerProcess.warn_once({:unreachable, name}, fn ->
-            "#{backend.id()} cannot see session #{name}, but its worker is running " <>
-              "(bash pid #{proc.pid}, parent #{proc.ppid}) — " <>
-              backend.unreachable_hint(procs, proc)
-          end)
-
+          warn_hidden(name, backend, procs, proc)
           :alive
       end
     else
       {:error, :unknown} -> if Receipts.legacy_exited?(name), do: :gone, else: :unknown
     end
+  end
+
+  defp warn_hidden(name, backend, procs, proc) do
+    WorkerProcess.warn_once({:unreachable, name}, fn ->
+      "#{backend.id()} cannot see session #{name}, but its worker is running " <>
+        "(bash pid #{proc.pid}, parent #{proc.ppid}) — " <>
+        backend.unreachable_hint(procs, proc)
+    end)
   end
 
   @doc "Unknown liveness holds an existing assignment, never invents a first launch."
@@ -262,14 +259,20 @@ defmodule Shuttle.Terminal do
     target
   end
 
+  # A launch, a rename and a probe record the holder, and each poll's inventory
+  # records it again, so it lasts through a few missed polls.
+  @holder_ttl_ms 120_000
+
+  @doc "The backend last seen holding `name`'s terminal, read without a probe."
   def observed_id(name) do
-    Shuttle.RuntimeCache.fetch({__MODULE__, :holder, name}, 10_000, fn -> nil end)
+    Shuttle.RuntimeCache.fetch({__MODULE__, :holder, name}, @holder_ttl_ms, fn -> nil end)
   end
 
-  defp remember_holder(name, nil), do: Shuttle.RuntimeCache.delete({__MODULE__, :holder, name})
+  @doc false
+  def remember_holder(name, nil), do: Shuttle.RuntimeCache.delete({__MODULE__, :holder, name})
 
-  defp remember_holder(name, backend),
-    do: Shuttle.RuntimeCache.put({__MODULE__, :holder, name}, backend.id(), 10_000)
+  def remember_holder(name, backend),
+    do: Shuttle.RuntimeCache.put({__MODULE__, :holder, name}, backend.id(), @holder_ttl_ms)
 
   @doc "Serialize launches using the assignment's evidence; keep the script in the worker's argv."
   def launch(runner, name, cwd, script_text, opts \\ []) do
@@ -329,11 +332,9 @@ defmodule Shuttle.Terminal do
     with :ok <- check_available(runner, name, opts),
          :ok <- check_conversation(runner, opts[:conversation_uuid]),
          :ok <- if(opts[:preflighted], do: :ok, else: backend.ensure_ready(runner)),
-         :ok <- LaunchAttempts.clear(name) do
-      path = WorkerProcess.script_path(name)
-      {:ok, script_text} = Receipts.put(name, path, script_text)
-      Shuttle.FS.write_private!(path, script_text, 0o700)
-
+         :ok <- LaunchAttempts.clear(name),
+         path = WorkerProcess.script_path(name),
+         :ok <- write_script(name, path, script_text) do
       facts = %{
         "conversation_uuid" =>
           opts[:conversation_uuid] || get_in(opts, [:prepared_launch, "session_uuid"]),
@@ -353,9 +354,22 @@ defmodule Shuttle.Terminal do
     end
   end
 
+  # The Poller launches in its own process, so a full disk is an error here.
+  defp write_script(name, path, script_text) do
+    with {:ok, script_text} <- Receipts.put(name, path, script_text),
+         :ok <- Shuttle.FS.write_private(path, script_text, 0o700) do
+      :ok
+    else
+      {:error, reason} ->
+        Shuttle.FS.rm(path)
+        {:error, "cannot write the run script: #{Shuttle.FS.format_error(reason)}"}
+    end
+  end
+
   defp launch_backend(runner, backend, name, cwd, path, opts) do
     case backend.launch(runner, name, cwd, path, opts) do
       :ok ->
+        remember_holder(name, backend)
         refresh_layout(runner, backend)
         :ok
 
@@ -442,6 +456,8 @@ defmodule Shuttle.Terminal do
 
     with :ok <- backend.rename(runner, from, to),
          :ok <- Receipts.move(from, to) do
+      remember_holder(to, backend)
+
       if backend == Shuttle.Terminal.Rex do
         with :ok <- Shuttle.Terminal.RexBindings.put_fiber(to, opts[:fiber]) do
           refresh_layout(runner, backend)
@@ -502,7 +518,14 @@ defmodule Shuttle.Terminal do
 
         case WorkerProcess.scan(runner) do
           {:ok, procs} ->
-            {{:ok, Enum.uniq(listed ++ WorkerProcess.sessions(procs))}, {:ok, procs}}
+            hidden = WorkerProcess.sessions(procs) -- listed
+
+            for name <- hidden do
+              remember_holder(name, nil)
+              warn_hidden(name, primary(), procs, WorkerProcess.session_process(procs, name))
+            end
+
+            {{:ok, Enum.uniq(listed ++ hidden)}, {:ok, procs}}
 
           {:error, :unknown} ->
             {{:partial, listed}, {:error, :unknown}}
@@ -517,6 +540,7 @@ defmodule Shuttle.Terminal do
     Enum.reduce_while(backends(), {:ok, []}, fn backend, {:ok, names} ->
       case backend.list(runner) do
         {:ok, listed} ->
+          for name <- listed -- names, do: remember_holder(name, backend)
           {:cont, {:ok, Enum.uniq(names ++ listed)}}
 
         {:error, :unknown} = error ->

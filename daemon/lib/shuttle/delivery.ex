@@ -22,6 +22,7 @@ defmodule Shuttle.Delivery do
   # How long a delivery's put, consumes and launch may take together; see
   # `context/4`.
   @budget_ms 35_000
+  @settle_every_ms 600_000
 
   @doc """
   The human's start of `fiber_id`, from `/dispatch` and `/deliver`, with
@@ -519,12 +520,15 @@ defmodule Shuttle.Delivery do
   end
 
   @doc """
-  Consume the inbox of each fiber in `entries` (this host's) on a poll. Each
-  fiber with a live worker is consumed as `flush_context/1` does. Fibers with
-  none cost one `shuttle inbox pending --waking` call between them, and each
-  it finds holding a due entry that asks for a turn is started
-  (`start_for_inbox/1`), including one that became due by `not_before` or
-  outlived a daemon restart.
+  Consume the inbox of each fiber in `entries` (this host's) on a poll. A
+  fiber with a live worker is consumed as `flush_context/1` does; two or more
+  first cost one `shuttle inbox pending` call between them, and one holding
+  nothing due is consumed only every #{div(@settle_every_ms, 60_000)} minutes,
+  which clears what an interrupted delivery left behind and finds a receiver no
+  hook has reported. Fibers with none cost one `shuttle inbox pending --waking`
+  call between them, and each it finds holding a due entry that asks for a turn
+  is started (`start_for_inbox/1`), including one that became due by
+  `not_before` or outlived a daemon restart.
   """
   def flush_owned(entries) do
     server = Shuttle.Env.server(Poller)
@@ -538,7 +542,7 @@ defmodule Shuttle.Delivery do
             {:error, :no_worker}
         end)
 
-      Enum.each(live, &flush_context/1)
+      live |> due() |> Enum.each(&flush_context/1)
 
       dormant
       |> Enum.filter(&(inbox_gate(&1.fiber, own_host) == :ok))
@@ -549,19 +553,42 @@ defmodule Shuttle.Delivery do
     :ok
   end
 
+  # An inbox the call could not read is consumed, which reports why.
+  defp due([_, _ | _] = entries) do
+    summaries = pending(entries, [])
+
+    Enum.filter(entries, fn entry ->
+      key = context_key(entry)
+      quiet? = match?(%{"count" => 0}, summaries[key])
+      settled = {__MODULE__, :settled, key}
+
+      cond do
+        not quiet? -> true
+        Shuttle.RuntimeCache.peek(settled) != :miss -> false
+        true -> Shuttle.RuntimeCache.put(settled, true, @settle_every_ms) && true
+      end
+    end)
+  end
+
+  defp due(entries), do: entries
+
   defp waking([]), do: []
 
   defp waking(entries) do
-    by_key = Map.new(entries, &{context_key(&1), &1})
+    counts = pending(entries, ["--waking"])
+    Enum.filter(entries, &((counts[context_key(&1)] || 0) > 0))
+  end
 
+  # The inboxes that could be read, by key.
+  defp pending(entries, flags) do
     with {:ok, output} <-
-           Shuttle.CLI.run(["inbox", "pending", "--waking" | Map.keys(by_key)],
+           Shuttle.CLI.run(["inbox", "pending"] ++ flags ++ Enum.map(entries, &context_key/1),
              stderr_to_stdout: false
            ),
-         {:ok, counts} when is_map(counts) <- Jason.decode(output) do
-      for {key, n} <- counts, is_integer(n), n > 0, entry = by_key[key], do: entry
+         {:ok, summaries} when is_map(summaries) <- Jason.decode(output) do
+      summaries
     else
-      _ -> []
+      _ -> %{}
     end
   end
 

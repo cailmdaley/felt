@@ -207,9 +207,8 @@ defmodule Shuttle.Application do
       # Resolves bridge links off request paths and publishes ready entries in
       # ETS; a restart rebuilds them from native transcripts.
       Shuttle.SessionLink,
-      # Owns the ETS table for the session-to-fiber peer index; ledger appends
-      # invalidate it by file token without persistent_term global GC.
-      Shuttle.Messaging.SessionFiberCache,
+      # Follows the session ledger, so a poll does not decode it whole.
+      Shuttle.SessionLedger.Index,
       # Owns the ETS table of large files' content digests, keyed on each
       # file version. Pure cache: a restart costs one re-read per file.
       ShuttleWeb.FileDigests,

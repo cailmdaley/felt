@@ -35,10 +35,9 @@ defmodule Shuttle.SentFiles do
   measured at ~50 MB of `rchar` and ~0.7 CPU-seconds a call, at a dozen calls
   a minute, essentially the daemon's whole read and CPU budget. The interesting content is tiny (a couple hundred `file_sent` events
   among sixty thousand lines, growing a few hundred lines a day), so holding it
-  in memory costs nothing. A 304 could not defend these endpoints: the ETag is
-  over `events.jsonl`, which is the live hook stream for every session on the
-  host and changes every few seconds, so the conditional request essentially
-  never hits.
+  in memory costs nothing. Nor could a validator over the file's size and
+  time defend these endpoints: the stream changes every few seconds, so a
+  conditional request would essentially never hit.
 
   `for_uid/2` and `all_since/2` read the stream when it is following the same
   path they resolve; otherwise (the test suite, an injected fixture, a crashed
@@ -111,11 +110,11 @@ defmodule Shuttle.SentFiles do
   def for_uid(uid, opts \\ []) when is_binary(uid) do
     cap = Keyword.get(opts, :cap, @cap)
     session_id = Keyword.get(opts, :session_id)
-    session_uids = session_uids(opts)
+    events = events(opts)
+    session_uids = session_uids(events, opts)
 
     entries =
-      opts
-      |> events()
+      events
       |> uncleared(session_uids)
       |> Enum.flat_map(&entries_for_event(&1, uid, session_uids, session_id))
 
@@ -142,10 +141,10 @@ defmodule Shuttle.SentFiles do
   """
   @spec all_since(integer(), keyword()) :: [map()]
   def all_since(since_ms, opts \\ []) when is_integer(since_ms) do
-    session_uids = session_uids(opts)
+    events = events(opts)
+    session_uids = session_uids(events, opts)
 
-    opts
-    |> events()
+    events
     |> uncleared(session_uids)
     |> Enum.flat_map(&entries_since_event(&1, since_ms, session_uids))
     |> Enum.sort_by(& &1.timestamp)
@@ -402,24 +401,15 @@ defmodule Shuttle.SentFiles do
     |> Enum.uniq()
   end
 
-  defp session_uids(opts) do
+  defp session_uids(events, opts) do
     ledger_opts =
       case Keyword.get(opts, :session_ledger_file) do
         path when is_binary(path) -> [path: path]
         _ -> []
       end
 
-    Shuttle.SessionLedger.read_since(0, ledger_opts)
-    |> Enum.reduce(%{}, fn record, acc ->
-      case {record["session"], record["uid"]} do
-        {session, uid}
-        when is_binary(session) and session != "" and is_binary(uid) and uid != "" ->
-          Map.put(acc, session, uid)
-
-        _ ->
-          acc
-      end
-    end)
+    sessions = for %{session_id: session} when is_binary(session) <- events, do: session
+    Shuttle.SessionLedger.uids_for_sessions(Enum.uniq(sessions), ledger_opts)
   end
 
   # Keep only the newest send per fullPath. Entries arrive in file order

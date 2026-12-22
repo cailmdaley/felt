@@ -55,6 +55,9 @@ defmodule Shuttle.WorkerWatcher do
     fiber_id = Keyword.fetch!(opts, :fiber_id)
     session = Keyword.fetch!(opts, :session)
     poller = Keyword.fetch!(opts, :poller)
+    # A Poller killed by its supervisor cannot stop its watchers, and the next
+    # one starts its own for the workers it adopts.
+    Process.monitor(poller)
     runner = Keyword.get(opts, :runner, Shuttle.Runner.Default)
     heartbeat_interval = Keyword.get(opts, :heartbeat_interval_ms, @default_heartbeat_interval_ms)
 
@@ -141,26 +144,17 @@ defmodule Shuttle.WorkerWatcher do
     end
   end
 
+  def handle_info({:DOWN, _ref, :process, _poller, _reason}, state), do: {:stop, :normal, state}
+
   # ── Internal ──
 
   defp check_session(state), do: Shuttle.WorkerBackend.session_status(state.runner, state.session)
 
+  # A name with no process raises: the Poller died during this check, and its
+  # successor adopts or ends the worker.
   defp notify_poller(state, reason) do
-    # state.poller is the Poller's registered name (atom) in production —
-    # `send/2` resolves it at delivery time, so this survives a Poller
-    # supervisor restart. When unresolved (crash-loop window, or test
-    # tearing the poller down), `send/2` raises ArgumentError; we trap and
-    # log so the watcher's exit notification isn't silently dropped — a
-    # dropped one would leave the worker in `state.running` forever.
-    try do
-      send(state.poller, {:worker_exited, state.fiber_id, self(), state.session, reason})
-    rescue
-      ArgumentError ->
-        Logger.error(
-          "WorkerWatcher could not deliver :worker_exited for #{state.fiber_id}: " <>
-            "poller #{inspect(state.poller)} not registered. " <>
-            "state.running may ghost until next dispatch reconcile."
-        )
-    end
+    send(state.poller, {:worker_exited, state.fiber_id, self(), state.session, reason})
+  rescue
+    ArgumentError -> :ok
   end
 end

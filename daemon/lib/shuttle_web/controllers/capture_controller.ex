@@ -13,7 +13,11 @@ defmodule ShuttleWeb.CaptureController do
       params["origin"],
       fn -> create_local(conn, params) end,
       fn remote ->
-        relay_json(conn, OriginRouter.forward(remote, "/api/v1/capture", params), &capture_failed/2)
+        relay_json(
+          conn,
+          OriginRouter.forward(remote, "/api/v1/capture", for_owner(params)),
+          &capture_failed/2
+        )
       end
     )
   end
@@ -46,7 +50,7 @@ defmodule ShuttleWeb.CaptureController do
                chrome: params["chrome"] == true
              ) do
           {:ok, %{session: session, agent_id: agent_id} = launched} ->
-            maybe_focus_rex(session, params["focus"] == true)
+            maybe_focus_rex(session, params)
 
             json(
               conn,
@@ -66,6 +70,20 @@ defmodule ShuttleWeb.CaptureController do
               message: message
             })
 
+          # Queued in the Poller, so it starts later: not a failure, and not the
+          # 200 a client reads as launched.
+          {:error, :poller_busy} ->
+            conn
+            |> put_status(504)
+            |> json(%{
+              spawned: nil,
+              queued: true,
+              reason: "poller_busy",
+              message:
+                "Queued: the daemon's poller is busy. The session starts when the poller gets " <>
+                  "to it; do not send it again."
+            })
+
           {:error, {:invalid_axes, message}} ->
             conn |> put_status(422) |> json(%{spawned: false, reason: message})
 
@@ -80,18 +98,29 @@ defmodule ShuttleWeb.CaptureController do
     end
   end
 
-  defp maybe_focus_rex(session, true) do
+  # The Rex app that asked is this daemon's client, so its owner hears a platform.
+  defp for_owner(%{"client_id" => _} = params) do
+    case Shuttle.Go.asker(params) do
+      {:ok, platform: :ios, client: _} -> Map.put(params, "platform", "ios")
+      _ -> params
+    end
+    |> Map.delete("client_id")
+  end
+
+  defp for_owner(params), do: params
+
+  defp maybe_focus_rex(session, %{"focus" => true} = params) do
     if Shuttle.Terminal.primary() == Shuttle.Terminal.Rex do
       runner = Shuttle.Env.app(:rex_runner, Shuttle.Runner.Default)
 
-      case Shuttle.Terminal.locate_target(runner, session) do
-        {Shuttle.Terminal.Rex, binding} ->
-          with {:ok, true} <- Shuttle.Terminal.Rex.select_binding(runner, binding, mac_only: true) do
-            Shuttle.Terminal.Rex.activate_app(runner)
-          end
+      with {:ok, asker} <- Shuttle.Go.asker(params),
+           {Shuttle.Terminal.Rex, binding} <- Shuttle.Terminal.locate_target(runner, session) do
+        ios? = asker[:platform] == :ios
+        if ios?, do: Shuttle.Terminal.RexPageFocus.clear_single_open()
 
-        _ ->
-          :ok
+        with {:ok, true} <- Shuttle.Terminal.Rex.select_binding(runner, binding, asker) do
+          if not ios?, do: Shuttle.Terminal.Rex.activate_app(runner)
+        end
       end
     end
 
@@ -102,7 +131,7 @@ defmodule ShuttleWeb.CaptureController do
     _, _ -> :ok
   end
 
-  defp maybe_focus_rex(_session, _focus), do: :ok
+  defp maybe_focus_rex(_session, _params), do: :ok
 
   defp put_session_uuid(payload, uuid) when is_binary(uuid),
     do: Map.put_new(payload, :session_uuid, uuid)
@@ -111,6 +140,13 @@ defmodule ShuttleWeb.CaptureController do
   defp error_code(reason) when is_binary(reason), do: reason
   defp error_code(reason), do: inspect(reason)
 
-  defp capture_failed(name, reason),
-    do: %{spawned: false, reason: "forward_failed", origin: name, error: inspect(reason)}
+  # nil: an owner that timed out may have done it (`relay_json/3`).
+  defp capture_failed(name, reason) do
+    %{
+      spawned: if(reason != :timeout, do: false),
+      reason: "forward_failed",
+      origin: name,
+      error: inspect(reason)
+    }
+  end
 end

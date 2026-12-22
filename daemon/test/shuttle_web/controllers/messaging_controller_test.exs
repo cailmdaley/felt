@@ -400,71 +400,11 @@ defmodule ShuttleWeb.MessagingControllerTest do
     first = api_conn() |> get("/api/v1/peers?local=true") |> json_response(200)
     assert hd(first["sessions"])["fiber"] == "work/first"
 
-    write_jsonl!(path, [
-      %{"session" => "native/id", "fiber" => "work/second", "host" => host, "at" => 2}
-    ])
+    line = %{"session" => "native/id", "fiber" => "work/second", "host" => host, "at" => 2}
+    File.write!(path, Jason.encode!(line) <> "\n", [:append])
 
     second = api_conn() |> get("/api/v1/peers?local=true") |> json_response(200)
     assert hd(second["sessions"])["fiber"] == "work/second"
-  end
-
-  test "peer discovery uses the cached fiber index while the ledger token is unchanged", %{
-    host: host,
-    ledger_path: path
-  } do
-    write_jsonl!(path, [
-      %{"session" => "native/id", "fiber" => "work/on-disk", "host" => host, "at" => 1}
-    ])
-
-    previous = Shuttle.Messaging.SessionFiberCache.lookup()
-
-    ledger_token =
-      [path, path <> ".1"]
-      |> Enum.map(fn file ->
-        case File.stat(file, time: :posix) do
-          {:ok, %File.Stat{mtime: mtime, size: size, inode: inode}} -> {mtime, size, inode}
-          _ -> nil
-        end
-      end)
-
-    cached = %{
-      path: path,
-      host: host,
-      token: ledger_token,
-      index: %{
-        fibers_by_session: %{"native/id" => %{"fiber" => "work/cached"}}
-      }
-    }
-
-    Shuttle.Messaging.SessionFiberCache.store(cached)
-
-    on_exit(fn ->
-      if previous,
-        do: Shuttle.Messaging.SessionFiberCache.store(previous),
-        else: Shuttle.Messaging.SessionFiberCache.clear()
-    end)
-
-    body = api_conn() |> get("/api/v1/peers?local=true") |> json_response(200)
-    assert hd(body["sessions"])["fiber"] == "work/cached"
-  end
-
-  test "peer discovery refreshes its fiber index after a ledger append", %{
-    host: host,
-    ledger_path: path
-  } do
-    write_jsonl!(path, [
-      %{"session" => "native/id", "fiber" => "work/first", "host" => host, "at" => 1}
-    ])
-
-    first = api_conn() |> get("/api/v1/peers?local=true") |> json_response(200)
-    assert hd(first["sessions"])["fiber"] == "work/first"
-
-    write_jsonl!(path, [
-      %{"session" => "native/id", "fiber" => "work/second-longer", "host" => host, "at" => 2}
-    ])
-
-    second = api_conn() |> get("/api/v1/peers?local=true") |> json_response(200)
-    assert hd(second["sessions"])["fiber"] == "work/second-longer"
   end
 
   test "fleet discovery aliases a remote's claimed identity" do

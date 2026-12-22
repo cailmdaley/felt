@@ -24,7 +24,7 @@ The stable Core contract lives in `contract/shuttle-api.json` and is served by e
 | `GET /fibers/*id` | owner-routed | One fiber by canonical id with body from its owner |
 | `GET /sent-files` | owner-routed | One fiber's sent-files trail from `events.jsonl` (`uid` required; capped at 50) |
 | `GET /file` | owner-routed | Raw file bytes by absolute path (`ETag` / `Last-Modified`; CSP sandbox on HTML/XHTML/SVG) |
-| `POST /capture` | owner-routed | Launch a worker from `{prompt, project_dir, agent?, effort?, chrome?, origin?}` to file and claim its own constitution |
+| `POST /capture` | owner-routed | Launch a worker from `{prompt, project_dir, agent?, effort?, chrome?, origin?}` to file and claim its own constitution; `focus: true` shows it in the Mac's Rex app, or in the app that `client_id` or `platform` names |
 | `POST /fiber/create` | owner-routed | Create a fiber on the owning host (`{id, name, body?, frontmatter?, origin?, uid?}`) |
 | `POST /dispatch` | owner-routed | Launch/resume a worker now, bypassing the poll ([Worker delivery](#worker-delivery)) |
 | `POST /inbox` | owner-routed | List or cancel pending fiber inbox entries (`{fiber_id, origin?, action: "list"\|"cancel", message_id?}`) |
@@ -68,6 +68,7 @@ With `~/.config/shuttle/people.json` active ([Who may call the daemon](../shuttl
   - `images`: up to 8 base64 PNG/JPEG/GIF/WebP objects (20 MiB total; 32 MiB request cap), stored under `<data dir>/images/<sha256>.<ext>` for 30 days after the last send and appended as `[Image: <path>]`.
   - `resume_mode`: `previous`, `fresh`, `continue` (live → paste; clean handoff → fresh; otherwise resume/cold start), or omitted (autonomous rule). `existing_only: true` requires a live worker (`422 no_live_worker`).
   - Forced starts validate `project_dir` and arm/reopen before spawning (`422 {reason: "arm_refused", host, message, needs?}`; `needs: "project_dir"` prompts resend with confirmed `project_dir`). Poller call timeouts (30s) answer `202 {queued: true, reason: "poller_busy"}`.
+  - An owner that does not answer a forwarded write within 40s answers `504 {dispatched: null, reason: "forward_timeout", message}`: it may still have run. `POST /capture` answers the same with `spawned: null`. A request that never reached the owner is `502 {reason: "forward_failed"}`.
 - **`POST /deliver`** takes `{fiber_id, text, from?, message_id?, not_before?, context_only?, wake?, resume_mode?, notify_when_idle?, attachments?, live_input?, person?, origin?}`.
   - Agent messages enqueue into the owner's durable inbox (`202` with `delivery: "context"`, status `woken|followed_up|delivered|held|starting|queued`, and `consumed`; future `not_before` returns `202 status: "scheduled"`). `resume_mode: "fresh"` obeys armed/quarantine gates (`200`, `202`, or `409`). `notify_when_idle: true` without `text` subscribes `from` to one idle notice (`message_id` required).
   - Human lines (`from: "human"` or `live_input: true` for voice) are recorded and deduplicated before terminal paste or `From User:` launch (`delivery: "input"`, `duplicate: true` on retry; ambiguous pastes settle `unknown` without auto-retry). A human line on a cross-person fiber posts back instead of launching (`delivery: "post"`).
@@ -107,7 +108,7 @@ With `~/.config/shuttle/people.json` active ([Who may call the daemon](../shuttl
 | --- | --- | --- |
 | `POST /transition` | owner-routed | Verdict write (tempered, discarded, awaiting review) |
 | `POST /attach` | local | Open a live worker or past-session viewer in local Rex/SSH tmux (`select_only: true` focuses an existing Rex window without launching/raising) |
-| `POST /go` | owner-routed | Show a fiber's live worker or view-only Rex place (`{fiber_id, origin, platform?, live_only?}`), or open a global Rex tab (`{"target": "desk"\|"map"\|"channels"}`) |
+| `POST /go` | owner-routed | Show a fiber's live worker or view-only Rex place (`{fiber_id, origin, platform?, live_only?}`), or open a global Rex tab (`{"target": "desk"\|"map"\|"channels"}`). The Mac's app moves unless `platform` is `"ios"` or `client_id` names the Rex app that asked |
 | `POST /rex/page-focus` | local | iOS `page-holder.sh` Focus-In/tap hook opening loopback URLs in Rex's in-app browser and bouncing worker splits back to Chat |
 | `GET /palette` | local (cached) | Entries and contextual lifecycle actions for Rex's `⌘P` palette (`session_id`, `window_id`, `block_id`) |
 | `POST /palette/focus` | local | Record the focused fiber for a Rex Desk/Map/Channels tab (`{page, fiber_id?, origin?}`) |
@@ -165,7 +166,7 @@ Composites refresh remotes on demand (1-minute cache, 5s fetch timeout, disk fal
 | --- | --- | --- |
 | `POST /claim` | owner-routed | Register a live terminal session (`tmux_session`, `tmux_pane`, optional `harness_pid`) as a fiber's worker |
 | `POST /migrate` | local owner | Move a live worker between two fibers on the same host ([Worker migration](#worker-migration)) |
-| `POST /rehome` | orchestrated | Move a constitution to `target_host` (`{fiber, target_host, origin?, project_dir?, fiber_path?}`) |
+| `POST /rehome` | orchestrated | Move a constitution to `target_host` (`{fiber, target_host, origin?, project_dir?, fiber_path?}`); `504` `takeover_unconfirmed` = the target may still take it over and nothing was released, so send the same move again |
 | `POST /sessions/resume` | local | Resume a past session (fiber's own or standalone terminal) |
 | `POST /sessions/input` | host-addressed | Paste `{session_uuid, text}` into a live owned Codex terminal (`404`/`503` = nothing typed, `502` = ambiguous) |
 | `POST /sessions/receiver` | host-addressed | Probe live native Codex PID and process start for `{session_uuid}` |

@@ -41,6 +41,19 @@ defmodule Shuttle.LogRotatorTest do
       assert File.stat!(log).inode == inode_before
     end
 
+    test "a retained terminal's output is capped with the daemon's log", %{tmp_dir: tmp} do
+      Shuttle.Test.Env.put_env("SHUTTLE_DATA_DIR", tmp)
+      dir = Path.join([tmp, "retained", "capture-token"])
+      File.mkdir_p!(dir)
+      output = Path.join(dir, "output")
+      pid = start_rotator(paths: [], max_bytes: 1_000)
+      write(output, 4_000)
+
+      capture_log(fn -> assert LogRotator.rotate_now(pid) == [output] end)
+      assert File.stat!(output).size == 0
+      assert File.stat!(output <> ".1").size == 4_000
+    end
+
     test "a file under the cap is untouched", %{tmp_dir: tmp} do
       log = Path.join(tmp, "shuttle.log")
       write(log, 500)

@@ -143,6 +143,67 @@ defmodule ShuttleWeb.RehomeControllerTest do
                      %{"phase" => "release"}}
   end
 
+  # The target answers the takeover with nothing (`:timeout`), or says its own
+  # Poller did not (503). `target_copy_host` is who its copy names afterwards.
+  defp move_with_lost_takeover(takeover_answer, target_copy_host) do
+    Application.put_env(:shuttle, :rehome_forward_handler, fn url, body ->
+      document = fn host ->
+        "---\nname: Felt\nshuttle:\n  host: #{host}\n  project_dir: /home/me/felt\n---\n"
+      end
+
+      export = fn host ->
+        {:ok, 200,
+         Jason.encode!(%{
+           "ok" => true,
+           "document" => document.(host),
+           "uid" => "01FELT",
+           "fiber_path" => "felt"
+         })}
+      end
+
+      case {URI.parse(url).host, body["phase"]} do
+        {"remote-hub.local", "takeover"} -> takeover_answer
+        {"remote-hub.local", "export"} -> export.(target_copy_host)
+        {"source-host.local", "export"} -> export.("source-host")
+        {"source-host.local", "release"} -> {:ok, 200, Jason.encode!(%{"ok" => true})}
+      end
+    end)
+
+    Shuttle.Test.Env.put_app_env(:remotes, [
+      %Shuttle.Remote{name: "remote-hub", url: "http://remote-hub.local:4000"},
+      %Shuttle.Remote{name: "source-host", url: "http://source-host.local:4000"}
+    ])
+
+    conn =
+      post_rehome(%{"fiber" => "felt", "origin" => "source-host", "target_host" => "remote-hub"})
+
+    {conn.status, Jason.decode!(conn.resp_body)}
+  end
+
+  @busy_poller {:ok, 503, ~s({"ok":false,"retryable":true,"error":"outcome unknown"})}
+
+  # Catches: two owners. The target wrote the move, its answer was lost, and the
+  # previous host was never told to let go.
+  test "a takeover that landed without an answer still releases the previous host" do
+    for answer <- [{:error, :timeout}, @busy_poller] do
+      assert {200, body} = move_with_lost_takeover(answer, "remote-hub")
+      assert %{"previous_host_released" => true, "project_dir" => "/home/me/felt"} = body
+
+      assert_received {:forward_post, "http://source-host.local:4000/api/v1/rehome",
+                       %{"phase" => "release", "fiber" => "01FELT", "target_host" => "remote-hub"}}
+    end
+  end
+
+  # Catches: releasing on a guess, which would leave no owner at all.
+  test "a takeover nothing confirms releases nobody and says to send it again" do
+    for answer <- [{:error, :timeout}, @busy_poller] do
+      assert {504, body} = move_with_lost_takeover(answer, "source-host")
+      assert %{"ok" => false, "reason" => "takeover_unconfirmed", "retryable" => true} = body
+      assert body["error"] =~ "Send the same move again"
+      refute_received {:forward_post, _, %{"phase" => "release"}}
+    end
+  end
+
   defmodule FakeCLIRunner do
     def cmd(_exe, args, opts) do
       send(Application.get_env(:shuttle, :rehome_test_pid), {:cli_args, args, opts})

@@ -188,6 +188,26 @@ defmodule Shuttle.RemoteTemporalRegistryTest do
     assert MockClient.calls("/api/v1/board") == 1
   end
 
+  # A reader that holds the last version reads no entries, and reading them is what
+  # asks the remote again: with a version that stood still past the gate, a quiet
+  # board would stop hearing from its remotes.
+  test "a feed's version moves when a fetch falls due", %{dir: dir} do
+    {clock, advance} = fake_clock()
+    {_pid, name} = start_registry(dir, freshness_ms: 50, clock: clock)
+    version = fn -> RemoteTemporalRegistry.versions(name, :sessions)["candide"] end
+
+    candide(name, :sessions)
+    held = version.()
+    assert version.() == held
+
+    advance.(60)
+    assert version.() != held
+    assert MockClient.calls("/api/v1/sessions") == 1
+
+    candide(name, :sessions)
+    assert version.() == held
+  end
+
   test "board feed fetches its retained window and persists last good records", %{dir: dir} do
     record = %{"id" => "brd-test", "type" => "board", "timestamp" => 100}
     MockClient.set("/api/v1/board", {:ok, Jason.encode!(%{"records" => [record]})})
@@ -311,6 +331,58 @@ defmodule Shuttle.RemoteTemporalRegistryTest do
       assert second.items == [@ledgered_commit]
       assert second.etag == first.etag
       assert DateTime.compare(second.last_polled_at, first.last_polled_at) == :gt
+    end
+
+    # Catches: a hub fetching a remote's whole session ledger again for each line
+    # added to it, and a windowed fetch losing what is older than its window.
+    test "sessions are fetched whole once a day, and in between from a day before that",
+         %{dir: dir} do
+      {clock, advance} = fake_clock()
+      minute = 60_000
+      day = 24 * 60 * minute
+      start = DateTime.to_unix(clock.(), :millisecond)
+      row = fn fiber, at -> %{"fiber" => fiber, "at" => at} end
+      old = row.("old", start - 30 * day)
+      recent = row.("recent", start - minute)
+      added = row.("added", start + minute)
+
+      sinces = fn path ->
+        for url <- MockClient.log(), %{path: ^path, query: query} <- [URI.parse(url)] do
+          %{"since_ms" => since} = URI.decode_query(query)
+          String.to_integer(since)
+        end
+      end
+
+      serve = &MockClient.set("/api/v1/sessions", {:ok, Jason.encode!(%{"records" => &1})})
+      {_pid, name} = start_registry(dir, freshness_ms: minute, clock: clock)
+      serve.([old, recent])
+      assert candide(name, :sessions).items == [old, recent]
+
+      # The owner answers the window alone; the older line is still held.
+      advance.(2 * minute)
+      serve.([recent, added])
+      first = candide(name, :sessions)
+      assert first.items == [old, recent, added]
+
+      # A restart keeps the bound, so the etag still answers for it.
+      stop_supervised!(name)
+      {_pid, name} = start_registry(dir, freshness_ms: minute, clock: clock)
+      assert %{items: [^old, ^recent, ^added], last_error: nil} = candide(name, :sessions)
+      assert sinces.("/api/v1/sessions") == [0, start - day, start - day]
+
+      # The next whole fetch drops what the owner no longer holds.
+      advance.(day)
+      serve.([recent, added, row.("next", start + day)])
+      assert candide(name, :sessions).items == [recent, added, row.("next", start + day)]
+      assert List.last(sinces.("/api/v1/sessions")) == 0
+
+      # An amended commit is added under its old date, so commits stay whole.
+      for _ <- 1..2 do
+        candide(name, :commits)
+        advance.(2 * minute)
+      end
+
+      assert sinces.("/api/v1/commits") == [0, 0]
     end
 
     test "concurrent requests for one feed share one in-flight fetch", %{dir: dir} do

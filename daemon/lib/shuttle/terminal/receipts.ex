@@ -23,6 +23,8 @@ defmodule Shuttle.Terminal.Receipts do
   on a loaded shared host.
   """
 
+  import Shuttle.RunScript, only: [shell_single_quote: 1]
+
   alias Shuttle.Env
   alias Shuttle.Terminal.LaunchAttempts
 
@@ -95,15 +97,13 @@ defmodule Shuttle.Terminal.Receipts do
   # The pid line goes right after the interpreter line, before any `set -e`,
   # so a failed write cannot stop the worker.
   defp stamp(text, pid_path) do
-    line = "printf '%s\\n' \"$$\" > #{quote_sh(pid_path)} 2>/dev/null\n"
+    line = "printf '%s\\n' \"$$\" > #{shell_single_quote(pid_path)} 2>/dev/null\n"
 
     case String.split(text, "\n", parts: 2) do
       ["#!" <> _ = shebang, rest] -> shebang <> "\n" <> line <> rest
       _ -> line <> text
     end
   end
-
-  defp quote_sh(text), do: "'" <> String.replace(text, "'", "'\\''") <> "'"
 
   @doc "A renamed terminal keeps its receipts; the old name no longer has any."
   def move(from, to) do

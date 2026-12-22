@@ -243,8 +243,7 @@ defmodule Shuttle.PollerReconcileTest do
         )
 
       state = reap.(state)
-      assert [%{pid: watcher, session: ^session}] = Map.values(state.running)
-      on_exit(fn -> if Process.alive?(watcher), do: Shuttle.WorkerWatcher.stop(watcher) end)
+      assert [%{session: ^session}] = Map.values(state.running)
       assert reap_stop_count(backend) == 1
 
       state = %{
@@ -1021,5 +1020,51 @@ defmodule Shuttle.PollerReconcileTest do
              {"tmux", ["has-session", "-t", target]} -> target == "=" <> session
              _ -> false
            end)
+  end
+
+  # Each poll once read every live worker's document again, a `shuttle show`
+  # apiece, straight after listing it.
+  test "a poll reads no working worker's document again, and ends one that closed" do
+    id = "tests/listed-working"
+    {poller, session} = live_worker!(id)
+    shows = fn -> Enum.count(MockRunner.commands(), fn {_, args} -> "show" in args end) end
+
+    before = shows.()
+    sync_poll_cycle!(poller)
+    assert shows.() == before
+    assert %{session: ^session} = Poller.worker_status(poller, id)
+
+    MockRunner.set_fiber(id, Map.put(MockRunner.fiber(id), "status", "closed"))
+    sync_poll_cycle!(poller)
+    assert Poller.worker_status(poller, id) == nil
+  end
+
+  test "a failed listing never hides a worker's close" do
+    id = "tests/unlisted-close"
+    {poller, _session} = live_worker!(id)
+    MockRunner.set_fiber(id, Map.put(MockRunner.fiber(id), "status", "closed"))
+    MockRunner.set_listing_error(1)
+    sync_poll_cycle!(poller)
+    assert Poller.worker_status(poller, id) == nil
+  end
+
+  defp live_worker!(id) do
+    MockRunner.set_fiber(id, make_fiber(id))
+    MockRunner.set_shuttle(id, "kind: oneshot\nagent: claude-sonnet\nhost: test-host\n")
+
+    {:ok, poller} =
+      start_poller!(
+        runner: MockRunner,
+        own_host_id: "test-host",
+        poll_interval_ms: 60_000,
+        max_concurrent_workers: 0,
+        felt_stores: [MockRunner.felt_root()]
+      )
+
+    settle_poller!(poller)
+    assert {:ok, session} = Poller.dispatch_fiber(poller, id, force: true, ad_hoc: true)
+    # The first poll after a launch settles its transcript and startup checks.
+    sync_poll_cycle!(poller)
+    {poller, session}
   end
 end

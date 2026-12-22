@@ -811,7 +811,7 @@ defmodule Shuttle.PollerIdentityTest do
           cmd == "tmux" and match?(["new-session", "-d", "-s", ^session | _], args)
         end)
 
-      assert [_, signal] = Regex.run(~r/\|\| \{ touch '([^']+)';/, File.read!(List.last(args)))
+      assert [_, signal] = Regex.run(~r/^\s*touch '([^']+)'$/m, File.read!(List.last(args)))
 
       if failure == :succession_before_fallback do
         now = System.system_time(:millisecond)
@@ -940,7 +940,7 @@ defmodule Shuttle.PollerIdentityTest do
       end)
 
     script = File.read!(List.last(spawn_args))
-    assert [_, signal] = Regex.run(~r/\|\| \{ touch '([^']+)';/, script)
+    assert [_, signal] = Regex.run(~r/^\s*touch '([^']+)'$/m, script)
     assert {:ok, %{mode: mode}} = File.stat(Path.dirname(signal))
     assert Bitwise.band(mode, 0o777) == 0o700
     assert wait_until(fn -> Poller.session_uuid(poller, id) == "resume-target" end)

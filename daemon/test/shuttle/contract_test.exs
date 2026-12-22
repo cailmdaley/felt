@@ -119,4 +119,41 @@ defmodule Shuttle.ContractTest do
 
     assert Shuttle.Contract.refresh(held, MatchRunner) == matched
   end
+
+  defmodule CountingRunner do
+    @behaviour Shuttle.Runner
+    def cmd("shuttle", ["contract"], _opts) do
+      send(self(), :ran)
+      {"#{Process.get(:level)}\n", 0}
+    end
+  end
+
+  # Catches a process start every interval for a binary that has not changed,
+  # and a replaced CLI whose skew is never read.
+  @tag :tmp_dir
+  test "a recheck runs the CLI only when it was replaced or its last answer was no match",
+       %{tmp_dir: dir} do
+    cli = Path.join(dir, "shuttle")
+    File.write!(cli, "one")
+    File.chmod!(cli, 0o755)
+    Shuttle.Test.Env.put_env("PATH", dir)
+    level = Shuttle.Contract.expected_level()
+    Process.put(:level, level)
+
+    matched = Shuttle.Contract.recheck(Shuttle.Contract.unchecked(), CountingRunner)
+    assert %{ok: true, observed: ^level} = matched
+    assert_received :ran
+
+    assert Shuttle.Contract.recheck(matched, CountingRunner) == matched
+    refute_received :ran
+
+    File.write!(cli, "another")
+    Process.put(:level, level - 1)
+    skewed = Shuttle.Contract.recheck(matched, CountingRunner)
+    assert %{ok: false} = skewed
+    assert_received :ran
+
+    assert Shuttle.Contract.recheck(skewed, CountingRunner) == skewed
+    assert_received :ran
+  end
 end

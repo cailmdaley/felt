@@ -1,21 +1,25 @@
 defmodule ShuttleWeb.InboxController do
   use Phoenix.Controller, formats: [:json]
+  import ShuttleWeb.RelayHelpers, only: [present?: 1, relay_json: 3, route_origin: 4]
+
   alias Shuttle.{CLI, Delivery, FiberDocuments, OriginRouter, Poller}
 
   def create(conn, params) do
-    case OriginRouter.route(params["origin"]) do
-      {:remote, remote} ->
-        ShuttleWeb.RelayHelpers.relay_json(
-          conn,
-          OriginRouter.forward(remote, "/api/v1/inbox", params),
-          fn host, reason -> %{error: "owner #{host} unreachable: #{inspect(reason)}"} end
-        )
+    cond do
+      not present?(params["fiber_id"]) ->
+        conn |> put_status(400) |> json(%{error: "fiber_id is required"})
 
-      {:error, reason} ->
-        conn |> put_status(502) |> json(%{error: inspect(reason)})
+      params["action"] == "cancel" and not present?(params["message_id"]) ->
+        conn |> put_status(400) |> json(%{error: "message_id is required to cancel"})
 
-      :local ->
-        local(conn, params)
+      true ->
+        route_origin(conn, params["origin"], fn -> local(conn, params) end, fn remote ->
+          relay_json(
+            conn,
+            OriginRouter.forward(remote, "/api/v1/inbox", params),
+            fn host, reason -> %{error: "owner #{host} unreachable: #{inspect(reason)}"} end
+          )
+        end)
     end
   end
 

@@ -478,6 +478,89 @@ defmodule Shuttle.SessionLedgerTest do
     end
   end
 
+  describe "pairings on one host" do
+    defp paired(fields) do
+      record = Map.merge(%{"session" => "a", "host" => "here", "at" => 1}, fields)
+      Jason.encode!(record) <> "\n"
+    end
+
+    # Catches: a shared ledger answering with the other host's pairing, and a
+    # record without a fiber hiding the pairing before it.
+    test "the newest record on that host that names a fiber", %{path: path} do
+      File.write!(path, [
+        paired(%{"fiber" => "work/old", "uid" => "uid-old", "harness" => "codex"}),
+        paired(%{"fiber" => "work/new", "uid" => "uid-new", "at" => 3}),
+        paired(%{"fiber" => "work/late-line", "at" => 2}),
+        paired(%{"fiber" => "work/elsewhere", "host" => "there", "at" => 4}),
+        paired(%{"at" => 5}),
+        paired(%{"session" => "b", "fiber" => "work/b", "harness" => "pi"})
+      ])
+
+      a = %{"fiber" => "work/new", "fiber_uid" => "uid-new", "at" => 3}
+      b = %{"fiber" => "work/b", "harness" => "pi", "at" => 1}
+      assert SessionLedger.pairings("here", ["a", "c"], path: path) == %{"a" => a}
+      assert SessionLedger.pairings("here", :all, path: path) == %{"a" => a, "b" => b}
+
+      File.write!(path, paired(%{"fiber" => "work/moved", "at" => 6}), [:append])
+
+      assert SessionLedger.pairings("here", ["a"], path: path) ==
+               %{"a" => %{"fiber" => "work/moved", "at" => 6}}
+    end
+
+    # Catches: a terminal name both hosts of a moved fiber used.
+    test "the newest line a host wrote for a terminal, across a rotation", %{path: path} do
+      File.write!(path <> ".1", paired(%{"tmux" => "leaf", "session" => "rotated"}))
+      File.write!(path, paired(%{"tmux" => "leaf", "session" => "x", "host" => "there"}))
+      latest = fn -> SessionLedger.latest_for_tmux("leaf", "here", path: path) end
+      assert %{"session" => "rotated"} = latest.()
+
+      File.write!(path, paired(%{"tmux" => "leaf", "session" => "live", "at" => 2}), [:append])
+      assert %{"session" => "live"} = latest.()
+      assert SessionLedger.latest_for_tmux("lea", "here", path: path) == nil
+    end
+  end
+
+  describe "uids_for_sessions/2" do
+    defp claim(session, uid, at),
+      do: Jason.encode!(%{"session" => session, "uid" => uid, "at" => at}) <> "\n"
+
+    test "a claim appended after a read is seen without rereading the ledger", %{path: path} do
+      File.write!(path, claim("a", "first", 1) <> claim("b", "second", 1))
+      sessions = ["a", "b", "c"]
+
+      assert SessionLedger.uids_for_sessions(sessions, path: path) ==
+               %{"a" => "first", "b" => "second"}
+
+      # The same inode, with what was read no longer readable: only the tail is.
+      size = File.stat!(path).size
+      File.write!(path, String.duplicate(" ", size - 1) <> "\n" <> claim("a", "third", 2))
+
+      assert SessionLedger.uids_for_sessions(sessions, path: path) ==
+               %{"a" => "third", "b" => "second"}
+    end
+
+    test "a rotation keeps the rotated claims and drops the overwritten ones", %{path: path} do
+      rotate = fn session ->
+        File.rename!(path, path <> ".1")
+        # Longer than what it replaces, so its size alone hides the rotation.
+        File.write!(path, String.duplicate(claim(session, "uid-" <> session, 1), 5))
+      end
+
+      File.write!(path, claim("a", "uid-a", 1))
+      uids = fn -> SessionLedger.uids_for_sessions(["a", "b", "c"], path: path) end
+      assert uids.() == %{"a" => "uid-a"}
+      rotate.("b")
+      assert uids.() == %{"a" => "uid-a", "b" => "uid-b"}
+      rotate.("c")
+      assert uids.() == %{"b" => "uid-b", "c" => "uid-c"}
+    end
+
+    test "the newest record wins, whatever the file order", %{path: path} do
+      File.write!(path, claim("a", "new", 5) <> claim("a", "old", 4) <> claim("a", nil, 6))
+      assert SessionLedger.uids_for_sessions(["a"], path: path) == %{"a" => "new"}
+    end
+  end
+
   describe "harness_for_cli/1" do
     test "maps the registry's cli to the harness name, and refuses to guess" do
       assert SessionLedger.harness_for_cli("claude") == "claude-code"

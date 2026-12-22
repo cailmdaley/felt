@@ -110,6 +110,11 @@ defmodule Shuttle.Rex do
     end
   end
 
+  @doc "The outcome of removing something: one already gone is removed."
+  def gone_ok({:ok, _}), do: :ok
+  def gone_ok({:error, :not_found}), do: :ok
+  def gone_ok(error), do: error
+
   @doc "Export the daemon's worker and transport environment into a Rex block."
   def environment_script, do: Shuttle.Terminal.RuntimeEnv.script()
 
@@ -238,8 +243,12 @@ defmodule Shuttle.Rex do
   The app client a selection moves. With `platform: :macos` (or `mac_only: true`)
   only a connected macOS Rex app answers; with `platform: :ios` only a connected
   iOS Rex app answers; by default a macOS app is preferred over any other attached app.
+  `client:` names the one that asked, which answers whatever its platform while
+  it is connected.
   """
   def app_client(runner, opts \\ []) do
+    {asking, opts} = Keyword.pop(opts, :client)
+
     {platform, opts} =
       case Keyword.pop(opts, :platform) do
         {nil, rest} ->
@@ -253,13 +262,9 @@ defmodule Shuttle.Rex do
       end
 
     with {:ok, clients} <- clients(runner, opts) do
-      apps =
-        Enum.filter(clients, fn c ->
-          match?(%{"info" => %{"kind" => "app"}}, c) and
-            Map.get(c, "connection_state", "connected") == "connected"
-        end)
+      apps = Enum.filter(clients, &connected_app?/1)
 
-      pick =
+      by_platform = fn ->
         case platform do
           :macos ->
             Enum.find(apps, &match?(%{"info" => %{"platform" => "macos"}}, &1))
@@ -271,13 +276,34 @@ defmodule Shuttle.Rex do
             Enum.find(apps, &match?(%{"info" => %{"platform" => "macos"}}, &1)) ||
               List.first(apps)
         end
+      end
 
-      case pick do
+      case Enum.find(apps, &(asking && &1["client_id"] == asking)) || by_platform.() do
         %{"client_id" => id} -> {:ok, id}
         nil -> {:error, :not_found}
         _ -> {:error, {:unknown, "invalid Rex client"}}
       end
     end
+  end
+
+  @doc "The platform (`:macos` or `:ios`) of a connected Rex app, or nil."
+  def client_platform(runner, client_id) do
+    with {:ok, clients} <- clients(runner),
+         %{"info" => %{"platform" => platform}} <-
+           Enum.find(clients, &(connected_app?(&1) and &1["client_id"] == client_id)) do
+      case platform do
+        "ios" -> :ios
+        "macos" -> :macos
+        _ -> nil
+      end
+    else
+      _ -> nil
+    end
+  end
+
+  defp connected_app?(client) do
+    match?(%{"info" => %{"kind" => "app"}}, client) and
+      Map.get(client, "connection_state", "connected") == "connected"
   end
 
   @doc "Invoke a Rex client action on `client` via `client.perform`."

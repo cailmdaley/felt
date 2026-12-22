@@ -18,6 +18,21 @@ defmodule Shuttle.PollerQuarantineTest do
   # tests exercise the gate in isolation from it.
   use Shuttle.Test.PollerCase, async: true
 
+  defmodule HungContractRunner do
+    @behaviour Shuttle.Runner
+
+    def cmd("shuttle", ["contract"], _opts) do
+      if test = Shuttle.Env.app(:contract_checks) do
+        send(test, {:contract_running, self()})
+        receive do: ({:level, level} -> {level, 0})
+      else
+        {"1", 0}
+      end
+    end
+
+    def cmd(command, args, opts), do: MockRunner.cmd(command, args, opts)
+  end
+
   # ── Boot quarantine ──
   #
   # Fresh work holds after restart; interrupted workers restore from durable
@@ -823,6 +838,30 @@ defmodule Shuttle.PollerQuarantineTest do
     end)
 
     assert Poller.snapshot(poller).pending_launch == []
+  end
+
+  # Catches the check running in the Poller, where a wedged CLI holds every
+  # launch and delivery queued behind it.
+  test "a hung contract check leaves the Poller answering, and its verdict still lands" do
+    {:ok, poller} =
+      start_poller!(
+        runner: HungContractRunner,
+        poll_interval_ms: 60_000,
+        contract_check_interval_ms: :infinity,
+        felt_stores: [MockRunner.felt_root()]
+      )
+
+    Shuttle.Test.Env.put_app_env(:contract_checks, self())
+    send(poller, :check_contract)
+    assert_receive {:contract_running, check}
+    assert %{contract_check: %{ok: false, observed: 1}} = :sys.get_state(poller)
+
+    level = Shuttle.Contract.expected_level()
+    send(check, {:level, Integer.to_string(level)})
+
+    assert_eventually(fn ->
+      assert %{ok: true, observed: ^level} = Poller.snapshot(poller).contract
+    end)
   end
 
   test "a contract skew does not strand work observed running; a was-running fiber still resumes" do
