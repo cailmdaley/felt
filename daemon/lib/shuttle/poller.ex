@@ -872,6 +872,9 @@ defmodule Shuttle.Poller do
   @spec capture(GenServer.server(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def capture(server, yap, opts) do
     GenServer.call(server, {:capture, yap, opts}, dispatch_call_timeout_ms())
+  catch
+    # Still in the Poller's mailbox, as for `dispatch_fiber/3`.
+    :exit, {:timeout, _} -> {:error, :poller_busy}
   end
 
   @doc """

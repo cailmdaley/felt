@@ -66,6 +66,20 @@ defmodule ShuttleWeb.CaptureController do
               message: message
             })
 
+          # Queued in the Poller, so it starts later: not a failure, and not the
+          # 200 a client reads as launched.
+          {:error, :poller_busy} ->
+            conn
+            |> put_status(504)
+            |> json(%{
+              spawned: nil,
+              queued: true,
+              reason: "poller_busy",
+              message:
+                "Queued: the daemon's poller is busy. The session starts when the poller gets " <>
+                  "to it; do not send it again."
+            })
+
           {:error, {:invalid_axes, message}} ->
             conn |> put_status(422) |> json(%{spawned: false, reason: message})
 

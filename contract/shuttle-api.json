@@ -664,7 +664,7 @@
             }
           },
           "504": {
-            "description": "The owning host did not answer in time and may still have done this; spawned is null.",
+            "description": "The owning host did not answer in time and may still have done this, or this daemon's Poller is busy and starts it later (reason poller_busy); spawned is null.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3171,7 +3171,15 @@
         "type": "object",
         "properties": {
           "reason": {
-            "const": "forward_timeout"
+            "type": "string",
+            "enum": [
+              "forward_timeout",
+              "poller_busy"
+            ]
+          },
+          "queued": {
+            "const": true,
+            "description": "With poller_busy: this daemon still holds the capture and starts it later."
           },
           "message": {
             "type": "string"
@@ -3194,8 +3202,7 @@
         },
         "required": [
           "reason",
-          "message",
-          "error"
+          "message"
         ]
       },
       "MessageReceipt": {
