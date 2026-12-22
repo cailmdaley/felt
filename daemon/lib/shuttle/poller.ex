@@ -1206,25 +1206,10 @@ defmodule Shuttle.Poller do
   defp record_daemon_heartbeat(state), do: Shuttle.Poller.Boot.record_daemon_heartbeat(state)
 
   @impl true
-  # Zombie-watcher prevention: `Shuttle.WatcherSupervisor` is a GLOBAL,
-  # application-scoped `DynamicSupervisor` — a watcher this Poller instance
-  # started under it is NOT automatically stopped when this Poller stops (a
-  # test's `start_supervised!`, `restart: :temporary`, ExUnit's on_exit
-  # teardown; equally a production restart). Left running, it keeps firing
-  # its heartbeat timer against a `poller:` name that's no longer registered
-  # (the "poller ... not registered" warning) and keeps shelling its Runner
-  # every interval — in tests, that Runner is the shared per-file MockRunner
-  # Agent, so a zombie watcher from an EARLIER test competes for that Agent's
-  # mailbox with whatever test is CURRENTLY running, occasionally pushing a
-  # `wait_until`/`assert_eventually` ceiling past its bound under load. Stop
-  # every watcher this instance tracked in `running` — same cleanup
-  # `handle_worker_exit`/`remove_running` do per-entry, just for all of them
-  # at once on the way out.
   def terminate(_reason, %State{} = state) do
     stop_poll_task(state.poll_task_pid)
     if state.change_task, do: Task.shutdown(state.change_task, :brutal_kill)
     if state.change_timer, do: Process.cancel_timer(state.change_timer)
-    Enum.each(state.running, fn {_runtime_key, meta} -> stop_watcher(meta) end)
     :ok
   end
 

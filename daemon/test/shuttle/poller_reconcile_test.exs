@@ -243,8 +243,7 @@ defmodule Shuttle.PollerReconcileTest do
         )
 
       state = reap.(state)
-      assert [%{pid: watcher, session: ^session}] = Map.values(state.running)
-      on_exit(fn -> if Process.alive?(watcher), do: Shuttle.WorkerWatcher.stop(watcher) end)
+      assert [%{session: ^session}] = Map.values(state.running)
       assert reap_stop_count(backend) == 1
 
       state = %{
