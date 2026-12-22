@@ -7,6 +7,8 @@
 // the foreshortening of the tilt. Every gesture, fit and flight is stated here,
 // without THREE or the DOM.
 
+import type { Moves } from './gestures.js'
+
 export interface View {
   cx: number
   cz: number
@@ -126,6 +128,15 @@ export function pinch(v: View, vp: Viewport, a0: Point, b0: Point, a1: Point, b1
   const d0 = Math.max(16, Math.hypot(a0.x - b0.x, a0.y - b0.y))
   const d1 = Math.max(16, Math.hypot(a1.x - b1.x, a1.y - b1.y))
   return transform(v, vp, m0, m1, d0 / d1, uppMax)
+}
+
+/** How a finger moves this camera, for the gesture reducer. */
+export function flatMoves(vp: Viewport, uppMax: number): Moves<View> {
+  return {
+    pan: (v, from, to) => pan(v, vp, from, to),
+    zoomAbout: (v, p, f) => zoomAbout(v, vp, p, f, uppMax),
+    pinch: (v, a0, b0, a1, b1) => pinch(v, vp, a0, b0, a1, b1, uppMax),
+  }
 }
 
 /** The part of the viewport the HUD, sheet and panel leave; null when nothing is left. */
