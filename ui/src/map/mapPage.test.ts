@@ -579,7 +579,7 @@ describe('MapPage', () => {
     press('s')
     type('Look into the null test')
     await settle()
-    expect(calls.find(c => c.path === '/api/v1/capture')!.body).toStrictEqual({ prompt: 'Look into the null test' })
+    expect(calls.find(c => c.path === '/api/v1/capture')!.body).toStrictEqual({ prompt: 'Look into the null test', message_id: expect.stringMatching(/^human-/) })
   })
 
   /** Two homes in one continent: Old, with six untended notes, and New, with none. */

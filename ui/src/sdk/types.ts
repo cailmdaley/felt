@@ -295,6 +295,8 @@ export interface ShuttleCaptureRequest {
   project_dir: string
   agent?: string | null
   effort?: string | null
+  /** The same id sent again starts nothing and answers the first launch, with `duplicate`. */
+  message_id?: string
   origin?: string
 }
 

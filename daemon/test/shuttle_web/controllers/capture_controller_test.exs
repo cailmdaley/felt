@@ -86,6 +86,22 @@ defmodule ShuttleWeb.CaptureControllerTest do
     end
   end
 
+  test "a capture's message_id reaches the Poller, and a repeat's answer says so", %{tmp_dir: dir} do
+    launched = %{session: "capture-again", agent_id: "claude-opus", duplicate: true}
+    stub = start_supervised!({CapturePollerStub, test_pid: self(), reply: {:ok, launched}})
+    Env.put_server(Shuttle.Poller, stub)
+
+    body = Jason.encode!(%{prompt: "look", project_dir: dir, message_id: "human-1"})
+    conn = post(api_conn(), "/api/v1/capture", body)
+    assert conn.status == 200
+
+    assert %{"spawned" => true, "tmux_session" => "capture-again", "duplicate" => true} =
+             Shuttle.Test.ApiContract.assert_contract(conn, "/capture")
+
+    assert_receive {:poller_capture, "look", opts}
+    assert opts[:message_id] == "human-1"
+  end
+
   test "POST /api/v1/capture with focus: true selects and activates the launched Rex binding best-effort", %{
     tmp_dir: dir
   } do

@@ -47,7 +47,8 @@ defmodule ShuttleWeb.CaptureController do
                work_dir: project_dir,
                agent: params["agent"],
                effort: params["effort"],
-               chrome: params["chrome"] == true
+               chrome: params["chrome"] == true,
+               message_id: params["message_id"]
              ) do
           {:ok, %{session: session, agent_id: agent_id} = launched} ->
             went = if params["focus"] == true, do: %{went: go_to(session, params)}, else: %{}
@@ -58,6 +59,7 @@ defmodule ShuttleWeb.CaptureController do
               |> Map.merge(Shuttle.WorkerBackend.wire(session))
               |> Map.merge(went)
               |> put_session_uuid(launched[:session_uuid])
+              |> put_duplicate(launched)
             )
 
           {:error, {:backend_not_ready, message}} ->
@@ -129,6 +131,10 @@ defmodule ShuttleWeb.CaptureController do
     do: Map.put_new(payload, :session_uuid, uuid)
 
   defp put_session_uuid(payload, _), do: payload
+
+  defp put_duplicate(payload, %{duplicate: true}), do: Map.put(payload, :duplicate, true)
+  defp put_duplicate(payload, _launched), do: payload
+
   defp error_code(reason) when is_binary(reason), do: reason
   defp error_code(reason), do: inspect(reason)
 
