@@ -9,7 +9,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/cailmdaley/felt/internal/daemonclient"
@@ -171,16 +173,24 @@ func pinGoCaches() {
 	}
 }
 
-// closedLoopbackAddr returns a loopback address that refuses connections: the
-// kernel hands out a free port, and closing the listener leaves it unbound.
+// closedLoopbackAddr returns a loopback address that refuses connections for
+// as long as the test binary runs. Its socket is bound and never listens, so
+// the kernel refuses callers and gives the port to no server that a parallel
+// test starts; a port merely closed again is free for the next one.
 func closedLoopbackAddr() string {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
 	if err != nil {
 		panic(fmt.Sprintf("reserving a closed port: %v", err))
 	}
-	addr := l.Addr().String()
-	_ = l.Close()
-	return addr
+	syscall.CloseOnExec(fd)
+	if err := syscall.Bind(fd, &syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}); err != nil {
+		panic(fmt.Sprintf("reserving a closed port: %v", err))
+	}
+	bound, err := syscall.Getsockname(fd)
+	if err != nil {
+		panic(fmt.Sprintf("reserving a closed port: %v", err))
+	}
+	return net.JoinHostPort("127.0.0.1", strconv.Itoa(bound.(*syscall.SockaddrInet4).Port))
 }
 
 // TestTestMainFencesLiveMachineState asserts both fences: the process
