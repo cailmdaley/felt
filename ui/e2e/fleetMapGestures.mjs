@@ -61,7 +61,7 @@ try {
     document.addEventListener('click', e => window.__clicks.push(e.target.closest('.map-surface') ? 'surface' : 'elsewhere'), true)
   })
   const cdp = await phone.newCDPSession(p)
-  const touches = (type, points) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y], id) => ({ x, y, id: id + 1, radiusX: 4, radiusY: 4, force: 1 })) })
+  const touches = (type, points, timestamp) => cdp.send('Input.dispatchTouchEvent', { type, timestamp, touchPoints: points.map(([x, y], id) => ({ x, y, id: id + 1, radiusX: 4, radiusY: 4, force: 1 })) })
   const tap = async (x, y) => { await touches('touchStart', [[x, y]]); await touches('touchEnd', []) }
   const drag = async (from, to, steps = 10) => {
     await touches('touchStart', [[from.x, from.y]])
@@ -131,10 +131,50 @@ try {
 
   // Search is Search where it is drawn.
   const hit = await p.evaluate(() => {
-    const r = document.querySelector('.map-search-btn').getBoundingClientRect()
+    const r = [...document.querySelectorAll('.map-search-btn')].map(el => el.getBoundingClientRect()).find(b => b.width)
     return Boolean(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('.map-search-btn'))
   })
   assert.ok(hit, 'the Search button takes its own taps')
+  // Every dock button is a thumb's size, whole on the screen, and takes its own taps.
+  const dock = await p.evaluate(() => [...document.querySelectorAll('.map-dock-btn')].map(el => {
+    const r = el.getBoundingClientRect()
+    return { left: r.left, right: r.right, bottom: r.bottom, w: r.width, h: r.height, own: document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('.map-dock-btn') === el }
+  }))
+  assert.equal(dock.length, 5)
+  for (const b of dock) assert.ok(b.own && b.w >= 44 && b.h >= 44 && b.left >= 0 && b.right <= 390 && b.bottom <= 844, `a dock button under the thumb: ${JSON.stringify(b)}`)
+
+  // One thumb zooms: tap, then hold the second tap and drag down.
+  before = await readView(p)
+  // The touches carry a finger's own times, so a slow frame between them does not make two taps of one gesture.
+  const t0 = Date.now() / 1000
+  await touches('touchStart', [[195, 420]], t0)
+  await touches('touchEnd', [], t0 + 0.06)
+  await touches('touchStart', [[195, 420]], t0 + 0.16)
+  for (let i = 1; i <= 10; i++) await touches('touchMove', [[195, 420 + 13 * i]], t0 + 0.16 + 0.016 * i)
+  await touches('touchEnd', [], t0 + 0.5)
+  await settled(p)
+  after = await readView(p)
+  assert.ok(after.upp < before.upp * 0.7, `a held double-tap dragged down zooms in (${before.upp} -> ${after.upp})`)
+  assert.equal(await p.evaluate(() => document.querySelector('.pg-map').dataset.sheet), 'closed', 'and selects nothing')
+
+  // Asking walks to a thread that asks and opens it above the bottom sheet; Next goes on to another.
+  await p.locator('.map-dock-ask').tap()
+  await p.waitForFunction(() => document.querySelector('.pg-map').dataset.sheet === 'peek')
+  await settled(p)
+  const first = await p.locator('.rd-title').textContent()
+  assert.match(await p.locator('.map-next').textContent(), /^Next asking · 1 of \d+$/)
+  await p.locator('.map-next').tap()
+  await p.waitForFunction(first => document.querySelector('.rd-title')?.textContent !== first, first)
+  await settled(p)
+  assert.match(await p.locator('.map-next').textContent(), /^Next asking · 2 of \d+$/)
+
+  // Those left off screen keep a marker on the edge of the open map, clear of the sheet.
+  const cover = await p.evaluate(() => document.querySelector('.map-surface').getBoundingClientRect().top)
+  const markers = await p.evaluate(() => [...document.querySelectorAll('.map-beacon:not([hidden])')].map(el => el.getBoundingClientRect()).map(r => ({ x: r.x + r.width / 2, y: r.y + r.height / 2 })))
+  assert.ok(markers.length > 0, 'an asking thread off screen has a marker')
+  for (const m of markers) assert.ok(m.x >= 0 && m.x <= 390 && m.y >= 0 && m.y <= cover, `a marker on the open map: ${JSON.stringify(m)}`)
+  await p.locator('.ms-close').tap()
+  await p.waitForFunction(() => document.querySelector('.pg-map').dataset.sheet === 'closed')
   assert.deepEqual(errors, [])
   await phone.close()
 

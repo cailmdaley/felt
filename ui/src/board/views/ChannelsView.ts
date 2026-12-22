@@ -2,12 +2,13 @@ import { announce } from '@ui-sdk/core'
 import '@ui-sdk/web/tooltip'
 import { retime } from '../elements/time.js'
 import { getDaemonJson, postDaemonJson } from '../daemonApi.js'
+import { withdrawQuestion, writeVerdict } from '../lifecycleWrites.js'
 import type { KanbanCard } from '../KanbanTypes.js'
 import { boardCards, threadIndexFor } from '../threads.js'
 import { isMobileViewport } from '../mobile.js'
 import {
-  MISC, arranged, bygone, composeChannels, composeStream, fiberOf, runningIn, hideKey, railOrder, reordered, showKey, unpinKey,
-  type Channel, type Entry, type Item,
+  MISC, arranged, bygone, composeChannels, composeStream, fiberOf, runningIn, hideKey, railOrder, reordered, showKey, unpinKey, unreadIn,
+  type Channel, type Entry, type Item, type StreamInput,
 } from '../channels.js'
 import { createRailReorder, type RailReorder } from '../channelRail.js'
 import { LEAVE_PX, RailMotion, SLOP_PX, SpentSwipe, WHEEL_IDLE_MS, WheelAxis } from './railMotion.js'
@@ -369,19 +370,17 @@ export class ChannelsView implements BoardViewPlugin {
     })
   }
   /** A channel's stream: what its families' records, its sent files and its threads' launches make of it. */
-  private streamOf(channel: Channel, ctx = this.ctx!): Entry[] {
-    const workspace = ctx.workspace!
-    return composeStream({
+  private streamOf(channel: Channel): Entry[] { return composeStream(this.streamInput(channel)) }
+  private streamInput(channel: Channel): StreamInput {
+    const ctx = this.ctx!, workspace = ctx.workspace!
+    return {
       channel, records: workspace.board.records(channel.families), files: ctx.sends?.files ?? [], waits: workspace.board.waiting,
       launches: card => workspace.feeds.marks(card)?.launches ?? [],
       now: Date.now(), reachMs: workspace.board.reachMs,
-    })
+    }
   }
   /** How many things addressed to the human arrived in the channel since this device last had them in sight. */
-  private unread(channel: Channel): number {
-    const seen = lastSeen(channel.key)
-    return this.streamOf(channel).filter(entry => entry.kind !== 'station' && entry.arrived > seen).length
-  }
+  private unread(channel: Channel): number { return unreadIn(this.streamInput(channel), lastSeen(channel.key)) }
   private status(text: string): void { if (this.note) this.note.textContent = text }
   /** The order and the hides lapse with the board's reach, so while they stand they are written again. */
   private keep(): void {
@@ -639,7 +638,7 @@ export class ChannelsView implements BoardViewPlugin {
     if (!ctx || !board) return
     if (withdraws(item)) {
       try {
-        await postDaemonJson(ctx.shuttleBase, '/api/v1/lifecycle', { action: 'ask-clear', fiber: item.card.id, origin: item.card.originId }, 'Clear failed')
+        await withdrawQuestion(ctx.shuttleBase, item.card, 'Clear failed')
       } catch {
         done.disabled = false
         this.status(`${item.card.name}'s question could not be withdrawn; it still waits.`)
@@ -697,7 +696,7 @@ export class ChannelsView implements BoardViewPlugin {
       if (!confirmed) { this.verdicting.delete(uid); enable(); return }
     }
     try {
-      await postDaemonJson(ctx.shuttleBase, '/api/v1/transition', { fiber_id: card.id, target, origin: card.originId }, `${word} failed`)
+      await writeVerdict(ctx.shuttleBase, card, target, `${word} failed`)
     } catch (error) {
       if (generation !== this.generation) return
       this.verdicting.delete(uid)

@@ -29,7 +29,7 @@ describe('MapHud UI SDK controls', () => {
     const onMenuChange = vi.fn()
     const hud = new MapHud({ onCrumb, onSearch, onNow, onLighting, onNames, onShortcuts, onHold, onPreview, onMenuChange })
     hud.setLighting('auto')
-    hud.setChips({ ask: 3, review: 7 }, true)
+    hud.setChips(true)
     hud.setHosts(['basalt', 'kelvin'], () => '#888')
     const root = document.createElement('div')
     root.className = 'pg-map'

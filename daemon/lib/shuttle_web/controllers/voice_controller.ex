@@ -1,7 +1,7 @@
 defmodule ShuttleWeb.VoiceController do
   @moduledoc "Recorder-addressed live voice state and controls."
   use Phoenix.Controller, formats: [:json]
-  alias Shuttle.{RecorderRouter, Voice}
+  alias Shuttle.{RecorderRouter, RexFocus, Voice}
 
   def show(conn, params), do: route(conn, params, :show, "/api/v1/voice")
   def update(conn, params), do: route(conn, params, :update, "/api/v1/voice")
@@ -9,6 +9,27 @@ defmodule ShuttleWeb.VoiceController do
   def toggle(conn, params), do: route(conn, params, :toggle, "/api/v1/voice/toggle")
   def discard(conn, params), do: route(conn, params, :discard, "/api/v1/voice/discard")
   def recover(conn, params), do: route(conn, params, :recover, "/api/v1/voice/recover")
+
+  @max_watch_seconds 300
+
+  @doc """
+  `POST /api/v1/voice/watch {recorder, seconds}`: a listening recorder asks this
+  host to report when the phone opens a thread in its Rex. It ends by itself.
+  """
+  def watch(conn, %{"recorder" => recorder, "seconds" => seconds})
+      when is_binary(recorder) and is_integer(seconds) and seconds in 1..@max_watch_seconds do
+    case Shuttle.OriginRouter.route_host(recorder) do
+      {:remote, _} ->
+        RexFocus.watch(recorder, seconds)
+        json(conn, %{ok: true})
+
+      _ ->
+        conn |> put_status(400) |> json(%{error: "recorder must be another host in this fleet"})
+    end
+  end
+
+  def watch(conn, _params),
+    do: conn |> put_status(400) |> json(%{error: "recorder and seconds are required"})
 
   @doc """
   The board's one live stream. Streams the target as server-sent `target` events,
@@ -135,6 +156,12 @@ defmodule ShuttleWeb.VoiceController do
 
   defp local(:show, _params), do: {:ok, Voice.show()}
   defp local(:transcript, params), do: Shuttle.Voice.Transcript.read(params)
+
+  # Another host's daemon saw the phone open a thread there.
+  defp local(:target, %{"phone" => true, "fiber_id" => id} = params) when is_binary(id) do
+    RexFocus.phone_took(Map.take(params, ~w(fiber_id origin name)))
+    {:ok, Voice.show()}
+  end
 
   defp local(:target, params) do
     with {:ok, _} <- Voice.target(Map.put(params, "source", "board")), do: {:ok, Voice.show()}

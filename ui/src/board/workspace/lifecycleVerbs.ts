@@ -63,9 +63,9 @@ export function leadVerb(card: KanbanCard, offered: readonly LifecycleVerb[]): L
 }
 
 /** Name a verb's button for the card it acts on: its word, an optional target, and its key. */
-export function labelVerb(button: HTMLButtonElement, verb: LifecycleVerb, card?: KanbanCard, target = ''): void {
+export function labelVerb(button: HTMLButtonElement, verb: LifecycleVerb, card?: KanbanCard, target = '', key = VERB_KEY[verb]): void {
   const spec = verbSpec(verb, card)
-  const label = `${spec.label}${target ? ` ${target}` : ''} (${VERB_KEY[verb]})`
+  const label = `${spec.label}${target ? ` ${target}` : ''} (${key})`
   button.dataset.verb = spec.label
   button.title = label
   button.setAttribute('aria-label', label)
@@ -91,4 +91,49 @@ export function dressAction(button: HTMLButtonElement, icon: HeaderIcon, label: 
   const word = document.createElement('span'); word.className = 'ws-header-word'; word.textContent = label
   button.append(word)
   return button
+}
+
+/** What a {@link verbPill} shows: whose it is, the verb it leads with, and what its menu is called. */
+export interface VerbPillFace { who: string; label: string; verb?: LifecycleVerb; key?: string; more?: { title: string; label: string } }
+
+/**
+ * A fiber's lifecycle verbs as one button: its face is the verb that fits the
+ * fiber's state ({@link leadVerb}), and a caret (`icon`) on the same pill opens
+ * a menu, hung from `at`. `paint` draws the face, `key` the one it answers to
+ * here, and names the menu ({@link VerbPillFace.more}); without a name the
+ * caret is hidden.
+ */
+export function verbPill(icon: HeaderIcon, lead: (face: HTMLButtonElement) => void, menu: (caret: HTMLButtonElement, at: { x: number; y: number }) => void): { el: HTMLElement; paint(card: KanbanCard, face: VerbPillFace): void } {
+  const el = document.createElement('span')
+  el.className = 'ws-acts-verbs'
+  el.setAttribute('role', 'group')
+  const face = document.createElement('button')
+  face.type = 'button'
+  face.addEventListener('click', () => lead(face))
+  const more = document.createElement('button')
+  more.type = 'button'
+  more.className = 'ws-verb-more'
+  more.innerHTML = headerIcon(icon)
+  more.setAttribute('aria-haspopup', 'menu')
+  more.setAttribute('aria-expanded', 'false')
+  more.addEventListener('click', () => { const box = el.getBoundingClientRect(); menu(more, { x: box.left, y: box.bottom + 4 }) })
+  el.append(face, more)
+  let drawn = ''
+  const paint = (card: KanbanCard, { who, label, verb, key, more: named }: VerbPillFace): void => {
+    el.hidden = !verb && !named
+    el.setAttribute('aria-label', label)
+    more.hidden = !named
+    if (named) { more.title = named.title; more.setAttribute('aria-label', named.label) }
+    face.hidden = !verb
+    if (!verb) return
+    const spec = verbSpec(verb, card)
+    face.className = `ws-verb-face ${spec.cls}`
+    labelVerb(face, verb, card, who, key)
+    if (drawn === `${spec.icon}:${spec.label}`) return
+    drawn = `${spec.icon}:${spec.label}`
+    face.innerHTML = headerIcon(spec.icon)
+    const word = document.createElement('span'); word.className = 'ws-verb-word'; word.textContent = spec.label
+    face.append(word)
+  }
+  return { el, paint }
 }

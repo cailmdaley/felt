@@ -84,7 +84,7 @@ func ValidateSocketPath(path string) error {
 
 // ParseProxyEndpoint parses the shared HTTP CONNECT proxy grammar
 // (`[scheme://][userinfo@]host:port`), matching Shuttle.Remotes.parse_proxy/1
-// and daemon/test/fixtures/remotes/expected.json.
+// and daemon/test/fixtures/remotes/proxy_grammar.json.
 func ParseProxyEndpoint(raw string) (ProxyEndpoint, error) {
 	rest := strings.TrimSpace(raw)
 	if rest == "" {

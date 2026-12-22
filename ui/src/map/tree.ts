@@ -11,6 +11,8 @@ export const TREE_FLAG_THREAD = 2
 export const TREE_FLAG_DECISION = 4
 export const TREE_FLAG_DIRECTORY = 8
 export const TREE_FLAG_TEMPERED = 16
+/** Nobody looks after it, by the rule of `felt ls --untended`. */
+export const TREE_FLAG_UNTENDED = 32
 
 const DAY_MS = 86_400_000
 const ULID_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'

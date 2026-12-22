@@ -47,7 +47,7 @@ defmodule ShuttleWeb.SessionsController do
         json_with_validator(conn, validator, fn ->
           %{
             host: Poller.own_host_id(),
-            records: since_ms |> SessionLedger.read_since() |> for_uid(uid)
+            records: SessionLedger.read_since(since_ms, uid: uid)
           }
         end)
 
@@ -80,11 +80,10 @@ defmodule ShuttleWeb.SessionsController do
 
         json_with_validator(conn, validator, fn ->
           records =
-            (SessionLedger.read_since(since_ms) ++
+            (SessionLedger.read_since(since_ms, uid: uid) ++
                Enum.flat_map(entries, fn {_name, entry} ->
-                 Composite.in_window(entry.items, :at, since_ms, nil)
+                 entry.items |> for_uid(uid) |> Composite.in_window(:at, since_ms, nil)
                end))
-            |> for_uid(uid)
             |> Enum.sort_by(&(Composite.item_ms(&1, :at) || 0))
 
           %{

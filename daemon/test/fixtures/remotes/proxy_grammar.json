@@ -1,0 +1,30 @@
+{
+  "_comment": "The https_proxy grammar, `[scheme://][userinfo@]host:port`, asserted by BOTH the Go suite (internal/shuttlecli/remotes_test.go) and the Elixir daemon suite (test/shuttle/remotes_test.exs). `expect` is null for an address neither reader may use: a file one accepted and the other read as no proxy would validate clean while the daemon connected direct.",
+  "cases": [
+    {"name": "bare host and port", "value": "localhost:1055", "expect": {"host": "localhost", "port": 1055}},
+    {"name": "surrounding whitespace", "value": "  http://10.0.0.5:3128  ", "expect": {"host": "10.0.0.5", "port": 3128}},
+    {"name": "http scheme", "value": "http://localhost:1055", "expect": {"host": "localhost", "port": 1055}},
+    {"name": "https scheme", "value": "https://h:443", "expect": {"host": "h", "port": 443}},
+    {"name": "scheme in any case", "value": "HTTP://h:1", "expect": {"host": "h", "port": 1}},
+    {"name": "userinfo is dropped", "value": "http://user:pass@h:3128", "expect": {"host": "h", "port": 3128}},
+    {"name": "password with an at sign", "value": "http://user:p@ss@h:3128", "expect": {"host": "h", "port": 3128}},
+    {"name": "ipv6 loses its brackets", "value": "[::1]:1055", "expect": {"host": "::1", "port": 1055}},
+    {"name": "leading zeros normalize", "value": "http://h:01055", "expect": {"host": "h", "port": 1055}},
+    {"name": "no port", "value": "localhost", "expect": null},
+    {"name": "no port with a scheme", "value": "https://h", "expect": null},
+    {"name": "empty port", "value": "h:", "expect": null},
+    {"name": "port zero", "value": "http://h:0", "expect": null},
+    {"name": "port above the range", "value": "http://h:99999", "expect": null},
+    {"name": "signed port", "value": "http://h:+1055", "expect": null},
+    {"name": "no host", "value": "http://:1055", "expect": null},
+    {"name": "path", "value": "http://h:1/x", "expect": null},
+    {"name": "deeper path", "value": "http://h:1/x/y", "expect": null},
+    {"name": "query", "value": "http://h:1?a=b", "expect": null},
+    {"name": "fragment", "value": "http://h:1#f", "expect": null},
+    {"name": "socks is not an http proxy", "value": "socks5://h:1080", "expect": null},
+    {"name": "bare ipv6", "value": "::1:1055", "expect": null},
+    {"name": "bracketed without a port", "value": "[::1]", "expect": null},
+    {"name": "bracketed with no host", "value": "[]:1055", "expect": null},
+    {"name": "second scheme", "value": "http://http://h:1", "expect": null}
+  ]
+}

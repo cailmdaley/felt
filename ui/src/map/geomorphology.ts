@@ -502,7 +502,7 @@ function buildSpatialGrid(mesh: DelaunayMesh): {
   gridTris: Int32Array
 } {
   const { T, vx, vz, verts, minX, maxX, minZ, maxZ, spacing } = mesh
-  const gridCellSize = Math.max(0.85, spacing * 3.5)
+  const gridCellSize = Math.max(0.1, spacing * 1.5)
   const invCell = 1 / gridCellSize
   const gridNx = Math.max(1, Math.ceil((maxX - minX) * invCell) + 1)
   const gridNz = Math.max(1, Math.ceil((maxZ - minZ) * invCell) + 1)
@@ -957,7 +957,10 @@ export function solveIsland(input: IslandInput): IslandSolve {
     // Keep city sites & cited summits solidly above water
     let warpMask = 1.0
     for (let ci = 0; ci < compCities.length; ci++) {
-      const dc = Math.hypot(x - compCities[ci].x, z - compCities[ci].z)
+      const dx = x - compCities[ci].x
+      const dz = z - compCities[ci].z
+      if (Math.abs(dx) >= RADIUS * 1.15 || Math.abs(dz) >= RADIUS * 1.15) continue
+      const dc = Math.hypot(dx, dz)
       if (dc < RADIUS * 1.15) {
         warpMask *= smoothstep(RADIUS * 0.55, RADIUS * 1.15, dc)
         if (dc < RADIUS * 0.72) rawSd = Math.max(rawSd, 0.36)

@@ -113,7 +113,7 @@ With `~/.config/shuttle/people.json` active ([Who may call the daemon](../shuttl
 | `GET /palette` | local (cached) | Entries and contextual lifecycle actions for Rex's `⌘P` palette (`session_id`, `window_id`, `block_id`); `show` is `open`, `finished` or `focused` for a part of it |
 | `GET /now` | local (cached) | What waits on the human, what runs and what just ended across the fleet, one row a thread with the words to read (`items`), and the agents recent threads ran (`starts`), for Rex's **Shuttle: Now…** |
 | `POST /palette/focus` | local | Record the focused fiber for a Rex Desk/Map/Channels tab (`{page, fiber_id?, origin?}`) |
-| `GET /map/terrain` | local + composite | Aggregated Fleet Map terrain graph, live overlay, DFS fiber `tree`, and `treeLinks` (cached 120s with stale-while-revalidate, across restarts too; gzip and `ETag`/304; `X-Shuttle-Cache: stale` while a newer map is being built; respects `.gitignore` and `map.json`) |
+| `GET /map/terrain` | local + composite | Aggregated Fleet Map terrain graph, live overlay, DFS fiber `tree`, and `treeLinks` (cached 120s with stale-while-revalidate, across restarts too; gzip and `ETag`/304; `X-Shuttle-Cache: stale` while a newer map is being built; respects `.gitignore` and `map.json`, whose `quiet` lists continents where an ask shows as resting because it is someone else's to answer) |
 | `GET /map/citers` | local + composite | External citing fibers for `?id=<path>` (`&scope=fiber` for directory index fiber alone) |
 | `POST /felt-edit` | owner-routed | Shell `felt edit` on the owning host |
 | `POST /felt-nest` | owner-routed | Shell `felt nest` on the owning host |
@@ -242,7 +242,8 @@ Listen dictation requires `hark` (`sources: []` when absent; `["desktop", "phone
 | `GET /voice` | recorder-routed | Full Listen state (`available`, `sources`, `enabled`, `muted`, `follow`, `system_audio`, `source`, `launch`, `state`, `mode`, `target`, `destination`, `pending`, `preview`, `level`, `muted_speech`, `last`, `error`, `recorder`) |
 | `GET /voice/transcript` | recorder-addressed | Recorder-local day transcript `{date, rows, recorder}` (`date`, `fiber`, `since`; `Cache-Control: no-store`; rows under `<data dir>/transcripts/YYYY-MM-DD.jsonl` include `held` and `recovered`) |
 | `POST /voice` | recorder-routed | Update `{enabled?, muted?, follow?, meeting?, system_audio?, words?, quiet_seconds?, pinned_quiet_seconds?, speech_minutes?, source?, target?, recorder?}` (pinning requires `follow: false`; meetings require enabled + pinned + target and auto-end after 20m quiet) |
-| `POST /voice/target` | recorder-routed | Set following target `{fiber_id, origin?, name?, recorder?}` (appends to `voice-routes.jsonl`) |
+| `POST /voice/target` | recorder-routed | Set following target `{fiber_id, origin?, name?, recorder?, phone?}` (appends to `voice-routes.jsonl`). `phone: true` is another host's report that the phone opened the thread there; the target moves once the phone has left the recorder's own Rex |
+| `POST /voice/watch` | local | `{recorder, seconds}` (up to 300): report to a listening `recorder` when the phone opens a thread in this host's Rex. Listeners renew it; it ends by itself |
 | `POST /voice/toggle` | recorder-routed | Start Listen unmuted when off; otherwise flip mic mute |
 | `POST /voice/discard` | recorder-routed | Drop unsent buffered words and return count |
 | `POST /voice/recover` | recorder-routed | Transcribe held muted speech into the day transcript (never delivered to a worker; see [Muted speech](#muted-speech)) |

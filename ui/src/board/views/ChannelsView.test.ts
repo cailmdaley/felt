@@ -1114,3 +1114,16 @@ it('batches Mark all read across multiple waiting posts under one undo that rest
   await settle()
   expect([ctx.workspace!.board.waiting.has('C'), ctx.workspace!.board.waiting.has('R')]).toStrictEqual([true, true])
 })
+
+// Every poll composed the whole stream of every channel in the rail to count what was new in it.
+it('a poll composes no channel the rail shows as read, only the open one', async () => {
+  const quiet = Array.from({ length: 6 }, (_, n) => card({ id: `quiet${n}`, uid: `Q${n}`, name: `Quiet ${n}`, shuttleChannel: `quiet${n}`, ...idle(10) }))
+  daemon()
+  const { view, ctx, host } = await mount([chair, tsz, ...quiet])
+  expect(rail(host)).toHaveLength(7)
+  // A stream asks each of its constitutions when it was launched.
+  const marks = vi.spyOn(ctx.workspace!.feeds, 'marks')
+  view.refresh(ctx)
+  const open = shown(host)
+  expect([...new Set(marks.mock.calls.map(([each]) => each.shuttleChannel ?? 'cmbx'))]).toStrictEqual([open])
+})

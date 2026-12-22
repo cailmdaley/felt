@@ -259,6 +259,18 @@ const partyOf = (record: BoardRecord): { party?: string } =>
 /** The board records that are a fiber's lines, by the item each makes. */
 const LINES: Readonly<Record<string, Item['kind']>> = { asked: 'ask', post: 'post', closed: 'close' }
 
+/** What a channel's stream is made of; `files` are the whole fleet's. */
+export interface StreamInput {
+  channel: Channel
+  records: readonly BoardRecord[]
+  files: readonly SentFile[]
+  /** What waits on the human ({@link BoardFeed.waiting}). */
+  waits: Waits
+  launches: (card: KanbanCard) => readonly number[]
+  now: number
+  reachMs: number
+}
+
 /**
  * A channel's stream, oldest first. Its items are the posts, questions and
  * closes addressed to the human (each carrying the files it attached),
@@ -285,20 +297,12 @@ const LINES: Readonly<Record<string, Item['kind']>> = { asked: 'ask', post: 'pos
  * its foot. An item said within a life is on its
  * line.
  */
-export function composeStream(input: {
-  channel: Channel
-  records: readonly BoardRecord[]
-  files: readonly SentFile[]
-  /** What waits on the human ({@link BoardFeed.waiting}). */
-  waits: Waits
-  launches: (card: KanbanCard) => readonly number[]
-  now: number
-  reachMs: number
-}): Entry[] {
-  const { channel, records, files, waits, launches, now, reachMs } = input
+export function composeStream(input: StreamInput): Entry[] {
+  const { channel, records, waits, launches, now, reachMs } = input
   const reach = now - reachMs
-  const named = new Map<string, KanbanCard>()
-  for (const card of channel.everyone) for (const ref of [card.uid, card.id]) if (ref && !named.has(ref)) named.set(ref, card)
+  const named = byRef(channel.everyone)
+  // The channel's own sends, picked out once: every channel is given the whole fleet's.
+  const files = input.files.filter(file => file.uid && named.has(file.uid))
   const items = new Map<string, Item[]>()
   const say = (item: Item): Item => {
     const list = items.get(fiberOf(item.card)) ?? items.set(fiberOf(item.card), []).get(fiberOf(item.card))!
@@ -365,7 +369,7 @@ export function composeStream(input: {
     say({ kind, id: `${want.kind}:${fiberOf(card)}:${want.at}`, card, at: want.at, arrived: want.at, text, files: [], waiting: true, ...clearable(want) ? { clears: fiberOf(card) } : {} })
   }
   // Every send is a line; a worker's sends this close together are one item.
-  const sends = files.filter(file => file.timestamp >= reach && file.uid && !claimed.has(file)).sort((a, b) => a.timestamp - b.timestamp)
+  const sends = files.filter(file => file.timestamp >= reach && !claimed.has(file)).sort((a, b) => a.timestamp - b.timestamp)
   for (const file of sends) {
     const card = cardNamed(channel.everyone, file.uid!, file.host ?? '')
     if (!card) continue
@@ -400,6 +404,28 @@ export function composeStream(input: {
   // At one instant, one thread's earlier life comes before its later one: its end, then the next start.
   const life = (entry: Entry): number => Number(entry.line?.slice(entry.line.lastIndexOf(':') + 1) ?? 0)
   return stream.sort((a, b) => a.at - b.at || (a.card === b.card ? life(a) - life(b) : 0) || rank(a) - rank(b) || a.id.localeCompare(b.id))
+}
+
+/** Constitutions by what a record or a send may call them: uid or id, the first of each. */
+function byRef(cards: readonly KanbanCard[]): Map<string, KanbanCard> {
+  const named = new Map<string, KanbanCard>()
+  for (const card of cards) for (const ref of [card.uid, card.id]) if (ref && !named.has(ref)) named.set(ref, card)
+  return named
+}
+
+/**
+ * How many of a channel's items ({@link composeStream}) arrived after `seen`.
+ * An item arrives with a record, a send or a wait of the channel's own, so
+ * where none of those is newer nothing is composed: a rail of channels read
+ * to their ends costs a glance at each.
+ */
+export function unreadIn(input: StreamInput, seen: number): number {
+  const { channel, records, files, waits } = input
+  const own = byRef(channel.everyone)
+  const news = records.some(record => arrived(record) > seen)
+    || files.some(file => file.timestamp > seen && !!file.uid && own.has(file.uid))
+    || channel.everyone.some(card => (wantOf(card, waits)?.at ?? -Infinity) > seen)
+  return news ? composeStream(input).filter(entry => entry.kind !== 'station' && entry.arrived > seen).length : 0
 }
 
 /** The threads running in a channel now: each with a live worker, once per fiber. */

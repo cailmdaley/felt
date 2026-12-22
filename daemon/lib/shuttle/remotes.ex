@@ -548,9 +548,8 @@ defmodule Shuttle.Remotes do
   # board, and `shuttle remotes list` is the validator that fails loud
   # with the reason.
   #
-  # `daemon/test/shuttle/remotes_test.exs` and `internal/shuttlecli/remotes_test.go`
-  # carry mirrored tables of every accepted and rejected form, so a rule that
-  # changes in one language fails in both.
+  # `test/fixtures/remotes/proxy_grammar.json` lists every accepted and rejected
+  # form, and both readers' suites run it.
   defp parse_proxy(nil), do: nil
   defp parse_proxy({host, port}) when is_binary(host) and is_integer(port), do: {host, port}
 

@@ -25,7 +25,7 @@ defmodule ShuttleWeb.RexPageFocusControllerTest do
 
     # Isolate the focus state agent per test.
     focus_pid = start_supervised!({Agent, fn -> %{recent: %{}, single_open: %{}} end})
-    Env.put_app_env(RexPageFocus, focus_pid)
+    Env.put_server(RexPageFocus, focus_pid)
 
     FakeRex.clients([
       %{
@@ -97,6 +97,36 @@ defmodule ShuttleWeb.RexPageFocusControllerTest do
     # Immediate duplicate Focus-In is debounced.
     assert %{"opened" => false, "reason" => "debounced"} =
              post_focus(%{block_id: page_bid, url: url}) |> json_response(200)
+  end
+
+  test "a swipe asks Rex who holds the page and who is connected at the same time" do
+    assert {:ok, %{"session_id" => sid, "page_block_id" => bid}} =
+             RexLayout.ensure_surface(FakeRex, :desk)
+
+    set_owner(sid, bid, "client:ios")
+    test = self()
+
+    # Each question holds until the other has been asked too.
+    Env.put_app_env(:fake_rex_hook, fn key ->
+      if key in ["client.list", "session.list_blocks"] do
+        send(test, {:asked, key, self()})
+
+        receive do
+          :answer -> :ok
+        after
+          2_000 -> :ok
+        end
+      end
+    end)
+
+    swipe =
+      Task.async(fn -> RexPageFocus.handle(FakeRex, bid, "http://localhost:4000/desk") end)
+
+    assert_receive {:asked, "client.list", clients}, 1_000
+    assert_receive {:asked, "session.list_blocks", blocks}, 1_000
+    send(clients, :answer)
+    send(blocks, :answer)
+    assert {:ok, %{opened: true, client_id: "client:ios"}} = Task.await(swipe)
   end
 
   test "single-pane Desk tab auto-opens on entry, suppresses the dismiss Focus-In, and always opens on tap" do
