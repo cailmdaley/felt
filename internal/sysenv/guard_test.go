@@ -33,7 +33,7 @@ var cobraOutputs = map[string]bool{"OutOrStdout": true, "OutOrStderr": true}
 // internal/, func the enclosing function or method, "-" at package level).
 var processReadAllowlist = map[string]string{
 	"felt/storage_migrate.go Storage.BackfillIntrinsicIDs os.Stderr": "a store walk's warning about a file it could not backfill is a diagnostic on the process stderr, never command output",
-	"felt/storage_list.go Storage.listFilesWithMode os.Stderr":       "a store walk's warnings about unparseable or unhydrated files are diagnostics on the process stderr, never command output",
+	"felt/storage_list.go Storage.listFilesWith os.Stderr":           "a store walk's warnings about unparseable or unhydrated files are diagnostics on the process stderr, never command output",
 	"felt/storage_list.go Storage.warnUnparsed os.Stderr":            "a store walk's warning about a file it could not parse is a diagnostic on the process stderr, never command output",
 	"felt/storage.go storageReadWorkers os.Getenv":                   "FELT_READ_WORKERS configures the storage pool across all command entry points",
 	"procs/procs.go init os.Getenv":                                  "an explicit GOMAXPROCS must win over the scheduler cap, which is set in init before any Env exists",

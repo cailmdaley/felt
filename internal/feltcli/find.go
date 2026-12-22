@@ -184,7 +184,7 @@ func Find(env *sysenv.Env, dir string, q FindQuery, jsonMode bool) (*FindResult,
 func findIn(storage *felt.Storage, name string, search lsSearch, seen map[string]bool, jsonMode, includeBody bool) (findBlock, error) {
 	block := findBlock{store: storage.Root(), name: name}
 	bodiesLoaded := search.readsBodies()
-	felts, err := listForSearch(storage, nil, jsonMode, search)
+	felts, ruledOut, err := listForSearch(storage, nil, jsonMode, search)
 	if err != nil {
 		return block, err
 	}
@@ -198,6 +198,9 @@ func findIn(storage *felt.Storage, name string, search lsSearch, seen map[string
 	// may match any of them.
 	for _, f := range fresh {
 		seen[f.Path] = true
+	}
+	for _, path := range ruledOut {
+		seen[path] = true
 	}
 	block.shown, block.collapsed, block.bodyOnly, _, err = search.run(storage, fresh, false, bodiesLoaded)
 	if err != nil {

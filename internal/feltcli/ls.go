@@ -40,11 +40,22 @@ func listForOutput(storage *felt.Storage, hasFields []string, jsonMode bool) ([]
 	return storage.ListMetadata()
 }
 
-func listForSearch(storage *felt.Storage, hasFields []string, jsonMode bool, search lsSearch) ([]*felt.Felt, error) {
+// listForSearch reads the fibers search may match, and names the files it ruled
+// out without parsing.
+func listForSearch(storage *felt.Storage, hasFields []string, jsonMode bool, search lsSearch) (felts []*felt.Felt, ruledOut []string, err error) {
+	mode := felt.ParseMetadataOnly
 	if search.readsBodies() {
-		return storage.ListHavingFrontmatterFields(frontmatterFieldsForOutput(hasFields), jsonMode)
+		mode = felt.ParseFull
 	}
-	return listForOutput(storage, hasFields, jsonMode)
+	if len(search.terms) > 0 && !search.regex && !search.parseAll {
+		return storage.ListMentioning(search.terms, mode, jsonMode)
+	}
+	if mode == felt.ParseFull {
+		felts, err = storage.ListHavingFrontmatterFields(frontmatterFieldsForOutput(hasFields), jsonMode)
+	} else {
+		felts, err = listForOutput(storage, hasFields, jsonMode)
+	}
+	return felts, nil, err
 }
 
 // NewLsCmd builds the shared fiber-listing command for a Felt-compatible view.
@@ -133,6 +144,7 @@ felt find searches the rest of it.`,
 				return err
 			}
 			search.person = lsPerson
+			search.parseAll = lsUnreadable
 			var felts []*felt.Felt
 			bodiesLoaded := false
 			idOrder := map[string]int(nil)
@@ -142,7 +154,7 @@ felt find searches the rest of it.`,
 					prefilterFields = nil
 				}
 				bodiesLoaded = search.readsBodies()
-				felts, err = listForSearch(storage, prefilterFields, view.jsonOutput(), search)
+				felts, _, err = listForSearch(storage, prefilterFields, view.jsonOutput(), search)
 			} else {
 				data, readErr := os.ReadFile(lsIDsFrom)
 				if readErr != nil {
@@ -333,6 +345,7 @@ type lsSearch struct {
 	body            bool
 	verbose         bool
 	person          string // "": every person
+	parseAll        bool   // parse every file, to learn which cannot be
 }
 
 func (search lsSearch) readsBodies() bool {

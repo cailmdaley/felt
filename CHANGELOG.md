@@ -19,6 +19,10 @@ maintainer declares ([Versioning](docs/dev/releasing.md#versioning)).
 - **A long fiber can be read a section at a time.** `felt show <id> -d summary` lists the body's headings, nested, with the words under each, and `felt show "<id>#<heading>"` prints one section with its subsections.
 - **felt follows a directory link only into a `.felt`.** A link inside a store to anywhere else (`/`, a data directory) mounts nothing, a linked directory this account may not read is skipped, and a fiber file linked to a device is not read. One such link committed to a shared store used to fail the listing of every store that mounts it.
 
+### Changed
+
+- `felt find` and `felt ls <query>` parse only the files that hold the words, so a search for something rare is about four times as fast. A search warns of an unreadable fiber only when its file holds the words; `felt check` lists them all.
+
 ### Fixed
 
 - **A link in an outcome counts as a link.** `felt nest` and `felt rename` rewrite it, `felt show` lists it under `Refs` and `--citations`, and `felt check` warns when it is dead. Only links in bodies were followed, so a move left outcomes pointing at the old place.
