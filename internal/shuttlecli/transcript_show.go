@@ -256,6 +256,7 @@ func (a *app) wrapShowForTranscripts(show *cobra.Command) *cobra.Command {
 	var around, before, after, tail int
 	var backendOverride string
 	fiberRun := show.RunE
+	fiberFlags := flagNames(show)
 	show.Use = "show <fiber-id | session[/agent][@host][:line]>"
 	show.Short = "Show a fiber, or a stretch of a session transcript"
 	show.Long += `
@@ -277,13 +278,27 @@ is in the margin; show <session>:<line> recenters there.`
 	show.Flags().IntVar(&after, "after", 0, "transcripts: user and assistant messages to show after the line (default --around)")
 	show.Flags().IntVar(&tail, "tail", 0, "transcripts: show the session's last N user and assistant messages")
 	show.Flags().StringVar(&backendOverride, "backend", "", "transcripts: search backend override for remote sessions")
+	transcriptFlags := flagNames(show, fiberFlags...)
 	show.RunE = func(cmd *cobra.Command, args []string) error {
 		addr, ok := parseTranscriptAddress(args[0])
 		if !ok {
+			if err := refuseFlags(cmd, fmt.Sprintf("is for a transcript address, and %s is not one", args[0]), transcriptFlags...); err != nil {
+				return err
+			}
 			return fiberRun(cmd, args)
 		}
-		if addr.Line == 0 && addr.Host == "" && tail == 0 {
-			if err := fiberRun(cmd, args); err == nil || !strings.HasPrefix(err.Error(), "no fiber found") {
+		// A session prefix can spell a fiber's name too; a flag only a
+		// transcript takes says which is meant.
+		if addr.Line == 0 && addr.Host == "" && refuseFlags(cmd, "", transcriptFlags...) == nil {
+			if err := fiberRun(cmd, args); err == nil || !strings.HasPrefix(err.Error(), "no fiber found") || refuseFlags(cmd, "", fiberFlags...) != nil {
+				return err
+			}
+		}
+		if err := refuseFlags(cmd, "is for a fiber, and "+args[0]+" is a transcript address", fiberFlags...); err != nil {
+			return err
+		}
+		if addr.Line == 0 || tail > 0 {
+			if err := refuseFlags(cmd, "shows messages around a line: it takes <session>:<line> and no --tail", "around", "before", "after"); err != nil {
 				return err
 			}
 		}

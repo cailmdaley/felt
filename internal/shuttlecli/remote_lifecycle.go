@@ -13,6 +13,7 @@ import (
 
 	"github.com/cailmdaley/felt/internal/daemonclient"
 	"github.com/cailmdaley/felt/internal/felt"
+	"github.com/cailmdaley/felt/internal/shuttle"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
@@ -390,6 +391,33 @@ func (a *app) forwardDispatch(cmd *cobra.Command, args []string, owner string, f
 // carryFlagUsage is the one description of --carry on the verbs that carry
 // this host's document to a remote owner.
 const carryFlagUsage = "Send this host's version of the constitution even when the owner holds its own"
+
+// refuseUnsentCarry refuses --carry where the verb would send no copy: this
+// host owns the fiber, or holds no copy of it that carries a shuttle: block.
+func (a *app) refuseUnsentCarry(cmd *cobra.Command, query string) error {
+	f, st, _, err := a.shuttleResolveFiberRef(query, true)
+	if err != nil {
+		return fmt.Errorf("--carry sends this host's copy of the fiber: %w", err)
+	}
+	if st == nil {
+		return fmt.Errorf("--carry sends this host's copy of the fiber, and this host holds none of %s", query)
+	}
+	block, ok, err := shuttle.BlockOf(f)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("--carry sends this host's copy to the fiber's owner, and %s has no shuttle: block to name one", query)
+	}
+	owner, err := a.routeOwnerForCommand(cmd, []string{query}, block.Host)
+	if err != nil {
+		return err
+	}
+	if owner == "" {
+		return fmt.Errorf("--carry sends this host's copy to the fiber's owner, and this host owns %s: leave it out", query)
+	}
+	return nil
+}
 
 // carryDocument adds this host's copy of f to a remote resume or dispatch, so
 // the owner judges the constitution the caller sees: the owner adopts it unless
