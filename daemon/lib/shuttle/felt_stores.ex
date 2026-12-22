@@ -25,7 +25,9 @@ defmodule Shuttle.FeltStores do
   out of everything the Poller acts on, and `check_starts_work/1` is the question
   every launch asks of the document it will work from.
 
-  A registry that cannot be read or parsed keeps the lists last read from it.
+  A registry that cannot be read or parsed keeps the lists last read from it. So
+  does one whose `allowed_signers` would check no store it lists (a misspelt key,
+  or a path in neither list), since the store it means would start work unchecked.
   """
 
   alias Shuttle.{CommitSignature, PathListConfig}
@@ -259,17 +261,63 @@ defmodule Shuttle.FeltStores do
   defp read_lists do
     key = Shuttle.Env.scope_key(@lists_key)
 
-    case PathListConfig.read_configured_with_map(@spec_) do
+    case read_checked_lists() do
       {:ok, lists} ->
         :persistent_term.put(key, lists)
         {:ok, lists}
 
       {:error, _reason} = error ->
+        warn_invalid()
+
         case :persistent_term.get(key, nil) do
           nil -> error
           lists -> {:ok, lists}
         end
     end
+  end
+
+  defp read_checked_lists do
+    with {:ok, lists} <- PathListConfig.read_configured_with_map(@spec_) do
+      if unlisted_signed_store(lists), do: {:error, :malformed}, else: {:ok, lists}
+    end
+  end
+
+  # Every read asks for the lists, so the same problem is logged once an hour.
+  @warn_every_ms 3_600_000
+
+  defp warn_invalid do
+    problem = registry_problem()
+    key = {__MODULE__, :warned}
+
+    if Shuttle.RuntimeCache.peek(key) != {:ok, problem} do
+      Shuttle.RuntimeCache.put(key, problem, @warn_every_ms)
+      Logger.warning("Store registry not applied: #{problem}")
+    end
+  end
+
+  # Why the registry on disk cannot be used, in the words Settings refuses it with.
+  defp registry_problem do
+    with {:ok, text} <- Shuttle.RuntimeDocuments.read(config_path()),
+         {:error, problem} <- Shuttle.ConfigFiles.validate(:stores, text) do
+      "#{config_path()}: #{problem}"
+    else
+      _ -> "#{config_path()} cannot be read"
+    end
+  end
+
+  @doc "The unknown key of a decoded `stores.json` that reads like a misspelt `allowed_signers`, or nil."
+  @spec misspelt_signers_key(map()) :: String.t() | nil
+  def misspelt_signers_key(document), do: PathListConfig.misspelt_map_key(@spec_, document)
+
+  @doc "The first `allowed_signers` store that is in neither list, or nil."
+  @spec unlisted_signed_store({[term()], [term()], PathListConfig.path_map()}) :: String.t() | nil
+  def unlisted_signed_store({_starting, _notes_only, signers}) when signers == %{}, do: nil
+
+  def unlisted_signed_store({starting, notes_only, signers}) do
+    listed =
+      for store <- starting ++ notes_only, is_binary(store), do: realpath(String.trim(store))
+
+    Enum.find(Map.keys(signers), &(realpath(String.trim(&1)) not in listed))
   end
 
   @doc """
@@ -530,8 +578,7 @@ defmodule Shuttle.FeltStores do
       :unreadable ->
         {:error,
          {:notes_only,
-          "#{config_path()} cannot be read or is not valid JSON, so no store on this host " <>
-            "may start work until it is repaired."}}
+          "#{registry_problem()}. No store on this host may start work until it is repaired."}}
 
       {:notes_only, store} ->
         {:error,
@@ -1083,11 +1130,31 @@ defmodule Shuttle.FeltStores do
 
   defp ulid_or_nil(_), do: nil
 
-  @doc "Persist the stores whose notes may start work, and notes_only / allowed_signers unless nil."
+  @doc """
+  Persist the stores whose notes may start work, and notes_only /
+  allowed_signers unless nil. Refuses to drop a store that `allowed_signers`
+  names: listed again later, it would have to be checked again.
+  """
   @spec save(store_list(), store_list() | nil, PathListConfig.path_map() | nil) ::
           {:ok, store_list()} | {:error, term()}
-  def save(stores, notes_only \\ nil, allowed_signers \\ nil) when is_list(stores),
-    do: PathListConfig.save(@spec_, stores, notes_only, allowed_signers)
+  def save(stores, notes_only \\ nil, allowed_signers \\ nil) when is_list(stores) do
+    Shuttle.RuntimeDocuments.change(config_path(), fn ->
+      signers = allowed_signers || PathListConfig.registered_map(@spec_)
+      lists = {stores, notes_only || registered_notes_only(), signers}
+
+      case unlisted_signed_store(lists) do
+        nil ->
+          with {:error, {:file_error, :malformed}} <-
+                 PathListConfig.save(@spec_, stores, notes_only, allowed_signers),
+               do: {:error, registry_problem()}
+
+        store ->
+          {:error,
+           "allowed_signers in #{config_path()} names #{store}, which these lists leave out; " <>
+             "correct or remove that entry first"}
+      end
+    end)
+  end
 
   @doc """
   Where the registry file resolves: `SHUTTLE_STORES_FILE`, else
