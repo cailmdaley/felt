@@ -25,7 +25,7 @@ defmodule ShuttleWeb.RexPageFocusControllerTest do
 
     # Isolate the focus state agent per test.
     focus_pid = start_supervised!({Agent, fn -> %{recent: %{}, single_open: %{}} end})
-    Env.put_app_env(RexPageFocus, focus_pid)
+    Env.put_server(RexPageFocus, focus_pid)
 
     FakeRex.clients([
       %{
