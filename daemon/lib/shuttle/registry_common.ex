@@ -178,6 +178,8 @@ defmodule Shuttle.RegistryCommon do
   @spec conditional_get(module(), String.t(), String.t() | nil, non_neg_integer()) ::
           {:ok, non_neg_integer(), list(), binary()} | {:error, term()}
   def conditional_get(client, url, etag, timeout_ms) do
+    Code.ensure_loaded?(client)
+
     if function_exported?(client, :get, 3) do
       headers = if is_binary(etag), do: [{"if-none-match", etag}], else: []
       client.get(url, headers, timeout_ms)

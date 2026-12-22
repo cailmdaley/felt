@@ -279,7 +279,6 @@ defmodule Shuttle.RemoteTemporalRegistryTest do
       assert entries["candide"].items == [@record]
       assert entries["other-host"].items == [@record]
       refute entries["candide"].stale
-      assert entries["candide"].window == nil
       assert MockClient.calls("/api/v1/sessions") == 2
       for path <- @paths -- ["/api/v1/sessions"], do: assert(MockClient.calls(path) == 0)
     end

@@ -845,54 +845,32 @@ defmodule Shuttle.RemoteRegistry do
   defp recovery_action_due?(_, _now), do: false
 
   defp fetch_snapshot(%Remote{} = remote, client, entry) do
+    etag = entry.etag
     url = Remote.state_url(remote)
-    etag = Map.get(entry, :etag)
 
-    Code.ensure_loaded?(client)
-
-    response =
-      if function_exported?(client, :get, 3) do
-        headers = if is_binary(etag), do: [{"if-none-match", etag}], else: []
-        client.get(url, headers, remote.request_timeout_ms)
-      else
-        client.get(url, remote.request_timeout_ms)
-      end
-
-    case response do
-      {:ok, body} ->
-        decode_snapshot(remote, body, nil)
-
+    case RegistryCommon.conditional_get(client, url, etag, remote.request_timeout_ms) do
       {:ok, 200, headers, body} ->
-        decode_snapshot(remote, body, header(headers, "etag"))
+        decode_snapshot(remote, body, RegistryCommon.header_value(headers, "etag"))
 
-      {:ok, 304, headers, _body}
-      when is_binary(etag) and is_map(entry) and not is_nil(entry.snapshot) ->
-        returned_etag = header(headers, "etag")
-
-        if is_nil(returned_etag) or returned_etag == etag,
+      {:ok, 304, headers, _body} when is_binary(etag) and not is_nil(entry.snapshot) ->
+        if RegistryCommon.header_value(headers, "etag") in [nil, etag],
           do: {:not_modified, etag},
           else: {:error, :validator_mismatch}
 
       {:ok, 304, _headers, _body} ->
         {:error, :not_modified_without_snapshot}
 
-      {:ok, status, _headers, body} when status == 503 ->
-        case busy_response(body) do
-          {:busy, reason} -> {:busy, reason}
-          :other -> {:error, {:http_status, 503}}
-        end
+      {:ok, 503, _headers, body} ->
+        unavailable(body)
+
+      {:ok, status, _headers, _body} ->
+        {:error, {:http_status, status}}
 
       {:error, {:http_status, 503, body}} ->
-        case busy_response(body) do
-          {:busy, reason} -> {:busy, reason}
-          :other -> {:error, {:http_status, 503}}
-        end
+        unavailable(body)
 
       {:error, reason} ->
         {:error, reason}
-
-      other ->
-        {:error, {:unexpected_response, other}}
     end
   end
 
@@ -907,27 +885,18 @@ defmodule Shuttle.RemoteRegistry do
     end
   end
 
-  defp header(headers, name) when is_list(headers) do
-    Enum.find_value(headers, fn
-      {key, value} when is_binary(key) -> if String.downcase(key) == name, do: value
-      _ -> nil
-    end)
-  end
-
-  defp header(_, _), do: nil
-
-  defp busy_response(body) when is_binary(body) do
+  # A daemon that answers 503 for one of these reasons is up, so it needs no
+  # recovery.
+  defp unavailable(body) do
     case Jason.decode(body) do
       {:ok, %{"error" => error} = payload} when error in ["poller_unavailable", "booting"] ->
-        detail = Map.get(payload, "reason")
+        detail = payload["reason"]
         {:busy, if(is_binary(detail), do: "#{error}: #{detail}", else: error)}
 
       _ ->
-        :other
+        {:error, {:http_status, 503}}
     end
   end
-
-  defp busy_response(_), do: :other
 
   defp busy_entry(entry, reason, now) do
     if entry.last_error != reason do
@@ -936,7 +905,7 @@ defmodule Shuttle.RemoteRegistry do
       Logger.debug("RemoteRegistry: #{entry.remote.name} remains unavailable: #{reason}")
     end
 
-    %{entry | last_attempt_at: now, stale: true, last_error: reason, recovery: %Recovery{}}
+    %{entry | last_attempt_at: now, last_error: reason, recovery: %Recovery{}}
   end
 
   defp success_entry(entry, snapshot, now, etag) do
@@ -946,7 +915,6 @@ defmodule Shuttle.RemoteRegistry do
       snapshot: snapshot,
       last_polled_at: now,
       last_attempt_at: now,
-      stale: false,
       last_error: nil,
       etag: etag,
       remote: remote,
@@ -959,7 +927,6 @@ defmodule Shuttle.RemoteRegistry do
       entry
       | last_polled_at: now,
         last_attempt_at: now,
-        stale: false,
         last_error: nil,
         etag: etag,
         recovery: %Recovery{}
@@ -1015,7 +982,6 @@ defmodule Shuttle.RemoteRegistry do
       snapshot: snapshot,
       last_polled_at: last_polled_at,
       last_attempt_at: now,
-      stale: true,
       last_error: reason,
       etag: Map.get(entry, :etag),
       remote: remote,
@@ -1285,7 +1251,6 @@ defmodule Shuttle.RemoteRegistry do
       snapshot: nil,
       last_polled_at: nil,
       last_attempt_at: nil,
-      stale: true,
       last_error: nil,
       etag: nil,
       remote: remote,
