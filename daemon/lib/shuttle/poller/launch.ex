@@ -7,9 +7,18 @@ defmodule Shuttle.Poller.Launch do
   require Logger
 
   alias Shuttle.{Dispatcher, Poller}
-  alias Shuttle.Poller.{Breakers, Discovery, Eligibility, Pulse, SessionReconciliation, State}
 
-  def dispatch_request(state, fiber_id, opts) do
+  alias Shuttle.Poller.{
+    Breakers,
+    Discovery,
+    Eligibility,
+    Launches,
+    Pulse,
+    SessionReconciliation,
+    State
+  }
+
+  def dispatch_request(state, fiber_id, opts, from) do
     {runtime_key, fiber_id} = Poller.resolve_identity(state, fiber_id)
     state = Poller.reconcile_running_fiber(state, fiber_id)
     uid = Poller.resolved_uid(state, fiber_id, runtime_key)
@@ -52,7 +61,7 @@ defmodule Shuttle.Poller.Launch do
 
     case preparation do
       {:ok, state} ->
-        case dispatch_prepared(state, fiber_id, runtime_key, uid, opts) do
+        case dispatch_prepared(state, fiber_id, runtime_key, uid, opts, from) do
           {:pasted, result, state} ->
             state =
               case Keyword.get(opts, :answered_by) do
@@ -68,29 +77,6 @@ defmodule Shuttle.Poller.Launch do
 
             {:reply, result, state}
 
-          {:reply, {:ok, _} = result, state} ->
-            {_, state} =
-              cond do
-                Keyword.get(opts, :inbox, false) ->
-                  {:ok, state}
-
-                Keyword.get(opts, :answered_by) ->
-                  Poller.write_lifecycle(
-                    state,
-                    :clear_ask,
-                    fiber_id,
-                    clear_ask_args(Keyword.get(opts, :answered_by), opts)
-                  )
-
-                Keyword.get(opts, :line_recorded, false) ->
-                  Poller.write_lifecycle(state, :clear_ask, fiber_id, ["--no-board"])
-
-                true ->
-                  Poller.write_lifecycle(state, :clear_ask, fiber_id)
-              end
-
-            {:reply, result, state}
-
           other ->
             other
         end
@@ -98,6 +84,19 @@ defmodule Shuttle.Poller.Launch do
       {:error, reason, state} ->
         {:reply, {:error, reason}, state}
     end
+  end
+
+  # A launch a request started answers its ask.
+  defp request_launched(state, fiber_id, opts) do
+    args =
+      cond do
+        Keyword.get(opts, :inbox, false) -> nil
+        by = Keyword.get(opts, :answered_by) -> clear_ask_args(by, opts)
+        Keyword.get(opts, :line_recorded, false) -> ["--no-board"]
+        true -> []
+      end
+
+    if args, do: elem(Poller.write_lifecycle(state, :clear_ask, fiber_id, args), 1), else: state
   end
 
   def inbox_admission(state, fiber_id, runtime_key, replacing \\ false) do
@@ -129,7 +128,13 @@ defmodule Shuttle.Poller.Launch do
     end
   end
 
-  def do_dispatch_fiber(%State{} = state, fiber, opts \\ []) do
+  @doc """
+  Launches a worker for `fiber`. The launch may outlast this call: `done` gets
+  the state and `{:ok, session}` or `{:error, reason}` when it has ended, and
+  answers the next state. `through:` wraps the launch itself, inside its task;
+  an answer of `{:not_launched, _}` from it leaves no trace of a try.
+  """
+  def do_dispatch_fiber(%State{} = state, fiber, opts, done \\ fn state, _result -> state end) do
     fiber_id = Map.get(fiber, "id", "")
 
     project_dir =
@@ -139,7 +144,9 @@ defmodule Shuttle.Poller.Launch do
 
     case project_dir do
       {:error, reason} ->
-        {Breakers.record_dispatch_failure(state, fiber, reason), {:error, {:not_eligible, reason}}}
+        state
+        |> Breakers.record_dispatch_failure(fiber, reason)
+        |> done.({:error, {:not_eligible, reason}})
 
       {:ok, project_dir} ->
         runtime_key = Poller.runtime_key_for_fiber(fiber)
@@ -151,7 +158,7 @@ defmodule Shuttle.Poller.Launch do
 
         felt_store = Poller.owning_store(fiber_id, state)
         work_dir = Keyword.get(opts, :work_dir) || project_dir || felt_store
-        spawn_worker(state, fiber, fiber_id, runtime_key, felt_store, work_dir, opts)
+        spawn_worker(state, fiber, fiber_id, runtime_key, felt_store, work_dir, opts, done)
     end
   end
 
@@ -219,9 +226,9 @@ defmodule Shuttle.Poller.Launch do
     end
   end
 
-  defp dispatch_prepared(state, fiber_id, runtime_key, uid, opts) do
+  defp dispatch_prepared(state, fiber_id, runtime_key, uid, opts, from) do
     case Poller.cut_open_session_for_fresh(state, fiber_id, runtime_key, uid, opts) do
-      {:ok, state} -> dispatch_after_cut(state, fiber_id, runtime_key, uid, opts)
+      {:ok, state} -> dispatch_after_cut(state, fiber_id, runtime_key, uid, opts, from)
       {:error, reason, state} -> {:reply, {:error, reason}, state}
     end
   end
@@ -233,7 +240,7 @@ defmodule Shuttle.Poller.Launch do
     end
   end
 
-  defp dispatch_after_cut(state, fiber_id, runtime_key, uid, opts) do
+  defp dispatch_after_cut(state, fiber_id, runtime_key, uid, opts, from) do
     message = Keyword.get(opts, :user_message)
 
     paste_into =
@@ -271,8 +278,16 @@ defmodule Shuttle.Poller.Launch do
         case fetch_fiber_for_dispatch(fiber_id, state) do
           {:ok, fiber} ->
             if Eligibility.dispatch_eligible?(fiber, state, opts) do
-              {new_state, result} = do_dispatch_fiber(state, fiber, opts)
-              {:reply, result, new_state}
+              {:noreply,
+               do_dispatch_fiber(state, fiber, Keyword.put(opts, :requested, true), fn
+                 state, {:ok, _} = result ->
+                   state
+                   |> request_launched(fiber_id, opts)
+                   |> Launches.answer_later(from, result)
+
+                 state, result ->
+                   Launches.answer_later(state, from, result)
+               end)}
             else
               {:reply, {:error, Eligibility.dispatch_ineligible_reason(fiber, state, opts)}, state}
             end
@@ -443,33 +458,66 @@ defmodule Shuttle.Poller.Launch do
     {:error, {:arm_refused, %{message: message, needs: needs}}}
   end
 
-  defp spawn_worker(state, fiber, fiber_id, runtime_key, felt_store, work_dir, opts) do
+  defp spawn_worker(state, fiber, fiber_id, runtime_key, felt_store, work_dir, opts, done) do
     prompt_context = Poller.dispatch_prompt_context(fiber, opts)
     identity_token = make_ref()
+    through = Keyword.get(opts, :through, & &1.())
 
-    case Dispatcher.dispatch(
-           fiber_id,
-           poller: state.self_ref,
-           identity_token: identity_token,
-           own_host_id: state.own_host_id,
-           runner: state.runner,
-           work_dir: work_dir,
-           prompt_context: prompt_context,
-           felt_store: felt_store,
-           force: Keyword.get(opts, :force, false),
-           inbox: Keyword.get(opts, :inbox, false),
-           user_message: Keyword.get(opts, :user_message),
-           user_message_from: Keyword.get(opts, :user_message_from),
-           resume_mode: Keyword.get(opts, :resume_mode),
-           resume_session: Keyword.get(opts, :resume_session),
-           restoration:
-             not Keyword.get(opts, :force, false) and
-               is_nil(Keyword.get(opts, :user_message)) and
-               is_nil(Keyword.get(opts, :resume_mode)) and
-               not Eligibility.standing?(fiber) and Shuttle.Continuation.restoration?(fiber),
-           threads: Poller.cached_thread_inputs(state),
-           exclude: Poller.other_worker_sessions(state, Poller.session_bindings(), runtime_key)
-         ) do
+    # Built here: the task gets these values, never a copy of the state.
+    dispatch_opts = [
+      poller: state.self_ref,
+      identity_token: identity_token,
+      own_host_id: state.own_host_id,
+      runner: state.runner,
+      work_dir: work_dir,
+      prompt_context: prompt_context,
+      felt_store: felt_store,
+      force: Keyword.get(opts, :force, false),
+      inbox: Keyword.get(opts, :inbox, false),
+      user_message: Keyword.get(opts, :user_message),
+      user_message_from: Keyword.get(opts, :user_message_from),
+      resume_mode: Keyword.get(opts, :resume_mode),
+      resume_session: Keyword.get(opts, :resume_session),
+      restoration:
+        not Keyword.get(opts, :force, false) and
+          is_nil(Keyword.get(opts, :user_message)) and
+          is_nil(Keyword.get(opts, :resume_mode)) and
+          not Eligibility.standing?(fiber) and Shuttle.Continuation.restoration?(fiber),
+      threads: Poller.cached_thread_inputs(state),
+      exclude: Poller.other_worker_sessions(state, Poller.session_bindings(), runtime_key)
+    ]
+
+    if Launches.taken?(state, runtime_key) do
+      done.(state, {:error, :already_running})
+    else
+      Launches.start(state, %{
+        key: runtime_key,
+        fiber_id: fiber_id,
+        token: identity_token,
+        autonomous: not Keyword.get(opts, :requested, false),
+        work: fn -> through.(fn -> Dispatcher.dispatch(fiber_id, dispatch_opts) end) end,
+        finish: fn state, outcome ->
+          {state, result} =
+            launched(state, fiber, outcome, %{
+              fiber_id: fiber_id,
+              runtime_key: runtime_key,
+              felt_store: felt_store,
+              prompt_context: prompt_context,
+              identity_token: identity_token,
+              inbox: Keyword.get(opts, :inbox, false)
+            })
+
+          done.(state, result)
+        end
+      })
+    end
+  end
+
+  # What the launch came to, folded into the state of the moment it ended.
+  defp launched(state, fiber, outcome, launch) do
+    %{fiber_id: fiber_id, runtime_key: runtime_key} = launch
+
+    case outcome do
       {:ok, session} ->
         dispatched_fiber =
           case Poller.fetch_fiber_full(fiber_id, state) do
@@ -513,10 +561,10 @@ defmodule Shuttle.Poller.Launch do
             dispatched_fiber,
             session,
             Eligibility.agent_id_from_fiber(fiber),
-            felt_store
+            launch.felt_store
           )
-          |> Map.merge(Poller.running_prompt_metadata(prompt_context))
-          |> Map.put(:identity_token, identity_token)
+          |> Map.merge(Poller.running_prompt_metadata(launch.prompt_context))
+          |> Map.put(:identity_token, launch.identity_token)
           |> Map.put(:session_uuid, nil)
           |> Map.put(:quiet_resume, quiet_resume)
           |> then(fn meta ->
@@ -525,12 +573,7 @@ defmodule Shuttle.Poller.Launch do
 
         case Poller.register_running(state, fiber_id, runtime_key, running_meta) do
           {:ok, state} ->
-            state =
-              state
-              |> Poller.refresh_worker_document(fiber_id)
-              |> Poller.consume_dispatched_identity(fiber_id, identity_token)
-
-            {state, {:ok, session}}
+            {Poller.refresh_worker_document(state, fiber_id), {:ok, session}}
 
           {:error, reason} ->
             Logger.error("Failed to start watcher for #{fiber_id}: #{inspect(reason)}")
@@ -547,8 +590,11 @@ defmodule Shuttle.Poller.Launch do
         Logger.debug("Dispatch waiting for #{fiber_id}: #{message}")
         {Breakers.record_dispatch_failure(state, fiber, reason), {:error, reason}}
 
+      {:not_launched, reason} ->
+        {state, {:error, reason}}
+
       {:error, reason} ->
-        if Keyword.get(opts, :inbox, false) and Shuttle.Delivery.gate_refusal?(reason),
+        if launch.inbox and Shuttle.Delivery.gate_refusal?(reason),
           do: {state, {:error, reason}},
           else: {failed_dispatch(state, fiber, fiber_id, reason), {:error, reason}}
     end

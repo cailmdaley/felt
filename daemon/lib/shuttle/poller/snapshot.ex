@@ -420,6 +420,8 @@ defmodule Shuttle.Poller.Snapshot do
   defp format_block_reason({:arm_refused, %{message: message}}),
     do: "start refused: #{message}"
 
+  defp format_block_reason({:launch_crashed, message}), do: "the launch crashed: #{message}"
+
   defp format_block_reason(reason) when is_atom(reason), do: Atom.to_string(reason)
   defp format_block_reason(reason) when is_binary(reason), do: reason
   defp format_block_reason(reason), do: inspect(reason)

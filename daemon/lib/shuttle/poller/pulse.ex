@@ -45,12 +45,10 @@ defmodule Shuttle.Poller.Pulse do
         state
 
       is_map(row) and row["pending"] ->
-        {next, _} = Launch.do_dispatch_fiber(state, fiber, resume_mode: "pulse")
-        next
+        Launch.do_dispatch_fiber(state, fiber, resume_mode: "pulse")
 
       held? ->
-        {next, _} = Launch.do_dispatch_fiber(state, fiber)
-        next
+        Launch.do_dispatch_fiber(state, fiber, [])
 
       Shuttle.Pulse.window_reset_due?(fiber, row, now) ->
         start_pulse_window(state, fiber, now)
@@ -59,14 +57,7 @@ defmodule Shuttle.Poller.Pulse do
         key = Poller.runtime_key_for_fiber(fiber)
 
         if Shuttle.Pulse.in_window?(Shuttle.Pulse.config(fiber).window, now) do
-          case Launch.do_dispatch_fiber(state, fiber, resume_mode: "fresh") do
-            {launched, {:ok, _}} ->
-              pulses = Shuttle.Pulse.advance(launched.pulses, fiber, now)
-              persist_pulses(launched, Shuttle.Pulse.delivered(pulses, key, now))
-
-            {failed, _error} ->
-              failed
-          end
+          start_window_session(state, fiber, key, now)
         else
           persist_pulses(state, Shuttle.Pulse.advance(state.pulses, fiber, now))
         end
@@ -78,45 +69,43 @@ defmodule Shuttle.Poller.Pulse do
 
         if next.pulses == pulses and
              Shuttle.Pulse.in_window?(Shuttle.Pulse.config(fiber).window, now) do
-          result =
-            Shuttle.InboxRecord.submit(
-              Poller.fiber_address(fiber),
-              Shuttle.Pulse.message(row, now),
-              Shuttle.Pulse.message_id(Poller.runtime_key_for_fiber(fiber), row),
-              "shuttle",
-              fn _entry ->
-                case Launch.do_dispatch_fiber(next, fiber,
-                       resume_mode: "pulse",
-                       user_message: Shuttle.Pulse.message(row, now)
-                     ) do
-                  {state, {:ok, _}} -> {:ok, state}
-                  {state, error} -> {:error, {state, error}}
-                end
-              end,
-              source: "pulse",
-              entry: %{fiber: fiber, felt_store: Poller.owning_store(Poller.fiber_address(fiber), next)}
-            )
+          key = Poller.runtime_key_for_fiber(fiber)
+          message = Shuttle.Pulse.message(row, now)
 
-          case result do
-            {:ok, state} ->
-              persist_pulses(
-                state,
-                Shuttle.Pulse.delivered(state.pulses, Poller.runtime_key_for_fiber(fiber), now)
-              )
+          entry = %{
+            fiber: fiber,
+            felt_store: Poller.owning_store(Poller.fiber_address(fiber), next)
+          }
 
-            {:error, {%State{} = state, _}} ->
-              state
-
-            _ ->
-              next
+          # The tick is recorded in the inbox around the launch that carries it.
+          record = fn launch ->
+            case Shuttle.InboxRecord.submit(
+                   Poller.fiber_address(fiber),
+                   message,
+                   Shuttle.Pulse.message_id(key, row),
+                   "shuttle",
+                   fn _entry -> launch.() end,
+                   source: "pulse",
+                   entry: entry
+                 ) do
+              {:duplicate, _, _} = answered -> {:not_launched, answered}
+              {:error, {:inbox_record, _} = reason} -> {:not_launched, reason}
+              launched -> launched
+            end
           end
+
+          Launch.do_dispatch_fiber(
+            next,
+            fiber,
+            [resume_mode: "pulse", user_message: message, through: record],
+            &pulse_started(&1, &2, key, now)
+          )
         else
           next
         end
 
       true ->
-        {next, _} = Launch.do_dispatch_fiber(state, fiber)
-        next
+        Launch.do_dispatch_fiber(state, fiber, [])
     end
   end
 
@@ -329,6 +318,22 @@ defmodule Shuttle.Poller.Pulse do
     end
   end
 
+  defp start_window_session(state, fiber, key, now) do
+    Launch.do_dispatch_fiber(state, fiber, [resume_mode: "fresh"], fn
+      state, {:ok, _} ->
+        pulses = Shuttle.Pulse.advance(state.pulses, fiber, now)
+        persist_pulses(state, Shuttle.Pulse.delivered(pulses, key, now))
+
+      state, _error ->
+        state
+    end)
+  end
+
+  defp pulse_started(state, {:ok, _}, key, now),
+    do: persist_pulses(state, Shuttle.Pulse.delivered(state.pulses, key, now))
+
+  defp pulse_started(state, _error, _key, _now), do: state
+
   defp replace_pulse_session(state, fiber, now) do
     fiber_id = Poller.fiber_address(fiber)
 
@@ -336,18 +341,7 @@ defmodule Shuttle.Poller.Pulse do
       if Poller.running_worker(next, fiber_id) do
         next
       else
-        {next, result} = Launch.do_dispatch_fiber(next, fiber, resume_mode: "fresh")
-
-        if match?({:ok, _}, result) do
-          pulses = next.pulses |> Shuttle.Pulse.advance(fiber, now)
-
-          persist_pulses(
-            next,
-            Shuttle.Pulse.delivered(pulses, Poller.runtime_key_for_fiber(fiber), now)
-          )
-        else
-          next
-        end
+        start_window_session(next, fiber, Poller.runtime_key_for_fiber(fiber), now)
       end
     else
       {:error, _reason, next} -> next

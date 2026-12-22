@@ -13,6 +13,15 @@ The operator-facing lifecycle is in [Lifecycle](../shuttle/lifecycle.md).
   running/claimed (see `eligible?/2` in poller.ex). A listing that fails or times out degrades that store to its
   last-known rows for the tick; there is no broader fallback listing. A shuttle
   CLI too old for the projection flags shows up at boot as a contract skew.
+- **A launch runs beside the Poller, not in it** (`Shuttle.Poller.Launches`).
+  Preflight, the terminal and the document stamps can take many seconds, so a
+  supervised task does them while the Poller keeps answering. Only the Poller
+  changes its state: once before the task starts, and once when it reports back.
+  Until then the launch holds a worker slot, and a request naming its fiber waits
+  for it. Requests that could concern any terminal (adoption, migration, a claim)
+  and the poll's observed world wait for every launch, and a poll cycle ends when
+  its own launches have. The cycle starts at most four at once; one a person asked
+  for never queues behind them. A launch that crashes is a failed dispatch.
 - **Host identity is shuttle's.** The Poller takes `SHUTTLE_HOST` (trimmed) or
   asks `shuttle host --json` once at boot and freezes the answer; a shuttle CLI
   that cannot answer stops the daemon from booting. The host-file and hostname
@@ -20,7 +29,7 @@ The operator-facing lifecycle is in [Lifecycle](../shuttle/lifecycle.md).
 - **Eligibility is pure; the filesystem is the dispatch action's business.**
   `eligible?/2` reads fiber frontmatter and in-memory runtime maps and nothing
   else. Whether a `project_dir` exists is decided inside
-  `do_dispatch_fiber/3` — for a fiber that has passed every pure gate and is
+  `do_dispatch_fiber/4` — for a fiber that has passed every pure gate and is
   about to have a worker spawned into that directory. The reason is TCC: a
   `project_dir` in a macOS file provider (iCloud Drive,
   `~/Library/CloudStorage`) answers every touch with an "access data from other

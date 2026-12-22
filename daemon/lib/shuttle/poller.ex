@@ -44,6 +44,7 @@ defmodule Shuttle.Poller do
     Discovery,
     Eligibility,
     Launch,
+    Launches,
     Migration,
     Publisher,
     Pulse,
@@ -179,6 +180,17 @@ defmodule Shuttle.Poller do
       # `{message_id, launched}` of the latest captures sent under an id, newest
       # first: a repeat, sent because the first answer was lost, starts nothing.
       captures: [],
+      # Launches in flight (`Shuttle.Poller.Launches`): `%{task ref => launch}`,
+      # the poll cycle's launches queued behind them, what waits for one as
+      # `{subject, item}`, and the answers due once the state is published.
+      launches: %{},
+      launch_queue: [],
+      launch_waiting: [],
+      launch_answers: [],
+      # A poll's world that came back while a launch was in flight, and the
+      # process scan of a cycle that ends once its launches have.
+      held_world: nil,
+      cycle_end: nil,
       standing_roles: [],
       pulses: %{},
       pulse_jobs: %{},
@@ -1237,8 +1249,13 @@ defmodule Shuttle.Poller do
     do: {:reply, {:error, {:boot_hold, hold}}, state}
 
   def handle_call(request, from, state) do
-    transition_call(request, from, state)
-    |> publish_after_transition(request)
+    if Launches.holds?(state, request) do
+      {:noreply, Launches.wait(state, :request, {request, from})}
+    else
+      transition_call(request, from, state)
+      |> publish_after_transition(request)
+      |> Launches.answer()
+    end
   end
 
   @impl true
@@ -1258,9 +1275,70 @@ defmodule Shuttle.Poller do
   def handle_info(_message, %State{boot_hold: hold} = state) when not is_nil(hold),
     do: {:noreply, state}
 
+  def handle_info({ref, outcome}, state) when is_map_key(state.launches, ref) do
+    Process.demonitor(ref, [:flush])
+    end_launch(state, ref, outcome)
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, reason}, state)
+      when is_map_key(state.launches, ref),
+      do: end_launch(state, ref, {:error, {:launch_crashed, Exception.format_exit(reason)}})
+
   def handle_info(message, state) do
-    transition_info(message, state)
-    |> publish_after_transition(message)
+    case Launches.awaiting(state, message) do
+      nil -> transition_info(message, state) |> publish_after_transition(message)
+      ref -> {:noreply, Launches.wait(state, ref, message)}
+    end
+  end
+
+  # Registers what the launch started, publishes and answers it, then lets
+  # through what waited: requests for its fiber, and after the last launch the
+  # poll cycle.
+  defp end_launch(state, ref, outcome) do
+    {launch, messages, state} = Launches.pop(state, ref)
+
+    {:noreply, state} =
+      messages
+      |> Enum.reduce(launch.finish.(state, outcome), fn message, state ->
+        {:noreply, state} = transition_info(message, state)
+        state
+      end)
+      |> then(&{:noreply, &1})
+      |> publish_after_transition(:launch_ended)
+      |> Launches.answer()
+
+    {requests, state} = state |> Launches.start_queued() |> Launches.released()
+
+    requests
+    |> Enum.reduce(state, fn {request, from}, state ->
+      case handle_call(request, from, state) do
+        {:reply, reply, state} ->
+          GenServer.reply(from, reply)
+          state
+
+        {:noreply, state} ->
+          state
+      end
+    end)
+    |> resume_cycle()
+    |> publish_after_transition(:poll_world)
+  end
+
+  defp resume_cycle(state) do
+    cond do
+      Launches.any?(state) ->
+        {:noreply, state}
+
+      state.held_world ->
+        transition_info(state.held_world, %{state | held_world: nil})
+
+      state.cycle_end ->
+        {:procs, procs} = state.cycle_end
+        {:noreply, end_poll_cycle(%{state | cycle_end: nil}, procs)}
+
+      true ->
+        {:noreply, state}
+    end
   end
 
   defp initialize_publication(%State{} = state), do: Publisher.initialize_publication(state)
@@ -1675,7 +1753,15 @@ defmodule Shuttle.Poller do
   # GenServer's CURRENT state — anything that changed during the Task (a sync
   # :dispatch, a claim, a :worker_exited) is already reflected
   # and is simply respected by the re-validating apply, never clobbered by a
-  # stale snapshot.
+  # stale snapshot. It waits for the launches in flight, and the cycle ends once
+  # its own have.
+  defp transition_info(
+         {:poll_world, poll_token, _result} = world,
+         %{poll_check_in_progress: true, poll_token: poll_token, launches: launches} = state
+       )
+       when launches != %{},
+       do: {:noreply, %{cancel_poll_stall_timer(state) | held_world: world}}
+
   defp transition_info(
          {:poll_world, poll_token, result},
          %{poll_check_in_progress: true, poll_token: poll_token} = state
@@ -1690,18 +1776,9 @@ defmodule Shuttle.Poller do
           {cancel_poll_stall_timer(state), nil}
       end
 
-    state =
-      applied
-      |> Map.put(:poll_check_in_progress, false)
-      |> Map.put(:poll_token, nil)
-      |> Map.put(:poll_task_pid, nil)
-      |> persist_session_bindings(procs)
-      |> note_start_stalls()
-      |> offer_local_feed()
-      |> Map.update!(:poll_cycles, &(&1 + 1))
-      |> schedule_tick(state.poll_interval_ms)
-
-    {:noreply, state}
+    if Launches.any?(applied),
+      do: {:noreply, %{applied | cycle_end: {:procs, procs}}},
+      else: {:noreply, end_poll_cycle(applied, procs)}
   end
 
   # A slow read never owns the poller's clock. Reap its supervised,
@@ -1927,7 +2004,7 @@ defmodule Shuttle.Poller do
        when not is_nil(hold),
        do: {:reply, {:error, :reconciliation_required}, state}
 
-  defp transition_call({:capture, yap, opts}, _from, state) do
+  defp transition_call({:capture, yap, opts}, from, state) do
     id = Keyword.get(opts, :message_id)
 
     case is_binary(id) and List.keyfind(state.captures, id, 0) do
@@ -1935,8 +2012,7 @@ defmodule Shuttle.Poller do
         {:reply, {:ok, Map.put(launched, :duplicate, true)}, state}
 
       _ ->
-        result = launch_capture(yap, opts, state)
-        {:reply, result, remember_capture(state, id, result)}
+        launch_capture(yap, opts, from, state)
     end
   end
 
@@ -1953,9 +2029,9 @@ defmodule Shuttle.Poller do
     end
   end
 
-  defp transition_call({:dispatch, fiber_id, opts}, _from, state) do
+  defp transition_call({:dispatch, fiber_id, opts}, from, state) do
     case fetch_request_fiber(fiber_id, state) do
-      {:ok, _} -> dispatch_request(state, fiber_id, opts)
+      {:ok, _} -> Launch.dispatch_request(state, fiber_id, opts, from)
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
   end
@@ -2430,7 +2506,7 @@ defmodule Shuttle.Poller do
 
     # Two fibers sharing a project_dir both survive the eligibility sweep (it is
     # pure — it never looks at the filesystem), so the project_dir check runs
-    # inside `do_dispatch_fiber/3`, once per fiber actually being dispatched.
+    # inside `do_dispatch_fiber/4`, once per fiber actually being dispatched.
     # Both may take the same checkout: workers sharing a project_dir is
     # allowed, and shuttle has no opinion about it.
     state =
@@ -2444,6 +2520,18 @@ defmodule Shuttle.Poller do
       |> deliver_pulses(candidates)
 
     {state, procs}
+  end
+
+  defp end_poll_cycle(state, procs) do
+    state
+    |> Map.put(:poll_check_in_progress, false)
+    |> Map.put(:poll_token, nil)
+    |> Map.put(:poll_task_pid, nil)
+    |> persist_session_bindings(procs)
+    |> note_start_stalls()
+    |> offer_local_feed()
+    |> Map.update!(:poll_cycles, &(&1 + 1))
+    |> schedule_tick(state.poll_interval_ms)
   end
 
   # A due pulse tick, like a due standing occurrence, is a schedule the human
@@ -3228,19 +3316,6 @@ defmodule Shuttle.Poller do
     end
   end
 
-  @doc false
-  def consume_dispatched_identity(state, fiber_id, identity_token) do
-    receive do
-      {:dispatched_identity, ^fiber_id, ^identity_token, uuid} ->
-        {:noreply, state} =
-          transition_info({:dispatched_identity, fiber_id, identity_token, uuid}, state)
-
-        state
-    after
-      0 -> state
-    end
-  end
-
   defp read_worker_tasks(state) do
     binding = session_bindings()
     fiber_index = Shuttle.Poller.DocumentCache.index(state.document_cache)
@@ -3392,7 +3467,7 @@ defmodule Shuttle.Poller do
     {result, state}
   end
 
-  defp launch_capture(yap, opts, state) do
+  defp launch_capture(yap, opts, from, state) do
     felt_store = Keyword.get(opts, :felt_store) || List.first(state.felt_stores)
 
     # Guard rather than fetch!: a malformed call (or no configured store) must
@@ -3401,13 +3476,15 @@ defmodule Shuttle.Poller do
 
     cond do
       not (is_binary(work_dir) and work_dir != "") ->
-        {:error, :work_dir_required}
+        {:reply, {:error, :work_dir_required}, state}
 
       not is_binary(felt_store) ->
-        {:error, :no_felt_stores}
+        {:reply, {:error, :no_felt_stores}, state}
 
       true ->
-        Dispatcher.capture(yap,
+        id = Keyword.get(opts, :message_id)
+
+        capture_opts = [
           runner: state.runner,
           work_dir: work_dir,
           felt_store: felt_store,
@@ -3415,7 +3492,16 @@ defmodule Shuttle.Poller do
           effort: Keyword.get(opts, :effort),
           chrome: Keyword.get(opts, :chrome) == true,
           host: state.own_host_id
-        )
+        ]
+
+        {:noreply,
+         Launches.start(state, %{
+           key: {:capture, id},
+           work: fn -> Dispatcher.capture(yap, capture_opts) end,
+           finish: fn state, result ->
+             state |> remember_capture(id, result) |> Launches.answer_later(from, result)
+           end
+         })}
     end
   end
 
@@ -3423,9 +3509,6 @@ defmodule Shuttle.Poller do
     do: %{state | captures: Enum.take([{id, launched} | state.captures], @captures_kept)}
 
   defp remember_capture(state, _id, _result), do: state
-
-  defp dispatch_request(state, fiber_id, opts),
-    do: Launch.dispatch_request(state, fiber_id, opts)
 
   defp inbox_admission(state, fiber_id, runtime_key),
     do: Launch.inbox_admission(state, fiber_id, runtime_key)
@@ -3941,7 +4024,7 @@ defmodule Shuttle.Poller do
   def available_slots(%State{max_concurrent_workers: :infinity}), do: :infinity
 
   def available_slots(%State{} = state) do
-    max(state.max_concurrent_workers - map_size(state.running), 0)
+    max(state.max_concurrent_workers - map_size(state.running) - Launches.workers(state), 0)
   end
 
   # A worker leaving the registry gives a claimed terminal back to the human

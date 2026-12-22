@@ -489,7 +489,7 @@ defmodule Shuttle.Poller.Publisher do
       {:migrate, _, _, _} -> true
       {:kill_session, _} -> true
       {:kill_terminal, _} -> true
-      {:capture, _, _} -> true
+      :launch_ended -> true
       :release_boot_quarantine -> true
       {:release_boot_quarantine, _} -> true
       {:dispatched_identity, _, _, _} -> true
