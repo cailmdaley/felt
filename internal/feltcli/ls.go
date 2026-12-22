@@ -251,6 +251,13 @@ felt find searches the rest of it.`,
 			if len(shown) == 0 {
 				if query != "" {
 					fmt.Fprintf(out, "No fibers matching %q\n", query)
+					if closedSuppressed == 0 && lsIDsFrom == "" {
+						near, err := search.closestTo([]felt.Peer{{Storage: storage}})
+						if err != nil {
+							return err
+						}
+						near.write(out)
+					}
 				} else {
 					fmt.Fprintln(out, "No fibers found")
 				}

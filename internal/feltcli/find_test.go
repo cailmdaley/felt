@@ -122,6 +122,58 @@ func TestFindSearchesBodiesByDefault(t *testing.T) {
 	}
 }
 
+// TestSearchThatFindsNothingOffersTheClosest: no fiber holds every word, so the
+// answer is the fibers holding the rarest of them, in this store or a named
+// one, and the words nothing holds. The other filters still apply, and nothing
+// is offered where there is no word to drop.
+func TestSearchThatFindsNothingOffersTheClosest(t *testing.T) {
+	t.Parallel()
+	dirs := namedStores(t, "loom", "pando")
+	write := func(store, id, body string, tags ...string) {
+		t.Helper()
+		f := &felt.Felt{ID: id, Name: "Note", Body: body, Tags: tags, CreatedAt: time.Now()}
+		if err := felt.NewStorage(dirs[store]).Write(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("loom", "beam", "The beam is wide.")
+	write("loom", "beam-again", "Another beam.", "optics")
+	write("loom", "unrelated", "Nothing to see.")
+	write("pando", "cov/kernel", "The beam enters the kernel.")
+
+	for _, tc := range []struct {
+		args       []string
+		want, deny []string
+	}{
+		{[]string{"find", "beam kernel okapi"}, []string{`No fibers matching "beam kernel okapi"`, `No fiber here says "okapi"`, "pando:cov/kernel", "beam-again"}, []string{"unrelated"}},
+		{[]string{"find", "-t", "optics", "beam kernel okapi"}, []string{"beam-again"}, []string{"cov/kernel", "unrelated"}},
+		{[]string{"find", "--no-body", "beam okapi"}, []string{"beam-again"}, []string{"cov/kernel", "says"}},
+		{[]string{"ls", "beam kernel"}, []string{`No fiber here says "kernel"`, "beam-again"}, []string{"cov/kernel", "unrelated"}},
+		{[]string{"find", "okapi"}, []string{"No fibers matching"}, []string{"says", "Closest"}},
+		{[]string{"find", "-r", "beam okapi"}, []string{"No fibers matching"}, []string{"says", "Closest"}},
+		{[]string{"find", "--json", "beam okapi"}, []string{"[]"}, []string{"says", "beam"}},
+		{[]string{"find", "beam wide"}, []string{"beam"}, []string{"No fiber", "Closest"}},
+	} {
+		out, err := runCommand(t, dirs["loom"], tc.args...)
+		if err != nil {
+			t.Fatalf("%v: %v\n%s", tc.args, err, out)
+		}
+		for _, want := range tc.want {
+			if !strings.Contains(out, want) {
+				t.Errorf("%v lacks %q:\n%s", tc.args, want, out)
+			}
+		}
+		for _, deny := range tc.deny {
+			if strings.Contains(out, deny) {
+				t.Errorf("%v shows %q:\n%s", tc.args, deny, out)
+			}
+		}
+		if at := strings.Index(out, "pando:cov/kernel"); at > strings.Index(out, "beam-again") {
+			t.Errorf("%v puts a common word's fiber above the rare word's:\n%s", tc.args, out)
+		}
+	}
+}
+
 // TestFindCapsTheOuterBlock: a loom holds thousands of fibers, so the outer
 // block stops at the cap and closes with an EXACT count of the remainder and
 // the flag that lifts it — a truncation the reader can act on.
