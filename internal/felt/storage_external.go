@@ -3,11 +3,9 @@ package felt
 import (
 	"errors"
 	"fmt"
-
 	"os"
 	"path"
 	"path/filepath"
-
 	"strings"
 	"sync"
 )

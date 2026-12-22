@@ -721,7 +721,7 @@ func (a *app) listShuttleFibersAcrossStores(stores []string) ([]shuttleEntry, er
 // is not a dispatchable role), matching the daemon's is_map + decode gate.
 func (a *app) listShuttleFibers(store string) ([]shuttleEntry, error) {
 	storage := felt.NewStorage(store)
-	felts, err := storage.ListMetadataHavingFrontmatterFields([]string{shuttle.FacetKey})
+	felts, err := storage.ListMetadataHavingFrontmatterFields([]string{shuttle.FacetKey}, false)
 	if err != nil {
 		return nil, err
 	}

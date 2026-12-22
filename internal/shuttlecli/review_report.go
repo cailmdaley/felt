@@ -92,7 +92,7 @@ func (a *app) requireThreadsReviewed(f *felt.Felt) error {
 		return err
 	}
 	st := felt.NewStorage(workerStoreRoot(f.Path))
-	fibers, err := st.ListMetadataHavingFrontmatterFields([]string{shuttle.FacetKey})
+	fibers, err := st.ListMetadataHavingFrontmatterFields([]string{shuttle.FacetKey}, false)
 	if err != nil {
 		return err
 	}
