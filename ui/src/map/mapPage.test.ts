@@ -274,6 +274,30 @@ describe('MapPage render loop', () => {
     expect(meridian.el.dataset.size).toBeUndefined()
   })
 
+  it('under a finger: a press that ran at fewer pixels rests at every pixel, though the camera never moved', () => {
+    vi.stubGlobal('matchMedia', (media: string) => ({ matches: media.includes('coarse'), media, addEventListener() {}, removeEventListener() {} }))
+    const { page, flushRaf } = mountPageWithMockRenderer()
+    pages.push(page)
+    const p = page as unknown as Record<string, unknown>
+    ;(p.onResize as () => void).call(page)
+    p.pickTarget = () => null
+    const target = (p.pixelRT as { setSize: ReturnType<typeof vi.fn> }).setSize
+    page.el.dataset.view = 'here'
+    let now = performance.now()
+    const frames = (n: number) => { for (let i = 0; i < n; i++) flushRaf((now += 40)) }
+    ;(p.invalidate as () => void).call(page)
+    frames(3)
+    const width = (p.viewportSize as () => { width: number }).call(page).width
+    const drawn = () => target.mock.calls.at(-1)![0] as number
+    const dispatch = (e: object) => (p.dispatch as (e: object) => void).call(page, e)
+    dispatch({ type: 'down', id: 1, kind: 'touch', p: { x: 100, y: 200 }, t: now, button: 0 })
+    frames(20)
+    expect(drawn()).toBeLessThan(width)
+    dispatch({ type: 'cancel', id: 1, t: now })
+    frames(3)
+    expect(drawn()).toBe(width)
+  })
+
   it('under a finger: walks to each asking thread, points to those off screen, and a double-tap takes its first tap back', () => {
     vi.stubGlobal('matchMedia', (media: string) => ({ matches: media.includes('coarse'), media, addEventListener() {}, removeEventListener() {} }))
     vi.stubGlobal('innerWidth', 390)

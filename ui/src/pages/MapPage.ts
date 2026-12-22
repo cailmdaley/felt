@@ -387,6 +387,8 @@ export class MapPage {
   private readonly dock: PhoneDock | null
   private readonly walks: Record<WalkState, Walk> = { ask: new Walk(), working: new Walk() }
   private readonly quality = new MotionQuality()
+  /** The share of the full resolution the last frame was drawn at. */
+  private drawnScale = 1
   /** What a finger's last tap replaced, so the double-tap it may begin can put it back. */
   private beforeTap: string | null = null
   /** The places the breadcrumb names, from the continent down. */
@@ -4392,7 +4394,8 @@ export class MapPage {
       if (e >= 1) this.flight = null
     }
     const moving = busy(this.gesture) || this.flight !== null || (this.surface.narrow && this.surface.dragging)
-    const settling = !moving && this.el.dataset.view !== this.settledKey
+    // At rest the map owes one frame at the settled view, and one with every pixel.
+    const settling = !moving && (this.el.dataset.view !== this.settledKey || this.drawnScale < 1)
     const fresh = this.dirty || moving || settling
     if (!fresh) {
       if (!this.ambient) return false
@@ -4407,7 +4410,8 @@ export class MapPage {
     const { width, height } = this.viewportSize()
     this.span = this.view.upp * height
     if (lodBand(this.view.upp) !== this.lodBandIdx) this.syncLOD()
-    this.syncRenderTarget(this.coarse ? this.quality.scale(now, moving) : 1)
+    this.drawnScale = this.coarse ? this.quality.scale(now, moving) : 1
+    this.syncRenderTarget(this.drawnScale)
     this.syncBeacons()
 
     const dpr = this.renderer?.getPixelRatio?.() ?? 1
