@@ -76,6 +76,8 @@ defmodule ShuttleWeb.SessionsControllerTest do
 
     write_jsonl!(path, [
       record(%{"fiber" => "mine", "at" => 100}),
+      # Naming the uid elsewhere in the line is not being paired with it.
+      record(%{"fiber" => "mine", "at" => 150, "tmux" => "moved-#{other}-shuttle"}),
       record(%{"fiber" => "theirs", "at" => 200, "uid" => other})
     ])
 
@@ -85,7 +87,7 @@ defmodule ShuttleWeb.SessionsControllerTest do
     end
 
     conn = get(api_conn(), "/api/v1/sessions?uid=")
-    assert length(json_response(conn, 200)["records"]) == 2
+    assert length(json_response(conn, 200)["records"]) == 3
   end
 
   # A remote that never answers, standing for one slow behind a relay.

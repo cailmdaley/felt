@@ -55,14 +55,15 @@ export function conversationDestinations(
     const session = card.tmuxSession
     destinations.push({ id: 'terminal', label: card.terminalBackend === 'rex' ? 'Rex' : 'Terminal', run: () => openWorker(session, card.shuttleHost, card.sessionUuid) })
   }
+  // A page read on the phone is opened from Rex there, so its worker's own window comes before Claude's web page.
+  if (!device.desktop && openRexPhone && (card.terminalBackend === 'rex' || card.rexSession)) {
+    destinations.push({ id: 'rex', label: 'Rex', title: 'Switch Rex on iPhone to this thread', run: openRexPhone })
+  }
   const web = claudeWebLink(card.sessionLink)
   if (web) {
     destinations.push({ id: 'browser', label: 'Claude browser', href: web })
     const app = device.desktop ? claudeAppRoute(web) : undefined
     if (app) destinations.push({ id: 'app', label: 'Claude app', href: app })
-  }
-  if (!device.desktop && openRexPhone && (card.terminalBackend === 'rex' || card.rexSession)) {
-    destinations.push({ id: 'rex', label: 'Rex', title: 'Switch Rex on iPhone to this thread', run: openRexPhone })
   }
   return destinations
 }

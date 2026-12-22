@@ -28,6 +28,22 @@ try {
     const strip = head.locator('.kbn-row-acts')
     if (touch) {
       assert.equal(await p.locator('.kbn-row-acts:visible').count(), 0, 'where nothing hovers, the ages stay')
+      // Real touches: iOS sends no contextmenu for a held finger, so the page sends its own.
+      const cdp = await context.newCDPSession(p)
+      const box = await head.boundingBox()
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: box.x + 60, y: box.y + box.height / 2 }] })
+      await p.locator('.kbn-verb-menu').waitFor()
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+      await shot('held')
+      assert.equal(await p.locator('.kbn-verb-menu').count(), 1, 'a held finger opens the row\'s acts, and lifting it leaves them open')
+      assert.equal(await split(), 0, 'and no thread')
+      await p.keyboard.press('Escape')
+      await p.locator('.kbn-verb-menu').waitFor({ state: 'detached' })
+      const reach = await p.locator('.kbn-ch-clear').first().evaluate(el => {
+        const { left, top, width, height } = el.getBoundingClientRect()
+        return [-19, 19].every(d => el.contains(document.elementFromPoint(left + width / 2, top + height / 2 + d)) && el.contains(document.elementFromPoint(left + width / 2 + d, top + height / 2)))
+      })
+      assert.ok(reach, 'a post\'s ✓ answers a finger a little off it')
     } else {
       assert.equal(await strip.isVisible(), false, 'at rest a row shows its age')
       await head.hover()

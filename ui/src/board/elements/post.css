@@ -64,3 +64,12 @@
 @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   .kbn-ch-item { padding-right: 16px; }
 }
+
+/* Under a finger the settling buttons stand apart and answer a full touch target, so Discard is not hit for Temper; the
+   head keeps its height. The name opens its thread, from a little above and below its words too. */
+@media (pointer: coarse) {
+  :is(.kbn-ch-clear, .kbn-ch-verdict) { position: relative; min-width: 40px; min-height: 30px; margin-block: -4px; padding: 0 10px; font-size: var(--type-label); }
+  :is(.kbn-ch-clear, .kbn-ch-verdict)::after { content: ''; position: absolute; inset: -8px -5px; }
+  .kbn-ch-actions { gap: 12px; }
+  .kbn-ch-who { padding-block: 9px; margin-block: -9px; }
+}
