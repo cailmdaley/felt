@@ -20,6 +20,7 @@ make install / install-agent / uninstall-agent
 
 **Release selection and lifecycle:**
 - `make daemon` builds an immutable `bin/rel.generation-*` release and atomically updates `bin/rel-built`. **Builds never select a release, install CLIs, or touch the running host daemon.**
+- `scripts/build-daemon-release.sh <out>` is the one Mix recipe: `make daemon`, `scripts/build-linux-release.sh` and the release workflow all run it.
 - Supervisors (launchd, systemd, tmux respawn loop) invoke `shuttle daemon start`, which reads `~/.shuttle/repo` (`SHUTTLE_RELEASE` overrides for direct CLI calls). `/api/v1/version` and `shuttle daemon status` report the booted `release_path`.
 - `make restart` selects and cycles only from the main checkout; linked worktrees only build (`bin/shuttle-deploy --hosts local --ref <commit>` deploys a worktree commit).
 - Cycle a supervised daemon via `launchctl kickstart -k gui/$(id -u)/io.shuttle.daemon` (macOS), `systemctl --user restart shuttle-daemon` (Linux), or `lsof -ti:4000 -sTCP:LISTEN | xargs kill` (tmux respawn loop). Workers live in tmux/Rex and survive daemon restarts.

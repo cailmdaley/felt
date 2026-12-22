@@ -220,13 +220,11 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Build the UI bundle into priv/
+      - name: Build the UI bundle
         run: |
           cd ui
           npm ci
           npm run build
-          mkdir -p ../daemon/priv/ui
-          cp -R dist ../daemon/priv/ui/dist
 
       # SHUTTLE_VERSION stamps the tag into mix.exs's `version:`, which Mix
       # bakes into the app spec inside the artifact — that is what
@@ -234,22 +232,7 @@ jobs:
       # it every release would claim the mix.exs fallback. The leading "v" is
       # stripped here because a tag is not a SemVer string.
       - name: Assemble the release
-        working-directory: daemon
-        run: |
-          export SHUTTLE_VERSION="${GITHUB_REF_NAME#v}"
-          mix deps.get --only prod
-          MIX_ENV=prod mix shuttle.gen_version
-          # compile.app --force is load-bearing, not belt-and-braces. Mix
-          # regenerates the .app file only when mix.exs is NEWER than it — an
-          # env var changing the version leaves both mtimes untouched, so a
-          # warm _build silently keeps the previous vsn. A fresh checkout has
-          # no _build and gets it right by luck; the day anyone caches _build
-          # to speed this job up, every release would ship the fallback
-          # version instead of the tag. Force it after compile (before, and
-          # the .app would record an empty module list).
-          MIX_ENV=prod mix compile
-          MIX_ENV=prod mix compile.app --force
-          MIX_ENV=prod mix release shuttled --path ../out/shuttled
+        run: SHUTTLE_VERSION="${GITHUB_REF_NAME#v}" sh scripts/build-daemon-release.sh out/shuttled
 
       # Linux only: macOS has no glibc and nothing to check. This must run
       # before the boot test, because the boot test cannot fail the way a
