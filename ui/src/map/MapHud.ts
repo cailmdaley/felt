@@ -236,7 +236,7 @@ export class MapHud {
     this.namesToggle.pressed = show
   }
 
-  /** Redraw the chips: Working, Asking, Resting, Tapestry, and Shared when any territory is. */
+  /** Redraw the chips: Working, Asking, Resting, Tapestry, Untended, and Shared when any territory is. */
   setChips(shared: boolean): void {
     const key = String(shared)
     if (key === this.chipKey) return
@@ -248,6 +248,7 @@ export class MapHud {
       ['✧', 'Asking', { type: 'state', value: 'ask' }],
       ['⌂', 'Resting', { type: 'state', value: 'resting' }],
       ['◉', 'Tapestry', { type: 'state', value: 'tapestry' }],
+      ['❦', 'Untended', { type: 'tend', value: 'untended' }],
     ]
     if (shared) items.push(['❖', 'Shared', { type: 'shared', value: 'shared' }])
     for (const [icon, label, lens] of items) {

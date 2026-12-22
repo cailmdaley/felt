@@ -113,6 +113,8 @@ export interface CityInput {
   isOrchestrator?: boolean
   hasTapestry?: boolean
   rexSession?: string
+  /** Whether the owner holds a worker for the thread. */
+  live?: boolean
   /** The worker's open question, in its words, and when it asked (ms). */
   askText?: string
   askAt?: number
@@ -438,6 +440,8 @@ export type LensState =
   | { type: 'state'; value: string }
   | { type: 'shared'; value: 'shared' }
   | { type: 'host'; value: string }
+  /** Notes nothing links to and nobody has touched for a while. */
+  | { type: 'tend'; value: 'untended' }
   | {
       type: 'search'
       value: string

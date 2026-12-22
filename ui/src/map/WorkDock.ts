@@ -88,16 +88,18 @@ export class WorkDock {
               send: (text, id) => this.send(city, text, id),
             }),
     )
-    this.next(key)
+    this.next(city)
     this.el.hidden = false
   }
 
-  /** The dock that starts work, at `place` or nowhere in particular. */
-  start(place?: StartPlace): void {
+  /** The dock that starts work, at `place` or nowhere in particular, from the words `ask` where it has some. */
+  start(place?: StartPlace, ask?: string): void {
     this.sentTo = ''
     this.text(this.quote, '')
+    const key = `${ask ? 'tidy' : 'start'}:${place?.id ?? ''}`
+    const fresh = !this.boxes.has(key)
     this.show(
-      `start:${place?.id ?? ''}`,
+      key,
       () =>
         new MessageBox({
           label: place ? `Start work at ${place.name}` : 'Start something new',
@@ -106,6 +108,7 @@ export class WorkDock {
           send: text => this.begin(text, place),
         }),
     )
+    if (ask && fresh) this.boxes.get(key)?.suggest(ask)
     const where = [place ? `Filed under ${place.name}` : 'The agent finds where it belongs', place?.host ? `runs on ${place.host}` : ''].filter(Boolean).join(' · ')
     this.text(this.foot, where)
     this.el.hidden = false
@@ -136,10 +139,11 @@ export class WorkDock {
     this.slot.replaceChildren(box.el)
   }
 
-  /** After an answer: that it went, and the next thread waiting. */
-  private next(key: string): void {
+  /** Under the box: that sending starts a session where none is live; after an answer, that it went and the next thread waiting. */
+  private next(city: PlacedCity): void {
+    const key = threadKey(city)
     if (this.sentTo !== key) {
-      this.text(this.foot, '')
+      this.text(this.foot, city.live === false ? 'Sending this starts its session.' : '')
       return
     }
     const next = this.hooks.next(key)

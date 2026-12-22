@@ -677,6 +677,7 @@ html.map-page body {
 
 .pg-map .rd-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
@@ -1660,6 +1661,55 @@ html.map-page body {
   overflow-wrap: anywhere;
 }
 
+/* A place's size beside the others listed; the darker part is untended. */
+.pg-map .rd-row-bar {
+  display: block;
+  height: 5px;
+  margin-top: 5px;
+  border-radius: 3px;
+  background: color-mix(in srgb, #5f9270 55%, transparent);
+  overflow: hidden;
+}
+
+.pg-map .rd-row-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--map-gold);
+}
+
+.pg-map .rd-section-note {
+  margin: 0 0 6px;
+  font-size: var(--type-note);
+  line-height: var(--leading-ui);
+  color: var(--map-muted);
+}
+
+/* What is being moved, over everything but a search. */
+.pg-map .map-carry {
+  position: absolute;
+  top: calc(64px + env(safe-area-inset-top, 0px));
+  left: calc((100% - var(--cover-right, 0px)) / 2);
+  transform: translateX(-50%);
+  z-index: 24;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: max-content;
+  max-width: calc(100% - var(--cover-right, 0px) - 24px);
+  padding: 8px 8px 8px 16px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--map-gold) 50%, var(--map-line));
+  background: color-mix(in srgb, var(--map-paper) 96%, transparent);
+  box-shadow: 0 8px 28px #10202b30;
+  color: var(--map-ink);
+  font-size: var(--type-label);
+  line-height: var(--leading-ui);
+}
+
+.pg-map .map-carry[hidden] {
+  display: none;
+}
+
 .pg-map .map-now-count {
   min-width: 18px;
   padding: 3px 5px;
@@ -1775,10 +1825,19 @@ html.map-page body {
     font-size: var(--type-row);
   }
 
-  /* Equal-split actions, the primary under the right thumb. */
+  /* Equal-split actions, the primary under the right thumb. One whose words
+     do not fit beside the rest takes a row of its own. */
   .pg-map .rd-actions .rd-btn {
     flex: 1 1 0;
-    min-width: 0;
+    min-width: max-content;
+    padding-inline: 8px;
+  }
+
+  /* A place's name can be longer than the screen is wide. */
+  .pg-map .rd-actions .rd-btn.back {
+    min-width: min(100%, 8em);
+    justify-content: safe center;
+    overflow: hidden;
   }
 
   .pg-map .map-search-results {
