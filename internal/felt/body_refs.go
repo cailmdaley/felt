@@ -3,9 +3,8 @@ package felt
 
 import (
 	"path"
-
 	"regexp"
-
+	"slices"
 	"sort"
 	"strings"
 )
@@ -235,6 +234,18 @@ func bodyRefSites(body string) []bodyRefSite {
 		}
 	}
 	return sites
+}
+
+// ProseRefs finds the fiber references in f's body, then those only its
+// outcome makes.
+func (f *Felt) ProseRefs() []BodyRef {
+	refs := ExtractBodyRefs(f.Body)
+	for _, ref := range ExtractBodyRefs(f.Outcome) {
+		if !slices.Contains(refs, ref) {
+			refs = append(refs, ref)
+		}
+	}
+	return refs
 }
 
 // ExtractBodyRefs finds fiber references in a body from markdown links and wikilinks.

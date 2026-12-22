@@ -342,12 +342,12 @@ func documentPhysicallyMoved(root, oldID string, f *Felt) bool {
 }
 
 // rewriteMovedFiber rewrites, in f, every reference whose meaning the move of
-// oldID to newID would change: inputs.from, body links to fibers, and markdown
-// links to files. The source sits at sourceOld before the move and sourceNew
-// after it, its document in sourceDir before the move. exists says whether a
-// file link, in id coordinates, reached a file or directory before the move.
-// Planning and the journaled write both call it, so a replay rewrites what the
-// plan saw.
+// oldID to newID would change: inputs.from, and the body's and the outcome's
+// links to fibers and markdown links to files. The source sits at sourceOld
+// before the move and sourceNew after it, its document in sourceDir before the
+// move. exists says whether a file link, in id coordinates, reached a file or
+// directory before the move. Planning and the journaled write both call it, so
+// a replay rewrites what the plan saw.
 //
 // A relative markdown link that reaches an existing non-fiber file or
 // directory on disk (such as ../../paper when project/paper/ holds main.tex)
@@ -356,7 +356,7 @@ func documentPhysicallyMoved(root, oldID string, f *Felt) bool {
 // link that spells a fiber reference resolving before the move is left to
 // RewriteBodyRefs, and an unresolved ref-shaped path is carried only when it
 // lands inside the moved subtree. File links are carried first, against the
-// body as written.
+// text as written.
 func rewriteMovedFiber(f *Felt, before, after *scopedIDResolver, exists func(linked string) bool, sourceOld, sourceNew, sourceDir string, sourceStationary bool, oldID, newID string) bool {
 	rewrite := func(target string) (string, bool) {
 		return rewriteMovedRef(before, after, sourceOld, sourceNew, target, oldID, newID)
@@ -372,42 +372,47 @@ func rewriteMovedFiber(f *Felt, before, after *scopedIDResolver, exists func(lin
 		}
 		return next, true
 	})
-	body, filesChanged, fileSpans := rewriteMarkdownPathsTracking(f.Body, func(target string, ref *BodyRef) (string, bool, bool) {
-		if sourceStationary {
-			if ref != nil && sourceDir != "" && exists(path.Join(sourceDir, target)) {
-				return "", false, true
-			}
-			return "", false, false
-		}
-		if ref != nil {
-			linked := path.Join(sourceDir, target)
-			if exists(linked) {
-				next, changed := rewriteMovedFileLink(sourceDir, target, oldID, newID)
-				return next, changed, true
-			}
-			if _, ok := before.ResolvePath(sourceOld, ref.Target); ok {
+	rewriteProse := func(text string) string {
+		text, _, fileSpans := rewriteMarkdownPathsTracking(text, func(target string, ref *BodyRef) (string, bool, bool) {
+			if sourceStationary {
+				if ref != nil && sourceDir != "" && exists(path.Join(sourceDir, target)) {
+					return "", false, true
+				}
 				return "", false, false
 			}
-			if _, inside := remapIDPrefix(linked, oldID, newID); !inside {
-				return "", false, false
+			if ref != nil {
+				linked := path.Join(sourceDir, target)
+				if exists(linked) {
+					next, changed := rewriteMovedFileLink(sourceDir, target, oldID, newID)
+					return next, changed, true
+				}
+				if _, ok := before.ResolvePath(sourceOld, ref.Target); ok {
+					return "", false, false
+				}
+				if _, inside := remapIDPrefix(linked, oldID, newID); !inside {
+					return "", false, false
+				}
 			}
-		}
-		next, changed := rewriteMovedFileLink(sourceDir, target, oldID, newID)
-		return next, changed, false
-	})
-	body, bodyChanged := rewriteBodyRefsSkipping(body, func(site bodyRefSite) bool {
-		if site.markdownTarget == "" {
+			next, changed := rewriteMovedFileLink(sourceDir, target, oldID, newID)
+			return next, changed, false
+		})
+		text, _ = rewriteBodyRefsSkipping(text, func(site bodyRefSite) bool {
+			if site.markdownTarget == "" {
+				return false
+			}
+			for _, sp := range fileSpans {
+				if site.start >= sp.start && site.start < sp.end {
+					return true
+				}
+			}
 			return false
-		}
-		for _, sp := range fileSpans {
-			if site.start >= sp.start && site.start < sp.end {
-				return true
-			}
-		}
-		return false
-	}, rewrite)
-	f.Body = body
-	return flowChanged || bodyChanged || filesChanged
+		}, rewrite)
+		return text
+	}
+	body, outcome := rewriteProse(f.Body), rewriteProse(f.Outcome)
+	changed := flowChanged || body != f.Body || outcome != f.Outcome
+	f.Body, f.Outcome = body, outcome
+	return changed
 }
 
 // DocumentDir is the directory holding f's document, in id coordinates: the

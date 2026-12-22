@@ -21,6 +21,7 @@ maintainer declares ([Versioning](docs/dev/releasing.md#versioning)).
 
 ### Fixed
 
+- **A link in an outcome counts as a link.** `felt nest` and `felt rename` rewrite it, `felt show` lists it under `Refs` and `--citations`, and `felt check` warns when it is dead. Only links in bodies were followed, so a move left outcomes pointing at the old place.
 - `felt tree --json` prints the whole tree. It printed only the roots, without their `children`.
 - `felt session` cuts a long outcome between characters, not in the middle of an accented one.
 - An agent's edit to a file in a folder below a fiber (`figures/plot.py`) counts toward that fiber's recency, as an edit beside it did.

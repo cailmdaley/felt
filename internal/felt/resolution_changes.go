@@ -57,8 +57,10 @@ func referenceChanges(felts []*Felt, beforeIDs []string, id string, external *Ex
 			seen[key] = true
 			changes = append(changes, ReferenceChange{SourceID: source, Label: label, Before: oldResult, After: nextResult})
 		}
-		for _, site := range bodyRefSites(f.Body) {
-			visit(site.ref.Target, site.label)
+		for _, text := range []string{f.Body, f.Outcome} {
+			for _, site := range bodyRefSites(text) {
+				visit(site.ref.Target, site.label)
+			}
 		}
 		for _, input := range f.DataFlowInputs() {
 			target, _ := splitDataFlowRef(input.From)

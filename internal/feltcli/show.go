@@ -185,7 +185,7 @@ scalars one per line, anything else as YAML, and nothing for a missing key.`,
 				}
 			}
 
-			graph := graphForBodyRefs(storage, f)
+			graph := graphForRefs(storage, f)
 
 			var citations []felt.Citation
 			var consumers []felt.DataFlowConsumer
@@ -217,15 +217,15 @@ scalars one per line, anything else as YAML, and nothing for a missing key.`,
 	return command
 }
 
-// Graph is a resolved set of felts keyed by ID, used to render body references
+// Graph is a resolved set of felts keyed by ID, used to render a fiber's references
 // with their display names.
 type Graph struct {
 	Nodes           map[string]*felt.Felt
 	AbsentNeighbors map[string]int
 }
 
-func graphForBodyRefs(storage *felt.Storage, f *felt.Felt) *Graph {
-	refs := felt.ExtractBodyRefs(f.Body)
+func graphForRefs(storage *felt.Storage, f *felt.Felt) *Graph {
+	refs := f.ProseRefs()
 	if len(refs) == 0 {
 		return nil
 	}

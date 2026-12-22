@@ -9,8 +9,8 @@ import (
 	"strings"
 )
 
-// Citation is a resolved wikilink from one fiber to another — a narrative
-// reference surfaced under `show --citations`.
+// Citation is a resolved link from one fiber's body or outcome to another — a
+// narrative reference surfaced under `show --citations`.
 type Citation struct {
 	SourceID   string
 	TargetID   string
@@ -209,8 +209,9 @@ func (s *Storage) collectRelationships(files []fiberFile, resolver *scopedIDReso
 }
 
 // readReferring reads the fibers among files that may refer to another, each
-// carrying only its id, path, body and inputs. Everything a body refers to is
-// in its bytes, so only a frontmatter that may spell an inputs field is parsed.
+// carrying only its id, path, body, outcome and inputs. Everything a body
+// refers to is in its bytes, so only a frontmatter that may spell a link or an
+// inputs field is parsed.
 func (s *Storage) readReferring(files []fiberFile) []*Felt {
 	felts := make([]*Felt, len(files))
 	failures := make([]error, len(files))
@@ -226,7 +227,7 @@ func (s *Storage) readReferring(files []fiberFile) []*Felt {
 			return
 		}
 		f := &Felt{ID: files[i].id, Body: body}
-		if bytes.Contains(frontmatter, []byte("inputs")) {
+		if bytes.Contains(frontmatter, []byte("inputs")) || mayHoldRefs(string(frontmatter)) {
 			if f, failures[i] = Parse(files[i].id, data); failures[i] != nil {
 				return
 			}
@@ -250,6 +251,12 @@ const (
 	refKindDataFlow  = "data_flow"
 )
 
+// Where a narrative reference is written, as felt check names it.
+const (
+	pathBody    = "body"
+	pathOutcome = "frontmatter.outcome"
+)
+
 // resolvedRef is one outbound reference from a source fiber after scope
 // resolution. It carries BOTH outcomes: ResolvedID is set when resolution
 // succeeded, ResolveErr is set otherwise (check emits a broken-ref issue on
@@ -260,8 +267,8 @@ type resolvedRef struct {
 	Kind      string // refKindReference | refKindDataFlow
 	RawTarget string // body ref target, or the data-flow target fiber
 	Fragment  string
-	InputID   string // data-flow input id; empty for body refs and unlabelled inputs
-	InputPath string // where a data-flow ref's from: sits (DataFlowInputRef.Path)
+	InputID   string // data-flow input id; empty for prose refs and unlabelled inputs
+	Path      string // where it is written: pathBody, pathOutcome or DataFlowInputRef.Path
 	// Label is the human-facing reference rendering used in broken-ref
 	// messages: BodyRef.String() for references, and the data-flow source
 	// spelling (full `input.From` when it carries a fragment, else the bare
@@ -274,8 +281,8 @@ type resolvedRef struct {
 	ResolveErr error
 }
 
-// iterRefsResolved walks every outbound reference (body references then
-// data-flow inputs) of each felt in document order, resolving each against the
+// iterRefsResolved walks every outbound reference (the body's, the outcome's,
+// then data-flow inputs) of each felt in document order, resolving each against the
 // prebuilt resolver and invoking yield once per ref. Empty/blank data-flow
 // targets are skipped before yielding. A non-nil yield error halts iteration
 // and propagates.
@@ -289,26 +296,31 @@ func iterRefsResolved(felts []*Felt, resolver *scopedIDResolver, yield func(reso
 }
 
 func iterRefsResolvedSkipping(felts []*Felt, resolver *scopedIDResolver, skip func(*Felt, bodyRefSite) bool, yield func(resolvedRef) error) error {
-	bodyRefs := make([][]BodyRef, len(felts))
+	proseRefs := make([][2][]BodyRef, len(felts))
 	parallelFileWork(len(felts), func(i int) {
-		bodyRefs[i] = extractBodyRefs(felts[i].Body, func(site bodyRefSite) bool {
-			return skip != nil && skip(felts[i], site)
-		})
+		for part, text := range [2]string{felts[i].Body, felts[i].Outcome} {
+			proseRefs[i][part] = extractBodyRefs(text, func(site bodyRefSite) bool {
+				return skip != nil && skip(felts[i], site)
+			})
+		}
 	})
 	for i, f := range felts {
-		for _, ref := range bodyRefs[i] {
-			resolved, via, err := resolver.resolve(f.ID, ref.Target)
-			if err := yield(resolvedRef{
-				Source:     f,
-				Kind:       refKindReference,
-				RawTarget:  ref.Target,
-				Fragment:   ref.Fragment,
-				Label:      ref.String(),
-				ResolvedID: resolved,
-				Via:        via,
-				ResolveErr: err,
-			}); err != nil {
-				return err
+		for part, where := range [2]string{pathBody, pathOutcome} {
+			for _, ref := range proseRefs[i][part] {
+				resolved, via, err := resolver.resolve(f.ID, ref.Target)
+				if err := yield(resolvedRef{
+					Source:     f,
+					Kind:       refKindReference,
+					RawTarget:  ref.Target,
+					Fragment:   ref.Fragment,
+					Path:       where,
+					Label:      ref.String(),
+					ResolvedID: resolved,
+					Via:        via,
+					ResolveErr: err,
+				}); err != nil {
+					return err
+				}
 			}
 		}
 		for _, input := range f.DataFlowInputs() {
@@ -327,7 +339,7 @@ func iterRefsResolvedSkipping(felts []*Felt, resolver *scopedIDResolver, skip fu
 				RawTarget:  targetFiber,
 				Fragment:   fragment,
 				InputID:    input.InputID,
-				InputPath:  input.Path(),
+				Path:       input.Path(),
 				Label:      label,
 				ResolvedID: resolved,
 				Via:        via,

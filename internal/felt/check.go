@@ -275,7 +275,7 @@ func checkRelationshipIntegrity(felts []*Felt, external *ExternalRefs, strays []
 					issues = append(issues, CheckIssue{
 						Level:   CheckLevelInfo,
 						FiberID: r.Source.ID,
-						Path:    "body",
+						Path:    r.Path,
 						Message: fmt.Sprintf("reference %q resolves to %s in the enclosing store, shadowing a local basename rescue to %s", r.Label, ref.ID, local[0]),
 					})
 				}
@@ -294,45 +294,40 @@ func checkRelationshipIntegrity(felts []*Felt, external *ExternalRefs, strays []
 			// segment; check is where that repair becomes visible, before a
 			// second fiber with the same slug quietly redirects the link.
 			// The same classification is what rm, nest and unnest refuse.
-			where := "body"
-			if r.Kind == refKindDataFlow {
-				where = r.InputPath
-			}
 			issues = append(issues, CheckIssue{
 				Level:   CheckLevelWarning,
 				FiberID: r.Source.ID,
-				Path:    where,
+				Path:    r.Path,
 				Message: fmt.Sprintf("stale path in reference %q: no fiber lives there; it resolves to %s only by its final segment", r.Label, r.ResolvedID),
 			})
 		}
 		if r.Kind == refKindReference {
-			path := "body"
+			level, kind := proseRefSeverity(r)
 			if r.ResolveErr != nil {
 				issues = append(issues, CheckIssue{
-					Level:   CheckLevelError,
+					Level:   level,
 					FiberID: r.Source.ID,
-					Path:    path,
-					Message: fmt.Sprintf("broken body reference %q", r.Label) + strayReason(r.ResolveErr),
+					Path:    r.Path,
+					Message: fmt.Sprintf("broken %s reference %q", kind, r.Label) + strayReason(r.ResolveErr),
 				})
 				return nil
 			}
 			if strings.TrimSpace(r.Fragment) != "" && !hasFrontmatterElement(byID[r.ResolvedID], r.Fragment) {
 				issues = append(issues, CheckIssue{
-					Level:   CheckLevelError,
+					Level:   level,
 					FiberID: r.Source.ID,
-					Path:    path,
-					Message: fmt.Sprintf("broken body reference %q: target has no element %q", r.Label, r.Fragment),
+					Path:    r.Path,
+					Message: fmt.Sprintf("broken %s reference %q: target has no element %q", kind, r.Label, r.Fragment),
 				})
 			}
 			return nil
 		}
 		// data-flow reference
-		path := r.InputPath
 		if r.ResolveErr != nil {
 			issues = append(issues, CheckIssue{
 				Level:   CheckLevelError,
 				FiberID: r.Source.ID,
-				Path:    path,
+				Path:    r.Path,
 				Message: fmt.Sprintf("broken data-flow reference %q", r.Label) + strayReason(r.ResolveErr),
 			})
 			return nil
@@ -341,7 +336,7 @@ func checkRelationshipIntegrity(felts []*Felt, external *ExternalRefs, strays []
 			issues = append(issues, CheckIssue{
 				Level:   CheckLevelError,
 				FiberID: r.Source.ID,
-				Path:    path,
+				Path:    r.Path,
 				Message: fmt.Sprintf("broken data-flow reference %q: target has no output %q", r.Label, r.Fragment),
 			})
 		}
@@ -358,6 +353,16 @@ func checkRelationshipIntegrity(felts []*Felt, external *ExternalRefs, strays []
 	return issues
 }
 
+// proseRefSeverity is the level a broken narrative reference reports at and
+// what check calls it. An outcome is a record of what was found, often years
+// old, so a dead link in one is a warning where a body's is an error.
+func proseRefSeverity(r resolvedRef) (level, kind string) {
+	if r.Path == pathOutcome {
+		return CheckLevelWarning, "outcome"
+	}
+	return CheckLevelError, "body"
+}
+
 // checkStoreLink judges a store:path link in the store it names. One into a
 // store this machine does not hold is counted, not judged.
 func checkStoreLink(r resolvedRef, store, id string, resolve func(store, id string) (string, resolution, error), unmounted map[string]int) *CheckIssue {
@@ -365,9 +370,9 @@ func checkStoreLink(r resolvedRef, store, id string, resolve func(store, id stri
 		unmounted[store]++
 		return nil
 	}
-	where, kind := "body", "body"
-	if r.Kind == refKindDataFlow {
-		where, kind = r.InputPath, "data-flow"
+	level, kind := CheckLevelError, "data-flow"
+	if r.Kind == refKindReference {
+		level, kind = proseRefSeverity(r)
 	}
 	found, via, err := resolve(store, id)
 	var absent *UnmountedStoreError
@@ -376,9 +381,9 @@ func checkStoreLink(r resolvedRef, store, id string, resolve func(store, id stri
 		unmounted[store]++
 		return nil
 	case err != nil:
-		return &CheckIssue{Level: CheckLevelError, FiberID: r.Source.ID, Path: where, Message: fmt.Sprintf("broken %s reference %q", kind, r.Label)}
+		return &CheckIssue{Level: level, FiberID: r.Source.ID, Path: r.Path, Message: fmt.Sprintf("broken %s reference %q", kind, r.Label)}
 	case via != resolvedExact:
-		return &CheckIssue{Level: CheckLevelWarning, FiberID: r.Source.ID, Path: where,
+		return &CheckIssue{Level: CheckLevelWarning, FiberID: r.Source.ID, Path: r.Path,
 			Message: fmt.Sprintf("stale path in reference %q: no fiber lives there; it resolves to %s only by its final segment", r.Label, StoreRef(store, found))}
 	}
 	return nil
