@@ -37,17 +37,14 @@ defmodule ShuttleWeb.FiberDocumentsController do
       route_origin: 4,
       etag_hash: 1,
       if_none_match?: 2,
-      json_with_validator: 3
+      json_with_validator: 3,
+      remember_validator: 3
     ]
 
   import ShuttleWeb.TemporalComposite, only: [stale_since: 2, render_error: 1]
 
-  alias Shuttle.{OriginRouter, RuntimeCache}
+  alias Shuttle.OriginRouter
   alias Shuttle.Poller.Snapshot
-
-  # How late a 304 may miss what no version records: a due day that comes, a
-  # worker past its start or gone quiet, a session's new bridge link.
-  @etag_ttl_ms 15_000
 
   def index(conn, params) do
     with_body? = Map.get(params, "body") in ["1", "true", true]
@@ -338,24 +335,10 @@ defmodule ShuttleWeb.FiberDocumentsController do
   to ONE (local) Shuttle and sees local + every configured remote.
   """
   def composite(conn, params) do
-    # Read before the body is built: a change between the two then leaves the new
-    # ETag under versions that will not come back, never the old one under new.
-    key = {__MODULE__, :composite, etag_hash(composite_versions(params["archived"]))}
-
-    with {:ok, etag} <- RuntimeCache.peek(key),
-         true <- if_none_match?(conn, etag) do
-      conn
-      |> put_resp_header("etag", etag)
-      |> put_resp_header("cache-control", "no-cache")
-      |> send_resp(304, "")
-    else
-      _ ->
-        body = composite_body(params)
-        conn = json_with_validator(conn, body, fn -> body end)
-        [etag] = get_resp_header(conn, "etag")
-        RuntimeCache.put(key, etag, @etag_ttl_ms)
-        conn
-    end
+    remember_validator(conn, composite_versions(params["archived"]), fn conn ->
+      body = composite_body(params)
+      json_with_validator(conn, body, fn -> body end)
+    end)
   end
 
   # Everything `composite_body/1` reads, by version where the rows are many.

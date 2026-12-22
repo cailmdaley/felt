@@ -188,6 +188,15 @@ defmodule Shuttle.RemoteTemporalRegistry do
   end
 
   @doc """
+  A term per remote that moves when the items of `entries_nowait/1` do, and when
+  a fetch falls due: it starts none, so a reader that holds the last term must be
+  sent back to `entries_nowait/1` for that. An owner that sends no etag answers
+  every fetch whole, so the time of its last one stands in.
+  """
+  def versions(server \\ Shuttle.Env.server(__MODULE__), feed) when feed in @feeds,
+    do: RegistryCommon.read(server, {:versions, feed}, %{}, RegistryCommon.read_timeout_ms())
+
+  @doc """
   The board records of `entries_nowait/1` that `Shuttle.Board.from_person?/1`
   picks, as `[{remote, record}]`. They are picked in this process: the board's
   polled feed asks, and a fleet's whole board is megabytes to copy out.
@@ -247,6 +256,17 @@ defmodule Shuttle.RemoteTemporalRegistry do
   def handle_call({:entries_nowait, feed}, _from, state) do
     state = state |> reload_remotes() |> start_due_fetches(feed)
     {:reply, build_view(state, feed), state}
+  end
+
+  def handle_call({:versions, feed}, _from, state) do
+    now_ms = DateTime.to_unix(now(state), :millisecond)
+
+    versions =
+      Map.new(state.entries, fn {name, %{feeds: %{^feed => held}}} ->
+        {name, {held.etag || held.last_polled_at, due?(held, now_ms, state.freshness_ms)}}
+      end)
+
+    {:reply, versions, state}
   end
 
   def handle_call(:person_posts_nowait, _from, state) do

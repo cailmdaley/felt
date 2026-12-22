@@ -53,7 +53,7 @@ defmodule Shuttle.EventStream do
 
   ## Reads
 
-  `sent_events/1` and `board_records/1` follow the file before they
+  `sent_events/1`, `board_records/1` and `board_version/1` follow the file before they
   answer, so a read sees everything written before the request with no polling
   latency; between ticks that costs two `stat`s. They are the only way into the
   projections: nothing else reads the stream, so a stream that is down makes
@@ -98,7 +98,8 @@ defmodule Shuttle.EventStream do
     # waiting and binding maps produced them. `copies_rotated` and
     # `copies_live` index each sent path's newest send in either file and its
     # copy (`SentFiles.index_copies/3`); `copies_published` is the pair the
-    # table's copy rows came from, with the rows.
+    # table's copy rows came from, with the rows. `board_version` is the version
+    # last given for the board records, with those records.
     defstruct [
       :events_file,
       :table,
@@ -112,6 +113,7 @@ defmodule Shuttle.EventStream do
       sent_live: [],
       board_rotated: %{},
       board_live: %{},
+      board_version: nil,
       copies_rotated: %{},
       copies_live: %{},
       copies_published: {nil, nil, %{}},
@@ -172,6 +174,13 @@ defmodule Shuttle.EventStream do
   @spec board_records(GenServer.server()) :: %{optional(String.t()) => map()}
   def board_records(server \\ __MODULE__),
     do: call(server, :board_records)
+
+  @doc """
+  A term that moves whenever `board_records/1` does, after catching up, so a
+  reader can tell that nothing new was said without copying what was.
+  """
+  @spec board_version(GenServer.server()) :: reference()
+  def board_version(server \\ __MODULE__), do: call(server, :board_version)
 
   @doc """
   The retained posts from other people of the shared stores
@@ -318,6 +327,19 @@ defmodule Shuttle.EventStream do
     state = state |> follow() |> publish()
     records = state.board_rotated |> Map.merge(state.board_live) |> Board.prune(state.clock.())
     {:reply, records, state}
+  end
+
+  def handle_call(:board_version, _from, state) do
+    state = state |> follow() |> publish()
+    records = {state.board_rotated, state.board_live}
+
+    held =
+      case state.board_version do
+        {_version, ^records} = held -> held
+        _ -> {make_ref(), records}
+      end
+
+    {:reply, elem(held, 0), %{state | board_version: held}}
   end
 
   def handle_call({:session_phase, session_id}, _from, state) do
