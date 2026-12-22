@@ -2048,6 +2048,8 @@ html.map-page body {
 
 .pg-map .map-next[hidden] {
   display: none;
+}
+
 /* The drawing readout: a line of numbers, off until asked for. */
 .pg-map .map-readout {
   position: absolute;
