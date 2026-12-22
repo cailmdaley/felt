@@ -901,13 +901,16 @@ describe('the thread page', () => {
     // Visible on Posts (default for family root), Tapestry, AND Changes!
     expect(phonePage.el.querySelector<HTMLElement>('.pg-posts')!.hidden).toBe(false)
     expect(phoneConsole.hidden).toBe(false)
-    expect(phoneConsole.getAttribute('href')).toBe('https://claude.ai/code/session_01Root')
+    // The worker's own Rex window is what a phone's Console opens, though it has a Claude web page too.
+    expect(phoneConsole.hasAttribute('href')).toBe(false)
     phonePage.el.querySelector<HTMLButtonElement>('.pg-mode-pill[data-mode="files"]')!.click()
     expect(phoneConsole.hidden).toBe(false)
     phonePage.el.querySelector<HTMLButtonElement>('.pg-mode-pill[data-mode="changes"]')!.click()
     expect(phoneConsole.hidden).toBe(false)
-    // Switching destination preference to Rex switches the console button to invoke POST /api/v1/go with platform: 'ios'.
-    saveConversationOpening('rex')
+    // A remembered choice of the browser is kept; without one, the console button invokes POST /api/v1/go with platform: 'ios'.
+    saveConversationOpening('browser')
+    expect(phoneConsole.getAttribute('href')).toBe('https://claude.ai/code/session_01Root')
+    saveConversationOpening('terminal')
     expect(phoneConsole.hasAttribute('href')).toBe(false)
     expect(phoneConsole.getAttribute('role')).toBe('button')
     requests.length = 0
@@ -1367,6 +1370,7 @@ describe('the desk page', () => {
   let paletteItems: Array<{ id: string; kind: string; title: string; subtitle?: string | null; detail?: string | null; fiber_id?: string | null; origin?: string | null }>
   let paletteStatus: number
   let captureStatus: number
+  let captureWent = false
   let feeds: PageFeed[]
   let pages: DeskPage[]
 
@@ -1398,7 +1402,7 @@ describe('the desk page', () => {
       if (url.startsWith('/api/v1/channels/dismissed')) return json({ dismissed: [], reach_ms: 14 * 86_400_000 })
       if (url === '/api/v1/palette' && method === 'GET') return paletteStatus !== 200 ? new Response('{}', { status: paletteStatus }) : json({ focused: null, default_project_dir: '/stores/loom', items: paletteItems })
       if (url === '/api/v1/capture' && method === 'POST') {
-        return new Response(JSON.stringify(captureStatus === 200 ? { spawned: true } : { error: 'capture failed' }), {
+        return new Response(JSON.stringify(captureStatus === 200 ? { spawned: true, went: captureWent } : { error: 'capture failed' }), {
           status: captureStatus,
           headers: { 'Content-Type': 'application/json' },
         })
@@ -1782,6 +1786,29 @@ describe('the desk page', () => {
     expect(row()).not.toBe(renamed)
   })
 
+  // iOS sends no contextmenu for a held finger, so a row's acts could not be reached there.
+  it('a held finger on a row opens its acts once, and lifting it opens no thread', async () => {
+    const { page, navigate } = await openDesk()
+    const line = page.el.querySelector<HTMLElement>('[data-card-uid="thread-review"] span')!
+    const touch = (type: string): void => { line.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), { button: 0, pointerId: 1, pointerType: 'touch', clientX: 40, clientY: 40 })) }
+    touch('pointerdown')
+    await vi.advanceTimersByTimeAsync(460)
+    for (let i = 0; i < 3; i++) await settle()
+    const menus = (): number => document.querySelectorAll('.kbn-verb-menu').length
+    expect(menus()).toBe(1)
+    // Android's own contextmenu for the same finger.
+    const native = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 40 })
+    line.dispatchEvent(native)
+    expect(native.defaultPrevented).toBe(true)
+    expect(menus()).toBe(1)
+    touch('pointerup')
+    line.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    for (let i = 0; i < 3; i++) await settle()
+    expect(new URLSearchParams(window.location.search).get('f')).toBeNull()
+    expect(navigate).not.toHaveBeenCalled()
+    expect(menus()).toBe(1)
+  })
+
   it('a right-click on a row opens its acts and leaves the page where it is', async () => {
     const { page, navigate } = await openDesk()
     const line = page.el.querySelector<HTMLElement>('[data-card-uid="thread-review"]')!
@@ -1878,7 +1905,7 @@ describe('the desk page', () => {
     expect(JSON.parse(capturePosts[0]!.body!)).toStrictEqual({ prompt: 'investigate weak lensing residuals' })
     const said = page.el.querySelector<HTMLElement>(':scope > .pg-said')!
     expect(said.hidden).toBe(false)
-    expect(said.textContent).toBe('Started capture session…')
+    expect(said.textContent).toBe('Started a new thread.')
 
     // Escape clears the query, closes the dropdown, and returns focus to input even when a result button is focused.
     input.value = 'calibration'
@@ -1898,6 +1925,27 @@ describe('the desk page', () => {
     input.dispatchEvent(new Event('focus'))
     await settle(); await settle()
     expect(requests.filter(each => each.url === '/api/v1/palette')).toHaveLength(2)
+  })
+
+  it("on a phone, a new thread is asked to open in Rex there, and the page says whether it did", async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
+    const { page } = await openDesk()
+    const said = page.el.querySelector<HTMLElement>(':scope > .pg-said')!
+    const start = async (): Promise<void> => {
+      const input = page.el.querySelector<HTMLInputElement>('.pg-desk-search-input')!
+      input.value = 'check the masks'
+      input.dispatchEvent(new Event('input'))
+      await settle()
+      page.el.querySelector<HTMLButtonElement>('.pg-desk-search-capture')!.click()
+      await settle(); await settle()
+    }
+    captureWent = true
+    await start()
+    expect(JSON.parse(posts().filter(each => each.url === '/api/v1/capture').at(-1)!.body!)).toStrictEqual({ prompt: 'check the masks', focus: true, platform: 'ios' })
+    expect(said.textContent).toBe('Started a new thread in Rex — tap ✓')
+    captureWent = false
+    await start()
+    expect(said.textContent).toBe('Started a new thread.')
   })
 
   it('mountPage mounts DeskPage for /desk', async () => {

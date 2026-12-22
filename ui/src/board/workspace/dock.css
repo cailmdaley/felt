@@ -94,6 +94,8 @@
 .kbn-verb-menu .ws-header-verb[aria-keyshortcuts] { grid-template-columns: auto minmax(0, 1fr) auto; }
 .kbn-verb-menu .ws-header-verb > .ws-header-word { justify-self: start; }
 .kbn-verb-menu .ws-header-verb[aria-keyshortcuts]::after { content: attr(aria-keyshortcuts); margin-left: 16px; color: var(--ws-ink-muted); font: var(--type-meta)/var(--leading-solid) var(--font-mono); }
+/* A finger has no keys to press. */
+@media (hover: none) and (pointer: coarse) { .kbn-verb-menu .ws-header-verb[aria-keyshortcuts]::after { content: none; } }
 /* Its plain items (Release boot quarantine) keep the verbs' height, type and word column. */
 .kbn-verb-menu .kbn-verb-menu-plain {
   display: block; width: 100%; height: 36px; box-sizing: border-box; padding: 0 10px 0 31px; margin: 0;
