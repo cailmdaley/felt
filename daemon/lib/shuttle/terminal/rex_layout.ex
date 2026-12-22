@@ -39,8 +39,13 @@ defmodule Shuttle.Terminal.RexLayout do
 
   alias Shuttle.Terminal.RexLayout.Planner
 
-  defdelegate chosen_roots_from_channels(records, fibers, family_fibers \\ nil, own_host_id \\ nil),
-    to: Planner
+  defdelegate chosen_roots_from_channels(
+                records,
+                fibers,
+                family_fibers \\ nil,
+                own_host_id \\ nil
+              ),
+              to: Planner
 
   defdelegate desired(inputs), to: Planner
   defdelegate plan(observed, desired), to: Planner
@@ -477,7 +482,8 @@ defmodule Shuttle.Terminal.RexLayout do
 
   defp apply_one(runner, {:close_block, %{session_id: sid, block_id: bid} = args}, state, locked?) do
     maybe_lock(locked?, args[:family], fn ->
-      with :ok <- Rex.gone_ok(Rex.call(runner, "block.close", %{"block_id" => bid}, session: sid)),
+      with :ok <-
+             Rex.gone_ok(Rex.call(runner, "block.close", %{"block_id" => bid}, session: sid)),
            :ok <- Bindings.clear_page_blocks(MapSet.new([bid])) do
         {:ok, state}
       end
@@ -676,13 +682,13 @@ defmodule Shuttle.Terminal.RexLayout do
   def ensure_surface(runner, kind) do
     case Shuttle.Host.pages() do
       {:ok, %{base: base, desk: true}} ->
-        with {:ok, %{"host_id" => server} = identity} <- Rex.whoami(runner),
-             :ok <- Backend.reconcile(runner, identity),
-             {:ok, _} <- reconcile_desk(runner, server, identity, base, true, kind),
-             {:ok, doc} <- Bindings.read() do
-          case doc[Atom.to_string(kind)] do
-            %{"session_id" => _, "window_id" => "window:" <> _} = entry -> {:ok, entry}
-            _ -> {:error, {:unavailable, kind}}
+        with {:ok, doc} <- Bindings.read() do
+          entry = doc[Atom.to_string(kind)]
+
+          case standing(runner, doc, entry) do
+            true -> {:ok, entry}
+            false -> open_surface(runner, kind, base)
+            error -> error
           end
         end
 
@@ -693,6 +699,45 @@ defmodule Shuttle.Terminal.RexLayout do
         {:error, :desk_disabled}
     end
   end
+
+  defp open_surface(runner, kind, base) do
+    with {:ok, %{"host_id" => server} = identity} <- Rex.whoami(runner),
+         :ok <- Backend.reconcile(runner, identity),
+         {:ok, _} <- reconcile_desk(runner, server, identity, base, true, kind),
+         {:ok, doc} <- Bindings.read() do
+      case doc[Atom.to_string(kind)] do
+        %{"session_id" => _, "window_id" => "window:" <> _} = entry -> {:ok, entry}
+        _ -> {:error, {:unavailable, kind}}
+      end
+    end
+  end
+
+  # Whether Rex still shows the page `entry` names where `doc` recorded it, on
+  # the server `doc` was written for; an error when Rex cannot say. Someone is
+  # waiting to see that page, so Rex gets both questions at once; opening a page
+  # asks more, one by one.
+  defp standing(
+         runner,
+         %{"server" => server, "instance" => instance},
+         %{"session_id" => sid, "window_id" => wid, "page_block_id" => bid}
+       )
+       when is_binary(server) and is_binary(instance) and is_binary(sid) and is_binary(wid) and
+              is_binary(bid) do
+    asked = Task.async(fn -> Rex.whoami(runner) end)
+    listed = Rex.blocks(runner, sid)
+
+    with {:ok, %{"host_id" => ^server, "instance_id" => ^instance}} <-
+           Task.await(asked, :infinity),
+         {:ok, blocks} <- listed do
+      Enum.any?(blocks, &(&1["block_id"] == bid and &1["window_id"] == wid))
+    else
+      {:ok, _another_server} -> false
+      {:error, :not_found} -> false
+      error -> error
+    end
+  end
+
+  defp standing(_runner, _doc, _entry), do: false
 
   # The Desk session holds every global page: the Desk as its first window,
   # the others (`desk_tabs/0`) as tabs after it. A tab the human closed stays
@@ -1133,44 +1178,76 @@ defmodule Shuttle.Terminal.RexLayout do
 
     with {:ok, %{base: base}} <- Shuttle.Host.pages(),
          true <- is_binary(uid) and uid != "" and is_binary(path) and path != "",
-         {:ok, family} <- Shuttle.OpenTrace.step(:family, fn -> Tree.resolve(path, opts) end),
-         {:ok, %{"host_id" => server} = identity} <- Rex.whoami(runner),
+         {:ok, family} <- Shuttle.OpenTrace.step(:family, fn -> Tree.resolve(path, opts) end) do
+      thread = %{
+        uid: uid,
+        path: path,
+        root: (family && family.family) || path,
+        depth: (family && family.depth) || 0,
+        now_iso: Keyword.get(opts, :now, DateTime.utc_now()) |> DateTime.to_iso8601(),
+        on_demand?: Lifecycle.column(fiber, false) in ["tempered", "discarded"]
+      }
+
+      with false <- standing_place(runner, thread), do: open_place(runner, thread, base, opts)
+    else
+      nil -> {:error, :pages_disabled}
+      false -> {:error, :invalid_fiber}
+      error -> error
+    end
+  end
+
+  # The thread's page where it already stands, or `false` when it has to be
+  # opened (`open_place/4`).
+  defp standing_place(runner, thread) do
+    Backend.family_lock(thread.root, fn ->
+      with {:ok, doc} <- Bindings.read(),
+           place = recorded_place(doc, thread),
+           true <- standing(runner, doc, place),
+           do: ask_for(place, thread, doc, doc["server"])
+    end)
+  end
+
+  defp recorded_place(doc, %{uid: uid, path: path, root: root}) do
+    get_in(doc, ["places", uid]) || if(path == root, do: get_in(doc, ["views", root]))
+  end
+
+  # Record that the human went to a page that stands.
+  defp ask_for(place, thread, doc, server) do
+    asked =
+      place
+      |> Map.put("asked_at", thread.now_iso)
+      |> Map.put("page_closed", false)
+      |> Map.put("fiber", thread.path)
+      |> Map.put("depth", thread.depth)
+      |> maybe_put_on_demand(thread.on_demand?)
+
+    with :ok <- Bindings.put_place(thread.uid, asked, server),
+         :ok <- sync_root_view(doc, thread.root, thread.path, thread.uid, asked, server),
+         do: {:ok, asked}
+  end
+
+  defp open_place(runner, thread, base, opts) do
+    %{uid: uid, path: path, root: root, depth: depth} = thread
+    %{now_iso: now_iso, on_demand?: on_demand?} = thread
+
+    with {:ok, %{"host_id" => server} = identity} <- Rex.whoami(runner),
          :ok <- Backend.reconcile(runner, identity) do
-      root = (family && family.family) || path
-      depth = (family && family.depth) || 0
       [entry] = Tree.layout([%{fiber: path, depth: depth}])
       window_label = Tree.display_label(entry.label)
       session_label = Tree.display_label(Tree.session_label(root))
       url = Pages.url(base, uid, Keyword.get(opts, :own_host_id, Poller.own_host_id()))
-      now_iso = Keyword.get(opts, :now, DateTime.utc_now()) |> DateTime.to_iso8601()
-      on_demand? = Lifecycle.column(fiber, false) in ["tempered", "discarded"]
 
       result =
         Backend.family_lock(root, fn ->
           with {:ok, doc} <- Bindings.read(),
                {:ok, sessions} <- Rex.sessions(runner) do
-            existing_place =
-              if doc["server"] in [nil, server] do
-                get_in(doc, ["places", uid]) ||
-                  if(path == root, do: get_in(doc, ["views", root]), else: nil)
-              else
-                nil
-              end
+            existing_place = if doc["server"] in [nil, server], do: recorded_place(doc, thread)
 
             case live_existing_place(runner, sessions, existing_place) do
               {:ok, place, :page_live} ->
-                updated =
-                  place
-                  |> Map.put("asked_at", now_iso)
-                  |> Map.put("page_closed", false)
-                  |> Map.put("fiber", path)
-                  |> Map.put("depth", depth)
-                  |> maybe_put_on_demand(on_demand?)
-
-                with :ok <- Bindings.put_place(uid, updated, server),
-                     :ok <- sync_root_view(doc, root, path, uid, updated, server),
+                with {:ok, asked} <- ask_for(place, thread, doc, server),
                      :ok <- Bindings.set_instance(identity["instance_id"]) do
-                  {:ok, updated, false}
+                  {:ok, asked, false}
                 end
 
               {:ok, place, {:restore_page, anchor_bid}} ->
@@ -1230,10 +1307,6 @@ defmodule Shuttle.Terminal.RexLayout do
         error ->
           error
       end
-    else
-      nil -> {:error, :pages_disabled}
-      false -> {:error, :invalid_fiber}
-      error -> error
     end
   end
 
