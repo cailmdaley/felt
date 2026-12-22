@@ -24,18 +24,22 @@ describe('a flight', () => {
         expect(f.at(1)).toEqual(b)
         expect(f.ms).toBeGreaterThan(0)
         expect(f.ms).toBeLessThanOrEqual(ARC_MAX_MS)
+        // No step moves the picture by more than a fifth of the screen or zooms by more than a tenth.
         let prev = a
+        let [low, high, moved, zoomed] = [Infinity, 0, 0, 0]
         const steps = 400
         for (let i = 1; i <= steps; i++) {
           const v = f.at(i / steps)
-          expect(v.upp).toBeLessThanOrEqual(TOP + 1e-9)
-          expect(v.upp).toBeGreaterThanOrEqual(Math.min(a.upp, b.upp) - 1e-9)
-          // No step moves the picture by more than a fifth of the screen or zooms by more than a tenth.
-          const upp = Math.max(v.upp, prev.upp)
-          expect(Math.hypot(v.cx - prev.cx, v.cz - prev.cz) / upp).toBeLessThan(vp.w / 5)
-          expect(Math.abs(Math.log(v.upp / prev.upp))).toBeLessThan(0.1)
+          low = Math.min(low, v.upp)
+          high = Math.max(high, v.upp)
+          moved = Math.max(moved, Math.hypot(v.cx - prev.cx, v.cz - prev.cz) / Math.max(v.upp, prev.upp))
+          zoomed = Math.max(zoomed, Math.abs(Math.log(v.upp / prev.upp)))
           prev = v
         }
+        expect(high).toBeLessThanOrEqual(TOP + 1e-9)
+        expect(low).toBeGreaterThanOrEqual(Math.min(a.upp, b.upp) - 1e-9)
+        expect(moved).toBeLessThan(vp.w / 5)
+        expect(zoomed).toBeLessThan(0.1)
       }),
       opts,
     )
