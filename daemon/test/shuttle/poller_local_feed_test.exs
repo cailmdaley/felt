@@ -20,7 +20,7 @@ defmodule Shuttle.Poller.LocalFeedTest do
   }
 
   test "a persisted feed loads back with the cache's atom-keyed entries", %{feed_file: file} do
-    assert LocalFeed.persist("test-host", [@entry]) == :ok
+    assert LocalFeed.persist_in(Path.dirname(file), "test-host", [@entry]) == :ok
     assert LocalFeed.load("test-host") == [@entry]
     assert %{"host" => "test-host", "version" => 1} = file |> File.read!() |> Jason.decode!()
     assert LocalFeed.load("other-host") == []
@@ -30,7 +30,8 @@ defmodule Shuttle.Poller.LocalFeedTest do
     File.mkdir_p!(data)
     File.write!(Path.join(data, "local-fibers"), "a file where the directory belongs")
 
-    assert {:error, _} = LocalFeed.persist("test-host", [@entry])
+    assert {:error, _} =
+             LocalFeed.persist_in(Path.join(data, "local-fibers"), "test-host", [@entry])
   end
 
   test "a file another host wrote is not this host's feed", %{feed_file: file} do
@@ -112,7 +113,8 @@ defmodule Shuttle.Poller.LocalFeedTest do
       first_entry = put_in(@entry, [:fiber, "name"], "Before restart")
       second_entry = put_in(@entry, [:fiber, "name"], "After restart")
 
-      {:ok, writer} = start_supervised({LocalFeed, name: :"local_feed_#{System.unique_integer([:positive])}"})
+      {:ok, writer} =
+        start_supervised({LocalFeed, name: :"local_feed_#{System.unique_integer([:positive])}"})
 
       # First Poller incarnation submits a write that blocks mid-flight.
       poller1 =

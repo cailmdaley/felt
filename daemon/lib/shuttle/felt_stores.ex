@@ -1178,8 +1178,4 @@ defmodule Shuttle.FeltStores do
   @doc "The notes-only list persisted in the file, as `registered_stores/0` reads the other."
   @spec registered_notes_only() :: store_list()
   def registered_notes_only, do: PathListConfig.registered_second(@spec_)
-
-  @doc "The allowed_signers map persisted in the file."
-  @spec registered_allowed_signers() :: PathListConfig.path_map()
-  def registered_allowed_signers, do: PathListConfig.registered_map(@spec_)
 end
