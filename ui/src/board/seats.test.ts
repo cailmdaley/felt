@@ -9,7 +9,7 @@ import { buildKanbanResponseFromComposite } from './KanbanReadModel.js'
 import { mapFeltJsonToFiber } from './KanbanFiber.js'
 import type { KanbanResponse } from './KanbanTypes.js'
 import { card as baseCard, servedFeed } from './testFixtures.js'
-import { stripFacts } from './workspace/Dock.js'
+import { stripFacts } from './workspace/SettingsLedger.js'
 
 const at0 = '2026-01-01T00:00:00Z'
 
