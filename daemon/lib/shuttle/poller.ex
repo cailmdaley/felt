@@ -2435,7 +2435,9 @@ defmodule Shuttle.Poller do
     }
 
     log_unreadable(previous_state, state)
-    state = reconcile(state, sessions, listings_ok?)
+    # Rows a listing gave this cycle; a failed store's are last known.
+    listed = Enum.filter(candidates, &is_map_key(store_listings, new_store_map[&1["id"]]))
+    state = reconcile(state, sessions, listings_ok?, listed, document_cache)
 
     standing_roles = StandingRoles.standing_roles_from_candidates(candidates)
     Shuttle.FiberAddresses.put_polled(polled_addresses(candidates, new_store_map))
@@ -3530,13 +3532,13 @@ defmodule Shuttle.Poller do
   # fresh reads, so a worker that closed its fiber mid-poll would still look
   # active in them, be re-adopted, and be killed during its own final act.
   # `sessions` is this cycle's `list_shuttle_sessions/1` scan.
-  defp reconcile(%State{} = state, sessions, listings_ok?) do
+  defp reconcile(%State{} = state, sessions, listings_ok?, listed, document_cache) do
     state = %{state | orphans: []}
     before = state.running
 
     state =
       case sessions do
-        {:ok, _names} -> reconcile_worker_exits(state)
+        {:ok, _names} -> reconcile_worker_exits(state, listed, document_cache)
         _incomplete -> state
       end
 
@@ -3555,9 +3557,12 @@ defmodule Shuttle.Poller do
     SessionReconciliation.reconcile_orphaned_sessions(state, sessions, listings_ok?)
   end
 
-  defp reconcile_worker_exits(%State{} = state) do
+  defp reconcile_worker_exits(%State{} = state, listed, document_cache) do
+    rows = Enum.group_by(listed, &runtime_key_for_fiber/1)
+
     Enum.reduce(state.running, state, fn {runtime_key, meta}, state_acc ->
-      with {:ok, fiber} <- fetch_fiber_full(runtime_key, state_acc),
+      with false <- listed_working?(rows[runtime_key], document_cache[runtime_key], meta),
+           {:ok, fiber} <- fetch_fiber_full(runtime_key, state_acc),
            fiber = with_run_launch(fiber, meta),
            true <- Shuttle.Lifecycle.exit_ends_worker?(fiber) do
         SessionReconciliation.reap_exited_session(
@@ -3572,6 +3577,20 @@ defmodule Shuttle.Poller do
       end
     end)
   end
+
+  # A worker's only row in this cycle's listing, showing no exit, is as good as
+  # reading its document again. An exit is read afresh before it ends anything,
+  # as is a missing or unreadable row, a uid that two rows share, and a document
+  # the daemon read again since the listing began.
+  defp listed_working?([row], %{entry: %{fiber: cached}}, meta) do
+    row["unreadable"] in [nil, false] and
+      not Enum.any?(
+        [row, cached],
+        &Shuttle.Lifecycle.exit_ends_worker?(with_run_launch(&1, meta))
+      )
+  end
+
+  defp listed_working?(_rows, _cached, _meta), do: false
 
   # The tracked worker's own launch time stands over a document whose
   # `dispatched_at` lags it (a launch whose runtime marker failed to write), so
