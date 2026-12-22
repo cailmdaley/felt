@@ -12,7 +12,8 @@ defmodule Shuttle.PollerInterleavingsTest do
   @fibers for n <- 1..4, do: "tests/interleaved-#{n}"
 
   # A terminal that notes what a launch must never do. Its own account of the
-  # live sessions changes in one step with each launch and stop.
+  # live sessions changes in one step with each launch and stop, in the process
+  # that keeps it: a Poller that dies takes its operations with it at any point.
   defmodule Terminal do
     alias Shuttle.Test.FeltStoreRunner, as: MockRunner
 
@@ -29,16 +30,14 @@ defmodule Shuttle.PollerInterleavingsTest do
       if :rand.uniform(100) <= @refused do
         {"launch refused", 1}
       else
-        launched(Enum.at(args, 3))
-        MockRunner.cmd("tmux", args, opts)
+        noting(&launched(&1, Enum.at(args, 3)), fn -> MockRunner.cmd("tmux", args, opts) end)
       end
     end
 
     def cmd("tmux", ["kill-session" | _] = args, opts) do
       Process.sleep(:rand.uniform(12) - 1)
-      result = MockRunner.cmd("tmux", args, opts)
-      args |> Enum.at(2) |> String.trim_leading("=") |> gone()
-      result
+      session = args |> Enum.at(2) |> String.trim_leading("=")
+      noting(&gone(&1, session), fn -> MockRunner.cmd("tmux", args, opts) end)
     end
 
     def cmd(command, args, opts) do
@@ -47,31 +46,35 @@ defmodule Shuttle.PollerInterleavingsTest do
     end
 
     # A worker ends by itself.
-    def end_session(session) do
-      MockRunner.remove_tmux_session(session)
-      gone(session)
-    end
+    def end_session(session),
+      do: noting(&gone(&1, session), fn -> MockRunner.remove_tmux_session(session) end)
 
     def live, do: Agent.get(notes(), & &1.live)
     def wrong, do: Agent.get(notes(), & &1.wrong)
 
-    defp launched(session) do
-      Agent.update(notes(), fn notes ->
-        live = MapSet.put(notes.live, session)
+    defp noting(note, change) do
+      callers = Shuttle.Env.callers()
 
-        wrong =
-          cond do
-            session in notes.live -> ["a second worker in #{session}"]
-            MapSet.size(live) > notes.limit -> ["#{MapSet.size(live)} workers"]
-            true -> []
-          end
-
-        %{notes | live: live, wrong: wrong ++ notes.wrong}
+      Agent.get_and_update(notes(), fn notes ->
+        Shuttle.Env.adopt_callers(callers)
+        {change.(), note.(notes)}
       end)
     end
 
-    defp gone(session),
-      do: Agent.update(notes(), &%{&1 | live: MapSet.delete(&1.live, session)})
+    defp launched(notes, session) do
+      live = MapSet.put(notes.live, session)
+
+      wrong =
+        cond do
+          session in notes.live -> ["a second worker in #{session}"]
+          MapSet.size(live) > notes.limit -> ["#{MapSet.size(live)} workers"]
+          true -> []
+        end
+
+      %{notes | live: live, wrong: wrong ++ notes.wrong}
+    end
+
+    defp gone(notes, session), do: %{notes | live: MapSet.delete(notes.live, session)}
 
     defp notes, do: Shuttle.Env.app(:terminal_notes)
   end
@@ -89,6 +92,23 @@ defmodule Shuttle.PollerInterleavingsTest do
       end
 
       MockRunner.cmd("tmux", args, opts)
+    end
+
+    def cmd(command, args, opts), do: MockRunner.cmd(command, args, opts)
+  end
+
+  # Fails to launch one session: tmux says no, or the launch crashes.
+  defmodule RefusingRunner do
+    alias Shuttle.Test.FeltStoreRunner, as: MockRunner
+
+    def cmd("tmux", ["new-session" | _] = args, opts) do
+      {session, how} = Shuttle.Env.app(:refused)
+
+      case {session in args, how} do
+        {true, :fails} -> {"no", 1}
+        {true, :crashes} -> exit(:launch_broke)
+        _ -> MockRunner.cmd("tmux", args, opts)
+      end
     end
 
     def cmd(command, args, opts), do: MockRunner.cmd(command, args, opts)
@@ -289,6 +309,32 @@ defmodule Shuttle.PollerInterleavingsTest do
     await_operations!(poller)
     assert tracked(poller) == MapSet.new()
     assert MockRunner.tmux_sessions() == []
+  end
+
+  for how <- [:fails, :crashes] do
+    test "a launch that #{how} gives its slot to the next fiber in the same poll" do
+      prepare!(1)
+      [first, second | _] = @fibers
+      for id <- @fibers, do: MockRunner.set_shuttle(id, oneshot_shuttle(), "closed")
+      Env.put_app_env(:refused, {FiberUid.session(first), unquote(how)})
+
+      {:ok, poller} =
+        start_poller!(
+          name: nil,
+          runner: RefusingRunner,
+          poll_interval_ms: 60_000,
+          max_concurrent_workers: 1,
+          felt_stores: [MockRunner.felt_root()]
+        )
+
+      settle_poller!(poller)
+      for id <- [first, second], do: MockRunner.set_shuttle(id, oneshot_shuttle())
+      poll!(poller)
+      # The second launch is asked for as the first one ends.
+      for _ <- 1..2, do: await_operations!(poller)
+      assert tracked(poller) == MapSet.new([FiberUid.session(second)])
+      assert %{attempts: 1} = :sys.get_state(poller).dispatch_failures |> Map.values() |> hd()
+    end
   end
 
   describe "work the poll chose, still waiting for its turn" do

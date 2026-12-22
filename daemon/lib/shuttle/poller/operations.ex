@@ -69,7 +69,8 @@ defmodule Shuttle.Poller.Operations do
   `run` takes the state and returns `{reply, state}`. `keys` lists the names it
   holds, or is `{:resolve, identifier, names}` when nothing in memory knows the
   identifier. Without a `from`, a reply of `:poll_again` asks for the next poll
-  now. `crashed` changes the live state when the operation crashes.
+  now, and `:slot_unused` gives its worker slot to the poll's next choice.
+  `crashed` changes the live state when the operation crashes.
   """
   @spec enqueue(%State{}, keyword()) :: %State{}
   def enqueue(%State{operations: operations} = state, opts) do
@@ -308,6 +309,7 @@ defmodule Shuttle.Poller.Operations do
         change_indexes: %{},
         document_fiber_index: %{},
         last_full_listings: %{},
+        unlaunched: [],
         local_feed: [],
         owner_feed_cache: nil,
         published_signature: nil,
@@ -508,6 +510,7 @@ defmodule Shuttle.Poller.Operations do
   defp remove(state, id), do: update_in(state.operations.active, &Map.delete(&1, id))
 
   defp answer(state, %{from: nil}, :poll_again), do: Poller.poll_again(state)
+  defp answer(state, %{from: nil}, :slot_unused), do: Poller.launch_next(state)
   defp answer(state, %{from: nil}, _reply), do: state
 
   defp answer(state, %{from: from}, reply),

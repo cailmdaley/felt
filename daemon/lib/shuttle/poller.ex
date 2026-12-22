@@ -342,6 +342,8 @@ defmodule Shuttle.Poller do
       # set by `was_running` — members re-dispatch, only non-members land here
       # (runtime-observation, never stale on-disk markers).
       parked_launches: %{},
+      # Rows the last cycle would have launched but had no slot for, in order.
+      unlaunched: [],
       # %{store => rows} — the last SUCCESSFUL `shuttle ls` listing per
       # store, retained VERBATIM (no reshape: `created_at`, `tempered`, `slug`,
       # … survive exactly as Shuttle emitted them). Refreshed on every successful
@@ -2566,8 +2568,9 @@ defmodule Shuttle.Poller do
            %{state | parked_launches: %{}}}
 
         true ->
-          # Slots full, no quarantine: nothing to park, nothing to dispatch.
-          {[], %{state | parked_launches: %{}}}
+          # Slots full, no quarantine: nothing to park, nothing to dispatch. What
+          # waited for a slot still does: a launch under way may give one back.
+          {state.unlaunched, %{state | parked_launches: %{}}}
       end
 
     # Two fibers sharing a project_dir both survive the eligibility sweep (it is
@@ -2576,23 +2579,30 @@ defmodule Shuttle.Poller do
     # Both may take the same checkout: workers sharing a project_dir is
     # allowed, and shuttle has no opinion about it.
     state =
-      Enum.reduce(dispatchable, state, fn fiber, state_acc ->
-        if available_slots(state_acc) > 0,
-          do:
-            start_chosen(
-              state_acc,
-              launch_names(state_acc, fiber),
-              "launch",
-              &launch_chosen(&1, fiber),
-              launch: true,
-              crashed: &record_dispatch_failure(&1, fiber, :launch_crashed)
-            ),
-          else: state_acc
-      end)
+      %{state | unlaunched: dispatchable}
+      |> launch_next()
       |> deliver_pulses(candidates)
 
     {state, procs}
   end
+
+  @doc false
+  # Start what the last cycle chose, in its order, while there are slots. Called
+  # again when a launch ends with no worker, so that its slot goes to the next.
+  def launch_next(%State{unlaunched: [row | later]} = state) do
+    if available_slots(state) > 0 do
+      %{state | unlaunched: later}
+      |> start_chosen(launch_names(state, row), "launch", &launch_chosen(&1, row),
+        launch: true,
+        crashed: &(&1 |> record_dispatch_failure(row, :launch_crashed) |> launch_next())
+      )
+      |> launch_next()
+    else
+      state
+    end
+  end
+
+  def launch_next(state), do: state
 
   # The listing chose this fiber a moment ago; its document says whether it
   # still should start.
@@ -2603,9 +2613,12 @@ defmodule Shuttle.Poller do
         {:error, _} -> row
       end
 
-    if available_slots(state) > 0 and released?(fiber, state),
-      do: {nil, dispatch_pulse_or_work(state, fiber)},
-      else: {nil, state}
+    state =
+      if available_slots(state) > 0 and released?(fiber, state),
+        do: dispatch_pulse_or_work(state, fiber),
+        else: state
+
+    {unless(is_map_key(state.running, runtime_key_for_fiber(row)), do: :slot_unused), state}
   end
 
   # A contract skew may have begun since the poll chose it.
