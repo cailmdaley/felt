@@ -11,6 +11,7 @@
 //
 // Things that stand on the land plug in as `Standing`: see that interface.
 import { daylight, type Daylight, type Vec3 } from './daylight.js'
+import { GroundBaker, type Ground } from './ground.js'
 import { Gl, type Target, type Uniforms } from './gl.js'
 import { makeNoise } from './noise.js'
 import type { Land } from './raise.js'
@@ -79,6 +80,8 @@ export interface Standing {
   draw(frame: Frame): void
   /** Set when it has changed, so that the standing half is drawn again; the engine clears it. */
   dirty: boolean
+  /** Anything it tells the ground's own shader. */
+  readonly shade?: Uniforms
 }
 
 export interface View {
@@ -98,13 +101,7 @@ export interface View {
   px: number
 }
 
-interface Shown {
-  land: Land
-  height: WebGLTexture
-  cover: WebGLTexture
-  relief: WebGLTexture
-  normal: WebGLTexture
-  sky: WebGLTexture
+interface Shown extends Ground {
   /** Highest ground under every node of the quadtree, coarsest first. */
   tops: Float32Array[]
 }
@@ -145,6 +142,7 @@ export class Engine {
   private shown: Shown | null = null
   private readonly noise: WebGLTexture
   private readonly grain: WebGLTexture
+  private readonly baker: GroundBaker
   private readonly mesh: { vao: WebGLVertexArrayObject; nodes: WebGLBuffer; count: number }
   private lights: Light[] = []
   private lightMesh: { vao: WebGLVertexArrayObject; buffer: WebGLBuffer; count: number } | null = null
@@ -164,8 +162,6 @@ export class Engine {
   constructor(context: WebGL2RenderingContext, small: boolean) {
     const gl = (this.gl = new Gl(context, small))
     for (const [name, vs, fs] of [
-      ['normal', S.QUAD_VS, S.NORMAL_FS],
-      ['openness', S.QUAD_VS, S.AO_FS],
       ['shadow', S.QUAD_VS, S.SHADOW_FS],
       ['ground', S.TERRAIN_VS, S.TERRAIN_FS],
       ['sea', S.SEA_VS, S.SEA_FS],
@@ -182,6 +178,7 @@ export class Engine {
     const noise = makeNoise(small ? 256 : 512)
     this.noise = gl.image(noise.n, noise.n, noise.value, { repeat: true })
     this.grain = gl.image(noise.n, noise.n, noise.grad, { repeat: true })
+    this.baker = new GroundBaker(gl, this.noise)
     this.mesh = this.grid()
   }
 
@@ -225,38 +222,14 @@ export class Engine {
   }
 
   /** Show a land, in place of the one before. */
-  setLand(land: Land): void {
-    const { gl } = this.gl,
+  setLand(raised: Land): void {
+    if (this.shown) this.baker.drop(this.shown)
+    const noon = daylight(12),
+      made = this.baker.make(raised, (land, height) => this.world([0, 50, 0], noon, 0, land, height)),
+      { land } = made,
       { n, height } = land
-    const old = this.shown
-    if (old) for (const t of [old.height, old.cover, old.relief, old.normal, old.sky]) gl.deleteTexture(t)
 
-    // heights, with coarser copies averaged by hand: float textures may not be filtered
-    const mips = log2(n) - 3,
-      heightTexture = gl.createTexture()
-    gl.bindTexture(gl.TEXTURE_2D, heightTexture)
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
-    gl.texStorage2D(gl.TEXTURE_2D, mips, gl.R32F, n, n)
-    for (let level = 0, w = n, m = height; ; ) {
-      gl.texSubImage2D(gl.TEXTURE_2D, level, 0, 0, w, w, gl.RED, gl.FLOAT, m)
-      if (++level >= mips) break
-      const h = w >> 1,
-        o = new Float32Array(h * h)
-      for (let y = 0; y < h; y++) {
-        for (let x = 0; x < h; x++) {
-          const i = y * 2 * w + x * 2
-          o[y * h + x] = (m[i] + m[i + 1] + m[i + w] + m[i + w + 1]) / 4
-        }
-      }
-      m = o
-      w = h
-    }
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST_MIPMAP_NEAREST)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
-
-    const levels = floor(log2(n / CELLS)) + 1,
+    const levels = floor(log2(n / CELLS)),
       finest = 1 << levels,
       cell = n / finest
     let top = new Float32Array(finest * finest)
@@ -281,34 +254,7 @@ export class Engine {
       top = o
     }
 
-    const shown: Shown = {
-      land,
-      height: heightTexture,
-      cover: this.gl.image(land.cn, land.cn, land.cover),
-      relief: this.gl.image(land.cn, land.cn, land.relief, { channels: 3 }),
-      normal: heightTexture,
-      sky: heightTexture,
-      tops,
-    }
-    this.shown = shown
-    gl.disable(gl.DEPTH_TEST)
-    gl.disable(gl.BLEND)
-    const base = this.world([0, 50, 0], daylight(12), 0)
-    const river = this.gl.image(n, n, land.river, { channels: 1, mips: false })
-    const normal = this.gl.target(n, n, gl.RGBA8)
-    this.gl.pass(normal.f, 'normal', { ...base, uRiver: river }, n, n)
-    gl.bindTexture(gl.TEXTURE_2D, normal.t)
-    this.gl.sampling(true)
-    gl.deleteTexture(river)
-    gl.deleteFramebuffer(normal.f)
-    shown.normal = normal.t
-    // no finer than the land it is read from: a coarse land is only shown until the next one
-    const an = min(n, this.gl.small ? 512 : 1536),
-      open = this.gl.target(an, an, gl.R8)
-    this.gl.pass(open.f, 'openness', base, an, an)
-    gl.deleteFramebuffer(open.f)
-    shown.sky = open.t
-
+    this.shown = { ...made, tops }
     this.shadowFrom = null
     this.litDirty = true
     this.stood = ''
@@ -544,8 +490,7 @@ export class Engine {
 
   // ---- a frame
 
-  private world(eye: Vec3, sky: Daylight, time: number): Uniforms {
-    const { land, height } = this.shown!
+  private world(eye: Vec3, sky: Daylight, time: number, land = this.shown!.land, height = this.shown!.height): Uniforms {
     return {
       uH: height,
       uWorld: [land.x0, land.z0, land.size, land.n],
@@ -691,8 +636,11 @@ export class Engine {
       uN: this.shown.normal,
       uAO: this.shown.sky,
       uSh: this.shadow.t,
-      uC1: this.shown.cover,
       uC2: this.shown.relief,
+      uAlb: this.shown.colour,
+      uMat: this.shown.matter,
+      uRk: this.baker.rockTile,
+      uTree: [0, 0],
       uNo: this.noise,
       uNg: this.grain,
       uLit: this.lit!,
@@ -700,11 +648,11 @@ export class Engine {
       uLight: sky.light,
       uVP: view.matrix,
       uPix: (view.px * h) / screen.h,
-      uOct: this.gl.small ? 3 : 5,
       uRx: view.right.map((a) => (a * view.aspect) / view.g),
       uRy: view.up.map((a) => a / view.g),
       uRz: view.forward,
     }
+    for (const s of this.standing) Object.assign(lit, s.shade)
     if (redraw) {
       this.drawStanding(screen, view, sky, lit)
       this.stood = from
@@ -806,7 +754,7 @@ export class Engine {
     this.gl.pass(
       null,
       'final',
-      { uT: scene.t, uB: blooms[0].t, uG: [sky.exposure, 0.3, 0.55, time % 10] },
+      { uT: scene.t, uB: blooms[0].t, uG: [sky.exposure, 0.18, 0.55, time % 10] },
       gl.drawingBufferWidth,
       gl.drawingBufferHeight,
     )

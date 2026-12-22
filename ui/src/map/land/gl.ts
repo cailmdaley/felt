@@ -129,15 +129,15 @@ export class Gl {
     if (mips && anisotropy) gl.texParameterf(T, anisotropy.TEXTURE_MAX_ANISOTROPY_EXT, this.small ? 2 : 6)
   }
 
-  /** A texture to draw into. `old` is kept if it already fits. */
-  target(w: number, h: number, format: number, old?: Target | null): Target {
+  /** A texture to draw into. `old` is kept if it already fits. `mips` leaves room for smaller copies. */
+  target(w: number, h: number, format: number, old?: Target | null, mips = false): Target {
     const { gl } = this
     if (old && old.w === w && old.h === h) return old
     if (old) this.drop(old)
     const t = gl.createTexture(),
       f = gl.createFramebuffer()
     gl.bindTexture(gl.TEXTURE_2D, t)
-    gl.texStorage2D(gl.TEXTURE_2D, 1, format, w, h)
+    gl.texStorage2D(gl.TEXTURE_2D, mips ? Math.floor(Math.log2(Math.max(w, h))) + 1 : 1, format, w, h)
     this.sampling(false)
     gl.bindFramebuffer(gl.FRAMEBUFFER, f)
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0)
