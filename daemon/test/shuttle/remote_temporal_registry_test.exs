@@ -1,4 +1,5 @@
 defmodule Shuttle.RemoteTemporalRegistryTest do
+  # group: Shuttle.TailnetPeers keeps its peers in an ETS table named after the module, which Remotes.configured/0 reads when :remotes is unset
   @moduledoc """
   The cross-host temporal cache: four feeds per remote, fetched only when a
   composite asks, behind a freshness gate, with last-good data that survives
@@ -7,7 +8,7 @@ defmodule Shuttle.RemoteTemporalRegistryTest do
   Driven against a scripted HTTP stub that records every URL it is asked for,
   so each test can say exactly which fetches a request caused.
   """
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: true, group: :tailnet_peers
 
   alias Shuttle.Remote
   alias Shuttle.RemoteTemporalRegistry
@@ -519,6 +520,38 @@ defmodule Shuttle.RemoteTemporalRegistryTest do
 
       for feed <- ~w(sessions commits sent_files),
           do: assert(File.exists?(Path.join([dir, feed, "candide.json"])))
+    end
+
+    # A discovered peer always joins after boot. Were its files read only at
+    # boot, its history would be gone until every feed had been fetched again.
+    test "a remote that joins after boot shows its remembered history", %{dir: dir} do
+      {_pid, before} = start_registry(dir)
+      :ok = RemoteTemporalRegistry.refresh_now(before)
+      polled_at = candide(before, :sessions).last_polled_at
+      stop_supervised!(before)
+      MockClient.reset()
+
+      path = Path.join(dir, "remotes.json")
+      Shuttle.Test.Env.put_env("SHUTTLE_REMOTES_FILE", path)
+      Shuttle.Test.Env.delete_app_env(:remotes)
+      File.write!(path, ~s({"version": 1, "remotes": []}))
+
+      pid =
+        start_supervised!(
+          {RemoteTemporalRegistry, name: :temporal_late, client: MockClient, store_dir: dir}
+        )
+
+      assert RemoteTemporalRegistry.entries(pid, :sessions) == %{}
+
+      # Through the daemon's own document writer, which drops its cached copy.
+      Shuttle.RuntimeDocuments.change(path, fn ->
+        File.write!(path, ~s({"version": 1, "remotes": [{"name": "candide", "port": 4001}]}))
+      end)
+
+      view = candide(pid, :sessions)
+      assert view.items == [@record]
+      assert view.last_error == :not_set
+      assert view.last_polled_at == polled_at
     end
 
     test "a corrupt cache file degrades to an empty feed", %{dir: dir} do

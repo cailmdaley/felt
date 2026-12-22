@@ -856,6 +856,38 @@ defmodule Shuttle.RemoteFiberRegistryTest do
       assert Map.keys(RemoteFiberRegistry.feeds(pid)) == ["cineca"]
     end
 
+    # A discovered peer always joins after boot. Were its file read only at boot,
+    # its cards would be gone until a whole feed had been fetched again.
+    test "a remote that joins after boot shows its remembered rows, stale", %{
+      dir: dir,
+      path: path
+    } do
+      MockClient.set(Remote.fibers_url(candide()), {:ok, feed_body([sample_fiber("a")])})
+      before = boot(dir, [])
+      :ok = RemoteFiberRegistry.refresh_now(before)
+      %{"candide" => %{last_polled_at: polled_at}} = RemoteFiberRegistry.feeds(before)
+      stop_supervised!(before)
+
+      write_fleet(path, [])
+
+      pid =
+        start_supervised!(
+          {RemoteFiberRegistry,
+           name: :rfr_late_restore, client: MockClient, auto_poll: false, store_dir: dir}
+        )
+
+      assert RemoteFiberRegistry.feeds(pid) == %{}
+
+      # Nothing is scripted on this port, so the peer's only rows are the disk's.
+      write_fleet(path, [%{"name" => "candide", "port" => 4999}])
+      :ok = RemoteFiberRegistry.refresh_now(pid)
+
+      feed = RemoteFiberRegistry.feeds(pid)["candide"]
+      assert [%{"fiber" => %{"id" => "a"}}] = feed.fibers
+      assert feed.stale
+      assert feed.last_polled_at == polled_at
+    end
+
     test "an explicit :remotes opt pins the list against the file", %{dir: dir, path: path} do
       write_fleet(path, [%{"name" => "from-file", "port" => 4001}])
       MockClient.set(Remote.fibers_url(candide()), {:ok, feed_body([sample_fiber("a")])})
