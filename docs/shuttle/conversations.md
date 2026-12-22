@@ -23,9 +23,9 @@ Tap the console or the conversation icon in a constitution's view, or press `c` 
 Long-press or right-click the console to pick from all available destinations, even when there is only one.
 The check mark identifies the destination a tap uses.
 
-The board remembers terminal, Claude browser, and Claude app preferences in this browser.
+The board remembers your terminal, Rex, Claude browser, or Claude app preference in this browser.
 A terminal worker opens through the selected host's terminal backend; a Rex worker opens in Rex, while a tmux worker attaches in the calling terminal.
-On a phone, the board uses a Claude web link when Remote Control has connected and otherwise shows the worker without a remote destination.
+On a phone, a worker on a Rex host opens in the Rex app; another worker opens its Claude web link when Remote Control has connected, and otherwise shows no destination.
 
 ## Rex
 

@@ -95,7 +95,7 @@ describe('conversation opening', () => {
     const rexWorker = { ...worker, terminalBackend: 'rex' as const, sessionLink: bridge }
     const goPhone = vi.fn()
     const dests = conversationDestinations(rexWorker, phone, vi.fn(), goPhone)
-    expect(dests.map(d => d.id)).toEqual(['browser', 'rex'])
+    expect(dests.map(d => d.id)).toEqual(['rex', 'browser'])
     const rex = dests.find(d => d.id === 'rex')!
     expect(rex.href).toBeUndefined()
     rex.run?.()
@@ -103,7 +103,8 @@ describe('conversation opening', () => {
     // Without an iOS opener or for tmux workers, Rex is not offered.
     expect(conversationDestinations(rexWorker, phone, vi.fn()).map(d => d.id)).toEqual(['browser'])
     expect(conversationDestinations({ ...rexWorker, terminalBackend: 'tmux' }, phone, vi.fn(), goPhone).map(d => d.id)).toEqual(['browser'])
-    expect(resolveDestination(dests, 'terminal')?.id).toBe('browser')
+    expect(resolveDestination(dests, 'terminal')?.id).toBe('rex')
+    expect(resolveDestination(dests, 'browser')?.id).toBe('browser')
   })
 
   it.each(['javascript:alert(1)', 'https://claude.ai.evil.example/code/session_test', `${bridge}\n`])('never opens an unsafe session link: %s', (sessionLink) => {
