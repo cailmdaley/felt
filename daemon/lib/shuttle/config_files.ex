@@ -501,21 +501,21 @@ defmodule Shuttle.ConfigFiles do
     end
   end
 
-  # The candidate is written 0600 into a 0700 directory, because `remotes.json`
-  # can carry an `auth` key and this daemon may be running on a shared login
-  # node where `$TMPDIR` is `/tmp`. A validator's scratch file should not be the
-  # thing that publishes a fleet's credentials to everyone with an account.
+  # The candidate is a file of its own that only this user can read, because
+  # `remotes.json` can carry an `auth` key and `$TMPDIR` may be a login node's
+  # `/tmp`. It sits in no directory of ours: on such a node a fixed directory
+  # belongs to whichever user's daemon made it first.
   defp write_temp(text) do
-    dir = Path.join(System.tmp_dir!(), "shuttle-config-check")
-    path = Path.join(dir, "#{System.unique_integer([:positive])}.json")
+    unique = Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
+    path = Path.join(System.tmp_dir!(), "shuttle-config-check-#{unique}.json")
 
-    with :ok <- Shuttle.FS.mkdir_p(dir),
-         :ok <- Shuttle.FS.chmod(dir, 0o700),
-         :ok <- Shuttle.FS.write(path, text),
-         :ok <- Shuttle.FS.chmod(path, 0o600) do
-      {:ok, path}
-    else
+    case Shuttle.FS.write_private(path, text) do
+      :ok ->
+        {:ok, path}
+
       {:error, reason} ->
+        Shuttle.FS.rm(path)
+
         {:unavailable,
          "could not stage the candidate for validation: #{Shuttle.FS.format_error(reason)}"}
     end
