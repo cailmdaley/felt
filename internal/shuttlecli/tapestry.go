@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/cailmdaley/felt/internal/daemonclient"
 	"github.com/cailmdaley/felt/internal/felt"
 	"github.com/spf13/cobra"
 )
@@ -139,7 +140,7 @@ func (a *app) findTapestry(fiber ownedFiber, urls bool) (tapestry, error) {
 		t.Source = "owner"
 		ownerPath, err = a.ownerTapestryPath(fiber)
 		// The local daemon still serves pages when its owner read fails.
-		var refused daemonStatusError
+		var refused daemonclient.StatusError
 		reachable = err == nil || errors.As(err, &refused)
 	} else if urls {
 		var endpoint string

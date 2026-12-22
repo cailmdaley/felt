@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/cailmdaley/felt/internal/daemonclient"
 	"github.com/cailmdaley/felt/internal/felt"
 )
 
@@ -171,19 +172,19 @@ func (a *app) fetchThreads(id string) (*threadTree, error) {
 		return nil, err
 	}
 	tree, err := getDaemonJSON[threadTree](a, endpoint, "parsing daemon threads response")
-	var status daemonStatusError
+	var status daemonclient.StatusError
 	switch {
-	case errors.As(err, &status) && status.status == http.StatusNotFound:
+	case errors.As(err, &status) && status.Status == http.StatusNotFound:
 		var body struct {
 			Error string `json:"error"`
 		}
-		if json.Unmarshal([]byte(status.body), &body) == nil && body.Error == "not_found" {
+		if json.Unmarshal([]byte(status.Body), &body) == nil && body.Error == "not_found" {
 			return nil, fmt.Errorf("no constitution %s in this host's daemon cache", id)
 		}
 		return nil, fmt.Errorf("this host's daemon serves no thread roster; restart it on a build that has `shuttle threads` (%w)", err)
-	case errors.As(err, &status) && status.status == http.StatusServiceUnavailable:
-		return nil, fmt.Errorf("the daemon cannot list threads yet (%s); retry after its first poll", status.body)
-	case isLifecycleTransportError(err):
+	case errors.As(err, &status) && status.Status == http.StatusServiceUnavailable:
+		return nil, fmt.Errorf("the daemon cannot list threads yet (%s); retry after its first poll", status.Body)
+	case daemonclient.Unreachable(err):
 		return nil, fmt.Errorf("%w (start the daemon with `make start` or set SHUTTLE_DAEMON_URL)", err)
 	case err != nil:
 		return nil, err

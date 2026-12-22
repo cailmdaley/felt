@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"github.com/cailmdaley/felt/internal/sysenv/sysenvtest"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +11,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cailmdaley/felt/internal/daemonclient"
+	"github.com/cailmdaley/felt/internal/sysenv/sysenvtest"
 )
 
 func TestDoctorRexReceipt(t *testing.T) {
@@ -267,15 +269,15 @@ func TestDaemonReceiptOwnerCheckRepairIsActionable(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		err  *daemonTCPOwnerCheckError
+		err  *daemonclient.OwnerCheckError
 		want string
 	}{
-		{"foreign owner", &daemonTCPOwnerCheckError{address: "127.0.0.1:4000", uid: 2000, foreign: true}, "stop the process holding 127.0.0.1:4000 (uid 2000), then restart the daemon"},
-		{"accept timeout", &daemonTCPOwnerCheckError{address: "[::1]:4000", pending: true}, "the listener did not accept within 2 s; retry, and if it persists inspect what holds [::1]:4000"},
+		{"foreign owner", &daemonclient.OwnerCheckError{Address: "127.0.0.1:4000", UID: 2000, Foreign: true}, "stop the process holding 127.0.0.1:4000 (uid 2000), then restart the daemon"},
+		{"accept timeout", &daemonclient.OwnerCheckError{Address: "[::1]:4000", Pending: true}, "the listener did not accept within 2 s; retry, and if it persists inspect what holds [::1]:4000"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			err := fmt.Errorf("reaching daemon at http://127.0.0.1:4000: %w", tc.err)
+			err := &daemonclient.TransportError{URL: "http://127.0.0.1:4000", Err: tc.err}
 			got := daemonReceiptOnTransportError(ReceiptDaemon{Status: receiptMissing, Repair: "start the daemon"}, err)
 			if got.Status != receiptMismatch || got.Repair != tc.want {
 				t.Fatalf("daemon owner-check repair = %+v, want %q", got, tc.want)

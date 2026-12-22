@@ -21,6 +21,8 @@ export type Target =
   | { kind: 'district'; id: string }
   | { kind: 'continent'; id: string }
   | { kind: 'fiber'; id: string; name: string; status?: string; district: string }
+  /** What needs the human and what is running, with nothing selected. */
+  | { kind: 'now' }
 
 export interface CitersRequest {
   id: string
@@ -35,6 +37,8 @@ export interface Row {
   meta: string
   /** A thread's state, for its dot. */
   state?: string
+  /** A worker's own words, set under the name in full. */
+  quote?: string
   target: Target
   /** A thread's page. */
   href?: string
@@ -42,7 +46,8 @@ export interface Row {
 
 export interface Action {
   label: string
-  kind: 'open' | 'temper' | 'discard' | 'back'
+  /** `start` opens the box that starts work here; `next` goes to the next thread that needs the human. */
+  kind: 'open' | 'temper' | 'discard' | 'back' | 'start' | 'next'
   primary?: boolean
   href?: string
   target?: Target
@@ -78,6 +83,8 @@ export interface SelectionView {
   sections: Section[]
   /** The thread a view of a thread opens. */
   thread?: { uid: string; host: string }
+  /** The thread takes a message from here: its host is one of this fleet's. */
+  talk?: boolean
 }
 
 export interface SelectionContext {
@@ -92,13 +99,15 @@ export interface SelectionContext {
   armed?: string
 }
 
+const START: Action = { kind: 'start', label: 'Start here' }
+
 const RANK: Record<string, number> = { ask: 0, review: 1, working: 2, resting: 3, draft: 4, closed: 5 }
 
 export function formatCount(n: number): string {
   return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
 }
 
-function plural(n: number, one: string, many = `${one}s`): string {
+export function plural(n: number, one: string, many = `${one}s`): string {
   return `${formatCount(n)} ${n === 1 ? one : many}`
 }
 
@@ -122,7 +131,7 @@ export function stateWord(city: Pick<PlacedCity, 'state' | 'tempered'>): string 
   }
 }
 
-function hostOf(city: PlacedCity): string {
+export function hostOf(city: PlacedCity): string {
   return city.origin || city.host || ''
 }
 
@@ -210,7 +219,7 @@ export function plainFibersInRegion(atlas: AtlasLayout, region: PlacedRegion): P
   return list.filter(f => f.regionId === region.id || f.area === region.id)
 }
 
-function threadRow(city: PlacedCity, ctx: SelectionContext, meta: string): Row {
+export function threadRow(city: PlacedCity, ctx: SelectionContext, meta: string): Row {
   const address = addressOf(city)
   return {
     key: `thread:${threadKey(city)}`,
@@ -336,7 +345,7 @@ function threadView(city: PlacedCity, atlas: AtlasLayout, ctx: SelectionContext)
     slug: city.id,
     actions,
     sections,
-    ...(address ? { thread: address } : {}),
+    ...(address ? { thread: address, talk: !ctx.origins || Object.prototype.hasOwnProperty.call(ctx.origins, address.host) } : {}),
   }
 }
 
@@ -391,7 +400,7 @@ function regionView(region: PlacedRegion, atlas: AtlasLayout, ctx: SelectionCont
       ...citersCrumb(region.subtreeCiters, { id: region.id, title: region.name, isDirectory: true }),
     ],
     slug: region.id,
-    actions: [],
+    actions: [START],
     sections,
   }
 }
@@ -423,7 +432,7 @@ function districtView(area: PlacedArea, continent: PlacedContinent, atlas: Atlas
       ...citersCrumb(area.citedBy, { id: area.id, title: area.name, isDirectory: true }),
     ],
     slug: area.id,
-    actions: [],
+    actions: [START],
     sections,
   }
 }
@@ -458,7 +467,7 @@ function continentView(continent: PlacedContinent, atlas: AtlasLayout, ctx: Sele
       ...citersCrumb(continent.citedBy, { id: continent.id, title: continent.name, isDirectory: true }),
     ],
     slug: continent.id,
-    actions: [],
+    actions: [START],
     sections,
   }
 }
@@ -485,15 +494,18 @@ export function plainFiberView(fiber: PlacedPlainFiber, atlas: AtlasLayout): Sel
     title: fiber.name,
     context: [...(fiber.status ? [{ text: fiber.status }] : []), ...chainCrumbs(chain), ...citers],
     slug: fiber.id,
-    actions: parentRegion
-      ? [
-          {
-            kind: 'back',
-            label: `← ${parentRegion.name}`,
-            target: parentRegion.depth === 0 ? { kind: 'continent', id: parentRegion.id } : { kind: 'district', id: parentRegion.id },
-          },
-        ]
-      : [],
+    actions: [
+      ...(parentRegion
+        ? [
+            {
+              kind: 'back' as const,
+              label: `← ${parentRegion.name}`,
+              target: parentRegion.depth === 0 ? { kind: 'continent' as const, id: parentRegion.id } : { kind: 'district' as const, id: parentRegion.id },
+            },
+          ]
+        : []),
+      START,
+    ],
     sections: [],
   }
 }
@@ -516,11 +528,14 @@ export function fiberView(fiber: Extract<Target, { kind: 'fiber' }>, atlas: Atla
       ...citersCrumb(itemCiters, { id: fiber.id, title: fiber.name, isDirectory: false, scope: 'fiber' }),
     ],
     slug: fiber.id,
-    actions: reg
-      ? [{ kind: 'back', label: `← ${reg.name}`, target: reg.depth === 0 ? { kind: 'continent', id: reg.id } : { kind: 'district', id: reg.id } }]
-      : place
-        ? [{ kind: 'back', label: `← ${place.area.name}`, target: { kind: 'district', id: place.area.id } }]
-        : [],
+    actions: [
+      ...(reg
+        ? [{ kind: 'back' as const, label: `← ${reg.name}`, target: reg.depth === 0 ? { kind: 'continent' as const, id: reg.id } : { kind: 'district' as const, id: reg.id } }]
+        : place
+          ? [{ kind: 'back' as const, label: `← ${place.area.name}`, target: { kind: 'district' as const, id: place.area.id } }]
+          : []),
+      START,
+    ],
     sections: [],
   }
 }

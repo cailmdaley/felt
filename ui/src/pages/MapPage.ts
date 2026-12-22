@@ -79,6 +79,7 @@ import type {
   BatchItem,
   BiomeId,
   BoatEntry,
+  CityInput,
   CitersResponse,
   ContinentSelection,
   FineTile,
@@ -121,6 +122,8 @@ import {
   type Target,
 } from '../map/selection.js'
 import { renderHeader, renderSections, type SelectionHandlers } from '../map/selectionDom.js'
+import { WorkDock } from '../map/WorkDock.js'
+import { homeOf, needsYou, nextNeed, nowView, visitOf, type StartedWork, type StartPlace, type Visit } from '../map/work.js'
 import {
   FLAT_ROLES,
   INSTANCE_CHUNK,
@@ -174,6 +177,16 @@ export const MAP_POLL_MS = 30_000
 const AMBIENT_MS = { coarse: 50, fine: 1000 / 30 }
 /** sessionStorage key for the view, selection and lens a tab comes back to. */
 const VIEW_KEY = 'fleet-map:view'
+/** localStorage key for the threads as they stood when the human last looked away. */
+const VISIT_KEY = 'fleet-map:visit'
+/** How long the map must be away for a return to it to count as a new look. */
+const VISIT_GAP_MS = 10 * 60_000
+/** The least time between terrain reads made for threads started since the last one. */
+const RECHART_MS = 5 * 60_000
+/** The same while work started from the map has yet to appear. */
+const RECHART_STARTED_MS = 30_000
+/** How long work started from the map is listed while its constitution has not appeared. */
+const STARTED_KEPT_MS = 30 * 60_000
 /** The closest a place's fit comes: a town's every name shows, its streets still around it. */
 const TOWN_UPP = 0.014
 /** Spatial grid width (world units) for plain-fiber lookup. */
@@ -262,6 +275,20 @@ export class MapPage {
   /** Active citers list overlay in the sheet, with its fetched rows. */
   private citersState: { req: CitersRequest; loading: boolean; data: CitersResponse | null; error: string | null } | null = null
   private citersReqSeq = 0
+  /** The surface shows what needs the human and what is running, with nothing selected. */
+  private nowOpen = false
+  /** The selection, or Now, whose box for starting work is open. */
+  private startAt: string | null = null
+  private readonly workDock: WorkDock
+  private started: StartedWork[] = []
+  /** The threads as the human last left them. */
+  private visit: Visit | null = null
+  private hiddenAt = 0
+  /** Whether the threads' states come from the live feed yet, not only the terrain read. */
+  private live = false
+  private chartedAt = 0
+  /** Threads the map was read again for. */
+  private readonly chartedFor = new Set<string>()
   /** The selection the surface last drew. */
   private renderedKey = ''
   private searchOpen = false
@@ -416,6 +443,7 @@ export class MapPage {
         this.hud.setMenu(false)
         this.keymapHelp.open()
       },
+      onNow: () => (this.nowOpen ? this.clearPin() : this.openNow()),
       onHold: lens => {
         this.locked = lensKey(this.locked) === lensKey(lens) ? null : lens
         if (this.searchOpen) this.closeSearch()
@@ -425,6 +453,18 @@ export class MapPage {
         if (!this.searchOpen) this.setLens(lens ?? this.locked)
       },
       onMenuChange: () => this.invalidate(),
+    })
+    this.workDock = new WorkDock({
+      base: opts.base.replace(/\/+$/, ''),
+      answered: city => this.onAnswered(city),
+      started: work => this.onStarted(work),
+      next: key => nextNeed(this.atlas?.fibers ?? [], key),
+      go: city => this.select(city, 'search'),
+      // The phone's keyboard takes the lower half: the box goes to the top of a full sheet.
+      focused: () => {
+        if (this.surface.detent !== 'full') this.surface.setDetent('full')
+        this.surface.body.scrollTop = 0
+      },
     })
     this.surface = new SelectionSurface({
       onClose: () => this.clearPin(),
@@ -442,6 +482,7 @@ export class MapPage {
 
   start(): void {
     document.title = 'Fleet Map'
+    this.visit = this.readVisit()
     void this.loadTerrain()
     void document.fonts?.ready.then(() => {
       if (!this.disposed) this.forgetLabelSizes()
@@ -449,6 +490,7 @@ export class MapPage {
   }
 
   dispose(): void {
+    this.keepVisit()
     this.disposed = true
     this.keymapHelp.dispose()
     this.worlds.dispose()
@@ -520,7 +562,7 @@ export class MapPage {
 
     // Selection: the surface's header and body hold the reader
     this.rdBody.className = 'rd-body'
-    this.surface.body.append(this.rdBody)
+    this.surface.body.append(this.workDock.el, this.rdBody)
 
     // Search modal
     this.searchModal.className = 'map-search-modal'
@@ -699,6 +741,8 @@ export class MapPage {
   }
 
   private drawTerrain(data: TerrainBundle, etag: string | null): void {
+    // What the feed said last stands until its next answer; a terrain read can be older.
+    const live = new Map(this.live ? this.bundle?.cities.map(c => [c.id, c]) : [])
     this.bundle = {
       ...data,
       continents: Array.isArray(data.continents) ? data.continents : [],
@@ -715,6 +759,7 @@ export class MapPage {
                   kind: n.kind,
                 })
               : n.state,
+            ...(live.has(n.id) ? Object.fromEntries(LIVE_FIELDS.map(k => [k, live.get(n.id)![k as keyof CityInput]])) : {}),
           }))
         : [],
       areaLinks: Array.isArray(data.areaLinks) ? data.areaLinks : [],
@@ -744,6 +789,8 @@ export class MapPage {
    */
   private async refreshTerrain(tries = TERRAIN_REFRESH_TRIES): Promise<void> {
     if (this.disposed) return
+    this.chartedAt = Date.now()
+    clearTimeout(this.refreshTimer)
     const owner = new AbortController()
     this.abortController = owner
     try {
@@ -1630,6 +1677,7 @@ export class MapPage {
       { ask: atlas.fibers.filter(f => f.state === 'ask').length, review: atlas.fibers.filter(f => f.state === 'review').length },
       atlas.continents.some(c => Boolean(c.shared)),
     )
+    this.hud.setNow(needsYou(atlas.fibers).length)
     this.syncHosts()
 
     dressWorld({
@@ -1679,7 +1727,7 @@ export class MapPage {
     this.applyColors(worldRebuilt)
     if (this.pinned) {
       this.refreshPinnedSelection(worldRebuilt)
-    }
+    } else if (this.nowOpen) this.renderSelection()
     // An open search reads threads' states and hosts afresh
     if (this.searchOpen) this.updateSearch(this.searchInput.value, this.searchIndex)
   }
@@ -2365,7 +2413,7 @@ export class MapPage {
           cx: this.view.cx,
           cz: this.view.cz,
           upp: this.view.upp,
-          selection: this.pinned ? this.selectionKey(this.pinned) : null,
+          selection: this.pinned ? this.selectionKey(this.pinned) : this.nowOpen ? 'now:' : null,
           lens: this.locked && this.locked.type !== 'search' ? this.locked : null,
           names: this.showNames,
         }),
@@ -2394,6 +2442,7 @@ export class MapPage {
     }
     const item = saved.selection ? this.itemForKey(saved.selection) : null
     if (item) this.select(item, 'restore')
+    else if (saved.selection === 'now:') this.openNow()
     this.setView({ cx: saved.cx, cz: saved.cz, upp: clampUpp(saved.upp, this.uppMax()) })
     return true
   }
@@ -3321,6 +3370,18 @@ export class MapPage {
   }
 
   private clearPin(): void {
+    this.leaveNow()
+    this.startAt = null
+    this.workDock.clear()
+    this.clearSelected()
+    this.invalidate()
+    if (this.surface.isOpen) this.surface.close()
+    this.surface.header.replaceChildren()
+    this.rdBody.replaceChildren()
+    this.syncCrumbs()
+  }
+
+  private clearSelected(): void {
     this.pinned = null
     this.pinnedPos = null
     this.note = null
@@ -3329,11 +3390,6 @@ export class MapPage {
     this.drawerTab = 'thread'
     this.updateLineageHighlight()
     this.updateCitersArcs()
-    this.invalidate()
-    if (this.surface.isOpen) this.surface.close()
-    this.surface.header.replaceChildren()
-    this.rdBody.replaceChildren()
-    this.syncCrumbs()
   }
 
   /** The thread page of `fiber` as a link from the map. */
@@ -3356,6 +3412,10 @@ export class MapPage {
 
   /** Go where a row, a crumb or a search result points: select a place, thread, or plain fiber on the land. */
   private goTarget(target: Target, how: 'fit' | 'ensure' | 'search' = 'fit', fallbackHref?: string): void {
+    if (target.kind === 'now') {
+      this.openNow()
+      return
+    }
     if (target.kind === 'fiber') {
       this.citersState = null
       this.citersReqSeq++
@@ -3547,8 +3607,145 @@ export class MapPage {
     openFiber({ base: this.opts.base, route, navigate: this.opts.navigate, say: text => this.showToast(text) }, { uid: city.uid, host }, city.name, 'map')
   }
 
+  /** Show what needs the human, what is running and what changed, with nothing selected. */
+  private openNow(): void {
+    if (!this.atlas) return
+    this.clearSelected()
+    this.nowOpen = true
+    this.hud.setNowOpen(true)
+    this.renderSelection()
+    this.surface.open('full')
+    this.syncCrumbs()
+    this.invalidate()
+  }
+
+  private leaveNow(): void {
+    this.nowOpen = false
+    this.hud.setNowOpen(false)
+  }
+
+  /** Fly to the thread that needs the human after the one selected. */
+  private goNextNeed(): void {
+    const at = this.pinnedCity()
+    const next = nextNeed(this.atlas?.fibers ?? [], at ? threadKey(at) : undefined)
+    if (next) this.select(next, 'search')
+    else this.showToast(at?.state === 'ask' ? 'Nothing else needs you' : 'Nothing needs you')
+  }
+
+  private pinnedCity(): PlacedCity | null {
+    return this.pinned && !this.pinned.isTile && !this.pinned.isContinent && !this.pinned.isPlainFiber ? (this.pinned as PlacedCity) : null
+  }
+
+  /** The place on the surface, as somewhere to start work: a region, a continent or a note. */
+  private startPlace(): StartPlace | undefined {
+    const atlas = this.atlas
+    const at = this.pinned
+    if (!atlas || !at) return undefined
+    const origins = this.bundle?.origins
+    if (this.note || at.isPlainFiber) {
+      const id = this.note?.id ?? at.id!
+      const placed = this.plainFiberById.get(id)
+      const region = this.regionById.get(placed?.regionId ?? placed?.area ?? this.note?.district ?? '')
+      const name = this.note?.name ?? at.name ?? id
+      return {
+        name,
+        id,
+        uid: placed?.uid,
+        target: { kind: 'fiber', id, name, district: region?.id ?? placed?.area ?? '' },
+        ...homeOf(region ? threadsInRegion(atlas, region) : [], origins),
+      }
+    }
+    if (at.isContinent) {
+      const threads = atlas.fibers.filter(c => c.continent === at.id)
+      return { name: at.name, id: at.id, target: { kind: 'continent', id: at.id }, ...homeOf(threads, origins) }
+    }
+    if (!at.isTile || !at.id) return undefined
+    const region = this.regionById.get(at.id)
+    const area = findDistrict(atlas, at.id)?.area
+    const threads = region ? threadsInRegion(atlas, region) : area ? threadsIn(atlas, area) : []
+    return { name: region?.name ?? area?.name ?? at.id, id: at.id, uid: region?.uid, target: { kind: 'district', id: at.id }, ...homeOf(threads, origins) }
+  }
+
+  /** Open or close the box that starts work at what the surface shows. */
+  private toggleStart(): void {
+    const key = this.nowOpen || !this.pinned ? 'now:' : this.note ? `fiber:${this.note.id}` : this.selectionKey(this.pinned)
+    if (key === 'now:' && !this.nowOpen) this.openNow()
+    this.startAt = this.startAt === key ? null : key
+    this.renderSelection()
+    if (!this.startAt) return
+    this.workDock.focus()
+  }
+
+  /** The dock for what the surface shows: a thread's question and box, the box that starts work, or none. */
+  private renderDock(key: string, talk: boolean): void {
+    const city = this.pinnedCity()
+    if (this.startAt && this.startAt !== key) this.startAt = null
+    if (this.startAt) this.workDock.start(this.nowOpen ? undefined : this.startPlace())
+    // Beside the map a thread's own page has its message box: only an ask is answered above it.
+    else if (city && talk && city.state !== 'closed' && (this.surface.narrow || city.state === 'ask' || this.workDock.sent(threadKey(city)))) this.workDock.thread(city)
+    else this.workDock.clear()
+  }
+
+  /** The words went: the thread is working until the feed says otherwise. */
+  private onAnswered(city: PlacedCity): void {
+    if (this.disposed || !this.bundle) return
+    this.pollEpoch++
+    this.etag = null
+    this.patchCity(city, { state: 'working', status: 'active', column: 'in_flight', turn: 'none', askText: undefined, askAt: undefined })
+    this.scheduleCompositePoll(false)
+  }
+
+  private onStarted(work: StartedWork): void {
+    if (this.disposed) return
+    this.started = [work, ...this.started]
+    this.startAt = null
+    this.showToast(work.host ? `Started on ${work.host}. It appears here once it is filed.` : 'Started. It appears here once it is filed.')
+    this.renderSelection()
+    // A full sheet covers the map the work was started from.
+    if (this.surface.narrow) this.surface.setDetent('peek')
+  }
+
+  /** Work asked for from the map that has not shown itself yet. */
+  private startedOpen(now: number): StartedWork[] {
+    const filed = (s: StartedWork): boolean =>
+      Boolean(this.bundle?.cities.some(c => c.createdAt && Date.parse(c.createdAt) >= s.at && (!s.host || c.origin === s.host)))
+    this.started = this.started.filter(s => now - s.at < STARTED_KEPT_MS && !filed(s))
+    return this.started
+  }
+
+  /** Reads the terrain again, seldom, when the feed holds threads the map has no place for. */
+  private rechart(unplaced: readonly string[]): void {
+    const fresh = unplaced.filter(uid => !this.chartedFor.has(uid))
+    if (!fresh.length || this.workDock.typing || Date.now() - this.chartedAt < (this.started.length ? RECHART_STARTED_MS : RECHART_MS)) return
+    for (const uid of fresh) this.chartedFor.add(uid)
+    void this.refreshTerrain()
+  }
+
+  private readVisit(): Visit | null {
+    try {
+      const v = JSON.parse(localStorage.getItem(VISIT_KEY) || 'null') as Visit | null
+      return v && typeof v.at === 'number' && v.states && typeof v.states === 'object' ? v : null
+    } catch {
+      return null
+    }
+  }
+
+  /** Remember the threads as they stand, for the next look; only what the live feed said. */
+  private keepVisit(): void {
+    if (!this.live || !this.bundle) return
+    try {
+      localStorage.setItem(VISIT_KEY, JSON.stringify(visitOf(this.bundle.cities, Date.now())))
+    } catch {
+      // Storage refused: the next look has nothing to compare with.
+    }
+  }
+
   private readonly selectionHandlers: SelectionHandlers = {
     row: row => {
+      if (this.nowOpen) {
+        this.goTarget(row.target, 'search', row.href)
+        return
+      }
       if (row.target.kind === 'thread' && this.surface.narrow) {
         const city = this.cityFor(row.target.id)
         if (city) this.openThread(city)
@@ -3566,7 +3763,15 @@ export class MapPage {
         this.closeCiters()
         return
       }
-      const city = this.pinned && !this.pinned.isTile && !this.pinned.isContinent && !this.pinned.isPlainFiber ? (this.pinned as PlacedCity) : null
+      if (action.kind === 'start') {
+        this.toggleStart()
+        return
+      }
+      if (action.kind === 'next') {
+        this.goNextNeed()
+        return
+      }
+      const city = this.pinnedCity()
       if (action.kind === 'back' && action.target) this.goTarget(action.target)
       else if (action.kind === 'open' && city) this.openThread(city)
       else if (city && action.kind === 'temper') void this.runVerdict(city, 'tempered')
@@ -3577,7 +3782,7 @@ export class MapPage {
 
   /** Draw the selection, the citers list, or the plain fiber read over it, into the sheet or panel. */
   private renderSelection(): void {
-    if (!this.atlas || !this.pinned) return
+    if (!this.atlas || (!this.pinned && !this.nowOpen)) return
     const selCtx = {
       href: (f: { uid: string; host: string }) => this.fiberLink(f),
       inRex: this.opts.route.inRex,
@@ -3585,7 +3790,20 @@ export class MapPage {
       pending: this.pendingVerdicts,
       armed: this.armedDiscard?.key,
     }
+    if (!this.pinned) {
+      const now = Date.now()
+      const view = nowView(this.atlas, selCtx, { visit: this.live ? this.visit : null, started: this.startedOpen(now), now })
+      renderHeader(this.surface.header, view, this.selectionHandlers)
+      this.surface.el.dataset.kind = 'now'
+      if (this.renderedKey !== 'now:') this.surface.body.scrollTop = 0
+      this.renderedKey = 'now:'
+      this.renderDock('now:', false)
+      this.rdBody.replaceChildren(renderSections(view, this.selectionHandlers, false))
+      return
+    }
     if (this.citersState) {
+      this.startAt = null
+      this.workDock.clear()
       const view = citersView(this.citersState.req, this.citersState.data, this.citersState.error, this.atlas, selCtx)
       renderHeader(this.surface.header, view, this.selectionHandlers)
       this.surface.el.dataset.kind = 'citers'
@@ -3603,6 +3821,7 @@ export class MapPage {
     const key = this.note ? `fiber:${this.note.id}` : this.selectionKey(this.pinned)
     if (key !== this.renderedKey) this.surface.body.scrollTop = 0
     this.renderedKey = key
+    this.renderDock(key, Boolean(view.talk))
 
     if (this.note) {
       this.rdBody.replaceChildren(this.noteEl(this.note))
@@ -3763,6 +3982,7 @@ export class MapPage {
       this.clearPin()
       return
     }
+    this.leaveNow()
     this.pinned = item
     this.note = null
     this.citersState = null
@@ -3816,6 +4036,16 @@ export class MapPage {
     }
   }
 
+  /** Changes one thread in the bundle at once, ahead of the feed, and redraws. */
+  private patchCity(city: PlacedCity, patch: Partial<CityInput>): void {
+    if (!this.bundle) return
+    this.bundle = {
+      ...this.bundle,
+      cities: this.bundle.cities.map(c => ((city.uid && c.uid === city.uid) || c.id === city.id ? { ...c, ...patch } : c)),
+    }
+    this.assemble()
+  }
+
   private async verdictCity(city: PlacedCity, target: 'tempered' | 'composted', host: string): Promise<boolean> {
     const fiberId = city.uid || city.id
     const verb = target === 'tempered' ? 'Temper' : 'Discard'
@@ -3832,22 +4062,7 @@ export class MapPage {
       this.pollEpoch++
       this.etag = null
       this.pendingVerdicts.delete(fiberId)
-      this.bundle = {
-        ...this.bundle,
-        cities: this.bundle.cities.map(c =>
-          (city.uid && c.uid === city.uid) || c.id === city.id
-            ? {
-                ...c,
-                state: 'closed',
-                status: 'closed',
-                column: isTempered ? 'tempered' : 'discarded',
-                turn: 'none',
-                tempered: isTempered,
-              }
-            : c,
-        ),
-      }
-      this.assemble()
+      this.patchCity(city, { state: 'closed', status: 'closed', column: isTempered ? 'tempered' : 'discarded', turn: 'none', tempered: isTempered })
       const frame = this.rdBody.firstElementChild
       if (frame instanceof HTMLIFrameElement) frame.src = frame.dataset.threadSrc ?? frame.src
       this.showToast(`${done} · ${city.name}`)
@@ -4090,7 +4305,7 @@ export class MapPage {
       } else if (this.hud.menuOpen) {
         e.preventDefault()
         this.hud.setMenu(false)
-      } else if (this.pinned) {
+      } else if (this.pinned || this.nowOpen) {
         e.preventDefault()
         this.clearPin()
       }
@@ -4104,6 +4319,17 @@ export class MapPage {
     if (e.key === '/') {
       e.preventDefault()
       this.openSearch('')
+    } else if (e.key === 'w' || e.key === 'W') {
+      e.preventDefault()
+      if (this.nowOpen) this.clearPin()
+      else this.openNow()
+    } else if (e.key === 'j' || e.key === 'J') {
+      e.preventDefault()
+      this.goNextNeed()
+    } else if (e.key === 's' || e.key === 'S') {
+      if (this.pinnedCity()) return
+      e.preventDefault()
+      this.toggleStart()
     } else if (e.key === 'n' || e.key === 'N') {
       e.preventDefault()
       this.setNames(!this.showNames, true)
@@ -4127,9 +4353,12 @@ export class MapPage {
   private readonly onVisibilityChange = (): void => {
     if (this.disposed || !this.bundle) return
     if (document.visibilityState === 'visible') {
+      if (this.hiddenAt && Date.now() - this.hiddenAt > VISIT_GAP_MS) this.visit = this.readVisit()
       this.invalidate()
       this.scheduleCompositePoll(true)
     } else {
+      this.hiddenAt = Date.now()
+      this.keepVisit()
       // A page hidden mid-gesture may never hear its pointers leave.
       this.dispatch({ type: 'cancelAll', t: performance.now() })
       this.flight = null
@@ -4179,7 +4408,7 @@ export class MapPage {
         if (archive) {
           for (const id of unasked) this.archiveAsked.add(id)
           const archived = mergeCompositeSnapshot(merged.cities, archive)
-          merged = { ...merged, cities: archived.cities, changed: merged.changed || archived.changed }
+          merged = { ...merged, cities: archived.cities, changed: merged.changed || archived.changed, reread: merged.reread || archived.reread }
         }
       }
       if (nextEtag) this.etag = nextEtag
@@ -4197,11 +4426,16 @@ export class MapPage {
         cities: merged.cities,
       }
       this.syncHosts()
+      this.live = true
       if (merged.changed) {
         this.assemble()
-      } else if (originsChanged && this.pinned) {
+      } else if (merged.reread) {
+        this.restate()
+        this.renderSelection()
+      } else if (originsChanged || this.nowOpen) {
         this.renderSelection()
       }
+      this.rechart(merged.unplaced)
     } catch {
       // Transient poll failure leaves current atlas undisturbed until next tick.
     }

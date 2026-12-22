@@ -68,7 +68,7 @@ If your session cannot be identified, leave the task as an open draft.`,
 			if err != nil {
 				return err
 			}
-			response, err := a.postDaemonContext(cmd.Context(), endpoint, body, daemonPostTimeout)
+			response, err := a.daemon().Post(cmd.Context(), endpoint, body, daemonPostTimeout)
 			if err != nil {
 				return fmt.Errorf("claim not confirmed; do not activate the task: %w", err)
 			}

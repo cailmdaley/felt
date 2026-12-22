@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cailmdaley/felt/internal/daemonclient"
 	"github.com/cailmdaley/felt/internal/felt"
 	"github.com/cailmdaley/felt/internal/messaging"
 	"github.com/spf13/cobra"
@@ -523,7 +524,7 @@ func (a *app) collectHostReceiptWhenReady(daemon ReceiptDaemon) ReceiptHost {
 }
 
 func (a *app) collectDaemonReceipt() ReceiptDaemon {
-	base, err := a.daemonURL()
+	base, err := a.daemon().URL()
 	if err != nil {
 		return ReceiptDaemon{Status: receiptMismatch, Repair: hostFileRepair(err)}
 	}
@@ -614,20 +615,20 @@ func (a *app) collectDaemonReceipt() ReceiptDaemon {
 }
 
 func daemonReceiptOnTransportError(daemon ReceiptDaemon, err error) ReceiptDaemon {
-	var statusErr daemonStatusError
+	var statusErr daemonclient.StatusError
 	if errors.As(err, &statusErr) {
-		if _, reason, ok := statusErr.refusal(); ok {
+		if _, reason, ok := statusErr.Refusal(); ok {
 			daemon.Status, daemon.Repair = receiptMismatch, "the daemon is running and refused this caller: "+reason
 			return daemon
 		}
 	}
-	var ownerErr *daemonTCPOwnerCheckError
+	var ownerErr *daemonclient.OwnerCheckError
 	if errors.As(err, &ownerErr) {
 		switch {
-		case ownerErr.foreign:
-			daemon.Repair = fmt.Sprintf("stop the process holding %s (uid %d), then restart the daemon", ownerErr.address, ownerErr.uid)
-		case ownerErr.pending:
-			daemon.Repair = fmt.Sprintf("the listener did not accept within %d s; retry, and if it persists inspect what holds %s", int(acceptWait/time.Second), ownerErr.address)
+		case ownerErr.Foreign:
+			daemon.Repair = fmt.Sprintf("stop the process holding %s (uid %d), then restart the daemon", ownerErr.Address, ownerErr.UID)
+		case ownerErr.Pending:
+			daemon.Repair = fmt.Sprintf("the listener did not accept within %d s; retry, and if it persists inspect what holds %s", int(daemonclient.AcceptWait/time.Second), ownerErr.Address)
 		default:
 			daemon.Repair = ownerErr.Error()
 		}

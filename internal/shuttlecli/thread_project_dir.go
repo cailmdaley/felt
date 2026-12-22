@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/cailmdaley/felt/internal/daemonclient"
 	"github.com/spf13/cobra"
 )
 
@@ -32,9 +33,9 @@ func (a *app) resolveThreadProjectDir(cmd *cobra.Command, args []string, host, r
 	}
 	dir, err := a.resolveOwnerProjectDir(owner, raw)
 	if err != nil {
-		var status daemonStatusError
+		var status daemonclient.StatusError
 		var invalid invalidProjectDirError
-		if errors.As(err, &invalid) || errors.As(err, &status) && status.status >= 400 && status.status < 500 && status.status != 404 {
+		if errors.As(err, &invalid) || errors.As(err, &status) && status.Status >= 400 && status.Status < 500 && status.Status != 404 {
 			return "", err
 		}
 		return warn(err)

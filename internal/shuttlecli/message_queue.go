@@ -1,10 +1,10 @@
 package shuttlecli
 
 import (
-	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -82,21 +82,19 @@ func (a *app) queueInFiber(f *felt.Felt, block *shuttle.Block, request messaging
 	if err != nil {
 		return nil, err
 	}
-	resp, err := a.daemonHTTPClient(52*time.Second).Post(endpoint, "application/json", bytes.NewReader(payload))
+	reply, err := a.daemon().Exchange(context.Background(), endpoint, payload, 52*time.Second, maxMessageReceiptBytes)
 	if err != nil {
-		return nil, fmt.Errorf("message %s: FAILED (NOT queued in %s's inbox; owner %s, reaching daemon at %s): %w", request.MessageID, f.ID, block.Host, endpoint, err)
+		return nil, fmt.Errorf("message %s: FAILED (NOT queued in %s's inbox; owner %s, reaching daemon at %s): %w", request.MessageID, f.ID, block.Host, endpoint, errors.Unwrap(err))
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxMessageReceiptBytes))
 	var answer struct {
 		Queued bool   `json:"queued"`
 		Status string `json:"status"`
 		Detail string `json:"detail"`
 		Error  string `json:"error"`
 	}
-	_ = json.Unmarshal(body, &answer)
+	_ = json.Unmarshal(reply.Body, &answer)
 	switch {
-	case resp.StatusCode < 300 && answer.Queued:
+	case reply.Status < 300 && answer.Queued:
 		receipt := &fiberReceipt{MessageID: request.MessageID, Fiber: f.ID, Status: string(messaging.StatusQueued), Detail: answer.Detail}
 		switch answer.Status {
 		case statusStarting, "woken", "followed_up", "delivered", "held", "scheduled":
@@ -110,9 +108,9 @@ func (a *app) queueInFiber(f *felt.Felt, block *shuttle.Block, request messaging
 	default:
 		detail := answer.Error
 		if detail == "" {
-			detail = strings.TrimSpace(string(body))
+			detail = reply.Text()
 		}
-		return nil, fmt.Errorf("message %s: FAILED (NOT queued in %s's inbox; owner %s, daemon returned %d): %s", request.MessageID, f.ID, block.Host, resp.StatusCode, detail)
+		return nil, fmt.Errorf("message %s: FAILED (NOT queued in %s's inbox; owner %s, daemon returned %d): %s", request.MessageID, f.ID, block.Host, reply.Status, detail)
 	}
 }
 
@@ -149,27 +147,25 @@ func (a *app) subscribeFiberIdle(f *felt.Felt, block *shuttle.Block, request mes
 	if err != nil {
 		return messaging.Receipt{}, err
 	}
-	resp, err := a.daemonHTTPClient(52*time.Second).Post(endpoint, "application/json", bytes.NewReader(payload))
+	reply, err := a.daemon().Exchange(context.Background(), endpoint, payload, 52*time.Second, maxMessageReceiptBytes)
 	if err != nil {
-		return messaging.Receipt{}, fmt.Errorf("reaching daemon at %s: %w", endpoint, err)
+		return messaging.Receipt{}, err
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxMessageReceiptBytes))
 	var receipt messaging.Receipt
-	_ = json.Unmarshal(body, &receipt)
-	if resp.StatusCode >= 400 && resp.StatusCode < 500 && receipt.Status == "" {
+	_ = json.Unmarshal(reply.Body, &receipt)
+	if reply.Status >= 400 && reply.Status < 500 && receipt.Status == "" {
 		var refusal struct {
 			Error string `json:"error"`
 		}
-		_ = json.Unmarshal(body, &refusal)
+		_ = json.Unmarshal(reply.Body, &refusal)
 		detail := refusal.Error
 		if detail == "" {
-			detail = strings.TrimSpace(string(body))
+			detail = reply.Text()
 		}
-		return messaging.Receipt{}, subscriptionRefused{fmt.Sprintf("subscribing to %s's idleness: daemon returned %d: %s", f.ID, resp.StatusCode, detail)}
+		return messaging.Receipt{}, subscriptionRefused{fmt.Sprintf("subscribing to %s's idleness: daemon returned %d: %s", f.ID, reply.Status, detail)}
 	}
-	if resp.StatusCode >= 300 {
-		return receipt, daemonStatusError{url: endpoint, status: resp.StatusCode, body: strings.TrimSpace(string(body))}
+	if reply.Status >= 300 {
+		return receipt, reply.StatusError()
 	}
 	if receipt.Status == "" {
 		// The local daemon took the request but the owner did not answer in time.
@@ -278,33 +274,31 @@ func (a *app) messageFresh(request messaging.Request) error {
 	if err != nil {
 		return err
 	}
-	resp, err := a.daemonHTTPClient(52*time.Second).Post(endpoint, "application/json", bytes.NewReader(payload))
+	reply, err := a.daemon().Exchange(context.Background(), endpoint, payload, 52*time.Second, maxMessageReceiptBytes)
 	if err != nil {
-		return fmt.Errorf("message %s: FAILED (fresh session NOT started on %s; owner %s, reaching daemon at %s): %w", request.MessageID, f.ID, block.Host, endpoint, err)
+		return fmt.Errorf("message %s: FAILED (fresh session NOT started on %s; owner %s, reaching daemon at %s): %w", request.MessageID, f.ID, block.Host, endpoint, errors.Unwrap(err))
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxMessageReceiptBytes))
 	var answer struct {
 		Delivered *bool  `json:"delivered"`
 		Error     string `json:"error"`
 		Detail    string `json:"detail"`
 	}
-	_ = json.Unmarshal(body, &answer)
-	if resp.StatusCode == http.StatusAccepted && answer.Delivered == nil {
+	_ = json.Unmarshal(reply.Body, &answer)
+	if reply.Status == http.StatusAccepted && answer.Delivered == nil {
 		// The owner took the request without confirming the launch. The same
 		// id sent again never starts a second session.
 		_, err = fmt.Fprintf(a.env.Stdout, "fresh session requested on %s, launch unconfirmed: %s (%s)\n", f.ID, answer.Detail, request.MessageID)
 		return err
 	}
-	if resp.StatusCode >= 300 || answer.Delivered == nil || !*answer.Delivered {
+	if reply.Status >= 300 || answer.Delivered == nil || !*answer.Delivered {
 		detail := answer.Error
 		if detail == "" {
 			detail = answer.Detail
 		}
 		if detail == "" {
-			detail = strings.TrimSpace(string(body))
+			detail = reply.Text()
 		}
-		return fmt.Errorf("message %s: FAILED (fresh session NOT started on %s; owner %s, daemon returned %d): %s", request.MessageID, f.ID, block.Host, resp.StatusCode, detail)
+		return fmt.Errorf("message %s: FAILED (fresh session NOT started on %s; owner %s, daemon returned %d): %s", request.MessageID, f.ID, block.Host, reply.Status, detail)
 	}
 	if a.json {
 		return a.outputJSON(map[string]string{"message_id": request.MessageID, "fiber": f.ID, "status": "started_fresh"})

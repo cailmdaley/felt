@@ -250,7 +250,7 @@ Exits with a clear error if no session is live.`,
 					return err
 				}
 				payload, _ := json.Marshal(map[string]string{"tmux_session": session})
-				if _, err := a.postDaemonContext(cmd.Context(), endpoint, payload, daemonPostTimeout); err != nil {
+				if _, err := a.daemon().Post(cmd.Context(), endpoint, payload, daemonPostTimeout); err != nil {
 					return err
 				}
 				fmt.Fprintf(a.env.Stdout, "Opened %s in Rex.\n", session)

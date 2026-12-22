@@ -2144,6 +2144,32 @@ describe('the map page', () => {
     expect(asked).toHaveLength(3)
   })
 
+  it('keeps what the live feed said of a thread when newer land is drawn under it', async () => {
+    const { MapPage } = await import('./MapPage.js')
+    const page = new MapPage({
+      base: '',
+      route: parsePageRoute({ protocol: 'http:', pathname: '/map', search: '' }),
+      navigate: vi.fn(),
+    })
+    pages.push(page)
+    const p = page as unknown as {
+      initThree(): boolean
+      assemble(): void
+      warmupShaders(): void
+      drawTerrain(data: unknown, etag: string | null): void
+      live: boolean
+      bundle: { cities: Array<{ id: string; column?: string; state: string }> }
+    }
+    p.initThree = () => true
+    p.warmupShaders = p.assemble = () => {}
+    const land = (...cities: Array<Record<string, unknown>>) => ({ continents: [], cities })
+    p.drawTerrain(land({ id: 'a', state: 'working' }), 'W/"a"')
+    p.live = true
+    Object.assign(p.bundle.cities[0], { state: 'asking', column: 'asking' })
+    p.drawTerrain(land({ id: 'a', state: 'working' }, { id: 'b', state: 'working' }), 'W/"b"')
+    expect(p.bundle.cities.map(c => c.state)).toEqual(['asking', 'working'])
+  })
+
   it('mountPage renders a clean error state if MapPage throws synchronously during mount', async () => {
     const { MapPage } = await import('./MapPage.js')
     vi.spyOn(MapPage.prototype, 'start').mockImplementation(() => {

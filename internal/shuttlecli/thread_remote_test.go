@@ -2,13 +2,14 @@ package shuttlecli
 
 import (
 	"fmt"
-	"github.com/cailmdaley/felt/internal/felt"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/cailmdaley/felt/internal/felt"
 )
 
 func TestThreadFromSubtreeViewSendsNamespacePath(t *testing.T) {

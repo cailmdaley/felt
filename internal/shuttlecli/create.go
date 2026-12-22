@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/cailmdaley/felt/internal/daemonclient"
 	"github.com/cailmdaley/felt/internal/felt"
 	"github.com/cailmdaley/felt/internal/shuttle"
 	"github.com/spf13/cobra"
@@ -167,8 +168,8 @@ schedule, set-agent for the agent, uninstall to start over).`,
 					"model": block.Agent, "project_dir": block.ProjectDir,
 				})
 				if err != nil {
-					var status daemonStatusError
-					if errors.As(err, &status) && status.status == 404 {
+					var status daemonclient.StatusError
+					if errors.As(err, &status) && status.Status == 404 {
 						if createErr := a.createRemoteFiber(owner, f, block); createErr == nil {
 							fmt.Fprintf(a.env.Stdout, "installed %s as oneshot constitution (armed) on %s\n", args[0], owner)
 							return nil
@@ -320,8 +321,8 @@ set-agent for the agent, uninstall to start over.`,
 					"project_dir": block.ProjectDir,
 				})
 				if err != nil {
-					var status daemonStatusError
-					if errors.As(err, &status) && status.status == 404 {
+					var status daemonclient.StatusError
+					if errors.As(err, &status) && status.Status == 404 {
 						if createErr := a.createRemoteFiber(owner, f, block); createErr == nil {
 							fmt.Fprintf(a.env.Stdout, "installed %s as standing constitution on %s\n", args[0], owner)
 							return nil

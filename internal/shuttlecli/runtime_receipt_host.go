@@ -12,11 +12,6 @@ package shuttlecli
 // component partial where the evidence matters, never an error.
 
 import (
-	"bufio"
-	"context"
-	"encoding/binary"
-	"encoding/hex"
-	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -28,8 +23,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"time"
 
+	"github.com/cailmdaley/felt/internal/daemonclient"
 	"github.com/cailmdaley/felt/internal/shuttle"
 	"github.com/cailmdaley/felt/internal/sysenv"
 	"github.com/cailmdaley/felt/internal/tailnetdial"
@@ -347,7 +342,7 @@ func observedDaemonPortOwnerFromProc(ev hostEvidence, callerUID int, procRoot st
 	if len(candidates) == 0 {
 		return nil, ""
 	}
-	rows, err := readProcTCP(procRoot)
+	rows, err := daemonclient.ListeningTCP(procRoot)
 	if err != nil {
 		return nil, ""
 	}
@@ -812,7 +807,7 @@ func splitListenAddr(s string) (string, int, bool) {
 // procListeners is the ss-less Linux path: LISTEN rows of /proc/net/tcp{,6}
 // owned by uid, joined to their process through /proc/<pid>/fd socket inodes.
 func procListeners(procRoot string, uid int) ([]rawListener, error) {
-	rows, err := readProcTCP(procRoot)
+	rows, err := daemonclient.ListeningTCP(procRoot)
 	if err != nil {
 		return nil, err
 	}
@@ -838,246 +833,10 @@ func daemonListenerAddress(address string) bool {
 	return ip != nil && (ip.IsLoopback() || ip.IsUnspecified())
 }
 
-// checkResolvedDaemonPortOwner checks the socket-class TCP exception used by
-// the shuttle CLI. A refused connection means there is no listener to inspect yet.
+// checkResolvedDaemonPortOwner is daemonclient.CheckListenerOwner on settings'
+// listener.
 func checkResolvedDaemonPortOwner(settings hostSettings) error {
-	if runtime.GOOS != "linux" || !shuttle.HostClass(settings.Class).UsesSocket() || settings.listen.Network != "tcp" {
-		return nil
-	}
-	conn, err := net.DialTimeout("tcp", settings.listen.Address, 2*time.Second)
-	if errors.Is(err, syscall.ECONNREFUSED) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("checking owner of %s: %w", settings.listen.Address, err)
-	}
-	defer conn.Close()
-	return checkDaemonTCPConnOwner(context.Background(), "/proc", conn, os.Geteuid(), acceptWait)
-}
-
-// daemonTCPOwnerCheckError describes a post-connect owner-check refusal.
-// uidKnown marks a matching /proc row, including uid 0 while acceptance is
-// ambiguous; foreign marks a known owner different from the caller.
-type daemonTCPOwnerCheckError struct {
-	address  string
-	uid      int
-	foreign  bool
-	reason   string
-	uidKnown bool
-	// pending: the connection has no established row yet, or its row still
-	// carries uid 0 before accept(). The caller retries.
-	pending bool
-}
-
-// acceptWait bounds how long a client waits for the listener to accept() its
-// connection. Non-root callers refuse an unowned row after this interval;
-// root callers admit an established uid-0 row only after waiting it out.
-const acceptWait = 2 * time.Second
-
-func (e *daemonTCPOwnerCheckError) Error() string {
-	if e.foreign {
-		return fmt.Sprintf("%s is held by uid %d, not you", e.address, e.uid)
-	}
-	return fmt.Sprintf("could not verify owner of %s: %s", e.address, e.reason)
-}
-
-func dialAndCheckDaemonTCP(ctx context.Context, dial func(context.Context, string, string) (net.Conn, error), network, address, procRoot string, callerUID int, wait time.Duration) (net.Conn, error) {
-	conn, err := dial(ctx, network, address)
-	if err != nil {
-		return nil, err
-	}
-	if err := checkDaemonTCPConnOwner(ctx, procRoot, conn, callerUID, wait); err != nil {
-		_ = conn.Close()
-		return nil, err
-	}
-	return conn, nil
-}
-
-// checkDaemonTCPConnOwner is the post-connect owner check with the wait the
-// kernel imposes: the server-side row carries uid 0 until the listener has
-// accept()ed. A root-owned listener also reports uid 0, so root callers wait
-// like everyone else and an established uid-0 row is admitted only after the
-// wait, when root is the only remaining interpretation.
-func checkDaemonTCPConnOwner(ctx context.Context, procRoot string, conn net.Conn, callerUID int, wait time.Duration) error {
-	deadline := time.Now().Add(wait)
-	for {
-		err := checkProcTCPConnectionOwner(procRoot, conn.RemoteAddr().String(), conn.LocalAddr().String(), callerUID)
-		var pending *daemonTCPOwnerCheckError
-		if !errors.As(err, &pending) || !pending.pending {
-			return err
-		}
-		if time.Now().After(deadline) {
-			if callerUID == 0 && pending.uidKnown && pending.uid == 0 {
-				return nil
-			}
-			return err
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(5 * time.Millisecond):
-		}
-	}
-}
-
-// checkProcTCPConnectionOwner matches the server-side ESTABLISHED row for a
-// connected client socket. That row's uid belongs to the process which accepted
-// the connection; its endpoint order is the mirror of the daemon's peer gate.
-func checkProcTCPConnectionOwner(procRoot, serverLocal, clientLocal string, callerUID int) error {
-	address, port, err := parseTCPEndpoint(serverLocal)
-	if err != nil {
-		return &daemonTCPOwnerCheckError{address: serverLocal, reason: fmt.Sprintf("invalid server endpoint: %v", err)}
-	}
-	clientAddress, clientPort, err := parseTCPEndpoint(clientLocal)
-	if err != nil {
-		return &daemonTCPOwnerCheckError{address: net.JoinHostPort(address, strconv.Itoa(port)), reason: fmt.Sprintf("invalid client endpoint: %v", err)}
-	}
-	display := net.JoinHostPort(address, strconv.Itoa(port))
-	rows, err := readProcTCPRows(procRoot)
-	if err != nil {
-		return &daemonTCPOwnerCheckError{address: display, reason: fmt.Sprintf("cannot read /proc/net/tcp{,6}: %v", err)}
-	}
-	found := false
-	for _, row := range rows {
-		if row.State != "01" || row.Address != address || row.Port != port ||
-			row.RemoteAddress != clientAddress || row.RemotePort != clientPort {
-			continue
-		}
-		found = true
-		if row.UID == 0 {
-			return &daemonTCPOwnerCheckError{address: display, uid: 0, uidKnown: true, pending: true,
-				reason: "the listener has not accepted the connection (row uid 0)"}
-		}
-		if row.UID != callerUID {
-			return &daemonTCPOwnerCheckError{address: display, uid: row.UID, foreign: true}
-		}
-	}
-	if !found {
-		return &daemonTCPOwnerCheckError{address: display, pending: true, reason: "no established row yet"}
-	}
-	return nil
-}
-
-func parseTCPEndpoint(endpoint string) (string, int, error) {
-	host, portText, err := net.SplitHostPort(endpoint)
-	if err != nil {
-		return "", 0, err
-	}
-	ip := net.ParseIP(host)
-	if ip == nil {
-		return "", 0, fmt.Errorf("%q is not an IP address", host)
-	}
-	if v4 := ip.To4(); v4 != nil {
-		ip = v4
-	}
-	port, err := strconv.Atoi(portText)
-	if err != nil || port < 1 || port > 65535 {
-		return "", 0, fmt.Errorf("invalid port %q", portText)
-	}
-	return ip.String(), port, nil
-}
-
-// readProcTCP returns the LISTEN rows of /proc/net/tcp{,6}.
-func readProcTCP(procRoot string) ([]procTCPRow, error) {
-	rows, err := readProcTCPRows(procRoot)
-	if err != nil {
-		return nil, err
-	}
-	return listeningRows(rows), nil
-}
-
-func listeningRows(rows []procTCPRow) []procTCPRow {
-	return slices.DeleteFunc(rows, func(row procTCPRow) bool { return row.State != "0A" })
-}
-
-func readProcTCPRows(procRoot string) ([]procTCPRow, error) {
-	var rows []procTCPRow
-	read := false
-	for _, name := range []string{"tcp", "tcp6"} {
-		data, err := os.ReadFile(filepath.Join(procRoot, "net", name))
-		if err != nil {
-			continue
-		}
-		read = true
-		rows = append(rows, parseProcNetTCPRows(string(data))...)
-	}
-	if !read {
-		return nil, fmt.Errorf("no readable %s/net/tcp or tcp6", procRoot)
-	}
-	return rows, nil
-}
-
-type procTCPRow struct {
-	Address       string
-	Port          int
-	RemoteAddress string
-	RemotePort    int
-	State         string
-	UID           int
-	Inode         string
-}
-
-// parseProcNetTCPRows reads rows from /proc/net/tcp or tcp6. Addresses are hex
-// in host byte order, one 32-bit word at a time.
-func parseProcNetTCPRows(data string) []procTCPRow {
-	var rows []procTCPRow
-	sc := bufio.NewScanner(strings.NewReader(data))
-	for sc.Scan() {
-		f := strings.Fields(sc.Text())
-		if len(f) < 10 {
-			continue
-		}
-		address, port, ok := parseProcEndpoint(f[1])
-		if !ok {
-			continue
-		}
-		remoteAddress, remotePort, ok := parseProcEndpoint(f[2])
-		if !ok {
-			continue
-		}
-		uid, err := strconv.Atoi(f[7])
-		if err != nil {
-			continue
-		}
-		rows = append(rows, procTCPRow{
-			Address: address, Port: port, RemoteAddress: remoteAddress, RemotePort: remotePort,
-			State: f[3], UID: uid, Inode: f[9],
-		})
-	}
-	return rows
-}
-
-func parseProcEndpoint(endpoint string) (string, int, bool) {
-	hexAddr, hexPort, ok := strings.Cut(endpoint, ":")
-	if !ok {
-		return "", 0, false
-	}
-	port, err := strconv.ParseInt(hexPort, 16, 32)
-	if err != nil || port < 0 || port > 65535 {
-		return "", 0, false
-	}
-	address := net.ParseIP(decodeProcAddr(hexAddr))
-	if address == nil {
-		return "", 0, false
-	}
-	if v4 := address.To4(); v4 != nil {
-		address = v4
-	}
-	return address.String(), int(port), true
-}
-
-func decodeProcAddr(h string) string {
-	raw, err := hex.DecodeString(h)
-	if err != nil || (len(raw) != 4 && len(raw) != 16) {
-		return h
-	}
-	// /proc prints each 32-bit address word in host byte order; write it in
-	// network order for net.IP.
-	ip := make(net.IP, len(raw))
-	for w := 0; w < len(raw); w += 4 {
-		binary.BigEndian.PutUint32(ip[w:w+4], binary.NativeEndian.Uint32(raw[w:w+4]))
-	}
-	return ip.String()
+	return daemonclient.CheckListenerOwner(shuttle.HostClass(settings.Class), settings.listen)
 }
 
 type procOwner struct {

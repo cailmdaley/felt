@@ -111,6 +111,14 @@ export interface CityInput {
   isOrchestrator?: boolean
   hasTapestry?: boolean
   rexSession?: string
+  /** The worker's open question, in its words, and when it asked (ms). */
+  askText?: string
+  askAt?: number
+  /** What the live worker is doing (`working`, `waiting`, `attention`: at a permission prompt) and since when (ms). */
+  phase?: string
+  phaseSince?: number
+  /** Where the constitution's worker runs, on its host. */
+  projectDir?: string
 }
 
 export interface GraphLink {

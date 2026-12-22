@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cailmdaley/felt/internal/daemonclient"
 	"github.com/cailmdaley/felt/internal/shuttle"
 	"github.com/spf13/cobra"
 )
@@ -96,7 +97,7 @@ func (a *app) sentFilesFor(fiber ownedFiber) (files []sentFile, source string, e
 	response, err := getDaemonJSON[struct {
 		Files []sentFile `json:"files"`
 	}](a, endpoint, "parsing sent files")
-	if !fiber.Remote && isLifecycleTransportError(err) {
+	if !fiber.Remote && daemonclient.Unreachable(err) {
 		files, err = a.sentFilesFromStream(fiber.UID)
 		return files, sentFilesFromEvents, err
 	}
