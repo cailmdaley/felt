@@ -11,7 +11,7 @@ const REX: Choice = { id: 'rex', label: 'Rex', note: 'Switch Rex on iPhone direc
 /** The preference is per browser, so it offers only what this device can open,
  *  in the order opening falls back through them. */
 function deviceChoices(desktop: boolean): Choice[] {
-  return desktop ? [TERMINAL, BROWSER, APP] : [BROWSER, REX]
+  return desktop ? [TERMINAL, BROWSER, APP] : [REX, BROWSER]
 }
 
 export function ConversationsSection(): JSX.Element {
@@ -46,13 +46,13 @@ export function ConversationsSection(): JSX.Element {
         ))}
       </fieldset>
       {error && <div className="set-error" role="alert">This browser cannot save preferences. Allow site storage, then try again.</div>}
-      <p className="set-opening-guidance">If your preferred destination is unavailable for a worker or device, opening uses the best available one: terminal on desktop or Claude browser.</p>
+      <p className="set-opening-guidance">If your preferred destination is unavailable for a worker or device, opening uses the best available one: the terminal on a desktop, Rex on a phone, and Claude browser for a worker without either.</p>
       <div className="set-opening-tip"><strong>Tap to open. Hold to choose.</strong> Long-press or right-click the worker's ›_ plate to see its destinations. Choosing opens it and, when there are alternatives, remembers it. A sole destination leaves your preference unchanged.</div>
       <p className="set-row-note">Saved in this browser across your fleet. Workers keep running on their assigned hosts.</p>
       <details className="set-opening-details">
         <summary>Conversation setup</summary>
         <p>Enable Remote Control in Claude Code to get a browser or app link. The installed Claude desktop app can open supported session links.</p>
-        <p>Phones open Claude workers by their Remote Control link, which hands off to the Claude app. Workers on a Rex host can also switch Rex on iPhone directly to their session via the daemon.</p>
+        <p>A phone switches Rex to a worker that runs there. It opens other Claude workers by their Remote Control link, which hands off to the Claude app.</p>
         <a href="https://cailmdaley.github.io/felt/shuttle/conversations/" target="_blank" rel="noopener noreferrer">Conversation setup guide ↗</a>
       </details>
     </>
