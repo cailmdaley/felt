@@ -211,7 +211,7 @@ Set `"terminal": "rex"` in `~/.config/shuttle/host.json` (default `"tmux"`) and 
 
 ### Linux
 
-Run `bin/rex-install` to place the verified Linux `rex` binary at `~/.local/bin/rex` (or set `SHUTTLE_REX_BIN`). On each poll, the dispatcher starts a detached Rex server listening on `unix://<data dir>/rex/server.sock` (mode `0700`, state in `<data dir>/rex/state`, `--restore=false`) if absent:
+Run `bin/rex-install` to place the verified Linux `rex` binary at `~/.local/bin/rex` (or set `SHUTTLE_REX_BIN`), with any `rex-net-*` helpers its archive holds beside it. On each poll, the dispatcher starts a detached Rex server listening on `unix://<data dir>/rex/server.sock` (mode `0700`, state in `<data dir>/rex/state`, `--restore=false`) if absent:
 
 - **Default tailnet listener:** Shuttle passes `--extra-listen tailnet://:7297` (using the resolved Tailscale socket), admitting only Tailscale-identified callers and refusing loopback callers.
 - **Embedded Tailscale:** setting `"rex_tailscale_hostname": "<label>"` in `host.json` starts Rex with `--tailscale --tailscale-hostname <label>` instead. Check `rex server status` (or `shuttle doctor`) and complete `rex server tailscale login` / tailnet machine approval until HTTPS is `available`. (For a live server, `rex server tailscale on --hostname <name>` enables it until restart.)

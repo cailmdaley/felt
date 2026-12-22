@@ -415,6 +415,31 @@ defmodule ShuttleWeb.SentFilesControllerTest do
       assert other.status == 200
     end
 
+    test "304s while other sessions work and are dispatched" do
+      path = write_fixture([event(%{"toolInput" => %{"files" => ["/tmp/local.html"]}})])
+      ledger = write_ledger([])
+      with_events_file(path)
+      with_session_ledger(ledger)
+
+      paths = [
+        "/api/v1/sent-files?uid=#{@match_ulid}",
+        "/api/v1/sent-files/all",
+        "/api/v1/sent-files/all/composite"
+      ]
+
+      etags = for path <- paths, do: {path, get_resp_header(get(api_conn(), path), "etag")}
+
+      hook = %{"type" => "pre_tool_use", "sessionId" => "another", "timestamp" => 200}
+      File.write!(path, Jason.encode!(hook) <> "\n", [:append])
+      row = %{"uid" => @other_ulid, "session" => "another", "kind" => "dispatch", "at" => 200}
+      File.write!(ledger, Jason.encode!(row) <> "\n", [:append])
+
+      for {path, [etag]} <- etags do
+        conn = api_conn() |> put_req_header("if-none-match", etag) |> get(path)
+        assert conn.status == 304, "#{path} was sent again unchanged"
+      end
+    end
+
     test "invalidates an ETag when the session ledger adds a native claim" do
       session = "native-session-etag"
 
@@ -447,7 +472,8 @@ defmodule ShuttleWeb.SentFilesControllerTest do
           "session" => session,
           "kind" => "claim",
           "at" => 101
-        }) <> "\n"
+        }) <> "\n",
+        [:append]
       )
 
       second =
@@ -461,7 +487,8 @@ defmodule ShuttleWeb.SentFilesControllerTest do
       # The global feed shares the same join and validator source.
       [global_etag] = get_resp_header(get(api_conn(), "/api/v1/sent-files/all"), "etag")
 
-      File.write!(ledger, "\n", [:append])
+      claim = %{"uid" => @other_ulid, "session" => session, "kind" => "claim", "at" => 102}
+      File.write!(ledger, Jason.encode!(claim) <> "\n", [:append])
 
       global_second =
         api_conn()
@@ -470,7 +497,7 @@ defmodule ShuttleWeb.SentFilesControllerTest do
 
       assert global_second.status == 200
 
-      assert %{"files" => [%{"uid" => @match_ulid, "fullPath" => "/tmp/native.html"}]} =
+      assert %{"files" => [%{"uid" => @other_ulid, "fullPath" => "/tmp/native.html"}]} =
                json_response(global_second, 200)
     end
 

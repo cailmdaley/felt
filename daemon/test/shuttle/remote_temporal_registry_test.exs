@@ -188,6 +188,26 @@ defmodule Shuttle.RemoteTemporalRegistryTest do
     assert MockClient.calls("/api/v1/board") == 1
   end
 
+  # A reader that holds the last version reads no entries, and reading them is what
+  # asks the remote again: with a version that stood still past the gate, a quiet
+  # board would stop hearing from its remotes.
+  test "a feed's version moves when a fetch falls due", %{dir: dir} do
+    {clock, advance} = fake_clock()
+    {_pid, name} = start_registry(dir, freshness_ms: 50, clock: clock)
+    version = fn -> RemoteTemporalRegistry.versions(name, :sessions)["candide"] end
+
+    candide(name, :sessions)
+    held = version.()
+    assert version.() == held
+
+    advance.(60)
+    assert version.() != held
+    assert MockClient.calls("/api/v1/sessions") == 1
+
+    candide(name, :sessions)
+    assert version.() == held
+  end
+
   test "board feed fetches its retained window and persists last good records", %{dir: dir} do
     record = %{"id" => "brd-test", "type" => "board", "timestamp" => 100}
     MockClient.set("/api/v1/board", {:ok, Jason.encode!(%{"records" => [record]})})

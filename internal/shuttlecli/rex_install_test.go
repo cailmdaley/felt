@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -19,11 +20,13 @@ func TestRexInstall(t *testing.T) {
 	for _, tc := range []struct {
 		name, arch, file string
 		corrupt          bool
+		helpers          []string
 	}{
-		{"amd64", "x86_64", "rex-linux-amd64.tar.gz", false},
-		{"arm64", "aarch64", "rex-linux-arm64.tar.gz", false},
-		{"checksum mismatch", "x86_64", "rex-linux-amd64.tar.gz", true},
-		{"unsupported", "riscv64", "", false},
+		{"amd64", "x86_64", "rex-linux-amd64.tar.gz", false, nil},
+		{"arm64", "aarch64", "rex-linux-arm64.tar.gz", false, nil},
+		{"network helpers", "x86_64", "rex-linux-amd64.tar.gz", false, []string{"rex-net-pair", "rex-net-tailscale"}},
+		{"checksum mismatch", "x86_64", "rex-linux-amd64.tar.gz", true, nil},
+		{"unsupported", "riscv64", "", false, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -44,10 +47,12 @@ func TestRexInstall(t *testing.T) {
 			var archive bytes.Buffer
 			gz := gzip.NewWriter(&archive)
 			tw := tar.NewWriter(gz)
-			if err := tw.WriteHeader(&tar.Header{Name: "rex", Mode: 0755, Size: int64(len(payload))}); err != nil {
-				t.Fatal(err)
+			for _, name := range append([]string{"rex", "README.md"}, tc.helpers...) {
+				if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0755, Size: int64(len(payload))}); err != nil {
+					t.Fatal(err)
+				}
+				tw.Write(payload)
 			}
-			tw.Write(payload)
 			tw.Close()
 			gz.Close()
 			tarPath := filepath.Join(t.TempDir(), "archive.tar.gz")
@@ -90,6 +95,14 @@ esac
 				} else {
 					if err != nil || !bytes.Equal(got, payload) || !strings.Contains(string(out), "No running server was touched") {
 						t.Fatalf("install: %s %v, target %q", out, err, got)
+					}
+					var installed []string
+					entries, _ := os.ReadDir(filepath.Dir(target))
+					for _, entry := range entries {
+						installed = append(installed, entry.Name())
+					}
+					if want := append([]string{"rex"}, tc.helpers...); !slices.Equal(installed, want) {
+						t.Fatalf("installed %q, want %q", installed, want)
 					}
 				}
 			}

@@ -177,15 +177,28 @@ defmodule Shuttle.RemoteFiberRegistry do
   def feeds, do: feeds(Shuttle.Env.server(__MODULE__))
 
   @spec feeds(GenServer.server()) :: %{String.t() => map()}
-  def feeds(server) do
-    view = cached_feeds(server)
+  def feeds(server), do: read_demanding(server, &rows/2)
+
+  @doc """
+  `feeds/1` with each feed's rows replaced by a term that moves when they do, for
+  a reader that asks only whether anything changed.
+  """
+  def feed_versions(server \\ Shuttle.Env.server(__MODULE__)),
+    do: read_demanding(server, &rows_version/2)
+
+  @doc "Read cached feeds for background reconciliation without requesting faster polling."
+  def cached_feeds(server \\ Shuttle.Env.server(__MODULE__)),
+    do: read_feeds(server, &rows/2)
+
+  # A read by someone watching, which keeps the polling at its full cadence.
+  defp read_demanding(server, rows) do
+    view = read_feeds(server, rows)
     GenServer.cast(server, :read)
     view
   end
 
-  @doc "Read cached feeds for background reconciliation without requesting faster polling."
-  def cached_feeds(server \\ Shuttle.Env.server(__MODULE__)),
-    do: RegistryCommon.read_published(__MODULE__, server, %{}, &build_feeds_view/1)
+  defp read_feeds(server, rows),
+    do: RegistryCommon.read_published(__MODULE__, server, %{}, &build_feeds_view(&1, rows))
 
   @doc """
   Fetches every remote's feed once and returns when all have been handled. Used
@@ -342,18 +355,28 @@ defmodule Shuttle.RemoteFiberRegistry do
   # ── Published feeds ──
 
   # `rows` is nil when the feed's rows have not changed: they are then left in
-  # the table rather than copied into it again.
+  # the table rather than copied into it again, under the version they had.
+  # Rows without the owner's etag cannot be told apart, so each fetch is a version.
   defp put_feed(%State{} = state, name, entry, rows) do
     published = {{:feed, name}, Map.drop(entry, [:saved_at, :etag, :last_attempt_at])}
-    :ets.insert(state.table, [published | if(rows, do: [{{:rows, name}, rows}], else: [])])
+
+    :ets.insert(state.table, [
+      published | if(rows, do: [{{:rows, name}, rows, entry.etag || make_ref()}], else: [])
+    ])
+
     %{state | feeds: Map.put(state.feeds, name, entry)}
   end
 
   defp rows(table, name) do
     case :ets.lookup(table, {:rows, name}) do
-      [{_key, rows}] -> rows
+      [{_key, rows, _version}] -> rows
       [] -> []
     end
+  end
+
+  defp rows_version(table, name) do
+    if :ets.member(table, {:rows, name}),
+      do: :ets.lookup_element(table, {:rows, name}, 3)
   end
 
   # ── Fleet reload ──
@@ -651,7 +674,7 @@ defmodule Shuttle.RemoteFiberRegistry do
   # ── Views ──
 
   # Runs in the reader's process.
-  defp build_feeds_view(table) do
+  defp build_feeds_view(table, rows) do
     demand = RegistryCommon.demand(table)
     now = demand.clock.()
 
@@ -659,7 +682,7 @@ defmodule Shuttle.RemoteFiberRegistry do
         into: %{} do
       {name,
        %{
-         fibers: rows(table, name),
+         fibers: rows.(table, name),
          stores: entry.stores,
          unreadable: entry.unreadable,
          last_polled_at: entry.last_polled_at,
