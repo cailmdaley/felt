@@ -115,7 +115,7 @@ func rewriteTargets(f *Felt, targets map[string]string) {
 
 // rewriteProse is rewriteTargets for one Markdown text.
 func rewriteProse(text string, targets map[string]string) string {
-	text, _ = rewriteBodyRefsSkipping(text, func(site bodyRefSite) bool {
+	text, _ = rewriteBodyRefs(text, func(site bodyRefSite) bool {
 		_, _, qualified := SplitStoreRef(targets[site.ref.Target])
 		return qualified && site.markdownTarget != ""
 	}, func(target string) (string, bool) {

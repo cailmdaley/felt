@@ -1,11 +1,13 @@
 package felt
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -42,24 +44,6 @@ func (i CheckIssue) String() string {
 // ends by recommending it.
 func (i CheckIssue) FixedByMigrate() bool {
 	return strings.HasSuffix(i.Message, LegacyFlatMigrationHint)
-}
-
-// Check inspects fibers for substrate problems in the relationship model:
-// broken narrative/data-flow references plus repository layout/legacy issues.
-//
-// external comes from Storage.ExternalRefs and is nil for a top-level store.
-// It is what keeps a link into the enclosing store — healthy, just outside
-// this view — from being reported as broken.
-//
-// strays are the store's stray fiber files (Storage.StrayFibers). A reference
-// that names one is broken — the file is not a fiber yet — rather than
-// rescued into a same-named fiber elsewhere.
-func Check(felts []*Felt, external *ExternalRefs, strays ...StrayFiber) []CheckIssue {
-	issues := checkNativeMetadata(felts)
-	issues = append(issues, checkRelationshipIntegrity(felts, external, strays, nil, "", nil, nil)...)
-
-	sortIssues(issues)
-	return issues
 }
 
 // checkNativeMetadata validates felt-owned frontmatter fields; currently only
@@ -143,51 +127,12 @@ func CheckStructure(s *Storage) ([]CheckIssue, error) {
 	return issues, nil
 }
 
-// CheckLegacyFormat inspects raw fiber files for storage-model residue that
-// should be eliminated by the relationship-model migration.
-func CheckLegacyFormat(s *Storage) ([]CheckIssue, error) {
-	files, err := s.listFiberFiles()
-	if err != nil {
-		return nil, err
-	}
-
-	var issues []CheckIssue
-	for _, file := range files {
-		data, err := os.ReadFile(file.path)
-		if err != nil {
-			return nil, fmt.Errorf("reading fiber %s: %w", file.path, err)
-		}
-		frontmatter, body, err := SplitFrontmatter(data, true)
-		if err != nil {
-			continue
-		}
-		_, renamedTitle, err := normalizeLegacyFrontmatter(frontmatter)
-		if err != nil {
-			continue
-		}
-		if renamedTitle {
-			issues = append(issues, CheckIssue{
-				Level:   CheckLevelError,
-				FiberID: file.id,
-				Path:    "frontmatter",
-				Message: `legacy frontmatter key "title" should be renamed to "name"`,
-			})
-		}
-		if _, strippedAnchor := stripLegacyMystAnchor(file.id, body); strippedAnchor {
-			issues = append(issues, CheckIssue{
-				Level:   CheckLevelError,
-				FiberID: file.id,
-				Path:    "body",
-				Message: "legacy MyST anchor should be removed",
-			})
-		}
-	}
-
-	sortIssues(issues)
-	return issues, nil
-}
-
-// Check checks this store's relationships, including its root fiber's neighbors.
+// Check checks what this store's fibers say: their felt-owned fields, their
+// references to one another, and the root fiber's neighbors.
+//
+// A link into the enclosing store is healthy, just outside this view, and is
+// not reported. A reference that names one of strays is broken — the file is
+// not a fiber yet — rather than rescued into a same-named fiber elsewhere.
 func (s *Storage) Check(felts []*Felt, strays ...StrayFiber) ([]CheckIssue, error) {
 	rootID, absent, err := s.neighborState()
 	if err != nil && rootID == "" {
@@ -405,52 +350,91 @@ func hasOutput(f *Felt, id string) bool {
 	return f.HasDataFlowOutput(id)
 }
 
-// CheckParseability reports fibers that exist on disk but cannot be read into
-// the assemblage — almost always malformed YAML frontmatter (an unquoted
-// scalar containing ": " is the classic: YAML reads it as a nested mapping and
-// the whole file stops parsing).
+// CheckFiles reads the whole store once, returning the fibers it holds and what
+// is wrong with each file on its own: that it does not parse, or that it keeps
+// residue of the old storage model for `felt migrate` to clear.
 //
-// This is the one failure the rest of the walk deliberately swallows.
-// Storage.listWithMode warns on stderr and skips, which is right for `ls` and
-// `show` — one broken file must not take down every other fiber — but it means
-// a fiber can drop out of the store entirely and stay dropped. felt's own
-// write path quotes correctly, so these files come from agents hand-editing
-// frontmatter, which is the documented workflow for multi-line outcomes;
-// nothing else validates that editing afterwards. `check` is where the
-// swallowed failure gets a voice, and it outranks every other issue: a broken
-// wikilink is cosmetic next to a fiber that has silently ceased to exist.
-func CheckParseability(s *Storage) ([]CheckIssue, error) {
+// A fiber that does not parse — almost always malformed YAML, an unquoted
+// scalar containing ": " that reads as a nested mapping — is the one failure
+// every listing deliberately swallows. Storage.List warns on stderr and skips,
+// which is right for `ls` and `show`, since one broken file must not take down
+// every other fiber, but it means a fiber can drop out of the store entirely
+// and stay dropped. felt's own write path quotes correctly, so these files come
+// from agents hand-editing frontmatter, which is the documented workflow for
+// multi-line outcomes; nothing else validates that editing afterwards. `check`
+// is where the swallowed failure gets a voice, and it outranks every other
+// issue: a broken wikilink is cosmetic next to a fiber that has silently ceased
+// to exist.
+func CheckFiles(s *Storage) ([]*Felt, []CheckIssue, error) {
 	files, err := s.listFiberFiles()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	felts := make([]*Felt, len(files))
+	found := make([][]CheckIssue, len(files))
+	parallelFileWork(len(files), func(i int) {
+		felts[i], found[i] = checkFile(files[i])
+	})
+	issues := slices.Concat(found...)
+	sortIssues(issues)
+	return slices.DeleteFunc(felts, func(f *Felt) bool { return f == nil }), issues, nil
+}
 
+func checkFile(file fiberFile) (*Felt, []CheckIssue) {
+	var f *Felt
+	data, err := os.ReadFile(file.path)
+	if err == nil {
+		f, err = Parse(file.id, data)
+	}
+	if isEvictedFileError(err) {
+		// An iCloud-dataless file is not malformed — the bytes simply aren't
+		// here yet. Same symptom (invisible fiber), different fix, and it isn't
+		// the store's fault, so it lands as a warning.
+		return nil, []CheckIssue{{
+			Level:   CheckLevelWarning,
+			FiberID: file.id,
+			Path:    file.path,
+			Message: "not materialized (iCloud) — run `brctl download` or open it in Files to hydrate",
+		}}
+	}
+	if err != nil {
+		return nil, []CheckIssue{{
+			Level:   CheckLevelError,
+			FiberID: file.id,
+			Path:    file.path,
+			Message: fmt.Sprintf("unparseable, so invisible to every felt command until it is fixed: %s", err),
+		}}
+	}
+	f.Path = canonicalPath(file)
+	f.EntryPoint = file.entryPoint
+	return f, checkLegacyFormat(file.id, data)
+}
+
+func checkLegacyFormat(id string, data []byte) []CheckIssue {
+	frontmatter, body, err := SplitFrontmatter(data, true)
+	if err != nil {
+		return nil
+	}
 	var issues []CheckIssue
-	for _, file := range files {
-		if _, err := s.readFile(file, ParseFull); err != nil {
-			// An iCloud-dataless file is not malformed — the bytes simply
-			// aren't here yet. Same symptom (invisible fiber), different fix,
-			// and it isn't the store's fault, so it lands as a warning.
-			if isEvictedFileError(err) {
-				issues = append(issues, CheckIssue{
-					Level:   CheckLevelWarning,
-					FiberID: file.id,
-					Path:    file.path,
-					Message: "not materialized (iCloud) — run `brctl download` or open it in Files to hydrate",
-				})
-				continue
-			}
+	if bytes.Contains(frontmatter, []byte("title")) {
+		if _, renamedTitle, err := normalizeLegacyFrontmatter(frontmatter); err == nil && renamedTitle {
 			issues = append(issues, CheckIssue{
 				Level:   CheckLevelError,
-				FiberID: file.id,
-				Path:    file.path,
-				Message: fmt.Sprintf("unparseable, so invisible to every felt command until it is fixed: %s", parseFailureDetail(file.path, err)),
+				FiberID: id,
+				Path:    "frontmatter",
+				Message: `legacy frontmatter key "title" should be renamed to "name"`,
 			})
 		}
 	}
-
-	sortIssues(issues)
-	return issues, nil
+	if _, strippedAnchor := stripLegacyMystAnchor(id, body); strippedAnchor {
+		issues = append(issues, CheckIssue{
+			Level:   CheckLevelError,
+			FiberID: id,
+			Path:    "body",
+			Message: "legacy MyST anchor should be removed",
+		})
+	}
+	return issues
 }
 
 // parseFailureDetail strips the "reading file <path>: " wrapper Storage adds to

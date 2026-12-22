@@ -31,14 +31,21 @@ func CheckCaseCollisions(env *sysenv.Env, s *Storage) ([]CheckIssue, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolving .felt path: %w", err)
 	}
+	var tracked []string
+	gitDone := make(chan struct{})
+	go func() {
+		defer close(gitDone)
+		tracked = gitIndexPaths(env, root)
+	}()
 	onDisk, err := storeEntryPaths(root)
+	<-gitDone
 	if err != nil {
 		return nil, err
 	}
 
 	seen := map[string]bool{}
 	var issues []CheckIssue
-	for _, source := range [][]string{gitIndexPaths(env, root), onDisk} {
+	for _, source := range [][]string{tracked, onDisk} {
 		for _, issue := range caseCollisions(source) {
 			if key := issue.FiberID + "\x00" + issue.Message; !seen[key] {
 				seen[key] = true
@@ -55,16 +62,18 @@ func CheckCaseCollisions(env *sysenv.Env, s *Storage) ([]CheckIssue, error) {
 // some directory; grouped by lowercased full path, a group with two spellings
 // is a collision.
 func caseCollisions(paths []string) []CheckIssue {
-	spellings := map[string]map[string]struct{}{}
+	spellings := make(map[string][]string, len(paths))
+	seen := make(map[string]struct{}, len(paths))
 	for _, p := range paths {
-		parts := strings.Split(p, "/")
-		for i := range parts {
-			prefix := strings.Join(parts[:i+1], "/")
-			key := strings.ToLower(prefix)
-			if spellings[key] == nil {
-				spellings[key] = map[string]struct{}{}
+		// Outward from the path: once a prefix is known, so are those above it.
+		for end := len(p); end > 0; end = strings.LastIndexByte(p[:end], '/') {
+			prefix := p[:end]
+			if _, ok := seen[prefix]; ok {
+				break
 			}
-			spellings[key][prefix] = struct{}{}
+			seen[prefix] = struct{}{}
+			key := strings.ToLower(prefix)
+			spellings[key] = append(spellings[key], prefix)
 		}
 	}
 
@@ -81,7 +90,7 @@ func caseCollisions(paths []string) []CheckIssue {
 		// The parent does not collide, so every spelling shares it.
 		var dir string
 		names := make([]string, 0, len(set))
-		for p := range set {
+		for _, p := range set {
 			dir = path.Dir(p)
 			names = append(names, path.Base(p))
 		}

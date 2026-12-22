@@ -285,12 +285,12 @@ func TestExtractBodyRefsAgreesWithRewrite(t *testing.T) {
 	t.Parallel()
 	body := "[[one]] `[[code]]` [t](two#f) ```\n[[fenced]]\n``` [[three#s|label]] [`four`](four) `[x](not)`"
 	var seen []string
-	out, changed := RewriteBodyRefs(body, func(target string) (string, bool) {
+	out, changed := rewriteBodyRefs(body, nil, func(target string) (string, bool) {
 		seen = append(seen, target)
 		return strings.ToUpper(target), true
 	})
 	if !changed {
-		t.Fatal("RewriteBodyRefs reported no change")
+		t.Fatal("the rewrite reported no change")
 	}
 	var extracted []string
 	for _, ref := range ExtractBodyRefs(body) {
@@ -311,7 +311,7 @@ func TestCheckWarnsOnStalePathLink(t *testing.T) {
 		{ID: "b/x", Name: "X"},
 		{ID: "c", Name: "C", Body: "Stale [[a/x]], correct [[b/x]], bare [[x]]."},
 	}
-	issues := Check(felts, nil)
+	issues := checkFelts(felts, nil)
 	if len(issues) != 1 {
 		t.Fatalf("issues = %+v, want exactly the stale path", issues)
 	}
@@ -326,7 +326,7 @@ func TestCheckWarnsOnStalePathDataFlowRef(t *testing.T) {
 	t.Parallel()
 	consumer := &Felt{ID: "c", Name: "C"}
 	mustExtra(t, consumer, "inputs", []map[string]any{{"id": "in", "from": "a/x"}})
-	issues := Check([]*Felt{{ID: "b", Name: "B"}, {ID: "b/x", Name: "X"}, consumer}, nil)
+	issues := checkFelts([]*Felt{{ID: "b", Name: "B"}, {ID: "b/x", Name: "X"}, consumer}, nil)
 	if len(issues) != 1 || issues[0].Level != CheckLevelWarning || issues[0].Path != "inputs.in.from" {
 		t.Fatalf("issues = %+v, want one stale-path warning on inputs.in.from", issues)
 	}

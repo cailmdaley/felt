@@ -352,9 +352,9 @@ func documentPhysicallyMoved(root, oldID string, f *Felt) bool {
 // A relative markdown link that reaches an existing non-fiber file or
 // directory on disk (such as ../../paper when project/paper/ holds main.tex)
 // is a file link even when a fiber shares its basename, so it is carried with
-// file-link geometry and left out of RewriteBodyRefs. Otherwise, a markdown
+// file-link geometry and left out of rewriteBodyRefs. Otherwise, a markdown
 // link that spells a fiber reference resolving before the move is left to
-// RewriteBodyRefs, and an unresolved ref-shaped path is carried only when it
+// rewriteBodyRefs, and an unresolved ref-shaped path is carried only when it
 // lands inside the moved subtree. File links are carried first, against the
 // text as written.
 func rewriteMovedFiber(f *Felt, before, after *scopedIDResolver, exists func(linked string) bool, sourceOld, sourceNew, sourceDir string, sourceStationary bool, oldID, newID string) bool {
@@ -396,7 +396,7 @@ func rewriteMovedFiber(f *Felt, before, after *scopedIDResolver, exists func(lin
 			next, changed := rewriteMovedFileLink(sourceDir, target, oldID, newID)
 			return next, changed, false
 		})
-		text, _ = rewriteBodyRefsSkipping(text, func(site bodyRefSite) bool {
+		text, _ = rewriteBodyRefs(text, func(site bodyRefSite) bool {
 			if site.markdownTarget == "" {
 				return false
 			}
