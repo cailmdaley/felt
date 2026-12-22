@@ -236,17 +236,16 @@ export class MapHud {
     this.namesToggle.pressed = show
   }
 
-  /** Redraw the chips: Working, Asking n, In review n, Resting, Tapestry, and Shared when any territory is. */
-  setChips(counts: { ask: number; review: number }, shared: boolean): void {
-    const key = `${counts.ask}/${counts.review}/${shared}`
+  /** Redraw the chips: Working, Asking, Resting, Tapestry, and Shared when any territory is. */
+  setChips(shared: boolean): void {
+    const key = String(shared)
     if (key === this.chipKey) return
     this.chipKey = key
     this.chipToggles.clear()
     this.chips.replaceChildren()
     const items: Array<[string, string, LensState]> = [
       ['◈', 'Working', { type: 'state', value: 'working' }],
-      ['✧', counts.ask ? `Asking ${counts.ask}` : 'Asking', { type: 'state', value: 'ask' }],
-      ['◇', counts.review ? `In review ${counts.review}` : 'In review', { type: 'state', value: 'review' }],
+      ['✧', 'Asking', { type: 'state', value: 'ask' }],
       ['⌂', 'Resting', { type: 'state', value: 'resting' }],
       ['◉', 'Tapestry', { type: 'state', value: 'tapestry' }],
     ]

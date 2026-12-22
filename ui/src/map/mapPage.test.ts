@@ -254,7 +254,10 @@ describe('MapPage render loop', () => {
     expect(meridian.nameEl?.childElementCount).toBe('Meridian'.length)
     expect(meridian.el.textContent).toContain('Meridian')
     expect(meridian.el.querySelector('.shared-mark')).toBeNull()
-    expect(meridian.el.querySelector('.cl-counts')).toBeTruthy()
+    // Its threads wait for review, which a name does not count; Solstice has one that asks.
+    expect(meridian.el.querySelector('.cl-counts')).toBeNull()
+    const solstice = labelEls.find(l => l.kind === 'continent' && l.continent?.name === 'Solstice')!
+    expect(solstice.el.querySelector('.cl-counts')?.textContent).toBe('◆1')
     expect(shoals.el.classList.contains('islet')).toBe(true)
     expect(shoals.nameEl?.childElementCount).toBe('Shoals'.length)
 
