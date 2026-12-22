@@ -2,6 +2,7 @@ package feltcli
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -49,8 +50,7 @@ own, structured ones included.`,
 				return err
 			}
 			storage = target.Storage
-			hasFlags := len(collectChangedEditFields(cmd)) > 0
-			if !hasFlags {
+			if !slices.ContainsFunc(editFlagNames, cmd.Flags().Changed) {
 				return fmt.Errorf("no changes requested: use edit flags (use --body only when you intend to overwrite the full body)")
 			}
 
@@ -120,8 +120,7 @@ own, structured ones included.`,
 				}
 				// Bump the durable recency anchor: a felt edit is a content write felt
 				// itself records, so updated-at travels in git and seeds a fresh
-				// clone's recency at this moment rather than mtime. Stamped before
-				// Write so it lands in the file the mechanical event then hashes.
+				// clone's recency at this moment rather than mtime.
 				f.Touch(time.Now())
 
 				return nil
@@ -155,22 +154,9 @@ own, structured ones included.`,
 	return command
 }
 
-// editFlagNames is the canonical list of edit's top-level metadata flags, in
-// the order they are reported. Drives both the "any change requested?" gate and
-// the mechanical event's fields_changed payload.
+// editFlagNames lists edit's top-level metadata flags, whose use makes a
+// command line a change to write.
 var editFlagNames = []string{"name", "status", "due", "role", "tag", "untag", "body", "outcome", "set", "unset"}
-
-// collectChangedEditFields lists which top-level edit flags the user actually
-// flipped, so the mechanical event payload reflects intent.
-func collectChangedEditFields(cmd *cobra.Command) []string {
-	var out []string
-	for _, name := range editFlagNames {
-		if cmd.Flags().Changed(name) {
-			out = append(out, name)
-		}
-	}
-	return out
-}
 
 // setExtraField applies one `--set key=value` assignment: it installs a
 // non-native top-level scalar frontmatter key. The value is read as a YAML

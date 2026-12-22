@@ -19,6 +19,12 @@ maintainer declares ([Versioning](docs/dev/releasing.md#versioning)).
 - **A long fiber can be read a section at a time.** `felt show <id> -d summary` lists the body's headings, nested, with the words under each, and `felt show "<id>#<heading>"` prints one section with its subsections.
 - **felt follows a directory link only into a `.felt`.** A link inside a store to anywhere else (`/`, a data directory) mounts nothing, a linked directory this account may not read is skipped, and a fiber file linked to a device is not read. One such link committed to a shared store used to fail the listing of every store that mounts it.
 
+### Fixed
+
+- `felt tree --json` prints the whole tree. It printed only the roots, without their `children`.
+- `felt session` cuts a long outcome between characters, not in the middle of an accented one.
+- An agent's edit to a file in a folder below a fiber (`figures/plot.py`) counts toward that fiber's recency, as an edit beside it did.
+
 ## [2.2.0] — 2026-11-23
 
 What you get: opt-in **ambient mode** (`shuttle host ambient on` + atomic `shuttle adopt`) so any Claude Code, Codex, or Antigravity session can adopt itself into a Shuttle fiber; complete headless CLI access to tapestries, sent files, kill, and capture; a zero-build-step headless **UI Primitives SDK** served at `/sdk/shuttle-sdk.js` on Vercel's `@ui-sdk/*` with pluggable board views (`BoardViewPlugin`); an interactive agent-guided tutorial (`docs/llms.txt` and `docs/tutorial.md`); lifecycle buttons, menus, and `⌥⌘` hotkeys on `/thread` and `/desk` with **Rest** defaulting to no date; Antigravity harness support across hooks, transcripts, and `felt setup`; Fleet Map (`/map`); clean-store auto fast-forward (`Shuttle.StoreSync`); unreadable-fiber reporting; and cold-cache local-feed persistence.

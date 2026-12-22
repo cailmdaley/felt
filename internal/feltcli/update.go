@@ -317,7 +317,7 @@ func extractBinaries(r io.Reader) (map[string][]byte, error) {
 		if name != "felt" && name != "shuttle" {
 			continue
 		}
-		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
+		if hdr.Typeflag != tar.TypeReg {
 			return nil, fmt.Errorf("archive entry %q is not a regular file", hdr.Name)
 		}
 		if _, duplicate := binaries[name]; duplicate {

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -154,15 +155,11 @@ func hasFiberFrontmatter(filePath string) bool {
 	if err != nil {
 		return false
 	}
-	if !frontmatterHasTopLevelFields(frontmatter, []string{"name"}) {
+	mapping, err := frontmatterMappingNode(frontmatter)
+	if err != nil || mapping == nil || !mappingHasKey(mapping, "name") {
 		return false
 	}
-	for _, key := range strayMarkerKeys {
-		if frontmatterHasTopLevelFields(frontmatter, []string{key}) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(strayMarkerKeys, func(key string) bool { return mappingHasKey(mapping, key) })
 }
 
 // fold moves a stray fiber file into the directory layout. The id it gains is

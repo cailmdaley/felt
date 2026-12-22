@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -696,6 +697,40 @@ func TestTreeDepthLimit(t *testing.T) {
 	}
 	if strings.Contains(full, "more below") {
 		t.Fatalf("unflagged tree showed elision indicator:\n%s", full)
+	}
+}
+
+// tree --json nests every descendant under its parent, extra fields included.
+func TestTreeJSONNestsChildren(t *testing.T) {
+	t.Parallel()
+	dir, storage := newStore(t)
+	for _, id := range []string{"project", "project/alpha", "project/alpha/deep", "project/beta"} {
+		if err := storage.Write(&felt.Felt{ID: id, Name: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, err := runCommand(t, dir, "edit", "project/alpha", "--set", "stage=draft"); err != nil {
+		t.Fatalf("edit: %v\n%s", err, out)
+	}
+	out, err := runCommand(t, dir, "tree", "--json")
+	if err != nil {
+		t.Fatalf("tree --json: %v\n%s", err, out)
+	}
+	type node struct {
+		ID       string `json:"id"`
+		Stage    string `json:"stage"`
+		Children []node `json:"children"`
+	}
+	var roots []node
+	if err := json.Unmarshal([]byte(out), &roots); err != nil {
+		t.Fatal(err)
+	}
+	want := []node{{ID: "project", Children: []node{
+		{ID: "project/alpha", Stage: "draft", Children: []node{{ID: "project/alpha/deep"}}},
+		{ID: "project/beta"},
+	}}}
+	if !reflect.DeepEqual(roots, want) {
+		t.Fatalf("tree --json = %+v\nwant %+v", roots, want)
 	}
 }
 

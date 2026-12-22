@@ -182,6 +182,24 @@ func TestSessionSectionPlacement(t *testing.T) {
 
 // TestSessionRecencyOrdering: sections sort by the git-durable RecencyAnchor
 // (updated-at when present, else created-at) DESC — never file mtime.
+// A long outcome is cut between characters: a byte cut left half of one, which
+// the envelope's JSON then replaced with U+FFFD.
+func TestSessionCutsOutcomeBetweenCharacters(t *testing.T) {
+	t.Parallel()
+	dir, storage := newStore(t)
+	closed := &felt.Felt{ID: "done", Name: "Done", Status: felt.StatusClosed, Outcome: "x" + strings.Repeat("é", 150)}
+	if err := storage.Write(closed); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runCommand(t, dir, "session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "→ x" + strings.Repeat("é", 99) + "...\n"; !strings.Contains(out, want) {
+		t.Fatalf("session outcome line, want %q:\n%s", want, out)
+	}
+}
+
 func TestSessionRecencyOrdering(t *testing.T) {
 	t.Parallel()
 	dir, storage := newStore(t)
@@ -940,6 +958,7 @@ func TestFiberFromEditedPath(t *testing.T) {
 	}{
 		{"nested fiber md", storage.Path("a/b/nested"), "a/b/nested", true},
 		{"companion in nested dir", filepath.Join(filepath.Dir(storage.Path("a/b/nested")), "plot.png"), "a/b/nested", true},
+		{"companion in a subfolder", filepath.Join(filepath.Dir(storage.Path("a/b/nested")), "figures", "raw", "plot.png"), "a/b/nested", true},
 		{"non-fiber dir under .felt", filepath.Join(dir, ".felt", "a", "b", "loose.md"), "", false},
 		{"outside any store", filepath.Join(dir, "src", "main.go"), "", false},
 	}
