@@ -41,6 +41,7 @@ defmodule Shuttle.MapTerrain do
   @flag_decision 4
   @flag_directory 8
   @flag_tempered 16
+  @flag_untended 32
 
   @doc false
   def init_cache do
@@ -1037,7 +1038,8 @@ defmodule Shuttle.MapTerrain do
                 if(is_thread, do: @flag_thread, else: 0) +
                 if(is_decision, do: @flag_decision, else: 0) +
                 if(is_dir, do: @flag_directory, else: 0) +
-                if(is_tempered, do: @flag_tempered, else: 0)
+                if(is_tempered, do: @flag_tempered, else: 0) +
+                if(r["untended"] == true, do: @flag_untended, else: 0)
 
             raw_name =
               if node.parent_idx == -1 do
@@ -1319,7 +1321,16 @@ defmodule Shuttle.MapTerrain do
     end
   end
 
+  # The dates in the note travel with it. A clone or a move to another machine
+  # resets the file's, so that one speaks only for a row without the others.
   defp fiber_timestamp(row, shared?, now_ms) do
+    case parse_iso_ms(row["touched_at"]) do
+      0 -> file_timestamp(row, shared?, now_ms)
+      touched -> touched
+    end
+  end
+
+  defp file_timestamp(row, shared?, now_ms) do
     valid_created = parse_iso_ms(row["created_at"])
     ulid_ts = ulid_ms(row["uid"])
     base_created = max(valid_created, ulid_ts)
