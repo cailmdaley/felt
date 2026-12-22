@@ -296,6 +296,41 @@ defmodule Shuttle.PollerPublicationTest do
     end)
   end
 
+  test "one change publishes the reader projections once", %{root: root} do
+    id = "tests/published-once"
+    put_fiber(id, "open")
+    {:ok, poller} = boot(root)
+    refresh = fn -> Poller.refresh_document(poller, id) end
+    refresh.()
+
+    # Only the projections' publication calls it.
+    projection = {Shuttle.Poller.Snapshot, :parked_index, 1}
+    :erlang.trace_pattern(projection, true, [])
+    :erlang.trace(poller, true, [:call])
+
+    Store.put_shuttle_fields(id, %{"model" => "changed"})
+    refresh.()
+    :erlang.trace(poller, false, [:call])
+
+    assert_received {:trace, ^poller, :call, _}
+    refute_received {:trace, ^poller, :call, _}
+  end
+
+  test "a dispatch failure alone reaches the owner feed", %{root: root} do
+    id = "tests/published-failure"
+    put_fiber(id, "open")
+    {:ok, poller} = boot(root)
+
+    :sys.replace_state(poller, fn state ->
+      Shuttle.Poller.Breakers.record_dispatch_failure(state, Store.fiber(id), "no such agent")
+    end)
+
+    # A read that changes nothing itself: its transition publishes the failure.
+    Poller.cpu_memory_measurements(poller)
+    assert {:ok, %{fibers: [entry]}} = Poller.cached_fiber_documents(poller)
+    assert inspect(entry) =~ "no such agent"
+  end
+
   defp put_fiber(id, status \\ "active") do
     Store.set_fiber(id, make_fiber(id, %{"status" => status}))
     Store.set_shuttle(id, oneshot_shuttle(), status)

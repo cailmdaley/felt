@@ -17,6 +17,7 @@ defmodule Shuttle.Transcript do
     Shuttle.Harness.Antigravity
   ]
   @head_lines 200
+  @hash_chunk 64 * 1024
 
   @uuid ~r/\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\z/
 
@@ -55,14 +56,16 @@ defmodule Shuttle.Transcript do
 
     case path(session, opts) do
       path when is_binary(path) ->
+        {byte_count, sha256} = digest(path)
+
         %{
           session: session,
           availability: :available_local,
           host: Poller.own_host_id(),
           harness: harness_for(path, opts),
           source_path: path,
-          byte_count: byte_count(path),
-          sha256: sha256(path)
+          byte_count: byte_count,
+          sha256: sha256
         }
 
       nil when is_map(ledger) ->
@@ -112,18 +115,18 @@ defmodule Shuttle.Transcript do
     end
   end
 
-  @doc "Return the native path when available, otherwise the honest status."
-  @spec bytes(String.t(), keyword()) :: {:ok, String.t()} | {:error, atom()}
-  def bytes(session, opts \\ []) when is_binary(session) do
-    case resolve(session, opts) do
-      %{availability: :available_local, source_path: path} when is_binary(path) -> {:ok, path}
-      %{availability: availability} -> {:error, availability}
+  @doc """
+  The size of the file at `path` and the SHA-256 of exactly those bytes, or of
+  none when it cannot be read. A live harness appends while the hash runs, so
+  the bytes after that size are in neither, and a sender must stop there too.
+  """
+  @spec digest(String.t()) :: {non_neg_integer(), String.t() | nil}
+  def digest(path) when is_binary(path) do
+    case Shuttle.FS.stat(path) do
+      {:ok, %File.Stat{size: size}} -> {size, sha256(path, size)}
+      _ -> {0, nil}
     end
   end
-
-  @doc "The exact native-file size and SHA-256 used by byte-transfer receipts."
-  @spec digest(String.t()) :: {non_neg_integer(), String.t()}
-  def digest(path) when is_binary(path), do: {byte_count(path), sha256(path)}
 
   @doc "The harness that owns `path`, by which transcript root it sits under."
   @spec harness_for(String.t(), keyword()) :: String.t() | nil
@@ -169,19 +172,15 @@ defmodule Shuttle.Transcript do
 
   defp under?(path, root), do: path == root or String.starts_with?(path, root <> "/")
 
-  defp byte_count(path) do
-    case Shuttle.FS.stat(path) do
-      {:ok, %File.Stat{size: size}} -> size
-      _ -> 0
-    end
-  end
-
-  defp sha256(path) do
+  defp sha256(path, size) do
     path
-    |> Shuttle.FS.stream!([], 64 * 1024)
-    |> Enum.reduce(:crypto.hash_init(:sha256), fn chunk, digest ->
-      :crypto.hash_update(digest, chunk)
+    |> Shuttle.FS.stream!([], @hash_chunk)
+    |> Enum.reduce_while({:crypto.hash_init(:sha256), size}, fn chunk, {hash, left} ->
+      if byte_size(chunk) < left,
+        do: {:cont, {:crypto.hash_update(hash, chunk), left - byte_size(chunk)}},
+        else: {:halt, {:crypto.hash_update(hash, binary_part(chunk, 0, left)), 0}}
     end)
+    |> elem(0)
     |> :crypto.hash_final()
     |> Base.encode16(case: :lower)
   rescue

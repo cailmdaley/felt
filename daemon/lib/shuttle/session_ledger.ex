@@ -50,6 +50,8 @@ defmodule Shuttle.SessionLedger do
 
   require Logger
 
+  alias Shuttle.SessionLedger.Index
+
   @rotated_suffix ".1"
 
   # ~40k sessions at typical line length. The events stream needs 64 MB because
@@ -215,17 +217,26 @@ defmodule Shuttle.SessionLedger do
   def host_for_session(session, opts \\ [])
 
   def host_for_session(session, opts) when is_binary(session) and session != "" do
-    0
-    |> read_since(opts)
-    |> Enum.filter(&(&1["session"] == session))
-    |> List.last()
-    |> case do
-      %{"host" => host} when is_binary(host) and host != "" -> host
-      _ -> nil
-    end
+    get_in(owners([session], opts), [session, :host])
   end
 
   def host_for_session(_session, _opts), do: nil
+
+  @doc """
+  The fiber uid of each of `sessions` the ledger pairs with one, from its newest
+  such line.
+
+  Opts (for tests): `:path`.
+  """
+  @spec uids_for_sessions([String.t()], keyword()) :: %{String.t() => String.t()}
+  def uids_for_sessions(sessions, opts \\ []) do
+    for {session, %{uid: uid}} when uid != nil <- owners(sessions, opts),
+        into: %{},
+        do: {session, uid}
+  end
+
+  defp owners(sessions, opts),
+    do: Index.owners(Keyword.get(opts, :path, default_path()), sessions)
 
   @doc """
   The newest ledger line carrying `session`, or `nil` when this host has never
