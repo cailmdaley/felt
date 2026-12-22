@@ -86,7 +86,7 @@ func renderSummary(f *felt.Felt, g *Graph, citations []felt.Citation, consumers 
 	if f.Outcome != "" {
 		fmt.Fprintf(&sb, "Outcome:  %s\n", f.Outcome)
 	}
-	writeBodyRefs(&sb, f, g, external)
+	writeRefs(&sb, f, g, external)
 	writeCitations(&sb, citations)
 	writeConsumers(&sb, consumers)
 	writeBodySize(&sb, f)
@@ -151,7 +151,7 @@ func renderSection(f *felt.Felt, heading string) (string, error) {
 func renderFull(f *felt.Felt, g *Graph, citations []felt.Citation, consumers []felt.DataFlowConsumer, external *felt.ExternalRefs) string {
 	var sb strings.Builder
 	writeHeader(&sb, f)
-	writeBodyRefs(&sb, f, g, external)
+	writeRefs(&sb, f, g, external)
 	writeCitations(&sb, citations)
 	writeConsumers(&sb, consumers)
 	if f.Due != nil {
@@ -248,13 +248,10 @@ func writeConsumers(sb *strings.Builder, consumers []felt.DataFlowConsumer) {
 	fmt.Fprintf(sb, "Consumed by: %s\n", strings.Join(parts, ", "))
 }
 
-// writeBodyRefs extracts markdown and wikilinks from the body and renders them
+// writeRefs renders the markdown links and wikilinks of the body and the outcome
 // as a "Refs:" line, annotating which ones resolve to known fibers.
-func writeBodyRefs(sb *strings.Builder, f *felt.Felt, g *Graph, external *felt.ExternalRefs) {
-	if f.Body == "" {
-		return
-	}
-	refs := felt.ExtractBodyRefs(f.Body)
+func writeRefs(sb *strings.Builder, f *felt.Felt, g *Graph, external *felt.ExternalRefs) {
+	refs := f.ProseRefs()
 	if len(refs) == 0 {
 		return
 	}
@@ -288,7 +285,7 @@ func writeBodyRefs(sb *strings.Builder, f *felt.Felt, g *Graph, external *felt.E
 // appendUniqueRef adds an ID to a reference line, skipping one already on it.
 //
 // These lines are ADDRESSES — each entry is something to hand back to `felt
-// show` — so a fiber cited three times in a body says nothing more than one
+// show` — so a fiber cited three times in a text says nothing more than one
 // cited once, and the repeat only costs the reader a scan. Names are
 // deliberately absent for the same reason: a line of twenty IDs each trailing
 // a truncated title wraps into a paragraph, and the truncation is exactly

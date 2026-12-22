@@ -90,7 +90,7 @@ than picking one.
 
 ## Wikilinks
 
-Connect fibers in prose with `[[wikilink]]` in the body. felt uses the Obsidian
+Connect fibers in prose with `[[wikilink]]` in the body or the outcome. felt uses the Obsidian
 format deliberately: a `.felt/` directory opens directly as an Obsidian vault,
 with backlinks and graph view working out of the box.
 

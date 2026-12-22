@@ -3,6 +3,7 @@ package feltcli
 import (
 	"encoding/json"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -494,5 +495,59 @@ func TestShowOutlinesAndPrintsSections(t *testing.T) {
 		if _, err := runCommand(t, dir, "show", "long#Plan", flag); err == nil {
 			t.Errorf("show long#Plan %s should be refused", flag)
 		}
+	}
+}
+
+// TestOutcomeLinksCount: a link written in an outcome is a reference like one
+// in a body. A rename carries it, --citations finds it, and check reports a
+// dead one, as a warning.
+func TestOutcomeLinksCount(t *testing.T) {
+	t.Parallel()
+	dir, storage := newStore(t)
+	for _, f := range []*felt.Felt{
+		{ID: "covariance", Name: "Covariance"},
+		{ID: "covariance/jackknife", Name: "Jackknife", Outcome: "Superseded by [[covariance/analytic]]."},
+		{ID: "covariance/analytic", Name: "Analytic", Outcome: "Agrees with [[jackknife]]; see [notes](../missing)."},
+		{ID: "paper", Name: "Paper", Body: "Uses [[covariance/analytic]].", Outcome: "Rests on [[covariance/analytic]]."},
+	} {
+		if err := storage.Write(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(args ...string) string {
+		t.Helper()
+		out, err := runCommand(t, dir, args...)
+		if err != nil {
+			t.Fatalf("%v: %v\n%s", args, err, out)
+		}
+		return out
+	}
+
+	run("rename", "covariance/analytic", "model")
+	for id, want := range map[string]string{
+		"covariance/jackknife": "Superseded by [[covariance/model]].",
+		"paper":                "Rests on [[covariance/model]].",
+	} {
+		if f, err := storage.Read(id); err != nil || f.Outcome != want {
+			t.Errorf("%s after the rename: %v, outcome %q, want %q", id, err, f.Outcome, want)
+		}
+	}
+
+	var citations []felt.Citation
+	if err := json.Unmarshal([]byte(run("show", "covariance/model", "--citations", "--json")), &citations); err != nil {
+		t.Fatal(err)
+	}
+	var sources []string
+	for _, c := range citations {
+		sources = append(sources, c.SourceID)
+	}
+	if want := []string{"covariance/jackknife", "paper"}; !slices.Equal(sources, want) {
+		t.Errorf("citing fibers = %v, want %v", sources, want)
+	}
+	if out := run("show", "covariance/jackknife"); !strings.Contains(out, "Refs:     covariance/model") {
+		t.Errorf("show leaves the outcome's link off its Refs line:\n%s", out)
+	}
+	if out := run("check"); !strings.Contains(out, `WARNING: covariance/model frontmatter.outcome: broken outcome reference "missing"`) {
+		t.Errorf("check does not warn of the outcome's dead link:\n%s", out)
 	}
 }

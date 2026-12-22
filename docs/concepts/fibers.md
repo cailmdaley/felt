@@ -204,6 +204,8 @@ Abandoning leaves the moved subtree in place; it does not undo the move.
 `felt check` lints the store. It reports:
 
 - broken narrative wikilinks and broken body links
+- broken links in an outcome (a warning: an outcome records what was true when
+  it was written)
 - broken `inputs.from` data-flow references
 - stale paths: a multi-segment reference such as `[[a/x]]` where no fiber
   lives at that path, which still resolves because its final segment names
