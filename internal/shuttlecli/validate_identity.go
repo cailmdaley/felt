@@ -132,7 +132,7 @@ Pass --daemon-url repeatedly to validate another set of daemon base URLs.`,
 // URL: the fleet file's entries and the local daemon's discovered peers, the
 // same fleet the daemon polls.
 func (a *app) defaultIdentityDaemonURLs() ([]string, error) {
-	local, err := a.daemonURL()
+	local, err := a.daemon().URL()
 	if err != nil {
 		return nil, err
 	}

@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/cailmdaley/felt/internal/atomicfile"
+	"github.com/cailmdaley/felt/internal/daemonclient"
 	"github.com/cailmdaley/felt/internal/felt"
 	"github.com/cailmdaley/felt/internal/harness"
 
@@ -250,15 +251,14 @@ func (a *app) fetchRemoteTranscript(receipt TranscriptReceipt) (string, error) {
 		q.Set("host", receipt.Host)
 	}
 	u.RawQuery = q.Encode()
-	client := a.daemonHTTPClient(transcriptTransferTimeout)
-	resp, err := client.Get(u.String())
+	resp, err := a.daemon().Open(u.String(), transcriptTransferTimeout)
 	if err != nil {
-		return "", fmt.Errorf("reaching daemon at %s: %w", u.String(), err)
+		return "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(resp.Body)
-		return "", daemonStatusError{url: u.String(), status: resp.StatusCode, body: strings.TrimSpace(string(body))}
+		return "", daemonclient.StatusError{URL: u.String(), Status: resp.StatusCode, Body: strings.TrimSpace(string(body))}
 	}
 	_, dest, err := a.transcriptCachePath(receipt.Session)
 	if err != nil {

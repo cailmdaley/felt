@@ -17,6 +17,7 @@ import (
 	"github.com/cailmdaley/felt/internal/feltcli"
 	"github.com/cailmdaley/felt/internal/messaging"
 	"github.com/cailmdaley/felt/internal/progstatus"
+	"github.com/cailmdaley/felt/internal/quota"
 	"github.com/cailmdaley/felt/internal/sysenv"
 	"github.com/spf13/cobra"
 )
@@ -118,10 +119,8 @@ type app struct {
 	// httpProxy picks the proxy for a daemon request that is not the local
 	// socket: net/http's ProxyFromEnvironment.
 	httpProxy func(*http.Request) (*url.URL, error)
-	// quota probe overrides used by tests (empty/nil defaults to live endpoints).
-	quotaHTTPClient *http.Client
-	quotaClaudeURL  string
-	quotaCopilotURL string
+	// quota holds the usage endpoints tests substitute; zero means the live ones.
+	quota quota.Prober
 	// versionProbeTimeout bounds each `shuttle --version` the binary receipt
 	// runs against a candidate executable.
 	versionProbeTimeout time.Duration

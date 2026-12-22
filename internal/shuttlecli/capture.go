@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/cailmdaley/felt/internal/daemonclient"
 	"github.com/spf13/cobra"
 )
 
@@ -100,8 +101,8 @@ func (a *app) captureProjectDir(owner, raw string) (string, error) {
 		return "", errors.New("--project-dir is required")
 	}
 	dir, err := a.resolveOwnerProjectDir(owner, raw)
-	var status daemonStatusError
-	if errors.As(err, &status) && status.status == 404 {
+	var status daemonclient.StatusError
+	if errors.As(err, &status) && status.Status == 404 {
 		return raw, nil
 	}
 	if err != nil {

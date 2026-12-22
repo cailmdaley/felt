@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/cailmdaley/felt/internal/daemonclient"
 	"github.com/cailmdaley/felt/internal/shuttle"
 )
 
@@ -109,7 +110,7 @@ func (a *app) fetchComposite() (*CompositeState, error) {
 	}
 	out, err := a.fetchCompositeFrom(endpoint)
 	if err != nil {
-		if isLifecycleTransportError(err) {
+		if daemonclient.Unreachable(err) {
 			return nil, fmt.Errorf("%w (start the daemon with `shuttle daemon start` or set SHUTTLE_DAEMON_URL)", err)
 		}
 		return nil, err

@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/cailmdaley/felt/internal/daemonclient"
 	"github.com/cailmdaley/felt/internal/felt"
 	"github.com/cailmdaley/felt/internal/shuttle"
 	"gopkg.in/yaml.v3"
@@ -61,8 +62,8 @@ func (a *app) readStatusOwner(f *felt.Felt, localFallback bool, feed *statusFeed
 	endpoint += "?" + url.Values{"origin": {block.Host}}.Encode()
 	body, err := a.getDaemon(endpoint, daemonReadTimeout)
 	if err != nil {
-		var status daemonStatusError
-		if localFallback && errors.As(err, &status) && strings.Contains(status.body, "unknown origin") {
+		var status daemonclient.StatusError
+		if localFallback && errors.As(err, &status) && strings.Contains(status.Body, "unknown origin") {
 			result.Stale = true
 			result.Source = "unresolvable"
 			result.Error = err.Error()
@@ -121,14 +122,14 @@ func (a *app) readStatusOwner(f *felt.Felt, localFallback bool, feed *statusFeed
 }
 
 func ownerReadUnavailable(err error, owner string) bool {
-	if isLifecycleTransportError(err) || strings.Contains(err.Error(), "reading daemon response") {
+	if daemonclient.Unreachable(err) || daemonclient.ResponseLost(err) {
 		return true
 	}
 	if _, ok := ownerForwardFailure(err, owner); ok {
 		return true
 	}
-	var status daemonStatusError
-	return errors.As(err, &status) && (status.status == 502 || status.status == 503 || status.status == 504)
+	var status daemonclient.StatusError
+	return errors.As(err, &status) && (status.Status == 502 || status.Status == 503 || status.Status == 504)
 }
 
 func statusDocument(data map[string]any) (*felt.Felt, error) {

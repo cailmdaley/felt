@@ -2,12 +2,13 @@ package shuttlecli
 
 import (
 	"fmt"
-	"github.com/cailmdaley/felt/internal/felt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/cailmdaley/felt/internal/felt"
 )
 
 func TestArmedThreadRequiresOwnerWriteConfirmation(t *testing.T) {

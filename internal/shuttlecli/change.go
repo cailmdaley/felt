@@ -261,9 +261,7 @@ the list of PRs.`,
 				report.Path = path
 			}
 			if a.json {
-				enc := json.NewEncoder(a.env.Stdout)
-				enc.SetIndent("", "  ")
-				if err := enc.Encode(report); err != nil {
+				if err := a.outputJSON(report); err != nil {
 					return err
 				}
 			} else {
@@ -310,9 +308,7 @@ the list of PRs.`,
 func (a *app) listChangePRs(repo string, numbers []int) error {
 	listings := shuttle.ListChangePRs(a.env, repo, numbers)
 	if a.json {
-		enc := json.NewEncoder(a.env.Stdout)
-		enc.SetIndent("", "  ")
-		return enc.Encode(listings)
+		return a.outputJSON(listings)
 	}
 	for _, pr := range listings {
 		if pr.Error != "" {
