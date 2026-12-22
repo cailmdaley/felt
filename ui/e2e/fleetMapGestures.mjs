@@ -61,7 +61,7 @@ try {
     document.addEventListener('click', e => window.__clicks.push(e.target.closest('.map-surface') ? 'surface' : 'elsewhere'), true)
   })
   const cdp = await phone.newCDPSession(p)
-  const touches = (type, points) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y], id) => ({ x, y, id: id + 1, radiusX: 4, radiusY: 4, force: 1 })) })
+  const touches = (type, points, timestamp) => cdp.send('Input.dispatchTouchEvent', { type, timestamp, touchPoints: points.map(([x, y], id) => ({ x, y, id: id + 1, radiusX: 4, radiusY: 4, force: 1 })) })
   const tap = async (x, y) => { await touches('touchStart', [[x, y]]); await touches('touchEnd', []) }
   const drag = async (from, to, steps = 10) => {
     await touches('touchStart', [[from.x, from.y]])
@@ -145,8 +145,13 @@ try {
 
   // One thumb zooms: tap, then hold the second tap and drag down.
   before = await readView(p)
-  await tap(195, 420)
-  await drag({ x: 195, y: 420 }, { x: 195, y: 550 })
+  // The touches carry a finger's own times, so a slow frame between them does not make two taps of one gesture.
+  const t0 = Date.now() / 1000
+  await touches('touchStart', [[195, 420]], t0)
+  await touches('touchEnd', [], t0 + 0.06)
+  await touches('touchStart', [[195, 420]], t0 + 0.16)
+  for (let i = 1; i <= 10; i++) await touches('touchMove', [[195, 420 + 13 * i]], t0 + 0.16 + 0.016 * i)
+  await touches('touchEnd', [], t0 + 0.5)
   await settled(p)
   after = await readView(p)
   assert.ok(after.upp < before.upp * 0.7, `a held double-tap dragged down zooms in (${before.upp} -> ${after.upp})`)

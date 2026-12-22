@@ -21,8 +21,8 @@ export interface BeaconSource {
 
 /** Px between the visible map's edge and a marker's centre. */
 export const BEACON_INSET = 26
-/** Markers closer than this along the edge become one: a finger could not tell them apart. */
-export const BEACON_MERGE = 52
+/** Markers closer than this along the edge become one, so a busy fleet still leaves the map open. */
+export const BEACON_MERGE = 110
 
 /** Where the ray from `r`'s centre towards `q` leaves `r`; null when `q` is inside it. */
 export function edgePoint(r: Rect, q: Point): Point | null {
