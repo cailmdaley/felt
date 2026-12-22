@@ -1812,14 +1812,14 @@ func TestStorageMigratePreservesOpaqueDependencyFields(t *testing.T) {
 					if string(fields[key]) != value.json {
 						t.Fatalf("%s: JSON field = %s, want %s", phase, fields[key], value.json)
 					}
-					if issues := Check([]*Felt{f}, nil); len(issues) != 0 {
+					if issues := checkFelts([]*Felt{f}, nil); len(issues) != 0 {
 						t.Fatalf("%s: opaque field triggered validation: %+v", phase, issues)
 					}
 					if err := s.Write(f); err != nil {
 						t.Fatal(err)
 					}
 				}
-				issues, err := CheckLegacyFormat(s)
+				_, issues, err := CheckFiles(s)
 				if err != nil || len(issues) != 0 {
 					t.Fatalf("opaque field triggered format validation: %+v (%v)", issues, err)
 				}
@@ -3072,7 +3072,7 @@ func TestCheckFromViewLocalizedLinkToStrayIsBroken(t *testing.T) {
 		t.Fatalf("StrayFibers: %v", err)
 	}
 	var messages []string
-	for _, issue := range Check(felts, sub.ExternalRefs(), strays...) {
+	for _, issue := range checkFelts(felts, sub.ExternalRefs(), strays...) {
 		if issue.FiberID == "citer" {
 			messages = append(messages, issue.Message)
 		}

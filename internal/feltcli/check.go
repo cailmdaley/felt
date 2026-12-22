@@ -36,23 +36,16 @@ func (a *app) checkCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			// The walk's own stderr warning about a file it skipped would duplicate
-			// the issue CheckParseability raises below, and only one of the two
+			// Another check's stderr warning about a file it skipped would
+			// duplicate the issue CheckFiles raises, and only one of the two
 			// carries an exit code.
 			storage.SilenceWalkWarnings()
 			// Every check below walks the store; they share one walk.
 			storage.MemoizeWalk()
-			felts, err := storage.List()
-			if err != nil {
-				return err
-			}
-
-			// Parseability leads. Every other check runs over the fibers that
-			// parsed, so an unparseable one is absent from their input entirely —
-			// it would be reported by nothing at all if this didn't run, and it is
-			// the most serious thing check can find: the fiber is gone from the
-			// assemblage, not merely blemished.
-			issues, err := felt.CheckParseability(storage)
+			// Every other check runs over the fibers that parsed, so an
+			// unparseable one is absent from their input entirely. It is the most
+			// serious thing check can find, and leads.
+			felts, issues, err := felt.CheckFiles(storage)
 			if err != nil {
 				return err
 			}
@@ -76,11 +69,6 @@ func (a *app) checkCmd() *cobra.Command {
 			}
 			issues = append(issues, caseIssues...)
 			issues = append(issues, felt.CheckSlugConvention(felts)...)
-			legacyIssues, err := felt.CheckLegacyFormat(storage)
-			if err != nil {
-				return err
-			}
-			issues = append(issues, legacyIssues...)
 			errors := 0
 			for _, issue := range issues {
 				if issue.Level == felt.CheckLevelError {

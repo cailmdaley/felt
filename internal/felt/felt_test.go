@@ -1585,7 +1585,7 @@ func TestBodyRefsLeaveFileNamesHoldingQuotesAndParentheses(t *testing.T) {
 	if refs := ExtractBodyRefs(body); len(refs) != 0 {
 		t.Errorf("refs = %v, want none", refs)
 	}
-	if got, changed := RewriteBodyRefs(body, func(string) (string, bool) { return "mtg", true }); changed {
+	if got, changed := rewriteBodyRefs(body, nil, func(string) (string, bool) { return "mtg", true }); changed {
 		t.Errorf("rewrite changed the body to %s", got)
 	}
 }
@@ -1599,7 +1599,7 @@ func TestBodyRefsReadEveryTitleFormAsATitle(t *testing.T) {
 	if refs := ExtractBodyRefs(body); len(refs) != 1 || refs[0].Target != "meeting" {
 		t.Errorf("refs = %v, want meeting alone", refs)
 	}
-	got, _ := RewriteBodyRefs(body, func(target string) (string, bool) {
+	got, _ := rewriteBodyRefs(body, nil, func(target string) (string, bool) {
 		return "mtg", target == "meeting"
 	})
 	want := `[5](../mtg (paren title)) [11](../mtg "say \"hi\"") [13](mtg "a (b)") [q](mtg 'it\'s') [r](mtg "a) b")`
@@ -1616,7 +1616,7 @@ func TestFileLinkWithSpacesIsNoFiberReference(t *testing.T) {
 	if refs := ExtractBodyRefs(body); len(refs) != 0 {
 		t.Fatalf("ExtractBodyRefs = %#v, want none", refs)
 	}
-	if issues := Check([]*Felt{{ID: "src", Name: "Src", Body: body}}, nil); len(issues) != 0 {
+	if issues := checkFelts([]*Felt{{ID: "src", Name: "Src", Body: body}}, nil); len(issues) != 0 {
 		t.Fatalf("Check = %#v, want none", issues)
 	}
 	refs := ExtractBodyRefs(`[a](../target "Title") [b](other 'T')`)

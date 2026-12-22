@@ -82,7 +82,7 @@ type Storage struct {
 	// warnings the listing walk prints to stderr. Those warnings exist because
 	// the walk skips what it cannot read: every other command would otherwise
 	// lose a fiber without saying so. `felt check` reports the same failures
-	// properly, as counted issues (see CheckParseability), so it turns them off
+	// properly, as counted issues (see CheckFiles), so it turns them off
 	// rather than printing each one twice.
 	quietWalk bool
 

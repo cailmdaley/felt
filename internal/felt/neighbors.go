@@ -42,7 +42,7 @@ func (s *Storage) neighborState() (string, map[string]int, error) {
 	rootID := roots[0]
 	f, err := s.readPathWithMode(filepath.Join(s.root, rootID+FileExt), rootID, ParseMetadataOnly)
 	if err != nil {
-		// CheckParseability reports an unreadable root; it cannot declare neighbors.
+		// CheckFiles reports an unreadable root; it cannot declare neighbors.
 		return rootID, absent, nil
 	}
 	var neighbors []string

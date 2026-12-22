@@ -271,14 +271,10 @@ func extractBodyRefs(body string, skip func(bodyRefSite) bool) []BodyRef {
 	return refs
 }
 
-// RewriteBodyRefs replaces the target of every body reference for which
-// rewrite returns a new spelling, leaving fragments, labels, link text and
-// code untouched. It reports whether anything changed.
-func RewriteBodyRefs(body string, rewrite func(target string) (string, bool)) (string, bool) {
-	return rewriteBodyRefsSkipping(body, nil, rewrite)
-}
-
-func rewriteBodyRefsSkipping(body string, skip func(bodyRefSite) bool, rewrite func(target string) (string, bool)) (string, bool) {
+// rewriteBodyRefs replaces the target of every body reference for which
+// rewrite returns a new spelling, leaving fragments, labels, link text, code
+// and the sites skip picks untouched. It reports whether anything changed.
+func rewriteBodyRefs(body string, skip func(bodyRefSite) bool, rewrite func(target string) (string, bool)) (string, bool) {
 	sites := bodyRefSites(body)
 	sort.Slice(sites, func(i, j int) bool { return sites[i].start < sites[j].start })
 	var b strings.Builder
@@ -314,7 +310,7 @@ var urlSchemeRe = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*:`)
 // RewriteMarkdownPaths replaces the path of every relative markdown link —
 // ../x/plot.png, ../x/x.md, ../x/Makefile, ../x — for which rewrite returns a
 // new spelling. rewrite also receives the fiber reference the target spells,
-// when it has that shape, so a caller can leave those to RewriteBodyRefs. The
+// when it has that shape, so a caller can leave those to rewriteBodyRefs. The
 // target is the link's destination as markdownLinks reads it, spaces
 // included. A #fragment or ?query, a title, the link text, and code
 // stay as written. It reports whether anything changed.
@@ -330,7 +326,7 @@ type byteSpan struct{ start, end int }
 
 // rewriteMarkdownPathsTracking is RewriteMarkdownPaths, also returning the
 // output byte spans of markdown link targets that rewrite marks as file links
-// so a subsequent RewriteBodyRefs pass can leave them untouched.
+// so a subsequent rewriteBodyRefs pass can leave them untouched.
 func rewriteMarkdownPathsTracking(body string, rewrite func(target string, ref *BodyRef) (next string, changed bool, fileLink bool)) (string, bool, []byteSpan) {
 	if !strings.Contains(body, "](") {
 		return body, false, nil

@@ -14,16 +14,24 @@ func mustExtra(t *testing.T, f *Felt, key string, value any) {
 	}
 }
 
+// checkFelts runs the checks that need no store over felts held in memory.
+func checkFelts(felts []*Felt, external *ExternalRefs, strays ...StrayFiber) []CheckIssue {
+	issues := checkNativeMetadata(felts)
+	issues = append(issues, checkRelationshipIntegrity(felts, external, strays, nil, "", nil, nil)...)
+	sortIssues(issues)
+	return issues
+}
+
 func TestCheckBrokenBodyReference(t *testing.T) {
 	t.Parallel()
-	issues := Check([]*Felt{{
+	issues := checkFelts([]*Felt{{
 		ID:   "fiber-a",
 		Name: "Fiber A",
 		Body: "See [[missing]].",
 	}}, nil)
 
 	if len(issues) != 1 {
-		t.Fatalf("Check() produced %d issues, want 1", len(issues))
+		t.Fatalf("checkFelts() produced %d issues, want 1", len(issues))
 	}
 	if issues[0].Path != "body" {
 		t.Fatalf("issue path = %q, want body", issues[0].Path)
@@ -35,10 +43,10 @@ func TestCheckBrokenBodyReference(t *testing.T) {
 
 func TestCheckEmptyName(t *testing.T) {
 	t.Parallel()
-	issues := Check([]*Felt{{ID: "blank-name", Name: "  "}}, nil)
+	issues := checkFelts([]*Felt{{ID: "blank-name", Name: "  "}}, nil)
 
 	if len(issues) != 1 {
-		t.Fatalf("Check() produced %d issues, want 1", len(issues))
+		t.Fatalf("checkFelts() produced %d issues, want 1", len(issues))
 	}
 	if issues[0].Path != "frontmatter.name" {
 		t.Fatalf("issue path = %q, want frontmatter.name", issues[0].Path)
@@ -55,13 +63,13 @@ func TestCheckBrokenBodyReferenceFragmentAgainstOpaqueFrontmatter(t *testing.T) 
 		"choice": map[string]any{"label": "Choice"},
 	})
 
-	issues := Check([]*Felt{
+	issues := checkFelts([]*Felt{
 		{ID: "fiber-a", Name: "Fiber A", Body: "See [[fiber-b#missing-element]]."},
 		target,
 	}, nil)
 
 	if len(issues) != 1 {
-		t.Fatalf("Check() produced %d issues, want 1", len(issues))
+		t.Fatalf("checkFelts() produced %d issues, want 1", len(issues))
 	}
 	if issues[0].Path != "body" {
 		t.Fatalf("issue path = %q, want body", issues[0].Path)
@@ -79,9 +87,9 @@ func TestCheckBrokenDataFlowReference(t *testing.T) {
 		"from": "missing.output",
 	}})
 
-	issues := Check([]*Felt{fiber}, nil)
+	issues := checkFelts([]*Felt{fiber}, nil)
 	if len(issues) != 1 {
-		t.Fatalf("Check() produced %d issues, want 1", len(issues))
+		t.Fatalf("checkFelts() produced %d issues, want 1", len(issues))
 	}
 	if issues[0].Path != "inputs.catalog.from" {
 		t.Fatalf("issue path = %q, want inputs.catalog.from", issues[0].Path)
@@ -101,9 +109,9 @@ func TestCheckBrokenDataFlowOutputReference(t *testing.T) {
 	producer := &Felt{ID: "fiber-b", Name: "Fiber B"}
 	mustExtra(t, producer, "outputs", []map[string]any{{"id": "present-output"}})
 
-	issues := Check([]*Felt{consumer, producer}, nil)
+	issues := checkFelts([]*Felt{consumer, producer}, nil)
 	if len(issues) != 1 {
-		t.Fatalf("Check() produced %d issues, want 1", len(issues))
+		t.Fatalf("checkFelts() produced %d issues, want 1", len(issues))
 	}
 	if issues[0].Path != "inputs.catalog.from" {
 		t.Fatalf("issue path = %q, want inputs.catalog.from", issues[0].Path)
@@ -113,7 +121,7 @@ func TestCheckBrokenDataFlowOutputReference(t *testing.T) {
 	}
 }
 
-func TestCheckLegacyFormatReportsTitleAndMystAnchor(t *testing.T) {
+func TestCheckFilesLegacyReportsTitleAndMystAnchor(t *testing.T) {
 	t.Parallel()
 	dir, s := newStore(t)
 
@@ -134,12 +142,12 @@ Body.
 		t.Fatalf("write legacy fiber: %v", err)
 	}
 
-	issues, err := CheckLegacyFormat(s)
+	_, issues, err := CheckFiles(s)
 	if err != nil {
-		t.Fatalf("CheckLegacyFormat() error: %v", err)
+		t.Fatalf("CheckFiles() error: %v", err)
 	}
 	if len(issues) != 2 {
-		t.Fatalf("CheckLegacyFormat() produced %d issues, want 2", len(issues))
+		t.Fatalf("CheckFiles() produced %d issues, want 2", len(issues))
 	}
 	bodyIssue := false
 	titleIssue := false
@@ -159,7 +167,7 @@ Body.
 	}
 }
 
-func TestCheckLegacyFormatSkipsMalformedFrontmatter(t *testing.T) {
+func TestCheckFilesReportsMalformedLegacyFiberOnce(t *testing.T) {
 	t.Parallel()
 	dir, s := newStore(t)
 
@@ -172,12 +180,12 @@ func TestCheckLegacyFormatSkipsMalformedFrontmatter(t *testing.T) {
 		t.Fatalf("write broken fiber: %v", err)
 	}
 
-	issues, err := CheckLegacyFormat(s)
+	_, issues, err := CheckFiles(s)
 	if err != nil {
-		t.Fatalf("CheckLegacyFormat() error: %v", err)
+		t.Fatalf("CheckFiles() error: %v", err)
 	}
-	if len(issues) != 0 {
-		t.Fatalf("CheckLegacyFormat() issues = %#v, want none", issues)
+	if len(issues) != 1 || !strings.Contains(issues[0].Message, "unparseable") {
+		t.Fatalf("CheckFiles() issues = %#v, want only that it does not parse", issues)
 	}
 }
 
@@ -259,7 +267,7 @@ func TestCheckSkipsEnclosingStoreReferences(t *testing.T) {
 	_, subProj := newSubstoreFixture(t)
 	external := NewStorage(subProj).ExternalRefs()
 
-	issues := Check([]*Felt{
+	issues := checkFelts([]*Felt{
 		{ID: "debug", Name: "Debug"},
 		{
 			ID:   "notes/runbook",
@@ -277,7 +285,7 @@ func TestCheckSkipsEnclosingStoreReferences(t *testing.T) {
 		}
 	}
 	if len(errorIssues) != 1 {
-		t.Fatalf("Check() produced %d errors, want 1: %v", len(errorIssues), issues)
+		t.Fatalf("checkFelts() produced %d errors, want 1: %v", len(errorIssues), issues)
 	}
 	if !strings.Contains(errorIssues[0].Message, "nowhere-at-all") {
 		t.Fatalf("issue = %q, want the genuinely broken reference", errorIssues[0].Message)
@@ -300,7 +308,7 @@ func TestCheckReportsShadowedBasenameRescue(t *testing.T) {
 	_, subProj := newSubstoreFixture(t)
 	external := NewStorage(subProj).ExternalRefs()
 
-	issues := Check([]*Felt{
+	issues := checkFelts([]*Felt{
 		{ID: "debug", Name: "Debug"},
 		{ID: "notes/runbook", Name: "Runbook", Body: "Partial: [[portolan/debug]]."},
 	}, external)
@@ -340,7 +348,7 @@ func TestRelationshipsDropForeignCitations(t *testing.T) {
 	}
 }
 
-func TestCheckParseabilityReportsMalformedFrontmatterAsError(t *testing.T) {
+func TestCheckFilesReportsMalformedFrontmatterAsError(t *testing.T) {
 	t.Parallel()
 	dir, s := newStore(t)
 
@@ -362,9 +370,9 @@ Body.
 		t.Fatalf("write venue fiber: %v", err)
 	}
 
-	issues, err := CheckParseability(s)
+	_, issues, err := CheckFiles(s)
 	if err != nil {
-		t.Fatalf("CheckParseability() error: %v", err)
+		t.Fatalf("CheckFiles() error: %v", err)
 	}
 	if len(issues) != 1 {
 		t.Fatalf("issues = %+v, want exactly one", issues)
@@ -393,36 +401,36 @@ Body.
 	}
 }
 
-func TestCheckParseabilityQuietOnHealthyStore(t *testing.T) {
+func TestCheckFilesQuietOnHealthyStore(t *testing.T) {
 	t.Parallel()
 	_, s := newStore(t)
 	if err := s.Write(&Felt{ID: "fiber-a", Name: "Fiber A"}); err != nil {
 		t.Fatalf("Write() error: %v", err)
 	}
 
-	issues, err := CheckParseability(s)
+	_, issues, err := CheckFiles(s)
 	if err != nil {
-		t.Fatalf("CheckParseability() error: %v", err)
+		t.Fatalf("CheckFiles() error: %v", err)
 	}
 	if len(issues) != 0 {
 		t.Fatalf("issues = %+v, want none", issues)
 	}
 }
 
-// TestCheckParseabilitySurvivesFeltWrittenColonOutcomes guards the boundary
+// TestCheckFilesSurvivesFeltWrittenColonOutcomes guards the boundary
 // this check sits on: felt's own write path quotes correctly, so a colon-space
 // outcome written through the CLI must NOT be reported. Only hand-edited
 // frontmatter can land here.
-func TestCheckParseabilitySurvivesFeltWrittenColonOutcomes(t *testing.T) {
+func TestCheckFilesSurvivesFeltWrittenColonOutcomes(t *testing.T) {
 	t.Parallel()
 	_, s := newStore(t)
 	if err := s.Write(&Felt{ID: "venue", Name: "Venue", Outcome: "booked 8/1: deposit paid"}); err != nil {
 		t.Fatalf("Write() error: %v", err)
 	}
 
-	issues, err := CheckParseability(s)
+	_, issues, err := CheckFiles(s)
 	if err != nil {
-		t.Fatalf("CheckParseability() error: %v", err)
+		t.Fatalf("CheckFiles() error: %v", err)
 	}
 	if len(issues) != 0 {
 		t.Fatalf("issues = %+v, want none — felt's own writes must round-trip", issues)
@@ -529,7 +537,7 @@ func TestCheckWarnsOnSlugRescuedReference(t *testing.T) {
 	target := &Felt{ID: "proj1/a2/jackknife", Name: "Jackknife"}
 	mustExtra(t, target, "outputs", []map[string]any{{"id": "matrix"}})
 
-	issues := Check([]*Felt{
+	issues := checkFelts([]*Felt{
 		{ID: "proj1", Name: "P"},
 		{ID: "proj1/a2", Name: "A2"},
 		target,
@@ -576,7 +584,7 @@ func TestCheckLinkToStrayIsBrokenNotRescued(t *testing.T) {
 		t.Fatalf("StrayFibers: %v", err)
 	}
 
-	issues := Check([]*Felt{
+	issues := checkFelts([]*Felt{
 		{ID: "proj", Name: "P"},
 		{ID: "proj/a", Name: "A", Body: "[[leaf2]]"},
 		{ID: "x", Name: "X"},
