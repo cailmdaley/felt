@@ -17,7 +17,7 @@ describe('searching the map', () => {
 
   it('"mask" finds Survey mask audit first, its place and state in words', () => {
     const { results } = searchAtlas(atlas, 'mask')
-    expect(results[0]).toMatchObject({ title: 'Survey mask audit', badge: 'In review', meta: 'Meridian › Catalog · umber', target: { kind: 'thread' } })
+    expect(results[0]).toMatchObject({ title: 'Survey mask audit', badge: 'Finished', meta: 'Meridian › Catalog · umber', target: { kind: 'thread' } })
   })
 
   it('names districts and continents in plain words, never a slug, an "f" or "cities"', () => {

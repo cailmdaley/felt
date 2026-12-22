@@ -65,9 +65,9 @@ describe('every list the map shows', () => {
 
   it('a continent lists its threads by what they need, then its countries; Shoals, with no threads, lists its countries', () => {
     const solstice = selectionView(continents().find(c => c.id === 'solstice')!, atlas, ctx)!
-    expect(solstice.sections.map(s => s.title)).toStrictEqual(['Asking', 'In review', 'Working', 'Resting', 'Countries'])
-    expect(solstice.context.map(c => c.text)).toStrictEqual(['430 fibers', '15 threads', '1 asking', '9 in review', '980 citations'])
-    expect(solstice.context[4].citers).toStrictEqual({ id: 'solstice', title: 'Solstice', isDirectory: true })
+    expect(solstice.sections.map(s => s.title)).toStrictEqual(['Asking', 'Working', 'Finished', 'Resting', 'Countries'])
+    expect(solstice.context.map(c => c.text)).toStrictEqual(['430 fibers', '15 threads', '1 asking', '980 citations'])
+    expect(solstice.context[3].citers).toStrictEqual({ id: 'solstice', title: 'Solstice', isDirectory: true })
     const shoals = selectionView(continents().find(c => c.id === 'shoals')!, atlas, ctx)!
     expect(shoals.sections.flatMap(s => s.rows).length).toBeGreaterThan(0)
   })
