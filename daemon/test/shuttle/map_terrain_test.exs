@@ -513,7 +513,7 @@ defmodule Shuttle.MapTerrainTest do
           "display" => %{"unified" => "Unified Lab"},
           "seas" => %{"unified" => %{"sea" => "north", "x" => -5, "z" => 4}},
           "pins" => %{"unified" => %{"q" => 1, "r" => -1}},
-          "quiet" => ["unified"]
+          "quiet" => ["unified"],
           "exclude" => ["vault"],
           "guild_roots" => ["meta"],
           "shared_rollup" => %{
