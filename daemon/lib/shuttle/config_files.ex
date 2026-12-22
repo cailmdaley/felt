@@ -368,7 +368,8 @@ defmodule Shuttle.ConfigFiles do
   # No felt verb validates the path-list files, so the shape check lives here —
   # and it is the shape `PathListConfig` accepts, not a stricter one. In
   # particular a bare JSON array is valid: every reader takes it, and refusing
-  # it here would reject a file the daemon then happily polls.
+  # it here would reject a file the daemon then happily polls. An
+  # `allowed_signers` that would check no listed store is refused here and there.
   defp validate_decoded(id, _text, decoded) when id in [:stores, :projects] do
     key = json_key(id)
 
@@ -394,7 +395,36 @@ defmodule Shuttle.ConfigFiles do
 
   defp validate_notes_only(_id, _document), do: :ok
 
-  defp validate_allowed_signers(:stores, %{"allowed_signers" => %{} = signers}) do
+  defp validate_allowed_signers(:stores, document) do
+    with nil <- FeltStores.misspelt_signers_key(document),
+         :ok <- validate_signers_map(Map.get(document, "allowed_signers", %{})),
+         nil <- unlisted_signed_store(document) do
+      :ok
+    else
+      {:error, _message} = error ->
+        error
+
+      {:unlisted, store} ->
+        {:error,
+         ~s("allowed_signers" names "#{store}", which is in neither "felt_stores" nor ) <>
+           ~s("notes_only", so it would check no store)}
+
+      key ->
+        {:error, ~s(unknown key "#{key}" — did you mean "allowed_signers"?)}
+    end
+  end
+
+  defp validate_allowed_signers(_id, _document), do: :ok
+
+  defp unlisted_signed_store(document) do
+    lists =
+      {document["felt_stores"], document["notes_only"] || [], document["allowed_signers"] || %{}}
+
+    with store when is_binary(store) <- FeltStores.unlisted_signed_store(lists),
+         do: {:unlisted, store}
+  end
+
+  defp validate_signers_map(%{} = signers) do
     Enum.find_value(signers, :ok, fn {store, file} ->
       cond do
         not is_binary(store) or String.trim(store) == "" ->
@@ -409,10 +439,10 @@ defmodule Shuttle.ConfigFiles do
     end)
   end
 
-  defp validate_allowed_signers(:stores, %{"allowed_signers" => _}),
-    do: {:error, ~s("allowed_signers" must be an object mapping store paths to signers files)}
+  defp validate_signers_map(nil), do: :ok
 
-  defp validate_allowed_signers(_id, _document), do: :ok
+  defp validate_signers_map(_other),
+    do: {:error, ~s("allowed_signers" must be an object mapping store paths to signers files)}
 
   defp all_strings(paths, key) do
     case Enum.find_index(paths, &(not is_binary(&1))) do

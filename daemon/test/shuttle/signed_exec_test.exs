@@ -291,6 +291,49 @@ defmodule Shuttle.SignedExecTest do
              )
   end
 
+  test "a hand edit that misspells allowed_signers never leaves its store unchecked",
+       %{shared: shared, signers_file: signers_file} do
+    note(shared, "unsigned-task")
+    commit_unsigned!(shared, "collaborator unsigned task")
+    fiber = %{"path" => Path.join([shared, ".felt", "unsigned-task", "unsigned-task.md"])}
+    registry = FeltStores.config_path()
+
+    edit = fn document ->
+      Shuttle.RuntimeDocuments.change(registry, fn ->
+        File.write!(registry, Jason.encode!(Map.put(document, "felt_stores", [shared])))
+      end)
+    end
+
+    # With no lists read before it, the file is refused whole and says why.
+    edit.(%{"allowed_signer" => %{shared => signers_file}})
+    assert {:error, {:notes_only, msg}} = FeltStores.check_starts_work(fiber)
+    assert msg =~ ~s(did you mean "allowed_signers"?)
+
+    edit.(%{"allowed_signers" => %{(shared <> "x") => signers_file}})
+    assert {:error, {:notes_only, msg}} = FeltStores.check_starts_work(fiber)
+    assert msg =~ shared <> "x"
+
+    # A structured save would otherwise write the file back without the key.
+    assert {:error, _} = FeltStores.save([shared], [])
+
+    # After a good read, the lists read then still stand.
+    edit.(%{"allowed_signers" => %{shared => signers_file}})
+    assert {:error, {:notes_only, msg}} = FeltStores.check_starts_work(fiber)
+    assert msg =~ "not signed"
+    edit.(%{"allowed_signer" => %{shared => signers_file}})
+    assert {:error, {:notes_only, msg}} = FeltStores.check_starts_work(fiber)
+    assert msg =~ "not signed"
+  end
+
+  test "a store that allowed_signers names cannot be dropped from the lists",
+       %{host: host, shared: shared, signers_file: signers_file} do
+    {:ok, _} = FeltStores.save([host, shared], [], %{shared => signers_file})
+    assert {:error, message} = FeltStores.save([host], [])
+    assert message =~ shared
+    assert FeltStores.registered_stores() == [host, shared]
+    assert {:ok, _} = FeltStores.save([host], [shared])
+  end
+
   test "symlinked substores inside a signature-gated store are not followed",
        %{shared: shared, owner_key: owner_key, signers_file: signers_file} do
     outside = mk_tmp_felt_store()

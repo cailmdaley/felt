@@ -393,6 +393,31 @@ defmodule Shuttle.ConfigFilesTest do
                {:error, ~s(expected an object with a "projects" array, or a bare array of paths)}
     end
 
+    test "refuses an allowed_signers that would check no listed store" do
+      for key <- ["allowed_signer", "allowedSigners", "allowed-signers", "signers"] do
+        text =
+          Jason.encode!(%{"felt_stores" => ["/tmp/one"], key => %{"/tmp/one" => "/tmp/keys"}})
+
+        assert {:error, message} = ConfigFiles.validate(:stores, text)
+        assert message =~ ~s("#{key}")
+        assert message =~ ~s(did you mean "allowed_signers"?)
+      end
+
+      signed = fn store ->
+        Jason.encode!(%{
+          "felt_stores" => ["/tmp/one"],
+          "notes_only" => ["/tmp/two"],
+          "comment" => "a key like no other is left alone",
+          "allowed_signers" => %{store => "/tmp/keys"}
+        })
+      end
+
+      assert {:error, message} = ConfigFiles.validate(:stores, signed.("/tmp/onne"))
+      assert message =~ "/tmp/onne"
+      assert ConfigFiles.validate(:stores, signed.("/tmp/one")) == :ok
+      assert ConfigFiles.validate(:stores, signed.("/tmp/two")) == :ok
+    end
+
     test "never shells a CLI — no CLI verb validates these path lists" do
       assert ConfigFiles.validate(:stores, @stores_doc) == :ok
       assert ConfigFiles.validate(:projects, ~s([])) == :ok
