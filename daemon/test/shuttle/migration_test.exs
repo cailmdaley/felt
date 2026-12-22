@@ -956,10 +956,12 @@ defmodule Shuttle.MigrationTest do
     )
 
     monitor = Process.monitor(poller)
+    watcher = old.pid
+    watcher_monitor = Process.monitor(watcher)
     Process.exit(poller, :kill)
     assert_receive {:DOWN, ^monitor, :process, ^poller, :killed}
+    assert_receive {:DOWN, ^watcher_monitor, :process, ^watcher, _}
     assert {:caller_lost, _} = Task.await(call, 30_000)
-    if Process.alive?(old.pid), do: Shuttle.WorkerWatcher.stop(old.pid)
     Env.put_app_env(:migration_documents_hook, nil)
     {:ok, restarted} = restart(root)
     await_boot_cycle!(restarted)

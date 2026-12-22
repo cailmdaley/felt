@@ -40,7 +40,9 @@ defmodule Shuttle.LogRotator do
   One generation is kept, matching the two shell paths. The point is a bound on
   disk, not an archive.
 
-  The same pass deletes old pasted images (`Shuttle.DispatchImages.sweep/0`),
+  The same pass caps the output files of retained terminals
+  (`Shuttle.RetainedTerminal.outputs/1`), which `tee -a` holds open the same
+  way, and deletes old pasted images (`Shuttle.DispatchImages.sweep/0`),
   which nothing else removes.
 
   ## Finding the daemon's log
@@ -145,7 +147,11 @@ defmodule Shuttle.LogRotator do
   # a poor trade.
   defp pass(%State{} = state) do
     Shuttle.DispatchImages.sweep()
-    Enum.filter(state.paths, &rotate_if_oversized(&1, state.max_bytes))
+
+    Enum.filter(
+      state.paths ++ Shuttle.RetainedTerminal.outputs(),
+      &rotate_if_oversized(&1, state.max_bytes)
+    )
   end
 
   # Returns true iff the file was rotated. Every failure mode — a vanished

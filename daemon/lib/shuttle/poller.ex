@@ -1206,25 +1206,10 @@ defmodule Shuttle.Poller do
   defp record_daemon_heartbeat(state), do: Shuttle.Poller.Boot.record_daemon_heartbeat(state)
 
   @impl true
-  # Zombie-watcher prevention: `Shuttle.WatcherSupervisor` is a GLOBAL,
-  # application-scoped `DynamicSupervisor` — a watcher this Poller instance
-  # started under it is NOT automatically stopped when this Poller stops (a
-  # test's `start_supervised!`, `restart: :temporary`, ExUnit's on_exit
-  # teardown; equally a production restart). Left running, it keeps firing
-  # its heartbeat timer against a `poller:` name that's no longer registered
-  # (the "poller ... not registered" warning) and keeps shelling its Runner
-  # every interval — in tests, that Runner is the shared per-file MockRunner
-  # Agent, so a zombie watcher from an EARLIER test competes for that Agent's
-  # mailbox with whatever test is CURRENTLY running, occasionally pushing a
-  # `wait_until`/`assert_eventually` ceiling past its bound under load. Stop
-  # every watcher this instance tracked in `running` — same cleanup
-  # `handle_worker_exit`/`remove_running` do per-entry, just for all of them
-  # at once on the way out.
   def terminate(_reason, %State{} = state) do
     stop_poll_task(state.poll_task_pid)
     if state.change_task, do: Task.shutdown(state.change_task, :brutal_kill)
     if state.change_timer, do: Process.cancel_timer(state.change_timer)
-    Enum.each(state.running, fn {_runtime_key, meta} -> stop_watcher(meta) end)
     :ok
   end
 
@@ -2435,7 +2420,9 @@ defmodule Shuttle.Poller do
     }
 
     log_unreadable(previous_state, state)
-    state = reconcile(state, sessions, listings_ok?)
+    # Rows a listing gave this cycle; a failed store's are last known.
+    listed = Enum.filter(candidates, &is_map_key(store_listings, new_store_map[&1["id"]]))
+    state = reconcile(state, sessions, listings_ok?, listed, document_cache)
 
     standing_roles = StandingRoles.standing_roles_from_candidates(candidates)
     Shuttle.FiberAddresses.put_polled(polled_addresses(candidates, new_store_map))
@@ -3530,13 +3517,13 @@ defmodule Shuttle.Poller do
   # fresh reads, so a worker that closed its fiber mid-poll would still look
   # active in them, be re-adopted, and be killed during its own final act.
   # `sessions` is this cycle's `list_shuttle_sessions/1` scan.
-  defp reconcile(%State{} = state, sessions, listings_ok?) do
+  defp reconcile(%State{} = state, sessions, listings_ok?, listed, document_cache) do
     state = %{state | orphans: []}
     before = state.running
 
     state =
       case sessions do
-        {:ok, _names} -> reconcile_worker_exits(state)
+        {:ok, _names} -> reconcile_worker_exits(state, listed, document_cache)
         _incomplete -> state
       end
 
@@ -3555,9 +3542,12 @@ defmodule Shuttle.Poller do
     SessionReconciliation.reconcile_orphaned_sessions(state, sessions, listings_ok?)
   end
 
-  defp reconcile_worker_exits(%State{} = state) do
+  defp reconcile_worker_exits(%State{} = state, listed, document_cache) do
+    rows = Enum.group_by(listed, &runtime_key_for_fiber/1)
+
     Enum.reduce(state.running, state, fn {runtime_key, meta}, state_acc ->
-      with {:ok, fiber} <- fetch_fiber_full(runtime_key, state_acc),
+      with false <- listed_working?(rows[runtime_key], document_cache[runtime_key], meta),
+           {:ok, fiber} <- fetch_fiber_full(runtime_key, state_acc),
            fiber = with_run_launch(fiber, meta),
            true <- Shuttle.Lifecycle.exit_ends_worker?(fiber) do
         SessionReconciliation.reap_exited_session(
@@ -3572,6 +3562,20 @@ defmodule Shuttle.Poller do
       end
     end)
   end
+
+  # A worker's only row in this cycle's listing, showing no exit, is as good as
+  # reading its document again. An exit is read afresh before it ends anything,
+  # as is a missing or unreadable row, a uid that two rows share, and a document
+  # the daemon read again since the listing began.
+  defp listed_working?([row], %{entry: %{fiber: cached}}, meta) do
+    row["unreadable"] in [nil, false] and
+      not Enum.any?(
+        [row, cached],
+        &Shuttle.Lifecycle.exit_ends_worker?(with_run_launch(&1, meta))
+      )
+  end
+
+  defp listed_working?(_rows, _cached, _meta), do: false
 
   # The tracked worker's own launch time stands over a document whose
   # `dispatched_at` lags it (a launch whose runtime marker failed to write), so
@@ -3707,7 +3711,7 @@ defmodule Shuttle.Poller do
       {:ok, fiber} ->
         case Map.get(fiber, "uid") do
           uid when is_binary(uid) and uid != "" ->
-            stop_live_session(state, slug, untracked_session(state, fiber, slug, uid))
+            stop_live_session(state, slug, untracked_session(state, slug, uid))
 
           _ ->
             {:ok, :no_session}
@@ -3719,7 +3723,7 @@ defmodule Shuttle.Poller do
     end
   end
 
-  defp untracked_session(state, _fiber, slug, uid) do
+  defp untracked_session(state, slug, uid) do
     session = Dispatcher.session_name(slug, uid)
     session = session && Shuttle.Terminal.worker_name(state.runner, session)
     if session && already_running_session?(state, session), do: session
@@ -3925,16 +3929,11 @@ defmodule Shuttle.Poller do
   # `has-session` as present, so reconcile won't drop a live worker's running
   # entry (nor free its name for a resume) on a transient tmux failure — only a
   # confirmed `:gone` does. The reconcile/liveness twin of dispatch's
-  # check_not_running.
+  # check_worker.
   @doc false
   def already_running_session?(%State{} = state, session) do
     Shuttle.WorkerBackend.present?(state.runner, session)
   end
-
-  # The fiber's live terminal worker session, else nil.
-  @doc false
-  def live_tmux_session(%State{} = state, fiber_id, uid),
-    do: live_session_for_fiber(state, fiber_id, uid)
 
   # Does this daemon track a worker for the fiber? Matched by slug and by
   # runtime key: a fiber renamed mid-flight has the OLD slug in its running
@@ -3947,7 +3946,7 @@ defmodule Shuttle.Poller do
   # Tracked assignments retain ownership on uncertainty. For an untracked
   # fiber, use the dispatcher's gate against its current durable evidence.
   @doc false
-  def open_session?(%State{} = state, fiber_id, runtime_key, _uid) do
+  def open_session?(%State{} = state, fiber_id, runtime_key) do
     open_worker_check(state, fiber_id, runtime_key) != :ok
   end
 
@@ -4202,7 +4201,7 @@ defmodule Shuttle.Poller do
       (Keyword.get(opts, :force, false) or Keyword.get(opts, :inbox_replace, false)) and
         Keyword.get(opts, :resume_mode) == "fresh"
 
-    if forced_fresh? and open_session?(state, fiber_id, runtime_key, uid) do
+    if forced_fresh? and open_session?(state, fiber_id, runtime_key) do
       cut_open_session(state, fiber_id, uid)
     else
       {:ok, state}
