@@ -87,20 +87,21 @@ defmodule Shuttle.Poller.Eligibility do
     end
   end
 
+  # The store's permission comes last: in a signed store it runs Git, and the
+  # rest reads frontmatter and runtime maps.
   def dispatch_eligible?(fiber, state, opts) do
     cond do
-      Shuttle.FeltStores.check_starts_work(fiber) != :ok ->
-        false
-
       Keyword.get(opts, :force, false) ->
-        force_dispatch_eligible?(fiber, state)
+        force_dispatch_eligible?(fiber, state) and
+          Shuttle.FeltStores.check_starts_work(fiber) == :ok
 
+      # `inbox_gate/2` ends with the store's permission.
       Keyword.get(opts, :inbox, false) ->
         not Discovery.unreadable?(fiber) and
           Shuttle.Delivery.inbox_gate(fiber, state.own_host_id) == :ok
 
       true ->
-        eligible?(fiber, state)
+        eligible?(fiber, state) and Shuttle.FeltStores.check_starts_work(fiber) == :ok
     end
   end
 
@@ -113,8 +114,11 @@ defmodule Shuttle.Poller.Eligibility do
       if Discovery.unreadable?(fiber) do
         {:not_eligible, {:unreadable, Map.get(fiber, "path"), fiber["unreadable"]}}
       else
-        {:error, reason} = Shuttle.Delivery.inbox_gate(fiber, state.own_host_id)
-        reason
+        # The gate can open between the refusal and this second look.
+        case Shuttle.Delivery.inbox_gate(fiber, state.own_host_id) do
+          {:error, reason} -> reason
+          :ok -> {:not_eligible, :not_due_or_blocked}
+        end
       end
     else
       forced_or_plain_ineligible_reason(fiber, state, opts)
@@ -175,7 +179,6 @@ defmodule Shuttle.Poller.Eligibility do
     forced? = Keyword.get(opts, :force, false)
 
     remembered = if forced?, do: nil, else: remembered_preflight_refusal(state, fiber)
-    starts_work = Shuttle.FeltStores.check_starts_work(fiber)
 
     cond do
       Discovery.unreadable?(fiber) and
@@ -188,7 +191,7 @@ defmodule Shuttle.Poller.Eligibility do
       not host_owned?(shuttle, state.own_host_id) ->
         {:not_eligible, {:homed_elsewhere, Map.get(shuttle, "host"), state.own_host_id}}
 
-      starts_work != :ok ->
+      (starts_work = Shuttle.FeltStores.check_starts_work(fiber)) != :ok ->
         {:error, refusal} = starts_work
         refusal
 

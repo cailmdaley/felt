@@ -147,15 +147,6 @@ defmodule Shuttle.FS do
     end
   end
 
-  def touch(path) do
-    now = :calendar.universal_time()
-
-    case :prim_file.write_file_info(path, file_info(atime: now, mtime: now), time: :universal) do
-      {:error, :enoent} -> write(path, "")
-      result -> result
-    end
-  end
-
   def rm_rf(path) do
     case lstat(path) do
       {:error, :enoent} ->

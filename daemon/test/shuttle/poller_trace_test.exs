@@ -4,6 +4,79 @@ defmodule Shuttle.PollerTraceTest do
   # call-trace pattern, FileReadTrace's included).
   use Shuttle.Test.PollerCase, async: true, group: :call_trace
 
+  # Catches a store-permission check ahead of the free ones: in a signed store
+  # it runs Git, once per fiber and pass, for fibers nothing was going to start.
+  test "a store is asked for permission only about a fiber everything else lets start" do
+    alias Shuttle.Poller.Eligibility
+    callers = Shuttle.Env.callers()
+    state = %Poller.State{own_host_id: "test-host"}
+
+    fiber = fn slug, status, host ->
+      %{
+        "id" => slug,
+        "uid" => slug,
+        "path" => "/nowhere/.felt/#{slug}/#{slug}.md",
+        "status" => status,
+        "shuttle" => %{"kind" => "oneshot", "host" => host}
+      }
+    end
+
+    asked = fn fun ->
+      {_result, fibers} =
+        Shuttle.Test.FileReadTrace.run(
+          fn ->
+            Shuttle.Env.adopt_callers(callers)
+            fun.()
+          end,
+          {Shuttle.FeltStores, :check_starts_work, 1}
+        )
+
+      Enum.map(fibers, & &1["id"])
+    end
+
+    draft = fiber.("draft", "open", "test-host")
+    elsewhere = fiber.("elsewhere", "active", "other-host")
+    armed = fiber.("armed", "active", "test-host")
+
+    for opts <- [[], [inbox: true]], held <- [draft, elsewhere] do
+      assert asked.(fn -> Eligibility.dispatch_eligible?(held, state, opts) end) == []
+    end
+
+    assert asked.(fn -> Eligibility.dispatch_eligible?(elsewhere, state, force: true) end) == []
+    assert asked.(fn -> Eligibility.dispatch_ineligible_reason(elsewhere, state, []) end) == []
+
+    for opts <- [[], [inbox: true], [force: true]] do
+      assert asked.(fn -> Eligibility.dispatch_eligible?(armed, state, opts) end) == ["armed"]
+    end
+
+    # Two closes await review; the orchestrator is asked about once one is old
+    # enough to escalate, and then once.
+    {:ok, _poller} = start_poller!(name: Poller, runner: MockRunner, poll_interval_ms: 60_000)
+    now = DateTime.utc_now()
+
+    entries = fn closed_ago ->
+      threads =
+        for name <- ["one", "two"] do
+          fiber.("armed/#{name}", "closed", "test-host")
+          |> Map.put("closed_at", DateTime.to_iso8601(DateTime.add(now, -closed_ago, :second)))
+          |> put_in(["shuttle", "thread_parent"], %{
+            "uid" => "armed",
+            "slug" => "armed",
+            "host" => "test-host"
+          })
+        end
+
+      Enum.map([armed | threads], &%{felt_store: "/nowhere", fiber: &1})
+    end
+
+    escalate = fn age ->
+      asked.(fn -> Shuttle.Threads.escalate_unread_closes(entries.(age), "test-host", now) end)
+    end
+
+    assert escalate.(60) == []
+    assert escalate.(4 * 3_600) == ["armed"]
+  end
+
   test "poller never stats a pure-ineligible fiber's project_dir (iCloud/TCC guard)" do
     # `project_dir_available?/1` is the only per-tick filesystem read that
     # leaves the felt store — it stats `shuttle.project_dir`. On a fiber whose
