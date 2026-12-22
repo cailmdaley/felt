@@ -104,6 +104,23 @@ local function first_line(text)
   return non_empty_string(text) and trim(text:match("[^\n]+") or "") or nil
 end
 
+local plain_letters = {
+  ["à"] = "a", ["â"] = "a", ["ä"] = "a", ["ç"] = "c", ["é"] = "e", ["è"] = "e", ["ê"] = "e", ["ë"] = "e",
+  ["î"] = "i", ["ï"] = "i", ["ô"] = "o", ["ö"] = "o", ["ù"] = "u", ["û"] = "u", ["ü"] = "u", ["ñ"] = "n",
+  ["œ"] = "oe", ["æ"] = "ae", ["’"] = "",
+}
+
+-- A fiber's address from the first of its words.
+local function slugify(text)
+  local words = {}
+  local plain = text:lower():gsub("'", ""):gsub("[\194-\244][\128-\191]*", plain_letters)
+  for word in plain:gmatch("%w+") do
+    words[#words + 1] = word
+    if #words == 6 then break end
+  end
+  return #words > 0 and table.concat(words, "-") or os.date("note-%Y%m%d-%H%M%S")
+end
+
 -- A phone's row holds about this many characters; a pick wraps nothing itself.
 local READING_WIDTH = 38
 
@@ -380,6 +397,26 @@ function M.setup(opts)
     return res.stdout or ""
   end
 
+  -- For what the human typed: the daemon's own words come back when it refuses,
+  -- and nil when no answer did, so the act may or may not have happened. A
+  -- launch, here or on another host, takes longer than a read.
+  local function ask_daemon(path, payload)
+    local res = rex.exec({
+      curl, "-sS", "--max-time", "30", "-X", "POST",
+      "-H", "Content-Type: application/json",
+      "-d", rex.json.encode(payload),
+      base_url .. path,
+    }, { timeout = 32 })
+    local body = res and res.ok and non_empty_string(res.stdout)
+    local answer = body and body:match("^%s*{") and rex.json.decode(body) or nil
+    return type(answer) == "table" and answer or nil
+  end
+
+  local function refusal(answer)
+    return non_empty_string(answer.message) or non_empty_string(answer.error)
+      or non_empty_string(answer.detail) or non_empty_string(answer.reason) or "the daemon gave no reason"
+  end
+
   -- Says why a hotkey did nothing, in the palette where the human is looking;
   -- an error would reach only Rex's server log.
   local function notice(label, text, subtitle)
@@ -451,41 +488,75 @@ function M.setup(opts)
     return data
   end
 
-  local function start_capture(ctx, data, prompt_text)
-    local text = non_empty_string(prompt_text) and trim(prompt_text) or ""
-    if text == "" then
-      local entered, err = rex.ui.input({
-        title = "New thread",
-        placeholder = "What do you want to work on?",
-        confirm = "Start",
-      })
-      if entered == nil then
-        if err ~= nil and err ~= "cancelled" then error("shuttle: " .. tostring(err), 0) end
-        return
-      end
-      text = trim(entered)
+  -- Who runs a new thread: a row from `starts`, the daemon's own choice (an
+  -- empty table), or nil to go back to the words.
+  local function pick_start(starts, host)
+    local rows, by_id = {}, { default = {} }
+    for i, start in ipairs(starts) do
+      by_id["start:" .. i] = start
+      rows[#rows + 1] = { id = "start:" .. i, title = start.agent, subtitle = "on " .. start.origin, icon = "terminal" }
     end
-    if text == "" then return end
+    rows[#rows + 1] = { id = "default", title = "The default agent", subtitle = "on " .. host, icon = "star" }
+    local choice, err = rex.ui.pick({ title = "Start it with", items = rows })
+    if choice == nil and err ~= nil and err ~= "cancelled" then error("shuttle: " .. tostring(err), 0) end
+    return by_id[choice]
+  end
 
+  -- Starts a thread from the human's words, on the daemon's default agent or,
+  -- given `now` (`GET /api/v1/now`), on one they pick. Words that started
+  -- nothing come back in the box, with the reason over it.
+  local function start_capture(ctx, data, prompt_text, now)
+    local text = non_empty_string(prompt_text) and trim(prompt_text) or ""
     local project_dir = nil
     if type(data) == "table" then
       if type(data.focused) == "table" then
         project_dir = non_empty_string(data.focused.project_dir)
       end
-      if project_dir == nil then
-        project_dir = non_empty_string(data.default_project_dir)
-      end
+      project_dir = project_dir or non_empty_string(data.default_project_dir)
     end
 
-    local payload = {
-      prompt = text,
-      focus = true,
-      client_id = non_empty_string(ctx.client_id),
-    }
-    if project_dir ~= nil then
-      payload.project_dir = project_dir
+    local reason
+    while true do
+      if text == "" or reason ~= nil then
+        local entered, err = rex.ui.input({
+          title = reason or "New thread",
+          placeholder = "What do you want to work on?",
+          value = text ~= "" and text or nil,
+          confirm = now and "Next" or "Start",
+        })
+        if entered == nil then
+          if err ~= nil and err ~= "cancelled" then error("shuttle: " .. tostring(err), 0) end
+          return
+        end
+        text = trim(entered)
+      end
+      if text == "" then return end
+
+      local start = {}
+      if now ~= nil then
+        start = pick_start(now.starts, now.host)
+      end
+      if start == nil then
+        reason = "New thread"
+      else
+        -- A directory of this host means nothing on another.
+        local here = start.origin == nil or start.origin == now.host
+        local answer = ask_daemon("/api/v1/capture", {
+          prompt = text,
+          agent = start.agent,
+          origin = start.origin,
+          project_dir = here and project_dir or nil,
+          focus = true,
+          client_id = non_empty_string(ctx.client_id),
+        })
+        if answer == nil then
+          notice("New thread", "It may not have started", "Look for it before you start it again")
+          return
+        end
+        if answer.spawned == true then return end
+        reason = "Not started: " .. refusal(answer)
+      end
     end
-    http_post_json("/api/v1/capture", payload)
   end
 
   local function dispatch_item(ctx, item, extra, data)
@@ -653,27 +724,18 @@ function M.setup(opts)
       end
       if trim(text) == "" then return nil end
 
-      -- A thread with no worker may start one for this, on another host.
-      local res = rex.exec({
-        curl, "-sS", "--max-time", "30", "-X", "POST",
-        "-H", "Content-Type: application/json",
-        "-d", rex.json.encode({
-          fiber_id = item.fiber_id,
-          origin = non_empty_string(item.origin),
-          text = trim(text),
-          from = "human",
-        }),
-        base_url .. "/api/v1/deliver",
-      }, { timeout = 32 })
-      local body = res and res.ok and non_empty_string(res.stdout)
-      local result = body and body:match("^%s*{") and rex.json.decode(body) or nil
-      if type(result) ~= "table" or (result.delivered ~= true and result.delivered ~= false) then
+      local result = ask_daemon("/api/v1/deliver", {
+        fiber_id = item.fiber_id,
+        origin = non_empty_string(item.origin),
+        text = trim(text),
+        from = "human",
+      })
+      if result == nil or (result.delivered ~= true and result.delivered ~= false) then
         notice("Answer", "It may not have reached " .. item.name, "Open the thread to see before you send it again")
         return "unsure"
       end
       if result.delivered then return "sent" end
-      reason = "Not sent: " .. (non_empty_string(result.message) or non_empty_string(result.error)
-        or non_empty_string(result.detail) or "the thread did not take it")
+      reason = "Not sent: " .. refusal(result)
     end
   end
 
@@ -731,6 +793,74 @@ function M.setup(opts)
     end
   end
 
+  local function fetch_now()
+    local data = rex.json.decode(http_get("/api/v1/now"))
+    if type(data) ~= "table" or type(data.items) ~= "table" or type(data.starts) ~= "table" then
+      error("shuttle: unexpected /api/v1/now response", 0)
+    end
+    return data
+  end
+
+  -- Files the human's words as a note under a thread. It starts nothing and
+  -- tells no one; writing to the thread itself is `answer`.
+  local function take_note(ctx)
+    local text, reason
+    while true do
+      local entered, err = rex.ui.input({
+        title = reason or "Note",
+        placeholder = "What do you want to keep?",
+        value = text,
+        confirm = "Next",
+      })
+      if entered == nil then
+        if err ~= nil and err ~= "cancelled" then error("shuttle: " .. tostring(err), 0) end
+        return
+      end
+      text = trim(entered)
+      if text == "" then return end
+
+      local focused = fetch_palette(ctx).focused
+      local rows, by_id = {}, {}
+      local function offer(place, title, icon)
+        local id = tostring(place.slug) .. "@" .. (non_empty_string(place.origin) or "")
+        if non_empty_string(place.slug) == nil or by_id[id] ~= nil then return end
+        by_id[id] = { slug = place.slug, origin = non_empty_string(place.origin), title = title }
+        rows[#rows + 1] = { id = id, title = title, subtitle = place.slug, icon = icon }
+      end
+      if type(focused) == "table" then offer(focused, focused.title, "star") end
+      for _, item in ipairs(fetch_now().items) do offer(item, item.name, "document") end
+      if #rows == 0 then
+        notice("Note", "No recent thread to file it under", "Start one with Shuttle: New Thread…")
+        return
+      end
+
+      local choice, pick_err = rex.ui.pick({ title = "File it under", items = rows })
+      if choice == nil then
+        if pick_err ~= nil and pick_err ~= "cancelled" then error("shuttle: " .. tostring(pick_err), 0) end
+        reason = "Note"
+      else
+        local place = by_id[choice]
+        local name = clip(first_line(text), 80)
+        local answer = ask_daemon("/api/v1/fiber/create", {
+          id = place.slug .. "/" .. slugify(name),
+          name = name,
+          body = name ~= text and text or nil,
+          frontmatter = { status = "open" },
+          origin = place.origin,
+        })
+        if answer == nil then
+          notice("Note", "It may not have been filed", "Look under " .. place.title .. " before you write it again")
+          return
+        end
+        if non_empty_string(answer.uid) then
+          notice("Note", "Filed under " .. place.title, name)
+          return
+        end
+        reason = "Not filed: " .. refusal(answer)
+      end
+    end
+  end
+
   local now_states = {
     question = { "asks", "clock" },
     blocked = { "blocked", "clock" },
@@ -761,10 +891,7 @@ function M.setup(opts)
     local title = "Now"
     local handled = {}
     while true do
-      local data = rex.json.decode(http_get("/api/v1/now"))
-      if type(data) ~= "table" or type(data.items) ~= "table" then
-        error("shuttle: unexpected /api/v1/now response", 0)
-      end
+      local data = fetch_now()
 
       local rows, by_id = {}, {}
       for _, item in ipairs(data.items) do
@@ -777,7 +904,7 @@ function M.setup(opts)
         end
       end
       if #rows == 0 then title = title .. " · Nothing waits or runs" end
-      rows[#rows + 1] = { id = "new_thread", title = "New thread…", icon = "plus" }
+      rows[#rows + 1] = { id = "new_thread", title = "New thread with…", icon = "plus" }
       rows[#rows + 1] = { id = "palette", title = "All threads and actions…", icon = "globe" }
 
       local choice, err = rex.ui.pick({ title = title, items = rows })
@@ -785,7 +912,7 @@ function M.setup(opts)
         if err ~= nil and err ~= "cancelled" then error("shuttle: " .. tostring(err), 0) end
         return
       elseif choice == "new_thread" then
-        start_capture(ctx, fetch_palette(ctx), nil)
+        start_capture(ctx, fetch_palette(ctx), nil, data)
         return
       elseif choice == "palette" then
         open_palette(ctx)
@@ -831,6 +958,26 @@ function M.setup(opts)
       local data = fetch_palette(ctx)
       start_capture(ctx, data, nil)
     end,
+  })
+
+  rex.action({
+    name = "shuttle_new_thread_with",
+    title = "Shuttle: New Thread With…",
+    description = "Start a new thread on an agent and host you choose, the ones you use most first.",
+    category = "Shuttle",
+    keywords = "shuttle new thread agent model host start",
+    run = function(ctx)
+      start_capture(ctx, fetch_palette(ctx), nil, fetch_now())
+    end,
+  })
+
+  rex.action({
+    name = "shuttle_note",
+    title = "Shuttle: Note…",
+    description = "Keep a thought as a note under a thread. It starts nothing.",
+    category = "Shuttle",
+    keywords = "shuttle note capture idea remember jot",
+    run = take_note,
   })
 
   rex.action({

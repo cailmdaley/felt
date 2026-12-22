@@ -19,6 +19,9 @@ defmodule Shuttle.Now do
   its outcome. `answerable` is false where words cannot answer, as at a prompt
   in the terminal. `clear` is the dismissal that marks a line read. `files` are
   the newest few it sent in the last week.
+
+  `starts` is what a new thread would likely want beside it: the agents that
+  threads of the last two weeks ran, each with its host, most used first.
   """
 
   alias Shuttle.{
@@ -35,10 +38,12 @@ defmodule Shuttle.Now do
   @recent_max 12
   @files_ms 7 * 24 * 3_600_000
   @files_max 3
+  @starts_ms 14 * 24 * 3_600_000
+  @starts_max 6
   @running ~w(working starting no-signal)
   @prompt "It stopped at a prompt in its terminal."
 
-  @spec fetch() :: %{items: [map()], now: integer()}
+  @spec fetch() :: %{items: [map()], starts: [map()], host: String.t(), now: integer()}
   def fetch do
     now = System.system_time(:millisecond)
     reach = now - Board.retention_ms()
@@ -60,7 +65,14 @@ defmodule Shuttle.Now do
           do: {uid, path, at}
         )
 
-    %{items: build(Palette.threads(), records, now, sent), now: now}
+    threads = Palette.threads()
+
+    %{
+      items: build(threads, records, now, sent),
+      starts: starts(threads, now),
+      host: Poller.own_host_id(),
+      now: now
+    }
   end
 
   defp remote_items(feed),
@@ -95,6 +107,20 @@ defmodule Shuttle.Now do
     sorted.(["question", "blocked"]) ++
       sorted.(["said"]) ++
       sorted.(["running"]) ++ Enum.take(sorted.(["stopped", "finished"]), @recent_max)
+  end
+
+  @doc "The agents recent threads ran, each `%{agent, origin}`, most used first."
+  @spec starts([map()], integer()) :: [%{agent: String.t(), origin: String.t()}]
+  def starts(threads, now) do
+    for(
+      %{fiber: %{"shuttle" => %{"agent" => agent}}, origin: origin, recency_ms: at} <- threads,
+      is_binary(agent) and agent != "" and is_binary(origin) and now - at <= @starts_ms,
+      do: {{agent, origin}, at}
+    )
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> Enum.sort_by(fn {pair, times} -> {-length(times), -Enum.max(times), pair} end)
+    |> Enum.take(@starts_max)
+    |> Enum.map(fn {{agent, origin}, _times} -> %{agent: agent, origin: origin} end)
   end
 
   defp item(thread, line, newest, now) do
@@ -141,6 +167,7 @@ defmodule Shuttle.Now do
       text: text,
       at: at,
       fiber_id: thread.fiber_id,
+      slug: thread.slug,
       origin: thread.origin,
       answerable: true,
       clear: nil

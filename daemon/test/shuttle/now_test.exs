@@ -166,6 +166,25 @@ defmodule Shuttle.NowTest do
     assert hd(files).path == "/plots/a.png"
   end
 
+  test "a new thread is offered the agents recent threads ran, most used first" do
+    ran = fn id, agent, ago ->
+      thread(id, "none", ago, fiber: [{"shuttle", %{"host" => "barn", "agent" => agent}}])
+    end
+
+    threads = [
+      ran.("a", "oak", 1),
+      ran.("b", "elm", 30),
+      ran.("c", "elm", 40),
+      ran.("d", "ash", 24 * 15),
+      thread("note", "none", 1, fiber: [{"shuttle", nil}])
+    ]
+
+    assert Now.starts(threads, @now) == [
+             %{agent: "elm", origin: "barn"},
+             %{agent: "oak", origin: "barn"}
+           ]
+  end
+
   test "a stop at a terminal prompt cannot be answered in words" do
     assert [%{kind: "question", answerable: false, text: text}] =
              Now.build([thread("prompted", "question", 1)], [], @now)

@@ -318,13 +318,13 @@ func TestRexPluginSaysWhenAJumpMovedNothing(t *testing.T) {
 
 const phoneNow = `{"now":7200000,"items":[
   {"kind":"question","name":"Harvest notes","text":"Keep the late plums?\nThey bruise, but they sell.","at":3600000,
-   "fiber_id":"01HARVEST","origin":"barn","answerable":true,"clear":null,
+   "fiber_id":"01HARVEST","slug":"farm/harvest","origin":"barn","answerable":true,"clear":null,
    "files":[{"name":"plums.png","path":"/srv/my fruit/plums.png"},{"name":"plums.csv","path":"/srv/plums.csv"}]},
   {"kind":"said","name":"Seed list","text":"The list is sorted.","at":1800000,
-   "fiber_id":"01SEEDS","origin":"barn","answerable":true,"clear":"clear:01SEEDS:1800000","files":[]},
+   "fiber_id":"01SEEDS","slug":"farm/seeds","origin":"barn","answerable":true,"clear":"clear:01SEEDS:1800000","files":[]},
   {"kind":"running","name":"Fence survey","text":"Walking the north side.","at":7140000,
-   "fiber_id":"01FENCE","origin":"local","answerable":true,"clear":null,"files":[]}
-]}`
+   "fiber_id":"01FENCE","slug":"farm/fence","origin":"local","answerable":true,"clear":null,"files":[]}
+],"host":"hub","starts":[{"agent":"elm","origin":"barn"},{"agent":"oak","origin":"hub"}]}`
 
 func newNowApp(t *testing.T) *rexApp {
 	t.Helper()
@@ -345,7 +345,7 @@ func TestRexPluginNowReadsAndAnswersInPlace(t *testing.T) {
 		t.Fatal(err)
 	}
 	list, read, after := app.prompts[0], app.prompts[1], app.prompts[2]
-	if got := strings.Join(list.titles(), "|"); got != "Keep the late plums?|The list is sorted.|Fence survey|New thread…|All threads and actions…" {
+	if got := strings.Join(list.titles(), "|"); got != "Keep the late plums?|The list is sorted.|Fence survey|New thread with…|All threads and actions…" {
 		t.Errorf("the list read %q", got)
 	}
 	if row := list.row("Keep the late plums?"); row["subtitle"] != "Harvest notes" || row["detail"] != "asks · 1 h" {
@@ -433,12 +433,75 @@ func TestRexPluginNowOpensOnTheDeviceThatAsked(t *testing.T) {
 func TestRexPluginNowWithNothingWaiting(t *testing.T) {
 	t.Parallel()
 	app := newNowApp(t)
-	app.replies["/api/v1/now"] = `{"now":1,"items":[]}`
+	app.replies["/api/v1/now"] = `{"now":1,"items":[],"starts":[]}`
 
 	if err := app.run("shuttle_now", tap("All threads and actions…"), tap("Harvest notes")); err != nil {
 		t.Fatal(err)
 	}
 	if app.prompts[0].spec["title"] != "Now · Nothing waits or runs" || len(app.sent("/api/v1/go")) != 1 {
 		t.Errorf("an empty list was %v", app.prompts[0])
+	}
+}
+
+func TestRexPluginStartsAThreadOnTheAgentPicked(t *testing.T) {
+	t.Parallel()
+	app := newNowApp(t)
+	app.replies["/api/v1/palette"] = `{"default_project_dir":"/srv/farm","items":[]}`
+	app.replies["/api/v1/capture"] = `{"spawned":true}`
+
+	if err := app.run("shuttle_new_thread_with", typed("Sort the seeds"), tap("elm")); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(app.prompts[1].titles(), "|"); got != "elm|oak|The default agent" {
+		t.Errorf("the agents read %q", got)
+	}
+	got := app.sent("/api/v1/capture")[0]
+	if got["agent"] != "elm" || got["origin"] != "barn" || got["project_dir"] != nil || got["client_id"] != "client:phone" {
+		t.Errorf("a thread for another host sent %v", got)
+	}
+
+	if err := app.run("shuttle_now", tap("New thread with…"), typed("Sort the seeds"), tap("oak")); err != nil {
+		t.Fatal(err)
+	}
+	if got := app.sent("/api/v1/capture")[0]; got["agent"] != "oak" || got["project_dir"] != "/srv/farm" {
+		t.Errorf("a thread for this host sent %v", got)
+	}
+
+	app.replies["/api/v1/capture"] = `{"spawned":false,"reason":"model_gone","message":"elm has no model."}`
+	if err := app.run("shuttle_new_thread_with", typed("Sort the seeds"), tap("elm")); err != nil {
+		t.Fatal(err)
+	}
+	if again := app.prompts[2]; again.spec["title"] != "Not started: elm has no model." || again.spec["value"] != "Sort the seeds" {
+		t.Errorf("a refused start came back as %v", again)
+	}
+}
+
+func TestRexPluginFilesANoteUnderAThread(t *testing.T) {
+	t.Parallel()
+	app := newNowApp(t)
+	app.replies["/api/v1/palette"] = `{"items":[],"focused":{"fiber_id":"01SEEDS","slug":"farm/seeds","title":"Seed list","origin":"barn"}}`
+	app.replies["/api/v1/fiber/create"] = `{"id":"farm/harvest/x","uid":"01NOTE"}`
+
+	if err := app.run("shuttle_note", typed("Prunes d’été: a crème\nAsk the mill first."), tap("Harvest notes")); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(app.prompts[1].titles(), "|"); got != "Seed list|Harvest notes|Fence survey" {
+		t.Errorf("the places read %q", got)
+	}
+	got := app.sent("/api/v1/fiber/create")[0]
+	if got["id"] != "farm/harvest/prunes-dete-a-creme" || got["name"] != "Prunes d’été: a crème" ||
+		got["body"] != "Prunes d’été: a crème\nAsk the mill first." || got["origin"] != "barn" {
+		t.Errorf("the note sent %v", got)
+	}
+	if said := app.prompts[2].titles(); said[0] != "Filed under Harvest notes" {
+		t.Errorf("a filed note said %q", said)
+	}
+
+	app.replies["/api/v1/fiber/create"] = `{"error":"farm/harvest/plums exists"}`
+	if err := app.run("shuttle_note", typed("Plums"), tap("Harvest notes")); err != nil {
+		t.Fatal(err)
+	}
+	if again := app.prompts[2]; again.spec["title"] != "Not filed: farm/harvest/plums exists" || again.spec["value"] != "Plums" {
+		t.Errorf("a refused note came back as %v", again)
 	}
 }
