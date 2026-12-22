@@ -19,6 +19,24 @@ defmodule Shuttle.PollerLaunchTest do
       end
     end
 
+    # The write that records a launch, after its worker is up.
+    def cmd("shuttle", args, opts) do
+      if Shuttle.Env.app(:hold_launch_record) && "mark-runtime" in args do
+        gate = self()
+        send(Shuttle.Env.app(:launch_gate_test_pid), {:recording, gate})
+
+        receive do
+          {^gate, :go} -> MockRunner.cmd("shuttle", args, opts)
+          {^gate, :time_out} -> {"shuttle mark-runtime timed out after 60000ms", :timeout}
+          {^gate, :crash} -> exit(:launch_task_died)
+        after
+          60_000 -> raise "the test never released the record"
+        end
+      else
+        MockRunner.cmd("shuttle", args, opts)
+      end
+    end
+
     def cmd(command, args, opts), do: MockRunner.cmd(command, args, opts)
   end
 
@@ -113,6 +131,37 @@ defmodule Shuttle.PollerLaunchTest do
     assert {:ok, _} = Task.await(kill, 30_000)
     assert launches(id) == 1
     refute session in MockRunner.tmux_sessions()
+  end
+
+  # The worker runs from the moment its terminal starts, so whatever happens to
+  # the write that follows, nothing may start a second one.
+  for ending <- [:go, :time_out, :crash] do
+    test "a launch stuck recording its worker, then #{ending}, starts no second one" do
+      [stuck, other] = Enum.map(["tests/stuck", "tests/other"], &fiber!/1)
+      Env.put_app_env(:hold_launch_record, true)
+      poller = start!()
+
+      first = dispatch(poller, stuck)
+      go(launching!(stuck))
+      assert_receive {:recording, record}, 30_000
+      Env.put_app_env(:hold_launch_record, false)
+
+      again = dispatch(poller, stuck)
+      assert wait_until(fn -> queued(poller) == 1 end)
+      beside = dispatch(poller, other)
+      go(launching!(other))
+      assert {:ok, "other-" <> _} = Task.await(beside, 30_000)
+      assert Task.yield(first, 0) == nil
+
+      send(record, {record, unquote(ending)})
+      Task.await(first, 30_000)
+      Task.await(again, 30_000)
+      assert wait_until(fn -> idle?(poller) end)
+      later = dispatch(poller, stuck)
+      refute match?({:ok, _}, Task.await(later, 30_000))
+      refute_received {:launching, _, _}
+      assert launches(stuck) == 1
+    end
   end
 
   test "a launch that dies answers with why, and the Poller goes on" do
