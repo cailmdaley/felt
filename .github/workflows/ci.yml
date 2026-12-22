@@ -25,6 +25,7 @@ jobs:
       - run: npx playwright-core install --with-deps chromium webkit
       - run: npm run harness:board
       - run: node e2e/shots.mjs
+        timeout-minutes: 14
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
