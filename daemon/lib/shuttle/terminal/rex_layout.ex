@@ -103,10 +103,13 @@ defmodule Shuttle.Terminal.RexLayout do
     end
   end
 
-  defp observe_family(runner, root, focused) do
+  # `raw_sessions` was listed before the lock. A session gone since then answers
+  # not_found to its own read; one made since then is listed again.
+  defp observe_family(runner, root, focused, raw_sessions) do
     with {:ok, doc} <- Bindings.read(),
-         {:ok, raw_sessions} <- Rex.sessions(runner) do
-      sid = get_in(doc, ["families", root])
+         sid = get_in(doc, ["families", root]),
+         listed? = is_nil(sid) or Enum.any?(raw_sessions, &(&1["session_id"] == sid)),
+         {:ok, raw_sessions} <- if(listed?, do: {:ok, raw_sessions}, else: Rex.sessions(runner)) do
       raw = sid && Enum.find(raw_sessions, &(&1["session_id"] == sid))
 
       sessions_result =
@@ -682,7 +685,7 @@ defmodule Shuttle.Terminal.RexLayout do
             Enum.reduce_while(roots, {:ok, false}, fn root, {:ok, any_created?} ->
               fam_result =
                 Backend.family_lock(root, fn ->
-                  with {:ok, observed} <- observe_family(runner, root, focused) do
+                  with {:ok, observed} <- observe_family(runner, root, focused, raw_sessions) do
                     des_all =
                       desired(%{
                         fibers: fibers,
