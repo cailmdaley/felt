@@ -440,9 +440,12 @@ defmodule Shuttle.FeltStores do
   @doc """
   Whether `fiber` may start work: `:ok`, or a refusal naming the store and
   setting (or commit-signature failure), in the shape
-  `Shuttle.Dispatcher.refusal?/2` surfaces render verbatim.
+  `Shuttle.Dispatcher.refusal?/2` surfaces render verbatim. A signature check
+  that has no answer while Git changes the store refuses as
+  `:backend_not_ready`, which the Poller retries on its next pass.
   """
-  @spec check_starts_work(map()) :: :ok | {:error, {:notes_only, String.t()}}
+  @spec check_starts_work(map()) ::
+          :ok | {:error, {:notes_only | :backend_not_ready, String.t()}}
   def check_starts_work(fiber) do
     marks = marks()
     path = fiber["path"]
@@ -459,6 +462,10 @@ defmodule Shuttle.FeltStores do
           {:error, reason} ->
             {:error,
              {:notes_only, "#{store} requires commits signed by a key in #{signers}: #{reason}."}}
+
+          {:transient, reason} ->
+            {:error,
+             {:backend_not_ready, "#{store}'s commit signatures can't be checked yet: #{reason}."}}
         end
 
       :unreadable ->

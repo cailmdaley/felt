@@ -113,8 +113,11 @@ defmodule Shuttle.Poller.Eligibility do
       if Discovery.unreadable?(fiber) do
         {:not_eligible, {:unreadable, Map.get(fiber, "path"), fiber["unreadable"]}}
       else
-        {:error, reason} = Shuttle.Delivery.inbox_gate(fiber, state.own_host_id)
-        reason
+        # The gate can open between the refusal and this second look.
+        case Shuttle.Delivery.inbox_gate(fiber, state.own_host_id) do
+          {:error, reason} -> reason
+          :ok -> {:not_eligible, :not_due_or_blocked}
+        end
       end
     else
       forced_or_plain_ineligible_reason(fiber, state, opts)
