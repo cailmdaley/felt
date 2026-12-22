@@ -269,10 +269,14 @@ defmodule Shuttle.EventStream do
   defp call(server, request),
     do: GenServer.call(Shuttle.Env.server(server), request, @read_timeout_ms)
 
-  @doc "One line decoded, or `nil` for a blank, malformed or non-object line."
+  @doc """
+  One line decoded, or `nil` for a blank, malformed or non-object line. Its
+  strings are copies: one the projections keep must not hold the whole read it
+  arrived in, up to a full stream at a seed.
+  """
   @spec decode(String.t()) :: map() | nil
   def decode(line) do
-    case Jason.decode(line) do
+    case Jason.decode(line, strings: :copy) do
       {:ok, event} when is_map(event) -> event
       _ -> nil
     end
