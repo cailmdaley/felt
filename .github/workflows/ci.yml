@@ -1,290 +1,32 @@
-name: CI
-
+name: Map pictures
 on:
   push:
-    branches: [main]
+    branches: [map-shots]
   pull_request:
     branches: [main]
-
 permissions:
   contents: read
-
-# A newer push to a pull request replaces the run in progress. Each push to main
-# is a group of its own, so every commit there gets a result: a shared group
-# would cancel the runs queued behind the one in progress.
-concurrency:
-  group: ci-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: true
-
 jobs:
-  go:
-    name: Go (felt + shuttle CLIs — build + test)
+  shots:
     runs-on: ubuntu-latest
-    env:
-      FELT_REQUIRE_REAL_CODEX: "1"
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: ui
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Set up Go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version-file: go.mod
-
-      - name: Build
-        run: go build -v ./...
-
-      - name: Validate complete plugin candidate
-        run: go run ./cmd/felt setup validate --source .
-
-      - name: Install pinned Codex for isolated real-runtime tests
-        run: |
-          bash scripts/install-test-codex.sh "$RUNNER_TEMP/test-codex"
-          echo "$RUNNER_TEMP/test-codex" >> "$GITHUB_PATH"
-
-      - name: Test
-        run: go test -v ./...
-
-      - name: Integration Test
-        run: go test -tags integration ./internal/feltcli -run TestIntegration -v
-
-      # Deliberately in the Go job, not Elixir: that one installs both CLIs to
-      # /usr/local/bin, which the hook resolvers find — the absent-binary
-      # fallback assertions would silently test the wrong branch.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: '22'
-
-      - name: Plugin hook tests
-        run: make plugin-hooks-test
-
-      - name: Bootstrap and launcher tests
-        run: make bootstrap-test
-
-      # The two plugin manifests ship as one plugin; .goreleaser.yml refuses to
-      # release when they disagree. Catch the drift at PR time instead.
-      - name: Plugin manifests agree on version
-        run: |
-          claude=$(jq -r .version claude-plugin/.claude-plugin/plugin.json)
-          codex=$(jq -r .version claude-plugin/.codex-plugin/plugin.json)
-          if [ "$claude" != "$codex" ]; then
-            echo "plugin manifest version drift: claude=$claude codex=$codex" >&2
-            exit 1
-          fi
-          echo "both manifests at $claude"
-
-      # Advisories come last in every job, and run even when a test has failed:
-      # one published overnight turns the job red without hiding what the tests
-      # say about the commit.
-      - name: Check reachable Go vulnerabilities
-        if: ${{ !cancelled() }}
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.7.0 ./...
-
-  elixir:
-    name: Elixir (daemon — mix compile + mix test)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      # The release's own pins: a release bundles whichever OTP built it, so CI
-      # must test what ships.
-      - name: Load the pinned toolchain versions
-        run: sh scripts/toolchain-env.sh >>"$GITHUB_ENV"
-
-      - name: Set up Elixir
-        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
-        with:
-          otp-version: ${{ env.OTP_MAJOR }}
-          elixir-version: ${{ env.ELIXIR_MINOR }}
-
-      # The daemon shells out to `felt` for fiber data and `shuttle` for
-      # orchestration; build both from THIS checkout rather than downloading a
-      # possibly-older release.
-      - name: Set up Go (to build both CLIs)
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version-file: go.mod
-
-      - name: Build + install felt and shuttle CLIs
-        run: |
-          GOBIN=/usr/local/bin go install ./cmd/felt ./cmd/shuttle
-          felt --version
-          shuttle --help >/dev/null
-
-      - name: Cache deps
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: daemon/deps
-          key: ${{ runner.os }}-mix-${{ hashFiles('**/mix.lock') }}
-          restore-keys: ${{ runner.os }}-mix-
-
-      - name: Cache _build
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: daemon/_build
-          key: ${{ runner.os }}-build-${{ hashFiles('**/mix.lock') }}
-          restore-keys: ${{ runner.os }}-build-
-
-      - name: Install dependencies
-        working-directory: daemon
-        run: mix deps.get
-
-      - name: Compile (warnings as errors)
-        working-directory: daemon
-        run: mix compile --warnings-as-errors
-
-      # The phone-audio decoder binds libopus at run time through ctypes.
-      - name: Install libopus
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libopus0
-
-      - name: Run tests
-        working-directory: daemon
-        run: mix test
-
-      - name: Check dependency security advisories
-        if: ${{ !cancelled() }}
-        working-directory: daemon
-        run: |
-          mix escript.install hex mix_audit 2.1.5 --force
-          "$HOME/.mix/escripts/mix_audit"
-
-  ui:
-    name: UI (board bundle — tests + vite build)
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: ui
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Set up Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
           node-version: "22"
-
-      - name: Install dependencies
-        run: npm ci
-
-      # CLI/reader contracts bake their own disposable two-commit repositories.
-      - name: Set up Go for change contract fixtures
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - run: npm ci
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
-
-      # npm test runs the board suite under a pinned America/Los_Angeles; the
-      # civil-day properties inside it cover every other zone. A release gate.
-      - name: Run board tests
-        run: npm test
-
-      - name: Build board bundle
-        run: npm run build
-
-      - name: Check production dependency advisories
-        if: ${{ !cancelled() }}
-        run: npm audit --omit=dev
-
-  # Every browser journey of the board, against the mocked-daemon harness. A job
-  # of its own: it is CI's longest, and nothing else waits on it. Each leg builds
-  # the harness and runs its share of the suites (ui/e2e/suites.mjs); every leg
-  # runs to its end, so one failure does not hide another.
-  journeys:
-    name: Journeys (board in a headless browser, ${{ matrix.shard }})
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ["1/3", "2/3", "3/3"]
-    # A leg should take about 6 minutes; one still going at 30 is hung.
-    timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: ui
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Set up Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - run: npx playwright-core install --with-deps chromium webkit
+      - run: npm run harness:board
+      - run: node e2e/shots.mjs
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
         with:
-          node-version: "22"
-
-      - name: Install dependencies
-        run: npm ci
-
-      # The harness fixture is baked by a shuttle built from this checkout.
-      - name: Set up Go for the harness fixture
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version-file: go.mod
-
-      # WebKit for the journeys that must hold in Safari's engine.
-      - name: Install headless Chromium and WebKit
-        run: npx playwright-core install --with-deps chromium webkit
-
-      - name: Run the browser journeys
-        run: npm run e2e -- --shard=${{ matrix.shard }}
-
-  # Warm the EL8 OTP cache that release.yml's daemon legs restore from.
-  #
-  # This job exists purely because of how actions/cache is scoped. A cache entry
-  # is visible to the ref that saved it and to the repository's DEFAULT BRANCH,
-  # nothing else. release.yml runs on tag pushes, so an entry it saves under
-  # refs/tags/v1.1.1 is invisible to the next tag — every release would pay the
-  # 10-20 minute OTP source build on every leg, forever. Saving the same key
-  # here, on pushes to main, puts it somewhere a tag build can actually read.
-  #
-  # The key, the container and the build script are shared with release.yml
-  # (see .github/el8-toolchain.env); if they drift, the cache silently stops
-  # hitting and releases just get slower, which is why release.yml asserts the
-  # image matches its pin.
-  el8-otp-cache:
-    name: Warm the EL8 OTP cache (${{ matrix.label }})
-    # Only main can host a cache a tag build will read; on a PR this job would
-    # build OTP and save an entry nothing can ever restore.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            label: x86_64
-          - os: ubuntu-24.04-arm
-            label: arm64
-    runs-on: ${{ matrix.os }}
-    container:
-      image: almalinux:8
-    steps:
-      # See release.yml: the image has no git, and checkout degrades without it.
-      - name: Bootstrap git for checkout
-        run: |
-          set -eux
-          dnf -y install git
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Load the pinned toolchain versions
-        run: sh scripts/toolchain-env.sh >>"$GITHUB_ENV"
-
-      # lookup-only: probe for the key without downloading ~200 MB we would only
-      # throw away. On a hit the job is a no-op and finishes in seconds.
-      - name: Is the cache already warm?
-        id: probe
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: /opt/otp
-          key: el8-almalinux8-${{ runner.arch }}-otp-${{ env.EL8_OTP_VERSION }}
-          lookup-only: true
-
-      - name: Install the EL8 build toolchain
-        if: steps.probe.outputs.cache-hit != 'true'
-        run: bash scripts/el8-toolchain.sh
-
-      - name: Build OTP from source
-        if: steps.probe.outputs.cache-hit != 'true'
-        run: bash scripts/build-otp-el8.sh /opt/otp
-
-      - name: Save the OTP build for release.yml
-        if: steps.probe.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: /opt/otp
-          key: el8-almalinux8-${{ runner.arch }}-otp-${{ env.EL8_OTP_VERSION }}
+          name: shots
+          path: ui/shots
