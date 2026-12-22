@@ -10,7 +10,7 @@
 //
 // The harness serves it at `?page=map&map=loom`. Screenshots of it are safe to share.
 
-import type { AreaInput, CityInput, ContinentInput, FiberItem, GraphLink, MapSeaEntry, TerrainBundle, TreeLink, TreeRow } from '../src/map/types.js'
+import type { AreaInput, CityInput, ContinentInput, FiberItem, GraphLink, TerrainBundle, TreeLink, TreeRow } from '../src/map/types.js'
 import { TREE_FLAG_DECISION, TREE_FLAG_DIRECTORY, TREE_FLAG_FIBER, TREE_FLAG_TEMPERED, TREE_FLAG_THREAD, TREE_FLAG_UNTENDED } from '../src/map/tree.js'
 
 function mulberry32(seed: number): () => number {
@@ -52,7 +52,6 @@ const PROJECTS = [
 ]
 const HOSTS = ['umber', 'basalt', 'cedar', 'ochre', 'tallow', 'sienna', 'gneiss', 'loess', 'marl']
 const AGENTS = ['claude-opus', 'claude-fable', 'agy-neon', 'codex-sol', 'claude-sonnet', 'pi-luna', 'codex-terra']
-const SEAS = ['mediterranean', 'temperate', 'savanna', 'nordic'] as const
 
 /** Projects: [fibers, top-level entries, kind]. Shaped like a real loom, sizes invented. */
 const SHAPE: ReadonlyArray<readonly [number, number, string]> = [
@@ -229,7 +228,6 @@ export function loomFixture(): TerrainBundle {
   const continents: ContinentInput[] = []
   const areas: AreaInput[] = []
   const cities: CityInput[] = []
-  const seas: Record<string, MapSeaEntry> = {}
 
   // Shuttle threads: ~13% of fibers, most of them closed. Orchestrators lead
   // directories; a thread's parent is its nearest thread ancestor.
@@ -352,11 +350,6 @@ export function loomFixture(): TerrainBundle {
     })
     areas.push(areaOf(root, root.id, shared))
     for (const c of root.children) areas.push(areaOf(c, root.id, shared))
-    if (ci < 9) {
-      const a = (ci / 9) * Math.PI * 2 + rnd() * 0.4
-      const r = 6 + 14 * rnd()
-      seas[root.id] = { sea: SEAS[ci % 4], x: Math.round(Math.cos(a) * r), z: Math.round(Math.sin(a) * r) }
-    }
   })
 
   // Links between top-level areas of one project (most) and across projects (a few),
@@ -469,6 +462,5 @@ export function loomFixture(): TerrainBundle {
     domainLinks,
     tree,
     treeLinks,
-    mapConfig: { seas, pins: {} },
   }
 }

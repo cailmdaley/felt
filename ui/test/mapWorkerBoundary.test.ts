@@ -1,5 +1,5 @@
-// The Fleet Map's world worker computes layout, terrain arrays and cover maps
-// off the main thread. Nothing it imports at runtime may pull three.js into
+// The Fleet Map's world worker lays the world out and raises its land off the
+// main thread. Nothing it imports at runtime may pull what draws the map into
 // the inlined worker bundle.
 
 import { readFileSync } from 'node:fs'
@@ -40,7 +40,7 @@ function runtimeSpecifiers(file: string): string[] {
   return found
 }
 
-it('worldWorker reaches no runtime three.js import', () => {
+it('worldWorker reaches nothing that draws', () => {
   const entry = resolve('src/map/worldWorker.ts')
   const seen = new Set<string>()
   const queue = [entry]
@@ -50,10 +50,10 @@ it('worldWorker reaches no runtime three.js import', () => {
     if (seen.has(file)) continue
     seen.add(file)
     for (const spec of runtimeSpecifiers(file)) {
-      if (/^three(\/|$)/.test(spec)) {
+      if (/^three(\/|$)|\/(engine|gl|shaders|townshade|landscape|MapPage)(\.js)?$/.test(spec)) {
         offenders.push(`${relative('src', file)} imports ${spec}`)
       } else if (spec.startsWith('.')) {
-        queue.push(resolve(dirname(file), spec.replace(/\.js$/, '.ts')))
+        queue.push(resolve(dirname(file), spec.replace(/(\.js)?$/, '.ts')))
       }
     }
   }

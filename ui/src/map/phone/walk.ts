@@ -2,7 +2,7 @@
 // visited, so a walk crosses the land instead of jumping about it. When all are
 // visited the walk starts over.
 
-import { K, type Ground } from '../camera.js'
+import type { Ground } from '../camera.js'
 
 export interface Stop {
   id: string
@@ -23,7 +23,7 @@ export class Walk {
       this.visited.clear()
       open = stops.length > 1 ? stops.filter(s => s.id !== selected) : [...stops]
     }
-    const far = (s: Stop): number => Math.hypot(s.at.x - from.x, (s.at.z - from.z) / K)
+    const far = (s: Stop): number => Math.hypot(s.at.x - from.x, s.at.z - from.z)
     const stop = open.reduce((a, b) => (far(b) < far(a) || (far(b) === far(a) && b.id < a.id) ? b : a))
     this.visited.add(stop.id)
     return stop

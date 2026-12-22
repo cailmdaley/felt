@@ -50,6 +50,12 @@
   display: block;
 }
 
+/* The picture has fewer pixels than the screen on most devices, and still fills the page. */
+.pg-map .map-canvas {
+  width: 100%;
+  height: 100%;
+}
+
 .pg-map input,
 .pg-map textarea {
   -webkit-user-select: text;
@@ -1710,17 +1716,14 @@ html.map-page body {
   display: none;
 }
 
-.pg-map .map-now-count {
-  min-width: 18px;
-  padding: 3px 5px;
-  border-radius: 999px;
+.pg-map .map-now-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
   background: #d49020;
-  color: #10202b;
-  font: 700 var(--type-meta)/var(--leading-solid) var(--font-mono);
-  text-align: center;
 }
 
-.pg-map .map-now-count[hidden] {
+.pg-map .map-now-dot[hidden] {
   display: none;
 }
 
@@ -2054,4 +2057,19 @@ html.map-page body {
 
 .pg-map .map-next[hidden] {
   display: none;
+}
+
+/* The drawing readout: a line of numbers, off until asked for. */
+.pg-map .map-readout {
+  position: absolute;
+  left: 50%;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 12px);
+  transform: translateX(-50%);
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: rgb(0 0 0 / 0.72);
+  color: #fff;
+  font: var(--type-meta)/var(--leading-solid) var(--font-mono);
+  white-space: nowrap;
+  pointer-events: none;
 }

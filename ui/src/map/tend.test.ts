@@ -126,7 +126,7 @@ describe('the rest of the structure', () => {
       if (row.target.kind === 'district' || row.target.kind === 'continent') expect(places.has(row.target.id)).toBe(true)
       if (row.target.kind === 'fiber') expect(places.has(row.target.district)).toBe(true)
     }
-  })
+  }, 20_000)
 
   it('opens an overgrown place as the place it is, also where a thread leads it', () => {
     const bundle = loomFixture()

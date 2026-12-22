@@ -3,7 +3,9 @@
 // the map's edge, on the line from its centre to the thread. Threads the same
 // way share one marker.
 
-import { groundToScreen, type Ground, type Point, type Rect, type View, type Viewport } from '../camera.js'
+import type { Point, Rect, Viewport } from '../camera.js'
+import type { Place } from '../framing.js'
+import { tableToScreen, wayTo, type TableView } from '../tableCamera.js'
 
 export interface Beacon {
   /** The marker's centre, in map px. */
@@ -16,7 +18,7 @@ export interface Beacon {
 
 export interface BeaconSource {
   id: string
-  at: Ground
+  at: Place
 }
 
 /** Px between the visible map's edge and a marker's centre. */
@@ -34,14 +36,18 @@ export function edgePoint(r: Rect, q: Point): Point | null {
   return { x: c.x + dx * t, y: c.y + dy * t }
 }
 
-export function edgeBeacons(sources: readonly BeaconSource[], view: View, vp: Viewport, visible: Rect): Beacon[] {
+export function edgeBeacons(sources: readonly BeaconSource[], view: TableView, vp: Viewport, visible: Rect): Beacon[] {
   const r = { x0: visible.x0 + BEACON_INSET, y0: visible.y0 + BEACON_INSET, x1: visible.x1 - BEACON_INSET, y1: visible.y1 - BEACON_INSET }
   if (r.x1 <= r.x0 || r.y1 <= r.y0) return []
   const c = { x: (r.x0 + r.x1) / 2, y: (r.y0 + r.y1) / 2 }
+  // What is behind the eye has no place on the screen, only a way to it.
+  const shown = (at: Place): Point => {
+    const way = wayTo(view, at)
+    return tableToScreen(view, vp, at, at.y) ?? { x: c.x + Math.cos(way) * 1e5, y: c.y + Math.sin(way) * 1e5 }
+  }
   const away = sources
-    .map(s => ({ id: s.id, q: groundToScreen(view, vp, s.at) }))
+    .map(s => ({ id: s.id, q: shown(s.at), d: Math.hypot(s.at.x - view.x, s.at.z - view.z) }))
     .filter(s => s.q.x < visible.x0 || s.q.x > visible.x1 || s.q.y < visible.y0 || s.q.y > visible.y1)
-    .map(s => ({ ...s, d: Math.hypot(s.q.x - c.x, s.q.y - c.y) }))
     .sort((a, b) => a.d - b.d || (a.id < b.id ? -1 : 1))
   const out: Beacon[] = []
   for (const s of away) {

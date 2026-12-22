@@ -62,15 +62,6 @@ function atlasFixture(): TerrainBundle {
       basalt: { stale: false, fibers: 19 },
       cedar: { stale: false, fibers: 11 },
     },
-    mapConfig: {
-      seas: {
-        meridian: { sea: 'science', biome: 'mediterranean', x: -16, z: 4 },
-        solstice: { sea: 'science', biome: 'temperate', x: 14, z: 6 },
-        pelagic: { sea: 'northern', biome: 'nordic', x: -2, z: -18 },
-        vesper: { sea: 'southern', biome: 'savanna', x: 22, z: -14 },
-        guild: { sea: 'west', biome: 'savanna', x: -34, z: -8 },
-      },
-    },
     continents: [
       { id: 'meridian', name: 'Meridian', kind: 'project', shared: true, total: 540, cities: 18, citedBy: 1240, maxDepth: 6, topLevelBreadth: 12, recentRatio: 0.34, decisionCount: 16 },
       { id: 'solstice', name: 'Solstice', kind: 'project', shared: true, total: 430, cities: 15, citedBy: 980, maxDepth: 5, topLevelBreadth: 10, recentRatio: 0.42, decisionCount: 12 },

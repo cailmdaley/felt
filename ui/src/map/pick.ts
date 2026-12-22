@@ -11,10 +11,10 @@
 import type { Point } from './camera.js'
 import type { PointerKind } from './gestures.js'
 import { RADIUS, key, unworld } from './layout.js'
-import type { FineTile, MicroHex, PlacedRegion } from './types.js'
+import type { FineTile, LandHex, PlacedRegion } from './types.js'
 
 export interface RegionLookup {
-  readonly l3ByKey: ReadonlyMap<string, MicroHex>
+  readonly l3ByKey: ReadonlyMap<string, LandHex>
   readonly l2ByKey?: ReadonlyMap<string, FineTile>
   readonly regionById: ReadonlyMap<string, PlacedRegion>
 }
