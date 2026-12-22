@@ -139,9 +139,9 @@ contributing what it last said, and is marked stale once that answer is more
 than ten minutes old.
 
 **Every route answers `304` when its inputs have not moved.** The ledgers
-validate on their files, and `/sent-files/all` validates on the `{mtime, size}`
-of the events file and its rotated sibling. A composite's validator adds each
-remote's cached copy of the feed.
+validate on their files, and `/sent-files/all` validates on its own answer, which
+moves far less often than the events file it comes from. A composite's
+validator adds each remote's cached copy of the feed.
 
 The `304` is a bandwidth saving, not a cost model. A validator over
 `events.jsonl` moves every few seconds on a busy host, so no route over it
