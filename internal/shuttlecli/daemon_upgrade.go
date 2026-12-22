@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/cailmdaley/felt/internal/atomicfile"
-	"github.com/cailmdaley/felt/internal/feltcli"
+	"github.com/cailmdaley/felt/internal/feltsetup"
 	"github.com/spf13/cobra"
 )
 
@@ -208,7 +208,7 @@ func (a *app) replaceRelease(dir string) (string, error) {
 		return "", err
 	}
 	defer os.RemoveAll(staging)
-	asset := fmt.Sprintf("shuttled_%s_%s.tar.gz", feltcli.ArchiveOS(), feltcli.ArchiveArch())
+	asset := fmt.Sprintf("shuttled_%s_%s.tar.gz", feltsetup.ArchiveOS(), feltsetup.ArchiveArch())
 	url := fmt.Sprintf("%s/v%s/%s", strings.TrimRight(a.releaseDownloadBase, "/"), a.version, asset)
 	fmt.Fprintf(a.env.Stdout, "downloading %s\n", url)
 	resp, err := (&http.Client{Timeout: releaseDownloadTimeout}).Get(url)

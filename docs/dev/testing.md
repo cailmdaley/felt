@@ -57,7 +57,7 @@ CI's Go job and `make test-linux` install checksum-pinned Codex 0.166.0 with
 real-Codex tests run only under that flag, where a missing or too-old Codex
 is a failure, not a skip; a plain `go test ./...` skips them, since together
 they drive private App Servers for tens of seconds. Run them locally with
-`FELT_REQUIRE_REAL_CODEX=1 go test ./internal/feltcli -run 'CodexHookTrustReal|NativeCodexInspectionReal'`.
+`FELT_REQUIRE_REAL_CODEX=1 go test ./internal/feltsetup -run 'CodexHookTrustReal|NativeCodexInspectionReal'`.
 The Linux image key includes the installer checksum so changing the pin
 rebuilds the image.
 
@@ -236,7 +236,7 @@ and add your test to its file.
 - **Fiber model, storage, resolution and moves:** `internal/felt/` (`storage_test.go`, `felt_test.go`, `move_refs_test.go`, `check_test.go`, `lock_test.go`).
 - **felt verbs:** `internal/feltcli/*_test.go`, one file per verb.
 - **sync and hooks:** `feltcli/sync_test.go`, `hook_test.go`.
-- **Plugin setup and receipts:** `feltcli/setup_test.go`, `plugin_*_test.go`, `runtime_receipt_test.go`.
+- **Plugin setup and receipts:** `feltsetup/setup_test.go`, `plugin_*_test.go`, `runtime_receipt_test.go`.
 - **Shuttle schema and the agent registry:** `internal/shuttle/`.
 - **Lifecycle verbs:** `shuttlecli/lifecycle_test.go`, `create_test.go`, `reshape_test.go`, `handoff_test.go`.
 - **Host identity and doctor:** `shuttlecli/foundation_test.go`, `host_class_test.go`, `runtime_receipt_host_test.go`, `doctor_test.go`.

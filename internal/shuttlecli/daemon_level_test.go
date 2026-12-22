@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cailmdaley/felt/internal/feltcli"
+	"github.com/cailmdaley/felt/internal/feltsetup"
 	"github.com/cailmdaley/felt/internal/sysenv/sysenvtest"
 )
 
@@ -324,7 +324,7 @@ func TestDaemonUpgradeReplacesTheFetchedReleaseWithThisVersion(t *testing.T) {
 			fakeRelease(t, release, "2.0.0")
 			env.Set("SHUTTLE_RELEASE", release)
 			archive := releaseArchive(t, tc.archived)
-			asset := fmt.Sprintf("/v2.1.0/shuttled_%s_%s.tar.gz", feltcli.ArchiveOS(), feltcli.ArchiveArch())
+			asset := fmt.Sprintf("/v2.1.0/shuttled_%s_%s.tar.gz", feltsetup.ArchiveOS(), feltsetup.ArchiveArch())
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != asset {
 					http.NotFound(w, r)

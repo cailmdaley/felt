@@ -143,7 +143,7 @@ func TestFeltPackagesDoNotReadShuttleEnvironmentOrProbeItsBinaries(t *testing.T)
 	t.Parallel()
 	root := repoRoot(t)
 	var violations []string
-	for _, packageDir := range []string{"internal/felt", "internal/feltcli"} {
+	for _, packageDir := range []string{"internal/felt", "internal/feltcli", "internal/feltsetup"} {
 		dir := filepath.Join(root, packageDir)
 		err := filepath.WalkDir(dir, func(path string, entry os.DirEntry, walkErr error) error {
 			if walkErr != nil {

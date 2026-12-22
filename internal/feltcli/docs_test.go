@@ -25,21 +25,6 @@ var retiredCommandPhrases = []string{
 	"felt tapestry export",
 }
 
-func TestGeneratedGuidanceAvoidsRetiredCommands(t *testing.T) {
-	t.Parallel()
-	// Only scan the in-binary string fixtures; the plugin tree (skills,
-	// hooks, manifest) is scanned by TestPluginSkillsAvoidRetiredCommands.
-	for name, text := range map[string]string{
-		"claudeMDSnippet": claudeMDSnippet(),
-	} {
-		for _, phrase := range retiredCommandPhrases {
-			if strings.Contains(text, phrase) {
-				t.Fatalf("%s contains retired command phrase %q", name, phrase)
-			}
-		}
-	}
-}
-
 func TestRootCommandSurfaceIsConsolidated(t *testing.T) {
 	t.Parallel()
 	var visible []string
@@ -170,6 +155,8 @@ func TestDocsAvoidRetiredCommands(t *testing.T) {
 	forbidUnder(t, filepath.Join(root, "docs"), ".md", retiredCommandPhrases...)
 	forbidUnder(t, filepath.Join(root, "AGENTS.md"), "", retiredCommandPhrases...)
 	forbidUnder(t, filepath.Join(root, "README.md"), "", retiredCommandPhrases...)
+	// The guidance `felt setup` prints for a user's own CLAUDE.md or AGENTS.md.
+	forbidUnder(t, filepath.Join(root, "internal", "feltsetup", "setup.go"), "", retiredCommandPhrases...)
 }
 
 // TestCLIReferenceNamesEveryCommand keeps docs/reference/cli.md complete: every
@@ -298,20 +285,6 @@ func TestDocsAvoidLegacyTagExtractionExample(t *testing.T) {
 		t.Fatalf("could not find repository docs/: %v", err)
 	}
 	forbidUnder(t, docsDir, ".md", "extracted from title")
-}
-
-func TestGeneratedGuidanceAvoidsLegacyTitleDetailLevel(t *testing.T) {
-	t.Parallel()
-	for name, text := range map[string]string{
-		"claudeMDSnippet": claudeMDSnippet(),
-	} {
-		if strings.Contains(text, "title < compact") {
-			t.Fatalf("%s still mentions legacy title detail level", name)
-		}
-		if strings.Contains(text, "Detail level (title, compact, summary, full)") {
-			t.Fatalf("%s still mentions legacy title detail flag help", name)
-		}
-	}
 }
 
 // TestPluginAssetsAvoidLegacyTitleDetailLevel walks the plugin tree (skills,
