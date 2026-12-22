@@ -386,26 +386,85 @@ defmodule Shuttle.FeltStores do
   defp follows_mounts?(store, marks),
     do: match?({:ok, _, nil}, store_policy(store_felt_realpath(store), marks))
 
-  @doc "Stamp `notes_only: true` on each entry whose fiber may not start work."
+  @doc """
+  Stamp `notes_only: true` on each entry whose fiber may not start work. While
+  a signature check has no answer, an entry unchanged since `split_starting/1`
+  last accepted it stays unstamped.
+  """
   def stamp_notes_only(entries) do
     marks = marks()
     verdicts = batch_verify_paths(Enum.map(entries, & &1.fiber["path"]), marks)
+    accepted = last_accepted(verdicts, marks)
 
-    Enum.map(entries, fn entry ->
-      if path_starts_work?(entry.fiber["path"], marks, verdicts),
-        do: entry,
-        else: Map.put(entry, :notes_only, true)
+    Enum.map(entries, fn %{fiber: fiber} = entry ->
+      last = accepted[fiber["path"]]
+
+      if path_starts_work?(fiber["path"], marks, verdicts) or
+           (last != nil and last["modified_at"] == fiber["modified_at"]),
+         do: entry,
+         else: Map.put(entry, :notes_only, true)
     end)
   end
 
-  @doc "`{store, row}` pairs split into those that may start work and the notes-only/unsigned rest."
+  @doc """
+  `{store, row}` pairs split into those that may start work and the
+  notes-only/unsigned rest.
+
+  While a signature check has no answer (`Shuttle.CommitSignature`), a row
+  accepted before is replaced by the row as it was then, so a passing Git
+  failure neither empties the board nor lets in what was not checked. This
+  keeps rows only: every launch asks `check_starts_work/1`, which refuses
+  without an answer.
+  """
   @spec split_starting([pair]) :: {[pair], [pair]} when pair: {String.t(), map()}
   def split_starting(pairs) do
     marks = marks()
     verdicts = batch_verify_paths(Enum.map(pairs, fn {_store, row} -> row["path"] end), marks)
+    accepted = last_accepted(verdicts, marks)
 
-    Enum.split_with(pairs, fn {_store, row} ->
-      path_starts_work?(row["path"], marks, verdicts)
+    {starting, rest} =
+      pairs
+      |> Enum.map(fn {store, row} -> {store, Map.get(accepted, row["path"], row)} end)
+      |> Enum.split_with(fn {_store, row} ->
+        is_map_key(accepted, row["path"]) or path_starts_work?(row["path"], marks, verdicts)
+      end)
+
+    remember_accepted(starting, marks)
+    {starting, rest}
+  end
+
+  # The accepted rows of each signed store as of its last split, by path.
+  # Every split sees whole listings, so each replaces the last.
+  @accepted_ttl_ms 3_600_000
+
+  defp remember_accepted(starting, marks) do
+    starting
+    |> Enum.map(&elem(&1, 1))
+    |> Enum.group_by(&store_policy(&1["path"], marks))
+    |> Enum.each(fn
+      {{:signed, _store, _signers} = policy, rows} ->
+        Shuttle.RuntimeCache.put(
+          {__MODULE__, :accepted, policy},
+          Map.new(rows, &{&1["path"], &1}),
+          @accepted_ttl_ms
+        )
+
+      _ ->
+        :ok
+    end)
+  end
+
+  # What `remember_accepted/2` holds for the paths whose check has no answer.
+  defp last_accepted(verdicts, marks) do
+    unanswered = for {path, {:transient, _reason}} <- verdicts, do: path
+
+    unanswered
+    |> Enum.group_by(&store_policy(&1, marks))
+    |> Enum.reduce(%{}, fn {policy, paths}, acc ->
+      case Shuttle.RuntimeCache.peek({__MODULE__, :accepted, policy}) do
+        {:ok, rows} -> Map.merge(acc, Map.take(rows, paths))
+        :miss -> acc
+      end
     end)
   end
 
