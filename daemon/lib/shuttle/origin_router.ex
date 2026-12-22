@@ -46,11 +46,6 @@ defmodule Shuttle.OriginRouter do
   """
   @type route_decision :: :local | {:remote, Remote.t()} | {:error, {:unknown_origin, String.t()}}
 
-  @typedoc """
-  Host-addressed requests use the same fail-closed decision as fiber requests.
-  """
-  @type host_route_decision :: route_decision()
-
   @doc """
   Decide whether a write for a fiber stamped with `origin` runs locally or
   forwards to a remote owner.
@@ -72,7 +67,7 @@ defmodule Shuttle.OriginRouter do
   own id are still `:local` — an unaddressed request means "here", which is
   every existing caller's meaning.
   """
-  @spec route_host(String.t() | nil, keyword()) :: host_route_decision()
+  @spec route_host(String.t() | nil, keyword()) :: route_decision()
   def route_host(origin, opts \\ []) do
     if local?(origin, opts) do
       :local

@@ -26,7 +26,7 @@ defmodule Shuttle.Profile.Functions do
     {Shuttle.Poller.Snapshot, :put_held, 2},
     {Shuttle.Poller.Snapshot, :runtime_index, 2},
     {Shuttle.RemoteFiberRegistry, :build_feeds_view, 1},
-    {Shuttle.RemoteFiberRegistry, :persist, 3},
+    {Shuttle.RemoteFiberRegistry, :persist, 4},
     {ShuttleWeb.FiberDocumentsController, :cached_owner_feed, 0},
     {ShuttleWeb.FiberDocumentsController, :serve_owner_feed, 1},
     {ShuttleWeb.FiberDocumentsController, :composite, 2},

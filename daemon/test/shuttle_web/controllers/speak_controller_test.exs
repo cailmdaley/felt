@@ -10,6 +10,6 @@ defmodule ShuttleWeb.SpeakControllerTest do
     conn = ShuttleWeb.SpeakController.create(build_conn(), params)
 
     assert %{"error" => error} = json_response(conn, 422)
-    assert error =~ "no afplay"
+    assert error =~ "needs a player"
   end
 end

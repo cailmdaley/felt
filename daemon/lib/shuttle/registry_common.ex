@@ -94,6 +94,41 @@ defmodule Shuttle.RegistryCommon do
     end
   end
 
+  # ── Published reads ──
+  #
+  # A registry that readers must not wait on publishes what it holds to an ETS
+  # table it owns, and they build their views from that.
+
+  @doc "Create the calling registry's published table, readable by any process."
+  @spec publish_table(module(), (-> DateTime.t())) :: :ets.table()
+  def publish_table(module, clock) do
+    table = :ets.new(module, [:set, :protected, read_concurrency: true])
+    :ets.insert(table, {:demand, %{last_read_at: nil, clock: clock}})
+    :persistent_term.put({module, self()}, table)
+    table
+  end
+
+  @doc "The clock and last read `poll_interval/2` needs, for a view built by a reader."
+  @spec demand(:ets.table()) :: %{last_read_at: DateTime.t() | nil, clock: (-> DateTime.t())}
+  def demand(table), do: :ets.lookup_element(table, :demand, 2)
+
+  @doc """
+  `view.(table)` over the registry's published table, or `fallback` when no
+  registry runs. The table goes with its owner, so a registry that stops
+  mid-read also answers `fallback`.
+  """
+  @spec read_published(module(), GenServer.server(), term(), (:ets.table() -> term())) :: term()
+  def read_published(module, server, fallback, view) do
+    with pid when is_pid(pid) <- GenServer.whereis(server),
+         table when not is_nil(table) <- :persistent_term.get({module, pid}, nil) do
+      view.(table)
+    else
+      _ -> fallback
+    end
+  rescue
+    ArgumentError -> fallback
+  end
+
   @doc """
   (Re)arm the self-rescheduling tick. Cancels any pending timer, then sends a
   fresh `{:tick, token}` after `delay_ms` and stores its ref in `state`'s
@@ -111,7 +146,11 @@ defmodule Shuttle.RegistryCommon do
   end
 
   @doc "Mark a registry read as demand for its configured polling cadence."
-  def mark_read(state), do: %{state | last_read_at: state.clock.()}
+  def mark_read(state) do
+    state = %{state | last_read_at: state.clock.()}
+    :ets.insert(state.table, {:demand, Map.take(state, [:last_read_at, :clock])})
+    state
+  end
 
   @doc "Poll at the configured cadence for 45s after a read, otherwise at least 60s."
   def poll_interval(state, remote) do
@@ -139,6 +178,8 @@ defmodule Shuttle.RegistryCommon do
   @spec conditional_get(module(), String.t(), String.t() | nil, non_neg_integer()) ::
           {:ok, non_neg_integer(), list(), binary()} | {:error, term()}
   def conditional_get(client, url, etag, timeout_ms) do
+    Code.ensure_loaded?(client)
+
     if function_exported?(client, :get, 3) do
       headers = if is_binary(etag), do: [{"if-none-match", etag}], else: []
       client.get(url, headers, timeout_ms)
@@ -157,34 +198,6 @@ defmodule Shuttle.RegistryCommon do
     Enum.find_value(headers, fn {k, v} -> if k == key, do: v end)
   end
 
-  # ── Per-remote entry attempt/failure stamping ──
-  #
-  # Pure transforms over a `%{name => entry}` map whose entries carry
-  # `:last_attempt_at` / `:last_error`. Shared because the fiber and temporal
-  # registries record an attempt and a failure identically; each keeps its own
-  # success path, which is where their shapes actually differ.
-
-  @doc "Stamp `remote`'s entry with the attempt time `now`."
-  @spec stamp_attempt(map(), Remote.t(), DateTime.t(), (Remote.t() -> map())) :: map()
-  def stamp_attempt(entries, %Remote{name: name} = remote, now, init_fun) do
-    entry = Map.get(entries, name, init_fun.(remote))
-    Map.put(entries, name, %{entry | last_attempt_at: now})
-  end
-
-  @doc """
-  Record a failure against `name` without touching `last_polled_at` or any
-  last-good data: an error never clears what the registry already has, it only
-  says so. A vanished entry (a fleet reload dropped the remote mid-fetch) is
-  left dropped.
-  """
-  @spec record_failure(map(), String.t(), term(), DateTime.t()) :: map()
-  def record_failure(entries, name, reason, now) do
-    case Map.get(entries, name) do
-      nil -> entries
-      entry -> Map.put(entries, name, %{entry | last_attempt_at: now, last_error: reason})
-    end
-  end
-
   # ── Per-remote entry disk cache ──
   #
   # `$SHUTTLE_DATA_DIR/<registry dir>/<name>.json`, one file per remote, written
@@ -195,17 +208,17 @@ defmodule Shuttle.RegistryCommon do
   # take the registry down. A caller that retries reads the result.
 
   @doc """
-  Atomically write a map or JSON iodata as `<dir>/<name>.json`. `nil` dir → no-op.
+  Atomically write a map as `<dir>/<name>.json`. `nil` dir → no-op.
   Returns `{:error, reason}` when the write fails.
   """
-  @spec persist(String.t() | nil, String.t(), map() | iodata(), String.t()) ::
+  @spec persist(String.t() | nil, String.t(), map(), String.t()) ::
           :ok | {:error, term()}
   def persist(nil, _name, _encoded, _label), do: :ok
 
   def persist(dir, name, encoded, label) do
     path = Path.join(dir, "#{safe_name(name)}.json")
     tmp = "#{path}.tmp.#{System.unique_integer([:positive])}"
-    data = if is_map(encoded), do: Jason.encode_to_iodata!(encoded), else: encoded
+    data = Jason.encode_to_iodata!(encoded)
 
     try do
       # No ancestry walk on steady-state writes. Recreate a missing cache
@@ -235,34 +248,20 @@ defmodule Shuttle.RegistryCommon do
   @doc """
   The filename a remote's cache is stored under. A remote name is a routing key
   and a hostname, but it reaches a path here, so anything that is not a plain
-  filename character is flattened. Public because `init/1` keys the
-  `load_all/1` result by the same name.
+  filename character is flattened.
   """
   @spec safe_name(String.t()) :: String.t()
   def safe_name(name), do: String.replace(name, ~r/[^A-Za-z0-9_.-]/, "_")
 
   @doc """
-  Read every `<name>.json` under `dir` into `%{name => decoded | nil}`. A
-  missing directory or an unreadable/malformed file degrades to no cache for
-  that remote rather than failing the boot.
+  What `persist/4` last wrote for the remote `name` under `dir`. A missing,
+  unreadable or malformed file is `nil`: no cache for that remote.
   """
-  @spec load_all(String.t() | nil) :: %{optional(String.t()) => map() | nil}
-  def load_all(nil), do: %{}
+  @spec load(String.t() | nil, String.t()) :: map() | nil
+  def load(nil, _name), do: nil
 
-  def load_all(dir) do
-    case Shuttle.FS.ls(dir) do
-      {:ok, files} ->
-        files
-        |> Enum.filter(&String.ends_with?(&1, ".json"))
-        |> Map.new(fn file -> {Path.rootname(file), load_file(Path.join(dir, file))} end)
-
-      _ ->
-        %{}
-    end
-  end
-
-  defp load_file(path) do
-    with {:ok, raw} <- Shuttle.FS.read(path),
+  def load(dir, name) do
+    with {:ok, raw} <- Shuttle.FS.read(Path.join(dir, "#{safe_name(name)}.json")),
          {:ok, %{} = decoded} <- Jason.decode(raw) do
       decoded
     else

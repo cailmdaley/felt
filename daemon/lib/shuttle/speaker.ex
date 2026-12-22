@@ -1,7 +1,7 @@
 defmodule Shuttle.Speaker do
   @moduledoc """
   Speaks lines on this host, one at a time in arrival order, each in the voice of
-  its fiber's role. Rendering is pocket-tts; playback is afplay. The next line
+  its fiber's role. Rendering is pocket-tts; playback is `Shuttle.Player`. The next line
   renders while the current one plays, so only a line that arrives to silence
   waits for its render.
 
@@ -10,8 +10,9 @@ defmodule Shuttle.Speaker do
   every line plays.
 
   Playback holds while the human is talking (hark's live voice has pending
-  words beyond an echo of the line being spoken) or while the speaker is muted,
-  and resumes from just before where it stopped. afplay keeps its clock running
+  words beyond an echo of the line being spoken), while the speaker is muted, or
+  while this host has no speaker anyone hears (a phone that left Rex), and
+  resumes from just before where it stopped. afplay keeps its clock running
   under SIGSTOP, so a hold stops the player and a resume plays the rest of the
   file from the held offset. The pending words are read every 100 ms, so a
   hold follows the human's second word within a poll. The hold lasts until 4 s
@@ -27,6 +28,9 @@ defmodule Shuttle.Speaker do
   answer by talking. "next" moves to the next card the same way; "stop" closes
   the inbox and leaves the rest held. The inbox closes itself once nothing is
   held.
+
+  A line not begun, or held, #{Shuttle.Voice.Config.default("speech_minutes")} minutes after it was said (`speech_minutes` in
+  the voice settings) is old news and is dropped, wherever it waits.
 
   The queue, the current line and its offset are journaled, so a daemon restart
   resumes a held or playing line rather than losing it.
@@ -49,6 +53,7 @@ defmodule Shuttle.Speaker do
   @echo_slack_ms 2_000
   @keys_ms 60_000
   @keys_retry_ms 1_000
+  @hears_ms 1_000
 
   def start_link(opts \\ []),
     do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -130,7 +135,8 @@ defmodule Shuttle.Speaker do
       MapSet.member?(spoken, word) or
         (String.length(word) >= 2 and Enum.any?(spoken, &String.starts_with?(&1, word)))
 
-  def available?, do: not is_nil(Shuttle.Env.find_executable("afplay"))
+  defdelegate available?, to: Shuttle.Player
+  defdelegate heard?, to: Shuttle.Player
 
   defp find_fiber(fiber_id, opts) when is_binary(fiber_id) do
     fibers = Keyword.get(opts, :fibers, &Shuttle.ServedFibers.all/0)
@@ -267,6 +273,9 @@ defmodule Shuttle.Speaker do
        talked: nil,
        error: nil,
        timer: nil,
+       hears: Keyword.get(opts, :hears, &heard?/0),
+       hearing: {true, nil},
+       keep_ms: Keyword.get(opts, :keep_ms, &keep_ms/0),
        clock: Keyword.get(opts, :clock, fn -> System.monotonic_time(:millisecond) end),
        wall: Keyword.get(opts, :wall, fn -> System.system_time(:millisecond) end),
        poll_ms: Keyword.get(opts, :poll_ms, @poll_ms),
@@ -276,14 +285,18 @@ defmodule Shuttle.Speaker do
        retarget: Keyword.get(opts, :retarget, &retarget/1),
        fibers: Keyword.get(opts, :fibers, &Shuttle.ServedFibers.all/0),
        render_fun: Keyword.get(opts, :render, &render/2),
-       play: Keyword.get(opts, :play, &play/1),
+       play: Keyword.get(opts, :play, &Shuttle.Player.play/1),
        stop: Keyword.get(opts, :stop, &stop/1),
        slice: Keyword.get(opts, :slice, &slice/2)
      }}
   end
 
   @impl true
-  def handle_call(:show, _from, state), do: {:reply, snapshot(state), state}
+  def handle_call(:show, _from, state) do
+    state = attend(state)
+    {:reply, snapshot(state), state}
+  end
+
   def handle_call(:played, _from, state), do: {:reply, state.played, state}
 
   def handle_call({:mute, muted}, _from, state) when is_boolean(muted) do
@@ -292,7 +305,9 @@ defmodule Shuttle.Speaker do
   end
 
   def handle_call({:inbox, action}, _from, state) do
-    state = state |> command(action) |> advance() |> close_empty() |> schedule() |> save()
+    state =
+      state |> expire() |> command(action) |> advance() |> close_empty() |> schedule() |> save()
+
     {:reply, {:ok, snapshot(state)}, state}
   end
 
@@ -307,8 +322,12 @@ defmodule Shuttle.Speaker do
         Enum.count([state.current, state.ahead, state.render], &(not is_nil(&1)))
 
     held = not in_view?(item, state.target.())
-    state = advance(%{state | queue: :queue.in(item, state.queue)}) |> schedule() |> save()
-    {:reply, {:ok, %{voice: item.voice, ahead: ahead, held: held}}, state}
+
+    state =
+      advance(%{state | queue: :queue.in(item, state.queue)}) |> attend() |> schedule() |> save()
+
+    {:reply, {:ok, %{voice: item.voice, ahead: ahead, held: held, heard: elem(state.hearing, 0)}},
+     state}
   end
 
   @impl true
@@ -327,16 +346,28 @@ defmodule Shuttle.Speaker do
         {handle, {:exit_status, status}},
         %{current: %{handle: handle} = current} = state
       ) do
-    Logger.info("speaker: afplay exited #{status} for #{current.item.fiber_id || "?"}")
-    cleanup(current)
-    error = if status == 0, do: state.error, else: "afplay exited #{status}"
-    {:noreply, advance(%{played_stop(state) | current: nil, error: error}) |> save()}
+    Logger.info("speaker: player exited #{status} for #{current.item.fiber_id || "?"}")
+
+    # A speaker that goes away takes its player with it; the line waits for it.
+    state = if status == 0, do: state, else: attend(%{state | hearing: {true, nil}})
+
+    state =
+      if elem(state.hearing, 0) do
+        cleanup(current)
+        error = if status == 0, do: state.error, else: "player exited #{status}"
+        advance(%{played_stop(state) | current: nil, error: error})
+      else
+        pause(state)
+      end
+
+    {:noreply, state |> schedule() |> save()}
   end
 
   def handle_info(:poll, state),
     do:
       {:noreply,
        %{state | timer: nil}
+       |> expire()
        |> listen()
        |> hold_or_play()
        |> advance()
@@ -409,7 +440,67 @@ defmodule Shuttle.Speaker do
   end
 
   # Play the rendered line once nothing is current, then render the next.
-  defp advance(state), do: state |> promote() |> render_next()
+  defp advance(state), do: state |> expire() |> promote() |> render_next()
+
+  # Drop lines too old to be worth hearing. The one being spoken finishes, and
+  # the one being rendered is dropped once it is rendered.
+  defp expire(state) do
+    oldest = state.wall.() - state.keep_ms.()
+    fresh? = &(Map.get(&1, :at, 0) >= oldest)
+    {keep, old} = Enum.split_with(:queue.to_list(state.queue), fresh?)
+    state = if old == [], do: state, else: %{state | queue: :queue.from_list(keep)}
+
+    {state, old} =
+      case state.ahead do
+        %{item: item, wav: wav} ->
+          if fresh?.(item) do
+            {state, old}
+          else
+            Shuttle.FS.rm(wav)
+            {%{state | ahead: nil}, [item | old]}
+          end
+
+        nil ->
+          {state, old}
+      end
+
+    {state, old} =
+      case state.current do
+        %{handle: nil, item: item} = current ->
+          if fresh?.(item) do
+            {state, old}
+          else
+            cleanup(current)
+            {%{state | current: nil}, [item | old]}
+          end
+
+        _ ->
+          {state, old}
+      end
+
+    if old != [], do: Logger.info("speaker: dropped #{length(old)} old line(s) unspoken")
+    state
+  end
+
+  defp keep_ms, do: round(Shuttle.Voice.Config.speech_minutes() * 60_000)
+
+  # Whether this host has a speaker someone hears, asked at most once a second.
+  defp attend(state) do
+    now = state.clock.()
+
+    case state.hearing do
+      {_, at} when is_integer(at) and now - at < @hears_ms -> state
+      _ -> %{state | hearing: {state.hears.(), now}}
+    end
+  end
+
+  # Leave the line where it stopped, to go on from there. A speaker can be gone
+  # for as long as `attend/1` waits before the line stops.
+  defp pause(%{current: current} = state) do
+    unheard = if elem(state.hearing, 0), do: 0, else: @hears_ms
+    offset = max(current.offset + state.clock.() - current.started - unheard, 0)
+    %{played_stop(state) | current: %{current | handle: nil, offset: offset}}
+  end
 
   # The rendered line becomes current while it is still in view; otherwise it
   # goes back to the head of the queue to wait with the rest of its card.
@@ -496,7 +587,7 @@ defmodule Shuttle.Speaker do
   defp hold_or_play(%{current: current} = state) do
     partial = state.partial.()
     now = state.clock.()
-    state = hear(state, partial, now)
+    state = state |> attend() |> hear(partial, now)
     heard = state.heard
 
     # When the human last added a word over the line: the latest change of
@@ -507,7 +598,9 @@ defmodule Shuttle.Speaker do
          do: %{state | talked: elem(heard, 1)},
          else: state
 
-    held = state.muted or (not is_nil(state.talked) and now - state.talked < state.hold_ms)
+    held =
+      state.muted or not elem(state.hearing, 0) or
+        (not is_nil(state.talked) and now - state.talked < state.hold_ms)
 
     skip = skip(partial, Map.get(current, :before))
 
@@ -520,8 +613,7 @@ defmodule Shuttle.Speaker do
 
       held and current.handle ->
         state.stop.(current.handle)
-        offset = current.offset + now - current.started
-        %{played_stop(state) | current: %{current | handle: nil, offset: offset}}
+        pause(state)
 
       not held and is_nil(current.handle) ->
         start(state, current)
@@ -766,6 +858,7 @@ defmodule Shuttle.Speaker do
 
     %{
       available: available?(),
+      heard: elem(state.hearing, 0),
       speaking: speaking,
       queued: length(ready) + max(length(lines) - 1, 0),
       held: held_by_card(state, held),
@@ -873,14 +966,15 @@ defmodule Shuttle.Speaker do
     stem = Path.join(dir, "#{System.os_time(:millisecond)}-#{System.unique_integer([:positive])}")
     raw = stem <> ".raw.wav"
     wav = stem <> ".wav"
+    voice_url = voice_url(voice)
 
     with :ok <- Shuttle.FS.mkdir_p(dir),
-         :ok <- ensure_servers(dir),
+         :ok <- ensure_servers(dir, voice_url),
          {_, 0} <-
            Shuttle.Env.cmd(
              "curl",
              ["-fsS", "-m", "120", "#{@tts}/tts", "--form-string", "text=#{text}"] ++
-               ["--form-string", "voice_url=#{voice_url(voice)}", "-o", raw],
+               ["--form-string", "voice_url=#{voice_url}", "-o", raw],
              stderr_to_stdout: true
            ),
          {_, 0} <-
@@ -903,17 +997,26 @@ defmodule Shuttle.Speaker do
     end
   end
 
+  # The bank's file, or a built-in by name. A host without the voice's file
+  # still gives each voice one of its own.
   defp voice_url(voice) do
     bank = Shuttle.Env.expand("~/.claude/voices")
 
-    if match?({:ok, _}, Shuttle.FS.stat(Path.join(bank, voice <> ".safetensors"))),
-      do: "#{@bank}/#{voice}.safetensors",
-      else: voice
+    cond do
+      match?({:ok, _}, Shuttle.FS.stat(Path.join(bank, voice <> ".safetensors"))) ->
+        "#{@bank}/#{voice}.safetensors"
+
+      voice in @builtins ->
+        voice
+
+      true ->
+        stand_in = Enum.at(@builtins, :erlang.phash2(voice, length(@builtins)))
+        Logger.info("speaker: no voice #{inspect(voice)} here; speaking as #{stand_in}")
+        stand_in
+    end
   end
 
-  defp ensure_servers(dir) do
-    bank = Shuttle.Env.expand("~/.claude/voices")
-
+  defp ensure_servers(dir, voice_url) do
     with :ok <-
            ensure_server(
              "#{@tts}/health",
@@ -921,12 +1024,15 @@ defmodule Shuttle.Speaker do
              dir,
              Path.join(dir, "pocket-tts.log")
            ) do
-      ensure_server(
-        "#{@bank}/",
-        ["python3", "-m", "http.server", "8322", "--bind", "127.0.0.1"],
-        bank,
-        Path.join(dir, "voices-http.log")
-      )
+      if String.starts_with?(voice_url, @bank),
+        do:
+          ensure_server(
+            "#{@bank}/",
+            ["python3", "-m", "http.server", "8322", "--bind", "127.0.0.1"],
+            Shuttle.Env.expand("~/.claude/voices"),
+            Path.join(dir, "voices-http.log")
+          ),
+        else: :ok
     end
   end
 
@@ -953,21 +1059,7 @@ defmodule Shuttle.Speaker do
 
   defp shell_quote(value), do: "'" <> String.replace(value, "'", "'\\''") <> "'"
 
-  defp exe(name), do: Shuttle.Env.find_executable(name) || name
-
-  defp play(path),
-    do: Port.open({:spawn_executable, exe("afplay")}, [:exit_status, args: [path]])
-
-  # `pkill -f` reads the argv of every process on the host and hangs on one that
-  # cannot be read, so a host without a player never runs it.
-  defp silence do
-    if available?() do
-      dir = Path.join(Shuttle.data_dir(), "speaker")
-      Shuttle.Env.cmd("pkill", ["-f", "afplay #{dir}/"])
-    end
-
-    :ok
-  end
+  defp silence, do: Shuttle.Player.silence(Path.join(Shuttle.data_dir(), "speaker"))
 
   defp stop(port) do
     case Port.info(port, :os_pid) do

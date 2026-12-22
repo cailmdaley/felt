@@ -258,7 +258,10 @@ defmodule Shuttle.Voice do
     params = if params["meeting"] == true, do: meeting_params(params, state), else: params
 
     with :ok <- validate_update(params, state),
-         :ok <- Config.validate(Map.take(params, ~w(words quiet_seconds pinned_quiet_seconds))) do
+         :ok <-
+           Config.validate(
+             Map.take(params, ~w(words quiet_seconds pinned_quiet_seconds speech_minutes))
+           ) do
       {:noreply, enqueue(state, {params, from})}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
@@ -680,7 +683,7 @@ defmodule Shuttle.Voice do
            Config.update(
              Map.take(
                params,
-               ~w(enabled follow system_audio words quiet_seconds pinned_quiet_seconds)
+               ~w(enabled follow system_audio words quiet_seconds pinned_quiet_seconds speech_minutes)
              )
            ),
          state <- %{
