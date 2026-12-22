@@ -49,7 +49,7 @@ beforeEach(() => {
   vi.stubGlobal('requestAnimationFrame', () => 1)
   vi.stubGlobal('cancelAnimationFrame', vi.fn())
   vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-    if (String(input).endsWith(LIVE_FEED)) {
+    if (String(input).startsWith(LIVE_FEED)) {
       return new Promise<Response>((resolve, reject) => { reads.push({ sent: new Headers(init?.headers), answer: resolve, fail: reject }) })
     }
     return Promise.resolve(new Response(JSON.stringify({ fibers: [], files: [], held: [], dismissed: [], reach_ms: 14 * 86_400_000 })))

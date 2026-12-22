@@ -794,6 +794,49 @@ defmodule Shuttle.RemoteRegistryTest do
       assert candide.last_error == :econnrefused
     end
 
+    test "a remote is away while its polls cannot connect, and not when it answers slowly" do
+      {clock, advance} = fake_clock()
+      url = "http://localhost:4001/api/v1/state"
+      MockClient.set(url, {:ok, snapshot_with_running([])})
+
+      {:ok, _pid} =
+        RemoteRegistry.start_link(
+          name: :reg_away,
+          remotes: [candide_remote(poll_interval_ms: 5_000, stale_multiplier: 4)],
+          client: MockClient,
+          runner: MockRunner,
+          clock: clock,
+          auto_poll: false,
+          tick_interval_ms: 60_000,
+          failure_threshold: 100
+        )
+
+      # Each answer follows a poll made this long after the last one.
+      away_after = fn ms, response ->
+        MockClient.set(url, response)
+        advance.(ms)
+        :ok = RemoteRegistry.poll_now(:reg_away)
+        RemoteRegistry.away?("candide", :reg_away)
+      end
+
+      refused = {:error, {:failed_connect, [{:inet, [:inet], :econnrefused}]}}
+
+      refute away_after.(0, {:ok, snapshot_with_running([])})
+      refute away_after.(6_000, refused), "one failed poll is a blip"
+      assert away_after.(20_000, refused)
+      refute away_after.(6_000, {:error, :timeout}), "slow is not away"
+      assert away_after.(6_000, {:error, {:tailnet_dial, :dial, :host_unreachable}})
+      refute away_after.(6_000, {:error, {:tailnet_dial, :relay, :closed}})
+      assert away_after.(6_000, refused)
+
+      advance.(31_000)
+      refute RemoteRegistry.away?("candide", :reg_away), "old evidence spares no call"
+
+      refute away_after.(0, {:ok, snapshot_with_running([])})
+      refute RemoteRegistry.away?("nowhere", :reg_away)
+      refute RemoteRegistry.away?("candide", :no_such_registry)
+    end
+
     test "malformed JSON marks the remote stale" do
       MockClient.set(
         "http://localhost:4001/api/v1/state",

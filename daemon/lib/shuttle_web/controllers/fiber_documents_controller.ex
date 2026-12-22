@@ -38,13 +38,15 @@ defmodule ShuttleWeb.FiberDocumentsController do
       etag_hash: 1,
       if_none_match?: 2,
       json_with_validator: 3,
-      remember_validator: 3
+      remember_validator: 3,
+      weak_etag: 1
     ]
 
   import ShuttleWeb.TemporalComposite, only: [stale_since: 2, render_error: 1]
 
   alias Shuttle.OriginRouter
   alias Shuttle.Poller.Snapshot
+  alias ShuttleWeb.RowChanges
 
   def index(conn, params) do
     with_body? = Map.get(params, "body") in ["1", "true", true]
@@ -347,15 +349,35 @@ defmodule ShuttleWeb.FiberDocumentsController do
   row. Without the parameter the feed is whole and unchanged. `origins` and
   each origin's `fiber_count` describe the whole feed in all three.
 
+  `?changes=1` asks for less. When this daemon still knows the feed that
+  `If-None-Match` names (`ShuttleWeb.RowChanges`), the answer is
+  `{host, origins, base, changes}`: `base` is that feed's ETag, and `changes`
+  are the new feed's rows in order, each part a new row or a run
+  `[start, count]` of the rows of `base`. Any other answer is the whole feed.
+
   This is the local-composer counterpart of `/state/composite`: the kanban talks
   to ONE (local) Shuttle and sees local + every configured remote.
   """
   def composite(conn, params) do
     remember_validator(conn, composite_versions(params["archived"]), fn conn ->
       body = composite_body(params)
-      json_with_validator(conn, body, fn -> body end)
+      hashes = RowChanges.hashes(body.fibers)
+      parts = {params["archived"], body.host, body.origins, hashes}
+      RowChanges.remember(weak_etag(parts), hashes)
+      json_with_validator(conn, parts, fn -> changed_rows(conn, params, body, hashes) || body end)
     end)
   end
+
+  defp changed_rows(conn, %{"changes" => "1"}, body, hashes) do
+    with [base] <- get_req_header(conn, "if-none-match"),
+         {:ok, changes} <- RowChanges.since(base, body.fibers, hashes) do
+      %{host: body.host, origins: body.origins, base: base, changes: changes}
+    else
+      _ -> nil
+    end
+  end
+
+  defp changed_rows(_conn, _params, _body, _hashes), do: nil
 
   # Everything `cached_owner_feed/0` reads, by version where the rows are many.
   # Activity counts by its phases, which is all the rows carry of it.
@@ -369,8 +391,8 @@ defmodule ShuttleWeb.FiberDocumentsController do
     }
   end
 
-  # Everything `composite_body/1` reads.
-  defp composite_versions(archived) do
+  @doc "Everything `composite_body/1` reads, by version where the rows are many."
+  def composite_versions(archived) do
     Map.merge(local_feed_versions(), %{
       archived: archived,
       remotes:

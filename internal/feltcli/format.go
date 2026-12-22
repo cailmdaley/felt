@@ -13,9 +13,10 @@ import (
 // Line 2: indented name with metadata (tags)
 //
 // collapsed is the number of matching descendants folded into this line by the
-// containment collapse (0 when nothing was folded). bodyOnly marks a hit whose
-// query needed the fiber body; marks follow it, each in brackets.
-func formatFeltTwoLine(f *felt.Felt, collapsed int, bodyOnly bool, marks ...string) string {
+// containment collapse (0 when nothing was folded). body is set for a hit whose
+// query needed the fiber body: it marks the hit and prints the body line that
+// matched under it. marks follow in brackets.
+func formatFeltTwoLine(f *felt.Felt, collapsed int, body *bodyHit, marks ...string) string {
 	icon := felt.StatusIcon(f.Status)
 
 	line1 := fmt.Sprintf("%s %s\n", icon, f.ID)
@@ -24,7 +25,7 @@ func formatFeltTwoLine(f *felt.Felt, collapsed int, bodyOnly bool, marks ...stri
 	if collapsed > 0 {
 		metaStr += fmt.Sprintf(" (+%d matching %s; -v to expand)", collapsed, felt.Pluralize(collapsed, "descendant", "descendants"))
 	}
-	if bodyOnly {
+	if body != nil {
 		metaStr += " [body]"
 	}
 	for _, mark := range marks {
@@ -32,6 +33,12 @@ func formatFeltTwoLine(f *felt.Felt, collapsed int, bodyOnly bool, marks ...stri
 	}
 
 	line2 := fmt.Sprintf("    %s%s\n", f.DisplayName(), metaStr)
+
+	if body != nil {
+		if line := body.line(); line != "" {
+			line2 += "    > " + line + "\n"
+		}
+	}
 
 	return line1 + line2
 }

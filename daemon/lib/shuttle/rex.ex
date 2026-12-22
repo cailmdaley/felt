@@ -240,71 +240,66 @@ defmodule Shuttle.Rex do
   end
 
   @doc """
-  The app client a selection moves. With `platform: :macos` (or `mac_only: true`)
-  only a connected macOS Rex app answers; with `platform: :ios` only a connected
-  iOS Rex app answers; by default a macOS app is preferred over any other attached app.
-  `client:` names the one that asked, which answers whatever its platform while
-  it is connected.
+  The app client a selection moves: the first connected one of `:platform`
+  (`:macos` or `:ios`), or without a platform a macOS app before any other. A
+  caller that has already looked passes the answer as `:client`.
   """
   def app_client(runner, opts \\ []) do
-    {asking, opts} = Keyword.pop(opts, :client)
-
-    {platform, opts} =
-      case Keyword.pop(opts, :platform) do
-        {nil, rest} ->
-          case Keyword.pop(rest, :mac_only, false) do
-            {true, rest2} -> {:macos, rest2}
-            {false, rest2} -> {:any, rest2}
-          end
-
-        {p, rest} ->
-          {p, rest}
-      end
-
-    with {:ok, clients} <- clients(runner, opts) do
-      apps = Enum.filter(clients, &connected_app?/1)
-
-      by_platform = fn ->
-        case platform do
-          :macos ->
-            Enum.find(apps, &match?(%{"info" => %{"platform" => "macos"}}, &1))
-
-          :ios ->
-            Enum.find(apps, &match?(%{"info" => %{"platform" => "ios"}}, &1))
-
-          :any ->
-            Enum.find(apps, &match?(%{"info" => %{"platform" => "macos"}}, &1)) ||
-              List.first(apps)
-        end
-      end
-
-      case Enum.find(apps, &(asking && &1["client_id"] == asking)) || by_platform.() do
-        %{"client_id" => id} -> {:ok, id}
-        nil -> {:error, :not_found}
-        _ -> {:error, {:unknown, "invalid Rex client"}}
-      end
-    end
+    {found, opts} = Keyword.pop(opts, :client)
+    {platform, opts} = Keyword.pop(opts, :platform, :any)
+    if found, do: found, else: first_app(clients(runner, opts), platform)
   end
 
-  @doc "The platform (`:macos` or `:ios`) of a connected Rex app, or nil."
-  def client_platform(runner, client_id) do
-    with {:ok, clients} <- clients(runner),
-         %{"info" => %{"platform" => platform}} <-
-           Enum.find(clients, &(connected_app?(&1) and &1["client_id"] == client_id)) do
-      case platform do
-        "ios" -> :ios
-        "macos" -> :macos
+  @doc """
+  The app that asked for a move, as `{platform, {:ok, client_id} | {:error, reason}}`.
+  `client_id` is the client Rex says ran the action (`ctx.client_id`): that app
+  moves and no other, so one whose connection has dropped answers `:not_found`.
+  With no id, or one that names no app (a `rex` command line), it is the first
+  connected app of `platform`.
+  """
+  @spec asking_app(module(), String.t() | nil, :macos | :ios) ::
+          {:macos | :ios, {:ok, String.t()} | {:error, term()}}
+  def asking_app(runner, client_id, platform) do
+    listed = clients(runner)
+
+    asker =
+      with id when is_binary(id) <- client_id, {:ok, clients} <- listed do
+        Enum.find(clients, &match?(%{"client_id" => ^id, "info" => %{"kind" => "app"}}, &1))
+      else
         _ -> nil
       end
-    else
-      _ -> nil
+
+    case asker do
+      nil ->
+        {platform, first_app(listed, platform)}
+
+      %{"client_id" => id, "info" => info} ->
+        {if(info["platform"] == "ios", do: :ios, else: :macos),
+         if(connected?(asker), do: {:ok, id}, else: {:error, :not_found})}
     end
   end
 
-  defp connected_app?(client) do
-    match?(%{"info" => %{"kind" => "app"}}, client) and
-      Map.get(client, "connection_state", "connected") == "connected"
+  defp first_app({:ok, clients}, platform) do
+    apps = Enum.filter(clients, &(match?(%{"info" => %{"kind" => "app"}}, &1) and connected?(&1)))
+    on = fn name -> Enum.find(apps, &(&1["info"]["platform"] == name)) end
+
+    pick =
+      case platform do
+        :any -> on.("macos") || List.first(apps)
+        platform -> on.(Atom.to_string(platform))
+      end
+
+    case pick do
+      %{"client_id" => id} -> {:ok, id}
+      nil -> {:error, :not_found}
+      _ -> {:error, {:unknown, "invalid Rex client"}}
+    end
   end
+
+  defp first_app(error, _platform), do: error
+
+  # Rex lists a client whose connection dropped for up to a minute.
+  defp connected?(client), do: Map.get(client, "connection_state", "connected") == "connected"
 
   @doc "Invoke a Rex client action on `client` via `client.perform`."
   def perform(runner, client, action, args \\ nil, opts \\ []) do

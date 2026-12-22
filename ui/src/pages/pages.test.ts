@@ -1938,7 +1938,7 @@ describe('the desk page', () => {
     await settle(); await settle()
     const capturePosts = posts().filter(each => each.url === '/api/v1/capture')
     expect(capturePosts).toHaveLength(1)
-    expect(JSON.parse(capturePosts[0]!.body!)).toStrictEqual({ prompt: 'investigate weak lensing residuals' })
+    expect(JSON.parse(capturePosts[0]!.body!)).toStrictEqual({ prompt: 'investigate weak lensing residuals', message_id: expect.stringMatching(/^human-/) })
     const said = page.el.querySelector<HTMLElement>(':scope > .pg-said')!
     expect(said.hidden).toBe(false)
     expect(said.textContent).toBe('Started a new thread.')
@@ -1977,7 +1977,7 @@ describe('the desk page', () => {
     }
     captureWent = true
     await start()
-    expect(JSON.parse(posts().filter(each => each.url === '/api/v1/capture').at(-1)!.body!)).toStrictEqual({ prompt: 'check the masks', focus: true, platform: 'ios' })
+    expect(JSON.parse(posts().filter(each => each.url === '/api/v1/capture').at(-1)!.body!)).toStrictEqual({ prompt: 'check the masks', message_id: expect.stringMatching(/^human-/), focus: true, platform: 'ios' })
     expect(said.textContent).toBe('Started a new thread in Rex — tap ✓')
     captureWent = false
     await start()
@@ -2103,7 +2103,7 @@ describe('the desk page', () => {
     // First read sends the cached ETag and stays populated on 304 Not Modified.
     second.start()
     await settle()
-    const liveReq = requests.find(r => r.url === '/api/v1/fibers/composite?archived=false')
+    const liveReq = requests.find(r => r.url === '/api/v1/fibers/composite?archived=false&changes=1')
     expect(liveReq?.headers.get('If-None-Match')).toBe('"d1"')
     expect(second.loaded).toBe(true)
     expect(second.reads).toBe(1)

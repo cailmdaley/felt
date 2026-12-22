@@ -17,8 +17,8 @@ const keyOf = (entry: CompositeEntry): string => `${entry.origin}:${entry.fiber.
 /**
  * The tempered and discarded fibers. Nothing is read until a view asks
  * ({@link want}); from then on the archive is held, and each live read
- * ({@link polled}) revalidates it by ETag when the live read changed, since a
- * fiber tempered or discarded leaves the one as it joins the other, or when the
+ * ({@link polled}) revalidates it by ETag when a fiber left the live read, since
+ * one tempered or discarded leaves it as it joins the archive, or when the
  * last read is older than {@link ARCHIVE_FRESH_MS}. A read asked for while one
  * is in flight follows it, so no change is answered by an older read.
  * {@link merge} lays the archive under a live read; `changed` runs when a read
@@ -50,9 +50,9 @@ export class Archive {
   /** The next look reads again, whatever the clock says: something was written. */
   invalidate(): void { this.readAt = 0 }
 
-  /** A live read landed; `changed` when it brought a new body rather than a 304. */
-  polled(changed: boolean): void {
-    if (this.held && (changed || Date.now() - this.readAt >= ARCHIVE_FRESH_MS)) void this.read()
+  /** A live read landed; `lost` when it left out a fiber the one before it had. */
+  polled(lost: boolean): void {
+    if (this.held && (lost || Date.now() - this.readAt >= ARCHIVE_FRESH_MS)) void this.read()
   }
 
   /** `live` with the archive under it; a fiber in both is the live read's. */

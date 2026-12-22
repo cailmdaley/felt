@@ -23,8 +23,8 @@ defmodule Shuttle.PathListConfig do
   like a misspelt `map_key` makes the file `:malformed` rather than unrestricted;
   other unknown keys are ignored.
 
-  That shape is Go-parity surface: `internal/shuttlecli/stores.go` reimplements it and
-  `internal/shuttlecli/status_test.go` pins it. It is not free to change here alone.
+  `internal/shuttlecli/stores.go` reads the two lists of `stores.json` by the same
+  rule; `test/fixtures/stores/cases.json` holds both to it.
 
   Callers stay the named modules (`Shuttle.FeltStores`, `Shuttle.Projects`);
   they keep their own moduledocs, function names, and any caching. This module

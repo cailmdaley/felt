@@ -109,6 +109,35 @@ defmodule ShuttleWeb.PaletteControllerTest do
       assert remote_focus.focused.project_dir == nil
     end
 
+    test "show splits the list: open threads with one item for the finished, those, or the focused actions" do
+      entries = [
+        make_entry("kept", status: "closed", tempered: true, column: "tempered"),
+        make_entry("dropped", status: "closed", tempered: false, column: "discarded"),
+        make_entry("alpha", runtime: %{phase: "working"})
+      ]
+
+      ids = fn show, entries ->
+        Palette.build(entries, desk?: true, show: show, fiber_id: FiberUid.for("alpha"))
+        |> Map.fetch!(:items)
+        |> Enum.map(&if(&1.kind in ["thread", "action"], do: {&1.kind, &1.title}, else: &1.kind))
+      end
+
+      open = ids.("open", entries)
+      assert Enum.take(open, 4) == ["desk", "map", "channels", "new_thread"]
+      assert Enum.take(open, -2) == [{"thread", "Alpha"}, "finished"]
+      refute {"thread", "Kept"} in open
+
+      assert ids.("finished", entries) == [{"thread", "Kept"}, {"thread", "Dropped"}]
+
+      focused = ids.("focused", entries)
+      assert [{"action", "Temper — Alpha"} | _] = focused
+      assert Enum.all?(focused, &match?({"action", _}, &1))
+
+      # Nothing finished offers nothing, and with no `show` the whole list comes.
+      refute "finished" in ids.("open", [List.last(entries)])
+      assert Enum.take(ids.(nil, entries), -2) == [{"thread", "Kept"}, {"thread", "Dropped"}]
+    end
+
     test "orders threads by attention with tempered then discarded at the bottom" do
       entries = [
         make_entry("kept-old",
@@ -174,8 +203,8 @@ defmodule ShuttleWeb.PaletteControllerTest do
       result = Palette.build(entries, desk?: false)
       slugs = Enum.map(result.items, & &1.title)
 
-      # Waiting on human (ask + review) before live, before channel, before recent,
-      # before tempered (newest first), before discarded.
+      # Waiting on the human before live, before channel, before recent (review
+      # among them, by date), before tempered (newest first), before discarded.
       waiting_idx = Enum.find_index(slugs, &(&1 == "Waiting-ask"))
       review_idx = Enum.find_index(slugs, &(&1 == "Awaiting-rev"))
       live_idx = Enum.find_index(slugs, &(&1 == "Live-work"))
@@ -187,13 +216,15 @@ defmodule ShuttleWeb.PaletteControllerTest do
       dropped_idx = Enum.find_index(slugs, &(&1 == "Dropped"))
 
       assert waiting_idx < live_idx
-      assert review_idx < live_idx
       assert live_idx < chan_idx
       assert chan_idx < new_idx
-      assert new_idx < old_idx
+      assert new_idx < review_idx
+      assert review_idx < old_idx
       assert old_idx < kept_new_idx
       assert kept_new_idx < kept_old_idx
       assert kept_old_idx < dropped_idx
+
+      assert Enum.find(result.items, &(&1.title == "Awaiting-rev")).detail == "review"
 
       chan_item = Enum.find(result.items, &(&1.title == "Chan-root"))
       assert chan_item.kind == "channel"
