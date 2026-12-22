@@ -218,20 +218,6 @@ export function workerOpener(shuttleBase: string, say: (message: string) => void
   }
 }
 
-/**
- * `POST /api/v1/attach` with `select_only`: Rex moves to the window the live
- * worker already has, behind whatever holds the keyboard, and nothing opens.
- * Resolves whether Rex moved; a failure only means it did not.
- */
-export async function selectWorker(shuttleBase: string, tmuxSession: string, shuttleHost?: string): Promise<boolean> {
-  try {
-    const answer = await postDaemonJson<{ moved?: unknown } | undefined>(shuttleBase, '/api/v1/attach', { tmux_session: tmuxSession, shuttle_host: shuttleHost ?? null, select_only: true })
-    return answer?.moved === true
-  } catch {
-    return false
-  }
-}
-
 export interface SessionHistoryContext extends TargetContext {
   shuttleBase: string
   uid: string

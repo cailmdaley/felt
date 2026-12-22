@@ -4,7 +4,7 @@
 // registration, phase and ordering, none of which needs a layout engine.
 
 import { describe, expect, it } from 'vitest'
-import { onPressRelease, suppressNextClick, type GestureEvent } from './dismissGesture'
+import { suppressNextClick, type GestureEvent } from './dismissGesture'
 
 interface FakeEvent {
   defaultPrevented: boolean
@@ -98,50 +98,5 @@ describe('suppressNextClick', () => {
     stop()
     expect(win.count('click')).toBe(0)
     expect(clock.armed).toBe(0)
-  })
-})
-
-describe('onPressRelease', () => {
-  it('waits for the finger that opened the menu to lift', () => {
-    const win = scope()
-    const clock = fakeClock()
-    let released = 0
-    onPressRelease(win, () => { released += 1 }, clock)
-    expect(released).toBe(0)
-    win.fire('pointerup')
-    expect(released).toBe(1)
-    // Once only: later lifts belong to choices made IN the menu.
-    win.fire('pointerup')
-    expect(released).toBe(1)
-    expect(clock.armed).toBe(0)
-  })
-
-  it('counts a cancelled press as a release', () => {
-    const win = scope()
-    let released = 0
-    onPressRelease(win, () => { released += 1 }, fakeClock())
-    win.fire('pointercancel')
-    expect(released).toBe(1)
-  })
-
-  it('releases on its own when there was no press to wait for', () => {
-    const win = scope()
-    const clock = fakeClock()
-    let released = 0
-    onPressRelease(win, () => { released += 1 }, clock)
-    clock.elapse()
-    expect(released).toBe(1)
-  })
-
-  it('does not fire for a menu closed before the finger lifts', () => {
-    const win = scope()
-    const clock = fakeClock()
-    let released = 0
-    const stop = onPressRelease(win, () => { released += 1 }, clock)
-    stop()
-    win.fire('pointerup')
-    clock.elapse()
-    expect(released).toBe(0)
-    expect(win.count('pointerup')).toBe(0)
   })
 })

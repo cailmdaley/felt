@@ -1,7 +1,6 @@
 import { bindAvoidKeyboard } from '@ui-sdk/core'
 import { HumanMessageIds } from '../humanMessageId.js'
 import { confirmCut, dispatchWorkerStart, sendWorkerReview } from '../workerStart.js'
-export { alreadyRunningMessage } from '../workerStart.js'
 import {
   buildKindScheduleControls,
   ctlButton,
@@ -434,7 +433,6 @@ export class Dock {
   }
 
   get isOpen(): boolean { return this.card !== null }
-  get openCardId(): string | null { return this.card?.id ?? null }
 
   open(card: KanbanCard): void {
     const promoted = this.card !== null && !isAgentCard(this.card) && isAgentCard(card)

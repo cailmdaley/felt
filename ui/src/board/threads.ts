@@ -2,9 +2,6 @@ import type { KanbanCard, KanbanResponse } from './KanbanTypes.js'
 
 export type ThreadState = 'in-flight' | 'to-review' | 'with-orchestrator' | 'drafts' | 'roles' | 'resting' | 'archived'
 
-export const THREAD_LABEL: Record<ThreadState, string> = {
-  'in-flight': 'In flight', 'to-review': 'To review', 'with-orchestrator': 'With orchestrator', drafts: 'Drafts', roles: 'Roles', resting: 'Resting', archived: 'Archived',
-}
 /**
  * Where a thread stands in its lifecycle: its served column, with a closed
  * thread its orchestrator reviews (With orchestrator) told apart from one

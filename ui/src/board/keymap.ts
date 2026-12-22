@@ -175,7 +175,7 @@ export const helpSections: readonly HelpSection[] = [
     row(['↓', '↑', 'd', 'u', 'Space', '⇧Space'], 'Scroll: line, half page, page', on('reader', 'scrollDown', 'scrollUp', 'halfDown', 'halfUp', 'pageDown', 'pageUp')),
     row(['p', '[', ']'], 'Audio: play or pause, back or forward 5 s', on('reader', 'audioPlay', 'audioBack', 'audioForward')),
   ] },
-  { title: 'A constitution\'s view', note: 'Its orchestrators above, its threads below; choosing one opens its view, and that moves voice and Rex. Scrolling up past the top opens the orchestrator\'s.', rows: [
+  { title: 'A constitution\'s view', note: 'Its orchestrators above, its threads below; choosing one opens its view. Scrolling up past the top opens the orchestrator\'s.', rows: [
     row(['j', 'k', '↓', '↑'], 'Next / previous orchestrator or thread', []),
     row(['Enter', 'l'], 'Open the one in focus', []),
     row(['l'], 'Away from the rows: unfold its tapestry here, else its newest sent file', on('reader', 'tapestry')),

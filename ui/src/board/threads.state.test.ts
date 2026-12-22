@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
 import { card } from './testFixtures.js'
-import { THREAD_LABEL, ThreadIndex, threadState } from './threads.js'
+import { ThreadIndex, threadState } from './threads.js'
 import { constitutionMentions } from './workspace/bodyLinks.js'
 import { deskFamily } from './deskOrdering.js'
 import { FamilyPage } from './workspace/FamilyPage.js'
@@ -94,7 +94,6 @@ describe('a thread with its orchestrator asks nothing of the human', () => {
 
   it('is With orchestrator, unfinished but not to review', () => {
     expect(threadState(withOrchestrator)).toBe('with-orchestrator')
-    expect(THREAD_LABEL['with-orchestrator']).toBe('With orchestrator')
     expect(threadState(marked)).toBe('to-review')
   })
   it('never makes its family wait: a quiet tree stays quiet, and a mark brings the thread to the human', () => {
