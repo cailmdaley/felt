@@ -43,7 +43,9 @@ type boardRecord struct {
 	To         *boardParty `json:"to,omitempty"`
 	Text       string      `json:"text,omitempty"`
 	Wake       bool        `json:"wake,omitempty"`
-	Verdict    string      `json:"verdict,omitempty"`
+	// NoReply marks a post to the human that asks nothing back, so it never waits on them.
+	NoReply bool   `json:"no_reply,omitempty"`
+	Verdict string `json:"verdict,omitempty"`
 	// Files are the absolute paths a post attaches, each also recorded as a sent file.
 	Files []string `json:"files,omitempty"`
 	// Keys are the channel keys an `ordered` record lists, in the human's order.
@@ -465,7 +467,7 @@ func (a *app) boardAddress(to string, st *felt.Storage, f *felt.Felt) (*boardPar
 func (a *app) postCmd() *cobra.Command {
 	var fiber, to string
 	var attach []string
-	var wake bool
+	var wake, noReply bool
 	cmd := &cobra.Command{
 		Use:   "post <text|->",
 		Short: "Post to a family board, addressed to someone, without waking anyone",
@@ -484,10 +486,15 @@ and each lists the other as trusted; otherwise it travels through the shared
 store's Git remote, which must be reachable, and arrives within minutes. To
 reach one of their agents, 'shuttle message' its fiber.
 
---wake marks a post to the human as one that should reach them now, on their
-phone, rather than in the morning's digest. Keep it for the rare result that
-changes what they do today; asks already reach them. It needs --to the human:
-to wake a fiber, message it.`,
+--wake marks a post to the human as one that should reach them soon, on their
+phone, rather than in the morning's digest: a result that changes what they do
+today, or a puzzle. Asks already reach them. It needs --to the human: to wake
+a fiber, message it. The phone side is whatever reads the board for them, such
+as a scheduled check in Claude Duet, so it arrives at that reader's next check.
+
+--no-reply marks a post to the human that asks nothing back, such as a puzzle
+from the work. It never waits on them and leaves what the fiber already has
+waiting in place.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var f *felt.Felt
@@ -520,6 +527,9 @@ to wake a fiber, message it.`,
 					return err
 				}
 			}
+			if noReply && (address == nil || address.Label == "" || address.Person != "") {
+				return fmt.Errorf("--no-reply is for a post to your human: address it with --to human")
+			}
 			text := args[0]
 			if text == "-" {
 				b, err := io.ReadAll(io.LimitReader(a.env.Stdin, 1<<20))
@@ -531,7 +541,7 @@ to wake a fiber, message it.`,
 			if strings.TrimSpace(text) == "" {
 				return fmt.Errorf("post text is empty")
 			}
-			record := boardRecord{Kind: "post", Fiber: f.UID, By: &boardParty{Fiber: f.UID}, To: address, Text: text, Wake: wake}
+			record := boardRecord{Kind: "post", Fiber: f.UID, By: &boardParty{Fiber: f.UID}, To: address, Text: text, Wake: wake, NoReply: noReply}
 			if shared != nil {
 				return a.postToPerson(shared, st, f, record, attach)
 			}
@@ -563,6 +573,7 @@ to wake a fiber, message it.`,
 	cmd.Flags().StringVar(&to, "to", "", "Whose attention it asks for: the human (by name, or \"human\"), another person of the fiber's shared store (by name), or a fiber (default: the poster's orchestrator)")
 	cmd.Flags().StringArrayVar(&attach, "file", nil, "Attach a file to the post (repeatable); it is also recorded as a sent file")
 	cmd.Flags().BoolVar(&wake, "wake", false, "Ask for the post to reach the human now rather than in their digest (needs --to the human)")
+	cmd.Flags().BoolVar(&noReply, "no-reply", false, "The post asks nothing back, so it never waits on the human (needs --to the human)")
 	return cmd
 }
 

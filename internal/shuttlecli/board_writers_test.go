@@ -452,6 +452,7 @@ func TestPostWake(t *testing.T) {
 		{"--fiber", "hub/fit", "--to", "human", "--wake", "the fit diverged"},
 		{"--fiber", "hub/fit", "--to", "Cail", "--wake", "by name"},
 		{"--fiber", "hub/fit", "--to", "human", "an ordinary post"},
+		{"--fiber", "hub/fit", "--to", "human", "--no-reply", "guess the sign first"},
 	} {
 		if _, stderr, err := executeIn(t, env, dir, append([]string{"post"}, args...)...); err != nil {
 			t.Fatalf("%v: %v %s", args, err, stderr)
@@ -464,18 +465,20 @@ func TestPostWake(t *testing.T) {
 		{[]string{"--fiber", "hub/fit", "--to", "hub", "--wake", "x"}, "use 'shuttle message'"},
 		{[]string{"--fiber", "hub/fit", "--wake", "x"}, "use 'shuttle message'"},
 		{[]string{"--fiber", "hub", "--wake", "x"}, "--to human"},
+		{[]string{"--fiber", "hub/fit", "--no-reply", "x"}, "--to human"},
+		{[]string{"--fiber", "hub", "--no-reply", "x"}, "--to human"},
 	} {
 		if _, stderr, err := executeIn(t, env, dir, append([]string{"post"}, c.args...)...); err == nil || !strings.Contains(err.Error()+stderr, c.want) {
 			t.Fatalf("%v: want %q, got %v %s", c.args, c.want, err, stderr)
 		}
 	}
 	records := readBoardRecords(t, path)
-	if len(records) != 3 {
+	if len(records) != 4 {
 		t.Fatalf("a refused post was recorded: %+v", records)
 	}
-	for i, want := range []bool{true, true, false} {
+	for i, want := range []bool{true, true, false, false} {
 		r := records[i]
-		if r.Kind != "post" || r.Wake != want || r.To == nil || r.To.Label != "Cail" || r.To.Fiber != "" {
+		if r.Kind != "post" || r.Wake != want || r.NoReply != (i == 3) || r.To == nil || r.To.Label != "Cail" || r.To.Fiber != "" {
 			t.Fatalf("record %d = %+v, want wake %v to Cail", i, r, want)
 		}
 	}

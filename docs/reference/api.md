@@ -209,7 +209,7 @@ Composites refresh remotes on demand (1-minute cache, 5s fetch timeout, disk fal
 | `GET /board` | `events.jsonl` | Host-local board records since `since_ms` (`ETag`/`304`) |
 | `GET /board/family` | local + remote board feeds | Family board (`fiber` or `session` or `all=true`, `since_ms`, `viewer`) returning `{family, viewer, records, reach_ms, waiting}` |
 
-`/board/family` computes `waiting` across the full 14-day reach (newest `post`/`asked`/`closed` addressed to a person without a subsequent reply/clear/rest/verdict/dismissal) and orders remote records by `received_at`.
+`/board/family` computes `waiting` across the full 14-day reach (newest `post`/`asked`/`closed` addressed to a person, `no_reply` posts aside, without a subsequent reply/clear/rest/verdict/dismissal) and orders remote records by `received_at`. `records` start at `since_ms`; without it they reach back 24 hours for a family and only 6 hours for `all=true`. `since_ms=0` returns the full reach.
 
 #### Worker migration
 

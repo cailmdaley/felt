@@ -154,7 +154,7 @@ defmodule Shuttle.BoardFamily do
   @doc """
   Each fiber whose line waits on the human, as `uid => %{"id", "at"}` of that
   line. A fiber's line is its newest post, question or close, other than the
-  daemon's own post for a stop at a prompt; it waits when it
+  daemon's own post for a stop at a prompt or a post marked `no_reply`; it waits when it
   is addressed to a person (a `to` with a label and no fiber or session) and
   nothing has handled it since: a human line or answer to that fiber, a
   cleared question, a rest, a tempered run, or the human's clear of its line (a `dismissed`
@@ -173,7 +173,8 @@ defmodule Shuttle.BoardFamily do
     latest =
       records
       |> Enum.filter(
-        &(&1["kind"] in @lines and not stop?(&1) and nonempty(&1["fiber"]) != nil and
+        &(&1["kind"] in @lines and not stop?(&1) and &1["no_reply"] != true and
+            nonempty(&1["fiber"]) != nil and
             nonempty(get_in(&1, ["to", "person"])) == nil)
       )
       |> Enum.group_by(&{&1["fiber"], nonempty(get_in(&1, ["by", "person"]))})

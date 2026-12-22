@@ -282,6 +282,13 @@ defmodule Shuttle.BoardFamilyTest do
              ]) == %{}
     end
 
+    test "a post that asks nothing back never waits and supersedes nothing" do
+      ask = line("1", 1, "asked", "t", @cail)
+      puzzle = line("2", 2, "post", "t", @cail, %{"wake" => true, "no_reply" => true})
+      assert BoardFamily.waiting([puzzle]) == %{}
+      assert BoardFamily.waiting([ask, puzzle]) == %{"t" => %{"id" => "1", "at" => 1}}
+    end
+
     test "only a person is the human: a fiber, a session or no address waits on no one" do
       for to <- [
             @chair,

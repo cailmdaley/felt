@@ -167,7 +167,7 @@ Inside a worker, omitting `<fiber>` targets the worker's own fiber (resolved fro
 | --- | --- |
 | `shuttle message <target> [text\|-]` | Send to a fiber, unique session UUID, or full `shuttle://` address (`--attach`, `--file`, `--context-only`, `--wake`, `--fresh`, `--notify-when-idle`, `--notify-wake`, `--from`, `--message-id`, `--json`) |
 | `shuttle message [<fiber>] <text> --in <dur>\|--at <time>` | Schedule a durable fiber check-in (RFC 3339, local `YYYY-MM-DD HH:MM`, next `HH:MM`, or Go duration/`d`) |
-| `shuttle post <text\|->` | Post a line to a family channel without waking (`--fiber`, `--to human\|<person>\|<fiber>`, `--file`, `--wake`) |
+| `shuttle post <text\|->` | Post a line to a family channel without waking (`--fiber`, `--to human\|<person>\|<fiber>`, `--file`, `--wake`, `--no-reply`) |
 | `shuttle send-file <path> [path...]` | Publish readable files to the board (`--caption`, `--show`, `--session`) |
 
 ### Session discovery and messaging
