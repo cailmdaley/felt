@@ -19,9 +19,11 @@ The operator-facing lifecycle is in [Lifecycle](../shuttle/lifecycle.md).
   changes its state: once before the task starts, and once when it reports back.
   Until then the launch holds a worker slot, and a request naming its fiber waits
   for it. Requests that could concern any terminal (adoption, migration, a claim)
-  and the poll's observed world wait for every launch, and a poll cycle ends when
-  its own launches have. The cycle starts at most four at once; one a person asked
-  for never queues behind them. A launch that crashes is a failed dispatch.
+  wait for every launch, and no launch starts ahead of them. The poll's observed
+  world waits for every launch too. A poll cycle starts at most four at once,
+  gives the slot of one that fails to the next fiber, and ends when all of them
+  have; one a person asked for never queues behind them. A launch that crashes is
+  a failed dispatch.
 - **Host identity is shuttle's.** The Poller takes `SHUTTLE_HOST` (trimmed) or
   asks `shuttle host --json` once at boot and freezes the answer; a shuttle CLI
   that cannot answer stops the daemon from booting. The host-file and hostname

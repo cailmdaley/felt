@@ -14,44 +14,44 @@ defmodule Shuttle.Poller.Launches do
   alias Shuttle.Poller
   alias Shuttle.Poller.State
 
-  # How many launches of the poll cycle's own run at once. One a person asked
-  # for starts immediately, whatever is under way.
+  # How many launches the poll cycle runs at once. One a person asked for
+  # starts whatever is under way.
   @autonomous 4
 
   @doc """
   Runs `launch.work` in a task and hands its answer to `launch.finish` with the
   state of that moment. `:key` is the runtime key taken, `:fiber_id` its slug,
   `:token` the identity token whose messages wait for registration, and
-  `:autonomous` whether it queues behind the poll cycle's other launches.
+  `:autonomous` whether the poll cycle started it.
   """
   def start(%State{} = state, launch) do
-    if launch[:autonomous] == true and
-         Enum.count(state.launches, fn {_, running} -> running[:autonomous] == true end) >=
-           @autonomous do
-      %{state | launch_queue: state.launch_queue ++ [launch]}
-    else
-      callers = Shuttle.Env.callers()
-      work = launch.work
+    callers = Shuttle.Env.callers()
+    work = launch.work
 
-      task =
-        Task.Supervisor.async_nolink(Shuttle.TaskSupervisor, fn ->
-          Shuttle.Env.adopt_callers(callers)
-          work.()
-        end)
+    task =
+      Task.Supervisor.async_nolink(Shuttle.TaskSupervisor, fn ->
+        Shuttle.Env.adopt_callers(callers)
+        work.()
+      end)
 
-      launch = launch |> Map.delete(:work) |> Map.put(:task, task)
-      %{state | launches: Map.put(state.launches, task.ref, launch)}
-    end
+    launch = launch |> Map.delete(:work) |> Map.put(:task, task)
+    %{state | launches: Map.put(state.launches, task.ref, launch)}
+  end
+
+  @doc "Whether the poll cycle has to let a launch end before it starts another."
+  def full?(%State{} = state) do
+    blocked?(state) or
+      Enum.count(state.launches, fn {_, launch} -> launch[:autonomous] == true end) >= @autonomous
   end
 
   def any?(%State{launches: launches}), do: launches != %{}
 
   @doc "Workers on their way, which hold a slot as the running ones do."
-  def workers(%State{} = state), do: Enum.count(all(state), &is_binary(&1.key))
+  def workers(%State{} = state),
+    do: Enum.count(state.launches, fn {_, launch} -> is_binary(launch.key) end)
 
-  def taken?(%State{} = state, key), do: Enum.any?(all(state), &(&1.key == key))
-
-  defp all(state), do: Map.values(state.launches) ++ state.launch_queue
+  def taken?(%State{} = state, key),
+    do: Enum.any?(state.launches, fn {_, launch} -> launch.key == key end)
 
   @doc "Ends launch `ref`: the launch, the messages that waited for it, the state."
   def pop(%State{} = state, ref) do
@@ -62,24 +62,19 @@ defmodule Shuttle.Poller.Launches do
     {launch, Enum.map(messages, &elem(&1, 1)), state}
   end
 
-  @doc "Starts what queued behind the poll cycle's launches, as far as there is room."
-  def start_queued(%State{launch_queue: []} = state), do: state
-
-  def start_queued(%State{launch_queue: [next | rest]} = state) do
-    started = start(%{state | launch_queue: []}, next)
-
-    if started.launch_queue == [],
-      do: start_queued(%{started | launch_queue: rest}),
-      else: state
-  end
-
   @doc "Takes out the requests that waited, oldest first, to be asked again."
   def released(%State{} = state) do
     {messages, requests} = Enum.split_with(state.launch_waiting, &is_reference(elem(&1, 0)))
     {Enum.map(requests, &elem(&1, 1)), %{state | launch_waiting: messages}}
   end
 
-  @doc "Holds a message for launch `ref`, or a `:request` until some launch ends."
+  @doc "Holds `request` until a launch ends, when it is asked again."
+  def hold(%State{} = state, request, from) do
+    for = if subject(request) == :all, do: :all, else: :request
+    wait(state, for, {request, from})
+  end
+
+  @doc "Holds a message for launch `ref`."
   def wait(%State{} = state, for, item),
     do: %{state | launch_waiting: state.launch_waiting ++ [{for, item}]}
 
@@ -87,17 +82,29 @@ defmodule Shuttle.Poller.Launches do
   def holds?(%State{launches: launches}, _request) when launches == %{}, do: false
 
   def holds?(%State{} = state, request) do
-    case subject(request) do
-      :none -> false
-      :all -> true
-      {:capture, _} = capture -> taken?(state, capture)
-      id -> launching?(state, id)
+    cond do
+      blocked?(state) and launches?(request) -> true
+      subject(request) == :none -> false
+      subject(request) == :all -> true
+      match?({:capture, _, _}, request) -> taken?(state, subject(request))
+      true -> launching?(state, subject(request))
     end
   end
 
+  # Something waits for every launch: none may start ahead of it, or launches
+  # that overlap could keep it waiting for ever.
+  defp blocked?(state), do: Enum.any?(state.launch_waiting, &match?({:all, _}, &1))
+
+  defp launches?({:dispatch, _, _}), do: true
+  defp launches?({:capture, _, _}), do: true
+  defp launches?(_), do: false
+
   defp launching?(state, id) do
     {key, slug} = Poller.resolve_identity(state, id)
-    Enum.any?(all(state), &(&1.key in [key, id] or &1[:fiber_id] in [slug, id]))
+
+    Enum.any?(state.launches, fn {_, launch} ->
+      launch.key in [key, id] or launch[:fiber_id] in [slug, id]
+    end)
   end
 
   @doc "The launch whose identity token `message` carries, or nil."

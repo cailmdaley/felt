@@ -181,16 +181,15 @@ defmodule Shuttle.Poller do
       # first: a repeat, sent because the first answer was lost, starts nothing.
       captures: [],
       # Launches in flight (`Shuttle.Poller.Launches`): `%{task ref => launch}`,
-      # the poll cycle's launches queued behind them, what waits for one as
-      # `{subject, item}`, and the answers due once the state is published.
+      # what waits for one as `{for, item}`, and the answers due once the state
+      # is published.
       launches: %{},
-      launch_queue: [],
       launch_waiting: [],
       launch_answers: [],
       # A poll's world that came back while a launch was in flight, and the
-      # process scan of a cycle that ends once its launches have.
+      # cycle under way: what it has still to start (`advance_cycle/1`).
       held_world: nil,
-      cycle_end: nil,
+      cycle: nil,
       standing_roles: [],
       pulses: %{},
       pulse_jobs: %{},
@@ -1250,7 +1249,7 @@ defmodule Shuttle.Poller do
 
   def handle_call(request, from, state) do
     if Launches.holds?(state, request) do
-      {:noreply, Launches.wait(state, :request, {request, from})}
+      {:noreply, Launches.hold(state, request, from)}
     else
       transition_call(request, from, state)
       |> publish_after_transition(request)
@@ -1292,8 +1291,7 @@ defmodule Shuttle.Poller do
   end
 
   # Registers what the launch started, publishes and answers it, then lets
-  # through what waited: requests for its fiber, and after the last launch the
-  # poll cycle.
+  # through what waited, and the poll cycle goes on.
   defp end_launch(state, ref, outcome) do
     {launch, messages, state} = Launches.pop(state, ref)
 
@@ -1307,7 +1305,7 @@ defmodule Shuttle.Poller do
       |> publish_after_transition(:launch_ended)
       |> Launches.answer()
 
-    {requests, state} = state |> Launches.start_queued() |> Launches.released()
+    {requests, state} = Launches.released(state)
 
     requests
     |> Enum.reduce(state, fn {request, from}, state ->
@@ -1320,26 +1318,20 @@ defmodule Shuttle.Poller do
           state
       end
     end)
-    |> resume_cycle()
+    |> resume_poll()
     |> publish_after_transition(:poll_world)
   end
 
-  defp resume_cycle(state) do
-    cond do
-      Launches.any?(state) ->
-        {:noreply, state}
-
-      state.held_world ->
-        transition_info(state.held_world, %{state | held_world: nil})
-
-      state.cycle_end ->
-        {:procs, procs} = state.cycle_end
-        {:noreply, end_poll_cycle(%{state | cycle_end: nil}, procs)}
-
-      true ->
-        {:noreply, state}
-    end
+  defp resume_poll(%{held_world: world} = state) when not is_nil(world) do
+    if Launches.any?(state),
+      do: {:noreply, state},
+      else: transition_info(world, %{state | held_world: nil})
   end
+
+  defp resume_poll(%{cycle: %{}} = state),
+    do: {:noreply, advance_cycle(put_in(state.cycle.resumed, true))}
+
+  defp resume_poll(state), do: {:noreply, state}
 
   defp initialize_publication(%State{} = state), do: Publisher.initialize_publication(state)
   defp published_lookup(server, key, default), do: Publisher.published_lookup(server, key, default)
@@ -1646,6 +1638,11 @@ defmodule Shuttle.Poller do
     end
   end
 
+  # The cycle under way read its world before whatever asked for this one, so
+  # the next follows it at once.
+  defp transition_info(:run_poll_cycle, %{cycle: %{}} = state),
+    do: {:noreply, put_in(state.cycle.next_in_ms, 0)}
+
   defp transition_info(:run_poll_cycle, %{poll_check_in_progress: true} = state),
     do: {:noreply, state}
 
@@ -1766,19 +1763,27 @@ defmodule Shuttle.Poller do
          {:poll_world, poll_token, result},
          %{poll_check_in_progress: true, poll_token: poll_token} = state
        ) do
-    {applied, procs} =
+    state = cancel_poll_stall_timer(state)
+
+    {state, dispatchable, candidates, procs} =
       case result do
         {:ok, world} ->
-          state |> cancel_poll_stall_timer() |> apply_poll_cycle(world)
+          apply_poll_cycle(state, world)
 
         {:error, reason} ->
           Logger.error("Poll cycle failed: #{reason}")
-          {cancel_poll_stall_timer(state), nil}
+          {state, [], [], nil}
       end
 
-    if Launches.any?(applied),
-      do: {:noreply, %{applied | cycle_end: {:procs, procs}}},
-      else: {:noreply, end_poll_cycle(applied, procs)}
+    cycle = %{
+      dispatchable: dispatchable,
+      candidates: candidates,
+      procs: procs,
+      resumed: false,
+      next_in_ms: state.poll_interval_ms
+    }
+
+    {:noreply, advance_cycle(%{state | cycle: cycle})}
   end
 
   # A slow read never owns the poller's clock. Reap its supervised,
@@ -2504,34 +2509,67 @@ defmodule Shuttle.Poller do
           {[], %{state | parked_launches: %{}}}
       end
 
-    # Two fibers sharing a project_dir both survive the eligibility sweep (it is
-    # pure — it never looks at the filesystem), so the project_dir check runs
-    # inside `do_dispatch_fiber/4`, once per fiber actually being dispatched.
-    # Both may take the same checkout: workers sharing a project_dir is
-    # allowed, and shuttle has no opinion about it.
-    state =
-      Enum.reduce(dispatchable, state, fn fiber, state_acc ->
-        if available_slots(state_acc) <= 0 do
-          state_acc
-        else
-          dispatch_pulse_or_work(state_acc, fiber)
-        end
-      end)
-      |> deliver_pulses(candidates)
-
-    {state, procs}
+    {state, dispatchable, candidates, procs}
   end
 
-  defp end_poll_cycle(state, procs) do
+  # Starts what the poll cycle has still to start, as slots and the launches
+  # beside it allow, and ends the cycle once all of it has. Each launch that
+  # ends comes back here, so one that failed gives its slot to the next fiber.
+  #
+  # Two fibers sharing a project_dir both survive the eligibility sweep (it is
+  # pure — it never looks at the filesystem), so the project_dir check runs
+  # inside `do_dispatch_fiber/4`, once per fiber actually being dispatched.
+  # Both may take the same checkout: workers sharing a project_dir is
+  # allowed, and shuttle has no opinion about it.
+  defp advance_cycle(%{cycle: %{dispatchable: [fiber | rest]}} = state) do
+    cond do
+      Launches.full?(state) ->
+        state
+
+      available_slots(state) > 0 ->
+        state = put_in(state.cycle.dispatchable, rest)
+
+        # Once a launch has ended, requests have run since the sweep.
+        if state.cycle.resumed and not Eligibility.eligible?(fiber, state),
+          do: advance_cycle(state),
+          else: state |> dispatch_pulse_or_work(fiber) |> advance_cycle()
+
+      Launches.any?(state) ->
+        state
+
+      true ->
+        advance_cycle(put_in(state.cycle.dispatchable, []))
+    end
+  end
+
+  defp advance_cycle(%{cycle: cycle} = state) do
+    cond do
+      Launches.any?(state) ->
+        state
+
+      # Pulses come after the workers they are for, and may start one more:
+      # a pulse window opens with a fresh session.
+      cycle.candidates != [] ->
+        candidates = cycle.candidates
+        state = put_in(state.cycle.candidates, [])
+        state |> deliver_pulses(candidates) |> advance_cycle()
+
+      true ->
+        end_poll_cycle(state)
+    end
+  end
+
+  defp end_poll_cycle(%{cycle: cycle} = state) do
     state
+    |> Map.put(:cycle, nil)
     |> Map.put(:poll_check_in_progress, false)
     |> Map.put(:poll_token, nil)
     |> Map.put(:poll_task_pid, nil)
-    |> persist_session_bindings(procs)
+    |> persist_session_bindings(cycle.procs)
     |> note_start_stalls()
     |> offer_local_feed()
     |> Map.update!(:poll_cycles, &(&1 + 1))
-    |> schedule_tick(state.poll_interval_ms)
+    |> schedule_tick(cycle.next_in_ms)
   end
 
   # A due pulse tick, like a due standing occurrence, is a schedule the human

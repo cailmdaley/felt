@@ -99,9 +99,9 @@ defmodule Shuttle.PollerLaunchTest do
     first = dispatch(poller, id)
     gate = launching!(id)
     second = dispatch(poller, id)
-    wait_until(fn -> queued(poller) == 1 end)
+    assert wait_until(fn -> queued(poller) == 1 end)
     kill = Task.async(fn -> Poller.kill_session(poller, id) end)
-    wait_until(fn -> queued(poller) == 2 end)
+    assert wait_until(fn -> queued(poller) == 2 end)
     go(gate)
 
     assert {:ok, session} = Task.await(first, 30_000)
@@ -140,23 +140,72 @@ defmodule Shuttle.PollerLaunchTest do
         gate
       end
 
-    # The fifth has a slot and waits its turn; the sixth has none.
+    # The fifth has a slot and waits its turn; the sixth will have none.
     refute_receive {:launching, _, _}, 100
     state = :sys.get_state(poller)
-    assert length(state.launch_queue) == 1
     assert state.poll_check_in_progress
     cycles = state.poll_cycles
 
     Enum.each(gates, &go/1)
     assert_receive {:launching, "wave" <> _, last}, 30_000
-    wait_until(fn -> map_size(:sys.get_state(poller).running) == 4 end)
+    assert wait_until(fn -> map_size(:sys.get_state(poller).running) == 4 end)
     assert :sys.get_state(poller).poll_cycles == cycles
 
     go(last)
-    wait_until(fn -> :sys.get_state(poller).poll_cycles == cycles + 1 end)
+    assert wait_until(fn -> :sys.get_state(poller).poll_cycles == cycles + 1 end)
     assert map_size(:sys.get_state(poller).running) == 5
     refute_receive {:launching, _, _}, 100
     assert Enum.count(ids, &(launches(&1) == 1)) == 5
+  end
+
+  # Catches a fiber whose launch keeps failing holding a capped host's only slot.
+  test "a launch that fails gives its slot to the next fiber of the same cycle" do
+    for n <- 1..2, do: fiber!("tests/turn#{n}")
+    poller = start!(max_concurrent_workers: 1)
+
+    assert_receive {:launching, "turn" <> _ = first, gate}, 30_000
+    refute_receive {:launching, _, _}, 100
+    cycles = :sys.get_state(poller).poll_cycles
+    send(gate, {gate, :crash})
+
+    assert_receive {:launching, "turn" <> _ = second, gate}, 30_000
+    assert second != first
+    assert :sys.get_state(poller).poll_cycles == cycles
+    go(gate)
+    assert wait_until(fn -> :sys.get_state(poller).poll_cycles == cycles + 1 end)
+  end
+
+  # Catches a release or a store change waiting a whole poll interval.
+  test "a cycle asked for while one is launching follows it at once" do
+    fiber!("tests/under-way")
+    poller = start!(max_concurrent_workers: 5)
+    gate = launching!("tests/under-way")
+
+    cycles = :sys.get_state(poller).poll_cycles
+    send(poller, :run_poll_cycle)
+    go(gate)
+    assert wait_until(fn -> :sys.get_state(poller).poll_cycles >= cycles + 2 end)
+  end
+
+  # Catches a claim or a stop kept waiting for ever by launches that overlap.
+  test "a request that waits for every launch goes before launches asked for after it" do
+    [early, late] = Enum.map(["tests/early", "tests/late"], &fiber!/1)
+    poller = start!()
+
+    first = dispatch(poller, early)
+    gate = launching!(early)
+    stop = Task.async(fn -> Poller.kill_terminal(poller, "nobody") end)
+    assert wait_until(fn -> queued(poller) == 1 end)
+    second = dispatch(poller, late)
+    assert wait_until(fn -> queued(poller) == 2 end)
+    refute_receive {:launching, _, _}, 100
+
+    go(gate)
+    assert {:ok, _} = Task.await(first, 30_000)
+    late_gate = launching!(late)
+    assert Task.yield(stop, 30_000)
+    go(late_gate)
+    assert {:ok, _} = Task.await(second, 30_000)
   end
 
   test "a capture sent again while its first is starting starts nothing" do
@@ -166,7 +215,7 @@ defmodule Shuttle.PollerLaunchTest do
     first = Task.async(capture)
     gate = launching!("capture-")
     second = Task.async(capture)
-    wait_until(fn -> queued(poller) == 1 end)
+    assert wait_until(fn -> queued(poller) == 1 end)
     go(gate)
 
     assert {:ok, launched} = Task.await(first, 30_000)
