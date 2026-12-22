@@ -84,6 +84,54 @@ local function trim(s)
   return (tostring(s):gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
+local function utf8_length(s)
+  local _, count = s:gsub("[^\128-\191]", "")
+  return count
+end
+
+local function clip(s, max)
+  if utf8_length(s) <= max then return s end
+  local kept, count = {}, 0
+  for char in s:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+    count = count + 1
+    if count >= max then break end
+    kept[count] = char
+  end
+  return trim(table.concat(kept)) .. "…"
+end
+
+local function first_line(text)
+  return non_empty_string(text) and trim(text:match("[^\n]+") or "") or nil
+end
+
+-- A phone's row holds about this many characters; a pick wraps nothing itself.
+local READING_WIDTH = 38
+
+local function wrap(text)
+  local lines = {}
+  for paragraph in (text .. "\n"):gmatch("(.-)\n") do
+    local line = ""
+    for word in paragraph:gmatch("%S+") do
+      if line ~= "" and utf8_length(line) + 1 + utf8_length(word) > READING_WIDTH then
+        lines[#lines + 1] = line
+        line = word
+      else
+        line = line == "" and word or line .. " " .. word
+      end
+    end
+    if line ~= "" then lines[#lines + 1] = line end
+  end
+  return lines
+end
+
+local function age(ms)
+  local minutes = math.max(0, math.floor(ms / 60000))
+  if minutes < 1 then return "now" end
+  if minutes < 60 then return minutes .. " min" end
+  if minutes < 48 * 60 then return math.floor(minutes / 60) .. " h" end
+  return math.floor(minutes / 1440) .. " d"
+end
+
 -- Calendar helpers anchored at local noon so DST shifts never skip a day.
 local function local_noon(offset_days)
   local now = os.date("*t")
@@ -358,6 +406,27 @@ function M.setup(opts)
     end
   end
 
+  -- Opens a page of the daemon's in the browser of the device that asked.
+  local function open_in_browser(ctx, path)
+    local cmd = { "rex", "open" }
+    if non_empty_string(ctx.client_id) then
+      cmd[#cmd + 1] = "-C"
+      cmd[#cmd + 1] = ctx.client_id
+    end
+    cmd[#cmd + 1] = localhost_base(base_url) .. path
+    local res, err = rex.exec(cmd, { timeout = timeout + 5 })
+    if res == nil or not res.ok then
+      local detail = (res and (non_empty_string(res.stderr) or non_empty_string(res.stdout)))
+        or tostring(err or "rex open failed")
+      error("shuttle: open page failed: " .. detail, 0)
+    end
+  end
+
+  local function thread_page(thread)
+    local origin = non_empty_string(thread.origin)
+    return "/thread?f=" .. url_encode(thread.fiber_id .. (origin and "@" .. origin or ""))
+  end
+
   local function active_window_id(ctx)
     if non_empty_string(ctx.session_id) then
       local view = rex.session.view({ session_id = ctx.session_id })
@@ -503,57 +572,253 @@ function M.setup(opts)
     notice(label, label:gsub("^%l", string.upper) .. " is not available on " .. title)
   end
 
+  local function open_palette(ctx)
+    local data = fetch_palette(ctx)
+
+    local pick_items = {}
+    local by_id = {}
+    for _, item in ipairs(data.items) do
+      if type(item) == "table" and type(item.id) == "string" and item.id ~= "" then
+        if type(data.focused) == "table" then
+          item.focused_title = non_empty_string(data.focused.title)
+        end
+        by_id[item.id] = item
+        pick_items[#pick_items + 1] = {
+          id = item.id,
+          title = non_empty_string(item.title) or item.id,
+          subtitle = non_empty_string(item.subtitle),
+          detail = non_empty_string(item.detail),
+          icon = non_empty_string(item.icon),
+        }
+      end
+    end
+
+    local choice, err = rex.ui.pick({
+      title = "Shuttle",
+      placeholder = "Jump to a thread, channel, action, or type a new prompt…",
+      items = pick_items,
+      allow_other = true,
+    })
+    if choice == nil then
+      if err ~= nil and err ~= "cancelled" then error("shuttle: " .. tostring(err), 0) end
+      return
+    end
+
+    if type(choice) == "table" then
+      local prompt_text = trim(choice.text or "")
+      if prompt_text ~= "" then
+        start_capture(ctx, data, prompt_text)
+      end
+      return
+    end
+
+    local selected = by_id[choice]
+    if selected ~= nil then
+      dispatch_item(ctx, selected, nil, data)
+    end
+  end
+
+  -- What a browser shows by itself; the thread's page shows the rest.
+  local browser_shows = {
+    html = true, htm = true, pdf = true, png = true, jpg = true, jpeg = true, gif = true, webp = true, svg = true,
+  }
+
+  local function open_file(ctx, item, file)
+    local extension = file.path:match("%.(%w+)$")
+    if extension == nil or not browser_shows[extension:lower()] then
+      open_in_browser(ctx, thread_page(item))
+      return
+    end
+    local path = file.path:gsub("[^/]+", url_encode)
+    open_in_browser(ctx, "/api/v1/file-assets/" .. url_encode(non_empty_string(item.origin) or "local") .. path)
+  end
+
+  -- Sends the human's words to a thread. Words that did not arrive come back in
+  -- the box, with the reason over it, so nothing typed on a phone is lost.
+  -- Returns "sent", "unsure", or nil when the human thought better of it.
+  local function answer(ctx, item, text)
+    local reason
+    while true do
+      if text == nil or reason ~= nil then
+        local entered, err = rex.ui.input({
+          title = reason or ((item.kind == "question" and "Answer " or "Write to ") .. item.name),
+          placeholder = first_line(item.text) and clip(first_line(item.text), 80) or nil,
+          value = text,
+        })
+        if entered == nil then
+          if err ~= nil and err ~= "cancelled" then error("shuttle: " .. tostring(err), 0) end
+          return nil
+        end
+        text = entered
+      end
+      if trim(text) == "" then return nil end
+
+      -- A thread with no worker may start one for this, on another host.
+      local res = rex.exec({
+        curl, "-sS", "--max-time", "30", "-X", "POST",
+        "-H", "Content-Type: application/json",
+        "-d", rex.json.encode({
+          fiber_id = item.fiber_id,
+          origin = non_empty_string(item.origin),
+          text = trim(text),
+          from = "human",
+        }),
+        base_url .. "/api/v1/deliver",
+      }, { timeout = 32 })
+      local body = res and res.ok and non_empty_string(res.stdout)
+      local result = body and body:match("^%s*{") and rex.json.decode(body) or nil
+      if type(result) ~= "table" or (result.delivered ~= true and result.delivered ~= false) then
+        notice("Answer", "It may not have reached " .. item.name, "Open the thread to see before you send it again")
+        return "unsure"
+      end
+      if result.delivered then return "sent" end
+      reason = "Not sent: " .. (non_empty_string(result.message) or non_empty_string(result.error)
+        or non_empty_string(result.detail) or "the thread did not take it")
+    end
+  end
+
+  -- One thread of the Now list, read in place. Returns "sent" or "read" when it
+  -- is handled, "gone" once Rex shows something else, and "left" or "unsure"
+  -- when it still belongs in the list.
+  local function read_item(ctx, item)
+    while true do
+      local rows, files = {}, {}
+      if item.answerable then
+        rows[#rows + 1] = {
+          id = "answer",
+          title = item.kind == "question" and "Answer…" or "Write to it…",
+          icon = "plus",
+        }
+      end
+      rows[#rows + 1] = { id = "open", title = "Open the thread", icon = "terminal" }
+      for i, file in ipairs(type(item.files) == "table" and item.files or {}) do
+        files["file:" .. i] = file
+        rows[#rows + 1] = { id = "file:" .. i, title = file.name, icon = "document" }
+      end
+      for i, line in ipairs(wrap(non_empty_string(item.text) or "It has written nothing yet.")) do
+        rows[#rows + 1] = { id = "text:" .. i, title = line }
+      end
+      if non_empty_string(item.clear) then
+        rows[#rows + 1] = { id = "read", title = "Mark as read", icon = "star" }
+      end
+
+      local choice, err = rex.ui.pick({
+        title = item.name,
+        placeholder = item.answerable and "Type to answer, or pick…" or nil,
+        items = rows,
+        allow_other = item.answerable == true,
+      })
+      if choice == nil then
+        if err ~= nil and err ~= "cancelled" then error("shuttle: " .. tostring(err), 0) end
+        return "left"
+      elseif type(choice) == "table" then
+        local outcome = answer(ctx, item, choice.text or "")
+        if outcome then return outcome end
+      elseif choice == "open" then
+        go(ctx, { fiber_id = item.fiber_id, origin = item.origin }, item.name)
+        return "gone"
+      elseif choice == "read" then
+        http_post_json("/api/v1/channels/dismiss", { key = item.clear, fiber = item.fiber_id })
+        return "read"
+      elseif files[choice] ~= nil then
+        open_file(ctx, item, files[choice])
+        return "gone"
+      elseif item.answerable then
+        -- "Answer…", or a tap on the words it answers.
+        local outcome = answer(ctx, item, nil)
+        if outcome then return outcome end
+      end
+    end
+  end
+
+  local now_states = {
+    question = { "asks", "clock" },
+    blocked = { "blocked", "clock" },
+    said = { nil, "tag" },
+    running = { "running", "terminal" },
+    stopped = { "stopped", "document" },
+    finished = { "done", "document" },
+  }
+
+  -- Its words lead where they wait on the human; elsewhere its name does.
+  local function now_row(item, now)
+    local state = now_states[item.kind] or {}
+    local words = first_line(item.text)
+    local waits = words ~= nil and (item.kind == "question" or item.kind == "said")
+    local since = age(now - item.at)
+    return {
+      id = item.fiber_id .. "@" .. (non_empty_string(item.origin) or ""),
+      title = waits and clip(words, 120) or item.name,
+      subtitle = waits and item.name or (words and clip(words, 120)),
+      detail = state[1] and (state[1] .. " · " .. since) or since,
+      icon = state[2],
+    }
+  end
+
+  -- Reading, answering and marking read come back here, so a few things that
+  -- wait are a few taps each and never a jump away and back.
+  local function open_now(ctx)
+    local title = "Now"
+    local handled = {}
+    while true do
+      local data = rex.json.decode(http_get("/api/v1/now"))
+      if type(data) ~= "table" or type(data.items) ~= "table" then
+        error("shuttle: unexpected /api/v1/now response", 0)
+      end
+
+      local rows, by_id = {}, {}
+      for _, item in ipairs(data.items) do
+        local row = now_row(item, data.now)
+        -- The fleet takes a moment to hear of an answer.
+        local waits = item.kind == "question" or item.kind == "blocked" or item.kind == "said"
+        if not (waits and handled[row.id] ~= nil and item.at <= handled[row.id]) then
+          by_id[row.id] = item
+          rows[#rows + 1] = row
+        end
+      end
+      if #rows == 0 then title = title .. " · Nothing waits or runs" end
+      rows[#rows + 1] = { id = "new_thread", title = "New thread…", icon = "plus" }
+      rows[#rows + 1] = { id = "palette", title = "All threads and actions…", icon = "globe" }
+
+      local choice, err = rex.ui.pick({ title = title, items = rows })
+      if choice == nil then
+        if err ~= nil and err ~= "cancelled" then error("shuttle: " .. tostring(err), 0) end
+        return
+      elseif choice == "new_thread" then
+        start_capture(ctx, fetch_palette(ctx), nil)
+        return
+      elseif choice == "palette" then
+        open_palette(ctx)
+        return
+      end
+
+      local item = by_id[choice]
+      local outcome = read_item(ctx, item)
+      if outcome == "gone" then return end
+      title = "Now"
+      if outcome == "sent" or outcome == "read" then
+        handled[choice] = item.at
+        title = (outcome == "sent" and "Sent to " or "Read: ") .. clip(item.name, 40)
+      end
+    end
+  end
+
+  rex.action({
+    name = "shuttle_now",
+    title = "Shuttle: Now…",
+    description = "What asks you, what was said to you, what runs and what just ended: read and answer each in place.",
+    category = "Shuttle",
+    keywords = "shuttle now questions asks needs waiting running finished answer reply inbox",
+    run = open_now,
+  })
+
   rex.action({
     name = "shuttle_palette",
     title = "Shuttle: Jump & Actions…",
     description = "Jump to Desk, Fleet Map, a channel, or a thread, or run a lifecycle action on the focused thread.",
     category = "Shuttle",
     keywords = "shuttle palette jump thread channel desk map temper review rest discard session",
-    run = function(ctx)
-      local data = fetch_palette(ctx)
-
-      local pick_items = {}
-      local by_id = {}
-      for _, item in ipairs(data.items) do
-        if type(item) == "table" and type(item.id) == "string" and item.id ~= "" then
-          if type(data.focused) == "table" then
-            item.focused_title = non_empty_string(data.focused.title)
-          end
-          by_id[item.id] = item
-          pick_items[#pick_items + 1] = {
-            id = item.id,
-            title = non_empty_string(item.title) or item.id,
-            subtitle = non_empty_string(item.subtitle),
-            detail = non_empty_string(item.detail),
-            icon = non_empty_string(item.icon),
-          }
-        end
-      end
-
-      local choice, err = rex.ui.pick({
-        title = "Shuttle",
-        placeholder = "Jump to a thread, channel, action, or type a new prompt…",
-        items = pick_items,
-        allow_other = true,
-      })
-      if choice == nil then
-        if err ~= nil and err ~= "cancelled" then error("shuttle: " .. tostring(err), 0) end
-        return
-      end
-
-      if type(choice) == "table" then
-        local prompt_text = trim(choice.text or "")
-        if prompt_text ~= "" then
-          start_capture(ctx, data, prompt_text)
-        end
-        return
-      end
-
-      local selected = by_id[choice]
-      if selected ~= nil then
-        dispatch_item(ctx, selected, nil, data)
-      end
-    end,
+    run = open_palette,
   })
 
   rex.action({
@@ -576,27 +841,11 @@ function M.setup(opts)
     keywords = "shuttle open page browser tapestry desk ios view",
     run = function(ctx)
       local data = fetch_palette(ctx)
-      local open_base = localhost_base(base_url)
-      local target = open_base .. "/desk"
+      local target = "/desk"
       if type(data.focused) == "table" and non_empty_string(data.focused.fiber_id) then
-        local ref = data.focused.fiber_id
-        if non_empty_string(data.focused.origin) then
-          ref = ref .. "@" .. data.focused.origin
-        end
-        target = open_base .. "/thread?f=" .. url_encode(ref)
+        target = thread_page(data.focused)
       end
-      local cmd = { "rex", "open" }
-      if non_empty_string(ctx.client_id) then
-        cmd[#cmd + 1] = "-C"
-        cmd[#cmd + 1] = ctx.client_id
-      end
-      cmd[#cmd + 1] = target
-      local res, err = rex.exec(cmd, { timeout = timeout + 5 })
-      if res == nil or not res.ok then
-        local detail = (res and (non_empty_string(res.stderr) or non_empty_string(res.stdout)))
-          or tostring(err or "rex open failed")
-        error("shuttle: open page failed: " .. detail, 0)
-      end
+      open_in_browser(ctx, target)
     end,
   })
 
