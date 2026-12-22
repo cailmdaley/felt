@@ -126,7 +126,6 @@ export class ChannelsPage {
         dock: { openConversation: card => { open(card); return true } },
         // Channels asks the library only to drop a document still being read from its owner; a page opens none in place.
         library: { cancelOpen: () => {} } as Pick<Library, 'cancelOpen'> as Library,
-        look: async () => false,
         openFromDesk: open,
         openPage: (card, doc) => { if (doc) this.openFile(card, doc); else open(card) },
         openLink: (_card, source, href) => this.openLink(source, href),

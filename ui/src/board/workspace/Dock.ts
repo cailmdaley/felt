@@ -537,7 +537,7 @@ export class Dock {
    * Take the human to the conversation ({@link conversationRoute}). A reopening
    * sends nothing and starts no turn, and it leaves the card's lifecycle alone,
    * so it holds in every column. This is the explicit act (`c`, the band's
-   * console, a Desk row's menu); a click on a row calls `Workspace.look` instead.
+   * console, a Desk row's menu); a click on a row opens its view instead.
    */
   openConversation(card: KanbanCard): boolean {
     const route = this.conversationRoute(card)

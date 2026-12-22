@@ -24,8 +24,8 @@ export interface ViewFeeds extends MapFeeds, DocFeeds {
   refresh(): void
   /** The last thing a constitution posted (a post, an ask or a review note), with when; undefined when it said nothing. */
   said(card: KanbanCard): { text: string; at: number } | undefined
-  /** Opens a constitution's view, as a click on it does: Rex and voice follow, unless it opens `quiet`. */
-  view(card: KanbanCard, quiet?: boolean): void
+  /** Opens a constitution's view, as a click on it does. */
+  view(card: KanbanCard): void
   /** The human has seen this file as it stood: it is no longer new. */
   seen(file: MapFile): void
   /** A link followed in one of a constitution's files, unfolded in its view (`Workspace.openLink`). */
@@ -56,7 +56,7 @@ const isChangeDoc = (key: DocKey): boolean => {
  * strip each, the family's top-level first, each indented to its depth, its
  * fibre in its identity colour curving into the next level, and its thread row (choosing
  * one opens its view; pulling the page
- * down past its top opens the nearest one's, moving neither Rex nor voice).
+ * down past its top opens the nearest one's).
  * Then its head: its dot and slug, what it wants of the human or its faint
  * word, the age of what it last said or wants (or how long it has worked), its pages and its acts; the last thing it posted;
  * its sub-threads as thread rows (each opens the same view one level down),
@@ -481,14 +481,14 @@ export class FamilyPage {
       }
     })
   }
-  /** Pulled past its top: its orchestrator's view opens, quietly, for a scroll is not a click. */
+  /** Pulled past its top: its orchestrator's view opens. */
   private pulled(by: number): void {
     if (!this.pulls || this.scroller.scrollTop > 0 || by <= 0) { this.pull = 0; return }
     this.pull += by
     if (this.pull < PULL_PX) return
     this.pull = 0
     const parent = this.ancestors().at(-1)
-    if (parent) this.feeds.view(parent, true)
+    if (parent) this.feeds.view(parent)
   }
   /**
    * j and k (or down and up) move among the orchestrators and the threads;

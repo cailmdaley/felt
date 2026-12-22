@@ -312,11 +312,10 @@ export class KanbanModal {
       findScope: () => this.activeView?.findScope?.(),
       openChannel: target => this.showChannel(target),
       focusFind: () => this.focusFind(),
-      reveal: card => !!this.activeView?.reveal?.(card.uid ?? card.id, card.originId),
       onRest: card => this.rest(card),
       onExpand: (expanded) => { this.container?.classList.toggle('kbn-reader-expanded', expanded); this.placeReader() },
     })
-    this.voice.onOpen = ({ fiber_id: id, origin, page }) => { void this.workspace?.openFiber(id, origin, page, true) }
+    this.voice.onOpen = ({ fiber_id: id, origin, page }) => { void this.workspace?.openFiber(id, origin, page) }
     // What waits on the human moves the Desk as much as the feed does; a line the board names before its record is read is read at once.
     this.stopBoard = this.workspace.board.subscribe(() => {
       if (!this.lastResponse) return
@@ -694,7 +693,6 @@ export class KanbanModal {
     if (navigate && this.workspace) this.workspace.suspend(id)
     if (id === this.activeViewId) return
     this.workspace?.clearFind()
-    if (!this.workspace?.isActive) void this.workspace?.look(null)
     this.activeView?.unmount()
     this.activeView = null
     if (this.viewHostEl) this.viewHostEl.innerHTML = ''
