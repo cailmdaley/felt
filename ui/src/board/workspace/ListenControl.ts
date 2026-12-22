@@ -1,4 +1,5 @@
 import type { KanbanCard } from '../KanbanTypes.js'
+import { getDaemonJson, postDaemonJson } from '../daemonApi.js'
 import { mutedAmount, voiceDestination, type MutedSpeech, type Voice, type VoiceStatus, type VoiceUpdate } from '../voice.js'
 import type { PhoneListening, PhoneListeningAttempt } from '../phoneListening.js'
 import { coarsePointer } from '../mobile.js'
@@ -15,6 +16,9 @@ export interface ListenOptions {
   shuttleBase: string
   fiberSlug: FiberSlug
 }
+
+/** What the host that speaks answers at `/speak`. */
+interface SpeechStatus { available: boolean; muted: boolean; recorder: string; held: Array<{ n: number }> }
 
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error)
 const ICONS = {
@@ -241,13 +245,27 @@ export class ListenControl {
   private readonly outside = (event: PointerEvent): void => {
     if (!this.menu?.contains(event.target as Node) && !this.el.contains(event.target as Node)) this.closeMenu()
   }
-  private item(label: string, act: () => void): void {
+  private item(label: string, act: () => void, parent = this.menu!): void {
     const button = document.createElement('button')
     button.type = 'button'; button.className = 'ws-select-option'; button.textContent = label
     button.setAttribute('aria-label', label)
     button.setAttribute('role', 'menuitem')
     button.onclick = () => { this.closeMenu(); act() }
-    this.menu!.append(button)
+    parent.append(button)
+  }
+  /** Workers' spoken lines: pause them, or hear the ones waiting. Added once the host that speaks answers; with none, not at all. */
+  private async speechItems(menu: HTMLElement): Promise<void> {
+    const group = document.createElement('div')
+    menu.append(group)
+    const speech = await getDaemonJson<SpeechStatus>(`${this.opts.shuttleBase}/api/v1/speak`).catch(() => null)
+    if (this.menu !== menu || !speech?.available || !Array.isArray(speech.held)) return
+    const send = (values: { muted: boolean } | { inbox: 'play' }) => {
+      this.localError = null
+      void postDaemonJson(this.opts.shuttleBase, '/api/v1/speak', { ...values, recorder: speech.recorder }).catch(error => this.fail(error))
+    }
+    this.item(speech.muted ? 'Resume speech' : 'Pause speech', () => send({ muted: !speech.muted }), group)
+    const waiting = speech.held.reduce((sum, card) => sum + card.n, 0)
+    if (waiting && !speech.muted) this.item(`Hear ${waiting} waiting line${waiting === 1 ? '' : 's'}`, () => send({ inbox: 'play' }), group)
   }
   private showMenu(): void {
     if (this.menu) { this.closeMenu(); return }
@@ -277,6 +295,7 @@ export class ListenControl {
     if (speech && !speech.recovering) this.item(`Recover ${mutedAmount(speech.seconds)} said while muted`, () => this.recover())
     const quiet = this.cadence(state?.follow ?? true)
     menu.append(quiet)
+    void this.speechItems(menu)
     this.item("Today's transcript", () => {
       this.transcript?.dispose()
       this.transcript = new TranscriptPanel(this.opts.shuttleBase, state?.recorder, card.uid ?? card.id, this.opts.fiberSlug, this.dropdown)

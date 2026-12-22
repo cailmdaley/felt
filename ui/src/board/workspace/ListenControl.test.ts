@@ -133,3 +133,25 @@ it('uses the host Rex Microphone (desktop source) inside Rex on a phone without 
   mic.click()
   expect(voice.set).toHaveBeenCalledWith({ enabled: true, muted: false, source: 'desktop' })
 })
+
+it('pauses speech and plays the waiting lines on the host that speaks, and offers neither with no such host', async () => {
+  const speech = { available: true, muted: false, recorder: 'mac', held: [{ n: 2 }, { n: 1 }] }
+  const fetch = vi.fn(async (_url: string, init?: RequestInit) => new Response(JSON.stringify(init?.method === 'POST' ? {} : speech)))
+  vi.stubGlobal('fetch', fetch)
+  const labels = () => items().map(item => item.textContent)
+  const press = async (label: string) => {
+    opener.click()
+    await vi.waitFor(() => expect(labels()).toContain(label))
+    items().find(item => item.textContent === label)!.click()
+    return JSON.parse(String(fetch.mock.calls.at(-1)![1]!.body))
+  }
+  expect(await press('Pause speech')).toEqual({ muted: true, recorder: 'mac' })
+  expect(await press('Hear 3 waiting lines')).toEqual({ inbox: 'play', recorder: 'mac' })
+  speech.muted = true
+  expect(await press('Resume speech')).toEqual({ muted: false, recorder: 'mac' })
+
+  fetch.mockResolvedValue(new Response(JSON.stringify({ error: 'no host can speak: none has afplay' }), { status: 400 }))
+  opener.click()
+  await new Promise(resolve => setTimeout(resolve))
+  expect(labels().some(label => /speech|waiting/.test(label!))).toBe(false)
+})

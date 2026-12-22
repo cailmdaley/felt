@@ -9,6 +9,8 @@ let current: VoiceStatus
 let dock: Dock
 let voice: Voice
 const fetcher = vi.fn()
+/** The menu also asks the host that speaks about its lines; that read is not a voice request. */
+const spoken = vi.fn(async () => Response.json({ available: false }))
 const notify = () => (voice as unknown as { notify(): void }).notify()
 const q = <T extends HTMLElement = HTMLElement>(selector: string) => dock.el.querySelector<T>(selector)!
 const dropdown = () => q<HTMLButtonElement>('.listen-dropdown').click()
@@ -34,7 +36,7 @@ beforeEach(() => {
     }
     return Response.json(current)
   })
-  vi.stubGlobal('fetch', fetcher)
+  vi.stubGlobal('fetch', (url: string, init?: RequestInit) => url.endsWith('/speak') ? spoken() : fetcher(url, init))
 })
 afterEach(() => { dock?.reset(); document.body.replaceChildren(); vi.restoreAllMocks(); vi.clearAllMocks(); vi.unstubAllGlobals() })
 
