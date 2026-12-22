@@ -47,6 +47,27 @@ describe('raising land from notes', () => {
   it('stands higher where notes are cited', () => {
     expect(at(land, -11, 0)).toBeGreaterThan(at(land, 11, 0))
   })
+  it('runs every river unbroken to the sea', () => {
+    const { n, river, height } = land,
+      seen = new Uint8Array(n * n)
+    let rivers = 0
+    for (let i = 0; i < n * n; i++) {
+      if (river[i]! < 88 || seen[i]) continue
+      rivers++
+      let sea = false
+      const todo = [i]
+      seen[i] = 1
+      for (let c = todo.pop(); c !== undefined; c = todo.pop())
+        for (const by of [-1, 1, -n, n, -n - 1, -n + 1, n - 1, n + 1]) {
+          if (height[c + by]! <= 0) sea = true
+          if (river[c + by]! < 60 || seen[c + by]) continue
+          seen[c + by] = 1
+          todo.push(c + by)
+        }
+      expect(sea).toBe(true)
+    }
+    expect(rivers).toBeGreaterThan(0)
+  })
   it('raises the same land every time', () => {
     expect(finished(twoCountries()).height).toEqual(land.height)
   })
