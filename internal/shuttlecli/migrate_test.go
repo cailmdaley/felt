@@ -162,3 +162,29 @@ func TestMigrateReportsDaemonRefusalAndUnconfirmedResponse(t *testing.T) {
 		})
 	}
 }
+
+// A migration is unconfirmed only when the daemon may have had it: a
+// connection it dropped, not one that was never made.
+func TestMigrateIsUnconfirmedOnlyOnceSent(t *testing.T) {
+	t.Parallel()
+	for _, listening := range []bool{true, false} {
+		env := testEnv(t)
+		dir, st := newStore(t)
+		env.Set("SHUTTLE_HOST", "testhost")
+		for _, id := range []string{"from", "to"} {
+			seedShuttleRole(t, st, id, "active", map[string]any{"kind": "oneshot", "host": "testhost", "agent": "claude-opus"}, nil)
+		}
+		server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			panic(http.ErrAbortHandler)
+		}))
+		defer server.Close()
+		if !listening {
+			server.Close()
+		}
+		env.Set("SHUTTLE_DAEMON_URL", server.URL)
+		_, err := runIn(t, env, dir, "migrate", "to", "--from", "from")
+		if err == nil || strings.Contains(err.Error(), "migration not confirmed") != listening {
+			t.Errorf("listening %v: %v", listening, err)
+		}
+	}
+}
