@@ -39,6 +39,10 @@ interface PaletteItem {
 type Fiber = { uid: string; host: string }
 
 const PALETTE_STALE_MS = 15_000
+/** How long a search waits after a failed palette read; until then it searches the items it has. */
+const PALETTE_RETRY_MS = 5_000
+/** How often an unchanged Desk is drawn again, so that its rows' ages move. */
+const AGES_MS = 60_000
 const MAX_SEARCH_RESULTS = 30
 /** Where the Desk and a thread do not both fit: the thread stands alone, the Desk behind it (pages.css). */
 const ONE_PANE = '(max-width: 899px)'
@@ -106,12 +110,15 @@ export class DeskPage {
   private searchInput?: HTMLInputElement
   private searchResults?: HTMLDivElement
   private paletteItems: PaletteItem[] = []
-  private paletteFetchedAt = 0
+  /** When the palette may be read again. */
+  private paletteDueAt = 0
   private paletteInFlight: Promise<void> | null = null
   private saidTimer: number | undefined
   private disposed = false
   /** A render held back by an open menu or dialog, due once it closes. */
   private held = false
+  /** What the rows standing were drawn from, and when. */
+  private drawn: { from: string; at: number } | null = null
   /** The thread open beside the Desk and the column the Desk narrows to; `placed` once its card's row was drawn. */
   private beside: { fiber: Fiber; page: ThreadPage; column?: string; placed?: boolean } | null = null
   /** The thread last asked to open beside the Desk, shown once the thread page's code is read. */
@@ -178,12 +185,16 @@ export class DeskPage {
     document.addEventListener('keydown', this.onKeydown)
     window.addEventListener('popstate', this.onPop)
     this.stopMobileWatch = onMobileChange(() => { if (this.feed.loaded) this.render() })
-    this.unsubscribe = feed.subscribe(() => this.render())
+    this.unsubscribe = feed.subscribe(() => this.render(false))
     this.render()
     if (opts.route.fiber) this.show(opts.route.fiber)
   }
 
-  render(): void {
+  /**
+   * Draws the Desk. The feed's own word (`always` false) comes several times a
+   * minute, mostly with nothing new, and then leaves the rows that stand.
+   */
+  render(always = true): void {
     if (this.disposed) return
     if (!this.beside) document.title = 'Desk'
     if (!this.feed.loaded) {
@@ -197,6 +208,9 @@ export class DeskPage {
     this.status.hidden = !this.feed.failure
     if (this.feed.failure) this.status.textContent = this.feed.failure
 
+    const from = JSON.stringify([this.feed.cards, [...this.feed.board.waiting]]), now = Date.now()
+    if (!always && this.drawn?.from === from && now - this.drawn.at < AGES_MS) { this.held = false; return }
+
     // A menu or dialog over the Desk holds its rows: one is its anchor, and where focus returns.
     this.held = !!this.deskEl.firstChild && blockingDialogOpen()
     if (this.held) return
@@ -205,6 +219,7 @@ export class DeskPage {
     const focused = this.keyboard.focusedRow()
     const order = deskOrder(this.feed.index, this.feed.board.waiting)
     this.deskEl.replaceChildren(this.surfaces.renderDesk(order, this.feed.index))
+    this.drawn = { from, at: now }
     const arrived = this.narrow()
     this.restoreScroll(scroll)
     this.keyboard.refresh(arrived)
@@ -448,8 +463,9 @@ export class DeskPage {
 
   private async ensurePalette(): Promise<void> {
     if (this.paletteInFlight) return this.paletteInFlight
-    if (this.paletteFetchedAt > 0 && Date.now() - this.paletteFetchedAt < PALETTE_STALE_MS) return
+    if (Date.now() < this.paletteDueAt) return
 
+    let wait = PALETTE_RETRY_MS
     const request = fetch(`${this.opts.base}/api/v1/palette`)
       .then(async response => {
         if (!response.ok) return
@@ -464,11 +480,11 @@ export class DeskPage {
             typeof (item as PaletteItem).origin === 'string' &&
             (item as PaletteItem).origin!.length > 0,
         )
-        this.paletteFetchedAt = Date.now()
+        wait = PALETTE_STALE_MS
         if (!this.disposed) this.renderSearchResults()
       })
       .catch(() => { /* Keep previous items; capture row still works. */ })
-      .finally(() => { this.paletteInFlight = null })
+      .finally(() => { this.paletteInFlight = null; this.paletteDueAt = Date.now() + wait })
 
     this.paletteInFlight = request
     return request

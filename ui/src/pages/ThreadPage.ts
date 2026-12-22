@@ -3,7 +3,7 @@ import { composeStream, fiberOf, runningIn, type Channel, type Item } from '../b
 import { clockTime } from '../sdk/civilDay.js'
 import { attachConversationPicker } from '../board/conversationMenu.js'
 import { conversationDestinations, conversationDevice, CONVERSATION_OPENING_CHANGED, linkDestination, type WorkerOpener } from '../board/conversationOpening.js'
-import { postDaemonJson } from '../board/daemonApi.js'
+import { DaemonRequestError, postDaemonJson } from '../board/daemonApi.js'
 import type { MapFile } from '../board/family/model.js'
 import { buildFileViewer, disposeFileViewer, resumeFileViewer, suspendFileViewer } from '../board/FileViewerPanel.js'
 import { fileTabUrl } from '../board/documentResources.js'
@@ -158,8 +158,12 @@ export class ThreadPage {
   private full: { layer: HTMLElement; viewer: HTMLElement; steps?: number; landing?: number } | null = null
   private changesViewer: HTMLElement | null = null
   private changesKey: string | null = null
-  /** Local-store fallback when the board holds no row for this thread (e.g. a collaborator's host). */
-  private localRead: { state: 'loading' } | { state: 'ready'; entry: CompositeEntry } | { state: 'missing' } | null = null
+  /**
+   * Local-store fallback when the board holds no row for this thread (e.g. a collaborator's host).
+   * Only the store's own word that it has no such fiber is final; a read that
+   * failed is made again with the board's next (`reads`, the feed's count when it failed).
+   */
+  private localRead: { state: 'loading'; again: boolean } | { state: 'ready'; entry: CompositeEntry } | { state: 'missing' } | { state: 'failed'; reads: number } | null = null
   private localTab: 'note' | 'tapestry' = 'note'
   private localRenderedKey: string | null = null
   private localTapestryViewer: HTMLElement | null = null
@@ -715,18 +719,24 @@ export class ThreadPage {
     }
     const outsideFleet = !this.feed.hasOrigin(this.fiber.host)
     const notice = outsideFleet ? `Runs on ${this.fiber.host}, outside this fleet.` : 'This thread is not on the board.'
-    if (!this.localRead) {
-      this.localRead = { state: 'loading' }
+    if (!this.localRead || (this.localRead.state === 'failed' && this.localRead.reads !== this.feed.reads)) {
+      this.localRead = { state: 'loading', again: this.localRead !== null }
       readFiber(this.opts.base.replace(/\/+$/, ''), this.fiber.uid, 'local').then(
         entry => {
           this.localRead = { state: 'ready', entry }
           if (!this.disposed) this.render()
         },
-        () => {
-          this.localRead = { state: 'missing' }
+        (error: unknown) => {
+          this.localRead = error instanceof DaemonRequestError && error.status === 404 ? { state: 'missing' } : { state: 'failed', reads: this.feed.reads }
           if (!this.disposed) this.render()
         },
       )
+    }
+    if (this.localRead.state === 'failed' || (this.localRead.state === 'loading' && this.localRead.again)) {
+      this.localPane.hidden = true
+      this.el.removeAttribute('data-local')
+      this.status.textContent = `${notice} Its local copy could not be read; trying again.`
+      return
     }
     if (this.localRead.state === 'loading') {
       this.localPane.hidden = true
