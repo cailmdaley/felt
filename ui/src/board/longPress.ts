@@ -183,3 +183,37 @@ export function attachLongPress(el: HTMLElement, opts: LongPressOptions): () => 
     stopListeningToWindow()
   }
 }
+
+/**
+ * A held finger opens the context menu of whatever it is on. iOS sends no
+ * `contextmenu` for one, so an element that answers a right-click would have
+ * no menu on a phone: this sends it, at the finger, to the element pressed.
+ * Android's own, which follows a moment later, is dropped until the finger lifts.
+ */
+export function holdForMenu(el: HTMLElement, timers: Pick<LongPressOptions, 'setTimer' | 'clearTimer'> = {}): () => void {
+  let pressed: { target: Element; at: LongPressPoint } | null = null
+  const dropNative = (event: Event): void => { event.preventDefault(); event.stopImmediatePropagation() }
+  const lifted = (): void => {
+    window.removeEventListener('contextmenu', dropNative, true)
+    window.removeEventListener('pointerup', lifted, true)
+    window.removeEventListener('pointercancel', lifted, true)
+  }
+  // Capture, so the press is known before the tracker below is armed by it.
+  const down = (event: PointerEvent): void => {
+    lifted()
+    pressed = event.target instanceof Element ? { target: event.target, at: { x: event.clientX, y: event.clientY } } : null
+  }
+  el.addEventListener('pointerdown', down, true)
+  const detach = attachLongPress(el, {
+    ...timers,
+    onFire: () => {
+      if (!pressed?.target.isConnected) return
+      const { target, at } = pressed
+      target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: at.x, clientY: at.y }))
+      window.addEventListener('contextmenu', dropNative, true)
+      window.addEventListener('pointerup', lifted, true)
+      window.addEventListener('pointercancel', lifted, true)
+    },
+  })
+  return () => { lifted(); detach(); el.removeEventListener('pointerdown', down, true) }
+}

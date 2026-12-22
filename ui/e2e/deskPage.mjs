@@ -28,6 +28,17 @@ try {
     const strip = head.locator('.kbn-row-acts')
     if (touch) {
       assert.equal(await p.locator('.kbn-row-acts:visible').count(), 0, 'where nothing hovers, the ages stay')
+      // Real touches: iOS sends no contextmenu for a held finger, so the page sends its own.
+      const cdp = await context.newCDPSession(p)
+      const box = await head.boundingBox()
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: box.x + 60, y: box.y + box.height / 2 }] })
+      await p.locator('.kbn-verb-menu').waitFor()
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+      await shot('held')
+      assert.equal(await p.locator('.kbn-verb-menu').count(), 1, 'a held finger opens the row\'s acts, and lifting it leaves them open')
+      assert.equal(await split(), 0, 'and no thread')
+      await p.keyboard.press('Escape')
+      await p.locator('.kbn-verb-menu').waitFor({ state: 'detached' })
     } else {
       assert.equal(await strip.isVisible(), false, 'at rest a row shows its age')
       await head.hover()
