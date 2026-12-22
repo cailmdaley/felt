@@ -244,9 +244,7 @@ defmodule Shuttle.RemoteFiberRegistry do
     store_dir = Keyword.get(opts, :store_dir, default_store_dir())
     persisted = RegistryCommon.load_all(store_dir)
 
-    table = RegistryCommon.publish_table(__MODULE__)
     clock = Keyword.get(opts, :clock, &DateTime.utc_now/0)
-    :ets.insert(table, {:demand, %{last_read_at: nil, clock: clock}})
 
     state = %State{
       remotes: remotes,
@@ -260,7 +258,7 @@ defmodule Shuttle.RemoteFiberRegistry do
       request_timeout_ms: Keyword.get(opts, :request_timeout_ms, @default_request_timeout_ms),
       store_dir: store_dir,
       clock: clock,
-      table: table
+      table: RegistryCommon.publish_table(__MODULE__, clock)
     }
 
     state =
@@ -289,11 +287,11 @@ defmodule Shuttle.RemoteFiberRegistry do
   end
 
   @impl true
-  def handle_cast(:read, state), do: {:noreply, mark_read(state)}
+  def handle_cast(:read, state), do: {:noreply, RegistryCommon.mark_read(state)}
 
   @impl true
   def handle_call(:refresh_now, from, state) do
-    state = state |> mark_read() |> reload_remotes()
+    state = state |> RegistryCommon.mark_read() |> reload_remotes()
     refresh_and_park(state, from, state.remotes)
   end
 
@@ -348,13 +346,6 @@ defmodule Shuttle.RemoteFiberRegistry do
   def handle_info(_msg, state), do: {:noreply, state}
 
   defp now(%State{clock: clock}), do: clock.()
-
-  defp mark_read(state) do
-    state = RegistryCommon.mark_read(state)
-
-    :ets.insert(state.table, {:demand, Map.take(state, [:last_read_at, :clock])})
-    state
-  end
 
   # ── Published feeds ──
 
@@ -658,7 +649,7 @@ defmodule Shuttle.RemoteFiberRegistry do
 
   # Runs in the reader's process.
   defp build_feeds_view(table) do
-    [{:demand, demand}] = :ets.lookup(table, :demand)
+    demand = RegistryCommon.demand(table)
     now = demand.clock.()
 
     for {name, entry} <- :ets.select(table, [{{{:feed, :"$1"}, :"$2"}, [], [{{:"$1", :"$2"}}]}]),

@@ -21,9 +21,9 @@ defmodule Shuttle.RemoteRegistry do
   their own deadlines. Failures mark the origin as stale or recovering.
 
   Probes and recovery steps run inline, one remote after another, so readers
-  never call the registry: it publishes its entries to an ETS table after
-  every change, and `snapshots/1` and `snapshot/2` build their views from that
-  table while a slow remote holds the registry's process.
+  never call the registry: it publishes each remote's entry to an ETS table
+  when it changes, and `snapshots/1`, `snapshot/2` and `fleet/1` build their
+  views from that table while a slow remote holds the registry's process.
 
   ## Configuration
 
@@ -107,7 +107,7 @@ defmodule Shuttle.RemoteRegistry do
       :tripped_poll_floor_ms,
       :trip_cooldown_schedule_ms,
       :remotes_token,
-      :published,
+      :table,
       clock: &DateTime.utc_now/0,
       last_read_at: nil,
       reload_from_file?: false,
@@ -187,10 +187,18 @@ defmodule Shuttle.RemoteRegistry do
   """
   @spec snapshots(GenServer.server()) :: %{String.t() => map()}
   def snapshots(server) do
-    case published(server) do
-      nil -> %{}
-      state -> build_snapshots_view(state)
-    end
+    view =
+      RegistryCommon.read_published(__MODULE__, server, %{}, fn table ->
+        demand = RegistryCommon.demand(table)
+
+        for {name, entry} <-
+              :ets.select(table, [{{:"$1", :_, :_, :_, :"$2"}, [], [{{:"$1", :"$2"}}]}]),
+            into: %{},
+            do: {name, view_entry(entry, demand)}
+      end)
+
+    GenServer.cast(server, :read)
+    view
   end
 
   @doc """
@@ -199,20 +207,45 @@ defmodule Shuttle.RemoteRegistry do
   """
   @spec snapshot(GenServer.server(), String.t()) :: map() | nil
   def snapshot(server, name) do
-    case published(server) do
-      nil -> nil
-      state -> build_one_view(state, name)
-    end
+    view =
+      RegistryCommon.read_published(__MODULE__, server, nil, fn table ->
+        case :ets.lookup(table, name) do
+          [{_, _, _, _, entry}] -> view_entry(entry, RegistryCommon.demand(table))
+          [] -> nil
+        end
+      end)
+
+    GenServer.cast(server, :read)
+    view
   end
 
-  # The registry's published entries, with the read registered as demand for
-  # the polling cadence. nil when no registry runs.
-  defp published(server) do
+  @doc """
+  Each remote's last poll and running workers, as
+  `%{name => %{remote, last_polled_at, running}}`, for filing a thread by
+  whether its worker runs anywhere in the fleet
+  (`Shuttle.Threads.with_fleet/4`). `nil` before the first sweep has finished
+  and when no registry runs. Reading it asks for no faster polling.
+  """
+  @spec fleet(GenServer.server()) :: %{String.t() => map()} | nil
+  def fleet(server \\ Shuttle.Env.server(__MODULE__)) do
     RegistryCommon.read_published(__MODULE__, server, nil, fn table ->
-      [{:snapshots, snapshots, clock}] = :ets.lookup(table, :snapshots)
-      [{:last_read_at, last_read_at}] = :ets.lookup(table, :last_read_at)
-      GenServer.cast(server, :read)
-      %State{snapshots: snapshots, last_read_at: last_read_at, clock: clock}
+      if :ets.member(table, :swept) do
+        demand = RegistryCommon.demand(table)
+
+        # The snapshots, which are most of the table, stay in it.
+        for {name, remote, last_polled_at, running} <-
+              :ets.select(table, [
+                {{:"$1", :"$2", :"$3", :"$4", :_}, [], [{{:"$1", :"$2", :"$3", :"$4"}}]}
+              ]),
+            into: %{} do
+          {name,
+           %{
+             remote: RegistryCommon.polling_remote(demand, remote),
+             last_polled_at: last_polled_at,
+             running: running
+           }}
+        end
+      end
     end)
   end
 
@@ -285,10 +318,7 @@ defmodule Shuttle.RemoteRegistry do
         inspect(Enum.map(remotes, & &1.name))
     )
 
-    snapshots =
-      Map.new(remotes, fn remote ->
-        {remote.name, initial_entry(remote)}
-      end)
+    clock = Keyword.get(opts, :clock, &DateTime.utc_now/0)
 
     state = %State{
       remotes: remotes,
@@ -301,15 +331,13 @@ defmodule Shuttle.RemoteRegistry do
       backoff_schedule_ms: backoff_schedule_ms,
       tripped_poll_floor_ms: tripped_poll_floor_ms,
       trip_cooldown_schedule_ms: trip_cooldown_schedule_ms,
-      snapshots: snapshots,
       reload_from_file?: reload_from_file?,
       remotes_token: Shuttle.Remotes.config_token(),
-      clock: Keyword.get(opts, :clock, &DateTime.utc_now/0),
-      published: RegistryCommon.publish_table(__MODULE__)
+      clock: clock,
+      table: RegistryCommon.publish_table(__MODULE__, clock)
     }
 
-    :ets.insert(state.published, {:last_read_at, nil})
-    publish(state)
+    state = Enum.reduce(remotes, state, &put_entry(&2, &1.name, initial_entry(&1)))
 
     state =
       if not auto_poll do
@@ -323,9 +351,7 @@ defmodule Shuttle.RemoteRegistry do
 
   @impl true
   def handle_cast(:read, state) do
-    state = RegistryCommon.mark_read(state)
-    :ets.insert(state.published, {:last_read_at, state.last_read_at})
-    {:noreply, state}
+    {:noreply, RegistryCommon.mark_read(state)}
   end
 
   @impl true
@@ -348,7 +374,7 @@ defmodule Shuttle.RemoteRegistry do
               last_action: "recovery manually reset; re-running cascade"
           })
 
-        {:reply, :ok, publish(%{state | snapshots: Map.put(state.snapshots, name, entry)})}
+        {:reply, :ok, put_entry(state, name, entry)}
 
       _entry ->
         {:reply, {:error, :not_tripped}, state}
@@ -356,9 +382,7 @@ defmodule Shuttle.RemoteRegistry do
   end
 
   def handle_call(:poll_now, _from, state) do
-    state = state |> RegistryCommon.mark_read() |> poll_all()
-    :ets.insert(state.published, {:last_read_at, state.last_read_at})
-    {:reply, :ok, state}
+    {:reply, :ok, state |> RegistryCommon.mark_read() |> poll_all()}
   end
 
   @impl true
@@ -389,7 +413,13 @@ defmodule Shuttle.RemoteRegistry do
       )
     end
 
-    next
+    Enum.each(removed, &:ets.delete(state.table, &1))
+    kept = Map.drop(state.snapshots, removed)
+
+    # Over the entries as last published, so each one that moved is published.
+    Enum.reduce(next.snapshots, %{next | snapshots: kept}, fn {name, entry}, acc ->
+      put_entry(acc, name, entry)
+    end)
   end
 
   defp remote_names(%State{remotes: remotes}), do: Enum.map(remotes, & &1.name)
@@ -399,42 +429,23 @@ defmodule Shuttle.RemoteRegistry do
   # Every poll cycle — tick or the synchronous `poll_now/1` — starts by picking
   # up a fleet edit, so the two paths can never disagree about the fleet.
   defp poll_all(%State{} = state) do
-    state |> reload_remotes() |> publish() |> poll_configured() |> report_fleet()
-  end
-
-  # Readers see each remote's entry as soon as its probe lands, not after the
-  # whole sweep. Unchanged entries are the same terms, so the comparison is
-  # cheap and an idle tick writes nothing.
-  defp publish(%State{} = state) do
-    case :ets.lookup(state.published, :snapshots) do
-      [{:snapshots, snapshots, _clock}] when snapshots == state.snapshots -> :ok
-      _ -> :ets.insert(state.published, {:snapshots, state.snapshots, state.clock})
-    end
-
+    state = state |> reload_remotes() |> poll_configured()
+    :ets.insert(state.table, {:swept, true})
     state
   end
 
-  # The Poller files threads by whether a worker runs anywhere in the fleet.
-  # It keeps this report rather than calling a registry whose sweep can hold
-  # its mailbox for a slow remote's whole timeout; it reads staleness off each
-  # remote's `last_polled_at`, so a report that stops coming ages out.
-  defp report_fleet(%State{} = state) do
-    fleet =
-      Map.new(state.snapshots, fn {name, entry} ->
-        {name,
-         %{
-           remote: RegistryCommon.polling_remote(state, entry.remote),
-           last_polled_at: entry.last_polled_at,
-           running: running_keys(entry.snapshot)
-         }}
-      end)
-
-    case GenServer.whereis(Shuttle.Env.server(Shuttle.Poller)) do
-      pid when is_pid(pid) -> send(pid, {:fleet, fleet})
-      _ -> :ok
+  # Readers see a remote's entry as soon as its probe lands, not after the whole
+  # sweep. An unchanged entry is the same term, so an idle tick writes nothing.
+  # The row carries beside the entry what `fleet/1` reads, so that it need not
+  # copy the entry's whole snapshot out.
+  defp put_entry(%State{} = state, name, entry) do
+    if Map.get(state.snapshots, name) == entry do
+      state
+    else
+      row = {name, entry.remote, entry.last_polled_at, running_keys(entry.snapshot), entry}
+      :ets.insert(state.table, row)
+      %{state | snapshots: Map.put(state.snapshots, name, entry)}
     end
-
-    state
   end
 
   # A remote's running workers, by every key its roster can name them with.
@@ -455,8 +466,7 @@ defmodule Shuttle.RemoteRegistry do
 
     Enum.reduce(remotes, state, fn remote, acc ->
       prev = Map.get(acc.snapshots, remote.name, initial_entry(remote))
-      next = poll_remote(prev, state, now, now_ms)
-      publish(%{acc | snapshots: Map.put(acc.snapshots, remote.name, next)})
+      put_entry(acc, remote.name, poll_remote(prev, state, now, now_ms))
     end)
   end
 
@@ -1234,33 +1244,14 @@ defmodule Shuttle.RemoteRegistry do
 
   # ── Views ──
 
-  defp build_snapshots_view(%State{} = state) do
-    now = state.clock.()
+  # Runs in the reader's process.
+  defp view_entry(entry, demand) do
+    remote = RegistryCommon.polling_remote(demand, entry.remote)
 
-    Map.new(state.snapshots, fn {name, entry} ->
-      {name,
-       view_entry(%{entry | remote: RegistryCommon.polling_remote(state, entry.remote)}, now)}
-    end)
-  end
-
-  defp build_one_view(%State{} = state, name) do
-    case Map.get(state.snapshots, name) do
-      nil ->
-        nil
-
-      entry ->
-        view_entry(
-          %{entry | remote: RegistryCommon.polling_remote(state, entry.remote)},
-          state.clock.()
-        )
-    end
-  end
-
-  defp view_entry(%{remote: remote} = entry, now) do
     %{
       snapshot: entry.snapshot,
       last_polled_at: entry.last_polled_at,
-      stale: Remote.stale?(remote, entry.last_polled_at, now),
+      stale: Remote.stale?(remote, entry.last_polled_at, demand.clock.()),
       last_error: entry.last_error,
       recovery: recovery_view(entry.recovery)
     }
