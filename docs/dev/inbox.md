@@ -202,7 +202,7 @@ Delayed messages accept fiber addresses only: a session inbox has no delayed-mes
 
 The `not_before` wish passes through `/api/v1/deliver` to the owner's `Enqueue`.
 A future entry causes no ask clear, family-board message row, launch reservation, consumption, transport emission or idle subscription at enqueue.
-Every poll consumes live workers and scans dormant fibers with `inbox pending --waking`, whose count excludes future entries.
+Every poll consumes the live workers with something due and scans dormant fibers with `inbox pending --waking`; both counts exclude future entries.
 The first poll at or after the instant applies the ordinary consumer rule.
 Staleness age starts at the later of `queued_at` and `not_before`, not when the reminder was written.
 Retention expires only thread notices, which are never delayed.
@@ -385,7 +385,7 @@ A fresh Codex or Pi conversation becomes the receiver only once the daemon has c
 A session that dies before taking the batch, a launch the Poller refuses or holds after the reservation, or a lease that lapses leaves the entries pending, and the next consume of the fiber with no worker reserves them again.
 While a lease stands, a live worker other than the reserving one leaves the reserved entries to its hook; once it passes, they are consumed as any other.
 
-Each poll consumes every live worker's inbox and asks one `shuttle inbox pending --waking` call about every gated-in fiber with no worker.
+Each poll asks one `shuttle inbox pending` call about every live worker and consumes the inboxes with something due, and each of the others once every ten minutes. It asks one `shuttle inbox pending --waking` call about every gated-in fiber with no worker.
 It counts the due entries that ask for a turn, free or held by an open batch, and counts none while a reservation in its lease still owes one; a fiber with a count is started as above.
 The count reads files only, so it includes held batches that a confirmed receipt or a superseded thread result has already resolved; the consume that follows settles them and answers `wait`, and the next poll counts none.
 Under the boot quarantine that consume does not run, so a fiber with only such a batch is drawn as held until the hold comes off, and then settles without a launch.

@@ -103,10 +103,13 @@ defmodule Shuttle.Terminal.RexLayout do
     end
   end
 
-  defp observe_family(runner, root, focused) do
+  # `raw_sessions` was listed before the lock. A session gone since then answers
+  # not_found to its own read; one made since then is listed again.
+  defp observe_family(runner, root, focused, raw_sessions) do
     with {:ok, doc} <- Bindings.read(),
-         {:ok, raw_sessions} <- Rex.sessions(runner) do
-      sid = get_in(doc, ["families", root])
+         sid = get_in(doc, ["families", root]),
+         listed? = is_nil(sid) or Enum.any?(raw_sessions, &(&1["session_id"] == sid)),
+         {:ok, raw_sessions} <- if(listed?, do: {:ok, raw_sessions}, else: Rex.sessions(runner)) do
       raw = sid && Enum.find(raw_sessions, &(&1["session_id"] == sid))
 
       sessions_result =
@@ -347,23 +350,8 @@ defmodule Shuttle.Terminal.RexLayout do
 
     maybe_lock(locked?, root, fn ->
       with {:ok, server, state} <- ensure_server_id(runner, state),
-           {:ok, page_blk} <- Pages.page_block(target.url),
-           spec = %{
-             "label" => label,
-             "initial_windows" => [
-               %{
-                 "window_label" => target.window_label,
-                 "layout" => %{"block" => page_blk}
-               }
-             ]
-           },
-           {:ok,
-            %{
-              "session_id" => "session:" <> _ = sid,
-              "initial_windows" => [
-                %{"window_id" => "window:" <> _ = wid, "block_ids" => ["block:" <> _ = bid]}
-              ]
-            }} <- Rex.create(runner, spec, timeout_ms: Pages.launch_timeout_ms()),
+           {:ok, sid, wid, bid} <-
+             Pages.create_session(runner, label, target.window_label, target.url),
            :ok <- Bindings.put_family(root, sid, server),
            :ok <-
              if(view != nil,
@@ -376,12 +364,6 @@ defmodule Shuttle.Terminal.RexLayout do
                else: :ok
              ) do
         {:ok, %{state | created: Map.put(state.created, root, sid), any_created?: true}}
-      else
-        {:ok, reply} ->
-          {:error, {:unknown, "invalid Rex session.create reply: #{inspect(reply)}"}}
-
-        error ->
-          error
       end
     end)
   end
@@ -397,10 +379,7 @@ defmodule Shuttle.Terminal.RexLayout do
 
     maybe_lock(locked?, root, fn ->
       with {:ok, server, state} <- ensure_server_id(runner, state),
-           {:ok, page_blk} <- Pages.page_block(view.url),
-           spec = %{"window_label" => view.window_label, "layout" => %{"block" => page_blk}},
-           {:ok, %{"window_id" => "window:" <> _ = wid, "block_ids" => ["block:" <> _ = bid]}} <-
-             Rex.new_window(runner, sid, spec, timeout_ms: Pages.launch_timeout_ms()),
+           {:ok, wid, bid} <- Pages.new_window(runner, sid, view.window_label, view.url),
            :ok <- move_window_first(runner, sid, wid),
            :ok <- Bindings.put_view(root, view_record(sid, wid, bid, view), server),
            :ok <-
@@ -409,9 +388,6 @@ defmodule Shuttle.Terminal.RexLayout do
                else: :ok
              ) do
         {:ok, state}
-      else
-        {:ok, reply} -> {:error, {:unknown, "invalid Rex new_window reply: #{inspect(reply)}"}}
-        error -> error
       end
     end)
   end
@@ -426,16 +402,10 @@ defmodule Shuttle.Terminal.RexLayout do
 
     maybe_lock(locked?, root, fn ->
       with {:ok, server, state} <- ensure_server_id(runner, state),
-           {:ok, page_blk} <- Pages.page_block(dp.url),
-           spec = %{"window_label" => dp.window_label, "layout" => %{"block" => page_blk}},
-           {:ok, %{"window_id" => "window:" <> _ = wid, "block_ids" => ["block:" <> _ = bid]}} <-
-             Rex.new_window(runner, sid, spec, timeout_ms: Pages.launch_timeout_ms()),
+           {:ok, wid, bid} <- Pages.new_window(runner, sid, dp.window_label, dp.url),
            place = place_record(sid, wid, bid, dp),
            :ok <- Bindings.put_place(dp.uid, place, server) do
         {:ok, state}
-      else
-        {:ok, reply} -> {:error, {:unknown, "invalid Rex new_window reply: #{inspect(reply)}"}}
-        error -> error
       end
     end)
   end
@@ -461,22 +431,7 @@ defmodule Shuttle.Terminal.RexLayout do
        ) do
     maybe_lock(locked?, root, fn ->
       with {:ok, server, state} <- ensure_server_id(runner, state),
-           {:ok, page_blk} <- Pages.page_block(url),
-           {:ok, %{"block_ids" => ["block:" <> _ = page_id]}} <-
-             Rex.call(
-               runner,
-               "session.new_split",
-               %{
-                 "anchor_id" => anchor_id,
-                 "direction" => "horizontal",
-                 "side" => "after",
-                 "ratio" => 0.5,
-                 "layout" => %{"block" => page_blk},
-                 "focus" => false
-               },
-               session: sid,
-               timeout_ms: Pages.split_timeout_ms()
-             ),
+           {:ok, page_id} <- Pages.new_split(runner, sid, anchor_id, url),
            place = %{
              "session_id" => sid,
              "window_id" => wid,
@@ -516,23 +471,13 @@ defmodule Shuttle.Terminal.RexLayout do
                else: :ok
              ) do
         {:ok, state}
-      else
-        {:ok, reply} -> {:error, {:unknown, "invalid Rex split reply: #{inspect(reply)}"}}
-        error -> error
       end
     end)
   end
 
   defp apply_one(runner, {:close_block, %{session_id: sid, block_id: bid} = args}, state, locked?) do
     maybe_lock(locked?, args[:family], fn ->
-      result =
-        case Rex.call(runner, "block.close", %{"block_id" => bid}, session: sid) do
-          {:ok, _} -> :ok
-          {:error, :not_found} -> :ok
-          error -> error
-        end
-
-      with :ok <- result,
+      with :ok <- Rex.gone_ok(Rex.call(runner, "block.close", %{"block_id" => bid}, session: sid)),
            :ok <- Bindings.clear_page_blocks(MapSet.new([bid])) do
         {:ok, state}
       end
@@ -546,14 +491,7 @@ defmodule Shuttle.Terminal.RexLayout do
          locked?
        ) do
     maybe_lock(locked?, root, fn ->
-      result =
-        case Rex.close_window(runner, sid, wid) do
-          {:ok, _} -> :ok
-          {:error, :not_found} -> :ok
-          error -> error
-        end
-
-      with :ok <- result,
+      with :ok <- Rex.gone_ok(Rex.close_window(runner, sid, wid)),
            :ok <-
              if(args[:uid] && args[:observed],
                do: Bindings.delete_place(args[:uid], args[:observed]),
@@ -571,14 +509,7 @@ defmodule Shuttle.Terminal.RexLayout do
 
   defp apply_one(runner, {:close_session, %{session_id: sid, family: root}}, state, locked?) do
     maybe_lock(locked?, root, fn ->
-      result =
-        case Rex.destroy(runner, sid) do
-          {:ok, _} -> :ok
-          {:error, :not_found} -> :ok
-          error -> error
-        end
-
-      with :ok <- result,
+      with :ok <- Rex.gone_ok(Rex.destroy(runner, sid)),
            :ok <- Bindings.delete_family(root, sid) do
         {:ok, state}
       end
@@ -682,7 +613,7 @@ defmodule Shuttle.Terminal.RexLayout do
             Enum.reduce_while(roots, {:ok, false}, fn root, {:ok, any_created?} ->
               fam_result =
                 Backend.family_lock(root, fn ->
-                  with {:ok, observed} <- observe_family(runner, root, focused) do
+                  with {:ok, observed} <- observe_family(runner, root, focused, raw_sessions) do
                     des_all =
                       desired(%{
                         fibers: fibers,
@@ -865,53 +796,33 @@ defmodule Shuttle.Terminal.RexLayout do
   defp open_tab(runner, kind, sid, server, identity, base) do
     url = Pages.surface_url(base, kind)
 
-    with {:ok, page_blk} <- Pages.page_block(url),
-         spec = %{"window_label" => surface_label(kind), "layout" => %{"block" => page_blk}},
-         {:ok, %{"window_id" => "window:" <> _ = wid, "block_ids" => ["block:" <> _ = bid]}} <-
-           Rex.new_window(runner, sid, spec, timeout_ms: Pages.launch_timeout_ms()),
+    with {:ok, wid, bid} <- Pages.new_window(runner, sid, surface_label(kind), url),
          entry = %{"session_id" => sid, "window_id" => wid, "page_block_id" => bid, "url" => url},
          :ok <- Bindings.put_surface(Atom.to_string(kind), entry, server),
          :ok <- maybe_set_instance(identity) do
       :ok
-    else
-      {:ok, reply} -> {:error, {:unknown, "invalid Rex new_window reply: #{inspect(reply)}"}}
-      error -> error
     end
   end
 
   defp surface_label(kind), do: Keyword.fetch!(Pages.surfaces(), kind)
 
   defp create_desk_session(runner, server, identity, base) do
-    with {:ok, page_blk} <- Pages.page_block(Pages.surface_url(base, :desk)),
-         spec = %{
-           "label" => "Desk",
-           "initial_windows" => [
-             %{"window_label" => surface_label(:desk), "layout" => %{"block" => page_blk}}
-           ]
-         },
-         {:ok,
-          %{
-            "session_id" => "session:" <> _ = sid,
-            "initial_windows" => [
-              %{"window_id" => "window:" <> _ = wid, "block_ids" => ["block:" <> _ = bid]}
-            ]
-          }} <- Rex.create(runner, spec, timeout_ms: Pages.launch_timeout_ms()),
+    url = Pages.surface_url(base, :desk)
+
+    with {:ok, sid, wid, bid} <-
+           Pages.create_session(runner, "Desk", surface_label(:desk), url),
          :ok <- move_desk_first(runner, sid),
          desk = %{"session_id" => sid, "window_id" => wid, "page_block_id" => bid},
          :ok <- Bindings.put_surface("desk", desk, server),
          :ok <- maybe_set_instance(identity) do
       {:ok, sid}
-    else
-      {:ok, reply} -> {:error, {:unknown, "invalid Rex session.create reply: #{inspect(reply)}"}}
-      error -> error
     end
   end
 
   defp restore_desk_window(runner, sid, server, identity, base) do
-    with {:ok, page_blk} <- Pages.page_block(Pages.surface_url(base, :desk)),
-         spec = %{"window_label" => surface_label(:desk), "layout" => %{"block" => page_blk}},
-         {:ok, %{"window_id" => "window:" <> _ = wid, "block_ids" => ["block:" <> _ = bid]}} <-
-           Rex.new_window(runner, sid, spec, timeout_ms: Pages.launch_timeout_ms()),
+    url = Pages.surface_url(base, :desk)
+
+    with {:ok, wid, bid} <- Pages.new_window(runner, sid, surface_label(:desk), url),
          desk = %{"session_id" => sid, "window_id" => wid, "page_block_id" => bid},
          :ok <- Bindings.put_surface("desk", desk, server),
          :ok <- maybe_set_instance(identity) do
@@ -920,9 +831,6 @@ defmodule Shuttle.Terminal.RexLayout do
       {:error, :not_found} ->
         with {:ok, new_sid} <- create_desk_session(runner, server, identity, base),
              do: {:ok, new_sid, true}
-
-      {:ok, reply} ->
-        {:error, {:unknown, "invalid Rex new_window reply: #{inspect(reply)}"}}
 
       error ->
         error
@@ -1029,21 +937,13 @@ defmodule Shuttle.Terminal.RexLayout do
   defp raw_page_block?(_), do: false
 
   defp close_window_if_present(runner, sid, wid) do
-    case Rex.close_window(runner, sid, wid) do
-      {:ok, _} -> :ok
-      {:error, :not_found} -> :ok
-      error -> error
-    end
+    Rex.gone_ok(Rex.close_window(runner, sid, wid))
   end
 
   defp destroy_empty_desk(runner, sid) do
     case Rex.blocks(runner, sid) do
       {:ok, []} ->
-        case Rex.destroy(runner, sid) do
-          {:ok, _} -> :ok
-          {:error, :not_found} -> :ok
-          error -> error
-        end
+        Rex.gone_ok(Rex.destroy(runner, sid))
 
       {:ok, _} ->
         :ok
@@ -1383,22 +1283,7 @@ defmodule Shuttle.Terminal.RexLayout do
     sid = place["session_id"]
     wid = place["window_id"]
 
-    with {:ok, page_blk} <- Pages.page_block(url),
-         {:ok, %{"block_ids" => ["block:" <> _ = page_id]}} <-
-           Rex.call(
-             runner,
-             "session.new_split",
-             %{
-               "anchor_id" => anchor_bid,
-               "direction" => "horizontal",
-               "side" => "after",
-               "ratio" => 0.5,
-               "layout" => %{"block" => page_blk},
-               "focus" => false
-             },
-             session: sid,
-             timeout_ms: Pages.split_timeout_ms()
-           ) do
+    with {:ok, page_id} <- Pages.new_split(runner, sid, anchor_bid, url) do
       updated =
         place
         |> Map.put("page_block_id", page_id)
@@ -1419,9 +1304,6 @@ defmodule Shuttle.Terminal.RexLayout do
            :ok <- Bindings.set_instance(identity["instance_id"]) do
         {:ok, updated, false}
       end
-    else
-      {:ok, reply} -> {:error, {:unknown, "invalid Rex split reply: #{inspect(reply)}"}}
-      error -> error
     end
   end
 
@@ -1481,59 +1363,36 @@ defmodule Shuttle.Terminal.RexLayout do
     sid = if doc["server"] == server, do: get_in(doc, ["families", root])
     existing_session? = sid != nil and Enum.any?(sessions, &(&1["session_id"] == sid))
 
-    with {:ok, page_blk} <- Pages.page_block(url) do
-      window_spec = %{"window_label" => window_label, "layout" => %{"block" => page_blk}}
+    created =
+      if existing_session? do
+        with {:ok, wid, bid} <- Pages.new_window(runner, sid, window_label, url),
+             :ok <- if(path == root, do: move_window_first(runner, sid, wid), else: :ok),
+             do: {:ok, sid, wid, bid, false}
+      else
+        with {:ok, new_sid, wid, bid} <-
+               Pages.create_session(runner, session_label, window_label, url),
+             :ok <- Bindings.put_family(root, new_sid, server),
+             do: {:ok, new_sid, wid, bid, true}
+      end
 
-      created =
-        if existing_session? do
-          with {:ok, %{"window_id" => "window:" <> _ = wid, "block_ids" => ["block:" <> _ = bid]}} <-
-                 Rex.new_window(runner, sid, window_spec, timeout_ms: Pages.launch_timeout_ms()),
-               :ok <- if(path == root, do: move_window_first(runner, sid, wid), else: :ok) do
-            {:ok, sid, wid, bid, false}
-          else
-            {:ok, reply} ->
-              {:error, {:unknown, "invalid Rex new_window reply: #{inspect(reply)}"}}
+    with {:ok, place_sid, wid, bid, new_session?} <- created do
+      place =
+        %{
+          "session_id" => place_sid,
+          "window_id" => wid,
+          "page_block_id" => bid,
+          "family" => root,
+          "fiber" => path,
+          "depth" => depth,
+          "asked_at" => now_iso,
+          "page_closed" => false
+        }
+        |> maybe_put_on_demand(on_demand?)
 
-            error ->
-              error
-          end
-        else
-          spec = %{"label" => session_label, "initial_windows" => [window_spec]}
-
-          with {:ok,
-                %{
-                  "session_id" => "session:" <> _ = new_sid,
-                  "initial_windows" => [
-                    %{"window_id" => "window:" <> _ = wid, "block_ids" => ["block:" <> _ = bid]}
-                  ]
-                }} <- Rex.create(runner, spec, timeout_ms: Pages.launch_timeout_ms()),
-               :ok <- Bindings.put_family(root, new_sid, server) do
-            {:ok, new_sid, wid, bid, true}
-          else
-            {:ok, reply} -> {:error, {:unknown, "invalid Rex create reply: #{inspect(reply)}"}}
-            error -> error
-          end
-        end
-
-      with {:ok, place_sid, wid, bid, new_session?} <- created do
-        place =
-          %{
-            "session_id" => place_sid,
-            "window_id" => wid,
-            "page_block_id" => bid,
-            "family" => root,
-            "fiber" => path,
-            "depth" => depth,
-            "asked_at" => now_iso,
-            "page_closed" => false
-          }
-          |> maybe_put_on_demand(on_demand?)
-
-        with :ok <- Bindings.put_place(uid, place, server),
-             :ok <- sync_root_view(doc, root, path, uid, place, server),
-             :ok <- Bindings.set_instance(identity["instance_id"]) do
-          {:ok, place, new_session?}
-        end
+      with :ok <- Bindings.put_place(uid, place, server),
+           :ok <- sync_root_view(doc, root, path, uid, place, server),
+           :ok <- Bindings.set_instance(identity["instance_id"]) do
+        {:ok, place, new_session?}
       end
     end
   end

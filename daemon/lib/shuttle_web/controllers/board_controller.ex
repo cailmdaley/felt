@@ -6,13 +6,39 @@ defmodule ShuttleWeb.BoardController do
   use Phoenix.Controller, formats: [:json]
 
   import ShuttleWeb.RelayHelpers,
-    only: [integer_param: 3, json_with_validator: 3, bad_param: 2, rotating_file_tokens: 1]
+    only: [
+      integer_param: 3,
+      json_with_validator: 3,
+      remember_validator: 3,
+      bad_param: 2,
+      rotating_file_tokens: 1
+    ]
 
   alias Shuttle.{Board, BoardFamily, CommitLedger, EventStream, PersonPosts, Poller}
-  alias Shuttle.{RemoteTemporalRegistry, SessionLedger, ThreadMarks}
+  alias Shuttle.{RemoteFiberRegistry, RemoteTemporalRegistry, SessionLedger, ThreadMarks}
   alias ShuttleWeb.TemporalComposite, as: Composite
 
-  def family(conn, params) do
+  def family(conn, params),
+    do: remember_validator(conn, family_versions(params), &serve_family(&1, params))
+
+  # Everything `serve_family/2` reads, by version where it is many records.
+  defp family_versions(params) do
+    %{
+      params: params,
+      host: Poller.own_host_id(),
+      fibers: Poller.Publisher.feed_version(),
+      remote_fibers:
+        Map.new(RemoteFiberRegistry.feed_versions(), fn {name, feed} ->
+          {name, {feed.fibers, feed.stale, feed.cache["state"]}}
+        end),
+      records: EventStream.board_version(),
+      remote_records: RemoteTemporalRegistry.versions(:board),
+      sessions: rotating_file_tokens(SessionLedger.default_path()),
+      bindings: EventStream.session_bindings()
+    }
+  end
+
+  defp serve_family(conn, params) do
     now = System.system_time(:millisecond)
     all? = params["all"] == "true"
     default = now - if(all?, do: 6, else: 24) * 3_600_000
@@ -34,7 +60,7 @@ defmodule ShuttleWeb.BoardController do
                  BoardFamily.prepare(Poller.notes_only_entries(), sessions, host, params) ||
                  person_family(sessions, host, params) do
             nil ->
-              json(conn, %{
+              answer(conn, %{
                 family: nil,
                 viewer: nil,
                 records: [],
@@ -57,7 +83,7 @@ defmodule ShuttleWeb.BoardController do
               records =
                 Enum.filter(local ++ remote, &in_window?(&1, since_ms, since_by))
 
-              json(
+              answer(
                 conn,
                 context
                 |> BoardFamily.compose_prepared(records, order: since_by)
@@ -71,6 +97,8 @@ defmodule ShuttleWeb.BoardController do
         end
     end
   end
+
+  defp answer(conn, body), do: json_with_validator(conn, body, fn -> body end)
 
   # A fiber this fleet does not know may be one another person posted from.
   defp person_family(sessions, host, %{"fiber" => uid} = params) when uid not in [nil, ""],

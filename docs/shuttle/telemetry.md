@@ -136,12 +136,13 @@ copy of that feed, and a remote asked within the last minute is served from
 the hub's cache instead. Each remote's last good answer is kept on disk under
 `$SHUTTLE_DATA_DIR/remote-temporal/`, so an unreachable host keeps
 contributing what it last said, and is marked stale once that answer is more
-than ten minutes old.
+than ten minutes old. Sessions are asked for whole once a day and otherwise
+only from the day before that; the other feeds are always asked for whole.
 
 **Every route answers `304` when its inputs have not moved.** The ledgers
-validate on their files, and `/sent-files/all` validates on the `{mtime, size}`
-of the events file and its rotated sibling. A composite's validator adds each
-remote's cached copy of the feed.
+validate on their files, and `/sent-files/all` validates on its own answer, which
+moves far less often than the events file it comes from. A composite's
+validator adds each remote's cached copy of the feed.
 
 The `304` is a bandwidth saving, not a cost model. A validator over
 `events.jsonl` moves every few seconds on a busy host, so no route over it

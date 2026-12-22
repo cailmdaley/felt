@@ -33,6 +33,22 @@ defmodule ShuttleWeb.CaptureControllerTest do
     assert Jason.decode!(conn.resp_body)["error"] =~ "prompt"
   end
 
+  # Catches a busy Poller crashing the request: its caller reads a failure and
+  # captures again, and the Poller then starts both.
+  test "a capture the Poller does not reach in time is unconfirmed, not failed", %{tmp_dir: dir} do
+    stub = start_supervised!({CapturePollerStub, test_pid: self(), reply: :unused})
+    :sys.suspend(stub)
+    Env.put_server(Shuttle.Poller, stub)
+    Env.put_app_env(:dispatch_call_timeout_ms, 1)
+
+    body = Jason.encode!(%{prompt: "look", project_dir: dir})
+    conn = post(api_conn(), "/api/v1/capture", body)
+    assert conn.status == 504
+
+    assert %{"spawned" => nil, "queued" => true, "reason" => "poller_busy"} =
+             Shuttle.Test.ApiContract.assert_contract(conn, "/capture")
+  end
+
   test "POST /api/v1/capture rejects a whitespace-only ordinary prompt" do
     conn =
       api_conn()

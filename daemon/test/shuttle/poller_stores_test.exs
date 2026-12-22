@@ -166,8 +166,7 @@ defmodule Shuttle.PollerStoresTest do
 
     exits = [
       claim_session: fn -> Poller.claim_session(poller, "tests/t", "s", []) end,
-      kill_session: fn -> Poller.kill_session(poller, "tests/t") end,
-      capture: fn -> Poller.capture(poller, "yap", []) end
+      kill_session: fn -> Poller.kill_session(poller, "tests/t") end
     ]
 
     for {name, call} <- exits do
@@ -182,6 +181,7 @@ defmodule Shuttle.PollerStoresTest do
       dispatch_fiber:
         {fn -> Poller.dispatch_fiber(poller, "tests/t", []) end,
          &match?({:error, :poller_busy}, &1)},
+      capture: {fn -> Poller.capture(poller, "yap", []) end, &match?({:error, :poller_busy}, &1)},
       lifecycle_transition:
         {fn -> Poller.lifecycle_transition(poller, :resume, "tests/t") end,
          &match?({:error, :timeout, _}, &1)}

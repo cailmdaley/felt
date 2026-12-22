@@ -19,6 +19,16 @@ defmodule Shuttle.PollerPublicationTest do
       {~s({"action":"wait"}) <> "\n", 0}
     end
 
+    def cmd("shuttle", ["inbox", "pending" | keys] = args, _opts) do
+      send(Shuttle.Env.app(:publication_test_pid), {:inbox_pending, self(), keys})
+
+      case Shuttle.Env.app(:publication_pending, nil) do
+        nil -> Shuttle.Runner.Default.cmd("shuttle", args, [])
+        :unreadable -> {"", 1}
+        due -> {Jason.encode!(Map.new(keys, &{&1, %{count: due[&1] || 0, scheduled: []}})), 0}
+      end
+    end
+
     def cmd("shuttle", ["-C", _store, "resume" | _] = args, opts) do
       send(Shuttle.Env.app(:publication_test_pid), {:lifecycle_write, self(), args})
       Store.cmd("shuttle", args, opts)
@@ -107,6 +117,41 @@ defmodule Shuttle.PollerPublicationTest do
 
       assert key == "fiber:" <> uid
       assert generation == Integer.to_string(epoch)
+    end)
+  end
+
+  test "a poll asks about every live worker's inbox at once and consumes the ones due",
+       %{root: root} do
+    ids = for n <- 1..3, do: "tests/published-inbox-#{n}"
+    Enum.each(ids, &put_fiber/1)
+    {:ok, poller} = boot(root)
+    Env.put_server(Poller, poller)
+    for id <- ids, do: assert({:ok, _} = Poller.dispatch_fiber(poller, id, []))
+    keys = for id <- ids, do: "fiber:" <> FiberUid.for(id)
+    entries = for id <- ids, do: %{felt_store: root, fiber: Store.fiber(id)}
+
+    test = self()
+
+    consumed = fn pending ->
+      Env.put_app_env(:publication_pending, pending)
+      Delivery.flush_owned(entries)
+      # The Poller's own passes ask too, from tasks of their own.
+      assert_received {:inbox_pending, ^test, asked}
+      assert Enum.sort(asked) == Enum.sort(keys)
+      refute_received {:inbox_pending, ^test, _}
+      Enum.sort(consumed_keys())
+    end
+
+    due = Enum.at(keys, 1)
+
+    # Suspended, the Poller starts no pass of its own.
+    suspended(poller, fn ->
+      # The first pass settles each inbox, due or not.
+      assert consumed.(%{}) == Enum.sort(keys)
+      assert consumed.(%{}) == []
+      assert consumed.(%{due => 1}) == [due]
+      # An inbox that could not be counted may hold something due.
+      assert consumed.(:unreadable) == Enum.sort(keys)
     end)
   end
 
@@ -295,6 +340,49 @@ defmodule Shuttle.PollerPublicationTest do
         assert Poller.published_state_metrics(poller).generation == generation
       end)
     end)
+  end
+
+  test "one change publishes the reader projections once", %{root: root} do
+    id = "tests/published-once"
+    put_fiber(id, "open")
+    {:ok, poller} = boot(root)
+    refresh = fn -> Poller.refresh_document(poller, id) end
+    refresh.()
+
+    # Only the projections' publication calls it.
+    projection = {Shuttle.Poller.Snapshot, :parked_index, 1}
+    :erlang.trace_pattern(projection, true, [])
+    :erlang.trace(poller, true, [:call])
+
+    Store.put_shuttle_fields(id, %{"model" => "changed"})
+    refresh.()
+    :erlang.trace(poller, false, [:call])
+
+    assert_received {:trace, ^poller, :call, _}
+    refute_received {:trace, ^poller, :call, _}
+  end
+
+  test "a dispatch failure alone reaches the owner feed", %{root: root} do
+    id = "tests/published-failure"
+    put_fiber(id, "open")
+    {:ok, poller} = boot(root)
+
+    :sys.replace_state(poller, fn state ->
+      Shuttle.Poller.Breakers.record_dispatch_failure(state, Store.fiber(id), "no such agent")
+    end)
+
+    # A read that changes nothing itself: its transition publishes the failure.
+    Poller.cpu_memory_measurements(poller)
+    assert {:ok, %{fibers: [entry]}} = Poller.cached_fiber_documents(poller)
+    assert inspect(entry) =~ "no such agent"
+  end
+
+  defp consumed_keys do
+    receive do
+      {:context_delivery, ["inbox", "consume", key | _]} -> [key | consumed_keys()]
+    after
+      0 -> []
+    end
   end
 
   defp put_fiber(id, status \\ "active") do

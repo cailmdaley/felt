@@ -18,10 +18,18 @@ defmodule Shuttle.Rehome do
        stop any live worker, and drop its Rex place. If `origin` is down or
        unreachable, takeover still succeeds and reports a non-fatal warning;
        other release errors report their actual reason.
+
+  A takeover whose answer is lost may still have been written, which would leave
+  both hosts owning the fiber. The move then reads `target_host`'s copy: when it
+  names `target_host`, the takeover landed and the release goes ahead. Otherwise
+  nothing is released and the caller is told the outcome is unknown. Sending the
+  move again settles it, because a takeover by the host that already owns the
+  fiber changes nothing.
   """
 
   alias Shuttle.{
     FeltStores,
+    FiberDoc,
     FS,
     LifecycleService,
     OriginRouter,
@@ -86,7 +94,7 @@ defmodule Shuttle.Rehome do
       |> maybe_put("fiber_path", effective_path)
       |> maybe_put("document", doc)
 
-    with {:ok, taken} <- dispatch_phase(target_route, takeover_payload, nil) do
+    with {:ok, taken} <- take_over(target_route, takeover_payload) do
       refresh_remote_cache(target_route)
 
       resolved_project_dir = taken["project_dir"] || trim(project_dir)
@@ -124,6 +132,38 @@ defmodule Shuttle.Rehome do
         |> maybe_put(:previous_host_warning, warning)
 
       {:ok, body}
+    end
+  end
+
+  # 503 is the target's own Poller not answering in time, 504 the target itself.
+  defp take_over(route, %{"fiber" => fiber, "target_host" => target_host} = payload) do
+    with {:error, status, _body} when status in [503, 504] <- dispatch_phase(route, payload, nil) do
+      export = payload |> Map.take(["fiber", "fiber_path"]) |> Map.put("phase", "export")
+
+      with {:ok, %{"document" => document} = copy} <-
+             dispatch_phase(route, export, @export_timeout_ms),
+           {:ok, _yaml, %{"shuttle" => %{"host" => ^target_host} = shuttle}, _body} <-
+             FiberDoc.parse(document, fiber) do
+        {:ok,
+         %{
+           "uid" => copy["uid"],
+           "fiber" => copy["fiber_path"],
+           "project_dir" => shuttle["project_dir"]
+         }}
+      else
+        _ ->
+          {:error, 504,
+           %{
+             ok: false,
+             reason: "takeover_unconfirmed",
+             retryable: true,
+             host: target_host,
+             error:
+               "#{target_host} did not confirm the move in time, so it may still take " <>
+                 "#{fiber} over. Nothing was released on the previous host. " <>
+                 "Send the same move again to finish it."
+           }}
+      end
     end
   end
 
@@ -289,6 +329,11 @@ defmodule Shuttle.Rehome do
             refresh_remote_cache(route)
             {true, nil}
 
+          {:error, 504, _body} ->
+            {false,
+             "#{origin} did not answer in time, so it may not have released its copy; " <>
+               "send the same move again, or check for a lingering worker there."}
+
           {:error, 502, _body} ->
             {false,
              "#{origin} was unreachable; sync stores when it returns so it drops its stale copy."}
@@ -324,6 +369,9 @@ defmodule Shuttle.Rehome do
           {:ok, decoded} when is_map(decoded) -> {:error, status, decoded}
           _ -> {:error, status, %{ok: false, error: String.trim(body)}}
         end
+
+      {:error, {:forward_failed, name, :timeout}} ->
+        {:error, 504, %{ok: false, error: "#{name} did not answer in time", host: name}}
 
       {:error, {:forward_failed, name, reason}} ->
         {:error, 502,

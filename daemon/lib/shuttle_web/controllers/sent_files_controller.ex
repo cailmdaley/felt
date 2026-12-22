@@ -24,11 +24,12 @@ defmodule ShuttleWeb.SentFilesController do
 
   **Neither leg rescans the stream.** `Shuttle.SentFiles` reads an in-memory
   projection kept by `Shuttle.EventStream`, which seeds once at boot and then
-  reads only appended bytes. That, not the ETag below, keeps reader polls and
-  unconditional remote requests affordable.
+  reads only appended bytes, and `Shuttle.SessionLedger` follows the ledger the
+  same way.
 
-  Both legs preserve conditional requests and weak ETags over the request and
-  the event stream and session ledger change tokens.
+  Both legs preserve conditional requests. The weak ETag is over the answer
+  itself: it is small and already in memory, while the event stream changes with
+  every hook on the host, almost never with a send in it.
   """
 
   use Phoenix.Controller, formats: [:json]
@@ -39,17 +40,10 @@ defmodule ShuttleWeb.SentFilesController do
       route_origin: 4,
       integer_param: 3,
       json_with_validator: 3,
-      rotating_file_tokens: 1,
       bad_param: 2
     ]
 
-  alias Shuttle.{
-    EventStream,
-    OriginRouter,
-    Poller,
-    SentFiles,
-    SessionLedger
-  }
+  alias Shuttle.{OriginRouter, Poller, SentFiles}
 
   alias ShuttleWeb.TemporalComposite, as: Composite
 
@@ -63,11 +57,8 @@ defmodule ShuttleWeb.SentFilesController do
         conn,
         Map.get(params, "origin"),
         fn ->
-          validator = {uid, session_id, sent_files_tokens()}
-
-          json_with_validator(conn, validator, fn ->
-            %{files: SentFiles.for_uid(uid, session_id: session_id)}
-          end)
+          files = SentFiles.for_uid(uid, session_id: session_id)
+          json_with_validator(conn, files, fn -> %{files: files} end)
         end,
         fn remote ->
           query =
@@ -105,11 +96,8 @@ defmodule ShuttleWeb.SentFilesController do
   """
   def show_all(conn, params) do
     with {:ok, since_ms} <- integer_param(params, "since_ms", default: 0) do
-      validator = {since_ms, sent_files_tokens()}
-
-      json_with_validator(conn, validator, fn ->
-        %{host: Poller.own_host_id(), files: SentFiles.all_since(since_ms)}
-      end)
+      body = %{host: Poller.own_host_id(), files: SentFiles.all_since(since_ms)}
+      json_with_validator(conn, body, fn -> body end)
     else
       {:error, {:bad_param, key}} -> bad_param(conn, key)
     end
@@ -127,13 +115,14 @@ defmodule ShuttleWeb.SentFilesController do
   def composite_all(conn, params) do
     with {:ok, since_ms} <- integer_param(params, "since_ms", default: 0) do
       entries = Composite.remote_entries(:sent_files)
-      validator = Composite.validator({since_ms, sent_files_tokens()}, entries)
+      sent = SentFiles.all_since(since_ms)
+      validator = Composite.validator({since_ms, sent}, entries)
 
       json_with_validator(conn, validator, fn ->
         own = Shuttle.Poller.own_host_id()
 
         files =
-          Enum.map(SentFiles.all_since(since_ms), &Composite.stamp(&1, own)) ++
+          Enum.map(sent, &Composite.stamp(&1, own)) ++
             Composite.remote_items(entries, :timestamp, since_ms, nil)
 
         %{
@@ -145,16 +134,5 @@ defmodule ShuttleWeb.SentFilesController do
     else
       {:error, {:bad_param, key}} -> bad_param(conn, key)
     end
-  end
-
-  # The reader joins event rows to the session ledger, so either source can
-  # change the response while the other stays untouched. Both readers include
-  # their rotated sibling, so its token is included too and a rotation cannot
-  # leave a stale 304 behind.
-  defp sent_files_tokens do
-    %{
-      events: rotating_file_tokens(EventStream.default_events_file()),
-      ledger: rotating_file_tokens(SessionLedger.default_path())
-    }
   end
 end

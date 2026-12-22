@@ -16,6 +16,9 @@ defmodule ShuttleWeb.RelayHelpers do
 
   alias Shuttle.FeltStores
 
+  # How late `remember_validator/3` may miss what no version records.
+  @remembered_ms 15_000
+
   @doc "Reject an explicit origin before any host-local operation."
   def unknown_origin(conn, origin) do
     conn
@@ -55,9 +58,22 @@ defmodule ShuttleWeb.RelayHelpers do
   The forwarded body is already JSON the owning daemon produced, so it is sent
   as-is. On a forward failure, `on_failure.(name, reason)` builds the JSON map
   the endpoint surfaces (its `*: false` envelope plus `origin`/`error`).
+
+  An owner that did not answer in time may still have done the work, so that is
+  a 504 with `reason: "forward_timeout"` and a `message` saying so, never the
+  502 of a request that failed.
   """
   def relay_json(conn, {:forwarded, status, body}, _on_failure) do
     conn |> put_resp_content_type("application/json") |> send_resp(status, body)
+  end
+
+  def relay_json(conn, {:error, {:forward_failed, name, :timeout}}, on_failure) do
+    message =
+      "#{name} did not answer in time, so this may still have gone through there. " <>
+        "Check before sending it again."
+
+    body = Map.merge(on_failure.(name, :timeout), %{reason: "forward_timeout", message: message})
+    conn |> put_status(504) |> json(body)
   end
 
   def relay_json(conn, {:error, {:forward_failed, name, reason}}, on_failure) do
@@ -265,6 +281,40 @@ defmodule ShuttleWeb.RelayHelpers do
       send_resp(conn, 304, "")
     else
       json(conn, body_fun.())
+    end
+  end
+
+  @doc """
+  Answer a repeated conditional read without computing the body its ETag is over.
+
+  `versions` is a term that moves whenever the body does; `respond` serves the
+  body through `json_with_validator/3`. The ETag it set is remembered for 15 s
+  under `versions`, and a request that still holds it is answered 304 from
+  there. What moves the body with no version of its own, such as a due day that
+  comes, is late by that long at most.
+
+  `versions` is read before the body is built, so a change between the two
+  leaves the new ETag under versions that never come back, never the old one
+  under the new.
+  """
+  def remember_validator(conn, versions, respond) when is_function(respond, 1) do
+    key = {__MODULE__, conn.request_path, etag_hash(versions)}
+
+    with {:ok, etag} <- Shuttle.RuntimeCache.peek(key),
+         true <- if_none_match?(conn, etag) do
+      conn
+      |> put_resp_header("etag", etag)
+      |> put_resp_header("cache-control", "no-cache")
+      |> send_resp(304, "")
+    else
+      _ ->
+        conn = respond.(conn)
+
+        # An error answer sets none.
+        with [etag] <- get_resp_header(conn, "etag"),
+             do: Shuttle.RuntimeCache.put(key, etag, @remembered_ms)
+
+        conn
     end
   end
 

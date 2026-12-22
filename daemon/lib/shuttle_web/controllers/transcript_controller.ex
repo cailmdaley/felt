@@ -72,18 +72,15 @@ defmodule ShuttleWeb.TranscriptController do
   end
 
   defp local_bytes(conn, session, nil) do
-    case Transcript.bytes(session) do
-      {:ok, path} ->
-        {byte_count, sha256} = Transcript.digest(path)
-
-        conn
-        |> put_resp_content_type("application/x-ndjson", nil)
-        |> put_resp_header("x-transcript-byte-count", Integer.to_string(byte_count))
-        |> put_resp_header("x-transcript-sha256", sha256)
-        |> send_slice(path, 0, byte_count)
-
-      {:error, status} ->
-        unavailable(conn, session, status, Poller.own_host_id())
+    with path when is_binary(path) <- Transcript.path(session),
+         {byte_count, sha256} when is_binary(sha256) <- Transcript.digest(path) do
+      conn
+      |> put_resp_content_type("application/x-ndjson", nil)
+      |> put_resp_header("x-transcript-byte-count", Integer.to_string(byte_count))
+      |> put_resp_header("x-transcript-sha256", sha256)
+      |> send_slice(path, 0, byte_count)
+    else
+      _ -> unavailable(conn, session, :transcript_missing, Poller.own_host_id())
     end
   end
 
@@ -252,7 +249,6 @@ defmodule ShuttleWeb.TranscriptController do
 
   defp http_status(:transcript_missing), do: 404
   defp http_status(:usage_missing), do: 404
-  defp http_status(:identity_pending), do: 409
   defp http_status(:host_unreachable), do: 503
 
   defp offset_param(params) do

@@ -151,8 +151,15 @@ defmodule ShuttleWeb.DispatchController do
   defp with_carried(body, ""), do: body
   defp with_carried(body, carried), do: Map.put(body, :carried, String.trim_trailing(carried))
 
-  defp dispatch_failed(name, reason),
-    do: %{dispatched: false, reason: "forward_failed", origin: name, error: inspect(reason)}
+  # nil: an owner that timed out may have done it (`relay_json/3`).
+  defp dispatch_failed(name, reason) do
+    %{
+      dispatched: if(reason != :timeout, do: false),
+      reason: "forward_failed",
+      origin: name,
+      error: inspect(reason)
+    }
+  end
 
   defp truthy?(value) when value in [true, "true", "1", 1], do: true
   defp truthy?(_), do: false

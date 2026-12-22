@@ -110,6 +110,11 @@ defmodule Shuttle.Rex do
     end
   end
 
+  @doc "The outcome of removing something: one already gone is removed."
+  def gone_ok({:ok, _}), do: :ok
+  def gone_ok({:error, :not_found}), do: :ok
+  def gone_ok(error), do: error
+
   @doc "Export the daemon's worker and transport environment into a Rex block."
   def environment_script, do: Shuttle.Terminal.RuntimeEnv.script()
 

@@ -502,6 +502,16 @@ defmodule Shuttle.TerminalTest do
       assert Path.wildcard(Path.join(System.tmp_dir!(), "shuttle-run-#{name}.*.sh")) == []
     end
 
+    # A name with a slash puts the script in a directory that does not exist.
+    test "a run script that cannot be written is a launch error, not a crash" do
+      name = "missing-dir-#{System.unique_integer([:positive])}/worker"
+
+      assert {:error, "cannot write the run script: " <> _} =
+               Terminal.launch(stub(@absent), name, "/tmp", "sleep 30\n")
+
+      refute_received {:tmux_args, ["new-session" | _]}
+    end
+
     @tag :launch_attempt
     test "a successful launch remains evidence without a binding or runtime marker" do
       name = "successful-attempt-#{System.unique_integer([:positive])}"
@@ -1001,10 +1011,14 @@ defmodule Shuttle.TerminalTest do
 
     Env.put_app_env(:terminal_test_probe_timeout, true)
 
-    assert {:error, {:launch_reserved, _}} =
+    # The worker's receipt shows it running once its script has written its pid;
+    # until then only the reservation holds the name.
+    assert {:error, held} =
              Terminal.launch(SlowScanTmuxRunner, name, System.tmp_dir!(), "exit 1\n",
                launch_evidence: true
              )
+
+    assert held == :already_running or match?({:launch_reserved, _}, held)
 
     assert :present = Tmux.probe(IsolatedTmuxRunner, name)
     assert {listing, 0} = IsolatedTmuxRunner.cmd("tmux", ["ls", "-F", "\#{session_name}"], [])
