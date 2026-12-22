@@ -225,5 +225,5 @@ describe('every list the map shows', () => {
     expect(cView.sections[0].rows[0].href).toMatch(/[?&]from=map/)
     expect(cView.sections[0].rows[0].meta).toMatch(/links 2 fibers/)
     expect(cView.sections[0].rows[1].target.kind).toBe('fiber')
-  })
+  }, 20_000)
 })

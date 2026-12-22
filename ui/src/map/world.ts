@@ -24,9 +24,10 @@ export interface World {
 /** What follows a world already shown: its land grown finer, or its towns. */
 export type Finer = Partial<Pick<World, 'land' | 'towns'>>
 
-/** What an earlier world leaves for the next: each continent's outline, the finest land with what it was raised from, and the towns. */
+/** What an earlier world leaves for the next: each continent's outline, where everything was put, the finest land with what it was raised from, and the towns. */
 export interface WorldStore {
   shapes: ShapeCache
+  atlas: { key: string; atlas: AtlasLayout } | null
   land: { key: string; from: LandSource; land: Land } | null
   towns: { key: string; towns: TownPlan } | null
 }
@@ -64,6 +65,12 @@ function digest() {
       return h >>> 0
     },
   }
+}
+
+const keyOf = (text: string): string => {
+  const d = digest()
+  d.word(text)
+  return `${text.length}:${d.value}`
 }
 
 /** Two sources with the same key raise the same land. */
@@ -123,7 +130,9 @@ export function townsKey(notes: readonly Dweller[]): string {
  * nothing, so a page without a worker can draw a frame.
  */
 export function* buildWorld({ bundle, finest }: WorldInput, store: WorldStore): Generator<World | Finer | undefined, void> {
-  const atlas = layout(bundle, { shapes: store.shapes })
+  const bundleKey = keyOf(JSON.stringify(bundle))
+  const atlas = store.atlas?.key === bundleKey ? store.atlas.atlas : layout(bundle, { shapes: store.shapes })
+  store.atlas = { key: bundleKey, atlas }
   yield undefined
   const tree = buildFiberTree(bundle)
   const recency = (id: string): number => tree.byId.get(id)?.recency ?? 0

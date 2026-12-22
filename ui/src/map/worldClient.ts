@@ -48,7 +48,8 @@ export function worldBuilder(): WorldBuilder {
       const c = await (local ??= openWorldCache(__MAP_CODE_VERSION__))
       for (const part of buildWorld(p.input, c.store)) {
         if (disposed) throw new Error('World builder disposed')
-        if (part) show(p, part)
+        // The page writes its threads' states onto the atlas it is given; the store keeps its own.
+        if (part) show(p, 'atlas' in part ? { ...part, atlas: structuredClone(part.atlas) } : part)
         await pause()
       }
       c.save()

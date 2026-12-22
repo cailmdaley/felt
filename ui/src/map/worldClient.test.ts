@@ -29,7 +29,7 @@ it('builds on the page when a worker never says it runs', async () => {
   const finer = vi.fn()
   const world = builder.build(input, finer)
   await vi.advanceTimersByTimeAsync(WORKER_START_MS + 50)
-  expect(await world).toBe(coarse)
+  expect(await world).toEqual(coarse)
   expect(finer.mock.calls).toEqual([[towns], [fine]])
   expect(silent.terminate).toHaveBeenCalled()
   builder.dispose()

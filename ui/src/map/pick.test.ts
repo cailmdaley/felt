@@ -137,7 +137,7 @@ describe('regionAt', () => {
   })
 
   it('finds an owner for every dry spot of a raised world, at every zoom', () => {
-    const { atlas, land }: World = Object.assign({}, ...buildWorld({ bundle: mapTerrainFixture(), finest: 256 }, { shapes: new Map(), land: null, towns: null }))
+    const { atlas, land }: World = Object.assign({}, ...buildWorld({ bundle: mapTerrainFixture(), finest: 256 }, { shapes: new Map(), atlas: null, land: null, towns: null }))
     const worldLookup: RegionLookup = {
       l3ByKey: new Map(atlas.cells.map(m => [key(m), m])),
       l2ByKey: new Map(atlas.tiles.map(t => [key(t), t])),

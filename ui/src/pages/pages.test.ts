@@ -2117,14 +2117,12 @@ describe('the map page', () => {
     })
     pages.push(page)
     const p = page as unknown as {
-      initThree(): boolean
+      openLandscape(): boolean
       assemble(): void
-      warmupShaders(): void
       refreshTerrain(): Promise<void>
       terrainEtag: string | null
     }
-    p.initThree = () => true
-    p.warmupShaders = () => {}
+    p.openLandscape = () => true
     const drawn = vi.spyOn(p, 'assemble').mockImplementation(() => {})
     page.start()
     for (let i = 0; i < 4; i++) await settle()
@@ -2153,15 +2151,13 @@ describe('the map page', () => {
     })
     pages.push(page)
     const p = page as unknown as {
-      initThree(): boolean
+      openLandscape(): boolean
       assemble(): void
-      warmupShaders(): void
       drawTerrain(data: unknown, etag: string | null): void
       live: boolean
       bundle: { cities: Array<{ id: string; column?: string; state: string }> }
     }
-    p.initThree = () => true
-    p.warmupShaders = p.assemble = () => {}
+    p.openLandscape = () => true
     const land = (...cities: Array<Record<string, unknown>>) => ({ continents: [], cities })
     p.drawTerrain(land({ id: 'a', state: 'working' }), 'W/"a"')
     p.live = true

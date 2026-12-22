@@ -3,7 +3,7 @@ import { mapTerrainFixture } from '../../harness/map-fixtures.js'
 import { buildWorld, landToSend, sameLand, townsKey, type World, type WorldStore } from './world.js'
 
 const FINEST = 256
-const store = (): WorldStore => ({ shapes: new Map(), land: null, towns: null })
+const store = (): WorldStore => ({ shapes: new Map(), atlas: null, land: null, towns: null })
 const parts = (bundle = mapTerrainFixture(), s = store()) => [...buildWorld({ bundle, finest: FINEST }, s)].filter(p => p !== undefined)
 const world = (bundle = mapTerrainFixture(), s = store()): World => Object.assign({}, ...parts(bundle, s))
 
@@ -23,6 +23,7 @@ describe('a world', () => {
     expect(again).toHaveLength(1)
     expect(world(undefined, s).land).toBe(first.land)
     expect(world(undefined, s).towns).toBe(first.towns)
+    expect(world(undefined, s).atlas).toBe(first.atlas)
     const more = mapTerrainFixture()
     more.cities.push({ ...more.cities[0], id: `${more.cities[0].area}/one-more`, uid: 'one-more', name: 'One more' })
     const third = world(more, s)

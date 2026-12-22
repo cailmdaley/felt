@@ -20,7 +20,7 @@ type Inside = Record<string, unknown> & {
 /** The fixture's world, raised once for every test. */
 let raised: World | undefined
 const world = (): World => {
-  raised ??= Object.assign({}, ...[...buildWorld({ bundle: mapTerrainFixture(), finest: 256 }, { shapes: new Map(), land: null, towns: null })].filter(Boolean)) as World
+  raised ??= Object.assign({}, ...[...buildWorld({ bundle: mapTerrainFixture(), finest: 256 }, { shapes: new Map(), atlas: null, land: null, towns: null })].filter(Boolean)) as World
   return { land: raised.land, atlas: structuredClone(raised.atlas), towns: structuredClone(raised.towns) }
 }
 

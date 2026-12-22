@@ -3,7 +3,7 @@ import type { WorldStore } from './world.js'
 const DB_NAME = 'fleet-map-world'
 const ENTRIES = 'entries'
 
-/** A stored continent outline (`shape:<continent>`) the raised land (`land`) or the towns on it (`towns`), with the code version and input key it was made under. */
+/** A stored continent outline (`shape:<continent>`), where everything was put (`atlas`), the raised land (`land`) or the towns on it (`towns`), with the code version and input key it was made under. */
 interface Entry {
   version: string
   key: string
@@ -58,12 +58,12 @@ function openDb(onVersionChange: () => void): Promise<IDBDatabase> {
 
 /**
  * The world store kept in IndexedDB under `version`: an outline per continent,
- * the finest land and the towns. Entries made under another version are not
+ * where everything was put, the finest land and the towns. Entries made under another version are not
  * read and are replaced or deleted at the next save. In dev, or with no
  * IndexedDB or one that fails, the store lives in memory only.
  */
 export async function openWorldCache(version: string): Promise<WorldCache> {
-  const store: WorldStore = { shapes: new Map(), land: null, towns: null }
+  const store: WorldStore = { shapes: new Map(), atlas: null, land: null, towns: null }
   if (import.meta.env?.DEV) return { store, save() {}, close() {} }
   /** The key each stored entry was written under: '' for one from another version. */
   const written = new Map<string, string>()
@@ -80,6 +80,7 @@ export async function openWorldCache(version: string): Promise<WorldCache> {
       written.set(name, v === version ? key : '')
       if (v !== version) return
       if (name.startsWith('shape:')) store.shapes.set(name.slice(6), { key, shape: value as never })
+      else if (name === 'atlas') store.atlas = { key, atlas: value as never }
       else if (name === 'land') store.land = { key, ...(value as Pick<NonNullable<WorldStore['land']>, 'from' | 'land'>) }
       else if (name === 'towns') store.towns = { key, towns: value as never }
     })
@@ -93,6 +94,7 @@ export async function openWorldCache(version: string): Promise<WorldCache> {
       if (!db) return
       const held = new Map<string, Omit<Entry, 'version'>>()
       for (const [id, { key, shape }] of store.shapes) held.set(`shape:${id}`, { key, value: shape })
+      if (store.atlas) held.set('atlas', { key: store.atlas.key, value: store.atlas.atlas })
       if (store.land) held.set('land', { key: store.land.key, value: { from: store.land.from, land: store.land.land } })
       if (store.towns) held.set('towns', { key: store.towns.key, value: store.towns.towns })
       const pendingWrites: Array<[string, Omit<Entry, 'version'>]> = []
