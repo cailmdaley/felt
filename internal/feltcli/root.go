@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/cailmdaley/felt/internal/clistreams"
+	"github.com/cailmdaley/felt/internal/feltsetup"
 	"github.com/cailmdaley/felt/internal/sysenv"
 	"github.com/spf13/cobra"
 )
@@ -16,19 +17,9 @@ import (
 // directories, executables and the standard streams through a.env, never
 // through package os.
 type app struct {
-	env     *sysenv.Env
-	json    bool   // --json
-	dir     string // -C
-	version string // the release version this binary reports and pins plugins to
-	// probeTimeout bounds how long felt update waits for a sibling shuttle or
-	// brew to report its version or prefix.
-	probeTimeout time.Duration
-	// trustTimeout bounds each private Codex App Server session the hook-trust
-	// step opens; zero means defaultCodexTrustTimeout.
-	trustTimeout time.Duration
-	// harnessListTimeout bounds a harness CLI's package or plugin listing;
-	// zero means defaultHarnessListTimeout.
-	harnessListTimeout time.Duration
+	env  *sysenv.Env
+	json bool   // --json
+	dir  string // -C
 	// bootTime reports the host's boot instant for stale-lock checks; nil uses hostBootTime.
 	bootTime func() (time.Time, bool)
 	// syncBeforeUpdateRef, when non-nil (tests only), runs right before
@@ -44,7 +35,7 @@ func (a *app) hostBootTime() (time.Time, bool) {
 }
 
 func newApp(env *sysenv.Env) *app {
-	return &app{env: env, version: Version, probeTimeout: 3 * time.Second}
+	return &app{env: env}
 }
 
 // Version is the current release version, set through build metadata.
@@ -193,10 +184,11 @@ func (a *app) rootCmd() *cobra.Command {
 		a.backfillIDsCmd(),
 		a.sessionCmd(),
 		a.hookCmd(),
-		a.setupCmd(),
-		a.updateCmd(),
-		a.uninstallCmd(),
 	)
+	for _, command := range feltsetup.Commands(a.env, Version, displayVersion) {
+		command.GroupID = groupAgents
+		root.AddCommand(command)
+	}
 	clistreams.Bind(root, a.env.Stdin, a.env.Stdout, a.env.Stderr)
 	return root
 }

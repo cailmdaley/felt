@@ -15,6 +15,7 @@ felt/
 │   └── shuttle/main.go      shuttle CLI entrypoint
 ├── internal/
 │   ├── feltcli/             felt command tree
+│   ├── feltsetup/           felt setup, update and uninstall
 │   ├── shuttlecli/          shuttle command tree
 │   ├── felt/                fiber storage, parsing, and generic frontmatter
 │   ├── shuttle/             Shuttle schema, registry, and orchestration
@@ -201,11 +202,11 @@ with `t.Parallel()` and none mutates process state. `internal/sysenv`'s
 `TestProductionReadsTheProcessOnlyThroughEnv` fails on a direct read outside
 the seam; its allowlist names each deliberate exception and why.
 
-The felt CLI and shuttle CLI unit-test binaries each run behind a `TestMain`
-fence (`internal/feltcli/testmain_test.go` and
-`internal/shuttlecli/testmain_test.go`), and each package's `testEnv(t)`
-carries the same fence as a per-test env. The felt CLI fences its home, cache,
-and config paths; the shuttle CLI fences its home, Shuttle config files, host
+The unit-test binaries of the felt CLI, its setup commands and the shuttle CLI
+each run behind a `TestMain` fence (`testmain_test.go` in `internal/feltcli`,
+`internal/feltsetup` and `internal/shuttlecli`), and each package's `testEnv(t)`
+carries the same fence as a per-test env. The two felt packages fence their home,
+cache, and config paths; the shuttle CLI fences its home, Shuttle config files, host
 identity, and daemon URL. A test never reaches the machine's live daemon or its
 fleet; one that needs a daemon starts an `httptest` server and points its
 env's `SHUTTLE_DAEMON_URL` at it.

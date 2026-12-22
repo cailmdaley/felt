@@ -46,12 +46,12 @@ Each package keeps one table keyed by the harness's name:
 
 - `internal/messaging`: `adapters()`, each with `discover` (the sessions this host can reach) and `send`.
 - `internal/transcriptindex`: `formats`, each saying which files under the root hold conversations, which conversation a file holds, and how to read one line for `shuttle find` and `shuttle show`.
-- `internal/feltcli`: `pluginHarnesses`, each saying how `felt setup <harness>` installs the hooks and skills from the promoted plugin generation, how a harness that already carries felt follows a new generation, and how the setup receipt finds and verifies felt there.
+- `internal/feltsetup`: `pluginHarnesses`, each saying how `felt setup <harness>` installs the hooks and skills from the promoted plugin generation, how a harness that already carries felt follows a new generation, and how the setup receipt finds and verifies felt there.
 
 Some behaviour belongs to one harness and stays outside the adapters, as that harness's extra rather than part of the contract:
 
 - Claude's Remote Control (`Shuttle.RemoteControl`).
-- Codex's hook trust (`internal/feltcli/codex_hook_trust.go`).
+- Codex's hook trust (`internal/feltsetup/codex_hook_trust.go`).
 - In `Shuttle.Dispatcher`: Codex refuses a headless agent (`preflight_terminal/3`); a Codex worker's developer instructions merge the record's with the dispatch's; a quiet Claude resume runs interactive; and a Claude resume answers the resume warning.
 - In `Shuttle.Poller`: a pulse to Claude holds a durable reservation until a later idle event, since Claude's native inbox can race a new turn; a reservation that sees no idle event lapses after one pulse interval, so a lost tick costs one tick rather than every later one.
 

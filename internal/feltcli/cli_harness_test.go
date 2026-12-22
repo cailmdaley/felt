@@ -1,8 +1,6 @@
 package feltcli
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -10,88 +8,20 @@ import (
 	"github.com/cailmdaley/felt/internal/sysenv/sysenvtest"
 )
 
-// testEnv is an isolated environment for one test: the fenced process
-// environment (see TestMain) with HOME and the XDG cache and config homes
-// pointed at fresh directories of its own, and captured streams. A test
-// configures it with Set, Chdir and sysenvtest.FakeCommand, never by touching
-// the process.
-func testEnv(t *testing.T) (*sysenv.Env, *sysenvtest.Streams) {
-	t.Helper()
-	dir := t.TempDir()
-	home := filepath.Join(dir, "home")
-	if err := os.MkdirAll(home, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return sysenvtest.FromProcess(t, map[string]string{
-		"HOME":            home,
-		"XDG_CACHE_HOME":  filepath.Join(dir, "cache"),
-		"XDG_CONFIG_HOME": filepath.Join(dir, "config"),
-	})
-}
+// Shorthands for the environment every test runs in; see sysenvtest.
+var (
+	testEnv     = sysenvtest.Isolated
+	homeOf      = sysenvtest.HomeOf
+	fakeCallLog = sysenvtest.FakeCallLog
+	linkScript  = sysenvtest.LinkScript
+	fakeCommand = sysenvtest.FakeCommand
+)
 
 // testApp is one invocation bound to env, for a test that calls a command's
 // helper directly instead of through a command line.
 func testApp(t *testing.T, env *sysenv.Env) *app {
 	t.Helper()
 	return newApp(env)
-}
-
-// homeOf is env's HOME.
-func homeOf(t *testing.T, env *sysenv.Env) string {
-	t.Helper()
-	home, err := env.UserHomeDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return home
-}
-
-// fakeCommand is sysenvtest.FakeCommand: a fake reads anything
-// test-specific (a log path, a state directory) from env, so one script text
-// serves every test and macOS assesses it once.
-func fakeCommand(t *testing.T, env *sysenv.Env, name, script string) string {
-	t.Helper()
-	return sysenvtest.FakeCommand(t, env, name, script)
-}
-
-// asFeltVersionEnv names the version this test binary serves felt at when
-// TestMain finds it set.
-const asFeltVersionEnv = "FELT_TEST_AS_FELT_VERSION"
-
-// asFeltExecutable is a felt executable for env, built at version: a launcher
-// that runs this test binary as felt (see TestMain), in a separate process,
-// without a go build.
-func asFeltExecutable(t *testing.T, env *sysenv.Env, version string) string {
-	t.Helper()
-	binary, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	env.Set("FELT_TEST_BINARY", binary)
-	env.Set(asFeltVersionEnv, version)
-	path := filepath.Join(t.TempDir(), "felt")
-	linkScript(t, path, "exec \"$FELT_TEST_BINARY\" \"$@\"\n")
-	return path
-}
-
-// linkScript is sysenvtest.LinkScript.
-func linkScript(t *testing.T, path, script string) {
-	t.Helper()
-	sysenvtest.LinkScript(t, path, script)
-}
-
-// fakeCallLog fakes name first on env's PATH with a script that appends each
-// invocation's arguments, one line per call, to a log and then runs body
-// (exiting 0 unless body exits first). It returns a reader of the log.
-func fakeCallLog(t *testing.T, env *sysenv.Env, name, body string) func() string {
-	t.Helper()
-	log := filepath.Join(t.TempDir(), name+"-calls.log")
-	env.Set("FAKE_CALL_LOG_"+name, log)
-	fakeCommand(t, env, name, "echo \"$@\" >> \"$FAKE_CALL_LOG_"+name+"\"\n"+body+"exit 0\n")
-	return func() string {
-		b, _ := os.ReadFile(log)
-		return string(b)
-	}
 }
 
 // executeCLI runs one `felt …` invocation in-process against dir, on a fresh
