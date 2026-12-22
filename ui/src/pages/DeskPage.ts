@@ -11,13 +11,13 @@ import { workerOpener } from '../board/sessionHistory.js'
 import { holdForMenu } from '../board/longPress.js'
 import { cardNamed } from '../board/threads.js'
 import { blockingDialogOpen } from '../board/views/ViewRegistry.js'
+import { ConversationConsole } from '../board/workspace/conversationConsole.js'
 import { save, stored } from '../board/workspace/change/changeElements.js'
-import { consoleLabel, consoleRoute, openConsole, rexPhoneOpener } from './console.js'
 import type { PageFeed } from './feed.js'
 import { go } from './go.js'
 import { PageActions, pageActsFor } from './pageActions.js'
 import { pageHref, parsePageRoute, type PageRoute } from './route.js'
-import { rowActs, type RowConsole } from './rowActs.js'
+import { rowActs } from './rowActs.js'
 import { PageVoice } from './pageVoice.js'
 import type { ThreadPage } from './ThreadPage.js'
 
@@ -105,7 +105,7 @@ export class DeskPage {
   private readonly surfaces: KanbanSurfaceRenderer
   private readonly keyboard: DeskKeyboard
   private readonly acts: PageActions
-  private readonly console: RowConsole
+  private readonly console: ConversationConsole
   private readonly unsubscribe: () => void
   private readonly stopMobileWatch: () => void
   private readonly stopHold: () => void
@@ -151,15 +151,8 @@ export class DeskPage {
     this.said.hidden = true
     this.buildDivider()
 
-    const openWorker = workerOpener(opts.base, text => this.say(text))
-    const openRexPhone = (card: KanbanCard) => rexPhoneOpener(opts.base, card, text => this.say(text))
-    this.console = {
-      label: card => { const route = consoleRoute(card, openWorker, openRexPhone(card)); return route ? consoleLabel(card, route) : undefined },
-      open: card => {
-        const route = consoleRoute(card, openWorker, openRexPhone(card))
-        if (route) void openConsole(opts.base, card, route, text => this.say(text))
-      },
-    }
+    const say = (text: string): void => this.say(text)
+    this.console = new ConversationConsole({ base: opts.base, openWorker: workerOpener(opts.base, say), say })
     this.acts = new PageActions({ base: opts.base, target: () => this.beside ? undefined : this.selectedCard(), say: text => this.say(text), changed: () => this.feed.refresh(), bareKeys: true, closed: () => { this.pin(); if (this.held) this.render() } })
     this.surfaces = new KanbanSurfaceRenderer({
       waits: () => this.feed.board.waiting,

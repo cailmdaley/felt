@@ -32,6 +32,7 @@ import { clearPost } from './utils.js'
 import { KeymapHelp } from './KeymapHelp.js'
 import { DESK_ACTS, isEditableTarget, keyIntent, type KeyIntent } from './keymap.js'
 import { daemonFetch, postDaemonJson } from './daemonApi.js'
+import { toggleSchedule, writeRest, writeVerdict } from './lifecycleWrites.js'
 import { Archive } from './archive.js'
 import { LiveFeed, type FeedState } from './liveFeed.js'
 import { headerIcon } from './workspace/headerIcon.js'
@@ -75,9 +76,6 @@ import {
 import { FiberSends } from './fiberSends.js'
 import { viewOfHash } from './workspace/route.js'
 import type { DocKey } from './workspace/documents.js'
-
-/** Who the ledger names for a rest, a pause or a resume given on the board. */
-const BOARD_ACTOR = 'board'
 
 /** How a verdict is said: its past tense, what follows the name, and its verb ("Closed “X” for review", "Couldn't close “X” for review"). */
 const VERDICT_DONE: Record<Verdict, readonly [string, string, string]> = {
@@ -933,7 +931,7 @@ export class KanbanModal {
     this.gestureDepth += 1
     try {
       await this.killWorkerIfRunning(card)
-      await postDaemonJson(this.shuttleBase, '/api/v1/transition', { fiber_id: card.id, target, origin: card.originId }, 'Transition failed')
+      await writeVerdict(this.shuttleBase, card, target, 'Transition failed')
       this.announce(target === 'tempered' && card.shuttleKind === 'standing'
         ? `Tempered the run of “${card.name}”; it runs again at its next scheduled time.`
         : target === 'tempered' && armedPulsedSeat(card)
@@ -1335,9 +1333,7 @@ export class KanbanModal {
     this.closeRestPopover?.()
     this.closeRestPopover = restPopover(card, async until => {
       try {
-        await postDaemonJson(this.shuttleBase, '/api/v1/lifecycle', {
-          action: 'rest', fiber: card.id, origin: card.originId, until, actor: BOARD_ACTOR,
-        }, 'Rest failed')
+        await writeRest(this.shuttleBase, card, until, 'Rest failed')
         await this.fetchAndRender()
       } catch (error) {
         this.showBanner(`Rest failed: ${errText(error)}`, 'error')
@@ -1349,9 +1345,7 @@ export class KanbanModal {
     const resume = schedulePaused(card)
     const verb = resume ? 'Resume schedule' : 'Pause schedule'
     try {
-      await postDaemonJson(this.shuttleBase, '/api/v1/lifecycle', {
-        action: resume ? 'resume' : 'rest', fiber: card.id, origin: card.originId, actor: BOARD_ACTOR,
-      }, `${verb} failed`)
+      await toggleSchedule(this.shuttleBase, card, `${verb} failed`)
       this.announce(resume ? `Resumed “${card.name}”'s schedule.` : `Paused “${card.name}”'s schedule.`)
     } catch (error) {
       this.showBanner(`${verb} failed: ${errText(error)}`, 'error')

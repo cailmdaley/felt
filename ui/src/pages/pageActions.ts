@@ -1,25 +1,23 @@
 import { confirmDialog, type ConfirmDialog } from '../board/ConfirmDialog.js'
 import { openActionMenu, type ActionMenu, type ConversationAction } from '../board/conversationMenu.js'
-import { postDaemonJson } from '../board/daemonApi.js'
 import { HumanMessageIds } from '../board/humanMessageId.js'
 import { isAgentCard } from '../board/KanbanModalShared.js'
 import type { KanbanCard } from '../board/KanbanTypes.js'
 import { keyIntent, type KeyIntent } from '../board/keymap.js'
+import { toggleSchedule, withdrawQuestion, writeRest, writeVerdict } from '../board/lifecycleWrites.js'
 import { restPopover } from '../board/RestPopover.js'
 import { slug } from '../board/threadOutline.js'
 import { blockingDialogOpen } from '../board/views/ViewRegistry.js'
 import { cutQuestion, dispatchWorkerStart } from '../board/workerStart.js'
-import { armedPulsedSeat, schedulePaused, scheduled, standing } from '../board/workspace/fiberPageState.js'
+import { schedulePaused, scheduled } from '../board/workspace/fiberPageState.js'
 import type { HeaderIcon } from '../board/workspace/headerIcon.js'
 import { dressAction, dressVerb, lifecycleVerbsFor, verbSpec, VERB_KEY, type LifecycleVerb } from '../board/workspace/lifecycleVerbs.js'
-import { workerStopQuestion, type Verdict } from '../board/workspace/Verdicts.js'
+import { VERB_VERDICT, verdictWords, workerStopQuestion } from '../board/workspace/Verdicts.js'
 import '../board/workspace/dock.css'
 import { actsOn } from './pageFocus.js'
 
 /** What a page can do to a constitution: the board's lifecycle verbs, withdrawing its question, and a fresh session. */
 export type PageAct = LifecycleVerb | 'ask-clear' | 'new_session'
-
-const VERDICT: Record<Exclude<LifecycleVerb, 'rest'>, Verdict> = { temper: 'tempered', review: 'awaitingReview', discard: 'composted' }
 
 /** The ⌥⌘ chords, by physical key: on macOS Option changes the character a key types. They are Rex's own (`shuttle.lua`). */
 const CHORD: Partial<Record<PageAct, string>> = { temper: 'T', rest: 'S', review: 'A', discard: 'X', new_session: 'N' }
@@ -27,9 +25,9 @@ const CHORD_ACT = new Map(Object.entries(CHORD).map(([act, letter]) => [`Key${le
 /** The bare keys a page answers to are the board's, read through its key table. */
 const INTENT_ACT: Partial<Record<KeyIntent, PageAct>> = { temper: 'temper', rest: 'rest', toReview: 'review', discard: 'discard' }
 
-const EXTRA: Record<'ask-clear' | 'new_session', { label: string; icon: HeaderIcon }> = {
-  'ask-clear': { label: 'Clear question', icon: 'leave' },
-  new_session: { label: 'New session', icon: 'newSession' },
+const EXTRA: Record<'ask-clear' | 'new_session', { label: string; icon: HeaderIcon; cls: string }> = {
+  'ask-clear': { label: 'Clear question', icon: 'leave', cls: '' },
+  new_session: { label: 'New session', icon: 'newSession', cls: '' },
 }
 
 /** The acts a card offers, in menu order. */
@@ -41,10 +39,9 @@ export function pageActsFor(card: KanbanCard): PageAct[] {
   ]
 }
 
-/** An act's word on this card. */
-export function pageActLabel(card: KanbanCard, act: PageAct): string {
-  return act === 'ask-clear' || act === 'new_session' ? EXTRA[act].label : verbSpec(act, card).label
-}
+/** An act as this card names and draws it: its word, stroke icon and pigment. */
+export const pageActSpec = (card: KanbanCard, act: PageAct): { label: string; icon: HeaderIcon; cls: string } =>
+  act === 'ask-clear' || act === 'new_session' ? EXTRA[act] : verbSpec(act, card)
 
 export interface PageActionsOptions {
   base: string
@@ -92,18 +89,16 @@ export class PageActions {
     if (act === 'new_session') {
       void this.write(card, act, 'Started a new session', () => this.newSession(card), cutQuestion(card))
     } else if (act === 'ask-clear') {
-      void this.write(card, act, 'Cleared the question', () => this.lifecycle(card, 'ask-clear'))
+      void this.write(card, act, 'Cleared the question', () => withdrawQuestion(this.opts.base, card, REFUSED))
     } else if (act !== 'rest') {
-      const target = VERDICT[act]
-      void this.write(card, act, verdictDone(card, act), () =>
-        postDaemonJson(this.opts.base, '/api/v1/transition', { fiber_id: card.id, target, origin: card.originId }, 'Transition failed'), workerStopQuestion(card, target))
+      const target = VERB_VERDICT[act]
+      void this.write(card, act, act === 'review' ? 'Moved to review' : verdictWords(card, target)[0], () => writeVerdict(this.opts.base, card, target, REFUSED), workerStopQuestion(card, target))
     } else if (scheduled(card)) {
-      const paused = schedulePaused(card)
-      void this.write(card, act, paused ? 'Resumed the schedule' : 'Paused the schedule', () => this.lifecycle(card, paused ? 'resume' : 'rest', { actor: 'board' }))
+      void this.write(card, act, schedulePaused(card) ? 'Resumed the schedule' : 'Paused the schedule', () => toggleSchedule(this.opts.base, card, REFUSED))
     } else {
       this.closeRest?.()
       this.closeRest = restPopover(card, until =>
-        this.write(card, act, until ? `Resting until ${until}` : 'Resting', () => this.lifecycle(card, 'rest', { until, actor: 'board' })), this.opts.closed)
+        this.write(card, act, until ? `Resting until ${until}` : 'Resting', () => writeRest(this.opts.base, card, until, REFUSED)), this.opts.closed)
     }
   }
 
@@ -121,13 +116,13 @@ export class PageActions {
   /** Asks before a new session cuts a live worker's. */
   async confirmCut(card: KanbanCard): Promise<boolean> {
     const question = cutQuestion(card)
-    return question === null || this.confirm(question, pageActLabel(card, 'new_session'))
+    return question === null || this.confirm(question, EXTRA.new_session.label)
   }
 
   /** Every act the card offers, as a menu at `point` or under `anchor`. */
   menu(card: KanbanCard, anchor: HTMLElement, point?: { x: number; y: number }): void {
     this.openMenu = openActionMenu(anchor, pageActsFor(card).map((act): ConversationAction => ({
-      label: pageActLabel(card, act),
+      label: pageActSpec(card, act).label,
       dress: item => {
         if (act === 'ask-clear' || act === 'new_session') dressAction(item, EXTRA[act].icon, EXTRA[act].label)
         else dressVerb(item, act, card)
@@ -174,12 +169,12 @@ export class PageActions {
     if (this.writing.has(key)) return
     this.writing.add(key)
     try {
-      if (question !== null && !await this.confirm(question, pageActLabel(card, act))) return
+      if (question !== null && !await this.confirm(question, pageActSpec(card, act).label)) return
       try {
         await post()
         this.opts.say(`${done}: ${slug(card)}`)
       } catch (error) {
-        this.opts.say(`${pageActLabel(card, act)} failed on ${slug(card)}: ${error instanceof Error ? error.message : String(error)}`)
+        this.opts.say(`${pageActSpec(card, act).label} failed on ${slug(card)}: ${error instanceof Error ? error.message : String(error)}`)
       }
       this.opts.changed()
     } finally {
@@ -195,20 +190,12 @@ export class PageActions {
     return answer
   }
 
-  private lifecycle(card: KanbanCard, action: string, fields: Record<string, string> = {}): Promise<unknown> {
-    return postDaemonJson(this.opts.base, '/api/v1/lifecycle', { action, fiber: card.id, origin: card.originId, ...fields }, 'The daemon refused')
-  }
-
   private async newSession(card: KanbanCard): Promise<void> {
     const result = await dispatchWorkerStart(this.opts.base, this.messageIds, card, 'fresh')
-    if (!result.ok) throw new Error(result.error ?? 'The daemon refused')
+    if (!result.ok) throw new Error(result.error ?? REFUSED)
   }
 }
 
 const cardKey = (card: KanbanCard): string => `${card.originId}:${card.uid ?? card.id}`
-
-function verdictDone(card: KanbanCard, act: 'temper' | 'review' | 'discard'): string {
-  if (act === 'review') return 'Moved to review'
-  if (act === 'temper') return standing(card) ? 'Run tempered' : armedPulsedSeat(card) ? 'Session tempered' : 'Tempered'
-  return standing(card) ? 'Retired' : 'Discarded'
-}
+/** What a refusal that gives no reason is called. */
+const REFUSED = 'The daemon refused'

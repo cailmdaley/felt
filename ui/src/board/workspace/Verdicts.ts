@@ -14,11 +14,13 @@ const VERDICT_WORD = { tempered: ['Tempered', 'temper'], composted: ['Discarded'
 /** A verdict's past-tense word and its verb for this card: a standing
  *  constitution's run is tempered, and the constitution retired, not
  *  discarded; an armed pulsed seat's session is tempered. */
-const verdictWords = (card: KanbanCard, verdict: Verdict): readonly [string, string] =>
+export const verdictWords = (card: KanbanCard, verdict: Verdict): readonly [string, string] =>
   verdict === 'tempered' && armedPulsedSeat(card) ? ['Session tempered', 'temper the session']
     : card.shuttleKind !== 'standing' ? VERDICT_WORD[verdict]
     : verdict === 'composted' ? ['Retired', 'retire']
     : verdict === 'tempered' ? ['Run tempered', 'temper the run'] : VERDICT_WORD[verdict]
+/** The verdict each lifecycle verb but Rest gives. */
+export const VERB_VERDICT = { review: 'awaitingReview', temper: 'tempered', discard: 'composted' } as const
 const VERDICT_KIND = { tempered: 'tempered', composted: 'discarded', awaitingReview: 'review' } as const
 
 /** A verdict, or a move to review, stops any worker the card owns, so it asks
