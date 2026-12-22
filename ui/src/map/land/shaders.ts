@@ -100,7 +100,7 @@ export const TERRAIN_FS =
   `
 in vec3 vP; out vec4 o;
 void main(){
-  if(vP.y<-.25) discard;
+  if(vP.y<-.25){ o=vec4(0.); return; } // the sea covers it. A discard would cost a phone its test for hidden ground
   vec2 uv=toUV(vP.xz); vec4 nt=texture(uN,uv), n0=texture(uNo,vP.xz*.021), n1=texture(uNo,vP.xz*.11+.3), n2=texture(uNo,vP.xz*.47);
   // covers bleed into each other along wandering edges, never along a straight one
   vec4 c1=texture(uC1,uv+((n0.gr-.5)*5.+(n1.rg-.5)*2.2)/uWorld.z); vec3 c2=texture(uC2,uv).rgb;
@@ -114,7 +114,7 @@ void main(){
   float face=smoothstep(.42,.62,length(nxz)); if(face>0.){ vec2 sd=abs(nxz.x)>abs(nxz.y)?vP.zy:vP.xy; sd.y*=.72; vec2 s0=sd*f0, s1=turn*sd*f0*2.; vec4 fv=mix(texture(uNo,s0),texture(uNo,s1),l), h1=texture(uNg,s1), fg=mix(texture(uNg,s0),vec4(h1.rg*turn,h1.ba*turn)+vec4(.5-(vec2(.5)*turn),.5-(vec2(.5)*turn)),l)-.5;
     n2=mix(n2,texture(uNo,sd*.47),face); gv=mix(gv,fv,face); gg=mix(gg,fg,face); }
   // gullies below what the height map can hold
-  vec2 grad=-nxz/max(N.y,.2); float steep=smoothstep(.10,.75,length(grad)); vec3 er=carve(vP.xz,grad,px)*steep; float ridge=er.x;
+  vec2 grad=-nxz/max(N.y,.2); float steep=smoothstep(.10,.75,length(grad)); vec3 er=steep>0.?carve(vP.xz,grad,px)*steep:vec3(0.); float ridge=er.x;
   // ground: quiet land is gold, freshly worked land is green
   float lush=smoothstep(.03,.42,fresh+(mott-.5)*.34+max(-wide,0.)*.35);
   vec3 dry=mix(vec3(.300,.215,.088),vec3(.205,.165,.074),n1.r), wet=mix(vec3(.050,.098,.024),vec3(.092,.138,.034),n1.g);
@@ -145,7 +145,7 @@ void main(){
   alb=mix(alb,vec3(.44,.365,.255)*(.8+.35*gv.a),sand); alb*=mix(.6,1.,smoothstep(.0,.05,h)); alb=mix(alb,alb*vec3(.55,.75,.5),smoothstep(.05,.35,nt.b)*(1.-riv));
   // light
   float ao=texture(uAO,uv).r; ao=mix(ao,1.,.12)*(1.+fine*.9+wide*.35); ao=clamp(ao,.06,1.15);
-  float sh=texture(uSh,uv).r*cloudShade(vP.xz), nl=max(dot(N,uLight),0.); nl=mix(nl,nl*.8+.12,wood*.6);
+  float cl=cloudShade(vP.xz), sh=texture(uSh,uv).r*cl, nl=max(dot(N,uLight),0.); nl=mix(nl,nl*.8+.12,wood*.6);
   vec3 V=normalize(uEye-vP);
   vec3 amb=mix(uHorizon*.55+uAmb*.35,uAmb,N.y*.5+.5)*ao*ao*1.05;
   vec3 bounce=uSunCol*vec3(.30,.22,.13)*max(dot(N,normalize(vec3(-uLight.x,.35,-uLight.z))),0.)*.16*ao;
@@ -157,7 +157,7 @@ void main(){
   // firelight thrown on the ground by threads that are lit
   vec4 lt=texture(uLit,uv); c+=(alb*.9+.035)*lt.rgb*lt.rgb*mix(2.2,9.,uNight)*(.55+.45*N.y);
   if(uLens>.001){ float g=dot(c,vec3(.3,.55,.15)); vec3 q=mix(vec3(g)*.42*vec3(.8,.95,1.15),vec3(1.25,.34,.08)*(g*1.5+.05),smoothstep(.35,.8,stray)); c=mix(c,q,uLens); }
-  float mi=mist(vP,uv); vec3 mc=(uAmb*1.15+uSunCol*.30*cloudShade(vP.xz)); c=mix(c,mc,mi);
+  float mi=mist(vP,uv); vec3 mc=(uAmb*1.15+uSunCol*.30*cl); c=mix(c,mc,mi);
   o=vec4(haze(c,vP),1.); }`
 
 /** The sea's hole in the standing half: nothing in its colour, its surface in the depth. */

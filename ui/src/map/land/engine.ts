@@ -6,7 +6,8 @@
 // A frame has two halves. The *standing* half is everything that only changes when the eye, the
 // light or the land does: ground, buildings, trees, sky. It is drawn once and kept, with its
 // depth. The *living* half is drawn over it every frame: water, currents and lights. So a map
-// nobody is moving costs a fraction of one that is travelling.
+// nobody is moving costs a fraction of one that is travelling. When the water stands still too, it
+// is poured into the kept half, and only the lights are drawn. When to draw at all is pace.ts.
 //
 // Things that stand on the land plug in as `Standing`: see that interface.
 import { daylight, type Daylight, type Vec3 } from './daylight.js'
@@ -112,8 +113,10 @@ interface Shown {
 interface Screen {
   w: number
   h: number
-  samples: WebGLFramebuffer
-  buffers: WebGLRenderbuffer[]
+  /** What the standing half is drawn into, several samples to a pixel. Only there while it is being redrawn. */
+  samples: { f: WebGLFramebuffer; buffers: WebGLRenderbuffer[] } | null
+  /** The moment the water poured into `still` stands at, or null while its hole is open. */
+  poured: number | null
   /** The standing half, resolved, and its depth. */
   still: Target
   depth: WebGLRenderbuffer
@@ -135,6 +138,8 @@ export class Engine {
   sprawl = 0
   /** 0 to 1: how strongly citations between countries show. */
   currents = 0
+  /** 0 to 1: how fast water, cloud and leaves run. */
+  flow = 1
   view: View | null = null
   readonly stats = { nodes: 0, stood: 0 }
   private shown: Shown | null = null
@@ -152,6 +157,7 @@ export class Engine {
   /** What the kept standing half was drawn from. */
   private stood = ''
   private standingTime = 0
+  private waterTime = 0
   private lastTime = 0
 
   /** `small`: a phone, or any machine that should do less. */
@@ -296,7 +302,8 @@ export class Engine {
     gl.deleteTexture(river)
     gl.deleteFramebuffer(normal.f)
     shown.normal = normal.t
-    const an = this.gl.small ? 1024 : 1536,
+    // no finer than the land it is read from: a coarse land is only shown until the next one
+    const an = min(n, this.gl.small ? 512 : 1536),
       open = this.gl.target(an, an, gl.R8)
     this.gl.pass(open.f, 'openness', base, an, an)
     gl.deleteFramebuffer(open.f)
@@ -599,33 +606,52 @@ export class Engine {
       found = this.screens.find((s) => s.w === w && s.h === h)
     if (found) return found
     if (this.screens.length > 1) this.dropScreen(this.screens.shift()!)
-    const format = this.gl.light,
-      can = gl.getInternalformatParameter(gl.RENDERBUFFER, format, gl.SAMPLES) as Int32Array | null
-    const count = min(this.gl.small ? 2 : 4, can?.[0] ?? 0),
-      samples = gl.createFramebuffer()
-    const buffer = (samples: number, format: number, at: number): WebGLRenderbuffer => {
-      const b = gl.createRenderbuffer()
-      gl.bindRenderbuffer(gl.RENDERBUFFER, b)
-      gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format, w, h)
-      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, at, gl.RENDERBUFFER, b)
-      return b
-    }
-    gl.bindFramebuffer(gl.FRAMEBUFFER, samples)
-    const buffers = [buffer(count, format, gl.COLOR_ATTACHMENT0), buffer(count, gl.DEPTH_COMPONENT24, gl.DEPTH_ATTACHMENT)]
-    const still = this.gl.target(w, h, format),
-      depth = buffer(0, gl.DEPTH_COMPONENT24, gl.DEPTH_ATTACHMENT)
-    const scene = this.gl.target(w, h, format)
+    const { light, bloom } = this.gl,
+      still = this.gl.target(w, h, light),
+      depth = this.buffer(0, gl.DEPTH_COMPONENT24, gl.DEPTH_ATTACHMENT, w, h)
+    const scene = this.gl.target(w, h, light)
     gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth)
-    const blooms = Array.from({ length: 5 }, (_, i) => this.gl.target(max(2, w >> (i + 1)), max(2, h >> (i + 1)), this.gl.bloom))
-    const made: Screen = { w, h, samples, buffers, still, depth, scene, blooms }
+    const blooms = Array.from({ length: 5 }, (_, i) => this.gl.target(max(2, w >> (i + 1)), max(2, h >> (i + 1)), bloom))
+    const made: Screen = { w, h, samples: null, poured: null, still, depth, scene, blooms }
     this.screens.push(made)
     this.stood = ''
     return made
   }
+  /** A buffer attached to the framebuffer that is bound. */
+  private buffer(samples: number, format: number, at: number, w: number, h: number): WebGLRenderbuffer {
+    const { gl } = this.gl,
+      b = gl.createRenderbuffer()
+    gl.bindRenderbuffer(gl.RENDERBUFFER, b)
+    gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format, w, h)
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, at, gl.RENDERBUFFER, b)
+    return b
+  }
+  private samplesOf(s: Screen): WebGLFramebuffer {
+    if (s.samples) return s.samples.f
+    const { gl } = this.gl,
+      format = this.gl.light,
+      can = gl.getInternalformatParameter(gl.RENDERBUFFER, format, gl.SAMPLES) as Int32Array | null
+    const count = min(this.gl.small ? 2 : 4, can?.[0] ?? 0),
+      f = gl.createFramebuffer()
+    gl.bindFramebuffer(gl.FRAMEBUFFER, f)
+    const buffers = [
+      this.buffer(count, format, gl.COLOR_ATTACHMENT0, s.w, s.h),
+      this.buffer(count, gl.DEPTH_COMPONENT24, gl.DEPTH_ATTACHMENT, s.w, s.h),
+    ]
+    s.samples = { f, buffers }
+    return f
+  }
+  /** The samples are the largest buffers there are, and a standing half that is kept has no use for them. */
+  private dropSamples(s: Screen): void {
+    if (!s.samples) return
+    for (const b of s.samples.buffers) this.gl.gl.deleteRenderbuffer(b)
+    this.gl.gl.deleteFramebuffer(s.samples.f)
+    s.samples = null
+  }
   private dropScreen(s: Screen): void {
     const { gl } = this.gl
-    for (const b of [...s.buffers, s.depth]) gl.deleteRenderbuffer(b)
-    gl.deleteFramebuffer(s.samples)
+    this.dropSamples(s)
+    gl.deleteRenderbuffer(s.depth)
     for (const t of [s.still, s.scene, ...s.blooms]) this.gl.drop(t)
   }
 
@@ -645,7 +671,7 @@ export class Engine {
     gl.disable(gl.CULL_FACE)
     if (this.litDirty || !this.lit) this.bakeLit(land)
     if (!this.shadow || !this.shadowFrom || dot(this.shadowFrom, sky.light) < 0.99997) {
-      const n = this.gl.small ? 1024 : 2048
+      const n = min(land.n * 2, this.gl.small ? 1024 : 2048)
       this.shadow = this.gl.target(n, n, gl.R8, this.shadow)
       this.gl.pass(this.shadow.f, 'shadow', { ...this.world(view.eye, sky, 0), uLight: sky.light }, n, n)
       this.shadowFrom = sky.light
@@ -653,10 +679,13 @@ export class Engine {
 
     const e = this.eye,
       from = [screen.w, screen.h, w, h, e.x, e.z, e.dist, e.pitch, this.hour, this.sprawl].join()
-    const redraw = from !== this.stood || this.standing.some((s) => s.dirty)
-    // clouds and leaves move only while the standing half is redrawn often enough to show it
-    if (redraw) this.standingTime += clamp(time - this.lastTime, 0, 0.1)
+    const passed = clamp(time - this.lastTime, 0, 0.1) * this.flow
     this.lastTime = time
+    this.waterTime += passed
+    const spilt = screen.poured !== null && screen.poured !== this.waterTime,
+      redraw = spilt || from !== this.stood || this.standing.some((s) => s.dirty)
+    // clouds and leaves move only while the standing half is redrawn often enough to show it
+    if (redraw) this.standingTime += passed
     const lit: Uniforms = {
       ...this.world(view.eye, sky, this.standingTime),
       uN: this.shown.normal,
@@ -680,14 +709,22 @@ export class Engine {
       this.drawStanding(screen, view, sky, lit)
       this.stood = from
       for (const s of this.standing) s.dirty = false
-    }
+      screen.poured = null
+    } else if (this.gl.small) this.dropSamples(screen)
 
     // the living half
-    const live = { ...lit, uTime: time, uStill: screen.still.t }
-    gl.bindFramebuffer(gl.FRAMEBUFFER, screen.scene.f)
-    gl.viewport(0, 0, screen.w, screen.h)
-    this.gl.use('water', live)
-    this.gl.triangle()
+    const pour = () =>
+      this.gl.pass(screen.scene.f, 'water', { ...lit, uTime: this.waterTime, uStill: screen.still.t }, screen.w, screen.h)
+    if (!redraw && !passed && screen.poured === null) {
+      // the water stands still: keep it with the ground, and from now on this pass only copies
+      pour()
+      const { still, scene } = screen
+      screen.still = scene
+      screen.scene = still
+      screen.poured = this.waterTime
+    }
+    pour()
+    const live = { ...lit, uTime: time }
     gl.enable(gl.DEPTH_TEST)
     gl.depthFunc(gl.LEQUAL)
     gl.depthMask(false)
@@ -714,7 +751,8 @@ export class Engine {
     const { gl } = this.gl,
       { w, h } = screen,
       { land, tops } = this.shown!
-    gl.bindFramebuffer(gl.FRAMEBUFFER, screen.samples)
+    const samples = this.samplesOf(screen)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, samples)
     gl.viewport(0, 0, w, h)
     gl.depthMask(true)
     gl.clearColor(0, 0, 0, 1)
@@ -741,9 +779,11 @@ export class Engine {
     this.gl.triangle()
     gl.disable(gl.DEPTH_TEST)
     gl.bindVertexArray(null)
-    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, screen.samples)
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, samples)
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, screen.still.f)
     gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT, gl.NEAREST)
+    // a phone's GPU works in its own small memory: this spares it writing the samples out
+    gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, [gl.COLOR_ATTACHMENT0, gl.DEPTH_ATTACHMENT])
   }
 
   /** Bloom, exposure and film, onto the page. */
