@@ -184,10 +184,16 @@ type bodyRefSite struct {
 	label          string
 }
 
+// mayHoldRefs reports whether text spells the opening of any link: without
+// one, bodyRefSites finds nothing in it.
+func mayHoldRefs(text string) bool {
+	return strings.Contains(text, "[[") || strings.Contains(text, "](")
+}
+
 // bodyRefSites finds every fiber reference in body: markdown links first,
 // then wikilinks, each in document order, skipping code.
 func bodyRefSites(body string) []bodyRefSite {
-	if !strings.Contains(body, "[[") && !strings.Contains(body, "](") {
+	if !mayHoldRefs(body) {
 		return nil
 	}
 	var sites []bodyRefSite

@@ -321,16 +321,19 @@ func TestCheckReportsShadowedBasenameRescue(t *testing.T) {
 func TestRelationshipsDropForeignCitations(t *testing.T) {
 	t.Parallel()
 	_, subProj := newSubstoreFixture(t)
-	external := NewStorage(subProj).ExternalRefs()
-
-	felts := []*Felt{
+	sub := NewStorage(subProj)
+	for _, f := range []*Felt{
 		{ID: "debug", Name: "Debug"},
 		{ID: "notes/runbook", Name: "Runbook", Body: "Elsewhere: [[ai-futures/portolan/debug]]."},
 		{ID: "notes/here", Name: "Here", Body: "Local: [[debug]]."},
+	} {
+		if err := sub.Write(f); err != nil {
+			t.Fatal(err)
+		}
 	}
-	citations, _, err := RelationshipsFromFelts(felts, "debug", external)
+	citations, _, err := sub.ScanRelationships("debug")
 	if err != nil {
-		t.Fatalf("RelationshipsFromFelts() error: %v", err)
+		t.Fatalf("ScanRelationships() error: %v", err)
 	}
 	if len(citations) != 1 || citations[0].SourceID != "notes/here" {
 		t.Fatalf("citations = %+v, want only the local reference from notes/here", citations)
