@@ -664,18 +664,19 @@ interface Lot {
   far: number
 }
 
-/** Room a form needs round it, world units. */
+/** Room a form needs round it, world units. A thread's forms all need the same, so that a town keeps
+ *  its shape while its threads start, ask and rest. */
 const ROOM: Record<Form, number> = {
   house: 0.044,
-  shell: 0.04,
+  shell: 0.044,
   field: 0,
   church: 0.085,
   abbey: 0.13,
   stone: 0.03,
-  manor: 0.07,
-  frame: 0.05,
+  manor: 0.075,
+  frame: 0.075,
   kiln: 0.075,
-  beacon: 0.05,
+  beacon: 0.075,
   hall: 0.075,
   keep: 0.11,
   ruin: 0.055,

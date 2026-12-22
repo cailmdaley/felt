@@ -7,7 +7,7 @@
 import { PART_BYTES, raise, Yard, type Setting, type Stood } from './build.js'
 import type { Frame, Standing, View } from './engine.js'
 import type { Gl } from './gl.js'
-import { seedOf, type Dweller, type Place, type TownPlan } from './plan.js'
+import { formOf, seedOf, type Dweller, type Place, type TownPlan } from './plan.js'
 import type { Land } from './raise.js'
 import * as S from './townshade.js'
 
@@ -234,6 +234,27 @@ export class Towns implements Standing {
     this.plan = plan
     this.people = people
     if (this.held) this.lay()
+  }
+  /** The same notes in new states: buildings change and nothing moves. False when the plan no longer
+   *  fits them (notes came, went, or were reopened) and has to be made again. */
+  restate(people: readonly Dweller[]): boolean {
+    const plan = this.plan
+    if (!plan || people.length !== this.people.length) return false
+    const at = new Map(people.map((n, i) => [n.id, i])),
+      heads = new Set(plan.towns.map((t) => t.id)),
+      places: Place[] = []
+    let fits = true
+    for (const p of plan.places) {
+      const id = this.people[p.note].id,
+        note = at.get(id)
+      if (note === undefined) return false
+      const form = formOf(people[note], heads.has(id)),
+        moves = form !== p.form && [form, p.form].some((f) => f === 'field' || f === 'abbey')
+      if (moves) fits = false
+      places.push({ ...p, note, form: moves ? p.form : form })
+    }
+    this.populate({ ...plan, places }, people)
+    return fits
   }
   settle(gl: Gl, land: Land, ground: (x: number, z: number) => number): void {
     if (!this.held) {
