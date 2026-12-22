@@ -1001,10 +1001,14 @@ defmodule Shuttle.TerminalTest do
 
     Env.put_app_env(:terminal_test_probe_timeout, true)
 
-    assert {:error, {:launch_reserved, _}} =
+    # The worker's receipt shows it running once its script has written its pid;
+    # until then only the reservation holds the name.
+    assert {:error, held} =
              Terminal.launch(SlowScanTmuxRunner, name, System.tmp_dir!(), "exit 1\n",
                launch_evidence: true
              )
+
+    assert held == :already_running or match?({:launch_reserved, _}, held)
 
     assert :present = Tmux.probe(IsolatedTmuxRunner, name)
     assert {listing, 0} = IsolatedTmuxRunner.cmd("tmux", ["ls", "-F", "\#{session_name}"], [])
