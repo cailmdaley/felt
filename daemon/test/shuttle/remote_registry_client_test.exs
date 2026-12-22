@@ -86,6 +86,46 @@ defmodule Shuttle.RemoteRegistry.ClientTest do
              {:error, {:http_status, 503, @utf8_body}}
   end
 
+  defmodule HoldPlug do
+    @moduledoc false
+    @behaviour Plug
+
+    @impl true
+    def init(opts), do: opts
+
+    @impl true
+    def call(%{path_info: ["held"]} = conn, opts) do
+      send(opts[:test], {:held, self()})
+
+      receive do
+        :release -> Plug.Conn.send_resp(conn, 200, "held")
+      end
+    end
+
+    def call(conn, _opts), do: Plug.Conn.send_resp(conn, 200, "quick")
+  end
+
+  test "a request does not queue behind a slow response from the same host" do
+    # httpc's default hands a request to a kept connection that is still busy,
+    # so one slow transfer made a healthy host's probes time out.
+    {:ok, server} =
+      Bandit.start_link(plug: {HoldPlug, test: self()}, port: 0, ip: {127, 0, 0, 1})
+
+    {:ok, {_ip, port}} = ThousandIsland.listener_info(server)
+    on_exit(fn -> Process.exit(server, :normal) end)
+    base = "http://127.0.0.1:#{port}"
+
+    # Leaves a kept connection for the held request to occupy.
+    assert Default.get(base <> "/quick", @http_timeout_ms) == {:ok, "quick"}
+
+    held = Task.async(fn -> Default.get(base <> "/held", 2 * @http_timeout_ms) end)
+    assert_receive {:held, handler}
+
+    assert Default.get(base <> "/quick", @http_timeout_ms) == {:ok, "quick"}
+    send(handler, :release)
+    assert Task.await(held, 3 * @http_timeout_ms) == {:ok, "held"}
+  end
+
   describe "the fleet proxy" do
     test "lands on our proxied profile and nowhere else", %{url: url} do
       # httpc's proxy is per profile, not per request, so the point of owning
