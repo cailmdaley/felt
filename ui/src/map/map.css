@@ -370,10 +370,6 @@ html.map-page body {
   color: #b54d17;
 }
 
-.pg-map .continent-label .cl-count.review {
-  color: #26635b;
-}
-
 .pg-map .area-label {
   --country-ink: #3b2c1c;
   --country-halo: #f4efdc;
@@ -973,10 +969,6 @@ html.map-page body {
 
 .pg-map.night .continent-label .cl-count.ask {
   color: #ffbe66;
-}
-
-.pg-map.night .continent-label .cl-count.review {
-  color: #82d4c8;
 }
 
 .pg-map.night .map-search-results .res-badge.review,
@@ -1794,7 +1786,7 @@ html.map-page body {
     min-width: 34px;
   }
 
-  .pg-map .map-crumb.here {
+  .pg-map .map-crumb.here:not(.world) {
     max-width: 60%;
   }
 
@@ -1851,4 +1843,210 @@ html.map-page body {
   .pg-map .map-search-results {
     max-height: min(60dvh, var(--search-room, 60dvh));
   }
+}
+
+/* ── Phone ────────────────────────────────────────────────────────────────── */
+
+/* A finger's map keeps its controls under the thumb: one bar at the bottom, the
+   place's name at the top. Nothing blurs what is behind it, since a phone would
+   blur a live map again on every frame. */
+.pg-map.has-dock {
+  --dock-h: 58px;
+  --dock-bottom: calc(env(safe-area-inset-bottom, 0px) + 10px);
+}
+
+.pg-map.has-dock .map-crumbs,
+.pg-map.has-dock .map-pill,
+.pg-map.has-dock .map-chip,
+.pg-map.has-dock .map-surface,
+.pg-map.has-dock .map-menu,
+.pg-map.has-dock .map-search-modal,
+.pg-map.has-dock .map-loading {
+  backdrop-filter: none;
+}
+
+.pg-map.has-dock .map-crumbs,
+.pg-map.has-dock .map-pill,
+.pg-map.has-dock .map-chip {
+  background: color-mix(in srgb, var(--map-paper) 95%, transparent);
+}
+
+.pg-map.has-dock .map-chip.selected,
+.pg-map.has-dock .map-chip[data-pressed],
+.pg-map.has-dock .map-menu-btn[data-open] {
+  background: var(--map-ink);
+}
+
+.pg-map.has-dock .map-top .map-search-btn,
+.pg-map.has-dock .search-slash,
+.pg-map.has-dock .map-menu-footer {
+  display: none;
+}
+
+.pg-map .map-dock {
+  position: absolute;
+  bottom: var(--dock-bottom);
+  left: calc(env(safe-area-inset-left, 0px) + 12px);
+  right: calc(env(safe-area-inset-right, 0px) + var(--cover-right, 0px) + 12px);
+  max-width: 460px;
+  height: var(--dock-h);
+  margin: 0 auto;
+  padding: 4px;
+  display: flex;
+  border: 1px solid var(--map-line);
+  border-radius: 20px;
+  background: color-mix(in srgb, var(--map-paper) 96%, transparent);
+  box-shadow: 0 8px 28px #0d222833;
+  z-index: 21;
+}
+
+.pg-map .map-dock-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border-radius: 16px;
+  color: var(--map-ink);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.pg-map .map-dock-icon {
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  font: 600 var(--type-title)/var(--leading-solid) var(--font-serif);
+}
+
+.pg-map .map-dock .map-search-btn .map-dock-icon,
+.pg-map .map-dock .map-dock-lenses .map-dock-icon {
+  transform: scale(1.5);
+}
+
+.pg-map .map-dock-word {
+  font: var(--type-meta)/var(--leading-solid) var(--font-serif);
+  color: var(--map-muted);
+}
+
+.pg-map .map-dock-ask:not(.none) .map-dock-icon {
+  min-width: 26px;
+  justify-content: center;
+  border-radius: 10px;
+  background: var(--map-gold);
+  color: var(--map-paper);
+}
+
+.pg-map .map-dock-btn.none .map-dock-icon {
+  color: var(--map-muted);
+  font-weight: 400;
+}
+
+.pg-map .map-dock-btn:active,
+.pg-map .map-dock-btn[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--map-ink) 12%, transparent);
+}
+
+.pg-map .map-dock-btn.held .map-dock-icon {
+  color: var(--map-gold);
+}
+
+.pg-map .map-dock-btn:focus-visible,
+.pg-map .map-beacon:focus-visible,
+.pg-map .map-next:focus-visible {
+  outline: 2px solid var(--map-gold);
+  outline-offset: 2px;
+}
+
+/* Lenses wait behind their button and open as a row over the bar. */
+.pg-map.has-dock .map-lenses {
+  display: none;
+  bottom: calc(var(--dock-bottom) + var(--dock-h) + 8px);
+}
+
+.pg-map.has-dock.lenses-open .map-lenses {
+  display: flex;
+}
+
+.pg-map.has-dock .map-toast {
+  bottom: calc(max(var(--dock-bottom) + var(--dock-h), var(--cover-bottom, 0px)) + 16px);
+}
+
+.pg-map[data-sheet='peek'] .map-dock,
+.pg-map[data-sheet='full'] .map-dock,
+.pg-map.has-dock[data-sheet='peek'] .map-lenses,
+.pg-map.has-dock[data-sheet='full'] .map-lenses {
+  display: none;
+}
+
+/* Which way to threads that ask, on the edge of the map they lie beyond. */
+.pg-map .map-beacons {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 19;
+}
+
+.pg-map .map-beacon {
+  position: absolute;
+  top: -22px;
+  left: -22px;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  pointer-events: auto;
+  color: var(--map-paper);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.pg-map .map-beacon[hidden] {
+  display: none;
+}
+
+.pg-map .map-beacon > * {
+  grid-area: 1 / 1;
+}
+
+/* A drop whose point is the way to go. */
+.pg-map .map-beacon-arrow {
+  width: 30px;
+  height: 30px;
+}
+
+.pg-map .map-beacon-arrow::before {
+  content: '';
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50% 4px 50% 50%;
+  transform: rotate(45deg);
+  background: var(--map-gold);
+  box-shadow: 0 0 0 2px var(--map-paper), 0 0 18px 4px color-mix(in srgb, var(--map-gold) 55%, transparent);
+}
+
+.pg-map .map-beacon-count {
+  position: relative;
+  font: 700 var(--type-note)/var(--leading-solid) var(--font-serif);
+}
+
+/* Over a peeking sheet: on to the next thread in the same state. */
+.pg-map .map-next {
+  position: absolute;
+  right: calc(env(safe-area-inset-right, 0px) + 12px);
+  bottom: calc(var(--cover-bottom, 0px) + 10px);
+  min-height: 44px;
+  padding: 0 18px;
+  border-radius: 22px;
+  background: var(--map-ink);
+  color: var(--map-paper);
+  font: 600 var(--type-note)/var(--leading-solid) var(--font-serif);
+  box-shadow: 0 6px 22px #0d222840;
+  z-index: 21;
+}
+
+.pg-map .map-next[hidden] {
+  display: none;
 }

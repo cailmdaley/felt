@@ -14,6 +14,7 @@ import {
   buildGroveCluster,
   buildRiparianFlora,
   buildTree,
+  clearance,
   type Clearance,
 } from './flora.js'
 import type {
@@ -28,7 +29,7 @@ import type {
 } from './types.js'
 
 /** How far a village's own grove spreads, world units. */
-export { MIN_TREE_Y, TREE_CLEAR, buildCoverFlora, buildRiparianFlora, buildTree, type Clearance }
+export { MIN_TREE_Y, TREE_CLEAR, buildCoverFlora, buildRiparianFlora, buildTree, clearance, type Clearance }
 const VILLAGE_GROVE_SPREAD = 0.12
 
 /** A building's site: a context in its builder's units, and the world it stands in. */
@@ -72,30 +73,6 @@ export function site(ctx: AssetContext, ax: number, ay: number, az: number, s: n
   }
 }
 
-
-/** Clearance against the circles of ground buildings stand on: any circle and thing together narrower than a cell. */
-export function clearance(taken: ReadonlyArray<WorldXZ & { r: number }>): Clearance {
-  const CELL = 1
-  const grid = new Map<string, Array<WorldXZ & { r: number }>>()
-  for (const c of taken) {
-    const k = `${Math.floor(c.x / CELL)},${Math.floor(c.z / CELL)}`
-    const cell = grid.get(k)
-    if (cell) cell.push(c)
-    else grid.set(k, [c])
-  }
-  return (x, z, r) => {
-    const i = Math.floor(x / CELL)
-    const j = Math.floor(z / CELL)
-    for (let di = -1; di <= 1; di++) {
-      for (let dj = -1; dj <= 1; dj++) {
-        for (const c of grid.get(`${i + di},${j + dj}`) ?? []) {
-          if (Math.hypot(x - c.x, z - c.z) < c.r + r) return true
-        }
-      }
-    }
-    return false
-  }
-}
 
 function rotPoint(x: number, z: number, dx: number, dz: number, angle: number): [number, number] {
   const c = Math.cos(angle)

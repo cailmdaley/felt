@@ -6,7 +6,7 @@
 
 import { describe, expect, it } from 'vitest'
 import fc from 'fast-check'
-import { UPP_MIN, groundToScreen, screenToGround, type Point, type View } from './camera.js'
+import { UPP_MIN, flatMoves, groundToScreen, screenToGround, type Point, type View } from './camera.js'
 import {
   COAST_STOP,
   COAST_TAU,
@@ -15,6 +15,7 @@ import {
   SLOP_MOUSE,
   SLOP_TOUCH,
   doubleTapView,
+  THUMB_ZOOM_PX,
   step,
   type GestureEffect,
   type GestureEvent,
@@ -32,18 +33,18 @@ const BIG = 1e9
 const close = (a: number, b: number, tol = 1e-6) => expect(Math.abs(a - b)).toBeLessThanOrEqual(tol)
 
 interface Run {
-  results: GestureResult[]
+  results: GestureResult<View>[]
   before: GestureState[]
   views: View[]
 }
 
 function run(events: Iterable<GestureEvent>, state: GestureState = IDLE, view: View = V0, uppMax = 0.5, stopAtRest = false): Run {
-  const results: GestureResult[] = []
+  const results: GestureResult<View>[] = []
   const before: GestureState[] = []
   const views: View[] = [view]
   for (const e of events) {
     before.push(state)
-    const r = step(state, e, { view, vp, uppMax })
+    const r = step(state, e, { view, moves: flatMoves(vp, uppMax) })
     results.push(r)
     state = r.state
     view = r.view
@@ -214,8 +215,8 @@ describe('taps', () => {
       fc.property(session, point, (events, q) => {
         const r = run(events)
         expect(taps(r)).toEqual([])
-        const later = step(last(r).state, { type: 'down', id: 9, kind: 'touch', p: q, t: 5000, button: 0 }, { view: V0, vp, uppMax: 1 })
-        const up = step(later.state, { type: 'up', id: 9, p: q, t: 5050 }, { view: V0, vp, uppMax: 1 })
+        const later = step(last(r).state, { type: 'down', id: 9, kind: 'touch', p: q, t: 5000, button: 0 }, { view: V0, moves: flatMoves(vp, 1) })
+        const up = step(later.state, { type: 'up', id: 9, p: q, t: 5050 }, { view: V0, moves: flatMoves(vp, 1) })
         expect(up.effects).toEqual([{ type: 'tap', p: q, kind: 'touch' }])
       }),
       opts,
@@ -234,12 +235,65 @@ describe('taps', () => {
         expect(taps(r).map(e => e.type)).toEqual(['tap', 'doubleTap', 'tap'])
         const dbl = taps(r)[1] as { type: 'doubleTap'; p: Point }
         expect(dbl.p).toEqual(q)
-        const to = doubleTapView(V0, vp, q, BIG)
+        const to = doubleTapView(V0, flatMoves(vp, BIG), q)
         close(to.upp, V0.upp / 2, 1e-12)
         const g = screenToGround(V0, vp, q)
         const back = groundToScreen(to, vp, g)
         close(back.x, q.x)
         close(back.y, q.y)
+      }),
+      opts,
+    )
+  })
+
+  it('a double-tap held and dragged zooms about where it landed, down for closer, and is no tap of its own', () => {
+    fc.assert(
+      fc.property(point, fc.double({ min: SLOP_TOUCH + 1, max: 150, noNaN: true }), fc.boolean(), (p, d, down) => {
+        const dy = down ? d : -d
+        const r = run([
+          { type: 'down', id: 1, kind: 'touch', p, t: 0, button: 0 },
+          { type: 'up', id: 1, p, t: 40 },
+          { type: 'down', id: 2, kind: 'touch', p, t: 160, button: 0 },
+          { type: 'move', id: 2, kind: 'touch', p: { x: p.x, y: p.y + dy / 2 }, t: 180 },
+          { type: 'tick', t: 181 },
+          { type: 'move', id: 2, kind: 'touch', p: { x: p.x, y: p.y + dy }, t: 200 },
+          { type: 'tick', t: 201 },
+          { type: 'up', id: 2, p: { x: p.x, y: p.y + dy }, t: 210 },
+        ], IDLE, V0, BIG)
+        expect(taps(r).map(e => e.type)).toEqual(['tap'])
+        const v = r.views[r.views.length - 1]
+        close(v.upp, V0.upp * Math.exp(-dy / THUMB_ZOOM_PX), 1e-9)
+        const q = groundToScreen(v, vp, screenToGround(V0, vp, p))
+        close(q.x, p.x)
+        close(q.y, p.y)
+        expect(last(r).state.mode).toBe('idle')
+      }),
+      opts,
+    )
+  })
+
+  it('two fingers that land and lift together tap as a pair; a spread, a rest or a third finger does not', () => {
+    const pairTaps = (events: GestureEvent[]) => effectsOf(run(events)).filter(e => e.type === 'pairTap')
+    fc.assert(
+      fc.property(point, point, within(SLOP_TOUCH - 1), fc.boolean(), (a, b, w, flip) => {
+        const down: GestureEvent[] = [
+          { type: 'down', id: 1, kind: 'touch', p: a, t: 0, button: 0 },
+          { type: 'down', id: 2, kind: 'touch', p: b, t: 30, button: 0 },
+        ]
+        const up = (t: number): GestureEvent[] => [
+          { type: 'up', id: flip ? 1 : 2, p: flip ? a : b, t },
+          { type: 'up', id: flip ? 2 : 1, p: flip ? b : a, t: t + 20 },
+        ]
+        const wobble: GestureEvent = { type: 'move', id: 1, kind: 'touch', p: { x: a.x + Math.cos(w.a) * w.d, y: a.y + Math.sin(w.a) * w.d }, t: 50 }
+        expect(pairTaps([...down, wobble, ...up(120)])).toEqual([{ type: 'pairTap', p: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } }])
+        const spread: GestureEvent = { type: 'move', id: 1, kind: 'touch', p: { x: a.x + SLOP_TOUCH + 5, y: a.y }, t: 50 }
+        expect(pairTaps([...down, spread, ...up(120)])).toEqual([])
+        expect(pairTaps([...down, ...up(900)])).toEqual([])
+        const third: GestureEvent[] = [
+          { type: 'down', id: 3, kind: 'touch', p: a, t: 50, button: 0 },
+          { type: 'up', id: 3, p: a, t: 70 },
+        ]
+        expect(pairTaps([...down, ...third, ...up(120)])).toEqual([])
       }),
       opts,
     )
@@ -421,7 +475,7 @@ describe('coasting', () => {
   it('stops for a touch or a wheel', () => {
     const coasting = run(flick(1.5))
     expect(last(coasting).state.mode).toBe('coasting')
-    const ctx = { view: V0, vp, uppMax: 1 }
+    const ctx = { view: V0, moves: flatMoves(vp, 1) }
     const touched = step(last(coasting).state, { type: 'down', id: 3, kind: 'touch', p: { x: 1, y: 1 }, t: 120, button: 0 }, ctx)
     expect(touched.state.mode).toBe('pressed')
     expect(step(touched.state, { type: 'tick', t: 140 }, ctx).view).toBe(V0)
