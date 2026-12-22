@@ -269,6 +269,9 @@ defmodule Shuttle.DispatchIntegrationInboxUnreadCloseTest do
       Jason.encode!(%{id: "1", subject: "Running check", status: "in_progress"})
     )
 
+    # A poll under way since before the task was there reads none, and would
+    # find the phase below already changed.
+    poll!(poller)
     wait_phase!(uuid, "waiting", now_ms - 4 * 3600 * 1000)
     poll!(poller)
     assert launches(hub) == 1
