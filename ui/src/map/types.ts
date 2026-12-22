@@ -436,6 +436,8 @@ export type LensState =
   | { type: 'state'; value: string }
   | { type: 'shared'; value: 'shared' }
   | { type: 'host'; value: string }
+  /** Notes nothing links to and nobody has touched for a while. */
+  | { type: 'tend'; value: 'untended' }
   | {
       type: 'search'
       value: string

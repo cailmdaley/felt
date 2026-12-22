@@ -824,6 +824,31 @@ function M.setup(opts)
       detail = delay_label,
     }
 
+    -- Workers' spoken lines, when the host that listens can speak them.
+    local answered, speech = pcall(function()
+      return rex.json.decode(http_get("/api/v1/speak?recorder=" .. url_encode(data.recorder)))
+    end)
+    if answered and type(speech) == "table" and speech.available == true then
+      local waiting = 0
+      for _, card in ipairs(type(speech.held) == "table" and speech.held or {}) do
+        waiting = waiting + (tonumber(card.n) or 0)
+      end
+      items[#items + 1] = {
+        id = "speech",
+        title = speech.muted and "Resume Speech" or "Pause Speech",
+        subtitle = speech.muted and "Workers' spoken lines wait" or "Hold workers' spoken lines",
+        detail = speech.heard == false and "no speaker" or nil,
+      }
+      if waiting > 0 and not speech.muted then
+        items[#items + 1] = {
+          id = "waiting",
+          title = "Hear Waiting Lines",
+          subtitle = "Move to the card waiting longest and play its lines",
+          detail = tostring(waiting),
+        }
+      end
+    end
+
     local choice, pick_err = rex.ui.pick({
       title = title,
       items = items,
@@ -839,6 +864,10 @@ function M.setup(opts)
       http_post_json("/api/v1/voice", { enabled = false })
     elseif choice == "delay" then
       open_voice_delay_menu(data)
+    elseif choice == "speech" then
+      http_post_json("/api/v1/speak", { muted = not speech.muted, recorder = speech.recorder })
+    elseif choice == "waiting" then
+      http_post_json("/api/v1/speak", { inbox = "play", recorder = speech.recorder })
     end
   end
 
@@ -876,7 +905,7 @@ function M.setup(opts)
     title = "Shuttle: Voice…",
     description = "Show live voice status and pick a voice action.",
     category = "Shuttle",
-    keywords = "shuttle voice listen mic status on off start stop delay latency hark",
+    keywords = "shuttle voice listen mic status on off start stop delay latency speech speaker say pause hark",
     run = open_voice_menu,
   })
 

@@ -239,7 +239,7 @@ Listen dictation requires `hark` (`sources: []` when absent; `["desktop", "phone
 | --- | --- | --- |
 | `GET /voice` | recorder-routed | Full Listen state (`available`, `sources`, `enabled`, `muted`, `follow`, `system_audio`, `source`, `launch`, `state`, `mode`, `target`, `destination`, `pending`, `preview`, `level`, `muted_speech`, `last`, `error`, `recorder`) |
 | `GET /voice/transcript` | recorder-addressed | Recorder-local day transcript `{date, rows, recorder}` (`date`, `fiber`, `since`; `Cache-Control: no-store`; rows under `<data dir>/transcripts/YYYY-MM-DD.jsonl` include `held` and `recovered`) |
-| `POST /voice` | recorder-routed | Update `{enabled?, muted?, follow?, meeting?, system_audio?, words?, quiet_seconds?, pinned_quiet_seconds?, source?, target?, recorder?}` (pinning requires `follow: false`; meetings require enabled + pinned + target and auto-end after 20m quiet) |
+| `POST /voice` | recorder-routed | Update `{enabled?, muted?, follow?, meeting?, system_audio?, words?, quiet_seconds?, pinned_quiet_seconds?, speech_minutes?, source?, target?, recorder?}` (pinning requires `follow: false`; meetings require enabled + pinned + target and auto-end after 20m quiet) |
 | `POST /voice/target` | recorder-routed | Set following target `{fiber_id, origin?, name?, recorder?}` (appends to `voice-routes.jsonl`) |
 | `POST /voice/toggle` | recorder-routed | Start Listen unmuted when off; otherwise flip mic mute |
 | `POST /voice/discard` | recorder-routed | Drop unsent buffered words and return count |
@@ -247,7 +247,7 @@ Listen dictation requires `hark` (`sources: []` when absent; `["desktop", "phone
 | `GET /voice/events` | recorder-routed (`target`), local (`focus`) | SSE stream carrying `target`, `focus` (`?rex=1`), and `page` (`POST /board/open`) events |
 | `GET /voice/audio` | recorder-addressed | WebSocket for launch-bound phone PCM (`?recorder&launch`; signed 16-bit LE 16 kHz mono PCM; no replay; `426`/`403`/`409`; close codes `4404` refused, `4410` ended, `4409` replaced) |
 
-Unaddressed phone requests (and requests on a daemon without local voice) probe fleet daemons once (800 ms, cached 30s) for a desktop-capable recorder; use the returned `recorder` for subsequent calls. `voice.json` defaults to `{"enabled": false, "follow": true, "system_audio": false, "words": 200, "quiet_seconds": 15, "pinned_quiet_seconds": 120}`. Following drops cold-target batches unless closed with standalone `send`; pinned listening starts cold workers automatically.
+Unaddressed phone requests (and requests on a daemon without local voice) probe fleet daemons once (800 ms, cached 30s) for a desktop-capable recorder; use the returned `recorder` for subsequent calls. `voice.json` defaults to `{"enabled": false, "follow": true, "system_audio": false, "words": 200, "quiet_seconds": 15, "pinned_quiet_seconds": 120, "speech_minutes": 10}`. Following drops cold-target batches unless closed with standalone `send`; pinned listening starts cold workers automatically.
 
 #### Muted speech
 
@@ -255,11 +255,13 @@ While muted, `hark` retains up to the newest 6 hours of muted audio beside the t
 
 ### speak
 
-Spoken outbox (`Shuttle.Speaker`, requires `pocket-tts` + audio player; `shuttle say` drives it; journaled across restarts).
+Spoken outbox (`Shuttle.Speaker`; `shuttle say` drives it; journaled across restarts). A host speaks when it has `pocket-tts` and a player: `afplay` on macOS, `paplay` and a PulseAudio or PipeWire server on Linux, where lines go to the default speaker. A headless Linux host has no real one until something brings it, as Rex does while a phone has Rex Speaker on; until then `heard` is false and lines wait. A line still waiting `speech_minutes` after it was said is dropped.
+
+Unaddressed requests go to the first host whose speaker is heard, this one first, else to one that can hold the line.
 
 | Route | Routing | Purpose |
 | --- | --- | --- |
-| `GET /speak` | speaker-routed | Outbox state (`available`, `speaking`, `queued`, `held`, `inbox`, `paused`, `muted`, `error`, `recorder`) |
+| `GET /speak` | speaker-routed | Outbox state (`available`, `heard`, `speaking`, `queued`, `held`, `inbox`, `paused`, `muted`, `error`, `recorder`) |
 | `GET /speak/voices` | speaker-routed | `{voices: [{name, kind, role}]}` available voices and claiming roles |
 | `POST /speak` | speaker-routed | Queue `{fiber_id, text, voice?}`, toggle `{muted}`, or drive held cards (`{inbox: "play"\|"next"\|"stop"}`) |
 
