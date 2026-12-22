@@ -712,8 +712,17 @@ defmodule ShuttleWeb.PaletteControllerTest do
     end
 
     test "GET /api/v1/now lists the running thread with the time it is read against", %{
-      uid_live: uid_live
+      uid_live: uid_live,
+      tmp_dir: dir
     } do
+      Env.start_scoped!(
+        {Shuttle.EventStream,
+         name: :palette_now_events,
+         events_file: Path.join(dir, "events.jsonl"),
+         poll_interval_ms: 60_000},
+        Shuttle.EventStream
+      )
+
       body = api_conn() |> get("/api/v1/now") |> json_response(200)
       assert is_integer(body["now"])
 
