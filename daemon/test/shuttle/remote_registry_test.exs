@@ -465,9 +465,7 @@ defmodule Shuttle.RemoteRegistryTest do
       assert get_in(candide, [:snapshot, "host"]) == "candide"
     end
 
-    test "each poll reports the fleet's running workers to the Poller" do
-      Shuttle.Test.Env.put_server(Shuttle.Poller, self())
-
+    test "the fleet view names each remote's running workers once a sweep has finished" do
       MockClient.set(
         "http://localhost:4001/api/v1/state",
         {:ok, snapshot_with_running(["work/foo"])}
@@ -482,11 +480,65 @@ defmodule Shuttle.RemoteRegistryTest do
           tick_interval_ms: 60_000
         )
 
+      # Before that an unpolled remote would read as unreachable, not unknown.
+      assert RemoteRegistry.fleet(:reg_fleet) == nil
       :ok = RemoteRegistry.poll_now(:reg_fleet)
 
-      assert_receive {:fleet, %{"candide" => %{remote: %Remote{name: "candide"}} = candide}}
+      assert %{"candide" => %{remote: %Remote{name: "candide"}} = candide} =
+               RemoteRegistry.fleet(:reg_fleet)
+
       assert MapSet.member?(candide.running, "work/foo")
       assert %DateTime{} = candide.last_polled_at
+    end
+
+    test "a tick publishes only the remotes whose entry moved" do
+      # Each tick used to copy the whole fleet's state in and out of the table,
+      # and a changed remote rewrote every other one's.
+      {clock, advance} = fake_clock(~U[2026-11-05 00:00:00Z])
+      often = candide_remote(poll_interval_ms: 60_000)
+      seldom = %{often | name: "seldom", url: "http://localhost:4002", poll_interval_ms: 600_000}
+
+      for port <- [4001, 4002],
+          do:
+            MockClient.set(
+              "http://localhost:#{port}/api/v1/state",
+              {:ok, snapshot_with_running(["work/foo"])}
+            )
+
+      {:ok, pid} =
+        RemoteRegistry.start_link(
+          name: nil,
+          remotes: [often, seldom],
+          client: MockClient,
+          auto_poll: false,
+          clock: clock
+        )
+
+      tick_registry(pid)
+      session = :trace.session_create(:remote_registry_writes, self(), [])
+      :trace.process(session, pid, true, [:call])
+      :trace.function(session, {:ets, :insert, 2}, true, [])
+
+      written = fn ->
+        tick_registry(pid)
+        ref = :trace.delivered(session, pid)
+        assert_receive {:trace_delivered, ^pid, ^ref}
+        Stream.repeatedly(fn -> receive_insert() end) |> Enum.take_while(& &1)
+      end
+
+      # `:swept` is the marker a finished sweep leaves.
+      assert written.() == [:swept]
+      advance.(60_000)
+      assert written.() == ["candide", :swept]
+      :trace.session_destroy(session)
+    end
+
+    defp receive_insert do
+      receive do
+        {:trace, _pid, :call, {:ets, :insert, [_table, row]}} -> elem(row, 0)
+      after
+        0 -> nil
+      end
     end
   end
 
@@ -1585,7 +1637,9 @@ defmodule Shuttle.RemoteRegistryTest do
       end)
 
       scripts = for {"ssh", args} <- MockRunner.calls(), do: List.last(args)
-      assert length(scripts) >= 2, "the cascade should have reached both ssh_check and restart_remote"
+
+      assert length(scripts) >= 2,
+             "the cascade should have reached both ssh_check and restart_remote"
 
       refute Enum.any?(scripts, &String.contains?(&1, "tailscaled-launch")),
              "a loopback-forwarded remote must not revive a far-side VPN agent"
@@ -1797,7 +1851,12 @@ defmodule Shuttle.RemoteRegistryTest do
       assert map_size(RemoteRegistry.snapshots(:reg_fleet_rm)) == 2
 
       write_fleet(path, [
-        %{"name" => "candide", "port" => 4001, "poll_interval_ms" => 1, "stale_multiplier" => 60_000}
+        %{
+          "name" => "candide",
+          "port" => 4001,
+          "poll_interval_ms" => 1,
+          "stale_multiplier" => 60_000
+        }
       ])
 
       :ok = RemoteRegistry.poll_now(:reg_fleet_rm)

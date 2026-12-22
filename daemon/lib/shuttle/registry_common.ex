@@ -100,12 +100,17 @@ defmodule Shuttle.RegistryCommon do
   # table it owns, and they build their views from that.
 
   @doc "Create the calling registry's published table, readable by any process."
-  @spec publish_table(module()) :: :ets.table()
-  def publish_table(module) do
+  @spec publish_table(module(), (-> DateTime.t())) :: :ets.table()
+  def publish_table(module, clock) do
     table = :ets.new(module, [:set, :protected, read_concurrency: true])
+    :ets.insert(table, {:demand, %{last_read_at: nil, clock: clock}})
     :persistent_term.put({module, self()}, table)
     table
   end
+
+  @doc "The clock and last read `poll_interval/2` needs, for a view built by a reader."
+  @spec demand(:ets.table()) :: %{last_read_at: DateTime.t() | nil, clock: (-> DateTime.t())}
+  def demand(table), do: :ets.lookup_element(table, :demand, 2)
 
   @doc """
   `view.(table)` over the registry's published table, or `fallback` when no
@@ -141,7 +146,11 @@ defmodule Shuttle.RegistryCommon do
   end
 
   @doc "Mark a registry read as demand for its configured polling cadence."
-  def mark_read(state), do: %{state | last_read_at: state.clock.()}
+  def mark_read(state) do
+    state = %{state | last_read_at: state.clock.()}
+    :ets.insert(state.table, {:demand, Map.take(state, [:last_read_at, :clock])})
+    state
+  end
 
   @doc "Poll at the configured cadence for 45s after a read, otherwise at least 60s."
   def poll_interval(state, remote) do
