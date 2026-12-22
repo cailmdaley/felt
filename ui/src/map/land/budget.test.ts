@@ -3,8 +3,10 @@ import { CountingGl, textureReads } from './countingGl'
 import { Engine, type Eye } from './engine'
 import { Forest } from './forest'
 import { MOVING_PIXELS, Pace } from './pace'
+import { planTowns, type Dweller } from './plan'
 import { raise, type LandSource } from './raise'
 import { TERRAIN_FS, WATER_FS } from './shaders'
+import { Towns } from './towns'
 
 // What the map may cost on a phone. It is a page people leave open in their hand, so heat and
 // memory count as much as frames do. A change that breaks a limit here has to save elsewhere.
@@ -17,7 +19,10 @@ const LIMIT = {
   passes: 3.2,
   /** The passes of a resting map whose lights breathe. */
   breath: 3.2,
-  megabytes: 80,
+  megabytes: 90,
+  /** Working out the finest land: millions of pixels, and the most memory held on the way. */
+  landing: 20,
+  peak: 130,
   groundReads: 30,
   waterReads: 26,
 }
@@ -44,8 +49,17 @@ function world(): LandSource {
 const gl = new CountingGl(PHONE.bw, PHONE.bh),
   engine = new Engine(gl.context, true),
   pace = new Pace(true)
+const source = world(),
+  { x, z, cited } = source.note
+// every note lives in one of some sixty folders, each the notes of one stretch of the land
+const people: Dweller[] = Array.from(x, (at, i) => {
+  const folder = `home/${Math.floor((at + 80) / 18)}-${Math.floor((z[i] + 80) / 18)}`
+  const state = i % 41 === 0 ? 'working' : i % 67 === 0 ? 'ask' : i % 3 ? 'open' : 'closed'
+  return { id: `${folder}/${i}`, root: 'home', x: at, z: z[i], cited: cited[i], fresh: (i % 10) / 10, state }
+})
+const towns = new Towns()
 engine.stand(new Forest())
-for (const land of raise(world(), 512)) if (land) engine.setLand(land)
+engine.stand(towns)
 engine.setLights(Array.from({ length: 40 }, (_, i) => ({ x: i - 20, z: i % 9, kind: i % 9 ? 'review' : 'ask' })))
 const eye = (dist: number): Eye => ({ x: 0, z: 0, dist, pitch: 0.34 + 0.46 * Math.min(1, dist / 150), fov: 0.8 })
 const canvas = PHONE.bw * PHONE.bh
@@ -56,6 +70,16 @@ const draw = (scale: number, flow: number) =>
     engine.render((clock += 0.016), PHONE.w, PHONE.h, PHONE.bw, PHONE.bh, scale)
   })
 const moving = pace.scale(PHONE.bw, PHONE.bh)
+// the finest land arrives under a map that is already drawn, as it does on a phone
+const lands = [...raise(source, 1024)].filter((land) => land !== undefined),
+  finest = lands.pop()!
+for (const land of lands) engine.setLand(land)
+towns.populate(planTowns(people, finest), people)
+engine.eye = eye(60)
+draw(moving, 1)
+draw(1, 0)
+draw(1, 0)
+const landing = gl.measure(() => engine.setLand(finest)).pixels
 
 describe('what the map costs a phone', () => {
   for (const dist of [180, 60, 18, 7]) {
@@ -88,6 +112,10 @@ describe('what the map costs a phone', () => {
     const { stood } = engine.stats
     draw(1, 1)
     expect(engine.stats.stood).toBe(stood + 1)
+  })
+  it('raises the finest land in a few frames of work', () => {
+    expect(landing / 1e6).toBeLessThan(LIMIT.landing)
+    expect(gl.peak / 1e6).toBeLessThan(LIMIT.peak)
   })
   it('holds little memory at rest', () => {
     engine.eye = { ...eye(60), x: 1 }

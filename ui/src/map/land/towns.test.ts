@@ -1,8 +1,10 @@
-import { beforeAll, describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { raise as build, Yard } from './build'
 import { formOf, planTowns, type Dweller, type Place, type TownPlan } from './plan'
 import { raise, type Land, type LandSource } from './raise'
+import { dwellers } from './people'
 import { Towns } from './towns'
+import type { AtlasLayout } from '../types'
 
 const FOLDERS = ['garden', 'garden/roses', 'garden/roses/pruning', 'kitchen', 'kitchen/bread']
 
@@ -135,6 +137,47 @@ describe('planning towns', () => {
     expect(towns.at(-31, -31)).toBeNull()
     expect(towns.place('garden')).toMatchObject({ x: expect.any(Number), top: expect.any(Number) })
     expect(towns.marks).toHaveLength(plan.towns.length)
+  })
+  it('raises buildings in short steps when somebody waits for them, and only the newest', async () => {
+    let woken = 0
+    const towns = new Towns(() => woken++)
+    towns.populate({ ...plan, places: [] }, all)
+    towns.settle(silentGl(), land, under)
+    towns.populate(plan, all)
+    expect(towns.marks).toHaveLength(0)
+    await vi.waitFor(() => expect(woken).toBe(1))
+    expect(towns.place('garden')).not.toBeNull()
+  })
+  it('changes a building in place when its thread asks, and says when notes came or went', () => {
+    const towns = new Towns()
+    towns.populate(plan, all)
+    towns.settle(silentGl(), land, under)
+    const i = all.findIndex((n) => n.state === 'working'),
+      was = towns.place(all[i].id)!,
+      asks = all.map((n, j): Dweller => (j === i ? { ...n, state: 'ask' } : n)).reverse()
+    expect(towns.restate(asks)).toBe(true)
+    expect(towns.place(all[i].id)).toMatchObject({ x: was.x, z: was.z })
+    expect(towns.place(all[i].id)!.top).not.toBe(was.top)
+    expect(towns.at(was.x, was.z, 0.02)).toBe(all[i].id)
+    expect(towns.restate(all.slice(1))).toBe(false)
+    expect(towns.restate([...all.slice(1), { ...all[0], id: 'garden/new' }])).toBe(false)
+  })
+})
+
+describe('who lives in the towns', () => {
+  it('reads threads and plain notes from the layout', () => {
+    const thread = { id: 'garden/roses', uid: '1', continent: 'garden', x: 1, z: 2, citedBy: 3 },
+      layout = {
+        fibers: [
+          { ...thread, state: 'working', isOrchestrator: true },
+          { ...thread, id: 'shed/hinge', continent: 'store', state: 'closed', tempered: false },
+        ],
+        plainFibers: [{ id: 'garden/soil', continent: 'garden', x: 5, z: 6, citers: 2, status: 'closed', isDecision: true }],
+      } as unknown as AtlasLayout
+    const [rose, hinge, soil] = dwellers(layout, (id) => (id === 'garden/soil' ? 0.4 : 1))
+    expect(rose).toMatchObject({ root: 'garden', cited: 3, state: 'working', thread: true, keeper: true, discarded: false })
+    expect(hinge).toMatchObject({ root: 'shed', state: 'closed', discarded: true })
+    expect(soil).toMatchObject({ x: 5, z: 6, cited: 2, state: 'closed', decision: true, fresh: 0.4 })
   })
 })
 

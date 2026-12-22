@@ -80,7 +80,7 @@ export async function openWorldCache(version: string): Promise<WorldCache> {
       written.set(name, v === version ? key : '')
       if (v !== version) return
       if (name.startsWith('shape:')) store.shapes.set(name.slice(6), { key, shape: value as never })
-      else if (name === 'land') store.land = { key, land: value as never }
+      else if (name === 'land') store.land = { key, ...(value as Pick<NonNullable<WorldStore['land']>, 'from' | 'land'>) }
       else if (name === 'towns') store.towns = { key, towns: value as never }
     })
   } catch {
@@ -93,7 +93,7 @@ export async function openWorldCache(version: string): Promise<WorldCache> {
       if (!db) return
       const held = new Map<string, Omit<Entry, 'version'>>()
       for (const [id, { key, shape }] of store.shapes) held.set(`shape:${id}`, { key, value: shape })
-      if (store.land) held.set('land', { key: store.land.key, value: store.land.land })
+      if (store.land) held.set('land', { key: store.land.key, value: { from: store.land.from, land: store.land.land } })
       if (store.towns) held.set('towns', { key: store.towns.key, value: store.towns.towns })
       const pendingWrites: Array<[string, Omit<Entry, 'version'>]> = []
       const pendingDeletes: string[] = []

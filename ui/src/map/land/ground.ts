@@ -78,7 +78,7 @@ export class GroundBaker {
     gl.deleteTexture(river)
     gl.deleteTexture(cover)
 
-    // read the heights back, so that things stand on the ground you see
+    // read the heights and rivers back, so that things stand on the ground you see, and beside its water
     if (n < fine) {
       const half = this.bake('halve', n, set, gl.RGBA8, false)
       this.gl.drop(carved)
@@ -86,13 +86,15 @@ export class GroundBaker {
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, carved.f)
     const bytes = new Uint8Array(n * n * 4),
-      height = new Float32Array(n * n)
+      height = new Float32Array(n * n),
+      water = new Uint8Array(n * n)
     gl.readPixels(0, 0, n, n, gl.RGBA, gl.UNSIGNED_BYTE, bytes)
     this.gl.drop(carved)
     for (let i = 0, k = 0; i < height.length; i++, k += 4) {
       height[i] = ((bytes[k] * 65536 + bytes[k + 1] * 256 + bytes[k + 2]) / 16777215) * SPAN + LOW
+      water[i] = bytes[k + 3]
     }
-    const shown: Land = { ...land, n, height },
+    const shown: Land = { ...land, n, height, river: water },
       heights = this.floats(n, height),
       sky = this.keep(this.bake('openness', small ? 768 : 1536, world(shown, heights), gl.R8))
     return { land: shown, height: heights, relief, normal, sky, colour, matter }

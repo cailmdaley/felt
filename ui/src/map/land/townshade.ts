@@ -86,7 +86,7 @@ void main(){
   }
   float ao=mix(texture(uAO,uv).r,1.,.35), sh=texture(uSh,uv).r*cloudShade(vP.xz), nl=max(dot(N,uLight),0.); N+=vec3(gr.r-.45,0.,gr.g-.45)*.25*step(px,.004);
   vec3 amb=mix(uHorizon*.55+uAmb*.45,uAmb*1.05,N.y*.5+.5)*ao, bounce=uSunCol*vec3(.30,.25,.15)*max(uLight.y,0.)*(.5-.5*N.y)*.45*sh;
-  vec3 c=alb*(uSunCol*nl*sh+amb+bounce)+lamp*glow; vec4 lt=texture(uLit,uv); c+=alb*lt.rgb*lt.rgb*mix(1.2,5.,uNight);
+  vec3 c=alb*(uSunCol*nl*sh+amb+bounce)+lamp*glow; c+=alb*firelight(uv)*.55;
   if(uLens>.001) c=mix(c,vec3(dot(c,vec3(.3,.55,.15)))*.6,uLens*.8);
   o=vec4(haze(c,vP),1.); }`
 
@@ -125,7 +125,7 @@ void main(){ float px=distance(uEye,vP)*uPix, seed=vC.x, fresh=vC.y, r1=fract(se
   float hw=.0065*(.3+1.4*n2.b), hedge=(1.-smoothstep(hw,hw+max(px,.002),edge))*smoothstep(.38,.52,n1.b*.7+r1*.45)*min(1.,.010/px); alb=mix(alb,vec3(.050,.075,.026)*(.5+1.1*n2.g),hedge*.9);
   float a=smoothstep(-.004,max(px*1.5,.012),edge)*mix(.66,.95,smoothstep(0.,.5,fresh))*(.82+.36*n1.r); a=max(a,hedge)*(1.-smoothstep(.30,.42,nt.a));
   float ao=mix(texture(uAO,uv).r,1.,.12), sh=texture(uSh,uv).r*cloudShade(vP.xz); vec3 amb=mix(uHorizon*.55+uAmb*.35,uAmb,N.y*.5+.5)*ao*ao*1.05;
-  vec3 c=alb*(uSunCol*max(dot(N,uLight),0.)*sh+amb); vec4 lt=texture(uLit,uv); c+=alb*lt.rgb*lt.rgb*mix(2.2,9.,uNight);
+  vec3 c=alb*(uSunCol*max(dot(N,uLight),0.)*sh+amb); c+=alb*firelight(uv);
   if(uLens>.001) c=mix(c,vec3(dot(c,vec3(.3,.55,.15)))*.5,uLens*.8);
   float mi=mist(vP,uv); c=mix(c,uAmb*1.15+uSunCol*.30,mi); o=vec4(haze(c,vP),a); }`
 
@@ -145,7 +145,7 @@ in vec3 vP; in vec3 vQ; flat in vec2 vC; out vec4 o;
 void main(){ float px=distance(uEye,vP)*uPix; vec2 uv=toUV(vP.xz); vec4 nt=texture(uN,uv), n1=texture(uNo,vP.xz*2.3), n2=texture(uNo,vP.xz*9.); vec2 nxz=nt.xy*2.-1.; vec3 N=normalize(vec3(nxz.x,sqrt(max(0.,1.-dot(nxz,nxz))),nxz.y));
   float x=abs(vQ.x), wet=smoothstep(.30,.45,nt.b); vec3 alb=mix(vec3(.40,.325,.225),vec3(.33,.30,.255),vC.y)*(.62+.40*n1.g+.42*n2.r); alb*=1.-.28*smoothstep(.0045,.0,abs(x-vC.x*.48))*(1.-vC.y)*(1.-smoothstep(.002,.006,px)); alb=mix(alb,vec3(.40,.37,.32)*(.7+.5*n2.g),wet)*(1.-.45*uNight);
   float a=(1.-smoothstep(vC.x-max(px*.6,.003),vC.x+max(px*.6,.003),x+(n1.r-.5)*.010*(1.-wet)))*vQ.z*.94; if(px>vC.x) a=vQ.z*.8*(1.-smoothstep(.3,1.,x/(px*.75)));
-  float ao=mix(texture(uAO,uv).r,1.,.12), sh=texture(uSh,uv).r*cloudShade(vP.xz); vec3 c=alb*(uSunCol*max(dot(N,uLight),0.)*sh+mix(uHorizon*.55+uAmb*.35,uAmb,N.y*.5+.5)*ao*ao); vec4 lt=texture(uLit,uv); c+=alb*lt.rgb*lt.rgb*mix(2.2,9.,uNight); c+=alb*vec3(1.,.55,.22)*vC.y*uNight*.12;
+  float ao=mix(texture(uAO,uv).r,1.,.12), sh=texture(uSh,uv).r*cloudShade(vP.xz); vec3 c=alb*(uSunCol*max(dot(N,uLight),0.)*sh+mix(uHorizon*.55+uAmb*.35,uAmb,N.y*.5+.5)*ao*ao); c+=alb*firelight(uv); c+=alb*vec3(1.,.55,.22)*vC.y*uNight*.12;
   if(uLens>.001) c=mix(c,vec3(dot(c,vec3(.3,.55,.15)))*.7,uLens*.8);
   float mi=mist(vP,uv); c=mix(c,uAmb*1.15+uSunCol*.30,mi); o=vec4(haze(c,vP),a); }`
 
@@ -164,7 +164,7 @@ export const SPECK_FS =
 in vec2 vQ; in vec3 vP; flat in vec4 vK; flat in vec2 vS; out vec4 o;
 void main(){ vec2 uv=toUV(vP.xz); float m=vK.x, r=fract(vK.z*41.7), big=smoothstep(3.6,2.2,vS.x); vec3 alb=m<.5?mix(vec3(.42,.175,.095),vec3(.33,.19,.12),r):m<1.5?vec3(.16,.165,.185):m<2.5?vec3(.27,.22,.14):m<3.5?vec3(.17,.125,.09):vec3(.36,.33,.28); if(vQ.y<-.35) alb=mix(alb,vec3(.56,.51,.43),.7);
   float sh=texture(uSh,uv).r*cloudShade(vP.xz), ao=texture(uAO,uv).r; vec3 c=alb*(uSunCol*(.35+.55*max(uLight.y,0.))*sh+uAmb*ao);
-  float a=(1.-smoothstep(.75,1.05,max(abs(vQ.x),abs(vQ.y))))*(vK.y>0.?1.-uNight:1.)*clamp(.42+vS.x*.3,0.,.95)*big, l=vK.y>0.?exp(-dot(vQ,vQ)*4.5)*max(0.,1.-dot(vQ,vQ))*uNight*big:0.; vec4 lt=texture(uLit,uv); c+=alb*lt.rgb*lt.rgb*mix(1.2,5.,uNight);
+  float a=(1.-smoothstep(.75,1.05,max(abs(vQ.x),abs(vQ.y))))*(vK.y>0.?1.-uNight:1.)*clamp(.42+vS.x*.3,0.,.95)*big, l=vK.y>0.?exp(-dot(vQ,vQ)*4.5)*max(0.,1.-dot(vQ,vQ))*uNight*big:0.; c+=alb*firelight(uv)*.55;
   if(uLens>.001) c=mix(c,vec3(dot(c,vec3(.3,.55,.15)))*.7,uLens*.8);
   c=mix(c,vec3(1.5,.86,.34)*(.35+1.1*vK.y),l); o=vec4(haze(c,vP),max(a*(1.-uNight*.4),l)); }`
 

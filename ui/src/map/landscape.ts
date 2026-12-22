@@ -10,7 +10,7 @@ import type { Place } from './framing.js'
 import { Engine, type Current, type Light } from './land/engine.js'
 import { Forest } from './land/forest.js'
 import { BREATH_MS, Pace } from './land/pace.js'
-import { formOf, type Dweller, type TownPlan } from './land/plan.js'
+import type { Dweller, TownPlan } from './land/plan.js'
 import type { Land } from './land/raise.js'
 import { Towns, type TownMark } from './land/towns.js'
 import { fovOf, pitchOf, tableToScreen, type Heights, type TableView } from './tableCamera.js'
@@ -32,6 +32,7 @@ export class Landscape {
   hour = 12
   private engine: Engine
   private towns = new Towns()
+  private forest = new Forest()
   private readonly small: boolean
   private readonly pace: Pace
   private vp: Viewport = { w: 1, h: 1 }
@@ -46,10 +47,12 @@ export class Landscape {
   private readonly fades = { sprawl: { at: 0, to: 0 }, picked: { at: 0, to: 0 }, currents: { at: 0, to: 0 } }
   private lastMs = 0
   private readonly changed: () => void
+  private readonly settled: () => void
 
-  /** Throws where there is no WebGL2. `changed` is called when the picture must be drawn again. */
-  constructor(small: boolean, still: boolean, changed: () => void) {
+  /** Throws where there is no WebGL2. `changed` is called when the picture must be drawn again, `settled` when the buildings stand, or stand elsewhere. */
+  constructor(small: boolean, still: boolean, changed: () => void, settled: () => void) {
     this.changed = changed
+    this.settled = settled
     this.small = small
     this.pace = new Pace(small, still)
     this.engine = this.start()
@@ -66,8 +69,12 @@ export class Landscape {
     })
     if (!gl) throw new Error('No WebGL2')
     const engine = new Engine(gl, this.small)
-    this.towns = new Towns()
-    engine.stand(new Forest())
+    this.towns = new Towns(() => {
+      this.settled()
+      this.stir()
+    })
+    this.forest = new Forest()
+    engine.stand(this.forest)
     engine.stand(this.towns)
     return engine
   }
@@ -80,7 +87,7 @@ export class Landscape {
   private readonly onRestored = (): void => {
     this.engine = this.start()
     this.lost = false
-    if (this.plan) this.towns.populate(this.plan, this.people)
+    if (this.plan) this.house(this.plan)
     if (this.land) this.engine.setLand(this.land)
     this.engine.setLights(this.lights)
     this.engine.setCurrents(this.currents)
@@ -102,15 +109,18 @@ export class Landscape {
   }
   /** Show who lives where. Threads change what they are doing without moving house. */
   setTowns(plan: TownPlan, people: readonly Dweller[]): void {
-    for (const p of plan.places) {
-      const n = people[p.note]
-      if (n.thread && n.state !== 'closed') p.form = formOf(n, false)
-    }
+    const moved = plan !== this.plan
     this.plan = plan
     this.people = people
     if (this.lost) return
-    this.towns.populate(plan, people)
-    this.stir()
+    if (moved) this.house(plan)
+    else this.towns.restate(people)
+  }
+  private house(plan: TownPlan): void {
+    this.forest.around(plan)
+    this.towns.populate(plan, this.people)
+    // The plan is made once; what each thread is doing now is said on top of it.
+    this.towns.restate(this.people)
   }
   setLights(lights: Light[]): void {
     this.lights = lights

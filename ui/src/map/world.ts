@@ -1,6 +1,6 @@
 // The world as data: where every note stands, and the land raised under them.
 // It touches no page, so a worker can build it and send it over.
-import { people } from './land/people.js'
+import { dwellers } from './land/people.js'
 import { planTowns, type Dweller, type TownPlan } from './land/plan.js'
 import { landSource, type LandNews } from './land/source.js'
 import { raise, type Land, type LandSource } from './land/raise.js'
@@ -24,10 +24,10 @@ export interface World {
 /** What follows a world already shown: its land grown finer, or its towns. */
 export type Finer = Partial<Pick<World, 'land' | 'towns'>>
 
-/** What an earlier world leaves for the next: each continent's outline, the finest land and the towns, each with the key of what it was made from. */
+/** What an earlier world leaves for the next: each continent's outline, the finest land with what it was raised from, and the towns. */
 export interface WorldStore {
   shapes: ShapeCache
-  land: { key: string; land: Land } | null
+  land: { key: string; from: LandSource; land: Land } | null
   towns: { key: string; towns: TownPlan } | null
 }
 
@@ -76,6 +76,36 @@ export function landKey(src: LandSource, finest: number): string {
   return `${finest}:${src.note.x.length}:${src.tile.x.length}:${d.value}`
 }
 
+/** How far a note may fade before the land's colours are worth working out again. */
+const FADED = 0.12
+const same = (a: ArrayLike<number>, b: ArrayLike<number>, slack = 0): boolean => {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > slack) return false
+  return true
+}
+/** Whether every note and tile of two sources stands in the same place. */
+export function sameGround(a: LandSource, b: LandSource): boolean {
+  return (
+    a.size === b.size &&
+    a.x0 === b.x0 &&
+    a.z0 === b.z0 &&
+    same(a.note.x, b.note.x) &&
+    same(a.note.z, b.note.z) &&
+    same(a.tile.x, b.tile.x) &&
+    same(a.tile.z, b.tile.z)
+  )
+}
+/** Whether two sources raise lands nobody could tell apart. */
+export function sameLand(a: LandSource, b: LandSource): boolean {
+  return (
+    sameGround(a, b) &&
+    same(a.note.cited, b.note.cited) &&
+    same(a.note.flag, b.note.flag) &&
+    same(a.tile.tone, b.tile.tone) &&
+    same(a.note.fresh, b.note.fresh, FADED)
+  )
+}
+
 /** Notes with the same key live in the same towns: what a thread is doing changes its building, never its place. */
 export function townsKey(notes: readonly Dweller[]): string {
   const d = digest()
@@ -88,7 +118,8 @@ export function townsKey(notes: readonly Dweller[]): string {
 
 /**
  * Builds a world: first its notes on the land as soon as that is worth showing,
- * then its towns, then each finer land. Between slices of work it yields
+ * then its towns, then each finer land. The land of an earlier world is shown
+ * at once where every note still stands in its place. Between slices of work it yields
  * nothing, so a page without a worker can draw a frame.
  */
 export function* buildWorld({ bundle, finest }: WorldInput, store: WorldStore): Generator<World | Finer | undefined, void> {
@@ -97,34 +128,33 @@ export function* buildWorld({ bundle, finest }: WorldInput, store: WorldStore): 
   const tree = buildFiberTree(bundle)
   const recency = (id: string): number => tree.byId.get(id)?.recency ?? 0
   const src = landSource(atlas, recency, news(bundle, atlas, tree))
-  const notes = people(atlas, recency)
+  const notes = dwellers(atlas, recency)
   const keys = { land: landKey(src, finest), towns: townsKey(notes) }
   let towns = store.towns?.key === keys.towns ? store.towns.towns : undefined
-  if (store.land?.key === keys.land) {
-    const { land } = store.land
-    yield { atlas, land, towns }
-    if (!towns) {
-      towns = planTowns(notes, land)
-      store.towns = { key: keys.towns, towns }
-      yield { towns }
-    }
-    return
+  const settle = (land: Land): Finer | undefined => {
+    if (towns) return undefined
+    towns = planTowns(notes, land)
+    store.towns = { key: keys.towns, towns }
+    return { towns }
+  }
+  const kept = store.land?.land.n === finest && sameGround(store.land.from, src) ? store.land : null
+  if (kept) {
+    yield { atlas, land: kept.land, towns }
+    yield settle(kept.land)
+    if (sameLand(kept.from, src)) return
   }
   yield undefined
   let shown = false
   for (const land of raise(src, finest)) {
-    if (!land || land.n < Math.min(FIRST_LAND, finest)) {
+    // A land already on screen is replaced only by one as fine.
+    if (!land || land.n < (kept ? finest : Math.min(FIRST_LAND, finest))) {
       yield undefined
       continue
     }
-    if (land.n >= finest) store.land = { key: keys.land, land }
-    yield shown ? { land } : { atlas, land, towns }
+    if (land.n >= finest) store.land = { key: keys.land, from: src, land }
+    yield shown || kept ? { land } : { atlas, land, towns }
     shown = true
-    if (!towns) {
-      towns = planTowns(notes, land)
-      store.towns = { key: keys.towns, towns }
-      yield { towns }
-    }
+    yield settle(land)
   }
 }
 

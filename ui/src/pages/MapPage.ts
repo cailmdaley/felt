@@ -101,7 +101,7 @@ import { buildFiberTree } from '../map/tree.js'
 import { WorkDock } from '../map/WorkDock.js'
 import { homeOf, needsYou, nextNeed, nowView, visitOf, type StartedWork, type StartPlace, type Visit } from '../map/work.js'
 import type { Current, Light, LightKind } from '../map/land/engine.js'
-import { people } from '../map/land/people.js'
+import { dwellers } from '../map/land/people.js'
 import type { TownPlan } from '../map/land/plan.js'
 import { Landscape } from '../map/landscape.js'
 import type { Finer, World } from '../map/world.js'
@@ -762,7 +762,7 @@ export class MapPage {
   private openLandscape(): boolean {
     if (this.landscape) return true
     try {
-      this.landscape = new Landscape(this.coarse, stillness(), () => this.invalidate())
+      this.landscape = new Landscape(this.coarse, stillness(), () => this.invalidate(), () => this.settled())
     } catch (err) {
       console.error(err)
       return false
@@ -933,8 +933,10 @@ export class MapPage {
     this.worldBox = this.boxOf(atlas.tiles)
     this.towns = towns ?? null
     this.populated = ''
-    this.landscape!.setLand(land)
     this.landGen++
+    // The towns first, so that the forest grows round them at once.
+    this.populate()
+    this.landscape!.setLand(land)
     this.gridPlain()
   }
 
@@ -950,6 +952,12 @@ export class MapPage {
       this.populated = ''
       this.populate()
     }
+    this.invalidate()
+  }
+
+  /** The buildings stand: the lights, names and selection go where they are. */
+  private settled(): void {
+    if (this.disposed || !this.atlas) return
     this.gridPlain()
     if (this.pinned) this.refreshPinnedSelection(false)
     this.applyColors()
@@ -967,7 +975,7 @@ export class MapPage {
     const tree = this.tend()?.tree
     this.landscape!.setTowns(
       this.towns,
-      people(this.atlas, id => tree?.byId.get(id)?.recency ?? 0),
+      dwellers(this.atlas, id => tree?.byId.get(id)?.recency ?? 0),
     )
   }
 

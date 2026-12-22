@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { mapTerrainFixture } from '../../harness/map-fixtures.js'
-import { buildWorld, landToSend, townsKey, type World, type WorldStore } from './world.js'
+import { buildWorld, landToSend, sameLand, townsKey, type World, type WorldStore } from './world.js'
 
 const FINEST = 256
 const store = (): WorldStore => ({ shapes: new Map(), land: null, towns: null })
@@ -28,6 +28,22 @@ describe('a world', () => {
     const third = world(more, s)
     expect(third.land).not.toBe(first.land)
     expect(third.towns).not.toBe(first.towns)
+  })
+
+  it('shows the land of the last visit at once, and raises it again only for a change that shows', () => {
+    const s = store()
+    const first = world(undefined, s)
+    const cited = mapTerrainFixture()
+    cited.cities[0].citedBy = (cited.cities[0].citedBy ?? 0) + 5
+    const [at, ...later] = parts(cited, s)
+    expect(at.land).toBe(first.land)
+    const raised = later.filter(p => p.land)
+    expect(raised).toHaveLength(1)
+    expect(raised[0].land).not.toBe(first.land)
+    const { from } = s.land!
+    const faded = (by: number) => ({ ...from, note: { ...from.note, fresh: Float32Array.from(from.note.fresh, f => f - by) } })
+    expect(sameLand(from, faded(0.05))).toBe(true)
+    expect(sameLand(from, faded(0.3))).toBe(false)
   })
 
   it('builds something for every note', () => {

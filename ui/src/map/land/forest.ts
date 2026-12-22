@@ -7,6 +7,7 @@
 // a small stand of trees, and beyond that the ground's own canopy takes over.
 import type { Frame, Standing } from './engine.js'
 import type { Gl, Uniforms } from './gl.js'
+import type { TownPlan } from './plan.js'
 import type { Land } from './raise.js'
 import * as S from './shaders.js'
 
@@ -21,6 +22,8 @@ const SIDE = 16,
 const KINDS = 8,
   CELL = 256,
   CELL_SMALL = 192
+/** Squares along a side of the map of what people keep clear of trees. */
+const CLEAR = 1024
 
 /** A leaf cluster of a model: place, size, the way it faces, tint and openness to the sky. */
 type Leaf = [x: number, y: number, z: number, size: number, nx: number, ny: number, nz: number, tint: number, open: number, wood: number]
@@ -155,22 +158,24 @@ const TREE_VS =
   S.COMMON +
   S.LIT +
   `
-uniform sampler2D uAlb,uMat; uniform mat4 uVP; uniform vec4 uReach; layout(location=0) in vec3 aT; // tile: x, z, level
+uniform sampler2D uAlb,uMat,uClear; uniform mat4 uVP; uniform vec4 uReach; layout(location=0) in vec3 aT; // a tile: x, z, level · or one tree of a garden: x, z, and its size below zero
 out vec2 vUV; flat out vec3 vC; flat out vec4 vL; flat out vec3 vA, vM, vF;
 void main(){ int id=gl_VertexID/6, k=gl_VertexID%6; vec2 q=vec2(k==1||k==2||k==4,k==2||k==4||k==5); float gap=${SPACE}*(aT.z>0.?3.:1.);
-  vec2 c=vec2(id%${SIDE},id/${SIDE}); vec2 at=floor(aT.xy/gap+.5)+c; float r0=h21(at*.731+3.7), r1=h21(at*1.13+11.1), r2=h21(at*.517+29.), r3=h21(at*.913+47.); vec2 w=(at+vec2(r0,r1)*.92)*gap, uv=toUV(w);
+  vec2 c=vec2(id%${SIDE},id/${SIDE}); vec2 at=floor(aT.xy/gap+.5)+c; float r0=h21(at*.731+3.7), r1=h21(at*1.13+11.1), r2=h21(at*.517+29.), r3=h21(at*.913+47.); vec2 w=(at+vec2(r0,r1)*.92)*gap; bool own=aT.z<0.; if(own){ w=aT.xy; r0=h21(w*71.3); r1=h21(w*53.7+5.); r2=h21(w*37.1+9.); r3=h21(w*91.7+2.); } vec2 uv=toUV(w);
   gl_Position=vec4(2.,2.,2.,1.); vUV=vec2(0.); vC=vA=vM=vF=vec3(0.); vL=vec4(0.);
-  vec4 al=textureLod(uAlb,uv,aT.z>0.?1.:0.); if(al.a<.30+.55*r2||textureLod(uMat,uv,0.).r>.25+.4*r1) return;
+  vec4 al=textureLod(uAlb,uv,aT.z>0.?1.:0.); vec3 fire=textureLod(uLit,uv,0.).rgb;
+  // no tree stands on what people built, nor hides the light of a thread
+  if(!own&&(al.a<.30+.55*r2||textureLod(uMat,uv,0.).r>.25+.4*r1||textureLod(uClear,uv,0.).r>.35||max(fire.r,max(fire.g,fire.b))>.52+.12*r2)) return;
   float h=hAt(uv,0); if(h<.03) return; vec3 b=vec3(w.x,h,w.y); float d=distance(uEye,b);
   // each level grows in as the other shrinks away, and the last sinks into the ground's own canopy
-  float grow=aT.z>0.?smoothstep(uReach.x,uReach.y,d)*(1.-smoothstep(uReach.z,uReach.w,d)):1.-smoothstep(uReach.x,uReach.y,d); if(grow<=.02) return;
+  float grow=aT.z>0.?smoothstep(uReach.x,uReach.y,d)*(1.-smoothstep(uReach.z,uReach.w,d)):1.-smoothstep(uReach.x,uReach.y,d); grow*=smoothstep(.7,1.4,d); if(grow<=.02) return;
   vec4 n0=textureLod(uNo,w*.021,0.); float cold=smoothstep(.55,1.5,h+(n0.r-.5)*2.2); bool high=r3<cold;
-  float size=(aT.z>0.?.60:.235)*(.58+.40*r1+.42*r3*r3)*(1.-.35*smoothstep(1.4,2.6,h))*(.45+.55*grow); if(!high&&aT.z<1.) size*=.86;
+  float size=(aT.z>0.?.60:.235)*(.58+.40*r1+.42*r3*r3)*(1.-.35*smoothstep(1.4,2.6,h))*(.45+.55*grow); if(!high&&aT.z<1.) size*=.86; if(own) size=-aT.z*.13*(.45+.55*grow);
   int kind=(high?0:4)+int(r0*3.999); vec2 g=vec2((q.x-.5)/.92*(r2<.5?-1.:1.),(q.y-(aT.z>0.?.22:.05))/.92)*size;
   vec3 p=b+vec3(g.x,g.y*${cos(PITCH).toFixed(4)},-g.y*${sin(PITCH).toFixed(4)}); vec3 V=normalize(uEye-b); p+=V*size*.55; p.y-=.01; gl_Position=uVP*vec4(p,1.);
   vUV=vec2((float(kind)+q.x)/${KINDS}.,(q.y+(aT.z>0.?1.:0.))*.5);
-  vec3 leaf=al.rgb*al.rgb; float lum=dot(leaf,vec3(.3,.6,.1)); leaf=mix(leaf,vec3(.036,.052,.020),smoothstep(.055,.10,lum)); vC=leaf*(.78+.5*r1)*mix(vec3(1.),high?vec3(.80,.95,1.):vec3(1.16,1.06,.80),.7); vec3 fire=textureLod(uLit,uv,0.).rgb; vF=fire*fire*mix(2.2,9.,uNight); float cs=cloudShade(w); vL.x=textureLod(uSh,uv,0.).r*cs; vL.y=textureLod(uAO,uv,0.).r; vL.z=max(dot(-V,uLight),0.); vL.w=r2<.5?-1.:1.;
-  vec3 a0=haze(vec3(0.),b), a1=haze(vec3(1.),b); float mi=mist(b,uv); vec3 mc=uAmb*1.15+uSunCol*.30*cs; vM=(a1-a0)*(1.-mi); vA=a0+mc*mi*(a1-a0); if(uLens>.001){ vM*=mix(1.,.30,uLens); } }`
+  vec3 leaf=al.rgb*al.rgb; float lum=dot(leaf,vec3(.3,.6,.1)); leaf=mix(leaf,vec3(.036,.052,.020),smoothstep(.055,.10,lum)); vC=leaf*(.78+.5*r1)*mix(vec3(1.),high?vec3(.80,.95,1.):vec3(1.16,1.06,.80),.7); vF=firelight(uv)*.7; float cs=cloudShade(w); vL.x=textureLod(uSh,uv,0.).r*cs; vL.y=textureLod(uAO,uv,0.).r; vL.z=max(dot(-V,uLight),0.); vL.w=r2<.5?-1.:1.;
+  vec3 a0=haze(vec3(0.),b), a1=haze(vec3(1.),b); float mi=mist(b,uv); vec3 mc=uAmb*1.15+uSunCol*.30*cs; vM=(a1-a0)*(1.-mi); vA=a0+mc*mi*(a1-a0); if(uLens>.001){ vM*=mix(1.,.34,uLens); vC=mix(vC,dot(vC,vec3(.3,.55,.15))*vec3(.8,.95,1.15),uLens); } }`
 const TREE_FS =
   S.COMMON +
   `
@@ -180,9 +185,44 @@ void main(){ vec4 t=texture(uPortN,vUV); float a=clamp((t.a-.42)/max(fwidth(t.a)
   vec3 l=alb*(uSunCol*nl*vL.x*mix(.35,1.,c.g)+mix(uHorizon*.60+uAmb*.45,uAmb*1.25,N.y*.5+.5)*ao*1.1)+alb*vec3(1.5,1.6,.5)*uSunCol*vL.x*pow(vL.z,3.)*c.g*.8+(alb*1.3+.01)*vF*c.g;
   o=vec4(l*vM+vA,a); }`
 
+/** Where people built: houses, the ground in front of them so that no tree hides them, fields and roads. */
+export function clearing(plan: TownPlan, land: Land, n: number): Uint8Array {
+  const out = new Uint8Array(n * n),
+    k = n / land.size
+  /** Everything within `r` of a line. */
+  const line = (ax: number, az: number, bx: number, bz: number, r: number): void => {
+    const x0 = (ax - land.x0) * k,
+      z0 = (az - land.z0) * k,
+      dx = (bx - ax) * k,
+      dz = (bz - az) * k,
+      rr = r * k + 0.5,
+      ll = dx * dx + dz * dz || 1
+    for (let j = max(0, floor(min(z0, z0 + dz) - rr)); j <= min(n - 1, max(z0, z0 + dz) + rr); j++)
+      for (let i = max(0, floor(min(x0, x0 + dx) - rr)); i <= min(n - 1, max(x0, x0 + dx) + rr); i++) {
+        const px = i + 0.5 - x0,
+          pz = j + 0.5 - z0,
+          t = max(0, min(1, (px * dx + pz * dz) / ll))
+        if (hypot(px - dx * t, pz - dz * t) <= rr) out[j * n + i] = 255
+      }
+  }
+  for (const p of plan.places) {
+    const c = p.corners
+    if (!c) {
+      // the map looks north, so what stands to the south of a building stands before it
+      line(p.x, p.z, p.x, p.z + 0.32 * p.size, 0.1 * p.size)
+      continue
+    }
+    const m = c.length / 2
+    for (let i = 0; i < m; i++) line((c[i * 2] + p.x) / 2, (c[i * 2 + 1] + p.z) / 2, (c[((i + 1) % m) * 2] + p.x) / 2, (c[((i + 1) % m) * 2 + 1] + p.z) / 2, 0.09)
+  }
+  for (const { path, width } of plan.roads)
+    for (let i = 2; i < path.length; i += 2) line(path[i - 2], path[i - 1], path[i], path[i + 1], width / 2 + 0.02)
+  return out
+}
+
 export class Forest implements Standing {
   dirty = false
-  /** Tells the ground where trees hide it. */
+  /** Tells the ground where trees hide it, and where they were cleared. */
   readonly shade: Uniforms = { uTree: [0, 0] }
   /** Tiles drawn in the last frame, of 256 trees each. */
   tiles = 0
@@ -190,6 +230,15 @@ export class Forest implements Standing {
   private mesh: { vao: WebGLVertexArrayObject; tiles: WebGLBuffer } | null = null
   /** Whether any wood stands in each square of a coarse grid over the land. */
   private woods: { n: number; has: Uint8Array } | null = null
+  private plan: TownPlan | null = null
+  private clear: WebGLTexture | null = null
+  private held: { gl: Gl; land: Land } | null = null
+
+  /** Make room for what people built, and plant the trees of its gardens. */
+  around(plan: TownPlan): void {
+    this.plan = plan
+    if (this.held) this.make()
+  }
 
   settle(gl: Gl, land: Land): void {
     if (!this.portraits) {
@@ -220,6 +269,22 @@ export class Forest implements Standing {
       }
     }
     this.woods = { n, has }
+    this.held = { gl, land }
+    this.make()
+  }
+
+  /** The map of cleared ground: 255 where no tree of the forest may stand. */
+  private make(): void {
+    const { gl, land } = this.held!,
+      g = gl.gl,
+      n = this.plan ? CLEAR : 1
+    this.clear ??= g.createTexture()
+    g.bindTexture(g.TEXTURE_2D, this.clear)
+    g.pixelStorei(g.UNPACK_ALIGNMENT, 1)
+    g.texImage2D(g.TEXTURE_2D, 0, g.R8, n, n, 0, g.RED, g.UNSIGNED_BYTE, this.plan ? clearing(this.plan, land, n) : new Uint8Array(1))
+    g.pixelStorei(g.UNPACK_ALIGNMENT, 4)
+    gl.sampling(false)
+    this.shade.uClear = this.clear
     this.dirty = true
   }
 
@@ -289,19 +354,30 @@ export class Forest implements Standing {
     this.shade.uTree = [b * 0.6, b]
     const tiles = [...this.fit(frame, 0, 0, reach[1]), ...this.fit(frame, 1, reach[0], reach[3])]
     this.tiles = tiles.length / 3
-    if (!tiles.length || !this.portraits || !this.mesh || view.eye[1] > b + 6) {
+    const yards: number[] = [],
+      own = this.plan?.trees ?? [],
+      { eye } = view
+    if (eye[1] < a + 6)
+      for (let i = 0; i < own.length; i += 3)
+        if (hypot(own[i] - eye[0], own[i + 1] - eye[2], eye[1]) < a + 2 && own[i + 1] < eye[2]) yards.push(own[i], own[i + 1], -own[i + 2])
+    if (!(tiles.length || yards.length) || !this.portraits || !this.mesh || view.eye[1] > b + 6) {
       this.tiles = 0
       return
     }
-    frame.gl.use('tree', { ...frame.uniforms, uReach: reach, uPortN: this.portraits[0], uPortC: this.portraits[1] })
+    frame.gl.use('tree', { ...frame.uniforms, uReach: reach, uPortN: this.portraits[0], uPortC: this.portraits[1], uClear: this.clear! })
     g.bindVertexArray(this.mesh.vao)
     g.bindBuffer(g.ARRAY_BUFFER, this.mesh.tiles)
     g.bufferData(g.ARRAY_BUFFER, new Float32Array(tiles), g.DYNAMIC_DRAW)
-    // the edges of leaves go into the picture's own samples; the picture's alpha belongs to the sea
+    // the edges of leaves go into the picture's own samples, and its alpha fills: there is no sea to pour in front of a tree
     g.enable(g.SAMPLE_ALPHA_TO_COVERAGE)
-    g.colorMask(true, true, true, false)
-    g.drawArraysInstanced(g.TRIANGLES, 0, SIDE * SIDE * 6, tiles.length / 3)
-    g.colorMask(true, true, true, true)
+    g.enable(g.BLEND)
+    g.blendFuncSeparate(g.ONE, g.ZERO, g.ONE_MINUS_DST_ALPHA, g.ONE)
+    if (tiles.length) g.drawArraysInstanced(g.TRIANGLES, 0, SIDE * SIDE * 6, tiles.length / 3)
+    if (yards.length) {
+      g.bufferData(g.ARRAY_BUFFER, new Float32Array(yards), g.DYNAMIC_DRAW)
+      g.drawArraysInstanced(g.TRIANGLES, 0, 6, yards.length / 3)
+    }
+    g.disable(g.BLEND)
     g.disable(g.SAMPLE_ALPHA_TO_COVERAGE)
     g.bindVertexArray(null)
   }
