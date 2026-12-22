@@ -4,13 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"github.com/cailmdaley/felt/internal/shuttle"
-	"github.com/cailmdaley/felt/internal/sysenv/sysenvtest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/cailmdaley/felt/internal/shuttle"
+	"github.com/cailmdaley/felt/internal/sysenv/sysenvtest"
 
 	"github.com/cailmdaley/felt/internal/sysenv"
 )

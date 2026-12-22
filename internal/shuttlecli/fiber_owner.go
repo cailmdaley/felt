@@ -59,7 +59,7 @@ func (a *app) resolveOwnedFiber(query string) (ownedFiber, error) {
 // browserURL is the local daemon's base URL as a browser opens it. A daemon
 // on a unix socket has none.
 func (a *app) browserURL() (string, error) {
-	base, err := a.daemonURL()
+	base, err := a.daemon().URL()
 	if err != nil {
 		return "", err
 	}

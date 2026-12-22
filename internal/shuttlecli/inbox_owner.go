@@ -1,10 +1,10 @@
 package shuttlecli
 
 import (
-	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"time"
 
@@ -84,21 +84,19 @@ func (a *app) ownerInbox(f *felt.Felt, block *shuttle.Block, action, id string) 
 	if err != nil {
 		return nil, err
 	}
-	resp, err := a.daemonHTTPClient(15*time.Second).Post(endpoint, "application/json", bytes.NewReader(payload))
+	reply, err := a.daemon().Exchange(context.Background(), endpoint, payload, 15*time.Second, 1<<20)
 	if err != nil {
-		return nil, fmt.Errorf("owner %s unreachable: %w", block.Host, err)
+		return nil, fmt.Errorf("owner %s unreachable: %w", block.Host, errors.Unwrap(err))
 	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return nil, err
+	if reply.ReadErr != nil {
+		return nil, reply.ReadErr
 	}
-	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("owner %s inbox: %s", block.Host, strings.TrimSpace(string(body)))
+	if reply.Status >= 300 {
+		return nil, fmt.Errorf("owner %s inbox: %s", block.Host, reply.Text())
 	}
 	var answer struct {
 		Entries []messaging.PendingEntry `json:"entries"`
 	}
-	err = json.Unmarshal(body, &answer)
+	err = json.Unmarshal(reply.Body, &answer)
 	return answer.Entries, err
 }

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cailmdaley/felt/internal/daemonclient"
 	"github.com/cailmdaley/felt/internal/felt"
 	"github.com/cailmdaley/felt/internal/shuttle"
 	"github.com/spf13/cobra"
@@ -639,12 +640,12 @@ func (a *app) routeLifecycle(cmd *cobra.Command, verb, query string, qualifies f
 		}
 		return true, nil
 	}
-	if isLifecycleTransportError(err) {
+	if daemonclient.Unreachable(err) {
 		return false, nil
 	}
-	var unanswered *daemonUnansweredError
+	var unanswered *daemonclient.UnansweredError
 	if errors.As(err, &unanswered) {
-		return true, fmt.Errorf("%s %s: the daemon at %s %s (%v); the %s may still apply — check `felt show %s` before retrying", verb, f.ID, unanswered.url, unanswered.what(), unanswered.err, verb, f.ID)
+		return true, fmt.Errorf("%s %s: the daemon at %s %s (%v); the %s may still apply — check `felt show %s` before retrying", verb, f.ID, unanswered.URL, unanswered.What(), unanswered.Err, verb, f.ID)
 	}
 	return true, err
 }

@@ -5,13 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/url"
 	"os"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/cailmdaley/felt/internal/daemonclient"
 	"github.com/cailmdaley/felt/internal/felt"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -157,22 +157,23 @@ func remoteRouteError(cmd *cobra.Command, args []string, owner string, err error
 		return fmt.Errorf("owning host %q is unreachable (forward failed: %s); the action may have been applied. Check the fiber on %q before retrying. Run `%s` there if needed", owner, detail, owner, command)
 	}
 
-	var statusErr daemonStatusError
+	var statusErr daemonclient.StatusError
 	if errors.As(err, &statusErr) {
-		if statusErr.status == httpStatusBadGateway && dispatchAppLaunchUncertain(statusErr.body) {
-			return fmt.Errorf("owning daemon %q responded, but the conversation or turn may already exist; inspect it before retrying: %s", owner, statusErr.body)
+		if statusErr.Status == httpStatusBadGateway && dispatchAppLaunchUncertain(statusErr.Body) {
+			return fmt.Errorf("owning daemon %q responded, but the conversation or turn may already exist; inspect it before retrying: %s", owner, statusErr.Body)
 		}
-		if strings.Contains(statusErr.body, "fiber ") && strings.Contains(statusErr.body, "is owned by host") {
+		if strings.Contains(statusErr.Body, "fiber ") && strings.Contains(statusErr.Body, "is owned by host") {
 			return ownerRouteRefusal(cmd, args, owner,
-				fmt.Sprintf("the local daemon did not route this origin (its remote configuration may be stale): %s", statusErr.body))
+				fmt.Sprintf("the local daemon did not route this origin (its remote configuration may be stale): %s", statusErr.Body))
 		}
-		if statusErr.status >= 500 {
-			return fmt.Errorf("owning daemon %q responded with HTTP %d: %s; the action may have been applied. Check the fiber before retrying", owner, statusErr.status, statusErr.body)
+		if statusErr.Status >= 500 {
+			return fmt.Errorf("owning daemon %q responded with HTTP %d: %s; the action may have been applied. Check the fiber before retrying", owner, statusErr.Status, statusErr.Body)
 		}
 		return err
 	}
 
-	if !requestCouldHaveReachedDaemon(err) {
+	var created ownerCreateResponseError
+	if !errors.As(err, &created) && !daemonclient.MayHaveReached(err) {
 		return ownerRouteRefusal(cmd, args, owner,
 			fmt.Sprintf("the local shuttle daemon is unreachable: %v; it did not receive the request", err))
 	}
@@ -182,11 +183,11 @@ func remoteRouteError(cmd *cobra.Command, args []string, owner string, err error
 const httpStatusBadGateway = 502
 
 func ownerForwardFailure(err error, owner string) (string, bool) {
-	var statusErr daemonStatusError
-	if !errors.As(err, &statusErr) || statusErr.status != httpStatusBadGateway {
+	var statusErr daemonclient.StatusError
+	if !errors.As(err, &statusErr) || statusErr.Status != httpStatusBadGateway {
 		return "", false
 	}
-	body := strings.TrimSpace(statusErr.body)
+	body := strings.TrimSpace(statusErr.Body)
 	if strings.HasPrefix(body, "forward to "+owner+" failed:") {
 		return strings.TrimSpace(strings.TrimPrefix(body, "forward to "+owner+" failed:")), true
 	}
@@ -211,34 +212,20 @@ func dispatchAppLaunchUncertain(body string) bool {
 	return json.Unmarshal([]byte(body), &response) == nil && response.Reason == "app_launch_failed"
 }
 
-// A dial error means the local daemon never accepted the POST. Errors after
-// connecting are ambiguous: the daemon may have forwarded the action before its
-// response was lost.
-func requestCouldHaveReachedDaemon(err error) bool {
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
-		var opErr *net.OpError
-		if errors.As(urlErr.Err, &opErr) && opErr.Op == "dial" {
-			return false
-		}
-	}
-	return strings.Contains(err.Error(), "reaching daemon") || strings.Contains(err.Error(), "reading daemon response")
-}
-
 func ownerFiberMissing(err error, owner string) bool {
 	var preflight ownerPreflightError
 	if errors.As(err, &preflight) {
 		return false
 	}
-	var response daemonStatusError
-	if !errors.As(err, &response) || response.status != 404 {
+	var response daemonclient.StatusError
+	if !errors.As(err, &response) || response.Status != 404 {
 		return false
 	}
 	var missing struct {
 		Code string `json:"error_code"`
 		Host string `json:"host"`
 	}
-	return json.Unmarshal([]byte(response.body), &missing) == nil && missing.Code == "fiber_not_found" && missing.Host == owner
+	return json.Unmarshal([]byte(response.Body), &missing) == nil && missing.Code == "fiber_not_found" && missing.Host == owner
 }
 
 // fiberAddress carries intrinsic identity across hosts, independent of store views.

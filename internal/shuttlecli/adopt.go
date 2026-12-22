@@ -290,7 +290,7 @@ func (a *app) runSessionAdopt(cmd *cobra.Command, args []string, opts adoptSessi
 	if err != nil {
 		return err
 	}
-	response, err := a.postDaemonContext(cmd.Context(), endpoint, body, daemonPostTimeout)
+	response, err := a.daemon().Post(cmd.Context(), endpoint, body, daemonPostTimeout)
 	if err != nil {
 		return fmt.Errorf("claim not confirmed (fiber %s left as open draft): %w", f.ID, err)
 	}

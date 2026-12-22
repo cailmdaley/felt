@@ -1,7 +1,7 @@
 package shuttlecli
 
 import (
-	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -66,19 +66,17 @@ func (a *app) cross(person string, c crossing) (map[string]any, error) {
 	if err != nil {
 		return nil, &crossingRefused{Message: err.Error()}
 	}
-	resp, err := a.daemonHTTPClient(60*time.Second).Post(endpoint, "application/json", bytes.NewReader(payload))
+	reply, err := a.daemon().Exchange(context.Background(), endpoint, payload, 60*time.Second, maxMessageReceiptBytes)
 	if err != nil {
 		code := ""
 		if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, os.ErrNotExist) {
 			code = "no_daemon"
 		}
-		return nil, &crossingRefused{Code: code, Message: fmt.Sprintf("reaching daemon at %s: %v", endpoint, err)}
+		return nil, &crossingRefused{Code: code, Message: err.Error()}
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxMessageReceiptBytes))
 	var answer map[string]any
-	_ = json.Unmarshal(body, &answer)
-	if resp.StatusCode >= 300 || answer["crossed"] != true {
+	_ = json.Unmarshal(reply.Body, &answer)
+	if reply.Status >= 300 || answer["crossed"] != true {
 		code, _ := answer["error"].(string)
 		message, _ := answer["message"].(string)
 		if reason, _ := answer["reason"].(string); message == "" && reason != "" {
@@ -88,7 +86,7 @@ func (a *app) cross(person string, c crossing) (map[string]any, error) {
 			message = code
 		}
 		if message == "" {
-			message = fmt.Sprintf("daemon returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+			message = fmt.Sprintf("daemon returned %d: %s", reply.Status, reply.Text())
 		}
 		return nil, &crossingRefused{Code: code, Message: message}
 	}
