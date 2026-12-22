@@ -962,7 +962,7 @@ defmodule Shuttle.MapTerrainTest do
 
     defp restart_daemon do
       key = Shuttle.Env.scope_key({MapTerrain, :cache})
-      for slot <- [:payload, :index, :body], do: :ets.delete(:shuttle_map_terrain_cache, {slot, key})
+      for slot <- [:payload, :index, :body, :names], do: :ets.delete(:shuttle_map_terrain_cache, {slot, key})
     end
 
     test "answers a restarted daemon at once, with a refresh behind it", %{
@@ -970,7 +970,9 @@ defmodule Shuttle.MapTerrainTest do
       counter: counter
     } do
       assert {:ok, body, :fresh} = MapTerrain.fetch_body(opts)
-      assert {:ok, first} = MapTerrain.fetch(opts)
+      assert {:ok, names} = MapTerrain.names("proj", opts)
+      assert %{"tree" => rows} = names.gzip |> :zlib.gunzip() |> Jason.decode!()
+      assert [[-1, "proj", _, _], [0, "a", "A", _], [0, "b", "B", _]] = rows
       assert Agent.get(counter, & &1) == 1
 
       restart_daemon()
@@ -983,9 +985,7 @@ defmodule Shuttle.MapTerrainTest do
       # Nothing changed, so the rebuilt map keeps its validator.
       assert {:ok, rebuilt, :fresh} = MapTerrain.fetch_body(opts)
       assert rebuilt.etag == body.etag
-
-      assert Jason.decode!(:zlib.gunzip(body.gzip)) ==
-               first |> Jason.encode!() |> Jason.decode!()
+      assert MapTerrain.names("proj", opts) == {:ok, names}
     end
 
     test "is ignored when it was built from another map config, or cannot be read", %{

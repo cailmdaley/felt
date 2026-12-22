@@ -111,7 +111,8 @@ With `~/.config/shuttle/people.json` active ([Who may call the daemon](../shuttl
 | `POST /rex/page-focus` | local | iOS `page-holder.sh` Focus-In/tap hook opening loopback URLs in Rex's in-app browser and bouncing worker splits back to Chat |
 | `GET /palette` | local (cached) | Entries and contextual lifecycle actions for Rex's `⌘P` palette (`session_id`, `window_id`, `block_id`) |
 | `POST /palette/focus` | local | Record the focused fiber for a Rex Desk/Map/Channels tab (`{page, fiber_id?, origin?}`) |
-| `GET /map/terrain` | local + composite | Aggregated Fleet Map terrain graph, live overlay, DFS fiber `tree`, and `treeLinks` (cached 120s with stale-while-revalidate, across restarts too; gzip and `ETag`/304; `X-Shuttle-Cache: stale` while a newer map is being built; respects `.gitignore` and `map.json`, whose `quiet` lists continents where an ask shows as resting because it is someone else's to answer) |
+| `GET /map/terrain` | local + composite | Aggregated Fleet Map terrain graph, live overlay, DFS fiber `tree`, and `treeLinks`. A leaf's title and uid are left out, and a closed thread is its row in `tree` (`at`) with what the row does not say (cached 120s with stale-while-revalidate, across restarts too; gzip and `ETag`/304; `X-Shuttle-Cache: stale` while a newer map is being built; respects `.gitignore` and `map.json`, whose `quiet` lists continents where an ask shows as resting because it is someone else's to answer) |
+| `GET /map/names` | local (cached) | The titles and uids of every fiber in the place at `?under=<path>`, or of the whole map without it: `{tree: [[parent, segment, title, uid], …]}`, whose first row is the place (gzip and `ETag`/304) |
 | `GET /map/citers` | local + composite | External citing fibers for `?id=<path>` (`&scope=fiber` for directory index fiber alone) |
 | `POST /felt-edit` | owner-routed | Shell `felt edit` on the owning host |
 | `POST /felt-nest` | owner-routed | Shell `felt nest` on the owning host |

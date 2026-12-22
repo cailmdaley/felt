@@ -56,6 +56,7 @@ defmodule ShuttleWeb.Router do
     # A global page in Rex reports the thread its lifecycle keys act on.
     post("/palette/focus", PaletteController, :focus)
     get("/map/terrain", MapTerrainController, :show)
+    get("/map/names", MapTerrainController, :names)
     get("/map/citers", MapTerrainController, :citers)
     post("/terminal/reveal", AttachController, :reveal)
     # Start (or find) the tmux session resuming a past harness session on THIS

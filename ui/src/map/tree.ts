@@ -243,6 +243,12 @@ function finalizeDrafts(drafts: DraftNode[]): FiberTree {
   return { nodes, roots, byId, byPre }
 }
 
+/** The words of a path's last part: what a note is called until its title is read. */
+export function slugWords(id: string): string {
+  const slug = id.split('/').at(-1) || id
+  return slug.replace(/[-_]+/g, ' ').trim() || slug
+}
+
 /** Parse the compact `tree` wire rows into a `FiberTree`. */
 export function parseTreeRows(rows: readonly TreeRow[]): FiberTree {
   const drafts: DraftNode[] = new Array(rows.length)
@@ -275,7 +281,7 @@ export function parseTreeRows(rows: readonly TreeRow[]): FiberTree {
       uid,
       hasUid,
       segment,
-      name: name || id.split('/').at(-1) || id,
+      name: name || slugWords(id),
       continent: parentNode ? parentNode.continent : id,
       parent,
       parentId: parentNode ? parentNode.id : null,

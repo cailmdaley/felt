@@ -122,6 +122,35 @@ defmodule ShuttleWeb.MapTerrainControllerTest do
     assert known.resp_body == ""
   end
 
+  test "GET /api/v1/map/names returns the titles the terrain leaves out, for a place or the whole map" do
+    rows = fn path -> Jason.decode!(get(api_conn(), path).resp_body)["tree"] end
+
+    assert [["Atlas", ""] | leaves] =
+             "/api/v1/map/terrain" |> rows.() |> Enum.map(&Enum.slice(&1, 2, 2))
+
+    assert Enum.uniq(leaves) == [["", ""]]
+
+    for path <- ["/api/v1/map/names", "/api/v1/map/names?under=atlas"] do
+      assert [[-1, "atlas", "Atlas", ""], [0, "n1", "Node 1", uid] | rest] = rows.(path)
+      assert uid == FiberUid.for("atlas/n1")
+      assert Enum.map(rest, &Enum.at(&1, 2)) == ["Node 2", "Node 3", "Node 4", "Node 5"]
+    end
+
+    one = get(api_conn(), "/api/v1/map/names?under=atlas/n3")
+    assert one.status == 200
+    assert %{"tree" => [[-1, "atlas/n3", "Node 3", _uid]]} = Jason.decode!(one.resp_body)
+    assert [etag] = Plug.Conn.get_resp_header(one, "etag")
+
+    known =
+      api_conn()
+      |> Plug.Conn.put_req_header("if-none-match", etag)
+      |> get("/api/v1/map/names?under=atlas/n3")
+
+    assert known.status == 304
+
+    assert get(api_conn(), "/api/v1/map/names?under=atlas/nowhere").status == 404
+  end
+
   test "GET /api/v1/map/citers returns citing fibers and 400 or 404 on invalid or unknown id" do
     bad = get(api_conn(), "/api/v1/map/citers")
     assert bad.status == 400
