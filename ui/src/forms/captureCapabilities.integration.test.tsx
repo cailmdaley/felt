@@ -23,9 +23,9 @@ const select = (index: number, value: string) => act(() => {
   const element = document.querySelectorAll<HTMLSelectElement>('.form-select')[index]!
   element.value = value; element.dispatchEvent(new Event('change', { bubbles: true }))
 })
-const yap = () => act(() => {
+const yap = (words = 'A thought') => act(() => {
   const element = document.querySelector<HTMLTextAreaElement>('textarea')!
-  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(element, 'A thought')
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(element, words)
   element.dispatchEvent(new Event('input', { bubbles: true }))
 })
 async function mount(choices = hosts) {
@@ -55,7 +55,7 @@ it.each([false, true])('captures a note without requesting any audio (phone=%s)'
   expect(document.querySelector<HTMLButtonElement>('.form-submit')!.disabled).toBe(true)
   yap(); click('.form-submit'); await tick()
   expect(captureBody()).toMatchObject({ prompt: 'A thought', origin: 'local', project_dir: '/work' })
-  expect(Object.keys(captureBody()).sort()).toEqual(['agent', 'origin', 'project_dir', 'prompt'])
+  expect(Object.keys(captureBody()).sort()).toEqual(['agent', 'message_id', 'origin', 'project_dir', 'prompt'])
   expect(fetcher.mock.calls.every(([url]) => /\/(agents|capture)$/.test(url))).toBe(true)
   expect(spawned).toHaveBeenCalledWith({ tmuxSession: 'capture-worker' })
 })
@@ -64,6 +64,19 @@ it('reports HTTP errors even when the response is not JSON', async () => {
   fetcher.mockResolvedValue({ ok: false, status: 502, json: async () => { throw new SyntaxError('Unexpected token <') } })
   click('.form-submit'); await tick()
   expect(document.querySelector('.form-error')!.textContent).toContain('Capture failed (502)')
+})
+// Catches a second session for one thought: the first launch's answer was lost on the way back.
+it('submits again under the same id after a lost answer, and under a new one once the words change', async () => {
+  await mount(); yap()
+  const ids = () => fetcher.mock.calls.filter(([url]) => url.endsWith('/capture')).map(([, init]) => JSON.parse(init.body).message_id)
+  fetcher.mockRejectedValue(new TypeError('Failed to fetch'))
+  click('.form-submit'); await tick()
+  click('.form-submit'); await tick()
+  yap('Another thought'); click('.form-submit'); await tick()
+  const [first, again, changed] = ids()
+  expect(first).toMatch(/^human-/)
+  expect(again).toBe(first)
+  expect(changed).not.toBe(first)
 })
 it('offers chrome on a browser-capable remote', async () => {
   await mount(hosts.map(host => ({ ...host, browserCapable: !host.isLocal })))
