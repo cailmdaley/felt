@@ -298,7 +298,8 @@ defmodule Shuttle.Poller do
       # boot verdict applies only after this boundary.
       adopted?: false,
       # The `Shuttle.Contract` reading: the daemon shells `shuttle contract` at
-      # boot and every `contract_check_interval_ms` after, and compares it to
+      # boot, looks for a changed binary every `contract_check_interval_ms`
+      # after, and compares its level to
       # `Shuttle.Contract.expected_level/0`. `ok: false` means a CLI that ran
       # reported a different level, so every shelled write this daemon makes
       # is suspect. Gates the autonomous dispatch tick the same way
@@ -1007,7 +1008,7 @@ defmodule Shuttle.Poller do
            step.("configuration", fn -> boot_state(opts, initial.self_ref, stores, auto) end),
          {:ok, contract} <-
            step.("contract_check", fn ->
-             Shuttle.Contract.refresh(Shuttle.Contract.unchecked(), state.runner)
+             Shuttle.Contract.recheck(Shuttle.Contract.unchecked(), state.runner)
            end),
          state = %{state | contract_check: contract},
          {:ok, _} <- step.("inbox_rekey", fn -> Shuttle.Inbox.rekey(stores) end),
@@ -1459,9 +1460,21 @@ defmodule Shuttle.Poller do
     {:noreply, write_daemon_heartbeat(state)}
   end
 
+  # In a Task: a wedged CLI must not hold every launch and delivery behind it.
+  # A Task that dies leaves the reading as it was.
   defp transition_info(:check_contract, state) do
-    contract = Shuttle.Contract.refresh(state.contract_check, state.runner)
-    next = schedule_contract_check(%{state | contract_check: contract})
+    poller = self()
+    %{contract_check: reading, runner: runner} = state
+
+    Task.Supervisor.start_child(Shuttle.TaskSupervisor, fn ->
+      send(poller, {:contract_checked, Shuttle.Contract.recheck(reading, runner)})
+    end)
+
+    {:noreply, schedule_contract_check(state)}
+  end
+
+  defp transition_info({:contract_checked, contract}, state) do
+    next = %{state | contract_check: contract}
 
     # The heartbeat's `held` covers a skew: record a change in it at once.
     if contract.ok == state.contract_check.ok,

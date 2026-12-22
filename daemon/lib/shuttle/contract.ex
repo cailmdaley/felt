@@ -11,7 +11,8 @@ defmodule Shuttle.Contract do
   newer daemon shelling an older CLI fails every write that uses a flag the CLI
   does not know.
 
-  The Poller shells `shuttle contract` at boot and periodically after, and
+  The Poller shells `shuttle contract` at boot, and again when the installed
+  binary changes (`recheck/2`), and
   compares its bare-integer stdout against `expected_level/0`, catching a stale
   CLI installed alongside a newer daemon (or vice versa) as a hold on fresh
   dispatch instead of one shelled write failing at a time with "unknown flag".
@@ -100,18 +101,19 @@ defmodule Shuttle.Contract do
   @typedoc """
   The daemon's standing contract reading. `observed`, `ok` and `reason` are
   the verdict of the last check that ran; `error` says why the latest attempt
-  could not run, and is nil once one does.
+  could not run, and is nil once one does. `binary` identifies the file that
+  check ran.
   """
   @type reading :: %{
-          expected: pos_integer(),
-          observed: integer() | nil,
-          ok: boolean(),
-          reason: String.t() | nil,
-          error: String.t() | nil
+          required(:expected) => pos_integer(),
+          required(:observed) => integer() | nil,
+          required(:ok) => boolean(),
+          required(:reason) => String.t() | nil,
+          required(:error) => String.t() | nil,
+          optional(:binary) => term()
         }
 
-  # The check runs inside the Poller. A wedged one is retried on the next
-  # interval, so it holds the Poller only briefly.
+  # A wedged check is retried on the next interval.
   @check_timeout_ms 5_000
 
   @doc "The reading before any check has run: no evidence of skew."
@@ -183,6 +185,31 @@ defmodule Shuttle.Contract do
   end
 
   defp missing_surfaces(_level), do: ""
+
+  @doc """
+  `refresh/2`, unless `previous` is a match read from the binary still
+  installed: a stat then answers for the process start. A skew or a check that
+  could not run always asks again.
+  """
+  @spec recheck(reading(), module()) :: reading()
+  def recheck(previous, runner) do
+    binary = binary()
+
+    if previous.ok and is_nil(previous.error) and binary != nil and
+         previous[:binary] == binary,
+       do: previous,
+       # Statted before the run: an install during it is seen next time.
+       else: previous |> refresh(runner) |> Map.put(:binary, binary)
+  end
+
+  defp binary do
+    with path when is_binary(path) <- Shuttle.Env.find_executable("shuttle"),
+         {:ok, stat} <- Shuttle.FS.stat(path) do
+      {path, stat.inode, stat.size, stat.mtime}
+    else
+      _ -> nil
+    end
+  end
 
   @doc """
   Check again and fold the answer into `previous`. A verdict replaces the
