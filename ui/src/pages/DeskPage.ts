@@ -6,6 +6,7 @@ import { KanbanSurfaceRenderer } from '../board/KanbanSurfaces.js'
 import { captureColumnScroll, restoreColumnScroll } from '../board/KanbanModalShared.js'
 import { hasLiveWorker, type KanbanCard } from '../board/KanbanTypes.js'
 import { keyIntent } from '../board/keymap.js'
+import { stepRows } from '../board/search/stepRows.js'
 import { onMobileChange } from '../board/mobile.js'
 import { workerOpener } from '../board/sessionHistory.js'
 import { holdForMenu } from '../board/longPress.js'
@@ -50,10 +51,10 @@ const MAX_SEARCH_RESULTS = 30
 const ONE_PANE = '(max-width: 899px)'
 /** Marks the history entry a thread opened over the whole Desk: back closes it. */
 const BESIDE = 'shuttleDeskThread'
-/** Where this browser keeps the Desk's share of the split's width, as a drag leaves it. */
+/** Where this browser keeps the Desk's share of the split's width, as a drag or its keys leave it. */
 const RAIL_KEY = 'shuttle.desk.rail'
-/** The Desk's share of the split's width: a third until dragged, and never less than 260px (pages.css). */
-const RAIL = { initial: 1 / 3, min: 0.15, max: 0.6 }
+/** The Desk's share of the split's width: a third until moved, `step` a key press, and never less than `least` pixels (pages.css). */
+const RAIL = { initial: 1 / 3, min: 0.15, max: 0.6, step: 0.02, least: 260 }
 /** How many threads read lately stay asleep beside the one shown, so a return to one is instant. */
 const KEPT = 2
 
@@ -417,7 +418,7 @@ export class DeskPage {
   private readonly onDocumentClick = (event: MouseEvent): void => {
     if (!this.searchEl || !this.searchResults || this.searchResults.hidden) return
     if (event.target instanceof Node && this.searchEl.contains(event.target)) return
-    this.searchResults.hidden = true
+    this.showResults(false)
   }
 
   private buildSearch(): void {
@@ -431,10 +432,16 @@ export class DeskPage {
     input.setAttribute('aria-label', 'Search all threads')
     input.autocomplete = 'off'
     input.spellcheck = false
+    input.setAttribute('role', 'combobox')
+    input.setAttribute('aria-haspopup', 'listbox')
+    input.setAttribute('aria-controls', 'pg-desk-search-results')
+    input.setAttribute('aria-expanded', 'false')
 
     const results = document.createElement('div')
     results.className = 'pg-desk-search-results'
+    results.id = 'pg-desk-search-results'
     results.setAttribute('role', 'listbox')
+    results.setAttribute('aria-label', 'Threads found')
     results.hidden = true
 
     input.addEventListener('focus', () => {
@@ -450,7 +457,10 @@ export class DeskPage {
         event.preventDefault()
         this.clearSearch()
         input.focus()
+        return
       }
+      if (results.hidden && event.key === 'ArrowDown') this.renderSearchResults()
+      if (stepRows(event, input, results)) event.preventDefault()
     })
 
     wrap.append(input, results)
@@ -491,11 +501,7 @@ export class DeskPage {
   private renderSearchResults(): void {
     if (!this.searchInput || !this.searchResults) return
     const query = this.searchInput.value.trim()
-    if (!query) {
-      this.searchResults.hidden = true
-      this.searchResults.replaceChildren()
-      return
-    }
+    if (!query) { this.showResults(false); this.searchResults.replaceChildren(); return }
 
     const tokens = query.toLowerCase().split(/\s+/).filter(Boolean)
     const matches: PaletteItem[] = []
@@ -513,6 +519,7 @@ export class DeskPage {
       btn.type = 'button'
       btn.className = 'pg-desk-search-item'
       btn.setAttribute('role', 'option')
+      btn.dataset.found = `${item.fiber_id}@${item.origin}`
 
       const main = document.createElement('span')
       main.className = 'pg-desk-search-main'
@@ -550,6 +557,7 @@ export class DeskPage {
     captureBtn.type = 'button'
     captureBtn.className = 'pg-desk-search-item pg-desk-search-capture'
     captureBtn.setAttribute('role', 'option')
+    captureBtn.dataset.found = 'capture'
 
     const captureTitle = document.createElement('span')
     captureTitle.className = 'pg-desk-search-title'
@@ -566,16 +574,23 @@ export class DeskPage {
     })
     fragment.append(captureBtn)
 
+    // The threads can land while a row holds the focus: it stays on that row, or goes back to the field with the row gone.
+    const held = this.searchResults.querySelector<HTMLElement>(':focus')?.dataset.found
     this.searchResults.replaceChildren(fragment)
-    this.searchResults.hidden = false
+    this.showResults(true)
+    if (held) ([...this.searchResults.querySelectorAll('button')].find(row => row.dataset.found === held) ?? this.searchInput).focus()
+  }
+
+  private showResults(open: boolean): void {
+    this.searchResults!.hidden = !open
+    this.searchInput!.setAttribute('aria-expanded', String(open))
   }
 
   private clearSearch(): void {
-    if (this.searchInput) this.searchInput.value = ''
-    if (this.searchResults) {
-      this.searchResults.hidden = true
-      this.searchResults.replaceChildren()
-    }
+    if (!this.searchInput || !this.searchResults) return
+    this.searchInput.value = ''
+    this.showResults(false)
+    this.searchResults.replaceChildren()
   }
 
   /** Starts a thread from `prompt`. On a phone Rex there moves to it, since the page has no window of its own to show it in. */
@@ -604,16 +619,31 @@ export class DeskPage {
     }
   }
 
-  /** The line between the Desk and the thread, which a drag moves: the Desk's share is kept for this browser. */
+  /** The line between the Desk and the thread, which a drag moves, and ←, →, Home and End while it holds the focus: the Desk's share is kept for this browser. */
   private buildDivider(): void {
     const divider = this.divider
     divider.className = 'pg-desk-divider'
     divider.setAttribute('role', 'separator')
     divider.setAttribute('aria-orientation', 'vertical')
-    divider.setAttribute('aria-label', 'Drag to widen the Desk or the thread')
+    divider.setAttribute('aria-label', 'Width of the Desk')
+    divider.setAttribute('aria-valuemin', String(RAIL.min * 100))
+    divider.setAttribute('aria-valuemax', String(RAIL.max * 100))
+    divider.tabIndex = 0
     const share = (at: number): number => Math.min(RAIL.max, Math.max(RAIL.min, at))
-    const place = (at: number): void => this.el.style.setProperty('--pg-rail', `${(share(at) * 100).toFixed(2)}%`)
+    const place = (at: number): void => {
+      this.el.style.setProperty('--pg-rail', `${(share(at) * 100).toFixed(2)}%`)
+      divider.setAttribute('aria-valuenow', String(Math.round(share(at) * 100)))
+    }
     place(stored(RAIL_KEY, RAIL.initial))
+    divider.addEventListener('keydown', event => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key) || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return
+      event.preventDefault(); event.stopPropagation()
+      // From where the line stands: a narrow window holds the Desk wider than the share kept.
+      const drawn = Math.max(stored(RAIL_KEY, RAIL.initial), RAIL.least / (this.el.clientWidth || Infinity))
+      const at = share(event.key === 'Home' ? RAIL.min : event.key === 'End' ? RAIL.max : drawn + (event.key === 'ArrowLeft' ? -RAIL.step : RAIL.step))
+      place(at)
+      save(RAIL_KEY, at)
+    })
     divider.addEventListener('pointerdown', down => {
       down.preventDefault()
       divider.setPointerCapture(down.pointerId)
