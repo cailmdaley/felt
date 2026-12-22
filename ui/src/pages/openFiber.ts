@@ -1,4 +1,4 @@
-import { go } from './go.js'
+import { goInRex } from './go.js'
 import { fiberHref, type PageRoute } from './route.js'
 
 /** What a page lends `openFiber`: its daemon, its address, how it navigates and how it says a passing word. */
@@ -22,12 +22,7 @@ export function openFiber(page: FiberOpener, fiber: { uid: string; host: string 
     page.navigate(href)
     return
   }
-  go(page.base, fiber).then(
-    answer => {
-      if (!answer.went) page.say(answer.place === 'live' || answer.place === 'view' ? `Rex could not show ${name}.` : `${name} is not running.`)
-    },
-    (error: unknown) => page.say(error instanceof Error ? error.message : String(error)),
-  )
+  goInRex({ base: page.base, inRex: true, say: text => page.say(text) }, fiber, name)
 }
 
 const LEFT_KEY = 'pages:left-for'

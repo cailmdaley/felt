@@ -5,10 +5,11 @@ import { launchBrowser } from './browser.mjs'
 
 // Work from the Fleet Map: Now lists the threads that wait with their
 // questions, a question is answered on the map and leads to the next one, and
-// a place starts work filed under it. On a phone every control fits the screen
-// and the box a thumb taps comes to the top of a full sheet. Over a full loom
-// the notes side leads to a place that has grown over, asks an agent to tidy
-// it, and a note moves to another home and back.
+// a place starts work filed under it. On a phone every control fits the
+// screen, the box a thumb taps comes to the top of a full sheet, and a thread
+// opens in the iPhone's Rex. Over a full loom the notes side leads to a place
+// that has grown over, reads it and asks an agent to tidy it, and a note moves
+// to another home and back.
 
 const url = `${pathToFileURL(resolve('harness-board-dist/index.html')).href}?page=map`
 const browser = await launchBrowser({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] })
@@ -79,6 +80,16 @@ try {
     await next.click()
     await p.locator('.map-surface .rd-title', { hasText: 'Remote tunnel blocked' }).waitFor()
 
+    // On a phone the thread opens in the iPhone's Rex, and its text is a tap away.
+    if (phone) {
+      await fits(p, '.map-surface .rd-btn')
+      assert.equal(await p.locator('.map-surface .rd-btn.open').textContent(), 'Read')
+      await p.locator('.map-surface .rd-btn.rex').click()
+      await p.locator('.map-toast', { hasText: /Remote tunnel blocked/ }).waitFor()
+      const [went] = await posts(p, '/api/v1/go')
+      assert.deepEqual({ ...went, fiber_id: undefined }, { fiber_id: undefined, origin: 'cedar', platform: 'ios' })
+    }
+
     // A place starts work filed under it.
     await p.locator('.map-surface .rd-context .rd-place', { hasText: 'Engine' }).click()
     await p.locator('.map-surface .rd-title', { hasText: 'Engine' }).waitFor()
@@ -107,6 +118,13 @@ try {
     await p.locator('.map-surface .rd-btn', { hasText: 'Tidy this up' }).click()
     assert.match(await p.locator('.map-work textarea').inputValue(), /^Tidy the notes in [^]*ask me before changing anything/)
     await fits(p, '.map-work textarea, .map-say-send, .map-surface .rd-btn')
+
+    // The place is a note of its own: it is read over the map, and back returns to it.
+    await p.locator('.map-surface .rd-btn.read').click()
+    await p.locator('.map-surface .rd-note').waitFor()
+    await fits(p, '.map-surface .rd-btn')
+    await p.locator('.map-surface .rd-btn.back').click()
+    await p.locator('.map-surface .rd-btn', { hasText: 'Tidy this up' }).waitFor()
 
     // A note is picked up, filed somewhere else, and put back.
     const stale = p.locator('.map-surface .rd-section', { has: p.locator('.rd-section-title', { hasText: 'Untended' }) }).locator('.rd-row').first()
