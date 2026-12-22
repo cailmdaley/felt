@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 import {
   audioHealth,
   closeMeaning,
-  linkWords,
   parseRelayStatus,
   reconnectDelay,
   relayUrl,
@@ -40,18 +39,6 @@ describe('relay status frames', () => {
 
   it('backs off from half a second to eight', () => {
     expect([0, 1, 2, 3, 4, 5, 9].map(reconnectDelay)).toEqual([500, 1000, 2000, 4000, 8000, 8000, 8000])
-  })
-})
-
-describe('the status line', () => {
-  it('says plainly when speech is not being captured', () => {
-    expect(linkWords('waiting', 'hark is loading its models')).toBe('Loading models — speech isn’t captured until Listening')
-    expect(linkWords('connected', null)).toBe('Listening')
-    const since = new Date(2026, 9, 1, 14, 3, 7).getTime()
-    expect(linkWords('reconnecting', null, since)).toBe('Reconnecting — audio lost since 14:03:07')
-    expect(linkWords('waiting', null, since)).toBe('Reconnecting — audio lost since 14:03:07')
-    expect(linkWords('connected', null, since)).toMatch(/audio lost since 14:03:07/)
-    expect(linkWords('ended', 'listening has ended', since)).toBe('Ended: listening has ended')
   })
 })
 

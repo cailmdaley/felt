@@ -1,10 +1,6 @@
 /**
- * Relay status, audio health, reconnect timing and words for lost audio.
- * Nothing is held for later: hark pads gaps with silence on its own clock,
- * so late audio would count twice.
+ * Relay status, audio health, reconnect timing and how much audio waits.
  */
-
-import { clockSeconds } from '../sdk/civilDay.js'
 
 /** The relay socket's state. */
 export type LinkState =
@@ -78,11 +74,17 @@ export function reconnectDelay(attempt: number): number {
 }
 
 /** An open socket with more than this queued (about 2 s of PCM) is not
- *  keeping up; further chunks are dropped and counted as lost. */
+ *  keeping up; further chunks wait on the page. */
 export const BUFFERED_LIMIT = 2 * 16_000 * 2
 
 /** Equivalent ~2.5 s queue ceiling when streaming 24 kbps Opus. */
 export const BUFFERED_LIMIT_OPUS = 8_192
+
+/** The most the page holds for a link that is down: 60 s of 100 ms chunks. */
+export const HELD_CHUNKS = 600
+
+/** How often what is held is offered to a socket whose buffer was full. */
+export const PUMP_MS = 100
 
 /** Keepalive interval during gated silence (well under the 60 s WS idle timeout). */
 export const SILENCE_KEEPALIVE_MS = 10_000
@@ -128,26 +130,4 @@ export function withOpusCodec(url: string): string {
   const parsed = new URL(url)
   if (!parsed.searchParams.has('codec')) parsed.searchParams.set('codec', 'opus')
   return parsed.toString()
-}
-
-/**
- * The status line. `lostSince` is when audio stopped reaching hark after it
- * had been listening (a drop, or a socket that could not keep up).
- */
-export function linkWords(link: LinkState, reason: string | null, lostSince: number | null = null): string {
-  if (lostSince !== null && !TERMINAL_LINKS.has(link) && link !== 'idle') {
-    return link === 'connected'
-      ? `The connection can’t keep up — audio lost since ${clockSeconds(lostSince)}`
-      : `Reconnecting — audio lost since ${clockSeconds(lostSince)}`
-  }
-  switch (link) {
-    case 'idle': return 'Mic off'
-    case 'opening': return 'Connecting…'
-    case 'waiting': return 'Loading models — speech isn’t captured until Listening'
-    case 'connected': return 'Listening'
-    case 'reconnecting': return 'Reconnecting — speech isn’t captured until Listening'
-    case 'refused': return reason ? `Refused: ${reason}` : 'The relay refused the mic'
-    case 'ended': return reason ? `Ended: ${reason}` : 'Listening ended'
-    case 'replaced': return reason ?? 'Another device is now the microphone'
-  }
 }
