@@ -189,7 +189,10 @@ function lay(notes: readonly Dweller[], land: Land): TownPlan {
     d.z = z
     d.spread = spread
   }
-  for (const i of order) site(drafts[i], ground, taken)
+  const nearest = nearestNote(notes, ground),
+    town = new Array<Draft>(notes.length)
+  for (const d of drafts) for (const i of d.wards.flat()) town[i] = d
+  for (const i of order) site(drafts[i], ground, taken, (at) => town[nearest[at]])
   drafts.forEach((d) =>
     plan.towns.push({
       id: d.folder.id,
@@ -429,7 +432,45 @@ class Near {
 // ---- where a town stands
 
 /** Level ground near water, close to where its notes lie. */
-function site(d: Draft, g: Ground, taken: Near): void {
+/** The note nearest each cell of the coarse grid: whose land it is. */
+function nearestNote(notes: readonly Dweller[], g: Ground): Int32Array {
+  const { n, d } = g,
+    { x0, z0 } = g.land,
+    whose = new Int32Array(n * n).fill(-1)
+  const away = (i: number, k: number, j: number): number =>
+    hypot(notes[i].x - x0 - (k + 0.5) * d, notes[i].z - z0 - (j + 0.5) * d)
+  const offer = (at: number, k: number, j: number, i: number): void => {
+    if (i >= 0 && (whose[at] < 0 || away(i, k, j) < away(whose[at], k, j))) whose[at] = i
+  }
+  notes.forEach((note, i) => {
+    const at = g.cell(note.x, note.z)
+    offer(at, at % n, floor(at / n), i)
+  })
+  // Two sweeps carry each note outward, down the grid and back up.
+  for (const way of [1, -1]) {
+    for (let q = 0; q < n * n; q++) {
+      const at = way > 0 ? q : n * n - 1 - q,
+        k = at % n,
+        j = floor(at / n),
+        side = k - way >= 0 && k - way < n,
+        up = j - way >= 0 && j - way < n
+      if (side) offer(at, k, j, whose[at - way])
+      if (!up) continue
+      offer(at, k, j, whose[at - way * n])
+      if (side) offer(at, k, j, whose[at - way * n - way])
+      if (k + way >= 0 && k + way < n) offer(at, k, j, whose[at - way * n + way])
+    }
+  }
+  return whose
+}
+
+/** Whether `d` stands somewhere above `t`. */
+function holds(d: Draft, t: Draft | null): boolean {
+  while (t && t !== d) t = t.parent
+  return !!t
+}
+
+function site(d: Draft, g: Ground, taken: Near, whose: (cell: number) => Draft): void {
   d.homes = d.wards.reduce((a, w) => a + w.length, 0)
   const r = (d.r = 0.12 + LOT * 0.62 * sqrt(d.homes)),
     seed = seedOf(d.folder.id)
@@ -455,8 +496,13 @@ function site(d: Draft, g: Ground, taken: Near): void {
         steep += min(1.5, g.slope[i]) / 9
         if (g.water[i] < 0.05) wet += 1 / 9
       }
-      const w = g.water[g.cell(x, z)]
+      const at = g.cell(x, z),
+        w = g.water[at],
+        owner = whose(at)
+      // Its own land first, then a folder's inside it, and a neighbour's only when there is no other.
+      const abroad = owner === d ? 0 : holds(d, owner) ? 0.4 : 3
       const cost =
+        abroad +
         (s / reach) ** 2 * 0.7 + (steep / 0.3) ** 2 + wet * 3 + sm(1.7, 3.2, h) * 2 - 0.55 * exp(-(((w - r - 0.1) / 0.6) ** 2))
       if (cost < best) {
         best = cost

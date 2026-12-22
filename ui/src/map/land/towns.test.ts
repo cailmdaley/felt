@@ -114,6 +114,20 @@ describe('planning towns', () => {
     const moves = plan.places.map((p) => Math.hypot(p.x - all[p.note].x, p.z - all[p.note].z)).sort((a, b) => a - b)
     expect(moves[moves.length >> 1]).toBeLessThan(8)
   })
+  it('stands a town on its own land when the middle of its notes is a neighbour\'s', () => {
+    const round = (folder: string, cx: number, cz: number, count: number, from = 0) =>
+      Array.from({ length: count }, (_, i): Dweller => ({
+        ...all[0],
+        id: `${folder}/note-${from + i}`,
+        x: cx + 0.5 * Math.sqrt(i) * Math.cos(i * 2.4),
+        z: cz + 0.5 * Math.sqrt(i) * Math.sin(i * 2.4),
+      }))
+    const split = [...round('split', -7, 0, 12), ...round('split', 7, 0, 12, 12), ...round('middle', 0, 0, 60)]
+    const { towns } = planTowns(split, land),
+      town = towns.find((t) => t.id === 'split')!
+    const nearest = split.reduce((a, b) => (Math.hypot(b.x - town.x, b.z - town.z) < Math.hypot(a.x - town.x, a.z - town.z) ? b : a))
+    expect(nearest.id).toMatch(/^split\//)
+  })
   it('plans the same towns every time', () => {
     expect(planTowns(all, land)).toEqual(plan)
   })
