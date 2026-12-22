@@ -35,10 +35,10 @@ export function go(
  * Shows `fiber` in the Rex of the device in hand, the iPhone's under a finger
  * and the Mac's otherwise, and says what the reader would not see for
  * themselves: that Rex moved behind this page (`inRex` false), that there was
- * no live session to show, or that Rex could not be reached.
+ * no live session to show, or that Rex could not be reached (`ok` false).
  */
 export function goInRex(
-  page: { base: string; inRex: boolean; say(text: string): void },
+  page: { base: string; inRex: boolean; say(text: string, ok: boolean): void },
   fiber: { uid: string; host?: string },
   name: string,
   phone = coarsePointer(),
@@ -46,9 +46,9 @@ export function goInRex(
   go(page.base, fiber, phone ? { platform: 'ios' } : {}).then(
     answer => {
       const words = rexWords(answer, name, phone, page.inRex)
-      if (words) page.say(words)
+      if (words) page.say(words, answer.went)
     },
-    (error: unknown) => page.say(error instanceof Error ? error.message : String(error)),
+    (error: unknown) => page.say(error instanceof Error ? error.message : String(error), false),
   )
 }
 

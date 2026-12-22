@@ -2,6 +2,7 @@ import { announce } from '@ui-sdk/core'
 import '@ui-sdk/web/tooltip'
 import { retime } from '../elements/time.js'
 import { getDaemonJson, postDaemonJson } from '../daemonApi.js'
+import { withdrawQuestion, writeVerdict } from '../lifecycleWrites.js'
 import type { KanbanCard } from '../KanbanTypes.js'
 import { boardCards, threadIndexFor } from '../threads.js'
 import { isMobileViewport } from '../mobile.js'
@@ -639,7 +640,7 @@ export class ChannelsView implements BoardViewPlugin {
     if (!ctx || !board) return
     if (withdraws(item)) {
       try {
-        await postDaemonJson(ctx.shuttleBase, '/api/v1/lifecycle', { action: 'ask-clear', fiber: item.card.id, origin: item.card.originId }, 'Clear failed')
+        await withdrawQuestion(ctx.shuttleBase, item.card, 'Clear failed')
       } catch {
         done.disabled = false
         this.status(`${item.card.name}'s question could not be withdrawn; it still waits.`)
@@ -697,7 +698,7 @@ export class ChannelsView implements BoardViewPlugin {
       if (!confirmed) { this.verdicting.delete(uid); enable(); return }
     }
     try {
-      await postDaemonJson(ctx.shuttleBase, '/api/v1/transition', { fiber_id: card.id, target, origin: card.originId }, `${word} failed`)
+      await writeVerdict(ctx.shuttleBase, card, target, `${word} failed`)
     } catch (error) {
       if (generation !== this.generation) return
       this.verdicting.delete(uid)
