@@ -1754,7 +1754,7 @@ export class MapPage {
       { ask: atlas.fibers.filter(f => f.state === 'ask').length, review: atlas.fibers.filter(f => f.state === 'review').length },
       atlas.continents.some(c => Boolean(c.shared)),
     )
-    this.dock?.setCounts({ ask: atlas.fibers.filter(f => f.state === 'ask').length, working: atlas.fibers.filter(f => f.state === 'working').length })
+    this.dock?.setAny({ ask: atlas.fibers.some(f => f.state === 'ask'), working: atlas.fibers.some(f => f.state === 'working') })
     this.syncHosts()
 
     dressWorld({

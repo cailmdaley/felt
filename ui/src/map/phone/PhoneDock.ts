@@ -44,8 +44,8 @@ export class PhoneDock {
   readonly edge = document.createElement('div')
   readonly next = document.createElement('button')
   private readonly search = dockButton('map-search-btn', '⌕', 'Search')
-  private readonly ask = dockButton('map-dock-ask', '0', 'Asking')
-  private readonly working = dockButton('map-dock-working', '0', 'Working')
+  private readonly ask = dockButton('map-dock-ask', '✧', 'Asking')
+  private readonly working = dockButton('map-dock-working', '◈', 'Working')
   private readonly names = dockButton('map-dock-names', 'Aa', 'Names')
   private readonly lenses = dockButton('map-dock-lenses', '◐', 'Lenses')
   private readonly pool: HTMLButtonElement[] = []
@@ -70,17 +70,17 @@ export class PhoneDock {
     this.names.el.onclick = () => this.hooks.onNames(this.names.el.getAttribute('aria-pressed') !== 'true')
     this.lenses.el.onclick = () => this.hooks.onLenses(this.lenses.el.getAttribute('aria-pressed') !== 'true')
     this.bar.append(this.search.el, this.ask.el, this.working.el, this.names.el, this.lenses.el)
-    this.setCounts({ ask: 0, working: 0 })
+    this.setAny({ ask: false, working: false })
     this.setNames(false)
     this.setLenses(false, false)
   }
 
-  setCounts(counts: Record<WalkState, number>): void {
+  /** Which walks lead anywhere: a button with no thread to go to is dimmed. */
+  setAny(any: Record<WalkState, boolean>): void {
     for (const [state, b] of [['ask', this.ask], ['working', this.working]] as const) {
-      const n = counts[state]
-      b.icon.textContent = String(n)
-      b.el.classList.toggle('none', n === 0)
-      b.el.setAttribute('aria-label', state === 'ask' ? `${n} asking for you, go to the next` : `${n} working, go to the next`)
+      b.el.classList.toggle('none', !any[state])
+      const what = state === 'ask' ? 'asking for you' : 'working'
+      b.el.setAttribute('aria-label', any[state] ? `Go to the next thread ${what}` : `No thread is ${what}`)
     }
   }
 

@@ -1,7 +1,7 @@
 // The camera of the raised land, in screen terms.
 //
-// The eye leans over the land as over a table: almost overhead when far, low
-// and oblique when close. A view is the place on the table the eye looks at,
+// The eye leans over the land as over a table, always looking north: almost
+// overhead when far, low and oblique when close. A view is the place on the table the eye looks at,
 // how far off it is, and the table's own height (`y`). Everything is stated
 // here without WebGL or the DOM, so the renderer, the labels and the fingers
 // cannot disagree about where a place is.
@@ -22,10 +22,6 @@ export interface TableView {
   z: number
   /** From the eye to the place it looks at. */
   dist: number
-  /** Turn about the vertical, radians; 0 looks north. */
-  yaw: number
-  /** Lean added to the one that goes with `dist`, radians. */
-  tilt: number
   /** Height of the table. */
   y: number
 }
@@ -70,19 +66,21 @@ const dot = (a: Vec, b: Vec): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 /** How far below level the eye looks, radians. */
 export function pitchOf(v: TableView): number {
   const t = clamp(Math.log(v.dist / NEAR) / Math.log(FAR / NEAR), 0, 1)
-  return clamp(LOW + (HIGH - LOW) * t * t * (3 - 2 * t) + v.tilt, 0.12, 1.5)
+  return LOW + (HIGH - LOW) * t * t * (3 - 2 * t)
 }
+
+/** The height of the view, radians: a tall screen takes in more. */
+export const fovOf = (vp: Viewport): number => ((vp.w < vp.h ? 46 : 36) / 180) * Math.PI
 
 export function frame(v: TableView, vp: Viewport): Frame {
   const p = pitchOf(v)
-  const [sy, cy, sp, cp] = [Math.sin(v.yaw), Math.cos(v.yaw), Math.sin(p), Math.cos(p)]
-  const forward: Vec = [sy * cp, -sp, -cy * cp]
+  const [sp, cp] = [Math.sin(p), Math.cos(p)]
   return {
-    eye: [v.x - forward[0] * v.dist, v.y - forward[1] * v.dist, v.z - forward[2] * v.dist],
-    forward,
-    right: [cy, 0, sy],
-    up: [sy * sp, cp, -cy * sp],
-    g: 1 / Math.tan(((vp.w < vp.h ? 46 : 36) / 360) * Math.PI),
+    eye: [v.x, v.y + sp * v.dist, v.z + cp * v.dist],
+    forward: [0, -sp, -cp],
+    right: [1, 0, 0],
+    up: [0, cp, -sp],
+    g: 1 / Math.tan(fovOf(vp) / 2),
     aspect: vp.w / vp.h,
   }
 }
@@ -127,8 +125,7 @@ export function tableToScreen(v: TableView, vp: Viewport, at: Ground, y = 0): (P
 
 /** The way to a place from the middle of the screen, radians clockwise from the right, for a marker at the map's edge. */
 export function wayTo(v: TableView, at: Ground): number {
-  const [dx, dz, s, c] = [at.x - v.x, at.z - v.z, Math.sin(v.yaw), Math.cos(v.yaw)]
-  return Math.atan2(dz * c - dx * s, dx * c + dz * s)
+  return Math.atan2(at.z - v.z, at.x - v.x)
 }
 
 export function limit(v: TableView, l: Limits): TableView {
@@ -173,8 +170,7 @@ export function restingHeight(v: TableView, heights: Heights): number {
 /** The lowest table that keeps the eye clear of the ground beneath it. */
 function clearance(v: TableView, heights: Heights): number {
   const p = pitchOf(v)
-  const back = v.dist * Math.cos(p)
-  const under = Math.max(0, heights(v.x - Math.sin(v.yaw) * back, v.z + Math.cos(v.yaw) * back))
+  const under = Math.max(0, heights(v.x, v.z + v.dist * Math.cos(p)))
   return under + 0.35 + v.dist * 0.02 - v.dist * Math.sin(p)
 }
 
