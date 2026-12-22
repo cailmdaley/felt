@@ -127,6 +127,8 @@ export interface ShuttleRexEndpoint {
   state: 'tailscale' | 'tailscale_pending' | 'tailnet_listener' | 'local_only' | 'unreported' | 'unknown'
   url: string | null
   detail: string | null
+  /** The version the running server answers with. Absent from an older daemon. */
+  version?: string | null
 }
 
 /** `GET /version`. */

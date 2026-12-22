@@ -307,6 +307,9 @@ func (a *app) boardCmd() *cobra.Command {
 	var all, turns, files bool
 	cmd := &cobra.Command{Use: "board [fiber]", Short: "Read the family board", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		if files {
+			if err := refuseFlags(cmd, "filters board records, and --files lists every file sent", "since", "all", "turns"); err != nil {
+				return err
+			}
 			if len(args) == 0 {
 				f, err := a.currentWorkerFiber()
 				if err != nil {
@@ -419,7 +422,7 @@ func (a *app) humanParty() *boardParty {
 // upParty addresses what f says up: to its orchestrator, or nil when nothing
 // stands above it.
 func (a *app) upParty(st *felt.Storage, f *felt.Felt) *boardParty {
-	if parent := orchestratorOf(st, f); parent != nil && parent.UID != "" {
+	if parent := a.orchestratorOf(st, f); parent != nil && parent.UID != "" {
 		return &boardParty{Fiber: parent.UID}
 	}
 	return nil

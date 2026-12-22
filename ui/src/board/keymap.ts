@@ -195,6 +195,7 @@ export const helpSections: readonly HelpSection[] = [
   ] },
   { title: 'Map', note: 'On the Fleet Map (/map). Click or tap land to select; double-click or scroll to zoom.', rows: [
     row(['W'], 'What needs you and what is running', []),
+    row(['T'], 'The shape of the notes, and where they need tending', []),
     row(['J'], 'Go to the next thread that needs you', []),
     row(['S'], 'Start work at the place selected', []),
     row(['N'], 'Show or hide place names', []),

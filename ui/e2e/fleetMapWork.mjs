@@ -6,7 +6,9 @@ import { launchBrowser } from './browser.mjs'
 // Work from the Fleet Map: Now lists the threads that wait with their
 // questions, a question is answered on the map and leads to the next one, and
 // a place starts work filed under it. On a phone every control fits the screen
-// and the box a thumb taps comes to the top of a full sheet.
+// and the box a thumb taps comes to the top of a full sheet. Over a full loom
+// the notes side leads to a place that has grown over, asks an agent to tidy
+// it, and a note moves to another home and back.
 
 const url = `${pathToFileURL(resolve('harness-board-dist/index.html')).href}?page=map`
 const browser = await launchBrowser({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] })
@@ -28,15 +30,21 @@ async function fits(page, selector) {
 try {
   for (const phone of [true, false]) {
     const what = phone ? 'phone' : 'desktop'
-    const context = await browser.newContext(
-      phone ? { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true } : { viewport: { width: 1440, height: 900 } },
-    )
-    const p = await context.newPage()
-    p.setDefaultTimeout(60_000)
     const errors = []
-    p.on('pageerror', error => errors.push(error.message))
-    await p.goto(url)
-    await p.locator('.pg-map .continent-label').first().waitFor()
+    /** The map at `address`, as someone sees it who has not been there before. */
+    const open = async address => {
+      const context = await browser.newContext(
+        phone ? { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true } : { viewport: { width: 1440, height: 900 } },
+      )
+      const page = await context.newPage()
+      page.setDefaultTimeout(60_000)
+      page.on('pageerror', error => errors.push(error.message))
+      await page.goto(address)
+      await page.locator('.pg-map').waitFor()
+      await page.locator('.map-loading').waitFor({ state: 'hidden' })
+      return page
+    }
+    let p = await open(url)
 
     // Now counts what waits and quotes it.
     await p.locator('.map-now-count', { hasText: '2' }).waitFor({ state: 'attached' })
@@ -83,8 +91,43 @@ try {
     assert.match(start.prompt, /^Measure the cache\n[^]*`pelagic\/engine`/)
     await p.locator('.map-now-btn').click()
     await p.locator('.map-surface .rd-section-title', { hasText: 'Just started' }).waitFor()
+
+    // The notes: how big each place is, and where they have grown over.
+    await p.context().close()
+    p = await open(`${url}&map=loom`)
+    await p.locator('.map-now-btn').click()
+    await p.locator('.map-surface [role="tab"]', { hasText: 'Notes' }).click()
+    await p.locator('.map-surface .rd-title', { hasText: /notes and/ }).waitFor()
+    assert.ok((await p.locator('.map-surface .rd-row-bar').count()) >= 5, 'every place shows its size')
+    await fits(p, '.map-surface .rd-row, .map-surface .rd-row-bar, .map-surface [role="tab"]')
+    const overgrown = p.locator('.map-surface .rd-row', { hasText: /\d of \d+ notes untended/ }).first()
+    const place = await overgrown.locator('.rd-row-name').textContent()
+    await overgrown.click()
+    await p.locator('.map-surface .rd-title', { hasText: place }).waitFor()
+    await p.locator('.map-surface .rd-btn', { hasText: 'Tidy this up' }).click()
+    assert.match(await p.locator('.map-work textarea').inputValue(), /^Tidy the notes in [^]*ask me before changing anything/)
+    await fits(p, '.map-work textarea, .map-say-send, .map-surface .rd-btn')
+
+    // A note is picked up, filed somewhere else, and put back.
+    const stale = p.locator('.map-surface .rd-section', { has: p.locator('.rd-section-title', { hasText: 'Untended' }) }).locator('.rd-row').first()
+    const name = await stale.locator('.rd-row-name').textContent()
+    await stale.click()
+    await p.locator('.map-surface .rd-title', { hasText: name }).waitFor()
+    await p.locator('.map-surface .rd-btn', { hasText: /^Move$/ }).click()
+    await p.locator('.map-carry', { hasText: `Moving ${name}` }).waitFor()
+    await fits(p, '.map-carry, .map-carry .rd-btn')
+    await p.locator('.map-now-btn').click()
+    await p.locator('.map-surface [role="tab"]', { hasText: 'Notes' }).click()
+    await p.locator('.map-surface .rd-section', { hasText: 'What the rest leans on' }).locator('.rd-row').nth(1).click()
+    await p.locator('.map-surface .rd-btn', { hasText: 'Move it here' }).click()
+    await p.locator('.map-carry', { hasText: 'now lives in' }).waitFor()
+    await p.locator('.map-carry .rd-btn', { hasText: 'Put it back' }).click()
+    await p.locator('.map-carry').waitFor({ state: 'hidden' })
+    const moves = await posts(p, '/api/v1/felt-nest')
+    assert.equal(moves.length, 2)
+    assert.ok(moves[0].fiber_id && moves[0].parent, JSON.stringify(moves))
     assert.deepEqual(errors, [])
-    await context.close()
+    await p.context().close()
   }
   console.log('fleetMapWork: ok')
 } finally {

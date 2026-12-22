@@ -338,7 +338,7 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 			if err := shuttle.SetRuntimeField(f, "thread_exit_verb", "closed"); err != nil {
 				return err
 			}
-			if err := markOrchestratorAct(st, f, f.ClosedAt.Format(time.RFC3339Nano), a.actorSession(closeActor)); err != nil {
+			if err := a.markOrchestratorAct(st, f, f.ClosedAt.Format(time.RFC3339Nano), a.actorSession(closeActor)); err != nil {
 				return err
 			}
 			if err := a.writeFiber(st, f); err != nil {
@@ -457,7 +457,7 @@ func (a *app) temperCurrentRun(st *felt.Storage, f *felt.Felt, block *shuttle.Bl
 	if !seat {
 		evictStandingRuntimeKeys(f)
 	}
-	if err := markOrchestratorAct(st, f, at, a.actorSession(actor)); err != nil {
+	if err := a.markOrchestratorAct(st, f, at, a.actorSession(actor)); err != nil {
 		return err
 	}
 	if err := a.writeFiber(st, f); err != nil {
