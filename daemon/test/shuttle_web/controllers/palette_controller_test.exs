@@ -109,6 +109,35 @@ defmodule ShuttleWeb.PaletteControllerTest do
       assert remote_focus.focused.project_dir == nil
     end
 
+    test "show splits the list: open threads with one item for the finished, those, or the focused actions" do
+      entries = [
+        make_entry("kept", status: "closed", tempered: true, column: "tempered"),
+        make_entry("dropped", status: "closed", tempered: false, column: "discarded"),
+        make_entry("alpha", runtime: %{phase: "working"})
+      ]
+
+      ids = fn show, entries ->
+        Palette.build(entries, desk?: true, show: show, fiber_id: FiberUid.for("alpha"))
+        |> Map.fetch!(:items)
+        |> Enum.map(&if(&1.kind in ["thread", "action"], do: {&1.kind, &1.title}, else: &1.kind))
+      end
+
+      open = ids.("open", entries)
+      assert Enum.take(open, 4) == ["desk", "map", "channels", "new_thread"]
+      assert Enum.take(open, -2) == [{"thread", "Alpha"}, "finished"]
+      refute {"thread", "Kept"} in open
+
+      assert ids.("finished", entries) == [{"thread", "Kept"}, {"thread", "Dropped"}]
+
+      focused = ids.("focused", entries)
+      assert [{"action", "Temper — Alpha"} | _] = focused
+      assert Enum.all?(focused, &match?({"action", _}, &1))
+
+      # Nothing finished offers nothing, and with no `show` the whole list comes.
+      refute "finished" in ids.("open", [List.last(entries)])
+      assert Enum.take(ids.(nil, entries), -2) == [{"thread", "Kept"}, {"thread", "Dropped"}]
+    end
+
     test "orders threads by attention with tempered then discarded at the bottom" do
       entries = [
         make_entry("kept-old",

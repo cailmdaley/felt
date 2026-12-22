@@ -25,6 +25,7 @@ maintainer declares ([Versioning](docs/dev/releasing.md#versioning)).
 
 ### Changed
 
+- **The Shuttle list in Rex opens on the threads that are still open.** Tempered and discarded threads sit behind **Finished threads…**, its last line. They were most of a long-lived store's list, and all of it was sent to a phone each time. Actions on the thread in front of you (Temper, Rest, Open Page) and New Thread no longer read the list at all. Run `shuttle rex-setup`, then `rex config reload`, after upgrading.
 - `felt find` and `felt ls <query>` parse only the files that hold the words, so a search for something rare is about four times as fast. A search warns of an unreadable fiber only when its file holds the words; `felt check` lists them all.
 - **The Fleet Map opens at once.** The daemon keeps its last map on disk, so a restart no longer makes the next reader wait for every note to be read again; the page draws the copy the browser already has, then swaps in a newer one when the daemon has it; and a first map that outlasts the page's timeout is waited for rather than reported as a failure.
 

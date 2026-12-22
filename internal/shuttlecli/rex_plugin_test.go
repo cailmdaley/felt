@@ -315,3 +315,50 @@ func TestRexPluginSaysWhenAJumpMovedNothing(t *testing.T) {
 		}
 	}
 }
+
+func TestRexPluginReadsOnlyTheThreadsItNeeds(t *testing.T) {
+	t.Parallel()
+	app := newRexApp(t, map[string]string{
+		"/api/v1/palette": `{"focused":{"title":"Harvest notes","fiber_id":"01HARVEST"},"items":[
+  {"id":"finished","kind":"finished","title":"Finished threads…"},
+  {"id":"t1","kind":"thread","title":"Old orchard","fiber_id":"01ORCHARD","origin":"barn"},
+  {"id":"a1","kind":"action","action":"temper","title":"Temper","fiber_id":"01HARVEST","origin":"barn"}
+]}`,
+		"/api/v1/go":         `{"went":true,"place":"view"}`,
+		"/api/v1/capture":    `{"spawned":true}`,
+		"/api/v1/transition": `{}`,
+	})
+	shown := func() string {
+		var asked []string
+		for _, call := range app.calls {
+			if call.path == "/api/v1/palette" {
+				asked = append(asked, call.query.Get("show"))
+			}
+		}
+		return strings.Join(asked, " ")
+	}
+
+	for _, step := range []struct {
+		action string
+		human  []func(rexPrompt) any
+		want   string
+	}{
+		{"shuttle_palette", nil, "open"},
+		{"shuttle_palette", []func(rexPrompt) any{tap("Finished threads…"), tap("Old orchard")}, "open finished"},
+		{"shuttle_new_thread", []func(rexPrompt) any{typed("Sort the seeds")}, "focused"},
+		{"shuttle_open_page", nil, "focused"},
+		{"shuttle_temper", nil, "focused"},
+	} {
+		if err := app.run(step.action, step.human...); err != nil {
+			t.Fatal(step.action, err)
+		}
+		if got := shown(); got != step.want {
+			t.Errorf("%s read %q, want %q", step.action, got, step.want)
+		}
+		if len(step.human) == 2 {
+			if got := app.sent("/api/v1/go"); len(got) != 1 || got[0]["fiber_id"] != "01ORCHARD" {
+				t.Errorf("a finished thread's jump sent %v", got)
+			}
+		}
+	}
+}
