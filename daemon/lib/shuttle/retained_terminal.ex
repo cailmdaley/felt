@@ -47,6 +47,9 @@ defmodule Shuttle.RetainedTerminal do
     for file <- FS.wildcard(Path.join(root(opts), "*.json")), do: Path.basename(file, ".json")
   end
 
+  @doc "The output files the retained wrappers append to, which only grow."
+  def outputs(opts \\ []), do: FS.wildcard(Path.join(root(opts), "*/output"))
+
   @doc "Session IDs of all persisted retained terminals (Remote Control, Hark)."
   def session_ids(opts \\ []) do
     for file <- FS.wildcard(Path.join(root(opts), "*.json")),
