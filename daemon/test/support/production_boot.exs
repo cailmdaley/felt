@@ -162,6 +162,7 @@ try do
   for module <- [
         Shuttle.Lock,
         Shuttle.EventStream,
+        Shuttle.VoiceServices,
         Shuttle.Voice,
         Shuttle.RexFocus,
         Shuttle.Poller,
