@@ -34,7 +34,8 @@ a matching ancestor fold into it (-v lists them flat), and --limit caps each
 other store's block.
 
 Plain queries search bodies by default, placing name/slug hits before metadata
-hits and marking body-dependent hits; --no-body restores the metadata-only scope.
+hits and showing the line that matched under a body-dependent hit; --no-body
+restores the metadata-only scope.
 A query matches a fiber that holds all its words. When none does, find lists
 the closest few, those holding the rarest of the words, and names any word that
 no fiber holds.
@@ -124,7 +125,7 @@ type FindResult struct {
 type findBlock struct {
 	shown     []*felt.Felt
 	collapsed map[string]int
-	bodyOnly  map[string]bool
+	bodyHits  map[string]*bodyHit
 	store     string // the .felt directory its ids are relative to
 	name      string // the store's configured name, for a block reached by it
 }
@@ -216,7 +217,7 @@ func findIn(storage *felt.Storage, name string, search lsSearch, seen map[string
 	for _, path := range ruledOut {
 		seen[path] = true
 	}
-	block.shown, block.collapsed, block.bodyOnly, _, err = search.run(storage, fresh, false, bodiesLoaded)
+	block.shown, block.collapsed, block.bodyHits, _, err = search.run(storage, fresh, false, bodiesLoaded)
 	if err != nil {
 		return block, err
 	}
@@ -254,7 +255,7 @@ func (r *FindResult) Hits() []FindHit {
 func (r *FindResult) Write(w io.Writer) {
 	printed := len(r.local.shown) > 0
 	for _, f := range r.local.shown {
-		fmt.Fprint(w, formatFeltTwoLine(f, r.local.collapsed[f.ID], r.local.bodyOnly[f.ID]))
+		fmt.Fprint(w, formatFeltTwoLine(f, r.local.collapsed[f.ID], r.local.bodyHits[f.ID]))
 	}
 	for _, block := range r.outer {
 		if len(block.shown) == 0 {
@@ -273,7 +274,7 @@ func (r *FindResult) Write(w io.Writer) {
 		for _, f := range shown {
 			spelled := *f
 			spelled.ID = block.id(f)
-			fmt.Fprint(w, formatFeltTwoLine(&spelled, block.collapsed[f.ID], block.bodyOnly[f.ID]))
+			fmt.Fprint(w, formatFeltTwoLine(&spelled, block.collapsed[f.ID], block.bodyHits[f.ID]))
 		}
 		if remainder := len(block.shown) - len(shown); remainder > 0 {
 			fmt.Fprintf(w, "… %d more — refine the query or pass --limit 0\n", remainder)
