@@ -16,8 +16,6 @@ printf 'owner\n' > "$WORK/node"
 : > "$WORK/completed"
 : > "$WORK/calls"
 
-# A session is a file made with noclobber, so exactly one racer makes it. The
-# Rust mkdir of Ubuntu 26.04 can report success to several.
 cat > "$WORK/bin/hostname" <<'STUB'
 #!/bin/sh
 cat "$SHUTTLE_TEST_NODE"
