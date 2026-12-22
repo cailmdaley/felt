@@ -15,6 +15,7 @@ maintainer declares ([Versioning](docs/dev/releasing.md#versioning)).
 ### Added
 
 - **Work from the Fleet Map.** **Now** (`w`) lists the threads that need you with their questions, what is running, and what changed since you last looked; `j` flies to the next one. A thread that asks shows its question on the map with a box that answers it, and **Start here** (`s`) on any place or note starts an agent there, filed under it, on the host its threads run on.
+- **The shape of your notes on the Fleet Map.** **Notes** (`t`), beside **Now**, shows how big each place is and how much of it is untended: open notes that nothing links to and nobody has touched for two months. It also lists cold threads, titles used twice, crowded folders, the notes the rest lean on, and one worth another look each day. **Tidy this up** asks an agent for a plan before anything changes, and **Move** files a note or thread under another one, with **Put it back** beside it.
 - **Each store says whether its notes may start work.** `stores.json` takes a second list, `notes_only`, for stores that are read, searched and shown while nothing in them launches or wakes an agent, so you can share notes with people who must not run agents on your machine ([Which stores may start work](docs/shuttle/configuration.md#which-stores-may-start-work)).
 - **A post can ask nothing back.** `shuttle post --to human --no-reply` reaches the human without waiting on them, and leaves the fiber's open question standing; with `--wake`, it is how an agent sends a puzzle to their phone.
 - **A long fiber can be read a section at a time.** `felt show <id> -d summary` lists the body's headings, nested, with the words under each, and `felt show "<id>#<heading>"` prints one section with its subsections.
@@ -37,6 +38,9 @@ maintainer declares ([Versioning](docs/dev/releasing.md#versioning)).
 - An agent's edit to a file in a folder below a fiber (`figures/plot.py`) counts toward that fiber's recency, as an edit beside it did.
 - `felt rm` names every fiber whose link the deletion breaks. It said nothing, and only a later `felt check` found them.
 - `felt show --citations` and `--consumers` on a fiber of a store mounted in this one find the links written here as `store:path`. They found those written through the mount, and those from other stores.
+- `shuttle` refuses a flag the chosen path would not read, naming it, instead of ignoring it: `--carry` on a fiber this host owns (or one with no `shuttle:` block), `shuttle status --workers --closed`, `shuttle find --fibers --since`, `shuttle show <fiber> --tail` and others. `shuttle arm --local` on a fiber with no block now stays on this host.
+- A thread whose parent's document is in another store on this host answers to that parent, by the parent's own status. `shuttle post` and `ask` could address an ancestor further up, and the parent's own close, question or rest came back to it as news.
+- When another user holds the daemon's port, `shuttle` sends nothing to it and now says so. It used to say that the action may have been applied.
 - A Pi agent whose edit leaves a fiber unreadable is told so in the edit's result, as Claude Code and Codex agents are.
 
 ## [2.2.0] — 2026-11-23

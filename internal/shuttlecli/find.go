@@ -31,6 +31,7 @@ func (a *app) findCmd() *cobra.Command {
 	var fq feltcli.FindQuery
 	var tq transcriptQuery
 	var onlyFibers, onlyTranscripts bool
+	var fiberFilters, sessionFilters []string
 	cmd := &cobra.Command{
 		Use:   "find <query...>",
 		Short: "Search fibers and session transcripts together",
@@ -63,6 +64,11 @@ sessions alone (20 by default); --per-message lists individual messages.`,
   shuttle find -t decision quarantine --json`,
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if onlyTranscripts {
+				if err := refuseFlags(cmd, "filters fibers, and --transcripts searches sessions alone", fiberFilters...); err != nil {
+					return err
+				}
+			}
 			fq.Query = strings.Join(args, " ")
 			fq.Changed(cmd)
 			tq.Query, tq.Limit = fq.Query, fq.Limit
@@ -78,13 +84,18 @@ sessions alone (20 by default); --per-message lists individual messages.`,
 			if onlyTranscripts {
 				return a.printTranscriptSearch(cmd, tq)
 			}
+			searchTranscripts := strings.TrimSpace(fq.Query) != "" && !fq.Regex && !onlyFibers
+			if !searchTranscripts {
+				if err := refuseFlags(cmd, "filters sessions, and this search (--fibers, -r, or no words) covers fibers alone", sessionFilters...); err != nil {
+					return err
+				}
+			}
 			if tq.Harness != "" && !harness.Known(tq.Harness) {
 				return fmt.Errorf("--harness must be one of %s", harness.Names())
 			}
 			if _, err := parseTranscriptSince(tq.Since, a.eventNow()); err != nil {
 				return err
 			}
-			searchTranscripts := strings.TrimSpace(fq.Query) != "" && !fq.Regex && !onlyFibers
 
 			var transcripts transcriptSearchResult
 			var transcriptErr error
@@ -159,8 +170,10 @@ sessions alone (20 by default); --per-message lists individual messages.`,
 		},
 	}
 	feltcli.AddFindFlags(cmd, &fq)
+	fiberFilters = flagNames(cmd, "limit")
 	cmd.Flags().Lookup("limit").Usage = "Cap on fibers printed from the enclosing store and on sessions (0 = fibers uncapped, 100 sessions)"
 	addTranscriptFilterFlags(cmd, &tq, "sessions: ")
+	sessionFilters = flagNames(cmd, append(fiberFilters, "limit")...)
 	cmd.Flags().BoolVar(&onlyFibers, "fibers", false, "Search fibers alone")
 	cmd.Flags().BoolVar(&onlyTranscripts, "transcripts", false, "Search session transcripts alone")
 	cmd.MarkFlagsMutuallyExclusive("fibers", "transcripts")

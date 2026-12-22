@@ -63,7 +63,7 @@ defmodule Shuttle.Terminal.Rex do
   defp maintain_endpoint(runner) do
     with {:ok, identity} <- maintain_server(runner) do
       server_lock(fn ->
-        case Shuttle.RexEndpoint.refresh(runner) do
+        case Shuttle.RexEndpoint.refresh(runner, identity) do
           :ok ->
             {:ok, identity}
 
@@ -74,7 +74,7 @@ defmodule Shuttle.Terminal.Rex do
               # A restarted server that fell back again is recorded as such
               # (`RexEndpoint.fell_back/0`), so this refresh does not stop it;
               # if it ever did, the server is started rather than left down.
-              case Shuttle.RexEndpoint.refresh(runner) do
+              case Shuttle.RexEndpoint.refresh(runner, identity) do
                 :ok -> {:ok, identity}
                 :restart -> maintain_server(runner)
               end
