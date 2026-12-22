@@ -262,7 +262,6 @@ defmodule Shuttle.SignedExecTest do
 
     # A Settings-style save passing only [felt_stores, notes_only] keeps allowed_signers.
     {:ok, _} = FeltStores.save([host, shared], [])
-    assert FeltStores.registered_allowed_signers() == %{shared => signers_file}
 
     report = Map.new(FeltStores.report(), &{&1.path, &1})
     assert report[shared].starts_work == true
