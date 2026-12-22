@@ -216,13 +216,15 @@ defmodule Shuttle.PollerReconcileTest do
 
       # Count stop requests at the backend boundary, including an already-absent
       # Rex address that needs no second close_window command.
-      :erlang.trace_pattern({Shuttle.WorkerBackend, :stop, 2}, true, [:local])
-      :erlang.trace(:new, true, [:call, {:tracer, self()}])
-      on_exit(fn -> :erlang.trace_pattern({Shuttle.WorkerBackend, :stop, 2}, false, [:local]) end)
+      # A session of its own: it traces every new process, and one that another
+      # test traces meanwhile must still have room for that test's tracer.
+      trace = :trace.session_create(:reap_stops, self(), [])
+      on_exit(fn -> :trace.session_destroy(trace) end)
+      :trace.function(trace, {Shuttle.WorkerBackend, :stop, 2}, true, [:local])
+      :trace.process(trace, :new, true, [:call])
       sync_poll_cycle!(poller)
-      ref = :erlang.trace_delivered(:all)
+      ref = :trace.delivered(trace, :all)
       assert_receive {:trace_delivered, :all, ^ref}
-      :erlang.trace(:new, false, [:call])
       assert_received {:trace, _, :call, {Shuttle.WorkerBackend, :stop, [_, ^session]}}
       refute_received {:trace, _, :call, {Shuttle.WorkerBackend, :stop, [_, ^session]}}
       assert Poller.worker_status(poller, id) == nil

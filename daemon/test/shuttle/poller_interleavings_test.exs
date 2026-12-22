@@ -136,7 +136,7 @@ defmodule Shuttle.PollerInterleavingsTest do
   defp prepare!(limit) do
     MockRunner.reset()
     Terminal.start!(limit)
-    File.rm_rf!(Shuttle.Env.get("SHUTTLE_DATA_DIR"))
+    rm_rf_settled!(Shuttle.Env.get("SHUTTLE_DATA_DIR"))
     File.mkdir_p!(Shuttle.Env.get("SHUTTLE_DATA_DIR"))
 
     for id <- @fibers do
