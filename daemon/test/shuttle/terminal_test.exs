@@ -502,6 +502,16 @@ defmodule Shuttle.TerminalTest do
       assert Path.wildcard(Path.join(System.tmp_dir!(), "shuttle-run-#{name}.*.sh")) == []
     end
 
+    # A name with a slash puts the script in a directory that does not exist.
+    test "a run script that cannot be written is a launch error, not a crash" do
+      name = "missing-dir-#{System.unique_integer([:positive])}/worker"
+
+      assert {:error, "cannot write the run script: " <> _} =
+               Terminal.launch(stub(@absent), name, "/tmp", "sleep 30\n")
+
+      refute_received {:tmux_args, ["new-session" | _]}
+    end
+
     @tag :launch_attempt
     test "a successful launch remains evidence without a binding or runtime marker" do
       name = "successful-attempt-#{System.unique_integer([:positive])}"

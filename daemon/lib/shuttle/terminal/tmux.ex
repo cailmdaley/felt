@@ -104,15 +104,22 @@ defmodule Shuttle.Terminal.Tmux do
 
   defp paste_target(runner, target, text) do
     buffer = "shuttle-paste-" <> Base.encode16(:crypto.strong_rand_bytes(12), case: :lower)
-    path = Path.join(System.tmp_dir!(), buffer)
-    Shuttle.FS.write_private!(path, text)
+    path = Path.join(System.tmp_dir() || "/tmp", buffer)
 
     try do
-      runner.cmd("tmux", ["send-keys", "-t", target, "-X", "cancel"], stderr_to_stdout: true)
+      with :ok <- Shuttle.FS.write_private(path, text),
+           runner.cmd("tmux", ["send-keys", "-t", target, "-X", "cancel"],
+             stderr_to_stdout: true
+           ),
+           {_, 0} <-
+             runner.cmd("tmux", ["load-buffer", "-b", buffer, path], stderr_to_stdout: true) do
+        submit_buffer(runner, target, buffer)
+      else
+        {:error, reason} ->
+          {:error, "cannot write the message: #{Shuttle.FS.format_error(reason)}"}
 
-      case runner.cmd("tmux", ["load-buffer", "-b", buffer, path], stderr_to_stdout: true) do
-        {_, 0} -> submit_buffer(runner, target, buffer)
-        {output, _status} -> {:error, tmux_error(output)}
+        {output, _status} ->
+          {:error, tmux_error(output)}
       end
     after
       Shuttle.FS.rm(path)

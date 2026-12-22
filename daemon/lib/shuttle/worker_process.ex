@@ -51,7 +51,7 @@ defmodule Shuttle.WorkerProcess do
   @spec script_path(String.t()) :: String.t()
   def script_path(session) when is_binary(session) do
     Path.join(
-      System.tmp_dir!(),
+      System.tmp_dir() || "/tmp",
       "#{@script_prefix}#{session}.#{:binary.decode_unsigned(:crypto.strong_rand_bytes(12))}.sh"
     )
   end

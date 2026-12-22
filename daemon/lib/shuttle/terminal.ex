@@ -332,11 +332,9 @@ defmodule Shuttle.Terminal do
     with :ok <- check_available(runner, name, opts),
          :ok <- check_conversation(runner, opts[:conversation_uuid]),
          :ok <- if(opts[:preflighted], do: :ok, else: backend.ensure_ready(runner)),
-         :ok <- LaunchAttempts.clear(name) do
-      path = WorkerProcess.script_path(name)
-      {:ok, script_text} = Receipts.put(name, path, script_text)
-      Shuttle.FS.write_private!(path, script_text, 0o700)
-
+         :ok <- LaunchAttempts.clear(name),
+         path = WorkerProcess.script_path(name),
+         :ok <- write_script(name, path, script_text) do
       facts = %{
         "conversation_uuid" =>
           opts[:conversation_uuid] || get_in(opts, [:prepared_launch, "session_uuid"]),
@@ -353,6 +351,18 @@ defmodule Shuttle.Terminal do
           Shuttle.FS.rm(path)
           error
       end
+    end
+  end
+
+  # The Poller launches in its own process, so a full disk is an error here.
+  defp write_script(name, path, script_text) do
+    with {:ok, script_text} <- Receipts.put(name, path, script_text),
+         :ok <- Shuttle.FS.write_private(path, script_text, 0o700) do
+      :ok
+    else
+      {:error, reason} ->
+        Shuttle.FS.rm(path)
+        {:error, "cannot write the run script: #{Shuttle.FS.format_error(reason)}"}
     end
   end
 

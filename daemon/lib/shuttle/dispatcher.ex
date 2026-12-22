@@ -890,6 +890,16 @@ defmodule Shuttle.Dispatcher do
 
     case resume_intent do
       {:previous, session_id} ->
+        resumed_at = DateTime.utc_now()
+
+        # Restoration always remains attached to the recorded conversation,
+        # including when it was mid-turn. A failed resume stays visible as
+        # a blocked worker instead of waking a new conversation.
+        fallback =
+          if Keyword.get(opts, :restoration) or human_turn?,
+            do: :none,
+            else: Shuttle.Harness.call(agent.cli, :resume_fallback, [], :fresh)
+
         # Two harness processes on one transcript would interleave it. A
         # human resume of this very session (a card History row,
         # `Shuttle.SessionResume`) may be open in `resume-<uuid>`, or a live
@@ -897,164 +907,149 @@ defmodule Shuttle.Dispatcher do
         # socket was deleted). Either way the dispatch is refused like any
         # other preflight — the poller parks the fiber as blocked with the
         # message — rather than killing a process a person may be typing in.
-        case check_resume_target_free(session_id, runner) do
-          :ok ->
-            # Resume mode: invoke the harness-appropriate resume command and
-            # inject a small prompt as the next user turn so the resumed
-            # worker knows it was deliberately woken (and sees the user's
-            # latest directive if there is one). Without this the worker
-            # would wake blind to the directive that triggered the resume.
-            Logger.info(
-              "Resuming #{fiber_id} session #{session_id} via #{agent.id} → tmux #{session}"
+        with :ok <- check_resume_target_free(session_id, runner),
+             {:ok, fallback_signal} <-
+               private_fallback_signal(fallback, session, resumed_at, session_id) do
+          # Resume mode: invoke the harness-appropriate resume command and
+          # inject a small prompt as the next user turn so the resumed
+          # worker knows it was deliberately woken (and sees the user's
+          # latest directive if there is one). Without this the worker
+          # would wake blind to the directive that triggered the resume.
+          Logger.info(
+            "Resuming #{fiber_id} session #{session_id} via #{agent.id} → tmux #{session}"
+          )
+
+          # The human resuming their own pick, or a restoration whose turn was
+          # not in flight, takes the next turn: nothing is injected.
+          quiet? =
+            human_turn? or
+              (Keyword.get(opts, :restoration) and quiet_restoration?(session_id, opts))
+
+          resume_prompt =
+            cond do
+              quiet? ->
+                ""
+
+              Keyword.get(opts, :restoration) ->
+                render_cut_off_turn_prompt(fiber_id, prompt_opts)
+
+              true ->
+                render_resume_prompt(fiber_id, prompt_opts)
+            end
+
+          resume_agent =
+            if quiet? and (agent.cli == "claude" or human_turn?),
+              do: Map.put(agent, :headless, false),
+              else: agent
+
+          resume_command =
+            Agents.build_resume_command(resume_agent, session_id, resume_prompt,
+              work_dir: work_dir
             )
 
-            # The human resuming their own pick, or a restoration whose turn was
-            # not in flight, takes the next turn: nothing is injected.
-            quiet? =
-              human_turn? or
-                (Keyword.get(opts, :restoration) and quiet_restoration?(session_id, opts))
-
-            resume_prompt =
-              cond do
-                quiet? ->
-                  ""
-
-                Keyword.get(opts, :restoration) ->
-                  render_cut_off_turn_prompt(fiber_id, prompt_opts)
-
-                true ->
-                  render_resume_prompt(fiber_id, prompt_opts)
-              end
-
-            resume_agent =
-              if quiet? and (agent.cli == "claude" or human_turn?),
-                do: Map.put(agent, :headless, false),
-                else: agent
-
-            resume_command =
-              Agents.build_resume_command(resume_agent, session_id, resume_prompt,
-                work_dir: work_dir
+          fallback_command =
+            if fallback != :none do
+              fresh_fallback_command(
+                agent,
+                fiber_id,
+                session_id,
+                prompt_context,
+                Keyword.delete(prompt_opts, :previous_session)
               )
+            end
 
-            # Restoration always remains attached to the recorded conversation,
-            # including when it was mid-turn. A failed resume stays visible as
-            # a blocked worker instead of waking a new conversation.
-            fallback = Shuttle.Harness.call(agent.cli, :resume_fallback, [], :fresh)
+          prepared = prepared_dispatch("resume", session_id, resumed_at, agent, opts)
 
-            fallback_command =
-              if Keyword.get(opts, :restoration) or human_turn? or fallback == :none do
-                nil
-              else
-                fresh_fallback_command(
-                  agent,
-                  fiber_id,
-                  session_id,
-                  prompt_context,
-                  Keyword.delete(prompt_opts, :previous_session)
-                )
-              end
+          opts =
+            opts
+            |> Keyword.put(:prepared_launch, prepared)
+            |> Keyword.put(:quiet_launch, quiet?)
 
-            resumed_at = DateTime.utc_now()
-            prepared = prepared_dispatch("resume", session_id, resumed_at, agent, opts)
+          command =
+            cond do
+              is_nil(fallback_command) ->
+                resume_command
 
-            opts =
-              opts
-              |> Keyword.put(:prepared_launch, prepared)
-              |> Keyword.put(:quiet_launch, quiet?)
+              fallback_signal ->
+                "#{resume_command} || { touch #{shell_single_quote(fallback_signal)}; #{fallback_command}; }"
 
-            fallback_signal =
-              if fallback == :recapture and not Keyword.get(opts, :restoration),
-                do: private_fallback_signal(session, resumed_at, session_id),
-                else: nil
+              true ->
+                "#{resume_command} || #{fallback_command}"
+            end
 
-            command =
-              cond do
-                is_nil(fallback_command) ->
-                  resume_command
+          # claude --resume shows an interactive "you're about to use a
+          # previous session" warning that only an Enter keypress at the
+          # TTY can dismiss. The heredoc-piped prompt arrives *after* the
+          # warning, so we can't fold it in. Schedule a tmux send-keys to
+          # fire a couple seconds in. Pi doesn't
+          # show this warning — and a headless `-p` resume has no TTY warning
+          # page and no human to attach, so both the dismiss send-keys and the
+          # wait-for-client gate are skipped for it.
+          headless = resume_agent[:headless] == true
 
-                fallback_signal ->
-                  "#{resume_command} || { touch #{shell_single_quote(fallback_signal)}; #{fallback_command}; }"
+          run_script =
+            build_run_script(fiber_id, command, agent.id,
+              answer_resume_warning: agent.cli == "claude" and not headless,
+              session: session,
+              headless: headless,
+              fiber_path: Keyword.get(opts, :fiber_path),
+              terminal_session: session
+            )
 
-                true ->
-                  "#{resume_command} || #{fallback_command}"
-              end
+          # Resume stamps a fresh dispatch boundary with the requested UUID.
+          # A Pi fallback clears it and captures its new identity without
+          # moving that boundary.
+          result =
+            spawn_and_record(
+              session,
+              work_dir,
+              run_script,
+              runner,
+              Keyword.put(opts, :conversation_uuid, session_id),
+              fn ->
+                recorded =
+                  record_dispatch_session(
+                    fiber_id,
+                    session_id,
+                    runner,
+                    Keyword.merge(opts,
+                      felt_store: felt_store,
+                      run_id: Keyword.get(opts, :run_id),
+                      tmux: session,
+                      harness: Shuttle.SessionLedger.harness_for_cli(agent.cli),
+                      uid: Keyword.get(opts, :uid),
+                      ledger_kind: :resume,
+                      dispatched_at: DateTime.to_iso8601(resumed_at)
+                    )
+                  )
 
-            # claude --resume shows an interactive "you're about to use a
-            # previous session" warning that only an Enter keypress at the
-            # TTY can dismiss. The heredoc-piped prompt arrives *after* the
-            # warning, so we can't fold it in. Schedule a tmux send-keys to
-            # fire a couple seconds in. Pi doesn't
-            # show this warning — and a headless `-p` resume has no TTY warning
-            # page and no human to attach, so both the dismiss send-keys and the
-            # wait-for-client gate are skipped for it.
-            headless = resume_agent[:headless] == true
-
-            run_script =
-              build_run_script(fiber_id, command, agent.id,
-                answer_resume_warning: agent.cli == "claude" and not headless,
-                session: session,
-                headless: headless,
-                fiber_path: Keyword.get(opts, :fiber_path),
-                terminal_session: session
-              )
-
-            # Resume stamps a fresh dispatch boundary with the requested UUID.
-            # A Pi fallback clears it and captures its new identity without
-            # moving that boundary.
-            result =
-              spawn_and_record(
-                session,
-                work_dir,
-                run_script,
-                runner,
-                Keyword.put(opts, :conversation_uuid, session_id),
-                fn ->
-                  recorded =
-                    record_dispatch_session(
-                      fiber_id,
-                      session_id,
-                      runner,
-                      Keyword.merge(opts,
-                        felt_store: felt_store,
-                        run_id: Keyword.get(opts, :run_id),
-                        tmux: session,
-                        harness: Shuttle.SessionLedger.harness_for_cli(agent.cli),
-                        uid: Keyword.get(opts, :uid),
-                        ledger_kind: :resume,
-                        dispatched_at: DateTime.to_iso8601(resumed_at)
-                      )
+                if fallback_signal && recorded == :ok do
+                  fallback_opts =
+                    Keyword.merge(opts,
+                      felt_store: felt_store,
+                      tmux: session,
+                      harness: Shuttle.SessionLedger.harness_for_cli(agent.cli),
+                      uid: Keyword.get(opts, :uid),
+                      fallback_signal: fallback_signal
                     )
 
-                  if fallback_signal && recorded == :ok do
-                    fallback_opts =
-                      Keyword.merge(opts,
-                        felt_store: felt_store,
-                        tmux: session,
-                        harness: Shuttle.SessionLedger.harness_for_cli(agent.cli),
-                        uid: Keyword.get(opts, :uid),
-                        fallback_signal: fallback_signal
-                      )
-
-                    monitor_resume_fallback(
-                      fiber_id,
-                      agent.cli,
-                      work_dir,
-                      resumed_at,
-                      runner,
-                      fallback_signal,
-                      fallback_opts
-                    )
-                  end
+                  monitor_resume_fallback(
+                    fiber_id,
+                    agent.cli,
+                    work_dir,
+                    resumed_at,
+                    runner,
+                    fallback_signal,
+                    fallback_opts
+                  )
                 end
-              )
+              end
+            )
 
-            if fallback_signal != nil and match?({:error, _}, result),
-              do: Shuttle.FS.rm_rf(Path.dirname(fallback_signal))
+          if fallback_signal != nil and match?({:error, _}, result),
+            do: Shuttle.FS.rm_rf(Path.dirname(fallback_signal))
 
-            result
-
-          refused ->
-            refused
+          result
         end
 
       :fresh ->
@@ -1282,13 +1277,22 @@ defmodule Shuttle.Dispatcher do
   defp store_session_id(fiber_id, :none, runner, opts),
     do: record_dispatch_session(fiber_id, nil, runner, opts)
 
-  defp private_fallback_signal(session, dispatched_at, predecessor) do
+  # Only a fallback that starts under an unknown id needs a signal.
+  defp private_fallback_signal(:recapture, session, dispatched_at, predecessor) do
     path = fallback_signal_path(session, DateTime.to_iso8601(dispatched_at))
-    Shuttle.FS.mkdir_p!(Path.dirname(path))
-    Shuttle.FS.chmod!(Path.dirname(path), 0o700)
-    Shuttle.FS.write!(Path.join(Path.dirname(path), "predecessor"), predecessor)
-    path
+    dir = Path.dirname(path)
+
+    with :ok <- Shuttle.FS.mkdir_p(dir),
+         :ok <- Shuttle.FS.chmod(dir, 0o700),
+         :ok <- Shuttle.FS.write(Path.join(dir, "predecessor"), predecessor) do
+      {:ok, path}
+    else
+      {:error, reason} ->
+        {:error, "cannot write #{dir}: #{Shuttle.FS.format_error(reason)}"}
+    end
   end
+
+  defp private_fallback_signal(_fallback, _session, _dispatched_at, _predecessor), do: {:ok, nil}
 
   defp fallback_signal_path(session, boundary) do
     key = :crypto.hash(:sha256, session <> "\n" <> boundary) |> Base.encode16(case: :lower)

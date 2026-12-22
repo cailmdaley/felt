@@ -322,6 +322,25 @@ defmodule Shuttle.DispatchIntegrationResumeTest do
     end
   end
 
+  @tag :tmp_dir
+  test "an unwritable data directory fails a pi resume instead of crashing the caller", %{
+    host: host,
+    tmp_dir: dir
+  } do
+    File.write!(Path.join(dir, "identity-fallbacks"), "not a directory")
+    Shuttle.Test.Env.put_env("SHUTTLE_DATA_DIR", dir)
+    write_resume_fiber(host, "tests/no-room", agent: "pi-kimi", session: "pi-session-1")
+
+    assert {:error, "cannot write " <> _} =
+             Dispatcher.dispatch("tests/no-room",
+               runner: IntegrationRunner,
+               felt_store: host,
+               resume_mode: "previous"
+             )
+
+    refute Enum.any?(IntegrationRunner.commands(), &match?({"tmux", ["new-session" | _]}, &1))
+  end
+
   test "resume previous recovers the session id from the dispatch marker for every harness", %{
     host: host
   } do
