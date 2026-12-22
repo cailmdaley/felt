@@ -105,7 +105,7 @@ export class WorkDock {
           label: place ? `Start work at ${place.name}` : 'Start something new',
           placeholder: place ? `What should happen in ${place.name}?` : 'What should happen?',
           button: 'Start',
-          send: text => this.begin(text, place),
+          send: (text, id) => this.begin(text, id, place),
         }),
     )
     if (ask && fresh) this.boxes.get(key)?.suggest(ask)
@@ -181,12 +181,13 @@ export class WorkDock {
     this.hooks.answered(city)
   }
 
-  private async begin(text: string, place?: StartPlace): Promise<void> {
+  private async begin(text: string, messageId: string, place?: StartPlace): Promise<void> {
     await postDaemonJson(
       this.hooks.base,
       '/api/v1/capture',
       {
         prompt: startPrompt(text, place),
+        message_id: messageId,
         ...(place?.host ? { origin: place.host } : {}),
         ...(place?.projectDir ? { project_dir: place.projectDir } : {}),
       },

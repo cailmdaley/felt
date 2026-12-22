@@ -74,6 +74,7 @@ defmodule Shuttle.Poller do
   # GenServer's 5 s default, since a spawn on a loaded host can take seconds.
   # `config :shuttle, :dispatch_call_timeout_ms` overrides it.
   @dispatch_call_timeout_ms 30_000
+  @captures_kept 100
   @orchestrator_state_call_timeout_ms 30_000
   # How long a change waits to be published, so a burst of transitions
   # encodes the state once. The `:publish_debounce_ms` option overrides it.
@@ -175,6 +176,9 @@ defmodule Shuttle.Poller do
       running: %{},
       # Failed closed-worker stops retry at most once a minute per session.
       closed_session_retries: %{},
+      # `{message_id, launched}` of the latest captures sent under an id, newest
+      # first: a repeat, sent because the first answer was lost, starts nothing.
+      captures: [],
       standing_roles: [],
       pulses: %{},
       pulse_jobs: %{},
@@ -864,7 +868,10 @@ defmodule Shuttle.Poller do
   pre-existing fiber) in `work_dir`. See `Shuttle.Dispatcher.capture/2`.
 
   Options: `:agent`, `:work_dir` (required), `:felt_store` (defaults to the
-  daemon's primary store).
+  daemon's primary store), and `:message_id`, which makes sending it again
+  safe: an id a capture already launched under starts nothing and answers that
+  launch, marked `duplicate`. A refused one starts when it is sent again. The
+  latest #{@captures_kept} ids are remembered, until the daemon restarts.
   """
   @spec capture(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def capture(yap, opts \\ []), do: capture(Shuttle.Env.server(__MODULE__), yap, opts)
@@ -1921,32 +1928,15 @@ defmodule Shuttle.Poller do
        do: {:reply, {:error, :reconciliation_required}, state}
 
   defp transition_call({:capture, yap, opts}, _from, state) do
-    felt_store = Keyword.get(opts, :felt_store) || List.first(state.felt_stores)
+    id = Keyword.get(opts, :message_id)
 
-    # Guard rather than fetch!: a malformed call (or no configured store) must
-    # fail the request, not crash the Poller (and its in-memory running map).
-    work_dir = Keyword.get(opts, :work_dir)
+    case is_binary(id) and List.keyfind(state.captures, id, 0) do
+      {^id, launched} ->
+        {:reply, {:ok, Map.put(launched, :duplicate, true)}, state}
 
-    cond do
-      not (is_binary(work_dir) and work_dir != "") ->
-        {:reply, {:error, :work_dir_required}, state}
-
-      not is_binary(felt_store) ->
-        {:reply, {:error, :no_felt_stores}, state}
-
-      true ->
-        result =
-          Dispatcher.capture(yap,
-            runner: state.runner,
-            work_dir: work_dir,
-            felt_store: felt_store,
-            agent: Keyword.get(opts, :agent),
-            effort: Keyword.get(opts, :effort),
-            chrome: Keyword.get(opts, :chrome) == true,
-            host: state.own_host_id
-          )
-
-        {:reply, result, state}
+      _ ->
+        result = launch_capture(yap, opts, state)
+        {:reply, result, remember_capture(state, id, result)}
     end
   end
 
@@ -3401,6 +3391,38 @@ defmodule Shuttle.Poller do
 
     {result, state}
   end
+
+  defp launch_capture(yap, opts, state) do
+    felt_store = Keyword.get(opts, :felt_store) || List.first(state.felt_stores)
+
+    # Guard rather than fetch!: a malformed call (or no configured store) must
+    # fail the request, not crash the Poller (and its in-memory running map).
+    work_dir = Keyword.get(opts, :work_dir)
+
+    cond do
+      not (is_binary(work_dir) and work_dir != "") ->
+        {:error, :work_dir_required}
+
+      not is_binary(felt_store) ->
+        {:error, :no_felt_stores}
+
+      true ->
+        Dispatcher.capture(yap,
+          runner: state.runner,
+          work_dir: work_dir,
+          felt_store: felt_store,
+          agent: Keyword.get(opts, :agent),
+          effort: Keyword.get(opts, :effort),
+          chrome: Keyword.get(opts, :chrome) == true,
+          host: state.own_host_id
+        )
+    end
+  end
+
+  defp remember_capture(state, id, {:ok, launched}) when is_binary(id),
+    do: %{state | captures: Enum.take([{id, launched} | state.captures], @captures_kept)}
+
+  defp remember_capture(state, _id, _result), do: state
 
   defp dispatch_request(state, fiber_id, opts),
     do: Launch.dispatch_request(state, fiber_id, opts)

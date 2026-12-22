@@ -33,6 +33,7 @@ import {
   captureRequestBody,
   type CaptureResponseData,
 } from './captureApi'
+import { HumanMessageIds } from '../board/humanMessageId'
 import { daemonErrorMessage, daemonFetch } from '../board/daemonApi'
 import { isMobileViewport } from '../board/mobile'
 import { agentGroups, resolveEffort, type AgentEntry } from './agents'
@@ -103,6 +104,8 @@ export function CaptureForm({
   const [error, setError] = useState<string | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const submittingRef = useRef(false)
+  /** One id per thing asked: Submit again after a lost answer starts no second session. */
+  const [messageIds] = useState(() => new HumanMessageIds())
   const {
     selectedHostId,
     selectedHost,
@@ -165,6 +168,7 @@ export function CaptureForm({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(captureRequestBody({
           prompt: trimmed,
+          messageId: messageIds.for([trimmed, selectedProject.originId, selectedProject.path, agent, effectiveEffort, chrome && chromeCapable].join('\0')),
           projectDir: selectedProject.path,
           origin: selectedProject.originId,
           agent,

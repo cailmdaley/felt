@@ -936,4 +936,36 @@ defmodule Shuttle.PollerClaimTest do
              cmd == "tmux" and hd(args) == "kill-session" and Enum.at(args, 2) =~ "capture-"
            end)
   end
+  # Catches a second agent started for a capture whose first answer was lost.
+  test "a capture sent again under its id starts nothing and answers the first launch" do
+    {:ok, poller} =
+      start_poller!(
+        runner: MockRunner,
+        poll_interval_ms: 60_000,
+        felt_stores: [MockRunner.felt_root()]
+      )
+
+    capture = fn id, dir ->
+      Poller.capture(poller, "build me a thing", work_dir: dir, message_id: id)
+    end
+
+    # A refused capture is not remembered: it starts once its cause is gone.
+    assert {:error, :work_dir_required} = capture.("human-1", "")
+    assert {:ok, launched} = capture.("human-1", "/tmp")
+    refute Map.has_key?(launched, :duplicate)
+    assert capture.("human-1", "/tmp") == {:ok, Map.put(launched, :duplicate, true)}
+    assert length(capture_launches()) == 1
+
+    assert {:ok, %{session: other}} = capture.("human-2", "/tmp")
+    assert other != launched.session
+    assert {:ok, _} = capture.(nil, "/tmp")
+    assert {:ok, _} = capture.(nil, "/tmp")
+    assert length(capture_launches()) == 4
+  end
+
+  defp capture_launches do
+    Enum.filter(MockRunner.commands(), fn {cmd, args} ->
+      cmd == "tmux" and hd(args) == "new-session"
+    end)
+  end
 end

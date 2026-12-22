@@ -39,6 +39,9 @@ felt ls "covariance"          # search, all statuses but closed
 felt ls --since 7d            # touched this week, closed work included
 ```
 
+A search reads bodies too. A fiber whose words are only in its body is marked
+`[body]`, with the line that holds them printed under it.
+
 ### Loose ends
 
 `felt ls --untended` lists the fibers nobody looks after, longest untouched
