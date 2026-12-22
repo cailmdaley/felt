@@ -3,7 +3,7 @@ defmodule Shuttle.MigrationTest do
   import Shuttle.Test.PollerHelpers
   import Shuttle.Test.ApiConn
   import Phoenix.ConnTest
-  alias Shuttle.Test.{Env, FeltStoreRunner, FiberUid}
+  alias Shuttle.Test.{Env, FeltStoreRunner, FiberUid, FiberWriter}
   alias Shuttle.{Poller, FiberDoc, WorkerProcess}
   @endpoint ShuttleWeb.Endpoint
 
@@ -151,7 +151,7 @@ defmodule Shuttle.MigrationTest do
 
     {:ok, _, raw, _, body} = FiberDoc.read_path(FeltStoreRunner.fiber("source")["path"])
 
-    FiberDoc.write!(FeltStoreRunner.fiber("source")["path"], raw, body, [
+    FiberWriter.write!(FeltStoreRunner.fiber("source")["path"], raw, body, [
       {:put_nested, "shuttle", "runtime",
        %{"session_uuid" => "native-session", "dispatched_at" => "2026-10-24T12:00:00Z"}}
     ])
@@ -627,10 +627,10 @@ defmodule Shuttle.MigrationTest do
     assert bytes() == before
     path = FeltStoreRunner.fiber("dest")["path"]
     {:ok, _, raw, _, body} = FiberDoc.read_path(path)
-    FiberDoc.write!(path, raw, body, [{:put_nested, "shuttle", "host", "elsewhere"}])
+    FiberWriter.write!(path, raw, body, [{:put_nested, "shuttle", "host", "elsewhere"}])
     assert {:error, :other_host} = Poller.migrate(poller, "source", "dest", [])
     {:ok, _, raw, _, body} = FiberDoc.read_path(path)
-    FiberDoc.write!(path, raw, body, [{:delete, "shuttle"}])
+    FiberWriter.write!(path, raw, body, [{:delete, "shuttle"}])
     assert {:error, :not_installed} = Poller.migrate(poller, "source", "dest", [])
   end
 
@@ -1059,7 +1059,7 @@ defmodule Shuttle.MigrationTest do
     path = FeltStoreRunner.fiber("dest")["path"]
     ask = %{"question" => "Which option?", "choices" => ["one", "two"]}
     {:ok, _, raw, _, body} = FiberDoc.read_path(path)
-    FiberDoc.write!(path, raw, body, [{:put_nested, "shuttle", "ask", ask}])
+    FiberWriter.write!(path, raw, body, [{:put_nested, "shuttle", "ask", ask}])
     Env.put_app_env(:migration_reverse_rename_failure, true)
 
     Env.put_app_env(:migration_documents_hook, fn request, run ->
@@ -1099,7 +1099,7 @@ defmodule Shuttle.MigrationTest do
       if request["mode"] == "forward" do
         {:ok, _, raw, _, body} = FiberDoc.read_path(path)
 
-        FiberDoc.write!(
+        FiberWriter.write!(
           path,
           raw,
           body <> "\n## Status\nSaved concurrently.\n",
@@ -1148,7 +1148,7 @@ defmodule Shuttle.MigrationTest do
         ] do
       path = FeltStoreRunner.fiber(id)["path"]
       {:ok, _, raw, _, body} = FiberDoc.read_path(path)
-      FiberDoc.write!(path, raw, body, [{:put_nested, "shuttle", "runtime", runtime}])
+      FiberWriter.write!(path, raw, body, [{:put_nested, "shuttle", "runtime", runtime}])
     end
 
     assert {:ok, _} = Poller.migrate(poller, "source", "dest", [])
@@ -1266,7 +1266,7 @@ defmodule Shuttle.MigrationTest do
           {key, value} -> {:put, key, value}
         end)
 
-      FiberDoc.write!(doc["path"], raw, body, ops)
+      FiberWriter.write!(doc["path"], raw, body, ops)
     end)
   end
 

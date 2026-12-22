@@ -199,15 +199,21 @@ defmodule Shuttle.ConfigFiles do
   defp put_store_lists(row, _id), do: row
 
   @doc """
-  Check a caller's `expected_digest` against the file as it is now, without
-  writing anything.
+  Run `save` while holding the file's lock, if the file is still the one whose
+  digest the caller read. Every daemon writer takes this lock, so none can slip
+  in between the check and the save.
 
-  Public so the two STRUCTURED list endpoints can take the same precondition
-  the text editor does. Nothing else would explain why one half of a section is
-  protected from a concurrent writer and the other half is not.
+  Public because the structured list endpoints replace a whole file too, and
+  take the same precondition the text editor does.
   """
-  @spec check_digest(id(), String.t() | nil | :any) :: :ok | {:conflict, String.t()}
-  def check_digest(id, expected), do: check_expected(id, expected)
+  @spec if_unchanged(id(), String.t() | nil | :any, (-> result)) ::
+          result | {:conflict, String.t()}
+        when result: term()
+  def if_unchanged(id, expected, save) do
+    Shuttle.RuntimeDocuments.change(path(id), fn ->
+      with :ok <- check_expected(id, expected), do: save.()
+    end)
+  end
 
   @doc """
   A content hash of the file as it is right now, or `nil` when it does not
@@ -292,12 +298,15 @@ defmodule Shuttle.ConfigFiles do
           | {:conflict, String.t()}
           | {:unavailable, String.t()}
   def write(id, text, opts \\ []) when is_binary(text) do
-    with :ok <- check_expected(id, Keyword.get(opts, :expected_digest, :any)) do
-      if String.trim(text) == "" do
-        remove(id)
-      else
-        with :ok <- validate(id, text), do: commit(id, text)
-      end
+    expected = Keyword.get(opts, :expected_digest, :any)
+    blank? = String.trim(text) == ""
+
+    # Checked first so that a stale editor hears "reload" without waiting for a
+    # validator; checked again under the lock, because that wait is long enough
+    # for someone else to save.
+    with :ok <- check_expected(id, expected),
+         :ok <- if(blank?, do: :ok, else: validate(id, text)) do
+      if_unchanged(id, expected, fn -> if blank?, do: remove(id), else: commit(id, text) end)
     end
   end
 
@@ -368,7 +377,8 @@ defmodule Shuttle.ConfigFiles do
   # No felt verb validates the path-list files, so the shape check lives here —
   # and it is the shape `PathListConfig` accepts, not a stricter one. In
   # particular a bare JSON array is valid: every reader takes it, and refusing
-  # it here would reject a file the daemon then happily polls.
+  # it here would reject a file the daemon then happily polls. An
+  # `allowed_signers` that would check no listed store is refused here and there.
   defp validate_decoded(id, _text, decoded) when id in [:stores, :projects] do
     key = json_key(id)
 
@@ -394,7 +404,36 @@ defmodule Shuttle.ConfigFiles do
 
   defp validate_notes_only(_id, _document), do: :ok
 
-  defp validate_allowed_signers(:stores, %{"allowed_signers" => %{} = signers}) do
+  defp validate_allowed_signers(:stores, document) do
+    with nil <- FeltStores.misspelt_signers_key(document),
+         :ok <- validate_signers_map(Map.get(document, "allowed_signers", %{})),
+         nil <- unlisted_signed_store(document) do
+      :ok
+    else
+      {:error, _message} = error ->
+        error
+
+      {:unlisted, store} ->
+        {:error,
+         ~s("allowed_signers" names "#{store}", which is in neither "felt_stores" nor ) <>
+           ~s("notes_only", so it would check no store)}
+
+      key ->
+        {:error, ~s(unknown key "#{key}" — did you mean "allowed_signers"?)}
+    end
+  end
+
+  defp validate_allowed_signers(_id, _document), do: :ok
+
+  defp unlisted_signed_store(document) do
+    lists =
+      {document["felt_stores"], document["notes_only"] || [], document["allowed_signers"] || %{}}
+
+    with store when is_binary(store) <- FeltStores.unlisted_signed_store(lists),
+         do: {:unlisted, store}
+  end
+
+  defp validate_signers_map(%{} = signers) do
     Enum.find_value(signers, :ok, fn {store, file} ->
       cond do
         not is_binary(store) or String.trim(store) == "" ->
@@ -409,10 +448,10 @@ defmodule Shuttle.ConfigFiles do
     end)
   end
 
-  defp validate_allowed_signers(:stores, %{"allowed_signers" => _}),
-    do: {:error, ~s("allowed_signers" must be an object mapping store paths to signers files)}
+  defp validate_signers_map(nil), do: :ok
 
-  defp validate_allowed_signers(_id, _document), do: :ok
+  defp validate_signers_map(_other),
+    do: {:error, ~s("allowed_signers" must be an object mapping store paths to signers files)}
 
   defp all_strings(paths, key) do
     case Enum.find_index(paths, &(not is_binary(&1))) do
@@ -462,21 +501,21 @@ defmodule Shuttle.ConfigFiles do
     end
   end
 
-  # The candidate is written 0600 into a 0700 directory, because `remotes.json`
-  # can carry an `auth` key and this daemon may be running on a shared login
-  # node where `$TMPDIR` is `/tmp`. A validator's scratch file should not be the
-  # thing that publishes a fleet's credentials to everyone with an account.
+  # The candidate is a file of its own that only this user can read, because
+  # `remotes.json` can carry an `auth` key and `$TMPDIR` may be a login node's
+  # `/tmp`. It sits in no directory of ours: on such a node a fixed directory
+  # belongs to whichever user's daemon made it first.
   defp write_temp(text) do
-    dir = Path.join(System.tmp_dir!(), "shuttle-config-check")
-    path = Path.join(dir, "#{System.unique_integer([:positive])}.json")
+    unique = Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
+    path = Path.join(System.tmp_dir!(), "shuttle-config-check-#{unique}.json")
 
-    with :ok <- Shuttle.FS.mkdir_p(dir),
-         :ok <- Shuttle.FS.chmod(dir, 0o700),
-         :ok <- Shuttle.FS.write(path, text),
-         :ok <- Shuttle.FS.chmod(path, 0o600) do
-      {:ok, path}
-    else
+    case Shuttle.FS.write_private(path, text) do
+      :ok ->
+        {:ok, path}
+
       {:error, reason} ->
+        Shuttle.FS.rm(path)
+
         {:unavailable,
          "could not stage the candidate for validation: #{Shuttle.FS.format_error(reason)}"}
     end
@@ -504,51 +543,41 @@ defmodule Shuttle.ConfigFiles do
 
   # ── Writing ──────────────────────────────────────────────────────────────
 
-  # The staging name is unique per write, not `<path>.tmp`.
-  #
-  # A fixed name is only atomic against a reader. Against a second WRITER it is
-  # worse than no staging at all: A stages its bytes, B overwrites the same
-  # staging file, A renames — and B's bytes land under A's write, with both
-  # calls reporting success. `expected_digest` cannot catch it, because at the
-  # moment both writers check, neither has committed and both digests are
-  # legitimately current. That interleaving is exactly the one this surface
-  # invites, since the same file is reachable from two hubs and a phone.
+  # Runs under the file's lock (`if_unchanged/3`). The staging name is still
+  # unique per write, not `<path>.tmp`, because the lock is this daemon's alone:
+  # with a fixed name, another process staging the same file could swap its bytes
+  # in just before the rename, and both writers would report success.
   defp commit(id, text) do
     path = path(id)
+    tmp = "#{path}.tmp.#{System.unique_integer([:positive])}"
 
-    Shuttle.RuntimeDocuments.change(path, fn ->
-      tmp = "#{path}.tmp.#{System.unique_integer([:positive])}"
-
-      with :ok <- Shuttle.FS.mkdir_p(Path.dirname(path)),
-           :ok <- Shuttle.FS.write(tmp, text),
-           :ok <- Shuttle.FS.rename(tmp, path) do
-        Logger.info("ConfigFiles: wrote #{path} (#{byte_size(text)} bytes)")
-        # The digest is of the bytes just written, not of a fresh read — the
-        # same hole `read/1` closes, at the other end (see `content_row/2`).
-        {:ok, content_row(id, text)}
-      else
-        {:error, reason} ->
-          Shuttle.FS.rm(tmp)
-          {:error, "#{path}: #{Shuttle.FS.format_error(reason)}"}
-      end
-    end)
+    with :ok <- Shuttle.FS.mkdir_p(Path.dirname(path)),
+         :ok <- Shuttle.FS.write(tmp, text),
+         :ok <- Shuttle.FS.rename(tmp, path) do
+      Logger.info("ConfigFiles: wrote #{path} (#{byte_size(text)} bytes)")
+      # The digest is of the bytes just written, not of a fresh read — the
+      # same hole `read/1` closes, at the other end (see `content_row/2`).
+      {:ok, content_row(id, text)}
+    else
+      {:error, reason} ->
+        Shuttle.FS.rm(tmp)
+        {:error, "#{path}: #{Shuttle.FS.format_error(reason)}"}
+    end
   end
 
   defp remove(id) do
     path = path(id)
 
-    Shuttle.RuntimeDocuments.change(path, fn ->
-      case Shuttle.FS.rm(path) do
-        :ok ->
-          Logger.info("ConfigFiles: removed #{path}")
-          {:ok, content_row(id, nil)}
+    case Shuttle.FS.rm(path) do
+      :ok ->
+        Logger.info("ConfigFiles: removed #{path}")
+        {:ok, content_row(id, nil)}
 
-        {:error, :enoent} ->
-          {:ok, content_row(id, nil)}
+      {:error, :enoent} ->
+        {:ok, content_row(id, nil)}
 
-        {:error, reason} ->
-          {:error, "#{path}: #{Shuttle.FS.format_error(reason)}"}
-      end
-    end)
+      {:error, reason} ->
+        {:error, "#{path}: #{Shuttle.FS.format_error(reason)}"}
+    end
   end
 end

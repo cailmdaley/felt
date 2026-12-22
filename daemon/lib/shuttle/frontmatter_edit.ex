@@ -51,11 +51,12 @@ defmodule Shuttle.FrontmatterEdit do
   @doc """
   Render a scalar `value` as a single-line YAML scalar.
 
-  Bare tokens (the felt key vocabulary: idents, ISO timestamps, slugs) pass
-  through unquoted; everything else is double-quoted with the minimal YAML
-  escapes (`\\`, `"`, control chars). This is the value used by `{:put, ...}`,
-  and it deliberately does NOT use `inspect/1` (which would emit Elixir string
-  syntax, not YAML).
+  Bare tokens (the felt key vocabulary: idents, slugs, paths) pass through
+  unquoted; everything else is double-quoted with the minimal YAML escapes
+  (`\\`, `"`, control chars), including a string that unquoted would read back
+  as another type: `"true"`, `"123"`, `"2026-06-14"`. The Go writer quotes the
+  same ones. This is the value used by `{:put, ...}`, and it deliberately does
+  NOT use `inspect/1` (which would emit Elixir string syntax, not YAML).
   """
   @spec scalar(term()) :: String.t()
   def scalar(true), do: "true"
@@ -67,15 +68,31 @@ defmodule Shuttle.FrontmatterEdit do
   def scalar(value) when is_binary(value) do
     cond do
       value == "" -> ~s("")
-      bare?(value) -> value
+      bare?(value) and not typed?(value) and not syntax?(value) -> value
       true -> yaml_double_quote(value)
     end
   end
 
   # A bare (unquoted) YAML scalar: the felt-key vocabulary — identifiers,
-  # slugs, ISO-8601 timestamps. Anything outside this gets double-quoted so the
-  # emitted value parses back to the same string.
-  defp bare?(value), do: String.match?(value, ~r{^[A-Za-z0-9_/.\-:@+]+$})
+  # slugs, paths. Anything outside this gets double-quoted so the emitted value
+  # parses back to the same string.
+  defp bare?(value), do: String.match?(value, ~r{\A[A-Za-z0-9_/.\-:@+]+\z})
+
+  # What a YAML 1.1 or 1.2 reader takes for a boolean, null, number or time.
+  # Go's reader ignores every underscore in a number.
+  defp typed?(value) do
+    number = String.replace(value, "_", "")
+
+    value =~ ~r/\A(true|false|null|y|n|yes|no|on|off|[-+]?\.inf|\.nan)\z/i or
+      value =~ ~r/\A[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}(t.*)?\z/i or
+      number =~ ~r/\A[-+]?0(x[0-9a-f]+|o[-+]?[0-7]+|b[-+]?[01]+)\z/i or
+      number =~ ~r/\A[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)(e[-+]?[0-9]+)?\z/i or
+      number =~ ~r/\A[-+]?[0-9]+(:[0-5]?[0-9])+(\.[0-9]*)?\z/
+  end
+
+  # What it takes for structure: an indicator, a document marker, a mapping key.
+  defp syntax?(value),
+    do: value =~ ~r/\A(@|-\z|---|\.\.\.)/ or String.ends_with?(value, ":")
 
   defp yaml_double_quote(value) do
     escaped =
@@ -210,8 +227,12 @@ defmodule Shuttle.FrontmatterEdit do
 
   defp apply_ops(entries, ops), do: Enum.reduce(ops, entries, &apply_op(&2, &1))
 
+  # felt writes its own times as YAML times, unquoted.
+  @felt_times ~w(created-at updated-at closed-at outcome-at)
+
   defp apply_op(entries, {:put, key, value}) do
-    line = "#{key}: #{scalar(value)}"
+    plain? = key in @felt_times and is_binary(value) and bare?(value)
+    line = "#{key}: #{if plain?, do: value, else: scalar(value)}"
 
     if Enum.any?(entries, &(&1.key == key)) do
       Enum.map(entries, fn

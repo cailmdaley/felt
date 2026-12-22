@@ -2,6 +2,7 @@ defmodule Shuttle.FiberDocTest do
   use ExUnit.Case, async: true
 
   alias Shuttle.FiberDoc
+  alias Shuttle.Test.FiberWriter
 
   defp write_doc!(content) do
     dir = Path.join(System.tmp_dir!(), "fiber-doc-test-#{System.unique_integer([:positive])}")
@@ -47,11 +48,11 @@ defmodule Shuttle.FiberDocTest do
 
   defp temp_files(dir), do: dir |> File.ls!() |> Enum.filter(&String.ends_with?(&1, ".tmp"))
 
-  test "write! replaces the file and leaves no temp file" do
+  test "replace writes the file and leaves no temp file" do
     path = write_doc!("---\nid: sample\nstatus: open\n---\nbody text\n")
     {:ok, ^path, raw_fm, _fm, body} = FiberDoc.read_path(path)
 
-    assert :ok = FiberDoc.write!(path, raw_fm, body, [{:put, "status", "active"}])
+    assert :ok = FiberWriter.write!(path, raw_fm, body, [{:put, "status", "active"}])
 
     assert File.read!(path) == "---\nid: sample\nstatus: active\n---\nbody text\n"
     assert temp_files(Path.dirname(path)) == []
@@ -68,7 +69,7 @@ defmodule Shuttle.FiberDocTest do
       |> Enum.map(fn i ->
         Task.async(fn ->
           try do
-            FiberDoc.write!(path, raw_fm, body, [{:put, "status", "s#{i}"}])
+            FiberWriter.write!(path, raw_fm, body, [{:put, "status", "s#{i}"}])
           rescue
             error -> {:refused, Exception.message(error)}
           end
@@ -82,13 +83,13 @@ defmodule Shuttle.FiberDocTest do
     assert temp_files(Path.dirname(path)) == []
   end
 
-  test "write! through a symlink replaces the file it names and keeps the link" do
+  test "replace through a symlink replaces the file it names and keeps the link" do
     real = write_doc!("---\nid: sample\nstatus: open\n---\nbody\n")
     link = Path.join(Path.dirname(real), "link.md")
     File.ln_s!(real, link)
     {:ok, ^link, raw_fm, _fm, body} = FiberDoc.read_path(link)
 
-    assert :ok = FiberDoc.write!(link, raw_fm, body, [{:put, "status", "active"}])
+    assert :ok = FiberWriter.write!(link, raw_fm, body, [{:put, "status", "active"}])
 
     assert {:ok, %File.Stat{type: :symlink}} = File.lstat(link)
     assert File.read!(real) =~ "status: active"
@@ -102,7 +103,7 @@ defmodule Shuttle.FiberDocTest do
     File.ln_s!(missing, link)
 
     assert_raise RuntimeError, fn ->
-      FiberDoc.write!(link, "id: sample\nstatus: open\n", "\n", [])
+      FiberWriter.write!(link, "id: sample\nstatus: open\n", "\n", [])
     end
 
     assert {:ok, %File.Stat{type: :symlink}} = File.lstat(link)
