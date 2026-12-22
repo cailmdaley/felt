@@ -24,8 +24,8 @@ defmodule Shuttle.RemoteTemporalRegistry do
       feed it served.
 
     * **Disk persistence.** Every 200 is written as JSON under
-      `$SHUTTLE_DATA_DIR/remote-temporal/<feed>/<name>.json` and read back at
-      init. The point of the feature is a temporal view that still shows a
+      `$SHUTTLE_DATA_DIR/remote-temporal/<feed>/<name>.json` and read back
+      when the remote joins the fleet. The point of the feature is a temporal view that still shows a
       remote's last two weeks while that host is unreachable — memory that
       evaporates on a daemon bounce would not deliver that.
 
@@ -96,13 +96,11 @@ defmodule Shuttle.RemoteTemporalRegistry do
   @type feed :: :sessions | :commits | :sent_files | :board
 
   @typedoc """
-  One remote's view of one feed, as `entries/2` returns it. `window` is the
-  covered `{from_ms, to_ms}` when a feed carries one and `nil` otherwise.
+  One remote's view of one feed, as `entries/2` returns it.
   `etag` is the remote's validator for `items`, `nil` when it sent none.
   """
   @type view :: %{
           items: [map()],
-          window: {integer(), integer()} | nil,
           etag: String.t() | nil,
           last_polled_at: DateTime.t() | nil,
           last_error: term(),
@@ -118,14 +116,13 @@ defmodule Shuttle.RemoteTemporalRegistry do
       :request_timeout_ms,
       :remotes_token,
       :store_dir,
-      :window_ms,
       :freshness_ms,
       :wait_ms,
       :clock,
       reload_from_file?: false,
       # name => %{remote: %Remote{}, feeds: %{feed => feed_state}}
       entries: %{},
-      # task ref => {name, feed, window}
+      # task ref => {name, feed}
       tasks: %{},
       # {name, feed} => task ref, the in-flight guard
       in_flight: %{},
@@ -219,7 +216,6 @@ defmodule Shuttle.RemoteTemporalRegistry do
   def init(opts) do
     remotes = RegistryCommon.configured_remotes(opts)
     store_dir = Keyword.get(opts, :store_dir, default_store_dir())
-    persisted = Map.new(@feeds, &{&1, RegistryCommon.load_all(feed_dir(store_dir, &1))})
 
     state = %State{
       remotes: remotes,
@@ -232,7 +228,7 @@ defmodule Shuttle.RemoteTemporalRegistry do
       freshness_ms: Keyword.get(opts, :freshness_ms, @freshness_ms),
       wait_ms: Keyword.get(opts, :wait_ms, @wait_ms),
       clock: Keyword.get(opts, :clock, &DateTime.utc_now/0),
-      entries: Map.new(remotes, &{&1.name, restore(&1, persisted)})
+      entries: Map.new(remotes, &{&1.name, restore(&1, store_dir)})
     }
 
     Logger.info(
@@ -286,26 +282,25 @@ defmodule Shuttle.RemoteTemporalRegistry do
     state =
       for {name, entry} <- state.entries, feed <- @feeds, reduce: state do
         acc ->
-          window = fetch_window(acc, feed)
           etag = entry.feeds[feed].etag
-          result = fetch(acc.client, entry.remote, feed, etag, acc.request_timeout_ms, window)
+          result = fetch(acc.client, entry.remote, feed, etag, acc.request_timeout_ms)
 
           acc
           |> stamp_attempt(name, feed)
-          |> apply_result(name, feed, window, result, now(acc))
+          |> apply_result(name, feed, result, now(acc))
       end
 
     {:reply, :ok, state}
   end
 
   @impl true
-  def handle_info({ref, {name, feed, window, result}}, state) when is_reference(ref) do
+  def handle_info({ref, {name, feed, result}}, state) when is_reference(ref) do
     Process.demonitor(ref, [:flush])
 
     if Map.has_key?(state.tasks, ref) do
       state
       |> finish_task(ref)
-      |> apply_result(name, feed, window, result, now(state))
+      |> apply_result(name, feed, result, now(state))
       |> settle_waiters()
       |> then(&{:noreply, &1})
     else
@@ -318,14 +313,14 @@ defmodule Shuttle.RemoteTemporalRegistry do
       nil ->
         {:noreply, state}
 
-      {name, feed, window} ->
+      {name, feed} ->
         Logger.warning(
           "RemoteTemporalRegistry: #{name} #{feed} fetch crashed: #{inspect(reason)}"
         )
 
         state
         |> finish_task(ref)
-        |> apply_result(name, feed, window, {:error, reason}, now(state))
+        |> apply_result(name, feed, {:error, reason}, now(state))
         |> settle_waiters()
         |> then(&{:noreply, &1})
     end
@@ -349,8 +344,10 @@ defmodule Shuttle.RemoteTemporalRegistry do
 
   # ── Fleet reload ──
 
+  # An added remote is restored from disk too: a discovered peer is never in the
+  # fleet at boot.
   defp reload_remotes(%State{} = state),
-    do: RegistryCommon.reload_fleet(state, :entries, &initial_entry/1)
+    do: RegistryCommon.reload_fleet(state, :entries, &restore(&1, state.store_dir))
 
   # ── Fetch orchestration ──
 
@@ -377,18 +374,17 @@ defmodule Shuttle.RemoteTemporalRegistry do
     # Bound before the closure: the task must not capture the whole state.
     remote = entry.remote
     etag = entry.feeds[feed].etag
-    window = fetch_window(state, feed)
 
     task =
       Task.Supervisor.async_nolink(state.task_supervisor, fn ->
-        {name, feed, window, fetch(client, remote, feed, etag, timeout, window)}
+        {name, feed, fetch(client, remote, feed, etag, timeout)}
       end)
 
     state = stamp_attempt(state, name, feed)
 
     %{
       state
-      | tasks: Map.put(state.tasks, task.ref, {name, feed, window}),
+      | tasks: Map.put(state.tasks, task.ref, {name, feed}),
         in_flight: Map.put(state.in_flight, {name, feed}, task.ref)
     }
   end
@@ -404,8 +400,8 @@ defmodule Shuttle.RemoteTemporalRegistry do
       {nil, _tasks} ->
         state
 
-      {{name, feed, _window}, tasks} ->
-        %{state | tasks: tasks, in_flight: Map.delete(state.in_flight, {name, feed})}
+      {key, tasks} ->
+        %{state | tasks: tasks, in_flight: Map.delete(state.in_flight, key)}
     end
   end
 
@@ -428,12 +424,10 @@ defmodule Shuttle.RemoteTemporalRegistry do
 
   # ── Fetching ──
 
-  defp fetch_window(_state, _feed), do: nil
-
-  defp url(remote, :sessions, _window), do: Remote.sessions_url(remote)
-  defp url(remote, :commits, _window), do: Remote.commits_url(remote)
-  defp url(remote, :sent_files, _window), do: Remote.sent_files_all_url(remote)
-  defp url(remote, :board, _window), do: Remote.board_url(remote)
+  defp url(remote, :sessions), do: Remote.sessions_url(remote)
+  defp url(remote, :commits), do: Remote.commits_url(remote)
+  defp url(remote, :sent_files), do: Remote.sent_files_all_url(remote)
+  defp url(remote, :board), do: Remote.board_url(remote)
 
   defp list_key(:sessions), do: "records"
   defp list_key(:commits), do: "records"
@@ -444,8 +438,8 @@ defmodule Shuttle.RemoteTemporalRegistry do
   # with unchanged data, a 200 carries the list and a fresh etag, anything else
   # is an error that leaves last-good data untouched. A client implementing only
   # the unconditional `get/2` falls back to it — correct, just without the 304.
-  defp fetch(client, remote, feed, etag, timeout_ms, window) do
-    case RegistryCommon.conditional_get(client, url(remote, feed, window), etag, timeout_ms) do
+  defp fetch(client, remote, feed, etag, timeout_ms) do
+    case RegistryCommon.conditional_get(client, url(remote, feed), etag, timeout_ms) do
       {:ok, 304, _headers, _body} ->
         {:ok, :not_modified}
 
@@ -477,7 +471,6 @@ defmodule Shuttle.RemoteTemporalRegistry do
   defp initial_feed do
     %{
       items: [],
-      window: nil,
       etag: nil,
       last_polled_at: nil,
       last_attempt_at: nil,
@@ -488,19 +481,19 @@ defmodule Shuttle.RemoteTemporalRegistry do
   defp put_feed(entry, feed, fun), do: %{entry | feeds: Map.update!(entry.feeds, feed, fun)}
 
   # Fold one fetch result into its feed:
-  #   * 200 → take the items, the fresh etag and (activity) the window; persist.
+  #   * 200 → take the items and the fresh etag; persist.
   #   * 304 → keep the items and the etag; nothing moved.
   #   * error → keep everything; only `last_error` records it.
   # Both successes advance `last_polled_at` and clear `last_error`. A result
   # for a remote a fleet reload dropped mid-fetch is discarded rather than
   # resurrecting an entry nothing would evict.
-  defp apply_result(%State{} = state, name, feed, window, result, now) do
+  defp apply_result(%State{} = state, name, feed, result, now) do
     case Map.get(state.entries, name) do
       nil ->
         state
 
       entry ->
-        entry = put_feed(entry, feed, &fold(&1, result, window, now, feed))
+        entry = put_feed(entry, feed, &fold(&1, result, now, feed))
 
         if match?({:ok, {_items, _etag}}, result),
           do: persist(state.store_dir, feed, name, entry.feeds[feed])
@@ -509,20 +502,19 @@ defmodule Shuttle.RemoteTemporalRegistry do
     end
   end
 
-  defp fold(feed_state, {:ok, :not_modified}, _window, now, _feed),
+  defp fold(feed_state, {:ok, :not_modified}, now, _feed),
     do: %{feed_state | last_polled_at: now, last_error: nil}
 
-  defp fold(feed_state, {:error, reason}, _window, _now, _feed),
+  defp fold(feed_state, {:error, reason}, _now, _feed),
     do: %{feed_state | last_error: reason}
 
-  defp fold(feed_state, {:ok, {items, etag}}, window, now, feed) do
+  defp fold(feed_state, {:ok, {items, etag}}, now, feed) do
     items = board_received_times(items, feed_state.items, now, feed)
 
     %{
       feed_state
       | items: items,
         etag: etag,
-        window: window,
         last_polled_at: now,
         last_error: nil
     }
@@ -568,7 +560,6 @@ defmodule Shuttle.RemoteTemporalRegistry do
       {name,
        %{
          items: feed_state.items,
-         window: feed_state.window,
          etag: feed_state.etag,
          last_polled_at: feed_state.last_polled_at,
          last_error: feed_state.last_error,
@@ -607,7 +598,6 @@ defmodule Shuttle.RemoteTemporalRegistry do
       name,
       %{
         "items" => feed_state.items,
-        "window" => encode_window(feed_state.window),
         "etag" => feed_state.etag,
         "last_polled_at" => RegistryCommon.encode_dt(feed_state.last_polled_at)
       },
@@ -615,19 +605,13 @@ defmodule Shuttle.RemoteTemporalRegistry do
     )
   end
 
-  defp encode_window({from_ms, to_ms}), do: [from_ms, to_ms]
-  defp encode_window(_), do: nil
-
   # A restored feed keeps `last_attempt_at` nil, so the first request after
-  # boot fetches it at once.
-  defp restore(%Remote{} = remote, persisted) do
-    safe = RegistryCommon.safe_name(remote.name)
-    entry = initial_entry(remote)
-
-    Enum.reduce(@feeds, entry, fn feed, acc ->
-      case get_in(persisted, [feed, safe]) do
+  # it joins fetches it at once.
+  defp restore(%Remote{} = remote, store_dir) do
+    Enum.reduce(@feeds, initial_entry(remote), fn feed, acc ->
+      case RegistryCommon.load(feed_dir(store_dir, feed), remote.name) do
         %{} = saved -> put_feed(acc, feed, &restore_feed(&1, saved, feed))
-        _ -> acc
+        nil -> acc
       end
     end)
   end
@@ -640,7 +624,6 @@ defmodule Shuttle.RemoteTemporalRegistry do
             do: restore_items(list_or_empty(saved["items"]), saved["last_polled_at"]),
             else: list_or_empty(saved["items"])
           ),
-        window: decode_window(saved["window"]),
         etag: if(is_binary(saved["etag"]), do: saved["etag"]),
         last_polled_at: RegistryCommon.decode_dt(saved["last_polled_at"])
     }
@@ -664,9 +647,4 @@ defmodule Shuttle.RemoteTemporalRegistry do
 
   defp list_or_empty(value) when is_list(value), do: value
   defp list_or_empty(_), do: []
-
-  defp decode_window([from_ms, to_ms]) when is_integer(from_ms) and is_integer(to_ms),
-    do: {from_ms, to_ms}
-
-  defp decode_window(_), do: nil
 end

@@ -16,8 +16,7 @@ defmodule ShuttleWeb.BoardControllerTest do
 
       :ets.insert(
         table,
-        {:thread_inputs,
-         %{entries: entries, local_live: MapSet.new(), own_host_id: "host", fleet: nil}}
+        {:thread_inputs, %{entries: entries, local_live: MapSet.new(), own_host_id: "host"}}
       )
 
       :persistent_term.put({:shuttle_poller_published_state, self()}, table)

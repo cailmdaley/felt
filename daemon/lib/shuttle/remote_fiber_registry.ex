@@ -20,10 +20,14 @@ defmodule Shuttle.RemoteFiberRegistry do
   Keeping them apart matters for two reasons: a slow or failing fiber feed never
   triggers an SSH recovery, and the two endpoints have different latency
   profiles (a busy remote's `/state` answers in milliseconds while its `/fibers`
-  is genuinely ~7-8s). Because a healthy feed fetch can take seconds, the fetch
-  runs in a supervised `Task` (`async_nolink`) rather than inline in the
-  GenServer loop — otherwise a single slow origin would queue every `feeds/0`
-  read behind it.
+  is genuinely ~7-8s). Because a healthy feed fetch can take seconds, no fetch
+  runs in the GenServer: each is a supervised `Task` (`async_nolink`), and a
+  caller that asked for one is parked until it lands.
+
+  Readers never call the registry. It publishes each feed to an ETS table as it
+  changes, and `feeds/0` and `cached_feeds/0` build their views from that table.
+  The rows live only there: they are megabytes on a busy fleet, and a copy in
+  the registry's own heap would be walked by every collection.
 
   ## Composition
 
@@ -46,8 +50,8 @@ defmodule Shuttle.RemoteFiberRegistry do
   blinked out.
 
   So each remote's feed is written as JSON under
-  `$SHUTTLE_DATA_DIR/remote-fibers/<name>.json` on every success and read back at
-  `init`, exactly as `Shuttle.RemoteTemporalRegistry` does for the temporal
+  `$SHUTTLE_DATA_DIR/remote-fibers/<name>.json` when its rows change and read back when
+  the remote joins the fleet, exactly as `Shuttle.RemoteTemporalRegistry` does for the temporal
   feeds. Two deliberate differences from that sibling:
 
     * **Restored rows are stale by construction.** Temporal restores
@@ -58,8 +62,10 @@ defmodule Shuttle.RemoteFiberRegistry do
       daemon bounce would serve restored rows as *fresh*.
       An entry read from disk is last-known-good, not observed, so it carries
       `remembered?: true`, which forces `stale?/2` regardless of the clock; a
-      cold 200 sets it too, and only a warm success clears it. `last_polled_at` is restored unfaked, so
-      the board still reports "last seen at T" truthfully.
+      cold 200 sets it too, and only a warm success clears it.
+      `last_polled_at` is restored unfaked. A run of 304s rewrites the file only
+      every ten minutes, so for a host still away after a restart "last seen at
+      T" can read up to ten minutes early, never late.
 
     * **Only a warm success is written.** A cold 200 holds remembered rows
       (ours, or the owner's remembered feed when we hold none) and adopts the
@@ -78,9 +84,8 @@ defmodule Shuttle.RemoteFiberRegistry do
 
   Like `RemoteRegistry`, the HTTP transport is the `Shuttle.RemoteRegistry.Client`
   behaviour so tests substitute a deterministic stub. Tests start the registry
-  with `auto_poll: false` and drive it synchronously with `refresh_now/1`, which
-  fetches inline (no `Task`) so the stub's response is observable on return, and
-  point `:store_dir` at a tmp dir.
+  with `auto_poll: false` and drive it with `refresh_now/1`, which returns once
+  every remote's fetch has landed, and point `:store_dir` at a tmp dir.
   """
 
   use GenServer
@@ -91,6 +96,9 @@ defmodule Shuttle.RemoteFiberRegistry do
 
   @default_tick_interval_ms 1_000
   @default_request_timeout_ms 20_000
+
+  # How far the file's `last_polled_at` may fall behind while the rows stand.
+  @resave_ms 600_000
 
   defmodule State do
     @moduledoc false
@@ -104,11 +112,15 @@ defmodule Shuttle.RemoteFiberRegistry do
       :remotes_token,
       :store_dir,
       :clock,
+      :table,
       last_read_at: nil,
       reload_from_file?: false,
+      # name => everything known about the feed but its rows, which are in :table
       feeds: %{},
       # ref => remote name, for the in-flight fetch guard
-      tasks: %{}
+      tasks: %{},
+      # [{from, names}]: refresh callers and the fetches each still waits for
+      waiters: []
     ]
   end
 
@@ -166,17 +178,18 @@ defmodule Shuttle.RemoteFiberRegistry do
 
   @spec feeds(GenServer.server()) :: %{String.t() => map()}
   def feeds(server) do
-    RegistryCommon.read(server, :feeds, %{})
+    view = cached_feeds(server)
+    GenServer.cast(server, :read)
+    view
   end
 
   @doc "Read cached feeds for background reconciliation without requesting faster polling."
   def cached_feeds(server \\ Shuttle.Env.server(__MODULE__)),
-    do: RegistryCommon.read(server, :cached_feeds, %{})
+    do: RegistryCommon.read_published(__MODULE__, server, %{}, &build_feeds_view/1)
 
   @doc """
-  Synchronously fetches every remote's feed once and returns when all have been
-  handled. Inline fetch (no `Task`) — used by tests to drive the registry
-  deterministically against a stub client.
+  Fetches every remote's feed once and returns when all have been handled. Used
+  by tests to drive the registry deterministically against a stub client.
   """
   @spec refresh_now() :: :ok
   def refresh_now, do: refresh_now(Shuttle.Env.server(__MODULE__))
@@ -186,7 +199,7 @@ defmodule Shuttle.RemoteFiberRegistry do
     do: GenServer.call(server, :refresh_now, RegistryCommon.read_timeout_ms())
 
   @doc """
-  Synchronously refreshes one remote's owner feed.
+  Refreshes one remote's owner feed and returns once the fetch has landed.
 
   Write endpoints use this after a forwarded remote mutation so the local
   composite board's trailing refetch sees owner truth immediately instead of the
@@ -229,7 +242,7 @@ defmodule Shuttle.RemoteFiberRegistry do
   def init(opts) do
     remotes = RegistryCommon.configured_remotes(opts)
     store_dir = Keyword.get(opts, :store_dir, default_store_dir())
-    persisted = RegistryCommon.load_all(store_dir)
+    clock = Keyword.get(opts, :clock, &DateTime.utc_now/0)
 
     state = %State{
       remotes: remotes,
@@ -242,13 +255,11 @@ defmodule Shuttle.RemoteFiberRegistry do
       tick_interval_ms: Keyword.get(opts, :tick_interval_ms, @default_tick_interval_ms),
       request_timeout_ms: Keyword.get(opts, :request_timeout_ms, @default_request_timeout_ms),
       store_dir: store_dir,
-      clock: Keyword.get(opts, :clock, &DateTime.utc_now/0),
-      feeds:
-        Map.new(remotes, fn remote ->
-          {remote.name,
-           restore(Map.get(persisted, RegistryCommon.safe_name(remote.name)), remote)}
-        end)
+      clock: clock,
+      table: RegistryCommon.publish_table(__MODULE__, clock)
     }
+
+    state = Enum.reduce(remotes, state, &add_remote(&2, &1))
 
     auto_poll = Keyword.get(opts, :auto_poll, true)
 
@@ -268,41 +279,33 @@ defmodule Shuttle.RemoteFiberRegistry do
   end
 
   @impl true
-  def handle_call(:feeds, _from, state) do
-    {:reply, build_feeds_view(state), RegistryCommon.mark_read(state)}
+  def handle_cast(:read, state), do: {:noreply, RegistryCommon.mark_read(state)}
+
+  @impl true
+  def handle_call(:refresh_now, from, state) do
+    state = state |> RegistryCommon.mark_read() |> reload_remotes()
+    refresh_and_park(state, from, state.remotes)
   end
 
-  def handle_call(:cached_feeds, _from, state) do
-    {:reply, build_feeds_view(state), state}
+  def handle_call({:refresh, name}, from, state) do
+    case Enum.find(state.remotes, &(&1.name == name)) do
+      %Remote{} = remote -> refresh_and_park(state, from, [remote])
+      nil -> {:reply, {:error, :not_configured}, state}
+    end
   end
 
-  def handle_call(:refresh_now, _from, state) do
-    state = state |> RegistryCommon.mark_read() |> reload_remotes() |> revoke_fetches(:all)
-    now = now(state)
+  # A fetch started before the call may predate the write the caller wants to
+  # see, so it is superseded rather than joined. A caller already parked on the
+  # superseded fetch is answered by its replacement.
+  defp refresh_and_park(state, _from, []), do: {:reply, :ok, state}
 
-    feeds =
-      Enum.reduce(state.remotes, state.feeds, fn remote, acc ->
-        entry = Map.get(acc, remote.name, initial_entry(remote))
-        result = fetch_fibers(remote, state.client, state.request_timeout_ms, entry[:etag])
-        Map.put(acc, remote.name, apply_and_persist(state, remote.name, entry, result, now))
+  defp refresh_and_park(state, from, remotes) do
+    state =
+      Enum.reduce(remotes, state, fn remote, acc ->
+        acc |> revoke_fetch(remote.name) |> start_fetch(remote)
       end)
 
-    {:reply, :ok, %{state | feeds: feeds}}
-  end
-
-  def handle_call({:refresh, name}, _from, state) do
-    case Enum.find(state.remotes, &(&1.name == name)) do
-      %Remote{} = remote ->
-        state = revoke_fetches(state, name)
-        now = now(state)
-        entry = Map.get(state.feeds, remote.name, initial_entry(remote))
-        result = fetch_fibers(remote, state.client, state.request_timeout_ms, entry[:etag])
-        updated = apply_and_persist(state, remote.name, entry, result, now)
-        {:reply, :ok, %{state | feeds: Map.put(state.feeds, remote.name, updated)}}
-
-      nil ->
-        {:reply, {:error, :not_configured}, state}
-    end
+    {:noreply, %{state | waiters: [{from, Enum.map(remotes, & &1.name)} | state.waiters]}}
   end
 
   @impl true
@@ -315,21 +318,20 @@ defmodule Shuttle.RemoteFiberRegistry do
   # A fetch Task completed normally. Demonitor+flush drops the trailing :DOWN.
   def handle_info({ref, {name, result}}, state) when is_reference(ref) do
     Process.demonitor(ref, [:flush])
-    {:noreply, record_task_result(state, ref, name, result)}
+    {:noreply, finish_fetch(state, ref, name, result)}
   end
 
   # A fetch Task crashed before sending a result (the Default client rescues, so
   # this is rare). Record the failure (without flipping the badge) and clear the
   # in-flight guard.
   def handle_info({:DOWN, ref, :process, _pid, reason}, state) when is_reference(ref) do
-    case Map.pop(state.tasks, ref) do
-      {nil, _tasks} ->
-        {:noreply, state}
-
-      {name, tasks} ->
+    case state.tasks do
+      %{^ref => name} ->
         Logger.warning("RemoteFiberRegistry: #{name} fiber fetch crashed: #{inspect(reason)}")
-        feeds = RegistryCommon.record_failure(state.feeds, name, reason, now(state))
-        {:noreply, %{state | tasks: tasks, feeds: feeds}}
+        {:noreply, finish_fetch(state, ref, name, {:error, reason})}
+
+      _ ->
+        {:noreply, state}
     end
   end
 
@@ -337,16 +339,56 @@ defmodule Shuttle.RemoteFiberRegistry do
 
   defp now(%State{clock: clock}), do: clock.()
 
+  # ── Published feeds ──
+
+  # `rows` is nil when the feed's rows have not changed: they are then left in
+  # the table rather than copied into it again.
+  defp put_feed(%State{} = state, name, entry, rows) do
+    published = {{:feed, name}, Map.drop(entry, [:saved_at, :etag, :last_attempt_at])}
+    :ets.insert(state.table, [published | if(rows, do: [{{:rows, name}, rows}], else: [])])
+    %{state | feeds: Map.put(state.feeds, name, entry)}
+  end
+
+  defp rows(table, name) do
+    case :ets.lookup(table, {:rows, name}) do
+      [{_key, rows}] -> rows
+      [] -> []
+    end
+  end
+
   # ── Fleet reload ──
 
   # Same mtime-gated reload as `Shuttle.RemoteRegistry`: one stat per tick.
-  defp reload_remotes(%State{} = state),
-    do: RegistryCommon.reload_fleet(state, :feeds, &initial_entry/1)
+  defp reload_remotes(%State{} = state) do
+    next = RegistryCommon.reload_fleet(state, :feeds, &initial_entry/1)
+
+    if next.feeds == state.feeds do
+      next
+    else
+      for name <- Map.keys(state.feeds), not is_map_key(next.feeds, name) do
+        :ets.delete(state.table, {:feed, name})
+        :ets.delete(state.table, {:rows, name})
+      end
+
+      Enum.reduce(next.feeds, next, fn {name, entry}, acc ->
+        if is_map_key(state.feeds, name),
+          do: put_feed(acc, name, entry, nil),
+          else: add_remote(acc, entry.remote)
+      end)
+    end
+  end
+
+  # A remote joins with what the disk remembers of it, whether it was there at
+  # boot or came later: a discovered peer is never in the fleet at boot.
+  defp add_remote(%State{} = state, remote) do
+    {entry, rows} = state.store_dir |> RegistryCommon.load(remote.name) |> restore(remote)
+    put_feed(state, remote.name, entry, rows)
+  end
 
   # ── Fetch orchestration ──
 
-  # Every fetch cycle — tick or the synchronous `refresh_now/1` — starts by
-  # picking up a fleet edit, so the two paths can never disagree about the fleet.
+  # Every fetch cycle — tick or `refresh_now/1` — starts by picking up a fleet
+  # edit, so the two paths can never disagree about the fleet.
   defp start_due_fetches(%State{} = state) do
     state |> reload_remotes() |> start_due_fetches_for_fleet()
   end
@@ -387,43 +429,57 @@ defmodule Shuttle.RemoteFiberRegistry do
         {name, fetch_fibers(remote, client, timeout, etag)}
       end)
 
-    feeds = RegistryCommon.stamp_attempt(state.feeds, remote, now(state), &initial_entry/1)
+    feeds = Map.update!(state.feeds, name, &%{&1 | last_attempt_at: now(state)})
     %{state | tasks: Map.put(state.tasks, task.ref, name), feeds: feeds}
   end
 
-  # Forced observations supersede background requests that began before them.
   # A revoked task may finish, but its unregistered reference cannot publish.
-  defp revoke_fetches(state, name) do
-    Enum.reduce(state.tasks, state, fn {ref, origin}, acc ->
-      if name == :all or origin == name do
-        Process.demonitor(ref, [:flush])
-        %{acc | tasks: Map.delete(acc.tasks, ref)}
-      else
-        acc
-      end
-    end)
+  defp revoke_fetch(state, name) do
+    {revoked, tasks} = Enum.split_with(state.tasks, fn {_ref, origin} -> origin == name end)
+    Enum.each(revoked, fn {ref, _origin} -> Process.demonitor(ref, [:flush]) end)
+    %{state | tasks: Map.new(tasks)}
   end
 
-  defp record_task_result(%State{} = state, ref, name, result) do
+  defp finish_fetch(%State{} = state, ref, name, result) do
     case Map.pop(state.tasks, ref) do
       {nil, _tasks} ->
         state
 
       {_name, tasks} ->
-        case Map.get(state.feeds, name) do
-          # A vanished entry means a fleet reload dropped the remote while its
-          # fetch was in flight. Release the task ref but drop the late result
-          # rather than resurrecting an entry the reconcile decided is gone —
-          # nothing would ever evict it, and it would read to the composite's
-          # origins block as a permanently-stale host that does not exist.
-          nil ->
-            %{state | tasks: tasks}
-
-          entry ->
-            updated = apply_and_persist(state, name, entry, result, now(state))
-            %{state | tasks: tasks, feeds: Map.put(state.feeds, name, updated)}
-        end
+        %{state | tasks: tasks} |> record_result(name, result) |> settle_waiters(name)
     end
+  end
+
+  # A vanished entry means a fleet reload dropped the remote while its fetch was
+  # in flight. Drop the late result rather than resurrecting an entry the
+  # reconcile decided is gone — nothing would ever evict it, and it would read to
+  # the composite's origins block as a permanently-stale host that does not exist.
+  defp record_result(%State{} = state, name, result) do
+    case state.feeds do
+      %{^name => entry} ->
+        {updated, rows} = apply_result(entry, result, now(state))
+        put_feed(state, name, maybe_persist(state, name, updated, rows), rows)
+
+      _ ->
+        state
+    end
+  end
+
+  # Answer every refresh caller whose last awaited fetch this was.
+  defp settle_waiters(%State{} = state, name) do
+    waiters =
+      Enum.flat_map(state.waiters, fn {from, names} ->
+        case List.delete(names, name) do
+          [] ->
+            GenServer.reply(from, :ok)
+            []
+
+          waiting ->
+            [{from, waiting}]
+        end
+      end)
+
+    %{state | waiters: waiters}
   end
 
   # Conditional fetch: send the last etag as `If-None-Match`. A 304 is SUCCESS
@@ -492,8 +548,8 @@ defmodule Shuttle.RemoteFiberRegistry do
 
   defp initial_entry(%Remote{} = remote) do
     %{
-      fibers: [],
-      encoded_fibers: nil,
+      # `last_polled_at` as the file on disk has it.
+      saved_at: nil,
       # The owner's store-registry origin block (felt stores, picker projects,
       # native-folder-picker flag), carried on the same feed so the local
       # `/api/v1/felt-stores` never has to fetch a loaded remote live.
@@ -507,7 +563,7 @@ defmodule Shuttle.RemoteFiberRegistry do
       # the board renders "stale as of T" instead of "down".
       etag: nil,
       cache: nil,
-      # True while `fibers` are remembered rather than observed — read off disk
+      # True while the rows are remembered rather than observed — read off disk
       # at boot, or held across the owner's cold restart — so they are stale
       # until a warm poll succeeds no matter what the clock says.
       remembered?: false,
@@ -515,7 +571,9 @@ defmodule Shuttle.RemoteFiberRegistry do
     }
   end
 
-  # 304 Not Modified: the feed is unchanged. Keep last-good fibers and etag,
+  # `{entry, rows}` after one fetch, `rows` nil when the held ones stand.
+  #
+  # 304 Not Modified: the feed is unchanged. Keep last-good rows and etag,
   # refresh the cache metadata from the header (so `refreshed_at`/`state` track),
   # and advance the success timestamps so staleness clears.
   #
@@ -523,14 +581,14 @@ defmodule Shuttle.RemoteFiberRegistry do
   # to disk and a cold feed carries no etag, so a matching etag means the
   # owner's warm feed still equals the rows we hold — now observed.
   defp apply_result(entry, {:ok, {:not_modified, cache}}, now) do
-    %{
-      entry
-      | cache: cache || entry.cache,
-        last_polled_at: now,
-        last_attempt_at: now,
-        last_error: nil,
-        remembered?: false
-    }
+    {%{
+       entry
+       | cache: cache || entry.cache,
+         last_polled_at: now,
+         last_attempt_at: now,
+         last_error: nil,
+         remembered?: false
+     }, nil}
   end
 
   # A COLD 200 (owner just restarted; its first Lustre poll hasn't warmed the
@@ -548,73 +606,72 @@ defmodule Shuttle.RemoteFiberRegistry do
          {:ok, {fibers, etag, %{"state" => "cold"} = cache, stores, _unreadable}},
          now
        ) do
-    entry =
-      if entry.last_polled_at == nil and entry.fibers == [] and fibers != [],
-        do: %{entry | fibers: fibers, encoded_fibers: nil},
-        else: entry
+    # With no warm poll behind it, any row held came from an earlier cold feed.
+    rows = if entry.last_polled_at == nil and fibers != [], do: fibers
 
-    %{
-      entry
-      | etag: etag,
-        cache: cache,
-        stores: stores,
-        last_attempt_at: now,
-        last_error: nil,
-        remembered?: true
-    }
+    {%{
+       entry
+       | etag: etag,
+         cache: cache,
+         stores: stores,
+         last_attempt_at: now,
+         last_error: nil,
+         remembered?: true
+     }, rows}
   end
 
   # A warm 200 REPLACES the rows wholesale — restored or not — so nothing on
   # disk can resurrect a fiber the owner has since dropped, closed, or handed to
   # another host.
   defp apply_result(entry, {:ok, {fibers, etag, cache, stores, unreadable}}, now) do
-    %{
-      entry
-      | fibers: fibers,
-        encoded_fibers: nil,
-        stores: stores,
-        unreadable: unreadable,
-        etag: etag,
-        cache: cache,
-        last_polled_at: now,
-        last_attempt_at: now,
-        last_error: nil,
-        remembered?: false
-    }
+    {%{
+       entry
+       | stores: stores,
+         unreadable: unreadable,
+         etag: etag,
+         cache: cache,
+         last_polled_at: now,
+         last_attempt_at: now,
+         last_error: nil,
+         remembered?: false
+     }, fibers}
   end
 
   defp apply_result(entry, {:error, reason}, now) do
     Logger.debug("RemoteFiberRegistry: fiber fetch failed: #{inspect(reason)}")
     # A failed poll records THAT it failed but does not itself declare the feed
-    # stale: last-good `fibers` and the last-success `last_polled_at` are left
+    # stale: last-good rows and the last-success `last_polled_at` are left
     # untouched, so a single blip only lets time accrue toward the grace window.
     # Staleness is decided purely by `stale?/2` (time since last success) — a
     # genuine outage crosses stale_multiplier × poll_interval; one 8s-timeout
     # does not.
-    %{entry | last_attempt_at: now, last_error: reason}
+    {%{entry | last_attempt_at: now, last_error: reason}, nil}
   end
 
   # ── Views ──
 
-  defp build_feeds_view(%State{} = state) do
-    now = now(state)
+  # Runs in the reader's process.
+  defp build_feeds_view(table) do
+    demand = RegistryCommon.demand(table)
+    now = demand.clock.()
 
-    Map.new(state.feeds, fn {name, entry} ->
+    for {name, entry} <- :ets.select(table, [{{{:feed, :"$1"}, :"$2"}, [], [{{:"$1", :"$2"}}]}]),
+        into: %{} do
       {name,
        %{
-         fibers: entry.fibers,
+         fibers: rows(table, name),
          stores: entry.stores,
-         unreadable: Map.get(entry, :unreadable, []),
+         unreadable: entry.unreadable,
          last_polled_at: entry.last_polled_at,
          stale:
-           stale?(%{entry | remote: RegistryCommon.polling_remote(state, entry.remote)}, now),
+           stale?(%{entry | remote: RegistryCommon.polling_remote(demand, entry.remote)}, now),
          last_error: entry.last_error,
          # The owning host's own cache-freshness signal, carried through so the
          # board can render "stale as of T" from the server's view (nil until
          # the remote serves the cache metadata block).
-         cache: Map.get(entry, :cache)
+         cache: entry.cache
        }}
-    end)
+    end
   end
 
   # Staleness is purely "no successful poll within the grace window": a feed is
@@ -649,46 +706,41 @@ defmodule Shuttle.RemoteFiberRegistry do
   # the bug this avoids.
 
   # Only a result that advanced `last_polled_at` is worth remembering — see the
-  # moduledoc on why a cold 200's etag must never reach disk — and a failed poll
-  # has nothing new to say, so the file keeps the last warm truth.
-  defp apply_and_persist(%State{} = state, name, entry, result, now) do
-    updated = apply_result(entry, result, now)
+  # moduledoc on why a cold 200's etag must never reach disk. Of those, new rows
+  # (a warm 200) are written at once. A 304 moves nothing but the poll's instant,
+  # and rewriting the whole feed for that on every poll is most of this
+  # registry's disk traffic, so it waits until the file is `@resave_ms` behind.
+  defp maybe_persist(%State{store_dir: nil}, _name, entry, _rows), do: entry
 
-    if state.store_dir != nil and updated.last_polled_at != entry.last_polled_at do
-      persist(state.store_dir, name, updated)
+  defp maybe_persist(%State{} = state, name, entry, rows) do
+    with true <- entry.last_polled_at != nil and not entry.remembered?,
+         true <- rows != nil or resave_due?(entry),
+         :ok <- persist(state.store_dir, name, entry, rows || rows(state.table, name)) do
+      %{entry | saved_at: entry.last_polled_at}
     else
-      updated
+      _ -> entry
     end
   end
 
-  defp persist(dir, name, entry) do
-    # A 304 changes the observation time, not the rows. Keep the large JSON
-    # fragment and encode only the small metadata, preserving the disk format.
-    cached = entry.encoded_fibers || Jason.encode!(entry.fibers)
-    entry = %{entry | encoded_fibers: cached}
+  defp resave_due?(%{saved_at: nil}), do: true
 
-    metadata =
-      Jason.encode!(%{
+  defp resave_due?(%{saved_at: saved, last_polled_at: last}),
+    do: DateTime.diff(last, saved, :millisecond) >= @resave_ms
+
+  defp persist(dir, name, entry, rows) do
+    RegistryCommon.persist(
+      dir,
+      name,
+      %{
+        "fibers" => rows,
         "stores" => entry.stores,
-        "unreadable" => Map.get(entry, :unreadable, []),
+        "unreadable" => entry.unreadable,
         "etag" => entry.etag,
         "cache" => entry.cache,
         "last_polled_at" => RegistryCommon.encode_dt(entry.last_polled_at)
-      })
-
-    encoded = [
-      "{\"fibers\":",
-      cached,
-      ",",
-      binary_part(metadata, 1, byte_size(metadata) - 1)
-    ]
-
-    RegistryCommon.persist(dir, name, encoded, "RemoteFiberRegistry")
-    entry
-  rescue
-    error ->
-      Logger.debug("RemoteFiberRegistry: persist for #{name} failed — #{inspect(error)}")
-      entry
+      },
+      "RemoteFiberRegistry"
+    )
   end
 
   # A restored entry carries its rows, its etag (so the first poll can 304
@@ -696,32 +748,25 @@ defmodule Shuttle.RemoteFiberRegistry do
   # instant of the poll that produced them — unfaked, so the board reports "last
   # seen at T". `remembered?` keeps it stale until a live poll lands, and
   # `last_attempt_at` stays nil so that poll goes out on the first tick.
-  defp restore(nil, remote), do: initial_entry(remote)
+  defp restore(%{"fibers" => rows} = persisted, remote) when is_list(rows) do
+    polled_at = RegistryCommon.decode_dt(persisted["last_polled_at"])
 
-  defp restore(%{} = persisted, remote) do
-    case list_or_nil(persisted["fibers"]) do
-      nil ->
-        initial_entry(remote)
-
-      fibers ->
-        %{
-          initial_entry(remote)
-          | fibers: fibers,
-            stores: map_or_nil(persisted["stores"]),
-            unreadable: list_or_empty(persisted["unreadable"]),
-            etag: string_or_nil(persisted["etag"]),
-            cache: map_or_nil(persisted["cache"]),
-            last_polled_at: RegistryCommon.decode_dt(persisted["last_polled_at"]),
-            remembered?: true
-        }
-    end
+    {%{
+       initial_entry(remote)
+       | stores: map_or_nil(persisted["stores"]),
+         unreadable: list_or_empty(persisted["unreadable"]),
+         etag: string_or_nil(persisted["etag"]),
+         cache: map_or_nil(persisted["cache"]),
+         last_polled_at: polled_at,
+         saved_at: polled_at,
+         remembered?: true
+     }, rows}
   end
+
+  defp restore(_persisted, remote), do: {initial_entry(remote), nil}
 
   defp list_or_empty(value) when is_list(value), do: value
   defp list_or_empty(_), do: []
-
-  defp list_or_nil(value) when is_list(value), do: value
-  defp list_or_nil(_), do: nil
 
   defp string_or_nil(value) when is_binary(value), do: value
   defp string_or_nil(_), do: nil
