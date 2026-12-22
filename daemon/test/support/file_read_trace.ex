@@ -4,8 +4,10 @@ defmodule Shuttle.Test.FileReadTrace do
   pread, or the calls of another one-argument function.
   """
 
-  def run(fun, {_module, _name, 1} = function \\ {Shuttle.FS, :read, 1}) do
+  def run(fun, {module, _name, 1} = function \\ {Shuttle.FS, :read, 1}) do
     parent = self()
+    # A pattern set on a module nobody has called yet matches nothing.
+    Code.ensure_loaded!(module)
     :erlang.trace_pattern(function, true, [:local])
 
     worker =
