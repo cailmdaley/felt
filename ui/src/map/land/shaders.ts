@@ -213,8 +213,11 @@ void main(){
 /** The sea's hole in the standing half: nothing in its colour, its surface in the depth. */
 export const SEA_VS =
   COMMON +
-  `uniform mat4 uVP;
-void main(){ vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2)*2.-1.; gl_Position=uVP*vec4(uEye.x+p.x*6000.,0.,uEye.z+p.y*6000.,1.); }`
+  `
+uniform mat4 uVP; uniform vec3 uRy,uRz;
+/* The sea is laid over the screen, not over the world: a triangle that ran to the horizon would lose so much precision that the waterline moved with the size of the picture. A plane's depth is a straight line up the screen, so three corners give all of it. */
+float depth(float q){ vec3 d=uRz+uRy*q; vec4 c=uVP*vec4(d*uEye.y-uEye*d.y,-d.y); return c.z/c.w; }
+void main(){ vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2)*2.-1.; float top=min(1.,-uRz.y/uRy.y-.05), a=depth(-1.), b=(depth(top)-a)/(top+1.); gl_Position=vec4(p,a+b*(p.y+1.),1.); }`
 export const SEA_FS = HEAD + `out vec4 o; void main(){ o=vec4(0.); }`
 /** The standing half with the sea poured into its hole. */
 export const WATER_FS =
