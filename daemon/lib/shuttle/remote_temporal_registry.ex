@@ -62,8 +62,16 @@ defmodule Shuttle.RemoteTemporalRegistry do
 
   ## Feed windows
 
-  Sessions, commits, sent files and board ask for the whole ledger
-  (`since_ms=0`); the composite applies the request's window.
+  Every feed holds the owner's whole ledger; the composite applies the
+  request's window. Commits, sent files and board are fetched whole
+  (`since_ms=0`): a line added now may be dated long ago, as an amended commit
+  keeps its author date, or an old one may have changed.
+
+  A session line is stamped when it is written, so sessions are fetched whole
+  once a day, and in between only from a day before that fetch, over the older
+  lines held. The bound stays put until the next whole fetch, so an unchanged
+  window is a 304 like any other, and that fetch drops what the owner rotated
+  away.
 
   ## Test injection
 
@@ -91,6 +99,10 @@ defmodule Shuttle.RemoteTemporalRegistry do
   @stale_after_gates 10
 
   @feeds [:sessions, :commits, :sent_files, :board]
+
+  # See the moduledoc's note on feed windows.
+  @whole_every_ms 86_400_000
+  @overlap_ms 86_400_000
 
   @typedoc "The feeds a composite can ask for."
   @type feed :: :sessions | :commits | :sent_files | :board
@@ -302,8 +314,9 @@ defmodule Shuttle.RemoteTemporalRegistry do
     state =
       for {name, entry} <- state.entries, feed <- @feeds, reduce: state do
         acc ->
-          etag = entry.feeds[feed].etag
-          result = fetch(acc.client, entry.remote, feed, etag, acc.request_timeout_ms)
+          held = entry.feeds[feed]
+          since = since_ms(feed, held, now(acc))
+          result = fetch(acc.client, entry.remote, feed, held.etag, since, acc.request_timeout_ms)
 
           acc
           |> stamp_attempt(name, feed)
@@ -394,10 +407,11 @@ defmodule Shuttle.RemoteTemporalRegistry do
     # Bound before the closure: the task must not capture the whole state.
     remote = entry.remote
     etag = entry.feeds[feed].etag
+    since = since_ms(feed, entry.feeds[feed], now(state))
 
     task =
       Task.Supervisor.async_nolink(state.task_supervisor, fn ->
-        {name, feed, fetch(client, remote, feed, etag, timeout)}
+        {name, feed, fetch(client, remote, feed, etag, since, timeout)}
       end)
 
     state = stamp_attempt(state, name, feed)
@@ -444,10 +458,19 @@ defmodule Shuttle.RemoteTemporalRegistry do
 
   # ── Fetching ──
 
-  defp url(remote, :sessions), do: Remote.sessions_url(remote)
-  defp url(remote, :commits), do: Remote.commits_url(remote)
-  defp url(remote, :sent_files), do: Remote.sent_files_all_url(remote)
-  defp url(remote, :board), do: Remote.board_url(remote)
+  defp url(remote, :sessions, since), do: Remote.sessions_url(remote, since)
+  defp url(remote, :commits, _since), do: Remote.commits_url(remote)
+  defp url(remote, :sent_files, _since), do: Remote.sent_files_all_url(remote)
+  defp url(remote, :board, _since), do: Remote.board_url(remote)
+
+  # 0 asks for the whole ledger.
+  defp since_ms(:sessions, %{whole_at: %DateTime{} = whole_at}, now) do
+    if DateTime.diff(now, whole_at, :millisecond) < @whole_every_ms,
+      do: DateTime.to_unix(whole_at, :millisecond) - @overlap_ms,
+      else: 0
+  end
+
+  defp since_ms(_feed, _held, _now), do: 0
 
   defp list_key(:sessions), do: "records"
   defp list_key(:commits), do: "records"
@@ -458,13 +481,13 @@ defmodule Shuttle.RemoteTemporalRegistry do
   # with unchanged data, a 200 carries the list and a fresh etag, anything else
   # is an error that leaves last-good data untouched. A client implementing only
   # the unconditional `get/2` falls back to it — correct, just without the 304.
-  defp fetch(client, remote, feed, etag, timeout_ms) do
-    case RegistryCommon.conditional_get(client, url(remote, feed), etag, timeout_ms) do
+  defp fetch(client, remote, feed, etag, since, timeout_ms) do
+    case RegistryCommon.conditional_get(client, url(remote, feed, since), etag, timeout_ms) do
       {:ok, 304, _headers, _body} ->
         {:ok, :not_modified}
 
       {:ok, status, headers, body} when status in 200..299 ->
-        decode(body, list_key(feed), RegistryCommon.header_value(headers, "etag"))
+        decode(body, list_key(feed), RegistryCommon.header_value(headers, "etag"), since)
 
       {:ok, status, _headers, _body} ->
         {:error, {:http_status, status}}
@@ -476,9 +499,9 @@ defmodule Shuttle.RemoteTemporalRegistry do
 
   # A well-formed envelope missing the list key is zero items, not a transport
   # failure — a host that has never run a worker serves exactly that.
-  defp decode(body, key, etag) do
+  defp decode(body, key, etag, since) do
     case Jason.decode(body) do
-      {:ok, %{} = envelope} -> {:ok, {list_or_empty(Map.get(envelope, key)), etag}}
+      {:ok, %{} = envelope} -> {:ok, {list_or_empty(Map.get(envelope, key)), etag, since}}
       _ -> {:error, :malformed_json}
     end
   end
@@ -492,6 +515,8 @@ defmodule Shuttle.RemoteTemporalRegistry do
     %{
       items: [],
       etag: nil,
+      # When `items` was last fetched whole.
+      whole_at: nil,
       last_polled_at: nil,
       last_attempt_at: nil,
       last_error: nil
@@ -501,7 +526,8 @@ defmodule Shuttle.RemoteTemporalRegistry do
   defp put_feed(entry, feed, fun), do: %{entry | feeds: Map.update!(entry.feeds, feed, fun)}
 
   # Fold one fetch result into its feed:
-  #   * 200 → take the items and the fresh etag; persist.
+  #   * 200 → take the items, over the held ones older than its window, and the
+  #     fresh etag; persist.
   #   * 304 → keep the items and the etag; nothing moved.
   #   * error → keep everything; only `last_error` records it.
   # Both successes advance `last_polled_at` and clear `last_error`. A result
@@ -515,7 +541,7 @@ defmodule Shuttle.RemoteTemporalRegistry do
       entry ->
         entry = put_feed(entry, feed, &fold(&1, result, now, feed))
 
-        if match?({:ok, {_items, _etag}}, result),
+        if match?({:ok, {_items, _etag, _since}}, result),
           do: persist(state.store_dir, feed, name, entry.feeds[feed])
 
         %{state | entries: Map.put(state.entries, name, entry)}
@@ -528,17 +554,22 @@ defmodule Shuttle.RemoteTemporalRegistry do
   defp fold(feed_state, {:error, reason}, _now, _feed),
     do: %{feed_state | last_error: reason}
 
-  defp fold(feed_state, {:ok, {items, etag}}, now, feed) do
-    items = board_received_times(items, feed_state.items, now, feed)
+  defp fold(feed_state, {:ok, {items, etag, since}}, now, feed) do
+    older = if since > 0, do: Enum.filter(feed_state.items, &older?(&1, since)), else: []
+    items = older ++ board_received_times(items, feed_state.items, now, feed)
 
     %{
       feed_state
       | items: items,
         etag: etag,
+        whole_at: if(since > 0, do: feed_state.whole_at, else: now),
         last_polled_at: now,
         last_error: nil
     }
   end
+
+  defp older?(%{"at" => at}, since) when is_integer(at), do: at < since
+  defp older?(_item, _since), do: false
 
   defp board_received_times(items, previous_items, now, :board) do
     received_at = DateTime.to_unix(now, :millisecond)
@@ -619,6 +650,7 @@ defmodule Shuttle.RemoteTemporalRegistry do
       %{
         "items" => feed_state.items,
         "etag" => feed_state.etag,
+        "whole_at" => RegistryCommon.encode_dt(feed_state.whole_at),
         "last_polled_at" => RegistryCommon.encode_dt(feed_state.last_polled_at)
       },
       "RemoteTemporalRegistry"
@@ -645,6 +677,7 @@ defmodule Shuttle.RemoteTemporalRegistry do
             else: list_or_empty(saved["items"])
           ),
         etag: if(is_binary(saved["etag"]), do: saved["etag"]),
+        whole_at: RegistryCommon.decode_dt(saved["whole_at"]),
         last_polled_at: RegistryCommon.decode_dt(saved["last_polled_at"])
     }
   end
