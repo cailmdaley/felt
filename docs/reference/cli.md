@@ -29,7 +29,7 @@ Anywhere a verb accepts a fiber id, `store:path` targets a [named store](../conc
 
 | Command | Purpose |
 | --- | --- |
-| `felt ls [query]` | List/search fibers (bodies searched by default; `--no-body`, `--body`, `--any field:<k>\|tag:<t>`, `--ids-from`, `--json-field`, `--unreadable`, `--person <name>`, `-v`) |
+| `felt ls [query]` | List/search fibers (bodies searched by default; `--no-body`, `--body`, `--any field:<k>\|tag:<t>`, `--ids-from`, `--json-field`, `--unreadable`, `--person <name>`, `-v`); `--since 7d` and `--before 90d` filter by when a fiber was last touched, `--untended` lists the ones nothing links to and nobody has touched for 60 days |
 | `felt roles` | List role charters across the store, mounts, and named stores ([where a charter lives](../concepts/roles.md#where-a-charter-lives)) |
 | `felt stores` | List [named stores](../concepts/cross-project.md#named-stores) (`git config felt.store.<name>`) |
 | `felt find [query]` | Search across the local view, enclosing store, and all named stores (same filter flags as `ls`) |

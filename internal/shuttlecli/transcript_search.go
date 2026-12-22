@@ -7,10 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
+	"github.com/cailmdaley/felt/internal/feltcli"
 	"github.com/cailmdaley/felt/internal/harness"
 	"github.com/cailmdaley/felt/internal/transcriptindex"
 	"github.com/cailmdaley/felt/internal/transcriptsearch"
@@ -666,24 +666,11 @@ func parseTranscriptSince(value string, now time.Time) (string, error) {
 	if value == "" {
 		return "", nil
 	}
-	if at, err := time.Parse(time.RFC3339, value); err == nil {
-		return at.UTC().Format(time.RFC3339), nil
+	at, err := feltcli.ParseSince("since", value, now)
+	if err != nil {
+		return "", err
 	}
-	if day, err := time.Parse("2006-01-02", value); err == nil {
-		return day.UTC().Format(time.RFC3339), nil
-	}
-	if strings.HasSuffix(value, "d") {
-		days, err := strconv.ParseUint(strings.TrimSuffix(value, "d"), 10, 32)
-		if err != nil || days == 0 || days > 106751 {
-			return "", fmt.Errorf("invalid --since %q", value)
-		}
-		return now.Add(-time.Duration(days) * 24 * time.Hour).UTC().Format(time.RFC3339), nil
-	}
-	duration, err := time.ParseDuration(value)
-	if err != nil || duration <= 0 {
-		return "", fmt.Errorf("--since must be a duration such as 30d or 12h, an ISO date, or an RFC3339 time")
-	}
-	return now.Add(-duration).UTC().Format(time.RFC3339), nil
+	return at.Format(time.RFC3339), nil
 }
 
 func shortSession(s string) string {

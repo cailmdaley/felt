@@ -587,6 +587,11 @@ func TestRecencyAnchor(t *testing.T) {
 	if got := (&Felt{CreatedAt: created, UpdatedAt: &older}).RecencyAnchor(); !got.Equal(created) {
 		t.Fatalf("RecencyAnchor with older updated-at = %v, want created-at %v", got, created)
 	}
+
+	// A hand-written fiber may have only its uid, whose first half is a time.
+	if got := (&Felt{UID: "01ARZ3NDEKTSV4RRFFQ69G5FAV"}).RecencyAnchor().UTC().Format(time.DateOnly); got != "2016-07-30" {
+		t.Fatalf("RecencyAnchor from the uid = %v", got)
+	}
 }
 
 func TestMarshalLeavesEmptyBodyEmpty(t *testing.T) {

@@ -36,7 +36,26 @@ felt ls                       # open and active
 felt ls -s closed             # only closed
 felt ls -s all                # everything
 felt ls "covariance"          # search, all statuses but closed
+felt ls --since 7d            # touched this week, closed work included
 ```
+
+### Loose ends
+
+`felt ls --untended` lists the fibers nobody looks after, longest untouched
+first. A fiber is untended when it is not closed, holds no fibers, no other
+fiber links to it (from a body, an outcome or `inputs`, in this store, the one
+around it or a [named one](cross-project.md#named-stores)), and nothing has
+touched it for 60 days. `--before 120d`, or a date, moves that line. The
+store's entry point and the role charters are never untended.
+
+Touched means `updated-at`, which felt writes on every edit it makes or sees an
+agent make, else `created-at`. A file date says nothing here: a clone or a move
+to another machine resets it.
+
+The command only lists. For each fiber, close it, nest it, link to it from the
+work it belongs to, or leave it. `-t`, `-s` and a query narrow the list, and
+`felt ls --json --json-field id,untended,touched_at` gives another tool the
+same answer.
 
 ## Containment
 
