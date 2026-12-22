@@ -2,6 +2,12 @@ defmodule ShuttleWeb.VoiceController do
   @moduledoc "Recorder-addressed live voice state and controls."
   use Phoenix.Controller, formats: [:json]
   alias Shuttle.{RecorderRouter, RexFocus, Voice}
+  alias ShuttleWeb.BoardVersion
+
+  # How often a stream looks for a changed board, and how many looks in a row
+  # may find nothing before a comment holds the connection.
+  @look_ms 1_000
+  @quiet_looks 15
 
   def show(conn, params), do: route(conn, params, :show, "/api/v1/voice")
   def update(conn, params), do: route(conn, params, :update, "/api/v1/voice")
@@ -34,7 +40,10 @@ defmodule ShuttleWeb.VoiceController do
   @doc """
   The board's one live stream. Streams the target as server-sent `target` events,
   the current one on connect, while the recorder is on this host. Every stream
-  carries `page` events from `open/2`. A comment every 15 s holds the connection.
+  carries `page` events from `open/2`, and a bare `board` event on connect and
+  within a second of any change to what the live composite and the family board
+  serve (`ShuttleWeb.BoardVersion`), for the page to read them again. A comment
+  every 15 s holds the connection.
   """
   def events(conn, params) do
     recorder =
@@ -50,12 +59,10 @@ defmodule ShuttleWeb.VoiceController do
       |> put_resp_header("x-accel-buffering", "no")
       |> send_chunked(200)
 
-    first = if recorder, do: event("target", Voice.snapshot().target), else: ": open\n\n"
-
-    case chunk(conn, first) do
-      {:ok, conn} -> stream(conn)
-      {:error, _} -> conn
-    end
+    # Looked at before the page is told to read, so no change falls between.
+    board = BoardVersion.current()
+    target = if recorder, do: event("target", Voice.snapshot().target), else: ""
+    write(conn, target <> event("board", %{}), board)
   end
 
   @doc """
@@ -97,18 +104,24 @@ defmodule ShuttleWeb.VoiceController do
     end
   end
 
-  defp stream(conn) do
-    next =
-      receive do
-        {:voice_target, target} -> event("target", target)
-        {:board_open, open} -> event("page", open)
-      after
-        15_000 -> ": keepalive\n\n"
-      end
-
-    case chunk(conn, next) do
-      {:ok, conn} -> stream(conn)
+  defp write(conn, chunk, board) do
+    case chunk(conn, chunk) do
+      {:ok, conn} -> stream(conn, board, 0)
       {:error, _} -> conn
+    end
+  end
+
+  defp stream(conn, board, quiet) do
+    receive do
+      {:voice_target, target} -> write(conn, event("target", target), board)
+      {:board_open, open} -> write(conn, event("page", open), board)
+    after
+      @look_ms ->
+        case BoardVersion.current() do
+          ^board when quiet + 1 < @quiet_looks -> stream(conn, board, quiet + 1)
+          ^board -> write(conn, ": keepalive\n\n", board)
+          moved -> write(conn, event("board", %{}), moved)
+        end
     end
   end
 

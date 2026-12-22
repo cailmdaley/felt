@@ -1629,6 +1629,101 @@ defmodule ShuttleWeb.FiberDocumentsControllerTest do
     {conn.status, built?, conn |> get_resp_header("etag") |> hd()}
   end
 
+  test "?changes=1 sends the rows the named feed lacks and runs of the ones it has", %{
+    store: store
+  } do
+    write = fn id, name ->
+      write_fiber!(
+        store,
+        "tests/#{id}",
+        "---\nname: #{name}\nstatus: active\nshuttle:\n  host: test-host\n---\n"
+      )
+    end
+
+    for id <- ~w(a b c d), do: write.(id, id)
+    warm_poller!(store)
+    url = "/api/v1/fibers/composite?archived=false"
+
+    read = fn query, etag ->
+      conn = api_conn() |> put_req_header("if-none-match", etag) |> get(url <> query)
+      assert conn.status == 200
+      {Jason.decode!(conn.resp_body), conn |> get_resp_header("etag") |> hd()}
+    end
+
+    {whole, first} = read.("", "")
+    assert length(whole["fibers"]) == 4
+
+    write.("b", "renamed")
+    warm_poller!(store)
+
+    {changed, second} = read.("&changes=1", first)
+    assert changed["base"] == first
+    assert Enum.count(changed["changes"], &is_map/1) == 1
+    refute Map.has_key?(changed, "fibers")
+
+    rebuilt =
+      Enum.flat_map(changed["changes"], fn
+        [start, count] -> Enum.slice(whole["fibers"], start, count)
+        row -> [row]
+      end)
+
+    # The rows, the origins and the validator are those of the whole feed.
+    {now, ^second} = read.("", first)
+    assert rebuilt == now["fibers"]
+    assert Map.take(changed, ~w(host origins)) == Map.take(now, ~w(host origins))
+
+    # A row that left is only missing from the runs.
+    File.rm_rf!(Path.join(store, ".felt/tests/c"))
+    warm_poller!(store)
+    {left, _} = read.("&changes=1", second)
+    assert Enum.all?(left["changes"], &is_list/1)
+    assert left["changes"] |> Enum.map(&List.last/1) |> Enum.sum() == 3
+
+    # A feed this daemon does not know is answered whole.
+    {unknown, _} = read.("&changes=1", ~s(W/"0000"))
+    assert length(unknown["fibers"]) == 3
+  end
+
+  # Hands each chunk of a stream to the test as it is sent.
+  defmodule StreamAdapter do
+    def send_chunked(test, 200, _headers), do: {:ok, nil, test}
+
+    def chunk(test, chunk) do
+      send(test, {:chunk, IO.iodata_to_binary(chunk)})
+      {:ok, nil, test}
+    end
+  end
+
+  test "the event stream says when the board changed, and only then", %{store: store} do
+    write = fn name ->
+      write_fiber!(
+        store,
+        "tests/streamed",
+        "---\nname: #{name}\nstatus: active\nshuttle:\n  host: test-host\n---\n"
+      )
+    end
+
+    write.("Before")
+    poller = warm_poller!(store)
+    Shuttle.Poller.refresh_document(poller, "tests/streamed")
+    test = self()
+
+    stream =
+      Task.async(fn ->
+        conn = %{build_conn() | adapter: {StreamAdapter, test}}
+        # No recorder here: the voice target's own events stay out.
+        ShuttleWeb.VoiceController.events(conn, %{"recorder" => "nobody"})
+      end)
+
+    assert_receive {:chunk, "event: board\ndata: {}\n\n"}, 5_000
+    refute_receive {:chunk, _}, 2_500
+
+    write.("After")
+    Shuttle.Poller.refresh_document(poller, "tests/streamed")
+    assert_receive {:chunk, "event: board\ndata: {}\n\n"}, 5_000
+    Task.shutdown(stream, :brutal_kill)
+  end
+
   test "GET /api/v1/fibers/composite concatenates the local feed with a cached remote feed",
        %{store: store} do
     write_fiber!(store, "tests/managed", """

@@ -221,7 +221,7 @@ export class KanbanModal {
     this.onNewIdeaClick = options.onNewIdeaClick
     this.onSettingsClick = options.onSettingsClick
     this.shuttleBase = options.shuttleBase ?? `http://${window.location.hostname}:4000`
-    this.live = new LiveFeed(this.shuttleBase, (was, body) => this.readEnded(was, body !== undefined), { slowsUnfocused: true })
+    this.live = new LiveFeed(this.shuttleBase, (was, changed) => this.readEnded(was, changed), { slowsUnfocused: true })
     this.archive = new Archive(this.shuttleBase, () => { this.redraw() })
     this.voice = new Voice(this.shuttleBase)
     this.phoneAudio = new PhoneListening(this.shuttleBase)
@@ -1012,7 +1012,7 @@ export class KanbanModal {
     }
     // The kanban classifies the composite feed itself, the sole classifier.
     if (feed) (changed || was !== 'fresh') ? this.presentFeed(feed) : this.presentUnchanged(feed)
-    this.archive.polled(changed)
+    this.archive.polled(this.live.lost)
   }
 
   /** The last read brought nothing. Before the first one lands the failure takes the page; after that the rows stay and `staleEl` says so. */

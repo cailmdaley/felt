@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { daemonErrorMessage, daemonFetch, DaemonBootingError } from './daemonApi.js'
-import { parseCompositeFeed } from './KanbanComposite.js'
 import { LiveFeed } from './liveFeed.js'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -26,7 +25,7 @@ describe('daemonFetch boot handling', () => {
 describe('daemonFetch conditional responses', () => {
   it('lets the live read return on 304 without parsing the feed', async () => {
     const live = new LiveFeed('', vi.fn())
-    live.hold(parseCompositeFeed({ host: 'here', fibers: [], origins: {} }), 'W/"feed"')
+    live.hold({ host: 'here', fibers: [], origins: {} }, 'W/"feed"')
     const response = new Response(null, { status: 304, headers: { ETag: 'W/"feed"' } })
     const json = vi.spyOn(response, 'json')
     vi.stubGlobal('fetch', vi.fn(async () => response))
