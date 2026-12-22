@@ -185,7 +185,7 @@ Prints the number of inboxes moved.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var uids []string
 			for _, store := range args {
-				fibers, err := felt.NewStorage(store).ListMetadataHavingFrontmatterFields([]string{"shuttle"})
+				fibers, err := felt.NewStorage(store).ListMetadataHavingFrontmatterFields([]string{"shuttle"}, false)
 				if err != nil {
 					fmt.Fprintf(a.env.Stderr, "%s: %v\n", store, err)
 					continue

@@ -160,7 +160,7 @@ func (s *sharedStore) hasPerson(name string) bool {
 	if info, err := os.Stat(desk); err != nil || !info.IsDir() || !s.holds(desk) {
 		return false
 	}
-	fibers, err := felt.NewStorage(filepath.Dir(s.Felt)).ListMetadataHavingFrontmatterFields([]string{"role"})
+	fibers, err := felt.NewStorage(filepath.Dir(s.Felt)).ListMetadataHavingFrontmatterFields([]string{"role"}, false)
 	if err != nil {
 		return false
 	}

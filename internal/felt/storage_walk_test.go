@@ -4,13 +4,12 @@ import (
 	"fmt"
 	"math/rand"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
-
-	"path"
 )
 
 // TestWalkStoreMatchesSerialReference pins the exact serial DFS contract across

@@ -2,13 +2,10 @@ package felt
 
 import (
 	"fmt"
-
 	"os"
 	"path"
 	"path/filepath"
-
 	"sort"
-
 	"strings"
 )
 

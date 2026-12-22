@@ -292,12 +292,12 @@ func TestStorageListMetadataWithModTimePopulatesModifiedAt(t *testing.T) {
 		t.Fatalf("Write() error: %v", err)
 	}
 
-	felts, err := s.ListMetadataWithModTime()
+	felts, err := s.ListMetadataHavingFrontmatterFields(nil, true)
 	if err != nil {
-		t.Fatalf("ListMetadataWithModTime() error: %v", err)
+		t.Fatalf("ListMetadataHavingFrontmatterFields() error: %v", err)
 	}
 	if len(felts) != 1 {
-		t.Fatalf("ListMetadataWithModTime() returned %d felts, want 1", len(felts))
+		t.Fatalf("ListMetadataHavingFrontmatterFields() returned %d felts, want 1", len(felts))
 	}
 	if felts[0].ModifiedAt.IsZero() {
 		t.Fatal("ModifiedAt should be populated when explicitly requested")
@@ -341,9 +341,9 @@ created-at: 2026-05-08T00:00:00Z
 		t.Fatalf("write plain fixture: %v", err)
 	}
 
-	felts, err := s.ListMetadataWithModTimeHavingFrontmatterFields([]string{"shuttle"})
+	felts, err := s.ListMetadataHavingFrontmatterFields([]string{"shuttle"}, true)
 	if err != nil {
-		t.Fatalf("ListMetadataWithModTimeHavingFrontmatterFields() error: %v", err)
+		t.Fatalf("ListMetadataHavingFrontmatterFields() error: %v", err)
 	}
 	if len(felts) != 1 {
 		t.Fatalf("filtered list returned %d felts, want 1: %#v", len(felts), felts)

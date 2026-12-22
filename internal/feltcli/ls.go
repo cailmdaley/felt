@@ -2,7 +2,6 @@ package feltcli
 
 import (
 	"fmt"
-
 	"os"
 	"path"
 	"regexp"
@@ -17,27 +16,8 @@ import (
 // listForOutput lists fibers the way the active output mode needs them: --json
 // carries mod times, and a --has filter that only names frontmatter keys is
 // pushed into the walk so unrelated fibers skip a full YAML parse.
-func frontmatterFieldsForOutput(hasFields []string) []string {
-	frontmatterFields, canPrefilter := frontmatterPrefilterFields(hasFields)
-	if canPrefilter {
-		return frontmatterFields
-	}
-	return nil
-}
-
 func listForOutput(storage *felt.Storage, hasFields []string, jsonMode bool) ([]*felt.Felt, error) {
-	frontmatterFields, canPrefilter := frontmatterPrefilterFields(hasFields)
-	prefilter := canPrefilter && len(frontmatterFields) > 0
-	if jsonMode {
-		if prefilter {
-			return storage.ListMetadataWithModTimeHavingFrontmatterFields(frontmatterFields)
-		}
-		return storage.ListMetadataWithModTime()
-	}
-	if prefilter {
-		return storage.ListMetadataHavingFrontmatterFields(frontmatterFields)
-	}
-	return storage.ListMetadata()
+	return storage.ListMetadataHavingFrontmatterFields(frontmatterPrefilterFields(hasFields), jsonMode)
 }
 
 // listForSearch reads the fibers search may match, and names the files it ruled
@@ -51,7 +31,7 @@ func listForSearch(storage *felt.Storage, hasFields []string, jsonMode bool, sea
 		return storage.ListMentioning(search.terms, mode, jsonMode)
 	}
 	if mode == felt.ParseFull {
-		felts, err = storage.ListHavingFrontmatterFields(frontmatterFieldsForOutput(hasFields), jsonMode)
+		felts, err = storage.ListHavingFrontmatterFields(frontmatterPrefilterFields(hasFields), jsonMode)
 	} else {
 		felts, err = listForOutput(storage, hasFields, jsonMode)
 	}
@@ -170,7 +150,7 @@ felt find searches the rest of it.`,
 						}
 					}
 				}
-				felts, err = storage.ListMetadataByIDs(ids, frontmatterFieldsForOutput(hasFields), view.jsonOutput())
+				felts, err = storage.ListMetadataByIDs(ids, frontmatterPrefilterFields(hasFields), view.jsonOutput())
 			}
 			if err != nil {
 				return err
@@ -697,7 +677,9 @@ func feltHasField(f *felt.Felt, field string) bool {
 	return ok
 }
 
-func frontmatterPrefilterFields(fields []string) ([]string, bool) {
+// frontmatterPrefilterFields names the frontmatter keys a fiber must hold to have
+// every one of fields, or none when the raw frontmatter cannot settle it.
+func frontmatterPrefilterFields(fields []string) []string {
 	var frontmatterFields []string
 	for _, field := range fields {
 		spec, ok := nativeFields[field]
@@ -707,7 +689,7 @@ func frontmatterPrefilterFields(fields []string) ([]string, bool) {
 			continue
 		}
 		if !spec.prefilterable {
-			return nil, false
+			return nil
 		}
 		if spec.prefilterKey != "" {
 			frontmatterFields = append(frontmatterFields, spec.prefilterKey)
@@ -715,7 +697,7 @@ func frontmatterPrefilterFields(fields []string) ([]string, bool) {
 		// prefilterable with empty prefilterKey (id): every discovered fiber
 		// has it; no frontmatter gate needed.
 	}
-	return frontmatterFields, true
+	return frontmatterFields
 }
 
 func projectFeltsJSON(felts []*felt.Felt, fields []string) ([]map[string]interface{}, error) {
