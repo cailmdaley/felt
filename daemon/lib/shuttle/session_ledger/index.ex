@@ -1,7 +1,7 @@
 defmodule Shuttle.SessionLedger.Index do
   @moduledoc """
   Which fiber and which host each session in a ledger belongs to, held in
-  memory so a board poll does not decode a ledger of up to 16 MB.
+  memory so a poll does not decode a ledger of up to 16 MB.
 
   The ledger is append-only, so a request reads only what was appended since
   the last one. A rotation moves the inodes of the live file and its `.1`
@@ -18,6 +18,9 @@ defmodule Shuttle.SessionLedger.Index do
 
   @type owner :: %{uid: String.t() | nil, host: String.t() | nil}
 
+  @typedoc "`fiber` and `at`, with `fiber_uid` and `harness` when the record has them."
+  @type pairing :: %{String.t() => String.t() | integer()}
+
   def start_link(_opts), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
   @doc """
@@ -27,6 +30,14 @@ defmodule Shuttle.SessionLedger.Index do
   @spec owners(Path.t(), [String.t()]) :: %{String.t() => owner()}
   def owners(path, sessions),
     do: GenServer.call(__MODULE__, {:owners, path, sessions}, @timeout_ms)
+
+  @doc """
+  The newest record on `host` that names a fiber, for each of `sessions` or for
+  every session there.
+  """
+  @spec pairings(Path.t(), String.t(), [String.t()] | :all) :: %{String.t() => pairing()}
+  def pairings(path, host, sessions),
+    do: GenServer.call(__MODULE__, {:pairings, path, host, sessions}, @timeout_ms)
 
   @impl true
   def init(nil), do: {:ok, %{}}
@@ -43,6 +54,13 @@ defmodule Shuttle.SessionLedger.Index do
     {:reply, owners, Map.put(ledgers, path, ledger)}
   end
 
+  def handle_call({:pairings, path, host, sessions}, _from, ledgers) do
+    ledger = follow(path, ledgers[path])
+    here = Map.get(ledger.pairings, host, %{})
+    pairings = if sessions == :all, do: here, else: Map.take(here, sessions)
+    {:reply, pairings, Map.put(ledgers, path, ledger)}
+  end
+
   # A rebuild's decoded lines are garbage many times the size of what is kept.
   @impl true
   def handle_info(:rebuilt, ledgers), do: {:noreply, ledgers, :hibernate}
@@ -52,7 +70,7 @@ defmodule Shuttle.SessionLedger.Index do
 
     with %{inodes: ^inodes} <- ledger,
          {:append, lines, offset} <- FileTail.advance(path, ledger.offset) do
-      %{ledger | offset: offset, owners: add(ledger.owners, lines)}
+      add(%{ledger | offset: offset}, lines)
     else
       :noop -> ledger
       _ -> rebuild(path, inodes)
@@ -62,25 +80,55 @@ defmodule Shuttle.SessionLedger.Index do
   # A rotation during the rebuild leaves inodes here that the next request finds
   # moved, so that one rebuilds again.
   defp rebuild(path, {rotated, _live}) do
-    owners = add(%{}, FileTail.drain(path <> ".1", 0))
+    ledger = add(%{owners: %{}, pairings: %{}}, FileTail.drain(path <> ".1", 0))
     {lines, offset, live} = FileTail.snapshot(path)
     send(self(), :rebuilt)
-    %{inodes: {rotated, live}, offset: offset, owners: add(owners, lines)}
+    ledger |> add(lines) |> Map.merge(%{inodes: {rotated, live}, offset: offset})
   end
 
-  defp add(owners, lines), do: Enum.reduce(lines, owners, &add_line/2)
+  defp add(ledger, lines), do: Enum.reduce(lines, ledger, &add_line/2)
 
-  defp add_line(line, owners) do
+  defp add_line(line, ledger) do
     # Copied, so a kept uuid does not hold the read it arrived in.
     case Jason.decode(line, strings: :copy) do
       {:ok, %{"at" => at, "session" => session} = record}
       when is_integer(at) and is_binary(session) and session != "" ->
-        Map.put(owners, session, newer(owners[session] || {at, nil, at, nil}, at, record))
+        owner = newer(ledger.owners[session] || {at, nil, at, nil}, at, record)
+
+        %{
+          ledger
+          | owners: Map.put(ledger.owners, session, owner),
+            pairings: pair(ledger.pairings, session, at, record)
+        }
 
       _ ->
-        owners
+        ledger
     end
   end
+
+  defp pair(pairings, session, at, %{"fiber" => fiber, "host" => host} = record)
+       when is_binary(fiber) and fiber != "" and is_binary(host) do
+    here = Map.get(pairings, host, %{})
+
+    if at >= (here[session]["at"] || at) do
+      pairing =
+        for {key, value} <- [
+              {"at", at},
+              {"fiber", fiber},
+              {"fiber_uid", presence(record["uid"])},
+              {"harness", presence(record["harness"])}
+            ],
+            value != nil,
+            into: %{},
+            do: {key, value}
+
+      Map.put(pairings, host, Map.put(here, session, pairing))
+    else
+      pairings
+    end
+  end
+
+  defp pair(pairings, _session, _at, _record), do: pairings
 
   # File order settles a tie.
   defp newer({host_at, host, uid_at, uid}, at, record) do

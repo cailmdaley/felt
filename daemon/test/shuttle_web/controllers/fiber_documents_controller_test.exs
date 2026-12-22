@@ -1547,33 +1547,12 @@ defmodule ShuttleWeb.FiberDocumentsControllerTest do
     Shuttle.Poller.refresh_document(poller, "tests/polled")
 
     # Building the body calls it once; answering from the remembered ETag never.
-    build = {Shuttle.FiberDocuments, :without_copies, 1}
-    :erlang.trace_pattern(build, true, [])
-
-    poll = fn etag ->
-      task =
-        Task.async(fn ->
-          receive do: (:go -> :ok)
-
-          api_conn()
-          |> put_req_header("if-none-match", etag)
-          |> get("/api/v1/fibers/composite?archived=false")
-        end)
-
-      :erlang.trace(task.pid, true, [:call])
-      send(task.pid, :go)
-      conn = Task.await(task)
-      pid = task.pid
-
-      built? =
-        receive do
-          {:trace, ^pid, :call, _} -> true
-        after
-          0 -> false
-        end
-
-      {conn.status, built?, conn |> get_resp_header("etag") |> hd()}
-    end
+    poll =
+      &traced_poll(
+        "/api/v1/fibers/composite?archived=false",
+        &1,
+        {Shuttle.FiberDocuments, :without_copies, 1}
+      )
 
     {200, true, etag} = poll.("")
     assert poll.(etag) == {304, false, etag}
@@ -1591,6 +1570,63 @@ defmodule ShuttleWeb.FiberDocumentsControllerTest do
     Shuttle.Poller.refresh_document(poller, "tests/polled")
     assert {200, true, etag} = poll.(etag)
     assert poll.(etag) == {304, false, etag}
+  end
+
+  # Catches: an unchanged 5-second viewer poll copying and stamping every row.
+  test "an owner feed poll builds the feed only once something in it changed", %{store: store} do
+    write = fn name ->
+      write_fiber!(
+        store,
+        "tests/polled",
+        "---\nname: #{name}\nstatus: active\nshuttle:\n  host: test-host\n---\n"
+      )
+    end
+
+    poll =
+      &traced_poll(
+        "/api/v1/fibers?shuttle=true",
+        &1,
+        {Shuttle.FiberDocuments, :envelope, 4}
+      )
+
+    write.("Before")
+    poller = warm_poller!(store)
+    {200, true, etag} = poll.("")
+    assert poll.(etag) == {304, false, etag}
+
+    # Another reader's ETag, or none, still gets the rows.
+    assert {200, true, ^etag} = poll.(~s("deadbeef"))
+
+    write.("After")
+    Shuttle.Poller.refresh_document(poller, "tests/polled")
+    assert {200, true, changed} = poll.(etag)
+    assert changed != etag
+    assert poll.(changed) == {304, false, changed}
+  end
+
+  # `{status, whether `mfa` was called, etag}` of one conditional GET.
+  defp traced_poll(path, etag, mfa) do
+    :erlang.trace_pattern(mfa, true, [])
+
+    task =
+      Task.async(fn ->
+        receive do: (:go -> :ok)
+        api_conn() |> put_req_header("if-none-match", etag) |> get(path)
+      end)
+
+    :erlang.trace(task.pid, true, [:call])
+    send(task.pid, :go)
+    conn = Task.await(task)
+    pid = task.pid
+
+    built? =
+      receive do
+        {:trace, ^pid, :call, _} -> true
+      after
+        0 -> false
+      end
+
+    {conn.status, built?, conn |> get_resp_header("etag") |> hd()}
   end
 
   test "GET /api/v1/fibers/composite concatenates the local feed with a cached remote feed",

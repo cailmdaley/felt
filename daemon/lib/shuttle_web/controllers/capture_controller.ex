@@ -70,6 +70,20 @@ defmodule ShuttleWeb.CaptureController do
               message: message
             })
 
+          # Queued in the Poller, so it starts later: not a failure, and not the
+          # 200 a client reads as launched.
+          {:error, :poller_busy} ->
+            conn
+            |> put_status(504)
+            |> json(%{
+              spawned: nil,
+              queued: true,
+              reason: "poller_busy",
+              message:
+                "Queued: the daemon's poller is busy. The session starts when the poller gets " <>
+                  "to it; do not send it again."
+            })
+
           {:error, {:invalid_axes, message}} ->
             conn |> put_status(422) |> json(%{spawned: false, reason: message})
 
@@ -126,6 +140,13 @@ defmodule ShuttleWeb.CaptureController do
   defp error_code(reason) when is_binary(reason), do: reason
   defp error_code(reason), do: inspect(reason)
 
-  defp capture_failed(name, reason),
-    do: %{spawned: false, reason: "forward_failed", origin: name, error: inspect(reason)}
+  # nil: an owner that timed out may have done it (`relay_json/3`).
+  defp capture_failed(name, reason) do
+    %{
+      spawned: if(reason != :timeout, do: false),
+      reason: "forward_failed",
+      origin: name,
+      error: inspect(reason)
+    }
+  end
 end

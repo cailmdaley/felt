@@ -1,8 +1,6 @@
 defmodule Shuttle.Messaging do
   @moduledoc "Fleet discovery and strictly host-addressed worker messaging."
 
-  alias Shuttle.Messaging.SessionFiberCache
-
   require Logger
 
   alias Shuttle.{
@@ -197,94 +195,23 @@ defmodule Shuttle.Messaging do
   end
 
   defp attach_session_fibers(sessions, host) do
-    index = cached_session_fiber_index(host)
-    fibers_by_session = index.fibers_by_session
+    sessions = Enum.map(sessions, &stringify_keys/1)
+    pairings = SessionLedger.pairings(host, Enum.flat_map(sessions, &List.wrap(native_id(&1))))
 
-    annotated =
-      Enum.map(sessions, fn session ->
-        session = stringify_keys(session)
-
-        with address when is_binary(address) <- Map.get(session, "address"),
-             {:ok, %{native: native}} <- parse_address(address),
-             %{"fiber" => _} = pairing <- Map.get(fibers_by_session, native) do
-          Map.merge(session, Map.take(pairing, ["fiber", "fiber_uid", "transcript_id"]))
-        else
-          _ -> session
-        end
-      end)
-
-    annotated
-  end
-
-  # Peer discovery is polled. Re-read the ledger only when either the live or
-  # rotated file changes; steady-state calls pay two stats instead of a full
-  # JSONL scan. The size and inode catch appends and rotation within one mtime
-  # second.
-  @doc "Cached session-to-fiber pairings for the local host."
-  def cached_session_fiber_index(host) do
-    path = SessionLedger.default_path()
-    token = session_ledger_file_token(path)
-
-    case SessionFiberCache.lookup() do
-      %{path: ^path, host: ^host, token: ^token, index: index} ->
-        index
-
-      _ ->
-        index = read_session_fiber_index(host)
-
-        SessionFiberCache.store(%{
-          path: path,
-          host: host,
-          token: token,
-          index: index
-        })
-
-        index
-    end
-  end
-
-  defp session_ledger_file_token(path) do
-    [path, path <> ".1"]
-    |> Enum.map(fn file ->
-      case Shuttle.FS.stat(file, time: :posix) do
-        {:ok, %File.Stat{mtime: mtime, size: size, inode: inode}} -> {mtime, size, inode}
-        _ -> nil
-      end
+    Enum.map(sessions, fn session ->
+      pairing = Map.get(pairings, native_id(session), %{})
+      Map.merge(session, Map.take(pairing, ["fiber", "fiber_uid"]))
     end)
   end
 
-  defp read_session_fiber_index(host) do
-    ledger_index =
-      SessionLedger.read_since(0)
-      |> Enum.reduce(%{}, fn record, acc ->
-        session = record["session"]
-        native = session
-        fiber = record["fiber"]
-        at = if is_integer(record["at"]), do: record["at"], else: 0
-
-        if record["host"] == host and is_binary(session) and session != "" and
-             is_binary(native) and native != "" and is_binary(fiber) and fiber != "" do
-          entry =
-            session_fiber_entry(record["uid"], fiber, if(native != session, do: session))
-            |> maybe_map_put("harness", record["harness"])
-
-          Map.update(acc, native, {at, entry}, fn {previous_at, previous_entry} ->
-            if at >= previous_at, do: {at, entry}, else: {previous_at, previous_entry}
-          end)
-        else
-          acc
-        end
-      end)
-      |> Map.new(fn {native, {_at, entry}} -> {native, entry} end)
-
-    %{fibers_by_session: ledger_index}
+  defp native_id(%{"address" => address}) when is_binary(address) do
+    case parse_address(address) do
+      {:ok, %{native: native}} -> native
+      _ -> nil
+    end
   end
 
-  defp session_fiber_entry(uid, fiber, transcript) do
-    %{"fiber" => fiber}
-    |> maybe_map_put("fiber_uid", uid)
-    |> maybe_map_put("transcript_id", transcript)
-  end
+  defp native_id(_session), do: nil
 
   defp alias_sessions(sessions, host) do
     Enum.flat_map(sessions, fn
@@ -676,8 +603,7 @@ defmodule Shuttle.Messaging do
     host = Poller.own_host_id()
 
     with {:ok, %{native: native}} <- parse_address(address),
-         %{"fiber" => fiber} = pairing <-
-           Map.get(cached_session_fiber_index(host).fibers_by_session, native) do
+         %{^native => %{"fiber" => fiber} = pairing} <- SessionLedger.pairings(host, [native]) do
       identifier = pairing["fiber_uid"] || fiber
 
       label = if from == "", do: "someone", else: from
@@ -833,9 +759,6 @@ defmodule Shuttle.Messaging do
     |> String.to_charlist()
     |> Enum.any?(&(&1 < 32 or &1 == 127))
   end
-
-  defp maybe_map_put(map, _key, value) when not is_binary(value) or value == "", do: map
-  defp maybe_map_put(map, key, value), do: Map.put(map, key, value)
 
   defp stringify_keys(map), do: Map.new(map, fn {k, v} -> {to_string(k), v} end)
   defp render_error(reason) when is_binary(reason), do: reason

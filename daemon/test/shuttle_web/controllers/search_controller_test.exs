@@ -69,6 +69,37 @@ defmodule ShuttleWeb.SearchControllerTest do
     assert Jason.decode!(conn.resp_body) == %{"query" => "", "results" => [], "errors" => []}
   end
 
+  defmodule HeldRunner do
+    def cmd("felt", args, opts) do
+      test = Shuttle.Env.app(:search_test_pid)
+      send(test, {:felt, self()})
+      receive do: (:release -> MockRunner.cmd("felt", args, opts))
+    end
+  end
+
+  # Catches: two boards searching for the same words each walking every store.
+  test "identical searches at once run felt once" do
+    Shuttle.Test.Env.put_app_env(:search_test_pid, self())
+    Shuttle.Test.Env.put_app_env(:felt_runner, HeldRunner)
+    search = fn limit -> get(api_conn(), "/api/v1/search?q=search&limit=#{limit}") end
+
+    first = Task.async(fn -> search.(25) end)
+    assert_receive {:felt, held}, 5_000
+    second = Task.async(fn -> search.(1) end)
+
+    key =
+      Shuttle.Env.scope_key({:search, "/tmp/shuttle-search-controller-test-store", "search"})
+
+    Shuttle.Test.PollerCase.wait_until(fn ->
+      match?(%{^key => {_, [_, _]}}, :sys.get_state(Shuttle.SingleFlight).flights)
+    end)
+
+    send(held, :release)
+    hits = &(Task.await(&1, 30_000) |> json_response(200) |> Map.fetch!("results") |> length())
+    assert {hits.(first), hits.(second)} == {2, 1}
+    refute_received {:felt, _}
+  end
+
   test "matches on name, id, outcome and body, and says which" do
     conn = get(api_conn(), "/api/v1/search?q=search")
     assert conn.status == 200
