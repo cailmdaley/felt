@@ -34,7 +34,6 @@ defmodule Shuttle.PollerBreakerTest do
     assert {:ok, _session} = Poller.dispatch_fiber(poller, fiber_id, force: true, ad_hoc: true)
 
     end_worker_session(poller, fiber_id)
-    :sys.get_state(poller, @state_timeout)
 
     path = "#{MockRunner.felt_dir()}/#{fiber_id}/#{leaf}.md"
     assert {:ok, _, _, fm, _} = Shuttle.FiberDoc.read_path(path)

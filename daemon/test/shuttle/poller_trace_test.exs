@@ -310,7 +310,8 @@ defmodule Shuttle.PollerTraceTest do
        end, 0}
     ])
 
-    apply(:dbg, :p, [poller, [:call]])
+    # The launch runs in a process of its own.
+    for pids <- [poller, :new], do: apply(:dbg, :p, [pids, [:call]])
     apply(:dbg, :tpl, [Shuttle.FS, :dir?, :x])
     apply(:dbg, :tpl, [Shuttle.FS, :read_link, :x])
 
@@ -331,7 +332,7 @@ defmodule Shuttle.PollerTraceTest do
       |> Enum.take_while(&(&1 != :done))
       |> Enum.map(fn {:ok, call} -> call end)
       |> Enum.filter(fn
-        {_mod, _fun, arg} -> String.contains?(arg, "Mobile Documents")
+        {_mod, _fun, arg} -> String.starts_with?(arg, home)
         nil -> false
       end)
     end

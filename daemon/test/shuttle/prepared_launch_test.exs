@@ -170,7 +170,12 @@ defmodule Shuttle.PreparedLaunchTest do
     assert_unresolved(poller, id, session, facts, root)
     before = :sys.get_state(poller).poll_cycles
     send(poller, :run_poll_cycle)
-    eventually(fn -> :sys.get_state(poller).poll_cycles > before end)
+
+    eventually(fn ->
+      state = :sys.get_state(poller)
+      state.poll_cycles > before and settled?(state)
+    end)
+
     assert_unresolved(poller, id, session, facts, root)
     GenServer.stop(poller)
     {:ok, restarted} = start_poller!(opts)
@@ -248,7 +253,12 @@ defmodule Shuttle.PreparedLaunchTest do
     for _ <- 1..3 do
       cycles = :sys.get_state(poller).poll_cycles
       send(poller, :run_poll_cycle)
-      eventually(fn -> :sys.get_state(poller).poll_cycles > cycles end)
+
+      eventually(fn ->
+        state = :sys.get_state(poller)
+        state.poll_cycles > cycles and settled?(state)
+      end)
+
       assert_unresolved(poller, id, worker.session, facts, root)
     end
 
@@ -306,6 +316,7 @@ defmodule Shuttle.PreparedLaunchTest do
       Env.put_app_env(:prepared_fault, nil)
       send(poller, {:retry_prepared_dispatch, id, session})
       assert_receive :prepared_marker_written
+      await_operations!(poller)
       [{_, worker}] = Map.to_list(:sys.get_state(poller).running)
       refute worker[:dispatch_mirror_pending]
 
@@ -413,7 +424,7 @@ defmodule Shuttle.PreparedLaunchTest do
     [{_, worker}] = Map.to_list(:sys.get_state(poller).running)
     send(poller, {:retry_identity, id, worker.identity_token})
     assert_receive :prepared_marker_written
-    :sys.get_state(poller)
+    await_operations!(poller)
     assert Poller.session_uuid(poller, id) == facts["session_uuid"]
 
     assert get_in(FeltStoreRunner.fiber(id), ["shuttle", "runtime", "dispatched_at"]) ==
@@ -484,7 +495,7 @@ defmodule Shuttle.PreparedLaunchTest do
     Env.put_app_env(:prepared_fault, nil)
     send(poller, {:retry_prepared_dispatch, id, session})
     assert_receive :prepared_marker_written
-    :sys.get_state(poller)
+    await_operations!(poller)
 
     assert get_in(FeltStoreRunner.fiber(id), ["shuttle", "runtime", "dispatched_at"]) ==
              facts["dispatched_at"]

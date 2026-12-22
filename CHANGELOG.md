@@ -31,6 +31,7 @@ maintainer declares ([Versioning](docs/dev/releasing.md#versioning)).
 
 ### Changed
 
+- **One slow launch or stop no longer holds up the rest of Shuttle.** Launches, stops, claims and captures run beside the daemon's poll, in turn for each thread. While one hangs you can stop another thread, start several at once, and read a current board. They used to run one after another, and everything else waited.
 - **Running threads come before review in the Rex list.** After the threads that wait on you, the list shows what is running, then channels. Threads that ended and await review stand among the recent ones by date, where hundreds of them used to come first.
 - **The Shuttle list in Rex opens on the threads that are still open.** Tempered and discarded threads sit behind **Finished threads…**, its last line. They were most of a long-lived store's list, and all of it was sent to a phone each time. Actions on the thread in front of you (Temper, Rest, Open Page) and New Thread no longer read the list at all. Run `shuttle rex-setup`, then `rex config reload`, after upgrading.
 - **An open board shows a change within about a second.** The daemon tells open pages when the board changed, and they read only the rows that did, so a question or a finished run no longer waits up to 15 seconds, and on a phone's connection each change costs a few rows and not the whole board.

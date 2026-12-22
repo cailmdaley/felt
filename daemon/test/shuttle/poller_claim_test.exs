@@ -316,7 +316,7 @@ defmodule Shuttle.PollerClaimTest do
              "2026-01-02T00:00:00Z"
 
     notify_worker_exit(poller, id)
-    :sys.get_state(poller, @state_timeout)
+    await_operations!(poller)
     fiber = MockRunner.fiber(id)
     assert fiber["status"] == "active"
     assert get_in(fiber, ["shuttle", "runtime", "thread_exit_verb"]) == "handed off"
@@ -395,7 +395,7 @@ defmodule Shuttle.PollerClaimTest do
     path = MockRunner.fiber(id)["path"]
     before = File.read!(path)
     notify_worker_exit(poller, id)
-    :sys.get_state(poller, @state_timeout)
+    await_operations!(poller)
     assert File.read!(path) == before
     assert MockRunner.fiber(id)["status"] == "active"
   end
@@ -961,6 +961,15 @@ defmodule Shuttle.PollerClaimTest do
     assert {:ok, _} = capture.(nil, "/tmp")
     assert {:ok, _} = capture.(nil, "/tmp")
     assert length(capture_launches()) == 4
+
+    # A repeat that arrives while the first still launches waits for it.
+    answers =
+      for _ <- 1..3, do: Task.async(fn -> capture.("human-3", "/tmp") end)
+
+    sessions = for {:ok, %{session: session}} <- Task.await_many(answers), do: session
+    assert length(sessions) == 3
+    assert length(Enum.uniq(sessions)) == 1
+    assert length(capture_launches()) == 5
   end
 
   defp capture_launches do

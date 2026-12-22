@@ -207,10 +207,7 @@ defmodule Shuttle.Test.PollerCase do
   # `poll_cycles` to tick. Callers pass a poll_interval_ms far longer than the
   # test, so no further cycle can start behind the assertions.
   def settle_poller!(poller) do
-    assert wait_until(fn ->
-             state = :sys.get_state(poller, @state_timeout)
-             state.poll_cycles > 0 and not state.poll_check_in_progress
-           end)
+    assert wait_until(fn -> settled?(:sys.get_state(poller, @state_timeout)) end)
 
     :ok
   end
@@ -221,7 +218,11 @@ defmodule Shuttle.Test.PollerCase do
 
     send(poller, :run_poll_cycle)
 
-    assert wait_until(fn -> :sys.get_state(poller, @state_timeout).poll_cycles > before end)
+    assert wait_until(fn ->
+             state = :sys.get_state(poller, @state_timeout)
+             state.poll_cycles > before and settled?(state)
+           end)
+
     await_publication!(poller)
     :ok
   end
@@ -385,7 +386,7 @@ defmodule Shuttle.Test.PollerCase do
     end)
 
     notify_worker_exit(poller, fiber_id)
-    :sys.get_state(poller, @state_timeout)
+    await_operations!(poller)
     await_publication!(poller)
   end
 
@@ -741,5 +742,6 @@ defmodule Shuttle.Test.PollerCase do
     %{pid: watcher, session: session} = Poller.worker_status(poller, fiber_id)
     MockRunner.remove_tmux_session(session)
     send(poller, {:worker_exited, fiber_id, watcher, session, :normal_exit})
+    await_operations!(poller)
   end
 end

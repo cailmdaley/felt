@@ -542,7 +542,7 @@ defmodule ShuttleWeb.ApiContractWorkerTest do
     state = :sys.get_state(poller, :infinity)
 
     cond do
-      state.poll_cycles > before and not state.poll_check_in_progress ->
+      state.poll_cycles > before and Shuttle.Test.PollerHelpers.settled?(state) ->
         :ok
 
       attempts == 0 ->

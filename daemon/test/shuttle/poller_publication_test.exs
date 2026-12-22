@@ -30,7 +30,11 @@ defmodule Shuttle.PollerPublicationTest do
     end
 
     def cmd("shuttle", ["-C", _store, "resume" | _] = args, opts) do
-      send(Shuttle.Env.app(:publication_test_pid), {:lifecycle_write, self(), args})
+      send(
+        Shuttle.Env.app(:publication_test_pid),
+        {:lifecycle_write, hd(Process.get(:"$callers")), args}
+      )
+
       Store.cmd("shuttle", args, opts)
     end
 

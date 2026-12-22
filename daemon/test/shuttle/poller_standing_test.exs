@@ -352,7 +352,11 @@ defmodule Shuttle.PollerStandingTest do
 
     # The held poll completes and applies against current state.
     send(reader, :release_ls)
-    assert wait_until(fn -> :sys.get_state(poller, @state_timeout).poll_cycles > cycles end)
+
+    assert wait_until(fn ->
+             state = :sys.get_state(poller, @state_timeout)
+             state.poll_cycles > cycles and settled?(state)
+           end)
 
     assert File.read!(doc_path) =~ "status: active",
            "a poll completing after the resume reverted it to paused"
@@ -547,6 +551,8 @@ defmodule Shuttle.PollerStandingTest do
         felt_stores: [MockRunner.felt_root()]
       )
 
+    # The poll must not find the occurrence due and start it first.
+    settle_poller!(poller)
     set_resolved_occurrences(fiber_id, ~U[2026-11-02 08:00:00Z], ~U[2026-11-09 08:00:00Z])
     assert {:ok, _session} = Poller.dispatch_fiber(poller, fiber_id, force: true)
 
