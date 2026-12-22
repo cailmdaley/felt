@@ -1370,6 +1370,7 @@ describe('the desk page', () => {
   let paletteItems: Array<{ id: string; kind: string; title: string; subtitle?: string | null; detail?: string | null; fiber_id?: string | null; origin?: string | null }>
   let paletteStatus: number
   let captureStatus: number
+  let captureWent = false
   let feeds: PageFeed[]
   let pages: DeskPage[]
 
@@ -1401,7 +1402,7 @@ describe('the desk page', () => {
       if (url.startsWith('/api/v1/channels/dismissed')) return json({ dismissed: [], reach_ms: 14 * 86_400_000 })
       if (url === '/api/v1/palette' && method === 'GET') return paletteStatus !== 200 ? new Response('{}', { status: paletteStatus }) : json({ focused: null, default_project_dir: '/stores/loom', items: paletteItems })
       if (url === '/api/v1/capture' && method === 'POST') {
-        return new Response(JSON.stringify(captureStatus === 200 ? { spawned: true } : { error: 'capture failed' }), {
+        return new Response(JSON.stringify(captureStatus === 200 ? { spawned: true, went: captureWent } : { error: 'capture failed' }), {
           status: captureStatus,
           headers: { 'Content-Type': 'application/json' },
         })
@@ -1904,7 +1905,7 @@ describe('the desk page', () => {
     expect(JSON.parse(capturePosts[0]!.body!)).toStrictEqual({ prompt: 'investigate weak lensing residuals' })
     const said = page.el.querySelector<HTMLElement>(':scope > .pg-said')!
     expect(said.hidden).toBe(false)
-    expect(said.textContent).toBe('Started capture session…')
+    expect(said.textContent).toBe('Started a new thread.')
 
     // Escape clears the query, closes the dropdown, and returns focus to input even when a result button is focused.
     input.value = 'calibration'
@@ -1924,6 +1925,27 @@ describe('the desk page', () => {
     input.dispatchEvent(new Event('focus'))
     await settle(); await settle()
     expect(requests.filter(each => each.url === '/api/v1/palette')).toHaveLength(2)
+  })
+
+  it("on a phone, a new thread is asked to open in Rex there, and the page says whether it did", async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
+    const { page } = await openDesk()
+    const said = page.el.querySelector<HTMLElement>(':scope > .pg-said')!
+    const start = async (): Promise<void> => {
+      const input = page.el.querySelector<HTMLInputElement>('.pg-desk-search-input')!
+      input.value = 'check the masks'
+      input.dispatchEvent(new Event('input'))
+      await settle()
+      page.el.querySelector<HTMLButtonElement>('.pg-desk-search-capture')!.click()
+      await settle(); await settle()
+    }
+    captureWent = true
+    await start()
+    expect(JSON.parse(posts().filter(each => each.url === '/api/v1/capture').at(-1)!.body!)).toStrictEqual({ prompt: 'check the masks', focus: true, platform: 'ios' })
+    expect(said.textContent).toBe('Started a new thread in Rex — tap ✓')
+    captureWent = false
+    await start()
+    expect(said.textContent).toBe('Started a new thread.')
   })
 
   it('mountPage mounts DeskPage for /desk', async () => {
