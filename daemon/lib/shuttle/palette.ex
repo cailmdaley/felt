@@ -19,6 +19,11 @@ defmodule Shuttle.Palette do
   @doc """
   Gather live composite fibers, host pages config, and Rex bindings, then
   build the palette payload `%{focused: map() | nil, default_project_dir: String.t() | nil, items: [map()]}`.
+
+  `"show"` picks the part a reader needs, since a store's finished threads far
+  outnumber the rest and a phone is sent every item: `"open"` leaves tempered
+  and discarded threads out for one item that offers them, `"finished"` gives
+  only those, and `"focused"` only the actions on the focused thread.
   """
   @spec fetch(map()) :: %{
           focused: map() | nil,
@@ -34,6 +39,7 @@ defmodule Shuttle.Palette do
       desk?: desk?,
       bindings: bindings_doc,
       page_focus: Shuttle.PageFocus.all(),
+      show: params["show"],
       default_project_dir: default_project_dir(),
       fiber_id: non_empty(params["fiber_id"]),
       session_id: non_empty(params["session_id"]),
@@ -69,16 +75,32 @@ defmodule Shuttle.Palette do
         Keyword.get(opts, :block_id)
       )
 
-    desk_items = if desk?, do: surface_items(), else: []
-    action_items = focused_actions(focused_entry)
+    head =
+      if(desk?, do: surface_items(), else: []) ++
+        [new_thread_item()] ++ focused_actions(focused_entry)
 
-    thread_items =
-      normalized
+    threads = fn entries ->
+      entries
       |> Enum.sort_by(&sort_key(&1, chosen_roots))
       |> Enum.map(&entry_item(&1, chosen_roots))
+    end
 
     items =
-      Enum.take(desk_items ++ [new_thread_item()] ++ action_items ++ thread_items, @max_items)
+      case Keyword.get(opts, :show) do
+        "focused" ->
+          focused_actions(focused_entry)
+
+        "finished" ->
+          normalized |> Enum.filter(&finished?/1) |> threads.() |> Enum.take(@max_items)
+
+        "open" ->
+          {finished, open} = Enum.split_with(normalized, &finished?/1)
+          last = if finished == [], do: [], else: [finished_item()]
+          Enum.take(head ++ threads.(open), @max_items - 1) ++ last
+
+        _ ->
+          Enum.take(head ++ threads.(normalized), @max_items)
+      end
 
     %{
       focused: focused_summary(focused_entry),
@@ -349,6 +371,21 @@ defmodule Shuttle.Palette do
     }
   end
 
+  defp finished_item do
+    %{
+      id: "finished",
+      kind: "finished",
+      title: "Finished threads…",
+      subtitle: "Look among the tempered and discarded",
+      detail: "more",
+      icon: "document",
+      fiber_id: nil,
+      origin: nil
+    }
+  end
+
+  defp finished?(entry), do: entry.column in ["tempered", "discarded"]
+
   defp focused_summary(nil), do: nil
 
   defp focused_summary(entry) do
@@ -438,7 +475,7 @@ defmodule Shuttle.Palette do
   end
 
   defp entry_item(entry, chosen_roots) do
-    ch? = entry.column not in ["tempered", "discarded"] and channel?(entry, chosen_roots)
+    ch? = not finished?(entry) and channel?(entry, chosen_roots)
     kind = if ch?, do: "channel", else: "thread"
     tier = attention_tier(entry, ch?)
 
@@ -455,7 +492,7 @@ defmodule Shuttle.Palette do
   end
 
   defp sort_key(entry, chosen_roots) do
-    ch? = entry.column not in ["tempered", "discarded"] and channel?(entry, chosen_roots)
+    ch? = not finished?(entry) and channel?(entry, chosen_roots)
     tier = attention_tier(entry, ch?)
     {tier, -entry.recency_ms, entry.slug}
   end

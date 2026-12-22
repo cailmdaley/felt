@@ -1,3 +1,4 @@
+import { boardStream, type BoardStream } from './boardStream.js'
 import { getDaemonJson, postDaemonJson } from './daemonApi.js'
 
 /** A voice write unanswered this long fails, so the writes queued behind it still go. */
@@ -77,17 +78,16 @@ export interface VoiceUpdate {
 }
 
 /**
- * One visible-tab poll, one ordered write stream and one event stream per
- * board, the stream open only while the tab is visible. It carries the voice
- * target and `onOpen`, a page a session asked for.
+ * One visible-tab poll and one ordered write stream per board. From the
+ * document's {@link BoardStream} it hears the voice target as it moves, and
+ * `onOpen`, a page a session asked for.
  */
 export class Voice {
   status: VoiceStatus | null = null
   onOpen: ((open: BoardOpen) => void) | null = null
-  private events: EventSource | null = null
-  private eventsRecorder: string | undefined
+  private readonly stream: BoardStream
+  private unhear: Array<() => void> = []
   private recorder: string | undefined
-  private eventsTimer: number | null = null
   private timer: number | null = null
   private expectedEnabled: boolean | null = null
   private settingsRetries = 0
@@ -97,14 +97,11 @@ export class Voice {
   private listeners = new Set<() => void>()
   private mounted = false
   private base: string
-  constructor(base: string) { this.base = base }
+  constructor(base: string) { this.base = base; this.stream = boardStream(base) }
   subscribe(fn: () => void): () => void { this.listeners.add(fn); return () => this.listeners.delete(fn) }
   private notify(): void {
     if (this.status) this.recorder = this.status.available ? (this.status.recorder ?? this.recorder) : undefined
-    if (this.status && this.eventsRecorder !== this.status.recorder) {
-      this.closeEvents()
-      this.openEvents()
-    }
+    if (this.mounted) this.stream.follow(this.recorder)
     this.listeners.forEach(fn => fn())
   }
   mount(): void {
@@ -112,46 +109,25 @@ export class Voice {
     document.addEventListener('visibilitychange', this.visibility)
     window.addEventListener('shuttle-voice-settings-saved', this.settingsSaved)
     void this.poll()
-    this.openEvents()
-  }
-  /** A stream refused outright, as by a daemon still booting after a deploy, is reopened after 5 s. */
-  private openEvents = (): void => {
-    this.eventsTimer = null
-    if (!this.mounted || this.events || document.hidden || typeof EventSource === 'undefined') return
-    this.eventsRecorder = this.recorder
-    const query = new URLSearchParams()
-    if (this.eventsRecorder) query.set('recorder', this.eventsRecorder)
-    const events = new EventSource(`${this.base}/api/v1/voice/events${query.size ? `?${query}` : ''}`)
-    events.addEventListener('target', this.pushed)
-    events.addEventListener('page', event => this.onOpen?.(JSON.parse((event as MessageEvent<string>).data) as BoardOpen))
-    events.addEventListener('error', () => {
-      if (this.events === events && events.readyState === EventSource.CLOSED && this.eventsTimer === null) {
-        this.events = null
-        this.eventsTimer = window.setTimeout(this.openEvents, 5_000)
-      }
-    })
-    this.events = events
-  }
-  private closeEvents(): void {
-    this.events?.close()
-    this.events = null
-    if (this.eventsTimer !== null) window.clearTimeout(this.eventsTimer)
-    this.eventsTimer = null
+    this.unhear = [
+      this.stream.on('target', this.pushed),
+      this.stream.on('page', data => this.onOpen?.(JSON.parse(data) as BoardOpen)),
+    ]
   }
   dispose(): void {
     this.mounted = false
     document.removeEventListener('visibilitychange', this.visibility)
     window.removeEventListener('shuttle-voice-settings-saved', this.settingsSaved)
-    this.closeEvents()
+    for (const off of this.unhear.splice(0)) off()
     if (this.timer !== null) window.clearTimeout(this.timer)
     this.read?.abort()
     this.read = null
   }
   /** A pushed route shows at once; a read already in flight is stale and dropped. */
-  private pushed = (event: Event): void => {
+  private pushed = (data: string): void => {
     if (!this.status) return
     this.revision++
-    const target = JSON.parse((event as MessageEvent<string>).data) as VoiceStatus['target']
+    const target = JSON.parse(data) as VoiceStatus['target']
     this.status = { ...this.status, target, destination: this.status.enabled ? target : null }
     this.notify()
   }
@@ -164,7 +140,6 @@ export class Voice {
   }
   private visibility = (): void => {
     if (document.hidden) {
-      this.closeEvents()
       if (this.timer !== null) window.clearTimeout(this.timer)
       this.timer = null
       this.read?.abort()
@@ -174,7 +149,6 @@ export class Voice {
         this.read = null
       }
       void this.poll()
-      this.openEvents()
     }
   }
   set(values: VoiceUpdate): Promise<void> {

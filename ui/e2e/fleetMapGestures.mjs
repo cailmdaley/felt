@@ -204,7 +204,10 @@ try {
   cursor.y += 50
   before = await readView(d)
   await d.mouse.move(cursor.x, cursor.y)
+  const still = await d.evaluate(() => document.querySelector('.pg-map').dataset.view)
   for (let i = 0; i < 5; i++) await d.mouse.wheel(0, -120)
+  // The wheel is sent without waiting for the page to feel it.
+  await d.waitForFunction(still => document.querySelector('.pg-map').dataset.view !== still, still)
   await settled(d)
   after = await readView(d)
   assert.ok(after.upp < before.upp * 0.6, `the wheel zooms in (${before.upp} -> ${after.upp})`)

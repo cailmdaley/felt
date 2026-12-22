@@ -1092,11 +1092,7 @@ defmodule Shuttle.MapTerrain do
     payload = %{
       "generatedAt" => DateTime.to_iso8601(now_dt),
       "origins" => origins,
-      "mapConfig" => %{
-        "seas" => config.seas,
-        "pins" => config.pins,
-        "quiet" => Map.get(config, :quiet, [])
-      },
+      "mapConfig" => %{"quiet" => Map.get(config, :quiet, [])},
       "continents" => continents,
       "areas" => areas,
       "areaLinks" => area_links,
