@@ -16,6 +16,7 @@ export class PhoneListening {
   readonly session: AudioSession
   private launch: string | null = null
   private recorder: string | null = null
+  private muted = false
   private attempt = 0
   private checkTimer: number | null = null
   private mounted = false
@@ -42,6 +43,7 @@ export class PhoneListening {
       createRelay: (launch, events) => new RelayLink({
         url: relayUrl(shuttleBase, window.location, launch, this.recorder),
         loadEncoder: tryCreateOpusChunkEncoder,
+        muted: () => this.muted,
         ...events,
       }),
       lock: new ScreenLock(),
@@ -84,6 +86,7 @@ export class PhoneListening {
   }
 
   observe(voice: VoiceStatus | null): void {
+    if (voice) this.muted = voice.muted
     // An unavailable status is not evidence that the launch ended.
     if (this.launch && voice && (!voice.enabled || voice.source !== 'phone' || voice.launch !== this.launch || voice.recorder !== this.recorder || voice.state === 'failed')) this.cancel()
   }

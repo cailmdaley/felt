@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AudioEncoderLike } from './opus'
-import { BUFFERED_LIMIT, BUFFERED_LIMIT_OPUS, SILENCE_KEEPALIVE_MS, type LinkState } from './phoneState'
+import { BUFFERED_LIMIT, BUFFERED_LIMIT_OPUS, HELD_CHUNKS, PUMP_MS, SILENCE_KEEPALIVE_MS, type LinkState } from './phoneState'
 import { RelayLink, type RelayOptions, type SocketLike } from './relay'
 
 class FakeSocket implements SocketLike {
@@ -13,6 +13,8 @@ class FakeSocket implements SocketLike {
   onerror: ((event: Event) => void) | null = null
   url: string
   sent: number[] = []
+  /** The first sample of each chunk: tests number what they send, and quiet is 0. */
+  heard: number[] = []
   sentText: string[] = []
   closedWith: number | null = null
   /** Handlers as first assigned, to fire stale events after the relay detaches. */
@@ -30,6 +32,7 @@ class FakeSocket implements SocketLike {
       this.sentText.push(data)
     } else {
       this.sent.push(data.byteLength)
+      this.heard.push(new Int16Array(data)[0] ?? 0)
     }
   }
 
@@ -60,6 +63,9 @@ class FakeSocket implements SocketLike {
 }
 
 const OPEN_TIMEOUT = 10_000
+const NOT_BACKOFF = [OPEN_TIMEOUT, SILENCE_KEEPALIVE_MS, PUMP_MS]
+/** 100 ms of PCM whose samples all read `n`. */
+const spoken = (n: number) => new Int16Array(1_600).fill(n).buffer
 
 function harness(extra: Partial<RelayOptions> = {}) {
   const sockets: FakeSocket[] = []
@@ -92,14 +98,23 @@ function harness(extra: Partial<RelayOptions> = {}) {
     now: () => clock,
     ...extra,
   })
-  const backoffs = () => timers.filter((timer) => timer.ms !== OPEN_TIMEOUT && timer.ms !== SILENCE_KEEPALIVE_MS).map((timer) => timer.ms)
-  const runBackoff = () => timers.filter((timer) => timer.ms !== OPEN_TIMEOUT && timer.ms !== SILENCE_KEEPALIVE_MS && !timer.cleared).at(-1)!.run()
+  const backoffs = () => timers.filter((timer) => !NOT_BACKOFF.includes(timer.ms)).map((timer) => timer.ms)
+  const runBackoff = () => timers.filter((timer) => !NOT_BACKOFF.includes(timer.ms) && !timer.cleared).at(-1)!.run()
   const activeKeepalive = () => timers.filter((timer) => timer.ms === SILENCE_KEEPALIVE_MS && !timer.cleared).at(-1)
-  return { relay, sockets, timers, links, losses, backoffs, runBackoff, activeKeepalive, tick: (ms: number) => { clock += ms } }
+  const pump = () => timers.filter((timer) => timer.ms === PUMP_MS && !timer.cleared).at(-1)?.run()
+  const tick = (ms: number) => { clock += ms }
+  /** Speak chunks `from` to `to`, 100 ms apart. */
+  const speak = (from: number, to: number) => {
+    for (let n = from; n <= to; n++) {
+      tick(100)
+      relay.send(spoken(n))
+    }
+  }
+  return { relay, sockets, timers, links, losses, backoffs, runBackoff, activeKeepalive, pump, tick, speak }
 }
 
 describe('relay link', () => {
-  it('sends nothing until hark listens, then streams; nothing is held for later', () => {
+  it('sends nothing until hark listens, then streams; nothing from before that is held', () => {
     const { relay, sockets, links, losses } = harness()
     relay.send(new ArrayBuffer(10))
     relay.open()
@@ -117,46 +132,150 @@ describe('relay link', () => {
     expect(losses).toEqual([])
   })
 
-  it('a drop after listening is a loss from the drop until audio flows again', () => {
-    const { relay, sockets, losses, backoffs, runBackoff, tick } = harness()
+  it('holds what is said while the link is down and sends it in order once it is back', () => {
+    const { relay, sockets, losses, backoffs, runBackoff, speak } = harness()
     relay.open()
     sockets[0].listening()
-    tick(500)
+    speak(1, 2)
     sockets[0].drop(1006)
     expect(relay.link).toBe('reconnecting')
-    expect(relay.lostSince).toBe(1_500)
-    expect(losses).toEqual([[1_500, null]])
     expect(backoffs()).toEqual([500])
-    relay.send(new ArrayBuffer(8))
+    speak(3, 4)
 
     runBackoff()
     expect(sockets).toHaveLength(2)
     sockets[1].drop(1006)
     expect(backoffs()).toEqual([500, 1000])
+    speak(5, 6)
     runBackoff()
     sockets[2].listening()
-    tick(2_000)
-    relay.send(new ArrayBuffer(8))
-    expect(sockets[2].sent).toEqual([8])
-    expect(losses).toEqual([[1_500, null], [1_500, 3_500]])
-    expect(relay.lostSince).toBeNull()
+    speak(7, 7)
+    expect([sockets[0].heard, sockets[2].heard]).toEqual([[1, 2], [3, 4, 5, 6, 7]])
+    expect(losses).toEqual([])
     // A successful open resets the backoff.
     sockets[2].drop(1006)
     expect(backoffs().at(-1)).toBe(500)
   })
 
-  it('drops chunks while the socket cannot keep up, and counts them as lost', () => {
-    const { relay, sockets, losses } = harness()
+  it('drops the oldest once a minute is held, and says when the loss began and ended', () => {
+    const { relay, sockets, losses, runBackoff, speak } = harness()
+    relay.open()
+    sockets[0].listening()
+    sockets[0].drop(1006)
+    speak(1, HELD_CHUNKS + 3)
+    expect(relay.lostSince).toBe(1_100)
+    expect(losses).toEqual([[1_100, null]])
+    runBackoff()
+    sockets[1].listening()
+    expect(sockets[1].heard).toHaveLength(HELD_CHUNKS)
+    expect(sockets[1].heard[0]).toBe(4)
+    expect(losses).toEqual([[1_100, null], [1_100, 1_400]])
+    expect(relay.lostSince).toBeNull()
+  })
+
+  it('holds chunks while the socket cannot keep up, and sends them as it drains', () => {
+    const { relay, sockets, losses, pump, speak } = harness()
     relay.open()
     sockets[0].listening()
     sockets[0].bufferedAmount = BUFFERED_LIMIT
-    relay.send(new ArrayBuffer(3_200))
-    expect(sockets[0].sent).toEqual([])
-    expect(losses).toEqual([[1_000, null]])
+    speak(1, 2)
+    pump()
+    expect(sockets[0].heard).toEqual([])
     sockets[0].bufferedAmount = 0
-    relay.send(new ArrayBuffer(3_200))
-    expect(sockets[0].sent).toEqual([3_200])
-    expect(losses.at(-1)).toEqual([1_000, 1_000])
+    pump()
+    expect(sockets[0].heard).toEqual([1, 2])
+    expect(losses).toEqual([])
+  })
+
+  it('sends again what a closed socket still had in its buffer, and nothing it had sent', () => {
+    const { relay, sockets, runBackoff, speak } = harness()
+    relay.open()
+    sockets[0].listening()
+    speak(1, 3)
+    sockets[0].bufferedAmount = 3_200
+    speak(4, 4)
+    sockets[0].bufferedAmount = 2 * 3_200
+    sockets[0].drop(1006)
+    speak(5, 5)
+    runBackoff()
+    sockets[1].listening()
+    expect(sockets[1].heard).toEqual([3, 4, 5])
+  })
+
+  it('replaces an open socket that has stopped moving', () => {
+    const { relay, sockets, runBackoff, speak } = harness()
+    relay.open()
+    sockets[0].listening()
+    speak(1, 1)
+    sockets[0].bufferedAmount = BUFFERED_LIMIT
+    speak(2, 90)
+    expect(sockets[0].closedWith).toBe(1000)
+    expect(relay.link).toBe('reconnecting')
+    runBackoff()
+    sockets[1].listening()
+    expect(sockets[1].heard.at(-1)).toBe(90)
+  })
+
+  it('keeps the quiet between held words at its length', () => {
+    const { relay, sockets, runBackoff, speak, tick } = harness()
+    relay.open()
+    sockets[0].listening()
+    sockets[0].drop(1006)
+    speak(1, 1)
+    relay.sendSilence(400)
+    tick(2_900)
+    speak(2, 2)
+    // 3 s after the first word: 4 chunks of pre-roll come with the second, and 25 of quiet between.
+    relay.sendSilence(400)
+    tick(600)
+    runBackoff()
+    sockets[1].listening()
+    expect(sockets[1].heard).toEqual([1, ...Array(25).fill(0), 2, 0, 0])
+    expect(sockets[1].sentText).toEqual(['{"type":"silence","pre_roll_ms":0}'])
+  })
+
+  it('counts quiet from the drop when the daemon was filling it', () => {
+    const { relay, sockets, runBackoff, speak, tick } = harness()
+    relay.open()
+    sockets[0].listening()
+    relay.sendSilence(400)
+    tick(5_000)
+    sockets[0].drop(1006)
+    tick(900)
+    speak(1, 1)
+    runBackoff()
+    sockets[1].listening()
+    expect(sockets[1].heard).toEqual([...Array(9).fill(0), 1])
+  })
+
+  it('never holds what the muted mic hears', () => {
+    let muted = true
+    const { relay, sockets, runBackoff, speak } = harness({ muted: () => muted })
+    relay.open()
+    sockets[0].listening()
+    speak(1, 1)
+    sockets[0].drop(1006)
+    speak(2, 3)
+    muted = false
+    speak(4, 4)
+    runBackoff()
+    sockets[1].listening()
+    expect([sockets[0].heard, sockets[1].heard]).toEqual([[1], [0, 0, 4]])
+  })
+
+  it('holds nothing past close or a terminal state', () => {
+    for (const end of ['close', 'ended'] as const) {
+      const { relay, sockets, speak } = harness()
+      relay.open()
+      sockets[0].listening()
+      sockets[0].bufferedAmount = BUFFERED_LIMIT
+      speak(1, 3)
+      if (end === 'close') relay.close()
+      else sockets[0].drop(4410)
+      relay.open()
+      sockets[1].listening()
+      expect(sockets[1].heard).toEqual([])
+    }
   })
 
   it('a nudge while a socket is connecting opens no second one', () => {
@@ -287,7 +406,7 @@ describe('relay link', () => {
       close: () => { closed += 1 },
     }
 
-    const { relay, sockets, runBackoff } = harness({
+    const { relay, sockets, runBackoff, pump } = harness({
       loadEncoder: async () => fakeEncoder,
     })
     relay.open()
@@ -309,10 +428,14 @@ describe('relay link', () => {
     sockets[0].bufferedAmount = BUFFERED_LIMIT_OPUS
     relay.send(new ArrayBuffer(3_200))
     expect(sockets[0].sent).toEqual([300])
-    sockets[0].bufferedAmount = 0
 
-    // Silence resets encoder state.
+    // Silence follows what waits, and resets encoder state.
     relay.sendSilence(400)
+    expect(resets).toBe(1)
+    sockets[0].bufferedAmount = 0
+    pump()
+    expect(sockets[0].sent).toEqual([300, 300])
+    expect(sockets[0].sentText).toEqual(['{"type":"silence","pre_roll_ms":400}'])
     expect(resets).toBe(2)
 
     // Reconnect where server falls back to PCM: raw PCM is sent without encoding.

@@ -116,6 +116,7 @@ export class ListenControl {
       ?? (phone?.needsRestore ? phone.warning ?? 'Phone microphone interrupted' : null)
       ?? (phone && ['refused', 'ended', 'replaced'].includes(phone.link) ? phone.linkReason ?? 'Phone audio ended' : null)
       ?? (phone?.lostSince !== null && phone?.lostSince !== undefined ? phone.linkReason ?? 'Phone audio disconnected' : null)
+      ?? (phone?.link === 'reconnecting' ? 'Reconnecting. What you say is held for up to a minute.' : null)
       ?? null
   }
 
