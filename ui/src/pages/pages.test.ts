@@ -2103,7 +2103,7 @@ describe('the desk page', () => {
     // First read sends the cached ETag and stays populated on 304 Not Modified.
     second.start()
     await settle()
-    const liveReq = requests.find(r => r.url === '/api/v1/fibers/composite?archived=false')
+    const liveReq = requests.find(r => r.url === '/api/v1/fibers/composite?archived=false&changes=1')
     expect(liveReq?.headers.get('If-None-Match')).toBe('"d1"')
     expect(second.loaded).toBe(true)
     expect(second.reads).toBe(1)

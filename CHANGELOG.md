@@ -29,6 +29,7 @@ maintainer declares ([Versioning](docs/dev/releasing.md#versioning)).
 
 ### Changed
 
+- **An open board shows a change within about a second.** The daemon tells open pages when the board changed, and they read only the rows that did, so a question or a finished run no longer waits up to 15 seconds, and on a phone's connection each change costs a few rows and not the whole board.
 - `felt find` and `felt ls <query>` parse only the files that hold the words, so a search for something rare is about four times as fast. A search warns of an unreadable fiber only when its file holds the words; `felt check` lists them all.
 - **The Fleet Map opens at once.** The daemon keeps its last map on disk, so a restart no longer makes the next reader wait for every note to be read again; the page draws the copy the browser already has, then swaps in a newer one when the daemon has it; and a first map that outlasts the page's timeout is waited for rather than reported as a failure.
 - Swiping to a page in Rex on a phone opens it sooner: Shuttle asks Rex its two questions, who is connected and who holds the page, at the same time instead of one after the other.
