@@ -321,7 +321,7 @@ this host is killed.` + workerExitIdentityHelp,
 			if err := shuttle.SetRuntimeField(f, "thread_exit_verb", "rested"); err != nil {
 				return fmt.Errorf("stamping thread_exit_verb: %w", err)
 			}
-			if err := markOrchestratorAct(st, f, restedAt, actor); err != nil {
+			if err := a.markOrchestratorAct(st, f, restedAt, actor); err != nil {
 				return err
 			}
 			if err := a.writeFiber(st, f); err != nil {

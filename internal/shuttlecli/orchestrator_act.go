@@ -1,6 +1,7 @@
 package shuttlecli
 
 import (
+	"iter"
 	"path"
 
 	"github.com/cailmdaley/felt/internal/felt"
@@ -27,76 +28,73 @@ func (a *app) actorSession(flag string) string {
 	return id
 }
 
-// containmentParentOf is a thread's nearest strict ancestor in its own store
-// that carries a shuttle: block and is not archived (a tempered or discarded
-// verdict), or nil for a constitution with none above it. Where the store holds
-// no constitution at the path the thread's creation reference
-// (shuttle.thread_parent) names, that reference stands for its parent: a
-// stub carrying the parent's uid, slug and name, whose document lives on its
-// owner's host. The daemon reads containment by the same rule
+// orchestratorsOf yields the constitutions above f that can orchestrate it,
+// nearest first: each strict ancestor path's document in f's store, when it
+// carries a shuttle: block and is not archived (a tempered or discarded
+// verdict). Where the store holds no constitution at the path f's creation
+// reference (shuttle.thread_parent) names, the document with that reference's
+// uid in any store on this host stands there, held to the same rule; with
+// none, a stub carries the uid, slug and name of the parent, whose document
+// lives on its owner's host. The daemon reads containment the same way
 // (Shuttle.Threads.orchestrator/2).
-func containmentParentOf(st *felt.Storage, f *felt.Felt) *felt.Felt {
-	var pinned *shuttle.ThreadParent
-	if block, ok, err := shuttle.BlockOf(f); err == nil && ok {
-		pinned = block.ThreadParent
-	}
-	for dir := path.Dir(f.ID); dir != "." && dir != "/"; dir = path.Dir(dir) {
-		if parent, err := st.Read(dir); err == nil {
-			if _, ok, err := shuttle.BlockOf(parent); err == nil && ok {
-				if shuttle.Verdict(parent) == "" {
-					return parent
+func (a *app) orchestratorsOf(st *felt.Storage, f *felt.Felt) iter.Seq[*felt.Felt] {
+	return func(yield func(*felt.Felt) bool) {
+		var pinned *shuttle.ThreadParent
+		if block, ok, err := shuttle.BlockOf(f); err == nil && ok {
+			pinned = block.ThreadParent
+		}
+		for dir := path.Dir(f.ID); dir != "." && dir != "/"; dir = path.Dir(dir) {
+			parent, err := st.Read(dir)
+			if err != nil || !shuttle.HasFacet(parent) {
+				if pinned == nil || pinned.Slug != dir {
+					continue
 				}
-				continue
+				if parent, err = a.workerFiberByUID(pinned.UID); err != nil || !shuttle.HasFacet(parent) {
+					parent = &felt.Felt{ID: dir, UID: pinned.UID, Name: pinned.Name}
+				}
+			}
+			if shuttle.Verdict(parent) == "" && !yield(parent) {
+				return
 			}
 		}
-		if pinned != nil && pinned.Slug == dir {
-			return &felt.Felt{ID: dir, UID: pinned.UID, Name: pinned.Name}
-		}
+	}
+}
+
+// containmentParentOf is a thread's nearest orchestrator above it, whatever
+// its status, or nil for a constitution with none.
+func (a *app) containmentParentOf(st *felt.Storage, f *felt.Felt) *felt.Felt {
+	for parent := range a.orchestratorsOf(st, f) {
+		return parent
 	}
 	return nil
 }
 
 // orchestratorOf is the constitution responsible for reviewing f's results:
-// the nearest strict active, non-archived ancestor constitution in f's store,
-// falling back to the nearest non-archived ancestor (dormant review owner)
-// when none is active. Matches Shuttle.Threads.review_orchestrator/2.
-func orchestratorOf(st *felt.Storage, f *felt.Felt) *felt.Felt {
-	var pinned *shuttle.ThreadParent
-	if block, ok, err := shuttle.BlockOf(f); err == nil && ok {
-		pinned = block.ThreadParent
-	}
-	var fallback *felt.Felt
-	for dir := path.Dir(f.ID); dir != "." && dir != "/"; dir = path.Dir(dir) {
-		if parent, err := st.Read(dir); err == nil {
-			if _, ok, err := shuttle.BlockOf(parent); err == nil && ok {
-				if shuttle.Verdict(parent) != "" {
-					continue
-				}
-				if parent.Status == felt.StatusActive {
-					return parent
-				}
-				if fallback == nil {
-					fallback = parent
-				}
-				continue
-			}
+// the nearest active orchestrator above it, falling back to the nearest
+// (dormant review owner) when none is active. Matches
+// Shuttle.Threads.review_orchestrator/2.
+func (a *app) orchestratorOf(st *felt.Storage, f *felt.Felt) *felt.Felt {
+	var nearest *felt.Felt
+	for parent := range a.orchestratorsOf(st, f) {
+		if parent.Status == felt.StatusActive {
+			return parent
 		}
-		if pinned != nil && pinned.Slug == dir && fallback == nil {
-			fallback = &felt.Felt{ID: dir, UID: pinned.UID, Name: pinned.Name}
+		if nearest == nil {
+			nearest = parent
 		}
 	}
-	return fallback
+	return nearest
 }
 
 // markOrchestratorAct stamps orchestratorActedKey = stamp when actor is the
 // live worker of f's orchestrator, so the publication at that stamp is not
 // delivered back to the session that made it. Any other actor leaves the
 // field alone: it names one stamp, so it never silences a later one.
-func markOrchestratorAct(st *felt.Storage, f *felt.Felt, stamp, actor string) error {
+func (a *app) markOrchestratorAct(st *felt.Storage, f *felt.Felt, stamp, actor string) error {
 	if actor == "" || stamp == "" {
 		return nil
 	}
-	parent := orchestratorOf(st, f)
+	parent := a.orchestratorOf(st, f)
 	if parent == nil || shuttleRuntimeSessionID(parent) != actor {
 		return nil
 	}
