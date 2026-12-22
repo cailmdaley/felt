@@ -74,7 +74,7 @@ func TestCheckBrokenBodyReferenceFragmentAgainstOpaqueFrontmatter(t *testing.T) 
 	if issues[0].Path != "body" {
 		t.Fatalf("issue path = %q, want body", issues[0].Path)
 	}
-	if !strings.Contains(issues[0].Message, `has no element "missing-element"`) {
+	if !strings.Contains(issues[0].Message, `has no heading or element "missing-element"`) {
 		t.Fatalf("issue message = %q, want missing element failure", issues[0].Message)
 	}
 }

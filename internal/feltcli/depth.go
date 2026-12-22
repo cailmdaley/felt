@@ -117,9 +117,8 @@ func writeOutline(sb *strings.Builder, sections []felt.Section) {
 	}
 }
 
-// renderSection returns the section under heading. Headings are compared as
-// slugs, so case and punctuation don't matter; every section of a repeated
-// heading is returned.
+// renderSection returns the section under heading, or every one of them where
+// the heading repeats.
 func renderSection(f *felt.Felt, heading string) (string, error) {
 	sections := felt.Sections(f.Body)
 	if len(sections) == 0 {
@@ -132,7 +131,7 @@ func renderSection(f *felt.Felt, heading string) (string, error) {
 			continue
 		}
 		printed = 0
-		if felt.Slugify(s.Heading) == felt.Slugify(heading) {
+		if s.Named(heading) {
 			if sb.Len() > 0 {
 				sb.WriteString("\n")
 			}

@@ -257,12 +257,12 @@ func checkRelationshipIntegrity(felts []*Felt, external *ExternalRefs, strays []
 				})
 				return nil
 			}
-			if strings.TrimSpace(r.Fragment) != "" && !hasFrontmatterElement(byID[r.ResolvedID], r.Fragment) {
+			if strings.TrimSpace(r.Fragment) != "" && !hasFragment(byID[r.ResolvedID], r.Fragment) {
 				issues = append(issues, CheckIssue{
 					Level:   level,
 					FiberID: r.Source.ID,
 					Path:    r.Path,
-					Message: fmt.Sprintf("broken %s reference %q: target has no element %q", kind, r.Label, r.Fragment),
+					Message: fmt.Sprintf("broken %s reference %q: target has no heading or element %q", kind, r.Label, r.Fragment),
 				})
 			}
 			return nil
@@ -334,12 +334,11 @@ func checkStoreLink(r resolvedRef, store, id string, resolve func(store, id stri
 	return nil
 }
 
-func hasFrontmatterElement(f *Felt, id string) bool {
-	id = strings.TrimSpace(id)
-	if f == nil || id == "" {
-		return false
-	}
-	return f.HasFrontmatterFragment(id)
+// hasFragment reports whether a link's fragment names something in f: a heading
+// of its body, as felt show takes one, or an element of its frontmatter.
+func hasFragment(f *Felt, fragment string) bool {
+	return f != nil && (f.HasFrontmatterFragment(fragment) ||
+		slices.ContainsFunc(Sections(f.Body), func(s Section) bool { return s.Named(fragment) }))
 }
 
 func hasOutput(f *Felt, id string) bool {

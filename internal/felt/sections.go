@@ -16,6 +16,10 @@ type Section struct {
 // Words counts the words in the section's text.
 func (s Section) Words() int { return len(strings.Fields(s.Text)) }
 
+// Named reports whether heading names the section. Headings are compared as
+// slugs, so case and punctuation don't matter.
+func (s Section) Named(heading string) bool { return Slugify(s.Heading) == Slugify(heading) }
+
 var (
 	headingRe = regexp.MustCompile(`^(#{1,6})[ \t]+(.+)`)
 	fenceRe   = regexp.MustCompile("^\\s*(```+|~~~+)([^`]*)$")
