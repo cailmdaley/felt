@@ -56,11 +56,15 @@ Per-host deploy sequence under the host lock and tree lease:
 2. Run pin-only supervisor migration (stripping `SHUTTLE_RELEASE` and checkout-bound cwd while preserving all other env/unit settings) and atomically select the release before cycling the active supervisor or live tmux loop.
 3. Poll `/api/v1/version` (`SHUTTLE_DEPLOY_READY_TIMEOUT_SECONDS`, default 900s) until `git_short_sha`, `booted_at`, `release_path`, `ready: true`, `contract.ok: true`, and `reconciliation_hold: null` match.
 4. Release quarantine via `POST /api/v1/quarantine/release` with `expected: {incarnation, release_path}` and record `~/.shuttle/deploy/previous`.
-5. Fast-forward the clean regular checkout if possible, reconcile installed [harness plugins](#harness-plugins), and prune obsolete deploy worktrees and `bin/rel.generation-*` directories (retaining current, previous, running, and `pi list`-referenced roots).
+5. Fast-forward the clean regular checkout if possible, reconcile installed [harness plugins](#harness-plugins), bring an installed [Rex plugin](#rex-plugin) along, and prune obsolete deploy worktrees and `bin/rel.generation-*` directories (retaining current, previous, running, and `pi list`-referenced roots).
 
 ### Harness plugins
 
 After activation and checkout refresh, `bin/shuttle-deploy` reads `felt setup receipt --json` (schema 2: `harnesses[]` + `bundles[]`) and runs `felt setup <harness> --source <checkout>` only for harnesses that already carry felt (`claude`, `codex`, `pi`, `antigravity`) when the receipt does not match the deployed clean `HEAD`. Uninstalled harnesses are never auto-installed; an `unknown` inspection or unhealthy post-setup receipt fails the host with its component repair command. See [Agents & Plugin](../agents.md) and [Plugin promotion](releasing.md#plugin-promotion) for cache digests and Codex hook cutover notes.
+
+### Rex plugin
+
+A host whose Rex config holds the plugin `shuttle rex-setup` installed gets the deployed `daemon/share/rex/shuttle.lua`, and a running Rex reads it with `rex config reload`, which ends no session. A linked plugin, or one whose bytes no commit holds, stays as it is, and the deploy says so.
 
 ### The Rex title helper
 
