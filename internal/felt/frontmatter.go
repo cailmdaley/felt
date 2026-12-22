@@ -104,14 +104,26 @@ func IsNativeFrontmatterKey(key string) bool {
 }
 
 func parseFrontmatter(id string, frontmatter []byte) (*Felt, error) {
+	document, err := frontmatterDocument(frontmatter)
+	if err != nil {
+		return nil, err
+	}
+	return feltFromDocument(id, document)
+}
+
+// feltFromDocument builds a fiber from its parsed frontmatter: the native
+// fields decoded, every other top-level key kept as the node it already is.
+func feltFromDocument(id string, document *yaml.Node) (*Felt, error) {
 	// nativeFrontmatter carries the written fields; LegacyTitle is the
 	// read-only `title` inbound alias, parsed here but never marshalled.
 	var fm struct {
 		nativeFrontmatter `yaml:",inline"`
 		LegacyTitle       string `yaml:"title"`
 	}
-	if err := yaml.Unmarshal(frontmatter, &fm); err != nil {
-		return nil, fmt.Errorf("parsing YAML frontmatter: %w", err)
+	if document.Kind != 0 {
+		if err := document.Decode(&fm); err != nil {
+			return nil, fmt.Errorf("parsing YAML frontmatter: %w", err)
+		}
 	}
 	name := strings.TrimSpace(fm.Name)
 	if name == "" {
@@ -134,7 +146,7 @@ func parseFrontmatter(id string, frontmatter []byte) (*Felt, error) {
 	}
 
 	// Capture unknown top-level keys so Marshal can round-trip them.
-	if mapping, err := frontmatterMappingNode(frontmatter); err == nil && mapping != nil {
+	if mapping, err := documentMapping(document); err == nil && mapping != nil {
 		extra := make(map[string]*yaml.Node)
 		var order []string
 		for i := 0; i+1 < len(mapping.Content); i += 2 {
@@ -194,17 +206,31 @@ func nestsDeeper(value any, levels int) bool {
 	return false
 }
 
+// frontmatterDocument parses frontmatter into its YAML document node, the zero
+// node when it holds nothing but blank lines and comments.
+func frontmatterDocument(frontmatter []byte) (*yaml.Node, error) {
+	var document yaml.Node
+	if err := yaml.Unmarshal(frontmatter, &document); err != nil {
+		return nil, fmt.Errorf("parsing YAML frontmatter: %w", err)
+	}
+	return &document, nil
+}
+
 // frontmatterMappingNode parses frontmatter and returns its top-level mapping
 // node, or (nil, nil) for an empty document.
 func frontmatterMappingNode(frontmatter []byte) (*yaml.Node, error) {
-	var node yaml.Node
-	if err := yaml.Unmarshal(frontmatter, &node); err != nil {
-		return nil, fmt.Errorf("parsing YAML frontmatter: %w", err)
+	document, err := frontmatterDocument(frontmatter)
+	if err != nil {
+		return nil, err
 	}
-	if len(node.Content) == 0 {
+	return documentMapping(document)
+}
+
+func documentMapping(document *yaml.Node) (*yaml.Node, error) {
+	if len(document.Content) == 0 {
 		return nil, nil
 	}
-	mapping := node.Content[0]
+	mapping := document.Content[0]
 	if mapping.Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("frontmatter must be a YAML mapping")
 	}
