@@ -78,8 +78,7 @@ defmodule Shuttle.Threads.Results do
       |> Enum.reduce(%{}, fn {child, closed_ms}, acc ->
         case Threads.review_orchestrator(child, index) do
           %{fiber: fiber} = parent ->
-            if get_in(fiber, ["shuttle", "host"]) == own_host and
-                 Delivery.inbox_gate(fiber, own_host) == :ok do
+            if get_in(fiber, ["shuttle", "host"]) == own_host do
               key = Delivery.context_key(parent)
 
               Map.update(acc, key, {parent, [{child, closed_ms}]}, fn {p, list} ->
@@ -94,7 +93,7 @@ defmodule Shuttle.Threads.Results do
         end
       end)
       |> Map.values()
-      |> Enum.flat_map(&prepare_orchestrator_escalation(server, &1, now_ms, cutoff_ms))
+      |> Enum.flat_map(&prepare_orchestrator_escalation(server, &1, own_host, now_ms, cutoff_ms))
       |> Enum.sort_by(fn {oldest_due, parent, _children, _unread, _max_due, _prev} ->
         {oldest_due, Threads.address(parent.fiber)}
       end)
@@ -131,8 +130,11 @@ defmodule Shuttle.Threads.Results do
     end
   end
 
-  defp prepare_orchestrator_escalation(server, {parent, children}, now_ms, cutoff_ms) do
-    if Enum.any?(children, fn {_child, closed_ms} -> closed_ms <= cutoff_ms end) do
+  # In a signed store the gate runs Git, so it is asked once per orchestrator
+  # and only when a close is old enough.
+  defp prepare_orchestrator_escalation(server, {parent, children}, own_host, now_ms, cutoff_ms) do
+    if Enum.any?(children, fn {_child, closed_ms} -> closed_ms <= cutoff_ms end) and
+         Delivery.inbox_gate(parent.fiber, own_host) == :ok do
       case Shuttle.Poller.orchestrator_idle_at(server, parent.fiber, now_ms) do
         {:idle, last_ms, previous} when last_ms <= cutoff_ms ->
           unread =

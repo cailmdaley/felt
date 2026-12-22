@@ -1,9 +1,12 @@
 defmodule Shuttle.Test.FileReadTrace do
-  @moduledoc "Observe whole-file reads on the request process, not the test adapter's pread."
+  @moduledoc """
+  Observe whole-file reads on the request process, not the test adapter's
+  pread, or the calls of another one-argument function.
+  """
 
-  def run(fun) do
+  def run(fun, {_module, _name, 1} = function \\ {Shuttle.FS, :read, 1}) do
     parent = self()
-    :erlang.trace_pattern({Shuttle.FS, :read, 1}, true, [:local])
+    :erlang.trace_pattern(function, true, [:local])
 
     worker =
       spawn(fn ->
@@ -26,14 +29,14 @@ defmodule Shuttle.Test.FileReadTrace do
     try do
       collect(worker, [])
     after
-      :erlang.trace_pattern({Shuttle.FS, :read, 1}, false, [:local])
+      :erlang.trace_pattern(function, false, [:local])
       Process.exit(worker, :kill)
     end
   end
 
   defp collect(worker, reads) do
     receive do
-      {:trace, ^worker, :call, {Shuttle.FS, :read, [path]}} -> collect(worker, [path | reads])
+      {:trace, ^worker, :call, {_, _, [argument]}} -> collect(worker, [argument | reads])
       {:result, ^worker, result} -> {result, Enum.reverse(reads)}
     after
       10_000 -> raise "file request did not complete"
