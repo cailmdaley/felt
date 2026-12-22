@@ -715,7 +715,9 @@ defmodule Shuttle.Terminal.RexLayoutTest do
     end
 
     # Rex answers neither question until it has both, and any third would hang.
-    test "a page that still stands is found with two questions asked at once" do
+    test "a page that still stands is found with two questions asked at once", %{host: host} do
+      File.write!(host, ~s({"pages":{"enabled":true,"base":"http://hub.test:4000","desk":true}}))
+
       fiber = %{
         "id" => @uid_a,
         "uid" => @uid_a,
@@ -756,7 +758,8 @@ defmodule Shuttle.Terminal.RexLayoutTest do
       assert {:ok, ^desk} = reopen.(fn -> RexLayout.ensure_surface(FakeRex, :desk) end)
     end
 
-    test "a Rex that cannot say whether a page stands is not asked again" do
+    test "a Rex that cannot say whether a page stands is not asked again", %{host: host} do
+      File.write!(host, ~s({"pages":{"enabled":true,"base":"http://hub.test:4000","desk":true}}))
       assert {:ok, _} = RexLayout.ensure_surface(FakeRex, :desk)
       FakeRex.reply("session.list_blocks", {"timed out", 124})
       before = length(FakeRex.calls())
