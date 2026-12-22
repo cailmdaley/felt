@@ -1,6 +1,6 @@
 # The board
 
-The daemon serves the board at `http://127.0.0.1:4000/`: two full-page views behind hotkeys `1`–`2` and a settings sheet on `⌘,` (or bare `,`). It stores no state of its own — everything is a view over polled fibers and host-local [ledgers](telemetry.md).
+The daemon serves the board at `http://127.0.0.1:4000/`: two full-page views behind hotkeys `1`–`2` and a settings sheet on `⌘,` (or bare `,`). It stores no state of its own — everything is a view over polled fibers and host-local [ledgers](telemetry.md). The daemon tells open pages when the board changed, and they read the changed rows at once, at most every 3 s; a page that no such message reaches still reads the board every 15 s.
 
 | Key | View | What it answers |
 | --- | --- | --- |

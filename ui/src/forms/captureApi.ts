@@ -4,6 +4,8 @@ export const CAPTURE_DEFAULT_EFFORT = 'xhigh'
 
 export interface CaptureRequestInput {
   prompt: string
+  /** Names this request to its owner, which launches once per id. */
+  messageId: string
   projectDir: string
   origin: string
   agent: string
@@ -26,6 +28,7 @@ export type CaptureOutcome =
 export function captureRequestBody(input: CaptureRequestInput): Record<string, unknown> {
   return {
     prompt: input.prompt.trim(),
+    message_id: input.messageId,
     project_dir: input.projectDir,
     origin: input.origin,
     agent: input.agent,

@@ -17,7 +17,8 @@ type rexApp struct {
 	t       *testing.T
 	state   *lua.LState
 	actions map[string]*lua.LFunction
-	// replies maps a daemon path, without its query, to its JSON answer.
+	// replies maps a daemon path, without its query, to its JSON answer, after
+	// its status when that isn't 200 ("502 {…}"), or to curl's exit ("curl 28").
 	replies map[string]string
 	// human answers each prompt in turn; one past the end cancels it.
 	human   []func(prompt rexPrompt) any
@@ -201,9 +202,16 @@ func (app *rexApp) exec(L *lua.LState) int {
 		app.calls = append(app.calls, call)
 		reply, known := app.replies[target.Path]
 		if !known {
-			result["ok"], result["stderr"] = false, "404 "+target.Path
+			reply = `404 {}`
 		}
-		result["stdout"] = reply
+		var exit float64
+		if _, err := fmt.Sscanf(reply, "curl %g", &exit); err == nil {
+			result["ok"], result["code"], result["stderr"] = false, exit, "curl: failed"
+		} else if status, body, cut := strings.Cut(reply, " "); cut && len(status) == 3 {
+			result["stdout"] = body + "\n" + status
+		} else {
+			result["stdout"] = reply + "\n200"
+		}
 	}
 	L.Push(toLua(L, result))
 	return 1
@@ -298,20 +306,127 @@ func TestRexPluginMovesTheAppThatAsked(t *testing.T) {
 	}
 }
 
-func TestRexPluginSaysWhenAJumpMovedNothing(t *testing.T) {
+// said is the row and the reason of the last prompt.
+func (app *rexApp) said() string {
+	app.t.Helper()
+	last := app.prompts[len(app.prompts)-1]
+	title := last.titles()[0]
+	reason, _ := last.row(title)["subtitle"].(string)
+	return title + ": " + reason
+}
+
+func TestRexPluginOffersThePageWhenAJumpMovedNothing(t *testing.T) {
 	t.Parallel()
 	app := newRexApp(t, map[string]string{"/api/v1/palette": phonePalette})
 
 	for answer, want := range map[string]string{
-		`{"went":false,"place":"live"}`: "Rex could not show Harvest notes",
-		`{"went":false,"place":"none"}`: "There is nothing to show for Harvest notes",
+		`{"went":false,"place":"live"}`:          "Rex on barn could not show it in this app",
+		`{"went":false,"place":"none"}`:          "It has no terminal now",
+		`502 {"error":"forward to barn failed"}`: "forward to barn failed",
+		`curl 28`:                                "No answer after 25 s. It may still happen.",
 	} {
 		app.replies["/api/v1/go"] = answer
-		if err := app.run("shuttle_palette", tap("Harvest notes")); err != nil {
+		if err := app.run("shuttle_palette", tap("Harvest notes"), tap("Open its page instead")); err != nil {
 			t.Fatal(err)
 		}
-		if got := app.prompts[len(app.prompts)-1].titles(); strings.Join(got, "|") != want {
+		if got := app.said(); got != "Open its page instead: Harvest notes: "+want {
 			t.Errorf("%s said %q, want %q", answer, got, want)
+		}
+		opened := strings.Join(app.execs[len(app.execs)-1], " ")
+		if opened != "rex open -C client:phone http://localhost:4000/thread?f=01HARVEST%40barn" {
+			t.Errorf("%s opened %q", answer, opened)
+		}
+	}
+
+	if err := app.run("shuttle_palette", tap("Harvest notes")); err != nil {
+		t.Fatal(err)
+	}
+	if last := app.execs[len(app.execs)-1]; last[0] == "rex" {
+		t.Errorf("opened a page nobody asked for: %q", last)
+	}
+
+	app.replies["/api/v1/go"] = `{"went":false,"place":"none"}`
+	if err := app.run("shuttle_desk"); err != nil {
+		t.Fatal(err)
+	}
+	if got := app.said(); got != "Could not open the Desk: Rex has no tab for it here" {
+		t.Errorf("a missing Desk said %q", got)
+	}
+}
+
+func TestRexPluginSaysWhenAChangeOrAReadFailed(t *testing.T) {
+	t.Parallel()
+	focused := `{"focused":{"title":"Harvest notes","fiber_id":"01HARVEST"},"items":[
+  {"id":"a1","kind":"action","action":"temper","title":"Temper","fiber_id":"01HARVEST","origin":"barn"}
+]}`
+	for _, step := range []struct {
+		action  string
+		replies map[string]string
+		human   []func(rexPrompt) any
+		want    string
+	}{
+		{"shuttle_temper", map[string]string{"/api/v1/palette": focused, "/api/v1/transition": `409 {"error":"a worker is still running"}`}, nil,
+			"That did not go through: a worker is still running"},
+		{"shuttle_new_thread", map[string]string{"/api/v1/palette": focused, "/api/v1/capture": "curl 28"}, []func(rexPrompt) any{typed("Sort the seeds")},
+			"It may not have started: Look for it before you start it again"},
+		{"shuttle_new_thread", map[string]string{"/api/v1/palette": focused, "/api/v1/capture": `{"spawned":true,"went":false}`}, []func(rexPrompt) any{typed("Sort the seeds")},
+			"It has started: This app could not switch to it; it is in the list"},
+		{"shuttle_palette", map[string]string{"/api/v1/palette": "curl 7"}, nil,
+			"Could not read the threads: Shuttle is not running on this host"},
+	} {
+		app := newRexApp(t, step.replies)
+		if err := app.run(step.action, step.human...); err != nil {
+			t.Fatal(step.action, err)
+		}
+		if got := app.said(); got != step.want {
+			t.Errorf("%s said %q, want %q", step.action, got, step.want)
+		}
+	}
+}
+
+func TestRexPluginReadsOnlyTheThreadsItNeeds(t *testing.T) {
+	t.Parallel()
+	app := newRexApp(t, map[string]string{
+		"/api/v1/palette": `{"focused":{"title":"Harvest notes","fiber_id":"01HARVEST"},"items":[
+  {"id":"finished","kind":"finished","title":"Finished threads…"},
+  {"id":"t1","kind":"thread","title":"Old orchard","fiber_id":"01ORCHARD","origin":"barn"},
+  {"id":"a1","kind":"action","action":"temper","title":"Temper","fiber_id":"01HARVEST","origin":"barn"}
+]}`,
+		"/api/v1/go":         `{"went":true,"place":"view"}`,
+		"/api/v1/capture":    `{"spawned":true}`,
+		"/api/v1/transition": `{}`,
+	})
+	shown := func() string {
+		var asked []string
+		for _, call := range app.calls {
+			if call.path == "/api/v1/palette" {
+				asked = append(asked, call.query.Get("show"))
+			}
+		}
+		return strings.Join(asked, " ")
+	}
+
+	for _, step := range []struct {
+		action string
+		human  []func(rexPrompt) any
+		want   string
+	}{
+		{"shuttle_palette", nil, "open"},
+		{"shuttle_palette", []func(rexPrompt) any{tap("Finished threads…"), tap("Old orchard")}, "open finished"},
+		{"shuttle_new_thread", []func(rexPrompt) any{typed("Sort the seeds")}, "focused"},
+		{"shuttle_open_page", nil, "focused"},
+		{"shuttle_temper", nil, "focused"},
+	} {
+		if err := app.run(step.action, step.human...); err != nil {
+			t.Fatal(step.action, err)
+		}
+		if got := shown(); got != step.want {
+			t.Errorf("%s read %q, want %q", step.action, got, step.want)
+		}
+		if len(step.human) == 2 {
+			if got := app.sent("/api/v1/go"); len(got) != 1 || got[0]["fiber_id"] != "01ORCHARD" {
+				t.Errorf("a finished thread's jump sent %v", got)
+			}
 		}
 	}
 }

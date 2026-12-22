@@ -579,6 +579,10 @@
                     "type": "boolean",
                     "description": "true launches the agent with the browser (chrome) axis enabled; any other value leaves it off."
                   },
+                  "message_id": {
+                    "type": "string",
+                    "description": "The id of this request, minted by its sender. Sent again under the same id after an answer was lost, it starts nothing and answers the first launch with duplicate true; a refused one starts. The host that launches remembers its latest 100 until its daemon restarts."
+                  },
                   "origin": {
                     "type": "string",
                     "description": "Host id of the daemon that should answer; for a fiber or its files, its owner, as the composite row's origin carries it. Absent, empty, \"local\" or this daemon's own host id selects this daemon; any other value must name a remote this daemon knows (configured or discovered on the tailnet), and the request is forwarded there; an unknown name is refused with 400."
@@ -2958,6 +2962,10 @@
               },
               "session_uuid": {
                 "type": "string"
+              },
+              "duplicate": {
+                "const": true,
+                "description": "Present when this message_id had already launched: nothing new started, and the answer names the first launch."
               }
             },
             "required": [

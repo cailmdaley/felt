@@ -53,6 +53,7 @@ defmodule Shuttle.RemoteRegistry do
   alias Shuttle.Runner
 
   @default_failure_threshold 3
+  @away_evidence_ms 30_000
   @default_trip_threshold 3
   @default_restart_wait_ms 10_000
   @default_backoff_schedule_ms [30_000, 120_000, 600_000, 1_800_000]
@@ -252,6 +253,41 @@ defmodule Shuttle.RemoteRegistry do
       end
     end)
   end
+
+  @doc """
+  Whether a call to `name` can be spared: its last poll, no older than
+  #{@away_evidence_ms} ms, could not connect, and none has succeeded for long
+  enough to call the remote stale. A host that connects and answers slowly is
+  not away. With polling idle the evidence is too old and the answer is
+  `false`; asking counts as a read, so the next answer rests on a fresh poll.
+  """
+  @spec away?(String.t(), GenServer.server()) :: boolean()
+  def away?(name, server \\ Shuttle.Env.server(__MODULE__)) do
+    away? =
+      RegistryCommon.read_published(__MODULE__, server, false, fn table ->
+        case :ets.lookup(table, name) do
+          [{_, _, _, _, entry}] -> away_entry?(entry, RegistryCommon.demand(table).clock.())
+          [] -> false
+        end
+      end)
+
+    GenServer.cast(server, :read)
+    away?
+  end
+
+  defp away_entry?(%{last_attempt_at: %DateTime{} = tried} = entry, now) do
+    connection_failure?(entry.last_error) and
+      DateTime.diff(now, tried, :millisecond) <= @away_evidence_ms and
+      Remote.stale?(entry.remote, entry.last_polled_at, now)
+  end
+
+  defp away_entry?(_entry, _now), do: false
+
+  # No connection was made, so the remote never saw the request. `:relay` is
+  # the private dial's one stage after connecting.
+  defp connection_failure?({:failed_connect, _details}), do: true
+  defp connection_failure?({:tailnet_dial, stage, _details}), do: stage != :relay
+  defp connection_failure?(_reason), do: false
 
   @doc """
   Forces a synchronous poll cycle. Returns when every remote has

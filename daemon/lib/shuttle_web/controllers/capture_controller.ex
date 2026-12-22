@@ -47,16 +47,19 @@ defmodule ShuttleWeb.CaptureController do
                work_dir: project_dir,
                agent: params["agent"],
                effort: params["effort"],
-               chrome: params["chrome"] == true
+               chrome: params["chrome"] == true,
+               message_id: params["message_id"]
              ) do
           {:ok, %{session: session, agent_id: agent_id} = launched} ->
-            maybe_focus_rex(session, params)
+            went = if params["focus"] == true, do: %{went: go_to(session, params)}, else: %{}
 
             json(
               conn,
               %{spawned: true, agent: agent_id}
               |> Map.merge(Shuttle.WorkerBackend.wire(session))
+              |> Map.merge(went)
               |> put_session_uuid(launched[:session_uuid])
+              |> put_duplicate(launched)
             )
 
           {:error, {:backend_not_ready, message}} ->
@@ -100,43 +103,38 @@ defmodule ShuttleWeb.CaptureController do
 
   # The Rex app that asked is this daemon's client, so its owner hears a platform.
   defp for_owner(%{"client_id" => _} = params) do
-    case Shuttle.Go.asker(params) do
-      {:ok, platform: :ios, client: _} -> Map.put(params, "platform", "ios")
-      _ -> params
+    {known, params} = Map.split(params, ["client_id", "platform"])
+
+    case Shuttle.Go.asker(known) do
+      {:ok, asker} -> Map.put(params, "platform", Shuttle.Go.asking_platform(asker))
+      {:error, _} -> params
     end
-    |> Map.delete("client_id")
   end
 
   defp for_owner(params), do: params
 
-  defp maybe_focus_rex(session, %{"focus" => true} = params) do
-    if Shuttle.Terminal.primary() == Shuttle.Terminal.Rex do
-      runner = Shuttle.Env.app(:rex_runner, Shuttle.Runner.Default)
-
-      with {:ok, asker} <- Shuttle.Go.asker(params),
-           {Shuttle.Terminal.Rex, binding} <- Shuttle.Terminal.locate_target(runner, session) do
-        ios? = asker[:platform] == :ios
-        if ios?, do: Shuttle.Terminal.RexPageFocus.clear_single_open()
-
-        with {:ok, true} <- Shuttle.Terminal.Rex.select_binding(runner, binding, asker) do
-          if not ios?, do: Shuttle.Terminal.Rex.activate_app(runner)
-        end
-      end
+  # Showing the new session is best effort: it runs whether or not Rex moves.
+  defp go_to(session, params) do
+    with {:ok, asker} <- Shuttle.Go.asker(params),
+         {:ok, %{went: went}} <- Shuttle.Go.session(session, asker) do
+      went
+    else
+      _ -> false
     end
-
-    :ok
   rescue
-    _ -> :ok
+    _ -> false
   catch
-    _, _ -> :ok
+    _, _ -> false
   end
-
-  defp maybe_focus_rex(_session, _params), do: :ok
 
   defp put_session_uuid(payload, uuid) when is_binary(uuid),
     do: Map.put_new(payload, :session_uuid, uuid)
 
   defp put_session_uuid(payload, _), do: payload
+
+  defp put_duplicate(payload, %{duplicate: true}), do: Map.put(payload, :duplicate, true)
+  defp put_duplicate(payload, _launched), do: payload
+
   defp error_code(reason) when is_binary(reason), do: reason
   defp error_code(reason), do: inspect(reason)
 

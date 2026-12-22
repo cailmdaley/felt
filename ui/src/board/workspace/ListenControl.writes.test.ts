@@ -51,7 +51,7 @@ it('a pushed route the board already holds does not close the open menu', async 
   opener().click()
   expect(menu()).not.toBeNull()
   // The voice/events stream pushes the same route with `cold` added; GET /voice serves it without.
-  ;(voice as unknown as { pushed: (e: Event) => void }).pushed(new MessageEvent('target', { data: JSON.stringify({ ...swg, cold: false }) }))
+  ;(voice as unknown as { pushed(data: string): void }).pushed(JSON.stringify({ ...swg, cold: false }))
   expect(menu()).not.toBeNull()
 })
 

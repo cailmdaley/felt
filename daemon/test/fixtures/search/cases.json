@@ -1,0 +1,14 @@
+{
+  "_comment": "Where a search finds a note and how high it ranks, asserted by BOTH the daemon suite (test/shuttle_web/controllers/search_controller_test.exs) and the board suite (ui/src/board/search/match.test.ts), whose two lists are merged by this one rank. 0 exact name or id, 1 name prefix, 2 name, 3 id, 4 outcome, 5 body.",
+  "cases": [
+    {"query": "day rails", "note": {"id": "felt/board/rails", "name": "Day rails", "outcome": "", "body": "Day rails open at six."}, "where": ["name", "body"], "rank": 0},
+    {"query": "felt/board/rails", "note": {"id": "felt/board/rails", "name": "Day columns", "outcome": "", "body": ""}, "where": ["id"], "rank": 0},
+    {"query": "day", "note": {"id": "felt/day/rails", "name": "Day rails", "outcome": "", "body": ""}, "where": ["name", "id"], "rank": 1},
+    {"query": "rails", "note": {"id": "felt/board/rails", "name": "Day rails", "outcome": "rails shipped", "body": ""}, "where": ["name", "id", "outcome"], "rank": 2},
+    {"query": "board", "note": {"id": "felt/board/rails", "name": "Day rails", "outcome": "", "body": "the board"}, "where": ["id", "body"], "rank": 3},
+    {"query": "shipped", "note": {"id": "felt/board/rails", "name": "Day rails", "outcome": "Shipped in May", "body": "not shipped"}, "where": ["outcome", "body"], "rank": 4},
+    {"query": "six", "note": {"id": "felt/board/rails", "name": "Day rails", "outcome": "", "body": "A rail opens at six."}, "where": ["body"], "rank": 5},
+    {"query": "  RAILS ", "note": {"id": "felt/board/x", "name": "day rails", "outcome": "", "body": ""}, "where": ["name"], "rank": 2},
+    {"query": "étoile", "note": {"id": "sky/x", "name": "ÉTOILE du nord", "outcome": "", "body": ""}, "where": ["name"], "rank": 1}
+  ]
+}

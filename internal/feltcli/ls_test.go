@@ -305,7 +305,7 @@ func TestLsSearchOrdersNameMetadataAndBodyHits(t *testing.T) {
 		}
 		previous = index
 	}
-	if !strings.Contains(out, "a-body-hit\n    Body result [body]") {
+	if !strings.Contains(out, "a-body-hit\n    Body result [body]\n    > Needle appears here.\n") {
 		t.Fatalf("body-only hit is not marked:\n%s", out)
 	}
 	if strings.Contains(out, "b-outcome-hit\n    Outcome result [body]") {

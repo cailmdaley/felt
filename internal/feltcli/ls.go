@@ -67,8 +67,8 @@ func NewLsCmd(env *sysenv.Env, view ViewOptions) *cobra.Command {
 matches when every word in it occurs, as a case-insensitive substring, somewhere
 in the name, outcome, extra frontmatter text, or id; exact matches on name, id,
 or basename sort first. Plain queries search bodies by default, placing name/slug
-hits before metadata hits and marking body-dependent hits; --no-body restores the
-metadata-only scope. --body is accepted for compatibility and includes bodies in
+hits before metadata hits and showing the line that matched under a
+body-dependent hit; --no-body restores the metadata-only scope. --body is accepted for compatibility and includes bodies in
 --json output. -r matches the whole query as one regular expression.
 
 A filter (query, -t, --has-field, --ids-from) widens to every status and counts closed
@@ -187,7 +187,7 @@ felt find searches the rest of it.`,
 				return err
 			}
 			unreadable := storage.Unreadable()
-			exactMatches, rest, bodyOnly, err := search.match(storage, felts, bodiesLoaded)
+			exactMatches, rest, bodyHits, err := search.match(storage, felts, bodiesLoaded)
 			if err != nil {
 				return err
 			}
@@ -330,7 +330,7 @@ felt find searches the rest of it.`,
 					if dated {
 						marks = append(marks, touchedMark(f))
 					}
-					fmt.Fprint(out, formatFeltTwoLine(f, collapsed[f.ID], bodyOnly[f.ID], marks...))
+					fmt.Fprint(out, formatFeltTwoLine(f, collapsed[f.ID], bodyHits[f.ID], marks...))
 				}
 				if lsUntended {
 					fmt.Fprintf(out, "\n(%d untended: no other fiber links to them, last touched before %s)\n", len(shown), before.Local().Format(time.DateOnly))
@@ -455,18 +455,18 @@ func compileSearch(query string, status string, widen bool, tags, hasFields, any
 // exact matches first, containment-collapsed, with the closed matches
 // partitioned out when the caller asks. It is the whole body of a search over
 // a store, so ls and find print the same shape from the same code.
-func (search lsSearch) run(storage *felt.Storage, felts []*felt.Felt, suppressClosed, bodiesLoaded bool) (shown []*felt.Felt, collapsedCounts map[string]int, bodyOnly map[string]bool, closed int, err error) {
-	exactMatches, filtered, bodyOnly, err := search.match(storage, felts, bodiesLoaded)
+func (search lsSearch) run(storage *felt.Storage, felts []*felt.Felt, suppressClosed, bodiesLoaded bool) (shown []*felt.Felt, collapsedCounts map[string]int, bodyHits map[string]*bodyHit, closed int, err error) {
+	exactMatches, filtered, bodyHits, err := search.match(storage, felts, bodiesLoaded)
 	if err != nil {
 		return nil, nil, nil, 0, err
 	}
 	shown, _, collapsedCounts, closed = finish(append(exactMatches, filtered...), exactMatches, suppressClosed, !search.verbose)
-	return shown, collapsedCounts, bodyOnly, closed, nil
+	return shown, collapsedCounts, bodyHits, closed, nil
 }
 
 // match orders name and slug matches before other metadata, then body-dependent
 // hits. Exact name and id matches remain pinned through containment collapse.
-func (search lsSearch) match(storage *felt.Storage, felts []*felt.Felt, bodiesLoaded bool) (exact, rest []*felt.Felt, bodyOnly map[string]bool, err error) {
+func (search lsSearch) match(storage *felt.Storage, felts []*felt.Felt, bodiesLoaded bool) (exact, rest []*felt.Felt, bodyHits map[string]*bodyHit, err error) {
 	exact, names, metadata, bodyCandidates := search.apply(felts)
 	rest = append(names, metadata...)
 	if search.readsBodies() && len(bodyCandidates) > 0 {
@@ -474,13 +474,13 @@ func (search lsSearch) match(storage *felt.Storage, felts []*felt.Felt, bodiesLo
 		if scanErr != nil {
 			return nil, nil, nil, scanErr
 		}
-		bodyOnly = make(map[string]bool, len(bodyMatches))
+		bodyHits = make(map[string]*bodyHit, len(bodyMatches))
 		for _, f := range bodyMatches {
-			bodyOnly[f.ID] = true
+			bodyHits[f.ID] = &bodyHit{&search, f}
 		}
 		rest = append(append(names, metadata...), bodyMatches...)
 	}
-	return exact, rest, bodyOnly, nil
+	return exact, rest, bodyHits, nil
 }
 
 // finish turns the matches into what prints: the closed ones partitioned out
