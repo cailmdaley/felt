@@ -306,6 +306,33 @@ func TestPartialForeignPathResolvesRegardless(t *testing.T) {
 	}
 }
 
+// rm names every fiber whose link it breaks, whichever store and field holds it.
+func TestRmNamesTheLinksItBreaks(t *testing.T) {
+	t.Parallel()
+	loomProj, subProj := newCrossStoreFixture(t)
+	local := felt.NewStorage(subProj)
+	for _, f := range []*felt.Felt{
+		{ID: "target", Name: "Target", Body: "See [[target]] and [[debug]]."},
+		{ID: "in-body", Name: "In body", Body: "Twice: [[target]] and [[target]]."},
+		{ID: "in-outcome", Name: "In outcome", Outcome: "Superseded by [[target]]."},
+		{ID: "bystander", Name: "Bystander", Body: "See [[debug]]."},
+	} {
+		if err := local.Write(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeConsumer(t, felt.NewStorage(loomProj), "out-there", "ai-futures/felt/target")
+
+	out, err := runCommand(t, subProj, "rm", "target")
+	if err != nil {
+		t.Fatalf("rm: %v\n%s", err, out)
+	}
+	want := "Broken links to it remain in:\n  in-body\n  in-outcome\n  out-there\n"
+	if !strings.HasSuffix(out, want) {
+		t.Fatalf("rm output = %q, want it to end %q", out, want)
+	}
+}
+
 // TestRmAndMovesActOnlyOnExactIDs: deleting and moving never act on a guess.
 // A path that names nothing here — a stale path, a companion file's name —
 // but whose slug a forgiving rule would answer is refused with the answer as

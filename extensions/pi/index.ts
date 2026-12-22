@@ -116,6 +116,16 @@ function runHookOutput(owner: HookOwner, args: string[], payload: unknown): Prom
 	});
 }
 
+/** The reason in a posttool hook's `decision: "block"` answer, or "". */
+function blockReason(output: string): string {
+	try {
+		const answer = JSON.parse(output);
+		return answer?.decision === "block" ? String(answer.reason ?? "") : "";
+	} catch {
+		return "";
+	}
+}
+
 /** Awaited variant for the one call whose output we need (`felt session`).
  * The bound must clear a SLOW STORE, not a fast one: session context scans
  * every tracked fiber, and on a Lustre-backed 5k-fiber store that is seconds
@@ -504,15 +514,18 @@ export default function feltExtension(pi: ExtensionAPI) {
 		}
 
 		if (["edit", "write", "multiedit"].includes(event.toolName.toLowerCase())) {
-			runHook(
-				"felt",
-				["posttool"],
-				{
-					tool_name: event.toolName,
-					cwd: ctx.cwd,
-					tool_input: { file_path: input?.path ?? input?.file_path ?? "" },
-				},
-			);
+			const file = String(input?.path ?? input?.file_path ?? "");
+			const payload = { tool_name: event.toolName, cwd: ctx.cwd, tool_input: { file_path: file } };
+			if (!file.endsWith(".md")) {
+				runHook("felt", ["posttool"], payload);
+			} else {
+				// felt answers only an edit that left a fiber unreadable. The agent
+				// that made it is the one that can fix it, so it goes in the result.
+				const reason = blockReason(await runHookOutput("felt", ["posttool"], payload));
+				if (reason) {
+					return { content: [...(event.content ?? []), { type: "text" as const, text: reason }], isError: true };
+				}
+			}
 		}
 
 		return undefined;
