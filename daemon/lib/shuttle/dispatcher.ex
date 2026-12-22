@@ -969,16 +969,9 @@ defmodule Shuttle.Dispatcher do
             |> Keyword.put(:quiet_launch, quiet?)
 
           command =
-            cond do
-              is_nil(fallback_command) ->
-                resume_command
-
-              fallback_signal ->
-                "#{resume_command} || { touch #{shell_single_quote(fallback_signal)}; #{fallback_command}; }"
-
-              true ->
-                "#{resume_command} || #{fallback_command}"
-            end
+            if fallback_command,
+              do: resume_or_fresh(resume_command, fallback_command, fallback_signal),
+              else: resume_command
 
           # claude --resume shows an interactive "you're about to use a
           # previous session" warning that only an Enter keypress at the
@@ -1143,6 +1136,21 @@ defmodule Shuttle.Dispatcher do
       error ->
         error
     end
+  end
+
+  @doc false
+  # A session that is gone fails its resume at once. A conversation that ran
+  # and then ended badly is not gone: it must not wake a second one.
+  def resume_or_fresh(resume_command, fallback_command, signal \\ nil) do
+    """
+    SECONDS=0
+    #{resume_command} || {
+      status=$?
+      [ "$SECONDS" -lt 60 ] || exit "$status"
+      #{if signal, do: "touch #{shell_single_quote(signal)}"}
+      #{fallback_command}
+    }\
+    """
   end
 
   # The fresh launch a resume falls back to when the target session is gone.

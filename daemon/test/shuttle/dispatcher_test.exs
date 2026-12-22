@@ -2064,6 +2064,18 @@ defmodule Shuttle.DispatcherTest do
     refute script =~ "WAIT_DEADLINE"
   end
 
+  test "a resume falls back to a fresh start only when it fails at once" do
+    run = fn resume ->
+      script = "set -e\n" <> Dispatcher.resume_or_fresh(resume, "echo fresh")
+      System.cmd("bash", ["-c", script])
+    end
+
+    assert {"fresh\n", 0} = run.("(exit 1)")
+    assert {"", 0} = run.("true")
+    # A conversation that ran past a minute, then crashed.
+    assert {"", 7} = run.("{ SECONDS=61; (exit 7); }")
+  end
+
   # ── Capture (spawn-without-constitution) ──
 
   test "render_capture_prompt carries the yap, store, the take command, and skill reference" do
