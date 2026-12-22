@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { mapTerrainFixture } from '../../harness/map-fixtures.js'
 import { loomFixture } from '../../harness/map-fixture-gen.js'
 import { layout } from './layout.js'
-import { citersView, fiberView, plainFiberView, selectionView, type SelectionContext, type SelectionView } from './selection.js'
+import { citersView, fiberView, plainFiberView, selectionView, type SelectionContext, type SelectionView, type Target } from './selection.js'
 import type { ContinentSelection, PinSelectionItem, TileOwner } from './types.js'
 
 const atlas = layout(mapTerrainFixture())
@@ -72,7 +72,7 @@ describe('every list the map shows', () => {
     expect(shoals.sections.flatMap(s => s.rows).length).toBeGreaterThan(0)
   })
 
-  it('a thread in review offers Discard, Temper, then Open, the primary, last; under Rex Open shows it in Rex', () => {
+  it('a thread in review offers Discard, Temper, then Open, the primary, last; under Rex the primary shows it in Rex', () => {
     const audit = atlas.fibers.find(f => f.name === 'Survey mask audit')!
     const view = selectionView(audit, atlas, ctx)!
     expect(view.actions.map(a => a.label)).toStrictEqual(['Discard', 'Temper', 'Open thread ›'])
@@ -81,11 +81,52 @@ describe('every list the map shows', () => {
     expect(view.context[3].citers).toStrictEqual({ id: audit.id, title: audit.name, isDirectory: false, scope: 'fiber' })
     expect(view.summary).toMatch(/ready for a human verdict/)
     expect(view.slug).toBe('meridian/catalog/mask-audit')
-    expect(selectionView(audit, atlas, { ...ctx, inRex: true })!.actions.at(-1)!.label).toBe('Show in Rex ›')
+    expect(selectionView(audit, atlas, { ...ctx, inRex: true })!.actions.at(-1)!.label).toBe('Open in Rex ›')
     const pending = selectionView(audit, atlas, { ...ctx, pending: new Map([[audit.uid!, 'tempered']]) })!
     expect(pending.actions.slice(0, 2).map(a => [a.label, a.busy])).toStrictEqual([['Discard', true], ['Tempering…', true]])
     const armed = selectionView(audit, atlas, { ...ctx, armed: audit.uid! })!
     expect(armed.actions[0]).toMatchObject({ kind: 'discard', label: 'Discard?', armed: true })
+  })
+
+  it('on a phone a thread opens in Rex first and is read second; a Mac keeps its page first', () => {
+    const lead = { ...atlas.fibers.find(f => f.id === 'pelagic/engine/lead')!, live: false }
+    const world = { ...atlas, fibers: atlas.fibers.map(f => (f.id === lead.id ? lead : f)) }
+    const seen = (over: Partial<SelectionContext>) => selectionView(lead, world, { ...ctx, ...over })!.actions.map(a => [a.kind, a.label, Boolean(a.primary)])
+    expect(seen({ device: 'phone' })).toStrictEqual([['carry', 'Move', false], ['open', 'Read', false], ['rex', 'Open in Rex ›', true]])
+    expect(seen({ device: 'mac' })).toStrictEqual([['carry', 'Move', false], ['rex', 'Open in Rex ›', false], ['open', 'Open thread ›', true]])
+    // A pane in Rex on the phone has no way back from a thread's page: its text is read on the map.
+    expect(seen({ device: 'phone', inRex: true })).toStrictEqual([['carry', 'Move', false], ['read', 'Read', false], ['rex', 'Open in Rex ›', true]])
+    const view = selectionView(lead, world, { ...ctx, device: 'phone' })!
+    expect(view.actions.at(-1)!.fiber).toStrictEqual({ uid: lead.uid, host: 'umber', name: lead.name })
+    expect(view.context.map(c => c.text).slice(0, 2)).toStrictEqual(['umber', 'No live session'])
+  })
+
+  it('a place that is a thread itself says how the thread stands, opens and reads it, and takes its messages; a bare directory only starts work', () => {
+    const own = { ...atlas.fibers.find(f => f.id === 'pelagic/engine/lead')!, id: 'pelagic/engine', live: false }
+    const world = { ...atlas, fibers: [...atlas.fibers, own] }
+    const phone: SelectionContext = { ...ctx, device: 'phone', inRex: true }
+    const engine = districts().find(d => d.id === 'pelagic/engine')!
+    const view = selectionView(engine, world, phone)!
+    expect(view.title).toBe('Engine')
+    expect(view.context.slice(0, 3)).toStrictEqual([
+      { text: 'Pelagic', target: { kind: 'continent', id: 'pelagic' } },
+      { text: 'Working', target: { kind: 'thread', id: own.uid } },
+      { text: 'No live session' },
+    ])
+    expect(view.actions.map(a => a.label)).toStrictEqual(['Start here', 'Read', 'Open in Rex ›'])
+    expect(view.talk).toBe(own.uid)
+    const read = view.actions[1].target as Extract<Target, { kind: 'fiber' }>
+    expect(fiberView(read, world, phone).actions).toStrictEqual([
+      { kind: 'back', label: '← Engine', target: { kind: 'district', id: 'pelagic/engine' } },
+      { kind: 'rex', label: 'Open in Rex ›', fiber: { uid: own.uid, host: 'umber', name: 'Engine' } },
+    ])
+
+    expect(selectionView(engine, atlas, { ...phone, uidOf: () => 'N1' })!.actions.map(a => [a.label, a.fiber])).toStrictEqual([
+      ['Start here', undefined],
+      ['Read', undefined],
+      ['Open in Rex ›', { uid: 'N1', name: 'Engine' }],
+    ])
+    expect(selectionView(engine, atlas, phone)!.actions.map(a => a.label)).toStrictEqual(['Start here'])
   })
 
   it('hides verdict actions and Rex navigation for a thread in review whose host is outside bundle.origins', () => {
@@ -100,7 +141,7 @@ describe('every list the map shows', () => {
 
     const onFleet = atlas.fibers.find(f => f.id === 'meridian/catalog/mask-audit')!
     expect(selectionView(onFleet, atlas, fleetCtx)!.actions.map(a => a.kind)).toStrictEqual(['discard', 'temper', 'open'])
-    expect(selectionView(onFleet, atlas, { ...fleetCtx, inRex: true })!.actions.at(-1)!.label).toBe('Show in Rex ›')
+    expect(selectionView(onFleet, atlas, { ...fleetCtx, inRex: true })!.actions.at(-1)!.label).toBe('Open in Rex ›')
   })
 
   it('keeps the continent crumb for a root-level thread whose continent has no self-area entry', () => {
