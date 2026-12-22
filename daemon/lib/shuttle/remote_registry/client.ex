@@ -724,10 +724,14 @@ defmodule Shuttle.RemoteRegistry.Client.Default do
     end
   end
 
+  # The private dial's own limit (`Shuttle.TailnetDial.Bridge`). A long timeout
+  # is for an answer worth waiting for, not for a host that is switched off.
+  @connect_timeout_ms 5_000
+
   # Timeouts always; explicit TLS verification for https. httpc fills in SNI and
   # the hostname from the URL, but the verification policy is ours to state.
   defp http_opts(url, timeout_ms, private_dial?) do
-    base = [{:timeout, timeout_ms}, {:connect_timeout, timeout_ms}]
+    base = [{:timeout, timeout_ms}, {:connect_timeout, min(timeout_ms, @connect_timeout_ms)}]
     base = if private_dial?, do: [{:autoredirect, false} | base], else: base
 
     if https?(url), do: [{:ssl, tls_opts()} | base], else: base

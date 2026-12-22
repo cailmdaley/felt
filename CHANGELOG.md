@@ -37,6 +37,7 @@ maintainer declares ([Versioning](docs/dev/releasing.md#versioning)).
 - **A page that is already open in Rex comes up sooner.** Opening the Desk, the Fleet Map, Channels or a thread's page asked Rex three or four things in turn before moving you there. It now asks two at the same time when the page still stands where Shuttle left it.
 - **The Fleet Map opens at once.** The daemon keeps its last map on disk, so a restart no longer makes the next reader wait for every note to be read again; the page draws the copy the browser already has, then swaps in a newer one when the daemon has it; and a first map that outlasts the page's timeout is waited for rather than reported as a failure.
 - Swiping to a page in Rex on a phone opens it sooner: Shuttle asks Rex its two questions, who is connected and who holds the page, at the same time instead of one after the other.
+- **A page about a host that is switched off says so at once.** Opening a transcript, a file or a fiber from a host the daemon already knew it could not reach waited up to 30 seconds to fail. A read from such a host is now refused straight away, and any other call gives up connecting after 5 seconds.
 
 ### Fixed
 

@@ -103,6 +103,12 @@ defmodule ShuttleWeb.RelayHelpers do
     conn |> put_resp_content_type(content_type, nil) |> send_resp(status, body)
   end
 
+  def relay_bytes(conn, {:error, {:forward_failed, name, :away}}) do
+    conn
+    |> put_status(502)
+    |> json(%{error: "#{name} can't be reached right now", reason: "away"})
+  end
+
   def relay_bytes(conn, {:error, {:forward_failed, name, reason}}) do
     conn |> put_status(502) |> json(%{error: "forward to #{name} failed: #{inspect(reason)}"})
   end
