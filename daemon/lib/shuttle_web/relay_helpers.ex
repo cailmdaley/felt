@@ -58,9 +58,22 @@ defmodule ShuttleWeb.RelayHelpers do
   The forwarded body is already JSON the owning daemon produced, so it is sent
   as-is. On a forward failure, `on_failure.(name, reason)` builds the JSON map
   the endpoint surfaces (its `*: false` envelope plus `origin`/`error`).
+
+  An owner that did not answer in time may still have done the work, so that is
+  a 504 with `reason: "forward_timeout"` and a `message` saying so, never the
+  502 of a request that failed.
   """
   def relay_json(conn, {:forwarded, status, body}, _on_failure) do
     conn |> put_resp_content_type("application/json") |> send_resp(status, body)
+  end
+
+  def relay_json(conn, {:error, {:forward_failed, name, :timeout}}, on_failure) do
+    message =
+      "#{name} did not answer in time, so this may still have gone through there. " <>
+        "Check before sending it again."
+
+    body = Map.merge(on_failure.(name, :timeout), %{reason: "forward_timeout", message: message})
+    conn |> put_status(504) |> json(body)
   end
 
   def relay_json(conn, {:error, {:forward_failed, name, reason}}, on_failure) do

@@ -211,6 +211,11 @@ defmodule Shuttle.Poller do
       # constitution with no live worker. Empty until the first report.
       pending_results: %{},
       scheduled_messages: %{},
+      # The monitor of the delivery task in flight, and the latest poll's
+      # request that arrived behind it. One pass at a time: two would hand the
+      # same result over twice, and stack up behind a slow peer.
+      delivery_task: nil,
+      delivery_waiting: nil,
       # Ids of the wakes stored for idle workers (`Shuttle.IdleWake`), so a
       # poll does not ask the inbox about one again.
       idle_wakes: MapSet.new(),
@@ -298,7 +303,8 @@ defmodule Shuttle.Poller do
       # boot verdict applies only after this boundary.
       adopted?: false,
       # The `Shuttle.Contract` reading: the daemon shells `shuttle contract` at
-      # boot and every `contract_check_interval_ms` after, and compares it to
+      # boot, looks for a changed binary every `contract_check_interval_ms`
+      # after, and compares its level to
       # `Shuttle.Contract.expected_level/0`. `ok: false` means a CLI that ran
       # reported a different level, so every shelled write this daemon makes
       # is suspect. Gates the autonomous dispatch tick the same way
@@ -866,6 +872,9 @@ defmodule Shuttle.Poller do
   @spec capture(GenServer.server(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def capture(server, yap, opts) do
     GenServer.call(server, {:capture, yap, opts}, dispatch_call_timeout_ms())
+  catch
+    # Still in the Poller's mailbox, as for `dispatch_fiber/3`.
+    :exit, {:timeout, _} -> {:error, :poller_busy}
   end
 
   @doc """
@@ -922,6 +931,9 @@ defmodule Shuttle.Poller do
   @doc false
   defdelegate record_state_request(server \\ Shuttle.Env.server(__MODULE__)), to: Publisher
 
+  # The address and epoch the receiver record committed. Delivery uses that
+  # address rather than re-resolving one from the registry, so a registry
+  # entry vanishing under a live worker cannot make its own epoch superseded.
   @doc false
   def context_receiver(server \\ Shuttle.Env.server(__MODULE__), fiber_id)
       when is_binary(fiber_id) do
@@ -1007,7 +1019,7 @@ defmodule Shuttle.Poller do
            step.("configuration", fn -> boot_state(opts, initial.self_ref, stores, auto) end),
          {:ok, contract} <-
            step.("contract_check", fn ->
-             Shuttle.Contract.refresh(Shuttle.Contract.unchecked(), state.runner)
+             Shuttle.Contract.recheck(Shuttle.Contract.unchecked(), state.runner)
            end),
          state = %{state | contract_check: contract},
          {:ok, _} <- step.("inbox_rekey", fn -> Shuttle.Inbox.rekey(stores) end),
@@ -1253,19 +1265,32 @@ defmodule Shuttle.Poller do
   defp log_cold_feed_once(server, cache), do: Publisher.log_cold_feed_once(server, cache)
   defp published_worker_view(server, fiber_id), do: Publisher.published_worker_view(server, fiber_id)
 
+  defp transition_info(
+         {:deliver_thread_results, _, _, _} = request,
+         %{delivery_task: task} = state
+       )
+       when is_reference(task),
+       do: {:noreply, %{state | delivery_waiting: request}}
+
   defp transition_info({:deliver_thread_results, entries, own_host, callers}, state) do
     poller = self()
     sent = state.idle_wakes
 
-    Task.Supervisor.start_child(Shuttle.TaskSupervisor, fn ->
+    deliver = fn ->
       Shuttle.Env.adopt_callers(callers)
       routing = Shuttle.Threads.deliver_results(entries, own_host)
       {counts, scheduled} = Shuttle.Threads.pending_results(entries, own_host, routing)
       send(poller, {:pending_results, counts, scheduled})
       send(poller, {:idle_wakes, Shuttle.IdleWake.run(entries, own_host, scheduled, sent)})
-    end)
+    end
 
-    {:noreply, state}
+    {:ok, pid} = Task.Supervisor.start_child(Shuttle.TaskSupervisor, deliver)
+    {:noreply, %{state | delivery_task: Process.monitor(pid), delivery_waiting: nil}}
+  end
+
+  defp transition_info({:DOWN, ref, :process, _pid, _reason}, %{delivery_task: ref} = state) do
+    if state.delivery_waiting, do: send(self(), state.delivery_waiting)
+    {:noreply, %{state | delivery_task: nil}}
   end
 
   defp transition_info(:publish_state, state) do
@@ -1444,9 +1469,21 @@ defmodule Shuttle.Poller do
     {:noreply, write_daemon_heartbeat(state)}
   end
 
+  # In a Task: a wedged CLI must not hold every launch and delivery behind it.
+  # A Task that dies leaves the reading as it was.
   defp transition_info(:check_contract, state) do
-    contract = Shuttle.Contract.refresh(state.contract_check, state.runner)
-    next = schedule_contract_check(%{state | contract_check: contract})
+    poller = self()
+    %{contract_check: reading, runner: runner} = state
+
+    Task.Supervisor.start_child(Shuttle.TaskSupervisor, fn ->
+      send(poller, {:contract_checked, Shuttle.Contract.recheck(reading, runner)})
+    end)
+
+    {:noreply, schedule_contract_check(state)}
+  end
+
+  defp transition_info({:contract_checked, contract}, state) do
+    next = %{state | contract_check: contract}
 
     # The heartbeat's `held` covers a skew: record a change in it at once.
     if contract.ok == state.contract_check.ok,
@@ -1791,47 +1828,6 @@ defmodule Shuttle.Poller do
     {:reply, measurements, state}
   end
 
-  defp transition_call({:cached_fiber_documents, opts}, _from, state) do
-    # Serve-from-cache-ALWAYS: this reply is a pure read of GenServer state, so
-    # it never blocks on the filesystem. A cold cache (before the first poll
-    # warms it) returns an empty feed with `cache.state == "cold"` rather than an
-    # error — the request path stays microsecond-fast on a slow filesystem and
-    # the viewer renders "warming" from the metadata instead of falling through
-    # to a live `felt ls` that could stall 5-12s on an overloaded login node.
-    #
-    # Owner-only kanban feed: the document cache holds every shuttle fiber
-    # PHYSICALLY ROOTED in a configured store, which includes fibers pinned to
-    # another host's `shuttle.host:`. The feed serves strictly this daemon's
-    # owned rows (the same predicate the direct FiberDocuments path applies), so
-    # a viewer reading us as a remote origin gets only what we own — no
-    # peer-mirror rows to merge or elect.
-    #
-    # `owner_feed_base/1` memoizes the filter+sort against `document_cache`'s own
-    # identity, so a request reuses it in O(1) whenever `document_cache` hasn't
-    # changed since the last request. Only the cheap runtime overlay
-    # (`stamp_runtime/3`, a no-op when nothing is running) runs fresh every time.
-    {entries, state} =
-      if state.document_cache_ready do
-        {base, state} = owner_feed_base(state)
-
-        {base
-         |> Shuttle.Pulse.stamp(pulse_rows(state))
-         |> stamp_runtime(state.running)
-         |> Snapshot.put_dispatch_errors(state.dispatch_failures)
-         |> stamp_pending_results(state), state}
-      else
-        {[], state}
-      end
-
-    stores = Keyword.get(opts, :felt_stores, state.felt_stores)
-    cache_meta = document_cache_meta(state)
-
-    {:reply,
-     {:ok,
-      Shuttle.FiberDocuments.envelope(stores, entries, cache_meta, unreadable_entries(state))},
-     state}
-  end
-
   defp transition_call({:refresh_created_document, store, uid}, _from, state) do
     if store in state.felt_stores do
       state =
@@ -1854,61 +1850,6 @@ defmodule Shuttle.Poller do
     else
       {:reply, :ok, announce_document(state, fiber_id)}
     end
-  end
-
-  defp transition_call({:session_uuid, fiber_id}, _from, state) do
-    worker = running_worker(state, fiber_id)
-    {:reply, worker_session_uuid(worker, cached_fiber(state, fiber_id)), state}
-  end
-
-  # The address and epoch the receiver record committed. Delivery uses that
-  # address rather than re-resolving one from the registry, so a registry
-  # entry vanishing under a live worker cannot make its own epoch superseded.
-  defp transition_call({:context_receiver, fiber_id}, _from, state) do
-    reply =
-      case running_worker(state, fiber_id) do
-        nil ->
-          {:error, :no_worker}
-
-        %{context_epoch: epoch, context_address: address}
-        when is_integer(epoch) and is_binary(address) ->
-          {:ok, address, epoch}
-
-        _ ->
-          {:error, :authority_unknown}
-      end
-
-    {:reply, reply, state}
-  end
-
-  defp transition_call({:live_worker, fiber_id}, _from, state) do
-    reply =
-      case running_worker(state, fiber_id) do
-        nil ->
-          nil
-
-        worker ->
-          id = Map.get(worker, :fiber_id) || fiber_id
-
-          fiber =
-            case fetch_fiber_full(id, state) do
-              {:ok, fiber} -> fiber
-              {:error, _} -> cached_fiber(state, id)
-            end
-
-          %{
-            session: worker.session,
-            session_uuid: worker_session_uuid(worker, fiber),
-            cli: worker_cli(worker, fiber)
-          }
-      end
-
-    {:reply, reply, state}
-  end
-
-  defp transition_call({:worker_status, fiber_id}, _from, state) do
-    # `running_worker` resolves a uid or slug input through `running_key`'s scan.
-    {:reply, running_worker(state, fiber_id), state}
   end
 
   defp transition_call({:migrate, _, _, _}, _from, %{reconciliation_hold: hold} = state)

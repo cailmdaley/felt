@@ -1290,5 +1290,5 @@ defmodule Shuttle.MigrationTest do
   end
 
   defp bytes, do: for(id <- ["source", "dest"], do: File.read!(FeltStoreRunner.fiber(id)["path"]))
-  defp receiver(poller, fiber), do: GenServer.call(poller, {:context_receiver, fiber})
+  defp receiver(poller, fiber), do: Poller.context_receiver(poller, fiber)
 end

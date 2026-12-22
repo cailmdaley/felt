@@ -417,21 +417,56 @@ defmodule Shuttle.Threads.Results do
   settles on any known outcome. An unresolved recipient, an unknown currency
   or an unconfirmed handoff waits for the next poll.
 
+  This host's own recipients go first. A peer that held one entry for
+  `slow_ms` without settling it keeps its other entries for the next poll, so
+  an unreachable one costs a pass a single timeout.
+
   Answers the records of the entries still waiting, or nil when the routing
   inbox could not be listed.
   """
-  def route_results(entries \\ []) do
+  def route_results(entries \\ [], slow_ms \\ 5_000) do
     with {:ok, output} <- Shuttle.CLI.run(["inbox", "routes"], stderr_to_stdout: false),
          {:ok, publications} when is_list(publications) <- Jason.decode(output) do
-      for %{"record" => record} = publication <- publications,
-          route_result(publication, entries) == :waiting,
-          do: record
+      {waiting, _slow} =
+        publications
+        |> Enum.sort_by(&(not OriginRouter.local?(recipient_host(&1["record"]))))
+        |> Enum.flat_map_reduce(MapSet.new(), fn publication, slow ->
+          route_unless_slow(publication, entries, slow, slow_ms)
+        end)
+
+      waiting
     else
       error ->
         Logger.warning("Listing routed thread results failed: #{inspect(error)}")
         nil
     end
   end
+
+  defp route_unless_slow(%{"record" => record} = publication, entries, slow, slow_ms) do
+    host = recipient_host(record)
+    started = System.monotonic_time(:millisecond)
+
+    cond do
+      host in slow ->
+        {[record], slow}
+
+      route_result(publication, entries) == :settled ->
+        {[], slow}
+
+      not OriginRouter.local?(host) and
+          System.monotonic_time(:millisecond) - started >= slow_ms ->
+        {[record], MapSet.put(slow, host)}
+
+      true ->
+        {[record], slow}
+    end
+  end
+
+  # An asker notice names a session address instead of a parent.
+  defp recipient_host(%{"session" => session}) when is_binary(session),
+    do: URI.parse(session).host
+
+  defp recipient_host(record), do: record["parent_host"]
 
   # :settled once this step settled the entry, :waiting otherwise.
   defp route_result(%{"id" => id, "record" => record}, entries) do
