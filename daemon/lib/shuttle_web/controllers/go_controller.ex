@@ -16,6 +16,9 @@ defmodule ShuttleWeb.GoController do
   `POST /api/v1/go {target}` goes to a global page's tab instead: `"desk"`,
   `"map"` or `"channels"` (`Shuttle.Go.surface/1`), answering `place` with the
   target, or `"none"` when Rex holds no Desk; 400 for any other target.
+
+  Either takes `client_id`, the Rex app that asked, or `platform` (`"macos"` or
+  `"ios"`), and moves that app in place of the Mac's (`Shuttle.Go.asker/1`).
   """
 
   use Phoenix.Controller, formats: [:json]
@@ -25,8 +28,8 @@ defmodule ShuttleWeb.GoController do
   def create(conn, %{"target" => target} = params) when is_binary(target) do
     kind = Enum.find(Shuttle.Terminal.RexPages.surface_kinds(), &(Atom.to_string(&1) == target))
 
-    with {:ok, platform} <- parse_platform(params["platform"]) do
-      case kind && Shuttle.Go.surface(kind, platform: platform) do
+    with {:ok, asker} <- Shuttle.Go.asker(params) do
+      case kind && Shuttle.Go.surface(kind, asker) do
         nil ->
           conn |> put_status(400) |> json(%{went: false, error: "unknown target: #{target}"})
 
@@ -44,12 +47,11 @@ defmodule ShuttleWeb.GoController do
 
   def create(conn, %{"fiber_id" => fiber_id} = params)
       when is_binary(fiber_id) and fiber_id != "" do
-    with {:ok, platform} <- parse_platform(params["platform"]) do
-      case Shuttle.Go.go(fiber_id, params["origin"],
-             forwarded: params["forwarded"] == true,
-             live_only: params["live_only"] == true,
-             platform: platform
-           ) do
+    with {:ok, asker} <- Shuttle.Go.asker(params) do
+      opts =
+        [forwarded: params["forwarded"] == true, live_only: params["live_only"] == true] ++ asker
+
+      case Shuttle.Go.go(fiber_id, params["origin"], opts) do
         {:ok, answer} ->
           json(conn, answer)
 
@@ -66,9 +68,4 @@ defmodule ShuttleWeb.GoController do
   end
 
   def create(conn, _params), do: conn |> put_status(400) |> json(%{error: "fiber_id is required"})
-
-  defp parse_platform(nil), do: {:ok, :macos}
-  defp parse_platform("macos"), do: {:ok, :macos}
-  defp parse_platform("ios"), do: {:ok, :ios}
-  defp parse_platform(other), do: {:error, "unknown platform: #{inspect(other)}"}
 end
