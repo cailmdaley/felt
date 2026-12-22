@@ -117,7 +117,7 @@ Ground ground(vec2 uv){ Ground g; vec2 p=uWorld.xy+uv*uWorld.z; float h=hAt(uv,0
   float line=h+(n1.r-.5)*.9+max(wide,0.)*.5-crest*.9; g.snow=smoothstep(2.1,3.0,line)*smoothstep(.12,.72,ny+(line-3.)*.10+(n3.r-.5)*.10-crest*.85);
   alb=mix(alb,vec3(.49,.53,.60)*(.88+.24*n2.r),smoothstep(.38,.62,g.snow));
   // rivers widen as they gather water, and their banks stay green
-  float rw=nt.b+(n1.g-.5)*.10+(n3.r-.5)*.07; rw-=.16*smoothstep(.06,.22,slope); g.riv=smoothstep(.31,.38,rw)*(1.-g.snow); float bank=smoothstep(.01,.20,nt.b)*(1.-g.riv)*(1.-g.snow); alb=mix(alb,mix(vec3(.038,.068,.022),vec3(.085,.110,.036),n3.r),bank*.75*(1.-g.wood)); alb=mix(alb,vec3(.33,.285,.205),smoothstep(.23,.31,rw)*(1.-g.riv)*smoothstep(.50,.62,n2.g+(n3.g-.5)*.4)*.8); g.wood*=1.-smoothstep(.20,.31,rw); g.rock*=1.-g.riv;
+  float rw=nt.b+(n1.g-.5)*.10+(n3.r-.5)*.07; rw-=.07*smoothstep(.10,.30,slope); g.riv=smoothstep(.31,.38,rw)*(1.-g.snow); float bank=smoothstep(.01,.20,nt.b)*(1.-g.riv)*(1.-g.snow); alb=mix(alb,mix(vec3(.038,.068,.022),vec3(.085,.110,.036),n3.r),bank*.75*(1.-g.wood)); alb=mix(alb,vec3(.33,.285,.205),smoothstep(.23,.31,rw)*(1.-g.riv)*smoothstep(.50,.62,n2.g+(n3.g-.5)*.4)*.8); g.wood*=1.-smoothstep(.20,.31,rw); g.rock*=1.-g.riv;
   g.sand=(1.-smoothstep(.035,.085,h+(n2.r-.5)*.07+(n1.r-.5)*.10))*(1.-smoothstep(.05,.16,slope))*mix(.25,1.,smoothstep(.38,.56,n0.b+(n1.g-.5)*.4)); alb=mix(alb,vec3(.42,.355,.255)*(.85+.3*n3.g),g.sand*.9); alb*=mix(.55,1.,smoothstep(.0,.035,h)); g.wood*=1.-g.sand; g.rock*=1.-g.snow; g.alb=alb; return g; }
 `
 /** Baked once: the ground's colour, square-root encoded (rgb), and how much forest stands on it (a). */

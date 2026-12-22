@@ -626,6 +626,20 @@ describe('MapPage', () => {
     expect(page.el.querySelector('.map-surface')!.classList.contains('open')).toBe(false)
   })
 
+  it('names the notes of a place once it is opened, and moves one by its uid', async () => {
+    const { page, p, calls, answers, go, button } = mountNotes()
+    answers['/api/v1/map/names'] = () =>
+      new Response(JSON.stringify({ tree: [[-1, 'solstice', 'Solstice', ''], [0, 'old', 'Old', 'u-old'], [1, 'note-0', 'What the mask leaves out', 'u-0']] }))
+    p.bundle = (p.names as { take<T>(b: T): T }).take(p.bundle)
+    go({ ...NOTE, name: 'note 0' })
+    await vi.waitFor(() => expect(page.el.querySelector('.map-surface .rd-title')!.textContent).toBe('What the mask leaves out'))
+    button('Move')!.click()
+    go({ kind: 'district', id: 'solstice/new' })
+    button('Move it here')!.click()
+    await settle()
+    expect(calls.find(c => c.path === '/api/v1/felt-nest')!.body).toMatchObject({ fiber_id: 'u-0', parent: 'solstice/new' })
+  })
+
   it('hands a tidying to a worker in words the human can change before they go', async () => {
     const { calls, go, button, dock } = mountNotes()
     go({ kind: 'district', id: 'solstice/new' })

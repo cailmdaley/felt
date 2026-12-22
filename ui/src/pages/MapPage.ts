@@ -78,7 +78,8 @@ import type {
 } from '../map/types.js'
 import { readFiber } from '../board/workspace/fiberSource.js'
 import { renderMarkdown } from '../board/utils.js'
-import { searchAtlas, type SearchResult } from '../map/search.js'
+import { nameAtlas, nameBundle, NoteNames, type NamesAnswer } from '../map/noteNames.js'
+import { forgetIndex, searchAtlas, type SearchResult } from '../map/search.js'
 import {
   citersView,
   fiberView,
@@ -95,9 +96,9 @@ import {
   type Section,
   type SelectionView,
 } from '../map/selection.js'
-import { renderHeader, renderSections, type SelectionHandlers } from '../map/selectionDom.js'
+import { renderHeader, renderSections, show, type SelectionHandlers } from '../map/selectionDom.js'
 import { notesView, readTend, tidyWords, untendedSection, worthTidying, type Carried, type Tend } from '../map/tend.js'
-import { buildFiberTree } from '../map/tree.js'
+import { buildFiberTree, type TreeNode } from '../map/tree.js'
 import { WorkDock } from '../map/WorkDock.js'
 import { homeOf, needsYou, nextNeed, nowView, visitOf, type StartedWork, type StartPlace, type Visit } from '../map/work.js'
 import type { Current, Light, LightKind } from '../map/land/engine.js'
@@ -105,6 +106,7 @@ import { dwellers } from '../map/land/people.js'
 import type { TownPlan } from '../map/land/plan.js'
 import { Landscape } from '../map/landscape.js'
 import type { Finer, World } from '../map/world.js'
+import { expandTerrain, type WireTerrain } from '../map/terrainWire.js'
 import { worldBuilder } from '../map/worldClient.js'
 import {
   CONTINENT_SIZE_TIERS,
@@ -408,6 +410,7 @@ export class MapPage {
     this.disposed = true
     this.keymapHelp.dispose()
     this.worlds.dispose()
+    this.names.stop()
     this.stopLoop()
     clearTimeout(this.pollTimer)
     clearTimeout(this.refreshTimer)
@@ -619,6 +622,42 @@ export class MapPage {
     this.dock.setBeacons(open && !this.searchOpen ? edgeBeacons(this.stops('ask'), this.view, this.vp(), open) : [])
   }
 
+  private readonly names = new NoteNames(
+    async (under, signal) => {
+      const query = under === null ? '' : `?under=${encodeURIComponent(under)}`
+      const resp = await daemonFetch(`${this.opts.base.replace(/\/+$/, '')}/api/v1/map/names${query}`, { signal })
+      if (!resp.ok) throw new Error(await responseError(resp, 'Could not load note names'))
+      return (await resp.json()) as NamesAnswer
+    },
+    () => {
+      if (this.disposed || !this.bundle) return
+      this.bundle = nameBundle(this.bundle, this.names.known)
+      if (!this.atlas) return
+      nameAtlas(this.atlas, this.names.known)
+      forgetIndex(this.atlas)
+      const note = this.note && this.names.known.get(this.note.id)
+      if (this.note && note) this.note = { ...this.note, name: note.name }
+      this.renderSelection()
+      if (this.searchOpen) this.updateSearch(this.searchInput.value, this.searchIndex)
+      this.labelsKey = ''
+      this.invalidate()
+    },
+  )
+
+  /** Asks for the names of what is selected, and of the notes in view once the map is close enough to write them. */
+  private wantNames(): void {
+    if (!this.atlas) return
+    // A mouse names whatever it hovers, at any zoom; a phone reads only the part in hand.
+    if (!this.coarse) return this.names.all()
+    const ids = [this.pinned?.id, this.note?.id]
+    if (this.upp() <= STREET_UPP) {
+      const vp = this.vp()
+      for (const f of this.plainInView(vp, STREET_UPP)) ids.push(f.id)
+      for (const f of this.atlas.fibers) if (this.near(f, vp, STREET_UPP)) ids.push(f.id)
+    }
+    this.names.want(ids)
+  }
+
   /**
    * Draws the map from the browser's stored copy when it has one, however old,
    * and from the daemon otherwise. {@link refreshTerrain} brings a stored copy
@@ -675,7 +714,7 @@ export class MapPage {
       const resp = await daemonFetch(url, { signal: ctrl.signal, cache })
       if (!resp.ok) throw new Error(await responseError(resp, 'Could not load map terrain'))
       return {
-        data: (await resp.json()) as TerrainBundle,
+        data: expandTerrain((await resp.json()) as WireTerrain),
         etag: resp.headers?.get('ETag') ?? null,
         stale: resp.headers?.get('X-Shuttle-Cache') === 'stale',
       }
@@ -687,7 +726,8 @@ export class MapPage {
     }
   }
 
-  private drawTerrain(data: TerrainBundle, etag: string | null): void {
+  private drawTerrain(read: TerrainBundle, etag: string | null): void {
+    const data = this.names.take(read)
     // What the feed said last stands until its next answer; a terrain read can be older.
     const live = new Map(this.live ? this.bundle?.cities.map(c => [c.id, c]) : [])
     this.bundle = {
@@ -925,6 +965,8 @@ export class MapPage {
     this.worldGen++
     this.lineageRenderedKey = ''
     this.plainLabelSizes.clear()
+    // Names can come in while the world is built.
+    nameAtlas(atlas, this.names.known)
     this.atlas = atlas
     this.contMap = new Map(atlas.continents.map(c => [c.id, c]))
     this.regionById = new Map(atlas.regions.map(r => [r.id, r]))
@@ -936,6 +978,7 @@ export class MapPage {
       else this.level3ByCont.set(m.continent, [m])
     }
     this.plainFiberById = new Map(atlas.plainFibers.map(f => [f.id, f]))
+    this.wantNames()
     this.tileMap = new Map(atlas.tiles.map(t => [key(t), t]))
     this.worldBox = this.boxOf(atlas.tiles)
     this.coast = atlas.tiles.filter(t => t.coast).map(t => ({ x: t.x, y: 0, z: t.z }))
@@ -1384,6 +1427,7 @@ export class MapPage {
     if (!this.atlas) return
     this.syncCrumbs()
     this.saveView()
+    this.wantNames()
   }
 
   private continentSelection(id: string | undefined): ContinentSelection | null {
@@ -2274,7 +2318,7 @@ export class MapPage {
         const f = batch[i]
         const slot = this.plainLabelPool[i]
         const isSel = Boolean(pinnedPlain && pinnedPlain.id === f.id)
-        const sizeKey = `${f.id}|${f.isDirectory ? 1 : 0}|${isSel ? 1 : 0}`
+        const sizeKey = `${f.id}|${f.name}|${f.isDirectory ? 1 : 0}|${isSel ? 1 : 0}`
         if (slot.key !== sizeKey) {
           slot.txt.textContent = f.name
           slot.entry.el.classList.toggle('hall', f.isDirectory)
@@ -2372,21 +2416,25 @@ export class MapPage {
     for (let cx = Math.floor(box.minX / WORLD_CHUNK); cx <= Math.floor(box.maxX / WORLD_CHUNK); cx++) {
       for (let cz = Math.floor(box.minZ / WORLD_CHUNK); cz <= Math.floor(box.maxZ / WORLD_CHUNK); cz++) {
         for (const f of this.plainFiberGrid.get(`${cx},${cz}`) ?? []) {
-          const at = this.standing(f)
-          const p = tableToScreen(this.view, vp, at, at.y)
-          if (
-            p &&
-            p.x > -40 &&
-            p.x < vp.w + 40 &&
-            p.y > -40 &&
-            p.y < vp.h + 60 &&
-            (this.upp() * p.depth) / this.view.dist <= most
-          )
-            out.push(f)
+          if (this.near(f, vp, most)) out.push(f)
         }
       }
     }
     return out
+  }
+
+  /** Whether its home is on screen, seen no smaller than at `most` world units per px. */
+  private near(f: { id: string; x: number; z: number }, vp: Viewport, most: number): boolean {
+    const at = this.standing(f)
+    const p = tableToScreen(this.view, vp, at, at.y)
+    return (
+      !!p &&
+      p.x > -40 &&
+      p.x < vp.w + 40 &&
+      p.y > -40 &&
+      p.y < vp.h + 60 &&
+      (this.upp() * p.depth) / this.view.dist <= most
+    )
   }
 
   private updateSearch(raw: string, index = 0): void {
@@ -2455,6 +2503,7 @@ export class MapPage {
     this.searchInput.value = initialQuery
     // Focus inside the tap that opened search, so a phone raises its keyboard.
     this.searchInput.focus()
+    this.names.all()
     this.updateSearch(this.searchInput.value)
     this.fitSearchToKeyboard()
   }
@@ -2662,6 +2711,7 @@ export class MapPage {
       if (district) this.select(district, how === 'search' ? 'search' : 'ensure')
     }
     this.note = fiber
+    this.wantNames()
     this.renderSelection()
     this.surface.open(this.surface.narrow ? 'full' : 'peek')
   }
@@ -2708,9 +2758,14 @@ export class MapPage {
     return coarse ? 'phone' : desktop ? 'mac' : undefined
   }
 
+  /** A note's uid, once its name has been read or where the terrain gives it. */
+  private noteUid(node: TreeNode): string | undefined {
+    return this.names.known.get(node.id)?.uid || (node.hasUid ? node.uid : undefined)
+  }
+
   private readonly uidOf = (id: string): string | undefined => {
     const node = this.tend()?.tree.byId.get(id)
-    return node?.isFiber ? (node.hasUid ? node.uid : id) : undefined
+    return node?.isFiber ? this.noteUid(node) ?? id : undefined
   }
 
   /** What the terrain's tree says about the notes' upkeep, read once for each terrain. */
@@ -2740,7 +2795,7 @@ export class MapPage {
     this.moved = null
     this.carried = {
       id,
-      uid: city?.uid ?? (node?.hasUid ? node.uid : undefined),
+      uid: city?.uid ?? (node && this.noteUid(node)),
       name: this.note?.name ?? at.name ?? id,
       from: node?.parentId ?? (id.includes('/') ? id.slice(0, id.lastIndexOf('/')) : null),
       host: city ? city.origin || city.host : undefined,
@@ -3115,6 +3170,8 @@ export class MapPage {
     if (!this.pinned) {
       const now = Date.now()
       const notes = this.side === 'notes' ? this.tend() : null
+      // A survey of the notes compares every title.
+      if (notes) this.names.all()
       const view: SelectionView = {
         ...(notes
           ? notesView(this.atlas, notes, selCtx, isoDayLocal(now))
@@ -3130,7 +3187,7 @@ export class MapPage {
       if (this.renderedKey !== key) this.surface.body.scrollTop = 0
       this.renderedKey = key
       this.renderDock('now:')
-      this.rdBody.replaceChildren(renderSections(view, this.selectionHandlers, false))
+      show(this.rdBody, renderSections(view, this.selectionHandlers, false))
       return
     }
     if (this.citersState) {
@@ -3142,11 +3199,12 @@ export class MapPage {
       const key = `citers:${this.citersState.req.id}:${this.citersState.req.scope ?? ''}`
       if (key !== this.renderedKey) this.surface.body.scrollTop = 0
       this.renderedKey = key
-      this.rdBody.replaceChildren(renderSections(view, this.selectionHandlers, this.surface.narrow))
+      show(this.rdBody, renderSections(view, this.selectionHandlers, this.surface.narrow))
       return
     }
     const view = this.note ? fiberView(this.note, this.atlas, selCtx) : selectionView(this.pinned, this.atlas, selCtx)
     if (!view) return
+    this.names.want(view.sections.flatMap(s => s.rows.map(row => (row.target?.kind === 'fiber' ? row.target.id : undefined))))
     renderHeader(this.surface.header, view, this.selectionHandlers)
     this.surface.el.dataset.kind = this.note ? 'fiber' : view.tone
     // A new selection reads from its top; a refresh of the same one keeps its place.
@@ -3170,7 +3228,7 @@ export class MapPage {
         const sections = renderSections(view, this.selectionHandlers, narrow)
         this.rdBody.replaceChildren(hostless, sections)
       } else {
-        this.rdBody.replaceChildren(renderSections(view, this.selectionHandlers, narrow))
+        show(this.rdBody, renderSections(view, this.selectionHandlers, narrow))
       }
       return
     }
@@ -3197,7 +3255,7 @@ export class MapPage {
     }
     this.surface.header.firstElementChild?.append(tabs)
     if (this.drawerTab === 'nearby') {
-      this.rdBody.replaceChildren(renderSections(view, this.selectionHandlers, false))
+      show(this.rdBody, renderSections(view, this.selectionHandlers, false))
       return
     }
     const src = this.frameLink(thread)
@@ -3328,6 +3386,7 @@ export class MapPage {
     this.updateCitersArcs()
     this.invalidate()
 
+    this.wantNames()
     this.renderSelection()
     this.surface.open(this.surface.isOpen && this.surface.detent !== 'full' ? this.surface.detent : 'peek')
     this.syncCrumbs()

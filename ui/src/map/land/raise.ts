@@ -572,24 +572,38 @@ export function* raise(src: LandSource, finest = 1024): Generator<Land | undefin
     return out
   }
 
-  /** Rivers wide enough to see, wider the more rain they carry. */
+  /**
+   * Rivers from their first stream to the sea, wider and surer the more rain they carry. Each cell
+   * draws the stretch to the one it drains to, so a river is as strong on a slant as along the grid.
+   */
   function channels(n: number, d: number, land: Uint8Array, rivers: Rivers): Uint8Array {
-    const river = new Float32Array(n * n)
-    for (let q = 0; q < rivers.count; q++) {
-      const i = rivers.order[q],
-        a = rivers.flow[i]
+    const river = new Uint8Array(n * n),
+      { order, flow, to, count } = rivers
+    for (let q = 0; q < count; q++) {
+      const i = order[q],
+        a = flow[i]
       if (a < 7) continue
-      const w = max(d * 0.55, min(0.15, 0.035 + 0.018 * sqrt(a / 7))),
-        r = ceil((w * 2) / d)
+      const wide = min(0.26, 0.02 + 0.024 * sqrt(a / 7)) / d,
+        reach = max(1.5, 2 * wide),
+        deep = 255 * min(1, 0.5 + 0.062 * sqrt(a / 7)),
+        r = ceil(reach)
+      const down = to[i] < 0 ? i : to[i],
+        x = i % n,
+        y = (i - x) / n,
+        ex = (down % n) - x,
+        ey = (down - (down % n)) / n - y,
+        along = ex * ex + ey * ey || 1
       for (let j = -r; j <= r; j++) {
         for (let k = -r; k <= r; k++) {
-          const c = i + j * n + k,
-            v = 1 - (hypot(j, k) * d) / (2 * w)
-          if (land[c] && v > river[c]) river[c] = v
+          const c = i + j * n + k
+          if (!land[c]) continue
+          const t = max(0, min(1, (k * ex + j * ey) / along)),
+            v = deep * (1 - hypot(k - t * ex, j - t * ey) / reach)
+          if (v > river[c]) river[c] = v
         }
       }
     }
-    return Uint8Array.from(blur(river, n, 1, 1), (v) => min(255, v * 255))
+    return river
   }
 
   function relief(height: Float32Array, n: number, d: number): Uint8Array {

@@ -633,6 +633,54 @@ defmodule Shuttle.RemoteFiberRegistryTest do
     end
   end
 
+  describe "a read while polls land" do
+    test "a feed's rows and its state are of the same poll", %{dir: dir} do
+      url = Remote.fibers_url(candide())
+
+      pid =
+        start_supervised!(
+          {RemoteFiberRegistry,
+           name: :rfr_read_together,
+           remotes: [candide()],
+           client: MockClient,
+           auto_poll: false,
+           store_dir: dir}
+        )
+
+      # Poll `n` answers one fiber, `f<n>`, and says `n` in its cache block.
+      poll = fn n ->
+        body =
+          Jason.encode!(%{
+            "host" => "candide",
+            "fibers" => [sample_fiber("f#{n}")],
+            "cache" => %{"state" => "fresh", "entries" => n}
+          })
+
+        MockClient.set(url, {:ok, body})
+        :ok = RemoteFiberRegistry.refresh_now(pid)
+      end
+
+      poll.(0)
+      done = :atomics.new(1, [])
+
+      readers =
+        for _ <- 1..2 do
+          Task.async(fn ->
+            Stream.repeatedly(fn -> RemoteFiberRegistry.cached_feeds(pid)["candide"] end)
+            |> Stream.take_while(fn _ -> :atomics.get(done, 1) == 0 end)
+            |> Enum.find(fn %{fibers: [%{"fiber" => %{"id" => id}}], cache: cache} ->
+              id != "f#{cache["entries"]}"
+            end)
+          end)
+        end
+
+      Enum.each(1..300, poll)
+      :atomics.put(done, 1, 1)
+
+      assert Task.await_many(readers) == [nil, nil]
+    end
+  end
+
   describe "reader-driven cadence" do
     test "cached feed reads do not reheat polling, retain the idle staleness window, and refresh is immediate",
          %{
