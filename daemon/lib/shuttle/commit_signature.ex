@@ -26,7 +26,9 @@ defmodule Shuttle.CommitSignature do
 
   @git_timeout_ms 15_000
   @max_signers_bytes 1_048_576
-  @cache_key_prefix {__MODULE__, :store_cache}
+  # A verdict stands while its cache token does; the bound only drops the entry
+  # of a store no longer checked.
+  @cache_ttl_ms 86_400_000
 
   @in_progress_git_markers [
     "MERGE_HEAD",
@@ -741,16 +743,18 @@ defmodule Shuttle.CommitSignature do
       else: {:error, "allowed_signers file #{real} contains no valid SSH key entries"}
   end
 
-  defp cache_key(repo_real), do: Shuttle.Env.scope_key({@cache_key_prefix, repo_real})
-
   defp read_cache(repo_real, token) do
-    case :persistent_term.get(cache_key(repo_real), nil) do
-      {^token, tree_folded, verdicts} -> {:ok, tree_folded, verdicts}
+    case Shuttle.RuntimeCache.peek({__MODULE__, repo_real}) do
+      {:ok, {^token, tree_folded, verdicts}} -> {:ok, tree_folded, verdicts}
       _ -> :miss
     end
   end
 
   defp write_cache(repo_real, token, tree_folded, verdicts) do
-    :persistent_term.put(cache_key(repo_real), {token, tree_folded, verdicts})
+    Shuttle.RuntimeCache.put(
+      {__MODULE__, repo_real},
+      {token, tree_folded, verdicts},
+      @cache_ttl_ms
+    )
   end
 end
