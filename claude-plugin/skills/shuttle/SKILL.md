@@ -40,7 +40,7 @@ Diagonal agrees to 3%. `validate/offdiag.py` loads the mocks; plotting is unfini
 
 - **`shuttle:`** — `kind` is `oneshot` (workers keep coming until it is closed or rested) or `standing` (fires on a cron `schedule`). `agent` is a registry id from `shuttle agents`, `host` the only daemon that runs it, `project_dir` where the worker starts.
 - **status** — `active` asks for a worker; `open` is a draft (or resting, with `horizon: stashed`); `closed` waits for review.
-- **outcome** — the card's headline: where the work stands and what the reader should do next; "Blocked: …" when stuck.
+- **outcome** — the card's headline: where the work stands and what the reader should do next; "Blocked: …" when stuck. On a phone the board shows only its first few words, so open with the news itself, never a date, a host or a model.
 - **`## Desired State`** — checkable done-conditions and what to leave alone, never steps.
 - **`## Status`** — what is true now and what comes next, for the next worker. Rewritten whole, never appended (git holds history); a screen or two at most.
 - **`role`** — who answers for the work (`<office>/<person>`); Shuttle reads the office for the charter, the seat and the voice ([references/roles.md](references/roles.md)).
