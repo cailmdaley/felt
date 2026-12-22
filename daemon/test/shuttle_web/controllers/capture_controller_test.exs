@@ -163,6 +163,7 @@ defmodule ShuttleWeb.CaptureControllerTest do
       )
 
     assert conn.status == 200
+    assert %{"spawned" => true, "went" => true} = json_response(conn, 200)
     phone_calls = Enum.drop(FakeRex.calls(), before)
 
     assert Enum.any?(phone_calls, fn {_bin, _argv, opts} ->
@@ -183,6 +184,7 @@ defmodule ShuttleWeb.CaptureControllerTest do
       )
 
     assert conn2.status == 200
+    assert %{"spawned" => true, "went" => false} = Jason.decode!(conn2.resp_body)
   end
 
   test "POST /api/v1/capture with a missing project_dir is a 422" do
