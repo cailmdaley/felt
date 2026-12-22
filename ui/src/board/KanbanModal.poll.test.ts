@@ -21,13 +21,14 @@ interface Poll {
 }
 
 const NOW = Date.parse('2026-11-17T15:00:00Z')
-const feed = parseCompositeFeed({ host: 'here', fibers: [], origins: { here: { kind: 'local', stale: false, fiber_count: 0 } } })
+const body = { host: 'here', fibers: [], origins: { here: { kind: 'local', stale: false, fiber_count: 0 } } }
+const feed = parseCompositeFeed(body)
 
 /** A board that last drew `feed`, built at `builtAt`, polling a daemon that answers 304. */
 function polled(builtAt: number): Poll {
   const board = new KanbanModal({ shuttleBase: '' }) as unknown as Poll
   for (const name of ['readBoard', 'render', 'syncWorkspaceRuntime', 'mountOrRefreshActiveView'] as const) board[name] = vi.fn()
-  board.live.hold(feed, 'W/"feed"')
+  board.live.hold(body, 'W/"feed"')
   board.live.state = 'fresh'
   board.lastResponse = buildKanbanResponseFromComposite(feed, { nowMs: builtAt })
   board.lastResponseSig = 'drawn'
