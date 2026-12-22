@@ -582,12 +582,8 @@ defmodule Shuttle.ThreadsDeliveryTest do
     end
   end
 
-  test "a placed local wake is consumed before a later slow remote handoff", %{store: store} do
-    assert {:ok, _} = CLI.run_felt(["-C", store, "edit", "hub", "-s", "active"])
-    assert {:ok, %{fibers: entries}} = FiberDocuments.list(felt_stores: [store])
-    parent = Enum.find(entries, &(Threads.address(&1.fiber) == "hub"))
-    Env.put_server(Shuttle.Poller, start_supervised!({AdmissionProbe, self()}))
-
+  # `peer` owns the fiber `remote-parent`, behind `SlowRemote`.
+  defp slow_peer!(store) do
     Env.put_app_env(:probe_owner, self())
 
     Env.put_app_env(:probe_remote_parent, %{
@@ -608,6 +604,15 @@ defmodule Shuttle.ThreadsDeliveryTest do
     )
 
     Env.put_env("SHUTTLE_REMOTES_FILE", remotes)
+  end
+
+  test "a placed local wake is consumed before a later slow remote handoff", %{store: store} do
+    assert {:ok, _} = CLI.run_felt(["-C", store, "edit", "hub", "-s", "active"])
+    assert {:ok, %{fibers: entries}} = FiberDocuments.list(felt_stores: [store])
+    parent = Enum.find(entries, &(Threads.address(&1.fiber) == "hub"))
+    Env.put_server(Shuttle.Poller, start_supervised!({AdmissionProbe, self()}))
+
+    slow_peer!(store)
     stamp = DateTime.to_iso8601(DateTime.utc_now())
 
     Shuttle.Test.InboxPublications.capture([
@@ -636,6 +641,29 @@ defmodule Shuttle.ThreadsDeliveryTest do
     assert_receive {:flush_reached_admission, ^hub_uid}, 2_000
     send(remote, :release_remote)
     Task.await(task, 30_000)
+  end
+
+  # Catches one unreachable host costing a pass a timeout for each result
+  # queued for it, while every other fiber's results wait.
+  test "a host that held one result too long keeps its others for the next poll", %{store: store} do
+    Env.put_server(Shuttle.Poller, start_supervised!({AdmissionProbe, self()}))
+    slow_peer!(store)
+
+    record = %{
+      "store" => store,
+      "parent_uid" => "remote-parent",
+      "parent_host" => "peer",
+      "text" => "remote",
+      "retained_at" => DateTime.to_iso8601(DateTime.utc_now())
+    }
+
+    Shuttle.Test.InboxPublications.capture([{"remote-one", record}, {"remote-two", record}])
+
+    routing = Task.async(fn -> Shuttle.Threads.Results.route_results([], 0) end)
+    assert_receive {:remote_blocked, remote}
+    send(remote, :release_remote)
+    assert [_, _] = Task.await(routing, 30_000)
+    refute_received {:remote_blocked, _}
   end
 
   test "a parent resolved through another store's symlinked view is placed in its own store's inbox",

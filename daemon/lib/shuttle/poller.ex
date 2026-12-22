@@ -211,6 +211,11 @@ defmodule Shuttle.Poller do
       # constitution with no live worker. Empty until the first report.
       pending_results: %{},
       scheduled_messages: %{},
+      # The monitor of the delivery task in flight, and the latest poll's
+      # request that arrived behind it. One pass at a time: two would hand the
+      # same result over twice, and stack up behind a slow peer.
+      delivery_task: nil,
+      delivery_waiting: nil,
       # Ids of the wakes stored for idle workers (`Shuttle.IdleWake`), so a
       # poll does not ask the inbox about one again.
       idle_wakes: MapSet.new(),
@@ -1269,19 +1274,32 @@ defmodule Shuttle.Poller do
   defp log_cold_feed_once(server, cache), do: Publisher.log_cold_feed_once(server, cache)
   defp published_worker_view(server, fiber_id), do: Publisher.published_worker_view(server, fiber_id)
 
+  defp transition_info(
+         {:deliver_thread_results, _, _, _} = request,
+         %{delivery_task: task} = state
+       )
+       when is_reference(task),
+       do: {:noreply, %{state | delivery_waiting: request}}
+
   defp transition_info({:deliver_thread_results, entries, own_host, callers}, state) do
     poller = self()
     sent = state.idle_wakes
 
-    Task.Supervisor.start_child(Shuttle.TaskSupervisor, fn ->
+    deliver = fn ->
       Shuttle.Env.adopt_callers(callers)
       routing = Shuttle.Threads.deliver_results(entries, own_host)
       {counts, scheduled} = Shuttle.Threads.pending_results(entries, own_host, routing)
       send(poller, {:pending_results, counts, scheduled})
       send(poller, {:idle_wakes, Shuttle.IdleWake.run(entries, own_host, scheduled, sent)})
-    end)
+    end
 
-    {:noreply, state}
+    {:ok, pid} = Task.Supervisor.start_child(Shuttle.TaskSupervisor, deliver)
+    {:noreply, %{state | delivery_task: Process.monitor(pid), delivery_waiting: nil}}
+  end
+
+  defp transition_info({:DOWN, ref, :process, _pid, _reason}, %{delivery_task: ref} = state) do
+    if state.delivery_waiting, do: send(self(), state.delivery_waiting)
+    {:noreply, %{state | delivery_task: nil}}
   end
 
   defp transition_info(:publish_state, state) do
