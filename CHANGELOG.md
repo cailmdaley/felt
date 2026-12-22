@@ -31,6 +31,7 @@ maintainer declares ([Versioning](docs/dev/releasing.md#versioning)).
 
 ### Changed
 
+- **Running threads come before review in the Rex list.** After the threads that wait on you, the list shows what is running, then channels. Threads that ended and await review stand among the recent ones by date, where hundreds of them used to come first.
 - **The Shuttle list in Rex opens on the threads that are still open.** Tempered and discarded threads sit behind **Finished threads…**, its last line. They were most of a long-lived store's list, and all of it was sent to a phone each time. Actions on the thread in front of you (Temper, Rest, Open Page) and New Thread no longer read the list at all. Run `shuttle rex-setup`, then `rex config reload`, after upgrading.
 - **An open board shows a change within about a second.** The daemon tells open pages when the board changed, and they read only the rows that did, so a question or a finished run no longer waits up to 15 seconds, and on a phone's connection each change costs a few rows and not the whole board.
 - **A deploy updates the Rex plugin too.** Where `shuttle rex-setup` has installed it, `bin/shuttle-deploy` puts the new one in place and has Rex read it, with no session ended. A plugin you edited or linked stays as it is.
