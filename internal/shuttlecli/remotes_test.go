@@ -395,77 +395,41 @@ func TestSaveRemotes_KeepsDeployOnlyKeys(t *testing.T) {
 	}
 }
 
-// TestParseProxyEndpoint is the proxy grammar's full table, and it is mirrored
-// line for line by the Elixir suite's table over Shuttle.Remotes.parse_proxy/1.
-// The two readers share the fixture files for everything a fleet file can
-// legally say, but a fixture can only hold readings that SUCCEED — the rejected
-// inputs are the half where the readers can drift (a path, a query, a
-// fragment, a leading-zero port or a socks5:// scheme accepted by one reader
-// and read as no proxy by the other would let `remotes list` validate a file
-// clean while the daemon silently connected direct and every ts.net remote
-// went stale). So
-// the table lives in both suites instead: change a rule in one language and the
-// other language's table is what fails.
+// TestParseProxyEndpoint runs the grammar's cases, which the daemon's
+// Shuttle.Remotes is also held to: an address `remotes list` accepted and the
+// daemon read as no proxy would leave every ts.net remote quietly stale.
 func TestParseProxyEndpoint(t *testing.T) {
 	t.Parallel()
-	cases := []struct {
-		name string
-		in   string
-		want proxyEndpoint // zero value with wantErr means "rejected"
-		// wantErr: the string is present but not a usable proxy address. Note
-		// that the empty input is NOT an error — an absent proxy is an ordinary
-		// fleet, and only a present-but-broken one is worth refusing.
-		wantErr bool
-	}{
-		{"absent", "", proxyEndpoint{}, false},
-		{"bare host:port", "h:1", proxyEndpoint{Host: "h", Port: 1}, false},
-		{"surrounding whitespace", "  h:1  ", proxyEndpoint{Host: "h", Port: 1}, false},
-		{"http scheme", "http://localhost:1055", proxyEndpoint{Host: "localhost", Port: 1055}, false},
-		{"https scheme", "https://h:443", proxyEndpoint{Host: "h", Port: 443}, false},
-		{"scheme is case-insensitive", "HTTP://h:1", proxyEndpoint{Host: "h", Port: 1}, false},
-		{"userinfo is dropped", "http://user:pass@h:3128", proxyEndpoint{Host: "h", Port: 3128}, false},
-		{"ipv6 loses its brackets", "[::1]:1055", proxyEndpoint{Host: "::1", Port: 1055}, false},
-
-		// A path, query, or fragment means the operator pasted something that is
-		// not a proxy address. Ignoring the tail accepts a string whose meaning
-		// we would be guessing at, and the guess is invisible once it is wrong.
-		{"path", "http://h:1/x", proxyEndpoint{}, true},
-		{"deeper path", "http://h:1/x/y", proxyEndpoint{}, true},
-		{"query", "http://h:1?a=b", proxyEndpoint{}, true},
-		{"fragment", "http://h:1#f", proxyEndpoint{}, true},
-
-		// The port is parsed as a number and bounded. A leading-zero port is not
-		// a different endpoint, which is exactly why the expectation is the
-		// integer and not the source text.
-		{"leading zeros normalize", "http://h:01055", proxyEndpoint{Host: "h", Port: 1055}, false},
-		{"port zero", "http://h:0", proxyEndpoint{}, true},
-		{"port above the range", "http://h:99999", proxyEndpoint{}, true},
-		{"empty port", "h:", proxyEndpoint{}, true},
-		{"no port at all", "https://h", proxyEndpoint{}, true},
-
-		{"no host", "http://:1055", proxyEndpoint{}, true},
-		// An HTTP CONNECT proxy is the only kind the daemon's client speaks;
-		// reading a SOCKS URL as one fails the same silent way a dropped proxy
-		// does, so it is refused rather than coerced.
-		{"socks is not an http proxy", "socks5://h:1080", proxyEndpoint{}, true},
+	data, err := os.ReadFile(filepath.Join(remotesFixtureDir, "proxy_grammar.json"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			got, err := tailnetdial.ParseProxyEndpoint(tc.in)
-			if tc.wantErr {
-				if err == nil {
-					t.Fatalf("ParseProxyEndpoint(%q) = %+v, want an error", tc.in, got)
-				}
-				return
+	var fixture struct {
+		Cases []struct {
+			Name   string         `json:"name"`
+			Value  string         `json:"value"`
+			Expect *proxyEndpoint `json:"expect"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(data, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	if len(fixture.Cases) == 0 {
+		t.Fatal("fixture has no cases")
+	}
+	for _, c := range fixture.Cases {
+		got, err := tailnetdial.ParseProxyEndpoint(c.Value)
+		if c.Expect == nil {
+			if err == nil {
+				t.Errorf("%s: ParseProxyEndpoint(%q) = %+v, want an error", c.Name, c.Value, got)
 			}
-			if err != nil {
-				t.Fatalf("ParseProxyEndpoint(%q): %v", tc.in, err)
-			}
-			if got != tc.want {
-				t.Fatalf("ParseProxyEndpoint(%q) = %+v, want %+v", tc.in, got, tc.want)
-			}
-		})
+		} else if err != nil || got != *c.Expect {
+			t.Errorf("%s: ParseProxyEndpoint(%q) = %+v, %v, want %+v", c.Name, c.Value, got, err, *c.Expect)
+		}
+	}
+	// An absent proxy is an ordinary fleet, not a mistake.
+	if got, err := tailnetdial.ParseProxyEndpoint(""); err != nil || got != (proxyEndpoint{}) {
+		t.Errorf("ParseProxyEndpoint(\"\") = %+v, %v", got, err)
 	}
 }
 

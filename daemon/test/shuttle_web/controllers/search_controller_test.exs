@@ -100,6 +100,28 @@ defmodule ShuttleWeb.SearchControllerTest do
     refute_received {:felt, _}
   end
 
+  defmodule NoteRunner do
+    def cmd("felt", _args, _opts), do: {Jason.encode!([Shuttle.Env.app(:search_test_note)]), 0}
+  end
+
+  # Catches: the board's own matches and the daemon's ranked on two scales. The
+  # board's suite runs the same cases.
+  test "ranks a hit as the board does" do
+    Shuttle.Test.Env.put_app_env(:felt_runner, NoteRunner)
+
+    %{"cases" => [_ | _] = cases} =
+      "../../fixtures/search/cases.json"
+      |> Path.expand(__DIR__)
+      |> File.read!()
+      |> Jason.decode!()
+
+    for %{"query" => query, "note" => note, "where" => where, "rank" => rank} <- cases do
+      Shuttle.Test.Env.put_app_env(:search_test_note, note)
+      body = json_response(get(api_conn(), "/api/v1/search", %{"q" => query}), 200)
+      assert [%{"where" => ^where, "rank" => ^rank}] = body["results"], "searching for #{query}"
+    end
+  end
+
   test "matches on name, id, outcome and body, and says which" do
     conn = get(api_conn(), "/api/v1/search?q=search")
     assert conn.status == 200
