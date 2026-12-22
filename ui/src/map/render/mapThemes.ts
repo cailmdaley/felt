@@ -58,6 +58,7 @@ export const LIVE_FIELDS = [
   'origin',
   'outcome',
   'rexSession',
+  'live',
   'askText',
   'askAt',
   'phase',

@@ -228,12 +228,14 @@ export function mergeCompositeSnapshot(
     const ask = derived === 'ask' ? askOf(r.ask ?? shuttle.ask) : null
     const nextPhase = r.runtime?.phase
     const nextPhaseSince = r.runtime?.phase_since
+    const live = r.runtime?.state !== undefined
     const nextProjectDir = shuttle.project_dir || n.projectDir
     if (
       ask?.text !== n.askText ||
       ask?.at !== n.askAt ||
       nextPhase !== n.phase ||
       nextPhaseSince !== n.phaseSince ||
+      live !== n.live ||
       nextProjectDir !== n.projectDir
     ) {
       reread = true
@@ -264,6 +266,7 @@ export function mergeCompositeSnapshot(
       origin: nextOrigin,
       outcome: nextOutcome,
       rexSession: nextRexSession,
+      live,
       askText: ask?.text,
       askAt: ask?.at,
       phase: nextPhase,
