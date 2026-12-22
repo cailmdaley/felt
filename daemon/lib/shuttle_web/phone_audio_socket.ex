@@ -5,11 +5,11 @@ defmodule ShuttleWeb.PhoneAudioSocket do
   The browser sends binary frames of either raw s16le 16 kHz mono PCM (default)
   or packed 16 kHz mono Opus packets (when `codec=opus` is negotiated); this
   process writes s16le 16 kHz mono PCM into hark's Unix socket
-  (`Shuttle.Recorder.phone_socket/1`). Nothing is buffered. hark places phone
-  audio on its own wall clock and pads any gap with silence, so audio replayed
-  late would be counted twice and shift every later timestamp. Until hark's
-  socket accepts a connection (it binds once its models load), frames are
-  discarded and a connect is retried every `retry_ms`.
+  (`Shuttle.Recorder.phone_socket/1`). Nothing is buffered here: the page holds
+  what is said while its link is down and sends it on reconnecting, and hark
+  gives late audio the time it was spoken. Until hark's socket accepts a
+  connection (it binds once its models load), frames are discarded and a
+  connect is retried every `retry_ms`.
 
   To save mobile data during silence, the client may gate silent intervals and
   send `{"type":"silence","pre_roll_ms":400}` followed by periodic

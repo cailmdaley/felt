@@ -7,6 +7,10 @@ defmodule Shuttle.Voice.TranscriptRelay.Worker do
   # "sent" closes too: it is what the transcriber often hears for "send".
   @closing ~r/(?:^\s*|[,;:.!?]\s*)sen[dt][.!?]*\s*$/iu
   @partial_stale_seconds 60
+  # Words for a host that cannot be reached are tried again this often, for
+  # this long. Their message id keeps a repeat from being typed twice.
+  @retry_ms 5_000
+  @give_up_ms 600_000
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
 
@@ -278,43 +282,11 @@ defmodule Shuttle.Voice.TranscriptRelay.Worker do
         played = state.played.()
 
         next =
-          Enum.reduce(lines, Map.put(config, "ingested", []), fn line, acc ->
-            case Jason.decode(line) do
-              {:ok, %{"wall" => wall, "text" => text, "speaker" => speaker} = row}
-              when is_binary(wall) and is_binary(text) and is_binary(speaker) ->
-                case DateTime.from_iso8601(row["wall_start"] || wall) do
-                  {:ok, at, _} ->
-                    if Shuttle.Speaker.echo?(text, heard_over(at, row), played) do
-                      Logger.info("voice: dropped the speaker's own line, heard back: #{text}")
-                      acc
-                    else
-                      add_voice_row(acc, at, row, text, speaker, state)
-                    end
-
-                  _ ->
-                    raise ArgumentError,
-                          "voice utterance needs an absolute wall_start timestamp"
-                end
-
-              {:ok, %{"wall" => wall, "recovered" => %{"text" => text} = said}}
-              when is_binary(wall) and is_binary(text) ->
-                case DateTime.from_iso8601(wall) do
-                  {:ok, at, _} ->
-                    add_recovered_row(acc, at, wall, said, text)
-
-                  _ ->
-                    raise ArgumentError,
-                          "recovered voice utterance needs an absolute wall timestamp"
-                end
-
-              {:ok, %{"wall" => wall} = row}
-              when is_binary(wall) and not is_map_key(row, "text") ->
-                acc
-
-              _ ->
-                raise ArgumentError, "malformed voice transcript row"
-            end
-          end)
+          Enum.reduce(
+            lines,
+            Map.put(config, "ingested", []),
+            &ingest_line(&2, &1, played, state)
+          )
 
         :ok = Shuttle.Voice.Transcript.append(next["ingested"])
 
@@ -329,6 +301,39 @@ defmodule Shuttle.Voice.TranscriptRelay.Worker do
       _ ->
         config
     end
+  end
+
+  # A line that cannot be read is skipped: the words after it still go out, and
+  # hark's own file keeps the line.
+  defp ingest_line(config, line, played, state) do
+    with {:ok, %{"wall" => wall} = row} when is_binary(wall) <- Jason.decode(line),
+         {:ok, at, _} <- DateTime.from_iso8601(row["wall_start"] || wall) do
+      case row do
+        %{"text" => text, "speaker" => speaker} when is_binary(text) and is_binary(speaker) ->
+          if Shuttle.Speaker.echo?(text, heard_over(at, row), played) do
+            Logger.info("voice: dropped the speaker's own line, heard back: #{text}")
+            config
+          else
+            add_voice_row(config, at, row, text, speaker, state)
+          end
+
+        %{"recovered" => %{"text" => text} = said} when is_binary(text) ->
+          add_recovered_row(config, at, wall, said, text)
+
+        row when not is_map_key(row, "text") ->
+          config
+
+        _ ->
+          skip_line(config)
+      end
+    else
+      _ -> skip_line(config)
+    end
+  end
+
+  defp skip_line(config) do
+    Logger.warning("voice: skipped an unreadable line of #{config["launch"]}'s transcript")
+    config
   end
 
   defp discarded?(%{"discarded_at" => cut}, at) when is_binary(cut),
@@ -637,7 +642,7 @@ defmodule Shuttle.Voice.TranscriptRelay.Worker do
     candidates = Enum.uniq_by(state.config["outbox"], &{&1["fiber_id"], &1["origin"]})
 
     Enum.reduce(candidates, state, fn batch, acc ->
-      if batch["message_id"] in busy do
+      if batch["message_id"] in busy or waiting?(batch, state) do
         acc
       else
         deliver = state.deliver
@@ -674,6 +679,9 @@ defmodule Shuttle.Voice.TranscriptRelay.Worker do
             do: :unconfirmed,
             else: delivery_outcome(result)
 
+        retry = if match?({_, %{reason: "forward_failed"}}, result), do: retry(batch, state)
+        outcome = if retry, do: :waiting, else: outcome
+
         last = %{
           "fiber_id" => batch["fiber_id"],
           "at" => DateTime.to_iso8601(DateTime.utc_now()),
@@ -694,6 +702,9 @@ defmodule Shuttle.Voice.TranscriptRelay.Worker do
                 "The message may have arrived. The transcript retains the words."
               )
 
+            :waiting ->
+              Map.put(last, "detail", "#{batch["origin"]} can't be reached; trying again.")
+
             :failed ->
               Map.put(last, "detail", inspect(result))
           end
@@ -701,10 +712,12 @@ defmodule Shuttle.Voice.TranscriptRelay.Worker do
         :ok = Shuttle.FS.mkdir_p(Shuttle.data_dir())
         :ok = Shuttle.FS.write_atomic(Shuttle.Voice.last_path(), Jason.encode!(last))
 
-        config =
-          state.config
-          |> Map.put("outbox", Enum.reject(state.config["outbox"], &(&1["message_id"] == id)))
-          |> Map.put("last", last)
+        outbox =
+          Enum.flat_map(state.config["outbox"], fn batch ->
+            if batch["message_id"] == id, do: List.wrap(retry), else: [batch]
+          end)
+
+        config = Map.merge(state.config, %{"outbox" => outbox, "last" => last})
 
         persist!(%{
           state
@@ -713,6 +726,19 @@ defmodule Shuttle.Voice.TranscriptRelay.Worker do
             task_handles: Map.delete(state.task_handles, ref)
         })
     end
+  end
+
+  defp waiting?(%{"retry_at" => at}, state), do: at > state.clock.()
+  defp waiting?(_batch, _state), do: false
+
+  # The batch to try again after its host could not be reached; nil once it
+  # has been tried for long enough.
+  defp retry(batch, state) do
+    now = state.clock.()
+    since = batch["unreachable_since"] || now
+
+    if now - since < @give_up_ms,
+      do: Map.merge(batch, %{"unreachable_since" => since, "retry_at" => now + @retry_ms})
   end
 
   defp delivery_outcome({status, body}) when status in 200..299 do

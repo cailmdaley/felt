@@ -110,6 +110,7 @@ export class ListenControl {
     const phone = state?.source === 'phone' ? this.opts.phone?.session : undefined
     return this.localError
       ?? (state?.state === 'failed' ? state.error ?? 'Listening failed' : null)
+      ?? (state?.enabled && state.last?.status === 'waiting' ? state.last.detail ?? 'Waiting for the other host' : null)
       ?? (state?.enabled && state.last?.status === 'failed' ? `Delivery failed${state.last.detail ? `: ${state.last.detail}` : ''}` : null)
       ?? phone?.error
       ?? (phone?.needsRestore ? phone.warning ?? 'Phone microphone interrupted' : null)

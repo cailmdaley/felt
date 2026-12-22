@@ -635,6 +635,66 @@ defmodule Shuttle.Voice.TranscriptRelayTest do
     assert detail =~ "owner unavailable"
   end
 
+  test "words for a host that cannot be reached wait and go out once it answers", c do
+    routes = Path.join(c.root, "routes.jsonl")
+    route(routes, "2026-11-06T10:00:00Z", "fiber-a")
+    File.write!(c.path, "")
+    record(c.path, "2026-11-06T10:00:01Z", "first, send")
+    record(c.path, "2026-11-06T10:00:02Z", "second, send")
+    parent = self()
+    reachable = start_supervised!(Supervisor.child_spec({Agent, fn -> false end}, id: :reachable))
+
+    deliver = fn message ->
+      send(parent, {:delivery, message})
+
+      if Agent.get(reachable, & &1),
+        do: {200, %{delivered: true}},
+        else: {502, %{delivered: false, reason: "forward_failed", error: ":econnrefused"}}
+    end
+
+    start_monitor(c, kind: "voice", routes: routes, deliver: deliver)
+    assert_receive {:delivery, %{text: "me: first\n", message_id: id}}
+    sync_tasks(c)
+    assert %{last: %{"status" => "waiting"}} = TranscriptRelay.status("launch", server: c.name)
+    poll(c)
+    refute_receive {:delivery, _}, 20
+
+    Agent.update(reachable, fn _ -> true end)
+    Agent.update(c.now, &(&1 + 5_000))
+    poll(c)
+    assert_receive {:delivery, %{text: "me: first\n", message_id: ^id}}
+    sync_tasks(c)
+    poll(c)
+    assert_receive {:delivery, %{text: "me: second\n"}}
+    sync_tasks(c)
+    assert %{last: %{"status" => "delivered"}} = TranscriptRelay.status("launch", server: c.name)
+  end
+
+  test "words for a host that stays unreachable fail after ten minutes", c do
+    routes = Path.join(c.root, "routes.jsonl")
+    route(routes, "2026-11-06T10:00:00Z", "fiber-a")
+    File.write!(c.path, "")
+    record(c.path, "2026-11-06T10:00:01Z", "nobody home, send")
+    parent = self()
+
+    deliver = fn message ->
+      send(parent, {:delivery, message})
+      {502, %{delivered: false, reason: "forward_failed", error: ":econnrefused"}}
+    end
+
+    start_monitor(c, kind: "voice", routes: routes, deliver: deliver)
+    assert_receive {:delivery, _}
+    sync_tasks(c)
+    Agent.update(c.now, &(&1 + 600_000))
+    poll(c)
+    assert_receive {:delivery, _}
+    sync_tasks(c)
+    assert %{last: %{"status" => "failed"}} = TranscriptRelay.status("launch", server: c.name)
+    Agent.update(c.now, &(&1 + 600_000))
+    poll(c)
+    refute_receive {:delivery, _}, 20
+  end
+
   test "an unconfirmed voice delivery is reported honestly without automatic replay", c do
     routes = Path.join(c.root, "routes.jsonl")
     route(routes, "2026-11-06T10:00:00Z", "fiber-a")
@@ -736,11 +796,16 @@ defmodule Shuttle.Voice.TranscriptRelayTest do
         {"timestamp", ~s({"wall":"not-a-time","speaker":"me","text":"Claude"})},
         {"shape", ~s({"wall":"2026-11-06T10:00:00Z","speaker":{},"text":5})}
       ] do
-    test "malformed voice transcript #{label} degrades only that relay", c do
+    test "a malformed voice transcript #{label} is skipped and the words after it go out", c do
       routes = Path.join(c.root, "routes.jsonl")
       route(routes, "2026-11-06T10:00:00Z", "fiber-a")
+      File.write!(c.path, "")
       File.write!(Path.rootname(c.path) <> ".jsonl", unquote(line) <> "\n")
-      assert_isolated_failure(c, %{kind: "voice", routes_path: routes})
+      record(c.path, "2026-11-06T10:00:02Z", "still here, send")
+      start_monitor(c, kind: "voice", routes: routes)
+      assert_receive {:delivery, %{fiber_id: "fiber-a", text: text}}
+      assert text =~ "still here"
+      assert %{error: nil} = TranscriptRelay.status("launch", server: c.name)
     end
   end
 
