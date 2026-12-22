@@ -42,10 +42,12 @@ class Stream {
     size: ArrayLike<number>,
   ) {
     const n = bytes.length / stride,
-      cells = new Map<string, number[]>()
+      cells = new Map<number, number[]>(),
+      where = new Float32Array(n * 3)
     for (let i = 0; i < n; i++) {
-      const [x, , z] = at(i),
-        k = `${floor(x / SQUARE)},${floor(z / SQUARE)}`
+      const p = at(i),
+        k = (floor(p[0] / SQUARE) + 4096) * 8192 + floor(p[2] / SQUARE) + 4096
+      where.set(p, i * 3)
       const l = cells.get(k)
       if (l) l.push(i)
       else cells.set(k, [i])
@@ -62,7 +64,9 @@ class Stream {
       let [x0, y0, z0] = [Infinity, Infinity, Infinity],
         [x1, y1, z1] = [-Infinity, -Infinity, -Infinity]
       for (const i of l) {
-        const [x, y, z] = at(i)
+        const x = where[i * 3],
+          y = where[i * 3 + 1],
+          z = where[i * 3 + 2]
         x0 = min(x0, x)
         x1 = max(x1, x)
         y0 = min(y0, y)
@@ -215,8 +219,12 @@ export class Towns implements Standing {
   private coarse = 1
   private plan: TownPlan | null = null
   private people: readonly Dweller[] = []
-  private readonly where = new Map<string, Stood>()
+  private where = new Map<string, Stood>()
   private stood: (Stood | null)[] = []
+  /** The people the standing buildings belong to: the last ones, until new ones stand. */
+  private shown: { plan: TownPlan; people: readonly Dweller[] } | null = null
+  private work: Generator<void, void> | null = null
+  private readonly wake?: () => void
   private streams: {
     blocks: Stream
     drums: Stream
@@ -229,11 +237,17 @@ export class Towns implements Standing {
   private meshes: { full: Mesh; lite: Mesh; drum: Mesh; field: Mesh; far: Mesh; road: Mesh; smoke: Mesh } | null = null
   private held: { gl: Gl; land: Land; ground: (x: number, z: number) => number } | null = null
 
+  /** With `wake`, buildings go up a few milliseconds at a time while the last ones stay, and `wake`
+   *  is called when they stand: draw again, and put the lights where the buildings are. */
+  constructor(wake?: () => void) {
+    this.wake = wake
+  }
+
   /** Show a plan. It holds for every fineness of the same land. */
   populate(plan: TownPlan, people: readonly Dweller[]): void {
     this.plan = plan
     this.people = people
-    if (this.held) this.lay()
+    if (this.held) this.start()
   }
   /** The same notes in new states: buildings change and nothing moves. False when the plan no longer
    *  fits them (notes came, went, or were reopened) and has to be made again. */
@@ -267,7 +281,7 @@ export class Towns implements Standing {
       gl.program('smoke', S.SMOKE_VS, S.SMOKE_FS)
     }
     this.held = { gl, land, ground }
-    if (this.plan) this.lay()
+    if (this.plan) this.start()
   }
 
   /** Where the building of a note stands, or null for one that has none. */
@@ -278,13 +292,14 @@ export class Towns implements Standing {
   at(x: number, z: number, slack = 0): string | null {
     let best = Infinity,
       found: string | null = null
-    this.plan?.places.forEach((p, i) => {
+    const { shown } = this
+    shown?.plan.places.forEach((p, i) => {
       const s = this.stood[i]
       if (!s) return
       const d = p.corners && within(p.corners, x, z) ? 0.02 : hypot(s.x - x, s.z - z) - (p.corners ? 0.1 : s.r)
       if (d < slack && d < best) {
         best = d
-        found = this.people[p.note].id
+        found = shown.people[p.note].id
       }
     })
     return found
@@ -294,7 +309,24 @@ export class Towns implements Standing {
     return this.plan?.trees ?? []
   }
 
-  private lay(): void {
+  private start(): void {
+    this.work?.return()
+    const work = (this.work = this.lay()),
+      { wake } = this
+    if (!wake) {
+      while (!work.next().done);
+      return
+    }
+    const go = () => {
+      if (work !== this.work) return
+      const until = performance.now() + 5
+      while (performance.now() < until) if (work.next().done) return wake()
+      setTimeout(go)
+    }
+    setTimeout(go)
+  }
+
+  private *lay(): Generator<void, void> {
     const { gl: G, land, ground } = this.held!,
       { gl } = G,
       plan = this.plan!,
@@ -310,14 +342,17 @@ export class Towns implements Standing {
     const yard = new Yard(),
       specks: number[] = [],
       smoke: number[] = []
-    this.where.clear()
-    this.stood = plan.places.map((p: Place, i) => {
+    const where = new Map<string, Stood>(),
+      stood: Stood[] = []
+    for (let i = 0; i < plan.places.length; i++) {
+      if (i % 128 === 127) yield
+      const p = plan.places[i]
       const n = people[p.note]
       const s: Stood =
         p.form === 'field'
           ? { x: p.x, y: ground(p.x, p.z), z: p.z, top: ground(p.x, p.z), r: 0.17, roof: 0 }
           : raise(i, p, n, setting, yard)
-      this.where.set(n.id, s)
+      where.set(n.id, s)
       if (p.form !== 'field')
         specks.push(
           s.x,
@@ -335,14 +370,16 @@ export class Towns implements Standing {
         for (let k = 0; k < 14; k++) smoke.push(x, s.y + 0.095 * p.size, z, 1.15, k / 14, p.seed + k * 0.137, 0.62, 1.15)
       } else if (p.form === 'house' && n.fresh > 0.6)
         for (let k = 0; k < 4; k++) smoke.push(p.x, s.y + 0.045 * p.size, p.z, 0.2, k / 4, p.seed + k * 0.31, 0.32, 0.2)
-      return s
-    })
-    this.marks = plan.towns.map((t) => ({ id: t.id, x: t.x, y: ground(t.x, t.z), z: t.z, r: t.r, mass: t.mass, depth: t.depth }))
+      stood.push(s)
+    }
+    yield
+    const marks = plan.towns.map((t) => ({ id: t.id, x: t.x, y: ground(t.x, t.z), z: t.z, r: t.r, mass: t.mass, depth: t.depth }))
     const parts = yard.done(),
       f = new Float32Array(parts.bytes.buffer, 0, parts.count * 8)
     const some = (drum: number) => {
-      const ix = Array.from({ length: parts.count }, (_, i) => i).filter((i) => parts.drum[i] === drum),
-        b = new Uint8Array(ix.length * PART_BYTES)
+      const ix: number[] = []
+      for (let i = 0; i < parts.count; i++) if (parts.drum[i] === drum) ix.push(i)
+      const b = new Uint8Array(ix.length * PART_BYTES)
       ix.forEach((i, k) => b.set(parts.bytes.subarray(i * PART_BYTES, (i + 1) * PART_BYTES), k * PART_BYTES))
       return new Stream(
         gl,
@@ -395,22 +432,43 @@ export class Towns implements Standing {
         Array.from({ length: a.length / n }, (_, i) => size(i)),
       )
     }
-    if (this.streams) for (const s of Object.values(this.streams)) s.drop(gl)
-    this.streams = {
-      blocks: some(0),
-      drums: some(1),
-      fields: plain(fields, 12, () => 0.3),
-      roads: plain(roads, 12, (i) => roads[i * 12 + 8]),
-      hazes: plain(this.hazes(plan, ground), 8, () => 1),
-      specks: plain(specks, 8, (i) => specks[i * 8 + 3]),
-      smoke: plain(smoke, 8, (i) => smoke[i * 8 + 7]),
+    // each in a step of its own
+    const made: Record<string, Stream> = {},
+      make: [keyof NonNullable<Towns['streams']>, () => Stream][] = [
+        ['blocks', () => some(0)],
+        ['drums', () => some(1)],
+        ['fields', () => plain(fields, 12, () => 0.3)],
+        ['roads', () => plain(roads, 12, (i) => roads[i * 12 + 8])],
+        ['hazes', () => plain(this.hazes(plan, people, stood, ground), 8, () => 1)],
+        ['specks', () => plain(specks, 8, (i) => specks[i * 8 + 3])],
+        ['smoke', () => plain(smoke, 8, (i) => smoke[i * 8 + 7])],
+      ]
+    try {
+      for (const [name, of] of make) {
+        yield
+        made[name] = of()
+      }
+    } finally {
+      // given up for newer notes half way
+      if (!made.smoke) for (const s of Object.values(made)) s.drop(gl)
     }
+    if (this.streams) for (const s of Object.values(this.streams)) s.drop(gl)
+    this.streams = made as NonNullable<Towns['streams']>
+    this.where = where
+    this.stood = stood
+    this.marks = marks
+    this.shown = { plan, people }
     this.meshes = this.meshes ?? this.model(gl)
     this.dirty = true
   }
 
   /** What is left of each town from far off: how many live there, and how many have been in lately. */
-  private hazes(plan: TownPlan, ground: (x: number, z: number) => number): number[] {
+  private hazes(
+    plan: TownPlan,
+    people: readonly Dweller[],
+    stood: readonly Stood[],
+    ground: (x: number, z: number) => number,
+  ): number[] {
     const built = plan.towns.map(() => 0),
       lamps = plan.towns.map(() => 0),
       farmed = plan.towns.map(() => 0),
@@ -420,8 +478,8 @@ export class Towns implements Standing {
       if (p.form === 'field') farmed[p.town]++
       else {
         built[p.town]++
-        lamps[p.town] += this.people[p.note].fresh > 0.12 ? this.people[p.note].fresh : 0
-        roofs[p.town][min(5, this.stood[i]?.roof ?? 0)]++
+        lamps[p.town] += people[p.note].fresh > 0.12 ? people[p.note].fresh : 0
+        roofs[p.town][min(5, stood[i].roof)]++
       }
     })
     return plan.towns.flatMap((t, i) => {

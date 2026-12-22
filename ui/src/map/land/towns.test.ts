@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { raise as build, Yard } from './build'
 import { formOf, planTowns, type Dweller, type Place, type TownPlan } from './plan'
 import { raise, type Land, type LandSource } from './raise'
@@ -137,6 +137,16 @@ describe('planning towns', () => {
     expect(towns.at(-31, -31)).toBeNull()
     expect(towns.place('garden')).toMatchObject({ x: expect.any(Number), top: expect.any(Number) })
     expect(towns.marks).toHaveLength(plan.towns.length)
+  })
+  it('raises buildings in short steps when somebody waits for them, and only the newest', async () => {
+    let woken = 0
+    const towns = new Towns(() => woken++)
+    towns.populate({ ...plan, places: [] }, all)
+    towns.settle(silentGl(), land, under)
+    towns.populate(plan, all)
+    expect(towns.marks).toHaveLength(0)
+    await vi.waitFor(() => expect(woken).toBe(1))
+    expect(towns.place('garden')).not.toBeNull()
   })
   it('changes a building in place when its thread asks, and says when notes came or went', () => {
     const towns = new Towns()
