@@ -478,6 +478,48 @@ defmodule Shuttle.SessionLedgerTest do
     end
   end
 
+  describe "pairings on one host" do
+    defp paired(fields) do
+      record = Map.merge(%{"session" => "a", "host" => "here", "at" => 1}, fields)
+      Jason.encode!(record) <> "\n"
+    end
+
+    # Catches: a shared ledger answering with the other host's pairing, and a
+    # record without a fiber hiding the pairing before it.
+    test "the newest record on that host that names a fiber", %{path: path} do
+      File.write!(path, [
+        paired(%{"fiber" => "work/old", "uid" => "uid-old", "harness" => "codex"}),
+        paired(%{"fiber" => "work/new", "uid" => "uid-new", "at" => 3}),
+        paired(%{"fiber" => "work/late-line", "at" => 2}),
+        paired(%{"fiber" => "work/elsewhere", "host" => "there", "at" => 4}),
+        paired(%{"at" => 5}),
+        paired(%{"session" => "b", "fiber" => "work/b", "harness" => "pi"})
+      ])
+
+      a = %{"fiber" => "work/new", "fiber_uid" => "uid-new", "at" => 3}
+      b = %{"fiber" => "work/b", "harness" => "pi", "at" => 1}
+      assert SessionLedger.pairings("here", ["a", "c"], path: path) == %{"a" => a}
+      assert SessionLedger.pairings("here", :all, path: path) == %{"a" => a, "b" => b}
+
+      File.write!(path, paired(%{"fiber" => "work/moved", "at" => 6}), [:append])
+
+      assert SessionLedger.pairings("here", ["a"], path: path) ==
+               %{"a" => %{"fiber" => "work/moved", "at" => 6}}
+    end
+
+    # Catches: a terminal name both hosts of a moved fiber used.
+    test "the newest line a host wrote for a terminal, across a rotation", %{path: path} do
+      File.write!(path <> ".1", paired(%{"tmux" => "leaf", "session" => "rotated"}))
+      File.write!(path, paired(%{"tmux" => "leaf", "session" => "x", "host" => "there"}))
+      latest = fn -> SessionLedger.latest_for_tmux("leaf", "here", path: path) end
+      assert %{"session" => "rotated"} = latest.()
+
+      File.write!(path, paired(%{"tmux" => "leaf", "session" => "live", "at" => 2}), [:append])
+      assert %{"session" => "live"} = latest.()
+      assert SessionLedger.latest_for_tmux("lea", "here", path: path) == nil
+    end
+  end
+
   describe "uids_for_sessions/2" do
     defp claim(session, uid, at),
       do: Jason.encode!(%{"session" => session, "uid" => uid, "at" => at}) <> "\n"
