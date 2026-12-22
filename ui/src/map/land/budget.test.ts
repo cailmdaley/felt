@@ -49,7 +49,7 @@ function world(): LandSource {
 
 const gl = new CountingGl(PHONE.bw, PHONE.bh),
   engine = new Engine(gl.context, true),
-  pace = new Pace(true)
+  pace = new Pace('small')
 const source = world(),
   { x, z, cited } = source.note
 // every note lives in one of some sixty folders, each the notes of one stretch of the land

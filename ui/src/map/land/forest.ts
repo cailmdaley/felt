@@ -304,6 +304,8 @@ export class Forest implements Standing {
     this.woods = { n, has }
     this.held = { gl, land }
     this.dirty = true
+    // a frame may be drawn before the clearings are cut: until then no wood is cleared
+    if (!this.clear) this.keep(new Uint8Array(1), 1)
     this.make()
   }
 
@@ -326,8 +328,6 @@ export class Forest implements Standing {
     const { gl, land } = this.held!,
       g = gl.gl,
       n = this.plan ? CLEAR : 1
-    // until it is cut, no wood is cleared
-    if (!this.clear) this.keep(new Uint8Array(1), 1)
     const bytes = this.plan ? yield* clearing(this.plan, land, n) : new Uint8Array(1)
     g.deleteTexture(this.clear)
     this.keep(bytes, n)

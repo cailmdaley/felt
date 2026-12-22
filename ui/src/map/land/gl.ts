@@ -20,10 +20,19 @@ interface Program {
 /** A name, a vertex shader and a fragment shader. */
 export type Source = readonly [name: string, vs: string, fs: string]
 
+/** Whether the browser draws without a graphics card, as in a virtual machine. */
+function isSoft(gl: WebGL2RenderingContext): boolean {
+  const told = gl.getExtension('WEBGL_debug_renderer_info'),
+    name: unknown = gl.getParameter(told ? told.UNMASKED_RENDERER_WEBGL : gl.RENDERER)
+  return typeof name === 'string' && /swiftshader|llvmpipe|softpipe|software|basic render/i.test(name)
+}
+
 export class Gl {
   readonly gl: WebGL2RenderingContext
   /** Phones and small machines: fewer samples, smaller maps. */
   readonly small: boolean
+  /** No graphics card: the processor draws every pixel, so there must be few of them. */
+  readonly soft: boolean
   /** Formats for scene light and for its bloom: float where the device can draw to it. */
   readonly light: number
   readonly bloom: number
@@ -33,7 +42,8 @@ export class Gl {
 
   constructor(gl: WebGL2RenderingContext, small: boolean) {
     this.gl = gl
-    this.small = small
+    this.soft = isSoft(gl)
+    this.small = small || this.soft
     const full = !!gl.getExtension('EXT_color_buffer_float'),
       half = full || !!gl.getExtension('EXT_color_buffer_half_float')
     this.light = half ? gl.RGBA16F : gl.RGBA8

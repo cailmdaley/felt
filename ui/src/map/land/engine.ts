@@ -212,6 +212,11 @@ export class Engine {
   private waterTime = 0
   private lastTime = 0
 
+  /** There is no graphics card here. */
+  get soft(): boolean {
+    return this.gl.soft
+  }
+
   /** `small`: a phone, or any machine that should do less. */
   constructor(context: WebGL2RenderingContext, small: boolean) {
     const gl = (this.gl = new Gl(context, small))
@@ -666,7 +671,7 @@ export class Engine {
     const { gl } = this.gl,
       format = this.gl.light,
       can = gl.getInternalformatParameter(gl.RENDERBUFFER, format, gl.SAMPLES) as Int32Array | null
-    const count = min(this.gl.small ? 2 : 4, can?.[0] ?? 0),
+    const count = min(this.gl.soft ? 0 : this.gl.small ? 2 : 4, can?.[0] ?? 0),
       f = gl.createFramebuffer()
     gl.bindFramebuffer(gl.FRAMEBUFFER, f)
     const buffers = [
@@ -798,7 +803,7 @@ export class Engine {
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
     gl.enable(gl.DEPTH_TEST)
     gl.depthFunc(gl.LEQUAL)
-    const split = this.gl.small ? 3.3 : 4.6,
+    const split = this.gl.soft ? 2.4 : this.gl.small ? 3.3 : 4.6,
       nodes = this.nodes(split, view)
     this.stats.nodes = nodes.length / 4
     this.stats.stood++

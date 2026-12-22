@@ -62,9 +62,9 @@ export class GroundBaker {
    */
   *make(land: Land, world: (land: Land, height: WebGLTexture) => Uniforms, wait = false): Steps<Ground> {
     const { gl } = this.gl,
-      small = this.gl.small,
+      { small, soft } = this.gl,
       // carved finer than it was raised; a phone keeps a little less of it, and stands things on half
-      fine = min(land.n * 2, small ? 2048 : max(2048, land.n)),
+      fine = soft ? land.n : min(land.n * 2, small ? 2048 : max(2048, land.n)),
       kept = small ? (fine * 3) / 4 : fine,
       n = small ? fine / 2 : fine
     const river = this.gl.image(land.n, land.n, land.river, { channels: 1, mips: false }),
@@ -109,7 +109,7 @@ export class GroundBaker {
     }
     const shown: Land = { ...land, n, height, river: water },
       heights = yield* this.floats(n, height),
-      sky = this.keep(this.bake('openness', small ? 768 : 1536, world(shown, heights), gl.R8))
+      sky = this.keep(this.bake('openness', soft ? 384 : small ? 768 : 1536, world(shown, heights), gl.R8))
     return { land: shown, height: heights, relief, normal, sky, colour, matter }
   }
 

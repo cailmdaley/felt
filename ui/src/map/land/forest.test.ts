@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { clearing } from './forest'
+import { CountingGl } from './countingGl'
+import { Engine } from './engine'
+import { clearing, Forest } from './forest'
 import type { Place, TownPlan } from './plan'
-import type { Land } from './raise'
+import { raise, type Land } from './raise'
 import { whole } from './spread'
 
 const land = { size: 32, x0: -16, z0: -16 } as Land,
@@ -26,5 +28,17 @@ describe('the ground that forests leave clear', () => {
   })
   it('stays on the land when a town stands at its edge', () => {
     expect(() => cleared(plan({ places: [house(-16, -16), house(15.99, 15.99)] }), land, n)).not.toThrow()
+  })
+})
+
+describe('a forest that is still being cut', () => {
+  it('can already be drawn', () => {
+    const gl = new CountingGl(400, 800),
+      engine = new Engine(gl.context, true),
+      one = Float32Array.of(0)
+    engine.stand(new Forest(() => {}))
+    const source = { size: 40, x0: -20, z0: -20, note: { x: one, z: one, cited: one, fresh: one, flag: one }, tile: { x: one, z: one, tone: one } }
+    for (const land of raise(source, 128)) if (land) engine.setLand(land)
+    expect(() => engine.render(0, 400, 800, 400, 800, 1)).not.toThrow()
   })
 })
