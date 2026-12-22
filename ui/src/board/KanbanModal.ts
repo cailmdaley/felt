@@ -144,6 +144,8 @@ export class KanbanModal {
   private container: HTMLDivElement | null = null
   private body: HTMLDivElement | null = null
   private bannerEl: HTMLDivElement | null = null
+  /** The line under the bar that says the rows shown are the last read's, while the daemon does not answer. */
+  private staleEl: HTMLDivElement | null = null
   /** Unsubscribes the 700px-threshold watch installed in assembleChrome. */
   private stopMobileWatch: (() => void) | null = null
   /** Unsubscribes the view registry's watch installed in assembleChrome. */
@@ -172,16 +174,20 @@ export class KanbanModal {
   private activeViewId: BoardViewId = DESK_VIEW
   /** The mounted view, or null on Desk / before the first response lands. */
   private activeView: BoardViewPlugin | null = null
-  /** True when the most recent composite fetch failed. Drives the view
-   *  host's error page — the Desk shows `renderError` for the same state,
-   *  but a temporal view has no surfaces of its own to put it in. */
+  /** True when the most recent composite fetch failed. Before the first read
+   *  lands it drives the Desk's error page and the view host's; after that the
+   *  rows stay and `staleEl` says so. */
   private lastFetchFailed = false
   private daemonBooting = false
   private inflightFetchToken = 0
+  /** The read a poll waits for; see {@link reading}. */
+  private inflightRead: { token: number; startedAt: number } | null = null
   private bannerTimer: number | null = null
   /** Lightweight auto-poll while mounted. 15s default. */
   private pollTimer: number | null = null
   private readonly pollIntervalMs = 15_000
+  /** How long a read may go unanswered before a poll asks again in its place. */
+  private readonly readGivesUpMs = 60_000
   private lastFetchStartedAt: number | null = null
   private compositeEtag: string | null = null
   readonly phoneAudio: PhoneListening
@@ -390,8 +396,6 @@ export class KanbanModal {
 
     this.body = document.createElement('div')
     this.body.className = 'kbn-body'
-    this.body.addEventListener('wheel', (e) => this.handleBodyWheel(e), { passive: false })
-    this.body.addEventListener('scroll', () => this.updateBodyScrollAffordance(), { passive: true })
 
     // Verdict announcements ("Closed “X” for review.") go to the shared live region.
     prepareAnnouncements(document)
@@ -401,6 +405,8 @@ export class KanbanModal {
     this.bannerEl.className = 'kbn-banner'
     this.bannerEl.setAttribute('role', 'alert')
     this.bannerEl.style.display = 'none'
+
+    this.staleEl = this.buildStaleLine()
 
     // The body's two permanent children: the Desk wrapper and the slot a
     // view mounts into. `render()` only ever rebuilds inside deskEl.
@@ -418,7 +424,7 @@ export class KanbanModal {
 
     // The bar stands outside the body: the body goes inert under the reader,
     // and the bar stays live above it, in the same place on every view.
-    this.container.append(this.tabsEl, this.bannerEl, this.body)
+    this.container.append(this.tabsEl, this.bannerEl, this.staleEl, this.body)
 
     // Crossing 700px changes what the Desk IS, not just how it is painted: the
     // columns become a pager under a folio strip, wired at build time, so the
@@ -871,6 +877,7 @@ export class KanbanModal {
     this.container = null
     this.body = null
     this.bannerEl = null
+    this.staleEl = null
     this.tabsEl = null
     this.findEl = null
     this.findChip = null
@@ -881,6 +888,15 @@ export class KanbanModal {
     this.activeViewId = DESK_VIEW
     this.viewFallbackSig = null
     this.lastFetchFailed = false
+    // A board mounted again has drawn nothing yet: no read under way, response
+    // or validator from before speaks for it.
+    ++this.inflightFetchToken
+    this.inflightRead = null
+    this.compositeEtag = null
+    this.lastFeed = null
+    this.lastResponse = null
+    this.lastResponseSig = null
+    this.pendingDeskData = null
     if (this.bannerTimer !== null) {
       window.clearTimeout(this.bannerTimer)
       this.bannerTimer = null
@@ -996,6 +1012,7 @@ export class KanbanModal {
    */
   private applyResponse(data: KanbanResponse): void {
     ++this.inflightFetchToken
+    this.inflightRead = null
     // The validator describes the server copy, not this optimistic render, and
     // the last live read is no longer what is drawn: nothing redraws it until a
     // read reconciles.
@@ -1006,11 +1023,18 @@ export class KanbanModal {
     this.render(data)
   }
 
+  /**
+   * Read the feed and draw it. Each read supersedes the one before it, whose
+   * answer is dropped, so that what the human just did is what the board shows
+   * next; a poll, which nobody asked for, waits for the read under way instead
+   * ({@link poll}).
+   */
   private async fetchAndRender(): Promise<void> {
     if (this.gestureDepth > 0) return
     this.terminalHost.refresh()
-    this.lastFetchStartedAt = Date.now()
+    const startedAt = this.lastFetchStartedAt = Date.now()
     const token = ++this.inflightFetchToken
+    this.inflightRead = { token, startedAt }
     try {
       const headers = new Headers()
       if (this.compositeEtag) headers.set('If-None-Match', this.compositeEtag)
@@ -1029,9 +1053,10 @@ export class KanbanModal {
       // frontend-side — the sole classifier. `parseCompositeFeed` validates
       // the wire shape; `buildKanbanResponseFromComposite` collects → classifies
       // → assembles the exact `KanbanResponse` the renderer already consumes.
-      this.compositeEtag = res.headers.get('ETag')
       const feed = parseCompositeFeed(await res.json())
       if (token !== this.inflightFetchToken) return
+      // The validator names the feed held, so a read dropped here must not leave its own.
+      this.compositeEtag = res.headers.get('ETag')
       this.presentFeed(feed)
       this.archive.polled(true)
     } catch (err: unknown) {
@@ -1041,7 +1066,14 @@ export class KanbanModal {
       } else {
         this.markFetchFailed(errText(err))
       }
+    } finally {
+      if (this.inflightRead?.token === token) this.inflightRead = null
     }
+  }
+
+  /** Whether a read is under way and may still answer. */
+  private get reading(): boolean {
+    return this.inflightRead !== null && Date.now() - this.inflightRead.startedAt < this.readGivesUpMs
   }
 
   /** Classify and draw a live read with what is held of the archive; the live read is kept so the hub's terminal or a new archive can be applied to it. */
@@ -1055,9 +1087,7 @@ export class KanbanModal {
     // each just to rebuild them identically. Hash the meaningful
     // payload (columns + totals + staleness); `generatedAt` flickers each
     // poll even on no-op refreshes.
-    // A response landed: clear any error page the views were showing.
-    this.lastFetchFailed = false
-    this.daemonBooting = false
+    this.readLanded()
     const sig = this.computeResponseSignature(data)
     const wasFirstRender = this.lastResponse === null
     this.lastResponse = data
@@ -1073,17 +1103,16 @@ export class KanbanModal {
   /**
    * A 304: the feed is the one already classified, so the poll neither
    * classifies nor fingerprints it again. Classification reads the clock only
-   * for due-day promotion, so a new local civil day reclassifies, as does a
-   * page showing a failure, whose redraw needs the signature back.
+   * for due-day promotion, so a new local civil day reclassifies. So does the
+   * first answer after a failure: an archive or a hub's terminal learned
+   * meanwhile was held back until a read landed.
    */
   private presentUnchanged(feed: CompositeFeed): void {
     const data = this.lastResponse
-    if (!data || this.lastResponseSig === null || isoDayLocal(Date.now()) !== isoDayLocal(data.generatedAt)) {
+    if (!data || this.lastFetchFailed || isoDayLocal(Date.now()) !== isoDayLocal(data.generatedAt)) {
       this.presentFeed(feed)
       return
     }
-    this.lastFetchFailed = false
-    this.daemonBooting = false
     this.refreshUnchanged(data)
   }
 
@@ -1124,67 +1153,83 @@ export class KanbanModal {
     return JSON.stringify(drawn)
   }
 
-  private renderError(msg: string): void {
-    // Into the Desk, not the body — the tab strip stays reachable so a failed
-    // load doesn't strand the user on a page they can't leave.
-    if (!this.deskEl) return
-    // Painting an error means the Desk is no longer showing `lastResponse`, so
-    // the dedup signature is now a claim about DOM that doesn't exist. Drop it,
-    // or a transient 500 sticks: the next poll succeeds with a byte-identical
-    // payload, agrees with the stale signature, skips the re-render, and leaves
-    // "Failed to load kanban" on screen until the fiber feed happens to change
-    // — minutes on a quiet board, and a manual refresh can't clear it either
-    // (it goes through the same dedup). `lastResponse` is deliberately kept:
-    // the temporal views read it through `viewContext`, so they keep working
-    // through the outage.
-    this.lastResponseSig = null
-    this.deskEl.innerHTML = ''
-    const errEl = document.createElement('div')
-    errEl.className = 'kbn-error'
-    const text = document.createElement('span')
-    text.textContent = `Failed to load kanban: ${msg}`
-    // The error branch replaces the whole Desk, and the board's only refresh
-    // control lives in a column head that is not on screen — so the error
-    // carries its own. (The poll recovers on its own, since the error clears
-    // the dedup signature, but waiting up to 15s without a button is
-    // indistinguishable from being stuck.)
-    const retry = document.createElement('button')
-    retry.type = 'button'
-    retry.className = 'kbn-error-retry'
-    retry.textContent = '↻ retry'
-    retry.addEventListener('click', () => {
-      retry.disabled = true
-      retry.textContent = '↻ retrying…'
-      void this.fetchAndRender()
-    })
-    errEl.append(text, retry)
-    this.deskEl.append(errEl)
+  /** A read landed: nothing drawn says otherwise any more. */
+  private readLanded(): void {
+    this.lastFetchFailed = false
+    this.daemonBooting = false
+    this.sayStale(null)
   }
 
   /** Record that the daemon is still booting, on whichever page is up. */
   private markDaemonBooting(): void {
-    this.lastFetchFailed = true
-    this.daemonBooting = true
-    this.renderBooting()
-    this.renderActiveViewFallback()
-  }
-
-  private renderBooting(): void {
-    if (!this.deskEl) return
-    this.lastResponseSig = null
-    this.deskEl.innerHTML = ''
-    const state = document.createElement('div')
-    state.className = 'kbn-error kbn-booting'
-    state.textContent = 'daemon is starting…'
-    this.deskEl.append(state)
+    this.readFailed('daemon is starting…', true)
   }
 
   /** Record a failed fetch and show it on whichever page is up. */
   private markFetchFailed(msg: string): void {
+    this.readFailed(msg, false)
+  }
+
+  /**
+   * One missed read, on whichever page is up. A board that has drawn rows
+   * keeps them, with a line under the bar saying they are the last read's:
+   * they are still the best account of the work there is. A board with
+   * nothing to show gives the page to the failure.
+   */
+  private readFailed(why: string, booting: boolean): void {
     this.lastFetchFailed = true
-    this.daemonBooting = false
-    this.renderError(msg)
+    this.daemonBooting = booting
+    if (this.lastResponse) { this.sayStale(why); return }
+    this.renderFailure(why, booting)
     this.renderActiveViewFallback()
+  }
+
+  /** The failure in place of the Desk; the tab strip stays reachable above it. */
+  private renderFailure(why: string, booting: boolean): void {
+    if (!this.deskEl) return
+    this.deskEl.innerHTML = ''
+    const page = document.createElement('div')
+    page.className = booting ? 'kbn-error kbn-booting' : 'kbn-error'
+    if (booting) page.textContent = why
+    else {
+      const text = document.createElement('span')
+      text.textContent = `Failed to load kanban: ${why}`
+      page.append(text, this.retryButton())
+    }
+    this.deskEl.append(page)
+  }
+
+  /** A read on demand: the poll recovers by itself, but a wait with no button looks the same as being stuck. */
+  private retryButton(): HTMLButtonElement {
+    const retry = document.createElement('button')
+    const rest = (): void => { retry.disabled = false; retry.textContent = '↻ retry' }
+    retry.type = 'button'
+    retry.className = 'kbn-error-retry'
+    rest()
+    retry.addEventListener('click', () => {
+      retry.disabled = true
+      retry.textContent = '↻ retrying…'
+      void this.fetchAndRender().finally(rest)
+    })
+    return retry
+  }
+
+  private buildStaleLine(): HTMLDivElement {
+    const line = document.createElement('div')
+    line.className = 'kbn-stale'
+    line.hidden = true
+    const text = document.createElement('span')
+    text.setAttribute('role', 'status')
+    line.append(text, this.retryButton())
+    return line
+  }
+
+  /** Say that the rows shown are the last read's, and why, or take the line away. A failure that repeats is announced once. */
+  private sayStale(why: string | null): void {
+    if (!this.staleEl) return
+    this.staleEl.hidden = why === null
+    const text = this.staleEl.querySelector('span')!, words = why === null ? '' : `Showing the last read · ${why}`
+    if (text.textContent !== words) text.textContent = words
   }
 
   /** The Desk shows a failure in its own surfaces; a temporal view has none,
@@ -1227,7 +1272,6 @@ export class KanbanModal {
     const scrollSnapshot = this.captureScrollSnapshot()
     const focusedRow = this.deskKeyboard?.focusedRow() ?? null
     this.deskEl.innerHTML = ''
-    this.body.classList.remove('kbn-body-zoomed')
     this.deskEl.append(this.surfaces.renderDesk(order, index, data.staleness))
 
     this.restoreScrollSnapshot(scrollSnapshot)
@@ -1236,8 +1280,6 @@ export class KanbanModal {
     this.deskKeyboard?.refresh()
     this.deskKeyboard?.refocus(focusedRow)
     void this.fiberSends.refresh()
-    this.updateBodyScrollAffordance()
-    window.requestAnimationFrame(() => this.updateBodyScrollAffordance())
     this.lastResponse = data
     // A temporal view is fed by the same data the Desk just rebuilt from —
     // including optimistic re-renders, which never reach fetchAndRender.
@@ -1256,7 +1298,6 @@ export class KanbanModal {
       this.body.scrollLeft = snapshot.bodyLeft
       this.body.scrollTop = snapshot.bodyTop
       restoreColumnScroll(this.body, snapshot.columns)
-      this.updateBodyScrollAffordance()
     }
     restore()
     window.requestAnimationFrame(restore)
@@ -1349,41 +1390,38 @@ export class KanbanModal {
     }
   }
 
-  /** Lightweight auto-poll while mounted. 15s interval. */
+  /** Lightweight auto-poll while mounted: every 15s, and at once when the page comes back into sight with an older read. */
   private startPolling(): void {
     this.stopPolling()
+    // Hidden tabs stop polling; visible but unfocused tiled windows slow
+    // down to the shared page-attention cadence.
     this.pollTimer = window.setInterval(() => {
-      if (this.gestureDepth > 0) return
-      // Hidden tabs stop polling; visible but unfocused tiled windows slow
-      // down to the shared page-attention cadence.
-      if (!shouldRunVisiblePoll(this.lastFetchStartedAt, Date.now(), this.pollIntervalMs)) return
-      void this.fetchAndRender()
+      if (shouldRunVisiblePoll(this.lastFetchStartedAt, Date.now(), this.pollIntervalMs)) this.poll()
     }, this.pollIntervalMs)
+    document.addEventListener('visibilitychange', this.handleVisibility)
   }
 
   private stopPolling(): void {
+    document.removeEventListener('visibilitychange', this.handleVisibility)
     if (this.pollTimer !== null) {
       window.clearInterval(this.pollTimer)
       this.pollTimer = null
     }
   }
 
+  /** A tab shown again may not have the focus yet, so its read's age alone decides. */
+  private readonly handleVisibility = (): void => {
+    if (document.hidden) return
+    if (this.lastFetchStartedAt === null || Date.now() - this.lastFetchStartedAt >= this.pollIntervalMs) this.poll()
+  }
+
   /**
-   * Shift+vertical wheel pans horizontally only if a scoped viewport ever
-   * overflows sideways. Ordinary vertical wheel events stay native so row and
-   * cell scrolling do not fight trackpads.
+   * A read nobody asked for. It waits out the one under way: were it to
+   * supersede it, a daemon slower than the interval would have every answer
+   * dropped and the board would never change.
    */
-  private handleBodyWheel(e: WheelEvent): void {
-    if (!this.body || this.body.classList.contains('kbn-body-zoomed')) return
-    if (this.body.scrollWidth <= this.body.clientWidth) return
-    if (!e.shiftKey) return
-
-    if (Math.abs(e.deltaY) < Math.abs(e.deltaX)) return
-    if (e.deltaY === 0) return
-
-    e.preventDefault()
-    this.body.scrollLeft += e.deltaY
-    this.updateBodyScrollAffordance()
+  private poll(): void {
+    if (!this.reading) void this.fetchAndRender()
   }
 
   private closeRestPopover?: () => void
@@ -1479,19 +1517,6 @@ export class KanbanModal {
       rest: card => this.rest(card),
     })
   }
-
-  private updateBodyScrollAffordance(): void {
-    if (!this.body) return
-    if (this.body.classList.contains('kbn-body-zoomed')) {
-      this.body.classList.remove('kbn-can-scroll-left', 'kbn-can-scroll-right')
-      return
-    }
-
-    const maxScrollLeft = this.body.scrollWidth - this.body.clientWidth
-    this.body.classList.toggle('kbn-can-scroll-left', this.body.scrollLeft > 1)
-    this.body.classList.toggle('kbn-can-scroll-right', this.body.scrollLeft < maxScrollLeft - 1)
-  }
-
 }
 
 // ── Pure helpers ─────────────────────────────────────────────────────────────
