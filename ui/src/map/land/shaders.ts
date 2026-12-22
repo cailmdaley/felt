@@ -172,6 +172,8 @@ void main(){ float n=32.; vec2 w=aN.xy+aG/n*aN.z; float d=distance(uEye,vec3(w.x
 /** What anything lit on the land reads: sun, shadow, sky, firelight, clouds and mist. */
 export const LIT = `
 uniform sampler2D uN,uAO,uSh,uC2,uNo,uNg,uLit; uniform float uLens; uniform vec2 uTree;
+/* The glow of lit threads on what stands near them. It lights a town, and never drowns it. */
+vec3 firelight(vec2 uv){ vec3 l=textureLod(uLit,uv,0.).rgb; l*=l; return l/(1.+1.5*max(l.r,max(l.g,l.b)))*mix(1.7,2.3,uNight); }
 uniform vec3 uLight; uniform float uPix;
 /* Cloud shadow and mist drift on the same slow wind. */
 float cloudShade(vec2 p){ vec2 w=uTime*vec2(.05,.022); float a=texture(uNo,(p+w*6.)*.0062).r, b=texture(uNo,(p*1.7-w*3.)*.0118+.37).g; return 1.-.55*smoothstep(.5,.78,a*.68+b*.36); }
@@ -213,7 +215,7 @@ void main(){
   if(riv>.02){ vec2 t=uTime*vec2(.03,.021); vec3 rn=normalize(vec3((texture(uNg,vP.xz*.9+t).rg-.5)*.35+(texture(uNg,vP.xz*2.7-t*2.).rg-.5)*.25,1.).xzy); float f=.02+.98*pow(1.-max(dot(rn,V),0.),5.); vec3 rr=reflect(-V,rn);
     vec3 bed=mix(vec3(.018,.050,.052),vec3(.070,.105,.080),1.-smoothstep(.3,1.,riv)); vec3 w=bed*(uAmb*1.6+uSunCol*.40*sh)+sky(vec3(rr.x,abs(rr.y),rr.z))*(f*.95+.04)*ao+uSunCol*sh*pow(max(dot(rn,normalize(uLight+V)),0.),260.)*4.; c=mix(c,w,smoothstep(.15,.75,riv)); }
   // firelight thrown on the ground by threads that are lit
-  vec4 lt=texture(uLit,uv); c+=(min(alb,vec3(.30))*.9+.035)*lt.rgb*lt.rgb*mix(2.2,9.,uNight)*(.55+.45*N.y);
+  c+=(min(alb,vec3(.30))*.9+.035)*firelight(uv)*(.55+.45*N.y);
   if(uLens>.001){ float g=dot(c,vec3(.3,.55,.15)); vec3 q=mix(vec3(g)*.42*vec3(.8,.95,1.15),vec3(1.25,.34,.08)*(g*1.5+.05),smoothstep(.2,.8,bad)); c=mix(c,q,uLens); }
   float mi=mist(vP,uv); vec3 mc=(uAmb*1.15+uSunCol*.30*cl); c=mix(c,mc,mi);
   o=vec4(haze(c,vP),1.); }`
@@ -287,8 +289,9 @@ uniform mat4 uVP; uniform vec3 uRight,uUp; uniform vec2 uPx; // world units per 
 out vec2 vQ; flat out vec4 vK; out float vF;
 void main(){ vec2 q=vec2(gl_VertexID&1,(gl_VertexID>>1)&1)*2.-1.; vec3 b=aP.xyz+vec3(0.,.10,0.); float d=distance(uEye,b); float px=uPx.x*d;
   vec3 p; bool beam=aK.x==1.&&gl_InstanceID>=0&&aK.y<0.;
-  if(beam){ float w=max(.55,px*13.), t=max(13.,px*230.); vec3 s=normalize(cross(vec3(0.,1.,0.),uEye-b)); p=b+s*q.x*w+vec3(0.,(q.y*.5+.5)*t,0.); }
-  else { float r=max(abs(aK.y),px*(aK.x==1.?30.:aK.x==0.?19.:15.)); p=b+uRight*q.x*r+uUp*q.y*r+normalize(uEye-b)*min(r*.6,d*.3); }
+  if(beam){ float w=clamp(.55,px*13.,px*42.), t=max(13.,px*230.); vec3 s=normalize(cross(vec3(0.,1.,0.),uEye-b)); p=b+s*q.x*w+vec3(0.,(q.y*.5+.5)*t,0.); }
+  // never so large on screen that it hides the building it marks
+  else { float r=clamp(abs(aK.y),px*(aK.x==1.?30.:aK.x==0.?19.:15.),px*(aK.x==1.?64.:48.)); p=b+uRight*q.x*r+uUp*q.y*r+normalize(uEye-b)*min(r*.6,d*.3); }
   vQ=q; vK=vec4(beam?3.:aK.x,aP.w,aK.z,aK.w); vF=d; gl_Position=uVP*vec4(p,1.); }`
 export const LIGHT_FS =
   COMMON +
