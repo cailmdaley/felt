@@ -422,7 +422,7 @@ func (a *app) humanParty() *boardParty {
 // upParty addresses what f says up: to its orchestrator, or nil when nothing
 // stands above it.
 func (a *app) upParty(st *felt.Storage, f *felt.Felt) *boardParty {
-	if parent := orchestratorOf(st, f); parent != nil && parent.UID != "" {
+	if parent := a.orchestratorOf(st, f); parent != nil && parent.UID != "" {
 		return &boardParty{Fiber: parent.UID}
 	}
 	return nil
