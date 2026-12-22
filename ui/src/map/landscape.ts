@@ -81,7 +81,7 @@ export class Landscape {
     engine.stand(this.forest)
     engine.stand(this.towns)
     // while the first land is on its way
-    this.raising = spread(engine.ready(), () => engine === this.engine && !this.lost).catch(() => {})
+    this.raising = spread(engine.ready(true), () => engine === this.engine && !this.lost).catch(() => {})
     return engine
   }
 

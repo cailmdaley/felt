@@ -12,7 +12,7 @@
 // Things that stand on the land plug in as `Standing`: see that interface.
 import { daylight, type Daylight, type Vec3 } from './daylight.js'
 import { GroundBaker, type Ground } from './ground.js'
-import { Gl, type Target, type Uniforms } from './gl.js'
+import { Gl, type Source, type Target, type Uniforms } from './gl.js'
 import { makeNoise } from './noise.js'
 import type { Land } from './raise.js'
 import { whole, type Steps } from './spread.js'
@@ -78,6 +78,8 @@ export interface Frame {
  * `LIT`), so it takes the same sun, shadow, haze and night as the ground under it.
  */
 export interface Standing {
+  /** What it is drawn with. */
+  readonly programs: readonly Source[]
   /** What it has to work out once, before the first land. */
   ready?(gl: Gl): Steps
   /** New land: place yourself on it. Runs again each time the land grows finer. */
@@ -213,7 +215,7 @@ export class Engine {
   /** `small`: a phone, or any machine that should do less. */
   constructor(context: WebGL2RenderingContext, small: boolean) {
     const gl = (this.gl = new Gl(context, small))
-    for (const [name, vs, fs] of [
+    for (const source of [
       ['shadow', S.QUAD_VS, S.SHADOW_FS],
       ['ground', S.TERRAIN_VS, S.TERRAIN_FS],
       ['sea', S.SEA_VS, S.SEA_FS],
@@ -225,7 +227,7 @@ export class Engine {
       ['up', S.QUAD_VS, S.UP_FS],
       ['final', S.QUAD_VS, S.FINAL_FS],
     ] as const) {
-      gl.program(name, vs, fs)
+      gl.program(source)
     }
     const noise = makeNoise(small ? 256 : 512)
     this.noise = gl.image(noise.n, noise.n, noise.value, { repeat: true })
@@ -273,13 +275,16 @@ export class Engine {
     return this.shown?.land ?? null
   }
 
-  /** Works out what every land needs. */
-  *ready(): Steps {
+  /** Works out what every land needs. `wait` as for `Gl.compiled`. */
+  *ready(wait = false): Steps {
+    yield* this.gl.compiled(wait)
+    this.baker.ready()
+    yield
     for (const s of this.standing) if (s.ready) yield* s.ready(this.gl)
   }
   /** Works out all that is drawn of a land, step by step, while the last one shows. `wait` as for `GroundBaker.make`. */
   *raise(raised: Land, wait = false): Steps<Shown> {
-    yield* this.ready()
+    yield* this.ready(wait)
     const noon = daylight(12),
       made = yield* this.baker.make(raised, (land, height) => this.world([0, 50, 0], noon, 0, land, height), wait),
       { n, height } = made.land
@@ -334,6 +339,7 @@ export class Engine {
   /** Add something that stands on the land. */
   stand(s: Standing): void {
     this.standing.push(s)
+    for (const source of s.programs) this.gl.program(source)
     if (this.shown) s.settle(this.gl, this.shown.land, this.ground)
     this.stood = ''
   }
@@ -723,7 +729,7 @@ export class Engine {
       uC2: this.shown.relief,
       uAlb: this.shown.colour,
       uMat: this.shown.matter,
-      uRk: this.baker.rockTile,
+      uRk: this.baker.rock!,
       uTree: [0, 0],
       uNo: this.noise,
       uNg: this.grain,

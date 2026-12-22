@@ -6,7 +6,7 @@
 // the land is then a flat card that takes the light as if it were round. Far away, one card holds
 // a small stand of trees, and beyond that the ground's own canopy takes over.
 import type { Frame, Standing } from './engine.js'
-import type { Gl, Uniforms } from './gl.js'
+import type { Gl, Source, Uniforms } from './gl.js'
 import type { TownPlan } from './plan.js'
 import type { Land } from './raise.js'
 import { spread, whole, type Steps } from './spread.js'
@@ -226,6 +226,10 @@ export function* clearing(plan: TownPlan, land: Box, n: number): Steps<Uint8Arra
 }
 
 export class Forest implements Standing {
+  readonly programs: readonly Source[] = [
+    ['portrait', PORTRAIT_VS, PORTRAIT_FS],
+    ['tree', TREE_VS, TREE_FS],
+  ]
   dirty = false
   /** Tells the ground where trees hide it, and where they were cleared. */
   readonly shade: Uniforms = { uTree: [0, 0] }
@@ -258,10 +262,6 @@ export class Forest implements Standing {
 
   *ready(gl: Gl): Steps {
     if (this.portraits) return
-    gl.program('portrait', PORTRAIT_VS, PORTRAIT_FS)
-    yield
-    gl.program('tree', TREE_VS, TREE_FS)
-    yield
     const portraits = yield* this.paint(gl)
     const g = gl.gl,
       vao = g.createVertexArray(),

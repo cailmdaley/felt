@@ -30,7 +30,8 @@ const LOW = -6,
   SPAN = 14
 
 export class GroundBaker {
-  private readonly rock: WebGLTexture
+  /** A tile of broken rock, for cliffs seen close. */
+  rock: WebGLTexture | null = null
   private readonly gl: Gl
   private readonly noise: WebGLTexture
   constructor(gl: Gl, noise: WebGLTexture) {
@@ -45,14 +46,13 @@ export class GroundBaker {
       ['openness', S.AO_FS],
       ['rock', S.ROCK_FS],
     ] as const) {
-      gl.program(name, S.QUAD_VS, fs)
+      gl.program([name, S.QUAD_VS, fs])
     }
-    this.rock = this.keep(this.bake('rock', 512, { uNo: noise }), true)
   }
 
-  /** A tile of broken rock, for cliffs seen close. */
-  get rockTile(): WebGLTexture {
-    return this.rock
+  /** Bakes what every land shares. */
+  ready(): void {
+    this.rock ??= this.keep(this.bake('rock', 512, { uNo: this.noise }), true)
   }
 
   /**
