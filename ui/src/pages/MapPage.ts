@@ -216,6 +216,10 @@ const TERRAIN_TRIES = 3
 const TERRAIN_REFRESH_MS = 5_000
 const TERRAIN_REFRESH_TRIES = 24
 const TERRAIN_TIMEOUT = 'timeout'
+/** Longest the cover waits for shaders to compile before the first frame links them itself. */
+const COMPILE_WAIT_MS = 12_000
+/** What the cover says while the first world is on its way. */
+const STAGES = { fetch: 'Charting the fleet…', build: 'Raising the land…', draw: 'Lighting the towns…' } as const
 const AUTO_LIGHT_MS = 60_000
 
 export interface MapPageOptions {
@@ -632,7 +636,8 @@ export class MapPage {
     this.toastEl.setAttribute('role', 'status')
     this.loadingEl.className = 'map-loading'
     this.loadingMsg.className = 'map-loading-msg'
-    this.loadingMsg.textContent = 'Charting the fleet…'
+    this.loadingMsg.setAttribute('role', 'status')
+    this.loadingMsg.textContent = STAGES.fetch
     this.retryBtn.className = 'map-retry'
     this.retryBtn.textContent = 'Retry'
     this.retryBtn.hidden = true
@@ -765,7 +770,7 @@ export class MapPage {
     // A world on screen stays there while the next one loads.
     this.loadingEl.hidden = Boolean(this.atlas)
     this.retryBtn.hidden = true
-    this.loadingMsg.textContent = 'Charting the fleet…'
+    this.loadingMsg.textContent = STAGES.fetch
 
     this.abortController?.abort()
     const owner = new AbortController()
@@ -901,6 +906,16 @@ export class MapPage {
       renderer.toneMapping = THREE.ACESFilmicToneMapping
       renderer.toneMappingExposure = 1.12
       this.canvasHost.replaceChildren(renderer.domElement)
+      // A phone takes the graphics memory back under pressure; three redraws everything once it returns.
+      renderer.domElement.addEventListener('webglcontextlost', () => {
+        this.loadingEl.hidden = false
+        this.loadingMsg.textContent = 'This device paused the map to free memory. It redraws when memory returns.'
+      })
+      renderer.domElement.addEventListener('webglcontextrestored', () => {
+        if (!this.atlas || this.compiling) return
+        this.loadingEl.hidden = true
+        this.invalidate()
+      })
 
       const scene = new THREE.Scene()
       const camera = new THREE.OrthographicCamera(-120, 120, 75, -75, 0.1, 750)
@@ -1491,6 +1506,7 @@ export class MapPage {
   private requestWorld(key: string): void {
     if (this.worldBuilding) return
     this.worldBuilding = true
+    this.loadingMsg.textContent = STAGES.build
     this.worlds
       .build({ bundle: this.bundle!, heightMode: this.heightMode, params: DEFAULT_TERRAIN_PARAMS })
       .then(
@@ -1508,11 +1524,16 @@ export class MapPage {
             this.night = isNightHour(localHour())
             this.hud.setLighting('auto')
           }
-          this.buildWorld(data)
-          this.worldKey = key
-          this.restate()
-          this.dress(true, !first)
-          if (first) void this.showWorld()
+          try {
+            this.buildWorld(data)
+            this.worldKey = key
+            this.restate()
+            this.dress(true, !first)
+          } catch (err) {
+            if (first) this.failWorld(err)
+            throw err
+          }
+          if (first) this.showWorld().catch(err => this.failWorld(err))
           else this.invalidate()
         },
         (err: unknown) => {
@@ -1525,24 +1546,36 @@ export class MapPage {
               return
             }
           }
-          if (this.atlas) return
-          this.loadingEl.hidden = false
-          this.loadingMsg.textContent = `Could not chart the fleet: ${err instanceof Error ? err.message : String(err)}`
-          this.retryBtn.hidden = false
+          if (!this.atlas) this.failWorld(err)
         },
       )
+  }
+
+  /** Says on the cover why the first world did not come up. */
+  private failWorld(err: unknown): void {
+    if (this.disposed) return
+    console.error(err)
+    // Retry builds the world again from the start.
+    this.atlas = null
+    this.worldKey = ''
+    this.loadingEl.hidden = false
+    this.loadingMsg.textContent = `Could not chart the fleet: ${err instanceof Error ? err.message : String(err)}`
+    this.retryBtn.hidden = false
   }
 
   /** Brings the first world on screen: restores view, precompiles both shadow variants, renders one hidden shadow frame behind the loader, then starts the frame loop and polls. */
   private async showWorld(): Promise<void> {
     this.compiling = true
     this.stopLoop()
+    this.loadingMsg.textContent = STAGES.draw
+    // A driver that never reports a shader ready must not hold the cover: the first frame links what is left.
+    const deadline = new Promise<void>(resolve => setTimeout(resolve, COMPILE_WAIT_MS))
     try {
       this.onResize()
       if (!this.restoreView()) this.setView(this.worldView() ?? this.view)
       this.syncLOD()
       if (this.warmupPromise) {
-        await this.warmupPromise
+        await Promise.race([this.warmupPromise, deadline])
         this.warmupPromise = null
         if (this.disposed) return
       }
@@ -1554,12 +1587,12 @@ export class MapPage {
           const sceneCompile = this.renderer.compileAsync(this.scene, this.camera)
           this.renderer.setRenderTarget(null)
           this.renderer.getContext?.().flush()
-          await sceneCompile
+          await Promise.race([sceneCompile, deadline])
           if (this.disposed) return
         }
         const postCompile = this.renderer.compileAsync(this.postScene, this.postCam)
         this.renderer.getContext?.().flush()
-        await postCompile
+        await Promise.race([postCompile, deadline])
         if (this.disposed) return
         for (const p of this.renderer.info?.programs ?? []) {
           p.getUniforms()
@@ -1635,11 +1668,13 @@ export class MapPage {
   /** Carries the bundle's thread states (and uids, which polls fill in) onto the standing atlas's fibers; the dress sets their scenery afresh. */
   private restate(): void {
     const byId = new Map(this.bundle!.cities.map(c => [c.id, c]))
+    const quiet = new Set(this.bundle!.mapConfig?.quiet)
     for (const f of this.atlas!.fibers) {
       // A thread gone from the bundle stays as it was until the world built without it lands.
       const c = byId.get(f.id)
       if (!c) continue
       for (const k of LIVE_FIELDS) (f as unknown as Record<string, unknown>)[k] = c[k]
+      if (f.state === 'ask' && quiet.has(f.continent)) f.state = 'resting'
       f.uid = c.uid
       delete f.scenery
     }

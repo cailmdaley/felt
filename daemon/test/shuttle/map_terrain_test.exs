@@ -513,6 +513,7 @@ defmodule Shuttle.MapTerrainTest do
           "display" => %{"unified" => "Unified Lab"},
           "seas" => %{"unified" => %{"sea" => "north", "x" => -5, "z" => 4}},
           "pins" => %{"unified" => %{"q" => 1, "r" => -1}},
+          "quiet" => ["unified"]
           "exclude" => ["vault"],
           "guild_roots" => ["meta"],
           "shared_rollup" => %{
@@ -535,7 +536,8 @@ defmodule Shuttle.MapTerrainTest do
 
       assert terrain["mapConfig"] == %{
                "seas" => %{"unified" => %{"sea" => "north", "x" => -5, "z" => 4}},
-               "pins" => %{"unified" => %{"q" => 1, "r" => -1}}
+               "pins" => %{"unified" => %{"q" => 1, "r" => -1}},
+               "quiet" => ["unified"]
              }
 
       cont_by_id = Map.new(terrain["continents"], &{&1["id"], &1})
