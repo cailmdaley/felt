@@ -18,7 +18,8 @@ maintainer declares ([Versioning](docs/dev/releasing.md#versioning)).
 - **A post can ask nothing back.** `shuttle post --to human --no-reply` reaches the human without waiting on them, and leaves the fiber's open question standing; with `--wake`, it is how an agent sends a puzzle to their phone.
 - **A long fiber can be read a section at a time.** `felt show <id> -d summary` lists the body's headings, nested, with the words under each, and `felt show "<id>#<heading>"` prints one section with its subsections.
 - **felt follows a directory link only into a `.felt`.** A link inside a store to anywhere else (`/`, a data directory) mounts nothing, a linked directory this account may not read is skipped, and a fiber file linked to a device is not read. One such link committed to a shared store used to fail the listing of every store that mounts it.
-
+- **`felt ls --untended` lists the loose ends**: fibers that are not closed, hold no fibers, that no other fiber links to, and that nothing has touched for 60 days, or since `--before`. It goes by the dates felt keeps in the note, since a clone or a move to another machine resets every file date. `--json-field untended,touched_at` gives another tool the same answer ([Loose ends](docs/concepts/organizing.md#loose-ends)).
+- `felt ls --since 7d` lists what was touched since then, closed work included, and `--before 90d` what was last touched before. Both take an age, a date or a time.
 - A search of several words that finds nothing lists the closest fibers, those holding the rarest of the words, and names any word no fiber holds. `felt find`, `felt ls <query>` and `shuttle find` all do. It printed only "No fibers matching".
 
 ### Changed
@@ -34,6 +35,7 @@ maintainer declares ([Versioning](docs/dev/releasing.md#versioning)).
 - `felt session` cuts a long outcome between characters, not in the middle of an accented one.
 - An agent's edit to a file in a folder below a fiber (`figures/plot.py`) counts toward that fiber's recency, as an edit beside it did.
 - `felt rm` names every fiber whose link the deletion breaks. It said nothing, and only a later `felt check` found them.
+- `felt show --citations` and `--consumers` on a fiber of a store mounted in this one find the links written here as `store:path`. They found those written through the mount, and those from other stores.
 - A Pi agent whose edit leaves a fiber unreadable is told so in the edit's result, as Claude Code and Codex agents are.
 
 ## [2.2.0] — 2026-11-23

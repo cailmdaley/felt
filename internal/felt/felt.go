@@ -211,9 +211,12 @@ func (f *Felt) Touch(t time.Time) {
 // hook's SessionStart recency ordering uses it to rank fibers by a real
 // last-touched time rather than file mtime, which the clone/checkout/reorg
 // rewrites of cross-machine git sync flatten to a single instant. Returns the
-// zero time only when both anchors are unset.
+// zero time only when both anchors are unset and no uid dates the fiber.
 func (f *Felt) RecencyAnchor() time.Time {
 	anchor := f.CreatedAt
+	if id, err := ulid.ParseStrict(strings.ToUpper(f.UID)); anchor.IsZero() && err == nil {
+		anchor = ulid.Time(id.Time())
+	}
 	if f.UpdatedAt != nil && f.UpdatedAt.After(anchor) {
 		anchor = *f.UpdatedAt
 	}

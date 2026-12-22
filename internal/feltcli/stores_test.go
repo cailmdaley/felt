@@ -86,6 +86,30 @@ func TestNamedStoresFromEveryVerb(t *testing.T) {
 	sound()
 }
 
+// A store that mounts another may link to a fiber there by the mount's path or
+// by store:path, and its own --citations finds both.
+func TestCitationsOfAMountedStore(t *testing.T) {
+	t.Parallel()
+	dirs := namedStores(t, "loom", "pando")
+	loom, pando := dirs["loom"], dirs["pando"]
+	if err := os.Symlink(filepath.Join(pando, felt.DirName), filepath.Join(loom, felt.DirName, "pando")); err != nil {
+		t.Fatal(err)
+	}
+	for _, add := range [][]string{
+		{pando, "cov", "Covariance"},
+		{loom, "by-mount", "By mount", "-b", "[[pando/cov]]"},
+		{loom, "by-name", "By name", "-b", "[[pando:cov]]"},
+	} {
+		if out, err := runCommand(t, add[0], append([]string{"add"}, add[1:]...)...); err != nil {
+			t.Fatalf("felt add %v: %v\n%s", add, err, out)
+		}
+	}
+	out, err := runCommand(t, loom, "show", "pando/cov", "--citations")
+	if want := "by-mount  By mount\nby-name  By name\n"; err != nil || out != want {
+		t.Fatalf("citations = %v\n%s\nwant\n%s", err, out, want)
+	}
+}
+
 // Names live in git config, so a directory that holds no store lists them too.
 func TestStoresListsNamesOutsideAStore(t *testing.T) {
 	t.Parallel()

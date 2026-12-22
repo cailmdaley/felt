@@ -3,7 +3,6 @@ package felt
 import (
 	"bytes"
 	"os"
-	"path"
 	"slices"
 	"sort"
 	"strings"
@@ -42,10 +41,15 @@ func (s *Storage) ScanRelationships(targetID string) ([]Citation, []DataFlowCons
 		return nil, nil, err
 	}
 	resolver := newScopedIDResolverIn(sortedFileIDs(files), s.ExternalRefs(), absent)
-	citations, consumers := s.collectRelationships(files, resolver, targetID, targetID)
-	sortCitations(citations)
-	sortConsumers(consumers)
-	return citations, consumers, nil
+	collect := newRelationshipCollector(s, targetID)
+	s.iterReferences(files, resolver, func(r resolvedRef) {
+		if r.ResolvedID == targetID {
+			collect.add(r)
+		}
+	})
+	sortCitations(collect.citations)
+	sortConsumers(collect.consumers)
+	return collect.citations, collect.consumers, nil
 }
 
 // ScanRelationshipsAcrossStore is ScanRelationships plus the enclosing store's
@@ -79,21 +83,31 @@ func (s *Storage) ScanRelationshipsAcrossStore(targetID string) ([]Citation, []D
 	return citations, consumers, nil
 }
 
-// outerRelationships collects back-references from the enclosing store,
-// excluding this store's own subtree — those were already scanned locally, and
-// reporting them twice under two spellings is worse than not reporting them.
-// The target is addressed in outer coordinates, which is how links out there
-// resolve to it.
-func (s *Storage) outerRelationships(targetID string) ([]Citation, []DataFlowConsumer, error) {
+// outerRelationships collects back-references from the enclosing store.
+func (s *Storage) outerRelationships(targetID string) (citations []Citation, consumers []DataFlowConsumer, err error) {
+	collect := newRelationshipCollector(s, targetID)
+	err = s.iterOuterReferences(func(r resolvedRef, id string) {
+		if id == targetID {
+			collect.add(r)
+		}
+	})
+	return collect.citations, collect.consumers, err
+}
+
+// iterOuterReferences yields every reference the enclosing store's fibers make
+// into this one, with the target's id here. This store's own subtree is
+// excluded as a source: a local scan reads it, and reporting a link twice under
+// two spellings is worse than not reporting it.
+func (s *Storage) iterOuterReferences(yield func(r resolvedRef, id string)) error {
 	external := s.ExternalRefs()
 	if external == nil {
-		return nil, nil, nil
+		return nil
 	}
 	prefix := external.Prefix()
 	outer := &Storage{root: external.root}
 	files, err := outer.listFiberFiles()
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
 	outside := make([]fiberFile, 0, len(files))
 	for _, file := range files {
@@ -102,110 +116,148 @@ func (s *Storage) outerRelationships(targetID string) ([]Citation, []DataFlowCon
 		}
 		outside = append(outside, file)
 	}
-	// The resolver needs every outer id, including this store's own, so a link
-	// out there still resolves to the target; only the SOURCES are narrowed.
-	ids := sortedFileIDs(files)
-	outerTarget := path.Join(prefix, targetID)
-
 	absent, err := outer.AbsentNeighbors()
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
-	citations, consumers := outer.collectRelationships(outside, newScopedIDResolverIn(ids, nil, absent), outerTarget, targetID)
-	return citations, consumers, nil
+	// The resolver needs every outer id, including this store's own, so a link
+	// out there still resolves to its target; only the SOURCES are narrowed.
+	outer.iterReferences(outside, newScopedIDResolverIn(sortedFileIDs(files), nil, absent), func(r resolvedRef) {
+		if id, inside := strings.CutPrefix(r.ResolvedID, prefix+"/"); inside {
+			yield(r, id)
+		}
+	})
+	return nil
 }
 
-// peerRelationships collects the store:path references to targetID from the
-// named stores, each source labelled by its own address.
+// peerRelationships collects the store:path references to targetID, each
+// source outside this store's namespace labelled by its own address.
 func (s *Storage) peerRelationships(targetID string) (citations []Citation, consumers []DataFlowConsumer, err error) {
 	target, ok := s.addressOf(targetID)
 	if !ok {
 		return nil, nil, nil
 	}
-	holder, err := s.NamedStore(target.Store)
+	err = s.iterStoreRefs(target.Store, func(r resolvedRef) {
+		if r.ResolvedID != target.ID {
+			return
+		}
+		if r.Kind == refKindReference {
+			citations = append(citations, Citation{r.Source.ID, targetID, r.Fragment, r.Source.DisplayName()})
+		} else {
+			consumers = append(consumers, DataFlowConsumer{r.Source.ID, targetID, r.Fragment, r.InputID, r.Source.DisplayName()})
+		}
+	})
+	return citations, consumers, err
+}
+
+// iterStoreRefs yields every reference that reaches a fiber of the named store
+// by its store:path, ResolvedID being the fiber's id there. The sources are the
+// other named stores' fibers and those of the store s reads, which may mount
+// the named one.
+func (s *Storage) iterStoreRefs(store string, yield func(resolvedRef)) error {
+	holder, err := s.NamedStore(store)
 	if err != nil {
-		return nil, nil, err
+		return err
+	}
+	sources := s.Peers()
+	peers := len(sources)
+	namespace := NamespaceStorage(s)
+	if own, named := s.addressIn(namespace.root, ""); !named || own.Store != store {
+		sources = append(sources, Peer{own.Store, namespace})
 	}
 	seen := map[string]bool{}
-	for _, peer := range s.Peers() {
-		felts, err := peer.Mentioning(target.Store + ":")
+	for i, peer := range sources {
+		felts, err := peer.Mentioning(store + ":")
 		if err != nil {
-			return nil, nil, err
+			return err
 		}
 		for _, f := range felts {
-			source, ok := s.addressOfFile(f.Path)
-			if !ok || seen[f.Path] || source.Store == target.Store {
+			source, named := s.addressOfFile(f.Path)
+			if seen[f.Path] || !named && i < peers || named && source.Store == store {
 				continue
 			}
 			seen[f.Path] = true
-			f.ID = StoreRef(source.Store, source.ID)
+			if i < peers {
+				f.ID = StoreRef(source.Store, source.ID)
+			}
 			_ = iterRefsResolved([]*Felt{f}, newScopedIDResolverIn(nil, nil), func(r resolvedRef) error {
-				store, id, ok := SplitStoreRef(r.RawTarget)
-				if !ok || store != target.Store {
+				in, id, ok := SplitStoreRef(r.RawTarget)
+				if !ok || in != store {
 					return nil
 				}
-				if found, _, err := holder.resolveStoreLink(store, id); err != nil || found != target.ID {
-					return nil
-				}
-				if r.Kind == refKindReference {
-					citations = append(citations, Citation{f.ID, targetID, r.Fragment, f.DisplayName()})
-				} else {
-					consumers = append(consumers, DataFlowConsumer{f.ID, targetID, r.Fragment, r.InputID, f.DisplayName()})
+				if r.ResolvedID, r.Via, r.ResolveErr = holder.resolveStoreLink(in, id); r.ResolveErr == nil {
+					yield(r)
 				}
 				return nil
 			})
 		}
 	}
-	return citations, consumers, nil
+	return nil
 }
 
-// collectRelationships keeps the references among files that resolve to matchID
-// and reports them against reportID. A source is parsed only when it holds
-// one: the rest of the store costs its bytes, not its YAML. One that does not
-// parse is no source, and is reported by the read that found it out.
-func (s *Storage) collectRelationships(files []fiberFile, resolver *scopedIDResolver, matchID, reportID string) (citations []Citation, consumers []DataFlowConsumer) {
-	seen := map[Citation]bool{}
-	names := map[string]string{}
-	name := func(source *Felt) (string, bool) {
-		if name, ok := names[source.ID]; ok {
-			return name, name != ""
-		}
-		names[source.ID] = ""
-		f, err := readFiberAt(source.Path, source.Path, source.ID, ParseMetadataOnly)
-		if err != nil {
-			s.warnUnparsed(source.Path, err)
-			return "", false
-		}
-		names[source.ID] = f.DisplayName()
-		return names[source.ID], true
-	}
+// iterReferences yields every reference among files that resolves. A file that
+// does not parse is no source.
+func (s *Storage) iterReferences(files []fiberFile, resolver *scopedIDResolver, yield func(resolvedRef)) {
 	_ = iterRefsResolvedSkipping(s.readReferring(files), resolver, s.isCompanionLink, func(r resolvedRef) error {
-		if r.ResolveErr != nil || r.ResolvedID != matchID {
-			return nil
-		}
-		sourceName, ok := name(r.Source)
-		if !ok {
-			return nil
-		}
-		switch r.Kind {
-		case refKindReference:
-			citation := Citation{SourceID: r.Source.ID, TargetID: reportID, Fragment: r.Fragment, SourceName: sourceName}
-			if !seen[citation] {
-				seen[citation] = true
-				citations = append(citations, citation)
-			}
-		case refKindDataFlow:
-			consumers = append(consumers, DataFlowConsumer{
-				SourceID:   r.Source.ID,
-				TargetID:   reportID,
-				OutputID:   r.Fragment,
-				InputID:    r.InputID,
-				SourceName: sourceName,
-			})
+		if r.ResolveErr == nil {
+			yield(r)
 		}
 		return nil
 	})
-	return citations, consumers
+}
+
+// relationshipCollector gathers the references to one fiber. A source's
+// frontmatter is parsed, for its name, only once it holds one: the rest of the
+// store costs its bytes, not its YAML.
+type relationshipCollector struct {
+	storage   *Storage
+	targetID  string
+	seen      map[Citation]bool
+	names     map[string]string
+	citations []Citation
+	consumers []DataFlowConsumer
+}
+
+func newRelationshipCollector(s *Storage, targetID string) *relationshipCollector {
+	return &relationshipCollector{storage: s, targetID: targetID, seen: map[Citation]bool{}, names: map[string]string{}}
+}
+
+func (c *relationshipCollector) add(r resolvedRef) {
+	name, ok := c.name(r.Source)
+	if !ok {
+		return
+	}
+	switch r.Kind {
+	case refKindReference:
+		citation := Citation{SourceID: r.Source.ID, TargetID: c.targetID, Fragment: r.Fragment, SourceName: name}
+		if !c.seen[citation] {
+			c.seen[citation] = true
+			c.citations = append(c.citations, citation)
+		}
+	case refKindDataFlow:
+		c.consumers = append(c.consumers, DataFlowConsumer{
+			SourceID:   r.Source.ID,
+			TargetID:   c.targetID,
+			OutputID:   r.Fragment,
+			InputID:    r.InputID,
+			SourceName: name,
+		})
+	}
+}
+
+// name is source's display name, ok false when its frontmatter does not parse.
+func (c *relationshipCollector) name(source *Felt) (name string, ok bool) {
+	if name, ok := c.names[source.ID]; ok {
+		return name, name != ""
+	}
+	c.names[source.ID] = ""
+	f, err := readFiberAt(source.Path, source.Path, source.ID, ParseMetadataOnly)
+	if err != nil {
+		c.storage.warnUnparsed(source.Path, err)
+		return "", false
+	}
+	c.names[source.ID] = f.DisplayName()
+	return c.names[source.ID], true
 }
 
 // readReferring reads the fibers among files that may refer to another, each
