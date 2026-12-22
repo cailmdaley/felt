@@ -22,6 +22,8 @@ type rexEndpoint struct {
 	State  string `json:"state"`
 	URL    string `json:"url,omitempty"`
 	Detail string `json:"detail,omitempty"`
+	// Version is what the running server answers with; empty from an older daemon.
+	Version string `json:"version,omitempty"`
 }
 
 // String is what to enter in the Rex app's Add Remote Host, or why there is nothing.
@@ -116,6 +118,10 @@ func (a *app) printRexEndpoints(rows []remoteListingRow) {
 			fmt.Fprintf(a.env.Stdout, "\n%-16s %s\n", "NAME", "REX (Add Remote Host)")
 			header = true
 		}
-		fmt.Fprintf(a.env.Stdout, "%-16s %s\n", r.Name, r.RexEndpoint)
+		version := ""
+		if v := r.RexEndpoint.Version; v != "" {
+			version = "  Rex " + v
+		}
+		fmt.Fprintf(a.env.Stdout, "%-16s %s%s\n", r.Name, r.RexEndpoint, version)
 	}
 }
