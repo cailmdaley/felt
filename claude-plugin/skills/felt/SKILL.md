@@ -44,7 +44,7 @@ Freed, Σ_nl runs to the prior edge in a third of the mocks ([[bao-analysis/mock
 - **path** — containment: this fiber belongs to `bao-analysis`. `felt tree` walks it; `felt nest` changes it.
 - **outcome** — the conclusion in one sentence that stands alone: what was learned or decided, and why. Listings lead with it, so "done" is a failed outcome.
 - **status** — opt-in, for todos: ○ `open`, ◐ `active`, ● `closed`. A finding or decision recorded after the fact has none. `felt ls` lists open and active fibers.
-- **body** — opens with a lede readable alone (`felt show -d summary` shows only that). `[[wikilinks]]` sit in the sentence that says why the link matters.
+- **body** — opens with a lede readable alone (`felt show -d summary` shows only that and the headings). `[[wikilinks]]` sit in the sentence that says why the link matters.
 - **companion files** — plots, PDFs, reports sit beside the markdown and move with it.
 - **your own fields** — any frontmatter a project needs survives every edit (`--set key=value`, or edit the file). An `inputs:` entry with `from: <fiber>` declares a data-flow edge (`felt show <id> --consumers`).
 - **role** — who answers for open work ([Roles](#roles)).
@@ -64,6 +64,7 @@ felt is the notes and nothing else: this skill is all an agent needs to read, se
 
 ```
 felt show <id>                              # read by address (-d compact | summary)
+felt show "<id>#<heading>"                  # one section of a long fiber; -d summary lists its headings and their word counts
 felt find "word"                            # does a fiber on this exist? whole store; body search is default
 felt tree -L 1                              # orient
 felt add <parent>/<slug> "name" -o "outcome" [-t tag] [-s open]

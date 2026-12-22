@@ -453,3 +453,46 @@ func TestShowFieldRefusesJSON(t *testing.T) {
 		t.Fatalf("unexpected error message: %v\n%s", err, out)
 	}
 }
+
+func TestShowOutlinesAndPrintsSections(t *testing.T) {
+	t.Parallel()
+	dir, storage := newStore(t)
+	inFence := "````sh\n# not a heading\n```\n# nor this\n````\n"
+	body := "The lede.\n\n## Plan\n\none two\n\n### The `x` step\n\n" + inFence + "\n## Log\n\nfirst\n\n## Review\n\nlast\n\n## Log\n\nsecond\n"
+	for id, text := range map[string]string{"long": body, "plain": "No headings."} {
+		if err := storage.Write(&felt.Felt{ID: id, Name: id, CreatedAt: mustParseTime(t, "2026-04-10T09:00:00Z"), Body: text}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	out, err := runCommand(t, dir, "show", "long", "-d", "summary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	outline := "     18  Plan\n     14    The `x` step\n      3  Log\n      3  Review\n      3  Log\n"
+	if !strings.HasSuffix(out, outline) {
+		t.Errorf("summary should end with\n%s\ngot\n%s", outline, out)
+	}
+
+	for arg, want := range map[string]string{
+		"long#Plan":       "## Plan\n\none two\n\n### The `x` step\n\n" + inFence,
+		"long#the x step": "### The `x` step\n\n" + inFence,
+		"long#log":        "## Log\n\nfirst\n\n## Log\n\nsecond\n",
+	} {
+		if out, err := runCommand(t, dir, "show", arg); err != nil || out != want {
+			t.Errorf("show %q = %q, %v; want %q", arg, out, err, want)
+		}
+	}
+
+	if _, err := runCommand(t, dir, "show", "long#Nope"); err == nil || !strings.HasSuffix(err.Error()+"\n", outline) {
+		t.Errorf("an unknown heading should name the ones that exist, got %v", err)
+	}
+	if _, err := runCommand(t, dir, "show", "plain#Nope"); err == nil || !strings.Contains(err.Error(), "no headings") {
+		t.Errorf("show plain#Nope: %v", err)
+	}
+	for _, flag := range []string{"--body", "--json"} {
+		if _, err := runCommand(t, dir, "show", "long#Plan", flag); err == nil {
+			t.Errorf("show long#Plan %s should be refused", flag)
+		}
+	}
+}

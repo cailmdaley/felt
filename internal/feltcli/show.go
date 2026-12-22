@@ -23,20 +23,25 @@ func NewShowCmd(env *sysenv.Env, view ViewOptions) *cobra.Command {
 	var showConsumers bool
 	var showField string
 	command := &cobra.Command{
-		Use:   "show <id>",
+		Use:   "show <id>[#<heading>]",
 		Short: "Show a fiber",
 		Long: `-d sets how much prints:
   name     name and tags
   compact  metadata, outcome, body size, extra frontmatter keys
-  summary  compact plus body links, back-references in this view, and the
-           lede paragraph
+  summary  compact plus body links, back-references in this view, the lede
+           paragraph, and the body's headings with the words under each
   full     everything, body included (the default)
+
+<id>#<heading> prints the section under that heading, subsections included.
+Case and punctuation in the heading don't matter, and a heading used more than
+once prints each of its sections.
 
 --body, --citations, --consumers, and --field each print one thing instead of
 the fiber, and only one may be given. --citations and --consumers search the
 whole store, not just this view. --field prints a scalar on one line, a list of
 scalars one per line, anything else as YAML, and nothing for a missing key.`,
 		Example: `  felt show analysis/covariance -d summary
+  felt show "analysis/covariance#Open questions"
   felt show analysis/covariance --field status`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -45,6 +50,8 @@ scalars one per line, anything else as YAML, and nothing for a missing key.`,
 				return err
 			}
 			out := env.Stdout
+
+			id, heading, oneSection := strings.Cut(args[0], "#")
 
 			detail := showDetail
 			if detail == "" {
@@ -60,13 +67,18 @@ scalars one per line, anything else as YAML, and nothing for a missing key.`,
 				showCitations,
 				showConsumers,
 				showField != "",
+				oneSection,
 			} {
 				if active {
 					selectorCount++
 				}
 			}
 			if selectorCount > 1 {
-				return fmt.Errorf("show selectors are mutually exclusive: choose only one of --body, --citations, --consumers, or --field")
+				return fmt.Errorf("show selectors are mutually exclusive: choose only one of --body, --citations, --consumers, --field, or a #heading")
+			}
+
+			if oneSection && view.jsonOutput() {
+				return fmt.Errorf("a #heading cannot combine with --json")
 			}
 
 			scopeID := felt.CommandScope(env, root, view.directory())
@@ -80,12 +92,12 @@ scalars one per line, anything else as YAML, and nothing for a missing key.`,
 				var f *felt.Felt
 				var err error
 				if showExact {
-					target, err = felt.ResolveAddressRefWithHint(storage, args[0], showPathHint)
+					target, err = felt.ResolveAddressRefWithHint(storage, id, showPathHint)
 					if err == nil {
 						f, err = felt.ReadRef(target, mode)
 					}
 				} else {
-					target, f, err = felt.ReadResolved(storage, scopeID, args[0], func(r felt.Ref) (*felt.Felt, error) {
+					target, f, err = felt.ReadResolved(storage, scopeID, id, func(r felt.Ref) (*felt.Felt, error) {
 						return felt.ReadRef(r, mode)
 					})
 				}
@@ -127,6 +139,14 @@ scalars one per line, anything else as YAML, and nothing for a missing key.`,
 
 			// Targeted views: full single-file read, optionally structured output.
 			if selectorCount > 0 || view.jsonOutput() {
+				if oneSection {
+					section, err := renderSection(f, heading)
+					if err != nil {
+						return err
+					}
+					fmt.Fprint(out, section)
+					return nil
+				}
 				if showBodyOnly {
 					return outputShowBody(out, storage, f, view.jsonOutput())
 				}

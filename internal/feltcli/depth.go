@@ -1,6 +1,7 @@
 package feltcli
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -97,7 +98,54 @@ func renderSummary(f *felt.Felt, g *Graph, citations []felt.Citation, consumers 
 			fmt.Fprintf(&sb, "[... %d more chars]\n", remaining)
 		}
 	}
+	if sections := felt.Sections(f.Body); len(sections) > 0 {
+		fmt.Fprintf(&sb, "\nSections, by words (%d in the whole body); read one with felt show \"<id>#<heading>\":\n", len(strings.Fields(f.Body)))
+		writeOutline(&sb, sections)
+	}
 	return sb.String()
+}
+
+// writeOutline lists headings indented by level, each after the word count of
+// its section, subsections included.
+func writeOutline(sb *strings.Builder, sections []felt.Section) {
+	top := sections[0].Level
+	for _, s := range sections {
+		top = min(top, s.Level)
+	}
+	for _, s := range sections {
+		fmt.Fprintf(sb, "%7d  %s%s\n", s.Words(), strings.Repeat("  ", s.Level-top), s.Heading)
+	}
+}
+
+// renderSection returns the section under heading. Headings are compared as
+// slugs, so case and punctuation don't matter; every section of a repeated
+// heading is returned.
+func renderSection(f *felt.Felt, heading string) (string, error) {
+	sections := felt.Sections(f.Body)
+	if len(sections) == 0 {
+		return "", fmt.Errorf("%s has no headings", f.ID)
+	}
+	var sb strings.Builder
+	printed := 0 // level of the section just printed, whose subsections it holds
+	for _, s := range sections {
+		if printed > 0 && s.Level > printed {
+			continue
+		}
+		printed = 0
+		if felt.Slugify(s.Heading) == felt.Slugify(heading) {
+			if sb.Len() > 0 {
+				sb.WriteString("\n")
+			}
+			sb.WriteString(strings.TrimRight(s.Text, "\n") + "\n")
+			printed = s.Level
+		}
+	}
+	if sb.Len() == 0 {
+		fmt.Fprintf(&sb, "%s has no heading %q; it has, by words:\n", f.ID, heading)
+		writeOutline(&sb, sections)
+		return "", errors.New(strings.TrimRight(sb.String(), "\n"))
+	}
+	return sb.String(), nil
 }
 
 func renderFull(f *felt.Felt, g *Graph, citations []felt.Citation, consumers []felt.DataFlowConsumer, external *felt.ExternalRefs) string {

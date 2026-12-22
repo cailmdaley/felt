@@ -107,7 +107,7 @@ felt computes reverse citations on demand:
 
 ```bash
 felt show analytic-covariance --citations
-felt show analytic-covariance -d summary   # lede + citations + consumers
+felt show analytic-covariance -d summary   # lede + headings + citations + consumers
 ```
 
 ### Links in prose, not in piles

@@ -21,7 +21,7 @@ Anywhere a verb accepts a fiber id, `store:path` targets a [named store](../conc
 | `felt init` | Create or repair `.felt/` and `.felt/.gitignore` (`*.md.lock`, `.*.tmp`, `.move-pending.json*`) |
 | `felt add <slug> <name>` | Create a fiber (`-b` body, `-o` outcome, `-s` status, `-t` tag, `-D` due, `-R` role defaulting for open work to `git config felt.person`, `--top-level`, `--namespace`, `--uid`). Enforces [the slug convention](../concepts/fibers.md#the-slug-convention) |
 | `felt edit <id>` | Edit native fields (`--name`, `-o`, `-s`, `-t`/`--untag`, `-b`, `-D`, `-R`, `--set`/`--unset` for opaque scalars) |
-| `felt show <id>` | Show a fiber (`-d name\|compact\|summary\|full`, `--body`, `--citations`, `--consumers`, `--field`, `--exact`, `--path-hint`) |
+| `felt show <id>[#<heading>]` | Show a fiber, or one section of it (`-d summary` lists the headings and their word counts). Flags: `-d name\|compact\|summary\|full`, `--body`, `--citations`, `--consumers`, `--field`, `--exact`, `--path-hint` |
 | `felt rm <id>` | Delete a fiber file (leaving nested children in place; refuses guessed ids) |
 | `felt sync [--push]` | Fetch and merge the store's upstream (never stages, stashes, or force-pushes), then sync each symlinked git mount (`--peers` includes all named stores; `--fetch-timeout`, default `2m`). Reports unparseable fibers and exits non-zero if any exist |
 
