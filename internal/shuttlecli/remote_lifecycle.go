@@ -173,6 +173,10 @@ func remoteRouteError(cmd *cobra.Command, args []string, owner string, err error
 		return err
 	}
 
+	var refused *daemonclient.OwnerCheckError
+	if errors.As(err, &refused) {
+		return fmt.Errorf("cannot route to owning host %q: %w. `shuttle doctor` says how to clear the port; or run `%s` on %q", owner, err, command, owner)
+	}
 	var created ownerCreateResponseError
 	if !errors.As(err, &created) && !daemonclient.MayHaveReached(err) {
 		return ownerRouteRefusal(cmd, args, owner,

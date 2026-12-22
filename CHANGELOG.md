@@ -40,6 +40,7 @@ maintainer declares ([Versioning](docs/dev/releasing.md#versioning)).
 - `felt show --citations` and `--consumers` on a fiber of a store mounted in this one find the links written here as `store:path`. They found those written through the mount, and those from other stores.
 - `shuttle` refuses a flag the chosen path would not read, naming it, instead of ignoring it: `--carry` on a fiber this host owns (or one with no `shuttle:` block), `shuttle status --workers --closed`, `shuttle find --fibers --since`, `shuttle show <fiber> --tail` and others. `shuttle arm --local` on a fiber with no block now stays on this host.
 - A thread whose parent's document is in another store on this host answers to that parent, by the parent's own status. `shuttle post` and `ask` could address an ancestor further up, and the parent's own close, question or rest came back to it as news.
+- When another user holds the daemon's port, `shuttle` sends nothing to it and now says so. It used to say that the action may have been applied.
 - A Pi agent whose edit leaves a fiber unreadable is told so in the edit's result, as Claude Code and Codex agents are.
 
 ## [2.2.0] — 2026-11-23
