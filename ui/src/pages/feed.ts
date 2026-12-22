@@ -1,14 +1,14 @@
 import { BoardFeed } from '../board/boardFeed.js'
-import { daemonErrorMessage, daemonFetch, isDaemonBooting } from '../board/daemonApi.js'
+import { daemonErrorMessage } from '../board/daemonApi.js'
 import { FiberSends } from '../board/fiberSends.js'
 import { parseCompositeFeed, type CompositeFeed } from '../board/KanbanComposite.js'
-import { Archive, LIVE_FEED } from '../board/archive.js'
+import { Archive } from '../board/archive.js'
+import { LiveFeed, POLL_MS } from '../board/liveFeed.js'
 import { buildKanbanResponseFromComposite } from '../board/KanbanReadModel.js'
 import { boardCards, cardNamed, ThreadIndex } from '../board/threads.js'
 import type { KanbanCard, KanbanResponse } from '../board/KanbanTypes.js'
 
-/** How often a visible page reads the board again. */
-export const POLL_MS = 15_000
+export { POLL_MS }
 /** How often a visible page reads sent files again so new `show` items arrive promptly. */
 export const SENDS_POLL_MS = 10_000
 /** Same-origin localStorage keys for stale-while-revalidate boot of the live composite feed. */
@@ -17,12 +17,11 @@ export const LIVE_FEED_ETAG_KEY = 'shuttle.pages.live-feed.etag.v1'
 
 /**
  * The live read `pages.html` asks for as the document arrives, before any of
- * the bundle has run; the first read of that address takes it in place of its own.
+ * the bundle has run; the first read takes it in place of its own.
  */
-const takeEarlyRead = (url: string): Promise<Response> | undefined => {
+const takeEarlyRead = (): Promise<Response> | undefined => {
   const holder = window as { shuttleLiveRead?: Promise<Response> }
   const early = holder.shuttleLiveRead
-  if (url !== LIVE_FEED) return undefined
   delete holder.shuttleLiveRead
   return early
 }
@@ -32,9 +31,7 @@ const archived = (card: KanbanCard): boolean => card.column === 'tempered' || ca
 
 /**
  * What a page knows of the fleet: the board's cards and their thread graph,
- * read from the composite's live read ({@link LIVE_FEED}) with
- * `If-None-Match` every {@link POLL_MS} while the document is visible and at
- * once when it shows again, classified by the board's own read model; the
+ * read from the {@link LiveFeed}, classified by the board's own read model; the
  * family's board records (posts and waits), every family's for a page with no
  * fixed fiber of its own; and the fleet's sent files, polled
  * every {@link SENDS_POLL_MS} for a thread's page or when asked (`sends`).
@@ -58,12 +55,8 @@ export class PageFeed {
   loaded = false
   readonly board: BoardFeed
   readonly sends: FiberSends
-  private etag: string | null = null
-  private timer: number | undefined
   private sendsTimer: number | undefined
   private stopped = false
-  /** The latest read; an earlier one that answers after it is dropped. */
-  private reading = 0
   private readonly listeners = new Set<() => void>()
   private readonly base: string
   private own: { uid: string; host: string } | undefined
@@ -72,8 +65,7 @@ export class PageFeed {
   private pollsSends: boolean
   private readonly archive: Archive
   private readonly wantsArchive: boolean
-  /** The last live read; null before one lands. */
-  private live: CompositeFeed | null = null
+  private readonly live: LiveFeed
 
   constructor(base: string, own?: { uid: string; host: string }, opts: { sends?: boolean; archive?: boolean } = {}) {
     this.base = base
@@ -81,7 +73,8 @@ export class PageFeed {
     this.wholeBoard = !own
     this.pollsSends = !!own || !!opts.sends
     this.wantsArchive = !!opts.archive
-    this.archive = new Archive(base, () => { if (this.live) { this.classify(this.live); this.changed() } })
+    this.live = new LiveFeed(base, (_was, body) => this.readEnded(body), base === '' ? { early: takeEarlyRead } : {})
+    this.archive = new Archive(base, () => { if (this.live.feed) { this.classify(this.live.feed); this.changed() } })
     this.board = new BoardFeed(base)
     this.sends = new FiberSends(base, { intervalMs: SENDS_POLL_MS })
     this.board.subscribe(() => this.changed())
@@ -95,8 +88,7 @@ export class PageFeed {
       const raw = globalThis.localStorage?.getItem(LIVE_FEED_CACHE_KEY)
       if (!raw) return
       const parsed = parseCompositeFeed(JSON.parse(raw))
-      this.live = parsed
-      this.etag = globalThis.localStorage?.getItem(LIVE_FEED_ETAG_KEY) || null
+      this.live.hold(parsed, globalThis.localStorage?.getItem(LIVE_FEED_ETAG_KEY) || null)
       this.classify(parsed)
       this.loaded = true
     } catch {
@@ -104,8 +96,9 @@ export class PageFeed {
     }
   }
 
-  private persistCachedLive(body: unknown, etag: string | null): void {
+  private persistCachedLive(body: unknown): void {
     if (this.base !== '') return
+    const etag = this.live.etag
     try {
       globalThis.localStorage?.setItem(LIVE_FEED_CACHE_KEY, JSON.stringify(body))
       if (etag) globalThis.localStorage?.setItem(LIVE_FEED_ETAG_KEY, etag)
@@ -125,15 +118,16 @@ export class PageFeed {
   start(): void {
     this.stopped = false
     document.addEventListener('visibilitychange', this.onVisibility)
-    if (this.live) this.readOwn()
-    this.wake()
+    if (this.live.feed) this.readOwn()
+    this.live.start()
+    if (document.visibilityState === 'visible') void this.live.read()
     if (this.pollsSends) this.pollSends(false)
     if (this.wholeBoard) this.board.readBoard()
   }
   stop(): void {
     this.stopped = true
     document.removeEventListener('visibilitychange', this.onVisibility)
-    clearTimeout(this.timer)
+    this.live.stop()
     clearTimeout(this.sendsTimer)
   }
   /**
@@ -145,10 +139,10 @@ export class PageFeed {
     this.own = own
     if (own && !this.pollsSends) {
       this.pollsSends = true
-      if (this.live) this.pollSends(false)
+      if (this.live.feed) this.pollSends(false)
     }
-    if (!this.live) return
-    this.classify(this.live)
+    if (!this.live.feed) return
+    this.classify(this.live.feed)
     this.readOwn()
   }
 
@@ -166,30 +160,18 @@ export class PageFeed {
 
   /** Whether `host` is served by this fleet (local composer or a known remote origin). */
   hasOrigin(host: string): boolean {
-    if (!this.live || !host) return false
-    return host === this.live.host || Object.prototype.hasOwnProperty.call(this.live.origins, host)
+    const live = this.live.feed
+    if (!live || !host) return false
+    return host === live.host || Object.prototype.hasOwnProperty.call(live.origins, host)
   }
 
   /** Reads the board again now: something this page wrote has landed. */
   refresh(): void {
     this.archive.invalidate()
-    this.wake()
+    if (!this.stopped) void this.live.read()
   }
 
-  private readonly onVisibility = (): void => {
-    this.wake()
-    if (this.pollsSends) this.pollSends(true)
-  }
-
-  private readonly wake = (): void => {
-    clearTimeout(this.timer)
-    if (this.stopped || document.visibilityState !== 'visible') return
-    void this.read().finally(() => {
-      if (this.stopped || document.visibilityState !== 'visible') return
-      clearTimeout(this.timer)
-      this.timer = window.setTimeout(this.wake, POLL_MS)
-    })
-  }
+  private readonly onVisibility = (): void => { if (this.pollsSends) this.pollSends(true) }
 
   private pollSends(force: boolean): void {
     clearTimeout(this.sendsTimer)
@@ -212,48 +194,29 @@ export class PageFeed {
 
   /** What the page's own fiber needs beyond the live read: the archive when the live read leaves it out, and its family's records. */
   private readOwn(): void {
-    const own = this.own, live = this.live
+    const own = this.own, live = this.live.feed
     if (!own || !live) return
     if (this.reads > 0 && !live.entries.some(entry => entry.fiber.uid === own.uid || (entry.fiber.id === own.uid && entry.origin === own.host))) this.archive.want()
     const card = this.card()
     if (card) { const root = this.index.rootOf(card); this.board.read([root.uid ?? root.id]) }
   }
 
-  private async read(): Promise<void> {
-    const reading = ++this.reading
-    try {
-      const url = `${this.base}${LIVE_FEED}`
-      const headers = new Headers()
-      if (this.etag) headers.set('If-None-Match', this.etag)
-      const early = takeEarlyRead(url)
-      let res = await daemonFetch(url, { headers }, early ? () => early : undefined)
-      if (reading !== this.reading) return
-      if (res.status === 304 && !this.live) {
-        this.etag = null
-        res = await daemonFetch(url, {})
-        if (reading !== this.reading) return
-      }
-      if (res.status !== 304) {
-        if (!res.ok) throw new Error(`The daemon answered ${res.status}`)
-        const body: unknown = await res.json()
-        if (reading !== this.reading) return
-        this.etag = res.headers.get('ETag')
-        this.live = parseCompositeFeed(body)
-        this.classify(this.live)
+  /** A live read ended; `body` is what it brought, if the feed changed. */
+  private readEnded(body?: unknown): void {
+    if (this.live.state === 'fresh') {
+      if (body !== undefined) {
+        this.classify(this.live.feed!)
         this.loaded = true
-        this.persistCachedLive(body, this.etag)
+        this.persistCachedLive(body)
       }
-      this.archive.polled(res.status !== 304)
+      this.archive.polled(body !== undefined)
       if (this.wantsArchive) this.archive.want()
       this.failure = null
       this.reads++
       this.readOwn()
       // The first records are read beside the first board, from `start`.
       if (this.wholeBoard && this.reads > 1) this.board.readBoard()
-    } catch (error) {
-      if (reading !== this.reading) return
-      this.failure = isDaemonBooting(error) ? 'The daemon is starting…' : daemonErrorMessage(error)
-    }
+    } else this.failure = this.live.state === 'booting' ? 'The daemon is starting…' : daemonErrorMessage(this.live.error)
     this.changed()
   }
 }
