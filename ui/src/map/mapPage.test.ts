@@ -468,4 +468,139 @@ describe('MapPage render loop', () => {
     expect(Object.keys((p.bundle as { origins: Record<string, unknown> }).origins)).not.toContain('partner-cluster')
     expect(actionLabels()).toStrictEqual(['Open thread ›'])
   })
+
+  /** A page over the fixture's world, answering its polls with nothing. */
+  function mountWorld() {
+    const { page } = mountPageWithMockRenderer()
+    pages.push(page)
+    const p = page as unknown as Record<string, unknown>
+    const calls: { path: string; body: Record<string, unknown> }[] = []
+    const answers: Record<string, () => Response> = {}
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const path = String(url).split('?')[0]
+        if (init?.method === 'POST') calls.push({ path, body: JSON.parse(String(init.body)) })
+        return answers[path]?.() ?? new Response('{}', { status: 200 })
+      }),
+    )
+    const bundle = mapTerrainFixture()
+    const show = (cities = bundle.cities): void => {
+      p.bundle = { ...bundle, cities }
+      const atlas = layout(p.bundle as typeof bundle)
+      p.atlas = atlas
+      p.contMap = new Map(atlas.continents.map(c => [c.id, c]))
+      p.regionById = new Map((atlas.regions ?? []).map(r => [r.id, r]))
+    }
+    show()
+    // The world itself is not drawn here: a change re-places the cities and redraws the surface.
+    p.assemble = () => {
+      show((p.bundle as typeof bundle).cities)
+      const at = p.pinned as { id?: string } | null
+      if (at) p.pinned = (p.atlas as ReturnType<typeof layout>).fibers.find(f => f.id === at.id) ?? at
+      ;(p.renderSelection as () => void).call(page)
+    }
+    const pin = (id: string): void => {
+      p.pinned = (p.atlas as ReturnType<typeof layout>).fibers.find(f => f.id === id)!
+      ;(p.renderSelection as () => void).call(page)
+    }
+    const type = (text: string): void => {
+      const input = page.el.querySelector<HTMLTextAreaElement>('.map-work textarea')!
+      input.value = text
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      page.el.querySelector<HTMLButtonElement>('.map-say-send')!.click()
+    }
+    const press = (key: string): void => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+    }
+    const dock = () => page.el.querySelector<HTMLElement>('.map-work')!
+    return { page, p, calls, answers, pin, type, press, dock }
+  }
+
+  it('answers a question where it is asked, keeps the box through a redraw, and offers the next thread that waits', async () => {
+    const { page, p, calls, pin, type, dock } = mountWorld()
+    pin('solstice/cross/mask-choice')
+    expect(dock().hidden).toBe(false)
+    expect(dock().querySelector('.map-work-quote')!.textContent).toContain('Should I take 2° or stay at 3°')
+    const input = dock().querySelector('textarea')!
+    input.focus()
+    input.value = 'Stay'
+    ;(p.renderSelection as () => void).call(page)
+    expect(document.activeElement).toBe(input)
+    expect(dock().querySelector('textarea')!.value).toBe('Stay')
+
+    type('Stay at 3°.')
+    await settle()
+    const sent = calls.find(c => c.path === '/api/v1/dispatch')!
+    expect(sent.body).toMatchObject({
+      fiber_id: '01KVMP00000000000000000011',
+      origin: 'basalt',
+      user_message: 'Stay at 3°.',
+      resume_mode: 'continue',
+      force: true,
+      ad_hoc: true,
+    })
+    expect((p.pinned as { state: string }).state).toBe('working')
+    expect(dock().querySelector<HTMLElement>('.map-work-quote')!.hidden).toBe(true)
+    const next = dock().querySelector<HTMLButtonElement>('.map-work-foot button')!
+    expect(next.textContent).toBe('Next: Remote tunnel blocked ›')
+    next.click()
+    expect((p.pinned as { id: string }).id).toBe('pelagic/engine/auth-block')
+    expect(dock().querySelector('textarea')!.value).toBe('')
+  })
+
+  it('keeps an answer its owner refused, and the thread still asking', async () => {
+    const { p, answers, pin, type, dock } = mountWorld()
+    answers['/api/v1/dispatch'] = () => new Response(JSON.stringify({ message: 'basalt is not answering' }), { status: 502 })
+    pin('solstice/cross/mask-choice')
+    type('Stay at 3°.')
+    await settle()
+    expect((p.pinned as { state: string }).state).toBe('ask')
+    expect(dock().querySelector('textarea')!.value).toBe('Stay at 3°.')
+    expect(dock().querySelector('.map-say-note')!.textContent).toContain('basalt is not answering')
+  })
+
+  it('opens Now with W, goes to each waiting thread with J, and closes with Escape', () => {
+    const { page, p, press } = mountWorld()
+    press('w')
+    const title = () => page.el.querySelector('.map-surface .rd-title')?.textContent
+    expect(title()).toBe('2 threads need you')
+    expect(page.el.querySelector('.map-now-btn')!.classList.contains('selected')).toBe(true)
+    expect(page.el.querySelector('.rd-row-quote')).toBeTruthy()
+    press('j')
+    const first = (p.pinned as { id: string }).id
+    expect(page.el.querySelector('.map-now-btn')!.classList.contains('selected')).toBe(false)
+    press('j')
+    expect(new Set([first, (p.pinned as { id: string }).id])).toStrictEqual(new Set(['solstice/cross/mask-choice', 'pelagic/engine/auth-block']))
+    press('w')
+    press('Escape')
+    expect(page.el.querySelector('.map-surface')!.classList.contains('open')).toBe(false)
+  })
+
+  it('starts work at a place, filed there and on the host its threads run on', async () => {
+    const { page, p, calls, type, press, dock } = mountWorld()
+    ;(p.goTarget as (t: object) => void).call(page, { kind: 'district', id: 'solstice/cross' })
+    expect(dock().hidden).toBe(true)
+    press('s')
+    expect(dock().hidden).toBe(false)
+    expect(document.activeElement).toBe(dock().querySelector('textarea'))
+    expect(dock().querySelector('.map-work-foot')!.textContent).toMatch(/^Filed under Cross · runs on \w+$/)
+    type('Try the wide mask')
+    await settle()
+    const sent = calls.find(c => c.path === '/api/v1/capture')!
+    expect(String(sent.body.prompt)).toMatch(/^Try the wide mask\n/)
+    expect(String(sent.body.prompt)).toContain('`solstice/cross`')
+    expect(sent.body.origin).toBeTruthy()
+    expect(dock().hidden).toBe(true)
+    press('w')
+    expect([...page.el.querySelectorAll('.rd-section-title')].map(el => el.textContent)).toContain('Just started')
+  })
+
+  it('starts work from Now with no place, leaving where it belongs to its agent', async () => {
+    const { calls, type, press } = mountWorld()
+    press('s')
+    type('Look into the null test')
+    await settle()
+    expect(calls.find(c => c.path === '/api/v1/capture')!.body).toStrictEqual({ prompt: 'Look into the null test' })
+  })
 })

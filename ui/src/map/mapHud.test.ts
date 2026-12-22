@@ -16,6 +16,7 @@ describe('MapHud UI SDK controls', () => {
   function mountHud() {
     const onCrumb = vi.fn()
     const onSearch = vi.fn()
+    const onNow = vi.fn()
     const onLighting = vi.fn()
     const onNames = vi.fn()
     const onShortcuts = vi.fn()
@@ -26,7 +27,7 @@ describe('MapHud UI SDK controls', () => {
     })
     const onPreview = vi.fn()
     const onMenuChange = vi.fn()
-    const hud = new MapHud({ onCrumb, onSearch, onLighting, onNames, onShortcuts, onHold, onPreview, onMenuChange })
+    const hud = new MapHud({ onCrumb, onSearch, onNow, onLighting, onNames, onShortcuts, onHold, onPreview, onMenuChange })
     hud.setLighting('auto')
     hud.setChips({ ask: 3, review: 7 }, true)
     hud.setHosts(['basalt', 'kelvin'], () => '#888')
@@ -34,8 +35,23 @@ describe('MapHud UI SDK controls', () => {
     root.className = 'pg-map'
     root.append(hud.top, hud.chips)
     document.body.append(root)
-    return { hud, root, onLighting, onNames, onShortcuts, onHold, onMenuChange, getHeld: () => held }
+    return { hud, root, onNow, onLighting, onNames, onShortcuts, onHold, onMenuChange, getHeld: () => held }
   }
+
+  it('opens Now from its button, which counts the threads that need the human', () => {
+    const { hud, root, onNow } = mountHud()
+    const btn = root.querySelector<HTMLButtonElement>('.map-now-btn')!
+    const count = btn.querySelector<HTMLElement>('.map-now-count')!
+    expect(count.hidden).toBe(true)
+    hud.setNow(2)
+    expect(count.hidden).toBe(false)
+    expect(count.textContent).toBe('2')
+    expect(btn.getAttribute('aria-label')).toBe('Now: 2 need you')
+    hud.setNow(1)
+    expect(btn.getAttribute('aria-label')).toBe('Now: 1 needs you')
+    btn.click()
+    expect(onNow).toHaveBeenCalledOnce()
+  })
 
   it('opens the options popover from its button, moves lighting with arrow keys, and returns focus on Escape', async () => {
     const { hud, root, onLighting } = mountHud()
