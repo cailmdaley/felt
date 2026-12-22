@@ -25,6 +25,8 @@ async function fits(page, selector) {
     if (!(await el.isVisible())) continue
     const box = await el.boundingBox()
     assert.ok(box.x >= 0 && box.x + box.width <= vw + 0.5, `${selector} runs off the screen: ${JSON.stringify(box)}`)
+    const spill = await el.evaluate(e => (e.matches('.rd-btn:not(.back)') ? e.scrollWidth - e.clientWidth : 0))
+    assert.ok(spill <= 0, `${selector} "${await el.textContent()}" holds more than fits it, by ${spill}px`)
   }
 }
 
