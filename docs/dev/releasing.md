@@ -28,13 +28,13 @@ Every `felt setup` source enters one locked, journaled promotion transaction und
 
 ## Versioning
 
-Minor versions rise for new features (including breaking changes); patch versions carry fixes alone; major versions mark maintainer-declared eras. CI runs the Go, Elixir and board suites, the browser journeys, `govulncheck`, `mix_audit` and `npm audit --omit=dev` on every PR and every push to `main`. The release workflow doesn't consult it: check that CI passed on `main`'s head before cutting a release.
+Minor versions rise for new features (including breaking changes); patch versions carry fixes alone; major versions mark maintainer-declared eras. CI runs the Go, Elixir and board suites, the browser journeys, `govulncheck`, `mix_audit` and `npm audit --omit=dev` on every PR and every push to `main`. The release workflow publishes nothing until CI has passed on the tagged commit (`scripts/await-ci.sh`): it waits up to 90 minutes for a run still going, and stops when CI failed, was cancelled, or never ran there (CI runs on the last commit of each push to `main`). After a failure the code didn't cause, re-run CI's failed jobs, then the release workflow.
 
 ## Cutting a release
 
 `scripts/release.sh <version>` verifies a clean `origin/main` checkout, bumps both plugin manifests (`claude-plugin/.claude-plugin/plugin.json` and `.codex-plugin/plugin.json`) in sync with the tag, commits, creates the annotated tag, and prints `git push origin main v<version>`.
 
-Pushing the tag runs GoReleaser and the native daemon release matrix:
+Pushing the tag waits for CI on that commit, then runs GoReleaser and the native daemon release matrix:
 
 - **Go CLIs:** `felt_<os>_<arch>.tar.gz` (`darwin`/`linux` × `amd64`/`arm64`), validated against manifest-version parity.
 - **Daemon releases:** `shuttled_<os>_<arch>.tar.gz`. Linux legs build in `almalinux:8` (cached OTP pinned by `EL8_OTP_VERSION`), boot-test the release, and gate every ELF binary with `scripts/check-glibc-floor.sh` (`GLIBC_2.28` / `GLIBCXX_3.4.25` / `GCC_7.0.0`).

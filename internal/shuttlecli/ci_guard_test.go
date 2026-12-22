@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -248,4 +249,60 @@ func TestRepoSessionStartCIHookHasShortOuterDeadline(t *testing.T) {
 		}
 	}
 	t.Fatal("repo SessionStart must run bounded CI warning with a 2-second outer deadline")
+}
+
+// Regression: a pushed tag was published whatever CI said about its commit.
+func TestReleaseWaitsForCIOnTheTaggedCommit(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("the fake gh applies --jq with jq")
+	}
+	run := func(status, conclusion string) string {
+		return `{"workflow_runs":[{"status":"` + status + `","conclusion":` + conclusion + `,"html_url":"https://example.test/1"}]}`
+	}
+	for _, tc := range []struct {
+		name string
+		// answers are gh's replies in order, the last repeating; "" is a
+		// failed request.
+		answers []string
+		passes  bool
+		want    string
+	}{
+		{"passed", []string{run("completed", `"success"`)}, true, "CI passed on abc123"},
+		{"tag pushed before CI finished", []string{`{"workflow_runs":[]}`, run("queued", "null"), "", run("in_progress", "null"), run("completed", `"success"`)}, true, "CI passed on abc123"},
+		{"failed", []string{run("in_progress", "null"), run("completed", `"failure"`)}, false, "CI ended in 'failure' on abc123: https://example.test/1"},
+		{"cancelled", []string{run("completed", `"cancelled"`)}, false, "CI ended in 'cancelled'"},
+		{"never ran", []string{`{"workflow_runs":[]}`}, false, "CI never ran on abc123"},
+		{"never finishes", []string{run("in_progress", "null")}, false, "last seen: in_progress"},
+		{"unreadable", []string{""}, false, "last seen: unreadable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			for i, answer := range tc.answers {
+				if err := os.WriteFile(filepath.Join(dir, strconv.Itoa(i)), []byte(answer), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sysenvtest.LinkScript(t, filepath.Join(dir, "gh"), `case " $* " in *' head_sha=abc123 '*) ;; *) echo "wrong commit: $*" >&2; exit 9 ;; esac
+n=$(cat "$ANSWERS/n" 2>/dev/null || echo 0)
+[ ! -f "$ANSWERS/$((n + 1))" ] || echo $((n + 1)) > "$ANSWERS/n"
+[ -s "$ANSWERS/$n" ] || exit 1
+while [ "$1" != --jq ]; do shift; done
+jq -r "$2" "$ANSWERS/$n"
+`)
+			// The bounds count whole seconds; a passing case ends before them.
+			timeout, grace := "60", "60"
+			if !tc.passes {
+				timeout, grace = "2", "1"
+			}
+			cmd := exec.Command("bash", "../../scripts/await-ci.sh", "abc123")
+			cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "ANSWERS="+dir,
+				"AWAIT_CI_POLL=0.05", "AWAIT_CI_TIMEOUT="+timeout, "AWAIT_CI_GRACE="+grace)
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != tc.passes || !strings.Contains(string(out), tc.want) {
+				t.Fatalf("passes=%v want %q: %v\n%s", tc.passes, tc.want, err, out)
+			}
+		})
+	}
 }
