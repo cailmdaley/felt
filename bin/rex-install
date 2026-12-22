@@ -28,10 +28,16 @@ case $sha in ''|*[!0-9a-f]*) echo "Invalid release sha256 for $file" >&2; exit 1
 [ "${#sha}" -eq 64 ] || { echo "Invalid release sha256 for $file" >&2; exit 1; }
 curl -fsSL "$base/download/rex/snapshot/$commit/$file" -o "$work/$file"
 (cd "$work" && printf '%s  %s\n' "$sha" "$file" | sha256sum -c -)
-tar -xzf "$work/$file" -C "$work" rex
+# From 1.1 the network features are helper programs that rex looks for beside
+# itself: rex-net-tailscale, rex-net-pair. Older archives hold rex alone.
+helpers=$(tar -tzf "$work/$file" | grep -E '^rex-net-[a-z0-9-]+$' || true)
+# shellcheck disable=SC2086 # the names hold no spaces
+tar -xzf "$work/$file" -C "$work" rex $helpers
 mkdir -p "$HOME/.local/bin"
 # Rename a new inode so replacing the executable works while a server uses it.
-install -m 755 "$work/rex" "$HOME/.local/bin/.rex-install-$$"
-mv -f "$HOME/.local/bin/.rex-install-$$" "$HOME/.local/bin/rex"
+for name in $helpers rex; do
+    install -m 755 "$work/$name" "$HOME/.local/bin/.rex-install-$$"
+    mv -f "$HOME/.local/bin/.rex-install-$$" "$HOME/.local/bin/$name"
+done
 echo "Installed Rex snapshot $commit in ~/.local/bin/rex."
 echo "No running server was touched. A running server keeps its version until it stops; stopping it ends every session."
