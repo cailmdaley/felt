@@ -666,7 +666,7 @@ func TestRemotesList_PrintsEachHostsRexEndpoint(t *testing.T) {
 	writeRemotesIn(t, env, `{"remotes":[{"name":"rorqual","port":4005},{"name":"narval","port":4006},{"name":"older","port":4007}]}`)
 	const healthy = `{"polled":true,"stale":false}`
 	serveDiscovery(t, env, `{"state":"ok","via":"localapi","peers":[]}`, `{"remotes":[
-  {"name":"rorqual","health":`+healthy+`,"build":null,"rex_endpoint":{"state":"tailnet_listener","url":"http://rorqual.tail0.ts.net:7297","detail":null}},
+  {"name":"rorqual","health":`+healthy+`,"build":null,"rex_endpoint":{"state":"tailnet_listener","url":"http://rorqual.tail0.ts.net:7297","detail":null,"version":"1.0.1"}},
   {"name":"narval","health":`+healthy+`,"build":null,"rex_endpoint":{"state":"local_only","url":null,"detail":"tailscaled is NeedsLogin"}},
   {"name":"older","health":`+healthy+`,"build":null}
  ]}`)
@@ -675,7 +675,7 @@ func TestRemotesList_PrintsEachHostsRexEndpoint(t *testing.T) {
 	if !ok {
 		t.Fatalf("no Rex table:\n%s", out)
 	}
-	want := "rorqual          http://rorqual.tail0.ts.net:7297\nnarval           local-only (tailscaled is NeedsLogin)\n"
+	want := "rorqual          http://rorqual.tail0.ts.net:7297  Rex 1.0.1\nnarval           local-only (tailscaled is NeedsLogin)\n"
 	if table != want {
 		t.Fatalf("Rex table = %q, want %q", table, want)
 	}

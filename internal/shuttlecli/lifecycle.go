@@ -321,7 +321,7 @@ this host is killed.` + workerExitIdentityHelp,
 			if err := shuttle.SetRuntimeField(f, "thread_exit_verb", "rested"); err != nil {
 				return fmt.Errorf("stamping thread_exit_verb: %w", err)
 			}
-			if err := markOrchestratorAct(st, f, restedAt, actor); err != nil {
+			if err := a.markOrchestratorAct(st, f, restedAt, actor); err != nil {
 				return err
 			}
 			if err := a.writeFiber(st, f); err != nil {
@@ -416,6 +416,11 @@ felt store.`,
   shuttle resume analysis/scratch --project-dir "$PWD"   # and set the worker's directory`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if resumeCarry {
+				if err := a.refuseUnsentCarry(cmd, args[0]); err != nil {
+					return err
+				}
+			}
 			if !resumeLocal && !cmd.Flags().Changed("project-dir") {
 				if routed, err := a.routeLifecycle(cmd, "resume", args[0], standingBlock); routed {
 					return err
@@ -740,6 +745,11 @@ With --as-draft, sets status = open instead: the card reopens as a PAUSED DRAFT
 — visible on the board, never auto-dispatched.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if reopenCarry {
+				if err := a.refuseUnsentCarry(cmd, args[0]); err != nil {
+					return err
+				}
+			}
 			if !localOnly(cmd) && !cmd.Flags().Changed("message") && !cmd.Flags().Changed("message-file") {
 				if routed, err := a.routeLocalReopen(cmd, args[0], reopenAsDraft, reopenProjectDir); routed || err != nil {
 					return err
