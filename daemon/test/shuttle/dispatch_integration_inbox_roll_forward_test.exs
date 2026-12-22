@@ -81,19 +81,29 @@ defmodule Shuttle.DispatchIntegrationInboxRollForwardTest do
     File.rm!(socket)
     Enum.each(IntegrationRunner.tmux_sessions(), &IntegrationRunner.remove_tmux_session/1)
 
-    # The next daemon starts a conversation to replace it, and wakes it with
-    # the message, once, marked as a possible repeat.
+    # The next daemon starts a conversation to replace it, which gets the
+    # message once, marked as a possible repeat.
     poller = restart!(host, runner: TransportRunner)
     release!(poller)
     assert launches(id) == 2
     %{session_uuid: next} = Poller.live_worker(poller, id)
     assert next != first
     session = claude_session!(next)
-    refute harness_hook!(session, next, "UserPromptSubmit") =~ "check the fit"
+    offered = harness_hook!(session, next, "UserPromptSubmit")
     poll!(poller)
-    assert_receive {:wake, woken}
-    assert woken =~ "Possible repeat"
-    assert woken =~ "check the fit"
+
+    # A session registers its hook just before its socket. A pass between the
+    # two finds no socket to wake, so the first prompt is offered the message.
+    arrived =
+      if offered =~ "check the fit" do
+        offered
+      else
+        assert_receive {:wake, woken}
+        woken
+      end
+
+    assert arrived =~ "Possible repeat"
+    assert arrived =~ "check the fit"
     assert inbox(id) == []
     poll!(poller)
     refute harness_hook!(session, next, "UserPromptSubmit") =~ "check the fit"
