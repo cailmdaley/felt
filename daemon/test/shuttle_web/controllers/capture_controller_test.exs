@@ -147,6 +147,31 @@ defmodule ShuttleWeb.CaptureControllerTest do
     assert Enum.any?(calls, fn {_bin, argv, _opts} -> "client.perform" in argv end)
     assert Enum.any?(calls, fn {bin, _argv, _opts} -> bin == "open" end)
 
+    # A phone that asked is shown the new thread, and the Mac is left alone.
+    FakeRex.clients([
+      %{"client_id" => "client:mac", "info" => %{"kind" => "app", "platform" => "macos"}},
+      %{"client_id" => "client:phone", "info" => %{"kind" => "app", "platform" => "ios"}}
+    ])
+
+    before = length(FakeRex.calls())
+
+    conn =
+      api_conn()
+      |> post(
+        "/api/v1/capture",
+        Jason.encode!(%{prompt: "from the phone", project_dir: dir, focus: true, client_id: "client:phone"})
+      )
+
+    assert conn.status == 200
+    phone_calls = Enum.drop(FakeRex.calls(), before)
+
+    assert Enum.any?(phone_calls, fn {_bin, _argv, opts} ->
+             is_binary(opts[:input]) and opts[:input] =~ "session.select" and
+               opts[:input] =~ "client:phone"
+           end)
+
+    refute Enum.any?(phone_calls, fn {bin, _argv, _opts} -> bin == "open" end)
+
     # Focusing failures never fail the 200 response.
     FakeRex.reply("client.perform", {"boom", 1})
 
