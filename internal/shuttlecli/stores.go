@@ -86,21 +86,45 @@ func (a *app) registeredFeltStores() ([]string, error) {
 		return nil, fmt.Errorf("reading %s: %w", path, err)
 	}
 
-	// Tolerate both shapes the Elixir writer accepts:
-	//   {"version": 1, "felt_stores": [...], "notes_only": [...]}  ← canonical
-	//   [...]                                                      ← bare list
-	var wrapped struct {
-		FeltStores []string `json:"felt_stores"`
-		NotesOnly  []string `json:"notes_only"`
+	stores, ok := storesListed(content)
+	if !ok {
+		return nil, fmt.Errorf("parsing %s: unexpected shape", path)
 	}
-	if err := json.Unmarshal(content, &wrapped); err == nil && (wrapped.FeltStores != nil || wrapped.NotesOnly != nil) {
-		return a.normalizeFeltStores(append(wrapped.FeltStores, wrapped.NotesOnly...)), nil
+	return a.normalizeFeltStores(stores), nil
+}
+
+// storesListed reads the two shapes Shuttle.PathListConfig reads,
+// {"version": 1, "felt_stores": [...], "notes_only": [...]} and a bare list, and
+// answers false for what it calls malformed. Keys match exactly, an absent or null
+// list is empty, and an entry that is not a string is skipped.
+// daemon/test/fixtures/stores/cases.json holds both readers to it.
+func storesListed(content []byte) ([]string, bool) {
+	var document any
+	if json.Unmarshal(content, &document) != nil {
+		return nil, false
 	}
-	var bare []string
-	if err := json.Unmarshal(content, &bare); err == nil {
-		return a.normalizeFeltStores(bare), nil
+	lists := []any{document}
+	if object, ok := document.(map[string]any); ok {
+		lists = nil
+		for _, key := range []string{"felt_stores", "notes_only"} {
+			if list := object[key]; list != nil {
+				lists = append(lists, list)
+			}
+		}
 	}
-	return nil, fmt.Errorf("parsing %s: unexpected shape", path)
+	var stores []string
+	for _, list := range lists {
+		entries, ok := list.([]any)
+		if !ok {
+			return nil, false
+		}
+		for _, entry := range entries {
+			if path, ok := entry.(string); ok {
+				stores = append(stores, path)
+			}
+		}
+	}
+	return stores, true
 }
 
 // feltStoresRegistryPath is the canonical registry location for WRITES:

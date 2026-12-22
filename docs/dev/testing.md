@@ -221,7 +221,7 @@ and add your test to its file.
 - **Owner routing:** `origin_router`, `file_relay`, `relay_helpers`.
 - **Host identity and listener policy:** `host_test.exs` (parity fixtures in `test/fixtures/host/`), `host_capabilities`, `proc_net_tcp`, `peer_gate_plug`, `peer_plug`.
 - **HTTP ingress and file security:** `file_controller_test.exs`, `cors`, `large_body_parser`.
-- **Operator paths and settings:** `config_files`, `felt_stores`, `projects`, `data_dir`, `harness_paths`, and the `config`, `felt_stores`, `projects` and `choose_folder` controllers.
+- **Operator paths and settings:** `config_files`, `felt_stores` (parity fixtures in `test/fixtures/stores/`), `projects`, `data_dir`, `harness_paths`, and the `config`, `felt_stores`, `projects` and `choose_folder` controllers.
 - **Fiber documents and writes:** `fiber_doc`, `fiber_documents_admission`, `frontmatter_edit`, and the `fiber`, `fiber_documents`, `felt_edit` and `felt_nest` controllers.
 - **Events and projections:** `event_stream`, `events_parity`, `activity_fold`, `file_tail`, `sent_files_projection`, `waiting_tracker`.
 - **Temporal read APIs:** the `activity`, `commits`, `sent_files` and `sessions` controllers, and `temporal_composite`.
