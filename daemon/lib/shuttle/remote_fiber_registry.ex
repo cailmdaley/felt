@@ -50,8 +50,8 @@ defmodule Shuttle.RemoteFiberRegistry do
   blinked out.
 
   So each remote's feed is written as JSON under
-  `$SHUTTLE_DATA_DIR/remote-fibers/<name>.json` when its rows change and read back at
-  `init`, exactly as `Shuttle.RemoteTemporalRegistry` does for the temporal
+  `$SHUTTLE_DATA_DIR/remote-fibers/<name>.json` when its rows change and read back when
+  the remote joins the fleet, exactly as `Shuttle.RemoteTemporalRegistry` does for the temporal
   feeds. Two deliberate differences from that sibling:
 
     * **Restored rows are stale by construction.** Temporal restores
@@ -242,8 +242,6 @@ defmodule Shuttle.RemoteFiberRegistry do
   def init(opts) do
     remotes = RegistryCommon.configured_remotes(opts)
     store_dir = Keyword.get(opts, :store_dir, default_store_dir())
-    persisted = RegistryCommon.load_all(store_dir)
-
     clock = Keyword.get(opts, :clock, &DateTime.utc_now/0)
 
     state = %State{
@@ -261,13 +259,7 @@ defmodule Shuttle.RemoteFiberRegistry do
       table: RegistryCommon.publish_table(__MODULE__, clock)
     }
 
-    state =
-      Enum.reduce(remotes, state, fn remote, acc ->
-        {entry, rows} =
-          restore(Map.get(persisted, RegistryCommon.safe_name(remote.name)), remote)
-
-        put_feed(acc, remote.name, entry, rows)
-      end)
+    state = Enum.reduce(remotes, state, &add_remote(&2, &1))
 
     auto_poll = Keyword.get(opts, :auto_poll, true)
 
@@ -378,8 +370,19 @@ defmodule Shuttle.RemoteFiberRegistry do
         :ets.delete(state.table, {:rows, name})
       end
 
-      Enum.reduce(next.feeds, next, fn {name, entry}, acc -> put_feed(acc, name, entry, nil) end)
+      Enum.reduce(next.feeds, next, fn {name, entry}, acc ->
+        if is_map_key(state.feeds, name),
+          do: put_feed(acc, name, entry, nil),
+          else: add_remote(acc, entry.remote)
+      end)
     end
+  end
+
+  # A remote joins with what the disk remembers of it, whether it was there at
+  # boot or came later: a discovered peer is never in the fleet at boot.
+  defp add_remote(%State{} = state, remote) do
+    {entry, rows} = state.store_dir |> RegistryCommon.load(remote.name) |> restore(remote)
+    put_feed(state, remote.name, entry, rows)
   end
 
   # ── Fetch orchestration ──

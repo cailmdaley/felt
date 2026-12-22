@@ -24,8 +24,8 @@ defmodule Shuttle.RemoteTemporalRegistry do
       feed it served.
 
     * **Disk persistence.** Every 200 is written as JSON under
-      `$SHUTTLE_DATA_DIR/remote-temporal/<feed>/<name>.json` and read back at
-      init. The point of the feature is a temporal view that still shows a
+      `$SHUTTLE_DATA_DIR/remote-temporal/<feed>/<name>.json` and read back
+      when the remote joins the fleet. The point of the feature is a temporal view that still shows a
       remote's last two weeks while that host is unreachable — memory that
       evaporates on a daemon bounce would not deliver that.
 
@@ -219,7 +219,6 @@ defmodule Shuttle.RemoteTemporalRegistry do
   def init(opts) do
     remotes = RegistryCommon.configured_remotes(opts)
     store_dir = Keyword.get(opts, :store_dir, default_store_dir())
-    persisted = Map.new(@feeds, &{&1, RegistryCommon.load_all(feed_dir(store_dir, &1))})
 
     state = %State{
       remotes: remotes,
@@ -232,7 +231,7 @@ defmodule Shuttle.RemoteTemporalRegistry do
       freshness_ms: Keyword.get(opts, :freshness_ms, @freshness_ms),
       wait_ms: Keyword.get(opts, :wait_ms, @wait_ms),
       clock: Keyword.get(opts, :clock, &DateTime.utc_now/0),
-      entries: Map.new(remotes, &{&1.name, restore(&1, persisted)})
+      entries: Map.new(remotes, &{&1.name, restore(&1, store_dir)})
     }
 
     Logger.info(
@@ -349,8 +348,10 @@ defmodule Shuttle.RemoteTemporalRegistry do
 
   # ── Fleet reload ──
 
+  # An added remote is restored from disk too: a discovered peer is never in the
+  # fleet at boot.
   defp reload_remotes(%State{} = state),
-    do: RegistryCommon.reload_fleet(state, :entries, &initial_entry/1)
+    do: RegistryCommon.reload_fleet(state, :entries, &restore(&1, state.store_dir))
 
   # ── Fetch orchestration ──
 
@@ -619,15 +620,12 @@ defmodule Shuttle.RemoteTemporalRegistry do
   defp encode_window(_), do: nil
 
   # A restored feed keeps `last_attempt_at` nil, so the first request after
-  # boot fetches it at once.
-  defp restore(%Remote{} = remote, persisted) do
-    safe = RegistryCommon.safe_name(remote.name)
-    entry = initial_entry(remote)
-
-    Enum.reduce(@feeds, entry, fn feed, acc ->
-      case get_in(persisted, [feed, safe]) do
+  # it joins fetches it at once.
+  defp restore(%Remote{} = remote, store_dir) do
+    Enum.reduce(@feeds, initial_entry(remote), fn feed, acc ->
+      case RegistryCommon.load(feed_dir(store_dir, feed), remote.name) do
         %{} = saved -> put_feed(acc, feed, &restore_feed(&1, saved, feed))
-        _ -> acc
+        nil -> acc
       end
     end)
   end

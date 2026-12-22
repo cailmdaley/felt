@@ -246,34 +246,20 @@ defmodule Shuttle.RegistryCommon do
   @doc """
   The filename a remote's cache is stored under. A remote name is a routing key
   and a hostname, but it reaches a path here, so anything that is not a plain
-  filename character is flattened. Public because `init/1` keys the
-  `load_all/1` result by the same name.
+  filename character is flattened.
   """
   @spec safe_name(String.t()) :: String.t()
   def safe_name(name), do: String.replace(name, ~r/[^A-Za-z0-9_.-]/, "_")
 
   @doc """
-  Read every `<name>.json` under `dir` into `%{name => decoded | nil}`. A
-  missing directory or an unreadable/malformed file degrades to no cache for
-  that remote rather than failing the boot.
+  What `persist/4` last wrote for the remote `name` under `dir`. A missing,
+  unreadable or malformed file is `nil`: no cache for that remote.
   """
-  @spec load_all(String.t() | nil) :: %{optional(String.t()) => map() | nil}
-  def load_all(nil), do: %{}
+  @spec load(String.t() | nil, String.t()) :: map() | nil
+  def load(nil, _name), do: nil
 
-  def load_all(dir) do
-    case Shuttle.FS.ls(dir) do
-      {:ok, files} ->
-        files
-        |> Enum.filter(&String.ends_with?(&1, ".json"))
-        |> Map.new(fn file -> {Path.rootname(file), load_file(Path.join(dir, file))} end)
-
-      _ ->
-        %{}
-    end
-  end
-
-  defp load_file(path) do
-    with {:ok, raw} <- Shuttle.FS.read(path),
+  def load(dir, name) do
+    with {:ok, raw} <- Shuttle.FS.read(Path.join(dir, "#{safe_name(name)}.json")),
          {:ok, %{} = decoded} <- Jason.decode(raw) do
       decoded
     else
