@@ -568,4 +568,77 @@ defmodule Shuttle.SignedExecTest do
     assert %{^path => {:error, msg}} = CommitSignature.verify_batch(shared, [path], signers_file)
     assert msg =~ "untrusted key"
   end
+
+  # Commits once, on the check's first `git log`, as a pull landing mid-check does.
+  defmodule CommitDuringCheckRunner do
+    @behaviour Shuttle.Runner
+
+    @impl true
+    def cmd(command, args, opts) do
+      if "log" in args and !Process.put(__MODULE__, true) do
+        repo = Enum.at(args, Enum.find_index(args, &(&1 == "-C")) + 1)
+
+        {_, 0} =
+          System.cmd("git", ~w(-C #{repo} commit --no-gpg-sign --allow-empty -m pulled),
+            stderr_to_stdout: true
+          )
+      end
+
+      Shuttle.Runner.Default.cmd(command, args, opts)
+    end
+  end
+
+  test "a check during another Git command has no answer, and the next one decides",
+       %{shared: shared, owner_key: owner_key, signers_file: signers_file} do
+    note(shared, "signed-task")
+    commit_signed!(shared, owner_key, "owner signs")
+    {:ok, _} = FeltStores.save([shared], [], %{shared => signers_file})
+    path = Path.join([shared, ".felt", "signed-task", "signed-task.md"])
+
+    lock = Path.join(shared, ".git/index.lock")
+    File.write!(lock, "")
+
+    assert {:error, {:backend_not_ready, msg}} = FeltStores.check_starts_work(%{"path" => path})
+    assert msg =~ lock
+
+    assert %{^path => {:transient, _}} =
+             CommitSignature.verify_batch(shared, [path], signers_file)
+
+    File.rm!(lock)
+    assert :ok == FeltStores.check_starts_work(%{"path" => path})
+    assert %{^path => :ok} = CommitSignature.verify_batch(shared, [path], signers_file)
+  end
+
+  test "the index lock of a store that is a linked worktree is its own",
+       %{host: host, shared: shared, owner_key: owner_key, signers_file: signers_file} do
+    note(shared, "signed-task")
+    commit_signed!(shared, owner_key, "owner signs")
+    linked = Path.join(host, "linked")
+    git!(shared, ["worktree", "add", "-b", "linked", linked])
+    path = Path.join([linked, ".felt", "signed-task", "signed-task.md"])
+
+    # The main worktree's lock says nothing about the linked one's index.
+    File.write!(Path.join(shared, ".git/index.lock"), "")
+    assert :ok == CommitSignature.verify_file(linked, path, signers_file)
+
+    File.write!(Path.join(shared, ".git/worktrees/linked/index.lock"), "")
+    assert {:transient, _} = CommitSignature.verify_file(linked, path, signers_file)
+  end
+
+  test "a commit landing during the check leaves it without an answer",
+       %{shared: shared, owner_key: owner_key, signers_file: signers_file} do
+    note(shared, "signed-task")
+    commit_signed!(shared, owner_key, "owner signs")
+    path = Path.join([shared, ".felt", "signed-task", "signed-task.md"])
+
+    for check <- [
+          fn opts -> CommitSignature.verify_file(shared, path, signers_file, opts) end,
+          fn opts -> CommitSignature.verify_batch(shared, [path], signers_file, opts)[path] end
+        ] do
+      Process.delete(CommitDuringCheckRunner)
+      assert {:transient, msg} = check.(runner: CommitDuringCheckRunner)
+      assert msg =~ "HEAD moved"
+      assert :ok == check.([])
+    end
+  end
 end
