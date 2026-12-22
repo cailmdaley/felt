@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/cailmdaley/felt/internal/sysenv"
+	"github.com/cailmdaley/felt/internal/sysenv/sysenvtest"
 )
 
 func TestDetectProcessSenderUsesNearestLiveUniqueRegistration(t *testing.T) {
@@ -97,9 +98,7 @@ func TestDetectProcessSenderStopsAtAnotherHarnessProcess(t *testing.T) {
 	}
 	for wrapper, want := range map[string]string{"agy": "", "wrapper": "shuttle://host/claude/outer"} {
 		path := filepath.Join(t.TempDir(), wrapper)
-		if err := os.WriteFile(path, binary, 0o755); err != nil {
-			t.Fatal(err)
-		}
+		sysenvtest.WriteFile(t, path, binary, 0o755)
 		out, err := run(path, "SHUTTLE_TEST_SENDER_ROLE=wrapper", "SHUTTLE_TEST_SENDER_BIN="+os.Args[0], "SHUTTLE_DATA_DIR="+dataDir(env))
 		if err != nil {
 			t.Fatalf("%s: %v", wrapper, err)
