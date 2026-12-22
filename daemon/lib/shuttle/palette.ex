@@ -5,9 +5,11 @@ defmodule Shuttle.Palette do
   Combines Desk (when `pages.desk` is enabled), lifecycle actions for the
   currently focused thread (resolved from `fiber_id` or Rex `session_id` /
   `window_id` / `block_id`: a tab bound to one thread names it, and a global
-  page's tab names the thread that page reports open, `Shuttle.PageFocus`), and channels and threads ordered by attention:
-  waiting on the human first, then live workers, then channels, then recent
-  threads, then tempered and discarded threads.
+  page's tab names the thread that page reports open, `Shuttle.PageFocus`), and
+  channels and threads ordered by attention: waiting on the human first, then
+  live workers, then channels, then recent threads, then tempered and discarded
+  threads. A thread that ended and awaits review asks nothing, so it stands
+  among the recent ones: a store holds hundreds, which would bury the rest.
   """
 
   alias Shuttle.{FeltStores, Host, Lifecycle, Poller, RemoteFiberRegistry}
@@ -501,7 +503,7 @@ defmodule Shuttle.Palette do
     cond do
       entry.column == "tempered" -> 4
       entry.column == "discarded" -> 5
-      Lifecycle.yours?(entry.turn) or entry.column == "awaiting_review" -> 0
+      Lifecycle.yours?(entry.turn) -> 0
       entry.live? -> 1
       ch? -> 2
       true -> 3
@@ -521,7 +523,6 @@ defmodule Shuttle.Palette do
     cond do
       entry.turn == "question" -> "needs you"
       entry.turn == "blocked" -> "blocked"
-      entry.column == "awaiting_review" -> "review"
       entry.turn == "idle" -> "idle"
       true -> "needs you"
     end
@@ -533,6 +534,7 @@ defmodule Shuttle.Palette do
   defp entry_detail(entry, _tier, _ch?) do
     case entry.column do
       "in_flight" -> "in flight"
+      "awaiting_review" -> "review"
       "orchestrator_review" -> "review"
       "drafts" -> "draft"
       "resting" -> "resting"

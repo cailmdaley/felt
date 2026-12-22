@@ -679,10 +679,11 @@ defmodule Shuttle.RemoteFiberRegistry do
     now = demand.clock.()
 
     for {name, entry} <- :ets.select(table, [{{{:feed, :"$1"}, :"$2"}, [], [{{:"$1", :"$2"}}]}]),
+        {entry, fibers} <- read_together(table, name, entry, rows),
         into: %{} do
       {name,
        %{
-         fibers: rows.(table, name),
+         fibers: fibers,
          stores: entry.stores,
          unreadable: entry.unreadable,
          last_polled_at: entry.last_polled_at,
@@ -694,6 +695,20 @@ defmodule Shuttle.RemoteFiberRegistry do
          # the remote serves the cache metadata block).
          cache: entry.cache
        }}
+    end
+  end
+
+  # A feed's entry and its rows are published in one insert but read in two
+  # steps, so a poll that lands between them would show new rows under the old
+  # entry, a feed just fetched that reads as stale. The entry is read again after
+  # the rows, until both are of one publish. Empty when the remote has left.
+  defp read_together(table, name, entry, rows) do
+    fibers = rows.(table, name)
+
+    case :ets.lookup(table, {:feed, name}) do
+      [{_key, ^entry}] -> [{entry, fibers}]
+      [{_key, newer}] -> read_together(table, name, newer, rows)
+      [] -> []
     end
   end
 

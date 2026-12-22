@@ -876,14 +876,18 @@ test('j/k step constitutions in Desk order from a Channels-opened reader, J/K st
   await p.keyboard.press('Shift+J'); await title(next.name); await landing(`${COLUMN_NAME[next.column]} · ${next.name}`)
   await p.keyboard.press('Shift+K'); await title(name)
   // A constitution's page keeps j and k for its rows while they have the keys; from elsewhere they step constitutions.
-  const away = () => p.evaluate(() => { document.activeElement?.blur() })
+  // Leaving them and the key are one step: the page takes the keys back at its next refresh.
+  const away = key => p.evaluate(key => {
+    document.activeElement?.blur()
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+  }, key)
   if (await p.locator('.ws-selected .ws-family-page').count()) {
     await p.locator('.ws-selected .ws-family-page :is(.ov-thread, .ov-ancestor)').first().focus()
     await p.keyboard.press('j'); await p.waitForTimeout(200)
     assert.equal(await p.locator('.ws-channel-title').getAttribute('title'), name, 'j inside the rows stays on the page')
   }
-  await away(); await p.keyboard.press('j'); await title(names[at + 1])
-  await away(); await p.keyboard.press('k'); await title(name)
+  await away('j'); await title(names[at + 1])
+  await away('k'); await title(name)
 })
 
 test('Wide reader scans Desk cards and returns the last viewed card with one Escape or its origin tab', async p => {

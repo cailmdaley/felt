@@ -62,6 +62,11 @@ const WORD_SPLIT = /[\s/_-]+/
 
 const indexCache = new WeakMap<AtlasLayout, SearchIndex>()
 
+/** The names on this atlas changed: the next search reads them afresh. */
+export function forgetIndex(atlas: AtlasLayout): void {
+  indexCache.delete(atlas)
+}
+
 /**
  * How well `q` matches a thing called `name`: the exact name, then a prefix
  * of it, a prefix of one of its words, anywhere in it; then anywhere in its

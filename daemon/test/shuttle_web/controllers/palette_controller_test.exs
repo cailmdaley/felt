@@ -203,8 +203,8 @@ defmodule ShuttleWeb.PaletteControllerTest do
       result = Palette.build(entries, desk?: false)
       slugs = Enum.map(result.items, & &1.title)
 
-      # Waiting on human (ask + review) before live, before channel, before recent,
-      # before tempered (newest first), before discarded.
+      # Waiting on the human before live, before channel, before recent (review
+      # among them, by date), before tempered (newest first), before discarded.
       waiting_idx = Enum.find_index(slugs, &(&1 == "Waiting-ask"))
       review_idx = Enum.find_index(slugs, &(&1 == "Awaiting-rev"))
       live_idx = Enum.find_index(slugs, &(&1 == "Live-work"))
@@ -216,13 +216,15 @@ defmodule ShuttleWeb.PaletteControllerTest do
       dropped_idx = Enum.find_index(slugs, &(&1 == "Dropped"))
 
       assert waiting_idx < live_idx
-      assert review_idx < live_idx
       assert live_idx < chan_idx
       assert chan_idx < new_idx
-      assert new_idx < old_idx
+      assert new_idx < review_idx
+      assert review_idx < old_idx
       assert old_idx < kept_new_idx
       assert kept_new_idx < kept_old_idx
       assert kept_old_idx < dropped_idx
+
+      assert Enum.find(result.items, &(&1.title == "Awaiting-rev")).detail == "review"
 
       chan_item = Enum.find(result.items, &(&1.title == "Chan-root"))
       assert chan_item.kind == "channel"
