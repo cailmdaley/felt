@@ -82,8 +82,16 @@ defmodule Shuttle.RemoteRegistryTest do
       Agent.get(__MODULE__, fn state -> Enum.reverse(state.calls) end)
     end
 
+    # A scripted response may be a function of the call's options.
     @impl true
-    def cmd(command, args, _opts) do
+    def cmd(command, args, opts) do
+      case next_response(command, args) do
+        respond when is_function(respond, 1) -> respond.(opts)
+        response -> response
+      end
+    end
+
+    defp next_response(command, args) do
       Agent.get_and_update(__MODULE__, fn state ->
         queue = Map.get(state.responses, command, [])
 
@@ -1063,6 +1071,35 @@ defmodule Shuttle.RemoteRegistryTest do
       unreachable = RemoteRegistry.snapshot(:reg_ssh_unreachable, "candide")
       assert unreachable.recovery.state == :unreachable
       assert unreachable.recovery.last_action == "ssh check failed"
+    end
+
+    # A sweep polls one remote after another. With no bound of its own a hung ssh
+    # held it for the runner's 60 s, and the time read before the first poll was
+    # then used for everything after it: the next remote's fresh answer was
+    # already old, and the backoff had been running since before the ssh.
+    test "a hung ssh holds the sweep for 20 s, and what follows uses the time after it" do
+      {clock, advance} = fake_clock()
+      cineca = %{candide_remote() | name: "cineca", url: "http://localhost:4002", port: 4002}
+      MockClient.set(Remote.state_url(cineca), {:ok, snapshot_with_running([])})
+      started = clock.()
+
+      hang = fn opts ->
+        advance.(Keyword.get(opts, :timeout_ms, 60_000))
+        {"timed out", :timeout}
+      end
+
+      recovery_at_ssh_check(:reg_hung_ssh, [hang],
+        remotes: [candide_remote(), cineca],
+        clock: clock,
+        backoff_schedule_ms: [30_000]
+      )
+
+      assert DateTime.diff(clock.(), started, :millisecond) == 20_000
+
+      %{"candide" => hung, "cineca" => next} = RemoteRegistry.snapshots(:reg_hung_ssh)
+      assert DateTime.diff(hung.recovery.next_retry_at, clock.(), :millisecond) == 30_000
+      assert next.last_polled_at == clock.()
+      refute next.stale
     end
 
     test "an SSH restart timeout re-probes the remote before entering backoff" do

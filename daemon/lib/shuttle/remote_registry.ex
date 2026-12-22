@@ -58,6 +58,10 @@ defmodule Shuttle.RemoteRegistry do
   @default_backoff_schedule_ms [30_000, 120_000, 600_000, 1_800_000]
   @ssh_connect_timeout_s 8
 
+  # Recovery's ssh runs in the sweep, so a login node that accepts the connection
+  # and then hangs holds up every other remote's poll for this long at most.
+  @ssh_timeout_ms 20_000
+
   # These states have no recovery step in flight; their probes use the normal
   # cadence. The other states also keep this cadence between recovery actions.
   @cascade_inactive [:healthy, :tripped]
@@ -461,16 +465,15 @@ defmodule Shuttle.RemoteRegistry do
   defp running_keys(_), do: MapSet.new()
 
   defp poll_configured(%State{remotes: remotes} = state) do
-    now = state.clock.()
-    now_ms = DateTime.to_unix(now, :millisecond)
-
     Enum.reduce(remotes, state, fn remote, acc ->
       prev = Map.get(acc.snapshots, remote.name, initial_entry(remote))
-      put_entry(acc, remote.name, poll_remote(prev, state, now, now_ms))
+      # Read per remote: the ones before it may have taken many seconds.
+      now = state.clock.()
+      put_entry(acc, remote.name, poll_remote(prev, state, now))
     end)
   end
 
-  defp poll_remote(%{recovery: %Recovery{} = recovery} = entry, state, now, now_ms) do
+  defp poll_remote(%{recovery: %Recovery{} = recovery} = entry, state, now) do
     cond do
       trip_cooldown_elapsed?(recovery, now) ->
         rearm_breaker(entry, now)
@@ -478,10 +481,10 @@ defmodule Shuttle.RemoteRegistry do
       recovery_action_due?(recovery, now) ->
         run_recovery_step(entry, state, now)
 
-      should_poll?(entry, state, now_ms) and recovery.state not in @cascade_inactive ->
+      should_poll?(entry, state, now) and recovery.state not in @cascade_inactive ->
         passive_probe(entry, state.client, now)
 
-      should_poll?(entry, state, now_ms) ->
+      should_poll?(entry, state, now) ->
         normal_probe(entry, state.client, state, now)
 
       true ->
@@ -503,7 +506,7 @@ defmodule Shuttle.RemoteRegistry do
            last_attempt_at: %DateTime{} = last
          },
          %State{} = state,
-         now_ms
+         now
        ) do
     interval_ms =
       case recovery_state do
@@ -511,10 +514,10 @@ defmodule Shuttle.RemoteRegistry do
         _ -> RegistryCommon.poll_interval(state, remote)
       end
 
-    now_ms - DateTime.to_unix(last, :millisecond) >= interval_ms
+    DateTime.diff(now, last, :millisecond) >= interval_ms
   end
 
-  defp should_poll?(_, _state, _now_ms), do: true
+  defp should_poll?(_, _state, _now), do: true
 
   defp normal_probe(%{remote: %Remote{} = remote} = entry, client, state, now) do
     case fetch_snapshot(remote, client, entry) do
@@ -580,7 +583,10 @@ defmodule Shuttle.RemoteRegistry do
         )
 
       :ssh_check ->
-        case ssh_check(remote, state.runner) do
+        checked = ssh_check(remote, state.runner)
+        now = state.clock.()
+
+        case checked do
           {:ok, %{daemon: :alive}} ->
             Logger.info(
               "RemoteRegistry: #{remote.name} remote daemon is alive over SSH; waiting for route"
@@ -647,7 +653,10 @@ defmodule Shuttle.RemoteRegistry do
         end
 
       :revive_transport ->
-        case revive_transport(remote, state.runner) do
+        revived = revive_transport(remote, state.runner)
+        now = state.clock.()
+
+        case revived do
           {:error, reason} ->
             Logger.warning(
               "RemoteRegistry: #{remote.name} transport revive failed: #{format_error(reason)}"
@@ -666,7 +675,10 @@ defmodule Shuttle.RemoteRegistry do
         })
 
       :restart_remote ->
-        case restart_remote(remote, state.runner) do
+        restarted = restart_remote(remote, state.runner)
+        now = state.clock.()
+
+        case restarted do
           result when result in [:ok, :responding] ->
             Logger.info("RemoteRegistry: #{remote.name} remote recovery: #{result}")
 
@@ -1102,7 +1114,7 @@ defmodule Shuttle.RemoteRegistry do
       daemon_liveness_script() <>
         "\nstate=$(daemon_state) || { echo daemon=unknown; exit 0; }; echo daemon=$state"
 
-    case runner.cmd("ssh", ssh_args(Remote.ssh_host(remote), script), stderr_to_stdout: true) do
+    case ssh(remote, script, runner) do
       {out, 0} ->
         daemon =
           cond do
@@ -1131,9 +1143,7 @@ defmodule Shuttle.RemoteRegistry do
   # compose: the loop absorbs fast local crashes, the breaker caps how many
   # cascades an unreachable remote gets before we stop hammering it.
   defp restart_remote(%Remote{} = remote, runner) do
-    case runner.cmd("ssh", ssh_args(Remote.ssh_host(remote), restart_script(remote)),
-           stderr_to_stdout: true
-         ) do
+    case ssh(remote, restart_script(remote), runner) do
       {out, 0} ->
         cond do
           String.contains?(out, "daemon=responding") -> :responding
@@ -1201,9 +1211,7 @@ defmodule Shuttle.RemoteRegistry do
   # The daemon answers over ssh but not at its address, so the far side's
   # mesh-VPN agent is the suspect; revive it without touching the daemon.
   defp revive_transport(%Remote{} = remote, runner) do
-    case runner.cmd("ssh", ssh_args(Remote.ssh_host(remote), transport_script()),
-           stderr_to_stdout: true
-         ) do
+    case ssh(remote, transport_script(), runner) do
       {_out, 0} -> :ok
       {out, code} -> {:error, {:ssh_transport_failed, code, trim_output(out)}}
     end
@@ -1217,15 +1225,17 @@ defmodule Shuttle.RemoteRegistry do
     end
   end
 
-  defp ssh_args(host, script) do
-    [
+  defp ssh(remote, script, runner) do
+    args = [
       "-o",
       "BatchMode=yes",
       "-o",
       "ConnectTimeout=#{@ssh_connect_timeout_s}",
-      host,
+      Remote.ssh_host(remote),
       script
     ]
+
+    runner.cmd("ssh", args, stderr_to_stdout: true, timeout_ms: @ssh_timeout_ms)
   end
 
   defp trim_output(output) when is_binary(output) do
