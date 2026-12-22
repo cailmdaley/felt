@@ -45,6 +45,6 @@ defmodule ShuttleWeb.SpeakController do
   defp local(:create, params) do
     if Speaker.available?(),
       do: Speaker.speak(params),
-      else: {:error, "this host cannot speak: it has no afplay"}
+      else: {:error, "this host cannot speak: it needs a player and pocket-tts"}
   end
 end

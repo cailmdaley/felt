@@ -188,8 +188,6 @@ export class ChannelStream {
   folding = ''
   private foundAt: string | null = null
   foundRows: string[] = []
-  /** The worker Rex last brought this scope to, whose latest line is marked. */
-  marked: string | null = null
   /** The line Find brought the scope to, marked, by entry. */
   markedItem: string | null = null
   /** The marked line is still to be brought into sight. */
@@ -231,7 +229,6 @@ export class ChannelStream {
     this.unlook()
     this.from = Infinity
     this.following = true
-    this.marked = null
     this.markedItem = null
     this.bring = false
     this.folding = ''
@@ -461,13 +458,11 @@ export class ChannelStream {
     target?.focus({ preventScroll: true })
   }
 
-  /** Marks the latest line of the worker Rex followed to, or the line Find picked. */
+  /** Marks the line Find picked. */
   mark(): void {
     for (const row of this.el.querySelectorAll('[data-marked]')) row.removeAttribute('data-marked')
-    const own = this.marked ? [...this.el.querySelectorAll<HTMLElement>(`:scope > [data-fiber="${CSS.escape(this.marked)}"]`)] : []
-    const picked = this.markedItem ? this.rows.get(this.markedItem)?.node : undefined
-    const row = picked?.isConnected ? picked : own.filter(each => each.matches('.kbn-ch-item')).at(-1) ?? own.at(-1)
-    if (!row) return
+    const row = this.markedItem ? this.rows.get(this.markedItem)?.node : undefined
+    if (!row?.isConnected) return
     row.setAttribute('data-marked', '')
     if (!this.bring) return
     this.bring = false
@@ -546,10 +541,8 @@ export class ChannelStream {
     const before = items.filter(item => item.arrived <= this.opened.at)
     let start = before.length > OPENS_ON ? before[before.length - OPENS_ON].at : -Infinity
     const held = items.find(item => item.waiting || item.arrived > this.opened.seen)
-    const own = this.marked ? all.filter(entry => fiberOf(entry.card) === this.marked) : []
-    const marked = own.filter(entry => entry.kind !== 'station').at(-1) ?? own.at(-1)
     const found = all.filter(entry => entry.id === this.markedItem || entry.id === this.foundAt)
-    for (const entry of [held, marked, ...found]) if (entry) start = Math.min(start, entry.at)
+    for (const entry of [held, ...found]) if (entry) start = Math.min(start, entry.at)
     const from = Math.min(this.from, start)
     if (Number.isFinite(start)) this.from = from
     return { entries: all.filter(entry => entry.at >= from), hidden: items.filter(item => item.at < from).length }

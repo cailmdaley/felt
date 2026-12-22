@@ -30,25 +30,35 @@ defmodule Shuttle.RecorderRouter do
     end
   end
 
-  @doc "The host that speaks: an addressed recorder, else this host, else the first remote that can."
+  @doc """
+  The host that speaks: an addressed recorder, else the first host with a
+  speaker someone hears, this one before the remotes, else the first that can
+  hold a line until someone does.
+  """
   def select_speaker(params, opts \\ []) do
+    speaks? = fn -> Keyword.get_lazy(opts, :speaks, &Shuttle.Speaker.available?/0) end
+    heard? = fn -> Keyword.get_lazy(opts, :heard, &Shuttle.Speaker.heard?/0) end
+
     cond do
       params["recorder"] not in [nil, ""] ->
         select(params, opts)
 
-      Keyword.get_lazy(opts, :speaks, &Shuttle.Speaker.available?/0) ->
+      speaks?.() and heard?.() ->
         {:ok, :local}
 
       true ->
         # Addressed, so a host that cannot speak answers for itself instead
         # of forwarding the probe on to one that can.
-        case probe(
-               opts,
-               &("/api/v1/speak?recorder=" <> URI.encode_www_form(&1.name)),
-               &match?(%{"available" => true}, &1)
-             ) do
-          nil -> {:error, "no host can speak: none has afplay"}
-          remote -> {:ok, {:remote, remote}}
+        speakers =
+          for {remote, %{"available" => true} = answer} <-
+                answers(opts, &("/api/v1/speak?recorder=" <> URI.encode_www_form(&1.name))),
+              do: {remote, Map.get(answer, "heard", true)}
+
+        case {List.keyfind(speakers, true, 1), speaks?.(), speakers} do
+          {{remote, true}, _, _} -> {:ok, {:remote, remote}}
+          {nil, true, _} -> {:ok, :local}
+          {nil, false, [{remote, _} | _]} -> {:ok, {:remote, remote}}
+          _ -> {:error, "no host can speak: none has a player and pocket-tts"}
         end
     end
   end
@@ -133,6 +143,11 @@ defmodule Shuttle.RecorderRouter do
 
   # The first remote, by name, whose answer at `path` satisfies `accept`.
   defp probe(opts, path, accept) do
+    Enum.find_value(answers(opts, path), fn {remote, answer} -> if accept.(answer), do: remote end)
+  end
+
+  # Every remote that answers at `path` in time with its answer, by name.
+  defp answers(opts, path) do
     client = Keyword.get(opts, :client, OriginRouter.forward_client())
     timeout = Keyword.get(opts, :probe_ms, @probe_ms)
     own = Keyword.get(opts, :own_host_id, Poller.own_host_id())
@@ -157,28 +172,18 @@ defmodule Shuttle.RecorderRouter do
               do: client.get(Remote.url_for(remote, url_path(path, remote)), remaining),
               else: {:error, :probe_deadline}
 
-          case response do
-            {:ok, body} ->
-              case Jason.decode(body) do
-                {:ok, answer} -> if accept.(answer), do: remote
-                _ -> nil
-              end
-
-            _ ->
-              nil
-          end
+          with {:ok, body} <- response,
+               {:ok, answer} <- Jason.decode(body),
+               do: {remote, answer},
+               else: (_ -> nil)
         end,
         max_concurrency: @max_probes,
         timeout: timeout + 100,
         on_timeout: :kill_task,
         ordered: true
       )
-      |> Enum.to_list()
 
-    Enum.find_value(results, fn
-      {:ok, %Remote{} = remote} -> remote
-      _ -> nil
-    end)
+    for {:ok, {_, _} = answer} <- results, do: answer
   end
 
   defp url_path(path, remote) when is_function(path, 1), do: path.(remote)
