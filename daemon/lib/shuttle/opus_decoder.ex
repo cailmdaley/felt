@@ -21,7 +21,7 @@ defmodule Shuttle.OpusDecoder do
   @doc "Start a persistent Opus decoder port for the calling process."
   @spec open(keyword()) :: {:ok, t()} | {:error, term()}
   def open(opts \\ []) do
-    python = Keyword.get(opts, :python) || System.find_executable("python3")
+    python = Keyword.get(opts, :python) || Shuttle.Env.find_executable("python3")
     script = Keyword.get(opts, :script) || script_path()
     timeout = Keyword.get(opts, :init_timeout_ms, @default_init_timeout_ms)
     env = Keyword.get(opts, :env, [])
@@ -30,7 +30,7 @@ defmodule Shuttle.OpusDecoder do
       not is_binary(python) or python == "" ->
         {:error, :python_not_found}
 
-      not File.regular?(script) ->
+      not Shuttle.FS.regular?(script) ->
         {:error, :decoder_script_missing}
 
       true ->
