@@ -117,7 +117,7 @@ try {
   await mic(phonePage).click()
   await phonePage.waitForFunction(() => window.__phoneSockets[0]?.socket.frames > 0)
   const socket = await phonePage.evaluate(() => ({ url: window.__phoneSockets[0].url, frames: window.__phoneSockets[0].socket.frames }))
-  assert.match(socket.url, /\/api\/v1\/voice\/audio\?launch=voice-harness&recorder=local$/)
+  assert.match(socket.url, /\/api\/v1\/voice\/audio\?launch=voice-harness&recorder=local&codec=opus$/)
   await mic(phonePage).click()
   await band(phonePage).locator('.listen-muted').waitFor()
   await mic(phonePage).click()
