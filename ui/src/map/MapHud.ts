@@ -236,7 +236,7 @@ export class MapHud {
     this.namesToggle.pressed = show
   }
 
-  /** Redraw the chips: Working, Asking n, In review n, Resting, Tapestry, and Shared when any territory is. */
+  /** Redraw the chips: Working, Asking n, In review n, Resting, Tapestry, Untended, and Shared when any territory is. */
   setChips(counts: { ask: number; review: number }, shared: boolean): void {
     const key = `${counts.ask}/${counts.review}/${shared}`
     if (key === this.chipKey) return
@@ -249,6 +249,7 @@ export class MapHud {
       ['◇', counts.review ? `In review ${counts.review}` : 'In review', { type: 'state', value: 'review' }],
       ['⌂', 'Resting', { type: 'state', value: 'resting' }],
       ['◉', 'Tapestry', { type: 'state', value: 'tapestry' }],
+      ['❦', 'Untended', { type: 'tend', value: 'untended' }],
     ]
     if (shared) items.push(['❖', 'Shared', { type: 'shared', value: 'shared' }])
     for (const [icon, label, lens] of items) {

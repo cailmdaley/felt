@@ -563,7 +563,7 @@ func TestShuttleStatus_SingleFiber(t *testing.T) {
 // error rather than a silently ignored flag.
 func TestShuttleStatus_SingleFiberRejectsTableFlags(t *testing.T) {
 	t.Parallel()
-	for _, flag := range []string{"--all", "--include-orphans"} {
+	for _, flag := range []string{"--all", "--include-orphans", "--closed"} {
 		t.Run(flag, func(t *testing.T) {
 			t.Parallel()
 			env := testEnv(t)

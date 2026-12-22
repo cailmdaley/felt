@@ -104,6 +104,9 @@ shuttle kill <terminal> stops one.
 				if len(args) > 0 {
 					return fmt.Errorf("--workers lists every worker terminal; drop the fiber")
 				}
+				if err := refuseFlags(cmd, "shapes the fiber table, not the --workers list", "all", "remote", "include-orphans", "closed"); err != nil {
+					return err
+				}
 				return delegate(cmd, a.psCmd(), nil, appendFlag(nil, workersHost != "", "--host", workersHost)...)
 			}
 			if workersHost != "" {
@@ -112,10 +115,8 @@ shuttle kill <terminal> stops one.
 			// The single-fiber report reads one owner, so the flags that
 			// shape the multi-fiber walk have nothing to act on.
 			if len(args) == 1 {
-				for _, flag := range []string{"all", "remote", "include-orphans"} {
-					if cmd.Flags().Changed(flag) {
-						return fmt.Errorf("--%s applies to the status table, not to a single fiber; drop it or drop the fiber argument", flag)
-					}
+				if err := refuseFlags(cmd, "applies to the status table, not to a single fiber; drop it or drop the fiber argument", "all", "remote", "include-orphans", "closed"); err != nil {
+					return err
 				}
 				return a.runStatusOneFiber(args[0])
 			}
@@ -123,6 +124,9 @@ shuttle kill <terminal> stops one.
 			// Cross-host paths route through the local daemon; --remote and --all are
 			// mutually exclusive (--remote NAME implies "filter to one").
 			if statusOpts.all || statusOpts.remote != "" {
+				if err := refuseFlags(cmd, "lists this machine's own terminals; drop --all or --remote", "include-orphans"); err != nil {
+					return err
+				}
 				return a.runStatusCrossHost(statusOpts)
 			}
 
