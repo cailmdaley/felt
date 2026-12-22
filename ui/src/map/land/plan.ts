@@ -869,7 +869,7 @@ function gardens(n: Dweller, l: Lot, size: number, seed: number, g: Ground, buil
       x = l.x + cos(a) * s,
       z = l.z + sin(a) * s
     if (built.hits(x, z, 0.006) || !g.fit(x, z, 0.9)) continue
-    plan.trees.push(x, z, 0.75 + 0.5 * chance(seed, 40 + k))
+    plan.trees.push(x, z, 0.46 + 0.34 * chance(seed, 40 + k))
   }
 }
 
