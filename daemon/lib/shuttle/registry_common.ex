@@ -197,17 +197,17 @@ defmodule Shuttle.RegistryCommon do
   # take the registry down. A caller that retries reads the result.
 
   @doc """
-  Atomically write a map or JSON iodata as `<dir>/<name>.json`. `nil` dir → no-op.
+  Atomically write a map as `<dir>/<name>.json`. `nil` dir → no-op.
   Returns `{:error, reason}` when the write fails.
   """
-  @spec persist(String.t() | nil, String.t(), map() | iodata(), String.t()) ::
+  @spec persist(String.t() | nil, String.t(), map(), String.t()) ::
           :ok | {:error, term()}
   def persist(nil, _name, _encoded, _label), do: :ok
 
   def persist(dir, name, encoded, label) do
     path = Path.join(dir, "#{safe_name(name)}.json")
     tmp = "#{path}.tmp.#{System.unique_integer([:positive])}"
-    data = if is_map(encoded), do: Jason.encode_to_iodata!(encoded), else: encoded
+    data = Jason.encode_to_iodata!(encoded)
 
     try do
       # No ancestry walk on steady-state writes. Recreate a missing cache

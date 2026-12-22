@@ -443,16 +443,6 @@ defmodule Shuttle.RemoteFiberRegistryTest do
       assert first.stale == false
       assert [%{"fiber" => %{"id" => "foo"}}] = first.fibers
       t1 = first.last_polled_at
-      encoded = :sys.get_state(pid).feeds["candide"].encoded_fibers
-      assert Jason.decode!(encoded) == first.fibers
-      # JSON whitespace is immaterial, but distinguishes reuse from encoding
-      # the rows again when the 304 arrives.
-      encoded = encoded <> " "
-
-      :sys.replace_state(pid, fn state ->
-        put_in(state.feeds["candide"].encoded_fibers, encoded)
-      end)
-
       Process.sleep(5)
 
       # Body UNCHANGED → the conditional re-fetch sends the stored etag and the
@@ -465,16 +455,6 @@ defmodule Shuttle.RemoteFiberRegistryTest do
       assert second.last_error == nil
       assert [%{"fiber" => %{"id" => "foo"}}] = second.fibers
       assert DateTime.compare(second.last_polled_at, t1) == :gt
-      assert encoded == :sys.get_state(pid).feeds["candide"].encoded_fibers
-      assert File.read!(Path.join(dir, "candide.json")) =~ encoded <> ","
-      persisted = dir |> Path.join("candide.json") |> File.read!() |> Jason.decode!()
-      assert persisted["fibers"] == second.fibers
-      assert persisted["last_polled_at"] == DateTime.to_iso8601(second.last_polled_at)
-
-      # Removing the disposable directory doesn't disable subsequent writes.
-      File.rm_rf!(dir)
-      :ok = RemoteFiberRegistry.refresh_now(pid)
-      assert File.regular?(Path.join(dir, "candide.json"))
     end
 
     test "a changed body busts the etag and delivers the new feed (200)", %{dir: dir} do
@@ -1219,25 +1199,40 @@ defmodule Shuttle.RemoteFiberRegistryTest do
       assert Process.alive?(Process.whereis(reg))
     end
 
-    test "an encoding failure during a 304 keeps the registry and cached feed alive", %{
-      dir: dir
-    } do
+    test "unchanged polls leave the file alone until it is ten minutes behind", %{dir: dir} do
+      # Every 304 used to rewrite the whole feed: about twelve times a minute
+      # per host for a file whose rows had not moved.
       url = Remote.fibers_url(candide())
       MockClient.set(url, {:ok, feed_body([sample_fiber("foo")])})
-      reg = boot(dir, [])
+      {clock, advance} = fake_clock()
+      reg = boot(dir, clock: clock)
+      saved_at = fn -> Jason.decode!(File.read!(store_path(dir)))["last_polled_at"] end
 
       :ok = RemoteFiberRegistry.refresh_now(reg)
-      persisted = File.read!(store_path(dir))
-      unencodable = self()
-      :sys.replace_state(reg, &put_in(&1.feeds["candide"].stores, unencodable))
+      first = saved_at.()
+      assert first == DateTime.to_iso8601(clock.())
 
-      # The unchanged response is a 304, so persisting it has to encode the
-      # deliberately unencodable in-memory entry inside the rescue boundary.
+      # Gone, so any write shows. Deleting the directory must not disable the
+      # writes that are due, either.
+      File.rm_rf!(dir)
+      advance.(599_999)
+      :ok = RemoteFiberRegistry.refresh_now(reg)
+      refute File.exists?(store_path(dir))
+
+      advance.(1)
+      :ok = RemoteFiberRegistry.refresh_now(reg)
+      assert saved_at.() == DateTime.to_iso8601(clock.())
+
+      assert %{"fibers" => [%{"fiber" => %{"id" => "foo"}}]} =
+               Jason.decode!(File.read!(store_path(dir)))
+
+      # Changed rows are written at once.
+      advance.(1)
+      MockClient.set(url, {:ok, feed_body([sample_fiber("bar")])})
       :ok = RemoteFiberRegistry.refresh_now(reg)
 
-      assert Process.alive?(Process.whereis(reg))
-      assert %{"candide" => %{fibers: [_], stale: false}} = RemoteFiberRegistry.feeds(reg)
-      assert File.read!(store_path(dir)) == persisted
+      assert %{"fibers" => [%{"fiber" => %{"id" => "bar"}}]} =
+               Jason.decode!(File.read!(store_path(dir)))
     end
 
     test "persistence is off when store_dir is nil", %{dir: dir} do

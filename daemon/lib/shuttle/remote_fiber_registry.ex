@@ -50,7 +50,7 @@ defmodule Shuttle.RemoteFiberRegistry do
   blinked out.
 
   So each remote's feed is written as JSON under
-  `$SHUTTLE_DATA_DIR/remote-fibers/<name>.json` on every success and read back at
+  `$SHUTTLE_DATA_DIR/remote-fibers/<name>.json` when its rows change and read back at
   `init`, exactly as `Shuttle.RemoteTemporalRegistry` does for the temporal
   feeds. Two deliberate differences from that sibling:
 
@@ -62,8 +62,10 @@ defmodule Shuttle.RemoteFiberRegistry do
       daemon bounce would serve restored rows as *fresh*.
       An entry read from disk is last-known-good, not observed, so it carries
       `remembered?: true`, which forces `stale?/2` regardless of the clock; a
-      cold 200 sets it too, and only a warm success clears it. `last_polled_at` is restored unfaked, so
-      the board still reports "last seen at T" truthfully.
+      cold 200 sets it too, and only a warm success clears it.
+      `last_polled_at` is restored unfaked. A run of 304s rewrites the file only
+      every ten minutes, so for a host still away after a restart "last seen at
+      T" can read up to ten minutes early, never late.
 
     * **Only a warm success is written.** A cold 200 holds remembered rows
       (ours, or the owner's remembered feed when we hold none) and adopts the
@@ -94,6 +96,9 @@ defmodule Shuttle.RemoteFiberRegistry do
 
   @default_tick_interval_ms 1_000
   @default_request_timeout_ms 20_000
+
+  # How far the file's `last_polled_at` may fall behind while the rows stand.
+  @resave_ms 600_000
 
   defmodule State do
     @moduledoc false
@@ -356,7 +361,7 @@ defmodule Shuttle.RemoteFiberRegistry do
   # `rows` is nil when the feed's rows have not changed: they are then left in
   # the table rather than copied into it again.
   defp put_feed(%State{} = state, name, entry, rows) do
-    published = {{:feed, name}, Map.drop(entry, [:encoded_fibers, :etag, :last_attempt_at])}
+    published = {{:feed, name}, Map.drop(entry, [:saved_at, :etag, :last_attempt_at])}
     :ets.insert(state.table, [published | if(rows, do: [{{:rows, name}, rows}], else: [])])
     %{state | feeds: Map.put(state.feeds, name, entry)}
   end
@@ -459,7 +464,7 @@ defmodule Shuttle.RemoteFiberRegistry do
     case state.feeds do
       %{^name => entry} ->
         {updated, rows} = apply_result(entry, result, now(state))
-        put_feed(state, name, maybe_persist(state, name, entry, updated, rows), rows)
+        put_feed(state, name, maybe_persist(state, name, updated, rows), rows)
 
       _ ->
         state
@@ -549,7 +554,8 @@ defmodule Shuttle.RemoteFiberRegistry do
 
   defp initial_entry(%Remote{} = remote) do
     %{
-      encoded_fibers: nil,
+      # `last_polled_at` as the file on disk has it.
+      saved_at: nil,
       # The owner's store-registry origin block (felt stores, picker projects,
       # native-folder-picker flag), carried on the same feed so the local
       # `/api/v1/felt-stores` never has to fetch a loaded remote live.
@@ -626,8 +632,7 @@ defmodule Shuttle.RemoteFiberRegistry do
   defp apply_result(entry, {:ok, {fibers, etag, cache, stores, unreadable}}, now) do
     {%{
        entry
-       | encoded_fibers: nil,
-         stores: stores,
+       | stores: stores,
          unreadable: unreadable,
          etag: etag,
          cache: cache,
@@ -707,44 +712,41 @@ defmodule Shuttle.RemoteFiberRegistry do
   # the bug this avoids.
 
   # Only a result that advanced `last_polled_at` is worth remembering — see the
-  # moduledoc on why a cold 200's etag must never reach disk — and a failed poll
-  # has nothing new to say, so the file keeps the last warm truth.
-  defp maybe_persist(%State{} = state, name, entry, updated, rows) do
-    if state.store_dir != nil and updated.last_polled_at != entry.last_polled_at do
-      persist(state.store_dir, name, updated, rows || rows(state.table, name))
+  # moduledoc on why a cold 200's etag must never reach disk. Of those, new rows
+  # (a warm 200) are written at once. A 304 moves nothing but the poll's instant,
+  # and rewriting the whole feed for that on every poll is most of this
+  # registry's disk traffic, so it waits until the file is `@resave_ms` behind.
+  defp maybe_persist(%State{store_dir: nil}, _name, entry, _rows), do: entry
+
+  defp maybe_persist(%State{} = state, name, entry, rows) do
+    with true <- entry.last_polled_at != nil and not entry.remembered?,
+         true <- rows != nil or resave_due?(entry),
+         :ok <- persist(state.store_dir, name, entry, rows || rows(state.table, name)) do
+      %{entry | saved_at: entry.last_polled_at}
     else
-      updated
+      _ -> entry
     end
   end
 
-  defp persist(dir, name, entry, rows) do
-    # A 304 changes the observation time, not the rows. Keep the large JSON
-    # fragment and encode only the small metadata, preserving the disk format.
-    cached = entry.encoded_fibers || Jason.encode!(rows)
-    entry = %{entry | encoded_fibers: cached}
+  defp resave_due?(%{saved_at: nil}), do: true
 
-    metadata =
-      Jason.encode!(%{
+  defp resave_due?(%{saved_at: saved, last_polled_at: last}),
+    do: DateTime.diff(last, saved, :millisecond) >= @resave_ms
+
+  defp persist(dir, name, entry, rows) do
+    RegistryCommon.persist(
+      dir,
+      name,
+      %{
+        "fibers" => rows,
         "stores" => entry.stores,
         "unreadable" => entry.unreadable,
         "etag" => entry.etag,
         "cache" => entry.cache,
         "last_polled_at" => RegistryCommon.encode_dt(entry.last_polled_at)
-      })
-
-    encoded = [
-      "{\"fibers\":",
-      cached,
-      ",",
-      binary_part(metadata, 1, byte_size(metadata) - 1)
-    ]
-
-    RegistryCommon.persist(dir, name, encoded, "RemoteFiberRegistry")
-    entry
-  rescue
-    error ->
-      Logger.debug("RemoteFiberRegistry: persist for #{name} failed — #{inspect(error)}")
-      entry
+      },
+      "RemoteFiberRegistry"
+    )
   end
 
   # A restored entry carries its rows, its etag (so the first poll can 304
@@ -753,13 +755,16 @@ defmodule Shuttle.RemoteFiberRegistry do
   # seen at T". `remembered?` keeps it stale until a live poll lands, and
   # `last_attempt_at` stays nil so that poll goes out on the first tick.
   defp restore(%{"fibers" => rows} = persisted, remote) when is_list(rows) do
+    polled_at = RegistryCommon.decode_dt(persisted["last_polled_at"])
+
     {%{
        initial_entry(remote)
        | stores: map_or_nil(persisted["stores"]),
          unreadable: list_or_empty(persisted["unreadable"]),
          etag: string_or_nil(persisted["etag"]),
          cache: map_or_nil(persisted["cache"]),
-         last_polled_at: RegistryCommon.decode_dt(persisted["last_polled_at"]),
+         last_polled_at: polled_at,
+         saved_at: polled_at,
          remembered?: true
      }, rows}
   end
