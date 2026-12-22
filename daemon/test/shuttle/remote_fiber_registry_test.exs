@@ -275,10 +275,10 @@ defmodule Shuttle.RemoteFiberRegistryTest do
             end
           end)
 
-        assert_receive {:fetch_started, :new, ^registry}
+        assert_receive {:fetch_started, :new, new_task}
         send(old_task, {:release, :old})
         assert_receive {:DOWN, ^old_monitor, :process, ^old_task, :normal}
-        send(registry, {:release, :new})
+        send(new_task, {:release, :new})
         assert Task.await(refresh, 30_000) == :ok
 
         assert %{"candide" => %{fibers: [%{"fiber" => %{"id" => "new"}}]}} =
@@ -287,6 +287,97 @@ defmodule Shuttle.RemoteFiberRegistryTest do
         assert %{"fibers" => [%{"fiber" => %{"id" => "new"}}]} =
                  Jason.decode!(File.read!(Path.join(dir, "candide.json")))
       end
+    end
+
+    test "a refresh waiting on a slow remote holds up no reader and no other refresh", %{
+      dir: dir
+    } do
+      # The fetch used to run inside the registry, so one slow owner stalled
+      # every board read and the Poller for up to its whole 20 s timeout.
+      slow = candide(poll_interval_ms: 60_000)
+      quick = %{slow | name: "quick", url: "http://localhost:4002"}
+      MockClient.set(Remote.fibers_url(slow), {:ok, feed_body([sample_fiber("held")])})
+      MockClient.set(Remote.fibers_url(quick), {:ok, feed_body([sample_fiber("before")])})
+
+      registry =
+        start_supervised!(
+          {RemoteFiberRegistry,
+           name: nil, remotes: [slow, quick], client: MockClient, auto_poll: false, store_dir: dir}
+        )
+
+      :ok = RemoteFiberRegistry.refresh_now(registry)
+
+      MockClient.set(
+        Remote.fibers_url(slow),
+        {:blocked, self(), :slow, feed_body([sample_fiber("landed")])}
+      )
+
+      refresh = Task.async(fn -> RemoteFiberRegistry.refresh(registry, "candide") end)
+      assert_receive {:fetch_started, :slow, slow_task}
+
+      MockClient.set(Remote.fibers_url(quick), {:ok, feed_body([sample_fiber("after")])})
+      assert RemoteFiberRegistry.refresh(registry, "quick") == :ok
+
+      assert %{
+               "candide" => %{fibers: [%{"fiber" => %{"id" => "held"}}]},
+               "quick" => %{fibers: [%{"fiber" => %{"id" => "after"}}]}
+             } = RemoteFiberRegistry.feeds(registry)
+
+      # And a reader doesn't wait on the registry even when it is busy.
+      :sys.suspend(registry)
+      assert %{"quick" => %{fibers: [_]}} = RemoteFiberRegistry.feeds(registry)
+      :sys.resume(registry)
+
+      send(slow_task, {:release, :slow})
+      assert Task.await(refresh, 30_000) == :ok
+
+      assert %{"candide" => %{fibers: [%{"fiber" => %{"id" => "landed"}}]}} =
+               RemoteFiberRegistry.feeds(registry)
+    end
+
+    test "a refresh superseded by another returns with the later one's rows", %{dir: dir} do
+      url = Remote.fibers_url(candide())
+
+      registry =
+        start_supervised!(
+          {RemoteFiberRegistry,
+           name: nil,
+           remotes: [candide(poll_interval_ms: 60_000)],
+           client: MockClient,
+           auto_poll: false,
+           store_dir: dir}
+        )
+
+      refreshes =
+        for tag <- [:first, :second] do
+          MockClient.set(url, {:blocked, self(), tag, feed_body([sample_fiber("#{tag}")])})
+          task = Task.async(fn -> RemoteFiberRegistry.refresh(registry, "candide") end)
+          assert_receive {:fetch_started, ^tag, fetch}
+          {task, fetch}
+        end
+
+      # Releasing only the second fetch answers both callers: the first would
+      # otherwise be parked on a fetch nobody listens to any more.
+      [{_, _}, {_, second}] = refreshes
+      send(second, {:release, :second})
+      assert Enum.map(refreshes, fn {task, _} -> Task.await(task, 30_000) end) == [:ok, :ok]
+
+      assert %{"candide" => %{fibers: [%{"fiber" => %{"id" => "second"}}]}} =
+               RemoteFiberRegistry.feeds(registry)
+    end
+
+    test "a fetch that crashes still answers its refresh caller", %{dir: dir} do
+      # No clause of the stub handles this, so the task dies without a result.
+      MockClient.set(Remote.fibers_url(candide()), :unscripted)
+
+      registry =
+        start_supervised!(
+          {RemoteFiberRegistry,
+           name: nil, remotes: [candide()], client: MockClient, auto_poll: false, store_dir: dir}
+        )
+
+      assert RemoteFiberRegistry.refresh(registry, "candide") == :ok
+      assert %{"candide" => %{last_error: {_, _}}} = RemoteFiberRegistry.feeds(registry)
     end
 
     test "malformed JSON on a never-succeeded feed reads stale (nil last-success)", %{dir: dir} do
@@ -352,16 +443,6 @@ defmodule Shuttle.RemoteFiberRegistryTest do
       assert first.stale == false
       assert [%{"fiber" => %{"id" => "foo"}}] = first.fibers
       t1 = first.last_polled_at
-      encoded = :sys.get_state(pid).feeds["candide"].encoded_fibers
-      assert Jason.decode!(encoded) == first.fibers
-      # JSON whitespace is immaterial, but distinguishes reuse from encoding
-      # the rows again when the 304 arrives.
-      encoded = encoded <> " "
-
-      :sys.replace_state(pid, fn state ->
-        put_in(state.feeds["candide"].encoded_fibers, encoded)
-      end)
-
       Process.sleep(5)
 
       # Body UNCHANGED → the conditional re-fetch sends the stored etag and the
@@ -374,16 +455,6 @@ defmodule Shuttle.RemoteFiberRegistryTest do
       assert second.last_error == nil
       assert [%{"fiber" => %{"id" => "foo"}}] = second.fibers
       assert DateTime.compare(second.last_polled_at, t1) == :gt
-      assert encoded == :sys.get_state(pid).feeds["candide"].encoded_fibers
-      assert File.read!(Path.join(dir, "candide.json")) =~ encoded <> ","
-      persisted = dir |> Path.join("candide.json") |> File.read!() |> Jason.decode!()
-      assert persisted["fibers"] == second.fibers
-      assert persisted["last_polled_at"] == DateTime.to_iso8601(second.last_polled_at)
-
-      # Removing the disposable directory doesn't disable subsequent writes.
-      File.rm_rf!(dir)
-      :ok = RemoteFiberRegistry.refresh_now(pid)
-      assert File.regular?(Path.join(dir, "candide.json"))
     end
 
     test "a changed body busts the etag and delivers the new feed (200)", %{dir: dir} do
@@ -785,6 +856,38 @@ defmodule Shuttle.RemoteFiberRegistryTest do
       assert Map.keys(RemoteFiberRegistry.feeds(pid)) == ["cineca"]
     end
 
+    # A discovered peer always joins after boot. Were its file read only at boot,
+    # its cards would be gone until a whole feed had been fetched again.
+    test "a remote that joins after boot shows its remembered rows, stale", %{
+      dir: dir,
+      path: path
+    } do
+      MockClient.set(Remote.fibers_url(candide()), {:ok, feed_body([sample_fiber("a")])})
+      before = boot(dir, [])
+      :ok = RemoteFiberRegistry.refresh_now(before)
+      %{"candide" => %{last_polled_at: polled_at}} = RemoteFiberRegistry.feeds(before)
+      stop_supervised!(before)
+
+      write_fleet(path, [])
+
+      pid =
+        start_supervised!(
+          {RemoteFiberRegistry,
+           name: :rfr_late_restore, client: MockClient, auto_poll: false, store_dir: dir}
+        )
+
+      assert RemoteFiberRegistry.feeds(pid) == %{}
+
+      # Nothing is scripted on this port, so the peer's only rows are the disk's.
+      write_fleet(path, [%{"name" => "candide", "port" => 4999}])
+      :ok = RemoteFiberRegistry.refresh_now(pid)
+
+      feed = RemoteFiberRegistry.feeds(pid)["candide"]
+      assert [%{"fiber" => %{"id" => "a"}}] = feed.fibers
+      assert feed.stale
+      assert feed.last_polled_at == polled_at
+    end
+
     test "an explicit :remotes opt pins the list against the file", %{dir: dir, path: path} do
       write_fleet(path, [%{"name" => "from-file", "port" => 4001}])
       MockClient.set(Remote.fibers_url(candide()), {:ok, feed_body([sample_fiber("a")])})
@@ -1128,31 +1231,40 @@ defmodule Shuttle.RemoteFiberRegistryTest do
       assert Process.alive?(Process.whereis(reg))
     end
 
-    test "an encoding failure during a 304 keeps the registry and cached feed alive", %{
-      dir: dir
-    } do
+    test "unchanged polls leave the file alone until it is ten minutes behind", %{dir: dir} do
+      # Every 304 used to rewrite the whole feed: about twelve times a minute
+      # per host for a file whose rows had not moved.
       url = Remote.fibers_url(candide())
       MockClient.set(url, {:ok, feed_body([sample_fiber("foo")])})
-      reg = boot(dir, [])
+      {clock, advance} = fake_clock()
+      reg = boot(dir, clock: clock)
+      saved_at = fn -> Jason.decode!(File.read!(store_path(dir)))["last_polled_at"] end
 
       :ok = RemoteFiberRegistry.refresh_now(reg)
-      persisted = File.read!(store_path(dir))
-      unencodable = self()
+      first = saved_at.()
+      assert first == DateTime.to_iso8601(clock.())
 
-      :sys.replace_state(reg, fn state ->
-        update_in(state.feeds["candide"], fn entry ->
-          %{entry | fibers: [unencodable], encoded_fibers: nil}
-        end)
-      end)
+      # Gone, so any write shows. Deleting the directory must not disable the
+      # writes that are due, either.
+      File.rm_rf!(dir)
+      advance.(599_999)
+      :ok = RemoteFiberRegistry.refresh_now(reg)
+      refute File.exists?(store_path(dir))
 
-      # The unchanged response is a 304, so persisting it has to encode the
-      # deliberately unencodable in-memory rows inside the rescue boundary.
+      advance.(1)
+      :ok = RemoteFiberRegistry.refresh_now(reg)
+      assert saved_at.() == DateTime.to_iso8601(clock.())
+
+      assert %{"fibers" => [%{"fiber" => %{"id" => "foo"}}]} =
+               Jason.decode!(File.read!(store_path(dir)))
+
+      # Changed rows are written at once.
+      advance.(1)
+      MockClient.set(url, {:ok, feed_body([sample_fiber("bar")])})
       :ok = RemoteFiberRegistry.refresh_now(reg)
 
-      assert Process.alive?(Process.whereis(reg))
-      assert [^unencodable] = :sys.get_state(reg).feeds["candide"].fibers
-      assert :sys.get_state(reg).feeds["candide"].encoded_fibers == nil
-      assert File.read!(store_path(dir)) == persisted
+      assert %{"fibers" => [%{"fiber" => %{"id" => "bar"}}]} =
+               Jason.decode!(File.read!(store_path(dir)))
     end
 
     test "persistence is off when store_dir is nil", %{dir: dir} do

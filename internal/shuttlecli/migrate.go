@@ -110,6 +110,10 @@ func (a *app) migrateWorker(cmd *cobra.Command, source, target *felt.Felt, rest,
 	}
 	response, err := a.daemon().Post(cmd.Context(), endpoint, body, daemonPostTimeout)
 	if err != nil {
+		var transport *daemonclient.TransportError
+		if errors.As(err, &transport) && !transport.Connected {
+			return nil, err
+		}
 		var status daemonclient.StatusError
 		if errors.As(err, &status) && status.Status >= 400 && status.Status < 500 {
 			var refusal struct {

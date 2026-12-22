@@ -50,7 +50,7 @@ export interface UnfoldOptions {
   single?: boolean
   /** Whether its host is on screen: a hidden host loads no previews. */
   awake?(): boolean
-  /** A file unfolded, a deliberate look at it. */
+  /** A file was unfolded. */
   seen?(key: DocKey): void
   /** Called as a file unfolds, once it stands in place and before it takes the keys: a page that keeps one file unfolded at a time folds the others here. */
   opening?(): void

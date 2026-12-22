@@ -13,9 +13,11 @@ func (a *app) shuttleSayCmd() *cobra.Command {
 		Use:   "say [<text> | --held | --play | --next | --stop]",
 		Short: "Speak a line aloud on the human's speaker, in your role's voice",
 		Long: `Queue one line on the spoken outbox. The daemon routes it to the host
-with a speaker, renders it with pocket-tts in the voice of the calling worker's
+whose speaker you can hear, renders it with pocket-tts in the voice of the calling worker's
 role (the charter's voice: field, else dylan_thomas), and plays it after any
-lines already queued. Playback holds while the human is talking.
+lines already queued. Playback holds while the human is talking, and while no
+speaker can be heard. A line still waiting after ten minutes is dropped
+(speech_minutes in the voice settings).
 
 Speak only inside a conversation the human is having with you by voice, and then
 speak the whole reply as several short, interruptible lines; the card keeps the
@@ -28,6 +30,9 @@ terminal, and --voice overrides the voice for this line.`,
 			if on, _ := cmd.Flags().GetBool("voices"); on {
 				if len(args) != 0 {
 					return fmt.Errorf("--voices takes no text")
+				}
+				if err := refuseFlags(cmd, "is for a spoken line, and --voices speaks none", "fiber", "voice"); err != nil {
+					return err
 				}
 				return delegate(cmd, a.shuttleVoicesCmd(), nil)
 			}
@@ -71,6 +76,7 @@ terminal, and --voice overrides the voice for this line.`,
 				Voice    string `json:"voice"`
 				Ahead    int    `json:"ahead"`
 				Held     bool   `json:"held"`
+				Heard    *bool  `json:"heard"`
 				Recorder string `json:"recorder"`
 			}
 			if err := json.Unmarshal(body, &answer); err != nil {
@@ -79,6 +85,8 @@ terminal, and --voice overrides the voice for this line.`,
 			when := "next"
 			if answer.Held {
 				when = "held until its card is in view"
+			} else if answer.Heard != nil && !*answer.Heard {
+				when = "held until someone can hear its speaker"
 			} else if answer.Ahead > 0 {
 				when = fmt.Sprintf("after %d queued", answer.Ahead)
 			}
@@ -93,7 +101,7 @@ terminal, and --voice overrides the voice for this line.`,
 	cmd.Flags().Bool("next", false, "Play the next card's held lines")
 	cmd.Flags().Bool("voices", false, "List the voices it can speak in, and the roles holding them")
 	cmd.Flags().Bool("stop", false, "Close spoken playback and leave the rest held")
-	cmd.MarkFlagsMutuallyExclusive("held", "play", "next", "stop")
+	cmd.MarkFlagsMutuallyExclusive("voices", "held", "play", "next", "stop")
 	return cmd
 }
 

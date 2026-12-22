@@ -6,6 +6,7 @@ package daemonclient
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -63,9 +64,23 @@ func (c Client) Endpoint(path string) (string, error) {
 
 // Open GETs url and leaves the body to the caller to stream and close.
 func (c Client) Open(url string, timeout time.Duration) (*http.Response, error) {
-	resp, err := c.http(timeout).Get(url)
+	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
 		return nil, &TransportError{URL: url, Err: err}
+	}
+	return c.send(req, url, timeout)
+}
+
+// send sends req; no response is a *TransportError that says whether there
+// was a connection to send it on.
+func (c Client) send(req *http.Request, url string, timeout time.Duration) (*http.Response, error) {
+	var connected atomic.Bool
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+	}))
+	resp, err := c.http(timeout).Do(req)
+	if err != nil {
+		return nil, &TransportError{URL: url, Err: err, Connected: connected.Load()}
 	}
 	return resp, nil
 }
@@ -93,12 +108,9 @@ func (c Client) Post(ctx context.Context, url string, payload []byte, timeout ti
 // itself: a failure after the connection was made is an *UnansweredError, not
 // one that Unreachable reports.
 func (c Client) PostConfirmed(url string, payload []byte, timeout time.Duration) ([]byte, error) {
-	var connected atomic.Bool
-	ctx := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{
-		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
-	})
-	body, err := c.Post(ctx, url, payload, timeout)
-	if connected.Load() && Unreachable(err) {
+	body, err := c.Post(context.Background(), url, payload, timeout)
+	var transport *TransportError
+	if errors.As(err, &transport) && transport.Connected {
 		return nil, &UnansweredError{URL: url, Err: err}
 	}
 	return body, err
@@ -122,9 +134,9 @@ func (c Client) Exchange(ctx context.Context, url string, payload []byte, timeou
 		return Reply{}, fmt.Errorf("building daemon request to %s: %w", url, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.http(timeout).Do(req)
+	resp, err := c.send(req, url, timeout)
 	if err != nil {
-		return Reply{}, &TransportError{URL: url, Err: err}
+		return Reply{}, err
 	}
 	return readReply(url, resp, limit), nil
 }

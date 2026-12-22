@@ -31,8 +31,9 @@ import { DeskKeyboard } from './DeskKeyboard.js'
 import { clearPost } from './utils.js'
 import { KeymapHelp } from './KeymapHelp.js'
 import { DESK_ACTS, isEditableTarget, keyIntent, type KeyIntent } from './keymap.js'
-import { daemonFetch, isDaemonBooting, postDaemonJson } from './daemonApi.js'
-import { Archive, LIVE_FEED } from './archive.js'
+import { daemonFetch, postDaemonJson } from './daemonApi.js'
+import { Archive } from './archive.js'
+import { LiveFeed, type FeedState } from './liveFeed.js'
 import { headerIcon } from './workspace/headerIcon.js'
 import { applyTerminalHost, TerminalHostReader } from './hostTerminal.js'
 import { inLane } from './requestLanes.js'
@@ -44,12 +45,11 @@ import { captureColumnScroll, restoreColumnScroll } from './KanbanModalShared.js
 import { boardCards, threadIndexFor } from './threads.js'
 import { deskCardKey, deskOrder, type DeskOrder } from './deskOrdering.js'
 import { ThreadIndex } from './threads.js'
-import { parseCompositeFeed, type CompositeFeed } from './KanbanComposite.js'
+import type { CompositeFeed } from './KanbanComposite.js'
 import { restPopover } from './RestPopover.js'
 import { buildKanbanResponseFromComposite, withPatchedCard } from './KanbanReadModel.js'
 import { type Verdict } from './workspace/Verdicts.js'
 import { coarsePointer, onMobileChange } from './mobile.js'
-import { shouldRunVisiblePoll } from '../runtime/PageAttention'
 import { PhoneListening } from './phoneListening'
 import { Voice } from './voice.js'
 import type { WorkerOpener } from './conversationOpening.js'
@@ -174,22 +174,7 @@ export class KanbanModal {
   private activeViewId: BoardViewId = DESK_VIEW
   /** The mounted view, or null on Desk / before the first response lands. */
   private activeView: BoardViewPlugin | null = null
-  /** True when the most recent composite fetch failed. Before the first read
-   *  lands it drives the Desk's error page and the view host's; after that the
-   *  rows stay and `staleEl` says so. */
-  private lastFetchFailed = false
-  private daemonBooting = false
-  private inflightFetchToken = 0
-  /** The read a poll waits for; see {@link reading}. */
-  private inflightRead: { token: number; startedAt: number } | null = null
   private bannerTimer: number | null = null
-  /** Lightweight auto-poll while mounted. 15s default. */
-  private pollTimer: number | null = null
-  private readonly pollIntervalMs = 15_000
-  /** How long a read may go unanswered before a poll asks again in its place. */
-  private readonly readGivesUpMs = 60_000
-  private lastFetchStartedAt: number | null = null
-  private compositeEtag: string | null = null
   readonly phoneAudio: PhoneListening
   /**
    * How many multi-write gestures are still landing.
@@ -238,7 +223,8 @@ export class KanbanModal {
     this.onNewIdeaClick = options.onNewIdeaClick
     this.onSettingsClick = options.onSettingsClick
     this.shuttleBase = options.shuttleBase ?? `http://${window.location.hostname}:4000`
-    this.archive = new Archive(this.shuttleBase, () => { if (this.lastFeed && !this.lastFetchFailed) this.presentFeed(this.lastFeed) })
+    this.live = new LiveFeed(this.shuttleBase, (was, body) => this.readEnded(was, body !== undefined), { slowsUnfocused: true })
+    this.archive = new Archive(this.shuttleBase, () => { this.redraw() })
     this.voice = new Voice(this.shuttleBase)
     this.phoneAudio = new PhoneListening(this.shuttleBase)
     this.voice.subscribe(() => this.phoneAudio.observe(this.voice.status))
@@ -312,11 +298,10 @@ export class KanbanModal {
       findScope: () => this.activeView?.findScope?.(),
       openChannel: target => this.showChannel(target),
       focusFind: () => this.focusFind(),
-      reveal: card => !!this.activeView?.reveal?.(card.uid ?? card.id, card.originId),
       onRest: card => this.rest(card),
       onExpand: (expanded) => { this.container?.classList.toggle('kbn-reader-expanded', expanded); this.placeReader() },
     })
-    this.voice.onOpen = ({ fiber_id: id, origin, page }) => { void this.workspace?.openFiber(id, origin, page, true) }
+    this.voice.onOpen = ({ fiber_id: id, origin, page }) => { void this.workspace?.openFiber(id, origin, page) }
     // What waits on the human moves the Desk as much as the feed does; a line the board names before its record is read is read at once.
     this.stopBoard = this.workspace.board.subscribe(() => {
       if (!this.lastResponse) return
@@ -365,7 +350,7 @@ export class KanbanModal {
       window.cancelAnimationFrame(this.resizeRaf)
       this.resizeRaf = null
     }
-    this.stopPolling()
+    this.live.stop()
     this.container.remove()
     this.teardownState()
   }
@@ -694,7 +679,6 @@ export class KanbanModal {
     if (navigate && this.workspace) this.workspace.suspend(id)
     if (id === this.activeViewId) return
     this.workspace?.clearFind()
-    if (!this.workspace?.isActive) void this.workspace?.look(null)
     this.activeView?.unmount()
     this.activeView = null
     if (this.viewHostEl) this.viewHostEl.innerHTML = ''
@@ -780,18 +764,18 @@ export class KanbanModal {
     const kind = viewFallbackKind({
       onDesk: false,
       hasResponse: this.lastResponse !== null,
-      lastFetchFailed: this.lastFetchFailed,
+      lastFetchFailed: this.feedFailed,
     })
     if (kind === 'none') return
-    const signature = `${title}:${kind}:${this.daemonBooting ? 'booting' : 'offline'}`
+    const signature = `${title}:${kind}:${this.live.state === 'booting' ? 'booting' : 'offline'}`
     if (this.viewFallbackSig === signature) return
     this.viewFallbackSig = signature
     this.viewHostEl.innerHTML = ''
     this.viewHostEl.append(
       kind === 'error'
         ? createViewFallbackPage(title, {
-            message: this.daemonBooting ? '— daemon is starting… —' : '— the daemon is not answering —',
-            onRetry: this.daemonBooting ? undefined : () => { void this.fetchAndRender() },
+            message: this.live.state === 'booting' ? '— daemon is starting… —' : '— the daemon is not answering —',
+            onRetry: this.live.state === 'booting' ? undefined : () => { void this.fetchAndRender() },
           })
         : createViewFallbackPage(title, { message: '— waiting for the first response —' }),
     )
@@ -887,13 +871,8 @@ export class KanbanModal {
     this.activeView = null
     this.activeViewId = DESK_VIEW
     this.viewFallbackSig = null
-    this.lastFetchFailed = false
-    // A board mounted again has drawn nothing yet: no read under way, response
-    // or validator from before speaks for it.
-    ++this.inflightFetchToken
-    this.inflightRead = null
-    this.compositeEtag = null
-    this.lastFeed = null
+    // A board mounted again has drawn nothing yet: nothing read before speaks for it.
+    this.live.hold(null)
     this.lastResponse = null
     this.lastResponseSig = null
     this.pendingDeskData = null
@@ -1004,81 +983,50 @@ export class KanbanModal {
 
   /**
    * Adopt a response as the current rendered state without a fetch — the
-   * optimistic-update path. Bumps `inflightFetchToken` so any fetch already
-   * in flight (a 15s poll, a prior reconcile) can't clobber this when it
+   * optimistic-update path. Lets go of the live read, so that one already
+   * under way (a 15s poll, a prior reconcile) can't clobber this when it
    * resolves; the next `fetchAndRender` reconcile owns the authoritative
    * settle. Sets `lastResponseSig` so a reconcile that agrees dedups to a
    * no-op re-render.
    */
   private applyResponse(data: KanbanResponse): void {
-    ++this.inflightFetchToken
-    this.inflightRead = null
-    // The validator describes the server copy, not this optimistic render, and
-    // the last live read is no longer what is drawn: nothing redraws it until a
-    // read reconciles.
-    this.compositeEtag = null
-    this.lastFeed = null
+    // The feed held is the server's copy, not this optimistic render: nothing
+    // redraws or revalidates it until a read reconciles.
+    this.live.hold(null)
     this.lastResponse = data
     this.lastResponseSig = this.computeResponseSignature(data)
     this.render(data)
   }
 
-  /**
-   * Read the feed and draw it. Each read supersedes the one before it, whose
-   * answer is dropped, so that what the human just did is what the board shows
-   * next; a poll, which nobody asked for, waits for the read under way instead
-   * ({@link poll}).
-   */
+  /** Read the feed and draw it, unless a gesture's writes are still landing: it reads once they have. */
   private async fetchAndRender(): Promise<void> {
     if (this.gestureDepth > 0) return
     this.terminalHost.refresh()
-    const startedAt = this.lastFetchStartedAt = Date.now()
-    const token = ++this.inflightFetchToken
-    this.inflightRead = { token, startedAt }
-    try {
-      const headers = new Headers()
-      if (this.compositeEtag) headers.set('If-None-Match', this.compositeEtag)
-      const res = await daemonFetch(`${this.shuttleBase}${LIVE_FEED}`, { headers })
-      if (token !== this.inflightFetchToken) return
-      if (res.status === 304) {
-        if (this.lastFeed) this.presentUnchanged(this.lastFeed)
-        this.archive.polled(false)
-        return
-      }
-      if (!res.ok) {
-        this.markFetchFailed(`Server returned ${res.status}`)
-        return
-      }
-      // The kanban reads Shuttle's loom-wide composite feed and classifies it
-      // frontend-side — the sole classifier. `parseCompositeFeed` validates
-      // the wire shape; `buildKanbanResponseFromComposite` collects → classifies
-      // → assembles the exact `KanbanResponse` the renderer already consumes.
-      const feed = parseCompositeFeed(await res.json())
-      if (token !== this.inflightFetchToken) return
-      // The validator names the feed held, so a read dropped here must not leave its own.
-      this.compositeEtag = res.headers.get('ETag')
-      this.presentFeed(feed)
-      this.archive.polled(true)
-    } catch (err: unknown) {
-      if (token !== this.inflightFetchToken) return
-      if (isDaemonBooting(err)) {
-        this.markDaemonBooting()
-      } else {
-        this.markFetchFailed(errText(err))
-      }
-    } finally {
-      if (this.inflightRead?.token === token) this.inflightRead = null
+    await this.live.read()
+  }
+
+  /** A live read ended: draw what it brought, or say why it brought nothing. */
+  private readEnded(was: FeedState, changed: boolean): void {
+    const feed = this.live.feed
+    if (this.feedFailed) {
+      this.readFailed(this.live.state === 'booting' ? 'daemon is starting…' : errText(this.live.error), this.live.state === 'booting')
+      return
     }
+    // The kanban classifies the composite feed itself, the sole classifier.
+    if (feed) (changed || was !== 'fresh') ? this.presentFeed(feed) : this.presentUnchanged(feed)
+    this.archive.polled(changed)
   }
 
-  /** Whether a read is under way and may still answer. */
-  private get reading(): boolean {
-    return this.inflightRead !== null && Date.now() - this.inflightRead.startedAt < this.readGivesUpMs
+  /** The last read brought nothing. Before the first one lands the failure takes the page; after that the rows stay and `staleEl` says so. */
+  private get feedFailed(): boolean { return this.live.state === 'booting' || this.live.state === 'stale' }
+
+  /** Draws the feed held again, with an archive or a hub's terminal learned since. */
+  private redraw(): void {
+    if (this.live.feed && !this.feedFailed) this.presentFeed(this.live.feed)
   }
 
-  /** Classify and draw a live read with what is held of the archive; the live read is kept so the hub's terminal or a new archive can be applied to it. */
+  /** Classify and draw a live read with what is held of the archive. */
   private presentFeed(live: CompositeFeed): void {
-    this.lastFeed = live
     const feed = this.archive.merge(live)
     applyTerminalHost(feed.entries, this.terminalHost.current)
     const data = buildKanbanResponseFromComposite(feed)
@@ -1087,7 +1035,7 @@ export class KanbanModal {
     // each just to rebuild them identically. Hash the meaningful
     // payload (columns + totals + staleness); `generatedAt` flickers each
     // poll even on no-op refreshes.
-    this.readLanded()
+    this.sayStale(null)
     const sig = this.computeResponseSignature(data)
     const wasFirstRender = this.lastResponse === null
     this.lastResponse = data
@@ -1109,7 +1057,7 @@ export class KanbanModal {
    */
   private presentUnchanged(feed: CompositeFeed): void {
     const data = this.lastResponse
-    if (!data || this.lastFetchFailed || isoDayLocal(Date.now()) !== isoDayLocal(data.generatedAt)) {
+    if (!data || isoDayLocal(Date.now()) !== isoDayLocal(data.generatedAt)) {
       this.presentFeed(feed)
       return
     }
@@ -1153,23 +1101,6 @@ export class KanbanModal {
     return JSON.stringify(drawn)
   }
 
-  /** A read landed: nothing drawn says otherwise any more. */
-  private readLanded(): void {
-    this.lastFetchFailed = false
-    this.daemonBooting = false
-    this.sayStale(null)
-  }
-
-  /** Record that the daemon is still booting, on whichever page is up. */
-  private markDaemonBooting(): void {
-    this.readFailed('daemon is starting…', true)
-  }
-
-  /** Record a failed fetch and show it on whichever page is up. */
-  private markFetchFailed(msg: string): void {
-    this.readFailed(msg, false)
-  }
-
   /**
    * One missed read, on whichever page is up. A board that has drawn rows
    * keeps them, with a line under the bar saying they are the last read's:
@@ -1177,8 +1108,6 @@ export class KanbanModal {
    * nothing to show gives the page to the failure.
    */
   private readFailed(why: string, booting: boolean): void {
-    this.lastFetchFailed = true
-    this.daemonBooting = booting
     if (this.lastResponse) { this.sayStale(why); return }
     this.renderFailure(why, booting)
     this.renderActiveViewFallback()
@@ -1307,8 +1236,8 @@ export class KanbanModal {
   private deskProjection: DeskOrder = deskOrder(new ThreadIndex([]), new Map())
   /** Lets go of the board's what-waits feed on unmount. */
   private stopBoard: (() => void) | null = null
-  /** The last parsed live read, redrawn when the hub's terminal is learned or the archive is read. */
-  private lastFeed: CompositeFeed | null = null
+  /** The feed drawn, read again while mounted; a board without the keyboard slows to once a minute. */
+  private readonly live: LiveFeed
   /**
    * Tempered and discarded fibers, which the polled live read leaves out:
    * read when Find, the reader or a view other than the Desk is opened, and
@@ -1318,7 +1247,7 @@ export class KanbanModal {
   /** The hub's terminal backs runtimes that report none; learning it redraws the last feed. */
   private readonly terminalHost = new TerminalHostReader(
     () => inLane('quiet', () => daemonFetch(`${this.shuttleBase}/api/v1/version`)),
-    () => { if (this.lastFeed && !this.lastFetchFailed) this.presentFeed(this.lastFeed) },
+    () => { this.redraw() },
   )
   /**
    * A response that arrived while a temporal view was up, waiting for the Desk
@@ -1390,39 +1319,7 @@ export class KanbanModal {
     }
   }
 
-  /** Lightweight auto-poll while mounted: every 15s, and at once when the page comes back into sight with an older read. */
-  private startPolling(): void {
-    this.stopPolling()
-    // Hidden tabs stop polling; visible but unfocused tiled windows slow
-    // down to the shared page-attention cadence.
-    this.pollTimer = window.setInterval(() => {
-      if (shouldRunVisiblePoll(this.lastFetchStartedAt, Date.now(), this.pollIntervalMs)) this.poll()
-    }, this.pollIntervalMs)
-    document.addEventListener('visibilitychange', this.handleVisibility)
-  }
-
-  private stopPolling(): void {
-    document.removeEventListener('visibilitychange', this.handleVisibility)
-    if (this.pollTimer !== null) {
-      window.clearInterval(this.pollTimer)
-      this.pollTimer = null
-    }
-  }
-
-  /** A tab shown again may not have the focus yet, so its read's age alone decides. */
-  private readonly handleVisibility = (): void => {
-    if (document.hidden) return
-    if (this.lastFetchStartedAt === null || Date.now() - this.lastFetchStartedAt >= this.pollIntervalMs) this.poll()
-  }
-
-  /**
-   * A read nobody asked for. It waits out the one under way: were it to
-   * supersede it, a daemon slower than the interval would have every answer
-   * dropped and the board would never change.
-   */
-  private poll(): void {
-    if (!this.reading) void this.fetchAndRender()
-  }
+  private startPolling(): void { this.live.start(() => { void this.fetchAndRender() }) }
 
   private closeRestPopover?: () => void
 

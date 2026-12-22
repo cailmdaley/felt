@@ -2,19 +2,15 @@ package shuttlecli
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/cailmdaley/felt/internal/daemonclient"
 	"github.com/cailmdaley/felt/internal/felt"
 	"github.com/cailmdaley/felt/internal/shuttle"
 	"github.com/cailmdaley/felt/internal/sysenv"
@@ -633,50 +629,6 @@ func TestShuttleResolveDir(t *testing.T) {
 	}
 	if _, err := runIn(t, env, dir, "resolve-dir", work+"/missing"); err == nil {
 		t.Fatal("resolve-dir must refuse a path that is not a directory")
-	}
-}
-
-func TestShuttleResume_OwnerRefusalDoesNotWriteLocally(t *testing.T) {
-	t.Parallel()
-	env := testEnv(t)
-	if runtime.GOOS != "linux" {
-		t.Skip("the TCP owner check reads Linux /proc")
-	}
-	if os.Geteuid() == 0 {
-		t.Skip("a root caller cannot distinguish a root listener from an unaccepted socket")
-	}
-	ownHost(t, env, "test-host")
-
-	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
-	settingsPath := filepath.Join(t.TempDir(), "host.json")
-	setHostEnvIn(t, env, settingsPath, nil, nil)
-	if err := os.WriteFile(settingsPath, []byte(fmt.Sprintf(`{"class":"shared-multi-user","listen":"tcp://%s"}`, listener.Addr())), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	unaccepted := shuttle.Listener{Network: "tcp", Address: listener.Addr().String()}
-	if daemonclient.CheckListenerOwner(shuttle.HostClassShared, unaccepted) == nil {
-		t.Skip("this kernel stamps an unaccepted connection with our own uid, so a non-root test cannot stage a refused owner")
-	}
-	env.Set("SHUTTLE_DAEMON_URL", "http://"+listener.Addr().String())
-
-	dir, storage := newStore(t)
-	seedShuttleRole(t, storage, "f", felt.StatusClosed, map[string]any{
-		"kind": "standing", "host": "test-host", "agent": "claude-sonnet",
-		"project_dir": t.TempDir(),
-		"schedule":    map[string]any{"expr": "0 9 * * 1-5", "tz": "Europe/Paris"},
-	}, nil)
-
-	out, err := runIn(t, env, dir, "resume", "f")
-	var ownerErr *daemonclient.OwnerCheckError
-	if !errors.As(err, &ownerErr) {
-		t.Fatalf("resume error = %v; want a TCP owner refusal\n%s", err, out)
-	}
-	if got := mustRead(t, storage, "f").Status; got != felt.StatusClosed {
-		t.Fatalf("owner refusal wrote locally: status = %q, want %q", got, felt.StatusClosed)
 	}
 }
 

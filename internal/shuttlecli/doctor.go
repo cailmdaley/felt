@@ -169,6 +169,9 @@ set): ULID uids, document id equal to uid, one slug per uid, and a host on
 every open constitution.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(daemonURLs) > 0 && !identity {
+				return fmt.Errorf("--daemon-url goes with --identity")
+			}
 			if store {
 				return delegate(cmd, a.shuttleCheckCmd(), nil)
 			}
@@ -178,9 +181,6 @@ every open constitution.`,
 					flags = append(flags, "--daemon-url", u)
 				}
 				return delegate(cmd, a.validateIdentityCmd(), nil, flags...)
-			}
-			if len(daemonURLs) > 0 {
-				return fmt.Errorf("--daemon-url goes with --identity")
 			}
 			receipt := a.collectDoctorReceipt()
 			if a.json {

@@ -72,8 +72,8 @@ defmodule ShuttleWeb.TemporalComposite do
     remotes =
       entries
       |> Enum.map(fn {name, entry} ->
-        {name, entry.etag || entry.items, entry.window,
-         stale_since(entry.stale, entry.last_polled_at), entry.stale, entry.last_error}
+        {name, entry.etag || entry.items, stale_since(entry.stale, entry.last_polled_at),
+         entry.stale, entry.last_error}
       end)
       |> Enum.sort()
 

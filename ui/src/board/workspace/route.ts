@@ -98,8 +98,8 @@ function withRouteState(value: unknown, routeState: RouteState | null): StateObj
  * (the sent files sheet) keep no entry of their own.
  */
 export class WorkspaceHistory {
-  /** Hears each route to apply; `quiet` when a scan led to it, which moves neither voice nor Rex. */
-  private readonly onRoute: (route: WorkspaceRoute, quiet: boolean) => void
+  /** Hears each route to apply. */
+  private readonly onRoute: (route: WorkspaceRoute) => void
   private started = false
   private current: WorkspaceRoute | null = null
   private currentHash = ''
@@ -120,7 +120,7 @@ export class WorkspaceHistory {
   private steps = 0
   private landing = 0
 
-  constructor(onRoute: (route: WorkspaceRoute, quiet: boolean) => void) {
+  constructor(onRoute: (route: WorkspaceRoute) => void) {
     this.onRoute = onRoute
   }
 
@@ -153,16 +153,16 @@ export class WorkspaceHistory {
     this.layered = saved?.layer ?? false
     this.origin = saved?.originView ?? CHANNELS_VIEW
     this.under = saved?.under ?? null
-    this.onRoute(route, false)
+    this.onRoute(route)
   }
 
   /**
    * Show a constitution, at one of its pages. From a view this opens the
    * reader's layer above it; inside the reader it takes the layer's place.
    */
-  enter(uid: string, owner: string, doc?: DocKey, originView?: WorkspaceOriginView, quiet = false): void {
+  enter(uid: string, owner: string, doc?: DocKey, originView?: WorkspaceOriginView): void {
     this.ensureStarted()
-    if (this.leaving) { this.queued = () => this.enter(uid, owner, doc, originView, quiet); return }
+    if (this.leaving) { this.queued = () => this.enter(uid, owner, doc, originView); return }
     const route: Extract<WorkspaceRoute, { kind: 'channel' }> = { kind: 'channel', uid, owner, ...(doc === undefined ? {} : { doc }) }
     const hash = formatRoute(route)
     if (hash === this.currentHash) return
@@ -178,7 +178,7 @@ export class WorkspaceHistory {
     }
     this.current = route
     this.currentHash = hash
-    this.onRoute(route, quiet)
+    this.onRoute(route)
   }
 
   /** Another page of the constitution shown, in the layer's place. */
@@ -205,7 +205,7 @@ export class WorkspaceHistory {
     window.history.pushState(withRouteState(null, this.routeState()), '', hash)
     this.current = route
     this.currentHash = hash
-    this.onRoute(route, false)
+    this.onRoute(route)
   }
 
   /** The address follows a page the reader settled on by itself, applying nothing. */
@@ -248,7 +248,7 @@ export class WorkspaceHistory {
     this.current = beneath
     this.currentHash = this.under!
     this.under = null
-    this.onRoute(beneath, false)
+    this.onRoute(beneath)
   }
 
   /** Leave the reader, from anywhere in it: its view, a step back; with no view below, its entry becomes the view. */
@@ -287,7 +287,7 @@ export class WorkspaceHistory {
     this.under = null
     this.current = { kind: 'overview', hash }
     this.currentHash = hash
-    this.onRoute(this.current, false)
+    this.onRoute(this.current)
   }
 
   /** The view on show was unregistered and the board went home: the address it left names the Desk in its place. */
@@ -403,7 +403,7 @@ export class WorkspaceHistory {
       this.current = { kind: 'overview', hash }
     }
     this.currentHash = hash
-    this.onRoute(this.current, false)
+    this.onRoute(this.current)
   }
 
   private readonly onPopState = (event: PopStateEvent): void => this.handleLocation(event.state)

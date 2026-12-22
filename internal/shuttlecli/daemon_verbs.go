@@ -65,6 +65,11 @@ takes this host's version first. An owner without the fiber has it created
 from this host's copy, which stays here, and then dispatches it.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if dispatchCarry {
+				if err := a.refuseUnsentCarry(cmd, args[0]); err != nil {
+					return err
+				}
+			}
 			adHoc, _ := cmd.Flags().GetBool("ad-hoc")
 			message, messageSet, err := a.readLaunchMessage(cmd, dispatchMessage, dispatchMessageFile)
 			if err != nil {

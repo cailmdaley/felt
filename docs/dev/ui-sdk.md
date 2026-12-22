@@ -19,8 +19,8 @@ The board owns actions, presentation, the gestures that ask for a popup, and its
 | Keyboard help, role picker, rest calendar shell, the pages' confirmation | `board/KeymapHelp.ts`, `RolePopover.ts`, `RestPopover.ts`, `ConfirmDialog.ts` | `@ui-sdk/web/dialog` |
 | Settings dropdown, Reader document menu | `board/workspace/SettingsMenu.ts`, `Reader.ts` | `@ui-sdk/web/popover` |
 | View tabs, phone folio strip | `board/KanbanModal.ts`, `KanbanSurfaces.ts` | `@ui-sdk/web/tabs` |
-| Dock Kind | `board/workspace/Dock.ts` | `@ui-sdk/web/segmented-control` |
-| Parent-fiber picker | `board/workspace/Dock.ts` | `@ui-sdk/web/autocomplete` |
+| Dock Kind | `board/workspace/SettingsLedger.ts` | `@ui-sdk/web/segmented-control` |
+| Parent-fiber picker | `board/workspace/SettingsLedger.ts` | `@ui-sdk/web/autocomplete` |
 | The bar Find's list: dismissal on a press outside it, a press into a framed page or Escape | `board/search/SearchPanel.ts` | core `bindLayer` with `closeOnBlur` |
 | Screen-reader announcements | `announce` callers across the board | core `announce` |
 | The console above a phone's on-screen keyboard | `board/workspace/Dock.ts` | core `bindAvoidKeyboard` |

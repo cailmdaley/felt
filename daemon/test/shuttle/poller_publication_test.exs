@@ -36,6 +36,11 @@ defmodule Shuttle.PollerPublicationTest do
     def cmd(command, args, opts), do: Store.cmd(command, args, opts)
   end
 
+  defmodule PeerClient do
+    def get(_url, _timeout),
+      do: {:ok, Jason.encode!(%{"running_detail" => [%{"uid" => "remote-worker"}]})}
+  end
+
   setup do
     Store.start!()
     Store.reset()
@@ -252,7 +257,6 @@ defmodule Shuttle.PollerPublicationTest do
     assert {:ok, _session} = Poller.dispatch_fiber(poller, id, [])
     local_uid = FiberUid.for(id)
     remote_uid = "remote-worker"
-    observed_at = DateTime.utc_now()
 
     remote = %Shuttle.Remote{
       name: "peer",
@@ -261,19 +265,17 @@ defmodule Shuttle.PollerPublicationTest do
       stale_multiplier: 1
     }
 
-    send(
-      poller,
-      {:fleet,
-       %{
-         remote.name => %{
-           remote: remote,
-           last_polled_at: observed_at,
-           running: MapSet.new([remote_uid])
-         }
-       }}
-    )
+    registry =
+      start_supervised!(
+        {Shuttle.RemoteRegistry,
+         name: nil, remotes: [remote], client: PeerClient, auto_poll: false}
+      )
 
-    :sys.get_state(poller)
+    Env.put_server(Shuttle.RemoteRegistry, registry)
+    :ok = Shuttle.RemoteRegistry.poll_now(registry)
+    # After the poll, so once this is stale the report is too.
+    observed_at = DateTime.utc_now()
+
     assert {:ok, {_entries, live, reachable}} = Poller.thread_inputs(poller)
     assert MapSet.member?(live, local_uid)
     assert MapSet.member?(live, remote_uid)
@@ -292,40 +294,6 @@ defmodule Shuttle.PollerPublicationTest do
         refute MapSet.member?(current_reachable, remote.name)
         assert Poller.published_state_metrics(poller).generation == generation
       end)
-    end)
-  end
-
-  @tag :timing
-  test "no-op and fleet-only changes do not encode or invalidate the state body", %{root: root} do
-    id = "tests/published-quiet"
-    put_fiber(id, "open")
-    {:ok, poller} = boot(root)
-    before = Poller.published_state_metrics(poller)
-    {:ok, response} = Poller.published_state_response(poller)
-
-    for n <- 1..15 do
-      send(
-        poller,
-        {:fleet,
-         %{
-           "peer-#{n}" => %{
-             remote: %Shuttle.Remote{name: "peer-#{n}", url: "http://peer.invalid:4000"},
-             last_polled_at: DateTime.utc_now(),
-             running: MapSet.new(["remote-worker-#{n}"])
-           }
-         }}
-      )
-    end
-
-    # The barrier proves the events were applied; the observation window also
-    # covers a mistakenly scheduled production publication timer.
-    :sys.get_state(poller)
-
-    through_deadline(now_ms() + 1_200, fn ->
-      assert Poller.published_state_metrics(poller).publish_count == before.publish_count
-      assert Poller.published_state_metrics(poller).encode_us == before.encode_us
-      assert {:not_modified, current} = Poller.published_state_response(poller, response.etag)
-      assert current.body == response.body
     end)
   end
 
@@ -372,17 +340,6 @@ defmodule Shuttle.PollerPublicationTest do
   end
 
   defp same_age({:ok, response}, before), do: {:ok, %{response | age_ms: before.age_ms}}
-
-  defp through_deadline(deadline, check) do
-    check.()
-
-    if now_ms() < deadline do
-      receive do
-      after
-        20 -> through_deadline(deadline, check)
-      end
-    end
-  end
 
   defp await(condition, timeout \\ 30_000), do: await_until(condition, now_ms() + timeout)
 

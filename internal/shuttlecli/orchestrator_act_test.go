@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -152,7 +153,7 @@ func TestOrchestratorSkipsArchivedAndDormantAncestors(t *testing.T) {
 		"hub/standing/run":     "hub/standing",
 		"paused/sub/task":      "paused/sub",
 	} {
-		got := orchestratorOf(storage, mustRead(t, storage, thread))
+		got := testApp(t).orchestratorOf(storage, mustRead(t, storage, thread))
 		if got == nil || got.ID != want {
 			t.Errorf("%s: orchestrator %v, want %s", thread, got, want)
 		}
@@ -164,7 +165,7 @@ func TestOrchestratorSkipsArchivedAndDormantAncestors(t *testing.T) {
 		"hub/blinding/annulus": "hub/blinding",
 		"paused/sub/task":      "paused/sub",
 	} {
-		got := containmentParentOf(storage, mustRead(t, storage, thread))
+		got := testApp(t).containmentParentOf(storage, mustRead(t, storage, thread))
 		if got == nil || got.ID != want {
 			t.Errorf("%s: containmentParentOf %v, want %s", thread, got, want)
 		}
@@ -180,7 +181,7 @@ func TestOrchestratorFollowsThePinnedParent(t *testing.T) {
 	block := oneshot()
 	block["thread_parent"] = parent
 	seedShuttleRole(t, storage, "hub/t", felt.StatusActive, block, nil)
-	got := orchestratorOf(storage, mustRead(t, storage, "hub/t"))
+	got := testApp(t).orchestratorOf(storage, mustRead(t, storage, "hub/t"))
 	if got == nil || got.ID != "hub" || got.UID != parent["uid"] || got.Name != "Hub" {
 		t.Fatalf("orchestrator %+v, want the pinned hub", got)
 	}
@@ -188,7 +189,69 @@ func TestOrchestratorFollowsThePinnedParent(t *testing.T) {
 	stray := oneshot()
 	stray["thread_parent"] = map[string]any{"uid": "01OTHER00000000000000000000", "host": "elsewhere", "slug": "other", "name": "Other"}
 	seedShuttleRole(t, storage, "lone/t", felt.StatusActive, stray, nil)
-	if got := orchestratorOf(storage, mustRead(t, storage, "lone/t")); got != nil {
+	if got := testApp(t).orchestratorOf(storage, mustRead(t, storage, "lone/t")); got != nil {
 		t.Fatalf("orchestrator %+v for a reference naming another path", got)
+	}
+}
+
+// A thread whose parent's document is in another store of this host answers to
+// that document, as the daemon's containment does: a parent at work outranks
+// the active constitutions above it, its own acts are marked, and one with a
+// verdict is passed over.
+func TestOrchestratorInAnotherStore(t *testing.T) {
+	t.Parallel()
+	yes := true
+	for _, tc := range []struct {
+		name, status string
+		tempered     *bool
+		want, acted  string
+	}{
+		{"at work", felt.StatusActive, nil, "hub", "chair-session"},
+		{"put down under an active grandparent", felt.StatusOpen, nil, "top", "top-session"},
+		{"archived", felt.StatusClosed, &yes, "top", "top-session"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			hubDir, hubs := newStore(t)
+			dir, storage := newStore(t)
+			worked := func(st *felt.Storage, id, status, session string, tempered *bool) *felt.Felt {
+				block := oneshot()
+				block["runtime"] = map[string]any{"session_uuid": session}
+				seedShuttleRole(t, st, id, status, block, tempered)
+				return mustRead(t, st, id)
+			}
+			parents := map[string]*felt.Felt{
+				"hub": worked(hubs, "hub", tc.status, "chair-session", tc.tempered),
+				"top": worked(storage, "top", felt.StatusActive, "top-session", nil),
+			}
+			block := oneshot()
+			block["thread_parent"] = map[string]any{"uid": parents["hub"].UID, "host": "test-host", "slug": "top/hub", "name": "Hub"}
+			seedShuttleRole(t, storage, "top/hub/t", felt.StatusActive, block, nil)
+
+			env := testEnv(t)
+			env.Set("SHUTTLE_STORES", hubDir+","+dir)
+			env.Set("SHUTTLE_EVENTS", "")
+			sink := filepath.Join(t.TempDir(), "events.jsonl")
+			env.Set("SHUTTLE_EVENTS_FILE", sink)
+			if out, err := runIn(t, env, dir, "post", "found it", "--fiber", "top/hub/t"); err != nil {
+				t.Fatalf("post: %v\n%s", err, out)
+			}
+			var posted boardRecord
+			if err := json.Unmarshal([]byte(fileText(t, sink)), &posted); err != nil {
+				t.Fatal(err)
+			}
+			if posted.To == nil || posted.To.Fiber != parents[tc.want].UID {
+				t.Errorf("post addressed to %+v, want %s", posted.To, tc.want)
+			}
+			for _, actor := range []string{"chair-session", "top-session"} {
+				if out, err := runIn(t, env, dir, "rest", "top/hub/t", "--local", "--actor", actor); err != nil {
+					t.Fatalf("rest: %v\n%s", err, out)
+				}
+				marked := orchestratorActed(t, storage, "top/hub/t") == runtimeValue(t, storage, "top/hub/t", "handed_off_at")
+				if marked != (actor == tc.acted) {
+					t.Errorf("rest by %s marked as its orchestrator's own: %v", actor, marked)
+				}
+			}
+		})
 	}
 }
