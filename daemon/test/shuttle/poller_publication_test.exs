@@ -257,7 +257,6 @@ defmodule Shuttle.PollerPublicationTest do
     assert {:ok, _session} = Poller.dispatch_fiber(poller, id, [])
     local_uid = FiberUid.for(id)
     remote_uid = "remote-worker"
-    observed_at = DateTime.utc_now()
 
     remote = %Shuttle.Remote{
       name: "peer",
@@ -274,6 +273,8 @@ defmodule Shuttle.PollerPublicationTest do
 
     Env.put_server(Shuttle.RemoteRegistry, registry)
     :ok = Shuttle.RemoteRegistry.poll_now(registry)
+    # After the poll, so once this is stale the report is too.
+    observed_at = DateTime.utc_now()
 
     assert {:ok, {_entries, live, reachable}} = Poller.thread_inputs(poller)
     assert MapSet.member?(live, local_uid)
