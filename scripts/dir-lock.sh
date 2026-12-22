@@ -38,11 +38,14 @@ owner_of() { readlink "$1" 2>/dev/null || true; }
 # slow one must not remove the lock its successor has since taken. An owner's
 # name is never reused, so whoever creates the marker bearing it is the only
 # one that may remove that owner's lock, and does so only while it still stands.
+# The marker is a file made under noclobber, not a directory: the Rust coreutils'
+# mkdir succeeds when another process makes the directory between its look and
+# its call, which would let two waiters through.
 break_lock() {
   marker="$lock.break.${1%%:*}"
-  mkdir "$marker" 2>/dev/null || return 0
+  (set -C; : > "$marker") 2>/dev/null || return 0
   [ "$(owner_of "$lock")" != "$1" ] || rm -f "$lock"
-  rmdir "$marker" 2>/dev/null || true
+  rm -f "$marker"
 }
 
 release() { [ "$(owner_of "$lock")" != "$mine" ] || rm -f "$lock"; }
