@@ -1,4 +1,4 @@
-import { mkdir } from 'node:fs/promises'
+import { mkdir, readdir, readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { webkit } from 'playwright-core'
@@ -25,7 +25,7 @@ const run = async (tag, b, shape, q, time, steps) => {
     const t1 = Date.now()
     await still(p); await sleep(6000)
     console.log(tag, 'labels', t1 - t0, 'long', JSON.stringify(await p.evaluate(() => window.__long)))
-    const shot = async n => { await p.screenshot({ path: `shots/${tag}-${n}.jpg`, type: 'jpeg', quality: 88 }); console.log(tag, n, await p.evaluate(() => document.querySelector('.pg-map').dataset.view)) }
+    const shot = async n => { await p.screenshot({ path: `shots/${tag}-${n}.jpg`, type: 'jpeg', quality: 80 }); console.log(tag, n, await p.evaluate(() => document.querySelector('.pg-map').dataset.view)) }
     await shot('world')
     await steps?.(p, shot)
   } catch (e) { console.log(tag, 'FAILED', e.message); await p.screenshot({ path: `shots/${tag}-failed.jpg`, type: 'jpeg' }).catch(() => {}) }
@@ -51,9 +51,16 @@ await run('phone-loom', b, phoneShape, '&map=loom', day, async (p, s) => { await
 await run('phone-small', b, phoneShape, '', eve, async (p, s) => { await tapFirst(p, s) })
 await b.close()
 const w = await webkit.launch()
-await run('webkit-loom', w, phoneShape, '&map=loom', eve, async (p, s) => { await wheelIn(p, s, 390, 844) })
+await run('webkit-loom', w, phoneShape, '&map=loom', eve, async (p, s) => {
+  for (const n of ['one', 'two']) { const l = p.locator('.map-dock-ask'); await l.tap(); await still(p); await sleep(3000); await s(n) }
+})
 await run('webkit-small', w, phoneShape, '', night, async (p, s) => { await tapFirst(p, s) })
 await w.close()
 const d = await launchBrowser({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] })
 await run('desk-loom', d, { viewport: { width: 1000, height: 640 } }, '&map=loom', day, async (p, s) => { await wheelIn(p, s, 1000, 640) })
 await d.close()
+// the pictures, for whoever reads the log
+for (const f of (await readdir('shots')).sort()) {
+  const all = (await readFile(`shots/${f}`)).toString('base64')
+  for (let i = 0; i < all.length; i += 4000) console.log(`@@${f} ${all.slice(i, i + 4000)}`)
+}
