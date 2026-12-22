@@ -579,7 +579,14 @@ defmodule Shuttle.CommitSignature do
     end
   end
 
+  # The one place the daemon runs git. Every verb reads: this gate must never
+  # move a ref, the index or the working tree (`no_store_sync_test.exs`).
+  @read_only_verbs ~w(diff log ls-files ls-tree merge-base rev-parse symbolic-ref)
+
   defp git(repo_dir, args, runner) do
+    verb = git_verb(args)
+    verb in @read_only_verbs || raise ArgumentError, "git #{verb} is not a read-only verb"
+
     full_args = [
       "--no-optional-locks",
       "--literal-pathspecs",
@@ -588,7 +595,11 @@ defmodule Shuttle.CommitSignature do
       "-c",
       "core.fsmonitor=false",
       "-c",
-      "core.hooksPath=/dev/null"
+      "core.hooksPath=/dev/null",
+      # A user's `log.showSignature` adds lines to stdout that no parser here
+      # expects, which would refuse every signed store.
+      "-c",
+      "log.showSignature=false"
       | args
     ]
 
@@ -597,6 +608,9 @@ defmodule Shuttle.CommitSignature do
       timeout_ms: @git_timeout_ms
     )
   end
+
+  defp git_verb(["-c", _setting | rest]), do: git_verb(rest)
+  defp git_verb([verb | _]), do: verb
 
   defp relative_to_repo(file_path, repo_real) do
     with {:ok, file_real} <- resolve_path(file_path) do

@@ -124,6 +124,10 @@ jobs:
         working-directory: daemon
         run: mix compile --warnings-as-errors
 
+      # The phone-audio decoder binds libopus at run time through ctypes.
+      - name: Install libopus
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libopus0
+
       - name: Run tests
         working-directory: daemon
         run: mix test
