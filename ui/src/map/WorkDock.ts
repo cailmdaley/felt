@@ -88,7 +88,7 @@ export class WorkDock {
               send: (text, id) => this.send(city, text, id),
             }),
     )
-    this.next(key)
+    this.next(city)
     this.el.hidden = false
   }
 
@@ -139,10 +139,11 @@ export class WorkDock {
     this.slot.replaceChildren(box.el)
   }
 
-  /** After an answer: that it went, and the next thread waiting. */
-  private next(key: string): void {
+  /** Under the box: that sending starts a session where none is live; after an answer, that it went and the next thread waiting. */
+  private next(city: PlacedCity): void {
+    const key = threadKey(city)
     if (this.sentTo !== key) {
-      this.text(this.foot, '')
+      this.text(this.foot, city.live === false ? 'Sending this starts its session.' : '')
       return
     }
     const next = this.hooks.next(key)

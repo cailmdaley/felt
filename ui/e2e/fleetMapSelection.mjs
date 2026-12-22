@@ -116,7 +116,7 @@ try {
   await checkLabels(d, 'desktop thread')
 
   // Off-fleet review thread offers only Open (no Temper/Discard) while its page names the foreign host;
-  // on-fleet review thread offers Discard, Temper, and Open.
+  // on-fleet review thread offers Discard, Temper, Open in Rex, and Open.
   await d.locator('.pg-map .continent-label', { hasText: 'Solstice' }).evaluate(el => el.click())
   await settled(d)
   await d.locator('.rd-row[data-target="thread"]', { hasText: 'Kappa-galaxy cross run' }).click()
@@ -133,7 +133,7 @@ try {
   await settled(d)
   assert.deepEqual(
     await d.locator('.map-surface .rd-actions button, .map-surface .rd-actions a').allTextContents(),
-    ['Discard', 'Temper', 'Open thread ›'],
+    ['Discard', 'Temper', 'Open in Rex ›', 'Open thread ›'],
   )
   console.log('fleetMapSelection: ok')
 } finally {

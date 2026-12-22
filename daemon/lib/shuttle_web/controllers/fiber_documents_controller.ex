@@ -119,7 +119,23 @@ defmodule ShuttleWeb.FiberDocumentsController do
   # deliver a fresh 200 (and a fresh cache block). The `cache` metadata rides an `x-shuttle-cache` response
   # header on BOTH 200 and 304 so the client's `refreshed_at`/`state` never
   # freeze across a run of 304s (the 304 has no body to carry it).
+  #
+  # A viewer that still holds the last ETag is answered from
+  # `remember_validator/3` without the rows being copied or stamped.
   defp serve_owner_feed(conn) do
+    versions =
+      Map.put(
+        local_feed_versions(),
+        :stores,
+        ShuttleWeb.FeltStoresController.local_origin(Shuttle.Poller.own_host_id())
+      )
+
+    conn
+    |> put_cache_header(%{cache: Shuttle.Poller.Publisher.feed_cache()})
+    |> remember_validator(versions, &build_owner_feed/1)
+  end
+
+  defp build_owner_feed(conn) do
     case cached_owner_feed() do
       {:ok, body} ->
         # The store registry rides the owner feed so a viewer's `/felt-stores`
@@ -341,16 +357,22 @@ defmodule ShuttleWeb.FiberDocumentsController do
     end)
   end
 
-  # Everything `composite_body/1` reads, by version where the rows are many.
+  # Everything `cached_owner_feed/0` reads, by version where the rows are many.
   # Activity counts by its phases, which is all the rows carry of it.
-  defp composite_versions(archived) do
+  defp local_feed_versions do
     %{
-      archived: archived,
       host: Shuttle.Poller.own_host_id(),
       feed: Shuttle.Poller.Publisher.feed_version(),
       phases:
         for({id, seen} <- Shuttle.Poller.session_activity(), do: {id, seen.phase, seen.since}),
-      bindings: Shuttle.Poller.session_bindings(),
+      bindings: Shuttle.Poller.session_bindings()
+    }
+  end
+
+  # Everything `composite_body/1` reads.
+  defp composite_versions(archived) do
+    Map.merge(local_feed_versions(), %{
+      archived: archived,
       remotes:
         Map.new(Shuttle.RemoteFiberRegistry.feed_versions(), fn {name, feed} ->
           {name, {feed.fibers, remote_origin(feed)}}
@@ -359,7 +381,7 @@ defmodule ShuttleWeb.FiberDocumentsController do
         if(archived == "false",
           do: for({origin, post} <- Shuttle.PersonPosts.received(), do: {origin, post["id"]})
         )
-    }
+    })
   end
 
   defp composite_body(params) do

@@ -98,6 +98,10 @@ defmodule Shuttle.Poller.Publisher do
   def feed_version(server \\ Shuttle.Env.server(Poller)),
     do: published_lookup(server, :feed_version, nil)
 
+  @doc "The document cache's metadata alone, as it rides every owner feed answer."
+  def feed_cache(server \\ Shuttle.Env.server(Poller)),
+    do: published_lookup(server, :feed_cache, nil)
+
   def published_worker_view(server, fiber_id) do
     server
     |> published_lookup(:worker_views, %{})
@@ -392,6 +396,7 @@ defmodule Shuttle.Poller.Publisher do
       table,
       [
         {:feed_inputs, feed_inputs},
+        {:feed_cache, cache_meta},
         {:feed_ready, state.document_cache_ready},
         {:thread_inputs, published_thread_inputs(state)},
         {:fiber_stores, published_fiber_stores(state)},

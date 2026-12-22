@@ -113,6 +113,8 @@ export interface CityInput {
   isOrchestrator?: boolean
   hasTapestry?: boolean
   rexSession?: string
+  /** Whether the owner holds a worker for the thread. */
+  live?: boolean
   /** The worker's open question, in its words, and when it asked (ms). */
   askText?: string
   askAt?: number

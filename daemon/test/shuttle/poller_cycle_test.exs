@@ -2,6 +2,42 @@ defmodule Shuttle.PollerCycleTest do
   # The Poller: poll-cycle responsiveness, stall watchdogs and eligibility gates.
   use Shuttle.Test.PollerCase, async: true
 
+  defmodule HeldDeliveryRunner do
+    @behaviour Shuttle.Runner
+
+    def cmd("shuttle", ["inbox", "thread-put"], _opts) do
+      send(Shuttle.Env.app(:held_delivery_test), {:delivering, self()})
+      receive do: (:deliver -> {~s({"refused":[],"board_errors":[]}), 0})
+    end
+
+    def cmd(command, args, opts), do: MockRunner.cmd(command, args, opts)
+  end
+
+  # Catches overlapping passes, which each route the same waiting result and
+  # pile up behind a peer slower than the poll interval.
+  test "polls that land during a delivery pass share the one that follows it" do
+    Shuttle.Test.Env.put_app_env(:held_delivery_test, self())
+    Shuttle.Test.Env.put_app_env(:felt_runner, HeldDeliveryRunner)
+
+    {:ok, poller} =
+      start_poller!(
+        runner: MockRunner,
+        poll_interval_ms: 60_000,
+        felt_stores: [MockRunner.felt_root()]
+      )
+
+    assert_receive {:delivering, first}
+    for _ <- 1..3, do: sync_poll_cycle!(poller)
+    refute_received {:delivering, _}
+
+    send(first, :deliver)
+    assert_receive {:delivering, second}
+    send(second, :deliver)
+
+    assert wait_until(fn -> :sys.get_state(poller, @state_timeout).delivery_task == nil end)
+    refute_received {:delivering, _}
+  end
+
   test "snapshot remains responsive while poll cycle is reading felt" do
     fiber = make_fiber("tests/slow-felt-read")
     MockRunner.set_fiber("tests/slow-felt-read", fiber)

@@ -211,6 +211,11 @@ defmodule Shuttle.Poller do
       # constitution with no live worker. Empty until the first report.
       pending_results: %{},
       scheduled_messages: %{},
+      # The monitor of the delivery task in flight, and the latest poll's
+      # request that arrived behind it. One pass at a time: two would hand the
+      # same result over twice, and stack up behind a slow peer.
+      delivery_task: nil,
+      delivery_waiting: nil,
       # Ids of the wakes stored for idle workers (`Shuttle.IdleWake`), so a
       # poll does not ask the inbox about one again.
       idle_wakes: MapSet.new(),
@@ -298,7 +303,8 @@ defmodule Shuttle.Poller do
       # boot verdict applies only after this boundary.
       adopted?: false,
       # The `Shuttle.Contract` reading: the daemon shells `shuttle contract` at
-      # boot and every `contract_check_interval_ms` after, and compares it to
+      # boot, looks for a changed binary every `contract_check_interval_ms`
+      # after, and compares its level to
       # `Shuttle.Contract.expected_level/0`. `ok: false` means a CLI that ran
       # reported a different level, so every shelled write this daemon makes
       # is suspect. Gates the autonomous dispatch tick the same way
@@ -866,6 +872,9 @@ defmodule Shuttle.Poller do
   @spec capture(GenServer.server(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def capture(server, yap, opts) do
     GenServer.call(server, {:capture, yap, opts}, dispatch_call_timeout_ms())
+  catch
+    # Still in the Poller's mailbox, as for `dispatch_fiber/3`.
+    :exit, {:timeout, _} -> {:error, :poller_busy}
   end
 
   @doc """
@@ -922,6 +931,9 @@ defmodule Shuttle.Poller do
   @doc false
   defdelegate record_state_request(server \\ Shuttle.Env.server(__MODULE__)), to: Publisher
 
+  # The address and epoch the receiver record committed. Delivery uses that
+  # address rather than re-resolving one from the registry, so a registry
+  # entry vanishing under a live worker cannot make its own epoch superseded.
   @doc false
   def context_receiver(server \\ Shuttle.Env.server(__MODULE__), fiber_id)
       when is_binary(fiber_id) do
@@ -1007,7 +1019,7 @@ defmodule Shuttle.Poller do
            step.("configuration", fn -> boot_state(opts, initial.self_ref, stores, auto) end),
          {:ok, contract} <-
            step.("contract_check", fn ->
-             Shuttle.Contract.refresh(Shuttle.Contract.unchecked(), state.runner)
+             Shuttle.Contract.recheck(Shuttle.Contract.unchecked(), state.runner)
            end),
          state = %{state | contract_check: contract},
          {:ok, _} <- step.("inbox_rekey", fn -> Shuttle.Inbox.rekey(stores) end),
@@ -1206,25 +1218,10 @@ defmodule Shuttle.Poller do
   defp record_daemon_heartbeat(state), do: Shuttle.Poller.Boot.record_daemon_heartbeat(state)
 
   @impl true
-  # Zombie-watcher prevention: `Shuttle.WatcherSupervisor` is a GLOBAL,
-  # application-scoped `DynamicSupervisor` — a watcher this Poller instance
-  # started under it is NOT automatically stopped when this Poller stops (a
-  # test's `start_supervised!`, `restart: :temporary`, ExUnit's on_exit
-  # teardown; equally a production restart). Left running, it keeps firing
-  # its heartbeat timer against a `poller:` name that's no longer registered
-  # (the "poller ... not registered" warning) and keeps shelling its Runner
-  # every interval — in tests, that Runner is the shared per-file MockRunner
-  # Agent, so a zombie watcher from an EARLIER test competes for that Agent's
-  # mailbox with whatever test is CURRENTLY running, occasionally pushing a
-  # `wait_until`/`assert_eventually` ceiling past its bound under load. Stop
-  # every watcher this instance tracked in `running` — same cleanup
-  # `handle_worker_exit`/`remove_running` do per-entry, just for all of them
-  # at once on the way out.
   def terminate(_reason, %State{} = state) do
     stop_poll_task(state.poll_task_pid)
     if state.change_task, do: Task.shutdown(state.change_task, :brutal_kill)
     if state.change_timer, do: Process.cancel_timer(state.change_timer)
-    Enum.each(state.running, fn {_runtime_key, meta} -> stop_watcher(meta) end)
     :ok
   end
 
@@ -1268,19 +1265,32 @@ defmodule Shuttle.Poller do
   defp log_cold_feed_once(server, cache), do: Publisher.log_cold_feed_once(server, cache)
   defp published_worker_view(server, fiber_id), do: Publisher.published_worker_view(server, fiber_id)
 
+  defp transition_info(
+         {:deliver_thread_results, _, _, _} = request,
+         %{delivery_task: task} = state
+       )
+       when is_reference(task),
+       do: {:noreply, %{state | delivery_waiting: request}}
+
   defp transition_info({:deliver_thread_results, entries, own_host, callers}, state) do
     poller = self()
     sent = state.idle_wakes
 
-    Task.Supervisor.start_child(Shuttle.TaskSupervisor, fn ->
+    deliver = fn ->
       Shuttle.Env.adopt_callers(callers)
       routing = Shuttle.Threads.deliver_results(entries, own_host)
       {counts, scheduled} = Shuttle.Threads.pending_results(entries, own_host, routing)
       send(poller, {:pending_results, counts, scheduled})
       send(poller, {:idle_wakes, Shuttle.IdleWake.run(entries, own_host, scheduled, sent)})
-    end)
+    end
 
-    {:noreply, state}
+    {:ok, pid} = Task.Supervisor.start_child(Shuttle.TaskSupervisor, deliver)
+    {:noreply, %{state | delivery_task: Process.monitor(pid), delivery_waiting: nil}}
+  end
+
+  defp transition_info({:DOWN, ref, :process, _pid, _reason}, %{delivery_task: ref} = state) do
+    if state.delivery_waiting, do: send(self(), state.delivery_waiting)
+    {:noreply, %{state | delivery_task: nil}}
   end
 
   defp transition_info(:publish_state, state) do
@@ -1459,9 +1469,21 @@ defmodule Shuttle.Poller do
     {:noreply, write_daemon_heartbeat(state)}
   end
 
+  # In a Task: a wedged CLI must not hold every launch and delivery behind it.
+  # A Task that dies leaves the reading as it was.
   defp transition_info(:check_contract, state) do
-    contract = Shuttle.Contract.refresh(state.contract_check, state.runner)
-    next = schedule_contract_check(%{state | contract_check: contract})
+    poller = self()
+    %{contract_check: reading, runner: runner} = state
+
+    Task.Supervisor.start_child(Shuttle.TaskSupervisor, fn ->
+      send(poller, {:contract_checked, Shuttle.Contract.recheck(reading, runner)})
+    end)
+
+    {:noreply, schedule_contract_check(state)}
+  end
+
+  defp transition_info({:contract_checked, contract}, state) do
+    next = %{state | contract_check: contract}
 
     # The heartbeat's `held` covers a skew: record a change in it at once.
     if contract.ok == state.contract_check.ok,
@@ -1806,47 +1828,6 @@ defmodule Shuttle.Poller do
     {:reply, measurements, state}
   end
 
-  defp transition_call({:cached_fiber_documents, opts}, _from, state) do
-    # Serve-from-cache-ALWAYS: this reply is a pure read of GenServer state, so
-    # it never blocks on the filesystem. A cold cache (before the first poll
-    # warms it) returns an empty feed with `cache.state == "cold"` rather than an
-    # error — the request path stays microsecond-fast on a slow filesystem and
-    # the viewer renders "warming" from the metadata instead of falling through
-    # to a live `felt ls` that could stall 5-12s on an overloaded login node.
-    #
-    # Owner-only kanban feed: the document cache holds every shuttle fiber
-    # PHYSICALLY ROOTED in a configured store, which includes fibers pinned to
-    # another host's `shuttle.host:`. The feed serves strictly this daemon's
-    # owned rows (the same predicate the direct FiberDocuments path applies), so
-    # a viewer reading us as a remote origin gets only what we own — no
-    # peer-mirror rows to merge or elect.
-    #
-    # `owner_feed_base/1` memoizes the filter+sort against `document_cache`'s own
-    # identity, so a request reuses it in O(1) whenever `document_cache` hasn't
-    # changed since the last request. Only the cheap runtime overlay
-    # (`stamp_runtime/3`, a no-op when nothing is running) runs fresh every time.
-    {entries, state} =
-      if state.document_cache_ready do
-        {base, state} = owner_feed_base(state)
-
-        {base
-         |> Shuttle.Pulse.stamp(pulse_rows(state))
-         |> stamp_runtime(state.running)
-         |> Snapshot.put_dispatch_errors(state.dispatch_failures)
-         |> stamp_pending_results(state), state}
-      else
-        {[], state}
-      end
-
-    stores = Keyword.get(opts, :felt_stores, state.felt_stores)
-    cache_meta = document_cache_meta(state)
-
-    {:reply,
-     {:ok,
-      Shuttle.FiberDocuments.envelope(stores, entries, cache_meta, unreadable_entries(state))},
-     state}
-  end
-
   defp transition_call({:refresh_created_document, store, uid}, _from, state) do
     if store in state.felt_stores do
       state =
@@ -1869,61 +1850,6 @@ defmodule Shuttle.Poller do
     else
       {:reply, :ok, announce_document(state, fiber_id)}
     end
-  end
-
-  defp transition_call({:session_uuid, fiber_id}, _from, state) do
-    worker = running_worker(state, fiber_id)
-    {:reply, worker_session_uuid(worker, cached_fiber(state, fiber_id)), state}
-  end
-
-  # The address and epoch the receiver record committed. Delivery uses that
-  # address rather than re-resolving one from the registry, so a registry
-  # entry vanishing under a live worker cannot make its own epoch superseded.
-  defp transition_call({:context_receiver, fiber_id}, _from, state) do
-    reply =
-      case running_worker(state, fiber_id) do
-        nil ->
-          {:error, :no_worker}
-
-        %{context_epoch: epoch, context_address: address}
-        when is_integer(epoch) and is_binary(address) ->
-          {:ok, address, epoch}
-
-        _ ->
-          {:error, :authority_unknown}
-      end
-
-    {:reply, reply, state}
-  end
-
-  defp transition_call({:live_worker, fiber_id}, _from, state) do
-    reply =
-      case running_worker(state, fiber_id) do
-        nil ->
-          nil
-
-        worker ->
-          id = Map.get(worker, :fiber_id) || fiber_id
-
-          fiber =
-            case fetch_fiber_full(id, state) do
-              {:ok, fiber} -> fiber
-              {:error, _} -> cached_fiber(state, id)
-            end
-
-          %{
-            session: worker.session,
-            session_uuid: worker_session_uuid(worker, fiber),
-            cli: worker_cli(worker, fiber)
-          }
-      end
-
-    {:reply, reply, state}
-  end
-
-  defp transition_call({:worker_status, fiber_id}, _from, state) do
-    # `running_worker` resolves a uid or slug input through `running_key`'s scan.
-    {:reply, running_worker(state, fiber_id), state}
   end
 
   defp transition_call({:migrate, _, _, _}, _from, %{reconciliation_hold: hold} = state)
@@ -2435,7 +2361,9 @@ defmodule Shuttle.Poller do
     }
 
     log_unreadable(previous_state, state)
-    state = reconcile(state, sessions, listings_ok?)
+    # Rows a listing gave this cycle; a failed store's are last known.
+    listed = Enum.filter(candidates, &is_map_key(store_listings, new_store_map[&1["id"]]))
+    state = reconcile(state, sessions, listings_ok?, listed, document_cache)
 
     standing_roles = StandingRoles.standing_roles_from_candidates(candidates)
     Shuttle.FiberAddresses.put_polled(polled_addresses(candidates, new_store_map))
@@ -3530,13 +3458,13 @@ defmodule Shuttle.Poller do
   # fresh reads, so a worker that closed its fiber mid-poll would still look
   # active in them, be re-adopted, and be killed during its own final act.
   # `sessions` is this cycle's `list_shuttle_sessions/1` scan.
-  defp reconcile(%State{} = state, sessions, listings_ok?) do
+  defp reconcile(%State{} = state, sessions, listings_ok?, listed, document_cache) do
     state = %{state | orphans: []}
     before = state.running
 
     state =
       case sessions do
-        {:ok, _names} -> reconcile_worker_exits(state)
+        {:ok, _names} -> reconcile_worker_exits(state, listed, document_cache)
         _incomplete -> state
       end
 
@@ -3555,9 +3483,12 @@ defmodule Shuttle.Poller do
     SessionReconciliation.reconcile_orphaned_sessions(state, sessions, listings_ok?)
   end
 
-  defp reconcile_worker_exits(%State{} = state) do
+  defp reconcile_worker_exits(%State{} = state, listed, document_cache) do
+    rows = Enum.group_by(listed, &runtime_key_for_fiber/1)
+
     Enum.reduce(state.running, state, fn {runtime_key, meta}, state_acc ->
-      with {:ok, fiber} <- fetch_fiber_full(runtime_key, state_acc),
+      with false <- listed_working?(rows[runtime_key], document_cache[runtime_key], meta),
+           {:ok, fiber} <- fetch_fiber_full(runtime_key, state_acc),
            fiber = with_run_launch(fiber, meta),
            true <- Shuttle.Lifecycle.exit_ends_worker?(fiber) do
         SessionReconciliation.reap_exited_session(
@@ -3572,6 +3503,20 @@ defmodule Shuttle.Poller do
       end
     end)
   end
+
+  # A worker's only row in this cycle's listing, showing no exit, is as good as
+  # reading its document again. An exit is read afresh before it ends anything,
+  # as is a missing or unreadable row, a uid that two rows share, and a document
+  # the daemon read again since the listing began.
+  defp listed_working?([row], %{entry: %{fiber: cached}}, meta) do
+    row["unreadable"] in [nil, false] and
+      not Enum.any?(
+        [row, cached],
+        &Shuttle.Lifecycle.exit_ends_worker?(with_run_launch(&1, meta))
+      )
+  end
+
+  defp listed_working?(_rows, _cached, _meta), do: false
 
   # The tracked worker's own launch time stands over a document whose
   # `dispatched_at` lags it (a launch whose runtime marker failed to write), so
@@ -3707,7 +3652,7 @@ defmodule Shuttle.Poller do
       {:ok, fiber} ->
         case Map.get(fiber, "uid") do
           uid when is_binary(uid) and uid != "" ->
-            stop_live_session(state, slug, untracked_session(state, fiber, slug, uid))
+            stop_live_session(state, slug, untracked_session(state, slug, uid))
 
           _ ->
             {:ok, :no_session}
@@ -3719,7 +3664,7 @@ defmodule Shuttle.Poller do
     end
   end
 
-  defp untracked_session(state, _fiber, slug, uid) do
+  defp untracked_session(state, slug, uid) do
     session = Dispatcher.session_name(slug, uid)
     session = session && Shuttle.Terminal.worker_name(state.runner, session)
     if session && already_running_session?(state, session), do: session
@@ -3925,16 +3870,11 @@ defmodule Shuttle.Poller do
   # `has-session` as present, so reconcile won't drop a live worker's running
   # entry (nor free its name for a resume) on a transient tmux failure — only a
   # confirmed `:gone` does. The reconcile/liveness twin of dispatch's
-  # check_not_running.
+  # check_worker.
   @doc false
   def already_running_session?(%State{} = state, session) do
     Shuttle.WorkerBackend.present?(state.runner, session)
   end
-
-  # The fiber's live terminal worker session, else nil.
-  @doc false
-  def live_tmux_session(%State{} = state, fiber_id, uid),
-    do: live_session_for_fiber(state, fiber_id, uid)
 
   # Does this daemon track a worker for the fiber? Matched by slug and by
   # runtime key: a fiber renamed mid-flight has the OLD slug in its running
@@ -3947,7 +3887,7 @@ defmodule Shuttle.Poller do
   # Tracked assignments retain ownership on uncertainty. For an untracked
   # fiber, use the dispatcher's gate against its current durable evidence.
   @doc false
-  def open_session?(%State{} = state, fiber_id, runtime_key, _uid) do
+  def open_session?(%State{} = state, fiber_id, runtime_key) do
     open_worker_check(state, fiber_id, runtime_key) != :ok
   end
 
@@ -4202,7 +4142,7 @@ defmodule Shuttle.Poller do
       (Keyword.get(opts, :force, false) or Keyword.get(opts, :inbox_replace, false)) and
         Keyword.get(opts, :resume_mode) == "fresh"
 
-    if forced_fresh? and open_session?(state, fiber_id, runtime_key, uid) do
+    if forced_fresh? and open_session?(state, fiber_id, runtime_key) do
       cut_open_session(state, fiber_id, uid)
     else
       {:ok, state}

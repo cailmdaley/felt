@@ -16,7 +16,10 @@ defmodule Shuttle.Terminal.ReceiptsTest do
       {"", 0}
     end
 
-    def cmd("tmux", _args, _opts), do: Process.get(:tmux, {"no server running", 1})
+    def cmd("tmux", args, _opts) do
+      send(self(), {:tmux_asked, hd(args)})
+      Process.get(:tmux, {"no server running", 1})
+    end
 
     def cmd("ps", ["-ww", "-o", "args=", "-p", pid], _opts) do
       send(self(), {:ps_pid, pid})
@@ -105,6 +108,53 @@ defmodule Shuttle.Terminal.ReceiptsTest do
     assert Receipts.status(Runner, name) == :running
     assert Terminal.status(Runner, name) == :alive
     refute_received :ps_scan
+  end
+
+  # Watchers and polls check every live worker every few seconds: a check that
+  # starts tmux or ps is a steady load on the host.
+  test "checking a live worker, launched or claimed, starts no process", %{dir: dir} do
+    {launched, script} = launched(dir)
+    pid = next_pid()
+    started(launched, pid)
+    proc(dir, pid, "bash -l #{script}")
+    claimed = claimed(dir, next_pid(), "12345")
+
+    for name <- [launched, claimed] do
+      assert Terminal.status(Runner, name) == :alive
+      assert Terminal.present?(Runner, name)
+    end
+
+    refute_received {:tmux_asked, _}
+    refute_received :ps_scan
+  end
+
+  # The board offers a worker's terminal by its observed holder, which the
+  # receipt alone cannot name.
+  test "an inventory records each worker's terminal and forgets one no terminal shows",
+       %{dir: dir} do
+    uid = Shuttle.Test.FiberUid.for("holder")
+    name = "leaf-#{uid}-shuttle"
+    script = Path.join(dir, "shuttle-run-#{name}.1.sh")
+    {:ok, _} = Receipts.put(name, script, "#!/bin/bash\n")
+    started(name, 4_242)
+    proc(dir, 4_242, "bash -l #{script}")
+
+    Process.put(:tmux, {name <> "\n", 0})
+    Process.put(:ps_scan, {"4242 1 bash -l #{script}\n", 0})
+    assert {:ok, [^name]} = Terminal.list_workers(Runner)
+    assert Terminal.status(Runner, name) == :alive
+    assert Terminal.observed_id(name) == "tmux"
+
+    Process.put(:tmux, {"no server running", 1})
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:ok, [^name]} = Terminal.list_workers(Runner)
+      end)
+
+    assert log =~ "tmux cannot see session #{name}, but its worker is running"
+    assert Terminal.status(Runner, name) == :alive
+    assert Terminal.observed_id(name) == nil
   end
 
   test "a reused pid is not the worker", %{dir: dir} do

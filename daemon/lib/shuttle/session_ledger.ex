@@ -235,6 +235,19 @@ defmodule Shuttle.SessionLedger do
         do: {session, uid}
   end
 
+  @doc """
+  What this host's ledger last paired each of `sessions` with on `host`, or
+  every session there: `fiber` and `at`, with `fiber_uid` and `harness` when
+  recorded.
+
+  Opts (for tests): `:path`.
+  """
+  @spec pairings(String.t(), [String.t()] | :all, keyword()) :: %{
+          String.t() => Index.pairing()
+        }
+  def pairings(host, sessions, opts \\ []),
+    do: Index.pairings(Keyword.get(opts, :path, default_path()), host, sessions)
+
   defp owners(sessions, opts),
     do: Index.owners(Keyword.get(opts, :path, default_path()), sessions)
 
@@ -281,10 +294,23 @@ defmodule Shuttle.SessionLedger do
     # order) — with a substring prefilter so only candidate lines are decoded.
     [path, path <> @rotated_suffix]
     |> Enum.filter(&Shuttle.FS.regular?/1)
-    |> Enum.find_value(&newest_match(&1, uid, "uid"))
+    |> Enum.find_value(fn file ->
+      # A lineage rung is only useful if it names a transcript.
+      newest_match(file, uid, "uid", &(presence(&1["session"]) != nil))
+    end)
   end
 
   def latest_for_uid(_uid, _opts), do: nil
+
+  @doc "The newest ledger line `host` wrote for the terminal `tmux`, or `nil`."
+  @spec latest_for_tmux(String.t(), String.t(), keyword()) :: record() | nil
+  def latest_for_tmux(tmux, host, opts \\ []) do
+    path = Keyword.get(opts, :path, default_path())
+
+    [path, path <> @rotated_suffix]
+    |> Enum.filter(&Shuttle.FS.regular?/1)
+    |> Enum.find_value(&newest_match(&1, tmux, "tmux", fn row -> row["host"] == host end))
+  end
 
   @doc "Newest terminal identity match, decoding only lines containing a candidate identity."
   def latest_for_terminal(name, opts \\ []) do
@@ -323,9 +349,8 @@ defmodule Shuttle.SessionLedger do
   end
 
   # Newest-first scan of one ledger file for the line whose `key` equals
-  # `needle`. A `"uid"` match additionally requires a non-empty session — a
-  # lineage rung is only useful if it names a transcript.
-  defp newest_match(file, needle, key) do
+  # `needle` and that passes `also`.
+  defp newest_match(file, needle, key, also \\ fn _ -> true end) do
     file
     |> Shuttle.FS.read!()
     |> String.split("\n", trim: true)
@@ -333,7 +358,7 @@ defmodule Shuttle.SessionLedger do
     |> Enum.find_value(fn line ->
       with true <- String.contains?(line, needle),
            {:ok, %{^key => ^needle} = record} <- Jason.decode(line),
-           true <- key != "uid" or (is_binary(record["session"]) and record["session"] != "") do
+           true <- also.(record) do
         record
       else
         _ -> nil

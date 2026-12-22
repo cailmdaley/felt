@@ -1,7 +1,7 @@
 defmodule Shuttle.BoardFamily do
   @moduledoc "Resolve board records against the current constitution tree."
 
-  alias Shuttle.{Board, EventStream, Messaging, SessionBinding, Threads}
+  alias Shuttle.{Board, EventStream, SessionBinding, SessionLedger, Threads}
 
   @doc "Build a session index from cached worker identities and receiver succession."
   def session_index(entries, own_host, bindings \\ EventStream.session_bindings()) do
@@ -23,7 +23,7 @@ defmodule Shuttle.BoardFamily do
         end
       end)
 
-    local = Messaging.cached_session_fiber_index(own_host).fibers_by_session
+    local = SessionLedger.pairings(own_host, :all)
 
     refs = index(entries)
 
