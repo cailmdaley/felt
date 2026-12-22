@@ -1,8 +1,8 @@
 import { spawnSync } from 'node:child_process'
+import { suitesFor } from './suites.mjs'
 
-// Header, living-report and map-view journeys register with the workspace suite.
-// The *-live probes require a running daemon and stay opt-in.
-for (const suite of ['workspace', 'changeSmoke', 'consolePicker', 'actionMenu', 'modalOverlays', 'threadPage', 'deskPage', 'channelsPage', 'forms', 'popovers', 'channels', 'railGesture', 'fleetMapGestures', 'fleetMapSelection', 'requestBudget', 'performance', 'voice']) {
+const shard = process.argv.find(argument => argument.startsWith('--shard='))?.slice('--shard='.length)
+for (const suite of suitesFor(shard)) {
   console.log(`\n=== ${suite} ===`)
   const result = spawnSync(process.execPath, [`e2e/${suite}.mjs`], { stdio: 'inherit', env: process.env })
   if (result.error) console.error(result.error)

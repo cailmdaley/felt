@@ -10,13 +10,14 @@ Run `cd ui && npm run e2e` for every headless harness browser journey: workspace
 The command builds both bundles, runs every suite even when one fails, and exits nonzero on any failure.
 Each suite launches its own headless Chrome, and the board's Google Fonts are served from a cache under `ui/node_modules/.cache/e2e-fonts` after their first fetch.
 The workspace suite runs its journeys four at a time, each in its own context (`E2E_JOBS` changes the count), prints each journey's time, and takes `E2E_ONLY=<regex>` to run the journeys it names; the whole command takes about three and a half minutes on a laptop.
-CI runs it on every push to `main` as the Journeys job, beside the UI job and waited on by none; the job takes six to nine minutes on a GitHub runner, Chromium install included.
+CI runs it on every push to `main` and every pull request as the Journeys job, beside the UI job and waited on by none.
+The job is split in three legs, each building the harness and running the suites that `npm run e2e -- --shard=1/3` (2/3, 3/3) names; [`ui/e2e/suites.mjs`](https://github.com/cailmdaley/felt/blob/main/ui/e2e/suites.mjs) lists every suite, and a new one goes there with its rough seconds.
 The `*-live.mjs` probes require a live daemon and are opt-in, separate from this harness gate.
 
 `cd ui && npm run e2e:change` builds the change-reader ES-module harness and checks every virtual diff window, including open shadow DOM, against an independent parse of real `git diff` output.
 The fixtures cover story excerpts, tests, remaining hunks, folded generated files, hostile filenames and a blocked lazy Go grammar chunk, on desktop and phone.
 The source of truth is Git's changed side, line number and text, not the CLI bundle's hunks or the highlighting library's parser.
-The full `npm run e2e` recipe and CI include this gate.
+The full `npm run e2e` recipe, and so CI's Journeys job, includes this gate.
 The browser is found as `bin/shared-browser` finds its own (see [layout.md](layout.md#browser-checks)); `CHROME_PATH` names one, or install Chromium with `npx playwright-core install chromium`.
 `CHANGE_DOM_INJECT_LOSS=1 npm run e2e:change` removes rendered changed rows before comparison and must exit nonzero.
 The unit contract test and browser gate create their own disposable Git histories; neither needs an origin remote or old commits in the source checkout.
