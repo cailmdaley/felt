@@ -9,6 +9,7 @@ import type { Frame, Standing } from './engine.js'
 import type { Gl, Uniforms } from './gl.js'
 import type { TownPlan } from './plan.js'
 import type { Land } from './raise.js'
+import { spread, whole, type Steps } from './spread.js'
 import * as S from './shaders.js'
 
 const { min, max, sin, cos, floor, hypot, PI, sqrt, pow } = Math
@@ -112,21 +113,19 @@ function crown(seed: number, wide: number, low: number, clumps: number): Leaf[] 
 }
 
 /** The eight kinds: four that keep to the heights, four of the lowlands. */
-function models(): Leaf[][] {
-  return [
-    spruce(1, 0.24),
-    spruce(2, 0.19),
-    spruce(3, 0.27),
-    crown(4, 0.23, 0.42, 26), // a pine, its trunk bare below
-    crown(5, 0.36, 0.14, 52),
-    crown(6, 0.31, 0.1, 44),
-    crown(7, 0.4, 0.2, 56),
-    crown(8, 0.2, 0.12, 36), // tall and narrow
-  ]
-}
+const MODELS: (() => Leaf[])[] = [
+  () => spruce(1, 0.24),
+  () => spruce(2, 0.19),
+  () => spruce(3, 0.27),
+  () => crown(4, 0.23, 0.42, 26), // a pine, its trunk bare below
+  () => crown(5, 0.36, 0.14, 52),
+  () => crown(6, 0.31, 0.1, 44),
+  () => crown(7, 0.4, 0.2, 56),
+  () => crown(8, 0.2, 0.12, 36), // tall and narrow
+]
 
 /** A handful of trees standing together, as one portrait. */
-function stand(of: Leaf[][], seed: number, high: boolean): Leaf[] {
+function* stand(of: Leaf[][], seed: number, high: boolean): Steps<Leaf[]> {
   const r = random(seed + 40),
     out: Leaf[] = []
   for (let i = 0; i < 13; i++) {
@@ -137,6 +136,7 @@ function stand(of: Leaf[][], seed: number, high: boolean): Leaf[] {
       s = 0.3 + 0.17 * r(),
       m = of[(high ? 0 : 4) + floor(r() * 4)]
     for (const l of m) if (r() < 0.45) out.push([x + l[0] * s, l[1] * s, z + l[2] * s, l[3] * s * 1.6, l[4], l[5], l[6], l[7], l[8] * (0.45 + 0.55 * min(1, l[1] * 1.6)), l[9]])
+    yield
   }
   return out
 }
@@ -185,8 +185,10 @@ void main(){ vec4 t=texture(uPortN,vUV); float a=clamp((t.a-.42)/max(fwidth(t.a)
   vec3 l=alb*(uSunCol*nl*vL.x*mix(.35,1.,c.g)+mix(uHorizon*.60+uAmb*.45,uAmb*1.25,N.y*.5+.5)*ao*1.1)+alb*vec3(1.5,1.6,.5)*uSunCol*vL.x*pow(vL.z,3.)*c.g*.8+(alb*1.3+.01)*vF*c.g;
   o=vec4(l*vM+vA,a); }`
 
+type Box = Pick<Land, 'x0' | 'z0' | 'size'>
+
 /** Where people built: houses, the ground in front of them so that no tree hides them, fields and roads. */
-export function clearing(plan: TownPlan, land: Land, n: number): Uint8Array {
+export function* clearing(plan: TownPlan, land: Box, n: number): Steps<Uint8Array> {
   const out = new Uint8Array(n * n),
     k = n / land.size
   /** Everything within `r` of a line. */
@@ -205,7 +207,8 @@ export function clearing(plan: TownPlan, land: Land, n: number): Uint8Array {
         if (hypot(px - dx * t, pz - dz * t) <= rr) out[j * n + i] = 255
       }
   }
-  for (const p of plan.places) {
+  for (const [i, p] of plan.places.entries()) {
+    if (i % 64 === 63) yield
     const c = p.corners
     if (!c) {
       // the map looks north, so what stands to the south of a building stands before it
@@ -215,8 +218,10 @@ export function clearing(plan: TownPlan, land: Land, n: number): Uint8Array {
     const m = c.length / 2
     for (let i = 0; i < m; i++) line((c[i * 2] + p.x) / 2, (c[i * 2 + 1] + p.z) / 2, (c[((i + 1) % m) * 2] + p.x) / 2, (c[((i + 1) % m) * 2 + 1] + p.z) / 2, 0.09)
   }
-  for (const { path, width } of plan.roads)
+  for (const { path, width } of plan.roads) {
     for (let i = 2; i < path.length; i += 2) line(path[i - 2], path[i - 1], path[i], path[i + 1], width / 2 + 0.02)
+    yield
+  }
   return out
 }
 
@@ -233,29 +238,46 @@ export class Forest implements Standing {
   private plan: TownPlan | null = null
   private clear: WebGLTexture | null = null
   private held: { gl: Gl; land: Land } | null = null
+  private work: Steps | null = null
+  /** The plan and the box that `clear` was made for. */
+  private made = ''
+  private plans = 0
+  private readonly wake?: () => void
+
+  /** With `wake`, new clearings are cut a few milliseconds at a time, and `wake` is called when they show. */
+  constructor(wake?: () => void) {
+    this.wake = wake
+  }
 
   /** Make room for what people built, and plant the trees of its gardens. */
   around(plan: TownPlan): void {
     this.plan = plan
+    this.plans++
     if (this.held) this.make()
   }
 
+  *ready(gl: Gl): Steps {
+    if (this.portraits) return
+    gl.program('portrait', PORTRAIT_VS, PORTRAIT_FS)
+    yield
+    gl.program('tree', TREE_VS, TREE_FS)
+    yield
+    const portraits = yield* this.paint(gl)
+    const g = gl.gl,
+      vao = g.createVertexArray(),
+      tiles = g.createBuffer()
+    g.bindVertexArray(vao)
+    g.bindBuffer(g.ARRAY_BUFFER, tiles)
+    g.enableVertexAttribArray(0)
+    g.vertexAttribPointer(0, 3, g.FLOAT, false, 0, 0)
+    g.vertexAttribDivisor(0, 1)
+    g.bindVertexArray(null)
+    this.mesh = { vao, tiles }
+    this.portraits = portraits
+  }
+
   settle(gl: Gl, land: Land): void {
-    if (!this.portraits) {
-      gl.program('portrait', PORTRAIT_VS, PORTRAIT_FS)
-      gl.program('tree', TREE_VS, TREE_FS)
-      this.portraits = this.paint(gl)
-      const g = gl.gl,
-        vao = g.createVertexArray(),
-        tiles = g.createBuffer()
-      g.bindVertexArray(vao)
-      g.bindBuffer(g.ARRAY_BUFFER, tiles)
-      g.enableVertexAttribArray(0)
-      g.vertexAttribPointer(0, 3, g.FLOAT, false, 0, 0)
-      g.vertexAttribDivisor(0, 1)
-      g.bindVertexArray(null)
-      this.mesh = { vao, tiles }
-    }
+    whole(this.ready(gl))
     // cited ground, a little widened, because covers wander at their edges
     const n = 128,
       has = new Uint8Array(n * n),
@@ -270,41 +292,72 @@ export class Forest implements Standing {
     }
     this.woods = { n, has }
     this.held = { gl, land }
+    this.dirty = true
     this.make()
   }
 
-  /** The map of cleared ground: 255 where no tree of the forest may stand. */
   private make(): void {
+    const { land } = this.held!,
+      { wake } = this,
+      made = [this.plans, land.x0, land.z0, land.size].join()
+    // a finer land in the same box keeps its clearings
+    if (made === this.made) return
+    this.made = made
+    const work = (this.work = this.cut())
+    if (!wake) return whole(work)
+    void spread(work, () => work === this.work).then(() => {
+      if (work === this.work) wake()
+    })
+  }
+
+  /** The map of cleared ground: 255 where no tree of the forest may stand. */
+  private *cut(): Steps {
     const { gl, land } = this.held!,
       g = gl.gl,
       n = this.plan ? CLEAR : 1
-    this.clear ??= g.createTexture()
-    g.bindTexture(g.TEXTURE_2D, this.clear)
-    g.pixelStorei(g.UNPACK_ALIGNMENT, 1)
-    g.texImage2D(g.TEXTURE_2D, 0, g.R8, n, n, 0, g.RED, g.UNSIGNED_BYTE, this.plan ? clearing(this.plan, land, n) : new Uint8Array(1))
-    g.pixelStorei(g.UNPACK_ALIGNMENT, 4)
-    gl.sampling(false)
-    this.shade.uClear = this.clear
+    // until it is cut, no wood is cleared
+    if (!this.clear) this.keep(new Uint8Array(1), 1)
+    const bytes = this.plan ? yield* clearing(this.plan, land, n) : new Uint8Array(1)
+    g.deleteTexture(this.clear)
+    this.keep(bytes, n)
     this.dirty = true
+  }
+  private keep(bytes: Uint8Array, n: number): void {
+    this.shade.uClear = this.clear = this.held!.gl.image(n, n, bytes, { channels: 1, mips: false })
   }
 
   /** Every portrait, drawn large and brought down smooth: normals and openings, then tints. */
-  private paint(gl: Gl): [WebGLTexture, WebGLTexture] {
+  private *paint(gl: Gl): Steps<[WebGLTexture, WebGLTexture]> {
     const g = gl.gl,
       cell = gl.small ? CELL_SMALL : CELL,
       w = KINDS * cell,
       h = 2 * cell,
-      singles = models()
-    const all = [...singles, ...singles.map((_, i) => stand(singles, i, i < 4))],
-      f: number[] = []
-    all.forEach((m, cell) => {
-      for (const [x, y, z, s, nx, ny, nz, tint, open, wood] of m) f.push(x, y, z, s, nx, ny, nz, tint, open, wood, cell)
-    })
+      singles: Leaf[][] = [],
+      leaves: Float32Array[] = []
+    for (let i = 0; i < KINDS * 2; i++) {
+      const m = i < KINDS ? MODELS[i]() : yield* stand(singles, i - KINDS, i - KINDS < 4)
+      if (i < KINDS) singles.push(m)
+      yield
+      const f = new Float32Array(m.length * 11)
+      for (let k = 0; k < m.length; k++) {
+        f.set(m[k], k * 11)
+        f[k * 11 + 10] = i
+        if (k % 8192 === 8191) yield
+      }
+      leaves.push(f)
+      yield
+    }
     const vao = g.createVertexArray(),
-      buffer = g.createBuffer()
+      buffer = g.createBuffer(),
+      bytes = leaves.reduce((sum, f) => sum + f.byteLength, 0)
     g.bindVertexArray(vao)
     g.bindBuffer(g.ARRAY_BUFFER, buffer)
-    g.bufferData(g.ARRAY_BUFFER, new Float32Array(f), g.STATIC_DRAW)
+    g.bufferData(g.ARRAY_BUFFER, bytes, g.STATIC_DRAW)
+    let at = 0
+    for (const f of leaves) {
+      g.bufferSubData(g.ARRAY_BUFFER, at, f)
+      at += f.byteLength
+    }
     ;[4, 4, 3].forEach((size, i) => {
       g.enableVertexAttribArray(i)
       g.vertexAttribPointer(i, size, g.FLOAT, false, 44, [0, 16, 32][i])
@@ -328,7 +381,7 @@ export class Forest implements Standing {
     g.clear(g.COLOR_BUFFER_BIT | g.DEPTH_BUFFER_BIT)
     gl.use('portrait', { uLean: [cos(PITCH), sin(PITCH)] })
     g.bindVertexArray(vao)
-    g.drawArraysInstanced(g.TRIANGLE_STRIP, 0, 4, f.length / 11)
+    g.drawArraysInstanced(g.TRIANGLE_STRIP, 0, 4, bytes / 44)
     g.disable(g.DEPTH_TEST)
     g.bindVertexArray(null)
     g.deleteVertexArray(vao)

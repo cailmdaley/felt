@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { CountingGl, textureReads } from './countingGl'
-import { Engine, type Eye } from './engine'
+import { Engine, type Eye, type Shown } from './engine'
 import { Forest } from './forest'
 import { MOVING_PIXELS, Pace } from './pace'
 import { planTowns, type Dweller } from './plan'
@@ -22,6 +22,7 @@ const LIMIT = {
   megabytes: 90,
   /** Working out the finest land: millions of pixels, and the most memory held on the way. */
   landing: 20,
+  changing: 160,
   peak: 130,
   groundReads: 30,
   waterReads: 26,
@@ -80,6 +81,7 @@ draw(moving, 1)
 draw(1, 0)
 draw(1, 0)
 const landing = gl.measure(() => engine.setLand(finest)).pixels
+const { peak } = gl
 
 describe('what the map costs a phone', () => {
   for (const dist of [180, 60, 18, 7]) {
@@ -94,6 +96,19 @@ describe('what the map costs a phone', () => {
       expect(canvas * moving ** 2).toBeLessThanOrEqual(MOVING_PIXELS.small * 1.001)
     })
   }
+  it('raises the finest land in many short steps, and shows it in one', () => {
+    const steps = engine.raise(finest, true),
+      before = engine.land
+    let count = 0,
+      step = steps.next()
+    for (; !step.done; step = steps.next()) count++
+    expect(count).toBeGreaterThan(40)
+    expect(engine.land).toBe(before)
+    // nothing is left to bake
+    expect(gl.measure(() => engine.show(step.value as Shown)).pixels).toBe(0)
+    // one finest land over another, when the notes have changed what grows
+    expect(gl.peak / 1e6).toBeLessThan(LIMIT.changing)
+  })
   it('keeps the ground while nothing but water moves', () => {
     engine.eye = eye(60)
     draw(1, 1)
@@ -115,7 +130,7 @@ describe('what the map costs a phone', () => {
   })
   it('raises the finest land in a few frames of work', () => {
     expect(landing / 1e6).toBeLessThan(LIMIT.landing)
-    expect(gl.peak / 1e6).toBeLessThan(LIMIT.peak)
+    expect(peak / 1e6).toBeLessThan(LIMIT.peak)
   })
   it('holds little memory at rest', () => {
     engine.eye = { ...eye(60), x: 1 }

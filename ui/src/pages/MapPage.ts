@@ -804,9 +804,14 @@ export class MapPage {
     if (this.worldBuilding) return
     this.worldBuilding = true
     this.loadingMsg.textContent = STAGES.build
-    this.worlds
+    let placed: Promise<void> = this.worlds
       .build({ bundle: this.bundle!, finest: FINEST }, part => {
-        if (!this.disposed && this.worldKey === key) this.refine(part)
+        // Not before the world it belongs to stands.
+        placed = placed.then(() => (this.worldKey === key ? this.refine(part) : undefined)).catch(console.error)
+      })
+      .then(async world => {
+        if (!this.disposed && this.structureKey() === key) await this.landscape?.prepare(world.land)
+        return world
       })
       .then(
         world => {
@@ -944,8 +949,10 @@ export class MapPage {
   }
 
   /** A finer land under the world on screen, or the towns that belong on it. */
-  private refine({ land, towns }: Finer): void {
-    if (!this.atlas) return
+  private async refine({ land, towns }: Finer): Promise<void> {
+    const { worldGen } = this
+    if (land) await this.landscape!.prepare(land)
+    if (this.disposed || worldGen !== this.worldGen) return
     if (land) {
       this.landscape!.setLand(land)
       this.landGen++

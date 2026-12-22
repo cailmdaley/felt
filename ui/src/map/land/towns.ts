@@ -9,6 +9,7 @@ import type { Frame, Standing, View } from './engine.js'
 import type { Gl } from './gl.js'
 import { formOf, seedOf, type Dweller, type Place, type TownPlan } from './plan.js'
 import type { Land } from './raise.js'
+import { spread, whole, type Steps } from './spread.js'
 import * as S from './townshade.js'
 
 const { min, max, floor, hypot } = Math
@@ -223,7 +224,7 @@ export class Towns implements Standing {
   private stood: (Stood | null)[] = []
   /** The people the standing buildings belong to: the last ones, until new ones stand. */
   private shown: { plan: TownPlan; people: readonly Dweller[] } | null = null
-  private work: Generator<void, void> | null = null
+  private work: Steps | null = null
   private readonly wake?: () => void
   private streams: {
     blocks: Stream
@@ -313,20 +314,13 @@ export class Towns implements Standing {
     this.work?.return()
     const work = (this.work = this.lay()),
       { wake } = this
-    if (!wake) {
-      while (!work.next().done);
-      return
-    }
-    const go = () => {
-      if (work !== this.work) return
-      const until = performance.now() + 5
-      while (performance.now() < until) if (work.next().done) return wake()
-      setTimeout(go)
-    }
-    setTimeout(go)
+    if (!wake) return whole(work)
+    void spread(work, () => work === this.work).then(() => {
+      if (work === this.work) wake()
+    })
   }
 
-  private *lay(): Generator<void, void> {
+  private *lay(): Steps {
     const { gl: G, land, ground } = this.held!,
       { gl } = G,
       plan = this.plan!,
