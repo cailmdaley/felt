@@ -21,6 +21,7 @@ felt/
 │   ├── felt/                fiber storage, parsing, and generic frontmatter
 │   ├── shuttle/             Shuttle schema, registry, and orchestration
 │   ├── harness/             each harness's facts and transcript roots (docs/dev/harnesses.md)
+│   ├── quota/               subscription headroom: Claude Max, Antigravity, Copilot
 │   ├── messaging/           Shuttle session and message transport
 │   └── tailnetdial/         Tailscale LocalAPI dialer, proxy grammar, and StrictModes checks
 ├── go.mod  go.sum           Go module

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cailmdaley/felt/internal/quota"
 	"github.com/cailmdaley/felt/internal/sysenv"
 )
 
@@ -203,9 +204,9 @@ func TestShuttleQuotaLiveFixtures(t *testing.T) {
 	makeApp := func() *app {
 		a := newApp(env)
 		a.eventNow = func() time.Time { return now }
-		a.quotaHTTPClient = srv.Client()
-		a.quotaClaudeURL = srv.URL + "/api/oauth/usage"
-		a.quotaCopilotURL = srv.URL + "/copilot_internal/user"
+		a.quota.HTTP = srv.Client()
+		a.quota.ClaudeURL = srv.URL + "/api/oauth/usage"
+		a.quota.CopilotURL = srv.URL + "/copilot_internal/user"
 		return a
 	}
 
@@ -224,7 +225,7 @@ func TestShuttleQuotaLiveFixtures(t *testing.T) {
 		t.Errorf("copilot Authorization header = %q", copilotAuthHeader)
 	}
 
-	var report QuotaReport
+	var report quota.Report
 	if err := json.Unmarshal([]byte(jsonOut), &report); err != nil {
 		t.Fatalf("unmarshal report: %v\n%s", err, jsonOut)
 	}
@@ -328,7 +329,7 @@ func TestShuttleQuotaMissingAndNoNetwork(t *testing.T) {
 	if code != 0 || stderr != "" {
 		t.Fatalf("bare host failed: code=%d stderr=%q", code, stderr)
 	}
-	var report QuotaReport
+	var report quota.Report
 	if err := json.Unmarshal([]byte(out), &report); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
@@ -373,9 +374,9 @@ func TestShuttleQuotaMissingAndNoNetwork(t *testing.T) {
 
 	envOffline := sysenv.New(home, []string{"HOME=" + home, "PATH=" + binDir, "SHUTTLE_HOST=offline-host"})
 	a2 := newApp(envOffline)
-	a2.quotaHTTPClient = srv.Client()
-	a2.quotaClaudeURL = srv.URL + "/claude"
-	a2.quotaCopilotURL = srv.URL + "/copilot"
+	a2.quota.HTTP = srv.Client()
+	a2.quota.ClaudeURL = srv.URL + "/claude"
+	a2.quota.CopilotURL = srv.URL + "/copilot"
 
 	out2, stderr2, code2 := runQuotaCmd(t, a2, "--no-network", "--json")
 	if code2 != 0 || stderr2 != "" {
@@ -384,7 +385,7 @@ func TestShuttleQuotaMissingAndNoNetwork(t *testing.T) {
 	if hits.Load() != 0 {
 		t.Fatalf("--no-network made %d HTTP requests", hits.Load())
 	}
-	var offlineReport QuotaReport
+	var offlineReport quota.Report
 	if err := json.Unmarshal([]byte(out2), &offlineReport); err != nil {
 		t.Fatalf("unmarshal offline: %v", err)
 	}
@@ -430,15 +431,15 @@ func TestShuttleQuotaErrorAndEdgeStates(t *testing.T) {
 	env := sysenv.New(home, []string{"HOME=" + home, "PATH=" + binDir + ":/usr/bin:/bin", "SHUTTLE_HOST=edge-host"})
 	a := newApp(env)
 	a.hostGOOS = "darwin"
-	a.quotaHTTPClient = srv.Client()
-	a.quotaClaudeURL = srv.URL + "/claude"
-	a.quotaCopilotURL = srv.URL + "/copilot"
+	a.quota.HTTP = srv.Client()
+	a.quota.ClaudeURL = srv.URL + "/claude"
+	a.quota.CopilotURL = srv.URL + "/copilot"
 
 	out, _, code := runQuotaCmd(t, a, "--json")
 	if code != 0 {
 		t.Fatalf("unexpected non-zero exit %d", code)
 	}
-	var report QuotaReport
+	var report quota.Report
 	if err := json.Unmarshal([]byte(out), &report); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
