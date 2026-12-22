@@ -141,13 +141,7 @@ func TestDaemonStatusReportsBootingAndFallsBackToVersion(t *testing.T) {
 
 func TestDaemonStatusDownUsesExitCodeTwo(t *testing.T) {
 	t.Parallel()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := listener.Addr().String()
-	_ = listener.Close()
-	host, port, err := net.SplitHostPort(address)
+	host, port, err := net.SplitHostPort(closedLoopbackAddr())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,13 +265,7 @@ func TestShuttleVersionPrefersLiveDaemonAndFallsBackToRelease(t *testing.T) {
 		env := testEnv(t)
 		release := writeTestDaemonRelease(t, filepath.Join(t.TempDir(), "release"))
 		env.Set("SHUTTLE_RELEASE", release.Dir)
-		listener, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		address := listener.Addr().String()
-		_ = listener.Close()
-		env.Set("SHUTTLE_LISTEN", "tcp://"+address)
+		env.Set("SHUTTLE_LISTEN", "tcp://"+closedLoopbackAddr())
 		a := newApp(env)
 		called := ""
 		a.runDaemonReleaseVersion = func(path string) error { called = path; return nil }

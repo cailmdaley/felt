@@ -116,6 +116,19 @@ defmodule ShuttleWeb.ReadinessTest do
     assert conn.status == 200
   end
 
+  test "every page the router serves loads while the daemon boots" do
+    pages =
+      for %{plug: ShuttleWeb.SpaController, verb: :get, path: path} <-
+            ShuttleWeb.Router.__routes__(),
+          do: path
+
+    assert "/desk" in pages
+
+    for path <- pages do
+      refute get(local_conn(), path).status == 503, "#{path} is refused during boot"
+    end
+  end
+
   test "CORS headers are preserved on a booting 503" do
     conn =
       api_conn()

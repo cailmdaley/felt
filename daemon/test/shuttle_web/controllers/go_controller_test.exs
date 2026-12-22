@@ -167,6 +167,27 @@ defmodule ShuttleWeb.GoControllerTest do
     refute activated?()
   end
 
+  test "the phone that asked moves, and the Mac beside it stays where it is" do
+    assert :ok = Rex.launch(FakeRex, @name, "/tmp", "worker.sh", [])
+
+    assert %{"went" => true, "place" => "live"} =
+             go(%{fiber_id: uid("live"), client_id: "client:phone"}) |> json_response(200)
+
+    assert [%{"args" => %{"client_id" => "client:phone", "action" => "session.select"}}] =
+             requests("client.perform")
+
+    refute activated?()
+  end
+
+  test "another host's thread moves the platform that asked, whose client the owner cannot know" do
+    go(%{fiber_id: uid("live"), origin: "remote-a", client_id: "client:phone"})
+    |> json_response(200)
+
+    assert_receive {:forward, _, forwarded}
+    assert forwarded["platform"] == "ios"
+    refute Map.has_key?(forwarded, "client_id")
+  end
+
   test "an owner's leg selects without bringing its app forward" do
     assert :ok = Rex.launch(FakeRex, @name, "/tmp", "worker.sh", [])
     assert %{"went" => true} = go(%{fiber_id: uid("live"), forwarded: true}) |> json_response(200)
