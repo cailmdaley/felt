@@ -40,6 +40,9 @@ defmodule Shuttle.LogRotator do
   One generation is kept, matching the two shell paths. The point is a bound on
   disk, not an archive.
 
+  The same pass deletes old pasted images (`Shuttle.DispatchImages.sweep/0`),
+  which nothing else removes.
+
   ## Finding the daemon's log
 
   The daemon does not otherwise know where its own stdout goes — the path is
@@ -141,6 +144,7 @@ defmodule Shuttle.LogRotator do
   # daemon's whole life, and a heartbeat line in the very log it is bounding is
   # a poor trade.
   defp pass(%State{} = state) do
+    Shuttle.DispatchImages.sweep()
     Enum.filter(state.paths, &rotate_if_oversized(&1, state.max_bytes))
   end
 
