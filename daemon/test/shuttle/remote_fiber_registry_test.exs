@@ -275,10 +275,10 @@ defmodule Shuttle.RemoteFiberRegistryTest do
             end
           end)
 
-        assert_receive {:fetch_started, :new, ^registry}
+        assert_receive {:fetch_started, :new, new_task}
         send(old_task, {:release, :old})
         assert_receive {:DOWN, ^old_monitor, :process, ^old_task, :normal}
-        send(registry, {:release, :new})
+        send(new_task, {:release, :new})
         assert Task.await(refresh, 30_000) == :ok
 
         assert %{"candide" => %{fibers: [%{"fiber" => %{"id" => "new"}}]}} =
@@ -287,6 +287,97 @@ defmodule Shuttle.RemoteFiberRegistryTest do
         assert %{"fibers" => [%{"fiber" => %{"id" => "new"}}]} =
                  Jason.decode!(File.read!(Path.join(dir, "candide.json")))
       end
+    end
+
+    test "a refresh waiting on a slow remote holds up no reader and no other refresh", %{
+      dir: dir
+    } do
+      # The fetch used to run inside the registry, so one slow owner stalled
+      # every board read and the Poller for up to its whole 20 s timeout.
+      slow = candide(poll_interval_ms: 60_000)
+      quick = %{slow | name: "quick", url: "http://localhost:4002"}
+      MockClient.set(Remote.fibers_url(slow), {:ok, feed_body([sample_fiber("held")])})
+      MockClient.set(Remote.fibers_url(quick), {:ok, feed_body([sample_fiber("before")])})
+
+      registry =
+        start_supervised!(
+          {RemoteFiberRegistry,
+           name: nil, remotes: [slow, quick], client: MockClient, auto_poll: false, store_dir: dir}
+        )
+
+      :ok = RemoteFiberRegistry.refresh_now(registry)
+
+      MockClient.set(
+        Remote.fibers_url(slow),
+        {:blocked, self(), :slow, feed_body([sample_fiber("landed")])}
+      )
+
+      refresh = Task.async(fn -> RemoteFiberRegistry.refresh(registry, "candide") end)
+      assert_receive {:fetch_started, :slow, slow_task}
+
+      MockClient.set(Remote.fibers_url(quick), {:ok, feed_body([sample_fiber("after")])})
+      assert RemoteFiberRegistry.refresh(registry, "quick") == :ok
+
+      assert %{
+               "candide" => %{fibers: [%{"fiber" => %{"id" => "held"}}]},
+               "quick" => %{fibers: [%{"fiber" => %{"id" => "after"}}]}
+             } = RemoteFiberRegistry.feeds(registry)
+
+      # And a reader doesn't wait on the registry even when it is busy.
+      :sys.suspend(registry)
+      assert %{"quick" => %{fibers: [_]}} = RemoteFiberRegistry.feeds(registry)
+      :sys.resume(registry)
+
+      send(slow_task, {:release, :slow})
+      assert Task.await(refresh, 30_000) == :ok
+
+      assert %{"candide" => %{fibers: [%{"fiber" => %{"id" => "landed"}}]}} =
+               RemoteFiberRegistry.feeds(registry)
+    end
+
+    test "a refresh superseded by another returns with the later one's rows", %{dir: dir} do
+      url = Remote.fibers_url(candide())
+
+      registry =
+        start_supervised!(
+          {RemoteFiberRegistry,
+           name: nil,
+           remotes: [candide(poll_interval_ms: 60_000)],
+           client: MockClient,
+           auto_poll: false,
+           store_dir: dir}
+        )
+
+      refreshes =
+        for tag <- [:first, :second] do
+          MockClient.set(url, {:blocked, self(), tag, feed_body([sample_fiber("#{tag}")])})
+          task = Task.async(fn -> RemoteFiberRegistry.refresh(registry, "candide") end)
+          assert_receive {:fetch_started, ^tag, fetch}
+          {task, fetch}
+        end
+
+      # Releasing only the second fetch answers both callers: the first would
+      # otherwise be parked on a fetch nobody listens to any more.
+      [{_, _}, {_, second}] = refreshes
+      send(second, {:release, :second})
+      assert Enum.map(refreshes, fn {task, _} -> Task.await(task, 30_000) end) == [:ok, :ok]
+
+      assert %{"candide" => %{fibers: [%{"fiber" => %{"id" => "second"}}]}} =
+               RemoteFiberRegistry.feeds(registry)
+    end
+
+    test "a fetch that crashes still answers its refresh caller", %{dir: dir} do
+      # No clause of the stub handles this, so the task dies without a result.
+      MockClient.set(Remote.fibers_url(candide()), :unscripted)
+
+      registry =
+        start_supervised!(
+          {RemoteFiberRegistry,
+           name: nil, remotes: [candide()], client: MockClient, auto_poll: false, store_dir: dir}
+        )
+
+      assert RemoteFiberRegistry.refresh(registry, "candide") == :ok
+      assert %{"candide" => %{last_error: {_, _}}} = RemoteFiberRegistry.feeds(registry)
     end
 
     test "malformed JSON on a never-succeeded feed reads stale (nil last-success)", %{dir: dir} do
@@ -1138,20 +1229,14 @@ defmodule Shuttle.RemoteFiberRegistryTest do
       :ok = RemoteFiberRegistry.refresh_now(reg)
       persisted = File.read!(store_path(dir))
       unencodable = self()
-
-      :sys.replace_state(reg, fn state ->
-        update_in(state.feeds["candide"], fn entry ->
-          %{entry | fibers: [unencodable], encoded_fibers: nil}
-        end)
-      end)
+      :sys.replace_state(reg, &put_in(&1.feeds["candide"].stores, unencodable))
 
       # The unchanged response is a 304, so persisting it has to encode the
-      # deliberately unencodable in-memory rows inside the rescue boundary.
+      # deliberately unencodable in-memory entry inside the rescue boundary.
       :ok = RemoteFiberRegistry.refresh_now(reg)
 
       assert Process.alive?(Process.whereis(reg))
-      assert [^unencodable] = :sys.get_state(reg).feeds["candide"].fibers
-      assert :sys.get_state(reg).feeds["candide"].encoded_fibers == nil
+      assert %{"candide" => %{fibers: [_], stale: false}} = RemoteFiberRegistry.feeds(reg)
       assert File.read!(store_path(dir)) == persisted
     end
 

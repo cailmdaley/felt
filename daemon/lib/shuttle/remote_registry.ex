@@ -208,17 +208,12 @@ defmodule Shuttle.RemoteRegistry do
   # The registry's published entries, with the read registered as demand for
   # the polling cadence. nil when no registry runs.
   defp published(server) do
-    with pid when is_pid(pid) <- GenServer.whereis(server),
-         table when not is_nil(table) <- :persistent_term.get({__MODULE__, pid}, nil),
-         [{:snapshots, snapshots, clock}] <- :ets.lookup(table, :snapshots),
-         [{:last_read_at, last_read_at}] <- :ets.lookup(table, :last_read_at) do
-      GenServer.cast(pid, :read)
+    RegistryCommon.read_published(__MODULE__, server, nil, fn table ->
+      [{:snapshots, snapshots, clock}] = :ets.lookup(table, :snapshots)
+      [{:last_read_at, last_read_at}] = :ets.lookup(table, :last_read_at)
+      GenServer.cast(server, :read)
       %State{snapshots: snapshots, last_read_at: last_read_at, clock: clock}
-    else
-      _ -> nil
-    end
-  rescue
-    ArgumentError -> nil
+    end)
   end
 
   @doc """
@@ -310,10 +305,9 @@ defmodule Shuttle.RemoteRegistry do
       reload_from_file?: reload_from_file?,
       remotes_token: Shuttle.Remotes.config_token(),
       clock: Keyword.get(opts, :clock, &DateTime.utc_now/0),
-      published: :ets.new(__MODULE__, [:set, :protected, read_concurrency: true])
+      published: RegistryCommon.publish_table(__MODULE__)
     }
 
-    :persistent_term.put({__MODULE__, self()}, state.published)
     :ets.insert(state.published, {:last_read_at, nil})
     publish(state)
 
@@ -1298,4 +1292,3 @@ defmodule Shuttle.RemoteRegistry do
     }
   end
 end
-
