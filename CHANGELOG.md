@@ -34,6 +34,7 @@ maintainer declares ([Versioning](docs/dev/releasing.md#versioning)).
 - `felt session` cuts a long outcome between characters, not in the middle of an accented one.
 - An agent's edit to a file in a folder below a fiber (`figures/plot.py`) counts toward that fiber's recency, as an edit beside it did.
 - `felt rm` names every fiber whose link the deletion breaks. It said nothing, and only a later `felt check` found them.
+- `felt show --citations` and `--consumers` on a fiber of a store mounted in this one find the links written here as `store:path`. They found those written through the mount, and those from other stores.
 - A Pi agent whose edit leaves a fiber unreadable is told so in the edit's result, as Claude Code and Codex agents are.
 
 ## [2.2.0] — 2026-11-23
