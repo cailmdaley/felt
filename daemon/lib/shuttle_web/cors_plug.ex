@@ -95,13 +95,38 @@ defmodule ShuttleWeb.CORSPlug do
   # The listener is loopback-only. Validate the request authority on reads as
   # well as writes, since a DNS-rebinding page can make a same-origin GET to a
   # loopback service and read its response. A reverse proxy must provide the
-  # paired forwarded host and scheme that same-origin?/2 validates.
+  # paired forwarded host and scheme that same-origin?/2 validates; the `Host`
+  # is checked beside them, being the one name a page's script cannot set.
   defp trusted_request_authority?(conn) do
-    case request_host_port(conn) do
-      {:ok, host, _port, true} -> is_binary(host)
-      {:ok, host, _port, false} -> loopback_host?(host)
-      _ -> false
-    end
+    served_name?(conn.host) and
+      case request_host_port(conn) do
+        {:ok, _host, _port, true} -> true
+        {:ok, host, _port, false} -> loopback_host?(host)
+        _ -> false
+      end
+  end
+
+  # A name the daemon can really be reached at through a proxy, and that nobody
+  # else can point at this machine: loopback (a proxy that rewrites `Host`), an
+  # IP literal, a tailnet name (Tailscale alone answers for `ts.net`), or one
+  # the operator listed in `SHUTTLE_TRUSTED_HOSTS`.
+  defp served_name?(host) do
+    host = String.downcase(host)
+
+    loopback_host?(host) or String.ends_with?(host, ".ts.net") or ip_literal?(host) or
+      host in trusted_hosts()
+  end
+
+  defp ip_literal?(host) do
+    address = host |> String.trim_leading("[") |> String.trim_trailing("]") |> to_charlist()
+    match?({:ok, _}, :inet.parse_strict_address(address))
+  end
+
+  defp trusted_hosts do
+    "SHUTTLE_TRUSTED_HOSTS"
+    |> Shuttle.Env.get("")
+    |> String.downcase()
+    |> String.split([",", " "], trim: true)
   end
 
   defp put_cors_headers(conn) do
@@ -126,8 +151,7 @@ defmodule ShuttleWeb.CORSPlug do
   # attacker-controlled origin look same-origin. A local reverse proxy
   # serving the UI over HTTPS may preserve its public host and scheme as
   # paired, sanitized X-Forwarded-* headers while its hop to Bandit remains
-  # HTTP. The daemon only binds loopback; an operator's proxy must strip
-  # client-supplied forwarded headers.
+  # HTTP. An operator's proxy must strip client-supplied forwarded headers.
   defp same_origin?(conn, origin) do
     with %URI{
            scheme: origin_scheme,

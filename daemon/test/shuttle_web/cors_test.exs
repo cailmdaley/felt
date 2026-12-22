@@ -235,6 +235,44 @@ defmodule ShuttleWeb.CORSTest do
     assert conn.status == nil
   end
 
+  # A script can add X-Forwarded-* to its own page's requests but never set
+  # `Host`, so forwarded headers cannot vouch for a page served elsewhere.
+  test "forwarded headers count only when Host is a name the daemon is served at" do
+    forwarded = fn host, forwarded_host ->
+      %{local_conn(:post, "/api/v1/felt-edit", %{}) | host: host}
+      |> put_req_header("x-forwarded-host", forwarded_host)
+      |> put_req_header("x-forwarded-proto", "https")
+      |> put_req_header("origin", "https://#{forwarded_host}")
+      |> ShuttleWeb.CORSPlug.call([])
+    end
+
+    for host <- ["evil.example.com", "ts.net.example.com", "evilts.net"],
+        forwarded_host <- [host, "localhost"] do
+      assert forwarded.(host, forwarded_host).status == 403, "#{host} as #{forwarded_host}"
+    end
+
+    for host <- [
+          "shuttle.example.ts.net",
+          "Shuttle.Example.TS.net",
+          "127.0.0.1",
+          "100.64.0.7",
+          "::1"
+        ] do
+      refute forwarded.(host, "shuttle.example.ts.net").halted, host
+    end
+
+    schemeless =
+      %{local_conn() | host: "evil.example.com"}
+      |> put_req_header("x-forwarded-host", "localhost")
+      |> get("/api/v1/agents")
+
+    assert schemeless.status == 403
+
+    Shuttle.Test.Env.put_env("SHUTTLE_TRUSTED_HOSTS", "board.example.org, Other.example.org")
+    refute forwarded.("other.example.org", "other.example.org").halted
+    assert forwarded.("evil.example.com", "evil.example.com").status == 403
+  end
+
   test "a public forwarded host requires the forwarded scheme too" do
     conn =
       local_conn(:post, "/api/v1/felt-edit", %{})
