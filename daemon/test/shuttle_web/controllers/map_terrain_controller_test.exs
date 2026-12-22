@@ -122,7 +122,7 @@ defmodule ShuttleWeb.MapTerrainControllerTest do
     assert known.resp_body == ""
   end
 
-  test "GET /api/v1/map/names returns the titles the terrain leaves out, for a place or the whole map" do
+  test "GET /api/v1/map/names returns the titles the terrain leaves out for a place or the whole map" do
     rows = fn path -> Jason.decode!(get(api_conn(), path).resp_body)["tree"] end
 
     assert [["Atlas", ""] | leaves] =
