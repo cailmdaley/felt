@@ -46,10 +46,15 @@ import {
   type View,
   type Viewport,
 } from '../map/camera.js'
-import { IDLE, busy, doubleTapView, step, type GestureEvent, type GestureState, type PointerKind } from '../map/gestures.js'
+import { IDLE, busy, doubleTapView, pairTapView, step, type GestureEvent, type GestureState, type PointerKind } from '../map/gestures.js'
 import { MapHud, lensKey } from '../map/MapHud.js'
 import { pickAt, regionAt, type CityPoint, type PlacedLabel, type RegionLookup } from '../map/pick.js'
 import { SelectionSurface } from '../map/SelectionSurface.js'
+import { flightBetween, type Flight } from '../map/phone/arc.js'
+import { edgeBeacons } from '../map/phone/beacons.js'
+import { PhoneDock, type WalkState } from '../map/phone/PhoneDock.js'
+import { MotionQuality } from '../map/phone/quality.js'
+import { Walk, type Stop } from '../map/phone/walk.js'
 import { SUMMIT_TEMPLE_CITERS } from '../map/relief.js'
 import {
   ASK_HALO,
@@ -363,7 +368,7 @@ export class MapPage {
   /** The frustum's height in world units, `view.upp` times the map's height. */
   private span = 180
   private gesture: GestureState = IDLE
-  private flight: { from: View; to: View; t0: number } | null = null
+  private flight: (Flight & { t0: number }) | null = null
   private worldBox: Box | null = null
   /** Map px the top bar and the lens chips cover. */
   private hudCover = { top: 0, bottom: 0 }
@@ -376,6 +381,12 @@ export class MapPage {
   /** Whether something that moves on its own is on screen, as of the last frame drawn at rest. */
   private ambient = false
   private readonly coarse = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
+  /** The phone's bar, edge markers and Next pill; null where a mouse points. */
+  private readonly dock: PhoneDock | null
+  private readonly walks: Record<WalkState, Walk> = { ask: new Walk(), working: new Walk() }
+  private readonly quality = new MotionQuality()
+  /** What a finger's last tap replaced, so the double-tap it may begin can put it back. */
+  private beforeTap: string | null = null
   /** The places the breadcrumb names, from the continent down. */
   private crumbTargets: PinSelectionItem[] = []
   private lastFrameMs = 0
@@ -432,7 +443,21 @@ export class MapPage {
       onCover: () => this.syncCover(),
     })
 
+    this.dock = this.coarse
+      ? new PhoneDock({
+          onSearch: () => (this.searchOpen ? this.closeSearch() : this.openSearch(this.searchInput.value)),
+          onWalk: state => this.walk(state),
+          onNames: show => this.setNames(show),
+          onLenses: show => this.showLenses(show),
+          onBeacon: ids => {
+            const stop = this.stops('ask').find(s => s.id === ids[0])
+            if (stop) this.walkTo('ask', stop)
+          },
+        })
+      : null
+
     this.el.className = 'pg-map'
+    this.el.classList.toggle('has-dock', Boolean(this.dock))
     this.el.dataset.sheet = 'closed'
     document.documentElement.classList.add('map-page')
     this.buildDom()
@@ -573,6 +598,7 @@ export class MapPage {
       this.hud.top,
       this.labelsEl,
       this.hud.chips,
+      ...(this.dock ? [this.dock.edge, this.dock.bar, this.dock.next] : []),
       this.surface.el,
       this.searchModal,
       this.tooltipEl,
@@ -627,7 +653,58 @@ export class MapPage {
     this.lens = value
     this.el.classList.toggle('lens-active', Boolean(value))
     this.hud.showLens(value, this.locked)
+    this.dock?.setLenses(this.el.classList.contains('lenses-open'), Boolean(this.locked))
     this.applyColors()
+  }
+
+  /** The lens row above the phone's bar. */
+  private showLenses(show: boolean): void {
+    this.el.classList.toggle('lenses-open', show)
+    this.dock?.setLenses(show, Boolean(this.locked))
+    this.syncCover()
+  }
+
+  // ── Walking what asks and what works ──────────────────────────────────────
+
+  private stops(state: WalkState): Stop[] {
+    return (this.atlas?.fibers ?? []).filter(f => f.state === state).map(f => ({ id: f.id, at: groundOf(f.x, this.roofOf(f), f.z) }))
+  }
+
+  private walk(state: WalkState): void {
+    const stops = this.stops(state)
+    const vp = this.vp()
+    const r = this.visibleRect() ?? { x0: 0, y0: 0, x1: vp.w, y1: vp.h }
+    const from = screenToGround(this.flight?.to ?? this.view, vp, { x: (r.x0 + r.x1) / 2, y: (r.y0 + r.y1) / 2 })
+    const stop = this.walks[state].next(stops, from, this.surface.isOpen ? (this.pinned?.id ?? null) : null)
+    if (stop) this.walkTo(state, stop)
+    else this.showToast(state === 'ask' ? 'Nothing is asking for you' : 'Nothing is working right now', 1800)
+  }
+
+  private walkTo(state: WalkState, stop: Stop): void {
+    const city = this.atlas?.fibers.find(f => f.id === stop.id)
+    if (!city) return
+    this.walks[state].visit(stop.id)
+    if (this.searchOpen) this.closeSearch()
+    this.select(city, 'search')
+    this.syncNext()
+  }
+
+  /** The Next pill shows over a peeking sheet whose thread is one of several asking or working. */
+  private syncNext(): void {
+    if (!this.dock) return
+    const state = this.pinned && 'state' in this.pinned ? this.pinned.state : null
+    const stops = state === 'ask' || state === 'working' ? this.stops(state) : []
+    this.dock.setNext(
+      (state === 'ask' || state === 'working') && stops.length > 1 && this.el.dataset.sheet === 'peek'
+        ? { state, seen: Math.max(1, this.walks[state].seen(stops)), total: stops.length }
+        : null,
+    )
+  }
+
+  private syncBeaconMarkers(): void {
+    if (!this.dock) return
+    const r = this.visibleRect()
+    this.dock.setBeacons(r && !this.searchOpen ? edgeBeacons(this.stops('ask'), this.view, this.vp(), r) : [])
   }
 
   /**
@@ -762,7 +839,7 @@ export class MapPage {
     if (this.renderer) return true
     try {
       const { width, height } = this.viewportSize()
-      const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: false })
+      const renderer = new THREE.WebGLRenderer({ antialias: !this.coarse, preserveDrawingBuffer: false })
       this.dpr = Math.min(window.devicePixelRatio || 1, 2)
       renderer.setPixelRatio(this.dpr)
       renderer.setSize(width, height)
@@ -937,9 +1014,14 @@ export class MapPage {
     return makeBeaconMaterial(this.beaconTextures[shape])
   }
 
+  /** The view this tab saved, or on a phone the one its last tab did. */
+  private savedView(): string {
+    return sessionStorage.getItem(VIEW_KEY) || (this.coarse && localStorage.getItem(VIEW_KEY)) || 'null'
+  }
+
   private peekSavedUpp(): number | null {
     try {
-      const saved = JSON.parse(sessionStorage.getItem(VIEW_KEY) || 'null') as { upp?: unknown } | null
+      const saved = JSON.parse(this.savedView()) as { upp?: unknown } | null
       return typeof saved?.upp === 'number' && Number.isFinite(saved.upp) && saved.upp > 0 ? saved.upp : null
     } catch {
       return null
@@ -1630,6 +1712,7 @@ export class MapPage {
       { ask: atlas.fibers.filter(f => f.state === 'ask').length, review: atlas.fibers.filter(f => f.state === 'review').length },
       atlas.continents.some(c => Boolean(c.shared)),
     )
+    this.dock?.setCounts({ ask: atlas.fibers.filter(f => f.state === 'ask').length, working: atlas.fibers.filter(f => f.state === 'working').length })
     this.syncHosts()
 
     dressWorld({
@@ -2029,10 +2112,10 @@ export class MapPage {
   private measureHud(): void {
     const root = this.el.getBoundingClientRect()
     const top = this.hud.top.getBoundingClientRect()
-    const chips = this.hud.chips.getBoundingClientRect()
+    const low = [this.hud.chips, this.dock?.bar].map(el => el?.getBoundingClientRect()).filter(r => r?.height)
     this.hudCover = {
       top: top.height ? top.bottom - root.top : 0,
-      bottom: chips.height ? root.bottom - chips.top : 0,
+      bottom: low.length ? root.bottom - Math.min(...low.map(r => r!.top)) : 0,
     }
   }
 
@@ -2141,11 +2224,19 @@ export class MapPage {
     this.el.dataset.view = `${v.cx.toFixed(3)},${v.cz.toFixed(3)},${v.upp.toFixed(5)}`
   }
 
-  /** Fly to `to` over FLIGHT_MS; a pointer, a wheel or another flight interrupts it. */
+  /**
+   * Fly to `to` over FLIGHT_MS; under a finger a long way rises and comes down,
+   * so the land between is seen. A pointer, a wheel or another flight interrupts it.
+   */
   private fly(to: View | null): void {
     if (!to || sameView(to, this.view)) return
     this.tooltipEl.style.display = 'none'
-    this.flight = { from: this.view, to, t0: performance.now() }
+    const from = this.view
+    const arcs = this.coarse && !matchMedia('(prefers-reduced-motion: reduce)').matches
+    this.flight = {
+      ...(arcs ? flightBetween(from, to, this.vp(), this.worldView()?.upp ?? this.uppMax(), FLIGHT_MS) : { to, ms: FLIGHT_MS, at: (e: number) => tween(from, to, e) }),
+      t0: performance.now(),
+    }
     this.invalidate()
   }
 
@@ -2161,6 +2252,8 @@ export class MapPage {
 
   private syncCover(): void {
     this.el.style.setProperty('--cover-right', `${this.surface.cover().right}px`)
+    this.el.style.setProperty('--cover-bottom', `${this.surface.cover().bottom}px`)
+    this.syncNext()
     // The panel's width moves the chips, which may wrap mid-drag: cover first, then measure.
     this.measureHud()
     this.labelsKey = ''
@@ -2351,6 +2444,7 @@ export class MapPage {
     if (this.showNames === show) return
     this.showNames = show
     this.hud.setNames(show)
+    this.dock?.setNames(show)
     this.labelsKey = ''
     this.invalidate()
     if (this.atlas) this.saveView()
@@ -2358,18 +2452,18 @@ export class MapPage {
   }
 
   private saveView(): void {
+    const saved = JSON.stringify({
+      cx: this.view.cx,
+      cz: this.view.cz,
+      upp: this.view.upp,
+      selection: this.pinned ? this.selectionKey(this.pinned) : null,
+      lens: this.locked && this.locked.type !== 'search' ? this.locked : null,
+      names: this.showNames,
+    })
     try {
-      sessionStorage.setItem(
-        VIEW_KEY,
-        JSON.stringify({
-          cx: this.view.cx,
-          cz: this.view.cz,
-          upp: this.view.upp,
-          selection: this.pinned ? this.selectionKey(this.pinned) : null,
-          lens: this.locked && this.locked.type !== 'search' ? this.locked : null,
-          names: this.showNames,
-        }),
-      )
+      sessionStorage.setItem(VIEW_KEY, saved)
+      // A phone closes tabs it no longer has room for; the map still opens where it was left.
+      if (this.coarse) localStorage.setItem(VIEW_KEY, saved)
     } catch {
       // Storage refused (private mode, quota): coming back starts from the world.
     }
@@ -2379,7 +2473,7 @@ export class MapPage {
   private restoreView(): boolean {
     let saved: { cx: number; cz: number; upp: number; selection: string | null; lens: LensState | null; names?: boolean } | null = null
     try {
-      saved = JSON.parse(sessionStorage.getItem(VIEW_KEY) || 'null')
+      saved = JSON.parse(this.savedView())
     } catch {
       saved = null
     }
@@ -2387,6 +2481,7 @@ export class MapPage {
     if (typeof saved.names === 'boolean') {
       this.showNames = saved.names
       this.hud.setNames(saved.names)
+      this.dock?.setNames(saved.names)
     }
     if (saved.lens) {
       this.locked = saved.lens
@@ -2398,13 +2493,13 @@ export class MapPage {
     return true
   }
 
-  private syncRenderTarget(_curSpan: number): void {
+  private syncRenderTarget(scale = 1): void {
     if (!this.pixelRT) return
     const { width, height } = this.viewportSize()
     this.dpr = Math.min(window.devicePixelRatio || 1, 2)
     const nextFilter = THREE.LinearFilter
-    const rw = Math.max(1, Math.round(width * this.dpr))
-    const rh = Math.max(1, Math.round(height * this.dpr))
+    const rw = Math.max(1, Math.round(width * this.dpr * scale))
+    const rh = Math.max(1, Math.round(height * this.dpr * scale))
     if (rw !== this.rtW || rh !== this.rtH) {
       this.rtW = rw
       this.rtH = rh
@@ -2450,7 +2545,7 @@ export class MapPage {
     this.dpr = Math.min(window.devicePixelRatio || 1, 2)
     this.renderer.setPixelRatio(this.dpr)
     this.renderer.setSize(width, height)
-    this.syncRenderTarget(this.span)
+    this.syncRenderTarget()
   }
 
   private createLabels(): void {
@@ -3578,6 +3673,7 @@ export class MapPage {
   /** Draw the selection, the citers list, or the plain fiber read over it, into the sheet or panel. */
   private renderSelection(): void {
     if (!this.atlas || !this.pinned) return
+    this.syncNext()
     const selCtx = {
       href: (f: { uid: string; host: string }) => this.fiberLink(f),
       inRex: this.opts.route.inRex,
@@ -4018,14 +4114,30 @@ export class MapPage {
   /** Feed one event to the gesture reducer and act on what it says. */
   private dispatch(e: GestureEvent): void {
     const r = step(this.gesture, e, { view: this.view, vp: this.vp(), uppMax: this.uppMax() })
+    if (r.state.mode === 'zooming' && this.gesture.mode !== 'zooming') this.undoTap()
     this.gesture = r.state
     if (busy(r.state)) this.invalidate()
     if (r.view !== this.view) this.setView(r.view)
     for (const fx of r.effects) {
-      if (fx.type === 'tap') this.onTap(fx.p, fx.kind)
-      else if (fx.type === 'doubleTap') this.fly(doubleTapView(this.view, this.vp(), fx.p, this.uppMax()))
+      if (fx.type === 'tap') {
+        this.beforeTap = fx.kind === 'mouse' ? null : this.pinned ? this.selectionKey(this.pinned) : ''
+        this.onTap(fx.p, fx.kind)
+      } else if (fx.type === 'doubleTap') {
+        this.undoTap()
+        this.fly(doubleTapView(this.view, this.vp(), fx.p, this.uppMax()))
+      } else if (fx.type === 'pairTap') this.fly(pairTapView(this.view, this.vp(), fx.p, this.uppMax()))
       else this.onHover(fx.p)
     }
+  }
+
+  /** A finger's first tap turned out to begin a zoom: the selection goes back to what it was. */
+  private undoTap(): void {
+    const was = this.beforeTap
+    this.beforeTap = null
+    if (was === null || was === (this.pinned ? this.selectionKey(this.pinned) : '')) return
+    const item = was ? this.itemForKey(was) : null
+    if (item) this.select(item, 'restore')
+    else this.clearPin()
   }
 
   private canvasPoint(e: MouseEvent): Point {
@@ -4271,8 +4383,8 @@ export class MapPage {
     this.dispatch({ type: 'tick', t: now })
     if (this.flight) {
       const f = this.flight
-      const e = ease((now - f.t0) / FLIGHT_MS)
-      this.applyView(tween(f.from, f.to, e))
+      const e = ease((now - f.t0) / f.ms)
+      this.applyView(e >= 1 ? f.to : f.at(e))
       if (e >= 1) this.flight = null
     }
     const moving = busy(this.gesture) || this.flight !== null || (this.surface.narrow && this.surface.dragging)
@@ -4291,7 +4403,7 @@ export class MapPage {
     const { width, height } = this.viewportSize()
     this.span = this.view.upp * height
     if (lodBand(this.view.upp) !== this.lodBandIdx) this.syncLOD()
-    this.syncRenderTarget(this.span)
+    this.syncRenderTarget(this.coarse ? this.quality.scale(now, moving) : 1)
     this.syncBeacons()
 
     const dpr = this.renderer?.getPixelRatio?.() ?? 1
@@ -4383,6 +4495,7 @@ export class MapPage {
     if (labelsKey !== this.labelsKey) {
       this.labelsKey = labelsKey
       this.positionLabels()
+      this.syncBeaconMarkers()
     }
     this.renderer.setRenderTarget(this.pixelRT)
     this.renderer.render(this.scene, this.camera)

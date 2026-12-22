@@ -62,6 +62,8 @@ describe('MapPage render loop', () => {
   const pages: MapPage[] = []
 
   beforeEach(() => {
+    sessionStorage.clear()
+    localStorage.clear()
     vi.restoreAllMocks()
   })
 
@@ -272,6 +274,73 @@ describe('MapPage render loop', () => {
     expect(meridian.el.dataset.size).toBeUndefined()
   })
 
+  it('under a finger: walks to each asking thread, points to those off screen, and a double-tap takes its first tap back', () => {
+    vi.stubGlobal('matchMedia', (media: string) => ({ matches: media.includes('coarse'), media, addEventListener() {}, removeEventListener() {} }))
+    vi.stubGlobal('innerWidth', 390)
+    vi.stubGlobal('innerHeight', 844)
+    const { page, flushRaf } = mountPageWithMockRenderer()
+    pages.push(page)
+    const atlas = layout(mapTerrainFixture())
+    // Two threads ask, as far apart as the world allows.
+    const cities = [...atlas.fibers].sort((a, b) => a.x - b.x)
+    const asking = [cities[0], cities[cities.length - 1]]
+    for (const f of atlas.fibers) if (f.state === 'ask') f.state = 'resting'
+    for (const f of asking) f.state = 'ask'
+    const p = page as unknown as Record<string, unknown>
+    p.atlas = atlas
+    p.contMap = new Map(atlas.continents.map(c => [c.id, c]))
+    p.regionById = new Map((atlas.regions ?? []).map(r => [r.id, r]))
+    p.worldBox = { minX: -200, maxX: 200, minZ: -200, maxZ: 200 }
+    ;(p.onResize as () => void).call(page)
+
+    const dock = page.el.querySelector<HTMLElement>('.map-dock')!
+    const pinned = () => (p.pinned as { id: string } | null)?.id ?? null
+    let now = performance.now()
+    const land = () => {
+      now = performance.now() + 5000
+      flushRaf(now)
+      flushRaf(now + 20)
+    }
+    const beacons = () => [...page.el.querySelectorAll<HTMLButtonElement>('.map-beacon:not([hidden])')]
+
+    // Close in on the first: the other lies off screen, and the map's edge says so.
+    dock.querySelector<HTMLButtonElement>('.map-dock-ask')!.click()
+    const first = pinned()!
+    expect(asking.map(f => f.id)).toContain(first)
+    land()
+    expect(beacons()).toHaveLength(1)
+    const next = page.el.querySelector<HTMLButtonElement>('.map-next')!
+    expect(next.hidden).toBe(false)
+    expect(next.textContent).toBe('Next asking · 1 of 2')
+
+    // Next, the edge marker and the walk's wrap each reach the other one.
+    next.click()
+    const second = pinned()!
+    expect(second).not.toBe(first)
+    land()
+    beacons()[0].click()
+    expect(pinned()).toBe(first)
+    land()
+
+    // A double-tap on the sea zooms in and keeps the thread selected.
+    p.pickTarget = () => null
+    const upp = (p.view as { upp: number }).upp
+    const dispatch = (e: object) => (p.dispatch as (e: object) => void).call(page, e)
+    const q = { x: 100, y: 200 }
+    for (const [id, t] of [[1, 0], [2, 150]]) {
+      dispatch({ type: 'down', id, kind: 'touch', p: q, t, button: 0 })
+      dispatch({ type: 'up', id, p: q, t: t + 30 })
+      if (id === 1) expect(pinned()).toBeNull()
+    }
+    expect(pinned()).toBe(first)
+    land()
+    expect((p.view as { upp: number }).upp).toBeCloseTo(upp / 2, 6)
+
+    // The place is remembered past the tab.
+    sessionStorage.clear()
+    expect(JSON.parse(localStorage.getItem('fleet-map:view') || '{}').selection).toContain('thread:')
+  })
+
   it('picks the deepest region >= 44 px on land clicks across mouse, touch, and every zoom band', () => {
     const { page } = mountPageWithMockRenderer()
     pages.push(page)
@@ -359,6 +428,7 @@ describe('MapPage render loop', () => {
   })
 
   it('restores view before warmup, compiles both shadow variants against pixelRT + postScene, and renders hidden shadow frames behind the loader', async () => {
+    sessionStorage.setItem('fleet-map:view', JSON.stringify({ cx: 0, cz: 0, upp: 0.05, selection: null, lens: null }))
     const { page, render, flushRaf, hasPendingRaf } = mountPageWithMockRenderer()
     pages.push(page)
     const p = page as unknown as Record<string, unknown>

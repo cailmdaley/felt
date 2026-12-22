@@ -195,7 +195,8 @@ export const FLIGHT_MS = 260
 export function tween(v0: View, v1: View, e: number): View {
   if (e <= 0) return v0
   if (e >= 1) return v1
-  if (v0.upp === v1.upp) {
+  // Zooms a rounding error apart leave no digits to measure progress by: that is a pan.
+  if (Math.abs(v1.upp / v0.upp - 1) < 1e-9) {
     return { cx: v0.cx + e * (v1.cx - v0.cx), cz: v0.cz + e * (v1.cz - v0.cz), upp: v0.upp }
   }
   const upp = v0.upp * (v1.upp / v0.upp) ** e
