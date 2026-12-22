@@ -14,6 +14,8 @@ export interface HudHooks {
   /** A breadcrumb was tapped: 0 is the world, then each place below it. */
   onCrumb(depth: number): void
   onSearch(): void
+  /** What needs the human and what is running. */
+  onNow(): void
   onLighting(mode: LightingMode): void
   /** Show or hide region and fiber names on the map. */
   onNames(show: boolean): void
@@ -60,6 +62,8 @@ export class MapHud {
   /** The ⋯ options popover content, for label avoidance measurement. */
   readonly menu = document.createElement('ui-popover-content')
   private readonly crumbs = document.createElement('div')
+  private readonly nowBtn = document.createElement('button')
+  private readonly nowCount = document.createElement('b')
   private readonly searchBtn = document.createElement('button')
   private readonly popover = document.createElement('ui-popover')
   private readonly menuBtn = document.createElement('button')
@@ -86,6 +90,13 @@ export class MapHud {
 
     const right = document.createElement('div')
     right.className = 'map-top-right'
+    this.nowBtn.type = 'button'
+    this.nowBtn.className = 'map-pill map-now-btn'
+    this.nowBtn.append(document.createTextNode('Now'), this.nowCount)
+    this.nowCount.className = 'map-now-count'
+    this.nowBtn.onclick = () => this.hooks.onNow()
+    this.setNow(0)
+    const nowTip = withTooltip(this.nowBtn, 'What needs you and what is running (W)')
     this.searchBtn.type = 'button'
     this.searchBtn.className = 'map-pill map-search-btn'
     const glass = document.createElement('span')
@@ -132,7 +143,7 @@ export class MapHud {
     this.popover.addEventListener('openchange', () => this.hooks.onMenuChange())
     this.popover.addEventListener('openchangecomplete', () => this.hooks.onMenuChange())
 
-    right.append(searchTip, this.popover)
+    right.append(nowTip, searchTip, this.popover)
     this.top.append(this.crumbs, right)
 
     this.chips.className = 'map-lenses'
@@ -160,6 +171,18 @@ export class MapHud {
       else this.popover.open = false
     }
     if (this.menuOpen !== wasOpen) this.hooks.onMenuChange()
+  }
+
+  /** How many threads need the human, on the Now button. */
+  setNow(needs: number): void {
+    this.nowCount.textContent = String(needs)
+    this.nowCount.hidden = needs === 0
+    this.nowBtn.classList.toggle('needs', needs > 0)
+    this.nowBtn.setAttribute('aria-label', needs ? `Now: ${needs} ${needs === 1 ? 'needs' : 'need'} you` : 'Now')
+  }
+
+  setNowOpen(open: boolean): void {
+    this.nowBtn.classList.toggle('selected', open)
   }
 
   setSearchOpen(open: boolean): void {
@@ -213,7 +236,7 @@ export class MapHud {
     this.namesToggle.pressed = show
   }
 
-  /** Redraw the chips: Working, Asking n, In review n, Resting, Tapestry, and Shared when any territory is. */
+  /** Redraw the chips: Working, Asking n, In review n, Resting, Tapestry, Untended, and Shared when any territory is. */
   setChips(counts: { ask: number; review: number }, shared: boolean): void {
     const key = `${counts.ask}/${counts.review}/${shared}`
     if (key === this.chipKey) return
@@ -226,6 +249,7 @@ export class MapHud {
       ['◇', counts.review ? `In review ${counts.review}` : 'In review', { type: 'state', value: 'review' }],
       ['⌂', 'Resting', { type: 'state', value: 'resting' }],
       ['◉', 'Tapestry', { type: 'state', value: 'tapestry' }],
+      ['❦', 'Untended', { type: 'tend', value: 'untended' }],
     ]
     if (shared) items.push(['❖', 'Shared', { type: 'shared', value: 'shared' }])
     for (const [icon, label, lens] of items) {

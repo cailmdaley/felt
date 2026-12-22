@@ -681,6 +681,7 @@ html.map-page body {
 
 .pg-map .rd-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
@@ -1080,6 +1081,11 @@ html.map-page body {
 
 .pg-map .map-top > * {
   pointer-events: auto;
+}
+
+/* Above a full sheet the strip of map is one target: a tap anywhere on it lowers the sheet. */
+.pg-map[data-sheet='full'] .map-top {
+  visibility: hidden;
 }
 
 .pg-map .map-crumbs,
@@ -1557,6 +1563,175 @@ html.map-page body {
   pointer-events: none;
 }
 
+/* ── Speaking to a worker, or starting one ────────────────────────────────── */
+
+.pg-map .map-work {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 20px 12px;
+  border-bottom: 1px solid var(--map-line);
+  background: color-mix(in srgb, var(--map-gold) 7%, transparent);
+}
+
+.pg-map .map-work[hidden],
+.pg-map .map-work > [hidden],
+.pg-map .map-say-note[hidden] {
+  display: none;
+}
+
+/* The question in the worker's words. */
+.pg-map .map-work-quote {
+  margin: 0;
+  max-height: 34vh;
+  overflow-y: auto;
+  padding-left: 12px;
+  border-left: 3px solid var(--map-gold);
+  font: 400 var(--type-row)/var(--leading-prose) var(--font-serif);
+  color: var(--map-ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.pg-map .map-work-foot,
+.pg-map .map-say-note {
+  margin: 0;
+  font-size: var(--type-note);
+  line-height: var(--leading-ui);
+  color: var(--map-muted);
+}
+
+.pg-map .map-say {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pg-map .map-say-line {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.pg-map .map-say-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 38px;
+  max-height: 180px;
+  padding: 8px 12px;
+  border: 1px solid var(--map-line);
+  border-radius: 8px;
+  background: var(--map-paper);
+  color: var(--map-ink);
+  font: 400 var(--type-row)/var(--leading-ui) var(--font-serif);
+  resize: none;
+}
+
+.pg-map .map-say-input::placeholder {
+  color: var(--map-muted);
+}
+
+.pg-map .map-say-input:focus {
+  outline: 2px solid var(--map-gold);
+  outline-offset: 0;
+  border-color: transparent;
+}
+
+.pg-map .map-say-send {
+  flex: 0 0 auto;
+  min-height: 38px;
+}
+
+.pg-map .map-say-send:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.pg-map .rd-badge.now {
+  background: color-mix(in srgb, var(--map-gold) 24%, transparent);
+  color: var(--map-gold);
+}
+
+/* What a thread asks, under its name. */
+.pg-map .rd-row-quote {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  margin: 2px 0;
+  font-size: var(--type-note);
+  line-height: var(--leading-ui);
+  color: var(--map-ink);
+  opacity: 0.86;
+  overflow-wrap: anywhere;
+}
+
+/* A place's size beside the others listed; the darker part is untended. */
+.pg-map .rd-row-bar {
+  display: block;
+  height: 5px;
+  margin-top: 5px;
+  border-radius: 3px;
+  background: color-mix(in srgb, #5f9270 55%, transparent);
+  overflow: hidden;
+}
+
+.pg-map .rd-row-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--map-gold);
+}
+
+.pg-map .rd-section-note {
+  margin: 0 0 6px;
+  font-size: var(--type-note);
+  line-height: var(--leading-ui);
+  color: var(--map-muted);
+}
+
+/* What is being moved, over everything but a search. */
+.pg-map .map-carry {
+  position: absolute;
+  top: calc(64px + env(safe-area-inset-top, 0px));
+  left: calc((100% - var(--cover-right, 0px)) / 2);
+  transform: translateX(-50%);
+  z-index: 24;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: max-content;
+  max-width: calc(100% - var(--cover-right, 0px) - 24px);
+  padding: 8px 8px 8px 16px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--map-gold) 50%, var(--map-line));
+  background: color-mix(in srgb, var(--map-paper) 96%, transparent);
+  box-shadow: 0 8px 28px #10202b30;
+  color: var(--map-ink);
+  font-size: var(--type-label);
+  line-height: var(--leading-ui);
+}
+
+.pg-map .map-carry[hidden] {
+  display: none;
+}
+
+.pg-map .map-now-count {
+  min-width: 18px;
+  padding: 3px 5px;
+  border-radius: 999px;
+  background: #d49020;
+  color: #10202b;
+  font: 700 var(--type-meta)/var(--leading-solid) var(--font-mono);
+  text-align: center;
+}
+
+.pg-map .map-now-count[hidden] {
+  display: none;
+}
+
 /* A finger gets 44 px targets. */
 @media (pointer: coarse) {
   .pg-map .map-crumb,
@@ -1568,6 +1743,7 @@ html.map-page body {
   .pg-map .rd-tab,
   .pg-map .rd-row,
   .pg-map .rd-place,
+  .pg-map .map-say-input,
   .pg-map .map-search-results li {
     min-height: 44px;
   }
@@ -1600,6 +1776,14 @@ html.map-page body {
   .pg-map .map-search-word,
   .pg-map .map-crumb.world:not(.here) .map-crumb-text {
     display: none;
+  }
+
+  .pg-map .map-top-right {
+    gap: 6px;
+  }
+
+  .pg-map .map-pill {
+    padding: 0 10px;
   }
 
   .pg-map .map-crumb {

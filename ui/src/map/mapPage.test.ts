@@ -5,6 +5,7 @@ import { settle } from '../board/testFixtures.js'
 import { mapTerrainFixture } from '../../harness/map-fixtures.js'
 import { layout, key, RADIUS, unworld, world } from './layout.js'
 import { MapPage } from '../pages/MapPage.js'
+import type { TreeRow } from './types.js'
 
 function mountPageWithMockRenderer(): {
   page: MapPage
@@ -450,7 +451,7 @@ describe('MapPage render loop', () => {
 
     const actionLabels = () =>
       [...page.el.querySelectorAll('.map-surface .rd-actions button, .map-surface .rd-actions a')].map(el => el.textContent)
-    expect(actionLabels()).toStrictEqual(['Discard', 'Temper', 'Open thread ›'])
+    expect(actionLabels()).toStrictEqual(['Discard', 'Temper', 'Open in Rex ›', 'Open thread ›'])
 
     // Live composite poll reports the authoritative fleet origins without partner-cluster.
     vi.stubGlobal(
@@ -467,5 +468,302 @@ describe('MapPage render loop', () => {
 
     expect(Object.keys((p.bundle as { origins: Record<string, unknown> }).origins)).not.toContain('partner-cluster')
     expect(actionLabels()).toStrictEqual(['Open thread ›'])
+  })
+
+  /** A page over the fixture's world, answering its polls with nothing. */
+  function mountWorld(tree?: TreeRow[]) {
+    const { page } = mountPageWithMockRenderer()
+    pages.push(page)
+    const p = page as unknown as Record<string, unknown>
+    const calls: { path: string; body: Record<string, unknown> }[] = []
+    const answers: Record<string, () => Response> = {}
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const path = String(url).split('?')[0]
+        if (init?.method === 'POST') calls.push({ path, body: JSON.parse(String(init.body)) })
+        return answers[path]?.() ?? new Response('{}', { status: 200 })
+      }),
+    )
+    const bundle = { ...mapTerrainFixture(), ...(tree ? { tree } : {}) }
+    const show = (cities = bundle.cities): void => {
+      p.bundle = { ...bundle, cities }
+      const atlas = layout(p.bundle as typeof bundle)
+      p.atlas = atlas
+      p.contMap = new Map(atlas.continents.map(c => [c.id, c]))
+      p.regionById = new Map((atlas.regions ?? []).map(r => [r.id, r]))
+    }
+    show()
+    // The world itself is not drawn here: a change re-places the cities and redraws the surface.
+    p.assemble = () => {
+      show((p.bundle as typeof bundle).cities)
+      const at = p.pinned as { id?: string; isTile?: boolean } | null
+      if (at && !at.isTile) p.pinned = (p.atlas as ReturnType<typeof layout>).fibers.find(f => f.id === at.id) ?? at
+      ;(p.renderSelection as () => void).call(page)
+    }
+    const pin = (id: string): void => {
+      p.pinned = (p.atlas as ReturnType<typeof layout>).fibers.find(f => f.id === id)!
+      ;(p.renderSelection as () => void).call(page)
+    }
+    const type = (text: string): void => {
+      const input = page.el.querySelector<HTMLTextAreaElement>('.map-work textarea')!
+      input.value = text
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      page.el.querySelector<HTMLButtonElement>('.map-say-send')!.click()
+    }
+    const press = (key: string): void => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+    }
+    const dock = () => page.el.querySelector<HTMLElement>('.map-work')!
+    return { page, p, calls, answers, pin, type, press, dock }
+  }
+
+  it('answers a question where it is asked, keeps the box through a redraw, and offers the next thread that waits', async () => {
+    const { page, p, calls, pin, type, dock } = mountWorld()
+    pin('solstice/cross/mask-choice')
+    expect(dock().hidden).toBe(false)
+    expect(dock().querySelector('.map-work-quote')!.textContent).toContain('Should I take 2° or stay at 3°')
+    const input = dock().querySelector('textarea')!
+    input.focus()
+    input.value = 'Stay'
+    ;(p.renderSelection as () => void).call(page)
+    expect(document.activeElement).toBe(input)
+    expect(dock().querySelector('textarea')!.value).toBe('Stay')
+
+    type('Stay at 3°.')
+    await settle()
+    const sent = calls.find(c => c.path === '/api/v1/dispatch')!
+    expect(sent.body).toMatchObject({
+      fiber_id: '01KVMP00000000000000000011',
+      origin: 'basalt',
+      user_message: 'Stay at 3°.',
+      resume_mode: 'continue',
+      force: true,
+      ad_hoc: true,
+    })
+    expect((p.pinned as { state: string }).state).toBe('working')
+    expect(dock().querySelector<HTMLElement>('.map-work-quote')!.hidden).toBe(true)
+    const next = dock().querySelector<HTMLButtonElement>('.map-work-foot button')!
+    expect(next.textContent).toBe('Next: Remote tunnel blocked ›')
+    next.click()
+    expect((p.pinned as { id: string }).id).toBe('pelagic/engine/auth-block')
+    expect(dock().querySelector('textarea')!.value).toBe('')
+  })
+
+  it('keeps an answer its owner refused, and the thread still asking', async () => {
+    const { p, answers, pin, type, dock } = mountWorld()
+    answers['/api/v1/dispatch'] = () => new Response(JSON.stringify({ message: 'basalt is not answering' }), { status: 502 })
+    pin('solstice/cross/mask-choice')
+    type('Stay at 3°.')
+    await settle()
+    expect((p.pinned as { state: string }).state).toBe('ask')
+    expect(dock().querySelector('textarea')!.value).toBe('Stay at 3°.')
+    expect(dock().querySelector('.map-say-note')!.textContent).toContain('basalt is not answering')
+  })
+
+  it('opens Now with W, goes to each waiting thread with J, and closes with Escape', () => {
+    const { page, p, press } = mountWorld()
+    press('w')
+    const title = () => page.el.querySelector('.map-surface .rd-title')?.textContent
+    expect(title()).toBe('2 threads need you')
+    expect(page.el.querySelector('.map-now-btn')!.classList.contains('selected')).toBe(true)
+    expect(page.el.querySelector('.rd-row-quote')).toBeTruthy()
+    press('j')
+    const first = (p.pinned as { id: string }).id
+    expect(page.el.querySelector('.map-now-btn')!.classList.contains('selected')).toBe(false)
+    press('j')
+    expect(new Set([first, (p.pinned as { id: string }).id])).toStrictEqual(new Set(['solstice/cross/mask-choice', 'pelagic/engine/auth-block']))
+    press('w')
+    press('Escape')
+    expect(page.el.querySelector('.map-surface')!.classList.contains('open')).toBe(false)
+  })
+
+  it('starts work at a place, filed there and on the host its threads run on', async () => {
+    const { page, p, calls, type, press, dock } = mountWorld()
+    ;(p.goTarget as (t: object) => void).call(page, { kind: 'district', id: 'solstice/cross' })
+    expect(dock().hidden).toBe(true)
+    press('s')
+    expect(dock().hidden).toBe(false)
+    expect(document.activeElement).toBe(dock().querySelector('textarea'))
+    expect(dock().querySelector('.map-work-foot')!.textContent).toMatch(/^Filed under Cross · runs on \w+$/)
+    type('Try the wide mask')
+    await settle()
+    const sent = calls.find(c => c.path === '/api/v1/capture')!
+    expect(String(sent.body.prompt)).toMatch(/^Try the wide mask\n/)
+    expect(String(sent.body.prompt)).toContain('`solstice/cross`')
+    expect(sent.body.origin).toBeTruthy()
+    expect(dock().hidden).toBe(true)
+    press('w')
+    expect([...page.el.querySelectorAll('.rd-section-title')].map(el => el.textContent)).toContain('Just started')
+  })
+
+  it('starts work from Now with no place, leaving where it belongs to its agent', async () => {
+    const { calls, type, press } = mountWorld()
+    press('s')
+    type('Look into the null test')
+    await settle()
+    expect(calls.find(c => c.path === '/api/v1/capture')!.body).toStrictEqual({ prompt: 'Look into the null test' })
+  })
+
+  /** Two homes in one continent: Old, with six notes nobody has touched, and New, with none. */
+  function mountNotes() {
+    const row = (parent: number, slug: string, name: string, recency: number, flags = 1): TreeRow => [parent, slug, name, '', 0, 'open', flags, recency, 0]
+    const world = mountWorld([
+      row(-1, 'solstice', 'Solstice', 1, 9),
+      row(0, 'old', 'Old', 1, 9),
+      ...[0.05, 0.04, 0.03, 0.02, 0.01, 0].map((r, i) => row(1, `note-${i}`, `Note ${i}`, r)),
+      row(0, 'new', 'New', 1, 9),
+      row(8, 'fresh', 'Fresh', 1),
+      row(0, 'loose', 'Loose', 1, 8),
+      row(10, 'leaf', 'Leaf', 1),
+      row(10, 'stem', 'Stem', 1),
+    ])
+    const { page, p } = world
+    // The terrain is read again after a move; this page's world stays as it is.
+    p.loadTerrain = vi.fn(async () => undefined)
+    return {
+      ...world,
+      go: (target: object) => (p.goTarget as (t: object) => void).call(page, target),
+      button: (label: string) => [...page.el.querySelectorAll<HTMLButtonElement>('.map-surface .rd-btn, .map-carry .rd-btn')].find(b => b.textContent === label),
+      carry: () => page.el.querySelector<HTMLElement>('.map-carry')!,
+      title: () => page.el.querySelector('.map-surface .rd-title')?.textContent,
+    }
+  }
+  const NOTE = { kind: 'fiber', id: 'solstice/old/note-0', name: 'Note 0', status: 'open', district: 'solstice/old' }
+
+  it('shows the notes with T, beside Now, and goes to the place that has grown over', () => {
+    const { page, press, title } = mountNotes()
+    press('t')
+    expect(title()).toBe('12 notes and 0 threads')
+    const tabs = [...page.el.querySelectorAll<HTMLButtonElement>('.map-surface [role="tab"]')]
+    expect(tabs.map(t => [t.textContent, t.getAttribute('aria-selected')])).toStrictEqual([['Now', 'false'], ['Notes', 'true']])
+    tabs[0].click()
+    expect(title()).toBe('2 threads need you')
+    press('t')
+    const row = [...page.el.querySelectorAll<HTMLElement>('.map-surface .rd-row')].find(r => r.textContent!.includes('6 of 7 notes untended'))!
+    row.click()
+    expect(title()).toBe('Old')
+    expect([...page.el.querySelectorAll('.rd-section-title')].map(el => el.textContent)).toContain('Untended')
+    press('t')
+    press('t')
+    expect(page.el.querySelector('.map-surface')!.classList.contains('open')).toBe(false)
+  })
+
+  it('hands a tidying to a worker in words the human can change before they go', async () => {
+    const { calls, go, button, dock } = mountNotes()
+    go({ kind: 'district', id: 'solstice/new' })
+    expect(button('Tidy this up')).toBeUndefined()
+    go({ kind: 'district', id: 'solstice/old' })
+    button('Tidy this up')!.click()
+    const box = dock().querySelector('textarea')!
+    expect(box.value).toContain('Tidy the notes in Old. 6 open notes')
+    expect(box.value).toContain('ask me before changing anything')
+    box.value = `${box.value} Start with the oldest.`
+    box.dispatchEvent(new Event('input', { bubbles: true }))
+    dock().querySelector<HTMLButtonElement>('.map-say-send')!.click()
+    await settle()
+    const prompt = String(calls.find(c => c.path === '/api/v1/capture')!.body.prompt)
+    expect(prompt).toContain('Start with the oldest.')
+    expect(prompt).toContain('`solstice/old`')
+    expect(calls.some(c => c.path === '/api/v1/felt-nest')).toBe(false)
+  })
+
+  it('moves a note to a home that can hold it, and puts it back', async () => {
+    const { calls, go, button, carry } = mountNotes()
+    go(NOTE)
+    button('Move')!.click()
+    expect(carry().hidden).toBe(false)
+    go({ kind: 'district', id: 'solstice/old' })
+    expect(button('Move it here')).toBeUndefined()
+    expect(carry().textContent).toContain('lives in Old now')
+    go({ kind: 'district', id: 'solstice/loose' })
+    expect(button('Move it here')).toBeUndefined()
+    expect(carry().textContent).toContain('Loose can’t hold Note 0')
+    go({ kind: 'district', id: 'solstice/new' })
+    expect(calls).toStrictEqual([])
+    button('Move it here')!.click()
+    await settle()
+    expect(carry().textContent).toContain('Note 0 now lives in New. The land catches up in a minute or two.')
+    button('Put it back')!.click()
+    await settle()
+    expect(calls).toStrictEqual([
+      { path: '/api/v1/felt-nest', body: { fiber_id: 'solstice/old/note-0', parent: 'solstice/new' } },
+      { path: '/api/v1/felt-nest', body: { fiber_id: 'solstice/new/note-0', parent: 'solstice/old' } },
+    ])
+    expect(carry().hidden).toBe(true)
+  })
+
+  it('keeps a note in hand when its move is refused, until Escape puts it down', async () => {
+    const { page, answers, press, go, button, carry } = mountNotes()
+    answers['/api/v1/felt-nest'] = () => new Response(JSON.stringify({ error: 'parent is in another store' }), { status: 400 })
+    go(NOTE)
+    button('Move')!.click()
+    go({ kind: 'district', id: 'solstice/new' })
+    button('Move it here')!.click()
+    await settle()
+    expect(page.el.querySelector('.map-toast')!.textContent).toContain('parent is in another store')
+    expect(button('Move it here')).toBeTruthy()
+    press('Escape')
+    expect(carry().hidden).toBe(true)
+    expect(page.el.querySelector('.map-surface')!.classList.contains('open')).toBe(true)
+  })
+
+  /** A phone in hand: every pointer query matches, and Rex answers `answer`. */
+  function onPhone(world: ReturnType<typeof mountWorld>, answer: object) {
+    vi.spyOn(window, 'matchMedia').mockImplementation(query => ({ matches: true, media: query, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList)
+    world.answers['/api/v1/go'] = () => new Response(JSON.stringify(answer), { status: 200 })
+    const press = (label: string): void => [...world.page.el.querySelectorAll<HTMLButtonElement>('.map-surface .rd-btn')].find(b => b.textContent === label)!.click()
+    return { press, said: () => world.page.el.querySelector('.map-toast')!.textContent }
+  }
+
+  it('opens a thread in the iPhone’s Rex, and says when Rex is not there or the thread has no live session', async () => {
+    const world = mountWorld()
+    const phone = onPhone(world, { went: true, place: 'live' })
+    world.pin('pelagic/engine/lead')
+    phone.press('Open in Rex ›')
+    await settle()
+    expect(world.calls).toStrictEqual([{ path: '/api/v1/go', body: { fiber_id: '01KVMP00000000000000000020', origin: 'umber', platform: 'ios' } }])
+    expect(phone.said()).toBe('Switched Rex to Pelagic Dispatcher — tap ✓')
+    for (const [answer, words] of [
+      [{ went: true, place: 'view' }, 'Pelagic Dispatcher has no live session. Rex shows its page — tap ✓'],
+      [{ went: false, place: 'live' }, 'Rex on iPhone is not connected.'],
+      [{ went: false, place: 'none' }, 'Pelagic Dispatcher is not running.'],
+    ] as const) {
+      world.answers['/api/v1/go'] = () => new Response(JSON.stringify(answer), { status: 200 })
+      phone.press('Open in Rex ›')
+      await settle()
+      expect(phone.said()).toBe(words)
+    }
+  })
+
+  it('opens, reads and answers a place that is itself a thread', async () => {
+    const world = mountWorld()
+    const { page, p, calls, type, dock } = world
+    const phone = onPhone(world, { went: true, place: 'live' })
+    const bundle = p.bundle as { cities: Record<string, unknown>[] }
+    const uid = '01KVMP00000000000000000099'
+    p.bundle = { ...bundle, cities: [...bundle.cities, { ...bundle.cities.find(c => c.id === 'pelagic/engine/lead'), id: 'pelagic/engine', uid, name: 'Engine', live: false }] }
+    ;(p.assemble as () => void)()
+    ;(p.goTarget as (t: object) => void).call(page, { kind: 'district', id: 'pelagic/engine' })
+    expect(dock().querySelector('.map-work-foot')!.textContent).toBe('Sending this starts its session.')
+    type('Look at the cache')
+    await settle()
+    expect(calls.at(-1)).toMatchObject({ path: '/api/v1/dispatch', body: { fiber_id: uid, origin: 'umber', user_message: 'Look at the cache' } })
+    phone.press('Read')
+    expect(dock().hidden).toBe(true)
+    expect(page.el.querySelector('.rd-note')).toBeTruthy()
+    phone.press('Open in Rex ›')
+    expect(calls.at(-1)).toStrictEqual({ path: '/api/v1/go', body: { fiber_id: uid, origin: 'umber', platform: 'ios' } })
+    phone.press('← Engine')
+    expect(page.el.querySelector('.rd-title')!.textContent).toBe('Engine')
+    expect(page.el.querySelector('.rd-note')).toBeNull()
+  })
+
+  it('opens a note in Rex from the daemon that serves the map', () => {
+    const world = mountNotes()
+    const phone = onPhone(world as unknown as ReturnType<typeof mountWorld>, { went: true, place: 'view' })
+    world.go(NOTE)
+    phone.press('Open in Rex ›')
+    expect(world.calls).toStrictEqual([{ path: '/api/v1/go', body: { fiber_id: 'solstice/old/note-0', platform: 'ios' } }])
   })
 })

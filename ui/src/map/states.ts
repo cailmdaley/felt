@@ -77,6 +77,22 @@ export function collectHosts(bundle: Pick<TerrainBundle, 'origins' | 'cities'>):
   return [...hosts].sort((a, b) => a.localeCompare(b))
 }
 
+/** A question's words and when it was asked, from the feed's `{text, at}` or a bare string. */
+function askOf(ask: unknown): { text: string; at?: number } | null {
+  if (!hasActiveAsk(ask)) return null
+  if (typeof ask === 'string') return { text: ask.trim() }
+  const { text, at } = ask as { text: string; at?: unknown }
+  const ms = typeof at === 'string' ? Date.parse(at) : typeof at === 'number' ? at : NaN
+  return { text: text.trim(), ...(Number.isFinite(ms) ? { at: ms } : {}) }
+}
+
+interface RawShuttle {
+  kind?: string
+  host?: string
+  ask?: unknown
+  project_dir?: string
+}
+
 interface RawSnapshotRecord {
   uid?: string
   id?: string
@@ -94,15 +110,15 @@ interface RawSnapshotRecord {
   rex_session?: string
   session?: string
   ask?: unknown
-  shuttle?: { kind?: string; host?: string; ask?: unknown }
-  runtime?: { state?: string; rex_session?: string }
+  shuttle?: RawShuttle
+  runtime?: { state?: string; rex_session?: string; phase?: string; phase_since?: number } | null
   fiber?: {
     id?: string
     uid?: string
     status?: string
     horizon?: string
     outcome?: string
-    shuttle?: { kind?: string; host?: string; ask?: unknown }
+    shuttle?: RawShuttle
   }
 }
 
@@ -111,7 +127,12 @@ export interface SnapshotMergeResult {
   matched: number
   /** The ids of cities in an open column that the snapshot holds no row for: from a live read, fibers tempered or discarded since. */
   vanished: string[]
+  /** Whether anything the map draws changed. */
   changed: boolean
+  /** Whether only what a selection reads changed: a question's words, a worker's phase. */
+  reread: boolean
+  /** The uids of open constitutions in the snapshot that no city stands for: started since the terrain was read. */
+  unplaced: string[]
   origins?: Record<string, { stale?: boolean; fibers?: number }>
 }
 
@@ -159,6 +180,8 @@ export function mergeCompositeSnapshot(
   }
 
   let matched = 0
+  let reread = false
+  const placed = new Set<RawSnapshotRecord>()
   const vanished: string[] = []
   let changed = false
   const updated = cities.map((n): CityInput => {
@@ -170,6 +193,7 @@ export function mergeCompositeSnapshot(
       return n
     }
     matched++
+    placed.add(r)
     const shuttle = r.shuttle ?? r.fiber?.shuttle ?? {}
     const explicitState = r.state ? EXPLICIT_STATE_MAP[r.state] : undefined
     let derived: string
@@ -201,6 +225,21 @@ export function mergeCompositeSnapshot(
     const nextOrigin = r.origin || n.origin || n.host
     const nextOutcome = r.fiber?.outcome || r.outcome || n.outcome
     const nextRexSession = r.rex_session || r.runtime?.rex_session || r.session || n.rexSession
+    const ask = derived === 'ask' ? askOf(r.ask ?? shuttle.ask) : null
+    const nextPhase = r.runtime?.phase
+    const nextPhaseSince = r.runtime?.phase_since
+    const live = r.runtime?.state !== undefined
+    const nextProjectDir = shuttle.project_dir || n.projectDir
+    if (
+      ask?.text !== n.askText ||
+      ask?.at !== n.askAt ||
+      nextPhase !== n.phase ||
+      nextPhaseSince !== n.phaseSince ||
+      live !== n.live ||
+      nextProjectDir !== n.projectDir
+    ) {
+      reread = true
+    }
 
     if (
       nextUid !== n.uid ||
@@ -227,6 +266,12 @@ export function mergeCompositeSnapshot(
       origin: nextOrigin,
       outcome: nextOutcome,
       rexSession: nextRexSession,
+      live,
+      askText: ask?.text,
+      askAt: ask?.at,
+      phase: nextPhase,
+      phaseSince: nextPhaseSince,
+      projectDir: nextProjectDir,
     }
   })
 
@@ -235,5 +280,9 @@ export function mergeCompositeSnapshot(
       ? (obj.origins as Record<string, { stale?: boolean; fibers?: number }>)
       : undefined
 
-  return { cities: updated, matched, vanished, changed, origins }
+  const unplaced = [...new Set(index.values())]
+    .filter(r => !placed.has(r) && r.uid && r.column && cityState({ column: r.column }) !== 'closed')
+    .map(r => r.uid!)
+
+  return { cities: updated, matched, vanished, changed, reread, unplaced, origins }
 }

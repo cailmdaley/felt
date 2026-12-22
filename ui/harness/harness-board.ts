@@ -686,6 +686,18 @@ const MOCK_FEED = {
     })) : []),
     // A thread page opened from the map (`f=01KVMP…` or `?map=loom`) finds fleet-owned map threads on the board;
     // threads whose host is outside `origins` (e.g. a collaborator's host) stay off-board.
+    // The map itself (`?page=map`) polls them all, each ask with its words and each worker with its phase.
+    ...(search.get('page') === 'map' && search.get('map') !== 'loom' ? mapFixture().cities.map(c => ({
+      ...fiber({
+        id: c.id, uid: c.uid!, name: c.name, status: c.state === 'working' || c.state === 'ask' ? 'active' : c.state === 'resting' ? 'open' : 'closed',
+        outcome: c.outcome,
+        shuttle: { ...shuttleBlock(), host: c.origin ?? c.host ?? LOCAL_HOST, project_dir: `/work/${c.continent}`, ...(c.askText ? { ask: { text: c.askText, at: iso(-47 * 60_000) } } : {}) },
+      }),
+      origin: c.origin ?? c.host ?? LOCAL_HOST,
+      column: c.column,
+      turn: c.turn,
+      ...(c.state === 'working' || c.state === 'ask' ? { runtime: { state: 'running', phase: c.turn === 'working' ? 'working' : 'waiting', phase_since: now - (3 + c.name.length) * 60_000 } } : {}),
+    })) : []),
     ...((search.get('f')?.startsWith('01KVMP') || (search.get('page') === 'thread' && search.get('map') === 'loom')) ? (() => {
       const bundle = mapFixture()
       const knownOrigins = bundle.origins ?? {}
@@ -1331,6 +1343,16 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (workspaceFixture) return json({ fibers: [...workspaceFixture.feed.fibers, { fiber: { id: 'research/workspace/method-note', name: 'Method note' } }, ...NOTE_FIBERS.map(({ id, name }) => ({ fiber: { id, name } }))] })
     if (docsExample) return json({ fibers: docsExample.feed.fibers })
     return json({ fibers: [...MOCK_FEED.fibers, { fiber: { id: 'work/spt3g_papers/bmodes-2d/null-suite', name: 'Null-test suite' } }] })
+  }
+  // An ask answered from the map: its worker goes back to work.
+  if (search.get('page') === 'map' && url.endsWith('/api/v1/dispatch') && body().user_message) {
+    const row = (MOCK_FEED.fibers as Array<{ turn?: unknown; runtime?: unknown; fiber: { uid?: string; shuttle?: unknown } }>).find(r => r.fiber.uid === body().fiber_id)
+    if (row) {
+      row.turn = 'working'
+      row.runtime = { state: 'running', phase: 'working', phase_since: Date.now() }
+      delete (row.fiber.shuttle as { ask?: unknown }).ask
+    }
+    return json({ dispatched: true, disposition: 'delivered' })
   }
   if (url.endsWith('/api/v1/capture') && init?.method === 'POST') return json({ spawned: true, tmux_session: 'capture-session' }, 202)
 

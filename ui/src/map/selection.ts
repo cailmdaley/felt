@@ -20,7 +20,10 @@ export type Target =
   | { kind: 'thread'; id: string }
   | { kind: 'district'; id: string }
   | { kind: 'continent'; id: string }
-  | { kind: 'fiber'; id: string; name: string; status?: string; district: string }
+  /** `over` names what its text is read over, which its back returns to. */
+  | { kind: 'fiber'; id: string; name: string; status?: string; district: string; over?: { name: string; target: Target } }
+  /** What needs the human and what is running, with nothing selected. */
+  | { kind: 'now' }
 
 export interface CitersRequest {
   id: string
@@ -35,6 +38,10 @@ export interface Row {
   meta: string
   /** A thread's state, for its dot. */
   state?: string
+  /** A worker's own words, set under the name in full. */
+  quote?: string
+  /** How big the place is beside the others listed, and how much of it is untended, both 0 to 1. */
+  bar?: { size: number; part: number }
   target: Target
   /** A thread's page. */
   href?: string
@@ -42,10 +49,18 @@ export interface Row {
 
 export interface Action {
   label: string
-  kind: 'open' | 'temper' | 'discard' | 'back'
+  /**
+   * `start` opens the box that starts work here, `tidy` the same with a tidying
+   * asked for; `next` goes to the next thread that needs the human; `carry`
+   * picks a note up and `drop` files it here. `rex` shows `fiber` in Rex, and
+   * `read` shows the target's own text in the surface.
+   */
+  kind: 'open' | 'temper' | 'discard' | 'back' | 'start' | 'tidy' | 'next' | 'carry' | 'drop' | 'rex' | 'read'
   primary?: boolean
   href?: string
   target?: Target
+  /** What `rex` shows; without a host, a fiber of the daemon serving the map. */
+  fiber?: { uid: string; host?: string; name: string }
   busy?: boolean
   /** A discard waiting for its second press. */
   armed?: boolean
@@ -61,6 +76,8 @@ export interface Crumb {
 
 export interface Section {
   title: string
+  /** What the rows have in common, in a sentence. */
+  note?: string
   rows: Row[]
   more?: string
 }
@@ -76,21 +93,75 @@ export interface SelectionView {
   slug: string
   actions: Action[]
   sections: Section[]
+  /** The sides of the surface with nothing selected, one of them shown. */
+  tabs?: Array<{ id: string; label: string; active: boolean }>
   /** The thread a view of a thread opens. */
   thread?: { uid: string; host: string }
+  /** The thread that takes a message from here, by key: one whose host is this fleet's. */
+  talk?: string
 }
 
 export interface SelectionContext {
   /** The thread page of `fiber`, as a link from the map. */
   href(fiber: { uid: string; host: string }): string
   inRex: boolean
+  /** The device in hand, where it can have Rex on it. */
+  device?: 'phone' | 'mac'
+  /** The uid of the fiber at `id`, or `id` where it has none; undefined for a bare directory. */
+  uidOf?(id: string): string | undefined
   /** Hosts this fleet runs, keyed by host name. When given, threads on other hosts hide verdict actions and Rex navigation. */
   origins?: Readonly<Record<string, unknown>>
   /** Verdicts under way, by thread uid or id. */
   pending?: ReadonlyMap<string, 'tempered' | 'composted'>
   /** The thread, by uid or id, whose Discard was pressed once and waits for a second press. */
   armed?: string
+  /** The untended notes of the place `id` names; null where there are none. */
+  untended?(id: string): { section: Section; worthTidying: boolean } | null
+  /** The note picked up, while it looks for a new home. */
+  carrying?: { name: string; fits(id: string): boolean }
 }
+
+const START: Action = { kind: 'start', label: 'Start here' }
+
+const CARRY: Action = { kind: 'carry', label: 'Move' }
+
+/** What can be done at a place or a note besides opening it: file what is carried here, start work, tidy. */
+function placeActions(id: string, ctx: SelectionContext, tidy = false): Action[] {
+  if (ctx.carrying) return ctx.carrying.fits(id) ? [{ kind: 'drop', label: 'Move it here', primary: true }] : []
+  return [START, ...(tidy ? [{ kind: 'tidy' as const, label: 'Tidy this up' }] : [])]
+}
+
+const noteActions = (id: string, name: string, ctx?: SelectionContext): Action[] =>
+  !ctx ? [START] : ctx.carrying ? placeActions(id, ctx) : [START, CARRY, ...rexAction({ uid: ctx.uidOf?.(id) ?? id, name }, ctx)]
+
+/** The button that shows `fiber` in Rex, on a device that can have Rex. */
+function rexAction(fiber: { uid: string; host?: string; name: string }, ctx: SelectionContext, primary = false): Action[] {
+  return ctx.inRex || ctx.device ? [{ kind: 'rex', label: 'Open in Rex ›', fiber, ...(primary ? { primary } : {}) }] : []
+}
+
+const onFleet = (host: string, ctx: SelectionContext): boolean => !ctx.origins || Object.prototype.hasOwnProperty.call(ctx.origins, host)
+
+/**
+ * What a place that is itself a fiber offers of its own: its text, its place
+ * in Rex, and where it is a thread, that thread's state and its box.
+ */
+function ownFiber(id: string, name: string, here: Target, atlas: AtlasLayout, ctx: SelectionContext): { context: Crumb[]; actions: Action[]; talk?: string } {
+  const city = atlas.fibers.find(c => c.id === id)
+  const uid = city?.uid ?? ctx.uidOf?.(id)
+  if (!uid || ctx.carrying) return { context: [], actions: [] }
+  const read: Action = { kind: 'read', label: 'Read', target: { kind: 'fiber', id, name, district: id, over: { name, target: here } } }
+  if (!city) return { context: [], actions: [read, ...rexAction({ uid, name }, ctx)] }
+  const host = hostOf(city)
+  const ours = Boolean(host) && onFleet(host, ctx)
+  return {
+    context: [{ text: stateWord(city), target: { kind: 'thread', id: threadKey(city) } }, ...noSession(city)],
+    actions: [read, ...(ours ? rexAction({ uid, host, name }, ctx, true) : [])],
+    ...(ours ? { talk: threadKey(city) } : {}),
+  }
+}
+
+/** Says that an open thread has no worker; nothing where the feed has not said. */
+const noSession = (city: PlacedCity): Crumb[] => (city.live === false && city.state !== 'closed' ? [{ text: 'No live session' }] : [])
 
 const RANK: Record<string, number> = { ask: 0, review: 1, working: 2, resting: 3, draft: 4, closed: 5 }
 
@@ -98,7 +169,7 @@ export function formatCount(n: number): string {
   return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
 }
 
-function plural(n: number, one: string, many = `${one}s`): string {
+export function plural(n: number, one: string, many = `${one}s`): string {
   return `${formatCount(n)} ${n === 1 ? one : many}`
 }
 
@@ -122,7 +193,9 @@ export function stateWord(city: Pick<PlacedCity, 'state' | 'tempered'>): string 
   }
 }
 
-function hostOf(city: PlacedCity): string {
+const toneOf = (city: PlacedCity): string => (city.state === 'closed' ? (city.tempered === false ? 'discarded' : 'tempered') : city.state)
+
+export function hostOf(city: PlacedCity): string {
   return city.origin || city.host || ''
 }
 
@@ -210,7 +283,7 @@ export function plainFibersInRegion(atlas: AtlasLayout, region: PlacedRegion): P
   return list.filter(f => f.regionId === region.id || f.area === region.id)
 }
 
-function threadRow(city: PlacedCity, ctx: SelectionContext, meta: string): Row {
+export function threadRow(city: PlacedCity, ctx: SelectionContext, meta: string): Row {
   const address = addressOf(city)
   return {
     key: `thread:${threadKey(city)}`,
@@ -281,16 +354,17 @@ function threadView(city: PlacedCity, atlas: AtlasLayout, ctx: SelectionContext)
   // The badge names the state; the line says where the thread runs and stands.
   const context: Crumb[] = []
   if (host) context.push({ text: host })
-  if (!address) context.push({ text: 'No live host' })
+  if (address) context.push(...noSession(city))
+  else context.push({ text: 'No live host' })
   if (chain.length) context.push(...chainCrumbs(chain))
   else if (continent) context.push(...placeCrumbs(continent, place?.area))
   context.push(...citersCrumb(city.citedBy, { id: city.id, title: city.name, isDirectory: false, scope: 'fiber' }))
 
   const actions: Action[] = []
   if (address) {
-    const onFleet = !ctx.origins || Object.prototype.hasOwnProperty.call(ctx.origins, address.host)
+    const ours = onFleet(address.host, ctx)
     const pending = ctx.pending?.get(threadKey(city))
-    if (onFleet && city.state === 'review') {
+    if (ours && city.state === 'review') {
       actions.push(
         pending === 'composted'
           ? { kind: 'discard', label: 'Discarding…', busy: true }
@@ -300,7 +374,21 @@ function threadView(city: PlacedCity, atlas: AtlasLayout, ctx: SelectionContext)
         { kind: 'temper', label: pending === 'tempered' ? 'Tempering…' : 'Temper', busy: Boolean(pending) },
       )
     }
-    actions.push({ kind: 'open', label: ctx.inRex && onFleet ? 'Show in Rex ›' : 'Open thread ›', primary: true, href: ctx.href(address) })
+    if (ours && ctx.carrying?.fits(city.id)) actions.push({ kind: 'drop', label: 'Move it here', primary: true })
+    else if (ours && !ctx.carrying && city.state !== 'review') actions.push(CARRY)
+    const rex = ours ? rexAction({ ...address, name: city.name }, ctx, ctx.inRex || ctx.device === 'phone') : []
+    const page: Action = { kind: 'open', label: 'Open thread ›', primary: true, href: ctx.href(address) }
+    if (!rex.length) actions.push(page)
+    else if (!rex[0].primary) actions.push(...rex, page)
+    else {
+      // A pane in Rex has no way back from the thread's page, so there its text is read here.
+      if (!ctx.inRex) actions.push({ ...page, label: 'Read', primary: false })
+      else if (ctx.device === 'phone') {
+        const over = { name: city.name, target: { kind: 'thread' as const, id: threadKey(city) } }
+        actions.push({ kind: 'read', label: 'Read', target: { kind: 'fiber', id: city.id, name: city.name, district: city.regionId ?? city.area, over } })
+      }
+      actions.push(...rex)
+    }
   }
 
   const open = (c: PlacedCity): boolean => c.state !== 'closed' && threadKey(c) !== threadKey(city)
@@ -329,14 +417,14 @@ function threadView(city: PlacedCity, atlas: AtlasLayout, ctx: SelectionContext)
 
   return {
     badge: stateWord(city),
-    tone: city.state === 'closed' ? (city.tempered === false ? 'discarded' : 'tempered') : city.state,
+    tone: toneOf(city),
     title: city.name,
     context,
     summary: city.outcome || city.summary || undefined,
     slug: city.id,
     actions,
     sections,
-    ...(address ? { thread: address } : {}),
+    ...(address ? { thread: address, ...(onFleet(address.host, ctx) ? { talk: threadKey(city) } : {}) } : {}),
   }
 }
 
@@ -358,6 +446,8 @@ function regionView(region: PlacedRegion, atlas: AtlasLayout, ctx: SelectionCont
   const fallbackItems = plainAll.length === 0 ? (area?.fiberItems || []).filter(f => !threadIds.has(f.id)) : []
   const shownFibers = plainAll.length > 0 ? plainAll.slice(0, 24).map(plainFiberRow) : fallbackItems.map(f => fiberRow(f, region.id))
   const rest = Math.max(0, region.mass - threads.length - shownFibers.length)
+  const untended = ctx.untended?.(region.id) ?? null
+  const own = ownFiber(region.id, region.name, { kind: 'district', id: region.id }, atlas, ctx)
 
   const sections: Section[] = []
   if (childRegions.length) {
@@ -379,6 +469,7 @@ function regionView(region: PlacedRegion, atlas: AtlasLayout, ctx: SelectionCont
       ...(rest > 0 ? { more: `and ${plural(rest, shownFibers.length ? 'more fiber' : 'fiber')} in ${region.name}` } : {}),
     })
   }
+  if (untended) sections.push(untended.section)
 
   return {
     badge: regionBadge(region.depth),
@@ -386,13 +477,15 @@ function regionView(region: PlacedRegion, atlas: AtlasLayout, ctx: SelectionCont
     title: region.name,
     context: [
       ...chainCrumbs(parents),
+      ...own.context,
       { text: plural(region.mass, 'fiber') },
       ...(threads.length ? [{ text: plural(threads.length, 'thread') }] : []),
       ...citersCrumb(region.subtreeCiters, { id: region.id, title: region.name, isDirectory: true }),
     ],
     slug: region.id,
-    actions: [],
+    actions: [...placeActions(region.id, ctx, untended?.worthTidying), ...own.actions],
     sections,
+    ...(own.talk ? { talk: own.talk } : {}),
   }
 }
 
@@ -403,6 +496,7 @@ function districtView(area: PlacedArea, continent: PlacedContinent, atlas: Atlas
   const threadIds = new Set(threads.map(c => c.id))
   const fibers = (area.fiberItems || []).filter(f => !threadIds.has(f.id))
   const rest = Math.max(0, area.mass - threads.length - fibers.length)
+  const own = ownFiber(area.id, area.name, { kind: 'district', id: area.id }, atlas, ctx)
   const sections: Section[] = []
   if (threads.length) sections.push({ title: 'Threads', rows: threads.map(c => threadRow(c, ctx, [stateWord(c), hostOf(c)].filter(Boolean).join(' · '))) })
   if (fibers.length || rest > 0) {
@@ -418,13 +512,15 @@ function districtView(area: PlacedArea, continent: PlacedContinent, atlas: Atlas
     title: area.name,
     context: [
       ...placeCrumbs(continent),
+      ...own.context,
       { text: plural(area.mass, 'fiber') },
       ...(threads.length ? [{ text: plural(threads.length, 'thread') }] : []),
       ...citersCrumb(area.citedBy, { id: area.id, title: area.name, isDirectory: true }),
     ],
     slug: area.id,
-    actions: [],
+    actions: [...placeActions(area.id, ctx), ...own.actions],
     sections,
+    ...(own.talk ? { talk: own.talk } : {}),
   }
 }
 
@@ -444,6 +540,9 @@ function continentView(continent: PlacedContinent, atlas: AtlasLayout, ctx: Sele
   }
   const districts = [...continent.areas].sort((a, b) => b.mass - a.mass)
   if (districts.length) sections.push({ title: 'Countries', rows: districts.map(districtRow) })
+  const untended = ctx.untended?.(continent.id) ?? null
+  if (untended) sections.push(untended.section)
+  const own = ownFiber(continent.id, continent.name, { kind: 'continent', id: continent.id }, atlas, ctx)
   const asking = threads.filter(c => c.state === 'ask').length
   const review = threads.filter(c => c.state === 'review').length
   return {
@@ -451,6 +550,7 @@ function continentView(continent: PlacedContinent, atlas: AtlasLayout, ctx: Sele
     tone: 'continent',
     title: continent.name,
     context: [
+      ...own.context,
       { text: plural(continent.total, 'fiber') },
       ...(continent.cities ? [{ text: plural(continent.cities, 'thread') }] : []),
       ...(asking ? [{ text: `${asking} asking` }] : []),
@@ -458,13 +558,14 @@ function continentView(continent: PlacedContinent, atlas: AtlasLayout, ctx: Sele
       ...citersCrumb(continent.citedBy, { id: continent.id, title: continent.name, isDirectory: true }),
     ],
     slug: continent.id,
-    actions: [],
+    actions: [...placeActions(continent.id, ctx, untended?.worthTidying), ...own.actions],
     sections,
+    ...(own.talk ? { talk: own.talk } : {}),
   }
 }
 
 /** A plain fiber selected directly on the map or opened from a region's list. */
-export function plainFiberView(fiber: PlacedPlainFiber, atlas: AtlasLayout): SelectionView {
+export function plainFiberView(fiber: PlacedPlainFiber, atlas: AtlasLayout, ctx?: SelectionContext): SelectionView {
   const chain = regionChain(atlas, fiber.regionId || fiber.area)
   const parentRegion = chain.at(-1)
   const badge = fiber.isDirectory ? 'Hall' : fiber.isDecision ? 'Decision' : 'Fiber'
@@ -485,23 +586,43 @@ export function plainFiberView(fiber: PlacedPlainFiber, atlas: AtlasLayout): Sel
     title: fiber.name,
     context: [...(fiber.status ? [{ text: fiber.status }] : []), ...chainCrumbs(chain), ...citers],
     slug: fiber.id,
-    actions: parentRegion
-      ? [
-          {
-            kind: 'back',
-            label: `← ${parentRegion.name}`,
-            target: parentRegion.depth === 0 ? { kind: 'continent', id: parentRegion.id } : { kind: 'district', id: parentRegion.id },
-          },
-        ]
-      : [],
+    actions: [
+      ...(parentRegion
+        ? [
+            {
+              kind: 'back' as const,
+              label: `← ${parentRegion.name}`,
+              target: parentRegion.depth === 0 ? { kind: 'continent' as const, id: parentRegion.id } : { kind: 'district' as const, id: parentRegion.id },
+            },
+          ]
+        : []),
+      ...noteActions(fiber.id, fiber.name, ctx),
+    ],
     sections: [],
   }
 }
 
 /** A plain fiber opened from a district's list or search: its body is read separately. */
-export function fiberView(fiber: Extract<Target, { kind: 'fiber' }>, atlas: AtlasLayout): SelectionView {
+export function fiberView(fiber: Extract<Target, { kind: 'fiber' }>, atlas: AtlasLayout, ctx?: SelectionContext): SelectionView {
+  if (fiber.over) {
+    const city = atlas.fibers.find(c => c.id === fiber.id)
+    const host = city && hostOf(city)
+    const uid = city?.uid ?? ctx?.uidOf?.(fiber.id) ?? fiber.id
+    return {
+      badge: city ? stateWord(city) : 'Fiber',
+      tone: city ? toneOf(city) : 'fiber',
+      title: fiber.name,
+      context: chainCrumbs(regionChain(atlas, fiber.district)),
+      slug: fiber.id,
+      actions: [
+        { kind: 'back', label: `← ${fiber.over.name}`, target: fiber.over.target },
+        ...(ctx && (!host || onFleet(host, ctx)) ? rexAction({ uid, ...(host ? { host } : {}), name: fiber.name }, ctx) : []),
+      ],
+      sections: [],
+    }
+  }
   const placed = atlas.plainFibers?.find(f => f.id === fiber.id)
-  if (placed) return plainFiberView(placed, atlas)
+  if (placed) return plainFiberView(placed, atlas, ctx)
   const reg = findRegion(atlas, fiber.district)
   const chain = reg ? regionChain(atlas, reg.id) : []
   const place = findDistrict(atlas, fiber.district)
@@ -516,11 +637,14 @@ export function fiberView(fiber: Extract<Target, { kind: 'fiber' }>, atlas: Atla
       ...citersCrumb(itemCiters, { id: fiber.id, title: fiber.name, isDirectory: false, scope: 'fiber' }),
     ],
     slug: fiber.id,
-    actions: reg
-      ? [{ kind: 'back', label: `← ${reg.name}`, target: reg.depth === 0 ? { kind: 'continent', id: reg.id } : { kind: 'district', id: reg.id } }]
-      : place
-        ? [{ kind: 'back', label: `← ${place.area.name}`, target: { kind: 'district', id: place.area.id } }]
-        : [],
+    actions: [
+      ...(reg
+        ? [{ kind: 'back' as const, label: `← ${reg.name}`, target: reg.depth === 0 ? { kind: 'continent' as const, id: reg.id } : { kind: 'district' as const, id: reg.id } }]
+        : place
+          ? [{ kind: 'back' as const, label: `← ${place.area.name}`, target: { kind: 'district' as const, id: place.area.id } }]
+          : []),
+      ...noteActions(fiber.id, fiber.name, ctx),
+    ],
     sections: [],
   }
 }
@@ -609,7 +733,7 @@ export function selectionView(item: PinSelectionItem, atlas: AtlasLayout, ctx: S
     return continent ? continentView(continent, atlas, ctx) : null
   }
   if (item.isPlainFiber) {
-    return plainFiberView(item, atlas)
+    return plainFiberView(item, atlas, ctx)
   }
   if (item.isTile) {
     if (item.id) {
