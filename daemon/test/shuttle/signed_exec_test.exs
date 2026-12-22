@@ -609,6 +609,70 @@ defmodule Shuttle.SignedExecTest do
     assert %{^path => :ok} = CommitSignature.verify_batch(shared, [path], signers_file)
   end
 
+  test "while a check has no answer the board keeps the rows last accepted and nothing launches",
+       %{shared: shared, owner_key: owner_key, signers_file: signers_file} do
+    note(shared, "resting-task")
+    path = Path.join([shared, ".felt", "resting-task", "resting-task.md"])
+    armed = File.read!(path)
+    File.write!(path, String.replace(armed, "status: active", "status: open"))
+    commit_signed!(shared, owner_key, "owner writes a draft")
+    {:ok, _} = FeltStores.save([shared], [], %{shared => signers_file})
+    poller = poller!()
+
+    row = fn ->
+      {:ok, %{fibers: fibers}} = Poller.cached_fiber_documents(poller, notes_only: true)
+      fibers |> Enum.map(&{&1.fiber["slug"], &1.fiber["status"], &1[:notes_only]}) |> Enum.sort()
+    end
+
+    assert row.() == [{"resting-task", "open", nil}]
+
+    # A pull brings a change and a new fiber, and holds the index.
+    lock = Path.join(shared, ".git/index.lock")
+    File.write!(path, armed)
+    note(shared, "new-task")
+    File.write!(lock, "")
+    sync_poll_cycle!(poller)
+
+    assert row.() == [{"new-task", "active", true}, {"resting-task", "open", nil}]
+    assert started() == []
+
+    assert {:error, {:backend_not_ready, _}} =
+             Poller.dispatch_fiber(poller, "resting-task", force: true, ad_hoc: true)
+
+    assert started() == []
+
+    File.rm!(lock)
+    commit_signed!(shared, owner_key, "owner arms both")
+    sync_poll_cycle!(poller)
+
+    assert Enum.sort(started()) ==
+             Enum.sort([FiberUid.session("new-task"), FiberUid.session("resting-task")])
+  end
+
+  # Answers every `git log` as a wedged disk would.
+  defmodule TimedOutLogRunner do
+    @behaviour Shuttle.Runner
+
+    @impl true
+    def cmd(command, args, opts) do
+      if "log" in args,
+        do: {"no reply", :timeout},
+        else: Shuttle.Runner.Default.cmd(command, args, opts)
+    end
+  end
+
+  test "a Git command that times out is no verdict",
+       %{shared: shared, owner_key: owner_key, signers_file: signers_file} do
+    note(shared, "signed-task")
+    commit_signed!(shared, owner_key, "owner signs")
+    path = Path.join([shared, ".felt", "signed-task", "signed-task.md"])
+
+    assert {:transient, msg} =
+             CommitSignature.verify_file(shared, path, signers_file, runner: TimedOutLogRunner)
+
+    assert msg =~ "git log timed out"
+  end
+
   test "the index lock of a store that is a linked worktree is its own",
        %{host: host, shared: shared, owner_key: owner_key, signers_file: signers_file} do
     note(shared, "signed-task")

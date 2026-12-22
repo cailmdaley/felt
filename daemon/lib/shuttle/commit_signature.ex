@@ -13,9 +13,9 @@ defmodule Shuttle.CommitSignature do
   A check reads the repository with several Git commands, so its answer counts
   only when the repository held still between the first and the last. While
   another Git command holds the index (`index.lock` in the worktree's own Git
-  directory), or when `HEAD` moved during the check, the answer is
-  `{:transient, reason}`: no verdict, nothing cached, and no launch on it. The
-  next check decides.
+  directory), when `HEAD` moved during the check, or when a Git command timed
+  out or failed, the answer is `{:transient, reason}`: no verdict, nothing
+  cached, and no launch on it. The next check decides.
 
   Locally created files absent from both `HEAD` and the Git index are allowed,
   since a Git push cannot create untracked files on another host. A file
@@ -38,7 +38,7 @@ defmodule Shuttle.CommitSignature do
     "rebase-apply"
   ]
 
-  @typedoc "`:ok`, a refusal, or no answer yet because the repository was changing."
+  @typedoc "`:ok`, a refusal, or no answer yet: the repository was changing or Git failed."
   @type verdict :: :ok | {:error, String.t()} | {:transient, String.t()}
 
   @doc """
@@ -258,11 +258,11 @@ defmodule Shuttle.CommitSignature do
       {verdict, reason} when verdict in [:error, :transient] ->
         {verdict, reason}
 
-      {output, :timeout} ->
-        {:error, "git rev-parse timed out in #{store_root}: #{String.trim(output)}"}
-
-      _ ->
+      {_output, 128} ->
         {:error, "#{store_root} is not a Git repository, so commit signatures cannot be verified"}
+
+      failed ->
+        no_answer("rev-parse", failed)
     end
   end
 
@@ -271,11 +271,15 @@ defmodule Shuttle.CommitSignature do
       {sha, 0} ->
         {:ok, String.trim(sha)}
 
-      {_out, _status} ->
+      {_out, 1} ->
         case git(repo_real, ["symbolic-ref", "-q", "HEAD"], runner) do
           {_ref, 0} -> {:ok, :unborn}
-          _ -> {:error, "could not read HEAD in #{repo_real}"}
+          {_out, 1} -> {:error, "could not read HEAD in #{repo_real}"}
+          failed -> no_answer("symbolic-ref", failed)
         end
+
+      failed ->
+        no_answer("rev-parse", failed)
     end
   end
 
@@ -324,16 +328,14 @@ defmodule Shuttle.CommitSignature do
 
   defp check_clean_git_state(repo_real, runner) do
     with {git_dir_raw, 0} <- git(repo_real, ["rev-parse", "--absolute-git-dir"], runner),
-         git_dir <- String.trim(git_dir_raw),
-         true <- git_dir != "",
+         git_dir = String.trim(git_dir_raw),
          :ok <- check_no_in_progress_markers(git_dir),
          :ok <- check_index_unlocked(git_dir),
          :ok <- check_no_unmerged_entries(repo_real, runner) do
       {:ok, git_dir}
     else
       {verdict, reason} when verdict in [:error, :transient] -> {verdict, reason}
-      {out, :timeout} -> {:error, "git state check timed out: #{String.trim(out)}"}
-      _ -> {:error, "could not inspect Git state in #{repo_real}"}
+      failed -> no_answer("rev-parse", failed)
     end
   end
 
@@ -357,11 +359,8 @@ defmodule Shuttle.CommitSignature do
       {_out, 0} ->
         {:error, "Git index has unmerged conflict entries; resolve before running fibers"}
 
-      {out, :timeout} ->
-        {:error, "git ls-files --unmerged timed out: #{String.trim(out)}"}
-
-      {out, status} ->
-        {:error, "git ls-files --unmerged exited #{inspect(status)}: #{String.trim(out)}"}
+      failed ->
+        no_answer("ls-files --unmerged", failed)
     end
   end
 
@@ -370,11 +369,8 @@ defmodule Shuttle.CommitSignature do
       {out, 0} ->
         {:ok, out |> String.split(<<0>>, trim: true) |> MapSet.new(&canonical_fold/1)}
 
-      {out, :timeout} ->
-        {:error, "git ls-files timed out: #{String.trim(out)}"}
-
-      {out, status} ->
-        {:error, "git ls-files exited #{inspect(status)}: #{String.trim(out)}"}
+      failed ->
+        no_answer("ls-files", failed)
     end
   end
 
@@ -383,11 +379,8 @@ defmodule Shuttle.CommitSignature do
       {out, 0} ->
         {:ok, out |> String.split(<<0>>, trim: true) |> MapSet.new(&canonical_fold/1)}
 
-      {out, :timeout} ->
-        {:error, "git diff --cached timed out: #{String.trim(out)}"}
-
-      {out, status} ->
-        {:error, "git diff --cached exited #{inspect(status)}: #{String.trim(out)}"}
+      failed ->
+        no_answer("diff --cached", failed)
     end
   end
 
@@ -405,11 +398,8 @@ defmodule Shuttle.CommitSignature do
 
         {:ok, folded}
 
-      {out, :timeout} ->
-        {:error, "git ls-tree timed out: #{String.trim(out)}"}
-
-      {out, status} ->
-        {:error, "git ls-tree exited #{inspect(status)}: #{String.trim(out)}"}
+      failed ->
+        no_answer("ls-tree", failed)
     end
   end
 
@@ -442,12 +432,8 @@ defmodule Shuttle.CommitSignature do
           {:error, reason, cacheable?} -> {{:error, reason}, cacheable?}
         end
 
-      {out, :timeout} ->
-        {{:error, "git signature verification timed out: #{String.trim(out)}"}, false}
-
-      {out, status} ->
-        {{:error, "git signature verification exited #{inspect(status)}: #{String.trim(out)}"},
-         false}
+      failed ->
+        {no_answer("log", failed), false}
     end
   end
 
@@ -487,12 +473,8 @@ defmodule Shuttle.CommitSignature do
             {{:error, "unexpected git first-parent signature output"}, false}
         end
 
-      {out, :timeout} ->
-        {{:error, "git first-parent verification timed out: #{String.trim(out)}"}, false}
-
-      {out, status} ->
-        {{:error, "git first-parent verification exited #{inspect(status)}: #{String.trim(out)}"},
-         false}
+      failed ->
+        {no_answer("log --first-parent", failed), false}
     end
   end
 
@@ -514,8 +496,8 @@ defmodule Shuttle.CommitSignature do
              true <- p1_blob == base_blob do
           {:ok, true}
         else
-          {:transient, reason} ->
-            {{:error, reason}, false}
+          {:transient, _reason} = no_answer ->
+            {no_answer, false}
 
           _ ->
             {{:error,
@@ -549,11 +531,8 @@ defmodule Shuttle.CommitSignature do
       {_out, 1} ->
         :none
 
-      {out, :timeout} ->
-        {:transient, "git merge-base timed out: #{String.trim(out)}"}
-
-      {out, status} ->
-        {:transient, "git merge-base exited #{inspect(status)}: #{String.trim(out)}"}
+      failed ->
+        no_answer("merge-base", failed)
     end
   end
 
@@ -569,11 +548,8 @@ defmodule Shuttle.CommitSignature do
           _ -> {:transient, "unexpected git ls-tree output for #{rev}:#{tree_path}"}
         end
 
-      {out, :timeout} ->
-        {:transient, "git ls-tree timed out: #{String.trim(out)}"}
-
-      {out, status} ->
-        {:transient, "git ls-tree exited #{inspect(status)}: #{String.trim(out)}"}
+      failed ->
+        no_answer("ls-tree", failed)
     end
   end
 
@@ -615,6 +591,12 @@ defmodule Shuttle.CommitSignature do
         {:error, "unexpected git signature output", false}
     end
   end
+
+  defp no_answer(command, {out, :timeout}),
+    do: {:transient, "git #{command} timed out: #{String.trim(out)}"}
+
+  defp no_answer(command, {out, status}),
+    do: {:transient, "git #{command} exited #{inspect(status)}: #{String.trim(out)}"}
 
   defp short_sha(sha), do: String.slice(sha, 0, 9)
 
