@@ -7,6 +7,7 @@ import { hasLiveWorker, type KanbanCard } from '../board/KanbanTypes.js'
 import { keyIntent } from '../board/keymap.js'
 import { onMobileChange } from '../board/mobile.js'
 import { workerOpener } from '../board/sessionHistory.js'
+import { holdForMenu } from '../board/longPress.js'
 import { cardNamed } from '../board/threads.js'
 import { blockingDialogOpen } from '../board/views/ViewRegistry.js'
 import { save, stored } from '../board/workspace/change/changeElements.js'
@@ -84,7 +85,7 @@ const same = (a: Fiber | undefined, b: Fiber): boolean => a?.uid === b.uid && a.
  * `← Desk` return to the whole Desk where it was. Nothing here opens a
  * session but a Console: a row's, the thread's, or `c`. The selected row
  * answers to the lifecycle keys (beside a thread, the thread's page answers
- * them for the same card), a right-click on any row opens its lifecycle acts
+ * them for the same card), a right-click or a held finger on any row opens its lifecycle acts
  * ({@link PageActions}), and under the pointer or a key a row's acts stand in
  * for its age ({@link rowActs}). Tempered and discarded fibers are omitted by
  * the feed; outside Rex, a compact search bar backed by `/api/v1/palette`
@@ -106,6 +107,7 @@ export class DeskPage {
   private readonly console: RowConsole
   private readonly unsubscribe: () => void
   private readonly stopMobileWatch: () => void
+  private readonly stopHold: () => void
   private searchEl?: HTMLDivElement
   private searchInput?: HTMLInputElement
   private searchResults?: HTMLDivElement
@@ -171,6 +173,7 @@ export class DeskPage {
 
     this.keyboard = new DeskKeyboard(this.deskEl, address => this.open({ uid: address.uid, host: address.origin }))
     this.deskEl.addEventListener('contextmenu', this.onContextMenu)
+    this.stopHold = holdForMenu(this.deskEl)
     // Beside a thread the row drawn selected is the thread's: a press that opens nothing (a row's act) leaves it there.
     this.deskEl.addEventListener('click', () => this.pin())
 
@@ -233,6 +236,7 @@ export class DeskPage {
     window.removeEventListener('popstate', this.onPop)
     if (this.searchEl) document.removeEventListener('click', this.onDocumentClick)
     this.stopMobileWatch()
+    this.stopHold()
     this.unsubscribe()
     this.keyboard.dispose()
     this.acts.dispose()

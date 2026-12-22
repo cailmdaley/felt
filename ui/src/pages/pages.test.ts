@@ -901,13 +901,16 @@ describe('the thread page', () => {
     // Visible on Posts (default for family root), Tapestry, AND Changes!
     expect(phonePage.el.querySelector<HTMLElement>('.pg-posts')!.hidden).toBe(false)
     expect(phoneConsole.hidden).toBe(false)
-    expect(phoneConsole.getAttribute('href')).toBe('https://claude.ai/code/session_01Root')
+    // The worker's own Rex window is what a phone's Console opens, though it has a Claude web page too.
+    expect(phoneConsole.hasAttribute('href')).toBe(false)
     phonePage.el.querySelector<HTMLButtonElement>('.pg-mode-pill[data-mode="files"]')!.click()
     expect(phoneConsole.hidden).toBe(false)
     phonePage.el.querySelector<HTMLButtonElement>('.pg-mode-pill[data-mode="changes"]')!.click()
     expect(phoneConsole.hidden).toBe(false)
-    // Switching destination preference to Rex switches the console button to invoke POST /api/v1/go with platform: 'ios'.
-    saveConversationOpening('rex')
+    // A remembered choice of the browser is kept; without one, the console button invokes POST /api/v1/go with platform: 'ios'.
+    saveConversationOpening('browser')
+    expect(phoneConsole.getAttribute('href')).toBe('https://claude.ai/code/session_01Root')
+    saveConversationOpening('terminal')
     expect(phoneConsole.hasAttribute('href')).toBe(false)
     expect(phoneConsole.getAttribute('role')).toBe('button')
     requests.length = 0
@@ -1780,6 +1783,29 @@ describe('the desk page', () => {
     vi.setSystemTime(Date.now() + 60_000)
     await read()
     expect(row()).not.toBe(renamed)
+  })
+
+  // iOS sends no contextmenu for a held finger, so a row's acts could not be reached there.
+  it('a held finger on a row opens its acts once, and lifting it opens no thread', async () => {
+    const { page, navigate } = await openDesk()
+    const line = page.el.querySelector<HTMLElement>('[data-card-uid="thread-review"] span')!
+    const touch = (type: string): void => { line.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), { button: 0, pointerId: 1, pointerType: 'touch', clientX: 40, clientY: 40 })) }
+    touch('pointerdown')
+    await vi.advanceTimersByTimeAsync(460)
+    for (let i = 0; i < 3; i++) await settle()
+    const menus = (): number => document.querySelectorAll('.kbn-verb-menu').length
+    expect(menus()).toBe(1)
+    // Android's own contextmenu for the same finger.
+    const native = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 40 })
+    line.dispatchEvent(native)
+    expect(native.defaultPrevented).toBe(true)
+    expect(menus()).toBe(1)
+    touch('pointerup')
+    line.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    for (let i = 0; i < 3; i++) await settle()
+    expect(new URLSearchParams(window.location.search).get('f')).toBeNull()
+    expect(navigate).not.toHaveBeenCalled()
+    expect(menus()).toBe(1)
   })
 
   it('a right-click on a row opens its acts and leaves the page where it is', async () => {
