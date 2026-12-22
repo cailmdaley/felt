@@ -13,7 +13,7 @@ export interface DocFeeds {
   lead(card: KanbanCard): Promise<MapFile | null | undefined>
   /** Its sent files, newest first. */
   files(card: KanbanCard): MapFile[]
-  /** Opens one of its pages in the reader; the opening is a deliberate look at it. */
+  /** Opens one of its pages in the reader. */
   open(card: KanbanCard, doc: DocKey): void
   /** False where nothing can show its edits: no reader bakes its change. */
   edits?: false

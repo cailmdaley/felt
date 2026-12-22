@@ -211,7 +211,7 @@ defmodule Shuttle.RecorderRouterTest do
         {:ok, ~s({"available":true})}
     })
 
-    assert {:ok, :local} = RecorderRouter.select_speaker(%{}, speaks: true)
+    assert {:ok, :local} = RecorderRouter.select_speaker(%{}, speaks: true, heard: true)
     assert RecorderClient.calls() == []
 
     assert {:ok, {:remote, %Remote{name: "mac-recorder"}}} =
@@ -219,5 +219,31 @@ defmodule Shuttle.RecorderRouterTest do
 
     assert {:ok, {:remote, %Remote{name: "agent-host"}}} =
              RecorderRouter.select_speaker(%{"recorder" => "agent-host"})
+  end
+
+  test "a line goes where it is heard, else waits here, else where it can wait" do
+    speak = &{:get, "http://#{&1}.example/api/v1/speak?recorder=#{&1}"}
+    unheard = {:ok, ~s({"available":true,"heard":false})}
+    RecorderClient.set(%{speak.("agent-host") => unheard})
+
+    assert {:ok, :local} = RecorderRouter.select_speaker(%{}, speaks: true, heard: false)
+
+    assert {:ok, {:remote, %Remote{name: "agent-host"}}} =
+             RecorderRouter.select_speaker(%{}, speaks: false)
+
+    RecorderClient.set(%{
+      speak.("agent-host") => unheard,
+      speak.("mac-recorder") => {:ok, ~s({"available":true,"heard":true})}
+    })
+
+    for speaks <- [true, false] do
+      assert {:ok, {:remote, %Remote{name: "mac-recorder"}}} =
+               RecorderRouter.select_speaker(%{}, speaks: speaks, heard: false)
+    end
+
+    RecorderClient.set(%{})
+
+    assert {:error, "no host can speak" <> _} =
+             RecorderRouter.select_speaker(%{}, speaks: false)
   end
 end

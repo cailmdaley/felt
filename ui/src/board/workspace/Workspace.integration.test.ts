@@ -1096,12 +1096,11 @@ describe('workspace reader integration', () => {
     expect(window.location.hash).toBe(route)
   })
 
-  it('does not steer Rex or voice when looking at or opening a constitution', async () => {
+  it('does not steer Rex or voice when opening a constitution', async () => {
     const worker = card({ id: 'hub', uid: 'hub', originId: 'host-a', shuttleHost: 'host-a', shuttleKind: 'oneshot', status: 'active', path: 'hub.md', sessionUuid: 'session-hub', tmuxSession: 'worker-hub', workerState: 'running' })
     bodyCards = [worker]
     workspace.dispose()
     workspace = makeWorkspace(document.body, { shuttleBase: '', cards: () => [worker], origin: () => 'desk', onVisibility: visibility, dock: new Dock('', changed) })
-    expect(await workspace.look(worker)).toBe(false)
     workspace.openFromDesk(worker); await settle()
     expect(selections()).toEqual([])
   })

@@ -31,7 +31,7 @@ root=$(mktemp -d "${tmp%/}/scratch-daemon.XXXXXX")
 mkdir -p "$root/bin" "$root/store"
 cp "$repo/felt" "$repo/shuttle" "$root/bin/"
 cp -RL "$repo/bin/rel-built" "$root/release"
-for stub in tmux rex codex tailscale hark open osascript afplay; do
+for stub in tmux rex codex tailscale hark open osascript afplay paplay pactl; do
   printf '#!/bin/sh\nexit 1\n' >"$root/bin/$stub"
 done
 printf '#!/bin/sh\nexit 0\n' >"$root/bin/ps"
