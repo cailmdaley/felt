@@ -205,11 +205,6 @@ defmodule Shuttle.Poller do
       document_cache_stats: %{hits: 0, misses: 0, evictions: 0, entries: 0},
       task_reads: %{},
       document_cache_ready: false,
-      # The remote registry's last report of the fleet (`{:fleet, view}`):
-      # each remote's last poll and running workers, so the thread roster can
-      # tell a worker on another host from none without calling a registry
-      # whose polls hold its mailbox. nil until its first report.
-      fleet: nil,
       # %{uid_or_id => count} of what waits for each owned constitution's next
       # worker (`Shuttle.Threads.pending_results/2`), reported by each poll's
       # delivery task. The owner feed and the thread roster draw it on a
@@ -537,7 +532,7 @@ defmodule Shuttle.Poller do
       {:error, :cold} = result ->
         result
 
-      %{entries: entries, local_live: local_live, own_host_id: own_host_id, fleet: fleet} ->
+      %{entries: entries, local_live: local_live, own_host_id: own_host_id} ->
         entries =
           Shuttle.Threads.reconcile_owner_feeds(
             entries,
@@ -547,7 +542,7 @@ defmodule Shuttle.Poller do
           )
 
         {live, reachable} =
-          Shuttle.Threads.with_fleet(local_live, own_host_id, fleet, DateTime.utc_now())
+          Shuttle.Threads.with_fleet(local_live, own_host_id, Shuttle.RemoteRegistry.fleet())
 
         {:ok, {entries, live, reachable}}
     end
@@ -1731,9 +1726,6 @@ defmodule Shuttle.Poller do
 
   defp transition_info({:idle_wakes, sent}, state),
     do: {:noreply, %{state | idle_wakes: MapSet.union(state.idle_wakes, sent)}}
-
-  defp transition_info({:fleet, fleet}, state) when is_map(fleet),
-    do: {:noreply, %{state | fleet: fleet}}
 
   defp transition_info({ref, result}, state) when is_map_key(state.pulse_jobs, ref) do
     Process.demonitor(ref, [:flush])
@@ -3495,7 +3487,7 @@ defmodule Shuttle.Poller do
       Shuttle.Threads.with_fleet(
         MapSet.new(Map.keys(state.running)),
         state.own_host_id,
-        state.fleet
+        Shuttle.RemoteRegistry.fleet()
       )
 
     entries =

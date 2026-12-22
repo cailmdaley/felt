@@ -21,9 +21,9 @@ defmodule Shuttle.RemoteRegistry do
   their own deadlines. Failures mark the origin as stale or recovering.
 
   Probes and recovery steps run inline, one remote after another, so readers
-  never call the registry: it publishes its entries to an ETS table after
-  every change, and `snapshots/1` and `snapshot/2` build their views from that
-  table while a slow remote holds the registry's process.
+  never call the registry: it publishes each remote's entry to an ETS table
+  when it changes, and `snapshots/1`, `snapshot/2` and `fleet/1` build their
+  views from that table while a slow remote holds the registry's process.
 
   ## Configuration
 
@@ -57,6 +57,10 @@ defmodule Shuttle.RemoteRegistry do
   @default_restart_wait_ms 10_000
   @default_backoff_schedule_ms [30_000, 120_000, 600_000, 1_800_000]
   @ssh_connect_timeout_s 8
+
+  # Recovery's ssh runs in the sweep, so a login node that accepts the connection
+  # and then hangs holds up every other remote's poll for this long at most.
+  @ssh_timeout_ms 20_000
 
   # These states have no recovery step in flight; their probes use the normal
   # cadence. The other states also keep this cadence between recovery actions.
@@ -107,7 +111,7 @@ defmodule Shuttle.RemoteRegistry do
       :tripped_poll_floor_ms,
       :trip_cooldown_schedule_ms,
       :remotes_token,
-      :published,
+      :table,
       clock: &DateTime.utc_now/0,
       last_read_at: nil,
       reload_from_file?: false,
@@ -187,10 +191,18 @@ defmodule Shuttle.RemoteRegistry do
   """
   @spec snapshots(GenServer.server()) :: %{String.t() => map()}
   def snapshots(server) do
-    case published(server) do
-      nil -> %{}
-      state -> build_snapshots_view(state)
-    end
+    view =
+      RegistryCommon.read_published(__MODULE__, server, %{}, fn table ->
+        demand = RegistryCommon.demand(table)
+
+        for {name, entry} <-
+              :ets.select(table, [{{:"$1", :_, :_, :_, :"$2"}, [], [{{:"$1", :"$2"}}]}]),
+            into: %{},
+            do: {name, view_entry(entry, demand)}
+      end)
+
+    GenServer.cast(server, :read)
+    view
   end
 
   @doc """
@@ -199,26 +211,46 @@ defmodule Shuttle.RemoteRegistry do
   """
   @spec snapshot(GenServer.server(), String.t()) :: map() | nil
   def snapshot(server, name) do
-    case published(server) do
-      nil -> nil
-      state -> build_one_view(state, name)
-    end
+    view =
+      RegistryCommon.read_published(__MODULE__, server, nil, fn table ->
+        case :ets.lookup(table, name) do
+          [{_, _, _, _, entry}] -> view_entry(entry, RegistryCommon.demand(table))
+          [] -> nil
+        end
+      end)
+
+    GenServer.cast(server, :read)
+    view
   end
 
-  # The registry's published entries, with the read registered as demand for
-  # the polling cadence. nil when no registry runs.
-  defp published(server) do
-    with pid when is_pid(pid) <- GenServer.whereis(server),
-         table when not is_nil(table) <- :persistent_term.get({__MODULE__, pid}, nil),
-         [{:snapshots, snapshots, clock}] <- :ets.lookup(table, :snapshots),
-         [{:last_read_at, last_read_at}] <- :ets.lookup(table, :last_read_at) do
-      GenServer.cast(pid, :read)
-      %State{snapshots: snapshots, last_read_at: last_read_at, clock: clock}
-    else
-      _ -> nil
-    end
-  rescue
-    ArgumentError -> nil
+  @doc """
+  Each remote's last poll and running workers, as
+  `%{name => %{remote, last_polled_at, running}}`, for filing a thread by
+  whether its worker runs anywhere in the fleet
+  (`Shuttle.Threads.with_fleet/4`). `nil` before the first sweep has finished
+  and when no registry runs. Reading it asks for no faster polling.
+  """
+  @spec fleet(GenServer.server()) :: %{String.t() => map()} | nil
+  def fleet(server \\ Shuttle.Env.server(__MODULE__)) do
+    RegistryCommon.read_published(__MODULE__, server, nil, fn table ->
+      if :ets.member(table, :swept) do
+        demand = RegistryCommon.demand(table)
+
+        # The snapshots, which are most of the table, stay in it.
+        for {name, remote, last_polled_at, running} <-
+              :ets.select(table, [
+                {{:"$1", :"$2", :"$3", :"$4", :_}, [], [{{:"$1", :"$2", :"$3", :"$4"}}]}
+              ]),
+            into: %{} do
+          {name,
+           %{
+             remote: RegistryCommon.polling_remote(demand, remote),
+             last_polled_at: last_polled_at,
+             running: running
+           }}
+        end
+      end
+    end)
   end
 
   @doc """
@@ -290,10 +322,7 @@ defmodule Shuttle.RemoteRegistry do
         inspect(Enum.map(remotes, & &1.name))
     )
 
-    snapshots =
-      Map.new(remotes, fn remote ->
-        {remote.name, initial_entry(remote)}
-      end)
+    clock = Keyword.get(opts, :clock, &DateTime.utc_now/0)
 
     state = %State{
       remotes: remotes,
@@ -306,16 +335,13 @@ defmodule Shuttle.RemoteRegistry do
       backoff_schedule_ms: backoff_schedule_ms,
       tripped_poll_floor_ms: tripped_poll_floor_ms,
       trip_cooldown_schedule_ms: trip_cooldown_schedule_ms,
-      snapshots: snapshots,
       reload_from_file?: reload_from_file?,
       remotes_token: Shuttle.Remotes.config_token(),
-      clock: Keyword.get(opts, :clock, &DateTime.utc_now/0),
-      published: :ets.new(__MODULE__, [:set, :protected, read_concurrency: true])
+      clock: clock,
+      table: RegistryCommon.publish_table(__MODULE__, clock)
     }
 
-    :persistent_term.put({__MODULE__, self()}, state.published)
-    :ets.insert(state.published, {:last_read_at, nil})
-    publish(state)
+    state = Enum.reduce(remotes, state, &put_entry(&2, &1.name, initial_entry(&1)))
 
     state =
       if not auto_poll do
@@ -329,9 +355,7 @@ defmodule Shuttle.RemoteRegistry do
 
   @impl true
   def handle_cast(:read, state) do
-    state = RegistryCommon.mark_read(state)
-    :ets.insert(state.published, {:last_read_at, state.last_read_at})
-    {:noreply, state}
+    {:noreply, RegistryCommon.mark_read(state)}
   end
 
   @impl true
@@ -354,7 +378,7 @@ defmodule Shuttle.RemoteRegistry do
               last_action: "recovery manually reset; re-running cascade"
           })
 
-        {:reply, :ok, publish(%{state | snapshots: Map.put(state.snapshots, name, entry)})}
+        {:reply, :ok, put_entry(state, name, entry)}
 
       _entry ->
         {:reply, {:error, :not_tripped}, state}
@@ -362,9 +386,7 @@ defmodule Shuttle.RemoteRegistry do
   end
 
   def handle_call(:poll_now, _from, state) do
-    state = state |> RegistryCommon.mark_read() |> poll_all()
-    :ets.insert(state.published, {:last_read_at, state.last_read_at})
-    {:reply, :ok, state}
+    {:reply, :ok, state |> RegistryCommon.mark_read() |> poll_all()}
   end
 
   @impl true
@@ -395,7 +417,13 @@ defmodule Shuttle.RemoteRegistry do
       )
     end
 
-    next
+    Enum.each(removed, &:ets.delete(state.table, &1))
+    kept = Map.drop(state.snapshots, removed)
+
+    # Over the entries as last published, so each one that moved is published.
+    Enum.reduce(next.snapshots, %{next | snapshots: kept}, fn {name, entry}, acc ->
+      put_entry(acc, name, entry)
+    end)
   end
 
   defp remote_names(%State{remotes: remotes}), do: Enum.map(remotes, & &1.name)
@@ -405,42 +433,23 @@ defmodule Shuttle.RemoteRegistry do
   # Every poll cycle — tick or the synchronous `poll_now/1` — starts by picking
   # up a fleet edit, so the two paths can never disagree about the fleet.
   defp poll_all(%State{} = state) do
-    state |> reload_remotes() |> publish() |> poll_configured() |> report_fleet()
-  end
-
-  # Readers see each remote's entry as soon as its probe lands, not after the
-  # whole sweep. Unchanged entries are the same terms, so the comparison is
-  # cheap and an idle tick writes nothing.
-  defp publish(%State{} = state) do
-    case :ets.lookup(state.published, :snapshots) do
-      [{:snapshots, snapshots, _clock}] when snapshots == state.snapshots -> :ok
-      _ -> :ets.insert(state.published, {:snapshots, state.snapshots, state.clock})
-    end
-
+    state = state |> reload_remotes() |> poll_configured()
+    :ets.insert(state.table, {:swept, true})
     state
   end
 
-  # The Poller files threads by whether a worker runs anywhere in the fleet.
-  # It keeps this report rather than calling a registry whose sweep can hold
-  # its mailbox for a slow remote's whole timeout; it reads staleness off each
-  # remote's `last_polled_at`, so a report that stops coming ages out.
-  defp report_fleet(%State{} = state) do
-    fleet =
-      Map.new(state.snapshots, fn {name, entry} ->
-        {name,
-         %{
-           remote: RegistryCommon.polling_remote(state, entry.remote),
-           last_polled_at: entry.last_polled_at,
-           running: running_keys(entry.snapshot)
-         }}
-      end)
-
-    case GenServer.whereis(Shuttle.Env.server(Shuttle.Poller)) do
-      pid when is_pid(pid) -> send(pid, {:fleet, fleet})
-      _ -> :ok
+  # Readers see a remote's entry as soon as its probe lands, not after the whole
+  # sweep. An unchanged entry is the same term, so an idle tick writes nothing.
+  # The row carries beside the entry what `fleet/1` reads, so that it need not
+  # copy the entry's whole snapshot out.
+  defp put_entry(%State{} = state, name, entry) do
+    if Map.get(state.snapshots, name) == entry do
+      state
+    else
+      row = {name, entry.remote, entry.last_polled_at, running_keys(entry.snapshot), entry}
+      :ets.insert(state.table, row)
+      %{state | snapshots: Map.put(state.snapshots, name, entry)}
     end
-
-    state
   end
 
   # A remote's running workers, by every key its roster can name them with.
@@ -456,17 +465,15 @@ defmodule Shuttle.RemoteRegistry do
   defp running_keys(_), do: MapSet.new()
 
   defp poll_configured(%State{remotes: remotes} = state) do
-    now = state.clock.()
-    now_ms = DateTime.to_unix(now, :millisecond)
-
     Enum.reduce(remotes, state, fn remote, acc ->
       prev = Map.get(acc.snapshots, remote.name, initial_entry(remote))
-      next = poll_remote(prev, state, now, now_ms)
-      publish(%{acc | snapshots: Map.put(acc.snapshots, remote.name, next)})
+      # Read per remote: the ones before it may have taken many seconds.
+      now = state.clock.()
+      put_entry(acc, remote.name, poll_remote(prev, state, now))
     end)
   end
 
-  defp poll_remote(%{recovery: %Recovery{} = recovery} = entry, state, now, now_ms) do
+  defp poll_remote(%{recovery: %Recovery{} = recovery} = entry, state, now) do
     cond do
       trip_cooldown_elapsed?(recovery, now) ->
         rearm_breaker(entry, now)
@@ -474,10 +481,10 @@ defmodule Shuttle.RemoteRegistry do
       recovery_action_due?(recovery, now) ->
         run_recovery_step(entry, state, now)
 
-      should_poll?(entry, state, now_ms) and recovery.state not in @cascade_inactive ->
+      should_poll?(entry, state, now) and recovery.state not in @cascade_inactive ->
         passive_probe(entry, state.client, now)
 
-      should_poll?(entry, state, now_ms) ->
+      should_poll?(entry, state, now) ->
         normal_probe(entry, state.client, state, now)
 
       true ->
@@ -499,7 +506,7 @@ defmodule Shuttle.RemoteRegistry do
            last_attempt_at: %DateTime{} = last
          },
          %State{} = state,
-         now_ms
+         now
        ) do
     interval_ms =
       case recovery_state do
@@ -507,10 +514,10 @@ defmodule Shuttle.RemoteRegistry do
         _ -> RegistryCommon.poll_interval(state, remote)
       end
 
-    now_ms - DateTime.to_unix(last, :millisecond) >= interval_ms
+    DateTime.diff(now, last, :millisecond) >= interval_ms
   end
 
-  defp should_poll?(_, _state, _now_ms), do: true
+  defp should_poll?(_, _state, _now), do: true
 
   defp normal_probe(%{remote: %Remote{} = remote} = entry, client, state, now) do
     case fetch_snapshot(remote, client, entry) do
@@ -576,7 +583,10 @@ defmodule Shuttle.RemoteRegistry do
         )
 
       :ssh_check ->
-        case ssh_check(remote, state.runner) do
+        checked = ssh_check(remote, state.runner)
+        now = state.clock.()
+
+        case checked do
           {:ok, %{daemon: :alive}} ->
             Logger.info(
               "RemoteRegistry: #{remote.name} remote daemon is alive over SSH; waiting for route"
@@ -643,7 +653,10 @@ defmodule Shuttle.RemoteRegistry do
         end
 
       :revive_transport ->
-        case revive_transport(remote, state.runner) do
+        revived = revive_transport(remote, state.runner)
+        now = state.clock.()
+
+        case revived do
           {:error, reason} ->
             Logger.warning(
               "RemoteRegistry: #{remote.name} transport revive failed: #{format_error(reason)}"
@@ -662,7 +675,10 @@ defmodule Shuttle.RemoteRegistry do
         })
 
       :restart_remote ->
-        case restart_remote(remote, state.runner) do
+        restarted = restart_remote(remote, state.runner)
+        now = state.clock.()
+
+        case restarted do
           result when result in [:ok, :responding] ->
             Logger.info("RemoteRegistry: #{remote.name} remote recovery: #{result}")
 
@@ -829,54 +845,32 @@ defmodule Shuttle.RemoteRegistry do
   defp recovery_action_due?(_, _now), do: false
 
   defp fetch_snapshot(%Remote{} = remote, client, entry) do
+    etag = entry.etag
     url = Remote.state_url(remote)
-    etag = Map.get(entry, :etag)
 
-    Code.ensure_loaded?(client)
-
-    response =
-      if function_exported?(client, :get, 3) do
-        headers = if is_binary(etag), do: [{"if-none-match", etag}], else: []
-        client.get(url, headers, remote.request_timeout_ms)
-      else
-        client.get(url, remote.request_timeout_ms)
-      end
-
-    case response do
-      {:ok, body} ->
-        decode_snapshot(remote, body, nil)
-
+    case RegistryCommon.conditional_get(client, url, etag, remote.request_timeout_ms) do
       {:ok, 200, headers, body} ->
-        decode_snapshot(remote, body, header(headers, "etag"))
+        decode_snapshot(remote, body, RegistryCommon.header_value(headers, "etag"))
 
-      {:ok, 304, headers, _body}
-      when is_binary(etag) and is_map(entry) and not is_nil(entry.snapshot) ->
-        returned_etag = header(headers, "etag")
-
-        if is_nil(returned_etag) or returned_etag == etag,
+      {:ok, 304, headers, _body} when is_binary(etag) and not is_nil(entry.snapshot) ->
+        if RegistryCommon.header_value(headers, "etag") in [nil, etag],
           do: {:not_modified, etag},
           else: {:error, :validator_mismatch}
 
       {:ok, 304, _headers, _body} ->
         {:error, :not_modified_without_snapshot}
 
-      {:ok, status, _headers, body} when status == 503 ->
-        case busy_response(body) do
-          {:busy, reason} -> {:busy, reason}
-          :other -> {:error, {:http_status, 503}}
-        end
+      {:ok, 503, _headers, body} ->
+        unavailable(body)
+
+      {:ok, status, _headers, _body} ->
+        {:error, {:http_status, status}}
 
       {:error, {:http_status, 503, body}} ->
-        case busy_response(body) do
-          {:busy, reason} -> {:busy, reason}
-          :other -> {:error, {:http_status, 503}}
-        end
+        unavailable(body)
 
       {:error, reason} ->
         {:error, reason}
-
-      other ->
-        {:error, {:unexpected_response, other}}
     end
   end
 
@@ -891,27 +885,18 @@ defmodule Shuttle.RemoteRegistry do
     end
   end
 
-  defp header(headers, name) when is_list(headers) do
-    Enum.find_value(headers, fn
-      {key, value} when is_binary(key) -> if String.downcase(key) == name, do: value
-      _ -> nil
-    end)
-  end
-
-  defp header(_, _), do: nil
-
-  defp busy_response(body) when is_binary(body) do
+  # A daemon that answers 503 for one of these reasons is up, so it needs no
+  # recovery.
+  defp unavailable(body) do
     case Jason.decode(body) do
       {:ok, %{"error" => error} = payload} when error in ["poller_unavailable", "booting"] ->
-        detail = Map.get(payload, "reason")
+        detail = payload["reason"]
         {:busy, if(is_binary(detail), do: "#{error}: #{detail}", else: error)}
 
       _ ->
-        :other
+        {:error, {:http_status, 503}}
     end
   end
-
-  defp busy_response(_), do: :other
 
   defp busy_entry(entry, reason, now) do
     if entry.last_error != reason do
@@ -920,7 +905,7 @@ defmodule Shuttle.RemoteRegistry do
       Logger.debug("RemoteRegistry: #{entry.remote.name} remains unavailable: #{reason}")
     end
 
-    %{entry | last_attempt_at: now, stale: true, last_error: reason, recovery: %Recovery{}}
+    %{entry | last_attempt_at: now, last_error: reason, recovery: %Recovery{}}
   end
 
   defp success_entry(entry, snapshot, now, etag) do
@@ -930,7 +915,6 @@ defmodule Shuttle.RemoteRegistry do
       snapshot: snapshot,
       last_polled_at: now,
       last_attempt_at: now,
-      stale: false,
       last_error: nil,
       etag: etag,
       remote: remote,
@@ -943,7 +927,6 @@ defmodule Shuttle.RemoteRegistry do
       entry
       | last_polled_at: now,
         last_attempt_at: now,
-        stale: false,
         last_error: nil,
         etag: etag,
         recovery: %Recovery{}
@@ -999,7 +982,6 @@ defmodule Shuttle.RemoteRegistry do
       snapshot: snapshot,
       last_polled_at: last_polled_at,
       last_attempt_at: now,
-      stale: true,
       last_error: reason,
       etag: Map.get(entry, :etag),
       remote: remote,
@@ -1098,7 +1080,7 @@ defmodule Shuttle.RemoteRegistry do
       daemon_liveness_script() <>
         "\nstate=$(daemon_state) || { echo daemon=unknown; exit 0; }; echo daemon=$state"
 
-    case runner.cmd("ssh", ssh_args(Remote.ssh_host(remote), script), stderr_to_stdout: true) do
+    case ssh(remote, script, runner) do
       {out, 0} ->
         daemon =
           cond do
@@ -1127,9 +1109,7 @@ defmodule Shuttle.RemoteRegistry do
   # compose: the loop absorbs fast local crashes, the breaker caps how many
   # cascades an unreachable remote gets before we stop hammering it.
   defp restart_remote(%Remote{} = remote, runner) do
-    case runner.cmd("ssh", ssh_args(Remote.ssh_host(remote), restart_script(remote)),
-           stderr_to_stdout: true
-         ) do
+    case ssh(remote, restart_script(remote), runner) do
       {out, 0} ->
         cond do
           String.contains?(out, "daemon=responding") -> :responding
@@ -1197,9 +1177,7 @@ defmodule Shuttle.RemoteRegistry do
   # The daemon answers over ssh but not at its address, so the far side's
   # mesh-VPN agent is the suspect; revive it without touching the daemon.
   defp revive_transport(%Remote{} = remote, runner) do
-    case runner.cmd("ssh", ssh_args(Remote.ssh_host(remote), transport_script()),
-           stderr_to_stdout: true
-         ) do
+    case ssh(remote, transport_script(), runner) do
       {_out, 0} -> :ok
       {out, code} -> {:error, {:ssh_transport_failed, code, trim_output(out)}}
     end
@@ -1213,15 +1191,17 @@ defmodule Shuttle.RemoteRegistry do
     end
   end
 
-  defp ssh_args(host, script) do
-    [
+  defp ssh(remote, script, runner) do
+    args = [
       "-o",
       "BatchMode=yes",
       "-o",
       "ConnectTimeout=#{@ssh_connect_timeout_s}",
-      host,
+      Remote.ssh_host(remote),
       script
     ]
+
+    runner.cmd("ssh", args, stderr_to_stdout: true, timeout_ms: @ssh_timeout_ms)
   end
 
   defp trim_output(output) when is_binary(output) do
@@ -1240,33 +1220,14 @@ defmodule Shuttle.RemoteRegistry do
 
   # ── Views ──
 
-  defp build_snapshots_view(%State{} = state) do
-    now = state.clock.()
+  # Runs in the reader's process.
+  defp view_entry(entry, demand) do
+    remote = RegistryCommon.polling_remote(demand, entry.remote)
 
-    Map.new(state.snapshots, fn {name, entry} ->
-      {name,
-       view_entry(%{entry | remote: RegistryCommon.polling_remote(state, entry.remote)}, now)}
-    end)
-  end
-
-  defp build_one_view(%State{} = state, name) do
-    case Map.get(state.snapshots, name) do
-      nil ->
-        nil
-
-      entry ->
-        view_entry(
-          %{entry | remote: RegistryCommon.polling_remote(state, entry.remote)},
-          state.clock.()
-        )
-    end
-  end
-
-  defp view_entry(%{remote: remote} = entry, now) do
     %{
       snapshot: entry.snapshot,
       last_polled_at: entry.last_polled_at,
-      stale: Remote.stale?(remote, entry.last_polled_at, now),
+      stale: Remote.stale?(remote, entry.last_polled_at, demand.clock.()),
       last_error: entry.last_error,
       recovery: recovery_view(entry.recovery)
     }
@@ -1290,7 +1251,6 @@ defmodule Shuttle.RemoteRegistry do
       snapshot: nil,
       last_polled_at: nil,
       last_attempt_at: nil,
-      stale: true,
       last_error: nil,
       etag: nil,
       remote: remote,
@@ -1298,4 +1258,3 @@ defmodule Shuttle.RemoteRegistry do
     }
   end
 end
-

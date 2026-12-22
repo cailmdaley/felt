@@ -159,7 +159,7 @@ defmodule Shuttle.MigrationJournal do
       {"to", fiber?(to)},
       {"worker", worker?(worker)},
       {"documents", documents?(documents, from, to, host)},
-      {"backend", backend?(backend, uuid, from, to, host)},
+      {"backend", backend?(backend, uuid)},
       {"resolution", resolution?(entry)}
     ]
 
@@ -231,10 +231,7 @@ defmodule Shuttle.MigrationJournal do
            "aliases" => aliases,
            "identity" => identity
          },
-         uuid,
-         _,
-         _,
-         _
+         uuid
        )
        when type in ["tmux", "rex"] do
     identity?(type, identity, uuid) and text?(before) and text?(target) and before != target and
@@ -248,21 +245,7 @@ defmodule Shuttle.MigrationJournal do
       end)
   end
 
-  defp backend?(%{"type" => "app", "before" => before, "after" => target}, uuid, from, to, host) do
-    fiber?(from) and fiber?(to) and
-      app_record?(before, uuid, from, host) and app_record?(target, uuid, to, host)
-  end
-
-  defp backend?(_, _, _, _, _), do: false
-
-  defp app_record?(record, uuid, fiber, host) when is_map(record) do
-    record["session_uuid"] == uuid and record["thread_id"] == uuid and
-      record["backend_host"] == host and text?(record["backend_endpoint"]) and
-      record["fiber_id"] == fiber["id"] and record["uid"] == fiber["uid"] and
-      record["felt_store"] == fiber["store"]
-  end
-
-  defp app_record?(_, _, _, _), do: false
+  defp backend?(_, _), do: false
 
   defp identity?("tmux", %{"session_uuid" => uuid, "panes" => panes}, uuid) do
     is_list(panes) and panes != [] and
@@ -324,8 +307,6 @@ defmodule Shuttle.MigrationJournal do
       result
     end
   end
-
-  defp encode_backend({:app, old, new}), do: %{"type" => "app", "before" => old, "after" => new}
 
   defp encode_backend({:terminal, type, old, new, aliases, identity}) do
     %{
