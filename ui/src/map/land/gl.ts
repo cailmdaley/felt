@@ -109,7 +109,7 @@ export class Gl {
     let unit = 0
     for (const [key, [at, type]] of uniforms) {
       const v = set[key.replace('[0]', '')]
-      if (v === undefined) throw new Error(`Program ${name} needs ${key}`)
+      if (v == null) throw new Error(`Program ${name} needs ${key}`)
       if (type === gl.SAMPLER_2D || type === gl.SAMPLER_2D_SHADOW) {
         gl.activeTexture(gl.TEXTURE0 + unit)
         gl.bindTexture(gl.TEXTURE_2D, v as WebGLTexture)
