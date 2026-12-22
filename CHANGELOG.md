@@ -37,6 +37,7 @@ maintainer declares ([Versioning](docs/dev/releasing.md#versioning)).
 
 ### Fixed
 
+- **The `shuttle` command reads `stores.json` as the daemon does.** A file with neither list, or with an entry that is not a path, made every command that looks across your stores fail with "unexpected shape" while the daemon ran from it.
 - **A jump from Rex on a phone moves the phone.** The Shuttle palette, the Desk, Fleet Map and Channels actions and New Thread moved the Mac's app whichever device ran them, so with the Mac away nothing happened and nothing said why. The app that asked now moves, and when Rex cannot show a thread the palette says so. Run `shuttle host rex-setup` on each host to update its Rex plugin; a thread on another host needs that host's daemon updated too.
 - `felt check` accepts a link to a heading, `[[notes/covariance#Open questions]]`. It knew only the ids of frontmatter elements and called every such link broken.
 - A newcomer on Linux is told what to do next: the installer ends with the `PATH` line to run when one is missing, `shuttle arm` says when the owner's daemon is holding new launches until `shuttle daemon release`, and the installation page has a Linux walkthrough.
