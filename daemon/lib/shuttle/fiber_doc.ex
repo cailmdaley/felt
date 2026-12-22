@@ -37,13 +37,20 @@ defmodule Shuttle.FiberDoc do
           {:ok, String.t(), String.t(), map(), String.t()} | {:error, String.t()}
   def read_path(path) when is_binary(path) do
     with {:ok, text} <- Shuttle.FS.read(path),
-         {:ok, frontmatter_yaml, body} <- split_frontmatter(text),
-         {:ok, frontmatter} <- parse_frontmatter(frontmatter_yaml, path) do
+         {:ok, frontmatter_yaml, frontmatter, body} <- parse(text, path) do
       {:ok, path, frontmatter_yaml, frontmatter, body}
     else
       {:error, reason} when is_atom(reason) -> {:error, to_string(reason)}
       {:error, reason} when is_binary(reason) -> {:error, reason}
       {:error, reason} -> {:error, inspect(reason)}
+    end
+  end
+
+  @doc "`read_path/1` for a document already in memory; `label` names it in an error."
+  def parse(text, label) do
+    with {:ok, frontmatter_yaml, body} <- split_frontmatter(text),
+         {:ok, frontmatter} <- parse_frontmatter(frontmatter_yaml, label) do
+      {:ok, frontmatter_yaml, frontmatter, body}
     end
   end
 

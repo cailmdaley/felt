@@ -166,7 +166,7 @@ Composites refresh remotes on demand (1-minute cache, 5s fetch timeout, disk fal
 | --- | --- | --- |
 | `POST /claim` | owner-routed | Register a live terminal session (`tmux_session`, `tmux_pane`, optional `harness_pid`) as a fiber's worker |
 | `POST /migrate` | local owner | Move a live worker between two fibers on the same host ([Worker migration](#worker-migration)) |
-| `POST /rehome` | orchestrated | Move a constitution to `target_host` (`{fiber, target_host, origin?, project_dir?, fiber_path?}`) |
+| `POST /rehome` | orchestrated | Move a constitution to `target_host` (`{fiber, target_host, origin?, project_dir?, fiber_path?}`); `504` `takeover_unconfirmed` = the target may still take it over and nothing was released, so send the same move again |
 | `POST /sessions/resume` | local | Resume a past session (fiber's own or standalone terminal) |
 | `POST /sessions/input` | host-addressed | Paste `{session_uuid, text}` into a live owned Codex terminal (`404`/`503` = nothing typed, `502` = ambiguous) |
 | `POST /sessions/receiver` | host-addressed | Probe live native Codex PID and process start for `{session_uuid}` |
