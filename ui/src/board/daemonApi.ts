@@ -1,12 +1,13 @@
 /**
  * The board's helpers over the SDK's daemon client (`sdk/client.ts`), which
  * owns what a booting daemon, a refusal and an unreachable host read as on
- * every surface: `daemonFetch`, `DaemonBootingError`, `daemonErrorMessage`
- * and `responseError` are its, re-exported here for the board.
+ * every surface: `daemonFetch`, `DaemonBootingError`,
+ * `DaemonRequestError`, `daemonErrorMessage` and `responseError` are its,
+ * re-exported here for the board.
  */
 import { daemonFetch, responseError } from '../sdk/client.js'
 
-export { DaemonBootingError, daemonErrorMessage, daemonFetch, isDaemonBooting, responseError } from '../sdk/client.js'
+export { DaemonBootingError, DaemonRequestError, daemonErrorMessage, daemonFetch, isDaemonBooting, responseError } from '../sdk/client.js'
 
 /** GET a JSON route, throwing the daemon's own message on a non-2xx. */
 export async function getDaemonJson<T = unknown>(url: string, label = 'Request failed', init?: RequestInit): Promise<T> {

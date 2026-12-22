@@ -72,6 +72,7 @@ describe('the thread page', () => {
   let go: { went: boolean; place: string }
   let serveFiles: ((url: string, method: string, headers: Headers) => Response) | undefined
   let localFibers: Map<string, Record<string, unknown>>
+  let localReadFails: number | undefined
   let boardRecords: Array<{ id: string; kind: string; fiber: string; by: { fiber?: string; label?: string }; to?: { label?: string; fiber?: string }; text?: string; timestamp: number; originName: string; files?: string[] }>
   let sentFiles: Array<{ fullPath: string; basename: string; timestamp: number; sessionId: string; uid: string; host: string; show?: boolean; caption?: string }>
   let usageResponse: Record<string, unknown> | null
@@ -113,6 +114,7 @@ describe('the thread page', () => {
     feeds = []
     serveFiles = undefined
     localFibers = new Map()
+    localReadFails = undefined
     pages = []
     voices = []
     go = { went: true, place: 'live' }
@@ -129,6 +131,7 @@ describe('the thread page', () => {
       }
       if (url.startsWith('/api/v1/fibers/') && url.includes('body=true')) {
         const id = decodeURIComponent(url.split('/api/v1/fibers/')[1].split('?')[0])
+        if (localReadFails) return new Response('{}', { status: localReadFails })
         const found = localFibers.get(id)
         return found ? json({ fibers: [found] }) : new Response(JSON.stringify({ error: 'not found' }), { status: 404, headers: { 'Content-Type': 'application/json' } })
       }
@@ -276,6 +279,29 @@ describe('the thread page', () => {
     const { page: known } = await open(`?f=01KVMISSING000000000000002@${WORKSPACE_HOST}`)
     expect(known.el.querySelector('.pg-status')!.textContent).toBe('This thread is not on the board.')
     expect(known.el.querySelector<HTMLElement>('.pg-local')!.hidden).toBe(true)
+  })
+
+  // Any failure of the local read used to settle that the fiber did not exist, until the page was reloaded.
+  it('a local read that fails is made again with the board\'s next read; a fiber the store says it does not have is asked for once', async () => {
+    const uid = '01KVEXTERNAL00000000000002'
+    localReadFails = 500
+    const { page, feed } = await open(`?f=${uid}@partner-box`)
+    const status = (): string => page.el.querySelector('.pg-status')!.textContent!
+    const asked = (id: string): number => requests.filter(each => each.url.startsWith(`/api/v1/fibers/${id}`)).length
+    const read = async (from: PageFeed): Promise<void> => { from.refresh(); for (let i = 0; i < 4; i++) await settle() }
+    expect(status()).toBe('Runs on partner-box, outside this fleet. Its local copy could not be read; trying again.')
+    expect(asked(uid)).toBe(1)
+    localReadFails = undefined
+    localFibers.set(uid, { origin: WORKSPACE_HOST, felt_store: '/home/fixture/loom', path: '.felt/shared/run.md', fiber: { id: 'shared/run', uid, name: 'External run', body: 'Inspect the curve.' } })
+    await read(feed)
+    expect(page.el.querySelector('.pg-local-title')!.textContent).toBe('External run')
+    expect(status()).toBe('Runs on partner-box, outside this fleet.')
+    expect(asked(uid)).toBe(2)
+
+    const gone = await open('?f=01KVMISSING000000000000001@partner-box')
+    await read(gone.feed)
+    await read(gone.feed)
+    expect(asked('01KVMISSING000000000000001')).toBe(1)
   })
 
   it('in a Rex pane, a row asks the owner to go there and the page stays; a fiber with no worker is said to be not running, one Rex could not show is said so', async () => {
@@ -1339,6 +1365,7 @@ describe('the desk page', () => {
   let goAnswer: { went: boolean; place: string }
   let example: ReturnType<typeof workspaceExample>
   let paletteItems: Array<{ id: string; kind: string; title: string; subtitle?: string | null; detail?: string | null; fiber_id?: string | null; origin?: string | null }>
+  let paletteStatus: number
   let captureStatus: number
   let feeds: PageFeed[]
   let pages: DeskPage[]
@@ -1352,7 +1379,7 @@ describe('the desk page', () => {
     feeds = []
     pages = []
     goAnswer = { went: true, place: 'live' }
-    captureStatus = 200
+    paletteStatus = captureStatus = 200
     paletteItems = [
       { id: 'desk', kind: 'desk', title: 'Desk', subtitle: 'All threads across the fleet', detail: 'desk', fiber_id: null, origin: null },
       { id: 'new_thread', kind: 'new_thread', title: 'New thread…', subtitle: 'Start a capture session from a prompt', detail: 'capture', fiber_id: null, origin: null },
@@ -1369,7 +1396,7 @@ describe('the desk page', () => {
       if (url.startsWith('/api/v1/fibers/composite')) return json(servedFeed(example.feed, now), { ETag: '"d1"' })
       if (url.startsWith('/api/v1/board/family')) return json({ records: [], waiting: {}, reach_ms: 14 * 86_400_000 })
       if (url.startsWith('/api/v1/channels/dismissed')) return json({ dismissed: [], reach_ms: 14 * 86_400_000 })
-      if (url === '/api/v1/palette' && method === 'GET') return json({ focused: null, default_project_dir: '/stores/loom', items: paletteItems })
+      if (url === '/api/v1/palette' && method === 'GET') return paletteStatus !== 200 ? new Response('{}', { status: paletteStatus }) : json({ focused: null, default_project_dir: '/stores/loom', items: paletteItems })
       if (url === '/api/v1/capture' && method === 'POST') {
         return new Response(JSON.stringify(captureStatus === 200 ? { spawned: true } : { error: 'capture failed' }), {
           status: captureStatus,
@@ -1405,6 +1432,7 @@ describe('the desk page', () => {
   }
 
   const posts = () => requests.filter(each => each.method === 'POST')
+  const fiberNamed = (uid: string) => example.feed.fibers.find(each => (each.fiber as { uid?: string }).uid === uid)!.fiber as { name: string }
 
   it('renders the Desk columns and shelf without tempered or discarded fibers, and touches neither voice nor Rex focus', async () => {
     const { page } = await openDesk()
@@ -1719,6 +1747,7 @@ describe('the desk page', () => {
     else row.dispatchEvent(new KeyboardEvent('keydown', { key: 's', bubbles: true, cancelable: true }))
     for (let i = 0; i < 3; i++) await settle()
     expect(document.querySelector(open)).not.toBeNull()
+    fiberNamed('thread-review').name = 'Review, renamed'
     feed.refresh()
     for (let i = 0; i < 4; i++) await settle()
     expect(row.isConnected).toBe(true)
@@ -1727,6 +1756,30 @@ describe('the desk page', () => {
     expect(document.querySelector(open)).toBeNull()
     expect(row.isConnected).toBe(false)
     expect(page.el.querySelector('[data-card-uid="thread-review"]')).not.toBeNull()
+  })
+
+  // The feed speaks several times a minute with nothing new, and each word used to rebuild every row.
+  it('a read that changes nothing leaves the rows standing; one that changes a thread, or a minute gone by, draws them again', async () => {
+    const { page, feed } = await openDesk()
+    const row = (): HTMLElement => page.el.querySelector<HTMLElement>('[data-card-uid="thread-review"]')!
+    const read = async (): Promise<void> => {
+      const landed = feed.reads
+      feed.refresh()
+      for (let i = 0; i < 4; i++) await settle()
+      expect(feed.reads).toBeGreaterThan(landed)
+    }
+    const first = row()
+    await read()
+    expect(row()).toBe(first)
+    fiberNamed('thread-review').name = 'Review, renamed'
+    await read()
+    const renamed = row()
+    expect(renamed).not.toBe(first)
+    await read()
+    expect(row()).toBe(renamed)
+    vi.setSystemTime(Date.now() + 60_000)
+    await read()
+    expect(row()).not.toBe(renamed)
   })
 
   it('a right-click on a row opens its acts and leaves the page where it is', async () => {
@@ -1747,6 +1800,28 @@ describe('the desk page', () => {
     for (let i = 0; i < 6; i++) await settle()
     expect(posts().map(each => [each.url, JSON.parse(each.body!).target])).toStrictEqual([['/api/v1/transition', 'composted']])
     expect(navigate).not.toHaveBeenCalled()
+  })
+
+  // A palette the daemon could not serve was asked for again at every key pressed.
+  it('a search whose palette fails asks once however much is typed, and again a few seconds later', async () => {
+    paletteStatus = 503
+    const { page } = await openDesk()
+    const input = page.el.querySelector<HTMLInputElement>('.pg-desk-search-input')!
+    const type = async (words: string): Promise<void> => {
+      input.value = words
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      for (let i = 0; i < 4; i++) await settle()
+    }
+    const asked = (): number => requests.filter(each => each.url === '/api/v1/palette').length
+    const found = (): string[] => [...page.el.querySelectorAll('.pg-desk-search-title')].map(el => el.textContent!)
+    for (const words of ['o', 'ol', 'old', 'old a']) await type(words)
+    expect(asked()).toBe(1)
+    expect(found()).not.toContain('Old Archive')
+    paletteStatus = 200
+    vi.setSystemTime(Date.now() + 5_000)
+    await type('old')
+    expect(asked()).toBe(2)
+    expect(found()).toContain('Old Archive')
   })
 
   it('omits the search bar when in=rex, and renders a palette-backed search bar outside Rex', async () => {
