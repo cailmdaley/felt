@@ -415,8 +415,7 @@ defmodule Shuttle.Poller.Publisher do
     %{
       entries: entries,
       local_live: MapSet.new(Map.keys(state.running)),
-      own_host_id: state.own_host_id,
-      fleet: state.fleet
+      own_host_id: state.own_host_id
     }
   end
 
@@ -437,7 +436,6 @@ defmodule Shuttle.Poller.Publisher do
       :scheduled_messages,
       :pulses,
       :pulse_jobs,
-      :fleet,
       :parked_launches,
       :felt_stores,
       :own_host_id

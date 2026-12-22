@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { localHour } from '../sdk/civilDay.js'
+import { isoDayLocal, localHour } from '../sdk/civilDay.js'
 import { daemonErrorMessage, daemonFetch, getDaemonJson, isDaemonBooting, postDaemonJson, responseError } from '../board/daemonApi.js'
 import { KeymapHelp } from '../board/KeymapHelp.js'
 import { ARCHIVE_FEED, LIVE_FEED } from '../board/archive.js'
@@ -127,8 +127,12 @@ import {
   threadsInRegion,
   type CitersRequest,
   type Target,
+  type Section,
+  type SelectionView,
 } from '../map/selection.js'
 import { renderHeader, renderSections, type SelectionHandlers } from '../map/selectionDom.js'
+import { notesView, readTend, tidyWords, untendedSection, worthTidying, type Carried, type Tend } from '../map/tend.js'
+import { buildFiberTree } from '../map/tree.js'
 import { WorkDock } from '../map/WorkDock.js'
 import { homeOf, needsYou, nextNeed, nowView, visitOf, type StartedWork, type StartPlace, type Visit } from '../map/work.js'
 import {
@@ -218,6 +222,8 @@ const TERRAIN_TRIES = 3
 /** Pause before asking again for terrain the daemon said it was refreshing. */
 const TERRAIN_REFRESH_MS = 5_000
 const TERRAIN_REFRESH_TRIES = 24
+/** How long the daemon serves a built terrain before it looks for changes. */
+const TERRAIN_KEPT_MS = 120_000
 const TERRAIN_TIMEOUT = 'timeout'
 /** Longest the cover waits for shaders to compile before the first frame links them itself. */
 const COMPILE_WAIT_MS = 12_000
@@ -291,6 +297,17 @@ export class MapPage {
   private citersReqSeq = 0
   /** The surface shows what needs the human and what is running, with nothing selected. */
   private nowOpen = false
+  /** The side of the surface shown with nothing selected: work, or the notes themselves. */
+  private side: 'now' | 'notes' = 'now'
+  private moving = false
+  /** Whether the box that starts work asks for a tidying. */
+  private tidying = false
+  private tendRead: { rows: unknown; tend: Tend } | null = null
+  /** The note picked up to be filed elsewhere. */
+  private carried: Carried | null = null
+  /** The last move, while it can be put back. */
+  private moved: { note: Carried; from: string | null; to: string } | null = null
+  private readonly carryEl = document.createElement('div')
   /** The selection, or Now, whose box for starting work is open. */
   private startAt: string | null = null
   private readonly workDock: WorkDock
@@ -638,6 +655,9 @@ export class MapPage {
     this.tooltipEl.setAttribute('role', 'tooltip')
     this.toastEl.className = 'map-toast'
     this.toastEl.setAttribute('role', 'status')
+    this.carryEl.className = 'map-carry'
+    this.carryEl.setAttribute('role', 'status')
+    this.carryEl.hidden = true
     this.loadingEl.className = 'map-loading'
     this.loadingMsg.className = 'map-loading-msg'
     this.loadingMsg.setAttribute('role', 'status')
@@ -657,6 +677,7 @@ export class MapPage {
       this.surface.el,
       this.searchModal,
       this.tooltipEl,
+      this.carryEl,
       this.toastEl,
       this.loadingEl,
     )
@@ -777,7 +798,9 @@ export class MapPage {
       if (!this.atlas) return
       nameAtlas(this.atlas, this.names.known)
       forgetIndex(this.atlas)
-      if (this.pinned) this.renderSelection()
+      const note = this.note && this.names.known.get(this.note.id)
+      if (this.note && note) this.note = { ...this.note, name: note.name }
+      this.renderSelection()
       if (this.searchOpen) this.updateSearch(this.searchInput.value, this.searchIndex)
       this.labelsKey = ''
       this.invalidate()
@@ -915,24 +938,33 @@ export class MapPage {
   /**
    * Asks the daemon whether the terrain on screen is current, draws the newer
    * one if not, and asks again while the daemon says it is refreshing its own.
-   * A failed read leaves the map as it stands.
+   * A failed read leaves the map as it stands. Returns whether it will ask again.
    */
-  private async refreshTerrain(tries = TERRAIN_REFRESH_TRIES): Promise<void> {
-    if (this.disposed) return
+  private async refreshTerrain(tries = TERRAIN_REFRESH_TRIES): Promise<boolean> {
+    if (this.disposed) return false
     this.chartedAt = Date.now()
     clearTimeout(this.refreshTimer)
     const owner = new AbortController()
     this.abortController = owner
     try {
       const { data, etag, stale } = await this.readTerrain(owner.signal, 'default')
-      if (this.disposed || this.abortController !== owner) return
+      if (this.disposed || this.abortController !== owner) return false
       if (etag && etag !== this.terrainEtag) this.drawTerrain(data, etag)
       if (stale && tries > 1) {
         this.refreshTimer = window.setTimeout(() => void this.refreshTerrain(tries - 1), TERRAIN_REFRESH_MS)
+        return true
       }
     } catch {
       // The standing map is still the best one here.
     }
+    return false
+  }
+
+  /** Reads the terrain after a note moved: at once, and again when a build from before the move is let go. */
+  private async redrawMoved(): Promise<void> {
+    if ((await this.refreshTerrain()) || this.disposed) return
+    clearTimeout(this.refreshTimer)
+    this.refreshTimer = window.setTimeout(() => void this.refreshTerrain(), TERRAIN_KEPT_MS)
   }
 
   private initThree(): boolean {
@@ -2051,6 +2083,14 @@ export class MapPage {
       }
       return lens.cityIds.has(n.id) || lens.areaIds.has(n.area) || (Boolean(n.regionId) && lens.areaIds.has(n.regionId!)) || lens.contIds.has(n.continent)
     }
+    if (lens.type === 'tend') {
+      const tend = this.tend()
+      if (!tend) return false
+      if (n.isPlainFiber) return tend.untended.has(n.id)
+      if (!n.isTile) return false
+      const node = n.id ? tend.tree.byId.get(n.id) : undefined
+      return Boolean(node && worthTidying(tend.under(node)))
+    }
     if (n.isTile || n.isPlainFiber) return false
     if (lens.type === 'host') return (n.origin || n.host) === lens.value
     return lens.value === 'tapestry' ? Boolean(n.hasTapestry) : n.state === lens.value
@@ -2186,7 +2226,7 @@ export class MapPage {
     this.el.classList.toggle('night', this.night)
     // A held lens quiets the places it finds nothing in.
     const lensed = this.lens && this.lens.type !== 'shared' && this.lens.type !== 'search' && this.atlas
-      ? new Set(this.atlas.fibers.filter(this.matches).map(c => c.continent))
+      ? new Set(this.lens.type === 'tend' ? this.tend()?.overgrown.map(n => n.continent) : this.atlas.fibers.filter(this.matches).map(c => c.continent))
       : null
     for (const l of this.labelEls) {
       if (l.continent) {
@@ -2588,7 +2628,7 @@ export class MapPage {
       cx: this.view.cx,
       cz: this.view.cz,
       upp: this.view.upp,
-      selection: this.pinned ? this.selectionKey(this.pinned) : this.nowOpen ? 'now:' : null,
+      selection: this.pinned ? this.selectionKey(this.pinned) : this.nowOpen ? `${this.side}:` : null,
       lens: this.locked && this.locked.type !== 'search' ? this.locked : null,
       names: this.showNames,
     })
@@ -2621,7 +2661,7 @@ export class MapPage {
     }
     const item = saved.selection ? this.itemForKey(saved.selection) : null
     if (item) this.select(item, 'restore')
-    else if (saved.selection === 'now:') this.openNow()
+    else if (saved.selection === 'now:' || saved.selection === 'notes:') this.openNow(saved.selection === 'notes:' ? 'notes' : 'now')
     this.setView({ cx: saved.cx, cz: saved.cz, upp: clampUpp(saved.upp, this.uppMax()) })
     return true
   }
@@ -3778,10 +3818,141 @@ export class MapPage {
     openFiber({ base: this.opts.base, route, navigate: this.opts.navigate, say: text => this.showToast(text) }, { uid: city.uid, host }, city.name, 'map')
   }
 
-  /** Show what needs the human, what is running and what changed, with nothing selected. */
-  private openNow(): void {
+  /** What the terrain's tree says about the notes' upkeep, read once for each terrain. */
+  private tend(): Tend | null {
+    if (!this.bundle) return null
+    const rows = this.bundle.tree ?? this.bundle.areas
+    if (this.tendRead?.rows !== rows) this.tendRead = { rows, tend: readTend(buildFiberTree(this.bundle)) }
+    return this.tendRead.tend
+  }
+
+  private readonly untendedAt = (id: string): { section: Section; worthTidying: boolean } | null => {
+    const tend = this.tend()
+    const node = tend?.tree.byId.get(id)
+    const section = tend && node ? untendedSection(tend, id) : null
+    return section && { section, worthTidying: worthTidying(tend!.under(node!)) }
+  }
+
+  // ── Moving a note ─────────────────────────────────────────────────────────
+
+  /** Pick up the note or thread on the surface; the next place chosen can take it. */
+  private pickUp(): void {
+    const at = this.pinned
+    if (!at || at.isContinent || at.isTile && !this.note) return
+    const id = this.note?.id ?? at.id!
+    const node = this.tend()?.tree.byId.get(id)
+    const city = this.note ? null : this.pinnedCity()
+    this.moved = null
+    this.carried = {
+      id,
+      uid: city?.uid ?? (this.names.known.get(id)?.uid || (node?.hasUid ? node.uid : undefined)),
+      name: this.note?.name ?? at.name ?? id,
+      from: node?.parentId ?? (id.includes('/') ? id.slice(0, id.lastIndexOf('/')) : null),
+      host: city ? (city.origin || city.host) : undefined,
+    }
+    this.renderCarry()
+    this.renderSelection()
+    // Its new home is chosen on the map: a full sheet gives it back.
+    if (this.surface.narrow) this.surface.setDetent('peek')
+  }
+
+  private putDown(): void {
+    this.carried = null
+    this.moved = null
+    this.renderCarry()
+    this.renderSelection()
+  }
+
+  /** Whether the carried note can be filed under `id`: a fiber that is neither it, inside it, nor its home. */
+  private fits(id: string): boolean {
+    const c = this.carried
+    return Boolean(c && id !== c.id && id !== c.from && !id.startsWith(`${c.id}/`) && (this.tend()?.tree.byId.get(id)?.isFiber || this.atlas?.fibers.some(f => f.id === id)))
+  }
+
+  private async nest(note: Carried, parent: string | null): Promise<boolean> {
+    try {
+      await postDaemonJson(this.opts.base, '/api/v1/felt-nest', { fiber_id: note.uid || note.id, ...(note.host ? { origin: note.host } : {}), parent }, 'Not moved')
+      return true
+    } catch (err) {
+      this.showToast(daemonErrorMessage(err))
+      return false
+    }
+  }
+
+  private async dropAt(id: string): Promise<void> {
+    const note = this.carried
+    if (!note || this.moving || !this.fits(id)) return
+    this.moving = true
+    this.renderCarry()
+    const went = await this.nest(note, id)
+    this.moving = false
+    if (this.disposed) return
+    if (went) {
+      this.carried = null
+      this.moved = { note: { ...note, id: `${id}/${note.id.split('/').at(-1)}` }, from: note.from, to: this.tend()?.tree.byId.get(id)?.name ?? id }
+      void this.redrawMoved()
+    }
+    this.renderCarry()
+    this.renderSelection()
+    if (this.surface.narrow && this.surface.isOpen) this.surface.setDetent('peek')
+  }
+
+  private async putBack(): Promise<void> {
+    const move = this.moved
+    if (!move || this.moving) return
+    this.moving = true
+    this.renderCarry()
+    const went = await this.nest(move.note, move.from)
+    this.moving = false
+    if (this.disposed) return
+    if (went) {
+      this.moved = null
+      this.showToast(`${move.note.name} is back where it was`)
+      void this.redrawMoved()
+    }
+    this.renderCarry()
+  }
+
+  /** The strip that says what is being carried, or where it went. */
+  private renderCarry(): void {
+    const button = (label: string, run: () => void): HTMLButtonElement => {
+      const b = document.createElement('button')
+      b.type = 'button'
+      b.className = 'rd-btn'
+      b.textContent = label
+      b.disabled = this.moving
+      b.onclick = run
+      return b
+    }
+    const words = document.createElement('span')
+    this.carryEl.hidden = !this.carried && !this.moved
+    if (this.carried) {
+      const at = this.pinned && !this.moving ? (this.note?.id ?? this.pinned.id) : undefined
+      const place = at && at !== this.carried.id ? (this.tend()?.tree.byId.get(at)?.name ?? at) : ''
+      words.textContent = this.moving
+        ? `Moving ${this.carried.name}…`
+        : !place
+          ? `Moving ${this.carried.name}. Choose its new home on the map.`
+          : at === this.carried.from
+            ? `${this.carried.name} lives in ${place} now. Choose another home for it.`
+            : this.fits(at!)
+              ? `Move ${this.carried.name} into ${place}?`
+              : `${place} can’t hold ${this.carried.name}. Choose another home for it.`
+      this.carryEl.replaceChildren(words, button('Cancel', () => this.putDown()))
+    } else if (this.moved) {
+      words.textContent = `${this.moved.note.name} now lives in ${this.moved.to}. The land catches up in a minute or two.`
+      // Only a home with a note of its own, or the top, can be named to put it back.
+      const back = this.moved.from === null || this.tend()?.tree.byId.get(this.moved.from)?.isFiber
+      this.carryEl.replaceChildren(words, ...(back ? [button('Put it back', () => void this.putBack())] : []), button('Done', () => this.putDown()))
+    } else this.carryEl.replaceChildren()
+  }
+
+  /** Show, with nothing selected, what needs the human and what is running, or the shape of the notes. */
+  private openNow(side: 'now' | 'notes' = 'now'): void {
     if (!this.atlas) return
     this.clearSelected()
+    this.side = side
+    this.startAt = null
     this.nowOpen = true
     this.hud.setNowOpen(true)
     this.renderSelection()
@@ -3838,10 +4009,11 @@ export class MapPage {
   }
 
   /** Open or close the box that starts work at what the surface shows. */
-  private toggleStart(): void {
+  private toggleStart(tidy = false): void {
     const key = this.nowOpen || !this.pinned ? 'now:' : this.note ? `fiber:${this.note.id}` : this.selectionKey(this.pinned)
-    if (key === 'now:' && !this.nowOpen) this.openNow()
-    this.startAt = this.startAt === key ? null : key
+    if (key === 'now:' && (!this.nowOpen || this.side !== 'now')) this.openNow()
+    this.startAt = this.startAt === key && this.tidying === tidy ? null : key
+    this.tidying = tidy
     this.renderSelection()
     if (!this.startAt) return
     this.workDock.focus()
@@ -3851,7 +4023,12 @@ export class MapPage {
   private renderDock(key: string, talk: boolean): void {
     const city = this.pinnedCity()
     if (this.startAt && this.startAt !== key) this.startAt = null
-    if (this.startAt) this.workDock.start(this.nowOpen ? undefined : this.startPlace())
+    if (this.startAt) {
+      const place = this.nowOpen ? undefined : this.startPlace()
+      const tend = this.tidying && place ? this.tend() : null
+      const node = place && tend?.tree.byId.get(place.id)
+      this.workDock.start(place, node && tend ? tidyWords(place.name, tend.under(node)) : undefined)
+    }
     // Beside the map a thread's own page has its message box: only an ask is answered above it.
     else if (city && talk && city.state !== 'closed' && (this.surface.narrow || city.state === 'ask' || this.workDock.sent(threadKey(city)))) this.workDock.thread(city)
     else this.workDock.clear()
@@ -3917,7 +4094,7 @@ export class MapPage {
         this.goTarget(row.target, 'search', row.href)
         return
       }
-      if (row.target.kind === 'thread' && this.surface.narrow) {
+      if (row.target.kind === 'thread' && this.surface.narrow && !this.carried) {
         const city = this.cityFor(row.target.id)
         if (city) this.openThread(city)
         else if (row.href) {
@@ -3934,8 +4111,18 @@ export class MapPage {
         this.closeCiters()
         return
       }
-      if (action.kind === 'start') {
-        this.toggleStart()
+      if (action.kind === 'start' || action.kind === 'tidy') {
+        this.toggleStart(action.kind === 'tidy')
+        return
+      }
+      if (action.kind === 'carry') {
+        this.pickUp()
+        return
+      }
+      if (action.kind === 'drop') {
+        const at = this.pinned
+        const id = this.note?.id ?? at?.id
+        if (id) void this.dropAt(id)
         return
       }
       if (action.kind === 'next') {
@@ -3949,10 +4136,12 @@ export class MapPage {
       else if (city && action.kind === 'discard') this.pressDiscard(city)
     },
     citers: req => this.openCiters(req),
+    tab: id => this.openNow(id === 'notes' ? 'notes' : 'now'),
   }
 
   /** Draw the selection, the citers list, or the plain fiber read over it, into the sheet or panel. */
   private renderSelection(): void {
+    if (this.carried) this.renderCarry()
     if (!this.atlas || (!this.pinned && !this.nowOpen)) return
     this.syncNext()
     const selCtx = {
@@ -3961,14 +4150,28 @@ export class MapPage {
       origins: this.bundle?.origins,
       pending: this.pendingVerdicts,
       armed: this.armedDiscard?.key,
+      untended: this.untendedAt,
+      ...(this.carried ? { carrying: { name: this.carried.name, fits: (id: string) => this.fits(id) } } : {}),
     }
     if (!this.pinned) {
       const now = Date.now()
-      const view = nowView(this.atlas, selCtx, { visit: this.live ? this.visit : null, started: this.startedOpen(now), now })
+      const notes = this.side === 'notes' ? this.tend() : null
+      // A survey of the notes compares every title.
+      if (notes) this.names.all()
+      const view: SelectionView = {
+        ...(notes
+          ? notesView(this.atlas, notes, selCtx, isoDayLocal(now))
+          : nowView(this.atlas, selCtx, { visit: this.live ? this.visit : null, started: this.startedOpen(now), now })),
+        tabs: [
+          { id: 'now', label: 'Now', active: !notes },
+          { id: 'notes', label: 'Notes', active: Boolean(notes) },
+        ],
+      }
       renderHeader(this.surface.header, view, this.selectionHandlers)
       this.surface.el.dataset.kind = 'now'
-      if (this.renderedKey !== 'now:') this.surface.body.scrollTop = 0
-      this.renderedKey = 'now:'
+      const key = `${this.side}:`
+      if (this.renderedKey !== key) this.surface.body.scrollTop = 0
+      this.renderedKey = key
       this.renderDock('now:', false)
       this.rdBody.replaceChildren(renderSections(view, this.selectionHandlers, false))
       return
@@ -3985,8 +4188,9 @@ export class MapPage {
       this.rdBody.replaceChildren(renderSections(view, this.selectionHandlers, this.surface.narrow))
       return
     }
-    const view = this.note ? fiberView(this.note, this.atlas) : selectionView(this.pinned, this.atlas, selCtx)
+    const view = this.note ? fiberView(this.note, this.atlas, selCtx) : selectionView(this.pinned, this.atlas, selCtx)
     if (!view) return
+    this.names.want(view.sections.flatMap(s => s.rows.map(row => (row.target?.kind === 'fiber' ? row.target.id : undefined))))
     renderHeader(this.surface.header, view, this.selectionHandlers)
     this.surface.el.dataset.kind = this.note ? 'fiber' : view.tone
     // A new selection reads from its top; a refresh of the same one keeps its place.
@@ -4495,6 +4699,9 @@ export class MapPage {
       } else if (this.hud.menuOpen) {
         e.preventDefault()
         this.hud.setMenu(false)
+      } else if (this.carried) {
+        e.preventDefault()
+        this.putDown()
       } else if (this.pinned || this.nowOpen) {
         e.preventDefault()
         this.clearPin()
@@ -4511,8 +4718,12 @@ export class MapPage {
       this.openSearch('')
     } else if (e.key === 'w' || e.key === 'W') {
       e.preventDefault()
-      if (this.nowOpen) this.clearPin()
+      if (this.nowOpen && this.side === 'now') this.clearPin()
       else this.openNow()
+    } else if (e.key === 't' || e.key === 'T') {
+      e.preventDefault()
+      if (this.nowOpen && this.side === 'notes') this.clearPin()
+      else this.openNow('notes')
     } else if (e.key === 'j' || e.key === 'J') {
       e.preventDefault()
       this.goNextNeed()

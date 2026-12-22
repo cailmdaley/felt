@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { bandFacts, Dock, stripFacts } from './Dock.js'
+import { bandFacts, Dock } from './Dock.js'
+import { stripFacts } from './SettingsLedger.js'
 import { alreadyRunningMessage } from '../workerStart.js'
 import { consoleActs, offeredVerbs, pressConsoleAct, pressVerb } from './testActs.js'
 import { clockTime } from '../../sdk/civilDay.js'

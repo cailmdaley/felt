@@ -74,6 +74,14 @@ export class MessageBox {
     return this.input.value.trim()
   }
 
+  /** Words to start from, for the human to change; what they typed stays. */
+  suggest(text: string): void {
+    if (this.text) return
+    this.input.value = text
+    this.fit()
+    this.sync()
+  }
+
   get busy(): boolean {
     return this.sending
   }

@@ -14,6 +14,8 @@ export interface SelectionHandlers {
   action(action: Action, e: MouseEvent): void
   /** A citation count was chosen to open the citers list. */
   citers?(req: CitersRequest): void
+  /** Another side of the surface was chosen. */
+  tab?(id: string): void
 }
 
 /** A click the browser should keep: a new tab, a new window, a download. */
@@ -31,6 +33,19 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, te
 /** The title, the line that places it, and the actions. */
 export function renderHeader(host: HTMLElement, view: SelectionView, h: SelectionHandlers): void {
   const head = el('div', 'rd-header')
+  if (view.tabs) {
+    const tabs = el('div', 'rd-tabs')
+    tabs.setAttribute('role', 'tablist')
+    for (const tab of view.tabs) {
+      const b = el('button', 'rd-tab' + (tab.active ? ' active' : ''), tab.label)
+      b.type = 'button'
+      b.setAttribute('role', 'tab')
+      b.setAttribute('aria-selected', String(tab.active))
+      b.onclick = () => h.tab?.(tab.id)
+      tabs.append(b)
+    }
+    head.append(tabs)
+  }
   const titleRow = el('div', 'rd-title-row')
   titleRow.append(el('span', `rd-badge ${view.tone}`, view.badge), el('h2', 'rd-title', view.title))
   head.append(titleRow)
@@ -90,6 +105,7 @@ export function renderSections(view: SelectionView, h: SelectionHandlers, locate
   for (const section of view.sections) {
     const block = el('section', 'rd-section')
     block.append(el('h3', 'rd-section-title', section.title))
+    if (section.note) block.append(el('p', 'rd-section-note', section.note))
     if (section.rows.length) {
       const list = el('ul', 'rd-rows')
       for (const row of section.rows) list.append(rowItem(row, h, locate))
@@ -113,6 +129,15 @@ function rowItem(row: Row, h: SelectionHandlers, locate: boolean): HTMLLIElement
   text.append(el('span', 'rd-row-name', row.name))
   if (row.quote) text.append(el('span', 'rd-row-quote', row.quote))
   if (row.meta) text.append(el('span', 'rd-row-meta', row.meta))
+  if (row.bar) {
+    const bar = el('span', 'rd-row-bar')
+    bar.setAttribute('aria-hidden', 'true')
+    bar.style.width = `${Math.max(2, row.bar.size * 100).toFixed(1)}%`
+    const part = el('span', '')
+    part.style.width = `${(row.bar.part * 100).toFixed(1)}%`
+    bar.append(part)
+    text.append(bar)
+  }
   link.append(text)
   if (row.target.kind !== 'thread' || !locate) link.append(el('span', 'rd-row-go', '›'))
   link.title = row.name
