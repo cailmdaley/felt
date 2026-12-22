@@ -1,0 +1,165 @@
+// The raised land's camera, and what a hand can do to it.
+
+import { describe, expect, it } from 'vitest'
+import fc from 'fast-check'
+import type { Point } from './camera.js'
+import { IDLE, step, type GestureEvent } from './gestures.js'
+import { REACH, frame, pitchOf, screenToTable, settle, restingHeight, tableMoves, tableToScreen, wayTo, type Heights, type Limits, type TableView } from './tableCamera.js'
+
+const opts = { seed: 20261222, numRuns: 300 }
+const phone = { w: 390, h: 844 }
+const limits: Limits = { minDist: 5, maxDist: 320, minX: -400, maxX: 400, minZ: -400, maxZ: 400 }
+const num = (min: number, max: number) => fc.double({ min, max, noNaN: true })
+const viewport = fc.constantFrom(phone, { w: 844, h: 390 }, { w: 1440, h: 900 })
+const view = fc.record({ x: num(-60, 60), z: num(-60, 60), dist: num(8, 220), y: num(0, 4) }) as fc.Arbitrary<TableView>
+const part = fc.record({ u: num(0, 1), v: num(0, 1) })
+/** The part of the screen that is never near the horizon. */
+const low = fc.record({ u: num(0, 1), v: num(0.45, 1) })
+const on = (vp: { w: number; h: number }, q: { u: number; v: number }): Point => ({ x: q.u * vp.w, y: q.v * vp.h })
+/** Whether the ground under `p` is near enough to follow a finger exactly. */
+const inReach = (v: TableView, vp: { w: number; h: number }, p: Point): boolean => {
+  const f = frame(v, vp)
+  const g = screenToTable(v, vp, p)
+  return Math.hypot(g.x - f.eye[0], g.z - f.eye[2]) < (REACH * (f.eye[1] - v.y)) / Math.tan(pitchOf(v)) - 1e-6
+}
+/** Mountains a mile high and close together. */
+const alps: Heights = (x, z) => Math.max(0, 3 + 3 * Math.sin(x * 0.7) * Math.cos(z * 0.6))
+
+describe('the table camera', () => {
+  it('has square axes, and looks at its place in the middle of the screen', () => {
+    fc.assert(
+      fc.property(view, viewport, (v, vp) => {
+        const f = frame(v, vp)
+        const dot = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+        for (const [a, b, want] of [[f.forward, f.forward, 1], [f.right, f.right, 1], [f.up, f.up, 1], [f.forward, f.right, 0], [f.forward, f.up, 0], [f.right, f.up, 0]] as const) expect(dot(a, b)).toBeCloseTo(want, 9)
+        const p = tableToScreen(v, vp, v, v.y)!
+        expect(p.x).toBeCloseTo(vp.w / 2, 6)
+        expect(p.y).toBeCloseTo(vp.h / 2, 6)
+        expect(p.depth).toBeCloseTo(v.dist, 6)
+      }),
+      opts,
+    )
+  })
+
+  it('finds the ground under a point where that ground shows', () => {
+    fc.assert(
+      fc.property(view, viewport, part, (v, vp, q) => {
+        const p = on(vp, q)
+        fc.pre(inReach(v, vp, p))
+        const back = tableToScreen(v, vp, screenToTable(v, vp, p), v.y)!
+        expect(back.x).toBeCloseTo(p.x, 4)
+        expect(back.y).toBeCloseTo(p.y, 4)
+      }),
+      opts,
+    )
+  })
+
+  it('points a marker the way a place shows from the middle of the screen', () => {
+    const v: TableView = { x: 3, z: -2, dist: 60, y: 0 }
+    expect(wayTo(v, { x: 90, z: -2 })).toBeCloseTo(0)
+    expect(wayTo(v, { x: 3, z: 90 })).toBeCloseTo(Math.PI / 2)
+    fc.assert(
+      fc.property(view, num(-3, 3), (v, a) => {
+        const near = tableToScreen(v, phone, { x: v.x + Math.cos(a) * 0.01, z: v.z + Math.sin(a) * 0.01 }, v.y)!
+        const way = wayTo(v, { x: v.x + Math.cos(a), z: v.z + Math.sin(a) })
+        expect(Math.sign(Math.round((near.x - phone.w / 2) * 1e4))).toBe(Math.sign(Math.round(Math.cos(way) * 0.01 * 1e4)) || Math.sign(Math.round((near.x - phone.w / 2) * 1e4)))
+        expect((near.y - phone.h / 2) * Math.sin(way)).toBeGreaterThanOrEqual(-1e-6)
+      }),
+      opts,
+    )
+  })
+})
+
+describe('a hand on the raised land', () => {
+  it('keeps the ground it took hold of under the finger, whatever its height', () => {
+    fc.assert(
+      fc.property(view, viewport, low, low, num(0, 3), (v, vp, a, b, up) => {
+        const [p, q] = [on(vp, a), on(vp, b)]
+        const held = Math.min(v.y + up, frame(v, vp).eye[1] - 0.5 * v.dist * Math.sin(pitchOf(v)))
+        const g = screenToTable(v, vp, p, held)
+        const after = tableMoves(vp, limits, held).pan(v, p, q)
+        fc.pre(inReach(v, vp, p) && inReach(after, vp, q) && inReach({ ...v, y: held }, vp, p) && inReach({ ...after, y: held }, vp, q))
+        const shown = tableToScreen(after, vp, g, held)!
+        expect(shown.x).toBeCloseTo(q.x, 3)
+        expect(shown.y).toBeCloseTo(q.y, 3)
+        expect([after.y, after.dist]).toEqual([v.y, v.dist])
+      }),
+      opts,
+    )
+  })
+
+  it('never throws the map: a pixel of finger moves the eye a few pixels of ground at most, in the sky too', () => {
+    fc.assert(
+      fc.property(view, viewport, part, num(0, 6.28), (v, vp, a, way) => {
+        const p = on(vp, a)
+        const q = { x: p.x + 4 * Math.cos(way), y: p.y + 4 * Math.sin(way) }
+        const after = tableMoves(vp, limits).pan(v, p, q)
+        const pixel = (2 * v.dist) / (frame(v, vp).g * vp.h) / Math.sin(pitchOf(v))
+        expect(Math.hypot(after.x - v.x, after.z - v.z) / (4 * pixel)).toBeLessThan(6)
+      }),
+      { ...opts, numRuns: 2000 },
+    )
+  })
+
+  it('zooms about the fingers, and stops at its limits', () => {
+    fc.assert(
+      fc.property(view, viewport, part, num(0.3, 3), (v, vp, a, f) => {
+        const p = on(vp, a)
+        const after = tableMoves(vp, limits).zoomAbout(v, p, f)
+        expect(after.dist).toBeCloseTo(Math.min(Math.max(v.dist * f, limits.minDist), limits.maxDist), 9)
+        fc.pre(inReach(v, vp, p) && inReach(after, vp, p))
+        const shown = tableToScreen(after, vp, screenToTable(v, vp, p), v.y)!
+        expect(shown.x).toBeCloseTo(p.x, 3)
+        expect(shown.y).toBeCloseTo(p.y, 3)
+      }),
+      opts,
+    )
+  })
+
+  it('crosses mountains without a bob: the ground stays under the finger while the table follows', () => {
+    fc.assert(
+      fc.property(num(-30, 30), num(-30, 30), num(20, 60), (x, z, dist) => {
+        let v: TableView = { x, z, dist, y: 0 }
+        v = { ...v, y: restingHeight(v, alps) }
+        const start = { x: 200, y: 640 }
+        const y = alps(screenToTable(v, phone, start).x, screenToTable(v, phone, start).z) * 0.5
+        const g = screenToTable(v, phone, start, y)
+        let state = IDLE
+        const send = (e: GestureEvent) => {
+          const r = step(state, e, { view: v, moves: tableMoves(phone, limits, y) })
+          state = r.state
+          v = r.view
+        }
+        send({ type: 'down', id: 1, kind: 'touch', p: start, t: 0, button: 0 })
+        for (let k = 1; k <= 30; k++) {
+          const p = { x: 200, y: 640 - k * 11 }
+          const was = v.y
+          send({ type: 'move', id: 1, kind: 'touch', p, t: k * 16 })
+          send({ type: 'tick', t: k * 16 })
+          v = settle(v, phone, alps, 16, { p, y })
+          expect(Math.abs(v.y - was)).toBeLessThan(0.05 * dist)
+          const shown = tableToScreen(v, phone, g, y)!
+          expect(Math.hypot(shown.x - p.x, shown.y - p.y)).toBeLessThan(0.5)
+        }
+      }),
+      { ...opts, numRuns: 100 },
+    )
+  })
+
+  it('comes to rest, with the eye clear of the ground', () => {
+    fc.assert(
+      fc.property(view, v0 => {
+        let v = v0
+        for (let k = 0; k < 600; k++) {
+          const next = settle(v, phone, alps, 16)
+          if (next === v) break
+          v = next
+        }
+        expect(settle(v, phone, alps, 16)).toBe(v)
+        const [ex, ey, ez] = frame(v, phone).eye
+        expect(ey).toBeGreaterThan(alps(ex, ez))
+      }),
+      opts,
+    )
+  })
+})

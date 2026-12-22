@@ -26,6 +26,8 @@ export type MapSeaEntry = string | SeaAnchorConfig
 
 export interface MapConfig {
   seas?: Record<string, MapSeaEntry>
+  /** Continents whose threads ask someone else: an ask there shows as resting, so nothing counts it or points to it. */
+  quiet?: string[]
 }
 
 export interface FiberItem {

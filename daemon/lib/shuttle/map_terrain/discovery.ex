@@ -19,6 +19,7 @@ defmodule Shuttle.MapTerrain.Discovery do
       display: %{},
       seas: %{},
       pins: %{},
+      quiet: [],
       exclude: [],
       guild_roots: []
     }
@@ -34,6 +35,7 @@ defmodule Shuttle.MapTerrain.Discovery do
               display: string_map(map["display"]),
               seas: map_or_empty(map["seas"]),
               pins: map_or_empty(map["pins"]),
+              quiet: string_list(map["quiet"]),
               exclude: normalize_excludes(map["exclude"]),
               guild_roots: string_list(map["guild_roots"])
             }

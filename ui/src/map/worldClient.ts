@@ -3,6 +3,9 @@ import { computeWorld, type WorldData, type WorldInput, type WorldStore } from '
 import { openWorldCache, type WorldCache } from './worldCache.js'
 import WorldWorker from './worldWorker.ts?worker&inline'
 
+/** How long a worker has to say it runs before the page builds its worlds itself. */
+export const WORKER_START_MS = 5000
+
 /** Builds worlds off the page's thread, or on it where no worker can start. */
 export interface WorldBuilder {
   build(input: WorldInput): Promise<WorldData>
@@ -19,6 +22,7 @@ export function worldBuilder(): WorldBuilder {
   let worker: Worker | null = null
   let local: Promise<WorldCache> | null = null
   let disposed = false
+  let startTimer: ReturnType<typeof setTimeout> | undefined
 
   /** The same computation on this thread, against the same cache. */
   const onPage = async (input: WorldInput): Promise<WorldData> => {
@@ -34,6 +38,7 @@ export function worldBuilder(): WorldBuilder {
     return world
   }
   const fallBack = (): void => {
+    clearTimeout(startTimer)
     worker?.terminate()
     worker = null
     for (const p of pending.values()) onPage(p.input).then(p.resolve, p.reject)
@@ -42,7 +47,9 @@ export function worldBuilder(): WorldBuilder {
 
   try {
     worker = new WorldWorker()
-    worker.onmessage = (e: MessageEvent<{ id: number; world?: WorldData; error?: string }>) => {
+    worker.onmessage = (e: MessageEvent<{ ready?: boolean; id: number; world?: WorldData; error?: string }>) => {
+      clearTimeout(startTimer)
+      if (e.data.ready) return
       const p = pending.get(e.data.id)
       if (!p) return
       pending.delete(e.data.id)
@@ -52,6 +59,8 @@ export function worldBuilder(): WorldBuilder {
     // A worker that cannot load (a blocked script) or whose reply cannot deserialize falls back to the page.
     worker.onerror = fallBack
     worker.onmessageerror = fallBack
+    // One that is blocked without an error event says nothing at all.
+    startTimer = setTimeout(fallBack, WORKER_START_MS)
   } catch {
     worker = null
   }
@@ -72,6 +81,7 @@ export function worldBuilder(): WorldBuilder {
     },
     dispose() {
       disposed = true
+      clearTimeout(startTimer)
       worker?.terminate()
       worker = null
       pending.clear()

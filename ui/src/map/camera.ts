@@ -7,6 +7,8 @@
 // the foreshortening of the tilt. Every gesture, fit and flight is stated here,
 // without THREE or the DOM.
 
+import type { Moves } from './gestures.js'
+
 export interface View {
   cx: number
   cz: number
@@ -128,6 +130,15 @@ export function pinch(v: View, vp: Viewport, a0: Point, b0: Point, a1: Point, b1
   return transform(v, vp, m0, m1, d0 / d1, uppMax)
 }
 
+/** How a finger moves this camera, for the gesture reducer. */
+export function flatMoves(vp: Viewport, uppMax: number): Moves<View> {
+  return {
+    pan: (v, from, to) => pan(v, vp, from, to),
+    zoomAbout: (v, p, f) => zoomAbout(v, vp, p, f, uppMax),
+    pinch: (v, a0, b0, a1, b1) => pinch(v, vp, a0, b0, a1, b1, uppMax),
+  }
+}
+
 /** The part of the viewport the HUD, sheet and panel leave; null when nothing is left. */
 export function visibleRect(vp: Viewport, insets: Insets): Rect | null {
   const r = { x0: insets.left, y0: insets.top, x1: vp.w - insets.right, y1: vp.h - insets.bottom }
@@ -195,7 +206,8 @@ export const FLIGHT_MS = 260
 export function tween(v0: View, v1: View, e: number): View {
   if (e <= 0) return v0
   if (e >= 1) return v1
-  if (v0.upp === v1.upp) {
+  // Zooms a rounding error apart leave no digits to measure progress by: that is a pan.
+  if (Math.abs(v1.upp / v0.upp - 1) < 1e-9) {
     return { cx: v0.cx + e * (v1.cx - v0.cx), cz: v0.cz + e * (v1.cz - v0.cz), upp: v0.upp }
   }
   const upp = v0.upp * (v1.upp / v0.upp) ** e

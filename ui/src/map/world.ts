@@ -476,14 +476,16 @@ export function settleBuildings(
   }
 
   const invCell = 1 / TOWN_GAP
-  const grid = new Map<string, number[]>()
+  // Cells by number: this lookup runs for every spot a building tries.
+  const cell = (gx: number, gz: number): number => gx * 0x10000 + gz
+  const grid = new Map<number, number[]>()
   for (let i = 0; i < entries.length; i++) {
     const e = entries[i]
     const cells = seatCellCounts.get(e.regionId) ?? regionTotalCells.get(e.regionId) ?? 1
     e.gap = seatSpacing(cells, regionMemberCounts.get(e.regionId) ?? 1)
     e.gx = Math.floor(e.x * invCell)
     e.gz = Math.floor(e.z * invCell)
-    const gk = `${e.gx},${e.gz}`
+    const gk = cell(e.gx, e.gz)
     let bucket = grid.get(gk)
     if (!bucket) grid.set(gk, (bucket = []))
     bucket.push(i)
@@ -494,7 +496,7 @@ export function settleBuildings(
     const gz = Math.floor(pz * invCell)
     for (let ox = -1; ox <= 1; ox++) {
       for (let oz = -1; oz <= 1; oz++) {
-        const bucket = grid.get(`${gx + ox},${gz + oz}`)
+        const bucket = grid.get(cell(gx + ox, gz + oz))
         if (!bucket) continue
         for (let bi = 0; bi < bucket.length; bi++) {
           const j = bucket[bi]
@@ -598,7 +600,7 @@ export function settleBuildings(
     }
     if (at.x === e.x && at.z === e.z) continue
 
-    const oldBucket = grid.get(`${e.gx},${e.gz}`)
+    const oldBucket = grid.get(cell(e.gx, e.gz))
     if (oldBucket) {
       const pos = oldBucket.indexOf(i)
       if (pos !== -1) oldBucket.splice(pos, 1)
@@ -607,7 +609,7 @@ export function settleBuildings(
     e.z = at.z
     e.gx = Math.floor(e.x * invCell)
     e.gz = Math.floor(e.z * invCell)
-    const nk = `${e.gx},${e.gz}`
+    const nk = cell(e.gx, e.gz)
     let nb = grid.get(nk)
     if (!nb) grid.set(nk, (nb = []))
     nb.push(i)

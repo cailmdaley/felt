@@ -26,6 +26,30 @@ export const TREE_CLEAR = 0.1
 /** Whether a thing of radius `r` at (x, z) would stand in a building, world units. */
 export type Clearance = (x: number, z: number, r: number) => boolean
 
+/** Clearance against circles of taken ground: any circle and thing together narrower than a cell. */
+export function clearance(taken: ReadonlyArray<WorldXZ & { r: number }>): Clearance {
+  const CELL = 1
+  const grid = new Map<string, Array<WorldXZ & { r: number }>>()
+  for (const c of taken) {
+    const k = `${Math.floor(c.x / CELL)},${Math.floor(c.z / CELL)}`
+    const cell = grid.get(k)
+    if (cell) cell.push(c)
+    else grid.set(k, [c])
+  }
+  return (x, z, r) => {
+    const i = Math.floor(x / CELL)
+    const j = Math.floor(z / CELL)
+    for (let di = -1; di <= 1; di++) {
+      for (let dj = -1; dj <= 1; dj++) {
+        for (const c of grid.get(`${i + di},${j + dj}`) ?? []) {
+          if (Math.hypot(x - c.x, z - c.z) < c.r + r) return true
+        }
+      }
+    }
+    return false
+  }
+}
+
 /**
  * A tree of `size` (a countryside oak is 0.56–0.92) standing at (x, y, z): about
  * 0.75·size·TREE world units tall, a conifer 1.05·size·TREE, whatever context it
@@ -377,18 +401,8 @@ export function buildRiparianFlora(
   const { box, sampleHeight, sampleSlope, isInWater } = ctx
   const MOUNTAIN_CLASSES = new Set<MountainClass>(['ridge', 'peak', 'high_peak'])
 
-  const cities = atlas.fibers || []
-  const nearBlocked = (px: number, pz: number): boolean => {
-    for (let i = 0; i < placedBridgePts.length; i++) {
-      const b = placedBridgePts[i]
-      if (Math.hypot(px - b.x, pz - b.z) < 0.88) return true
-    }
-    for (let i = 0; i < cities.length; i++) {
-      const c = cities[i]
-      if (Math.hypot(px - c.x, pz - c.z) < 0.96) return true
-    }
-    return false
-  }
+  const keepClear = clearance([...placedBridgePts.map(({ x, z }) => ({ x, z, r: 0.88 })), ...(atlas.fibers || []).map(({ x, z }) => ({ x, z, r: 0.96 }))])
+  const nearBlocked = (px: number, pz: number): boolean => keepClear(px, pz, 0)
 
   const placedTrees: WorldXZ[] = []
   const tooCloseTree = (px: number, pz: number): boolean => placedTrees.some(p => Math.hypot(px - p.x, pz - p.z) < 0.65)

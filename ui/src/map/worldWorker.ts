@@ -5,6 +5,7 @@ import { computeWorld, worldTransfer, type WorldInput, type WorldStore } from '.
 import { openWorldCache } from './worldCache.js'
 
 const cache = openWorldCache(__MAP_CODE_VERSION__)
+void cache.then(() => self.postMessage({ ready: true }))
 const scratchIslands: WorldStore['islands'] = new Map()
 const scratchCovers: WorldStore['covers'] = new Map()
 
