@@ -263,7 +263,7 @@ vec4 water(vec3 vP){ vec2 uv=toUV(vP.xz), ed=min(uv,1.-uv); float in1=smoothstep
   vec3 lt=texture(uLit,clamp(uv,0.,1.)).rgb; c+=lt*lt*in1*mix(.25,1.2,uNight)*(.35+f*3.);
   if(uLens>.001) c=mix(c,vec3(dot(c,vec3(.3,.55,.15)))*vec3(.45,.6,.85),uLens*.7);
   float mi=mist(vec3(vP.x,.0,vP.z),clamp(uv,0.,1.))*in1; c=mix(c,uAmb*1.15+uSunCol*.30,mi);
-  float far=smoothstep(70.,130.,dist)*smoothstep(.16,.34,V.y); if(far>0.){ vec4 cu=cloud(vP,V,far,(1.-cs)*1.82); c=mix(c,cu.rgb,cu.a); } c=haze(c,vP); vec3 fr=normalize(vP-uEye); vec3 air=sky(normalize(vec3(fr.x,.035,fr.z))); float edge=smoothstep(700.,1700.,dist); return vec4(edge>=1.||!(c.r>=0.&&c.r<1e4)?air:mix(c,air,edge),1.); }
+  float far=smoothstep(70.,130.,dist)*smoothstep(.16,.34,V.y)*(1.-uLens); if(far>0.){ vec4 cu=cloud(vP,V,far,(1.-cs)*1.82); c=mix(c,cu.rgb,cu.a); } c=haze(c,vP); vec3 fr=normalize(vP-uEye); vec3 air=sky(normalize(vec3(fr.x,.035,fr.z))); float edge=smoothstep(700.,1700.,dist); return vec4(edge>=1.||!(c.r>=0.&&c.r<1e4)?air:mix(c,air,edge),1.); }
 void main(){ vec4 s=texture(uStill,vUV); vec3 c=s.rgb;
   if(s.a<.996){ vec2 q=vUV*2.-1.; vec3 d=uRx*q.x+uRy*q.y+uRz; d.y=min(d.y,-1e-4); c+=water(uEye-d*(uEye.y/d.y)).rgb*(1.-s.a); }
   o=vec4(c,1.); }`
