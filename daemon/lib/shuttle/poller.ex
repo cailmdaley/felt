@@ -1328,6 +1328,12 @@ defmodule Shuttle.Poller do
       else: transition_info(world, %{state | held_world: nil})
   end
 
+  # A hold set by what ran between two launches stops the rest of the cycle.
+  defp resume_poll(%{cycle: %{}, reconciliation_hold: hold} = state) when not is_nil(hold) do
+    cycle = %{state.cycle | dispatchable: [], candidates: []}
+    {:noreply, advance_cycle(%{state | cycle: cycle})}
+  end
+
   defp resume_poll(%{cycle: %{}} = state),
     do: {:noreply, advance_cycle(put_in(state.cycle.resumed, true))}
 
@@ -2529,10 +2535,10 @@ defmodule Shuttle.Poller do
       available_slots(state) > 0 ->
         state = put_in(state.cycle.dispatchable, rest)
 
-        # Once a launch has ended, requests have run since the sweep.
-        if state.cycle.resumed and not Eligibility.eligible?(fiber, state),
-          do: advance_cycle(state),
-          else: state |> dispatch_pulse_or_work(fiber) |> advance_cycle()
+        case still_dispatchable(state, fiber) do
+          nil -> advance_cycle(state)
+          fiber -> state |> dispatch_pulse_or_work(fiber) |> advance_cycle()
+        end
 
       Launches.any?(state) ->
         state
@@ -2556,6 +2562,20 @@ defmodule Shuttle.Poller do
 
       true ->
         end_poll_cycle(state)
+    end
+  end
+
+  # Once a launch has ended, requests have run since the sweep: `fiber` may be
+  # on its way already, and its document may say something else now.
+  defp still_dispatchable(%{cycle: %{resumed: false}}, fiber), do: fiber
+
+  defp still_dispatchable(state, fiber) do
+    with false <- Launches.taken?(state, runtime_key_for_fiber(fiber)),
+         {:ok, current} <- fetch_fiber_full(fiber_address(fiber), state),
+         true <- Eligibility.eligible?(current, state) do
+      current
+    else
+      _ -> nil
     end
   end
 
@@ -4761,6 +4781,10 @@ defmodule Shuttle.Poller do
       {candidates, stores, listings, fulls, cache}
     end
   end
+
+  # The end of a cycle under way sets the tick, so it has to know.
+  defp schedule_tick(%State{cycle: %{}} = state, delay_ms),
+    do: put_in(state.cycle.next_in_ms, delay_ms)
 
   defp schedule_tick(%State{} = state, delay_ms) when is_integer(delay_ms) and delay_ms >= 0 do
     if is_reference(state.tick_timer_ref) do
