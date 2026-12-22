@@ -94,6 +94,36 @@ defmodule Shuttle.RegistryCommon do
     end
   end
 
+  # ── Published reads ──
+  #
+  # A registry that readers must not wait on publishes what it holds to an ETS
+  # table it owns, and they build their views from that.
+
+  @doc "Create the calling registry's published table, readable by any process."
+  @spec publish_table(module()) :: :ets.table()
+  def publish_table(module) do
+    table = :ets.new(module, [:set, :protected, read_concurrency: true])
+    :persistent_term.put({module, self()}, table)
+    table
+  end
+
+  @doc """
+  `view.(table)` over the registry's published table, or `fallback` when no
+  registry runs. The table goes with its owner, so a registry that stops
+  mid-read also answers `fallback`.
+  """
+  @spec read_published(module(), GenServer.server(), term(), (:ets.table() -> term())) :: term()
+  def read_published(module, server, fallback, view) do
+    with pid when is_pid(pid) <- GenServer.whereis(server),
+         table when not is_nil(table) <- :persistent_term.get({module, pid}, nil) do
+      view.(table)
+    else
+      _ -> fallback
+    end
+  rescue
+    ArgumentError -> fallback
+  end
+
   @doc """
   (Re)arm the self-rescheduling tick. Cancels any pending timer, then sends a
   fresh `{:tick, token}` after `delay_ms` and stores its ref in `state`'s
@@ -155,34 +185,6 @@ defmodule Shuttle.RegistryCommon do
   @spec header_value(list(), String.t()) :: String.t() | nil
   def header_value(headers, key) do
     Enum.find_value(headers, fn {k, v} -> if k == key, do: v end)
-  end
-
-  # ── Per-remote entry attempt/failure stamping ──
-  #
-  # Pure transforms over a `%{name => entry}` map whose entries carry
-  # `:last_attempt_at` / `:last_error`. Shared because the fiber and temporal
-  # registries record an attempt and a failure identically; each keeps its own
-  # success path, which is where their shapes actually differ.
-
-  @doc "Stamp `remote`'s entry with the attempt time `now`."
-  @spec stamp_attempt(map(), Remote.t(), DateTime.t(), (Remote.t() -> map())) :: map()
-  def stamp_attempt(entries, %Remote{name: name} = remote, now, init_fun) do
-    entry = Map.get(entries, name, init_fun.(remote))
-    Map.put(entries, name, %{entry | last_attempt_at: now})
-  end
-
-  @doc """
-  Record a failure against `name` without touching `last_polled_at` or any
-  last-good data: an error never clears what the registry already has, it only
-  says so. A vanished entry (a fleet reload dropped the remote mid-fetch) is
-  left dropped.
-  """
-  @spec record_failure(map(), String.t(), term(), DateTime.t()) :: map()
-  def record_failure(entries, name, reason, now) do
-    case Map.get(entries, name) do
-      nil -> entries
-      entry -> Map.put(entries, name, %{entry | last_attempt_at: now, last_error: reason})
-    end
   end
 
   # ── Per-remote entry disk cache ──
