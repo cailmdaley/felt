@@ -288,6 +288,8 @@ export class MapPage {
   private gesture: GestureState = IDLE
   private flight: (Flight & { t0: number }) | null = null
   private worldBox: Box | null = null
+  /** Where the land ends, to open on all of it. */
+  private coast: Place[] = []
   /** Map px the top bar and the lens chips cover. */
   private hudCover = { top: 0, bottom: 0 }
   private settledKey = ''
@@ -931,6 +933,7 @@ export class MapPage {
     this.plainFiberById = new Map(atlas.plainFibers.map(f => [f.id, f]))
     this.tileMap = new Map(atlas.tiles.map(t => [key(t), t]))
     this.worldBox = this.boxOf(atlas.tiles)
+    this.coast = atlas.tiles.filter(t => t.coast).map(t => ({ x: t.x, y: 0, z: t.z }))
     this.towns = towns ?? null
     this.populated = ''
     this.landGen++
@@ -1136,7 +1139,7 @@ export class MapPage {
         ? limitsFor(box, vp, insets, heights)
         : { minDist: 1, maxDist: 1e4, minX: -1e4, maxX: 1e4, minZ: -1e4, maxZ: 1e4 }
       const scene = { vp, insets, limits, heights }
-      this.framed = { key, scene, world: box ? fitPlaces(corners(box), scene) : null }
+      this.framed = { key, scene, world: fitPlaces(this.coast, scene) }
     }
     return this.framed
   }
