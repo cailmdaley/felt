@@ -478,6 +478,47 @@ defmodule Shuttle.SessionLedgerTest do
     end
   end
 
+  describe "uids_for_sessions/2" do
+    defp claim(session, uid, at),
+      do: Jason.encode!(%{"session" => session, "uid" => uid, "at" => at}) <> "\n"
+
+    test "a claim appended after a read is seen without rereading the ledger", %{path: path} do
+      File.write!(path, claim("a", "first", 1) <> claim("b", "second", 1))
+      sessions = ["a", "b", "c"]
+
+      assert SessionLedger.uids_for_sessions(sessions, path: path) ==
+               %{"a" => "first", "b" => "second"}
+
+      # The same inode, with what was read no longer readable: only the tail is.
+      size = File.stat!(path).size
+      File.write!(path, String.duplicate(" ", size - 1) <> "\n" <> claim("a", "third", 2))
+
+      assert SessionLedger.uids_for_sessions(sessions, path: path) ==
+               %{"a" => "third", "b" => "second"}
+    end
+
+    test "a rotation keeps the rotated claims and drops the overwritten ones", %{path: path} do
+      rotate = fn session ->
+        File.rename!(path, path <> ".1")
+        # Longer than what it replaces, so its size alone hides the rotation.
+        File.write!(path, String.duplicate(claim(session, "uid-" <> session, 1), 5))
+      end
+
+      File.write!(path, claim("a", "uid-a", 1))
+      uids = fn -> SessionLedger.uids_for_sessions(["a", "b", "c"], path: path) end
+      assert uids.() == %{"a" => "uid-a"}
+      rotate.("b")
+      assert uids.() == %{"a" => "uid-a", "b" => "uid-b"}
+      rotate.("c")
+      assert uids.() == %{"b" => "uid-b", "c" => "uid-c"}
+    end
+
+    test "the newest record wins, whatever the file order", %{path: path} do
+      File.write!(path, claim("a", "new", 5) <> claim("a", "old", 4) <> claim("a", nil, 6))
+      assert SessionLedger.uids_for_sessions(["a"], path: path) == %{"a" => "new"}
+    end
+  end
+
   describe "harness_for_cli/1" do
     test "maps the registry's cli to the harness name, and refuses to guess" do
       assert SessionLedger.harness_for_cli("claude") == "claude-code"
