@@ -116,6 +116,6 @@ func (c closest) write(w io.Writer) {
 	}
 	fmt.Fprint(w, "\nClosest, holding some of the words:\n")
 	for _, f := range c.felts {
-		fmt.Fprint(w, formatFeltTwoLine(f, 0, false))
+		fmt.Fprint(w, formatFeltTwoLine(f, 0, nil))
 	}
 }
