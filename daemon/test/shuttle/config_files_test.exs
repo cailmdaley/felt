@@ -522,6 +522,21 @@ defmodule Shuttle.ConfigFilesTest do
       refute File.exists?(refused.tmp)
     end
 
+    # Catches a fixed staging directory, which on a shared machine belongs to
+    # the first user whose daemon made it: everyone else's saves then fail.
+    test "stages a file only this user can read, in no directory of its own" do
+      test = self()
+
+      MockFelt.reply_with(fn call ->
+        send(test, {:mode, File.stat!(call.tmp).mode |> Bitwise.band(0o777)})
+        {"", 0}
+      end)
+
+      assert ConfigFiles.validate(:remotes, @remotes_doc) == :ok
+      assert_received {:mode, 0o600}
+      assert Path.dirname(MockFelt.last().tmp) == System.tmp_dir!()
+    end
+
     test "a refused candidate leaves the real file byte-identical", %{dir: dir, paths: paths} do
       File.write!(paths[:remotes], @remotes_doc)
       MockFelt.reply_with(fn _call -> {"nope", 1} end)
