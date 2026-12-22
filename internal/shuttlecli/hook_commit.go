@@ -73,7 +73,7 @@ type commitHookInput struct {
 }
 
 // commitReceipt finds the short sha git printed for a commit it made.
-var commitReceipt = regexp.MustCompile(`\[[^\]\s]+(?: \([^)]*\))? ([0-9a-f]{7,40})\]`)
+var commitReceipt = regexp.MustCompile(`\[(?:detached HEAD|[^\]\s]+)(?: \([^)]*\))? ([0-9a-f]{7,40})\]`)
 
 // commitDirPattern finds a directory a command moves its git commit to.
 var commitDirPattern = regexp.MustCompile(`(?:\bgit\s+-C|(?:^|[;&|(]\s*)cd)\s+("[^"]+"|'[^']+'|[^\s;&|)]+)`)

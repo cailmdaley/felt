@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/cailmdaley/felt/internal/atomicfile"
 	"github.com/cailmdaley/felt/internal/felt"
 	"github.com/cailmdaley/felt/internal/shuttle"
 )
@@ -134,7 +135,7 @@ func (a *app) seedHostConfigFile(name string) {
 	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 		return
 	}
-	_ = os.WriteFile(path, []byte(name+"\n"), 0o644)
+	_ = atomicfile.Write(path, []byte(name+"\n"), 0o644)
 }
 
 // seedOwnHost makes this machine's identity durable, for `shuttle host
@@ -161,7 +162,7 @@ func (a *app) seedOwnHost() (id string, source hostSource, seeded bool, err erro
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "", "", false, fmt.Errorf("create %s: %w", filepath.Dir(path), err)
 	}
-	if err := os.WriteFile(path, []byte(id+"\n"), 0o644); err != nil {
+	if err := atomicfile.Write(path, []byte(id+"\n"), 0o644); err != nil {
 		return "", "", false, fmt.Errorf("write %s: %w", path, err)
 	}
 	return id, source, true, nil

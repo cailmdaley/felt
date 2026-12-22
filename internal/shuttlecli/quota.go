@@ -826,7 +826,7 @@ func clipLine(s string, maxLen int) string {
 	if len(s) <= maxLen {
 		return s
 	}
-	return s[:maxLen] + "..."
+	return strings.ToValidUTF8(s[:maxLen], "") + "..."
 }
 
 func formatQuotaReport(r *QuotaReport, now time.Time) string {

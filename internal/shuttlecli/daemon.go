@@ -349,7 +349,8 @@ func isLifecycleTransportError(err error) bool {
 	if errors.As(err, &unanswered) {
 		return false
 	}
-	if _, ok := err.(daemonStatusError); ok {
+	var refused daemonStatusError
+	if errors.As(err, &refused) {
 		return false
 	}
 	return strings.Contains(err.Error(), "reaching daemon")

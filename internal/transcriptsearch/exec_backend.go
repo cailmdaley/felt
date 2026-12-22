@@ -146,7 +146,7 @@ func (e *ExecBackend) invoke(ctx context.Context, verb string, in, out any) erro
 		}
 		errMsg := strings.TrimSpace(stderr.String())
 		if len(errMsg) > 1000 {
-			errMsg = errMsg[:1000] + "…"
+			errMsg = strings.ToValidUTF8(errMsg[:1000], "") + "…"
 		}
 		if errMsg != "" {
 			return fmt.Errorf("search backend %q (%s) failed: %s", e.name, verb, errMsg)

@@ -625,11 +625,7 @@ func (a *app) routeLifecycle(cmd *cobra.Command, verb, query string, qualifies f
 				payload[key] = value
 			}
 		}
-		routed, err := a.forwardLifecycleAction(cmd, []string{query}, owner, verb, f, payload)
-		if err == nil && verb == "resume" && a.ownerBootQuarantine(owner) {
-			a.printResumeHold(owner, f.ID)
-		}
-		return routed, err
+		return a.forwardLifecycleAction(cmd, []string{query}, owner, verb, f, payload)
 	}
 	if !qualifies(f, block) {
 		return false, nil

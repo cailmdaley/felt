@@ -2,9 +2,11 @@ package shuttlecli
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -14,11 +16,29 @@ import (
 	"github.com/cailmdaley/felt/internal/shuttle"
 )
 
+// plainSessionID matches the ids every JSON encoder writes byte for byte.
+var plainSessionID = regexp.MustCompile(`^[A-Za-z0-9._:-]+$`)
+
 // localMessageLedger is the CLI's one reader of this host's session ledger. It
 // reads owner-local provenance without calling back into the daemon that
 // shells this CLI for delivery. Remote rejection hints come from the receiving
 // owner, not a sender's potentially stale synchronized store.
 func (a *app) localMessageLedger() []SessionProvenance {
+	return a.readMessageLedger("")
+}
+
+// sessionLedgerRows is the ledger's rows that can name one native session. A
+// hook asks this on every tool call and the ledger holds months of sessions,
+// so rows that do not mention the session are passed over undecoded.
+func (a *app) sessionLedgerRows(session string) []SessionProvenance {
+	return a.readMessageLedger(session)
+}
+
+func (a *app) readMessageLedger(mention string) []SessionProvenance {
+	// An id JSON may spell another way is compared after decoding only.
+	if !plainSessionID.MatchString(mention) {
+		mention = ""
+	}
 	path, _ := shuttle.SessionsFile(a.env)
 	if path == "" {
 		return nil
@@ -38,6 +58,9 @@ func (a *app) localMessageLedger() []SessionProvenance {
 		scanner := bufio.NewScanner(file)
 		scanner.Buffer(make([]byte, 4096), 1024*1024)
 		for scanner.Scan() {
+			if !bytes.Contains(scanner.Bytes(), []byte(mention)) {
+				continue
+			}
 			var row SessionProvenance
 			if json.Unmarshal(scanner.Bytes(), &row) == nil {
 				records = append(records, row)
@@ -69,7 +92,7 @@ func (a *app) messageReplyTarget(from string) string {
 	if err != nil || address.Host != host {
 		return ""
 	}
-	if row, err := currentSessionBinding(address, a.localMessageLedger()); err != nil {
+	if row, err := currentSessionBinding(address, a.sessionLedgerRows(address.ID)); err != nil {
 		return ""
 	} else if row != nil {
 		if f, err := a.workerBindingFiber(*row); err == nil {
@@ -89,7 +112,7 @@ func (a *app) messageReplyTarget(from string) string {
 			}
 		}
 	}
-	if f := messageSessionFiber(address, a.localMessageLedger()); f != nil {
+	if f := messageSessionFiber(address, a.sessionLedgerRows(address.ID)); f != nil {
 		return f.ID
 	}
 	return ""

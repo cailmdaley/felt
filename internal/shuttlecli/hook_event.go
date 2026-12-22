@@ -6,9 +6,10 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/spf13/cobra"
+
 	"github.com/cailmdaley/felt/internal/harness"
 	"github.com/cailmdaley/felt/internal/messaging"
-	"github.com/spf13/cobra"
 )
 
 // ----------------------------------------------------------------------------
@@ -446,7 +447,7 @@ func (a *app) tmuxSessionOf(harness, id string) string {
 		if err != nil {
 			return ""
 		}
-		row, err := currentSessionBinding(messaging.Address{Host: host, Harness: harness, ID: id}, a.localMessageLedger())
+		row, err := currentSessionBinding(messaging.Address{Host: host, Harness: harness, ID: id}, a.sessionLedgerRows(id))
 		if err != nil || row == nil {
 			return ""
 		}

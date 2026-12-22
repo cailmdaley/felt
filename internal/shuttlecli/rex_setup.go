@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"github.com/cailmdaley/felt/internal/atomicfile"
 )
 
 func (a *app) rexSetupCmd() *cobra.Command {
@@ -74,7 +76,7 @@ func (a *app) runRexSetup(configDir, source, key string, dryRun bool) error {
 	if err := os.MkdirAll(filepath.Dir(destLua), 0o755); err != nil {
 		return fmt.Errorf("create %s: %w", filepath.Dir(destLua), err)
 	}
-	if err := os.WriteFile(destLua, luaBytes, 0o644); err != nil {
+	if err := atomicfile.Write(destLua, luaBytes, 0o644); err != nil {
 		return fmt.Errorf("write %s: %w", destLua, err)
 	}
 
@@ -89,7 +91,7 @@ func (a *app) runRexSetup(configDir, source, key string, dryRun bool) error {
 		}
 		buf.WriteString(setupLine)
 		buf.WriteByte('\n')
-		if err := os.WriteFile(initLua, []byte(buf.String()), 0o644); err != nil {
+		if err := atomicfile.Write(initLua, []byte(buf.String()), 0o644); err != nil {
 			return fmt.Errorf("write %s: %w", initLua, err)
 		}
 	}

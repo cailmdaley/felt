@@ -18,8 +18,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cailmdaley/felt/internal/shuttle"
 	"github.com/spf13/cobra"
+
+	"github.com/cailmdaley/felt/internal/atomicfile"
+	"github.com/cailmdaley/felt/internal/shuttle"
 )
 
 const defaultDaemonLabel = "io.shuttle.daemon"
@@ -890,7 +892,7 @@ func (a *app) installLaunchAgent(options supervisorOptions, rendered string) err
 		return err
 	}
 	_ = a.env.Command("launchctl", "unload", path).Run()
-	if err := os.WriteFile(path, []byte(rendered), 0o644); err != nil {
+	if err := atomicfile.Write(path, []byte(rendered), 0o644); err != nil {
 		return err
 	}
 	if out, err := a.env.Command("launchctl", "load", path).CombinedOutput(); err != nil {
@@ -920,7 +922,7 @@ func (a *app) installSystemdUserUnit(options supervisorOptions, release daemonRe
 	if err := os.MkdirAll(filepath.Dir(unitPath), 0o755); err != nil {
 		return err
 	}
-	if err := os.WriteFile(unitPath, []byte(rendered), 0o644); err != nil {
+	if err := atomicfile.Write(unitPath, []byte(rendered), 0o644); err != nil {
 		return err
 	}
 	for _, args := range [][]string{{"--user", "daemon-reload"}, {"--user", "enable", unitName}, {"--user", "restart", unitName}} {

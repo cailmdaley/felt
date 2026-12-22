@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cailmdaley/felt/internal/atomicfile"
 	"github.com/cailmdaley/felt/internal/felt"
 	"github.com/cailmdaley/felt/internal/harness"
 	"github.com/cailmdaley/felt/internal/messaging"
@@ -548,7 +549,7 @@ func (a *app) materializeFiberTranscripts(fiber, uid string, rows []SessionProve
 		return "", err
 	}
 	path := filepath.Join(dir, "manifest.json")
-	if err := os.WriteFile(path, append(payload, '\n'), 0o600); err != nil {
+	if err := atomicfile.Write(path, append(payload, '\n'), 0o600); err != nil {
 		return "", fmt.Errorf("writing manifest: %w", err)
 	}
 	return path, nil

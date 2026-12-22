@@ -56,11 +56,11 @@ func harnessSlashCommand(prompt string) bool {
 }
 
 // currentPromptSession accepts the runtime session or the fiber's newest ledger binding.
-func currentPromptSession(address messaging.Address, f *felt.Felt, records []SessionProvenance) bool {
+func (a *app) currentPromptSession(address messaging.Address, f *felt.Felt) bool {
 	if sessionID := shuttleRuntimeSessionID(f); sessionID != "" && sessionID == address.ID {
 		return true
 	}
-	newest, err := newestFiberWorkerRecord(f, records)
+	newest, err := newestFiberWorkerRecord(f, a.localMessageLedger())
 	return err == nil && newest != nil && newest.Host == address.Host &&
 		harness.Normalize(newest.Harness) == address.Harness && newest.nativeSessionID() == address.ID
 }
@@ -78,8 +78,7 @@ func (a *app) recordHumanPrompt(input eventHookInput) {
 		return
 	}
 	address := messaging.Address{Host: host, Harness: harness.Normalize(input.Harness), ID: input.SessionID}
-	records := a.localMessageLedger()
-	row, err := currentSessionBinding(address, records)
+	row, err := currentSessionBinding(address, a.sessionLedgerRows(address.ID))
 	if err != nil || row == nil {
 		return
 	}
@@ -87,7 +86,7 @@ func (a *app) recordHumanPrompt(input eventHookInput) {
 	if err != nil {
 		return
 	}
-	if !sessionRecordBelongsToFiber(*row, f) || !currentPromptSession(address, f, records) {
+	if !sessionRecordBelongsToFiber(*row, f) || !a.currentPromptSession(address, f) {
 		return
 	}
 	label := a.humanLabel()
@@ -97,9 +96,8 @@ func (a *app) recordHumanPrompt(input eventHookInput) {
 		return
 	}
 	defer unlock()
-	currentRecords := a.localMessageLedger()
-	current, err := currentSessionBinding(address, currentRecords)
-	if err != nil || current == nil || !sessionRecordBelongsToFiber(*current, f) || !currentPromptSession(address, f, currentRecords) {
+	current, err := currentSessionBinding(address, a.sessionLedgerRows(address.ID))
+	if err != nil || current == nil || !sessionRecordBelongsToFiber(*current, f) || !a.currentPromptSession(address, f) {
 		return
 	}
 	r := boardRecord{Kind: "human", Fiber: f.UID, By: &boardParty{Label: label}, Text: input.Prompt}

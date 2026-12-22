@@ -9,7 +9,7 @@ import (
 
 // The decoded shapes of the daemon's state endpoints — the structured half of the
 // :4000 HTTP client whose primitives (daemonURL, the lifecycle hop) live in
-// shuttle_daemon.go. Most `shuttle` verbs are pure local-frontmatter writes;
+// daemon.go. Most `shuttle` verbs are pure local-frontmatter writes;
 // these types back the daemon-coupled READ verbs: snapshot (raw passthrough) and
 // status --all / --remote (composite render).
 //
@@ -110,7 +110,7 @@ func (a *app) fetchComposite() (*CompositeState, error) {
 	out, err := a.fetchCompositeFrom(endpoint)
 	if err != nil {
 		if isLifecycleTransportError(err) {
-			return nil, fmt.Errorf("%w (start the daemon with `make start` or set SHUTTLE_DAEMON_URL)", err)
+			return nil, fmt.Errorf("%w (start the daemon with `shuttle daemon start` or set SHUTTLE_DAEMON_URL)", err)
 		}
 		return nil, err
 	}
