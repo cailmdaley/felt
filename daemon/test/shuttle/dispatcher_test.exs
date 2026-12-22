@@ -2213,6 +2213,11 @@ defmodule Shuttle.DispatcherTest do
     def cmd("shuttle", _args, _opts), do: {"shuttle … timed out after 60000ms", :timeout}
   end
 
+  test "a CLI that times out reading the fiber is not reported as a missing fiber" do
+    assert {:error, "reading tests/haiku failed: timeout"} =
+             Dispatcher.dispatch("tests/haiku", runner: TimeoutRunner, felt_store: "/tmp")
+  end
+
   test "capture axes-resolve timeout stays 500-shaped, not invalid_axes" do
     assert {:error, reason} =
              Dispatcher.capture("an idea",

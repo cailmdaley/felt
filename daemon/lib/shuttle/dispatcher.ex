@@ -417,7 +417,10 @@ defmodule Shuttle.Dispatcher do
            stderr_to_stdout: false
          ) do
       {:ok, output} -> decode_fiber(output)
-      _ -> {:error, :not_found}
+      # A CLI that never answered says nothing about the fiber.
+      {:command_error, why, _} when is_atom(why) -> {:error, "reading #{fiber_id} failed: #{why}"}
+      {:error, reason} -> {:error, "reading #{fiber_id} failed: #{reason}"}
+      {:command_error, _status, _output} -> {:error, :not_found}
     end
   end
 
