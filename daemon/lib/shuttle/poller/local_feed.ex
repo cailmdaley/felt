@@ -182,11 +182,8 @@ defmodule Shuttle.Poller.LocalFeed do
 
   # ── Persistence & pure state machine ──
 
-  @doc "Write `entries` as `host`'s last observed owner feed."
-  @spec persist(String.t(), [map()]) :: :ok | {:error, term()}
-  def persist(host, entries), do: persist_in(dir(), host, entries)
-
-  @doc false
+  @doc "Write `entries` under `target_dir` as `host`'s last observed owner feed."
+  @spec persist_in(String.t(), String.t(), [map()]) :: :ok | {:error, term()}
   def persist_in(target_dir, host, entries) do
     RegistryCommon.persist(
       target_dir,
@@ -279,5 +276,6 @@ defmodule Shuttle.Poller.LocalFeed do
 
   defp dir, do: Path.join(Shuttle.data_dir(), "local-fibers")
 
-  defp path_in(target_dir, host), do: Path.join(target_dir, "#{RegistryCommon.safe_name(host)}.json")
+  defp path_in(target_dir, host),
+    do: Path.join(target_dir, "#{RegistryCommon.safe_name(host)}.json")
 end

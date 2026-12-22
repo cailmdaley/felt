@@ -254,6 +254,85 @@ defmodule ShuttleWeb.ConfigControllerTest do
     end
   end
 
+  defmodule InitFelt do
+    def cmd("felt", ["-C", _root, "init"], _opts), do: {"", 0}
+  end
+
+  # Catches an endpoint that decides from the file and only then waits for its
+  # lock: the save that held the lock would be overwritten without a word.
+  describe "a file saved while a request waits for its lock" do
+    test "is not overwritten by any endpoint that read the older one", %{paths: paths} do
+      theirs = ~s({"version":1,"felt_stores":["/tmp/theirs"]})
+
+      for {route, payload} <- [
+            {"/api/v1/config/stores", %{"text" => ~s(["/tmp/mine"])}},
+            {"/api/v1/config/stores", %{"text" => ""}},
+            {"/api/v1/felt-stores", %{"felt_stores" => ["/tmp/mine"]}}
+          ] do
+        File.write!(paths[:stores], @stores_doc)
+        payload = Map.put(payload, "expected_digest", ConfigFiles.digest(:stores))
+
+        conn = save_during_request(paths[:stores], theirs, route, payload)
+
+        assert {route, conn.status} == {route, 409}
+        assert File.read!(paths[:stores]) == theirs
+      end
+
+      File.write!(paths[:projects], ~s(["/tmp/one"]))
+      payload = %{"projects" => [], "expected_digest" => ConfigFiles.digest(:projects)}
+      theirs = ~s(["/tmp/theirs"])
+
+      assert save_during_request(paths[:projects], theirs, "/api/v1/projects", payload).status ==
+               409
+
+      assert File.read!(paths[:projects]) == theirs
+    end
+
+    test "keeps its projects when the request adds one", %{paths: paths} do
+      Env.put_app_env(:felt_runner, InitFelt)
+      File.write!(paths[:projects], ~s(["/tmp/one"]))
+      added = Path.dirname(paths[:projects])
+      # Cached, so an unlocked read would answer without queuing for the lock.
+      assert Shuttle.Projects.registered_projects() == ["/tmp/one"]
+
+      conn =
+        save_during_request(
+          paths[:projects],
+          ~s(["/tmp/one","/tmp/theirs"]),
+          "/api/v1/projects",
+          %{"path" => added}
+        )
+
+      assert conn.status == 200
+      assert Shuttle.Projects.registered_projects() == ["/tmp/one", "/tmp/theirs", added]
+    end
+  end
+
+  # Hold the file's lock until the request is queued behind it, then save.
+  defp save_during_request(path, content, route, payload) do
+    request =
+      Shuttle.RuntimeDocuments.change(path, fn ->
+        request = Task.async(fn -> post(api_conn(), route, Jason.encode!(payload)) end)
+        await_queued(request.pid)
+        File.write!(path, content)
+        request
+      end)
+
+    Task.await(request)
+  end
+
+  defp await_queued(pid) do
+    queued? =
+      Enum.any?(:sys.get_state(Shuttle.Lock).keys, fn {_key, {_holder, waiters}} ->
+        Enum.any?(:queue.to_list(waiters), &(elem(&1, 0) == pid))
+      end)
+
+    unless queued? do
+      Process.sleep(1)
+      await_queued(pid)
+    end
+  end
+
   # ── Owner routing ────────────────────────────────────────────────────────
   #
   # A config file describes the host whose daemon reads it, so even the READS

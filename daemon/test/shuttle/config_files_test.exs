@@ -393,6 +393,31 @@ defmodule Shuttle.ConfigFilesTest do
                {:error, ~s(expected an object with a "projects" array, or a bare array of paths)}
     end
 
+    test "refuses an allowed_signers that would check no listed store" do
+      for key <- ["allowed_signer", "allowedSigners", "allowed-signers", "signers"] do
+        text =
+          Jason.encode!(%{"felt_stores" => ["/tmp/one"], key => %{"/tmp/one" => "/tmp/keys"}})
+
+        assert {:error, message} = ConfigFiles.validate(:stores, text)
+        assert message =~ ~s("#{key}")
+        assert message =~ ~s(did you mean "allowed_signers"?)
+      end
+
+      signed = fn store ->
+        Jason.encode!(%{
+          "felt_stores" => ["/tmp/one"],
+          "notes_only" => ["/tmp/two"],
+          "comment" => "a key like no other is left alone",
+          "allowed_signers" => %{store => "/tmp/keys"}
+        })
+      end
+
+      assert {:error, message} = ConfigFiles.validate(:stores, signed.("/tmp/onne"))
+      assert message =~ "/tmp/onne"
+      assert ConfigFiles.validate(:stores, signed.("/tmp/one")) == :ok
+      assert ConfigFiles.validate(:stores, signed.("/tmp/two")) == :ok
+    end
+
     test "never shells a CLI — no CLI verb validates these path lists" do
       assert ConfigFiles.validate(:stores, @stores_doc) == :ok
       assert ConfigFiles.validate(:projects, ~s([])) == :ok
@@ -495,6 +520,21 @@ defmodule Shuttle.ConfigFilesTest do
       refused = MockFelt.last()
       assert refused.staged == {:ok, @remotes_doc}
       refute File.exists?(refused.tmp)
+    end
+
+    # Catches a fixed staging directory, which on a shared machine belongs to
+    # the first user whose daemon made it: everyone else's saves then fail.
+    test "stages a file only this user can read, in no directory of its own" do
+      test = self()
+
+      MockFelt.reply_with(fn call ->
+        send(test, {:mode, File.stat!(call.tmp).mode |> Bitwise.band(0o777)})
+        {"", 0}
+      end)
+
+      assert ConfigFiles.validate(:remotes, @remotes_doc) == :ok
+      assert_received {:mode, 0o600}
+      assert Path.dirname(MockFelt.last().tmp) == System.tmp_dir!()
     end
 
     test "a refused candidate leaves the real file byte-identical", %{dir: dir, paths: paths} do

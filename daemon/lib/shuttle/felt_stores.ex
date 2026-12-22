@@ -25,7 +25,9 @@ defmodule Shuttle.FeltStores do
   out of everything the Poller acts on, and `check_starts_work/1` is the question
   every launch asks of the document it will work from.
 
-  A registry that cannot be read or parsed keeps the lists last read from it.
+  A registry that cannot be read or parsed keeps the lists last read from it. So
+  does one whose `allowed_signers` would check no store it lists (a misspelt key,
+  or a path in neither list), since the store it means would start work unchecked.
   """
 
   alias Shuttle.{CommitSignature, PathListConfig}
@@ -259,17 +261,63 @@ defmodule Shuttle.FeltStores do
   defp read_lists do
     key = Shuttle.Env.scope_key(@lists_key)
 
-    case PathListConfig.read_configured_with_map(@spec_) do
+    case read_checked_lists() do
       {:ok, lists} ->
         :persistent_term.put(key, lists)
         {:ok, lists}
 
       {:error, _reason} = error ->
+        warn_invalid()
+
         case :persistent_term.get(key, nil) do
           nil -> error
           lists -> {:ok, lists}
         end
     end
+  end
+
+  defp read_checked_lists do
+    with {:ok, lists} <- PathListConfig.read_configured_with_map(@spec_) do
+      if unlisted_signed_store(lists), do: {:error, :malformed}, else: {:ok, lists}
+    end
+  end
+
+  # Every read asks for the lists, so the same problem is logged once an hour.
+  @warn_every_ms 3_600_000
+
+  defp warn_invalid do
+    problem = registry_problem()
+    key = {__MODULE__, :warned}
+
+    if Shuttle.RuntimeCache.peek(key) != {:ok, problem} do
+      Shuttle.RuntimeCache.put(key, problem, @warn_every_ms)
+      Logger.warning("Store registry not applied: #{problem}")
+    end
+  end
+
+  # Why the registry on disk cannot be used, in the words Settings refuses it with.
+  defp registry_problem do
+    with {:ok, text} <- Shuttle.RuntimeDocuments.read(config_path()),
+         {:error, problem} <- Shuttle.ConfigFiles.validate(:stores, text) do
+      "#{config_path()}: #{problem}"
+    else
+      _ -> "#{config_path()} cannot be read"
+    end
+  end
+
+  @doc "The unknown key of a decoded `stores.json` that reads like a misspelt `allowed_signers`, or nil."
+  @spec misspelt_signers_key(map()) :: String.t() | nil
+  def misspelt_signers_key(document), do: PathListConfig.misspelt_map_key(@spec_, document)
+
+  @doc "The first `allowed_signers` store that is in neither list, or nil."
+  @spec unlisted_signed_store({[term()], [term()], PathListConfig.path_map()}) :: String.t() | nil
+  def unlisted_signed_store({_starting, _notes_only, signers}) when signers == %{}, do: nil
+
+  def unlisted_signed_store({starting, notes_only, signers}) do
+    listed =
+      for store <- starting ++ notes_only, is_binary(store), do: realpath(String.trim(store))
+
+    Enum.find(Map.keys(signers), &(realpath(String.trim(&1)) not in listed))
   end
 
   @doc """
@@ -386,26 +434,85 @@ defmodule Shuttle.FeltStores do
   defp follows_mounts?(store, marks),
     do: match?({:ok, _, nil}, store_policy(store_felt_realpath(store), marks))
 
-  @doc "Stamp `notes_only: true` on each entry whose fiber may not start work."
+  @doc """
+  Stamp `notes_only: true` on each entry whose fiber may not start work. While
+  a signature check has no answer, an entry unchanged since `split_starting/1`
+  last accepted it stays unstamped.
+  """
   def stamp_notes_only(entries) do
     marks = marks()
     verdicts = batch_verify_paths(Enum.map(entries, & &1.fiber["path"]), marks)
+    accepted = last_accepted(verdicts, marks)
 
-    Enum.map(entries, fn entry ->
-      if path_starts_work?(entry.fiber["path"], marks, verdicts),
-        do: entry,
-        else: Map.put(entry, :notes_only, true)
+    Enum.map(entries, fn %{fiber: fiber} = entry ->
+      last = accepted[fiber["path"]]
+
+      if path_starts_work?(fiber["path"], marks, verdicts) or
+           (last != nil and last["modified_at"] == fiber["modified_at"]),
+         do: entry,
+         else: Map.put(entry, :notes_only, true)
     end)
   end
 
-  @doc "`{store, row}` pairs split into those that may start work and the notes-only/unsigned rest."
+  @doc """
+  `{store, row}` pairs split into those that may start work and the
+  notes-only/unsigned rest.
+
+  While a signature check has no answer (`Shuttle.CommitSignature`), a row
+  accepted before is replaced by the row as it was then, so a passing Git
+  failure neither empties the board nor lets in what was not checked. This
+  keeps rows only: every launch asks `check_starts_work/1`, which refuses
+  without an answer.
+  """
   @spec split_starting([pair]) :: {[pair], [pair]} when pair: {String.t(), map()}
   def split_starting(pairs) do
     marks = marks()
     verdicts = batch_verify_paths(Enum.map(pairs, fn {_store, row} -> row["path"] end), marks)
+    accepted = last_accepted(verdicts, marks)
 
-    Enum.split_with(pairs, fn {_store, row} ->
-      path_starts_work?(row["path"], marks, verdicts)
+    {starting, rest} =
+      pairs
+      |> Enum.map(fn {store, row} -> {store, Map.get(accepted, row["path"], row)} end)
+      |> Enum.split_with(fn {_store, row} ->
+        is_map_key(accepted, row["path"]) or path_starts_work?(row["path"], marks, verdicts)
+      end)
+
+    remember_accepted(starting, marks)
+    {starting, rest}
+  end
+
+  # The accepted rows of each signed store as of its last split, by path.
+  # Every split sees whole listings, so each replaces the last.
+  @accepted_ttl_ms 3_600_000
+
+  defp remember_accepted(starting, marks) do
+    starting
+    |> Enum.map(&elem(&1, 1))
+    |> Enum.group_by(&store_policy(&1["path"], marks))
+    |> Enum.each(fn
+      {{:signed, _store, _signers} = policy, rows} ->
+        Shuttle.RuntimeCache.put(
+          {__MODULE__, :accepted, policy},
+          Map.new(rows, &{&1["path"], &1}),
+          @accepted_ttl_ms
+        )
+
+      _ ->
+        :ok
+    end)
+  end
+
+  # What `remember_accepted/2` holds for the paths whose check has no answer.
+  defp last_accepted(verdicts, marks) do
+    unanswered = for {path, {:transient, _reason}} <- verdicts, do: path
+
+    unanswered
+    |> Enum.group_by(&store_policy(&1, marks))
+    |> Enum.reduce(%{}, fn {policy, paths}, acc ->
+      case Shuttle.RuntimeCache.peek({__MODULE__, :accepted, policy}) do
+        {:ok, rows} -> Map.merge(acc, Map.take(rows, paths))
+        :miss -> acc
+      end
     end)
   end
 
@@ -440,9 +547,12 @@ defmodule Shuttle.FeltStores do
   @doc """
   Whether `fiber` may start work: `:ok`, or a refusal naming the store and
   setting (or commit-signature failure), in the shape
-  `Shuttle.Dispatcher.refusal?/2` surfaces render verbatim.
+  `Shuttle.Dispatcher.refusal?/2` surfaces render verbatim. A signature check
+  that has no answer while Git changes the store refuses as
+  `:backend_not_ready`, which the Poller retries on its next pass.
   """
-  @spec check_starts_work(map()) :: :ok | {:error, {:notes_only, String.t()}}
+  @spec check_starts_work(map()) ::
+          :ok | {:error, {:notes_only | :backend_not_ready, String.t()}}
   def check_starts_work(fiber) do
     marks = marks()
     path = fiber["path"]
@@ -459,13 +569,16 @@ defmodule Shuttle.FeltStores do
           {:error, reason} ->
             {:error,
              {:notes_only, "#{store} requires commits signed by a key in #{signers}: #{reason}."}}
+
+          {:transient, reason} ->
+            {:error,
+             {:backend_not_ready, "#{store}'s commit signatures can't be checked yet: #{reason}."}}
         end
 
       :unreadable ->
         {:error,
          {:notes_only,
-          "#{config_path()} cannot be read or is not valid JSON, so no store on this host " <>
-            "may start work until it is repaired."}}
+          "#{registry_problem()}. No store on this host may start work until it is repaired."}}
 
       {:notes_only, store} ->
         {:error,
@@ -1017,11 +1130,31 @@ defmodule Shuttle.FeltStores do
 
   defp ulid_or_nil(_), do: nil
 
-  @doc "Persist the stores whose notes may start work, and notes_only / allowed_signers unless nil."
+  @doc """
+  Persist the stores whose notes may start work, and notes_only /
+  allowed_signers unless nil. Refuses to drop a store that `allowed_signers`
+  names: listed again later, it would have to be checked again.
+  """
   @spec save(store_list(), store_list() | nil, PathListConfig.path_map() | nil) ::
           {:ok, store_list()} | {:error, term()}
-  def save(stores, notes_only \\ nil, allowed_signers \\ nil) when is_list(stores),
-    do: PathListConfig.save(@spec_, stores, notes_only, allowed_signers)
+  def save(stores, notes_only \\ nil, allowed_signers \\ nil) when is_list(stores) do
+    Shuttle.RuntimeDocuments.change(config_path(), fn ->
+      signers = allowed_signers || PathListConfig.registered_map(@spec_)
+      lists = {stores, notes_only || registered_notes_only(), signers}
+
+      case unlisted_signed_store(lists) do
+        nil ->
+          with {:error, {:file_error, :malformed}} <-
+                 PathListConfig.save(@spec_, stores, notes_only, allowed_signers),
+               do: {:error, registry_problem()}
+
+        store ->
+          {:error,
+           "allowed_signers in #{config_path()} names #{store}, which these lists leave out; " <>
+             "correct or remove that entry first"}
+      end
+    end)
+  end
 
   @doc """
   Where the registry file resolves: `SHUTTLE_STORES_FILE`, else
@@ -1045,8 +1178,4 @@ defmodule Shuttle.FeltStores do
   @doc "The notes-only list persisted in the file, as `registered_stores/0` reads the other."
   @spec registered_notes_only() :: store_list()
   def registered_notes_only, do: PathListConfig.registered_second(@spec_)
-
-  @doc "The allowed_signers map persisted in the file."
-  @spec registered_allowed_signers() :: PathListConfig.path_map()
-  def registered_allowed_signers, do: PathListConfig.registered_map(@spec_)
 end

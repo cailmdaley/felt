@@ -7,7 +7,26 @@ defmodule Shuttle.FrontmatterEditTest do
     test "bare felt-vocabulary tokens pass through unquoted" do
       assert FrontmatterEdit.scalar("active") == "active"
       assert FrontmatterEdit.scalar("life/french/practice") == "life/french/practice"
-      assert FrontmatterEdit.scalar("2026-06-14T08:00:00Z") == "2026-06-14T08:00:00Z"
+      assert FrontmatterEdit.scalar("01J8ZQ3V5E7Y9K2M4N6P8R0T1W") == "01J8ZQ3V5E7Y9K2M4N6P8R0T1W"
+      assert FrontmatterEdit.scalar("claude-opus-5.6") == "claude-opus-5.6"
+      assert FrontmatterEdit.scalar("1.2.3") == "1.2.3"
+      assert FrontmatterEdit.scalar("http://127.0.0.1:4000") == "http://127.0.0.1:4000"
+    end
+
+    # Catches a string that comes back as a boolean, null, number, time or
+    # mapping, for this reader or for a YAML 1.1 one.
+    test "a string that unquoted would read as something else is quoted" do
+      for value <-
+            ~w(true False NULL y no On 123 -7 +1 007 0x1F 0o17 0b10 1_000 1.5 1. .5 1e3 .inf -.Inf .nan) ++
+              ~w(12:30 2026-06-14 2026-6-1 2026-06-14T08:00:00Z @home - --- ... key:) do
+        assert FrontmatterEdit.scalar(value) == ~s("#{value}")
+
+        rendered = FrontmatterEdit.render(%{"v" => value, "list" => [value]})
+        assert YamlElixir.read_from_string!(rendered) == %{"v" => value, "list" => [value]}
+      end
+
+      # Only `$` would let the newline through unescaped.
+      assert FrontmatterEdit.scalar("a\n") == ~S("a\n")
     end
 
     test "values needing quotes get YAML double-quotes with minimal escapes" do

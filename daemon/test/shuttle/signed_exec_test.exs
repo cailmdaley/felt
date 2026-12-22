@@ -262,7 +262,6 @@ defmodule Shuttle.SignedExecTest do
 
     # A Settings-style save passing only [felt_stores, notes_only] keeps allowed_signers.
     {:ok, _} = FeltStores.save([host, shared], [])
-    assert FeltStores.registered_allowed_signers() == %{shared => signers_file}
 
     report = Map.new(FeltStores.report(), &{&1.path, &1})
     assert report[shared].starts_work == true
@@ -289,6 +288,49 @@ defmodule Shuttle.SignedExecTest do
                  "allowed_signers" => [signers_file]
                })
              )
+  end
+
+  test "a hand edit that misspells allowed_signers never leaves its store unchecked",
+       %{shared: shared, signers_file: signers_file} do
+    note(shared, "unsigned-task")
+    commit_unsigned!(shared, "collaborator unsigned task")
+    fiber = %{"path" => Path.join([shared, ".felt", "unsigned-task", "unsigned-task.md"])}
+    registry = FeltStores.config_path()
+
+    edit = fn document ->
+      Shuttle.RuntimeDocuments.change(registry, fn ->
+        File.write!(registry, Jason.encode!(Map.put(document, "felt_stores", [shared])))
+      end)
+    end
+
+    # With no lists read before it, the file is refused whole and says why.
+    edit.(%{"allowed_signer" => %{shared => signers_file}})
+    assert {:error, {:notes_only, msg}} = FeltStores.check_starts_work(fiber)
+    assert msg =~ ~s(did you mean "allowed_signers"?)
+
+    edit.(%{"allowed_signers" => %{(shared <> "x") => signers_file}})
+    assert {:error, {:notes_only, msg}} = FeltStores.check_starts_work(fiber)
+    assert msg =~ shared <> "x"
+
+    # A structured save would otherwise write the file back without the key.
+    assert {:error, _} = FeltStores.save([shared], [])
+
+    # After a good read, the lists read then still stand.
+    edit.(%{"allowed_signers" => %{shared => signers_file}})
+    assert {:error, {:notes_only, msg}} = FeltStores.check_starts_work(fiber)
+    assert msg =~ "not signed"
+    edit.(%{"allowed_signer" => %{shared => signers_file}})
+    assert {:error, {:notes_only, msg}} = FeltStores.check_starts_work(fiber)
+    assert msg =~ "not signed"
+  end
+
+  test "a store that allowed_signers names cannot be dropped from the lists",
+       %{host: host, shared: shared, signers_file: signers_file} do
+    {:ok, _} = FeltStores.save([host, shared], [], %{shared => signers_file})
+    assert {:error, message} = FeltStores.save([host], [])
+    assert message =~ shared
+    assert FeltStores.registered_stores() == [host, shared]
+    assert {:ok, _} = FeltStores.save([host], [shared])
   end
 
   test "symlinked substores inside a signature-gated store are not followed",
@@ -567,5 +609,154 @@ defmodule Shuttle.SignedExecTest do
 
     assert %{^path => {:error, msg}} = CommitSignature.verify_batch(shared, [path], signers_file)
     assert msg =~ "untrusted key"
+  end
+
+  # Commits once, on the check's first `git log`, as a pull landing mid-check does.
+  defmodule CommitDuringCheckRunner do
+    @behaviour Shuttle.Runner
+
+    @impl true
+    def cmd(command, args, opts) do
+      if "log" in args and !Process.put(__MODULE__, true) do
+        repo = Enum.at(args, Enum.find_index(args, &(&1 == "-C")) + 1)
+
+        {_, 0} =
+          System.cmd("git", ~w(-C #{repo} commit --no-gpg-sign --allow-empty -m pulled),
+            stderr_to_stdout: true
+          )
+      end
+
+      Shuttle.Runner.Default.cmd(command, args, opts)
+    end
+  end
+
+  test "a check during another Git command has no answer, and the next one decides",
+       %{shared: shared, owner_key: owner_key, signers_file: signers_file} do
+    note(shared, "signed-task")
+    commit_signed!(shared, owner_key, "owner signs")
+    {:ok, _} = FeltStores.save([shared], [], %{shared => signers_file})
+    path = Path.join([shared, ".felt", "signed-task", "signed-task.md"])
+
+    lock = Path.join(shared, ".git/index.lock")
+    File.write!(lock, "")
+
+    assert {:error, {:backend_not_ready, msg}} = FeltStores.check_starts_work(%{"path" => path})
+    assert msg =~ lock
+
+    assert %{^path => {:transient, _}} =
+             CommitSignature.verify_batch(shared, [path], signers_file)
+
+    File.rm!(lock)
+    assert :ok == FeltStores.check_starts_work(%{"path" => path})
+    assert %{^path => :ok} = CommitSignature.verify_batch(shared, [path], signers_file)
+  end
+
+  test "while a check has no answer the board keeps the rows last accepted and nothing launches",
+       %{shared: shared, owner_key: owner_key, signers_file: signers_file} do
+    note(shared, "resting-task")
+    path = Path.join([shared, ".felt", "resting-task", "resting-task.md"])
+    armed = File.read!(path)
+    File.write!(path, String.replace(armed, "status: active", "status: open"))
+    commit_signed!(shared, owner_key, "owner writes a draft")
+    {:ok, _} = FeltStores.save([shared], [], %{shared => signers_file})
+    poller = poller!()
+
+    row = fn ->
+      {:ok, %{fibers: fibers}} = Poller.cached_fiber_documents(poller, notes_only: true)
+      fibers |> Enum.map(&{&1.fiber["slug"], &1.fiber["status"], &1[:notes_only]}) |> Enum.sort()
+    end
+
+    assert row.() == [{"resting-task", "open", nil}]
+
+    # A pull brings a change and a new fiber, and holds the index.
+    lock = Path.join(shared, ".git/index.lock")
+    File.write!(path, armed)
+    note(shared, "new-task")
+    File.write!(lock, "")
+    sync_poll_cycle!(poller)
+
+    assert row.() == [{"new-task", "active", true}, {"resting-task", "open", nil}]
+    assert started() == []
+
+    assert {:error, {:backend_not_ready, _}} =
+             Poller.dispatch_fiber(poller, "resting-task", force: true, ad_hoc: true)
+
+    assert started() == []
+
+    File.rm!(lock)
+    commit_signed!(shared, owner_key, "owner arms both")
+    sync_poll_cycle!(poller)
+
+    assert Enum.sort(started()) ==
+             Enum.sort([FiberUid.session("new-task"), FiberUid.session("resting-task")])
+  end
+
+  # Answers every `git log` as a wedged disk would.
+  defmodule TimedOutLogRunner do
+    @behaviour Shuttle.Runner
+
+    @impl true
+    def cmd(command, args, opts) do
+      if "log" in args,
+        do: {"no reply", :timeout},
+        else: Shuttle.Runner.Default.cmd(command, args, opts)
+    end
+  end
+
+  test "a Git command that times out is no verdict",
+       %{shared: shared, owner_key: owner_key, signers_file: signers_file} do
+    note(shared, "signed-task")
+    commit_signed!(shared, owner_key, "owner signs")
+    path = Path.join([shared, ".felt", "signed-task", "signed-task.md"])
+
+    assert {:transient, msg} =
+             CommitSignature.verify_file(shared, path, signers_file, runner: TimedOutLogRunner)
+
+    assert msg =~ "git log timed out"
+  end
+
+  test "a settled verdict is read back without asking Git's log again",
+       %{shared: shared, owner_key: owner_key, signers_file: signers_file} do
+    note(shared, "signed-task")
+    commit_signed!(shared, owner_key, "owner signs")
+    path = Path.join([shared, ".felt", "signed-task", "signed-task.md"])
+
+    assert %{^path => :ok} = CommitSignature.verify_batch(shared, [path], signers_file)
+
+    assert %{^path => :ok} =
+             CommitSignature.verify_batch(shared, [path], signers_file, runner: TimedOutLogRunner)
+  end
+
+  test "the index lock of a store that is a linked worktree is its own",
+       %{host: host, shared: shared, owner_key: owner_key, signers_file: signers_file} do
+    note(shared, "signed-task")
+    commit_signed!(shared, owner_key, "owner signs")
+    linked = Path.join(host, "linked")
+    git!(shared, ["worktree", "add", "-b", "linked", linked])
+    path = Path.join([linked, ".felt", "signed-task", "signed-task.md"])
+
+    # The main worktree's lock says nothing about the linked one's index.
+    File.write!(Path.join(shared, ".git/index.lock"), "")
+    assert :ok == CommitSignature.verify_file(linked, path, signers_file)
+
+    File.write!(Path.join(shared, ".git/worktrees/linked/index.lock"), "")
+    assert {:transient, _} = CommitSignature.verify_file(linked, path, signers_file)
+  end
+
+  test "a commit landing during the check leaves it without an answer",
+       %{shared: shared, owner_key: owner_key, signers_file: signers_file} do
+    note(shared, "signed-task")
+    commit_signed!(shared, owner_key, "owner signs")
+    path = Path.join([shared, ".felt", "signed-task", "signed-task.md"])
+
+    for check <- [
+          fn opts -> CommitSignature.verify_file(shared, path, signers_file, opts) end,
+          fn opts -> CommitSignature.verify_batch(shared, [path], signers_file, opts)[path] end
+        ] do
+      Process.delete(CommitDuringCheckRunner)
+      assert {:transient, msg} = check.(runner: CommitDuringCheckRunner)
+      assert msg =~ "HEAD moved"
+      assert :ok == check.([])
+    end
   end
 end
