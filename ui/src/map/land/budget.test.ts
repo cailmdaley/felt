@@ -109,6 +109,14 @@ describe('what the map costs a phone', () => {
     // one finest land over another, when the notes have changed what grows
     expect(gl.peak / 1e6).toBeLessThan(LIMIT.changing)
   })
+  it('draws the land while its woods are still being cut', () => {
+    const early = new Engine(new CountingGl(PHONE.bw, PHONE.bh).context, true)
+    early.stand(new Forest(() => {}))
+    early.setLand(lands[0])
+    early.eye = eye(60)
+    expect(() => early.render(0, PHONE.w, PHONE.h, PHONE.bw, PHONE.bh)).not.toThrow()
+    expect(early.stats.nodes).toBeGreaterThan(0)
+  })
   it('keeps the ground while nothing but water moves', () => {
     engine.eye = eye(60)
     draw(1, 1)
