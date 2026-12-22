@@ -35,6 +35,9 @@ other store's block.
 
 Plain queries search bodies by default, placing name/slug hits before metadata
 hits and marking body-dependent hits; --no-body restores the metadata-only scope.
+A query matches a fiber that holds all its words. When none does, find lists
+the closest few, those holding the rarest of the words, and names any word that
+no fiber holds.
 
 --json is one array with a "store" field on each fiber, the .felt directory its
 id is relative to, and "store_name" when the store is named; every match and
@@ -115,6 +118,7 @@ type FindResult struct {
 	limitExplicit bool
 	local         findBlock
 	outer         []findBlock
+	closest       closest // set when nothing matched
 }
 
 type findBlock struct {
@@ -156,8 +160,13 @@ func Find(env *sysenv.Env, dir string, q FindQuery, jsonMode bool) (*FindResult,
 	result := &FindResult{query: query, jsonMode: jsonMode, limit: q.Limit, limitExplicit: q.LimitExplicit}
 	// A fiber prints once, under the first store that reaches it.
 	seen := map[string]bool{}
+	var searched []felt.Peer
+	matched := false
 	run := func(st *felt.Storage, name string) (findBlock, error) {
-		return findIn(st, name, search, seen, jsonMode, q.Body)
+		searched = append(searched, felt.Peer{Name: name, Storage: st})
+		block, err := findIn(st, name, search, seen, jsonMode, q.Body)
+		matched = matched || len(block.shown) > 0
+		return block, err
 	}
 	if result.local, err = run(storage, ""); err != nil {
 		return nil, err
@@ -175,6 +184,11 @@ func Find(env *sysenv.Env, dir string, q FindQuery, jsonMode bool) (*FindResult,
 			return nil, err
 		}
 		result.outer = append(result.outer, block)
+	}
+	if !matched && !jsonMode {
+		if result.closest, err = search.closestTo(searched); err != nil {
+			return nil, err
+		}
 	}
 	return result, nil
 }
@@ -268,6 +282,7 @@ func (r *FindResult) Write(w io.Writer) {
 	if !printed {
 		if r.query != "" {
 			fmt.Fprintf(w, "No fibers matching %q\n", r.query)
+			r.closest.write(w)
 		} else {
 			fmt.Fprintln(w, "No fibers found")
 		}

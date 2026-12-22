@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -94,23 +95,70 @@ func mayMention(id string, data, frontmatter []byte, runs [][]byte) bool {
 	return true
 }
 
-// searchRuns returns the longest run of ASCII letters and digits in each term.
-// Every other character can read differently in the file than in the parsed
-// fiber: YAML quotes, folds lines and doubles apostrophes.
+// searchRuns returns the SearchRun of each term that has one.
 func searchRuns(terms []string) [][]byte {
 	var runs [][]byte
 	for _, term := range terms {
-		longest := ""
-		for _, run := range strings.FieldsFunc(term, func(r rune) bool {
-			return !('a' <= r && r <= 'z' || '0' <= r && r <= '9')
-		}) {
-			if len(run) > len(longest) {
-				longest = run
-			}
-		}
-		if len(longest) >= minSearchRun {
-			runs = append(runs, []byte(longest))
+		if run := SearchRun(term); run != "" {
+			runs = append(runs, []byte(run))
 		}
 	}
 	return runs
+}
+
+// SearchRun returns the longest run of ASCII letters and digits in a lowercase
+// term, or "" when it is too short to look for. Every other character can read
+// differently in the file than in the parsed fiber: YAML quotes, folds lines
+// and doubles apostrophes.
+func SearchRun(term string) string {
+	longest := ""
+	for _, run := range strings.FieldsFunc(term, func(r rune) bool {
+		return !('a' <= r && r <= 'z' || '0' <= r && r <= '9')
+	}) {
+		if len(run) > len(longest) {
+			longest = run
+		}
+	}
+	if len(longest) < minSearchRun {
+		return ""
+	}
+	return longest
+}
+
+// Holding is a fiber file and which of the runs asked for it holds.
+type Holding struct {
+	ID    string
+	Path  string
+	Holds []bool
+}
+
+// FilesHolding returns, in store order, the fiber files with any of runs in
+// their id or their bytes. It parses nothing, so an escaped letter in YAML hides
+// a run from it. A mode of ParseMetadataOnly looks at the frontmatter alone.
+func (s *Storage) FilesHolding(runs []string, mode ParseMode) ([]Holding, error) {
+	files, err := s.listFiberFiles()
+	if err != nil {
+		return nil, err
+	}
+	read := os.ReadFile
+	if mode == ParseMetadataOnly {
+		read = readFrontmatterFile
+	}
+	found := make([]Holding, len(files))
+	parallelFileWork(len(files), func(i int) {
+		data, err := read(files[i].path)
+		if err != nil {
+			return
+		}
+		data = bytes.ToLower(data)
+		id := strings.ToLower(files[i].id)
+		holds := make([]bool, len(runs))
+		for j, run := range runs {
+			holds[j] = strings.Contains(id, run) || bytes.Contains(data, []byte(run))
+		}
+		if slices.Contains(holds, true) {
+			found[i] = Holding{ID: files[i].id, Path: canonicalPath(files[i]), Holds: holds}
+		}
+	})
+	return slices.DeleteFunc(found, func(h Holding) bool { return h.Holds == nil }), nil
 }

@@ -65,7 +65,7 @@ felt is the notes and nothing else: this skill is all an agent needs to read, se
 ```
 felt show <id>                              # read by address (-d compact | summary)
 felt show "<id>#<heading>"                  # one section of a long fiber; -d summary lists its headings and their word counts
-felt find "word"                            # does a fiber on this exist? whole store; body search is default
+felt find "word"                            # does a fiber on this exist? whole store; body search is default; several words must all match, else the closest are listed
 felt tree -L 1                              # orient
 felt add <parent>/<slug> "name" -o "outcome" [-t tag] [-s open]
 felt edit <id> -s closed -o "what was learned"

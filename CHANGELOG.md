@@ -19,6 +19,8 @@ maintainer declares ([Versioning](docs/dev/releasing.md#versioning)).
 - **A long fiber can be read a section at a time.** `felt show <id> -d summary` lists the body's headings, nested, with the words under each, and `felt show "<id>#<heading>"` prints one section with its subsections.
 - **felt follows a directory link only into a `.felt`.** A link inside a store to anywhere else (`/`, a data directory) mounts nothing, a linked directory this account may not read is skipped, and a fiber file linked to a device is not read. One such link committed to a shared store used to fail the listing of every store that mounts it.
 
+- A search of several words that finds nothing lists the closest fibers, those holding the rarest of the words, and names any word no fiber holds. `felt find`, `felt ls <query>` and `shuttle find` all do. It printed only "No fibers matching".
+
 ### Changed
 
 - `felt find` and `felt ls <query>` parse only the files that hold the words, so a search for something rare is about four times as fast. A search warns of an unreadable fiber only when its file holds the words; `felt check` lists them all.
