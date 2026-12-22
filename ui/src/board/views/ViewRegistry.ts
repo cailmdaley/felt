@@ -55,10 +55,6 @@ export interface BoardViewPlugin {
   unmount(): void
   /** Offers the view a keystroke the chassis left alone; true when it took it. */
   keydown?(event: KeyboardEvent): boolean
-  /** Rex moved to this fiber: show it here, leaving Rex be; false to leave it to the reader. */
-  reveal?(id: string, origin: string): boolean
-  /** Rex moved to this fiber's worker, and only then: show where it speaks here; false to leave it to the reader. */
-  followRex?(id: string, origin: string): boolean
   /** Where the bar's Find searches on this view, now; none searches the whole board. */
   findScope?(): FindScope | undefined
   /** Find picked a place in this view (a channel, a line in it): show it, whether or not the view is mounted yet. */
@@ -83,8 +79,6 @@ export interface ViewContext {
     /** A console of the view's own, built and wired as the reader's (`Workspace.console`); a page standing alone has none. */
     console?(options: ConsoleOptions): Dock
     readonly library: Library
-    /** The board looks at a fiber, or at none: voice and Rex follow it together (`Workspace.look`). */
-    look(card: KanbanCard | null): Promise<boolean>
     openFromDesk(card: KanbanCard): void
     /** A fiber's page, or one of its documents; a fiber the board does not hold is read from its owner first. */
     openPage(card: KanbanCard, doc?: DocKey): void

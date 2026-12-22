@@ -12,9 +12,8 @@ afterEach(() => {
 function resetHash(hash: string): void {
   window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}${hash}`)
 }
-/** A history whose routes `onRoute` hears as `(route)`, or `(route, 'quiet')` for a scan's. */
 function create(onRoute = vi.fn()): WorkspaceHistory {
-  const history = new WorkspaceHistory((route, quiet) => quiet ? onRoute(route, 'quiet') : onRoute(route))
+  const history = new WorkspaceHistory(onRoute)
   histories.push(history)
   return history
 }
@@ -77,7 +76,7 @@ describe('workspace routes', () => {
     history.show('host:/files/F.html')
     history.enter('thread', 'host')
     history.name('fiber:thread')
-    history.enter('orchestrator', 'host', undefined, undefined, true)
+    history.enter('orchestrator', 'host')
     expect(window.history.length).toBe(length + 1)
     expect(parseRoute(window.location.hash)).toEqual({ kind: 'channel', uid: 'orchestrator', owner: 'host' })
     expect(history.backLabel).toBe('Channels')
@@ -273,14 +272,14 @@ describe('workspace routes', () => {
     } finally { vi.useRealTimers() }
   })
 
-  it('a scan is quiet; the browser\'s forward reopens the reader where it was left', async () => {
+  it('the browser\'s forward reopens the reader where it was left', async () => {
     resetHash('#/channels')
     const onRoute = vi.fn()
     const history = create(onRoute)
     history.start()
     history.enter('a', 'host')
-    history.enter('b', 'host', undefined, undefined, true)
-    expect(onRoute).toHaveBeenLastCalledWith({ kind: 'channel', uid: 'b', owner: 'host' }, 'quiet')
+    history.enter('b', 'host')
+    expect(onRoute).toHaveBeenLastCalledWith({ kind: 'channel', uid: 'b', owner: 'host' })
     await nextPop(() => history.leave())
     await nextPop(() => window.history.forward())
     expect(onRoute).toHaveBeenLastCalledWith({ kind: 'channel', uid: 'b', owner: 'host' })

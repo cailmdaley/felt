@@ -26,7 +26,7 @@ import { threadRow } from '../elements/threadRow.js'
 import { onDesk } from '../workspace/fiberPageState.js'
 import type { Dock } from '../workspace/Dock.js'
 import { createViewPage } from './ViewPage.js'
-import { isTypingTarget, keystrokeIsSpokenFor, registerView, type BoardViewPlugin, type ViewContext } from './ViewRegistry.js'
+import { keystrokeIsSpokenFor, registerView, type BoardViewPlugin, type ViewContext } from './ViewRegistry.js'
 import { channelMatches, needleOf } from '../search/match.js'
 import { takeSidewaysWheel } from '../workspace/DocumentBridge.js'
 import type { FindScope } from '../search/scope.js'
@@ -113,8 +113,7 @@ function lastSeen(key: string): number {
  * fibre where it speaks, its posts hanging from it on drops. Choosing an item
  * or a fibre opens that constitution's view; a file opens in the reader.
  * The channel's head carries its chair's pages, and its console (where its host gives it one) speaks to its
- * chair. Opening a channel looks at nothing; only a click on something in it
- * moves Rex and voice. On a phone the rail is the first screen.
+ * chair. On a phone the rail is the first screen.
  */
 export class ChannelsView implements BoardViewPlugin {
   readonly id = 'channels' as const
@@ -483,8 +482,8 @@ export class ChannelsView implements BoardViewPlugin {
   /**
    * Comes to a channel: its families are read, and its stream opens at what
    * this device has not yet had in sight. Choosing it (not stepping with j / k)
-   * renews its pin and brings it back to the rail if it was hidden. It looks
-   * at nothing, and marks nothing read: only what the stream shows is read.
+   * renews its pin and brings it back to the rail if it was hidden. It
+   * marks nothing read: only what the stream shows is read.
    */
   private open(key: string | null, focus: boolean, deliberate = focus): void {
     if (key !== this.current) {
@@ -500,7 +499,7 @@ export class ChannelsView implements BoardViewPlugin {
     }
     if (!focus) return
     if (key && deliberate) {
-      if (this.streamView) { this.streamView.marked = null; this.streamView.markedItem = null }
+      if (this.streamView) this.streamView.markedItem = null
       this.renew(key)
       const channel = this.channels.find(each => each.key === key)
       if (channel?.hidden) void this.dismiss(channel, showKey(key, Date.now()))
@@ -508,32 +507,6 @@ export class ChannelsView implements BoardViewPlugin {
     if (isMobileViewport() || this.drawn) this.moveRail(true)
     this.drawRail(); this.drawChannel(); this.streamView?.mark()
     this.channelEl?.focus({ preventScroll: true })
-  }
-  /**
-   * The board follows Rex to a worker: its channel opens, scrolled to that
-   * worker's latest post (else the latest station on its line), which is
-   * marked; false when no channel holds it. A uid names one fiber on every
-   * host, and a channel keeps one copy of each, so a uid matches any host's.
-   * Following looks at nothing and renews no pin; while the human types it
-   * moves nothing.
-   */
-  followRex(id: string, origin: string): boolean {
-    if (this.streamView) { this.streamView.marked = null; this.streamView.markedItem = null }
-    if (!this.loaded) { this.streamView?.mark(); return false }
-    let card: KanbanCard | undefined
-    const channel = this.channels.find(each => (card = each.everyone.find(one => one.uid === id || (one.id === id && one.originId === origin))))
-    if (!channel || !card) { this.streamView?.mark(); return false }
-    // While the human types, in the console or a field, Channels stays where it is.
-    if (isTypingTarget(document.activeElement as HTMLElement | null)) { this.streamView?.mark(); return true }
-    this.open(channel.key, true, false)
-    if (this.streamView) {
-      this.streamView.marked = fiberOf(card)
-      this.streamView.bring = true
-    }
-    // The window widens to the marked line, and the draw marks it.
-    this.drawChannel()
-    this.streamView?.mark()
-    return true
   }
   /** With no channel to show, the one this device was last in, else the first listed; a phone shows its rail, with no channel behind it. */
   private resume(): void {
@@ -618,7 +591,6 @@ export class ChannelsView implements BoardViewPlugin {
       name.append(handle)
       name.toggleAttribute('data-misc', channel.misc)
       name.title = channel.title
-      // The chair's pages: opening one is a deliberate look at the chair.
       this.pages = seat && docButtons(seat, { ...this.ctx!.workspace!.feeds, open: (card, doc) => this.leaveFor(null, () => this.ctx?.workspace?.openPage(card, doc)) })
       this.pages?.el.classList.add('kbn-ch-pages')
       const menu: IconButton = iconButton('kbn-ch-menu', 'actions', 'Channel menu', () => this.railMenu(channel.key, menu.button))
@@ -1094,7 +1066,7 @@ export class ChannelsView implements BoardViewPlugin {
   private openPage(from: string, card: KanbanCard, key?: string): void {
     this.leaveFor(from, () => this.ctx?.workspace?.openPage(card, key))
   }
-  /** j / k page through the rail's channels, looking at nothing. */
+  /** j / k page through the rail's channels. */
   private step(by: number): void {
     const listed = this.listed
     if (!listed.length) return
