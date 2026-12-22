@@ -39,6 +39,11 @@ try {
       assert.equal(await split(), 0, 'and no thread')
       await p.keyboard.press('Escape')
       await p.locator('.kbn-verb-menu').waitFor({ state: 'detached' })
+      const reach = await p.locator('.kbn-ch-clear').first().evaluate(el => {
+        const { left, top, width, height } = el.getBoundingClientRect()
+        return [-19, 19].every(d => el.contains(document.elementFromPoint(left + width / 2, top + height / 2 + d)) && el.contains(document.elementFromPoint(left + width / 2 + d, top + height / 2)))
+      })
+      assert.ok(reach, 'a post\'s ✓ answers a finger a little off it')
     } else {
       assert.equal(await strip.isVisible(), false, 'at rest a row shows its age')
       await head.hover()
