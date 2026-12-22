@@ -607,12 +607,39 @@ defmodule Shuttle.SpeakerTest do
       refute Speaker.echo?("Start the next draft tomorrow please", {11_000, 12_000}, [@line])
     end
 
+    test "a short answer over it is not, unless the line says the same" do
+      refute Speaker.echo?("Yes.", {11_000, 12_000}, [@line])
+      refute Speaker.echo?("Stop it", {11_000, 12_000}, [@line])
+      assert Speaker.echo?("Start.", {11_000, 12_000}, [@line])
+    end
+
     test "the line's words long after it played are the human's" do
       refute Speaker.echo?("start a draft", {30_000, 31_000}, [@line])
       assert Speaker.echo?("start a draft", {15_500, 16_000}, [@line])
       assert Speaker.echo?("start a draft", {30_000, 31_000}, [%{@line | to: nil}])
       refute Speaker.echo?("start a draft", {11_000, 12_000}, [])
     end
+  end
+
+  test "the target's ids are looked up once a minute, and each second until found" do
+    test = self()
+
+    find = fn id ->
+      send(test, {:looked_up, id})
+      if id == "lost", do: [id], else: [id, "a/slug"]
+    end
+
+    assert ["U1", "a/slug"] = Speaker.target_keys("U1", find, 0)
+    assert ["U1", "a/slug"] = Speaker.target_keys("U1", find, 59_999)
+    assert_received {:looked_up, "U1"}
+    refute_received {:looked_up, _}
+    Speaker.target_keys("U1", find, 60_000)
+    assert_received {:looked_up, "U1"}
+
+    assert ["lost"] = Speaker.target_keys("lost", find, 60_001)
+    assert_received {:looked_up, "lost"}
+    Speaker.target_keys("lost", find, 61_001)
+    assert_received {:looked_up, "lost"}
   end
 
   test "the played log spans each stretch a line was heard", %{

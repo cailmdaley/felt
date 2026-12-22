@@ -41,5 +41,10 @@ defmodule ShuttleWeb.SpeakController do
   defp local(:create, %{"inbox" => "play"}), do: Speaker.inbox(:play)
   defp local(:create, %{"inbox" => "next"}), do: Speaker.inbox(:next)
   defp local(:create, %{"inbox" => "stop"}), do: Speaker.inbox(:stop)
-  defp local(:create, params), do: Speaker.speak(params)
+
+  defp local(:create, params) do
+    if Speaker.available?(),
+      do: Speaker.speak(params),
+      else: {:error, "this host cannot speak: it has no afplay"}
+  end
 end
