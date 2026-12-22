@@ -17,8 +17,6 @@ defmodule Shuttle.MapTerrain.Discovery do
     empty = %{
       merge: %{},
       display: %{},
-      seas: %{},
-      pins: %{},
       quiet: [],
       exclude: [],
       guild_roots: []
@@ -33,8 +31,6 @@ defmodule Shuttle.MapTerrain.Discovery do
             %{
               merge: string_map(map["merge"]),
               display: string_map(map["display"]),
-              seas: map_or_empty(map["seas"]),
-              pins: map_or_empty(map["pins"]),
               quiet: string_list(map["quiet"]),
               exclude: normalize_excludes(map["exclude"]),
               guild_roots: string_list(map["guild_roots"])
@@ -231,9 +227,6 @@ defmodule Shuttle.MapTerrain.Discovery do
   end
 
   def string_list(_), do: []
-
-  defp map_or_empty(map) when is_map(map), do: map
-  defp map_or_empty(_), do: %{}
 
   defp place(%{"id" => id} = row, name) when is_binary(id), do: %{row | "id" => under(name, id)}
   defp place(row, _name), do: row
