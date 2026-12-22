@@ -27,8 +27,8 @@ defmodule ShuttleWeb.GoController do
   def create(conn, %{"target" => target} = params) when is_binary(target) do
     kind = Enum.find(Shuttle.Terminal.RexPages.surface_kinds(), &(Atom.to_string(&1) == target))
 
-    case asking_app(params) do
-      {:ok, app} when kind != nil -> answer(conn, Shuttle.Go.surface(kind, app))
+    case Shuttle.Go.asker(params) do
+      {:ok, asker} when kind != nil -> answer(conn, Shuttle.Go.surface(kind, asker))
       {:ok, _} -> refuse(conn, 400, "unknown target: #{target}")
       {:error, message} -> refuse(conn, 400, message)
     end
@@ -38,8 +38,8 @@ defmodule ShuttleWeb.GoController do
       when is_binary(fiber_id) and fiber_id != "" do
     opts = [forwarded: params["forwarded"] == true, live_only: params["live_only"] == true]
 
-    case asking_app(params) do
-      {:ok, app} -> answer(conn, Shuttle.Go.go(fiber_id, params["origin"], opts ++ app))
+    case Shuttle.Go.asker(params) do
+      {:ok, asker} -> answer(conn, Shuttle.Go.go(fiber_id, params["origin"], opts ++ asker))
       {:error, message} -> refuse(conn, 400, message)
     end
   end
@@ -58,14 +58,4 @@ defmodule ShuttleWeb.GoController do
 
   defp refuse(conn, status, error),
     do: conn |> put_status(status) |> json(%{went: false, error: error})
-
-  defp asking_app(params) do
-    client = if is_binary(params["client_id"]), do: params["client_id"]
-
-    case params["platform"] do
-      platform when platform in [nil, "macos"] -> {:ok, [client: client, platform: :macos]}
-      "ios" -> {:ok, [client: client, platform: :ios]}
-      other -> {:error, "unknown platform: #{inspect(other)}"}
-    end
-  end
 end

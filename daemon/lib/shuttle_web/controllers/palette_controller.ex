@@ -5,6 +5,8 @@ defmodule ShuttleWeb.PaletteController do
   Accepts optional `session_id`, `window_id`, `block_id`, or `fiber_id` query
   parameters to identify the currently focused thread and include quick
   lifecycle actions (Temper, To review, Rest, Discard, New session) for it.
+  `show` asks for a part of the list: `open`, `finished` or `focused`
+  (`Shuttle.Palette.fetch/1`).
 
   `POST /api/v1/palette/focus` takes `{page, fiber_id?, origin?}` from a global
   page standing in Rex (`desk`, `map` or `channels`): the thread its keys act

@@ -13,7 +13,11 @@ defmodule ShuttleWeb.CaptureController do
       params["origin"],
       fn -> create_local(conn, params) end,
       fn remote ->
-        relay_json(conn, OriginRouter.forward(remote, "/api/v1/capture", params), &capture_failed/2)
+        relay_json(
+          conn,
+          OriginRouter.forward(remote, "/api/v1/capture", for_owner(params)),
+          &capture_failed/2
+        )
       end
     )
   end
@@ -81,10 +85,26 @@ defmodule ShuttleWeb.CaptureController do
     end
   end
 
+  # The Rex app that asked is this daemon's client, so its owner hears a platform.
+  defp for_owner(%{"client_id" => _} = params) do
+    {known, params} = Map.split(params, ["client_id", "platform"])
+
+    case Shuttle.Go.asker(known) do
+      {:ok, asker} -> Map.put(params, "platform", Shuttle.Go.asking_platform(asker))
+      {:error, _} -> params
+    end
+  end
+
+  defp for_owner(params), do: params
+
   # Showing the new session is best effort: it runs whether or not Rex moves.
   defp go_to(session, params) do
-    client = if is_binary(params["client_id"]), do: params["client_id"]
-    match?({:ok, %{went: true}}, Shuttle.Go.session(session, client: client))
+    with {:ok, asker} <- Shuttle.Go.asker(params),
+         {:ok, %{went: went}} <- Shuttle.Go.session(session, asker) do
+      went
+    else
+      _ -> false
+    end
   rescue
     _ -> false
   catch

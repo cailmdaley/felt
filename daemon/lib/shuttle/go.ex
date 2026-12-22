@@ -41,6 +41,34 @@ defmodule Shuttle.Go do
         }
 
   @doc """
+  The Rex app a request asks to move, as the `:client` and `:platform` options
+  of this module: `client_id`, the Rex client the request came from, and
+  `platform`, `"macos"` or `"ios"`.
+  """
+  @spec asker(map()) :: {:ok, keyword()} | {:error, String.t()}
+  def asker(params) do
+    client = params["client_id"]
+    client = if is_binary(client) and client != "", do: client
+
+    case params["platform"] do
+      platform when platform in [nil, "macos"] -> {:ok, [client: client, platform: :macos]}
+      "ios" -> {:ok, [client: client, platform: :ios]}
+      other -> {:error, "unknown platform: #{inspect(other)}"}
+    end
+  end
+
+  @doc """
+  The platform of the app that asked, `:macos` or `:ios`. Another host's daemon
+  is told this and not the client, whose id means nothing to its Rex server.
+  """
+  @spec asking_platform(keyword()) :: :macos | :ios
+  def asking_platform(opts) do
+    if opts[:client],
+      do: runner() |> Shuttle.Rex.asking_app(opts[:client], platform(opts)) |> elem(0),
+      else: platform(opts)
+  end
+
+  @doc """
   Go to `fiber_id`, owned by `origin`. With `forwarded: true` (an owner's leg
   of a hub's request) it selects without bringing the app forward and leaves a
   tmux worker's display to the hub. With `activate: false` it selects the tab
@@ -193,14 +221,8 @@ defmodule Shuttle.Go do
 
   defp platform(opts), do: Keyword.get(opts, :platform, :macos)
 
-  # A client id means nothing to another host's Rex server, so the owner is told
-  # the platform of the app that asked.
   defp there(remote, fiber_id, opts) do
-    {platform, _} =
-      if opts[:client],
-        do: Shuttle.Rex.asking_app(runner(), opts[:client], platform(opts)),
-        else: {platform(opts), nil}
-
+    platform = asking_platform(opts)
     if platform == :ios, do: RexPageFocus.clear_single_open()
     body = %{"fiber_id" => fiber_id, "forwarded" => true}
     body = if opts[:live_only], do: Map.put(body, "live_only", true), else: body

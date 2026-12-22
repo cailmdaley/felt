@@ -25,12 +25,13 @@ maintainer declares ([Versioning](docs/dev/releasing.md#versioning)).
 
 ### Changed
 
+- **The Shuttle list in Rex opens on the threads that are still open.** Tempered and discarded threads sit behind **Finished threads…**, its last line. They were most of a long-lived store's list, and all of it was sent to a phone each time. Actions on the thread in front of you (Temper, Rest, Open Page) and New Thread no longer read the list at all. Run `shuttle rex-setup`, then `rex config reload`, after upgrading.
 - `felt find` and `felt ls <query>` parse only the files that hold the words, so a search for something rare is about four times as fast. A search warns of an unreadable fiber only when its file holds the words; `felt check` lists them all.
 - **The Fleet Map opens at once.** The daemon keeps its last map on disk, so a restart no longer makes the next reader wait for every note to be read again; the page draws the copy the browser already has, then swaps in a newer one when the daemon has it; and a first map that outlasts the page's timeout is waited for rather than reported as a failure.
 
 ### Fixed
 
-- **Shuttle's actions in Rex move the app that asked.** Choosing a thread, Desk, Fleet Map, Channels or New thread in the Shuttle list on a phone moved the Mac's app, or, with no Mac attached, did nothing and said nothing. The phone now moves, for a thread on another host too when the app is connected there. What Rex cannot show in this app is offered as a page instead, and a list, move or change that fails says why. Run `shuttle rex-setup`, then `rex config reload`, after upgrading the daemon.
+- **A jump from Rex on a phone moves the phone.** The Shuttle palette, the Desk, Fleet Map and Channels actions and New Thread moved the Mac's app whichever device ran them, so with the Mac away nothing happened and nothing said why. The app that asked now moves, and no other: a phone whose connection has dropped leaves the Mac where it is. When Rex cannot show a thread the palette says why and offers its page, and a list, change or new thread that fails says so too. Run `shuttle host rex-setup` on each host to update its Rex plugin; a thread on another host needs that host's daemon updated too.
 - `felt check` accepts a link to a heading, `[[notes/covariance#Open questions]]`. It knew only the ids of frontmatter elements and called every such link broken.
 - **A link in an outcome counts as a link.** `felt nest` and `felt rename` rewrite it, `felt show` lists it under `Refs` and `--citations`, and `felt check` warns when it is dead. Only links in bodies were followed, so a move left outcomes pointing at the old place.
 - `felt tree --json` prints the whole tree. It printed only the roots, without their `children`.

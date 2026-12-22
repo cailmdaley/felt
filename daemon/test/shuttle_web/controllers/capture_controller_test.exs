@@ -131,24 +131,31 @@ defmodule ShuttleWeb.CaptureControllerTest do
     assert Enum.any?(calls, fn {_bin, argv, _opts} -> "client.perform" in argv end)
     assert Enum.any?(calls, fn {bin, _argv, _opts} -> bin == "open" end)
 
-    # The phone that asked is the app that moves, and the Mac stays where it is.
+    # A phone that asked is shown the new thread, and the Mac is left alone.
     FakeRex.clients([
       %{"client_id" => "client:mac", "info" => %{"kind" => "app", "platform" => "macos"}},
       %{"client_id" => "client:phone", "info" => %{"kind" => "app", "platform" => "ios"}}
     ])
 
     before = length(FakeRex.calls())
-    body = %{prompt: "from the phone", project_dir: dir, focus: true, client_id: "client:phone"}
 
-    assert %{"spawned" => true, "went" => true} =
-             api_conn() |> post("/api/v1/capture", Jason.encode!(body)) |> json_response(200)
+    conn =
+      api_conn()
+      |> post(
+        "/api/v1/capture",
+        Jason.encode!(%{prompt: "from the phone", project_dir: dir, focus: true, client_id: "client:phone"})
+      )
 
-    asked = Enum.drop(FakeRex.calls(), before)
+    assert conn.status == 200
+    assert %{"spawned" => true, "went" => true} = json_response(conn, 200)
+    phone_calls = Enum.drop(FakeRex.calls(), before)
 
-    assert [%{"client_id" => "client:phone"}] =
-             for({_, argv, opts} <- asked, "client.perform" in argv, do: Jason.decode!(opts[:input]))
+    assert Enum.any?(phone_calls, fn {_bin, _argv, opts} ->
+             is_binary(opts[:input]) and opts[:input] =~ "session.select" and
+               opts[:input] =~ "client:phone"
+           end)
 
-    refute Enum.any?(asked, fn {bin, _, _} -> bin == "open" end)
+    refute Enum.any?(phone_calls, fn {bin, _argv, _opts} -> bin == "open" end)
 
     # Focusing failures never fail the 200 response.
     FakeRex.reply("client.perform", {"boom", 1})

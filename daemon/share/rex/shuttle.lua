@@ -426,12 +426,15 @@ function M.setup(opts)
     return non_empty_string(ctx.window_id)
   end
 
-  -- The list, or nil once the human has been told it could not be read.
-  local function fetch_palette(ctx)
+  -- `show` is the part of the list to read: "open" threads, "finished" ones, or
+  -- only the actions on the "focused" thread. Nil once the human has been told
+  -- it could not be read.
+  local function fetch_palette(ctx, show)
     local query = build_query({
       { "session_id", ctx.session_id },
       { "window_id", active_window_id(ctx) },
       { "block_id", ctx.block_id },
+      { "show", show },
     })
     local body, err = request("/api/v1/palette" .. query)
     local data = body and decode(body) or {}
@@ -533,7 +536,7 @@ function M.setup(opts)
   end
 
   local function run_focused_action(ctx, action_name, extra)
-    local data = fetch_palette(ctx)
+    local data = fetch_palette(ctx, "focused")
     if data == nil then return end
     for _, item in ipairs(data.items) do
       if type(item) == "table" and item.kind == "action" and item.action == action_name then
@@ -554,6 +557,33 @@ function M.setup(opts)
     notice(label, label:gsub("^%l", string.upper) .. " is not available on " .. title)
   end
 
+  -- Show the palette's items; the human's choice, and the item it names if any.
+  local function choose(data, prompt)
+    local by_id = {}
+    prompt.items = {}
+    for _, item in ipairs(data.items) do
+      if type(item) == "table" and type(item.id) == "string" and item.id ~= "" then
+        if type(data.focused) == "table" then
+          item.focused_title = non_empty_string(data.focused.title)
+        end
+        by_id[item.id] = item
+        prompt.items[#prompt.items + 1] = {
+          id = item.id,
+          title = non_empty_string(item.title) or item.id,
+          subtitle = non_empty_string(item.subtitle),
+          detail = non_empty_string(item.detail),
+          icon = non_empty_string(item.icon),
+        }
+      end
+    end
+
+    local choice, err = rex.ui.pick(prompt)
+    if choice == nil and err ~= nil and err ~= "cancelled" then
+      error("shuttle: " .. tostring(err), 0)
+    end
+    return choice, choice ~= nil and by_id[choice] or nil
+  end
+
   rex.action({
     name = "shuttle_palette",
     title = "Shuttle: Jump & Actions…",
@@ -561,36 +591,20 @@ function M.setup(opts)
     category = "Shuttle",
     keywords = "shuttle palette jump thread channel desk map temper review rest discard session",
     run = function(ctx)
-      local data = fetch_palette(ctx)
+      local data = fetch_palette(ctx, "open")
       if data == nil then return end
-
-      local pick_items = {}
-      local by_id = {}
-      for _, item in ipairs(data.items) do
-        if type(item) == "table" and type(item.id) == "string" and item.id ~= "" then
-          if type(data.focused) == "table" then
-            item.focused_title = non_empty_string(data.focused.title)
-          end
-          by_id[item.id] = item
-          pick_items[#pick_items + 1] = {
-            id = item.id,
-            title = non_empty_string(item.title) or item.id,
-            subtitle = non_empty_string(item.subtitle),
-            detail = non_empty_string(item.detail),
-            icon = non_empty_string(item.icon),
-          }
-        end
-      end
-
-      local choice, err = rex.ui.pick({
+      local choice, selected = choose(data, {
         title = "Shuttle",
         placeholder = "Jump to a thread, channel, action, or type a new prompt…",
-        items = pick_items,
         allow_other = true,
       })
-      if choice == nil then
-        if err ~= nil and err ~= "cancelled" then error("shuttle: " .. tostring(err), 0) end
-        return
+      if selected ~= nil and selected.kind == "finished" then
+        data = fetch_palette(ctx, "finished")
+        if data == nil then return end
+        choice, selected = choose(data, {
+          title = "Shuttle: finished threads",
+          placeholder = "Find a tempered or discarded thread…",
+        })
       end
 
       if type(choice) == "table" then
@@ -601,7 +615,6 @@ function M.setup(opts)
         return
       end
 
-      local selected = by_id[choice]
       if selected ~= nil then
         dispatch_item(ctx, selected, nil, data)
       end
@@ -615,7 +628,7 @@ function M.setup(opts)
     category = "Shuttle",
     keywords = "shuttle new thread capture prompt",
     run = function(ctx)
-      local data = fetch_palette(ctx)
+      local data = fetch_palette(ctx, "focused")
       if data == nil then return end
       start_capture(ctx, data, nil)
     end,
@@ -628,7 +641,7 @@ function M.setup(opts)
     category = "Shuttle",
     keywords = "shuttle open page browser tapestry desk ios view",
     run = function(ctx)
-      local data = fetch_palette(ctx)
+      local data = fetch_palette(ctx, "focused")
       if data == nil then return end
       local thread = type(data.focused) == "table" and data.focused or {}
       open_page(ctx, thread.fiber_id, thread.origin)
