@@ -27,6 +27,7 @@ defmodule ShuttleWeb.Router do
     get("/voice/transcript", VoiceController, :transcript)
     post("/voice", VoiceController, :update)
     post("/voice/target", VoiceController, :target)
+    post("/voice/watch", VoiceController, :watch)
     post("/voice/toggle", VoiceController, :toggle)
     post("/voice/discard", VoiceController, :discard)
     post("/voice/recover", VoiceController, :recover)

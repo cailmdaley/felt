@@ -240,7 +240,8 @@ Listen dictation requires `hark` (`sources: []` when absent; `["desktop", "phone
 | `GET /voice` | recorder-routed | Full Listen state (`available`, `sources`, `enabled`, `muted`, `follow`, `system_audio`, `source`, `launch`, `state`, `mode`, `target`, `destination`, `pending`, `preview`, `level`, `muted_speech`, `last`, `error`, `recorder`) |
 | `GET /voice/transcript` | recorder-addressed | Recorder-local day transcript `{date, rows, recorder}` (`date`, `fiber`, `since`; `Cache-Control: no-store`; rows under `<data dir>/transcripts/YYYY-MM-DD.jsonl` include `held` and `recovered`) |
 | `POST /voice` | recorder-routed | Update `{enabled?, muted?, follow?, meeting?, system_audio?, words?, quiet_seconds?, pinned_quiet_seconds?, speech_minutes?, source?, target?, recorder?}` (pinning requires `follow: false`; meetings require enabled + pinned + target and auto-end after 20m quiet) |
-| `POST /voice/target` | recorder-routed | Set following target `{fiber_id, origin?, name?, recorder?}` (appends to `voice-routes.jsonl`) |
+| `POST /voice/target` | recorder-routed | Set following target `{fiber_id, origin?, name?, recorder?, phone?}` (appends to `voice-routes.jsonl`). `phone: true` is another host's report that the phone opened the thread there; the target moves once the phone has left the recorder's own Rex |
+| `POST /voice/watch` | local | `{recorder, seconds}` (up to 300): report to a listening `recorder` when the phone opens a thread in this host's Rex. Listeners renew it; it ends by itself |
 | `POST /voice/toggle` | recorder-routed | Start Listen unmuted when off; otherwise flip mic mute |
 | `POST /voice/discard` | recorder-routed | Drop unsent buffered words and return count |
 | `POST /voice/recover` | recorder-routed | Transcribe held muted speech into the day transcript (never delivered to a worker; see [Muted speech](#muted-speech)) |
