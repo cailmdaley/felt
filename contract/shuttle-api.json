@@ -662,6 +662,16 @@
                 }
               }
             }
+          },
+          "504": {
+            "description": "The owning host did not answer in time and may still have done this; spawned is null.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForwardTimeout"
+                }
+              }
+            }
           }
         }
       }
@@ -810,6 +820,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/BootUnavailable"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The owning host did not answer in time and may still have done this; look for the fiber before creating it again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForwardTimeout"
                 }
               }
             }
@@ -1021,6 +1041,16 @@
                       "$ref": "#/components/schemas/BootUnavailable"
                     }
                   ]
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The owning host did not answer in time and may still have done this; dispatched is null.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForwardTimeout"
                 }
               }
             }
@@ -1818,6 +1848,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/BootUnavailable"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The owning host did not answer in time and may still have done this; read the worker before trying again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForwardTimeout"
                 }
               }
             }
@@ -3124,6 +3164,37 @@
           "dispatched",
           "reason",
           "origin",
+          "error"
+        ]
+      },
+      "ForwardTimeout": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "const": "forward_timeout"
+          },
+          "message": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "origin": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "spawned": {
+            "type": "null"
+          },
+          "dispatched": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "reason",
+          "message",
           "error"
         ]
       },

@@ -111,6 +111,13 @@ defmodule ShuttleWeb.CaptureController do
   defp error_code(reason) when is_binary(reason), do: reason
   defp error_code(reason), do: inspect(reason)
 
-  defp capture_failed(name, reason),
-    do: %{spawned: false, reason: "forward_failed", origin: name, error: inspect(reason)}
+  # nil: an owner that timed out may have done it (`relay_json/3`).
+  defp capture_failed(name, reason) do
+    %{
+      spawned: if(reason != :timeout, do: false),
+      reason: "forward_failed",
+      origin: name,
+      error: inspect(reason)
+    }
+  end
 end

@@ -99,6 +99,13 @@ defmodule ShuttleWeb.ClaimController do
   defp error_status(:rename_failed), do: {500, "rename_failed"}
   defp error_status(other), do: {500, inspect(other)}
 
-  defp claim_failed(name, reason),
-    do: %{claimed: false, reason: "forward_failed", origin: name, error: inspect(reason)}
+  # nil: an owner that timed out may have done it (`relay_json/3`).
+  defp claim_failed(name, reason) do
+    %{
+      claimed: if(reason != :timeout, do: false),
+      reason: "forward_failed",
+      origin: name,
+      error: inspect(reason)
+    }
+  end
 end
