@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { KanbanModal } from './KanbanModal.js'
 
 interface FakeNode {
@@ -8,16 +8,17 @@ interface FakeNode {
 
 interface BootingBoard {
   deskEl: { innerHTML: string; append(node: FakeNode): void } | null
-  markDaemonBooting(): void
+  fetchAndRender(): Promise<void>
 }
 
 describe('board booting state', () => {
   const originalDocument = globalThis.document
   afterEach(() => {
+    vi.unstubAllGlobals()
     Object.defineProperty(globalThis, 'document', { configurable: true, value: originalDocument })
   })
 
-  it('shows a small starting message instead of a failed-load response', () => {
+  it('shows a small starting message instead of a failed-load response', async () => {
     const nodes: FakeNode[] = []
     Object.defineProperty(globalThis, 'document', {
       configurable: true,
@@ -26,7 +27,8 @@ describe('board booting state', () => {
 
     const board = new KanbanModal({ shuttleBase: '' }) as unknown as BootingBoard
     board.deskEl = { innerHTML: 'old board', append: (node) => nodes.push(node) }
-    board.markDaemonBooting()
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'booting' }), { status: 503 })))
+    await board.fetchAndRender()
 
     expect(board.deskEl.innerHTML).toBe('')
     expect(nodes).toEqual([{ className: 'kbn-error kbn-booting', textContent: 'daemon is starting…' }])
