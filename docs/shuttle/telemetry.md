@@ -115,7 +115,7 @@ result rather than an error. A view with nothing to draw says so and moves on;
 it does not break, and neither does the rest of the board.
 
 The event stream only grows once `~/.shuttle` exists, because `shuttle hook event` refuses to
-create its own directory. Bootstrap step 3 creates it, so a bootstrapped host is
+create its own directory. Bootstrap's event-stream step creates it, so a bootstrapped host is
 already enabled — a CLI-only install is not.
 
 ## The endpoints

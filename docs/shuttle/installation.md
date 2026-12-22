@@ -18,7 +18,7 @@ At runtime:
 | `shuttle` | yes | Resolved reads, Shuttle operations, and the CLI contract. |
 | `tmux` | yes | Default worker backend, auxiliary services, and respawn loop on Linux hosts without systemd. |
 
-Building from a source checkout additionally requires **Go 1.26+**, **Elixir 1.19+ / OTP 28**, and **Node 22+ / npm** (`scripts/bootstrap.sh` checks all of them).
+Building from a source checkout additionally requires **Go 1.26+**, **Elixir 1.19+ / OTP 28**, **Node 22+ / npm**, and **Python 3** (`scripts/bootstrap.sh` checks that each is installed, not its version).
 
 ## Fetch the release
 
@@ -100,7 +100,7 @@ cd ~/dev/felt
 
 `scripts/bootstrap.sh` runs six steps in order:
 
-1. **Prerequisites** — verifies Go, Elixir/OTP, Node/npm, and tmux.
+1. **Prerequisites** — checks that Go, Elixir/OTP, Node/npm, tmux, and Python 3 are on `PATH`.
 2. **Go CLIs** — `make cli-install` builds and installs `felt` and `shuttle` from this checkout.
 3. **UI bundle** — `make ui` builds `ui/dist` before assembling the release.
 4. **Daemon release** — `make daemon` builds an immutable `bin/rel.generation-*` Mix release and updates `bin/rel-built` (without touching any running daemon).
@@ -175,17 +175,17 @@ Enable linger once so the user manager survives logout and starts at boot:
 loginctl enable-linger $(id -un)
 ```
 
-Day-to-day: `systemctl --user status|restart shuttle-daemon`, `journalctl --user -u shuttle-daemon`, and `tail -f ~/.shuttle/shuttle.log`. `shuttle daemon install` stops any running tmux respawn loop first.
+Day-to-day: `systemctl --user status|restart shuttle-daemon`, `journalctl --user -u shuttle-daemon`, and `tail -f ~/.shuttle/shuttle.log`. `shuttle daemon install` refuses while the tmux respawn loop runs; stop it first with `tmux kill-session -t shuttle-daemon`.
 
 ### Cluster login recovery and Rex
 
-On Linux with shared cluster homes, `scripts/bootstrap.sh` (or `bin/shuttle-login-install` on an existing deployment) installs `shuttle-ensure` in the Bash/Zsh login profile and records the owning login node in `~/.shuttle/owner-node` (`SHUTTLE_OWNER_NODE` overrides). Only the owner node may start `tailscaled` or the daemon supervisor, preventing duplicate daemons across login nodes. To move ownership, stop the daemon and `tailscaled` on the old node, update `~/.shuttle/owner-node`, and log in on the new node.
+On every Linux host, `scripts/bootstrap.sh` (or `bin/shuttle-login-install` on an existing deployment) installs `shuttle-ensure` in the Bash/Zsh login profile and records the owning login node in `~/.shuttle/owner-node` (`SHUTTLE_OWNER_NODE` overrides). Only the owner node may start `tailscaled` or the daemon supervisor, which prevents duplicate daemons where cluster login nodes share a home directory. To move ownership, stop the daemon and `tailscaled` on the old node, update `~/.shuttle/owner-node`, and log in on the new node.
 
 On a Rex host, the dispatcher starts a missing Rex server on its poll tick. Daemon restarts preserve Rex sessions; stopping the Rex server (`rex server stop`) ends its sessions and lets the live daemon restore assigned workers on the next poll (used after `bin/rex-install` replaces `~/.local/bin/rex`).
 
 ### Log rotation
 
-The daemon checks its log hourly and at startup: past **64 MiB**, it copies to `<file>.1` and truncates in place (preserving the inode held open by the supervisor). `bin/shuttle-launch` and systemd `ExecStartPre` move logs over 50 MiB between daemon processes.
+The daemon checks its log hourly and at startup: past **64 MiB**, it copies to `<file>.1` and truncates in place (preserving the inode held open by the supervisor). `bin/shuttle-launch` and systemd `ExecStartPre` move logs over the same size to `<file>.1` between daemon processes.
 
 ### Log level
 
@@ -196,10 +196,10 @@ Set `SHUTTLE_LOG_LEVEL` (default `info`; any Elixir `Logger` level) in the super
 Where no systemd user session exists (e.g., HPC login nodes or containers), `shuttle daemon install` refuses and prints the tmux respawn loop command. Both `install.sh` and `bootstrap.sh` place `shuttle-launch` at `~/.local/bin/shuttle-launch`:
 
 ```bash
-SHUTTLE_DIR=~/.local/share/shuttle ~/.local/bin/shuttle-launch   # fetched
-SHUTTLE_DIR=~/dev/felt ~/.local/bin/shuttle-launch               # checkout
+~/.local/bin/shuttle-launch
 ```
 
+- It runs the release that `~/.shuttle/repo` names, which both installers write. `SHUTTLE_DIR` counts only where that file is absent.
 - Pass `--tmux` after upgrading to replace an existing tmux loop; otherwise `shuttle-launch` defers to an active systemd/launchd service if present.
 - Unlike a supervisor unit, the loop inherits your shell environment; persist stores in `~/.config/shuttle/stores.json` ([Configuring stores](configuration.md#configuring-stores)).
 - `shuttle daemon start` holds an atomic endpoint claim against duplicate launches. Rapid crashes (< 60s lifetime) back off exponentially from 2s to 300s.

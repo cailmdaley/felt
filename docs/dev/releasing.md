@@ -28,7 +28,7 @@ Every `felt setup` source enters one locked, journaled promotion transaction und
 
 ## Versioning
 
-Minor versions rise for new features (including breaking changes); patch versions carry fixes alone; major versions mark maintainer-declared eras. CI gates every PR and release with Go, Elixir, UI (`TZ=America/Los_Angeles` + `npm run build`), `govulncheck`, `mix_audit`, and `npm audit --omit=dev`.
+Minor versions rise for new features (including breaking changes); patch versions carry fixes alone; major versions mark maintainer-declared eras. CI runs the Go, Elixir and board suites, the browser journeys, `govulncheck`, `mix_audit` and `npm audit --omit=dev` on every PR and every push to `main`. The release workflow doesn't consult it: check that CI passed on `main`'s head before cutting a release.
 
 ## Cutting a release
 

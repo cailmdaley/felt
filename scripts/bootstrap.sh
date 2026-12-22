@@ -342,5 +342,5 @@ step "Done"
 note "verify:   curl -s http://127.0.0.1:4000/api/v1/version"
 note "board:    http://127.0.0.1:4000/"
 note "logs:     make logs"
-note "workers:  shuttle ps"
+note "workers:  shuttle status --workers"
 exit 0
