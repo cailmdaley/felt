@@ -3,19 +3,26 @@ package feltcli
 import (
 	"fmt"
 	"io"
-
 	"sort"
 	"strings"
 
 	"github.com/cailmdaley/felt/internal/felt"
-
 	"github.com/spf13/cobra"
 )
 
 // ContainmentNode represents a fiber in the containment tree (from filesystem nesting).
 type ContainmentNode struct {
 	*felt.Felt
-	Children []*ContainmentNode `json:"children,omitempty"`
+	Children []*ContainmentNode
+}
+
+// MarshalJSON adds children to the fiber's own fields; the embedded Felt's
+// marshaller would otherwise be promoted and leave them out.
+func (n *ContainmentNode) MarshalJSON() ([]byte, error) {
+	if len(n.Children) > 0 {
+		n.SetJSONField("children", n.Children)
+	}
+	return n.Felt.MarshalJSON()
 }
 
 // treeCmd draws the containment hierarchy.

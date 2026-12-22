@@ -76,7 +76,8 @@ Status is opt-in:   · none (default)   ○ open   ◐ active   ● closed
 open and active mean someone should act; a note, decision, or finding stays
 statusless. Close a todo with an outcome that says what was learned.
 role: names who answers for open work, <person> or <office>/<person>; felt
-stamps open fibers with git config felt.person, and bare ls shows yours.
+stamps open fibers with git config felt.person, and felt ls --person <name>
+lists one person's.
 
 Views and stores: a project .felt that symlinks into a larger store is a view.
 ls lists the view, find searches the whole store and every named one, and an

@@ -760,11 +760,6 @@ func readFrontmatterFile(path string) ([]byte, error) {
 	return nil, fmt.Errorf("unclosed frontmatter (missing closing ---)")
 }
 
-func frontmatterHasTopLevelFields(frontmatter []byte, fields []string) bool {
-	mapping, err := frontmatterMappingNode(frontmatter)
-	return err == nil && mappingHasKeys(mapping, fields)
-}
-
 // mappingHasKeys reports whether mapping, nil for empty frontmatter, holds
 // every key in keys, whatever its value.
 func mappingHasKeys(mapping *yaml.Node, keys []string) bool {

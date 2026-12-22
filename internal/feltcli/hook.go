@@ -266,12 +266,9 @@ func formatHookEntry(f *felt.Felt, recency time.Time, withOutcome bool) string {
 		return line1 + line2
 	}
 
-	outcome := strings.TrimSpace(f.Outcome)
-	// Match the previous hook's one-line outcome treatment: collapse internal
-	// whitespace and truncate at 100 chars with ellipsis.
-	outcome = strings.Join(strings.Fields(outcome), " ")
-	if len(outcome) > 100 {
-		outcome = outcome[:100] + "..."
+	outcome := strings.Join(strings.Fields(f.Outcome), " ")
+	if runes := []rune(outcome); len(runes) > 100 {
+		outcome = string(runes[:100]) + "..."
 	}
 	line3 := fmt.Sprintf("    → %s\n", outcome)
 	return line1 + line2 + line3
@@ -466,9 +463,9 @@ var postToolEditTools = map[string]struct{}{
 // PostToolUse stamp to be skipped. Rewriting the file behind the agent's back is
 // not free: the harness reports "hook modified the file after your edit" on
 // every fiber edit, and a chained edit that was composed against the pre-stamp
-// bytes can go stale. Recency is consumed at session-start ranking granularity
-// (see sessionStaleAge, in days), so an anchor already within the hour is
-// exact enough — one stamp per fiber per hour buys back the quiet.
+// bytes can go stale. Recency only ranks fibers against each other, so an anchor
+// already within the hour is exact enough — one stamp per fiber per hour buys
+// back the quiet.
 const postToolTouchInterval = time.Hour
 
 // runPostToolHook stamps the durable recency anchor (updated-at) on the fiber
@@ -533,10 +530,10 @@ func runPostToolHook(stdin io.Reader, stdout io.Writer) error {
 
 // fiberFromEditedPath maps an edited file path to the felt store root and the
 // fiber id that owns it, or ok=false when the path is not inside a fiber.
-// Accepts both the fiber's own `<slug>.md` and any companion file in a fiber
-// directory (tapestry.html, artifact.html, report.html, plots) — editing any is work on the fiber. The
-// store boundary is the nearest enclosing `.felt/`; the owning fiber is
-// confirmed by the presence of its `<slug>.md`.
+// Accepts both the fiber's own `<slug>.md` and any companion file at any depth
+// below its directory (tapestry.html, figures/plot.png) — editing any is work
+// on the fiber. The store boundary is the nearest enclosing `.felt/`; the owner
+// is the nearest directory above the file that carries its `<slug>.md`.
 func fiberFromEditedPath(absPath string) (root, id string, ok bool) {
 	marker := string(filepath.Separator) + ".felt" + string(filepath.Separator)
 	idx := strings.LastIndex(absPath, marker)
@@ -554,13 +551,12 @@ func fiberFromEditedPath(absPath string) (root, id string, ok bool) {
 		}
 		return root, strings.TrimSuffix(base, ".md"), true
 	}
-	// Directory-contained fiber: id is the directory path, valid only if the
-	// directory carries its `<slug>.md`.
-	slug := filepath.Base(dir)
-	if _, err := os.Stat(filepath.Join(root, ".felt", dir, slug+".md")); err != nil {
-		return "", "", false
+	for ; dir != "."; dir = filepath.Dir(dir) {
+		if _, err := os.Stat(filepath.Join(root, ".felt", dir, filepath.Base(dir)+".md")); err == nil {
+			return root, dir, true
+		}
 	}
-	return root, dir, true
+	return "", "", false
 }
 
 // gitOperationInProgress reports whether the repository containing dir is in

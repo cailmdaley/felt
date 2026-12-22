@@ -535,6 +535,15 @@ Body should never be read.
 	}
 }
 
+func frontmatterHasKeys(t *testing.T, frontmatter []byte, keys ...string) bool {
+	t.Helper()
+	mapping, err := frontmatterMappingNode(frontmatter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return mappingHasKeys(mapping, keys)
+}
+
 func TestFrontmatterHasTopLevelFields(t *testing.T) {
 	t.Parallel()
 	frontmatter := []byte(`name: Test
@@ -543,13 +552,13 @@ shuttle:
   enabled: true
 "quoted-key": value
 `)
-	if !frontmatterHasTopLevelFields(frontmatter, []string{"name", "shuttle", "quoted-key"}) {
+	if !frontmatterHasKeys(t, frontmatter, "name", "shuttle", "quoted-key") {
 		t.Fatal("expected top-level fields to match")
 	}
-	if frontmatterHasTopLevelFields(frontmatter, []string{"enabled"}) {
+	if frontmatterHasKeys(t, frontmatter, "enabled") {
 		t.Fatal("nested field should not match as top-level")
 	}
-	if frontmatterHasTopLevelFields(frontmatter, []string{"missing"}) {
+	if frontmatterHasKeys(t, frontmatter, "missing") {
 		t.Fatal("missing field should not match")
 	}
 }
@@ -565,10 +574,10 @@ shuttle:
   enabled: true
 tempered: true
 `)
-	if !frontmatterHasTopLevelFields(frontmatter, []string{"name", "outcome", "shuttle", "tempered"}) {
+	if !frontmatterHasKeys(t, frontmatter, "name", "outcome", "shuttle", "tempered") {
 		t.Fatal("expected top-level fields after block scalar marker to match")
 	}
-	if frontmatterHasTopLevelFields(frontmatter, []string{"enabled"}) {
+	if frontmatterHasKeys(t, frontmatter, "enabled") {
 		t.Fatal("nested field should not match as top-level")
 	}
 }
