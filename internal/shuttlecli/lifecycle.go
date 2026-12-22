@@ -490,7 +490,7 @@ felt store.`,
 							fmt.Fprintf(a.env.Stdout, "created %s on %s from this host's copy and armed it\n", f.ID, owner)
 						}
 						if a.ownerBootQuarantine(owner) {
-							a.printResumeHold(owner, f.ID)
+							a.printBootHold(owner, f.ID)
 						}
 						return nil
 					}
@@ -498,7 +498,7 @@ felt store.`,
 				}
 				a.printDaemonBody([]byte(output))
 				if a.ownerBootQuarantine(owner) {
-					a.printResumeHold(owner, f.ID)
+					a.printBootHold(owner, f.ID)
 				}
 				return nil
 			}
@@ -529,7 +529,7 @@ felt store.`,
 			}
 			fmt.Fprintf(a.env.Stdout, "resumed %s%s (status: active)\n", args[0], ref.Location())
 			if !resumeLocal && a.ownerBootQuarantine(block.Host) {
-				a.printResumeHold(block.Host, f.ID)
+				a.printBootHold(block.Host, f.ID)
 			}
 			if statusBefore != felt.StatusActive {
 				if statusBefore == "" {
@@ -547,8 +547,8 @@ felt store.`,
 	return resumeCmd
 }
 
-func (a *app) printResumeHold(owner, id string) {
-	fmt.Fprintf(a.env.Stdout, "  note: %s is in boot quarantine; this normal resume may stay pending until `shuttle daemon release` runs on that host. `shuttle dispatch %s` can launch this fiber.\n", owner, id)
+func (a *app) printBootHold(owner, id string) {
+	fmt.Fprintf(a.env.Stdout, "  note: %s holds new launches after a first start or a crash loop, so %s may stay pending. Run `shuttle daemon release` there to launch all it holds, or `shuttle dispatch %s` for this one.\n", owner, id, id)
 }
 
 // standingBlock reports whether block is a standing constitution, whose
@@ -641,7 +641,7 @@ func (a *app) routeLifecycle(cmd *cobra.Command, verb, query string, qualifies f
 	if err == nil {
 		fmt.Fprint(a.env.Stdout, output)
 		if verb == "resume" && a.ownerBootQuarantine(block.Host) {
-			a.printResumeHold(block.Host, f.ID)
+			a.printBootHold(block.Host, f.ID)
 		}
 		return true, nil
 	}
