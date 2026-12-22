@@ -485,6 +485,11 @@ defmodule Shuttle.FiberDocuments do
           {:error, error} -> {:error, %{felt_store: store, error: Exception.message(error)}}
         end
 
+      # The runner killed it and says why. Running it again would double the
+      # load on a host too slow to answer once.
+      {output, status} when is_atom(status) ->
+        {:error, %{felt_store: store, status: status, error: output}}
+
       {_output, status} ->
         {:error,
          %{felt_store: store, status: status, error: failure_diagnostic(cli, args, store)}}

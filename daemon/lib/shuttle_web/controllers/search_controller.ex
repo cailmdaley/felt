@@ -71,7 +71,8 @@ defmodule ShuttleWeb.SearchController do
   end
 
   defp search_store(store, query) do
-    args = ["-C", store, "ls", query, "--body", "--has-field", "shuttle", "-s", "all", "-j"]
+    # After `--`, so a query that opens with a dash is not read as a flag.
+    args = ["-C", store, "ls", "--body", "--has-field", "shuttle", "-s", "all", "-j", "--", query]
 
     case Felt.run(args) do
       {:ok, output} ->
