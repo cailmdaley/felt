@@ -2,23 +2,14 @@ import { conversationDestinations, conversationDevice, conversationOpening, open
 import { hasLiveWorker, type KanbanCard } from '../board/KanbanTypes.js'
 import { attachConversation } from '../board/sessionHistory.js'
 import { slug } from '../board/threadOutline.js'
-import { go } from './go.js'
+import { goInRex } from './go.js'
 
 /** Where a constitution's Console goes from this device: a destination for its worker, or its last session reopened. */
 export type ConsoleRoute = { reopen: false; destination: ConversationDestination } | { reopen: true }
 
 /** Switch the iPhone's Rex app directly to `card` via `POST /api/v1/go` (`platform: 'ios'`). */
 export function rexPhoneOpener(base: string, card: KanbanCard, say: (text: string) => void): () => void {
-  return () => {
-    const who = slug(card)
-    void go(base, { uid: card.uid ?? card.id, host: card.originId ?? card.shuttleHost ?? '' }, { platform: 'ios' }).then(
-      answer => {
-        if (answer.went) say(`Switched Rex to ${who} — tap ✓`)
-        else say(answer.place === 'none' ? `${who} is not running.` : 'Rex on iPhone is not connected.')
-      },
-      (error: unknown) => say(error instanceof Error ? error.message : String(error)),
-    )
-  }
+  return () => goInRex({ base, inRex: false, say }, { uid: card.uid ?? card.id, host: card.originId ?? card.shuttleHost ?? '' }, slug(card), true)
 }
 
 /** The Console's route for `card`, or null when it has nowhere to go. */
