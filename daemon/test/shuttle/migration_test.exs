@@ -956,10 +956,12 @@ defmodule Shuttle.MigrationTest do
     )
 
     monitor = Process.monitor(poller)
+    watcher = old.pid
+    watcher_monitor = Process.monitor(watcher)
     Process.exit(poller, :kill)
     assert_receive {:DOWN, ^monitor, :process, ^poller, :killed}
+    assert_receive {:DOWN, ^watcher_monitor, :process, ^watcher, _}
     assert {:caller_lost, _} = Task.await(call, 30_000)
-    if Process.alive?(old.pid), do: Shuttle.WorkerWatcher.stop(old.pid)
     Env.put_app_env(:migration_documents_hook, nil)
     {:ok, restarted} = restart(root)
     await_boot_cycle!(restarted)
@@ -1288,5 +1290,5 @@ defmodule Shuttle.MigrationTest do
   end
 
   defp bytes, do: for(id <- ["source", "dest"], do: File.read!(FeltStoreRunner.fiber(id)["path"]))
-  defp receiver(poller, fiber), do: GenServer.call(poller, {:context_receiver, fiber})
+  defp receiver(poller, fiber), do: Poller.context_receiver(poller, fiber)
 end

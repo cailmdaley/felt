@@ -1,6 +1,8 @@
 package shuttlecli
 
 import (
+	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -173,5 +175,43 @@ func TestRenamedVerbNamesItsReplacement(t *testing.T) {
 		if noted := strings.Contains(stderr, "is now `shuttle arm`"); noted == daemon {
 			t.Fatalf("daemon=%v stderr=%q", daemon, stderr)
 		}
+	}
+}
+
+// Regression: a first `shuttle arm` said "armed" and nothing else while the
+// new daemon's boot quarantine held the launch.
+func TestArmSaysTheOwnerHoldsNewLaunches(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		state string
+		args  []string
+		note  bool
+	}{
+		{"held", `{"local":{"boot_quarantine":true}}`, nil, true},
+		{"released", `{"local":{"boot_quarantine":false}}`, nil, false},
+		{"a draft launches nothing", `{"local":{"boot_quarantine":true}}`, []string{"--draft"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := testEnv(t)
+			ownHost(t, env, "testhost")
+			dir, storage := newStore(t)
+			seedPlainFiber(t, storage, "f", "")
+			serveDaemon(t, env, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/v1/state/composite" {
+					http.NotFound(w, r)
+					return
+				}
+				fmt.Fprint(w, tc.state)
+			}))
+			out, err := runIn(t, env, dir, append([]string{"arm", "f", "--project-dir", t.TempDir()}, tc.args...)...)
+			if err != nil {
+				t.Fatalf("arm: %v\n%s", err, out)
+			}
+			if got := strings.Contains(out, "testhost holds new launches") && strings.Contains(out, "`shuttle daemon release`"); got != tc.note {
+				t.Fatalf("says launches are held: %v, want %v\n%s", got, tc.note, out)
+			}
+		})
 	}
 }

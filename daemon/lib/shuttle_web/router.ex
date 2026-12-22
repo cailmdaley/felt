@@ -53,6 +53,8 @@ defmodule ShuttleWeb.Router do
     post("/rex/page-focus", RexPageFocusController, :create)
     # Fleet-wide items and focused-thread lifecycle actions for Rex's native palette.
     get("/palette", PaletteController, :show)
+    # What waits on the human, what runs and what just ended, for Rex's Now list.
+    get("/now", NowController, :show)
     # A global page in Rex reports the thread its lifecycle keys act on.
     post("/palette/focus", PaletteController, :focus)
     get("/map/terrain", MapTerrainController, :show)

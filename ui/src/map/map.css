@@ -677,6 +677,7 @@ html.map-page body {
 
 .pg-map .rd-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
@@ -1824,10 +1825,19 @@ html.map-page body {
     font-size: var(--type-row);
   }
 
-  /* Equal-split actions, the primary under the right thumb. */
+  /* Equal-split actions, the primary under the right thumb. One whose words
+     do not fit beside the rest takes a row of its own. */
   .pg-map .rd-actions .rd-btn {
     flex: 1 1 0;
-    min-width: 0;
+    min-width: max-content;
+    padding-inline: 8px;
+  }
+
+  /* A place's name can be longer than the screen is wide. */
+  .pg-map .rd-actions .rd-btn.back {
+    min-width: min(100%, 8em);
+    justify-content: safe center;
+    overflow: hidden;
   }
 
   .pg-map .map-search-results {

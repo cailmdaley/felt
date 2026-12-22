@@ -259,16 +259,17 @@ defmodule Shuttle.Remote do
   def fibers_url(%__MODULE__{url: url}), do: base(url) <> "/api/v1/fibers?shuttle=true"
 
   @doc """
-  The full `GET /api/v1/sessions` URL for this remote. The ledger is one line
-  per session, so the hub asks for all of it (`since_ms=0`).
+  The full `GET /api/v1/sessions` URL for this remote: its whole ledger, one
+  line per session, or the lines since `since_ms`.
   """
-  @spec sessions_url(t()) :: String.t()
-  def sessions_url(%__MODULE__{url: url}), do: base(url) <> "/api/v1/sessions?since_ms=0"
+  @spec sessions_url(t(), non_neg_integer()) :: String.t()
+  def sessions_url(%__MODULE__{url: url}, since_ms \\ 0),
+    do: base(url) <> "/api/v1/sessions?since_ms=#{since_ms}"
 
   @doc """
-  The full `GET /api/v1/commits` URL for this remote. One line per commit, so
-  the hub asks for the whole ledger the way it does for `/sessions` — the
-  window is applied when the composite serves it.
+  The full `GET /api/v1/commits` URL for this remote. One line per commit, and
+  the hub asks for the whole ledger; the window is applied when the composite
+  serves it.
   """
   @spec commits_url(t()) :: String.t()
   def commits_url(%__MODULE__{url: url}), do: base(url) <> "/api/v1/commits?since_ms=0"

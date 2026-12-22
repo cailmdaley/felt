@@ -574,6 +574,12 @@ defmodule Shuttle.Terminal.RexLayoutTest do
       {:ok, mid_doc} = RexBindings.read()
       assert mid_doc["views"][@root]["session_id"] == sid
 
+      # Each family is read under its lock, but the server's sessions are listed once.
+      lists = fn -> Enum.count(FakeRex.calls(), fn {_, args, _} -> "session.list" in args end) end
+      before = lists.()
+      assert :ok = RexLayout.reconcile(FakeRex, fibers: fibers, now: now)
+      assert lists.() - before == 1
+
       # 5. Past 24h grace while focused on this session's active window: still protected!
       FakeRex.clients([
         %{

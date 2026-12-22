@@ -574,7 +574,7 @@ describe('MapPage render loop', () => {
 
     const actionLabels = () =>
       [...page.el.querySelectorAll('.map-surface .rd-actions button, .map-surface .rd-actions a')].map(el => el.textContent)
-    expect(actionLabels()).toStrictEqual(['Discard', 'Temper', 'Open thread ›'])
+    expect(actionLabels()).toStrictEqual(['Discard', 'Temper', 'Open in Rex ›', 'Open thread ›'])
 
     // Live composite poll reports the authoritative fleet origins without partner-cluster.
     vi.stubGlobal(
@@ -620,8 +620,8 @@ describe('MapPage render loop', () => {
     // The world itself is not drawn here: a change re-places the cities and redraws the surface.
     p.assemble = () => {
       show((p.bundle as typeof bundle).cities)
-      const at = p.pinned as { id?: string } | null
-      if (at) p.pinned = (p.atlas as ReturnType<typeof layout>).fibers.find(f => f.id === at.id) ?? at
+      const at = p.pinned as { id?: string; isTile?: boolean } | null
+      if (at && !at.isTile) p.pinned = (p.atlas as ReturnType<typeof layout>).fibers.find(f => f.id === at.id) ?? at
       ;(p.renderSelection as () => void).call(page)
     }
     const pin = (id: string): void => {
@@ -843,5 +843,64 @@ describe('MapPage render loop', () => {
     press('Escape')
     expect(carry().hidden).toBe(true)
     expect(page.el.querySelector('.map-surface')!.classList.contains('open')).toBe(true)
+  })
+
+  /** A phone in hand: every pointer query matches, and Rex answers `answer`. */
+  function onPhone(world: ReturnType<typeof mountWorld>, answer: object) {
+    vi.spyOn(window, 'matchMedia').mockImplementation(query => ({ matches: true, media: query, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList)
+    world.answers['/api/v1/go'] = () => new Response(JSON.stringify(answer), { status: 200 })
+    const press = (label: string): void => [...world.page.el.querySelectorAll<HTMLButtonElement>('.map-surface .rd-btn')].find(b => b.textContent === label)!.click()
+    return { press, said: () => world.page.el.querySelector('.map-toast')!.textContent }
+  }
+
+  it('opens a thread in the iPhone’s Rex, and says when Rex is not there or the thread has no live session', async () => {
+    const world = mountWorld()
+    const phone = onPhone(world, { went: true, place: 'live' })
+    world.pin('pelagic/engine/lead')
+    phone.press('Open in Rex ›')
+    await settle()
+    expect(world.calls).toStrictEqual([{ path: '/api/v1/go', body: { fiber_id: '01KVMP00000000000000000020', origin: 'umber', platform: 'ios' } }])
+    expect(phone.said()).toBe('Switched Rex to Pelagic Dispatcher — tap ✓')
+    for (const [answer, words] of [
+      [{ went: true, place: 'view' }, 'Pelagic Dispatcher has no live session. Rex shows its page — tap ✓'],
+      [{ went: false, place: 'live' }, 'Rex on iPhone is not connected.'],
+      [{ went: false, place: 'none' }, 'Pelagic Dispatcher is not running.'],
+    ] as const) {
+      world.answers['/api/v1/go'] = () => new Response(JSON.stringify(answer), { status: 200 })
+      phone.press('Open in Rex ›')
+      await settle()
+      expect(phone.said()).toBe(words)
+    }
+  })
+
+  it('opens, reads and answers a place that is itself a thread', async () => {
+    const world = mountWorld()
+    const { page, p, calls, type, dock } = world
+    const phone = onPhone(world, { went: true, place: 'live' })
+    const bundle = p.bundle as { cities: Record<string, unknown>[] }
+    const uid = '01KVMP00000000000000000099'
+    p.bundle = { ...bundle, cities: [...bundle.cities, { ...bundle.cities.find(c => c.id === 'pelagic/engine/lead'), id: 'pelagic/engine', uid, name: 'Engine', live: false }] }
+    ;(p.assemble as () => void)()
+    ;(p.goTarget as (t: object) => void).call(page, { kind: 'district', id: 'pelagic/engine' })
+    expect(dock().querySelector('.map-work-foot')!.textContent).toBe('Sending this starts its session.')
+    type('Look at the cache')
+    await settle()
+    expect(calls.at(-1)).toMatchObject({ path: '/api/v1/dispatch', body: { fiber_id: uid, origin: 'umber', user_message: 'Look at the cache' } })
+    phone.press('Read')
+    expect(dock().hidden).toBe(true)
+    expect(page.el.querySelector('.rd-note')).toBeTruthy()
+    phone.press('Open in Rex ›')
+    expect(calls.at(-1)).toStrictEqual({ path: '/api/v1/go', body: { fiber_id: uid, origin: 'umber', platform: 'ios' } })
+    phone.press('← Engine')
+    expect(page.el.querySelector('.rd-title')!.textContent).toBe('Engine')
+    expect(page.el.querySelector('.rd-note')).toBeNull()
+  })
+
+  it('opens a note in Rex from the daemon that serves the map', () => {
+    const world = mountNotes()
+    const phone = onPhone(world as unknown as ReturnType<typeof mountWorld>, { went: true, place: 'view' })
+    world.go(NOTE)
+    phone.press('Open in Rex ›')
+    expect(world.calls).toStrictEqual([{ path: '/api/v1/go', body: { fiber_id: 'solstice/old/note-0', platform: 'ios' } }])
   })
 })

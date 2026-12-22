@@ -68,6 +68,7 @@ With `~/.config/shuttle/people.json` active ([Who may call the daemon](../shuttl
   - `images`: up to 8 base64 PNG/JPEG/GIF/WebP objects (20 MiB total; 32 MiB request cap), stored under `<data dir>/images/<sha256>.<ext>` for 30 days after the last send and appended as `[Image: <path>]`.
   - `resume_mode`: `previous`, `fresh`, `continue` (live → paste; clean handoff → fresh; otherwise resume/cold start), or omitted (autonomous rule). `existing_only: true` requires a live worker (`422 no_live_worker`).
   - Forced starts validate `project_dir` and arm/reopen before spawning (`422 {reason: "arm_refused", host, message, needs?}`; `needs: "project_dir"` prompts resend with confirmed `project_dir`). Poller call timeouts (30s) answer `202 {queued: true, reason: "poller_busy"}`.
+  - An owner that does not answer a forwarded write within 40s answers `504 {dispatched: null, reason: "forward_timeout", message}`: it may still have run. `POST /capture` answers the same with `spawned: null`. A request that never reached the owner is `502 {reason: "forward_failed"}`.
 - **`POST /deliver`** takes `{fiber_id, text, from?, message_id?, not_before?, context_only?, wake?, resume_mode?, notify_when_idle?, attachments?, live_input?, person?, origin?}`.
   - Agent messages enqueue into the owner's durable inbox (`202` with `delivery: "context"`, status `woken|followed_up|delivered|held|starting|queued`, and `consumed`; future `not_before` returns `202 status: "scheduled"`). `resume_mode: "fresh"` obeys armed/quarantine gates (`200`, `202`, or `409`). `notify_when_idle: true` without `text` subscribes `from` to one idle notice (`message_id` required).
   - Human lines (`from: "human"` or `live_input: true` for voice) are recorded and deduplicated before terminal paste or `From User:` launch (`delivery: "input"`, `duplicate: true` on retry; ambiguous pastes settle `unknown` without auto-retry). A human line on a cross-person fiber posts back instead of launching (`delivery: "post"`).
@@ -110,6 +111,7 @@ With `~/.config/shuttle/people.json` active ([Who may call the daemon](../shuttl
 | `POST /go` | owner-routed | Show a fiber's live worker or view-only Rex place (`{fiber_id, origin, platform?, live_only?}`), or open a global Rex tab (`{"target": "desk"\|"map"\|"channels"}`). The Mac's app moves unless `platform` is `"ios"` or `client_id` names the Rex app that asked |
 | `POST /rex/page-focus` | local | iOS `page-holder.sh` Focus-In/tap hook opening loopback URLs in Rex's in-app browser and bouncing worker splits back to Chat |
 | `GET /palette` | local (cached) | Entries and contextual lifecycle actions for Rex's `⌘P` palette (`session_id`, `window_id`, `block_id`) |
+| `GET /now` | local (cached) | What waits on the human, what runs and what just ended across the fleet, one row a thread with the words to read (`items`), and the agents recent threads ran (`starts`), for Rex's **Shuttle: Now…** |
 | `POST /palette/focus` | local | Record the focused fiber for a Rex Desk/Map/Channels tab (`{page, fiber_id?, origin?}`) |
 | `GET /map/terrain` | local + composite | Aggregated Fleet Map terrain graph, live overlay, DFS fiber `tree`, and `treeLinks`. A leaf's title and uid are left out, and a closed thread is its row in `tree` (`at`) with what the row does not say (cached 120s with stale-while-revalidate, across restarts too; gzip and `ETag`/304; `X-Shuttle-Cache: stale` while a newer map is being built; respects `.gitignore` and `map.json`, whose `quiet` lists continents where an ask shows as resting because it is someone else's to answer) |
 | `GET /map/names` | local (cached) | The titles and uids of every fiber in the place at `?under=<path>`, or of the whole map without it: `{tree: [[parent, segment, title, uid], …]}`, whose first row is the place (gzip and `ETag`/304) |
@@ -166,7 +168,7 @@ Composites refresh remotes on demand (1-minute cache, 5s fetch timeout, disk fal
 | --- | --- | --- |
 | `POST /claim` | owner-routed | Register a live terminal session (`tmux_session`, `tmux_pane`, optional `harness_pid`) as a fiber's worker |
 | `POST /migrate` | local owner | Move a live worker between two fibers on the same host ([Worker migration](#worker-migration)) |
-| `POST /rehome` | orchestrated | Move a constitution to `target_host` (`{fiber, target_host, origin?, project_dir?, fiber_path?}`) |
+| `POST /rehome` | orchestrated | Move a constitution to `target_host` (`{fiber, target_host, origin?, project_dir?, fiber_path?}`); `504` `takeover_unconfirmed` = the target may still take it over and nothing was released, so send the same move again |
 | `POST /sessions/resume` | local | Resume a past session (fiber's own or standalone terminal) |
 | `POST /sessions/input` | host-addressed | Paste `{session_uuid, text}` into a live owned Codex terminal (`404`/`503` = nothing typed, `502` = ambiguous) |
 | `POST /sessions/receiver` | host-addressed | Probe live native Codex PID and process start for `{session_uuid}` |

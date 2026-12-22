@@ -302,7 +302,10 @@ defmodule Shuttle.Migration do
   # A renamed terminal keeps its run script's launch receipt.
   defp renamed(backend, runner, from, to, identity) do
     with :ok <- rename(backend, runner, to, identity),
-         do: Shuttle.Terminal.Receipts.move(from, to)
+         :ok <- Shuttle.Terminal.Receipts.move(from, to) do
+      Shuttle.Terminal.remember_holder(to, backend)
+      :ok
+    end
   end
 
   defp rename(Rex, runner, to, %{"session_id" => sid, "block_id" => bid}),

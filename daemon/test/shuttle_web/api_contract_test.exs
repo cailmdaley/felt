@@ -96,6 +96,20 @@ defmodule ShuttleWeb.ApiContractTest do
     assert %{"delivered" => nil, "reason" => "forward_timeout"} =
              assert_contract(conn, "/deliver")
 
+    # What the owner may have done is never a definite failure: its caller
+    # would start the work a second time.
+    for path <- ~w(/capture /fiber/create /dispatch /kill) do
+      request = Jason.encode!(%{origin: "edge", fiber_id: "work/item", prompt: "hello"})
+      conn = post(api_conn(), "/api/v1" <> path, request)
+      assert conn.status == 504
+
+      assert %{"reason" => "forward_timeout", "message" => message} =
+               body = assert_contract(conn, path)
+
+      assert message =~ "may still have gone through"
+      assert {body["spawned"], body["dispatched"]} == {nil, nil}
+    end
+
     # The owner's JSON 404 reaches a lifecycle caller relayed as text/plain;
     # only a retryable 503 keeps its JSON media type.
     missing = ~s({"error_code":"fiber_not_found","host":"edge","fiber":"work/item","error":"x"})

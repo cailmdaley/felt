@@ -5,6 +5,7 @@ defmodule Shuttle.Terminal.Rex.Viewer do
   """
 
   require Logger
+  import Shuttle.RunScript, only: [shell_single_quote: 1]
 
   alias Shuttle.{Env, Rex}
   alias Shuttle.Terminal.Rex, as: Backend
@@ -217,7 +218,7 @@ defmodule Shuttle.Terminal.Rex.Viewer do
   defp viewer_command(name, destination) do
     # ssh joins its command arguments before the remote shell parses them.
     # Quote that shell's target as well as the viewer's local argv.
-    remote = Enum.map_join(["tmux", "attach", "-t", "=" <> name], " ", &Backend.quote_sh/1)
+    remote = Enum.map_join(["tmux", "attach", "-t", "=" <> name], " ", &shell_single_quote/1)
     {:ok, ["ssh", "-tt", "--", destination, remote]}
   end
 
@@ -283,7 +284,7 @@ defmodule Shuttle.Terminal.Rex.Viewer do
     script =
       "unset TMUX TMUX_PANE\n" <>
         Rex.environment_script() <>
-        Enum.map_join(argv, " ", &Backend.quote_sh/1) <> "\n"
+        Enum.map_join(argv, " ", &shell_single_quote/1) <> "\n"
 
     spec =
       Backend.create_spec(label, Env.home(), "", [])

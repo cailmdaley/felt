@@ -60,7 +60,8 @@ PIDPATTERN := [b]in/rel[^/]*/releases/.*/start
 # So every mix target drops those variables and every PATH entry under this
 # checkout's bin/rel* release directories.
 MIX_PATH := $(shell printf '%s' "$$PATH" | tr ':' '\n' | awk -v r='$(CURDIR)/bin/rel' 'index($$0, r) != 1' | paste -sd: -)
-MIX := env -u ROOTDIR -u BINDIR -u PROGNAME -u EMU PATH='$(MIX_PATH)' mix
+MIX_HOST := env -u ROOTDIR -u BINDIR -u PROGNAME -u EMU PATH='$(MIX_PATH)'
+MIX := $(MIX_HOST) mix
 # Keep-alive knobs, all optional and owned by `shuttle daemon install` — labels,
 # unit/plist paths, login-shell PATH capture and per-OS ssh-agent defaults live
 # there, so a fetched release installs the same supervisor as these targets.
@@ -170,16 +171,6 @@ else
 	@command -v felt >/dev/null 2>&1 || { echo "felt not found on PATH and no Go toolchain to build it — install both CLIs first."; exit 1; }
 	@command -v shuttle >/dev/null 2>&1 || { echo "shuttle not found on PATH and no Go toolchain to build it — install shuttle first."; exit 1; }
 endif
-	cd daemon && $(MIX) deps.get
-	cd daemon && $(MIX) shuttle.gen_version
-	@# Regenerate the .app spec before assembling. Mix rewrites it only when
-	@# mix.exs is NEWER than the existing spec, and mix.exs now takes its
-	@# version from $$SHUTTLE_VERSION — an env change touches no mtime. So a
-	@# build that once stamped a release tag would keep reporting that tag from
-	@# every later plain `make daemon` (verified: it does). --force makes the
-	@# local path match what release.yml does for the same reason.
-	cd daemon && MIX_ENV=prod $(MIX) compile
-	cd daemon && MIX_ENV=prod $(MIX) compile.app --force
 	@# Every assembly has a permanent pathname. Selection canonicalizes the
 	@# convenience symlink; a later build cannot replace a selected VM's BEAMs.
 	@set -eu; \
@@ -189,14 +180,7 @@ endif
 	trap 'rm -rf "$$assembly" "$$generation" "$$generation.link"' 0; \
 	touch "$$assembly/.assembling"; \
 	mv "$$assembly" "$$generation"; \
-	(cd daemon && MIX_ENV=prod $(MIX) release shuttled --path "$$generation"); \
-	if [ -f ui/dist/index.html ]; then \
-	  for app in "$$generation"/lib/shuttle-*; do \
-	    mkdir -p "$$app/priv/ui"; \
-	    rm -rf "$$app/priv/ui/dist"; \
-	    cp -R ui/dist "$$app/priv/ui/"; \
-	  done; \
-	fi; \
+	$(MIX_HOST) sh scripts/build-daemon-release.sh "$$generation"; \
 	python3 -c 'import os,sys; dest,gen=sys.argv[1:]; os.symlink(os.path.basename(gen), gen+".link"); os.replace(gen+".link",dest)' "$(CURDIR)/bin/rel-built" "$$generation"; \
 	trap - 0; \
 	rm "$$generation/.assembling"

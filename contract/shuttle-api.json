@@ -24,6 +24,7 @@
         "POST /go",
         "POST /rex/page-focus",
         "GET /palette",
+        "GET /now",
         "POST /palette/focus",
         "GET /map/terrain",
         "GET /map/names",
@@ -663,6 +664,16 @@
                 }
               }
             }
+          },
+          "504": {
+            "description": "The owning host did not answer in time and may still have done this, or this daemon's Poller is busy and starts it later (reason poller_busy); spawned is null.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForwardTimeout"
+                }
+              }
+            }
           }
         }
       }
@@ -811,6 +822,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/BootUnavailable"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The owning host did not answer in time and may still have done this; look for the fiber before creating it again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForwardTimeout"
                 }
               }
             }
@@ -1022,6 +1043,16 @@
                       "$ref": "#/components/schemas/BootUnavailable"
                     }
                   ]
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The owning host did not answer in time and may still have done this; dispatched is null.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForwardTimeout"
                 }
               }
             }
@@ -1819,6 +1850,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/BootUnavailable"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The owning host did not answer in time and may still have done this; read the worker before trying again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForwardTimeout"
                 }
               }
             }
@@ -3126,6 +3167,44 @@
           "reason",
           "origin",
           "error"
+        ]
+      },
+      "ForwardTimeout": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string",
+            "enum": [
+              "forward_timeout",
+              "poller_busy"
+            ]
+          },
+          "queued": {
+            "const": true,
+            "description": "With poller_busy: this daemon still holds the capture and starts it later."
+          },
+          "message": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "origin": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "spawned": {
+            "type": "null"
+          },
+          "dispatched": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "reason",
+          "message"
         ]
       },
       "MessageReceipt": {

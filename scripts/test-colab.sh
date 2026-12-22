@@ -20,8 +20,9 @@ repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 
 # Toolchain versions matching .github/workflows/ci.yml and go.mod.
 go_version=$(awk '$1 == "toolchain" { t = substr($2, 3) } $1 == "go" { g = $2 } END { print t ? t : g }' "$repo/go.mod")
-otp_major="28"
-elixir_minor="1.19"
+eval "$(sh "$repo/scripts/toolchain-env.sh")"
+otp_major=$OTP_MAJOR
+elixir_minor=$ELIXIR_MINOR
 node_major="22"
 
 keep=0

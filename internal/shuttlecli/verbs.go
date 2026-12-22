@@ -129,10 +129,18 @@ written.`,
 				if draft || closed {
 					flags = append(flags, "--disabled")
 				}
-				if err := delegate(cmd, a.installCmd(), args, localFlag(flags)...); err != nil || draft || !closed {
+				if err := delegate(cmd, a.installCmd(), args, localFlag(flags)...); err != nil || draft {
 					return err
 				}
-				return delegate(cmd, a.resumeCmd(), args, localFlag(nil)...)
+				if closed {
+					return delegate(cmd, a.resumeCmd(), args, localFlag(nil)...)
+				}
+				// A daemon's first start holds launches, so this is where
+				// someone's first task would wait without a word.
+				if owner, err := a.resolveOwnHost(host); err == nil && !local && a.ownerBootQuarantine(owner) {
+					a.printBootHold(owner, fiber)
+				}
+				return nil
 			}
 
 			if host != "" && host != block.Host {
