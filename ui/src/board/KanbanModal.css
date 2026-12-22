@@ -63,6 +63,16 @@
   border-color: color-mix(in srgb, var(--kbn-you) 50%, transparent);
   color: color-mix(in srgb, var(--kbn-you) 88%, var(--kbn-ink));
 }
+/* The rows are the last read's: one line, quieter than a banner. */
+.kbn-stale {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 4px 20px 0;
+  color: var(--kbn-ink-soft);
+  font-size: var(--type-note);
+}
+.kbn-stale[hidden] { display: none; }
 /* The page's column. The board scrolls vertically; each Desk column scrolls its own cards. */
 .kbn-body {
   flex: 1;
@@ -445,8 +455,7 @@
   border-style: dashed;
   background: color-mix(in srgb, var(--kbn-owed-bright) 4%, transparent);
 }
-/* The error state replaces the whole Desk, taking the column heads — and with
-   them the only refresh control — off screen. This is that control. */
+/* The read on demand of a page that shows a failure, or the last read's rows. */
 .kbn-error-retry {
   flex: 0 0 auto;
   padding: 3px 12px;
