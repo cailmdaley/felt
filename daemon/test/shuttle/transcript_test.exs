@@ -21,8 +21,37 @@ defmodule Shuttle.TranscriptTest do
 
     assert %{availability: :available_local, source_path: ^path, harness: "claude-code"} =
              Transcript.resolve(@session, root: root)
+  end
 
-    assert {:ok, ^path} = Transcript.bytes(@session, root: root)
+  test "a digest covers the bytes it counts while the harness appends", %{root: root} do
+    path = Path.join(root, "live.jsonl")
+    File.write!(path, String.duplicate("a line of transcript\n", 1_000_000))
+    test = self()
+
+    writer =
+      spawn_link(fn ->
+        File.open!(path, [:append], fn file ->
+          send(test, :appending)
+          append_until_told(file)
+        end)
+      end)
+
+    assert_receive :appending, 5_000
+    {count, sha} = Transcript.digest(path)
+    send(writer, :stop)
+
+    counted = path |> File.read!() |> binary_part(0, count)
+    assert sha == Base.encode16(:crypto.hash(:sha256, counted), case: :lower)
+  end
+
+  defp append_until_told(file) do
+    receive do
+      :stop -> :ok
+    after
+      0 ->
+        IO.binwrite(file, "more\n")
+        append_until_told(file)
+    end
   end
 
   describe "path/2" do
@@ -95,8 +124,5 @@ defmodule Shuttle.TranscriptTest do
 
     assert %{availability: :transcript_missing, host: "candide", harness: "codex"} =
              Transcript.resolve(@session, root: root, ledger_path: ledger)
-
-    assert {:error, :transcript_missing} =
-             Transcript.bytes(@session, root: root, ledger_path: ledger)
   end
 end
