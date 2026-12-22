@@ -20,15 +20,12 @@ export interface WorldXZ {
 export interface SeaAnchorConfig {
   sea?: string
   biome?: string
-  x?: number
-  z?: number
 }
 
 export type MapSeaEntry = string | SeaAnchorConfig
 
 export interface MapConfig {
   seas?: Record<string, MapSeaEntry>
-  pins?: Record<string, Axial>
 }
 
 export interface FiberItem {
@@ -186,7 +183,6 @@ export interface PlacedArea extends AreaInput {
   /** Where its name goes: inside its land (or the seat), near the middle. */
   x: number
   z: number
-  elevation: number
   /** Its land's size across in world units, the square root of its area (0 without land). */
   extent: number
 }
@@ -205,8 +201,6 @@ export interface PlacedCity extends CityInput {
   r: number
   x: number
   z: number
-  local: Axial
-  elevation: number
   shared: boolean
   scenery?: string
 }
@@ -231,7 +225,6 @@ export interface PlacedRegion {
   extent: number
   x: number
   z: number
-  elevation: number
   recentRatio: number
   shared: boolean
 }
@@ -263,111 +256,53 @@ export interface PlacedPlainFiber {
   r: number
   x: number
   z: number
-  elevation: number
   shared: boolean
   hamletId?: string
 }
 
+/** One top-level store's land, called a continent since it once stood alone: now it may share a landmass. */
 export interface PlacedContinent extends ContinentInput {
-  sea: string
   biome: BiomeId
   topLevelBreadth: number
-  coarse: number
-  rc: number
+  /** The landmass it stands on. Those sharing one share a number. */
+  landmass: number
   q: number
   r: number
-  fq: number
-  fr: number
   x: number
   z: number
+  /** How far its land reaches from its middle. */
+  reach: number
   areas: PlacedArea[]
-  highland: number
   citedBy: number
   fibers: PlacedCity[]
-  peak: number
+  /** Its land, in tiles. */
   land: number
 }
 
-export interface CoarseCell extends Axial, WorldXZ {
-  fq: number
-  fr: number
-  level: 1
-  continent: string
-  area: string
-  height: number
-  coast: boolean
-  valley: boolean
-  river: boolean
-  citedBy: number
-  maxDepth: number
-  recentRatio: number
-  decisionCount: number
-  mass: number
-}
-
 export interface FineTile extends Axial, WorldXZ {
-  level: 2
   continent: string
   /** The country that owns most of the tile, or the continent where it is the seat's. */
   area: string
-  cell: string
-  height: number
-  valley: boolean
-  river: boolean
+  landmass: number
   coast: boolean
-  citedBy: number
-  depth: number
-  recentRatio: number
-  decisionCount: number
 }
 
-export interface MicroHex extends Axial, WorldXZ {
-  level: 3
-  parentTile: string
-  cell: string
+/** A quarter of a tile, the grain land is divided at. */
+export interface LandHex extends Axial, WorldXZ {
   continent: string
   /** The country (depth 1) that owns the cell, or the continent where it is the seat's. */
   area: string
   /** The county (depth 2) that owns the cell, or `area` when not subdivided to depth 2. */
-  county?: string
+  county: string
   /** The deepest region (depth 0..N) that owns the cell. */
-  region?: string
-  height: number
-  valley: boolean
-  river: boolean
-  coast: boolean
-  citedBy: number
-  depth: number
-  recentRatio: number
-}
-
-export interface LandRoad {
-  continent: string
-  from: string | null
-  to: string
-  points: Axial[]
-}
-
-export interface RiverRoute {
-  continent: string
-  link: [string, string] | null
-  fromArea?: string
-  toArea?: string
-  weight: number
-  points: Axial[]
-}
-
-export interface SeaLanePoint extends WorldXZ {
-  sea: boolean
+  region: string
 }
 
 export interface SeaLane {
   a: string
   b: string
   weight: number
-  arcLength: number
-  step: number
-  points: SeaLanePoint[]
+  points: WorldXZ[]
 }
 
 export interface AtlasLayout {
@@ -378,14 +313,8 @@ export interface AtlasLayout {
   /** Every non-Shuttle fiber placed on its own land. */
   plainFibers: PlacedPlainFiber[]
   tiles: FineTile[]
-  cells: CoarseCell[]
-  level1: CoarseCell[]
-  level2: FineTile[]
-  level3: MicroHex[]
-  roads: LandRoad[]
-  rivers: RiverRoute[]
+  cells: LandHex[]
   lanes: SeaLane[]
-  heightMode: HeightMode
 }
 
 export interface TileOwner {

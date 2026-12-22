@@ -26,8 +26,6 @@ export interface LandSource {
   size: number
   x0: number
   z0: number
-  /** How many continents the tiles are grouped into. */
-  groups: number
   note: {
     x: ArrayLike<number>
     z: ArrayLike<number>
@@ -40,7 +38,6 @@ export interface LandSource {
   tile: {
     x: ArrayLike<number>
     z: ArrayLike<number>
-    group: ArrayLike<number>
     /** Its country's tone of earth, 0 (gold) to 1 (sage). */
     tone: ArrayLike<number>
   }
@@ -370,40 +367,26 @@ class Fields {
   }
 }
 
-/** Above zero on land: the ground each area owns, its edge worn from the scale of a gulf to that of a cove. */
+/** Above zero on land: the tiles laid out for the notes, their edge worn from the scale of a bay to that of a cove. */
 function coastline(src: LandSource, fields: Fields): (x: number, z: number) => number {
   const { size, x0, z0, tile, note } = src
-  const ground = fields.splat(tile, 5.2, () => 1),
-    solid = quantile(ground, 0.97)
+  const ground = fields.splat(tile, 1.9, () => 1),
+    offing = fields.splat(tile, 6, () => 1),
+    solid = quantile(ground, 0.97),
+    around = quantile(offing, 0.97)
   const near = fields.splat(note, 1.0, () => 1)
-  // two continents that pull equally leave a strait between them
-  const strait = new Float32Array(ground.length),
-    first = new Float32Array(ground.length),
-    second = new Float32Array(ground.length)
-  for (let k = 0; k < src.groups; k++) {
-    const share = fields.splat(tile, 6.5, (q) => (tile.group[q] === k ? 1 : 0))
-    for (let i = 0; i < share.length; i++) {
-      if (share[i] > first[i]) {
-        second[i] = first[i]
-        first[i] = share[i]
-      } else if (share[i] > second[i]) second[i] = share[i]
-    }
-  }
-  for (let i = 0; i < strait.length; i++) strait[i] = first[i] > 1e-6 ? second[i] / first[i] : 0
 
   return (x, z) => {
-    const wx = x + 6.5 * fbm(x * 0.055, z * 0.055, 5) + 1.1 * fbm(x * 0.33 + 9, z * 0.33, 5)
-    const wz = z + 6.5 * fbm(x * 0.055 + 40, z * 0.055 + 7, 5) + 1.1 * fbm(x * 0.33, z * 0.33 + 31, 5)
-    const owned = min(1, fields.read(ground, wx, wz) / solid),
-      parted = fields.read(strait, wx, wz)
-    const gulf = fbm(x * 0.042 + 3, z * 0.042 + 8, 3),
-      cove = fbm(x * 0.17 + 13, z * 0.17 + 8, 6)
-    let v = owned - 0.2 + 0.34 * gulf * ramp(1.05, 0.3, owned) + 0.4 * cove * ramp(0.95, 0.2, owned)
-    v -= 0.55 * ramp(0.3, 0.75, parted)
-    // islands along drowned ridges
-    const ridge = 1 - abs(fbm(x * 0.075 + 60, z * 0.075 + 20, 5)) * 2.6
-    const island = (ridge - 0.74) * 1.1 + 0.55 * cove - 0.1
-    v = max(v, island - 0.9 * ramp(0.05, 0, owned) - 0.9 * ramp(0.28, 0.6, parted))
+    const wx = x + 2.2 * fbm(x * 0.13, z * 0.13, 5) + 1.1 * fbm(x * 0.36 + 9, z * 0.36, 6)
+    const wz = z + 2.2 * fbm(x * 0.13 + 40, z * 0.13 + 7, 5) + 1.1 * fbm(x * 0.36, z * 0.36 + 31, 6)
+    const owned = min(1, fields.read(ground, wx, wz) / solid)
+    const bay = fbm(x * 0.09 + 3, z * 0.09 + 8, 4),
+      cove = fbm(x * 0.24 + 13, z * 0.24 + 8, 6)
+    let v = owned - 0.36 + (0.42 * bay + 0.62 * cove) * ramp(1.0, 0.4, owned) * ramp(0.02, 0.26, owned)
+    // skerries on the shelf, close in and small, since no note stands on them
+    const shelf = ramp(0.03, 0.2, fields.read(offing, x, z) / around) * ramp(0.2, 0.02, owned)
+    const reef = 1 - abs(fbm(x * 0.12 + 60, z * 0.12 + 20, 5)) * 3
+    v = max(v, (reef - 0.86) * 1.2 + 0.7 * cove - 0.34 - 0.9 * (1 - shelf))
     v -= 0.9 * ramp(13, 5, min(x - x0, z - z0, x0 + size - x, z0 + size - z)) // open sea all round
     return max(v, min(0.42, fields.read(near, x, z)) - 0.3 + 0.1 * cove) // no note stands in the sea
   }
