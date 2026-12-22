@@ -128,6 +128,22 @@ describe('planning towns', () => {
     const nearest = split.reduce((a, b) => (Math.hypot(b.x - town.x, b.z - town.z) < Math.hypot(a.x - town.x, a.z - town.z) ? b : a))
     expect(nearest.id).toMatch(/^split\//)
   })
+  it('stands a town where the eye, which looks north, can see it past a hill', () => {
+    const was = plan.towns.find((t) => t.id === 'kitchen')!
+    const height = land.height.slice()
+    for (let j = 0, i = 0; j < land.n; j++) {
+      for (let k = 0; k < land.n; k++, i++) {
+        const x = land.x0 + (k / (land.n - 1)) * land.size,
+          z = land.z0 + (j / (land.n - 1)) * land.size
+        if (Math.abs(x - was.x) < 3 && z > was.z + was.r + 0.4 && z < was.z + was.r + 1.6) height[i] += 3
+      }
+    }
+    const { towns } = planTowns(all, { ...land, height }),
+      now = towns.find((t) => t.id === 'kitchen')!
+    const before = (t: { x: number; z: number }) => Math.abs(t.x - was.x) < 3 && t.z < was.z + was.r + 1.6 && t.z > was.z - 6
+    expect(before(was)).toBe(true)
+    expect(before(now)).toBe(false)
+  })
   it('plans the same towns every time', () => {
     expect(planTowns(all, land)).toEqual(plan)
   })

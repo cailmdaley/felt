@@ -388,6 +388,13 @@ class Ground {
     const { x0, z0 } = this.land
     return clamp(floor((z - z0) / this.d), 0, this.n - 1) * this.n + clamp(floor((x - x0) / this.d), 0, this.n - 1)
   }
+  /** How steeply the land to the south climbs over a place: the eye always looks north, so a hill there hides it. */
+  veil(x: number, z: number, r: number): number {
+    const y = this.height(x, z)
+    let most = 0
+    for (let s = r + 0.3; s < 14; s *= 1.16) most = max(most, (this.height(x, z + s) - y) / s)
+    return most
+  }
   /** Dry, and not so steep that a house would slide off. */
   fit(x: number, z: number, steepest: number): boolean {
     return this.height(x, z) > 0.055 && this.river(x, z) < 0.12 && this.fall(x, z)[2] < steepest
@@ -431,7 +438,6 @@ class Near {
 
 // ---- where a town stands
 
-/** Level ground near water, close to where its notes lie. */
 /** The note nearest each cell of the coarse grid: whose land it is. */
 function nearestNote(notes: readonly Dweller[], g: Ground): Int32Array {
   const { n, d } = g,
@@ -464,12 +470,16 @@ function nearestNote(notes: readonly Dweller[], g: Ground): Int32Array {
   return whose
 }
 
+/** The slope at which the eye looks down on a town close by. Land that climbs faster to the south stands before it. */
+const IN_SIGHT = 0.34
+
 /** Whether `d` stands somewhere above `t`. */
 function holds(d: Draft, t: Draft | null): boolean {
   while (t && t !== d) t = t.parent
   return !!t
 }
 
+/** Level ground near water, in sight, close to where its notes lie. */
 function site(d: Draft, g: Ground, taken: Near, whose: (cell: number) => Draft): void {
   d.homes = d.wards.reduce((a, w) => a + w.length, 0)
   const r = (d.r = 0.12 + LOT * 0.62 * sqrt(d.homes)),
@@ -501,9 +511,10 @@ function site(d: Draft, g: Ground, taken: Near, whose: (cell: number) => Draft):
         owner = whose(at)
       // Its own land first, then a folder's inside it, and a neighbour's only when there is no other.
       const abroad = owner === d ? 0 : holds(d, owner) ? 0.4 : 3
-      const cost =
+      let cost =
         abroad +
         (s / reach) ** 2 * 0.7 + (steep / 0.3) ** 2 + wet * 3 + sm(1.7, 3.2, h) * 2 - 0.55 * exp(-(((w - r - 0.1) / 0.6) ** 2))
+      if (cost < best) cost += sm(IN_SIGHT * 0.8, IN_SIGHT, g.veil(x, z, r)) * 4
       if (cost < best) {
         best = cost
         bx = x
