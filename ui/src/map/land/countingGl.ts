@@ -3,7 +3,7 @@
 
 /** Bytes to a pixel, by the names the land uses. */
 const BYTES: Record<string, number> = {
-  RGBA8: 4, RGB8: 3, R8: 1, R32F: 4, RGBA16F: 8, R11F_G11F_B10F: 4, DEPTH_COMPONENT24: 4,
+  RGBA8: 4, RGB8: 3, RG8: 2, R8: 1, R32F: 4, RGBA16F: 8, R11F_G11F_B10F: 4, DEPTH_COMPONENT24: 4,
 }
 const KINDS: Record<string, string> = {
   float: 'FLOAT', int: 'INT', vec2: 'FLOAT_VEC2', vec3: 'FLOAT_VEC3', vec4: 'FLOAT_VEC4', mat4: 'FLOAT_MAT4', sampler2D: 'SAMPLER_2D',
@@ -17,6 +17,8 @@ export interface Work {
 }
 interface Made {
   bytes?: number
+  /** Room for smaller copies is counted already. */
+  copies?: boolean
   source?: string
   uniforms?: { name: string; type: number; size: number }[]
 }
@@ -80,10 +82,14 @@ export class CountingGl {
         }
       },
       viewport: (_x: number, _y: number, w: number, h: number) => (area = w * h),
-      texImage2D: (_t: number, _l: number, format: number, w: number, h: number) => (texture!.bytes = size(format, w, h)),
+      texImage2D: (_t: number, _l: number, format: number, w: number, h: number) =>
+        Object.assign(texture!, { bytes: size(format, w, h), copies: false }),
       texStorage2D: (_t: number, levels: number, format: number, w: number, h: number) =>
-        (texture!.bytes = size(format, w, h) * (levels > 1 ? 4 / 3 : 1)),
-      generateMipmap: () => (texture!.bytes! *= 4 / 3),
+        Object.assign(texture!, { bytes: size(format, w, h) * (levels > 1 ? 4 / 3 : 1), copies: levels > 1 }),
+      generateMipmap: () => {
+        if (!texture!.copies) texture!.bytes! *= 4 / 3
+        texture!.copies = true
+      },
       renderbufferStorageMultisample: (_t: number, samples: number, format: number, w: number, h: number) =>
         (buffer!.bytes = size(format, w, h) * Math.max(1, samples)),
       drawArrays: (_m: number, _f: number, n: number) => count(n / 3),

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { CountingGl, textureReads } from './countingGl'
 import { Engine, type Eye } from './engine'
+import { Forest } from './forest'
 import { MOVING_PIXELS, Pace } from './pace'
 import { raise, type LandSource } from './raise'
 import { TERRAIN_FS, WATER_FS } from './shaders'
@@ -43,6 +44,7 @@ function world(): LandSource {
 const gl = new CountingGl(PHONE.bw, PHONE.bh),
   engine = new Engine(gl.context, true),
   pace = new Pace(true)
+engine.stand(new Forest())
 for (const land of raise(world(), 512)) if (land) engine.setLand(land)
 engine.setLights(Array.from({ length: 40 }, (_, i) => ({ x: i - 20, z: i % 9, kind: i % 9 ? 'review' : 'ask' })))
 const eye = (dist: number): Eye => ({ x: 0, z: 0, dist, pitch: 0.34 + 0.46 * Math.min(1, dist / 150), fov: 0.8 })
