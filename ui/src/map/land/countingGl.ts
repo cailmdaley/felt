@@ -26,6 +26,8 @@ interface Made {
 export class CountingGl {
   readonly context: WebGL2RenderingContext
   work: Work = { draws: 0, triangles: 0, pixels: 0 }
+  /** The most bytes ever held at once. */
+  peak = 0
   private readonly held = new Set<Made>()
 
   constructor(width: number, height: number) {
@@ -41,6 +43,7 @@ export class CountingGl {
       buffer: Made | null = null,
       area = 0
     const count = (triangles: number) => {
+      this.peak = Math.max(this.peak, this.bytes)
       this.work.draws++
       this.work.triangles += triangles
       this.work.pixels += area

@@ -658,7 +658,7 @@ export class Engine {
       this.stood = from
       for (const s of this.standing) s.dirty = false
       screen.poured = null
-    } else if (this.gl.small) this.dropSamples(screen)
+    } else if (this.gl.small) for (const s of this.screens) this.dropSamples(s)
 
     // the living half
     const pour = () =>
