@@ -1,8 +1,9 @@
 package shuttlecli
 
 import (
-	"github.com/cailmdaley/felt/internal/felt"
 	"testing"
+
+	"github.com/cailmdaley/felt/internal/felt"
 )
 
 func TestRestUntil(t *testing.T) {

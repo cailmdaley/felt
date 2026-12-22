@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/cailmdaley/felt/internal/atomicfile"
+	"github.com/cailmdaley/felt/internal/daemonclient"
 	"github.com/cailmdaley/felt/internal/felt"
 	"github.com/cailmdaley/felt/internal/harness"
 	"github.com/cailmdaley/felt/internal/messaging"
@@ -122,7 +123,7 @@ func (a *app) readSessionLedger(path string) (*sessionLedgerResponse, error) {
 	}
 	ledger, err := getDaemonJSON[sessionLedgerResponse](a, endpoint, "parsing session ledger")
 	if err != nil {
-		if isLifecycleTransportError(err) {
+		if daemonclient.Unreachable(err) {
 			return nil, fmt.Errorf("reading session provenance: %w (start the daemon with `make start` or set SHUTTLE_DAEMON_URL)", err)
 		}
 		return nil, err

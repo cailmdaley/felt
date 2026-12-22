@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -749,31 +748,23 @@ func (a *app) postMessageContext(ctx context.Context, request messaging.Request)
 		endpoint += "/files"
 		timeout = 120 * time.Second
 	}
-	client := a.daemonHTTPClient(timeout)
-	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	reply, err := a.daemon().Exchange(ctx, endpoint, payload, timeout, maxMessageReceiptBytes+1)
 	if err != nil {
 		return receipt, err
 	}
-	httpRequest.Header.Set("Content-Type", "application/json")
-	resp, err := client.Do(httpRequest)
-	if err != nil {
-		return receipt, fmt.Errorf("reaching daemon at %s: %w", endpoint, err)
+	if reply.ReadErr != nil {
+		return receipt, fmt.Errorf("reading message receipt: %w", reply.ReadErr)
 	}
-	defer resp.Body.Close()
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxMessageReceiptBytes+1))
-	if readErr != nil {
-		return receipt, fmt.Errorf("reading message receipt: %w", readErr)
-	}
-	if len(body) > maxMessageReceiptBytes {
+	if len(reply.Body) > maxMessageReceiptBytes {
 		return receipt, fmt.Errorf("reading message receipt: body exceeds %d bytes", maxMessageReceiptBytes)
 	}
-	if len(body) != 0 {
-		if decodeErr := json.Unmarshal(body, &receipt); decodeErr != nil {
+	if len(reply.Body) != 0 {
+		if decodeErr := json.Unmarshal(reply.Body, &receipt); decodeErr != nil {
 			return messaging.Receipt{}, fmt.Errorf("parsing message receipt: %w", decodeErr)
 		}
 	}
-	if receipt.MessageID == "" && resp.StatusCode >= 400 {
-		return messaging.Receipt{}, daemonStatusError{url: endpoint, status: resp.StatusCode, body: strings.TrimSpace(string(body))}
+	if receipt.MessageID == "" && reply.Status >= 400 {
+		return messaging.Receipt{}, reply.StatusError()
 	}
 	if receipt.MessageID != request.MessageID || receipt.Address != request.Address || receipt.Transport == "" {
 		return messaging.Receipt{}, fmt.Errorf("daemon returned a mismatched or incomplete message receipt; delivery is unknown")
@@ -800,8 +791,8 @@ func (a *app) postMessageContext(ctx context.Context, request messaging.Request)
 	if !validMessageFilesReceipt(request, receipt) {
 		return messaging.Receipt{}, fmt.Errorf("daemon returned mismatched or incomplete file receipts; delivery is unknown")
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return receipt, daemonStatusError{url: endpoint, status: resp.StatusCode, body: strings.TrimSpace(string(body))}
+	if reply.Status < 200 || reply.Status >= 300 {
+		return receipt, reply.StatusError()
 	}
 	return receipt, nil
 }

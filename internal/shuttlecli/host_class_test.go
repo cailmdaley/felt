@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cailmdaley/felt/internal/daemonclient"
 	"github.com/cailmdaley/felt/internal/shuttle"
 	"github.com/cailmdaley/felt/internal/sysenv/sysenvtest"
 )
@@ -223,7 +224,7 @@ func TestDaemonURL_FollowsListen(t *testing.T) {
 	setHostEnvIn(t, env, filepath.Join(t.TempDir(), "absent.json"), nil, map[string]string{"SHUTTLE_PORT": "4100"})
 	check := func(label, want string) {
 		t.Helper()
-		got, err := newApp(env).daemonURL()
+		got, err := newApp(env).daemon().URL()
 		if err != nil || got != want {
 			t.Errorf("%s: daemonURL = %q, %v; want %q", label, got, err, want)
 		}
@@ -287,50 +288,6 @@ func TestShuttleDeployChecksOwnerBeforeDaemonCall(t *testing.T) {
 			}
 			if strings.TrimSpace(string(got)) != tc.wantCalls {
 				t.Fatalf("calls = %q, want %q", got, tc.wantCalls)
-			}
-		})
-	}
-}
-
-func TestCheckResolvedDaemonPortOwnerSkipsOtherListeners(t *testing.T) {
-	t.Parallel()
-	for _, settings := range []hostSettings{
-		{Class: "single-user", listen: shuttle.Listener{Network: "tcp", Address: "127.0.0.1:4000"}},
-		{Class: "shared-multi-user", listen: shuttle.Listener{Network: "unix", Address: "/tmp/daemon.sock"}},
-	} {
-		if err := checkResolvedDaemonPortOwner(settings); err != nil {
-			t.Fatalf("check for %+v: %v", settings, err)
-		}
-	}
-}
-
-func TestIsSocketClassDaemonTCPMatchesLoopbackAddresses(t *testing.T) {
-	t.Parallel()
-	env := testEnv(t)
-	if runtime.GOOS != "linux" {
-		t.Skip("the owner check applies to Linux socket-class TCP listeners")
-	}
-	hostFile := filepath.Join(t.TempDir(), "host.json")
-	setHostEnvIn(t, env, hostFile, nil, nil)
-	if err := os.WriteFile(hostFile, []byte(`{"class":"shared-multi-user","listen":"tcp://127.0.0.1:4102"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		address string
-		want    bool
-	}{
-		{"127.0.0.1:4102", true},
-		{"127.0.0.2:4102", true},
-		{"[::1]:4102", true},
-		{"localhost:4102", true},
-		{"10.0.0.1:4102", false},
-		{"127.0.0.1:4103", false},
-	} {
-		t.Run(tc.address, func(t *testing.T) {
-			t.Parallel()
-			got, err := newApp(env).isSocketClassDaemonTCP("tcp", tc.address)
-			if err != nil || got != tc.want {
-				t.Fatalf("isSocketClassDaemonTCP(%q) = %v, %v; want %v", tc.address, got, err, tc.want)
 			}
 		})
 	}
@@ -469,20 +426,6 @@ func TestGetDaemon_DialsUnixSocket(t *testing.T) {
 // is an error naming the file, never a URL, and never a transport error: the
 // lifecycle verbs answer "daemon unreachable" with a local write, and a
 // malformed operator file must not take that path.
-func TestLifecycleOwnerCheckRefusalIsNotTransportError(t *testing.T) {
-	t.Parallel()
-	refusal := fmt.Errorf("reaching daemon at http://127.0.0.1:4000: %w", &daemonTCPOwnerCheckError{
-		address: "127.0.0.1:4000", uid: 2000, foreign: true,
-	})
-	var ownerErr *daemonTCPOwnerCheckError
-	if !errors.As(refusal, &ownerErr) {
-		t.Fatalf("error chain lost owner refusal: %v", refusal)
-	}
-	if isLifecycleTransportError(refusal) {
-		t.Fatalf("owner refusal was classified as a transport outage: %v", refusal)
-	}
-}
-
 func TestDaemonURL_BrokenHostFileFailsLoud(t *testing.T) {
 	t.Parallel()
 	env := testEnv(t)
@@ -490,19 +433,19 @@ func TestDaemonURL_BrokenHostFileFailsLoud(t *testing.T) {
 	setHostEnvIn(t, env, path, nil, nil)
 	for _, body := range []string{`{"class":"shared"}`, `{nope`, `{"listen":"tcp://0.0.0.0:4000"}`} {
 		_ = os.WriteFile(path, []byte(body), 0o600)
-		url, err := newApp(env).daemonURL()
+		url, err := newApp(env).daemon().URL()
 		if err == nil || url != "" {
 			t.Fatalf("%s: daemonURL = %q, %v; want an error", body, url, err)
 		}
 		if !strings.Contains(err.Error(), path) {
 			t.Errorf("%s: error %q does not name %s", body, err, path)
 		}
-		if isLifecycleTransportError(err) {
+		if daemonclient.Unreachable(err) {
 			t.Errorf("%s: error %q reads as a transport error", body, err)
 		}
 	}
 	env.Set("SHUTTLE_LISTEN", "tcp://10.0.0.5:4000")
-	if _, err := newApp(env).daemonURL(); err == nil || !strings.Contains(err.Error(), "SHUTTLE_LISTEN") || isLifecycleTransportError(err) {
+	if _, err := newApp(env).daemon().URL(); err == nil || !strings.Contains(err.Error(), "SHUTTLE_LISTEN") || daemonclient.Unreachable(err) {
 		t.Errorf("env listener: err = %v", err)
 	}
 }
@@ -516,7 +459,7 @@ func TestPostLifecycle_BrokenHostFileDoesNotFallBack(t *testing.T) {
 	setHostEnvIn(t, env, path, nil, nil)
 	_ = os.WriteFile(path, []byte(`{"class":"shared"}`), 0o600)
 	_, err := newApp(env).postLifecycle("resume", "x")
-	if err == nil || isLifecycleTransportError(err) || !strings.Contains(err.Error(), path) {
+	if err == nil || daemonclient.Unreachable(err) || !strings.Contains(err.Error(), path) {
 		t.Fatalf("err = %v", err)
 	}
 }

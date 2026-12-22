@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cailmdaley/felt/internal/daemonclient"
 	"github.com/cailmdaley/felt/internal/felt"
 	"github.com/cailmdaley/felt/internal/shuttle"
 	"github.com/cailmdaley/felt/internal/sysenv"
@@ -644,9 +645,6 @@ func TestShuttleResume_OwnerRefusalDoesNotWriteLocally(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("a root caller cannot distinguish a root listener from an unaccepted socket")
 	}
-	if !kernelShowsUnacceptedRowAsUIDZero(t) {
-		t.Skip("this kernel stamps an unaccepted connection with our own uid, so a non-root test cannot stage a refused owner")
-	}
 	ownHost(t, env, "test-host")
 
 	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
@@ -659,6 +657,10 @@ func TestShuttleResume_OwnerRefusalDoesNotWriteLocally(t *testing.T) {
 	if err := os.WriteFile(settingsPath, []byte(fmt.Sprintf(`{"class":"shared-multi-user","listen":"tcp://%s"}`, listener.Addr())), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	unaccepted := shuttle.Listener{Network: "tcp", Address: listener.Addr().String()}
+	if daemonclient.CheckListenerOwner(shuttle.HostClassShared, unaccepted) == nil {
+		t.Skip("this kernel stamps an unaccepted connection with our own uid, so a non-root test cannot stage a refused owner")
+	}
 	env.Set("SHUTTLE_DAEMON_URL", "http://"+listener.Addr().String())
 
 	dir, storage := newStore(t)
@@ -669,7 +671,7 @@ func TestShuttleResume_OwnerRefusalDoesNotWriteLocally(t *testing.T) {
 	}, nil)
 
 	out, err := runIn(t, env, dir, "resume", "f")
-	var ownerErr *daemonTCPOwnerCheckError
+	var ownerErr *daemonclient.OwnerCheckError
 	if !errors.As(err, &ownerErr) {
 		t.Fatalf("resume error = %v; want a TCP owner refusal\n%s", err, out)
 	}

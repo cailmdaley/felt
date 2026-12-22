@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/cailmdaley/felt/internal/daemonclient"
 	"github.com/cailmdaley/felt/internal/felt"
 	"github.com/cailmdaley/felt/internal/shuttle"
 	"github.com/spf13/cobra"
@@ -107,14 +108,14 @@ func (a *app) migrateWorker(cmd *cobra.Command, source, target *felt.Felt, rest,
 	if err != nil {
 		return nil, err
 	}
-	response, err := a.postDaemonContext(cmd.Context(), endpoint, body, daemonPostTimeout)
+	response, err := a.daemon().Post(cmd.Context(), endpoint, body, daemonPostTimeout)
 	if err != nil {
-		var status daemonStatusError
-		if errors.As(err, &status) && status.status >= 400 && status.status < 500 {
+		var status daemonclient.StatusError
+		if errors.As(err, &status) && status.Status >= 400 && status.Status < 500 {
 			var refusal struct {
 				Reason string `json:"reason"`
 			}
-			if json.Unmarshal([]byte(status.body), &refusal) == nil && refusal.Reason != "" && refusal.Reason != "rollback_failed" {
+			if json.Unmarshal([]byte(status.Body), &refusal) == nil && refusal.Reason != "" && refusal.Reason != "rollback_failed" {
 				return nil, err
 			}
 		}

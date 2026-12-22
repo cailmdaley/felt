@@ -1,7 +1,6 @@
 package shuttlecli
 
 import (
-	"bytes"
 	"encoding/json"
 	"time"
 
@@ -21,9 +20,6 @@ func (a *app) writeFiber(st *felt.Storage, f *felt.Felt) error {
 	if err != nil {
 		return nil
 	}
-	resp, err := a.daemonHTTPClient(500*time.Millisecond).Post(endpoint, "application/json", bytes.NewReader(body))
-	if err == nil {
-		resp.Body.Close()
-	}
+	_, _ = a.postDaemon(endpoint, body, 500*time.Millisecond)
 	return nil
 }

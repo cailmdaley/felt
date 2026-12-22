@@ -12,8 +12,8 @@ import (
 )
 
 // ownerCreateResponseError marks failures after the create POST was accepted.
-// remoteRouteError uses the response-read prefix to retain its uncertainty
-// path, so callers are told to inspect the owner before retrying.
+// remoteRouteError reports them as uncertain, so callers are told to inspect
+// the owner before retrying.
 type ownerCreateResponseError struct {
 	owner string
 	fiber string

@@ -16,6 +16,7 @@ felt/
 ├── internal/
 │   ├── feltcli/             felt command tree
 │   ├── shuttlecli/          shuttle command tree
+│   ├── daemonclient/        the CLI's HTTP client for the daemon, and its listener owner check
 │   ├── felt/                fiber storage, parsing, and generic frontmatter
 │   ├── shuttle/             Shuttle schema, registry, and orchestration
 │   ├── harness/             each harness's facts and transcript roots (docs/dev/harnesses.md)

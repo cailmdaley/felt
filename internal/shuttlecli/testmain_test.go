@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cailmdaley/felt/internal/daemonclient"
 	"github.com/cailmdaley/felt/internal/shuttle"
 	"github.com/cailmdaley/felt/internal/sysenv"
 	"github.com/cailmdaley/felt/internal/sysenv/sysenvtest"
@@ -223,7 +224,7 @@ func assertFenced(t *testing.T, env *sysenv.Env, root string) {
 	if strings.HasSuffix(strings.SplitN(strings.TrimPrefix(endpoint, "http://"), "/", 2)[0], ":4000") {
 		t.Fatalf("daemon endpoint %q escapes the test fence", endpoint)
 	}
-	if _, err := a.postDaemon(endpoint, []byte(`{}`), daemonReadTimeout); err == nil || requestCouldHaveReachedDaemon(err) {
+	if _, err := a.postDaemon(endpoint, []byte(`{}`), daemonReadTimeout); err == nil || daemonclient.MayHaveReached(err) {
 		t.Fatalf("fenced daemon endpoint accepted a connection: %v", err)
 	}
 	for name, resolve := range map[string]func() (string, error){

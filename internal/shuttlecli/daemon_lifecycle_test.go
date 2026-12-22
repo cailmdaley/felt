@@ -2,7 +2,6 @@ package shuttlecli
 
 import (
 	"bufio"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -244,40 +243,6 @@ func TestDaemonPeerRefusalSurfacesItsReason(t *testing.T) {
 	want := "refused this connection (403 peer_refused): " + reason
 	if !strings.Contains(err.Error(), want) {
 		t.Fatalf("err = %q, want it to contain %q", err, want)
-	}
-}
-
-// The daemon's caller check answers 401 caller_unknown or 403 owner_only with
-// a message saying who it takes the caller to be; the CLI prints that message.
-func TestDaemonCallerRefusalSurfacesItsMessage(t *testing.T) {
-	t.Parallel()
-	for _, e := range []daemonStatusError{
-		{url: "u", status: 401, body: `{"error":"caller_unknown","message":"GET /x is for the owner alone, and this daemon does not know who you are: why."}`},
-		{url: "u", status: 403, body: `{"error":"owner_only","message":"GET /x is for the owner alone. This daemon takes you to be sam (sam@example.org), a trusted person."}`},
-	} {
-		var body struct{ Error, Message string }
-		if err := json.Unmarshal([]byte(e.body), &body); err != nil {
-			t.Fatal(err)
-		}
-		want := fmt.Sprintf("daemon at u refused this connection (%d %s): %s", e.status, body.Error, body.Message)
-		if got := e.Error(); got != want {
-			t.Errorf("Error() = %q, want %q", got, want)
-		}
-	}
-}
-
-func TestDaemonStatusErrorKeepsOtherBodiesVerbatim(t *testing.T) {
-	t.Parallel()
-	for _, e := range []daemonStatusError{
-		{url: "u", status: 403, body: `{"error":"forbidden"}`},
-		{url: "u", status: 500, body: `{"error":"peer_refused","reason":"x"}`},
-		{url: "u", status: 403, body: "not json"},
-		{url: "u", status: 403, body: `{"error":"caller_unknown","message":"x"}`},
-		{url: "u", status: 401, body: `{"error":"owner_only","message":"x"}`},
-	} {
-		if got, want := e.Error(), fmt.Sprintf("daemon at u returned %d: %s", e.status, e.body); got != want {
-			t.Errorf("Error() = %q, want %q", got, want)
-		}
 	}
 }
 
