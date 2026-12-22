@@ -169,6 +169,13 @@ defmodule Shuttle.RemoteFiberRegistry do
     RegistryCommon.read(server, :feeds, %{})
   end
 
+  @doc """
+  `feeds/1` with each feed's rows replaced by a term that moves when they do, for
+  a reader that asks only whether anything changed.
+  """
+  def feed_versions(server \\ Shuttle.Env.server(__MODULE__)),
+    do: RegistryCommon.read(server, :feed_versions, %{})
+
   @doc "Read cached feeds for background reconciliation without requesting faster polling."
   def cached_feeds(server \\ Shuttle.Env.server(__MODULE__)),
     do: RegistryCommon.read(server, :cached_feeds, %{})
@@ -270,6 +277,15 @@ defmodule Shuttle.RemoteFiberRegistry do
   @impl true
   def handle_call(:feeds, _from, state) do
     {:reply, build_feeds_view(state), RegistryCommon.mark_read(state)}
+  end
+
+  def handle_call(:feed_versions, _from, state) do
+    versions =
+      Map.new(build_feeds_view(state), fn {name, feed} ->
+        {name, %{feed | fibers: rows_version(state.feeds[name])}}
+      end)
+
+    {:reply, versions, RegistryCommon.mark_read(state)}
   end
 
   def handle_call(:cached_feeds, _from, state) do
@@ -616,6 +632,11 @@ defmodule Shuttle.RemoteFiberRegistry do
        }}
     end)
   end
+
+  # Rows without the owner's etag cannot be told apart, so they never match.
+  defp rows_version(%{etag: etag}) when is_binary(etag), do: etag
+  defp rows_version(%{fibers: []}), do: nil
+  defp rows_version(_entry), do: make_ref()
 
   # Staleness is purely "no successful poll within the grace window": a feed is
   # stale iff its last SUCCESS (`last_polled_at`) is older than

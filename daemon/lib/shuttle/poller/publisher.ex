@@ -90,6 +90,14 @@ defmodule Shuttle.Poller.Publisher do
     :ok
   end
 
+  @doc """
+  A term that moves whenever the rows `Poller.cached_fiber_documents/1` starts
+  from do, so a reader can tell that nothing changed without copying them. Read
+  it before the rows: it is published after them. Nil without a Poller.
+  """
+  def feed_version(server \\ Shuttle.Env.server(Poller)),
+    do: published_lookup(server, :feed_version, nil)
+
   def published_worker_view(server, fiber_id) do
     server
     |> published_lookup(:worker_views, %{})
@@ -266,12 +274,17 @@ defmodule Shuttle.Poller.Publisher do
   # The state body is debounced and the reader projections are not, so by the
   # time a change's body is published its projections usually already are.
   defp publish_changed_reader_projections(state) do
-    signature = reader_projection_signature(state)
+    feed = feed_signature(state)
+    signature = {feed, reader_projection_signature(state)}
 
     if signature === state.published_reader_signature do
       state
     else
       state = publish_reader_projections(state)
+
+      if not match?({^feed, _}, state.published_reader_signature),
+        do: :ets.insert(state.published_table, {:feed_version, make_ref()})
+
       %{state | published_reader_signature: signature}
     end
   end
@@ -424,30 +437,39 @@ defmodule Shuttle.Poller.Publisher do
     }
   end
 
-  defp reader_projection_signature(state) do
+  # What decides the feed's rows. A poll that found nothing new moves only the
+  # cache's own times, which are not among them.
+  defp feed_signature(state) do
     state
     |> Map.take([
       :running,
       :document_cache,
       :notes_only_rows,
-      :document_fiber_index,
       :document_cache_ready,
       :document_cache_partial,
-      :document_cache_refreshed_at,
-      :document_cache_last_refresh_ms,
-      :document_cache_stats,
-      :task_reads,
       :dispatch_failures,
       :pending_results,
       :scheduled_messages,
       :pulses,
       :pulse_jobs,
-      :fleet,
       :parked_launches,
       :felt_stores,
       :own_host_id
     ])
+    |> Map.put(:remembered?, is_nil(state.document_cache_refreshed_at))
     |> Map.put(:unreadable, Poller.unreadable_entries(state))
+  end
+
+  # What else the reader projections hold.
+  defp reader_projection_signature(state) do
+    Map.take(state, [
+      :document_fiber_index,
+      :document_cache_refreshed_at,
+      :document_cache_last_refresh_ms,
+      :document_cache_stats,
+      :task_reads,
+      :fleet
+    ])
   end
 
   defp immediate_publication?(message) do

@@ -460,7 +460,7 @@ defmodule Shuttle.Poller do
 
             entries ++
               Enum.filter(
-                notes_only_entries(server),
+                notes_only_rows_entries(inputs.notes_only_rows),
                 &Shuttle.FiberDocuments.owned_kanban_fiber?(&1.fiber, own)
               )
           else
@@ -483,17 +483,16 @@ defmodule Shuttle.Poller do
   @spec notes_only_entries(GenServer.server()) :: [map()]
   def notes_only_entries(server \\ Shuttle.Env.server(__MODULE__)) do
     case published_lookup(server, :feed_inputs, nil) do
-      %{notes_only_rows: rows} ->
-        rows
-        |> Enum.filter(fn {_store, row} -> Shuttle.ULID.valid?(row["uid"]) end)
-        |> Enum.flat_map(fn {store, row} ->
-          Shuttle.FiberDocuments.entries_for_fiber(store, row)
-        end)
-        |> Shuttle.Threads.put_orchestrators()
-
-      _ ->
-        []
+      %{notes_only_rows: rows} -> notes_only_rows_entries(rows)
+      _ -> []
     end
+  end
+
+  defp notes_only_rows_entries(rows) do
+    rows
+    |> Enum.filter(fn {_store, row} -> Shuttle.ULID.valid?(row["uid"]) end)
+    |> Enum.flat_map(fn {store, row} -> Shuttle.FiberDocuments.entries_for_fiber(store, row) end)
+    |> Shuttle.Threads.put_orchestrators()
   end
 
   @doc "Unreadable fiber files currently observed in this host's configured stores."
