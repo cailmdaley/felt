@@ -51,7 +51,14 @@ brew install cailmdaley/tap/felt
 ```
 
 The installer places both `felt` and `shuttle` in `/usr/local/bin` (if writable) or `~/.local/bin`, and registers felt's integration for supported agent CLIs it finds on `PATH`.
-Add `SHUTTLE_DAEMON=1` after the pipe (`... | SHUTTLE_DAEMON=1 sh`) to include the prebuilt Shuttle daemon, or see the [installation reference](shuttle/installation.md) for source builds.
+On many Linux systems `~/.local/bin` isn't on `PATH` yet; the installer then ends with the line to run. Add that line to `~/.bashrc` (or `~/.zshrc`) so new shells find both commands:
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+To run agents as well, install the Shuttle daemon: follow the walkthrough for [Linux](shuttle/installation.md#set-up-a-supervised-daemon-on-linux) or [macOS](shuttle/installation.md#set-up-a-supervised-daemon-on-macos), then [start a first task](shuttle/installation.md#from-an-empty-board-to-a-first-dispatch).
+The [installation reference](shuttle/installation.md) also covers source builds.
 Upgrade later with `felt update` and reverse agent integration with `felt uninstall`.
 
 ### Create a store and record a decision
