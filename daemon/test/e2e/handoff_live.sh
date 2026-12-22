@@ -161,7 +161,7 @@ info "building daemon release (port comes from SHUTTLE_PORT at run time)"
 # like any other runtime value. The release is built in place (bin/rel) and
 # run through the Shuttle daemon CLI — nothing test-specific is baked into the
 # artifact, so nothing needs cleaning up afterwards.
-( cd "$REPO/daemon" && MIX_ENV=prod mix release shuttled --overwrite --path ../bin/rel >/dev/null 2>&1 ) \
+sh "$REPO/scripts/build-daemon-release.sh" "$REPO/bin/rel" >/dev/null 2>&1 \
   || { echo "release build failed"; exit 2; }
 DAEMON="$SHUTTLE_BIN"
 

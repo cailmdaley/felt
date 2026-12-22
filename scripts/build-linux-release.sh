@@ -90,16 +90,10 @@ rm -rf "$out/rel" "$out/rel.tar.gz"
 echo "build-linux-release: daemon release in $image" >&2
 "$runtime" run --rm "${platform[@]}" ${limits[@]+"${limits[@]}"} \
   -v "$tree:$tree" -v "$common:$common" -v "$out:/out" -v "$cache:/cache" \
-  -e MIX_ENV=prod -e MIX_DEPS_PATH=/cache/deps -e MIX_BUILD_ROOT=/cache/_build -e HEX_HOME=/cache/hex \
+  -e MIX_DEPS_PATH=/cache/deps -e MIX_BUILD_ROOT=/cache/_build -e HEX_HOME=/cache/hex \
   -e SHUTTLE_VERSION="${SHUTTLE_VERSION:-}" -e COMMIT="$(git -C "$tree" rev-parse HEAD)" -w "$tree/daemon" "$image" bash -euc '
-    [ -n "$SHUTTLE_VERSION" ] || unset SHUTTLE_VERSION
-    mix deps.get
-    mix shuttle.gen_version
+    sh ../scripts/build-daemon-release.sh /out/rel
     grep -q "\"$COMMIT\"" lib/shuttle/build_info.ex || { echo "build_info.ex does not name $COMMIT" >&2; exit 1; }
-    mix compile
-    mix compile.app --force
-    mix release shuttled --path /out/rel --overwrite
-    for app in /out/rel/lib/shuttle-*; do mkdir -p "$app/priv/ui" && cp -R ../ui/dist "$app/priv/ui/"; done
     /out/rel/bin/shuttled eval "32 = byte_size(:crypto.hash(:sha256, \"x\"))"
     bash ../scripts/check-glibc-floor.sh /out/rel
     tar -C /out/rel -czf /out/rel.tar.gz .

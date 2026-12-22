@@ -24,6 +24,7 @@
         "POST /go",
         "POST /rex/page-focus",
         "GET /palette",
+        "GET /now",
         "POST /palette/focus",
         "GET /map/terrain",
         "GET /map/citers",

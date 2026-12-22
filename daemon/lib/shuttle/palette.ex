@@ -62,7 +62,7 @@ defmodule Shuttle.Palette do
     bindings_doc = Keyword.get(opts, :bindings, %{})
     chosen_roots = MapSet.new(bindings_doc["chosen_roots"] || [])
 
-    normalized = Enum.map(entries, &normalize_entry/1)
+    normalized = Enum.map(entries, &thread/1)
 
     focused_entry =
       resolve_focused(
@@ -110,6 +110,9 @@ defmodule Shuttle.Palette do
   end
 
   # ── Data gathering ──
+
+  @doc "Every thread and note of the fleet, each as `thread/1` reads it."
+  def threads, do: Enum.map(composite_entries(), &thread/1)
 
   defp composite_entries do
     local = local_entries()
@@ -163,7 +166,8 @@ defmodule Shuttle.Palette do
 
   # ── Entry normalization ──
 
-  defp normalize_entry(entry) do
+  @doc "A composite row as the lists for Rex read it: named, placed, and with its column and turn."
+  def thread(entry) do
     fiber = field(entry, :fiber) || %{}
     runtime = field(entry, :runtime)
     live? = runtime != nil
@@ -196,6 +200,7 @@ defmodule Shuttle.Palette do
       turn: turn,
       runtime: runtime,
       live?: live?,
+      error: field(entry, :dispatch_error) || field(runtime, :launch_error),
       recency_ms: recency_ms(fiber, runtime)
     }
   end

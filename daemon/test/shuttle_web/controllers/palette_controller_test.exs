@@ -740,6 +740,25 @@ defmodule ShuttleWeb.PaletteControllerTest do
       assert Enum.map(threads, & &1["title"]) == ["Wait Tab", "Live Tab"]
     end
 
+    test "GET /api/v1/now lists the running thread with the time it is read against", %{
+      uid_live: uid_live,
+      tmp_dir: dir
+    } do
+      Env.start_scoped!(
+        {Shuttle.EventStream,
+         name: :palette_now_events,
+         events_file: Path.join(dir, "events.jsonl"),
+         poll_interval_ms: 60_000},
+        Shuttle.EventStream
+      )
+
+      body = api_conn() |> get("/api/v1/now") |> json_response(200)
+      assert is_integer(body["now"])
+
+      assert %{"kind" => "running", "files" => [], "clear" => nil} =
+               Enum.find(body["items"], &(&1["fiber_id"] == uid_live))
+    end
+
     test "POST /api/v1/palette/focus gives the Channels tab's hotkeys the thread open there", %{
       uid_wait: uid_wait
     } do

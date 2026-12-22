@@ -323,7 +323,7 @@ func TestRexPluginOffersThePageWhenAJumpMovedNothing(t *testing.T) {
 		`{"went":false,"place":"live"}`:          "Rex on barn could not show it in this app",
 		`{"went":false,"place":"none"}`:          "It has no terminal now",
 		`502 {"error":"forward to barn failed"}`: "forward to barn failed",
-		`curl 28`:                                "No answer after 20 s. It may still happen.",
+		`curl 28`:                                "No answer after 25 s. It may still happen.",
 	} {
 		app.replies["/api/v1/go"] = answer
 		if err := app.run("shuttle_palette", tap("Harvest notes"), tap("Open its page instead")); err != nil {
@@ -368,7 +368,7 @@ func TestRexPluginSaysWhenAChangeOrAReadFailed(t *testing.T) {
 		{"shuttle_temper", map[string]string{"/api/v1/palette": focused, "/api/v1/transition": `409 {"error":"a worker is still running"}`}, nil,
 			"That did not go through: a worker is still running"},
 		{"shuttle_new_thread", map[string]string{"/api/v1/palette": focused, "/api/v1/capture": "curl 28"}, []func(rexPrompt) any{typed("Sort the seeds")},
-			"That did not go through: No answer after 20 s. It may still happen."},
+			"It may not have started: Look for it before you start it again"},
 		{"shuttle_new_thread", map[string]string{"/api/v1/palette": focused, "/api/v1/capture": `{"spawned":true,"went":false}`}, []func(rexPrompt) any{typed("Sort the seeds")},
 			"It has started: This app could not switch to it; it is in the list"},
 		{"shuttle_palette", map[string]string{"/api/v1/palette": "curl 7"}, nil,
@@ -428,5 +428,195 @@ func TestRexPluginReadsOnlyTheThreadsItNeeds(t *testing.T) {
 				t.Errorf("a finished thread's jump sent %v", got)
 			}
 		}
+	}
+}
+
+const phoneNow = `{"now":7200000,"items":[
+  {"kind":"question","name":"Harvest notes","text":"Keep the late plums?\nThey bruise, but they sell.","at":3600000,
+   "fiber_id":"01HARVEST","slug":"farm/harvest","origin":"barn","answerable":true,"clear":null,
+   "files":[{"name":"plums.png","path":"/srv/my fruit/plums.png"},{"name":"plums.csv","path":"/srv/plums.csv"}]},
+  {"kind":"said","name":"Seed list","text":"The list is sorted.","at":1800000,
+   "fiber_id":"01SEEDS","slug":"farm/seeds","origin":"barn","answerable":true,"clear":"clear:01SEEDS:1800000","files":[]},
+  {"kind":"running","name":"Fence survey","text":"Walking the north side.","at":7140000,
+   "fiber_id":"01FENCE","slug":"farm/fence","origin":"local","answerable":true,"clear":null,"files":[]}
+],"host":"hub","starts":[{"agent":"elm","origin":"barn"},{"agent":"oak","origin":"hub"}]}`
+
+func newNowApp(t *testing.T) *rexApp {
+	t.Helper()
+	return newRexApp(t, map[string]string{
+		"/api/v1/now":              phoneNow,
+		"/api/v1/palette":          phonePalette,
+		"/api/v1/go":               `{"went":true,"place":"live"}`,
+		"/api/v1/deliver":          `{"delivered":true}`,
+		"/api/v1/channels/dismiss": `{"ok":true}`,
+	})
+}
+
+func TestRexPluginNowReadsAndAnswersInPlace(t *testing.T) {
+	t.Parallel()
+	app := newNowApp(t)
+
+	if err := app.run("shuttle_now", tap("Keep the late plums?"), typed(" Yes, keep them. ")); err != nil {
+		t.Fatal(err)
+	}
+	list, read, after := app.prompts[0], app.prompts[1], app.prompts[2]
+	if got := strings.Join(list.titles(), "|"); got != "Keep the late plums?|The list is sorted.|Fence survey|New thread with…|All threads and actions…" {
+		t.Errorf("the list read %q", got)
+	}
+	if row := list.row("Keep the late plums?"); row["subtitle"] != "Harvest notes" || row["detail"] != "asks · 1 h" {
+		t.Errorf("the question's row was %v", row)
+	}
+	if row := list.row("Fence survey"); row["subtitle"] != "Walking the north side." || row["detail"] != "running · 1 min" {
+		t.Errorf("the running row was %v", row)
+	}
+	if got := strings.Join(read.titles(), "|"); got != "Answer…|Open the thread|plums.png|plums.csv|Keep the late plums?|They bruise, but they sell." {
+		t.Errorf("the question read %q", got)
+	}
+	if got := app.sent("/api/v1/deliver"); len(got) != 1 || got[0]["fiber_id"] != "01HARVEST" ||
+		got[0]["origin"] != "barn" || got[0]["text"] != "Yes, keep them." || got[0]["from"] != "human" {
+		t.Errorf("the answer sent %v", got)
+	}
+	// The daemon still lists the question, and the human has answered it.
+	if after.spec["title"] != "Sent to Harvest notes" || after.row("Keep the late plums?") != nil {
+		t.Errorf("after an answer the list was %q: %q", after.spec["title"], after.titles())
+	}
+
+	if err := app.run("shuttle_now", tap("The list is sorted."), tap("Mark as read")); err != nil {
+		t.Fatal(err)
+	}
+	if got := app.sent("/api/v1/channels/dismiss"); len(got) != 1 || got[0]["key"] != "clear:01SEEDS:1800000" || got[0]["fiber"] != "01SEEDS" {
+		t.Errorf("marking read sent %v", got)
+	}
+	if got := app.prompts[2]; got.row("The list is sorted.") != nil || got.row("Keep the late plums?") == nil {
+		t.Errorf("after marking read the list was %q", got.titles())
+	}
+}
+
+func TestRexPluginNowKeepsAnAnswerThatDidNotArrive(t *testing.T) {
+	t.Parallel()
+	app := newNowApp(t)
+	app.replies["/api/v1/deliver"] = `{"delivered":false,"error":"refused","message":"The thread has closed."}`
+
+	if err := app.run("shuttle_now", tap("Keep the late plums?"), tap("Answer…"), typed("Yes, keep them.")); err != nil {
+		t.Fatal(err)
+	}
+	again := app.prompts[3]
+	if again.kind != "input" || again.spec["title"] != "Not sent: The thread has closed." || again.spec["value"] != "Yes, keep them." {
+		t.Errorf("a refused answer came back as %v", again)
+	}
+
+	// An unconfirmed answer is never sent twice by itself.
+	for _, reply := range []string{`{"delivered":null,"detail":"no word yet"}`, "Bad gateway"} {
+		app.replies["/api/v1/deliver"] = reply
+		if err := app.run("shuttle_now", tap("Keep the late plums?"), typed("Yes")); err != nil {
+			t.Fatal(err)
+		}
+		if got := app.prompts[2].titles(); got[0] != "It may not have reached Harvest notes" || len(app.sent("/api/v1/deliver")) != 1 {
+			t.Errorf("%s said %q", reply, got)
+		}
+		if got := app.prompts[3]; got.spec["title"] != "Now" || got.row("Keep the late plums?") == nil {
+			t.Errorf("after %s the list was %q: %q", reply, got.spec["title"], got.titles())
+		}
+	}
+}
+
+func TestRexPluginNowOpensOnTheDeviceThatAsked(t *testing.T) {
+	t.Parallel()
+	app := newNowApp(t)
+
+	if err := app.run("shuttle_now", tap("Fence survey"), tap("Open the thread")); err != nil {
+		t.Fatal(err)
+	}
+	if got := app.sent("/api/v1/go")[0]; got["client_id"] != "client:phone" || got["fiber_id"] != "01FENCE" {
+		t.Errorf("opening the thread sent %v", got)
+	}
+
+	for file, page := range map[string]string{
+		"plums.png": "/api/v1/file-assets/barn/srv/my%20fruit/plums.png",
+		"plums.csv": "/thread?f=01HARVEST%40barn",
+	} {
+		if err := app.run("shuttle_now", tap("Keep the late plums?"), tap(file)); err != nil {
+			t.Fatal(err)
+		}
+		opened := strings.Join(app.execs[len(app.execs)-1], " ")
+		if !strings.HasPrefix(opened, "rex open -C client:phone http://localhost:") || !strings.HasSuffix(opened, page) {
+			t.Errorf("%s opened with %q", file, opened)
+		}
+	}
+}
+
+func TestRexPluginNowWithNothingWaiting(t *testing.T) {
+	t.Parallel()
+	app := newNowApp(t)
+	app.replies["/api/v1/now"] = `{"now":1,"items":[],"starts":[]}`
+
+	if err := app.run("shuttle_now", tap("All threads and actions…"), tap("Harvest notes")); err != nil {
+		t.Fatal(err)
+	}
+	if app.prompts[0].spec["title"] != "Now · Nothing waits or runs" || len(app.sent("/api/v1/go")) != 1 {
+		t.Errorf("an empty list was %v", app.prompts[0])
+	}
+}
+
+func TestRexPluginStartsAThreadOnTheAgentPicked(t *testing.T) {
+	t.Parallel()
+	app := newNowApp(t)
+	app.replies["/api/v1/palette"] = `{"default_project_dir":"/srv/farm","items":[]}`
+	app.replies["/api/v1/capture"] = `{"spawned":true}`
+
+	if err := app.run("shuttle_new_thread_with", typed("Sort the seeds"), tap("elm")); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(app.prompts[1].titles(), "|"); got != "elm|oak|The default agent" {
+		t.Errorf("the agents read %q", got)
+	}
+	got := app.sent("/api/v1/capture")[0]
+	if got["agent"] != "elm" || got["origin"] != "barn" || got["project_dir"] != nil || got["client_id"] != "client:phone" {
+		t.Errorf("a thread for another host sent %v", got)
+	}
+
+	if err := app.run("shuttle_now", tap("New thread with…"), typed("Sort the seeds"), tap("oak")); err != nil {
+		t.Fatal(err)
+	}
+	if got := app.sent("/api/v1/capture")[0]; got["agent"] != "oak" || got["project_dir"] != "/srv/farm" {
+		t.Errorf("a thread for this host sent %v", got)
+	}
+
+	app.replies["/api/v1/capture"] = `{"spawned":false,"reason":"model_gone","message":"elm has no model."}`
+	if err := app.run("shuttle_new_thread_with", typed("Sort the seeds"), tap("elm")); err != nil {
+		t.Fatal(err)
+	}
+	if again := app.prompts[2]; again.spec["title"] != "Not started: elm has no model." || again.spec["value"] != "Sort the seeds" {
+		t.Errorf("a refused start came back as %v", again)
+	}
+}
+
+func TestRexPluginFilesANoteUnderAThread(t *testing.T) {
+	t.Parallel()
+	app := newNowApp(t)
+	app.replies["/api/v1/palette"] = `{"items":[],"focused":{"fiber_id":"01SEEDS","slug":"farm/seeds","title":"Seed list","origin":"barn"}}`
+	app.replies["/api/v1/fiber/create"] = `{"id":"farm/harvest/x","uid":"01NOTE"}`
+
+	if err := app.run("shuttle_note", typed("Prunes d’été: a crème\nAsk the mill first."), tap("Harvest notes")); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(app.prompts[1].titles(), "|"); got != "Seed list|Harvest notes|Fence survey" {
+		t.Errorf("the places read %q", got)
+	}
+	got := app.sent("/api/v1/fiber/create")[0]
+	if got["id"] != "farm/harvest/prunes-dete-a-creme" || got["name"] != "Prunes d’été: a crème" ||
+		got["body"] != "Prunes d’été: a crème\nAsk the mill first." || got["origin"] != "barn" {
+		t.Errorf("the note sent %v", got)
+	}
+	if said := app.prompts[2].titles(); said[0] != "Filed under Harvest notes" {
+		t.Errorf("a filed note said %q", said)
+	}
+
+	app.replies["/api/v1/fiber/create"] = `{"error":"farm/harvest/plums exists"}`
+	if err := app.run("shuttle_note", typed("Plums"), tap("Harvest notes")); err != nil {
+		t.Fatal(err)
+	}
+	if again := app.prompts[2]; again.spec["title"] != "Not filed: farm/harvest/plums exists" || again.spec["value"] != "Plums" {
+		t.Errorf("a refused note came back as %v", again)
 	}
 }

@@ -170,6 +170,8 @@ import {
 } from '../map/render/mapThemes.js'
 import { buildMapTextures, makeBeaconTexture, makeHaloTexture } from '../map/render/mapTextures.js'
 import { makeBatchMaterial, makeBeaconMaterial } from '../map/render/mapMaterials.js'
+import { conversationDevice } from '../board/conversationOpening.js'
+import { goInRex } from './go.js'
 import { openFiber } from './openFiber.js'
 import { fiberHref, type PageRoute } from './route.js'
 
@@ -3645,6 +3647,31 @@ export class MapPage {
     openFiber({ base: this.opts.base, route, navigate: this.opts.navigate, say: text => this.showToast(text) }, { uid: city.uid, host }, city.name, 'map')
   }
 
+  /** Show a thread, a note or a place's own fiber in the Rex of the device in hand; the map stays where it is. */
+  private showInRex(fiber: { uid: string; host?: string; name: string }): void {
+    this.saveView()
+    this.showToast(`Opening in Rex · ${fiber.name}`)
+    goInRex({ base: this.opts.base, inRex: this.opts.route.inRex, say: text => this.showToast(text) }, fiber, fiber.name)
+  }
+
+  /** Read the text of the thread or place on the surface over it; back returns to it. */
+  private read(fiber: Extract<Target, { kind: 'fiber' }>): void {
+    this.note = fiber
+    this.renderSelection()
+    this.surface.open(this.surface.narrow ? 'full' : 'peek')
+  }
+
+  /** The device in hand, where it can have Rex on it. */
+  private get device(): 'phone' | 'mac' | undefined {
+    const { coarse, desktop } = conversationDevice()
+    return coarse ? 'phone' : desktop ? 'mac' : undefined
+  }
+
+  private readonly uidOf = (id: string): string | undefined => {
+    const node = this.tend()?.tree.byId.get(id)
+    return node?.isFiber ? (node.hasUid ? node.uid : id) : undefined
+  }
+
   /** What the terrain's tree says about the notes' upkeep, read once for each terrain. */
   private tend(): Tend | null {
     if (!this.bundle) return null
@@ -3846,9 +3873,9 @@ export class MapPage {
     this.workDock.focus()
   }
 
-  /** The dock for what the surface shows: a thread's question and box, the box that starts work, or none. */
-  private renderDock(key: string, talk: boolean): void {
-    const city = this.pinnedCity()
+  /** The dock for what the surface shows: the question and box of the thread `talk` names, the box that starts work, or none. */
+  private renderDock(key: string, talk?: string): void {
+    const city = talk ? this.cityFor(talk) : null
     if (this.startAt && this.startAt !== key) this.startAt = null
     if (this.startAt) {
       const place = this.nowOpen ? undefined : this.startPlace()
@@ -3857,7 +3884,7 @@ export class MapPage {
       this.workDock.start(place, node && tend ? tidyWords(place.name, tend.under(node)) : undefined)
     }
     // Beside the map a thread's own page has its message box: only an ask is answered above it.
-    else if (city && talk && city.state !== 'closed' && (this.surface.narrow || city.state === 'ask' || this.workDock.sent(threadKey(city)))) this.workDock.thread(city)
+    else if (city && city.state !== 'closed' && (this.surface.narrow || this.pinned?.isTile || this.pinned?.isContinent || city.state === 'ask' || this.workDock.sent(threadKey(city)))) this.workDock.thread(city)
     else this.workDock.clear()
   }
 
@@ -3866,7 +3893,7 @@ export class MapPage {
     if (this.disposed || !this.bundle) return
     this.pollEpoch++
     this.etag = null
-    this.patchCity(city, { state: 'working', status: 'active', column: 'in_flight', turn: 'none', askText: undefined, askAt: undefined })
+    this.patchCity(city, { state: 'working', live: true, status: 'active', column: 'in_flight', turn: 'none', askText: undefined, askAt: undefined })
     this.scheduleCompositePoll(false)
   }
 
@@ -3956,6 +3983,14 @@ export class MapPage {
         this.goNextNeed()
         return
       }
+      if (action.kind === 'rex' && action.fiber) {
+        this.showInRex(action.fiber)
+        return
+      }
+      if (action.kind === 'read' && action.target?.kind === 'fiber') {
+        this.read(action.target)
+        return
+      }
       const city = this.pinnedCity()
       if (action.kind === 'back' && action.target) this.goTarget(action.target)
       else if (action.kind === 'open' && city) this.openThread(city)
@@ -3977,6 +4012,8 @@ export class MapPage {
       pending: this.pendingVerdicts,
       armed: this.armedDiscard?.key,
       untended: this.untendedAt,
+      device: this.device,
+      uidOf: this.uidOf,
       ...(this.carried ? { carrying: { name: this.carried.name, fits: (id: string) => this.fits(id) } } : {}),
     }
     if (!this.pinned) {
@@ -3996,7 +4033,7 @@ export class MapPage {
       const key = `${this.side}:`
       if (this.renderedKey !== key) this.surface.body.scrollTop = 0
       this.renderedKey = key
-      this.renderDock('now:', false)
+      this.renderDock('now:')
       this.rdBody.replaceChildren(renderSections(view, this.selectionHandlers, false))
       return
     }
@@ -4020,7 +4057,7 @@ export class MapPage {
     const key = this.note ? `fiber:${this.note.id}` : this.selectionKey(this.pinned)
     if (key !== this.renderedKey) this.surface.body.scrollTop = 0
     this.renderedKey = key
-    this.renderDock(key, Boolean(view.talk))
+    this.renderDock(key, view.talk)
 
     if (this.note) {
       this.rdBody.replaceChildren(this.noteEl(this.note))

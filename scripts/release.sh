@@ -150,7 +150,7 @@ cat <<EOF
 Local release ready. To publish:
   git push origin main "$TAG"
 
-Pushing $TAG to origin (cailmdaley/felt) triggers the goreleaser
-workflow, which builds the cross-platform binaries and updates the
-homebrew tap.
+Pushing $TAG to origin (cailmdaley/felt) triggers the release workflow,
+which waits for CI to pass on this commit, then builds the
+cross-platform binaries and updates the homebrew tap.
 EOF

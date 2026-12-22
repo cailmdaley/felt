@@ -85,13 +85,16 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      # The release's own pins: a release bundles whichever OTP built it, so CI
+      # must test what ships.
+      - name: Load the pinned toolchain versions
+        run: sh scripts/toolchain-env.sh >>"$GITHUB_ENV"
+
       - name: Set up Elixir
         uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
         with:
-          # Pinned to match the release build matrix (release.yml): a release
-          # bundles whichever OTP built it, so CI must test what ships.
-          otp-version: "28"
-          elixir-version: "1.19"
+          otp-version: ${{ env.OTP_MAJOR }}
+          elixir-version: ${{ env.ELIXIR_MINOR }}
 
       # The daemon shells out to `felt` for fiber data and `shuttle` for
       # orchestration; build both from THIS checkout rather than downloading a
@@ -258,8 +261,8 @@ jobs:
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Load the pinned EL8 toolchain versions
-        run: grep -E '^[A-Z0-9_]+=' .github/el8-toolchain.env >>"$GITHUB_ENV"
+      - name: Load the pinned toolchain versions
+        run: sh scripts/toolchain-env.sh >>"$GITHUB_ENV"
 
       # lookup-only: probe for the key without downloading ~200 MB we would only
       # throw away. On a hit the job is a no-op and finishes in seconds.
