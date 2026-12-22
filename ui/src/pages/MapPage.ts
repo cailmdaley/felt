@@ -1251,7 +1251,7 @@ export class MapPage {
   private applyView(v: TableView): void {
     this.view = v
     this.invalidate()
-    this.el.dataset.view = `${v.x.toFixed(3)},${v.z.toFixed(3)},${this.upp().toFixed(5)}`
+    this.el.dataset.view = `${v.x.toFixed(3)},${v.z.toFixed(3)},${this.upp().toFixed(5)},${v.y.toFixed(3)}`
   }
 
   /**
@@ -3825,7 +3825,6 @@ export class MapPage {
     const { width, height } = this.viewportSize()
     const labelsKey = [
       this.el.dataset.view,
-      this.view.y.toFixed(3),
       width,
       height,
       this.labelsGen,
