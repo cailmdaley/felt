@@ -254,13 +254,15 @@ defmodule Shuttle.Terminal.Tmux do
   def script(name) do
     # Detached tmux starts at its default size, and scrollback does not reflow.
     # Wait up to 10s for a human-sized, non-control client before drawing.
+    # Two processes a look: bash itself keeps the time and reads the answer.
     wait = ~s"""
-    WAIT_DEADLINE=$(( $(date +%s) + 10 ))
-    while [ "$(date +%s)" -lt "$WAIT_DEADLINE" ]; do
-      if tmux list-clients -t '=#{name}' -F '\#{client_control_mode}' 2>/dev/null | grep -qx '0'; then
+    WAIT_DEADLINE=$((SECONDS + 10))
+    while [ "$SECONDS" -lt "$WAIT_DEADLINE" ]; do
+      if modes=$(tmux list-clients -t '=#{name}' -F '\#{client_control_mode}' 2>/dev/null) &&
+        [[ " ${modes//$'\\n'/ } " == *" 0 "* ]]; then
         break
       fi
-      sleep 0.2
+      sleep 0.5
     done
     """
 

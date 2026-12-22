@@ -2041,7 +2041,6 @@ defmodule Shuttle.DispatcherTest do
     # used `tmux -C attach -r` and would otherwise have satisfied the wait
     # without a real human terminal attached).
     assert script =~ "client_control_mode"
-    assert script =~ "grep -qx '0'"
     # Bounded wait: autonomous dispatches still proceed if no human
     # attaches in time.
     assert script =~ "WAIT_DEADLINE"
@@ -2053,6 +2052,28 @@ defmodule Shuttle.DispatcherTest do
       end)
 
     assert wait_idx < banner_idx
+  end
+
+  test "the viewer wait ends at a human's client and costs two processes a look" do
+    wait = Shuttle.Terminal.Tmux.script("haiku-shuttle").wait_for_viewer
+
+    # Functions stand in for the commands; each sleep moves the clock a second.
+    looks = fn clients ->
+      stubs = """
+      set -e
+      tmux() { #{clients}; }
+      sleep() { echo look; SECONDS=$((SECONDS + 1)); }
+      date() { echo "date is a process a look" >&2; exit 9; }
+      """
+
+      {out, 0} = System.cmd("bash", ["-c", stubs <> wait], stderr_to_stdout: true)
+      length(String.split(out))
+    end
+
+    assert looks.("printf '1\\n0\\n'") == 0
+    # A control-mode client is no human; neither is a server that cannot answer.
+    assert looks.("echo 1") == 10
+    assert looks.("return 1") == 10
   end
 
   test "build_run_script with no session skips the wait" do
