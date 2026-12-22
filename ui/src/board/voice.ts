@@ -20,7 +20,7 @@ export interface VoiceStatus {
   launch: string | null
   /** Where live voice goes; `source` names what set it, when that was not Rex. A pushed route carries its `cold`. */
   target: VoiceDestination & { source?: string } | null
-  last: { fiber_id: string; at: string; status: 'delivered' | 'unconfirmed' | 'failed'; detail?: string } | null
+  last: { fiber_id: string; at: string; status: 'delivered' | 'unconfirmed' | 'waiting' | 'failed'; detail?: string } | null
   error: string | null
   /** Whether Listen follows Rex, stays pinned to a card, or records a meeting there. */
   mode?: 'off' | 'following' | 'pinned' | 'meeting'
