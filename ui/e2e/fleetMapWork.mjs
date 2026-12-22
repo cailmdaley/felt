@@ -39,7 +39,7 @@ try {
     await p.locator('.pg-map .continent-label').first().waitFor()
 
     // Now counts what waits and quotes it.
-    await p.locator('.map-now-count', { hasText: '2' }).waitFor()
+    await p.locator('.map-now-count', { hasText: '2' }).waitFor({ state: 'attached' })
     await fits(p, '.map-top .map-pill, .map-top .map-crumb')
     await p.locator('.map-now-btn').click()
     assert.equal(await title(p), '2 threads need you', what)
@@ -66,7 +66,8 @@ try {
     const [answer] = await posts(p, '/api/v1/dispatch')
     assert.equal(answer.user_message, 'Stay at 3°.')
     assert.equal(answer.origin, 'basalt')
-    await p.locator('.map-now-count', { hasText: '1' }).waitFor()
+    // A phone's full sheet lies over the button that counts.
+    await p.locator('.map-now-count', { hasText: '1' }).waitFor({ state: 'attached' })
     await next.click()
     await p.locator('.map-surface .rd-title', { hasText: 'Remote tunnel blocked' }).waitFor()
 

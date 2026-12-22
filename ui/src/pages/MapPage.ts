@@ -3701,6 +3701,8 @@ export class MapPage {
     this.startAt = null
     this.showToast(work.host ? `Started on ${work.host}. It appears here once it is filed.` : 'Started. It appears here once it is filed.')
     this.renderSelection()
+    // A full sheet covers the map the work was started from.
+    if (this.surface.narrow) this.surface.setDetent('peek')
   }
 
   /** Work asked for from the map that has not shown itself yet. */
