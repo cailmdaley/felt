@@ -130,37 +130,37 @@ defmodule Shuttle.Terminal.RexPageFocus do
     end)
   end
 
+  # The page on the phone waits for this, so Rex gets both questions at once.
   defp ios_block_owner(runner, sid, block_id) do
+    asked = Task.async(fn -> Rex.blocks(runner, sid) end)
+    owner = with {:ok, ios_ids} <- connected_ios(runner), do: owner(asked, block_id, ios_ids)
+    Task.ignore(asked)
+    owner
+  end
+
+  defp connected_ios(runner) do
     with {:ok, clients} <- Rex.clients(runner) do
-      ios_ids =
+      ids =
         for %{"client_id" => cid, "info" => %{"kind" => "app", "platform" => "ios"}} = c <-
               clients,
             Map.get(c, "connection_state", "connected") == "connected",
-            into: MapSet.new(),
             do: cid
 
-      if MapSet.size(ios_ids) == 0 do
-        {:skip, "no_ios_client"}
-      else
-        case Rex.blocks(runner, sid) do
-          {:ok, blocks} ->
-            case Enum.find(blocks, &(&1["block_id"] == block_id)) do
-              %{"owner" => owner} when is_binary(owner) ->
-                if MapSet.member?(ios_ids, owner),
-                  do: {:ok, owner},
-                  else: {:skip, "not_ios_owner"}
+      if ids == [], do: {:skip, "no_ios_client"}, else: {:ok, ids}
+    end
+  end
 
-              _ ->
-                {:skip, "not_ios_owner"}
-            end
+  defp owner(asked, block_id, ios_ids) do
+    case Task.await(asked, :infinity) do
+      {:ok, blocks} ->
+        owner = Enum.find_value(blocks, &(&1["block_id"] == block_id && &1["owner"]))
+        if owner in ios_ids, do: {:ok, owner}, else: {:skip, "not_ios_owner"}
 
-          {:error, :not_found} ->
-            {:skip, "unknown_block"}
+      {:error, :not_found} ->
+        {:skip, "unknown_block"}
 
-          {:error, _} = error ->
-            error
-        end
-      end
+      {:error, _} = error ->
+        error
     end
   end
 
