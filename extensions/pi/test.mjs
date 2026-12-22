@@ -28,6 +28,9 @@ process.stdin.on("end", () => {
   let payload = {};
   try { payload = JSON.parse(input); } catch {}
   fs.appendFileSync(callsFile, JSON.stringify({args, payload}) + "\\n");
+  if (args[1] === "posttool" && payload.tool_input.file_path.endsWith("unreadable.md")) {
+    process.stdout.write(JSON.stringify({decision: "block", reason: "UNREADABLE_FIBER"}));
+  }
   if (payload.hook_event_name === "UserPromptSubmit") {
     process.stdout.write(JSON.stringify({hookSpecificOutput: {additionalContext: "PASSIVE_CONTEXT"}}));
   }
@@ -185,6 +188,13 @@ const commitHook = readCalls(shuttleCalls).find(({ args }) => args.join(" ") ===
 assert.equal(commitHook.payload.tool_input.command, "git commit -m test");
 await handlers.get("tool_result")({ toolName: "Edit", input: { path: path.join(root, "fiber.md") } }, ctx);
 await waitFor(() => hasHook(shuttleCalls, "event", "PostToolUse") && hasHook(feltCalls, "posttool"), "edit result should reach shuttle and fiber stamp should reach felt");
+const original = { type: "text", text: "edited" };
+assert.equal(await handlers.get("tool_result")({ toolName: "Edit", input: { path: "readable.md" }, content: [original] }, ctx), undefined);
+assert.deepEqual(
+	await handlers.get("tool_result")({ toolName: "Edit", input: { path: "unreadable.md" }, content: [original] }, ctx),
+	{ content: [original, { type: "text", text: "UNREADABLE_FIBER" }], isError: true },
+	"an edit that leaves a fiber unreadable should tell the agent that made it",
+);
 assert.equal(readCalls(feltCalls).some(({ args }) => args[0] === "hook" && args[1] === "event"), false);
 assert.equal(readCalls(feltCalls).some(({ args }) => args[0] === "hook" && args[1] === "commit"), false);
 assert.equal(readCalls(shuttleCalls).some(({ args }) => args[0] === "hook" && ["session", "posttool"].includes(args[1])), false);
