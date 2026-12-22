@@ -40,7 +40,7 @@ These stay the board's own, each for a reason that still holds:
 - Regions that are visible text as well as live regions (Dock save status, receipts, the aim readout) stay in place.
 - Focus across a poll repaint is restored by identity (`DeskKeyboard.focusedRow()` and `refocus()`): renderers that rebuild with `innerHTML` have no per-row bindings for `createFocusRecovery`.
 - Native radios in a `radiogroup` (the forms' kind control, the settings fieldsets) already have arrow keys and one tab stop.
-- The Fleet Map's 3D labels (`pages/MapPage.ts`), canvas pointer/touch gestures (`map/gestures.ts`), and selection sheet drag detents (`map/SelectionSurface.ts`) stay the map's own: labels project from Three.js world coordinates and are hit-tested against terrain by `pickAt`, gestures feed an orthographic camera reducer directly, and the sheet's peek/full detents keep the live map interactive above it. The map's canvas hover readout and `/` atlas search dialog likewise follow camera coordinates and custom atlas ranking.
+- The Fleet Map's labels (`pages/MapPage.ts`), canvas pointer/touch gestures (`map/gestures.ts`), and selection sheet drag detents (`map/SelectionSurface.ts`) stay the map's own: labels project from the land's own coordinates and are hit-tested against it by `pickAt`, gestures feed the camera (`map/tableCamera.ts`) directly, and the sheet's peek/full detents keep the live map interactive above it. The map's canvas hover readout and `/` atlas search dialog likewise follow camera coordinates and custom atlas ranking.
 
 ## Choose the smallest fit
 

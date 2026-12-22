@@ -38,17 +38,17 @@ describe('MapHud UI SDK controls', () => {
     return { hud, root, onNow, onLighting, onNames, onShortcuts, onHold, onMenuChange, getHeld: () => held }
   }
 
-  it('opens Now from its button, which counts the threads that need the human', () => {
+  it('opens Now from its button, which has a dot while a thread needs the human', () => {
     const { hud, root, onNow } = mountHud()
     const btn = root.querySelector<HTMLButtonElement>('.map-now-btn')!
-    const count = btn.querySelector<HTMLElement>('.map-now-count')!
-    expect(count.hidden).toBe(true)
-    hud.setNow(2)
-    expect(count.hidden).toBe(false)
-    expect(count.textContent).toBe('2')
-    expect(btn.getAttribute('aria-label')).toBe('Now: 2 need you')
-    hud.setNow(1)
-    expect(btn.getAttribute('aria-label')).toBe('Now: 1 needs you')
+    const dot = btn.querySelector<HTMLElement>('.map-now-dot')!
+    expect(dot.hidden).toBe(true)
+    hud.setNow(true)
+    expect(dot.hidden).toBe(false)
+    expect(btn.textContent).toBe('Now')
+    expect(btn.getAttribute('aria-label')).toBe('Now: something needs you')
+    hud.setNow(false)
+    expect(btn.getAttribute('aria-label')).toBe('Now')
     btn.click()
     expect(onNow).toHaveBeenCalledOnce()
   })

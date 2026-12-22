@@ -25,6 +25,8 @@ async function fits(page, selector) {
     if (!(await el.isVisible())) continue
     const box = await el.boundingBox()
     assert.ok(box.x >= 0 && box.x + box.width <= vw + 0.5, `${selector} runs off the screen: ${JSON.stringify(box)}`)
+    const spill = await el.evaluate(e => (e.matches('.rd-btn:not(.back)') ? e.scrollWidth - e.clientWidth : 0))
+    assert.ok(spill <= 0, `${selector} "${await el.textContent()}" holds more than fits it, by ${spill}px`)
   }
 }
 
@@ -48,7 +50,7 @@ try {
     let p = await open(url)
 
     // Now counts what waits and quotes it.
-    await p.locator('.map-now-count', { hasText: '2' }).waitFor({ state: 'attached' })
+    await p.locator('.map-now-dot:not([hidden])').waitFor({ state: 'attached' })
     await fits(p, '.map-top .map-pill, .map-top .map-crumb')
     await p.locator('.map-now-btn').click()
     assert.equal(await title(p), '2 threads need you', what)
@@ -76,7 +78,7 @@ try {
     assert.equal(answer.user_message, 'Stay at 3°.')
     assert.equal(answer.origin, 'basalt')
     // A phone's full sheet lies over the button that counts.
-    await p.locator('.map-now-count', { hasText: '1' }).waitFor({ state: 'attached' })
+    await p.locator('.map-now-dot:not([hidden])').waitFor({ state: 'attached' })
     await next.click()
     await p.locator('.map-surface .rd-title', { hasText: 'Remote tunnel blocked' }).waitFor()
 

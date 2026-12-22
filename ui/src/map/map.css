@@ -1710,17 +1710,14 @@ html.map-page body {
   display: none;
 }
 
-.pg-map .map-now-count {
-  min-width: 18px;
-  padding: 3px 5px;
-  border-radius: 999px;
+.pg-map .map-now-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
   background: #d49020;
-  color: #10202b;
-  font: 700 var(--type-meta)/var(--leading-solid) var(--font-mono);
-  text-align: center;
 }
 
-.pg-map .map-now-count[hidden] {
+.pg-map .map-now-dot[hidden] {
   display: none;
 }
 
@@ -1825,10 +1822,19 @@ html.map-page body {
     font-size: var(--type-row);
   }
 
-  /* Equal-split actions, the primary under the right thumb. */
+  /* Equal-split actions, the primary under the right thumb. One whose words
+     do not fit beside the rest takes a row of its own. */
   .pg-map .rd-actions .rd-btn {
     flex: 1 1 0;
-    min-width: 0;
+    min-width: max-content;
+    padding-inline: 8px;
+  }
+
+  /* A place's name can be longer than the screen is wide. */
+  .pg-map .rd-actions .rd-btn.back {
+    min-width: min(100%, 8em);
+    justify-content: safe center;
+    overflow: hidden;
   }
 
   .pg-map .map-search-results {

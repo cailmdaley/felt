@@ -163,12 +163,7 @@ export function nowView(
     badge: 'Now',
     tone: 'now',
     title: needs.length ? `${plural(needs.length, 'thread')} ${needs.length === 1 ? 'needs' : 'need'} you` : 'Nothing needs you',
-    context: [
-      { text: running.length ? `${running.length} running` : 'Nothing running' },
-      ...(finished.length + changes.filter(c => c.city.state === 'review').length
-        ? [{ text: `${atlas.fibers.filter(c => c.state === 'review').length} finished` }]
-        : []),
-    ],
+    context: running.length ? [] : [{ text: 'Nothing running' }],
     slug: '',
     actions: [
       { kind: 'start', label: 'Start something new' },

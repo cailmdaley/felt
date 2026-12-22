@@ -995,7 +995,7 @@ export class MapPage {
   private dress(worldRebuilt: boolean, attachLabels = true): void {
     const atlas = this.atlas!
     this.hud.setChips(atlas.continents.some(c => Boolean(c.shared)))
-    this.hud.setNow(needsYou(atlas.fibers).length)
+    this.hud.setNow(needsYou(atlas.fibers).length > 0)
     this.dock?.setAny({ ask: atlas.fibers.some(f => f.state === 'ask'), working: atlas.fibers.some(f => f.state === 'working') })
     this.syncHosts()
     this.populate()
