@@ -43,6 +43,7 @@ import { openFiber, openedFrom } from './openFiber.js'
 import { PageActions, pageActsFor, pageActSpec } from './pageActions.js'
 import { openFloating } from './floating.js'
 import { pageHref, threadHref, type PageRoute } from './route.js'
+import { TabStrip } from './TabStrip.js'
 import { ThreadSettings } from './ThreadSettings.js'
 
 export interface ThreadPageOptions {
@@ -102,10 +103,7 @@ export class ThreadPage {
   private readonly navTitle = document.createElement('span')
   private readonly status = document.createElement('p')
   private readonly modes = document.createElement('div')
-  private readonly modeTabs = document.createElement('div')
-  private readonly postsBtn = document.createElement('button')
-  private readonly filesBtn = document.createElement('button')
-  private readonly changesBtn = document.createElement('button')
+  private readonly modeTabs: TabStrip<ThreadMode>
   private readonly postsPane = document.createElement('section')
   private readonly changesPane = document.createElement('section')
   private readonly changesBar = document.createElement('div')
@@ -114,8 +112,7 @@ export class ThreadPage {
   private readonly changesSlot = document.createElement('div')
   private readonly localPane = document.createElement('section')
   private readonly localTabs = document.createElement('div')
-  private readonly localNoteBtn = document.createElement('button')
-  private readonly localTapestryBtn = document.createElement('button')
+  private readonly localTabList: TabStrip<'note' | 'tapestry'>
   private readonly localNote = document.createElement('div')
   private readonly localTapestry = document.createElement('div')
   private readonly stream: ChannelStream
@@ -223,29 +220,8 @@ export class ThreadPage {
 
     this.modes.className = 'pg-modes'
     this.modes.hidden = true
-    this.modeTabs.className = 'pg-mode-tabs'
-    this.modeTabs.setAttribute('role', 'tablist')
-    this.modeTabs.setAttribute('aria-label', 'Thread view')
-    this.postsBtn.type = 'button'
-    this.postsBtn.className = 'pg-mode-pill'
-    this.postsBtn.dataset.mode = 'posts'
-    this.postsBtn.setAttribute('role', 'tab')
-    this.postsBtn.textContent = 'Posts'
-    this.postsBtn.addEventListener('click', () => this.setMode('posts'))
-    this.filesBtn.type = 'button'
-    this.filesBtn.className = 'pg-mode-pill'
-    this.filesBtn.dataset.mode = 'files'
-    this.filesBtn.setAttribute('role', 'tab')
-    this.filesBtn.textContent = 'Tapestry'
-    this.filesBtn.addEventListener('click', () => this.setMode('files'))
-    this.changesBtn.type = 'button'
-    this.changesBtn.className = 'pg-mode-pill'
-    this.changesBtn.dataset.mode = 'changes'
-    this.changesBtn.setAttribute('role', 'tab')
-    this.changesBtn.textContent = 'Changes'
-    this.changesBtn.addEventListener('click', () => this.openChangesTab())
-    this.modeTabs.append(this.postsBtn, this.filesBtn, this.changesBtn)
-    this.modes.append(this.modeTabs)
+    this.modeTabs = new TabStrip('Thread view', { posts: 'Posts', files: 'Tapestry', changes: 'Changes' }, mode => (mode === 'changes' ? this.openChangesTab() : this.setMode(mode)))
+    this.modes.append(this.modeTabs.el)
     if (framed) {
       this.modes.append(this.verbs.el, this.consoleAct.el)
     }
@@ -272,22 +248,8 @@ export class ThreadPage {
     this.localPane.hidden = true
     this.localTabs.className = 'pg-modes pg-local-tabs'
     this.localTabs.hidden = true
-    const localTabList = document.createElement('div')
-    localTabList.className = 'pg-mode-tabs'
-    localTabList.setAttribute('role', 'tablist')
-    localTabList.setAttribute('aria-label', 'Local fiber view')
-    this.localNoteBtn.type = 'button'
-    this.localNoteBtn.className = 'pg-mode-pill'
-    this.localNoteBtn.setAttribute('role', 'tab')
-    this.localNoteBtn.textContent = 'Constitution'
-    this.localNoteBtn.addEventListener('click', () => { this.localTab = 'note'; this.render() })
-    this.localTapestryBtn.type = 'button'
-    this.localTapestryBtn.className = 'pg-mode-pill'
-    this.localTapestryBtn.setAttribute('role', 'tab')
-    this.localTapestryBtn.textContent = 'Tapestry'
-    this.localTapestryBtn.addEventListener('click', () => { this.localTab = 'tapestry'; this.render() })
-    localTabList.append(this.localNoteBtn, this.localTapestryBtn)
-    this.localTabs.append(localTabList)
+    this.localTabList = new TabStrip('Local fiber view', { note: 'Constitution', tapestry: 'Tapestry' }, tab => { this.localTab = tab; this.render() })
+    this.localTabs.append(this.localTabList.el)
     this.localNote.className = 'pg-local-note'
     this.localTapestry.className = 'pg-local-tapestry'
     this.localTapestry.hidden = true
@@ -409,17 +371,9 @@ export class ThreadPage {
       const hasActs = !this.consoleAct.el.hidden || !this.verbs.el.hidden
       const hasTabs = hasPostsMode || hasChangesMode
 
-      this.postsBtn.hidden = !hasPostsMode
-      this.filesBtn.hidden = !hasTabs
-      this.changesBtn.hidden = !hasChangesMode
-      this.modeTabs.hidden = !hasTabs
+      this.modeTabs.el.hidden = !hasTabs
       this.modes.hidden = this.opts.route.inRex || this.opts.route.inMap ? (!hasTabs && !hasActs) : !hasTabs
-      this.postsBtn.setAttribute('aria-selected', String(this.mode === 'posts'))
-      this.filesBtn.setAttribute('aria-selected', String(this.mode === 'files'))
-      this.changesBtn.setAttribute('aria-selected', String(this.mode === 'changes'))
-      this.postsBtn.toggleAttribute('data-active', this.mode === 'posts')
-      this.filesBtn.toggleAttribute('data-active', this.mode === 'files')
-      this.changesBtn.toggleAttribute('data-active', this.mode === 'changes')
+      this.modeTabs.paint(this.mode, { posts: hasPostsMode, files: hasTabs, changes: hasChangesMode })
 
       const showPosts = hasPostsMode && this.mode === 'posts'
       const showChanges = hasChangesMode && this.mode === 'changes'
@@ -798,10 +752,7 @@ export class ThreadPage {
     }
     this.localTabs.hidden = false
     const showTapestry = this.localTab === 'tapestry'
-    this.localNoteBtn.setAttribute('aria-selected', String(!showTapestry))
-    this.localTapestryBtn.setAttribute('aria-selected', String(showTapestry))
-    this.localNoteBtn.toggleAttribute('data-active', !showTapestry)
-    this.localTapestryBtn.toggleAttribute('data-active', showTapestry)
+    this.localTabList.paint(this.localTab)
     this.localNote.hidden = showTapestry
     this.localTapestry.hidden = !showTapestry
     if (showTapestry) {
