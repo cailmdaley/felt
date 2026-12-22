@@ -143,7 +143,13 @@ func TestCheckoutBuildsAndLinkedRestartsNeverSelectOrCycleHostDaemon(t *testing.
 	if err := os.WriteFile(filepath.Join(main, "daemon", "fixture"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, relative := range []string{"Makefile", "scripts/checkout-daemon.sh", "scripts/build-lock.sh", "scripts/dir-lock.sh"} {
+	if err := os.MkdirAll(filepath.Join(main, "ui", "dist"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(main, "ui", "dist", "index.html"), []byte("board"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, relative := range []string{"Makefile", "scripts/checkout-daemon.sh", "scripts/build-lock.sh", "scripts/build-daemon-release.sh", "scripts/dir-lock.sh"} {
 		data, err := os.ReadFile(filepath.Join("../..", relative))
 		if err != nil {
 			t.Fatal(err)
@@ -189,7 +195,7 @@ start-selected:
 case "$1" in release)
  [ "${FAIL_RELEASE:-0}" != 1 ] || exit 42
  while [ "$1" != --path ]; do shift; done
- shift; mkdir -p "$1/bin"
+ shift; mkdir -p "$1/bin" "$1/lib/shuttle-1.0"
  printf '#!/bin/sh\n# build %s\nexit 0\n' "$BUILD_ID" > "$1/bin/shuttled"
  chmod +x "$1/bin/shuttled"
  ;; esac
@@ -224,7 +230,7 @@ esac
 	}
 	run := func(root string, args ...string) string {
 		t.Helper()
-		arguments := append([]string{"-C", root, "MIX=" + fakeMix, "INSTALL_DIR=" + filepath.Dir(fakeMix)}, args...)
+		arguments := append([]string{"-C", root, "INSTALL_DIR=" + filepath.Dir(fakeMix)}, args...)
 		command := env.Command("make", arguments...)
 		out, err := command.CombinedOutput()
 		if err != nil {
@@ -237,6 +243,9 @@ esac
 	legacyBefore, _ := os.ReadFile(legacy.Launcher)
 	for _, root := range []string{main, linked} {
 		run(root, "build")
+	}
+	if page, err := os.ReadFile(filepath.Join(main, "bin", "rel-built", "lib", "shuttle-1.0", "priv", "ui", "dist", "index.html")); err != nil || string(page) != "board" {
+		t.Fatalf("release does not hold the board bundle: %q %v", page, err)
 	}
 	legacyAfter, err := os.ReadFile(legacy.Launcher)
 	if err != nil || string(legacyAfter) != string(legacyBefore) {
@@ -303,7 +312,7 @@ esac
 		t.Fatalf("bootstrap release selection: %v\n%s", err, out)
 	}
 	env.Set("FAIL_RELEASE", "1")
-	failed := env.Command("make", "-C", main, "MIX="+fakeMix, "daemon")
+	failed := env.Command("make", "-C", main, "daemon")
 	if out, err := failed.CombinedOutput(); err == nil {
 		t.Fatalf("failed assembly reported success: %s", out)
 	}
