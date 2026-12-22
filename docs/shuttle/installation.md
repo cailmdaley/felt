@@ -217,7 +217,7 @@ Run `bin/rex-install` to place the verified Linux `rex` binary at `~/.local/bin/
 - **Embedded Tailscale:** setting `"rex_tailscale_hostname": "<label>"` in `host.json` starts Rex with `--tailscale --tailscale-hostname <label>` instead. Check `rex server status` (or `shuttle doctor`) and complete `rex server tailscale login` / tailnet machine approval until HTTPS is `available`. (For a live server, `rex server tailscale on --hostname <name>` enables it until restart.)
 - **Fallback & recovery:** if `rex server start` fails with tailnet flags, Shuttle falls back to local-only so local workers still run, and later re-enables embedded Tailscale at runtime or restarts an idle server (`if_idle`) once `tailscaled` is ready.
 
-Run `shuttle doctor` to inspect server reachability, version, and reported `rex_endpoint`.
+Run `shuttle doctor` to inspect server reachability, version, and reported `rex_endpoint`. `shuttle remotes ls` and the Settings fleet section show the version each host's running server answers with, which stays the old one after `bin/rex-install` until that server stops.
 
 #### Adding a host to the Rex app
 

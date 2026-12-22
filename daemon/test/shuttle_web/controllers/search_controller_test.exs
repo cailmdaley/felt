@@ -109,4 +109,26 @@ defmodule ShuttleWeb.SearchControllerTest do
     assert body["results"] == []
     assert [%{"error" => "felt: exploded"} | _] = body["errors"]
   end
+
+  @tag :tmp_dir
+  test "a query that opens with a dash is not read as a flag", %{tmp_dir: store} do
+    # The real felt, whose flag parser is the one that would refuse it.
+    Shuttle.Test.Env.delete_app_env(:felt_runner)
+    Shuttle.Test.Env.put_env("SHUTTLE_STORES", store)
+    dir = Path.join([store, ".felt", "flags"])
+    File.mkdir_p!(dir)
+
+    File.write!(Path.join(dir, "flags.md"), """
+    ---
+    name: Flags
+    status: open
+    shuttle:
+      kind: oneshot
+    ---
+    Pass --dry-run first.
+    """)
+
+    body = Jason.decode!(get(api_conn(), "/api/v1/search?q=--dry-run").resp_body)
+    assert %{"errors" => [], "results" => [%{"name" => "Flags"}]} = body
+  end
 end

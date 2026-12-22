@@ -14,9 +14,16 @@ import (
 type TransportError struct {
 	URL string
 	Err error
+	// Connected: the client had a connection to send the request on, so some
+	// of it may have been sent. Until then nothing is.
+	Connected bool
 }
 
 func (e *TransportError) Error() string {
+	var owner *OwnerCheckError
+	if errors.As(e.Err, &owner) {
+		return fmt.Sprintf("reaching daemon at %s: %v; the request was not sent, so it changed nothing", e.URL, owner)
+	}
 	return fmt.Sprintf("reaching daemon at %s: %v", e.URL, e.Err)
 }
 
@@ -109,14 +116,13 @@ func Unreachable(err error) bool {
 }
 
 // MayHaveReached reports whether the daemon may have acted on a request that
-// failed with err and no status. A dial error means it never accepted the
-// request; after connecting it may have forwarded the action before its
-// response was lost.
+// failed with err and no status. Without a connection — nothing listens, or
+// the owner check refused the listener — it never had the request; with one it
+// may have forwarded the action before its response was lost.
 func MayHaveReached(err error) bool {
 	var transport *TransportError
 	if errors.As(err, &transport) {
-		var op *net.OpError
-		return !errors.As(transport.Err, &op) || op.Op != "dial"
+		return transport.Connected
 	}
 	return ResponseLost(err)
 }

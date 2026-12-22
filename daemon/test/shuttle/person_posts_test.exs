@@ -26,6 +26,7 @@ defmodule Shuttle.PersonPostsTest do
         {:feed_inputs,
          %{
            entries: entries,
+           notes_only_rows: [],
            last_known: [],
            cache: %{state: "fresh"},
            felt_stores: [],

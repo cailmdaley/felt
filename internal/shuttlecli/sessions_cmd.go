@@ -75,6 +75,9 @@ and availability.`,
 			if sessionsDiscovery.local || sessionsDiscovery.host != "" || sessionsDiscovery.harness != "" || sessionsDiscovery.since != "" {
 				return fmt.Errorf("--local, --host, --harness, and --since apply only to no-argument session discovery")
 			}
+			if sessionsDir != "" && !sessionsMaterialize {
+				return fmt.Errorf("--dir goes with --materialize")
+			}
 			ledger, err := a.fetchSessionLedger()
 			if err != nil {
 				return err
@@ -380,10 +383,8 @@ The subcommands keep the transcript search index and its backends.`,
 				}
 				return a.spokenTranscript(cmd)
 			}
-			for _, flag := range []string{"date", "fiber", "since", "recorder"} {
-				if cmd.Flags().Changed(flag) {
-					return fmt.Errorf("--%s is for the spoken transcript, not a session ID", flag)
-				}
+			if err := refuseFlags(cmd, "is for the spoken transcript, not a session ID", "date", "fiber", "since", "recorder"); err != nil {
+				return err
 			}
 			sessionArg, inlineHost, hasAt := strings.Cut(args[0], "@")
 			inlineHost = strings.TrimSpace(inlineHost)

@@ -194,6 +194,98 @@ defmodule ShuttleWeb.BoardControllerTest do
     def get(_url, _headers, _timeout), do: {:ok, 200, [], Jason.encode!(%{records: []})}
   end
 
+  # The board polls the same address every few seconds until a record arrives. A
+  # poll that composed the answer to find out that nothing had cost the hub as much
+  # as a new record does; one that missed a record would leave it off the board.
+  test "a family poll composes the board only once something in it changed" do
+    path = Path.join(System.tmp_dir!(), "board-poll-api-#{System.unique_integer([:positive])}")
+    dir = path <> "-remote"
+    on_exit(fn -> Enum.each([path, dir], &File.rm_rf/1) end)
+    Shuttle.Test.Env.put_env("SHUTTLE_HOST", "host")
+    now = System.system_time(:millisecond)
+    record = %{"type" => "board", "timestamp" => now, "kind" => "post", "fiber" => "root"}
+
+    say = fn id ->
+      File.write!(path, Jason.encode!(Map.put(record, "id", id)) <> "\n", [:append])
+    end
+
+    say.("first")
+    Shuttle.Test.EventFiles.scope!(path)
+
+    entries =
+      for {id, uid} <- [{"hub", "root"}, {"hub/child", "child"}],
+          do: %{
+            felt_store: "/store",
+            fiber: %{
+              "id" => id,
+              "slug" => id,
+              "uid" => uid,
+              "name" => uid,
+              "shuttle" => %{"host" => "host"}
+            }
+          }
+
+    poller = start_supervised!({FakePoller, entries})
+    Shuttle.Test.Env.put_server(Shuttle.Poller, poller)
+
+    registry =
+      start_supervised!(
+        {Shuttle.RemoteTemporalRegistry,
+         name: nil,
+         remotes: [%Shuttle.Remote{name: "remote", url: "http://remote"}],
+         client: RemoteClient,
+         store_dir: dir}
+      )
+
+    Shuttle.Test.Env.put_server(Shuttle.RemoteTemporalRegistry, registry)
+
+    # Composing an answer calls it once; answering from the remembered ETag never.
+    :erlang.trace_pattern({Shuttle.BoardFamily, :compose_prepared, 3}, true, [])
+
+    poll = fn etag ->
+      task =
+        Task.async(fn ->
+          receive do: (:go -> :ok)
+
+          api_conn()
+          |> put_req_header("if-none-match", etag)
+          |> get("/api/v1/board/family?fiber=root&since_ms=0")
+        end)
+
+      :erlang.trace(task.pid, true, [:call])
+      send(task.pid, :go)
+      conn = Task.await(task)
+      pid = task.pid
+
+      composed? =
+        receive do
+          {:trace, ^pid, :call, _} -> true
+        after
+          0 -> false
+        end
+
+      {conn.status, composed?, conn |> get_resp_header("etag") |> hd()}
+    end
+
+    # With no fetch made yet one is due, and only a composed answer asks for it.
+    {200, true, _} = poll.("")
+    assert :sys.get_state(registry).entries["remote"].feeds.board.last_attempt_at
+
+    # Waits for the fetch, so its records are in every answer from here on.
+    Shuttle.RemoteTemporalRegistry.entries(registry, :board)
+    {200, true, etag} = poll.("")
+    assert poll.(etag) == {304, false, etag}
+
+    say.("second")
+    assert {200, true, etag} = poll.(etag)
+    assert poll.(etag) == {304, false, etag}
+
+    # This remote says something new at every fetch.
+    Shuttle.RemoteTemporalRegistry.refresh_now(registry)
+    assert {200, true, etag} = poll.(etag)
+    assert poll.(etag) == {304, false, etag}
+  end
+
   # A reader catching up from a cursor still learns what waits from before it.
   test "family endpoint names what waits on the human over the board's whole reach" do
     path = Path.join(System.tmp_dir!(), "board-waiting-api-#{System.unique_integer([:positive])}")
