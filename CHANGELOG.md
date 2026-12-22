@@ -26,6 +26,7 @@ maintainer declares ([Versioning](docs/dev/releasing.md#versioning)).
 
 ### Fixed
 
+- `felt check` accepts a link to a heading, `[[notes/covariance#Open questions]]`. It knew only the ids of frontmatter elements and called every such link broken.
 - **A link in an outcome counts as a link.** `felt nest` and `felt rename` rewrite it, `felt show` lists it under `Refs` and `--citations`, and `felt check` warns when it is dead. Only links in bodies were followed, so a move left outcomes pointing at the old place.
 - `felt tree --json` prints the whole tree. It printed only the roots, without their `children`.
 - `felt session` cuts a long outcome between characters, not in the middle of an accented one.

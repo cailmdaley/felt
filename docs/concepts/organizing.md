@@ -100,7 +100,9 @@ which is what pushed us to [[bao-analysis/damping-prior|the tighter prior]].
 ```
 
 Supported forms: `[[slug]]`, `[[slug|label]]`, `[[slug#fragment]]`, and
-`[[slug#fragment|label]]`. `[[store:path]]` links to a fiber in another
+`[[slug#fragment|label]]`. A fragment names a heading of the fiber's body, as in
+`felt show "<id>#<heading>"`, or the id of an element in its frontmatter.
+`[[store:path]]` links to a fiber in another
 [named store](cross-project.md#named-stores). Ordinary markdown links to files are also checked.
 
 felt computes reverse citations on demand:

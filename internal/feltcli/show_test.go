@@ -491,6 +491,13 @@ func TestShowOutlinesAndPrintsSections(t *testing.T) {
 	if _, err := runCommand(t, dir, "show", "plain#Nope"); err == nil || !strings.Contains(err.Error(), "no headings") {
 		t.Errorf("show plain#Nope: %v", err)
 	}
+	// A link may name whatever show finds, and check says which name nothing.
+	if err := storage.Write(&felt.Felt{ID: "links", Name: "links", Body: "[[long#Plan]] [[long#the x step]] [[long#log|the log]] [[long#Nope]]"}); err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := runCommand(t, dir, "check"); strings.Count(out, "ERROR") != 1 || !strings.Contains(out, `"long#Nope": target has no heading or element "Nope"`) {
+		t.Errorf("check of links to headings:\n%s", out)
+	}
 	for _, flag := range []string{"--body", "--json"} {
 		if _, err := runCommand(t, dir, "show", "long#Plan", flag); err == nil {
 			t.Errorf("show long#Plan %s should be refused", flag)

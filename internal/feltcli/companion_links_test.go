@@ -41,7 +41,7 @@ func TestCheckAcceptsMarkdownCompanionsNotWikilinks(t *testing.T) {
 	if len(issues) != 3 {
 		t.Fatalf("want only wiki, missing, and fiber-fragment errors: %s", out)
 	}
-	for i, want := range []string{`broken body reference "child#absent": target has no element "absent"`, `broken body reference "missing"`, `broken body reference "scripts"`} {
+	for i, want := range []string{`broken body reference "child#absent": target has no heading or element "absent"`, `broken body reference "missing"`, `broken body reference "scripts"`} {
 		if !strings.Contains(issues[i].Message, want) {
 			t.Fatalf("missing %s: %s", want, out)
 		}
