@@ -4,6 +4,7 @@ import { deskOrder } from '../board/deskOrdering.js'
 import '../board/elements/post.css'
 import { KanbanSurfaceRenderer } from '../board/KanbanSurfaces.js'
 import { captureColumnScroll, restoreColumnScroll } from '../board/KanbanModalShared.js'
+import { HumanMessageIds } from '../board/humanMessageId.js'
 import { hasLiveWorker, type KanbanCard } from '../board/KanbanTypes.js'
 import { keyIntent } from '../board/keymap.js'
 import { stepRows } from '../board/search/stepRows.js'
@@ -105,6 +106,7 @@ export class DeskPage {
   private readonly opts: DeskPageOptions
   private readonly surfaces: KanbanSurfaceRenderer
   private readonly keyboard: DeskKeyboard
+  private readonly captureIds = new HumanMessageIds()
   private readonly acts: PageActions
   private readonly console: ConversationConsole
   private readonly unsubscribe: () => void
@@ -600,9 +602,10 @@ export class DeskPage {
       const response = await fetch(`${this.opts.base}/api/v1/capture`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt, ...(phone ? { focus: true, platform: 'ios' } : {}) }),
+        body: JSON.stringify({ prompt, message_id: this.captureIds.for(prompt), ...(phone ? { focus: true, platform: 'ios' } : {}) }),
       })
       if (response.ok) {
+        this.captureIds.sent()
         const answer = await response.json().catch(() => ({})) as { went?: boolean }
         this.say(phone && answer.went ? 'Started a new thread in Rex — tap ✓' : 'Started a new thread.')
         return
