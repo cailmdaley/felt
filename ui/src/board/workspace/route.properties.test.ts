@@ -34,7 +34,7 @@ const settle = async (): Promise<void> => { for (let turn = 0; turn < 4; turn++)
 
 type Step =
   | { kind: 'open'; uid: string; view: WorkspaceOriginView }
-  | { kind: 'move'; uid: string; quiet: boolean }
+  | { kind: 'move'; uid: string }
   | { kind: 'page'; doc: string }
   | { kind: 'full'; doc: string }
   | { kind: 'back' }
@@ -51,7 +51,7 @@ const doc = fc.constantFrom('fiber:a', 'family:a', 'host:/f.html', 'host:/g.svg'
 const view = fc.constantFrom(...VIEWS)
 const step: fc.Arbitrary<Step> = fc.oneof(
   fc.record({ kind: fc.constant('open' as const), uid, view }),
-  fc.record({ kind: fc.constant('move' as const), uid, quiet: fc.boolean() }),
+  fc.record({ kind: fc.constant('move' as const), uid }),
   fc.record({ kind: fc.constant('page' as const), doc }),
   fc.record({ kind: fc.constant('full' as const), doc }),
   fc.constant({ kind: 'back' as const }),
@@ -86,7 +86,7 @@ describe('back is one step from anywhere', () => {
         const reader = inReader()
         revisited ||= s.kind === 'browserForward' || (rush && s.kind === 'browserBack')
         if (s.kind === 'open' && !reader) history.enter(s.uid, 'host', undefined, s.view)
-        else if (s.kind === 'move' && reader) history.enter(s.uid, 'host', undefined, undefined, s.quiet)
+        else if (s.kind === 'move' && reader) history.enter(s.uid, 'host')
         else if (s.kind === 'page') history.show(s.doc)
         else if (s.kind === 'full') history.full(s.doc)
         else if (s.kind === 'back') history.back()

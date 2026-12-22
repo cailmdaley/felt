@@ -7,7 +7,9 @@ defmodule Shuttle.SpeakerTest do
     name = Module.concat(__MODULE__, "S#{System.unique_integer([:positive])}")
 
     world =
-      start_supervised!({Agent, fn -> %{partial: nil, now: 0, target: nil, speaker: name} end})
+      start_supervised!(
+        {Agent, fn -> %{partial: nil, now: 0, target: nil, heard: true, speaker: name} end}
+      )
 
     parent = self()
 
@@ -30,6 +32,7 @@ defmodule Shuttle.SpeakerTest do
       stop: fn handle -> send(parent, {:stop, handle}) end,
       slice: fn wav, from -> {:ok, "#{wav}@#{from}"} end,
       silence: fn -> send(parent, :silenced) end,
+      hears: fn -> Agent.get(world, & &1.heard) end,
       # As Voice does, a route moves the card in view.
       retarget: fn item ->
         Agent.update(world, &Map.put(&1, :target, [item.fiber_id]))
@@ -230,6 +233,96 @@ defmodule Shuttle.SpeakerTest do
     assert_receive {:play, "jean:a", again}
     send(pid, {again, {:exit_status, 0}})
     assert_receive {:play, "jean:b", _}
+  end
+
+  test "a line waits while nobody hears this host, and goes on from where it stopped",
+       %{pid: pid, server: server, world: world} do
+    {:ok, %{heard: true}} = Speaker.speak(%{"text" => "first", "voice" => "jean"}, server)
+    assert_receive {:play, "jean:first", one}
+
+    # The phone leaves; its speaker is noticed gone within a second.
+    set(world, %{heard: false, now: 5_000})
+    assert_receive {:stop, ^one}
+    assert %{paused: true, heard: false} = Speaker.show(server)
+    {:ok, %{heard: false}} = Speaker.speak(%{"text" => "second", "voice" => "jean"}, server)
+    refute_receive {:play, _, _}, 50
+
+    set(world, %{heard: true, now: 6_000})
+    assert_receive {:play, "jean:first@3500", two}
+    send(pid, {two, {:exit_status, 0}})
+    assert_receive {:play, "jean:second", _}
+  end
+
+  test "a player that dies with its speaker leaves the line waiting; one that fails drops it",
+       %{pid: pid, server: server, world: world} do
+    {:ok, _} = Speaker.speak(%{"text" => "first", "voice" => "jean"}, server)
+    assert_receive {:play, "jean:first", one}
+    Agent.update(world, &Map.merge(&1, %{heard: false, now: 500}))
+    send(pid, {one, {:exit_status, 1}})
+    assert %{speaking: %{text: "first"}, paused: true, error: nil} = Speaker.show(server)
+
+    set(world, %{heard: true, now: 2_000})
+    assert_receive {:play, "jean:first", two}
+    send(pid, {two, {:exit_status, 1}})
+    assert %{speaking: nil, error: "player exited 1"} = Speaker.show(server)
+  end
+
+  describe "old lines" do
+    setup %{opts: opts, world: world} do
+      Agent.update(world, &Map.put(&1, :wall, 0))
+      stop_supervised!(Speaker)
+
+      start_supervised!(
+        {Speaker,
+         opts ++ [wall: fn -> Agent.get(world, & &1.wall) end, keep_ms: fn -> 60_000 end]}
+      )
+
+      :ok
+    end
+
+    test "are dropped wherever they wait", %{server: server, world: world} do
+      set(world, %{target: ["a/one"]})
+      say = &Speaker.speak(%{"text" => &1, "voice" => "jean", "fiber_id" => &2}, server)
+      {:ok, _} = Speaker.mute(true, server)
+      # One is current, one rendered ahead, one queued and one held for its card.
+      for text <- ~w(current ahead queued), do: {:ok, _} = say.(text, "a/one")
+      {:ok, %{held: true}} = say.("held", "a/two")
+      assert_receive {:render, "ahead"}
+
+      set(world, %{wall: 60_000})
+      {:ok, _} = say.("fresh", "a/one")
+      assert %{speaking: %{text: "current"}, queued: 3, held: [_]} = Speaker.show(server)
+
+      set(world, %{wall: 60_001})
+      assert %{speaking: %{text: "fresh"}, queued: 0, held: []} = Speaker.show(server)
+
+      {:ok, _} = Speaker.mute(false, server)
+      assert_receive {:play, "jean:fresh", _}
+      refute_receive {:play, _, _}, 50
+    end
+
+    test "a line being spoken finishes", %{server: server, world: world} do
+      {:ok, _} = Speaker.speak(%{"text" => "long", "voice" => "jean"}, server)
+      assert_receive {:play, "jean:long", _}
+      set(world, %{wall: 90_000})
+      refute_received {:stop, _}
+      assert %{speaking: %{text: "long"}, paused: false} = Speaker.show(server)
+    end
+
+    test "are not spoken after a restart", %{opts: opts, server: server, world: world} do
+      {:ok, _} = Speaker.mute(true, server)
+      {:ok, _} = Speaker.speak(%{"text" => "yesterday", "voice" => "jean"}, server)
+      {:ok, _} = Speaker.speak(%{"text" => "its news", "voice" => "jean"}, server)
+      set(world, %{})
+      stop_supervised!(Speaker)
+
+      Agent.update(world, &Map.put(&1, :wall, 86_400_000))
+      start_supervised!({Speaker, opts ++ [wall: fn -> Agent.get(world, & &1.wall) end]})
+      {:ok, _} = Speaker.mute(false, server)
+      set(world, %{})
+      assert %{speaking: nil, queued: 0} = Speaker.show(server)
+      refute_received {:play, _, _}
+    end
   end
 
   test "only the constitution in view speaks; the others wait their turn",

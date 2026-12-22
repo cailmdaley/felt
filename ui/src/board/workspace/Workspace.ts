@@ -71,8 +71,6 @@ export interface WorkspaceOptions {
   openChannel?(target: { channel: string; item?: string }): void
   /** Focus the board bar's Find; false where the bar has none (the phone). */
   focusFind?(): boolean
-  /** Brings the view standing behind the stage to a fiber Find picked; false when it holds no place for it, and the fiber's page opens. */
-  reveal?(card: KanbanCard): boolean
   /** Expand has taken, or given back, the whole window. */
   onExpand?(expanded: boolean): void
   onRest?(card: KanbanCard, anchor: HTMLElement): void
@@ -141,8 +139,6 @@ export class Workspace {
   private timer: number | null = null
   private disposed = false
   private routeEpoch = 0
-  /** A route applied now is not a click: the board's load, or a session asking for a page. It moves neither Rex nor voice. */
-  private quiet = false
   /** The complete board-card payload used by the reader's thread and runtime surfaces. */
   private lastUpdateRevision = ''
   private lastRenderedFamilyRevision = ''
@@ -181,7 +177,7 @@ export class Workspace {
       full: (card, doc) => this.openFull(card, doc),
       link: (card, source, href) => this.openLink(card, source, href),
       said: card => this.said(card),
-      view: (card, quiet) => this.openFromDesk(card, quiet),
+      view: card => this.openFromDesk(card),
       seen: file => markSeen([file]),
       waits: () => this.board.waiting,
       shuttleBase: opts.shuttleBase,
@@ -191,7 +187,7 @@ export class Workspace {
     })
     this.depth = new WorkspaceDepth(root)
     this.origin = opts.origin()
-    this.history = new WorkspaceHistory((route, quiet) => { void this.applyRoute(route, quiet) })
+    this.history = new WorkspaceHistory(route => { void this.applyRoute(route) })
     onFramePopped(() => this.history.framePopped())
     this.dock = this.wire(opts.dock)
     this.themes = new ChannelThemes(opts.shuttleBase)
@@ -263,8 +259,7 @@ export class Workspace {
       onRest: (card, anchor) => this.opts.onRest?.(card, anchor),
       onEscapeLayer: () => this.controls(this.current)?.handleEscape() ?? false,
       onChannel: card => this.open(card, this.origin, undefined, this.library.hasMetadata(card)),
-      // A step to the next constitution is a scan, not a look: it moves neither voice nor Rex.
-      onScan: card => this.quietly(() => this.open(card, this.origin, undefined, this.library.hasMetadata(card), true)),
+      onScan: card => this.open(card, this.origin, undefined, this.library.hasMetadata(card)),
       onOrchestrator: () => this.openOrchestrator(),
       onTapestry: () => this.toggleMap(),
       buildProse: doc => doc.kind === 'family' ? this.family() : this.prose(doc.key),
@@ -276,7 +271,7 @@ export class Workspace {
       },
     })
     root.append(this.reader.el)
-    this.quietly(() => this.history.start())
+    this.history.start()
     this.library.refresh()
     document.addEventListener('visibilitychange', this.visibility)
   }
@@ -304,9 +299,8 @@ export class Workspace {
     this.barFind?.refresh()
     this.sheetFind?.refresh()
   }
-  /** A constitution Find picked: the view behind the stage shows it where it can, else its page opens. */
+  /** A constitution Find picked: its page opens. */
   private pickCard(card: KanbanCard): void {
-    if (!this.isActive && this.opts.reveal?.(card)) return
     this.open(card, this.isActive ? this.origin : this.opts.origin(), undefined, this.library.hasMetadata(card))
   }
   /** The board's cards by uid and by id. */
@@ -387,7 +381,7 @@ export class Workspace {
     this.sheetFind.field.focus({ preventScroll: true })
     this.library.refresh()
   }
-  /** One of a constitution's pages, opened from its view or a channel: a deliberate look at it. */
+  /** One of a constitution's pages, opened from its view or a channel. */
   private openDocument(card: KanbanCard, doc: DocKey): void {
     if (this.isActive) this.open(card, this.origin, doc, this.library.hasMetadata(card))
     else this.openPage(card, doc)
@@ -402,13 +396,10 @@ export class Workspace {
   openPage(card: KanbanCard, doc?: DocKey): void {
     void this.library.open(card, doc)
   }
-  /** A click on a constitution, from any surface: its view opens, and Rex and voice follow it; a `quiet` opening moves neither. */
-  openFromDesk(clicked: KanbanCard, quiet = false): void {
-    const card = this.live(clicked), view = this.familyDocument(card)
-    const open = (): void => { this.open(card, this.isActive ? this.origin : this.opts.origin(), view) }
-    if (quiet) { this.quietly(open); return }
-    open()
-    void this.look(card)
+  /** A click on a constitution, from any surface: its view opens. */
+  openFromDesk(clicked: KanbanCard): void {
+    const card = this.live(clicked)
+    this.open(card, this.isActive ? this.origin : this.opts.origin(), this.familyDocument(card))
   }
   /** What a constitution last posted: its newest post, question or close note the family board holds, its open question, or its review note; never its outcome. */
   said(card: KanbanCard): { text: string; at: number } | undefined {
@@ -502,11 +493,11 @@ export class Workspace {
   }
 
   /** Opens a fiber at one of its pages; with none named, it comes back to the page it was left on, else its view. */
-  open(card: KanbanCard, origin = this.opts.origin(), doc?: DocKey, authoritative = true, scan = false): void {
+  open(card: KanbanCard, origin = this.opts.origin(), doc?: DocKey, authoritative = true): void {
     this.origin = origin
     const state = this.ensure(card, authoritative)
     this.library.opened(card, state.metadataKnown)
-    this.history.enter(state.channel.uid, state.channel.owner, doc ?? state.selected, origin, scan)
+    this.history.enter(state.channel.uid, state.channel.owner, doc ?? state.selected, origin)
   }
 
   /** The Desk column a card stands in, its family's when it is not drawn itself; a page off the Desk is Open. */
@@ -699,10 +690,6 @@ export class Workspace {
     }
     return page
   }
-  /** No-op: the board does not steer Rex or voice. */
-  look(_card: KanbanCard | null): Promise<boolean> {
-    return Promise.resolve(false)
-  }
   /** The board's current copy of a card a surface drew earlier: its worker may have started or stopped since. */
   private live(card: KanbanCard): KanbanCard {
     return cardNamed(this.opts.cards(), card.uid ?? card.id, card.originId) ?? card
@@ -738,9 +725,7 @@ export class Workspace {
     if (card.fiberDir) return `${card.fiberDir}/${card.path.endsWith('.md') ? card.path.split('/').at(-1) : `${card.id.split('/').at(-1)}.md`}`
     return card.path.startsWith('/') ? card.path : `${card.feltStore ?? ''}/${card.path}`
   }
-  /** Applies a route; a `quiet` one, or one applied inside {@link quietly}, moves neither voice nor Rex. */
-  private async applyRoute(route: WorkspaceRoute, quietRoute = false): Promise<void> {
-    const quiet = quietRoute || this.quiet
+  private async applyRoute(route: WorkspaceRoute): Promise<void> {
     const epoch = ++this.routeEpoch
     this.barFind.close()
     if (this.sheet.open) this.sheet.close()
@@ -752,7 +737,6 @@ export class Workspace {
       this.opts.onView?.(view)
       this.depth.setActive(false)
       this.opts.onVisibility(false)
-      if (!quiet) void this.look(null)
       this.stopTimer()
       return
     }
@@ -796,8 +780,6 @@ export class Workspace {
     this.opts.onVisibility(true)
     this.depth.setActive(true)
     this.show(state)
-    // Opening a page is a deliberate look at its fiber; nothing that redraws it looks again.
-    if (!quiet) void this.look(state.card)
     await bodyRead
     if (this.disposed || epoch !== this.routeEpoch || this.current !== state || !this.isActive) return
     this.show(state, loadedBefore)
@@ -922,16 +904,8 @@ export class Workspace {
       if (this.current === state && this.isActive && !this.disposed) { this.rebuild(state); this.show(state, false) }
     })
   }
-  /** Runs `act` with its routes applied quietly. */
-  private quietly(act: () => void): void {
-    this.quiet = true
-    try { act() } finally { this.quiet = false }
-  }
-  /**
-   * Opens a fiber, or one of its pages: its constitution, its tapestry, or its
-   * view. A `quiet` open, a session asking for a page, moves neither Rex nor voice.
-   */
-  async openFiber(id: string, owner: string, page?: BoardOpen['page'], quiet = false): Promise<void> {
+  /** Opens a fiber, or one of its pages: its constitution, its tapestry, or its view. */
+  async openFiber(id: string, owner: string, page?: BoardOpen['page']): Promise<void> {
     const epoch = this.routeEpoch
     let card = cardNamed(this.opts.cards(), id, owner)
     if (!card) {
@@ -944,8 +918,7 @@ export class Workspace {
     const doc = page === 'constitution' ? fiberKey(home, card.uid ?? card.id)
       : page === 'tapestry' ? companion && docKey(home, companion.path, home, dir)
       : this.familyDocument(card)
-    if (quiet) this.quietly(() => this.open(card, this.origin, doc))
-    else this.open(card, this.origin, doc)
+    this.open(card, this.origin, doc)
   }
 
   private readReceipts(state: ChannelState): Promise<void> {
