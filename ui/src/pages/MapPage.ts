@@ -1121,7 +1121,7 @@ export class MapPage {
     this.invalidate()
   }
 
-  /** The light of every living thread; a held lens dims the ones it does not find. */
+  /** The light of every thread that runs or asks; a held lens dims the ones it does not find. A finished one shines only when it is picked or looked for. */
   private lights(): Light[] {
     const kinds: Partial<Record<PlacedCity['state'], LightKind>> = { working: 'working', ask: 'ask', review: 'review' }
     const pinned = this.pinned ? this.selectionKey(this.pinned) : ''
@@ -1129,8 +1129,11 @@ export class MapPage {
       const kind = kinds[f.state]
       if (!kind) return []
       const at = this.standing(f)
-      const dim = !this.lens || this.lens.type === 'tend' || this.matches(f) ? 1 : DIMMED
-      return [{ x: at.x, z: at.z, y: at.y, kind, dim, selected: pinned === this.selectionKey(f) }]
+      const plain = !this.lens || this.lens.type === 'tend'
+      const found = !plain && this.matches(f)
+      const selected = pinned === this.selectionKey(f)
+      if (kind === 'review' && !found && !selected) return []
+      return [{ x: at.x, z: at.z, y: at.y, kind, dim: plain || found ? 1 : DIMMED, selected }]
     })
   }
 

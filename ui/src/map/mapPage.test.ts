@@ -406,6 +406,21 @@ describe('MapPage', () => {
     expect(own()).toBeNull()
   })
 
+  it('lights what runs or asks from afar, and a finished thread only when it is picked or looked for', () => {
+    const { page, p, call } = open(mountShown())
+    const lit = () => (call('lights') as Array<{ kind: string }>).filter(l => l.kind === 'review').length
+    const finished = (p.atlas as World['atlas']).fibers.filter(f => f.state === 'review')
+    expect(finished.length).toBeGreaterThan(1)
+    expect((call('lights') as unknown[]).length).toBeGreaterThan(0)
+    expect(lit()).toBe(0)
+    p.pinned = finished[0]
+    expect(lit()).toBe(1)
+    p.pinned = null
+    p.lens = { type: 'state', value: 'review' }
+    expect(lit()).toBe(finished.length)
+    page.dispose()
+  })
+
   it('drops removed hosts from origins on composite poll and hides Temper/Discard on a pinned off-fleet review thread', async () => {
     const { page, p } = open(mountPage())
 
