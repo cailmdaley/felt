@@ -51,6 +51,7 @@ vec3 smoothH(vec2 uv){ vec2 s=vec2(textureSize(uH,0)), t=uv*s-.5, f=fract(t); iv
 `
 /** Baked once: the land with the relief its height field is too coarse to hold. Water runs down every slope and cuts it,
     each cut steering the smaller ones that join it. Packed in 24 bits, because not every phone can draw into floats.
+    The river goes with them, where it is drawn, for what is built beside it.
     After the directional erosion noise of Rune Skovbo Johansen and Clay John. */
 export const RELIEF_FS = COMMON + CUBIC + PACK + `
 uniform sampler2D uRiver,uNo; in vec2 vUV; out vec4 o;
@@ -59,8 +60,8 @@ ${RIVER}
 vec3 gully(vec2 p,vec2 dir){ vec2 ip=floor(p),fp=fract(p); vec2 v=vec2(0.);
   for(int j=-1;j<=2;j++) for(int i=-1;i<=2;i++){ vec2 c=ip+vec2(i,j), q=fp-vec2(i,j)-(vec2(h21(c+3.1),h21(c+17.3))-.5)*.7; float w=max(0.,exp(-dot(q,q)*2.)-.0111), m=dot(q,dir)*6.2832; v+=vec2(cos(m),sin(m))*w; }
   v/=max(length(v),1e-4); float r=sqrt(max(0.,(1.-v.x)*.5)); return vec3(1.-2.*r,-sqrt(max(0.,(1.+v.x)*.5))*sign(v.y)*dir*6.2832); }
-void main(){ vec2 w=uWorld.xy+vUV*uWorld.z; vec3 b=smoothH(vUV); float h=b.x, land=smoothstep(.02,.30,h);
-  if(h>.0){ vec4 n0=texture(uNo,w*.021), n1=texture(uNo,w*.11+.3); float riv=riverAt(vUV); vec2 s=b.yz; float st=length(s);
+void main(){ vec2 w=uWorld.xy+vUV*uWorld.z; vec3 b=smoothH(vUV); float h=b.x, land=smoothstep(.02,.30,h), riv=0.;
+  if(h>.0){ vec4 n0=texture(uNo,w*.021), n1=texture(uNo,w*.11+.3); riv=riverAt(vUV); vec2 s=b.yz; float st=length(s);
     float cut=smoothstep(.10,.85,st)*(1.-riv), a=.150, f=.52+.0*n0.r; vec3 e=vec3(0.); vec2 q=w+(vec2(n0.r,n0.g)-.5)*2.4;
     for(int k=0;k<6;k++){ vec2 t=s+e.yz*.85; float l=length(t); vec2 d=vec2(-t.y,t.x)/max(l,1e-4)*min(1.,l*2.2); vec3 g=gully(q*f+float(k)*7.7,d); float m=k==0?1.:mix(.55,1.15,smoothstep(-.8,.6,e.x*4.));
       e+=vec3(g.x/f,g.yz)*a*cut*m*vec3(1.,1.,1.); a*=.80; f*=1.93; }
@@ -69,10 +70,10 @@ void main(){ vec2 w=uWorld.xy+vUV*uWorld.z; vec3 b=smoothH(vUV); float h=b.x, la
     // hard beds stand out as ledges, broken where the face is broken
     float bed=.34, t=(h+(n1.r-.5)*1.1+(n0.g-.5)*.8+(texture(uNo,w*.31).g-.5)*.35)/bed, fr=fract(t), led=(smoothstep(.30,.72,fr)-fr)*bed; h+=led*smoothstep(.45,1.1,st)*smoothstep(.35,.6,texture(uNo,w*.19+.6).r)*land*.9;
     h-=.05*smoothstep(.10,.50,riv)*land; h=max(h,min(b.x,.03)); }
-  o=pack(h); }`
+  o=vec4(pack(h).rgb,clamp(riv,0.,1.)); }`
 
 /** The same heights at half the size, for a phone to stand things on. */
-export const HALVE_FS = PACKED + PACK + `in vec2 vUV; out vec4 o; void main(){ ivec2 q=ivec2(gl_FragCoord.xy)*2; o=pack((hTexel(q,0)+hTexel(q+ivec2(1,0),0)+hTexel(q+ivec2(0,1),0)+hTexel(q+ivec2(1,1),0))*.25); }`
+export const HALVE_FS = PACKED + PACK + `in vec2 vUV; out vec4 o; void main(){ ivec2 q=ivec2(gl_FragCoord.xy)*2; o=pack((hTexel(q,0)+hTexel(q+ivec2(1,0),0)+hTexel(q+ivec2(0,1),0)+hTexel(q+ivec2(1,1),0))*.25); o.a=texelFetch(uH,q,0).a; }`
 
 /** Baked once: normal (rg), and for the bakes that follow, river (b) and how far a crest or a hollow (a). */
 export const NORMAL_FS = PACKED + `
@@ -178,7 +179,7 @@ float mist(vec3 p,vec2 uv){ float m=texture(uC2,uv).b; if(m<.004) return 0.; vec
   float n=texture(uNo,(p.xz+w*2.)*.031).r*.65+texture(uNo,(p.xz-w)*.083+.5).g*.35; return clamp(m*smoothstep(.40,.78,n+.02)*exp(-max(p.y-.12,0.)*2.6),0.,.62); }
 `
 export const TERRAIN_FS = COMMON + LIT + `
-uniform sampler2D uAlb,uMat,uRk; in vec3 vP; out vec4 o;
+uniform sampler2D uAlb,uMat,uRk,uClear; in vec3 vP; out vec4 o;
 void main(){
   if(vP.y<-.25){ o=vec4(0.); return; } // the sea covers it. A discard would cost a phone its test for hidden ground
   vec2 uv=toUV(vP.xz); vec4 nt=texture(uN,uv), al=texture(uAlb,uv), mt=texture(uMat,uv); float dist=distance(uEye,vP), px=dist*uPix;
@@ -199,7 +200,7 @@ void main(){
     N=normalize(N-vec3(dn.x,0.,dn.y)*near); }
   float bare=uTree.y>0.?1.-smoothstep(uTree.x,uTree.y,dist):0.;
   if(wood>.01&&bare>0.){ // trees stand here: this is the floor beneath them, needles and shade, its edge ragged
-    vec4 l1=texture(uNo,vP.xz*1.3+.4), l2=texture(uNo,vP.xz*.55); float f=smoothstep(.30,.75,wood+(l1.r-.5)*.8+(l2.g-.5)*.6)*bare*(1.-rock); alb=mix(alb,mix(vec3(.020,.030,.012),vec3(.050,.050,.022),l1.g),f*.85); N=normalize(mix(N,vec3(N.x*.4,1.,N.z*.4),f)); occ*=mix(1.,.6,f); }
+    vec4 l1=texture(uNo,vP.xz*1.3+.4), l2=texture(uNo,vP.xz*.55); float f=smoothstep(.30,.75,wood+(l1.r-.5)*.8+(l2.g-.5)*.6)*bare*(1.-rock), open=smoothstep(.15,.75,texture(uClear,uv).r+(l2.b-.5)*.7+(l1.b-.5)*.4); alb=mix(alb,(alb*.9+vec3(.040,.041,.014))*(.55+.5*l1.r+.45*l2.r),open*wood*bare*(1.-rock)); f*=1.-open; alb=mix(alb,mix(vec3(.020,.030,.012),vec3(.050,.050,.022),l1.g),f*.85); N=normalize(mix(N,vec3(N.x*.4,1.,N.z*.4),f)); occ*=mix(1.,.6,f); }
   if(wood>.01&&bare<1.){ vec4 cr=texture(uNo,vP.xz*.36+.11), cg=texture(uNg,vP.xz*.36+.11); float f=wood*(1.-smoothstep(.03,.12,px))*(1.-bare); alb*=mix(1.,.38+1.25*smoothstep(.1,.95,cr.b),f); N=normalize(N-vec3(cg.b-.5,0.,cg.a-.5)*1.3*f); }
   // light
   float ao=texture(uAO,uv).r*occ, cl=cloudShade(vP.xz), sh=texture(uSh,uv).r*cl, nl=max(dot(N,uLight),0.);
