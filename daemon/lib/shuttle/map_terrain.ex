@@ -15,7 +15,10 @@ defmodule Shuttle.MapTerrain do
   a symlink does.
 
   Cached in the named ETS table `:shuttle_map_terrain_cache` with a 120 s TTL
-  and stale-while-revalidate background refresh.
+  and stale-while-revalidate background refresh. Each build is also written to
+  `map-terrain.snapshot` under the data dir, so a restarted daemon answers with
+  the last map it drew and refreshes behind it instead of building while the
+  reader waits.
   """
 
   require Logger
@@ -24,6 +27,9 @@ defmodule Shuttle.MapTerrain do
   alias Shuttle.MapTerrain.{Citations, Discovery}
 
   @table :shuttle_map_terrain_cache
+  @slots [:payload, :index, :body]
+  # Bump when the payload or index changes shape: an older file is then ignored.
+  @snapshot_version 1
   @ttl_ms 120_000
   @day_ms 86_400_000
   @ulid_re ~r/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/i
@@ -57,12 +63,26 @@ defmodule Shuttle.MapTerrain do
   - Fresh (`age < 120s`): returns `{:ok, payload}` immediately.
   - Stale (`age >= 120s`): returns `{:ok, stale_payload}` immediately and spawns
     a coalesced background refresh task to update the ETS entry.
-  - Cold miss: builds synchronously behind `Shuttle.Lock`.
+  - Cold miss: serves the snapshot of the last build as stale when this daemon
+    has one for the same stores and map config, else builds synchronously behind
+    `Shuttle.Lock`.
   """
   @spec fetch(keyword()) :: {:ok, map()} | {:error, term()}
   def fetch(opts \\ []) do
-    fetch_cached(:payload, opts)
+    with {:ok, payload, _state} <- fetch_cached(:payload, opts), do: {:ok, payload}
   end
+
+  @doc """
+  Return the terrain payload as it travels: `%{gzip: bytes, etag: validator}`,
+  encoded once per build, with `:fresh` or `:stale`. A stale answer has a refresh
+  running behind it, so asking again shortly gets the newer one.
+
+  The validator covers everything but `generatedAt`, so an unchanged map keeps
+  its validator across rebuilds and restarts.
+  """
+  @spec fetch_body(keyword()) ::
+          {:ok, %{gzip: binary(), etag: String.t()}, :fresh | :stale} | {:error, term()}
+  def fetch_body(opts \\ []), do: fetch_cached(:body, opts)
 
   @doc """
   Return citing fibers for a fiber or directory `id`, counted by the same
@@ -81,64 +101,87 @@ defmodule Shuttle.MapTerrain do
 
       :error ->
         case fetch_cached(:index, opts) do
-          {:ok, index} -> Citations.query_citers(index, id, scope)
+          {:ok, index, _state} -> Citations.query_citers(index, id, scope)
           error -> error
         end
     end
   end
 
-  defp fetch_cached(slot, opts) when slot in [:payload, :index] do
+  defp fetch_cached(slot, opts) when slot in @slots do
     key = cache_key()
     ttl_ms = Keyword.get(opts, :ttl_ms, @ttl_ms)
-    mono_now = Keyword.get_lazy(opts, :monotonic_ms, fn -> System.monotonic_time(:millisecond) end)
 
-    case lookup_cache(slot, key, mono_now, ttl_ms) do
-      {:fresh, value} ->
-        {:ok, value}
-
-      {:stale, value} ->
-        maybe_refresh_async(key, opts, ttl_ms)
-        {:ok, value}
-
-      :miss ->
-        Lock.transaction({__MODULE__, key}, fn ->
-          now_inside =
-            Keyword.get_lazy(opts, :monotonic_ms, fn -> System.monotonic_time(:millisecond) end)
-
-          case lookup_cache(slot, key, now_inside, ttl_ms) do
-            {:fresh, value} ->
-              {:ok, value}
-
-            {:stale, value} ->
-              maybe_refresh_async(key, opts, ttl_ms)
-              {:ok, value}
-
-            :miss ->
-              case build_with_index(opts) do
-                {:ok, payload, index} ->
-                  put_cache(key, now_inside, payload, index)
-                  {:ok, if(slot == :payload, do: payload, else: index)}
-
-                error ->
-                  error
-              end
-          end
-        end)
+    with :miss <- serve_cached(slot, key, opts, ttl_ms) do
+      Lock.transaction({__MODULE__, key}, fn ->
+        with :miss <- serve_cached(slot, key, opts, ttl_ms),
+             :miss <- serve_snapshot(slot, key, opts, ttl_ms),
+             now = mono_now(opts),
+             {:ok, built} <- build_and_store(key, now, opts) do
+          {:ok, Map.fetch!(built, slot), :fresh}
+        end
+      end)
     end
   end
 
-  @doc "Clear the scoped terrain cache."
+  defp serve_cached(slot, key, opts, ttl_ms) do
+    case lookup_cache(slot, key, mono_now(opts), ttl_ms) do
+      {:fresh, value} ->
+        {:ok, value, :fresh}
+
+      {:stale, value} ->
+        maybe_refresh_async(key, opts, ttl_ms)
+        {:ok, value, :stale}
+
+      :miss ->
+        :miss
+    end
+  end
+
+  defp serve_snapshot(slot, key, opts, ttl_ms) do
+    with {:ok, built} <- read_snapshot(snapshot_fingerprint(opts)) do
+      put_cache(key, mono_now(opts) - ttl_ms, built)
+      maybe_refresh_async(key, opts, ttl_ms)
+      {:ok, Map.fetch!(built, slot), :stale}
+    end
+  end
+
+  defp mono_now(opts),
+    do: Keyword.get_lazy(opts, :monotonic_ms, fn -> System.monotonic_time(:millisecond) end)
+
+  defp build_and_store(key, now, opts) do
+    with {:ok, payload, index} <- build_with_index(opts) do
+      built = %{payload: payload, index: index, body: encode_body(payload)}
+      put_cache(key, now, built)
+      write_snapshot(snapshot_fingerprint(opts), built)
+      {:ok, built}
+    end
+  end
+
+  defp encode_body(payload) do
+    digest =
+      :crypto.hash(
+        :sha256,
+        payload |> Map.delete("generatedAt") |> :erlang.term_to_binary([:deterministic])
+      )
+
+    %{
+      gzip: payload |> Jason.encode_to_iodata!() |> :zlib.gzip(),
+      etag: ~s(W/"#{digest |> Base.encode16(case: :lower) |> binary_part(0, 32)}")
+    }
+  end
+
+  @doc "Clear the scoped terrain cache and its snapshot."
   @spec clear_cache() :: :ok
   def clear_cache do
     key = cache_key()
 
     try do
-      :ets.delete(@table, {:payload, key})
-      :ets.delete(@table, {:index, key})
-      :ets.delete(@table, {:inflight, key})
+      for slot <- [:inflight | @slots], do: :ets.delete(@table, {slot, key})
     rescue
       ArgumentError -> :ok
     end
+
+    FS.rm(snapshot_path())
 
     :ok
   end
@@ -218,8 +261,8 @@ defmodule Shuttle.MapTerrain do
     ArgumentError -> false
   end
 
-  defp put_cache(key, ts, payload, index) do
-    :ets.insert(@table, [{{:payload, key}, ts, payload}, {{:index, key}, ts, index}])
+  defp put_cache(key, ts, built) do
+    :ets.insert(@table, for(slot <- @slots, do: {{slot, key}, ts, Map.fetch!(built, slot)}))
     :ok
   rescue
     ArgumentError -> :ok
@@ -248,17 +291,14 @@ defmodule Shuttle.MapTerrain do
 
         try do
           Lock.transaction({__MODULE__, key}, fn ->
-            now_inside =
-              Keyword.get_lazy(opts, :monotonic_ms, fn ->
-                System.monotonic_time(:millisecond)
-              end)
+            now_inside = mono_now(opts)
 
             if cache_fresh?(key, now_inside, ttl_ms) do
               :ok
             else
-              case build_with_index(opts) do
-                {:ok, payload, index} ->
-                  put_cache(key, now_inside, payload, index)
+              case build_and_store(key, now_inside, opts) do
+                {:ok, _built} ->
+                  :ok
 
                 {:error, reason} ->
                   Logger.warning(
@@ -275,6 +315,46 @@ defmodule Shuttle.MapTerrain do
     end
 
     :ok
+  end
+
+  # ── Snapshot ──
+
+  defp snapshot_path, do: Path.join(Shuttle.data_dir(), "map-terrain.snapshot")
+
+  # What the file has to have been built from to be served: another set of
+  # stores, or an edited exclude list, must not show the old map.
+  defp snapshot_fingerprint(opts) do
+    stores = Keyword.get_lazy(opts, :stores, &Discovery.active_base_stores/0)
+    config = Keyword.get_lazy(opts, :map_config, &Discovery.load_map_config/0)
+    :crypto.hash(:sha256, :erlang.term_to_binary({stores, config}, [:deterministic]))
+  end
+
+  defp read_snapshot(fingerprint) do
+    # `:safe` refuses atoms this VM has not met; these modules name them all.
+    Code.ensure_loaded(Citations)
+
+    with {:ok, bytes} <- FS.read(snapshot_path()),
+         {@snapshot_version, ^fingerprint, %{payload: %{}, index: %{}, body: %{}} = built} <-
+           :erlang.binary_to_term(bytes, [:safe]) do
+      {:ok, built}
+    else
+      _ -> :miss
+    end
+  rescue
+    ArgumentError -> :miss
+  end
+
+  defp write_snapshot(fingerprint, built) do
+    bytes = :erlang.term_to_binary({@snapshot_version, fingerprint, built}, compressed: 1)
+    path = snapshot_path()
+
+    with :ok <- FS.mkdir_p(Path.dirname(path)),
+         :ok <- FS.write_atomic(path, bytes) do
+      :ok
+    else
+      {:error, reason} ->
+        Logger.warning("Shuttle.MapTerrain: cannot write #{path}: #{inspect(reason)}")
+    end
   end
 
   @doc false
@@ -392,6 +472,18 @@ defmodule Shuttle.MapTerrain do
   defp field(map, key), do: Map.get(map, key, Map.get(map, Atom.to_string(key)))
 
   # ── Assembly ──
+
+  # Reading every fiber's text is most of a build, so it is split over half the
+  # schedulers: the rest go on serving the board. Answers come back in order.
+  defp extract_all_links(allowed, extract) do
+    workers = max(1, div(System.schedulers_online(), 2))
+    chunk = max(1, ceil(length(allowed) / (workers * 4)))
+
+    allowed
+    |> Enum.chunk_every(chunk)
+    |> Task.async_stream(&Enum.map(&1, extract), max_concurrency: workers, timeout: :infinity)
+    |> Enum.flat_map(fn {:ok, links} -> links end)
+  end
 
   defp assemble(
          all_rows,
@@ -526,9 +618,14 @@ defmodule Shuttle.MapTerrain do
       area_decisions: %{}
     }
 
+    links =
+      extract_all_links(active_allowed, fn %{row: r, file: file} ->
+        Citations.extract_links(r, file, allowed_ids, slugs, mount_prefixes, places, excludes)
+      end)
+
     final =
-      Enum.reduce(active_allowed, state, fn %{row: r, file: file, store_name: store_name, shared?: shared?},
-                                            acc ->
+      Enum.reduce(Enum.zip(active_allowed, links), state, fn {candidate, targets}, acc ->
+        %{row: r, file: file, store_name: store_name, shared?: shared?} = candidate
         id = r["id"]
         root = root_of(id, mount_prefixes)
         continent = root_to_continent[root]
@@ -657,8 +754,6 @@ defmodule Shuttle.MapTerrain do
               end
         }
 
-        targets =
-          Citations.extract_links(r, file, allowed_ids, slugs, mount_prefixes, places, excludes)
         src_node = Map.fetch!(tree_nodes, id)
 
         acc =

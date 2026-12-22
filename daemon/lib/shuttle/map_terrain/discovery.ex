@@ -111,18 +111,18 @@ defmodule Shuttle.MapTerrain.Discovery do
                 {root, name || ""} | Enum.map(substores, &{&1.felt_real, under(name, &1.mount)})
               ]
 
-              candidates =
-                Enum.reduce(rows, [], fn row, acc ->
-                  case allowlist_row(row, base_ctx, substores, excludes) do
-                    {:ok, candidate} ->
+              {candidates, _dirs} =
+                Enum.reduce(rows, {[], %{}}, fn row, {acc, dirs} ->
+                  case allowlist_row(row, base_ctx, substores, excludes, dirs) do
+                    {{:ok, candidate}, dirs} ->
                       row = place(row, name)
 
                       if excluded?(row["id"], excludes),
-                        do: acc,
-                        else: [%{candidate | row: row} | acc]
+                        do: {acc, dirs},
+                        else: {[%{candidate | row: row} | acc], dirs}
 
-                    :skip ->
-                      acc
+                    {:skip, dirs} ->
+                      {acc, dirs}
                   end
                 end)
 
@@ -429,41 +429,68 @@ defmodule Shuttle.MapTerrain.Discovery do
     end
   end
 
-  defp allowlist_row(%{"id" => id} = row, base_ctx, substores, excludes)
+  # `dirs` holds the real path of each directory resolved so far.
+  defp allowlist_row(%{"id" => id} = row, base_ctx, substores, excludes, dirs)
        when is_binary(id) and id != "" do
-    parts = String.split(id, "/")
-
-    cond do
-      excluded?(id, excludes) ->
-        :skip
-
-      Enum.any?(parts, &(&1 in ["", ".", ".."])) ->
-        :skip
-
-      true ->
-        with {:ok, path} <- locate_fiber_file(base_ctx.felt_real, id),
-             {:ok, real} <- Realpath.resolve(path),
-             {:ok, owner} <- owning_context(real, base_ctx, substores),
-             rel_repo <- Path.relative_to(real, owner.repo_root),
-             rel_felt <- Path.relative_to(real, owner.felt_real),
-             false <- excluded?(rel_repo, excludes),
-             false <- excluded?(rel_felt, excludes),
-             false <- Gitignore.ignored?(rel_repo, owner.repo_rules),
-             false <- Gitignore.ignored?(rel_felt, owner.felt_rules) do
-          {:ok,
-           %{
-             row: row,
-             file: real,
-             store_name: owner.store_name,
-             shared?: owner.shared?
-           }}
-        else
-          _ -> :skip
-        end
+    with false <- excluded?(id, excludes),
+         false <- Enum.any?(String.split(id, "/"), &(&1 in ["", ".", ".."])),
+         {:ok, path} <- locate_fiber_file(base_ctx.felt_real, id),
+         {{:ok, real}, dirs} <- realpath_under(path, base_ctx.felt_real, dirs) do
+      {allow_file(row, real, base_ctx, substores, excludes), dirs}
+    else
+      {{:error, _}, dirs} -> {:skip, dirs}
+      _ -> {:skip, dirs}
     end
   end
 
-  defp allowlist_row(_row, _base_ctx, _substores, _excludes), do: :skip
+  defp allowlist_row(_row, _base_ctx, _substores, _excludes, dirs), do: {:skip, dirs}
+
+  defp allow_file(row, real, base_ctx, substores, excludes) do
+    with {:ok, owner} <- owning_context(real, base_ctx, substores),
+         rel_repo = Path.relative_to(real, owner.repo_root),
+         rel_felt = Path.relative_to(real, owner.felt_real),
+         false <- excluded?(rel_repo, excludes),
+         false <- excluded?(rel_felt, excludes),
+         false <- Gitignore.ignored?(rel_repo, owner.repo_rules),
+         false <- Gitignore.ignored?(rel_felt, owner.felt_rules) do
+      {:ok,
+       %{
+         row: row,
+         file: real,
+         store_name: owner.store_name,
+         shared?: owner.shared?
+       }}
+    else
+      _ -> :skip
+    end
+  end
+
+  # `Realpath.resolve/1` for a path under the already real `root`, probing each
+  # directory once however many fibers it holds.
+  defp realpath_under(root, root, dirs), do: {{:ok, root}, dirs}
+
+  defp realpath_under(path, root, dirs) do
+    case dirs do
+      %{^path => real} ->
+        {{:ok, real}, dirs}
+
+      _ ->
+        with {{:ok, parent}, dirs} <- realpath_under(Path.dirname(path), root, dirs) do
+          candidate = Path.join(parent, Path.basename(path))
+
+          resolved =
+            case FS.read_link(candidate) do
+              {:ok, _target} -> Realpath.resolve(candidate)
+              {:error, _} -> {:ok, candidate}
+            end
+
+          case resolved do
+            {:ok, real} -> {resolved, Map.put(dirs, path, real)}
+            {:error, _} -> {resolved, dirs}
+          end
+        end
+    end
+  end
 
   defp locate_fiber_file(felt_real, id) do
     leaf = Path.basename(id)

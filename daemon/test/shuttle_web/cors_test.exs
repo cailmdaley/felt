@@ -114,7 +114,7 @@ defmodule ShuttleWeb.CORSTest do
 
     assert conn.status == 200
     assert get_resp_header(conn, "etag") != []
-    assert get_resp_header(conn, "access-control-expose-headers") == ["ETag, Last-Modified"]
+    assert get_resp_header(conn, "access-control-expose-headers") == ["ETag, Last-Modified, X-Shuttle-Cache"]
   end
 
   test "Vary: Origin header is set on responses with CORS headers" do

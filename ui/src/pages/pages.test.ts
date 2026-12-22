@@ -2079,10 +2079,69 @@ describe('the map page', () => {
 
     mode = 'hang'
     retry.click()
+    // The daemon keeps building past a timeout, so the page asks again before it gives up.
     await vi.advanceTimersByTimeAsync(TERRAIN_TIMEOUT_MS)
+    expect(msg.textContent).toContain('Still charting')
+    expect(retry.hidden).toBe(true)
+    await vi.advanceTimersByTimeAsync(2 * TERRAIN_TIMEOUT_MS)
     for (let i = 0; i < 4; i++) await settle()
     expect(msg.textContent).toContain('Timed out')
     expect(retry.hidden).toBe(false)
+  })
+
+  it('draws the stored terrain first, then asks until the daemon has a fresh one and redraws only when it differs', async () => {
+    const { MapPage } = await import('./MapPage.js')
+    const answers = [
+      { etag: 'W/"a"', state: 'stale' },
+      { etag: 'W/"a"', state: 'stale' },
+      { etag: 'W/"b"', state: 'fresh' },
+    ]
+    const asked: Array<RequestCache | undefined> = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init?: RequestInit) => {
+        if (!url.endsWith('/api/v1/map/terrain')) return new Promise<Response>(() => {})
+        const { etag, state } = answers[asked.length]
+        asked.push(init?.cache)
+        return Promise.resolve(
+          new Response(JSON.stringify({ continents: [], cities: [] }), {
+            headers: { 'Content-Type': 'application/json', ETag: etag, 'X-Shuttle-Cache': state },
+          }),
+        )
+      }),
+    )
+    const page = new MapPage({
+      base: '',
+      route: parsePageRoute({ protocol: 'http:', pathname: '/map', search: '' }),
+      navigate: vi.fn(),
+    })
+    pages.push(page)
+    const p = page as unknown as {
+      initThree(): boolean
+      assemble(): void
+      warmupShaders(): void
+      refreshTerrain(): Promise<void>
+      terrainEtag: string | null
+    }
+    p.initThree = () => true
+    p.warmupShaders = () => {}
+    const drawn = vi.spyOn(p, 'assemble').mockImplementation(() => {})
+    page.start()
+    for (let i = 0; i < 4; i++) await settle()
+    expect(asked).toEqual(['force-cache'])
+    expect(drawn).toHaveBeenCalledTimes(1)
+
+    // The same map, still being refreshed: nothing is redrawn, and the page asks again.
+    await p.refreshTerrain()
+    expect(drawn).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(asked).toEqual(['force-cache', 'default', 'default'])
+    expect(drawn).toHaveBeenCalledTimes(2)
+    expect(p.terrainEtag).toBe('W/"b"')
+
+    // Fresh: the page stops asking.
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(asked).toHaveLength(3)
   })
 
   it('mountPage renders a clean error state if MapPage throws synchronously during mount', async () => {
