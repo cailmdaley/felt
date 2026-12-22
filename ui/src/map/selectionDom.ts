@@ -98,7 +98,7 @@ export function renderSections(view: SelectionView, h: SelectionHandlers, locate
     if (section.more) block.append(el('p', 'rd-more', section.more))
     pad.append(block)
   }
-  pad.append(el('div', 'rd-slug', view.slug))
+  if (view.slug) pad.append(el('div', 'rd-slug', view.slug))
   return pad
 }
 
@@ -111,6 +111,7 @@ function rowItem(row: Row, h: SelectionHandlers, locate: boolean): HTMLLIElement
   if (row.state) link.append(el('span', `rd-row-dot ${row.state}`))
   const text = el('span', 'rd-row-text')
   text.append(el('span', 'rd-row-name', row.name))
+  if (row.quote) text.append(el('span', 'rd-row-quote', row.quote))
   if (row.meta) text.append(el('span', 'rd-row-meta', row.meta))
   link.append(text)
   if (row.target.kind !== 'thread' || !locate) link.append(el('span', 'rd-row-go', '›'))

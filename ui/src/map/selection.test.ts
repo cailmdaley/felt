@@ -55,7 +55,10 @@ describe('every list the map shows', () => {
 
   it('a plain fiber opened from a country goes back to it and links its citation count', () => {
     const view = fiberView({ kind: 'fiber', id: 'meridian/catalog/reading', name: 'Catalog reading list', status: 'open', district: 'meridian/catalog' }, atlas)
-    expect(view.actions).toStrictEqual([{ kind: 'back', label: '← Catalog', target: { kind: 'district', id: 'meridian/catalog' } }])
+    expect(view.actions).toStrictEqual([
+      { kind: 'back', label: '← Catalog', target: { kind: 'district', id: 'meridian/catalog' } },
+      { kind: 'start', label: 'Start here' },
+    ])
     expect(view.context.map(c => c.text)).toStrictEqual(['open', 'Meridian', 'Catalog', 'Cited by 6'])
     expect(view.context[3].citers).toStrictEqual({ id: 'meridian/catalog/reading', title: 'Catalog reading list', isDirectory: false, scope: 'fiber' })
   })

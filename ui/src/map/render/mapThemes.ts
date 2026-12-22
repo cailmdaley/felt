@@ -58,6 +58,11 @@ export const LIVE_FIELDS = [
   'origin',
   'outcome',
   'rexSession',
+  'askText',
+  'askAt',
+  'phase',
+  'phaseSince',
+  'projectDir',
 ] as const
 
 export function isNightHour(hour: number): boolean {
