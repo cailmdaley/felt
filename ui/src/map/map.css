@@ -1659,3 +1659,18 @@ html.map-page body {
     max-height: min(60dvh, var(--search-room, 60dvh));
   }
 }
+
+/* The drawing readout: a line of numbers, off until asked for. */
+.pg-map .map-readout {
+  position: absolute;
+  left: 50%;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 12px);
+  transform: translateX(-50%);
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: rgb(0 0 0 / 0.72);
+  color: #fff;
+  font: 12px/1.4 ui-monospace, monospace;
+  white-space: nowrap;
+  pointer-events: none;
+}
