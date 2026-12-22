@@ -88,6 +88,11 @@ try {
       assert.equal(await p.locator('.map-surface .rd-btn.open').textContent(), 'Read')
       await p.locator('.map-surface .rd-btn.rex').click()
       await p.locator('.map-toast', { hasText: /Remote tunnel blocked/ }).waitFor()
+      const pill = p.locator('.map-next')
+      if (await pill.isVisible()) {
+        const [notice, onward] = [await p.locator('.map-toast').boundingBox(), await pill.boundingBox()]
+        assert.ok(notice.y + notice.height <= onward.y, `a notice covers Next: ${JSON.stringify({ notice, onward })}`)
+      }
       const [went] = await posts(p, '/api/v1/go')
       assert.deepEqual({ ...went, fiber_id: undefined }, { fiber_id: undefined, origin: 'cedar', platform: 'ios' })
     }

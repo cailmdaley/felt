@@ -1973,6 +1973,11 @@ html.map-page body {
   bottom: calc(max(var(--dock-bottom) + var(--dock-h), var(--cover-bottom, 0px)) + 16px);
 }
 
+/* Over a peeking sheet a notice stands clear of the button to the next thread. */
+.pg-map.has-dock[data-sheet='peek'] .map-toast {
+  bottom: calc(var(--cover-bottom, 0px) + 64px);
+}
+
 .pg-map[data-sheet='peek'] .map-dock,
 .pg-map[data-sheet='full'] .map-dock,
 .pg-map.has-dock[data-sheet='peek'] .map-lenses,
