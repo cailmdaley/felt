@@ -139,14 +139,14 @@ export class Workspace {
   private timer: number | null = null
   private disposed = false
   private routeEpoch = 0
-  /** The complete board-card payload used by the reader's thread and runtime surfaces. */
-  private lastUpdateRevision = ''
+  /** What the last {@link update} saw: the read it was given, by its index, what its cards said, and where each stood on the Desk. */
+  private lastUpdate: { index?: ThreadIndex; said: string; places: string } = { said: '', places: '' }
   private lastRenderedFamilyRevision = ''
   private readonly mapFeeds: ViewFeeds
   /** The family board's records, which a constitution's view and Channels read. */
   readonly board: BoardFeed
   /** The channels the board's cards make, as last composed, and each constitution's channel by fiber. */
-  private composed: { cards: KanbanCard[]; channels: BoardChannel[]; of: Map<string, BoardChannel> } | null = null
+  private composed: { index: ThreadIndex; channels: BoardChannel[]; of: Map<string, BoardChannel> } | null = null
   /** Each constitution's tapestry read, by fiber and its last write. */
   private readonly leads: Leads
   /** The fleet's marks, files and tapestry leads. */
@@ -420,12 +420,12 @@ export class Workspace {
   /** Every channel the board's cards make, hidden ones too. */
   private boardChannels(): BoardChannel[] { return this.channelsComposed().channels }
   private channelsComposed(): { channels: BoardChannel[]; of: Map<string, BoardChannel> } {
-    const cards = this.opts.cards()
-    if (this.composed?.cards !== cards) {
-      const index = this.graph(), of = new Map<string, BoardChannel>()
-      const channels = composeChannels({ cards, parentOf: each => index.parentOf(each), dismissed: [], pinned: new Map(), waits: new Map(), now: Date.now() })
+    const index = this.graph()
+    if (this.composed?.index !== index) {
+      const of = new Map<string, BoardChannel>()
+      const channels = composeChannels({ cards: this.opts.cards(), parentOf: each => index.parentOf(each), dismissed: [], pinned: new Map(), waits: new Map(), now: Date.now() })
       for (const channel of channels) for (const member of channel.everyone) of.set(channelFiber(member), channel)
-      this.composed = { cards, channels, of }
+      this.composed = { index, channels, of }
     }
     return this.composed
   }
@@ -520,15 +520,15 @@ export class Workspace {
       return
     }
     const cards = this.opts.cards()
-    const revision = JSON.stringify([
-      cards,
-      cards.map(card => {
-        const placement = this.opts.deskPlacement?.(card)
-        return placement ? [placement.section, placement.group] : null
-      }),
-    ])
-    const changed = revision !== this.lastUpdateRevision
-    if (changed) this.lastUpdateRevision = revision
+    const last = this.lastUpdate, index = this.opts.threadIndex?.()
+    // Each read has an index of its own, so the same one is a poll that brought nothing; another may still say the same.
+    const said = index && index === last.index ? last.said : JSON.stringify(cards)
+    const places = JSON.stringify(cards.map(card => {
+      const placement = this.opts.deskPlacement?.(card)
+      return placement ? [placement.section, placement.group] : null
+    }))
+    const changed = said !== last.said || places !== last.places
+    this.lastUpdate = { index, said, places }
     const card = cards.find(c => (c.uid ?? c.id) === this.current?.channel.uid && c.originId === this.current.channel.owner)
     // A fiber outside the feed (a role, a note) keeps its card; a role page still follows its holds.
     if (!card) {
@@ -541,7 +541,7 @@ export class Workspace {
     if (!changed) return
     this.mentions.refresh()
     this.library.cardsChanged()
-    if (threadFamilyRevision(card, this.opts.threadIndex?.() ?? new ThreadIndex(cards)) === this.lastRenderedFamilyRevision) {
+    if (threadFamilyRevision(card, index ?? new ThreadIndex(cards)) === this.lastRenderedFamilyRevision) {
       this.refreshFind()
       return
     }
