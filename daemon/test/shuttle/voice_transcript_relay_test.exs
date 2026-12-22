@@ -1526,23 +1526,17 @@ defmodule Shuttle.Voice.TranscriptRelayTest do
     pid = worker(c)
     state = :sys.get_state(pid)
 
-    for {ref, _} <- state.tasks do
-      # Task result is sent before :DOWN; observing the task exit and then the
-      # worker mailbox gives the worker a deterministic completion barrier.
-      case Process.info(pid, :monitors) do
-        {:monitors, monitors} ->
-          for {:process, task} <- monitors, is_pid(task) do
-            task_ref = Process.monitor(task)
+    # Task result is sent before :DOWN; observing the task exit and then the
+    # worker mailbox gives the worker a deterministic completion barrier. Only
+    # the tasks are watched: a worker in a call also monitors whom it called,
+    # which may never exit.
+    for {ref, task} <- state.task_handles do
+      task_ref = Process.monitor(task.pid)
 
-            receive do
-              {:DOWN, ^task_ref, :process, ^task, _} -> :ok
-            after
-              30_000 -> flunk("delivery did not finish #{inspect(ref)}")
-            end
-          end
-
-        nil ->
-          :ok
+      receive do
+        {:DOWN, ^task_ref, :process, _, _} -> :ok
+      after
+        30_000 -> flunk("delivery did not finish #{inspect(ref)}")
       end
     end
 
