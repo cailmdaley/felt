@@ -87,8 +87,8 @@ export interface Standing {
   draw(frame: Frame): void
   /** Set when it has changed, so that the standing half is drawn again; the engine clears it. */
   dirty: boolean
-  /** Anything it tells the ground's own shader. */
-  readonly shade?: Uniforms
+  /** Anything it tells the ground's own shader, for this view. */
+  shade?(view: View, gl: Gl): Uniforms
 }
 
 export interface View {
@@ -743,7 +743,7 @@ export class Engine {
       uRy: view.up.map((a) => a / view.g),
       uRz: view.forward,
     }
-    for (const s of this.standing) Object.assign(lit, s.shade)
+    for (const s of this.standing) Object.assign(lit, s.shade?.(view, this.gl))
     if (redraw) {
       this.drawStanding(screen, view, sky, lit)
       this.stood = from

@@ -206,7 +206,7 @@ void main(){
   if(wood>.01&&bare<1.){ vec4 cr=texture(uNo,vP.xz*.36+.11), cg=texture(uNg,vP.xz*.36+.11); float f=wood*(1.-smoothstep(.03,.12,px))*(1.-bare); alb*=mix(1.,.38+1.25*smoothstep(.1,.95,cr.b),f); N=normalize(N-vec3(cg.b-.5,0.,cg.a-.5)*1.3*f); }
   // light
   float ao=texture(uAO,uv).r*occ, cl=cloudShade(vP.xz), sh=texture(uSh,uv).r*cl, nl=max(dot(N,uLight),0.);
-  vec3 amb=mix(uHorizon*.60+uAmb*.45,uAmb*1.25,N.y*.5+.5)*mix(ao,ao*ao,.6);
+  vec3 amb=mix(uHorizon*.60+uAmb*.45,uAmb*1.25,N.y*.5+.5)*mix(ao,ao*ao,.25);
   vec3 bounce=uSunCol*vec3(.30,.23,.15)*max(dot(N,normalize(vec3(-uLight.x,.35,-uLight.z))),0.)*.20*ao;
   vec3 c=alb*(uSunCol*nl*sh*mix(1.,occ,.4)+amb+bounce);
   c+=alb*vec3(1.5,1.7,.6)*uSunCol*wood*(1.-bare)*pow(max(dot(-V,uLight),0.),3.)*sh*.7;
@@ -300,7 +300,7 @@ export const LIGHT_FS =
   COMMON +
   `
 in vec2 vQ; flat in vec4 vK; in float vF; out vec4 o;
-void main(){ float r=length(vQ); vec3 c; float a; float day=mix(.62,1.,uNight);
+void main(){ float r=length(vQ); vec3 c; float a; float day=mix(.62,1.,uNight)*mix(.38,1.,smoothstep(12.,70.,vF)); // close by, the building shows and its light is a lamp
   if(vK.x==3.){ float y=vQ.y*.5+.5, x=abs(vQ.x); a=(exp(-x*x*90.)*1.5+exp(-x*x*9.)*.26)*pow(max(1.-y,0.),1.5)*(.82+.18*sin(uTime*1.7+vK.y*6.)); c=mix(vec3(1.,.30,.42),vec3(1.,.55,.5),exp(-x*x*70.)); a*=1.15; }
   else { if(r>1.) discard; float core=exp(-r*r*60.), halo=exp(-r*r*7.)*(1.-r*r);
     if(vK.x==0.){ float b=.72+.28*sin(uTime*2.3+vK.y*40.)*sin(uTime*1.3+vK.y*17.); a=core*2.6+halo*.55*b; c=mix(vec3(1.,.42,.08),vec3(1.,.82,.45),core); }
