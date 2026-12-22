@@ -89,6 +89,32 @@ describe('Desk rows in the document workspace', () => {
     }
   })
 
+  // With the reader open, every poll wrote out every card to find that nothing had changed.
+  it('a poll that brings no new read leaves the cards unread', async () => {
+    const written = vi.fn()
+    const counted = (id: string) => Object.defineProperty(card({ id, status: 'active', workerState: 'running' }), 'toJSON', { enumerable: false, value(this: KanbanCard) { written(); return { ...this } } })
+    const data = response({ now: { drafts: [], inFlight: [counted('one'), counted('two')], awaitingReview: [] } })
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
+    const board = new KanbanModal({ shuttleBase: '' }) as unknown as WorkspaceBoard
+    board.fetchAndRender = vi.fn(async () => {})
+    window.history.replaceState(null, '', '#/desk')
+    board.mount(document.body)
+    try {
+      board.lastResponse = data
+      board.render(data)
+      board.workspace.open(data.now.inFlight[0], 'desk')
+      await settle()
+      board.syncWorkspaceRuntime()
+      expect(written).toHaveBeenCalled()
+      written.mockClear()
+      board.syncWorkspaceRuntime()
+      board.render(data)
+      expect(written).not.toHaveBeenCalled()
+    } finally {
+      board.unmount()
+    }
+  })
+
   it('keeps Desk order and gives an unplaced Reader page an Open stop', async () => {
     const data = response({
       now: {

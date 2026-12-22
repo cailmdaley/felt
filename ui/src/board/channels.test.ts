@@ -1,5 +1,6 @@
+import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
-import { MISC, RECENT_MS, arranged, bygone, composeChannels, composeStream, hideKey, railOrder, reordered, runningIn, sendId, showKey, unpinKey, type Channel, type Entry, type Item } from './channels.js'
+import { MISC, RECENT_MS, arranged, bygone, composeChannels, composeStream, hideKey, railOrder, reordered, runningIn, sendId, showKey, unpinKey, unreadIn, type Channel, type Entry, type Item } from './channels.js'
 import type { BoardRecord, Wait } from './boardFeed.js'
 import { card } from './testFixtures.js'
 import { ThreadIndex } from './threads.js'
@@ -469,4 +470,26 @@ describe('a thread\'s lives', () => {
       ['T', 'start', 'T:0'], ['T', 'end', 'T:0', 'closed'],
     ])
   })
+})
+
+// The rail counts without composing where nothing is newer than the mark; the stream drawn is the oracle.
+it('counts a channel\'s unread as its stream does, whatever arrived and whenever it was last read', () => {
+  const members = [unions, east, modes, van], minutes = fc.integer({ min: 0, max: 60 }).map(n => n * 4)
+  const uid = fc.constantFrom(...members.map(each => each.uid!), 'elsewhere')
+  const line = fc.record({
+    kind: fc.constantFrom('post', 'asked', 'closed', 'handed_off', 'human', 'rested'), fiber: uid, ago: minutes, lag: minutes,
+    text: fc.constantFrom('', 'done', 'fits'), human: fc.boolean(), verdict: fc.constantFrom(undefined, 'tempered'), file: fc.constantFrom(undefined, '/a.png', '/b.png'),
+  })
+  const send = fc.record({ uid, ago: minutes, path: fc.constantFrom('/a.png', '/b.png') })
+  fc.assert(fc.property(fc.array(line, { maxLength: 8 }), fc.array(send, { maxLength: 8 }), fc.option(minutes), minutes, (lines, sent, waited, read) => {
+    const records = lines.map((each, n): BoardRecord => ({
+      id: `r${n}`, kind: each.kind, fiber: each.fiber, by: { fiber: each.fiber }, originName: 'local', text: each.text, verdict: each.verdict,
+      timestamp: now - (each.ago + each.lag) * minute, received_at: now - each.ago * minute, ...each.human ? { to: { label: 'human' } } : {}, ...each.file ? { files: [each.file] } : {},
+    } as BoardRecord))
+    const files = sent.map((each): SentFile => ({ fullPath: each.path, basename: each.path.slice(1), uid: each.uid, host: 'local', timestamp: now - each.ago * minute }))
+    const waits = new Map<string, Wait>(waited === null ? [] : [['U', { id: 'w', at: now - waited * minute, kind: 'post' } as Wait]])
+    const seen = now - read * minute
+    const input = { channel: { ...compose([unions, east, modes])[0], everyone: members }, records, files, waits, launches: () => [], now, reachMs }
+    expect(unreadIn(input, seen)).toBe(composeStream(input).filter(entry => entry.kind !== 'station' && entry.arrived > seen).length)
+  }))
 })

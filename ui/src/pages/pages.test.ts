@@ -926,6 +926,42 @@ describe('the thread page', () => {
     expect(livePage.el.querySelector<HTMLElement>('.pg-nav')!.hidden).toBe(true)
   })
 
+  it('the thread\'s tabs are one stop, and the arrows, Home and End choose among those shown', async () => {
+    const fiber = example.feed.fibers.find(each => (each.fiber as { uid?: string }).uid === WORKSPACE_UID)!.fiber as { tempered?: boolean }
+    fiber.tempered = true
+    const { page, feed } = await open(`?f=${WORKSPACE_UID}@${WORKSPACE_HOST}`)
+    const tab = (mode: string): HTMLButtonElement => page.el.querySelector<HTMLButtonElement>(`.pg-mode-pill[data-mode="${mode}"]`)!
+    const press = async (key: string): Promise<void> => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+      await settle()
+    }
+    const chosen = (): string[] => [...page.el.querySelectorAll<HTMLElement>('[aria-label="Thread view"] [role="tab"][aria-selected="true"]')].map(each => each.dataset.mode!)
+    expect(page.el.querySelector('[aria-label="Thread view"]')!.getAttribute('role')).toBe('tablist')
+    expect([tab('files').tabIndex, tab('changes').tabIndex]).toStrictEqual([0, -1])
+    tab('files').focus()
+    await press('ArrowRight')
+    expect([document.activeElement, chosen()]).toStrictEqual([tab('changes'), ['changes']])
+    expect(page.el.querySelector<HTMLElement>('.pg-changes')!.hidden).toBe(false)
+    // Posts is not shown on a tempered thread, so the arrows go past it.
+    expect(tab('posts').hidden).toBe(true)
+    await press('ArrowRight')
+    expect([document.activeElement, chosen()]).toStrictEqual([tab('files'), ['files']])
+    await press('End')
+    expect(chosen()).toStrictEqual(['changes'])
+    await press('Home')
+    expect([document.activeElement, chosen()]).toStrictEqual([tab('files'), ['files']])
+    expect(page.el.querySelector<HTMLElement>('.pg-changes')!.hidden).toBe(true)
+    // Reopened, its Posts tab joins the row, and the arrows reach it.
+    delete fiber.tempered
+    const served = globalThis.fetch
+    vi.stubGlobal('fetch', vi.fn((url: string, init: RequestInit = {}) => served(url, { ...init, headers: {} })))
+    feed.refresh()
+    for (let i = 0; i < 4; i++) await settle()
+    expect(tab('posts').hidden).toBe(false)
+    await press('Home')
+    expect([document.activeElement, chosen()]).toStrictEqual([tab('posts'), ['posts']])
+  })
+
   it('mounts the baked Changes view lazily on non-root threads with projectDir, sends reviews to the live worker, and disposes cleanly', async () => {
     vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} unobserve() {} })
     const bundle = {
@@ -1946,6 +1982,73 @@ describe('the desk page', () => {
     captureWent = false
     await start()
     expect(said.textContent).toBe('Started a new thread.')
+  })
+
+  it('the search answers the keyboard: the arrows walk its rows and back to the field, which says whether they are open, and a row keeps the focus when the threads land', async () => {
+    const { page } = await openDesk()
+    const input = page.el.querySelector<HTMLInputElement>('.pg-desk-search-input')!
+    const results = page.el.querySelector<HTMLElement>('[role="listbox"]')!
+    const focused = (): string | undefined => document.activeElement?.querySelector('.pg-desk-search-title')?.textContent
+    const press = (key: string): KeyboardEvent => {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+      document.activeElement!.dispatchEvent(event)
+      return event
+    }
+    expect([input.getAttribute('role'), input.getAttribute('aria-controls'), input.getAttribute('aria-expanded')]).toStrictEqual(['combobox', results.id, 'false'])
+    expect(results.getAttribute('aria-label')).toBe('Threads found')
+    input.focus()
+    input.value = 'archive tempered'
+    input.dispatchEvent(new Event('input'))
+    // The threads are still on their way: the only row starts a new one.
+    press('ArrowDown')
+    expect(focused()).toBe('Start new thread: “archive tempered”')
+    await settle(); await settle()
+    expect(results.querySelectorAll('[role="option"]')).toHaveLength(2)
+    expect(focused()).toBe('Start new thread: “archive tempered”')
+    press('ArrowUp')
+    expect(focused()).toBe('Old Archive')
+    press('ArrowUp')
+    expect(document.activeElement).toBe(input)
+    // A press elsewhere puts the rows away; ArrowDown brings them back.
+    page.el.click()
+    expect([results.hidden, input.getAttribute('aria-expanded')]).toStrictEqual([true, 'false'])
+    expect(press('ArrowDown').defaultPrevented).toBe(true)
+    expect([results.hidden, input.getAttribute('aria-expanded')]).toStrictEqual([false, 'true'])
+    expect(focused()).toBe('Old Archive')
+    expect(beside(page).f).toBeNull()
+  })
+
+  it('the line between the Desk and the thread moves with the arrows, Home and End, says where it stands, keeps it, and leaves the Desk\'s selection alone', async () => {
+    localStorage.removeItem('shuttle.desk.rail')
+    onTestFinished(() => localStorage.removeItem('shuttle.desk.rail'))
+    const { page } = await openDesk(`?f=thread-review@${WORKSPACE_HOST}`)
+    const line = page.el.querySelector<HTMLElement>('[role="separator"]')!
+    const press = (key: string): KeyboardEvent => {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+      document.activeElement!.dispatchEvent(event)
+      return event
+    }
+    const stands = (): string[] => [line.getAttribute('aria-valuenow')!, page.el.style.getPropertyValue('--pg-rail')]
+    expect([line.getAttribute('aria-valuemin'), line.getAttribute('aria-valuemax'), ...stands()]).toStrictEqual(['15', '60', '33', '33.33%'])
+    line.focus()
+    expect(document.activeElement).toBe(line)
+    expect(press('ArrowRight').defaultPrevented).toBe(true)
+    expect(stands()).toStrictEqual(['35', '35.33%'])
+    press('ArrowLeft'); press('ArrowLeft')
+    expect(stands()).toStrictEqual(['31', '31.33%'])
+    press('End'); press('ArrowRight')
+    expect(stands()).toStrictEqual(['60', '60.00%'])
+    press('Home')
+    expect(stands()).toStrictEqual(['15', '15.00%'])
+    expect(beside(page).f).toBe(`thread-review@${WORKSPACE_HOST}`)
+    const { page: again } = await openDesk(`?f=thread-review@${WORKSPACE_HOST}`)
+    expect(again.el.style.getPropertyValue('--pg-rail')).toBe('15.00%')
+    // Where 260px is more than the share kept, a key moves the line from where it is drawn.
+    const wide = again.el.querySelector<HTMLElement>('[role="separator"]')!
+    Object.defineProperty(again.el, 'clientWidth', { value: 1000 })
+    wide.focus()
+    press('ArrowRight')
+    expect(wide.getAttribute('aria-valuenow')).toBe('28')
   })
 
   it('mountPage mounts DeskPage for /desk', async () => {
