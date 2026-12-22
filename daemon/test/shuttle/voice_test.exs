@@ -1059,6 +1059,23 @@ defmodule Shuttle.VoiceTest do
     assert (api_conn() |> post("/api/v1/voice/target", "{}")).status == 422
   end
 
+  test "another host's report of the phone waits on Rex, and only a fleet host may ask for a watch" do
+    assert {:ok, _} = Voice.update(%{"enabled" => true})
+    seen = Jason.encode!(%{fiber_id: "far/work", origin: "test-host", phone: true})
+    response = api_conn() |> post("/api/v1/voice/target", seen)
+    # Rex decides whether the phone has left; the report alone moves nothing.
+    assert %{"target" => nil} = json_response(response, 200)
+
+    for body <- [
+          %{recorder: "stranger", seconds: 60},
+          %{recorder: "", seconds: 60},
+          %{recorder: "test-host", seconds: 100_000},
+          %{}
+        ] do
+      assert (api_conn() |> post("/api/v1/voice/watch", Jason.encode!(body))).status == 400
+    end
+  end
+
   test "voice API edits cadence without replacing switches or targets" do
     assert {:ok, _} =
              Voice.update(%{
