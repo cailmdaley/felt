@@ -4,15 +4,15 @@
 // rest lean on. Read from the terrain's tree alone, so it costs no request.
 
 import { formatCount, plural, stateWord, threadRow, type Row, type Section, type SelectionContext, type SelectionView, type Target } from './selection.js'
-import { ancestorsOf, isInside, type FiberTree, type TreeNode } from './tree.js'
+import { ancestorsOf, isInside, TREE_FLAG_UNTENDED, type FiberTree, type TreeNode } from './tree.js'
 import type { AtlasLayout, PlacedCity } from './types.js'
 
 /** The daemon's recency is `exp(-days / 21)`, to three decimals. */
 const RECENCY_DAYS = 21
 /** Older than this, the decimals no longer tell. */
 const TOLD_DAYS = 145
-/** An open note nothing links to is untended once nobody has touched it for this long. */
-export const UNTENDED_DAYS = 60
+/** A note untouched for this long is worth another look. */
+const QUIET_DAYS = 60
 /** A resting or draft thread is cold once nobody has touched it for this long. */
 export const COLD_DAYS = 45
 /** Fewer untended notes than this is no reason to tidy a place. */
@@ -66,11 +66,8 @@ export function sinceWords(recency: number): string {
 }
 
 const isNote = (n: TreeNode): boolean => n.isFiber && !n.isThread
-const quiet = (n: TreeNode): boolean => daysSince(n.recency) >= UNTENDED_DAYS
-
-function untendedNote(n: TreeNode): boolean {
-  return isNote(n) && n.status !== 'closed' && !n.isTempered && n.citers === 0 && n.children.length === 0 && quiet(n)
-}
+/** felt says which fibers are untended; a thread among them is the cold list's to show. */
+const untendedNote = (n: TreeNode): boolean => isNote(n) && (n.flags & TREE_FLAG_UNTENDED) !== 0
 
 const plain = (name: string): string => name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
 
@@ -141,7 +138,7 @@ export function coldThreads(tend: Tend, cities: readonly PlacedCity[]): PlacedCi
  * all day and another tomorrow.
  */
 export function noteOfTheDay(tend: Tend, day: string): TreeNode | null {
-  const pool = tend.leaned.filter(n => n.citers >= 3 && !n.isThread && quiet(n))
+  const pool = tend.leaned.filter(n => n.citers >= 3 && !n.isThread && daysSince(n.recency) >= QUIET_DAYS)
   if (!pool.length) return null
   let h = 2166136261
   for (const ch of day) h = Math.imul(h ^ ch.charCodeAt(0), 16777619)

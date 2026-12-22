@@ -194,13 +194,22 @@ defmodule Shuttle.SessionLedger do
   past a rotation is whole. Malformed lines and records with no usable `at` are
   skipped silently; an absent file yields `[]`.
 
-  Opts (for tests): `:path`.
+  `:uid` keeps one fiber's records, and decodes few others. Opts (for tests):
+  `:path`.
   """
   @spec read_since(integer(), keyword()) :: [record()]
   def read_since(since_ms, opts \\ []) when is_integer(since_ms) do
     path = Keyword.get(opts, :path, default_path())
 
-    Shuttle.Ledger.read_window(path, since_ms, nil, nil, "session ledger")
+    case Keyword.get(opts, :uid) do
+      nil ->
+        Shuttle.Ledger.read_window(path, since_ms, nil, nil, "session ledger")
+
+      uid ->
+        path
+        |> Shuttle.Ledger.read_window(since_ms, nil, nil, "session ledger", uid)
+        |> Enum.filter(&(&1["uid"] == uid))
+    end
   end
 
   @doc """

@@ -288,6 +288,8 @@ export class MapPage {
   private gesture: GestureState = IDLE
   private flight: (Flight & { t0: number }) | null = null
   private worldBox: Box | null = null
+  /** Where the land ends, to open on all of it. */
+  private coast: Place[] = []
   /** Map px the top bar and the lens chips cover. */
   private hudCover = { top: 0, bottom: 0 }
   private settledKey = ''
@@ -802,9 +804,14 @@ export class MapPage {
     if (this.worldBuilding) return
     this.worldBuilding = true
     this.loadingMsg.textContent = STAGES.build
-    this.worlds
+    let placed: Promise<void> = this.worlds
       .build({ bundle: this.bundle!, finest: FINEST }, part => {
-        if (!this.disposed && this.worldKey === key) this.refine(part)
+        // Not before the world it belongs to stands.
+        placed = placed.then(() => (this.worldKey === key ? this.refine(part) : undefined)).catch(console.error)
+      })
+      .then(async world => {
+        if (!this.disposed && this.structureKey() === key) await this.landscape?.prepare(world.land)
+        return world
       })
       .then(
         world => {
@@ -931,6 +938,7 @@ export class MapPage {
     this.plainFiberById = new Map(atlas.plainFibers.map(f => [f.id, f]))
     this.tileMap = new Map(atlas.tiles.map(t => [key(t), t]))
     this.worldBox = this.boxOf(atlas.tiles)
+    this.coast = atlas.tiles.filter(t => t.coast).map(t => ({ x: t.x, y: 0, z: t.z }))
     this.towns = towns ?? null
     this.populated = ''
     this.landGen++
@@ -941,8 +949,10 @@ export class MapPage {
   }
 
   /** A finer land under the world on screen, or the towns that belong on it. */
-  private refine({ land, towns }: Finer): void {
-    if (!this.atlas) return
+  private async refine({ land, towns }: Finer): Promise<void> {
+    const { worldGen } = this
+    if (land) await this.landscape!.prepare(land)
+    if (this.disposed || worldGen !== this.worldGen) return
     if (land) {
       this.landscape!.setLand(land)
       this.landGen++
@@ -1136,7 +1146,7 @@ export class MapPage {
         ? limitsFor(box, vp, insets, heights)
         : { minDist: 1, maxDist: 1e4, minX: -1e4, maxX: 1e4, minZ: -1e4, maxZ: 1e4 }
       const scene = { vp, insets, limits, heights }
-      this.framed = { key, scene, world: box ? fitPlaces(corners(box), scene) : null }
+      this.framed = { key, scene, world: fitPlaces(this.coast, scene) }
     }
     return this.framed
   }

@@ -47,6 +47,8 @@ const ISLET = 0.012
 /** Open water kept between continents, and around an island, in tiles. */
 const STRAIT = 7
 const SOUND = 2
+/** How much sooner land moors north or south of its place than beside it: a phone is tall. */
+const TALL = 1.8
 
 type P = { x: number; z: number }
 const keyOf = (q: number, r: number): number => (q + 4096) * 8192 + (r + 4096)
@@ -117,7 +119,7 @@ function gather(countries: readonly Country[], w: Float64Array): number[][] {
   }
 }
 
-/** The members' middles, close where they are tied and apart where they aren't. */
+/** The members' middles, close where they are tied and apart where they aren't, the longest way north to south. */
 function spread(members: readonly number[], countries: readonly Country[], w: Float64Array): P[] {
   const n = countries.length
   const R = members.map((i) => Math.sqrt((countries[i]!.tiles * ROOT3 * 1.5) / Math.PI))
@@ -142,7 +144,12 @@ function spread(members: readonly number[], countries: readonly Country[], w: Fl
         at[b]!.x -= dx * f * (1 - share)
         at[b]!.z -= dz * f * (1 - share)
       }
-  return at
+  let [xx, xz, zz, x, z, m] = [0, 0, 0, 0, 0, 0]
+  at.forEach((p, k) => ((x += p.x * R[k]! ** 2), (z += p.z * R[k]! ** 2), (m += R[k]! ** 2)))
+  for (const p of at) (xx += (p.x - x / m) ** 2), (xz += (p.x - x / m) * (p.z - z / m)), (zz += (p.z - z / m) ** 2)
+  const turn = Math.PI / 2 - Math.atan2(2 * xz, xx - zz) / 2
+  const [c, s] = [Math.cos(turn), Math.sin(turn)]
+  return at.map((p) => ({ x: p.x * c - p.z * s, z: p.x * s + p.z * c }))
 }
 
 const place = (q: number, r: number): P => ({ x: ROOT3 * (q + r / 2), z: 1.5 * r })
@@ -328,7 +335,7 @@ export function territories(countries: readonly Country[], links: readonly Tie[]
     const to = pull(new Set(members.map((c) => c.id)))
     const sum = to.reduce((s, t) => s + t.w, 0)
     const want = to.reduce((s, t) => ({ x: s.x + (t.at.x * t.w) / sum, z: s.z + (t.at.z * t.w) / sum }), { x: 0, z: 0 })
-    settle(land, share(land, members, links), moor(land, { x: want.x * 0.3, z: want.z * 0.3 }, 1, 1), n)
+    settle(land, share(land, members, links), moor(land, { x: want.x * 0.3, z: want.z * 0.3 }, 1, TALL), n)
   })
   let last: P | null = null
   all
@@ -347,7 +354,7 @@ export function territories(countries: readonly Country[], links: readonly Tie[]
       const to = pull(new Set([c.id])).sort((a, b) => b.w - a.w)[0]
       // Chained off the one before, unless it cites a coast of its own.
       const want: P = last && (!to || n % 4) ? last : (to?.at ?? middle.get(all[0]!.id)!)
-      settle(land, new Map([[c.id, land]]), moor(land, want, STRAIT + 1 - SOUND, 1), groups.length + n)
+      settle(land, new Map([[c.id, land]]), moor(land, want, STRAIT + 1 - SOUND, TALL), groups.length + n)
       last = middle.get(c.id)!
     })
   return out

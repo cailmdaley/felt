@@ -147,8 +147,9 @@ export function* buildWorld({ bundle, finest }: WorldInput, store: WorldStore): 
     return { towns }
   }
   const kept = store.land?.land.n === finest && sameGround(store.land.from, src) ? store.land : null
+  const keyed = (land: Land, from: string): Land => Object.assign(land, { key: `${from}:${land.n}` })
   if (kept) {
-    yield { atlas, land: kept.land, towns }
+    yield { atlas, land: keyed(kept.land, kept.key), towns }
     yield settle(kept.land)
     if (sameLand(kept.from, src)) return
   }
@@ -161,7 +162,8 @@ export function* buildWorld({ bundle, finest }: WorldInput, store: WorldStore): 
       continue
     }
     if (land.n >= finest) store.land = { key: keys.land, from: src, land }
-    yield shown || kept ? { land } : { atlas, land, towns }
+    const sent = keyed(land, keys.land)
+    yield shown || kept ? { land: sent } : { atlas, land: sent, towns }
     shown = true
     yield settle(land)
   }

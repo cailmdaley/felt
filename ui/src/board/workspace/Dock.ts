@@ -3,18 +3,17 @@ import { HumanMessageIds } from '../humanMessageId.js'
 import { confirmCut, dispatchWorkerStart, sendWorkerReview } from '../workerStart.js'
 import { paintAncestry, type Ancestor } from './ancestryTrail.js'
 import { headerIcon, type HeaderIcon } from './headerIcon.js'
-import { attachConversationPicker, openActionMenu, type ConversationAction } from '../conversationMenu.js'
-import { confirmWorkerStop, markVerdictHost, type Verdict } from './Verdicts.js'
-import { CONVERSATION_OPENING_CHANGED, conversationDestinations, conversationDevice, conversationOpening, linkDestination, resolveDestination, openDestination, type ConversationDestination, type WorkerOpener } from '../conversationOpening.js'
-import { go } from '../../pages/go.js'
-import { hasLiveWorker, type KanbanCard } from '../KanbanTypes.js'
+import { ConversationConsole } from './conversationConsole.js'
+import { openActionMenu, type ConversationAction } from '../conversationMenu.js'
+import { confirmWorkerStop, markVerdictHost, VERB_VERDICT, type Verdict } from './Verdicts.js'
+import { CONVERSATION_OPENING_CHANGED, type WorkerOpener } from '../conversationOpening.js'
+import type { KanbanCard } from '../KanbanTypes.js'
 import { dispatchFailureMessage, isAgentCard, type DispatchFailureBody, type PastedImage } from '../KanbanModalShared.js'
 import { buildProjectDirPrompt } from '../projectDirPrompt.js'
-import { attachConversation } from '../sessionHistory.js'
 import { showToast } from '../utils.js'
 import { coarsePointer } from '../mobile.js'
 import { clockTime } from '../../sdk/civilDay.js'
-import { dressAction, dressVerb, labelVerb, leadVerb, lifecycleVerbsFor, verbSpec, VERB_KEY, type LifecycleVerb } from './lifecycleVerbs.js'
+import { dressAction, dressVerb, leadVerb, lifecycleVerbsFor, verbPill, verbSpec, VERB_KEY, type LifecycleVerb } from './lifecycleVerbs.js'
 import { WorkerActions, type SessionMode } from './workerActions.js'
 import { SettingsLedger } from './SettingsLedger.js'
 import { SettingsMenu } from './SettingsMenu.js'
@@ -41,9 +40,6 @@ export interface FiberActs {
   paint(): void
   dispose(): void
 }
-
-/** What each lifecycle verb but Rest asks of the undo queue. */
-const VERB_VERDICT = { review: 'awaitingReview', temper: 'tempered', discard: 'composted' } as const
 
 /** Settings provenance: agent, office and host, with no office repeating the name. */
 export function bandFacts(card: KanbanCard): string {
@@ -115,6 +111,7 @@ export class Dock {
   private readonly onTransition: (card: KanbanCard, target: Verdict) => void
   private queueVerdict?: (card: KanbanCard, target: Verdict) => void
   private readonly onOpenWorker?: WorkerOpener
+  private readonly console: ConversationConsole
   private readonly phone: PhoneListening | undefined
   private readonly voice: DockOptions['voice']
   private readonly onRest?: (card: KanbanCard, anchor: HTMLElement) => void
@@ -136,6 +133,7 @@ export class Dock {
     this.onSaved = onChanged
     this.onTransition = onTransition ?? (() => {})
     this.onOpenWorker = onWorkerOpen
+    this.console = new ConversationConsole({ base: shuttleBase, openWorker: onWorkerOpen, say: (text, ok) => showToast(text, ok ? 'success' : 'error') })
     this.phone = opts.phone
     this.voice = opts.voice
     this.onRest = opts.onRest
@@ -233,92 +231,15 @@ export class Dock {
     this.voiceStrip?.paint(voiceLine(status, (fiber, origin) => this.fiberSlug?.(fiber, origin)), here)
   }
 
-  /**
-   * Where the conversation is for this card: the remembered destination or the
-   * best usable one, or, on a desktop with no worker up, the past session
-   * reopened in a terminal on its host. A link the human chose still wins over
-   * reopening. Null when there is nowhere to go.
-   */
-  private openRexOnPhone(card: KanbanCard): () => void {
-    return () => {
-      const who = slug(card)
-      void go(this.shuttleBase, { uid: card.uid ?? card.id, host: card.originId ?? card.shuttleHost ?? '' }, { platform: 'ios' }).then(
-        answer => {
-          if (answer.went) showToast(`Switched Rex to ${who}`, 'success')
-          else showToast(answer.place === 'none' ? `${who} is not running.` : 'Rex on iPhone is not connected.', 'error')
-        },
-        (error: unknown) => showToast(error instanceof Error ? error.message : String(error), 'error'),
-      )
-    }
-  }
-
-  private conversationRoute(card: KanbanCard): { reopen: false; destination: ConversationDestination } | { reopen: true } | null {
-    const destination = resolveDestination(conversationDestinations(card, conversationDevice(), this.onOpenWorker, this.openRexOnPhone(card)))
-    if (conversationDevice().desktop && card.sessionUuid && !hasLiveWorker(card) && destination?.id !== conversationOpening()) return { reopen: true }
-    return destination ? { reopen: false, destination } : null
-  }
-
   /** Whether `c` and the band's console have somewhere to take the human. */
-  canOpenConversation(card: KanbanCard): boolean { return this.conversationRoute(card) !== null }
+  canOpenConversation(card: KanbanCard): boolean { return this.console.label(card) !== undefined }
 
   /**
-   * Take the human to the conversation ({@link conversationRoute}). A reopening
-   * sends nothing and starts no turn, and it leaves the card's lifecycle alone,
-   * so it holds in every column. This is the explicit act (`c`, the band's
-   * console, a Desk row's menu); a click on a row opens its view instead.
+   * Take the human to the conversation, false when there is none. This is the
+   * explicit act (`c`, the band's console, a Desk row's menu); a click on a
+   * row opens its view instead.
    */
-  openConversation(card: KanbanCard): boolean {
-    const route = this.conversationRoute(card)
-    if (!route) return false
-    if (route.reopen) void attachConversation(this.shuttleBase, { session: card.sessionUuid!, shuttle_host: card.shuttleHost ?? null }, message => showToast(message, 'error'))
-    else openDestination(route.destination)
-    return true
-  }
-
-  /**
-   * The band's console: opens the card's conversation as `c` does.
-   * A destination with an address is a native link, so app schemes and web
-   * links keep their gesture semantics; long-press or right-click picks
-   * another destination.
-   */
-  private buildConsole(target: () => KanbanCard): { el: HTMLAnchorElement; paint: () => void; dispose: () => void } {
-    const el = document.createElement('a')
-    el.className = 'ws-header-icon ws-acts-console'
-    el.dataset.part = 'console'
-    el.tabIndex = 0
-    el.innerHTML = headerIcon('console')
-    el.addEventListener('click', event => {
-      event.stopPropagation()
-      if (el.hasAttribute('href')) return
-      event.preventDefault()
-      this.openConversation(target())
-    })
-    el.addEventListener('keydown', event => {
-      if (el.hasAttribute('href') || (event.key !== 'Enter' && event.key !== ' ')) return
-      event.preventDefault(); el.click()
-    })
-    const dispose = attachConversationPicker(el, () => {
-      const card = target()
-      return conversationDestinations(card, conversationDevice(), this.onOpenWorker, this.openRexOnPhone(card))
-    })
-    const paint = (): void => {
-      const card = target(), route = this.conversationRoute(card)
-      el.hidden = !route
-      const href = route && !route.reopen ? route.destination.href : undefined
-      // One anchor serves every destination, so each paint starts from a bare link.
-      el.removeAttribute('href'); el.removeAttribute('target'); el.removeAttribute('rel')
-      if (href) { linkDestination(el, href); el.removeAttribute('role') }
-      else el.setAttribute('role', 'button')
-      if (!route) return
-      const who = slug(card)
-      const label = route.reopen
-        ? `Reopen ${who}'s last session${card.shuttleHost ? ` on ${card.shuttleHost}` : ''}`
-        : `Open ${who}'s conversation in ${route.destination.label}`
-      el.setAttribute('aria-label', `${label} (c)`)
-      el.title = route.reopen ? `${label} (c)` : `${label} (c)\nLong-press or right-click to choose where to open.`
-    }
-    return { el, paint, dispose }
-  }
+  openConversation(card: KanbanCard): boolean { return this.console.open(card) !== null }
 
   /**
    * A fiber's acts, for whatever draws a head for it: its session pair, its
@@ -334,7 +255,7 @@ export class Dock {
     el.dataset.part = 'acts'
     el.setAttribute('role', 'group')
     const verbs = lifecycle ? this.verbButton(target) : null
-    const conversation = this.buildConsole(target)
+    const conversation = this.console.button(target, 'ws-header-icon ws-acts-console', 'c')
     const settings = document.createElement('button')
     settings.type = 'button'
     settings.className = 'ws-header-icon ws-acts-settings'
@@ -370,56 +291,28 @@ export class Dock {
    * ({@link lifecycleVerbsFor}); Discard and Retire only ever sit in the menu.
    */
   private verbButton(target: () => KanbanCard): { el: HTMLElement; paint(card: KanbanCard, who: string): void } {
-    const el = document.createElement('span')
-    el.className = 'ws-acts-verbs'
-    el.setAttribute('role', 'group')
-    const face = document.createElement('button')
-    face.type = 'button'
-    const more = document.createElement('button')
-    more.type = 'button'
-    more.className = 'ws-verb-more'
-    more.innerHTML = headerIcon('more')
-    more.setAttribute('aria-haspopup', 'menu')
-    more.setAttribute('aria-expanded', 'false')
-    el.append(face, more)
-    let offered: LifecycleVerb[] = [], lead: LifecycleVerb | undefined, drawn = ''
+    let offered: LifecycleVerb[] = [], lead: LifecycleVerb | undefined
     const act = (verb: LifecycleVerb, anchor: HTMLElement): void => {
       const card = target()
       if (verb === 'rest') this.onRest?.(card, anchor)
       else this.verdict(card, VERB_VERDICT[verb])
     }
-    face.addEventListener('click', () => { if (lead) act(lead, face) })
-    more.addEventListener('click', () => {
-      const card = target(), box = el.getBoundingClientRect()
+    const pill = verbPill('more', face => { if (lead) act(lead, face) }, (caret, at) => {
+      const card = target()
       const release = card.held && this.onRelease ? [{ label: 'Release boot quarantine', run: () => this.onRelease!(card) }] : []
-      openActionMenu(more, [...offered.filter(verb => verb !== lead).map(verb => ({
+      openActionMenu(caret, [...offered.filter(verb => verb !== lead).map(verb => ({
         label: verbSpec(verb, card).label,
         dress: (item: HTMLButtonElement) => { dressVerb(item, verb, card) },
-        run: () => act(verb, el),
-      })), ...release], `${slug(card)}'s other verbs`, { x: box.left, y: box.bottom + 4 })
+        run: () => act(verb, pill.el),
+      })), ...release], `${slug(card)}'s other verbs`, at)
     })
     const paint = (card: KanbanCard, who: string): void => {
       offered = lifecycleVerbsFor(card, !!this.onRest)
       lead = leadVerb(card, offered)
-      const rest = offered.filter(verb => verb !== lead), release = !!card.held && !!this.onRelease
-      el.hidden = !offered.length && !release
-      el.setAttribute('aria-label', `${who}'s verbs`)
-      face.hidden = !lead
-      more.hidden = !rest.length && !release
-      const words = [...rest.map(verb => `${verbSpec(verb, card).label} (${VERB_KEY[verb]})`), ...release ? ['Release boot quarantine'] : []].join(', ')
-      more.title = `More: ${words}`
-      more.setAttribute('aria-label', `More verbs for ${who}: ${words}`)
-      if (!lead) return
-      const spec = verbSpec(lead, card)
-      face.className = `ws-verb-face ${spec.cls}`
-      labelVerb(face, lead, card, who)
-      if (drawn === `${spec.icon}:${spec.label}`) return
-      drawn = `${spec.icon}:${spec.label}`
-      face.innerHTML = headerIcon(spec.icon)
-      const word = document.createElement('span'); word.className = 'ws-verb-word'; word.textContent = spec.label
-      face.append(word)
+      const words = [...offered.filter(verb => verb !== lead).map(verb => `${verbSpec(verb, card).label} (${VERB_KEY[verb]})`), ...card.held && this.onRelease ? ['Release boot quarantine'] : []].join(', ')
+      pill.paint(card, { who, label: `${who}'s verbs`, verb: lead, more: words ? { title: `More: ${words}`, label: `More verbs for ${who}: ${words}` } : undefined })
     }
-    return { el, paint }
+    return { el: pill.el, paint }
   }
 
   /** A worker's own line for an opening message, Resume and New session, for a page to seat beside that worker. */
@@ -489,7 +382,7 @@ export class Dock {
     const actions: ConversationAction[] = []
     const action = (label: string, icon: HeaderIcon, run: () => void): ConversationAction =>
       ({ label, dress: item => { dressAction(item, icon, label) }, run })
-    if (this.conversationRoute(card)) actions.push(action('Open conversation', 'console', () => { this.openConversation(card) }))
+    if (this.canOpenConversation(card)) actions.push(action('Open conversation', 'console', () => { this.openConversation(card) }))
     const page = this.openConstitution
     if (page) actions.push(action('Constitution', 'constitution', page))
     const settings = this.settingsFor

@@ -19,21 +19,28 @@ defmodule Shuttle.Ledger do
   A `nil` `until_ms` is open-ended. `require_key`, when given, additionally
   drops records whose value at that key is not a non-empty binary — the join
   key every reader dedupes on, so a row without one is a row every caller would
-  have to filter. `label` names the ledger in the skipped-file debug line.
+  have to filter. `label` names the ledger in the skipped-file debug line. Lines
+  without the text `holding` are dropped undecoded, for a reader that wants few.
   """
-  @spec read_window(String.t(), integer(), integer() | nil, String.t() | nil, String.t()) :: [
-          map()
-        ]
-  def read_window(path, since_ms, until_ms, require_key, label) do
+  @spec read_window(
+          String.t(),
+          integer(),
+          integer() | nil,
+          String.t() | nil,
+          String.t(),
+          String.t()
+        ) :: [map()]
+  def read_window(path, since_ms, until_ms, require_key, label, holding \\ "") do
     [path <> @rotated_suffix, path]
     |> Enum.filter(&Shuttle.FS.regular?/1)
-    |> Enum.flat_map(&stream_records(&1, since_ms, until_ms, require_key, label))
+    |> Enum.flat_map(&stream_records(&1, since_ms, until_ms, require_key, label, holding))
     |> Enum.sort_by(& &1["at"])
   end
 
-  defp stream_records(path, since_ms, until_ms, require_key, label) do
+  defp stream_records(path, since_ms, until_ms, require_key, label, holding) do
     path
     |> Shuttle.FS.stream!()
+    |> Stream.filter(&(holding == "" or String.contains?(&1, holding)))
     |> Stream.flat_map(&parse_line(&1, since_ms, until_ms, require_key))
     |> Enum.to_list()
   rescue

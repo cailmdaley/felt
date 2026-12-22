@@ -7,11 +7,12 @@
 
 import type { Point, Viewport } from './camera.js'
 import type { Place } from './framing.js'
-import { Engine, type Current, type Light } from './land/engine.js'
+import { Engine, type Current, type Light, type Shown } from './land/engine.js'
 import { Forest } from './land/forest.js'
 import { BREATH_MS, Pace } from './land/pace.js'
 import type { Dweller, TownPlan } from './land/plan.js'
 import type { Land } from './land/raise.js'
+import { spread } from './land/spread.js'
 import { Towns, type TownMark } from './land/towns.js'
 import { fovOf, pitchOf, tableToScreen, type Heights, type TableView } from './tableCamera.js'
 
@@ -38,6 +39,9 @@ export class Landscape {
   private vp: Viewport = { w: 1, h: 1 }
   private lost = false
   private land: Land | null = null
+  /** A land raised out of sight, and the work on the next one. */
+  private next: { land: Land; shown: Shown } | null = null
+  private raising: Promise<unknown> = Promise.resolve()
   private plan: TownPlan | null = null
   private people: readonly Dweller[] = []
   private lights: Light[] = []
@@ -73,9 +77,11 @@ export class Landscape {
       this.settled()
       this.stir()
     })
-    this.forest = new Forest()
+    this.forest = new Forest(() => this.stir())
     engine.stand(this.forest)
     engine.stand(this.towns)
+    // while the first land is on its way
+    this.raising = spread(engine.ready(true), () => engine === this.engine && !this.lost).catch(() => {})
     return engine
   }
 
@@ -85,6 +91,7 @@ export class Landscape {
     this.lost = true
   }
   private readonly onRestored = (): void => {
+    this.next = null
     this.engine = this.start()
     this.lost = false
     if (this.plan) this.house(this.plan)
@@ -100,10 +107,30 @@ export class Landscape {
   get ready(): boolean {
     return !!this.land
   }
+  /** Raise a land out of sight, a little at a time, so that `setLand` shows it at once. */
+  prepare(land: Land): Promise<void> {
+    const done = this.raising.then(async () => {
+      if (this.stands(land)) return
+      const { engine } = this,
+        shown = await spread(engine.raise(land, true), () => engine === this.engine && !this.lost)
+      if (!shown) return
+      if (this.next) engine.forget(this.next.shown)
+      this.next = { land, shown }
+    })
+    this.raising = done.catch(() => {})
+    return done
+  }
+  private stands(land: Land): boolean {
+    return !!land.key && land.key === this.land?.key
+  }
   setLand(land: Land): void {
+    if (this.stands(land)) return
     this.land = land
     if (this.lost) return
-    this.engine.setLand(land)
+    if (this.next?.land === land) {
+      this.engine.show(this.next.shown)
+      this.next = null
+    } else this.engine.setLand(land)
     this.putMark()
     this.stir()
   }
@@ -252,6 +279,7 @@ export class Landscape {
     this.canvas.removeEventListener('webglcontextlost', this.onLost)
     this.canvas.removeEventListener('webglcontextrestored', this.onRestored)
     if (!this.lost) this.engine.dispose()
+    this.lost = true
     this.canvas.remove()
   }
 }

@@ -1141,6 +1141,187 @@ defmodule Shuttle.RexFocusTest do
              )
   end
 
+  describe "a phone on another host" do
+    setup do
+      Shuttle.Test.Env.put_app_env(:terminal_backend, Shuttle.Terminal.Rex)
+      :ok
+    end
+
+    test "a listening recorder on the event stream keeps its watch on the fleet; one off does not",
+         c do
+      parent = self()
+      {watcher, active, _} = watcher(c.tmp_dir, true, renew: fn -> send(parent, :renewed) end)
+      assert_receive :renewed
+      # The watch lasts longer than many ticks.
+      refute_receive :renewed, 150
+
+      Agent.update(active, fn _ -> false end)
+      send(watcher, :tick)
+      :sys.get_state(watcher)
+      refute_receive :renewed, 100
+      Agent.update(active, fn _ -> true end)
+      assert_receive :renewed
+    end
+
+    test "a watching host tells the recorder the thread its phone took, and moves nothing here",
+         c do
+      parent = self()
+
+      {watcher, _, pids} =
+        watcher(c.tmp_dir, false,
+          phone_on?: fn sid -> sid == "session:a" end,
+          initial_phone: nil,
+          tell: fn recorder, target -> send(parent, {:told, recorder, target}) end
+        )
+
+      assert :sys.get_state(watcher).port == nil
+      RexFocus.watch("hub", 60, watcher)
+      assert_receive {:told, "hub", %{"fiber_id" => "project/task", "origin" => "test-host"}}
+      refute_receive {:selected, _}, 30
+
+      # The watch ends by itself and takes its stream with it.
+      [pid] = read_pids(pids)
+      RexFocus.watch("hub", 0, watcher)
+      eventually(fn -> not alive?(pid) end)
+      assert :sys.get_state(watcher).port == nil
+    end
+
+    test "a worker or desktop app moving a watching host's window tells the recorder nothing",
+         c do
+      parent = self()
+
+      {watcher, _, _} =
+        watcher(c.tmp_dir, false,
+          phone_on?: fn sid -> send(parent, {:asked, sid}) && false end,
+          initial_phone: nil,
+          tell: fn _, target -> send(parent, {:told, target}) end
+        )
+
+      RexFocus.watch("hub", 60, watcher)
+      assert_receive {:asked, "session:a"}
+      refute_receive {:told, _}, 50
+    end
+
+    test "a worker opening a window cannot swallow the phone's own move", c do
+      parent = self()
+
+      other = %{"session_id" => "session:b", "window_id" => "window:b", "fiber" => "other/work"}
+      doc = put_in(bindings(), ["bindings", "other"], other)
+      work = %{"id" => "other/work", "name" => "Work", "shuttle" => %{"host" => "test-host"}}
+
+      {watcher, _, _} =
+        watcher(c.tmp_dir, false,
+          bindings: fn -> {:ok, doc} end,
+          fibers: fn -> [work | fibers()] end,
+          phone_on?: fn sid ->
+            send(parent, {:asked, sid, self()})
+            receive do: (:answer -> sid == "session:a")
+          end,
+          initial_phone: nil,
+          tell: fn _, target -> send(parent, {:told, target["fiber_id"]}) end
+        )
+
+      RexFocus.watch("hub", 60, watcher)
+      assert_receive {:asked, "session:a", phone}
+      port = :sys.get_state(watcher).port
+      worker_window = Jason.encode!(event("session:b", "window:b"))
+      send(watcher, {port, {:data, {:eol, worker_window}}})
+      assert_receive {:asked, "session:b", worker}
+      send(worker, :answer)
+      send(phone, :answer)
+      assert_receive {:told, "project/task"}
+      refute_receive {:told, _}, 30
+    end
+
+    test "the recorder moves the voice only once the phone has left its own sessions", c do
+      parent = self()
+      {:ok, away} = Agent.start_link(fn -> false end)
+
+      {watcher, active, _} =
+        watcher(c.tmp_dir, true,
+          renew: fn -> :ok end,
+          phone_away?: fn -> send(parent, :checked) && Agent.get(away, & &1) end
+        )
+
+      assert_receive {:selected, %{"fiber_id" => "project/task"}}
+      there = %{"fiber_id" => "far/work", "origin" => "far", "name" => "Far"}
+
+      # Its old server can lag: the check waits for it to let go.
+      RexFocus.phone_took(there, watcher)
+      assert_receive :checked
+      refute_receive {:selected, _}, 50
+      Agent.update(away, fn _ -> true end)
+      assert_receive {:selected, ^there}, 2_000
+
+      # Coming back wins over a move still being checked.
+      Agent.update(away, fn _ -> false end)
+      RexFocus.phone_took(there, watcher)
+      port = :sys.get_state(watcher).port
+      send(watcher, {port, {:data, {:eol, Jason.encode!(event())}}})
+      assert_receive {:selected, %{"fiber_id" => "project/task"}}
+      Agent.update(away, fn _ -> true end)
+      refute_receive {:selected, _}, 600
+
+      Agent.update(active, fn _ -> false end)
+      RexFocus.phone_took(there, watcher)
+      refute_receive {:selected, _}, 50
+    end
+  end
+
+  defmodule PhoneRunner do
+    @moduledoc false
+    def cmd(_bin, args, _opts) do
+      reply = Shuttle.Env.app(:phone_rex, nil)
+
+      cond do
+        "client" in args -> {Jason.encode!(%{"clients" => reply.clients}), 0}
+        "session.list" in args -> {Jason.encode!(%{"sessions" => sessions(reply)}), 0}
+        "session.view" in args -> view(reply, args)
+      end
+    end
+
+    defp sessions(reply), do: for({sid, _} <- reply.owners, do: %{"session_id" => sid})
+
+    defp view(reply, args) do
+      {_, owner} = Enum.find(reply.owners, fn {sid, _} -> sid in args end)
+      block = %{"block_id" => "block:1", "owner" => owner}
+      {Jason.encode!(%{"windows" => [%{"layers" => [%{"blocks" => [block]}]}]}), 0}
+    end
+  end
+
+  test "only a connected phone counts as being on a session" do
+    alias Shuttle.RexFocus.Phone
+    Shuttle.Test.Env.put_env("SHUTTLE_REX_BIN", "/bin/sh")
+
+    app = fn id, platform, state ->
+      %{
+        "client_id" => id,
+        "info" => %{"kind" => "app", "platform" => platform},
+        "connection_state" => state
+      }
+    end
+
+    rex = fn clients, owners ->
+      Shuttle.Test.Env.put_app_env(:phone_rex, %{clients: clients, owners: owners})
+    end
+
+    phone = app.("client:phone", "ios", "connected")
+    desk = app.("client:desk", "macos", "connected")
+
+    rex.([phone, desk], %{"session:a" => "client:phone", "session:b" => "client:desk"})
+    assert Phone.on?("session:a", PhoneRunner)
+    refute Phone.on?("session:b", PhoneRunner)
+    refute Phone.away?(PhoneRunner)
+
+    # Left open on a desktop elsewhere, a session is not where the phone is.
+    rex.([phone, desk], %{"session:a" => nil, "session:b" => "client:desk"})
+    assert Phone.away?(PhoneRunner)
+
+    rex.([app.("client:phone", "ios", "lost")], %{"session:a" => "client:phone"})
+    refute Phone.on?("session:a", PhoneRunner)
+    assert Phone.away?(PhoneRunner)
+  end
+
   defp watcher(root, enabled \\ true, overrides \\ []) do
     pids = Path.join(root, "pids")
     script = Path.join(root, "events.sh")
@@ -1174,6 +1355,7 @@ defmodule Shuttle.RexFocusTest do
              bindings: fn -> {:ok, bindings()} end,
              fibers: &fibers/0,
              initial_owner: nil,
+             renew: fn -> :ok end,
              target: fn target ->
                send(parent, {:selected, target})
                {:ok, %{}}

@@ -7,6 +7,7 @@ import { Engine } from './land/engine.js'
 import { layout } from './layout.js'
 import { MapPage } from '../pages/MapPage.js'
 import type { TableView } from './tableCamera.js'
+import { TREE_FLAG_FIBER, TREE_FLAG_UNTENDED } from './tree.js'
 import type { AtlasLayout, LandHex, TreeRow } from './types.js'
 import { buildWorld, type World } from './world.js'
 
@@ -581,13 +582,13 @@ describe('MapPage', () => {
     expect(calls.find(c => c.path === '/api/v1/capture')!.body).toStrictEqual({ prompt: 'Look into the null test' })
   })
 
-  /** Two homes in one continent: Old, with six notes nobody has touched, and New, with none. */
+  /** Two homes in one continent: Old, with six untended notes, and New, with none. */
   function mountNotes() {
     const row = (parent: number, slug: string, name: string, recency: number, flags = 1): TreeRow => [parent, slug, name, '', 0, 'open', flags, recency, 0]
     const world = mountWorld([
       row(-1, 'solstice', 'Solstice', 1, 9),
       row(0, 'old', 'Old', 1, 9),
-      ...[0.05, 0.04, 0.03, 0.02, 0.01, 0].map((r, i) => row(1, `note-${i}`, `Note ${i}`, r)),
+      ...[0.05, 0.04, 0.03, 0.02, 0.01, 0].map((r, i) => row(1, `note-${i}`, `Note ${i}`, r, TREE_FLAG_FIBER | TREE_FLAG_UNTENDED)),
       row(0, 'new', 'New', 1, 9),
       row(8, 'fresh', 'Fresh', 1),
       row(0, 'loose', 'Loose', 1, 8),

@@ -1,4 +1,5 @@
 // The few WebGL2 calls the land is drawn with, wrapped so that a pass is one line.
+import type { Steps } from './spread.js'
 
 export type Uniform = number | ArrayLike<number> | WebGLTexture
 export type Uniforms = Record<string, Uniform>
@@ -16,6 +17,8 @@ interface Program {
   shaders: WebGLShader[]
   uniforms: Map<string, [WebGLUniformLocation, number]> | null
 }
+/** A name, a vertex shader and a fragment shader. */
+export type Source = readonly [name: string, vs: string, fs: string]
 
 export class Gl {
   readonly gl: WebGL2RenderingContext
@@ -39,8 +42,8 @@ export class Gl {
     this.empty = gl.createVertexArray()
   }
 
-  /** Start compiling a program. It is linked and checked at its first use, so several compile at once. */
-  program(name: string, vs: string, fs: string): void {
+  /** Start compiling a program. It is checked at its first use or by `compiled`, so several compile at once. */
+  program([name, vs, fs]: Source): void {
     const { gl } = this,
       p = gl.createProgram()
     const shaders = (
@@ -59,27 +62,42 @@ export class Gl {
     this.programs.set(name, { p, sources: [vs, fs], shaders, uniforms: null })
   }
 
+  /** See every program through, one to a step. With `wait`, a step does nothing while the graphics are still compiling. */
+  *compiled(wait: boolean): Steps {
+    const { gl } = this,
+      parallel = wait ? gl.getExtension('KHR_parallel_shader_compile') : null
+    for (const [name, q] of this.programs) {
+      while (parallel && !gl.getProgramParameter(q.p, parallel.COMPLETION_STATUS_KHR)) yield
+      this.uniformsOf(name, q)
+      yield
+    }
+  }
+  private uniformsOf(name: string, q: Program): NonNullable<Program['uniforms']> {
+    const { gl } = this
+    if (q.uniforms) return q.uniforms
+    if (!gl.getProgramParameter(q.p, gl.LINK_STATUS)) {
+      const log = [...q.shaders.map((s) => gl.getShaderInfoLog(s)), gl.getProgramInfoLog(q.p)].filter(Boolean).join('\n')
+      throw new Error(`Program ${name}: ${log}`)
+    }
+    q.uniforms = new Map()
+    const n = gl.getProgramParameter(q.p, gl.ACTIVE_UNIFORMS) as number
+    for (let i = 0; i < n; i++) {
+      const a = gl.getActiveUniform(q.p, i)!,
+        at = gl.getUniformLocation(q.p, a.name)
+      if (at) q.uniforms.set(a.name, [at, a.type])
+    }
+    return q.uniforms
+  }
+
   /** Bind a program and set every uniform it reads. A missing one is a mistake, and says so. */
   use(name: string, set: Uniforms): void {
     const { gl } = this,
       q = this.programs.get(name)
     if (!q) throw new Error(`No program named ${name}`)
-    if (!q.uniforms) {
-      if (!gl.getProgramParameter(q.p, gl.LINK_STATUS)) {
-        const log = [...q.shaders.map((s) => gl.getShaderInfoLog(s)), gl.getProgramInfoLog(q.p)].filter(Boolean).join('\n')
-        throw new Error(`Program ${name}: ${log}`)
-      }
-      q.uniforms = new Map()
-      const n = gl.getProgramParameter(q.p, gl.ACTIVE_UNIFORMS) as number
-      for (let i = 0; i < n; i++) {
-        const a = gl.getActiveUniform(q.p, i)!,
-          at = gl.getUniformLocation(q.p, a.name)
-        if (at) q.uniforms.set(a.name, [at, a.type])
-      }
-    }
+    const uniforms = this.uniformsOf(name, q)
     gl.useProgram(q.p)
     let unit = 0
-    for (const [key, [at, type]] of q.uniforms) {
+    for (const [key, [at, type]] of uniforms) {
       const v = set[key.replace('[0]', '')]
       if (v === undefined) throw new Error(`Program ${name} needs ${key}`)
       if (type === gl.SAMPLER_2D || type === gl.SAMPLER_2D_SHADOW) {

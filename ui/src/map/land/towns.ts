@@ -6,9 +6,10 @@
 // day and a lamp by night, so a town never vanishes, it only grows small.
 import { PART_BYTES, raise, Yard, type Setting, type Stood } from './build.js'
 import type { Frame, Standing, View } from './engine.js'
-import type { Gl } from './gl.js'
+import type { Gl, Source } from './gl.js'
 import { formOf, seedOf, type Dweller, type Place, type TownPlan } from './plan.js'
 import type { Land } from './raise.js'
+import { spread, whole, type Steps } from './spread.js'
 import * as S from './townshade.js'
 
 const { min, max, floor, hypot } = Math
@@ -211,6 +212,15 @@ export interface TownMark {
 const CAP = 62_000
 
 export class Towns implements Standing {
+  readonly programs: readonly Source[] = [
+    ['building', S.BUILD_VS, S.BUILD_FS],
+    ['shade', S.SHADE_VS, S.SHADE_FS],
+    ['field', S.FIELD_VS, S.FIELD_FS],
+    ['road', S.ROAD_VS, S.ROAD_FS],
+    ['speck', S.SPECK_VS, S.SPECK_FS],
+    ['haze', S.HAZE_VS, S.HAZE_FS],
+    ['smoke', S.SMOKE_VS, S.SMOKE_FS],
+  ]
   dirty = false
   /** Triangles and draws of the last frame, for the budget. */
   readonly stats = { triangles: 0, draws: 0, parts: 0 }
@@ -223,7 +233,7 @@ export class Towns implements Standing {
   private stood: (Stood | null)[] = []
   /** The people the standing buildings belong to: the last ones, until new ones stand. */
   private shown: { plan: TownPlan; people: readonly Dweller[] } | null = null
-  private work: Generator<void, void> | null = null
+  private work: Steps | null = null
   private readonly wake?: () => void
   private streams: {
     blocks: Stream
@@ -271,15 +281,6 @@ export class Towns implements Standing {
     return fits
   }
   settle(gl: Gl, land: Land, ground: (x: number, z: number) => number): void {
-    if (!this.held) {
-      gl.program('building', S.BUILD_VS, S.BUILD_FS)
-      gl.program('shade', S.SHADE_VS, S.SHADE_FS)
-      gl.program('field', S.FIELD_VS, S.FIELD_FS)
-      gl.program('road', S.ROAD_VS, S.ROAD_FS)
-      gl.program('speck', S.SPECK_VS, S.SPECK_FS)
-      gl.program('haze', S.HAZE_VS, S.HAZE_FS)
-      gl.program('smoke', S.SMOKE_VS, S.SMOKE_FS)
-    }
     this.held = { gl, land, ground }
     if (this.plan) this.start()
   }
@@ -313,20 +314,13 @@ export class Towns implements Standing {
     this.work?.return()
     const work = (this.work = this.lay()),
       { wake } = this
-    if (!wake) {
-      while (!work.next().done);
-      return
-    }
-    const go = () => {
-      if (work !== this.work) return
-      const until = performance.now() + 5
-      while (performance.now() < until) if (work.next().done) return wake()
-      setTimeout(go)
-    }
-    setTimeout(go)
+    if (!wake) return whole(work)
+    void spread(work, () => work === this.work).then(() => {
+      if (work === this.work) wake()
+    })
   }
 
-  private *lay(): Generator<void, void> {
+  private *lay(): Steps {
     const { gl: G, land, ground } = this.held!,
       { gl } = G,
       plan = this.plan!,

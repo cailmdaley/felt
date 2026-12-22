@@ -44,6 +44,8 @@ export interface LandSource {
 }
 
 export interface Land {
+  /** What it was raised from. Two lands with one key are the same land. */
+  key?: string
   size: number
   x0: number
   z0: number

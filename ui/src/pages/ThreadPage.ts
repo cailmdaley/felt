@@ -1,9 +1,8 @@
 import { bindAvoidKeyboard } from '@ui-sdk/core'
 import { composeStream, fiberOf, runningIn, type Channel, type Item } from '../board/channels.js'
 import { clockTime } from '../sdk/civilDay.js'
-import { attachConversationPicker } from '../board/conversationMenu.js'
-import { conversationDestinations, conversationDevice, CONVERSATION_OPENING_CHANGED, linkDestination, type WorkerOpener } from '../board/conversationOpening.js'
-import { DaemonRequestError, postDaemonJson } from '../board/daemonApi.js'
+import { CONVERSATION_OPENING_CHANGED, type WorkerOpener } from '../board/conversationOpening.js'
+import { DaemonRequestError } from '../board/daemonApi.js'
 import type { MapFile } from '../board/family/model.js'
 import { buildFileViewer, disposeFileViewer, resumeFileViewer, suspendFileViewer } from '../board/FileViewerPanel.js'
 import { fileTabUrl } from '../board/documentResources.js'
@@ -11,6 +10,7 @@ import { HumanMessageIds } from '../board/humanMessageId.js'
 import { isAgentCard } from '../board/KanbanModalShared.js'
 import { hasLiveWorker, type KanbanCard } from '../board/KanbanTypes.js'
 import type { CompositeEntry } from '../board/KanbanComposite.js'
+import { withdrawQuestion } from '../board/lifecycleWrites.js'
 import { lastSaid } from '../board/said.js'
 import { workerOpener } from '../board/sessionHistory.js'
 import { slug } from '../board/threadOutline.js'
@@ -26,8 +26,9 @@ import { changeKey, docKey, fiberKey, isExternalHref, linkedFile, parseDocKey, t
 import type { FiberActs } from '../board/workspace/Dock.js'
 import { FamilyPage, type ViewFeeds } from '../board/workspace/FamilyPage.js'
 import { readFiber } from '../board/workspace/fiberSource.js'
+import { ConversationConsole } from '../board/workspace/conversationConsole.js'
 import { headerIcon } from '../board/workspace/headerIcon.js'
-import { leadVerb, lifecycleVerbsFor, verbSpec } from '../board/workspace/lifecycleVerbs.js'
+import { leadVerb, lifecycleVerbsFor, verbPill } from '../board/workspace/lifecycleVerbs.js'
 import { Leads } from '../board/workspace/leads.js'
 import { ListenControl } from '../board/workspace/ListenControl.js'
 import { SessionUsageTracker, USAGE_REFRESH_MS, paintUsage, warmUntil } from '../board/workspace/transcriptUsage.js'
@@ -36,13 +37,13 @@ import { WorkerActions, type StartWorker } from '../board/workspace/workerAction
 import '../board/workspace/dock.css'
 import { isMobileViewport } from '../board/mobile.js'
 import type { PageFeed } from './feed.js'
-import { consoleLabel, consoleRoute, openConsole, rexPhoneOpener } from './console.js'
 import type { PageVoice } from './pageVoice.js'
 import type { Voice } from '../board/voice.js'
 import { openFiber, openedFrom } from './openFiber.js'
-import { PageActions, pageActLabel, pageActsFor } from './pageActions.js'
+import { PageActions, pageActsFor, pageActSpec } from './pageActions.js'
 import { openFloating } from './floating.js'
 import { pageHref, threadHref, type PageRoute } from './route.js'
+import { TabStrip } from './TabStrip.js'
 import { ThreadSettings } from './ThreadSettings.js'
 
 export interface ThreadPageOptions {
@@ -102,10 +103,7 @@ export class ThreadPage {
   private readonly navTitle = document.createElement('span')
   private readonly status = document.createElement('p')
   private readonly modes = document.createElement('div')
-  private readonly modeTabs = document.createElement('div')
-  private readonly postsBtn = document.createElement('button')
-  private readonly filesBtn = document.createElement('button')
-  private readonly changesBtn = document.createElement('button')
+  private readonly modeTabs: TabStrip<ThreadMode>
   private readonly postsPane = document.createElement('section')
   private readonly changesPane = document.createElement('section')
   private readonly changesBar = document.createElement('div')
@@ -114,8 +112,7 @@ export class ThreadPage {
   private readonly changesSlot = document.createElement('div')
   private readonly localPane = document.createElement('section')
   private readonly localTabs = document.createElement('div')
-  private readonly localNoteBtn = document.createElement('button')
-  private readonly localTapestryBtn = document.createElement('button')
+  private readonly localTabList: TabStrip<'note' | 'tapestry'>
   private readonly localNote = document.createElement('div')
   private readonly localTapestry = document.createElement('div')
   private readonly stream: ChannelStream
@@ -199,7 +196,7 @@ export class ThreadPage {
     this.el.className = 'pg-thread'
     this.status.className = 'pg-status'
 
-    this.consoleAct = this.buildConsole(() => this.card())
+    this.consoleAct = new ConversationConsole({ base: opts.base, openWorker: this.openWorker, say: text => this.say(text) }).button(() => this.card(), 'ws-doc-button pg-console')
     this.acts = new PageActions({ base: opts.base, target: () => this.asleep ? undefined : this.card(), say: text => this.say(text), changed: () => this.feed.refresh(), bareKeys: true })
     this.verbs = this.buildVerbs(() => this.card())
 
@@ -223,29 +220,8 @@ export class ThreadPage {
 
     this.modes.className = 'pg-modes'
     this.modes.hidden = true
-    this.modeTabs.className = 'pg-mode-tabs'
-    this.modeTabs.setAttribute('role', 'tablist')
-    this.modeTabs.setAttribute('aria-label', 'Thread view')
-    this.postsBtn.type = 'button'
-    this.postsBtn.className = 'pg-mode-pill'
-    this.postsBtn.dataset.mode = 'posts'
-    this.postsBtn.setAttribute('role', 'tab')
-    this.postsBtn.textContent = 'Posts'
-    this.postsBtn.addEventListener('click', () => this.setMode('posts'))
-    this.filesBtn.type = 'button'
-    this.filesBtn.className = 'pg-mode-pill'
-    this.filesBtn.dataset.mode = 'files'
-    this.filesBtn.setAttribute('role', 'tab')
-    this.filesBtn.textContent = 'Tapestry'
-    this.filesBtn.addEventListener('click', () => this.setMode('files'))
-    this.changesBtn.type = 'button'
-    this.changesBtn.className = 'pg-mode-pill'
-    this.changesBtn.dataset.mode = 'changes'
-    this.changesBtn.setAttribute('role', 'tab')
-    this.changesBtn.textContent = 'Changes'
-    this.changesBtn.addEventListener('click', () => this.openChangesTab())
-    this.modeTabs.append(this.postsBtn, this.filesBtn, this.changesBtn)
-    this.modes.append(this.modeTabs)
+    this.modeTabs = new TabStrip('Thread view', { posts: 'Posts', files: 'Tapestry', changes: 'Changes' }, mode => (mode === 'changes' ? this.openChangesTab() : this.setMode(mode)))
+    this.modes.append(this.modeTabs.el)
     if (framed) {
       this.modes.append(this.verbs.el, this.consoleAct.el)
     }
@@ -272,22 +248,8 @@ export class ThreadPage {
     this.localPane.hidden = true
     this.localTabs.className = 'pg-modes pg-local-tabs'
     this.localTabs.hidden = true
-    const localTabList = document.createElement('div')
-    localTabList.className = 'pg-mode-tabs'
-    localTabList.setAttribute('role', 'tablist')
-    localTabList.setAttribute('aria-label', 'Local fiber view')
-    this.localNoteBtn.type = 'button'
-    this.localNoteBtn.className = 'pg-mode-pill'
-    this.localNoteBtn.setAttribute('role', 'tab')
-    this.localNoteBtn.textContent = 'Constitution'
-    this.localNoteBtn.addEventListener('click', () => { this.localTab = 'note'; this.render() })
-    this.localTapestryBtn.type = 'button'
-    this.localTapestryBtn.className = 'pg-mode-pill'
-    this.localTapestryBtn.setAttribute('role', 'tab')
-    this.localTapestryBtn.textContent = 'Tapestry'
-    this.localTapestryBtn.addEventListener('click', () => { this.localTab = 'tapestry'; this.render() })
-    localTabList.append(this.localNoteBtn, this.localTapestryBtn)
-    this.localTabs.append(localTabList)
+    this.localTabList = new TabStrip('Local fiber view', { note: 'Constitution', tapestry: 'Tapestry' }, tab => { this.localTab = tab; this.render() })
+    this.localTabs.append(this.localTabList.el)
     this.localNote.className = 'pg-local-note'
     this.localTapestry.className = 'pg-local-tapestry'
     this.localTapestry.hidden = true
@@ -409,17 +371,9 @@ export class ThreadPage {
       const hasActs = !this.consoleAct.el.hidden || !this.verbs.el.hidden
       const hasTabs = hasPostsMode || hasChangesMode
 
-      this.postsBtn.hidden = !hasPostsMode
-      this.filesBtn.hidden = !hasTabs
-      this.changesBtn.hidden = !hasChangesMode
-      this.modeTabs.hidden = !hasTabs
+      this.modeTabs.el.hidden = !hasTabs
       this.modes.hidden = this.opts.route.inRex || this.opts.route.inMap ? (!hasTabs && !hasActs) : !hasTabs
-      this.postsBtn.setAttribute('aria-selected', String(this.mode === 'posts'))
-      this.filesBtn.setAttribute('aria-selected', String(this.mode === 'files'))
-      this.changesBtn.setAttribute('aria-selected', String(this.mode === 'changes'))
-      this.postsBtn.toggleAttribute('data-active', this.mode === 'posts')
-      this.filesBtn.toggleAttribute('data-active', this.mode === 'files')
-      this.changesBtn.toggleAttribute('data-active', this.mode === 'changes')
+      this.modeTabs.paint(this.mode, { posts: hasPostsMode, files: hasTabs, changes: hasChangesMode })
 
       const showPosts = hasPostsMode && this.mode === 'posts'
       const showChanges = hasChangesMode && this.mode === 'changes'
@@ -798,10 +752,7 @@ export class ThreadPage {
     }
     this.localTabs.hidden = false
     const showTapestry = this.localTab === 'tapestry'
-    this.localNoteBtn.setAttribute('aria-selected', String(!showTapestry))
-    this.localTapestryBtn.setAttribute('aria-selected', String(showTapestry))
-    this.localNoteBtn.toggleAttribute('data-active', !showTapestry)
-    this.localTapestryBtn.toggleAttribute('data-active', showTapestry)
+    this.localTabList.paint(this.localTab)
     this.localNote.hidden = showTapestry
     this.localTapestry.hidden = !showTapestry
     if (showTapestry) {
@@ -959,7 +910,7 @@ export class ThreadPage {
   /** Settles a waiting line, which stays in the Posts: a worker's question is withdrawn, a post stops waiting. */
   private async clearLine(item: Item, done: HTMLButtonElement): Promise<void> {
     try {
-      if (withdraws(item)) await postDaemonJson(this.opts.base, '/api/v1/lifecycle', { action: 'ask-clear', fiber: item.card.id, origin: item.card.originId }, 'Clear failed')
+      if (withdraws(item)) await withdrawQuestion(this.opts.base, item.card, 'Clear failed')
       else if (item.clears) await this.feed.board.clear(item.clears)
       this.feed.refresh()
     } catch {
@@ -1016,106 +967,25 @@ export class ThreadPage {
 
   /** The fiber's lifecycle acts in the header bar, drawn as the board draws them: the verb that fits its state, and a menu of them all. */
   private buildVerbs(target: () => KanbanCard | undefined): FiberActs {
-    const el = document.createElement('span')
-    el.className = 'pg-actions ws-acts-verbs'
-    el.dataset.part = 'verbs'
-    el.setAttribute('role', 'group')
-    const face = document.createElement('button')
-    face.type = 'button'
-    const more = document.createElement('button')
-    more.type = 'button'
-    more.className = 'ws-verb-more'
-    more.innerHTML = headerIcon('actions')
-    more.setAttribute('aria-haspopup', 'menu')
-    more.setAttribute('aria-expanded', 'false')
-    el.append(face, more)
     const lead = (card: KanbanCard) => leadVerb(card, lifecycleVerbsFor(card, true))
-    let drawn = ''
-    face.addEventListener('click', () => {
+    const pill = verbPill('actions', () => {
       const card = target(), verb = card && lead(card)
       if (verb) this.acts.run(card, verb)
-    })
-    more.addEventListener('click', () => {
+    }, (caret, at) => {
       const card = target()
-      if (!card) return
-      const box = el.getBoundingClientRect()
-      this.acts.menu(card, more, { x: box.left, y: box.bottom + 4 })
+      if (card) this.acts.menu(card, caret, at)
     })
+    pill.el.classList.add('pg-actions')
+    pill.el.dataset.part = 'verbs'
     const paint = (): void => {
       const card = target(), offered = card ? pageActsFor(card) : []
-      el.hidden = !offered.length
+      pill.el.hidden = !offered.length
       if (!card || !offered.length) return
       const who = slug(card), verb = lead(card)
-      el.setAttribute('aria-label', `${who}'s actions`)
-      const words = offered.map(act => `${pageActLabel(card, act)}${this.acts.keys(act) ? ` (${this.acts.keys(act)})` : ''}`).join(', ')
-      more.title = `Actions: ${words}`
-      more.setAttribute('aria-label', `Actions for ${who}: ${words}`)
-      face.hidden = !verb
-      if (!verb) return
-      const spec = verbSpec(verb, card)
-      face.className = `ws-verb-face ${spec.cls}`
-      face.dataset.verb = spec.label
-      face.title = `${spec.label} ${who} (${this.acts.keys(verb)})`
-      face.setAttribute('aria-label', face.title)
-      if (drawn === `${spec.icon}:${spec.label}`) return
-      drawn = `${spec.icon}:${spec.label}`
-      face.innerHTML = headerIcon(spec.icon)
-      const word = document.createElement('span')
-      word.className = 'ws-verb-word'
-      word.textContent = spec.label
-      face.append(word)
+      const words = offered.map(act => `${pageActSpec(card, act).label}${this.acts.keys(act) ? ` (${this.acts.keys(act)})` : ''}`).join(', ')
+      pill.paint(card, { who, label: `${who}'s actions`, verb, key: verb && this.acts.keys(verb), more: { title: `Actions: ${words}`, label: `Actions for ${who}: ${words}` } })
     }
-    return { el, paint, dispose: () => {} }
-  }
-
-  /** Console button in the thread header bar, visible across Posts, Tapestry, and Changes. */
-  private buildConsole(target: () => KanbanCard | undefined): FiberActs {
-    const el = document.createElement('a')
-    el.className = 'ws-doc-button pg-console'
-    el.dataset.part = 'console'
-    el.tabIndex = 0
-    el.innerHTML = headerIcon('console')
-    let pending = false
-    const open = (): void => {
-      if (pending) return
-      const card = target()
-      if (!card) return
-      const route = consoleRoute(card, this.openWorker, rexPhoneOpener(this.opts.base, card, message => this.say(message)))
-      if (!route) return
-      pending = route.reopen
-      if (pending) el.dataset.pending = ''
-      void openConsole(this.opts.base, card, route, message => this.say(message))
-        .finally(() => { pending = false; delete el.dataset.pending })
-    }
-    el.addEventListener('click', event => {
-      event.stopPropagation()
-      if (el.hasAttribute('href')) return
-      event.preventDefault()
-      open()
-    })
-    el.addEventListener('keydown', event => {
-      if (el.hasAttribute('href') || (event.key !== 'Enter' && event.key !== ' ')) return
-      event.preventDefault()
-      el.click()
-    })
-    const dispose = attachConversationPicker(el, () => {
-      const card = target()
-      return card ? conversationDestinations(card, conversationDevice(), this.openWorker, rexPhoneOpener(this.opts.base, card, message => this.say(message))) : []
-    })
-    const paint = (): void => {
-      const card = target()
-      const route = card ? consoleRoute(card, this.openWorker, rexPhoneOpener(this.opts.base, card, message => this.say(message))) : null
-      el.hidden = !route
-      const href = route && !route.reopen ? route.destination.href : undefined
-      el.removeAttribute('href'); el.removeAttribute('target'); el.removeAttribute('rel')
-      if (href) { linkDestination(el, href); el.removeAttribute('role') }
-      else el.setAttribute('role', 'button')
-      if (!card || !route) return
-      const label = consoleLabel(card, route)
-      el.setAttribute('aria-label', label)
-      el.title = route.reopen ? label : `${label}\nLong-press or right-click to choose where to open.`
-    }
-    return { el, paint, dispose }
+    return { el: pill.el, paint, dispose: () => {} }
   }
 
   /** In Rex, Rex moves to the fiber's live worker, and says why when it cannot; in a browser, its page opens here. */

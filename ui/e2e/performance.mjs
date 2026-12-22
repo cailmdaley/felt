@@ -91,7 +91,7 @@ async function openScenario(name, query, openCard) {
       if (card) card.setAttribute('data-perf-identity', 'tracked')
       return card !== null
     })(),
-    revision: window.__harness.modal.workspace.lastUpdateRevision,
+    revision: window.__harness.modal.workspace.lastUpdate.said,
   }))
   const cdp = await context.newCDPSession(page)
   await cdp.send('HeapProfiler.collectGarbage')
@@ -118,10 +118,10 @@ async function openScenario(name, query, openCard) {
     const start = performance.now()
     // The board polls every 15s. 240 identical snapshots represent one hour
     // of poll cadence while keeping this budget quick and deterministic.
-    let revision = window.__harness.modal.workspace.lastUpdateRevision
+    let revision = window.__harness.modal.workspace.lastUpdate.said
     for (let i = 0; i < 239; i++) {
       await window.__harness.modal.fetchAndRender()
-      const next = window.__harness.modal.workspace.lastUpdateRevision
+      const next = window.__harness.modal.workspace.lastUpdate.said
       if (next !== revision) { revisionChanges++; revision = next }
     }
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
@@ -172,7 +172,7 @@ async function openScenario(name, query, openCard) {
       row.fiber.name = `${previous} — live update`
       await window.__harness.modal.fetchAndRender()
       return {
-        revisionChanged: window.__harness.modal.workspace.lastUpdateRevision !== previousRevision,
+        revisionChanged: window.__harness.modal.workspace.lastUpdate.said !== previousRevision,
         // The band writes the fiber as its slug and carries its name as the tooltip.
         titleUpdated: document.querySelector('.ws-stage-band .ws-band-title')?.getAttribute('title')?.includes('live update') ?? false,
       }
