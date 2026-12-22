@@ -5,7 +5,7 @@ import { webkit, devices } from 'playwright-core'
 const out = resolve('shots-out'); mkdirSync(out, { recursive: true })
 const base = pathToFileURL(resolve('harness-board-dist/index.html')).href
 const browser = await webkit.launch()
-const phone = { ...devices['iPhone 14'], deviceScaleFactor: 1.5, viewport: { width: 390, height: 760 }, reducedMotion: 'reduce' }
+const phone = { ...devices['iPhone 14'], deviceScaleFactor: 2, viewport: { width: 390, height: 760 }, reducedMotion: 'reduce' }
 const at = async (name, query, ready, steps = []) => {
   const context = await browser.newContext(phone), p = await context.newPage()
   p.setDefaultTimeout(8000)
