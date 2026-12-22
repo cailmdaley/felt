@@ -15,6 +15,7 @@ import {
   SLOP_MOUSE,
   SLOP_TOUCH,
   doubleTapView,
+  THUMB_ZOOM_PX,
   step,
   type GestureEffect,
   type GestureEvent,
@@ -240,6 +241,59 @@ describe('taps', () => {
         const back = groundToScreen(to, vp, g)
         close(back.x, q.x)
         close(back.y, q.y)
+      }),
+      opts,
+    )
+  })
+
+  it('a double-tap held and dragged zooms about where it landed, down for closer, and is no tap of its own', () => {
+    fc.assert(
+      fc.property(point, fc.double({ min: SLOP_TOUCH + 1, max: 150, noNaN: true }), fc.boolean(), (p, d, down) => {
+        const dy = down ? d : -d
+        const r = run([
+          { type: 'down', id: 1, kind: 'touch', p, t: 0, button: 0 },
+          { type: 'up', id: 1, p, t: 40 },
+          { type: 'down', id: 2, kind: 'touch', p, t: 160, button: 0 },
+          { type: 'move', id: 2, kind: 'touch', p: { x: p.x, y: p.y + dy / 2 }, t: 180 },
+          { type: 'tick', t: 181 },
+          { type: 'move', id: 2, kind: 'touch', p: { x: p.x, y: p.y + dy }, t: 200 },
+          { type: 'tick', t: 201 },
+          { type: 'up', id: 2, p: { x: p.x, y: p.y + dy }, t: 210 },
+        ], IDLE, V0, BIG)
+        expect(taps(r).map(e => e.type)).toEqual(['tap'])
+        const v = r.views[r.views.length - 1]
+        close(v.upp, V0.upp * Math.exp(-dy / THUMB_ZOOM_PX), 1e-9)
+        const q = groundToScreen(v, vp, screenToGround(V0, vp, p))
+        close(q.x, p.x)
+        close(q.y, p.y)
+        expect(last(r).state.mode).toBe('idle')
+      }),
+      opts,
+    )
+  })
+
+  it('two fingers that land and lift together tap as a pair; a spread, a rest or a third finger does not', () => {
+    const pairTaps = (events: GestureEvent[]) => effectsOf(run(events)).filter(e => e.type === 'pairTap')
+    fc.assert(
+      fc.property(point, point, within(SLOP_TOUCH - 1), fc.boolean(), (a, b, w, flip) => {
+        const down: GestureEvent[] = [
+          { type: 'down', id: 1, kind: 'touch', p: a, t: 0, button: 0 },
+          { type: 'down', id: 2, kind: 'touch', p: b, t: 30, button: 0 },
+        ]
+        const up = (t: number): GestureEvent[] => [
+          { type: 'up', id: flip ? 1 : 2, p: flip ? a : b, t },
+          { type: 'up', id: flip ? 2 : 1, p: flip ? b : a, t: t + 20 },
+        ]
+        const wobble: GestureEvent = { type: 'move', id: 1, kind: 'touch', p: { x: a.x + Math.cos(w.a) * w.d, y: a.y + Math.sin(w.a) * w.d }, t: 50 }
+        expect(pairTaps([...down, wobble, ...up(120)])).toEqual([{ type: 'pairTap', p: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } }])
+        const spread: GestureEvent = { type: 'move', id: 1, kind: 'touch', p: { x: a.x + SLOP_TOUCH + 5, y: a.y }, t: 50 }
+        expect(pairTaps([...down, spread, ...up(120)])).toEqual([])
+        expect(pairTaps([...down, ...up(900)])).toEqual([])
+        const third: GestureEvent[] = [
+          { type: 'down', id: 3, kind: 'touch', p: a, t: 50, button: 0 },
+          { type: 'up', id: 3, p: a, t: 70 },
+        ]
+        expect(pairTaps([...down, ...third, ...up(120)])).toEqual([])
       }),
       opts,
     )

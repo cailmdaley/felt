@@ -9,6 +9,9 @@
 // A contact session runs from the first pointer down to the last pointer up.
 // Its first two pointers are the active pair; a third and later finger is
 // ignored until it leaves and is never promoted.
+//
+// Two gestures serve the hand that holds the phone: a double-tap held and
+// dragged zooms with one thumb, and a tap with two fingers steps back out.
 
 import { pan, pinch, zoomAbout, type Point, type View, type Viewport } from './camera.js'
 
@@ -28,6 +31,8 @@ export type GestureEvent =
 export type GestureEffect =
   | { type: 'tap'; p: Point; kind: PointerKind }
   | { type: 'doubleTap'; p: Point }
+  /** Two fingers tapped together: step back out about their midpoint. */
+  | { type: 'pairTap'; p: Point }
   | { type: 'hover'; p: Point }
 
 interface Track {
@@ -38,7 +43,7 @@ interface Track {
   applied: Point
 }
 
-export type GestureMode = 'idle' | 'pressed' | 'panning' | 'pinching' | 'coasting' | 'waiting'
+export type GestureMode = 'idle' | 'pressed' | 'panning' | 'pinching' | 'zooming' | 'coasting' | 'waiting'
 
 export interface GestureState {
   mode: GestureMode
@@ -51,6 +56,10 @@ export interface GestureState {
   /** When the coast was last advanced. */
   clock: number
   lastTap: { p: Point; t: number } | null
+  /** This press is a double-tap's second: a drag from here zooms about where it began. */
+  second: boolean
+  /** Two fingers that landed together and have not moved. */
+  pair: { p: Point; t: number } | null
 }
 
 export interface GestureContext {
@@ -69,6 +78,10 @@ export const SLOP_TOUCH = 10
 export const SLOP_MOUSE = 4
 export const DOUBLE_TAP_MS = 300
 export const DOUBLE_TAP_PX = 30
+/** How long two fingers may rest and still have tapped together. */
+export const PAIR_TAP_MS = 350
+/** Px of thumb travel that zooms by a factor of e. */
+export const THUMB_ZOOM_PX = 130
 export const VELOCITY_WINDOW_MS = 80
 /** Release speed above which a touch drag coasts, px/ms. */
 export const COAST_START = 0.25
@@ -88,6 +101,8 @@ export const IDLE: GestureState = {
   vel: { x: 0, y: 0 },
   clock: 0,
   lastTap: null,
+  second: false,
+  pair: null,
 }
 
 const slop = (kind: PointerKind): number => (kind === 'mouse' ? SLOP_MOUSE : SLOP_TOUCH)
@@ -96,6 +111,11 @@ const dist = (a: Point, b: Point): number => Math.hypot(a.x - b.x, a.y - b.y)
 /** The view a double-tap at `p` flies to: twice as close, `p` kept in place. */
 export function doubleTapView(view: View, vp: Viewport, p: Point, uppMax: number): View {
   return zoomAbout(view, vp, p, 0.5, uppMax)
+}
+
+/** The view a two-finger tap at `p` flies to: twice as far, `p` kept in place. */
+export function pairTapView(view: View, vp: Viewport, p: Point, uppMax: number): View {
+  return zoomAbout(view, vp, p, 2, uppMax)
 }
 
 /** Displacement over the last VELOCITY_WINDOW_MS of samples ending at `t`, in px/ms. */
@@ -120,6 +140,12 @@ export function step(state: GestureState, e: GestureEvent, ctx: GestureContext):
       const [a] = s.active
       if (a.applied === a.cur) return
       view = pan(view, ctx.vp, a.applied, a.cur)
+      a.applied = a.cur
+    } else if (s.mode === 'zooming' && s.active.length === 1) {
+      // Down comes closer, up steps back, as on every map a thumb has learned.
+      const [a] = s.active
+      if (a.applied === a.cur) return
+      view = zoomAbout(view, ctx.vp, a.start, Math.exp((a.applied.y - a.cur.y) / THUMB_ZOOM_PX), ctx.uppMax)
       a.applied = a.cur
     } else if (s.mode === 'pinching' && s.active.length === 2) {
       const [a, b] = s.active
@@ -168,10 +194,13 @@ export function step(state: GestureState, e: GestureEvent, ctx: GestureContext):
         flush()
         s.ignored.push(e.id)
         s.tappable = false
+        s.pair = null
         break
       }
       if (s.active.length === 0) {
         s.tappable = s.mode !== 'coasting'
+        s.second = e.kind !== 'mouse' && s.lastTap !== null && e.t - s.lastTap.t <= DOUBLE_TAP_MS && dist(e.p, s.lastTap.p) <= DOUBLE_TAP_PX
+        s.pair = null
         s.mode = 'pressed'
         s.active = [track]
         s.samples = [{ t: e.t, p: e.p }]
@@ -179,6 +208,10 @@ export function step(state: GestureState, e: GestureEvent, ctx: GestureContext):
         break
       }
       flush()
+      s.pair =
+        s.mode === 'pressed' && s.tappable && e.t - (s.samples[0]?.t ?? e.t) <= DOUBLE_TAP_MS
+          ? { p: { x: (s.active[0].cur.x + e.p.x) / 2, y: (s.active[0].cur.y + e.p.y) / 2 }, t: e.t }
+          : null
       // A wobble within slop never moved the camera; the pinch starts from where the finger is.
       s.active[0].applied = s.active[0].cur
       s.active.push(track)
@@ -192,6 +225,7 @@ export function step(state: GestureState, e: GestureEvent, ctx: GestureContext):
       const a = s.active.find(x => x.id === e.id)
       if (a) {
         a.cur = e.p
+        if (s.pair && dist(a.cur, a.start) > slop(a.kind)) s.pair = null
         if (s.active.length === 1) {
           const last = s.samples[s.samples.length - 1]
           if (!last || last.t !== e.t) s.samples.push({ t: e.t, p: e.p })
@@ -199,7 +233,7 @@ export function step(state: GestureState, e: GestureEvent, ctx: GestureContext):
           if (s.samples.length > 32) s.samples.shift()
         }
         if (s.mode === 'pressed' && dist(a.cur, a.start) > slop(a.kind)) {
-          s.mode = 'panning'
+          s.mode = s.second ? 'zooming' : 'panning'
           s.tappable = false
           s.lastTap = null
         }
@@ -221,6 +255,7 @@ export function step(state: GestureState, e: GestureEvent, ctx: GestureContext):
       if (e.type === 'cancel') {
         s.tappable = false
         s.lastTap = null
+        s.pair = null
         leave(e.id, e.t, false)
         break
       }
@@ -233,6 +268,10 @@ export function step(state: GestureState, e: GestureEvent, ctx: GestureContext):
           effects.push({ type: 'tap', p, kind: a.kind })
           s.lastTap = { p, t: e.t }
         }
+      }
+      if (s.pair && s.active.length === 1) {
+        if (e.t - s.pair.t <= PAIR_TAP_MS) effects.push({ type: 'pairTap', p: s.pair.p })
+        s.pair = null
       }
       leave(e.id, e.t, true)
       break
