@@ -46,13 +46,8 @@ defmodule ShuttleWeb.RelayHelpers do
   @doc """
   Route a host-scoped endpoint through `Shuttle.OriginRouter.route_host/1`.
   """
-  def route_host(conn, origin, on_local, on_remote, on_unknown \\ &unknown_origin/2) do
-    case Shuttle.OriginRouter.route_host(origin) do
-      :local -> on_local.()
-      {:remote, remote} -> on_remote.(remote)
-      {:error, {:unknown_origin, name}} -> on_unknown.(conn, name)
-    end
-  end
+  def route_host(conn, origin, on_local, on_remote, on_unknown \\ &unknown_origin/2),
+    do: route_origin(conn, origin, on_local, on_remote, on_unknown)
 
   @doc """
   Relay a JSON-bodied forward verbatim, or render a 502 tunnel failure.
