@@ -175,7 +175,7 @@ export const HAZE_VS =
   `
 layout(location=0) in vec2 aG; layout(location=1) in vec4 iP; layout(location=2) in vec4 iK; // middle, reach · roof, lamps, seed, fields
 uniform mat4 uVP; uniform float uPix; out vec2 vQ; out vec3 vP; flat out vec4 vK; flat out vec2 vS;
-void main(){ float d=distance(uEye,iP.xyz), px=d*uPix, r=max(iP.w,px*(.9+4.2*iK.w)); vec2 q=aG*2.-1.; vQ=q*2.6; vK=iK; vS=vec2(iP.w/px,r/px);
+void main(){ float d=distance(uEye,iP.xyz), px=d*uPix, r=max(iP.w,px*(.7+4.*iK.w)); vec2 q=aG*2.-1.; vQ=q*2.6; vK=iK; vS=vec2(iP.w/px,r/px);
   vP=iP.xyz+vec3(q.x,0.,q.y)*r*2.6; gl_Position=uVP*vec4(vP+normalize(uEye-vP)*(.05+d*.012),1.); }`
 export const HAZE_FS =
   COMMON +
@@ -186,7 +186,9 @@ void main(){ vec2 uv=toUV(vP.xz); float r=length(vQ), n=texture(uNo,vQ*.19+vK.z*
   float t=vK.z*6.28; vec2 g=mat2(cos(t),-sin(t),sin(t),cos(t))*vQ*3.4; g.x+=floor(g.y)*.37; float h=h21(floor(g)+vK.z*91.), k=h21(floor(g)+vK.z*37.);
   vec3 farm=k<.42?vec3(.40,.31,.11):k<.66?vec3(.20,.24,.06):k<.86?vec3(.27,.19,.10):vec3(.44,.37,.17);
   float s=h21(floor(vQ*min(vS.y*.6,9.))+vK.z*13.); vec3 roof=m<.5?vec3(.60,.22,.10):m<1.5?vec3(.24,.24,.26):m<2.5?vec3(.40,.33,.20):vec3(.25,.17,.11); roof=mix(roof,vec3(.80,.74,.62),step(.55,s)*.85);
-  float core=smoothstep(1.15,.7,r+n*1.5), ring=smoothstep(2.35,1.5,r+n*1.7)*step(.24,h)*.75*sqrt(vK.w); vec3 alb=mix(farm,roof,core);
+  // a town of a few pixels is the stone and dust that its roofs and streets come to, with a ragged edge
+  float tiny=smoothstep(9.,2.5,vS.y); roof=mix(roof,mix(roof,vec3(.58,.52,.43),.72),tiny);
+  float core=smoothstep(1.15,mix(.7,.1,tiny),r+n*mix(1.5,2.6,tiny)), ring=smoothstep(2.35,1.5,r+n*1.7)*step(.24,h)*.75*sqrt(vK.w); vec3 alb=mix(farm,roof,core);
   float sh=texture(uSh,uv).r*cloudShade(vP.xz), ao=texture(uAO,uv).r; vec3 c=alb*(uSunCol*(.30+.55*max(uLight.y,0.))*sh+uAmb*ao); if(uLens>.001) c=mix(c,vec3(dot(c,vec3(.3,.55,.15)))*.7,uLens*.8);
   float a=max(core*.8,ring)*near*(1.-uNight*.55), l=exp(-r*r*1.5)*vK.y*uNight*far*(1.-.6*uLens); c=mix(c,vec3(1.9,.98,.36)*(.35+vK.y),clamp(l*1.3,0.,1.)); o=vec4(haze(c,vP),max(a,l*.85)); }`
 
