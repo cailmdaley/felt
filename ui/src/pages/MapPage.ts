@@ -1829,10 +1829,7 @@ export class MapPage {
     this.signals = []
     this.smokes = []
 
-    this.hud.setChips(
-      { ask: atlas.fibers.filter(f => f.state === 'ask').length, review: atlas.fibers.filter(f => f.state === 'review').length },
-      atlas.continents.some(c => Boolean(c.shared)),
-    )
+    this.hud.setChips(atlas.continents.some(c => Boolean(c.shared)))
     this.hud.setNow(needsYou(atlas.fibers).length)
     this.dock?.setAny({ ask: atlas.fibers.some(f => f.state === 'ask'), working: atlas.fibers.some(f => f.state === 'working') })
     this.syncHosts()
@@ -2706,29 +2703,19 @@ export class MapPage {
       nameEl.replaceChildren(...[...c.name].map(ch => Object.assign(document.createElement('span'), { textContent: ch === ' ' ? '\u00a0' : ch })))
       b.append(nameEl)
       const ask = c.fibers.filter(f => f.state === 'ask').length
-      const review = c.fibers.filter(f => f.state === 'review').length
-      if (ask > 0 || review > 0) {
+      if (ask > 0) {
+        const askMark = document.createElement('span')
+        askMark.className = 'cl-count ask'
+        askMark.textContent = `◆${ask}`
         const counts = document.createElement('span')
         counts.className = 'cl-counts'
         counts.setAttribute('aria-hidden', 'true')
-        if (ask > 0) {
-          const askMark = document.createElement('span')
-          askMark.className = 'cl-count ask'
-          askMark.textContent = `◆${ask}`
-          counts.append(askMark)
-        }
-        if (review > 0) {
-          const reviewMark = document.createElement('span')
-          reviewMark.className = 'cl-count review'
-          reviewMark.textContent = `◇${review}`
-          counts.append(reviewMark)
-        }
+        counts.append(askMark)
         b.append(counts)
       }
       const statParts = [`${formatCount(c.total)} fibers`]
       if (c.cities) statParts.push(`${c.cities} threads`)
       if (ask) statParts.push(`${ask} asking`)
-      if (review) statParts.push(`${review} in review`)
       if (c.shared) statParts.push('Shared')
       b.setAttribute('aria-label', `${c.name}: ${statParts.join(', ')}`)
 

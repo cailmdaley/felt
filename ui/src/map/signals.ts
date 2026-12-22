@@ -222,7 +222,6 @@ export function buildSignalBatches(
   ): void {
     curLodTier = lodTier
     const showBuildingSignals = lodTier >= 1
-    const reviewLens = lens?.type === 'state' && lens.value === 'review'
 
     const isSignalHit = (e: SignalEntry): boolean => !lens || matchesFn(e.n)
 
@@ -293,7 +292,7 @@ export function buildSignalBatches(
           intensity = night ? 0.95 : 0.28
         } else {
           cTmp.copy(cReviewGlow)
-          intensity = reviewLens ? (night ? 0.66 : 0.42) : night ? 0.46 : 0.22
+          intensity = night ? 0.46 : 0.22
         }
         col.setXYZ(i, cTmp.r * intensity, cTmp.g * intensity, cTmp.b * intensity)
       }

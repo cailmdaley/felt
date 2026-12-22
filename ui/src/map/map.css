@@ -370,10 +370,6 @@ html.map-page body {
   color: #b54d17;
 }
 
-.pg-map .continent-label .cl-count.review {
-  color: #26635b;
-}
-
 .pg-map .area-label {
   --country-ink: #3b2c1c;
   --country-halo: #f4efdc;
@@ -973,10 +969,6 @@ html.map-page body {
 
 .pg-map.night .continent-label .cl-count.ask {
   color: #ffbe66;
-}
-
-.pg-map.night .continent-label .cl-count.review {
-  color: #82d4c8;
 }
 
 .pg-map.night .map-search-results .res-badge.review,
