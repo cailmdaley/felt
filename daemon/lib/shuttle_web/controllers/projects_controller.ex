@@ -88,14 +88,9 @@ defmodule ShuttleWeb.ProjectsController do
   # else has since changed would drop their rows without either of them seeing
   # it. Absent means last-write-wins.
   defp set_local(conn, projects, expected) do
-    # ONE digest read, in a `with`. The first draft asked `check_digest` in a
-    # `cond` guard and again in its body — two independent reads of the file,
-    # so a change landing between them (exactly the concurrent writer this
-    # precondition exists for) made the second answer `:ok`, the rebind fail,
-    # and the request die with a MatchError where a 409 was owed.
     with :ok <- all_paths(projects),
-         :ok <- ConfigFiles.check_digest(:projects, expected),
-         {:ok, saved} <- Projects.save(projects) do
+         {:ok, saved} <-
+           ConfigFiles.if_unchanged(:projects, expected, fn -> Projects.save(projects) end) do
       json(conn, %{ok: true, host: Poller.own_host_id(), projects: saved})
     else
       {:bad_request, message} ->
@@ -152,11 +147,16 @@ defmodule ShuttleWeb.ProjectsController do
   end
 
   # An unreadable projects.json is not an empty one: appending to `[]` would
-  # overwrite the list with this one path.
+  # overwrite the list with this one path. Read and written under one lock, or a
+  # project someone else adds in between would be dropped.
   defp persist(conn, path, initialized) do
-    with {:ok, existing} <- Projects.read_registered_projects(),
-         already? = path in existing,
-         {:ok, projects} <- Projects.save(existing ++ [path]) do
+    append = fn ->
+      with {:ok, existing} <- Projects.read_registered_projects(),
+           {:ok, projects} <- Projects.save(existing ++ [path]),
+           do: {:ok, path in existing, projects}
+    end
+
+    with {:ok, already?, projects} <- ConfigFiles.if_unchanged(:projects, :any, append) do
       json(conn, %{
         ok: true,
         path: path,

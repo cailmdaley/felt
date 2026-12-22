@@ -104,16 +104,9 @@ defmodule ShuttleWeb.FeltStoresController do
   # list someone else has since changed would silently drop their rows. Absent
   # means last-write-wins, which is every existing caller.
   defp save_local(conn, hosts, notes_only, expected) do
-    with :ok <- ConfigFiles.check_digest(:stores, expected) do
-      persist_stores(conn, hosts, notes_only)
-    else
-      {:conflict, message} ->
-        conn |> put_status(409) |> json(%{ok: false, error: message, conflict: true})
-    end
-  end
+    save = fn -> FeltStores.save(hosts, notes_only) end
 
-  defp persist_stores(conn, hosts, notes_only) do
-    case FeltStores.save(hosts, notes_only) do
+    case ConfigFiles.if_unchanged(:stores, expected, save) do
       {:ok, normalized} ->
         json(conn, %{
           ok: true,
@@ -122,6 +115,9 @@ defmodule ShuttleWeb.FeltStoresController do
           notes_only: FeltStores.registered_notes_only(),
           persisted_at: DateTime.to_iso8601(DateTime.utc_now())
         })
+
+      {:conflict, message} ->
+        conn |> put_status(409) |> json(%{ok: false, error: message, conflict: true})
 
       {:error, reason} ->
         conn
