@@ -115,48 +115,69 @@ func (s *Storage) outerRelationships(targetID string) ([]Citation, []DataFlowCon
 	return citations, consumers, nil
 }
 
-// peerRelationships collects the store:path references to targetID from the
-// named stores, each source labelled by its own address.
+// peerRelationships collects the store:path references to targetID, each
+// source outside this store's namespace labelled by its own address.
 func (s *Storage) peerRelationships(targetID string) (citations []Citation, consumers []DataFlowConsumer, err error) {
 	target, ok := s.addressOf(targetID)
 	if !ok {
 		return nil, nil, nil
 	}
-	holder, err := s.NamedStore(target.Store)
+	err = s.iterStoreRefs(target.Store, func(r resolvedRef) {
+		if r.ResolvedID != target.ID {
+			return
+		}
+		if r.Kind == refKindReference {
+			citations = append(citations, Citation{r.Source.ID, targetID, r.Fragment, r.Source.DisplayName()})
+		} else {
+			consumers = append(consumers, DataFlowConsumer{r.Source.ID, targetID, r.Fragment, r.InputID, r.Source.DisplayName()})
+		}
+	})
+	return citations, consumers, err
+}
+
+// iterStoreRefs yields every reference that reaches a fiber of the named store
+// by its store:path, ResolvedID being the fiber's id there. The sources are the
+// other named stores' fibers and those of the store s reads, which may mount
+// the named one.
+func (s *Storage) iterStoreRefs(store string, yield func(resolvedRef)) error {
+	holder, err := s.NamedStore(store)
 	if err != nil {
-		return nil, nil, err
+		return err
+	}
+	sources := s.Peers()
+	peers := len(sources)
+	namespace := NamespaceStorage(s)
+	if own, named := s.addressIn(namespace.root, ""); !named || own.Store != store {
+		sources = append(sources, Peer{own.Store, namespace})
 	}
 	seen := map[string]bool{}
-	for _, peer := range s.Peers() {
-		felts, err := peer.Mentioning(target.Store + ":")
+	for i, peer := range sources {
+		felts, err := peer.Mentioning(store + ":")
 		if err != nil {
-			return nil, nil, err
+			return err
 		}
 		for _, f := range felts {
-			source, ok := s.addressOfFile(f.Path)
-			if !ok || seen[f.Path] || source.Store == target.Store {
+			source, named := s.addressOfFile(f.Path)
+			if seen[f.Path] || !named && i < peers || named && source.Store == store {
 				continue
 			}
 			seen[f.Path] = true
-			f.ID = StoreRef(source.Store, source.ID)
+			if i < peers {
+				f.ID = StoreRef(source.Store, source.ID)
+			}
 			_ = iterRefsResolved([]*Felt{f}, newScopedIDResolverIn(nil, nil), func(r resolvedRef) error {
-				store, id, ok := SplitStoreRef(r.RawTarget)
-				if !ok || store != target.Store {
+				in, id, ok := SplitStoreRef(r.RawTarget)
+				if !ok || in != store {
 					return nil
 				}
-				if found, _, err := holder.resolveStoreLink(store, id); err != nil || found != target.ID {
-					return nil
-				}
-				if r.Kind == refKindReference {
-					citations = append(citations, Citation{f.ID, targetID, r.Fragment, f.DisplayName()})
-				} else {
-					consumers = append(consumers, DataFlowConsumer{f.ID, targetID, r.Fragment, r.InputID, f.DisplayName()})
+				if r.ResolvedID, r.Via, r.ResolveErr = holder.resolveStoreLink(in, id); r.ResolveErr == nil {
+					yield(r)
 				}
 				return nil
 			})
 		}
 	}
-	return citations, consumers, nil
+	return nil
 }
 
 // collectRelationships keeps the references among files that resolve to matchID
