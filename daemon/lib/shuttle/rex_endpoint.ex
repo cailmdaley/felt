@@ -3,7 +3,7 @@ defmodule Shuttle.RexEndpoint do
   The address another machine's Rex app adds for this host's Rex server, and
   the repair of a Linux server Shuttle started without one.
 
-  Each poll that finds the server present calls `refresh/1`, which at most once
+  Each poll that finds the server present calls `refresh/2`, which at most once
   a minute reads `server.status` and reports one of:
 
     * `tailscale` — embedded Tailscale serves HTTPS; `url` is that address.
@@ -17,6 +17,10 @@ defmodule Shuttle.RexEndpoint do
       answered Rex's loopback refusal on :7297.
     * `unknown` — the server's status could not be read.
 
+  The report also names the `version` the server runs, from the `whoami` each
+  poll already makes. Rex keeps a server on its old version until it stops, so
+  this can be older than the installed binary. It is nil when Rex gives none.
+
   A Linux server that is `local_only` while this host asks for a remote
   endpoint is repaired without ending sessions:
 
@@ -24,7 +28,7 @@ defmodule Shuttle.RexEndpoint do
       runtime, once per server instance;
     * otherwise, once tailscaled is running, the server is stopped with
       `if_idle`, which Rex refuses atomically while it holds any session or
-      other client, and `refresh/1` returns `:restart` so the caller starts it
+      other client, and `refresh/2` returns `:restart` so the caller starts it
       again with the listener. When the listener failed to start although
       tailscaled was already running (`fell_back/0`), a restart would fail the
       same way, so none is tried.
@@ -41,20 +45,28 @@ defmodule Shuttle.RexEndpoint do
   @listener_port 7297
   @keep_ms 86_400_000
 
-  @type report :: %{state: String.t(), url: String.t() | nil, detail: String.t() | nil}
+  @type report :: %{
+          state: String.t(),
+          url: String.t() | nil,
+          detail: String.t() | nil,
+          version: String.t() | nil
+        }
 
   @doc "The last observed report, or nil before the first observation."
   @spec report() :: report() | nil
   def report do
     case RuntimeCache.peek(@key) do
-      {:ok, entry} -> Map.take(entry, [:state, :url, :detail])
+      {:ok, entry} -> Map.take(entry, [:state, :url, :detail, :version])
       :miss -> nil
     end
   end
 
-  @doc "Observe the present server when the last observation is a minute old."
-  @spec refresh(module()) :: :ok | :restart
-  def refresh(runner) do
+  @doc """
+  Observe the present server, whose `whoami` is `identity`, when the last
+  observation is a minute old.
+  """
+  @spec refresh(module(), map()) :: :ok | :restart
+  def refresh(runner, identity) do
     now = System.monotonic_time(:millisecond)
 
     case RuntimeCache.peek(@key) do
@@ -63,7 +75,8 @@ defmodule Shuttle.RexEndpoint do
 
       _ ->
         {report, result} = observe(runner)
-        RuntimeCache.put(@key, Map.put(report, :at, now), @keep_ms)
+        entry = Map.merge(report, %{at: now, version: identity["rex_version"]})
+        RuntimeCache.put(@key, entry, @keep_ms)
         result
     end
   end

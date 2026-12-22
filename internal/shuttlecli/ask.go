@@ -75,7 +75,7 @@ screen cold, takes the page to say.`,
 				return err
 			}
 			if block.Ask != nil {
-				if err := markOrchestratorAct(st, f, block.Ask.At, a.actorSession("")); err != nil {
+				if err := a.markOrchestratorAct(st, f, block.Ask.At, a.actorSession("")); err != nil {
 					return err
 				}
 			}

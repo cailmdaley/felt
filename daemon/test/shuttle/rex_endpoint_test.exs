@@ -95,6 +95,18 @@ defmodule Shuttle.RexEndpointTest do
              Jason.decode!(version.resp_body)
   end
 
+  test "the report names the version the running server answers with" do
+    FakeRex.reply("server.status", status([@unix, @tailnet]))
+    FakeRex.reply("whoami", {~s({"instance_id":"i1","rex_version":"1.0.1"}), 0})
+    assert {:ok, []} = Rex.list(FakeRex)
+    assert %{state: "tailnet_listener", version: "1.0.1"} = RexEndpoint.report()
+
+    FakeRex.reply("whoami", {~s({"instance_id":"i1"}), 0})
+    RexEndpoint.forget()
+    assert {:ok, []} = Rex.list(FakeRex)
+    assert %{state: "tailnet_listener", version: nil} = RexEndpoint.report()
+  end
+
   test "a server in use stays up and local-only, and says what holds it" do
     FakeRex.reply("server.status", status([@unix]))
     FakeRex.reply("server.stop", {"conflict: the server has 2 sessions", 1})

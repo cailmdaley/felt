@@ -31,6 +31,9 @@ terminal, and --voice overrides the voice for this line.`,
 				if len(args) != 0 {
 					return fmt.Errorf("--voices takes no text")
 				}
+				if err := refuseFlags(cmd, "is for a spoken line, and --voices speaks none", "fiber", "voice"); err != nil {
+					return err
+				}
 				return delegate(cmd, a.shuttleVoicesCmd(), nil)
 			}
 			for _, flag := range []string{"held", "play", "next", "stop"} {
@@ -98,7 +101,7 @@ terminal, and --voice overrides the voice for this line.`,
 	cmd.Flags().Bool("next", false, "Play the next card's held lines")
 	cmd.Flags().Bool("voices", false, "List the voices it can speak in, and the roles holding them")
 	cmd.Flags().Bool("stop", false, "Close spoken playback and leave the rest held")
-	cmd.MarkFlagsMutuallyExclusive("held", "play", "next", "stop")
+	cmd.MarkFlagsMutuallyExclusive("voices", "held", "play", "next", "stop")
 	return cmd
 }
 

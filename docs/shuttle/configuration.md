@@ -250,7 +250,7 @@ On a `single-user` host, expose the loopback board to your tailnet with:
 tailscale serve --bg 4000    # https://<host>.<tailnet>.ts.net → 127.0.0.1:4000
 ```
 
-Any device on your tailnet can open the URL (which grants full operator access to the daemon, not read-only). Behind another reverse proxy, set `X-Forwarded-Host` and `X-Forwarded-Proto` (replacing client headers); direct requests are accepted only on loopback hostnames and browser writes require matching origin.
+Any device on your tailnet can open the URL (which grants full operator access to the daemon, not read-only). Behind another reverse proxy, set `X-Forwarded-Host` and `X-Forwarded-Proto` (replacing client headers). If the proxy passes on its own public `Host`, list that name in `SHUTTLE_TRUSTED_HOSTS` (comma-separated); loopback, IP-address and `*.ts.net` hosts need no entry. Direct requests are accepted only on loopback hostnames, and browser writes require a matching origin.
 
 ## Personal UIs
 
