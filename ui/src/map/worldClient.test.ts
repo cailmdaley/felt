@@ -1,17 +1,21 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-const computed = { atlas: 'built on the page' }
-vi.mock('./world.js', () => ({ computeWorld: () => computed }))
+const coarse = { atlas: 'the same', land: { n: 512 } }
+const fine = { atlas: 'the same', land: { n: 1024 } }
+vi.mock('./world.js', () => ({
+  *buildWorld() {
+    yield* [undefined, coarse, undefined, fine]
+  },
+}))
 vi.mock('./worldCache.js', () => ({
-  openWorldCache: async () => ({ store: { shapes: new Map(), islands: new Map(), covers: new Map() }, save() {}, close() {} }),
+  openWorldCache: async () => ({ store: { shapes: new Map(), land: null }, save() {}, close() {} }),
 }))
 const silent = { postMessage: vi.fn(), terminate: vi.fn(), onmessage: null as null | ((e: { data: unknown }) => void) }
 vi.mock('./worldWorker.ts?worker&inline', () => ({ default: function () { return silent } }))
 
-import { DEFAULT_TERRAIN_PARAMS } from './geomorphology.js'
 import { WORKER_START_MS, worldBuilder } from './worldClient.js'
 
-const input = { bundle: { continents: [], areas: [], cities: [], areaLinks: [], domainLinks: [] }, heightMode: 'citations' as const, params: DEFAULT_TERRAIN_PARAMS }
+const input = { bundle: { continents: [], areas: [], cities: [], areaLinks: [], domainLinks: [] }, finest: 1024 }
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -21,9 +25,11 @@ afterEach(() => vi.useRealTimers())
 
 it('builds on the page when a worker never says it runs', async () => {
   const builder = worldBuilder()
-  const world = builder.build(input)
-  await vi.advanceTimersByTimeAsync(WORKER_START_MS)
-  expect(await world).toBe(computed)
+  const finer = vi.fn()
+  const world = builder.build(input, finer)
+  await vi.advanceTimersByTimeAsync(WORKER_START_MS + 50)
+  expect(await world).toBe(coarse)
+  expect(finer.mock.calls).toEqual([[fine.land]])
   expect(silent.terminate).toHaveBeenCalled()
   builder.dispose()
 })
@@ -31,13 +37,18 @@ it('builds on the page when a worker never says it runs', async () => {
 it('waits as long as it takes for a worker that runs', async () => {
   const builder = worldBuilder()
   let done = false
-  void builder.build(input).then(() => (done = true))
+  const finer = vi.fn()
+  void builder.build(input, finer).then(() => (done = true))
   silent.onmessage!({ data: { ready: true } })
   await vi.advanceTimersByTimeAsync(WORKER_START_MS * 10)
   expect(done).toBe(false)
   expect(silent.terminate).not.toHaveBeenCalled()
-  silent.onmessage!({ data: { id: 0, world: computed } })
+  silent.onmessage!({ data: { id: 0, world: coarse } })
   await vi.advanceTimersByTimeAsync(0)
   expect(done).toBe(true)
+  silent.onmessage!({ data: { id: 0, land: fine.land } })
+  silent.onmessage!({ data: { id: 0, done: true } })
+  silent.onmessage!({ data: { id: 0, land: coarse.land } })
+  expect(finer.mock.calls).toEqual([[fine.land]])
   builder.dispose()
 })
