@@ -243,18 +243,8 @@ func (s *Storage) listFilesWithMode(mode ParseMode, includeModTime bool, fields 
 	issues := make([]error, len(files))
 	process := func(i int) {
 		file := files[i]
-		if len(fields) > 0 {
-			matched, err := fileFrontmatterHasTopLevelFields(file.path, fields)
-			if err != nil {
-				issues[i] = err
-				return
-			}
-			if !matched {
-				return
-			}
-		}
-		f, err := s.readFile(file, mode)
-		if err != nil {
+		f, err := s.readFileHavingFields(file, mode, fields)
+		if err != nil || f == nil {
 			issues[i] = err
 			return
 		}

@@ -156,8 +156,9 @@ func (f *Felt) MarshalJSON() ([]byte, error) {
 		return knownBytes, nil
 	}
 
-	// Decode the alias output into a generic map so we can merge extras in.
-	var merged map[string]interface{}
+	// Split the alias output into its fields, each kept as encoded, so the
+	// extras merge in without decoding and re-encoding the rest.
+	var merged map[string]json.RawMessage
 	if err := json.Unmarshal(knownBytes, &merged); err != nil {
 		return nil, fmt.Errorf("decode known fields for merge: %w", err)
 	}
@@ -166,20 +167,25 @@ func (f *Felt) MarshalJSON() ([]byte, error) {
 		if node == nil {
 			continue
 		}
+		// Known keys win. ExtraFields by construction never overlaps with
+		// knownFrontmatterKeys, but defending against stray collisions keeps
+		// the contract simple: parsed fields are authoritative.
+		if _, exists := merged[key]; exists {
+			continue
+		}
 		var value interface{}
 		if err := node.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode extra field %q: %w", key, err)
 		}
-		// Known keys win. ExtraFields by construction never overlaps with
-		// knownFrontmatterKeys, but defending against stray collisions keeps
-		// the contract simple: parsed fields are authoritative.
-		if _, exists := merged[key]; !exists {
-			merged[key] = value
+		if merged[key], err = json.Marshal(value); err != nil {
+			return nil, fmt.Errorf("encode extra field %q: %w", key, err)
 		}
 	}
 
 	for key, value := range f.jsonOverrides {
-		merged[key] = value
+		if merged[key], err = json.Marshal(value); err != nil {
+			return nil, fmt.Errorf("encode field %q: %w", key, err)
+		}
 	}
 
 	return json.Marshal(merged)

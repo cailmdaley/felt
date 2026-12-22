@@ -17,6 +17,7 @@ import (
 
 	"github.com/cailmdaley/felt/internal/atomicfile"
 	"github.com/cailmdaley/felt/internal/sysenv"
+	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -678,6 +679,40 @@ func FindProjectRoot(env *sysenv.Env) (string, error) {
 	}
 }
 
+// readFileHavingFields reads a fiber whose frontmatter holds every top-level
+// key in fields, and returns nil for one that lacks any. A fiber without them
+// costs one frontmatter read; frontmatter that does not parse is an error, not
+// a miss.
+func (s *Storage) readFileHavingFields(file fiberFile, mode ParseMode, fields []string) (*Felt, error) {
+	if len(fields) == 0 {
+		return s.readFile(file, mode)
+	}
+	frontmatter, err := readFrontmatterFile(file.path)
+	if err != nil {
+		return nil, fmt.Errorf("reading file %s: %w", file.path, err)
+	}
+	document, err := frontmatterDocument(frontmatter)
+	if err != nil {
+		return nil, err
+	}
+	mapping, err := documentMapping(document)
+	if err != nil {
+		return nil, err
+	}
+	if !mappingHasKeys(mapping, fields) {
+		return nil, nil
+	}
+	if mode != ParseMetadataOnly {
+		return s.readFile(file, mode)
+	}
+	f, err := feltFromDocument(file.id, document)
+	if err != nil {
+		return nil, err
+	}
+	f.Path = canonicalPath(file)
+	return f, nil
+}
+
 func readMetadataFile(path, id string) (*Felt, error) {
 	frontmatter, err := readFrontmatterFile(path)
 	if err != nil {
@@ -725,35 +760,25 @@ func readFrontmatterFile(path string) ([]byte, error) {
 	return nil, fmt.Errorf("unclosed frontmatter (missing closing ---)")
 }
 
-func fileFrontmatterHasTopLevelFields(path string, fields []string) (bool, error) {
-	frontmatter, err := readFrontmatterFile(path)
-	if err != nil {
-		return false, err
-	}
-	// Frontmatter that does not parse is the walk's to report, not a miss.
-	if _, err := frontmatterMappingNode(frontmatter); err != nil {
-		return false, fmt.Errorf("parsing YAML frontmatter: %w", err)
-	}
-	return frontmatterHasTopLevelFields(frontmatter, fields), nil
+func frontmatterHasTopLevelFields(frontmatter []byte, fields []string) bool {
+	mapping, err := frontmatterMappingNode(frontmatter)
+	return err == nil && mappingHasKeys(mapping, fields)
 }
 
-func frontmatterHasTopLevelFields(frontmatter []byte, fields []string) bool {
-	if len(fields) == 0 {
-		return true
+// mappingHasKeys reports whether mapping, nil for empty frontmatter, holds
+// every key in keys, whatever its value.
+func mappingHasKeys(mapping *yaml.Node, keys []string) bool {
+	for _, key := range keys {
+		if mapping == nil || !mappingHasKey(mapping, key) {
+			return false
+		}
 	}
+	return true
+}
 
-	remaining := make(map[string]struct{}, len(fields))
-	for _, field := range fields {
-		remaining[field] = struct{}{}
-	}
-
-	mapping, err := frontmatterMappingNode(frontmatter)
-	if err != nil || mapping == nil {
-		return false
-	}
+func mappingHasKey(mapping *yaml.Node, key string) bool {
 	for i := 0; i+1 < len(mapping.Content); i += 2 {
-		delete(remaining, mapping.Content[i].Value)
-		if len(remaining) == 0 {
+		if mapping.Content[i].Value == key {
 			return true
 		}
 	}
