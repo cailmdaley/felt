@@ -67,7 +67,7 @@ Hotkey `2` opens Channels. A constitution speaks in its own `shuttle.channel`, e
 
 Opening a constitution, item, or file enters the reader: one full-width frame with back, title, sent-files toggle, Expand, Download, and document menu. A Constitution with a `project_dir` adds a **Change** page that bakes diffs on open (or lists `shuttle.change.prs` from GitHub). Open files are live-watched and fall back to retained send copies when originals are unreadable ([Companions](../concepts/companions.md#sent-files-shuttle-only)).
 
-**Clicks move Rex and voice together — nothing else does.** Clicking a Desk card, reader page, thread row, or channel item calls `Workspace.look` (`POST /api/v1/attach` `select_only: true`), updating voice and quietly selecting an already-live Rex window (never launching or raising Rex). Keyboard scans (`j`/`k`/`J`/`K`), polls, reloads, and remote opens never move Rex or voice. Rex keeps focused, asking, and active-turn windows visible, hiding backgrounded windows after thirty minutes while their workers keep running.
+**The board and Rex move apart.** Opening a card, reader page, thread row or channel item moves neither Rex nor voice, and switching workers in Rex leaves the board where it is. Opening a conversation (`c`, `.` or ›_) is what goes to Rex. Rex keeps focused, asking, and active-turn windows visible, hiding backgrounded windows after thirty minutes while their workers keep running.
 
 **The console** docks under every constitution page and channel:
 - Head: channel/slug path, context size (tinted verdigris → red as the window fills), Claude prompt-cache warm dot (red ring when cold), and acts (Open conversation, Settings, Constitution).
@@ -85,11 +85,9 @@ Every constitution opens one consistent single-column view:
 - **Threads:** waiting and live child rows (waiting descendants nested beneath) plus a collapsible `N quiet` toggle.
 - **Tapestry:** inline preview (up to 320px) of `tapestry.html` or newest sent file; click or press `l` to unfold in place (with `‹ 1 / n ›`, full-screen toggle, and `←`/`→` stepping).
 
-When Rex switches workers, the board follows to that fiber's view (or its channel if Channels is open) without speaking back to Rex.
-
 ### Where voice goes
 
-With **Follow me** on, whichever of Rex or the board was clicked last sets the destination. Cold targets require a closing standalone `"send"` (or `"sent"`) clause; pinned targets deliver every batch and start cold workers. All utterances stay in the recorder's day transcript (`shuttle listen`).
+With **Follow me** on, voice goes to the fiber last in view in Rex; nothing on the board changes that but the Listen menu's own pin or meeting. Cold targets require a closing standalone `"send"` (or `"sent"`) clause; pinned targets deliver every batch and start cold workers. All utterances stay in the recorder's day transcript (`shuttle listen`).
 
 ## The board bundle
 

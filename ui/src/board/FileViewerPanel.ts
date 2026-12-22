@@ -37,9 +37,6 @@ import {
 } from './htmlViewer.js'
 import type { SwipeSignal } from './workspace/PhoneGestures.js'
 import {
-  AUDIO_EXTS,
-  IMAGE_EXTS,
-  VIDEO_EXTS,
   MARKDOWN_EXTS,
   basename,
   escapeHtml,
@@ -739,15 +736,6 @@ function showLoadError(veil: HTMLElement, wrap: HTMLElement, fullPath: string, e
     : 'the daemon could not be reached'
   showLoadFailure(veil, wrap, fullPath, detail)
 }
-
-/** True when a deliverable scrolls — an iframe (HTML/PDF) or the text
- *  pane, both of which can carry a restorable scroll offset. Images and audio
- *  cannot. */
-export function isScrollableFile(path: string): boolean {
-  const ext = fileExt(path)
-  return !IMAGE_EXTS.has(ext) && !AUDIO_EXTS.has(ext) && !VIDEO_EXTS.has(ext)
-}
-
 
 const htmlViewerHost: HtmlViewerHost = {
   embeddedMediaViewers,

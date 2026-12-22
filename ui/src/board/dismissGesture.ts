@@ -98,47 +98,6 @@ export function suppressNextClick(scope: GestureScope, timers: GestureTimers = {
 }
 
 /**
- * Run `fn` once the press that is currently down has been released.
- *
- * The long press fires WHILE THE FINGER IS STILL ON THE GLASS: the menu opens
- * under a pointer that has not lifted, and the `pointerup` that eventually
- * comes belongs to the gesture that opened the menu, not to a choice made in
- * it. Anything that would act on that pointerup has to wait for it to pass —
- * hence this. Call it when the menu opens; it fires on the first `pointerup`
- * or `pointercancel`, or immediately-ish if none comes (a keyboard-opened menu
- * has no press to wait for, so the timeout is the release).
- */
-export function onPressRelease(
-  scope: GestureScope,
-  fn: () => void,
-  timers: GestureTimers = {},
-): () => void {
-  const { setTimer, clearTimer } = resolveTimers(timers)
-
-  let done = false
-  const onEnd = (): void => {
-    if (stop()) fn()
-  }
-  const timer = setTimer(onEnd, CLICK_SWALLOW_MS)
-
-  /** Detach everything; true only the first time. */
-  function stop(): boolean {
-    if (done) return false
-    done = true
-    clearTimer(timer)
-    scope.removeEventListener('pointerup', onEnd, true)
-    scope.removeEventListener('pointercancel', onEnd, true)
-    return true
-  }
-
-  scope.addEventListener('pointerup', onEnd, true)
-  scope.addEventListener('pointercancel', onEnd, true)
-
-  /** Teardown for the caller that closes before the finger ever lifts. */
-  return () => void stop()
-}
-
-/**
  * Clear any text selection the OS made under a held finger.
  *
  * iPadOS answers a long press by selecting the nearest selectable run and
