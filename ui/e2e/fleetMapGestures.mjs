@@ -53,6 +53,15 @@ async function settled(page) {
   throw new Error('the camera never came to rest')
 }
 
+/** The picture fills the page, whatever number of pixels it is drawn with. */
+const fills = async page => {
+  const [picture, whole] = await page.evaluate(() => ['.map-canvas', '.pg-map'].map(q => {
+    const r = document.querySelector(q).getBoundingClientRect()
+    return [r.left, r.top, r.width, r.height].map(Math.round)
+  }))
+  assert.deepEqual(picture, whole, 'the picture fills the page')
+}
+
 const labelAt = (page, name) => page.evaluate(name => {
   for (const el of document.querySelectorAll('.pg-map .continent-label')) {
     const r = el.getBoundingClientRect()
@@ -71,6 +80,7 @@ try {
   await p.goto(url)
   await p.locator('.pg-map .continent-label').first().waitFor()
   await settled(p)
+  await fills(p)
   await p.evaluate(() => {
     window.__clicks = []
     document.addEventListener('click', e => window.__clicks.push(e.target.closest('.map-surface') ? 'surface' : 'elsewhere'), true)
@@ -200,6 +210,7 @@ try {
   await d.goto(url)
   await d.locator('.pg-map .continent-label').first().waitFor()
   await settled(d)
+  await fills(d)
   const cursor = await labelAt(d, 'Meridian')
   cursor.y += 50
   before = await readView(d)

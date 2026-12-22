@@ -50,6 +50,12 @@
   display: block;
 }
 
+/* The picture has fewer pixels than the screen on most devices, and still fills the page. */
+.pg-map .map-canvas {
+  width: 100%;
+  height: 100%;
+}
+
 .pg-map input,
 .pg-map textarea {
   -webkit-user-select: text;
