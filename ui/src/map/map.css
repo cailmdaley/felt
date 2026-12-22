@@ -1753,8 +1753,10 @@ html.map-page body {
     min-width: 34px;
   }
 
+  /* A share of the screen, not of the bar: the bar is only as wide as its crumbs,
+     so a share of it would cut even a short name. */
   .pg-map .map-crumb.here:not(.world) {
-    max-width: 60%;
+    max-width: 36vw;
   }
 
   /* When a deep selection has 4+ crumbs on a phone, keep World, parent, and active target legible. */
