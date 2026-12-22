@@ -16,6 +16,10 @@ const { min, max, floor, abs, hypot, log2, pow, exp, sqrt, round, ceil } = Math
 export const PEAK = 5.6
 export const DEEP = 5
 
+/** What `river` holds at the water's edge, and how much it falls with each world unit from there. */
+const EDGE = 0.345,
+  BANK = 0.9
+
 /** Flag bits on a note. */
 export const STRAY = 1,
   LIVE = 2,
@@ -573,36 +577,54 @@ export function* raise(src: LandSource, finest = 1024): Generator<Land | undefin
   }
 
   /**
-   * Rivers from their spring to the sea, wider and surer the more rain they carry. Each cell
-   * draws the stretch to the one it drains to, so a river is as strong on a slant as along the grid.
+   * Rivers from their spring to the sea, wider the more rain they carry. The drainage steps from cell
+   * to cell in eight directions, so its course is eased into a line first. What is kept is how far a
+   * place lies inside the water, or outside it, which lets a stream be finer than the grid.
    */
   function channels(n: number, d: number, land: Uint8Array, rivers: Rivers): Uint8Array {
     const river = new Uint8Array(n * n),
       { order, flow, to, len, count } = rivers,
       // how far each stretch has come from its spring: a stream starts as a thread
-      come = new Float32Array(n * n)
+      come = new Float32Array(n * n),
+      main = new Int32Array(n * n).fill(-1),
+      run: number[] = []
     for (let q = count - 1; q >= 0; q--) {
       const i = order[q],
-        a = flow[i]
-      if (a < 4) continue
-      if (to[i] >= 0) come[to[i]] = max(come[to[i]], come[i] + len[i])
-      const grown = 0.4 + 0.6 * ramp(0, 5, come[i]),
-        wide = (grown * min(0.26, 0.02 + 0.024 * sqrt(a / 7))) / d,
-        reach = max(1.5, 2 * wide),
-        deep = 255 * min(1, 0.5 + 0.062 * sqrt(a / 7)) * grown,
-        r = ceil(reach)
+        down = to[i]
+      if (flow[i] < 4) continue
+      run.push(i)
+      if (down < 0) continue
+      come[down] = max(come[down], come[i] + len[i])
+      if (main[down] < 0 || flow[i] > flow[main[down]]) main[down] = i
+    }
+    let px = new Float32Array(n * n),
+      py = new Float32Array(n * n)
+    for (const i of run) for (const c of to[i] < 0 ? [i] : [i, to[i]]) ((px[c] = c % n), (py[c] = (c - (c % n)) / n))
+    for (let pass = 0; pass < 8; pass++) {
+      const nx = px.slice(),
+        ny = py.slice()
+      for (const i of run) {
+        if (main[i] < 0 || to[i] < 0) continue
+        nx[i] = px[i] / 2 + (px[main[i]] + px[to[i]]) / 4
+        ny[i] = py[i] / 2 + (py[main[i]] + py[to[i]]) / 4
+      }
+      px = nx
+      py = ny
+    }
+    for (const i of run) {
       const down = to[i] < 0 ? i : to[i],
-        x = i % n,
-        y = (i - x) / n,
-        ex = (down % n) - x,
-        ey = (down - (down % n)) / n - y,
+        // a quarter of a texel more, which the smooth reading of so fine a ridge takes off again
+        half = (0.35 + 0.65 * ramp(0, 9, come[i])) * min(0.24, 0.07 + 0.013 * sqrt(flow[i] / 7)) + d / 4,
+        reach = (half + EDGE / BANK) / d,
+        ex = px[down] - px[i],
+        ey = py[down] - py[i],
         along = ex * ex + ey * ey || 1
-      for (let j = -r; j <= r; j++) {
-        for (let k = -r; k <= r; k++) {
-          const c = i + j * n + k
-          if (!land[c]) continue
-          const t = max(0, min(1, (k * ex + j * ey) / along)),
-            v = deep * (1 - hypot(k - t * ex, j - t * ey) / reach)
+      for (let y = ceil(min(py[i], py[down]) - reach); y <= max(py[i], py[down]) + reach; y++) {
+        for (let x = ceil(min(px[i], px[down]) - reach); x <= max(px[i], px[down]) + reach; x++) {
+          const c = y * n + x
+          if (x < 0 || y < 0 || x >= n || y >= n || !land[c]) continue
+          const t = max(0, min(1, ((x - px[i]) * ex + (y - py[i]) * ey) / along)),
+            v = 255 * (EDGE + BANK * (half - d * hypot(x - px[i] - t * ex, y - py[i] - t * ey)))
           if (v > river[c]) river[c] = v
         }
       }
