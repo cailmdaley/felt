@@ -1496,7 +1496,9 @@ export function layout(
       if (!p) continue
       const from: Axial = p.local
       if (key(from) === key(n.local) || !fine.has(key(from)) || !fine.has(key(n.local))) continue
-      const points = shortest(from, q => key(q) === key(n.local), fine, q => 1 + (valley.get(key(q)) === 0 ? 6 : 0))
+      if (distance({ q: from.q - n.local.q, r: from.r - n.local.r }) >= ROAD_MAX_TILES) continue
+      const to = key(n.local)
+      const points = shortest(from, q => key(q) === to, fine, q => 1 + (valley.get(key(q)) === 0 ? 6 : 0))
       if (points.length > ROAD_MAX_TILES) continue
       roads.push({ continent: c.id, from: p.id, to: n.id, points: points.map(q => add(F, q)) })
     }
