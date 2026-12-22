@@ -22,6 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       FELT_REQUIRE_REAL_CODEX: "1"
+      FELT_REQUIRE_LUA: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -40,6 +41,9 @@ jobs:
         run: |
           bash scripts/install-test-codex.sh "$RUNNER_TEMP/test-codex"
           echo "$RUNNER_TEMP/test-codex" >> "$GITHUB_PATH"
+
+      - name: Install Lua for the Rex action tests
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends lua5.4
 
       - name: Test
         run: go test -v ./...

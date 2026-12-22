@@ -46,12 +46,13 @@ defmodule ShuttleWeb.CaptureController do
                chrome: params["chrome"] == true
              ) do
           {:ok, %{session: session, agent_id: agent_id} = launched} ->
-            maybe_focus_rex(session, params["focus"] == true)
+            went = if params["focus"] == true, do: %{went: go_to(session, params)}, else: %{}
 
             json(
               conn,
               %{spawned: true, agent: agent_id}
               |> Map.merge(Shuttle.WorkerBackend.wire(session))
+              |> Map.merge(went)
               |> put_session_uuid(launched[:session_uuid])
             )
 
@@ -80,29 +81,15 @@ defmodule ShuttleWeb.CaptureController do
     end
   end
 
-  defp maybe_focus_rex(session, true) do
-    if Shuttle.Terminal.primary() == Shuttle.Terminal.Rex do
-      runner = Shuttle.Env.app(:rex_runner, Shuttle.Runner.Default)
-
-      case Shuttle.Terminal.locate_target(runner, session) do
-        {Shuttle.Terminal.Rex, binding} ->
-          with {:ok, true} <- Shuttle.Terminal.Rex.select_binding(runner, binding, mac_only: true) do
-            Shuttle.Terminal.Rex.activate_app(runner)
-          end
-
-        _ ->
-          :ok
-      end
-    end
-
-    :ok
+  # Showing the new session is best effort: it runs whether or not Rex moves.
+  defp go_to(session, params) do
+    client = if is_binary(params["client_id"]), do: params["client_id"]
+    match?({:ok, %{went: true}}, Shuttle.Go.session(session, client: client))
   rescue
-    _ -> :ok
+    _ -> false
   catch
-    _, _ -> :ok
+    _, _ -> false
   end
-
-  defp maybe_focus_rex(_session, _focus), do: :ok
 
   defp put_session_uuid(payload, uuid) when is_binary(uuid),
     do: Map.put_new(payload, :session_uuid, uuid)

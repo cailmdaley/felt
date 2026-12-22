@@ -506,4 +506,118 @@ defmodule ShuttleWeb.GoControllerTest do
     assert %{"went" => false} =
              go(%{fiber_id: uid("live"), platform: "android"}) |> json_response(400)
   end
+
+  test "the app that asked moves: a phone's go moves the phone, with a Mac attached or without" do
+    assert :ok = Rex.launch(FakeRex, @name, "/tmp", "worker.sh", [])
+
+    # Two phones and a Mac: the asker is the second phone, not the first iOS app.
+    FakeRex.clients([
+      app("client:mac", "macos"),
+      app("client:tablet", "ios"),
+      app("client:phone", "ios")
+    ])
+
+    assert %{"went" => true, "place" => "live"} =
+             go(%{fiber_id: uid("live"), client_id: "client:phone"}) |> json_response(200)
+
+    FakeRex.clients([app("client:phone", "ios")])
+
+    assert %{"went" => true} =
+             go(%{fiber_id: uid("live"), client_id: "client:phone"}) |> json_response(200)
+
+    assert ["client:phone", "client:phone"] =
+             for(%{"args" => args} <- requests("client.perform"), do: args["client_id"])
+
+    refute activated?()
+
+    # A Mac that asks still comes forward.
+    FakeRex.clients([app("client:phone", "ios"), app("client:mac", "macos")])
+
+    assert %{"went" => true} =
+             go(%{fiber_id: uid("live"), client_id: "client:mac"}) |> json_response(200)
+
+    assert %{"args" => %{"client_id" => "client:mac"}} = List.last(requests("client.perform"))
+    assert activated?()
+  end
+
+  test "a phone's go to a global page or a quiet thread moves the phone", %{tmp_dir: dir} do
+    host = Path.join(dir, "host.json")
+    File.write!(host, ~s({"pages":{"enabled":true,"base":"http://hub.test:4000","desk":true}}))
+    Env.put_env("SHUTTLE_HOST_CONFIG_FILE", host)
+
+    for body <- [%{target: "desk"}, %{fiber_id: uid("quiet")}] do
+      assert %{"went" => true} =
+               go(Map.put(body, :client_id, "client:phone")) |> json_response(200)
+
+      assert %{"args" => %{"client_id" => "client:phone"}} =
+               List.last(requests("client.perform"))
+    end
+
+    refute activated?()
+  end
+
+  test "a phone whose connection dropped moves nothing, the Mac least of all" do
+    assert :ok = Rex.launch(FakeRex, @name, "/tmp", "worker.sh", [])
+
+    FakeRex.clients([
+      app("client:mac", "macos"),
+      Map.put(app("client:phone", "ios"), "connection_state", "lost")
+    ])
+
+    assert %{"went" => false, "place" => "live"} =
+             go(%{fiber_id: uid("live"), client_id: "client:phone"}) |> json_response(200)
+
+    assert requests("client.perform") == []
+    refute activated?()
+  end
+
+  test "a phone's go to another host names its platform, since a client id means nothing there" do
+    assert %{"went" => true} =
+             go(%{fiber_id: "far", origin: "remote-a", client_id: "client:phone"})
+             |> json_response(200)
+
+    assert_received {:forward, _, %{"platform" => "ios", "forwarded" => true} = body}
+    refute Map.has_key?(body, "client_id")
+    refute activated?()
+
+    # A tmux worker there is not opened on the hub's display for a phone.
+    Env.put_app_env(
+      :forward_response,
+      {:ok, 200, ~s({"went":false,"place":"live","tmux_session":"far-w"})}
+    )
+
+    assert %{"went" => false, "place" => "live"} =
+             go(%{fiber_id: "far", origin: "remote-a", client_id: "client:phone"})
+             |> json_response(200)
+
+    refute_received {:opened, _, _}
+  end
+
+  test "the worker's window and the app that asked are looked up at once" do
+    assert :ok = Rex.launch(FakeRex, @name, "/tmp", "worker.sh", [])
+    started = :ets.new(:started, [:public, :bag])
+    test = self()
+
+    # Each of the two waits for the other to start before it answers.
+    Env.put_app_env(:fake_rex_hook, fn
+      "client.perform" ->
+        :ok
+
+      key ->
+        side = if key == "client.list", do: :app, else: :worker
+        other = if side == :app, do: :worker, else: :app
+        :ets.insert(started, {side})
+        met? = Enum.any?(1..100, fn _ -> :ets.member(started, other) || !Process.sleep(10) end)
+        send(test, {:met, side, met?})
+    end)
+
+    assert %{"went" => true} =
+             go(%{fiber_id: uid("live"), client_id: "client:phone"}) |> json_response(200)
+
+    assert_received {:met, :app, true}
+    assert_received {:met, :worker, true}
+  end
+
+  defp app(id, platform),
+    do: %{"client_id" => id, "info" => %{"kind" => "app", "platform" => platform}}
 end

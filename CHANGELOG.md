@@ -30,6 +30,7 @@ maintainer declares ([Versioning](docs/dev/releasing.md#versioning)).
 
 ### Fixed
 
+- **Shuttle's actions in Rex move the app that asked.** Choosing a thread, Desk, Fleet Map, Channels or New thread in the Shuttle list on a phone moved the Mac's app, or, with no Mac attached, did nothing and said nothing. The phone now moves, for a thread on another host too when the app is connected there. What Rex cannot show in this app is offered as a page instead, and a list, move or change that fails says why. Run `shuttle rex-setup`, then `rex config reload`, after upgrading the daemon.
 - `felt check` accepts a link to a heading, `[[notes/covariance#Open questions]]`. It knew only the ids of frontmatter elements and called every such link broken.
 - **A link in an outcome counts as a link.** `felt nest` and `felt rename` rewrite it, `felt show` lists it under `Refs` and `--citations`, and `felt check` warns when it is dead. Only links in bodies were followed, so a move left outcomes pointing at the old place.
 - `felt tree --json` prints the whole tree. It printed only the roots, without their `children`.

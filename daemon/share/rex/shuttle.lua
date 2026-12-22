@@ -23,7 +23,7 @@
 --     },
 --     url = "http://127.0.0.1:4000",  -- local Shuttle daemon base URL
 --     curl = "curl",                  -- curl executable
---     timeout = 5,                    -- HTTP timeout in seconds
+--     timeout = 5,                    -- seconds a read may take; a change may take 20
 --   }
 
 local M = {}
@@ -42,6 +42,9 @@ local default_keys = {
 
 -- The global pages the palette lists, each a tab of Rex's Desk session.
 local surfaces = { desk = true, map = true, channels = true }
+
+-- What each closing action makes of a thread.
+local transitions = { temper = "tempered", review = "awaitingReview", discard = "composted" }
 
 local defaults = {
   key = "cmd+p",
@@ -299,37 +302,118 @@ function M.setup(opts)
   local base_url = strip_trailing_slash(opts.url)
   local curl = tostring(opts.curl)
   local timeout = tonumber(opts.timeout) or defaults.timeout
+  -- Rex stops an action 30 seconds after its last prompt.
+  local write_timeout = math.max(timeout, 20)
+
+  local function decode(body)
+    local ok, value = pcall(rex.json.decode, body)
+    return ok and type(value) == "table" and value or {}
+  end
+
+  -- The answer's body, or nil and what went wrong in words for a person.
+  local function request(path, payload)
+    local limit = payload and write_timeout or timeout
+    local cmd = { curl, "-sS", "--max-time", tostring(limit), "-w", "\n%{http_code}" }
+    if payload then
+      for _, arg in ipairs({ "-H", "Content-Type: application/json", "-d", rex.json.encode(payload) }) do
+        cmd[#cmd + 1] = arg
+      end
+    end
+    cmd[#cmd + 1] = base_url .. path
+
+    local res, err = rex.exec(cmd, { timeout = limit + 2 })
+    if res == nil then return nil, tostring(err or "curl did not run") end
+    if not res.ok then
+      if res.code == 28 or res.timed_out then
+        local waited = "No answer after " .. limit .. " s"
+        return nil, payload and (waited .. ". It may still happen.") or waited
+      end
+      if res.code == 7 then return nil, "Shuttle is not running on this host" end
+      return nil, non_empty_string(res.stderr) or "curl failed"
+    end
+
+    local body, status = tostring(res.stdout or ""):match("^(.*)\n(%d+)$")
+    status = tonumber(status)
+    if status == nil then return nil, "Shuttle gave no answer" end
+    if status >= 200 and status < 300 then return body end
+    local reply = decode(body)
+    return nil, non_empty_string(reply.message) or non_empty_string(reply.error)
+      or non_empty_string(reply.reason) or ("Shuttle answered " .. status)
+  end
 
   local function http_get(path)
-    local res, err = rex.exec(
-      { curl, "-fsS", "--max-time", tostring(timeout), base_url .. path },
-      { timeout = timeout + 2 }
-    )
-    if res == nil or not res.ok then
-      local detail = (res and non_empty_string(res.stderr)) or tostring(err or "request failed")
-      error("shuttle: GET " .. path .. " failed: " .. detail, 0)
-    end
-    return res.stdout or ""
+    local body, err = request(path)
+    if body == nil then error("shuttle: GET " .. path .. " failed: " .. err, 0) end
+    return body
   end
 
   local function http_post_json(path, payload)
-    local body = rex.json.encode(payload)
-    local res, err = rex.exec(
-      {
-        curl, "-fsS", "--max-time", tostring(timeout),
-        "-X", "POST",
-        "-H", "Content-Type: application/json",
-        "-d", body,
-        base_url .. path,
-      },
-      { timeout = timeout + 2 }
-    )
+    local body, err = request(path, payload)
+    if body == nil then error("shuttle: POST " .. path .. " failed: " .. err, 0) end
+    return body
+  end
+
+  -- Says why an action did nothing, in the palette where the human is looking:
+  -- a phone shows no other sign. True when the human chose the line.
+  local function notice(label, text, subtitle)
+    local choice, err = rex.ui.pick({
+      title = "Shuttle: " .. label,
+      items = { { id = "ok", title = text, subtitle = subtitle, icon = "document" } },
+    })
+    if err ~= nil and err ~= "cancelled" then error("shuttle: " .. label .. ": " .. text, 0) end
+    return choice == "ok"
+  end
+
+  -- Send a change; false when it failed, once the human has been told.
+  local function change(label, path, payload)
+    local body, err = request(path, payload)
+    if body == nil then
+      notice(label, "That did not go through", err)
+      return false
+    end
+    return decode(body)
+  end
+
+  local function open_page(ctx, fiber_id, origin)
+    local target = localhost_base(base_url) .. "/desk"
+    if non_empty_string(fiber_id) then
+      local ref = fiber_id
+      if non_empty_string(origin) then ref = ref .. "@" .. origin end
+      target = localhost_base(base_url) .. "/thread?f=" .. url_encode(ref)
+    end
+    local cmd = { "rex", "open" }
+    if non_empty_string(ctx.client_id) then
+      cmd[#cmd + 1] = "-C"
+      cmd[#cmd + 1] = ctx.client_id
+    end
+    cmd[#cmd + 1] = target
+    local res, err = rex.exec(cmd, { timeout = timeout + 5 })
     if res == nil or not res.ok then
       local detail = (res and (non_empty_string(res.stderr) or non_empty_string(res.stdout)))
-        or tostring(err or "request failed")
-      error("shuttle: POST " .. path .. " failed: " .. detail, 0)
+        or tostring(err or "rex open failed")
+      error("shuttle: open page failed: " .. detail, 0)
     end
-    return res.stdout or ""
+  end
+
+  -- Show a thread or a global page in the app that asked, whichever device that
+  -- is. A thread that app cannot show has a page it can.
+  local function go(ctx, where, title)
+    where.client_id = ctx.client_id
+    local body, err = request("/api/v1/go", where)
+    local answer = body and decode(body) or {}
+    if answer.went then return end
+
+    title = title or "that page"
+    if where.fiber_id == nil then
+      notice("go", "Could not open " .. title, err or "Rex has no tab for it here")
+      return
+    end
+    local why = err
+      or answer.place == "none" and "It has no terminal now"
+      or "Rex on " .. (non_empty_string(where.origin) or "its host") .. " could not show it in this app"
+    if notice("go", "Open its page instead", title .. ": " .. why) then
+      open_page(ctx, where.fiber_id, where.origin)
+    end
   end
 
   local function active_window_id(ctx)
@@ -342,21 +426,21 @@ function M.setup(opts)
     return non_empty_string(ctx.window_id)
   end
 
+  -- The list, or nil once the human has been told it could not be read.
   local function fetch_palette(ctx)
     local query = build_query({
       { "session_id", ctx.session_id },
       { "window_id", active_window_id(ctx) },
       { "block_id", ctx.block_id },
     })
-    local raw = http_get("/api/v1/palette" .. query)
-    local data = rex.json.decode(raw)
-    if type(data) ~= "table" or type(data.items) ~= "table" then
-      error("shuttle: unexpected /api/v1/palette response", 0)
-    end
-    return data
+    local body, err = request("/api/v1/palette" .. query)
+    local data = body and decode(body) or {}
+    if type(data.items) == "table" then return data end
+    notice("threads", "Could not read the threads", err or "Shuttle gave an unexpected answer")
+    return nil
   end
 
-  local function start_capture(data, prompt_text)
+  local function start_capture(ctx, data, prompt_text)
     local text = non_empty_string(prompt_text) and trim(prompt_text) or ""
     if text == "" then
       local entered, err = rex.ui.input({
@@ -385,50 +469,40 @@ function M.setup(opts)
     local payload = {
       prompt = text,
       focus = true,
+      client_id = ctx.client_id,
     }
     if project_dir ~= nil then
       payload.project_dir = project_dir
     end
-    http_post_json("/api/v1/capture", payload)
+    local started = change("new thread", "/api/v1/capture", payload)
+    if started and started.went == false then
+      notice("new thread", "It has started", "This app could not switch to it; it is in the list")
+    end
   end
 
-  local function dispatch_item(item, extra, data)
+  local function dispatch_item(ctx, item, extra, data)
     if surfaces[item.kind] then
-      http_post_json("/api/v1/go", { target = item.kind })
+      go(ctx, { target = item.kind }, item.title)
       return
     end
 
     if item.kind == "new_thread" then
-      start_capture(data, nil)
+      start_capture(ctx, data, nil)
       return
     end
 
     if item.kind == "thread" or item.kind == "channel" then
-      http_post_json("/api/v1/go", {
-        fiber_id = item.fiber_id,
-        origin = item.origin,
-      })
+      go(ctx, { fiber_id = item.fiber_id, origin = item.origin }, item.title)
       return
     end
 
     if item.kind == "action" then
       local act = item.action
-      if act == "temper" then
-        http_post_json("/api/v1/transition", {
+      local label = act:gsub("_", " ")
+      if transitions[act] then
+        change(label, "/api/v1/transition", {
           fiber_id = item.fiber_id,
-          target = "tempered",
-          origin = item.origin,
-        })
-      elseif act == "review" then
-        http_post_json("/api/v1/transition", {
-          fiber_id = item.fiber_id,
-          target = "awaitingReview",
-          origin = item.origin,
-        })
-      elseif act == "discard" then
-        http_post_json("/api/v1/transition", {
-          fiber_id = item.fiber_id,
-          target = "composted",
+          target = transitions[act],
           origin = item.origin,
         })
       elseif act == "rest" then
@@ -440,15 +514,15 @@ function M.setup(opts)
         if not item.scheduled then
           local until_val = extra and extra.until_val
           if until_val == nil then
-            local label = non_empty_string(item.focused_title) or non_empty_string(item.subtitle) or "thread"
-            until_val = pick_rest_until(label)
+            local thread = non_empty_string(item.focused_title) or non_empty_string(item.subtitle) or "thread"
+            until_val = pick_rest_until(thread)
             if until_val == nil then return end
           end
           payload["until"] = until_val
         end
-        http_post_json("/api/v1/lifecycle", payload)
+        change(label, "/api/v1/lifecycle", payload)
       elseif act == "new_session" then
-        http_post_json("/api/v1/dispatch", {
+        change(label, "/api/v1/dispatch", {
           fiber_id = item.fiber_id,
           origin = item.origin,
           force = true,
@@ -458,24 +532,15 @@ function M.setup(opts)
     end
   end
 
-  -- Says why a hotkey did nothing, in the palette where the human is looking;
-  -- an error would reach only Rex's server log.
-  local function notice(label, text, subtitle)
-    local _, err = rex.ui.pick({
-      title = "Shuttle: " .. label,
-      items = { { id = "ok", title = text, subtitle = subtitle, icon = "document" } },
-    })
-    if err ~= nil and err ~= "cancelled" then error("shuttle: " .. label .. ": " .. text, 0) end
-  end
-
   local function run_focused_action(ctx, action_name, extra)
     local data = fetch_palette(ctx)
+    if data == nil then return end
     for _, item in ipairs(data.items) do
       if type(item) == "table" and item.kind == "action" and item.action == action_name then
         if type(data.focused) == "table" then
           item.focused_title = non_empty_string(data.focused.title)
         end
-        dispatch_item(item, extra)
+        dispatch_item(ctx, item, extra)
         return
       end
     end
@@ -497,6 +562,7 @@ function M.setup(opts)
     keywords = "shuttle palette jump thread channel desk map temper review rest discard session",
     run = function(ctx)
       local data = fetch_palette(ctx)
+      if data == nil then return end
 
       local pick_items = {}
       local by_id = {}
@@ -530,14 +596,14 @@ function M.setup(opts)
       if type(choice) == "table" then
         local prompt_text = trim(choice.text or "")
         if prompt_text ~= "" then
-          start_capture(data, prompt_text)
+          start_capture(ctx, data, prompt_text)
         end
         return
       end
 
       local selected = by_id[choice]
       if selected ~= nil then
-        dispatch_item(selected, nil, data)
+        dispatch_item(ctx, selected, nil, data)
       end
     end,
   })
@@ -550,7 +616,8 @@ function M.setup(opts)
     keywords = "shuttle new thread capture prompt",
     run = function(ctx)
       local data = fetch_palette(ctx)
-      start_capture(data, nil)
+      if data == nil then return end
+      start_capture(ctx, data, nil)
     end,
   })
 
@@ -562,27 +629,9 @@ function M.setup(opts)
     keywords = "shuttle open page browser tapestry desk ios view",
     run = function(ctx)
       local data = fetch_palette(ctx)
-      local open_base = localhost_base(base_url)
-      local target = open_base .. "/desk"
-      if type(data.focused) == "table" and non_empty_string(data.focused.fiber_id) then
-        local ref = data.focused.fiber_id
-        if non_empty_string(data.focused.origin) then
-          ref = ref .. "@" .. data.focused.origin
-        end
-        target = open_base .. "/thread?f=" .. url_encode(ref)
-      end
-      local cmd = { "rex", "open" }
-      if non_empty_string(ctx.client_id) then
-        cmd[#cmd + 1] = "-C"
-        cmd[#cmd + 1] = ctx.client_id
-      end
-      cmd[#cmd + 1] = target
-      local res, err = rex.exec(cmd, { timeout = timeout + 5 })
-      if res == nil or not res.ok then
-        local detail = (res and (non_empty_string(res.stderr) or non_empty_string(res.stdout)))
-          or tostring(err or "rex open failed")
-        error("shuttle: open page failed: " .. detail, 0)
-      end
+      if data == nil then return end
+      local thread = type(data.focused) == "table" and data.focused or {}
+      open_page(ctx, thread.fiber_id, thread.origin)
     end,
   })
 
@@ -592,8 +641,8 @@ function M.setup(opts)
     description = "Jump to the Shuttle Desk tab.",
     category = "Shuttle",
     keywords = "shuttle desk board",
-    run = function()
-      http_post_json("/api/v1/go", { target = "desk" })
+    run = function(ctx)
+      go(ctx, { target = "desk" }, "the Desk")
     end,
   })
 
@@ -603,8 +652,8 @@ function M.setup(opts)
     description = "Jump to the Shuttle Fleet Map tab.",
     category = "Shuttle",
     keywords = "shuttle map fleet archipelago",
-    run = function()
-      http_post_json("/api/v1/go", { target = "map" })
+    run = function(ctx)
+      go(ctx, { target = "map" }, "the Fleet Map")
     end,
   })
 
@@ -614,8 +663,8 @@ function M.setup(opts)
     description = "Jump to the Shuttle Channels tab.",
     category = "Shuttle",
     keywords = "shuttle channels posts stream",
-    run = function()
-      http_post_json("/api/v1/go", { target = "channels" })
+    run = function(ctx)
+      go(ctx, { target = "channels" }, "Channels")
     end,
   })
 
