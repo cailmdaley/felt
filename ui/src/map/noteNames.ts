@@ -15,8 +15,10 @@ export type ReadNames = (under: string | null, signal: AbortSignal) => Promise<N
 
 export type Named = ReadonlyMap<string, { name: string; uid: string }>
 
-/** A place with more notes than this is read by its parts, as they come into view. */
-export const PLACE_MOST = 600
+/** The most notes read at once: a note comes with the largest place around it that holds no more. */
+export const PLACE_MOST = 200
+
+const GATHER_MS = 60
 
 export class NoteNames {
   /** What has been read, by id. It outlives a terrain, so a newer one keeps its names while they are read again. */
@@ -28,6 +30,7 @@ export class NoteNames {
   private end: number[] = []
   /** 1 for a row that is read, on its way, or came with its name. */
   private asked = new Uint8Array(0)
+  private telling: ReturnType<typeof setTimeout> | undefined
   private reading = new AbortController()
 
   private readonly read: ReadNames
@@ -56,16 +59,19 @@ export class NoteNames {
     return nameBundle(bundle, this.found)
   }
 
-  /** Reads the names of these notes and places, each with its neighbours. */
+  /** Reads the names of these notes and places, each with its neighbours; of a place too large to read at once, its own notes. */
   want(ids: Iterable<string | undefined>): void {
     const spots = new Set<number>()
     for (const id of ids) {
       const i = this.at.get(id ?? '')
       if (i === undefined) continue
-      const place = this.isLeaf(i) && this.parent[i] >= 0 ? this.parent[i] : i
-      if (this.end[place] - place <= PLACE_MOST) spots.add(place)
-      else if (place !== i) spots.add(i)
-      else for (let j = i + 1; j < this.end[i]; j = this.end[j]) if (this.isLeaf(j)) spots.add(j)
+      if (this.end[i] - i > PLACE_MOST) {
+        for (let j = i + 1; j < this.end[i]; j = this.end[j]) if (this.end[j] === j + 1) spots.add(j)
+        continue
+      }
+      let place = i
+      for (let up = i; up >= 0 && this.end[up] - up <= PLACE_MOST; up = this.parent[up]) place = up
+      spots.add(place)
     }
     let done = 0
     for (const i of [...spots].sort((a, b) => a - b)) {
@@ -88,10 +94,8 @@ export class NoteNames {
 
   stop(): void {
     this.reading.abort()
-  }
-
-  private isLeaf(i: number): boolean {
-    return this.end[i] === i + 1
+    clearTimeout(this.telling)
+    this.telling = undefined
   }
 
   private async fetch(under: string | null, from: number, end: number): Promise<void> {
@@ -106,7 +110,11 @@ export class NoteNames {
       answer.tree.forEach(([, , name, uid], i) => {
         if (name) this.found.set(ids[i], { name, uid })
       })
-      this.arrived()
+      // Places in view arrive close together, and the map takes them up at once.
+      this.telling ??= setTimeout(() => {
+        this.telling = undefined
+        this.arrived()
+      }, GATHER_MS)
     } catch {
       // The slugs' words stand, and the next look at the place asks again.
       asked.set(before, from)

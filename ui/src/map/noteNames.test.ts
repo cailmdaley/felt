@@ -13,9 +13,11 @@ const size = (i: number) => {
   const next = tree.findIndex((row, j) => j > i && row[0] < i)
   return (next < 0 ? tree.length : next) - i
 }
-const leaf = tree.findIndex((row, i) => row.length === 9 && size(row[0]) <= PLACE_MOST && i > 0)
-const place = ids[tree[leaf][0]]
-const settled = () => new Promise(resolve => setTimeout(resolve))
+const leaf = tree.findIndex((row, i) => row.length === 9 && i > 0 && size(row[0]) <= PLACE_MOST)
+/** The largest place around `leaf` that is read at once. */
+const around = (i: number): number => (tree[i][0] >= 0 && size(tree[i][0]) <= PLACE_MOST ? around(tree[i][0]) : i)
+const place = ids[around(leaf)]
+const settled = () => new Promise(resolve => setTimeout(resolve, 100))
 
 function reader(read: (under: string | null) => Promise<NamesAnswer> = answer) {
   const asked = vi.fn(read)
@@ -26,10 +28,10 @@ function reader(read: (under: string | null) => Promise<NamesAnswer> = answer) {
 }
 
 describe('NoteNames', () => {
-  it('reads a note with its neighbours, once', async () => {
+  it('reads a note with the place around it, once', async () => {
     const { names, asked, arrived } = reader()
     names.want([ids[leaf]])
-    names.want([ids[leaf], place])
+    names.want([ids[leaf], ids[tree[leaf][0]], place])
     await settled()
     names.want([ids[leaf]])
     expect(asked()).toEqual([place])
@@ -37,11 +39,19 @@ describe('NoteNames', () => {
     expect(names.known.get(ids[leaf])).toEqual({ name: tree[leaf][2], uid: tree[leaf][3] })
   })
 
-  it('reads a large place by its own notes, and each of its parts when it is in hand', () => {
+  it('reads only the notes that stand in a large place itself, and leaves its parts for when they are in hand', () => {
     const big = tree.findIndex((row, i) => row.length === 10 && size(i) > PLACE_MOST && tree.some(r => r[0] === i && r.length === 9))
     const { names, asked } = reader()
     names.want([ids[big]])
     expect(asked()).toEqual(tree.flatMap((row, i) => (row[0] === big && row.length === 9 ? [ids[i]] : [])))
+  })
+
+  it('takes up places that arrive together at once', async () => {
+    const { names, asked, arrived } = reader()
+    names.want(ids.slice(0, 2000))
+    await settled()
+    expect(asked().length).toBeGreaterThan(2)
+    expect(arrived).toHaveBeenCalledTimes(1)
   })
 
   it('names the whole map for a search, and then asks for nothing more', async () => {
