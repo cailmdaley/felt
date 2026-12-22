@@ -2052,7 +2052,7 @@ html.map-page body {
   border-radius: 8px;
   background: rgb(0 0 0 / 0.72);
   color: #fff;
-  font: 12px/1.4 ui-monospace, monospace;
+  font: var(--type-meta)/var(--leading-solid) var(--font-mono);
   white-space: nowrap;
   pointer-events: none;
 }
