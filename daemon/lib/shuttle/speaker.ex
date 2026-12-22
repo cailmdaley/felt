@@ -47,6 +47,8 @@ defmodule Shuttle.Speaker do
   @hold_ms 4_000
   @played_ms 120_000
   @echo_slack_ms 2_000
+  @keys_ms 60_000
+  @keys_retry_ms 1_000
 
   def start_link(opts \\ []),
     do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -105,8 +107,9 @@ defmodule Shuttle.Speaker do
   @doc """
   Whether hark's utterance `text`, heard over `{from, to}` (wall ms), is the
   speaker's own voice: some line in `played` overlaps it within #{@echo_slack_ms} ms,
-  and at most one word in three (at least one) is not a word of those lines. A
-  word cut off mid-way counts when it begins a spoken word.
+  and at most one word in three is not a word of those lines, so a one-word
+  answer said over a line is the human's. A word cut off mid-way counts when it
+  begins a spoken word.
   """
   def echo?(text, {from, to}, played) do
     spoken =
@@ -119,7 +122,7 @@ defmodule Shuttle.Speaker do
 
     heard = words(text)
     stray = Enum.count(heard, &(not spoken_word?(&1, spoken)))
-    MapSet.size(spoken) > 0 and heard != [] and stray <= max(1, div(length(heard), 3))
+    MapSet.size(spoken) > 0 and heard != [] and stray <= div(length(heard), 3)
   end
 
   defp spoken_word?(word, spoken),
@@ -708,7 +711,7 @@ defmodule Shuttle.Speaker do
     target =
       with {:ok, %{"enabled" => true}} <- Shuttle.Voice.Config.read(),
            %{target: %{"fiber_id" => id}} <- Shuttle.Voice.snapshot() do
-        fiber_keys(id, [])
+        target_keys(id)
       else
         _ -> nil
       end
@@ -717,6 +720,23 @@ defmodule Shuttle.Speaker do
     target
   catch
     :exit, _ -> Process.get(:speaker_target)
+  end
+
+  @doc false
+  # The target's ids. Each poll asks for them several times and finding them
+  # reads every fiber, so the caller's process keeps an answer for a minute, or
+  # for a second while the fiber is not found.
+  def target_keys(id, find \\ &fiber_keys(&1, []), now \\ System.monotonic_time(:millisecond)) do
+    case Process.get(:speaker_target_keys) do
+      {^id, keys, until} when now < until ->
+        keys
+
+      _ ->
+        keys = find.(id)
+        keep = if match?([_, _ | _], keys), do: @keys_ms, else: @keys_retry_ms
+        Process.put(:speaker_target_keys, {id, keys, now + keep})
+        keys
+    end
   end
 
   defp schedule(%{timer: timer} = state) when not is_nil(timer), do: state
