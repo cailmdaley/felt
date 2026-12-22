@@ -157,7 +157,7 @@ defmodule Shuttle.Voice.TranscriptRelay.Coordinator do
     {:noreply, put_in(state.workers[launch], {pid, Process.monitor(pid)})}
   end
 
-  def handle_info({:relay_error, outbox}, state) do
+  def handle_info({:release, outbox}, state) do
     {:noreply, release_reservations(state, outbox)}
   end
 
@@ -166,8 +166,8 @@ defmodule Shuttle.Voice.TranscriptRelay.Coordinator do
     Enum.each(state.deliveries, fn {_ref, {_key, task}} -> Task.shutdown(task, :brutal_kill) end)
   end
 
-  # A quarantined relay keeps its durable outbox, but cannot hold a lane
-  # with a reservation it will never attach a delivery request to.
+  # A relay that is quarantined, or gives a batch up, cannot hold a lane with a
+  # reservation it will never attach a delivery request to.
   defp release_reservations(state, outbox) do
     ids = MapSet.new(outbox, & &1["message_id"])
 
@@ -230,10 +230,22 @@ defmodule Shuttle.Voice.TranscriptRelay.Coordinator do
         state
 
       {{key, _task}, deliveries} ->
-        [{from, _message} | rest] = state.lanes[key]
+        [{from, message} | rest] = state.lanes[key]
         GenServer.reply(from, result)
         state = %{state | deliveries: deliveries, lanes: Map.delete(state.lanes, key)}
-        if rest == [], do: state, else: launch_delivery(put_in(state.lanes[key], rest), key)
+
+        cond do
+          # Its relay tries it again or releases it: until then it keeps its
+          # place, and the words after it wait.
+          Shuttle.Voice.TranscriptRelay.Worker.unreachable?(result) ->
+            put_in(state.lanes[key], [{nil, message} | rest])
+
+          rest == [] ->
+            state
+
+          true ->
+            launch_delivery(put_in(state.lanes[key], rest), key)
+        end
     end
   end
 
@@ -298,4 +310,3 @@ defmodule Shuttle.Voice.TranscriptRelay.Coordinator do
 
   defp value(_, _), do: nil
 end
-
