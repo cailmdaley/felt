@@ -92,12 +92,14 @@ export class WorkDock {
     this.el.hidden = false
   }
 
-  /** The dock that starts work, at `place` or nowhere in particular. */
-  start(place?: StartPlace): void {
+  /** The dock that starts work, at `place` or nowhere in particular, from the words `ask` where it has some. */
+  start(place?: StartPlace, ask?: string): void {
     this.sentTo = ''
     this.text(this.quote, '')
+    const key = `${ask ? 'tidy' : 'start'}:${place?.id ?? ''}`
+    const fresh = !this.boxes.has(key)
     this.show(
-      `start:${place?.id ?? ''}`,
+      key,
       () =>
         new MessageBox({
           label: place ? `Start work at ${place.name}` : 'Start something new',
@@ -106,6 +108,7 @@ export class WorkDock {
           send: text => this.begin(text, place),
         }),
     )
+    if (ask && fresh) this.boxes.get(key)?.suggest(ask)
     const where = [place ? `Filed under ${place.name}` : 'The agent finds where it belongs', place?.host ? `runs on ${place.host}` : ''].filter(Boolean).join(' · ')
     this.text(this.foot, where)
     this.el.hidden = false
