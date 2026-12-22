@@ -931,6 +931,9 @@ defmodule Shuttle.Poller do
   @doc false
   defdelegate record_state_request(server \\ Shuttle.Env.server(__MODULE__)), to: Publisher
 
+  # The address and epoch the receiver record committed. Delivery uses that
+  # address rather than re-resolving one from the registry, so a registry
+  # entry vanishing under a live worker cannot make its own epoch superseded.
   @doc false
   def context_receiver(server \\ Shuttle.Env.server(__MODULE__), fiber_id)
       when is_binary(fiber_id) do
@@ -1840,47 +1843,6 @@ defmodule Shuttle.Poller do
     {:reply, measurements, state}
   end
 
-  defp transition_call({:cached_fiber_documents, opts}, _from, state) do
-    # Serve-from-cache-ALWAYS: this reply is a pure read of GenServer state, so
-    # it never blocks on the filesystem. A cold cache (before the first poll
-    # warms it) returns an empty feed with `cache.state == "cold"` rather than an
-    # error — the request path stays microsecond-fast on a slow filesystem and
-    # the viewer renders "warming" from the metadata instead of falling through
-    # to a live `felt ls` that could stall 5-12s on an overloaded login node.
-    #
-    # Owner-only kanban feed: the document cache holds every shuttle fiber
-    # PHYSICALLY ROOTED in a configured store, which includes fibers pinned to
-    # another host's `shuttle.host:`. The feed serves strictly this daemon's
-    # owned rows (the same predicate the direct FiberDocuments path applies), so
-    # a viewer reading us as a remote origin gets only what we own — no
-    # peer-mirror rows to merge or elect.
-    #
-    # `owner_feed_base/1` memoizes the filter+sort against `document_cache`'s own
-    # identity, so a request reuses it in O(1) whenever `document_cache` hasn't
-    # changed since the last request. Only the cheap runtime overlay
-    # (`stamp_runtime/3`, a no-op when nothing is running) runs fresh every time.
-    {entries, state} =
-      if state.document_cache_ready do
-        {base, state} = owner_feed_base(state)
-
-        {base
-         |> Shuttle.Pulse.stamp(pulse_rows(state))
-         |> stamp_runtime(state.running)
-         |> Snapshot.put_dispatch_errors(state.dispatch_failures)
-         |> stamp_pending_results(state), state}
-      else
-        {[], state}
-      end
-
-    stores = Keyword.get(opts, :felt_stores, state.felt_stores)
-    cache_meta = document_cache_meta(state)
-
-    {:reply,
-     {:ok,
-      Shuttle.FiberDocuments.envelope(stores, entries, cache_meta, unreadable_entries(state))},
-     state}
-  end
-
   defp transition_call({:refresh_created_document, store, uid}, _from, state) do
     if store in state.felt_stores do
       state =
@@ -1903,61 +1865,6 @@ defmodule Shuttle.Poller do
     else
       {:reply, :ok, announce_document(state, fiber_id)}
     end
-  end
-
-  defp transition_call({:session_uuid, fiber_id}, _from, state) do
-    worker = running_worker(state, fiber_id)
-    {:reply, worker_session_uuid(worker, cached_fiber(state, fiber_id)), state}
-  end
-
-  # The address and epoch the receiver record committed. Delivery uses that
-  # address rather than re-resolving one from the registry, so a registry
-  # entry vanishing under a live worker cannot make its own epoch superseded.
-  defp transition_call({:context_receiver, fiber_id}, _from, state) do
-    reply =
-      case running_worker(state, fiber_id) do
-        nil ->
-          {:error, :no_worker}
-
-        %{context_epoch: epoch, context_address: address}
-        when is_integer(epoch) and is_binary(address) ->
-          {:ok, address, epoch}
-
-        _ ->
-          {:error, :authority_unknown}
-      end
-
-    {:reply, reply, state}
-  end
-
-  defp transition_call({:live_worker, fiber_id}, _from, state) do
-    reply =
-      case running_worker(state, fiber_id) do
-        nil ->
-          nil
-
-        worker ->
-          id = Map.get(worker, :fiber_id) || fiber_id
-
-          fiber =
-            case fetch_fiber_full(id, state) do
-              {:ok, fiber} -> fiber
-              {:error, _} -> cached_fiber(state, id)
-            end
-
-          %{
-            session: worker.session,
-            session_uuid: worker_session_uuid(worker, fiber),
-            cli: worker_cli(worker, fiber)
-          }
-      end
-
-    {:reply, reply, state}
-  end
-
-  defp transition_call({:worker_status, fiber_id}, _from, state) do
-    # `running_worker` resolves a uid or slug input through `running_key`'s scan.
-    {:reply, running_worker(state, fiber_id), state}
   end
 
   defp transition_call({:migrate, _, _, _}, _from, %{reconciliation_hold: hold} = state)
