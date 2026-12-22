@@ -10,6 +10,13 @@ defmodule Shuttle.CommitSignature do
   unsigned rollback/transplant merges, and signatures from keys outside
   `allowed_signers` all return `{:error, reason}`.
 
+  A check reads the repository with several Git commands, so its answer counts
+  only when the repository held still between the first and the last. While
+  another Git command holds the index (`index.lock` in the worktree's own Git
+  directory), when `HEAD` moved during the check, or when a Git command timed
+  out or failed, the answer is `{:transient, reason}`: no verdict, nothing
+  cached, and no launch on it. The next check decides.
+
   Locally created files absent from both `HEAD` and the Git index are allowed,
   since a Git push cannot create untracked files on another host. A file
   present in `HEAD` must have its latest touching commit signed by an allowed
@@ -19,7 +26,9 @@ defmodule Shuttle.CommitSignature do
 
   @git_timeout_ms 15_000
   @max_signers_bytes 1_048_576
-  @cache_key_prefix {__MODULE__, :store_cache}
+  # A verdict stands while its cache token does; the bound only drops the entry
+  # of a store no longer checked.
+  @cache_ttl_ms 86_400_000
 
   @in_progress_git_markers [
     "MERGE_HEAD",
@@ -30,6 +39,9 @@ defmodule Shuttle.CommitSignature do
     "rebase-merge",
     "rebase-apply"
   ]
+
+  @typedoc "`:ok`, a refusal, or no answer yet: the repository was changing or Git failed."
+  @type verdict :: :ok | {:error, String.t()} | {:transient, String.t()}
 
   @doc """
   Checks that `signers_path` is a readable, non-empty regular file containing at
@@ -60,13 +72,13 @@ defmodule Shuttle.CommitSignature do
   Uncached single-file verification, used at execution boundaries
   (`Shuttle.FeltStores.check_starts_work/1`).
   """
-  @spec verify_file(String.t(), String.t(), String.t(), keyword()) :: :ok | {:error, String.t()}
+  @spec verify_file(String.t(), String.t(), String.t(), keyword()) :: verdict()
   def verify_file(store_root, file_path, signers_path, opts \\ [])
       when is_binary(store_root) and is_binary(file_path) and is_binary(signers_path) do
     runner = Keyword.get(opts, :runner, Shuttle.Runner.Default)
 
     with {:ok, signers_real, _digest} <- check_signers_file(signers_path),
-         {:ok, repo_real, head} <- inspect_repo(store_root, runner),
+         {:ok, repo_real, git_dir, head} <- inspect_repo(store_root, runner),
          {:ok, staged_folded} <- staged_paths_folded(repo_real, head, runner),
          {:ok, tree_folded} <- head_tree_folded(repo_real, head, runner),
          {:ok, relpath} <- relative_to_repo(file_path, repo_real) do
@@ -82,7 +94,7 @@ defmodule Shuttle.CommitSignature do
           runner
         )
 
-      verdict
+      with :ok <- check_held_still(repo_real, git_dir, head, runner), do: verdict
     end
   end
 
@@ -91,10 +103,10 @@ defmodule Shuttle.CommitSignature do
   tracked verdicts keyed by `{repo_real, head_sha, signers_real, signers_sha256}`.
   In-progress Git operations and staged index changes are always checked live.
 
-  Returns `%{file_path => :ok | {:error, reason}}`.
+  Returns `%{file_path => verdict}`.
   """
   @spec verify_batch(String.t(), [String.t()], String.t(), keyword()) :: %{
-          String.t() => :ok | {:error, String.t()}
+          String.t() => verdict()
         }
   def verify_batch(store_root, file_paths, signers_path, opts \\ [])
 
@@ -106,7 +118,7 @@ defmodule Shuttle.CommitSignature do
     use_cache? = Keyword.get(opts, :cache, true)
 
     with {:ok, signers_real, digest} <- check_signers_file(signers_path),
-         {:ok, repo_real, head} <- inspect_repo(store_root, runner),
+         {:ok, repo_real, git_dir, head} <- inspect_repo(store_root, runner),
          {:ok, staged_folded} <- staged_paths_folded(repo_real, head, runner),
          {:ok, tree_folded, cached_verdicts, tree_dirty?} <-
            load_head_cache(repo_real, head, signers_real, digest, use_cache?, runner) do
@@ -153,14 +165,19 @@ defmodule Shuttle.CommitSignature do
           end
         end)
 
-      if use_cache? and is_binary(head) and (tree_dirty? or verdicts_dirty?) do
-        write_cache(repo_real, cache_token, tree_folded, updated_verdicts)
-      end
+      case check_held_still(repo_real, git_dir, head, runner) do
+        :ok ->
+          if use_cache? and is_binary(head) and (tree_dirty? or verdicts_dirty?) do
+            write_cache(repo_real, cache_token, tree_folded, updated_verdicts)
+          end
 
-      results
+          results
+
+        no_answer ->
+          Map.new(file_paths, &{&1, no_answer})
+      end
     else
-      {:error, reason} ->
-        Map.new(file_paths, &{&1, {:error, reason}})
+      refusal -> Map.new(file_paths, &{&1, refusal})
     end
   end
 
@@ -236,26 +253,60 @@ defmodule Shuttle.CommitSignature do
          {toplevel, 0} <- git(store_real, ["rev-parse", "--show-toplevel"], runner),
          {:ok, repo_real} <- resolve_path(String.trim(toplevel)),
          :ok <- verify_repo_owns_store(store_root, store_real, repo_real),
-         :ok <- check_clean_git_state(repo_real, runner) do
-      case git(repo_real, ["rev-parse", "--verify", "-q", "HEAD"], runner) do
-        {sha, 0} ->
-          {:ok, repo_real, String.trim(sha)}
-
-        {_out, _status} ->
-          case git(repo_real, ["symbolic-ref", "-q", "HEAD"], runner) do
-            {_ref, 0} -> {:ok, repo_real, :unborn}
-            _ -> {:error, "could not read HEAD in #{store_root}"}
-          end
-      end
+         {:ok, git_dir} <- check_clean_git_state(repo_real, runner),
+         {:ok, head} <- read_head(repo_real, runner) do
+      {:ok, repo_real, git_dir, head}
     else
-      {:error, reason} ->
-        {:error, reason}
+      {verdict, reason} when verdict in [:error, :transient] ->
+        {verdict, reason}
 
-      {output, :timeout} ->
-        {:error, "git rev-parse timed out in #{store_root}: #{String.trim(output)}"}
+      {_output, 128} ->
+        {:error, "#{store_root} is not a Git repository, so commit signatures cannot be verified"}
+
+      failed ->
+        no_answer("rev-parse", failed)
+    end
+  end
+
+  defp read_head(repo_real, runner) do
+    case git(repo_real, ["rev-parse", "--verify", "-q", "HEAD"], runner) do
+      {sha, 0} ->
+        {:ok, String.trim(sha)}
+
+      {_out, 1} ->
+        case git(repo_real, ["symbolic-ref", "-q", "HEAD"], runner) do
+          {_ref, 0} -> {:ok, :unborn}
+          {_out, 1} -> {:error, "could not read HEAD in #{repo_real}"}
+          failed -> no_answer("symbolic-ref", failed)
+        end
+
+      failed ->
+        no_answer("rev-parse", failed)
+    end
+  end
+
+  # The commands of one check read the index and `HEAD` one after another.
+  # Their answers describe one state only when no Git command holds the index
+  # now and `HEAD` is still the commit the check began with.
+  defp check_held_still(repo_real, git_dir, head, runner) do
+    with :ok <- check_index_unlocked(git_dir),
+         {:ok, now} <- read_head(repo_real, runner) do
+      if now == head,
+        do: :ok,
+        else: {:transient, "HEAD moved in #{repo_real} during the check; try again"}
+    end
+  end
+
+  defp check_index_unlocked(git_dir) do
+    lock = Path.join(git_dir, "index.lock")
+
+    case Shuttle.FS.lstat(lock) do
+      {:error, :enoent} ->
+        :ok
 
       _ ->
-        {:error, "#{store_root} is not a Git repository, so commit signatures cannot be verified"}
+        {:transient,
+         "a Git command is changing the index (#{lock} exists); try again when it has finished"}
     end
   end
 
@@ -279,15 +330,14 @@ defmodule Shuttle.CommitSignature do
 
   defp check_clean_git_state(repo_real, runner) do
     with {git_dir_raw, 0} <- git(repo_real, ["rev-parse", "--absolute-git-dir"], runner),
-         git_dir <- String.trim(git_dir_raw),
-         true <- git_dir != "",
+         git_dir = String.trim(git_dir_raw),
          :ok <- check_no_in_progress_markers(git_dir),
+         :ok <- check_index_unlocked(git_dir),
          :ok <- check_no_unmerged_entries(repo_real, runner) do
-      :ok
+      {:ok, git_dir}
     else
-      {:error, reason} -> {:error, reason}
-      {out, :timeout} -> {:error, "git state check timed out: #{String.trim(out)}"}
-      _ -> {:error, "could not inspect Git state in #{repo_real}"}
+      {verdict, reason} when verdict in [:error, :transient] -> {verdict, reason}
+      failed -> no_answer("rev-parse", failed)
     end
   end
 
@@ -311,11 +361,8 @@ defmodule Shuttle.CommitSignature do
       {_out, 0} ->
         {:error, "Git index has unmerged conflict entries; resolve before running fibers"}
 
-      {out, :timeout} ->
-        {:error, "git ls-files --unmerged timed out: #{String.trim(out)}"}
-
-      {out, status} ->
-        {:error, "git ls-files --unmerged exited #{inspect(status)}: #{String.trim(out)}"}
+      failed ->
+        no_answer("ls-files --unmerged", failed)
     end
   end
 
@@ -324,11 +371,8 @@ defmodule Shuttle.CommitSignature do
       {out, 0} ->
         {:ok, out |> String.split(<<0>>, trim: true) |> MapSet.new(&canonical_fold/1)}
 
-      {out, :timeout} ->
-        {:error, "git ls-files timed out: #{String.trim(out)}"}
-
-      {out, status} ->
-        {:error, "git ls-files exited #{inspect(status)}: #{String.trim(out)}"}
+      failed ->
+        no_answer("ls-files", failed)
     end
   end
 
@@ -337,11 +381,8 @@ defmodule Shuttle.CommitSignature do
       {out, 0} ->
         {:ok, out |> String.split(<<0>>, trim: true) |> MapSet.new(&canonical_fold/1)}
 
-      {out, :timeout} ->
-        {:error, "git diff --cached timed out: #{String.trim(out)}"}
-
-      {out, status} ->
-        {:error, "git diff --cached exited #{inspect(status)}: #{String.trim(out)}"}
+      failed ->
+        no_answer("diff --cached", failed)
     end
   end
 
@@ -359,11 +400,8 @@ defmodule Shuttle.CommitSignature do
 
         {:ok, folded}
 
-      {out, :timeout} ->
-        {:error, "git ls-tree timed out: #{String.trim(out)}"}
-
-      {out, status} ->
-        {:error, "git ls-tree exited #{inspect(status)}: #{String.trim(out)}"}
+      failed ->
+        no_answer("ls-tree", failed)
     end
   end
 
@@ -396,12 +434,8 @@ defmodule Shuttle.CommitSignature do
           {:error, reason, cacheable?} -> {{:error, reason}, cacheable?}
         end
 
-      {out, :timeout} ->
-        {{:error, "git signature verification timed out: #{String.trim(out)}"}, false}
-
-      {out, status} ->
-        {{:error, "git signature verification exited #{inspect(status)}: #{String.trim(out)}"},
-         false}
+      failed ->
+        {no_answer("log", failed), false}
     end
   end
 
@@ -441,12 +475,8 @@ defmodule Shuttle.CommitSignature do
             {{:error, "unexpected git first-parent signature output"}, false}
         end
 
-      {out, :timeout} ->
-        {{:error, "git first-parent verification timed out: #{String.trim(out)}"}, false}
-
-      {out, status} ->
-        {{:error, "git first-parent verification exited #{inspect(status)}: #{String.trim(out)}"},
-         false}
+      failed ->
+        {no_answer("log --first-parent", failed), false}
     end
   end
 
@@ -468,8 +498,8 @@ defmodule Shuttle.CommitSignature do
              true <- p1_blob == base_blob do
           {:ok, true}
         else
-          {:transient, reason} ->
-            {{:error, reason}, false}
+          {:transient, _reason} = no_answer ->
+            {no_answer, false}
 
           _ ->
             {{:error,
@@ -503,11 +533,8 @@ defmodule Shuttle.CommitSignature do
       {_out, 1} ->
         :none
 
-      {out, :timeout} ->
-        {:transient, "git merge-base timed out: #{String.trim(out)}"}
-
-      {out, status} ->
-        {:transient, "git merge-base exited #{inspect(status)}: #{String.trim(out)}"}
+      failed ->
+        no_answer("merge-base", failed)
     end
   end
 
@@ -523,11 +550,8 @@ defmodule Shuttle.CommitSignature do
           _ -> {:transient, "unexpected git ls-tree output for #{rev}:#{tree_path}"}
         end
 
-      {out, :timeout} ->
-        {:transient, "git ls-tree timed out: #{String.trim(out)}"}
-
-      {out, status} ->
-        {:transient, "git ls-tree exited #{inspect(status)}: #{String.trim(out)}"}
+      failed ->
+        no_answer("ls-tree", failed)
     end
   end
 
@@ -569,6 +593,12 @@ defmodule Shuttle.CommitSignature do
         {:error, "unexpected git signature output", false}
     end
   end
+
+  defp no_answer(command, {out, :timeout}),
+    do: {:transient, "git #{command} timed out: #{String.trim(out)}"}
+
+  defp no_answer(command, {out, status}),
+    do: {:transient, "git #{command} exited #{inspect(status)}: #{String.trim(out)}"}
 
   defp short_sha(sha), do: String.slice(sha, 0, 9)
 
@@ -713,16 +743,18 @@ defmodule Shuttle.CommitSignature do
       else: {:error, "allowed_signers file #{real} contains no valid SSH key entries"}
   end
 
-  defp cache_key(repo_real), do: Shuttle.Env.scope_key({@cache_key_prefix, repo_real})
-
   defp read_cache(repo_real, token) do
-    case :persistent_term.get(cache_key(repo_real), nil) do
-      {^token, tree_folded, verdicts} -> {:ok, tree_folded, verdicts}
+    case Shuttle.RuntimeCache.peek({__MODULE__, repo_real}) do
+      {:ok, {^token, tree_folded, verdicts}} -> {:ok, tree_folded, verdicts}
       _ -> :miss
     end
   end
 
   defp write_cache(repo_real, token, tree_folded, verdicts) do
-    :persistent_term.put(cache_key(repo_real), {token, tree_folded, verdicts})
+    Shuttle.RuntimeCache.put(
+      {__MODULE__, repo_real},
+      {token, tree_folded, verdicts},
+      @cache_ttl_ms
+    )
   end
 end

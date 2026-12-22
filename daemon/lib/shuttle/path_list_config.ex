@@ -19,7 +19,9 @@ defmodule Shuttle.PathListConfig do
   (`stores.json` keeps `notes_only` beside `felt_stores`), and a `map_key`, a
   path-to-path map (`stores.json` keeps `allowed_signers` beside them). `<ENV>`
   replaces the whole file, so the second list and map are empty under it; a bare
-  array has neither.
+  array has neither. The map restricts what a store may do, so a key that reads
+  like a misspelt `map_key` makes the file `:malformed` rather than unrestricted;
+  other unknown keys are ignored.
 
   That shape is Go-parity surface: `internal/shuttlecli/stores.go` reimplements it and
   `internal/shuttlecli/status_test.go` pins it. It is not free to change here alone.
@@ -117,10 +119,12 @@ defmodule Shuttle.PathListConfig do
       {:ok, content} ->
         case Jason.decode(content) do
           {:ok, %{} = document} ->
-            with {:ok, paths} <- list_at(document, spec.json_key),
+            with nil <- misspelt_map_key(spec, document),
+                 {:ok, paths} <- list_at(document, spec.json_key),
                  {:ok, second} <- list_at(document, spec[:second_key]),
                  {:ok, map} <- map_at(document, spec[:map_key]),
-                 do: {:ok, {paths, second, map}}
+                 do: {:ok, {paths, second, map}},
+                 else: (_ -> {:error, :malformed})
 
           {:ok, paths} when is_list(paths) ->
             {:ok, {normalize(paths), [], %{}}}
@@ -136,6 +140,19 @@ defmodule Shuttle.PathListConfig do
         {:error, reason}
     end
   end
+
+  @doc "The unknown key of `document` that reads like a misspelt `map_key`, or nil."
+  @spec misspelt_map_key(spec(), map()) :: String.t() | nil
+  def misspelt_map_key(%{map_key: map_key} = spec, document) do
+    Enum.find(Map.keys(document), fn key ->
+      word = String.downcase(key)
+
+      key not in [spec.json_key, spec[:second_key], map_key] and
+        (String.contains?(map_key, word) or String.jaro_distance(word, map_key) > 0.75)
+    end)
+  end
+
+  def misspelt_map_key(_spec, _document), do: nil
 
   defp list_at(_document, nil), do: {:ok, []}
 

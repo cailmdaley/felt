@@ -1,12 +1,12 @@
 defmodule Shuttle.FiberDoc do
   @moduledoc """
-  Read fiber frontmatter and prepare surgical edits. Snapshot-based writes use
+  Read fiber frontmatter and replace whole documents. Replacements use
   Shuttle's locked compare-and-swap writer; a changed source document refuses
   the edit rather than replacing another writer's content. Standing lifecycle
   decisions use `Shuttle.LifecycleStore`'s run-conditional writer.
   """
 
-  alias Shuttle.{FeltStores, FrontmatterEdit}
+  alias Shuttle.FeltStores
 
   @doc """
   Read a fiber by id, returning `{:ok, path, raw_fm, frontmatter, body}`.
@@ -68,25 +68,6 @@ defmodule Shuttle.FiberDoc do
     error -> {:error, "malformed fiber document #{path}: #{Exception.message(error)}"}
   end
 
-  @doc """
-  Apply `ops` only if the document still matches `raw_fm` and `body`. Shuttle
-  checks the source digest after acquiring the canonical felt lock and commits
-  the patch atomically. A stale or missing document raises without writing.
-  """
-  @spec write!(String.t(), String.t(), String.t(), [FrontmatterEdit.op()], keyword()) :: :ok
-  def write!(path, raw_fm, body, ops, opts \\ []) do
-    original_body = Keyword.get(opts, :before_body, body)
-    original = "---\n" <> ensure_single_trailing_newline(raw_fm) <> "---" <> original_body
-    new_fm = raw_fm |> FrontmatterEdit.apply(ops) |> ensure_single_trailing_newline()
-
-    updated = "---\n" <> new_fm <> "---" <> body <> ensure_trailing_newline(body)
-
-    case replace(path, original, updated) do
-      :ok -> :ok
-      {:error, reason} -> raise reason
-    end
-  end
-
   @doc "Replace an exact source image under the canonical lock, refusing concurrent edits."
   def replace(path, original, updated) do
     request = %{
@@ -119,11 +100,6 @@ defmodule Shuttle.FiberDoc do
   end
 
   defp split_frontmatter(_), do: {:error, "missing opening frontmatter delimiter"}
-
-  defp ensure_single_trailing_newline(text), do: String.trim_trailing(text, "\n") <> "\n"
-
-  defp ensure_trailing_newline(""), do: ""
-  defp ensure_trailing_newline(body), do: if(String.ends_with?(body, "\n"), do: "", else: "\n")
 
   @doc """
   Deeply string-key a decoded map — every nested map's keys too, lists mapped

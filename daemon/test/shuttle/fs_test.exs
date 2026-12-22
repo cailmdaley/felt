@@ -40,7 +40,6 @@ defmodule Shuttle.FSTest do
       ["one\n", "two\n"] = Enum.to_list(FS.stream!(path))
       [^path] = FS.wildcard(root <> "/**/data")
       :ok = FS.chmod(path, 0o600)
-      :ok = FS.touch(path)
       :ok = FS.write_atomic(path, "atomic")
       {:ok, 6} = FS.copy(path, path <> ".copy")
       :ok = FS.rename(path, path <> ".moved")
@@ -90,9 +89,6 @@ defmodule Shuttle.FSTest do
     true = local.mtime != universal.mtime
     {:ok, posix} = FS.stat(path, time: :posix)
     true = is_integer(posix.mtime)
-    :ok = FS.touch(path)
-    {:ok, touched} = File.stat(path, time: :posix)
-    true = abs(touched.mtime - System.os_time(:second)) < 5
     IO.puts("utc-ok")
     """
 

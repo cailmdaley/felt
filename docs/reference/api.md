@@ -65,7 +65,7 @@ With `~/.config/shuttle/people.json` active ([Who may call the daemon](../shuttl
 ### Worker delivery
 
 - **`POST /dispatch`** takes `{fiber_id, force?, ad_hoc?, resume_mode?, user_message?, from?, reply_to?, images?, project_dir?, existing_only?, document?, carry?, fiber_path?, origin?}`.
-  - `images`: up to 8 base64 PNG/JPEG/GIF/WebP objects (20 MiB total; 32 MiB request cap), stored under `<data dir>/images/<sha256>.<ext>` and appended as `[Image: <path>]`.
+  - `images`: up to 8 base64 PNG/JPEG/GIF/WebP objects (20 MiB total; 32 MiB request cap), stored under `<data dir>/images/<sha256>.<ext>` for 30 days after the last send and appended as `[Image: <path>]`.
   - `resume_mode`: `previous`, `fresh`, `continue` (live → paste; clean handoff → fresh; otherwise resume/cold start), or omitted (autonomous rule). `existing_only: true` requires a live worker (`422 no_live_worker`).
   - Forced starts validate `project_dir` and arm/reopen before spawning (`422 {reason: "arm_refused", host, message, needs?}`; `needs: "project_dir"` prompts resend with confirmed `project_dir`). Poller call timeouts (30s) answer `202 {queued: true, reason: "poller_busy"}`.
 - **`POST /deliver`** takes `{fiber_id, text, from?, message_id?, not_before?, context_only?, wake?, resume_mode?, notify_when_idle?, attachments?, live_input?, person?, origin?}`.

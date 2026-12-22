@@ -58,8 +58,10 @@ The operator-facing lifecycle is in [Lifecycle](../shuttle/lifecycle.md).
   (`Delivery.inbox_gate/2`), and every launch asks it again in
   `Dispatcher.dispatch/2` on the document it has just re-read, since an id can
   name another file there than the one admitted. The refusal is
-  `{:notes_only, message}`. An unreadable or malformed registry keeps the lists
-  last read.
+  `{:notes_only, message}`, or `{:backend_not_ready, message}` while a signature
+  check has no answer (Git is changing the store, or timed out), which the next
+  poll retries; meanwhile the Poller keeps that store's rows as last accepted. An
+  unreadable or malformed registry keeps the lists last read.
 - **The Poller acts on no notes-only row.** `Discovery.candidates/2` returns only
   the rows whose store may start work, and the document cache, the uid, slug and
   store maps, addresses, pulses, standing runs and thread inputs are all built

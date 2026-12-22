@@ -237,17 +237,17 @@ defmodule Shuttle.Application do
     local = for {Shuttle.Local, child} <- optional, do: child
     fleet = for {Shuttle.Fleet, child} <- optional, do: child
 
-    core =
+    relay =
       if Shuttle.Env.app(:start_voice_transcript_relay, true),
-        do: core ++ [Shuttle.Voice.TranscriptRelay],
-        else: core
+        do: [Shuttle.Voice.TranscriptRelay],
+        else: []
 
-    core =
+    voice =
       if Shuttle.Env.app(:start_voice, true),
-        do: core ++ [Shuttle.Voice, Shuttle.RexFocus, Shuttle.Speaker],
-        else: core
+        do: [Shuttle.Voice, Shuttle.RexFocus, Shuttle.Speaker],
+        else: []
 
-    Enum.map(core, &Supervisor.child_spec(&1, [])) ++
+    Enum.map(core ++ [{Shuttle.VoiceServices, relay ++ voice}], &Supervisor.child_spec(&1, [])) ++
       [
         endpoint,
         Supervisor.child_spec({Shuttle.Local, local}, []),

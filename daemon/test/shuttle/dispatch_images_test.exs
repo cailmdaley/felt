@@ -33,6 +33,32 @@ defmodule Shuttle.DispatchImagesTest do
     assert {:ok, "[Image: " <> _} = DispatchImages.attach(nil, [image])
   end
 
+  # Catches images that stay forever, and a sweep that takes one just sent
+  # again because it was first pasted long ago.
+  test "the hourly housekeeping pass deletes images last sent over 30 days ago", %{dir: dir} do
+    images = Path.join(dir, "images")
+
+    send_image = fn pixels ->
+      image = %{"data" => Base.encode64(@png <> pixels)}
+      {:ok, "[Image: " <> rest} = DispatchImages.attach(nil, [image])
+      String.trim_trailing(rest, "]")
+    end
+
+    old = send_image.("old")
+    recent = send_image.("recent")
+    again = send_image.("again")
+    day = 24 * 60 * 60
+    File.touch!(old, System.os_time(:second) - 31 * day)
+    File.touch!(recent, System.os_time(:second) - 29 * day)
+    File.touch!(again, System.os_time(:second) - 31 * day)
+    assert send_image.("again") == again
+
+    rotator = start_supervised!({Shuttle.LogRotator, paths: [], name: nil})
+    assert Shuttle.LogRotator.rotate_now(rotator) == []
+
+    assert Enum.sort(File.ls!(images)) == Enum.sort([Path.basename(recent), Path.basename(again)])
+  end
+
   test "refuses what is not an image" do
     assert {:error, _} = DispatchImages.attach("x", [%{"data" => Base.encode64("#!/bin/sh")}])
     assert {:error, _} = DispatchImages.attach("x", [%{"data" => "not base64!"}])
