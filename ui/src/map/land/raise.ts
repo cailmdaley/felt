@@ -573,19 +573,23 @@ export function* raise(src: LandSource, finest = 1024): Generator<Land | undefin
   }
 
   /**
-   * Rivers from their first stream to the sea, wider and surer the more rain they carry. Each cell
+   * Rivers from their spring to the sea, wider and surer the more rain they carry. Each cell
    * draws the stretch to the one it drains to, so a river is as strong on a slant as along the grid.
    */
   function channels(n: number, d: number, land: Uint8Array, rivers: Rivers): Uint8Array {
     const river = new Uint8Array(n * n),
-      { order, flow, to, count } = rivers
-    for (let q = 0; q < count; q++) {
+      { order, flow, to, len, count } = rivers,
+      // how far each stretch has come from its spring: a stream starts as a thread
+      come = new Float32Array(n * n)
+    for (let q = count - 1; q >= 0; q--) {
       const i = order[q],
         a = flow[i]
-      if (a < 7) continue
-      const wide = min(0.26, 0.02 + 0.024 * sqrt(a / 7)) / d,
+      if (a < 4) continue
+      if (to[i] >= 0) come[to[i]] = max(come[to[i]], come[i] + len[i])
+      const grown = 0.4 + 0.6 * ramp(0, 5, come[i]),
+        wide = (grown * min(0.26, 0.02 + 0.024 * sqrt(a / 7))) / d,
         reach = max(1.5, 2 * wide),
-        deep = 255 * min(1, 0.5 + 0.062 * sqrt(a / 7)),
+        deep = 255 * min(1, 0.5 + 0.062 * sqrt(a / 7)) * grown,
         r = ceil(reach)
       const down = to[i] < 0 ? i : to[i],
         x = i % n,
