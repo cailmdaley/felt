@@ -76,7 +76,7 @@ defmodule ShuttleWeb.MapTerrainControllerTest do
 
     assert is_binary(body["generatedAt"])
     assert is_map(body["origins"])
-    assert body["mapConfig"] == %{"seas" => %{}, "pins" => %{}, "quiet" => []}
+    assert body["mapConfig"] == %{"quiet" => []}
     assert [%{"id" => "atlas", "total" => 5, "cities" => 1, "kind" => "project"}] = body["continents"]
     assert is_list(body["areas"])
     assert is_list(body["areaLinks"])

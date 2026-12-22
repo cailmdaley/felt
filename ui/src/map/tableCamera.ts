@@ -110,6 +110,14 @@ export function screenToTable(v: TableView, vp: Viewport, p: Point, y = v.y): Gr
   return { x: f.eye[0] + (d[0] / level) * far, z: f.eye[2] + (d[2] / level) * far }
 }
 
+/** The place at height `y` that shows at a screen point; null where the eye looks over or under it. */
+export function placeAt(v: TableView, vp: Viewport, p: Point, y: number): Ground | null {
+  const f = frame(v, vp)
+  const d = ray(f, vp, p)
+  const t = (y - f.eye[1]) / d[1]
+  return t > 0 && Number.isFinite(t) ? { x: f.eye[0] + d[0] * t, z: f.eye[2] + d[2] * t } : null
+}
+
 /** Where a place shows on the screen, and how far in front of the eye it is; null when it is behind. */
 export function tableToScreen(v: TableView, vp: Viewport, at: Ground, y = 0): (Point & { depth: number }) | null {
   const f = frame(v, vp)

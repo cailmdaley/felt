@@ -1,19 +1,32 @@
 // @vitest-environment jsdom
-import * as THREE from 'three'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { settle } from '../board/testFixtures.js'
 import { mapTerrainFixture } from '../../harness/map-fixtures.js'
-import { layout, key, RADIUS, unworld, world } from './layout.js'
+import { CountingGl } from './land/countingGl.js'
+import { Engine } from './land/engine.js'
+import { layout } from './layout.js'
 import { MapPage } from '../pages/MapPage.js'
+import type { TableView } from './tableCamera.js'
 import { TREE_FLAG_FIBER, TREE_FLAG_UNTENDED } from './tree.js'
-import type { TreeRow } from './types.js'
+import type { AtlasLayout, LandHex, TreeRow } from './types.js'
+import { buildWorld, type World } from './world.js'
 
-function mountPageWithMockRenderer(): {
-  page: MapPage
-  render: ReturnType<typeof vi.fn>
-  flushRaf: (now: number) => boolean
-  hasPendingRaf: () => boolean
-} {
+type Inside = Record<string, unknown> & {
+  atlas: AtlasLayout | null
+  view: TableView
+  pinned: { id?: string } | null
+  bundle: ReturnType<typeof mapTerrainFixture>
+}
+
+/** The fixture's world, raised once for every test. */
+let raised: World | undefined
+const world = (): World => {
+  raised ??= Object.assign({}, ...[...buildWorld({ bundle: mapTerrainFixture(), finest: 256 }, { shapes: new Map(), atlas: null, land: null, towns: null })].filter(Boolean)) as World
+  return { land: raised.land, atlas: structuredClone(raised.atlas), towns: structuredClone(raised.towns) }
+}
+
+/** A page whose graphics card draws nothing, and whose frames come when the test says. */
+function mountPage() {
   let nextId = 1
   const pending = new Map<number, FrameRequestCallback>()
   vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
@@ -24,30 +37,14 @@ function mountPageWithMockRenderer(): {
   vi.stubGlobal('cancelAnimationFrame', (id: number) => {
     pending.delete(id)
   })
-
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(((kind: string) => (kind === 'webgl2' ? new CountingGl(1280, 720).context : null)) as never)
+  const render = vi.spyOn(Engine.prototype, 'render').mockImplementation(() => {})
   const page = new MapPage({ base: '', route: { page: 'map', inRex: false, inMap: false }, navigate: vi.fn() })
   document.body.append(page.el)
-  const render = vi.fn()
-  const p = page as unknown as Record<string, unknown>
-  p.renderer = {
-    setRenderTarget: vi.fn(),
-    render,
-    setPixelRatio: vi.fn(),
-    setSize: vi.fn(),
-    dispose: vi.fn(),
-    domElement: document.createElement('canvas'),
-  }
-  p.scene = new THREE.Scene()
-  p.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 1000)
-  p.pixelRT = { setSize: vi.fn(), dispose: vi.fn(), texture: { minFilter: 0, magFilter: 0, needsUpdate: false } }
-  p.postScene = new THREE.Scene()
-  p.postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1)
-  p.sun = new THREE.DirectionalLight()
-  const tex = () => ({ offset: new THREE.Vector2(), dispose: vi.fn() })
-  p.textures = { sea: tex(), foam: tex(), shallow: tex(), river: tex() }
-
+  const p = page as unknown as Inside
   return {
     page,
+    p,
     render,
     flushRaf(now: number): boolean {
       if (pending.size === 0) return false
@@ -57,11 +54,35 @@ function mountPageWithMockRenderer(): {
       return true
     },
     hasPendingRaf: () => pending.size > 0,
+    call: (name: string, ...args: unknown[]) => (p[name] as (...a: unknown[]) => unknown).apply(page, args),
   }
 }
 
-describe('MapPage render loop', () => {
+/** The same page with the fixture's world on screen, as after its first load. */
+function mountShown(change: (w: World) => void = () => {}) {
+  const m = mountPage()
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })))
+  m.p.scheduleCompositePoll = vi.fn()
+  m.p.refreshTerrain = vi.fn(async () => undefined)
+  const w = world()
+  m.p.bundle = mapTerrainFixture()
+  m.call('openLandscape')
+  m.call('placeWorld', w)
+  m.call('restate')
+  change(w)
+  m.call('dress', true, false)
+  m.call('showWorld')
+  return m
+}
+
+const touch = (media: string) => ({ matches: media.includes('coarse'), media, addEventListener() {}, removeEventListener() {} })
+
+describe('MapPage', () => {
   const pages: MapPage[] = []
+  const open = <T extends { page: MapPage }>(m: T): T => {
+    pages.push(m.page)
+    return m
+  }
 
   beforeEach(() => {
     sessionStorage.clear()
@@ -72,117 +93,111 @@ describe('MapPage render loop', () => {
   afterEach(() => {
     for (const p of pages.splice(0)) p.dispose()
     document.body.replaceChildren()
+    vi.useRealTimers()
     vi.unstubAllGlobals()
   })
 
   it('shows an ask on a quiet continent as resting, and says why a first world did not come up', () => {
-    const { page } = mountPageWithMockRenderer()
-    pages.push(page)
-    const p = page as unknown as Record<string, unknown> & {
-      bundle: ReturnType<typeof mapTerrainFixture>
-      atlas: ReturnType<typeof layout> | null
-      restate(): void
-      failWorld(err: unknown): void
-    }
+    const { page, p, call } = open(mountPage())
     const bundle = mapTerrainFixture()
     const asks = bundle.cities.filter(c => c.state === 'ask')
     const quiet = asks[0].continent
     p.bundle = { ...bundle, mapConfig: { ...bundle.mapConfig, quiet: [quiet] } }
     p.atlas = layout(bundle)
-    p.restate()
+    call('restate')
     const asking = p.atlas.fibers.filter(f => f.state === 'ask')
     expect(asking.map(f => f.id).sort()).toEqual(asks.filter(c => c.continent !== quiet).map(c => c.id).sort())
 
     vi.spyOn(console, 'error').mockImplementation(() => {})
-    p.failWorld(new Error('no room left'))
+    call('failWorld', new Error('no room left'))
     const cover = page.el.querySelector<HTMLElement>('.map-loading')!
     expect(cover.hidden).toBe(false)
     expect(cover.textContent).toContain('no room left')
     expect(cover.querySelector<HTMLElement>('.map-retry')!.hidden).toBe(false)
   })
 
-  it('sleeps once the last moving boat leaves the viewport and wakes when panned back onto it', () => {
-    const { page, render, flushRaf, hasPendingRaf } = mountPageWithMockRenderer()
-    pages.push(page)
+  it('shows the whole world at first, and the place it was left at after that, before the cover lifts', () => {
+    const first = open(mountShown())
+    const cover = () => first.page.el.querySelector<HTMLElement>('.map-loading')!
+    expect(cover().hidden).toBe(true)
+    expect(first.render).toHaveBeenCalled()
+    const whole = first.p.view.dist
+    sessionStorage.setItem('fleet-map:view', JSON.stringify({ x: 3, z: -2, y: 0.4, dist: whole / 5, selection: null, lens: null }))
+    const again = open(mountShown())
+    expect(again.p.view).toMatchObject({ x: 3, z: -2, dist: whole / 5 })
+    // A view kept by the old map says nothing about this one.
+    sessionStorage.setItem('fleet-map:view', JSON.stringify({ cx: 3, cz: -2, upp: 0.05, selection: null, lens: null }))
+    expect(open(mountShown()).p.view.dist).toBeCloseTo(whole, 6)
+    // It raises the whole world three times over.
+  }, 20_000)
 
-    const p = page as unknown as Record<string, unknown>
-    const mesh = { visible: true, setMatrixAt: vi.fn(), instanceMatrix: { needsUpdate: false } }
-    const part = () => ({ x: 0, y: 0, z: 0, sx: 1, sy: 1, sz: 1, rotation: 0, owner: null, biome: null, mesh, index: 0 })
-    // Region zoom (upp = 0.05 -> lodTier >= 1, visible width 64 units at 1280px).
-    // Boat starts on screen (x = 0) and sails off screen (x = 200) within a few ambient frames.
-    p.view = { cx: 0, cz: 0, upp: 0.05 }
-    p.settledKey = '0.000,0.000,0.05000'
-    page.el.dataset.view = '0.000,0.000,0.05000'
-    p.boats = [
-      {
-        pts: [{ x: 0, z: 0 }, { x: 200, z: 0 }],
-        phase0: 0,
-        speed: 4,
-        y0: 0,
-        hull: part(),
-        deck: part(),
-        mast: part(),
-        mainSail: part(),
-        jibSail: part(),
-        wake: part(),
-      },
-    ]
-
-    // Kick off the loop through a real DOM event on the map.
-    page.el.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
-    expect(hasPendingRaf()).toBe(true)
-
-    // Frame 1: boat is on screen (x ≈ 12.8), so ambient stays active.
-    let now = 100
-    expect(flushRaf(now)).toBe(true)
-    const rendersAfterFirst = render.mock.calls.length
-    expect(rendersAfterFirst).toBeGreaterThan(0)
-    expect(hasPendingRaf()).toBe(true)
-
-    // Advance ambient frames until the boat sails off screen and the loop sleeps.
-    let ticks = 0
-    while (hasPendingRaf() && ticks < 20) {
-      now += 60
-      flushRaf(now)
-      ticks++
+  it('draws while the eye travels, breathes while a light is in view, then sleeps until something stirs it', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] })
+    const { page, render, flushRaf, hasPendingRaf } = open(mountShown())
+    let now = performance.now()
+    /** Runs `ms` of the page's life at 60 frames a second and returns how many of them it drew. */
+    const live = (ms: number): number => {
+      const before = render.mock.calls.length
+      for (const end = now + ms; now < end; ) {
+        now += 16
+        vi.advanceTimersByTime(16)
+        flushRaf(now)
+      }
+      return render.mock.calls.length - before
     }
-    expect(ticks).toBeGreaterThanOrEqual(2)
+    live(3000)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '+', bubbles: true, cancelable: true }))
+    expect(live(320)).toBeGreaterThan(12)
+    live(2000)
+    // At most ten breaths a second.
+    const breaths = live(5000)
+    expect(breaths).toBeGreaterThan(20)
+    expect(breaths).toBeLessThanOrEqual(50)
+    live(20_000)
+    expect(live(5000)).toBe(0)
     expect(hasPendingRaf()).toBe(false)
-    const rendersAtSleep = render.mock.calls.length
-    expect(rendersAtSleep).toBeGreaterThan(rendersAfterFirst)
-
-    // Pan the camera to where the boat is now and wake through a DOM event: it stays awake at the ambient rate.
-    const hull = (p.boats as Array<{ hull: { x: number; z: number } }>)[0].hull
-    p.view = { cx: hull.x, cz: hull.z, upp: 0.05 }
-    const nextKey = `${hull.x.toFixed(3)},${hull.z.toFixed(3)},0.05000`
-    p.settledKey = nextKey
-    page.el.dataset.view = nextKey
     page.el.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
-    now += 60
-    expect(flushRaf(now)).toBe(true)
-    const rendersAfterWake = render.mock.calls.length
-    expect(rendersAfterWake).toBeGreaterThan(rendersAtSleep)
-    // Subsequent ambient tick still draws because the boat is on screen again.
-    now += 60
-    expect(flushRaf(now)).toBe(true)
-    expect(render.mock.calls.length).toBeGreaterThan(rendersAfterWake)
     expect(hasPendingRaf()).toBe(true)
   })
 
-  it('wakes a sleeping page when the options menu opens and closes, and opens shortcut help on ? or menu item', async () => {
-    const { page, render, flushRaf, hasPendingRaf } = mountPageWithMockRenderer()
-    pages.push(page)
-    await settle()
+  it('under a finger: draws fewer pixels while it drags, and every pixel at rest', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] })
+    vi.stubGlobal('matchMedia', touch)
+    vi.stubGlobal('devicePixelRatio', 3)
+    const { p, call, render, flushRaf } = open(mountShown())
+    p.pickTarget = () => null
+    let now = performance.now()
+    const live = (frames: number) => {
+      for (let i = 0; i < frames; i++) {
+        now += 16
+        vi.advanceTimersByTime(16)
+        flushRaf(now)
+      }
+    }
+    const scale = () => render.mock.calls.at(-1)![5] as number
+    live(200)
+    expect(scale()).toBe(1)
+    call('dispatch', { type: 'down', id: 1, kind: 'touch', p: { x: 100, y: 200 }, t: now, button: 0 })
+    for (let i = 1; i < 12; i++) {
+      call('dispatch', { type: 'move', id: 1, p: { x: 100 + i * 9, y: 200 }, t: now })
+      live(1)
+    }
+    expect(scale()).toBeLessThan(1)
+    call('dispatch', { type: 'cancel', id: 1, t: now })
+    live(60)
+    expect(scale()).toBe(1)
+  })
 
-    const p = page as unknown as Record<string, unknown>
-    p.settledKey = '0.000,0.000,0.20000'
-    page.el.dataset.view = '0.000,0.000,0.20000'
-    // Draw once and let the loop sleep (no boats/ambient things on screen).
-    page.el.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
-    flushRaf(100)
-    flushRaf(160)
-    expect(hasPendingRaf()).toBe(false)
-    const beforeOpen = render.mock.calls.length
+  it('wakes a sleeping page when the options menu opens and closes, and opens shortcut help on ? or menu item', async () => {
+    const { page, flushRaf, hasPendingRaf } = open(mountShown())
+    await settle()
+    let now = performance.now()
+    const sleep = () => {
+      now += 60_000
+      for (let i = 0; i < 20 && hasPendingRaf(); i++) flushRaf((now += 200))
+      expect(hasPendingRaf()).toBe(false)
+    }
+    sleep()
 
     // Opening the ⋯ options popover wakes the loop.
     const opener = page.el.querySelector<HTMLButtonElement>('.map-menu-btn')!
@@ -191,15 +206,8 @@ describe('MapPage render loop', () => {
     await settle()
     const popover = page.el.querySelector('ui-popover') as HTMLElementTagNameMap['ui-popover']
     expect(popover.open).toBe(true)
-    expect(page.el.querySelector('.map-terrain-popover')).toBeNull()
     expect(hasPendingRaf()).toBe(true)
-
-    let now = 220
-    flushRaf(now)
-    expect(render.mock.calls.length).toBeGreaterThan(beforeOpen)
-    for (let i = 0; i < 10 && hasPendingRaf(); i++) flushRaf((now += 60))
-    expect(hasPendingRaf()).toBe(false)
-    const beforeEsc = render.mock.calls.length
+    sleep()
 
     // Pressing Escape on the focused control closes the popover, returns focus to ⋯, and wakes the loop again.
     ;(document.activeElement ?? window).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
@@ -207,8 +215,6 @@ describe('MapPage render loop', () => {
     expect(popover.open).toBe(false)
     expect(document.activeElement).toBe(opener)
     expect(hasPendingRaf()).toBe(true)
-    flushRaf((now += 60))
-    expect(render.mock.calls.length).toBeGreaterThan(beforeEsc)
 
     // Pressing ? opens the board's KeymapHelp with the Map section, and ? closes it.
     window.dispatchEvent(new KeyboardEvent('keydown', { key: '?', shiftKey: true, bubbles: true, cancelable: true }))
@@ -232,124 +238,80 @@ describe('MapPage render loop', () => {
   })
 
   it('letters continents across their land with inline state counts and hands over to countries on zoom', () => {
-    const { page } = mountPageWithMockRenderer()
-    pages.push(page)
-
-    const atlas = layout(mapTerrainFixture())
-    const p = page as unknown as Record<string, unknown>
-    p.atlas = atlas
-    p.contMap = new Map(atlas.continents.map(c => [c.id, c]))
-    p.regionById = new Map((atlas.regions ?? []).map(r => [r.id, r]))
-    ;(p.createLabels as () => void).call(page)
-
+    const { p, call } = open(mountShown())
     const labelEls = p.labelEls as Array<{
       kind: string
       el: HTMLButtonElement
       nameEl?: HTMLSpanElement
+      p: { x: number; y: number; z: number }
       continent?: { id: string; name: string; shared: boolean; total: number }
-      maxChildExtent?: number
     }>
-    const meridian = labelEls.find(l => l.kind === 'continent' && l.continent?.name === 'Meridian')!
-    const shoals = labelEls.find(l => l.kind === 'continent' && l.continent?.name === 'Shoals')!
-    expect(meridian).toBeTruthy()
-    expect(shoals).toBeTruthy()
+    const named = (name: string) => labelEls.find(l => l.kind === 'continent' && l.continent?.name === name)!
+    const meridian = named('Meridian')
+    const shoals = named('Shoals')
     expect(meridian.nameEl?.childElementCount).toBe('Meridian'.length)
     expect(meridian.el.textContent).toContain('Meridian')
     expect(meridian.el.querySelector('.shared-mark')).toBeNull()
     // Its threads wait for review, which a name does not count; Solstice has one that asks.
     expect(meridian.el.querySelector('.cl-counts')).toBeNull()
-    const solstice = labelEls.find(l => l.kind === 'continent' && l.continent?.name === 'Solstice')!
-    expect(solstice.el.querySelector('.cl-counts')?.textContent).toBe('◆1')
+    expect(named('Solstice').el.querySelector('.cl-counts')?.textContent).toBe('◆1')
     expect(shoals.el.classList.contains('islet')).toBe(true)
     expect(shoals.nameEl?.childElementCount).toBe('Shoals'.length)
 
-    const labelWanted = p.labelWanted as (l: unknown, sel: boolean, town: ReadonlySet<string>) => boolean
     const emptyTown = new Set<string>()
-    // World zoom (upp > TIER0): every continent — including 5-cell islets — is named even with names off.
-    p.view = { cx: 0, cz: 0, upp: 0.2 }
-    expect(labelWanted.call(page, meridian, false, emptyTown)).toBe(true)
-    expect(labelWanted.call(page, shoals, false, emptyTown)).toBe(true)
+    const wanted = (l: unknown, sel = false) => call('labelWanted', l, sel, emptyTown)
+    const whole = p.view
+    /** The eye over `at`, `k` times as near as where it sees the whole world. */
+    const near = (k: number, at = meridian.p): void => {
+      p.view = { x: at.x, y: at.y, z: at.z, dist: whole.dist / k }
+    }
+    // From afar every continent, small islands too, is named even with names off.
+    expect(wanted(meridian)).toBe(true)
+    expect(wanted(shoals)).toBe(true)
 
-    // Region names are hidden by default when zoomed in; only selection/ancestors/search show until toggled on.
+    // Region names are hidden when zoomed in; only what is selected is named until they are turned on.
     const areaLabel = labelEls.find(l => l.kind === 'area')!
-    expect(areaLabel).toBeTruthy()
-    p.view = { cx: 0, cz: 0, upp: 0.03 }
-    expect(labelWanted.call(page, meridian, false, emptyTown)).toBe(false)
-    expect(labelWanted.call(page, meridian, true, emptyTown)).toBe(true)
-    expect(labelWanted.call(page, shoals, false, emptyTown)).toBe(false)
-    expect(labelWanted.call(page, areaLabel, false, emptyTown)).toBe(false)
-    expect(labelWanted.call(page, areaLabel, true, emptyTown)).toBe(true)
+    near(12)
+    expect(wanted(meridian)).toBe(false)
+    expect(wanted(meridian, true)).toBe(true)
+    expect(wanted(shoals)).toBe(false)
+    expect(wanted(areaLabel)).toBe(false)
+    expect(wanted(areaLabel, true)).toBe(true)
 
-    // Pressing N toggles place names on and persists the choice in sessionStorage.
+    // Pressing N toggles place names on and keeps the choice for the session.
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true }))
     expect(p.showNames).toBe(true)
-    expect(labelWanted.call(page, meridian, false, emptyTown)).toBe(false)
-    expect(labelWanted.call(page, meridian, true, emptyTown)).toBe(true)
-    expect(labelWanted.call(page, shoals, false, emptyTown)).toBe(true)
     expect(JSON.parse(sessionStorage.getItem('fleet-map:view') || '{}').names).toBe(true)
-
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'N', bubbles: true }))
     expect(p.showNames).toBe(false)
     expect(JSON.parse(sessionStorage.getItem('fleet-map:view') || '{}').names).toBe(false)
 
-    // Continent labels size by on-screen land extent at world zoom and keep full size closer in.
+    // A continent's name is sized by its land on screen from afar.
     const tiers = ['xs', 'sm', 'md', 'lg', 'xl', '2xl']
     const rankOf = (el: HTMLElement) => tiers.indexOf(el.dataset.size ?? '2xl')
-    p.view = { cx: 0, cz: 0, upp: 0.25 }
-    ;(p.positionLabels as () => void).call(page)
+    p.view = whole
+    call('positionLabels')
     expect(rankOf(meridian.el)).toBeGreaterThan(rankOf(shoals.el))
-    expect(rankOf(meridian.el)).toBeLessThan(tiers.indexOf('2xl'))
-
-    p.view = { cx: meridian.continent ? atlas.continents[0].x : 0, cz: meridian.continent ? atlas.continents[0].z : 0, upp: 0.04 }
-    ;(p.positionLabels as () => void).call(page)
-    expect(meridian.el.dataset.size).toBeUndefined()
-  })
-
-  it('under a finger: a press that ran at fewer pixels rests at every pixel, though the camera never moved', () => {
-    vi.stubGlobal('matchMedia', (media: string) => ({ matches: media.includes('coarse'), media, addEventListener() {}, removeEventListener() {} }))
-    const { page, flushRaf } = mountPageWithMockRenderer()
-    pages.push(page)
-    const p = page as unknown as Record<string, unknown>
-    ;(p.onResize as () => void).call(page)
-    p.pickTarget = () => null
-    const target = (p.pixelRT as { setSize: ReturnType<typeof vi.fn> }).setSize
-    page.el.dataset.view = 'here'
-    let now = performance.now()
-    const frames = (n: number) => { for (let i = 0; i < n; i++) flushRaf((now += 40)) }
-    ;(p.invalidate as () => void).call(page)
-    frames(3)
-    const width = (p.viewportSize as () => { width: number }).call(page).width
-    const drawn = () => target.mock.calls.at(-1)![0] as number
-    const dispatch = (e: object) => (p.dispatch as (e: object) => void).call(page, e)
-    dispatch({ type: 'down', id: 1, kind: 'touch', p: { x: 100, y: 200 }, t: now, button: 0 })
-    frames(20)
-    expect(drawn()).toBeLessThan(width)
-    dispatch({ type: 'cancel', id: 1, t: now })
-    frames(3)
-    expect(drawn()).toBe(width)
   })
 
   it('under a finger: walks to each asking thread, points to those off screen, and a double-tap takes its first tap back', () => {
-    vi.stubGlobal('matchMedia', (media: string) => ({ matches: media.includes('coarse'), media, addEventListener() {}, removeEventListener() {} }))
+    vi.stubGlobal('matchMedia', touch)
     vi.stubGlobal('innerWidth', 390)
     vi.stubGlobal('innerHeight', 844)
-    const { page, flushRaf } = mountPageWithMockRenderer()
-    pages.push(page)
-    const atlas = layout(mapTerrainFixture())
-    // Two threads ask, as far apart as the world allows.
-    const cities = [...atlas.fibers].sort((a, b) => a.x - b.x)
-    const asking = [cities[0], cities[cities.length - 1]]
-    for (const f of atlas.fibers) if (f.state === 'ask') f.state = 'resting'
-    for (const f of asking) f.state = 'ask'
-    const p = page as unknown as Record<string, unknown>
-    p.atlas = atlas
-    p.contMap = new Map(atlas.continents.map(c => [c.id, c]))
-    p.regionById = new Map((atlas.regions ?? []).map(r => [r.id, r]))
-    p.worldBox = { minX: -200, maxX: 200, minZ: -200, maxZ: 200 }
-    ;(p.onResize as () => void).call(page)
+    let asking: string[] = []
+    const { page, p, call, flushRaf } = open(
+      mountShown(({ atlas }) => {
+        // Two threads ask, as far apart as the world allows.
+        const cities = [...atlas.fibers].sort((a, b) => a.x - b.x)
+        const two = [cities[0], cities[cities.length - 1]]
+        for (const f of atlas.fibers) if (f.state === 'ask') f.state = 'resting'
+        for (const f of two) f.state = 'ask'
+        asking = two.map(f => f.id)
+      }),
+    )
 
     const dock = page.el.querySelector<HTMLElement>('.map-dock')!
-    const pinned = () => (p.pinned as { id: string } | null)?.id ?? null
+    const pinned = () => p.pinned?.id ?? null
     let now = performance.now()
     const land = () => {
       now = performance.now() + 5000
@@ -361,7 +323,7 @@ describe('MapPage render loop', () => {
     // Close in on the first: the other lies off screen, and the map's edge says so.
     dock.querySelector<HTMLButtonElement>('.map-dock-ask')!.click()
     const first = pinned()!
-    expect(asking.map(f => f.id)).toContain(first)
+    expect(asking).toContain(first)
     land()
     expect(beacons()).toHaveLength(1)
     const next = page.el.querySelector<HTMLButtonElement>('.map-next')!
@@ -379,180 +341,73 @@ describe('MapPage render loop', () => {
 
     // A double-tap on the sea zooms in and keeps the thread selected.
     p.pickTarget = () => null
-    const upp = (p.view as { upp: number }).upp
-    const dispatch = (e: object) => (p.dispatch as (e: object) => void).call(page, e)
+    const { dist } = p.view
     const q = { x: 100, y: 200 }
     for (const [id, t] of [[1, 0], [2, 150]]) {
-      dispatch({ type: 'down', id, kind: 'touch', p: q, t, button: 0 })
-      dispatch({ type: 'up', id, p: q, t: t + 30 })
+      call('dispatch', { type: 'down', id, kind: 'touch', p: q, t, button: 0 })
+      call('dispatch', { type: 'up', id, p: q, t: t + 30 })
       if (id === 1) expect(pinned()).toBeNull()
     }
     expect(pinned()).toBe(first)
     land()
-    expect((p.view as { upp: number }).upp).toBeCloseTo(upp / 2, 6)
+    expect(p.view.dist / dist).toBeCloseTo(0.5, 1)
 
     // The place is remembered past the tab.
     sessionStorage.clear()
     expect(JSON.parse(localStorage.getItem('fleet-map:view') || '{}').selection).toContain('thread:')
   })
 
-  it('picks the deepest region >= 44 px on land clicks across mouse, touch, and every zoom band', () => {
-    const { page } = mountPageWithMockRenderer()
-    pages.push(page)
-
-    const atlas = layout(mapTerrainFixture())
-    const p = page as unknown as Record<string, unknown>
-    p.atlas = atlas
-    p.contMap = new Map(atlas.continents.map(c => [c.id, c]))
-    p.regionById = new Map((atlas.regions ?? []).map(r => [r.id, r]))
-    p.l3ByKey = new Map(atlas.level3.map(m => [key(m), m]))
-    p.tileMap = new Map(atlas.tiles.map(t => [key(t), t]))
-
-    // Pick a coastal L3 cell and offset slightly outward into fractal-warped coast space.
-    const sample = atlas.level3.find(m => m.coast && m.region && m.region !== m.continent) ?? atlas.level3[0]
-    const hitPoint = new THREE.Vector3(sample.x + 0.65, 0.25, sample.z + 0.35)
-    p.landHitAt = () => ({ point: hitPoint })
-
-    const pickTarget = p.pickTarget as (pt: { x: number; y: number }, kind: 'mouse' | 'touch') => { item?: { isContinent?: boolean; isTile?: boolean; id?: string; depth?: number } } | null
-
+  it('finds under a click the deepest region at least 44 px across, by mouse and touch, however near', () => {
+    const { p, call } = open(mountShown())
+    const atlas = p.atlas!
+    const sample = atlas.cells.find(m => m.region !== m.continent)!
+    p.landHitAt = () => ({ point: { x: sample.x, y: 0.25, z: sample.z } })
+    p.cityPoints = () => []
+    const upp = call('upp') as number
+    const whole = p.view.dist
+    /** The eye over the sample, where a pixel covers `at` world units. */
+    const see = (at: number): void => {
+      p.view = { x: sample.x, z: sample.z, y: 0.25, dist: (whole * at) / upp }
+    }
     for (const kind of ['mouse', 'touch'] as const) {
-      // World zoom (tier 0): selects the continent.
-      p.view = { cx: sample.x, cz: sample.z, upp: 0.2 }
-      const worldHit = pickTarget.call(page, { x: 400, y: 300 }, kind)
-      expect(worldHit?.item?.isContinent).toBe(true)
-      expect(worldHit?.item?.id).toBe(sample.continent)
-
-      // Continent/region/street zoom: selects the deepest region >= 44 px (or continent).
-      for (const upp of [0.09, 0.04, 0.02, 0.01]) {
-        p.view = { cx: sample.x, cz: sample.z, upp }
-        const hit = pickTarget.call(page, { x: 400, y: 300 }, kind)
-        expect(hit?.item).toBeTruthy()
-        const reg = (atlas.regions ?? []).find(r => r.id === hit!.item!.id)!
+      const pick = () => call('pickTarget', { x: 400, y: 300 }, kind) as { item?: { isContinent?: boolean; id?: string } } | null
+      see(0.2)
+      expect(pick()?.item).toMatchObject({ isContinent: true, id: sample.continent })
+      for (const near of [0.09, 0.04, 0.02, 0.01]) {
+        see(near)
+        const reg = atlas.regions.find(r => r.id === pick()?.item?.id)!
         expect(reg).toBeTruthy()
-        expect(reg.depth === 0 || reg.extent >= 44 * upp).toBe(true)
+        expect(reg.depth === 0 || reg.extent >= 44 * (call('upp') as number)).toBe(true)
       }
     }
   })
 
-  it('outlines only a selected fiber L3 hex in the cover shader and clears it on region/continent selection', () => {
-    const { page } = mountPageWithMockRenderer()
-    pages.push(page)
+  it('draws the border of the country a selection lives in, and of what a search finds, and none for neither', () => {
+    const { p, call } = open(mountShown())
+    const atlas = p.atlas!
+    const mark = vi.spyOn(p.landscape as { mark(own: LandHex[] | null, others: LandHex[], cell: number): void }, 'mark')
+    const own = () => mark.mock.calls.at(-1)![0]
+    const thread = atlas.fibers.find(f => f.regionId && f.regionId !== f.continent)!
+    p.pinned = thread
+    call('updateLineageHighlight')
+    const home = atlas.regions.find(r => r.id === thread.regionId)!
+    const within = new Set(atlas.regions.filter(r => r.continent === home.continent && home.pre <= r.pre && r.pre <= home.post).map(r => r.id))
+    expect(own()!.length).toBeGreaterThan(0)
+    expect(own()!.every(m => within.has(m.region))).toBe(true)
+    expect(own()!.length + mark.mock.calls.at(-1)![1].length).toBe(atlas.cells.length)
 
-    const atlas = layout(mapTerrainFixture())
-    const p = page as unknown as Record<string, unknown>
-    p.atlas = atlas
-    p.contMap = new Map(atlas.continents.map(c => [c.id, c]))
-    p.regionById = new Map((atlas.regions ?? []).map(r => [r.id, r]))
-
-    const regionById = new Map<string, { id: string; pre: number; post: number }>()
-    atlas.regions.forEach((r, i) => regionById.set(r.id, { id: r.id, pre: i + 1, post: i + 1 }))
-    const setLineage = vi.fn()
-    const setSelectedHex = vi.fn()
-    p.terrainMeshes = [{ cover: { regionById, setLineage, setSelectedHex } }]
-
-    const updateHighlight = p.updateLineageHighlight as () => void
-    // Two threads in the same area: switching between them moves the selected hex even though lineage is unchanged.
-    const byArea = new Map<string, typeof atlas.fibers>()
-    for (const f of atlas.fibers) {
-      const list = byArea.get(f.area) ?? []
-      list.push(f)
-      byArea.set(f.area, list)
-    }
-    const pair = [...byArea.values()].find(list => list.length >= 2)!
-    const [t1, t2] = pair
-    p.pinned = t1
-    updateHighlight.call(page)
-    expect(setSelectedHex).toHaveBeenLastCalledWith(world(unworld(t1, RADIUS * 0.5), RADIUS * 0.5))
-    expect(setLineage.mock.calls.at(-1)?.[0].length).toBeGreaterThan(0)
-
-    p.pinned = t2
-    updateHighlight.call(page)
-    expect(setSelectedHex).toHaveBeenLastCalledWith(world(unworld(t2, RADIUS * 0.5), RADIUS * 0.5))
-
-    // Selecting a region keeps lineage borders and clears the selected hex.
-    p.pinned = { isTile: true, id: t1.area, continent: t1.continent, continentName: t1.continent, areaName: t1.area, mass: 1, cities: 1, citedBy: 0, shared: false }
-    updateHighlight.call(page)
-    expect(setSelectedHex).toHaveBeenLastCalledWith(null)
-    expect(setLineage.mock.calls.at(-1)?.[0].length).toBeGreaterThan(0)
-
-    // Clearing selection clears both.
     p.pinned = null
-    updateHighlight.call(page)
-    expect(setSelectedHex).toHaveBeenLastCalledWith(null)
-    expect(setLineage).toHaveBeenLastCalledWith([])
-  })
+    p.lens = { type: 'search', value: 'x', contIds: new Set([thread.continent]), areaIds: new Set(), cityIds: new Set(), activeContIds: new Set() }
+    call('updateLineageHighlight')
+    expect(new Set(own()!.map(m => m.continent))).toEqual(new Set([thread.continent]))
 
-  it('restores view before warmup, compiles both shadow variants against pixelRT + postScene, and renders hidden shadow frames behind the loader', async () => {
-    sessionStorage.setItem('fleet-map:view', JSON.stringify({ cx: 0, cz: 0, upp: 0.05, selection: null, lens: null }))
-    const { page, render, flushRaf, hasPendingRaf } = mountPageWithMockRenderer()
-    pages.push(page)
-    const p = page as unknown as Record<string, unknown>
-
-    const resolvers: Array<() => void> = []
-    let activeTarget: unknown = null
-    const compileCalls: Array<{ target: unknown; scene: unknown; castShadow: boolean }> = []
-    const hiddenRenderCalls: Array<{ target: unknown; castShadow: boolean; loadingHidden: boolean }> = []
-    const getUniforms = vi.fn()
-    const getAttributes = vi.fn()
-    const renderer = p.renderer as Record<string, unknown>
-    const sun = p.sun as { castShadow: boolean }
-    const loadingEl = p.loadingEl as HTMLElement
-    loadingEl.hidden = false
-    renderer.setRenderTarget = vi.fn((rt: unknown) => {
-      activeTarget = rt
-    })
-    renderer.compileAsync = vi.fn((sc: unknown) => {
-      compileCalls.push({ target: activeTarget, scene: sc, castShadow: sun.castShadow })
-      return new Promise<void>(r => {
-        resolvers.push(r)
-      })
-    })
-    render.mockImplementation(() => {
-      if (loadingEl.hidden === false) {
-        hiddenRenderCalls.push({ target: activeTarget, castShadow: sun.castShadow, loadingHidden: loadingEl.hidden })
-      }
-    })
-    renderer.info = { programs: [{ getUniforms, getAttributes }] }
-    renderer.getContext = () => ({ flush: vi.fn() })
-    p.scheduleCompositePoll = vi.fn()
-
-    const showPromise = (p.showWorld as () => Promise<void>).call(page)
-    // While compiling, frames are held back even if invalidated.
-    ;(p.invalidate as () => void).call(page)
-    expect(hasPendingRaf()).toBe(false)
-    expect(render).not.toHaveBeenCalled()
-
-    // Step through the sequential compileAsync passes (shadows on, shadows off, postScene).
-    while (resolvers.length > 0) {
-      const next = resolvers.shift()!
-      next()
-      await Promise.resolve()
-      await Promise.resolve()
-    }
-    await showPromise
-
-    expect(compileCalls).toStrictEqual([
-      { target: p.pixelRT, scene: p.scene, castShadow: true },
-      { target: p.pixelRT, scene: p.scene, castShadow: false },
-      { target: null, scene: p.postScene, castShadow: false },
-    ])
-    expect(hiddenRenderCalls).toStrictEqual([
-      { target: p.pixelRT, castShadow: true, loadingHidden: false },
-      { target: p.pixelRT, castShadow: true, loadingHidden: false },
-    ])
-    expect(sun.castShadow).toBe(true)
-    expect(loadingEl.hidden).toBe(true)
-    expect(getUniforms).toHaveBeenCalledTimes(1)
-    expect(getAttributes).toHaveBeenCalledTimes(1)
-    expect(hasPendingRaf()).toBe(true)
-    flushRaf(100)
-    expect(render.mock.calls.length).toBeGreaterThan(1)
+    p.lens = null
+    call('updateLineageHighlight')
+    expect(own()).toBeNull()
   })
 
   it('drops removed hosts from origins on composite poll and hides Temper/Discard on a pinned off-fleet review thread', async () => {
-    const { page } = mountPageWithMockRenderer()
-    pages.push(page)
-    const p = page as unknown as Record<string, unknown>
+    const { page, p } = open(mountPage())
 
     const base = mapTerrainFixture()
     const reviewCity = base.cities.find(c => c.id === 'solstice/cross/kappa-gal')!
@@ -596,9 +451,7 @@ describe('MapPage render loop', () => {
 
   /** A page over the fixture's world, answering its polls with nothing. */
   function mountWorld(tree?: TreeRow[]) {
-    const { page } = mountPageWithMockRenderer()
-    pages.push(page)
-    const p = page as unknown as Record<string, unknown>
+    const { page, p } = open(mountPage())
     const calls: { path: string; body: Record<string, unknown> }[] = []
     const answers: Record<string, () => Response> = {}
     vi.stubGlobal(
@@ -612,7 +465,7 @@ describe('MapPage render loop', () => {
     const bundle = { ...mapTerrainFixture(), ...(tree ? { tree } : {}) }
     const show = (cities = bundle.cities): void => {
       p.bundle = { ...bundle, cities }
-      const atlas = layout(p.bundle as typeof bundle)
+      const atlas = layout(p.bundle)
       p.atlas = atlas
       p.contMap = new Map(atlas.continents.map(c => [c.id, c]))
       p.regionById = new Map((atlas.regions ?? []).map(r => [r.id, r]))
@@ -620,7 +473,7 @@ describe('MapPage render loop', () => {
     show()
     // The world itself is not drawn here: a change re-places the cities and redraws the surface.
     p.assemble = () => {
-      show((p.bundle as typeof bundle).cities)
+      show((p.bundle).cities)
       const at = p.pinned as { id?: string; isTile?: boolean } | null
       if (at && !at.isTile) p.pinned = (p.atlas as ReturnType<typeof layout>).fibers.find(f => f.id === at.id) ?? at
       ;(p.renderSelection as () => void).call(page)
@@ -670,7 +523,7 @@ describe('MapPage render loop', () => {
     const next = dock().querySelector<HTMLButtonElement>('.map-work-foot button')!
     expect(next.textContent).toBe('Next: Remote tunnel blocked ›')
     next.click()
-    expect((p.pinned as { id: string }).id).toBe('pelagic/engine/auth-block')
+    expect(p.pinned!.id).toBe('pelagic/engine/auth-block')
     expect(dock().querySelector('textarea')!.value).toBe('')
   })
 
@@ -693,10 +546,10 @@ describe('MapPage render loop', () => {
     expect(page.el.querySelector('.map-now-btn')!.classList.contains('selected')).toBe(true)
     expect(page.el.querySelector('.rd-row-quote')).toBeTruthy()
     press('j')
-    const first = (p.pinned as { id: string }).id
+    const first = p.pinned!.id
     expect(page.el.querySelector('.map-now-btn')!.classList.contains('selected')).toBe(false)
     press('j')
-    expect(new Set([first, (p.pinned as { id: string }).id])).toStrictEqual(new Set(['solstice/cross/mask-choice', 'pelagic/engine/auth-block']))
+    expect(new Set([first, p.pinned!.id])).toStrictEqual(new Set(['solstice/cross/mask-choice', 'pelagic/engine/auth-block']))
     press('w')
     press('Escape')
     expect(page.el.querySelector('.map-surface')!.classList.contains('open')).toBe(false)
@@ -777,7 +630,7 @@ describe('MapPage render loop', () => {
     const { page, p, calls, answers, go, button } = mountNotes()
     answers['/api/v1/map/names'] = () =>
       new Response(JSON.stringify({ tree: [[-1, 'solstice', 'Solstice', ''], [0, 'old', 'Old', 'u-old'], [1, 'note-0', 'What the mask leaves out', 'u-0']] }))
-    p.bundle = (p.names as { take(b: unknown): unknown }).take(p.bundle)
+    p.bundle = (p.names as { take<T>(b: T): T }).take(p.bundle)
     go({ ...NOTE, name: 'note 0' })
     await vi.waitFor(() => expect(page.el.querySelector('.map-surface .rd-title')!.textContent).toBe('What the mask leaves out'))
     button('Move')!.click()
@@ -878,9 +731,9 @@ describe('MapPage render loop', () => {
     const world = mountWorld()
     const { page, p, calls, type, dock } = world
     const phone = onPhone(world, { went: true, place: 'live' })
-    const bundle = p.bundle as { cities: Record<string, unknown>[] }
+    const { bundle } = p
     const uid = '01KVMP00000000000000000099'
-    p.bundle = { ...bundle, cities: [...bundle.cities, { ...bundle.cities.find(c => c.id === 'pelagic/engine/lead'), id: 'pelagic/engine', uid, name: 'Engine', live: false }] }
+    p.bundle = { ...bundle, cities: [...bundle.cities, { ...bundle.cities.find(c => c.id === 'pelagic/engine/lead')!, id: 'pelagic/engine', uid, name: 'Engine', live: false }] }
     ;(p.assemble as () => void)()
     ;(p.goTarget as (t: object) => void).call(page, { kind: 'district', id: 'pelagic/engine' })
     expect(dock().querySelector('.map-work-foot')!.textContent).toBe('Sending this starts its session.')

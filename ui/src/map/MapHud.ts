@@ -63,7 +63,7 @@ export class MapHud {
   readonly menu = document.createElement('ui-popover-content')
   private readonly crumbs = document.createElement('div')
   private readonly nowBtn = document.createElement('button')
-  private readonly nowCount = document.createElement('b')
+  private readonly nowDot = document.createElement('i')
   private readonly searchBtn = document.createElement('button')
   private readonly popover = document.createElement('ui-popover')
   private readonly menuBtn = document.createElement('button')
@@ -92,10 +92,10 @@ export class MapHud {
     right.className = 'map-top-right'
     this.nowBtn.type = 'button'
     this.nowBtn.className = 'map-pill map-now-btn'
-    this.nowBtn.append(document.createTextNode('Now'), this.nowCount)
-    this.nowCount.className = 'map-now-count'
+    this.nowBtn.append(document.createTextNode('Now'), this.nowDot)
+    this.nowDot.className = 'map-now-dot'
     this.nowBtn.onclick = () => this.hooks.onNow()
-    this.setNow(0)
+    this.setNow(false)
     const nowTip = withTooltip(this.nowBtn, 'What needs you and what is running (W)')
     this.searchBtn.type = 'button'
     this.searchBtn.className = 'map-pill map-search-btn'
@@ -173,12 +173,11 @@ export class MapHud {
     if (this.menuOpen !== wasOpen) this.hooks.onMenuChange()
   }
 
-  /** How many threads need the human, on the Now button. */
-  setNow(needs: number): void {
-    this.nowCount.textContent = String(needs)
-    this.nowCount.hidden = needs === 0
-    this.nowBtn.classList.toggle('needs', needs > 0)
-    this.nowBtn.setAttribute('aria-label', needs ? `Now: ${needs} ${needs === 1 ? 'needs' : 'need'} you` : 'Now')
+  /** Whether a thread needs the human: a dot on the Now button. */
+  setNow(needed: boolean): void {
+    this.nowDot.hidden = !needed
+    this.nowBtn.classList.toggle('needs', needed)
+    this.nowBtn.setAttribute('aria-label', needed ? 'Now: something needs you' : 'Now')
   }
 
   setNowOpen(open: boolean): void {

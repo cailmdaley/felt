@@ -1,10 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { mapTerrainFixture } from '../../harness/map-fixtures.js'
-import { DEFAULT_TERRAIN_PARAMS, SEA_Y } from './geomorphology.js'
 import { key } from './layout.js'
 import { CITY_RADIUS, LABEL_TARGET, pickAt, regionAt, type CityPoint, type PlacedLabel, type RegionLookup } from './pick.js'
-import type { MicroHex, PlacedRegion } from './types.js'
-import { computeWorld } from './world.js'
+import type { LandHex, PlacedRegion } from './types.js'
+import { buildWorld, type World } from './world.js'
 
 const label = (item: string, x: number, y: number, w: number, h: number): PlacedLabel<string> => ({ rect: { x, y, w, h }, item })
 const city = (item: string, x: number, y: number, r = 0): CityPoint<string> => ({ p: { x, y }, r, item })
@@ -89,7 +88,6 @@ describe('regionAt', () => {
     post: 0,
     x: 0,
     z: 0,
-    elevation: 0.4,
     extent,
     cells: 10,
     recentRatio: 0,
@@ -97,7 +95,7 @@ describe('regionAt', () => {
   })
 
   const lookup: RegionLookup = {
-    l3ByKey: new Map<string, MicroHex>([
+    l3ByKey: new Map<string, LandHex>([
       [
         '0,0',
         {
@@ -105,20 +103,10 @@ describe('regionAt', () => {
           r: 0,
           x: 0,
           z: 0,
-          level: 3,
-          parentTile: '0,0',
-          cell: '0,0',
           continent: 'c',
           area: 'c/country',
           county: 'c/country/county',
           region: 'c/country/county/estate',
-          height: 0.5,
-          valley: false,
-          river: false,
-          coast: false,
-          citedBy: 0,
-          depth: 3,
-          recentRatio: 0,
         },
       ],
     ]),
@@ -148,33 +136,25 @@ describe('regionAt', () => {
     expect(regionAt(1.0, 0.2, Number.POSITIVE_INFINITY, lookup)?.id).toBe('c')
   })
 
-  it('resolves every land vertex above sea level on a real fractal-coast world across all zoom bands', () => {
-    const data = computeWorld(
-      { bundle: mapTerrainFixture(), heightMode: 'citations', params: DEFAULT_TERRAIN_PARAMS },
-      { shapes: new Map(), islands: new Map(), covers: new Map() },
-    )
+  it('finds an owner for every dry spot of a raised world, at every zoom', () => {
+    const { atlas, land }: World = Object.assign({}, ...buildWorld({ bundle: mapTerrainFixture(), finest: 256 }, { shapes: new Map(), atlas: null, land: null, towns: null }))
     const worldLookup: RegionLookup = {
-      l3ByKey: new Map(data.atlas.level3.map(m => [key(m), m])),
-      l2ByKey: new Map(data.atlas.tiles.map(t => [key(t), t])),
-      regionById: new Map((data.atlas.regions || []).map(r => [r.id, r])),
+      l3ByKey: new Map(atlas.cells.map(m => [key(m), m])),
+      l2ByKey: new Map(atlas.tiles.map(t => [key(t), t])),
+      regionById: new Map(atlas.regions.map(r => [r.id, r])),
     }
-    const pos = data.terrain.positions
-    const flags = data.terrain.vFlags
-    let landChecked = 0
-    for (let i = 0; i < flags.length; i++) {
-      if ((flags[i] & 2) === 0) continue
-      const x = pos[i * 3]
-      const y = pos[i * 3 + 1]
-      const z = pos[i * 3 + 2]
-      if (y < SEA_Y) continue
-      landChecked++
-      // World zoom (Infinity) always yields the continent; region zoom (44 * 0.04) yields a region >= 44 px or the continent.
-      const atWorld = regionAt(x, z, Number.POSITIVE_INFINITY, worldLookup)
-      expect(atWorld?.depth).toBe(0)
-      const atRegion = regionAt(x, z, 44 * 0.04, worldLookup)
-      expect(atRegion).not.toBeNull()
-      expect(atRegion!.depth === 0 || atRegion!.extent >= 44 * 0.04).toBe(true)
-    }
-    expect(landChecked).toBeGreaterThan(1000)
+    const step = land.size / land.n
+    let dry = 0
+    for (let j = 0; j < land.n; j++)
+      for (let i = 0; i < land.n; i++) {
+        if (land.height[j * land.n + i] <= 0) continue
+        dry++
+        const x = land.x0 + (i + 0.5) * step
+        const z = land.z0 + (j + 0.5) * step
+        expect(regionAt(x, z, Number.POSITIVE_INFINITY, worldLookup)?.depth, `${x}, ${z}`).toBe(0)
+        const near = regionAt(x, z, 44 * 0.04, worldLookup)!
+        expect(near.depth === 0 || near.extent >= 44 * 0.04).toBe(true)
+      }
+    expect(dry).toBeGreaterThan(1000)
   })
 })

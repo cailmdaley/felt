@@ -2,16 +2,12 @@ import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { localHour, zone } from '../sdk/civilDay.js'
 import {
-  BIOME_IDS,
-  biomeOf,
   birth,
   children,
   DIRECTIONS,
-  distance,
   key,
   layout,
   nest,
-  normalizeBiome,
   parent,
   RADIUS,
   seatSpacing,
@@ -20,7 +16,6 @@ import {
 } from './layout.js'
 import { mapTerrainFixture } from '../../harness/map-fixtures.js'
 import { loomFixture } from '../../harness/map-fixture-gen.js'
-import { COTTAGE_WIDTH } from './scale.js'
 import { cityState, collectHosts, hostColor, mergeCompositeSnapshot } from './states.js'
 import type { AtlasLayout, TerrainBundle, TreeLink, TreeRow } from './types.js'
 
@@ -196,7 +191,7 @@ describe('map layout geometry & determinism', () => {
     for (let i = 0; i < after.fibers.length; i++) {
       for (let j = i + 1; j < after.fibers.length; j++) {
         const d = Math.hypot(after.fibers[i].x - after.fibers[j].x, after.fibers[i].z - after.fibers[j].z)
-        expect(d, `${after.fibers[i].id} / ${after.fibers[j].id}`).toBeGreaterThanOrEqual(COTTAGE_WIDTH)
+        expect(d, `${after.fibers[i].id} / ${after.fibers[j].id}`).toBeGreaterThanOrEqual(0.3)
       }
     }
   })
@@ -218,79 +213,21 @@ describe('map layout geometry & determinism', () => {
     const afterCoords = new Map(after.fibers.map(n => [n.id, [n.x, n.z]]))
 
     expect(afterCoords).toEqual(beforeCoords)
-    expect(after.rivers).toEqual(before.rivers)
     expect(after.lanes).toEqual(before.lanes)
     expect(after.continents.map(c => c.areas.map(a => a.id))).toEqual(before.continents.map(c => c.areas.map(a => a.id)))
   })
 
-  it('maintains exact aperture-4 L1 -> L2 -> L3 parent consistency and land-only roads/rivers', () => {
+  it('cuts each tile of land into its own four cells, and sails lanes over water', () => {
     const atlas = layout(syntheticBundle())
-    const l1Keys = new Set(atlas.level1.map(c => key(c)))
-    const l2Map = new Map(atlas.level2.map(t => [key(t), t]))
-
-    for (const t of atlas.level2) {
-      expect(key(parent(t))).toBe(t.cell)
-      expect(l1Keys.has(t.cell)).toBe(true)
-    }
-    for (const m of atlas.level3) {
-      expect(key(parent(m))).toBe(m.parentTile)
-      expect(l2Map.has(m.parentTile)).toBe(true)
-      expect(key(parent(parent(m)))).toBe(m.cell)
-    }
-    for (const p of [...atlas.roads, ...atlas.rivers]) {
-      for (const x of p.points) expect(l2Map.has(key(x))).toBe(true)
-      for (let i = 1; i < p.points.length; i++) {
-        expect(distance(p.points[i - 1], p.points[i])).toBe(1)
-      }
-    }
-    for (const l of atlas.lanes) {
-      for (const pt of l.points.filter(x => x.sea)) {
-        expect(l2Map.has(key(unworld(pt)))).toBe(false)
-      }
-    }
+    const tiles = new Set(atlas.tiles.map(key))
+    expect(tiles.size).toBe(atlas.tiles.length)
+    expect(new Set(atlas.cells.map(key)).size).toBe(4 * atlas.tiles.length)
+    for (const c of atlas.cells) expect(tiles.has(key(parent(c)))).toBe(true)
+    for (const l of atlas.lanes)
+      for (const p of l.points.slice(1, -1)) expect(tiles.has(key(unworld(p)))).toBe(false)
   })
 
-  it('assigns biomes/seas generically without hardcoded project names and respects mapConfig.seas & pins', () => {
-    // Deterministic fallback into the 4 canonical biome palettes for arbitrary ids
-    for (const id of ['alpha-project', 'beta-lab', 'gamma-ops', 'delta-notes']) {
-      const b = normalizeBiome(undefined, id)
-      expect(BIOME_IDS).toContain(b)
-      expect(normalizeBiome(undefined, id)).toBe(b)
-    }
-    // Accepts canonical biome names and regional aliases
-    expect(normalizeBiome('science', 'x')).toBe('mediterranean')
-    expect(normalizeBiome('mill-ai', 'x')).toBe('temperate')
-    expect(normalizeBiome('life-guild', 'x')).toBe('savanna')
-    expect(normalizeBiome('nordic', 'x')).toBe('nordic')
-
-    // Honors optional mapConfig.seas and pins from terrain payload
-    const base = syntheticBundle()
-    const withConfig: TerrainBundle = {
-      ...base,
-      mapConfig: {
-        seas: {
-          atlas: { sea: 'science', x: -10, z: 8 },
-          beacon: { sea: 'mill-ai', x: 10, z: -6 },
-          harbor: 'nordic',
-        },
-      },
-    }
-    const atlas = layout(withConfig)
-    const contMap = new Map(atlas.continents.map(c => [c.id, c]))
-    expect(biomeOf('atlas', contMap)).toBe('mediterranean')
-    expect(biomeOf('beacon', contMap)).toBe('temperate')
-    expect(biomeOf('harbor', contMap)).toBe('nordic')
-    expect(BIOME_IDS).toContain(biomeOf('guild', contMap))
-
-    // Pins translate continent and detect ocean-buffer collisions
-    const shoals = contMap.get('shoals')!
-    const pinned = layout(withConfig, { pins: { shoals: { q: shoals.q - 10, r: shoals.r } } })
-    expect(pinned.continents.find(c => c.id === 'shoals')?.q).toBe(shoals.q - 10)
-    const atlasCont = contMap.get('atlas')!
-    expect(() => layout(withConfig, { pins: { beacon: { q: atlasCont.q, r: atlasCont.r } } })).toThrow(/Ocean buffer/)
-  })
-
-  it('keeps dense same-sea spring graphs finite and bounded', () => {
+  it('keeps densely tied stores finite and bounded', () => {
     const continents = Array.from({ length: 32 }, (_, i) => ({
       id: `p${String(i).padStart(2, '0')}`,
       uid: `01ARZ3NDEKTSV4RRFFQ69G${String(i).padStart(4, '0')}`,
@@ -300,7 +237,6 @@ describe('map layout geometry & determinism', () => {
       total: 100,
       cities: 0,
     }))
-    const seas = Object.fromEntries(continents.map(c => [c.id, 'science']))
     for (const w of [300, 10_000]) {
       const domainLinks: Array<{ a: string; b: string; w: number }> = []
       for (let i = 0; i < continents.length; i++) {
@@ -308,7 +244,7 @@ describe('map layout geometry & determinism', () => {
           domainLinks.push({ a: continents[i].id, b: continents[j].id, w })
         }
       }
-      const atlas = layout({ continents, areas: [], areaLinks: [], domainLinks, cities: [], mapConfig: { seas } })
+      const atlas = layout({ continents, areas: [], areaLinks: [], domainLinks, cities: [] })
       expect(atlas.continents).toHaveLength(32)
       for (const c of atlas.continents) {
         expect(Number.isFinite(c.q) && Number.isFinite(c.r), `${c.id} w=${w}`).toBe(true)
@@ -396,11 +332,8 @@ describe('the world is built from structure alone', () => {
     regions: a.regions.map(r => [r.id, r.depth, r.x, r.z, r.cells, r.extent]),
     tiles: a.tiles,
     cells: a.cells,
-    level3: a.level3,
-    rivers: a.rivers,
-    roads: a.roads,
     lanes: a.lanes,
-    sites: a.fibers.map(n => [n.id, n.q, n.r, n.x, n.z, n.regionId, n.local]),
+    sites: a.fibers.map(n => [n.id, n.q, n.r, n.x, n.z, n.regionId]),
     plainFibers: a.plainFibers.map(f => [f.id, f.x, f.z, f.regionId]),
   })
   const base = syntheticBundle()
@@ -538,11 +471,11 @@ describe('the world is built from structure alone', () => {
 describe('countries: every depth-1 directory owns its land', () => {
   const bundle = loomFixture()
   const atlas = layout(bundle)
-  const cellAt = new Map(atlas.level3.map(m => [key(m), m]))
+  const cellAt = new Map(atlas.cells.map(m => [key(m), m]))
 
   it('every directory of two fibers or more owns one connected piece of its own continent, sized by its fibers', () => {
     for (const c of atlas.continents) {
-      const land = atlas.level3.filter(m => m.continent === c.id)
+      const land = atlas.cells.filter(m => m.continent === c.id)
       for (const a of c.areas.filter(x => x.id !== c.id && x.mass >= 2)) {
         const mine = land.filter(m => m.area === a.id)
         expect(mine.length, a.id).toBe(a.cells)
@@ -610,7 +543,7 @@ describe('countries: every depth-1 directory owns its land', () => {
       tree: rev.tree,
       treeLinks: rev.treeLinks,
     })
-    const owners = (x: AtlasLayout) => new Map(x.level3.map(m => [key(m), [m.area, m.county, m.region]]))
+    const owners = (x: AtlasLayout) => new Map(x.cells.map(m => [key(m), [m.area, m.county, m.region]]))
     expect(owners(again)).toEqual(owners(atlas))
     const regions = (x: AtlasLayout) => new Map(x.regions.map(r => [r.id, [r.depth, r.x, r.z, r.cells]]))
     expect(regions(again)).toEqual(regions(atlas))
@@ -618,39 +551,48 @@ describe('countries: every depth-1 directory owns its land', () => {
     expect(sites(again)).toEqual(sites(atlas))
     const plain = (x: AtlasLayout) => new Map(x.plainFibers.map(f => [f.id, [f.x, f.z, f.regionId]]))
     expect(plain(again)).toEqual(plain(atlas))
-    expect(again.rivers).toEqual(atlas.rivers)
     expect(again.lanes).toEqual(atlas.lanes)
     expect(again.continents.map(c => c.areas.map(a => a.id))).toEqual(atlas.continents.map(c => c.areas.map(a => a.id)))
   })
 
-  it('keeps every continent an isolated island with a sea gap and connects strong links via sea lanes', () => {
-    const fixAtlas = layout(mapTerrainFixture())
+  it('keeps open water between landmasses, gives each store one piece of its own, and sails the strongest ties', () => {
     for (const [label, a] of [
       ['synthetic', layout(syntheticBundle())],
-      ['mapTerrainFixture', fixAtlas],
+      ['mapTerrainFixture', layout(mapTerrainFixture())],
       ['loomFixture', atlas],
     ] as const) {
       const tileAt = new Map(a.tiles.map(t => [key(t), t]))
-      for (const t of a.tiles) {
-        for (let dq = -3; dq <= 3; dq++) {
-          for (let dr = -3; dr <= 3; dr++) {
-            const d = Math.max(Math.abs(dq), Math.abs(dr), Math.abs(dq + dr))
-            if (d === 0 || d > 3) continue
+      for (const t of a.tiles)
+        for (let dq = -2; dq <= 2; dq++)
+          for (let dr = -2; dr <= 2; dr++) {
+            if (Math.abs(dq + dr) > 2) continue
             const nb = tileAt.get(`${t.q + dq},${t.r + dr}`)
-            if (nb) expect(nb.continent, `${label}: ${t.continent} vs ${nb.continent} at hex dist ${d}`).toBe(t.continent)
+            if (nb) expect(nb.landmass, `${label}: ${t.continent} by ${nb.continent}`).toBe(t.landmass)
+          }
+      for (const c of a.continents) {
+        const own = a.tiles.filter(t => t.continent === c.id)
+        const reached = new Set([key(own[0])])
+        for (const queue = [own[0]]; queue.length; ) {
+          const t = queue.pop()!
+          for (const [dq, dr] of DIRECTIONS) {
+            const n = tileAt.get(key({ q: t.q + dq, r: t.r + dr }))
+            if (n?.continent !== c.id || reached.has(key(n))) continue
+            reached.add(key(n))
+            queue.push(n)
           }
         }
+        expect(reached.size, `${label}: ${c.id}`).toBe(own.length)
       }
+      const massOf = new Map(a.continents.map(c => [c.id, c.landmass]))
+      for (const l of a.lanes) expect(massOf.get(l.a)).not.toBe(massOf.get(l.b))
     }
-
-    // Strongly linked same-sea continents (meridian <-> solstice) connect by a dashed sea lane, not land.
-    expect(fixAtlas.lanes.some(l => (l.a === 'meridian' && l.b === 'solstice') || (l.a === 'solstice' && l.b === 'meridian'))).toBe(true)
+    expect(atlas.lanes.length).toBeGreaterThan(0)
   })
 
   it('omits a phantom 1-cell seat when children cover the continent and keeps crowded buildings from stacking', () => {
     const syn = layout(syntheticBundle())
-    expect(syn.level3.filter(m => m.continent === 'harbor' && m.area === 'harbor')).toHaveLength(0)
-    expect(syn.level3.filter(m => m.continent === 'guild' && m.area === 'guild')).toHaveLength(0)
+    expect(syn.cells.filter(m => m.continent === 'harbor' && m.area === 'harbor')).toHaveLength(0)
+    expect(syn.cells.filter(m => m.continent === 'guild' && m.area === 'guild')).toHaveLength(0)
 
     const crowded: TerrainBundle = {
       continents: [{ id: 'solo', name: 'Solo', kind: 'project', total: 60, cities: 8 }],
@@ -667,9 +609,9 @@ describe('countries: every depth-1 directory owns its land', () => {
       })),
     }
     const placed = layout(crowded)
-    const mainCells = placed.level3.filter(m => m.area === 'solo/main')
+    const mainCells = placed.cells.filter(m => m.area === 'solo/main')
     expect(mainCells.length).toBeGreaterThan(45)
-    const seatCells = new Set(placed.level3.filter(m => m.area === 'solo').map(m => key(m)))
+    const seatCells = new Set(placed.cells.filter(m => m.area === 'solo').map(m => key(m)))
     expect(seatCells.size).toBeGreaterThanOrEqual(1)
     expect(seatCells.size).toBeLessThanOrEqual(15)
     const minGap = seatSpacing(seatCells.size, placed.fibers.length)
@@ -708,7 +650,7 @@ describe('countries: every depth-1 directory owns its land', () => {
     })
     const posOf = (a: AtlasLayout) => new Map(a.fibers.map(f => [f.id, [f.x, f.z]]))
     expect(posOf(reversed)).toEqual(posOf(forward))
-    const gap = seatSpacing(forward.level3.length, count)
+    const gap = seatSpacing(forward.cells.length, count)
     for (let i = 0; i < forward.fibers.length; i++) {
       for (let j = i + 1; j < forward.fibers.length; j++) {
         const d = Math.hypot(forward.fibers[i].x - forward.fibers[j].x, forward.fibers[i].z - forward.fibers[j].z)
@@ -717,7 +659,7 @@ describe('countries: every depth-1 directory owns its land', () => {
     }
   })
 
-  it('handles depth-1 tree directories absent from bundle.areas (e.g. merged continents) across all height modes', () => {
+  it('handles depth-1 tree directories absent from bundle.areas (e.g. merged continents)', () => {
     // Models a map.json merge where tree root "unified" has depth-1 children "/part-a" and "/part-b"
     // that are absent from bundle.areas (which lists leaf areas like "part-a/f1").
     const merged: TerrainBundle = {
@@ -745,14 +687,9 @@ describe('countries: every depth-1 directory owns its land', () => {
         [7, 'f5', 'B5', '01ARZ3NDEKTSV4RRFFQ69G5M10', 0, 'open', 1, 0.4, 20009],
       ],
     }
-    for (const heightMode of ['citations', 'depth', 'recency'] as const) {
-      const atlas = layout(merged, { heightMode })
-      expect(atlas.regions.map(r => r.id)).toContain('part-a')
-      expect(atlas.regions.map(r => r.id)).toContain('part-b')
-      expect(atlas.plainFibers).toHaveLength(10)
-      for (const cell of atlas.cells) expect(Number.isFinite(cell.height)).toBe(true)
-      for (const tile of atlas.tiles) expect(Number.isFinite(tile.height)).toBe(true)
-    }
+    const atlas = layout(merged)
+    expect(atlas.regions.map(r => r.id)).toEqual(expect.arrayContaining(['part-a', 'part-b']))
+    expect(atlas.plainFibers).toHaveLength(10)
   })
 })
 
