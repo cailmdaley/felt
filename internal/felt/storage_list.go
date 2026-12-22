@@ -86,7 +86,9 @@ func (s *Storage) listMetadataByIDs(ids, fields []string, includeModTime bool, r
 			files = append(files, file)
 		}
 	}
-	return s.listFilesWithMode(ParseMetadataOnly, includeModTime, fields, files)
+	return s.listFilesWith(files, includeModTime, func(file fiberFile) (*Felt, error) {
+		return s.readFileHavingFields(file, ParseMetadataOnly, fields)
+	})
 }
 
 type directoryEntriesResult struct {
@@ -235,15 +237,19 @@ func (s *Storage) listWithModeHavingFrontmatterFields(mode ParseMode, includeMod
 	if err != nil {
 		return nil, err
 	}
-	return s.listFilesWithMode(mode, includeModTime, fields, files)
+	return s.listFilesWith(files, includeModTime, func(file fiberFile) (*Felt, error) {
+		return s.readFileHavingFields(file, mode, fields)
+	})
 }
 
-func (s *Storage) listFilesWithMode(mode ParseMode, includeModTime bool, fields []string, files []fiberFile) ([]*Felt, error) {
+// listFilesWith reads files concurrently, keeping their order and leaving out
+// those read returns nil for or cannot read.
+func (s *Storage) listFilesWith(files []fiberFile, includeModTime bool, read func(fiberFile) (*Felt, error)) ([]*Felt, error) {
 	results := make([]*Felt, len(files))
 	issues := make([]error, len(files))
 	process := func(i int) {
 		file := files[i]
-		f, err := s.readFileHavingFields(file, mode, fields)
+		f, err := read(file)
 		if err != nil || f == nil {
 			issues[i] = err
 			return
