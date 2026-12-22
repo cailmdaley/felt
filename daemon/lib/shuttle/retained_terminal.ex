@@ -1,6 +1,7 @@
 defmodule Shuttle.RetainedTerminal do
   @moduledoc "Rex auxiliary launches with durable ownership, exit receipts and output."
   require Logger
+  import Shuttle.RunScript, only: [shell_single_quote: 1]
   alias Shuttle.{Env, FS, Rex}
 
   def rex?(opts \\ []),
@@ -289,7 +290,7 @@ defmodule Shuttle.RetainedTerminal do
   defp wrapper(dir, cwd, argv, opts) do
     env =
       Enum.map_join(Keyword.get(opts, :env, %{}), "\n", fn {key, value} ->
-        "export #{key}=#{quote_sh(value)}"
+        "export #{key}=#{shell_single_quote(value)}"
       end)
 
     """
@@ -298,14 +299,14 @@ defmodule Shuttle.RetainedTerminal do
     #{Shuttle.Dispatcher.erts_scrub_block()}
     #{Shuttle.Rex.environment_script()}
     #{env}
-    cd #{quote_sh(cwd)} || exit $?
-    receipt=#{quote_sh(Path.join(dir, "receipt"))}
-    exec > >(tee -a #{quote_sh(Path.join(dir, "output"))}) 2>&1
+    cd #{shell_single_quote(cwd)} || exit $?
+    receipt=#{shell_single_quote(Path.join(dir, "receipt"))}
+    exec > >(tee -a #{shell_single_quote(Path.join(dir, "output"))}) 2>&1
     started=$(date +%s)
     if bash -c 'receipt=$1; started=$2; shift 2
       printf "running|%s|%s\\n" "$$" "$started" > "$receipt.tmp"
       mv "$receipt.tmp" "$receipt"
-      exec "$@"' retained "$receipt" "$started" #{Enum.map_join(argv, " ", &quote_sh/1)}; then
+      exec "$@"' retained "$receipt" "$started" #{Enum.map_join(argv, " ", &shell_single_quote/1)}; then
       status=0
     else
       status=$?
@@ -356,6 +357,4 @@ defmodule Shuttle.RetainedTerminal do
       _ -> nil
     end
   end
-
-  defp quote_sh(value), do: "'" <> String.replace(value, "'", "'\\''") <> "'"
 end

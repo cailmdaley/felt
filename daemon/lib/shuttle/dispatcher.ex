@@ -129,7 +129,7 @@ defmodule Shuttle.Dispatcher do
            ),
          {:ok, uid} <- check_uid(fiber_id, fiber),
          :ok <- Shuttle.Terminal.require_config(),
-         :ok <- check_not_running(fiber, runner),
+         :ok <- check_worker(fiber, runner),
          {:ok, agent} <- resolve_agent(fiber, fiber_id),
          :ok <- validate_agent(agent),
          :ok <- check_work_dir(work_dir),
@@ -609,8 +609,6 @@ defmodule Shuttle.Dispatcher do
     end
   end
 
-  defp check_not_running(fiber, runner), do: check_worker(fiber, runner)
-
   defp resolve_agent(fiber, fiber_id) do
     # Shuttle resolves name + axes → the effective record and inlines it under
     # shuttle.resolved.agent (`shuttle show -j`). The daemon consumes that
@@ -860,10 +858,7 @@ defmodule Shuttle.Dispatcher do
     with :ok <- preflight_wrapper(agent, work_dir, runner), do: ensure_terminal_ready(runner)
   end
 
-  defp create_worker(fiber_id, agent, work_dir, runner, context, intent, opts),
-    do: create_tmux_session(fiber_id, agent, work_dir, runner, context, intent, opts)
-
-  defp create_tmux_session(fiber_id, agent, work_dir, runner, prompt_context, resume_intent, opts) do
+  defp create_worker(fiber_id, agent, work_dir, runner, prompt_context, resume_intent, opts) do
     agent =
       if agent.cli == "codex" do
         instructions =

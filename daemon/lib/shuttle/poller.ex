@@ -3711,7 +3711,7 @@ defmodule Shuttle.Poller do
       {:ok, fiber} ->
         case Map.get(fiber, "uid") do
           uid when is_binary(uid) and uid != "" ->
-            stop_live_session(state, slug, untracked_session(state, fiber, slug, uid))
+            stop_live_session(state, slug, untracked_session(state, slug, uid))
 
           _ ->
             {:ok, :no_session}
@@ -3723,7 +3723,7 @@ defmodule Shuttle.Poller do
     end
   end
 
-  defp untracked_session(state, _fiber, slug, uid) do
+  defp untracked_session(state, slug, uid) do
     session = Dispatcher.session_name(slug, uid)
     session = session && Shuttle.Terminal.worker_name(state.runner, session)
     if session && already_running_session?(state, session), do: session
@@ -3929,16 +3929,11 @@ defmodule Shuttle.Poller do
   # `has-session` as present, so reconcile won't drop a live worker's running
   # entry (nor free its name for a resume) on a transient tmux failure — only a
   # confirmed `:gone` does. The reconcile/liveness twin of dispatch's
-  # check_not_running.
+  # check_worker.
   @doc false
   def already_running_session?(%State{} = state, session) do
     Shuttle.WorkerBackend.present?(state.runner, session)
   end
-
-  # The fiber's live terminal worker session, else nil.
-  @doc false
-  def live_tmux_session(%State{} = state, fiber_id, uid),
-    do: live_session_for_fiber(state, fiber_id, uid)
 
   # Does this daemon track a worker for the fiber? Matched by slug and by
   # runtime key: a fiber renamed mid-flight has the OLD slug in its running
@@ -3951,7 +3946,7 @@ defmodule Shuttle.Poller do
   # Tracked assignments retain ownership on uncertainty. For an untracked
   # fiber, use the dispatcher's gate against its current durable evidence.
   @doc false
-  def open_session?(%State{} = state, fiber_id, runtime_key, _uid) do
+  def open_session?(%State{} = state, fiber_id, runtime_key) do
     open_worker_check(state, fiber_id, runtime_key) != :ok
   end
 
@@ -4206,7 +4201,7 @@ defmodule Shuttle.Poller do
       (Keyword.get(opts, :force, false) or Keyword.get(opts, :inbox_replace, false)) and
         Keyword.get(opts, :resume_mode) == "fresh"
 
-    if forced_fresh? and open_session?(state, fiber_id, runtime_key, uid) do
+    if forced_fresh? and open_session?(state, fiber_id, runtime_key) do
       cut_open_session(state, fiber_id, uid)
     else
       {:ok, state}
