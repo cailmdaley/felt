@@ -284,7 +284,7 @@ html.map-page body {
 }
 
 /* Map labels: drawn over the canvas, never hit by a pointer (the picker reads their rects). Lettering
-   on the land reads through a tight opaque halo that fades out, as on a printed map. */
+   on the land is light in a tight dark halo that fades out: land and sea are deep at every hour. */
 .pg-map .continent-label,
 .pg-map .area-label,
 .pg-map .node-label {
@@ -297,13 +297,13 @@ html.map-page body {
 .pg-map .continent-label,
 .pg-map .area-label,
 .pg-map .node-label {
+  --country-halo: #0b1822;
   --map-halo: 0 0 1px var(--country-halo), 0 0 1px var(--country-halo), 0 0 2px var(--country-halo),
     0 0 3px var(--country-halo), 0 0 6px color-mix(in srgb, var(--country-halo) 70%, transparent);
 }
 
 .pg-map .continent-label {
-  --country-ink: #2c2014;
-  --country-halo: #f4efdc;
+  --country-ink: #f6ebd0;
   display: inline-flex;
   align-items: baseline;
   gap: 5px;
@@ -352,7 +352,7 @@ html.map-page body {
 }
 
 .pg-map .continent-label.shared {
-  --country-ink: #6b4b12;
+  --country-ink: #f0c975;
 }
 
 .pg-map .continent-label.islet {
@@ -373,12 +373,11 @@ html.map-page body {
 }
 
 .pg-map .continent-label .cl-count.ask {
-  color: #b54d17;
+  color: #ffbe66;
 }
 
 .pg-map .area-label {
-  --country-ink: #3b2c1c;
-  --country-halo: #f4efdc;
+  --country-ink: #efe2c0;
   display: inline-flex;
   align-items: baseline;
   justify-content: center;
@@ -412,7 +411,7 @@ html.map-page body {
 }
 
 .pg-map .area-label.shared {
-  --country-ink: #6b4b12;
+  --country-ink: #e8c370;
 }
 
 .pg-map .area-label.county {
@@ -437,13 +436,13 @@ html.map-page body {
 .pg-map .node-label.plain-fiber {
   font-size: var(--type-meta);
   font-weight: 500;
-  color: color-mix(in srgb, var(--map-ink) 86%, transparent);
+  color: color-mix(in srgb, #efe6cf 86%, transparent);
 }
 
 .pg-map .node-label.plain-fiber .nl-dot {
   width: 4px;
   height: 4px;
-  background: color-mix(in srgb, var(--map-muted) 75%, transparent);
+  background: color-mix(in srgb, #9caeaf 75%, transparent);
 }
 
 .pg-map .node-label.plain-fiber.hall .nl-dot {
@@ -453,9 +452,8 @@ html.map-page body {
   background: var(--map-gold);
 }
 
-/* A thread's name is lettered on the map, not carded over it: small ink on a soft halo, so buildings show through. */
+/* A thread's name is lettered on the map, not carded over it: small letters on a soft halo, so buildings show through. */
 .pg-map .node-label {
-  --country-halo: #f4efdc;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -464,7 +462,7 @@ html.map-page body {
   font-weight: 600;
   line-height: var(--leading-tight);
   padding: 1px 3px 5px;
-  color: var(--map-ink);
+  color: #efe6cf;
   text-shadow: var(--map-halo);
 }
 
@@ -479,23 +477,23 @@ html.map-page body {
   height: 6px;
   border-radius: 50%;
   flex-shrink: 0;
-  background: #7e9888;
+  background: #6f8e8c;
 }
 
 .pg-map .node-label.working .nl-dot {
-  background: #e0862c;
-  box-shadow: 0 0 0 2px #e0862c30;
+  background: #ffbe5c;
+  box-shadow: 0 0 6px #ffbe5c88;
 }
 
 .pg-map .node-label.ask .nl-dot {
-  background: #d49020;
+  background: #ffd670;
   border-radius: 1px;
   transform: rotate(45deg);
-  box-shadow: 0 0 4px #e5a43266;
+  box-shadow: 0 0 6px #ffd67088;
 }
 
 .pg-map .node-label.review .nl-dot {
-  background: #4c8b82;
+  background: #7bc7bc;
   border-radius: 1px;
   transform: rotate(45deg);
 }
@@ -964,19 +962,6 @@ html.map-page body {
 }
 
 /* Night mode label & dot tuning */
-.pg-map.night .continent-label {
-  --country-ink: #f6ebd0;
-  --country-halo: #0b1822;
-}
-
-.pg-map.night .continent-label.shared {
-  --country-ink: #f0c975;
-}
-
-.pg-map.night .continent-label .cl-count.ask {
-  color: #ffbe66;
-}
-
 .pg-map.night .map-search-results .res-badge.review,
 .pg-map.night .rd-badge.review {
   background: color-mix(in srgb, #6bb5aa 22%, transparent);
@@ -1003,49 +988,17 @@ html.map-page body {
   color: #e89b74;
 }
 
-.pg-map.night .area-label {
-  --country-ink: #efe2c0;
-  --country-halo: #0b1822;
-}
-
-.pg-map.night .area-label.shared {
-  --country-ink: #e8c370;
-}
-
-.pg-map.night .node-label {
-  --country-halo: #0b1822;
-  color: #efe6cf;
-}
-
-.pg-map.night .node-label.working .nl-dot {
-  background: #ffbe5c;
-  box-shadow: 0 0 6px #ffbe5c88;
-}
-
-.pg-map.night .node-label.ask .nl-dot {
-  background: #ffd670;
-  box-shadow: 0 0 6px #ffd67088;
-}
-
-.pg-map.night .node-label.review .nl-dot {
-  background: #7bc7bc;
-  box-shadow: 0 0 5px #7bc7bc55;
-}
-
-.pg-map.night .node-label.resting .nl-dot {
-  background: #6f8e8c;
-}
-
-.pg-map.night .node-label.orchestrator.resting .nl-dot {
-  background: var(--map-gold);
-}
-
 /* The selection's label, by day and by night. */
 .pg-map .continent-label.selected,
 .pg-map .area-label.selected {
   color: var(--country-ink);
   border-bottom: 1.5px solid color-mix(in srgb, var(--map-gold) 80%, transparent);
   padding-bottom: 2px;
+}
+
+/* On its paper card the selected thread's dot is darker by day. */
+.pg-map:not(.night) .node-label.selected .nl-dot {
+  filter: brightness(0.78) saturate(1.3);
 }
 
 /* The selected thread keeps its card. */
@@ -1729,6 +1682,17 @@ html.map-page body {
 
 /* A finger gets 44 px targets. */
 @media (pointer: coarse) {
+  /* Small in its line, as tall as a finger to the touch. It reaches up, away from the buttons below. */
+  .pg-map .rd-citers-btn {
+    position: relative;
+  }
+
+  .pg-map .rd-citers-btn::after {
+    content: '';
+    position: absolute;
+    inset: -20px -4px -8px;
+  }
+
   .pg-map .map-crumb,
   .pg-map .map-pill,
   .pg-map .map-chip,
@@ -1789,8 +1753,10 @@ html.map-page body {
     min-width: 34px;
   }
 
+  /* A share of the screen, not of the bar: the bar is only as wide as its crumbs,
+     so a share of it would cut even a short name. */
   .pg-map .map-crumb.here:not(.world) {
-    max-width: 60%;
+    max-width: 36vw;
   }
 
   /* When a deep selection has 4+ crumbs on a phone, keep World, parent, and active target legible. */
