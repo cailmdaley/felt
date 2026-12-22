@@ -71,7 +71,16 @@ defmodule Shuttle.VoiceFailureLaneRegressionTest do
   alias Shuttle.Test.Env
   @moduletag :tmp_dir
 
-  defp run_relay(root, outbox) do
+  @a %{
+    "fiber_id" => "fiber-a",
+    "origin" => "owner",
+    "text" => "first\n",
+    "message_id" => "voice-a"
+  }
+  @b %{@a | "text" => "second\n", "message_id" => "voice-b"}
+
+  # A relay recovered with `outbox`, its clock at 1 s and its owner unreachable.
+  defp recover(root, outbox) do
     Env.put_env("SHUTTLE_DATA_DIR", root)
     Env.put_env("SHUTTLE_VOICE_FILE", Path.join(root, "voice.json"))
     directory = Path.join(root, "relays")
@@ -79,6 +88,7 @@ defmodule Shuttle.VoiceFailureLaneRegressionTest do
     transcript = Path.join(root, "voice.txt")
     File.write!(transcript, "")
     digest = :crypto.hash(:sha256, "old") |> Base.encode16(case: :lower)
+    file = Path.join(directory, digest <> ".json")
 
     config = %{
       "launch" => "old",
@@ -90,16 +100,20 @@ defmodule Shuttle.VoiceFailureLaneRegressionTest do
       "outbox" => outbox
     }
 
-    File.write!(Path.join(directory, digest <> ".json"), Jason.encode!(config))
-    {:ok, attempts} = Agent.start_link(fn -> [] end)
+    File.write!(file, Jason.encode!(config))
+    clock = :atomics.new(1, [])
+    :atomics.put(clock, 1, 1_000)
+    reachable = :atomics.new(1, [])
+    parent = self()
 
-    # The first batch's owner is unavailable.
     deliver = fn message ->
-      Agent.update(attempts, &[message.message_id | &1])
-
-      if message.message_id == "voice-a",
-        do: {502, %{delivered: false, reason: "forward_failed"}},
-        else: {200, %{delivered: true}}
+      if :atomics.get(reachable, 1) == 1 do
+        send(parent, {:delivered, message.message_id})
+        {200, %{delivered: true}}
+      else
+        send(parent, {:unreachable, message.message_id})
+        {502, %{delivered: false, reason: "forward_failed"}}
+      end
     end
 
     name = Module.concat(__MODULE__, "S#{System.unique_integer([:positive])}")
@@ -109,78 +123,88 @@ defmodule Shuttle.VoiceFailureLaneRegressionTest do
        [
          name: name,
          directory: directory,
-         poll_ms: 250,
+         poll_ms: 10,
          deliver: deliver,
          observe: fn -> {:ok, %{capture: nil}} end,
-         clock: fn -> 1_000 end,
+         clock: fn -> :atomics.get(clock, 1) end,
          thresholds: fn -> %{"words" => 10, "quiet_seconds" => 4} end,
          cold: fn _ -> false end,
          played: fn -> [] end
        ]}
     )
 
-    Process.sleep(2_000)
-    counts = Agent.get(attempts, &Enum.frequencies/1)
-    on_disk = Path.join(directory, digest <> ".json") |> File.read!() |> Jason.decode!()
-    lanes = :sys.get_state(Module.concat(name, Coordinator)).lanes
+    %{
+      coordinator: Module.concat(name, Coordinator),
+      file: file,
+      pass: &:atomics.add(clock, 1, &1),
+      answer: fn -> :atomics.put(reachable, 1, 1) end
+    }
+  end
 
-    lanes =
-      Map.new(lanes, fn {k, lane} ->
-        {k,
-         Enum.map(lane, fn {owner, m} ->
-           {if(owner, do: :submitted, else: :reserved), m.message_id}
-         end)}
+  defp await(fun, n \\ 500)
+  defp await(_fun, 0), do: flunk("the relay did not settle")
+
+  defp await(fun, n) do
+    unless fun.() do
+      Process.sleep(10)
+      await(fun, n - 1)
+    end
+  end
+
+  defp saved(relay), do: relay.file |> File.read!() |> Jason.decode!()
+
+  test "words for an unreachable owner wait, and go out once it answers", %{tmp_dir: root} do
+    relay = recover(root, [@a])
+    assert_receive {:unreachable, "voice-a"}, 2_000
+    await(fn -> match?(%{"outbox" => [%{"retry_at" => 6_000}]}, saved(relay)) end)
+    refute_receive {_, "voice-a"}, 100
+
+    relay.answer.()
+    relay.pass.(5_000)
+    assert_receive {:delivered, "voice-a"}, 2_000
+    await(fn -> saved(relay)["completed"] end)
+    assert :sys.get_state(relay.coordinator).lanes == %{}
+  end
+
+  test "recovered and later batches follow the waiting one in order", %{tmp_dir: root} do
+    relay = recover(root, [@a, @b])
+    assert_receive {:unreachable, "voice-a"}, 2_000
+
+    # A later recording speaks to the same fiber.
+    later =
+      Task.async(fn ->
+        GenServer.call(
+          relay.coordinator,
+          {:deliver,
+           %{fiber_id: "fiber-a", origin: "owner", text: "later\n", message_id: "voice-c"}},
+          5_000
+        )
       end)
 
-    # A later recording speaks to the same fiber/origin.
-    later =
-      try do
-        GenServer.call(
-          Module.concat(name, Coordinator),
-          {:deliver,
-           %{
-             fiber_id: "fiber-a",
-             origin: "owner",
-             text: "later\n",
-             message_id: "voice-c"
-           }},
-          1_000
-        )
-      catch
-        :exit, {:timeout, _} -> :timeout
+    await(fn -> match?(%{"outbox" => [%{"retry_at" => _}, _]}, saved(relay)) end)
+    refute_receive {_, "voice-c"}, 100
+    relay.answer.()
+    relay.pass.(5_000)
+    assert {200, %{delivered: true}} = Task.await(later)
+    await(fn -> saved(relay)["completed"] end)
+
+    # The waiting words go out again while the later ones stand behind them.
+    delivered =
+      for _ <- 1..3 do
+        assert_received {:delivered, id}
+        id
       end
 
-    assert {200, %{delivered: true}} = later
-    {counts, Enum.map(on_disk["outbox"] || [], & &1["message_id"]), on_disk["completed"], lanes}
+    assert delivered == ~w(voice-a voice-b voice-c)
   end
 
-  @a %{
-    "fiber_id" => "fiber-a",
-    "origin" => "owner",
-    "text" => "first\n",
-    "message_id" => "voice-a"
-  }
-  @b %{
-    "fiber_id" => "fiber-a",
-    "origin" => "owner",
-    "text" => "second\n",
-    "message_id" => "voice-b"
-  }
-
-  test "a failed delivery finishes after one attempt", %{tmp_dir: root} do
-    {counts, outbox, completed, lanes} = run_relay(root, [@a])
-    assert counts == %{"voice-a" => 1}
-    assert outbox == []
-    assert completed
-    assert lanes == %{}
-  end
-
-  test "a failed delivery releases recovered and later batches in its lane", %{tmp_dir: root} do
-    {counts, outbox, completed, lanes} = run_relay(root, [@a, @b])
-    assert counts == %{"voice-a" => 1, "voice-b" => 1}
-    assert outbox == []
-    assert completed
-    assert lanes == %{}
+  test "words are given up after ten minutes, and free their lane", %{tmp_dir: root} do
+    relay = recover(root, [@a])
+    assert_receive {:unreachable, "voice-a"}, 2_000
+    await(fn -> match?(%{"outbox" => [%{"retry_at" => _}]}, saved(relay)) end)
+    relay.pass.(600_000)
+    await(fn -> saved(relay)["completed"] end)
+    assert :sys.get_state(relay.coordinator).lanes == %{}
   end
 end
 

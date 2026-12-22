@@ -188,7 +188,7 @@ defmodule Shuttle.Voice.TranscriptRelay.Worker do
   end
 
   defp degrade(state, error) do
-    send(state.coordinator, {:relay_error, state.config["outbox"]})
+    send(state.coordinator, {:release, state.config["outbox"]})
     {:noreply, %{state | error: error}}
   end
 
@@ -679,7 +679,11 @@ defmodule Shuttle.Voice.TranscriptRelay.Worker do
             do: :unconfirmed,
             else: delivery_outcome(result)
 
-        retry = if match?({_, %{reason: "forward_failed"}}, result), do: retry(batch, state)
+        retry = if unreachable?(result), do: retry(batch, state)
+
+        if unreachable?(result) and is_nil(retry),
+          do: send(state.coordinator, {:release, [batch]})
+
         outcome = if retry, do: :waiting, else: outcome
 
         last = %{
@@ -727,6 +731,11 @@ defmodule Shuttle.Voice.TranscriptRelay.Worker do
         })
     end
   end
+
+  @doc false
+  # The batch's host could not be reached. Its message id keeps a repeat from
+  # being typed twice.
+  def unreachable?(result), do: match?({_, %{reason: "forward_failed"}}, result)
 
   defp waiting?(%{"retry_at" => at}, state), do: at > state.clock.()
   defp waiting?(_batch, _state), do: false
