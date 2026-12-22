@@ -44,6 +44,47 @@ defmodule Shuttle.FeltStoresTest do
     end
   end
 
+  # The cases internal/shuttlecli/stores_test.go runs over the CLI's reader.
+  describe "stores.json reads as the CLI reads it" do
+    %{"cases" => [_ | _] = cases} =
+      "../fixtures/stores/cases.json"
+      |> Path.expand(__DIR__)
+      |> File.read!()
+      |> Jason.decode!()
+
+    for %{"name" => name} = fixture <- cases do
+      @tag fixture: fixture
+      test name, %{fixture: fixture} do
+        registry = Path.join(tmp_dir(), "stores.json")
+        File.write!(registry, fixture["file"])
+        Shuttle.Test.Env.put_env("SHUTTLE_STORES_FILE", registry)
+
+        case fixture["env"] do
+          nil -> Shuttle.Test.Env.delete_env("SHUTTLE_STORES")
+          env -> Shuttle.Test.Env.put_env("SHUTTLE_STORES", env)
+        end
+
+        read =
+          Shuttle.PathListConfig.read_configured(%{
+            env: "SHUTTLE_STORES",
+            config_env: "SHUTTLE_STORES_FILE",
+            default_path: "~/.config/shuttle/stores.json",
+            json_key: "felt_stores",
+            second_key: "notes_only"
+          })
+
+        case fixture["expect"] do
+          nil ->
+            assert read == {:error, :malformed}
+
+          expect ->
+            assert {:ok, {starting, notes_only}} = read
+            assert Enum.uniq(starting ++ notes_only) == Enum.map(expect, &Path.expand/1)
+        end
+      end
+    end
+  end
+
   describe "cold registry failures" do
     for surface <- [:resolve, :list, :index, :get, :cached_index] do
       @tag surface: surface

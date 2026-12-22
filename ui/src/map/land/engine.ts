@@ -87,8 +87,8 @@ export interface Standing {
   draw(frame: Frame): void
   /** Set when it has changed, so that the standing half is drawn again; the engine clears it. */
   dirty: boolean
-  /** Anything it tells the ground's own shader. */
-  readonly shade?: Uniforms
+  /** Anything it tells the ground's own shader, for this view. */
+  shade?(view: View, gl: Gl): Uniforms
 }
 
 export interface View {
@@ -211,6 +211,11 @@ export class Engine {
   private standingTime = 0
   private waterTime = 0
   private lastTime = 0
+
+  /** There is no graphics card here. */
+  get soft(): boolean {
+    return this.gl.soft
+  }
 
   /** `small`: a phone, or any machine that should do less. */
   constructor(context: WebGL2RenderingContext, small: boolean) {
@@ -666,7 +671,7 @@ export class Engine {
     const { gl } = this.gl,
       format = this.gl.light,
       can = gl.getInternalformatParameter(gl.RENDERBUFFER, format, gl.SAMPLES) as Int32Array | null
-    const count = min(this.gl.small ? 2 : 4, can?.[0] ?? 0),
+    const count = min(this.gl.soft ? 0 : this.gl.small ? 2 : 4, can?.[0] ?? 0),
       f = gl.createFramebuffer()
     gl.bindFramebuffer(gl.FRAMEBUFFER, f)
     const buffers = [
@@ -743,7 +748,7 @@ export class Engine {
       uRy: view.up.map((a) => a / view.g),
       uRz: view.forward,
     }
-    for (const s of this.standing) Object.assign(lit, s.shade)
+    for (const s of this.standing) Object.assign(lit, s.shade?.(view, this.gl))
     if (redraw) {
       this.drawStanding(screen, view, sky, lit)
       this.stood = from
@@ -798,7 +803,7 @@ export class Engine {
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
     gl.enable(gl.DEPTH_TEST)
     gl.depthFunc(gl.LEQUAL)
-    const split = this.gl.small ? 3.3 : 4.6,
+    const split = this.gl.soft ? 2.4 : this.gl.small ? 3.3 : 4.6,
       nodes = this.nodes(split, view)
     this.stats.nodes = nodes.length / 4
     this.stats.stood++

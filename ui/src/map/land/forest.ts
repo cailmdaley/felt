@@ -5,7 +5,7 @@
 // portrait: each kind is modelled leaf by leaf and drawn once, with its normals, and every tree on
 // the land is then a flat card that takes the light as if it were round. Far away, one card holds
 // a small stand of trees, and beyond that the ground's own canopy takes over.
-import type { Frame, Standing } from './engine.js'
+import type { Frame, Standing, View } from './engine.js'
 import type { Gl, Source, Uniforms } from './gl.js'
 import type { TownPlan } from './plan.js'
 import type { Land } from './raise.js'
@@ -165,7 +165,7 @@ void main(){ int id=gl_VertexID/6, k=gl_VertexID%6; vec2 q=vec2(k==1||k==2||k==4
   gl_Position=vec4(2.,2.,2.,1.); vUV=vec2(0.); vC=vA=vM=vF=vec3(0.); vL=vec4(0.);
   vec4 al=textureLod(uAlb,uv,aT.z>0.?1.:0.); vec3 fire=textureLod(uLit,uv,0.).rgb;
   // no tree stands on what people built, nor hides the light of a thread
-  if(!own&&(al.a<.30+.55*r2||textureLod(uMat,uv,0.).r>.25+.4*r1||textureLod(uClear,uv,0.).r>.35||max(fire.r,max(fire.g,fire.b))>.52+.12*r2)) return;
+  if(!own&&(al.a<.06+.60*r2||textureLod(uMat,uv,0.).r>.25+.4*r1||textureLod(uClear,uv,0.).r>.35||max(fire.r,max(fire.g,fire.b))>.52+.12*r2)) return;
   float h=hAt(uv,0); if(h<.03) return; vec3 b=vec3(w.x,h,w.y); float d=distance(uEye,b);
   // each level grows in as the other shrinks away, and the last sinks into the ground's own canopy
   float grow=aT.z>0.?smoothstep(uReach.x,uReach.y,d)*(1.-smoothstep(uReach.z,uReach.w,d)):1.-smoothstep(uReach.x,uReach.y,d); grow*=smoothstep(.7,1.4,d); if(grow<=.02) return;
@@ -225,14 +225,19 @@ export function* clearing(plan: TownPlan, land: Box, n: number): Steps<Uint8Arra
   return out
 }
 
+/** Near trees while they are more than a few pixels tall, then stands, then the ground alone: where each hands over to the next. */
+function reach({ px }: View, { small }: Gl): [near: number, trees: number, far: number, stands: number] {
+  const a = min(24, 0.23 / (px * (small ? 20 : 13))),
+    b = min(60, 0.23 / (px * (small ? 8 : 6)))
+  return [a * 0.82, a, b * 0.72, b]
+}
+
 export class Forest implements Standing {
   readonly programs: readonly Source[] = [
     ['portrait', PORTRAIT_VS, PORTRAIT_FS],
     ['tree', TREE_VS, TREE_FS],
   ]
   dirty = false
-  /** Tells the ground where trees hide it, and where they were cleared. */
-  readonly shade: Uniforms = { uTree: [0, 0] }
   /** Tiles drawn in the last frame, of 256 trees each. */
   tiles = 0
   private portraits: [WebGLTexture, WebGLTexture] | null = null
@@ -258,6 +263,12 @@ export class Forest implements Standing {
     this.plan = plan
     this.plans++
     if (this.held) this.make()
+  }
+
+  /** Where trees hide the ground, and where they were cleared. */
+  shade(view: View, gl: Gl): Uniforms {
+    const [, , , b] = reach(view, gl)
+    return { uTree: this.portraits && view.eye[1] <= b + 6 ? [b * 0.6, b] : [0, 0], uClear: this.clear! }
   }
 
   *ready(gl: Gl): Steps {
@@ -293,6 +304,8 @@ export class Forest implements Standing {
     this.woods = { n, has }
     this.held = { gl, land }
     this.dirty = true
+    // a frame may be drawn before the clearings are cut: until then no wood is cleared
+    if (!this.clear) this.keep(new Uint8Array(1), 1)
     this.make()
   }
 
@@ -315,15 +328,13 @@ export class Forest implements Standing {
     const { gl, land } = this.held!,
       g = gl.gl,
       n = this.plan ? CLEAR : 1
-    // until it is cut, no wood is cleared
-    if (!this.clear) this.keep(new Uint8Array(1), 1)
     const bytes = this.plan ? yield* clearing(this.plan, land, n) : new Uint8Array(1)
     g.deleteTexture(this.clear)
     this.keep(bytes, n)
     this.dirty = true
   }
   private keep(bytes: Uint8Array, n: number): void {
-    this.shade.uClear = this.clear = this.held!.gl.image(n, n, bytes, { channels: 1, mips: false })
+    this.clear = this.held!.gl.image(n, n, bytes, { channels: 1, mips: false })
   }
 
   /** Every portrait, drawn large and brought down smooth: normals and openings, then tints. */
@@ -398,14 +409,9 @@ export class Forest implements Standing {
 
   draw(frame: Frame): void {
     const { view } = frame,
-      g = frame.gl.gl
-    // near trees while they are more than a few pixels tall, then stands, then the ground alone
-    const px = view.px,
-      a = min(24, 0.23 / (px * (frame.gl.small ? 20 : 13))),
-      b = min(60, 0.23 / (px * (frame.gl.small ? 8 : 6)))
-    const reach = [a * 0.82, a, b * 0.72, b]
-    this.shade.uTree = [b * 0.6, b]
-    const tiles = [...this.fit(frame, 0, 0, reach[1]), ...this.fit(frame, 1, reach[0], reach[3])]
+      g = frame.gl.gl,
+      [near, a, far, b] = reach(view, frame.gl)
+    const tiles = [...this.fit(frame, 0, 0, a), ...this.fit(frame, 1, near, b)]
     this.tiles = tiles.length / 3
     const yards: number[] = [],
       own = this.plan?.trees ?? [],
@@ -417,7 +423,7 @@ export class Forest implements Standing {
       this.tiles = 0
       return
     }
-    frame.gl.use('tree', { ...frame.uniforms, uReach: reach, uPortN: this.portraits[0], uPortC: this.portraits[1], uClear: this.clear! })
+    frame.gl.use('tree', { ...frame.uniforms, uReach: [near, a, far, b], uPortN: this.portraits[0], uPortC: this.portraits[1], uClear: this.clear! })
     g.bindVertexArray(this.mesh.vao)
     g.bindBuffer(g.ARRAY_BUFFER, this.mesh.tiles)
     g.bufferData(g.ARRAY_BUFFER, new Float32Array(tiles), g.DYNAMIC_DRAW)

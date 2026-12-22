@@ -84,6 +84,11 @@ export class CountingGl {
           }
         }
       },
+      // whatever is read back is half bright: a land worked out here is dry from edge to edge, the most there can be to draw
+      readPixels: (_x: number, _y: number, _w: number, _h: number, _f: number, _t: number, into: Uint8Array | number) => {
+        if (typeof into !== 'number') into.fill(128)
+      },
+      getBufferSubData: (_t: number, _at: number, into: Uint8Array) => into.fill(128),
       viewport: (_x: number, _y: number, w: number, h: number) => (area = w * h),
       texImage2D: (_t: number, _l: number, format: number, w: number, h: number) =>
         Object.assign(texture!, { bytes: size(format, w, h), copies: false }),

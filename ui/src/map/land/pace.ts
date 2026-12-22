@@ -15,8 +15,10 @@
  */
 export type Step = 'move' | 'rest' | 'wait' | 'sleep'
 
-/** Pixels drawn for each frame while the eye travels, on a phone and on anything larger. */
-export const MOVING_PIXELS = { small: 450_000, large: 2_000_000 }
+/** What draws the map: no graphics card at all, a phone, or anything larger. */
+export type Machine = 'soft' | 'small' | 'large'
+/** Pixels drawn for each frame while the eye travels. */
+export const MOVING_PIXELS: Record<Machine, number> = { soft: 70_000, small: 450_000, large: 2_000_000 }
 /** Without movement for this long, the picture is sharpened. */
 export const SHARPEN_MS = 140
 /** The water has settled by now. */
@@ -49,10 +51,10 @@ export class Pace {
   private smooth = 0
   private patience = 120
 
-  /** `still`: the person asked for less motion, so water and lights do not move by themselves. */
-  constructor(small: boolean, still = false) {
-    this.pixels = small ? MOVING_PIXELS.small : MOVING_PIXELS.large
-    this.still = still
+  /** `still`: the person asked for less motion, so water and lights do not move by themselves. Nor do they where every pixel costs dear. */
+  constructor(machine: Machine, still = false) {
+    this.pixels = MOVING_PIXELS[machine]
+    this.still = still || machine === 'soft'
   }
 
   /** Something on the map changed: draw it, then settle again. */

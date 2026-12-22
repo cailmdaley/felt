@@ -1,0 +1,26 @@
+{
+  "_comment": "What stores.json lists, asserted by BOTH the Go suite (internal/shuttlecli/stores_test.go) and the Elixir daemon suite (test/shuttle/felt_stores_test.exs). `file` is the file's text and `env` is SHUTTLE_STORES, absent when unset. `expect` is every store, those whose notes may start work first and then the notes-only ones, or null when the file is malformed; a leading `~` stands for the home directory. The daemon alone also reads `allowed_signers`, and refuses a file whose rules there it cannot apply.",
+  "cases": [
+    {"name": "both lists", "file": "{\"version\": 1, \"felt_stores\": [\"/srv/a\"], \"notes_only\": [\"/srv/b\"]}", "expect": ["/srv/a", "/srv/b"]},
+    {"name": "bare array", "file": "[\"/srv/a\", \"/srv/b\"]", "expect": ["/srv/a", "/srv/b"]},
+    {"name": "notes only alone", "file": "{\"notes_only\": [\"/srv/b\"]}", "expect": ["/srv/b"]},
+    {"name": "home, padding, blanks and repeats", "file": "{\"felt_stores\": [\" ~/loom \", \"\", \"  \", \"/srv/a\", \"/srv/a\", \"~/loom\"]}", "expect": ["~/loom", "/srv/a"]},
+    {"name": "one spelling per path", "file": "{\"felt_stores\": [\"/srv/a/\", \"/srv//a\", \"/srv/b/../a\", \"/srv/./b\"]}", "expect": ["/srv/a", "/srv/b"]},
+    {"name": "a store in both lists", "file": "{\"felt_stores\": [\"/srv/a\"], \"notes_only\": [\"/srv/b\", \"/srv/a\"]}", "expect": ["/srv/a", "/srv/b"]},
+    {"name": "entries that are not paths", "file": "{\"felt_stores\": [1, null, \"/srv/a\", {\"path\": \"/srv/b\"}]}", "expect": ["/srv/a"]},
+    {"name": "bare array with an entry that is not a path", "file": "[1, \"/srv/a\"]", "expect": ["/srv/a"]},
+    {"name": "keys are matched exactly", "file": "{\"Felt_Stores\": [\"/srv/a\"], \"notes_only\": [\"/srv/b\"]}", "expect": ["/srv/b"]},
+    {"name": "neither list", "file": "{\"version\": 1}", "expect": []},
+    {"name": "null list", "file": "{\"version\": 1, \"felt_stores\": null}", "expect": []},
+    {"name": "empty lists", "file": "{\"felt_stores\": [], \"notes_only\": []}", "expect": []},
+    {"name": "empty bare array", "file": "[]", "expect": []},
+    {"name": "list that is a string", "file": "{\"felt_stores\": \"/srv/a\"}", "expect": null},
+    {"name": "notes list that is a string", "file": "{\"felt_stores\": [\"/srv/a\"], \"notes_only\": \"/srv/b\"}", "expect": null},
+    {"name": "null document", "file": "null", "expect": null},
+    {"name": "string document", "file": "\"/srv/a\"", "expect": null},
+    {"name": "empty file", "file": "", "expect": null},
+    {"name": "cut short", "file": "{\"felt_stores\": [\"/srv/a\"", "expect": null},
+    {"name": "the variable replaces the file", "env": " /srv/c ,, /srv/d,/srv/c/", "file": "{\"felt_stores\": [\"/srv/a\"]}", "expect": ["/srv/c", "/srv/d"]},
+    {"name": "a variable that names no store does not", "env": " , ", "file": "{\"felt_stores\": [\"/srv/a\"]}", "expect": ["/srv/a"]}
+  ]
+}

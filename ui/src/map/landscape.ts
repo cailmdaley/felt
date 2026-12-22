@@ -9,15 +9,15 @@ import type { Point, Viewport } from './camera.js'
 import type { Place } from './framing.js'
 import { Engine, type Current, type Light, type Shown } from './land/engine.js'
 import { Forest } from './land/forest.js'
-import { BREATH_MS, Pace } from './land/pace.js'
+import { BREATH_MS, Pace, type Machine } from './land/pace.js'
 import type { Dweller, TownPlan } from './land/plan.js'
 import type { Land } from './land/raise.js'
 import { spread } from './land/spread.js'
 import { Towns, type TownMark } from './land/towns.js'
 import { fovOf, pitchOf, tableToScreen, type Heights, type TableView } from './tableCamera.js'
 
-/** Most pixels a canvas has, on a phone and on anything larger. */
-const MOST_PIXELS = { small: 1_350_000, large: 5_200_000 }
+/** Most pixels a canvas has. */
+const MOST_PIXELS: Record<Machine, number> = { soft: 350_000, small: 1_350_000, large: 5_200_000 }
 /** How fast the lens over sprawl, or a border, comes and goes, ms. */
 const FADE_MS = 260
 
@@ -35,6 +35,7 @@ export class Landscape {
   private towns = new Towns()
   private forest = new Forest()
   private readonly small: boolean
+  private readonly machine: Machine
   private readonly pace: Pace
   private vp: Viewport = { w: 1, h: 1 }
   private lost = false
@@ -58,8 +59,9 @@ export class Landscape {
     this.changed = changed
     this.settled = settled
     this.small = small
-    this.pace = new Pace(small, still)
     this.engine = this.start()
+    this.machine = this.engine.soft ? 'soft' : small ? 'small' : 'large'
+    this.pace = new Pace(this.machine, still)
     this.canvas.addEventListener('webglcontextlost', this.onLost)
     this.canvas.addEventListener('webglcontextrestored', this.onRestored)
   }
@@ -219,7 +221,7 @@ export class Landscape {
 
   resize(vp: Viewport): void {
     this.vp = vp
-    const most = MOST_PIXELS[this.small ? 'small' : 'large']
+    const most = MOST_PIXELS[this.machine]
     const dpr = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(most / (vp.w * vp.h)))
     const [w, h] = [Math.max(1, Math.round(vp.w * dpr)), Math.max(1, Math.round(vp.h * dpr))]
     if (this.canvas.width !== w) this.canvas.width = w

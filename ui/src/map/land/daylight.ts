@@ -29,7 +29,7 @@ const SKIES: Sky[] = [
     zenith: [0.005, 0.0095, 0.028],
     horizon: [0.017, 0.032, 0.068],
     glow: [0, 0, 0],
-    amb: [0.034, 0.052, 0.1],
+    amb: [0.05, 0.075, 0.145],
     haze: 0.003,
     exposure: 2.3,
     night: 1,
@@ -38,21 +38,21 @@ const SKIES: Sky[] = [
     at: -5,
     sun: [0.34, 0.3, 0.46],
     zenith: [0.03, 0.05, 0.135],
-    horizon: [0.3, 0.17, 0.19],
+    horizon: [0.2, 0.15, 0.23],
     glow: [0.85, 0.3, 0.13],
-    amb: [0.15, 0.15, 0.255],
-    haze: 0.0032,
+    amb: [0.2, 0.21, 0.36],
+    haze: 0.0024,
     exposure: 1.95,
     night: 0.72,
   },
   {
     at: 2,
     sun: [2.6, 1.05, 0.38],
-    zenith: [0.085, 0.145, 0.335],
-    horizon: [0.72, 0.43, 0.28],
+    zenith: [0.1, 0.18, 0.43],
+    horizon: [0.56, 0.4, 0.37],
     glow: [1.75, 0.72, 0.24],
-    amb: [0.215, 0.215, 0.31],
-    haze: 0.004,
+    amb: [0.42, 0.42, 0.57],
+    haze: 0.0024,
     exposure: 1.35,
     night: 0.22,
   },
@@ -62,8 +62,8 @@ const SKIES: Sky[] = [
     zenith: [0.13, 0.235, 0.52],
     horizon: [0.7, 0.62, 0.52],
     glow: [1.15, 0.68, 0.34],
-    amb: [0.3, 0.345, 0.455],
-    haze: 0.0033,
+    amb: [0.46, 0.52, 0.66],
+    haze: 0.0026,
     exposure: 0.94,
     night: 0,
   },
@@ -89,6 +89,9 @@ function unit(x: number, y: number, z: number): Vec3 {
   return [x / l, y / l, z / l]
 }
 
+/** The light never lies lower than this, or a range would keep a whole valley and its towns in the dark for hours. */
+const LOW = 0.42
+
 /** The sun rises over the right edge of the map at six and sets over the left at eighteen. */
 export function daylight(hour: number): Daylight {
   const turn = ((hour - 6) / 12) * Math.PI,
@@ -109,7 +112,7 @@ export function daylight(hour: number): Daylight {
   return {
     elevation,
     sunDir,
-    light: up ? unit(sunDir[0], Math.max(sunDir[1], 0.055), sunDir[2]) : unit(-0.48, 0.62, 0.6),
+    light: up ? unit(sunDir[0], Math.max(sunDir[1], LOW), sunDir[2]) : unit(-0.48, 0.62, 0.6),
     sun: [sun[0] * strength, sun[1] * strength, sun[2] * strength],
     zenith: mix3(a.zenith, b.zenith),
     horizon: mix3(a.horizon, b.horizon),

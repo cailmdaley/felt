@@ -7,14 +7,17 @@
 
 import { describe, expect, it } from 'vitest'
 import fc from 'fast-check'
+import source from '../../../../daemon/test/fixtures/search/cases.json?raw'
 import {
   channelHits,
   documentHits,
   excerpt,
   foldStream,
+  holds,
   localHits,
   matchedRows,
   mergeHits,
+  needleOf,
   parseSearchResponse,
   pieces,
   rankOf,
@@ -24,6 +27,11 @@ import {
 import { card } from '../testFixtures.js'
 import type { BoardRecord } from '../boardFeed.js'
 import type { Entry, Item, Station } from '../channels.js'
+
+/** The cases the daemon's search is held to (daemon/test/fixtures/search). */
+const { cases: RANKED } = JSON.parse(source) as {
+  cases: { query: string; note: Record<'id' | 'name' | 'outcome' | 'body', string>; where: string[]; rank: number }[]
+}
 
 const CARDS = [
   { id: 'felt/board/search-bar', name: 'search bar for the chronicle' },
@@ -94,12 +102,11 @@ describe('localHits', () => {
 })
 
 describe('rankOf', () => {
-  it('puts a body-only match last', () => {
-    expect(rankOf(['body'], 'unrelated', 'x/y', 'q')).toBe(5)
-  })
-
-  it('reads an exact id as an exact match even when the name differs', () => {
-    expect(rankOf(['id'], 'something else', 'felt/board/rails', 'felt/board/rails')).toBe(0)
+  it.each(RANKED)('ranks "$query" in "$note.name" as the daemon does', ({ query, note, where, rank }) => {
+    const needle = needleOf(query)
+    const found = (['name', 'id', 'outcome', 'body'] as const).filter(field => holds(note[field], needle))
+    expect(found).toEqual(where)
+    expect(rankOf(found, note.name, note.id, needle)).toBe(rank)
   })
 })
 

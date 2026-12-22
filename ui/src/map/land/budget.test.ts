@@ -49,7 +49,7 @@ function world(): LandSource {
 
 const gl = new CountingGl(PHONE.bw, PHONE.bh),
   engine = new Engine(gl.context, true),
-  pace = new Pace(true)
+  pace = new Pace('small')
 const source = world(),
   { x, z, cited } = source.note
 // every note lives in one of some sixty folders, each the notes of one stretch of the land
@@ -108,6 +108,14 @@ describe('what the map costs a phone', () => {
     expect(gl.measure(() => engine.show(step.value as Shown)).pixels).toBe(0)
     // one finest land over another, when the notes have changed what grows
     expect(gl.peak / 1e6).toBeLessThan(LIMIT.changing)
+  })
+  it('draws the land while its woods are still being cut', () => {
+    const early = new Engine(new CountingGl(PHONE.bw, PHONE.bh).context, true)
+    early.stand(new Forest(() => {}))
+    early.setLand(lands[0])
+    early.eye = eye(60)
+    expect(() => early.render(0, PHONE.w, PHONE.h, PHONE.bw, PHONE.bh)).not.toThrow()
+    expect(early.stats.nodes).toBeGreaterThan(0)
   })
   it('keeps the ground while nothing but water moves', () => {
     engine.eye = eye(60)
