@@ -11,7 +11,7 @@ const phone = { w: 390, h: 844 }
 const limits: Limits = { minDist: 5, maxDist: 320, minX: -400, maxX: 400, minZ: -400, maxZ: 400 }
 const num = (min: number, max: number) => fc.double({ min, max, noNaN: true })
 const viewport = fc.constantFrom(phone, { w: 844, h: 390 }, { w: 1440, h: 900 })
-const view = fc.record({ x: num(-60, 60), z: num(-60, 60), dist: num(8, 220), yaw: num(-3, 3), tilt: num(-0.1, 0.1), y: num(0, 4) }) as fc.Arbitrary<TableView>
+const view = fc.record({ x: num(-60, 60), z: num(-60, 60), dist: num(8, 220), y: num(0, 4) }) as fc.Arbitrary<TableView>
 const part = fc.record({ u: num(0, 1), v: num(0, 1) })
 /** The part of the screen that is never near the horizon. */
 const low = fc.record({ u: num(0, 1), v: num(0.45, 1) })
@@ -55,7 +55,7 @@ describe('the table camera', () => {
   })
 
   it('points a marker the way a place shows from the middle of the screen', () => {
-    const v: TableView = { x: 3, z: -2, dist: 60, yaw: 0, tilt: 0, y: 0 }
+    const v: TableView = { x: 3, z: -2, dist: 60, y: 0 }
     expect(wayTo(v, { x: 90, z: -2 })).toBeCloseTo(0)
     expect(wayTo(v, { x: 3, z: 90 })).toBeCloseTo(Math.PI / 2)
     fc.assert(
@@ -82,7 +82,7 @@ describe('a hand on the raised land', () => {
         const shown = tableToScreen(after, vp, g, held)!
         expect(shown.x).toBeCloseTo(q.x, 3)
         expect(shown.y).toBeCloseTo(q.y, 3)
-        expect([after.y, after.dist, after.yaw]).toEqual([v.y, v.dist, v.yaw])
+        expect([after.y, after.dist]).toEqual([v.y, v.dist])
       }),
       opts,
     )
@@ -119,7 +119,7 @@ describe('a hand on the raised land', () => {
   it('crosses mountains without a bob: the ground stays under the finger while the table follows', () => {
     fc.assert(
       fc.property(num(-30, 30), num(-30, 30), num(20, 60), (x, z, dist) => {
-        let v: TableView = { x, z, dist, yaw: 0, tilt: 0, y: 0 }
+        let v: TableView = { x, z, dist, y: 0 }
         v = { ...v, y: restingHeight(v, alps) }
         const start = { x: 200, y: 640 }
         const y = alps(screenToTable(v, phone, start).x, screenToTable(v, phone, start).z) * 0.5

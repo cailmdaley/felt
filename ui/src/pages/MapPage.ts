@@ -1802,7 +1802,7 @@ export class MapPage {
       atlas.continents.some(c => Boolean(c.shared)),
     )
     this.hud.setNow(needsYou(atlas.fibers).length)
-    this.dock?.setCounts({ ask: atlas.fibers.filter(f => f.state === 'ask').length, working: atlas.fibers.filter(f => f.state === 'working').length })
+    this.dock?.setAny({ ask: atlas.fibers.some(f => f.state === 'ask'), working: atlas.fibers.some(f => f.state === 'working') })
     this.syncHosts()
 
     dressWorld({
