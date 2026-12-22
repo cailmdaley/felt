@@ -5,8 +5,10 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/cailmdaley/felt/internal/felt"
 	"github.com/cailmdaley/felt/internal/sysenv"
@@ -56,6 +58,8 @@ func NewLsCmd(env *sysenv.Env, view ViewOptions) *cobra.Command {
 	var lsVerbose bool
 	var lsPerson string
 	var lsUnreadable bool
+	var lsSince, lsBefore string
+	var lsUntended bool
 	command := &cobra.Command{
 		Use:   "ls [query]",
 		Short: "List and search fibers in this view",
@@ -78,11 +82,23 @@ Every listing shows everyone's work, each fiber's role (who answers for it)
 as @<role> before its tags. --person <name> keeps only fibers whose role
 names that person (the role's last segment).
 
+--since 7d keeps the fibers touched in the last week, closed ones included,
+latest first; --before 90d keeps those last touched longer ago, oldest first.
+Both also take a date. A fiber is touched when felt writes it or an agent edits
+it (its updated-at, else its created-at); a file date changed by git or a copy
+does not count.
+
+--untended lists the fibers nobody looks after, longest untouched first: not
+closed, holding no fibers, linked from no other fiber, and untouched for 60
+days, or since --before. It only lists them.
+
 ls never leaves this view. When this .felt is mounted inside a larger store,
 felt find searches the rest of it.`,
 		Example: `  felt ls                                 open and active fibers
   felt ls --no-body covariance            search, metadata only
   felt ls -t rule: -s all                 every fiber with a rule:* tag
+  felt ls --since 7d                      what changed this week
+  felt ls --untended --before 120d        loose ends older than four months
   felt ls --json --json-field id,status   machine-readable, two fields`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -105,18 +121,33 @@ felt find searches the rest of it.`,
 				return fmt.Errorf("--unreadable requires --json")
 			}
 
+			now := time.Now()
+			var since, before time.Time
+			if lsSince != "" {
+				if since, err = ParseSince("since", lsSince, now); err != nil {
+					return err
+				}
+			}
+			if lsBefore != "" {
+				if before, err = ParseSince("before", lsBefore, now); err != nil {
+					return err
+				}
+			} else if lsUntended {
+				before = now.Add(-felt.UntendedAfter)
+			}
+			dated := !since.IsZero() || !before.IsZero()
+
 			// If any filter is active (tags, query, recent) and -s wasn't explicitly set,
 			// widen to all statuses. Bare `ls` stays open+active (actionable view).
 			statusExplicit := cmd.Flags().Changed("status")
-			hasFilters := len(lsTags) > 0 || len(hasFields) > 0 || len(anyFilters) > 0 || query != "" || lsRecent > 0 || lsIDsFrom != ""
+			hasFilters := len(lsTags) > 0 || len(hasFields) > 0 || len(anyFilters) > 0 || query != "" || lsRecent > 0 || lsIDsFrom != "" || dated
 
 			// A search widens past open+active so untracked fibers can match, but a
 			// store accumulates far more closed work than live work and the closed
 			// matches bury the live ones. They're counted and offered instead of
-			// printed. -n is exempt: it sorts by closed-at precisely to surface
-			// what was recently finished.
-			suppressClosed := !statusExplicit && lsRecent == 0 &&
-				(query != "" || len(lsTags) > 0 || len(hasFields) > 0 || len(anyFilters) > 0 || lsIDsFrom != "")
+			// printed. -n and --since are exempt: what was recently finished is
+			// part of what they ask for.
+			suppressClosed := !statusExplicit && hasFilters && lsRecent == 0 && since.IsZero()
 
 			search, err := compileSearch(query, lsStatus, !statusExplicit && hasFilters,
 				lsTags, hasFields, anyFilters, lsExact, lsRegex, !lsNoBody, lsVerbose)
@@ -161,8 +192,40 @@ felt find searches the rest of it.`,
 				return err
 			}
 			filtered := append(exactMatches, rest...)
+			if dated {
+				filtered = slices.DeleteFunc(filtered, func(f *felt.Felt) bool {
+					touched := f.RecencyAnchor()
+					return touched.Before(since) || !before.IsZero() && !touched.Before(before)
+				})
+			}
+			if lsUntended || slices.Contains(jsonFields, "untended") {
+				if before.IsZero() {
+					before = now.Add(-felt.UntendedAfter)
+				}
+				untended, err := storage.Untended(filtered, before)
+				if err != nil {
+					return err
+				}
+				for _, f := range filtered {
+					f.SetJSONField("untended", untended[f.ID])
+				}
+				if lsUntended {
+					filtered = slices.DeleteFunc(filtered, func(f *felt.Felt) bool { return !untended[f.ID] })
+				}
+			}
 
-			if lsRecent > 0 {
+			if dated {
+				oldestFirst := since.IsZero()
+				sort.SliceStable(filtered, func(i, j int) bool {
+					if !oldestFirst {
+						i, j = j, i
+					}
+					return filtered[i].RecencyAnchor().Before(filtered[j].RecencyAnchor())
+				})
+				if lsRecent > 0 && len(filtered) > lsRecent {
+					filtered = filtered[:lsRecent]
+				}
+			} else if lsRecent > 0 {
 				// Sort by most recent activity (closed-at for closed, created-at otherwise)
 				sort.Slice(filtered, func(i, j int) bool {
 					ti := filtered[i].CreatedAt
@@ -263,7 +326,14 @@ felt find searches the rest of it.`,
 				}
 			} else {
 				for _, f := range shown {
-					fmt.Fprint(out, formatFeltTwoLine(f, collapsed[f.ID], bodyOnly[f.ID]))
+					var marks []string
+					if dated {
+						marks = append(marks, touchedMark(f))
+					}
+					fmt.Fprint(out, formatFeltTwoLine(f, collapsed[f.ID], bodyOnly[f.ID], marks...))
+				}
+				if lsUntended {
+					fmt.Fprintf(out, "\n(%d untended: no other fiber links to them, last touched before %s)\n", len(shown), before.Local().Format(time.DateOnly))
 				}
 			}
 
@@ -297,7 +367,10 @@ felt find searches the rest of it.`,
 	command.GroupID = groupSearch
 	command.Flags().StringVarP(&lsStatus, "status", "s", "", "Filter by status (open, active, closed, all)")
 	command.Flags().StringArrayVarP(&lsTags, "tag", "t", nil, "Filter by tag (repeatable, AND; a trailing colon matches a prefix)")
-	command.Flags().IntVarP(&lsRecent, "recent", "n", 0, "Show the N most recent, every status (by closed-at, else created-at)")
+	command.Flags().IntVarP(&lsRecent, "recent", "n", 0, "Show the N most recent, every status (by closed-at, else created-at); with a date filter, its first N")
+	command.Flags().StringVar(&lsSince, "since", "", "Only fibers touched since then, latest first (7d, 12h, YYYY-MM-DD or RFC3339)")
+	command.Flags().StringVar(&lsBefore, "before", "", "Only fibers last touched before then, oldest first (same forms)")
+	command.Flags().BoolVar(&lsUntended, "untended", false, "Only open or untracked fibers no other fiber links to, untouched for 60 days (or since --before)")
 	command.Flags().BoolVar(&lsBody, "body", false, "With --json, include bodies in results; body search is the default")
 	command.Flags().BoolVar(&lsNoBody, "no-body", false, "Search only names and metadata")
 	command.Flags().BoolVarP(&lsExact, "exact", "e", false, "Only exact matches: name, id, or id basename, ignoring case")
@@ -662,6 +735,8 @@ var nativeFields = map[string]nativeFieldSpec{
 	"body":           {accessor: func(f *felt.Felt) (any, bool) { return f.Body, f.Body != "" }, prefilterable: false},
 	"modified_at":    {accessor: feltModifiedAtValue, prefilterable: false},
 	"modified-at":    {accessor: feltModifiedAtValue, prefilterable: false},
+	"touched_at":     {accessor: feltTouchedAtValue, prefilterable: false},
+	"touched-at":     {accessor: feltTouchedAtValue, prefilterable: false},
 	"path":           {accessor: func(f *felt.Felt) (any, bool) { return f.Path, f.Path != "" }, prefilterable: false},
 	"report_path":    {accessor: func(f *felt.Felt) (any, bool) { return f.ReportPath, f.ReportPath != "" }, prefilterable: false},
 	"report-path":    {accessor: func(f *felt.Felt) (any, bool) { return f.ReportPath, f.ReportPath != "" }, prefilterable: false},
@@ -674,6 +749,10 @@ func feltCreatedAtValue(f *felt.Felt) (any, bool)  { return f.CreatedAt, !f.Crea
 func feltClosedAtValue(f *felt.Felt) (any, bool)   { return f.ClosedAt, f.ClosedAt != nil }
 func feltOutcomeAtValue(f *felt.Felt) (any, bool)  { return f.OutcomeAt, f.OutcomeAt != nil }
 func feltModifiedAtValue(f *felt.Felt) (any, bool) { return f.ModifiedAt, !f.ModifiedAt.IsZero() }
+func feltTouchedAtValue(f *felt.Felt) (any, bool) {
+	touched := f.RecencyAnchor()
+	return touched, !touched.IsZero()
+}
 
 func feltHasField(f *felt.Felt, field string) bool {
 	if spec, ok := nativeFields[field]; ok {

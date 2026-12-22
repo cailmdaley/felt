@@ -70,6 +70,8 @@ felt tree -L 1                              # orient
 felt add <parent>/<slug> "name" -o "outcome" [-t tag] [-s open]
 felt edit <id> -s closed -o "what was learned"
 felt ls [-t tag]                            # open and active work, role as @<role> (--person <name>: one person's)
+felt ls --since 7d                          # touched this week, closed included; --before 90d: longer ago
+felt ls --untended                          # loose ends: not closed, nothing links to them, untouched for 60 days (or since --before)
 felt roles                                  # the offices and their charters
 felt sync / felt sync --push                # merge the store's upstream / publish
 ```
