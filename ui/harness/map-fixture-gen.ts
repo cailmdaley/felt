@@ -11,7 +11,7 @@
 // The harness serves it at `?page=map&map=loom`. Screenshots of it are safe to share.
 
 import type { AreaInput, CityInput, ContinentInput, FiberItem, GraphLink, MapSeaEntry, TerrainBundle, TreeLink, TreeRow } from '../src/map/types.js'
-import { TREE_FLAG_DECISION, TREE_FLAG_DIRECTORY, TREE_FLAG_FIBER, TREE_FLAG_TEMPERED, TREE_FLAG_THREAD } from '../src/map/tree.js'
+import { TREE_FLAG_DECISION, TREE_FLAG_DIRECTORY, TREE_FLAG_FIBER, TREE_FLAG_TEMPERED, TREE_FLAG_THREAD, TREE_FLAG_UNTENDED } from '../src/map/tree.js'
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0
@@ -407,14 +407,16 @@ export function loomFixture(): TerrainBundle {
     const isDir = n.children.length > 0
     const seg = parentIdx < 0 ? n.id : n.id.slice(n.id.lastIndexOf('/') + 1)
     const uid = n.city?.uid ?? uidOf(n)
+    const recency = Number(countryActivity(n).toFixed(3))
+    const untended = !isDir && n.citedBy === 0 && n.status !== 'closed' && recency <= Math.exp(-60 / 21)
     const flags =
       TREE_FLAG_FIBER |
       (n.city ? TREE_FLAG_THREAD : 0) |
       (n.decision ? TREE_FLAG_DECISION : 0) |
       (isDir ? TREE_FLAG_DIRECTORY : 0) |
-      (n.city && n.city.tempered !== false ? TREE_FLAG_TEMPERED : 0)
+      (n.city && n.city.tempered !== false ? TREE_FLAG_TEMPERED : 0) |
+      (untended ? TREE_FLAG_UNTENDED : 0)
     const bornDay = Math.floor(n.born / DAY)
-    const recency = Number(countryActivity(n).toFixed(3))
     const displayName =
       n.depth === 0
         ? n.name

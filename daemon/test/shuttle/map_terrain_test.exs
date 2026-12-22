@@ -864,6 +864,44 @@ defmodule Shuttle.MapTerrainTest do
 
       assert [%{"lastUpdated" => nil}] = terrain["continents"]
     end
+
+    test "dates a fiber by its own record before its file, and passes on which felt calls untended",
+         %{tmp_dir: dir} do
+      store = Path.join(dir, "store")
+      felt = Path.join(store, ".felt")
+      File.mkdir_p!(felt)
+      for id <- ~w(proj/copied proj/kept), do: write_fiber(felt, id, "---\nname: N\n---\n")
+
+      now = DateTime.utc_now()
+      day = fn n -> now |> DateTime.add(-n * 86_400, :second) |> DateTime.to_iso8601() end
+
+      # A move to another machine wrote both files today.
+      dates = %{"created_at" => day.(400), "modified_at" => day.(0)}
+
+      rows = [
+        fiber_row("proj/copied", Map.merge(dates, %{"touched_at" => day.(300), "untended" => true})),
+        fiber_row("proj/kept", Map.merge(dates, %{"touched_at" => day.(1), "untended" => false}))
+      ]
+
+      Env.put_app_env(:map_terrain_rows, %{store => rows})
+
+      assert {:ok, terrain} =
+               MapTerrain.build(
+                 stores: [store],
+                 runner: CountingRunner,
+                 composite: {%{}, %{}},
+                 map_config: %{merge: %{}, display: %{}, seas: %{}, pins: %{}}
+               )
+
+      by_segment = Map.new(terrain["tree"], &{Enum.at(&1, 1), &1})
+      copied = by_segment["copied"]
+      kept = by_segment["kept"]
+
+      assert Enum.at(copied, 6) == 33
+      assert Enum.at(copied, 7) == 0.0
+      assert Enum.at(kept, 6) == 1
+      assert Enum.at(kept, 7) > 0.9
+    end
   end
 
   describe "fetch/1 ETS caching and stale-while-revalidate" do

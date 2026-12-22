@@ -130,7 +130,7 @@ import {
   type Section,
   type SelectionView,
 } from '../map/selection.js'
-import { renderHeader, renderSections, type SelectionHandlers } from '../map/selectionDom.js'
+import { renderHeader, renderSections, show, type SelectionHandlers } from '../map/selectionDom.js'
 import { notesView, readTend, tidyWords, untendedSection, worthTidying, type Carried, type Tend } from '../map/tend.js'
 import { buildFiberTree, type TreeNode } from '../map/tree.js'
 import { WorkDock } from '../map/WorkDock.js'
@@ -4215,7 +4215,7 @@ export class MapPage {
       if (this.renderedKey !== key) this.surface.body.scrollTop = 0
       this.renderedKey = key
       this.renderDock('now:')
-      this.rdBody.replaceChildren(renderSections(view, this.selectionHandlers, false))
+      show(this.rdBody, renderSections(view, this.selectionHandlers, false))
       return
     }
     if (this.citersState) {
@@ -4227,7 +4227,7 @@ export class MapPage {
       const key = `citers:${this.citersState.req.id}:${this.citersState.req.scope ?? ''}`
       if (key !== this.renderedKey) this.surface.body.scrollTop = 0
       this.renderedKey = key
-      this.rdBody.replaceChildren(renderSections(view, this.selectionHandlers, this.surface.narrow))
+      show(this.rdBody, renderSections(view, this.selectionHandlers, this.surface.narrow))
       return
     }
     const view = this.note ? fiberView(this.note, this.atlas, selCtx) : selectionView(this.pinned, this.atlas, selCtx)
@@ -4256,7 +4256,7 @@ export class MapPage {
         const sections = renderSections(view, this.selectionHandlers, narrow)
         this.rdBody.replaceChildren(hostless, sections)
       } else {
-        this.rdBody.replaceChildren(renderSections(view, this.selectionHandlers, narrow))
+        show(this.rdBody, renderSections(view, this.selectionHandlers, narrow))
       }
       return
     }
@@ -4283,7 +4283,7 @@ export class MapPage {
     }
     this.surface.header.firstElementChild?.append(tabs)
     if (this.drawerTab === 'nearby') {
-      this.rdBody.replaceChildren(renderSections(view, this.selectionHandlers, false))
+      show(this.rdBody, renderSections(view, this.selectionHandlers, false))
       return
     }
     const src = this.frameLink(thread)

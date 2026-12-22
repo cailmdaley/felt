@@ -1,16 +1,9 @@
 import type { KanbanCard } from '../board/KanbanTypes.js'
 import { slug } from '../board/threadOutline.js'
+import type { ConversationConsole } from '../board/workspace/conversationConsole.js'
 import { headerIcon, type HeaderIcon } from '../board/workspace/headerIcon.js'
-import { leadVerb, lifecycleVerbsFor, verbSpec } from '../board/workspace/lifecycleVerbs.js'
-import { pageActLabel, pageActsFor, type PageAct, type PageActions } from './pageActions.js'
-
-const ICON: Record<'ask-clear' | 'new_session', HeaderIcon> = { 'ask-clear': 'leave', new_session: 'newSession' }
-
-export interface RowConsole {
-  /** What the Console does for this card, in words; undefined when it has nowhere to go. */
-  label(card: KanbanCard): string | undefined
-  open(card: KanbanCard): void
-}
+import { leadVerb, lifecycleVerbsFor } from '../board/workspace/lifecycleVerbs.js'
+import { pageActsFor, pageActSpec, type PageAct, type PageActions } from './pageActions.js'
 
 function button(icon: HeaderIcon, label: string, run: () => void, pigment = ''): HTMLButtonElement {
   const el = document.createElement('button')
@@ -30,7 +23,7 @@ function button(icon: HeaderIcon, label: string, run: () => void, pigment = ''):
  * the edge the verb that fits its state (`leadVerb`), the one its page's
  * header wears. Null when it offers none.
  */
-export function rowActs(card: KanbanCard, acts: PageActions, console: RowConsole): HTMLElement | null {
+export function rowActs(card: KanbanCard, acts: PageActions, console: ConversationConsole): HTMLElement | null {
   const offered = pageActsFor(card), lead = leadVerb(card, lifecycleVerbsFor(card, true))
   const who = slug(card), opens = console.label(card)
   const order: PageAct[] = [
@@ -39,13 +32,12 @@ export function rowActs(card: KanbanCard, acts: PageActions, console: RowConsole
   ]
   const named = (act: PageAct): string => {
     const keys = acts.keys(act)
-    return `${pageActLabel(card, act)} ${who}${keys ? ` (${keys})` : ''}`
+    return `${pageActSpec(card, act).label} ${who}${keys ? ` (${keys})` : ''}`
   }
-  const buttons = order.map(act => act === 'ask-clear' || act === 'new_session'
-    ? button(ICON[act], named(act), () => acts.run(card, act))
-    : button(verbSpec(act, card).icon, named(act), () => acts.run(card, act), verbSpec(act, card).cls))
-  if (opens) buttons.push(button('console', `${opens} (c)`, () => console.open(card)))
-  if (lead) buttons.push(button(verbSpec(lead, card).icon, named(lead), () => acts.run(card, lead), `${verbSpec(lead, card).cls} kbn-row-act-lead`))
+  const act = (act: PageAct, extra = ''): HTMLButtonElement => { const { icon, cls } = pageActSpec(card, act); return button(icon, named(act), () => acts.run(card, act), `${cls}${extra}`) }
+  const buttons = order.map(each => act(each))
+  if (opens) buttons.push(button('console', `${opens} (c)`, () => { void console.open(card) }))
+  if (lead) buttons.push(act(lead, ' kbn-row-act-lead'))
   if (!buttons.length) return null
   const strip = document.createElement('span')
   strip.className = 'kbn-row-acts'
