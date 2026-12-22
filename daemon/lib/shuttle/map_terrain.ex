@@ -1092,7 +1092,8 @@ defmodule Shuttle.MapTerrain do
       "origins" => origins,
       "mapConfig" => %{
         "seas" => config.seas,
-        "pins" => config.pins
+        "pins" => config.pins,
+        "quiet" => Map.get(config, :quiet, [])
       },
       "continents" => continents,
       "areas" => areas,

@@ -26,14 +26,27 @@ function request<T>(req: IDBRequest<T>): Promise<T> {
   })
 }
 
+/** How long the browser's database has to open; a frame that may not store anything can leave the request unanswered. */
+const OPEN_MS = 2000
+
 function openDb(onVersionChange: () => void): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
+    let late = false
+    const timer = setTimeout(() => {
+      late = true
+      reject(new Error('timed out'))
+    }, OPEN_MS)
     const req = indexedDB.open(DB_NAME, 1)
     req.onupgradeneeded = () => req.result.createObjectStore(ENTRIES)
     req.onblocked = () => reject(new Error('blocked'))
     req.onerror = () => reject(req.error)
     req.onsuccess = () => {
       const db = req.result
+      clearTimeout(timer)
+      if (late) {
+        db.close()
+        return
+      }
       db.onversionchange = () => {
         db.close()
         onVersionChange()

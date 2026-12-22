@@ -73,6 +73,32 @@ describe('MapPage render loop', () => {
     vi.unstubAllGlobals()
   })
 
+  it('shows an ask on a quiet continent as resting, and says why a first world did not come up', () => {
+    const { page } = mountPageWithMockRenderer()
+    pages.push(page)
+    const p = page as unknown as Record<string, unknown> & {
+      bundle: ReturnType<typeof mapTerrainFixture>
+      atlas: ReturnType<typeof layout> | null
+      restate(): void
+      failWorld(err: unknown): void
+    }
+    const bundle = mapTerrainFixture()
+    const asks = bundle.cities.filter(c => c.state === 'ask')
+    const quiet = asks[0].continent
+    p.bundle = { ...bundle, mapConfig: { ...bundle.mapConfig, quiet: [quiet] } }
+    p.atlas = layout(bundle)
+    p.restate()
+    const asking = p.atlas.fibers.filter(f => f.state === 'ask')
+    expect(asking.map(f => f.id).sort()).toEqual(asks.filter(c => c.continent !== quiet).map(c => c.id).sort())
+
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    p.failWorld(new Error('no room left'))
+    const cover = page.el.querySelector<HTMLElement>('.map-loading')!
+    expect(cover.hidden).toBe(false)
+    expect(cover.textContent).toContain('no room left')
+    expect(cover.querySelector<HTMLElement>('.map-retry')!.hidden).toBe(false)
+  })
+
   it('sleeps once the last moving boat leaves the viewport and wakes when panned back onto it', () => {
     const { page, render, flushRaf, hasPendingRaf } = mountPageWithMockRenderer()
     pages.push(page)
