@@ -673,6 +673,18 @@ defmodule Shuttle.SignedExecTest do
     assert msg =~ "git log timed out"
   end
 
+  test "a settled verdict is read back without asking Git's log again",
+       %{shared: shared, owner_key: owner_key, signers_file: signers_file} do
+    note(shared, "signed-task")
+    commit_signed!(shared, owner_key, "owner signs")
+    path = Path.join([shared, ".felt", "signed-task", "signed-task.md"])
+
+    assert %{^path => :ok} = CommitSignature.verify_batch(shared, [path], signers_file)
+
+    assert %{^path => :ok} =
+             CommitSignature.verify_batch(shared, [path], signers_file, runner: TimedOutLogRunner)
+  end
+
   test "the index lock of a store that is a linked worktree is its own",
        %{host: host, shared: shared, owner_key: owner_key, signers_file: signers_file} do
     note(shared, "signed-task")
