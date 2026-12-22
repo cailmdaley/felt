@@ -1,7 +1,7 @@
 import { BoardFeed } from '../board/boardFeed.js'
 import { daemonErrorMessage } from '../board/daemonApi.js'
 import { FiberSends } from '../board/fiberSends.js'
-import { parseCompositeFeed, type CompositeFeed } from '../board/KanbanComposite.js'
+import type { CompositeFeed } from '../board/KanbanComposite.js'
 import { Archive } from '../board/archive.js'
 import { LiveFeed, POLL_MS } from '../board/liveFeed.js'
 import { buildKanbanResponseFromComposite } from '../board/KanbanReadModel.js'
@@ -66,6 +66,9 @@ export class PageFeed {
   private readonly archive: Archive
   private readonly wantsArchive: boolean
   private readonly live: LiveFeed
+  /** The body last kept, and the wait before another is. */
+  private persisted: unknown = null
+  private persistTimer: number | undefined
 
   constructor(base: string, own?: { uid: string; host: string }, opts: { sends?: boolean; archive?: boolean } = {}) {
     this.base = base
@@ -73,7 +76,7 @@ export class PageFeed {
     this.wholeBoard = !own
     this.pollsSends = !!own || !!opts.sends
     this.wantsArchive = !!opts.archive
-    this.live = new LiveFeed(base, (_was, body) => this.readEnded(body), base === '' ? { early: takeEarlyRead } : {})
+    this.live = new LiveFeed(base, (_was, changed) => this.readEnded(changed), base === '' ? { early: takeEarlyRead } : {})
     this.archive = new Archive(base, () => { if (this.live.feed) { this.classify(this.live.feed); this.changed() } })
     this.board = new BoardFeed(base)
     this.sends = new FiberSends(base, { intervalMs: SENDS_POLL_MS })
@@ -87,18 +90,31 @@ export class PageFeed {
     try {
       const raw = globalThis.localStorage?.getItem(LIVE_FEED_CACHE_KEY)
       if (!raw) return
-      const parsed = parseCompositeFeed(JSON.parse(raw))
-      this.live.hold(parsed, globalThis.localStorage?.getItem(LIVE_FEED_ETAG_KEY) || null)
-      this.classify(parsed)
+      this.live.hold(JSON.parse(raw), globalThis.localStorage?.getItem(LIVE_FEED_ETAG_KEY) || null)
+      this.classify(this.live.feed!)
       this.loaded = true
     } catch {
       // Corrupt or unavailable storage: fall through to the network read cleanly.
     }
   }
 
-  private persistCachedLive(body: unknown): void {
-    if (this.base !== '') return
-    const etag = this.live.etag
+  /**
+   * Keeps the feed held for the next page to open with. It is megabytes to
+   * write, so a feed that changed again within a poll of the last write waits
+   * the poll out, or for the page to go out of sight.
+   */
+  private persistCachedLive(): void {
+    if (this.base !== '' || this.persistTimer !== undefined) return
+    this.writeCachedLive()
+    this.persistTimer = window.setTimeout(() => {
+      this.persistTimer = undefined
+      if (this.persisted !== this.live.body) this.persistCachedLive()
+    }, POLL_MS)
+  }
+  private writeCachedLive(): void {
+    const { body, etag } = this.live
+    if (!body) return
+    this.persisted = body
     try {
       globalThis.localStorage?.setItem(LIVE_FEED_CACHE_KEY, JSON.stringify(body))
       if (etag) globalThis.localStorage?.setItem(LIVE_FEED_ETAG_KEY, etag)
@@ -129,6 +145,8 @@ export class PageFeed {
     document.removeEventListener('visibilitychange', this.onVisibility)
     this.live.stop()
     clearTimeout(this.sendsTimer)
+    clearTimeout(this.persistTimer)
+    this.persistTimer = undefined
   }
   /**
    * Shows `own` as the page's own fiber, or none: its card is drawn from the
@@ -171,7 +189,10 @@ export class PageFeed {
     if (!this.stopped) void this.live.read()
   }
 
-  private readonly onVisibility = (): void => { if (this.pollsSends) this.pollSends(true) }
+  private readonly onVisibility = (): void => {
+    if (this.persistTimer !== undefined && document.hidden && this.persisted !== this.live.body) this.writeCachedLive()
+    if (this.pollsSends) this.pollSends(true)
+  }
 
   private pollSends(force: boolean): void {
     clearTimeout(this.sendsTimer)
@@ -201,15 +222,15 @@ export class PageFeed {
     if (card) { const root = this.index.rootOf(card); this.board.read([root.uid ?? root.id]) }
   }
 
-  /** A live read ended; `body` is what it brought, if the feed changed. */
-  private readEnded(body?: unknown): void {
+  /** A live read ended; `changed` when it brought a new feed. */
+  private readEnded(changed: boolean): void {
     if (this.live.state === 'fresh') {
-      if (body !== undefined) {
+      if (changed) {
         this.classify(this.live.feed!)
         this.loaded = true
-        this.persistCachedLive(body)
+        this.persistCachedLive()
       }
-      this.archive.polled(body !== undefined)
+      this.archive.polled(this.live.lost)
       if (this.wantsArchive) this.archive.want()
       this.failure = null
       this.reads++

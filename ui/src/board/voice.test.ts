@@ -54,7 +54,7 @@ describe('live voice', () => {
       constructor(url: string) {
         sources.push({ url, emit: target => this.listeners.forEach(fn => fn(new MessageEvent('target', { data: JSON.stringify(target) }))) })
       }
-      addEventListener(_: string, fn: (event: Event) => void): void { this.listeners.push(fn) }
+      addEventListener(type: string, fn: (event: Event) => void): void { if (type === 'target') this.listeners.push(fn) }
       close(): void {}
     })
     let release!: () => void

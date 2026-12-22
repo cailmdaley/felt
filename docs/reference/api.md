@@ -47,7 +47,7 @@ With `~/.config/shuttle/people.json` active ([Who may call the daemon](../shuttl
 
 ### Fiber feeds
 
-- **Caching:** `/composite` routes and `/state/composite` return weak `ETag`s (`Cache-Control: no-cache`) and `304` on `If-None-Match`. After a restart, the local owner feed serves cached rows (`$SHUTTLE_DATA_DIR/local-fibers/<host>.json`) marked `cache.state: "cold"` and `stale: true` (no `ETag`) until the first live listing completes; dispatch never reads cold rows.
+- **Caching:** `/composite` routes and `/state/composite` return weak `ETag`s (`Cache-Control: no-cache`) and `304` on `If-None-Match`. `GET /fibers/composite?changes=1` with an `If-None-Match` this daemon still knows (it remembers a feed for 150 s) answers `{host, origins, base, changes}`: `base` is that ETag, and `changes` lists the new feed's rows in order, each a new row or a run `[start, count]` of `base`'s rows. Otherwise it answers with the whole feed. After a restart, the local owner feed serves cached rows (`$SHUTTLE_DATA_DIR/local-fibers/<host>.json`) marked `cache.state: "cold"` and `stale: true` (no `ETag`) until the first live listing completes; dispatch never reads cold rows.
 - **Row shape:** each constitution entry carries `orchestrator` (nearest non-archived ancestor constitution wire id or `null`), `column` (`drafts`, `in_flight`, `awaiting_review`, `orchestrator_review`, `tempered`, `discarded`, `resting`, `roles`), `turn` (`question`, `blocked`, `idle`, `working`, `starting`, `no-signal`, `none`), optional `outcome_at`, `pending_results` (when workerless with queued inbox/routing entries), `fiber.shuttle.resolved` (`next_due`, `schedule_text`), and live `runtime.tasks` (`[{id, subject, status, activeForm}]` from Claude tasks / Codex `update_plan`). A worker that produces no transcript within 5 minutes of launch is marked `state: "blocked"` with `launch_error`.
 
 ### Fiber creation
@@ -247,7 +247,7 @@ Listen dictation requires `hark` (`sources: []` when absent; `["desktop", "phone
 | `POST /voice/toggle` | recorder-routed | Start Listen unmuted when off; otherwise flip mic mute |
 | `POST /voice/discard` | recorder-routed | Drop unsent buffered words and return count |
 | `POST /voice/recover` | recorder-routed | Transcribe held muted speech into the day transcript (never delivered to a worker; see [Muted speech](#muted-speech)) |
-| `GET /voice/events` | recorder-routed (`target`), local (`focus`) | SSE stream carrying `target`, `focus` (`?rex=1`), and `page` (`POST /board/open`) events |
+| `GET /voice/events` | recorder-routed (`target`), local (`focus`) | SSE stream carrying `target`, `focus` (`?rex=1`), `page` (`POST /board/open`), and `board` events: a bare `board` on connect and within a second of a change to `GET /fibers/composite?archived=false` or the family board, for the page to read them again |
 | `GET /voice/audio` | recorder-addressed | WebSocket for launch-bound phone PCM (`?recorder&launch`; signed 16-bit LE 16 kHz mono PCM; no replay; `426`/`403`/`409`; close codes `4404` refused, `4410` ended, `4409` replaced) |
 
 Unaddressed phone requests (and requests on a daemon without local voice) probe fleet daemons once (800 ms, cached 30s) for a desktop-capable recorder; use the returned `recorder` for subsequent calls. `voice.json` defaults to `{"enabled": false, "follow": true, "system_audio": false, "words": 200, "quiet_seconds": 15, "pinned_quiet_seconds": 120, "speech_minutes": 10}`. Following drops cold-target batches unless closed with standalone `send`; pinned listening starts cold workers automatically.
