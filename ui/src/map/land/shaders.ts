@@ -170,7 +170,7 @@ void main(){ float n=32.; vec2 w=aN.xy+aG/n*aN.z; float d=distance(uEye,vec3(w.x
 
 /** What anything lit on the land reads: sun, shadow, sky, firelight, clouds and mist. */
 export const LIT = `
-uniform sampler2D uN,uAO,uSh,uC2,uNo,uNg,uLit; uniform float uLens; uniform vec2 uTree;
+uniform sampler2D uN,uAO,uSh,uC2,uNo,uNg,uLit; uniform float uLens,uPicked; uniform vec2 uTree;
 uniform vec3 uLight; uniform float uPix;
 /* Cloud shadow and mist drift on the same slow wind. */
 float cloudShade(vec2 p){ vec2 w=uTime*vec2(.05,.022); float a=texture(uNo,(p+w*6.)*.0062).r, b=texture(uNo,(p*1.7-w*3.)*.0118+.37).g; return 1.-.55*smoothstep(.5,.78,a*.68+b*.36); }
@@ -214,6 +214,9 @@ void main(){
   // firelight thrown on the ground by threads that are lit
   vec4 lt=texture(uLit,uv); c+=(min(alb,vec3(.30))*.9+.035)*lt.rgb*lt.rgb*mix(2.2,9.,uNight)*(.55+.45*N.y);
   if(uLens>.001){ float g=dot(c,vec3(.3,.55,.15)); vec3 q=mix(vec3(g)*.42*vec3(.8,.95,1.15),vec3(1.25,.34,.08)*(g*1.5+.05),smoothstep(.2,.8,bad)); c=mix(c,q,uLens); }
+  // the border of the country that is marked: a line as wide whatever the distance, a glow inside it, the rest a little back
+  if(uPicked>.001){ float d=(lt.a*2.-1.)*1.6, w=max(px*1.4,.012), e=1.-smoothstep(w*.55,w*1.25,abs(d)), g=step(0.,d)*exp(-d*2.6/max(1.,px*14.)); vec3 gold=vec3(1.,.74,.34)*mix(1.,.34,uNight);
+    c=mix(c,mix(vec3(dot(c,vec3(.3,.55,.15))),c,.72)*.74,smoothstep(.05,-.35,d)*uPicked); c=mix(c,gold*1.5,(e*.92+g*.16)*uPicked); }
   float mi=mist(vP,uv); vec3 mc=(uAmb*1.15+uSunCol*.30*cl); c=mix(c,mc,mi);
   o=vec4(haze(c,vP),1.); }`
 

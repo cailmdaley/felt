@@ -112,7 +112,7 @@ export function limitsFor(world: Box, vp: Viewport, insets: Insets, heights: Hei
   return { ...open, maxDist: Math.max(minDist, WORLD_MARGIN * (all?.dist ?? minDist)) }
 }
 
-const inside = (p: Point | null, r: Rect, m: number): p is Point => !!p && p.x >= r.x0 + m && p.x <= r.x1 - m && p.y >= r.y0 + m && p.y <= r.y1 - m
+const inside = (p: Point, r: Rect, m: number): boolean => p.x >= r.x0 + m && p.x <= r.x1 - m && p.y >= r.y0 + m && p.y <= r.y1 - m
 
 /**
  * The least pan that brings `at` inside the visible map, `margin` px in from

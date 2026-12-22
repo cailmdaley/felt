@@ -36,6 +36,8 @@ export interface Eye {
   /** Down from the horizon, and the view's height, radians. */
   pitch: number
   fov: number
+  /** Height of the table the eye leans over. Left out, it follows the ground. */
+  y?: number
 }
 
 export type LightKind = 'working' | 'ask' | 'review'
@@ -123,6 +125,48 @@ interface Screen {
 }
 
 const CELLS = 32
+/** Texels along a side of the map of firelight, and of the marked country. */
+const LIT = 512
+/** World units from a border at which its map has nothing more to say. */
+const BORDER_REACH = 1.6
+type Ground2 = { x: number; z: number }
+
+/** How far inside a country every texel is, from its cells: 0 well outside, 255 well inside, its border at the middle. */
+function borderOf({ x0, z0, size }: Land, own: Ground2[], others: Ground2[], cell: number): Uint8Array {
+  const n = LIT,
+    d = size / n,
+    mine = new Float32Array(n * n),
+    all = new Float32Array(n * n),
+    reach = ceil((cell * 2.2) / d),
+    soft = (cell * 0.62) ** 2
+  const lay = (cells: Ground2[], ...into: Float32Array[]) => {
+    for (const c of cells) {
+      const px = (c.x - x0) / d - 0.5,
+        pz = (c.z - z0) / d - 0.5
+      for (let j = max(0, floor(pz - reach)); j <= min(n - 1, pz + reach); j++) {
+        for (let i = max(0, floor(px - reach)); i <= min(n - 1, px + reach); i++) {
+          const g = exp((-((i - px) ** 2 + (j - pz) ** 2) * d * d) / (2 * soft))
+          for (const f of into) f[j * n + i] += g
+        }
+      }
+    }
+  }
+  lay(own, mine, all)
+  lay(others, all)
+  for (let i = 0; i < n * n; i++) mine[i] = all[i] > 1e-4 ? mine[i] / all[i] : -1
+  const o = new Uint8Array(n * n)
+  for (let j = 0, i = 0; j < n; j++) {
+    for (let k = 0; k < n; k++, i++) {
+      const m = mine[i]
+      if (m < 0) continue
+      // the share of a country falls off steadily near its border, so its slope there tells the distance
+      const next = (q: number, at: boolean) => (at && mine[q] >= 0 ? mine[q] : m)
+      const slope = hypot(next(i + 1, k < n - 1) - next(i - 1, k > 0), next(i + n, j < n - 1) - next(i - n, j > 0)) / (2 * d)
+      o[i] = 255 * (0.5 + 0.5 * clamp((m - 0.5) / max(slope, 0.05) / BORDER_REACH, -1, 1))
+    }
+  }
+  return o
+}
 const KIND: Record<LightKind, number> = { working: 0, ask: 1, review: 2 }
 const FIRELIGHT: Record<LightKind, Vec3> = { working: [1, 0.46, 0.12], ask: [1, 0.16, 0.22], review: [0.28, 0.42, 0.75] }
 
@@ -133,6 +177,8 @@ export class Engine {
   hour = 15
   /** 0 to 1: how far the land is turned over to where notes sprawl. */
   sprawl = 0
+  /** 0 to 1: how strongly the marked country stands out. See `mark`. */
+  picked = 0
   /** 0 to 1: how strongly citations between countries show. */
   currents = 0
   /** 0 to 1: how fast water, cloud and leaves run. */
@@ -149,6 +195,8 @@ export class Engine {
   private linkMesh: { vao: WebGLVertexArrayObject; buffer: WebGLBuffer; runs: [number, number][] } | null = null
   private lit: WebGLTexture | null = null
   private litDirty = true
+  /** How far inside the marked country each texel of `lit` is, or null with none marked. */
+  private inside: Uint8Array | null = null
   private shadow: Target | null = null
   private shadowFrom: Vec3 | null = null
   private screens: Screen[] = []
@@ -316,9 +364,23 @@ export class Engine {
     this.stood = ''
   }
 
-  /** The glow each light throws on the ground, in a small map. Square roots, to keep the faint part. */
+  /**
+   * Mark a country by the middles of its cells and of everyone else's, each `cell` wide: its
+   * border is drawn on the ground, as strongly as `picked` says.
+   */
+  mark(own: Ground2[], others: Ground2[], cell: number): void {
+    if (!this.shown) return
+    this.inside = own.length ? borderOf(this.shown.land, own, others, cell) : null
+    this.litDirty = true
+    this.stood = ''
+  }
+
+  /**
+   * The glow each light throws on the ground, in a small map. Square roots, to keep the faint
+   * part. Its alpha says how far inside the marked country a place is.
+   */
   private bakeLit(land: Land): void {
-    const n = 512,
+    const n = LIT,
       { size, x0, z0 } = land,
       d = size / n,
       a = new Float32Array(n * n * 3),
@@ -338,6 +400,7 @@ export class Engine {
       }
     }
     for (let i = 0; i < n * n; i++) for (let k = 0; k < 3; k++) o[i * 4 + k] = min(255, sqrt(a[i * 3 + k]) * 255)
+    for (let i = 0; i < n * n; i++) o[i * 4 + 3] = this.inside?.[i] ?? 255
     if (this.lit) this.gl.gl.deleteTexture(this.lit)
     this.lit = this.gl.image(n, n, o, { mips: false })
     this.litDirty = false
@@ -387,7 +450,7 @@ export class Engine {
     // The whole camera rides over the ground, so a finger holds its place whatever the height below it.
     const back = dist * Math.cos(pitch),
       over = dist * Math.sin(pitch)
-    const lift = max(this.groundUnder(x, z) * 0.8, this.ground(x, z + back) + 0.35 + dist * 0.02 - over)
+    const lift = this.eye.y ?? max(this.groundUnder(x, z) * 0.8, this.ground(x, z + back) + 0.35 + dist * 0.02 - over)
     const eye: Vec3 = [x, lift + over, z + back]
     const right: Vec3 = [1, 0, 0],
       up = cross(right, forward)
@@ -623,7 +686,7 @@ export class Engine {
     }
 
     const e = this.eye,
-      from = [screen.w, screen.h, w, h, e.x, e.z, e.dist, e.pitch, this.hour, this.sprawl].join()
+      from = [screen.w, screen.h, w, h, e.x, e.z, e.dist, e.pitch, e.y, this.hour, this.sprawl, this.picked].join()
     const passed = clamp(time - this.lastTime, 0, 0.1) * this.flow
     this.lastTime = time
     this.waterTime += passed
@@ -645,6 +708,7 @@ export class Engine {
       uNg: this.grain,
       uLit: this.lit!,
       uLens: this.sprawl,
+      uPicked: this.picked,
       uLight: sky.light,
       uVP: view.matrix,
       uPix: (view.px * h) / screen.h,

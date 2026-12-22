@@ -51,7 +51,7 @@ export class CountingGl {
       return made
     }
     const calls: Record<string, (...a: any[]) => unknown> = {
-      getExtension: () => ({}),
+      getExtension: () => ({ loseContext() {} }),
       getInternalformatParameter: () => [4],
       getProgramParameter: (p: Made, what: number) => (names[what - 10] === 'LINK_STATUS' ? true : p.uniforms!.length),
       getActiveUniform: (p: Made, i: number) => p.uniforms![i],

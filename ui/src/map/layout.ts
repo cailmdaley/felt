@@ -18,11 +18,9 @@ import type {
   AreaInput,
   AtlasLayout,
   Axial,
-  BiomeId,
   CityInput,
   FineTile,
   GraphLink,
-  MapConfig,
   LandHex,
   PlacedArea,
   PlacedCity,
@@ -48,7 +46,6 @@ export const SUB_OFFSETS: readonly (readonly [number, number])[] = [
   [-1, 1],
   [-1, 0],
 ]
-export const BIOME_IDS: readonly BiomeId[] = ['mediterranean', 'temperate', 'savanna', 'nordic']
 export const RADIUS = 1.12
 
 export const key = ({ q, r }: Axial): string => `${q},${r}`
@@ -138,39 +135,8 @@ const add = (a: Axial, b: Axial): Axial => ({ q: a.q + b.q, r: a.r + b.r })
 const sub = (a: Axial, b: Axial): Axial => ({ q: a.q - b.q, r: a.r - b.r })
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
 
-const BIOME_ALIASES: Record<string, BiomeId> = {
-  mediterranean: 'mediterranean',
-  science: 'mediterranean',
-  temperate: 'temperate',
-  'mill-ai': 'temperate',
-  forest: 'temperate',
-  savanna: 'savanna',
-  'life-guild': 'savanna',
-  autumn: 'savanna',
-  nordic: 'nordic',
-  boreal: 'nordic',
-  taiga: 'nordic',
-}
-
-/** Map a sea/biome label (or fallback continent id) deterministically to one of the 4 biome palettes. */
-export function normalizeBiome(label: string | undefined, fallbackKey: string): BiomeId {
-  const norm = label?.trim().toLowerCase()
-  if (norm && BIOME_ALIASES[norm]) return BIOME_ALIASES[norm]
-  const seedKey = norm || fallbackKey
-  return BIOME_IDS[Math.floor(hash(`biome:${seedKey}`) * BIOME_IDS.length) % BIOME_IDS.length]
-}
-
-/** Resolve a continent's biome from a continent lookup map or deterministic fallback hash. */
-export function biomeOf(continentId: string | undefined, contMap?: ReadonlyMap<string, { biome?: BiomeId }>): BiomeId {
-  if (!continentId) return 'mediterranean'
-  const mapped = contMap?.get(continentId)?.biome
-  if (mapped) return mapped
-  return normalizeBiome(undefined, continentId)
-}
-
 export interface LayoutOptions {
   lanes?: number
-  mapConfig?: MapConfig
   /** Each continent's land and countries from earlier layouts, reused while what they were cut from is unchanged; continents gone from the bundle are dropped. */
   shapes?: ShapeCache
 }
@@ -193,8 +159,6 @@ const TOWN_STEP = 0.62
 /** Buildings closer than this push apart. */
 export const TOWN_GAP = 0.45
 const TOWN_MAX_STEPS = 48
-/** The longest orchestration road, in L2 tiles. */
-const ROAD_MAX_TILES = 4
 
 /** Minimum centre-to-centre building spacing in a seat of `cellCount` L3 cells holding `memberCount` buildings. */
 export function seatSpacing(cellCount: number, memberCount: number): number {
@@ -734,7 +698,7 @@ function tilesFor(total: number): number {
  */
 export function layout(
   bundle: TerrainBundle,
-  { lanes: laneCount = 10, mapConfig: optMapConfig, shapes: shapeCache }: LayoutOptions = {},
+  { lanes: laneCount = 10, shapes: shapeCache }: LayoutOptions = {},
 ): AtlasLayout {
   const cities = bundle.cities || []
   if (new Set(cities.map((n) => n.id)).size !== cities.length) throw new Error('Duplicate city id')
@@ -773,7 +737,6 @@ export function layout(
   const isLand = new Set([...land.values()].flatMap((t) => t.tiles.map(key)))
   for (const id of shapeCache?.keys() ?? []) if (!land.has(id)) shapeCache!.delete(id)
 
-  const seas = (optMapConfig ?? bundle.mapConfig)?.seas
   const continents: PlacedContinent[] = []
   const fibers: PlacedCity[] = []
   const regions: PlacedRegion[] = []
@@ -930,11 +893,8 @@ export function layout(
           extent: r ? Math.sqrt(r.cells.length * L3_CELL_AREA) : 0,
         }
       })
-    const sea = seas?.[c.id]
-    const label = typeof sea === 'string' ? sea : (sea?.biome ?? sea?.sea)
     continents.push({
       ...c,
-      biome: normalizeBiome(label, c.id),
       topLevelBreadth: c.topLevelBreadth ?? entries.length,
       landmass: own.continent,
       ...F,
@@ -957,8 +917,16 @@ function lanesOver(
   isLand: ReadonlySet<string>,
   count: number,
 ): SeaLane[] {
-  const shore = (id: string): Axial[] =>
-    land.get(id)!.tiles.filter((t) => DIRECTIONS.some(([q, r]) => !isLand.has(key(add(t, { q, r })))))
+  const onShore = (t: Axial): boolean => DIRECTIONS.some(([q, r]) => !isLand.has(key(add(t, { q, r }))))
+  /** Where a store puts to sea: its own coast, or the nearest one of its landmass where it has none. */
+  const shore = (id: string): Axial[] => {
+    const { tiles, continent } = land.get(id)!
+    const own = tiles.filter(onShore)
+    if (own.length) return own
+    const mid = middleOf(tiles.map((t) => world(t)))
+    const all = [...land.values()].filter((t) => t.continent === continent).flatMap((t) => t.tiles.filter(onShore))
+    return [all.reduce((best, t) => (gap(world(t), mid) < gap(world(best), mid) ? t : best))]
+  }
   return links
     .filter((l) => l.w >= 2 && land.has(l.a) && land.has(l.b) && land.get(l.a)!.continent !== land.get(l.b)!.continent)
     .map((l) => (cmp(l.a, l.b) <= 0 ? l : { ...l, a: l.b, b: l.a }))

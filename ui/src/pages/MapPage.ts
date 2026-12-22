@@ -1,113 +1,79 @@
-import * as THREE from 'three'
 import { isoDayLocal, localHour } from '../sdk/civilDay.js'
-import { daemonErrorMessage, daemonFetch, getDaemonJson, isDaemonBooting, postDaemonJson, responseError } from '../board/daemonApi.js'
+import {
+  daemonErrorMessage,
+  daemonFetch,
+  getDaemonJson,
+  isDaemonBooting,
+  postDaemonJson,
+  responseError,
+} from '../board/daemonApi.js'
 import { KeymapHelp } from '../board/KeymapHelp.js'
 import { ARCHIVE_FEED, LIVE_FEED } from '../board/archive.js'
-import { buildingForm, plainFiberForm } from '../map/assets.js'
-import {
-  DIRECTIONS,
-  RADIUS,
-  biomeOf,
-  key,
-  unworld,
-  world,
-} from '../map/layout.js'
-import {
-  DEFAULT_TERRAIN_PARAMS,
-  makeTerrainSampler,
-} from '../map/geomorphology.js'
+import { RADIUS, key, unworld } from '../map/layout.js'
 import '../map/map.css'
 import {
   FLIGHT_MS,
   NAMES_ALL,
+  STREET_UPP,
   TIER0,
   TIER2,
-  VIEW_DIRECTION,
-  centreOn,
-  clampUpp,
   ease,
-  ensureVisible,
-  fitBox,
-  flatMoves,
-  groundOf,
-  groundToScreen,
-  pan,
-  renderTier,
-  sameView,
-  screenToGround,
-  tween,
-  uppMaxFor,
+  tierOf,
   visibleRect,
-  zoomAbout,
   type Box,
-  type Ground,
   type Insets,
   type Point,
   type Rect,
-  type View,
   type Viewport,
 } from '../map/camera.js'
-import { IDLE, busy, doubleTapView, pairTapView, step, type GestureEvent, type GestureState, type PointerKind } from '../map/gestures.js'
+import {
+  centreOn,
+  corners,
+  distFor,
+  ensureVisible,
+  fitPlaces,
+  limitsFor,
+  sameView,
+  tween,
+  uppOf,
+  type Place,
+  type Scene,
+} from '../map/framing.js'
+import { limit, placeAt, screenToTable, settle, tableMoves, tableToScreen, type TableView } from '../map/tableCamera.js'
+import {
+  IDLE,
+  busy,
+  doubleTapView,
+  pairTapView,
+  step,
+  type GestureEvent,
+  type GestureState,
+  type PointerKind,
+} from '../map/gestures.js'
 import { MapHud, lensKey } from '../map/MapHud.js'
 import { pickAt, regionAt, type CityPoint, type PlacedLabel, type RegionLookup } from '../map/pick.js'
 import { SelectionSurface } from '../map/SelectionSurface.js'
 import { flightBetween, type Flight } from '../map/phone/arc.js'
 import { edgeBeacons } from '../map/phone/beacons.js'
 import { PhoneDock, type WalkState } from '../map/phone/PhoneDock.js'
-import { MotionQuality } from '../map/phone/quality.js'
 import { Walk, type Stop } from '../map/phone/walk.js'
-import { SUMMIT_TEMPLE_CITERS } from '../map/relief.js'
-import {
-  ASK_HALO,
-  beaconAlpha,
-  FOOTPRINT,
-  PROP,
-  SHADOW_EXTENT_MIN,
-  WORK_HALO,
-} from '../map/scale.js'
 import { cityState, collectHosts, hostColor, mergeCompositeSnapshot } from '../map/states.js'
-import { attachCoverShader } from '../map/coverShader.js'
-import { COVER_REGION_TEX_WIDTH, type CoverMapData } from '../map/coverMap.js'
-import {
-  SEA_Y,
-  buildDelaunayTerrain,
-  buildRiverWaterMesh,
-  makeSeaLaneMaterial,
-  makeTerrainDetailTexture,
-  type ErodedTerrainResult,
-  type RiverWaterResult,
-} from '../map/terrainMesh.js'
 import type {
-  AssetContext,
   AtlasLayout,
-  Axial,
-  BatchGroup,
-  BatchItem,
-  BiomeId,
-  BoatEntry,
   CityInput,
   CitersResponse,
   ContinentSelection,
   FineTile,
-  GeometryKind,
-  HeightMode,
+  LandHex,
   LensState,
   LightingMode,
-  MapTextures,
-  MicroHex,
-  MountainField,
   PickOwner,
   PinSelectionItem,
   PlacedCity,
   PlacedContinent,
   PlacedPlainFiber,
   PlacedRegion,
-  RenderTier,
-  SignalEntry,
-  SignalType,
-  SmokeEntry,
   TerrainBundle,
-  TerrainSampler,
   TileOwner,
 } from '../map/types.js'
 import { readFiber } from '../board/workspace/fiberSource.js'
@@ -134,59 +100,28 @@ import { notesView, readTend, tidyWords, untendedSection, worthTidying, type Car
 import { buildFiberTree } from '../map/tree.js'
 import { WorkDock } from '../map/WorkDock.js'
 import { homeOf, needsYou, nextNeed, nowView, visitOf, type StartedWork, type StartPlace, type Visit } from '../map/work.js'
-import {
-  FLAT_ROLES,
-  INSTANCE_CHUNK,
-  STREET_UPP,
-  TERRAIN_CHUNK,
-  compactInstanceParts,
-  lodBand,
-  planMergedBatches,
-  shadowIntensity,
-  shadowsEnabled,
-  tierVisible,
-  viewGroundBounds,
-} from '../map/lod.js'
-import { buildSignalBatches, type SignalBatches } from '../map/signals.js'
-import { Batcher } from '../map/batches.js'
-import { dressWorld, type RoadStamp, type WorldData } from '../map/world.js'
+import type { Current, Light, LightKind } from '../map/land/engine.js'
+import { people } from '../map/land/people.js'
+import type { TownPlan } from '../map/land/plan.js'
+import { Landscape } from '../map/landscape.js'
+import type { Finer, World } from '../map/world.js'
 import { worldBuilder } from '../map/worldClient.js'
 import {
-  BIOMES,
-  BIOME_ROLES,
   CONTINENT_SIZE_TIERS,
   EMPTY_STRING_SET,
   LIVE_FIELDS,
-  SCHEMES,
-  TERRAIN_ROLES,
-  TREE_ROLES,
   continentSizeTier,
   isNightHour,
-  makeCanopyGeometry,
-  makeGableGeometry,
-  makeHipCapGeometry,
-  makeHullGeometry,
-  makeSailGeometry,
   spreadAreaWords,
   spreadLetters,
-  visH,
-  type CompactedBatchMesh,
-  type CompactedPart,
   type LabelEntry,
-} from '../map/render/mapThemes.js'
-import { buildMapTextures, makeBeaconTexture, makeHaloTexture } from '../map/render/mapTextures.js'
-import { makeBatchMaterial, makeBeaconMaterial } from '../map/render/mapMaterials.js'
+} from '../map/labels.js'
 import { conversationDevice } from '../board/conversationOpening.js'
 import { goInRex } from './go.js'
 import { openFiber } from './openFiber.js'
 import { fiberHref, type PageRoute } from './route.js'
 
 export const MAP_POLL_MS = 30_000
-/**
- * The least time between frames that only move the ambient things on screen (boats, smoke, a beam, the pin):
- * 20 fps on a phone; 30 elsewhere, smooth for drift this slow at half a 60 Hz display's draws.
- */
-const AMBIENT_MS = { coarse: 50, fine: 1000 / 30 }
 /** The Next pill and the gap under it, px (`.map-next`). */
 const NEXT_PILL_PX = 54
 /** sessionStorage key for the view, selection and lens a tab comes back to. */
@@ -204,7 +139,11 @@ const STARTED_KEPT_MS = 30 * 60_000
 /** The closest a place's fit comes: a town's every name shows, its streets still around it. */
 const TOWN_UPP = 0.014
 /** Spatial grid width (world units) for plain-fiber lookup. */
-const WORLD_CHUNK = TERRAIN_CHUNK
+const WORLD_CHUNK = 24
+/** Texels along a side of the finest land. */
+const FINEST = 1024
+/** How bright a thread's light is where a lens finds nothing. */
+const DIMMED = 0.15
 /** Max plain-fiber DOM labels placed simultaneously at street zoom. */
 const PLAIN_LABEL_POOL = 24
 /** How long a first press on Discard waits for the second. */
@@ -225,8 +164,6 @@ const TERRAIN_REFRESH_TRIES = 24
 /** How long the daemon serves a built terrain before it looks for changes. */
 const TERRAIN_KEPT_MS = 120_000
 const TERRAIN_TIMEOUT = 'timeout'
-/** Longest the cover waits for shaders to compile before the first frame links them itself. */
-const COMPILE_WAIT_MS = 12_000
 /** What the cover says while the first world is on its way. */
 const STAGES = { fetch: 'Charting the fleet…', build: 'Raising the land…', draw: 'Lighting the towns…' } as const
 const AUTO_LIGHT_MS = 60_000
@@ -238,12 +175,12 @@ export interface MapPageOptions {
 }
 
 /**
- * The interactive 3D Fleet Map page (`/map`).
- * Fetches terrain from `/api/v1/map/terrain`, renders the 3-tier aperture-4
- * diorama through a fixed-tilt orthographic camera that `camera.ts` states in
- * screen terms and `gestures.ts` drives from the canvas alone, and polls
- * the composite's live read (`LIVE_FEED`) every 30s with ETag revalidation
- * while visible, reading the archive when a city leaves it.
+ * The Fleet Map page (`/map`): the notes as a world to travel.
+ * Fetches terrain from `/api/v1/map/terrain`, has a worker raise the land and
+ * its towns, shows them through `Landscape`, lets `gestures.ts` drive the eye
+ * from the canvas alone, and polls the composite's live read (`LIVE_FEED`)
+ * every 30s with ETag revalidation while visible, reading the archive when a
+ * city leaves it.
  */
 export class MapPage {
   readonly el = document.createElement('div')
@@ -270,20 +207,13 @@ export class MapPage {
   private contMap = new Map<string, PlacedContinent>()
   private tileMap = new Map<string, FineTile>()
   private regionById = new Map<string, PlacedRegion>()
-  private l3ByKey = new Map<string, MicroHex>()
+  private l3ByKey = new Map<string, LandHex>()
   private plainFiberById = new Map<string, PlacedPlainFiber>()
-  private plainRoofs = new Map<string, number>()
-  private rawHeights = new Map<string, number>()
-
   private night = true
   private lighting: LightingMode = 'auto'
   private showNames = false
-  private cameraViewKey = ''
-  private heightMode: HeightMode = 'citations'
   private lens: LensState | null = null
   private locked: LensState | null = null
-  private lodTier = 0
-  private lodBandIdx = 0
   private pinned: PinSelectionItem | null = null
   private pinnedPos: { x: number; y: number; z: number } | null = null
   /** The desktop panel's view of a thread: its page, or the threads around it. */
@@ -326,127 +256,57 @@ export class MapPage {
   private searchResults: SearchResult[] = []
   private searchIndex = 0
 
-  // Three.js engine state (created once terrain loads)
-  private renderer: THREE.WebGLRenderer | null = null
-  private scene: THREE.Scene | null = null
-  private camera: THREE.OrthographicCamera | null = null
-  private pixelRT: THREE.WebGLRenderTarget | null = null
-  private postScene: THREE.Scene | null = null
-  private postCam: THREE.OrthographicCamera | null = null
-  private postMat: THREE.ShaderMaterial | null = null
-  private postQuad: THREE.Mesh | null = null
-  private hemi: THREE.HemisphereLight | null = null
-  private sun: THREE.DirectionalLight | null = null
-  private terrainDetailTex: THREE.CanvasTexture | null = null
-  private textures: MapTextures | null = null
-  private haloTexture: THREE.CanvasTexture | null = null
-  /** Screen-space marks on asking, review and working threads, one Points per shape. */
-  private beacons: { points: THREE.Points; fibers: PlacedCity[] }[] = []
-  private templeFires: THREE.Points | null = null
-  private beaconTextures: Record<'disc' | 'diamond', THREE.CanvasTexture> | null = null
-  private geos: Record<GeometryKind, THREE.BufferGeometry> | null = null
-
-  /** The stage being built: where builders add meshes and put batch items. */
-  private root: THREE.Group | null = null
-  private readonly batcher = new Batcher(id => biomeOf(id, this.contMap))
-  /** The world stage, and the structure it was built from (`structureKey`). */
-  private worldRoot: THREE.Group | null = null
+  /** The land and what stands on it; null until the terrain is read. */
+  private landscape: Landscape | null = null
+  /** Where every note's building stands. */
+  private towns: TownPlan | null = null
+  /** The towns and states its buildings were last raised for. */
+  private populated = ''
+  /** What the world on screen was built from (`structureKey`). */
   private worldKey = ''
   /** Builds worlds in a worker; one build is under way at a time. */
   private readonly worlds = worldBuilder()
   private worldBuilding = false
-  private compiling = false
-  /** Dummy meshes holding precompiled map shaders while the initial world builds in the worker. */
-  private warmupGroup: THREE.Group | null = null
-  private warmupPromise: Promise<unknown> | null = null
   /** Terrain bundles loaded: continents, areas and links change only with a load. */
   private bundleLoads = 0
-  /** The dress stage, rebuilt on every change. */
-  private dressRoot: THREE.Group | null = null
-  /** Stages taken out of the scene, freed once a frame has drawn without them. */
-  private retired: THREE.Group[] = []
-  private worldParts = new Map<string, { kind: GeometryKind; role: string; part: CompactedPart }>()
-  private compactedBatches = new Map<string, CompactedBatchMesh>()
-  private worldAnimated: THREE.InstancedMesh[] = []
-  private dressAnimated: THREE.InstancedMesh[] = []
-  private roads: RoadStamp[] = []
-  private terrainMeshes: ErodedTerrainResult[] = []
-  private riverWater: RiverWaterResult | null = null
   private worldGen = 0
   private lineageRenderedKey = ''
-  private level3ByCont = new Map<string, MicroHex[]>()
+  private level3ByCont = new Map<string, LandHex[]>()
   private plainFiberGrid = new Map<string, PlacedPlainFiber[]>()
   private plainLabelSizes = new Map<string, { w: number; h: number }>()
-  private readonly scratchV = new THREE.Vector3()
-  private citersArcsGroup: THREE.Group | null = null
   private plainLabelPool: Array<{ entry: LabelEntry; txt: HTMLSpanElement; key: string }> = []
-  private seaLaneLines: THREE.Mesh[] = []
-  private smokes: SmokeEntry[] = []
-  private boats: BoatEntry[] = []
-  private signals: SignalEntry[] = []
-  private signalBatches: SignalBatches | null = null
-  private pickables: THREE.Object3D[] = []
   private labelEls: LabelEntry[] = []
-  /** Each thread's highest roof, by id: where its label's stem lands and what the picker aims at. */
-  private roofs = new Map<string, number>()
   /** The labels the last frame placed, for the picker. */
   private placedLabels: PlacedLabel<LabelEntry>[] = []
-  private terrainSampler: TerrainSampler | null = null
-  private mountainField: MountainField | null = null
-  private seaMesh: THREE.Mesh | null = null
-
-  private dpr = 1
-  private get shadowSize(): number {
-    return this.coarse ? 2048 : 4096
-  }
-  private rtW = 1
-  private rtH = 1
-  private rtFilter: THREE.TextureFilter = THREE.LinearFilter
-
-  private readonly dummy = new THREE.Object3D()
-  private readonly tmpCol = new THREE.Color()
-  private readonly tmpGrey = new THREE.Color()
-  private readonly tmpShared = new THREE.Color()
-  private readonly sunDir = new THREE.Vector3(-72, 62, 48).normalize()
-  private readonly sunRight = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(-72, 62, 48).normalize()).normalize()
-  private readonly sunUp = new THREE.Vector3()
-  private readonly shadowCenter = new THREE.Vector3()
-  private readonly direction = new THREE.Vector3(VIEW_DIRECTION.x, VIEW_DIRECTION.y, VIEW_DIRECTION.z).normalize()
-  private readonly renderCenter = new THREE.Vector3()
-  private readonly ray = new THREE.Raycaster()
-  private readonly pointer = new THREE.Vector2()
-
-  /** The camera: the ground at the screen centre and world units per CSS px. */
-  private view: View = { cx: 0, cz: 0, upp: 0.2 }
-  /** The frustum's height in world units, `view.upp` times the map's height. */
-  private span = 180
+  /** The eye: the place it looks at, and from how far. */
+  private view: TableView = { x: 0, z: 0, dist: 200, y: 0 }
+  /** The height of the ground a finger took hold of. */
+  private held: number | undefined
+  /** What a view is framed for, kept until the map's shape or its land changes. */
+  private framed: { key: string; scene: Scene; world: TableView | null } | null = null
+  private landGen = 0
   private gesture: GestureState = IDLE
   private flight: (Flight & { t0: number }) | null = null
   private worldBox: Box | null = null
   /** Map px the top bar and the lens chips cover. */
   private hudCover = { top: 0, bottom: 0 }
   private settledKey = ''
+  /** The view the last frame drew. */
+  private shownView: TableView | null = null
   private labelsKey = ''
   private labelsGen = 0
-  private lastRenderMs = 0
-  /** Whether the scene changed since the last frame drew it. */
-  private dirty = true
-  /** Whether something that moves on its own is on screen, as of the last frame drawn at rest. */
-  private ambient = false
   private readonly coarse = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
   /** The phone's bar, edge markers and Next pill; null where a mouse points. */
   private readonly dock: PhoneDock | null
   private readonly walks: Record<WalkState, Walk> = { ask: new Walk(), working: new Walk() }
-  private readonly quality = new MotionQuality()
-  /** The share of the full resolution the last frame was drawn at. */
-  private drawnScale = 1
   /** What a finger's last tap replaced, so the double-tap it may begin can put it back. */
   private beforeTap: string | null = null
   /** The places the breadcrumb names, from the continent down. */
   private crumbTargets: PinSelectionItem[] = []
   private lastFrameMs = 0
-  private simTime = 0
   private rafId: number | null = null
+  /** The next breath of a map at rest. */
+  private breathTimer: number | undefined
 
   /** The validator of the terrain on screen. */
   private terrainEtag: string | null = null
@@ -467,7 +327,6 @@ export class MapPage {
 
   constructor(opts: MapPageOptions) {
     this.opts = opts
-    this.sunUp.crossVectors(this.sunDir, this.sunRight).normalize()
     this.keymapHelp = new KeymapHelp(
       () => 'view',
       () => !this.disposed && !this.searchOpen,
@@ -565,34 +424,8 @@ export class MapPage {
     this.resizeObserver = null
     document.documentElement.classList.remove('map-page')
 
-    this.disposeSceneRoot()
-    if (this.geos) {
-      for (const g of Object.values(this.geos)) g.dispose()
-      this.geos = null
-    }
-    if (this.textures) {
-      for (const tex of new Set(Object.values(this.textures))) tex.dispose()
-      this.textures = null
-    }
-    this.terrainDetailTex?.dispose()
-    this.terrainDetailTex = null
-    this.haloTexture?.dispose()
-    this.haloTexture = null
-    for (const t of Object.values(this.beaconTextures ?? {})) t.dispose()
-    this.beaconTextures = null
-    this.pixelRT?.dispose()
-    this.pixelRT = null
-    if (this.postQuad) {
-      this.postQuad.geometry.dispose()
-      this.postQuad = null
-    }
-    this.postMat?.dispose()
-    this.postMat = null
-    if (this.renderer) {
-      this.renderer.dispose()
-      this.renderer.domElement.remove()
-      this.renderer = null
-    }
+    this.landscape?.dispose()
+    this.landscape = null
   }
 
   private viewportSize(): { width: number; height: number } {
@@ -741,15 +574,15 @@ export class MapPage {
 
   // ── Walking what asks and what works ──────────────────────────────────────
 
-  private stops(state: WalkState): Stop[] {
-    return (this.atlas?.fibers ?? []).filter(f => f.state === state).map(f => ({ id: f.id, at: groundOf(f.x, this.roofOf(f), f.z) }))
+  private stops(state: WalkState): Array<Stop & { at: Place }> {
+    return (this.atlas?.fibers ?? []).filter(f => f.state === state).map(f => ({ id: f.id, at: this.standing(f) }))
   }
 
   private walk(state: WalkState): void {
     const stops = this.stops(state)
     const vp = this.vp()
     const r = this.visibleRect() ?? { x0: 0, y0: 0, x1: vp.w, y1: vp.h }
-    const from = screenToGround(this.flight?.to ?? this.view, vp, { x: (r.x0 + r.x1) / 2, y: (r.y0 + r.y1) / 2 })
+    const from = screenToTable(this.flight?.to ?? this.view, vp, { x: (r.x0 + r.x1) / 2, y: (r.y0 + r.y1) / 2 })
     const stop = this.walks[state].next(stops, from, this.surface.isOpen ? (this.pinned?.id ?? null) : null)
     if (stop) this.walkTo(state, stop)
     else this.showToast(state === 'ask' ? 'Nothing is asking for you' : 'Nothing is working right now', 1800)
@@ -883,14 +716,13 @@ export class MapPage {
     this.etag = null
     this.pollEpoch++
 
-    if (!this.initThree()) {
+    if (!this.openLandscape()) {
       this.loadingMsg.textContent = 'WebGL is unavailable in this environment.'
       this.retryBtn.hidden = true
       return
     }
 
     this.assemble()
-    if (!this.atlas) this.warmupShaders()
     if (this.atlas) this.scheduleCompositePoll(true)
   }
 
@@ -926,193 +758,19 @@ export class MapPage {
     this.refreshTimer = window.setTimeout(() => void this.refreshTerrain(), TERRAIN_KEPT_MS)
   }
 
-  private initThree(): boolean {
-    if (this.renderer) return true
+  /** Puts the canvas on the page; false where there is no WebGL2. Shaders compile while the worker raises the land. */
+  private openLandscape(): boolean {
+    if (this.landscape) return true
     try {
-      const { width, height } = this.viewportSize()
-      const renderer = new THREE.WebGLRenderer({ antialias: !this.coarse, preserveDrawingBuffer: false })
-      this.dpr = Math.min(window.devicePixelRatio || 1, 2)
-      renderer.setPixelRatio(this.dpr)
-      renderer.setSize(width, height)
-      renderer.shadowMap.enabled = true
-      renderer.shadowMap.type = THREE.PCFShadowMap
-      renderer.toneMapping = THREE.ACESFilmicToneMapping
-      renderer.toneMappingExposure = 1.12
-      this.canvasHost.replaceChildren(renderer.domElement)
-      // A phone takes the graphics memory back under pressure; three redraws everything once it returns.
-      renderer.domElement.addEventListener('webglcontextlost', () => {
-        this.loadingEl.hidden = false
-        this.loadingMsg.textContent = 'This device paused the map to free memory. It redraws when memory returns.'
-      })
-      renderer.domElement.addEventListener('webglcontextrestored', () => {
-        if (!this.atlas || this.compiling) return
-        this.loadingEl.hidden = true
-        this.invalidate()
-      })
-
-      const scene = new THREE.Scene()
-      const camera = new THREE.OrthographicCamera(-120, 120, 75, -75, 0.1, 750)
-
-      // A phone's budget: half the MSAA and a quarter of the shadow map.
-      const msaaSamples = renderer.capabilities.isWebGL2 ? Math.min(this.coarse ? 2 : 4, renderer.capabilities.maxSamples || 4) : 0
-      const supportsHalfFloat =
-        renderer.capabilities.isWebGL2 && Boolean(renderer.extensions.get('EXT_color_buffer_float'))
-      this.rtW = Math.max(1, Math.round(width * this.dpr))
-      this.rtH = Math.max(1, Math.round(height * this.dpr))
-      this.rtFilter = THREE.LinearFilter
-      const pixelRT = new THREE.WebGLRenderTarget(this.rtW, this.rtH, {
-        minFilter: THREE.LinearFilter,
-        magFilter: THREE.LinearFilter,
-        type: supportsHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType,
-        samples: msaaSamples,
-        depthBuffer: true,
-        stencilBuffer: false,
-      })
-
-      const postScene = new THREE.Scene()
-      const postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1)
-      const postMat = new THREE.ShaderMaterial({
-        uniforms: {
-          tDiffuse: { value: pixelRT.texture },
-          uNight: { value: 1.0 },
-        },
-        vertexShader: `
-          varying vec2 vUv;
-          void main(){
-            vUv=uv;
-            gl_Position=vec4(position.xy,0.0,1.0);
-          }
-        `,
-        fragmentShader: `
-          uniform sampler2D tDiffuse;
-          uniform float uNight;
-          varying vec2 vUv;
-          void main(){
-            vec4 raw=texture2D(tDiffuse,vUv);
-            gl_FragColor=raw;
-            #include <tonemapping_fragment>
-            #include <colorspace_fragment>
-            vec3 c=gl_FragColor.rgb;
-            float lum=dot(c,vec3(0.299,0.587,0.114));
-            vec3 shadowTint=mix(vec3(0.988,0.996,1.012),vec3(0.972,0.994,1.024),uNight);
-            vec3 hiTint=mix(vec3(1.012,1.004,0.990),vec3(1.018,1.004,0.980),uNight);
-            c*=mix(shadowTint,hiTint,smoothstep(0.18,0.80,lum));
-            gl_FragColor=vec4(clamp(c,0.0,1.0),1.0);
-          }
-        `,
-        depthTest: false,
-        depthWrite: false,
-        toneMapped: true,
-      })
-      const postQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), postMat)
-      postScene.add(postQuad)
-
-      const hemi = new THREE.HemisphereLight('#fff4dc', '#4a6062', 1.05)
-      scene.add(hemi)
-      const sun = new THREE.DirectionalLight('#fff0cc', 3.25)
-      sun.position.copy(this.sunDir).multiplyScalar(240)
-      sun.castShadow = shadowsEnabled(this.view.upp)
-      sun.shadow.intensity = shadowIntensity(this.view.upp)
-      sun.shadow.mapSize.set(this.shadowSize, this.shadowSize)
-      Object.assign(sun.shadow.camera, { left: -150, right: 150, top: 150, bottom: -150, near: 10, far: 480 })
-      sun.shadow.bias = -0.00022
-      sun.shadow.normalBias = 0.015
-      sun.shadow.radius = 2.0
-      scene.add(sun)
-      scene.add(sun.target)
-
-      const aoPlane = new THREE.PlaneGeometry(1, 1)
-      aoPlane.rotateX(-Math.PI / 2)
-      this.geos = {
-        box: new THREE.BoxGeometry(1, 1, 1),
-        hex: new THREE.CylinderGeometry(0.985, 1, 1, 6),
-        cyl: new THREE.CylinderGeometry(1, 1, 1, 12),
-        taperCyl: new THREE.CylinderGeometry(0.76, 1, 1, 12),
-        dome: new THREE.SphereGeometry(1, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2),
-        ao: aoPlane,
-        canopy: makeCanopyGeometry(),
-        conifer: new THREE.ConeGeometry(0.5, 1, 7),
-        trunk: new THREE.CylinderGeometry(1, 1, 1, 5, 1, true),
-        gable: makeGableGeometry(),
-        hipCap: makeHipCapGeometry(),
-        hull: makeHullGeometry(),
-        sail: makeSailGeometry(),
-      }
-
-      this.terrainDetailTex = makeTerrainDetailTexture(renderer)
-      this.textures = this.buildTextures(renderer)
-      this.renderer = renderer
-      this.scene = scene
-      this.camera = camera
-      this.pixelRT = pixelRT
-      this.postScene = postScene
-      this.postCam = postCam
-      this.postMat = postMat
-      this.postQuad = postQuad
-      this.hemi = hemi
-      this.sun = sun
-      return true
-    } catch {
+      this.landscape = new Landscape(this.coarse, stillness(), () => this.invalidate())
+    } catch (err) {
+      console.error(err)
       return false
     }
-  }
-
-  private buildTextures(renderer: THREE.WebGLRenderer): MapTextures {
-    return buildMapTextures(renderer)
-  }
-
-  private rawHeightAt(p: Axial): number {
-    return this.rawHeights.get(key(p)) ?? 0.5
-  }
-
-  private ensureHaloTexture(): THREE.CanvasTexture {
-    if (!this.haloTexture) this.haloTexture = makeHaloTexture()
-    return this.haloTexture
-  }
-
-  private halo = (n: PlacedCity, x: number, y: number, z: number, ask = false): void => {
-    if (!this.root) return
-    this.signals.push({ type: 'halo', n, x, y: y + 0.055 * PROP, z, scale: ask ? ASK_HALO : WORK_HALO, ask })
-    if (!ask) {
-      this.signals.push({ type: 'forge-ring', n, x, y: y + 0.062 * PROP, z, scale: PROP })
-      this.signals.push({ type: 'forge-glow', n, x, y: y + 1.38 * PROP, z, scale: 2.75 * PROP })
-    }
-  }
-
-  private getAssetCtx(): AssetContext {
-    return {
-      box: this.batcher.box,
-      cyl: this.batcher.cyl,
-      put: this.batcher.put,
-      ao: this.batcher.ao,
-      scale: 1,
-      textures: this.textures!,
-      hostColor: h => (h ? hostColor(h) : null),
-      biomeOf: id => biomeOf(id, this.contMap),
-      smoke: (item, n, k, sway, rise) => this.smokes.push({ item, n, base: item.y, baseX: item.x, k, rise, sway }),
-      boats: this.boats,
-      signals: this.signals,
-      signal: (type: SignalType, n, x, y, z, scale = 1, opts) => {
-        this.signals.push({ type, n, x, y, z, scale, ...opts })
-      },
-      halo: this.halo,
-      sampleHeight: (x, z) => (this.terrainSampler ? this.terrainSampler.sampleHeight(x, z) : 0.26),
-      sampleSlope: (x, z) => (this.terrainSampler ? this.terrainSampler.sampleSlope(x, z) : 0),
-      isInRiver: (x, z) => (this.terrainSampler ? this.terrainSampler.isInRiver(x, z) : false),
-      isInWater: (x, z) => (this.terrainSampler ? this.terrainSampler.isInWater(x, z) : false),
-      isNearMountain: t => {
-        if (!this.mountainField?.l2) return false
-        for (const [dq, dr] of DIRECTIONS) {
-          if (this.mountainField.l2.has(`${t.q + dq},${t.r + dr}`)) return true
-        }
-        return false
-      },
-    }
-  }
-
-  private makeBeaconMaterial(shape: 'disc' | 'diamond'): THREE.PointsMaterial {
-    this.beaconTextures ??= { disc: makeBeaconTexture('disc'), diamond: makeBeaconTexture('diamond') }
-    return makeBeaconMaterial(this.beaconTextures[shape])
+    this.landscape.canvas.className = 'map-canvas'
+    this.canvasHost.replaceChildren(this.landscape.canvas)
+    this.landscape.resize(this.vp())
+    return true
   }
 
   /** The view this tab saved, or on a phone the one its last tab did. */
@@ -1120,408 +778,12 @@ export class MapPage {
     return sessionStorage.getItem(VIEW_KEY) || (this.coarse && localStorage.getItem(VIEW_KEY)) || 'null'
   }
 
-  private peekSavedUpp(): number | null {
-    try {
-      const saved = JSON.parse(this.savedView()) as { upp?: unknown } | null
-      return typeof saved?.upp === 'number' && Number.isFinite(saved.upp) && saved.upp > 0 ? saved.upp : null
-    } catch {
-      return null
-    }
-  }
-
   /**
-   * Kick off asynchronous compilation of the map's shader programs (both
-   * shadows-off and shadows-on variants) while the initial world builds in the
-   * worker, so the GPU process links shaders in parallel with world generation
-   * and neither the first frame nor zooming into region view stalls.
-   */
-  private warmupShaders(): void {
-    if (this.warmupGroup || !this.renderer || !this.scene || !this.camera || !this.postScene || !this.postCam || !this.geos || !this.textures) return
-    if (typeof this.renderer.compileAsync !== 'function') return
-
-    const group = new THREE.Group()
-    const sea = new THREE.Mesh(
-      new THREE.PlaneGeometry(1, 1),
-      new THREE.MeshStandardMaterial({ color: SCHEMES.day.sea, map: this.textures.sea, roughness: 0.38, metalness: 0.04 }),
-    )
-    sea.receiveShadow = true
-    group.add(sea)
-
-    const terrainGeo = new THREE.BufferGeometry()
-    terrainGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(9), 3))
-    terrainGeo.setAttribute('aFarY', new THREE.BufferAttribute(new Float32Array(3), 1))
-    terrainGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]), 3))
-    terrainGeo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(6), 2))
-    terrainGeo.setAttribute('color', new THREE.BufferAttribute(new Uint8Array(9), 3, true))
-    terrainGeo.setAttribute('aNightColor', new THREE.BufferAttribute(new Uint8Array(9), 3, true))
-    const terrainMat = new THREE.MeshStandardMaterial({
-      color: '#ffffff',
-      vertexColors: true,
-      map: this.terrainDetailTex,
-      roughness: 0.88,
-      metalness: 0.02,
-    })
-    const dummyCover: CoverMapData = {
-      minX: 0,
-      minZ: 0,
-      texelSize: 1,
-      width: 1,
-      height: 1,
-      data: new Uint8Array(4),
-      regionCount: 0,
-      regionRows: 1,
-      regionMeta: new Uint8Array(COVER_REGION_TEX_WIDTH),
-      regionCover: new Uint8Array(COVER_REGION_TEX_WIDTH * 4),
-      regionParents: new Uint8Array(COVER_REGION_TEX_WIDTH * 4),
-      regions: [],
-    }
-    const cover = attachCoverShader(terrainMat, dummyCover)
-    group.userData.onDispose = () => cover.dispose()
-    const terrain = new THREE.Mesh(terrainGeo, terrainMat)
-    terrain.castShadow = true
-    terrain.receiveShadow = true
-    group.add(terrain)
-
-    const shoalGeo = new THREE.BufferGeometry()
-    shoalGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(9), 3))
-    shoalGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(12), 4))
-    group.add(
-      new THREE.Mesh(
-        shoalGeo,
-        new THREE.MeshBasicMaterial({ color: '#ffffff', vertexColors: true, transparent: true, depthWrite: false, side: THREE.FrontSide }),
-      ),
-    )
-
-    const lakeGeo = new THREE.BufferGeometry()
-    lakeGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(9), 3))
-    lakeGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]), 3))
-    lakeGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(9), 3))
-    const lake = new THREE.Mesh(
-      lakeGeo,
-      new THREE.MeshStandardMaterial({ color: '#ffffff', vertexColors: true, roughness: 0.14, metalness: 0.16, transparent: true, opacity: 0.93 }),
-    )
-    lake.receiveShadow = true
-    group.add(lake)
-
-    const river = buildRiverWaterMesh(
-      { positions: new Float32Array(9), uvs: new Float32Array(6), widths: new Float32Array(3), farLift: new Float32Array(3), owners: [] },
-      this.textures.river,
-    )
-    group.add(river.mesh)
-
-    group.add(new THREE.Mesh(new THREE.PlaneGeometry(1, 1), makeSeaLaneMaterial(SCHEMES.day.lane, this.textures.laneDash)))
-
-    const beaconGeo = new THREE.BufferGeometry()
-    beaconGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(3), 3))
-    beaconGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(4), 4))
-    beaconGeo.setAttribute('aHostColor', new THREE.BufferAttribute(new Float32Array(4), 4))
-    group.add(new THREE.Points(beaconGeo, this.makeBeaconMaterial('disc')))
-
-    const addInst = (kind: GeometryKind, role: string, perInstanceGlow: boolean): void => {
-      let geo = this.geos![kind]
-      if (perInstanceGlow) {
-        geo = geo.clone()
-        geo.setAttribute('aGlow', new THREE.InstancedBufferAttribute(new Float32Array(1), 1))
-      }
-      const m = new THREE.InstancedMesh(geo, this.makeBatchMaterial(kind, role, 0, perInstanceGlow), 1)
-      m.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(3), 3)
-      m.receiveShadow = role !== 'ao'
-      group.add(m)
-    }
-    addInst('ao', 'ao', false)
-    for (const kind of ['box', 'canopy'] as const) {
-      for (const role of ['leaf', 'wall'] as const) {
-        for (const perInstanceGlow of [false, true]) {
-          addInst(kind, role, perInstanceGlow)
-        }
-      }
-    }
-
-    this.warmupGroup = group
-    const savedUpp = this.peekSavedUpp()
-    const wantShadow = shadowsEnabled(savedUpp ?? this.view.upp)
-    const run = async (): Promise<void> => {
-      for (const cast of [!wantShadow, wantShadow]) {
-        if (this.disposed || !this.renderer || !this.scene || !this.camera) return
-        if (this.sun) this.sun.castShadow = cast
-        this.renderer.setRenderTarget(this.pixelRT)
-        const p = this.renderer.compileAsync(group, this.camera, this.scene)
-        this.renderer.setRenderTarget(null)
-        this.renderer.getContext?.().flush()
-        await p
-      }
-      if (this.disposed || !this.renderer || !this.postScene || !this.postCam) return
-      const postCompile = this.renderer.compileAsync(this.postScene, this.postCam)
-      this.renderer.getContext?.().flush()
-      await postCompile
-    }
-    this.warmupPromise = run()
-  }
-
-  private buildBeacons(fibers: readonly PlacedCity[]): void {
-    this.beacons = []
-    this.beaconTextures ??= { disc: makeBeaconTexture('disc'), diamond: makeBeaconTexture('diamond') }
-    const colour: Record<string, string> = { working: '#e0862c', ask: '#e2532d', review: '#4c8b82' }
-    for (const [shape, states] of [
-      ['disc', ['working']],
-      ['diamond', ['ask', 'review']],
-    ] as const) {
-      // Drawn in reverse order of `states`, so an asking diamond lies over a review diamond beside it
-      const order = states as readonly string[]
-      const marked = fibers.filter(f => order.includes(f.state)).sort((a, b) => order.indexOf(b.state) - order.indexOf(a.state))
-      if (!marked.length) continue
-      const pos = new Float32Array(marked.length * 3)
-      const col = new Float32Array(marked.length * 4)
-      const hostCol = new Float32Array(marked.length * 4)
-      const c = new THREE.Color()
-      const hc = new THREE.Color()
-      marked.forEach((f, i) => {
-        pos.set([f.x, this.roofOf(f) + 0.05, f.z], i * 3)
-        c.set(colour[f.state])
-        col.set([c.r, c.g, c.b, 1], i * 4)
-        const h = f.origin || f.host
-        if (h) {
-          hc.set(hostColor(h))
-          hostCol.set([hc.r, hc.g, hc.b, 1], i * 4)
-        }
-      })
-      const geo = new THREE.BufferGeometry()
-      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
-      geo.setAttribute('color', new THREE.BufferAttribute(col, 4))
-      geo.setAttribute('aHostColor', new THREE.BufferAttribute(hostCol, 4))
-      const mat = this.makeBeaconMaterial(shape)
-      const points = new THREE.Points(geo, mat)
-      points.renderOrder = 20
-      points.frustumCulled = false
-      this.root!.add(points)
-      this.beacons.push({ points, fibers: marked })
-    }
-  }
-
-  /** One Points draw call for the warm beacon-fire glow atop every summit temple (>= 16 citers). */
-  private buildTempleFires(atlas: AtlasLayout): void {
-    this.templeFires = null
-    const sites: Array<{ x: number; y: number; z: number }> = []
-    for (const f of atlas.fibers) {
-      if ((f.citedBy ?? 0) >= SUMMIT_TEMPLE_CITERS) {
-        sites.push({ x: f.x, y: f.elevation + 1.68 * PROP, z: f.z })
-      }
-    }
-    for (const f of atlas.plainFibers || []) {
-      if (f.citers >= SUMMIT_TEMPLE_CITERS) {
-        sites.push({ x: f.x, y: f.elevation + 1.68 * PROP, z: f.z })
-      }
-    }
-    if (!sites.length || !this.textures?.lanternGlow) return
-    const pos = new Float32Array(sites.length * 3)
-    sites.forEach((s, i) => pos.set([s.x, s.y, s.z], i * 3))
-    const geo = new THREE.BufferGeometry()
-    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
-    const points = new THREE.Points(
-      geo,
-      new THREE.PointsMaterial({
-        size: 14,
-        sizeAttenuation: false,
-        color: '#ffb84d',
-        map: this.textures.lanternGlow,
-        transparent: true,
-        opacity: 0.72,
-        blending: THREE.AdditiveBlending,
-        depthTest: true,
-        depthWrite: false,
-      }),
-    )
-    points.renderOrder = 15
-    points.frustumCulled = false
-    this.root!.add(points)
-    this.templeFires = points
-  }
-
-  /** How much beacons show at this zoom, as their buildings grow. Three scales their size by the pixel ratio. */
-  private syncBeacons(): void {
-    const alpha = beaconAlpha(this.view.upp)
-    for (const { points } of this.beacons) {
-      points.visible = alpha > 0.01
-      ;(points.material as THREE.PointsMaterial).opacity = alpha
-    }
-    if (this.templeFires) {
-      const vis = this.view.upp <= TIER0
-      this.templeFires.visible = vis
-      if (vis) {
-        const mat = this.templeFires.material as THREE.PointsMaterial
-        const t = Math.min(1, Math.max(0, (TIER0 - this.view.upp) / (TIER0 - 0.008)))
-        mat.size = 10 + t * 14
-        mat.opacity = this.night ? 0.92 : 0.62
-      }
-    }
-  }
-
-  /**
-   * Takes a stage's group out of the scene, to be freed after the next frame
-   * has drawn its successor, so shader programs its materials share with the
-   * new stage's stay linked; with no frame coming (a hidden page), at once.
-   */
-  private retire(group: THREE.Group | null): void {
-    if (!group) return
-    this.scene?.remove(group)
-    this.retired.push(group)
-    if (document.visibilityState === 'visible' && this.renderer && !this.disposed) this.invalidate()
-    else this.freeRetired()
-  }
-
-  /** Frees what retired groups alone hold. */
-  private freeRetired(): void {
-    if (!this.retired.length) return
-    const sharedGeos = new Set<THREE.BufferGeometry>(Object.values(this.geos ?? {}))
-    const mats = new Set<THREE.Material>()
-    for (const group of this.retired.splice(0)) {
-      if (typeof group.userData.onDispose === 'function') {
-        ;(group.userData.onDispose as () => void)()
-        group.userData.onDispose = null
-      }
-      group.traverse(o => {
-        if (o instanceof THREE.InstancedMesh) {
-          o.dispose()
-          o.userData.batch = null
-        }
-        const meshObj = o as { material?: THREE.Material | THREE.Material[]; geometry?: THREE.BufferGeometry }
-        if (meshObj.material) {
-          if (Array.isArray(meshObj.material)) meshObj.material.forEach(m => mats.add(m))
-          else mats.add(meshObj.material)
-        }
-        if (!(o instanceof THREE.Sprite) && meshObj.geometry && !sharedGeos.has(meshObj.geometry)) {
-          meshObj.geometry.dispose()
-        }
-      })
-    }
-    for (const m of mats) m.dispose()
-  }
-
-  private disposeSceneRoot(): void {
-    this.retire(this.worldRoot)
-    this.retire(this.dressRoot)
-    if (this.warmupGroup) {
-      this.retired.push(this.warmupGroup)
-      this.warmupGroup = null
-      this.warmupPromise = null
-    }
-    this.freeRetired()
-    this.worldRoot = null
-    this.dressRoot = null
-    this.worldParts.clear()
-    this.compactedBatches.clear()
-    this.worldAnimated = []
-    this.dressAnimated = []
-    this.signalBatches = null
-    this.root = null
-    this.seaMesh = null
-    this.worldKey = ''
-  }
-
-  private applyMatrix(item: BatchItem): void {
-    this.dummy.position.set(item.x, item.y, item.z)
-    this.dummy.scale.set(item.sx, item.sy, item.sz)
-    this.dummy.rotation.set(item.slope || 0, item.rotation, 0, 'YXZ')
-    this.dummy.updateMatrix()
-  }
-
-  private syncLOD(): void {
-    const upp = this.view.upp
-    this.lodTier = renderTier(upp)
-    this.lodBandIdx = lodBand(upp)
-    if (this.sun) {
-      this.sun.castShadow = shadowsEnabled(upp)
-      this.sun.shadow.intensity = shadowIntensity(upp)
-    }
-    for (const m of [...this.worldAnimated, ...this.dressAnimated]) {
-      const b = m.userData.batch as BatchGroup
-      m.visible = tierVisible(b.tier, upp)
-    }
-    for (const tm of this.terrainMeshes) {
-      const vis = tierVisible(tm.mesh.userData.tier as RenderTier, upp)
-      tm.mesh.visible = vis
-      tm.shoalMesh.visible = vis
-      if (tm.lakeMesh) tm.lakeMesh.visible = vis
-    }
-    if (this.riverWater) {
-      this.riverWater.mesh.visible = tierVisible(this.riverWater.mesh.userData.tier as RenderTier, upp)
-    }
-    this.signalBatches?.updateLighting(this.night, this.lodTier, this.lens, this.matches)
-    this.cameraViewKey = ''
-    this.syncVisibleChunks()
-    this.pickables = [
-      ...this.terrainMeshes.filter(tm => tm.mesh.visible).map(tm => tm.mesh),
-      ...(this.riverWater && this.riverWater.mesh.visible ? [this.riverWater.mesh] : []),
-    ]
-  }
-
-  /**
-   * Compact visible 24-unit terrain/shoal chunks and merged instance batches for
-   * the current camera ground box and zoom band. No-ops when the visible chunk
-   * set and colours are unchanged.
-   */
-  private syncVisibleChunks(): void {
-    if (!this.terrainMeshes.length && !this.compactedBatches.size) return
-    const vp = this.vp()
-    if (vp.w <= 0 || vp.h <= 0) return
-    const upp = this.view.upp
-    // Terrain needs wider padding on +Z/+X for tall mountains and their sun-direction shadows.
-    const tBox = viewGroundBounds(this.view, vp, 4, 4, 9)
-    for (const tm of this.terrainMeshes) {
-      tm.updateVisibleChunks(upp, tBox.minX, tBox.maxX + 2, tBox.minZ, tBox.maxZ)
-    }
-    // Instance chunk bounds are already projected from 3D transformed geometry into camera ground coordinates.
-    const iBox = viewGroundBounds(this.view, vp, 0.5, 0.5, 0.5)
-    const iMinX = iBox.minX
-    const iMaxX = iBox.maxX + (shadowsEnabled(upp) ? 1.5 : 0)
-    const iMinZ = iBox.minZ
-    const iMaxZ = iBox.maxZ
-
-    for (const cb of this.compactedBatches.values()) {
-      const outMat = cb.mesh.instanceMatrix.array as Float32Array
-      const outCol = cb.mesh.instanceColor!.array as Float32Array
-      const outGlow = cb.glowAttr ? (cb.glowAttr.array as Float32Array) : null
-      const res = compactInstanceParts(
-        [cb.worldPart, cb.dressPart],
-        upp,
-        iMinX,
-        iMaxX,
-        iMinZ,
-        iMaxZ,
-        outMat,
-        outCol,
-        outGlow,
-        cb.dirty,
-      )
-      if (!res.changed) continue
-      const write = res.count
-      cb.mesh.count = write
-      cb.mesh.visible = write > 0
-      if (write > 0) {
-        cb.mesh.instanceMatrix.clearUpdateRanges()
-        cb.mesh.instanceMatrix.addUpdateRange(0, write * 16)
-        cb.mesh.instanceMatrix.needsUpdate = true
-        cb.mesh.instanceColor!.clearUpdateRanges()
-        cb.mesh.instanceColor!.addUpdateRange(0, write * 3)
-        cb.mesh.instanceColor!.needsUpdate = true
-        if (cb.glowAttr) {
-          cb.glowAttr.clearUpdateRanges()
-          cb.glowAttr.addUpdateRange(0, write)
-          cb.glowAttr.needsUpdate = true
-        }
-      }
-      cb.dirty = false
-    }
-  }
-
-/**
-   * Draws the atlas: the world (land, water, countryside, roads, harbours) when
-   * the fleet's structure or the terrain's parameters changed, and the dress
-   * (buildings, their signals and labels) every time. A change of threads'
-   * states alone redresses the standing world.
+   * Shows the bundle: a new world when the fleet's structure changed, and
+   * what its threads are doing every time.
    */
   private assemble(): void {
-    if (!this.bundle || !this.scene || !this.geos || !this.textures) return
+    if (!this.bundle || !this.landscape) return
     const worldKey = this.structureKey()
     if (worldKey !== this.worldKey) this.requestWorld(worldKey)
     if (!this.atlas) return
@@ -1534,45 +796,46 @@ export class MapPage {
    * Builds the world for structure `key` off the page's thread, unless a build
    * is under way. When it lands it replaces the standing world if the structure
    * still holds; if the structure moved meanwhile, it is dropped and the newest
-   * structure built.
+   * structure built. Its towns and its finer land follow.
    */
   private requestWorld(key: string): void {
     if (this.worldBuilding) return
     this.worldBuilding = true
     this.loadingMsg.textContent = STAGES.build
     this.worlds
-      .build({ bundle: this.bundle!, heightMode: this.heightMode, params: DEFAULT_TERRAIN_PARAMS })
+      .build({ bundle: this.bundle!, finest: FINEST }, part => {
+        if (!this.disposed && this.worldKey === key) this.refine(part)
+      })
       .then(
-        data => {
+        world => {
           this.worldBuilding = false
-          if (this.disposed || !this.scene) return
+          if (this.disposed || !this.landscape) return
           const now = this.structureKey()
           if (now !== key) {
             if (now !== this.worldKey) this.requestWorld(now)
             return
           }
           const first = !this.atlas
-          if (first) {
-            this.lighting = 'auto'
-            this.night = isNightHour(localHour())
-            this.hud.setLighting('auto')
-          }
           try {
-            this.buildWorld(data)
+            if (first) {
+              this.hud.setLighting('auto')
+              this.setMode('auto')
+            }
+            this.placeWorld(world)
             this.worldKey = key
             this.restate()
             this.dress(true, !first)
+            if (first) this.showWorld()
+            else this.invalidate()
           } catch (err) {
             if (first) this.failWorld(err)
-            throw err
+            else throw err
           }
-          if (first) this.showWorld().catch(err => this.failWorld(err))
-          else this.invalidate()
         },
         (err: unknown) => {
           this.worldBuilding = false
           if (this.disposed) return
-          if (this.scene) {
+          if (this.landscape) {
             const now = this.structureKey()
             if (now !== key && now !== this.worldKey) {
               this.requestWorld(now)
@@ -1596,82 +859,17 @@ export class MapPage {
     this.retryBtn.hidden = false
   }
 
-  /** Brings the first world on screen: restores view, precompiles both shadow variants, renders one hidden shadow frame behind the loader, then starts the frame loop and polls. */
-  private async showWorld(): Promise<void> {
-    this.compiling = true
-    this.stopLoop()
+  /** Brings the first world on screen: finds the view, draws it behind the cover, then lifts the cover and starts the polls. */
+  private showWorld(): void {
     this.loadingMsg.textContent = STAGES.draw
-    // A driver that never reports a shader ready must not hold the cover: the first frame links what is left.
-    const deadline = new Promise<void>(resolve => setTimeout(resolve, COMPILE_WAIT_MS))
-    try {
-      this.onResize()
-      if (!this.restoreView()) this.setView(this.worldView() ?? this.view)
-      this.syncLOD()
-      if (this.warmupPromise) {
-        await Promise.race([this.warmupPromise, deadline])
-        this.warmupPromise = null
-        if (this.disposed) return
-      }
-      if (typeof this.renderer?.compileAsync === 'function' && this.scene && this.camera && this.postScene && this.postCam) {
-        const wantShadow = shadowsEnabled(this.view.upp)
-        for (const cast of [true, false]) {
-          if (this.sun) this.sun.castShadow = cast
-          this.renderer.setRenderTarget(this.pixelRT)
-          const sceneCompile = this.renderer.compileAsync(this.scene, this.camera)
-          this.renderer.setRenderTarget(null)
-          this.renderer.getContext?.().flush()
-          await Promise.race([sceneCompile, deadline])
-          if (this.disposed) return
-        }
-        const postCompile = this.renderer.compileAsync(this.postScene, this.postCam)
-        this.renderer.getContext?.().flush()
-        await Promise.race([postCompile, deadline])
-        if (this.disposed) return
-        for (const p of this.renderer.info?.programs ?? []) {
-          p.getUniforms()
-          p.getAttributes()
-        }
-        // Render hidden shadow frames into pixelRT behind the loader so both the shadow-on transition
-        // (`numDirLightShadows = 0` from the preceding shadows-off state) and steady-state (`= 1`) depth programs link now.
-        if (this.sun && this.pixelRT) {
-          const { width } = this.viewportSize()
-          this.syncCamera()
-          this.sun.castShadow = true
-          this.sun.shadow.intensity = 1
-          const restoredMeshes: Array<{ mesh: THREE.InstancedMesh; visible: boolean; count: number }> = []
-          for (const cb of this.compactedBatches.values()) {
-            if (cb.mesh.castShadow && (!cb.mesh.visible || cb.mesh.count === 0) && cb.capacity > 0) {
-              restoredMeshes.push({ mesh: cb.mesh, visible: cb.mesh.visible, count: cb.mesh.count })
-              cb.mesh.count = 1
-              cb.mesh.visible = true
-              break
-            }
-          }
-          this.syncShadowCamera(width)
-          this.renderer.setRenderTarget(this.pixelRT)
-          this.renderer.render(this.scene, this.camera)
-          this.renderer.render(this.scene, this.camera)
-          this.renderer.setRenderTarget(null)
-          for (const r of restoredMeshes) {
-            r.mesh.count = r.count
-            r.mesh.visible = r.visible
-          }
-          this.sun.castShadow = wantShadow
-          this.sun.shadow.intensity = shadowIntensity(this.view.upp)
-        }
-      }
-    } finally {
-      this.compiling = false
-    }
-    if (this.warmupGroup) {
-      this.retired.push(this.warmupGroup)
-      this.warmupGroup = null
-    }
+    this.onResize()
+    if (!this.restoreView()) this.setView(this.worldView() ?? this.view)
+    this.landscape!.draw(performance.now(), this.view)
+    this.shownView = this.view
     this.loadingEl.hidden = true
     this.bindCanvas()
     this.onResize()
     this.createLabels()
-    this.syncLOD()
     if (this.pinned) this.syncCrumbs()
     this.invalidate()
     this.scheduleCompositePoll(true)
@@ -1682,7 +880,7 @@ export class MapPage {
     }, AUTO_LIGHT_MS)
   }
 
-  /** What the world is built from: the loaded bundle, each thread's place in it, and the height mode. */
+  /** What the world is built from: the loaded bundle, each thread's place in it, whether it lives, and the machines gone silent. */
   private structureKey(): string {
     const cities = this.bundle!.cities.map(c => [
       c.id,
@@ -1693,12 +891,15 @@ export class MapPage {
       c.depth,
       c.createdAt,
       c.isOrchestrator,
-      c.hasTapestry,
+      c.state === 'closed',
     ])
-    return JSON.stringify([this.bundleLoads, this.heightMode, cities])
+    const silent = Object.entries(this.bundle!.origins ?? {})
+      .filter(([, o]) => o.stale)
+      .map(([host]) => host)
+    return JSON.stringify([this.bundleLoads, cities, silent])
   }
 
-  /** Carries the bundle's thread states (and uids, which polls fill in) onto the standing atlas's fibers; the dress sets their scenery afresh. */
+  /** Carries the bundle's thread states (and uids, which polls fill in) onto the standing atlas's fibers. */
   private restate(): void {
     const byId = new Map(this.bundle!.cities.map(c => [c.id, c]))
     const quiet = new Set(this.bundle!.mapConfig?.quiet)
@@ -1709,322 +910,93 @@ export class MapPage {
       for (const k of LIVE_FIELDS) (f as unknown as Record<string, unknown>)[k] = c[k]
       if (f.state === 'ask' && quiet.has(f.continent)) f.state = 'resting'
       f.uid = c.uid
-      delete f.scenery
     }
   }
 
-  /** A stage's group, added to the scene and made where its builders put what they draw. */
-  private stage(): THREE.Group {
-    const group = new THREE.Group()
-    this.scene!.add(group)
-    this.root = group
-    this.batcher.batches = new Map()
-    return group
-  }
-
-  /** Wraps a world's data in meshes on a new world stage, retiring the old one: land, water, countryside, roads that serve any thread, harbours and boats. */
-  private buildWorld(data: WorldData): void {
-    this.retire(this.worldRoot)
-    this.worldRoot = this.stage()
-    this.terrainMeshes = []
-    this.cameraViewKey = ''
+  /** Takes a world: its land, its towns when they have come, and the ways to look things up in it. */
+  private placeWorld({ atlas, land, towns }: World): void {
     this.worldGen++
     this.lineageRenderedKey = ''
-    this.citersArcsGroup = null
-    this.seaLaneLines = []
     this.plainLabelSizes.clear()
-
-    const atlas = data.atlas
     this.atlas = atlas
     this.contMap = new Map(atlas.continents.map(c => [c.id, c]))
-    this.regionById = new Map((atlas.regions || []).map(r => [r.id, r]))
-    this.l3ByKey = new Map(atlas.level3.map(m => [key(m), m]))
+    this.regionById = new Map(atlas.regions.map(r => [r.id, r]))
+    this.l3ByKey = new Map(atlas.cells.map(m => [key(m), m]))
     this.level3ByCont = new Map()
-    for (const m of atlas.level3) {
-      let bucket = this.level3ByCont.get(m.continent)
-      if (!bucket) this.level3ByCont.set(m.continent, (bucket = []))
-      bucket.push(m)
+    for (const m of atlas.cells) {
+      const cells = this.level3ByCont.get(m.continent)
+      if (cells) cells.push(m)
+      else this.level3ByCont.set(m.continent, [m])
     }
-    this.plainFiberById = new Map((atlas.plainFibers || []).map(f => [f.id, f]))
-    this.plainFiberGrid = new Map()
-    for (const f of atlas.plainFibers || []) {
-      const ck = `${Math.floor(f.x / WORLD_CHUNK)},${Math.floor(f.z / WORLD_CHUNK)}`
-      let bucket = this.plainFiberGrid.get(ck)
-      if (!bucket) this.plainFiberGrid.set(ck, (bucket = []))
-      bucket.push(f)
-    }
-    this.plainRoofs = data.plainRoofs ?? new Map()
-    this.rawHeights = new Map(atlas.tiles.map(t => [key(t), t.height]))
+    this.plainFiberById = new Map(atlas.plainFibers.map(f => [f.id, f]))
     this.tileMap = new Map(atlas.tiles.map(t => [key(t), t]))
-    this.worldBox = this.boxOf(atlas.tiles.map(t => ({ x: t.x, y: 0, z: t.z })))
-    this.mountainField = data.mountainField
-    this.terrainSampler = makeTerrainSampler(data.patches, data.rivers, this.tileMap)
-
-    const sea = new THREE.Mesh(
-      new THREE.PlaneGeometry(2400, 2400),
-      new THREE.MeshStandardMaterial({
-        color: SCHEMES.day.sea,
-        map: this.textures!.sea,
-        roughness: 0.38,
-        metalness: 0.04,
-      }),
-    )
-    sea.rotation.x = -Math.PI / 2
-    sea.position.y = SEA_Y
-    sea.receiveShadow = true
-    this.worldRoot.add(sea)
-    this.seaMesh = sea
-
-    const terrain = buildDelaunayTerrain(data.terrain, data.coverMap, this.terrainDetailTex, {
-      day: { scheme: SCHEMES.day, biomes: BIOMES.day },
-      night: { scheme: SCHEMES.night, biomes: BIOMES.night },
-    })
-    terrain.cover.setView(this.view.upp, this.renderer?.getPixelRatio?.() ?? 1)
-    this.worldRoot.userData.onDispose = () => terrain.cover.dispose()
-    this.worldRoot.add(terrain.mesh, terrain.shoalMesh)
-    if (terrain.lakeMesh) this.worldRoot.add(terrain.lakeMesh)
-    this.terrainMeshes.push(terrain)
-
-    this.riverWater = buildRiverWaterMesh(data.riverWater, this.textures!.river)
-    this.riverWater.setView(this.view.upp)
-    this.worldRoot.add(this.riverWater.mesh)
-
-    this.citersArcsGroup = new THREE.Group()
-    this.worldRoot.add(this.citersArcsGroup)
-
-    this.roads = data.roads
-    this.boats = data.boats
-    this.batcher.batches = data.batches
-
-    if (data.lane) {
-      const laneGeo = new THREE.BufferGeometry()
-      laneGeo.setAttribute('position', new THREE.BufferAttribute(data.lane.pos, 3))
-      laneGeo.setAttribute('uv', new THREE.BufferAttribute(data.lane.uvs, 2))
-      const laneMat = makeSeaLaneMaterial(SCHEMES.day.lane, this.textures!.laneDash)
-      const laneMesh = new THREE.Mesh(laneGeo, laneMat)
-      laneMesh.renderOrder = 2
-      this.worldRoot.add(laneMesh)
-      this.seaLaneLines.push(laneMesh)
-    }
-
-    const boatItems = new Set<BatchItem>()
-    for (const b of this.boats) {
-      boatItems.add(b.hull)
-      boatItems.add(b.deck)
-      boatItems.add(b.mast)
-      boatItems.add(b.mainSail)
-      boatItems.add(b.jibSail)
-      boatItems.add(b.wake)
-    }
-    this.compactedBatches.clear()
-    this.worldParts = this.buildCompactedParts(boatItems)
-    this.worldAnimated = this.instantiateAnimated(this.worldRoot, boatItems)
+    this.worldBox = this.boxOf(atlas.tiles)
+    this.towns = towns ?? null
+    this.populated = ''
+    this.landscape!.setLand(land)
+    this.landGen++
+    this.gridPlain()
   }
 
-  /** Buildings, their signals, open threads' roads, beacons and labels: what threads' states draw, on the standing world. */
+  /** A finer land under the world on screen, or the towns that belong on it. */
+  private refine({ land, towns }: Finer): void {
+    if (!this.atlas) return
+    if (land) {
+      this.landscape!.setLand(land)
+      this.landGen++
+    }
+    if (towns) {
+      this.towns = towns
+      this.populated = ''
+      this.populate()
+    }
+    this.gridPlain()
+    if (this.pinned) this.refreshPinnedSelection(false)
+    this.applyColors()
+    this.createLabels()
+    this.invalidate()
+  }
+
+  /** Puts every note in its building, each thread's by what it is doing. */
+  private populate(): void {
+    if (!this.towns || !this.atlas) return
+    // A poll that changes nothing leaves a resting map asleep.
+    const key = [this.worldGen, this.landGen, ...this.atlas.fibers.map(f => f.state)].join()
+    if (key === this.populated) return
+    this.populated = key
+    const tree = this.tend()?.tree
+    this.landscape!.setTowns(
+      this.towns,
+      people(this.atlas, id => tree?.byId.get(id)?.recency ?? 0),
+    )
+  }
+
+  /** Buckets the plain notes by where they stand, to find the ones in view. */
+  private gridPlain(): void {
+    this.plainFiberGrid = new Map()
+    for (const f of this.atlas!.plainFibers) {
+      const at = this.standing(f)
+      const ck = `${Math.floor(at.x / WORLD_CHUNK)},${Math.floor(at.z / WORLD_CHUNK)}`
+      const bucket = this.plainFiberGrid.get(ck)
+      if (bucket) bucket.push(f)
+      else this.plainFiberGrid.set(ck, [f])
+    }
+  }
+
+  /** The buildings, lights and labels that say what threads are doing, on the standing world. */
   private dress(worldRebuilt: boolean, attachLabels = true): void {
     const atlas = this.atlas!
-    this.retire(this.dressRoot)
-    this.dressRoot = this.stage()
-    this.signals = []
-    this.smokes = []
-
     this.hud.setChips(atlas.continents.some(c => Boolean(c.shared)))
     this.hud.setNow(needsYou(atlas.fibers).length)
     this.dock?.setAny({ ask: atlas.fibers.some(f => f.state === 'ask'), working: atlas.fibers.some(f => f.state === 'working') })
     this.syncHosts()
-
-    dressWorld({
-      atlas,
-      roads: this.roads,
-      batcher: this.batcher,
-      assetCtx: this.getAssetCtx(),
-      contMap: this.contMap,
-      rawHeightAt: p => this.rawHeightAt(p),
-    })
-
-    this.roofs = new Map()
-    for (const batch of this.batcher.batches.values()) {
-      if (!FLAT_ROLES.has(batch.role) && batch.kind !== 'trunk' && !TREE_ROLES.includes(batch.role)) {
-        const geo = this.geos![batch.kind]
-        if (!geo.boundingBox) geo.computeBoundingBox()
-        const top = geo.boundingBox!.max.y
-        for (const item of batch.items) {
-          const owner = item.owner
-          if (!owner || owner.isTile || owner.isContinent || owner.isPlainFiber) continue
-          this.roofs.set(owner.id, Math.max(this.roofs.get(owner.id) ?? owner.elevation, item.y + item.sy * top))
-        }
-      }
-    }
-    this.buildBeacons(atlas.fibers)
-    this.buildTempleFires(atlas)
-    this.signalBatches = buildSignalBatches(
-      this.signals,
-      this.textures!,
-      this.signals.some(s => s.type === 'halo') ? this.ensureHaloTexture() : this.haloTexture,
-    )
-    this.dressRoot.add(this.signalBatches.group)
-    const smokeItems = new Set<BatchItem>()
-    for (const s of this.smokes) smokeItems.add(s.item)
-    const dressParts = this.buildCompactedParts(smokeItems)
-    this.syncCompactedBatches(dressParts)
-    this.dressAnimated = this.instantiateAnimated(this.dressRoot, smokeItems)
-    if (attachLabels && !this.compiling && typeof this.renderer?.compile === 'function' && this.scene && this.camera) {
-      // Attach newly created dress materials to the already-linked programs before freeRetired() releases the previous stage.
-      this.renderer.setRenderTarget(this.pixelRT)
-      this.renderer.compile(this.dressRoot, this.camera, this.scene)
-      this.renderer.setRenderTarget(null)
-    }
-
-    this.syncLOD()
+    this.populate()
     if (attachLabels) this.createLabels()
-    this.applyColors(worldRebuilt)
-    if (this.pinned) {
-      this.refreshPinnedSelection(worldRebuilt)
-    } else if (this.nowOpen) this.renderSelection()
+    this.applyColors()
+    if (this.pinned) this.refreshPinnedSelection(worldRebuilt)
+    else if (this.nowOpen) this.renderSelection()
     // An open search reads threads' states and hosts afresh
     if (this.searchOpen) this.updateSearch(this.searchInput.value, this.searchIndex)
-  }
-
-  private makeBatchMaterial(kind: GeometryKind, role: string, glow: number, perInstanceGlow = false): THREE.Material {
-    return makeBatchMaterial(this.textures!, kind, role, glow, perInstanceGlow)
-  }
-
-  /** Precompute chunk-ordered matrices and glow values for every static merged batch in `this.batcher`. */
-  private buildCompactedParts(
-    animatedItems: ReadonlySet<BatchItem>,
-  ): Map<string, { kind: GeometryKind; role: string; part: CompactedPart }> {
-    const out = new Map<string, { kind: GeometryKind; role: string; part: CompactedPart }>()
-    const plans = planMergedBatches(this.batcher.batches.values(), it => animatedItems.has(it), INSTANCE_CHUNK)
-    for (const plan of plans) {
-      const n = plan.items.length
-      const masterMatrices = new Float32Array(n * 16)
-      const masterColors = new Float32Array(n * 3)
-      const hasGlow = plan.materialRole !== 'ao' && plan.items.some(e => e.glow > 0)
-      const masterGlows = hasGlow ? new Float32Array(n) : undefined
-      for (let i = 0; i < n; i++) {
-        this.applyMatrix(plan.items[i].item)
-        this.dummy.matrix.toArray(masterMatrices, i * 16)
-        if (masterGlows) masterGlows[i] = plan.items[i].glow
-      }
-      out.set(plan.key, {
-        kind: plan.kind,
-        role: plan.materialRole,
-        part: {
-          items: plan.items,
-          chunks: plan.chunks,
-          masterMatrices,
-          masterColors,
-          masterGlows,
-          lastMask: new Uint8Array(plan.chunks.length).fill(2),
-        },
-      })
-    }
-    return out
-  }
-
-  /**
-   * Pair `this.worldParts` and `dressParts` into one shared `InstancedMesh` per
-   * `(kind, materialKey)` on `worldRoot`. Reuses existing GPU buffers in place
-   * across states-only polls unless a new key arrives or dress count outgrows capacity.
-   */
-  private syncCompactedBatches(dressParts: Map<string, { kind: GeometryKind; role: string; part: CompactedPart }>): void {
-    if (!this.worldRoot) return
-    const allKeys = new Set<string>([...this.worldParts.keys(), ...dressParts.keys(), ...this.compactedBatches.keys()])
-    for (const key of allKeys) {
-      const wEntry = this.worldParts.get(key)
-      const dEntry = dressParts.get(key)
-      const existing = this.compactedBatches.get(key)
-      if (!wEntry && !dEntry) {
-        if (existing) {
-          existing.dressPart = null
-          existing.worldPart = null
-          existing.mesh.count = 0
-          existing.mesh.visible = false
-          existing.dirty = false
-        }
-        continue
-      }
-      const kind = (wEntry ?? dEntry)!.kind
-      const role = (wEntry ?? dEntry)!.role
-      const wp = wEntry?.part ?? null
-      const dp = dEntry?.part ?? null
-      const need = (wp?.items.length ?? 0) + (dp?.items.length ?? 0)
-      const hasGlow = Boolean(wp?.masterGlows || dp?.masterGlows)
-
-      if (existing && need <= existing.capacity && (!hasGlow || existing.hasGlow)) {
-        existing.worldPart = wp
-        existing.dressPart = dp
-        existing.dirty = true
-        continue
-      }
-
-      if (existing) {
-        this.worldRoot.remove(existing.mesh)
-        const oldGroup = new THREE.Group()
-        oldGroup.add(existing.mesh)
-        this.retire(oldGroup)
-      }
-      // Allocate modest headroom above dress count so subsequent state polls reuse GPU buffers without reallocating.
-      const capacity = (wp?.items.length ?? 0) + Math.ceil((dp?.items.length ?? 0) * 1.25 + (dp ? 64 : 0))
-      const material = this.makeBatchMaterial(kind, role, 0, hasGlow)
-      let geo = this.geos![kind]
-      let glowAttr: THREE.InstancedBufferAttribute | undefined
-      if (hasGlow) {
-        geo = geo.clone()
-        glowAttr = new THREE.InstancedBufferAttribute(new Float32Array(capacity), 1)
-        glowAttr.setUsage(THREE.DynamicDrawUsage)
-        geo.setAttribute('aGlow', glowAttr)
-      }
-      const m = new THREE.InstancedMesh(geo, material, capacity)
-      m.castShadow = !FLAT_ROLES.has(role)
-      m.receiveShadow = role !== 'ao'
-      m.frustumCulled = false
-      m.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
-      m.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 3), 3)
-      m.instanceColor.setUsage(THREE.DynamicDrawUsage)
-      m.count = 0
-      m.visible = false
-      this.worldRoot.add(m)
-      this.compactedBatches.set(key, {
-        key,
-        kind,
-        role,
-        hasGlow,
-        capacity,
-        mesh: m,
-        glowAttr,
-        worldPart: wp,
-        dressPart: dp,
-        dirty: true,
-      })
-    }
-  }
-
-  /** Tiny uncompacted `InstancedMesh`es for per-frame animated items (boats, smoke). */
-  private instantiateAnimated(group: THREE.Group, animatedItems: ReadonlySet<BatchItem>): THREE.InstancedMesh[] {
-    const animated: THREE.InstancedMesh[] = []
-    if (animatedItems.size === 0) return animated
-    for (const batch of this.batcher.batches.values()) {
-      const anim = batch.items.filter(it => animatedItems.has(it))
-      if (!anim.length) continue
-      const material = this.makeBatchMaterial(batch.kind, batch.role, batch.glow)
-      const subBatch: BatchGroup = { ...batch, items: anim }
-      const m = new THREE.InstancedMesh(this.geos![batch.kind], material, anim.length)
-      m.castShadow = !FLAT_ROLES.has(batch.role)
-      m.receiveShadow = batch.role !== 'ao'
-      m.userData.batch = subBatch
-      anim.forEach((item, i) => {
-        item.index = i
-        item.mesh = m
-        this.applyMatrix(item)
-        m.setMatrixAt(i, this.dummy.matrix)
-      })
-      m.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
-      group.add(m)
-      animated.push(m)
-    }
-    return animated
   }
 
   private matches = (n: PickOwner | null | undefined): boolean => {
@@ -2037,7 +1009,12 @@ export class MapPage {
       if (n.isPlainFiber) {
         return lens.areaIds.has(n.regionId) || lens.areaIds.has(n.area) || lens.contIds.has(n.continent)
       }
-      return lens.cityIds.has(n.id) || lens.areaIds.has(n.area) || (Boolean(n.regionId) && lens.areaIds.has(n.regionId!)) || lens.contIds.has(n.continent)
+      return (
+        lens.cityIds.has(n.id) ||
+        lens.areaIds.has(n.area) ||
+        (Boolean(n.regionId) && lens.areaIds.has(n.regionId!)) ||
+        lens.contIds.has(n.continent)
+      )
     }
     if (lens.type === 'tend') {
       const tend = this.tend()
@@ -2052,138 +1029,21 @@ export class MapPage {
     return lens.value === 'tapestry' ? Boolean(n.hasTapestry) : n.state === lens.value
   }
 
-  /** Colours the scene for the lighting and lens; with `world` false, only the dress, the world's colours standing. */
-  private applyColors(world = true): void {
-    if (!this.scene || !this.renderer || !this.postMat || !this.hemi || !this.sun || !this.seaMesh) return
-    const mode = this.night ? 'night' : 'day'
-    const p = SCHEMES[mode]
-    const bp = BIOMES[mode]
-    this.tmpShared.set(p.shared)
-    this.postMat.uniforms.uNight.value = this.night ? 1.0 : 0.0
-
-    if (world) {
-      for (const tm of this.terrainMeshes) {
-        tm.updateColors(p, bp, this.lens, this.night, this.matches)
-      }
-      if (this.riverWater) {
-        this.riverWater.updateColors(p, this.lens, this.night, this.matches)
-      }
-      for (const line of this.seaLaneLines) {
-        const mat = line.material as THREE.MeshBasicMaterial
-        mat.color.set(p.lane)
-        mat.opacity = this.lens ? 0.08 : this.night ? 0.5 : 0.48
-      }
-    }
-
-    const schemeCols: Record<string, THREE.Color> = {}
-    for (const [rk, hex] of Object.entries(p)) schemeCols[rk] = new THREE.Color(hex)
-    const biomeCols: Record<BiomeId, Record<string, THREE.Color>> = {
-      mediterranean: {},
-      temperate: {},
-      savanna: {},
-      nordic: {},
-    }
-    for (const bk of Object.keys(bp) as BiomeId[]) {
-      for (const [rk, hex] of Object.entries(bp[bk])) {
-        biomeCols[bk][rk] = new THREE.Color(hex)
-      }
-    }
-
-    const dimMul = this.night ? 0.18 : 0.26
-    const sharedMix = this.lens?.type === 'search' ? 0.22 : 0.13
-
-    const customCache = new Map<string, THREE.Color>()
-    const colorOf = (role: string, custom: string | null, item: BatchItem): void => {
-      const colorRole = role === 'field' ? 'crop' : role
-      let fallback: THREE.Color
-      if (custom) {
-        let cc = customCache.get(custom)
-        if (!cc) {
-          cc = new THREE.Color(custom)
-          customCache.set(custom, cc)
-        }
-        fallback = cc
-      } else {
-        fallback = schemeCols[colorRole] || schemeCols.land
-      }
-      const useBiome = !custom && BIOME_ROLES.has(role)
-      const src = (useBiome && item.biome && biomeCols[item.biome]?.[colorRole]) || fallback
-      this.tmpCol.copy(src)
-      if (this.lens) {
-        if (!item.owner || !this.matches(item.owner)) {
-          this.tmpGrey.setScalar(this.tmpCol.r * 0.2126 + this.tmpCol.g * 0.7152 + this.tmpCol.b * 0.0722)
-          this.tmpCol.lerp(this.tmpGrey, 0.82).multiplyScalar(dimMul)
-        } else if ((this.lens.type === 'shared' || this.lens.type === 'search') && item.owner.isTile && TERRAIN_ROLES.has(role)) {
-          this.tmpCol.lerp(this.tmpShared, sharedMix)
-        }
-      }
-    }
-
-    const fillPart = (part: CompactedPart | null): void => {
-      if (!part) return
-      const mc = part.masterColors
-      for (let i = 0; i < part.items.length; i++) {
-        const entry = part.items[i]
-        colorOf(entry.role, entry.custom, entry.item)
-        mc[i * 3] = this.tmpCol.r
-        mc[i * 3 + 1] = this.tmpCol.g
-        mc[i * 3 + 2] = this.tmpCol.b
-      }
-    }
-    for (const cb of this.compactedBatches.values()) {
-      if (world) fillPart(cb.worldPart)
-      fillPart(cb.dressPart)
-      if (world || cb.dressPart) cb.dirty = true
-      if (cb.role === 'ao') {
-        ;(cb.mesh.material as THREE.MeshBasicMaterial).opacity = this.night ? 0.52 : 0.72
-      } else {
-        ;(cb.mesh.material as THREE.MeshStandardMaterial).emissiveIntensity = cb.hasGlow ? (this.night ? 1.65 : 0.48) : 0
-      }
-    }
-    this.syncVisibleChunks()
-
-    for (const m of world ? [...this.worldAnimated, ...this.dressAnimated] : this.dressAnimated) {
-      const b = m.userData.batch as BatchGroup
-      const items = b.items
-      for (let i = 0; i < items.length; i++) {
-        colorOf(b.role, items[i].custom ?? b.custom, items[i])
-        m.setColorAt(i, this.tmpCol)
-      }
-      if (m.instanceColor) m.instanceColor.needsUpdate = true
-      if (b.role === 'ao') {
-        ;(m.material as THREE.MeshBasicMaterial).opacity = this.night ? 0.52 : 0.72
-      } else {
-        ;(m.material as THREE.MeshStandardMaterial).emissiveIntensity = b.glow * (this.night ? 1.65 : 0.48)
-      }
-    }
-
-    if (world) {
-      const seaMat = this.seaMesh.material as THREE.MeshStandardMaterial
-      seaMat.color.set(p.sea)
-      seaMat.roughness = this.night ? 0.42 : 0.36
-      this.scene.background = new THREE.Color(p.sea)
-      this.hemi.color.set(this.night ? '#b5cae8' : '#fff5dc')
-      this.hemi.groundColor.set(this.night ? '#243748' : '#465c5e')
-      this.hemi.intensity = this.night ? 1.95 : 1.05
-      this.sun.color.set(this.night ? '#a7c2e4' : '#fff0c8')
-      this.sun.intensity = this.night ? 1.95 : 3.25
-      this.renderer.toneMappingExposure = this.night ? 1.16 : 1.08
-    }
-
-
-
-    for (const { points, fibers } of this.beacons) {
-      const col = points.geometry.getAttribute('color') as THREE.BufferAttribute
-      fibers.forEach((f, i) => col.setW(i, !this.lens || this.matches(f) ? 1 : 0.15))
-      col.needsUpdate = true
-    }
-    this.signalBatches?.updateLighting(this.night, this.lodTier, this.lens, this.matches)
-
+  /** Lights the threads, and quiets what the lens does not find. */
+  private applyColors(): void {
+    this.landscape?.showSprawl(this.lens?.type === 'tend')
+    this.landscape?.setLights(this.lights())
+    this.updateLineageHighlight()
     this.el.classList.toggle('night', this.night)
     // A held lens quiets the places it finds nothing in.
-    const lensed = this.lens && this.lens.type !== 'shared' && this.lens.type !== 'search' && this.atlas
-      ? new Set(this.lens.type === 'tend' ? this.tend()?.overgrown.map(n => n.continent) : this.atlas.fibers.filter(this.matches).map(c => c.continent))
-      : null
+    const lensed =
+      this.lens && this.lens.type !== 'shared' && this.lens.type !== 'search' && this.atlas
+        ? new Set(
+            this.lens.type === 'tend'
+              ? this.tend()?.overgrown.map(n => n.continent)
+              : this.atlas.fibers.filter(this.matches).map(c => c.continent),
+          )
+        : null
     for (const l of this.labelEls) {
       if (l.continent) {
         if (!this.lens) l.el.style.opacity = '1'
@@ -2200,10 +1060,24 @@ export class MapPage {
     this.invalidate()
   }
 
+  /** The light of every living thread; a held lens dims the ones it does not find. */
+  private lights(): Light[] {
+    const kinds: Partial<Record<PlacedCity['state'], LightKind>> = { working: 'working', ask: 'ask', review: 'review' }
+    const pinned = this.pinned ? this.selectionKey(this.pinned) : ''
+    return (this.atlas?.fibers ?? []).flatMap((f): Light[] => {
+      const kind = kinds[f.state]
+      if (!kind) return []
+      const at = this.standing(f)
+      const dim = !this.lens || this.lens.type === 'tend' || this.matches(f) ? 1 : DIMMED
+      return [{ x: at.x, z: at.z, y: at.y, kind, dim, selected: pinned === this.selectionKey(f) }]
+    })
+  }
+
   private setMode(mode: LightingMode): void {
     this.lighting = mode
     this.night = mode === 'night' || (mode === 'auto' && isNightHour(localHour()))
     this.hud.setLighting(mode)
+    if (this.landscape) this.landscape.hour = mode === 'auto' ? localHour() : mode === 'night' ? 22 : 10
     this.applyColors()
   }
 
@@ -2231,8 +1105,32 @@ export class MapPage {
     return visibleRect(this.vp(), this.insets())
   }
 
-  private uppMax(): number {
-    return this.worldBox ? uppMaxFor(this.worldBox, this.vp(), this.insets()) : 1
+  /** World units a CSS px covers at the place the eye looks at. */
+  private upp(): number {
+    return uppOf(this.view, this.vp())
+  }
+
+  /** World units a CSS px covers at `at`: less near the eye, more toward the horizon, endless behind it. */
+  private uppAt(at: Place): number {
+    const p = tableToScreen(this.view, this.vp(), at, at.y)
+    return p ? (this.upp() * p.depth) / this.view.dist : Infinity
+  }
+
+  /** What views are framed for now, and the one that shows the whole world. */
+  private framing(): { scene: Scene; world: TableView | null } {
+    const vp = this.vp()
+    const insets = this.insets()
+    const key = [vp.w, vp.h, ...Object.values(insets), this.landGen, this.worldGen].join()
+    if (this.framed?.key !== key) {
+      const heights = this.landscape?.heights ?? (() => 0)
+      const box = this.worldBox
+      const limits = box
+        ? limitsFor(box, vp, insets, heights)
+        : { minDist: 1, maxDist: 1e4, minX: -1e4, maxX: 1e4, minZ: -1e4, maxZ: 1e4 }
+      const scene = { vp, insets, limits, heights }
+      this.framed = { key, scene, world: box ? fitPlaces(corners(box), scene) : null }
+    }
+    return this.framed
   }
 
   /** Measure what the top bar and lens chips cover. */
@@ -2246,122 +1144,121 @@ export class MapPage {
     }
   }
 
-  /**
-   * The ground box that frames `points` as the camera sees them (a raised point
-   * frames as the ground it hides), padded by `pad` and at least `min` across.
-   */
-  private boxOf(points: ReadonlyArray<{ x: number; y: number; z: number }>, min = 0, pad = RADIUS): Box | null {
+  /** The box around `points`, padded by `pad` and at least `min` across. */
+  private boxOf(points: ReadonlyArray<{ x: number; z: number }>, min = 0, pad = RADIUS): Box | null {
     if (!points.length) return null
     let minX = Infinity
     let maxX = -Infinity
     let minZ = Infinity
     let maxZ = -Infinity
     for (const p of points) {
-      const g = groundOf(p.x, p.y, p.z)
-      minX = Math.min(minX, g.x)
-      maxX = Math.max(maxX, g.x)
-      minZ = Math.min(minZ, g.z)
-      maxZ = Math.max(maxZ, g.z)
+      minX = Math.min(minX, p.x)
+      maxX = Math.max(maxX, p.x)
+      minZ = Math.min(minZ, p.z)
+      maxZ = Math.max(maxZ, p.z)
     }
     const padX = pad + Math.max(0, min - (maxX - minX)) / 2
     const padZ = pad + Math.max(0, min - (maxZ - minZ)) / 2
     return { minX: minX - padX, maxX: maxX + padX, minZ: minZ - padZ, maxZ: maxZ + padZ }
   }
 
-  private worldView(): View | null {
-    return this.worldBox ? fitBox(this.worldBox, this.vp(), this.insets(), this.uppMax()) : null
-  }
-
-  /** The land under tiles, at the height the camera sees it. */
-  private landOf(tiles: ReadonlyArray<{ x: number; z: number }>): { x: number; y: number; z: number }[] {
-    return tiles.map(t => ({ x: t.x, y: this.terrainSampler ? Math.max(0, this.terrainSampler.sampleHeight(t.x, t.z)) : 0, z: t.z }))
-  }
-
-  /** A town's footprint and roofs. */
-  private townOf(cities: ReadonlyArray<PlacedCity>): { x: number; y: number; z: number }[] {
-    return cities.flatMap(c => [
-      { x: c.x, y: c.elevation, z: c.z },
-      { x: c.x, y: this.roofOf(c), z: c.z },
-    ])
+  private worldView(): TableView | null {
+    return this.framing().world
   }
 
   /** What framing a selection shows: a continent's land, a region's cells/town, or a plain fiber's neighbourhood. */
   private boxFor(item: PinSelectionItem): Box | null {
     if (!this.atlas) return null
-    if (item.isContinent) return this.boxOf(this.landOf(this.atlas.tiles.filter(t => t.continent === item.id)), 12)
+    if (item.isContinent)
+      return this.boxOf(
+        this.atlas.tiles.filter(t => t.continent === item.id),
+        12,
+      )
     if (item.isPlainFiber) {
-      return this.boxOf([{ x: item.x, y: item.elevation, z: item.z }], 4, 1.2)
+      return this.boxOf([this.standing(item)], 4, 1.2)
     }
     if (item.isTile) {
       const id = item.id
       const reg = id ? this.regionById.get(id) : undefined
       if (reg && reg.depth >= 1) {
-        const contCells = this.level3ByCont.get(reg.continent) ?? this.atlas.level3
+        const contCells = this.level3ByCont.get(reg.continent) ?? this.atlas.cells
         const cells = contCells.filter(m => {
           if (m.continent !== reg.continent) return false
           const r = this.regionById.get(m.region ?? m.area)
           return r ? reg.pre <= r.pre && r.pre <= reg.post : m.area === reg.id
         })
-        if (cells.length) return this.boxOf(this.landOf(cells), Math.min(10, Math.max(4, reg.extent * 1.1)))
-        return this.boxOf(this.landOf([reg]), 6)
+        if (cells.length) return this.boxOf(cells, Math.min(10, Math.max(4, reg.extent * 1.1)))
+        return this.boxOf([reg], 6)
       }
       const found = id ? findDistrict(this.atlas, id) : null
       const town = found ? threadsIn(this.atlas, found.area) : []
-      if (town.length) return this.boxOf(this.townOf(town), 6, 1.6)
-      const cells = this.atlas.level3.filter(m => m.area === id)
-      if (cells.length) return this.boxOf(this.landOf(cells), 10)
-      return found ? this.boxOf(this.landOf([found.area]), 6) : null
+      if (town.length)
+        return this.boxOf(
+          town.map(c => this.standing(c)),
+          6,
+          1.6,
+        )
+      const cells = this.atlas.cells.filter(m => m.area === id)
+      if (cells.length) return this.boxOf(cells, 10)
+      return found ? this.boxOf([found.area], 6) : null
     }
     return null
   }
 
-  private roofOf(city: PlacedCity): number {
-    return this.roofs.get(city.id) ?? city.elevation + 1
+  /** Where a note's building stands: its floor, or before the towns have come, the ground it will have. */
+  private standing(n: { id: string; x: number; z: number }): Place & { top: number; r: number } {
+    const at = this.landscape?.spot(n.id)
+    if (at) return at
+    const y = this.groundAt(n.x, n.z)
+    return { x: n.x, y, z: n.z, top: y + 0.12, r: 0.06 }
   }
 
-  private plainRoofOf(fiber: PlacedPlainFiber): number {
-    return this.plainRoofs.get(fiber.id) ?? fiber.elevation + 0.25
+  /** The height of the ground, or of the sea over it. */
+  private groundAt(x: number, z: number): number {
+    return this.landscape?.heights(x, z) ?? 0
   }
 
-  /** The ground point that shows where the selection stands: a building's roof, a continent's name, a region's pin. */
-  private pinGround(): Ground | null {
-    const p = this.pinnedPos
+  private roofOf(n: { id: string; x: number; z: number }): Place {
+    const at = this.standing(n)
+    return { x: at.x, y: at.top, z: at.z }
+  }
+
+  /** Where the selection shows: a building's roof, a continent's name, a region's pin. */
+  private pinPlace(): Place | null {
     const pinned = this.pinned
-    if (!p || !pinned) return null
+    if (!pinned || !this.pinnedPos) return null
     if (pinned.isContinent) {
       const l = this.labelEls.find(e => e.kind === 'continent' && e.continent?.id === pinned.id)
-      const at = l && (l.maxChildExtent && l.northP ? l.northP : l.p)
-      if (at) return groundOf(at.x, at.y, at.z)
+      return l ? (l.maxChildExtent && l.northP ? l.northP : l.p) : this.pinnedPos
     }
-    if (pinned.isPlainFiber) {
-      return groundOf(p.x, this.plainRoofOf(pinned), p.z)
-    }
-    return groundOf(p.x, pinned.isTile || pinned.isContinent ? p.y : this.roofOf(pinned), p.z)
+    return pinned.isTile ? this.pinnedPos : this.roofOf(pinned)
   }
 
   /** Write the camera now; any flight in progress ends. */
-  private setView(v: View): void {
+  private setView(v: TableView): void {
     this.flight = null
     this.applyView(v)
   }
 
-  private applyView(v: View): void {
+  private applyView(v: TableView): void {
     this.view = v
     this.invalidate()
-    this.el.dataset.view = `${v.cx.toFixed(3)},${v.cz.toFixed(3)},${v.upp.toFixed(5)}`
+    this.el.dataset.view = `${v.x.toFixed(3)},${v.z.toFixed(3)},${this.upp().toFixed(5)}`
   }
 
   /**
    * Fly to `to` over FLIGHT_MS; under a finger a long way rises and comes down,
    * so the land between is seen. A pointer, a wheel or another flight interrupts it.
    */
-  private fly(to: View | null): void {
+  private fly(to: TableView | null): void {
     if (!to || sameView(to, this.view)) return
     this.tooltipEl.style.display = 'none'
     const from = this.view
-    const arcs = this.coarse && !matchMedia('(prefers-reduced-motion: reduce)').matches
+    const arcs = this.coarse && !stillness()
     this.flight = {
-      ...(arcs ? flightBetween(from, to, this.vp(), this.worldView()?.upp ?? this.uppMax(), FLIGHT_MS) : { to, ms: FLIGHT_MS, at: (e: number) => tween(from, to, e) }),
+      ...(arcs
+        ? flightBetween(from, to, this.vp(), this.worldView()?.dist ?? this.framing().scene.limits.maxDist, FLIGHT_MS)
+        : { to, ms: FLIGHT_MS, at: (e: number) => tween(from, to, e) }),
       t0: performance.now(),
     }
     this.invalidate()
@@ -2418,9 +1315,9 @@ export class MapPage {
   private syncCrumbs(): void {
     const r = this.visibleRect()
     const world = this.worldView()
-    const near = renderTier(this.view.upp) > 0 && (!world || this.view.upp < world.upp * 0.8)
-    const g = this.pinGround()
-    const at = g && groundToScreen(this.view, this.vp(), g)
+    const near = tierOf(this.upp()) > 0 && (!world || this.view.dist < world.dist * 0.8)
+    const g = this.pinPlace()
+    const at = g && tableToScreen(this.view, this.vp(), g, g.y)
     const pinned = near && r && at && at.x >= r.x0 && at.x <= r.x1 && at.y >= r.y0 && at.y <= r.y1 ? this.pinned : null
     const targets: PinSelectionItem[] = []
     const names: string[] = []
@@ -2456,7 +1353,7 @@ export class MapPage {
       }
     } else if (r && near) {
       const hit = this.landHitAt({ x: (r.x0 + r.x1) / 2, y: (r.y0 + r.y1) / 2 })
-      const reg = hit ? regionAt(hit.point.x, hit.point.z, 44 * this.view.upp, this.regionLookup()) : null
+      const reg = hit ? regionAt(hit.point.x, hit.point.z, 44 * this.upp(), this.regionLookup()) : null
       if (reg) pushChain(reg.id)
     }
 
@@ -2534,19 +1431,21 @@ export class MapPage {
   select(item: PinSelectionItem, how: 'fit' | 'ensure' | 'search' | 'restore', at?: { x: number; y: number; z: number }): void {
     this.pinSelection(item, at ?? null)
     if (how === 'restore') return
-    const g = this.pinGround()
-    const vp = this.vp()
-    const insets = this.insets()
-    if (!g || !visibleRect(vp, insets)) return
-    const box = this.boxFor(item)
-    if (box && (how === 'fit' || how === 'search')) {
-      const fit = fitBox(box, vp, insets, this.uppMax())
+    const g = this.pinPlace()
+    const { scene } = this.framing()
+    if (!g || !visibleRect(scene.vp, scene.insets)) return
+    const box = how === 'ensure' ? null : this.boxFor(item)
+    if (box) {
+      const mid: Place = { x: (box.minX + box.maxX) / 2, y: 0, z: (box.minZ + box.maxZ) / 2 }
+      mid.y = this.groundAt(mid.x, mid.z)
+      const fit = fitPlaces(corners(box, mid.y), scene)
       // A small town fits closer than its names need; stop where a street begins.
-      this.fly(fit && fit.upp < TOWN_UPP ? centreOn({ x: (box.minX + box.maxX) / 2, z: (box.minZ + box.maxZ) / 2 }, TOWN_UPP, vp, insets) : fit)
+      const least = distFor(TOWN_UPP, scene.vp)
+      this.fly(fit && fit.dist < least ? centreOn(mid, least, scene) : fit)
     } else if (how === 'search') {
-      this.fly(centreOn(g, Math.min(this.view.upp, NAMES_ALL * 0.8), vp, insets))
+      this.fly(centreOn(g, Math.min(this.view.dist, distFor(NAMES_ALL * 0.8, scene.vp)), scene))
     } else {
-      this.fly(ensureVisible(this.view, vp, insets, g))
+      this.fly(ensureVisible(this.view, g, scene))
     }
   }
 
@@ -2580,9 +1479,7 @@ export class MapPage {
 
   private saveView(): void {
     const saved = JSON.stringify({
-      cx: this.view.cx,
-      cz: this.view.cz,
-      upp: this.view.upp,
+      ...this.view,
       selection: this.pinned ? this.selectionKey(this.pinned) : this.nowOpen ? `${this.side}:` : null,
       lens: this.locked && this.locked.type !== 'search' ? this.locked : null,
       names: this.showNames,
@@ -2598,13 +1495,21 @@ export class MapPage {
 
   /** Come back to the view, selection, lens and names toggle this tab left; false when there is none. */
   private restoreView(): boolean {
-    let saved: { cx: number; cz: number; upp: number; selection: string | null; lens: LensState | null; names?: boolean } | null = null
+    let saved: {
+      x: number
+      z: number
+      y: number
+      dist: number
+      selection: string | null
+      lens: LensState | null
+      names?: boolean
+    } | null = null
     try {
       saved = JSON.parse(this.savedView())
     } catch {
       saved = null
     }
-    if (!saved || !Number.isFinite(saved.cx) || !Number.isFinite(saved.cz) || !(saved.upp > 0)) return false
+    if (!saved || ![saved.x, saved.z, saved.y].every(Number.isFinite) || !(saved.dist > 0)) return false
     if (typeof saved.names === 'boolean') {
       this.showNames = saved.names
       this.hud.setNames(saved.names)
@@ -2616,41 +1521,19 @@ export class MapPage {
     }
     const item = saved.selection ? this.itemForKey(saved.selection) : null
     if (item) this.select(item, 'restore')
-    else if (saved.selection === 'now:' || saved.selection === 'notes:') this.openNow(saved.selection === 'notes:' ? 'notes' : 'now')
-    this.setView({ cx: saved.cx, cz: saved.cz, upp: clampUpp(saved.upp, this.uppMax()) })
+    else if (saved.selection === 'now:' || saved.selection === 'notes:')
+      this.openNow(saved.selection === 'notes:' ? 'notes' : 'now')
+    this.setView(limit({ x: saved.x, z: saved.z, y: saved.y, dist: saved.dist }, this.framing().scene.limits))
     return true
-  }
-
-  private syncRenderTarget(scale = 1): void {
-    if (!this.pixelRT) return
-    const { width, height } = this.viewportSize()
-    this.dpr = Math.min(window.devicePixelRatio || 1, 2)
-    const nextFilter = THREE.LinearFilter
-    const rw = Math.max(1, Math.round(width * this.dpr * scale))
-    const rh = Math.max(1, Math.round(height * this.dpr * scale))
-    if (rw !== this.rtW || rh !== this.rtH) {
-      this.rtW = rw
-      this.rtH = rh
-      this.pixelRT.setSize(rw, rh)
-    }
-    if (nextFilter !== this.rtFilter) {
-      this.rtFilter = nextFilter
-      this.pixelRT.texture.minFilter = nextFilter as THREE.MinificationTextureFilter
-      this.pixelRT.texture.magFilter = nextFilter as THREE.MagnificationTextureFilter
-      this.pixelRT.texture.needsUpdate = true
-    }
   }
 
   /** After the map changes shape: the zoom inside its new limits, the selection inside what is left visible. */
   private keepInView(): void {
     if (!this.worldBox) return
-    const vp = this.vp()
-    const insets = this.insets()
-    const max = this.uppMax()
-    let v = this.flight?.to ?? this.view
-    if (v.upp > max) v = zoomAbout(v, vp, { x: vp.w / 2, y: vp.h / 2 }, max / v.upp, max)
-    const g = this.pinGround()
-    if (g) v = ensureVisible(v, vp, insets, g)
+    const { scene } = this.framing()
+    let v = limit(this.flight?.to ?? this.view, scene.limits)
+    const g = this.pinPlace()
+    if (g) v = ensureVisible(v, g, scene)
     if (!sameView(v, this.view)) this.setView(v)
   }
 
@@ -2665,15 +1548,10 @@ export class MapPage {
     }
     this.onSurfaceSettle()
     this.forgetLabelSizes()
-    this.cameraViewKey = ''
+    this.landscape?.resize(this.vp())
     this.dispatch({ type: 'cancelAll', t: performance.now() })
     this.keepInView()
     this.invalidate()
-    if (!this.renderer) return
-    this.dpr = Math.min(window.devicePixelRatio || 1, 2)
-    this.renderer.setPixelRatio(this.dpr)
-    this.renderer.setSize(width, height)
-    this.syncRenderTarget()
   }
 
   private createLabels(): void {
@@ -2700,7 +1578,9 @@ export class MapPage {
       b.className = 'continent-label' + (c.shared ? ' shared' : '') + (isIslet ? ' islet' : '')
       const nameEl = document.createElement('span')
       nameEl.className = 'cl-name'
-      nameEl.replaceChildren(...[...c.name].map(ch => Object.assign(document.createElement('span'), { textContent: ch === ' ' ? '\u00a0' : ch })))
+      nameEl.replaceChildren(
+        ...[...c.name].map(ch => Object.assign(document.createElement('span'), { textContent: ch === ' ' ? '\u00a0' : ch })),
+      )
       b.append(nameEl)
       const ask = c.fibers.filter(f => f.state === 'ask').length
       if (ask > 0) {
@@ -2723,20 +1603,18 @@ export class MapPage {
       const coreTiles = this.atlas.tiles.filter(t => t.continent === c.id)
       const cx = contReg ? contReg.x : coreTiles.length ? coreTiles.reduce((acc, t) => acc + t.x, 0) / coreTiles.length : c.x
       const cz = contReg ? contReg.z : coreTiles.length ? coreTiles.reduce((acc, t) => acc + t.z, 0) / coreTiles.length : c.z
-      const minZ = coreTiles.length ? Math.min(...coreTiles.map(t => t.z)) : cz - c.rc
-      const cy = this.terrainSampler ? Math.max(0.2, this.terrainSampler.sampleHeight(cx, cz)) : visH(contReg?.elevation || c.peak * 0.45)
+      const minZ = coreTiles.length ? Math.min(...coreTiles.map(t => t.z)) : cz - c.reach
       const northTiles = coreTiles.filter(t => t.z <= minZ + Math.max(2.5, (cz - minZ) * 0.32))
       const northAvgX = northTiles.length ? northTiles.reduce((acc, t) => acc + t.x, 0) / northTiles.length : cx
       const northX = cx * 0.65 + northAvgX * 0.35
       const northZ = minZ + Math.min(0.5, (cz - minZ) * 0.05)
-      const northY = this.terrainSampler ? Math.max(0.2, this.terrainSampler.sampleHeight(northX, northZ)) : cy
       this.addLabel({
         kind: 'continent',
         isIslet,
         el: b,
         nameEl,
-        p: new THREE.Vector3(cx, cy + 0.1, cz),
-        northP: new THREE.Vector3(northX, northY + 0.15, northZ),
+        p: { x: cx, y: this.groundAt(cx, cz) + 0.1, z: cz },
+        northP: { x: northX, y: this.groundAt(northX, northZ) + 0.15, z: northZ },
         maxChildExtent: maxChildByCont.get(c.id) ?? 0,
         continent: c,
         region: contReg,
@@ -2771,14 +1649,13 @@ export class MapPage {
       }
       b.replaceChildren(...children)
       b.setAttribute('aria-label', `${r.name}, ${c.name}: ${formatCount(r.mass)} fibers`)
-      const ay = this.terrainSampler ? Math.max(0.2, this.terrainSampler.sampleHeight(r.x, r.z)) : visH(r.elevation || 0.6)
       const area = c.areas.find(a => a.id === r.id)
       this.addLabel({
         kind: 'area',
         el: b,
         wordEls,
         letterGaps,
-        p: new THREE.Vector3(r.x, ay + 0.1, r.z),
+        p: { x: r.x, y: this.groundAt(r.x, r.z) + 0.1, z: r.z },
         area,
         region: r,
         continent: c,
@@ -2802,7 +1679,7 @@ export class MapPage {
       this.addLabel({
         kind: 'node',
         el: b,
-        p: new THREE.Vector3(n.x, this.roofOf(n) + 0.1, n.z),
+        p: this.roofOf(n),
         node: n,
         continent: this.contMap.get(n.continent),
         sizes: [],
@@ -2821,7 +1698,7 @@ export class MapPage {
       const txt = document.createElement('span')
       txt.className = 'nl-text'
       b.append(dot, txt)
-      const entry: LabelEntry = { kind: 'plain', el: b, p: new THREE.Vector3(), sizes: [] }
+      const entry: LabelEntry = { kind: 'plain', el: b, p: { x: 0, y: 0, z: 0 }, sizes: [] }
       b.onclick = () => this.selectLabel(entry)
       this.labelsEl.append(b)
       this.plainLabelPool.push({ entry, txt, key: '' })
@@ -2871,15 +1748,15 @@ export class MapPage {
     selectedAncestors: ReadonlySet<string> = EMPTY_STRING_SET,
   ): boolean {
     if (selected) return true
-    const upp = this.view.upp
+    const upp = this.uppAt(l.p)
     const lens = this.lens
     if (l.kind === 'continent') {
       if (l.continent && selectedAncestors.has(l.continent.id)) return true
       if (lens?.type === 'search' && l.continent && lens.contIds.has(l.continent.id)) return true
       const world = this.worldView()
-      if (upp > TIER0 || (world !== null && upp >= world.upp * 0.8)) return true
-      if (upp <= NAMES_ALL) return false
-      const ext = l.region?.extent ?? (l.continent ? l.continent.rc * 1.6 : 0)
+      if (this.upp() > TIER0 || (world !== null && this.view.dist >= world.dist * 0.8)) return true
+      if (this.upp() <= NAMES_ALL) return false
+      const ext = l.region?.extent ?? (l.continent ? l.continent.reach * 1.6 : 0)
       const across = ext / upp
       const hasCountries = (l.maxChildExtent ?? 0) / upp >= COUNTRY_NAMED
       if (!this.showNames) return hasCountries && across <= this.vp().w * 0.55
@@ -2914,15 +1791,16 @@ export class MapPage {
 
   /** A selected continent names its countries before anything else when names are on. */
   private countryOfSelection(l: LabelEntry): boolean {
-    return l.kind === 'area' && (l.region?.depth ?? 1) === 1 && Boolean(this.pinned?.isContinent) && this.pinned!.id === l.continent?.id
+    return (
+      l.kind === 'area' &&
+      (l.region?.depth ?? 1) === 1 &&
+      Boolean(this.pinned?.isContinent) &&
+      this.pinned!.id === l.continent?.id
+    )
   }
 
   /** Placement order: selection and its ancestors; then urgent threads, continents, and regions sized for the current zoom band. */
-  private labelRank(
-    l: LabelEntry,
-    selected: boolean,
-    selectedAncestors: ReadonlySet<string> = EMPTY_STRING_SET,
-  ): number {
+  private labelRank(l: LabelEntry, selected: boolean, selectedAncestors: ReadonlySet<string> = EMPTY_STRING_SET): number {
     if (selected) return 0
     const rid = l.kind === 'continent' ? l.continent?.id : l.kind === 'area' ? (l.region?.id ?? l.area?.id) : ''
     if (rid && selectedAncestors.has(rid)) return 0.3
@@ -2932,22 +1810,21 @@ export class MapPage {
       const depth = l.region?.depth ?? 1
       const sizeBonus = Math.min(0.09, (l.region?.extent ?? 0) / 400)
       // At continent/region zoom, major countries claim the budget ahead of small counties; at district/street zoom, deepest regions win.
-      if (this.view.upp > TIER2) return 6 + (depth - 1) * 0.2 - sizeBonus
+      if (this.upp() > TIER2) return 6 + (depth - 1) * 0.2 - sizeBonus
       return 6 - Math.min(0.4, (depth - 1) * 0.15) - sizeBonus
     }
     const n = l.node!
     return n.state === 'ask' ? 1 : n.state === 'review' ? 2 : n.state === 'working' ? 3 : n.isOrchestrator ? 4 : 7
   }
 
-  /** Whether screen point `(sx, sy)` at terrain elevation `elev` lies over land. */
-  private isOnLand(sx: number, sy: number, elev: number, vp: Viewport): boolean {
+  /** Whether screen point `(sx, sy)` at height `y` lies over land. */
+  private isOnLand(sx: number, sy: number, y: number, vp: Viewport): boolean {
     if (this.l3ByKey.size === 0 && this.tileMap.size === 0) return true
-    const g = screenToGround(this.view, vp, { x: sx, y: sy })
-    const wx = g.x
-    const wz = g.z + (elev * VIEW_DIRECTION.z) / VIEW_DIRECTION.y
-    const c3 = unworld({ x: wx, z: wz }, RADIUS * 0.5)
+    const g = placeAt(this.view, vp, { x: sx, y: sy }, y)
+    if (!g) return false
+    const c3 = unworld(g, RADIUS * 0.5)
     if (this.l3ByKey.has(key(c3))) return true
-    const c2 = unworld({ x: wx, z: wz }, RADIUS)
+    const c2 = unworld(g, RADIUS)
     return this.tileMap.has(key(c2))
   }
 
@@ -3002,7 +1879,6 @@ export class MapPage {
   }
 
   private positionLabels(): void {
-    if (!this.camera) return
     const { width, height } = this.viewportSize()
     const vp: Viewport = { w: width, h: height }
     const bounds = this.visibleRect() ?? { x0: 0, y0: 0, x1: 0, y1: 0 }
@@ -3011,7 +1887,8 @@ export class MapPage {
     const occupied: Rect[] = []
     for (const el of [this.searchOpen ? this.searchModal : null, this.hud.menuOpen ? this.hud.menu : null]) {
       const r = el?.getBoundingClientRect()
-      if (r && r.width > 0) occupied.push({ x0: r.left - root.left, y0: r.top - root.top, x1: r.right - root.left, y1: r.bottom - root.top })
+      if (r && r.width > 0)
+        occupied.push({ x0: r.left - root.left, y0: r.top - root.top, x1: r.right - root.left, y1: r.bottom - root.top })
     }
     const pinnedKey = this.pinned ? this.selectionKey(this.pinned) : ''
     const isSelected = (l: LabelEntry): boolean =>
@@ -3033,11 +1910,52 @@ export class MapPage {
     const pinnedReg = this.pinned?.isTile && this.pinned.id ? this.regionById.get(this.pinned.id) : undefined
     const town = new Set(pinnedReg && this.atlas ? threadsInRegion(this.atlas, pinnedReg).map(c => c.id) : [])
     const offsets: Record<LabelEntry['kind'], ReadonlyArray<[number, number]>> = {
-      continent: [[0, 0], [0, -16], [0, 16], [-30, -10], [30, -10], [-30, 10], [30, 10], [0, -34], [0, 34], [-60, 0], [60, 0]],
-      area: [[0, 0], [0, -18], [0, 18], [-28, -12], [28, -12], [-28, 12], [28, 12], [-44, 0], [44, 0], [0, -32], [0, 32]],
+      continent: [
+        [0, 0],
+        [0, -16],
+        [0, 16],
+        [-30, -10],
+        [30, -10],
+        [-30, 10],
+        [30, 10],
+        [0, -34],
+        [0, 34],
+        [-60, 0],
+        [60, 0],
+      ],
+      area: [
+        [0, 0],
+        [0, -18],
+        [0, 18],
+        [-28, -12],
+        [28, -12],
+        [-28, 12],
+        [28, 12],
+        [-44, 0],
+        [44, 0],
+        [0, -32],
+        [0, 32],
+      ],
       // A positive dy hangs a thread's label below its roof, its caret pointing up.
-      node: [[0, -4], [0, -22], [-32, -12], [32, -12], [0, -36], [-46, -22], [46, -22], [0, 6], [-32, 6], [32, 6]],
-      plain: [[0, -4], [0, -18], [-24, -10], [24, -10], [0, 6]],
+      node: [
+        [0, -4],
+        [0, -22],
+        [-32, -12],
+        [32, -12],
+        [0, -36],
+        [-46, -22],
+        [46, -22],
+        [0, 6],
+        [-32, 6],
+        [32, 6],
+      ],
+      plain: [
+        [0, -4],
+        [0, -18],
+        [-24, -10],
+        [24, -10],
+        [0, 6],
+      ],
     }
 
     const order = this.labelEls
@@ -3047,7 +1965,9 @@ export class MapPage {
         want: this.labelWanted(x.l, x.sel, town, selectedAncestors),
         rank: this.labelRank(x.l, x.sel, selectedAncestors),
       }))
-      .sort((a, b) => a.rank - b.rank)
+      .map(x => ({ ...x, far: x.want ? this.uppAt(x.l.p) : 0 }))
+      // Of two equals, the nearer is named.
+      .sort((a, b) => a.rank - b.rank || (a.l.kind === 'node' ? a.far - b.far : 0))
     this.placedLabels = []
     if (!this.visibleRect()) {
       for (const { l } of order) l.el.style.display = 'none'
@@ -3055,9 +1975,9 @@ export class MapPage {
     }
     const narrow = width < 900
     const continentTierOf = (l: LabelEntry): number => {
-      const regExtent = l.region?.extent ?? (l.continent ? l.continent.rc * 1.6 : 0)
-      const extPx = regExtent > 0 ? regExtent / this.view.upp : 0
-      return continentSizeTier(extPx, this.view.upp, narrow)
+      const regExtent = l.region?.extent ?? (l.continent ? l.continent.reach * 1.6 : 0)
+      const extPx = regExtent > 0 ? regExtent / this.uppAt(l.p) : 0
+      return continentSizeTier(extPx, this.upp(), narrow)
     }
     const slotOf = (l: LabelEntry, sel: boolean, tier = 0): number =>
       l.kind === 'continent' ? tier * 2 + (sel ? 1 : 0) : sel && l.kind === 'node' ? 1 : 0
@@ -3102,17 +2022,21 @@ export class MapPage {
     const contScreen = new Map<string, Point>()
     for (const l of this.labelEls) {
       if (l.kind !== 'continent' || !l.continent) continue
-      const cv = l.p.clone().project(this.camera)
-      contScreen.set(l.continent.id, { x: (cv.x * 0.5 + 0.5) * width, y: (-cv.y * 0.5 + 0.5) * height })
+      const at = tableToScreen(this.view, vp, l.p, l.p.y)
+      if (at) contScreen.set(l.continent.id, at)
     }
 
     const overlaps = (rect: Rect, room: number): boolean =>
-      occupied.some(r => rect.x0 - room < r.x1 + pad && rect.x1 + room + pad > r.x0 && rect.y0 < r.y1 + pad && rect.y1 + pad > r.y0)
+      occupied.some(
+        r => rect.x0 - room < r.x1 + pad && rect.x1 + room + pad > r.x0 && rect.y0 < r.y1 + pad && rect.y1 + pad > r.y0,
+      )
 
     const insideBounds = (rect: Rect): boolean =>
       rect.x0 >= bounds.x0 + 4 && rect.x1 <= bounds.x1 - 4 && rect.y0 >= bounds.y0 + 4 && rect.y1 <= bounds.y1 - 4
 
-    for (const { l, sel, want } of order) {
+    this.landscape?.aim(this.view, vp)
+    const upp = this.upp()
+    for (const { l, sel, want, far } of order) {
       if (!want) continue
       const rid = l.kind === 'continent' ? l.continent?.id : l.kind === 'area' ? (l.region?.id ?? l.area?.id) : ''
       const isAncestor = Boolean(rid && selectedAncestors.has(rid))
@@ -3121,7 +2045,7 @@ export class MapPage {
         ((l.kind === 'continent' && Boolean(l.continent && this.lens.contIds.has(l.continent.id))) ||
           (l.kind === 'area' && Boolean(rid && this.lens.areaIds.has(rid))) ||
           (l.kind === 'node' && Boolean(l.node && this.lens.cityIds.has(l.node.id))))
-      const budgetExempt = sel || isAncestor || isSearchHit || (l.kind === 'continent' && this.view.upp > TIER0)
+      const budgetExempt = sel || isAncestor || isSearchHit || (l.kind === 'continent' && upp > TIER0)
       if (!budgetExempt && placedBudgetCount >= maxNames) {
         l.el.style.display = 'none'
         continue
@@ -3129,17 +2053,14 @@ export class MapPage {
       const countriesShowing =
         l.kind === 'continent' &&
         Boolean(l.maxChildExtent) &&
-        (this.showNames
-          ? sel || (this.view.upp <= TIER0 && l.maxChildExtent! / this.view.upp >= COUNTRY_NAMED)
-          : isAncestor)
+        (this.showNames ? sel || (upp <= TIER0 && l.maxChildExtent! / far >= COUNTRY_NAMED) : isAncestor)
       const anchor = countriesShowing && l.northP ? l.northP : l.p
-      const v = anchor.clone().project(this.camera)
-      if (v.z <= -1 || v.z >= 1) {
+      const shown = tableToScreen(this.view, vp, anchor, anchor.y)
+      if (!shown || (!sel && l.kind !== 'continent' && this.landscape?.hidden(anchor))) {
         l.el.style.display = 'none'
         continue
       }
-      const x0 = (v.x * 0.5 + 0.5) * width
-      const y0 = (-v.y * 0.5 + 0.5) * height
+      const { x: x0, y: y0 } = shown
 
       if (l.kind === 'area') {
         const [wBase, hBase] = l.sizes[0]!
@@ -3148,7 +2069,7 @@ export class MapPage {
           continue
         }
         const regExtent = l.region?.extent ?? l.area?.extent ?? 0
-        const across = regExtent / this.view.upp
+        const across = regExtent / far
         const canWrap = Boolean(l.wordEls && l.wordEls.length >= 2)
         const wrapMax = canWrap ? Math.max(84, Math.ceil(wBase * 0.58)) : undefined
 
@@ -3169,15 +2090,11 @@ export class MapPage {
 
         // Try variants: normal single-line (when it fits the region's span), wrapped, compact, wrapped+compact.
         const variants: Array<0 | 1 | 2 | 3> =
-          wBase <= across * 0.9
-            ? canWrap
-              ? [0, 2, 1, 3]
-              : [0, 1]
-            : canWrap
-              ? [2, 1, 3, 0]
-              : [1, 0]
+          wBase <= across * 0.9 ? (canWrap ? [0, 2, 1, 3] : [0, 1]) : canWrap ? [2, 1, 3, 0] : [1, 0]
 
-        const tryPlaceArea = (requireLand: boolean): { rect: Rect; w: number; h: number; variant: 0 | 1 | 2 | 3; spread: number } | null => {
+        const tryPlaceArea = (
+          requireLand: boolean,
+        ): { rect: Rect; w: number; h: number; variant: 0 | 1 | 2 | 3; spread: number } | null => {
           for (const variant of variants) {
             const [vw, vh] = variant === 0 ? [wBase, hBase] : this.measureAreaVariant(l, variant, wrapMax)
             let w = vw
@@ -3185,7 +2102,7 @@ export class MapPage {
             let spread = variant === 0 ? (COUNTRY_SPREAD[0] as number) : 0
             if (variant === 0 && regExtent > 0 && l.letterGaps && l.letterGaps > 0 && vw < across * 0.65) {
               const [lo, hi] = COUNTRY_SPREAD
-              spread = Math.min(hi, Math.max(lo, lo + ((0.45 * across) - vw) / l.letterGaps))
+              spread = Math.min(hi, Math.max(lo, lo + (0.45 * across - vw) / l.letterGaps))
               w += l.letterGaps * (spread - lo)
             }
             if (!budgetExempt && placedBudgetArea + w * h > areaBudget) continue
@@ -3228,11 +2145,11 @@ export class MapPage {
         continue
       }
 
-      const regExtent = l.region?.extent ?? (l.continent ? l.continent.rc * 1.6 : 0)
-      const extPx = regExtent > 0 ? regExtent / this.view.upp : 0
+      const regExtent = l.region?.extent ?? (l.continent ? l.continent.reach * 1.6 : 0)
+      const extPx = regExtent > 0 ? regExtent / far : 0
       let contTier = l.kind === 'continent' ? continentTierOf(l) : 0
       let [w, h] = l.sizes[slotOf(l, sel, contTier)]!
-      if (l.kind === 'continent' && this.view.upp > TIER0 && extPx > 0) {
+      if (l.kind === 'continent' && upp > TIER0 && extPx > 0) {
         // Keep continent names within their landmass at world zoom.
         while (contTier > 0 && (l.nameWidths?.[contTier] ?? w) > extPx * 1.3) {
           contTier--
@@ -3246,7 +2163,7 @@ export class MapPage {
         const gaps = Math.max(0, spreadTarget.childElementCount - 1)
         const [lo, hi] = CONTINENT_SPREAD
         if (gaps > 0) {
-          spread = Math.min(hi, Math.max(lo, lo + ((0.5 * regExtent) / this.view.upp - w) / gaps))
+          spread = Math.min(hi, Math.max(lo, lo + ((0.5 * regExtent) / far - w) / gaps))
           w += gaps * (spread - lo)
         }
       }
@@ -3265,11 +2182,7 @@ export class MapPage {
         const x = Math.min(Math.max(x0 + ox, bounds.x0 + 4 + w / 2), bounds.x1 - 4 - w / 2)
         const dx = x - x0
         const y =
-          l.kind === 'node' && dy > 0
-            ? y0 + dy + h
-            : l.kind === 'continent' && !countriesShowing
-              ? y0 + dy + h / 2
-              : y0 + dy
+          l.kind === 'node' && dy > 0 ? y0 + dy + h : l.kind === 'continent' && !countriesShowing ? y0 + dy + h / 2 : y0 + dy
         const rect = { x0: x - w / 2, y0: y - h, x1: x + w / 2, y1: y }
         if (!insideBounds(rect)) continue
         if (overlaps(rect, 0)) continue
@@ -3301,14 +2214,8 @@ export class MapPage {
 
     // Plain-fiber names in view at street zoom S (when names are on) or for a selected plain fiber, using a fixed DOM pool.
     const pinnedPlain = this.pinned?.isPlainFiber ? this.pinned : null
-    const wantStreetPlain = this.showNames && this.view.upp <= STREET_UPP && placedBudgetCount < maxNames
+    const wantStreetPlain = this.showNames && upp <= STREET_UPP && placedBudgetCount < maxNames
     if ((wantStreetPlain || pinnedPlain) && this.atlas && this.plainLabelPool.length > 0) {
-      const gTL = screenToGround(this.view, vp, { x: bounds.x0 - 40, y: bounds.y0 - 40 })
-      const gBR = screenToGround(this.view, vp, { x: bounds.x1 + 40, y: bounds.y1 + 60 })
-      const minX = Math.min(gTL.x, gBR.x) - 2
-      const maxX = Math.max(gTL.x, gBR.x) + 2
-      const minZ = Math.min(gTL.z, gBR.z) - 4
-      const maxZ = Math.max(gTL.z, gBR.z) + 6
       const placedRegions = new Set<string>()
       for (const l of this.labelEls) {
         if (l.kind === 'area' && l.el.style.display !== 'none') {
@@ -3319,23 +2226,11 @@ export class MapPage {
       const candidates: PlacedPlainFiber[] = []
       if (pinnedPlain) candidates.push(pinnedPlain)
       if (wantStreetPlain) {
-        const cx0 = Math.floor(minX / WORLD_CHUNK)
-        const cx1 = Math.floor(maxX / WORLD_CHUNK)
-        const cz0 = Math.floor(minZ / WORLD_CHUNK)
-        const cz1 = Math.floor(maxZ / WORLD_CHUNK)
-        for (let cx = cx0; cx <= cx1; cx++) {
-          for (let cz = cz0; cz <= cz1; cz++) {
-            const chunk = this.plainFiberGrid.get(`${cx},${cz}`)
-            if (!chunk) continue
-            for (let i = 0; i < chunk.length; i++) {
-              const f = chunk[i]
-              if (pinnedPlain && f.id === pinnedPlain.id) continue
-              if (f.isDirectory && placedRegions.has(f.id)) continue
-              if (f.x < minX || f.x > maxX || f.z < minZ || f.z > maxZ) continue
-              if (this.lens && !this.matches(f)) continue
-              candidates.push(f)
-            }
-          }
+        for (const f of this.plainInView(vp, STREET_UPP)) {
+          if (pinnedPlain && f.id === pinnedPlain.id) continue
+          if (f.isDirectory && placedRegions.has(f.id)) continue
+          if (this.lens && !this.matches(f)) continue
+          candidates.push(f)
         }
         candidates.sort((a, b) => {
           const sa = pinnedPlain && a.id === pinnedPlain.id ? 1 : 0
@@ -3390,7 +2285,6 @@ export class MapPage {
         m.h = m.slot.entry.el.offsetHeight
         if (m.w > 0 && m.h > 0) this.plainLabelSizes.set(m.sizeKey, { w: m.w, h: m.h })
       }
-      const vTmp = this.scratchV
       for (const { slot, f, w, h } of measured) {
         const isSel = Boolean(pinnedPlain && pinnedPlain.id === f.id)
         if (!isSel && (placedBudgetCount >= maxNames || placedBudgetArea + w * h > areaBudget)) {
@@ -3398,14 +2292,14 @@ export class MapPage {
           slot.entry.el.tabIndex = -1
           continue
         }
-        vTmp.set(f.x, this.plainRoofOf(f) + 0.08, f.z).project(this.camera)
-        if (vTmp.z <= -1 || vTmp.z >= 1) {
+        const roof = this.roofOf(f)
+        const shown = tableToScreen(this.view, vp, roof, roof.y)
+        if (!shown || (!isSel && this.landscape?.hidden(roof))) {
           slot.entry.el.style.display = 'none'
           slot.entry.el.tabIndex = -1
           continue
         }
-        const x0 = (vTmp.x * 0.5 + 0.5) * width
-        const y0 = (-vTmp.y * 0.5 + 0.5) * height
+        const { x: x0, y: y0 } = shown
         if (x0 < bounds.x0 || x0 > bounds.x1 || y0 < bounds.y0 || y0 > bounds.y1 + h) {
           slot.entry.el.style.display = 'none'
           slot.entry.el.tabIndex = -1
@@ -3444,6 +2338,37 @@ export class MapPage {
         slot.entry.plain = undefined
       }
     }
+  }
+
+  /** The plain notes on screen whose homes are seen no smaller than at `most` world units per px. */
+  private plainInView(vp: Viewport, most: number): PlacedPlainFiber[] {
+    // The ground under the screen's corners, and under its foot; past the horizon it is cut short.
+    const g = [
+      [0, 0],
+      [vp.w, 0],
+      [0, vp.h],
+      [vp.w, vp.h],
+    ].map(([x, y]) => screenToTable(this.view, vp, { x, y }))
+    const box = this.boxOf(g, 0, 2)!
+    const out: PlacedPlainFiber[] = []
+    for (let cx = Math.floor(box.minX / WORLD_CHUNK); cx <= Math.floor(box.maxX / WORLD_CHUNK); cx++) {
+      for (let cz = Math.floor(box.minZ / WORLD_CHUNK); cz <= Math.floor(box.maxZ / WORLD_CHUNK); cz++) {
+        for (const f of this.plainFiberGrid.get(`${cx},${cz}`) ?? []) {
+          const at = this.standing(f)
+          const p = tableToScreen(this.view, vp, at, at.y)
+          if (
+            p &&
+            p.x > -40 &&
+            p.x < vp.w + 40 &&
+            p.y > -40 &&
+            p.y < vp.h + 60 &&
+            (this.upp() * p.depth) / this.view.dist <= most
+          )
+            out.push(f)
+        }
+      }
+    }
+    return out
   }
 
   private updateSearch(raw: string, index = 0): void {
@@ -3552,13 +2477,16 @@ export class MapPage {
     this.citersState = null
     this.citersReqSeq++
     this.drawerTab = 'thread'
+    this.landscape?.setLights(this.lights())
     this.updateLineageHighlight()
     this.updateCitersArcs()
   }
 
   /** The thread page of `fiber` as a link from the map. */
   private fiberLink(fiber: { uid: string; host: string }): string {
-    const here = this.opts.base ? new URL(`${this.opts.base.replace(/\/+$/, '')}/`, window.location.href).href : window.location.href
+    const here = this.opts.base
+      ? new URL(`${this.opts.base.replace(/\/+$/, '')}/`, window.location.href).href
+      : window.location.href
     return fiberHref(here, fiber, 'map')
   }
 
@@ -3594,7 +2522,11 @@ export class MapPage {
       return
     }
     const item =
-      target.kind === 'thread' ? this.cityFor(target.id) : target.kind === 'district' ? this.districtSelection(target.id) : this.continentSelection(target.id)
+      target.kind === 'thread'
+        ? this.cityFor(target.id)
+        : target.kind === 'district'
+          ? this.districtSelection(target.id)
+          : this.continentSelection(target.id)
     if (item) {
       this.select(item, target.kind === 'thread' && how === 'fit' ? 'ensure' : how)
       return
@@ -3638,109 +2570,71 @@ export class MapPage {
     this.renderSelection()
   }
 
-  /** Update the cover shader's lineage and selected-hex uniforms around the current selection. */
+  /** Marks the country of the selection, or the land a lens finds, by drawing its border. */
   private updateLineageHighlight(): void {
-    if (!this.terrainMeshes.length) return
-    const regionId =
-      !this.pinned || this.pinned.isContinent || !this.atlas
-        ? ''
-        : this.pinned.isTile
-          ? (this.pinned.id ?? '')
-          : this.pinned.regionId || this.pinned.area
-    const hexCenter =
-      this.pinned && !this.pinned.isContinent && !this.pinned.isTile
-        ? world(unworld({ x: this.pinned.x, z: this.pinned.z }, RADIUS * 0.5), RADIUS * 0.5)
-        : null
-    const hexKey = hexCenter ? `${hexCenter.x.toFixed(3)},${hexCenter.z.toFixed(3)}` : ''
-    const nextKey = `${this.worldGen}:${regionId}:${hexKey}`
+    if (!this.landscape || !this.atlas) return
+    const { pinned, lens } = this
+    const found = !pinned && (lens?.type === 'shared' || lens?.type === 'search') ? lens : null
+    const regionId = !pinned
+      ? ''
+      : pinned.isContinent
+        ? pinned.id
+        : pinned.isTile
+          ? (pinned.id ?? pinned.continent)
+          : pinned.regionId || pinned.area
+    const nextKey = `${this.worldGen}:${this.landGen}:${regionId}:${found ? lensKey(found) : ''}`
     if (nextKey === this.lineageRenderedKey) return
     this.lineageRenderedKey = nextKey
-
-    if (!regionId || !this.atlas) {
-      for (const tm of this.terrainMeshes) {
-        tm.cover.setLineage([])
-        tm.cover.setSelectedHex(hexCenter)
+    const reg = this.regionById.get(regionId)
+    let within: ((m: LandHex) => boolean) | null = null
+    if (reg) {
+      within = m => {
+        const r = m.continent === reg.continent ? this.regionById.get(m.region) : undefined
+        return Boolean(r && reg.pre <= r.pre && r.pre <= reg.post)
       }
-      this.invalidate()
-      return
+    } else if (found?.type === 'shared')
+      within = m => Boolean(this.contMap.get(m.continent)?.shared || this.regionById.get(m.region)?.shared)
+    else if (found?.type === 'search' && (found.areaIds.size || found.contIds.size)) {
+      within = m => found.contIds.has(m.continent) || found.areaIds.has(m.area) || found.areaIds.has(m.region)
     }
-    const chain = regionChain(this.atlas, regionId, this.regionById).filter(r => r.depth >= 1).reverse()
-    for (const tm of this.terrainMeshes) {
-      const ancs: Array<{ pre: number; post: number }> = []
-      for (const r of chain) {
-        const entry = tm.cover.regionById.get(r.id)
-        if (entry) ancs.push({ pre: entry.pre, post: entry.post })
-      }
-      tm.cover.setLineage(ancs)
-      tm.cover.setSelectedHex(hexCenter)
-    }
-    this.invalidate()
+    const own: LandHex[] = []
+    const others: LandHex[] = []
+    if (within) for (const m of this.atlas.cells) (within(m) ? own : others).push(m)
+    this.landscape.mark(own.length ? own : null, others, RADIUS * 0.5)
   }
 
-  /** Draw curved citation arcs from each citing fiber to the selected target while the citers list is open. */
+  /** Draw a current from each citing fiber to the selected one while the citers list is open. */
   private updateCitersArcs(): void {
-    if (!this.citersArcsGroup) return
-    while (this.citersArcsGroup.children.length > 0) {
-      const child = this.citersArcsGroup.children.pop()!
-      const obj = child as { geometry?: THREE.BufferGeometry; material?: THREE.Material }
-      obj.geometry?.dispose()
-      obj.material?.dispose()
-    }
-    const data = this.citersState?.data
-    if (!data || !data.citers.length || !this.atlas || !this.pinnedPos) {
-      this.invalidate()
+    if (!this.landscape) return
+    const citers = this.citersState?.data?.citers ?? []
+    const dst = this.pinPlace()
+    if (!citers.length || !this.atlas || !dst) {
+      this.landscape.setCurrents([])
       return
     }
-    const dst = this.pinnedPos
     const cityById = new Map(this.atlas.fibers.map(c => [c.id, c]))
-    const verts: number[] = []
     const SEGMENTS = 16
-    for (const item of data.citers) {
-      const city = cityById.get(item.id)
-      const plain = this.plainFiberById.get(item.id)
-      const reg = this.regionById.get(item.id)
-      const src = city
-        ? { x: city.x, y: this.roofOf(city), z: city.z }
-        : plain
-          ? { x: plain.x, y: this.plainRoofOf(plain), z: plain.z }
-          : reg
-            ? { x: reg.x, y: reg.elevation + 0.3, z: reg.z }
-            : null
+    const currents: Current[] = []
+    for (const { id } of citers) {
+      const note = cityById.get(id) ?? this.plainFiberById.get(id)
+      const reg = this.regionById.get(id)
+      const src = note ? this.roofOf(note) : reg ? { x: reg.x, y: this.groundAt(reg.x, reg.z) + 0.3, z: reg.z } : null
       if (!src) continue
       const dist = Math.hypot(dst.x - src.x, dst.z - src.z)
       if (dist < 0.05) continue
-      const mx = (src.x + dst.x) / 2
-      const mz = (src.z + dst.z) / 2
       const apex = Math.max(src.y, dst.y) + Math.min(8, 0.8 + dist * 0.14)
-      let px = src.x
-      let py = src.y + 0.12
-      let pz = src.z
-      for (let s = 1; s <= SEGMENTS; s++) {
+      const points = Array.from({ length: SEGMENTS + 1 }, (_, s): [number, number, number] => {
         const t = s / SEGMENTS
         const u = 1 - t
-        const nx = u * u * src.x + 2 * u * t * mx + t * t * dst.x
-        const ny = u * u * (src.y + 0.12) + 2 * u * t * apex + t * t * (dst.y + 0.15)
-        const nz = u * u * src.z + 2 * u * t * mz + t * t * dst.z
-        verts.push(px, py, pz, nx, ny, nz)
-        px = nx
-        py = ny
-        pz = nz
-      }
-    }
-    if (verts.length) {
-      const geo = new THREE.BufferGeometry()
-      geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3))
-      const mat = new THREE.LineBasicMaterial({
-        color: this.night ? '#ffd369' : '#b86b24',
-        transparent: true,
-        opacity: 0.72,
-        depthWrite: false,
+        return [
+          src.x + (dst.x - src.x) * t,
+          src.z + (dst.z - src.z) * t,
+          u * u * (src.y + 0.12) + 2 * u * t * apex + t * t * (dst.y + 0.15),
+        ]
       })
-      const lines = new THREE.LineSegments(geo, mat)
-      lines.renderOrder = 5
-      this.citersArcsGroup.add(lines)
+      currents.push({ points, weight: 0.7 })
     }
-    this.invalidate()
+    this.landscape.setCurrents(currents)
   }
 
   /** Read a plain fiber in the surface, over its district. */
@@ -3768,7 +2662,12 @@ export class MapPage {
     const onFleet = this.isOnFleet(host)
     const route = onFleet ? this.opts.route : { ...this.opts.route, inRex: false }
     if (route.inRex) this.showToast(`Opening in Rex · ${city.name}`)
-    openFiber({ base: this.opts.base, route, navigate: this.opts.navigate, say: text => this.showToast(text) }, { uid: city.uid, host }, city.name, 'map')
+    openFiber(
+      { base: this.opts.base, route, navigate: this.opts.navigate, say: text => this.showToast(text) },
+      { uid: city.uid, host },
+      city.name,
+      'map',
+    )
   }
 
   /** Show a thread, a note or a place's own fiber in the Rex of the device in hand; the map stays where it is. */
@@ -3816,7 +2715,7 @@ export class MapPage {
   /** Pick up the note or thread on the surface; the next place chosen can take it. */
   private pickUp(): void {
     const at = this.pinned
-    if (!at || at.isContinent || at.isTile && !this.note) return
+    if (!at || at.isContinent || (at.isTile && !this.note)) return
     const id = this.note?.id ?? at.id!
     const node = this.tend()?.tree.byId.get(id)
     const city = this.note ? null : this.pinnedCity()
@@ -3826,7 +2725,7 @@ export class MapPage {
       uid: city?.uid ?? (node?.hasUid ? node.uid : undefined),
       name: this.note?.name ?? at.name ?? id,
       from: node?.parentId ?? (id.includes('/') ? id.slice(0, id.lastIndexOf('/')) : null),
-      host: city ? (city.origin || city.host) : undefined,
+      host: city ? city.origin || city.host : undefined,
     }
     this.renderCarry()
     this.renderSelection()
@@ -3844,12 +2743,23 @@ export class MapPage {
   /** Whether the carried note can be filed under `id`: a fiber that is neither it, inside it, nor its home. */
   private fits(id: string): boolean {
     const c = this.carried
-    return Boolean(c && id !== c.id && id !== c.from && !id.startsWith(`${c.id}/`) && (this.tend()?.tree.byId.get(id)?.isFiber || this.atlas?.fibers.some(f => f.id === id)))
+    return Boolean(
+      c &&
+      id !== c.id &&
+      id !== c.from &&
+      !id.startsWith(`${c.id}/`) &&
+      (this.tend()?.tree.byId.get(id)?.isFiber || this.atlas?.fibers.some(f => f.id === id)),
+    )
   }
 
   private async nest(note: Carried, parent: string | null): Promise<boolean> {
     try {
-      await postDaemonJson(this.opts.base, '/api/v1/felt-nest', { fiber_id: note.uid || note.id, ...(note.host ? { origin: note.host } : {}), parent }, 'Not moved')
+      await postDaemonJson(
+        this.opts.base,
+        '/api/v1/felt-nest',
+        { fiber_id: note.uid || note.id, ...(note.host ? { origin: note.host } : {}), parent },
+        'Not moved',
+      )
       return true
     } catch (err) {
       this.showToast(daemonErrorMessage(err))
@@ -3867,7 +2777,11 @@ export class MapPage {
     if (this.disposed) return
     if (went) {
       this.carried = null
-      this.moved = { note: { ...note, id: `${id}/${note.id.split('/').at(-1)}` }, from: note.from, to: this.tend()?.tree.byId.get(id)?.name ?? id }
+      this.moved = {
+        note: { ...note, id: `${id}/${note.id.split('/').at(-1)}` },
+        from: note.from,
+        to: this.tend()?.tree.byId.get(id)?.name ?? id,
+      }
       void this.redrawMoved()
     }
     this.renderCarry()
@@ -3916,12 +2830,19 @@ export class MapPage {
             : this.fits(at!)
               ? `Move ${this.carried.name} into ${place}?`
               : `${place} can’t hold ${this.carried.name}. Choose another home for it.`
-      this.carryEl.replaceChildren(words, button('Cancel', () => this.putDown()))
+      this.carryEl.replaceChildren(
+        words,
+        button('Cancel', () => this.putDown()),
+      )
     } else if (this.moved) {
       words.textContent = `${this.moved.note.name} now lives in ${this.moved.to}. The land catches up in a minute or two.`
       // Only a home with a note of its own, or the top, can be named to put it back.
       const back = this.moved.from === null || this.tend()?.tree.byId.get(this.moved.from)?.isFiber
-      this.carryEl.replaceChildren(words, ...(back ? [button('Put it back', () => void this.putBack())] : []), button('Done', () => this.putDown()))
+      this.carryEl.replaceChildren(
+        words,
+        ...(back ? [button('Put it back', () => void this.putBack())] : []),
+        button('Done', () => this.putDown()),
+      )
     } else this.carryEl.replaceChildren()
   }
 
@@ -3953,7 +2874,9 @@ export class MapPage {
   }
 
   private pinnedCity(): PlacedCity | null {
-    return this.pinned && !this.pinned.isTile && !this.pinned.isContinent && !this.pinned.isPlainFiber ? (this.pinned as PlacedCity) : null
+    return this.pinned && !this.pinned.isTile && !this.pinned.isContinent && !this.pinned.isPlainFiber
+      ? (this.pinned as PlacedCity)
+      : null
   }
 
   /** The place on the surface, as somewhere to start work: a region, a continent or a note. */
@@ -3983,7 +2906,13 @@ export class MapPage {
     const region = this.regionById.get(at.id)
     const area = findDistrict(atlas, at.id)?.area
     const threads = region ? threadsInRegion(atlas, region) : area ? threadsIn(atlas, area) : []
-    return { name: region?.name ?? area?.name ?? at.id, id: at.id, uid: region?.uid, target: { kind: 'district', id: at.id }, ...homeOf(threads, origins) }
+    return {
+      name: region?.name ?? area?.name ?? at.id,
+      id: at.id,
+      uid: region?.uid,
+      target: { kind: 'district', id: at.id },
+      ...homeOf(threads, origins),
+    }
   }
 
   /** Open or close the box that starts work at what the surface shows. */
@@ -4008,7 +2937,16 @@ export class MapPage {
       this.workDock.start(place, node && tend ? tidyWords(place.name, tend.under(node)) : undefined)
     }
     // Beside the map a thread's own page has its message box: only an ask is answered above it.
-    else if (city && city.state !== 'closed' && (this.surface.narrow || this.pinned?.isTile || this.pinned?.isContinent || city.state === 'ask' || this.workDock.sent(threadKey(city)))) this.workDock.thread(city)
+    else if (
+      city &&
+      city.state !== 'closed' &&
+      (this.surface.narrow ||
+        this.pinned?.isTile ||
+        this.pinned?.isContinent ||
+        city.state === 'ask' ||
+        this.workDock.sent(threadKey(city)))
+    )
+      this.workDock.thread(city)
     else this.workDock.clear()
   }
 
@@ -4017,7 +2955,15 @@ export class MapPage {
     if (this.disposed || !this.bundle) return
     this.pollEpoch++
     this.etag = null
-    this.patchCity(city, { state: 'working', live: true, status: 'active', column: 'in_flight', turn: 'none', askText: undefined, askAt: undefined })
+    this.patchCity(city, {
+      state: 'working',
+      live: true,
+      status: 'active',
+      column: 'in_flight',
+      turn: 'none',
+      askText: undefined,
+      askAt: undefined,
+    })
     this.scheduleCompositePoll(false)
   }
 
@@ -4025,7 +2971,9 @@ export class MapPage {
     if (this.disposed) return
     this.started = [work, ...this.started]
     this.startAt = null
-    this.showToast(work.host ? `Started on ${work.host}. It appears here once it is filed.` : 'Started. It appears here once it is filed.')
+    this.showToast(
+      work.host ? `Started on ${work.host}. It appears here once it is filed.` : 'Started. It appears here once it is filed.',
+    )
     this.renderSelection()
     // A full sheet covers the map the work was started from.
     if (this.surface.narrow) this.surface.setDetent('peek')
@@ -4042,7 +2990,12 @@ export class MapPage {
   /** Reads the terrain again, seldom, when the feed holds threads the map has no place for. */
   private rechart(unplaced: readonly string[]): void {
     const fresh = unplaced.filter(uid => !this.chartedFor.has(uid))
-    if (!fresh.length || this.workDock.typing || Date.now() - this.chartedAt < (this.started.length ? RECHART_STARTED_MS : RECHART_MS)) return
+    if (
+      !fresh.length ||
+      this.workDock.typing ||
+      Date.now() - this.chartedAt < (this.started.length ? RECHART_STARTED_MS : RECHART_MS)
+    )
+      return
     for (const uid of fresh) this.chartedFor.add(uid)
     void this.refreshTerrain()
   }
@@ -4280,13 +3233,13 @@ export class MapPage {
       const cont = this.atlas.continents.find(c => c.id === item.id)
       if (!cont) return null
       const fresh: ContinentSelection = { ...cont, isContinent: true }
-      const y = this.terrainSampler ? this.terrainSampler.sampleHeight(cont.x, cont.z) : 0.5
+      const y = this.groundAt(cont.x, cont.z)
       return { item: fresh, pos: { x: cont.x, y, z: cont.z } }
     }
     if (item.isPlainFiber) {
       const fresh = this.plainFiberById.get(item.id)
       if (!fresh) return null
-      return { item: fresh, pos: { x: fresh.x, y: fresh.elevation, z: fresh.z } }
+      return { item: fresh, pos: this.standing(fresh) }
     }
     if (item.isTile) {
       const cont = this.contMap.get(item.continent)
@@ -4295,7 +3248,7 @@ export class MapPage {
         if (!fresh) return null
         const px = (worldRebuilt ? fresh.x : (this.pinnedPos?.x ?? fresh.x)) ?? 0
         const pz = (worldRebuilt ? fresh.z : (this.pinnedPos?.z ?? fresh.z)) ?? 0
-        const py = this.terrainSampler ? this.terrainSampler.sampleHeight(px, pz) : (this.pinnedPos?.y ?? 0.4)
+        const py = this.groundAt(px, pz)
         return { item: fresh, pos: { x: px, y: py, z: pz } }
       }
       if (!cont) return null
@@ -4306,15 +3259,14 @@ export class MapPage {
       }
       const px = worldRebuilt ? cont.x : (this.pinnedPos?.x ?? cont.x)
       const pz = worldRebuilt ? cont.z : (this.pinnedPos?.z ?? cont.z)
-      const py = this.terrainSampler ? this.terrainSampler.sampleHeight(px, pz) : (this.pinnedPos?.y ?? 0.4)
+      const py = this.groundAt(px, pz)
       return { item: fresh, pos: { x: px, y: py, z: pz } }
     }
     const city = item as PlacedCity
     const fresh =
-      (city.uid ? this.atlas.fibers.find(f => f.uid === city.uid) : undefined) ??
-      this.atlas.fibers.find(f => f.id === city.id)
+      (city.uid ? this.atlas.fibers.find(f => f.uid === city.uid) : undefined) ?? this.atlas.fibers.find(f => f.id === city.id)
     if (!fresh) return null
-    return { item: fresh, pos: { x: fresh.x, y: fresh.elevation, z: fresh.z } }
+    return { item: fresh, pos: this.standing(fresh) }
   }
 
   private refreshPinnedSelection(worldRebuilt: boolean): void {
@@ -4349,13 +3301,11 @@ export class MapPage {
     this.citersState = null
     this.citersReqSeq++
     this.drawerTab = 'thread'
-    const px = worldPos?.x ?? item.x ?? 0
-    const pz = worldPos?.z ?? item.z ?? 0
-    const py =
-      worldPos?.y ??
-      ('elevation' in item ? item.elevation : undefined) ??
-      (this.terrainSampler ? this.terrainSampler.sampleHeight(px, pz) : 0.18)
-    this.pinnedPos = { x: px, y: py, z: pz }
+    const home = item.isContinent || item.isTile ? null : this.standing(item)
+    const px = worldPos?.x ?? home?.x ?? item.x ?? 0
+    const pz = worldPos?.z ?? home?.z ?? item.z ?? 0
+    this.pinnedPos = { x: px, y: worldPos?.y ?? home?.y ?? this.groundAt(px, pz), z: pz }
+    this.landscape?.setLights(this.lights())
     this.updateLineageHighlight()
     this.updateCitersArcs()
     this.invalidate()
@@ -4423,7 +3373,13 @@ export class MapPage {
       this.pollEpoch++
       this.etag = null
       this.pendingVerdicts.delete(fiberId)
-      this.patchCity(city, { state: 'closed', status: 'closed', column: isTempered ? 'tempered' : 'discarded', turn: 'none', tempered: isTempered })
+      this.patchCity(city, {
+        state: 'closed',
+        status: 'closed',
+        column: isTempered ? 'tempered' : 'discarded',
+        turn: 'none',
+        tempered: isTempered,
+      })
       const frame = this.rdBody.firstElementChild
       if (frame instanceof HTMLIFrameElement) frame.src = frame.dataset.threadSrc ?? frame.src
       this.showToast(`${done} · ${city.name}`)
@@ -4444,79 +3400,27 @@ export class MapPage {
     }, ms)
   }
 
-  /** Keep the orthographic camera matrices and visible terrain chunks in sync with `this.view`. */
-  private syncCamera(): void {
-    if (!this.camera) return
-    const { width, height } = this.viewportSize()
-    const key = `${this.view.cx.toFixed(4)}|${this.view.cz.toFixed(4)}|${this.view.upp.toFixed(6)}|${width}|${height}`
-    if (key === this.cameraViewKey) return
-    this.cameraViewKey = key
-    this.span = this.view.upp * height
-    this.camera.left = (-this.view.upp * width) / 2
-    this.camera.right = (this.view.upp * width) / 2
-    this.camera.top = this.span / 2
-    this.camera.bottom = -this.span / 2
-    this.renderCenter.set(this.view.cx, 0, this.view.cz)
-    this.camera.position.copy(this.renderCenter).addScaledVector(this.direction, 220)
-    this.camera.lookAt(this.renderCenter)
-    this.camera.updateProjectionMatrix()
-    this.camera.updateMatrixWorld()
-    this.syncVisibleChunks()
+  /** The land under a screen point, or null over sea and sky. */
+  private landHitAt(p: Point): { point: Place } | null {
+    if (!this.landscape) return null
+    this.landscape.aim(this.view, this.vp())
+    const point = this.landscape.pick(p)
+    return point && this.landscape.dry(point) ? { point } : null
   }
 
-  /** Raycast terrain and rivers to find the 3D ground hit at screen point `p`, or null over sea. */
-  private landHitAt(p: Point): { point: THREE.Vector3 } | null {
-    if (!this.camera) return null
-    this.syncCamera()
-    const { w, h } = this.vp()
-    this.pointer.set((p.x / w) * 2 - 1, 1 - (p.y / h) * 2)
-    this.ray.setFromCamera(this.pointer, this.camera)
-    for (const hit of this.ray.intersectObjects(this.pickables, false)) {
-      if (hit.point.y >= SEA_Y - 0.05) return { point: hit.point }
-    }
-    return null
-  }
-
-  /** Buildings on screen, for the picker: Shuttle threads from continent zoom in, plus plain fibers at street zoom S (or mouse hover/click at district zoom). */
+  /** Buildings on screen, for the picker: threads from continent zoom in, plus plain notes at street zoom (a mouse finds them from district zoom). */
   private cityPoints(kind: PointerKind): CityPoint<PlacedCity | PlacedPlainFiber>[] {
-    if (!this.atlas || !this.camera) return []
-    const { w, h } = this.vp()
-    const v = this.scratchV
+    if (!this.atlas) return []
+    const vp = this.vp()
     const out: CityPoint<PlacedCity | PlacedPlainFiber>[] = []
-    for (const n of this.atlas.fibers) {
-      const r = (FOOTPRINT[buildingForm(n)] * PROP) / this.view.upp
-      v.set(n.x, (n.elevation + this.roofOf(n)) / 2, n.z).project(this.camera)
-      if (v.z < -1 || v.z > 1) continue
-      out.push({ p: { x: ((v.x + 1) / 2) * w, y: ((1 - v.y) / 2) * h }, r, item: n })
+    const add = (item: PlacedCity | PlacedPlainFiber): void => {
+      const at = this.standing(item)
+      const p = tableToScreen(this.view, vp, at, (at.y + at.top) / 2)
+      if (p) out.push({ p: { x: p.x, y: p.y }, r: (at.r * this.view.dist) / (this.upp() * p.depth), item })
     }
-    const pickPlain = this.view.upp <= STREET_UPP || (kind === 'mouse' && this.view.upp <= TIER2)
-    if (pickPlain && this.atlas.plainFibers?.length) {
-      const vp = { w, h }
-      const gTL = screenToGround(this.view, vp, { x: -40, y: -40 })
-      const gBR = screenToGround(this.view, vp, { x: w + 40, y: h + 60 })
-      const minX = Math.min(gTL.x, gBR.x) - 2
-      const maxX = Math.max(gTL.x, gBR.x) + 2
-      const minZ = Math.min(gTL.z, gBR.z) - 4
-      const maxZ = Math.max(gTL.z, gBR.z) + 6
-      const cx0 = Math.floor(minX / WORLD_CHUNK)
-      const cx1 = Math.floor(maxX / WORLD_CHUNK)
-      const cz0 = Math.floor(minZ / WORLD_CHUNK)
-      const cz1 = Math.floor(maxZ / WORLD_CHUNK)
-      for (let cx = cx0; cx <= cx1; cx++) {
-        for (let cz = cz0; cz <= cz1; cz++) {
-          const chunk = this.plainFiberGrid.get(`${cx},${cz}`)
-          if (!chunk) continue
-          for (let i = 0; i < chunk.length; i++) {
-            const f = chunk[i]
-            if (f.x < minX || f.x > maxX || f.z < minZ || f.z > maxZ) continue
-            const r = (FOOTPRINT[plainFiberForm(f)] * PROP) / this.view.upp
-            v.set(f.x, (f.elevation + this.plainRoofOf(f)) / 2, f.z).project(this.camera)
-            if (v.z < -1 || v.z > 1) continue
-            out.push({ p: { x: ((v.x + 1) / 2) * w, y: ((1 - v.y) / 2) * h }, r, item: f })
-          }
-        }
-      }
-    }
+    this.atlas.fibers.forEach(add)
+    const most = kind === 'mouse' ? TIER2 : STREET_UPP
+    if (this.upp() <= most) this.plainInView(vp, most).forEach(add)
     return out
   }
 
@@ -4525,14 +3429,14 @@ export class MapPage {
     p: Point,
     kind: PointerKind,
   ): { label: LabelEntry } | { item: PinSelectionItem; how: 'ensure'; at?: { x: number; y: number; z: number } } | null {
-    const tier = renderTier(this.view.upp)
+    const tier = tierOf(this.upp())
     const picked = pickAt<LabelEntry | PlacedCity | PlacedPlainFiber>(p, kind, this.placedLabels, this.cityPoints(kind), tier)
     if (picked && 'kind' in picked && 'el' in picked) return { label: picked }
     if (picked) return { item: picked as PlacedCity | PlacedPlainFiber, how: 'ensure' }
     const hit = this.landHitAt(p)
     if (!hit) return null
     const at = { x: hit.point.x, y: hit.point.y, z: hit.point.z }
-    const minWorldSize = tier === 0 ? Number.POSITIVE_INFINITY : 44 * this.view.upp
+    const minWorldSize = tier === 0 ? Number.POSITIVE_INFINITY : 44 * this.upp()
     const reg = regionAt(at.x, at.z, minWorldSize, this.regionLookup())
     if (!reg) return null
     const item = reg.depth === 0 ? this.continentSelection(reg.id) : this.districtSelection(reg.id)
@@ -4558,9 +3462,9 @@ export class MapPage {
 
   /** A mouse at rest names what a click there would select, unless a label already does. */
   private onHover(p: Point): void {
-    if (!this.renderer) return
+    if (!this.landscape) return
     const target = this.pickTarget(p, 'mouse')
-    this.renderer.domElement.style.cursor = target ? 'pointer' : 'grab'
+    this.landscape.canvas.style.cursor = target ? 'pointer' : 'grab'
     const item = target && 'item' in target ? target.item : null
     this.tooltipEl.style.display = item ? 'block' : 'none'
     if (!item) return
@@ -4571,13 +3475,26 @@ export class MapPage {
     const sub = document.createElement('small')
     if (item.isContinent) {
       title.textContent = item.name
-      sub.textContent = [`${formatCount(item.total)} fibers`, item.cities ? `${item.cities} threads` : ''].filter(Boolean).join(' · ')
+      sub.textContent = [`${formatCount(item.total)} fibers`, item.cities ? `${item.cities} threads` : '']
+        .filter(Boolean)
+        .join(' · ')
     } else if (item.isPlainFiber) {
-      const path = this.atlas ? regionChain(this.atlas, item.regionId || item.area).map(r => r.name).join(' › ') : item.continent
+      const path = this.atlas
+        ? regionChain(this.atlas, item.regionId || item.area)
+            .map(r => r.name)
+            .join(' › ')
+        : item.continent
       title.textContent = item.name
-      sub.textContent = [path, item.isDirectory ? 'hall' : item.status, item.citers ? `${item.citers} cited` : ''].filter(Boolean).join(' · ')
+      sub.textContent = [path, item.isDirectory ? 'hall' : item.status, item.citers ? `${item.citers} cited` : '']
+        .filter(Boolean)
+        .join(' · ')
     } else if (item.isTile) {
-      const path = this.atlas && item.id ? regionChain(this.atlas, item.id).map(r => r.name).join(' › ') : `${item.continentName} › ${item.areaName}`
+      const path =
+        this.atlas && item.id
+          ? regionChain(this.atlas, item.id)
+              .map(r => r.name)
+              .join(' › ')
+          : `${item.continentName} › ${item.areaName}`
       title.textContent = path || `${item.continentName} › ${item.areaName}`
       sub.textContent = `${formatCount(item.mass || 0)} fibers`
     } else {
@@ -4593,7 +3510,9 @@ export class MapPage {
 
   /** Feed one event to the gesture reducer and act on what it says. */
   private dispatch(e: GestureEvent): void {
-    const moves = flatMoves(this.vp(), this.uppMax())
+    if (e.type === 'down' && !busy(this.gesture)) this.held = this.landHitAt(e.p)?.point.y ?? this.view.y
+    else if (e.type === 'wheel') this.held = undefined
+    const moves = tableMoves(this.vp(), this.framing().scene.limits, this.held)
     const r = step(this.gesture, e, { view: this.view, moves })
     if (r.state.mode === 'zooming' && this.gesture.mode !== 'zooming') this.undoTap()
     this.gesture = r.state
@@ -4622,16 +3541,17 @@ export class MapPage {
   }
 
   private canvasPoint(e: MouseEvent): Point {
-    const r = this.renderer!.domElement.getBoundingClientRect()
+    const r = this.landscape!.canvas.getBoundingClientRect()
     return { x: e.clientX - r.left, y: e.clientY - r.top }
   }
 
   /** The canvas is the map's only hit target: labels are drawn over it, never hit. */
   private bindCanvas(): void {
-    const canvas = this.renderer?.domElement
+    const canvas = this.landscape?.canvas
     if (!canvas || canvas.dataset.bound) return
     canvas.dataset.bound = '1'
-    const kind = (e: PointerEvent): PointerKind => (e.pointerType === 'mouse' ? 'mouse' : e.pointerType === 'pen' ? 'pen' : 'touch')
+    const kind = (e: PointerEvent): PointerKind =>
+      e.pointerType === 'mouse' ? 'mouse' : e.pointerType === 'pen' ? 'pen' : 'touch'
     canvas.addEventListener('pointerdown', e => {
       if (e.pointerType === 'mouse' && e.button !== 0) return
       canvas.setPointerCapture(e.pointerId)
@@ -4642,7 +3562,9 @@ export class MapPage {
     canvas.addEventListener('pointermove', e => {
       this.dispatch({ type: 'move', id: e.pointerId, kind: kind(e), p: this.canvasPoint(e), t: e.timeStamp })
     })
-    canvas.addEventListener('pointerup', e => this.dispatch({ type: 'up', id: e.pointerId, p: this.canvasPoint(e), t: e.timeStamp }))
+    canvas.addEventListener('pointerup', e =>
+      this.dispatch({ type: 'up', id: e.pointerId, p: this.canvasPoint(e), t: e.timeStamp }),
+    )
     canvas.addEventListener('pointercancel', e => this.dispatch({ type: 'cancel', id: e.pointerId, t: e.timeStamp }))
     canvas.addEventListener('lostpointercapture', e => this.dispatch({ type: 'cancel', id: e.pointerId, t: e.timeStamp }))
     canvas.addEventListener('pointerleave', () => {
@@ -4673,8 +3595,7 @@ export class MapPage {
     if (e.defaultPrevented || this.keymapHelp.isOpen) return
     const active = document.activeElement
     const typing = Boolean(
-      active &&
-        (['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName) || (active as HTMLElement).isContentEditable),
+      active && (['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName) || (active as HTMLElement).isContentEditable),
     )
     if (e.key === 'Escape') {
       if (this.searchOpen) {
@@ -4696,7 +3617,14 @@ export class MapPage {
     const vp = this.vp()
     const r = this.visibleRect() ?? { x0: 0, y0: 0, x1: vp.w, y1: vp.h }
     const mid = { x: (r.x0 + r.x1) / 2, y: (r.y0 + r.y1) / 2 }
-    const arrows: Record<string, Point> = { ArrowLeft: { x: 80, y: 0 }, ArrowRight: { x: -80, y: 0 }, ArrowUp: { x: 0, y: 80 }, ArrowDown: { x: 0, y: -80 } }
+    const from = this.flight?.to ?? this.view
+    const moves = tableMoves(vp, this.framing().scene.limits)
+    const arrows: Record<string, Point> = {
+      ArrowLeft: { x: 80, y: 0 },
+      ArrowRight: { x: -80, y: 0 },
+      ArrowUp: { x: 0, y: 80 },
+      ArrowDown: { x: 0, y: -80 },
+    }
     if (e.key === '/') {
       e.preventDefault()
       this.openSearch('')
@@ -4720,10 +3648,10 @@ export class MapPage {
       this.setNames(!this.showNames, true)
     } else if (e.key === '+' || e.key === '=') {
       e.preventDefault()
-      this.fly(zoomAbout(this.flight?.to ?? this.view, vp, mid, 0.5, this.uppMax()))
+      this.fly(moves.zoomAbout(from, mid, 0.5))
     } else if (e.key === '-' || e.key === '_') {
       e.preventDefault()
-      this.fly(zoomAbout(this.flight?.to ?? this.view, vp, mid, 2, this.uppMax()))
+      this.fly(moves.zoomAbout(from, mid, 2))
     } else if (e.key === '0') {
       e.preventDefault()
       this.flyWorld()
@@ -4731,7 +3659,7 @@ export class MapPage {
       if (active instanceof Element && active.closest('[role="radiogroup"], [role="toolbar"], [role="dialog"]')) return
       e.preventDefault()
       const d = arrows[e.key]
-      this.fly(pan(this.flight?.to ?? this.view, vp, { x: 0, y: 0 }, d))
+      this.fly(moves.pan(from, mid, { x: mid.x + d.x, y: mid.y + d.y }))
     }
   }
 
@@ -4748,7 +3676,6 @@ export class MapPage {
       this.dispatch({ type: 'cancelAll', t: performance.now() })
       this.flight = null
       this.stopLoop()
-      this.freeRetired()
       clearTimeout(this.pollTimer)
     }
   }
@@ -4793,7 +3720,12 @@ export class MapPage {
         if (archive) {
           for (const id of unasked) this.archiveAsked.add(id)
           const archived = mergeCompositeSnapshot(merged.cities, archive)
-          merged = { ...merged, cities: archived.cities, changed: merged.changed || archived.changed, reread: merged.reread || archived.reread }
+          merged = {
+            ...merged,
+            cities: archived.cities,
+            changed: merged.changed || archived.changed,
+            reread: merged.reread || archived.reread,
+          }
         }
       }
       if (nextEtag) this.etag = nextEtag
@@ -4827,168 +3759,65 @@ export class MapPage {
   }
 
   private stopLoop(): void {
-    if (this.rafId !== null) {
-      cancelAnimationFrame(this.rafId)
-      this.rafId = null
-    }
+    if (this.rafId !== null) cancelAnimationFrame(this.rafId)
+    this.rafId = null
+    clearTimeout(this.breathTimer)
     this.lastFrameMs = 0
   }
 
-  /** Asks for a frame: the scene, the camera or what lies over the map changed. */
+  /** Asks for a frame: the land, the eye or what lies over the map changed. */
   private invalidate(): void {
-    this.dirty = true
-    this.startLoop()
+    if (this.rafId !== null || this.disposed || !this.atlas || !this.landscape || document.visibilityState !== 'visible') return
+    clearTimeout(this.breathTimer)
+    this.rafId = requestAnimationFrame(this.tick)
   }
 
   /** Runs frames while there is something to draw; with nothing, the loop sleeps until `invalidate`. */
-  private startLoop(): void {
-    if (this.compiling || this.rafId !== null || this.disposed || !this.renderer || document.visibilityState !== 'visible') return
-    this.lastFrameMs = 0
-    const tick = (now: number): void => {
-      if (this.disposed || document.visibilityState !== 'visible' || !this.frame(now)) {
-        this.rafId = null
-        this.lastFrameMs = 0
-        return
-      }
-      this.rafId = requestAnimationFrame(tick)
-    }
-    this.rafId = requestAnimationFrame(tick)
-  }
-
-  /** Keep the directional sun's shadow frustum snapped to texels around the visible view. */
-  private syncShadowCamera(width: number): void {
-    if (!this.sun) return
-    const shadowReach = Math.hypot((this.view.upp * width) / 2, this.span * 0.85)
-    const shadowExtent = Math.round(Math.min(150, Math.max(SHADOW_EXTENT_MIN, shadowReach)) * 2) / 2
-    const shadowTexel = (2 * shadowExtent) / this.shadowSize
-    const sunU = Math.round(this.renderCenter.dot(this.sunRight) / shadowTexel) * shadowTexel
-    const sunV = Math.round(this.renderCenter.dot(this.sunUp) / shadowTexel) * shadowTexel
-    this.shadowCenter.set(0, 0, 0).addScaledVector(this.sunRight, sunU).addScaledVector(this.sunUp, sunV)
-    this.sun.position.copy(this.shadowCenter).addScaledVector(this.sunDir, 240)
-    this.sun.target.position.copy(this.shadowCenter)
-    this.sun.target.updateMatrixWorld()
-    if (this.sun.shadow.camera.right !== shadowExtent) {
-      Object.assign(this.sun.shadow.camera, {
-        left: -shadowExtent,
-        right: shadowExtent,
-        top: shadowExtent,
-        bottom: -shadowExtent,
-      })
-      this.sun.shadow.camera.updateProjectionMatrix()
+  private readonly tick = (now: number): void => {
+    this.rafId = null
+    if (this.disposed || !this.landscape || document.visibilityState !== 'visible') return
+    const wait = this.frame(now)
+    if (this.rafId !== null) return
+    if (wait === 0) this.invalidate()
+    else {
+      this.lastFrameMs = 0
+      if (wait < Infinity) this.breathTimer = window.setTimeout(() => this.invalidate(), wait)
     }
   }
 
-  /**
-   * Draws a frame when the scene changed or the camera moves, and at the
-   * ambient rate while something that moves on its own is on screen. Returns
-   * whether frames are still wanted.
-   */
-  private frame(now: number): boolean {
-    if (this.compiling || !this.renderer || !this.scene || !this.camera || !this.pixelRT || !this.postScene || !this.postCam || !this.sun || !this.textures) {
-      return false
-    }
+  /** The finger on the map and the height of the ground it holds, so that the land rises without slipping from under it. */
+  private grip(): { p: Point; y: number } | undefined {
+    const { active } = this.gesture
+    if (!active.length || this.held === undefined) return undefined
+    const mid = (k: 'x' | 'y'): number => active.reduce((a, t) => a + t.cur[k], 0) / active.length
+    return { p: { x: mid('x'), y: mid('y') }, y: this.held }
+  }
+
+  /** Moves the eye on, places the labels and draws. Returns how many ms from now the next frame is wanted, Infinity for none. */
+  private frame(now: number): number {
+    const dt = this.lastFrameMs > 0 ? Math.min(now - this.lastFrameMs, 50) : 16
+    this.lastFrameMs = now
     this.dispatch({ type: 'tick', t: now })
     if (this.flight) {
       const f = this.flight
       const e = ease((now - f.t0) / f.ms)
       this.applyView(e >= 1 ? f.to : f.at(e))
       if (e >= 1) this.flight = null
+    } else {
+      const next = settle(this.view, this.vp(), this.landscape!.heights, dt, this.grip())
+      if (next !== this.view) this.applyView(next)
     }
-    const moving = busy(this.gesture) || this.flight !== null || (this.surface.narrow && this.surface.dragging)
-    // At rest the map owes one frame at the settled view, and one with every pixel.
-    const settling = !moving && (this.el.dataset.view !== this.settledKey || this.drawnScale < 1)
-    const fresh = this.dirty || moving || settling
-    if (!fresh) {
-      if (!this.ambient) return false
-      if (now - this.lastRenderMs < AMBIENT_MS[this.coarse ? 'coarse' : 'fine']) return true
-    }
-    this.dirty = false
-    this.lastRenderMs = now
-
-    const dt = this.lastFrameMs > 0 ? Math.min(Math.max(0, (now - this.lastFrameMs) / 1000), 0.05) || 0.016 : 0.016
-    this.lastFrameMs = now
-
-    const { width, height } = this.viewportSize()
-    this.span = this.view.upp * height
-    if (lodBand(this.view.upp) !== this.lodBandIdx) this.syncLOD()
-    this.drawnScale = this.coarse ? this.quality.scale(now, moving) : 1
-    this.syncRenderTarget(this.drawnScale)
-    this.syncBeacons()
-
-    const dpr = this.renderer?.getPixelRatio?.() ?? 1
-    for (const tm of this.terrainMeshes) {
-      tm.cover.setView(this.view.upp, dpr)
-    }
-    this.riverWater?.setView(this.view.upp)
-    this.syncCamera()
-    if (settling) {
+    const stirring = busy(this.gesture) || this.flight !== null
+    const moving = this.view !== this.shownView
+    this.shownView = this.view
+    if (!stirring && !moving && this.el.dataset.view !== this.settledKey) {
       this.settledKey = this.el.dataset.view ?? ''
       this.onSettle()
     }
-
-    // The sun's square must hold the ground's whole view, corners included, when shadows are active (bands R/D/S).
-    if (this.sun.castShadow) {
-      this.sun.shadow.intensity = shadowIntensity(this.view.upp)
-      this.syncShadowCamera(width)
-    }
-
-    this.simTime += dt
-    const t = this.simTime
-    this.textures.sea.offset.set((t * 0.014) % 1, Math.sin(t * 0.28) * 0.016)
-    this.textures.foam.offset.set(Math.sin(t * 1.15) * 0.022, Math.cos(t * 0.95) * 0.022)
-    this.textures.shallow.offset.set(Math.cos(t * 0.75) * 0.016, Math.sin(t * 0.85) * 0.016)
-    this.textures.river.offset.y = -((t * 0.38) % 1)
-
-    for (const b of this.boats) {
-      const nPts = b.pts.length
-      if (nPts < 2) continue
-      const u = (((b.phase0 + t * b.speed) % 1) + 1) % 1
-      const fIdx = u * (nPts - 1)
-      const i0 = Math.min(nPts - 2, Math.floor(fIdx))
-      const frac = fIdx - i0
-      const pA = b.pts[i0]
-      const pB = b.pts[i0 + 1]
-      const bx = pA.x + (pB.x - pA.x) * frac
-      const bz = pA.z + (pB.z - pA.z) * frac
-      const dir = b.speed >= 0 ? 1 : -1
-      const yaw = Math.atan2((pB.x - pA.x) * dir, (pB.z - pA.z) * dir)
-      const bob = Math.sin(t * 2.4 + b.phase0 * 12) * 0.012
-      const ux = Math.sin(yaw)
-      const uz = Math.cos(yaw)
-      const syncPart = (item: BatchItem, offFwd: number, offY: number, rotOff = 0): void => {
-        item.x = bx + ux * offFwd
-        item.z = bz + uz * offFwd
-        item.y = b.y0 + offY + bob
-        item.rotation = yaw + rotOff
-        this.applyMatrix(item)
-        if (item.mesh && item.index !== undefined) {
-          item.mesh.setMatrixAt(item.index, this.dummy.matrix)
-          item.mesh.instanceMatrix.needsUpdate = true
-        }
-      }
-      syncPart(b.hull, 0, 0.03)
-      syncPart(b.deck, -0.04, 0.065)
-      syncPart(b.mast, 0.02, 0.24)
-      syncPart(b.mainSail, -0.02, 0.26)
-      syncPart(b.jibSail, 0.14, 0.22)
-      syncPart(b.wake, -0.28, -0.015)
-    }
-
-    for (const s of this.smokes) {
-      const phase = (t * 0.4 + s.k * 0.2) % 1
-      s.item.y = s.base + phase * s.rise
-      s.item.x = s.baseX + Math.sin(t * 0.5 + s.k) * s.sway
-      this.applyMatrix(s.item)
-      if (s.item.mesh && s.item.index !== undefined) {
-        s.item.mesh.setMatrixAt(s.item.index, this.dummy.matrix)
-        s.item.mesh.instanceMatrix.needsUpdate = true
-      }
-    }
-
-    this.signalBatches?.animate(t)
-
+    const { width, height } = this.viewportSize()
     const labelsKey = [
       this.el.dataset.view,
+      this.view.y.toFixed(3),
       width,
       height,
       this.labelsGen,
@@ -5006,27 +3835,12 @@ export class MapPage {
       this.positionLabels()
       this.syncBeaconMarkers()
     }
-    this.renderer.setRenderTarget(this.pixelRT)
-    this.renderer.render(this.scene, this.camera)
-    this.renderer.setRenderTarget(null)
-    this.renderer.render(this.postScene, this.postCam)
-    this.freeRetired()
-    if (!moving) this.ambient = this.ambientOnScreen()
-    return true
+    const wait = this.landscape!.frame(now, this.view, moving)
+    return stirring || moving ? 0 : wait
   }
+}
 
-  /** Whether anything that moves on its own is on screen: from region zoom in, a boat, smoke, a lighthouse's beam or rings. Water lies calm at rest and flows whenever a frame draws. */
-  private ambientOnScreen(): boolean {
-    const vp = this.vp()
-    const on = (x: number, y: number, z: number): boolean => {
-      const p = groundToScreen(this.view, vp, groundOf(x, y, z))
-      return p.x >= 0 && p.x <= vp.w && p.y >= 0 && p.y <= vp.h
-    }
-    // At world zoom boats, smoke and a lighthouse are specks: they wait with the water
-    if (this.lodTier === 0) return false
-    for (const b of this.boats) if (b.hull.mesh?.visible && on(b.hull.x, b.hull.y, b.hull.z)) return true
-    for (const s of this.smokes) if (s.item.mesh?.visible && on(s.baseX, s.base, s.item.z)) return true
-    if (this.signalBatches?.hasVisibleAmbient(on)) return true
-    return false
-  }
+/** Whether the person asked their device for less motion. */
+function stillness(): boolean {
+  return typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
 }

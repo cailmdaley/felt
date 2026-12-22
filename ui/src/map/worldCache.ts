@@ -3,7 +3,7 @@ import type { WorldStore } from './world.js'
 const DB_NAME = 'fleet-map-world'
 const ENTRIES = 'entries'
 
-/** A stored continent outline (`shape:<continent>`) or the raised land (`land`), with the code version and input key it was made under. */
+/** A stored continent outline (`shape:<continent>`) the raised land (`land`) or the towns on it (`towns`), with the code version and input key it was made under. */
 interface Entry {
   version: string
   key: string
@@ -58,12 +58,12 @@ function openDb(onVersionChange: () => void): Promise<IDBDatabase> {
 
 /**
  * The world store kept in IndexedDB under `version`: an outline per continent,
- * and the finest land. Entries made under another version are not
+ * the finest land and the towns. Entries made under another version are not
  * read and are replaced or deleted at the next save. In dev, or with no
  * IndexedDB or one that fails, the store lives in memory only.
  */
 export async function openWorldCache(version: string): Promise<WorldCache> {
-  const store: WorldStore = { shapes: new Map(), land: null }
+  const store: WorldStore = { shapes: new Map(), land: null, towns: null }
   if (import.meta.env?.DEV) return { store, save() {}, close() {} }
   /** The key each stored entry was written under: '' for one from another version. */
   const written = new Map<string, string>()
@@ -81,6 +81,7 @@ export async function openWorldCache(version: string): Promise<WorldCache> {
       if (v !== version) return
       if (name.startsWith('shape:')) store.shapes.set(name.slice(6), { key, shape: value as never })
       else if (name === 'land') store.land = { key, land: value as never }
+      else if (name === 'towns') store.towns = { key, towns: value as never }
     })
   } catch {
     db?.close()
@@ -93,6 +94,7 @@ export async function openWorldCache(version: string): Promise<WorldCache> {
       const held = new Map<string, Omit<Entry, 'version'>>()
       for (const [id, { key, shape }] of store.shapes) held.set(`shape:${id}`, { key, value: shape })
       if (store.land) held.set('land', { key: store.land.key, value: store.land.land })
+      if (store.towns) held.set('towns', { key: store.towns.key, value: store.towns.towns })
       const pendingWrites: Array<[string, Omit<Entry, 'version'>]> = []
       const pendingDeletes: string[] = []
       for (const [name, entry] of held) {

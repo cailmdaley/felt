@@ -1,5 +1,7 @@
 // The world as data: where every note stands, and the land raised under them.
 // It touches no page, so a worker can build it and send it over.
+import { people } from './land/people.js'
+import { planTowns, type Dweller, type TownPlan } from './land/plan.js'
 import { landSource, type LandNews } from './land/source.js'
 import { raise, type Land, type LandSource } from './land/raise.js'
 import { layout, type ShapeCache } from './layout.js'
@@ -16,12 +18,17 @@ export interface WorldInput {
 export interface World {
   atlas: AtlasLayout
   land: Land
+  /** Where every note's building stands; it comes a moment after the first land. */
+  towns?: TownPlan
 }
+/** What follows a world already shown: its land grown finer, or its towns. */
+export type Finer = Partial<Pick<World, 'land' | 'towns'>>
 
-/** What an earlier world leaves for the next: each continent's outline, and the finest land with the source it was raised from. */
+/** What an earlier world leaves for the next: each continent's outline, the finest land and the towns, each with the key of what it was made from. */
 export interface WorldStore {
   shapes: ShapeCache
   land: { key: string; land: Land } | null
+  towns: { key: string; towns: TownPlan } | null
 }
 
 /** The first land worth showing; a coarser one is only a step on the way. */
@@ -37,42 +44,87 @@ function news(bundle: TerrainBundle, atlas: AtlasLayout, tree: FiberTree): LandN
   }
 }
 
-/** Two sources with the same key raise the same land. */
-export function landKey(src: LandSource, finest: number): string {
+/** A hash of numbers and words, for the keys of the store. */
+function digest() {
   let h = 0x811c9dc5
   const word = new DataView(new ArrayBuffer(4))
-  const eat = (v: number): void => {
-    word.setFloat32(0, v)
-    h = Math.imul(h ^ word.getUint32(0), 0x01000193)
+  const eat = (n: number): void => {
+    h = Math.imul(h ^ n, 0x01000193)
     h ^= h >>> 15
   }
-  const parts = [...Object.values(src.note), ...Object.values(src.tile)]
-  for (const a of [[src.size, src.x0, src.z0], ...parts]) {
-    eat(a.length)
-    for (let i = 0; i < a.length; i++) eat(a[i])
+  return {
+    number(v: number): void {
+      word.setFloat32(0, v)
+      eat(word.getUint32(0))
+    },
+    word(s: string): void {
+      for (let i = 0; i < s.length; i++) eat(s.charCodeAt(i))
+    },
+    get value(): number {
+      return h >>> 0
+    },
   }
-  return `${finest}:${src.note.x.length}:${src.tile.x.length}:${h >>> 0}`
+}
+
+/** Two sources with the same key raise the same land. */
+export function landKey(src: LandSource, finest: number): string {
+  const d = digest()
+  for (const a of [[src.size, src.x0, src.z0], ...Object.values(src.note), ...Object.values(src.tile)]) {
+    d.number(a.length)
+    for (let i = 0; i < a.length; i++) d.number(a[i])
+  }
+  return `${finest}:${src.note.x.length}:${src.tile.x.length}:${d.value}`
+}
+
+/** Notes with the same key live in the same towns: what a thread is doing changes its building, never its place. */
+export function townsKey(notes: readonly Dweller[]): string {
+  const d = digest()
+  for (const n of notes) {
+    d.word(n.id)
+    for (const v of [n.x, n.z, n.cited, +(n.state === 'closed')]) d.number(v)
+  }
+  return `${notes.length}:${d.value}`
 }
 
 /**
- * Builds a world: first whole as soon as its land is worth showing, then again
- * for each finer land, on the same atlas. Between slices of work it yields
+ * Builds a world: first its notes on the land as soon as that is worth showing,
+ * then its towns, then each finer land. Between slices of work it yields
  * nothing, so a page without a worker can draw a frame.
  */
-export function* buildWorld({ bundle, finest }: WorldInput, store: WorldStore): Generator<World | undefined, void> {
-  const atlas = layout(bundle, { mapConfig: bundle.mapConfig, shapes: store.shapes })
+export function* buildWorld({ bundle, finest }: WorldInput, store: WorldStore): Generator<World | Finer | undefined, void> {
+  const atlas = layout(bundle, { shapes: store.shapes })
   yield undefined
   const tree = buildFiberTree(bundle)
-  const src = landSource(atlas, id => tree.byId.get(id)?.recency ?? 0, news(bundle, atlas, tree))
-  const key = landKey(src, finest)
-  if (store.land?.key === key) {
-    yield { atlas, land: store.land.land }
+  const recency = (id: string): number => tree.byId.get(id)?.recency ?? 0
+  const src = landSource(atlas, recency, news(bundle, atlas, tree))
+  const notes = people(atlas, recency)
+  const keys = { land: landKey(src, finest), towns: townsKey(notes) }
+  let towns = store.towns?.key === keys.towns ? store.towns.towns : undefined
+  if (store.land?.key === keys.land) {
+    const { land } = store.land
+    yield { atlas, land, towns }
+    if (!towns) {
+      towns = planTowns(notes, land)
+      store.towns = { key: keys.towns, towns }
+      yield { towns }
+    }
     return
   }
   yield undefined
+  let shown = false
   for (const land of raise(src, finest)) {
-    if (land && land.n >= finest) store.land = { key, land }
-    yield land && land.n >= Math.min(FIRST_LAND, finest) ? { atlas, land } : undefined
+    if (!land || land.n < Math.min(FIRST_LAND, finest)) {
+      yield undefined
+      continue
+    }
+    if (land.n >= finest) store.land = { key: keys.land, land }
+    yield shown ? { land } : { atlas, land, towns }
+    shown = true
+    if (!towns) {
+      towns = planTowns(notes, land)
+      store.towns = { key: keys.towns, towns }
+      yield { towns }
+    }
   }
 }
 

@@ -1,6 +1,6 @@
 // The world builder's worker: builds each world it is asked for against the
-// world cache, sends it as soon as it can be shown, and its land again each
-// time that grows finer.
+// world cache, sends it as soon as it can be shown, and what follows: its towns
+// and its land each time that grows finer.
 import { buildWorld, landToSend, type WorldInput } from './world.js'
 import { openWorldCache } from './worldCache.js'
 
@@ -11,12 +11,10 @@ self.onmessage = async (e: MessageEvent<{ id: number; input: WorldInput }>) => {
   const { id, input } = e.data
   const c = await cache
   try {
-    let first = true
-    for (const world of buildWorld(input, c.store)) {
-      if (!world) continue
-      const { land, give } = landToSend(world.land)
-      self.postMessage(first ? { id, world: { atlas: world.atlas, land } } : { id, land }, { transfer: give })
-      first = false
+    for (const part of buildWorld(input, c.store)) {
+      if (!part) continue
+      const sent = part.land && landToSend(part.land)
+      self.postMessage({ id, part: sent ? { ...part, land: sent.land } : part }, { transfer: sent?.give ?? [] })
     }
     self.postMessage({ id, done: true })
   } catch (err) {
