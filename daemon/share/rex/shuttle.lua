@@ -332,6 +332,32 @@ function M.setup(opts)
     return res.stdout or ""
   end
 
+  -- Says why a hotkey did nothing, in the palette where the human is looking;
+  -- an error would reach only Rex's server log.
+  local function notice(label, text, subtitle)
+    local _, err = rex.ui.pick({
+      title = "Shuttle: " .. label,
+      items = { { id = "ok", title = text, subtitle = subtitle, icon = "document" } },
+    })
+    if err ~= nil and err ~= "cancelled" then error("shuttle: " .. label .. ": " .. text, 0) end
+  end
+
+  -- Moves the Rex app that ran the action, a phone as much as a Mac, and says
+  -- so when it could not.
+  local function go(ctx, target, title)
+    target.client_id = non_empty_string(ctx.client_id)
+    local answer = rex.json.decode(http_post_json("/api/v1/go", target))
+    if type(answer) ~= "table" or answer.went ~= false then return end
+    title = non_empty_string(title) or "it"
+    if answer.place == "none" then
+      notice("Go", "There is nothing to show for " .. title, "It has no running session and no page in Rex")
+    else
+      local host = non_empty_string(target.origin)
+      notice("Go", "Rex could not show " .. title,
+        host and ("This device may not be connected to Rex on " .. host) or nil)
+    end
+  end
+
   local function active_window_id(ctx)
     if non_empty_string(ctx.session_id) then
       local view = rex.session.view({ session_id = ctx.session_id })
@@ -356,7 +382,7 @@ function M.setup(opts)
     return data
   end
 
-  local function start_capture(data, prompt_text)
+  local function start_capture(ctx, data, prompt_text)
     local text = non_empty_string(prompt_text) and trim(prompt_text) or ""
     if text == "" then
       local entered, err = rex.ui.input({
@@ -385,6 +411,7 @@ function M.setup(opts)
     local payload = {
       prompt = text,
       focus = true,
+      client_id = non_empty_string(ctx.client_id),
     }
     if project_dir ~= nil then
       payload.project_dir = project_dir
@@ -392,22 +419,19 @@ function M.setup(opts)
     http_post_json("/api/v1/capture", payload)
   end
 
-  local function dispatch_item(item, extra, data)
+  local function dispatch_item(ctx, item, extra, data)
     if surfaces[item.kind] then
-      http_post_json("/api/v1/go", { target = item.kind })
+      go(ctx, { target = item.kind }, item.title)
       return
     end
 
     if item.kind == "new_thread" then
-      start_capture(data, nil)
+      start_capture(ctx, data, nil)
       return
     end
 
     if item.kind == "thread" or item.kind == "channel" then
-      http_post_json("/api/v1/go", {
-        fiber_id = item.fiber_id,
-        origin = item.origin,
-      })
+      go(ctx, { fiber_id = item.fiber_id, origin = item.origin }, item.title)
       return
     end
 
@@ -458,16 +482,6 @@ function M.setup(opts)
     end
   end
 
-  -- Says why a hotkey did nothing, in the palette where the human is looking;
-  -- an error would reach only Rex's server log.
-  local function notice(label, text, subtitle)
-    local _, err = rex.ui.pick({
-      title = "Shuttle: " .. label,
-      items = { { id = "ok", title = text, subtitle = subtitle, icon = "document" } },
-    })
-    if err ~= nil and err ~= "cancelled" then error("shuttle: " .. label .. ": " .. text, 0) end
-  end
-
   local function run_focused_action(ctx, action_name, extra)
     local data = fetch_palette(ctx)
     for _, item in ipairs(data.items) do
@@ -475,7 +489,7 @@ function M.setup(opts)
         if type(data.focused) == "table" then
           item.focused_title = non_empty_string(data.focused.title)
         end
-        dispatch_item(item, extra)
+        dispatch_item(ctx, item, extra)
         return
       end
     end
@@ -530,14 +544,14 @@ function M.setup(opts)
       if type(choice) == "table" then
         local prompt_text = trim(choice.text or "")
         if prompt_text ~= "" then
-          start_capture(data, prompt_text)
+          start_capture(ctx, data, prompt_text)
         end
         return
       end
 
       local selected = by_id[choice]
       if selected ~= nil then
-        dispatch_item(selected, nil, data)
+        dispatch_item(ctx, selected, nil, data)
       end
     end,
   })
@@ -550,7 +564,7 @@ function M.setup(opts)
     keywords = "shuttle new thread capture prompt",
     run = function(ctx)
       local data = fetch_palette(ctx)
-      start_capture(data, nil)
+      start_capture(ctx, data, nil)
     end,
   })
 
@@ -592,8 +606,8 @@ function M.setup(opts)
     description = "Jump to the Shuttle Desk tab.",
     category = "Shuttle",
     keywords = "shuttle desk board",
-    run = function()
-      http_post_json("/api/v1/go", { target = "desk" })
+    run = function(ctx)
+      go(ctx, { target = "desk" }, "the Desk")
     end,
   })
 
@@ -603,8 +617,8 @@ function M.setup(opts)
     description = "Jump to the Shuttle Fleet Map tab.",
     category = "Shuttle",
     keywords = "shuttle map fleet archipelago",
-    run = function()
-      http_post_json("/api/v1/go", { target = "map" })
+    run = function(ctx)
+      go(ctx, { target = "map" }, "the Fleet Map")
     end,
   })
 
@@ -614,8 +628,8 @@ function M.setup(opts)
     description = "Jump to the Shuttle Channels tab.",
     category = "Shuttle",
     keywords = "shuttle channels posts stream",
-    run = function()
-      http_post_json("/api/v1/go", { target = "channels" })
+    run = function(ctx)
+      go(ctx, { target = "channels" }, "Channels")
     end,
   })
 
