@@ -57,8 +57,7 @@ defmodule Shuttle.RexFocus.Phone do
     with {:ok, clients} <- Rex.clients(runner) do
       {:ok,
        Enum.filter(clients, fn client ->
-         match?(%{"info" => %{"kind" => "app", "platform" => "ios"}}, client) and
-           Map.get(client, "connection_state", "connected") == "connected"
+         Rex.connected_app?(client) and client["info"]["platform"] == "ios"
        end)}
     end
   end

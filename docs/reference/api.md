@@ -259,7 +259,7 @@ While muted, `hark` retains up to the newest 6 hours of muted audio beside the t
 
 ### speak
 
-Spoken outbox (`Shuttle.Speaker`; `shuttle say` drives it; journaled across restarts). A host speaks when it has `pocket-tts` and a player: `afplay` on macOS, `paplay` and a PulseAudio or PipeWire server on Linux, where lines go to the default speaker. A headless Linux host has no real one until something brings it, as Rex does while a phone has Rex Speaker on; until then `heard` is false and lines wait, unrendered, so `pocket-tts` is not started for nobody. A line still waiting `speech_minutes` after it was said is dropped.
+Spoken outbox (`Shuttle.Speaker`; `shuttle say` drives it; journaled across restarts). A host speaks when it has `pocket-tts`, `ffmpeg` and a player: `afplay` on macOS, `paplay` and a PulseAudio or PipeWire server on Linux, where lines go to the default speaker. A headless Linux host has no real one until something brings it, as Rex does while a phone has Rex Speaker on (a sink Rex leaves behind counts for nothing without an app connected); until then `heard` is false and lines wait, unrendered, so `pocket-tts` is not started for nobody. A line still waiting `speech_minutes` after it was said is dropped.
 
 Unaddressed requests go to the first host whose speaker is heard, this one first, else to one that can hold the line.
 

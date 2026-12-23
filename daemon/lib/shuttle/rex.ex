@@ -256,6 +256,12 @@ defmodule Shuttle.Rex do
     end
   end
 
+  @doc "Whether `client` is a Rex app (phone, tablet or desktop) that is connected now."
+  def connected_app?(%{"info" => %{"kind" => "app"}} = client),
+    do: Map.get(client, "connection_state", "connected") == "connected"
+
+  def connected_app?(_), do: false
+
   @doc """
   The app client a selection moves: the first connected one of `:platform`
   (`:macos` or `:ios`), or without a platform a macOS app before any other. A

@@ -6,7 +6,12 @@ defmodule Shuttle.Player do
   its PulseAudio or PipeWire server. A headless host's default sink is a null
   one until something brings it a speaker, as Rex does while a phone listens
   ("Rex Speaker"), so on Linux `heard?/0` can change from one line to the next.
+  A phone that drops off can leave Rex Speaker behind as the default, so that
+  sink counts only while an app is connected to Rex.
   """
+  alias Shuttle.Rex
+
+  @rex_sink "rex_speaker"
 
   # paplay keeps up to two seconds ahead of the listener by default, which a
   # stop would throw away.
@@ -17,8 +22,8 @@ defmodule Shuttle.Player do
     case program() do
       nil -> false
       "afplay" -> true
-      # A server alone is common on Linux; only a host with the voices speaks.
-      "paplay" -> not is_nil(Shuttle.Env.find_executable("pocket-tts"))
+      # A server alone is common on Linux; only a host that can render speaks.
+      "paplay" -> Enum.all?(["pocket-tts", "ffmpeg"], &Shuttle.Env.find_executable/1)
     end
   end
 
@@ -27,9 +32,23 @@ defmodule Shuttle.Player do
     case program() do
       nil -> false
       "afplay" -> true
-      "paplay" -> not is_nil(sink())
+      "paplay" -> listened?(sink())
     end
   end
+
+  defp listened?(nil), do: false
+
+  # A failed read proves nothing about the listener, so the sink stands.
+  defp listened?(@rex_sink) do
+    runner = Shuttle.Env.app(:rex_runner, Shuttle.Runner.Default)
+
+    case Rex.clients(runner, timeout_ms: 2_000) do
+      {:ok, clients} -> Enum.any?(clients, &Rex.connected_app?/1)
+      _ -> true
+    end
+  end
+
+  defp listened?(_), do: true
 
   @doc "Start playing `path`; the port sends `{port, {:exit_status, status}}` at its end."
   def play(path) do
