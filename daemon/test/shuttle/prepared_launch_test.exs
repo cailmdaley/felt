@@ -29,6 +29,10 @@ defmodule Shuttle.PreparedLaunchTest do
 
     def cmd("tmux", args, opts), do: tmux(args, opts)
 
+    # The workers are real processes, so a stop's signals must reach them: one
+    # stopped as its shell starts can outlive its terminal.
+    def cmd("kill", args, opts), do: Shuttle.Runner.Default.cmd("kill", args, opts)
+
     def cmd("ps", args, opts) do
       {output, status} = Shuttle.Runner.Default.cmd("ps", args, opts)
       prefix = Path.join(System.tmp_dir!(), "shuttle-run-")
