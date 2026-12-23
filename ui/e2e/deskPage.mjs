@@ -112,15 +112,16 @@ try {
     }
     assert.equal(await p.locator('.kbn-family').first().isVisible(), true)
 
-    // ✶ New thread is in reach wherever the Desk is scrolled, and opens the board's own form.
-    const start = p.getByRole('button', { name: 'New thread' })
-    await p.locator('.pg-desk').evaluate(el => { el.scrollTop = el.scrollHeight })
-    const reach = await start.boundingBox()
+    // The board's round ✶ stands once, at the top of the Desk, and opens the board's own form.
+    const start = p.getByRole('button', { name: /^New idea/ })
+    assert.equal(await start.count(), 1, 'one ✶ shows')
+    await p.locator('.pg-desk').evaluate(el => { el.scrollTop = 0 })
+    const disc = await start.boundingBox()
+    assert.ok(Math.abs(disc.width - disc.height) < 0.5 && disc.y + disc.height <= viewport.height, 'a disc in view')
     if (touch) {
-      assert.ok(reach.height >= 44 && reach.y + reach.height <= viewport.height, 'a thumb reaches the button at the end of the Desk')
-      const last = await p.locator('.pg-desk > .kbn-desk').evaluate(el => el.getBoundingClientRect().bottom)
-      assert.ok(last <= reach.y, 'and it covers nothing there')
-      await shot('end')
+      const at = { x: disc.x + disc.width / 2, y: disc.y + disc.height / 2 }
+      const reached = await p.evaluate(({ x, y }) => [[-21, 0], [21, 0], [0, -21], [0, 21]].every(([dx, dy]) => document.elementFromPoint(x + dx, y + dy)?.closest('.kbn-col-action')), at)
+      assert.ok(reached, 'a thumb\'s width around it presses it')
     }
     await (touch ? start.tap() : start.click())
     const form = p.getByRole('dialog', { name: 'New idea', exact: true })

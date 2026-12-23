@@ -144,7 +144,32 @@
 .kbn-desk-shelf .kbn-family-meta { font-size: var(--type-note); }
 .kbn-desk-shelf .kbn-empty { padding: 8px; }
 
-/* The two ways to make something new, in the columns' heads and the phone's folio row. */
+/* The two ways to make something new, in the columns' heads and the phone's folio row:
+   bare glyphs in a tinted disc, the verb in the button's accessible name and tooltip. */
+.kbn-col-action {
+  flex-shrink: 0;
+  position: relative;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 999px;
+  color: var(--kbn-on-pigment);
+  box-shadow: 0 2px 4px color-mix(in srgb, var(--kbn-shade) 18%, transparent);
+  font-size: var(--type-note);
+  line-height: var(--leading-solid);
+  font-family: var(--font-serif);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 120ms ease-out, transform 120ms ease-out, box-shadow 120ms ease-out;
+}
+.kbn-col-action:focus { outline: none; }
+.kbn-col-action:focus-visible {
+  /* Manuscript focus ring — a soft tinted halo in the action's own accent. */
+  transform: scale(1.06);
+  outline: none;
+}
 .kbn-col-action-draft { background: var(--kbn-owed-bright); border: 1px solid var(--kbn-owed-deep); }
 .kbn-col-action-draft:hover { background: color-mix(in srgb, var(--kbn-owed-bright) 90%, var(--kbn-paper)); }
 .kbn-col-action-draft:focus-visible { box-shadow: 0 0 0 3px color-mix(in srgb, var(--kbn-owed-bright) 40%, transparent); }
@@ -155,6 +180,7 @@
 @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   /* A touch target is 44px tall: every head and line on the phone stands a row of it. */
   :root { --kbn-desk-row: 44px; }
+  .kbn-col-action::after { content: ''; position: absolute; inset: -8px; }
   .kbn-desk-head { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-height: 28px; }
   .kbn-folio .kbn-folio-seg { gap: 6px; color: var(--kbn-ink-muted); }
   .kbn-folio .kbn-folio-tab { gap: 6px; }

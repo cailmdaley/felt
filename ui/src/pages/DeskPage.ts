@@ -94,7 +94,7 @@ const same = (a: Fiber | undefined, b: Fiber): boolean => a?.uid === b.uid && a.
  * for its age ({@link rowActs}). Tempered and discarded fibers are omitted by
  * the feed; outside Rex, a compact search bar backed by `/api/v1/palette`
  * searches all threads (including tempered), opening one beside the Desk, or
- * takes its words to the new-thread form. `✶ New thread` opens that form, the
+ * takes its words to the new-thread form. The Desk's `✶` opens that form, the
  * board's own ({@link startThread}), as does an address with `new=<words>`.
  */
 export class DeskPage {
@@ -108,7 +108,6 @@ export class DeskPage {
   private readonly opts: DeskPageOptions
   private readonly surfaces: KanbanSurfaceRenderer
   private readonly keyboard: DeskKeyboard
-  private readonly newButton = document.createElement('button')
   /** The new-thread form is on its way. */
   private starting = false
   private readonly acts: PageActions
@@ -157,7 +156,6 @@ export class DeskPage {
     this.said.setAttribute('role', 'status')
     this.said.hidden = true
     this.buildDivider()
-    this.buildNewButton()
 
     const say = (text: string): void => this.say(text)
     this.console = new ConversationConsole({ base: opts.base, openWorker: workerOpener(opts.base, say), say })
@@ -171,6 +169,11 @@ export class DeskPage {
         })
       },
       acts: card => rowActs(card, this.acts, this.console),
+      onNewIdeaClick: () => { void this.startThread() },
+    })
+    // A press on `✶` reads the form's code, so the form is on its way before the finger lifts.
+    this.deskEl.addEventListener('pointerdown', event => {
+      if (event.target instanceof Element && event.target.closest('.kbn-col-action-idea')) void loadForms().catch(() => { /* The click asks again and says so. */ })
     })
 
     this.keyboard = new DeskKeyboard(this.deskEl, address => this.open({ uid: address.uid, host: address.origin }))
@@ -181,11 +184,10 @@ export class DeskPage {
 
     if (!this.opts.route.inRex) {
       this.buildSearch()
-      this.searchEl!.append(this.newButton)
       this.el.append(this.status, this.searchEl!, this.deskEl, this.divider, this.threadPane, this.said)
       document.addEventListener('click', this.onDocumentClick)
     } else {
-      this.el.append(this.status, this.deskEl, this.divider, this.threadPane, this.newButton, this.said)
+      this.el.append(this.status, this.deskEl, this.divider, this.threadPane, this.said)
     }
 
     document.addEventListener('keydown', this.onKeydown)
@@ -613,30 +615,16 @@ export class DeskPage {
   private async startThread(words = ''): Promise<void> {
     if (this.starting) return
     this.starting = true
-    this.newButton.setAttribute('aria-busy', 'true')
+    const slow = setTimeout(() => this.say('Opening the form…'), 500)
     try {
       const { openCapture } = await loadForms()
       await openCapture({ shuttleBase: this.opts.base, board: this.feed.composite ?? undefined, start: { words }, onResult: text => this.say(text) })
     } catch {
       this.say('Couldn’t load the form; reload the page')
     } finally {
+      clearTimeout(slow)
       this.starting = false
-      this.newButton.removeAttribute('aria-busy')
     }
-  }
-
-  private buildNewButton(): void {
-    const button = this.newButton
-    button.type = 'button'
-    button.className = 'pg-desk-new'
-    button.title = 'New thread — choose its agent, effort, machine and project'
-    const mark = document.createElement('span')
-    mark.textContent = '✶'
-    mark.setAttribute('aria-hidden', 'true')
-    button.append(mark, ' New thread')
-    // The press reads the code, so the form is on its way before the finger lifts.
-    button.addEventListener('pointerdown', () => { void loadForms().catch(() => { /* The click asks again and says so. */ }) })
-    button.addEventListener('click', () => { void this.startThread() })
   }
 
   /** The line between the Desk and the thread, which a drag moves, and ←, →, Home and End while it holds the focus: the Desk's share is kept for this browser. */

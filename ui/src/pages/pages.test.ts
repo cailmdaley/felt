@@ -1966,11 +1966,17 @@ describe('the desk page', () => {
     expect(requests.filter(each => each.url === '/api/v1/palette')).toHaveLength(2)
   })
 
-  it('✶ New thread opens the board\'s form in a browser and in a Rex pane, on the feed the page holds, and says what came of it', async () => {
+  it('✶ opens the board\'s form in a browser and in a Rex pane, on the feed the page holds, and says what came of it', async () => {
     for (const search of ['', '?in=rex']) {
       openCapture.mockClear()
       const { page, feed } = await openDesk(search)
-      const button = page.el.querySelector<HTMLButtonElement>('.pg-desk-new')!
+      // The board's own glyph: in Working's head, and beside the tabs that stand for the heads on a phone.
+      const glyphs = [...page.el.querySelectorAll<HTMLButtonElement>('.kbn-col-action')]
+      expect(glyphs.map(each => [each.textContent, each.getAttribute('aria-label'), each.parentElement!.className])).toStrictEqual([
+        ['✶', 'New idea — speak it into a card', 'kbn-desk-head'],
+        ['✶', 'New idea — speak it into a card', 'kbn-col-head'],
+      ])
+      const button = glyphs[0]
       button.click()
       // A second press while the form is on its way opens no second one.
       button.click()
@@ -1981,7 +1987,6 @@ describe('the desk page', () => {
       expect(opts.start!.words).toBe('')
       expect(opts.board).toBe(feed.composite)
       expect(opts.board!.entries.length).toBeGreaterThan(0)
-      expect(button.hasAttribute('aria-busy')).toBe(false)
       opts.onResult!('Started a new thread in Rex — tap ✓', true)
       const said = page.el.querySelector<HTMLElement>(':scope > .pg-said')!
       expect([said.hidden, said.textContent]).toStrictEqual([false, 'Started a new thread in Rex — tap ✓'])

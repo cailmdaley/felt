@@ -350,32 +350,6 @@
   margin-left: 8px;
 }
 
-/* ── The Desk's two actions ───────────────────────────────────────────
-   Stash and New idea are bare glyphs in a tinted disc; the verb lives in the
-   button's accessible name and tooltip. */
-.kbn-col-action {
-  flex-shrink: 0;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border-radius: 999px;
-  color: var(--kbn-on-pigment);
-  box-shadow: 0 2px 4px color-mix(in srgb, var(--kbn-shade) 18%, transparent);
-  font-size: var(--type-note);
-  line-height: var(--leading-solid);
-  font-family: var(--font-serif);
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: background 120ms ease-out, transform 120ms ease-out, box-shadow 120ms ease-out;
-}
-.kbn-col-action:focus { outline: none; }
-.kbn-col-action:focus-visible {
-  /* Manuscript focus ring — a soft tinted halo in the action's own accent. */
-  transform: scale(1.06);
-  outline: none;
-}
 .kbn-col-list {
   flex: 1;
   overflow-y: auto;
