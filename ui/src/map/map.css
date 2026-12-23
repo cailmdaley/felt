@@ -1707,6 +1707,11 @@ html.map-page body {
     min-height: 44px;
   }
 
+  /* Room for two lines, so an answer reads as it is typed. */
+  .pg-map .map-say-input {
+    min-height: calc(2lh + 18px);
+  }
+
   .pg-map .map-pill {
     min-width: 44px;
   }

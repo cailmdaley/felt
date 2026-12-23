@@ -5,11 +5,14 @@ import { mapTerrainFixture } from '../../harness/map-fixtures.js'
 import { CountingGl } from './land/countingGl.js'
 import { Engine } from './land/engine.js'
 import { layout } from './layout.js'
+import { openCapture, type OpenCaptureOptions } from '../forms/mountForms.js'
 import { MapPage } from '../pages/MapPage.js'
 import type { TableView } from './tableCamera.js'
 import { TREE_FLAG_FIBER, TREE_FLAG_UNTENDED } from './tree.js'
 import type { AtlasLayout, LandHex, TreeRow } from './types.js'
 import { buildWorld, type World } from './world.js'
+
+vi.mock('../forms/mountForms.js', () => ({ openCapture: vi.fn(async () => {}) }))
 
 type Inside = Record<string, unknown> & {
   atlas: AtlasLayout | null
@@ -88,6 +91,7 @@ describe('MapPage', () => {
     sessionStorage.clear()
     localStorage.clear()
     vi.restoreAllMocks()
+    vi.mocked(openCapture).mockClear()
   })
 
   afterEach(() => {
@@ -612,31 +616,47 @@ describe('MapPage', () => {
     expect(page.el.querySelector('.map-surface')!.classList.contains('open')).toBe(false)
   })
 
-  it('starts work at a place, filed there and on the host its threads run on', async () => {
-    const { page, p, calls, type, press, dock } = mountWorld()
+  /** What the map asked the board's form for new work to open on. */
+  const formAsked = async (): Promise<OpenCaptureOptions> => {
+    await vi.waitFor(() => expect(openCapture).toHaveBeenCalledOnce())
+    return vi.mocked(openCapture).mock.calls[0][0]
+  }
+
+  it('starts work at a place in the form for new work, filed there and on the host its threads run on', async () => {
+    const { page, p, press, dock } = mountWorld()
     ;(p.goTarget as (t: object) => void).call(page, { kind: 'district', id: 'solstice/cross' })
-    expect(dock().hidden).toBe(true)
     press('s')
-    expect(dock().hidden).toBe(false)
-    expect(document.activeElement).toBe(dock().querySelector('textarea'))
-    expect(dock().querySelector('.map-work-foot')!.textContent).toMatch(/^Filed under Cross · runs on \w+$/)
-    type('Try the wide mask')
-    await settle()
-    const sent = calls.find(c => c.path === '/api/v1/capture')!
-    expect(String(sent.body.prompt)).toMatch(/^Try the wide mask\n/)
-    expect(String(sent.body.prompt)).toContain('`solstice/cross`')
-    expect(sent.body.origin).toBeTruthy()
+    const { start, onLaunched } = await formAsked()
+    expect(start).toMatchObject({ title: 'Start work at Cross', words: undefined, note: 'Filed under Cross', host: expect.stringMatching(/^\w+$/) })
+    expect(start!.compose!('Try the wide mask')).toMatch(/^Try the wide mask\n[^]*`solstice\/cross`/)
     expect(dock().hidden).toBe(true)
+    onLaunched!({ tmuxSession: 'capture-1', words: 'Try the wide mask\nand the narrow one', host: 'basalt' })
+    expect(page.el.querySelector('.map-toast')!.textContent).toContain('Started on basalt')
     press('w')
-    expect([...page.el.querySelectorAll('.rd-section-title')].map(el => el.textContent)).toContain('Just started')
+    const started = [...page.el.querySelectorAll('.map-surface .rd-section')].find(el => el.textContent!.includes('Just started'))!
+    expect(started.querySelector('.rd-row-name')!.textContent).toBe('Try the wide mask')
   })
 
-  it('starts work from Now with no place, leaving where it belongs to its agent', async () => {
-    const { calls, type, press } = mountWorld()
+  it('starts work with nothing selected, leaving where it belongs to its agent', async () => {
+    const { press } = mountWorld()
     press('s')
-    type('Look into the null test')
-    await settle()
-    expect(calls.find(c => c.path === '/api/v1/capture')!.body).toStrictEqual({ prompt: 'Look into the null test', message_id: expect.stringMatching(/^human-/) })
+    const { start } = await formAsked()
+    expect(start).toMatchObject({ title: 'Start something new', host: undefined, projectDir: undefined })
+    expect(start!.compose!('Look into the null test')).toBe('Look into the null test')
+  })
+
+  it('leaves the keys to a form that lies over the map', () => {
+    const { page, press } = mountWorld()
+    press('w')
+    const form = document.createElement('div')
+    form.setAttribute('role', 'dialog')
+    form.setAttribute('aria-modal', 'true')
+    document.body.append(form)
+    press('Escape')
+    expect(page.el.querySelector('.map-surface')!.classList.contains('open')).toBe(true)
+    form.remove()
+    press('Escape')
+    expect(page.el.querySelector('.map-surface')!.classList.contains('open')).toBe(false)
   })
 
   /** Two homes in one continent: Old, with six untended notes, and New, with none. */
@@ -697,23 +717,17 @@ describe('MapPage', () => {
     expect(calls.find(c => c.path === '/api/v1/felt-nest')!.body).toMatchObject({ fiber_id: 'u-0', parent: 'solstice/new' })
   })
 
-  it('hands a tidying to a worker in words the human can change before they go', async () => {
-    const { calls, go, button, dock } = mountNotes()
+  it('opens the form for new work on a tidying its worker decides by itself', async () => {
+    const { calls, go, button } = mountNotes()
     go({ kind: 'district', id: 'solstice/new' })
     expect(button('Tidy this up')).toBeUndefined()
     go({ kind: 'district', id: 'solstice/old' })
     button('Tidy this up')!.click()
-    const box = dock().querySelector('textarea')!
-    expect(box.value).toContain('Tidy the notes in Old. 6 open notes')
-    expect(box.value).toContain('ask me before changing anything')
-    box.value = `${box.value} Start with the oldest.`
-    box.dispatchEvent(new Event('input', { bubbles: true }))
-    dock().querySelector<HTMLButtonElement>('.map-say-send')!.click()
-    await settle()
-    const prompt = String(calls.find(c => c.path === '/api/v1/capture')!.body.prompt)
-    expect(prompt).toContain('Start with the oldest.')
-    expect(prompt).toContain('`solstice/old`')
-    expect(calls.some(c => c.path === '/api/v1/felt-nest')).toBe(false)
+    const { start } = await formAsked()
+    expect(start).toMatchObject({ title: 'Tidy Old', note: 'Filed under Old' })
+    expect(start!.words).toMatch(/^Tidy the notes in Old\.\n\n6 open notes [^]*best judgment/)
+    expect(start!.compose!(start!.words!)).toContain('`solstice/old`')
+    expect(calls).toStrictEqual([])
   })
 
   it('moves a note to a home that can hold it, and puts it back', async () => {

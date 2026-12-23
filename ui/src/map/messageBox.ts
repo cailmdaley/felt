@@ -1,6 +1,6 @@
-// The Fleet Map's message box: a few words to a worker, or to start one. The
-// page keeps one per thread or place and leaves it in the document while its
-// surface redraws around it, so a refresh never takes the words or the caret.
+// The Fleet Map's message box: a few words to a worker. The page keeps one
+// per thread and leaves it in the document while its surface redraws around it,
+// so a refresh never takes the words or the caret.
 
 import { daemonErrorMessage } from '../board/daemonApi.js'
 import { HumanMessageIds } from '../board/humanMessageId.js'
@@ -74,20 +74,8 @@ export class MessageBox {
     return this.input.value.trim()
   }
 
-  /** Words to start from, for the human to change; what they typed stays. */
-  suggest(text: string): void {
-    if (this.text) return
-    this.input.value = text
-    this.fit()
-    this.sync()
-  }
-
   get busy(): boolean {
     return this.sending
-  }
-
-  focus(): void {
-    this.input.focus({ preventScroll: true })
   }
 
   /** The box's one line of news: why a send failed, or nothing. */
@@ -98,7 +86,9 @@ export class MessageBox {
 
   private fit(): void {
     this.input.style.height = 'auto'
-    if (this.input.scrollHeight) this.input.style.height = `${Math.min(180, this.input.scrollHeight)}px`
+    // scrollHeight leaves the borders out; without them the last line is cut.
+    const { scrollHeight, offsetHeight, clientHeight } = this.input
+    if (scrollHeight) this.input.style.height = `${Math.min(180, scrollHeight + offsetHeight - clientHeight)}px`
   }
 
   private sync(): void {

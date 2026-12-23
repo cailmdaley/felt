@@ -5,11 +5,12 @@ import { launchBrowser } from './browser.mjs'
 
 // Work from the Fleet Map: Now lists the threads that wait with their
 // questions, a question is answered on the map and leads to the next one, and
-// a place starts work filed under it. On a phone every control fits the
-// screen, the box a thumb taps comes to the top of a full sheet, and a thread
-// opens in the iPhone's Rex. Over a full loom the notes side leads to a place
-// that has grown over, reads it and asks an agent to tidy it, and a note moves
-// to another home and back.
+// a place starts work filed under it, in the board's form for new work. On a
+// phone every control fits the screen, the box a thumb taps comes to the top
+// of a full sheet, the form's words and buttons stay in reach of a keyboard,
+// and a thread opens in the iPhone's Rex. Over a full loom the notes side
+// leads to a place that has grown over, reads it and asks an agent to tidy it,
+// and a note moves to another home and back.
 
 const url = `${pathToFileURL(resolve('harness-board-dist/index.html')).href}?page=map`
 const browser = await launchBrowser({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] })
@@ -101,12 +102,30 @@ try {
     await p.locator('.map-surface .rd-context .rd-place', { hasText: 'Engine' }).click()
     await p.locator('.map-surface .rd-title', { hasText: 'Engine' }).waitFor()
     await p.locator('.map-surface .rd-btn.start').click()
-    assert.ok(await p.locator('.map-work textarea').evaluate(el => el === document.activeElement), 'the start box takes the caret')
-    await p.keyboard.type('Measure the cache')
-    await p.locator('.map-say-send').click()
-    await p.locator('.map-toast', { hasText: 'Started' }).waitFor()
+    const form = p.locator('.app-dialog-card')
+    await form.getByText('Start work at Engine').waitFor()
+    await form.getByText('Filed under Engine').waitFor()
+    // Its threads' own host and project are chosen already, and the rest is the board's form as it is.
+    const chosen = await form.locator('.form-select').evaluateAll(els => els.map(el => el.selectedOptions[0].textContent))
+    assert.equal(chosen.length, 4, `host, project, agent and effort: ${chosen}`)
+    assert.ok(['umber', 'basalt', 'cedar'].includes(chosen[0]), `the place's own host: ${chosen}`)
+    assert.match(chosen[1], /pelagic/)
+    const words = form.locator('.capture-yap')
+    await words.fill('Measure the cache')
+    await fits(p, '.app-dialog-card, .capture-yap, .form-select, .form-btn')
+    // Keys go to the form, and Escape closes it alone.
+    await p.keyboard.press('Escape')
+    await form.waitFor({ state: 'detached' })
+    assert.equal(await title(p), 'Engine')
+    await p.locator('.map-surface .rd-btn.start').click()
+    await words.fill('Measure the cache')
+    await form.locator('.form-submit').click()
+    await p.locator('.map-toast', { hasText: `Started on ${chosen[0]}` }).waitFor()
     const [start] = await posts(p, '/api/v1/capture')
     assert.match(start.prompt, /^Measure the cache\n[^]*`pelagic\/engine`/)
+    assert.equal(start.origin, chosen[0])
+    assert.equal(start.project_dir, '/work/pelagic')
+    assert.ok(start.agent, 'the agent chosen goes with it')
     await p.locator('.map-now-btn').click()
     await p.locator('.map-surface .rd-section-title', { hasText: 'Just started' }).waitFor()
 
@@ -123,8 +142,22 @@ try {
     await overgrown.click()
     await p.locator('.map-surface .rd-title', { hasText: place }).waitFor()
     await p.locator('.map-surface .rd-btn', { hasText: 'Tidy this up' }).click()
-    assert.match(await p.locator('.map-work textarea').inputValue(), /^Tidy the notes in [^]*ask me before changing anything/)
-    await fits(p, '.map-work textarea, .map-say-send, .map-surface .rd-btn')
+    const tidy = p.locator('.app-dialog-card')
+    const asked = tidy.locator('.capture-yap')
+    await asked.waitFor()
+    assert.match(await asked.inputValue(), /^Tidy the notes in [^]*make your best judgment/)
+    await fits(p, '.app-dialog-card, .capture-yap, .form-select, .form-btn')
+    const cut = await asked.evaluate(el => el.scrollHeight - el.clientHeight)
+    assert.ok(cut <= 0, `the words are cut off by ${cut}px`)
+    if (phone) {
+      // With half the screen gone to the keyboard, Spawn is still in reach.
+      await p.setViewportSize({ width: 390, height: 480 })
+      const spawn = await tidy.locator('.form-submit').boundingBox()
+      assert.ok(spawn.y >= 0 && spawn.y + spawn.height <= 480, `Spawn is off the screen: ${JSON.stringify(spawn)}`)
+      await p.setViewportSize({ width: 390, height: 844 })
+    }
+    await tidy.locator('.form-cancel').click()
+    await tidy.waitFor({ state: 'detached' })
 
     // The place is a note of its own: it is read over the map, and back returns to it.
     await p.locator('.map-surface .rd-btn.read').click()
