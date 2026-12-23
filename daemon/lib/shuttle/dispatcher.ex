@@ -169,6 +169,7 @@ defmodule Shuttle.Dispatcher do
           create_worker(fiber_id, agent, work_dir, runner, prompt_context, resume_intent,
             poller: Keyword.get(opts, :poller),
             identity_token: Keyword.get(opts, :identity_token),
+            identity_to: Keyword.get(opts, :identity_to),
             felt_store: felt_store,
             uid: uid,
             launch_evidence: Shuttle.Continuation.launch_evidence?(fiber),
@@ -1510,12 +1511,8 @@ defmodule Shuttle.Dispatcher do
             # actually known.
             append_session_ledger(fiber_id, uuid, opts)
 
-            if poller = Keyword.get(opts, :poller) do
-              send(
-                poller,
-                {:dispatched_identity, fiber_id, Keyword.get(opts, :identity_token), uuid}
-              )
-            end
+            if caller = opts[:identity_to],
+              do: send(caller, {:dispatched_identity, fiber_id, opts[:identity_token], uuid})
 
             if label == "dispatch marker",
               do:

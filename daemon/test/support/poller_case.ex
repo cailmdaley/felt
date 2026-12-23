@@ -207,10 +207,7 @@ defmodule Shuttle.Test.PollerCase do
   # `poll_cycles` to tick. Callers pass a poll_interval_ms far longer than the
   # test, so no further cycle can start behind the assertions.
   def settle_poller!(poller) do
-    assert wait_until(fn ->
-             state = :sys.get_state(poller, @state_timeout)
-             state.poll_cycles > 0 and not state.poll_check_in_progress
-           end)
+    assert wait_until(fn -> settled?(:sys.get_state(poller, @state_timeout)) end)
 
     :ok
   end
@@ -221,7 +218,11 @@ defmodule Shuttle.Test.PollerCase do
 
     send(poller, :run_poll_cycle)
 
-    assert wait_until(fn -> :sys.get_state(poller, @state_timeout).poll_cycles > before end)
+    assert wait_until(fn ->
+             state = :sys.get_state(poller, @state_timeout)
+             state.poll_cycles > before and settled?(state)
+           end)
+
     await_publication!(poller)
     :ok
   end
@@ -241,28 +242,33 @@ defmodule Shuttle.Test.PollerCase do
            )
   end
 
-  # Every trace the `:dbg` relay has forwarded from `poller`, oldest first, then
-  # tracing stops. `trace_delivered` returns once the runtime has handed all of
-  # the poller's traces so far to the tracer; a sentinel sent to the tracer
-  # after that is relayed after them, so receiving it means nothing is still in
-  # flight. (A non-`:call` sentinel, so the tracer does not suspend the sender.)
-  def drain_dbg_relay!(poller) do
-    ref = :erlang.trace_delivered(poller)
-    assert_receive {:trace_delivered, ^poller, ^ref}
-    {:ok, tracer} = apply(:dbg, :get_tracer, [])
-    sentinel = make_ref()
-    send(tracer, {:trace, self(), :dbg_sentinel, sentinel})
-    traces = receive_dbg_relay_until(sentinel, [])
-    apply(:dbg, :stop_clear, [])
-    traces
+  # Traces calls of `Shuttle.FS` functions in `pids` until the test ends. A trace
+  # session and not `:dbg`, whose tracer pauses each process it hears from: with
+  # `:new` in `pids` those are other tests' processes too, and one paused in the
+  # last half millisecond of a sleep never wakes (erlang/otp#12300).
+  def trace_fs_calls!(pids, names) do
+    session = :trace.session_create(:poller_fs_calls, self(), [])
+    on_exit(fn -> :trace.session_destroy(session) end)
+    Code.ensure_loaded!(Shuttle.FS)
+    for name <- names, do: 1 = :trace.function(session, {Shuttle.FS, name, 1}, true, [:local])
+    for pid <- pids, do: :trace.process(session, pid, true, [:call])
+    session
   end
 
-  def receive_dbg_relay_until(sentinel, acc) do
+  # The calls traced since the last time this was asked, oldest first, as
+  # `{name, path}`. `delivered` answers once every trace so far has been sent.
+  def fs_calls!(session) do
+    ref = :trace.delivered(session, :all)
+    assert_receive {:trace_delivered, :all, ^ref}, 30_000
+    received_fs_calls([])
+  end
+
+  defp received_fs_calls(calls) do
     receive do
-      {:dbg_relay, {:trace, _pid, :dbg_sentinel, ^sentinel}} -> Enum.reverse(acc)
-      {:dbg_relay, msg} -> receive_dbg_relay_until(sentinel, [msg | acc])
+      {:trace, _pid, :call, {Shuttle.FS, name, [path]}} ->
+        received_fs_calls([{name, to_string(path)} | calls])
     after
-      30_000 -> flunk("the :dbg relay never forwarded its sentinel")
+      0 -> Enum.reverse(calls)
     end
   end
 
@@ -385,7 +391,7 @@ defmodule Shuttle.Test.PollerCase do
     end)
 
     notify_worker_exit(poller, fiber_id)
-    :sys.get_state(poller, @state_timeout)
+    await_operations!(poller)
     await_publication!(poller)
   end
 
@@ -741,5 +747,6 @@ defmodule Shuttle.Test.PollerCase do
     %{pid: watcher, session: session} = Poller.worker_status(poller, fiber_id)
     MockRunner.remove_tmux_session(session)
     send(poller, {:worker_exited, fiber_id, watcher, session, :normal_exit})
+    await_operations!(poller)
   end
 end

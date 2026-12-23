@@ -620,7 +620,9 @@ defmodule ShuttleWeb.LifecycleControllerTest do
 
     def cmd("shuttle", ["-C", _store, verb | _] = args, opts)
         when verb in ["role", "seat", "channel", "ask", "close"] do
-      send(Shuttle.Env.app(:seat_writer_observer), {:seat_writer, self(), args})
+      # The process that started this one: the Poller, for one of its operations.
+      writer = hd(Process.get(:"$callers"))
+      send(Shuttle.Env.app(:seat_writer_observer), {:seat_writer, writer, args})
       Shuttle.Runner.Default.cmd("shuttle", args, opts)
     end
 
@@ -654,7 +656,7 @@ defmodule ShuttleWeb.LifecycleControllerTest do
     refute_receive {:seat_writer, _, ["-C", _, "close" | _]}, 100
   end
 
-  test "role, seat and channel edits and the board's ask-clear execute in the Poller" do
+  test "role, seat and channel edits and the board's ask-clear are written by the Poller" do
     store = fixture_store!("shuttle-seat-serialized", "tests/hub", "Hub")
     install_fake_cli!()
     Shuttle.Test.Env.put_app_env(:seat_writer_observer, self())

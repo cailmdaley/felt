@@ -45,6 +45,7 @@ defmodule Shuttle.Poller do
     Eligibility,
     Launch,
     Migration,
+    Operations,
     Publisher,
     Pulse,
     SessionReconciliation,
@@ -53,6 +54,9 @@ defmodule Shuttle.Poller do
   }
 
   @default_poll_interval_ms 30_000
+  # Within the 5 s a supervisor gives a stopping child.
+  # How soon to look again for a moment when no operation runs.
+  @busy_retry_ms 500
   # A stuck felt/SSH read must not permanently stop reconciliation. The
   # watchdog reaps the tracked task before advancing the poller's clock; the
   # cycle token fences results and a phase reference fences stale watchdogs.
@@ -338,6 +342,8 @@ defmodule Shuttle.Poller do
       # set by `was_running` — members re-dispatch, only non-members land here
       # (runtime-observation, never stale on-disk markers).
       parked_launches: %{},
+      # Rows the last cycle would have launched but had no slot for, in order.
+      unlaunched: [],
       # %{store => rows} — the last SUCCESSFUL `shuttle ls` listing per
       # store, retained VERBATIM (no reshape: `created_at`, `tempered`, `slug`,
       # … survive exactly as Shuttle emitted them). Refreshed on every successful
@@ -359,6 +365,14 @@ defmodule Shuttle.Poller do
       # `POST /fiber/create` dispatches on the next tick, not the next full
       # scan. A full scan that started after an id's announcement retires it.
       announced_ids: %{},
+      # The acts running beside the Poller (`Shuttle.Poller.Operations`), and
+      # in one's copy of this state the Poller it reports to and the worker
+      # slots that other launches held as it started.
+      operations: %{next: 1, queue: [], active: %{}, answers: []},
+      owner: nil,
+      launching: 0,
+      # A finished act asked for a fresh poll while one was reading.
+      poll_again: false,
       # Per-store full-scan cadence.
       discovery: %{},
       published_table: nil,
@@ -983,9 +997,7 @@ defmodule Shuttle.Poller do
       end
 
     host =
-      to_string(
-        Keyword.get(opts, :own_host_id, Shuttle.Poller.HostIdentity.cached_daemon_host())
-      )
+      to_string(Keyword.get(opts, :own_host_id, Shuttle.Poller.HostIdentity.cached_daemon_host()))
 
     Shuttle.Poller.HostIdentity.put_server_host(self_ref, host)
 
@@ -1237,8 +1249,16 @@ defmodule Shuttle.Poller do
     do: {:reply, {:error, {:boot_hold, hold}}, state}
 
   def handle_call(request, from, state) do
-    transition_call(request, from, state)
+    case operation(request, state) do
+      nil ->
+        transition_call(request, from, state)
+
+      opts ->
+        {:noreply,
+         start_operation(state, request, &transition_call(request, nil, &1), [from: from] ++ opts)}
+    end
     |> publish_after_transition(request)
+    |> send_answers()
   end
 
   @impl true
@@ -1259,18 +1279,145 @@ defmodule Shuttle.Poller do
     do: {:noreply, state}
 
   def handle_info(message, state) do
-    transition_info(message, state)
+    with :unknown <- Operations.handle(message, state),
+         nil <- operation(message, state) do
+      transition_info(message, state)
+    else
+      {:ok, state} ->
+        {:noreply, state}
+
+      opts ->
+        {:noreply,
+         start_operation(
+           state,
+           message,
+           &transition_info(message, &1),
+           [background: true] ++ opts
+         )}
+    end
     |> publish_after_transition(message)
+    |> send_answers()
   end
 
+  # What a request or message holds when it runs beside the Poller
+  # (`Shuttle.Poller.Operations`), or nil for one the Poller handles itself.
+  # The transition of the same message does the work, on the operation's copy.
+  defp operation({:dispatch, id, opts}, state) do
+    keys = operation_keys(state, id, conversation_keys(state, id, opts[:resume_session]))
+    [keys: keys, launch: true]
+  end
+
+  defp operation({:claim_session, id, session, opts}, state) do
+    keys = [:identity, session | conversation_keys(state, id, opts[:session_uuid])]
+    [keys: operation_keys(state, id, keys)]
+  end
+
+  defp operation({:kill_session, id}, state), do: [keys: operation_keys(state, id)]
+
+  defp operation({:kill_terminal, name}, state) do
+    case Enum.find(state.running, fn {_key, meta} -> meta.session == name end) do
+      {key, meta} -> [keys: [name | worker_names(key, meta)]]
+      nil -> [keys: [name, Shuttle.ULID.from_tmux(name)]]
+    end
+  end
+
+  # A repeat of a capture under way waits for it, and answers its launch.
+  defp operation({:capture, _, opts}, _state) do
+    id = opts[:message_id]
+    [keys: if(is_binary(id), do: [{:capture, id}], else: [])]
+  end
+
+  # An admission is a read of memory once the fiber is known.
+  defp operation({:admit_inbox_launch, id}, state) do
+    known? = running_key(state, id) != nil or is_map_key(state.uid_slug_index, id)
+    [keys: operation_keys(state, id), inline: known?]
+  end
+
+  defp operation({:lifecycle_transition, _, %{fiber_id: slug, uid: uid}, _}, state),
+    do: [keys: [slug, uid | known_names(state, uid || slug)]]
+
+  defp operation({:lifecycle_transition, _, id, _}, state),
+    do: [keys: operation_keys(state, id)]
+
+  defp operation({:migrate, _, _, _}, _state), do: [keys: [], inline: true, exclusive: true]
+  defp operation(:sync, _state), do: [keys: [], inline: true, barrier: true]
+
+  defp operation({:captured_session, id, _, _, _}, state),
+    do: [keys: operation_keys(state, id, [:identity])]
+
+  defp operation({kind, id, _, _}, state)
+       when kind in [:fallback_started, :identity_capture_failed],
+       do: [keys: operation_keys(state, id)]
+
+  defp operation({kind, id, _}, state) when kind in [:retry_identity, :retry_prepared_dispatch],
+    do: [keys: operation_keys(state, id)]
+
+  defp operation({:worker_exited, id, _, _, _}, state), do: [keys: operation_keys(state, id)]
+  defp operation(_message, _state), do: nil
+
+  defp start_operation(state, message, act, opts) do
+    run = fn copy ->
+      case act.(copy) do
+        {:reply, reply, next} -> {reply, next}
+        {:noreply, next} -> {nil, next}
+      end
+    end
+
+    Operations.enqueue(state, [label: operation_label(message), run: run] ++ opts)
+  end
+
+  defp operation_label(message) when is_tuple(message) do
+    kind = elem(message, 0)
+    if is_binary(elem(message, 1)), do: "#{kind} #{elem(message, 1)}", else: "#{kind}"
+  end
+
+  defp operation_label(message), do: to_string(message)
+
+  # Every name a fiber goes by, so that two acts on it share one however each
+  # was addressed.
+  defp operation_keys(state, id, more \\ []) do
+    case known_names(state, id) do
+      [] -> {:resolve, id, more}
+      names -> [id | names ++ more]
+    end
+  end
+
+  defp known_names(state, id) do
+    tracked = running_key(state, id)
+    cached = cached_fiber(state, id)
+
+    if(tracked, do: worker_names(tracked, state.running[tracked]), else: []) ++
+      if(cached, do: [cached["id"], cached["uid"], cached["slug"]], else: []) ++
+      Enum.filter([state.uid_slug_index[id]], & &1)
+  end
+
+  defp worker_names(key, meta), do: [key, fiber_address(meta), metadata_uid(meta)]
+
+  # A launch may resume its fiber's last conversation, or one it is given. No
+  # claim may bind that conversation to another fiber meanwhile.
+  defp conversation_keys(state, id, given) do
+    last = get_in(cached_fiber(state, id) || %{}, ["shuttle", "runtime", "session_uuid"])
+    for uuid <- [last, given], is_binary(uuid), uuid != "", do: {:conversation, uuid}
+  end
+
+  defp send_answers({:noreply, state}), do: {:noreply, Operations.send_answers(state)}
+  defp send_answers({:reply, reply, state}), do: {:reply, reply, Operations.send_answers(state)}
+
   defp initialize_publication(%State{} = state), do: Publisher.initialize_publication(state)
-  defp published_lookup(server, key, default), do: Publisher.published_lookup(server, key, default)
-  defp publish_after_transition(result, message), do: Publisher.publish_after_transition(result, message)
+
+  defp published_lookup(server, key, default),
+    do: Publisher.published_lookup(server, key, default)
+
+  defp publish_after_transition(result, message),
+    do: Publisher.publish_after_transition(result, message)
+
   defp publication_signature(state), do: Publisher.publication_signature(state)
   defp publish_projection(%State{} = state), do: Publisher.publish_projection(state)
   defp offer_local_feed(state), do: Publisher.offer_local_feed(state)
   defp log_cold_feed_once(server, cache), do: Publisher.log_cold_feed_once(server, cache)
-  defp published_worker_view(server, fiber_id), do: Publisher.published_worker_view(server, fiber_id)
+
+  defp published_worker_view(server, fiber_id),
+    do: Publisher.published_worker_view(server, fiber_id)
 
   defp transition_info(
          {:deliver_thread_results, _, _, _} = request,
@@ -1307,18 +1454,6 @@ defmodule Shuttle.Poller do
       {:noreply, state}
     else
       {:noreply, publish_projection(state)}
-    end
-  end
-
-  defp transition_info({:dispatched_identity, fiber_id, token, uuid}, state) do
-    case running_worker(state, fiber_id) do
-      %{identity_token: ^token} when not is_nil(token) ->
-        key = running_key(state, fiber_id)
-
-        {:noreply, put_running(state, key, Map.put(state.running[key], :session_uuid, uuid))}
-
-      _ ->
-        {:noreply, state}
     end
   end
 
@@ -1556,13 +1691,14 @@ defmodule Shuttle.Poller do
        when not is_nil(hold) do
     # A reconciliation hold is stronger than boot quarantine. No discovery,
     # adoption, cron, was-running exemption or force launch runs through it.
-    state = recover_migrations(state)
+    state = if Operations.idle?(state), do: recover_migrations(state), else: state
 
     if state.reconciliation_hold do
-      {:noreply, schedule_tick(state, state.poll_interval_ms)}
+      delay = if Operations.idle?(state), do: state.poll_interval_ms, else: @busy_retry_ms
+      {:noreply, schedule_tick(state, delay)}
     else
       Enum.each(state.running, fn {_, meta} -> stop_watcher(meta) end)
-      state = SessionReconciliation.adopt_orphans(%{state | running: %{}})
+      state = SessionReconciliation.readopt(%{state | running: %{}})
       send(self(), :run_poll_cycle)
       {:noreply, state}
     end
@@ -1699,7 +1835,8 @@ defmodule Shuttle.Poller do
       |> note_start_stalls()
       |> offer_local_feed()
       |> Map.update!(:poll_cycles, &(&1 + 1))
-      |> schedule_tick(state.poll_interval_ms)
+      |> Map.put(:poll_again, false)
+      |> schedule_tick(if state.poll_again, do: 0, else: state.poll_interval_ms)
 
     {:noreply, state}
   end
@@ -1781,8 +1918,8 @@ defmodule Shuttle.Poller do
     {:noreply, state}
   end
 
-  # A no-op: its reply means every earlier transition has been handled and its
-  # reader projections published.
+  # A no-op: its reply means every earlier transition has been handled, the acts
+  # they started have finished, and the reader projections are published.
   defp transition_call(:sync, _from, state), do: {:reply, :ok, state}
 
   defp transition_call(:cpu_memory_measurements, _from, %State{} = state) do
@@ -1846,6 +1983,13 @@ defmodule Shuttle.Poller do
     else
       {:reply, :ok, state}
     end
+  end
+
+  # An operation's change to the pulses, which this process alone keeps.
+  defp transition_call({:save_pulses, changed, gone}, _from, state) do
+    pulses = state.pulses |> Map.drop(gone) |> Map.merge(changed)
+    state = persist_pulses(state, pulses)
+    {:reply, if(state.pulses == pulses, do: :ok, else: :error), state}
   end
 
   defp transition_call({:refresh_document, fiber_id}, _from, state) do
@@ -2424,8 +2568,9 @@ defmodule Shuttle.Poller do
            %{state | parked_launches: %{}}}
 
         true ->
-          # Slots full, no quarantine: nothing to park, nothing to dispatch.
-          {[], %{state | parked_launches: %{}}}
+          # Slots full, no quarantine: nothing to park, nothing to dispatch. What
+          # waited for a slot still does: a launch under way may give one back.
+          {state.unlaunched, %{state | parked_launches: %{}}}
       end
 
     # Two fibers sharing a project_dir both survive the eligibility sweep (it is
@@ -2434,17 +2579,64 @@ defmodule Shuttle.Poller do
     # Both may take the same checkout: workers sharing a project_dir is
     # allowed, and shuttle has no opinion about it.
     state =
-      Enum.reduce(dispatchable, state, fn fiber, state_acc ->
-        if available_slots(state_acc) <= 0 do
-          state_acc
-        else
-          dispatch_pulse_or_work(state_acc, fiber)
-        end
-      end)
+      %{state | unlaunched: dispatchable}
+      |> launch_next()
       |> deliver_pulses(candidates)
 
     {state, procs}
   end
+
+  @doc false
+  # Start what the last cycle chose, in its order, while there are slots. Called
+  # again when a launch ends with no worker, so that its slot goes to the next.
+  def launch_next(%State{unlaunched: [row | later]} = state) do
+    if available_slots(state) > 0 do
+      %{state | unlaunched: later}
+      |> start_chosen(launch_names(state, row), "launch", &launch_chosen(&1, row),
+        launch: true,
+        crashed: &(&1 |> record_dispatch_failure(row, :launch_crashed) |> launch_next())
+      )
+      |> launch_next()
+    else
+      state
+    end
+  end
+
+  def launch_next(state), do: state
+
+  # The listing chose this fiber a moment ago; its document says whether it
+  # still should start.
+  defp launch_chosen(state, row) do
+    fiber =
+      case fetch_fiber_full(runtime_key_for_fiber(row), state) do
+        {:ok, fiber} -> fiber
+        {:error, _} -> row
+      end
+
+    state =
+      if available_slots(state) > 0 and released?(fiber, state),
+        do: dispatch_pulse_or_work(state, fiber),
+        else: state
+
+    {unless(is_map_key(state.running, runtime_key_for_fiber(row)), do: :slot_unused), state}
+  end
+
+  # A contract skew may have begun since the poll chose it.
+  defp released?(fiber, state) do
+    eligible = filter_eligible([fiber], state)
+
+    if state.boot_quarantine or not state.contract_check.ok,
+      do: match?({[_], _}, park_autonomous_launches(eligible, state)),
+      else: eligible != []
+  end
+
+  @doc false
+  def fiber_names(fiber), do: [runtime_key_for_fiber(fiber), fiber["id"], fiber["uid"]]
+
+  @doc false
+  # A launch also holds the conversation it may resume.
+  def launch_names(state, fiber),
+    do: fiber_names(fiber) ++ conversation_keys(state, fiber["id"], nil)
 
   # A due pulse tick, like a due standing occurrence, is a schedule the human
   # installed: the boot quarantine does not hold it. A contract skew or a
@@ -2882,7 +3074,8 @@ defmodule Shuttle.Poller do
         cli = worker_cli(meta, fiber)
 
         cond do
-          not is_binary(uuid) or Map.get(meta, :transcript_seen) == uuid or
+          not is_binary(uuid) or Operations.busy?(state, worker_names(key, meta)) or
+            Map.get(meta, :transcript_seen) == uuid or
               Map.get(meta, :quiet_resume, false) ->
             {key, meta}
 
@@ -2978,7 +3171,9 @@ defmodule Shuttle.Poller do
     activity = session_activity()
 
     Enum.reduce(state.running, state, fn {key, meta}, state ->
-      if Map.get(meta, :dispatch_mirror_pending) do
+      # A binding settles against every other one, so it waits for any being made.
+      if Map.get(meta, :dispatch_mirror_pending) ||
+           Operations.busy?(state, [:identity | worker_names(key, meta)]) do
         state
       else
         fiber_id = fiber_address(meta)
@@ -3228,14 +3423,13 @@ defmodule Shuttle.Poller do
     end
   end
 
+  # The dispatcher names the session it assigned to the process that dispatched.
   @doc false
   def consume_dispatched_identity(state, fiber_id, identity_token) do
     receive do
       {:dispatched_identity, ^fiber_id, ^identity_token, uuid} ->
-        {:noreply, state} =
-          transition_info({:dispatched_identity, fiber_id, identity_token, uuid}, state)
-
-        state
+        key = running_key(state, fiber_id)
+        put_running(state, key, Map.put(state.running[key], :session_uuid, uuid))
     after
       0 -> state
     end
@@ -3420,9 +3614,13 @@ defmodule Shuttle.Poller do
   end
 
   defp remember_capture(state, id, {:ok, launched}) when is_binary(id),
-    do: %{state | captures: Enum.take([{id, launched} | state.captures], @captures_kept)}
+    do: remember_captures(state, [{id, launched}])
 
   defp remember_capture(state, _id, _result), do: state
+
+  @doc false
+  def remember_captures(state, latest),
+    do: %{state | captures: Enum.take(latest ++ state.captures, @captures_kept)}
 
   defp dispatch_request(state, fiber_id, opts),
     do: Launch.dispatch_request(state, fiber_id, opts)
@@ -3481,8 +3679,9 @@ defmodule Shuttle.Poller do
   # active in them, be re-adopted, and be killed during its own final act.
   # `sessions` is this cycle's `list_shuttle_sessions/1` scan.
   defp reconcile(%State{} = state, sessions, listings_ok?, listed, document_cache) do
-    state = %{state | orphans: []}
-    before = state.running
+    # A missing worker stays reported for one poll interval.
+    shown_since = System.system_time(:millisecond) - state.poll_interval_ms
+    state = %{state | orphans: Enum.filter(state.orphans, &(&1.detected_at > shown_since))}
 
     state =
       case sessions do
@@ -3490,55 +3689,91 @@ defmodule Shuttle.Poller do
         _incomplete -> state
       end
 
-    state = reconcile_missing_running_sessions(state)
+    state
+    |> reconcile_missing_running_sessions(sessions)
+    |> SessionReconciliation.reconcile_orphaned_sessions(sessions, listings_ok?)
+  end
 
-    # The cycle's inventory predates these confirmed stops. Do not reap or
-    # re-adopt the retired worker again from that stale positive observation.
-    retired = for {key, meta} <- before, not Map.has_key?(state.running, key), do: meta.session
+  @doc false
+  # Do on a worker or fiber, beside the poller, what the poll chose for it. A
+  # fiber that already has an act in flight is left to the next poll; one that is
+  # only being looked at gets its act after the look.
+  def start_chosen(%State{} = state, names, label, run, opts \\ []) do
+    if Operations.acting?(state, names),
+      do: state,
+      else: enqueue_chosen(state, names, "#{label} #{hd(names)}", run, opts)
+  end
 
-    sessions =
-      case sessions do
-        {complete, names} when complete in [:ok, :partial] -> {complete, names -- retired}
-        error -> error
-      end
+  # A look at a tracked worker, once, after whatever its fiber has in flight:
+  # it finds the worker as that left it.
+  defp look_at(%State{} = state, names, label, run) do
+    label = "#{label} #{hd(names)}"
 
-    SessionReconciliation.reconcile_orphaned_sessions(state, sessions, listings_ok?)
+    if Operations.open?(state, label),
+      do: state,
+      else: enqueue_chosen(state, names, label, run, look: true)
+  end
+
+  # Nothing the poll chose runs through a reconciliation hold that began since.
+  defp enqueue_chosen(state, names, label, run, opts) do
+    run = fn state -> if state.reconciliation_hold, do: {nil, state}, else: run.(state) end
+    Operations.enqueue(state, [label: label, keys: names, run: run, background: true] ++ opts)
   end
 
   defp reconcile_worker_exits(%State{} = state, listed, document_cache) do
     rows = Enum.group_by(listed, &runtime_key_for_fiber/1)
 
-    Enum.reduce(state.running, state, fn {runtime_key, meta}, state_acc ->
-      with false <- listed_working?(rows[runtime_key], document_cache[runtime_key], meta),
-           {:ok, fiber} <- fetch_fiber_full(runtime_key, state_acc),
-           fiber = with_run_launch(fiber, meta),
-           true <- Shuttle.Lifecycle.exit_ends_worker?(fiber) do
-        SessionReconciliation.reap_exited_session(
-          state_acc,
-          fiber_address(meta),
-          fiber,
-          meta.session,
-          runtime_key
-        )
-      else
-        _ -> state_acc
+    Enum.reduce(state.running, state, fn {key, meta}, state ->
+      names = worker_names(key, meta)
+      reap = &reap_exited(&1, key, meta)
+      cached = with %{entry: %{fiber: fiber}} <- document_cache[key], do: fiber
+
+      case listed_exit(rows[key] || [], cached, meta) do
+        :working -> state
+        :exited -> start_chosen(state, names, "exit of", reap)
+        :unclear -> look_at(state, names, "document of", reap)
       end
     end)
+  end
+
+  defp reap_exited(state, runtime_key, %{session: session}) do
+    with %{session: ^session} = meta <- state.running[runtime_key],
+         {:ok, fiber} <- fetch_fiber_full(runtime_key, state),
+         fiber = with_run_launch(fiber, meta),
+         true <- Shuttle.Lifecycle.exit_ends_worker?(fiber) do
+      state =
+        SessionReconciliation.reap_exited_session(
+          state,
+          fiber_address(meta),
+          fiber,
+          session,
+          runtime_key
+        )
+
+      {unless(is_map_key(state.running, runtime_key), do: :poll_again), state}
+    else
+      _ -> {nil, state}
+    end
   end
 
   # A worker's only row in this cycle's listing, showing no exit, is as good as
   # reading its document again. An exit is read afresh before it ends anything,
   # as is a missing or unreadable row, a uid that two rows share, and a document
   # the daemon read again since the listing began.
-  defp listed_working?([row], %{entry: %{fiber: cached}}, meta) do
-    row["unreadable"] in [nil, false] and
-      not Enum.any?(
-        [row, cached],
-        &Shuttle.Lifecycle.exit_ends_worker?(with_run_launch(&1, meta))
-      )
-  end
+  defp listed_exit(rows, cached, meta) do
+    seen = Enum.filter([cached | rows], &is_map/1)
 
-  defp listed_working?(_rows, _cached, _meta), do: false
+    cond do
+      Enum.any?(seen, &Shuttle.Lifecycle.exit_ends_worker?(with_run_launch(&1, meta))) ->
+        :exited
+
+      match?([%{}], rows) and is_map(cached) and hd(rows)["unreadable"] in [nil, false] ->
+        :working
+
+      true ->
+        :unclear
+    end
+  end
 
   # The tracked worker's own launch time stands over a document whose
   # `dispatched_at` lags it (a launch whose runtime marker failed to write), so
@@ -3605,24 +3840,33 @@ defmodule Shuttle.Poller do
     :ok
   end
 
-  defp reconcile_missing_running_sessions(%State{running: running} = state)
-       when map_size(running) == 0 do
-    state
+  # A worker in this cycle's inventory is there. One that is not is looked for
+  # by name before its absence ends anything.
+  defp reconcile_missing_running_sessions(%State{} = state, sessions) do
+    seen =
+      case sessions do
+        {complete, names} when complete in [:ok, :partial] -> MapSet.new(names)
+        _unknown -> MapSet.new()
+      end
+
+    Enum.reduce(state.running, state, fn {key, meta}, state ->
+      if meta.session in seen,
+        do: state,
+        else:
+          look_at(state, worker_names(key, meta), "absence of", &record_missing(&1, key, meta))
+    end)
   end
 
-  defp reconcile_missing_running_sessions(%State{} = state) do
-    Enum.reduce(state.running, state, fn {_runtime_key, %{session: session} = meta}, state_acc ->
+  defp record_missing(state, runtime_key, %{session: session}) do
+    with %{session: ^session} = meta <- state.running[runtime_key],
+         false <- already_running_session?(state, session) do
       fiber_id = fiber_address(meta)
-
-      if already_running_session?(state_acc, session) do
-        state_acc
-      else
-        Logger.info("Detected missing worker session: #{fiber_id} session=#{session}")
-        stop_watcher(meta)
-
-        record_orphaned_running_worker(state_acc, fiber_id, meta)
-      end
-    end)
+      Logger.info("Detected missing worker session: #{fiber_id} session=#{session}")
+      stop_watcher(meta)
+      {:poll_again, record_orphaned_running_worker(state, fiber_id, meta)}
+    else
+      _ -> {nil, state}
+    end
   end
 
   defp record_orphaned_running_worker(%State{} = state, fiber_id, meta) do
@@ -3941,7 +4185,10 @@ defmodule Shuttle.Poller do
   def available_slots(%State{max_concurrent_workers: :infinity}), do: :infinity
 
   def available_slots(%State{} = state) do
-    max(state.max_concurrent_workers - map_size(state.running), 0)
+    max(
+      state.max_concurrent_workers - map_size(state.running) - Operations.launching(state),
+      0
+    )
   end
 
   # A worker leaving the registry gives a claimed terminal back to the human
@@ -4434,9 +4681,10 @@ defmodule Shuttle.Poller do
     %{state | change_timer: Process.send_after(self(), :scan_changes, state.change_interval_ms)}
   end
 
-  defp protect_change_read(%{change_task: nil} = state, _id), do: state
+  @doc false
+  def protect_change_read(%{change_task: nil} = state, _id), do: state
 
-  defp protect_change_read(state, id) do
+  def protect_change_read(state, id) do
     aliases =
       Enum.flat_map(state.document_cache, fn {_key, cached} ->
         addresses = Map.take(cached.entry.fiber, ["id", "uid", "slug"]) |> Map.values()
@@ -4654,6 +4902,21 @@ defmodule Shuttle.Poller do
       | tick_timer_ref: timer_ref,
         tick_token: tick_token
     }
+  end
+
+  # An act the last poll chose has ended a run: look for its successor now.
+  @doc false
+  def poll_again(%State{poll_check_in_progress: true} = state), do: %{state | poll_again: true}
+  def poll_again(%State{} = state), do: schedule_tick(state, 0)
+
+  @doc false
+  # New watchers for the workers a crashed operation held, whose own it stopped.
+  def rewatch(%State{} = state, keys) do
+    Enum.reduce(state.running, state, fn {key, meta}, state ->
+      if Enum.any?(worker_names(key, meta), &(&1 in keys)) and not Process.alive?(meta.pid),
+        do: restart_watcher_after_failed_kill(state, fiber_address(meta), key, meta),
+        else: state
+    end)
   end
 
   defp cancel_poll_stall_timer(%State{poll_stall_timer_ref: timer_ref} = state)

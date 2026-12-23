@@ -108,10 +108,7 @@ defmodule Shuttle.ThreadReceiverTest do
     uid = Jason.decode!(json)["uid"]
 
     {:ok,
-     store: dir,
-     data: data,
-     key: "fiber:" <> uid,
-     canonical: Dispatcher.session_name("hub", uid)}
+     store: dir, data: data, key: "fiber:" <> uid, canonical: Dispatcher.session_name("hub", uid)}
   end
 
   for predecessor <- [nil, "A"] do
@@ -918,7 +915,7 @@ defmodule Shuttle.ThreadReceiverTest do
     state = :sys.get_state(poller, 30_000)
 
     cond do
-      state.poll_cycles > previous and not state.poll_check_in_progress ->
+      state.poll_cycles > previous and Shuttle.Test.PollerHelpers.settled?(state) ->
         :ok
 
       attempts == 0 ->

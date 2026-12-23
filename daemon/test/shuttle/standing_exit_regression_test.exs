@@ -1,5 +1,6 @@
 defmodule Shuttle.StandingExitRegressionTest do
   use ExUnit.Case, async: true
+  import Shuttle.Test.PollerHelpers, only: [finish_operations: 1]
   alias Shuttle.LifecycleStore
 
   defmodule FailingWriter do
@@ -123,7 +124,7 @@ defmodule Shuttle.StandingExitRegressionTest do
       settled = File.read!(c.path)
 
       assert {:ok, "left" <> _} = LifecycleStore.conclude("role", observed: c.candidate)
-      StandingRoles.reconcile_dead_standing_roles(c.state, [c.candidate], {:ok, []})
+      reconcile(c.state, [c.candidate], {:ok, []})
       assert File.read!(c.path) == settled
     end
   end
@@ -133,7 +134,7 @@ defmodule Shuttle.StandingExitRegressionTest do
     before = File.read!(c.path)
     assert c.state.running == %{}
 
-    assert StandingRoles.reconcile_dead_standing_roles(c.state, [c.candidate], {:ok, [original]}) ==
+    assert reconcile(c.state, [c.candidate], {:ok, [original]}) ==
              c.state
 
     assert File.read!(c.path) == before
@@ -141,7 +142,7 @@ defmodule Shuttle.StandingExitRegressionTest do
   end
 
   test "recovery concludes a dead run at its dispatch instant and a missed tick still fires", c do
-    StandingRoles.reconcile_dead_standing_roles(c.state, [c.candidate], {:ok, []})
+    reconcile(c.state, [c.candidate], {:ok, []})
 
     fiber = show(c.root)
     assert fiber["status"] == "active"
@@ -154,11 +155,11 @@ defmodule Shuttle.StandingExitRegressionTest do
   end
 
   test "a concluded run is skipped by recovery without a write", c do
-    StandingRoles.reconcile_dead_standing_roles(c.state, [c.candidate], {:ok, []})
+    reconcile(c.state, [c.candidate], {:ok, []})
     concluded = File.read!(c.path)
     candidate = show(c.root) |> Map.put("id", "role") |> Map.put("path", c.path)
 
-    StandingRoles.reconcile_dead_standing_roles(
+    reconcile(
       %{c.state | runner: FailingWriter},
       [candidate],
       {:ok, []}
@@ -170,16 +171,22 @@ defmodule Shuttle.StandingExitRegressionTest do
   test "a failed conclusion is retried by the next healthy absence observation", c do
     # An unavailable writer cannot conclude the run; the document remains the
     # input for the next poll, independent of the lost watcher notification.
-    StandingRoles.reconcile_dead_standing_roles(
+    reconcile(
       %{c.state | runner: FailingWriter},
       [c.candidate],
       {:ok, []}
     )
 
     refute File.read!(c.path) =~ "handed_off_at:"
-    StandingRoles.reconcile_dead_standing_roles(c.state, [c.candidate], {:ok, []})
+    reconcile(c.state, [c.candidate], {:ok, []})
     assert File.read!(c.path) =~ "handed_off_at:"
     assert File.read!(c.path) =~ "status: active"
+  end
+
+  defp reconcile(state, candidates, sessions) do
+    state
+    |> StandingRoles.reconcile_dead_standing_roles(candidates, sessions)
+    |> finish_operations()
   end
 
   defp show(root) do

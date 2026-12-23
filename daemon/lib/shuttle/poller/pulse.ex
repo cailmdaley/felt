@@ -5,7 +5,7 @@ defmodule Shuttle.Poller.Pulse do
   """
 
   alias Shuttle.Poller
-  alias Shuttle.Poller.{Eligibility, Launch, State}
+  alias Shuttle.Poller.{Eligibility, Launch, Operations, State}
 
   def pulse_rows(state) do
     Shuttle.Pulse.rows(
@@ -15,6 +15,18 @@ defmodule Shuttle.Poller.Pulse do
   end
 
   def persist_pulses(state, pulses) when state.pulses == pulses, do: state
+
+  # The Poller keeps the one copy and its file. An operation hands it the rows
+  # it changed.
+  def persist_pulses(%State{owner: owner} = state, pulses) when is_pid(owner) do
+    changed = Map.filter(pulses, fn {key, row} -> Map.fetch(state.pulses, key) != {:ok, row} end)
+    gone = Map.keys(state.pulses) -- Map.keys(pulses)
+
+    case GenServer.call(owner, {:save_pulses, changed, gone}, :infinity) do
+      :ok -> %{state | pulses: pulses}
+      _ -> state
+    end
+  end
 
   def persist_pulses(state, pulses) do
     case Shuttle.Pulse.save(pulses) do
@@ -94,7 +106,10 @@ defmodule Shuttle.Poller.Pulse do
                 end
               end,
               source: "pulse",
-              entry: %{fiber: fiber, felt_store: Poller.owning_store(Poller.fiber_address(fiber), next)}
+              entry: %{
+                fiber: fiber,
+                felt_store: Poller.owning_store(Poller.fiber_address(fiber), next)
+              }
             )
 
           case result do
@@ -132,10 +147,11 @@ defmodule Shuttle.Poller.Pulse do
         worker = Poller.running_worker(acc, Poller.fiber_address(fiber))
         sending? = Enum.any?(acc.pulse_jobs, fn {_, {job_key, _}} -> key == job_key end)
 
-        if worker && not sending? && Shuttle.Pulse.due?(row, now) do
+        if worker && not sending? && Shuttle.Pulse.due?(row, now) &&
+             not Operations.acting?(acc, Poller.fiber_names(fiber)) do
           if Shuttle.Pulse.window_reset_due?(fiber, row, now) do
             if pulse_idle?(acc, worker, fiber),
-              do: start_pulse_window(acc, fiber, now),
+              do: replace_beside(acc, fiber),
               else: acc
           else
             pulses = Shuttle.Pulse.advance(acc.pulses, fiber, now)
@@ -183,7 +199,8 @@ defmodule Shuttle.Poller.Pulse do
                       source: "pulse",
                       entry: %{
                         fiber: fiber,
-                        felt_store: Poller.owning_store(Poller.fiber_address(fiber), reserved_state)
+                        felt_store:
+                          Poller.owning_store(Poller.fiber_address(fiber), reserved_state)
                       }
                     )
                   end)
@@ -316,6 +333,21 @@ defmodule Shuttle.Poller.Pulse do
   def pulse_rejected?({:error, {:inbox_record, _}}), do: true
   def pulse_rejected?({:error, {:fiber_not_found, _}}), do: true
   def pulse_rejected?(_), do: false
+
+  defp replace_beside(state, fiber) do
+    replace = fn state ->
+      row = state.pulses[Poller.runtime_key_for_fiber(fiber)]
+      now = DateTime.utc_now()
+
+      if Shuttle.Pulse.window_reset_due?(fiber, row, now),
+        do: {nil, start_pulse_window(state, fiber, now)},
+        else: {nil, state}
+    end
+
+    Poller.start_chosen(state, Poller.launch_names(state, fiber), "pulse window of", replace,
+      launch: true
+    )
+  end
 
   defp start_pulse_window(state, fiber, now) do
     fiber_id = Poller.fiber_address(fiber)

@@ -142,7 +142,7 @@ defmodule Shuttle.DispatchIntegrationSessionResumeTest do
     %{pid: watcher, session: session} = state.running[Poller.running_key(state, id)]
     IntegrationRunner.remove_tmux_session(session)
     send(poller, {:worker_exited, id, watcher, session, :normal_exit})
-    :sys.get_state(poller)
+    await_operations!(poller)
     for _ <- 1..3, do: sync_poll_cycle!(poller)
 
     assert Poller.live_worker(poller, id) == nil

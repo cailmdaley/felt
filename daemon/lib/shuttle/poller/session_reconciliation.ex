@@ -18,7 +18,7 @@ defmodule Shuttle.Poller.SessionReconciliation do
   require Logger
 
   alias Shuttle.Poller
-  alias Shuttle.Poller.State
+  alias Shuttle.Poller.{Operations, State}
 
   # Re-adopt every live shuttle tmux session at boot. The daemon was down or
   # restarting; the workers kept running. Each live session is mapped back to its
@@ -26,6 +26,13 @@ defmodule Shuttle.Poller.SessionReconciliation do
   def adopt_orphans(%State{} = state) do
     {state, _procs} = adopt_orphans_with_procs(state)
     state
+  end
+
+  @doc false
+  # Adopt again, before anything else, what a reconciliation hold left alone.
+  def readopt(%State{adopted?: adopted?} = state) do
+    state = adopt_orphans(%{state | adopted?: false})
+    %{state | adopted?: adopted? or state.adopted?}
   end
 
   @doc false
@@ -81,12 +88,17 @@ defmodule Shuttle.Poller.SessionReconciliation do
   # A successful scan alone cannot prove absence when document discovery is
   # partial. Re-adoption publishes the live identities first; revocation then
   # touches only untracked fibers, preserving unchanged workers' epochs.
+  # It revokes what no worker holds, so it waits while a launch is under way. A
+  # look only touches a tracked worker.
   defp complete_adoption(%State{adopted?: true} = state, _listings_ok?), do: state
-  defp complete_adoption(state, false), do: state
 
-  defp complete_adoption(state, true) do
-    state = Poller.revoke_untracked_receivers(state)
-    Poller.apply_boot_verdict(%{state | adopted?: true})
+  defp complete_adoption(state, listings_ok?) do
+    if listings_ok? and Operations.only_looking?(state) do
+      state = Poller.revoke_untracked_receivers(state)
+      Poller.apply_boot_verdict(%{state | adopted?: true})
+    else
+      state
+    end
   end
 
   defp adopt_unwatched(%State{} = state, sessions) do
@@ -274,10 +286,28 @@ defmodule Shuttle.Poller.SessionReconciliation do
       # decides: an open card's worker is adopted, and so is a closed card's
       # when it launched after the closure; any other is stopped.
       {verb, fiber_id} when verb in [:adopt, :closed] ->
-        if Poller.running_key(state, fiber_id) != nil do
-          state
-        else
-          adopt_session(state, fiber_id, session)
+        uid = Shuttle.ULID.from_tmux(session)
+
+        cond do
+          Poller.running_key(state, fiber_id) != nil ->
+            state
+
+          state.adopted? ->
+            # Its worker is live, so it fills a slot already.
+            adopt = fn state ->
+              if Poller.running_key(state, fiber_id),
+                do: {nil, state},
+                else: {nil, adopt_session(state, fiber_id, session)}
+            end
+
+            Poller.start_chosen(state, [uid, fiber_id], "adoption of", adopt, launch: true)
+
+          # Until every live worker is known, the poll does nothing else first.
+          Operations.busy?(state, [uid, fiber_id]) ->
+            state
+
+          true ->
+            adopt_session(state, fiber_id, session)
         end
 
       :ambiguous ->

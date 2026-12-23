@@ -92,7 +92,7 @@ defmodule Shuttle.LifecycleModelWorkerTest do
 
     assert wait_until(fn ->
              state = :sys.get_state(poller, 30_000)
-             state.poll_cycles > cycles and not state.poll_check_in_progress
+             state.poll_cycles > cycles and Shuttle.Test.PollerHelpers.settled?(state)
            end)
 
     assert running(poller, fiber_id) != nil == (worker != "none")

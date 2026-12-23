@@ -1,7 +1,6 @@
 defmodule Shuttle.PollerTraceTest do
-  # The Poller: filesystem calls the Poller must never make, observed with `:dbg` call tracing.
-  # group: the :dbg tracer and `:dbg.stop_clear/0` are VM-wide (they clear every
-  # call-trace pattern, FileReadTrace's included).
+  # The Poller: filesystem calls the Poller must never make, observed with call tracing.
+  # group: FileReadTrace sets a VM-wide call-trace pattern.
   use Shuttle.Test.PollerCase, async: true, group: :call_trace
 
   # Catches a store-permission check ahead of the free ones: in a signed store
@@ -112,45 +111,11 @@ defmodule Shuttle.PollerTraceTest do
         felt_stores: [MockRunner.felt_root()]
       )
 
-    # `:dbg` (runtime_tools) ships on-disk with the OTP install but, unlike
-    # :logger/etc, isn't automatically on this project's code path — locate
-    # and add it so the real stdlib :dbg tracer is usable without touching
-    # mix.exs.
-    [runtime_tools_ebin] =
-      :code.root_dir()
-      |> to_string()
-      |> Path.join("lib/runtime_tools-*/ebin")
-      |> Path.wildcard()
-
-    :code.add_pathz(String.to_charlist(runtime_tools_ebin))
-    {:ok, _} = Application.ensure_all_started(:runtime_tools)
-
-    test_pid = self()
-
-    # Called via apply/3 (not a compile-time :dbg.foo(...) call) because :dbg
-    # only lands on the code path above, at runtime — the compiler can't see
-    # it ahead of time and mix's --warnings-as-errors would otherwise choke
-    # on "module :dbg is not available".
-    apply(:dbg, :tracer, [
-      :process,
-      {fn msg, n ->
-         send(test_pid, {:dbg_relay, msg})
-         n + 1
-       end, 0}
-    ])
-
-    apply(:dbg, :p, [poller, [:call]])
-    apply(:dbg, :tpl, [Shuttle.FS, :dir?, :x])
-
-    on_exit(fn -> apply(:dbg, :stop_clear, []) end)
+    trace = trace_fs_calls!([poller, :new], [:dir?])
 
     sync_poll_cycle!(poller)
-    stat_calls = drain_dbg_relay!(poller)
 
-    refute Enum.any?(stat_calls, fn
-             {:trace, _pid, :call, {Shuttle.FS, :dir?, [^sentinel_dir]}} -> true
-             _ -> false
-           end),
+    refute {:dir?, sentinel_dir} in fs_calls!(trace),
            "poller must not stat a paused fiber's project_dir " <>
              "(the status gate must run before the filesystem gate)"
 
@@ -212,43 +177,14 @@ defmodule Shuttle.PollerTraceTest do
         felt_stores: [MockRunner.felt_root()]
       )
 
-    # Same :dbg setup as the paused-sentinel test above — runtime_tools is on
-    # disk but not on this project's code path, and :dbg is reached through
-    # apply/3 so the compiler never sees an unavailable module.
-    [runtime_tools_ebin] =
-      :code.root_dir()
-      |> to_string()
-      |> Path.join("lib/runtime_tools-*/ebin")
-      |> Path.wildcard()
-
-    :code.add_pathz(String.to_charlist(runtime_tools_ebin))
-    {:ok, _} = Application.ensure_all_started(:runtime_tools)
-
-    test_pid = self()
-
-    apply(:dbg, :tracer, [
-      :process,
-      {fn msg, n ->
-         send(test_pid, {:dbg_relay, msg})
-         n + 1
-       end, 0}
-    ])
-
-    apply(:dbg, :p, [poller, [:call]])
-    apply(:dbg, :tpl, [Shuttle.FS, :dir?, :x])
-    apply(:dbg, :tpl, [Shuttle.FS, :read_link, :x])
-
-    on_exit(fn -> apply(:dbg, :stop_clear, []) end)
+    trace = trace_fs_calls!([poller, :new], [:dir?, :read_link])
 
     sync_poll_cycle!(poller)
 
     touched =
-      drain_dbg_relay!(poller)
-      |> Enum.flat_map(fn
-        {:trace, _pid, :call, {_mod, _fun, [arg]}} -> [to_string(arg)]
-        _other -> []
-      end)
-      |> Enum.filter(fn arg -> Enum.any?(home_prefixes, &String.starts_with?(arg, &1)) end)
+      for {_name, path} <- fs_calls!(trace),
+          Enum.any?(home_prefixes, &String.starts_with?(path, &1)),
+          do: path
 
     assert touched == [],
            "poller touched a TCC-protected path on a plain tick: #{inspect(touched)}"
@@ -288,52 +224,11 @@ defmodule Shuttle.PollerTraceTest do
 
     settle_poller!(poller)
 
-    # `:dbg` again — runtime_tools is on disk but not on this project's code
-    # path, and :dbg is reached through apply/3 so the compiler never sees an
-    # unavailable module.
-    [runtime_tools_ebin] =
-      :code.root_dir()
-      |> to_string()
-      |> Path.join("lib/runtime_tools-*/ebin")
-      |> Path.wildcard()
-
-    :code.add_pathz(String.to_charlist(runtime_tools_ebin))
-    {:ok, _} = Application.ensure_all_started(:runtime_tools)
-
-    test_pid = self()
-
-    apply(:dbg, :tracer, [
-      :process,
-      {fn msg, n ->
-         send(test_pid, {:dbg_relay, msg})
-         n + 1
-       end, 0}
-    ])
-
-    apply(:dbg, :p, [poller, [:call]])
-    apply(:dbg, :tpl, [Shuttle.FS, :dir?, :x])
-    apply(:dbg, :tpl, [Shuttle.FS, :read_link, :x])
-
-    on_exit(fn -> apply(:dbg, :stop_clear, []) end)
+    # The launch runs in a process of its own.
+    trace = trace_fs_calls!([poller, :new], [:dir?, :read_link])
 
     drain = fn ->
-      Stream.repeatedly(fn ->
-        receive do
-          {:dbg_relay, {:trace, _pid, :call, {mod, fun, [arg]}}} ->
-            {:ok, {mod, fun, to_string(arg)}}
-
-          {:dbg_relay, _other} ->
-            {:ok, nil}
-        after
-          0 -> :done
-        end
-      end)
-      |> Enum.take_while(&(&1 != :done))
-      |> Enum.map(fn {:ok, call} -> call end)
-      |> Enum.filter(fn
-        {_mod, _fun, arg} -> String.contains?(arg, "Mobile Documents")
-        nil -> false
-      end)
+      Enum.filter(fs_calls!(trace), fn {_name, path} -> String.starts_with?(path, home) end)
     end
 
     # Registered only now: the settling ticks above would otherwise have taken
@@ -344,7 +239,7 @@ defmodule Shuttle.PollerTraceTest do
     sync_poll_cycle!(poller)
     first = drain.()
 
-    assert first == [{Shuttle.FS, :dir?, expanded_dir}],
+    assert first == [{:dir?, expanded_dir}],
            "the dispatch attempt must stat the project_dir exactly once: #{inspect(first)}"
 
     # The refusal shows as a blocked row rather than the fiber silently

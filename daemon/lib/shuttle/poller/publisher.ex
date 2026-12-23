@@ -492,7 +492,7 @@ defmodule Shuttle.Poller.Publisher do
       {:capture, _, _} -> true
       :release_boot_quarantine -> true
       {:release_boot_quarantine, _} -> true
-      {:dispatched_identity, _, _, _} -> true
+      {:operation_settled, _, _, _} -> true
       {:captured_session, _, _, _, _} -> true
       {:fallback_started, _, _, _} -> true
       {:identity_capture_failed, _, _, _} -> true

@@ -553,7 +553,7 @@ defmodule Shuttle.InboxLaunchTest do
     %{pid: watcher, session: session} = state.running[Poller.running_key(state, id)]
     IntegrationRunner.remove_tmux_session(session)
     send(poller, {:worker_exited, id, watcher, session, :normal_exit})
-    :sys.get_state(poller)
+    await_operations!(poller)
     for _ <- 1..2, do: poll!(poller)
     after_run = read_frontmatter(host, id)
     assert after_run["status"] == "active"
@@ -732,6 +732,7 @@ defmodule Shuttle.InboxLaunchTest do
       %{pid: watcher, session: session} = :sys.get_state(poller).running[key]
       IntegrationRunner.remove_tmux_session(session)
       send(poller, {:worker_exited, id, watcher, session, :normal_exit})
+      await_operations!(poller)
       refute :sys.get_state(poller).resume_loop[key]
     end
 
@@ -767,6 +768,7 @@ defmodule Shuttle.InboxLaunchTest do
     %{pid: watcher, session: session} = :sys.get_state(poller).running[key]
     IntegrationRunner.remove_tmux_session(session)
     send(poller, {:worker_exited, id, watcher, session, :normal_exit})
+    await_operations!(poller)
 
     assert %{count: 6, opened_at: %DateTime{} = opened} =
              :sys.get_state(poller).resume_loop[key]
@@ -793,6 +795,7 @@ defmodule Shuttle.InboxLaunchTest do
     %{pid: watcher, session: session} = :sys.get_state(poller).running[key]
     IntegrationRunner.remove_tmux_session(session)
     send(poller, {:worker_exited, id, watcher, session, :normal_exit})
+    await_operations!(poller)
     assert %{count: 5, opened_at: %DateTime{}} = :sys.get_state(poller).resume_loop[key]
 
     lapse_leases()
