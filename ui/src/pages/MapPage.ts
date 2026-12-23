@@ -39,7 +39,7 @@ import {
   type Place,
   type Scene,
 } from '../map/framing.js'
-import { limit, placeAt, screenToTable, settle, tableMoves, tableToScreen, type TableView } from '../map/tableCamera.js'
+import { limit, placeAt, screenToTable, settle, squared, tableMoves, tableToScreen, type TableView } from '../map/tableCamera.js'
 import {
   IDLE,
   busy,
@@ -55,6 +55,7 @@ import { pickAt, regionAt, type CityPoint, type PlacedLabel, type RegionLookup }
 import { SelectionSurface } from '../map/SelectionSurface.js'
 import { flightBetween, type Flight } from '../map/phone/arc.js'
 import { edgeBeacons } from '../map/phone/beacons.js'
+import { Compass } from '../map/Compass.js'
 import { PhoneDock, type WalkState } from '../map/phone/PhoneDock.js'
 import { Walk, type Stop } from '../map/phone/walk.js'
 import { cityState, collectHosts, hostColor, mergeCompositeSnapshot } from '../map/states.js'
@@ -113,7 +114,9 @@ import {
   EMPTY_STRING_SET,
   LIVE_FIELDS,
   continentSizeTier,
+  farEdge,
   isNightHour,
+  rimOf,
   spreadAreaWords,
   spreadLetters,
   type LabelEntry,
@@ -281,7 +284,7 @@ export class MapPage {
   /** The labels the last frame placed, for the picker. */
   private placedLabels: PlacedLabel<LabelEntry>[] = []
   /** The eye: the place it looks at, and from how far. */
-  private view: TableView = { x: 0, z: 0, dist: 200, y: 0 }
+  private view: TableView = { x: 0, z: 0, dist: 200, y: 0, turn: 0, tilt: 0 }
   /** The height of the ground a finger took hold of. */
   private held: number | undefined
   /** What a view is framed for, kept until the map's shape or its land changes. */
@@ -302,6 +305,7 @@ export class MapPage {
   private readonly coarse = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
   /** The phone's bar, edge markers and Next pill; null where a mouse points. */
   private readonly dock: PhoneDock | null
+  private readonly compass = new Compass(() => this.fly({ ...(this.flight?.to ?? this.view), turn: 0, tilt: 0 }))
   private readonly walks: Record<WalkState, Walk> = { ask: new Walk(), working: new Walk() }
   /** What a finger's last tap replaced, so the double-tap it may begin can put it back. */
   private beforeTap: string | null = null
@@ -512,6 +516,7 @@ export class MapPage {
     this.el.append(
       this.canvasHost,
       this.hud.top,
+      this.compass.el,
       this.labelsEl,
       this.hud.chips,
       ...(this.dock ? [this.dock.edge, this.dock.bar, this.dock.next] : []),
@@ -1184,7 +1189,7 @@ export class MapPage {
     return p ? (this.upp() * p.depth) / this.view.dist : Infinity
   }
 
-  /** What views are framed for now, and the one that shows the whole world. */
+  /** What views are framed for now, turned and leaned as the map is, and the one that shows the whole world, facing north. */
   private framing(): { scene: Scene; world: TableView | null } {
     const vp = this.vp()
     const insets = this.insets()
@@ -1198,7 +1203,9 @@ export class MapPage {
       const scene = { vp, insets, limits, heights }
       this.framed = { key, scene, world: fitPlaces(this.coast, scene) }
     }
-    return this.framed
+    const { scene, world } = this.framed
+    const { turn, tilt } = this.flight?.to ?? this.view
+    return { scene: { ...scene, way: { turn, tilt } }, world }
   }
 
   /** Measure what the top bar and lens chips cover. */
@@ -1297,7 +1304,7 @@ export class MapPage {
     if (!pinned || !this.pinnedPos) return null
     if (pinned.isContinent) {
       const l = this.labelEls.find(e => e.kind === 'continent' && e.continent?.id === pinned.id)
-      return l ? (l.maxChildExtent && l.northP ? l.northP : l.p) : this.pinnedPos
+      return l ? (l.maxChildExtent && l.rim ? farEdge(l.rim, this.view.turn) : l.p) : this.pinnedPos
     }
     return pinned.isTile ? this.pinnedPos : this.roofOf(pinned)
   }
@@ -1310,8 +1317,9 @@ export class MapPage {
 
   private applyView(v: TableView): void {
     this.view = v
+    if (this.compass.show(v)) this.labelsKey = ''
     this.invalidate()
-    this.el.dataset.view = `${v.x.toFixed(3)},${v.z.toFixed(3)},${this.upp().toFixed(5)},${v.y.toFixed(3)}`
+    this.el.dataset.view = `${v.x.toFixed(3)},${v.z.toFixed(3)},${this.upp().toFixed(5)},${v.y.toFixed(3)},${v.turn.toFixed(4)},${v.tilt.toFixed(4)}`
   }
 
   /**
@@ -1569,6 +1577,8 @@ export class MapPage {
       z: number
       y: number
       dist: number
+      turn?: number
+      tilt?: number
       selection: string | null
       lens: LensState | null
       names?: boolean
@@ -1592,7 +1602,9 @@ export class MapPage {
     if (item) this.select(item, 'restore')
     else if (saved.selection === 'now:' || saved.selection === 'notes:')
       this.openNow(saved.selection === 'notes:' ? 'notes' : 'now')
-    this.setView(limit({ x: saved.x, z: saved.z, y: saved.y, dist: saved.dist }, this.framing().scene.limits))
+    const { x, z, y, dist, turn, tilt } = saved
+    const way = { turn: Number.isFinite(turn) ? turn! : 0, tilt: Number.isFinite(tilt) ? Math.min(1, Math.max(-1, tilt!)) : 0 }
+    this.setView(limit({ x, z, y, dist, ...way }, this.framing().scene.limits))
     return true
   }
 
@@ -1672,18 +1684,14 @@ export class MapPage {
       const coreTiles = this.atlas.tiles.filter(t => t.continent === c.id)
       const cx = contReg ? contReg.x : coreTiles.length ? coreTiles.reduce((acc, t) => acc + t.x, 0) / coreTiles.length : c.x
       const cz = contReg ? contReg.z : coreTiles.length ? coreTiles.reduce((acc, t) => acc + t.z, 0) / coreTiles.length : c.z
-      const minZ = coreTiles.length ? Math.min(...coreTiles.map(t => t.z)) : cz - c.reach
-      const northTiles = coreTiles.filter(t => t.z <= minZ + Math.max(2.5, (cz - minZ) * 0.32))
-      const northAvgX = northTiles.length ? northTiles.reduce((acc, t) => acc + t.x, 0) / northTiles.length : cx
-      const northX = cx * 0.65 + northAvgX * 0.35
-      const northZ = minZ + Math.min(0.5, (cz - minZ) * 0.05)
+      const rim = rimOf(coreTiles, { x: cx, z: cz }, c.reach).map(e => ({ ...e, y: this.groundAt(e.x, e.z) + 0.15 }))
       this.addLabel({
         kind: 'continent',
         isIslet,
         el: b,
         nameEl,
         p: { x: cx, y: this.groundAt(cx, cz) + 0.1, z: cz },
-        northP: { x: northX, y: this.groundAt(northX, northZ) + 0.15, z: northZ },
+        rim,
         maxChildExtent: maxChildByCont.get(c.id) ?? 0,
         continent: c,
         region: contReg,
@@ -1954,7 +1962,7 @@ export class MapPage {
     const root = this.el.getBoundingClientRect()
     const pad = 10
     const occupied: Rect[] = []
-    for (const el of [this.searchOpen ? this.searchModal : null, this.hud.menuOpen ? this.hud.menu : null]) {
+    for (const el of [this.compass.el, this.searchOpen ? this.searchModal : null, this.hud.menuOpen ? this.hud.menu : null]) {
       const r = el?.getBoundingClientRect()
       if (r && r.width > 0)
         occupied.push({ x0: r.left - root.left, y0: r.top - root.top, x1: r.right - root.left, y1: r.bottom - root.top })
@@ -2123,7 +2131,7 @@ export class MapPage {
         l.kind === 'continent' &&
         Boolean(l.maxChildExtent) &&
         (this.showNames ? sel || (upp <= TIER0 && l.maxChildExtent! / far >= COUNTRY_NAMED) : isAncestor)
-      const anchor = countriesShowing && l.northP ? l.northP : l.p
+      const anchor = countriesShowing && l.rim ? farEdge(l.rim, this.view.turn) : l.p
       const shown = tableToScreen(this.view, vp, anchor, anchor.y)
       if (!shown || (!sel && l.kind !== 'continent' && this.landscape?.hidden(anchor))) {
         l.el.style.display = 'none'
@@ -3599,9 +3607,11 @@ export class MapPage {
     const moves = tableMoves(this.vp(), this.framing().scene.limits, this.held)
     const r = step(this.gesture, e, { view: this.view, moves })
     if (r.state.mode === 'zooming' && this.gesture.mode !== 'zooming') this.undoTap()
+    const letGo = busy(this.gesture) && !busy(r.state)
     this.gesture = r.state
     if (busy(r.state)) this.invalidate()
     if (r.view !== this.view) this.setView(r.view)
+    if (letGo) this.fly(squared(this.view))
     for (const fx of r.effects) {
       if (fx.type === 'tap') {
         this.beforeTap = fx.kind === 'mouse' ? null : this.pinned ? this.selectionKey(this.pinned) : ''

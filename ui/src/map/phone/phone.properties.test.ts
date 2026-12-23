@@ -13,7 +13,7 @@ const vp = { w: 390, h: 844 }
 const TOP = 500
 const num = (min: number, max: number) => fc.double({ min, max, noNaN: true })
 const ground = fc.record({ x: num(-200, 200), z: num(-200, 200), y: num(0, 5) })
-const view: fc.Arbitrary<TableView> = fc.record({ x: num(-200, 200), z: num(-200, 200), dist: num(4, TOP), y: num(0, 3) })
+const view: fc.Arbitrary<TableView> = fc.record({ x: num(-200, 200), z: num(-200, 200), dist: num(4, TOP), y: num(0, 3), turn: num(-Math.PI, Math.PI), tilt: num(-1, 1) })
 
 describe('a flight', () => {
   it('starts and lands exactly, never jumps, and never rises past the world', () => {
@@ -46,7 +46,7 @@ describe('a flight', () => {
   })
 
   it('rises between two streets far apart, so the land between shows', () => {
-    const f = flightBetween({ x: -100, z: 0, dist: 18, y: 0 }, { x: 100, z: 0, dist: 18, y: 0 }, vp, TOP, 260)
+    const f = flightBetween({ x: -100, z: 0, dist: 18, y: 0, turn: 0, tilt: 0 }, { x: 100, z: 0, dist: 18, y: 0, turn: 0, tilt: 0 }, vp, TOP, 260)
     expect(f.at(0.5).dist).toBeGreaterThan(100)
     expect(f.at(0.5).x).toBeCloseTo(0, 6)
   })

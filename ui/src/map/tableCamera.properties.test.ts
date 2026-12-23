@@ -4,14 +4,14 @@ import { describe, expect, it } from 'vitest'
 import fc from 'fast-check'
 import type { Point } from './camera.js'
 import { IDLE, step, type GestureEvent } from './gestures.js'
-import { REACH, frame, pitchOf, screenToTable, settle, restingHeight, tableMoves, tableToScreen, wayTo, type Heights, type Limits, type TableView } from './tableCamera.js'
+import { REACH, frame, pitchOf, screenToTable, settle, restingHeight, squared, tableMoves, tableToScreen, tiltFor, wayTo, type Heights, type Limits, type TableView } from './tableCamera.js'
 
 const opts = { seed: 20261222, numRuns: 300 }
 const phone = { w: 390, h: 844 }
 const limits: Limits = { minDist: 5, maxDist: 320, minX: -400, maxX: 400, minZ: -400, maxZ: 400 }
 const num = (min: number, max: number) => fc.double({ min, max, noNaN: true })
 const viewport = fc.constantFrom(phone, { w: 844, h: 390 }, { w: 1440, h: 900 })
-const view = fc.record({ x: num(-60, 60), z: num(-60, 60), dist: num(8, 220), y: num(0, 4) }) as fc.Arbitrary<TableView>
+const view = fc.record({ x: num(-60, 60), z: num(-60, 60), dist: num(8, 220), y: num(0, 4), turn: num(-Math.PI, Math.PI), tilt: num(-1, 1) }) as fc.Arbitrary<TableView>
 const part = fc.record({ u: num(0, 1), v: num(0, 1) })
 /** The part of the screen that is never near the horizon. */
 const low = fc.record({ u: num(0, 1), v: num(0.45, 1) })
@@ -55,7 +55,7 @@ describe('the table camera', () => {
   })
 
   it('points a marker the way a place shows from the middle of the screen', () => {
-    const v: TableView = { x: 3, z: -2, dist: 60, y: 0 }
+    const v: TableView = { x: 3, z: -2, dist: 60, y: 0, turn: 0, tilt: 0 }
     expect(wayTo(v, { x: 90, z: -2 })).toBeCloseTo(0)
     expect(wayTo(v, { x: 3, z: 90 })).toBeCloseTo(Math.PI / 2)
     fc.assert(
@@ -118,8 +118,8 @@ describe('a hand on the raised land', () => {
 
   it('crosses mountains without a bob: the ground stays under the finger while the table follows', () => {
     fc.assert(
-      fc.property(num(-30, 30), num(-30, 30), num(20, 60), (x, z, dist) => {
-        let v: TableView = { x, z, dist, y: 0 }
+      fc.property(num(-30, 30), num(-30, 30), num(20, 60), num(-3, 3), num(-0.5, 1), (x, z, dist, turn, tilt) => {
+        let v: TableView = { x, z, dist, y: 0, turn, tilt }
         v = { ...v, y: restingHeight(v, alps) }
         const start = { x: 200, y: 640 }
         const y = alps(screenToTable(v, phone, start).x, screenToTable(v, phone, start).z) * 0.5
@@ -143,6 +143,79 @@ describe('a hand on the raised land', () => {
         }
       }),
       { ...opts, numRuns: 100 },
+    )
+  })
+
+  it('turns with fingers that twist, about the ground between them, while they spread and drag', () => {
+    const wide: Limits = { minDist: 1, maxDist: 1e4, minX: -1e5, maxX: 1e5, minZ: -1e5, maxZ: 1e5 }
+    const hand = fc.record({ x: num(40, 350), y: num(420, 800), gap: num(60, 300), way: num(-Math.PI, Math.PI) })
+    fc.assert(
+      fc.property(view, hand, hand, (v, h, k) => {
+        const fingers = ({ x, y, gap, way }: typeof h): [Point, Point] => {
+          const [dx, dy] = [(Math.cos(way) * gap) / 2, (Math.sin(way) * gap) / 2]
+          return [{ x: x - dx, y: y - dy }, { x: x + dx, y: y + dy }]
+        }
+        const next = tableMoves(phone, wide).pinch(v, ...fingers(h), ...fingers(k), true)
+        expect(next.dist).toBeCloseTo((v.dist * h.gap) / k.gap, 6)
+        expect(Math.cos(next.turn - v.turn + k.way - h.way)).toBeCloseTo(1, 9)
+        expect(Math.abs(next.turn)).toBeLessThanOrEqual(Math.PI + 1e-9)
+        fc.pre(inReach(v, phone, h) && inReach(next, phone, k))
+        const shown = tableToScreen(next, phone, screenToTable(v, phone, h), v.y)!
+        expect(shown.x).toBeCloseTo(k.x, 3)
+        expect(shown.y).toBeCloseTo(k.y, 3)
+      }),
+      { ...opts, numRuns: 1000 },
+    )
+  })
+
+  it('keeps the ground under both fingers when seen from straight above', () => {
+    const v: TableView = { x: 4, z: -7, dist: 40, y: 1, turn: 0.8, tilt: 1 }
+    const [a0, b0, a1, b1] = [{ x: 100, y: 500 }, { x: 260, y: 460 }, { x: 150, y: 420 }, { x: 240, y: 600 }]
+    const next = tableMoves(phone, limits).pinch(v, a0, b0, a1, b1, true)
+    for (const [p, q] of [[a0, a1], [b0, b1]]) {
+      const shown = tableToScreen(next, phone, screenToTable(v, phone, p), v.y)!
+      expect(Math.hypot(shown.x - q.x, shown.y - q.y)).toBeLessThan(6)
+    }
+  })
+
+  it('leans from nearly straight above to low over the land, and as far again after a zoom', () => {
+    fc.assert(
+      fc.property(view, fc.integer({ min: -900, max: 900 }), num(0.2, 5), (v, dy, f) => {
+        const moves = tableMoves(phone, limits)
+        const leaned = moves.lean(v, dy)
+        expect(pitchOf(leaned)).toBeGreaterThan(0.13)
+        expect(pitchOf(leaned)).toBeLessThan(1.46)
+        expect(tiltFor(pitchOf(leaned), v.dist)).toBeCloseTo(leaned.tilt, 9)
+        fc.pre(Math.abs(v.tilt) < 0.99)
+        expect(Math.sign(pitchOf(leaned) - pitchOf(v)) + 0).toBe(Math.sign(dy))
+        const nearer = moves.zoomAbout(leaned, { x: 195, y: 422 }, f)
+        expect(nearer.tilt).toBe(leaned.tilt)
+        // What it looks at stays where it was.
+        const shown = tableToScreen(leaned, phone, v, v.y)!
+        expect(shown.x).toBeCloseTo(195, 6)
+        expect(shown.y).toBeCloseTo(422, 6)
+      }),
+      opts,
+    )
+  })
+
+  it('comes to rest facing north and at its usual slope when it is all but there', () => {
+    const v: TableView = { x: 1, z: 2, dist: 40, y: 1, turn: 0.05, tilt: -0.03 }
+    expect(squared(v)).toEqual({ ...v, turn: 0, tilt: 0 })
+    const away = { ...v, turn: 1, tilt: 0.5 }
+    expect(squared(away)).toBe(away)
+  })
+
+  it('points a marker the way a place shows on a turned map', () => {
+    fc.assert(
+      fc.property(view, num(-60, 60), num(-60, 60), (v0, x, z) => {
+        const v = { ...v0, tilt: 1 }
+        const p = tableToScreen(v, phone, { x, z }, v.y)
+        fc.pre(!!p && Math.hypot(x - v.x, z - v.z) > 1)
+        const way = Math.atan2(p!.y - 422, p!.x - 195)
+        expect(Math.cos(way - wayTo(v, { x, z }))).toBeGreaterThan(0.97)
+      }),
+      opts,
     )
   })
 

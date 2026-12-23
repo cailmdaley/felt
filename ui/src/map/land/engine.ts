@@ -37,6 +37,8 @@ export interface Eye {
   /** Down from the horizon, and the view's height, radians. */
   pitch: number
   fov: number
+  /** The way it faces, radians clockwise from north. Left out, north. */
+  turn?: number
   /** Height of the table the eye leans over. Left out, it follows the ground. */
   y?: number
 }
@@ -496,14 +498,18 @@ export class Engine {
 
   /** Aim the eye for a page of `w` by `h` layout pixels. `project`, `pick` and `render` use the last aim. */
   aim(w: number, h: number): View {
-    const { x, z, dist, pitch, fov } = this.eye,
-      forward: Vec3 = [0, -Math.sin(pitch), -Math.cos(pitch)]
+    const { x, z, dist, pitch, fov, turn = 0 } = this.eye,
+      st = Math.sin(turn),
+      ct = Math.cos(turn),
+      forward: Vec3 = [st * Math.cos(pitch), -Math.sin(pitch), -ct * Math.cos(pitch)]
     // The whole camera rides over the ground, so a finger holds its place whatever the height below it.
     const back = dist * Math.cos(pitch),
-      over = dist * Math.sin(pitch)
-    const lift = this.eye.y ?? max(this.groundUnder(x, z) * 0.8, this.ground(x, z + back) + 0.35 + dist * 0.02 - over)
-    const eye: Vec3 = [x, lift + over, z + back]
-    const right: Vec3 = [1, 0, 0],
+      over = dist * Math.sin(pitch),
+      ex = x - st * back,
+      ez = z + ct * back
+    const lift = this.eye.y ?? max(this.groundUnder(x, z) * 0.8, this.ground(ex, ez) + 0.35 + dist * 0.02 - over)
+    const eye: Vec3 = [ex, lift + over, ez]
+    const right: Vec3 = [ct, 0, st],
       up = cross(right, forward)
     const near = clamp(dist * 0.02, 0.05, 3),
       far = 14000,
@@ -737,7 +743,7 @@ export class Engine {
     }
 
     const e = this.eye,
-      from = [screen.w, screen.h, w, h, e.x, e.z, e.dist, e.pitch, e.y, this.hour, this.sprawl, this.picked].join()
+      from = [screen.w, screen.h, w, h, e.x, e.z, e.dist, e.pitch, e.turn, e.y, this.hour, this.sprawl, this.picked].join()
     const passed = clamp(time - this.lastTime, 0, 0.1) * this.flow
     this.lastTime = time
     this.waterTime += passed
@@ -822,7 +828,10 @@ export class Engine {
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
     gl.enable(gl.DEPTH_TEST)
     gl.depthFunc(gl.LEQUAL)
-    const split = this.gl.soft ? 2.4 : this.gl.small ? 3.3 : 4.6,
+    // where the eye looks along the ground, or across its squares corner on, it sees more of them: a phone draws them coarser
+    const { pitch, turn = 0 } = this.eye,
+      crowd = this.gl.small ? 0.17 * Math.sin(2 * turn) ** 2 + max(0, 0.34 - pitch) : 0
+    const split = (this.gl.soft ? 2.4 : this.gl.small ? 3.3 : 4.6) * (1 - crowd),
       nodes = this.nodes(split, view)
     this.stats.nodes = nodes.length / 4
     this.stats.stood++

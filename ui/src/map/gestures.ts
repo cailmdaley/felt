@@ -1,6 +1,6 @@
 // The Fleet Map's gesture reducer: pointer events in, camera views and taps out.
 //
-// It never looks inside a view. A camera hands it `Moves`, the three ways a
+// It never looks inside a view. A camera hands it `Moves`, the ways a
 // finger can move that camera, so the same gestures drive any of them.
 //
 // One reducer serves mouse, pen and touch. Moves only record where each pointer
@@ -15,6 +15,11 @@
 //
 // Two gestures serve the hand that holds the phone: a double-tap held and
 // dragged zooms with one thumb, and a tap with two fingers steps back out.
+//
+// Two fingers can mean three things, told apart by how they set out. Sliding up
+// or down side by side leans the view, and until a finger leaves it does nothing
+// else. Anything else pinches and drags, and a pinch does not turn the map until
+// the fingers have plainly twisted; from there it turns with them.
 
 import type { Point } from './camera.js'
 
@@ -24,8 +29,10 @@ export interface Moves<V> {
   pan(v: V, from: Point, to: Point): V
   /** Step back by the factor `f` (closer below 1); the ground under `p` stays there. */
   zoomAbout(v: V, p: Point, f: number): V
-  /** From one finger pair to the next: zoom by their spread, pan by their midpoint. */
-  pinch(v: V, a0: Point, b0: Point, a1: Point, b1: Point): V
+  /** From one finger pair to the next: zoom by their spread, pan by their midpoint, and if it `turns`, turn by their twist. */
+  pinch(v: V, a0: Point, b0: Point, a1: Point, b1: Point, turns: boolean): V
+  /** Two fingers slid `dy` px down the screen: up leans the view toward the horizon, down toward straight above. */
+  lean(v: V, dy: number): V
 }
 
 export type PointerKind = 'mouse' | 'touch' | 'pen'
@@ -56,7 +63,18 @@ interface Track {
   applied: Point
 }
 
-export type GestureMode = 'idle' | 'pressed' | 'panning' | 'pinching' | 'zooming' | 'coasting' | 'waiting'
+/** `paired` is two fingers that have not yet shown what they mean. */
+export type GestureMode =
+  | 'idle'
+  | 'pressed'
+  | 'panning'
+  | 'paired'
+  | 'pinching'
+  | 'twisting'
+  | 'leaning'
+  | 'zooming'
+  | 'coasting'
+  | 'waiting'
 
 export interface GestureState {
   mode: GestureMode
@@ -75,6 +93,8 @@ export interface GestureState {
   second: boolean
   /** Two fingers that landed together and have not moved. */
   pair: { p: Point; t: number } | null
+  /** How far this pinch has twisted without turning the map, radians clockwise. */
+  twisted: number
 }
 
 export interface GestureContext<V> {
@@ -96,6 +116,12 @@ export const DOUBLE_TAP_PX = 30
 export const PAIR_TAP_MS = 350
 /** Px of thumb travel that zooms by a factor of e. */
 export const THUMB_ZOOM_PX = 130
+/** Two fingers mean something once they have moved this far together or apart, px. */
+export const PAIR_SLOP = 6
+/** How far one finger may go up or down alone before the other is taken to be holding still, px. */
+export const PAIR_WAIT = 14
+/** A pinch turns the map once it has twisted this far, radians. */
+export const TWIST_SLOP = 0.18
 export const VELOCITY_WINDOW_MS = 80
 /** Release speed above which a touch drag coasts, px/ms. */
 export const COAST_START = 0.25
@@ -120,10 +146,31 @@ export const IDLE: GestureState = {
   lastTap: null,
   second: false,
   pair: null,
+  twisted: 0,
 }
 
 const slop = (kind: PointerKind): number => (kind === 'mouse' ? SLOP_MOUSE : SLOP_TOUCH)
 const dist = (a: Point, b: Point): number => Math.hypot(a.x - b.x, a.y - b.y)
+
+/** How far the line from one finger to the other turned, radians clockwise, the short way round. */
+export function twistOf(a0: Point, b0: Point, a1: Point, b1: Point): number {
+  const d = Math.atan2(b1.y - a1.y, b1.x - a1.x) - Math.atan2(b0.y - a0.y, b0.x - a0.x)
+  return d - 2 * Math.PI * Math.round(d / (2 * Math.PI))
+}
+
+/** What two fingers mean by how they have moved since they landed; null while that could be anything. */
+function meant(a: Track, b: Track): 'leaning' | 'pinching' | null {
+  const da = { x: a.cur.x - a.start.x, y: a.cur.y - a.start.y }
+  const db = { x: b.cur.x - b.start.x, y: b.cur.y - b.start.y }
+  const both = { x: (da.x + db.x) / 2, y: (da.y + db.y) / 2 }
+  const together = Math.hypot(both.x, both.y)
+  const apart = Math.hypot(da.x - db.x, da.y - db.y) / 2
+  if (Math.max(together, apart) < PAIR_SLOP) return null
+  if (Math.abs(both.y) < 1.7 * Math.abs(both.x) || da.y * db.y < 0) return 'pinching'
+  if (Math.min(Math.abs(da.y), Math.abs(db.y)) > PAIR_SLOP / 2 && apart < 0.6 * together) return 'leaning'
+  // One finger sets out before the other: give the other a moment to follow.
+  return Math.max(dist(a.cur, a.start), dist(b.cur, b.start)) < PAIR_WAIT ? null : 'pinching'
+}
 
 /** The view a double-tap at `p` flies to: twice as close, `p` kept in place. */
 export function doubleTapView<V>(view: V, moves: Moves<V>, p: Point): V {
@@ -165,10 +212,21 @@ export function step<V>(state: GestureState, e: GestureEvent, ctx: GestureContex
       if (a.applied === a.cur) return
       view = moves.zoomAbout(view, a.start, Math.exp((a.applied.y - a.cur.y) / THUMB_ZOOM_PX))
       a.applied = a.cur
-    } else if (s.mode === 'pinching' && s.active.length === 2) {
+    } else if (s.active.length === 2) {
       const [a, b] = s.active
       if (a.applied === a.cur && b.applied === b.cur) return
-      view = moves.pinch(view, a.applied, b.applied, a.cur, b.cur)
+      if (s.mode === 'paired') {
+        const now = meant(a, b)
+        if (!now) return
+        s.mode = now
+      }
+      if (s.mode === 'leaning') {
+        view = moves.lean(view, (a.cur.y - a.applied.y + b.cur.y - b.applied.y) / 2)
+      } else {
+        view = moves.pinch(view, a.applied, b.applied, a.cur, b.cur, s.mode === 'twisting')
+        s.twisted += twistOf(a.applied, b.applied, a.cur, b.cur)
+        if (Math.abs(s.twisted) > TWIST_SLOP) s.mode = 'twisting'
+      }
       a.applied = a.cur
       b.applied = b.cur
     }
@@ -234,9 +292,10 @@ export function step<V>(state: GestureState, e: GestureEvent, ctx: GestureContex
           ? { p: { x: (s.active[0].cur.x + e.p.x) / 2, y: (s.active[0].cur.y + e.p.y) / 2 }, t: e.t }
           : null
       // A wobble within slop never moved the camera; the pinch starts from where the finger is.
-      s.active[0].applied = s.active[0].cur
+      s.active[0].start = s.active[0].applied = s.active[0].cur
       s.active.push(track)
-      s.mode = 'pinching'
+      s.mode = 'paired'
+      s.twisted = 0
       s.tappable = false
       s.lastTap = null
       s.samples = []

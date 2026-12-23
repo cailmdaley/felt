@@ -3,7 +3,7 @@
 // agree about where the land is.
 
 import { UPP_MIN, visibleRect, type Box, type Ground, type Insets, type Point, type Rect, type Viewport } from './camera.js'
-import { fovOf, placeAt, restingHeight, screenToTable, tableMoves, tableToScreen, type Heights, type Limits, type TableView } from './tableCamera.js'
+import { facing, fovOf, placeAt, restingHeight, screenToTable, tableMoves, tableToScreen, type Heights, type Limits, type TableView } from './tableCamera.js'
 
 /** A place and the height it stands at. */
 export interface Place extends Ground {
@@ -16,12 +16,17 @@ export interface Scene {
   insets: Insets
   limits: Limits
   heights: Heights
+  /** The way the map is turned and leaned; without it, north and the usual slope. */
+  way?: Pick<TableView, 'turn' | 'tilt'>
 }
 
 /** How far beyond the whole world the zoom may go out, as a factor of its fit. */
 export const WORLD_MARGIN = 1.25
 const FIT_PAD = 1.08
 const ROUNDS = 24
+
+/** How a view of `s` that goes to a place looks at it: turned as the map is, but no lower than usual, where a hill could hide it. */
+const wayIn = ({ way }: Scene): Pick<TableView, 'turn' | 'tilt'> => ({ turn: way?.turn ?? 0, tilt: Math.max(0, way?.tilt ?? 0) })
 
 const clamp = (v: number, a: number, b: number): number => Math.min(Math.max(v, a), b)
 const perDist = (vp: Viewport): number => (2 * Math.tan(fovOf(vp) / 2)) / vp.h
@@ -49,18 +54,19 @@ function under(v: TableView, at: Place, p: Point, vp: Viewport, heights: Heights
 export function centreOn(at: Place, dist: number, s: Scene): TableView {
   const d = clamp(dist, s.limits.minDist, s.limits.maxDist)
   const p = middle(visibleRect(s.vp, s.insets) ?? whole(s.vp))
-  return under({ x: at.x, z: at.z, dist: d, y: at.y }, at, p, s.vp, s.heights)
+  return under({ ...wayIn(s), x: at.x, z: at.z, dist: d, y: at.y }, at, p, s.vp, s.heights)
 }
 
-/** The places that can be outermost on the screen, from any side. */
-function outermost(points: readonly Place[]): Place[] {
+/** The places that can be outermost on the screen, on any side of it, of a map turned by `turn`. */
+function outermost(points: readonly Place[], turn: number): Place[] {
   const out = new Set<Place>()
+  const [ct, st] = [Math.cos(turn), Math.sin(turn)]
   for (let k = 0; k < 24; k++) {
     const [c, s] = [Math.cos((k * Math.PI) / 12), Math.sin((k * Math.PI) / 12)]
     let best = points[0]
     let far = -Infinity
     for (const p of points) {
-      const d = p.x * c + (p.z - p.y) * s
+      const d = (p.x * ct + p.z * st) * c + (p.z * ct - p.x * st - p.y) * s
       if (d > far) [best, far] = [p, d]
     }
     out.add(best)
@@ -72,12 +78,13 @@ function outermost(points: readonly Place[]): Place[] {
 export function fitPlaces(points: readonly Place[], s: Scene): TableView | null {
   const r = visibleRect(s.vp, s.insets)
   if (!r || !points.length) return null
-  const rim = outermost(points)
+  const way = wayIn(s)
+  const rim = outermost(points, way.turn)
   const across = (k: 'x' | 'z'): number => Math.max(...rim.map(p => p[k])) - Math.min(...rim.map(p => p[k]))
   const mean = (k: 'x' | 'y' | 'z'): number => rim.reduce((a, p) => a + p[k], 0) / rim.length
   const p = middle(r)
   const at: Place = { x: mean('x'), y: mean('y'), z: mean('z') }
-  let v: TableView = { x: at.x, z: at.z, y: at.y, dist: clamp(2.5 * Math.max(across('x'), across('z')), s.limits.minDist, s.limits.maxDist) }
+  let v: TableView = { ...way, x: at.x, z: at.z, y: at.y, dist: clamp(2.5 * Math.max(across('x'), across('z')), s.limits.minDist, s.limits.maxDist) }
   for (let i = 0; i < ROUNDS; i++) {
     v = under(v, at, p, s.vp, s.heights)
     const seen = rim.map(q => tableToScreen(v, s.vp, q, q.y))
@@ -135,7 +142,8 @@ export function ensureVisible(v: TableView, at: Place, s: Scene, margin = 24): T
 
 /**
  * A short hop at eased progress `e`. Zoom is geometric, and the place looked at
- * moves in step with it, so the land converges on where it is going.
+ * moves in step with it, so the land converges on where it is going. A map turned
+ * on the way turns the short way round.
  */
 export function tween(a: TableView, b: TableView, e: number): TableView {
   if (e <= 0) return a
@@ -143,7 +151,14 @@ export function tween(a: TableView, b: TableView, e: number): TableView {
   const dist = a.dist * (b.dist / a.dist) ** e
   // Zooms a rounding error apart leave no digits to measure progress by: that is a pan.
   const f = Math.abs(b.dist / a.dist - 1) < 1e-9 ? e : (dist - a.dist) / (b.dist - a.dist)
-  return { x: a.x + f * (b.x - a.x), z: a.z + f * (b.z - a.z), dist, y: a.y + e * (b.y - a.y) }
+  return { x: a.x + f * (b.x - a.x), z: a.z + f * (b.z - a.z), dist, y: a.y + e * (b.y - a.y), ...lookingFrom(a, b, e) }
 }
 
-export const sameView = (a: TableView, b: TableView): boolean => a.x === b.x && a.z === b.z && a.dist === b.dist && a.y === b.y
+/** The way the eye faces and leans, `e` of the way from `a` to `b`. */
+export const lookingFrom = (a: TableView, b: TableView, e: number): Pick<TableView, 'turn' | 'tilt'> => ({
+  turn: facing(a.turn + e * facing(b.turn - a.turn)),
+  tilt: a.tilt + e * (b.tilt - a.tilt),
+})
+
+export const sameView = (a: TableView, b: TableView): boolean =>
+  a.x === b.x && a.z === b.z && a.dist === b.dist && a.y === b.y && a.turn === b.turn && a.tilt === b.tilt
