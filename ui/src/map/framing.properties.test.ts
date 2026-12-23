@@ -11,9 +11,10 @@ const num = (min: number, max: number) => fc.double({ min, max, noNaN: true })
 const world = { minX: -110, maxX: 110, minZ: -110, maxZ: 110 }
 const alps: Heights = (x, z) => Math.max(0, 2 + 2 * Math.sin(x * 0.3) * Math.cos(z * 0.25))
 const insets: fc.Arbitrary<Insets> = fc.record({ top: num(0, 80), right: num(0, 60), bottom: num(0, 160), left: num(0, 60) })
-const scene: fc.Arbitrary<Scene> = fc.tuple(fc.constantFrom({ w: 390, h: 844 }, { w: 1440, h: 900 }, { w: 844, h: 390 }), insets).map(([vp, i]) => ({ vp, insets: i, heights: alps, limits: limitsFor(world, vp, i, alps) }))
+const way = fc.record({ turn: num(-Math.PI, Math.PI), tilt: num(-1, 1) })
+const scene: fc.Arbitrary<Scene> = fc.tuple(fc.constantFrom({ w: 390, h: 844 }, { w: 1440, h: 900 }, { w: 844, h: 390 }), insets, way).map(([vp, i, way]) => ({ vp, insets: i, heights: alps, way, limits: limitsFor(world, vp, i, alps) }))
 const place: fc.Arbitrary<Place> = fc.record({ x: num(-90, 90), z: num(-90, 90) }).map(g => ({ ...g, y: alps(g.x, g.z) }))
-const view: fc.Arbitrary<TableView> = fc.record({ x: num(-100, 100), z: num(-100, 100), dist: num(6, 250), y: num(0, 4) })
+const view: fc.Arbitrary<TableView> = fc.record({ x: num(-100, 100), z: num(-100, 100), dist: num(6, 250), y: num(0, 4), turn: num(-Math.PI, Math.PI), tilt: num(-1, 1) })
 
 const shown = (v: TableView, at: Place, s: Scene, slack = 1) => {
   const p = tableToScreen(v, s.vp, at, at.y)

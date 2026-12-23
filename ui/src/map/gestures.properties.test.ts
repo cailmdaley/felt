@@ -28,7 +28,7 @@ import { screenToTable, tableMoves, type TableView } from './tableCamera.js'
 const RUNS = 200
 const opts = { seed: 20261205, numRuns: RUNS }
 const vp = { w: 390, h: 844 }
-const V0: TableView = { x: 10, z: -4, dist: 100, y: 1 }
+const V0: TableView = { x: 10, z: -4, dist: 100, y: 1, turn: 0.6, tilt: 0 }
 const BIG = 1e9
 const movesTo = (maxDist: number) => tableMoves(vp, { minDist: 1e-6, maxDist, minX: -BIG, maxX: BIG, minZ: -BIG, maxZ: BIG })
 
@@ -339,37 +339,50 @@ describe('pan and pinch', () => {
       a: { x: m.x - (Math.cos(a) * d) / 2, y: m.y - (Math.sin(a) * d) / 2 },
       b: { x: m.x + (Math.cos(a) * d) / 2, y: m.y + (Math.sin(a) * d) / 2 },
     }))
+  const pairDown = (a: Point, b: Point): GestureEvent[] => [
+    { type: 'down', id: 1, kind: 'touch', p: a, t: 0, button: 0 },
+    { type: 'down', id: 2, kind: 'touch', p: b, t: 0, button: 0 },
+  ]
+  /** Two fingers that go from `a`, `b` to `a1`, `b1` in `n` even steps, one frame each. */
+  const glide = (a: Point, b: Point, a1: Point, b1: Point, n = 12): GestureEvent[] => {
+    const at = (p: Point, q: Point, f: number): Point => ({ x: p.x + (q.x - p.x) * f, y: p.y + (q.y - p.y) * f })
+    return [
+      ...pairDown(a, b),
+      ...Array.from({ length: n }, (_, i): GestureEvent[] => [
+        { type: 'move', id: 1, kind: 'touch', p: at(a, a1, (i + 1) / n), t: 16 * (i + 1) },
+        { type: 'move', id: 2, kind: 'touch', p: at(b, b1, (i + 1) / n), t: 16 * (i + 1) },
+        { type: 'tick', t: 16 * (i + 1) },
+      ]).flat(),
+    ]
+  }
   const spread = (x: { a: Point; b: Point }) => Math.hypot(x.a.x - x.b.x, x.a.y - x.b.y)
-  const W0: TableView = { x: 10, z: -4, dist: 300, y: 1 }
+  const W0: TableView = { x: 10, z: -4, dist: 300, y: 1, turn: -2, tilt: 0.2 }
 
-  it('a pinch lands the same however its moves are delivered and ticked, and keeps the midpoint ground', () => {
+  it('a pinch lands the same however often it is ticked, keeps the ground between the fingers, and does not turn the map', () => {
+    const still = fc.record({ m: point, d: fc.double({ min: 60, max: 400, noNaN: true }) })
     fc.assert(
-      fc.property(pair, fc.array(pair, { minLength: 1, maxLength: 8 }), fc.array(fc.boolean(), { minLength: 8, maxLength: 8 }), (p0, path, order) => {
-        const down: GestureEvent[] = [
-          { type: 'down', id: 1, kind: 'touch', p: p0.a, t: 0, button: 0 },
-          { type: 'down', id: 2, kind: 'touch', p: p0.b, t: 0, button: 0 },
-        ]
-        const moves = (x: { a: Point; b: Point }, t: number, bFirst: boolean): GestureEvent[] => {
+      fc.property(pair, fc.array(still, { minLength: 1, maxLength: 8 }), fc.boolean(), (p0, steps, bFirst) => {
+        const way = Math.atan2(p0.b.y - p0.a.y, p0.b.x - p0.a.x)
+        const path = steps.map(({ m, d }) => ({
+          a: { x: m.x - (Math.cos(way) * d) / 2, y: m.y - (Math.sin(way) * d) / 2 },
+          b: { x: m.x + (Math.cos(way) * d) / 2, y: m.y + (Math.sin(way) * d) / 2 },
+        }))
+        const moves = (x: { a: Point; b: Point }, t: number): GestureEvent[] => {
           const ma: GestureEvent = { type: 'move', id: 1, kind: 'touch', p: x.a, t }
           const mb: GestureEvent = { type: 'move', id: 2, kind: 'touch', p: x.b, t }
           return bFirst ? [mb, ma] : [ma, mb]
         }
-        const everyFrame = run([...down, ...path.flatMap((x, i) => [...moves(x, i + 1, false), { type: 'tick', t: i + 1 } as GestureEvent])], IDLE, W0, BIG)
-        const oneFrame = run([...down, ...path.flatMap((x, i) => moves(x, i + 1, order[i])), { type: 'tick', t: 99 }], IDLE, W0, BIG)
-        const perFinger = run(
-          [...down, ...path.flatMap((x, i) => moves(x, i + 1, order[i]).flatMap(m => [m, { type: 'tick', t: i + 1 } as GestureEvent]))],
-          IDLE,
-          W0,
-          BIG,
-        )
+        const everyFrame = run([...pairDown(p0.a, p0.b), ...path.flatMap((x, i) => [...moves(x, i + 1), { type: 'tick', t: i + 1 } as GestureEvent])], IDLE, W0, BIG)
+        const oneFrame = run([...pairDown(p0.a, p0.b), ...path.flatMap((x, i) => moves(x, i + 1)), { type: 'tick', t: 99 }], IDLE, W0, BIG)
+        fc.pre(last(everyFrame).state.mode === 'pinching' && last(oneFrame).state.mode === 'pinching')
         const end = path[path.length - 1]
         const a = everyFrame.views[everyFrame.views.length - 1]
-        for (const other of [oneFrame, perFinger]) {
-          const b = other.views[other.views.length - 1]
-          close(a.dist, b.dist, 1e-9 * a.dist)
-          close(a.x, b.x, 1e-6)
-          close(a.z, b.z, 1e-6)
-        }
+        const b = oneFrame.views[oneFrame.views.length - 1]
+        close(a.dist, b.dist, 1e-9 * a.dist)
+        close(a.x, b.x, 1e-6)
+        close(a.z, b.z, 1e-6)
+        expect(a.turn).toBe(W0.turn)
+        expect(a.tilt).toBe(W0.tilt)
         const mid0 = { x: (p0.a.x + p0.b.x) / 2, y: (p0.a.y + p0.b.y) / 2 }
         sameGround(a, { x: (end.a.x + end.b.x) / 2, y: (end.a.y + end.b.y) / 2 }, W0, mid0)
         close(a.dist, (W0.dist * spread(p0)) / spread(end), 1e-9)
@@ -425,6 +438,59 @@ describe('pan and pinch', () => {
     expect(r.views[5]).toEqual(afterUp)
     sameGround(r.views[7], { x: 320, y: 420 }, afterUp, { x: 340, y: 400 })
     expect(taps(r)).toEqual([])
+  })
+
+  it('turns the map with fingers that twist, once they plainly do', () => {
+    // A quarter turn clockwise about the middle of the screen, an arc and not a straight line.
+    const round = (deg: number, n = 24): GestureEvent[] => {
+      const at = (i: number, side: number): Point => {
+        const w = (deg * Math.PI * i) / (180 * n)
+        return { x: 195 + side * 90 * Math.cos(w), y: 422 + side * 90 * Math.sin(w) }
+      }
+      return [
+        ...pairDown(at(0, -1), at(0, 1)),
+        ...Array.from({ length: n }, (_, i): GestureEvent[] => [
+          { type: 'move', id: 1, kind: 'touch', p: at(i + 1, -1), t: 16 * (i + 1) },
+          { type: 'move', id: 2, kind: 'touch', p: at(i + 1, 1), t: 16 * (i + 1) },
+          { type: 'tick', t: 16 * (i + 1) },
+        ]).flat(),
+      ]
+    }
+    const v = (deg: number) => run(round(deg)).views.at(-1)!
+    expect(v(8).turn).toBe(V0.turn)
+    expect(v(-8).turn).toBe(V0.turn)
+    // The eye goes the other way round from the ground.
+    expect(v(90).turn).toBeLessThan(V0.turn - 1.3)
+    expect(v(-90).turn).toBeGreaterThan(V0.turn + 1.3)
+    expect(v(90).tilt).toBe(V0.tilt)
+    close(v(90).dist, V0.dist)
+  })
+
+  it('leans the view with fingers that slide up or down together, and nothing else', () => {
+    const slide = (dy: number, dx = 0) => run(glide({ x: 140, y: 500 }, { x: 250, y: 470 }, { x: 140 + dx, y: 500 + dy }, { x: 250 + dx, y: 470 + dy })).views.at(-1)!
+    expect(slide(-80).tilt).toBeLessThan(-0.3)
+    expect(slide(80).tilt).toBeGreaterThan(0.3)
+    for (const v of [slide(-80), slide(80)]) expect({ ...v, tilt: 0 }).toEqual(V0)
+    // Sideways it is a drag.
+    expect(slide(0, 80).tilt).toBe(V0.tilt)
+    sameGround(slide(0, 80), { x: 275, y: 485 }, V0, { x: 195, y: 485 })
+  })
+
+  it('knows a slide from a pinch when one finger sets out first, or holds still', () => {
+    const [a, b] = [{ x: 140, y: 500 }, { x: 250, y: 470 }]
+    const late = run([
+      ...pairDown(a, b),
+      { type: 'move', id: 1, kind: 'touch', p: { x: 140, y: 490 }, t: 16 },
+      { type: 'tick', t: 16 },
+      { type: 'move', id: 1, kind: 'touch', p: { x: 140, y: 480 }, t: 32 },
+      { type: 'move', id: 2, kind: 'touch', p: { x: 250, y: 456 }, t: 32 },
+      { type: 'tick', t: 32 },
+    ])
+    expect(last(late).state.mode).toBe('leaning')
+    const thumb = run(glide({ x: 195, y: 600 }, { x: 195, y: 450 }, { x: 195, y: 600 }, { x: 195, y: 300 }))
+    expect(last(thumb).state.mode).toBe('pinching')
+    close(thumb.views.at(-1)!.dist, V0.dist / 2, 1e-9)
+    expect(thumb.views.at(-1)!.tilt).toBe(V0.tilt)
   })
 })
 

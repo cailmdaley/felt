@@ -188,6 +188,48 @@ describe('MapPage', () => {
     expect(scale()).toBe(1)
   })
 
+  it('turns under two fingers, brings up a compass, and faces north again on a press', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] })
+    vi.stubGlobal('matchMedia', touch)
+    const { page, p, call, flushRaf, hasPendingRaf } = open(mountShown())
+    p.pickTarget = () => null
+    let now = performance.now()
+    const live = (frames: number) => {
+      for (let i = 0; i < frames; i++) {
+        now += 16
+        vi.advanceTimersByTime(16)
+        flushRaf(now)
+      }
+    }
+    const compass = page.el.querySelector<HTMLElement>('.map-compass')!
+    /** Two fingers set down, turned by `angle` clockwise about the middle of the map, and lifted. */
+    const twist = (angle: number) => {
+      const at = (id: number, a: number) => ({ x: 200 + 80 * Math.cos(a + id * Math.PI), y: 300 + 80 * Math.sin(a + id * Math.PI) })
+      for (const id of [1, 2]) call('dispatch', { type: 'down', id, kind: 'touch', p: at(id, 0), t: now, button: 0 })
+      for (let i = 1; i <= 30; i++) {
+        for (const id of [1, 2]) call('dispatch', { type: 'move', id, p: at(id, (angle * i) / 30), t: now })
+        live(1)
+      }
+      for (const id of [1, 2]) call('dispatch', { type: 'up', id, p: at(id, angle), t: now })
+    }
+    live(200)
+    expect(compass.hidden).toBe(true)
+    twist(0.8)
+    live(90)
+    expect(p.view.turn).toBeLessThan(-0.5)
+    expect(compass.hidden).toBe(false)
+    expect(compass.innerHTML).toContain(`rotate(${(-p.view.turn).toFixed(3)}rad)`)
+    // A page left turned comes back turned.
+    call('saveView')
+    expect(JSON.parse(sessionStorage.getItem('fleet-map:view')!).turn).toBeCloseTo(p.view.turn, 2)
+    compass.click()
+    live(200)
+    expect(p.view).toMatchObject({ turn: 0, tilt: 0 })
+    expect(compass.hidden).toBe(true)
+    live(1500)
+    expect(hasPendingRaf()).toBe(false)
+  })
+
   it('wakes a sleeping page when the options menu opens and closes, and opens shortcut help on ? or menu item', async () => {
     const { page, flushRaf, hasPendingRaf } = open(mountShown())
     await settle()
@@ -263,7 +305,7 @@ describe('MapPage', () => {
     const whole = p.view
     /** The eye over `at`, `k` times as near as where it sees the whole world. */
     const near = (k: number, at = meridian.p): void => {
-      p.view = { x: at.x, y: at.y, z: at.z, dist: whole.dist / k }
+      p.view = { x: at.x, y: at.y, z: at.z, dist: whole.dist / k, turn: 0, tilt: 0 }
     }
     // From afar every continent, small islands too, is named even with names off.
     expect(wanted(meridian)).toBe(true)
@@ -367,7 +409,7 @@ describe('MapPage', () => {
     const whole = p.view.dist
     /** The eye over the sample, where a pixel covers `at` world units. */
     const see = (at: number): void => {
-      p.view = { x: sample.x, z: sample.z, y: 0.25, dist: (whole * at) / upp }
+      p.view = { x: sample.x, z: sample.z, y: 0.25, dist: (whole * at) / upp, turn: 0, tilt: 0 }
     }
     for (const kind of ['mouse', 'touch'] as const) {
       const pick = () => call('pickTarget', { x: 400, y: 300 }, kind) as { item?: { isContinent?: boolean; id?: string } } | null

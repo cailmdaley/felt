@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { pitchOf } from '../tableCamera'
 import { CountingGl, textureReads } from './countingGl'
 import { Engine, type Eye, type Shown } from './engine'
 import { Forest } from './forest'
@@ -96,6 +97,25 @@ describe('what the map costs a phone', () => {
       expect(work.pixels / canvas).toBeLessThan(LIMIT.passes)
       expect(canvas * moving ** 2).toBeLessThanOrEqual(MOVING_PIXELS.small * 1.001)
     })
+  }
+  // Two fingers turn the eye any way, lay it nearly flat along the ground, or raise it straight above.
+  for (const tilt of [-1, 0, 1]) {
+    for (const turn of [0, 0.8, 1.6, 2.4, 4]) {
+      it(`keeps a moving frame small when turned by ${turn} and tilted by ${tilt}`, () => {
+        for (const dist of [180, 60, 30, 18, 9, 5]) {
+          const at = { ...eye(dist), pitch: pitchOf({ dist, tilt }), turn }
+          // a hand gives the towns a few frames to fit their share; here the eye jumps
+          let work = draw(moving, 1)
+          for (let i = 0; i < 4; i++) {
+            engine.eye = { ...at, x: i / 10 }
+            work = draw(moving, 1)
+          }
+          expect(work.triangles).toBeLessThan(LIMIT.triangles)
+          expect(work.draws).toBeLessThanOrEqual(LIMIT.draws)
+          expect(work.pixels / canvas).toBeLessThan(LIMIT.passes)
+        }
+      })
+    }
   }
   it('raises the finest land in many short steps, and shows it in one', () => {
     const steps = engine.raise(finest, true),

@@ -2025,6 +2025,40 @@ html.map-page body {
   display: none;
 }
 
+/* The compass: it comes up beside the top bar once the map is turned or leaned. */
+.pg-map .map-compass {
+  position: absolute;
+  top: calc(env(safe-area-inset-top, 0px) + 64px);
+  right: calc(env(safe-area-inset-right, 0px) + var(--cover-right, 0px) + 12px);
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--map-line);
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--map-paper) 95%, transparent);
+  box-shadow: 0 4px 18px #0d22281a;
+  -webkit-tap-highlight-color: transparent;
+  z-index: 20;
+}
+
+.pg-map .map-compass[hidden] {
+  display: none;
+}
+
+.pg-map .map-compass:focus-visible {
+  outline: 2px solid var(--map-gold);
+  outline-offset: 2px;
+}
+
+.pg-map .map-compass-n {
+  fill: var(--map-gold);
+}
+
+.pg-map .map-compass-s {
+  fill: var(--map-muted);
+}
+
 /* The drawing readout: a line of numbers, off until asked for. */
 .pg-map .map-readout {
   position: absolute;

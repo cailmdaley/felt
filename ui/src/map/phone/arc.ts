@@ -3,7 +3,7 @@
 // stated for the map's camera. A short hop stays the plain tween.
 
 import type { Viewport } from '../camera.js'
-import { tween, uppOf } from '../framing.js'
+import { lookingFrom, tween, uppOf } from '../framing.js'
 import type { TableView } from '../tableCamera.js'
 
 export interface Flight {
@@ -51,7 +51,7 @@ export function flightBetween(v0: TableView, v1: TableView, vp: Viewport, maxDis
       const s = e * length
       const f = Math.min(1, Math.max(0, (w0 / (RHO2 * u1)) * (Math.cosh(r0) * Math.tanh(RHO * s + r0) - Math.sinh(r0))))
       const w = (w0 * Math.cosh(r0)) / Math.cosh(RHO * s + r0)
-      return { x: v0.x + f * dx, z: v0.z + f * dz, dist: Math.min(top, (v0.dist * w) / w0), y: v0.y + e * (v1.y - v0.y) }
+      return { x: v0.x + f * dx, z: v0.z + f * dz, dist: Math.min(top, (v0.dist * w) / w0), y: v0.y + e * (v1.y - v0.y), ...lookingFrom(v0, v1, e) }
     },
   }
 }

@@ -204,7 +204,7 @@ export class Landscape {
   }
   /** Look from `view`, for `pick` and `hidden` before a frame is drawn. */
   aim(view: TableView, vp: Viewport): void {
-    this.engine.eye = { x: view.x, z: view.z, dist: view.dist, pitch: pitchOf(view), fov: fovOf(vp), y: view.y }
+    this.engine.eye = { x: view.x, z: view.z, dist: view.dist, pitch: pitchOf(view), turn: view.turn, fov: fovOf(vp), y: view.y }
     this.engine.aim(vp.w, vp.h)
   }
   /** The ground or sea under a point of the screen as last aimed, or null in the sky. */
