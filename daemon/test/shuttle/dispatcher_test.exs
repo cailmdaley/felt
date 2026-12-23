@@ -2057,10 +2057,12 @@ defmodule Shuttle.DispatcherTest do
   test "the viewer wait ends at a human's client and costs two processes a look" do
     wait = Shuttle.Terminal.Tmux.script("haiku-shuttle").wait_for_viewer
 
-    # Functions stand in for the commands; each sleep moves the clock a second.
+    # Functions stand in for the commands; each sleep moves the clock a second,
+    # and nothing else does: unset, SECONDS stops following the real one.
     looks = fn clients ->
       stubs = """
       set -e
+      unset SECONDS; SECONDS=0
       tmux() { #{clients}; }
       sleep() { echo look; SECONDS=$((SECONDS + 1)); }
       date() { echo "date is a process a look" >&2; exit 9; }
