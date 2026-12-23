@@ -1,14 +1,12 @@
 // The compass: it comes up once the map is turned or leaned, points north, and
 // a press brings the map back to facing north from its usual slope.
 
+import { rose } from './signs.js'
 import type { TableView } from './tableCamera.js'
-
-const NEEDLE =
-  '<svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><path class="map-compass-n" d="M12 2 15 12H9Z"/><path class="map-compass-s" d="M12 22 9 12h6Z"/></svg>'
 
 export class Compass {
   readonly el = document.createElement('button')
-  private readonly needle: HTMLElement
+  private readonly rose = rose()
 
   constructor(onPress: () => void) {
     this.el.type = 'button'
@@ -16,8 +14,7 @@ export class Compass {
     this.el.hidden = true
     this.el.setAttribute('aria-label', 'Face north')
     this.el.title = 'Face north'
-    this.el.innerHTML = NEEDLE
-    this.needle = this.el.firstElementChild as HTMLElement
+    this.el.append(this.rose)
     this.el.onclick = onPress
   }
 
@@ -25,7 +22,7 @@ export class Compass {
   show({ turn, tilt }: Pick<TableView, 'turn' | 'tilt'>): boolean {
     const was = this.el.hidden
     this.el.hidden = turn === 0 && tilt === 0
-    this.needle.style.transform = `rotate(${(-turn).toFixed(3)}rad)`
+    this.rose.style.transform = `rotate(${(-turn).toFixed(3)}rad)`
     return this.el.hidden !== was
   }
 }

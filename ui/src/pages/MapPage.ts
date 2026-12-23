@@ -100,6 +100,7 @@ import {
   type SelectionView,
 } from '../map/selection.js'
 import { renderHeader, renderSections, show, type SelectionHandlers } from '../map/selectionDom.js'
+import { sign } from '../map/signs.js'
 import { notesView, readTend, tidyWords, untendedSection, worthTidying, type Carried, type Tend } from '../map/tend.js'
 import { buildFiberTree, type TreeNode } from '../map/tree.js'
 import { WorkDock } from '../map/WorkDock.js'
@@ -470,9 +471,9 @@ export class MapPage {
     this.searchModal.setAttribute('aria-hidden', 'true')
     const searchBar = document.createElement('div')
     searchBar.className = 'search-bar'
-    const slashSpan = document.createElement('span')
-    slashSpan.className = 'search-slash'
-    slashSpan.textContent = '/'
+    const findSign = document.createElement('span')
+    findSign.className = 'search-slash'
+    findSign.append(sign('find'))
     this.searchInput.className = 'map-search-input'
     this.searchInput.type = 'text'
     this.searchInput.placeholder = 'Search threads, fibers, districts…'
@@ -490,7 +491,7 @@ export class MapPage {
     word.className = 'word'
     word.textContent = 'Cancel'
     this.searchClose.append(key, word)
-    searchBar.append(slashSpan, this.searchInput, this.searchCount, this.searchClose)
+    searchBar.append(findSign, this.searchInput, this.searchCount, this.searchClose)
     this.searchList.className = 'map-search-results'
     this.searchList.setAttribute('role', 'listbox')
     this.searchModal.append(searchBar, this.searchList)
