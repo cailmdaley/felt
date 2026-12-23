@@ -7,8 +7,8 @@ const b = await (engine === 'webkit' ? webkit : chromium).launch(engine === 'chr
 const t0 = Date.now(), wait = ms => new Promise(r => setTimeout(r, ms))
 const log = (...a) => console.log('LOOK', engine, ((Date.now() - t0) / 1000).toFixed(1), ...a)
 const end = setTimeout(() => { log('out of time'); process.exit(0) }, 9 * 60_000)
-async function open(tag, query, w, h) {
-  const ctx = await b.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: 2, hasTouch: true, isMobile: true })
+async function open(tag, query, w, h, desk) {
+  const ctx = await b.newContext(desk ? { viewport: { width: w, height: h } } : { viewport: { width: w, height: h }, deviceScaleFactor: 2, hasTouch: true, isMobile: true })
   const p = await ctx.newPage()
   p.on('pageerror', e => log(tag, 'pageerror', e.message.slice(0, 500)))
   p.on('console', m => { if (m.type() !== 'log') log(tag, m.type(), m.text().slice(0, 300)) })
@@ -37,33 +37,38 @@ async function open(tag, query, w, h) {
   return { p, ctx, shot, layout, tap, ev }
 }
 
-const journey = async (tag, query) => {
-  const { shot, ctx, ev } = await open(tag, query, 390, 740)
-  const view = () => ev(() => document.querySelector('.pg-map').dataset.view)
-  /** Two fingers go from one hold to another: middle, gap, and the turn of the line between them. */
-  const hands = (from, to) => ev(async ([from, to]) => {
-    Element.prototype.setPointerCapture = () => {}; Element.prototype.releasePointerCapture = () => {}; Element.prototype.hasPointerCapture = () => true
-    const at = f => { const m = k => (from[k] ?? 0) + ((to[k] ?? 0) - (from[k] ?? 0)) * f, a = m('way'), g = m('gap') / 2; return [[m('x') - Math.cos(a) * g, m('y') - Math.sin(a) * g], [m('x') + Math.cos(a) * g, m('y') + Math.sin(a) * g]] }
-    const el = document.elementFromPoint(from.x, from.y)
-    const send = (type, id, [x, y]) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, pointerId: 70 + id, pointerType: 'touch', isPrimary: !id, clientX: x, clientY: y, button: type === 'pointermove' ? -1 : 0, buttons: type === 'pointerup' ? 0 : 1 }))
-    const nap = ms => new Promise(r => setTimeout(r, ms))
-    at(0).forEach((q, i) => send('pointerdown', i, q))
-    for (let i = 1; i <= 20; i++) { await nap(25); at(i / 20).forEach((q, k) => send('pointermove', k, q)) }
-    await nap(150); at(1).forEach((q, i) => send('pointerup', i, q))
-  }, [from, to])
-  const c = { x: 195, y: 380 }
-  log(tag, await view())
-  const step = async (n, from, to) => { log(tag, n, await hands(from, to)); await wait(5000); log(tag, n, await view()); await shot(n) }
-  await step('1turned', { ...c, gap: 200 }, { ...c, gap: 200, way: 1.4 })
-  await step('2near', { ...c, gap: 60 }, { ...c, gap: 300 })
-  await step('3low', { x: 195, y: 560, gap: 110 }, { x: 195, y: 300, gap: 110 })
-  await step('4nearer', { ...c, gap: 70 }, { ...c, gap: 260 })
-  await step('5round', { ...c, gap: 200 }, { ...c, gap: 200, way: -2 })
-  await step('6over', { x: 195, y: 200, gap: 110 }, { x: 195, y: 620, gap: 110 })
-  await ev(() => document.querySelector('.map-compass').click()); await wait(4000); log(tag, 'north', await view(), await ev(() => document.querySelector('.map-compass').hidden)); await shot('7north')
-  await ctx.close()
+
+const view = o => o.ev(() => document.querySelector('.pg-map').dataset.view)
+{
+  const o = await open('desk', '', 1280, 800, true), { p, shot, ev } = o
+  const say = async n => { await wait(4000); log('desk', n, await view(o)) }
+  log('desk', await view(o)); await shot('0open')
+  await p.mouse.move(640, 480); await p.mouse.down({ button: 'right' }); await p.mouse.move(800, 480, { steps: 8 }); await p.mouse.move(800, 360, { steps: 8 }); await p.mouse.up({ button: 'right' })
+  await say('right drag'); await shot('1right')
+  await p.locator('.map-compass').click(); await say('north')
+  await p.keyboard.down('Shift'); for (let i = 0; i < 6; i++) await p.mouse.wheel(-40, 0); await p.keyboard.up('Shift'); await say('shift scroll')
+  await p.locator('.map-compass').click(); await say('north')
+  log('desk', 'gesture', await ev(async () => {
+    const c = document.querySelector('.map-canvas'), nap = () => new Promise(r => setTimeout(r, 25))
+    const send = (type, scale, rotation) => { const e = new MouseEvent(type, { clientX: 640, clientY: 420, bubbles: true, cancelable: true }); Object.defineProperty(e, 'scale', { value: scale }); Object.defineProperty(e, 'rotation', { value: rotation }); c.dispatchEvent(e); return e.defaultPrevented }
+    const ok = [send('gesturestart', 1, 0)]
+    for (let i = 1; i <= 20; i++) { await nap(); send('gesturechange', 1 + i / 20, 2.5 * i) }
+    ok.push(send('gestureend', 2, 50)); return ok
+  })); await say('trackpad twist'); await shot('2twist')
+  await p.locator('.map-compass').click(); await say('north')
+  await p.keyboard.press('r'); await say('r'); await o.layout('running'); await shot('3running')
+  await p.keyboard.press('Escape'); await p.keyboard.press('?'); await wait(800); await shot('4guide')
+  await o.ctx.close()
 }
-await journey('phone', '')
-await journey('big', '&map=loom')
+{
+  const o = await open('phone', '', 390, 740), { p, shot, ev } = o
+  const at = await ev(() => { const l = [...document.querySelectorAll('.continent-label')].filter(e => e.style.display !== 'none')[1].getBoundingClientRect(); return { x: l.x + l.width / 2, y: l.y + l.height / 2 } })
+  const send = (type) => ev(([type, at]) => { Element.prototype.setPointerCapture = () => {}; document.querySelector('.map-canvas').dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 70, pointerType: 'touch', isPrimary: true, clientX: at.x, clientY: at.y, button: 0, buttons: 1 })) }, [type, at])
+  await send('pointerdown'); await wait(2500); await shot('0hold'); await send('pointerup')
+  log('phone', 'sheet', await ev(() => [document.querySelector('.pg-map').dataset.sheet, document.querySelector('.map-tooltip').style.display]))
+  await o.tap('.map-menu-btn, [aria-label="Menu"], .map-more'); await wait(600); await shot('1menu')
+  await o.tap('.map-menu-footer'); await wait(800); await shot('2guide')
+  await o.ctx.close()
+}
 clearTimeout(end)
 await b.close(); process.exit(0)
