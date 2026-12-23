@@ -888,6 +888,66 @@ defmodule Shuttle.Threads.Results do
     :ok
   end
 
+  @unbegun_repeat_ms 6 * 3_600_000
+
+  @doc """
+  Tell whoever answers for `worker` that its launch never began: its
+  orchestrator's session is woken, and top-level work posts to the human, at
+  most once in six hours each. A launch message no conversation read is left in
+  the fiber's inbox for its next worker.
+  """
+  def report_unbegun(worker, text, entries) do
+    uid = worker[:uid]
+    callers = Shuttle.Env.callers()
+
+    Task.Supervisor.start_child(Shuttle.TaskSupervisor, fn ->
+      Shuttle.Env.adopt_callers(callers)
+
+      with %{} = entry <- Enum.find(entries, &(is_binary(uid) and &1.fiber["uid"] == uid)) do
+        keep_launch_message(entry, worker)
+        tell_unbegun(entry, Threads.index(entries), text)
+      end
+    end)
+  end
+
+  defp keep_launch_message(entry, worker) do
+    message = get_in(worker, [:relaunch, :user_message])
+
+    if is_binary(message) and message != "" do
+      from = worker.relaunch[:user_message_from] || "User"
+      id = "unread-launch-#{worker.uid}-#{DateTime.to_unix(worker.started_at, :millisecond)}"
+      text = "From #{from}, to a worker that never began and so never read it:\n#{message}"
+      Delivery.context(entry, text, id, turn: "none", derived: true)
+    end
+  end
+
+  defp tell_unbegun(entry, index, text) do
+    uid = entry.fiber["uid"]
+    now = System.system_time(:millisecond)
+
+    {store, args} =
+      if orchestrated?(entry, index) do
+        parent = Threads.review_orchestrator(entry, index)
+        id = "unbegun-#{uid}-#{div(now, @unbegun_repeat_ms)}"
+        line = "#{Threads.address(entry.fiber)} did not start: #{text}"
+        {nil, ["message", parent.fiber["uid"], line, "--from", "shuttle", "--message-id", id]}
+      else
+        {entry.felt_store, ["post", text, "--fiber", uid, "--to", "human", "--wake"]}
+      end
+
+    posted? =
+      hd(args) == "post" and
+        Enum.any?(Shuttle.EventStream.board_records(), fn {_, post} ->
+          post["fiber"] == uid and post["text"] == text and
+            post["timestamp"] >= now - @unbegun_repeat_ms
+        end)
+
+    with false <- posted?,
+         {:error, reason} <- Shuttle.CLI.run_in_store(store, args) do
+      Logger.warning("Telling of #{uid}'s unbegun launch failed: #{inspect(reason)}")
+    end
+  end
+
   # Whether an orchestrator can act on a result now. One this host has not
   # read yet may.
   defp orchestrated?(entry, index) do

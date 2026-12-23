@@ -16,7 +16,7 @@ defmodule Shuttle.Dispatcher do
 
   # Pi mints its session UUID after the process starts. Bound asynchronous
   # transcript reconciliation by elapsed time rather than scan count.
-  @session_capture_timeout_ms 120_000
+  @session_capture_timeout_ms 180_000
   @session_capture_poll_ms 250
 
   @typedoc """
@@ -58,7 +58,8 @@ defmodule Shuttle.Dispatcher do
                   :work_dir_missing,
                   :tmux_server_unavailable,
                   :session_open_in_resume,
-                  :transcript_held
+                  :transcript_held,
+                  :never_began
                 ] and is_binary(message)
 
   @doc """
@@ -1402,9 +1403,14 @@ defmodule Shuttle.Dispatcher do
          opts,
          deadline
        ) do
-    exclude = Keyword.get(opts, :exclude, MapSet.new())
+    find = [
+      fiber_id: fiber_id,
+      exclude: Keyword.get(opts, :exclude, MapSet.new()),
+      session: Keyword.get(opts, :tmux),
+      runner: runner
+    ]
 
-    case capture_session_uuid(cli, work_dir, fiber_id, dispatched_after, deadline, exclude) do
+    case capture_session_uuid(cli, work_dir, dispatched_after, deadline, find) do
       {:ok, uuid} ->
         case Keyword.get(opts, :poller) do
           nil ->
@@ -1608,20 +1614,23 @@ defmodule Shuttle.Dispatcher do
     do: Shuttle.Env.app(:session_capture_timeout_ms, @session_capture_timeout_ms)
 
   # Ask the harness for the conversation this worker started until the
-  # elapsed-time deadline (`Shuttle.Harness.find_session/3`).
-  defp capture_session_uuid(cli, work_dir, fiber_id, dispatched_after, deadline, exclude) do
+  # elapsed-time deadline (`Shuttle.Harness.find_session/3`). At the deadline, a
+  # harness whose process is up with no conversation begun gives `:never_began`.
+  defp capture_session_uuid(cli, work_dir, dispatched_after, deadline, find) do
     if System.monotonic_time(:millisecond) >= deadline do
-      {:error, "timed out waiting for the harness to report its session"}
+      case Shuttle.Harness.open_conversation(cli, find) do
+        :none -> {:error, :never_began}
+        _ -> {:error, "timed out waiting for the harness to report its session"}
+      end
     else
       :timer.sleep(Shuttle.Env.app(:session_capture_poll_ms, @session_capture_poll_ms))
-      find = [fiber_id: fiber_id, exclude: exclude]
 
       case Shuttle.Harness.call(cli, :find_session, [work_dir, dispatched_after, find], :error) do
         {:ok, uuid} ->
           {:ok, uuid}
 
         :error ->
-          capture_session_uuid(cli, work_dir, fiber_id, dispatched_after, deadline, exclude)
+          capture_session_uuid(cli, work_dir, dispatched_after, deadline, find)
       end
     end
   end

@@ -97,7 +97,16 @@ defmodule Shuttle.Harness do
   shows none the daemon answers.
   """
   @callback startup_answer(String.t()) :: [:up | :down | :enter]
-  @optional_callbacks resume_args: 1, startup_answer: 1
+  @doc """
+  The conversation the harness process under a worker's terminal has open now,
+  for a harness whose files say so: `{:ok, id}` once it has a transcript,
+  `:none` when the process is up and no open conversation has begun, `:unknown`
+  when the processes do not say. `opts` carries `:session` (the terminal),
+  `:fiber_id`, `:runner`, and when the caller has them, `:procs` and the
+  conversation `:known` to be the worker's.
+  """
+  @callback open_conversation(keyword()) :: {:ok, String.t()} | :none | :unknown
+  @optional_callbacks resume_args: 1, startup_answer: 1, open_conversation: 1
 
   @modules [
     Shuttle.Harness.Claude,
@@ -137,6 +146,16 @@ defmodule Shuttle.Harness do
   @doc "True when name is a spelling of one of Shuttle's harnesses."
   @spec supported?(term()) :: boolean()
   def supported?(name), do: module(name) != nil
+
+  @doc "Whether the named harness's processes show which conversation they have open."
+  def shows_conversation?(name) do
+    mod = module(name)
+    mod != nil and Code.ensure_loaded?(mod) and function_exported?(mod, :open_conversation, 1)
+  end
+
+  @doc "The named harness's `c:open_conversation/1`; `:unknown` for one that does not show it."
+  def open_conversation(name, opts),
+    do: if(shows_conversation?(name), do: module(name).open_conversation(opts), else: :unknown)
 
   @doc "Whether the named harness reports the human's turn; false for an unknown one."
   def idle_signal?(name), do: call(name, :idle_signal?, [], false)
@@ -216,7 +235,11 @@ defmodule Shuttle.Harness do
         |> mod.transcript_globs([])
         |> Enum.flat_map(&Shuttle.FS.wildcard/1)
         |> Enum.any?(fn path ->
-          case Shuttle.FS.open(path, [:read, :binary], &Shuttle.FS.read(&1, @initial_prompt_bytes)) do
+          case Shuttle.FS.open(
+                 path,
+                 [:read, :binary],
+                 &Shuttle.FS.read(&1, @initial_prompt_bytes)
+               ) do
             {:ok, {:ok, chunk}} ->
               chunk
               |> String.split("\n", parts: max_lines + 1)

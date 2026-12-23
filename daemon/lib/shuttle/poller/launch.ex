@@ -9,6 +9,9 @@ defmodule Shuttle.Poller.Launch do
   alias Shuttle.{Dispatcher, Poller}
   alias Shuttle.Poller.{Breakers, Discovery, Eligibility, Pulse, SessionReconciliation, State}
 
+  # What a second try of a launch that never began keeps of the first.
+  @relaunch_opts [:user_message, :user_message_from, :resume_mode, :inbox, :ad_hoc, :second_try]
+
   def dispatch_request(state, fiber_id, opts) do
     {runtime_key, fiber_id} = Poller.resolve_identity(state, fiber_id)
     state = Poller.reconcile_running_fiber(state, fiber_id)
@@ -528,6 +531,7 @@ defmodule Shuttle.Poller.Launch do
           |> Map.put(:identity_token, identity_token)
           |> Map.put(:session_uuid, nil)
           |> Map.put(:quiet_resume, quiet_resume)
+          |> Map.put(:relaunch, Keyword.take(opts, @relaunch_opts))
           |> then(fn meta ->
             if prepared_started_at,
               do: Map.put(meta, :started_at, prepared_started_at),

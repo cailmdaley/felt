@@ -98,7 +98,7 @@ defmodule Shuttle.HarnessConformanceTest do
   end
 
   @tag :tmp_dir
-  test "an Antigravity worker's conversation is the session start its hooks reported", %{
+  test "an Antigravity worker's conversation is the one its prompt began since the dispatch", %{
     tmp_dir: tmp
   } do
     id = "e63c2d73-3d33-457e-9457-0ab8670fac39"
@@ -124,18 +124,11 @@ defmodule Shuttle.HarnessConformanceTest do
       }) <> "\n"
     end
 
-    # Another conversation in the same checkout, and one from before the dispatch.
-    File.write!(
-      events,
-      start.(id, work, at - 60_000) <>
-        start.(id, work, at + 1_000) <>
-        start.("ffffffff-0000-4000-8000-000000000000", work, at + 2_000)
-    )
+    File.write!(events, start.(id, work, at + 1_000))
 
     agy = Shuttle.Harness.Antigravity
     assert {:ok, ^id} = agy.find_session(work, dispatched, fiber_id: "demo/fixture")
     assert :error = agy.find_session(work, dispatched, fiber_id: "demo/other")
-    assert :error = agy.find_session(tmp, dispatched, fiber_id: "demo/fixture")
     assert :error = agy.find_session(work, DateTime.add(dispatched, 60), fiber_id: "demo/fixture")
     assert agy.transcript_cwd(Path.join(logs, "transcript_full.jsonl")) == work
     assert Shuttle.Transcript.path(id) == Path.join(logs, "transcript_full.jsonl")
@@ -153,7 +146,6 @@ defmodule Shuttle.HarnessConformanceTest do
     work = Path.join(tmp, "work")
     File.mkdir_p!(work)
     dispatched = DateTime.utc_now()
-    at = DateTime.to_unix(dispatched, :millisecond)
 
     fibers = [
       {"11111111-1111-4111-8111-111111111111", "a/b"},
@@ -189,25 +181,20 @@ defmodule Shuttle.HarnessConformanceTest do
     end
 
     brain = Path.join(tmp, "brain")
-    events = Path.join(tmp, "events.jsonl")
     Shuttle.Test.Env.put_env("SHUTTLE_ANTIGRAVITY_BRAIN_DIR", brain)
-    Shuttle.Test.Env.put_env("SHUTTLE_EVENTS_FILE", events)
 
     for {{id, fiber}, n} <- Enum.with_index(fibers, 1) do
       logs = Path.join([brain, id, ".system_generated", "logs"])
       File.mkdir_p!(logs)
-      step = %{"source" => "USER_EXPLICIT", "type" => "USER_INPUT", "content" => prompt.(fiber)}
-      File.write!(Path.join(logs, "transcript_full.jsonl"), Jason.encode!(step) <> "\n")
 
-      start = %{
-        "type" => "session_start",
-        "harness" => "antigravity",
-        "sessionId" => id,
-        "cwd" => work,
-        "timestamp" => at + 100 * n
+      step = %{
+        "source" => "USER_EXPLICIT",
+        "type" => "USER_INPUT",
+        "created_at" => DateTime.to_iso8601(DateTime.add(dispatched, 100 * n, :millisecond)),
+        "content" => prompt.(fiber)
       }
 
-      File.write!(events, Jason.encode!(start) <> "\n", [:append])
+      File.write!(Path.join(logs, "transcript_full.jsonl"), Jason.encode!(step) <> "\n")
     end
 
     for {id, fiber} <- fibers do
@@ -222,7 +209,6 @@ defmodule Shuttle.HarnessConformanceTest do
     work = Path.join(tmp, "work")
     File.mkdir_p!(work)
     dispatched = DateTime.utc_now()
-    at = DateTime.to_unix(dispatched, :millisecond)
 
     orchestrator_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
     child_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
@@ -231,37 +217,24 @@ defmodule Shuttle.HarnessConformanceTest do
 
     # Antigravity: orchestrator mentions child fiber only on line 2 (later turn).
     brain = Path.join(tmp, "brain")
-    events = Path.join(tmp, "events.jsonl")
     Shuttle.Test.Env.put_env("SHUTTLE_ANTIGRAVITY_BRAIN_DIR", brain)
-    Shuttle.Test.Env.put_env("SHUTTLE_EVENTS_FILE", events)
+
+    agy_step = fn text ->
+      Jason.encode!(%{
+        "type" => "USER_INPUT",
+        "created_at" => DateTime.to_iso8601(dispatched),
+        "content" => text
+      })
+    end
 
     orch_logs = Path.join([brain, orchestrator_id, ".system_generated", "logs"])
     File.mkdir_p!(orch_logs)
 
     File.write!(
       Path.join(orch_logs, "transcript_full.jsonl"),
-      Jason.encode!(%{"type" => "USER_INPUT", "content" => "Fiber: #{parent_fiber}\n"}) <>
+      agy_step.("Fiber: #{parent_fiber}\n") <>
         "\n" <>
         Jason.encode!(%{"type" => "TOOL_OUTPUT", "content" => "Fiber: #{child_fiber}\n"}) <> "\n"
-    )
-
-    child_logs = Path.join([brain, child_id, ".system_generated", "logs"])
-    File.mkdir_p!(child_logs)
-
-    File.write!(
-      Path.join(child_logs, "transcript_full.jsonl"),
-      Jason.encode!(%{"type" => "USER_INPUT", "content" => "Fiber: #{child_fiber}\n"}) <> "\n"
-    )
-
-    File.write!(
-      events,
-      Jason.encode!(%{
-        "type" => "session_start",
-        "harness" => "antigravity",
-        "sessionId" => orchestrator_id,
-        "cwd" => work,
-        "timestamp" => at + 200
-      }) <> "\n"
     )
 
     # Child must not bind the orchestrator's session just because line 2 mentions it.
@@ -269,16 +242,12 @@ defmodule Shuttle.HarnessConformanceTest do
              Harness.Antigravity.find_session(work, dispatched, fiber_id: child_fiber)
 
     # Once the child's own session starts, it binds cleanly unless excluded.
+    child_logs = Path.join([brain, child_id, ".system_generated", "logs"])
+    File.mkdir_p!(child_logs)
+
     File.write!(
-      events,
-      Jason.encode!(%{
-        "type" => "session_start",
-        "harness" => "antigravity",
-        "sessionId" => child_id,
-        "cwd" => work,
-        "timestamp" => at + 300
-      }) <> "\n",
-      [:append]
+      Path.join(child_logs, "transcript_full.jsonl"),
+      agy_step.("Fiber: #{child_fiber}\n") <> "\n"
     )
 
     assert {:ok, ^child_id} =

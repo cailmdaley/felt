@@ -87,7 +87,8 @@ defmodule Shuttle.Poller.Breakers do
              :work_dir_missing,
              :project_dir_missing,
              :tmux_server_unavailable,
-             :transcript_held
+             :transcript_held,
+             :never_began
            ] ->
         DateTime.diff(DateTime.utc_now(), at, :millisecond) < @preflight_cooldown_ms
 
