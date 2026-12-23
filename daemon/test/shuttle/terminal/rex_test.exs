@@ -580,6 +580,71 @@ defmodule Shuttle.Terminal.RexTest do
     assert Map.has_key?(FakeRex.state().sessions, sid())
   end
 
+  describe "a harness that takes a paste and its Enter at once" do
+    setup %{tmp_dir: dir} do
+      Env.put_env("SHUTTLE_SESSIONS_FILE", Path.join(dir, "sessions.jsonl"))
+      own_seed()
+      :ok
+    end
+
+    defp runs(harness) do
+      Shuttle.SessionLedger.record(
+        fiber: "tests/paste",
+        session: "11111111-2222-3333-4444-555555555555",
+        kind: :dispatch,
+        tmux: @name,
+        harness: harness,
+        host: "test-host"
+      )
+    end
+
+    defp typed do
+      for {_, args, _} <- FakeRex.calls(),
+          method <- ["block.method", "block.event", "send-key"],
+          method in args,
+          do: method
+    end
+
+    test "gets both in one call" do
+      runs("codex")
+      assert :ok = Rex.paste(FakeRex, @name, "first\nsecond")
+      assert typed() == ["block.method"]
+      {_, _, opts} = Enum.find(FakeRex.calls(), fn {_, args, _} -> "block.method" in args end)
+
+      assert Jason.decode!(opts[:input]) == %{
+               "block_id" => bid(),
+               "method" => "input",
+               "args" => %{"parts" => [%{"paste" => "first\nsecond"}, %{"key" => "enter"}]}
+             }
+    end
+
+    test "gets them one after the other from a Rex without that call" do
+      runs("claude-code")
+
+      FakeRex.reply(
+        "block.method",
+        {~s|Error: stream response "control-3" failed: method not found: "input" (status=404 code=method_not_found)|,
+         3}
+      )
+
+      assert :ok = Rex.paste(FakeRex, @name, "message")
+      assert typed() == ["block.method", "block.event", "send-key"]
+    end
+
+    test "is not typed to twice when the call's outcome is unknown" do
+      runs("codex")
+      FakeRex.reply("block.method", {"request timed out", 1})
+      assert {:error, {:unknown, _}} = Rex.paste(FakeRex, @name, "message")
+      assert typed() == ["block.method"]
+    end
+
+    test "any other harness gets them one after the other" do
+      runs("antigravity")
+      assert :ok = Rex.paste(FakeRex, @name, "message")
+      assert typed() == ["block.event", "send-key"]
+    end
+  end
+
   test "close destroys the session and binding; paste errors never submit" do
     own_seed()
     assert :present = Rex.probe(FakeRex, @name)

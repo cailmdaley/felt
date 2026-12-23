@@ -898,12 +898,16 @@ defmodule Shuttle.Terminal.Rex do
   @impl true
   def paste(runner, name, text) do
     with {:ok, b} <- resolve(runner, name),
+         :later <- submit_at_once(runner, name, b, text),
          {:paste, {:ok, _}} <- {:paste, Rex.paste(runner, b["session_id"], b["block_id"], text)},
          :ok <- Process.sleep(Env.app(:paste_submit_delay_ms, 400)),
          {:submit, {:ok, _}} <-
            {:submit, Rex.send_key(runner, b["session_id"], b["block_id"], "enter")} do
       :ok
     else
+      :ok ->
+        :ok
+
       # Rex refused the paste outright: no block or no server took the text.
       {:paste, {:error, reason} = error} when reason in [:not_found, :server_absent] ->
         {:error, "Rex paste failed: #{inspect(error)}"}
@@ -913,6 +917,23 @@ defmodule Shuttle.Terminal.Rex do
 
       error ->
         {:error, "Rex paste failed: #{inspect(error)}"}
+    end
+  end
+
+  # `:later` when nothing was typed and the paste and its Enter go separately:
+  # the harness is unknown or has not been seen to take both at once, or Rex
+  # has no such call (or no such block, which the paste then reports).
+  defp submit_at_once(runner, name, b, text) do
+    harness = (Shuttle.SessionLedger.latest_for_terminal(name) || %{})["harness"]
+
+    if Shuttle.Harness.call(harness, :submits_at_once?, [], false) do
+      case Rex.submit(runner, b["session_id"], b["block_id"], text) do
+        {:ok, _} -> :ok
+        {:error, :not_found} -> :later
+        error -> {:paste, error}
+      end
+    else
+      :later
     end
   end
 

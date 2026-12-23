@@ -28,6 +28,8 @@ defmodule Shuttle.Harness.Pi do
   def identity, do: "reported"
   @impl true
   def takes_paste?, do: false
+  @impl true
+  def submits_at_once?, do: false
 
   # Never stdin: piped stdin switches pi from interactive to print mode, so the
   # prompt is the positional `[messages...]` argument.

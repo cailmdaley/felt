@@ -273,7 +273,12 @@ esac
 if [ "$RECOVERY" -eq 0 ]; then
   tmux kill-session -t "$SESSION" 2>/dev/null
 fi
-tmux new-session -d -s "$SESSION" \
-  "exec env SHUTTLE_RESPAWN_LOOP=1 '$SELF' --loop" \
-  || { echo "shuttle-launch: failed to start tmux session '$SESSION'" >&2; exit 1; }
+# Killing a tmux server's last session ends the server, and a new-session that
+# reaches it on its way out fails with "server exited unexpectedly".
+TRIES=1
+until tmux new-session -d -s "$SESSION" "exec env SHUTTLE_RESPAWN_LOOP=1 '$SELF' --loop"; do
+  [ "$TRIES" -lt 4 ] || { echo "shuttle-launch: failed to start tmux session '$SESSION'" >&2; exit 1; }
+  TRIES=$((TRIES + 1))
+  sleep 0.3
+done
 echo "shuttle-launch: respawn loop running in tmux session '$SESSION' (repo: $REPO)"

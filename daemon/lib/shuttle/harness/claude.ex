@@ -30,6 +30,9 @@ defmodule Shuttle.Harness.Claude do
   def identity, do: "assigned"
   @impl true
   def takes_paste?, do: false
+  # Seen with 2.1.357, a one-line and a 30-line paste.
+  @impl true
+  def submits_at_once?, do: true
 
   # Claude Code asks whether to trust a folder it has not been opened in, and
   # asks every time in the home folder, with "No, exit" selected; the human or

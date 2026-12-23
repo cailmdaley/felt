@@ -32,6 +32,9 @@ defmodule Shuttle.Harness.Codex do
   def identity, do: "reported"
   @impl true
   def takes_paste?, do: true
+  # Seen with 0.166.0.
+  @impl true
+  def submits_at_once?, do: true
   @impl true
   def resume_args(session), do: ["resume", session]
 
