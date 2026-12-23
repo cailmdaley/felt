@@ -3029,13 +3029,16 @@ export class MapPage {
           note: place ? `Filed under ${place.name}` : 'The agent finds where it belongs',
           compose: words => startPrompt(words, place),
         },
-        onLaunched: ({ words, host }) =>
-          this.onStarted({
-            name: words.split('\n')[0],
-            at: Date.now(),
-            host,
-            ...(place ? { place: { name: place.name, target: place.target } } : {}),
-          }),
+        onLaunched: ({ words, host, went }) =>
+          this.onStarted(
+            {
+              name: words.split('\n')[0],
+              at: Date.now(),
+              host,
+              ...(place ? { place: { name: place.name, target: place.target } } : {}),
+            },
+            went,
+          ),
         onResult: message => this.showToast(message),
       })
     } catch {
@@ -3080,12 +3083,12 @@ export class MapPage {
     this.scheduleCompositePoll(false)
   }
 
-  private onStarted(work: StartedWork): void {
+  private onStarted(work: StartedWork, went: boolean): void {
     if (this.disposed) return
     this.started = [work, ...this.started]
-    this.showToast(
-      work.host ? `Started on ${work.host}. It appears here once it is filed.` : 'Started. It appears here once it is filed.',
-    )
+    const where = work.host ? `Started on ${work.host}.` : 'Started.'
+    // A phone's in-app browser lies over Rex until ✓ closes it.
+    this.showToast(went ? `${where} Rex shows it — tap ✓` : `${where} It appears here once it is filed.`)
     this.renderSelection()
     // A full sheet covers the map the work was started from.
     if (this.surface.narrow) this.surface.setDetent('peek')

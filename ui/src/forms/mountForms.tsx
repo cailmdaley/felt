@@ -23,6 +23,7 @@
 import '../board/palette.css'
 import '../board/darkControls.css'
 import { createRoot, type Root } from 'react-dom/client'
+import type { CompositeFeed } from '../board/KanbanComposite'
 import { loadFeed, type LoadedFeed } from './projectFeed'
 import { startingAt, type Project } from './projectModel'
 import { StashForm, injectStashFormStyles } from './StashForm'
@@ -35,6 +36,8 @@ export interface OpenFormOptions {
   shuttleBase: string
   /** Surface a result (success or failure) to the user, e.g. a board toast. */
   onResult?: (message: string, ok: boolean) => void
+  /** The board the page already holds: the form reads only the store registry beside it. */
+  board?: CompositeFeed
 }
 
 export interface OpenCaptureOptions extends OpenFormOptions {
@@ -75,7 +78,7 @@ async function refreshProjects(shuttleBase: string): Promise<Project[]> {
 /** The feed a form opens on, or null after telling the board it is out of reach. */
 async function feedOrReport(opts: OpenFormOptions): Promise<LoadedFeed | null> {
   try {
-    return await loadFeed(opts.shuttleBase)
+    return await loadFeed(opts.shuttleBase, opts.board)
   } catch {
     opts.onResult?.('Couldn’t reach the Shuttle daemon (:4000).', false)
     return null
@@ -121,7 +124,8 @@ export async function openCapture(opts: OpenCaptureOptions): Promise<void> {
         close()
         const session = launch.tmuxSession
         if (opts.onLaunched) opts.onLaunched(launch)
-        else opts.onResult?.(`Capture session spawned${session ? ` · ${session}` : ''}`, true)
+        // A phone's in-app browser lies over Rex until ✓ closes it.
+        else opts.onResult?.(launch.went ? 'Started a new thread in Rex — tap ✓' : `Started a new thread${session ? ` · ${session}` : ''}`, true)
       }}
     />,
   )

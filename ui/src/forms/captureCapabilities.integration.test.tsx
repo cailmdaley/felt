@@ -57,7 +57,16 @@ it.each([false, true])('captures a note without requesting any audio (phone=%s)'
   expect(captureBody()).toMatchObject({ prompt: 'A thought', origin: 'local', project_dir: '/work' })
   expect(Object.keys(captureBody()).sort()).toEqual(['agent', 'message_id', 'origin', 'project_dir', 'prompt'])
   expect(fetcher.mock.calls.every(([url]) => /\/(agents|capture)$/.test(url))).toBe(true)
-  expect(spawned).toHaveBeenCalledWith({ tmuxSession: 'capture-worker', words: 'A thought', host: 'Local' })
+  expect(spawned).toHaveBeenCalledWith({ tmuxSession: 'capture-worker', words: 'A thought', host: 'Local', went: false })
+})
+it('on a phone, Rex there is asked to move to the new session, and the form says whether it did', async () => {
+  // A finger and nothing that hovers: conversationOpening's phone.
+  vi.stubGlobal('matchMedia', () => ({ matches: true }))
+  fetcher.mockImplementation(async (url: string) => Response.json(url.endsWith('/agents') ? agents : { spawned: true, tmux_session: 'capture-worker', went: true }))
+  await mount()
+  yap(); click('.form-submit'); await tick()
+  expect(captureBody()).toMatchObject({ prompt: 'A thought', focus: true, platform: 'ios' })
+  expect(spawned).toHaveBeenCalledWith({ tmuxSession: 'capture-worker', words: 'A thought', host: 'Local', went: true })
 })
 it('reports HTTP errors even when the response is not JSON', async () => {
   await mount(); yap()
@@ -105,7 +114,7 @@ it('opens on what its caller knows, all of it the human’s to change, and sends
   expect(document.querySelector('textarea')!.value).toBe('Tidy these notes')
   yap('Tidy these notes gently'); select(2, 'claude-sonnet'); click('.form-submit'); await tick()
   expect(captureBody()).toMatchObject({ prompt: 'Tidy these notes gently\n\n(File it under old.)', origin: 'remote', project_dir: '/work', agent: 'claude-sonnet' })
-  expect(spawned).toHaveBeenCalledWith({ tmuxSession: 'capture-worker', words: 'Tidy these notes gently', host: 'remote' })
+  expect(spawned).toHaveBeenCalledWith({ tmuxSession: 'capture-worker', words: 'Tidy these notes gently', host: 'remote', went: false })
 })
 it('grows the box to show its words whole, up to half the screen', async () => {
   const sizes = (scroll: number) => {

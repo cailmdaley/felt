@@ -83,8 +83,14 @@ function injectAppDialogStyles(): void {
       .app-dialog-card textarea {
         font-size: var(--type-row);
       }
-      .app-dialog-card button {
+      .app-dialog-card button,
+      .app-dialog-card select,
+      .app-dialog-card .form-chrome {
         min-height: 44px;
+      }
+      .app-dialog-card .form-chrome input[type="checkbox"] {
+        width: 22px;
+        height: 22px;
       }
       /* The footer belongs to the BOTTOM EDGE, two ways, because a form can
          be shorter or taller than the screen and both must land right.

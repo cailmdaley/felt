@@ -630,8 +630,10 @@ describe('MapPage', () => {
     expect(start).toMatchObject({ title: 'Start work at Cross', words: undefined, note: 'Filed under Cross', host: expect.stringMatching(/^\w+$/) })
     expect(start!.compose!('Try the wide mask')).toMatch(/^Try the wide mask\n[^]*`solstice\/cross`/)
     expect(dock().hidden).toBe(true)
-    onLaunched!({ tmuxSession: 'capture-1', words: 'Try the wide mask\nand the narrow one', host: 'basalt' })
-    expect(page.el.querySelector('.map-toast')!.textContent).toContain('Started on basalt')
+    onLaunched!({ tmuxSession: 'capture-1', words: 'Try the wide mask\nand the narrow one', host: 'basalt', went: false })
+    expect(page.el.querySelector('.map-toast')!.textContent).toContain('Started on basalt. It appears here')
+    onLaunched!({ tmuxSession: 'capture-2', words: 'Try the wide mask\nand the narrow one', host: 'basalt', went: true })
+    expect(page.el.querySelector('.map-toast')!.textContent).toContain('Started on basalt. Rex shows it')
     press('w')
     const started = [...page.el.querySelectorAll('.map-surface .rd-section')].find(el => el.textContent!.includes('Just started'))!
     expect(started.querySelector('.rd-row-name')!.textContent).toBe('Try the wide mask')
