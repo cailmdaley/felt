@@ -6,7 +6,7 @@ import { whole } from './spread'
 
 const land = { size: 32, x0: -16, z0: -16 } as Land,
   n = 512
-const house = (x: number, z: number): Place => ({ note: 0, form: 'house', town: 0, x, z, turn: 0, size: 1, seed: 0.5 })
+const house = (x: number, z: number): Place => ({ note: 0, form: 'house', town: 0, x, z, turn: 0, size: 1, seed: 0.5 , culture: 0})
 const plan = (more: Partial<TownPlan>): TownPlan => ({ places: [], towns: [], roads: [], trees: [], ...more })
 const cleared = (...of: Parameters<typeof clearing>) => whole(clearing(...of))
 const at = (map: Uint8Array, x: number, z: number) => map[Math.floor(((z + 16) / 32) * n) * n + Math.floor(((x + 16) / 32) * n)]

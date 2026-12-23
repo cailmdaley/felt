@@ -1,11 +1,16 @@
 // What each building is made of. Everything people built is put together from two parts: a block
-// under a roof (gabled, hipped or flat) and a drum under a cone. A cottage is a block and a
-// chimney; a church a nave, a tower and a spire. The parts are instances of two small meshes, so
+// under a roof (gabled, hipped or flat) and a drum under a cone or a dome. A cottage is a block and
+// a chimney; a church a nave, a tower and a spire. What a building is for is said here, and is the
+// same everywhere: a kiln smokes, a lighthouse shines. How its walls and roofs are made is said by
+// the country's way of building (styles.ts). The parts are instances of two small meshes, so
 // a whole country of them is a few draws. All of it is worked out once, when the land is settled.
 import type { Dweller, Place } from './plan.js'
+import { STYLES, type Mason } from './styles.js'
 import { ROOF, SPAN, WALL } from './townshade.js'
 
 const { min, max, cos, sin, PI, round } = Math
+/** Most the corner of an eave sweeps up, world units. */
+const SWEEP = 0.02
 const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v)
 
 /** Bytes of one part. */
@@ -91,7 +96,7 @@ export interface Stood {
   roof: number
 }
 
-/** The country a building stands in decides how it is built. */
+/** The ground a building stands on. */
 export interface Setting {
   ground(x: number, z: number): number
   steep(x: number, z: number): number
@@ -136,7 +141,7 @@ export function raise(index: number, p: Place, n: Dweller, land: Setting, yard: 
     y: number,
     z: number,
     d: readonly [number, number, number, number],
-    o: { hip?: number; over?: number; wall: number; roof: number; turn?: number; own?: boolean },
+    o: { hip?: number; over?: number; wall: number; roof: number; turn?: number; bend?: number },
   ): void => {
     yard.write(
       index,
@@ -148,119 +153,48 @@ export function raise(index: number, p: Place, n: Dweller, land: Setting, yard: 
       [d[0] * S, d[1] * S, d[2] * S, d[3] * S],
       y > 0.001 ? 0 : sink,
       [(o.hip ?? 0) * 255, ((o.over ?? 0) * S * 255) / 0.05, o.wall, o.roof],
-      [o.own ? roll(77 + d[0] * 99) : p.seed, glow, worn, 0],
+      [p.seed, glow, worn, o.bend ?? 0],
     )
     top = max(top, y + d[2] + d[3])
     far = max(far, Math.abs(x) + d[0] / 2, Math.abs(z) + d[1] / 2)
   }
-  const block = (
-    x: number,
-    z: number,
-    L: number,
-    W: number,
-    H: number,
-    R: number,
-    wall: number,
-    roof: number,
-    o: { hip?: number; over?: number; turn?: number; y?: number; own?: boolean } = {},
-  ) => add(false, x, o.y ?? 0, z, [L, W, H, R], { over: 0.005, ...o, wall, roof })
-  const drum = (
-    x: number,
-    z: number,
-    r0: number,
-    r1: number,
-    H: number,
-    R: number,
-    wall: number,
-    roof: number,
-    y = 0,
-    over = 0.003,
-  ) => add(true, x, y, z, [r0 * 2, r1 * 2, H, R], { over, wall, roof })
-  const chimney = (x: number, z: number, h: number) => block(x, z, 0.007, 0.0065, h, 0, WALL.brick, ROOF.lead, { over: 0 })
+  const block: Mason['block'] = (x, z, L, W, H, R, wall, roof, { sweep = 0, y = 0, ...o } = {}) =>
+    add(false, x, y, z, [L, W, H, R], { over: 0.005, ...o, wall, roof, bend: (sweep * S) / SWEEP })
+  const drum: Mason['drum'] = (x, z, r0, r1, H, R, wall, roof, { y = 0, over = 0.003, dome = false } = {}) =>
+    add(true, x, y, z, [r0 * 2, r1 * 2, H, R], { over, wall, roof, bend: +dome })
 
-  const high = base > 1.05 || land.steep(p.x, p.z) > 0.36,
-    lush = land.lush(p.x, p.z),
-    coast = base < 0.24
-  // each town keeps to its country's way of building
-  const roof = high ? ROOF.shingle : coast || lush < 0.42 ? ROOF.tile : roll(p.town % 7) < 0.25 ? ROOF.thatch : ROOF.slate
-  const wall = high
-    ? WALL.log
-    : coast
-      ? WALL.lime
-      : lush < 0.42
-        ? roll(1) < 0.3
-          ? WALL.stone
-          : WALL.lime
-        : roll(1) < 0.34
-          ? WALL.half
-          : roll(1) < 0.62
-            ? WALL.stone
-            : WALL.lime
+  const mason: Mason = {
+    block,
+    drum,
+    roll,
+    high: base > 1.05 || land.steep(p.x, p.z) > 0.36,
+    lush: land.lush(p.x, p.z),
+    coast: base < 0.24,
+    cited: n.cited,
+    town: p.town,
+  }
+  const style = STYLES[p.culture](mason)
 
   switch (p.form) {
-    case 'house': {
-      const v = roll(2)
-      if (high) {
-        // a chalet: broad low roof, gable to the valley, a balcony across the front
-        const L = 0.047 + 0.01 * v
-        block(0, 0, 0.054, L, 0.029, 0.017, wall, roof, { over: 0.0095, turn: PI / 2 })
-        block(0, 0.03, L * 0.94, 0.007, 0.0026, 0, WALL.log, ROOF.shingle, { y: 0.0125, over: 0 })
-        chimney(0.008, -0.012, 0.047)
-      } else if (n.cited >= 3 && v < 0.62) {
-        // a town house: narrow, two storeys and an attic
-        block(0, 0, 0.044 + 0.008 * v, 0.043, 0.046, 0.021 + 0.007 * v, wall, roof)
-        chimney(0.015, 0.004, 0.074)
-        if (v < 0.3) block(-0.004, -0.029, 0.026, 0.02, 0.021, 0.009, wall, roof, { turn: PI / 2 })
-      } else if (v > 0.6) {
-        // a farmhouse with a wing
-        const wing = roll(3) < 0.5 ? 1 : -1
-        block(0, 0.004, 0.064, 0.034, 0.024, 0.017, wall, roof)
-        block(wing * 0.02, -0.022, 0.032, 0.026, 0.02, 0.014, wall, roof, { turn: PI / 2 })
-        chimney(-wing * 0.022, 0.004, 0.044)
-      } else {
-        // a cottage
-        block(0, 0, 0.05 + 0.012 * v, 0.036, 0.023, 0.018, wall, roof, {
-          hip: roof === ROOF.thatch ? 0.45 : roll(4) < 0.2 ? 0.8 : 0,
-        })
-        chimney(0.02, 0, 0.044)
-        if (roll(5) < 0.5) block(-0.036, 0.002, 0.018, 0.026, 0.014, 0.009, wall, roof)
-      }
+    case 'house':
+      style.house()
       break
-    }
     case 'shell':
-      block(0, 0, 0.05, 0.036, 0.014 + 0.007 * roll(1), 0, WALL.stone, ROOF.open, { over: 0 })
-      block(0.0215, 0, 0.0065, 0.034, 0.02, 0.011 * roll(2), WALL.stone, ROOF.stone, { over: 0, turn: 0 })
-      if (roll(3) < 0.5) block(-0.036, -0.01, 0.02, 0.018, 0.007, 0, WALL.stone, ROOF.open, { over: 0 })
+      block(0, 0, 0.05, 0.036, 0.014 + 0.007 * roll(1), 0, style.rough, ROOF.open, { over: 0 })
+      block(0.0215, 0, 0.0065, 0.034, 0.02, 0.011 * roll(2), style.rough, ROOF.stone, { over: 0, turn: 0 })
+      if (roll(3) < 0.5) block(-0.036, -0.01, 0.02, 0.018, 0.007, 0, style.rough, ROOF.open, { over: 0 })
       break
-    case 'church': {
-      const w = high ? WALL.stone : coast ? WALL.white : WALL.ashlar,
-        r = high ? ROOF.shingle : roof === ROOF.thatch ? ROOF.slate : roof,
-        grand = S > 1.75
-      // the long side lies along the street; the tower ends it
-      block(-0.014, 0, 0.088, 0.04, 0.043, 0.03, w, r)
-      block(0.047, 0, 0.032, 0.032, grand ? 0.105 : 0.086, 0, w, ROOF.stone, { over: 0.001 })
-      block(0.047, 0, 0.034, 0.034, 0.003, grand ? 0.085 : coast ? 0.022 : 0.06, w, coast ? ROOF.tile : grand ? ROOF.lead : r, {
-        hip: 1,
-        over: 0.001,
-        y: grand ? 0.104 : 0.085,
-      })
-      drum(-0.058, 0, 0.016, 0.016, 0.036, 0.018, w, r)
-      if (grand) {
-        block(-0.022, 0, 0.032, 0.088, 0.041, 0.027, w, r, { turn: PI / 2 })
-        for (const z of [-1, 1]) block(-0.014, z * 0.026, 0.084, 0.015, 0.024, 0.006, w, r)
-      }
+    case 'church':
+      style.church(S > 1.75)
       break
-    }
     case 'abbey': {
-      const r = high ? ROOF.slate : roof === ROOF.thatch ? ROOF.slate : roof,
-        w = roll(1) < 0.5 ? WALL.ashlar : WALL.stone
-      block(0, -0.052, 0.15, 0.036, 0.055, 0.032, w, r)
-      block(-0.055, -0.052, 0.034, 0.034, 0.115, 0, w, ROOF.stone, { over: 0.001 })
-      block(-0.055, -0.052, 0.036, 0.036, 0.003, 0.05, w, r, { hip: 1, over: 0.001, y: 0.114 })
-      drum(0.08, -0.052, 0.018, 0.018, 0.045, 0.018, w, r)
-      block(0, 0.05, 0.13, 0.026, 0.034, 0.016, w, r)
-      block(-0.056, 0, 0.09, 0.026, 0.034, 0.016, w, r, { turn: PI / 2 })
-      block(0.056, 0, 0.09, 0.026, 0.034, 0.016, w, r, { turn: PI / 2 })
+      const w = style.fine
+      style.wing(0, -0.052, 0.15, 0.036, 0.055, 0.032, w)
+      style.tower(-0.055, -0.052, 0.034, 0.115, w)
+      style.turret(0.08, -0.052, 0.018, 0.045, w)
+      style.wing(0, 0.05, 0.13, 0.026, 0.034, 0.016, w)
+      style.wing(-0.056, 0, 0.09, 0.026, 0.034, 0.016, w, PI / 2)
+      style.wing(0.056, 0, 0.09, 0.026, 0.034, 0.016, w, PI / 2)
       drum(0, 0, 0.007, 0.007, 0.006, 0.01, w, ROOF.lead)
       block(0, 0.004, 0.17, 0.15, 0.0035, 0, WALL.stone, ROOF.stone, { over: 0 })
       break
@@ -281,14 +215,12 @@ export function raise(index: number, p: Place, n: Dweller, land: Setting, yard: 
         )
       break
     case 'manor': {
-      const r = roof === ROOF.thatch ? ROOF.slate : roof,
-        w = high ? WALL.stone : roll(1) < 0.5 ? WALL.ashlar : WALL.lime
-      block(0, 0, 0.09, 0.04, 0.05, 0.024, w, r, { hip: 0.9 })
-      for (const x of [-1, 1]) block(x * 0.045, 0.006, 0.06, 0.03, 0.05, 0.02, w, r, { hip: 0.9, turn: PI / 2 })
-      drum(0.022, -0.024, 0.011, 0.011, 0.075, 0.03, w, r)
-      chimney(-0.02, 0, 0.082)
-      chimney(0.02, 0.004, 0.082)
-      block(0, 0.062, 0.12, 0.003, 0.008, 0, WALL.stone, ROOF.stone, { over: 0 })
+      const w = roll(1) < 0.5 ? style.fine : style.plain
+      style.wing(0, 0, 0.09, 0.04, 0.05, 0.024, w, 0, 0.9)
+      for (const x of [-1, 1]) style.wing(x * 0.045, 0.006, 0.06, 0.03, 0.05, 0.02, w, PI / 2, 0.9)
+      style.turret(0.022, -0.024, 0.011, 0.075, w)
+      if (style.hearths) for (const x of [-1, 1]) style.chimney(x * 0.02, 0.002, 0.082)
+      block(0, 0.062, 0.12, 0.003, 0.008, 0, style.rough, ROOF.stone, { over: 0 })
       break
     }
     case 'frame': {
@@ -301,41 +233,47 @@ export function raise(index: number, p: Place, n: Dweller, land: Setting, yard: 
       }
       for (const z of [-0.019, 0.019]) block(0, z, 0.064, T, 0.0034, 0, WALL.beam, ROOF.stone, { over: 0, y: 0.03 })
       block(0, 0, 0.066, T, 0.0034, 0, WALL.beam, ROOF.stone, { over: 0, y: 0.05 })
-      block(0, 0, 0.066, 0.043, 0.004, 0, WALL.stone, ROOF.stone, { over: 0 })
+      block(0, 0, 0.066, 0.043, 0.004, 0, style.rough, ROOF.stone, { over: 0 })
       block(0.05, 0.012, 0.012, 0.024, 0.007, 0, WALL.beam, ROOF.shingle, { over: 0 })
       break
     }
     case 'kiln':
+      // the same in every country, so that its smoke is known for what it is
       glow = 1
-      drum(-0.022, 0, 0.026, 0.0125, 0.072, 0, WALL.brick, ROOF.lead, 0, 0)
-      drum(-0.022, 0, 0.0125, 0.0105, 0.024, 0.0012, WALL.brick, ROOF.fire, 0.072, 0)
+      drum(-0.022, 0, 0.026, 0.0125, 0.072, 0, WALL.brick, ROOF.lead, { over: 0 })
+      drum(-0.022, 0, 0.0125, 0.0105, 0.024, 0.0012, WALL.brick, ROOF.fire, { y: 0.072, over: 0 })
       block(-0.022, 0.024, 0.012, 0.007, 0.012, 0, WALL.fire, ROOF.fire, { over: 0 })
-      block(0.034, 0, 0.056, 0.042, 0.027, 0.02, high ? WALL.log : WALL.stone, roof === ROOF.thatch ? ROOF.slate : roof)
+      style.wing(0.034, 0, 0.056, 0.042, 0.027, 0.02, style.plain)
       block(0.034, 0.034, 0.03, 0.018, 0.007, 0.006, WALL.log, ROOF.shingle, { over: 0 })
       break
     case 'beacon':
+      // so is the lighthouse: only its keeper's house is the country's own
       glow = 1
-      drum(0, 0, 0.0175, 0.0115, 0.125, 0, WALL.white, ROOF.stone, 0, 0.001)
-      drum(0, 0, 0.016, 0.016, 0.003, 0, WALL.stone, ROOF.stone, 0.125, 0)
-      drum(0, 0, 0.0085, 0.0085, 0.017, 0, WALL.fire, ROOF.fire, 0.128, 0)
-      drum(0, 0, 0.0105, 0.0105, 0.001, 0.013, WALL.stone, ROOF.lead, 0.145, 0.001)
-      block(0.036, 0.004, 0.036, 0.027, 0.02, 0.014, WALL.lime, roof === ROOF.thatch ? ROOF.slate : roof)
+      drum(0, 0, 0.0175, 0.0115, 0.125, 0, WALL.white, ROOF.stone, { over: 0.001 })
+      drum(0, 0, 0.016, 0.016, 0.003, 0, WALL.stone, ROOF.stone, { y: 0.125, over: 0 })
+      drum(0, 0, 0.0085, 0.0085, 0.017, 0, WALL.fire, ROOF.fire, { y: 0.128, over: 0 })
+      drum(0, 0, 0.0105, 0.0105, 0.001, 0.013, WALL.stone, ROOF.lead, { y: 0.145, over: 0.001 })
+      style.wing(0.036, 0.004, 0.036, 0.027, 0.02, 0.014, style.plain)
       block(0, 0, 0.05, 0.044, 0.005, 0, WALL.stone, ROOF.stone, { over: 0 })
       break
     case 'hall': {
+      // columns on every side
       glow = max(lit, 0.7)
+      const w = style.fine,
+        post = style.post
       for (const [k, d] of [0, 1, 2].entries())
-        block(0, 0, 0.1 - d * 0.007, 0.07 - d * 0.007, 0.0035, 0, WALL.ashlar, ROOF.stone, { over: 0, y: k * 0.0035 })
-      block(0, -0.006, 0.066, 0.036, 0.042, 0, WALL.ashlar, ROOF.stone, { over: 0.001, y: 0.0105 })
-      for (let k = 0; k < 6; k++) drum(-0.0375 + k * 0.015, 0.0265, 0.0033, 0.0028, 0.042, 0, WALL.ashlar, ROOF.stone, 0.0105, 0)
+        block(0, 0, 0.1 - d * 0.007, 0.07 - d * 0.007, 0.0035, 0, style.step, ROOF.stone, { over: 0, y: k * 0.0035 })
+      block(0, -0.006, 0.066, 0.036, 0.042, 0, w, ROOF.stone, { over: 0.001, y: 0.0105 })
+      for (let k = 0; k < 6; k++)
+        drum(-0.0375 + k * 0.015, 0.0265, 0.0033, 0.0028, 0.042, 0, post, ROOF.stone, { y: 0.0105, over: 0 })
       for (const x of [-1, 1])
         for (let k = 0; k < 3; k++)
-          drum(x * 0.0375, 0.0115 - k * 0.016, 0.0033, 0.0028, 0.042, 0, WALL.ashlar, ROOF.stone, 0.0105, 0)
-      block(0, 0, 0.061, 0.087, 0.006, 0.019, WALL.ashlar, ROOF.lead, { y: 0.0525, over: 0.002, turn: PI / 2 })
+          drum(x * 0.0375, 0.0115 - k * 0.016, 0.0033, 0.0028, 0.042, 0, post, ROOF.stone, { y: 0.0105, over: 0 })
+      style.canopy()
       break
     }
     case 'keep': {
-      const w = WALL.stone,
+      const w = style.fort,
         a = 0.066
       for (const k of [0, 1, 2, 3]) {
         const t = (k * PI) / 2
@@ -346,23 +284,20 @@ export function raise(index: number, p: Place, n: Dweller, land: Setting, yard: 
             turn: k * (PI / 2),
             y: 0.036,
           })
-        drum(a * (sin(t) + cos(t)), a * (cos(t) - sin(t)), 0.0185, 0.017, 0.056, 0.032, w, high ? ROOF.shingle : ROOF.slate)
+        style.turret(a * (sin(t) + cos(t)), a * (cos(t) - sin(t)), 0.0178, 0.056, w)
       }
-      block(0, -0.014, 0.046, 0.046, 0.105, 0, w, ROOF.stone, { over: 0.002 })
-      for (const x of [-1, 1])
-        for (const z of [-1, 1]) block(x * 0.019, -0.014 + z * 0.019, 0.01, 0.01, 0.012, 0, w, ROOF.stone, { over: 0, y: 0.105 })
-      block(0, -0.014, 0.03, 0.03, 0.004, 0.026, w, ROOF.slate, { hip: 1, y: 0.105, over: 0.001 })
-      block(0.026, 0.03, 0.05, 0.026, 0.026, 0.018, w, ROOF.slate)
+      style.tower(0, -0.014, 0.046, 0.105, w)
+      style.wing(0.026, 0.03, 0.05, 0.026, 0.026, 0.018, w)
       block(0, a, 0.026, 0.02, 0.05, 0, w, ROOF.stone, { over: 0.002 })
       break
     }
     case 'ruin':
-      block(0, 0, 0.056, 0.04, 0.004 + 0.004 * roll(1), 0, WALL.stone, ROOF.open, { over: 0 })
-      block(-0.0265, 0.003, 0.006, 0.03, 0.022 * roll(2) + 0.006, 0.008, WALL.stone, ROOF.stone, { over: 0 })
-      block(0.012, -0.018, 0.02, 0.006, 0.012, 0.005, WALL.stone, ROOF.stone, { over: 0 })
+      block(0, 0, 0.056, 0.04, 0.004 + 0.004 * roll(1), 0, style.rough, ROOF.open, { over: 0 })
+      block(-0.0265, 0.003, 0.006, 0.03, 0.022 * roll(2) + 0.006, 0.008, style.rough, ROOF.stone, { over: 0 })
+      block(0.012, -0.018, 0.02, 0.006, 0.012, 0.005, style.rough, ROOF.stone, { over: 0 })
       break
     case 'field':
       break
   }
-  return { x: p.x, y: floor, z: p.z, top: floor + top * S, r: far * S, roof }
+  return { x: p.x, y: floor, z: p.z, top: floor + top * S, r: far * S, roof: style.roof }
 }
