@@ -1382,10 +1382,12 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     return json({ ok: true, host, projects: next, registered: true, initialized: false, path: body().path })
   }
   if (url.includes('/api/v1/felt-stores') && init?.method !== 'POST') {
+    // The map's own fleet, for the form its Start here opens.
+    const mapHosts = search.get('page') === 'map' ? Object.keys(mapFixture().origins ?? {}) : []
     return json({
       host: LOCAL_HOST,
       origins: Object.fromEntries(
-        SETTINGS_HOSTS.map((h) => [
+        [...SETTINGS_HOSTS, ...mapHosts].map((h) => [
           h,
           {
             kind: h === LOCAL_HOST ? 'local' : 'remote',

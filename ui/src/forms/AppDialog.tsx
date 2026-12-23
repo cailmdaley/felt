@@ -30,9 +30,10 @@ function injectAppDialogStyles(): void {
     /* GEOMETRY LIVES HERE, not in the inline style object beside it, for one
        reason: an inline style cannot be answered by a media query, and below
        700px this card stops being a centred sheet of paper and becomes the
-       whole screen. The paper — ground, border, shadow, type — stays inline;
+       whole screen. The paper — ground and type — stays inline;
        only the shape a viewport can argue with is written as a rule. */
     .app-dialog-card {
+      box-sizing: border-box;
       position: fixed;
       top: 50%;
       left: 50%;
@@ -41,7 +42,12 @@ function injectAppDialogStyles(): void {
          measure running past a readable line. */
       width: min(46rem, 92vw);
       max-height: 85vh;
+      border: 1px solid color-mix(in srgb, var(--kbn-graphite) 22%, transparent);
       border-radius: 4px;
+      box-shadow:
+        0 1px 0 color-mix(in srgb, var(--kbn-rag) 60%, transparent) inset,
+        0 14px 36px color-mix(in srgb, var(--kbn-shade) 26%, transparent),
+        0 2px 6px color-mix(in srgb, var(--kbn-shade) 12%, transparent);
       animation: app-dialog-card-in 160ms ease-out;
     }
     /* A card carrying its own two-column page rather than one stack of fields
@@ -138,11 +144,6 @@ const appDialogContentStyles: React.CSSProperties = {
     'linear-gradient(315deg, color-mix(in srgb, var(--kbn-graphite) 2%, transparent) 0%, transparent 70%)',
   color: 'var(--kbn-graphite)',
   fontFamily: "var(--font-serif)",
-  border: '1px solid color-mix(in srgb, var(--kbn-graphite) 22%, transparent)',
-  boxShadow:
-    '0 1px 0 color-mix(in srgb, var(--kbn-rag) 60%, transparent) inset,' +
-    '0 14px 36px color-mix(in srgb, var(--kbn-shade) 26%, transparent),' +
-    '0 2px 6px color-mix(in srgb, var(--kbn-shade) 12%, transparent)',
   display: 'flex',
   flexDirection: 'column',
   overflow: 'hidden',

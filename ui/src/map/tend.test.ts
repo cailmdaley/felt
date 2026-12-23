@@ -82,8 +82,10 @@ describe('what is untended', () => {
     expect(untendedSection(tend, 'nowhere')).toBeNull()
   })
 
-  it('asks for a plan before any change', () => {
-    expect(tidyWords('Wild', tend.under(node('m/wild')))).toMatch(/^Tidy the notes in Wild\. 6 open notes .*ask me before changing anything/)
+  it('leaves the tidying to its worker', () => {
+    const words = tidyWords('Wild', tend.under(node('m/wild')))
+    expect(words).toMatch(/^Tidy the notes in Wild\.\n\n6 open notes .*make your best judgment/)
+    expect(words).not.toMatch(/ask me|before changing/)
   })
 })
 

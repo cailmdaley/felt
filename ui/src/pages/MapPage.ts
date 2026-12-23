@@ -77,6 +77,7 @@ import type {
   TerrainBundle,
   TileOwner,
 } from '../map/types.js'
+import { blockingDialogOpen } from '../board/views/ViewRegistry.js'
 import { readFiber } from '../board/workspace/fiberSource.js'
 import { renderMarkdown } from '../board/utils.js'
 import { nameAtlas, nameBundle, NoteNames, type NamesAnswer } from '../map/noteNames.js'
@@ -101,7 +102,7 @@ import { renderHeader, renderSections, show, type SelectionHandlers } from '../m
 import { notesView, readTend, tidyWords, untendedSection, worthTidying, type Carried, type Tend } from '../map/tend.js'
 import { buildFiberTree, type TreeNode } from '../map/tree.js'
 import { WorkDock } from '../map/WorkDock.js'
-import { homeOf, needsYou, nextNeed, nowView, visitOf, type StartedWork, type StartPlace, type Visit } from '../map/work.js'
+import { homeOf, needsYou, nextNeed, nowView, startPrompt, visitOf, type StartedWork, type StartPlace, type Visit } from '../map/work.js'
 import type { Current, Light, LightKind } from '../map/land/engine.js'
 import { dayOfYear } from '../map/land/climate.js'
 import { dwellers } from '../map/land/people.js'
@@ -236,16 +237,14 @@ export class MapPage {
   /** The side of the surface shown with nothing selected: work, or the notes themselves. */
   private side: 'now' | 'notes' = 'now'
   private moving = false
-  /** Whether the box that starts work asks for a tidying. */
-  private tidying = false
   private tendRead: { rows: unknown; tend: Tend } | null = null
   /** The note picked up to be filed elsewhere. */
   private carried: Carried | null = null
   /** The last move, while it can be put back. */
   private moved: { note: Carried; from: string | null; to: string } | null = null
   private readonly carryEl = document.createElement('div')
-  /** The selection, or Now, whose box for starting work is open. */
-  private startAt: string | null = null
+  /** The form for new work is on its way. */
+  private openingForm = false
   private readonly workDock: WorkDock
   private started: StartedWork[] = []
   /** The threads as the human last left them. */
@@ -368,7 +367,6 @@ export class MapPage {
     this.workDock = new WorkDock({
       base: opts.base.replace(/\/+$/, ''),
       answered: city => this.onAnswered(city),
-      started: work => this.onStarted(work),
       next: key => nextNeed(this.atlas?.fibers ?? [], key),
       go: city => this.select(city, 'search'),
       // The phone's keyboard takes the lower half: the box goes to the top of a full sheet.
@@ -2547,7 +2545,6 @@ export class MapPage {
 
   private clearPin(): void {
     this.leaveNow()
-    this.startAt = null
     this.workDock.clear()
     this.clearSelected()
     this.invalidate()
@@ -2944,7 +2941,6 @@ export class MapPage {
     if (!this.atlas) return
     this.clearSelected()
     this.side = side
-    this.startAt = null
     this.nowOpen = true
     this.hud.setNowOpen(true)
     this.renderSelection()
@@ -3008,29 +3004,53 @@ export class MapPage {
     }
   }
 
-  /** Open or close the box that starts work at what the surface shows. */
-  private toggleStart(tidy = false): void {
-    const key = this.nowOpen || !this.pinned ? 'now:' : this.note ? `fiber:${this.note.id}` : this.selectionKey(this.pinned)
-    if (key === 'now:' && (!this.nowOpen || this.side !== 'now')) this.openNow()
-    this.startAt = this.startAt === key && this.tidying === tidy ? null : key
-    this.tidying = tidy
-    this.renderSelection()
-    if (!this.startAt) return
-    this.workDock.focus()
+  /**
+   * Open the board's form for new work, filled in from what the surface shows:
+   * the host and project its threads run on, and for a tidying the words that
+   * ask for it. What is started is filed under the place.
+   */
+  private async startWork(tidy = false): Promise<void> {
+    if (this.openingForm) return
+    this.openingForm = true
+    const place = this.nowOpen ? undefined : this.startPlace()
+    const tend = tidy && place ? this.tend() : null
+    const node = place && tend?.tree.byId.get(place.id)
+    const slow = setTimeout(() => this.showToast('Opening the form…'), 500)
+    try {
+      const { openCapture } = await import('../forms/mountForms.js')
+      if (this.disposed) return
+      await openCapture({
+        shuttleBase: this.opts.base.replace(/\/+$/, ''),
+        start: {
+          title: !place ? 'Start something new' : node ? `Tidy ${place.name}` : `Start work at ${place.name}`,
+          words: node && tend ? tidyWords(place.name, tend.under(node)) : undefined,
+          host: place?.host,
+          projectDir: place?.projectDir,
+          note: place ? `Filed under ${place.name}` : 'The agent finds where it belongs',
+          compose: words => startPrompt(words, place),
+        },
+        onLaunched: ({ words, host }) =>
+          this.onStarted({
+            name: words.split('\n')[0],
+            at: Date.now(),
+            host,
+            ...(place ? { place: { name: place.name, target: place.target } } : {}),
+          }),
+        onResult: message => this.showToast(message),
+      })
+    } catch {
+      this.showToast('Couldn’t load the form; reload the map')
+    } finally {
+      clearTimeout(slow)
+      this.openingForm = false
+    }
   }
 
-  /** The dock for what the surface shows: the question and box of the thread `talk` names, the box that starts work, or none. */
-  private renderDock(key: string, talk?: string): void {
+  /** The dock for what the surface shows: the question and box of the thread `talk` names, or none. */
+  private renderDock(talk?: string): void {
     const city = talk ? this.cityFor(talk) : null
-    if (this.startAt && this.startAt !== key) this.startAt = null
-    if (this.startAt) {
-      const place = this.nowOpen ? undefined : this.startPlace()
-      const tend = this.tidying && place ? this.tend() : null
-      const node = place && tend?.tree.byId.get(place.id)
-      this.workDock.start(place, node && tend ? tidyWords(place.name, tend.under(node)) : undefined)
-    }
     // Beside the map a thread's own page has its message box: only an ask is answered above it.
-    else if (
+    if (
       city &&
       city.state !== 'closed' &&
       (this.surface.narrow ||
@@ -3063,7 +3083,6 @@ export class MapPage {
   private onStarted(work: StartedWork): void {
     if (this.disposed) return
     this.started = [work, ...this.started]
-    this.startAt = null
     this.showToast(
       work.host ? `Started on ${work.host}. It appears here once it is filed.` : 'Started. It appears here once it is filed.',
     )
@@ -3136,7 +3155,7 @@ export class MapPage {
         return
       }
       if (action.kind === 'start' || action.kind === 'tidy') {
-        this.toggleStart(action.kind === 'tidy')
+        void this.startWork(action.kind === 'tidy')
         return
       }
       if (action.kind === 'carry') {
@@ -3206,12 +3225,11 @@ export class MapPage {
       const key = `${this.side}:`
       if (this.renderedKey !== key) this.surface.body.scrollTop = 0
       this.renderedKey = key
-      this.renderDock('now:')
+      this.renderDock()
       show(this.rdBody, renderSections(view, this.selectionHandlers, false))
       return
     }
     if (this.citersState) {
-      this.startAt = null
       this.workDock.clear()
       const view = citersView(this.citersState.req, this.citersState.data, this.citersState.error, this.atlas, selCtx)
       renderHeader(this.surface.header, view, this.selectionHandlers)
@@ -3231,7 +3249,7 @@ export class MapPage {
     const key = this.note ? `fiber:${this.note.id}` : this.selectionKey(this.pinned)
     if (key !== this.renderedKey) this.surface.body.scrollTop = 0
     this.renderedKey = key
-    this.renderDock(key, view.talk)
+    this.renderDock(view.talk)
 
     if (this.note) {
       this.rdBody.replaceChildren(this.noteEl(this.note))
@@ -3692,6 +3710,8 @@ export class MapPage {
 
   private readonly onWindowKeydown = (e: KeyboardEvent): void => {
     if (e.defaultPrevented || this.keymapHelp.isOpen) return
+    // The form for new work lies over the map and takes the keys; search and the options are the map's own.
+    if (!this.searchOpen && !this.hud.menuOpen && blockingDialogOpen()) return
     const active = document.activeElement
     const typing = Boolean(
       active && (['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName) || (active as HTMLElement).isContentEditable),
@@ -3741,7 +3761,7 @@ export class MapPage {
     } else if (e.key === 's' || e.key === 'S') {
       if (this.pinnedCity()) return
       e.preventDefault()
-      this.toggleStart()
+      void this.startWork()
     } else if (e.key === 'n' || e.key === 'N') {
       e.preventDefault()
       this.setNames(!this.showNames, true)
