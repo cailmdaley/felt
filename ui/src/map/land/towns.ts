@@ -145,7 +145,8 @@ function inView(v: View, s: Square): boolean {
 
 // ---- meshes
 
-/** A block: four walls, two gables, a roof of up to four slopes and, close to, the thickness of its eaves. */
+/** A block: four walls, two gables and a roof of up to four slopes. Close to, its eaves have a thickness,
+ *  and pieces of their own at the corners, where some countries sweep them up. */
 function blockMesh(eaves: boolean): Float32Array {
   const v: number[] = []
   type P = [number, number, number]
@@ -155,16 +156,25 @@ function blockMesh(eaves: boolean): Float32Array {
     quad(s > 0 ? 0 : 1, [s, -1, 0], [s, 1, 0], [s, 1, 1], [s, -1, 1])
     quad(s > 0 ? 2 : 3, [-1, s, 0], [1, s, 0], [1, s, 1], [-1, s, 1])
     tri(s > 0 ? 0 : 1, [s, -1, 1], [s, 1, 1], [s, 0, 6])
-    quad(s > 0 ? 4 : 5, [-1, s, 2], [1, s, 2], [1, 0, 3], [-1, 0, 3])
-    tri(s > 0 ? 6 : 7, [s, -1, 2], [s, 1, 2], [s, 0, 3])
-    if (eaves) {
-      quad(8, [-1, s, 2], [1, s, 2], [1, s, 4], [-1, s, 4])
+    const slope = s > 0 ? 4 : 5,
+      end = s > 0 ? 6 : 7
+    if (!eaves) {
+      quad(slope, [-1, s, 2], [1, s, 2], [1, 0, 3], [-1, 0, 3])
+      tri(end, [s, -1, 2], [s, 1, 2], [s, 0, 3])
+    } else {
+      quad(slope, [-0.6, s, 2], [0.6, s, 2], [1, 0, 3], [-1, 0, 3])
+      for (const x of [1, -1]) {
+        tri(slope, [0.6 * x, s, 2], [x, s, 2], [x, 0, 3])
+        quad(8, [0.6 * x, s, 2], [x, s, 2], [x, s, 4], [0.6 * x, s, 4])
+        tri(end, [s, x, 2], [s, 0, 2], [s, 0, 3])
+      }
+      quad(8, [-0.6, s, 2], [0.6, s, 2], [0.6, s, 4], [-0.6, s, 4])
       for (const x of [1, -1]) quad(8, [x, s, 2], [x, 0, 3], [x, 0, 5], [x, s, 4])
     }
   }
   return new Float32Array(v)
 }
-/** A drum with a wall that may lean in and a cone on top. */
+/** A drum with a wall that may lean in, under a cone or a dome. */
 function drumMesh(sides: number): Float32Array {
   const v: number[] = []
   for (let i = 0; i < sides; i++) {
@@ -172,6 +182,7 @@ function drumMesh(sides: number): Float32Array {
       b = (i + 1) / sides
     v.push(a, 0, 0, 10, b, 0, 0, 10, b, 0, 1, 10, a, 0, 0, 10, b, 0, 1, 10, a, 0, 1, 10)
     v.push(a, 0, 2, 11, b, 0, 2, 11, b, 0, 3, 11, a, 0, 2, 11, b, 0, 3, 11, a, 0, 3, 11)
+    v.push(a, 0, 3, 11, b, 0, 3, 11, a, 0, 4, 11)
   }
   return new Float32Array(v)
 }
@@ -386,7 +397,7 @@ export class Towns implements Standing {
     const fields: number[] = [],
       roads: number[] = []
     for (const p of plan.places)
-      if (p.corners) fields.push(...p.corners, p.seed, people[p.note].fresh, min(1, people[p.note].cited / 12), 0)
+      if (p.corners) fields.push(...p.corners, p.seed, people[p.note].fresh, min(1, people[p.note].cited / 12), p.culture)
     for (const r of plan.roads) {
       const q = r.path,
         n = q.length / 2
@@ -466,14 +477,14 @@ export class Towns implements Standing {
     const built = plan.towns.map(() => 0),
       lamps = plan.towns.map(() => 0),
       farmed = plan.towns.map(() => 0),
-      roofs = plan.towns.map(() => [0, 0, 0, 0, 0, 0])
+      roofs = plan.towns.map(() => Object.values(S.ROOF).map(() => 0))
     plan.places.forEach((p, i) => {
       if (p.town < 0) return
       if (p.form === 'field') farmed[p.town]++
       else {
         built[p.town]++
         lamps[p.town] += people[p.note].fresh > 0.12 ? people[p.note].fresh : 0
-        roofs[p.town][min(5, stood[i].roof)]++
+        roofs[p.town][stood[i].roof]++
       }
     })
     return plan.towns.flatMap((t, i) => {

@@ -8,6 +8,7 @@
 //   touched lately, and it loses its roof when nobody has touched or cited it.
 // - Finished notes are the fields around the town: green when finished lately, straw when long ago.
 // - A road joins each town to the town of the folder above it.
+import { borders, CULTURE, culturesOf, type Culture } from './culture.js'
 import type { Land } from './raise.js'
 
 const { min, max, floor, hypot, sqrt, log2, PI, sin, cos, atan2, exp, round } = Math
@@ -80,6 +81,8 @@ export interface Place {
   size: number
   /** 0 to 1, always the same for the same note. */
   seed: number
+  /** How it is built: a number of `CULTURE`. */
+  culture: number
   /** For a field: its four corners, going round. */
   corners?: number[]
 }
@@ -97,6 +100,8 @@ export interface Town {
   parent: number
   /** 0 for a continent's own town. */
   depth: number
+  /** How its country builds: a number of `CULTURE`. */
+  culture: number
 }
 
 export interface Road {
@@ -192,6 +197,9 @@ function lay(notes: readonly Dweller[], land: Land): TownPlan {
   const nearest = nearestNote(notes, ground),
     town = new Array<Draft>(notes.length)
   for (const d of drafts) for (const i of d.wards.flat()) town[i] = d
+  const cultures = culturesOf(notes),
+    mixed = borders(notes, cultures)
+  for (const d of drafts) d.culture = cultures.get(notes[d.wards.flat()[0]].root)!
   for (const i of order) site(drafts[i], ground, taken, (at) => town[nearest[at]])
   drafts.forEach((d) =>
     plan.towns.push({
@@ -202,6 +210,7 @@ function lay(notes: readonly Dweller[], land: Land): TownPlan {
       mass: d.folder.mass,
       parent: d.parent ? drafts.indexOf(d.parent) : -1,
       depth: d.depth,
+      culture: d.culture,
     }),
   )
 
@@ -221,6 +230,8 @@ function lay(notes: readonly Dweller[], land: Land): TownPlan {
   for (const i of order) build(drafts[i], i, notes, ground, built, plan, ways)
   for (const i of order) farm(drafts[i], i, notes, ground, built, plan, ways)
   for (const i of order) climb(drafts[i], i, notes, ground, built, plan, ways)
+  // near a border some build as the neighbours do
+  for (const p of plan.places) if (p.form !== 'church' && p.form !== 'keep') p.culture = mixed(p.x, p.z, p.culture, chance(seedOf(notes[p.note].id), 77))
   return plan
 }
 
@@ -271,6 +282,7 @@ interface Draft {
   spread: number
   /** Directions its roads leave in. */
   gates: number[]
+  culture: number
 }
 
 function settle(f: Folder, parent: Draft | null, depth: number, out: Draft[]): void {
@@ -285,6 +297,7 @@ function settle(f: Folder, parent: Draft | null, depth: number, out: Draft[]): v
     r: 0,
     spread: 0,
     gates: [],
+    culture: CULTURE.timber,
   }
   const all = (g: Folder): number[] => [...(g.self >= 0 ? [g.self] : []), ...g.own, ...g.kids.flatMap(all)]
   const own = f.kids.filter((k) => k.mass >= TOWN),
@@ -739,9 +752,14 @@ const ROOM: Record<Form, number> = {
   ruin: 0.055,
 }
 
+/** How far the streets of each way of building stray from a straight line, and side streets from a right angle. */
+const WANDER: Record<Culture, number> = { timber: 1, plank: 0.5, tile: 1.2, dome: 1.7, earth: 0.7, eaves: 0 },
+  WANDERS = Object.entries(CULTURE).reduce<number[]>((all, [name, c]) => ((all[c] = WANDER[name as Culture]), all), [])
+
 function build(d: Draft, town: number, notes: readonly Dweller[], g: Ground, built: Near, plan: TownPlan, ways: Ways): void {
   const seed = seedOf(d.folder.id),
-    head = d.folder.self
+    head = d.folder.self,
+    wander = WANDERS[d.culture]
   const living = d.wards
     .map((w) => w.filter((i) => !['field', 'abbey'].includes(formOf(notes[i], i === head)) && i !== head))
     .filter((w) => w.length)
@@ -754,7 +772,7 @@ function build(d: Draft, town: number, notes: readonly Dweller[], g: Ground, bui
     const n = notes[head],
       form = formOf(n, true),
       size = clamp(0.72 + 0.13 * log2(d.folder.mass + 1), 0.8, 1.75)
-    plan.places.push({ note: head, form, town, x: d.x, z: d.z, turn: along + PI / 2, size, seed: chance(seedOf(n.id), 0) })
+    plan.places.push({ note: head, form, town, x: d.x, z: d.z, turn: along + PI / 2, size, seed: chance(seedOf(n.id), 0), culture: d.culture })
     built.add(d.x, d.z, ROOM[form] * size)
   }
   const lots: Lot[] = [],
@@ -765,14 +783,14 @@ function build(d: Draft, town: number, notes: readonly Dweller[], g: Ground, bui
     const path = [x, z]
     let a = heading,
       since = 0
-    const bend = (chance(seed, k) - 0.5) * 0.5
+    const bend = (chance(seed, k) - 0.5) * 0.5 * wander
     for (let s = 0; s < length; s += 0.035) {
       const [px, pz, st] = g.fall(x, z)
       let hill = atan2(px, -pz)
       if (cos(hill - a) < 0) hill += PI
       const pull = main ? sm(0.05, 0.4, st) * 0.3 : 0
       a +=
-        Math.atan2(sin(hill - a), cos(hill - a)) * pull + bend * 0.035 * 2 + (chance(seed, k * 97 + round(s * 30)) - 0.5) * 0.16
+        Math.atan2(sin(hill - a), cos(hill - a)) * pull + bend * 0.035 * 2 + (chance(seed, k * 97 + round(s * 30)) - 0.5) * 0.16 * wander
       const nx = x + cos(a) * 0.035,
         nz = z + sin(a) * 0.035
       if (!g.fit(nx, nz, 0.95) || (s > 0.08 && lanes.hits(nx, nz, 0.035))) break
@@ -808,7 +826,7 @@ function build(d: Draft, town: number, notes: readonly Dweller[], g: Ground, bui
       let side = chance(seed, k) > 0.5 ? 1 : -1
       const gap = floor(0.2 / 0.035) * 2
       for (let i = gap; i < m.length - 2; i += gap + 2 * floor(chance(seed, k) * 4)) {
-        const h = atan2(m[i + 1] - m[i - 1], m[i] - m[i - 2]) + (side * PI) / 2 + (chance(seed, k + 500) - 0.5) * 0.5
+        const h = atan2(m[i + 1] - m[i - 1], m[i] - m[i - 2]) + (side * PI) / 2 + (chance(seed, k + 500) - 0.5) * 0.5 * wander
         const away = hypot(m[i] - d.x, m[i + 1] - d.z),
           s = walk(m[i], m[i + 1], h, max(0.12, sqrt(max(0, (reach * 1.12) ** 2 - away * away))), false, k++)
         for (let q = 6; q < s.length; q += 6) lanes.add(s[q], s[q + 1], 0.02)
@@ -855,8 +873,8 @@ function build(d: Draft, town: number, notes: readonly Dweller[], g: Ground, bui
       size = sizeOf(n) * (0.92 + 0.16 * chance(s, 3))
     const [, , st] = g.fall(l.x, l.z)
     // on a hillside a house turns its gable to the valley
-    const turn = l.turn + (chance(s, 2) - 0.5) * 0.22 + (form === 'house' && st < 0.25 && chance(s, 5) < 0.3 ? PI / 2 : 0)
-    plan.places.push({ note: i, form, town, x: l.x, z: l.z, turn, size, seed: chance(s, 0) })
+    const turn = l.turn + (chance(s, 2) - 0.5) * 0.22 * wander + (form === 'house' && st < 0.25 && chance(s, 5) < 0.3 ? PI / 2 : 0)
+    plan.places.push({ note: i, form, town, x: l.x, z: l.z, turn, size, seed: chance(s, 0), culture: d.culture })
     built.add(l.x, l.z, room(i))
     far = max(far, l.far)
     gardens(n, l, size, s, g, built, plan)
@@ -1002,6 +1020,7 @@ function farm(d: Draft, town: number, notes: readonly Dweller[], g: Ground, buil
         turn: a,
         size: 1,
         seed: chance(s, 0),
+        culture: d.culture,
         corners: corners.flat(),
       })
       mine.push(m[0], m[1])
@@ -1011,7 +1030,7 @@ function farm(d: Draft, town: number, notes: readonly Dweller[], g: Ground, buil
   // no ground left: the rest lie where their notes do
   for (; k < all.length; k++) {
     const n = notes[all[k]]
-    plan.places.push({ note: all[k], form: 'field', town, x: n.x, z: n.z, turn: a, size: 1, seed: chance(seedOf(n.id), 0) })
+    plan.places.push({ note: all[k], form: 'field', town, x: n.x, z: n.z, turn: a, size: 1, seed: chance(seedOf(n.id), 0), culture: d.culture })
   }
 }
 
@@ -1047,7 +1066,7 @@ function climb(d: Draft, town: number, notes: readonly Dweller[], g: Ground, bui
         }
       }
       const [fx, fz] = g.fall(bx, bz, 0.3)
-      plan.places.push({ note: i, form: 'abbey', town, x: bx, z: bz, turn: atan2(fz, fx), size, seed: chance(seed, 0) })
+      plan.places.push({ note: i, form: 'abbey', town, x: bx, z: bz, turn: atan2(fz, fx), size, seed: chance(seed, 0), culture: d.culture })
       built.add(bx, bz, ROOM.abbey * size)
       for (const path of ways.join(bx, bz, d.x, d.z)?.fresh ?? []) plan.roads.push({ path, width: 0.017, street: false })
     }
