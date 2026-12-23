@@ -123,8 +123,7 @@ defmodule Shuttle.Terminal.RexRealFamilyTest do
     File.write!(path, Backend.script(name).env <> "echo $$ > '#{pidfile}'\nsleep 300\n")
     on_exit(fn -> File.rm(path) end)
     assert :ok = Backend.launch(@runner, name, root, path, [])
-    await(fn -> File.exists?(pidfile) end)
-    pid = File.read!(pidfile) |> String.trim()
+    pid = pidfile |> Shuttle.Test.IsolatedRex.await_file() |> String.trim()
 
     {:ok, %{"bindings" => %{^name => %{"session_id" => sid, "block_id" => bid}}}} =
       RexBindings.read()
@@ -210,8 +209,7 @@ defmodule Shuttle.Terminal.RexRealFamilyTest do
     ]
 
     assert {:ok, sid} = Backend.viewer(@runner, label, command)
-    await(fn -> File.exists?(receipt) end)
-    assert File.read!(receipt) == "/tmp/probe-daemon-agent"
+    assert Shuttle.Test.IsolatedRex.await_file(receipt) == "/tmp/probe-daemon-agent"
     assert {:ok, ^sid} = Backend.viewer(@runner, label, command)
     assert {:ok, [%{"session_id" => ^sid, "label" => display_label}]} = Rex.sessions(@runner)
     assert String.length(display_label) == 127

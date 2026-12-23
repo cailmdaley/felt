@@ -107,6 +107,15 @@ defmodule Shuttle.Test.IsolatedRex do
     do: match?({_, 0}, System.cmd("kill", ["-0", to_string(pid)], stderr_to_stdout: true))
 
   # About 30 s, reached only when the observation never arrives.
+  @doc """
+  What a worker wrote to `path`, once it is there. The shell makes the file
+  before it writes to it, so a file that exists can still be empty.
+  """
+  def await_file(path) do
+    await(fn -> match?({:ok, <<_, _::binary>>}, File.read(path)) end)
+    File.read!(path)
+  end
+
   def await(fun, remaining \\ 600)
   def await(fun, 0), do: assert(fun.(), "isolated Rex observation did not arrive")
 
