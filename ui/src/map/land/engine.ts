@@ -830,7 +830,7 @@ export class Engine {
     gl.depthFunc(gl.LEQUAL)
     // where the eye looks along the ground, or across its squares corner on, it sees more of them: a phone draws them coarser
     const { pitch, turn = 0 } = this.eye,
-      crowd = this.gl.small ? 0.17 * Math.sin(2 * turn) ** 2 + max(0, 0.34 - pitch) : 0
+      crowd = this.gl.small ? 0.23 * Math.sin(2 * turn) ** 2 + 1.2 * max(0, 0.34 - pitch) : 0
     const split = (this.gl.soft ? 2.4 : this.gl.small ? 3.3 : 4.6) * (1 - crowd),
       nodes = this.nodes(split, view)
     this.stats.nodes = nodes.length / 4
