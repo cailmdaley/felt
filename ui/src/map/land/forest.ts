@@ -284,6 +284,12 @@ export class Forest implements Standing {
     if (this.held) this.make()
   }
 
+  /** Keep the roads clear where they run on this land, which is not quite where they were planned. */
+  along(roads: TownPlan['roads'] | null): void {
+    if (!roads || !this.plan || roads === this.plan.roads) return
+    this.around({ ...this.plan, roads })
+  }
+
   /** Where trees hide the ground, and where they were cleared. */
   shade(view: View, gl: Gl): Uniforms {
     const [, , , b] = reach(view, gl)

@@ -324,12 +324,15 @@ class Ground {
   readonly slope: Float32Array
   /** Distance to a river or the shore, world units, up to 3. */
   readonly water: Float32Array
+  /** 1 for a cell that a river touches anywhere: most are finer than a cell. */
+  readonly ford: Uint8Array
   constructor(land: Land) {
     this.land = land
     const n = (this.n = min(384, land.n)),
       d = (this.d = land.size / n)
     this.slope = new Float32Array(n * n)
     this.water = new Float32Array(n * n)
+    this.ford = new Uint8Array(n * n)
     for (let j = 0, i = 0; j < n; j++) {
       for (let k = 0; k < n; k++, i++) {
         const x = land.x0 + (k + 0.5) * d,
@@ -344,6 +347,7 @@ class Ground {
         this.slope[i] =
           hypot(this.height(x + e, z) - this.height(x - e, z), this.height(x, z + e) - this.height(x, z - e)) / (2 * e)
         this.water[i] = this.river(x, z) > 0.35 ? 0 : 3
+        for (let q = -1; q <= 1; q++) for (let p = -1; p <= 1; p++) if (this.river(x + (p * d) / 3, z + (q * d) / 3) > 0.3) this.ford[i] = 1
       }
     }
     const w = this.water,
@@ -642,7 +646,7 @@ class Ways {
           const j = i + q * n + p,
             steep = g.slope[j]
           if (steep > 8) continue // no road over the sea
-          const step = d * (p && q ? 1.414 : 1) * (1 + (steep / 0.22) ** 2 + (g.water[j] < 0.01 ? 5 : 0)) * (worn[j] ? 0.45 : 1),
+          const step = d * (p && q ? 1.414 : 1) * (1 + (steep / 0.22) ** 2 + (g.ford[j] ? 5 : 0)) * (worn[j] ? 0.45 : 1),
             c = c0 + step
           if (seen[j] === turn && cost[j] <= c) continue
           seen[j] = turn

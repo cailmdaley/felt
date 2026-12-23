@@ -78,6 +78,7 @@ export class Landscape {
     if (!gl) throw new Error('No WebGL2')
     const engine = new Engine(gl, this.small)
     this.towns = new Towns(() => {
+      this.forest.along(this.towns.roads)
       this.settled()
       this.stir()
     })

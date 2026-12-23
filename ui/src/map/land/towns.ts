@@ -5,6 +5,7 @@
 // show: a chimney is left out long before its house. From further off a house is a speck of roof by
 // day and a lamp by night, so a town never vanishes, it only grows small.
 import { PART_BYTES, raise, Yard, type Setting, type Stood } from './build.js'
+import { mend, span, type Bridge, type Water, type Way } from './bridges.js'
 import type { Frame, Standing, View } from './engine.js'
 import type { Gl, Source } from './gl.js'
 import { formOf, seedOf, type Dweller, type Place, type TownPlan } from './plan.js'
@@ -25,6 +26,18 @@ interface Square {
   /** First item and one past the last. Items are sorted by size, largest first. */
   from: number
   to: number
+}
+
+/** How much river the land has at a place, read smoothly. */
+function riverAt({ river, n, x0, z0, size }: Land, x: number, z: number): number {
+  const u = min(n - 1.001, max(0, ((x - x0) / size) * n - 0.5)),
+    v = min(n - 1.001, max(0, ((z - z0) / size) * n - 0.5)),
+    i = floor(u),
+    j = floor(v),
+    f = u - i,
+    g = v - j,
+    k = j * n + i
+  return ((river[k] * (1 - f) + river[k + 1] * f) * (1 - g) + (river[k + n] * (1 - f) + river[k + n + 1] * f) * g) / 255
 }
 
 /** One kind of instance: all of them, by square, and a buffer for those that show. */
@@ -234,6 +247,8 @@ export class Towns implements Standing {
   /** The people the standing buildings belong to: the last ones, until new ones stand. */
   private shown: { plan: TownPlan; people: readonly Dweller[] } | null = null
   private work: Steps | null = null
+  /** The roads as this land's rivers let them run. */
+  private mended: { land: Land; from: readonly Way[]; roads: Way[]; bridges: Bridge[] } | null = null
   private readonly wake?: () => void
   private streams: {
     blocks: Stream
@@ -305,6 +320,10 @@ export class Towns implements Standing {
     })
     return found
   }
+  /** The roads that stand, once they do. */
+  get roads(): Way[] | null {
+    return this.mended?.roads ?? null
+  }
   /** Garden trees: x, z and size. */
   get trees(): readonly number[] {
     return this.plan?.trees ?? []
@@ -367,6 +386,12 @@ export class Towns implements Standing {
       stood.push(s)
     }
     yield
+    const water: Water = { ground, river: (x, z) => riverAt(land, x, z) }
+    // threads change what they do far more often than a river moves
+    if (this.mended?.land !== land || this.mended.from !== plan.roads) this.mended = { land, from: plan.roads, ...(yield* mend(plan.roads, water)) }
+    const { roads: ways, bridges } = this.mended
+    for (const b of bridges) span(b, water, yard)
+    yield
     const marks = plan.towns.map((t) => ({ id: t.id, x: t.x, y: ground(t.x, t.z), z: t.z, r: t.r, mass: t.mass, depth: t.depth }))
     const parts = yard.done(),
       f = new Float32Array(parts.bytes.buffer, 0, parts.count * 8)
@@ -387,7 +412,7 @@ export class Towns implements Standing {
       roads: number[] = []
     for (const p of plan.places)
       if (p.corners) fields.push(...p.corners, p.seed, people[p.note].fresh, min(1, people[p.note].cited / 12), 0)
-    for (const r of plan.roads) {
+    for (const r of ways) {
       const q = r.path,
         n = q.length / 2
       const normal = (i: number): [number, number] => {
