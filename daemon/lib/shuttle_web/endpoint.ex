@@ -65,11 +65,17 @@ defmodule ShuttleWeb.Endpoint do
 
   # File-bearing routes get larger, route-specific JSON ceilings.
   # Plug.Parsers leaves an already-fetched body alone, so the ordinary parser
-  # below retains its default 8 MB limit for every other endpoint.
+  # below keeps its 8 MB limit for every other endpoint. Plug's own defaults
+  # are 1 MB and too little decoding memory for 8 MB of text, so both are set.
   plug(ShuttleWeb.LargeBodyParser)
 
   plug(Plug.Parsers,
-    parsers: [:urlencoded, :multipart, :json],
+    parsers: [
+      :urlencoded,
+      {:multipart, length: 8_000_000, file_length: 8_000_000},
+      {:json,
+       length: 8_000_000, max_parse_heap_size: ShuttleWeb.LargeBodyParser.max_parse_heap_size()}
+    ],
     pass: ["*/*"],
     json_decoder: Phoenix.json_library()
   )
