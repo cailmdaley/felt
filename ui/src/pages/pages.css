@@ -517,6 +517,7 @@
   /* No tabs at this width, so every column keeps its head, on a phone held sideways too. */
   .pg-desk .kbn-desk-head { display: none; }
   .pg-desk .kbn-now-board .kbn-col-head { display: flex; }
+  .pg-desk .kbn-now-board > .kbn-col { height: auto; }
   .pg-desk .kbn-col-drafts {
     grid-column: 1 / 3;
     grid-row: 1 / 3;
@@ -584,7 +585,9 @@
 }
 
 @media (min-width: 521px) and (max-width: 899px) and (pointer: fine) {
-  .pg-desk .kbn-desk-head { display: none; }
+  /* Stacked columns: the Desk's ✶ stands in the first one's head, not in Working's further down. */
+  .pg-desk .kbn-desk-head { display: flex; position: absolute; z-index: 1; top: 6px; right: 12px; }
+  .pg-desk .kbn-col-working .kbn-col-action { display: none; }
   .pg-desk .kbn-section-now { flex: none; min-height: 0; }
   .pg-desk .kbn-now-board { grid-template-columns: minmax(0, 1fr); align-items: start; }
   .pg-desk .kbn-now-board .kbn-col { max-height: none; }
