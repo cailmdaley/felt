@@ -19,6 +19,8 @@ export interface HudHooks {
   onLighting(mode: LightingMode): void
   /** Show or hide region and fiber names on the map. */
   onNames(show: boolean): void
+  /** Show or hide how fast the map draws. */
+  onSpeed(show: boolean): void
   /** Open the keyboard shortcuts guide. */
   onShortcuts(): void
   /** A lens chip or host was tapped: hold it, or let it go when it was held. */
@@ -70,6 +72,7 @@ export class MapHud {
   private readonly lightingControl = document.createElement('ui-segmented-control')
   private readonly namesToggle = document.createElement('ui-toggle')
   private readonly namesBtn = document.createElement('button')
+  private readonly speedToggle = document.createElement('ui-toggle')
   private readonly hostsSection = document.createElement('section')
   private readonly hostList = document.createElement('div')
   private readonly shortcutsBtn = document.createElement('button')
@@ -373,6 +376,25 @@ export class MapHud {
     this.namesToggle.append(this.namesBtn)
     labels.append(labelsTitle, this.namesToggle)
 
+    const speed = document.createElement('section')
+    speed.className = 'map-menu-section'
+    this.speedToggle.setAttribute('value', 'speed')
+    const speedBtn = document.createElement('button')
+    speedBtn.type = 'button'
+    speedBtn.className = 'map-host map-speed-toggle'
+    speedBtn.title = 'Show how fast the map draws here'
+    const speedLabel = document.createElement('span')
+    speedLabel.className = 'map-host-name'
+    speedLabel.textContent = 'Drawing speed'
+    const speedCheck = document.createElement('span')
+    speedCheck.className = 'map-host-check'
+    speedCheck.setAttribute('aria-hidden', 'true')
+    speedCheck.textContent = '✓'
+    speedBtn.append(speedLabel, speedCheck)
+    this.speedToggle.addEventListener('pressedchange', event => this.hooks.onSpeed(event.detail.value))
+    this.speedToggle.append(speedBtn)
+    speed.append(this.speedToggle)
+
     this.hostsSection.className = 'map-menu-section'
     this.hostsSection.hidden = true
     const hostsTitle = document.createElement('h3')
@@ -395,6 +417,6 @@ export class MapHud {
     this.shortcutsBtn.onclick = () => this.hooks.onShortcuts()
     shortcuts.append(this.shortcutsBtn)
 
-    this.menu.append(light, labels, this.hostsSection, shortcuts)
+    this.menu.append(light, labels, this.hostsSection, speed, shortcuts)
   }
 }

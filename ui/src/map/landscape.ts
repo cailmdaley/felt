@@ -12,6 +12,7 @@ import { Forest } from './land/forest.js'
 import { BREATH_MS, Pace, type Machine } from './land/pace.js'
 import type { Dweller, TownPlan } from './land/plan.js'
 import type { Land } from './land/raise.js'
+import { Readout } from './land/readout.js'
 import { spread } from './land/spread.js'
 import { Towns, type TownMark } from './land/towns.js'
 import { fovOf, pitchOf, tableToScreen, type Heights, type TableView } from './tableCamera.js'
@@ -37,6 +38,7 @@ export class Landscape {
   private readonly small: boolean
   private readonly machine: Machine
   private readonly pace: Pace
+  private readout: Readout | null = null
   private vp: Viewport = { w: 1, h: 1 }
   private lost = false
   private land: Land | null = null
@@ -219,6 +221,14 @@ export class Landscape {
 
   // ---- frames
 
+  /** Say how fast the map draws, in the line this returns; `false` takes the line away. */
+  tell(on: boolean): HTMLElement | null {
+    this.readout?.el.remove()
+    this.readout = on ? new Readout() : null
+    this.stir()
+    return this.readout?.el ?? null
+  }
+
   resize(vp: Viewport): void {
     this.vp = vp
     const most = MOST_PIXELS[this.machine]
@@ -258,9 +268,11 @@ export class Landscape {
   frame(now: number, view: TableView, moving: boolean): number {
     if (!this.land || this.lost) return Infinity
     const fading = this.fade(now)
-    const step = this.pace.next(now, moving || fading, this.lit(view))
+    const step = this.pace.next(now, moving || fading, this.lit(view)),
+      scale = step === 'move' ? this.pace.scale(this.canvas.width, this.canvas.height) : 1
+    this.readout?.frame(now, step, this.canvas.width * scale, this.canvas.height * scale)
     if (step === 'sleep') return Infinity
-    if (step !== 'wait') this.draw(now, view, step === 'move' ? this.pace.scale(this.canvas.width, this.canvas.height) : 1)
+    if (step !== 'wait') this.draw(now, view, scale)
     // Calm water leaves only the lights, which breathe slowly: the page can sleep in between.
     return fading || this.pace.flow(now) > 0 ? 0 : step === 'wait' ? 24 : BREATH_MS - 16
   }
@@ -282,6 +294,7 @@ export class Landscape {
     this.canvas.removeEventListener('webglcontextrestored', this.onRestored)
     if (!this.lost) this.engine.dispose()
     this.lost = true
+    this.readout?.el.remove()
     this.canvas.remove()
   }
 }

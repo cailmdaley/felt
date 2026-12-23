@@ -2029,7 +2029,7 @@ html.map-page body {
 .pg-map .map-readout {
   position: absolute;
   left: 50%;
-  bottom: calc(env(safe-area-inset-bottom, 0px) + 12px);
+  bottom: calc(var(--dock-bottom, 0px) + var(--dock-h, env(safe-area-inset-bottom, 0px)) + 12px);
   transform: translateX(-50%);
   padding: 4px 10px;
   border-radius: 8px;

@@ -341,6 +341,10 @@ export class MapPage {
       onSearch: () => (this.searchOpen ? this.closeSearch() : this.openSearch(this.searchInput.value)),
       onLighting: mode => this.setMode(mode),
       onNames: show => this.setNames(show),
+      onSpeed: show => {
+        const line = this.landscape?.tell(show)
+        if (line) this.el.append(line)
+      },
       onShortcuts: () => {
         this.hud.setMenu(false)
         this.keymapHelp.open()

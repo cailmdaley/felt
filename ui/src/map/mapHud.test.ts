@@ -19,6 +19,7 @@ describe('MapHud UI SDK controls', () => {
     const onNow = vi.fn()
     const onLighting = vi.fn()
     const onNames = vi.fn()
+    const onSpeed = vi.fn()
     const onShortcuts = vi.fn()
     let held: LensState | null = null
     const onHold = vi.fn((lens: LensState) => {
@@ -27,7 +28,7 @@ describe('MapHud UI SDK controls', () => {
     })
     const onPreview = vi.fn()
     const onMenuChange = vi.fn()
-    const hud = new MapHud({ onCrumb, onSearch, onNow, onLighting, onNames, onShortcuts, onHold, onPreview, onMenuChange })
+    const hud = new MapHud({ onCrumb, onSearch, onNow, onLighting, onNames, onSpeed, onShortcuts, onHold, onPreview, onMenuChange })
     hud.setLighting('auto')
     hud.setChips(true)
     hud.setHosts(['basalt', 'kelvin'], () => '#888')
@@ -35,7 +36,7 @@ describe('MapHud UI SDK controls', () => {
     root.className = 'pg-map'
     root.append(hud.top, hud.chips)
     document.body.append(root)
-    return { hud, root, onNow, onLighting, onNames, onShortcuts, onHold, onMenuChange, getHeld: () => held }
+    return { hud, root, onNow, onLighting, onNames, onSpeed, onShortcuts, onHold, onMenuChange, getHeld: () => held }
   }
 
   it('opens Now from its button, which has a dot while a thread needs the human', () => {
@@ -162,5 +163,18 @@ describe('MapHud UI SDK controls', () => {
     hud.setNames(false)
     await settle()
     expect(namesBtn.getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('shows how fast the map draws only when asked', async () => {
+    const { root, onSpeed } = mountHud()
+    await settle()
+    const btn = root.querySelector<HTMLButtonElement>('.map-speed-toggle')!
+    expect(btn.getAttribute('aria-pressed')).toBe('false')
+    btn.click()
+    await settle()
+    expect(onSpeed).toHaveBeenLastCalledWith(true)
+    btn.click()
+    await settle()
+    expect(onSpeed).toHaveBeenLastCalledWith(false)
   })
 })
