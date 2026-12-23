@@ -126,11 +126,18 @@ describe('MapPage', () => {
     expect(cover().hidden).toBe(true)
     expect(first.render).toHaveBeenCalled()
     const whole = first.p.view.dist
+    const near = first.p.atlas!.continents[1]!
+    first.p.view = { ...first.p.view, x: near.x + 0.5, z: near.z - 0.5, y: 0.4, dist: whole / 5 }
+    first.call('saveView')
+    // It is kept by the country it looks at, wherever that lay at the time.
+    const kept = JSON.parse(sessionStorage.getItem('fleet-map:view')!)
+    sessionStorage.setItem('fleet-map:view', JSON.stringify({ ...kept, x: 400, z: 400 }))
+    const again = open(mountShown()).p.view
+    expect(again.x).toBeCloseTo(near.x + 0.5, 6)
+    expect(again.z).toBeCloseTo(near.z - 0.5, 6)
+    expect(again.dist).toBeCloseTo(whole / 5, 6)
+    // A view kept by an old map says nothing about this one.
     sessionStorage.setItem('fleet-map:view', JSON.stringify({ x: 3, z: -2, y: 0.4, dist: whole / 5, selection: null, lens: null }))
-    const again = open(mountShown())
-    expect(again.p.view).toMatchObject({ x: 3, z: -2, dist: whole / 5 })
-    // A view kept by the old map says nothing about this one.
-    sessionStorage.setItem('fleet-map:view', JSON.stringify({ cx: 3, cz: -2, upp: 0.05, selection: null, lens: null }))
     expect(open(mountShown()).p.view.dist).toBeCloseTo(whole, 6)
     // It raises the whole world three times over.
   }, 20_000)

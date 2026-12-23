@@ -33,6 +33,7 @@ import {
   ensureVisible,
   fitPlaces,
   limitsFor,
+  opening,
   sameView,
   tween,
   uppOf,
@@ -919,7 +920,7 @@ export class MapPage {
   private showWorld(): void {
     this.loadingMsg.textContent = STAGES.draw
     this.onResize()
-    if (!this.restoreView()) this.setView(this.worldView() ?? this.view)
+    if (!this.restoreView()) this.setView(opening(this.coast, this.framing().scene) ?? this.view)
     this.landscape!.draw(performance.now(), this.view)
     this.shownView = this.view
     this.loadingEl.hidden = true
@@ -1557,9 +1558,14 @@ export class MapPage {
     if (toast) this.showToast(show ? 'Place names on (N)' : 'Place names off (N)', 1800)
   }
 
+  /** The view goes with the nearest country, so it still looks at the same land if the world is laid out anew. */
   private saveView(): void {
+    const { x, z } = this.view
+    const off = (c: PlacedContinent): number => Math.hypot(c.x - x, c.z - z)
+    const by = this.atlas?.continents.reduce<PlacedContinent | null>((a, c) => (a && off(a) <= off(c) ? a : c), null)
     const saved = JSON.stringify({
       ...this.view,
+      by: by && { id: by.id, x: x - by.x, z: z - by.z },
       selection: this.pinned ? this.selectionKey(this.pinned) : this.nowOpen ? `${this.side}:` : null,
       lens: this.locked && this.locked.type !== 'search' ? this.locked : null,
       names: this.showNames,
@@ -1576,12 +1582,11 @@ export class MapPage {
   /** Come back to the view, selection, lens and names toggle this tab left; false when there is none. */
   private restoreView(): boolean {
     let saved: {
-      x: number
-      z: number
       y: number
       dist: number
       turn?: number
       tilt?: number
+      by?: { id: string; x: number; z: number }
       selection: string | null
       lens: LensState | null
       names?: boolean
@@ -1591,7 +1596,8 @@ export class MapPage {
     } catch {
       saved = null
     }
-    if (!saved || ![saved.x, saved.z, saved.y].every(Number.isFinite) || !(saved.dist > 0)) return false
+    const by = this.atlas?.continents.find(c => c.id === saved?.by?.id)
+    if (!saved?.by || !by || ![saved.by.x, saved.by.z, saved.y].every(Number.isFinite) || !(saved.dist > 0)) return false
     if (typeof saved.names === 'boolean') {
       this.showNames = saved.names
       this.hud.setNames(saved.names)
@@ -1605,7 +1611,8 @@ export class MapPage {
     if (item) this.select(item, 'restore')
     else if (saved.selection === 'now:' || saved.selection === 'notes:')
       this.openNow(saved.selection === 'notes:' ? 'notes' : 'now')
-    const { x, z, y, dist, turn, tilt } = saved
+    const { y, dist, turn, tilt } = saved
+    const [x, z] = [by.x + saved.by.x, by.z + saved.by.z]
     const way = { turn: Number.isFinite(turn) ? turn! : 0, tilt: Number.isFinite(tilt) ? Math.min(1, Math.max(-1, tilt!)) : 0 }
     this.setView(limit({ x, z, y, dist, ...way }, this.framing().scene.limits))
     return true
