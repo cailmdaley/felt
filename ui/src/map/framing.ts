@@ -106,23 +106,29 @@ export function fitPlaces(points: readonly Place[], s: Scene): TableView | null 
   return under(v, at, p, s.vp, s.heights)
 }
 
-/** The nearest a tall screen opens on the world, as a part of the way out to all of it. */
-const DRAWN_IN = 0.8
+/** The nearest a tall screen opens on the world, as a part of the way out to all of it. Farther in than 0.8, the page takes it for a visit to one place. */
+const DRAWN_IN = 0.82
+/** How far inside the map a place stays that has to show when it opens, px: room for half a name. */
+const NAMED = 36
 
 /**
- * The first sight of the world: all of it, except on a tall screen, where that
- * is a small world in a lot of sea. There it opens nearer, over the middle, with
- * the farthest shores off to the sides.
+ * The first sight of the world: all of `shores`, except on a tall screen, where
+ * that is a small world in a lot of sea. There it opens nearer, over the middle,
+ * as long as every one of `lands` stays well inside the map; a far coast or an
+ * islet may lie off to the side.
  */
-export function opening(points: readonly Place[], s: Scene): TableView | null {
-  const v = fitPlaces(points, s)
+export function opening(shores: readonly Place[], lands: readonly Place[], s: Scene): TableView | null {
+  const all = fitPlaces(shores, s)
   const r = visibleRect(s.vp, s.insets)
-  if (!v || !r || r.x1 - r.x0 >= r.y1 - r.y0) return v
-  const at = placeAt(v, s.vp, middle(r), v.y)
-  const ys = points.flatMap(p => tableToScreen(v, s.vp, p, p.y)?.y ?? [])
-  if (!at || !ys.length) return v
-  const tall = (Math.max(...ys) - Math.min(...ys)) / (r.y1 - r.y0)
-  return centreOn({ x: at.x, y: v.y, z: at.z }, v.dist * clamp(tall * FIT_PAD, DRAWN_IN, 1), s)
+  if (!all || !r || r.x1 - r.x0 >= r.y1 - r.y0) return all
+  const mid = placeAt(all, s.vp, middle(r), all.y)
+  if (!mid) return all
+  for (let part = DRAWN_IN; part < 1; part += 0.03) {
+    const v = centreOn({ x: mid.x, y: all.y, z: mid.z }, all.dist * part, s)
+    const seen = lands.map(p => tableToScreen(v, s.vp, p, p.y))
+    if (seen.every(p => p && inside(p, r, NAMED))) return v
+  }
+  return all
 }
 
 /** The four corners of a stretch of land, for `fitPlaces`. */

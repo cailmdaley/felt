@@ -920,7 +920,7 @@ export class MapPage {
   private showWorld(): void {
     this.loadingMsg.textContent = STAGES.draw
     this.onResize()
-    if (!this.restoreView()) this.setView(opening(this.coast, this.framing().scene) ?? this.view)
+    if (!this.restoreView()) this.setView(opening(this.coast, this.mainlands(), this.framing().scene) ?? this.view)
     this.landscape!.draw(performance.now(), this.view)
     this.shownView = this.view
     this.loadingEl.hidden = true
@@ -1239,6 +1239,13 @@ export class MapPage {
     const padX = pad + Math.max(0, min - (maxX - minX)) / 2
     const padZ = pad + Math.max(0, min - (maxZ - minZ)) / 2
     return { minX: minX - padX, maxX: maxX + padX, minZ: minZ - padZ, maxZ: maxZ + padZ }
+  }
+
+  /** The middle of every country but the smallest islands. */
+  private mainlands(): Place[] {
+    const all = this.atlas?.continents ?? []
+    const land = all.reduce((sum, c) => sum + c.land, 0)
+    return all.filter(c => c.land > land * 0.015).map(c => ({ x: c.x, y: 0, z: c.z }))
   }
 
   private worldView(): TableView | null {

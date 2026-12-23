@@ -69,18 +69,18 @@ describe('framing', () => {
     )
   })
 
-  it('opens on the whole world, or nearer over its middle where the screen is tall', () => {
+  it('opens on the whole world, or on a tall screen nearer over its middle, with every mainland well inside', () => {
     const land = corners({ minX: -80, maxX: 80, minZ: -80, maxZ: 80 })
     fc.assert(
-      fc.property(scene, s => {
+      fc.property(fc.array(fc.record({ x: num(-70, 70), z: num(-70, 70) }).map(g => ({ ...g, y: 0 })), { minLength: 1, maxLength: 6 }), scene, (mainlands, s) => {
         const r = visibleRect(s.vp, s.insets)!
-        const [all, v] = [fitPlaces(land, s)!, opening(land, s)!]
+        const [all, v] = [fitPlaces(land, s)!, opening(land, mainlands, s)!]
         if (r.x1 - r.x0 >= r.y1 - r.y0) return void expect(v).toEqual(all)
-        expect(v.dist).toBeGreaterThanOrEqual(all.dist * 0.8 - 1e-6)
-        expect(v.dist).toBeLessThanOrEqual(all.dist + 1e-6)
-        expect(shown(v, { x: 0, y: alps(0, 0), z: 0 }, s)).toBe(true)
+        expect(v.dist).toBeGreaterThan(all.dist * 0.8)
+        expect(v.dist).toBeLessThanOrEqual(all.dist)
+        for (const at of mainlands) expect(shown(v, at, s, v.dist < all.dist ? -35 : 1)).toBe(true)
       }),
-      { ...opts, numRuns: 40 },
+      { ...opts, numRuns: 60 },
     )
   })
 
