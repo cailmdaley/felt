@@ -1,9 +1,9 @@
 // The forests, seen close enough to tell the trees apart.
 //
 // Where a forest stands is the land's business: it is in the ground's colour map, grown from what
-// is cited. This only plants it. The map is always seen from the south, so a tree needs one good
-// portrait: each kind is modelled leaf by leaf and drawn once, with its normals, and every tree on
-// the land is then a flat card that takes the light as if it were round. Far away, one card holds
+// is cited. This only plants it. Each kind is modelled leaf by leaf and has its portrait drawn once,
+// with its normals. Every tree on the land is then a flat card that turns to face the eye, from
+// whichever side the map is seen, while its light keeps coming from where the sun is. Far away, one card holds
 // a small stand of trees, and beyond that the ground's own canopy takes over.
 import type { Frame, Standing, View } from './engine.js'
 import type { Gl, Source, Uniforms } from './gl.js'
@@ -177,7 +177,7 @@ const TREE_VS =
   S.COMMON +
   S.LIT +
   `
-uniform sampler2D uAlb,uMat,uClear; uniform mat4 uVP; uniform vec4 uReach; layout(location=0) in vec3 aT; // a tile: x, z, level · or one tree of a garden: x, z, and its size below zero
+uniform sampler2D uAlb,uMat,uClear; uniform mat4 uVP; uniform vec4 uReach,uFace; layout(location=0) in vec3 aT; // a tile: x, z, level · or one tree of a garden: x, z, and its size below zero
 out vec2 vUV; flat out vec3 vC; flat out vec4 vL; flat out vec3 vA, vM, vF;
 void main(){ int id=gl_VertexID/6, k=gl_VertexID%6; vec2 q=vec2(k==1||k==2||k==4,k==2||k==4||k==5); float gap=${SPACE}*(aT.z>0.?3.:1.);
   vec2 c=vec2(id%${SIDE},id/${SIDE}); vec2 at=floor(aT.xy/gap+.5)+c; float r0=h21(at*.731+3.7), r1=h21(at*1.13+11.1), r2=h21(at*.517+29.), r3=h21(at*.913+47.); vec2 w=(at+vec2(r0,r1)*.92)*gap; bool own=aT.z<0.; if(own){ w=aT.xy; r0=h21(w*71.3); r1=h21(w*53.7+5.); r2=h21(w*37.1+9.); r3=h21(w*91.7+2.); } vec2 uv=toUV(w);
@@ -191,22 +191,22 @@ void main(){ int id=gl_VertexID/6, k=gl_VertexID%6; vec2 q=vec2(k==1||k==2||k==4
   vec4 n0=textureLod(uNo,w*.021,0.); float cold=smoothstep(.55,1.5,h+(n0.r-.5)*2.2); bool high=r3<cold;
   float size=(aT.z>0.?.60:.235)*(.58+.40*r1+.42*r3*r3)*(1.-.35*smoothstep(1.4,2.6,h))*(.45+.55*grow); if(!high&&aT.z<1.) size*=.86; if(own) size=-aT.z*.13*(.45+.55*grow);
   int kind=(high?0:4)+int(r0*3.999); vec2 g=vec2((q.x-.5)/.92*(r2<.5?-1.:1.),(q.y-(aT.z>0.?.22:.05))/.92)*size;
-  vec3 p=b+vec3(g.x,g.y*${cos(PITCH).toFixed(4)},-g.y*${sin(PITCH).toFixed(4)}); vec3 V=normalize(uEye-b); p+=V*size*.55; p.y-=.01; gl_Position=uVP*vec4(p,1.);
+  vec2 lie=uFace.xy*g.x+uFace.zw*g.y*${sin(PITCH).toFixed(4)}; vec3 p=b+vec3(lie.x,g.y*${cos(PITCH).toFixed(4)},lie.y); vec3 V=normalize(uEye-b); p+=V*size*.55; p.y-=.01; gl_Position=uVP*vec4(p,1.);
   vUV=vec2((float(kind)+q.x)/${KINDS}.,(q.y+(aT.z>0.?1.:0.))*.5);
   vec3 leaf=al.rgb*al.rgb; float lum=dot(leaf,vec3(.3,.6,.1)); leaf=mix(leaf,vec3(.036,.052,.020),smoothstep(.055,.10,lum)); vC=leaf*(.78+.5*r1)*mix(vec3(1.),high?vec3(.80,.95,1.):vec3(1.16,1.06,.80),.7); vF=firelight(uv)*.7; float cs=cloudShade(w); vL.x=textureLod(uSh,uv,0.).r*cs; vL.y=textureLod(uAO,uv,0.).r; vL.z=max(dot(-V,uLight),0.); vL.w=r2<.5?-1.:1.;
   vec3 a0=haze(vec3(0.),b), a1=haze(vec3(1.),b); float mi=mist(b,uv); vec3 mc=uAmb*1.15+uSunCol*.30*cs; vM=(a1-a0)*(1.-mi); vA=a0+mc*mi*(a1-a0); if(uLens>.001){ vM*=mix(1.,.34,uLens); vC=mix(vC,dot(vC,vec3(.3,.55,.15))*vec3(.8,.95,1.15),uLens); } }`
 const TREE_FS =
   S.COMMON +
   `
-uniform sampler2D uPortN,uPortC; uniform vec3 uLight; in vec2 vUV; flat in vec3 vC; flat in vec4 vL; flat in vec3 vA,vM,vF; out vec4 o;
-void main(){ vec4 t=texture(uPortN,vUV); float a=clamp((t.a-.42)/max(fwidth(t.a),.0001)+.5,0.,1.); if(a<.1) discard; vec4 c=texture(uPortC,vUV)/max(t.a,.05); vec3 N=normalize(t.rgb/max(t.a,.05)*2.-1.); N.x*=vL.w;
+uniform sampler2D uPortN,uPortC; uniform vec3 uLight; uniform vec4 uFace; /* which way is right, and which way is on, over the ground */ in vec2 vUV; flat in vec3 vC; flat in vec4 vL; flat in vec3 vA,vM,vF; out vec4 o;
+void main(){ vec4 t=texture(uPortN,vUV); float a=clamp((t.a-.42)/max(fwidth(t.a),.0001)+.5,0.,1.); if(a<.1) discard; vec4 c=texture(uPortC,vUV)/max(t.a,.05); vec3 N=normalize(t.rgb/max(t.a,.05)*2.-1.); N.x*=vL.w; N.xz=uFace.xy*N.x-uFace.zw*N.z;
   float nl=max(dot(N,uLight)*.82+.18,0.), ao=c.g*vL.y; vec3 alb=mix(mix(vec3(dot(vC,vec3(.3,.6,.1))),vC,.86)*c.r*2.*1.8,vec3(.10,.075,.055),c.b);
   vec3 l=alb*(uSunCol*nl*vL.x*mix(.35,1.,c.g)+mix(uHorizon*.60+uAmb*.45,uAmb*1.25,N.y*.5+.5)*ao*1.1)+alb*vec3(1.5,1.6,.5)*uSunCol*vL.x*pow(vL.z,3.)*c.g*.8+(alb*1.3+.01)*vF*c.g;
   o=vec4(l*vM+vA,a); }`
 
 type Box = Pick<Land, 'x0' | 'z0' | 'size'>
 
-/** Where people built: houses, the ground in front of them so that no tree hides them, fields and roads. */
+/** Where people built: houses, the ground round them so that no tree hides them, fields and roads. */
 export function* clearing(plan: TownPlan, land: Box, n: number): Steps<Uint8Array> {
   const out = new Uint8Array(n * n),
     k = n / land.size
@@ -230,8 +230,8 @@ export function* clearing(plan: TownPlan, land: Box, n: number): Steps<Uint8Arra
     if (i % 64 === 63) yield
     const c = p.corners
     if (!c) {
-      // the map looks north, so what stands to the south of a building stands before it
-      line(p.x, p.z, p.x, p.z + 0.32 * p.size, 0.1 * p.size)
+      // no tree stands before a building, from whichever side it is seen
+      line(p.x, p.z, p.x, p.z, 0.27 * p.size)
       continue
     }
     const m = c.length / 2
@@ -437,12 +437,15 @@ export class Forest implements Standing {
       { eye } = view
     if (eye[1] < a + 6)
       for (let i = 0; i < own.length; i += 3)
-        if (hypot(own[i] - eye[0], own[i + 1] - eye[2], eye[1]) < a + 2 && own[i + 1] < eye[2]) yards.push(own[i], own[i + 1], -own[i + 2])
+        if (hypot(own[i] - eye[0], own[i + 1] - eye[2], eye[1]) < a + 2 && (own[i] - eye[0]) * view.forward[0] + (own[i + 1] - eye[2]) * view.forward[2] > 0) yards.push(own[i], own[i + 1], -own[i + 2])
     if (!(tiles.length || yards.length) || !this.portraits || !this.mesh || view.eye[1] > b + 6) {
       this.tiles = 0
       return
     }
-    frame.gl.use('tree', { ...frame.uniforms, uReach: [near, a, far, b], uPortN: this.portraits[0], uPortC: this.portraits[1], uClear: this.clear! })
+    const { right, forward } = view,
+      on = hypot(forward[0], forward[2]) || 1,
+      uFace = [right[0], right[2], forward[0] / on, forward[2] / on]
+    frame.gl.use('tree', { ...frame.uniforms, uReach: [near, a, far, b], uPortN: this.portraits[0], uPortC: this.portraits[1], uClear: this.clear!, uFace })
     g.bindVertexArray(this.mesh.vao)
     g.bindBuffer(g.ARRAY_BUFFER, this.mesh.tiles)
     g.bufferData(g.ARRAY_BUFFER, new Float32Array(tiles), g.DYNAMIC_DRAW)
@@ -468,7 +471,7 @@ export class Forest implements Standing {
       { n, has } = this.woods!
     const flat = sqrt(max(0, to * to - max(0, eye[1] - 3) ** 2)),
       found: [number, number, number][] = []
-    for (let j = floor((max(z0, eye[2] - flat)) / side); j * side < min(z0 + size, eye[2] + side); j++) {
+    for (let j = floor((max(z0, eye[2] - flat)) / side); j * side < min(z0 + size, eye[2] + flat); j++) {
       for (let i = floor(max(x0, eye[0] - flat) / side); i * side < min(x0 + size, eye[0] + flat); i++) {
         const x = i * side,
           z = j * side
