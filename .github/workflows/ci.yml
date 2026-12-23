@@ -136,6 +136,22 @@ jobs:
       - name: Install libopus
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libopus0
 
+      # The real-Rex suites run wherever a `rex` is on PATH, and skip elsewhere.
+      # The hosts take the newest snapshot, so CI tests that one, installed the
+      # way a host installs it. A download that fails must not hold up a merge:
+      # the suites skip and the run says so.
+      - name: Install the newest Rex
+        id: rex
+        continue-on-error: true
+        run: |
+          sh bin/rex-install
+          "$HOME/.local/bin/rex" version
+          echo "$HOME/.local/bin" >>"$GITHUB_PATH"
+
+      - name: Say when Rex is missing
+        if: ${{ steps.rex.outcome != 'success' }}
+        run: echo "::warning::Rex did not install, so the real-Rex suites are skipped in this run"
+
       - name: Run tests
         working-directory: daemon
         run: mix test
