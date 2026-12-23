@@ -22,6 +22,9 @@ const MOST_PIXELS: Record<Machine, number> = { soft: 350_000, small: 1_350_000, 
 /** How fast the lens over sprawl, or a border, comes and goes, ms. */
 const FADE_MS = 260
 
+/** Days the seasons of the land on show may fall behind before it is drawn anew. */
+const DAYS_LATE = 4
+
 /** A building: its floor, the top of its roof and half its width. */
 export interface Spot extends Place {
   top: number
@@ -32,6 +35,8 @@ type Cell = { x: number; z: number }
 export class Landscape {
   readonly canvas = document.createElement('canvas')
   hour = 12
+  /** Day of the year. See `turn`. */
+  private day = 172
   private engine: Engine
   private towns = new Towns()
   private forest = new Forest()
@@ -83,6 +88,7 @@ export class Landscape {
       this.stir()
     })
     this.forest = new Forest(() => this.stir())
+    engine.day = this.day
     engine.stand(this.forest)
     engine.stand(this.towns)
     // while the first land is on its way
@@ -126,7 +132,22 @@ export class Landscape {
     return done
   }
   private stands(land: Land): boolean {
-    return !!land.key && land.key === this.land?.key
+    return !!land.key && land.key === this.land?.key && !this.late()
+  }
+  /** Whether the seasons of the land on show have fallen behind. A few days change nothing that can be seen. */
+  private late(): boolean {
+    const shown = this.engine.season?.day ?? this.day,
+      apart = Math.abs(this.day - shown)
+    return Math.min(apart, 365 - apart) > DAYS_LATE
+  }
+  /** It is this day of the year. The land is drawn anew, out of sight, once its snow and leaves have fallen behind. */
+  turn(day: number): void {
+    this.day = this.engine.day = day
+    const { land } = this
+    if (!land || !this.late()) return
+    void this.prepare(land).then(() => {
+      if (this.land === land && this.next?.land === land) this.setLand(land)
+    })
   }
   setLand(land: Land): void {
     if (this.stands(land)) return

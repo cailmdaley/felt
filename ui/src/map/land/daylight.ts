@@ -1,4 +1,5 @@
 // The light over the map at an hour of the day: sun or moon, sky and air. Linear radiance.
+import { LOW, sunAt } from './season.js'
 
 export type Vec3 = [number, number, number]
 
@@ -17,6 +18,8 @@ export interface Daylight {
   exposure: number
   /** 0 by day, 1 in full night. */
   night: number
+  /** The light is the sun's, not the moon's. */
+  up: boolean
 }
 
 type Sky = Pick<Daylight, 'sun' | 'zenith' | 'horizon' | 'glow' | 'amb' | 'haze' | 'exposure' | 'night'> & { at: number }
@@ -89,15 +92,13 @@ function unit(x: number, y: number, z: number): Vec3 {
   return [x / l, y / l, z / l]
 }
 
-/** The light never lies lower than this, or a range would keep a whole valley and its towns in the dark for hours. */
-const LOW = 0.42
-
-/** The sun rises over the right edge of the map at six and sets over the left at eighteen. */
-export function daylight(hour: number): Daylight {
-  const turn = ((hour - 6) / 12) * Math.PI,
-    elevation = Math.sin(turn) * 52,
-    el = (elevation / 180) * Math.PI
-  const sunDir = unit(Math.cos(turn) * Math.cos(el), Math.sin(el), 0.62 * Math.cos(el) * (elevation > 0 ? 1 : 0.8))
+/**
+ * The sun rises over the right edge of the map and sets over the left. `sun` is how far north of the
+ * equator it stands, and `lat` how far north the place is, radians.
+ */
+export function daylight(hour: number, sun = 0, lat = 0): Daylight {
+  const sunDir = unit(...sunAt(hour, sun, lat)),
+    elevation = (Math.asin(sunDir[1]) / Math.PI) * 180
   let i = 0
   while (i < SKIES.length - 2 && elevation > SKIES[i + 1].at) i++
   const a = SKIES[i],
@@ -108,12 +109,13 @@ export function daylight(hour: number): Daylight {
   // Below the horizon the moon takes over. Both fade out where they swap, so no shadow jumps.
   const up = elevation > -2.2,
     strength = up ? smooth(-2.2, 0.4, elevation) : smooth(-2.2, -4, elevation)
-  const sun = mix3(a.sun, b.sun)
+  const shine = mix3(a.sun, b.sun)
   return {
     elevation,
+    up,
     sunDir,
     light: up ? unit(sunDir[0], Math.max(sunDir[1], LOW), sunDir[2]) : unit(-0.48, 0.62, 0.6),
-    sun: [sun[0] * strength, sun[1] * strength, sun[2] * strength],
+    sun: [shine[0] * strength, shine[1] * strength, shine[2] * strength],
     zenith: mix3(a.zenith, b.zenith),
     horizon: mix3(a.horizon, b.horizon),
     glow: mix3(a.glow, b.glow),

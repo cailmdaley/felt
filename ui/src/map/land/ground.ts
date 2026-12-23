@@ -41,6 +41,7 @@ export class GroundBaker {
       ['relief', S.RELIEF_FS],
       ['halve', S.HALVE_FS],
       ['normal', S.NORMAL_FS],
+      ['snow', S.SNOW_FS],
       ['colour', S.ALBEDO_FS],
       ['matter', S.MATTER_FS],
       ['openness', S.AO_FS],
@@ -80,12 +81,16 @@ export class GroundBaker {
       bare = this.bake('normal', fine, { ...set, uAlb: this.noise, uCanopy: 0 })
     this.filter(bare.t)
     yield
-    const made: Uniforms = { ...set, uN: bare.t, uC1: cover, uC2: relief },
+    const covers: Uniforms = { ...set, uN: bare.t, uC1: cover, uC2: relief },
+      lain = this.bake('snow', small ? fine / 2 : kept, covers, gl.R8, false)
+    yield
+    const made: Uniforms = { ...covers, uSnow: lain.t },
       colour = this.keep(this.bake('colour', kept, made))
     yield
     const matter = this.keep(this.bake('matter', small ? fine / 2 : kept, made))
     // let go before the next is made: this is when the most memory is held
     this.gl.drop(bare)
+    this.gl.drop(lain)
     yield
     const normal = this.keep(this.bake('normal', kept, { ...set, uWorld: [land.x0, land.z0, land.size, kept], uAlb: colour, uCanopy: 0.055 }, gl.RG8))
     gl.deleteTexture(river)

@@ -103,6 +103,7 @@ import { buildFiberTree, type TreeNode } from '../map/tree.js'
 import { WorkDock } from '../map/WorkDock.js'
 import { homeOf, needsYou, nextNeed, nowView, visitOf, type StartedWork, type StartPlace, type Visit } from '../map/work.js'
 import type { Current, Light, LightKind } from '../map/land/engine.js'
+import { dayOfYear } from '../map/land/climate.js'
 import { dwellers } from '../map/land/people.js'
 import type { TownPlan } from '../map/land/plan.js'
 import { Landscape } from '../map/landscape.js'
@@ -818,6 +819,7 @@ export class MapPage {
       console.error(err)
       return false
     }
+    this.landscape.turn(dayOfYear(new Date()))
     this.landscape.canvas.className = 'map-canvas'
     this.canvasHost.replaceChildren(this.landscape.canvas)
     this.landscape.resize(this.vp())
@@ -1150,7 +1152,10 @@ export class MapPage {
     this.lighting = mode
     this.night = mode === 'night' || (mode === 'auto' && isNightHour(localHour()))
     this.hud.setLighting(mode)
-    if (this.landscape) this.landscape.hour = mode === 'auto' ? localHour() : mode === 'night' ? 22 : 10
+    if (this.landscape) {
+      this.landscape.hour = mode === 'auto' ? localHour() : mode === 'night' ? 22 : 10
+      this.landscape.turn(dayOfYear(new Date()))
+    }
     this.applyColors()
   }
 

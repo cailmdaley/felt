@@ -19,9 +19,11 @@ export const latitude = (z: number): number => Math.min(FARTHEST, Math.max(-FART
 export const dayOfYear = (at: Date): number => (at.getTime() - Date.UTC(at.getUTCFullYear(), 0, 1)) / 86_400_000
 
 /** How far north the sun stands overhead, in degrees. */
-export function declination(at: Date): number {
+export const declination = (at: Date): number => declinationOn(dayOfYear(at))
+
+/** The same for a number of days since the year began. */
+export function declinationOn(n: number): number {
   const turn = (2 * Math.PI) / 365.24
-  const n = dayOfYear(at)
   // the earth runs faster round the sun in January than in July
   const along = turn * (n + 10) + 2 * 0.0167 * Math.sin(turn * (n - 2))
   return Math.asin(-Math.sin(TILT * RAD) * Math.cos(along)) / RAD

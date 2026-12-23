@@ -2,7 +2,7 @@
 //
 // Where a forest stands is the land's business: it is in the ground's colour map, grown from what
 // is cited. This only plants it. Each kind is modelled leaf by leaf and has its portrait drawn once,
-// with its normals. Every tree on the land is then a flat card that turns to face the eye, from
+// with its normals; the broad-leaved ones a second time as they are in winter, bare. Every tree on the land is then a flat card that turns to face the eye, from
 // whichever side the map is seen, while its light keeps coming from where the sun is. Far away, one card holds
 // a small stand of trees, and beyond that the ground's own canopy takes over.
 import type { Frame, Standing, View } from './engine.js'
@@ -19,8 +19,9 @@ const PITCH = 0.52
 /** Trees along a side of a tile, and the space each has at the near level. */
 const SIDE = 16,
   SPACE = 0.125
-/** Portraits: this many across, and two rows, single trees over stands. */
+/** Portraits: this many across, and three rows: single trees, stands, and then bare trees and bare stands side by side. */
 const KINDS = 8,
+  ROWS = 3,
   CELL = 256,
   CELL_SMALL = 192
 /** Squares along a side of the map of what people keep clear of trees. */
@@ -131,6 +132,35 @@ function crown(seed: number, wide: number, low: number, clumps: number): Leaf[] 
   return out
 }
 
+/** A broad-leaved tree in winter: limbs that fork and fork again until they are twigs, as high and as wide as its `crown`. */
+function bare(seed: number, wide: number, low: number): Leaf[] {
+  const r = random(seed + 90),
+    out: Leaf[] = []
+  const limb = (from: number[], a: number, rise: number, long: number, width: number, depth: number): void => {
+    const n = Math.ceil(long / 0.006),
+      at = [...from],
+      sway = (r() - 0.5) * 0.9
+    for (let k = 1; k <= n; k++) {
+      const t = k / n,
+        up = rise + 0.35 * t * (depth ? 1 : 0),
+        side = a + sway * t
+      at[0] += (cos(side) * cos(up) * long) / n
+      at[1] += (sin(up) * long) / n
+      at[2] += (sin(side) * cos(up) * long) / n
+      out.push([at[0], at[1], at[2], width * (1 - 0.45 * t), 0, 0.5, 0.85, 0.7 + 0.6 * r(), 0.45 + 0.11 * depth, 1])
+      // twigs leave a limb all along it, not only at its end
+      if (depth > 0 && depth < 4 && t > 0.3 && r() < 0.07 * depth) limb(at, a + (r() < 0.5 ? 1 : -1) * (0.6 + 0.6 * r()), rise * 0.6 + 0.2, long * 0.45, width * 0.42, max(3, depth + 1))
+    }
+    if (depth === 4) return
+    for (let i = 0, forks = depth === 0 ? 5 : depth === 1 ? 3 : 2, b = r() * 6; i < forks; i++, b += (2 * PI) / forks + r() * 0.6)
+      limb(at, depth ? a + (i - (forks - 1) / 2) * 0.95 + (r() - 0.5) * 0.5 : b, depth ? max(0.05, rise + (r() - 0.45) * 0.9) : 0.3 + 0.8 * r(), long * (depth ? 0.7 : 0.95) * (0.8 + 0.4 * r()), width * 0.6, depth + 1)
+  }
+  limb([0, 0, 0], 0, PI / 2, low + 0.14, 0.021, 0)
+  const top = out.reduce((h, l) => max(h, l[1]), 0),
+    far = out.reduce((h, l) => max(h, hypot(l[0], l[2])), 0)
+  return out.map((l) => [(l[0] / far) * wide, l[1] / top, (l[2] / far) * wide, max(0.0022, l[3]), l[4], l[5], l[6], l[7], l[8], l[9]])
+}
+
 /** The eight kinds: four that keep to the heights, four of the lowlands. */
 const MODELS: (() => Leaf[])[] = [
   () => spruce(1, 0.24),
@@ -142,19 +172,24 @@ const MODELS: (() => Leaf[])[] = [
   () => crown(7, 0.4, 0.2, 56),
   () => crown(8, 0.2, 0.12, 36), // tall and narrow
 ]
+/** The four of the lowlands without their leaves. */
+const BARE: (() => Leaf[])[] = [() => bare(5, 0.36, 0.14), () => bare(6, 0.31, 0.1), () => bare(7, 0.4, 0.2), () => bare(8, 0.2, 0.12)]
 
 /** A handful of trees standing together, as one portrait. */
-function* stand(of: Leaf[][], seed: number, high: boolean): Steps<Leaf[]> {
+function* stand(of: Leaf[][], seed: number, from: number): Steps<Leaf[]> {
   const r = random(seed + 40),
-    out: Leaf[] = []
-  for (let i = 0; i < 13; i++) {
+    out: Leaf[] = [],
+    bald = from === KINDS
+  for (let i = 0; i < (bald ? 9 : 13); i++) {
     const a = i * 2.4 + r() * 0.5,
       far = 0.4 * sqrt(i / 12) * (0.85 + 0.3 * r()),
       x = cos(a) * far,
       z = sin(a) * far,
       s = 0.3 + 0.17 * r(),
-      m = of[(high ? 0 : 4) + floor(r() * 4)]
-    for (const l of m) if (r() < (l[9] < 0 ? 0.6 : 0.45)) out.push([x + l[0] * s, l[1] * s, z + l[2] * s, l[3] * s * (l[9] < 0 ? 1.35 : 1.6), l[4], l[5], l[6], l[7], l[8] * (0.45 + 0.55 * min(1, l[1] * 1.6)), l[9]])
+      m = of[from + floor(r() * 4)]
+    for (const l of m)
+      if (bald) l[3] > 0.0021 && out.push([x + l[0] * s, l[1] * s, z + l[2] * s, max(0.0017, l[3] * s * 1.15), l[4], l[5], l[6], l[7], l[8], 1])
+      else if (r() < (l[9] < 0 ? 0.6 : 0.45)) out.push([x + l[0] * s, l[1] * s, z + l[2] * s, l[3] * s * (l[9] < 0 ? 1.35 : 1.6), l[4], l[5], l[6], l[7], l[8] * (0.45 + 0.55 * min(1, l[1] * 1.6)), l[9]])
     yield
   }
   return out
@@ -166,7 +201,7 @@ layout(location=0) in vec4 aP; layout(location=1) in vec4 aN; layout(location=2)
 uniform vec2 uLean; out vec2 vQ, vG; flat out vec4 vN; flat out vec3 vT;
 void main(){ vec2 q=vec2(gl_VertexID&1,gl_VertexID>>1)*2.-1.; bool spray=aT.y<0.; float a=spray?aT.y+7.:aT.y>.5?0.:fract(sin(dot(aP.xyz,vec3(127.1,311.7,74.7)))*43758.5)*6.28; vec2 r=mat2(cos(a),sin(a),-sin(a),cos(a))*(q*(spray?vec2(1.7,.5):vec2(1.,aT.y>.5?1.9:.62)))*aP.w*1.45;
   vec2 p=vec2(aP.x,aP.y*uLean.x-aP.z*uLean.y)+r; float toward=aP.y*uLean.y+aP.z*uLean.x;
-  vec2 c=vec2(mod(aT.z,${KINDS}.),floor(aT.z/${KINDS}.)); vG=vec2(p.x*.92+.5,p.y*.92+(c.y>0.?.22:.05)); vec2 g=(c+vG)/vec2(${KINDS}.,2.); vQ=q; vN=aN; vT=aT; gl_Position=vec4(g*2.-1.,-toward*.5,1.); }`
+  vec2 c=vec2(mod(aT.z,${KINDS}.),floor(aT.z/${KINDS}.)); vG=vec2(p.x*.92+.5,p.y*.92+(c.y==1.||c.y>1.&&c.x>3.5?.22:.05)); vec2 g=(c+vG)/vec2(${KINDS}.,${ROWS}.); vQ=q; vN=aN; vT=aT; gl_Position=vec4(g*2.-1.,-toward*.5,1.); }`
 const PORTRAIT_FS = `#version 300 es
 precision highp float;
 in vec2 vQ, vG; flat in vec4 vN; flat in vec3 vT; layout(location=0) out vec4 oN; layout(location=1) out vec4 oC;
@@ -178,32 +213,33 @@ const TREE_VS =
   S.LIT +
   `
 uniform sampler2D uAlb,uMat,uClear; uniform mat4 uVP; uniform vec4 uReach,uFace; layout(location=0) in vec3 aT; // a tile: x, z, level · or one tree of a garden: x, z, and its size below zero
-out vec2 vUV; flat out vec3 vC; flat out vec4 vL; flat out vec3 vA, vM, vF;
+out vec2 vUV; flat out vec3 vC; flat out vec4 vL; flat out vec3 vA, vM, vF; flat out vec4 vS;
 void main(){ int id=gl_VertexID/6, k=gl_VertexID%6; vec2 q=vec2(k==1||k==2||k==4,k==2||k==4||k==5); float gap=${SPACE}*(aT.z>0.?3.:1.);
   vec2 c=vec2(id%${SIDE},id/${SIDE}); vec2 at=floor(aT.xy/gap+.5)+c; float r0=h21(at*.731+3.7), r1=h21(at*1.13+11.1), r2=h21(at*.517+29.), r3=h21(at*.913+47.); vec2 w=(at+vec2(r0,r1)*.92)*gap; bool own=aT.z<0.; if(own){ w=aT.xy; r0=h21(w*71.3); r1=h21(w*53.7+5.); r2=h21(w*37.1+9.); r3=h21(w*91.7+2.); } vec2 uv=toUV(w);
-  gl_Position=vec4(2.,2.,2.,1.); vUV=vec2(0.); vC=vA=vM=vF=vec3(0.); vL=vec4(0.);
+  gl_Position=vec4(2.,2.,2.,1.); vUV=vec2(0.); vC=vA=vM=vF=vec3(0.); vL=vS=vec4(0.);
   vec4 al=textureLod(uAlb,uv,aT.z>0.?1.:0.); vec3 fire=textureLod(uLit,uv,0.).rgb;
   // no tree stands on what people built, nor hides the light of a thread
   if(!own&&(al.a<.06+.60*r2||textureLod(uMat,uv,0.).r>.25+.4*r1||textureLod(uClear,uv,0.).r>.35||max(fire.r,max(fire.g,fire.b))>.52+.12*r2)) return;
   float h=hAt(uv,0); if(h<.03) return; vec3 b=vec3(w.x,h,w.y); float d=distance(uEye,b);
   // each level grows in as the other shrinks away, and the last sinks into the ground's own canopy
   float grow=aT.z>0.?smoothstep(uReach.x,uReach.y,d)*(1.-smoothstep(uReach.z,uReach.w,d)):1.-smoothstep(uReach.x,uReach.y,d); grow*=smoothstep(.7,1.4,d); if(grow<=.02) return;
-  vec4 n0=textureLod(uNo,w*.021,0.); float cold=smoothstep(.55,1.5,h+(n0.r-.5)*2.2); bool high=r3<cold;
+  vec4 n0=textureLod(uNo,w*.021,0.); float lat=latAt(w.y+(n0.b-.5)*14.), air=airAt(lat,h)+(textureLod(uNo,w*.11+.3,0.).r-.5)*4.+(r1-.5)*2.5; vec2 yr=yearAt(lat); bool high=r3<needles(lat,h,n0.r), bald=!high&&fract(r2*7.3+r0)>leafed(air,yr); vec4 mt=textureLod(uMat,uv,0.); vec3 L=lightAt(w.y);
   float size=(aT.z>0.?.60:.235)*(.58+.40*r1+.42*r3*r3)*(1.-.35*smoothstep(1.4,2.6,h))*(.45+.55*grow); if(!high&&aT.z<1.) size*=.86; if(own) size=-aT.z*.13*(.45+.55*grow);
   int kind=(high?0:4)+int(r0*3.999); vec2 g=vec2((q.x-.5)/.92*(r2<.5?-1.:1.),(q.y-(aT.z>0.?.22:.05))/.92)*size;
   // it leans back as it was painted, and further under an eye that looks down on it, where a stand is as deep as it is wide
   vec3 V=normalize(uEye-b); float down=asin(clamp(V.y,0.,1.)), over=smoothstep(.75,1.25,down), lean=mix(${PITCH},down,over); if(aT.z>0.) g.y*=1.+.7*over;
   vec2 lie=uFace.xy*g.x+uFace.zw*g.y*sin(lean); vec3 p=b+vec3(lie.x,g.y*cos(lean),lie.y); p+=V*size*.55; p.y-=.01; gl_Position=uVP*vec4(p,1.);
-  vUV=vec2((float(kind)+q.x)/${KINDS}.,(q.y+(aT.z>0.?1.:0.))*.5);
-  vec3 leaf=al.rgb*al.rgb; float lum=dot(leaf,vec3(.3,.6,.1)); leaf=mix(leaf,vec3(.036,.052,.020),smoothstep(.055,.10,lum)); vC=leaf*(.78+.5*r1)*mix(vec3(1.),high?vec3(.80,.95,1.):vec3(1.16,1.06,.80),.7); vF=firelight(uv)*.7; float cs=cloudShade(w); vL.x=textureLod(uSh,uv,0.).r*cs; vL.y=textureLod(uAO,uv,0.).r; vL.z=max(dot(-V,uLight),0.); vL.w=r2<.5?-1.:1.;
+  vUV=bald?vec2((float(kind-4)+(aT.z>0.?4.:0.)+q.x)/${KINDS}.,(q.y+2.)/${ROWS}.):vec2((float(kind)+q.x)/${KINDS}.,(q.y+(aT.z>0.?1.:0.))/${ROWS}.);
+  vec3 leaf=al.rgb*al.rgb; float lum=dot(leaf,vec3(.3,.6,.1)), lush=smoothstep(.9,2.2,leaf.g/max(leaf.r,.004)); leaf=high?mix(leaf,vec3(.030,.050,.022),smoothstep(.055,.10,lum))*vec3(.86,.96,1.):mix(leaves(air,yr,r2,own?.8:lush),leaf,turned(air,yr)>.2||lum>.09?0.:.35); if(own) leaf=mix(leaf,r0<.5?vec3(.62,.40,.47):vec3(.62,.58,.55),max(-yr.y,0.)*smoothstep(3.,8.,air)*smoothstep(19.,12.,air)*step(r1,.75)*float(!high)*.8); // gardens blossom in spring
+  vC=leaf*(.78+.5*r1); vS=vec4(L,smoothstep(.12,.7,mt.g)*smoothstep(1.5,-3.,air)*(bald?.22:.9)); vF=firelight(uv)*.7; float cs=cloudShade(w); vL.x=textureLod(uSh,uv,0.).r*cs; vL.y=textureLod(uAO,uv,0.).r; vL.z=max(dot(-V,L),0.); vL.w=r2<.5?-1.:1.;
   vec3 a0=haze(vec3(0.),b), a1=haze(vec3(1.),b); float mi=mist(b,uv); vec3 mc=uAmb*1.15+uSunCol*.30*cs; vM=(a1-a0)*(1.-mi); vA=a0+mc*mi*(a1-a0); if(uLens>.001){ vM*=mix(1.,.34,uLens); vC=mix(vC,dot(vC,vec3(.3,.55,.15))*vec3(.8,.95,1.15),uLens); } }`
 const TREE_FS =
   S.COMMON +
   `
-uniform sampler2D uPortN,uPortC; uniform vec3 uLight; uniform vec4 uFace; /* which way is right, and which way is on, over the ground */ in vec2 vUV; flat in vec3 vC; flat in vec4 vL; flat in vec3 vA,vM,vF; out vec4 o;
-void main(){ vec4 t=texture(uPortN,vUV); float a=clamp((t.a-.42)/max(fwidth(t.a),.0001)+.5,0.,1.); if(a<.1) discard; vec4 c=texture(uPortC,vUV)/max(t.a,.05); vec3 N=normalize(t.rgb/max(t.a,.05)*2.-1.); N.x*=vL.w; N.xz=uFace.xy*N.x-uFace.zw*N.z;
-  float nl=max(dot(N,uLight)*.82+.18,0.), ao=c.g*vL.y; vec3 alb=mix(mix(vec3(dot(vC,vec3(.3,.6,.1))),vC,.86)*c.r*2.*1.8,vec3(.10,.075,.055),c.b);
-  vec3 l=alb*(uSunCol*nl*vL.x*mix(.35,1.,c.g)+mix(uHorizon*.60+uAmb*.45,uAmb*1.25,N.y*.5+.5)*ao*1.1)+alb*vec3(1.5,1.6,.5)*uSunCol*vL.x*pow(vL.z,3.)*c.g*.8+(alb*1.3+.01)*vF*c.g;
+uniform sampler2D uPortN,uPortC; uniform vec4 uFace; /* which way is right, and which way is on, over the ground */ in vec2 vUV; flat in vec3 vC; flat in vec4 vL; flat in vec3 vA,vM,vF; flat in vec4 vS; out vec4 o;
+void main(){ vec4 t=texture(uPortN,vUV); bool bald=vUV.y>${((ROWS - 1) / ROWS).toFixed(4)}; float a=bald?clamp(t.a*1.15-.06,0.,1.):clamp((t.a-.42)/max(fwidth(t.a),.0001)+.5,0.,1.); if(a<.1) discard; vec4 c=texture(uPortC,vUV)/max(t.a,.05); vec3 N=normalize(t.rgb/max(t.a,.05)*2.-1.); N.x*=vL.w; N.xz=uFace.xy*N.x-uFace.zw*N.z;
+  float nl=max(dot(N,vS.xyz)*.82+.18,0.), ao=c.g*vL.y; vec3 alb=mix(mix(vec3(dot(vC,vec3(.3,.6,.1))),vC,.86)*c.r*2.*1.8,mix(vec3(.10,.075,.055),vec3(.052,.041,.034),float(bald)),c.b); float laden=vS.w*smoothstep(.10,.62,N.y+(c.g-.5)*.7+(c.r-.5)*.5)*(1.-.45*c.b); alb=mix(alb,SNOW*(.75+.4*c.r),laden);
+  vec3 l=alb*(uSunCol*nl*vL.x*mix(.35,1.,c.g)+mix(uHorizon*.60+uAmb*.45,uAmb*1.25,N.y*.5+.5)*ao*1.1)+alb*vec3(1.5,1.6,.5)*(1.-laden)*uSunCol*vL.x*pow(vL.z,3.)*c.g*.8+(alb*1.3+.01)*vF*c.g;
   o=vec4(l*vM+vA,a); }`
 
 type Box = Pick<Land, 'x0' | 'z0' | 'size'>
@@ -369,12 +405,21 @@ export class Forest implements Standing {
     const g = gl.gl,
       cell = gl.small ? CELL_SMALL : CELL,
       w = KINDS * cell,
-      h = 2 * cell,
+      h = ROWS * cell,
       singles: Leaf[][] = [],
       leaves: Float32Array[] = []
-    for (let i = 0; i < KINDS * 2; i++) {
-      const m = i < KINDS ? MODELS[i]() : yield* stand(singles, i - KINDS, i - KINDS < 4)
-      if (i < KINDS) singles.push(m)
+    for (let i = 0; i < KINDS * ROWS; i++) {
+      // stands are gathered from the four single trees that came before them
+      const k = i % KINDS,
+        m =
+          i < KINDS
+            ? MODELS[k]()
+            : i < 2 * KINDS
+              ? yield* stand(singles, k, k < 4 ? 0 : 4)
+              : k < 4
+                ? BARE[k]()
+                : yield* stand(singles, k + KINDS, KINDS)
+      if (i < KINDS || (i >= 2 * KINDS && k < 4)) singles.push(m)
       yield
       const f = new Float32Array(m.length * 11)
       for (let k = 0; k < m.length; k++) {

@@ -10,11 +10,13 @@
 // is poured into the kept half, and only the lights are drawn. When to draw at all is pace.ts.
 //
 // Things that stand on the land plug in as `Standing`: see that interface.
+import { latitude } from './climate.js'
 import { daylight, type Daylight, type Vec3 } from './daylight.js'
 import { GroundBaker, type Ground } from './ground.js'
 import { Gl, type Source, type Target, type Uniforms } from './gl.js'
 import { makeNoise } from './noise.js'
 import type { Land } from './raise.js'
+import { seasonOf, seasonUniforms, type Season } from './season.js'
 import { whole, type Steps } from './spread.js'
 import * as S from './shaders.js'
 
@@ -112,6 +114,7 @@ export interface View {
 
 /** A land and all that is worked out of it. */
 export interface Shown extends Ground {
+  season: Season
   /** Highest ground under every node of the quadtree, coarsest first. */
   tops: Float32Array[]
 }
@@ -183,6 +186,8 @@ export class Engine {
   readonly standing: Standing[] = []
   eye: Eye = { x: 0, z: 0, dist: 120, pitch: 0.8, fov: 0.7 }
   hour = 15
+  /** Day of the year. A land is raised for the day it is, and keeps it. */
+  day = 172
   /** 0 to 1: how far the land is turned over to where notes sprawl. */
   sprawl = 0
   /** 0 to 1: how strongly the marked country stands out. See `mark`. */
@@ -206,7 +211,8 @@ export class Engine {
   /** How far inside the marked country each texel of `lit` is, or null with none marked. */
   private inside: Uint8Array | null = null
   private shadow: Target | null = null
-  private shadowFrom: Vec3 | null = null
+  /** The season, the hour and which light the shadows were thrown by. */
+  private shadowFrom = ''
   private screens: Screen[] = []
   /** What the kept standing half was drawn from. */
   private stood = ''
@@ -282,6 +288,11 @@ export class Engine {
     return this.shown?.land ?? null
   }
 
+  /** The season the land on show was drawn in. */
+  get season(): Season | null {
+    return this.shown?.season ?? null
+  }
+
   /** Works out what every land needs. `wait` as for `Gl.compiled`. */
   *ready(wait = false): Steps {
     yield* this.gl.compiled(wait)
@@ -293,7 +304,8 @@ export class Engine {
   *raise(raised: Land, wait = false): Steps<Shown> {
     yield* this.ready(wait)
     const noon = daylight(12),
-      made = yield* this.baker.make(raised, (land, height) => this.world([0, 50, 0], noon, 0, land, height), wait),
+      season = seasonOf(this.day),
+      made = yield* this.baker.make(raised, (land, height) => this.world([0, 50, 0], noon, 0, land, height, season), wait),
       { n, height } = made.land
 
     const levels = floor(log2(n / CELLS)),
@@ -321,7 +333,7 @@ export class Engine {
       tops.unshift(o)
       top = o
     }
-    return { ...made, tops }
+    return { ...made, tops, season }
   }
 
   /** Show a land, in place of the one before. */
@@ -332,7 +344,7 @@ export class Engine {
   show(raised: Shown): void {
     if (this.shown) this.forget(this.shown)
     this.shown = raised
-    this.shadowFrom = null
+    this.shadowFrom = ''
     this.litDirty = true
     this.stood = ''
     for (const s of this.standing) s.settle(this.gl, raised.land, this.ground)
@@ -610,8 +622,10 @@ export class Engine {
 
   // ---- a frame
 
-  private world(eye: Vec3, sky: Daylight, time: number, land = this.shown!.land, height = this.shown!.height): Uniforms {
+  private world(eye: Vec3, sky: Daylight, time: number, land = this.shown!.land, height = this.shown!.height, season = this.shown!.season): Uniforms {
     return {
+      ...seasonUniforms(season, this.hour, sky.up),
+      uLight: sky.light,
       uH: height,
       uWorld: [land.x0, land.z0, land.size, land.n],
       uEye: eye,
@@ -727,19 +741,21 @@ export class Engine {
   render(time: number, w: number, h: number, bw = w, bh = h, scale = 1): void {
     if (!this.shown) return
     const { gl } = this.gl,
-      { land } = this.shown
+      { land, season } = this.shown
     const screen = this.screen(max(2, round(bw * scale)), max(2, round(bh * scale)))
     const view = this.aim(w, h),
-      sky = daylight(this.hour)
+      sky = daylight(this.hour, season.sun, latitude(this.eye.z))
     gl.disable(gl.BLEND)
     gl.disable(gl.DEPTH_TEST)
     gl.disable(gl.CULL_FACE)
     if (this.litDirty || !this.lit) this.bakeLit(land)
-    if (!this.shadow || !this.shadowFrom || dot(this.shadowFrom, sky.light) < 0.99997) {
+    // every place has the sun of its own latitude, so where the eye is does not matter
+    const thrown = [season.day, sky.up ? this.hour : 'moon'].join()
+    if (!this.shadow || this.shadowFrom !== thrown) {
       const n = min(land.n * 2, this.gl.small ? 1024 : 2048)
       this.shadow = this.gl.target(n, n, gl.R8, this.shadow)
-      this.gl.pass(this.shadow.f, 'shadow', { ...this.world(view.eye, sky, 0), uLight: sky.light }, n, n)
-      this.shadowFrom = sky.light
+      this.gl.pass(this.shadow.f, 'shadow', this.world(view.eye, sky, 0), n, n)
+      this.shadowFrom = thrown
     }
 
     const e = this.eye,
@@ -766,7 +782,6 @@ export class Engine {
       uLit: this.lit!,
       uLens: this.sprawl,
       uPicked: this.picked,
-      uLight: sky.light,
       uVP: view.matrix,
       uPix: (view.px * h) / screen.h,
       uRx: view.right.map((a) => (a * view.aspect) / view.g),
@@ -830,7 +845,7 @@ export class Engine {
     gl.depthFunc(gl.LEQUAL)
     // where the eye looks along the ground, or across its squares corner on, it sees more of them: a phone draws them coarser
     const { pitch, turn = 0 } = this.eye,
-      crowd = this.gl.small ? 0.23 * Math.sin(2 * turn) ** 2 + 1.2 * max(0, 0.34 - pitch) : 0
+      crowd = this.gl.small ? 0.24 * Math.sin(2 * turn) ** 2 + 1.3 * max(0, 0.34 - pitch) : 0
     const split = (this.gl.soft ? 2.4 : this.gl.small ? 3.3 : 4.6) * (1 - crowd),
       nodes = this.nodes(split, view)
     this.stats.nodes = nodes.length / 4
