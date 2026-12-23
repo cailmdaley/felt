@@ -1,10 +1,8 @@
 // The compass: it points north. A press brings the map back to facing north from
 // its usual slope, and a drag from it turns and tilts the map with one hand.
 
+import { rose } from './signs.js'
 import type { TableView } from './tableCamera.js'
-
-const NEEDLE =
-  '<svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><path class="map-compass-n" d="M12 2 15 12H9Z"/><path class="map-compass-s" d="M12 22 9 12h6Z"/></svg>'
 
 /** A press that moves less than this, px, is a press. */
 const SLOP = 5
@@ -17,7 +15,7 @@ export interface CompassHooks {
 
 export class Compass {
   readonly el = document.createElement('button')
-  private readonly needle: HTMLElement
+  private readonly rose = rose()
   private readonly always: boolean
 
   /** `always`: it stays while the map faces north too. */
@@ -28,8 +26,7 @@ export class Compass {
     this.el.hidden = !always
     this.el.setAttribute('aria-label', 'Face north')
     this.el.title = 'Drag to turn or tilt the map. Press to face north.'
-    this.el.innerHTML = NEEDLE
-    this.needle = this.el.firstElementChild as HTMLElement
+    this.el.append(this.rose)
 
     let from: { id: number; x: number; y: number } | null = null
     let dragged = false
@@ -64,7 +61,7 @@ export class Compass {
   show({ turn, tilt }: Pick<TableView, 'turn' | 'tilt'>): boolean {
     const was = this.el.hidden
     this.el.hidden = !this.always && turn === 0 && tilt === 0
-    this.needle.style.transform = `rotate(${(-turn).toFixed(3)}rad)`
+    this.rose.style.transform = `rotate(${(-turn).toFixed(3)}rad)`
     return this.el.hidden !== was
   }
 }

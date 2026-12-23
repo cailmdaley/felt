@@ -1,4 +1,4 @@
-// Edge beacons: on a small screen most of the world is somewhere else, so each
+// Edge beacons: up close most of the world is somewhere else, so each
 // thread that asks for you and lies outside the visible map gets a marker on
 // the map's edge, on the line from its centre to the thread. Threads the same
 // way share one marker.
@@ -36,7 +36,16 @@ export function edgePoint(r: Rect, q: Point): Point | null {
   return { x: c.x + dx * t, y: c.y + dy * t }
 }
 
-export function edgeBeacons(sources: readonly BeaconSource[], view: TableView, vp: Viewport, visible: Rect): Beacon[] {
+/** `p` on the edge of `r`, slid along it out of the corner that is `taken`. */
+function clearOf(taken: Rect | null, p: Point | null, r: Rect): Point | null {
+  if (!p || !taken) return p
+  const [x, y] = [taken.x0 - BEACON_INSET, taken.y0 - BEACON_INSET]
+  if (p.x <= x || p.y <= y) return p
+  return p.x >= r.x1 ? { x: p.x, y: Math.max(r.y0, y) } : { x: Math.max(r.x0, x), y: p.y }
+}
+
+/** The markers on `visible`'s edge. `taken` is the part of its bottom right corner that is not theirs. */
+export function edgeBeacons(sources: readonly BeaconSource[], view: TableView, vp: Viewport, visible: Rect, taken: Rect | null = null): Beacon[] {
   const r = { x0: visible.x0 + BEACON_INSET, y0: visible.y0 + BEACON_INSET, x1: visible.x1 - BEACON_INSET, y1: visible.y1 - BEACON_INSET }
   if (r.x1 <= r.x0 || r.y1 <= r.y0) return []
   const c = { x: (r.x0 + r.x1) / 2, y: (r.y0 + r.y1) / 2 }
@@ -51,7 +60,7 @@ export function edgeBeacons(sources: readonly BeaconSource[], view: TableView, v
     .sort((a, b) => a.d - b.d || (a.id < b.id ? -1 : 1))
   const out: Beacon[] = []
   for (const s of away) {
-    const p = edgePoint(r, s.q)
+    const p = clearOf(taken, edgePoint(r, s.q), r)
     if (!p) continue
     const near = out.find(b => Math.hypot(b.p.x - p.x, b.p.y - p.y) < BEACON_MERGE)
     if (near) near.ids.push(s.id)
