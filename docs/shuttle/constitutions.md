@@ -90,7 +90,7 @@ Updates `kind`/`schedule`/`tz` in place without touching `runtime:` or felt life
 | Pi | `pi-luna`, `pi-haiku`, `pi-sonnet`, `pi-opus`, `pi-fable`, `pi-grok`, `pi-gemini-flash`, `pi-kimi`, `pi-deepseek-flash`, `pi-glm-flash`, `pi-union-alpha` | Claude models use Pi's `/login anthropic`. |
 | Antigravity | `agy-neon`, `agy-argon`, `agy-flash` | Launched with `--dangerously-skip-permissions`. |
 
-Layer `effort`, `chrome` and `ultracode` via `shuttle set <fiber> agent=claude-opus effort=max ultracode=true`. They apply to the next launch or resume; a running worker keeps what it started with. Customize per host in `~/.config/shuttle/agents.json` ([Configuring agents](configuration.md#configuring-agents)).
+Layer `effort`, `chrome` and `ultracode` via `shuttle set <fiber> agent=claude-opus effort=max ultracode=true`. They apply to the next launch or resume; a running worker keeps what it started with. To change a running Claude worker without a restart, type `/effort max` and `/effort ultracode on` in its terminal between turns: each lasts for that session, and its subagents keep running. Customize per host in `~/.config/shuttle/agents.json` ([Configuring agents](configuration.md#configuring-agents)).
 
 ## Required gates
 
