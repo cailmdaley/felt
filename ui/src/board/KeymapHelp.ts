@@ -10,25 +10,26 @@ export class KeymapHelp {
   private overlay: UiDialogElement | null = null
   private surface: () => KeySurface
   private enabled: () => boolean
-  private leadSection?: string
-  constructor(surface: () => KeySurface, enabled: () => boolean = () => true, leadSection?: string) {
+  private lead: readonly string[]
+  constructor(surface: () => KeySurface, enabled: () => boolean = () => true, lead: readonly string[] = []) {
     this.surface = surface
     this.enabled = enabled
-    this.leadSection = leadSection
+    this.lead = lead
     window.addEventListener('keydown', this.keydown, true)
   }
   get isOpen(): boolean { return this.overlay !== null }
-  open(): void {
+  /** Every surface's keys, or under a `title` of its own one section alone. */
+  open(only?: { title: string; section: string }): void {
     if (this.overlay) return
     const root = document.createElement('ui-dialog')
     const overlay = document.createElement('ui-dialog-content')
-    overlay.setAttribute('aria-label', 'Keyboard shortcuts')
+    overlay.setAttribute('aria-label', only?.title ?? 'Keyboard shortcuts')
     overlay.className = 'kbn-keymap-overlay'
     const dialog = document.createElement('section')
     dialog.className = 'kbn-keymap-dialog'
     const header = document.createElement('header')
     const title = document.createElement('h2')
-    title.textContent = 'Keyboard shortcuts'
+    title.textContent = only?.title ?? 'Keyboard shortcuts'
     const close = document.createElement('button')
     close.type = 'button'
     close.className = 'kbn-keymap-close'
@@ -38,17 +39,20 @@ export class KeymapHelp {
     header.append(title, close)
     const note = document.createElement('p')
     note.textContent = 'Bare keys work outside text fields. Esc or ? closes this guide.'
-    dialog.append(header, note)
+    dialog.append(header, ...(only ? [] : [note]))
     const sections = document.createElement('div')
     sections.className = 'kbn-keymap-sections'
-    const ordered = this.leadSection
-      ? [...helpSections.filter(s => s.title === this.leadSection), ...helpSections.filter(s => s.title !== this.leadSection)]
-      : helpSections
-    for (const { title: name, note: aside, rows } of ordered) {
+    const ordered = [
+      ...this.lead.flatMap(title => helpSections.filter(s => s.title === title)),
+      ...helpSections.filter(s => !this.lead.includes(s.title)),
+    ]
+    for (const { title: name, note: aside, rows } of only ? ordered.filter(s => s.title === only.section) : ordered) {
       const section = document.createElement('section')
-      const heading = document.createElement('h3')
-      heading.textContent = name
-      section.append(heading)
+      if (!only) {
+        const heading = document.createElement('h3')
+        heading.textContent = name
+        section.append(heading)
+      }
       if (aside) {
         const text = document.createElement('p')
         text.textContent = aside

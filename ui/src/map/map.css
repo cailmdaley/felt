@@ -1771,7 +1771,7 @@ html.map-page body {
 
 /* ── The compass ──────────────────────────────────────────────────────────── */
 
-/* It comes up once the map is turned or leaned. */
+/* A drag from it turns the map. Under a finger it comes up once the map is turned or leaned. */
 .pg-map .map-compass {
   position: absolute;
   right: calc(env(safe-area-inset-right, 0px) + var(--cover-right, 0px) + 22px);
@@ -1781,6 +1781,7 @@ html.map-page body {
   padding: 0;
   border-radius: 50%;
   color: var(--hud);
+  touch-action: none;
   -webkit-tap-highlight-color: transparent;
   z-index: 20;
 }
@@ -1978,8 +1979,7 @@ html.map-page body {
   --ink-bottom: 230px;
 }
 
-.pg-map.has-dock .map-top .map-search-btn,
-.pg-map.has-dock .map-menu-footer {
+.pg-map.has-dock .map-top .map-search-btn {
   display: none;
 }
 
@@ -2138,7 +2138,7 @@ html.map-page body {
   display: none;
 }
 
-/* A tab on a peeking sheet: on to the next thread in the same state. */
+/* A tab on a peeking sheet or a panel: on to the next thread in the same state. */
 .pg-map .map-next {
   position: absolute;
   right: 0;
@@ -2149,6 +2149,12 @@ html.map-page body {
   color: var(--hud-gold);
   font: 500 var(--type-row)/var(--leading-solid) var(--font-serif);
   z-index: 21;
+}
+
+/* Over the compass, against the panel. */
+.pg-map[data-sheet='panel'] .map-next {
+  right: var(--cover-right, 0px);
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 122px);
 }
 
 .pg-map .map-next[hidden] {

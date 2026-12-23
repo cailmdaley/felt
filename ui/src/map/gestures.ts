@@ -20,6 +20,13 @@
 // or down side by side leans the view, and until a finger leaves it does nothing
 // else. Anything else pinches and drags, and a pinch does not turn the map until
 // the fingers have plainly twisted; from there it turns with them.
+//
+// A hand that has no two fingers on the map turns and leans it in one: `orbit`,
+// a drag with the mouse's other button or a key held, a scroll with a key held,
+// or the compass. A trackpad that tells how its fingers twist sends them here as
+// two fingers.
+//
+// A finger held still asks what is under it, as a mouse at rest does.
 
 import type { Point } from './camera.js'
 
@@ -33,12 +40,15 @@ export interface Moves<V> {
   pinch(v: V, a0: Point, b0: Point, a1: Point, b1: Point, twist: number): V
   /** Two fingers slid `dy` px down the screen: up leans the view toward the horizon, down toward straight above. */
   lean(v: V, dy: number): V
+  /** Turn by the way across and lean by the way down of a hand that went `dx`, `dy` px; the ground under `p` stays there as it turns. */
+  orbit(v: V, p: Point, dx: number, dy: number): V
 }
 
 export type PointerKind = 'mouse' | 'touch' | 'pen'
 
 export type GestureEvent =
-  | { type: 'down'; id: number; kind: PointerKind; p: Point; t: number; button: number }
+  /** `orbit`: a drag from here turns and leans the view and does not carry it. */
+  | { type: 'down'; id: number; kind: PointerKind; p: Point; t: number; button: number; orbit?: boolean }
   | { type: 'move'; id: number; kind: PointerKind; p: Point; t: number }
   | { type: 'up'; id: number; p: Point; t: number }
   | { type: 'cancel'; id: number; t: number }
@@ -47,6 +57,8 @@ export type GestureEvent =
   | { type: 'tick'; t: number }
   /** `dy` in CSS px; `ctrl` marks a trackpad pinch. */
   | { type: 'wheel'; p: Point; dy: number; ctrl: boolean; t: number }
+  /** A hand elsewhere than on the map, a scroll or the compass, went `dx`, `dy` px to turn and lean it about `p`. */
+  | { type: 'orbit'; p: Point; dx: number; dy: number; t: number }
 
 export type GestureEffect =
   | { type: 'tap'; p: Point; kind: PointerKind }
@@ -54,6 +66,8 @@ export type GestureEffect =
   /** Two fingers tapped together: step back out about their midpoint. */
   | { type: 'pairTap'; p: Point }
   | { type: 'hover'; p: Point }
+  /** A finger held still. Lifting it selects nothing. */
+  | { type: 'hold'; p: Point }
 
 interface Track {
   id: number
@@ -63,7 +77,7 @@ interface Track {
   applied: Point
 }
 
-/** `paired` is two fingers that have not yet shown what they mean. */
+/** `paired` is two fingers that have not yet shown what they mean; `scrolling` is an orbit from off the map that may go on. */
 export type GestureMode =
   | 'idle'
   | 'pressed'
@@ -73,6 +87,8 @@ export type GestureMode =
   | 'twisting'
   | 'leaning'
   | 'zooming'
+  | 'orbiting'
+  | 'scrolling'
   | 'coasting'
   | 'waiting'
 
@@ -86,7 +102,7 @@ export interface GestureState {
   vel: Point
   /** Where the finger let go: a coast carries on from there. */
   from: Point
-  /** When the coast was last advanced. */
+  /** When the coast was last advanced, or the last orbit from off the map came. */
   clock: number
   lastTap: { p: Point; t: number } | null
   /** This press is a double-tap's second: a drag from here zooms about where it began. */
@@ -95,6 +111,12 @@ export interface GestureState {
   pair: { p: Point; t: number } | null
   /** How far this pinch has twisted without turning the map, radians clockwise. */
   twisted: number
+  /** This press turns and leans. */
+  orbit: boolean
+  /** When the first pointer came down. */
+  since: number
+  /** This press was held still long enough to ask what is under it. */
+  asked: boolean
 }
 
 export interface GestureContext<V> {
@@ -122,8 +144,12 @@ export const PAIR_SLOP = 6
 export const PAIR_WAIT = 14
 /** A pinch turns the map once it has twisted this far, radians. */
 export const TWIST_SLOP = 0.18
+/** How long a still finger waits before it is told what is under it. */
+export const HOLD_MS = 500
+/** An orbit from off the map is over once nothing more of it came for this long. */
+export const ORBIT_REST_MS = 180
 export const VELOCITY_WINDOW_MS = 80
-/** Release speed above which a touch drag coasts, px/ms. */
+/** Release speed above which a drag coasts, px/ms. */
 export const COAST_START = 0.25
 /** A coast never starts faster than this, px/ms, however hard the flick. */
 export const COAST_MAX = 3
@@ -147,6 +173,9 @@ export const IDLE: GestureState = {
   second: false,
   pair: null,
   twisted: 0,
+  orbit: false,
+  since: 0,
+  asked: false,
 }
 
 const slop = (kind: PointerKind): number => (kind === 'mouse' ? SLOP_MOUSE : SLOP_TOUCH)
@@ -212,6 +241,11 @@ export function step<V>(state: GestureState, e: GestureEvent, ctx: GestureContex
       if (a.applied === a.cur) return
       view = moves.zoomAbout(view, a.start, Math.exp((a.applied.y - a.cur.y) / THUMB_ZOOM_PX))
       a.applied = a.cur
+    } else if (s.mode === 'orbiting' && s.active.length === 1) {
+      const [a] = s.active
+      if (a.applied === a.cur) return
+      view = moves.orbit(view, a.start, a.cur.x - a.applied.x, a.cur.y - a.applied.y)
+      a.applied = a.cur
     } else if (s.active.length === 2) {
       const [a, b] = s.active
       if (a.applied === a.cur && b.applied === b.cur) return
@@ -224,9 +258,14 @@ export function step<V>(state: GestureState, e: GestureEvent, ctx: GestureContex
         view = moves.lean(view, (a.cur.y - a.applied.y + b.cur.y - b.applied.y) / 2)
       } else {
         const twist = twistOf(a.applied, b.applied, a.cur, b.cur)
-        view = moves.pinch(view, a.applied, b.applied, a.cur, b.cur, s.mode === 'twisting' ? twist : 0)
+        let turn = s.mode === 'twisting' ? twist : 0
         s.twisted += twist
-        if (Math.abs(s.twisted) > TWIST_SLOP) s.mode = 'twisting'
+        if (s.mode !== 'twisting' && Math.abs(s.twisted) > TWIST_SLOP) {
+          // A slow frame brings much of the twist at once: only what makes it plain is not turned.
+          s.mode = 'twisting'
+          turn = s.twisted - Math.sign(s.twisted) * TWIST_SLOP
+        }
+        view = moves.pinch(view, a.applied, b.applied, a.cur, b.cur, turn)
       }
       a.applied = a.cur
       b.applied = b.cur
@@ -248,7 +287,7 @@ export function step<V>(state: GestureState, e: GestureEvent, ctx: GestureContex
       s.mode = 'waiting'
       return
     }
-    if (released && s.mode === 'panning' && gone.kind !== 'mouse') {
+    if (released && s.mode === 'panning') {
       const vel = releaseVelocity(s.samples, t)
       const speed = Math.hypot(vel.x, vel.y)
       if (speed > COAST_START) {
@@ -267,7 +306,7 @@ export function step<V>(state: GestureState, e: GestureEvent, ctx: GestureContex
 
   switch (e.type) {
     case 'down': {
-      if (e.kind === 'mouse' && e.button !== 0) break
+      if (e.kind === 'mouse' && e.button !== 0 && !e.orbit) break
       if (s.active.some(a => a.id === e.id) || s.ignored.includes(e.id)) break
       const track: Track = { id: e.id, kind: e.kind, start: e.p, cur: e.p, applied: e.p }
       if (s.mode === 'waiting' || s.active.length === 2) {
@@ -278,9 +317,12 @@ export function step<V>(state: GestureState, e: GestureEvent, ctx: GestureContex
         break
       }
       if (s.active.length === 0) {
-        s.tappable = s.mode !== 'coasting'
+        s.tappable = s.mode !== 'coasting' && e.button === 0
         s.second = e.kind !== 'mouse' && s.lastTap !== null && e.t - s.lastTap.t <= DOUBLE_TAP_MS && dist(e.p, s.lastTap.p) <= DOUBLE_TAP_PX
         s.pair = null
+        s.orbit = Boolean(e.orbit)
+        s.since = e.t
+        s.asked = false
         s.mode = 'pressed'
         s.active = [track]
         s.samples = [{ t: e.t, p: e.p }]
@@ -314,7 +356,7 @@ export function step<V>(state: GestureState, e: GestureEvent, ctx: GestureContex
           if (s.samples.length > 32) s.samples.shift()
         }
         if (s.mode === 'pressed' && dist(a.cur, a.start) > slop(a.kind)) {
-          s.mode = s.second ? 'zooming' : 'panning'
+          s.mode = s.orbit ? 'orbiting' : s.second ? 'zooming' : 'panning'
           s.tappable = false
           s.lastTap = null
         }
@@ -340,7 +382,9 @@ export function step<V>(state: GestureState, e: GestureEvent, ctx: GestureContex
         leave(e.id, e.t, false)
         break
       }
-      if (s.mode === 'pressed' && s.tappable) {
+      // A frame that came late may have told a quick tap what is under it; it is still a tap.
+      if (s.mode === 'pressed' && s.asked && e.t - s.since >= HOLD_MS) s.lastTap = null
+      else if (s.mode === 'pressed' && s.tappable) {
         const p = a.start
         if (s.lastTap && e.t - s.lastTap.t <= DOUBLE_TAP_MS && dist(p, s.lastTap.p) <= DOUBLE_TAP_PX) {
           effects.push({ type: 'doubleTap', p })
@@ -362,6 +406,11 @@ export function step<V>(state: GestureState, e: GestureEvent, ctx: GestureContex
     }
     case 'tick': {
       flush()
+      if (s.mode === 'scrolling' && e.t - s.clock > ORBIT_REST_MS) s.mode = 'idle'
+      if (s.mode === 'pressed' && s.tappable && !s.second && !s.asked && s.active[0].kind !== 'mouse' && e.t - s.since >= HOLD_MS) {
+        s.asked = true
+        effects.push({ type: 'hold', p: s.active[0].cur })
+      }
       if (s.mode === 'coasting') {
         const dt = e.t - s.clock
         if (dt > 0) {
@@ -384,6 +433,16 @@ export function step<V>(state: GestureState, e: GestureEvent, ctx: GestureContex
       if (s.mode === 'coasting') {
         s.mode = 'idle'
         s.vel = { x: 0, y: 0 }
+      }
+      break
+    }
+    case 'orbit': {
+      view = moves.orbit(view, e.p, e.dx, e.dy)
+      s.lastTap = null
+      if (s.active.length === 0 && s.ignored.length === 0) {
+        s.mode = 'scrolling'
+        s.vel = { x: 0, y: 0 }
+        s.clock = e.t
       }
       break
     }

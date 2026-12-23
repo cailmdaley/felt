@@ -11,6 +11,8 @@ import {
   COAST_STOP,
   COAST_TAU,
   DOUBLE_TAP_MS,
+  HOLD_MS,
+  TWIST_SLOP,
   IDLE,
   SLOP_MOUSE,
   SLOP_TOUCH,
@@ -73,7 +75,7 @@ const point = fc.record({ x: fc.double({ min: 0, max: vp.w, noNaN: true }), y: f
 const kind = fc.constantFrom<PointerKind>('touch', 'touch', 'touch', 'pen', 'mouse')
 
 const op = fc.record({
-  type: fc.constantFrom('down', 'down', 'move', 'move', 'move', 'move', 'up', 'up', 'cancel', 'tick', 'tick', 'wheel', 'cancelAll'),
+  type: fc.constantFrom('down', 'down', 'move', 'move', 'move', 'move', 'up', 'up', 'cancel', 'tick', 'tick', 'wheel', 'orbit', 'cancelAll'),
   id: fc.integer({ min: 1, max: 5 }),
   kind,
   p: point,
@@ -81,6 +83,7 @@ const op = fc.record({
   dy: fc.double({ min: -300, max: 300, noNaN: true }),
   ctrl: fc.boolean(),
   button: fc.constantFrom(0, 0, 0, 1, 2),
+  orbit: fc.boolean(),
 })
 type Op = typeof op extends fc.Arbitrary<infer T> ? T : never
 
@@ -92,7 +95,7 @@ function toEvents(ops: Op[]): GestureEvent[] {
     switch (o.type) {
       case 'down':
         kinds.set(o.id, o.kind)
-        return { type: 'down', id: o.id, kind: o.kind, p: o.p, t, button: o.button }
+        return { type: 'down', id: o.id, kind: o.kind, p: o.p, t, button: o.button, orbit: o.orbit && o.kind === 'mouse' }
       case 'move':
         return { type: 'move', id: o.id, kind: kinds.get(o.id) ?? o.kind, p: o.p, t }
       case 'up':
@@ -103,6 +106,8 @@ function toEvents(ops: Op[]): GestureEvent[] {
         return { type: 'tick', t }
       case 'wheel':
         return { type: 'wheel', p: o.p, dy: o.dy, ctrl: o.ctrl, t }
+      case 'orbit':
+        return { type: 'orbit', p: o.p, dx: o.dy, dy: -o.dy / 2, t }
       default:
         return { type: 'cancelAll', t }
     }
@@ -310,6 +315,82 @@ describe('taps', () => {
     ])
     expect(effectsOf(r)).toEqual([])
     expect(last(r).state.mode).toBe('idle')
+  })
+})
+
+describe('a twist that one slow frame brings whole', () => {
+  it('turns the map all but the part that makes it plain', () => {
+    const at = (way: number, id: number): Point => ({ x: 200 + (id - 1.5) * 200 * Math.cos(way), y: 400 + (id - 1.5) * 200 * Math.sin(way) })
+    const r = run([
+      ...[1, 2].map((id): GestureEvent => ({ type: 'down', id, kind: 'touch', p: at(0, id), t: id, button: 0 })),
+      ...[1, 2].map((id): GestureEvent => ({ type: 'move', id, kind: 'touch', p: at(0.9, id), t: 10 + id })),
+      { type: 'tick', t: 500 },
+    ])
+    expect(Math.abs(r.views[r.views.length - 1].turn - V0.turn)).toBeCloseTo(0.9 - TWIST_SLOP, 9)
+  })
+})
+
+// ── One hand turns and tilts ─────────────────────────────────────────────────
+
+describe('an orbit', () => {
+  const far = fc.double({ min: 20, max: 150, noNaN: true })
+
+  it('from a mouse: across turns the map about the ground pressed, down looks from above, and neither carries, zooms, coasts or taps', () => {
+    fc.assert(
+      fc.property(fc.record({ x: fc.double({ min: 40, max: 350, noNaN: true }), y: fc.double({ min: 500, max: 800, noNaN: true }) }), far, fc.boolean(), fc.constantFrom(0, 2), (p, d, back, button) => {
+        const go = (dx: number, dy: number) =>
+          run([
+            { type: 'down', id: 1, kind: 'mouse', p, t: 0, button, orbit: true },
+            { type: 'move', id: 1, kind: 'mouse', p: { x: p.x + dx / 2, y: p.y + dy / 2 }, t: 10 },
+            { type: 'tick', t: 11 },
+            { type: 'move', id: 1, kind: 'mouse', p: { x: p.x + dx, y: p.y + dy }, t: 20 },
+            { type: 'up', id: 1, p: { x: p.x + dx, y: p.y + dy }, t: 21 },
+          ])
+        const by = back ? -d : d
+        const across = go(by, 0)
+        const v = across.views[across.views.length - 1]
+        expect(Math.sign(v.turn - V0.turn)).toBe(Math.sign(by))
+        expect([v.dist, v.tilt]).toEqual([V0.dist, V0.tilt])
+        sameGround(v, p, V0, p)
+        const down = go(0, by)
+        const w = down.views[down.views.length - 1]
+        expect(Math.sign(w.tilt)).toBe(Math.sign(by))
+        expect([w.x, w.z, w.dist, w.turn]).toEqual([V0.x, V0.z, V0.dist, V0.turn])
+        for (const r of [across, down]) {
+          expect(effectsOf(r)).toEqual([])
+          expect(last(r).state.mode).toBe('idle')
+        }
+      }),
+      opts,
+    )
+  })
+
+  it('from a scroll or the compass: is under way until nothing more of it comes', () => {
+    const push = (t: number): GestureEvent => ({ type: 'orbit', p: { x: 200, y: 400 }, dx: 5, dy: 0, t })
+    const r = run([push(0), { type: 'tick', t: 100 }, push(150), { type: 'tick', t: 300 }, { type: 'tick', t: 400 }])
+    expect(r.results.map(x => x.state.mode)).toEqual(['scrolling', 'scrolling', 'scrolling', 'scrolling', 'idle'])
+    expect(r.views[1].turn).toBeGreaterThan(V0.turn)
+  })
+})
+
+describe('a finger held still', () => {
+  const p = { x: 100, y: 300 }
+  const down: GestureEvent = { type: 'down', id: 1, kind: 'touch', p, t: 0, button: 0 }
+
+  it('asks once what is under it, and lifting it selects nothing', () => {
+    const r = run([down, { type: 'tick', t: 100 }, { type: 'tick', t: HOLD_MS }, { type: 'tick', t: 900 }, { type: 'up', id: 1, p, t: 1000 }])
+    expect(effectsOf(r)).toEqual([{ type: 'hold', p }])
+  })
+
+  it('is still a tap when only the frame came late', () => {
+    const r = run([down, { type: 'tick', t: HOLD_MS + 50 }, { type: 'up', id: 1, p, t: 60 }])
+    expect(taps(r)).toEqual([{ type: 'tap', p, kind: 'touch' }])
+  })
+
+  it('drags the map from there', () => {
+    const q = { x: 160, y: 380 }
+    const r = run([down, { type: 'tick', t: HOLD_MS }, { type: 'move', id: 1, kind: 'touch', p: q, t: 700 }, { type: 'tick', t: 701 }])
+    sameGround(r.views[r.views.length - 1], q, V0, p)
   })
 })
 
@@ -544,8 +625,8 @@ describe('coasting', () => {
     expect(wheeled.state.mode).toBe('idle')
   })
 
-  it('never comes from a mouse', () => {
-    expect(last(run(flick(2, 'mouse'))).state.mode).toBe('idle')
+  it('comes from a mouse as from a finger', () => {
+    expect(last(run(flick(2, 'mouse'))).state.mode).toBe('coasting')
   })
 
   it('does not come from a drag that held still before release', () => {

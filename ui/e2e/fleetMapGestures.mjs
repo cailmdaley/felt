@@ -183,6 +183,20 @@ try {
   await pinch({ x: 195, y: 420 }, 240, 80)
   await settled(p)
 
+  // A finger held on a name says what is there above itself, and lifting it selects nothing.
+  const under = await labelAt(p, 'Meridian')
+  await touches('touchStart', [[under.x, under.y]])
+  await p.waitForFunction(() => document.querySelector('.map-tooltip').style.display === 'block')
+  const told = await p.evaluate(() => {
+    const el = document.querySelector('.map-tooltip'), r = el.getBoundingClientRect()
+    return { text: el.textContent, left: r.left, right: r.right, top: r.top, bottom: r.bottom }
+  })
+  assert.match(told.text, /Meridian/)
+  assert.ok(told.left >= 0 && told.right <= 390 && told.top >= 0 && told.bottom < under.y, `what a held finger is told stands above it: ${JSON.stringify(told)}`)
+  await touches('touchEnd', [])
+  await p.waitForFunction(() => document.querySelector('.map-tooltip').style.display === 'none')
+  assert.equal(await p.evaluate(() => document.querySelector('.pg-map').dataset.sheet), 'closed', 'a held finger selects nothing')
+
   // A tap on a continent's name selects it in a sheet over a live map, and the tap's click never lands on the sheet.
   const name = await labelAt(p, 'Meridian')
   await tap(name.x, name.y)
@@ -277,6 +291,76 @@ try {
   after = await readView(d)
   assert.ok(after.upp < before.upp * 0.6, `the wheel zooms in (${before.upp} -> ${after.upp})`)
   holds(before, after, cursor, cursor, 4, 'the wheel zooms about the cursor')
+
+  // One hand turns and tilts: the other button dragged, a scroll with a key held, keys, or the compass.
+  const facing = async how => {
+    await settled(d)
+    const v = await readView(d)
+    console.log(`${how}: turn ${v.turn} tilt ${v.tilt}`)
+    return v
+  }
+  const northAgain = async () => {
+    await d.locator('.map-compass').click()
+    const v = await facing('north')
+    assert.deepEqual([v.turn, v.tilt], [0, 0], 'the compass brings north back')
+  }
+  const mid = { x: 720, y: 520 }
+  before = await readView(d)
+  await d.mouse.move(mid.x, mid.y)
+  await d.mouse.down({ button: 'right' })
+  await d.mouse.move(mid.x + 160, mid.y, { steps: 10 })
+  await d.mouse.up({ button: 'right' })
+  after = await facing('right drag')
+  assert.ok(Math.abs(after.turn - 0.8) < 0.05, `a right drag turns the map (${after.turn})`)
+  assert.equal(after.upp, before.upp, 'and does not zoom')
+  holds(before, after, mid, mid, 5, 'about the ground pressed')
+  await d.mouse.down({ button: 'right' })
+  await d.mouse.move(mid.x + 160, mid.y - 150, { steps: 10 })
+  await d.mouse.up({ button: 'right' })
+  after = await facing('right drag up')
+  assert.ok(after.tilt < -0.3, `dragged up, it looks along the ground (${after.tilt})`)
+  await northAgain()
+
+  await d.mouse.move(mid.x, mid.y)
+  await d.keyboard.down('Alt')
+  for (let i = 0; i < 8; i++) await d.mouse.wheel(-40, 0)
+  await d.waitForFunction(() => document.querySelector('.pg-map').dataset.view.split(',')[4] !== '0')
+  await d.keyboard.up('Alt')
+  after = await facing('scroll with a key')
+  assert.ok(after.turn > 0.2, `a scroll with a key held turns the map (${after.turn})`)
+  assert.equal(after.upp, before.upp, 'and does not zoom')
+  await northAgain()
+
+  await d.keyboard.press('Shift+ArrowRight')
+  await d.keyboard.press('Shift+ArrowUp')
+  after = await facing('keys')
+  assert.ok(after.turn > 0.2 && after.tilt < 0, `keys turn and tilt the map (${after.turn}, ${after.tilt})`)
+  await northAgain()
+
+  const round = await d.locator('.map-compass').boundingBox()
+  const hub = { x: round.x + round.width / 2, y: round.y + round.height / 2 }
+  await d.mouse.move(hub.x, hub.y)
+  await d.mouse.down()
+  await d.mouse.move(hub.x - 120, hub.y + 50, { steps: 10 })
+  await d.mouse.up()
+  after = await facing('compass')
+  assert.ok(after.turn < -0.3 && after.tilt > 0, `a drag from the compass turns and tilts the map (${after.turn}, ${after.tilt})`)
+  await northAgain()
+
+  // `r` walks what is running, and Next beside the panel is clear of the compass.
+  await d.keyboard.press('r')
+  await d.waitForFunction(() => document.querySelector('.pg-map').dataset.sheet === 'panel')
+  await settled(d)
+  const [next, rose, chips, side] = await d.evaluate(() => ['.map-next', '.map-compass', '.map-lenses', '.map-surface'].map(q => {
+    const r = document.querySelector(q).getBoundingClientRect()
+    return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }
+  }))
+  assert.match(await d.locator('.map-next').textContent(), /^Next working · 1 of \d+$/)
+  assert.ok(next.right <= side.left && next.bottom <= rose.top && chips.right <= rose.left && rose.right <= side.left, `Next, the compass and the lenses stand clear: ${JSON.stringify({ next, rose, chips, side })}`)
+  await d.keyboard.press('Escape')
+  await d.waitForFunction(() => document.querySelector('.pg-map').dataset.sheet === 'closed')
+  await d.keyboard.press('0')
+  await settled(d)
 
   const label = await labelAt(d, 'Meridian')
   await d.mouse.click(label.x, label.y)
