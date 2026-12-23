@@ -180,7 +180,7 @@
 @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   /* A touch target is 44px tall: every head and line on the phone stands a row of it. */
   :root { --kbn-desk-row: 44px; }
-  .kbn-col-action::after { content: ''; position: absolute; inset: -8px; }
+  .kbn-col-action::after { content: ''; position: absolute; inset: -9px; }
   .kbn-desk-head { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-height: 28px; }
   .kbn-folio .kbn-folio-seg { gap: 6px; color: var(--kbn-ink-muted); }
   .kbn-folio .kbn-folio-tab { gap: 6px; }
