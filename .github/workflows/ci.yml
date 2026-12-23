@@ -169,7 +169,14 @@ jobs:
         working-directory: daemon
         run: mix test
 
-      - name: Check dependency security advisories
+      # hex.pm's own list comes first: mix_audit's lags behind it, and once
+      # passed a lock file with 30 published advisories.
+      - name: Check dependency security advisories (hex.pm)
+        if: ${{ !cancelled() }}
+        working-directory: daemon
+        run: mix hex.audit
+
+      - name: Check dependency security advisories (mix_audit)
         if: ${{ !cancelled() }}
         working-directory: daemon
         run: |
