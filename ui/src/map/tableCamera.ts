@@ -18,7 +18,7 @@
 //   afar is still tilted, and still clear of the hills, once it is close.
 
 import type { Ground, Point, Viewport } from './camera.js'
-import { twistOf, type Moves } from './gestures.js'
+import type { Moves } from './gestures.js'
 
 export interface TableView {
   x: number
@@ -199,7 +199,7 @@ export function tableMoves(vp: Viewport, limits: Limits, held?: number): Moves<T
     zoomAbout: (v, p, f) => move(v, p, p, f),
     // The map turns and zooms as the fingers do on the glass, about the ground between them. Holding the ground under
     // each finger as well would make a plain twist over slanting land zoom, by three times where the eye is low.
-    pinch: (v, a0, b0, a1, b1, turns) => move(v, mid(a0, b0), mid(a1, b1), span(a0, b0) / span(a1, b1), turns ? twistOf(a0, b0, a1, b1) : 0),
+    pinch: (v, a0, b0, a1, b1, twist) => move(v, mid(a0, b0), mid(a1, b1), span(a0, b0) / span(a1, b1), twist),
     lean: (v, dy) => ({ ...v, tilt: tiltFor(pitchOf(v) + dy / LEAN_PX, v.dist) }),
   }
 }

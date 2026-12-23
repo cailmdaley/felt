@@ -155,7 +155,7 @@ describe('a hand on the raised land', () => {
           const [dx, dy] = [(Math.cos(way) * gap) / 2, (Math.sin(way) * gap) / 2]
           return [{ x: x - dx, y: y - dy }, { x: x + dx, y: y + dy }]
         }
-        const next = tableMoves(phone, wide).pinch(v, ...fingers(h), ...fingers(k), true)
+        const next = tableMoves(phone, wide).pinch(v, ...fingers(h), ...fingers(k), k.way - h.way)
         expect(next.dist).toBeCloseTo((v.dist * h.gap) / k.gap, 6)
         expect(Math.cos(next.turn - v.turn + k.way - h.way)).toBeCloseTo(1, 9)
         expect(Math.abs(next.turn)).toBeLessThanOrEqual(Math.PI + 1e-9)
@@ -171,7 +171,7 @@ describe('a hand on the raised land', () => {
   it('keeps the ground under both fingers when seen from straight above', () => {
     const v: TableView = { x: 4, z: -7, dist: 40, y: 1, turn: 0.8, tilt: 1 }
     const [a0, b0, a1, b1] = [{ x: 100, y: 500 }, { x: 260, y: 460 }, { x: 150, y: 420 }, { x: 240, y: 600 }]
-    const next = tableMoves(phone, limits).pinch(v, a0, b0, a1, b1, true)
+    const next = tableMoves(phone, limits).pinch(v, a0, b0, a1, b1, Math.atan2(b1.y - a1.y, b1.x - a1.x) - Math.atan2(b0.y - a0.y, b0.x - a0.x))
     for (const [p, q] of [[a0, a1], [b0, b1]]) {
       const shown = tableToScreen(next, phone, screenToTable(v, phone, p), v.y)!
       expect(Math.hypot(shown.x - q.x, shown.y - q.y)).toBeLessThan(6)

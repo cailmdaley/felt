@@ -29,8 +29,8 @@ export interface Moves<V> {
   pan(v: V, from: Point, to: Point): V
   /** Step back by the factor `f` (closer below 1); the ground under `p` stays there. */
   zoomAbout(v: V, p: Point, f: number): V
-  /** From one finger pair to the next: zoom by their spread, pan by their midpoint, and if it `turns`, turn by their twist. */
-  pinch(v: V, a0: Point, b0: Point, a1: Point, b1: Point, turns: boolean): V
+  /** From one finger pair to the next: zoom by their spread, pan by their midpoint, and turn by `twist`, radians clockwise. */
+  pinch(v: V, a0: Point, b0: Point, a1: Point, b1: Point, twist: number): V
   /** Two fingers slid `dy` px down the screen: up leans the view toward the horizon, down toward straight above. */
   lean(v: V, dy: number): V
 }
@@ -153,7 +153,7 @@ const slop = (kind: PointerKind): number => (kind === 'mouse' ? SLOP_MOUSE : SLO
 const dist = (a: Point, b: Point): number => Math.hypot(a.x - b.x, a.y - b.y)
 
 /** How far the line from one finger to the other turned, radians clockwise, the short way round. */
-export function twistOf(a0: Point, b0: Point, a1: Point, b1: Point): number {
+function twistOf(a0: Point, b0: Point, a1: Point, b1: Point): number {
   const d = Math.atan2(b1.y - a1.y, b1.x - a1.x) - Math.atan2(b0.y - a0.y, b0.x - a0.x)
   return d - 2 * Math.PI * Math.round(d / (2 * Math.PI))
 }
@@ -223,8 +223,9 @@ export function step<V>(state: GestureState, e: GestureEvent, ctx: GestureContex
       if (s.mode === 'leaning') {
         view = moves.lean(view, (a.cur.y - a.applied.y + b.cur.y - b.applied.y) / 2)
       } else {
-        view = moves.pinch(view, a.applied, b.applied, a.cur, b.cur, s.mode === 'twisting')
-        s.twisted += twistOf(a.applied, b.applied, a.cur, b.cur)
+        const twist = twistOf(a.applied, b.applied, a.cur, b.cur)
+        view = moves.pinch(view, a.applied, b.applied, a.cur, b.cur, s.mode === 'twisting' ? twist : 0)
+        s.twisted += twist
         if (Math.abs(s.twisted) > TWIST_SLOP) s.mode = 'twisting'
       }
       a.applied = a.cur
