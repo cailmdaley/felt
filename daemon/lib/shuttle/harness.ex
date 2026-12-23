@@ -80,6 +80,12 @@ defmodule Shuttle.Harness do
   @doc "Whether a message reaches an idle worker typed into its terminal (`/api/v1/sessions/input`)."
   @callback takes_paste?() :: boolean()
   @doc """
+  Whether an Enter written together with a paste submits it. Some terminal
+  programs read an Enter that close to a paste as a new line; true only for a
+  harness seen to submit.
+  """
+  @callback submits_at_once?() :: boolean()
+  @doc """
   For a harness that takes pasted input, the argument pair a process resuming
   conversation `session` carries, by which the daemon finds a receiver no hook
   has registered yet (`/api/v1/sessions/receiver`).

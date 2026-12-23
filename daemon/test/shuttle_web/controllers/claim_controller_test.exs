@@ -86,11 +86,13 @@ defmodule ShuttleWeb.ClaimControllerTest do
       assert %{"delivered" => true, "delivery" => "input"} = json_response(response, 200)
       calls = FakeRex.calls()
 
-      assert Enum.any?(calls, fn {_bin, args, opts} ->
-               "block.event" in args and String.contains?(opts[:input] || "", "me: hello")
-             end)
+      assert {_bin, _args, opts} =
+               Enum.find(calls, fn {_bin, args, _opts} -> "block.method" in args end)
 
-      assert Enum.any?(calls, fn {_bin, args, _opts} -> "send-key" in args and "enter" in args end)
+      assert %{"args" => %{"parts" => [%{"paste" => text}, %{"key" => "enter"}]}} =
+               Jason.decode!(opts[:input])
+
+      assert text =~ "me: hello"
     end
 
     test "session refs become canonical bindings and native retries keep the watcher", ctx do

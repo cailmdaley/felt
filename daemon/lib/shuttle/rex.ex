@@ -227,6 +227,23 @@ defmodule Shuttle.Rex do
         session: sid
       )
 
+  @doc """
+  Paste `text` and press Enter in one write, so no other input lands between
+  them. Rex 1.0 has no such call and answers `{:error, :not_found}`, having typed nothing.
+  """
+  def submit(runner, sid, bid, text),
+    do:
+      call(
+        runner,
+        "block.method",
+        %{
+          "block_id" => bid,
+          "method" => "input",
+          "args" => %{"parts" => [%{"paste" => text}, %{"key" => "enter"}]}
+        },
+        session: sid
+      )
+
   def send_key(runner, sid, bid, key),
     do: command(runner, ["send-key", "-s", sid, "-b", bid, key])
 

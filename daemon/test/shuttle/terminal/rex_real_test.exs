@@ -141,7 +141,10 @@ defmodule Shuttle.Terminal.RexRealTest do
     end)
 
     assert :ok = Backend.paste(@runner, name, "first\nsecond")
-    await(fn -> File.read(input) == {:ok, "\e[200~first\nsecond\e[201~\r"} end)
+    submitted = "\e[200~first\nsecond\e[201~\r"
+    await(fn -> File.read(input) == {:ok, submitted} end)
+    assert {:ok, _} = Rex.submit(@runner, sid, bid, "first\nsecond")
+    await(fn -> File.read(input) == {:ok, submitted <> submitted} end)
     # Labels can drift without losing the authoritative address.
     assert {:ok, _} =
              Rex.call(@runner, "session.set_label", %{"label" => "probe-human"}, session: sid)
