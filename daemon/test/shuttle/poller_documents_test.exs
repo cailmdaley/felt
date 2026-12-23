@@ -215,13 +215,16 @@ defmodule Shuttle.PollerDocumentsTest do
 
     assert plan_input_keys == [
              :auto_discover_felt_stores,
+             :change_health,
              :discovery,
              :felt_stores,
-             :full_scan_budget_ms
+             :full_scan_budget_ms,
+             :full_scan_min_interval_ms
            ]
 
     assert read_input_keys == [
              :announced_ids,
+             :change_health,
              :discovery,
              :document_cache,
              :felt_stores,

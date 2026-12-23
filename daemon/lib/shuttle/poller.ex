@@ -99,11 +99,14 @@ defmodule Shuttle.Poller do
     :auto_discover_felt_stores,
     :felt_stores,
     :discovery,
-    :full_scan_budget_ms
+    :change_health,
+    :full_scan_budget_ms,
+    :full_scan_min_interval_ms
   ]
   @poll_read_task_inputs [
     :felt_stores,
     :discovery,
+    :change_health,
     :full_scan_timeout_ms,
     :full_scan_budget_ms,
     :full_scan_min_interval_ms,

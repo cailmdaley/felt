@@ -80,7 +80,7 @@ The daemon writes `$SHUTTLE_DATA_DIR/heartbeat.json` every 10s and auto-releases
 
 ### Discovery pacing
 
-`host.json`'s `full_scan_budget_ms` (default 10,000 ms; `0` keeps the store hot after its first full scan) paces full store listings on slow filesystems. Independently, an incremental metadata pass runs 5s after each prior pass (8 concurrent readers) to pick up edits, moves, and Git changes without invoking Git (`poll_health.incremental_discovery`).
+An incremental metadata pass runs 5s after each prior pass (8 concurrent readers) and picks up edits, moves, and Git changes without invoking Git (`poll_health.incremental_discovery`). While it works, a poll reads only the documents the daemon knows, and lists a store in full every 10 minutes as a check. A store the pass cannot read is listed in full on every poll, unless that takes longer than `host.json`'s `full_scan_budget_ms` (default 10,000 ms; `0` spaces full listings from the first one).
 
 ## CLI verbs & HTTP API
 
