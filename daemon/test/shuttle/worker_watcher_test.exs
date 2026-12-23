@@ -41,6 +41,37 @@ defmodule Shuttle.WorkerWatcherTest do
     def cmd(_, _, _), do: {"", 0}
   end
 
+  # ── Held Runner ──
+  # The session is there at the first check. Each later check reports itself,
+  # waits for `:answer`, and finds the session gone.
+
+  defmodule HeldRunner do
+    @behaviour Shuttle.Runner
+
+    use Agent
+
+    def start_link(checking), do: Agent.start_link(fn -> {0, checking} end, name: __MODULE__)
+
+    @impl true
+    def cmd("tmux", ["has-session", "-t", _session], _opts) do
+      case Agent.get_and_update(__MODULE__, fn {n, checking} ->
+             {{n, checking}, {n + 1, checking}}
+           end) do
+        {0, _} ->
+          {"", 0}
+
+        {_, checking} ->
+          checking.()
+
+          receive do
+            :answer -> {"can't find session", 1}
+          end
+      end
+    end
+
+    def cmd(_, _, _), do: {"", 0}
+  end
+
   # ── Flakey Runner ──
   # Like MockRunner but supports injecting N transient failures: the next N
   # `tmux has-session` calls return non-zero even if the session is alive.
@@ -190,6 +221,40 @@ defmodule Shuttle.WorkerWatcherTest do
              )
 
     assert_receive {:worker_exited, "tests/missing", _, _, :session_not_found}
+  end
+
+  test "stopping a watcher that is just ending by itself is a stop" do
+    session = FiberUid.session("tests/ending")
+    test = self()
+
+    # The session is there when the watcher starts and gone at its first
+    # heartbeat, whose check is held until the stop is waiting behind it.
+    start_supervised!({HeldRunner, fn -> send(test, {:checking, self()}) end})
+
+    {:ok, watcher} =
+      WorkerWatcher.start_link(
+        fiber_id: "tests/ending",
+        session: session,
+        poller: self(),
+        runner: HeldRunner,
+        heartbeat_interval_ms: 1,
+        max_consecutive_failures: 1
+      )
+
+    assert_receive {:checking, ^watcher}, 5_000
+
+    stop = Task.async(fn -> WorkerWatcher.stop(watcher) end)
+
+    assert wait_until(fn ->
+             {:message_queue_len, waiting} = Process.info(watcher, :message_queue_len)
+             waiting > 0
+           end)
+
+    send(watcher, :answer)
+
+    assert Task.await(stop) == :ok
+    assert_receive {:worker_exited, "tests/ending", ^watcher, ^session, :normal_exit}
+    assert WorkerWatcher.stop(watcher) == :ok
   end
 
   test "watcher can be stopped gracefully" do
