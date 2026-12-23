@@ -191,7 +191,9 @@ void main(){ int id=gl_VertexID/6, k=gl_VertexID%6; vec2 q=vec2(k==1||k==2||k==4
   vec4 n0=textureLod(uNo,w*.021,0.); float cold=smoothstep(.55,1.5,h+(n0.r-.5)*2.2); bool high=r3<cold;
   float size=(aT.z>0.?.60:.235)*(.58+.40*r1+.42*r3*r3)*(1.-.35*smoothstep(1.4,2.6,h))*(.45+.55*grow); if(!high&&aT.z<1.) size*=.86; if(own) size=-aT.z*.13*(.45+.55*grow);
   int kind=(high?0:4)+int(r0*3.999); vec2 g=vec2((q.x-.5)/.92*(r2<.5?-1.:1.),(q.y-(aT.z>0.?.22:.05))/.92)*size;
-  vec2 lie=uFace.xy*g.x+uFace.zw*g.y*${sin(PITCH).toFixed(4)}; vec3 p=b+vec3(lie.x,g.y*${cos(PITCH).toFixed(4)},lie.y); vec3 V=normalize(uEye-b); p+=V*size*.55; p.y-=.01; gl_Position=uVP*vec4(p,1.);
+  // it leans back as it was painted, and further under an eye that looks down on it, where a stand is as deep as it is wide
+  vec3 V=normalize(uEye-b); float down=asin(clamp(V.y,0.,1.)), over=smoothstep(.75,1.25,down), lean=mix(${PITCH},down,over); if(aT.z>0.) g.y*=1.+.7*over;
+  vec2 lie=uFace.xy*g.x+uFace.zw*g.y*sin(lean); vec3 p=b+vec3(lie.x,g.y*cos(lean),lie.y); p+=V*size*.55; p.y-=.01; gl_Position=uVP*vec4(p,1.);
   vUV=vec2((float(kind)+q.x)/${KINDS}.,(q.y+(aT.z>0.?1.:0.))*.5);
   vec3 leaf=al.rgb*al.rgb; float lum=dot(leaf,vec3(.3,.6,.1)); leaf=mix(leaf,vec3(.036,.052,.020),smoothstep(.055,.10,lum)); vC=leaf*(.78+.5*r1)*mix(vec3(1.),high?vec3(.80,.95,1.):vec3(1.16,1.06,.80),.7); vF=firelight(uv)*.7; float cs=cloudShade(w); vL.x=textureLod(uSh,uv,0.).r*cs; vL.y=textureLod(uAO,uv,0.).r; vL.z=max(dot(-V,uLight),0.); vL.w=r2<.5?-1.:1.;
   vec3 a0=haze(vec3(0.),b), a1=haze(vec3(1.),b); float mi=mist(b,uv); vec3 mc=uAmb*1.15+uSunCol*.30*cs; vM=(a1-a0)*(1.-mi); vA=a0+mc*mi*(a1-a0); if(uLens>.001){ vM*=mix(1.,.34,uLens); vC=mix(vC,dot(vC,vec3(.3,.55,.15))*vec3(.8,.95,1.15),uLens); } }`

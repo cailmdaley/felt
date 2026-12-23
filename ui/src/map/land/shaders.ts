@@ -212,8 +212,9 @@ void main(){
   c+=alb*vec3(1.5,1.7,.6)*uSunCol*wood*(1.-bare)*pow(max(dot(-V,uLight),0.),3.)*sh*.7;
   // snow lets light in and gives back the blue of the sky
   if(snow>.01){ vec3 H=normalize(uLight+V); c+=snow*(uSunCol*sh*(pow(max(dot(N,H),0.),30.)*.10+max(0.,.25-abs(nl-.12))*vec3(.05,.07,.12))+uZenith*ao*.10); }
-  if(riv>.02){ vec2 t=uTime*vec2(.03,.021); vec3 rn=normalize(vec3((texture(uNg,vP.xz*.9+t).rg-.5)*.35+(texture(uNg,vP.xz*2.7-t*2.).rg-.5)*.25,1.).xzy); float f=.02+.98*pow(1.-max(dot(rn,V),0.),5.); vec3 rr=reflect(-V,rn);
-    vec3 bed=mix(vec3(.018,.050,.052),vec3(.070,.105,.080),1.-smoothstep(.3,1.,riv)); vec3 w=bed*(uAmb*1.6+uSunCol*.40*sh)+sky(vec3(rr.x,abs(rr.y),rr.z))*(f*.95+.04)*ao+uSunCol*sh*pow(max(dot(rn,normalize(uLight+V)),0.),260.)*4.; c=mix(c,w,smoothstep(.15,.75,riv)); }
+  /* the farther off, the more ripples share a pixel, and the wider and fainter they spread the sun */
+  if(riv>.02){ float rough=mix(260.,55.,smoothstep(2.,14.,distance(uEye,vP))); vec2 t=uTime*vec2(.03,.021); vec3 rn=normalize(vec3((texture(uNg,vP.xz*.9+t).rg-.5)*.35+(texture(uNg,vP.xz*2.7-t*2.).rg-.5)*.25,1.).xzy); float f=.02+.98*pow(1.-max(dot(rn,V),0.),5.); vec3 rr=reflect(-V,rn);
+    vec3 bed=mix(vec3(.018,.050,.052),vec3(.070,.105,.080),1.-smoothstep(.3,1.,riv)); vec3 w=bed*(uAmb*1.6+uSunCol*.40*sh)+sky(vec3(rr.x,abs(rr.y),rr.z))*(f*.95+.04)*ao+uSunCol*sh*pow(max(dot(rn,normalize(uLight+V)),0.),rough)*mix(2.4,.2,smoothstep(2.,14.,distance(uEye,vP)))*mix(1.,.4,smoothstep(.6,.95,V.y)); c=mix(c,w,smoothstep(.15,.75,riv)); }
   // firelight thrown on the ground by threads that are lit
   c+=(min(alb,vec3(.30))*.9+.035)*firelight(uv)*(.55+.45*N.y);
   if(uLens>.001){ float g=dot(c,vec3(.3,.55,.15)); vec3 q=mix(vec3(g)*.42*vec3(.8,.95,1.15),vec3(1.25,.34,.08)*(g*1.5+.05),smoothstep(.2,.8,bad)); c=mix(c,q,uLens); }
@@ -260,7 +261,7 @@ vec4 water(vec3 vP){ vec2 uv=toUV(vP.xz), ed=min(uv,1.-uv); float in1=smoothstep
   float f=.02+.98*pow(1.-max(dot(N,V),0.),5.); vec3 R=reflect(-V,N); R.y=abs(R.y)+.02; R=normalize(R); vec3 rf=sky(R);
   c=mix(c,rf*vec3(.72,.88,1.),clamp(f,0.,.62));
   vec3 H=normalize(uLight+V); float rough=mix(.05,.16,smoothstep(20.,260.,dist)); float a2=rough*rough, nh=max(dot(N,H),0.), dd=nh*nh*(a2-1.)+1.;
-  c+=uSunCol*sh*min(a2/(3.14*dd*dd),40.)*.055*(f*6.+.35);
+  c+=uSunCol*sh*min(a2/(3.14*dd*dd),40.)*.055*(f*6.+mix(.35,.10,smoothstep(.5,.9,V.y))); // water seen from above gives back little of the sun
   // foam: a lip at the shore and slow sets rolling in
   float fn=texture(uNo,p*.6+g*.1).r*.6+texture(uNo,p*2.1).g*.4, near=1.-smoothstep(300.*0.+25.,120.,dist);
   float set=fract(dep*7.+t*.06+no.g*2.6), lip=1.-smoothstep(.012,.045+.05*fn,dep), roll=smoothstep(.86,.97,set)*smoothstep(1.,.97,set)*(1.-smoothstep(.06,.30,dep))*smoothstep(.45,.6,no.a);

@@ -102,14 +102,18 @@ export const SHADE_FS =
   COMMON +
   `uniform float uMark; uniform vec3 uLight; in vec2 vS; out vec4 o; void main(){ o=vec4(0.,0.,0.,mix(1.,mix(1.,.33,(1.-uNight*.5)*smoothstep(.02,.2,uLight.y)),uMark)); }`
 
+/** What lies on the ground is drawn a little nearer than it, and more so where the eye looks along the ground, whose squares are coarser than a road. */
+const NEARER = `
+vec3 nearer(vec3 p,float by){ vec3 V=normalize(uEye-p); return p+V*(by+min((by+.006)*max(0.,.64/max(V.y*V.y,.01)-1.),.07)); }`
 /** Fields: four corners laid over the ground. */
 export const FIELD_VS =
   COMMON +
+  NEARER +
   `
 layout(location=0) in vec2 aG; layout(location=1) in vec4 iA; layout(location=2) in vec4 iB; layout(location=3) in vec4 iC;
 uniform mat4 uVP; out vec3 vP; out vec2 vQ; flat out vec4 vC; flat out vec2 vL;
 void main(){ vec2 p=mix(mix(iA.xy,iA.zw,aG.x),mix(iB.zw,iB.xy,aG.x),aG.y); vL=vec2(distance(iA.xy,iA.zw),distance(iA.xy,iB.zw)); vQ=aG*vL; vC=iC;
-  vP=vec3(p.x,max(hAt(toUV(p),0),0.),p.y); float d=distance(uEye,vP); vec3 q=vP+normalize(uEye-vP)*(.002+d*.0022); gl_Position=uVP*vec4(q,1.); }`
+  vP=vec3(p.x,max(hAt(toUV(p),0),0.),p.y); float d=distance(uEye,vP); vec3 q=nearer(vP,.002+d*.0022); gl_Position=uVP*vec4(q,1.); }`
 export const FIELD_FS =
   COMMON +
   LIT +
@@ -132,11 +136,14 @@ void main(){ float px=distance(uEye,vP)*uPix, seed=vC.x, fresh=vC.y, r1=fract(se
 /** Roads: one piece of each at a time, bent to meet the next. */
 export const ROAD_VS =
   COMMON +
+  NEARER +
   `
 layout(location=0) in vec2 aG; layout(location=1) in vec4 iA; layout(location=2) in vec4 iB; layout(location=3) in vec4 iC; // x,z,x,z · normals · width, along, step, street
 uniform mat4 uVP; uniform float uPix; out vec3 vP; out vec3 vQ; flat out vec2 vC;
 void main(){ vec2 b=mix(iA.xy,iA.zw,aG.x), n=mix(iB.xy,iB.zw,aG.x); float d=length(vec3(uEye.x-b.x,uEye.y,uEye.z-b.y)), px=d*uPix, w=max(iC.x*1.5,px*1.5); vec2 p=b+n*(aG.y-.5)*w; vQ=vec3((aG.y-.5)*w,iC.y+aG.x*iC.z,min(1.,iC.x*1.1/px)); vC=vec2(iC.x*.5,iC.w);
-  vP=vec3(p.x,max(hAt(toUV(p),0),0.),p.y); vec3 q=vP+normalize(uEye-vP)*(.003+d*.0028); gl_Position=uVP*vec4(q,1.); }`
+  // over a rise, each end is lifted by as much as the ground bulges between the two
+  vec2 reach=(iA.zw-iA.xy)*.5; float h=hAt(toUV(p),0), bulge=max(0.,h-(hAt(toUV(p-reach),0)+hAt(toUV(p+reach),0))*.5);
+  vP=vec3(p.x,max(h,0.),p.y); vec3 q=nearer(vP,.003+d*.0028); q.y+=min(bulge,.03); gl_Position=uVP*vec4(q,1.); }`
 export const ROAD_FS =
   COMMON +
   LIT +
@@ -173,7 +180,7 @@ void main(){ vec2 uv=toUV(vP.xz); float m=vK.x, r=fract(vK.z*41.7), big=smoothst
 export const HAZE_VS =
   COMMON +
   `
-layout(location=0) in vec2 aG; layout(location=1) in vec4 iP; layout(location=2) in vec4 iK; // middle, reach · roof, lamps, seed, fields
+layout(location=0) in vec2 aG; layout(location=1) in vec4 iP; layout(location=2) in vec4 iK; // middle, half_ · roof, lamps, seed, fields
 uniform mat4 uVP; uniform float uPix; out vec2 vQ; out vec3 vP; flat out vec4 vK; flat out vec2 vS;
 void main(){ float d=distance(uEye,iP.xyz), px=d*uPix, r=max(iP.w,px*(.7+4.*iK.w)); vec2 q=aG*2.-1.; vQ=q*2.6; vK=iK; vS=vec2(iP.w/px,r/px);
   vP=iP.xyz+vec3(q.x,0.,q.y)*r*2.6; gl_Position=uVP*vec4(vP+normalize(uEye-vP)*(.05+d*.012),1.); }`
