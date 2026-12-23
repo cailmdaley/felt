@@ -42,7 +42,7 @@ import type { Voice } from '../board/voice.js'
 import { openFiber, openedFrom } from './openFiber.js'
 import { PageActions, pageActsFor, pageActSpec } from './pageActions.js'
 import { openFloating } from './floating.js'
-import { pageHref, threadHref, type PageRoute } from './route.js'
+import { pageHref, parsePageRoute, threadHref, type PageRoute } from './route.js'
 import { TabStrip } from './TabStrip.js'
 import { ThreadSettings } from './ThreadSettings.js'
 
@@ -139,6 +139,8 @@ export class ThreadPage {
   private readonly openWorker: WorkerOpener
   private readonly reviewMessageIds = new HumanMessageIds()
   private workerActions: WorkerActions | null = null
+  /** Words for the message box, until the board's first read draws it ({@link fill}). */
+  private words = ''
   private readonly fiber: { uid: string; host: string }
   /** Hidden and kept for a return ({@link sleep}). */
   private asleep = false
@@ -334,6 +336,14 @@ export class ThreadPage {
     window.addEventListener(CONVERSATION_OPENING_CHANGED, this.onOpeningChanged)
     this.unsubscribe = feed.subscribe(() => this.render())
     this.render()
+    // Once: a reload, or a back to this entry, is the thread as it stands.
+    if (opts.route.say) window.history.replaceState(window.history.state, '', threadHref(window.location.href, this.fiber))
+  }
+
+  /** Puts `words` in the message box, after any draft there, and focuses it; sending them is the reader's. */
+  fill(words: string): void {
+    if (this.workerActions) this.workerActions.add(words)
+    else this.words = words
   }
 
   /** Its own card, as the feed's last read has it. */
@@ -835,6 +845,7 @@ export class ThreadPage {
     this.workerActions.seatPlaceholder(this.meter)
     this.dockBody.append(this.workerActions.el)
     this.unbindKeyboard = bindAvoidKeyboard(this.dock)
+    if (this.words) this.workerActions.add(this.words)
   }
 
   private fiberSlug(fiber: string, origin?: string | null): string | undefined {
@@ -1002,7 +1013,7 @@ export class ThreadPage {
     this.saidTimer = window.setTimeout(() => { this.said.hidden = true }, 4_000)
   }
 
-  /** A link followed in one of its files: a board address goes to that fiber; anything else opens in a window of its own. */
+  /** A link followed in one of its files: a board address goes to that fiber, words for this thread (`say=`) go in its message box, and anything else opens in a window of its own. */
   private link(source: DocKey, href: string): void {
     const route = parseRoute(href)
     if (route?.kind === 'channel') {
@@ -1012,6 +1023,12 @@ export class ThreadPage {
       return
     }
     if (route || href.startsWith('#')) return
+    const { page, fiber, say } = parsePageRoute(new URL(href, window.location.href))
+    if (page === 'thread' && fiber && say && cardNamed(this.feed.cards, fiber.uid, fiber.host) === this.card()) {
+      if (this.full) this.backFull()
+      this.fill(say)
+      return
+    }
     const from = parseDocKey(source)
     const file = from && linkedFile(from, href, window.location.href)
     if (file) {

@@ -165,6 +165,14 @@ export class WorkerActions {
     this.paint()
   }
 
+  /** Adds `words` after what is typed, as a paragraph of their own unless it already ends with them, and focuses the box at their end. */
+  add(words: string): void {
+    const draft = this.message.trimEnd()
+    if (!draft.endsWith(words.trimEnd())) this.message = draft ? `${draft}\n\n${words}` : words
+    this.focus()
+    this.compose.scrollTop = this.compose.scrollHeight
+  }
+
   focus(): void {
     this.field.focus({ preventScroll: true })
     // The caret goes to the end of what is there.

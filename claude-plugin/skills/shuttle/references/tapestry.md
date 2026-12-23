@@ -166,6 +166,8 @@ Relative file links open in place, one level deeper in the reader.
 The `‹` button, key or phone swipe goes up one level, then back to where you came from.
 In-page `#anchors` stay in the report; external links open outside the reader.
 Download links keep their download behaviour.
+To let the reader ask about a thing on the page, link it to a thread with words in its message box: `href="/thread?f=<uid>@<host>&say=<words>"`, percent-encoded (`encodeURIComponent`, line breaks included); the reader edits them and presses send. The root-relative address works wherever the board is open.
+When the thread is closed or resting, use `href="/desk?new=<words>"` instead, which opens the new-thread form with the words in it: sending from a finished thread's message box reopens that thread and starts its worker.
 Each nested report is itself self-contained; links express structure without bundling every page into the overview.
 
 ### Another fiber's report

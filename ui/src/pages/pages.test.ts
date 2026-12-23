@@ -59,6 +59,8 @@ describe('a page\'s address', () => {
     expect(threadHref('file:///d/index.html?example=threads&page=thread&f=a@h', { uid: 'b', host: 'g' })).toBe('file:///d/index.html?example=threads&page=thread&f=b%40g')
     expect(pageHref('http://127.0.0.1:4000/thread?f=a@h', 'desk')).toBe('http://127.0.0.1:4000/desk')
     expect(pageHref('file:///d/index.html?example=threads&page=thread&f=a@h', 'desk')).toBe('file:///d/index.html?example=threads&page=desk')
+    // The words for one thread's box stay with it.
+    expect(threadHref('http://127.0.0.1:4000/thread?f=a@h&say=hi', { uid: 'b', host: 'g' })).toBe('http://127.0.0.1:4000/thread?f=b%40g')
   })
 
   it('a fiber opened from the map says so, and one opened from the map\'s frame opens in the whole tab', () => {
@@ -186,6 +188,7 @@ describe('the thread page', () => {
     const page = new ThreadPage(feed, { base: '', route, navigate, voice })
     pages.push(page)
     document.body.append(page.el)
+    if (route.say) page.fill(route.say)
     feed.start()
     for (let i = 0; i < 4; i++) await settle()
     return { page, feed, voice, navigate }
@@ -333,6 +336,45 @@ describe('the thread page', () => {
     await filesTab(page)
     row(page, 'thread-analysis').click()
     expect(navigate).toHaveBeenCalledWith(`${window.location.origin}/thread?f=thread-analysis%40${WORKSPACE_HOST}`)
+    expect(posts()).toStrictEqual([])
+  })
+
+  it('an address with say= opens with its words in the message box, unsent and focused, and is the thread\'s own address after', async () => {
+    const thread = `/thread?f=thread-review%40${WORKSPACE_HOST}`
+    window.history.replaceState(null, '', `${thread}&say=Galaxy%2042%0A%0Ashear%20%3D%200.1%20%26%20up`)
+    const { page } = await open(window.location.search)
+    const box = page.el.querySelector<HTMLElement>('.ws-worker-message')!
+    expect(box.textContent).toBe('Galaxy 42\n\nshear = 0.1 & up')
+    expect(document.activeElement).toBe(box)
+    expect(window.location.pathname + window.location.search).toBe(thread)
+    // Words go after a draft, once however often they are asked for.
+    box.textContent = 'My draft'
+    page.fill('Galaxy 42')
+    page.fill('Galaxy 42')
+    expect(box.textContent).toBe('My draft\n\nGalaxy 42')
+    expect(posts()).toStrictEqual([])
+    window.history.replaceState(null, '', '/')
+  })
+
+  it('a tapestry\'s link with say= fills this thread\'s box in place, and opens another thread\'s page in a window of its own', async () => {
+    vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} unobserve() {} })
+    const windowOpen = vi.spyOn(window, 'open').mockReturnValue(null)
+    const tapestry = '<!doctype html><p>Galaxies</p>'
+    serveFiles = url => url.startsWith('/api/v1/file-info')
+      ? new Response(JSON.stringify({ exists: true, size: tapestry.length, modified_at: Math.floor(now / 1000) }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      : new Response(tapestry, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } })
+    const { page } = await open(`?f=${WORKSPACE_UID}@${WORKSPACE_HOST}`)
+    await filesTab(page)
+    await waitUntil(() => !!page.el.querySelector('.ov-unfold .kbn-fileview-frame'))
+    const source = page.el.querySelector<HTMLIFrameElement>('.ov-unfold .kbn-fileview-frame')!.contentWindow
+    const send = (type: string, payload: object): void => { window.dispatchEvent(new MessageEvent('message', { data: { protocol: 'shuttle-document', version: 1, type, payload }, source })) }
+    send('ready', {})
+    send('navigate', { href: `/thread?f=${WORKSPACE_UID}@${WORKSPACE_HOST}&say=Why%20this%20one%3F` })
+    expect(page.el.querySelector('.ws-worker-message')!.textContent).toBe('Why this one?')
+    expect(windowOpen).not.toHaveBeenCalled()
+    const other = `/thread?f=thread-review@${WORKSPACE_HOST}&say=Why%20this%20one%3F`
+    send('navigate', { href: other })
+    expect(windowOpen.mock.calls).toStrictEqual([[other, '_blank', 'noopener']])
     expect(posts()).toStrictEqual([])
   })
 

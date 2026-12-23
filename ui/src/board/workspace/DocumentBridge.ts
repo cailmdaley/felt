@@ -1,3 +1,4 @@
+import { isPageHref } from './documents.js'
 import { keepQueriesUncached } from '../../runtime/uncachedQueries.js'
 import { DOCUMENT_KEY_INTENTS, FOCUSED_DOCUMENT_KEY_INTENTS, keyIntent, shouldForwardDocumentKey, surfaceBindings, type KeyIntent } from '../keymap.js'
 import { referenceRuntime, type ReferenceTarget, type ReferencePlayback } from './ChannelReferences.js'
@@ -209,7 +210,7 @@ function installEmbeddedPdfEmbeds(send: (type: string, payload?: Record<string, 
   }, { once: true })
 }
 
-function documentRuntime(intent: typeof keyIntent, forward: typeof shouldForwardDocumentKey, bindings: typeof surfaceBindings, allowed: readonly KeyIntent[], limits: { count: number; length: number; interval: number }, references: typeof referenceRuntime, css: string, protocol: string, version: number, swipe: typeof installPageSwipe, swipeLimits: typeof SWIPE, mentions: typeof mentionRuntime, mentionCss: string, reportMentions: typeof reportMentionRuntime, embeddedPdfs: typeof installEmbeddedPdfEmbeds, boardOrigin: string, parseBoardRoute: typeof parseRoute, anchors: typeof readingAnchors, anchorLimit: number, uncached: typeof keepQueriesUncached): void {
+function documentRuntime(intent: typeof keyIntent, forward: typeof shouldForwardDocumentKey, bindings: typeof surfaceBindings, allowed: readonly KeyIntent[], limits: { count: number; length: number; interval: number }, references: typeof referenceRuntime, css: string, protocol: string, version: number, swipe: typeof installPageSwipe, swipeLimits: typeof SWIPE, mentions: typeof mentionRuntime, mentionCss: string, reportMentions: typeof reportMentionRuntime, embeddedPdfs: typeof installEmbeddedPdfEmbeds, boardOrigin: string, parseBoardRoute: typeof parseRoute, anchors: typeof readingAnchors, anchorLimit: number, uncached: typeof keepQueriesUncached, isPage: typeof isPageHref): void {
   uncached()
   // Storage belongs to this document's lifetime, never the board's origin.
   // Decks and plotting libraries can keep preferences without escaping isolation.
@@ -429,9 +430,9 @@ function documentRuntime(intent: typeof keyIntent, forward: typeof shouldForward
     const link = (event.target as Element)?.closest?.('a[href]') as HTMLAnchorElement | null
     if (!link || link.dataset.wsReference || link.hasAttribute('download')) return
     const href = link.getAttribute('href') ?? ''
-    let routeHash = href.startsWith('#') ? href : ''
+    let routeHash = href.startsWith('#') ? href : '', page = isPage(href) ? href : ''
     if (!routeHash) {
-      try { const url = new URL(href); if (url.origin === boardOrigin) routeHash = url.hash } catch { /* Relative files remain files. */ }
+      try { const url = new URL(href); if (url.origin === boardOrigin) { routeHash = url.hash; if (isPage(url.pathname)) page = url.pathname + url.search + url.hash } } catch { /* Relative files remain files. */ }
     }
     if (active && href.length <= 4096 && (routeHash === '#/desk' || routeHash === '#/channels' || routeHash === '#/chronicle' || routeHash === '#/globe' || parseBoardRoute(routeHash))) {
       event.preventDefault()
@@ -447,10 +448,10 @@ function documentRuntime(intent: typeof keyIntent, forward: typeof shouldForward
     }
     let shuttleFile = false
     try { const url = new URL(href, document.baseURI); shuttleFile = url.pathname === '/api/v1/file' && url.searchParams.has('path') } catch { /* Invalid links stay ordinary links. */ }
-    if (active && href && href.length <= 4096 && (shuttleFile || !/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(href))) {
+    if (active && href && href.length <= 4096 && (page || shuttleFile || !/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(href))) {
       event.preventDefault()
       event.stopImmediatePropagation()
-      send('navigate', { href })
+      send('navigate', { href: page || href })
       return
     }
     link.target = '_blank'
@@ -502,7 +503,7 @@ function documentRuntime(intent: typeof keyIntent, forward: typeof shouldForward
 
 /** Inject after the doctype/base so standalone fragments keep standards mode. */
 export function withWorkspaceKeyBridge(html: string): string {
-  const bridge = `<script data-shuttle-workspace-bridge>(${documentRuntime.toString()})(${keyIntent.toString()},${shouldForwardDocumentKey.toString()},${JSON.stringify(surfaceBindings)},${JSON.stringify([...DOCUMENT_KEY_INTENTS, ...FOCUSED_DOCUMENT_KEY_INTENTS])},${JSON.stringify({ count: REFERENCE_LIMIT, length: REFERENCE_LENGTH, interval: Math.ceil(1000 / REFERENCE_RATE) + 10 })},${referenceRuntime.toString()},${JSON.stringify(referenceStyles)},${JSON.stringify(PROTOCOL)},${VERSION},${installPageSwipe.toString()},${JSON.stringify(SWIPE)},${mentionRuntime.toString()},${JSON.stringify(mentionStyles)},${reportMentionRuntime.toString()},${installEmbeddedPdfEmbeds.toString()},${JSON.stringify(window.location.origin)},${parseRoute.toString()},${readingAnchors.toString()},${ANCHOR_LIMIT},${keepQueriesUncached.toString()});</script>`
+  const bridge = `<script data-shuttle-workspace-bridge>(${documentRuntime.toString()})(${keyIntent.toString()},${shouldForwardDocumentKey.toString()},${JSON.stringify(surfaceBindings)},${JSON.stringify([...DOCUMENT_KEY_INTENTS, ...FOCUSED_DOCUMENT_KEY_INTENTS])},${JSON.stringify({ count: REFERENCE_LIMIT, length: REFERENCE_LENGTH, interval: Math.ceil(1000 / REFERENCE_RATE) + 10 })},${referenceRuntime.toString()},${JSON.stringify(referenceStyles)},${JSON.stringify(PROTOCOL)},${VERSION},${installPageSwipe.toString()},${JSON.stringify(SWIPE)},${mentionRuntime.toString()},${JSON.stringify(mentionStyles)},${reportMentionRuntime.toString()},${installEmbeddedPdfEmbeds.toString()},${JSON.stringify(window.location.origin)},${parseRoute.toString()},${readingAnchors.toString()},${ANCHOR_LIMIT},${keepQueriesUncached.toString()},${isPageHref.toString()});</script>`
   let insertion = 0
   const doctype = /<!doctype\b[^>]*>/i.exec(html)
   if (doctype) insertion = doctype.index + doctype[0].length

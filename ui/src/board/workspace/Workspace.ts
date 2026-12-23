@@ -13,7 +13,7 @@ import { normalizeSentFiles, type SentFile } from '../sentFiles.js'
 import { fileBytesUrl, renderMarkdown, showToast } from '../utils.js'
 import type { DeskPlacement } from '../deskOrdering.js'
 import { head, RESOURCE_PRIORITY } from '../documentResources.js'
-import { documentActivity, familyKey, fiberKey, isBaked, isDrawn, leadReceipt, buildChannel, linkedFile, defaultSelection, docKey, fallbackSelection, parseDocKey, proseDocument, type Channel, type DocKey, type WorkspaceDocument } from './documents.js'
+import { documentActivity, familyKey, fiberKey, isBaked, isDrawn, isPageHref, leadReceipt, buildChannel, linkedFile, defaultSelection, docKey, fallbackSelection, parseDocKey, proseDocument, type Channel, type DocKey, type WorkspaceDocument } from './documents.js'
 import { buildFiberProse } from './FiberProse.js'
 import { bindConstitutionMentions } from './bodyLinks.js'
 import { frameBridge, onFramePopped } from './DocumentBridge.js'
@@ -881,7 +881,10 @@ export class Workspace {
     if (route?.kind === 'overview' || (viewOfHash(href) && !route)) { this.history.view(href); return false }
     if (href.startsWith('#')) return false
     const linked = linkedFile(source, href, window.location.href)
-    if (!linked) return false
+    if (!linked) {
+      if (isPageHref(href)) window.open(href, '_blank', 'noopener')
+      return false
+    }
     const { owner, path: file, hash } = linked
     if (holder) {
       const key = docKey(owner, file, holder.originId, holder.fiberDir)

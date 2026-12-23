@@ -41,7 +41,11 @@ export function mountPage(host: HTMLElement, route: PageRoute, base: string): vo
     })
   } else if (route.page === 'thread' && route.fiber) {
     const feed = new PageFeed(base, route.fiber)
-    draw('thread', import('./ThreadPage.js'), ({ ThreadPage }) => { host.append(new ThreadPage(feed, { base, route, navigate, voice: new PageVoice(base) }).el) }, feed)
+    draw('thread', import('./ThreadPage.js'), ({ ThreadPage }) => {
+      const page = new ThreadPage(feed, { base, route, navigate, voice: new PageVoice(base) })
+      host.append(page.el)
+      if (route.say) page.fill(route.say)
+    }, feed)
   } else {
     host.textContent = route.page === 'thread' ? 'No thread named: add ?f=<uid>@<host>.' : `No page called “${route.page}”.`
     host.className = 'pg-missing'

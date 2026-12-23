@@ -81,8 +81,11 @@ export function normalizeAbsolutePath(path: string, base = '/'): string {
   return `/${parts.join('/')}`
 }
 
-/** An href with a scheme or a host: the browser's to open, not a file's. */
-export const isExternalHref = (href: string): boolean => /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(href)
+/** One of the board's own pages, by its address from the root. The document bridge serializes it into each document's runtime. */
+export const isPageHref = (href: string): boolean => /^\/(?:thread|desk|map|channels)(?:[?#]|$)/.test(href)
+
+/** An href with a scheme or a host, or one of the board's pages: the browser's to open, not a file's. */
+export const isExternalHref = (href: string): boolean => isPageHref(href) || /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(href)
 
 /**
  * The file a link in the document at `source` names: an

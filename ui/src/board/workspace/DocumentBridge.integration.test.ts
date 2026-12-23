@@ -144,6 +144,21 @@ async function report(doc = documents[0]): Promise<HTMLIFrameElement> {
   return frame
 }
 
+it('hands the board\'s own pages to the parent whole, named from the root or by the board\'s origin, and leaves another site\'s to the browser', async () => {
+  reportHtml = '<a href="/thread?f=a@h&say=one%0Atwo" target="_blank">root</a><a href="http://workspace.test/thread?f=a@h&say=one%0Atwo">absolute</a><a href="https://example.org/thread?f=a@h">elsewhere</a>'
+  const frame = await report()
+  frame.contentWindow!.postMessage({ protocol: 'shuttle-document', version: 1, type: 'active', payload: { active: true } }, '*')
+  const links = frame.contentDocument!.querySelectorAll('a')
+  for (const link of [links[0], links[1]]) {
+    messages.mockClear()
+    link.click()
+    expect(messages).toHaveBeenCalledWith(expect.objectContaining({ type: 'navigate', payload: { href: '/thread?f=a@h&say=one%0Atwo' } }), '*')
+  }
+  messages.mockClear()
+  links[2].click()
+  expect(messages).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'navigate' }), '*')
+})
+
 it('routes board links through the parent while keeping ordinary fragments local', async () => {
   reportHtml = `<a href="#/board/alpha@host-a">route</a><a href="http://workspace.test/#/board/beta@host-b">absolute</a><a href="#/chronicle">chronicle</a><a href="#/globe">globe</a><a href="#section">section</a><div id="section"></div>`
   const frame = await report()

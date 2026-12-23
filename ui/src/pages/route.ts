@@ -7,7 +7,8 @@
  * rather than the page; `in=map` says it stands in the Fleet Map's panel, where
  * going to a fiber moves the whole tab. `from=map` says the reader came from
  * the map, which its back returns to. On the Desk, `f` names the thread open
- * beside it, and `new` opens its new-thread form, with the words it holds.
+ * beside it, and `new` opens its new-thread form, with the words it holds. On
+ * a thread, `say` puts the words it holds in the message box, unsent.
  */
 export interface PageRoute {
   page: string
@@ -20,6 +21,8 @@ export interface PageRoute {
   from?: string
   /** The Desk opens with its new-thread form, holding these words (`new=`). */
   start?: string
+  /** The thread's message box opens holding these words, unsent (`say=`). */
+  say?: string
 }
 
 export function parsePageRoute(location: Pick<Location, 'protocol' | 'pathname' | 'search'>): PageRoute {
@@ -28,16 +31,17 @@ export function parsePageRoute(location: Pick<Location, 'protocol' | 'pathname' 
   const f = params.get('f') ?? '', at = f.lastIndexOf('@')
   const fiber = at > 0 && at < f.length - 1 ? { uid: f.slice(0, at), host: f.slice(at + 1) } : undefined
   const from = params.get('from') || undefined
-  const start = params.get('new')
-  return { page, fiber, inRex: params.get('in') === 'rex', inMap: params.get('in') === 'map', ...(from ? { from } : {}), ...(start === null ? {} : { start }) }
+  const start = params.get('new'), say = params.get('say')
+  return { page, fiber, inRex: params.get('in') === 'rex', inMap: params.get('in') === 'map', ...(from ? { from } : {}), ...(start === null ? {} : { start }), ...(say ? { say } : {}) }
 }
 
-/** The address of `fiber`'s thread page, from any page at `href`, keeping its other parameters (`in` among them). */
+/** The address of `fiber`'s thread page, from any page at `href`, keeping its other parameters (`in` among them) but `say`, which is for one box. */
 export function threadHref(href: string, fiber: { uid: string; host: string }): string {
   const url = new URL(href)
   if (url.protocol === 'file:') url.searchParams.set('page', 'thread')
   else url.pathname = url.pathname.replace(/[^/]*$/, 'thread')
   url.searchParams.set('f', `${fiber.uid}@${fiber.host}`)
+  url.searchParams.delete('say')
   return url.href
 }
 
@@ -61,6 +65,7 @@ export function pageHref(href: string, page: string, fiber?: { uid: string; host
   else url.searchParams.delete('f')
   url.searchParams.delete('from')
   url.searchParams.delete('new')
+  url.searchParams.delete('say')
   if (url.protocol === 'file:') url.searchParams.set('page', page)
   else url.pathname = url.pathname.replace(/[^/]*$/, page)
   return url.href
