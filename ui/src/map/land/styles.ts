@@ -103,7 +103,17 @@ const timber: Build = (m) => {
     roof = high ? ROOF.shingle : lush > 0.42 && !coast && roll(m.town % 7) < 0.25 ? ROOF.thatch : ROOF.slate,
     solid = roof === ROOF.thatch ? ROOF.slate : roof,
     kind = roll(1),
-    wall = high ? WALL.log : coast ? (kind < 0.7 ? WALL.brick : WALL.lime) : kind < 0.6 ? WALL.half : kind < 0.8 ? WALL.brick : WALL.stone,
+    wall = high
+      ? WALL.log
+      : coast
+        ? kind < 0.7
+          ? WALL.brick
+          : WALL.lime
+        : kind < 0.6
+          ? WALL.half
+          : kind < 0.8
+            ? WALL.brick
+            : WALL.stone,
     kit = gabled(m, solid, 1.15, 0.005),
     { chimney } = kit
   return {
@@ -147,7 +157,11 @@ const timber: Build = (m) => {
       const w = high ? WALL.stone : coast ? WALL.brick : WALL.ashlar
       block(-0.014, 0, 0.088, 0.04, 0.043, 0.034, w, solid)
       block(0.047, 0, 0.032, 0.032, grand ? 0.105 : 0.086, 0, w, ROOF.stone, { over: 0.001 })
-      block(0.047, 0, 0.034, 0.034, 0.003, grand ? 0.085 : 0.066, w, grand ? ROOF.lead : solid, { hip: 1, over: 0.001, y: grand ? 0.104 : 0.085 })
+      block(0.047, 0, 0.034, 0.034, 0.003, grand ? 0.085 : 0.066, w, grand ? ROOF.lead : solid, {
+        hip: 1,
+        over: 0.001,
+        y: grand ? 0.104 : 0.085,
+      })
       drum(-0.058, 0, 0.016, 0.016, 0.036, 0.018, w, solid)
       if (grand) {
         block(-0.022, 0, 0.032, 0.088, 0.041, 0.027, w, solid, { turn: PI / 2 })
@@ -327,7 +341,8 @@ const earth: Build = (m) => {
     w = WALL.earth,
     flat = ROOF.terrace
   /** A buttress that tapers to a point over the wall. */
-  const horn = (x: number, z: number, h: number, r = 0.0045) => drum(x, z, r, r * 0.55, h, r * 1.6, w, flat, { over: 0, dome: true })
+  const horn = (x: number, z: number, h: number, r = 0.0045) =>
+    drum(x, z, r, r * 0.55, h, r * 1.6, w, flat, { over: 0, dome: true })
   const corners = (x: number, z: number, L: number, W: number, h: number, r?: number) => {
     for (const a of [-1, 1]) for (const b of [-1, 1]) horn(x + (a * L) / 2, z + (b * W) / 2, h, r)
   }
@@ -399,7 +414,12 @@ const eaves: Build = (m) => {
   const hall = (x: number, z: number, L: number, W: number, H: number, R: number, wall: number, turn = 0, y = 0) => {
     const skirt = Math.min(W * 0.24, R * 0.62)
     block(x, z, L, W, H, skirt * 1.15, wall, roof, { hip: 1, over, sweep, turn, y })
-    block(x, z, L * 0.74, W * 0.56, H + skirt * 0.55, R - skirt * 0.55 + 0.004, wall, roof, { over: 0.003, sweep: 0.002, turn, y })
+    block(x, z, L * 0.74, W * 0.56, H + skirt * 0.55, R - skirt * 0.55 + 0.004, wall, roof, {
+      over: 0.003,
+      sweep: 0.002,
+      turn,
+      y,
+    })
   }
   const tiers = (x: number, z: number, w0: number, step: number, n: number, wall: number) => {
     let y = 0

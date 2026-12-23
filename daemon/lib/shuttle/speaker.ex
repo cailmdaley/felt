@@ -3,7 +3,7 @@ defmodule Shuttle.Speaker do
   Speaks lines on this host, one at a time in arrival order, each in the voice of
   its fiber's role. Rendering is pocket-tts; playback is `Shuttle.Player`. The next line
   renders while the current one plays, so only a line that arrives to silence
-  waits for its render.
+  waits for its render. Nothing renders while nobody hears this host.
 
   While live voice has a target, only lines from that constitution play; the
   rest wait, per fiber and in order, until it is in view. Without a target
@@ -527,7 +527,8 @@ defmodule Shuttle.Speaker do
 
   # The first queued line from the constitution in view, or the first of all
   # when nothing is in view. The first line of a card the inbox opened opens
-  # with the card's name.
+  # with the card's name. A line nobody would hear stays queued: rendering it
+  # would start pocket-tts, which then stays in memory.
   defp render_next(%{render: nil, ahead: nil} = state) do
     target = state.target.()
 
@@ -536,25 +537,30 @@ defmodule Shuttle.Speaker do
         state
 
       {before, [item | rest]} ->
-        render = state.render_fun
-
-        said =
-          if state.announce && item.fiber_id == state.announce,
-            do: "#{name_of(state, item)}: #{item.text}",
-            else: item.text
-
-        item = Map.put(item, :said, said)
-
-        task =
-          Task.Supervisor.async_nolink(Shuttle.TaskSupervisor, fn ->
-            render.(said, item.voice)
-          end)
-
-        %{state | queue: :queue.from_list(before ++ rest), render: {task, item}}
+        state = attend(state)
+        if elem(state.hearing, 0), do: render_line(state, item, before ++ rest), else: state
     end
   end
 
   defp render_next(state), do: state
+
+  defp render_line(state, item, rest) do
+    render = state.render_fun
+
+    said =
+      if state.announce && item.fiber_id == state.announce,
+        do: "#{name_of(state, item)}: #{item.text}",
+        else: item.text
+
+    item = Map.put(item, :said, said)
+
+    task =
+      Task.Supervisor.async_nolink(Shuttle.TaskSupervisor, fn ->
+        render.(said, item.voice)
+      end)
+
+    %{state | queue: :queue.from_list(rest), render: {task, item}}
+  end
 
   defp rendered(state, item, {:ok, wav}) do
     Logger.info("speaker: rendered #{inspect(item.voice)} for #{item.fiber_id || "?"} to #{wav}")

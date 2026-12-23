@@ -264,9 +264,11 @@ export function raise(index: number, p: Place, n: Dweller, land: Setting, yard: 
       for (const [k, d] of [0, 1, 2].entries())
         block(0, 0, 0.1 - d * 0.007, 0.07 - d * 0.007, 0.0035, 0, style.step, ROOF.stone, { over: 0, y: k * 0.0035 })
       block(0, -0.006, 0.066, 0.036, 0.042, 0, w, ROOF.stone, { over: 0.001, y: 0.0105 })
-      for (let k = 0; k < 6; k++) drum(-0.0375 + k * 0.015, 0.0265, 0.0033, 0.0028, 0.042, 0, post, ROOF.stone, { y: 0.0105, over: 0 })
+      for (let k = 0; k < 6; k++)
+        drum(-0.0375 + k * 0.015, 0.0265, 0.0033, 0.0028, 0.042, 0, post, ROOF.stone, { y: 0.0105, over: 0 })
       for (const x of [-1, 1])
-        for (let k = 0; k < 3; k++) drum(x * 0.0375, 0.0115 - k * 0.016, 0.0033, 0.0028, 0.042, 0, post, ROOF.stone, { y: 0.0105, over: 0 })
+        for (let k = 0; k < 3; k++)
+          drum(x * 0.0375, 0.0115 - k * 0.016, 0.0033, 0.0028, 0.042, 0, post, ROOF.stone, { y: 0.0105, over: 0 })
       style.canopy()
       break
     }

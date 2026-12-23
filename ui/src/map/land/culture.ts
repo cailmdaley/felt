@@ -66,7 +66,13 @@ export function culturesOf(notes: readonly Dweller[]): Map<string, number> {
     l.x += n.x
     l.z += n.z
     l.n++
-    for (const w of new Set(n.id.slice(n.id.lastIndexOf('/') + 1).toLowerCase().split(/[^a-z]+/).map(singular))) {
+    for (const w of new Set(
+      n.id
+        .slice(n.id.lastIndexOf('/') + 1)
+        .toLowerCase()
+        .split(/[^a-z]+/)
+        .map(singular),
+    )) {
       const c = SAYS.get(w)
       if (c === undefined) continue
       l.said[c] += WORDS[NAMES[c]][0]

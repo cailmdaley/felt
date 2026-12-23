@@ -1716,7 +1716,8 @@ defmodule ShuttleWeb.FiberDocumentsControllerTest do
       end)
 
     assert_receive {:chunk, "event: board\ndata: {}\n\n"}, 5_000
-    refute_receive {:chunk, _}, 2_500
+    # Tests running beside this one open pages, which every stream hears.
+    refute_receive {:chunk, "event: board" <> _}, 2_500
 
     write.("After")
     Shuttle.Poller.refresh_document(poller, "tests/streamed")

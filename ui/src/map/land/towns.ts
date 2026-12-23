@@ -5,6 +5,7 @@
 // show: a chimney is left out long before its house. From further off a house is a speck of roof by
 // day and a lamp by night, so a town never vanishes, it only grows small.
 import { PART_BYTES, raise, Yard, type Setting, type Stood } from './build.js'
+import { mend, span, type Bridge, type Water, type Way } from './bridges.js'
 import type { Frame, Standing, View } from './engine.js'
 import type { Gl, Source } from './gl.js'
 import { formOf, seedOf, type Dweller, type Place, type TownPlan } from './plan.js'
@@ -25,6 +26,18 @@ interface Square {
   /** First item and one past the last. Items are sorted by size, largest first. */
   from: number
   to: number
+}
+
+/** How much river the land has at a place, read smoothly. */
+function riverAt({ river, n, x0, z0, size }: Land, x: number, z: number): number {
+  const u = min(n - 1.001, max(0, ((x - x0) / size) * n - 0.5)),
+    v = min(n - 1.001, max(0, ((z - z0) / size) * n - 0.5)),
+    i = floor(u),
+    j = floor(v),
+    f = u - i,
+    g = v - j,
+    k = j * n + i
+  return ((river[k] * (1 - f) + river[k + 1] * f) * (1 - g) + (river[k + n] * (1 - f) + river[k + n + 1] * f) * g) / 255
 }
 
 /** One kind of instance: all of them, by square, and a buffer for those that show. */
@@ -245,6 +258,8 @@ export class Towns implements Standing {
   /** The people the standing buildings belong to: the last ones, until new ones stand. */
   private shown: { plan: TownPlan; people: readonly Dweller[] } | null = null
   private work: Steps | null = null
+  /** The roads as this land's rivers let them run. */
+  private mended: { land: Land; from: readonly Way[]; roads: Way[]; bridges: Bridge[] } | null = null
   private readonly wake?: () => void
   private streams: {
     blocks: Stream
@@ -255,7 +270,7 @@ export class Towns implements Standing {
     hazes: Stream
     smoke: Stream
   } | null = null
-  private meshes: { full: Mesh; lite: Mesh; drum: Mesh; field: Mesh; far: Mesh; road: Mesh; smoke: Mesh } | null = null
+  private meshes: { full: Mesh; lite: Mesh; drum: Mesh; near: Mesh; field: Mesh; far: Mesh; road: Mesh; smoke: Mesh } | null = null
   private held: { gl: Gl; land: Land; ground: (x: number, z: number) => number } | null = null
 
   /** With `wake`, buildings go up a few milliseconds at a time while the last ones stay, and `wake`
@@ -315,6 +330,10 @@ export class Towns implements Standing {
       }
     })
     return found
+  }
+  /** The roads that stand, once they do. */
+  get roads(): Way[] | null {
+    return this.mended?.roads ?? null
   }
   /** Garden trees: x, z and size. */
   get trees(): readonly number[] {
@@ -378,6 +397,12 @@ export class Towns implements Standing {
       stood.push(s)
     }
     yield
+    const water: Water = { ground, river: (x, z) => riverAt(land, x, z) }
+    // threads change what they do far more often than a river moves
+    if (this.mended?.land !== land || this.mended.from !== plan.roads) this.mended = { land, from: plan.roads, ...(yield* mend(plan.roads, water)) }
+    const { roads: ways, bridges } = this.mended
+    for (const b of bridges) span(b, water, yard)
+    yield
     const marks = plan.towns.map((t) => ({ id: t.id, x: t.x, y: ground(t.x, t.z), z: t.z, r: t.r, mass: t.mass, depth: t.depth }))
     const parts = yard.done(),
       f = new Float32Array(parts.bytes.buffer, 0, parts.count * 8)
@@ -398,7 +423,7 @@ export class Towns implements Standing {
       roads: number[] = []
     for (const p of plan.places)
       if (p.corners) fields.push(...p.corners, p.seed, people[p.note].fresh, min(1, people[p.note].cited / 12), p.culture)
-    for (const r of plan.roads) {
+    for (const r of ways) {
       const q = r.path,
         n = q.length / 2
       const normal = (i: number): [number, number] => {
@@ -513,6 +538,7 @@ export class Towns implements Standing {
       full: mesh(blockMesh(true), 4),
       lite: mesh(blockMesh(false), 4),
       drum: mesh(drumMesh(12), 4),
+      near: mesh(patch(5, 4), 2),
       field: mesh(patch(3, 2), 2),
       far: mesh(patch(2, 1), 2),
       road: mesh(patch(1, 1), 2),
@@ -572,7 +598,8 @@ export class Towns implements Standing {
     n = streams.fields.show(gl, view, 2.2 * coarse)
     if (n) {
       G.use('field', uniforms)
-      const m = view.eye[1] < 9 ? meshes.field : meshes.far
+      const high = view.eye[1] - this.held!.ground(view.eye[0], view.eye[2]),
+        m = high < 2.6 ? meshes.near : high < 9 ? meshes.field : meshes.far
       feed(m, streams.fields, 48, FLAT)
       put(m, n)
     }

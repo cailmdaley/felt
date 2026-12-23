@@ -253,6 +253,19 @@ defmodule Shuttle.SpeakerTest do
     assert_receive {:play, "jean:second", _}
   end
 
+  test "nothing renders until somebody hears this host",
+       %{server: server, world: world} do
+    set(world, %{heard: false})
+    {:ok, %{heard: false}} = Speaker.speak(%{"text" => "first", "voice" => "jean"}, server)
+    set(world, %{now: 5_000})
+    refute_received {:render, _}
+    assert %{queued: 1, heard: false} = Speaker.show(server)
+
+    set(world, %{heard: true, now: 6_000})
+    assert_receive {:render, "first"}
+    assert_receive {:play, "jean:first", _}
+  end
+
   test "a player that dies with its speaker leaves the line waiting; one that fails drops it",
        %{pid: pid, server: server, world: world} do
     {:ok, _} = Speaker.speak(%{"text" => "first", "voice" => "jean"}, server)

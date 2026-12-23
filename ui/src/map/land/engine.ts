@@ -362,8 +362,27 @@ export class Engine {
       k = j * n + i
     return mix(mix(height[k], height[k + 1], f), mix(height[k + n], height[k + n + 1], f), g)
   }
-  /** Height to stand at: the ground's, or the sea's. */
-  readonly ground = (x: number, z: number): number => max(this.heightAt(x, z), 0)
+  /**
+   * Height to stand at: the ground's as it is drawn close to, or the sea's. The drawn ground is
+   * triangles between corners, up to a whole house away from the height map on a steep hill.
+   * `stand` in shaders.ts is the same for what is laid on the ground there.
+   */
+  readonly ground = (x: number, z: number): number => {
+    if (!this.shown) return 0
+    const { size, x0, z0 } = this.shown.land,
+      cell = size / (CELLS << (this.shown.tops.length - 1)),
+      i = floor((x - x0) / cell),
+      j = floor((z - z0) / cell),
+      f = (x - x0) / cell - i,
+      g = (z - z0) / cell - j,
+      at = (p: number, q: number) => this.heightAt(x0 + (i + p) * cell, z0 + (j + q) * cell),
+      b = at(1, 0),
+      c = at(0, 1)
+    let h: number
+    if ((i + j) & 1) h = f + g < 1 ? at(0, 0) * (1 - f - g) + b * f + c * g : at(1, 1) * (f + g - 1) + c * (1 - f) + b * (1 - g)
+    else h = g > f ? at(0, 0) * (1 - g) + c * (g - f) + at(1, 1) * f : at(0, 0) * (1 - f) + b * (f - g) + at(1, 1) * g
+    return max(h, 0)
+  }
 
   setLights(list: readonly Light[]): void {
     const { gl } = this.gl,

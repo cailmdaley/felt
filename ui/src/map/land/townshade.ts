@@ -142,7 +142,7 @@ export const SHADE_VS =
   `
 uniform mat4 uVP; uniform vec3 uLight; out vec2 vS;
 void main(){ vec3 p,n; vec2 a; vec4 w; float f; part(p,n,a,w,f); float up=max(p.y-iP.y,0.); vec2 d=uLight.xz/max(uLight.y,.16); p.xz-=d*up; vS=vec2(up,distance(uEye,p));
-  float y=max(hAt(toUV(p.xz),0),0.); p.y=y; p+=normalize(uEye-p)*(.004+vS.y*.0035); gl_Position=uVP*vec4(p,1.); }`
+  float y=max(stand(p.xz),0.); p.y=y; p+=normalize(uEye-p)*(.004+vS.y*.0035); gl_Position=uVP*vec4(p,1.); }`
 export const SHADE_FS =
   COMMON +
   `uniform float uMark; uniform vec3 uLight; in vec2 vS; out vec4 o; void main(){ o=vec4(0.,0.,0.,mix(1.,mix(1.,.33,(1.-uNight*.5)*smoothstep(.02,.2,uLight.y)),uMark)); }`
@@ -154,7 +154,7 @@ export const FIELD_VS =
 layout(location=0) in vec2 aG; layout(location=1) in vec4 iA; layout(location=2) in vec4 iB; layout(location=3) in vec4 iC;
 uniform mat4 uVP; out vec3 vP; out vec2 vQ; flat out vec4 vC; flat out vec2 vL;
 void main(){ vec2 p=mix(mix(iA.xy,iA.zw,aG.x),mix(iB.zw,iB.xy,aG.x),aG.y); vL=vec2(distance(iA.xy,iA.zw),distance(iA.xy,iB.zw)); vQ=aG*vL; vC=iC;
-  vP=vec3(p.x,max(hAt(toUV(p),0),0.),p.y); float d=distance(uEye,vP); vec3 q=vP+normalize(uEye-vP)*(.002+d*.011); gl_Position=uVP*vec4(q,1.); }`
+  vP=vec3(p.x,max(stand(p),0.),p.y); float d=distance(uEye,vP); vec3 q=vP+normalize(uEye-vP)*(.002+d*.008); gl_Position=uVP*vec4(q,1.); }`
 export const FIELD_FS =
   COMMON +
   LIT +
@@ -190,7 +190,7 @@ export const ROAD_VS =
 layout(location=0) in vec2 aG; layout(location=1) in vec4 iA; layout(location=2) in vec4 iB; layout(location=3) in vec4 iC; // x,z,x,z · normals · width, along, step, street
 uniform mat4 uVP; uniform float uPix; out vec3 vP; out vec3 vQ; flat out vec2 vC;
 void main(){ vec2 b=mix(iA.xy,iA.zw,aG.x), n=mix(iB.xy,iB.zw,aG.x); float d=length(vec3(uEye.x-b.x,uEye.y,uEye.z-b.y)), px=d*uPix, w=max(iC.x*1.5,px*1.5); vec2 p=b+n*(aG.y-.5)*w; vQ=vec3((aG.y-.5)*w,iC.y+aG.x*iC.z,min(1.,iC.x*1.1/px)); vC=vec2(iC.x*.5,iC.w);
-  vP=vec3(p.x,max(hAt(toUV(p),0),0.),p.y); vec3 q=vP+normalize(uEye-vP)*(.003+d*.0028); gl_Position=uVP*vec4(q,1.); }`
+  vP=vec3(p.x,max(stand(p),0.),p.y); vec3 q=vP+normalize(uEye-vP)*(.003+d*.0028); gl_Position=uVP*vec4(q,1.); }`
 export const ROAD_FS =
   COMMON +
   LIT +

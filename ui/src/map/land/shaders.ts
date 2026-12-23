@@ -14,6 +14,10 @@ vec2 toUV(vec2 p){ return (p-uWorld.xy)/uWorld.z; }
 float hTexel(ivec2 q,int l){ ivec2 s=textureSize(uH,l); vec4 t=texelFetch(uH,clamp(q,ivec2(0),s-1),l); return ${height}; }
 float hAt(vec2 uv,int l){ vec2 s=vec2(textureSize(uH,l)), t=uv*s-.5; vec2 f=fract(t); ivec2 q=ivec2(floor(t));
   return mix(mix(hTexel(q,l),hTexel(q+ivec2(1,0),l),f.x),mix(hTexel(q+ivec2(0,1),l),hTexel(q+ivec2(1,1),l),f.x),f.y); }
+/* Height of the ground at a place as it is drawn close to: Engine.ground, for what is laid on it. */
+float stand(vec2 p){ float n=exp2(floor(log2(uWorld.w)+.001)); vec2 t=toUV(p)*n, c=floor(t), f=t-c; float b=hAt((c+vec2(1,0))/n,0), e=hAt((c+vec2(0,1))/n,0), a, d;
+  if(mod(c.x+c.y,2.)>.5) return f.x+f.y<1.?hAt(c/n,0)*(1.-f.x-f.y)+b*f.x+e*f.y:hAt((c+1.)/n,0)*(f.x+f.y-1.)+e*(1.-f.x)+b*(1.-f.y);
+  a=hAt(c/n,0); d=hAt((c+1.)/n,0); return f.y>f.x?a*(1.-f.y)+e*(f.y-f.x)+d*f.x:a*(1.-f.x)+b*(f.x-f.y)+d*f.y; }
 float h21(vec2 p){ p=fract(p*vec2(123.34,345.45)); p+=dot(p,p+34.345); return fract(p.x*p.y); }
 /* Sky radiance: a zenith to horizon gradient, warmed toward the sun. */
 vec3 sky(vec3 d){
