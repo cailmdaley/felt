@@ -1,0 +1,20 @@
+name: scratch lock
+on:
+  push:
+    branches: [scratch/daemon-real-rex]
+permissions:
+  contents: read
+jobs:
+  lock:
+    runs-on: ubuntu-latest
+    defaults: {run: {working-directory: daemon}}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
+        with: {otp-version: "28", elixir-version: "1.19"}
+      - run: mix deps.get && (mix hex.audit || true)
+      - run: mix deps.update bandit mint plug phoenix yaml_elixir hpax plug_crypto thousand_island
+      - run: mix hex.audit || true
+      - run: mix hex.outdated || true
+      - run: MIX_ENV=prod mix compile --warnings-as-errors
+      - run: echo LOCKSTART; base64 -w0 mix.lock; echo; echo LOCKEND
