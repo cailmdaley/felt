@@ -116,9 +116,10 @@ vec4 coverAt(vec2 uv,vec4 n0,vec4 n1,vec4 n2){ return texture(uC1,uv+((n0.gr-.5)
  */
 export const SNOW_FS = PACKED + PLACE + LUSH + `
 void main(){ vec2 p=uWorld.xy+vUV*uWorld.z; float h=hAt(vUV,0); if(h<=0.){ o=vec4(0.); return; }
+  float lat=latAt(p.y), d=abs(lat)*57.29578, base=airAt(lat,h)-.3*lat*57.29578*uYear.x, swing=.3*lat*57.29578;
+  if(base-abs(swing)>3.){ o=vec4(0.); return; } // no month is cold enough here: most of the land is done
   vec4 nt=texture(uN,vUV), n0=texture(uNo,p*.021), n1=texture(uNo,p*.11+.3), n2=texture(uNo,p*.47), n3=(texture(uNo,mat2(.8,.6,-.6,.8)*p*.83+.6)+texture(uNo,mat2(.29,.957,-.957,.29)*p*.57)-1.)*.75+.5, nm=(texture(uNo,mat2(.6,.8,-.8,.6)*p*.33)+texture(uNo,mat2(.92,-.39,.39,.92)*p*.21+.5)-1.)*.75+.5; vec2 nx=nt.xy*2.-1.; vec3 N=vec3(nx.x,sqrt(max(.01,1.-dot(nx,nx))),nx.y);
   vec4 c1=coverAt(vUV,n0,n1,n2); float wide=texture(uC2,vUV).g-.5, crest=nt.a-.5, mott=n0.r*.5+n1.g*.3+n2.r*.2, steep=length(N.xz)/N.y;
-  float lat=latAt(p.y), d=abs(lat)*57.29578;
   // the wind blows from the west: how high does the land upwind of here stand above it?
   vec2 W=normalize(vec2(1.,-.28)+(n0.rg-.5)*.7)/uWorld.z; float up=-9., t=.2; for(int k=0;k<9;k++){ up=max(up,(hAt(vUV-W*t,0)-h)/(t+.12)); t*=1.55; }
   float rise=max(hAt(vUV+W*1.4,0),0.)-max(hAt(vUV-W*2.4,0),0.);
@@ -126,15 +127,15 @@ void main(){ vec2 p=uWorld.xy+vUV*uWorld.z; float h=hAt(vUV,0); if(h<=0.){ o=vec
   // what slides off the faces above comes to rest where the slope eases
   vec2 g=-N.xz/max(length(N.xz),.02)/uWorld.z; float slid=0.; t=.10; for(int k=0;k<4;k++){ vec2 q=textureLod(uN,vUV+g*t,0.).xy*2.-1.; slid+=smoothstep(.62,.80,length(q))*.45; t*=1.8; }
   float hold=1.-smoothstep(.75,1.50,steep+(nm.r-.5)*.4); lie=max(lie*hold+slid*hold-crest*1.5*(1.-.5*hold),0.);
-  float fall=.10*(1.+.8*exp(-d*d/150.)+.8*exp(-(d-48.)*(d-48.)/220.))*(1.+.30*h)*(1.+1.1*clamp(rise,-.55,1.))*lie*max(.12,.25+.50*n1.r+.50*nm.g+.55*n3.r);
-  float base=airAt(lat,h)-.3*lat*57.29578*uYear.x, swing=.3*lat*57.29578, S=0., tl=tan(lat);
+  float fall=.10*(1.+.8*exp(-d*d/150.)+.8*exp(-(d-48.)*(d-48.)/220.))*(1.+.30*h)*(1.+1.1*clamp(rise,-.55,1.))*lie*max(.12,.42+.50*n1.r+.36*nm.g+.40*n3.r);
+  float S=0., tl=tan(lat);
   for(int k=0;k<24;k++){ float a=float(k-23)*.5235988, T=base+swing*(uYear.x*cos(a)-uYear.y*sin(a)); // k = 23 is today
     float dec=.4084*(cos(a+.4992)*uYear.x-sin(a+.4992)*uYear.y), H=acos(clamp(-tl*tan(dec),-1.,1.)), sd=sin(dec), cd=cos(dec), sl=sin(lat), cl=cos(lat);
     float sun=max(0.,N.y*(H*sl*sd+cl*cd*sin(H))+N.z*(sl*cd*sin(H)-H*cl*sd)-N.x*.10*sin(H))*.3183*820.;
     S=clamp(S+fall*smoothstep(3.,-2.,T)-(.042*max(T,0.)+.0021*sun*smoothstep(-1.5,3.,T)),0.,1.4); }
   // worked ground and bare badland keep only a dusting, so what they say can still be read
   float lush=lushOf(c1.b,mott,wide), bad=badOf(c1.g,mott); S=min(S,mix(9.,.050,max(lush,bad*.9)));
-  S*=exp((nm.r-.5)*1.7+(n3.r-.5)*2.2); o=vec4(S/(S+.05)); }`
+  S*=exp((nm.r-.5)*1.3+(n3.r-.5)*1.5); o=vec4(S/(S+.05)); }`
 
 const MASKS = PLACE + LUSH + `
 uniform sampler2D uSnow;
@@ -159,6 +160,7 @@ Ground ground(vec2 uv){ Ground g; vec2 p=uWorld.xy+uv*uWorld.z; float h=hAt(uv,0
   // spring flowers in drifts, most of them where the grass is fresh
   float drift=smoothstep(.52,.72,n2.b*.6+n1.b*.4)*(spring*.75+summer*smoothstep(.6,1.4,h)*smoothstep(2.4,1.5,h)*.5)*mix(.35,1.,g.lush); vec3 bloom=n0.a<.46?vec3(.46,.085,.045):n0.a<.52?vec3(.52,.40,.045):n0.a<.57?vec3(.27,.13,.42):vec3(.55,.50,.46); alb=mix(alb,bloom,drift*.27);
   alb*=.78+.44*n3.r;
+  alb=mix(alb,alb*.62+vec3(.085,.088,.080),smoothstep(.0,.35,g.snow)*.55); // rime on the grass round the snow
   // stray notes: bare, banded badland
   g.bad=badOf(stray,mott); float band=.5+.5*sin(h*34.+n0.g*9.+n1.r*3.);
   vec3 bl=mix(vec3(.40,.175,.090),vec3(.53,.365,.22),smoothstep(.25,.75,band)); bl=mix(mix(vec3(.43,.240,.130),vec3(.36,.205,.120),n1.g),bl,smoothstep(.02,.14,slope)); bl=mix(bl,vec3(.33,.105,.060),smoothstep(.72,.95,band)*.5*smoothstep(.03,.18,slope));
@@ -234,7 +236,7 @@ export const TERRAIN_VS =
   `
 layout(location=0) in vec2 aG; layout(location=1) in vec4 aN; // node: x, z, size, level
 uniform mat4 uVP; uniform vec2 uLod; // split factor, finest level
-out vec3 vP; out vec4 vAir; out float vShade;
+out vec3 vP,vL; out vec4 vAir; out float vShade;
 /* The noise as it is between corners this far apart. */
 float between(vec2 p,float k,int c){ return textureLod(uNo,p,log2(max(1.,.5*k*float(textureSize(uNo,0).x))))[c]; }
 void main(){ float n=32.; vec2 w=aN.xy+aG/n*aN.z; float d=distance(uEye,vec3(w.x,0.,w.y));
@@ -243,21 +245,22 @@ void main(){ float n=32.; vec2 w=aN.xy+aG/n*aN.z; float d=distance(uEye,vec3(w.x
   float h=mix(hAt(uv,i),hAt(uv,i+1),aN.w>=uLod.y?0.:k);
   vP=vec3(w.x,h,w.y); gl_Position=uVP*vec4(vP,1.);
   // what the air does changes slowly, and the corners are a few pixels apart: worked out here it costs a tenth
-  float s=aN.z/n; vec2 q=uTime*vec2(.05,.022); vAir=airTo(vP); vShade=cloudOf(between((w+q*6.)*.0062,s*.0062,0),between((w*1.7-q*3.)*.0118+.37,s*.0201,1)); }`
+  float s=aN.z/n; vec2 q=uTime*vec2(.05,.022); vAir=airTo(vP); vL=lightAt(vP.z); vShade=cloudOf(between((w+q*6.)*.0062,s*.0062,0),between((w*1.7-q*3.)*.0118+.37,s*.0201,1)); }`
 
 export const TERRAIN_FS = COMMON + LIT + `
-uniform sampler2D uAlb,uMat,uRk,uClear; in vec3 vP; in vec4 vAir; in float vShade; out vec4 o;
+uniform sampler2D uAlb,uMat,uRk,uClear; in vec3 vP,vL; in vec4 vAir; in float vShade; out vec4 o;
 void main(){
   if(vP.y<-.25){ o=vec4(0.); return; } // the sea covers it. A discard would cost a phone its test for hidden ground
-  vec2 uv=toUV(vP.xz); vec3 L=lightAt(vP.z); vec4 nt=texture(uN,uv), al=texture(uAlb,uv), mt=texture(uMat,uv); float dist=distance(uEye,vP), px=dist*uPix;
-  vec2 nxz=nt.xy*2.-1.; vec3 N=vec3(nxz.x,sqrt(max(0.,1.-dot(nxz,nxz))),nxz.y), alb=al.rgb*al.rgb; float wood=al.a, rock=mt.r, open=1.-wood*.92, snow=smoothstep(.34,.66,mt.g)*open, run=mt.b, bad=mt.a;
+  vec2 uv=toUV(vP.xz); vec3 L=vL; vec4 nt=texture(uN,uv), al=texture(uAlb,uv), mt=texture(uMat,uv); float dist=distance(uEye,vP), px=dist*uPix;
+  vec2 nxz=nt.xy*2.-1.; vec3 N=vec3(nxz.x,sqrt(max(0.,1.-dot(nxz,nxz))),nxz.y), alb=al.rgb*al.rgb; float wood=al.a, rock=mt.r, open=1.-wood*.92, snow=smoothstep(.10,.74,mt.g)*open, run=mt.b, bad=mt.a;
   vec3 V=normalize(uEye-vP); float occ=1.;
   // grain finer than the bakes hold, only where it is close enough to be seen
   float near=1.-smoothstep(.018,.075,px);
   if(near>0.){
-    mat2 ro=mat2(.8,.6,-.6,.8); vec2 q0=ro*vP.xz; float d1=(texture(uNo,vP.xz*1.9).r+texture(uNo,q0*.71).r)*.5-.5, soft=max(0.,(1.-rock)*(1.-snow*.7)*(1.-wood)*1.03-.03); // grass and stones stand out of thin snow
-    snow=mix(snow,smoothstep(.42,.58,mt.g+d1*.9*smoothstep(.02,.4,mt.g)*smoothstep(1.,.75,mt.g))*open,near); run+=d1*.10*near; alb*=1.+d1*.75*soft*near;
-    float grain=max(soft,snow*.45*(1.-wood)); vec2 dn=vec2(0.); if(grain>0.) dn=((texture(uNg,q0*.83).rg-.5)*.55+(texture(uNg,vP.xz*2.3).rg-.5)*.75)*grain; // the wind works snow into ripples. A part that would not show is not read
+    mat2 ro=mat2(.8,.6,-.6,.8); vec2 q0=ro*vP.xz, dn=vec2(0.); float soft=max(0.,(1.-rock)*(1.-snow)*(1.-wood)*1.03-.03); // a part that would not show is not read
+    if(soft>0.||snow>.01||run>.3){ vec4 g1=texture(uNo,vP.xz*1.9), g2=texture(uNo,q0*.71); float d1=(g1.r+g2.r)*.5-.5; // grass and stones stand out of thin snow, and the wind works the rest into ripples
+      snow=mix(snow,smoothstep(.22,.78,mt.g+d1*.85*smoothstep(.02,.4,mt.g)*smoothstep(1.,.75,mt.g))*open,near*near); run+=d1*.10*near; alb*=1.+d1*.75*soft*near; dn=(vec2(g1.g,g2.g)-.5)*.5*snow*(1.-wood); }
+    if(soft>0.) dn+=((texture(uNg,q0*.83).rg-.5)*.55+(texture(uNg,vP.xz*2.3).rg-.5)*.75)*soft;
     if(rock>.02){ // rock is laid on the face it belongs to, from the side and from the front, never smeared down from above
       vec3 aw=abs(N); aw=pow(aw,vec3(7.)); aw=max(aw/(aw.x+aw.y+aw.z)-.05,0.); aw/=aw.x+aw.y+aw.z; vec3 q=vP*vec3(.40,.31,.40), q2=vP*vec3(1.43,1.13,1.43)+.31, b=vec3(0.), b2=vec3(0.); vec4 r1=vec4(0.), r2=vec4(0.), r, s;
       if(aw.x>0.){ r=texture(uRk,q.zy,-.6); s=texture(uRk,q2.yz,-.6); r1+=r*aw.x; r2+=s*aw.x; b.zy+=(r.rg-.5)*aw.x; b2.yz+=(s.rg-.5)*aw.x; }
@@ -274,7 +277,7 @@ void main(){
   float bare=uTree.y>0.?1.-smoothstep(uTree.x,uTree.y,dist):0.;
   if(wood>.01&&bare>0.){ // trees stand here: this is the floor beneath them, needles and shade, its edge ragged
     vec4 l1=texture(uNo,vP.xz*1.3+.4), l2=texture(uNo,vP.xz*.55); snow=mix(snow,smoothstep(.34,.66,mt.g+(l1.r-.5)*.5),wood*bare); float f=smoothstep(.30,.75,wood+(l1.r-.5)*.8+(l2.g-.5)*.6)*bare*(1.-rock), clear=smoothstep(.15,.75,texture(uClear,uv).r+(l2.b-.5)*.7+(l1.b-.5)*.4); alb=mix(alb,(alb*.9+vec3(.040,.041,.014))*(.55+.5*l1.r+.45*l2.r),clear*wood*bare*(1.-rock)); alb=mix(alb,SNOW,snow*wood*bare); f*=1.-clear; f*=1.-.65*snow; alb=mix(alb,mix(vec3(.020,.030,.012),vec3(.050,.050,.022),l1.g),f*.85); N=normalize(mix(N,vec3(N.x*.4,1.,N.z*.4),f)); occ*=mix(1.,.6,f); }
-  if(wood>.01&&bare<1.){ vec4 cr=texture(uNo,vP.xz*.36+.11), cg=texture(uNg,vP.xz*.36+.11); float f=wood*(1.-smoothstep(.03,.12,px))*(1.-bare); alb*=mix(1.,.46+1.12*smoothstep(.1,.95,cr.b),f); N=normalize(N-vec3(cg.b-.5,0.,cg.a-.5)*1.3*f); }
+  float f=wood*(1.-smoothstep(.03,.12,px))*(1.-bare); if(f>.005){ vec4 cr=texture(uNo,vP.xz*.36+.11), cg=texture(uNg,vP.xz*.36+.11); alb*=mix(1.,.46+1.12*smoothstep(.1,.95,cr.b),f); N=normalize(N-vec3(cg.b-.5,0.,cg.a-.5)*1.3*f); }
   // light
   float ao=texture(uAO,uv).r*occ, cl=vShade, sh=texture(uSh,uv).r*cl, nl=max(dot(N,L),0.);
   vec3 amb=mix(uHorizon*.60+uAmb*.45,uAmb*1.25,N.y*.5+.5)*mix(ao,ao*ao,.25);
@@ -312,22 +315,21 @@ export const WATER_FS =
   `
 uniform sampler2D uStill; uniform vec3 uRx,uRy,uRz; in vec2 vUV; out vec4 o;
 /* Fair-weather cloud riding over the open sea, never over land, and gone before you come down to it: high up it gives the land its size. */
-vec4 cloud(vec3 vP,vec3 V,float far,float big){ vec2 p=vP.xz+V.xz/max(V.y,.2)*3.4, uv=toUV(p), ed=min(uv,1.-uv); vec3 L=lightAt(vP.z);
-  vec2 q=p+uTime*vec2(.3,.132); vec4 e=texture(uNo,q*.093); uv+=(e.rg-.5)*.016;
-  float open=mix(1.,smoothstep(1.7,3.8,-hTexel(ivec2(clamp(uv,0.,.999)*vec2(textureSize(uH,0))),0)),smoothstep(0.,.03,min(ed.x,ed.y))); if(open<=0.) return vec4(0.); vec4 m=texture(uNo,q*.021), d=texture(uNo,q*.021+L.xz*.022);
+vec4 cloud(vec3 vP,vec3 V,vec3 L,float far,float big,vec2 jag){ vec2 p=vP.xz+V.xz/max(V.y,.2)*3.4, uv=toUV(p), ed=min(uv,1.-uv); uv+=(jag-.5)*.024;
+  float open=mix(1.,smoothstep(1.7,3.8,-hTexel(ivec2(clamp(uv,0.,.999)*vec2(textureSize(uH,0))),0)),smoothstep(0.,.03,min(ed.x,ed.y))); if(open<=0.) return vec4(0.); vec2 q=p+uTime*vec2(.3,.132); vec4 m=texture(uNo,q*.021), d=texture(uNo,q*.021+L.xz*.022), e=texture(uNo,q*.093);
   float k=big*.42+m.r*.80+(m.a-.5)*.25+(e.r-.5)*.34+(e.a-.5)*.14, a=smoothstep(.70,1.06,k)*open*far, lit=clamp(.60+(m.r-d.r)*2.4+(m.a-d.a)*.8+(e.r-.5)*.5+(k-.9)*.5,.12,1.3); return vec4(uSunCol*lit*mix(.12,.60,smoothstep(.0,.6,L.y))+uAmb*mix(vec3(.80,.95,1.15),vec3(1.),lit),a*.95); }
 vec4 water(vec3 vP){ vec2 uv=toUV(vP.xz), ed=min(uv,1.-uv); vec3 L=lightAt(vP.z); float in1=smoothstep(0.,.04,min(ed.x,ed.y));
   float dep=mix(5.,max(-hAt(clamp(uv,0.,1.),0),0.),in1); vec3 V=uEye-vP; float dist=length(V); V/=dist;
   float t=uTime; vec2 p=vP.xz;
-  mat2 ro=mat2(.8,.6,-.6,.8); float fd=1./(1.+dist*.012); vec2 g=(texture(uNg,ro*p*.041+t*vec2(.0021,.0013)).rg-.5)*.9*fd+(texture(uNg,p*.13-t*vec2(.0046,-.0030)).rg-.5)*.8*fd+(texture(uNg,p*.52+t*vec2(.011,.017)).rg-.5)*.75+(texture(uNg,p*1.7-t*vec2(.03,.021)).rg-.5)*.5;
-  vec4 no=mix(texture(uNo,p*.09),texture(uNo,ro*p*.0213),.55); dep*=mix(1.,mix(.45,2.4,smoothstep(.35,.65,no.b)),smoothstep(.03,.25,dep)); // shelves run wide here and drop off there
+  mat2 ro=mat2(.8,.6,-.6,.8); float fd=1./(1.+dist*.012); vec2 g=(texture(uNg,ro*p*.041+t*vec2(.0021,.0013)).rg-.5)*.9*fd+(texture(uNg,p*.13-t*vec2(.0046,-.0030)).rg-.5)*.8*fd+(texture(uNg,p*.52+t*vec2(.011,.017)).rg-.5)*.75; if(dist<90.) g+=(texture(uNg,p*1.7-t*vec2(.03,.021)).rg-.5)*.5; // farther off a pixel holds whole waves, and sees none
+  vec4 no=mix(texture(uNo,p*.09),texture(uNo,ro*p*.0213),.55); float sea=dep; dep*=mix(1.,mix(.45,2.4,smoothstep(.35,.65,no.b)),smoothstep(.03,.25,dep)); // shelves run wide here and drop off there
   float calm=mix(.45,1.,smoothstep(.0,1.6,dep)); vec3 N=normalize(vec3(-g.x*.34*calm,1.,-g.y*.34*calm));
   float cs=cloudShade(p), sh=mix(1.,texture(uSh,clamp(uv,0.,1.)).r,in1)*cs;
   // depth colour: pale sand through turquoise into indigo, clear in the tropics, green and dull with life towards the poles
   float lat=latAt(p.y), warm=1.-smoothstep(.18,.75,abs(lat));
   float path=dep*(1.9+.8/max(V.y,.25)); vec3 T=exp(-path*mix(vec3(2.1,.80,.78),vec3(1.7,.44,.30),warm));
   vec3 bed=mix(mix(vec3(.24,.225,.175),vec3(.42,.36,.25),warm)*(.8+.4*no.a),vec3(.05,.105,.085),smoothstep(.40,.62,no.r)*smoothstep(.05,.30,dep));
-  float ca=pow(1.-abs(texture(uNo,p*.42+g*.05+t*.008).g*2.-1.),5.)*exp(-dep*1.4);
+  float ca=dist<45.&&dep<3.?pow(1.-abs(texture(uNo,p*.42+g*.05+t*.008).g*2.-1.),5.)*exp(-dep*1.4):0.;
   vec3 light=uSunCol*max(L.y,.05)*sh+uAmb; vec3 deep=mix(vec3(.004,.034,.074),vec3(.006,.052,.088),smoothstep(.35,.7,no.g)); deep=mix(vec3(.008,.036,.062),deep*vec3(1.,1.08,1.12),smoothstep(-.1,.8,warm));
   vec3 c=(bed*T*(1.+ca*.7*sh*(1.-smoothstep(12.,45.,dist)))+deep*(1.-T)+mix(vec3(.004,.028,.026),vec3(.0,.066,.066),warm)*(1.-T.r)*T.g)*light;
   float f=.02+.98*pow(1.-max(dot(N,V),0.),5.); vec3 R=reflect(-V,N); R.y=abs(R.y)+.02; R=normalize(R); vec3 rf=sky(R);
@@ -335,16 +337,16 @@ vec4 water(vec3 vP){ vec2 uv=toUV(vP.xz), ed=min(uv,1.-uv); vec3 L=lightAt(vP.z)
   vec3 H=normalize(L+V); float rough=mix(.05,.16,smoothstep(20.,260.,dist)); float a2=rough*rough, nh=max(dot(N,H),0.), dd=nh*nh*(a2-1.)+1.;
   c+=uSunCol*sh*min(a2/(3.14*dd*dd),40.)*.055*(f*6.+mix(.35,.10,smoothstep(.5,.9,V.y)))*mix(1.,.45,smoothstep(60.,200.,dist)); // from above or far off the glitter is spread thin
   // foam: a lip at the shore and slow sets rolling in
-  float fn=texture(uNo,p*.6+g*.1).r*.6+texture(uNo,p*2.1).g*.4, near=1.-smoothstep(300.*0.+25.,120.,dist);
+  if(dep<.30){ float fn=texture(uNo,p*.6+g*.1).r*.6+texture(uNo,p*2.1).g*.4, near=1.-smoothstep(25.,120.,dist);
   float set=fract(dep*7.+t*.06+no.g*2.6), lip=1.-smoothstep(.012,.045+.05*fn,dep), roll=smoothstep(.86,.97,set)*smoothstep(1.,.97,set)*(1.-smoothstep(.06,.30,dep))*smoothstep(.45,.6,no.a);
-  float foam=clamp(lip*smoothstep(.35,.62,fn+.12)*.9+roll*smoothstep(.40,.68,fn)*.75,0.,1.)*in1*mix(.45,1.,near); c=mix(c,(uSunCol*max(L.y,.1)*sh+uAmb)*.62,foam*.85);
+  float foam=clamp(lip*smoothstep(.35,.62,fn+.12)*.9+roll*smoothstep(.40,.68,fn)*.75,0.,1.)*in1*mix(.45,1.,near); c=mix(c,(uSunCol*max(L.y,.1)*sh+uAmb)*.62,foam*.85); }
   // where the winter is hard the sea freezes, from the shore out: fast ice, then floes with dark leads between them
-  float frost=smoothstep(-2.,-16.,airAt(lat,0.)); if(frost>0.){ vec4 fl=texture(uNo,ro*p*.17+(g*.02+t*.0008)); float pack=frost*1.5-.20*dep+(no.r-.5)*1.3-.35, floe=smoothstep(.0,.10+.0015*dist,pack-(1.-fl.b)*.85+(fl.r-.5)*.25);
-    vec3 ic=mix(vec3(.24,.36,.42),SNOW*.92,smoothstep(.05,.75,pack+(fl.a-.5)*.8)); c=mix(c,ic*(uSunCol*max(L.y,.05)*sh+uAmb),floe*.96); }
+  float frost=smoothstep(-2.,-16.,airAt(lat,0.)), pack=frost*1.5-.42*sea+(no.r-.5)*1.1-.35; if(frost>0.&&pack>-.12){ vec4 fl=texture(uNo,ro*p*.07+t*.0004); float soft=.10+dist*uPix*1.2/max(V.y,.12), floe=smoothstep(-.4*soft,soft,pack-(1.-fl.b)*.85+(fl.r-.5)*.25);
+    vec3 ic=mix(vec3(.24,.36,.42),SNOW,smoothstep(-.1,.45,pack+(fl.a-.5)*.6)); c=mix(c,ic*(uSunCol*max(L.y,.05)*sh+uAmb*1.15),floe*.97); }
   vec3 lt=texture(uLit,clamp(uv,0.,1.)).rgb; c+=lt*lt*in1*mix(.25,1.2,uNight)*(.35+f*3.);
   if(uLens>.001) c=mix(c,vec3(dot(c,vec3(.3,.55,.15)))*vec3(.45,.6,.85),uLens*.7);
   float mi=mist(vec3(vP.x,.0,vP.z),clamp(uv,0.,1.))*in1; c=mix(c,uAmb*1.15+uSunCol*.30,mi);
-  float far=smoothstep(70.,130.,dist)*smoothstep(.16,.34,V.y)*(1.-uLens); if(far>0.){ vec4 cu=cloud(vP,V,far,(1.-cs)*1.82); c=mix(c,cu.rgb,cu.a); } c=haze(c,vP); vec3 fr=normalize(vP-uEye); vec3 air=sky(normalize(vec3(fr.x,.035,fr.z))); float edge=smoothstep(700.,1700.,dist); return vec4(edge>=1.||!(c.r>=0.&&c.r<1e4)?air:mix(c,air,edge),1.); }
+  float far=smoothstep(70.,130.,dist)*smoothstep(.16,.34,V.y)*(1.-uLens); if(far>0.){ vec4 cu=cloud(vP,V,L,far,(1.-cs)*1.82,no.rg); c=mix(c,cu.rgb,cu.a); } c=haze(c,vP); vec3 fr=normalize(vP-uEye); vec3 air=sky(normalize(vec3(fr.x,.035,fr.z))); float edge=smoothstep(700.,1700.,dist); return vec4(edge>=1.||!(c.r>=0.&&c.r<1e4)?air:mix(c,air,edge),1.); }
 void main(){ vec4 s=texture(uStill,vUV); vec3 c=s.rgb;
   if(s.a<.996){ vec2 q=vUV*2.-1.; vec3 d=uRx*q.x+uRy*q.y+uRz; d.y=min(d.y,-1e-4); c+=water(uEye-d*(uEye.y/d.y)).rgb*(1.-s.a); }
   o=vec4(c,1.); }`

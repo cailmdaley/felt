@@ -217,13 +217,13 @@ out vec2 vUV; flat out vec3 vC; flat out vec4 vL; flat out vec3 vA, vM, vF; flat
 void main(){ int id=gl_VertexID/6, k=gl_VertexID%6; vec2 q=vec2(k==1||k==2||k==4,k==2||k==4||k==5); float gap=${SPACE}*(aT.z>0.?3.:1.);
   vec2 c=vec2(id%${SIDE},id/${SIDE}); vec2 at=floor(aT.xy/gap+.5)+c; float r0=h21(at*.731+3.7), r1=h21(at*1.13+11.1), r2=h21(at*.517+29.), r3=h21(at*.913+47.); vec2 w=(at+vec2(r0,r1)*.92)*gap; bool own=aT.z<0.; if(own){ w=aT.xy; r0=h21(w*71.3); r1=h21(w*53.7+5.); r2=h21(w*37.1+9.); r3=h21(w*91.7+2.); } vec2 uv=toUV(w);
   gl_Position=vec4(2.,2.,2.,1.); vUV=vec2(0.); vC=vA=vM=vF=vec3(0.); vL=vS=vec4(0.);
-  vec4 al=textureLod(uAlb,uv,aT.z>0.?1.:0.); vec3 fire=textureLod(uLit,uv,0.).rgb;
+  vec4 al=textureLod(uAlb,uv,aT.z>0.?1.:0.); vec4 mt=textureLod(uMat,uv,0.); vec3 fire=textureLod(uLit,uv,0.).rgb;
   // no tree stands on what people built, nor hides the light of a thread
-  if(!own&&(al.a<.06+.60*r2||textureLod(uMat,uv,0.).r>.25+.4*r1||textureLod(uClear,uv,0.).r>.35||max(fire.r,max(fire.g,fire.b))>.52+.12*r2)) return;
+  if(!own&&(al.a<.06+.60*r2||mt.r>.25+.4*r1||textureLod(uClear,uv,0.).r>.35||max(fire.r,max(fire.g,fire.b))>.52+.12*r2)) return;
   float h=hAt(uv,0); if(h<.03) return; vec3 b=vec3(w.x,h,w.y); float d=distance(uEye,b);
   // each level grows in as the other shrinks away, and the last sinks into the ground's own canopy
   float grow=aT.z>0.?smoothstep(uReach.x,uReach.y,d)*(1.-smoothstep(uReach.z,uReach.w,d)):1.-smoothstep(uReach.x,uReach.y,d); grow*=smoothstep(.7,1.4,d); if(grow<=.02) return;
-  vec4 n0=textureLod(uNo,w*.021,0.); float lat=latAt(w.y+(n0.b-.5)*14.), air=airAt(lat,h)+(textureLod(uNo,w*.11+.3,0.).r-.5)*4.+(r1-.5)*2.5; vec2 yr=yearAt(lat); bool high=r3<needles(lat,h,n0.r), bald=!high&&fract(r2*7.3+r0)>leafed(air,yr); vec4 mt=textureLod(uMat,uv,0.); vec3 L=lightAt(w.y);
+  vec4 n0=textureLod(uNo,w*.021,0.); float lat=latAt(w.y+(n0.b-.5)*14.), air=airAt(lat,h)+(textureLod(uNo,w*.11+.3,0.).r-.5)*4.+(r1-.5)*2.5; vec2 yr=yearAt(lat); bool high=r3<needles(lat,h,n0.r), bald=!high&&fract(r2*7.3+r0)>leafed(air,yr); vec3 L=lightAt(w.y);
   float size=(aT.z>0.?.60:.235)*(.58+.40*r1+.42*r3*r3)*(1.-.35*smoothstep(1.4,2.6,h))*(.45+.55*grow); if(!high&&aT.z<1.) size*=.86; if(own) size=-aT.z*.13*(.45+.55*grow);
   int kind=(high?0:4)+int(r0*3.999); vec2 g=vec2((q.x-.5)/.92*(r2<.5?-1.:1.),(q.y-(aT.z>0.?.22:.05))/.92)*size;
   // it leans back as it was painted, and further under an eye that looks down on it, where a stand is as deep as it is wide

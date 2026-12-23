@@ -182,7 +182,7 @@ void main(){ vec3 L=lightAt(vP.z); float px=distance(uEye,vP)*uPix, seed=vC.x, f
     alb=mix(alb*(1.-.45*u),leaf,t*(1.-far)); alb=mix(alb,mix(alb,leaf,.26),far); }
   if(rice){ shine=lately*smoothstep(.35,.62,n1.r*.6+r2*.6); }
   float hw=.0065*(.3+1.4*n2.b), hedge=(1.-smoothstep(hw,hw+max(px,.002),edge))*max(smoothstep(.38,.52,n1.b*.7+r1*.45),step(2.5,c4))*min(1.,.010/px); alb=mix(alb,(c4>2.5?c4>4.5?vec3(.21,.20,.085):vec3(.33,.29,.235):vec3(.050,.075,.026))*(.5+1.1*n2.g),hedge*.9); // hedges, dry walls or dikes
-  vec4 mt=texture(uMat,uv); float snow=smoothstep(.30,.62,mt.g+(n2.g-.5)*.4-bump*.10); alb=mix(alb,SNOW,snow); shine*=1.-snow;
+  vec4 mt=texture(uMat,uv); float snow=smoothstep(.16,.76,mt.g+(n2.g-.5)*.3-bump*.10); alb=mix(alb,SNOW,snow); shine*=1.-snow;
   float a=smoothstep(-.004,max(px*1.5,.012),edge)*mix(.66,.95,smoothstep(0.,.5,fresh))*(.82+.36*n1.r); a=max(a,hedge)*(1.-smoothstep(.35,.65,mt.r))*(1.-smoothstep(.3,.6,mt.b));
   float ao=mix(texture(uAO,uv).r,1.,.12), sh=texture(uSh,uv).r*cloudShade(vP.xz); vec3 amb=mix(uHorizon*.55+uAmb*.35,uAmb,N.y*.5+.5)*ao*ao*1.05;
   vec3 c=alb*(uSunCol*max(dot(N,L),0.)*sh+amb); if(shine>0.){ vec3 V=normalize(uEye-vP), R=reflect(-V,normalize(vec3(nxz.x,8.,nxz.y))); float fr=.06+.94*pow(1.-max(V.y,0.),5.); c=mix(c,sky(vec3(R.x,abs(R.y),R.z))*(.25+fr),shine*(1.-hedge)*(.55-.30*row)); }
@@ -199,7 +199,7 @@ layout(location=0) in vec2 aG; layout(location=1) in vec4 iA; layout(location=2)
 uniform mat4 uVP; uniform float uPix; out vec3 vP; out vec3 vQ; flat out vec2 vC;
 void main(){ vec2 b=mix(iA.xy,iA.zw,aG.x), n=mix(iB.xy,iB.zw,aG.x); float d=length(vec3(uEye.x-b.x,uEye.y,uEye.z-b.y)), px=d*uPix, w=max(iC.x*1.5,px*1.5); vec2 p=b+n*(aG.y-.5)*w; vQ=vec3((aG.y-.5)*w,iC.y+aG.x*iC.z,min(1.,iC.x*1.1/px)); vC=vec2(iC.x*.5,iC.w);
   // over a rise, each end is lifted by as much as the ground bulges between the two
-  vec2 reach=(iA.zw-iA.xy)*.5; float h=stand(p), bulge=max(0.,h-(stand(p-reach)+stand(p+reach))*.5);
+  vec2 reach=(iA.zw-iA.xy)*.5; float h=stand(p), bulge=max(0.,h-(hAt(toUV(p-reach),0)+hAt(toUV(p+reach),0))*.5);
   vP=vec3(p.x,max(h,0.),p.y); vec3 q=nearer(vP,.003+d*.0028); q.y+=min(bulge,.03); gl_Position=uVP*vec4(q,1.); }`
 export const ROAD_FS =
   COMMON +
