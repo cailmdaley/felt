@@ -14,6 +14,10 @@ import { AUTO_ADVANCE_IDLE_MS, ThreadPage } from './ThreadPage.js'
 import { PageVoice } from './pageVoice.js'
 import { LANDING_MS } from '../board/workspace/DocumentBridge.js'
 
+/** The new-thread form: its own tests cover it, and the browser journey opens it from the Desk. */
+const openCapture = vi.hoisted(() => vi.fn(async (_opts: import('../forms/mountForms.js').OpenCaptureOptions): Promise<void> => {}))
+vi.mock('../forms/mountForms.js', () => ({ openCapture }))
+
 const dialogIn = (): HTMLElement | null => document.querySelector<HTMLElement>('.kbn-confirm')
 /** Presses the confirmation's Cancel or its own word. */
 const answerConfirm = async (yes: boolean): Promise<void> => {
@@ -1405,8 +1409,6 @@ describe('the desk page', () => {
   let example: ReturnType<typeof workspaceExample>
   let paletteItems: Array<{ id: string; kind: string; title: string; subtitle?: string | null; detail?: string | null; fiber_id?: string | null; origin?: string | null }>
   let paletteStatus: number
-  let captureStatus: number
-  let captureWent = false
   let feeds: PageFeed[]
   let pages: DeskPage[]
 
@@ -1419,7 +1421,8 @@ describe('the desk page', () => {
     feeds = []
     pages = []
     goAnswer = { went: true, place: 'live' }
-    paletteStatus = captureStatus = 200
+    paletteStatus = 200
+    openCapture.mockClear()
     paletteItems = [
       { id: 'desk', kind: 'desk', title: 'Desk', subtitle: 'All threads across the fleet', detail: 'desk', fiber_id: null, origin: null },
       { id: 'new_thread', kind: 'new_thread', title: 'New thread…', subtitle: 'Start a capture session from a prompt', detail: 'capture', fiber_id: null, origin: null },
@@ -1437,12 +1440,6 @@ describe('the desk page', () => {
       if (url.startsWith('/api/v1/board/family')) return json({ records: [], waiting: {}, reach_ms: 14 * 86_400_000 })
       if (url.startsWith('/api/v1/channels/dismissed')) return json({ dismissed: [], reach_ms: 14 * 86_400_000 })
       if (url === '/api/v1/palette' && method === 'GET') return paletteStatus !== 200 ? new Response('{}', { status: paletteStatus }) : json({ focused: null, default_project_dir: '/stores/loom', items: paletteItems })
-      if (url === '/api/v1/capture' && method === 'POST') {
-        return new Response(JSON.stringify(captureStatus === 200 ? { spawned: true, went: captureWent } : { error: 'capture failed' }), {
-          status: captureStatus,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      }
       if (url === '/api/v1/go' && method === 'POST') return json(goAnswer)
       if (/^\/api\/v1\/(transition|lifecycle|palette\/focus)$/.test(url) && method === 'POST') return json({ ok: true })
       return new Response('{}', { status: 404 })
@@ -1929,19 +1926,15 @@ describe('the desk page', () => {
     expect(results.hidden).toBe(true)
     page.el.querySelector<HTMLButtonElement>('.pg-desk-thread .pg-back')!.click()
 
-    // Clicking the capture row posts /api/v1/capture and announces via .pg-said.
+    // The last row takes its words to the new-thread form, which starts nothing by itself.
     input.value = 'investigate weak lensing residuals'
     input.dispatchEvent(new Event('input'))
     await settle()
-    const captureBtn = results.querySelector<HTMLButtonElement>('.pg-desk-search-capture')!
-    captureBtn.click()
-    await settle(); await settle()
-    const capturePosts = posts().filter(each => each.url === '/api/v1/capture')
-    expect(capturePosts).toHaveLength(1)
-    expect(JSON.parse(capturePosts[0]!.body!)).toStrictEqual({ prompt: 'investigate weak lensing residuals', message_id: expect.stringMatching(/^human-/) })
-    const said = page.el.querySelector<HTMLElement>(':scope > .pg-said')!
-    expect(said.hidden).toBe(false)
-    expect(said.textContent).toBe('Started a new thread.')
+    results.querySelector<HTMLButtonElement>('.pg-desk-search-capture')!.click()
+    await vi.waitUntil(() => openCapture.mock.calls.length > 0)
+    expect(openCapture.mock.calls[0]![0]).toMatchObject({ shuttleBase: '', start: { words: 'investigate weak lensing residuals' } })
+    expect(posts()).toHaveLength(0)
+    expect([input.value, results.hidden]).toStrictEqual(['', true])
 
     // Escape clears the query, closes the dropdown, and returns focus to input even when a result button is focused.
     input.value = 'calibration'
@@ -1963,25 +1956,36 @@ describe('the desk page', () => {
     expect(requests.filter(each => each.url === '/api/v1/palette')).toHaveLength(2)
   })
 
-  it("on a phone, a new thread is asked to open in Rex there, and the page says whether it did", async () => {
-    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
-    const { page } = await openDesk()
-    const said = page.el.querySelector<HTMLElement>(':scope > .pg-said')!
-    const start = async (): Promise<void> => {
-      const input = page.el.querySelector<HTMLInputElement>('.pg-desk-search-input')!
-      input.value = 'check the masks'
-      input.dispatchEvent(new Event('input'))
+  it('✶ New thread opens the board\'s form in a browser and in a Rex pane, on the feed the page holds, and says what came of it', async () => {
+    for (const search of ['', '?in=rex']) {
+      openCapture.mockClear()
+      const { page, feed } = await openDesk(search)
+      const button = page.el.querySelector<HTMLButtonElement>('.pg-desk-new')!
+      button.click()
+      // A second press while the form is on its way opens no second one.
+      button.click()
+      await vi.waitUntil(() => openCapture.mock.calls.length > 0)
       await settle()
-      page.el.querySelector<HTMLButtonElement>('.pg-desk-search-capture')!.click()
-      await settle(); await settle()
+      expect(openCapture).toHaveBeenCalledTimes(1)
+      const opts = openCapture.mock.calls[0]![0]
+      expect(opts.start!.words).toBe('')
+      expect(opts.board).toBe(feed.composite)
+      expect(opts.board!.entries.length).toBeGreaterThan(0)
+      expect(button.hasAttribute('aria-busy')).toBe(false)
+      opts.onResult!('Started a new thread in Rex — tap ✓', true)
+      const said = page.el.querySelector<HTMLElement>(':scope > .pg-said')!
+      expect([said.hidden, said.textContent]).toStrictEqual([false, 'Started a new thread in Rex — tap ✓'])
     }
-    captureWent = true
-    await start()
-    expect(JSON.parse(posts().filter(each => each.url === '/api/v1/capture').at(-1)!.body!)).toStrictEqual({ prompt: 'check the masks', message_id: expect.stringMatching(/^human-/), focus: true, platform: 'ios' })
-    expect(said.textContent).toBe('Started a new thread in Rex — tap ✓')
-    captureWent = false
-    await start()
-    expect(said.textContent).toBe('Started a new thread.')
+  })
+
+  it('an address with new= opens the form once, with its words, and is the Desk\'s own address after', async () => {
+    await openDesk('?new=check%20the%20masks')
+    await vi.waitUntil(() => openCapture.mock.calls.length > 0)
+    expect(openCapture.mock.calls[0]![0].start!.words).toBe('check the masks')
+    expect(window.location.search).toBe('')
+    openCapture.mockClear()
+    await openDesk(window.location.search)
+    expect(openCapture).not.toHaveBeenCalled()
   })
 
   it('the search answers the keyboard: the arrows walk its rows and back to the field, which says whether they are open, and a row keeps the focus when the threads land', async () => {

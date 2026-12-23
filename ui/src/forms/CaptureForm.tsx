@@ -39,6 +39,7 @@ import {
 } from './captureApi'
 import { HumanMessageIds } from '../board/humanMessageId'
 import { daemonErrorMessage, daemonFetch } from '../board/daemonApi'
+import { conversationDevice } from '../board/conversationOpening'
 import { isMobileViewport } from '../board/mobile'
 import { agentGroups, resolveEffort, type AgentEntry } from './agents'
 import { useAgentRegistry } from './useAgentRegistry'
@@ -89,6 +90,8 @@ export interface CaptureLaunch {
   words: string
   /** The host it runs on, by name. */
   host: string
+  /** Whether Rex on this phone moved to it. */
+  went: boolean
 }
 
 export interface CaptureFormProps {
@@ -219,6 +222,8 @@ export function CaptureForm({
           agent,
           ...(effectiveEffort ? { effort: effectiveEffort } : {}),
           chrome: chrome && chromeCapable,
+          // A phone's page has no window to show the session in: Rex there moves to it.
+          ...(conversationDevice().desktop ? {} : { showIn: 'ios' as const }),
         })),
       })
       const data = await res.json().catch(() => ({})) as CaptureResponseData
@@ -228,6 +233,7 @@ export function CaptureForm({
         tmuxSession: outcome.tmuxSession,
         words: trimmed,
         host: selectedHost.isLocal ? selectedHost.label : selectedHost.id,
+        went: outcome.went,
       })
     } catch (err) {
       submittingRef.current = false

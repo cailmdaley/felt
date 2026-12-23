@@ -7,7 +7,7 @@
  * rather than the page; `in=map` says it stands in the Fleet Map's panel, where
  * going to a fiber moves the whole tab. `from=map` says the reader came from
  * the map, which its back returns to. On the Desk, `f` names the thread open
- * beside it.
+ * beside it, and `new` opens its new-thread form, with the words it holds.
  */
 export interface PageRoute {
   page: string
@@ -18,6 +18,8 @@ export interface PageRoute {
   inMap: boolean
   /** The page the reader came from, when it was not the Desk. */
   from?: string
+  /** The Desk opens with its new-thread form, holding these words (`new=`). */
+  start?: string
 }
 
 export function parsePageRoute(location: Pick<Location, 'protocol' | 'pathname' | 'search'>): PageRoute {
@@ -26,7 +28,8 @@ export function parsePageRoute(location: Pick<Location, 'protocol' | 'pathname' 
   const f = params.get('f') ?? '', at = f.lastIndexOf('@')
   const fiber = at > 0 && at < f.length - 1 ? { uid: f.slice(0, at), host: f.slice(at + 1) } : undefined
   const from = params.get('from') || undefined
-  return { page, fiber, inRex: params.get('in') === 'rex', inMap: params.get('in') === 'map', ...(from ? { from } : {}) }
+  const start = params.get('new')
+  return { page, fiber, inRex: params.get('in') === 'rex', inMap: params.get('in') === 'map', ...(from ? { from } : {}), ...(start === null ? {} : { start }) }
 }
 
 /** The address of `fiber`'s thread page, from any page at `href`, keeping its other parameters (`in` among them). */
@@ -57,6 +60,7 @@ export function pageHref(href: string, page: string, fiber?: { uid: string; host
   if (fiber) url.searchParams.set('f', `${fiber.uid}@${fiber.host}`)
   else url.searchParams.delete('f')
   url.searchParams.delete('from')
+  url.searchParams.delete('new')
   if (url.protocol === 'file:') url.searchParams.set('page', page)
   else url.pathname = url.pathname.replace(/[^/]*$/, page)
   return url.href

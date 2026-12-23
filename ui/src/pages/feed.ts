@@ -124,6 +124,9 @@ export class PageFeed {
     }
   }
 
+  /** The composite feed as last read, or null before one lands. */
+  get composite(): CompositeFeed | null { return this.live.feed }
+
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener)
     return () => { this.listeners.delete(listener) }

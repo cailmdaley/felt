@@ -341,6 +341,31 @@
 .pg-desk-search {
   position: relative;
   flex: 0 0 auto;
+  display: flex;
+  gap: 10px;
+}
+/* Opens the new-thread form: beside the search where a pointer reaches it, else over the page's corner under the thumb. */
+.pg-desk-new {
+  appearance: none;
+  flex: 0 0 auto;
+  padding: 6px 14px;
+  border: 1px solid var(--kbn-agent-deep);
+  border-radius: 3px;
+  background: var(--kbn-agent);
+  color: var(--kbn-on-pigment);
+  font: var(--type-row)/var(--leading-ui) var(--font-serif);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.pg-desk-new:hover { background: color-mix(in srgb, var(--kbn-agent) 90%, var(--kbn-ink)); }
+.pg-desk-new:focus-visible { outline: 2px solid var(--kbn-owed-bright); outline-offset: 2px; }
+.pg-desk-new[aria-busy] { opacity: 0.6; }
+.pg-desk > .pg-desk-new {
+  position: fixed;
+  right: max(14px, env(safe-area-inset-right));
+  bottom: calc(14px + env(safe-area-inset-bottom));
+  z-index: 9;
+  box-shadow: 0 3px 12px color-mix(in srgb, var(--kbn-shade) 28%, transparent);
 }
 .pg-desk-search-input {
   box-sizing: border-box;
@@ -429,6 +454,18 @@
 @media (pointer: coarse) {
   .pg-desk-search-input { min-height: var(--ws-phone-target); padding: 8px 12px; }
   .pg-desk-search-item { min-height: var(--ws-phone-target); padding: 9px 12px; }
+  .pg-desk .pg-desk-new {
+    position: fixed;
+    right: max(14px, env(safe-area-inset-right));
+    bottom: calc(14px + env(safe-area-inset-bottom));
+    z-index: 9;
+    min-height: 52px;
+    padding: 0 20px;
+    border-radius: 26px;
+    box-shadow: 0 3px 12px color-mix(in srgb, var(--kbn-shade) 28%, transparent);
+  }
+  /* The page's last row scrolls clear of the button. */
+  .pg-desk:not([data-split])::after { content: ''; flex: 0 0 60px; }
 }
 .pg-desk .kbn-section { position: relative; display: flex; flex-direction: column; border-radius: 3px; }
 .pg-desk .kbn-section-now { flex: 1 1 auto; min-height: min(64vh, calc(100% - 220px)); gap: 6px; }
@@ -559,7 +596,7 @@
 .pg-desk-thread { min-width: 0; min-height: 0; outline: none; background: var(--ws-paper); }
 .pg-desk-thread > .pg-thread { height: 100%; }
 .pg-desk[data-split] { overflow: hidden; padding: 0; gap: 0; }
-.pg-desk[data-split] > :is(.pg-desk-search, .pg-status) { display: none; }
+.pg-desk[data-split] > :is(.pg-desk-search, .pg-desk-new, .pg-status) { display: none; }
 @media (min-width: 900px) {
   /* The Desk takes a third of the width until its divider is dragged (`--pg-rail`, DeskPage), never under 260px. */
   .pg-desk[data-split] { display: grid; grid-template-columns: clamp(260px, var(--pg-rail, 33.33%), 60%) 1px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); background: var(--ws-paper); }

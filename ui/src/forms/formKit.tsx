@@ -273,6 +273,7 @@ export function injectFormKitStyles(): void {
       background-repeat: no-repeat;
       background-position: right 10px center;
       padding-right: 28px;
+      text-overflow: ellipsis;
       cursor: pointer;
     }
     .form-textarea {
