@@ -56,10 +56,9 @@ defmodule Shuttle.DispatchIntegrationTest do
              Dispatcher.dispatch("tests/rex-dispatch", runner: RealRexRunner, felt_store: host)
 
     assert name == FiberUid.session("tests/rex-dispatch")
-    Shuttle.Test.IsolatedRex.await(fn -> File.exists?(receipt) end)
 
-    assert ["session=" <> rex_session, "block=" <> ("block:" <> _)] =
-             String.split(File.read!(receipt), "\n", trim: true)
+    assert ["session=" <> rex_session, "block=" <> "block:" <> _] =
+             receipt |> Shuttle.Test.IsolatedRex.await_file() |> String.split("\n", trim: true)
 
     assert rex_session == "" or String.starts_with?(rex_session, "session:")
     assert {:ok, [%{"label" => "tests/rex-dispatch"}]} = Shuttle.Rex.sessions(RealRexRunner)

@@ -616,7 +616,7 @@ defmodule Shuttle.RexFocusTest do
     tick.()
     assert_receive {:selected, %{"fiber_id" => "project/task"}}
 
-    eventually(fn -> File.exists?(listener_pids) end)
+    Shuttle.Test.IsolatedRex.await_file(listener_pids)
     [pid] = read_pids(listener_pids)
     Agent.update(active, fn _ -> false end)
     tick.()
