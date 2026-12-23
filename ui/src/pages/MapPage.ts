@@ -8,6 +8,7 @@ import {
   responseError,
 } from '../board/daemonApi.js'
 import { KeymapHelp } from '../board/KeymapHelp.js'
+import { MAP_HANDS } from '../board/keymap.js'
 import { ARCHIVE_FEED, LIVE_FEED } from '../board/archive.js'
 import { RADIUS, key, unworld } from '../map/layout.js'
 import '../map/map.css'
@@ -39,7 +40,7 @@ import {
   type Place,
   type Scene,
 } from '../map/framing.js'
-import { limit, placeAt, screenToTable, settle, squared, tableMoves, tableToScreen, type TableView } from '../map/tableCamera.js'
+import { limit, nudged, placeAt, screenToTable, settle, squared, tableMoves, tableToScreen, type TableView } from '../map/tableCamera.js'
 import {
   IDLE,
   busy,
@@ -131,7 +132,14 @@ import { fiberHref, type PageRoute } from './route.js'
 export const MAP_POLL_MS = 30_000
 /** The Next pill and the gap under it, px (`.map-next`). */
 const NEXT_PILL_PX = 54
-/** sessionStorage key for the view, selection and lens a tab comes back to. */
+/** How far above a still finger the words about what is under it stand, px. */
+const FINGER_PX = 40
+/** Of a scroll that turns the map, the part that counts, and the most of it at once, px. */
+const SCROLL_SHARE = 0.5
+const SCROLL_MOST = 40
+/** From the middle to each of the two fingers a trackpad's twist stands for, px. */
+const TRACKPAD_PX = 100
+/** Storage key for the view, selection and lens the map comes back to: this tab's, else the last one's. */
 const VIEW_KEY = 'fleet-map:view'
 /** localStorage key for the threads as they stood when the human last looked away. */
 const VISIT_KEY = 'fleet-map:visit'
@@ -303,9 +311,21 @@ export class MapPage {
   private labelsKey = ''
   private labelsGen = 0
   private readonly coarse = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
-  /** The phone's bar, edge markers and Next pill; null where a mouse points. */
-  private readonly dock: PhoneDock | null
-  private readonly compass = new Compass(() => this.fly({ ...(this.flight?.to ?? this.view), turn: 0, tilt: 0 }))
+  /** The edge markers and the Next pill, and under a thumb the bar. */
+  private readonly dock: PhoneDock
+  private readonly compass = new Compass(
+    {
+      onPress: () => this.fly({ ...(this.flight?.to ?? this.view), turn: 0, tilt: 0 }),
+      onDrag: (dx, dy, t) => {
+        this.flight = null
+        this.dispatch({ type: 'orbit', p: this.middle(), dx, dy, t })
+      },
+    },
+    // Two fingers find by themselves that the map turns; a mouse has to be shown.
+    !this.coarse,
+  )
+  /** What a still finger was told of, and where it is. */
+  private asked: { item: PinSelectionItem; p: Point } | null = null
   private readonly walks: Record<WalkState, Walk> = { ask: new Walk(), working: new Walk() }
   /** What a finger's last tap replaced, so the double-tap it may begin can put it back. */
   private beforeTap: string | null = null
@@ -351,7 +371,7 @@ export class MapPage {
       },
       onShortcuts: () => {
         this.hud.setMenu(false)
-        this.keymapHelp.open()
+        this.keymapHelp.open(this.coarse ? { title: 'Ways to move the map', section: MAP_HANDS } : undefined)
       },
       onNow: () => (this.nowOpen ? this.clearPin() : this.openNow()),
       onHold: lens => {
@@ -363,7 +383,7 @@ export class MapPage {
         if (!this.searchOpen) this.setLens(lens ?? this.locked)
       },
       onMenuChange: () => this.invalidate(),
-    })
+    }, this.coarse)
     this.workDock = new WorkDock({
       base: opts.base.replace(/\/+$/, ''),
       answered: city => this.onAnswered(city),
@@ -381,21 +401,19 @@ export class MapPage {
       onCover: () => this.syncCover(),
     })
 
-    this.dock = this.coarse
-      ? new PhoneDock({
-          onSearch: () => (this.searchOpen ? this.closeSearch() : this.openSearch(this.searchInput.value)),
-          onWalk: state => this.walk(state),
-          onNames: show => this.setNames(show),
-          onLenses: show => this.showLenses(show),
-          onBeacon: ids => {
-            const stop = this.stops('ask').find(s => s.id === ids[0])
-            if (stop) this.walkTo('ask', stop)
-          },
-        })
-      : null
+    this.dock = new PhoneDock({
+      onSearch: () => (this.searchOpen ? this.closeSearch() : this.openSearch(this.searchInput.value)),
+      onWalk: state => this.walk(state),
+      onNames: show => this.setNames(show),
+      onLenses: show => this.showLenses(show),
+      onBeacon: ids => {
+        const stop = this.stops('ask').find(s => s.id === ids[0])
+        if (stop) this.walkTo('ask', stop)
+      },
+    })
 
     this.el.className = 'pg-map'
-    this.el.classList.toggle('has-dock', Boolean(this.dock))
+    this.el.classList.toggle('has-dock', this.coarse)
     this.el.dataset.sheet = 'closed'
     document.documentElement.classList.add('map-page')
     this.buildDom()
@@ -518,7 +536,9 @@ export class MapPage {
       this.compass.el,
       this.labelsEl,
       this.hud.chips,
-      ...(this.dock ? [this.dock.edge, this.dock.bar, this.dock.next] : []),
+      this.dock.edge,
+      ...(this.coarse ? [this.dock.bar] : []),
+      this.dock.next,
       this.surface.el,
       this.searchModal,
       this.tooltipEl,
@@ -574,14 +594,14 @@ export class MapPage {
     this.lens = value
     this.el.classList.toggle('lens-active', Boolean(value))
     this.hud.showLens(value, this.locked)
-    this.dock?.setLenses(this.el.classList.contains('lenses-open'), Boolean(this.locked))
+    this.dock.setLenses(this.el.classList.contains('lenses-open'), Boolean(this.locked))
     this.applyColors()
   }
 
   /** The lens row above the phone's bar. */
   private showLenses(show: boolean): void {
     this.el.classList.toggle('lenses-open', show)
-    this.dock?.setLenses(show, Boolean(this.locked))
+    this.dock.setLenses(show, Boolean(this.locked))
     this.syncCover()
   }
 
@@ -593,9 +613,7 @@ export class MapPage {
 
   private walk(state: WalkState): void {
     const stops = this.stops(state)
-    const vp = this.vp()
-    const r = this.visibleRect() ?? { x0: 0, y0: 0, x1: vp.w, y1: vp.h }
-    const from = screenToTable(this.flight?.to ?? this.view, vp, { x: (r.x0 + r.x1) / 2, y: (r.y0 + r.y1) / 2 })
+    const from = screenToTable(this.flight?.to ?? this.view, this.vp(), this.middle())
     const stop = this.walks[state].next(stops, from, this.surface.isOpen ? (this.pinned?.id ?? null) : null)
     if (stop) this.walkTo(state, stop)
     else this.showToast(state === 'ask' ? 'Nothing is asking for you' : 'Nothing is working right now', 1800)
@@ -610,20 +628,18 @@ export class MapPage {
     this.syncNext()
   }
 
-  /** The Next pill shows over a peeking sheet whose thread is one of several asking or working. */
+  /** The Next pill shows beside a panel, or over a peeking sheet, whose thread is one of several asking or working. */
   private syncNext(): void {
-    if (!this.dock) return
     const state = this.pinned && 'state' in this.pinned ? this.pinned.state : null
     const stops = state === 'ask' || state === 'working' ? this.stops(state) : []
     this.dock.setNext(
-      (state === 'ask' || state === 'working') && stops.length > 1 && this.el.dataset.sheet === 'peek'
+      (state === 'ask' || state === 'working') && stops.length > 1 && ['peek', 'panel'].includes(this.el.dataset.sheet ?? '')
         ? { state, seen: Math.max(1, this.walks[state].seen(stops)), total: stops.length }
         : null,
     )
   }
 
   private syncBeaconMarkers(): void {
-    if (!this.dock) return
     const r = this.visibleRect()
     // Markers stay clear of the Next pill over the sheet.
     const open = r && { ...r, y1: r.y1 - (this.dock.next.hidden ? 0 : NEXT_PILL_PX) }
@@ -646,6 +662,7 @@ export class MapPage {
       const note = this.note && this.names.known.get(this.note.id)
       if (this.note && note) this.note = { ...this.note, name: note.name }
       this.renderSelection()
+      if (this.asked) this.tell(this.asked.item, this.asked.p, true)
       if (this.searchOpen) this.updateSearch(this.searchInput.value, this.searchIndex)
       this.labelsKey = ''
       this.invalidate()
@@ -826,7 +843,7 @@ export class MapPage {
 
   /** The view this tab saved, or on a phone the one its last tab did. */
   private savedView(): string {
-    return sessionStorage.getItem(VIEW_KEY) || (this.coarse && localStorage.getItem(VIEW_KEY)) || 'null'
+    return sessionStorage.getItem(VIEW_KEY) || localStorage.getItem(VIEW_KEY) || 'null'
   }
 
   /**
@@ -1058,7 +1075,7 @@ export class MapPage {
     const atlas = this.atlas!
     this.hud.setChips(atlas.continents.some(c => Boolean(c.shared)))
     this.hud.setNow(needsYou(atlas.fibers).length > 0)
-    this.dock?.setAny({ ask: atlas.fibers.some(f => f.state === 'ask'), working: atlas.fibers.some(f => f.state === 'working') })
+    this.dock.setAny({ ask: atlas.fibers.some(f => f.state === 'ask'), working: atlas.fibers.some(f => f.state === 'working') })
     this.syncHosts()
     this.populate()
     if (attachLabels) this.createLabels()
@@ -1215,7 +1232,7 @@ export class MapPage {
   private measureHud(): void {
     const root = this.el.getBoundingClientRect()
     const top = this.hud.top.getBoundingClientRect()
-    const low = [this.hud.chips, this.dock?.bar].map(el => el?.getBoundingClientRect()).filter(r => r?.height)
+    const low = [this.hud.chips, this.dock.bar].map(el => el?.getBoundingClientRect()).filter(r => r?.height)
     this.hudCover = {
       top: top.height ? top.bottom - root.top : 0,
       bottom: low.length ? root.bottom - Math.min(...low.map(r => r!.top)) : 0,
@@ -1326,14 +1343,14 @@ export class MapPage {
   }
 
   /**
-   * Fly to `to` over FLIGHT_MS; under a finger a long way rises and comes down,
-   * so the land between is seen. A pointer, a wheel or another flight interrupts it.
+   * Fly to `to` over FLIGHT_MS; a long way rises and comes down, so the land
+   * between is seen. A pointer, a wheel or another flight interrupts it.
    */
   private fly(to: TableView | null): void {
     if (!to || sameView(to, this.view)) return
     this.tooltipEl.style.display = 'none'
     const from = this.view
-    const arcs = this.coarse && !stillness()
+    const arcs = !stillness()
     this.flight = {
       ...(arcs
         ? flightBetween(from, to, this.vp(), this.worldView()?.dist ?? this.framing().scene.limits.maxDist, FLIGHT_MS)
@@ -1550,7 +1567,7 @@ export class MapPage {
     if (this.showNames === show) return
     this.showNames = show
     this.hud.setNames(show)
-    this.dock?.setNames(show)
+    this.dock.setNames(show)
     this.labelsKey = ''
     this.invalidate()
     if (this.atlas) this.saveView()
@@ -1566,8 +1583,8 @@ export class MapPage {
     })
     try {
       sessionStorage.setItem(VIEW_KEY, saved)
-      // A phone closes tabs it no longer has room for; the map still opens where it was left.
-      if (this.coarse) localStorage.setItem(VIEW_KEY, saved)
+      // Past the tab too: a phone closes those it has no room for, and a new one opens where the map was left.
+      localStorage.setItem(VIEW_KEY, saved)
     } catch {
       // Storage refused (private mode, quota): coming back starts from the world.
     }
@@ -1595,7 +1612,7 @@ export class MapPage {
     if (typeof saved.names === 'boolean') {
       this.showNames = saved.names
       this.hud.setNames(saved.names)
-      this.dock?.setNames(saved.names)
+      this.dock.setNames(saved.names)
     }
     if (saved.lens) {
       this.locked = saved.lens
@@ -1806,18 +1823,15 @@ export class MapPage {
     this.labelEls.push(l)
   }
 
+  private labelItem(l: LabelEntry): PinSelectionItem | null {
+    if (l.kind === 'continent') return this.continentSelection(l.continent?.id)
+    if (l.kind === 'area') return this.districtSelection(l.region?.id ?? l.area?.id)
+    return (l.kind === 'plain' ? l.plain : null) ?? l.node ?? null
+  }
+
   private selectLabel(l: LabelEntry): void {
-    if (l.kind === 'continent') {
-      const c = this.continentSelection(l.continent?.id)
-      if (c) this.select(c, 'fit')
-    } else if (l.kind === 'area') {
-      const d = this.districtSelection(l.region?.id ?? l.area?.id)
-      if (d) this.select(d, 'fit')
-    } else if (l.kind === 'plain' && l.plain) {
-      this.select(l.plain, 'ensure')
-    } else if (l.node) {
-      this.select(l.node, 'ensure')
-    }
+    const item = this.labelItem(l)
+    if (item) this.select(item, l.kind === 'continent' || l.kind === 'area' ? 'fit' : 'ensure')
   }
 
   /** Which labels show at this zoom: selection, its ancestors, world-zoom continents, and search hits always; region and fiber names only when `showNames` is on. */
@@ -3583,7 +3597,20 @@ export class MapPage {
     if (!this.landscape) return
     const target = this.pickTarget(p, 'mouse')
     this.landscape.canvas.style.cursor = target ? 'pointer' : 'grab'
-    const item = target && 'item' in target ? target.item : null
+    this.tell(target && 'item' in target ? target.item : null, p)
+  }
+
+  /** A finger held still names what a tap there would select, even under a label, whose words may be cut short. */
+  private onHold(p: Point): void {
+    const target = this.pickTarget(p, 'touch')
+    const item = target && ('label' in target ? this.labelItem(target.label) : target.item)
+    this.asked = item ? { item, p } : null
+    this.tell(item, p, true)
+    if (item && this.coarse) this.names.want([item.id])
+  }
+
+  /** What `item` is, beside a mouse at `p` or above a finger there; null puts it away. */
+  private tell(item: PinSelectionItem | null, p: Point, finger = false): void {
     this.tooltipEl.style.display = item ? 'block' : 'none'
     if (!item) return
     this.tooltipEl.replaceChildren()
@@ -3622,13 +3649,26 @@ export class MapPage {
     row.append(title, sub)
     this.tooltipEl.append(row)
     const { width, height } = this.viewportSize()
+    if (finger) {
+      const w = this.tooltipEl.offsetWidth
+      this.tooltipEl.style.left = Math.max(8, Math.min(p.x - w / 2, width - w - 8)) + 'px'
+      this.tooltipEl.style.top = Math.max(8, p.y - FINGER_PX - this.tooltipEl.offsetHeight) + 'px'
+      return
+    }
     this.tooltipEl.style.left = Math.min(p.x + 16, width - 300) + 'px'
     this.tooltipEl.style.top = Math.min(p.y + 14, height - 140) + 'px'
   }
 
+  /** The middle of the open map. */
+  private middle(): Point {
+    const vp = this.vp()
+    const r = this.visibleRect() ?? { x0: 0, y0: 0, x1: vp.w, y1: vp.h }
+    return { x: (r.x0 + r.x1) / 2, y: (r.y0 + r.y1) / 2 }
+  }
+
   /** Feed one event to the gesture reducer and act on what it says. */
   private dispatch(e: GestureEvent): void {
-    if (e.type === 'down' && !busy(this.gesture)) this.held = this.landHitAt(e.p)?.point.y ?? this.view.y
+    if ((e.type === 'down' || e.type === 'orbit') && !busy(this.gesture)) this.held = this.landHitAt(e.p)?.point.y ?? this.view.y
     else if (e.type === 'wheel') this.held = undefined
     const moves = tableMoves(this.vp(), this.framing().scene.limits, this.held)
     const r = step(this.gesture, e, { view: this.view, moves })
@@ -3638,6 +3678,10 @@ export class MapPage {
     if (busy(r.state)) this.invalidate()
     if (r.view !== this.view) this.setView(r.view)
     if (letGo) this.fly(squared(this.view))
+    if (this.asked && r.state.mode !== 'pressed') {
+      this.asked = null
+      this.tooltipEl.style.display = 'none'
+    }
     for (const fx of r.effects) {
       if (fx.type === 'tap') {
         this.beforeTap = fx.kind === 'mouse' ? null : this.pinned ? this.selectionKey(this.pinned) : ''
@@ -3646,6 +3690,7 @@ export class MapPage {
         this.undoTap()
         this.fly(doubleTapView(this.view, moves, fx.p))
       } else if (fx.type === 'pairTap') this.fly(pairTapView(this.view, moves, fx.p))
+      else if (fx.type === 'hold') this.onHold(fx.p)
       else this.onHover(fx.p)
     }
   }
@@ -3673,12 +3718,15 @@ export class MapPage {
     const kind = (e: PointerEvent): PointerKind =>
       e.pointerType === 'mouse' ? 'mouse' : e.pointerType === 'pen' ? 'pen' : 'touch'
     canvas.addEventListener('pointerdown', e => {
-      if (e.pointerType === 'mouse' && e.button !== 0) return
+      // The other button, or a key held, turns and tilts the map.
+      const orbit = e.pointerType === 'mouse' && (e.button === 2 || keyed(e) || e.ctrlKey)
+      if (e.pointerType === 'mouse' && e.button !== 0 && !orbit) return
       canvas.setPointerCapture(e.pointerId)
       this.flight = null
       this.tooltipEl.style.display = 'none'
-      this.dispatch({ type: 'down', id: e.pointerId, kind: kind(e), p: this.canvasPoint(e), t: e.timeStamp, button: e.button })
+      this.dispatch({ type: 'down', id: e.pointerId, kind: kind(e), p: this.canvasPoint(e), t: e.timeStamp, button: e.button, orbit })
     })
+    canvas.addEventListener('contextmenu', e => e.preventDefault())
     canvas.addEventListener('pointermove', e => {
       this.dispatch({ type: 'move', id: e.pointerId, kind: kind(e), p: this.canvasPoint(e), t: e.timeStamp })
     })
@@ -3697,10 +3745,46 @@ export class MapPage {
         this.flight = null
         this.tooltipEl.style.display = 'none'
         const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? this.vp().h : 1
+        // Safari tells the same pinch both ways.
+        if (twisting && e.ctrlKey) return
+        if (keyed(e) && !e.ctrlKey) {
+          // The page scrolls away from the fingers. A wheel's notch is a long way at once.
+          const way = (d: number): number => Math.min(SCROLL_MOST, Math.max(-SCROLL_MOST, -d * unit * SCROLL_SHARE))
+          this.dispatch({ type: 'orbit', p: this.canvasPoint(e), dx: way(e.deltaX), dy: way(e.deltaY), t: e.timeStamp })
+          return
+        }
         this.dispatch({ type: 'wheel', p: this.canvasPoint(e), dy: e.deltaY * unit, ctrl: e.ctrlKey, t: e.timeStamp })
       },
       { passive: false },
     )
+    // Safari tells how two fingers on a trackpad spread and twist: they become two fingers on the map. On a touch
+    // screen it tells the same of fingers the map already has.
+    let twisting: Point | null = null
+    const fingers = (type: 'down' | 'move', e: TrackpadEvent): void => {
+      const at = twisting!
+      const way = (e.rotation * Math.PI) / 180
+      const [dx, dy] = [Math.cos(way) * TRACKPAD_PX * e.scale, Math.sin(way) * TRACKPAD_PX * e.scale]
+      for (const [id, side] of [[-1, -1], [-2, 1]] as const) {
+        this.dispatch({ type, id, kind: 'touch', p: { x: at.x + side * dx, y: at.y + side * dy }, t: e.timeStamp, button: 0 })
+      }
+    }
+    const onTrackpad = (name: string, act: (e: TrackpadEvent) => void): void =>
+      canvas.addEventListener(name, e => {
+        if (name === 'gesturestart' ? this.gesture.active.length || this.gesture.ignored.length : !twisting) return
+        e.preventDefault()
+        act(e as TrackpadEvent)
+      })
+    onTrackpad('gesturestart', e => {
+      this.flight = null
+      this.tooltipEl.style.display = 'none'
+      twisting = this.canvasPoint(e)
+      fingers('down', e)
+    })
+    onTrackpad('gesturechange', e => fingers('move', e))
+    onTrackpad('gestureend', e => {
+      twisting = null
+      for (const id of [-1, -2]) this.dispatch({ type: 'cancel', id, t: e.timeStamp })
+    })
     // No compatibility click after a touch: the sheet a tap opens must not take it.
     canvas.addEventListener(
       'touchend',
@@ -3736,11 +3820,9 @@ export class MapPage {
       return
     }
     if (typing || this.searchOpen || e.metaKey || e.ctrlKey || e.altKey) return
-    const vp = this.vp()
-    const r = this.visibleRect() ?? { x0: 0, y0: 0, x1: vp.w, y1: vp.h }
-    const mid = { x: (r.x0 + r.x1) / 2, y: (r.y0 + r.y1) / 2 }
+    const mid = this.middle()
     const from = this.flight?.to ?? this.view
-    const moves = tableMoves(vp, this.framing().scene.limits)
+    const moves = tableMoves(this.vp(), this.framing().scene.limits)
     const arrows: Record<string, Point> = {
       ArrowLeft: { x: 80, y: 0 },
       ArrowRight: { x: -80, y: 0 },
@@ -3761,6 +3843,9 @@ export class MapPage {
     } else if (e.key === 'j' || e.key === 'J') {
       e.preventDefault()
       this.goNextNeed()
+    } else if (e.key === 'r' || e.key === 'R') {
+      e.preventDefault()
+      this.walk('working')
     } else if (e.key === 's' || e.key === 'S') {
       if (this.pinnedCity()) return
       e.preventDefault()
@@ -3781,6 +3866,10 @@ export class MapPage {
       if (active instanceof Element && active.closest('[role="radiogroup"], [role="toolbar"], [role="dialog"]')) return
       e.preventDefault()
       const d = arrows[e.key]
+      if (e.shiftKey) {
+        this.fly(nudged(from, -Math.sign(d.x), Math.sign(d.y), moves, mid))
+        return
+      }
       this.fly(moves.pan(from, mid, { x: mid.x + d.x, y: mid.y + d.y }))
     }
   }
@@ -3960,6 +4049,17 @@ export class MapPage {
     return stirring || moving ? 0 : wait
   }
 }
+
+/** What Safari alone tells of two fingers on a trackpad. */
+interface TrackpadEvent extends MouseEvent {
+  /** How far apart they are, to where they began. */
+  scale: number
+  /** Degrees clockwise since they began. */
+  rotation: number
+}
+
+/** A key that makes a drag or a scroll turn the map. Which one a hand knows depends on the maps it has used. */
+const keyed = (e: MouseEvent): boolean => e.shiftKey || e.altKey
 
 /** Whether the person asked their device for less motion. */
 function stillness(): boolean {

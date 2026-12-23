@@ -1852,8 +1852,7 @@ html.map-page body {
 }
 
 .pg-map.has-dock .map-top .map-search-btn,
-.pg-map.has-dock .search-slash,
-.pg-map.has-dock .map-menu-footer {
+.pg-map.has-dock .search-slash {
   display: none;
 }
 
@@ -2011,7 +2010,7 @@ html.map-page body {
   font: 700 var(--type-note)/var(--leading-solid) var(--font-serif);
 }
 
-/* Over a peeking sheet: on to the next thread in the same state. */
+/* Over a peeking sheet or beside a panel: on to the next thread in the same state. */
 .pg-map .map-next {
   position: absolute;
   right: calc(env(safe-area-inset-right, 0px) + 12px);
@@ -2026,11 +2025,17 @@ html.map-page body {
   z-index: 21;
 }
 
+/* Clear of the lens chips along the bottom. */
+.pg-map[data-sheet='panel'] .map-next {
+  right: calc(var(--cover-right, 0px) + 12px);
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 62px);
+}
+
 .pg-map .map-next[hidden] {
   display: none;
 }
 
-/* The compass: it comes up beside the top bar once the map is turned or leaned. */
+/* The compass, under the top bar. A drag from it turns the map. */
 .pg-map .map-compass {
   position: absolute;
   top: calc(env(safe-area-inset-top, 0px) + 64px);
@@ -2043,6 +2048,7 @@ html.map-page body {
   border-radius: 50%;
   background: color-mix(in srgb, var(--map-paper) 95%, transparent);
   box-shadow: 0 4px 18px #0d22281a;
+  touch-action: none;
   -webkit-tap-highlight-color: transparent;
   z-index: 20;
 }

@@ -403,6 +403,120 @@ describe('MapPage', () => {
     expect(JSON.parse(localStorage.getItem('fleet-map:view') || '{}').selection).toContain('thread:')
   })
 
+  it('with a mouse, a trackpad or keys: turns and tilts, walks what runs and asks, and points off screen', () => {
+    const { page, p, flushRaf } = open(
+      mountShown(({ atlas }) => {
+        const cities = [...atlas.fibers].sort((a, b) => a.x - b.x)
+        for (const f of cities) f.state = 'resting'
+        for (const f of [cities[0], cities[cities.length - 1]]) f.state = 'ask'
+        for (const f of cities.slice(1, 3)) f.state = 'working'
+      }),
+    )
+    const canvas = page.el.querySelector<HTMLCanvasElement>('canvas')!
+    canvas.setPointerCapture = () => {}
+    let now = performance.now()
+    const land = () => {
+      now = performance.now() + 5000
+      for (let i = 0; i < 4; i++) flushRaf((now += 200))
+    }
+    const press = (key: string, more: KeyboardEventInit = {}) => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, ...more }))
+      land()
+    }
+    const at = (type: string, x: number, y: number, more: Record<string, unknown> = {}) => {
+      const e = new MouseEvent(type, { clientX: x, clientY: y, bubbles: true, cancelable: true })
+      const { target = canvas, ...set } = more as { target?: Element }
+      Object.assign(e, { pointerId: 1, pointerType: 'mouse' })
+      for (const [k, v] of Object.entries(set)) Object.defineProperty(e, k, { value: v })
+      target.dispatchEvent(e)
+      return e
+    }
+    const way = () => [p.view.turn, p.view.tilt]
+    const compass = page.el.querySelector<HTMLButtonElement>('.map-compass')!
+    const north = () => {
+      compass.click()
+      land()
+      expect(way()).toEqual([0, 0])
+    }
+    land()
+
+    // The other button, dragged right and up: turned, and looking along the ground.
+    expect(compass.hidden).toBe(false)
+    at('pointerdown', 400, 400, { button: 2 })
+    at('pointermove', 500, 340)
+    land()
+    at('pointerup', 500, 340)
+    land()
+    expect(p.view.turn).toBeCloseTo(0.5, 6)
+    expect(p.view.tilt).toBeLessThan(-0.2)
+    expect(at('contextmenu', 500, 340).defaultPrevented).toBe(true)
+    north()
+
+    // A scroll with a key held; without one it zooms.
+    const { dist } = p.view
+    for (let i = 0; i < 10; i++) at('wheel', 400, 400, { deltaX: -60, deltaY: 0, deltaMode: 0, altKey: true })
+    land()
+    expect(p.view.turn).toBeCloseTo(1.5, 6)
+    expect(p.view.dist).toBe(dist)
+    north()
+
+    // Safari's trackpad: two fingers twist by 40 degrees and spread by half.
+    at('gesturestart', 400, 400, { scale: 1, rotation: 0 })
+    for (let i = 1; i <= 20; i++) {
+      at('gesturechange', 400, 400, { scale: 1 + i / 40, rotation: 2 * i })
+      flushRaf((now += 16))
+    }
+    at('wheel', 400, 400, { deltaX: 0, deltaY: -100, deltaMode: 0, ctrlKey: true })
+    at('gestureend', 400, 400, { scale: 1.5, rotation: 40 })
+    land()
+    expect(p.view.turn).toBeLessThan(-0.4)
+    expect(p.view.turn).toBeGreaterThan(-0.7)
+    expect(p.view.dist / dist).toBeCloseTo(1 / 1.5, 2)
+    north()
+
+    // Keys, and the compass under a hand.
+    press('ArrowRight', { shiftKey: true })
+    press('ArrowUp', { shiftKey: true })
+    expect(way()).toEqual([Math.PI / 12, -0.25])
+    north()
+    at('pointerdown', 10, 10, { target: compass, button: 0 })
+    at('pointermove', 60, 10, { target: compass })
+    at('pointerup', 60, 10, { target: compass })
+    at('click', 60, 10, { target: compass, detail: 1 })
+    land()
+    expect(p.view.turn).toBeCloseTo(0.25, 6)
+
+    // What runs is one key away, and Next goes on from it beside the panel.
+    const next = page.el.querySelector<HTMLButtonElement>('.map-next')!
+    expect(next.hidden).toBe(true)
+    press('r')
+    const first = p.pinned?.id
+    expect(next.textContent).toBe('Next working · 1 of 2')
+    next.click()
+    land()
+    expect(p.pinned?.id).not.toBe(first)
+    expect(page.el.querySelectorAll('.map-beacon:not([hidden])').length).toBeGreaterThan(0)
+  })
+
+  it('names what a still finger is on, above it, until the finger goes', () => {
+    vi.stubGlobal('matchMedia', touch)
+    const { page, p, call, flushRaf } = open(mountShown())
+    const fiber = p.atlas!.fibers[0]
+    p.pickTarget = () => ({ item: fiber, how: 'ensure' })
+    const tip = page.el.querySelector<HTMLElement>('.map-tooltip')!
+    const t = performance.now()
+    call('dispatch', { type: 'down', id: 1, kind: 'touch', p: { x: 100, y: 300 }, t, button: 0 })
+    flushRaf(t + 100)
+    expect(tip.style.display).not.toBe('block')
+    flushRaf(t + 600)
+    expect(tip.style.display).toBe('block')
+    expect(tip.textContent).toContain(fiber.name)
+    expect(parseFloat(tip.style.top)).toBeLessThan(300)
+    call('dispatch', { type: 'up', id: 1, p: { x: 100, y: 300 }, t: t + 700 })
+    expect(tip.style.display).toBe('none')
+    expect(p.pinned).toBeNull()
+  })
+
   it('finds under a click the deepest region at least 44 px across, by mouse and touch, however near', () => {
     const { p, call } = open(mountShown())
     const atlas = p.atlas!
