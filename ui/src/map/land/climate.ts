@@ -7,7 +7,7 @@
 
 const RAD = Math.PI / 180
 /** Degrees of latitude to a world unit. North is toward negative z. */
-export const DEGREES = 0.5
+export const DEGREES = 0.8
 /** The map ends short of the poles, however far the land reaches. */
 export const FARTHEST = 75
 const TILT = 23.44

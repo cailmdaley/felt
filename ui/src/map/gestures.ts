@@ -258,9 +258,14 @@ export function step<V>(state: GestureState, e: GestureEvent, ctx: GestureContex
         view = moves.lean(view, (a.cur.y - a.applied.y + b.cur.y - b.applied.y) / 2)
       } else {
         const twist = twistOf(a.applied, b.applied, a.cur, b.cur)
-        view = moves.pinch(view, a.applied, b.applied, a.cur, b.cur, s.mode === 'twisting' ? twist : 0)
+        let turn = s.mode === 'twisting' ? twist : 0
         s.twisted += twist
-        if (Math.abs(s.twisted) > TWIST_SLOP) s.mode = 'twisting'
+        if (s.mode !== 'twisting' && Math.abs(s.twisted) > TWIST_SLOP) {
+          // A slow frame brings much of the twist at once: only what makes it plain is not turned.
+          s.mode = 'twisting'
+          turn = s.twisted - Math.sign(s.twisted) * TWIST_SLOP
+        }
+        view = moves.pinch(view, a.applied, b.applied, a.cur, b.cur, turn)
       }
       a.applied = a.cur
       b.applied = b.cur

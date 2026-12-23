@@ -106,6 +106,25 @@ export function fitPlaces(points: readonly Place[], s: Scene): TableView | null 
   return under(v, at, p, s.vp, s.heights)
 }
 
+/** The nearest a tall screen opens on the world, as a part of the way out to all of it. */
+const DRAWN_IN = 0.8
+
+/**
+ * The first sight of the world: all of it, except on a tall screen, where that
+ * is a small world in a lot of sea. There it opens nearer, over the middle, with
+ * the farthest shores off to the sides.
+ */
+export function opening(points: readonly Place[], s: Scene): TableView | null {
+  const v = fitPlaces(points, s)
+  const r = visibleRect(s.vp, s.insets)
+  if (!v || !r || r.x1 - r.x0 >= r.y1 - r.y0) return v
+  const at = placeAt(v, s.vp, middle(r), v.y)
+  const ys = points.flatMap(p => tableToScreen(v, s.vp, p, p.y)?.y ?? [])
+  if (!at || !ys.length) return v
+  const tall = (Math.max(...ys) - Math.min(...ys)) / (r.y1 - r.y0)
+  return centreOn({ x: at.x, y: v.y, z: at.z }, v.dist * clamp(tall * FIT_PAD, DRAWN_IN, 1), s)
+}
+
 /** The four corners of a stretch of land, for `fitPlaces`. */
 export function corners(b: Box, y = 0): Place[] {
   return [b.minX, b.maxX].flatMap(x => [b.minZ, b.maxZ].map(z => ({ x, y, z })))

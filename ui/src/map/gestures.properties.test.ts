@@ -12,6 +12,7 @@ import {
   COAST_TAU,
   DOUBLE_TAP_MS,
   HOLD_MS,
+  TWIST_SLOP,
   IDLE,
   SLOP_MOUSE,
   SLOP_TOUCH,
@@ -314,6 +315,18 @@ describe('taps', () => {
     ])
     expect(effectsOf(r)).toEqual([])
     expect(last(r).state.mode).toBe('idle')
+  })
+})
+
+describe('a twist that one slow frame brings whole', () => {
+  it('turns the map all but the part that makes it plain', () => {
+    const at = (way: number, id: number): Point => ({ x: 200 + (id - 1.5) * 200 * Math.cos(way), y: 400 + (id - 1.5) * 200 * Math.sin(way) })
+    const r = run([
+      ...[1, 2].map((id): GestureEvent => ({ type: 'down', id, kind: 'touch', p: at(0, id), t: id, button: 0 })),
+      ...[1, 2].map((id): GestureEvent => ({ type: 'move', id, kind: 'touch', p: at(0.9, id), t: 10 + id })),
+      { type: 'tick', t: 500 },
+    ])
+    expect(Math.abs(r.views[r.views.length - 1].turn - V0.turn)).toBeCloseTo(0.9 - TWIST_SLOP, 9)
   })
 })
 

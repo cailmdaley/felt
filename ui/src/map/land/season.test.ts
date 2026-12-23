@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { latitude } from './climate.js'
+import { DEGREES, latitude } from './climate.js'
 import { daylight } from './daylight.js'
 import { air, seasonOf, sunAt } from './season.js'
 
 const JUNE = seasonOf(172),
   DECEMBER = seasonOf(356),
-  NORTH = -110,
-  SOUTH = 110
+  NORTH = -55 / DEGREES,
+  SOUTH = 55 / DEGREES
 
 describe('the seasons of a land', () => {
   it('has winter at one end while the other has summer, and changes them over', () => {
