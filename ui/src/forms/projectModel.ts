@@ -402,3 +402,30 @@ function stringArray(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined
   return value.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
 }
+
+/** A host, and one of its projects; without one, its most recent. */
+export interface HostAndProject {
+  hostId: string
+  projectId?: string
+}
+
+/**
+ * The host and project a form opens on when its caller names them. A directory
+ * its host does not list joins the projects, since work already runs there; a
+ * host the fleet lacks selects nothing, and the form opens on its default.
+ */
+export function startingAt(
+  { hosts, projects }: ProjectModel,
+  start?: { host?: string; projectDir?: string },
+): { projects: Project[]; selection?: HostAndProject } {
+  const host = hosts.find((h) => h.id === start?.host) ?? hosts.find((h) => h.isLocal && h.label === start?.host)
+  if (!host) return { projects }
+  const path = norm(start?.projectDir ?? '')
+  if (!path) return { projects, selection: { hostId: host.id } }
+  const listed = projects.find((p) => p.originId === host.id && norm(p.path) === path)
+  const project = listed ?? { id: `${host.id}:${path}`, name: basename(path), path, originId: host.id, loomPrefix: '' }
+  return {
+    projects: listed ? projects : [project, ...projects],
+    selection: { hostId: host.id, projectId: project.id },
+  }
+}
