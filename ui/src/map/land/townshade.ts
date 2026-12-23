@@ -213,22 +213,24 @@ void main(){ float px=distance(uEye,vP)*uPix; vec2 uv=toUV(vP.xz); vec4 nt=textu
 /** A building from so far off that it is a speck of roof by day and a lamp by night. */
 export const SPECK_VS =
   COMMON +
-  `
-layout(location=0) in vec2 aG; layout(location=1) in vec4 iP; layout(location=2) in vec4 iK; // top, size · roof, lit, seed, worn
-uniform mat4 uVP; uniform vec3 uRight,uUp; uniform float uPix; out vec2 vQ; out vec3 vP; flat out vec4 vK; flat out vec2 vS;
-void main(){ float d=distance(uEye,iP.xyz), px=d*uPix, r=max(iP.w*.5,px*.95); bool lamp=iK.y>0.&&uNight>.3; if(lamp) r=max(r,px*1.7); vec2 q=aG*2.-1.; vQ=q; vK=iK; vS=vec2(iP.w/px,r/px);
-  vP=iP.xyz; gl_Position=uVP*vec4(vP+(uRight*q.x+uUp*q.y*.8)*r+normalize(uEye-vP)*(.02+d*.004),1.); }`
-export const SPECK_FS =
-  COMMON +
   LIT +
   TINT +
   `
-in vec2 vQ; in vec3 vP; flat in vec4 vK; flat in vec2 vS; out vec4 o;
-void main(){ vec2 uv=toUV(vP.xz); float m=vK.x, r=fract(vK.z*41.7), big=smoothstep(3.6,2.2,vS.x); vec3 alb=roofOf(m,r); alb=mix(alb,vec3(.66,.70,.77),snowOn(vP,vec3(0.,1.,0.),r)); if(vQ.y<-.35) alb=mix(alb,wallOf(m,fract(vK.z*7.3)),.7);
-  float sh=texture(uSh,uv).r*cloudShade(vP.xz), ao=texture(uAO,uv).r; vec3 c=alb*(uSunCol*(.35+.55*max(uLight.y,0.))*sh+uAmb*ao);
-  float a=(1.-smoothstep(.75,1.05,max(abs(vQ.x),abs(vQ.y))))*(vK.y>0.?1.-uNight:1.)*clamp(.42+vS.x*.3,0.,.95)*big, l=vK.y>0.?exp(-dot(vQ,vQ)*4.5)*max(0.,1.-dot(vQ,vQ))*uNight*big:0.; c+=alb*firelight(uv)*.55;
+layout(location=0) in vec2 aG; layout(location=1) in vec4 iP; layout(location=2) in vec4 iK; // top, size · roof, lit, seed, worn
+uniform mat4 uVP; uniform vec3 uRight,uUp; out vec2 vQ; flat out vec4 vK,vAir; flat out vec2 vS; flat out vec3 vRoof,vWall;
+void main(){ float d=distance(uEye,iP.xyz), px=d*uPix, r=max(iP.w*.5,px*.95), seed=fract(iK.z*41.7); bool lamp=iK.y>0.&&uNight>.3; if(lamp) r=max(r,px*1.7); vec2 q=aG*2.-1.; vQ=q; vK=iK; vS=vec2(iP.w/px,r/px);
+  // there are thousands, each a few pixels: the light on one is the light at its middle
+  vec3 p=iP.xyz; vec2 uv=toUV(p.xz); float sh=textureLod(uSh,uv,0.).r*cloudShade(p.xz), ao=textureLod(uAO,uv,0.).r; vec3 light=uSunCol*(.35+.55*max(uLight.y,0.))*sh+uAmb*ao+firelight(uv)*.55;
+  vRoof=mix(roofOf(iK.x,seed),vec3(.66,.70,.77),snowOn(p,vec3(0.,1.,0.),seed)); vWall=mix(vRoof,wallOf(iK.x,fract(iK.z*7.3)),.7)*light; vRoof*=light; vAir=airTo(p);
+  gl_Position=uVP*vec4(p+(uRight*q.x+uUp*q.y*.8)*r+normalize(uEye-p)*(.02+d*.004),1.); }`
+export const SPECK_FS =
+  COMMON +
+  `
+uniform float uLens; in vec2 vQ; flat in vec4 vK,vAir; flat in vec2 vS; flat in vec3 vRoof,vWall; out vec4 o;
+void main(){ float big=smoothstep(3.6,2.2,vS.x); vec3 c=vQ.y<-.35?vWall:vRoof;
+  float a=(1.-smoothstep(.75,1.05,max(abs(vQ.x),abs(vQ.y))))*(vK.y>0.?1.-uNight:1.)*clamp(.42+vS.x*.3,0.,.95)*big, l=vK.y>0.?exp(-dot(vQ,vQ)*4.5)*max(0.,1.-dot(vQ,vQ))*uNight*big:0.;
   if(uLens>.001) c=mix(c,vec3(dot(c,vec3(.3,.55,.15)))*.7,uLens*.8);
-  c=mix(c,vec3(1.5,.86,.34)*(.35+1.1*vK.y),l); o=vec4(haze(c,vP),max(a*(1.-uNight*.4),l)); }`
+  c=mix(c,vec3(1.5,.86,.34)*(.35+1.1*vK.y),l); o=vec4(through(vAir,c),max(a*(1.-uNight*.4),l)); }`
 
 /** A whole town from far off: a patch of roofs in a patchwork of fields by day, and at night the
  *  glow of the houses in use. It keeps a few pixels however far the camera is. */

@@ -26,11 +26,12 @@ vec3 sky(vec3 d){
   c+=uGlow*(pow(s,5.)*.35+pow(s,48.)*.6)*exp(-y*2.2);
   return c; }
 /* Aerial perspective: light lost to, and gained from, the air on the way to the eye. */
-vec3 haze(vec3 c,vec3 p){
+vec4 airTo(vec3 p){
   vec3 v=p-uEye; float d=length(v); vec3 r=v/d;
   float thin=exp(-max(uEye.y,0.)*.012), a=1.-exp(-pow(d*uHaze,1.35)*mix(1.,thin,.86));
-  vec3 air=sky(normalize(vec3(r.x,max(r.y,0.)+.035,r.z)));
-  return mix(c*exp(-a*vec3(.05,.12,.28)),air,a); }
+  return vec4(sky(normalize(vec3(r.x,max(r.y,0.)+.035,r.z))),a); }
+vec3 through(vec4 air,vec3 c){ return mix(c*exp(-air.a*vec3(.05,.12,.28)),air.rgb,air.a); }
+vec3 haze(vec3 c,vec3 p){ return through(airTo(p),c); }
 `
 export const COMMON = common('t.r')
 /** Heights packed in 24 bits, because not every phone can draw into floats. */
@@ -161,18 +162,6 @@ void main(){ vec2 p=vUV*uWorld.z; float h=max(hAt(vUV,0),0.)+.012; vec2 d=normal
   for(int i=0;i<44;i++){ float y=h+s*t; if(y>6.) break; int l=t<1.5?0:t<5.?1:2; float c=y-max(hAt((p+d*t)/uWorld.z,l),0.); m=min(m,c*9./t+.5); if(m<0.) break; t+=max(.09,min(t*.13,.9)); }
   m=clamp(m,0.,1.); o=vec4(m*m*(3.-2.*m),0.,0.,1.); }`
 
-export const TERRAIN_VS =
-  COMMON +
-  `
-layout(location=0) in vec2 aG; layout(location=1) in vec4 aN; // node: x, z, size, level
-uniform mat4 uVP; uniform vec2 uLod; // split factor, finest level
-out vec3 vP;
-void main(){ float n=32.; vec2 w=aN.xy+aG/n*aN.z; float d=distance(uEye,vec3(w.x,0.,w.y));
-  float k=clamp((d/(uLod.x*aN.z*2.)-.72)/.24,0.,1.); vec2 g=aG-fract(aG*.5)*2.*k; w=aN.xy+g/n*aN.z;
-  float l=max(uLod.y-aN.w,0.); int i=int(l); vec2 uv=toUV(w);
-  float h=mix(hAt(uv,i),hAt(uv,i+1),aN.w>=uLod.y?0.:k);
-  vP=vec3(w.x,h,w.y); gl_Position=uVP*vec4(vP,1.); }`
-
 /** What anything lit on the land reads: sun, shadow, sky, firelight, clouds and mist. */
 export const LIT = `
 uniform sampler2D uN,uAO,uSh,uC2,uNo,uNg,uLit; uniform float uLens,uPicked; uniform vec2 uTree;
@@ -180,12 +169,30 @@ uniform sampler2D uN,uAO,uSh,uC2,uNo,uNg,uLit; uniform float uLens,uPicked; unif
 vec3 firelight(vec2 uv){ vec3 l=textureLod(uLit,uv,0.).rgb; l*=l; return l/(1.+1.5*max(l.r,max(l.g,l.b)))*mix(1.7,2.3,uNight); }
 uniform vec3 uLight; uniform float uPix;
 /* Cloud shadow and mist drift on the same slow wind. */
-float cloudShade(vec2 p){ vec2 w=uTime*vec2(.05,.022); float a=texture(uNo,(p+w*6.)*.0062).r, b=texture(uNo,(p*1.7-w*3.)*.0118+.37).g; return 1.-.55*smoothstep(.5,.78,a*.68+b*.36); }
+float cloudOf(float a,float b){ return 1.-.55*smoothstep(.5,.78,a*.68+b*.36); }
+float cloudShade(vec2 p){ vec2 w=uTime*vec2(.05,.022); return cloudOf(texture(uNo,(p+w*6.)*.0062).r,texture(uNo,(p*1.7-w*3.)*.0118+.37).g); }
 float mist(vec3 p,vec2 uv){ float m=texture(uC2,uv).b; if(m<.004) return 0.; vec2 w=uTime*vec2(.035,.015);
   float n=texture(uNo,(p.xz+w*2.)*.031).r*.65+texture(uNo,(p.xz-w)*.083+.5).g*.35; return clamp(m*smoothstep(.40,.78,n+.02)*exp(-max(p.y-.12,0.)*2.6),0.,.62); }
 `
+export const TERRAIN_VS =
+  COMMON +
+  LIT +
+  `
+layout(location=0) in vec2 aG; layout(location=1) in vec4 aN; // node: x, z, size, level
+uniform mat4 uVP; uniform vec2 uLod; // split factor, finest level
+out vec3 vP; out vec4 vAir; out float vShade;
+/* The noise as it is between corners this far apart. */
+float between(vec2 p,float k,int c){ return textureLod(uNo,p,log2(max(1.,.5*k*float(textureSize(uNo,0).x))))[c]; }
+void main(){ float n=32.; vec2 w=aN.xy+aG/n*aN.z; float d=distance(uEye,vec3(w.x,0.,w.y));
+  float k=clamp((d/(uLod.x*aN.z*2.)-.72)/.24,0.,1.); vec2 g=aG-fract(aG*.5)*2.*k; w=aN.xy+g/n*aN.z;
+  float l=max(uLod.y-aN.w,0.); int i=int(l); vec2 uv=toUV(w);
+  float h=mix(hAt(uv,i),hAt(uv,i+1),aN.w>=uLod.y?0.:k);
+  vP=vec3(w.x,h,w.y); gl_Position=uVP*vec4(vP,1.);
+  // what the air does changes slowly, and the corners are a few pixels apart: worked out here it costs a tenth
+  float s=aN.z/n; vec2 q=uTime*vec2(.05,.022); vAir=airTo(vP); vShade=cloudOf(between((w+q*6.)*.0062,s*.0062,0),between((w*1.7-q*3.)*.0118+.37,s*.0201,1)); }`
+
 export const TERRAIN_FS = COMMON + LIT + `
-uniform sampler2D uAlb,uMat,uRk,uClear; in vec3 vP; out vec4 o;
+uniform sampler2D uAlb,uMat,uRk,uClear; in vec3 vP; in vec4 vAir; in float vShade; out vec4 o;
 void main(){
   if(vP.y<-.25){ o=vec4(0.); return; } // the sea covers it. A discard would cost a phone its test for hidden ground
   vec2 uv=toUV(vP.xz); vec4 nt=texture(uN,uv), al=texture(uAlb,uv), mt=texture(uMat,uv); float dist=distance(uEye,vP), px=dist*uPix;
@@ -194,12 +201,14 @@ void main(){
   // grain finer than the bakes hold, only where it is close enough to be seen
   float near=1.-smoothstep(.018,.075,px);
   if(near>0.){
-    mat2 ro=mat2(.8,.6,-.6,.8); vec4 d1=mix(texture(uNo,vP.xz*1.9),texture(uNo,ro*vP.xz*.71),.5), g1=texture(uNg,ro*vP.xz*.83), g2=texture(uNg,vP.xz*2.3);
-    float soft=(1.-rock)*(1.-snow*.55)*(1.-wood); vec2 dn=((g1.rg-.5)*.55+(g2.rg-.5)*.75)*soft; alb*=1.+(d1.r-.5)*.75*soft*near;
+    mat2 ro=mat2(.8,.6,-.6,.8); float soft=max(0.,(1.-rock)*(1.-snow*.55)*(1.-wood)*1.03-.03); vec2 dn=vec2(0.); // a part that would not show is not read
+    if(soft>0.){ vec2 q=ro*vP.xz; dn=((texture(uNg,q*.83).rg-.5)*.55+(texture(uNg,vP.xz*2.3).rg-.5)*.75)*soft; alb*=1.+(texture(uNo,vP.xz*1.9).r+texture(uNo,q*.71).r-1.)*.375*soft*near; }
     float hard=max(rock,mt.g);
     if(hard>.02){ // rock is laid on the face it belongs to, from the side and from the front, never smeared down from above
-      vec3 aw=abs(N); aw=pow(aw,vec3(7.)); aw/=aw.x+aw.y+aw.z; vec3 q=vP*vec3(.40,.31,.40), q2=vP*vec3(1.43,1.13,1.43)+.31; vec4 rx=texture(uRk,q.zy,-.6), ry=texture(uRk,q.xz,-.6), rz=texture(uRk,q.xy,-.6), sx=texture(uRk,q2.yz,-.6), sy=texture(uRk,q2.zx,-.6), sz=texture(uRk,q2.yx,-.6);
-      vec4 r1=rx*aw.x+ry*aw.y+rz*aw.z, r2=sx*aw.x+sy*aw.y+sz*aw.z; vec3 b=vec3(0.,rx.g-.5,rx.r-.5)*aw.x+vec3(ry.r-.5,0.,ry.g-.5)*aw.y+vec3(rz.r-.5,rz.g-.5,0.)*aw.z, b2=vec3(0.,sx.r-.5,sx.g-.5)*aw.x+vec3(sy.g-.5,0.,sy.r-.5)*aw.y+vec3(sz.g-.5,sz.r-.5,0.)*aw.z;
+      vec3 aw=abs(N); aw=pow(aw,vec3(7.)); aw=max(aw/(aw.x+aw.y+aw.z)-.05,0.); aw/=aw.x+aw.y+aw.z; vec3 q=vP*vec3(.40,.31,.40), q2=vP*vec3(1.43,1.13,1.43)+.31, b=vec3(0.), b2=vec3(0.); vec4 r1=vec4(0.), r2=vec4(0.), r, s;
+      if(aw.x>0.){ r=texture(uRk,q.zy,-.6); s=texture(uRk,q2.yz,-.6); r1+=r*aw.x; r2+=s*aw.x; b.zy+=(r.rg-.5)*aw.x; b2.yz+=(s.rg-.5)*aw.x; }
+      if(aw.y>0.){ r=texture(uRk,q.xz,-.6); s=texture(uRk,q2.zx,-.6); r1+=r*aw.y; r2+=s*aw.y; b.xz+=(r.rg-.5)*aw.y; b2.zx+=(s.rg-.5)*aw.y; }
+      if(aw.z>0.){ r=texture(uRk,q.xy,-.6); s=texture(uRk,q2.yx,-.6); r1+=r*aw.z; r2+=s*aw.z; b.xy+=(r.rg-.5)*aw.z; b2.yx+=(s.rg-.5)*aw.z; }
       // snow lies in the hollows of the rock and thins out over its edges
       float lie=smoothstep(.44,.56,mt.g+((.5-r1.a)*1.05+(.5-r2.a)*.80)*smoothstep(.08,.45,mt.g)); snow=mix(snow,lie,near); rock=max(rock,hard*(1.-snow)); alb=mix(alb,mix(vec3(.165,.155,.150),vec3(.49,.53,.60),snow),abs(snow-lain)*near);
       float k=near*mix(rock,.42,snow); N=normalize(N+(b*2.6+b2*1.7)*k); alb*=mix(1.,(.22+1.4*r1.a)*(.45+1.*r2.a),rock*(1.-snow)*near); occ=mix(1.,clamp(r1.b*2.6-.35,.15,1.1)*clamp(r2.b*2.2-.2,.35,1.1),k); }
@@ -209,7 +218,7 @@ void main(){
     vec4 l1=texture(uNo,vP.xz*1.3+.4), l2=texture(uNo,vP.xz*.55); float f=smoothstep(.30,.75,wood+(l1.r-.5)*.8+(l2.g-.5)*.6)*bare*(1.-rock), open=smoothstep(.15,.75,texture(uClear,uv).r+(l2.b-.5)*.7+(l1.b-.5)*.4); alb=mix(alb,(alb*.9+vec3(.040,.041,.014))*(.55+.5*l1.r+.45*l2.r),open*wood*bare*(1.-rock)); f*=1.-open; alb=mix(alb,mix(vec3(.020,.030,.012),vec3(.050,.050,.022),l1.g),f*.85); N=normalize(mix(N,vec3(N.x*.4,1.,N.z*.4),f)); occ*=mix(1.,.6,f); }
   if(wood>.01&&bare<1.){ vec4 cr=texture(uNo,vP.xz*.36+.11), cg=texture(uNg,vP.xz*.36+.11); float f=wood*(1.-smoothstep(.03,.12,px))*(1.-bare); alb*=mix(1.,.38+1.25*smoothstep(.1,.95,cr.b),f); N=normalize(N-vec3(cg.b-.5,0.,cg.a-.5)*1.3*f); }
   // light
-  float ao=texture(uAO,uv).r*occ, cl=cloudShade(vP.xz), sh=texture(uSh,uv).r*cl, nl=max(dot(N,uLight),0.);
+  float ao=texture(uAO,uv).r*occ, cl=vShade, sh=texture(uSh,uv).r*cl, nl=max(dot(N,uLight),0.);
   vec3 amb=mix(uHorizon*.60+uAmb*.45,uAmb*1.25,N.y*.5+.5)*mix(ao,ao*ao,.25);
   vec3 bounce=uSunCol*vec3(.30,.23,.15)*max(dot(N,normalize(vec3(-uLight.x,.35,-uLight.z))),0.)*.20*ao;
   vec3 c=alb*(uSunCol*nl*sh*mix(1.,occ,.4)+amb+bounce);
@@ -226,7 +235,7 @@ void main(){
   if(uPicked>.001){ float d=(texture(uLit,uv).a*2.-1.)*1.6, w=max(px*1.4,.012), e=1.-smoothstep(w*.55,w*1.25,abs(d)), g=step(0.,d)*exp(-d*2.6/max(1.,px*14.)); vec3 gold=vec3(1.,.74,.34)*mix(1.,.34,uNight);
     c=mix(c,mix(vec3(dot(c,vec3(.3,.55,.15))),c,.72)*.74,smoothstep(.05,-.35,d)*uPicked); c=mix(c,gold*1.5,(e*.92+g*.16)*uPicked); }
   float mi=mist(vP,uv); vec3 mc=(uAmb*1.15+uSunCol*.30*cl); c=mix(c,mc,mi);
-  o=vec4(haze(c,vP),1.); }`
+  o=vec4(through(vAir,c),1.); }`
 
 
 /** The sea's hole in the standing half: nothing in its colour, its surface in the depth. */

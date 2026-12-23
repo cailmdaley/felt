@@ -24,6 +24,7 @@ const LIMIT = {
   landing: 20,
   changing: 160,
   peak: 130,
+  /** Texture reads of one pixel. What changes slowly is read at the corners of the ground instead, a tenth as often. */
   groundReads: 30,
   waterReads: 26,
 }

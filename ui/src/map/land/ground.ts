@@ -84,9 +84,10 @@ export class GroundBaker {
       colour = this.keep(this.bake('colour', kept, made))
     yield
     const matter = this.keep(this.bake('matter', small ? fine / 2 : kept, made))
+    // let go before the next is made: this is when the most memory is held
+    this.gl.drop(bare)
     yield
     const normal = this.keep(this.bake('normal', kept, { ...set, uWorld: [land.x0, land.z0, land.size, kept], uAlb: colour, uCanopy: 0.055 }, gl.RG8))
-    this.gl.drop(bare)
     gl.deleteTexture(river)
     gl.deleteTexture(cover)
 
