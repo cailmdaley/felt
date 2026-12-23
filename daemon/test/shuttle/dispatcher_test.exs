@@ -300,7 +300,7 @@ defmodule Shuttle.DispatcherTest do
     end
 
     defp handle_cli(["agents", "resolve" | rest]) do
-      # Stub of `shuttle agents resolve <name> [--effort E] [--chrome] --json`.
+      # Stub of `shuttle agents resolve <name> [--effort E] [--chrome] [--ultracode] --json`.
       # Here we cover only the axes the capture tests exercise, returning the
       # resolved.agent JSON shape or the CLI's descriptive refusal.
       name = hd(rest)
@@ -335,6 +335,10 @@ defmodule Shuttle.DispatcherTest do
 
           resolved = if is_binary(effort), do: Map.put(resolved, "effort", effort), else: resolved
           resolved = if chrome, do: Map.put(resolved, "chrome", true), else: resolved
+
+          resolved =
+            if "--ultracode" in rest, do: Map.put(resolved, "ultracode", true), else: resolved
+
           {Jason.encode!(resolved), 0}
 
         true ->
@@ -667,7 +671,9 @@ defmodule Shuttle.DispatcherTest do
     refute small =~ "Constitution body is"
 
     at_threshold = Dispatcher.render_prompt("tests/haiku", body_bytes: 12_288)
-    assert at_threshold =~ "Constitution body is 12 kB: rewrite ## Status short and move lasting detail into sub-fibers when you update it."
+
+    assert at_threshold =~
+             "Constitution body is 12 kB: rewrite ## Status short and move lasting detail into sub-fibers when you update it."
 
     large = Dispatcher.render_prompt("tests/haiku", body_bytes: 28_637)
     assert large =~ "Constitution body is 28 kB:"
@@ -2166,7 +2172,9 @@ defmodule Shuttle.DispatcherTest do
         project_dir: "/tmp/project"
       )
 
-    assert prompt =~ "Take: shuttle -C '/tmp/store' take <fiber id> --project-dir '/tmp/project' --tmux-session 'capture-one'\n"
+    assert prompt =~
+             "Take: shuttle -C '/tmp/store' take <fiber id> --project-dir '/tmp/project' --tmux-session 'capture-one'\n"
+
     refute prompt =~ "--session-uuid"
     refute prompt =~ "Then:"
   end
@@ -2223,7 +2231,8 @@ defmodule Shuttle.DispatcherTest do
         felt_store: "/tmp",
         agent: "claude-opus",
         effort: "xhigh",
-        chrome: true
+        chrome: true,
+        ultracode: true
       )
 
     {_, args} =
@@ -2235,9 +2244,10 @@ defmodule Shuttle.DispatcherTest do
     # Axes rendered on the CLI invocation.
     assert script =~ "--effort 'xhigh'"
     assert script =~ "--chrome"
+    assert script =~ ~s("ultracode":true)
     # Explicit axes survive into the fiber's block through the set.
     assert script =~ " set <fiber id> effort="
-    assert script =~ "chrome=true"
+    assert script =~ "chrome=true ultracode=true"
   end
 
   # A wedged shuttle (runner :timeout) is a server-side failure, never a

@@ -88,22 +88,21 @@ func resolveOutcomeValue(cmd *cobra.Command, flagValue string) (string, error) {
 
 // ---- set-agent -------------------------------------------------------------
 
-// setAgentCmd is the axis-aware mutation verb: it composes base agent × effort ×
-// chrome in one validated write. Each axis is set surgically (a real !!bool for chrome, a
-// delete for a cleared effort/agent) so the runtime keys are preserved.
+// setAgentCmd is the axis-aware mutation verb: it composes base agent ×
+// effort × chrome × ultracode in one validated write. Each axis is set surgically
+// (a real !!bool for a switch, a delete for a cleared one) so the runtime keys are preserved.
 func (a *app) setAgentCmd() *cobra.Command {
-	var setAgentEffort string
-	var setAgentChrome bool
+	var set shuttle.Axes
 	var setAgentProjectDir string
 	setAgentCmd := &cobra.Command{
 		Use:   "set-agent <fiber> [agent]",
-		Short: "Set the dispatch agent and/or axes (effort, chrome) for a fiber",
-		Long: `Composes a fiber's dispatch axes — base agent, effort and chrome — and
+		Short: "Set the dispatch agent and/or axes (effort, chrome, ultracode) for a fiber",
+		Long: `Composes a fiber's dispatch axes — base agent, effort, chrome and ultracode — and
 writes them to the shuttle: block after validating the combination against the
 agent registry's per-harness constraints. The base agent argument is optional:
 omit it to mutate only the axes of the current agent; an omitted flag keeps
 that axis as it is. Pass --effort "" to clear effort back to the harness
-default, --chrome=false to drop chrome.
+default, --chrome=false or --ultracode=false to drop that switch.
 Use --project-dir to update the worker cwd without changing its lifecycle.
 Settings apply to the next launch; this command does not start, stop, resume,
 or replace a worker.`,
@@ -133,13 +132,15 @@ or replace a worker.`,
 			if len(args) == 2 {
 				agentID = args[1]
 			}
-			effort := block.Effort
+			axes := block.Axes()
 			if cmd.Flags().Changed("effort") {
-				effort = setAgentEffort
+				axes.Effort = set.Effort
 			}
-			chrome := block.Chrome
 			if cmd.Flags().Changed("chrome") {
-				chrome = setAgentChrome
+				axes.Chrome = set.Chrome
+			}
+			if cmd.Flags().Changed("ultracode") {
+				axes.Ultracode = set.Ultracode
 			}
 
 			if owner != "" {
@@ -148,10 +149,13 @@ or replace a worker.`,
 					fields["agent"] = args[1]
 				}
 				if cmd.Flags().Changed("effort") {
-					fields["effort"] = setAgentEffort
+					fields["effort"] = set.Effort
 				}
 				if cmd.Flags().Changed("chrome") {
-					fields["chrome"] = setAgentChrome
+					fields["chrome"] = set.Chrome
+				}
+				if cmd.Flags().Changed("ultracode") {
+					fields["ultracode"] = set.Ultracode
 				}
 				if cmd.Flags().Changed("project-dir") {
 					fields["project_dir"] = block.ProjectDir
@@ -165,8 +169,7 @@ or replace a worker.`,
 			if err != nil {
 				return fmt.Errorf("loading agent registry: %w", err)
 			}
-			axes := agentAxes{agent: agentID, effort: effort, chrome: chrome}
-			if err := axes.write(f, reg); err != nil {
+			if err := writeAgentAxes(f, reg, agentID, axes); err != nil {
 				return err
 			}
 			if err := a.writeFiber(st, f); err != nil {
@@ -174,18 +177,22 @@ or replace a worker.`,
 			}
 
 			fmt.Fprintf(a.env.Stdout, "set agent for %s%s → %s", args[0], ref.Location(), shuttleNonEmpty(agentID, "(default)"))
-			if effort != "" {
-				fmt.Fprintf(a.env.Stdout, " effort=%s", effort)
+			if axes.Effort != "" {
+				fmt.Fprintf(a.env.Stdout, " effort=%s", axes.Effort)
 			}
-			if chrome {
-				fmt.Fprintf(a.env.Stdout, " chrome")
+			if axes.Chrome {
+				fmt.Fprint(a.env.Stdout, " chrome")
+			}
+			if axes.Ultracode {
+				fmt.Fprint(a.env.Stdout, " ultracode")
 			}
 			fmt.Fprintln(a.env.Stdout)
 			return nil
 		},
 	}
-	setAgentCmd.Flags().StringVar(&setAgentEffort, "effort", "", `Effort level (harness-native token, e.g. low|medium|high|xhigh|max); "" clears; omit to preserve`)
-	setAgentCmd.Flags().BoolVar(&setAgentChrome, "chrome", false, "Enable chrome (claude harness only); --chrome=false clears; omit to preserve")
+	setAgentCmd.Flags().StringVar(&set.Effort, "effort", "", `Effort level (harness-native token, e.g. low|medium|high|xhigh|max); "" clears; omit to preserve`)
+	setAgentCmd.Flags().BoolVar(&set.Chrome, "chrome", false, "Enable chrome (claude harness only); --chrome=false clears; omit to preserve")
+	setAgentCmd.Flags().BoolVar(&set.Ultracode, "ultracode", false, "Turn on Claude Code's ultracode, beside any effort (claude harness only); --ultracode=false clears; omit to preserve")
 	setAgentCmd.Flags().StringVar(&setAgentProjectDir, "project-dir", "", "Set the worker cwd without changing its lifecycle")
 	setAgentCmd.Flags().Bool("local", false, localFlagUsage)
 	return setAgentCmd
@@ -425,54 +432,45 @@ runtime session markers when the host changes.`,
 	return cmd
 }
 
-// agentAxes is one composition of a block's dispatch axes: base agent (empty
-// for the registry default), effort and chrome.
-type agentAxes struct {
-	agent  string
-	effort string
-	chrome bool
-}
-
-// write validates the composition against the registry and sets it on f's
-// shuttle: block — surgically, so the daemon-owned runtime keys survive: a
-// cleared agent or effort drops its key, chrome is a real bool or absent.
-// set-agent writes through here, so it cannot leave a
-// block naming a combination its agent cannot run.
-func (a agentAxes) write(f *felt.Felt, reg *shuttle.AgentRegistry) error {
-	name := a.agent
+// writeAgentAxes validates agent (empty for the registry default) with axes
+// against the registry and sets them on f's shuttle: block — surgically, so the
+// daemon-owned runtime keys survive: a cleared agent or effort drops its key, a
+// switch is a real bool or absent. set-agent writes through here, so it cannot
+// leave a block naming a combination its agent cannot run.
+func writeAgentAxes(f *felt.Felt, reg *shuttle.AgentRegistry, agent string, axes shuttle.Axes) error {
+	name := agent
 	if name == "" {
 		if def, err := reg.Default(); err == nil {
 			name = def.ID
 		}
 	}
-	_, _, err := reg.Resolve(name, a.effort, a.chrome)
-	if err != nil {
+	if _, _, err := reg.Resolve(name, axes); err != nil {
 		return err
 	}
-
-	if err := shuttle.SetNodeField(f, "agent", axisValue(a.agent)); err != nil {
-		return err
-	}
-	if err := shuttle.SetNodeField(f, "effort", axisValue(a.effort)); err != nil {
-		return err
-	}
-	var chrome any
-	if a.chrome {
-		chrome = true
-	}
-	if err := shuttle.SetNodeField(f, "chrome", chrome); err != nil {
-		return err
+	for _, field := range []struct {
+		key   string
+		value any
+	}{
+		{"agent", axisValue(agent)},
+		{"effort", axisValue(axes.Effort)},
+		{"chrome", axisValue(axes.Chrome)},
+		{"ultracode", axisValue(axes.Ultracode)},
+	} {
+		if err := shuttle.SetNodeField(f, field.key, field.value); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-// axisValue maps a string axis to a typed-set value: an empty string deletes the
-// key (omitempty), a non-empty string is written as-is.
-func axisValue(s string) any {
-	if s == "" {
+// axisValue maps an axis to a typed-set value: the zero value deletes the key
+// (omitempty), anything else is written as it is.
+func axisValue[T comparable](v T) any {
+	var zero T
+	if v == zero {
 		return nil
 	}
-	return s
+	return v
 }
 
 // ---- reshape ---------------------------------------------------------------

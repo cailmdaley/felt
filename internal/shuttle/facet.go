@@ -146,7 +146,7 @@ func ClearRuntimeField(f *felt.Felt, key string) {
 
 var configKeys = map[string]bool{
 	"kind": true, "host": true, "project_dir": true, "agent": true,
-	"effort": true, "chrome": true, "schedule": true, "pulse": true,
+	"effort": true, "chrome": true, "ultracode": true, "schedule": true, "pulse": true,
 	"role": true, "channel": true, "seat": true, "thread_parent": true, "change": true,
 }
 

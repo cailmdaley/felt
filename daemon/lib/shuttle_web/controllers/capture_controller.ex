@@ -48,6 +48,7 @@ defmodule ShuttleWeb.CaptureController do
                agent: params["agent"],
                effort: params["effort"],
                chrome: params["chrome"] == true,
+               ultracode: params["ultracode"] == true,
                message_id: params["message_id"]
              ) do
           {:ok, %{session: session, agent_id: agent_id} = launched} ->

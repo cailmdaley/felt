@@ -36,7 +36,7 @@ func TestAgentEnvResolveAndWholesaleMerge(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := AgentEnv{"CLAUDE_CODE_PROMPT_CACHE_TTL": "5m", "_EMPTY": "", "Mixed_1": "a' $b\n"}
-	rec, axes, err := reg.Resolve("claude-opus", "", false)
+	rec, axes, err := reg.Resolve("claude-opus", Axes{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,14 +64,14 @@ func TestAgentEnvResolveAndWholesaleMerge(t *testing.T) {
 	if !reflect.DeepEqual(output.Env, map[string]string(want)) {
 		t.Fatalf("JSON env: %s", data)
 	}
-	alias, _, err := reg.Resolve("custom-alias", "", false)
+	alias, _, err := reg.Resolve("custom-alias", Axes{})
 	if err != nil || alias.ID != "custom-alias" || alias.Env["Mixed_1"] != "alias" || alias.Env["_EMPTY"] != "" {
 		t.Fatalf("alias env: %+v, %v", alias, err)
 	}
 	// Launch metadata records the resolved id. Resolving that id on resume
 	// or capture must preserve an alias's environment overrides.
 	persisted := reg.NewResolvedAgent(alias, Axes{})
-	resumed, _, err := reg.Resolve(persisted.ID, "", false)
+	resumed, _, err := reg.Resolve(persisted.ID, Axes{})
 	if err != nil || !reflect.DeepEqual(resumed.Env, alias.Env) {
 		t.Fatalf("persisted alias env: %+v, %v", resumed, err)
 	}

@@ -21,7 +21,7 @@ import (
 //     axis-constraint metadata). The daemon's GET /api/v1/agents passes the JSON
 //     through to the browser's agent picker, which reads effort_levels /
 //     chrome_capable / default to build its constrained controls.
-//   - `shuttle agents resolve <name> [--effort E] [--chrome]` → the single
+//   - `shuttle agents resolve <name> [--effort E] [--chrome] [--ultracode]` → the single
 //     effective ResolvedAgent (base record + applied axes), the byte-identical
 //     shape `shuttle show -j` emits under shuttle.resolved.agent. The daemon's
 //     capture/stash path — the one resolution with no fiber on disk to carry a
@@ -118,14 +118,13 @@ stream.`,
 }
 
 func (a *app) shuttleAgentsResolveCmd() *cobra.Command {
-	var agentsResolveEffort string
-	var agentsResolveChrome bool
+	var axes shuttle.Axes
 	shuttleAgentsResolveCmd := &cobra.Command{
 		Use:   "resolve <agent>",
 		Short: "Resolve an agent name + axes to its effective record",
-		Long: `Resolve an agent name and the requested axes (effort, chrome) to the
+		Long: `Resolve an agent name and the requested axes (effort, chrome, ultracode) to the
 effective record the daemon launches: base cli/wrapper/model/extra_flags plus
-the post-overlay effort/chrome/headless. The output shape is identical to
+the post-overlay effort/chrome/ultracode/headless. The output shape is identical to
 ` + "`shuttle show -j`" + `'s shuttle.resolved.agent.
 
 Errors (non-zero exit) on an unknown agent, a dangling alias, or an axis the
@@ -137,11 +136,11 @@ from a successful resolve.`,
 			if err != nil {
 				return fmt.Errorf("loading agent registry: %w", err)
 			}
-			rec, axes, err := reg.Resolve(args[0], agentsResolveEffort, agentsResolveChrome)
+			rec, effective, err := reg.Resolve(args[0], axes)
 			if err != nil {
 				return err
 			}
-			resolved := reg.NewResolvedAgent(rec, axes)
+			resolved := reg.NewResolvedAgent(rec, effective)
 			if a.json {
 				return a.outputJSON(resolved)
 			}
@@ -158,6 +157,7 @@ from a successful resolve.`,
 				fmt.Fprintf(a.env.Stdout, "effort:      %s\n", resolved.Effort)
 			}
 			fmt.Fprintf(a.env.Stdout, "chrome:      %t\n", resolved.Chrome)
+			fmt.Fprintf(a.env.Stdout, "ultracode:   %t\n", resolved.Ultracode)
 			fmt.Fprintf(a.env.Stdout, "headless:    %t\n", resolved.Headless)
 			if resolved.ExtraFlags != "" {
 				fmt.Fprintf(a.env.Stdout, "extra_flags: %s\n", resolved.ExtraFlags)
@@ -165,10 +165,12 @@ from a successful resolve.`,
 			return nil
 		},
 	}
-	shuttleAgentsResolveCmd.Flags().StringVar(&agentsResolveEffort, "effort", "",
+	shuttleAgentsResolveCmd.Flags().StringVar(&axes.Effort, "effort", "",
 		"Effort axis token (validated against the agent's effort_levels)")
-	shuttleAgentsResolveCmd.Flags().BoolVar(&agentsResolveChrome, "chrome", false,
+	shuttleAgentsResolveCmd.Flags().BoolVar(&axes.Chrome, "chrome", false,
 		"Enable the chrome axis (claude harness only)")
+	shuttleAgentsResolveCmd.Flags().BoolVar(&axes.Ultracode, "ultracode", false,
+		"Enable the ultracode axis (claude harness only)")
 	return shuttleAgentsResolveCmd
 }
 
@@ -352,6 +354,9 @@ func formatAlias(a shuttle.AgentRecord, reg *shuttle.AgentRegistry) string {
 		}
 		if a.Axes.Chrome {
 			parts = append(parts, "chrome")
+		}
+		if a.Axes.Ultracode {
+			parts = append(parts, "ultracode")
 		}
 		if a.Axes.Headless {
 			parts = append(parts, "headless")

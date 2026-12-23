@@ -14,6 +14,7 @@ maintainer declares ([Versioning](docs/dev/releasing.md#versioning)).
 
 ### Added
 
+- **Ultracode for Claude agents.** `shuttle set <fiber> ultracode=true`, or the Ultracode switch beside Chrome in a thread's settings, runs a constitution's Claude workers with Claude Code's ultracode on, whatever their effort, so `effort=max ultracode=true` holds together. It applies to the next launch or resume; other harnesses refuse it.
 - **Shuttle: Now… in Rex** is one short list of what asks you, what was said to you, what is running and what ended in the last day. Choosing a thread shows its words right there, on a phone or a Mac: type to answer, open a file it sent or its session, or mark it read, and you are back in the list. An answer that does not arrive comes back in the box with the reason. Run `shuttle host rex-setup` after upgrading the daemon. `GET /api/v1/now` gives the same list to other tools.
 - **Start a thread on the agent you want, and keep a note, from Rex.** **Shuttle: New Thread With…** offers the agents your recent threads ran, each on its host, most used first. **Shuttle: Note…** files what you type under a thread and starts nothing. A new thread that is refused brings your words back with the reason.
 - **✶ New thread on the Desk page**, on a phone, in Rex and in a browser, opens the board's own form: agent, effort, host and project. The search's last row opens it with your words, and so does **Shuttle: New Thread Form…** in Rex. On a phone the form's controls are a thumb tall, and Rex there moves to the new thread.

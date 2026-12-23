@@ -20,7 +20,7 @@ func TestNewResolvedAgent_MatchesResolveBlock(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ResolveBlock(%s): %v", name, err)
 		}
-		rec, axes, err := reg.Resolve(name, "", false)
+		rec, axes, err := reg.Resolve(name, Axes{})
 		if err != nil {
 			t.Fatalf("Resolve(%s): %v", name, err)
 		}
@@ -48,20 +48,20 @@ func TestCodexModelFamily(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rec, axes, err := reg.Resolve(tt.name, "", false)
+			rec, axes, err := reg.Resolve(tt.name, Axes{})
 			if err != nil {
 				t.Fatalf("Resolve(%s): %v", tt.name, err)
 			}
 			if rec.Model != tt.model || axes.Effort != tt.defaultEffort {
 				t.Fatalf("Resolve(%s) = model %q effort %q, want %q/%q", tt.name, rec.Model, axes.Effort, tt.model, tt.defaultEffort)
 			}
-			if _, _, err := reg.Resolve(tt.name, tt.maxEffort, false); err != nil {
+			if _, _, err := reg.Resolve(tt.name, Axes{Effort: tt.maxEffort}); err != nil {
 				t.Fatalf("Resolve(%s, %s): %v", tt.name, tt.maxEffort, err)
 			}
 		})
 	}
 
-	if _, _, err := reg.Resolve("codex-luna", "ultra", false); err == nil {
+	if _, _, err := reg.Resolve("codex-luna", Axes{Effort: "ultra"}); err == nil {
 		t.Fatal("codex-luna should reject unsupported ultra effort")
 	}
 	if _, ok := reg.Find("gpt-5.5"); ok {

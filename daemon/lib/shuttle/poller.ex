@@ -3615,6 +3615,7 @@ defmodule Shuttle.Poller do
           agent: Keyword.get(opts, :agent),
           effort: Keyword.get(opts, :effort),
           chrome: Keyword.get(opts, :chrome) == true,
+          ultracode: Keyword.get(opts, :ultracode) == true,
           host: state.own_host_id
         )
     end

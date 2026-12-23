@@ -1,6 +1,7 @@
 package shuttle
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -98,15 +99,17 @@ func (e *AgentEnv) UnmarshalJSON(data []byte) error {
 }
 
 // Axes carries the orthogonal per-fiber dispatch axes beyond base agent: effort
-// (a token from the base agent's EffortLevels), chrome (claude harness only),
-// and headless (claude `-p` print mode, claude harness only). Used both as an
+// (a token from the base agent's EffortLevels), and three the claude harness
+// alone has: chrome, ultracode (Claude Code's standing opt-in to multi-agent
+// workflows, which holds beside any effort) and headless (`-p` print mode). Used both as an
 // alias record's overlay and as the resolved effective axes. Headless has no
 // shuttle:-block field — a fiber opts into print mode by naming a `*-headless`
 // alias agent, so it only ever arrives via the overlay.
 type Axes struct {
-	Effort   string `json:"effort,omitempty"`
-	Chrome   bool   `json:"chrome,omitempty"`
-	Headless bool   `json:"headless,omitempty"`
+	Effort    string `json:"effort,omitempty"`
+	Chrome    bool   `json:"chrome,omitempty"`
+	Ultracode bool   `json:"ultracode,omitempty"`
+	Headless  bool   `json:"headless,omitempty"`
 }
 
 // IsAlias reports whether this record is an alias (resolves to another agent).
@@ -211,11 +214,10 @@ func (r *AgentRegistry) Find(nameOrAlias string) (AgentRecord, bool) {
 
 // Resolve expands a fiber's agent name + block-declared axes into the base
 // agent and the effective axes, validating against the base agent's
-// constraints. blockEffort/"" and blockChrome/false are the values declared in
-// the shuttle: block; an alias record's Axes are overlaid beneath them (block
-// wins). Returns a descriptive error when the name is unknown, an alias dangles,
+// constraints. declared holds the axes the shuttle: block sets, zero where it
+// sets none; an alias record's Axes are overlaid beneath them (block wins). Returns a descriptive error when the name is unknown, an alias dangles,
 // or an axis violates a constraint.
-func (r *AgentRegistry) Resolve(name, blockEffort string, blockChrome bool) (AgentRecord, Axes, error) {
+func (r *AgentRegistry) Resolve(name string, declared Axes) (AgentRecord, Axes, error) {
 	rec, ok := r.Find(name)
 	if !ok {
 		return AgentRecord{}, Axes{}, r.NotAnAgent(name)
@@ -244,18 +246,13 @@ func (r *AgentRegistry) Resolve(name, blockEffort string, blockChrome bool) (Age
 		rec = base
 	}
 
-	effort := blockEffort
-	if effort == "" {
-		effort = overlay.Effort
+	eff := Axes{
+		Effort:    cmp.Or(declared.Effort, overlay.Effort, rec.DefaultEffort),
+		Chrome:    declared.Chrome || overlay.Chrome,
+		Ultracode: declared.Ultracode || overlay.Ultracode,
+		// Headless rides the overlay only — there is no block field for it.
+		Headless: overlay.Headless,
 	}
-	if effort == "" {
-		effort = rec.DefaultEffort
-	}
-	chrome := blockChrome || overlay.Chrome
-	// Headless rides the overlay only — there is no block field for it.
-	headless := overlay.Headless
-
-	eff := Axes{Effort: effort, Chrome: chrome, Headless: headless}
 	if err := r.validateAxes(rec, eff); err != nil {
 		return AgentRecord{}, Axes{}, err
 	}
@@ -274,6 +271,9 @@ func (r *AgentRegistry) validateAxes(base AgentRecord, eff Axes) error {
 	}
 	if eff.Chrome && !base.ChromeCapable {
 		return fmt.Errorf("chrome not supported by agent %q (claude harness only)", base.ID)
+	}
+	if eff.Ultracode && base.CLI != "claude" {
+		return fmt.Errorf("ultracode not supported by agent %q (claude harness only); ultracode=false turns it off", base.ID)
 	}
 	if eff.Headless && base.CLI != "claude" {
 		return fmt.Errorf("headless (-p print mode) not supported by agent %q (claude harness only)", base.ID)

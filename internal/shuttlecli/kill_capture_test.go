@@ -160,11 +160,11 @@ func TestCaptureLaunchesFromAPrompt(t *testing.T) {
 		t.Fatalf("sent %v %v", *paths, bodies.bodies)
 	}
 
-	out, err = runIn(t, env, "", "capture", "p", "--project-dir", project, "--agent", "a", "--effort", "high", "--chrome", "--json")
+	out, err = runIn(t, env, "", "capture", "p", "--project-dir", project, "--agent", "a", "--effort", "high", "--chrome", "--ultracode", "--json")
 	if err != nil || strings.TrimSpace(out) != reply {
 		t.Fatalf("--json: %v: %s", err, out)
 	}
-	want = map[string]any{"prompt": "p", "project_dir": project, "origin": "hub", "agent": "a", "effort": "high", "chrome": true}
+	want = map[string]any{"prompt": "p", "project_dir": project, "origin": "hub", "agent": "a", "effort": "high", "chrome": true, "ultracode": true}
 	if !reflect.DeepEqual(bodies.bodies[1], want) {
 		t.Fatalf("sent %v", bodies.bodies[1])
 	}

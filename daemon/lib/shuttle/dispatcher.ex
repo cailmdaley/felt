@@ -253,7 +253,8 @@ defmodule Shuttle.Dispatcher do
       fallback; fable is disabled and is never a default)
     * `:effort` — reasoning-effort token, validated against the agent's
       `effort_levels` (same contract as `shuttle.effort` on a fiber)
-    * `:chrome` — boolean; claude harness only (same as `shuttle.chrome`)
+    * `:chrome`, `:ultracode` — booleans; claude harness only (same as
+      `shuttle.chrome` and `shuttle.ultracode`)
     * `:host` — owning host id to stamp into the shuttle block (optional)
 
   Returns `{:ok, %{session:, session_uuid:, agent_id:}}` or `{:error, reason}`.
@@ -264,11 +265,10 @@ defmodule Shuttle.Dispatcher do
     work_dir = Keyword.fetch!(opts, :work_dir)
     felt_store = Keyword.get(opts, :felt_store, default_felt_store())
     agent_name = Keyword.get(opts, :agent) || "claude-opus"
-    effort = Keyword.get(opts, :effort)
-    chrome = Keyword.get(opts, :chrome) == true
+    axes = Keyword.take(opts, [:effort, :chrome, :ultracode])
     host = Keyword.get(opts, :host)
 
-    with {:ok, agent} <- resolve_agent_axes(agent_name, effort, chrome, runner),
+    with {:ok, agent} <- resolve_agent_axes(agent_name, axes, runner),
          :ok <- validate_agent(agent),
          :ok <- check_work_dir(work_dir),
          :ok <- preflight_terminal(agent, work_dir, runner) do
@@ -280,16 +280,17 @@ defmodule Shuttle.Dispatcher do
       session_uuid = if identity(agent) == "assigned", do: generate_uuid4()
 
       prompt =
-        render_capture_prompt(yap,
-          session: session,
-          felt_store: felt_store,
-          session_uuid: session_uuid,
-          agent_id: agent.id,
-          project_dir: work_dir,
-          host: host,
-          effort: effort,
-          chrome: chrome,
-          headless: agent[:headless] == true
+        render_capture_prompt(
+          yap,
+          [
+            session: session,
+            felt_store: felt_store,
+            session_uuid: session_uuid,
+            agent_id: agent.id,
+            project_dir: work_dir,
+            host: host,
+            headless: agent[:headless] == true
+          ] ++ axes
         )
 
       command = Agents.build_command(agent, prompt, session_id: session_uuid, work_dir: work_dir)
@@ -315,7 +316,7 @@ defmodule Shuttle.Dispatcher do
   # Resolves an agent name + axes with no fiber on disk (a capture, or
   # `Shuttle.SessionResume`'s ledger-named agent), so it shells shuttle — the
   # registry owner — rather than re-resolving locally:
-  #   shuttle agents resolve <name> [--effort <E>] [--chrome] --json
+  #   shuttle agents resolve <name> [--effort <E>] [--chrome] [--ultracode] --json
   # emits the same shape inlines as `shuttle.resolved.agent`. The daemon turns
   # it into a command record via from_resolved/1. shuttle exits non-zero with a
   # descriptive diagnostic on an unknown agent / dangling alias / unsupported
@@ -323,11 +324,14 @@ defmodule Shuttle.Dispatcher do
   # answer 422 without string-sniffing. Other capture failures stay 500-shaped.
   # Routed through the injected `runner` so tests need no live shuttle process.
   @doc false
-  def resolve_agent_axes(agent_name, effort, chrome, runner) do
+  def resolve_agent_axes(agent_name, axes, runner) do
+    effort = axes[:effort]
+
     args =
       ["agents", "resolve", agent_name] ++
         if(is_binary(effort) and effort != "", do: ["--effort", effort], else: []) ++
-        if(chrome, do: ["--chrome"], else: []) ++
+        if(axes[:chrome], do: ["--chrome"], else: []) ++
+        if(axes[:ultracode], do: ["--ultracode"], else: []) ++
         ["--json"]
 
     # `stderr_to_stdout: true` keeps successful resolved JSON and a refused

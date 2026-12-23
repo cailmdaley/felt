@@ -141,6 +141,7 @@ Settable fields on `shuttle set`:
 | `agent=<id>` | Registry agent id or alias (`shuttle agents` lists valid ids) |
 | `effort=<level>` | Effort override (empty resets to agent default) |
 | `chrome=true\|false` | Claude worker browser access |
+| `ultracode=true\|false` | Claude Code's ultracode, beside any effort (Claude agents only) |
 | `project_dir=<dir>` | Worker directory on the owning host |
 | `kind=oneshot\|standing` | Constitution kind (`standing` requires `schedule`) |
 | `schedule="<cron>"`, `tz=<zone>` | 5-field cron schedule and IANA timezone |
@@ -195,7 +196,7 @@ Inside a worker, omitting `<fiber>` targets the worker's own fiber (resolved fro
 | `shuttle agents`, `shuttle agents resolve <agent>`, `shuttle agents init`, `shuttle agents effort <agent> <level>` | Inspect or manage `~/.config/shuttle/agents.json` ([Configuring agents](../shuttle/configuration.md#configuring-agents)) |
 | `shuttle quota` | Report live subscription headroom across Claude Max, Antigravity (`agy usage --json`), and GitHub Copilot (`--no-network`, `--json`) |
 | `shuttle change <fiber> [--pr N \| --base B \| --list]` | Bake a `.change.json` diff + optional `--story` companion (or `--cache`, `--check`, `--list` PRs from `shuttle.change.prs`, `--head`, `--repo`, `--name`, `--json`). See [Changes](../concepts/changes.md) |
-| `shuttle capture <prompt> --project-dir <dir>` | Launch a worker from a prompt to file and take its own fiber (`--host`, `--agent`, `--effort`, `--chrome`, `--json`) |
+| `shuttle capture <prompt> --project-dir <dir>` | Launch a worker from a prompt to file and take its own fiber (`--host`, `--agent`, `--effort`, `--chrome`, `--ultracode`, `--json`) |
 | `shuttle dispatch <fiber>` | Request immediate dispatch (`--ad-hoc`, `--force`, `--carry`, `--message`, `--message-file`) |
 | `shuttle kill <fiber\|terminal>` | Stop a live worker or fiberless terminal (e.g. `capture-…`) without changing fiber status (`--host`, `--json`) |
 

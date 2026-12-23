@@ -830,13 +830,23 @@ describe('the thread page', () => {
     const chromePost = JSON.parse(posts().filter(each => each.url === '/api/v1/lifecycle').at(-1)!.body!) as Record<string, unknown>
     expect(chromePost).toMatchObject({ action: 'set-agent', origin: WORKSPACE_HOST, chrome: true })
 
-    // Changing agent to codex-5 disables/hides Chrome and posts the changed axes together.
+    // So does Ultracode, which leaves the effort alone.
+    const ultracodeInput = panel.querySelector<HTMLInputElement>('.kbn-ctl-ultracode input')!
+    ultracodeInput.checked = true
+    ultracodeInput.dispatchEvent(new Event('change', { bubbles: true }))
+    await settle(); await settle()
+    const ultracodePost = JSON.parse(posts().filter(each => each.url === '/api/v1/lifecycle').at(-1)!.body!) as Record<string, unknown>
+    expect(ultracodePost).toMatchObject({ action: 'set-agent', origin: WORKSPACE_HOST, ultracode: true })
+    expect(ultracodePost).not.toHaveProperty('effort')
+
+    // Changing agent to codex-5 disables/hides both switches and posts the changed axes together.
     agentSelect.value = 'codex-5'
     agentSelect.dispatchEvent(new Event('change', { bubbles: true }))
     await settle(); await settle()
     const agentPost = JSON.parse(posts().filter(each => each.url === '/api/v1/lifecycle').at(-1)!.body!) as Record<string, unknown>
-    expect(agentPost).toMatchObject({ action: 'set-agent', origin: WORKSPACE_HOST, agent: 'codex-5', chrome: false })
+    expect(agentPost).toMatchObject({ action: 'set-agent', origin: WORKSPACE_HOST, agent: 'codex-5', chrome: false, ultracode: false })
     expect(chromeInput.parentElement!.hidden).toBe(true)
+    expect(ultracodeInput.parentElement!.hidden).toBe(true)
 
     // Re-rendering with the same feed card reference does not clobber optimistic saved settings.
     ;(document.activeElement as HTMLElement | null)?.blur?.()

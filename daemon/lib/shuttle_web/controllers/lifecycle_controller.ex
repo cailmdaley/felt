@@ -260,11 +260,11 @@ defmodule ShuttleWeb.LifecycleController do
   defp args_for("set-model", %{"fiber" => fiber, "agent" => agent}),
     do: {:ok, ["set-agent", fiber, agent]}
 
-  # set-agent composes base agent × effort × chrome in one validated write.
-  # The agent positional is optional (omit to mutate only axes); effort and
-  # chrome are forwarded only when present so an unspecified axis is left
-  # untouched. Chrome renders `--chrome` / `--chrome=false` (cobra reads
-  # Changed), and effort passes through verbatim — including `--effort ""` to
+  # set-agent composes base agent × effort × chrome × ultracode in one
+  # validated write. The agent positional is optional (omit to mutate only
+  # axes); each axis is forwarded only when present so an unspecified one is
+  # left untouched. A switch renders `--chrome=true` / `--chrome=false` (cobra
+  # reads Changed), and effort passes through verbatim — including `--effort ""` to
   # clear back to the harness default.
   defp args_for("set-agent", %{"fiber" => fiber} = params) do
     args = ["set-agent", fiber]
@@ -282,10 +282,8 @@ defmodule ShuttleWeb.LifecycleController do
       end
 
     args =
-      case params do
-        %{"chrome" => chrome} when is_boolean(chrome) -> args ++ ["--chrome=#{chrome}"]
-        _ -> args
-      end
+      args ++
+        for key <- ["chrome", "ultracode"], is_boolean(params[key]), do: "--#{key}=#{params[key]}"
 
     {:ok, add_string_flag(args, "--project-dir", params["project_dir"])}
   end

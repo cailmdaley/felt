@@ -11,6 +11,7 @@ export interface CaptureRequestInput {
   agent: string
   effort?: string
   chrome?: boolean
+  ultracode?: boolean
   /** The app whose Rex moves to the new thread; none moves without it. */
   showIn?: 'ios' | 'macos'
 }
@@ -38,6 +39,7 @@ export function captureRequestBody(input: CaptureRequestInput): Record<string, u
     agent: input.agent,
     ...(input.effort ? { effort: input.effort } : {}),
     ...(input.chrome ? { chrome: true } : {}),
+    ...(input.ultracode ? { ultracode: true } : {}),
     ...(input.showIn ? { focus: true, platform: input.showIn } : {}),
   }
 }

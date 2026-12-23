@@ -114,7 +114,7 @@ shuttle arm <fiber> --schedule "0 9 * * 1-5" --tz Europe/Paris --project-dir <di
 shuttle arm <fiber>                              # from any state: a draft or resting card arms, a closed one reopens,
                                                  # a standing one resumes its schedule from the next tick
 shuttle set <fiber>                              # every settable field and its value
-shuttle set <fiber> agent=<id> effort=high       # kind=, schedule=, tz=, role=, seat=, channel=, outcome=, host=, project_dir=
+shuttle set <fiber> agent=<id> effort=high       # ultracode=, kind=, schedule=, tz=, role=, seat=, channel=, outcome=, host=, project_dir=
 shuttle pause <fiber>                            # back to draft, schedule kept; kills a live worker unless --no-kill
 shuttle rest <fiber>                             # into Resting without review; pauses a standing schedule; stops a live worker
 shuttle close <fiber> [--temper|--discard]       # standing: --temper ends the current run, --discard retires it

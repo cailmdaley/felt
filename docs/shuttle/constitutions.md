@@ -85,12 +85,12 @@ Updates `kind`/`schedule`/`tz` in place without touching `runtime:` or felt life
 
 | Family | Built-in ids | Notes |
 | --- | --- | --- |
-| Claude | `claude-opus` (default), `claude-sonnet`, `claude-fable`, `claude-haiku` | `chrome=true` enables browser access. |
+| Claude | `claude-opus` (default), `claude-sonnet`, `claude-fable`, `claude-haiku` | `chrome=true` enables browser access; `ultracode=true` turns on Claude Code's ultracode, which plans a multi-agent workflow for every substantive task, beside any `effort`. |
 | Codex | `codex-astra`, `codex-terra`, `codex-sol`, `codex-luna` | Launched with `--approve-for-me`. |
 | Pi | `pi-luna`, `pi-haiku`, `pi-sonnet`, `pi-opus`, `pi-fable`, `pi-grok`, `pi-gemini-flash`, `pi-kimi`, `pi-deepseek-flash`, `pi-glm-flash`, `pi-union-alpha` | Claude models use Pi's `/login anthropic`. |
 | Antigravity | `agy-neon`, `agy-argon`, `agy-flash` | Launched with `--dangerously-skip-permissions`. |
 
-Layer `effort` and `chrome` via `shuttle set <fiber> agent=claude-opus effort=high chrome=true`. Customize per host in `~/.config/shuttle/agents.json` ([Configuring agents](configuration.md#configuring-agents)).
+Layer `effort`, `chrome` and `ultracode` via `shuttle set <fiber> agent=claude-opus effort=max ultracode=true`. They apply to the next launch or resume; a running worker keeps what it started with. Customize per host in `~/.config/shuttle/agents.json` ([Configuring agents](configuration.md#configuring-agents)).
 
 ## Required gates
 

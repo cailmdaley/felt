@@ -59,13 +59,15 @@ type Block struct {
 	// Shuttle execution always uses the host's terminal backend.
 	Surface string `json:"surface,omitempty" yaml:"surface,omitempty"`
 	// Orthogonal dispatch axes layered on top of Agent (the base id). Effort is
-	// a token validated against the resolved base agent's allowed set; Chrome is
-	// claude-only. Both optional — omitted means the harness/registry default.
-	Effort   string    `json:"effort,omitempty" yaml:"effort,omitempty"`
-	Chrome   bool      `json:"chrome,omitempty" yaml:"chrome,omitempty"`
-	Schedule *Schedule `json:"schedule,omitempty" yaml:"schedule,omitempty"`
-	Pulse    *Pulse    `json:"pulse,omitempty" yaml:"pulse,omitempty"`
-	Ask      *Ask      `json:"ask,omitempty" yaml:"ask,omitempty"`
+	// a token validated against the resolved base agent's allowed set; Chrome and
+	// Ultracode are claude-only. All optional — omitted means the
+	// harness/registry default.
+	Effort    string    `json:"effort,omitempty" yaml:"effort,omitempty"`
+	Chrome    bool      `json:"chrome,omitempty" yaml:"chrome,omitempty"`
+	Ultracode bool      `json:"ultracode,omitempty" yaml:"ultracode,omitempty"`
+	Schedule  *Schedule `json:"schedule,omitempty" yaml:"schedule,omitempty"`
+	Pulse     *Pulse    `json:"pulse,omitempty" yaml:"pulse,omitempty"`
+	Ask       *Ask      `json:"ask,omitempty" yaml:"ask,omitempty"`
 	// Review is an orchestrator's mark sending a closed thread to the human's
 	// review (`shuttle close --review`). Reopening clears it.
 	Review *Review `json:"review,omitempty" yaml:"review,omitempty"`
@@ -89,6 +91,11 @@ type Block struct {
 	// it, the change is project_dir's checked-out branch against the remote's
 	// default branch.
 	Change *ChangeSpec `json:"change,omitempty" yaml:"change,omitempty"`
+}
+
+// Axes are the dispatch axes the block declares.
+func (b *Block) Axes() Axes {
+	return Axes{Effort: b.Effort, Chrome: b.Chrome, Ultracode: b.Ultracode}
 }
 
 // ChangeSpec names a constitution's change: the checkout holding it, the
@@ -223,7 +230,7 @@ func Validate(b *Block, agents *AgentRegistry) ValidationErrors {
 		add("kind", fmt.Sprintf("must be one of %v, got %q", ValidKinds, b.Kind))
 	}
 
-	if agents != nil && (b.Agent != "" || b.Effort != "" || b.Chrome) {
+	if agents != nil && (b.Agent != "" || b.Axes() != Axes{}) {
 		// Resolve the named agent (or registry default when unnamed) together
 		// with the block's axes, surfacing unknown-agent, dangling-alias, and
 		// axis-constraint violations in one shot.
@@ -233,7 +240,7 @@ func Validate(b *Block, agents *AgentRegistry) ValidationErrors {
 				name = def.ID
 			}
 		}
-		_, _, err := agents.Resolve(name, b.Effort, b.Chrome)
+		_, _, err := agents.Resolve(name, b.Axes())
 		if err != nil {
 			add("agent", err.Error())
 		}
@@ -286,7 +293,7 @@ func Validate(b *Block, agents *AgentRegistry) ValidationErrors {
 				}
 			}
 			if name != "" {
-				rec, _, err := agents.Resolve(name, b.Effort, b.Chrome)
+				rec, _, err := agents.Resolve(name, b.Axes())
 				if f, known := harness.Lookup(rec.CLI); err == nil && known && !f.IdleSignal {
 					add("pulse", "requires an agent whose harness reports idle (idle-only wake support)")
 				}

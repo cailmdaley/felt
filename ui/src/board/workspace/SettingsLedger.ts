@@ -134,6 +134,7 @@ export interface StripFacts {
   actor: { text: string; agent: boolean }
   effort?: string
   chrome: boolean
+  ultracode: boolean
   seat?: { text: string; title: string }
   cadence?: { text: string; title?: string }
   place?: { text: string; title: string }
@@ -176,6 +177,7 @@ export function stripFacts(card: KanbanCard, nowMs: number = Date.now()): StripF
     actor: { text: agent ? (card.shuttleAgent ?? 'agent') : 'me', agent },
     effort: agent ? card.shuttleEffort : undefined,
     chrome: agent && card.shuttleChrome === true,
+    ultracode: agent && card.shuttleUltracode === true,
     seat: card.shuttleSeat === true && card.shuttleRole
       ? { text: `seat of ${card.shuttleRole}`, title: `A seat of roles/${card.shuttleRole}: a worker here sits in that office.` }
       : undefined,
@@ -215,7 +217,7 @@ function buildStrip(card: KanbanCard): HTMLElement {
   actor.className = facts.actor.agent ? 'kbn-ctl-agent' : 'kbn-ctl-you'
   actor.textContent = facts.actor.text
   who.append(actor)
-  for (const extra of [facts.effort, facts.chrome ? 'chrome' : undefined]) {
+  for (const extra of [facts.effort, facts.ultracode ? 'ultracode' : undefined, facts.chrome ? 'chrome' : undefined]) {
     if (!extra) continue
     const el = document.createElement('span')
     el.className = 'kbn-ctl-effort'
@@ -327,7 +329,7 @@ export class SettingsLedger {
     const reseed = (fn: () => void): void => { reseeders.push(fn) }
     if (own) this.syncFields = (view) => {
       if (ledger.contains(document.activeElement) || this.saves.pending > 0 || this.settingStep) return
-      for (const key of ['name', 'due', 'storedHorizon', 'isCycle', 'shuttleAgent', 'shuttleEffort', 'shuttleChrome', 'shuttleKind', 'shuttleSchedule', 'shuttleTz', 'scheduleText', 'nextLaunchAt', 'inheritedProjectDir'] as const) {
+      for (const key of ['name', 'due', 'storedHorizon', 'isCycle', 'shuttleAgent', 'shuttleEffort', 'shuttleChrome', 'shuttleUltracode', 'shuttleKind', 'shuttleSchedule', 'shuttleTz', 'scheduleText', 'nextLaunchAt', 'inheritedProjectDir'] as const) {
         Object.assign(card, { [key]: view[key] })
       }
       for (const sync of reseeders) sync()
@@ -393,7 +395,7 @@ export class SettingsLedger {
 
   /**
    * The worker half of the ledger — what the next launch reads. Agent axes
-   * (base × effort × chrome × session) commit through `commitAxes` → the
+   * (base × effort × chrome × ultracode × session) commit through `commitAxes` → the
    * daemon's `set-agent` action, which preserves session identity and review
    * history. Kind and schedule go through `livePatch` → `reshape`, which
    * rewrites the shape keys alone and leaves agent, status and outcome where
@@ -431,8 +433,11 @@ export class SettingsLedger {
 
     const chrome = ctlToggle('Chrome', 'kbn-ctl-chrome')
     chrome.input.checked = card.shuttleChrome === true
-    // Until the registry says which agents take it, show Chrome where it is on.
+    // Until the registry says which agents take it, show a switch where it is on.
     chrome.label.hidden = !chrome.input.checked
+    const ultracode = ctlToggle('Ultracode', 'kbn-ctl-ultracode')
+    ultracode.input.checked = card.shuttleUltracode === true
+    ultracode.label.hidden = !ultracode.input.checked
 
     if (!shuttleManaged) {
       const promote = ctlButton('Promote', 'kbn-ctl-send')
@@ -453,8 +458,8 @@ export class SettingsLedger {
       // block to write to yet.
       void loadAgentPicker({
         base: this.shuttleBase,
-        controls: { agentSelect, effortSelect, chromeToggle: chrome.input },
-        current: { agent: '', effort: '', chrome: false },
+        controls: { agentSelect, effortSelect, chromeToggle: chrome.input, ultracodeToggle: ultracode.input },
+        current: { agent: '', effort: '', chrome: false, ultracode: false },
         onCommit: async () => true,
         isDisposed: () => this.disposed,
         scheduleCommit: (axis, fn, keyboard) => this.deferSetting(axis, fn, keyboard),
@@ -462,7 +467,7 @@ export class SettingsLedger {
       return col
     }
 
-    col.append(field('Agent', agentSelect, effortSelect, chrome.label))
+    col.append(field('Agent', agentSelect, effortSelect, chrome.label, ultracode.label))
 
     const hostMove = new HostMoveControl({
       base: this.shuttleBase,
@@ -486,11 +491,12 @@ export class SettingsLedger {
     col.append(hostMove.row, hostMove.confirmRow)
     void loadAgentPicker({
       base: this.shuttleBase,
-      controls: { agentSelect, effortSelect, chromeToggle: chrome.input },
+      controls: { agentSelect, effortSelect, chromeToggle: chrome.input, ultracodeToggle: ultracode.input },
       current: {
         agent: card.shuttleAgent ?? '',
         effort: card.shuttleEffort ?? '',
         chrome: card.shuttleChrome ?? false,
+        ultracode: card.shuttleUltracode ?? false,
       },
       onCommit: async (axes) => {
         const ok = await this.commitAxes(card, axes)
@@ -499,6 +505,7 @@ export class SettingsLedger {
           if ('agent' in axes) patch.shuttleAgent = axes.agent
           if ('effort' in axes) patch.shuttleEffort = axes.effort || undefined
           if ('chrome' in axes) patch.shuttleChrome = axes.chrome
+          if ('ultracode' in axes) patch.shuttleUltracode = axes.ultracode
           reflect(patch)
         }
         return ok
@@ -508,7 +515,7 @@ export class SettingsLedger {
     }).then(sync => {
       if (!sync) return
       const reset = (): void => sync({ agent: card.shuttleAgent ?? '', effort: card.shuttleEffort ?? '',
-        chrome: card.shuttleChrome ?? false })
+        chrome: card.shuttleChrome ?? false, ultracode: card.shuttleUltracode ?? false })
       reseed(reset)
       reset()
       if (!card.shuttleEffort && effortSelect.value) reflect({ shuttleEffort: effortSelect.value })

@@ -432,7 +432,7 @@ defmodule Shuttle.SessionResume do
   end
 
   defp resolve_agent(id, runner) do
-    Dispatcher.resolve_agent_axes(id, nil, false, runner)
+    Dispatcher.resolve_agent_axes(id, [], runner)
   rescue
     _ -> :error
   end

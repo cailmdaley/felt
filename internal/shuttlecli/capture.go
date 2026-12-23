@@ -12,7 +12,7 @@ import (
 
 func (a *app) captureCmd() *cobra.Command {
 	var projectDir, host, agent, effort string
-	var chrome bool
+	var chrome, ultracode bool
 	cmd := &cobra.Command{
 		Use:   "capture <prompt>",
 		Short: "Launch an agent from a prompt; it files and claims its own fiber",
@@ -57,6 +57,9 @@ a directory there. --agent and --effort default to the registry's choices.
 			if chrome {
 				payload["chrome"] = true
 			}
+			if ultracode {
+				payload["ultracode"] = true
+			}
 			body, err := a.postToOwner(cmd, quoted, owner, "/api/v1/capture", payload)
 			if err != nil {
 				return err
@@ -86,6 +89,7 @@ a directory there. --agent and --effort default to the registry's choices.
 	cmd.Flags().StringVar(&agent, "agent", "", "Agent registry id (default: the registry's)")
 	cmd.Flags().StringVar(&effort, "effort", "", "Effort level (default: the agent's)")
 	cmd.Flags().BoolVar(&chrome, "chrome", false, "Launch with the browser enabled")
+	cmd.Flags().BoolVar(&ultracode, "ultracode", false, "Launch with Claude Code's ultracode on (Claude agents only)")
 	_ = cmd.MarkFlagRequired("project-dir")
 	return cmd
 }

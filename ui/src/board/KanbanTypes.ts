@@ -184,6 +184,8 @@ export interface KanbanCard {
    * fiber page's agent picker.
    */
   shuttleChrome?: boolean
+  /** `shuttle.ultracode` — Claude Code's ultracode, beside any effort (claude harness only). */
+  shuttleUltracode?: boolean
 
   workerAgent?: string
   /**

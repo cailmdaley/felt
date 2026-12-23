@@ -7,6 +7,7 @@ export interface AgentAxes {
   agent: string
   effort: string
   chrome: boolean
+  ultracode: boolean
 }
 
 export function ctlButton(label: string, cls: string): HTMLButtonElement {
@@ -143,6 +144,7 @@ export interface AgentPickerOptions {
     agentSelect: HTMLSelectElement
     effortSelect: HTMLSelectElement
     chromeToggle: HTMLInputElement
+    ultracodeToggle: HTMLInputElement
   }
   current: AgentAxes | (() => AgentAxes)
   onCommit: (axes: Partial<AgentAxes>) => Promise<boolean>
@@ -153,20 +155,23 @@ export interface AgentPickerOptions {
 
 /**
  * Fetch `/api/v1/agents` (optionally scoped to `originId` with local fallback),
- * populate the grouped agent/effort/chrome controls, and wire optimistic axis
+ * populate the grouped agent/effort/chrome/ultracode controls, and wire optimistic axis
  * commits with per-axis rollback on refusal. Returns a `sync(axes)` reseeder
  * when the registry loaded, or `undefined` if unavailable/disposed.
  */
 export async function loadAgentPicker(opts: AgentPickerOptions): Promise<((axes: AgentAxes) => void) | undefined> {
-  const { agentSelect, effortSelect, chromeToggle } = opts.controls
-  const chromeChip = chromeToggle.parentElement
+  const { agentSelect, effortSelect, chromeToggle, ultracodeToggle } = opts.controls
+  const switches = [
+    { axis: 'chrome', input: chromeToggle, taken: (rec?: AgentEntry) => rec?.chrome_capable ?? false },
+    { axis: 'ultracode', input: ultracodeToggle, taken: (rec?: AgentEntry) => rec?.cli === 'claude' },
+  ] as const
   const freeze = (why: string): void => {
     if (opts.onUnavailable) {
       effortSelect.hidden = effortSelect.options.length === 0
       agentSelect.title = why
       opts.onUnavailable(why)
     } else {
-      for (const el of [agentSelect, effortSelect, chromeToggle]) el.disabled = true
+      for (const el of [agentSelect, effortSelect, chromeToggle, ultracodeToggle]) el.disabled = true
       effortSelect.hidden = effortSelect.options.length === 0
       agentSelect.title = why
     }
@@ -234,16 +239,25 @@ export async function loadAgentPicker(opts: AgentPickerOptions): Promise<((axes:
         ? rec.default_effort
         : ''
 
-    const chromeOk = rec?.chrome_capable ?? false
-    chromeToggle.disabled = !chromeOk
-    if (!chromeOk) chromeToggle.checked = false
-    if (chromeChip) chromeChip.hidden = !chromeOk
+    for (const { input, taken } of switches) {
+      const ok = taken(rec)
+      input.disabled = !ok
+      if (!ok) input.checked = false
+      if (input.parentElement) input.parentElement.hidden = !ok
+    }
   }
+  const paintSwitches = (axes: AgentAxes): void => {
+    for (const { axis, input } of switches) input.checked = axes[axis] && !input.disabled
+  }
+  const shown = (): AgentAxes => ({
+    agent: selectedAgent(), effort: effortSelect.value,
+    chrome: chromeToggle.checked, ultracode: ultracodeToggle.checked,
+  })
 
   syncDependents(selectedAgent() || current.agent, current.effort)
-  chromeToggle.checked = current.chrome && !chromeToggle.disabled
+  paintSwitches(current)
 
-  let landed: AgentAxes = { agent: selectedAgent(), effort: effortSelect.value, chrome: chromeToggle.checked }
+  let landed = shown()
   let intended: AgentAxes = { ...landed }
   let revision = 0
   const axisRequests: Partial<Record<keyof AgentAxes, number>> = {}
@@ -254,8 +268,8 @@ export async function loadAgentPicker(opts: AgentPickerOptions): Promise<((axes:
     }
     agentSelect.value = axes.agent || defaultAgent || ''
     syncDependents(selectedAgent(), axes.effort)
-    chromeToggle.checked = axes.chrome && !chromeToggle.disabled
-    return { agent: selectedAgent(), effort: effortSelect.value, chrome: chromeToggle.checked }
+    paintSwitches(axes)
+    return shown()
   }
 
   const sync = (axes: AgentAxes): void => {
@@ -264,7 +278,7 @@ export async function loadAgentPicker(opts: AgentPickerOptions): Promise<((axes:
   }
 
   const commit = (axis: keyof AgentAxes): void => {
-    const axes: AgentAxes = { agent: selectedAgent(), effort: effortSelect.value, chrome: chromeToggle.checked }
+    const axes = shown()
     const patch: Partial<AgentAxes> = axis === 'agent'
       ? Object.fromEntries(Object.entries(axes).filter(([key, value]) => value !== intended[key as keyof AgentAxes]))
       : { [axis]: axes[axis] }
@@ -300,11 +314,10 @@ export async function loadAgentPicker(opts: AgentPickerOptions): Promise<((axes:
 
   agentSelect.addEventListener('change', () => {
     syncDependents(selectedAgent(), '')
-    chromeToggle.checked = chromeToggle.checked && !chromeToggle.disabled
     dispatch('agent')
   })
   effortSelect.addEventListener('change', () => dispatch('effort'))
-  chromeToggle.addEventListener('change', () => dispatch('chrome', false))
+  for (const { axis, input } of switches) input.addEventListener('change', () => dispatch(axis, false))
   return sync
 }
 
