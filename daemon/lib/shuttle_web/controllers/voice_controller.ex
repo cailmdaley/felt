@@ -1,7 +1,13 @@
 defmodule ShuttleWeb.VoiceController do
   @moduledoc "Recorder-addressed live voice state and controls."
   use Phoenix.Controller, formats: [:json]
-  alias Shuttle.{RecorderRouter, Voice}
+  alias Shuttle.{RecorderRouter, RexFocus, Voice}
+  alias ShuttleWeb.BoardVersion
+
+  # How often a stream looks for a changed board, and how many looks in a row
+  # may find nothing before a comment holds the connection.
+  @look_ms 1_000
+  @quiet_looks 15
 
   def show(conn, params), do: route(conn, params, :show, "/api/v1/voice")
   def update(conn, params), do: route(conn, params, :update, "/api/v1/voice")
@@ -10,10 +16,34 @@ defmodule ShuttleWeb.VoiceController do
   def discard(conn, params), do: route(conn, params, :discard, "/api/v1/voice/discard")
   def recover(conn, params), do: route(conn, params, :recover, "/api/v1/voice/recover")
 
+  @max_watch_seconds 300
+
+  @doc """
+  `POST /api/v1/voice/watch {recorder, seconds}`: a listening recorder asks this
+  host to report when the phone opens a thread in its Rex. It ends by itself.
+  """
+  def watch(conn, %{"recorder" => recorder, "seconds" => seconds})
+      when is_binary(recorder) and is_integer(seconds) and seconds in 1..@max_watch_seconds do
+    case Shuttle.OriginRouter.route_host(recorder) do
+      {:remote, _} ->
+        RexFocus.watch(recorder, seconds)
+        json(conn, %{ok: true})
+
+      _ ->
+        conn |> put_status(400) |> json(%{error: "recorder must be another host in this fleet"})
+    end
+  end
+
+  def watch(conn, _params),
+    do: conn |> put_status(400) |> json(%{error: "recorder and seconds are required"})
+
   @doc """
   The board's one live stream. Streams the target as server-sent `target` events,
   the current one on connect, while the recorder is on this host. Every stream
-  carries `page` events from `open/2`. A comment every 15 s holds the connection.
+  carries `page` events from `open/2`, and a bare `board` event on connect and
+  within a second of any change to what the live composite and the family board
+  serve (`ShuttleWeb.BoardVersion`), for the page to read them again. A comment
+  every 15 s holds the connection.
   """
   def events(conn, params) do
     recorder =
@@ -29,12 +59,10 @@ defmodule ShuttleWeb.VoiceController do
       |> put_resp_header("x-accel-buffering", "no")
       |> send_chunked(200)
 
-    first = if recorder, do: event("target", Voice.snapshot().target), else: ": open\n\n"
-
-    case chunk(conn, first) do
-      {:ok, conn} -> stream(conn)
-      {:error, _} -> conn
-    end
+    # Looked at before the page is told to read, so no change falls between.
+    board = BoardVersion.current()
+    target = if recorder, do: event("target", Voice.snapshot().target), else: ""
+    write(conn, target <> event("board", %{}), board)
   end
 
   @doc """
@@ -76,18 +104,24 @@ defmodule ShuttleWeb.VoiceController do
     end
   end
 
-  defp stream(conn) do
-    next =
-      receive do
-        {:voice_target, target} -> event("target", target)
-        {:board_open, open} -> event("page", open)
-      after
-        15_000 -> ": keepalive\n\n"
-      end
-
-    case chunk(conn, next) do
-      {:ok, conn} -> stream(conn)
+  defp write(conn, chunk, board) do
+    case chunk(conn, chunk) do
+      {:ok, conn} -> stream(conn, board, 0)
       {:error, _} -> conn
+    end
+  end
+
+  defp stream(conn, board, quiet) do
+    receive do
+      {:voice_target, target} -> write(conn, event("target", target), board)
+      {:board_open, open} -> write(conn, event("page", open), board)
+    after
+      @look_ms ->
+        case BoardVersion.current() do
+          ^board when quiet + 1 < @quiet_looks -> stream(conn, board, quiet + 1)
+          ^board -> write(conn, ": keepalive\n\n", board)
+          moved -> write(conn, event("board", %{}), moved)
+        end
     end
   end
 
@@ -135,6 +169,12 @@ defmodule ShuttleWeb.VoiceController do
 
   defp local(:show, _params), do: {:ok, Voice.show()}
   defp local(:transcript, params), do: Shuttle.Voice.Transcript.read(params)
+
+  # Another host's daemon saw the phone open a thread there.
+  defp local(:target, %{"phone" => true, "fiber_id" => id} = params) when is_binary(id) do
+    RexFocus.phone_took(Map.take(params, ~w(fiber_id origin name)))
+    {:ok, Voice.show()}
+  end
 
   defp local(:target, params) do
     with {:ok, _} <- Voice.target(Map.put(params, "source", "board")), do: {:ok, Voice.show()}

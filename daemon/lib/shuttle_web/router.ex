@@ -27,6 +27,7 @@ defmodule ShuttleWeb.Router do
     get("/voice/transcript", VoiceController, :transcript)
     post("/voice", VoiceController, :update)
     post("/voice/target", VoiceController, :target)
+    post("/voice/watch", VoiceController, :watch)
     post("/voice/toggle", VoiceController, :toggle)
     post("/voice/discard", VoiceController, :discard)
     post("/voice/recover", VoiceController, :recover)
@@ -53,9 +54,12 @@ defmodule ShuttleWeb.Router do
     post("/rex/page-focus", RexPageFocusController, :create)
     # Fleet-wide items and focused-thread lifecycle actions for Rex's native palette.
     get("/palette", PaletteController, :show)
+    # What waits on the human, what runs and what just ended, for Rex's Now list.
+    get("/now", NowController, :show)
     # A global page in Rex reports the thread its lifecycle keys act on.
     post("/palette/focus", PaletteController, :focus)
     get("/map/terrain", MapTerrainController, :show)
+    get("/map/names", MapTerrainController, :names)
     get("/map/citers", MapTerrainController, :citers)
     post("/terminal/reveal", AttachController, :reveal)
     # Start (or find) the tmux session resuming a past harness session on THIS

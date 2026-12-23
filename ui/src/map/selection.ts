@@ -179,7 +179,7 @@ export function stateWord(city: Pick<PlacedCity, 'state' | 'tempered'>): string 
     case 'ask':
       return 'Asking'
     case 'review':
-      return 'In review'
+      return 'Finished'
     case 'working':
       return 'Working'
     case 'resting':
@@ -530,8 +530,8 @@ function continentView(continent: PlacedContinent, atlas: AtlasLayout, ctx: Sele
   const sections: Section[] = []
   for (const [state, title] of [
     ['ask', 'Asking'],
-    ['review', 'In review'],
     ['working', 'Working'],
+    ['review', 'Finished'],
     ['resting', 'Resting'],
     ['draft', 'Drafts'],
   ] as const) {
@@ -544,7 +544,6 @@ function continentView(continent: PlacedContinent, atlas: AtlasLayout, ctx: Sele
   if (untended) sections.push(untended.section)
   const own = ownFiber(continent.id, continent.name, { kind: 'continent', id: continent.id }, atlas, ctx)
   const asking = threads.filter(c => c.state === 'ask').length
-  const review = threads.filter(c => c.state === 'review').length
   return {
     badge: 'Continent',
     tone: 'continent',
@@ -554,7 +553,6 @@ function continentView(continent: PlacedContinent, atlas: AtlasLayout, ctx: Sele
       { text: plural(continent.total, 'fiber') },
       ...(continent.cities ? [{ text: plural(continent.cities, 'thread') }] : []),
       ...(asking ? [{ text: `${asking} asking` }] : []),
-      ...(review ? [{ text: `${review} in review` }] : []),
       ...citersCrumb(continent.citedBy, { id: continent.id, title: continent.name, isDirectory: true }),
     ],
     slug: continent.id,

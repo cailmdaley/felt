@@ -3,7 +3,8 @@ defmodule Shuttle.Voice.Config do
   Persistent Listen settings, shared with hark through --settings.
 
   `system_audio` is a meeting: it holds only while Listen is on and pinned, so
-  stopping Listen or following again ends it.
+  stopping Listen or following again ends it. `speech_minutes` is how long a
+  worker's spoken line may wait to be heard before it is dropped.
   """
 
   @defaults %{
@@ -12,8 +13,12 @@ defmodule Shuttle.Voice.Config do
     "system_audio" => false,
     "words" => 200,
     "quiet_seconds" => 15,
-    "pinned_quiet_seconds" => 120
+    "pinned_quiet_seconds" => 120,
+    "speech_minutes" => 10
   }
+
+  @doc "A setting's value until one is chosen."
+  def default(key), do: Map.fetch!(@defaults, key)
 
   def path do
     case Shuttle.Env.get("SHUTTLE_VOICE_FILE") do
@@ -37,12 +42,17 @@ defmodule Shuttle.Voice.Config do
     end
   end
 
+  def speech_minutes, do: settings()["speech_minutes"]
+
+  defp settings do
+    case read() do
+      {:ok, config} -> config
+      {:error, _} -> @defaults
+    end
+  end
+
   def thresholds do
-    config =
-      case read() do
-        {:ok, config} -> config
-        {:error, _} -> @defaults
-      end
+    config = settings()
 
     %{
       "words" => config["words"],
@@ -63,10 +73,10 @@ defmodule Shuttle.Voice.Config do
         {:error, "words must be a positive integer"}
 
       Enum.any?(
-        ~w(quiet_seconds pinned_quiet_seconds),
+        ~w(quiet_seconds pinned_quiet_seconds speech_minutes),
         &(Map.has_key?(config, &1) and not (is_number(config[&1]) and config[&1] > 0))
       ) ->
-        {:error, "quiet_seconds and pinned_quiet_seconds must be positive"}
+        {:error, "quiet_seconds, pinned_quiet_seconds and speech_minutes must be positive"}
 
       true ->
         :ok

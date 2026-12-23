@@ -236,8 +236,6 @@ defmodule Shuttle.MapTerrainTest do
                  map_config: %{
                    merge: %{},
                    display: %{},
-                   seas: %{},
-                   pins: %{},
                    exclude: ["private-zone", "scratch/drafts"],
                    guild_roots: []
                  }
@@ -386,7 +384,7 @@ defmodule Shuttle.MapTerrainTest do
                  stores: [store],
                  runner: CountingRunner,
                  composite: {live_by_uid, origins},
-                 map_config: %{merge: %{}, display: %{}, seas: %{}, pins: %{}}
+                 map_config: %{merge: %{}, display: %{}}
                )
 
       assert terrain["origins"] == origins
@@ -465,7 +463,7 @@ defmodule Shuttle.MapTerrainTest do
                  stores: [store],
                  runner: CountingRunner,
                  composite: {%{}, %{}},
-                 map_config: %{merge: %{}, display: %{}, seas: %{}, pins: %{}}
+                 map_config: %{merge: %{}, display: %{}}
                )
 
       area_by_id = Map.new(terrain["areas"], &{&1["id"], &1})
@@ -479,7 +477,7 @@ defmodule Shuttle.MapTerrainTest do
       assert area_by_id["gamma/empty-uid"]["bornAt"] == "2026-11-15T12:00:00.000Z"
     end
 
-    test "applies optional map.json merge, display, seas, pins, exclude, and guild_roots, ignoring unknown keys",
+    test "applies optional map.json merge, display, quiet, exclude, and guild_roots, ignoring unknown keys",
          %{tmp_dir: dir} do
       store = Path.join(dir, "store")
       felt = Path.join(store, ".felt")
@@ -511,8 +509,6 @@ defmodule Shuttle.MapTerrainTest do
         Jason.encode!(%{
           "merge" => %{"part-a" => "unified", "part-b" => "unified"},
           "display" => %{"unified" => "Unified Lab"},
-          "seas" => %{"unified" => %{"sea" => "north", "x" => -5, "z" => 4}},
-          "pins" => %{"unified" => %{"q" => 1, "r" => -1}},
           "quiet" => ["unified"],
           "exclude" => ["vault"],
           "guild_roots" => ["meta"],
@@ -534,11 +530,7 @@ defmodule Shuttle.MapTerrainTest do
                  composite: {%{}, %{}}
                )
 
-      assert terrain["mapConfig"] == %{
-               "seas" => %{"unified" => %{"sea" => "north", "x" => -5, "z" => 4}},
-               "pins" => %{"unified" => %{"q" => 1, "r" => -1}},
-               "quiet" => ["unified"]
-             }
+      assert terrain["mapConfig"] == %{"quiet" => ["unified"]}
 
       cont_by_id = Map.new(terrain["continents"], &{&1["id"], &1})
       assert Map.keys(cont_by_id) |> Enum.sort() == ["guild", "team/quiet-proj", "unified"]
@@ -654,7 +646,7 @@ defmodule Shuttle.MapTerrainTest do
                  stores: [store],
                  runner: CountingRunner,
                  composite: {%{}, %{}},
-                 map_config: %{merge: %{}, display: %{}, seas: %{}, pins: %{}}
+                 map_config: %{merge: %{}, display: %{}}
                )
 
       cont_by_id = Map.new(terrain["continents"], &{&1["id"], &1})
@@ -723,7 +715,7 @@ defmodule Shuttle.MapTerrainTest do
             runner: CountingRunner,
             composite: {%{}, %{}},
             now: ~U[2026-12-01 00:00:00Z],
-            map_config: %{merge: %{}, display: %{}, seas: %{}, pins: %{}}
+            map_config: %{merge: %{}, display: %{}}
           )
 
         terrain
@@ -774,7 +766,7 @@ defmodule Shuttle.MapTerrainTest do
                  stores: [store],
                  runner: CountingRunner,
                  composite: {%{}, %{}},
-                 map_config: %{merge: %{}, display: %{}, seas: %{}, pins: %{}}
+                 map_config: %{merge: %{}, display: %{}}
                )
 
       assert [%{"id" => "team/bob", "name" => "Bob", "total" => 5}] = terrain["continents"]
@@ -823,7 +815,7 @@ defmodule Shuttle.MapTerrainTest do
                  stores: [store1, store2],
                  runner: CountingRunner,
                  composite: {%{}, %{}},
-                 map_config: %{merge: %{}, display: %{}, seas: %{}, pins: %{}}
+                 map_config: %{merge: %{}, display: %{}}
                )
 
       assert {:ok, empty} =
@@ -831,7 +823,7 @@ defmodule Shuttle.MapTerrainTest do
                  stores: [],
                  runner: CountingRunner,
                  composite: {%{}, %{}},
-                 map_config: %{merge: %{}, display: %{}, seas: %{}, pins: %{}}
+                 map_config: %{merge: %{}, display: %{}}
                )
 
       assert empty["continents"] == []
@@ -859,10 +851,48 @@ defmodule Shuttle.MapTerrainTest do
                  stores: [store],
                  runner: CountingRunner,
                  composite: {%{}, %{}},
-                 map_config: %{merge: %{}, display: %{}, seas: %{}, pins: %{}}
+                 map_config: %{merge: %{}, display: %{}}
                )
 
       assert [%{"lastUpdated" => nil}] = terrain["continents"]
+    end
+
+    test "dates a fiber by its own record before its file, and passes on which felt calls untended",
+         %{tmp_dir: dir} do
+      store = Path.join(dir, "store")
+      felt = Path.join(store, ".felt")
+      File.mkdir_p!(felt)
+      for id <- ~w(proj/copied proj/kept), do: write_fiber(felt, id, "---\nname: N\n---\n")
+
+      now = DateTime.utc_now()
+      day = fn n -> now |> DateTime.add(-n * 86_400, :second) |> DateTime.to_iso8601() end
+
+      # A move to another machine wrote both files today.
+      dates = %{"created_at" => day.(400), "modified_at" => day.(0)}
+
+      rows = [
+        fiber_row("proj/copied", Map.merge(dates, %{"touched_at" => day.(300), "untended" => true})),
+        fiber_row("proj/kept", Map.merge(dates, %{"touched_at" => day.(1), "untended" => false}))
+      ]
+
+      Env.put_app_env(:map_terrain_rows, %{store => rows})
+
+      assert {:ok, terrain} =
+               MapTerrain.build(
+                 stores: [store],
+                 runner: CountingRunner,
+                 composite: {%{}, %{}},
+                 map_config: %{merge: %{}, display: %{}}
+               )
+
+      by_segment = Map.new(terrain["tree"], &{Enum.at(&1, 1), &1})
+      copied = by_segment["copied"]
+      kept = by_segment["kept"]
+
+      assert Enum.at(copied, 6) == 33
+      assert Enum.at(copied, 7) == 0.0
+      assert Enum.at(kept, 6) == 1
+      assert Enum.at(kept, 7) > 0.9
     end
   end
 
@@ -885,7 +915,7 @@ defmodule Shuttle.MapTerrainTest do
         stores: [store],
         runner: CountingRunner,
         composite: {%{}, %{}},
-        map_config: %{merge: %{}, display: %{}, seas: %{}, pins: %{}}
+        map_config: %{merge: %{}, display: %{}}
       ]
 
       # Cold miss builds synchronously and populates ETS.
@@ -954,7 +984,7 @@ defmodule Shuttle.MapTerrainTest do
         stores: [store],
         runner: CountingRunner,
         composite: {%{}, %{}},
-        map_config: %{merge: %{}, display: %{}, seas: %{}, pins: %{}}
+        map_config: %{merge: %{}, display: %{}}
       ]
 
       {:ok, opts: opts, counter: counter}
@@ -962,7 +992,7 @@ defmodule Shuttle.MapTerrainTest do
 
     defp restart_daemon do
       key = Shuttle.Env.scope_key({MapTerrain, :cache})
-      for slot <- [:payload, :index, :body], do: :ets.delete(:shuttle_map_terrain_cache, {slot, key})
+      for slot <- [:payload, :index, :body, :names], do: :ets.delete(:shuttle_map_terrain_cache, {slot, key})
     end
 
     test "answers a restarted daemon at once, with a refresh behind it", %{
@@ -970,7 +1000,9 @@ defmodule Shuttle.MapTerrainTest do
       counter: counter
     } do
       assert {:ok, body, :fresh} = MapTerrain.fetch_body(opts)
-      assert {:ok, first} = MapTerrain.fetch(opts)
+      assert {:ok, names} = MapTerrain.names("proj", opts)
+      assert %{"tree" => rows} = names.gzip |> :zlib.gunzip() |> Jason.decode!()
+      assert [[-1, "proj", _, _], [0, "a", "A", _], [0, "b", "B", _]] = rows
       assert Agent.get(counter, & &1) == 1
 
       restart_daemon()
@@ -983,9 +1015,7 @@ defmodule Shuttle.MapTerrainTest do
       # Nothing changed, so the rebuilt map keeps its validator.
       assert {:ok, rebuilt, :fresh} = MapTerrain.fetch_body(opts)
       assert rebuilt.etag == body.etag
-
-      assert Jason.decode!(:zlib.gunzip(body.gzip)) ==
-               first |> Jason.encode!() |> Jason.decode!()
+      assert MapTerrain.names("proj", opts) == {:ok, names}
     end
 
     test "is ignored when it was built from another map config, or cannot be read", %{
@@ -1154,7 +1184,6 @@ defmodule Shuttle.MapTerrainTest do
                  map_config: %{
                    merge: %{"part-a" => "unified", "part-b" => "unified"},
                    display: %{},
-                   seas: %{},
                    pins: %{}
                  }
                )
@@ -1305,7 +1334,7 @@ defmodule Shuttle.MapTerrainTest do
                  stores: [store],
                  runner: CountingRunner,
                  composite: {%{}, %{}},
-                 map_config: %{merge: %{}, display: %{}, seas: %{}, pins: %{}}
+                 map_config: %{merge: %{}, display: %{}}
                )
 
       tree = terrain["tree"]
@@ -1384,7 +1413,7 @@ defmodule Shuttle.MapTerrainTest do
                  stores: [store],
                  runner: CountingRunner,
                  composite: {%{}, %{}},
-                 map_config: %{merge: %{"src" => "dest"}, display: %{}, seas: %{}, pins: %{}}
+                 map_config: %{merge: %{"src" => "dest"}, display: %{}}
                )
 
       tree = terrain["tree"]
@@ -1444,7 +1473,7 @@ defmodule Shuttle.MapTerrainTest do
                  stores: [store1, store2],
                  runner: CountingRunner,
                  composite: {%{}, %{}},
-                 map_config: %{merge: %{}, display: %{}, seas: %{}, pins: %{}}
+                 map_config: %{merge: %{}, display: %{}}
                )
 
       id_by_idx = rebuild_tree_ids(terrain["tree"])

@@ -32,12 +32,21 @@ defmodule ShuttleWeb.FiberDocumentsController do
   use Phoenix.Controller, formats: [:json]
 
   import ShuttleWeb.RelayHelpers,
-    only: [relay_bytes: 2, route_origin: 4, etag_hash: 1, if_none_match?: 2, json_with_validator: 3]
+    only: [
+      relay_bytes: 2,
+      route_origin: 4,
+      etag_hash: 1,
+      if_none_match?: 2,
+      json_with_validator: 3,
+      remember_validator: 3,
+      weak_etag: 1
+    ]
 
   import ShuttleWeb.TemporalComposite, only: [stale_since: 2, render_error: 1]
 
   alias Shuttle.OriginRouter
   alias Shuttle.Poller.Snapshot
+  alias ShuttleWeb.RowChanges
 
   def index(conn, params) do
     with_body? = Map.get(params, "body") in ["1", "true", true]
@@ -112,7 +121,23 @@ defmodule ShuttleWeb.FiberDocumentsController do
   # deliver a fresh 200 (and a fresh cache block). The `cache` metadata rides an `x-shuttle-cache` response
   # header on BOTH 200 and 304 so the client's `refreshed_at`/`state` never
   # freeze across a run of 304s (the 304 has no body to carry it).
+  #
+  # A viewer that still holds the last ETag is answered from
+  # `remember_validator/3` without the rows being copied or stamped.
   defp serve_owner_feed(conn) do
+    versions =
+      Map.put(
+        local_feed_versions(),
+        :stores,
+        ShuttleWeb.FeltStoresController.local_origin(Shuttle.Poller.own_host_id())
+      )
+
+    conn
+    |> put_cache_header(%{cache: Shuttle.Poller.Publisher.feed_cache()})
+    |> remember_validator(versions, &build_owner_feed/1)
+  end
+
+  defp build_owner_feed(conn) do
     case cached_owner_feed() do
       {:ok, body} ->
         # The store registry rides the owner feed so a viewer's `/felt-stores`
@@ -307,10 +332,11 @@ defmodule ShuttleWeb.FiberDocumentsController do
   from the `shuttle.host` block. `origins` reports per-origin staleness so the
   view can mark an unreachable remote without dropping its last-known cards.
 
-  The body holds only what its readers use, so it is its own validator: a poll
-  over an unchanged fleet answers 304 without encoding the feed. Per-tick
+  The body holds only what its readers use, so it is its own validator. Per-tick
   bookkeeping stays out of it — an origin carries `last_polled_at` only while
-  stale (the instant its rows date from), and `cache` only its `state`.
+  stale (the instant its rows date from), and `cache` only its `state`. The
+  ETag is remembered against the versions of what the body is built from, so a
+  poll over an unchanged fleet answers 304 without building it.
 
   `?archived=` splits the feed in two for readers that poll it:
 
@@ -323,10 +349,64 @@ defmodule ShuttleWeb.FiberDocumentsController do
   row. Without the parameter the feed is whole and unchanged. `origins` and
   each origin's `fiber_count` describe the whole feed in all three.
 
+  `?changes=1` asks for less. When this daemon still knows the feed that
+  `If-None-Match` names (`ShuttleWeb.RowChanges`), the answer is
+  `{host, origins, base, changes}`: `base` is that feed's ETag, and `changes`
+  are the new feed's rows in order, each part a new row or a run
+  `[start, count]` of the rows of `base`. Any other answer is the whole feed.
+
   This is the local-composer counterpart of `/state/composite`: the kanban talks
   to ONE (local) Shuttle and sees local + every configured remote.
   """
   def composite(conn, params) do
+    remember_validator(conn, composite_versions(params["archived"]), fn conn ->
+      body = composite_body(params)
+      hashes = RowChanges.hashes(body.fibers)
+      parts = {params["archived"], body.host, body.origins, hashes}
+      RowChanges.remember(weak_etag(parts), hashes)
+      json_with_validator(conn, parts, fn -> changed_rows(conn, params, body, hashes) || body end)
+    end)
+  end
+
+  defp changed_rows(conn, %{"changes" => "1"}, body, hashes) do
+    with [base] <- get_req_header(conn, "if-none-match"),
+         {:ok, changes} <- RowChanges.since(base, body.fibers, hashes) do
+      %{host: body.host, origins: body.origins, base: base, changes: changes}
+    else
+      _ -> nil
+    end
+  end
+
+  defp changed_rows(_conn, _params, _body, _hashes), do: nil
+
+  # Everything `cached_owner_feed/0` reads, by version where the rows are many.
+  # Activity counts by its phases, which is all the rows carry of it.
+  defp local_feed_versions do
+    %{
+      host: Shuttle.Poller.own_host_id(),
+      feed: Shuttle.Poller.Publisher.feed_version(),
+      phases:
+        for({id, seen} <- Shuttle.Poller.session_activity(), do: {id, seen.phase, seen.since}),
+      bindings: Shuttle.Poller.session_bindings()
+    }
+  end
+
+  @doc "Everything `composite_body/1` reads, by version where the rows are many."
+  def composite_versions(archived) do
+    Map.merge(local_feed_versions(), %{
+      archived: archived,
+      remotes:
+        Map.new(Shuttle.RemoteFiberRegistry.feed_versions(), fn {name, feed} ->
+          {name, {feed.fibers, remote_origin(feed)}}
+        end),
+      posts:
+        if(archived == "false",
+          do: for({origin, post} <- Shuttle.PersonPosts.received(), do: {origin, post["id"]})
+        )
+    })
+  end
+
+  defp composite_body(params) do
     {local_origin, local_owner_entries, local_stale, local_cache, local_unreadable} = local_feed()
     remote_feeds = Shuttle.RemoteFiberRegistry.feeds()
 
@@ -341,19 +421,7 @@ defmodule ShuttleWeb.FiberDocumentsController do
     origins =
       remote_feeds
       |> Map.new(fn {name, feed} ->
-        {name,
-         %{
-           kind: "remote",
-           stale: feed.stale,
-           last_polled_at: stale_since(feed.stale, feed.last_polled_at),
-           last_error: render_error(feed.last_error),
-           fiber_count: length(feed.fibers),
-           unreadable: Map.get(feed, :unreadable, []),
-           # The owning host's cache state (cold/partial/fresh), so a reader
-           # can tell "warming" from a binary badge. nil until the remote
-           # serves it.
-           cache: cache_state(Map.get(feed, :cache))
-         }}
+        {name, Map.put(remote_origin(feed), :fiber_count, length(feed.fibers))}
       end)
       |> Map.put(local_origin, %{
         kind: "local",
@@ -365,13 +433,24 @@ defmodule ShuttleWeb.FiberDocumentsController do
 
     fibers = select_archived(fibers, params["archived"])
 
-    body = %{
+    %{
       host: local_origin,
       fibers: fibers ++ person_rows(fibers, params["archived"]),
       origins: origins
     }
+  end
 
-    json_with_validator(conn, body, fn -> body end)
+  defp remote_origin(feed) do
+    %{
+      kind: "remote",
+      stale: feed.stale,
+      last_polled_at: stale_since(feed.stale, feed.last_polled_at),
+      last_error: render_error(feed.last_error),
+      unreadable: Map.get(feed, :unreadable, []),
+      # The owning host's cache state (cold/partial/fresh), so a reader can tell
+      # "warming" from a binary badge. nil until the remote serves it.
+      cache: cache_state(Map.get(feed, :cache))
+    }
   end
 
   defp select_archived(fibers, "false"),

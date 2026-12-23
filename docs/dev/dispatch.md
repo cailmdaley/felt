@@ -181,16 +181,30 @@ The operator-facing lifecycle is in [Lifecycle](../shuttle/lifecycle.md).
   (`Shuttle.Lifecycle.exit_ends_worker?/1`), and the same poll dispatches the
   successor.
 
+## Launches and stops beside the Poller
+
+A launch, stop, claim, capture or worker exit shells out to felt, tmux or Rex and can take seconds.
+Each runs as an *operation* (`Shuttle.Poller.Operations`) in its own process, so the Poller keeps polling, answering and starting other work meanwhile.
+
+- An operation names what it touches: its fiber's uid and slug, and the conversation it may resume. It starts once no earlier operation holds one of those names, so acts on one fiber run one at a time, in arrival order, and a stop sent during a launch stops what that launch made.
+- It works on a copy of the Poller's state and hands back only the entries it changed. The Poller folds them into the live state, publishes, and then answers the caller. Changing a field that is not carried back fails the tests and is logged as an error in production.
+- The poll's own launches count against the worker limit from the moment they are chosen. Each reads its fiber's document again and checks the limit, the hold and the contract before it starts anything. At most four operations nobody is waiting for run at once. A launch that ends with no worker gives its slot to the next fiber the poll chose.
+- A migration runs alone, after everything asked for before it.
+- If the Poller dies, its operations die with it, and the next Poller adopts the workers it finds.
+
+The backends' own locks on a worker's name and its conversation ([below](#uncertain-launch-reservations)) stand behind this order: either one alone keeps a fiber from having two workers.
+`daemon/test/shuttle/poller_interleavings_test.exs` runs launches, stops, exits, closures, polls and a Poller's death in random orders and checks for a second worker, a worker past the limit, and one nobody tracks.
+
 ## Lifecycle writes
 
 Every lifecycle write that races polling is serialized with it.
-The board's `resume` and `rest` run `shuttle <verb> <fiber> --local` inside the owning daemon's Poller, so a poll read in flight sees either the old document or the new one, whose status and `handed_off_at` land in one atomic write.
+The board's `resume` and `rest` run `shuttle <verb> <fiber> --local` as an operation of the owning daemon's Poller, in turn with launches and stops of that fiber, so a poll read in flight sees either the old document or the new one, whose status and `handed_off_at` land in one atomic write.
 `Shuttle.LifecycleStore` owns the daemon's own writes — worker exit, force-dispatch and migration — through the CLI's locked document writer.
 `shuttle conclude-run` checks the current owner, UID, run id, dispatch timestamp and lifecycle state under the lock and skips the write when any has moved.
 `shuttle patch-document` refuses a patch whose source digest is stale.
 Migration applies its two document patches through `shuttle migrate-documents` and journals resource ownership before it changes the backend; an unresolved migration recovery holds every launch, including force, cron and previously observed workers (see [Worker migration](../reference/api.md#worker-migration)).
 
-At boot and every 30 seconds after, the daemon runs `shuttle contract` and compares the CLI's level with `@expected_level` in `daemon/lib/shuttle/contract.ex`. A CLI that reports a different level holds fresh dispatch, with the missing surfaces named, until a later check matches. A check that could not run (a spawn failure, a timeout, a nonzero exit) is no verdict: the daemon keeps the previous one, reports why in `contract.error`, and tries again.
+At boot, and within 30 seconds of the installed `shuttle` binary changing, the daemon runs `shuttle contract` and compares the CLI's level with `@expected_level` in `daemon/lib/shuttle/contract.ex`. A CLI that reports a different level holds fresh dispatch, with the missing surfaces named, until a later check matches. A check that could not run (a spawn failure, a timeout, a nonzero exit) is no verdict: the daemon keeps the previous one, reports why in `contract.error`, and tries again. While the last answer was a skew or no verdict, it asks every 30 seconds.
 The boot quarantine's automatic release after a healthy, released previous incarnation is `Shuttle.DaemonHeartbeat`'s verdict; [Boot quarantine](../shuttle/lifecycle.md#boot-quarantine) gives its conditions.
 
 ## Uncertain launch reservations

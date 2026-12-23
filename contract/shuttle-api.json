@@ -24,8 +24,10 @@
         "POST /go",
         "POST /rex/page-focus",
         "GET /palette",
+        "GET /now",
         "POST /palette/focus",
         "GET /map/terrain",
+        "GET /map/names",
         "GET /map/citers",
         "POST /felt-edit",
         "POST /felt-nest",
@@ -113,6 +115,7 @@
         "GET /voice/transcript",
         "POST /voice",
         "POST /voice/target",
+        "POST /voice/watch",
         "POST /voice/toggle",
         "POST /voice/discard",
         "POST /voice/recover",
@@ -576,6 +579,10 @@
                     "type": "boolean",
                     "description": "true launches the agent with the browser (chrome) axis enabled; any other value leaves it off."
                   },
+                  "message_id": {
+                    "type": "string",
+                    "description": "The id of this request, minted by its sender. Sent again under the same id after an answer was lost, it starts nothing and answers the first launch with duplicate true; a refused one starts. The host that launches remembers its latest 100 until its daemon restarts."
+                  },
                   "origin": {
                     "type": "string",
                     "description": "Host id of the daemon that should answer; for a fiber or its files, its owner, as the composite row's origin carries it. Absent, empty, \"local\" or this daemon's own host id selects this daemon; any other value must name a remote this daemon knows (configured or discovered on the tailnet), and the request is forwarded there; an unknown name is refused with 400."
@@ -659,6 +666,16 @@
                       "$ref": "#/components/schemas/BootUnavailable"
                     }
                   ]
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The owning host did not answer in time and may still have done this, or this daemon's Poller is busy and starts it later (reason poller_busy); spawned is null.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForwardTimeout"
                 }
               }
             }
@@ -810,6 +827,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/BootUnavailable"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The owning host did not answer in time and may still have done this; look for the fiber before creating it again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForwardTimeout"
                 }
               }
             }
@@ -1021,6 +1048,16 @@
                       "$ref": "#/components/schemas/BootUnavailable"
                     }
                   ]
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The owning host did not answer in time and may still have done this; dispatched is null.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForwardTimeout"
                 }
               }
             }
@@ -1818,6 +1855,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/BootUnavailable"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The owning host did not answer in time and may still have done this; read the worker before trying again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForwardTimeout"
                 }
               }
             }
@@ -2915,6 +2962,10 @@
               },
               "session_uuid": {
                 "type": "string"
+              },
+              "duplicate": {
+                "const": true,
+                "description": "Present when this message_id had already launched: nothing new started, and the answer names the first launch."
               }
             },
             "required": [
@@ -3125,6 +3176,44 @@
           "reason",
           "origin",
           "error"
+        ]
+      },
+      "ForwardTimeout": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string",
+            "enum": [
+              "forward_timeout",
+              "poller_busy"
+            ]
+          },
+          "queued": {
+            "const": true,
+            "description": "With poller_busy: this daemon still holds the capture and starts it later."
+          },
+          "message": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "origin": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "spawned": {
+            "type": "null"
+          },
+          "dispatched": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "reason",
+          "message"
         ]
       },
       "MessageReceipt": {

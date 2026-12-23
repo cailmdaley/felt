@@ -185,8 +185,67 @@ defmodule Shuttle.Terminal.RexPages do
   end
 
   def label, do: @label
-  def launch_timeout_ms, do: @launch_timeout_ms
-  def split_timeout_ms, do: @split_timeout_ms
+
+  @doc "Create a session with one window holding `url`'s page."
+  def create_session(runner, label, window_label, url) do
+    with {:ok, page} <- block(url),
+         window = %{"window_label" => window_label, "layout" => %{"block" => page}},
+         {:ok,
+          %{
+            "session_id" => "session:" <> _ = sid,
+            "initial_windows" => [
+              %{"window_id" => "window:" <> _ = wid, "block_ids" => ["block:" <> _ = bid]}
+            ]
+          }} <-
+           Rex.create(runner, %{"label" => label, "initial_windows" => [window]},
+             timeout_ms: @launch_timeout_ms
+           ) do
+      {:ok, sid, wid, bid}
+    else
+      error -> invalid(error, "session.create")
+    end
+  end
+
+  @doc "Add a window holding `url`'s page to a session."
+  def new_window(runner, sid, label, url) do
+    with {:ok, page} <- block(url),
+         window = %{"window_label" => label, "layout" => %{"block" => page}},
+         {:ok, %{"window_id" => "window:" <> _ = wid, "block_ids" => ["block:" <> _ = bid]}} <-
+           Rex.new_window(runner, sid, window, timeout_ms: @launch_timeout_ms) do
+      {:ok, wid, bid}
+    else
+      error -> invalid(error, "new_window")
+    end
+  end
+
+  @doc "Split `url`'s page off to the right of a block."
+  def new_split(runner, sid, anchor_id, url) do
+    with {:ok, page} <- block(url),
+         {:ok, %{"block_ids" => ["block:" <> _ = page_id]}} <-
+           Rex.call(
+             runner,
+             "session.new_split",
+             %{
+               "anchor_id" => anchor_id,
+               "direction" => "horizontal",
+               "side" => "after",
+               "ratio" => 0.5,
+               "layout" => %{"block" => page},
+               "focus" => false
+             },
+             session: sid,
+             timeout_ms: @split_timeout_ms
+           ) do
+      {:ok, page_id}
+    else
+      error -> invalid(error, "split")
+    end
+  end
+
+  defp invalid({:ok, reply}, call),
+    do: {:error, {:unknown, "invalid Rex #{call} reply: #{inspect(reply)}"}}
+
+  defp invalid(error, _call), do: error
 
   @doc "Whether a Rex block is a page holder."
   def page?(block), do: block["label"] == @label
@@ -237,9 +296,6 @@ defmodule Shuttle.Terminal.RexPages do
       _ -> {spec, []}
     end
   end
-
-  @doc "Build the Rex block spec for a page holder pointing at `url`."
-  def page_block(url), do: block(url)
 
   defp block(url) do
     with {:ok, holder} <- holder() do
@@ -408,36 +464,12 @@ defmodule Shuttle.Terminal.RexPages do
   end
 
   defp split(runner, sid, name, b, uid, base) do
-    with {:ok, page} <- block(url(base, uid)),
-         {:ok, %{"block_ids" => ["block:" <> _ = page_id]}} <-
-           Rex.call(
-             runner,
-             "session.new_split",
-             %{
-               "anchor_id" => b["block_id"],
-               "direction" => "horizontal",
-               "side" => "after",
-               "ratio" => 0.5,
-               "layout" => %{"block" => page},
-               "focus" => false
-             },
-             session: sid,
-             timeout_ms: @split_timeout_ms
-           ) do
-      Bindings.put_page(name, b, %{"page_block_id" => page_id})
-    else
-      {:ok, reply} -> {:error, {:unknown, "invalid Rex split reply: #{inspect(reply)}"}}
-      error -> error
-    end
+    with {:ok, page_id} <- new_split(runner, sid, b["block_id"], url(base, uid)),
+         do: Bindings.put_page(name, b, %{"page_block_id" => page_id})
   end
 
-  defp close(runner, sid, bid) do
-    case Rex.call(runner, "block.close", %{"block_id" => bid}, session: sid) do
-      {:ok, _} -> :ok
-      {:error, :not_found} -> :ok
-      error -> error
-    end
-  end
+  defp close(runner, sid, bid),
+    do: Rex.gone_ok(Rex.call(runner, "block.close", %{"block_id" => bid}, session: sid))
 
   defp each(items, fun) do
     Enum.reduce_while(items, :ok, fn item, :ok ->

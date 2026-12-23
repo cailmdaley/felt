@@ -28,7 +28,7 @@
 
 import type { JSX } from 'react'
 import { useEffect, useRef, useState } from 'react'
-import type { Host } from './projectModel'
+import type { Host, HostAndProject } from './projectModel'
 import { injectStyles } from './injectStyles'
 import { useAddProject, type AddProjectFlow } from './useAddProject'
 
@@ -354,7 +354,7 @@ export function useProjectSelection<P extends PickerProject>(opts: {
   /** Every host, never empty — `deriveHosts` always yields the local one. */
   hosts: Host[]
   onProjectAdded?: (path: string) => Promise<P[]>
-  initialSelection?: { hostId: string; projectId: string }
+  initialSelection?: HostAndProject
 }): {
   selectedHostId: string
   selectedHost: Host

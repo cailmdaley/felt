@@ -40,7 +40,9 @@ async function visitChannel(page, name) {
   // In the reader Find searches the constitution shown; Backspace widens it to the board.
   await find.press('Backspace')
   await find.fill(name)
-  await page.locator('.ws-switcher .ws-channel-row').filter({ has: page.getByText(name, { exact: true }) }).click()
+  // Matched by its whole name: the board's search marks the words it found inside other rows' names as well.
+  const whole = page.locator('.ws-channel-name', { hasText: new RegExp(`^\\s*${name}\\s*$`) })
+  await page.locator('.ws-switcher .ws-channel-row').filter({ has: whole }).click()
   await threadNamed(page, name)
 }
 /** The lifecycle verbs the shown acts offer, by word: the verb button's face, then its menu's. */

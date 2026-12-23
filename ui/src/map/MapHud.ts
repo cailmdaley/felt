@@ -19,6 +19,8 @@ export interface HudHooks {
   onLighting(mode: LightingMode): void
   /** Show or hide region and fiber names on the map. */
   onNames(show: boolean): void
+  /** Show or hide how fast the map draws. */
+  onSpeed(show: boolean): void
   /** Open the keyboard shortcuts guide. */
   onShortcuts(): void
   /** A lens chip or host was tapped: hold it, or let it go when it was held. */
@@ -63,13 +65,14 @@ export class MapHud {
   readonly menu = document.createElement('ui-popover-content')
   private readonly crumbs = document.createElement('div')
   private readonly nowBtn = document.createElement('button')
-  private readonly nowCount = document.createElement('b')
+  private readonly nowDot = document.createElement('i')
   private readonly searchBtn = document.createElement('button')
   private readonly popover = document.createElement('ui-popover')
   private readonly menuBtn = document.createElement('button')
   private readonly lightingControl = document.createElement('ui-segmented-control')
   private readonly namesToggle = document.createElement('ui-toggle')
   private readonly namesBtn = document.createElement('button')
+  private readonly speedToggle = document.createElement('ui-toggle')
   private readonly hostsSection = document.createElement('section')
   private readonly hostList = document.createElement('div')
   private readonly shortcutsBtn = document.createElement('button')
@@ -92,10 +95,10 @@ export class MapHud {
     right.className = 'map-top-right'
     this.nowBtn.type = 'button'
     this.nowBtn.className = 'map-pill map-now-btn'
-    this.nowBtn.append(document.createTextNode('Now'), this.nowCount)
-    this.nowCount.className = 'map-now-count'
+    this.nowBtn.append(document.createTextNode('Now'), this.nowDot)
+    this.nowDot.className = 'map-now-dot'
     this.nowBtn.onclick = () => this.hooks.onNow()
-    this.setNow(0)
+    this.setNow(false)
     const nowTip = withTooltip(this.nowBtn, 'What needs you and what is running (W)')
     this.searchBtn.type = 'button'
     this.searchBtn.className = 'map-pill map-search-btn'
@@ -173,12 +176,11 @@ export class MapHud {
     if (this.menuOpen !== wasOpen) this.hooks.onMenuChange()
   }
 
-  /** How many threads need the human, on the Now button. */
-  setNow(needs: number): void {
-    this.nowCount.textContent = String(needs)
-    this.nowCount.hidden = needs === 0
-    this.nowBtn.classList.toggle('needs', needs > 0)
-    this.nowBtn.setAttribute('aria-label', needs ? `Now: ${needs} ${needs === 1 ? 'needs' : 'need'} you` : 'Now')
+  /** Whether a thread needs the human: a dot on the Now button. */
+  setNow(needed: boolean): void {
+    this.nowDot.hidden = !needed
+    this.nowBtn.classList.toggle('needs', needed)
+    this.nowBtn.setAttribute('aria-label', needed ? 'Now: something needs you' : 'Now')
   }
 
   setNowOpen(open: boolean): void {
@@ -374,6 +376,25 @@ export class MapHud {
     this.namesToggle.append(this.namesBtn)
     labels.append(labelsTitle, this.namesToggle)
 
+    const speed = document.createElement('section')
+    speed.className = 'map-menu-section'
+    this.speedToggle.setAttribute('value', 'speed')
+    const speedBtn = document.createElement('button')
+    speedBtn.type = 'button'
+    speedBtn.className = 'map-host map-speed-toggle'
+    speedBtn.title = 'Show how fast the map draws here'
+    const speedLabel = document.createElement('span')
+    speedLabel.className = 'map-host-name'
+    speedLabel.textContent = 'Drawing speed'
+    const speedCheck = document.createElement('span')
+    speedCheck.className = 'map-host-check'
+    speedCheck.setAttribute('aria-hidden', 'true')
+    speedCheck.textContent = '✓'
+    speedBtn.append(speedLabel, speedCheck)
+    this.speedToggle.addEventListener('pressedchange', event => this.hooks.onSpeed(event.detail.value))
+    this.speedToggle.append(speedBtn)
+    speed.append(this.speedToggle)
+
     this.hostsSection.className = 'map-menu-section'
     this.hostsSection.hidden = true
     const hostsTitle = document.createElement('h3')
@@ -396,6 +417,6 @@ export class MapHud {
     this.shortcutsBtn.onclick = () => this.hooks.onShortcuts()
     shortcuts.append(this.shortcutsBtn)
 
-    this.menu.append(light, labels, this.hostsSection, shortcuts)
+    this.menu.append(light, labels, this.hostsSection, speed, shortcuts)
   }
 }

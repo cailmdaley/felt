@@ -90,6 +90,18 @@ defmodule Shuttle.Poller.Publisher do
     :ok
   end
 
+  @doc """
+  A term that moves whenever the rows `Poller.cached_fiber_documents/1` starts
+  from do, so a reader can tell that nothing changed without copying them. Read
+  it before the rows: it is published after them. Nil without a Poller.
+  """
+  def feed_version(server \\ Shuttle.Env.server(Poller)),
+    do: published_lookup(server, :feed_version, nil)
+
+  @doc "The document cache's metadata alone, as it rides every owner feed answer."
+  def feed_cache(server \\ Shuttle.Env.server(Poller)),
+    do: published_lookup(server, :feed_cache, nil)
+
   def published_worker_view(server, fiber_id) do
     server
     |> published_lookup(:worker_views, %{})
@@ -126,15 +138,7 @@ defmodule Shuttle.Poller.Publisher do
 
   def schedule_or_publish(%State{} = state, message) do
     signature = publication_signature(state)
-    reader_signature = reader_projection_signature(state)
-
-    state =
-      if reader_signature === state.published_reader_signature do
-        state
-      else
-        state = publish_reader_projections(state)
-        %{state | published_reader_signature: reader_signature}
-      end
+    state = publish_changed_reader_projections(state)
 
     if signature === state.published_signature do
       state
@@ -200,7 +204,7 @@ defmodule Shuttle.Poller.Publisher do
     encode_started = System.monotonic_time(:microsecond)
     state_body = Jason.encode!(state_map)
     encoded_us = System.monotonic_time(:microsecond) - encode_started
-    state = publish_reader_projections(state)
+    state = publish_changed_reader_projections(state)
     published_at_ms = System.monotonic_time(:millisecond)
     etag = ~s(W/"#{state.published_incarnation}-#{generation}")
     publish_us = System.monotonic_time(:microsecond) - started
@@ -237,8 +241,7 @@ defmodule Shuttle.Poller.Publisher do
         published_count: metrics.publish_count,
         published_encode_us: metrics.encode_us,
         published_publish_us: metrics.total_publish_us,
-        published_signature: publication_signature(state),
-        published_reader_signature: reader_projection_signature(state)
+        published_signature: publication_signature(state)
     }
   end
 
@@ -270,6 +273,24 @@ defmodule Shuttle.Poller.Publisher do
       stalls: state.poll_stalls,
       last_stalled_at: iso8601_or_nil(state.last_poll_stalled_at)
     })
+  end
+
+  # The state body is debounced and the reader projections are not, so by the
+  # time a change's body is published its projections usually already are.
+  defp publish_changed_reader_projections(state) do
+    feed = feed_signature(state)
+    signature = {feed, reader_projection_signature(state)}
+
+    if signature === state.published_reader_signature do
+      state
+    else
+      state = publish_reader_projections(state)
+
+      if not match?({^feed, _}, state.published_reader_signature),
+        do: :ets.insert(state.published_table, {:feed_version, make_ref()})
+
+      %{state | published_reader_signature: signature}
+    end
   end
 
   defp publish_reader_projections(state) do
@@ -310,7 +331,10 @@ defmodule Shuttle.Poller.Publisher do
       Enum.map(state.running, fn {runtime_key, worker} ->
         uid = Poller.metadata_uid(worker)
         fiber_id = Poller.fiber_address(worker)
-        fiber_document = Poller.cached_fiber(state, fiber_id) || Poller.cached_fiber(state, uid) || %{}
+
+        fiber_document =
+          Poller.cached_fiber(state, fiber_id) || Poller.cached_fiber(state, uid) || %{}
+
         fiber = Map.take(fiber_document, ["shuttle"])
         uuid = Poller.worker_session_uuid(worker, fiber_document)
         current_uuid = if is_binary(uuid), do: Shuttle.SessionBinding.current(binding, uuid)
@@ -372,6 +396,7 @@ defmodule Shuttle.Poller.Publisher do
       table,
       [
         {:feed_inputs, feed_inputs},
+        {:feed_cache, cache_meta},
         {:feed_ready, state.document_cache_ready},
         {:thread_inputs, published_thread_inputs(state)},
         {:fiber_stores, published_fiber_stores(state)},
@@ -415,34 +440,42 @@ defmodule Shuttle.Poller.Publisher do
     %{
       entries: entries,
       local_live: MapSet.new(Map.keys(state.running)),
-      own_host_id: state.own_host_id,
-      fleet: state.fleet
+      own_host_id: state.own_host_id
     }
   end
 
-  defp reader_projection_signature(state) do
+  # What decides the feed's rows. A poll that found nothing new moves only the
+  # cache's own times, which are not among them.
+  defp feed_signature(state) do
     state
     |> Map.take([
       :running,
       :document_cache,
       :notes_only_rows,
-      :document_fiber_index,
       :document_cache_ready,
       :document_cache_partial,
-      :document_cache_refreshed_at,
-      :document_cache_last_refresh_ms,
-      :document_cache_stats,
-      :task_reads,
+      :dispatch_failures,
       :pending_results,
       :scheduled_messages,
       :pulses,
       :pulse_jobs,
-      :fleet,
       :parked_launches,
       :felt_stores,
       :own_host_id
     ])
+    |> Map.put(:remembered?, is_nil(state.document_cache_refreshed_at))
     |> Map.put(:unreadable, Poller.unreadable_entries(state))
+  end
+
+  # What else the reader projections hold.
+  defp reader_projection_signature(state) do
+    Map.take(state, [
+      :document_fiber_index,
+      :document_cache_refreshed_at,
+      :document_cache_last_refresh_ms,
+      :document_cache_stats,
+      :task_reads
+    ])
   end
 
   defp immediate_publication?(message) do
@@ -459,7 +492,7 @@ defmodule Shuttle.Poller.Publisher do
       {:capture, _, _} -> true
       :release_boot_quarantine -> true
       {:release_boot_quarantine, _} -> true
-      {:dispatched_identity, _, _, _} -> true
+      {:operation_settled, _, _, _} -> true
       {:captured_session, _, _, _, _} -> true
       {:fallback_started, _, _, _} -> true
       {:identity_capture_failed, _, _, _} -> true

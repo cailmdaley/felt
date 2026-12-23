@@ -297,6 +297,7 @@ defmodule Shuttle.Test.FakeRex do
     do: {fixture("process_running"), state}
 
   defp run("block.event", _, _, state), do: {fixture("block_event_paste"), state}
+  defp run("block.method", %{"method" => "input"}, _, state), do: {%{"bytes_written" => 1}, state}
   defp run("send-key", _, _, state), do: {{"", 0}, state}
 
   # A layout's blocks in order; the first takes `bid`, the rest derive from it.

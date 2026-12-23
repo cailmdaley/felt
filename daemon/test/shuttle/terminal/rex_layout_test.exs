@@ -574,6 +574,12 @@ defmodule Shuttle.Terminal.RexLayoutTest do
       {:ok, mid_doc} = RexBindings.read()
       assert mid_doc["views"][@root]["session_id"] == sid
 
+      # Each family is read under its lock, but the server's sessions are listed once.
+      lists = fn -> Enum.count(FakeRex.calls(), fn {_, args, _} -> "session.list" in args end) end
+      before = lists.()
+      assert :ok = RexLayout.reconcile(FakeRex, fibers: fibers, now: now)
+      assert lists.() - before == 1
+
       # 5. Past 24h grace while focused on this session's active window: still protected!
       FakeRex.clients([
         %{
@@ -706,6 +712,59 @@ defmodule Shuttle.Terminal.RexLayoutTest do
       refute new_place["window_id"] == old_wid
       refute Map.has_key?(FakeRex.state().sessions, old_sid)
       assert Map.has_key?(FakeRex.state().sessions, new_place["session_id"])
+    end
+
+    # Rex answers neither question until it has both, and any third would hang.
+    test "a page that still stands is found with two questions asked at once", %{host: host} do
+      File.write!(host, ~s({"pages":{"enabled":true,"base":"http://hub.test:4000","desk":true}}))
+
+      fiber = %{
+        "id" => @uid_a,
+        "uid" => @uid_a,
+        "slug" => @root <> "/a",
+        "status" => "open",
+        "shuttle" => %{"host" => "test-host", "kind" => "oneshot"}
+      }
+
+      assert {:ok, place} = RexLayout.ensure_place(FakeRex, fiber, now: ~U[2026-11-21 12:00:00Z])
+      assert {:ok, desk} = RexLayout.ensure_surface(FakeRex, :desk)
+
+      test = self()
+
+      Env.put_app_env(:fake_rex_hook, fn method ->
+        send(test, {:asked, method, self()})
+        receive do: (:answer -> :ok)
+      end)
+
+      reopen = fn ask ->
+        opening = Task.async(ask)
+        assert_receive {:asked, "whoami", who}, 5_000
+        assert_receive {:asked, "session.list_blocks", blocks}, 5_000
+        send(who, :answer)
+        send(blocks, :answer)
+        Task.await(opening)
+      end
+
+      assert {:ok, again} =
+               reopen.(fn ->
+                 RexLayout.ensure_place(FakeRex, fiber, now: ~U[2026-11-21 12:05:00Z])
+               end)
+
+      assert again["window_id"] == place["window_id"]
+      assert again["asked_at"] == "2026-11-21T12:05:00Z"
+      assert {:ok, doc} = RexBindings.read()
+      assert get_in(doc, ["places", @uid_a, "asked_at"]) == "2026-11-21T12:05:00Z"
+
+      assert {:ok, ^desk} = reopen.(fn -> RexLayout.ensure_surface(FakeRex, :desk) end)
+    end
+
+    test "a Rex that cannot say whether a page stands is not asked again", %{host: host} do
+      File.write!(host, ~s({"pages":{"enabled":true,"base":"http://hub.test:4000","desk":true}}))
+      assert {:ok, _} = RexLayout.ensure_surface(FakeRex, :desk)
+      FakeRex.reply("session.list_blocks", {"timed out", 124})
+      before = length(FakeRex.calls())
+      assert {:error, _} = RexLayout.ensure_surface(FakeRex, :desk)
+      assert length(FakeRex.calls()) == before + 2
     end
 
     test "ensure_place on a tempered fiber stamps on_demand, survives reconcile, and closes via close_place" do

@@ -51,7 +51,7 @@ defmodule Shuttle.WorkerProcess do
   @spec script_path(String.t()) :: String.t()
   def script_path(session) when is_binary(session) do
     Path.join(
-      System.tmp_dir!(),
+      System.tmp_dir() || "/tmp",
       "#{@script_prefix}#{session}.#{:binary.decode_unsigned(:crypto.strong_rand_bytes(12))}.sh"
     )
   end
@@ -272,19 +272,13 @@ defmodule Shuttle.WorkerProcess do
     script_holder =
       with %{"host" => host, "tmux" => tmux} when is_binary(tmux) <- row,
            true <- host == Shuttle.Poller.own_host_id(),
-           %{"session" => ^uuid} <- latest_for_tmux(tmux) do
+           %{"session" => ^uuid} <- Shuttle.SessionLedger.latest_for_tmux(tmux, host) do
         session_process(procs, tmux)
       else
         _ -> nil
       end
 
     script_holder || hook_holder(procs, uuid, runner)
-  end
-
-  defp latest_for_tmux(tmux) do
-    Shuttle.SessionLedger.read_since(0)
-    |> Enum.filter(&(&1["tmux"] == tmux and &1["host"] == Shuttle.Poller.own_host_id()))
-    |> Enum.max_by(& &1["at"], fn -> nil end)
   end
 
   # The live receiver hooks registered for `uuid`, for a harness whose

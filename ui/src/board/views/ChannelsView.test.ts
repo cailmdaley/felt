@@ -71,9 +71,9 @@ const sentDoc = (uid: string, path: string, minutes: number, fiber = card({ id: 
   ({ card: fiber, receipt: { uid, key: `host:${path}`, owner: 'host', host: 'host', fullPath: path, basename: path.split('/').at(-1)!, timestamp: Date.now() - minutes * minute } })
 const library = [sentDoc('old', '/notes/old/lensing-notes.md', 600, card({ id: 'old', uid: 'old', name: 'Lensing notes' }))]
 async function mount(inFlight = [chair, tsz, mask, beam, van, notes], view = new ChannelsView(), sent: SentFile[] = SENT, launches: Record<string, number[]> = { T: [Date.now() - 40 * minute] }) {
-  const openFromDesk = vi.fn(), openPage = vi.fn(), requestRefresh = vi.fn(), see = vi.fn(async () => false)
+  const openFromDesk = vi.fn(), openPage = vi.fn(), requestRefresh = vi.fn()
   const workspace = {
-    openFromDesk, openPage, look: see, isActive: false,
+    openFromDesk, openPage, isActive: false,
     console: (options: ConsoleOptions) => new Dock('', requestRefresh, undefined, undefined, options),
     library: { subscribe: () => () => {}, cancelOpen: vi.fn(), documents: () => library },
     board: new BoardFeed(''), said: () => undefined, followFind: vi.fn(), dock: { openConversation: vi.fn(() => true) },
@@ -84,7 +84,7 @@ async function mount(inFlight = [chair, tsz, mask, beam, van, notes], view = new
   const host = document.createElement('div'); document.body.append(host)
   views.push(view); view.mount(host, ctx)
   await settle(); await settle(); await settle()
-  return { view, ctx, host, openFromDesk, openPage, see }
+  return { view, ctx, host, openFromDesk, openPage }
 }
 const rail = (host: HTMLElement) => [...host.querySelectorAll('.kbn-ch-pick-name')].map(el => el.textContent)
 const shown = (host: HTMLElement) => host.querySelector('.kbn-ch-name')?.textContent
@@ -126,26 +126,25 @@ it('lists the recent channels, the newest wait first, and reads a channel as wha
   expect(stream(host)).toStrictEqual([['van', 'ask', true]])
 })
 
-it('opening, paging and returning to a channel look at nothing; clicking an item opens its constitution\'s view, a file opens in the reader', async () => {
+it('clicking an item opens its constitution\'s view, a file opens in the reader', async () => {
   daemon()
-  const { view, ctx, host, see, openFromDesk, openPage } = await mount()
+  const { view, ctx, host, openFromDesk, openPage } = await mount()
   view.keydown(new KeyboardEvent('keydown', { key: 'j' }))
   view.keydown(new KeyboardEvent('keydown', { key: 'k' }))
   host.querySelector<HTMLButtonElement>('[data-channel="channel:van"]')!.click()
   host.querySelector<HTMLButtonElement>('[data-channel="channel:cmbx"]')!.click()
   view.refresh(ctx); await settle()
   window.dispatchEvent(new Event('focus'))
-  expect(see).not.toHaveBeenCalled()
   item(host, 'mask').querySelector<HTMLElement>('.kbn-ch-item-text')!.click()
   expect(openFromDesk).toHaveBeenLastCalledWith(mask)
-  // A preview opens its file in the reader, and looks at nothing.
+  // A preview opens its file in the reader.
   item(host, 'tsz', 'file').querySelector<HTMLButtonElement>('.uf-card')!.click()
   expect(openPage).toHaveBeenLastCalledWith(tsz, 'local:/w/tsz/spectrum.svg')
   expect(host.querySelector('.kbn-ch-previews .uf[data-unfolded]')).toBeNull()
   // The chair's pages in the head open there too.
   host.querySelector<HTMLButtonElement>('.kbn-ch-pages [data-part="constitution"]')!.click()
   expect(openPage).toHaveBeenLastCalledWith(chair, expect.stringContaining('C'))
-  // A line, its start's slug and its tick open that thread's view, as an item does, and look at nothing.
+  // A line, its start's slug and its tick open that thread's view, as an item does.
   const ticked = host.querySelector<HTMLElement>('.kbn-ch-stream > [data-what="tick"]')!.dataset.line!
   host.querySelector<SVGGElement>(`.kbn-ch-margin .kbn-ch-fibre[data-line="${ticked}"]`)!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
   expect(openFromDesk).toHaveBeenLastCalledWith(beam)
@@ -154,7 +153,6 @@ it('opening, paging and returning to a channel look at nothing; clicking an item
   // The item on that line hangs from its fibre and names its thread; a send says no word the stream does not.
   const wired = item(host, 'tsz')
   expect([wired.querySelector('.kbn-ch-who')?.textContent, wired.querySelector('.kbn-ch-kind'), !!host.querySelector(`.kbn-ch-margin .kbn-ch-fibre[data-line="${wired.dataset.line}"]`)]).toStrictEqual(['tsz', null, true])
-  expect(see).not.toHaveBeenCalled()
 })
 
 it('speaks to the channel\'s chair by its slug, and keeps the console\'s draft by channel', async () => {
@@ -652,7 +650,7 @@ it('keeps the head\'s list of the chair\'s files current while it is open, whate
   expect([rows(), count.isConnected, count.getAttribute('aria-expanded')]).toStrictEqual([['local:/w/plan-v2.md'], true, 'true'])
 })
 
-it('closes the chair\'s files list and draws the new head when Rex brings another channel', async () => {
+it('closes the chair\'s files list and draws the new head when another channel is shown', async () => {
   daemon()
   const { view, ctx, host } = await mount()
   const feeds = (ctx.workspace as unknown as { feeds: { files: () => unknown[] } }).feeds
@@ -661,7 +659,7 @@ it('closes the chair\'s files list and draws the new head when Rex brings anothe
   view.refresh(ctx); await settle()
   host.querySelector<HTMLButtonElement>('.kbn-ch-pages [data-part="sends"]')!.click(); await settle()
   expect(document.querySelectorAll('.kbn-conversation-menu .uf-file-row')).toHaveLength(1)
-  expect(view.followRex('R', 'local')).toBe(true); await settle(); await settle()
+  view.show({ channel: 'channel:van' }); await settle(); await settle()
   expect([host.querySelector('.kbn-ch-name')!.textContent, document.querySelectorAll('.kbn-conversation-menu .uf-file-row').length]).toStrictEqual(['van', 0])
 })
 
@@ -867,13 +865,6 @@ it('opens a channel on its newest lines, back to the oldest it holds unread, and
   // Earlier reaches back from where the window starts, here past its first two lines.
   again.host.querySelector<HTMLButtonElement>('.kbn-ch-earlier-more')!.click()
   expect(said(again.host).length).toBe(12)
-  again.view.unmount(); document.body.replaceChildren()
-  // Rex brought to a worker whose only line is a handoff before the window: the window widens to it, and marks it.
-  daemon([], new Map([['shuttle.channels.seen:channel:cmbx', String(Date.now())]]), {}, { board: { C: [record({ id: 'h1', kind: 'handed_off', fiber: 'B' }, 200), ...posts] } })
-  const followed = await mount([chair, beam])
-  expect(followed.host.querySelector('.kbn-ch-stream > [data-what="tick"]')).toBeNull()
-  expect(followed.view.followRex('B', 'local')).toBe(true)
-  expect(followed.host.querySelector('.kbn-ch-stream > [data-what="tick"]')?.hasAttribute('data-marked')).toBe(true)
 })
 
 it('draws a line Find reaches beyond the window: a picked line marked, and a fold\'s match in hand as the fold lifts', async () => {
@@ -1122,4 +1113,17 @@ it('batches Mark all read across multiple waiting posts under one undo that rest
   toast.querySelector<HTMLButtonElement>('.toast-undo')!.click()
   await settle()
   expect([ctx.workspace!.board.waiting.has('C'), ctx.workspace!.board.waiting.has('R')]).toStrictEqual([true, true])
+})
+
+// Every poll composed the whole stream of every channel in the rail to count what was new in it.
+it('a poll composes no channel the rail shows as read, only the open one', async () => {
+  const quiet = Array.from({ length: 6 }, (_, n) => card({ id: `quiet${n}`, uid: `Q${n}`, name: `Quiet ${n}`, shuttleChannel: `quiet${n}`, ...idle(10) }))
+  daemon()
+  const { view, ctx, host } = await mount([chair, tsz, ...quiet])
+  expect(rail(host)).toHaveLength(7)
+  // A stream asks each of its constitutions when it was launched.
+  const marks = vi.spyOn(ctx.workspace!.feeds, 'marks')
+  view.refresh(ctx)
+  const open = shown(host)
+  expect([...new Set(marks.mock.calls.map(([each]) => each.shuttleChannel ?? 'cmbx'))]).toStrictEqual([open])
 })

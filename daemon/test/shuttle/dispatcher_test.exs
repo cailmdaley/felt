@@ -2041,7 +2041,6 @@ defmodule Shuttle.DispatcherTest do
     # used `tmux -C attach -r` and would otherwise have satisfied the wait
     # without a real human terminal attached).
     assert script =~ "client_control_mode"
-    assert script =~ "grep -qx '0'"
     # Bounded wait: autonomous dispatches still proceed if no human
     # attaches in time.
     assert script =~ "WAIT_DEADLINE"
@@ -2055,6 +2054,30 @@ defmodule Shuttle.DispatcherTest do
     assert wait_idx < banner_idx
   end
 
+  test "the viewer wait ends at a human's client and costs two processes a look" do
+    wait = Shuttle.Terminal.Tmux.script("haiku-shuttle").wait_for_viewer
+
+    # Functions stand in for the commands; each sleep moves the clock a second,
+    # and nothing else does: unset, SECONDS stops following the real one.
+    looks = fn clients ->
+      stubs = """
+      set -e
+      unset SECONDS; SECONDS=0
+      tmux() { #{clients}; }
+      sleep() { echo look; SECONDS=$((SECONDS + 1)); }
+      date() { echo "date is a process a look" >&2; exit 9; }
+      """
+
+      {out, 0} = System.cmd("bash", ["-c", stubs <> wait], stderr_to_stdout: true)
+      length(String.split(out))
+    end
+
+    assert looks.("printf '1\\n0\\n'") == 0
+    # A control-mode client is no human; neither is a server that cannot answer.
+    assert looks.("echo 1") == 10
+    assert looks.("return 1") == 10
+  end
+
   test "build_run_script with no session skips the wait" do
     # Dispatch always passes a session, but the function defaults
     # session to "" — guard against accidental no-session callers
@@ -2062,6 +2085,18 @@ defmodule Shuttle.DispatcherTest do
     script = Dispatcher.build_run_script("tests/haiku", "claude <<< 'hi'", "claude-sonnet")
     refute script =~ "tmux list-clients"
     refute script =~ "WAIT_DEADLINE"
+  end
+
+  test "a resume falls back to a fresh start only when it fails at once" do
+    run = fn resume ->
+      script = "set -e\n" <> Dispatcher.resume_or_fresh(resume, "echo fresh")
+      System.cmd("bash", ["-c", script])
+    end
+
+    assert {"fresh\n", 0} = run.("(exit 1)")
+    assert {"", 0} = run.("true")
+    # A conversation that ran past a minute, then crashed.
+    assert {"", 7} = run.("{ SECONDS=61; (exit 7); }")
   end
 
   # ── Capture (spawn-without-constitution) ──
@@ -2211,6 +2246,11 @@ defmodule Shuttle.DispatcherTest do
   defmodule TimeoutRunner do
     @behaviour Shuttle.Runner
     def cmd("shuttle", _args, _opts), do: {"shuttle … timed out after 60000ms", :timeout}
+  end
+
+  test "a CLI that times out reading the fiber is not reported as a missing fiber" do
+    assert {:error, "reading tests/haiku failed: timeout"} =
+             Dispatcher.dispatch("tests/haiku", runner: TimeoutRunner, felt_store: "/tmp")
   end
 
   test "capture axes-resolve timeout stays 500-shaped, not invalid_axes" do

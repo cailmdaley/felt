@@ -1,11 +1,5 @@
-import type * as THREE from 'three'
-
 export type CityState = 'working' | 'ask' | 'review' | 'resting' | 'draft' | 'closed'
-export type BiomeId = 'mediterranean' | 'temperate' | 'savanna' | 'nordic'
-export type HeightMode = 'citations' | 'depth' | 'recency'
 export type LightingMode = 'auto' | 'day' | 'night'
-export type RenderTier = 'all' | 'l0' | 'l1_only' | 'l12' | 'r_in' | 'r_close' | 'l2_only'
-export type MountainClass = 'foothill' | 'ridge' | 'peak' | 'high_peak'
 
 export interface Axial {
   q: number
@@ -17,18 +11,7 @@ export interface WorldXZ {
   z: number
 }
 
-export interface SeaAnchorConfig {
-  sea?: string
-  biome?: string
-  x?: number
-  z?: number
-}
-
-export type MapSeaEntry = string | SeaAnchorConfig
-
 export interface MapConfig {
-  seas?: Record<string, MapSeaEntry>
-  pins?: Record<string, Axial>
   /** Continents whose threads ask someone else: an ask there shows as resting, so nothing counts it or points to it. */
   quiet?: string[]
 }
@@ -198,7 +181,6 @@ export interface PlacedArea extends AreaInput {
   /** Where its name goes: inside its land (or the seat), near the middle. */
   x: number
   z: number
-  elevation: number
   /** Its land's size across in world units, the square root of its area (0 without land). */
   extent: number
 }
@@ -217,10 +199,7 @@ export interface PlacedCity extends CityInput {
   r: number
   x: number
   z: number
-  local: Axial
-  elevation: number
   shared: boolean
-  scenery?: string
 }
 
 /** A region at any depth (continent 0, country 1, county 2, estate 3+) that owns land. */
@@ -243,7 +222,6 @@ export interface PlacedRegion {
   extent: number
   x: number
   z: number
-  elevation: number
   recentRatio: number
   shared: boolean
 }
@@ -275,111 +253,52 @@ export interface PlacedPlainFiber {
   r: number
   x: number
   z: number
-  elevation: number
   shared: boolean
   hamletId?: string
 }
 
+/** One top-level store's land, called a continent since it once stood alone: now it may share a landmass. */
 export interface PlacedContinent extends ContinentInput {
-  sea: string
-  biome: BiomeId
   topLevelBreadth: number
-  coarse: number
-  rc: number
+  /** The landmass it stands on. Those sharing one share a number. */
+  landmass: number
   q: number
   r: number
-  fq: number
-  fr: number
   x: number
   z: number
+  /** How far its land reaches from its middle. */
+  reach: number
   areas: PlacedArea[]
-  highland: number
   citedBy: number
   fibers: PlacedCity[]
-  peak: number
+  /** Its land, in tiles. */
   land: number
 }
 
-export interface CoarseCell extends Axial, WorldXZ {
-  fq: number
-  fr: number
-  level: 1
-  continent: string
-  area: string
-  height: number
-  coast: boolean
-  valley: boolean
-  river: boolean
-  citedBy: number
-  maxDepth: number
-  recentRatio: number
-  decisionCount: number
-  mass: number
-}
-
 export interface FineTile extends Axial, WorldXZ {
-  level: 2
   continent: string
   /** The country that owns most of the tile, or the continent where it is the seat's. */
   area: string
-  cell: string
-  height: number
-  valley: boolean
-  river: boolean
+  landmass: number
   coast: boolean
-  citedBy: number
-  depth: number
-  recentRatio: number
-  decisionCount: number
 }
 
-export interface MicroHex extends Axial, WorldXZ {
-  level: 3
-  parentTile: string
-  cell: string
+/** A quarter of a tile, the grain land is divided at. */
+export interface LandHex extends Axial, WorldXZ {
   continent: string
   /** The country (depth 1) that owns the cell, or the continent where it is the seat's. */
   area: string
   /** The county (depth 2) that owns the cell, or `area` when not subdivided to depth 2. */
-  county?: string
+  county: string
   /** The deepest region (depth 0..N) that owns the cell. */
-  region?: string
-  height: number
-  valley: boolean
-  river: boolean
-  coast: boolean
-  citedBy: number
-  depth: number
-  recentRatio: number
-}
-
-export interface LandRoad {
-  continent: string
-  from: string | null
-  to: string
-  points: Axial[]
-}
-
-export interface RiverRoute {
-  continent: string
-  link: [string, string] | null
-  fromArea?: string
-  toArea?: string
-  weight: number
-  points: Axial[]
-}
-
-export interface SeaLanePoint extends WorldXZ {
-  sea: boolean
+  region: string
 }
 
 export interface SeaLane {
   a: string
   b: string
   weight: number
-  arcLength: number
-  step: number
-  points: SeaLanePoint[]
+  points: WorldXZ[]
 }
 
 export interface AtlasLayout {
@@ -390,14 +309,8 @@ export interface AtlasLayout {
   /** Every non-Shuttle fiber placed on its own land. */
   plainFibers: PlacedPlainFiber[]
   tiles: FineTile[]
-  cells: CoarseCell[]
-  level1: CoarseCell[]
-  level2: FineTile[]
-  level3: MicroHex[]
-  roads: LandRoad[]
-  rivers: RiverRoute[]
+  cells: LandHex[]
   lanes: SeaLane[]
-  heightMode: HeightMode
 }
 
 export interface TileOwner {
@@ -421,7 +334,6 @@ export interface TileOwner {
   maxDepth?: number
   recentRatio?: number
   shared: boolean
-  elevation?: number
   sampleFibers?: string[]
   x?: number
   z?: number
@@ -450,338 +362,3 @@ export type LensState =
       cityIds: Set<string>
       activeContIds: Set<string>
     }
-
-export interface SchemePalette {
-  sea: string
-  shallow: string
-  foam: string
-  sand: string
-  rock: string
-  granite: string
-  slate: string
-  snow: string
-  spruce: string
-  land: string
-  meadow: string
-  valley: string
-  highland: string
-  alpine: string
-  peak: string
-  lane: string
-  shared: string
-  wall: string
-  trim: string
-  roof: string
-  active: string
-  dome: string
-  copper: string
-  leaf: string
-  canopyLight: string
-  crop: string
-  trunk: string
-  road: string
-  river: string
-  metal: string
-  window: string
-  amber: string
-  white: string
-  smoke: string
-  host: string
-  ao: string
-}
-
-export interface BiomePalette {
-  sand: string
-  rock: string
-  granite: string
-  slate: string
-  snow: string
-  spruce: string
-  valley: string
-  meadow: string
-  land: string
-  highland: string
-  alpine: string
-  peak: string
-  leaf: string
-  canopyLight: string
-  crop: string
-  wall: string
-  trim: string
-  roof: string
-  copper: string
-}
-
-export interface RiverSamplePoint {
-  x: number
-  z: number
-  frac: number
-  halfW: number
-  arc: number
-}
-
-export interface SampledRiverPath {
-  pts: RiverSamplePoint[]
-  owner: TileOwner
-  continent: string
-  isOutlet: boolean
-}
-
-export interface RiverSegment {
-  ax: number
-  az: number
-  bx: number
-  bz: number
-  halfW: number
-  frac: number
-  isOutlet: boolean
-  owner: TileOwner
-  continent: string
-}
-
-export interface TerrainParams {
-  uplift: number
-  erosionK: number
-  aCrit: number
-  valleySmooth: number
-  crestSharpness: number
-  talusSlope: number
-  lakeLevel: number
-  iterations: number
-  seed: number
-}
-
-export interface NaturalSample {
-  h: number
-  baseH: number
-  ridge: number
-  slope: number
-  ownTile: FineTile | null
-  nearestTile: FineTile | null
-  landRatio: number
-}
-
-export interface TerrainSample {
-  h: number
-  baseH: number
-  ridge: number
-  slope: number
-  ownTile: FineTile | null
-  nearestTile: FineTile | null
-  isRiver: boolean
-  riverBank: boolean
-  riverOwner: TileOwner | null
-  riverDist: number
-  isLake: boolean
-  lakeY: number | null
-}
-
-export interface TerrainSampler {
-  sample(x: number, z: number): TerrainSample
-  sampleNatural(x: number, z: number): NaturalSample
-  sampleHeight(x: number, z: number): number
-  sampleSlope(x: number, z: number): number
-  isInRiver(x: number, z: number): boolean
-  isInLake(x: number, z: number): boolean
-  isInWater(x: number, z: number): boolean
-  nearestRiver(x: number, z: number): { dist: number; seg: RiverSegment } | null
-  riverSurfaceY(x: number, z: number): number
-  lakeSurfaceY(x: number, z: number): number | null
-  riverPaths: SampledRiverPath[]
-}
-
-export interface MountainL2Cell {
-  tile: FineTile
-  key: string
-  continent: string
-  /** Solved elevation above sea level. */
-  height: number
-  mClass: MountainClass
-}
-
-export interface MountainL1Entry {
-  cell: CoarseCell
-  key: string
-  continent: string
-  /** Peak solved elevation above sea among child L2 tiles. */
-  height: number
-  mClass: MountainClass
-  mCount: number
-  cx: number
-  cz: number
-}
-
-export interface MountainStats {
-  continent: string
-  totalL2: number
-  ridge: number
-  peak: number
-  high_peak: number
-  foothill: number
-  mountains: number
-  l1Mountains: number
-}
-
-export interface MountainField {
-  l2: Map<string, MountainL2Cell>
-  l1: Map<string, MountainL1Entry>
-  stats: MountainStats[]
-}
-
-export type GeometryKind =
-  | 'box'
-  | 'hex'
-  | 'cyl'
-  | 'taperCyl'
-  | 'dome'
-  | 'ao'
-  | 'canopy'
-  | 'conifer'
-  | 'trunk'
-  | 'gable'
-  | 'hipCap'
-  | 'hull'
-  | 'sail'
-
-export interface BatchItem {
-  x: number
-  y: number
-  z: number
-  sx: number
-  sy: number
-  sz: number
-  owner: PickOwner | null
-  biome: BiomeId | null
-  rotation: number
-  slope?: number
-  custom?: string | null
-  index?: number
-  mesh?: THREE.InstancedMesh
-}
-
-export interface BatchGroup {
-  kind: GeometryKind
-  role: string
-  glow: number
-  custom: string | null
-  tier: RenderTier
-  pickable?: boolean
-  items: BatchItem[]
-}
-
-/** A smoke puff, in world units: it rises `rise` from `base` and sways by `sway` about `baseX`. */
-export interface SmokeEntry {
-  item: BatchItem
-  n: PlacedCity
-  base: number
-  baseX: number
-  k: number
-  rise: number
-  sway: number
-}
-
-export interface BoatEntry {
-  pts: SeaLanePoint[]
-  phase0: number
-  speed: number
-  hull: BatchItem
-  deck: BatchItem
-  mast: BatchItem
-  mainSail: BatchItem
-  jibSail: BatchItem
-  wake: BatchItem
-  y0: number
-}
-
-export type SignalType =
-  | 'halo'
-  | 'forge-ring'
-  | 'forge-glow'
-  | 'lens-ring'
-  | 'ring'
-  | 'lantern-glow'
-  | 'beam'
-  | 'ask-ring'
-  | 'review-glow'
-
-export interface SignalEntry {
-  type: SignalType
-  n: PlacedCity
-  x: number
-  y: number
-  z: number
-  scale: number
-  ask?: boolean
-  pavilion?: boolean
-}
-
-export interface MapTextures {
-  [key: string]: THREE.CanvasTexture
-}
-
-export interface AssetContext {
-  box(
-    role: string,
-    x: number,
-    y: number,
-    z: number,
-    w: number,
-    h: number,
-    d: number,
-    owner?: PickOwner | null,
-    glow?: number,
-    rot?: number,
-    tier?: RenderTier,
-  ): BatchItem
-  cyl(
-    role: string,
-    x: number,
-    y: number,
-    z: number,
-    r: number,
-    h: number,
-    owner?: PickOwner | null,
-    glow?: number,
-    tier?: RenderTier,
-  ): BatchItem
-  put(
-    kind: GeometryKind,
-    role: string,
-    x: number,
-    y: number,
-    z: number,
-    sx: number,
-    sy: number,
-    sz: number,
-    owner?: PickOwner | null,
-    rotation?: number,
-    glow?: number,
-    custom?: string | null,
-    tier?: RenderTier,
-  ): BatchItem
-  ao(x: number, y: number, z: number, r?: number, tier?: RenderTier): BatchItem
-  /** World units per unit of this context: 1 for the world, PROP inside a building's site. */
-  scale: number
-  /** Animate the `k`th smoke puff, placed at `item`: it sways by `sway` and rises `rise`, in this context's units. */
-  smoke(item: BatchItem, n: PlacedCity, k: number, sway: number, rise: number): void
-  textures: MapTextures
-  hostColor(host: string | undefined): string | null
-  biomeOf(continentId: string | undefined): BiomeId
-  boats: BoatEntry[]
-  signals: SignalEntry[]
-  signal(
-    type: SignalType,
-    n: PlacedCity,
-    x: number,
-    y: number,
-    z: number,
-    scale?: number,
-    opts?: { ask?: boolean; pavilion?: boolean },
-  ): void
-  halo(n: PlacedCity, x: number, y: number, z: number, ask?: boolean): void
-  sampleHeight(x: number, z: number): number
-  sampleSlope(x: number, z: number): number
-  isInRiver(x: number, z: number): boolean
-  isInWater(x: number, z: number): boolean
-  isNearMountain(t: FineTile): boolean
-}

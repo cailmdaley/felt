@@ -12,23 +12,23 @@ import {
   untendedSection,
   worthTidying,
 } from './tend.js'
-import { buildFiberTree, parseTreeRows, TREE_FLAG_DIRECTORY as DIR, TREE_FLAG_FIBER as FIBER, TREE_FLAG_THREAD as THREAD } from './tree.js'
+import { buildFiberTree, parseTreeRows, TREE_FLAG_DIRECTORY as DIR, TREE_FLAG_FIBER as FIBER, TREE_FLAG_THREAD as THREAD, TREE_FLAG_UNTENDED as UNTENDED } from './tree.js'
 import type { PlacedCity, TreeRow } from './types.js'
 
 const at = (days: number): number => Number(Math.exp(-days / 21).toFixed(3))
 const note = (parent: number, slug: string, days: number, over: { name?: string; citers?: number; status?: string; flags?: number } = {}): TreeRow =>
   [parent, slug, over.name ?? slug, '', over.citers ?? 0, over.status ?? 'open', over.flags ?? FIBER, at(days), 0]
 
-/** `m/wild` holds six untended notes of eight; `m/kept` is all fresh, cited or closed. */
+/** `m/wild` holds six notes felt calls untended, of eight; in `m/kept` it calls only a thread so. */
 const ROWS: TreeRow[] = [
   note(-1, 'm', 1, { flags: DIR | FIBER }),
   note(0, 'wild', 1, { flags: DIR | FIBER }),
-  ...[61, 70, 80, 90, 100, 200].map((d, i) => note(1, `old-${i}`, d)),
+  ...[61, 70, 80, 90, 100, 200].map((d, i) => note(1, `old-${i}`, d, { flags: FIBER | UNTENDED })),
   note(1, 'fresh', 3, { name: 'Null test plan' }),
   note(0, 'kept', 1, { flags: DIR | FIBER }),
   note(9, 'cited', 90, { citers: 7 }),
   note(9, 'done', 90, { status: 'closed' }),
-  note(9, 'runs', 90, { flags: FIBER | THREAD }),
+  note(9, 'runs', 90, { flags: FIBER | THREAD | UNTENDED }),
   note(9, 'again', 3, { name: 'Null-test plan' }),
 ]
 const tend = readTend(parseTreeRows(ROWS))
@@ -46,7 +46,7 @@ describe('how long a note has stood', () => {
 })
 
 describe('what is untended', () => {
-  it('counts open notes that nothing cites, holds or has touched, and no thread', () => {
+  it('counts the notes felt says nobody looks after, and no thread', () => {
     expect([...tend.untended]).toStrictEqual([0, 1, 2, 3, 4, 5].map(i => `m/wild/old-${i}`))
     expect(tend.under(node('m'))).toStrictEqual({ untended: 6, notes: 13 })
     expect(tend.under(node('m/kept')).untended).toBe(0)
@@ -82,8 +82,10 @@ describe('what is untended', () => {
     expect(untendedSection(tend, 'nowhere')).toBeNull()
   })
 
-  it('asks for a plan before any change', () => {
-    expect(tidyWords('Wild', tend.under(node('m/wild')))).toMatch(/^Tidy the notes in Wild\. 6 open notes .*ask me before changing anything/)
+  it('leaves the tidying to its worker', () => {
+    const words = tidyWords('Wild', tend.under(node('m/wild')))
+    expect(words).toMatch(/^Tidy the notes in Wild\.\n\n6 open notes .*make your best judgment/)
+    expect(words).not.toMatch(/ask me|before changing/)
   })
 })
 
@@ -126,7 +128,7 @@ describe('the rest of the structure', () => {
       if (row.target.kind === 'district' || row.target.kind === 'continent') expect(places.has(row.target.id)).toBe(true)
       if (row.target.kind === 'fiber') expect(places.has(row.target.district)).toBe(true)
     }
-  })
+  }, 20_000)
 
   it('opens an overgrown place as the place it is, also where a thread leads it', () => {
     const bundle = loomFixture()

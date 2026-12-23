@@ -69,6 +69,59 @@ defmodule ShuttleWeb.SearchControllerTest do
     assert Jason.decode!(conn.resp_body) == %{"query" => "", "results" => [], "errors" => []}
   end
 
+  defmodule HeldRunner do
+    def cmd("felt", args, opts) do
+      test = Shuttle.Env.app(:search_test_pid)
+      send(test, {:felt, self()})
+      receive do: (:release -> MockRunner.cmd("felt", args, opts))
+    end
+  end
+
+  # Catches: two boards searching for the same words each walking every store.
+  test "identical searches at once run felt once" do
+    Shuttle.Test.Env.put_app_env(:search_test_pid, self())
+    Shuttle.Test.Env.put_app_env(:felt_runner, HeldRunner)
+    search = fn limit -> get(api_conn(), "/api/v1/search?q=search&limit=#{limit}") end
+
+    first = Task.async(fn -> search.(25) end)
+    assert_receive {:felt, held}, 5_000
+    second = Task.async(fn -> search.(1) end)
+
+    key =
+      Shuttle.Env.scope_key({:search, "/tmp/shuttle-search-controller-test-store", "search"})
+
+    Shuttle.Test.PollerCase.wait_until(fn ->
+      match?(%{^key => {_, [_, _]}}, :sys.get_state(Shuttle.SingleFlight).flights)
+    end)
+
+    send(held, :release)
+    hits = &(Task.await(&1, 30_000) |> json_response(200) |> Map.fetch!("results") |> length())
+    assert {hits.(first), hits.(second)} == {2, 1}
+    refute_received {:felt, _}
+  end
+
+  defmodule NoteRunner do
+    def cmd("felt", _args, _opts), do: {Jason.encode!([Shuttle.Env.app(:search_test_note)]), 0}
+  end
+
+  # Catches: the board's own matches and the daemon's ranked on two scales. The
+  # board's suite runs the same cases.
+  test "ranks a hit as the board does" do
+    Shuttle.Test.Env.put_app_env(:felt_runner, NoteRunner)
+
+    %{"cases" => [_ | _] = cases} =
+      "../../fixtures/search/cases.json"
+      |> Path.expand(__DIR__)
+      |> File.read!()
+      |> Jason.decode!()
+
+    for %{"query" => query, "note" => note, "where" => where, "rank" => rank} <- cases do
+      Shuttle.Test.Env.put_app_env(:search_test_note, note)
+      body = json_response(get(api_conn(), "/api/v1/search", %{"q" => query}), 200)
+      assert [%{"where" => ^where, "rank" => ^rank}] = body["results"], "searching for #{query}"
+    end
+  end
+
   test "matches on name, id, outcome and body, and says which" do
     conn = get(api_conn(), "/api/v1/search?q=search")
     assert conn.status == 200
@@ -108,5 +161,27 @@ defmodule ShuttleWeb.SearchControllerTest do
     body = Jason.decode!(conn.resp_body)
     assert body["results"] == []
     assert [%{"error" => "felt: exploded"} | _] = body["errors"]
+  end
+
+  @tag :tmp_dir
+  test "a query that opens with a dash is not read as a flag", %{tmp_dir: store} do
+    # The real felt, whose flag parser is the one that would refuse it.
+    Shuttle.Test.Env.delete_app_env(:felt_runner)
+    Shuttle.Test.Env.put_env("SHUTTLE_STORES", store)
+    dir = Path.join([store, ".felt", "flags"])
+    File.mkdir_p!(dir)
+
+    File.write!(Path.join(dir, "flags.md"), """
+    ---
+    name: Flags
+    status: open
+    shuttle:
+      kind: oneshot
+    ---
+    Pass --dry-run first.
+    """)
+
+    body = Jason.decode!(get(api_conn(), "/api/v1/search?q=--dry-run").resp_body)
+    assert %{"errors" => [], "results" => [%{"name" => "Flags"}]} = body
   end
 end

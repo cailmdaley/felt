@@ -448,7 +448,7 @@ defmodule Shuttle.DispatchIntegrationStandingTest do
       %{pid: watcher, session: session} = state.running[Poller.running_key(state, id)]
       IntegrationRunner.remove_tmux_session(session)
       send(poller, {:worker_exited, id, watcher, session, :normal_exit})
-      :sys.get_state(poller)
+      await_operations!(poller)
       for _ <- 1..3, do: sync_poll_cycle!(poller)
 
       fm = read_frontmatter(host, id)
@@ -535,7 +535,11 @@ defmodule Shuttle.DispatchIntegrationStandingTest do
 
     {_, 0} = IntegrationRunner.cmd("shuttle", ["close", id, "--discard", "--local"], [])
     retired = File.read!(fiber_file(host, id))
-    Shuttle.Poller.StandingRoles.reconcile_dead_standing_roles(state, [stale], {:ok, []})
+
+    state
+    |> Shuttle.Poller.StandingRoles.reconcile_dead_standing_roles([stale], {:ok, []})
+    |> finish_operations()
+
     assert File.read!(fiber_file(host, id)) == retired
     assert read_frontmatter(host, id)["tempered"] == false
   end
@@ -571,16 +575,20 @@ defmodule Shuttle.DispatchIntegrationStandingTest do
 
     before = File.read!(path)
 
-    Shuttle.Poller.StandingRoles.reconcile_dead_standing_roles(state, [stale], {:ok, []})
+    state
+    |> Shuttle.Poller.StandingRoles.reconcile_dead_standing_roles([stale], {:ok, []})
+    |> finish_operations()
+
     assert File.read!(path) == before
 
     {json, 0} = IntegrationRunner.cmd("shuttle", ["show", id, "--json"], [])
 
-    Shuttle.Poller.StandingRoles.reconcile_dead_standing_roles(
-      state,
+    state
+    |> Shuttle.Poller.StandingRoles.reconcile_dead_standing_roles(
       [Jason.decode!(json)],
       {:ok, []}
     )
+    |> finish_operations()
 
     fm = read_frontmatter(host, id)
     assert fm["status"] == "active"
@@ -883,7 +891,12 @@ defmodule Shuttle.DispatchIntegrationStandingTest do
 
     assert eventually(current?)
     send(reader, :continue_listing)
-    assert eventually(fn -> :sys.get_state(poller).poll_cycles > cycles end)
+
+    assert eventually(fn ->
+             state = :sys.get_state(poller)
+             state.poll_cycles > cycles and settled?(state)
+           end)
+
     assert current?.()
   end
 
@@ -939,7 +952,6 @@ defmodule Shuttle.DispatchIntegrationStandingTest do
         felt_stores: [host],
         max_concurrent_workers: 0,
         poll_interval_ms: 600_000,
-        full_scan_budget_ms: 0,
         change_interval_ms: 20
       )
 
@@ -988,5 +1000,20 @@ defmodule Shuttle.DispatchIntegrationStandingTest do
     File.write!(path, "---\nname: Plain\nstatus: open\n---\nBlock removed by hand.\n")
     assert eventually(fn -> not Map.has_key?(rows.(), "plain") end)
     assert :sys.get_state(poller).poll_cycles == cycles
+
+    # Such a store's polls do not read every document, and keep what it found.
+    write_fiber(
+      host,
+      "late",
+      "---\nname: Late\nstatus: open\nshuttle:\n  host: #{own_host}\n---\n"
+    )
+
+    assert eventually(fn -> Map.has_key?(rows.(), "late") end)
+    before = length(IntegrationRunner.commands())
+    sync_poll_cycle!(poller)
+    polled = Enum.drop(IntegrationRunner.commands(), before)
+    listings = for {"shuttle", args} <- polled, "ls" in args, do: args
+    assert listings != [] and Enum.all?(listings, &("--ids-from" in &1))
+    assert Map.has_key?(rows.(), "late")
   end
 end

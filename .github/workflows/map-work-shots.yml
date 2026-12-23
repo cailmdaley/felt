@@ -1,0 +1,45 @@
+name: Map work shots (scratch)
+on:
+  push:
+    branches: [map-work-shots]
+permissions:
+  contents: read
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [journey, before, after]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: scratch
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: app
+          fetch-depth: 0
+      - if: matrix.run == 'before'
+        run: git checkout -q 5ad811a01
+        working-directory: app
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: app/go.mod
+      - run: npm ci
+        working-directory: app/ui
+      - run: npx playwright-core install --with-deps chromium webkit
+        working-directory: app/ui
+      - run: npm run harness:board
+        working-directory: app/ui
+      - run: |
+          cp ../../scratch/ui/e2e/workShots.mjs e2e/
+          if [ "${{ matrix.run }}" = journey ]; then node e2e/fleetMapWork.mjs; else node e2e/workShots.mjs "${{ matrix.run }}"; fi
+        working-directory: app/ui
+      - if: always()
+        working-directory: app/ui
+        run: |
+          for f in shots/*.jpg; do [ -e "$f" ] || continue; echo "BEGIN $(basename $f)"; base64 -w 4000 "$f"; echo "END"; done

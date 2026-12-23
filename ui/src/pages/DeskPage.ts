@@ -1,21 +1,25 @@
+import { conversationDevice } from '../board/conversationOpening.js'
 import { DeskKeyboard } from '../board/DeskKeyboard.js'
 import { deskOrder } from '../board/deskOrdering.js'
 import '../board/elements/post.css'
 import { KanbanSurfaceRenderer } from '../board/KanbanSurfaces.js'
 import { captureColumnScroll, restoreColumnScroll } from '../board/KanbanModalShared.js'
+import { HumanMessageIds } from '../board/humanMessageId.js'
 import { hasLiveWorker, type KanbanCard } from '../board/KanbanTypes.js'
 import { keyIntent } from '../board/keymap.js'
+import { stepRows } from '../board/search/stepRows.js'
 import { onMobileChange } from '../board/mobile.js'
 import { workerOpener } from '../board/sessionHistory.js'
+import { holdForMenu } from '../board/longPress.js'
 import { cardNamed } from '../board/threads.js'
 import { blockingDialogOpen } from '../board/views/ViewRegistry.js'
+import { ConversationConsole } from '../board/workspace/conversationConsole.js'
 import { save, stored } from '../board/workspace/change/changeElements.js'
-import { consoleLabel, consoleRoute, openConsole, rexPhoneOpener } from './console.js'
 import type { PageFeed } from './feed.js'
 import { go } from './go.js'
 import { PageActions, pageActsFor } from './pageActions.js'
 import { pageHref, parsePageRoute, type PageRoute } from './route.js'
-import { rowActs, type RowConsole } from './rowActs.js'
+import { rowActs } from './rowActs.js'
 import { PageVoice } from './pageVoice.js'
 import type { ThreadPage } from './ThreadPage.js'
 
@@ -48,10 +52,10 @@ const MAX_SEARCH_RESULTS = 30
 const ONE_PANE = '(max-width: 899px)'
 /** Marks the history entry a thread opened over the whole Desk: back closes it. */
 const BESIDE = 'shuttleDeskThread'
-/** Where this browser keeps the Desk's share of the split's width, as a drag leaves it. */
+/** Where this browser keeps the Desk's share of the split's width, as a drag or its keys leave it. */
 const RAIL_KEY = 'shuttle.desk.rail'
-/** The Desk's share of the split's width: a third until dragged, and never less than 260px (pages.css). */
-const RAIL = { initial: 1 / 3, min: 0.15, max: 0.6 }
+/** The Desk's share of the split's width: a third until moved, `step` a key press, and never less than `least` pixels (pages.css). */
+const RAIL = { initial: 1 / 3, min: 0.15, max: 0.6, step: 0.02, least: 260 }
 /** How many threads read lately stay asleep beside the one shown, so a return to one is instant. */
 const KEPT = 2
 
@@ -84,7 +88,7 @@ const same = (a: Fiber | undefined, b: Fiber): boolean => a?.uid === b.uid && a.
  * `← Desk` return to the whole Desk where it was. Nothing here opens a
  * session but a Console: a row's, the thread's, or `c`. The selected row
  * answers to the lifecycle keys (beside a thread, the thread's page answers
- * them for the same card), a right-click on any row opens its lifecycle acts
+ * them for the same card), a right-click or a held finger on any row opens its lifecycle acts
  * ({@link PageActions}), and under the pointer or a key a row's acts stand in
  * for its age ({@link rowActs}). Tempered and discarded fibers are omitted by
  * the feed; outside Rex, a compact search bar backed by `/api/v1/palette`
@@ -102,10 +106,12 @@ export class DeskPage {
   private readonly opts: DeskPageOptions
   private readonly surfaces: KanbanSurfaceRenderer
   private readonly keyboard: DeskKeyboard
+  private readonly captureIds = new HumanMessageIds()
   private readonly acts: PageActions
-  private readonly console: RowConsole
+  private readonly console: ConversationConsole
   private readonly unsubscribe: () => void
   private readonly stopMobileWatch: () => void
+  private readonly stopHold: () => void
   private searchEl?: HTMLDivElement
   private searchInput?: HTMLInputElement
   private searchResults?: HTMLDivElement
@@ -148,15 +154,8 @@ export class DeskPage {
     this.said.hidden = true
     this.buildDivider()
 
-    const openWorker = workerOpener(opts.base, text => this.say(text))
-    const openRexPhone = (card: KanbanCard) => rexPhoneOpener(opts.base, card, text => this.say(text))
-    this.console = {
-      label: card => { const route = consoleRoute(card, openWorker, openRexPhone(card)); return route ? consoleLabel(card, route) : undefined },
-      open: card => {
-        const route = consoleRoute(card, openWorker, openRexPhone(card))
-        if (route) void openConsole(opts.base, card, route, text => this.say(text))
-      },
-    }
+    const say = (text: string): void => this.say(text)
+    this.console = new ConversationConsole({ base: opts.base, openWorker: workerOpener(opts.base, say), say })
     this.acts = new PageActions({ base: opts.base, target: () => this.beside ? undefined : this.selectedCard(), say: text => this.say(text), changed: () => this.feed.refresh(), bareKeys: true, closed: () => { this.pin(); if (this.held) this.render() } })
     this.surfaces = new KanbanSurfaceRenderer({
       waits: () => this.feed.board.waiting,
@@ -171,6 +170,7 @@ export class DeskPage {
 
     this.keyboard = new DeskKeyboard(this.deskEl, address => this.open({ uid: address.uid, host: address.origin }))
     this.deskEl.addEventListener('contextmenu', this.onContextMenu)
+    this.stopHold = holdForMenu(this.deskEl)
     // Beside a thread the row drawn selected is the thread's: a press that opens nothing (a row's act) leaves it there.
     this.deskEl.addEventListener('click', () => this.pin())
 
@@ -233,6 +233,7 @@ export class DeskPage {
     window.removeEventListener('popstate', this.onPop)
     if (this.searchEl) document.removeEventListener('click', this.onDocumentClick)
     this.stopMobileWatch()
+    this.stopHold()
     this.unsubscribe()
     this.keyboard.dispose()
     this.acts.dispose()
@@ -419,7 +420,7 @@ export class DeskPage {
   private readonly onDocumentClick = (event: MouseEvent): void => {
     if (!this.searchEl || !this.searchResults || this.searchResults.hidden) return
     if (event.target instanceof Node && this.searchEl.contains(event.target)) return
-    this.searchResults.hidden = true
+    this.showResults(false)
   }
 
   private buildSearch(): void {
@@ -433,10 +434,16 @@ export class DeskPage {
     input.setAttribute('aria-label', 'Search all threads')
     input.autocomplete = 'off'
     input.spellcheck = false
+    input.setAttribute('role', 'combobox')
+    input.setAttribute('aria-haspopup', 'listbox')
+    input.setAttribute('aria-controls', 'pg-desk-search-results')
+    input.setAttribute('aria-expanded', 'false')
 
     const results = document.createElement('div')
     results.className = 'pg-desk-search-results'
+    results.id = 'pg-desk-search-results'
     results.setAttribute('role', 'listbox')
+    results.setAttribute('aria-label', 'Threads found')
     results.hidden = true
 
     input.addEventListener('focus', () => {
@@ -452,7 +459,10 @@ export class DeskPage {
         event.preventDefault()
         this.clearSearch()
         input.focus()
+        return
       }
+      if (results.hidden && event.key === 'ArrowDown') this.renderSearchResults()
+      if (stepRows(event, input, results)) event.preventDefault()
     })
 
     wrap.append(input, results)
@@ -493,11 +503,7 @@ export class DeskPage {
   private renderSearchResults(): void {
     if (!this.searchInput || !this.searchResults) return
     const query = this.searchInput.value.trim()
-    if (!query) {
-      this.searchResults.hidden = true
-      this.searchResults.replaceChildren()
-      return
-    }
+    if (!query) { this.showResults(false); this.searchResults.replaceChildren(); return }
 
     const tokens = query.toLowerCase().split(/\s+/).filter(Boolean)
     const matches: PaletteItem[] = []
@@ -515,6 +521,7 @@ export class DeskPage {
       btn.type = 'button'
       btn.className = 'pg-desk-search-item'
       btn.setAttribute('role', 'option')
+      btn.dataset.found = `${item.fiber_id}@${item.origin}`
 
       const main = document.createElement('span')
       main.className = 'pg-desk-search-main'
@@ -552,6 +559,7 @@ export class DeskPage {
     captureBtn.type = 'button'
     captureBtn.className = 'pg-desk-search-item pg-desk-search-capture'
     captureBtn.setAttribute('role', 'option')
+    captureBtn.dataset.found = 'capture'
 
     const captureTitle = document.createElement('span')
     captureTitle.className = 'pg-desk-search-title'
@@ -568,27 +576,38 @@ export class DeskPage {
     })
     fragment.append(captureBtn)
 
+    // The threads can land while a row holds the focus: it stays on that row, or goes back to the field with the row gone.
+    const held = this.searchResults.querySelector<HTMLElement>(':focus')?.dataset.found
     this.searchResults.replaceChildren(fragment)
-    this.searchResults.hidden = false
+    this.showResults(true)
+    if (held) ([...this.searchResults.querySelectorAll('button')].find(row => row.dataset.found === held) ?? this.searchInput).focus()
+  }
+
+  private showResults(open: boolean): void {
+    this.searchResults!.hidden = !open
+    this.searchInput!.setAttribute('aria-expanded', String(open))
   }
 
   private clearSearch(): void {
-    if (this.searchInput) this.searchInput.value = ''
-    if (this.searchResults) {
-      this.searchResults.hidden = true
-      this.searchResults.replaceChildren()
-    }
+    if (!this.searchInput || !this.searchResults) return
+    this.searchInput.value = ''
+    this.showResults(false)
+    this.searchResults.replaceChildren()
   }
 
+  /** Starts a thread from `prompt`. On a phone Rex there moves to it, since the page has no window of its own to show it in. */
   private async startCapture(prompt: string): Promise<void> {
+    const phone = !conversationDevice().desktop
     try {
       const response = await fetch(`${this.opts.base}/api/v1/capture`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt }),
+        body: JSON.stringify({ prompt, message_id: this.captureIds.for(prompt), ...(phone ? { focus: true, platform: 'ios' } : {}) }),
       })
       if (response.ok) {
-        this.say('Started capture session…')
+        this.captureIds.sent()
+        const answer = await response.json().catch(() => ({})) as { went?: boolean }
+        this.say(phone && answer.went ? 'Started a new thread in Rex — tap ✓' : 'Started a new thread.')
         return
       }
       let message = `Could not start capture (${response.status}).`
@@ -603,16 +622,31 @@ export class DeskPage {
     }
   }
 
-  /** The line between the Desk and the thread, which a drag moves: the Desk's share is kept for this browser. */
+  /** The line between the Desk and the thread, which a drag moves, and ←, →, Home and End while it holds the focus: the Desk's share is kept for this browser. */
   private buildDivider(): void {
     const divider = this.divider
     divider.className = 'pg-desk-divider'
     divider.setAttribute('role', 'separator')
     divider.setAttribute('aria-orientation', 'vertical')
-    divider.setAttribute('aria-label', 'Drag to widen the Desk or the thread')
+    divider.setAttribute('aria-label', 'Width of the Desk')
+    divider.setAttribute('aria-valuemin', String(RAIL.min * 100))
+    divider.setAttribute('aria-valuemax', String(RAIL.max * 100))
+    divider.tabIndex = 0
     const share = (at: number): number => Math.min(RAIL.max, Math.max(RAIL.min, at))
-    const place = (at: number): void => this.el.style.setProperty('--pg-rail', `${(share(at) * 100).toFixed(2)}%`)
+    const place = (at: number): void => {
+      this.el.style.setProperty('--pg-rail', `${(share(at) * 100).toFixed(2)}%`)
+      divider.setAttribute('aria-valuenow', String(Math.round(share(at) * 100)))
+    }
     place(stored(RAIL_KEY, RAIL.initial))
+    divider.addEventListener('keydown', event => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key) || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return
+      event.preventDefault(); event.stopPropagation()
+      // From where the line stands: a narrow window holds the Desk wider than the share kept.
+      const drawn = Math.max(stored(RAIL_KEY, RAIL.initial), RAIL.least / (this.el.clientWidth || Infinity))
+      const at = share(event.key === 'Home' ? RAIL.min : event.key === 'End' ? RAIL.max : drawn + (event.key === 'ArrowLeft' ? -RAIL.step : RAIL.step))
+      place(at)
+      save(RAIL_KEY, at)
+    })
     divider.addEventListener('pointerdown', down => {
       down.preventDefault()
       divider.setPointerCapture(down.pointerId)

@@ -424,7 +424,7 @@ func TestHelpCommandLinesResolve(t *testing.T) {
 
 func TestFindHelpDescribesDefaultBodySearch(t *testing.T) {
 	command := subcommand(t, helpTree(t), "find")
-	want := "Plain queries search bodies by default, placing name/slug hits before metadata hits and marking body-dependent hits; --no-body restores the metadata-only scope."
+	want := "Plain queries search bodies by default, placing name/slug hits before metadata hits and showing the line that matched under a body-dependent hit; --no-body restores the metadata-only scope."
 	if got := strings.Join(strings.Fields(command.Long), " "); !strings.Contains(got, want) {
 		t.Fatalf("find help does not describe body search default:\n%s", command.Long)
 	}

@@ -19,8 +19,22 @@ defmodule Shuttle.PollerPublicationTest do
       {~s({"action":"wait"}) <> "\n", 0}
     end
 
+    def cmd("shuttle", ["inbox", "pending" | keys] = args, _opts) do
+      send(Shuttle.Env.app(:publication_test_pid), {:inbox_pending, self(), keys})
+
+      case Shuttle.Env.app(:publication_pending, nil) do
+        nil -> Shuttle.Runner.Default.cmd("shuttle", args, [])
+        :unreadable -> {"", 1}
+        due -> {Jason.encode!(Map.new(keys, &{&1, %{count: due[&1] || 0, scheduled: []}})), 0}
+      end
+    end
+
     def cmd("shuttle", ["-C", _store, "resume" | _] = args, opts) do
-      send(Shuttle.Env.app(:publication_test_pid), {:lifecycle_write, self(), args})
+      send(
+        Shuttle.Env.app(:publication_test_pid),
+        {:lifecycle_write, hd(Process.get(:"$callers")), args}
+      )
+
       Store.cmd("shuttle", args, opts)
     end
 
@@ -34,6 +48,11 @@ defmodule Shuttle.PollerPublicationTest do
     end
 
     def cmd(command, args, opts), do: Store.cmd(command, args, opts)
+  end
+
+  defmodule PeerClient do
+    def get(_url, _timeout),
+      do: {:ok, Jason.encode!(%{"running_detail" => [%{"uid" => "remote-worker"}]})}
   end
 
   setup do
@@ -102,6 +121,41 @@ defmodule Shuttle.PollerPublicationTest do
 
       assert key == "fiber:" <> uid
       assert generation == Integer.to_string(epoch)
+    end)
+  end
+
+  test "a poll asks about every live worker's inbox at once and consumes the ones due",
+       %{root: root} do
+    ids = for n <- 1..3, do: "tests/published-inbox-#{n}"
+    Enum.each(ids, &put_fiber/1)
+    {:ok, poller} = boot(root)
+    Env.put_server(Poller, poller)
+    for id <- ids, do: assert({:ok, _} = Poller.dispatch_fiber(poller, id, []))
+    keys = for id <- ids, do: "fiber:" <> FiberUid.for(id)
+    entries = for id <- ids, do: %{felt_store: root, fiber: Store.fiber(id)}
+
+    test = self()
+
+    consumed = fn pending ->
+      Env.put_app_env(:publication_pending, pending)
+      Delivery.flush_owned(entries)
+      # The Poller's own passes ask too, from tasks of their own.
+      assert_received {:inbox_pending, ^test, asked}
+      assert Enum.sort(asked) == Enum.sort(keys)
+      refute_received {:inbox_pending, ^test, _}
+      Enum.sort(consumed_keys())
+    end
+
+    due = Enum.at(keys, 1)
+
+    # Suspended, the Poller starts no pass of its own.
+    suspended(poller, fn ->
+      # The first pass settles each inbox, due or not.
+      assert consumed.(%{}) == Enum.sort(keys)
+      assert consumed.(%{}) == []
+      assert consumed.(%{due => 1}) == [due]
+      # An inbox that could not be counted may hold something due.
+      assert consumed.(:unreadable) == Enum.sort(keys)
     end)
   end
 
@@ -252,7 +306,6 @@ defmodule Shuttle.PollerPublicationTest do
     assert {:ok, _session} = Poller.dispatch_fiber(poller, id, [])
     local_uid = FiberUid.for(id)
     remote_uid = "remote-worker"
-    observed_at = DateTime.utc_now()
 
     remote = %Shuttle.Remote{
       name: "peer",
@@ -261,19 +314,17 @@ defmodule Shuttle.PollerPublicationTest do
       stale_multiplier: 1
     }
 
-    send(
-      poller,
-      {:fleet,
-       %{
-         remote.name => %{
-           remote: remote,
-           last_polled_at: observed_at,
-           running: MapSet.new([remote_uid])
-         }
-       }}
-    )
+    registry =
+      start_supervised!(
+        {Shuttle.RemoteRegistry,
+         name: nil, remotes: [remote], client: PeerClient, auto_poll: false}
+      )
 
-    :sys.get_state(poller)
+    Env.put_server(Shuttle.RemoteRegistry, registry)
+    :ok = Shuttle.RemoteRegistry.poll_now(registry)
+    # After the poll, so once this is stale the report is too.
+    observed_at = DateTime.utc_now()
+
     assert {:ok, {_entries, live, reachable}} = Poller.thread_inputs(poller)
     assert MapSet.member?(live, local_uid)
     assert MapSet.member?(live, remote_uid)
@@ -295,38 +346,47 @@ defmodule Shuttle.PollerPublicationTest do
     end)
   end
 
-  @tag :timing
-  test "no-op and fleet-only changes do not encode or invalidate the state body", %{root: root} do
-    id = "tests/published-quiet"
+  test "one change publishes the reader projections once", %{root: root} do
+    id = "tests/published-once"
     put_fiber(id, "open")
     {:ok, poller} = boot(root)
-    before = Poller.published_state_metrics(poller)
-    {:ok, response} = Poller.published_state_response(poller)
+    refresh = fn -> Poller.refresh_document(poller, id) end
+    refresh.()
 
-    for n <- 1..15 do
-      send(
-        poller,
-        {:fleet,
-         %{
-           "peer-#{n}" => %{
-             remote: %Shuttle.Remote{name: "peer-#{n}", url: "http://peer.invalid:4000"},
-             last_polled_at: DateTime.utc_now(),
-             running: MapSet.new(["remote-worker-#{n}"])
-           }
-         }}
-      )
-    end
+    # Only the projections' publication calls it.
+    projection = {Shuttle.Poller.Snapshot, :parked_index, 1}
+    :erlang.trace_pattern(projection, true, [])
+    :erlang.trace(poller, true, [:call])
 
-    # The barrier proves the events were applied; the observation window also
-    # covers a mistakenly scheduled production publication timer.
-    :sys.get_state(poller)
+    Store.put_shuttle_fields(id, %{"model" => "changed"})
+    refresh.()
+    :erlang.trace(poller, false, [:call])
 
-    through_deadline(now_ms() + 1_200, fn ->
-      assert Poller.published_state_metrics(poller).publish_count == before.publish_count
-      assert Poller.published_state_metrics(poller).encode_us == before.encode_us
-      assert {:not_modified, current} = Poller.published_state_response(poller, response.etag)
-      assert current.body == response.body
+    assert_received {:trace, ^poller, :call, _}
+    refute_received {:trace, ^poller, :call, _}
+  end
+
+  test "a dispatch failure alone reaches the owner feed", %{root: root} do
+    id = "tests/published-failure"
+    put_fiber(id, "open")
+    {:ok, poller} = boot(root)
+
+    :sys.replace_state(poller, fn state ->
+      Shuttle.Poller.Breakers.record_dispatch_failure(state, Store.fiber(id), "no such agent")
     end)
+
+    # A read that changes nothing itself: its transition publishes the failure.
+    Poller.cpu_memory_measurements(poller)
+    assert {:ok, %{fibers: [entry]}} = Poller.cached_fiber_documents(poller)
+    assert inspect(entry) =~ "no such agent"
+  end
+
+  defp consumed_keys do
+    receive do
+      {:context_delivery, ["inbox", "consume", key | _]} -> [key | consumed_keys()]
+    after
+      0 -> []
+    end
   end
 
   defp put_fiber(id, status \\ "active") do
@@ -372,17 +432,6 @@ defmodule Shuttle.PollerPublicationTest do
   end
 
   defp same_age({:ok, response}, before), do: {:ok, %{response | age_ms: before.age_ms}}
-
-  defp through_deadline(deadline, check) do
-    check.()
-
-    if now_ms() < deadline do
-      receive do
-      after
-        20 -> through_deadline(deadline, check)
-      end
-    end
-  end
 
   defp await(condition, timeout \\ 30_000), do: await_until(condition, now_ms() + timeout)
 

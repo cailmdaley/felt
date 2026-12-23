@@ -111,15 +111,19 @@ defmodule Shuttle.Poller.StandingRoles do
       # The locked writer reads the current document. A stale candidate
       # proves absence for its observed run only.
       true ->
-        conclude_standing_run(fiber_id,
-          observed: fiber,
-          recovery: true,
-          runner: state.runner,
-          own_host_id: state.own_host_id
-        )
-
-        state
+        Poller.start_chosen(state, Poller.fiber_names(fiber), "ended run of", fn state ->
+          {if(conclude_observed(state, fiber) == :concluded, do: :poll_again), state}
+        end)
     end
+  end
+
+  defp conclude_observed(state, fiber) do
+    conclude_standing_run(Map.get(fiber, "id", ""),
+      observed: fiber,
+      recovery: true,
+      runner: state.runner,
+      own_host_id: state.own_host_id
+    )
   end
 
   # A live worker serves the occurrences that fall due while it runs, except an
@@ -135,31 +139,40 @@ defmodule Shuttle.Poller.StandingRoles do
   # a contract skew the scheduled run would be held, so the idle run is left.
   def conclude_idle_unscheduled_runs(%State{} = state, candidates) do
     if state.contract_check.ok,
-      do: Enum.reduce(candidates, state, &maybe_conclude_idle_unscheduled_run(&2, &1)),
+      do:
+        candidates
+        |> Enum.filter(&idle_unscheduled_run?(state, &1))
+        |> Enum.reduce(state, fn fiber, state ->
+          Poller.start_chosen(
+            state,
+            Poller.fiber_names(fiber),
+            "idle run of",
+            &conclude_idle_unscheduled_run(&1, fiber)
+          )
+        end),
       else: state
   end
 
-  defp maybe_conclude_idle_unscheduled_run(%State{} = state, fiber) do
-    fiber_id = Map.get(fiber, "id", "")
+  defp idle_unscheduled_run?(state, fiber) do
     shuttle = Map.get(fiber, "shuttle", %{})
 
-    if Poller.host_owned?(shuttle, state.own_host_id) and
-         Poller.block_kind(shuttle) == "standing" and
-         StandingRole.unscheduled_run?(Shuttle.Continuation.run_id(fiber)) and
-         not Shuttle.Lifecycle.asking?(fiber) and
-         idle_long?(state, fiber) and
-         standing_role_due?(fiber) and
-         conclude_standing_run(fiber_id,
-           observed: fiber,
-           recovery: true,
-           runner: state.runner,
-           own_host_id: state.own_host_id
-         ) == :concluded do
+    Poller.host_owned?(shuttle, state.own_host_id) and
+      Poller.block_kind(shuttle) == "standing" and
+      StandingRole.unscheduled_run?(Shuttle.Continuation.run_id(fiber)) and
+      not Shuttle.Lifecycle.asking?(fiber) and
+      idle_long?(state, fiber) and
+      standing_role_due?(fiber)
+  end
+
+  defp conclude_idle_unscheduled_run(state, fiber) do
+    fiber_id = Map.get(fiber, "id", "")
+
+    if idle_unscheduled_run?(state, fiber) and conclude_observed(state, fiber) == :concluded do
       Logger.info("Concluded idle run of #{fiber_id}: its scheduled occurrence is due")
       {_reply, state} = Poller.stop_worker(state, fiber_id)
-      state
+      {:poll_again, state}
     else
-      state
+      {nil, state}
     end
   end
 

@@ -33,6 +33,22 @@ defmodule ShuttleWeb.CaptureControllerTest do
     assert Jason.decode!(conn.resp_body)["error"] =~ "prompt"
   end
 
+  # Catches a busy Poller crashing the request: its caller reads a failure and
+  # captures again, and the Poller then starts both.
+  test "a capture the Poller does not reach in time is unconfirmed, not failed", %{tmp_dir: dir} do
+    stub = start_supervised!({CapturePollerStub, test_pid: self(), reply: :unused})
+    :sys.suspend(stub)
+    Env.put_server(Shuttle.Poller, stub)
+    Env.put_app_env(:dispatch_call_timeout_ms, 1)
+
+    body = Jason.encode!(%{prompt: "look", project_dir: dir})
+    conn = post(api_conn(), "/api/v1/capture", body)
+    assert conn.status == 504
+
+    assert %{"spawned" => nil, "queued" => true, "reason" => "poller_busy"} =
+             Shuttle.Test.ApiContract.assert_contract(conn, "/capture")
+  end
+
   test "POST /api/v1/capture rejects a whitespace-only ordinary prompt" do
     conn =
       api_conn()
@@ -68,6 +84,22 @@ defmodule ShuttleWeb.CaptureControllerTest do
       assert_receive {:poller_capture, _, opts}
       assert opts[:work_dir] == store_dir
     end
+  end
+
+  test "a capture's message_id reaches the Poller, and a repeat's answer says so", %{tmp_dir: dir} do
+    launched = %{session: "capture-again", agent_id: "claude-opus", duplicate: true}
+    stub = start_supervised!({CapturePollerStub, test_pid: self(), reply: {:ok, launched}})
+    Env.put_server(Shuttle.Poller, stub)
+
+    body = Jason.encode!(%{prompt: "look", project_dir: dir, message_id: "human-1"})
+    conn = post(api_conn(), "/api/v1/capture", body)
+    assert conn.status == 200
+
+    assert %{"spawned" => true, "tmux_session" => "capture-again", "duplicate" => true} =
+             Shuttle.Test.ApiContract.assert_contract(conn, "/capture")
+
+    assert_receive {:poller_capture, "look", opts}
+    assert opts[:message_id] == "human-1"
   end
 
   test "POST /api/v1/capture with focus: true selects and activates the launched Rex binding best-effort", %{
@@ -131,6 +163,32 @@ defmodule ShuttleWeb.CaptureControllerTest do
     assert Enum.any?(calls, fn {_bin, argv, _opts} -> "client.perform" in argv end)
     assert Enum.any?(calls, fn {bin, _argv, _opts} -> bin == "open" end)
 
+    # A phone that asked is shown the new thread, and the Mac is left alone.
+    FakeRex.clients([
+      %{"client_id" => "client:mac", "info" => %{"kind" => "app", "platform" => "macos"}},
+      %{"client_id" => "client:phone", "info" => %{"kind" => "app", "platform" => "ios"}}
+    ])
+
+    before = length(FakeRex.calls())
+
+    conn =
+      api_conn()
+      |> post(
+        "/api/v1/capture",
+        Jason.encode!(%{prompt: "from the phone", project_dir: dir, focus: true, client_id: "client:phone"})
+      )
+
+    assert conn.status == 200
+    assert %{"spawned" => true, "went" => true} = json_response(conn, 200)
+    phone_calls = Enum.drop(FakeRex.calls(), before)
+
+    assert Enum.any?(phone_calls, fn {_bin, _argv, opts} ->
+             is_binary(opts[:input]) and opts[:input] =~ "session.select" and
+               opts[:input] =~ "client:phone"
+           end)
+
+    refute Enum.any?(phone_calls, fn {bin, _argv, _opts} -> bin == "open" end)
+
     # Focusing failures never fail the 200 response.
     FakeRex.reply("client.perform", {"boom", 1})
 
@@ -142,6 +200,7 @@ defmodule ShuttleWeb.CaptureControllerTest do
       )
 
     assert conn2.status == 200
+    assert %{"spawned" => true, "went" => false} = Jason.decode!(conn2.resp_body)
   end
 
   test "POST /api/v1/capture with a missing project_dir is a 422" do

@@ -11,10 +11,8 @@ import { describe, expect, it } from 'vitest'
 import fc from 'fast-check'
 import {
   DEFAULT_PARTITION_OPTIONS,
-  L3_RADIUS,
-  buildLandDisk,
   continentLandCount,
-  hexWorld,
+  L3_RADIUS,
   partitionContinent,
   type LandCell,
   type PartitionNode,
@@ -22,6 +20,7 @@ import {
   type PartitionResult,
   type SiblingLink,
 } from './partition.js'
+import { buildLandDisk, hexWorld } from '../../harness/land-disk.js'
 
 const L3_CELL_STEP = Math.sqrt(3) * L3_RADIUS // ~0.97 units, centre-to-centre L3 hex spacing
 

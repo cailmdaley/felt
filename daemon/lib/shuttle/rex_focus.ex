@@ -19,12 +19,26 @@ defmodule Shuttle.RexFocus do
   so voice picks up an already-viewed session without waiting for the next
   switch.
 
+  A phone reading a thread on another host is seen only by that host's server.
+  A recorder on the stream therefore renews a watch on every other daemon, which
+  follows its own stream for the recorder and reports the phone's thread to it
+  (`Shuttle.RexFocus.Phone`).
+
   Windows and blocks map through `rex.json` (`bindings`, `places`, `views`,
   `desk`): worker and thread tabs target their fiber, a family Tab 1 view
   targets the family root, and the `Desk` session leaves the voice target
   unchanged.
   """
   use GenServer
+  alias Shuttle.RexFocus.Phone
+
+  # A watch outlives two missed renewals, then ends by itself.
+  @watch_renew_ms 25_000
+  @watch_seconds 75
+
+  # The phone's old server may lag a moment behind its new one.
+  @away_tries 5
+  @away_wait_ms 400
 
   # The stdin reader owns a streaming CLI's lifetime (Rex events, the frontmost
   # listener) even if the BEAM exits without running terminate/2. Rex events
@@ -43,6 +57,14 @@ defmodule Shuttle.RexFocus do
 
   def start_link(opts \\ []),
     do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
+
+  @doc "Follow this host's Rex for `recorder` for `seconds`, telling it where the phone is."
+  def watch(recorder, seconds, server \\ Shuttle.Env.server(__MODULE__)),
+    do: GenServer.cast(server, {:watch, recorder, seconds})
+
+  @doc "The phone took `target` on another host: move the voice there once it has left this one."
+  def phone_took(target, server \\ Shuttle.Env.server(__MODULE__)),
+    do: GenServer.cast(server, {:phone_took, target})
 
   @impl true
   def init(opts) do
@@ -76,7 +98,19 @@ defmodule Shuttle.RexFocus do
       fibers: Keyword.get(opts, :fibers, &Shuttle.ServedFibers.all/0),
       initial_owner: Keyword.get(opts, :initial_owner, &initial_owner_target/2),
       initial_owner_ref: nil,
-      target: Keyword.get(opts, :target, &Shuttle.Voice.target/1)
+      target: Keyword.get(opts, :target, &Shuttle.Voice.target/1),
+      # Watching for a recorder elsewhere: `{recorder, until_ms}`.
+      watch: nil,
+      # Phone moves are numbered as they are seen; `moved` is the newest one
+      # applied, so a slower check of an older move cannot undo it.
+      seen: 0,
+      moved: 0,
+      renewed: nil,
+      renew: Keyword.get(opts, :renew, fn -> Phone.watch(@watch_seconds) end),
+      phone_on?: Keyword.get(opts, :phone_on?, &Phone.on?/1),
+      phone_away?: Keyword.get(opts, :phone_away?, &Phone.away?/0),
+      initial_phone: Keyword.get(opts, :initial_phone, &initial_phone_target/2),
+      tell: Keyword.get(opts, :tell, &Phone.tell/2)
     }
 
     send(self(), :tick)
@@ -88,21 +122,16 @@ defmodule Shuttle.RexFocus do
     state = %{state | ticks: state.ticks + 1}
 
     state =
-      if state.active?.() do
-        state = poll_title(state)
-        if state.title_ready, do: stop_stream(state), else: ensure_stream(state)
-      else
-        state
-        |> stop_stream()
-        |> stop_front()
-        |> warning(nil)
-        |> Map.merge(%{
-          last_front: nil,
-          last_title: nil,
-          last_bindings: nil,
-          last_target: nil,
-          title_ready: false
-        })
+      case mode(state) do
+        :listening ->
+          state = poll_title(%{state | watch: nil})
+          if state.title_ready, do: stop_stream(state), else: state |> ensure_stream() |> renew()
+
+        {:watching, _} ->
+          state |> reset() |> ensure_stream()
+
+        :off ->
+          %{state | watch: nil} |> stop_stream() |> reset()
       end
 
     Process.send_after(self(), :tick, state.poll_ms)
@@ -129,11 +158,10 @@ defmodule Shuttle.RexFocus do
       if not state.discard and not state.title_ready do
         with {:ok, event} <- Jason.decode(line),
              true <- focus_event?(event),
-             true <- state.active?.(),
+             mode when mode != :off <- mode(state),
              {:ok, bindings} <- state.bindings.(),
              target when not is_nil(target) <- target(event, bindings, state.fibers.()) do
-          state.target.(target)
-          %{state | initial_owner_ref: nil}
+          follow(%{state | initial_owner_ref: nil}, mode, target, event["payload"]["session_id"])
         else
           _ -> state
         end
@@ -146,14 +174,30 @@ defmodule Shuttle.RexFocus do
 
   def handle_info({:initial_owner_target, ref, target}, %{initial_owner_ref: ref} = state)
       when not is_nil(ref) do
-    if not is_nil(target) and not state.title_ready and state.active?.() do
-      state.target.(target)
+    if not is_nil(target) and not state.title_ready do
+      case mode(state) do
+        :listening -> state.target.(target)
+        {:watching, recorder} -> Task.start(fn -> state.tell.(recorder, target) end)
+        :off -> :ok
+      end
     end
 
     {:noreply, %{state | initial_owner_ref: nil}}
   end
 
   def handle_info({:initial_owner_target, _ref, _target}, state), do: {:noreply, state}
+
+  def handle_info({:phone_checked, seen, target}, %{moved: moved} = state) when seen > moved do
+    case mode(state) do
+      :listening -> if not state.title_ready, do: state.target.(target)
+      {:watching, recorder} -> Task.start(fn -> state.tell.(recorder, target) end)
+      :off -> :ok
+    end
+
+    {:noreply, %{state | moved: seen}}
+  end
+
+  def handle_info({:phone_checked, _seen, _target}, state), do: {:noreply, state}
 
   def handle_info({port, {:exit_status, _}}, %{port: port} = state),
     do: {:noreply, %{state | port: nil, discard: false, initial_owner_ref: nil}}
@@ -164,6 +208,88 @@ defmodule Shuttle.RexFocus do
   # Closing a port can leave its exit receipt already queued.
   def handle_info({port, _}, state) when is_port(port), do: {:noreply, state}
   def handle_info({:EXIT, port, _}, state) when is_port(port), do: {:noreply, state}
+
+  @impl true
+  def handle_cast({:watch, recorder, seconds}, state),
+    do:
+      {:noreply,
+       if(rex?(), do: %{state | watch: {recorder, now() + seconds * 1_000}}, else: state)}
+
+  def handle_cast({:phone_took, target}, state) do
+    if mode(state) == :listening and not state.title_ready do
+      away? = state.phone_away?
+      {:noreply, check_phone(state, target, fn -> eventually_away?(away?, @away_tries) end)}
+    else
+      {:noreply, state}
+    end
+  end
+
+  # The recorder follows its own server's focus at once. A watching host first
+  # checks that a phone, and not a worker or a desktop app, opened the session.
+  defp follow(state, :listening, target, _sid) do
+    state.target.(target)
+    %{state | moved: state.seen}
+  end
+
+  defp follow(state, {:watching, _}, target, sid) do
+    on? = state.phone_on?
+    check_phone(state, target, fn -> on?.(sid) end)
+  end
+
+  defp check_phone(state, target, check) do
+    seen = state.seen + 1
+    parent = self()
+    Task.start(fn -> if check.(), do: send(parent, {:phone_checked, seen, target}) end)
+    %{state | seen: seen}
+  end
+
+  defp eventually_away?(_away?, 0), do: false
+
+  defp eventually_away?(away?, tries) do
+    away?.() or
+      (
+        Process.sleep(@away_wait_ms)
+        eventually_away?(away?, tries - 1)
+      )
+  end
+
+  defp mode(state) do
+    cond do
+      state.active?.() ->
+        :listening
+
+      match?({_, _}, state.watch) and now() < elem(state.watch, 1) ->
+        {:watching, elem(state.watch, 0)}
+
+      true ->
+        :off
+    end
+  end
+
+  defp renew(state) do
+    if is_nil(state.renewed) or now() - state.renewed >= @watch_renew_ms do
+      state.renew.()
+      %{state | renewed: now()}
+    else
+      state
+    end
+  end
+
+  defp reset(state) do
+    state
+    |> stop_front()
+    |> warning(nil)
+    |> Map.merge(%{
+      last_front: nil,
+      last_title: nil,
+      last_bindings: nil,
+      last_target: nil,
+      title_ready: false,
+      renewed: nil
+    })
+  end
+
+  defp now, do: System.monotonic_time(:millisecond)
 
   @impl true
   def terminate(_reason, state), do: state |> stop_stream() |> stop_front() |> warning(nil)
@@ -266,7 +392,9 @@ defmodule Shuttle.RexFocus do
 
   def resolve_owned_target(_, _, _, _), do: nil
 
-  defp initial_owner_target(doc, fibers) do
+  defp initial_phone_target(doc, fibers), do: initial_owner_target(doc, fibers, &Phone.clients/1)
+
+  defp initial_owner_target(doc, fibers, clients \\ &Shuttle.Rex.clients/1) do
     runner = Shuttle.Env.app(:rex_runner, Shuttle.Runner.Default)
 
     case tracked_sessions(doc) do
@@ -274,7 +402,7 @@ defmodule Shuttle.RexFocus do
         nil
 
       sessions ->
-        with {:ok, clients} <- Shuttle.Rex.clients(runner),
+        with {:ok, clients} <- clients.(runner),
              true <- MapSet.size(connected_app_clients(clients)) > 0 do
           views_by_session =
             for sid <- sessions,
@@ -290,9 +418,9 @@ defmodule Shuttle.RexFocus do
   end
 
   defp connected_app_clients(clients) do
-    for %{"client_id" => id, "info" => %{"kind" => "app"}} = client <- clients,
+    for %{"client_id" => id} = client <- clients,
         is_binary(id) and id != "",
-        Map.get(client, "connection_state", "connected") == "connected",
+        Shuttle.Rex.connected_app?(client),
         into: MapSet.new(),
         do: id
   end
@@ -600,9 +728,9 @@ defmodule Shuttle.RexFocus do
 
   defp title_helper, do: Path.join(Shuttle.Env.home(), ".local/bin/shuttle-rex-title")
 
-  defp listening? do
-    Shuttle.Terminal.primary() == Shuttle.Terminal.Rex and Shuttle.Voice.snapshot().enabled
-  end
+  defp listening?, do: rex?() and Shuttle.Voice.snapshot().enabled
+
+  defp rex?, do: Shuttle.Terminal.primary() == Shuttle.Terminal.Rex
 
   defp command do
     case Shuttle.Rex.bin() do
@@ -633,7 +761,9 @@ defmodule Shuttle.RexFocus do
     parent = self()
     bindings = state.bindings
     fibers = state.fibers
-    initial_owner = state.initial_owner
+
+    initial_owner =
+      if mode(state) == :listening, do: state.initial_owner, else: state.initial_phone
 
     Task.start(fn ->
       target =

@@ -1,19 +1,19 @@
-// The phone layer's laws: flights, edge markers, walks and motion quality.
+// The phone layer's laws: flights, edge markers, and walks.
 
 import { describe, expect, it } from 'vitest'
 import fc from 'fast-check'
-import { groundToScreen, type View } from '../camera.js'
 import { ARC_MAX_MS, flightBetween } from './arc.js'
 import { BEACON_INSET, BEACON_MERGE, edgeBeacons } from './beacons.js'
-import { MotionQuality, SCALES } from './quality.js'
+import { uppOf } from '../framing.js'
+import { tableToScreen, type TableView } from '../tableCamera.js'
 import { Walk, type Stop } from './walk.js'
 
 const opts = { seed: 20261222, numRuns: 300 }
 const vp = { w: 390, h: 844 }
-const TOP = 0.5
+const TOP = 500
 const num = (min: number, max: number) => fc.double({ min, max, noNaN: true })
-const ground = fc.record({ x: num(-200, 200), z: num(-200, 200) })
-const view: fc.Arbitrary<View> = fc.record({ cx: num(-200, 200), cz: num(-200, 200), upp: num(0.0035, TOP) })
+const ground = fc.record({ x: num(-200, 200), z: num(-200, 200), y: num(0, 5) })
+const view: fc.Arbitrary<TableView> = fc.record({ x: num(-200, 200), z: num(-200, 200), dist: num(4, TOP), y: num(0, 3), turn: num(-Math.PI, Math.PI), tilt: num(-1, 1) })
 
 describe('a flight', () => {
   it('starts and lands exactly, never jumps, and never rises past the world', () => {
@@ -30,14 +30,14 @@ describe('a flight', () => {
         const steps = 400
         for (let i = 1; i <= steps; i++) {
           const v = f.at(i / steps)
-          low = Math.min(low, v.upp)
-          high = Math.max(high, v.upp)
-          moved = Math.max(moved, Math.hypot(v.cx - prev.cx, v.cz - prev.cz) / Math.max(v.upp, prev.upp))
-          zoomed = Math.max(zoomed, Math.abs(Math.log(v.upp / prev.upp)))
+          low = Math.min(low, v.dist)
+          high = Math.max(high, v.dist)
+          moved = Math.max(moved, Math.hypot(v.x - prev.x, v.z - prev.z) / Math.max(uppOf(v, vp), uppOf(prev, vp)))
+          zoomed = Math.max(zoomed, Math.abs(Math.log(v.dist / prev.dist)))
           prev = v
         }
         expect(high).toBeLessThanOrEqual(TOP + 1e-9)
-        expect(low).toBeGreaterThanOrEqual(Math.min(a.upp, b.upp) - 1e-9)
+        expect(low).toBeGreaterThanOrEqual(Math.min(a.dist, b.dist) - 1e-9)
         expect(moved).toBeLessThan(vp.w / 5)
         expect(zoomed).toBeLessThan(0.1)
       }),
@@ -46,9 +46,9 @@ describe('a flight', () => {
   })
 
   it('rises between two streets far apart, so the land between shows', () => {
-    const f = flightBetween({ cx: -100, cz: 0, upp: 0.018 }, { cx: 100, cz: 0, upp: 0.018 }, vp, TOP, 260)
-    expect(f.at(0.5).upp).toBeGreaterThan(0.1)
-    expect(f.at(0.5).cx).toBeCloseTo(0, 6)
+    const f = flightBetween({ x: -100, z: 0, dist: 18, y: 0, turn: 0, tilt: 0 }, { x: 100, z: 0, dist: 18, y: 0, turn: 0, tilt: 0 }, vp, TOP, 260)
+    expect(f.at(0.5).dist).toBeGreaterThan(100)
+    expect(f.at(0.5).x).toBeCloseTo(0, 6)
   })
 })
 
@@ -60,8 +60,8 @@ describe('edge markers', () => {
         const sources = places.map((at, i) => ({ id: `t${i}`, at }))
         const out = edgeBeacons(sources, v, vp, visible)
         const off = sources.filter(s => {
-          const q = groundToScreen(v, vp, s.at)
-          return q.x < visible.x0 || q.x > visible.x1 || q.y < visible.y0 || q.y > visible.y1
+          const q = tableToScreen(v, vp, s.at, s.at.y)
+          return !q || q.x < visible.x0 || q.x > visible.x1 || q.y < visible.y0 || q.y > visible.y1
         })
         expect(out.flatMap(b => b.ids).sort()).toEqual(off.map(s => s.id).sort())
         for (const [i, b] of out.entries()) {
@@ -102,23 +102,5 @@ describe('a walk', () => {
       }),
       opts,
     )
-  })
-})
-
-describe('motion quality', () => {
-  const run = (q: MotionQuality, dt: number, n: number, t0 = 1000) => {
-    let s = 1
-    for (let i = 0; i < n; i++) s = q.scale(t0 + i * dt, true)
-    return s
-  }
-  it('keeps every pixel at speed and at rest, and sheds them only while moving slowly', () => {
-    expect(run(new MotionQuality(), 16.7, 300)).toBe(1)
-    const q = new MotionQuality()
-    expect(run(q, 40, 60)).toBe(SCALES[SCALES.length - 1])
-    expect(q.scale(9000, false)).toBe(1)
-    // One long gap is a pause, not a slow frame.
-    const p = new MotionQuality()
-    run(p, 16.7, 20)
-    expect(p.scale(9000, true)).toBe(1)
   })
 })

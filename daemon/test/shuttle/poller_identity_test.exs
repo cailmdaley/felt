@@ -748,7 +748,7 @@ defmodule Shuttle.PollerIdentityTest do
 
     MockRunner.set_show_missing(true)
     send(poller, {:fallback_started, id, worker.identity_token, opts})
-    :sys.get_state(poller, @state_timeout)
+    await_operations!(poller)
     assert {:ok, %{fibers: [%{runtime: pending}]}} = Poller.cached_fiber_documents(poller)
     assert pending.session_uuid == nil
     assert pending.identity_pending
@@ -757,11 +757,11 @@ defmodule Shuttle.PollerIdentityTest do
     sync_poll_cycle!(poller)
     assert get_in(MockRunner.fiber(id), ["shuttle", "runtime", "session_uuid"]) == ""
     send(poller, {:captured_session, id, worker.identity_token, "captured", opts})
-    :sys.get_state(poller, @state_timeout)
+    await_operations!(poller)
     assert Poller.session_uuid(poller, id) == "captured"
     send(poller, {:captured_session, id, worker.identity_token, "stale", opts})
     send(poller, {:captured_session, id, make_ref(), "wrong-launch", opts})
-    :sys.get_state(poller, @state_timeout)
+    await_operations!(poller)
     assert Poller.session_uuid(poller, id) == "captured"
     assert get_in(MockRunner.fiber(id), ["shuttle", "runtime", "session_uuid"]) == "captured"
   end
@@ -811,7 +811,7 @@ defmodule Shuttle.PollerIdentityTest do
           cmd == "tmux" and match?(["new-session", "-d", "-s", ^session | _], args)
         end)
 
-      assert [_, signal] = Regex.run(~r/\|\| \{ touch '([^']+)';/, File.read!(List.last(args)))
+      assert [_, signal] = Regex.run(~r/^\s*touch '([^']+)'$/m, File.read!(List.last(args)))
 
       if failure == :succession_before_fallback do
         now = System.system_time(:millisecond)
@@ -940,7 +940,7 @@ defmodule Shuttle.PollerIdentityTest do
       end)
 
     script = File.read!(List.last(spawn_args))
-    assert [_, signal] = Regex.run(~r/\|\| \{ touch '([^']+)';/, script)
+    assert [_, signal] = Regex.run(~r/^\s*touch '([^']+)'$/m, script)
     assert {:ok, %{mode: mode}} = File.stat(Path.dirname(signal))
     assert Bitwise.band(mode, 0o777) == 0o700
     assert wait_until(fn -> Poller.session_uuid(poller, id) == "resume-target" end)
@@ -1441,7 +1441,9 @@ defmodule Shuttle.PollerIdentityTest do
       "kind: oneshot\nagent: agy-neon\nproject_dir: #{root}\nruntime:\n  session_uuid: #{old_uuid}\n  dispatched_at: #{DateTime.to_iso8601(DateTime.add(now, -3600, :second))}\n"
     )
 
-    old_transcript = Path.join([brain, old_uuid, ".system_generated", "logs", "transcript_full.jsonl"])
+    old_transcript =
+      Path.join([brain, old_uuid, ".system_generated", "logs", "transcript_full.jsonl"])
+
     File.mkdir_p!(Path.dirname(old_transcript))
     File.write!(old_transcript, "{}\n")
     File.touch!(old_transcript, System.os_time(:second) - 3600)
@@ -1506,17 +1508,24 @@ defmodule Shuttle.PollerIdentityTest do
     File.write!(script, "sleep 300")
     assert :ok = Shuttle.Terminal.LaunchAttempts.record(session, script, %{})
     MockRunner.add_tmux_session(session)
-    MockRunner.set_ps_result({"812 1 bash -l #{script}\n901 812 agy --conversation #{old_uuid}\n", 0})
+
+    MockRunner.set_ps_result(
+      {"812 1 bash -l #{script}\n901 812 agy --conversation #{old_uuid}\n", 0}
+    )
 
     # Predecessor transcript predates the resume.
-    old_transcript = Path.join([brain, old_uuid, ".system_generated", "logs", "transcript_full.jsonl"])
+    old_transcript =
+      Path.join([brain, old_uuid, ".system_generated", "logs", "transcript_full.jsonl"])
+
     File.mkdir_p!(Path.dirname(old_transcript))
     File.write!(old_transcript, "{}\n")
     File.touch!(old_transcript, System.os_time(:second) - 3600)
 
     # Subagent starts earlier in the same receiver PID and even quotes Fiber: <id> on step 2,
     # but NOT in its initial prompt (line 1). Forked resume carries Fiber: <id> on line 1.
-    sub_transcript = Path.join([brain, subagent_uuid, ".system_generated", "logs", "transcript_full.jsonl"])
+    sub_transcript =
+      Path.join([brain, subagent_uuid, ".system_generated", "logs", "transcript_full.jsonl"])
+
     File.mkdir_p!(Path.dirname(sub_transcript))
 
     File.write!(
@@ -1526,7 +1535,9 @@ defmodule Shuttle.PollerIdentityTest do
         Jason.encode!(%{"content" => "Copied parent context: Fiber: #{id}"}) <> "\n"
     )
 
-    forked_transcript = Path.join([brain, forked_uuid, ".system_generated", "logs", "transcript_full.jsonl"])
+    forked_transcript =
+      Path.join([brain, forked_uuid, ".system_generated", "logs", "transcript_full.jsonl"])
+
     File.mkdir_p!(Path.dirname(forked_transcript))
 
     File.write!(
@@ -1607,12 +1618,16 @@ defmodule Shuttle.PollerIdentityTest do
     session = FiberUid.session(id)
     MockRunner.add_tmux_session(session)
 
-    old_transcript = Path.join([brain, old_uuid, ".system_generated", "logs", "transcript_full.jsonl"])
+    old_transcript =
+      Path.join([brain, old_uuid, ".system_generated", "logs", "transcript_full.jsonl"])
+
     File.mkdir_p!(Path.dirname(old_transcript))
     File.write!(old_transcript, "{}\n")
     File.touch!(old_transcript, System.os_time(:second) - 3600)
 
-    sub_transcript = Path.join([brain, subagent_uuid, ".system_generated", "logs", "transcript_full.jsonl"])
+    sub_transcript =
+      Path.join([brain, subagent_uuid, ".system_generated", "logs", "transcript_full.jsonl"])
+
     File.mkdir_p!(Path.dirname(sub_transcript))
 
     File.write!(

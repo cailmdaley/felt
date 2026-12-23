@@ -2,8 +2,8 @@ import { expect, it } from 'vitest'
 import { captureOutcome, captureRequestBody } from './captureApi'
 
 it('sends a trimmed note to the project owner with the chosen agent', () => {
-  expect(captureRequestBody({ prompt: '  A thought  ', projectDir: '/work', origin: 'owner', agent: 'claude-opus', effort: 'high', chrome: true }))
-    .toEqual({ prompt: 'A thought', project_dir: '/work', origin: 'owner', agent: 'claude-opus', effort: 'high', chrome: true })
+  expect(captureRequestBody({ prompt: '  A thought  ', messageId: 'human-1', projectDir: '/work', origin: 'owner', agent: 'claude-opus', effort: 'high', chrome: true }))
+    .toEqual({ prompt: 'A thought', message_id: 'human-1', project_dir: '/work', origin: 'owner', agent: 'claude-opus', effort: 'high', chrome: true })
 })
 it('requires a confirmed spawn and keeps failures inline', () => {
   const options = { projectDir: '/work' }

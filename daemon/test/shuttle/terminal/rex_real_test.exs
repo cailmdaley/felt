@@ -38,7 +38,7 @@ defmodule Shuttle.Terminal.RexRealTest do
     assert :ok = Terminal.launch(@runner, name, root, Backend.script(name).env <> "sleep 300\n")
     {:ok, binding} = RexBindings.read()
     bid = binding["bindings"][name]["block_id"]
-    await(fn -> File.exists?(RexBindings.pid_path(bid)) end)
+    Shuttle.Test.IsolatedRex.await_file(RexBindings.pid_path(bid))
 
     assert :present = Backend.probe(RexMustNotRun, name)
     assert :present = Backend.probe(RexMustNotRun, name)
@@ -106,7 +106,8 @@ defmodule Shuttle.Terminal.RexRealTest do
     File.write!(path, script)
     on_exit(fn -> File.rm(path) end)
     assert :ok = Backend.launch(@runner, name, root, path, [])
-    await(fn -> File.exists?(receipt) and File.exists?(pidfile) end)
+    # The pid is written last, so the receipt is whole once it is there.
+    Shuttle.Test.IsolatedRex.await_file(pidfile)
 
     assert File.read!(receipt) ==
              Enum.join(
@@ -141,7 +142,10 @@ defmodule Shuttle.Terminal.RexRealTest do
     end)
 
     assert :ok = Backend.paste(@runner, name, "first\nsecond")
-    await(fn -> File.read(input) == {:ok, "\e[200~first\nsecond\e[201~\r"} end)
+    submitted = "\e[200~first\nsecond\e[201~\r"
+    await(fn -> File.read(input) == {:ok, submitted} end)
+    assert {:ok, _} = Rex.submit(@runner, sid, bid, "first\nsecond")
+    await(fn -> File.read(input) == {:ok, submitted <> submitted} end)
     # Labels can drift without losing the authoritative address.
     assert {:ok, _} =
              Rex.call(@runner, "session.set_label", %{"label" => "probe-human"}, session: sid)

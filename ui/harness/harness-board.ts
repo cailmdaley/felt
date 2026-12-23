@@ -37,6 +37,7 @@ import { addChannelsFixtures, addDeskFixtures } from './channels-fixtures.js'
 import { addChangeFixtures, bakeFixtureChange, listFixturePRs } from './change-fixtures.js'
 import { mapTerrainFixture } from './map-fixtures.js'
 import { loomFixture } from './map-fixture-gen.js'
+import { namesUnder, wireTerrain } from './map-wire.js'
 import { stampLifecycle } from './ownerLifecycle.js'
 import { addNavigationFixtures } from './nav-back-fixtures.js'
 import { addFamilyFixtures, addFrontierFixtures, addRemotePageFixture, addThreadFixtures, addThreadReviewFixtures } from './thread-fixtures.js'
@@ -1161,7 +1162,7 @@ const mockFleet = (host: string) => {
   const remotes =
     host === LOCAL_HOST
       ? [
-          { name: FOREIGN_HOST, display: FOREIGN_HOST, url: `https://${FOREIGN_HOST}.example.ts.net`, remote_port: 4000, health: { polled: true, stale: false, last_polled_at: new Date(now - 4_000).toISOString(), last_error: null, recovery: { state: 'healthy', attempt: 0, last_error: null } }, build: mockBuild('f0e9d8c', 86_400_000), rex_endpoint: { state: 'tailnet_listener', url: `http://${FOREIGN_HOST}.example.ts.net:7297`, detail: null } },
+          { name: FOREIGN_HOST, display: FOREIGN_HOST, url: `https://${FOREIGN_HOST}.example.ts.net`, remote_port: 4000, health: { polled: true, stale: false, last_polled_at: new Date(now - 4_000).toISOString(), last_error: null, recovery: { state: 'healthy', attempt: 0, last_error: null } }, build: mockBuild('f0e9d8c', 86_400_000), rex_endpoint: { state: 'tailnet_listener', url: `http://${FOREIGN_HOST}.example.ts.net:7297`, detail: null, version: '1.0.1' } },
           { name: 'hub-a', display: 'hub-a', ssh: 'hub-a', port: 4001, remote_port: 4000, url: 'http://127.0.0.1:4001', health: { polled: true, stale: true, last_polled_at: new Date(now - 2_700_000).toISOString(), last_error: 'connection refused', recovery: { state: 'reviving', attempt: 2, last_error: 'ssh exited 255' } }, build: null, rex_endpoint: { state: 'local_only', url: null, detail: 'tailscaled is NeedsLogin' } },
         ]
       : []
@@ -1381,10 +1382,12 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     return json({ ok: true, host, projects: next, registered: true, initialized: false, path: body().path })
   }
   if (url.includes('/api/v1/felt-stores') && init?.method !== 'POST') {
+    // The map's own fleet, for the form its Start here opens.
+    const mapHosts = search.get('page') === 'map' ? Object.keys(mapFixture().origins ?? {}) : []
     return json({
       host: LOCAL_HOST,
       origins: Object.fromEntries(
-        SETTINGS_HOSTS.map((h) => [
+        [...SETTINGS_HOSTS, ...mapHosts].map((h) => [
           h,
           {
             kind: h === LOCAL_HOST ? 'local' : 'remote',
@@ -1603,7 +1606,12 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     }, 422)
   }
   if (url.includes('/api/v1/map/terrain')) {
-    return json(mapFixture())
+    return json(wireTerrain(mapFixture()))
+  }
+  if (url.includes('/api/v1/map/names')) {
+    const under = new URL(url, 'http://harness.local').searchParams.get('under')
+    const names = namesUnder(mapFixture(), under)
+    return names ? json(names) : json({ error: 'not_found', id: under }, 404)
   }
   if (url.includes('/api/v1/map/citers')) {
     const q = new URL(url, 'http://harness.local').searchParams

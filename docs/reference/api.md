@@ -24,7 +24,7 @@ The stable Core contract lives in `contract/shuttle-api.json` and is served by e
 | `GET /fibers/*id` | owner-routed | One fiber by canonical id with body from its owner |
 | `GET /sent-files` | owner-routed | One fiber's sent-files trail from `events.jsonl` (`uid` required; capped at 50) |
 | `GET /file` | owner-routed | Raw file bytes by absolute path (`ETag` / `Last-Modified`; CSP sandbox on HTML/XHTML/SVG) |
-| `POST /capture` | owner-routed | Launch a worker from `{prompt, project_dir, agent?, effort?, chrome?, origin?}` to file and claim its own constitution |
+| `POST /capture` | owner-routed | Launch a worker from `{prompt, project_dir, agent?, effort?, chrome?, message_id?, origin?}` to file and claim its own constitution; sent again under the same `message_id` it starts nothing and answers the first launch with `duplicate: true`; `focus: true` shows it in the Mac's Rex app, or in the app that `client_id` or `platform` names |
 | `POST /fiber/create` | owner-routed | Create a fiber on the owning host (`{id, name, body?, frontmatter?, origin?, uid?}`) |
 | `POST /dispatch` | owner-routed | Launch/resume a worker now, bypassing the poll ([Worker delivery](#worker-delivery)) |
 | `POST /inbox` | owner-routed | List or cancel pending fiber inbox entries (`{fiber_id, origin?, action: "list"\|"cancel", message_id?}`) |
@@ -47,7 +47,7 @@ With `~/.config/shuttle/people.json` active ([Who may call the daemon](../shuttl
 
 ### Fiber feeds
 
-- **Caching:** `/composite` routes and `/state/composite` return weak `ETag`s (`Cache-Control: no-cache`) and `304` on `If-None-Match`. After a restart, the local owner feed serves cached rows (`$SHUTTLE_DATA_DIR/local-fibers/<host>.json`) marked `cache.state: "cold"` and `stale: true` (no `ETag`) until the first live listing completes; dispatch never reads cold rows.
+- **Caching:** `/composite` routes and `/state/composite` return weak `ETag`s (`Cache-Control: no-cache`) and `304` on `If-None-Match`. `GET /fibers/composite?changes=1` with an `If-None-Match` this daemon still knows (it remembers a feed for 150 s) answers `{host, origins, base, changes}`: `base` is that ETag, and `changes` lists the new feed's rows in order, each a new row or a run `[start, count]` of `base`'s rows. Otherwise it answers with the whole feed. After a restart, the local owner feed serves cached rows (`$SHUTTLE_DATA_DIR/local-fibers/<host>.json`) marked `cache.state: "cold"` and `stale: true` (no `ETag`) until the first live listing completes; dispatch never reads cold rows.
 - **Row shape:** each constitution entry carries `orchestrator` (nearest non-archived ancestor constitution wire id or `null`), `column` (`drafts`, `in_flight`, `awaiting_review`, `orchestrator_review`, `tempered`, `discarded`, `resting`, `roles`), `turn` (`question`, `blocked`, `idle`, `working`, `starting`, `no-signal`, `none`), optional `outcome_at`, `pending_results` (when workerless with queued inbox/routing entries), `fiber.shuttle.resolved` (`next_due`, `schedule_text`), and live `runtime.tasks` (`[{id, subject, status, activeForm}]` from Claude tasks / Codex `update_plan`). A worker that produces no transcript within 5 minutes of launch is marked `state: "blocked"` with `launch_error`.
 
 ### Fiber creation
@@ -68,6 +68,7 @@ With `~/.config/shuttle/people.json` active ([Who may call the daemon](../shuttl
   - `images`: up to 8 base64 PNG/JPEG/GIF/WebP objects (20 MiB total; 32 MiB request cap), stored under `<data dir>/images/<sha256>.<ext>` for 30 days after the last send and appended as `[Image: <path>]`.
   - `resume_mode`: `previous`, `fresh`, `continue` (live → paste; clean handoff → fresh; otherwise resume/cold start), or omitted (autonomous rule). `existing_only: true` requires a live worker (`422 no_live_worker`).
   - Forced starts validate `project_dir` and arm/reopen before spawning (`422 {reason: "arm_refused", host, message, needs?}`; `needs: "project_dir"` prompts resend with confirmed `project_dir`). Poller call timeouts (30s) answer `202 {queued: true, reason: "poller_busy"}`.
+  - An owner that does not answer a forwarded write within 40s answers `504 {dispatched: null, reason: "forward_timeout", message}`: it may still have run. `POST /capture` answers the same with `spawned: null`. A request that never reached the owner is `502 {reason: "forward_failed"}`. A read from an owner the daemon's own polls cannot connect to is refused with `502` at once; a write is always tried.
 - **`POST /deliver`** takes `{fiber_id, text, from?, message_id?, not_before?, context_only?, wake?, resume_mode?, notify_when_idle?, attachments?, live_input?, person?, origin?}`.
   - Agent messages enqueue into the owner's durable inbox (`202` with `delivery: "context"`, status `woken|followed_up|delivered|held|starting|queued`, and `consumed`; future `not_before` returns `202 status: "scheduled"`). `resume_mode: "fresh"` obeys armed/quarantine gates (`200`, `202`, or `409`). `notify_when_idle: true` without `text` subscribes `from` to one idle notice (`message_id` required).
   - Human lines (`from: "human"` or `live_input: true` for voice) are recorded and deduplicated before terminal paste or `From User:` launch (`delivery: "input"`, `duplicate: true` on retry; ambiguous pastes settle `unknown` without auto-retry). A human line on a cross-person fiber posts back instead of launching (`delivery: "post"`).
@@ -107,11 +108,13 @@ With `~/.config/shuttle/people.json` active ([Who may call the daemon](../shuttl
 | --- | --- | --- |
 | `POST /transition` | owner-routed | Verdict write (tempered, discarded, awaiting review) |
 | `POST /attach` | local | Open a live worker or past-session viewer in local Rex/SSH tmux (`select_only: true` focuses an existing Rex window without launching/raising) |
-| `POST /go` | owner-routed | Show a fiber's live worker or view-only Rex place (`{fiber_id, origin, platform?, live_only?}`), or open a global Rex tab (`{"target": "desk"\|"map"\|"channels"}`) |
+| `POST /go` | owner-routed | Show a fiber's live worker or view-only Rex place (`{fiber_id, origin, platform?, live_only?}`), or open a global Rex tab (`{"target": "desk"\|"map"\|"channels"}`). The Mac's app moves unless `platform` is `"ios"` or `client_id` names the Rex app that asked |
 | `POST /rex/page-focus` | local | iOS `page-holder.sh` Focus-In/tap hook opening loopback URLs in Rex's in-app browser and bouncing worker splits back to Chat |
-| `GET /palette` | local (cached) | Entries and contextual lifecycle actions for Rex's `⌘P` palette (`session_id`, `window_id`, `block_id`) |
+| `GET /palette` | local (cached) | Entries and contextual lifecycle actions for Rex's `⌘P` palette (`session_id`, `window_id`, `block_id`); `show` is `open`, `finished` or `focused` for a part of it |
+| `GET /now` | local (cached) | What waits on the human, what runs and what just ended across the fleet, one row a thread with the words to read (`items`), and the agents recent threads ran (`starts`), for Rex's **Shuttle: Now…** |
 | `POST /palette/focus` | local | Record the focused fiber for a Rex Desk/Map/Channels tab (`{page, fiber_id?, origin?}`) |
-| `GET /map/terrain` | local + composite | Aggregated Fleet Map terrain graph, live overlay, DFS fiber `tree`, and `treeLinks` (cached 120s with stale-while-revalidate, across restarts too; gzip and `ETag`/304; `X-Shuttle-Cache: stale` while a newer map is being built; respects `.gitignore` and `map.json`, whose `quiet` lists continents where an ask shows as resting because it is someone else's to answer) |
+| `GET /map/terrain` | local + composite | Aggregated Fleet Map terrain graph, live overlay, DFS fiber `tree`, and `treeLinks`. A leaf's title and uid are left out, and a closed thread is its row in `tree` (`at`) with what the row does not say (cached 120s with stale-while-revalidate, across restarts too; gzip and `ETag`/304; `X-Shuttle-Cache: stale` while a newer map is being built; respects `.gitignore` and `map.json`, whose `quiet` lists continents where an ask shows as resting because it is someone else's to answer) |
+| `GET /map/names` | local (cached) | The titles and uids of every fiber in the place at `?under=<path>`, or of the whole map without it: `{tree: [[parent, segment, title, uid], …]}`, whose first row is the place (gzip and `ETag`/304) |
 | `GET /map/citers` | local + composite | External citing fibers for `?id=<path>` (`&scope=fiber` for directory index fiber alone) |
 | `POST /felt-edit` | owner-routed | Shell `felt edit` on the owning host |
 | `POST /felt-nest` | owner-routed | Shell `felt nest` on the owning host |
@@ -165,7 +168,7 @@ Composites refresh remotes on demand (1-minute cache, 5s fetch timeout, disk fal
 | --- | --- | --- |
 | `POST /claim` | owner-routed | Register a live terminal session (`tmux_session`, `tmux_pane`, optional `harness_pid`) as a fiber's worker |
 | `POST /migrate` | local owner | Move a live worker between two fibers on the same host ([Worker migration](#worker-migration)) |
-| `POST /rehome` | orchestrated | Move a constitution to `target_host` (`{fiber, target_host, origin?, project_dir?, fiber_path?}`) |
+| `POST /rehome` | orchestrated | Move a constitution to `target_host` (`{fiber, target_host, origin?, project_dir?, fiber_path?}`); `504` `takeover_unconfirmed` = the target may still take it over and nothing was released, so send the same move again |
 | `POST /sessions/resume` | local | Resume a past session (fiber's own or standalone terminal) |
 | `POST /sessions/input` | host-addressed | Paste `{session_uuid, text}` into a live owned Codex terminal (`404`/`503` = nothing typed, `502` = ambiguous) |
 | `POST /sessions/receiver` | host-addressed | Probe live native Codex PID and process start for `{session_uuid}` |
@@ -239,15 +242,16 @@ Listen dictation requires `hark` (`sources: []` when absent; `["desktop", "phone
 | --- | --- | --- |
 | `GET /voice` | recorder-routed | Full Listen state (`available`, `sources`, `enabled`, `muted`, `follow`, `system_audio`, `source`, `launch`, `state`, `mode`, `target`, `destination`, `pending`, `preview`, `level`, `muted_speech`, `last`, `error`, `recorder`) |
 | `GET /voice/transcript` | recorder-addressed | Recorder-local day transcript `{date, rows, recorder}` (`date`, `fiber`, `since`; `Cache-Control: no-store`; rows under `<data dir>/transcripts/YYYY-MM-DD.jsonl` include `held` and `recovered`) |
-| `POST /voice` | recorder-routed | Update `{enabled?, muted?, follow?, meeting?, system_audio?, words?, quiet_seconds?, pinned_quiet_seconds?, source?, target?, recorder?}` (pinning requires `follow: false`; meetings require enabled + pinned + target and auto-end after 20m quiet) |
-| `POST /voice/target` | recorder-routed | Set following target `{fiber_id, origin?, name?, recorder?}` (appends to `voice-routes.jsonl`) |
+| `POST /voice` | recorder-routed | Update `{enabled?, muted?, follow?, meeting?, system_audio?, words?, quiet_seconds?, pinned_quiet_seconds?, speech_minutes?, source?, target?, recorder?}` (pinning requires `follow: false`; meetings require enabled + pinned + target and auto-end after 20m quiet) |
+| `POST /voice/target` | recorder-routed | Set following target `{fiber_id, origin?, name?, recorder?, phone?}` (appends to `voice-routes.jsonl`). `phone: true` is another host's report that the phone opened the thread there; the target moves once the phone has left the recorder's own Rex |
+| `POST /voice/watch` | local | `{recorder, seconds}` (up to 300): report to a listening `recorder` when the phone opens a thread in this host's Rex. Listeners renew it; it ends by itself |
 | `POST /voice/toggle` | recorder-routed | Start Listen unmuted when off; otherwise flip mic mute |
 | `POST /voice/discard` | recorder-routed | Drop unsent buffered words and return count |
 | `POST /voice/recover` | recorder-routed | Transcribe held muted speech into the day transcript (never delivered to a worker; see [Muted speech](#muted-speech)) |
-| `GET /voice/events` | recorder-routed (`target`), local (`focus`) | SSE stream carrying `target`, `focus` (`?rex=1`), and `page` (`POST /board/open`) events |
+| `GET /voice/events` | recorder-routed (`target`), local (`focus`) | SSE stream carrying `target`, `focus` (`?rex=1`), `page` (`POST /board/open`), and `board` events: a bare `board` on connect and within a second of a change to `GET /fibers/composite?archived=false` or the family board, for the page to read them again |
 | `GET /voice/audio` | recorder-addressed | WebSocket for launch-bound phone PCM (`?recorder&launch`; signed 16-bit LE 16 kHz mono PCM; no replay; `426`/`403`/`409`; close codes `4404` refused, `4410` ended, `4409` replaced) |
 
-Unaddressed phone requests (and requests on a daemon without local voice) probe fleet daemons once (800 ms, cached 30s) for a desktop-capable recorder; use the returned `recorder` for subsequent calls. `voice.json` defaults to `{"enabled": false, "follow": true, "system_audio": false, "words": 200, "quiet_seconds": 15, "pinned_quiet_seconds": 120}`. Following drops cold-target batches unless closed with standalone `send`; pinned listening starts cold workers automatically.
+Unaddressed phone requests (and requests on a daemon without local voice) probe fleet daemons once (800 ms, cached 30s) for a desktop-capable recorder; use the returned `recorder` for subsequent calls. `voice.json` defaults to `{"enabled": false, "follow": true, "system_audio": false, "words": 200, "quiet_seconds": 15, "pinned_quiet_seconds": 120, "speech_minutes": 10}`. Following drops cold-target batches unless closed with standalone `send`; pinned listening starts cold workers automatically.
 
 #### Muted speech
 
@@ -255,11 +259,13 @@ While muted, `hark` retains up to the newest 6 hours of muted audio beside the t
 
 ### speak
 
-Spoken outbox (`Shuttle.Speaker`, requires `pocket-tts` + audio player; `shuttle say` drives it; journaled across restarts).
+Spoken outbox (`Shuttle.Speaker`; `shuttle say` drives it; journaled across restarts). A host speaks when it has `pocket-tts`, `ffmpeg` and a player: `afplay` on macOS, `paplay` and a PulseAudio or PipeWire server on Linux, where lines go to the default speaker. A headless Linux host has no real one until something brings it, as Rex does while a phone has Rex Speaker on (a sink Rex leaves behind counts for nothing without an app connected); until then `heard` is false and lines wait, unrendered, so `pocket-tts` is not started for nobody. A line still waiting `speech_minutes` after it was said is dropped.
+
+Unaddressed requests go to the first host whose speaker is heard, this one first, else to one that can hold the line.
 
 | Route | Routing | Purpose |
 | --- | --- | --- |
-| `GET /speak` | speaker-routed | Outbox state (`available`, `speaking`, `queued`, `held`, `inbox`, `paused`, `muted`, `error`, `recorder`) |
+| `GET /speak` | speaker-routed | Outbox state (`available`, `heard`, `speaking`, `queued`, `held`, `inbox`, `paused`, `muted`, `error`, `recorder`) |
 | `GET /speak/voices` | speaker-routed | `{voices: [{name, kind, role}]}` available voices and claiming roles |
 | `POST /speak` | speaker-routed | Queue `{fiber_id, text, voice?}`, toggle `{muted}`, or drive held cards (`{inbox: "play"\|"next"\|"stop"}`) |
 

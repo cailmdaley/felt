@@ -35,7 +35,7 @@ defmodule ShuttleWeb.SearchController do
 
   require Logger
 
-  alias Shuttle.{Felt, FeltStores}
+  alias Shuttle.{Felt, FeltStores, SingleFlight}
 
   @default_limit 25
   @max_limit 100
@@ -61,7 +61,8 @@ defmodule ShuttleWeb.SearchController do
 
     {rows, errors} =
       Enum.reduce(stores, {[], []}, fn store, {rows, errors} ->
-        case search_store(store, query) do
+        # Two boards typing the same words share one walk of the store.
+        case SingleFlight.run({:search, store, query}, fn -> search_store(store, query) end) do
           {:ok, found} -> {rows ++ found, errors}
           {:error, message} -> {rows, errors ++ [%{felt_store: store, error: message}]}
         end
@@ -71,7 +72,8 @@ defmodule ShuttleWeb.SearchController do
   end
 
   defp search_store(store, query) do
-    args = ["-C", store, "ls", query, "--body", "--has-field", "shuttle", "-s", "all", "-j"]
+    # After `--`, so a query that opens with a dash is not read as a flag.
+    args = ["-C", store, "ls", "--body", "--has-field", "shuttle", "-s", "all", "-j", "--", query]
 
     case Felt.run(args) do
       {:ok, output} ->

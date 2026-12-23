@@ -19,7 +19,7 @@ defmodule Shuttle.Poller.Launch do
         Keyword.get(opts, :existing_only, false) ->
           if Keyword.get(opts, :resume_mode) == "previous" and
                is_binary(Keyword.get(opts, :user_message)) and
-               is_binary(Poller.live_tmux_session(state, fiber_id, uid)),
+               is_binary(Poller.live_session_for_fiber(state, fiber_id, uid)),
              do: {:ok, state},
              else: {:error, :no_live_worker, state}
 
@@ -47,7 +47,7 @@ defmodule Shuttle.Poller.Launch do
           end
 
         true ->
-          prepare_dispatch_start(state, fiber_id, runtime_key, uid, opts)
+          prepare_dispatch_start(state, fiber_id, runtime_key, opts)
       end
 
     case preparation do
@@ -61,7 +61,12 @@ defmodule Shuttle.Poller.Launch do
 
                 from ->
                   elem(
-                    Poller.write_lifecycle(state, :clear_ask, fiber_id, clear_ask_args(from, opts)),
+                    Poller.write_lifecycle(
+                      state,
+                      :clear_ask,
+                      fiber_id,
+                      clear_ask_args(from, opts)
+                    ),
                     1
                   )
               end
@@ -139,7 +144,8 @@ defmodule Shuttle.Poller.Launch do
 
     case project_dir do
       {:error, reason} ->
-        {Breakers.record_dispatch_failure(state, fiber, reason), {:error, {:not_eligible, reason}}}
+        {Breakers.record_dispatch_failure(state, fiber, reason),
+         {:error, {:not_eligible, reason}}}
 
       {:ok, project_dir} ->
         runtime_key = Poller.runtime_key_for_fiber(fiber)
@@ -165,7 +171,8 @@ defmodule Shuttle.Poller.Launch do
       {:error, :worker_in_use}
     else
       worker =
-        Map.get(state.running, runtime_key) || Poller.running_worker(state, Poller.fiber_address(fiber))
+        Map.get(state.running, runtime_key) ||
+          Poller.running_worker(state, Poller.fiber_address(fiber))
 
       uuid = worker && Poller.worker_session_uuid(worker, fiber)
 
@@ -203,9 +210,9 @@ defmodule Shuttle.Poller.Launch do
     %{state | parked_launches: parked}
   end
 
-  defp prepare_dispatch_start(state, fiber_id, runtime_key, uid, opts) do
+  defp prepare_dispatch_start(state, fiber_id, runtime_key, opts) do
     if Keyword.get(opts, :force, false), do: release_gone_reservation(state, fiber_id, opts)
-    prepare_forced_start(state, fiber_id, runtime_key, uid, opts)
+    prepare_forced_start(state, fiber_id, runtime_key, opts)
   end
 
   defp release_gone_reservation(state, fiber_id, opts) do
@@ -238,7 +245,7 @@ defmodule Shuttle.Poller.Launch do
 
     paste_into =
       if Keyword.get(opts, :resume_mode) == "previous" and is_binary(message),
-        do: Poller.live_tmux_session(state, fiber_id, uid)
+        do: Poller.live_session_for_fiber(state, fiber_id, uid)
 
     worker_check =
       if is_binary(paste_into),
@@ -274,7 +281,8 @@ defmodule Shuttle.Poller.Launch do
               {new_state, result} = do_dispatch_fiber(state, fiber, opts)
               {:reply, result, new_state}
             else
-              {:reply, {:error, Eligibility.dispatch_ineligible_reason(fiber, state, opts)}, state}
+              {:reply, {:error, Eligibility.dispatch_ineligible_reason(fiber, state, opts)},
+               state}
             end
 
           {:error, reason} ->
@@ -310,11 +318,11 @@ defmodule Shuttle.Poller.Launch do
 
   def find_unreadable_row(_state, _fiber_id), do: nil
 
-  defp prepare_forced_start(%State{} = state, fiber_id, runtime_key, uid, opts) do
+  defp prepare_forced_start(%State{} = state, fiber_id, runtime_key, opts) do
     launches? =
       Keyword.get(opts, :force, false) and
         (Keyword.get(opts, :resume_mode) == "fresh" or
-           not Poller.open_session?(state, fiber_id, runtime_key, uid))
+           not Poller.open_session?(state, fiber_id, runtime_key))
 
     if launches? do
       case fetch_fiber_for_dispatch(fiber_id, state) do
@@ -450,6 +458,7 @@ defmodule Shuttle.Poller.Launch do
     case Dispatcher.dispatch(
            fiber_id,
            poller: state.self_ref,
+           identity_to: self(),
            identity_token: identity_token,
            own_host_id: state.own_host_id,
            runner: state.runner,
@@ -520,7 +529,9 @@ defmodule Shuttle.Poller.Launch do
           |> Map.put(:session_uuid, nil)
           |> Map.put(:quiet_resume, quiet_resume)
           |> then(fn meta ->
-            if prepared_started_at, do: Map.put(meta, :started_at, prepared_started_at), else: meta
+            if prepared_started_at,
+              do: Map.put(meta, :started_at, prepared_started_at),
+              else: meta
           end)
 
         case Poller.register_running(state, fiber_id, runtime_key, running_meta) do
@@ -557,9 +568,10 @@ defmodule Shuttle.Poller.Launch do
   defp failed_dispatch(state, fiber, fiber_id, reason) do
     previous = Map.get(state.dispatch_failures, Poller.runtime_key_for_fiber(fiber))
 
-    if previous && Breakers.dispatch_failure_key(previous.reason) == Breakers.dispatch_failure_key(reason),
-      do: Logger.debug("Dispatch still failing for #{fiber_id}: #{inspect(reason)}"),
-      else: Logger.warning("Dispatch failed for #{fiber_id}: #{inspect(reason)}")
+    if previous &&
+         Breakers.dispatch_failure_key(previous.reason) == Breakers.dispatch_failure_key(reason),
+       do: Logger.debug("Dispatch still failing for #{fiber_id}: #{inspect(reason)}"),
+       else: Logger.warning("Dispatch failed for #{fiber_id}: #{inspect(reason)}")
 
     Breakers.record_dispatch_failure(state, fiber, reason)
   end

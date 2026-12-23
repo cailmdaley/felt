@@ -15,7 +15,7 @@
 
 import type { JSX } from 'react'
 import { Dialog, DialogBackdrop, DialogContent, DialogTitle } from '@ui-sdk/react/dialog'
-import type { ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { injectStyles } from './injectStyles'
 
 /** Entrance keyframes and viewport geometry — the things inline styles
@@ -55,15 +55,16 @@ function injectAppDialogStyles(): void {
     }
     @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
       .app-dialog-card {
-        top: 0;
+        top: var(--app-dialog-top, 0);
         left: 0;
         transform: none;
         width: 100%;
         /* dvh, not vh: the mobile browser's collapsing chrome makes vh taller
            than the screen, which puts the submit button under the fold at the
-           exact moment the keyboard is up. */
-        height: 100dvh;
-        max-height: 100dvh;
+           exact moment the keyboard is up. The keyboard itself changes neither
+           unit on an iPhone: useAboveKeyboard measures what it leaves. */
+        height: var(--app-dialog-room, 100dvh);
+        max-height: var(--app-dialog-room, 100dvh);
         border: none;
         border-radius: 0;
         box-shadow: none;
@@ -167,6 +168,31 @@ const headerRuleStyles: React.CSSProperties = {
     ' color-mix(in srgb, var(--kbn-owed) 55%, transparent) 50%, color-mix(in srgb, var(--kbn-owed) 0%, transparent) 94%, transparent 100%)',
 }
 
+/**
+ * The part of the screen a phone's keyboard leaves, as the card's own custom
+ * properties: the sheet ends above the keys, with its footer in reach.
+ */
+function useAboveKeyboard(): React.CSSProperties {
+  const [style, setStyle] = useState<React.CSSProperties>({})
+  useEffect(() => {
+    const view = window.visualViewport
+    if (!view) return
+    const measure = (): void => {
+      // Zoomed in, the viewport is a window onto the page and says nothing of a keyboard.
+      const covered = view.scale < 1.01 && window.innerHeight - view.height > 80
+      setStyle(covered ? { '--app-dialog-room': `${Math.round(view.height)}px`, '--app-dialog-top': `${Math.round(view.offsetTop)}px` } as React.CSSProperties : {})
+    }
+    measure()
+    view.addEventListener('resize', measure)
+    view.addEventListener('scroll', measure)
+    return () => {
+      view.removeEventListener('resize', measure)
+      view.removeEventListener('scroll', measure)
+    }
+  }, [])
+  return style
+}
+
 export interface AppDialogProps {
   open: boolean
   onOpenChange: (next: boolean) => void
@@ -204,13 +230,14 @@ export function AppDialog({
   children,
 }: AppDialogProps): JSX.Element {
   injectAppDialogStyles()
+  const above = useAboveKeyboard()
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogBackdrop style={appDialogOverlayStyles} />
       <DialogContent
         initialFocus={initialFocus}
         className={wide ? 'app-dialog-card app-dialog-card-wide' : 'app-dialog-card'}
-        style={appDialogContentStyles}
+        style={{ ...appDialogContentStyles, ...above }}
       >
         <div style={headerStyles}>
           <div

@@ -22,11 +22,11 @@ defmodule Shuttle.PersonPostsTest do
       table = :ets.new(__MODULE__, [:set, :public, read_concurrency: true])
 
       :ets.insert(table, [
-        {:thread_inputs,
-         %{entries: entries, local_live: MapSet.new(), own_host_id: "test-host", fleet: nil}},
+        {:thread_inputs, %{entries: entries, local_live: MapSet.new(), own_host_id: "test-host"}},
         {:feed_inputs,
          %{
            entries: entries,
+           notes_only_rows: [],
            last_known: [],
            cache: %{state: "fresh"},
            felt_stores: [],

@@ -90,7 +90,7 @@ defmodule Shuttle.Poller.Discovery do
 
               next_info =
                 if full? do
-                  due = full_scan_due_at(now, duration, state)
+                  due = full_scan_due_at(now, duration, state, store)
 
                   %{
                     mode: if(is_nil(due), do: :full, else: :hot),
@@ -199,7 +199,7 @@ defmodule Shuttle.Poller.Discovery do
 
       case result do
         {:ok, %{rows: rows}} ->
-          due = full_scan_due_at(now, duration, acc)
+          due = full_scan_due_at(now, duration, acc, store)
 
           info = %{
             mode: if(is_nil(due), do: :full, else: :hot),
@@ -248,13 +248,21 @@ defmodule Shuttle.Poller.Discovery do
     end)
   end
 
-  @doc "Each store's scan for this poll: `:full`, `:full_slow` or `:hot`."
+  @doc """
+  Each store's scan for this poll: `:full`, `:full_slow` or `:hot`.
+
+  A hot listing reads only the documents the daemon knows. The incremental pass
+  (`Shuttle.Poller.ChangeDiscovery`) finds the others within seconds, so while
+  it works a full listing is only a check on it, once each
+  `full_scan_min_interval_ms`. A store without it is listed in full every poll,
+  unless that is slower than `full_scan_budget_ms`.
+  """
   def plan(state, stores, now_ms) do
     Map.new(stores, fn store ->
       previous = Map.get(state.discovery, store, %{})
 
       mode =
-        if full_scan_due?(previous, state, now_ms) do
+        if full_scan_due?(previous, state, store, now_ms) do
           if slow_full_scan?(previous, state), do: :full_slow, else: :full
         else
           :hot
@@ -265,31 +273,49 @@ defmodule Shuttle.Poller.Discovery do
   end
 
   defp slow_full_scan?(previous, state) do
-    Map.get(previous, :mode) == :hot or
-      Map.get(previous, :last_full_timed_out, false) or
+    Map.get(previous, :last_full_timed_out, false) or
       full_scan_slow?(Map.get(previous, :last_full_duration_ms, 0), state)
   end
 
-  defp full_scan_due?(previous, state, now) do
+  defp full_scan_due?(previous, state, store, now) do
     due = Map.get(previous, :next_full_due_at)
 
     cond do
-      Map.get(previous, :boot_seeded, false) -> false
-      is_nil(Map.get(previous, :last_full_duration_ms)) -> true
-      Map.get(previous, :last_full_timed_out, false) -> is_nil(due) or now >= due
-      not full_scan_slow?(Map.get(previous, :last_full_duration_ms), state) -> true
-      true -> is_nil(due) or now >= due
+      Map.get(previous, :boot_seeded, false) ->
+        false
+
+      is_nil(Map.get(previous, :last_full_duration_ms)) ->
+        true
+
+      Map.get(previous, :last_full_timed_out, false) ->
+        is_nil(due) or now >= due
+
+      full_scan_slow?(Map.get(previous, :last_full_duration_ms), state) ->
+        is_nil(due) or now >= due
+
+      watched?(state, store) ->
+        now >= (due || check_due_at(previous, state))
+
+      true ->
+        true
     end
   end
+
+  # The incremental pass read this store without an error the last time.
+  defp watched?(state, store), do: match?(%{ok: true}, Map.get(state.change_health, store))
+
+  defp check_due_at(previous, state),
+    do: Map.get(previous, :last_full_completed_at, 0) + state.full_scan_min_interval_ms
 
   defp full_scan_slow?(duration, state),
     do: state.full_scan_budget_ms == 0 or duration > state.full_scan_budget_ms
 
-  defp full_scan_due_at(now, duration, state) do
+  defp full_scan_due_at(now, duration, state, store) do
     delay =
       cond do
         state.full_scan_budget_ms == 0 -> state.full_scan_min_interval_ms
         duration > state.full_scan_budget_ms -> max(state.full_scan_min_interval_ms, 5 * duration)
+        watched?(state, store) -> state.full_scan_min_interval_ms
         true -> nil
       end
 

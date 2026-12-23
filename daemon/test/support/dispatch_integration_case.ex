@@ -384,10 +384,14 @@ defmodule Shuttle.Test.DispatchIntegrationCase do
   end
 
   def sync_poll_cycle!(poller) do
-    assert eventually(fn -> not :sys.get_state(poller).poll_check_in_progress end)
+    assert eventually(fn -> settled?(:sys.get_state(poller)) end)
     cycles = :sys.get_state(poller).poll_cycles
     send(poller, :run_poll_cycle)
-    assert eventually(fn -> :sys.get_state(poller).poll_cycles > cycles end)
+
+    assert eventually(fn ->
+             state = :sys.get_state(poller)
+             state.poll_cycles > cycles and settled?(state)
+           end)
   end
 
   # An armed standing constitution whose schedule ticks this minute and whose
@@ -454,7 +458,7 @@ defmodule Shuttle.Test.DispatchIntegrationCase do
     IntegrationRunner.remove_tmux_session(session)
     if observed, do: send(poller, {:worker_exited, id, watcher, session, :normal_exit})
     # The system call is a mailbox barrier behind the exit notification.
-    :sys.get_state(poller)
+    await_operations!(poller)
     for _ <- 1..3, do: sync_poll_cycle!(poller)
     assert File.read!(fiber_file(host, id)) == handed_off
     assert read_frontmatter(host, id)["status"] == "active"
@@ -814,14 +818,14 @@ defmodule Shuttle.Test.DispatchIntegrationCase do
   # that works for it, except its worker watchers, which live as long as their
   # workers.
   def drain!(poller) do
-    :sys.get_state(poller, :infinity)
+    await_operations!(poller)
 
     for pid <- daemon_work([poller], false) -- watchers(poller) do
       ref = Process.monitor(pid)
       assert_receive {:DOWN, ^ref, :process, ^pid, _}, 60_000
     end
 
-    :sys.get_state(poller, :infinity)
+    await_operations!(poller)
   end
 
   # The real `shuttle hook event` for Claude session `uuid`: what the session

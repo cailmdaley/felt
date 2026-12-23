@@ -1,5 +1,6 @@
 import { bindLayer } from '@ui-sdk/core'
 import { inPlace, type FindRow, type FindScope, type FindSection, type ListScope } from './scope.js'
+import { stepRows } from './stepRows.js'
 import { anchorPopover, type Release } from '../workspace/anchoredPopover.js'
 import './search.css'
 
@@ -348,13 +349,7 @@ export class SearchPanel {
       if (event.repeat) return
       // Enter takes the first row; from an empty field, the first that goes somewhere other than where the reader stands.
       this.list.querySelector<HTMLElement>(`.ws-find-pick:not([aria-disabled])${this.field.value.trim() ? '' : ':not([aria-current="true"])'}`)?.click()
-    } else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && !event.altKey && !event.metaKey && !event.ctrlKey) {
-      const stops = [...this.list.querySelectorAll<HTMLElement>('button')]
-      const at = stops.indexOf(event.target as HTMLElement)
-      if (event.key === 'ArrowDown') stops[Math.min(stops.length - 1, at + 1)]?.focus({ preventScroll: false })
-      else if (at <= 0) this.field.focus()
-      else stops[at - 1]?.focus()
-    } else return
+    } else if (!stepRows(event, this.field, this.list)) return
     event.preventDefault()
     event.stopImmediatePropagation()
   }

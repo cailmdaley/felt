@@ -45,7 +45,7 @@ defmodule Shuttle.PollerScanTest do
   end
 
   @tag :adaptive_discovery
-  test "fast stores keep doing a full projection each poll" do
+  test "a fast store the incremental pass has not read is listed in full each poll" do
     id = "tests/discovery-fast"
     MockRunner.set_fiber(id, make_fiber(id, %{"status" => "open"}))
     MockRunner.set_shuttle(id, "enabled: true\nhost: another-host\nkind: oneshot\n", "open")
@@ -71,6 +71,55 @@ defmodule Shuttle.PollerScanTest do
     assert length(listings) == 3
     assert Enum.count(listings, fn {_cmd, args} -> "--ids-from" in args end) == 1
     assert Poller.snapshot(poller).poll_health.discovery[MockRunner.felt_root()].mode == :full
+  end
+
+  # Catches a poll that reads every document in a store whose changes the
+  # incremental pass already reports, and one that trusts a pass that fails.
+  @tag :adaptive_discovery
+  test "a poll reads only known documents while the incremental pass works" do
+    id = "tests/discovery-watched"
+    store = MockRunner.felt_root()
+    MockRunner.set_fiber(id, make_fiber(id))
+    MockRunner.set_shuttle(id, "kind: oneshot\n", "open")
+
+    {:ok, poller} =
+      start_poller!(
+        runner: MockRunner,
+        poll_interval_ms: 60_000,
+        max_concurrent_workers: 0,
+        felt_stores: [store]
+      )
+
+    settle_poller!(poller)
+
+    # Whether each listing of one poll read known documents only.
+    poll = fn change ->
+      :sys.replace_state(poller, change)
+      before = length(MockRunner.commands())
+      sync_poll_cycle!(poller)
+
+      for {"shuttle", args} <- Enum.drop(MockRunner.commands(), before), "ls" in args do
+        if "--ids-from" in args, do: :hot, else: :full
+      end
+    end
+
+    health = fn health -> &%{&1 | change_health: %{store => health}} end
+    # The boot listing serves the first poll after it.
+    poll.(
+      &%{&1 | discovery: Map.new(&1.discovery, fn {s, i} -> {s, Map.delete(i, :boot_seeded)} end)}
+    )
+
+    assert poll.(health.(%{ok: true})) == [:hot]
+    assert Poller.snapshot(poller).poll_health.discovery[store].mode == :hot
+    assert poll.(health.(%{ok: false, error: "scan-changes failed"})) == [:full]
+
+    assert poll.(fn state ->
+             long_ago = &%{&1 | last_full_completed_at: 0, next_full_due_at: nil}
+             state = health.(%{ok: true}).(state)
+             %{state | discovery: Map.update!(state.discovery, store, long_ago)}
+           end) == [:full]
+
+    assert poll.(& &1) == [:hot]
   end
 
   @tag :adaptive_discovery

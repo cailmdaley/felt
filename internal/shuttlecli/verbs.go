@@ -9,6 +9,7 @@ import (
 	"github.com/cailmdaley/felt/internal/felt"
 	"github.com/cailmdaley/felt/internal/shuttle"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 // The general verbs: arm (make a fiber run, from whatever state it is in),
@@ -97,6 +98,16 @@ written.`,
 				return fmt.Errorf("--tz needs --schedule")
 			}
 
+			if carry {
+				if draft {
+					return fmt.Errorf("--carry sends this host's copy with a launch, and --draft launches nothing")
+				}
+				if err := a.refuseUnsentCarry(cmd, fiber); err != nil {
+					return err
+				}
+			}
+			localFlag := func(flags []string) []string { return appendBool(flags, local, "--local") }
+
 			if !installed {
 				if changed("schedule") {
 					if draft {
@@ -106,7 +117,7 @@ written.`,
 					flags = appendFlag(flags, changed("tz"), "--tz", tz)
 					flags = appendFlag(flags, agent != "", "--model", agent)
 					flags = appendFlag(flags, host != "", "--host", host)
-					return delegate(cmd, a.repeatCmd(), args, flags...)
+					return delegate(cmd, a.repeatCmd(), args, localFlag(flags)...)
 				}
 				var flags []string
 				flags = appendFlag(flags, changed("project-dir"), "--project-dir", projectDir)
@@ -118,16 +129,23 @@ written.`,
 				if draft || closed {
 					flags = append(flags, "--disabled")
 				}
-				if err := delegate(cmd, a.installCmd(), args, flags...); err != nil || draft || !closed {
+				if err := delegate(cmd, a.installCmd(), args, localFlag(flags)...); err != nil || draft {
 					return err
 				}
-				return delegate(cmd, a.resumeCmd(), args)
+				if closed {
+					return delegate(cmd, a.resumeCmd(), args, localFlag(nil)...)
+				}
+				// A daemon's first start holds launches, so this is where
+				// someone's first task would wait without a word.
+				if owner, err := a.resolveOwnHost(host); err == nil && !local && a.ownerBootQuarantine(owner) {
+					a.printBootHold(owner, fiber)
+				}
+				return nil
 			}
 
 			if host != "" && host != block.Host {
 				return fmt.Errorf("%s belongs to %s; `shuttle set %s host=%s` moves it", fiber, block.Host, fiber, host)
 			}
-			localFlag := func(flags []string) []string { return appendBool(flags, local, "--local") }
 			if agent != "" {
 				if err := delegate(cmd, a.setAgentCmd(), []string{fiber, agent}, localFlag(nil)...); err != nil {
 					return err
@@ -205,6 +223,28 @@ func appendBool(flags []string, when bool, name string) []string {
 		return append(flags, name)
 	}
 	return flags
+}
+
+// refuseFlags refuses the first of names the caller set, on a path that would
+// not read it; why completes "--<name> ...".
+func refuseFlags(cmd *cobra.Command, why string, names ...string) error {
+	for _, name := range names {
+		if cmd.Flags().Changed(name) {
+			return fmt.Errorf("--%s %s", name, why)
+		}
+	}
+	return nil
+}
+
+// flagNames lists the flags cmd defines so far, except those named.
+func flagNames(cmd *cobra.Command, except ...string) []string {
+	var names []string
+	cmd.Flags().VisitAll(func(flag *pflag.Flag) {
+		if !slices.Contains(except, flag.Name) {
+			names = append(names, flag.Name)
+		}
+	})
+	return names
 }
 
 // ---- set --------------------------------------------------------------------
@@ -378,7 +418,11 @@ func (a *app) printSettable(query string) error {
 func (a *app) takeCmd() *cobra.Command {
 	var from, projectDir, agent, role string
 	var rest, draft bool
-	terminal := map[string]*string{"session-uuid": new(string), "rex-session": new(string), "rex-block": new(string), "tmux-session": new(string), "tmux-pane": new(string)}
+	terminalFlags := []string{"session-uuid", "rex-session", "rex-block", "tmux-session", "tmux-pane"}
+	terminal := map[string]*string{}
+	for _, name := range terminalFlags {
+		terminal[name] = new(string)
+	}
 	cmd := &cobra.Command{
 		Use:   "take <fiber> [title]",
 		Short: "Make this live session the fiber's worker",
@@ -410,6 +454,9 @@ the fiber an unarmed draft, so no second worker launches for it.`,
 				if len(args) > 1 || projectDir != "" || agent != "" || role != "" {
 					return fmt.Errorf("you are already a worker: take moves your session to an existing constitution, so [title], --project-dir, --agent and --role do not apply (`shuttle arm %s --draft` gives it a block first)", args[0])
 				}
+				if err := refuseFlags(cmd, "names a session to bind, and a worker's take moves its own", terminalFlags...); err != nil {
+					return err
+				}
 				flags := appendFlag(nil, from != "", "--from", from)
 				flags = appendBool(flags, rest, "--rest")
 				flags = appendBool(flags, draft, "--disabled")
@@ -421,7 +468,7 @@ the fiber an unarmed draft, so no second worker launches for it.`,
 			flags := appendFlag(nil, projectDir != "", "--project-dir", projectDir)
 			flags = appendFlag(flags, agent != "", "--agent", agent)
 			flags = appendFlag(flags, role != "", "--role", role)
-			for _, name := range []string{"session-uuid", "rex-session", "rex-block", "tmux-session", "tmux-pane"} {
+			for _, name := range terminalFlags {
 				flags = appendFlag(flags, *terminal[name] != "", "--"+name, *terminal[name])
 			}
 			return delegate(cmd, a.adoptCmd(), args, flags...)

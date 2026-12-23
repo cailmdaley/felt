@@ -198,7 +198,9 @@ defmodule Shuttle.UnreadableFiberTest do
         Phoenix.ConnTest.build_conn()
         |> Plug.Conn.put_req_header("content-type", "application/json")
 
-      inbox_resp = ShuttleWeb.InboxController.create(conn, %{"fiber_id" => uid, "action" => "list"})
+      inbox_resp =
+        ShuttleWeb.InboxController.create(conn, %{"fiber_id" => uid, "action" => "list"})
+
       assert inbox_resp.status == 422
       assert Jason.decode!(inbox_resp.resp_body)["error"] =~ "is unreadable"
 
@@ -206,6 +208,7 @@ defmodule Shuttle.UnreadableFiberTest do
       feed_conn1 = get(api_conn(), "/api/v1/fibers?shuttle=true")
       assert feed_conn1.status == 200
       etag1 = Plug.Conn.get_resp_header(feed_conn1, "etag") |> List.first()
+
       assert [%{"id" => "chair", "path" => _, "error" => _}] =
                Jason.decode!(feed_conn1.resp_body)["unreadable"]
 
@@ -275,7 +278,11 @@ defmodule Shuttle.UnreadableFiberTest do
            "host" => "new-peer",
            "fibers" => [],
            "unreadable" => [
-             %{"id" => "broken", "path" => "/remote/.felt/broken/broken.md", "error" => "yaml: bad"}
+             %{
+               "id" => "broken",
+               "path" => "/remote/.felt/broken/broken.md",
+               "error" => "yaml: bad"
+             }
            ]
          })}
       )
@@ -302,7 +309,11 @@ defmodule Shuttle.UnreadableFiberTest do
       feeds = RemoteFiberRegistry.feeds(rfr)
 
       assert feeds["new-peer"].unreadable == [
-               %{"id" => "broken", "path" => "/remote/.felt/broken/broken.md", "error" => "yaml: bad"}
+               %{
+                 "id" => "broken",
+                 "path" => "/remote/.felt/broken/broken.md",
+                 "error" => "yaml: bad"
+               }
              ]
 
       assert feeds["old-peer"].unreadable == []
@@ -311,9 +322,15 @@ defmodule Shuttle.UnreadableFiberTest do
       conn = get(api_conn(), "/api/v1/fibers/composite")
       assert conn.status == 200
       origins = Jason.decode!(conn.resp_body)["origins"]
+
       assert origins["new-peer"]["unreadable"] == [
-               %{"id" => "broken", "path" => "/remote/.felt/broken/broken.md", "error" => "yaml: bad"}
+               %{
+                 "id" => "broken",
+                 "path" => "/remote/.felt/broken/broken.md",
+                 "error" => "yaml: bad"
+               }
              ]
+
       assert origins["old-peer"]["unreadable"] == []
     end
   end
@@ -327,7 +344,7 @@ defmodule Shuttle.UnreadableFiberTest do
   defp wait_for_poll_cycle(poller, before, attempts \\ 400) do
     state = :sys.get_state(poller)
 
-    if state.poll_cycles > before and not state.poll_check_in_progress do
+    if state.poll_cycles > before and Shuttle.Test.PollerHelpers.settled?(state) do
       :ok
     else
       if attempts <= 0 do

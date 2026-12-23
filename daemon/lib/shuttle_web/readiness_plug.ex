@@ -15,8 +15,6 @@ defmodule ShuttleWeb.ReadinessPlug do
   import Plug.Conn
 
   @available_during_boot [
-    {"GET", "/"},
-    {"GET", "/thread"},
     {"GET", "/api/v1/version"},
     {"HEAD", "/api/v1/version"},
     {"GET", "/api/v1/whoami"},
@@ -64,5 +62,13 @@ defmodule ShuttleWeb.ReadinessPlug do
     do: true
 
   defp request_available_during_boot?(conn),
-    do: {conn.method, conn.request_path} in @available_during_boot
+    do: {conn.method, conn.request_path} in @available_during_boot or page?(conn)
+
+  # The router's own page routes, so a new page loads during boot unlisted here.
+  defp page?(conn) do
+    match?(
+      %{plug: ShuttleWeb.SpaController},
+      Phoenix.Router.route_info(ShuttleWeb.Router, conn.method, conn.request_path, conn.host)
+    )
+  end
 end

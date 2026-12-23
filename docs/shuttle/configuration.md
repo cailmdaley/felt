@@ -19,7 +19,7 @@ All per-host settings live under `~/.config/shuttle/` (`stores.json`, `agents.js
 | `auto_ff_stores` | boolean | `false` (`single-user`), `true` (shared/exposed) | Periodic `felt sync --ff-only` on clean store repos. |
 | `max_concurrent_workers` | integer | unset (uncapped) | Maximum concurrent live workers on this host (restart required). |
 | `transcript_index` | boolean | `true` | Enable background `Shuttle.TranscriptIndexer` (`false` opts out live). |
-| `full_scan_budget_ms` | integer | `10000` | Adaptive store-scan budget in ms (`0` keeps stores hot after initial scan). |
+| `full_scan_budget_ms` | integer | `10000` | Longest full store listing, in ms, that every poll may repeat where the incremental pass cannot read the store (`0` never repeats it). |
 | `remote_control` | object or list of `{dir, args?}` | unset | Managed `claude remote-control` hosts ([Installation](installation.md#claude-remote-control-hosts)). |
 
 ## Configuring stores
@@ -250,7 +250,7 @@ On a `single-user` host, expose the loopback board to your tailnet with:
 tailscale serve --bg 4000    # https://<host>.<tailnet>.ts.net → 127.0.0.1:4000
 ```
 
-Any device on your tailnet can open the URL (which grants full operator access to the daemon, not read-only). Behind another reverse proxy, set `X-Forwarded-Host` and `X-Forwarded-Proto` (replacing client headers); direct requests are accepted only on loopback hostnames and browser writes require matching origin.
+Any device on your tailnet can open the URL (which grants full operator access to the daemon, not read-only). Behind another reverse proxy, set `X-Forwarded-Host` and `X-Forwarded-Proto` (replacing client headers). If the proxy passes on its own public `Host`, list that name in `SHUTTLE_TRUSTED_HOSTS` (comma-separated); loopback, IP-address and `*.ts.net` hosts need no entry. Direct requests are accepted only on loopback hostnames, and browser writes require a matching origin.
 
 ## Personal UIs
 

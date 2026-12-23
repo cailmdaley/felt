@@ -177,7 +177,21 @@ defmodule Shuttle.RexTest do
 
     assert {:ok, "client:phone"} = Rex.app_client(FakeRex)
     # Unless only the Mac's will do.
-    assert {:error, :not_found} = Rex.app_client(FakeRex, mac_only: true)
+    assert {:error, :not_found} = Rex.app_client(FakeRex, platform: :macos)
+  end
+
+  test "the app that asked is the one a selection moves, and no other once it has dropped" do
+    phone = %{"client_id" => "client:phone", "info" => %{"kind" => "app", "platform" => "ios"}}
+    mac = %{"client_id" => "client:mac", "info" => %{"kind" => "app", "platform" => "macos"}}
+    FakeRex.clients([mac, phone])
+
+    assert {:ios, {:ok, "client:phone"}} = Rex.asking_app(FakeRex, "client:phone", :macos)
+    assert {:macos, {:ok, "client:mac"}} = Rex.asking_app(FakeRex, "client:mac", :ios)
+    assert {:macos, {:ok, "client:mac"}} = Rex.asking_app(FakeRex, nil, :macos)
+    assert {:ios, {:ok, "client:phone"}} = Rex.asking_app(FakeRex, "client:cli", :ios)
+
+    FakeRex.clients([Map.put(phone, "connection_state", "lost"), mac])
+    assert {:ios, {:error, :not_found}} = Rex.asking_app(FakeRex, "client:phone", :macos)
   end
 
   test "EOF stdin reaches a real CLI reader without placing the request in argv", %{tmp_dir: dir} do

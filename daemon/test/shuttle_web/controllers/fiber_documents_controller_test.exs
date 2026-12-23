@@ -24,6 +24,20 @@ defmodule ShuttleWeb.FiberDocumentsControllerTest do
     def get(url, _timeout_ms), do: Agent.get(__MODULE__, &Map.get(&1, url, {:error, :not_set}))
   end
 
+  # The same scripted responses from an owner that serves an etag: `{etag, body}`.
+  defmodule StubEtagClient do
+    @behaviour Shuttle.RemoteRegistry.Client
+
+    @impl true
+    def get(_url, _timeout_ms), do: {:error, :unconditional}
+
+    @impl true
+    def get(url, _headers, timeout_ms) do
+      {etag, body} = StubFiberClient.get(url, timeout_ms)
+      {:ok, 200, [{"etag", etag}], body}
+    end
+  end
+
   defmodule DocumentRunner do
     @behaviour Shuttle.Runner
     # Document tests have no OS workers; process fallback must not import
@@ -1499,6 +1513,216 @@ defmodule ShuttleWeb.FiberDocumentsControllerTest do
     assert body["origins"]["test-host"]["stale"] == false
     assert body["origins"]["test-host"]["fiber_count"] == 1
     assert Map.keys(body["origins"]) == ["test-host"]
+  end
+
+  test "a composite poll builds the feed only once something in it changed", %{store: store} do
+    write = fn name ->
+      write_fiber!(
+        store,
+        "tests/polled",
+        "---\nname: #{name}\nstatus: active\nshuttle:\n  host: test-host\n---\n"
+      )
+    end
+
+    remote = %Remote{name: "candide", url: "http://localhost:4001"}
+    start_supervised!(StubFiberClient)
+
+    serve_remote = fn name ->
+      row = %{"path" => "tests/remote", "fiber" => %{"id" => "tests/remote", "name" => name}}
+      feed = Jason.encode!(%{"host" => "candide", "fibers" => [row]})
+      StubFiberClient.set(Remote.fibers_url(remote), {~s("#{name}"), feed})
+    end
+
+    serve_remote.("Before")
+
+    Shuttle.Test.Env.start_scoped!(
+      {RemoteFiberRegistry,
+       name: nil, remotes: [remote], client: StubEtagClient, auto_poll: false, store_dir: nil},
+      RemoteFiberRegistry
+    )
+
+    RemoteFiberRegistry.refresh_now()
+    write.("Before")
+    poller = warm_poller!(store)
+    Shuttle.Poller.refresh_document(poller, "tests/polled")
+
+    # Building the body calls it once; answering from the remembered ETag never.
+    poll =
+      &traced_poll(
+        "/api/v1/fibers/composite?archived=false",
+        &1,
+        {Shuttle.FiberDocuments, :without_copies, 1}
+      )
+
+    {200, true, etag} = poll.("")
+    assert poll.(etag) == {304, false, etag}
+
+    # Reading the fiber and the remote again finds nothing new.
+    RemoteFiberRegistry.refresh_now()
+    Shuttle.Poller.refresh_document(poller, "tests/polled")
+    assert poll.(etag) == {304, false, etag}
+
+    serve_remote.("After")
+    RemoteFiberRegistry.refresh_now()
+    assert {200, true, etag} = poll.(etag)
+
+    write.("After")
+    Shuttle.Poller.refresh_document(poller, "tests/polled")
+    assert {200, true, etag} = poll.(etag)
+    assert poll.(etag) == {304, false, etag}
+  end
+
+  # Catches: an unchanged 5-second viewer poll copying and stamping every row.
+  test "an owner feed poll builds the feed only once something in it changed", %{store: store} do
+    write = fn name ->
+      write_fiber!(
+        store,
+        "tests/polled",
+        "---\nname: #{name}\nstatus: active\nshuttle:\n  host: test-host\n---\n"
+      )
+    end
+
+    poll =
+      &traced_poll(
+        "/api/v1/fibers?shuttle=true",
+        &1,
+        {Shuttle.FiberDocuments, :envelope, 4}
+      )
+
+    write.("Before")
+    poller = warm_poller!(store)
+    {200, true, etag} = poll.("")
+    assert poll.(etag) == {304, false, etag}
+
+    # Another reader's ETag, or none, still gets the rows.
+    assert {200, true, ^etag} = poll.(~s("deadbeef"))
+
+    write.("After")
+    Shuttle.Poller.refresh_document(poller, "tests/polled")
+    assert {200, true, changed} = poll.(etag)
+    assert changed != etag
+    assert poll.(changed) == {304, false, changed}
+  end
+
+  # `{status, whether `mfa` was called, etag}` of one conditional GET.
+  defp traced_poll(path, etag, mfa) do
+    :erlang.trace_pattern(mfa, true, [])
+
+    task =
+      Task.async(fn ->
+        receive do: (:go -> :ok)
+        api_conn() |> put_req_header("if-none-match", etag) |> get(path)
+      end)
+
+    :erlang.trace(task.pid, true, [:call])
+    send(task.pid, :go)
+    conn = Task.await(task)
+    pid = task.pid
+
+    built? =
+      receive do
+        {:trace, ^pid, :call, _} -> true
+      after
+        0 -> false
+      end
+
+    {conn.status, built?, conn |> get_resp_header("etag") |> hd()}
+  end
+
+  test "?changes=1 sends the rows the named feed lacks and runs of the ones it has", %{
+    store: store
+  } do
+    write = fn id, name ->
+      write_fiber!(
+        store,
+        "tests/#{id}",
+        "---\nname: #{name}\nstatus: active\nshuttle:\n  host: test-host\n---\n"
+      )
+    end
+
+    for id <- ~w(a b c d), do: write.(id, id)
+    warm_poller!(store)
+    url = "/api/v1/fibers/composite?archived=false"
+
+    read = fn query, etag ->
+      conn = api_conn() |> put_req_header("if-none-match", etag) |> get(url <> query)
+      assert conn.status == 200
+      {Jason.decode!(conn.resp_body), conn |> get_resp_header("etag") |> hd()}
+    end
+
+    {whole, first} = read.("", "")
+    assert length(whole["fibers"]) == 4
+
+    write.("b", "renamed")
+    warm_poller!(store)
+
+    {changed, second} = read.("&changes=1", first)
+    assert changed["base"] == first
+    assert Enum.count(changed["changes"], &is_map/1) == 1
+    refute Map.has_key?(changed, "fibers")
+
+    rebuilt =
+      Enum.flat_map(changed["changes"], fn
+        [start, count] -> Enum.slice(whole["fibers"], start, count)
+        row -> [row]
+      end)
+
+    # The rows, the origins and the validator are those of the whole feed.
+    {now, ^second} = read.("", first)
+    assert rebuilt == now["fibers"]
+    assert Map.take(changed, ~w(host origins)) == Map.take(now, ~w(host origins))
+
+    # A row that left is only missing from the runs.
+    File.rm_rf!(Path.join(store, ".felt/tests/c"))
+    warm_poller!(store)
+    {left, _} = read.("&changes=1", second)
+    assert Enum.all?(left["changes"], &is_list/1)
+    assert left["changes"] |> Enum.map(&List.last/1) |> Enum.sum() == 3
+
+    # A feed this daemon does not know is answered whole.
+    {unknown, _} = read.("&changes=1", ~s(W/"0000"))
+    assert length(unknown["fibers"]) == 3
+  end
+
+  # Hands each chunk of a stream to the test as it is sent.
+  defmodule StreamAdapter do
+    def send_chunked(test, 200, _headers), do: {:ok, nil, test}
+
+    def chunk(test, chunk) do
+      send(test, {:chunk, IO.iodata_to_binary(chunk)})
+      {:ok, nil, test}
+    end
+  end
+
+  test "the event stream says when the board changed, and only then", %{store: store} do
+    write = fn name ->
+      write_fiber!(
+        store,
+        "tests/streamed",
+        "---\nname: #{name}\nstatus: active\nshuttle:\n  host: test-host\n---\n"
+      )
+    end
+
+    write.("Before")
+    poller = warm_poller!(store)
+    Shuttle.Poller.refresh_document(poller, "tests/streamed")
+    test = self()
+
+    stream =
+      Task.async(fn ->
+        conn = %{build_conn() | adapter: {StreamAdapter, test}}
+        # No recorder here: the voice target's own events stay out.
+        ShuttleWeb.VoiceController.events(conn, %{"recorder" => "nobody"})
+      end)
+
+    assert_receive {:chunk, "event: board\ndata: {}\n\n"}, 5_000
+    # Tests running beside this one open pages, which every stream hears.
+    refute_receive {:chunk, "event: board" <> _}, 2_500
+
+    write.("After")
+    Shuttle.Poller.refresh_document(poller, "tests/streamed")
+    assert_receive {:chunk, "event: board\ndata: {}\n\n"}, 5_000
+    Task.shutdown(stream, :brutal_kill)
   end
 
   test "GET /api/v1/fibers/composite concatenates the local feed with a cached remote feed",

@@ -3,6 +3,7 @@ defmodule Shuttle.Terminal.Rex do
   @behaviour Shuttle.Terminal.Backend
 
   require Logger
+  import Shuttle.RunScript, only: [shell_single_quote: 1]
   alias Shuttle.{Env, Rex, WorkerProcess}
   alias Shuttle.Terminal.RexBindings, as: Bindings
   alias Shuttle.Terminal.RexLayout, as: Layout
@@ -62,7 +63,7 @@ defmodule Shuttle.Terminal.Rex do
   defp maintain_endpoint(runner) do
     with {:ok, identity} <- maintain_server(runner) do
       server_lock(fn ->
-        case Shuttle.RexEndpoint.refresh(runner) do
+        case Shuttle.RexEndpoint.refresh(runner, identity) do
           :ok ->
             {:ok, identity}
 
@@ -73,7 +74,7 @@ defmodule Shuttle.Terminal.Rex do
               # A restarted server that fell back again is recorded as such
               # (`RexEndpoint.fell_back/0`), so this refresh does not stop it;
               # if it ever did, the server is started rather than left down.
-              case Shuttle.RexEndpoint.refresh(runner) do
+              case Shuttle.RexEndpoint.refresh(runner, identity) do
                 :ok -> {:ok, identity}
                 :restart -> maintain_server(runner)
               end
@@ -214,11 +215,7 @@ defmodule Shuttle.Terminal.Rex do
   defp destroy_if_empty(runner, sid) do
     case Rex.blocks(runner, sid) do
       {:ok, []} ->
-        case Rex.destroy(runner, sid) do
-          {:ok, _} -> :ok
-          {:error, :not_found} -> :ok
-          error -> error
-        end
+        Rex.gone_ok(Rex.destroy(runner, sid))
 
       {:ok, _} ->
         :ok
@@ -260,24 +257,14 @@ defmodule Shuttle.Terminal.Rex do
   defp close_stale_window(runner, %{"family" => root, "session_id" => sid, "window_id" => wid})
        when is_binary(root) and is_binary(sid) and is_binary(wid) do
     family_lock(root, fn ->
-      result =
-        case Rex.close_window(runner, sid, wid) do
-          {:ok, _} -> :ok
-          {:error, :not_found} -> :ok
-          error -> error
-        end
-
-      with :ok <- result, do: cleanup_family_now(runner, root, sid)
+      with :ok <- Rex.gone_ok(Rex.close_window(runner, sid, wid)),
+           do: cleanup_family_now(runner, root, sid)
     end)
   end
 
   defp close_stale_window(runner, %{"session_id" => sid, "window_id" => wid})
        when is_binary(sid) and is_binary(wid) do
-    case Rex.close_window(runner, sid, wid) do
-      {:ok, _} -> :ok
-      {:error, :not_found} -> :ok
-      error -> error
-    end
+    Rex.gone_ok(Rex.close_window(runner, sid, wid))
   end
 
   defp close_stale_window(_, _), do: :ok
@@ -844,11 +831,7 @@ defmodule Shuttle.Terminal.Rex do
   defp retire_viewer_session(runner, b, []) when not is_map_key(b, "family") do
     case Rex.windows(runner, b["session_id"]) do
       {:ok, []} ->
-        case Rex.destroy(runner, b["session_id"]) do
-          {:ok, _} -> :ok
-          {:error, :not_found} -> :ok
-          error -> error
-        end
+        Rex.gone_ok(Rex.destroy(runner, b["session_id"]))
 
       {:ok, _} ->
         :ok
@@ -915,12 +898,16 @@ defmodule Shuttle.Terminal.Rex do
   @impl true
   def paste(runner, name, text) do
     with {:ok, b} <- resolve(runner, name),
+         :later <- submit_at_once(runner, name, b, text),
          {:paste, {:ok, _}} <- {:paste, Rex.paste(runner, b["session_id"], b["block_id"], text)},
          :ok <- Process.sleep(Env.app(:paste_submit_delay_ms, 400)),
          {:submit, {:ok, _}} <-
            {:submit, Rex.send_key(runner, b["session_id"], b["block_id"], "enter")} do
       :ok
     else
+      :ok ->
+        :ok
+
       # Rex refused the paste outright: no block or no server took the text.
       {:paste, {:error, reason} = error} when reason in [:not_found, :server_absent] ->
         {:error, "Rex paste failed: #{inspect(error)}"}
@@ -930,6 +917,23 @@ defmodule Shuttle.Terminal.Rex do
 
       error ->
         {:error, "Rex paste failed: #{inspect(error)}"}
+    end
+  end
+
+  # `:later` when nothing was typed and the paste and its Enter go separately:
+  # the harness is unknown or has not been seen to take both at once, or Rex
+  # has no such call (or no such block, which the paste then reports).
+  defp submit_at_once(runner, name, b, text) do
+    harness = (Shuttle.SessionLedger.latest_for_terminal(name) || %{})["harness"]
+
+    if Shuttle.Harness.call(harness, :submits_at_once?, [], false) do
+      case Rex.submit(runner, b["session_id"], b["block_id"], text) do
+        {:ok, _} -> :ok
+        {:error, :not_found} -> :later
+        error -> {:paste, error}
+      end
+    else
+      :later
     end
   end
 
@@ -1117,8 +1121,8 @@ defmodule Shuttle.Terminal.Rex do
 
   @impl true
   def script(_name) do
-    executable = quote_sh(Rex.bin() || "rex")
-    flags = Enum.map_join(Rex.flags(), " ", &quote_sh/1)
+    executable = shell_single_quote(Rex.bin() || "rex")
+    flags = Enum.map_join(Rex.flags(), " ", &shell_single_quote/1)
 
     block = ~s(-s "${REX_SESSION:-$REX_BLOCK}" -b "$REX_BLOCK")
 
@@ -1133,7 +1137,7 @@ defmodule Shuttle.Terminal.Rex do
       env:
         "unset TMUX TMUX_PANE\n" <>
           Rex.environment_script() <>
-          "( umask 077 && mkdir -p #{quote_sh(Path.dirname(pid_path("block")))} && printf '%s\\n' \"$$\" \"$REX_BLOCK\" > #{quote_sh(Path.dirname(pid_path("block")))}/\"$REX_BLOCK.pid\" ) || true\n"
+          "( umask 077 && mkdir -p #{shell_single_quote(Path.dirname(pid_path("block")))} && printf '%s\\n' \"$$\" \"$REX_BLOCK\" > #{shell_single_quote(Path.dirname(pid_path("block")))}/\"$REX_BLOCK.pid\" ) || true\n"
     }
   end
 
@@ -1351,23 +1355,13 @@ defmodule Shuttle.Terminal.Rex do
 
   defp retire_worker_window(runner, b) do
     if pages_enabled?() do
-      case Rex.call(runner, "block.close", %{"block_id" => b["block_id"]},
-             session: b["session_id"]
-           ) do
-        {:ok, _} -> :ok
-        {:error, :not_found} -> :ok
-        error -> error
-      end
+      Rex.gone_ok(
+        Rex.call(runner, "block.close", %{"block_id" => b["block_id"]}, session: b["session_id"])
+      )
     else
       family_lock(b["family"], fn ->
-        result =
-          case Rex.close_window(runner, b["session_id"], b["window_id"]) do
-            {:ok, _} -> :ok
-            {:error, :not_found} -> :ok
-            error -> error
-          end
-
-        with :ok <- result, do: cleanup_family(runner, b["family"], b["session_id"])
+        with :ok <- Rex.gone_ok(Rex.close_window(runner, b["session_id"], b["window_id"])),
+             do: cleanup_family(runner, b["family"], b["session_id"])
       end)
     end
   end
@@ -1408,9 +1402,6 @@ defmodule Shuttle.Terminal.Rex do
       "block_id" => bid,
       "created_at" => DateTime.utc_now() |> DateTime.to_iso8601()
     }
-
-  @doc false
-  def quote_sh(text), do: "'" <> String.replace(text, "'", "'\\''") <> "'"
 
   @doc """
   The label a terminal's block carries: a worker's bounded recovery index, or

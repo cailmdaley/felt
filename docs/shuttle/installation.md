@@ -31,10 +31,44 @@ curl -fsSL https://raw.githubusercontent.com/cailmdaley/felt/main/install.sh | S
 !!! warning "Environment variables go after the pipe"
     Put `SHUTTLE_DAEMON=1`, `FELT_VERSION`, and `SHUTTLE_HOME` after `|` so they apply to `sh`, not `curl`.
 
-- **Install locations:** `felt` and `shuttle` land in `/usr/local/bin` (if writable) else `~/.local/bin` (`FELT_INSTALL_DIR` overrides). The daemon release lands in `~/.local/share/shuttle` (`SHUTTLE_HOME` overrides). Daemon state lives in `~/.shuttle` and survives upgrades.
+- **Install locations:** `felt` and `shuttle` land in `/usr/local/bin` (if writable) else `~/.local/bin` (`FELT_INSTALL_DIR` overrides). When that directory isn't on `PATH`, the installer ends with the `export` line to run and to add to `~/.bashrc` or `~/.zshrc`. The daemon release lands in `~/.local/share/shuttle` (`SHUTTLE_HOME` overrides). Daemon state lives in `~/.shuttle` and survives upgrades.
 - **Foreground run:** `SHUTTLE_STORES=~/notes shuttle daemon start` runs in the foreground (`Ctrl-C` stops it). For login startup and crash recovery, install a supervisor (`shuttle daemon install`, see [Keep-alive](#keep-alive)).
 - **Platform matrix & glibc floor:** `shuttled_{Linux,Darwin}_{x86_64,arm64}.tar.gz` and `felt_{os}_{arch}.tar.gz`. Linux daemon tarballs target **glibc 2.28+** (`manylinux_2_28`). Before replacing an installation, `install.sh` boots the bundled BEAM (`bin/shuttled eval …`) to verify runtime compatibility.
 - **Upgrading:** re-run `install.sh` (it replaces `$SHUTTLE_HOME` cleanly), or run `felt update` to update the Go CLIs and then `shuttle daemon upgrade` to bring the daemon level with them (`shuttle daemon check` compares versions/contracts). Until the daemon matches the CLI contract, `shuttle message <fiber>` refuses to send. `shuttle daemon upgrade` keeps the previous release at `<release>.previous` until the new daemon is confirmed running.
+
+### Set up a supervised daemon on Linux
+
+1. **Install tmux and lsof, then the CLIs and the daemon.** Workers run in tmux; Shuttle uses lsof to tell which process holds its port when you reinstall. On Debian or Ubuntu:
+
+   ```bash
+   sudo apt install tmux lsof
+   curl -fsSL https://raw.githubusercontent.com/cailmdaley/felt/main/install.sh | SHUTTLE_DAEMON=1 sh
+   export PATH="$HOME/.local/bin:$PATH"     # if the installer asks for it; also add it to ~/.bashrc
+   ```
+
+2. **Create a felt store and install the systemd user unit from inside it:**
+
+   ```bash
+   mkdir -p ~/notes && cd ~/notes && felt init
+   shuttle daemon install
+   loginctl enable-linger "$(id -un)"       # keep running after logout, and start at boot
+   ```
+
+   With no `~/.config/shuttle/stores.json` yet, the install registers the store you are in there; add more in **Settings → Notes & tasks**. If it reports no systemd user session, as in a container or on many cluster login nodes, use the [tmux respawn loop](#linux-without-systemd-tmux-respawn-loop).
+
+3. **Verify:**
+
+   ```bash
+   systemctl --user status shuttle-daemon
+   curl -s http://127.0.0.1:4000/api/v1/version
+   tail -f ~/.shuttle/shuttle.log
+   ```
+
+   Open <http://127.0.0.1:4000/> for [the board](board.md). For a machine you reach over SSH, run `ssh -L 4000:127.0.0.1:4000 <host>` on your own computer first, and open the same address there. If other people have accounts on the machine, read [Host classes and trust boundaries](configuration.md#host-classes-and-trust-boundaries).
+
+4. **Start a first task.** A new daemon holds every launch until you run `shuttle daemon release`: see [From an empty board to a first dispatch](#from-an-empty-board-to-a-first-dispatch).
+
+`shuttle daemon uninstall` stops the daemon and removes the unit without touching your stores or `~/.shuttle`.
 
 ### Set up a supervised daemon on macOS
 
@@ -75,7 +109,7 @@ curl -fsSL https://raw.githubusercontent.com/cailmdaley/felt/main/install.sh | S
    tail -f ~/Library/Logs/shuttle.log
    ```
 
-   Open <http://127.0.0.1:4000/> for [the board](board.md). Run `shuttle daemon uninstall` to unload and delete the plist without touching your stores or `~/.shuttle`.
+   Open <http://127.0.0.1:4000/> for [the board](board.md), and see [From an empty board to a first dispatch](#from-an-empty-board-to-a-first-dispatch) for a first task. Run `shuttle daemon uninstall` to unload and delete the plist without touching your stores or `~/.shuttle`.
 
 <a id="release-candidates"></a>
 ### Pin a release
@@ -130,14 +164,20 @@ A single-user host defaults to `127.0.0.1:4000`; shared hosts default to a prote
    felt add pipeline/first-pass "Rewrite the covariance loader" -t constitution
    ```
 
-3. Arm it and release the first-boot quarantine (inspect eligible work first, since release applies host-wide):
+3. Arm it:
 
    ```bash
    shuttle arm pipeline/first-pass --project-dir "$PWD" --agent claude-opus
-   shuttle daemon release
    ```
 
-4. Watch it launch on <http://127.0.0.1:4000/> (or trigger immediately with `shuttle dispatch pipeline/first-pass`), check `shuttle status --workers`, and open its terminal with `shuttle attach pipeline/first-pass`.
+4. Let the daemon launch. On its first start, and after a crash loop, a daemon holds every new launch (the [boot quarantine](lifecycle.md#boot-quarantine)), so nothing starts yet and `shuttle arm` says so. Release it once; a restart after a healthy run doesn't hold again:
+
+   ```bash
+   shuttle daemon release                   # launches everything armed on this host
+   shuttle dispatch pipeline/first-pass     # or: launch only this task, and keep the hold
+   ```
+
+5. Watch it launch on <http://127.0.0.1:4000/>, check `shuttle status --workers`, and open its terminal with `shuttle attach pipeline/first-pass`.
 
 ## Keep-alive
 
@@ -211,13 +251,13 @@ Set `"terminal": "rex"` in `~/.config/shuttle/host.json` (default `"tmux"`) and 
 
 ### Linux
 
-Run `bin/rex-install` to place the verified Linux `rex` binary at `~/.local/bin/rex` (or set `SHUTTLE_REX_BIN`). On each poll, the dispatcher starts a detached Rex server listening on `unix://<data dir>/rex/server.sock` (mode `0700`, state in `<data dir>/rex/state`, `--restore=false`) if absent:
+Run `bin/rex-install` to place the verified Linux `rex` binary at `~/.local/bin/rex` (or set `SHUTTLE_REX_BIN`), with any `rex-net-*` helpers its archive holds beside it. On each poll, the dispatcher starts a detached Rex server listening on `unix://<data dir>/rex/server.sock` (mode `0700`, state in `<data dir>/rex/state`, `--restore=false`) if absent:
 
 - **Default tailnet listener:** Shuttle passes `--extra-listen tailnet://:7297` (using the resolved Tailscale socket), admitting only Tailscale-identified callers and refusing loopback callers.
 - **Embedded Tailscale:** setting `"rex_tailscale_hostname": "<label>"` in `host.json` starts Rex with `--tailscale --tailscale-hostname <label>` instead. Check `rex server status` (or `shuttle doctor`) and complete `rex server tailscale login` / tailnet machine approval until HTTPS is `available`. (For a live server, `rex server tailscale on --hostname <name>` enables it until restart.)
 - **Fallback & recovery:** if `rex server start` fails with tailnet flags, Shuttle falls back to local-only so local workers still run, and later re-enables embedded Tailscale at runtime or restarts an idle server (`if_idle`) once `tailscaled` is ready.
 
-Run `shuttle doctor` to inspect server reachability, version, and reported `rex_endpoint`.
+Run `shuttle doctor` to inspect server reachability, version, and reported `rex_endpoint`. `shuttle remotes ls` and the Settings fleet section show the version each host's running server answers with, which stays the old one after `bin/rex-install` until that server stops.
 
 #### Adding a host to the Rex app
 

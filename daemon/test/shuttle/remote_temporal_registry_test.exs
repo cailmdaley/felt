@@ -1,4 +1,5 @@
 defmodule Shuttle.RemoteTemporalRegistryTest do
+  # group: Shuttle.TailnetPeers keeps its peers in an ETS table named after the module, which Remotes.configured/0 reads when :remotes is unset
   @moduledoc """
   The cross-host temporal cache: four feeds per remote, fetched only when a
   composite asks, behind a freshness gate, with last-good data that survives
@@ -7,7 +8,7 @@ defmodule Shuttle.RemoteTemporalRegistryTest do
   Driven against a scripted HTTP stub that records every URL it is asked for,
   so each test can say exactly which fetches a request caused.
   """
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: true, group: :tailnet_peers
 
   alias Shuttle.Remote
   alias Shuttle.RemoteTemporalRegistry
@@ -187,6 +188,26 @@ defmodule Shuttle.RemoteTemporalRegistryTest do
     assert MockClient.calls("/api/v1/board") == 1
   end
 
+  # A reader that holds the last version reads no entries, and reading them is what
+  # asks the remote again: with a version that stood still past the gate, a quiet
+  # board would stop hearing from its remotes.
+  test "a feed's version moves when a fetch falls due", %{dir: dir} do
+    {clock, advance} = fake_clock()
+    {_pid, name} = start_registry(dir, freshness_ms: 50, clock: clock)
+    version = fn -> RemoteTemporalRegistry.versions(name, :sessions)["candide"] end
+
+    candide(name, :sessions)
+    held = version.()
+    assert version.() == held
+
+    advance.(60)
+    assert version.() != held
+    assert MockClient.calls("/api/v1/sessions") == 1
+
+    candide(name, :sessions)
+    assert version.() == held
+  end
+
   test "board feed fetches its retained window and persists last good records", %{dir: dir} do
     record = %{"id" => "brd-test", "type" => "board", "timestamp" => 100}
     MockClient.set("/api/v1/board", {:ok, Jason.encode!(%{"records" => [record]})})
@@ -278,7 +299,6 @@ defmodule Shuttle.RemoteTemporalRegistryTest do
       assert entries["candide"].items == [@record]
       assert entries["other-host"].items == [@record]
       refute entries["candide"].stale
-      assert entries["candide"].window == nil
       assert MockClient.calls("/api/v1/sessions") == 2
       for path <- @paths -- ["/api/v1/sessions"], do: assert(MockClient.calls(path) == 0)
     end
@@ -311,6 +331,58 @@ defmodule Shuttle.RemoteTemporalRegistryTest do
       assert second.items == [@ledgered_commit]
       assert second.etag == first.etag
       assert DateTime.compare(second.last_polled_at, first.last_polled_at) == :gt
+    end
+
+    # Catches: a hub fetching a remote's whole session ledger again for each line
+    # added to it, and a windowed fetch losing what is older than its window.
+    test "sessions are fetched whole once a day, and in between from a day before that",
+         %{dir: dir} do
+      {clock, advance} = fake_clock()
+      minute = 60_000
+      day = 24 * 60 * minute
+      start = DateTime.to_unix(clock.(), :millisecond)
+      row = fn fiber, at -> %{"fiber" => fiber, "at" => at} end
+      old = row.("old", start - 30 * day)
+      recent = row.("recent", start - minute)
+      added = row.("added", start + minute)
+
+      sinces = fn path ->
+        for url <- MockClient.log(), %{path: ^path, query: query} <- [URI.parse(url)] do
+          %{"since_ms" => since} = URI.decode_query(query)
+          String.to_integer(since)
+        end
+      end
+
+      serve = &MockClient.set("/api/v1/sessions", {:ok, Jason.encode!(%{"records" => &1})})
+      {_pid, name} = start_registry(dir, freshness_ms: minute, clock: clock)
+      serve.([old, recent])
+      assert candide(name, :sessions).items == [old, recent]
+
+      # The owner answers the window alone; the older line is still held.
+      advance.(2 * minute)
+      serve.([recent, added])
+      first = candide(name, :sessions)
+      assert first.items == [old, recent, added]
+
+      # A restart keeps the bound, so the etag still answers for it.
+      stop_supervised!(name)
+      {_pid, name} = start_registry(dir, freshness_ms: minute, clock: clock)
+      assert %{items: [^old, ^recent, ^added], last_error: nil} = candide(name, :sessions)
+      assert sinces.("/api/v1/sessions") == [0, start - day, start - day]
+
+      # The next whole fetch drops what the owner no longer holds.
+      advance.(day)
+      serve.([recent, added, row.("next", start + day)])
+      assert candide(name, :sessions).items == [recent, added, row.("next", start + day)]
+      assert List.last(sinces.("/api/v1/sessions")) == 0
+
+      # An amended commit is added under its old date, so commits stay whole.
+      for _ <- 1..2 do
+        candide(name, :commits)
+        advance.(2 * minute)
+      end
+
+      assert sinces.("/api/v1/commits") == [0, 0]
     end
 
     test "concurrent requests for one feed share one in-flight fetch", %{dir: dir} do
@@ -519,6 +591,38 @@ defmodule Shuttle.RemoteTemporalRegistryTest do
 
       for feed <- ~w(sessions commits sent_files),
           do: assert(File.exists?(Path.join([dir, feed, "candide.json"])))
+    end
+
+    # A discovered peer always joins after boot. Were its files read only at
+    # boot, its history would be gone until every feed had been fetched again.
+    test "a remote that joins after boot shows its remembered history", %{dir: dir} do
+      {_pid, before} = start_registry(dir)
+      :ok = RemoteTemporalRegistry.refresh_now(before)
+      polled_at = candide(before, :sessions).last_polled_at
+      stop_supervised!(before)
+      MockClient.reset()
+
+      path = Path.join(dir, "remotes.json")
+      Shuttle.Test.Env.put_env("SHUTTLE_REMOTES_FILE", path)
+      Shuttle.Test.Env.delete_app_env(:remotes)
+      File.write!(path, ~s({"version": 1, "remotes": []}))
+
+      pid =
+        start_supervised!(
+          {RemoteTemporalRegistry, name: :temporal_late, client: MockClient, store_dir: dir}
+        )
+
+      assert RemoteTemporalRegistry.entries(pid, :sessions) == %{}
+
+      # Through the daemon's own document writer, which drops its cached copy.
+      Shuttle.RuntimeDocuments.change(path, fn ->
+        File.write!(path, ~s({"version": 1, "remotes": [{"name": "candide", "port": 4001}]}))
+      end)
+
+      view = candide(pid, :sessions)
+      assert view.items == [@record]
+      assert view.last_error == :not_set
+      assert view.last_polled_at == polled_at
     end
 
     test "a corrupt cache file degrades to an empty feed", %{dir: dir} do

@@ -326,9 +326,7 @@ defmodule Shuttle.WorkerWatcherTest do
   # `send/2` to a dead pid was silently dropped, and `state.running` ghosted
   # forever. The fix in Poller.init/1 captures the registered name (atom)
   # into State.self_ref and passes that as `:poller`; `send/2` resolves the
-  # atom at delivery time. A corollary: when the registered name has no live
-  # process (test teardown, crash-loop window), `send/2` raises ArgumentError
-  # — the watcher must trap+log, not crash.
+  # atom at delivery time.
   # See [[ai-futures/shuttle/finding-ghost-workers-stuck-running]].
   test "watcher accepts a registered atom as :poller and delivers via name" do
     session = FiberUid.session("tests/named-poller")
@@ -355,35 +353,21 @@ defmodule Shuttle.WorkerWatcherTest do
     assert wait_until(fn -> not Process.alive?(watcher) end)
   end
 
-  test "watcher logs and continues when registered :poller name has no live process" do
+  test "a watcher ends with its Poller instead of probing beside its successor's" do
     session = FiberUid.session("tests/dead-poller")
     MockRunner.add_session(session)
-
-    # Use an atom that is NOT registered to any process. send/2 to an
-    # unregistered name raises ArgumentError; the watcher must trap and log.
-    dead_name = :"unregistered_poller_#{System.unique_integer([:positive])}"
+    poller = spawn(fn -> Process.sleep(:infinity) end)
 
     {:ok, watcher} =
       WorkerWatcher.start_link(
         fiber_id: "tests/dead-poller",
         session: session,
-        poller: dead_name,
-        runner: MockRunner,
-        heartbeat_interval_ms: 50
+        poller: poller,
+        runner: MockRunner
       )
 
-    log =
-      ExUnit.CaptureLog.capture_log(fn ->
-        MockRunner.remove_session(session)
-        # Wait for the watcher to actually finish (it logs the failed delivery
-        # right before stopping), not a fixed sleep that can end before the
-        # heartbeat-detection + log under load.
-        wait_until(fn -> not Process.alive?(watcher) end)
-      end)
-
-    assert log =~ "could not deliver :worker_exited"
-    assert log =~ "tests/dead-poller"
-    # Watcher still stops normally; the failure is bounded to the send.
-    assert wait_until(fn -> not Process.alive?(watcher) end)
+    ref = Process.monitor(watcher)
+    Process.exit(poller, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^watcher, :normal}, 1_000
   end
 end

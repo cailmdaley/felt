@@ -13,6 +13,8 @@ defmodule Shuttle.TailnetDial do
   require Logger
 
   @table __MODULE__.Table
+  @log_ms 30_000
+  @repeat_log_ms 3_600_000
   @dynamic_supervisor Shuttle.TailnetDial.DynamicSupervisor
 
   def start_link(opts \\ []) do
@@ -169,21 +171,15 @@ defmodule Shuttle.TailnetDial do
     end
   end
 
+  # A machine that is off fails every dial for as long as it is off. The same
+  # failure is written once an hour, and a new one at most every 30 seconds.
   defp log_error(remote_name, stage, reason) do
     now = System.monotonic_time(:millisecond)
     key = {:log, remote_name, stage}
 
-    should_log? =
-      case :ets.lookup(@table, key) do
-        [{^key, last}] when now - last < 30_000 ->
-          false
+    if log_due?(:ets.lookup(@table, key), reason, now) do
+      :ets.insert(@table, {key, reason, now})
 
-        _ ->
-          :ets.insert(@table, {key, now})
-          true
-      end
-
-    if should_log? do
       Logger.warning(
         "TailnetDial: remote #{remote_name} failed at #{stage}: #{format_reason(reason)}"
       )
@@ -191,6 +187,11 @@ defmodule Shuttle.TailnetDial do
   rescue
     ArgumentError -> :ok
   end
+
+  @doc false
+  def log_due?([{_key, reason, last}], reason, now), do: now - last >= @repeat_log_ms
+  def log_due?([{_key, _other, last}], _reason, now), do: now - last >= @log_ms
+  def log_due?([], _reason, _now), do: true
 
   defp format_reason(reason), do: inspect(reason)
 end

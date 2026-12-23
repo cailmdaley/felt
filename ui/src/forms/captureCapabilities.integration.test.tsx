@@ -2,7 +2,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { CaptureForm } from './CaptureForm'
+import { CaptureForm, type CaptureFormProps } from './CaptureForm'
 import { MOBILE_MEDIA } from '../board/mobile'
 import type { Host, Project } from './projectModel'
 
@@ -23,14 +23,14 @@ const select = (index: number, value: string) => act(() => {
   const element = document.querySelectorAll<HTMLSelectElement>('.form-select')[index]!
   element.value = value; element.dispatchEvent(new Event('change', { bubbles: true }))
 })
-const yap = () => act(() => {
+const yap = (words = 'A thought') => act(() => {
   const element = document.querySelector<HTMLTextAreaElement>('textarea')!
-  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(element, 'A thought')
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(element, words)
   element.dispatchEvent(new Event('input', { bubbles: true }))
 })
-async function mount(choices = hosts) {
+async function mount(choices = hosts, more: Partial<CaptureFormProps> = {}) {
   const container = document.createElement('div'); document.body.append(container); root = createRoot(container)
-  await act(async () => root.render(<CaptureForm projects={projects} hosts={choices} shuttleBase={base} onSpawned={spawned} onCancel={vi.fn()} />))
+  await act(async () => root.render(<CaptureForm projects={projects} hosts={choices} shuttleBase={base} onSpawned={spawned} onCancel={vi.fn()} {...more} />))
   await tick()
 }
 const captureBody = () => JSON.parse(fetcher.mock.calls.find(([url]) => url.endsWith('/capture'))![1].body)
@@ -55,15 +55,28 @@ it.each([false, true])('captures a note without requesting any audio (phone=%s)'
   expect(document.querySelector<HTMLButtonElement>('.form-submit')!.disabled).toBe(true)
   yap(); click('.form-submit'); await tick()
   expect(captureBody()).toMatchObject({ prompt: 'A thought', origin: 'local', project_dir: '/work' })
-  expect(Object.keys(captureBody()).sort()).toEqual(['agent', 'origin', 'project_dir', 'prompt'])
+  expect(Object.keys(captureBody()).sort()).toEqual(['agent', 'message_id', 'origin', 'project_dir', 'prompt'])
   expect(fetcher.mock.calls.every(([url]) => /\/(agents|capture)$/.test(url))).toBe(true)
-  expect(spawned).toHaveBeenCalledWith({ tmuxSession: 'capture-worker' })
+  expect(spawned).toHaveBeenCalledWith({ tmuxSession: 'capture-worker', words: 'A thought', host: 'Local' })
 })
 it('reports HTTP errors even when the response is not JSON', async () => {
   await mount(); yap()
   fetcher.mockResolvedValue({ ok: false, status: 502, json: async () => { throw new SyntaxError('Unexpected token <') } })
   click('.form-submit'); await tick()
   expect(document.querySelector('.form-error')!.textContent).toContain('Capture failed (502)')
+})
+// Catches a second session for one thought: the first launch's answer was lost on the way back.
+it('submits again under the same id after a lost answer, and under a new one once the words change', async () => {
+  await mount(); yap()
+  const ids = () => fetcher.mock.calls.filter(([url]) => url.endsWith('/capture')).map(([, init]) => JSON.parse(init.body).message_id)
+  fetcher.mockRejectedValue(new TypeError('Failed to fetch'))
+  click('.form-submit'); await tick()
+  click('.form-submit'); await tick()
+  yap('Another thought'); click('.form-submit'); await tick()
+  const [first, again, changed] = ids()
+  expect(first).toMatch(/^human-/)
+  expect(again).toBe(first)
+  expect(changed).not.toBe(first)
 })
 it('offers chrome on a browser-capable remote', async () => {
   await mount(hosts.map(host => ({ ...host, browserCapable: !host.isLocal })))
@@ -81,4 +94,29 @@ it.each(['headless host', 'unsupported agent'])('clears chrome when switching to
   expect(captureBody().chrome ?? false).toBe(false)
   expect(captureBody()).toMatchObject(destination === 'headless host' ? { origin: 'remote' } : { agent: 'claude-sonnet' })
   expect(spawned).toHaveBeenCalledOnce()
+})
+it('opens on what its caller knows, all of it the human’s to change, and sends the words as the caller composes them', async () => {
+  await mount(hosts, {
+    start: { title: 'Tidy Old', words: 'Tidy these notes', note: 'Filed under Old', compose: words => `${words}\n\n(File it under old.)` },
+    initialSelection: { hostId: 'remote', projectId: 'remote:/work' },
+  })
+  expect(document.querySelector('[role="dialog"] h2')!.textContent).toBe('Tidy Old')
+  expect(document.querySelector('.capture-note')!.textContent).toBe('Filed under Old')
+  expect(document.querySelector('textarea')!.value).toBe('Tidy these notes')
+  yap('Tidy these notes gently'); select(2, 'claude-sonnet'); click('.form-submit'); await tick()
+  expect(captureBody()).toMatchObject({ prompt: 'Tidy these notes gently\n\n(File it under old.)', origin: 'remote', project_dir: '/work', agent: 'claude-sonnet' })
+  expect(spawned).toHaveBeenCalledWith({ tmuxSession: 'capture-worker', words: 'Tidy these notes gently', host: 'remote' })
+})
+it('grows the box to show its words whole, up to half the screen', async () => {
+  const sizes = (scroll: number) => {
+    vi.spyOn(HTMLTextAreaElement.prototype, 'scrollHeight', 'get').mockReturnValue(scroll)
+    vi.spyOn(HTMLTextAreaElement.prototype, 'clientHeight', 'get').mockReturnValue(136)
+    vi.spyOn(HTMLTextAreaElement.prototype, 'offsetHeight', 'get').mockReturnValue(138)
+  }
+  sizes(240)
+  await mount(hosts, { start: { words: 'Many words' } })
+  const box = document.querySelector('textarea')!
+  expect(box.style.height).toBe('242px')
+  sizes(5000); yap('Very many words')
+  expect(box.style.height).toBe(`${window.innerHeight / 2}px`)
 })

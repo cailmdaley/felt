@@ -122,15 +122,15 @@ defmodule Shuttle.Test.PollerHelpers do
   end
 
   @doc """
-  Wait until `poller` has applied the poll cycle it runs just after boot and
-  has none in flight, so a test's scenario starts after that cycle instead of
+  Wait until `poller` has applied the poll cycle it runs just after boot, with
+  what that cycle started finished and no other in flight, so a test's scenario starts after that cycle instead of
   racing it. The ~30 s ceiling is reached only when the cycle never lands.
   """
   def await_boot_cycle!(poller, attempts \\ 3_000) do
     state = :sys.get_state(poller, 30_000)
 
     cond do
-      state.poll_cycles > 0 and not state.poll_check_in_progress ->
+      settled?(state) ->
         :ok
 
       attempts == 0 ->
@@ -139,6 +139,43 @@ defmodule Shuttle.Test.PollerHelpers do
       true ->
         Process.sleep(10)
         await_boot_cycle!(poller, attempts - 1)
+    end
+  end
+
+  @doc """
+  Whether a Poller in `state` has polled and is at rest: no cycle under way, no
+  launch or stop running or waiting, and no next cycle due at once because one
+  of those ended a run.
+  """
+  def settled?(state) do
+    state.poll_cycles > 0 and not state.poll_check_in_progress and
+      Shuttle.Poller.Operations.idle?(state) and is_reference(state.tick_timer_ref) and
+      Process.read_timer(state.tick_timer_ref) not in [false, 0]
+  end
+
+  @doc """
+  Wait until `poller` has handled every message this process sent it, and every
+  launch and stop those started has finished.
+  """
+  def await_operations!(poller), do: :ok = GenServer.call(poller, :sync, 30_000)
+
+  @doc """
+  `state` once the launches and stops it started are finished, for a test that
+  calls the Poller's functions on a state of its own.
+  """
+  def finish_operations(state) do
+    if Shuttle.Poller.Operations.idle?(state) do
+      state
+    else
+      receive do
+        message
+        when elem(message, 0) in [:operation_settled, :operation_keys] or
+               elem(message, 0) == :DOWN ->
+          {:ok, state} = Shuttle.Poller.Operations.handle(message, state)
+          finish_operations(state)
+      after
+        30_000 -> raise ExUnit.AssertionError, message: "an operation never finished"
+      end
     end
   end
 

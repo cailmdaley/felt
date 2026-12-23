@@ -10,15 +10,13 @@ defmodule Shuttle.MapTerrain.Discovery do
   alias Shuttle.MapTerrain.Gitignore
 
   @ls_timeout_ms 30_000
-  @json_fields "id,uid,name,status,tempered,shuttle,role,seat,created_at,modified_at,horizon,tags,report_path,inputs,depends_on"
+  @json_fields "id,uid,name,status,tempered,shuttle,role,seat,created_at,touched_at,modified_at,untended,horizon,tags,report_path,inputs,depends_on"
   @max_nested_substore_depth 4
 
   def load_map_config do
     empty = %{
       merge: %{},
       display: %{},
-      seas: %{},
-      pins: %{},
       quiet: [],
       exclude: [],
       guild_roots: []
@@ -33,8 +31,6 @@ defmodule Shuttle.MapTerrain.Discovery do
             %{
               merge: string_map(map["merge"]),
               display: string_map(map["display"]),
-              seas: map_or_empty(map["seas"]),
-              pins: map_or_empty(map["pins"]),
               quiet: string_list(map["quiet"]),
               exclude: normalize_excludes(map["exclude"]),
               guild_roots: string_list(map["guild_roots"])
@@ -231,9 +227,6 @@ defmodule Shuttle.MapTerrain.Discovery do
   end
 
   def string_list(_), do: []
-
-  defp map_or_empty(map) when is_map(map), do: map
-  defp map_or_empty(_), do: %{}
 
   defp place(%{"id" => id} = row, name) when is_binary(id), do: %{row | "id" => under(name, id)}
   defp place(row, _name), do: row

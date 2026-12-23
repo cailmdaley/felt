@@ -719,11 +719,13 @@ release_verified_deploy() {
 }
 
 finish_verified_deploy() { # Regular checkout; rollback provenance is already retained.
-  local checkout="$1" previous
+  local checkout="$1" previous plugin
   previous="$(run_local 'if [ -f "$HOME/.shuttle/deploy/previous" ]; then cat "$HOME/.shuttle/deploy/previous"; fi')" \
     || { bad 'rollback receipt: could not read previous release'; return 1; }
   run_local "$(refresh_checkout_cmd "$checkout")" || ok "checkout freshness: could not inspect $checkout; left unchanged"
   refresh_harnesses "${EXPECTED_RELEASE%/bin/*}" || { bad "harness setup failed"; return 1; }
+  plugin="$(run_local "$(refresh_rex_plugin_cmd "${EXPECTED_RELEASE%/bin/*}")")"
+  [ -z "$plugin" ] || ok "$plugin"
   run_local "$(prune_deploy_cmd "$checkout" "$previous" "${EXPECTED_RELEASE%/bin/*}/shuttle")" || {
     bad "could not prune deploy worktrees on ${HOST:-local}"
     return 1
@@ -940,6 +942,35 @@ refresh_harnesses() { # Pinned checkout to install from.
   return 1
 }
 
+# The daemon and the plugin in Rex's config are one release, so a deploy brings
+# an installed plugin along and has a running Rex read it again; its sessions
+# are untouched. A host where `shuttle rex-setup` never ran is left alone, and
+# so is a copy that no commit holds, which a person has edited.
+refresh_rex_plugin_cmd() { # $1 = checkout dir
+  cat <<SH
+source=$(shell_quote "$1")
+SH
+  cat <<'SH'
+shipped="$source/daemon/share/rex/shuttle.lua"
+installed="${XDG_CONFIG_HOME:-$HOME/.config}/rex/shuttle/init.lua"
+[ -f "$installed" ] && [ -f "$shipped" ] && ! cmp -s "$shipped" "$installed" || exit 0
+if [ -L "$installed" ] || ! git -C "$source" cat-file -e "$(git hash-object "$installed")" 2>/dev/null; then
+  echo "rex plugin: left $installed, which is not a copy Shuttle installed; shuttle rex-setup replaces it"
+  exit 0
+fi
+install -m 644 "$shipped" "$installed.next.$$" && mv -f "$installed.next.$$" "$installed" || {
+  rm -f "$installed.next.$$"
+  echo "rex plugin: could not write $installed; run shuttle rex-setup"
+  exit 0
+}
+if perl -e 'alarm 20; exec @ARGV or exit 127' "${SHUTTLE_REX_BIN:-rex}" config reload >/dev/null 2>&1; then
+  echo "rex plugin: updated, and Rex has read it"
+else
+  echo "rex plugin: updated; Rex did not reload it, so run rex config reload"
+fi
+SH
+}
+
 deploy_local() {
   say "local ($TARGET_SHA)"
   run_transaction "" "$REPO" deploy "" "" "$UI_SNAPSHOT" || return 1
@@ -1112,7 +1143,7 @@ transaction_script() {
   declare -f shell_quote ok bad run_local deploy_step deploy_root_cmd seed_deploy_cache_cmd revision_checkout_cmd \
     build_checkout_cmd install_shipped_cmd config_migration_cmd listen_prelude daemon_call version_json previous_deploy \
     version_ready version_launch_health built_release target_is_live wait_for_sha release_quarantine release_verified_deploy finish_verified_deploy verify_and_release activation_window prune_deploy_cmd \
-    remember_previous_cmd refresh_checkout_cmd harness_setup_cmd refresh_harnesses supervisor_probe_cmd daemon_listener_cmd disable_competing_supervisors_cmd daemon_kill install_launchers_cmd respawn_launcher_restart_cmd \
+    remember_previous_cmd refresh_checkout_cmd harness_setup_cmd refresh_harnesses refresh_rex_plugin_cmd supervisor_probe_cmd daemon_listener_cmd disable_competing_supervisors_cmd daemon_kill install_launchers_cmd respawn_launcher_restart_cmd \
     remote_host_cycle host_transaction
   # All subsequent commands are host-local and inherit this login shell's PATH.
   printf '%s\n' 'deploy_step "resolve worktree root"' \

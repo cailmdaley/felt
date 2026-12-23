@@ -631,12 +631,31 @@ defmodule Shuttle.RemoteRegistry.Client.Default do
   # pid, which is what `apply_proxy/4` pins its memo to.
   defp ensure_profile(profile) do
     case :inets.start(:httpc, profile: profile) do
-      {:ok, pid} -> pid
-      {:error, {:already_started, pid}} -> pid
+      {:ok, pid} -> apply_session_options(pid, profile)
+      {:error, {:already_started, pid}} -> apply_session_options(pid, profile)
       # An httpc that will not start a profile is not something a poll tick can
       # fix; the request that follows fails and reports itself.
       _ -> nil
     end
+  end
+
+  # httpc's default queues up to five requests behind a busy keep-alive
+  # connection, and a queued request's timeout runs while it waits: one slow
+  # transfer from a host would make every probe of it time out. A queue length
+  # of 0 reuses idle connections only. Past `max_sessions` kept connections a
+  # request still goes out at once, on a connection closed after it.
+  @session_options [max_keep_alive_length: 0, max_sessions: 8]
+
+  # Memoized on the pid because inets restarts a crashed profile with defaults.
+  defp apply_session_options(pid, profile) do
+    key = {__MODULE__, :session_options, pid}
+
+    if :persistent_term.get(key, nil) == nil and
+         :httpc.set_options(@session_options, profile) == :ok do
+      :persistent_term.put(key, true)
+    end
+
+    pid
   end
 
   defp remotes_file_snapshot do
@@ -705,10 +724,14 @@ defmodule Shuttle.RemoteRegistry.Client.Default do
     end
   end
 
+  # The private dial's own limit (`Shuttle.TailnetDial.Bridge`). A long timeout
+  # is for an answer worth waiting for, not for a host that is switched off.
+  @connect_timeout_ms 5_000
+
   # Timeouts always; explicit TLS verification for https. httpc fills in SNI and
   # the hostname from the URL, but the verification policy is ours to state.
   defp http_opts(url, timeout_ms, private_dial?) do
-    base = [{:timeout, timeout_ms}, {:connect_timeout, timeout_ms}]
+    base = [{:timeout, timeout_ms}, {:connect_timeout, min(timeout_ms, @connect_timeout_ms)}]
     base = if private_dial?, do: [{:autoredirect, false} | base], else: base
 
     if https?(url), do: [{:ssl, tls_opts()} | base], else: base

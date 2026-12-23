@@ -61,7 +61,7 @@ defmodule Shuttle.PollerPulseTest do
 
     await(fn ->
       state = :sys.get_state(poller)
-      state.poll_cycles > before and not state.poll_check_in_progress
+      state.poll_cycles > before and settled?(state)
     end)
   end
 

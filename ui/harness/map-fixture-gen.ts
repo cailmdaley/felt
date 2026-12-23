@@ -10,8 +10,8 @@
 //
 // The harness serves it at `?page=map&map=loom`. Screenshots of it are safe to share.
 
-import type { AreaInput, CityInput, ContinentInput, FiberItem, GraphLink, MapSeaEntry, TerrainBundle, TreeLink, TreeRow } from '../src/map/types.js'
-import { TREE_FLAG_DECISION, TREE_FLAG_DIRECTORY, TREE_FLAG_FIBER, TREE_FLAG_TEMPERED, TREE_FLAG_THREAD } from '../src/map/tree.js'
+import type { AreaInput, CityInput, ContinentInput, FiberItem, GraphLink, TerrainBundle, TreeLink, TreeRow } from '../src/map/types.js'
+import { TREE_FLAG_DECISION, TREE_FLAG_DIRECTORY, TREE_FLAG_FIBER, TREE_FLAG_TEMPERED, TREE_FLAG_THREAD, TREE_FLAG_UNTENDED } from '../src/map/tree.js'
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0
@@ -52,7 +52,6 @@ const PROJECTS = [
 ]
 const HOSTS = ['umber', 'basalt', 'cedar', 'ochre', 'tallow', 'sienna', 'gneiss', 'loess', 'marl']
 const AGENTS = ['claude-opus', 'claude-fable', 'agy-neon', 'codex-sol', 'claude-sonnet', 'pi-luna', 'codex-terra']
-const SEAS = ['mediterranean', 'temperate', 'savanna', 'nordic'] as const
 
 /** Projects: [fibers, top-level entries, kind]. Shaped like a real loom, sizes invented. */
 const SHAPE: ReadonlyArray<readonly [number, number, string]> = [
@@ -229,7 +228,6 @@ export function loomFixture(): TerrainBundle {
   const continents: ContinentInput[] = []
   const areas: AreaInput[] = []
   const cities: CityInput[] = []
-  const seas: Record<string, MapSeaEntry> = {}
 
   // Shuttle threads: ~13% of fibers, most of them closed. Orchestrators lead
   // directories; a thread's parent is its nearest thread ancestor.
@@ -352,11 +350,6 @@ export function loomFixture(): TerrainBundle {
     })
     areas.push(areaOf(root, root.id, shared))
     for (const c of root.children) areas.push(areaOf(c, root.id, shared))
-    if (ci < 9) {
-      const a = (ci / 9) * Math.PI * 2 + rnd() * 0.4
-      const r = 6 + 14 * rnd()
-      seas[root.id] = { sea: SEAS[ci % 4], x: Math.round(Math.cos(a) * r), z: Math.round(Math.sin(a) * r) }
-    }
   })
 
   // Links between top-level areas of one project (most) and across projects (a few),
@@ -407,14 +400,16 @@ export function loomFixture(): TerrainBundle {
     const isDir = n.children.length > 0
     const seg = parentIdx < 0 ? n.id : n.id.slice(n.id.lastIndexOf('/') + 1)
     const uid = n.city?.uid ?? uidOf(n)
+    const recency = Number(countryActivity(n).toFixed(3))
+    const untended = !isDir && n.citedBy === 0 && n.status !== 'closed' && recency <= Math.exp(-60 / 21)
     const flags =
       TREE_FLAG_FIBER |
       (n.city ? TREE_FLAG_THREAD : 0) |
       (n.decision ? TREE_FLAG_DECISION : 0) |
       (isDir ? TREE_FLAG_DIRECTORY : 0) |
-      (n.city && n.city.tempered !== false ? TREE_FLAG_TEMPERED : 0)
+      (n.city && n.city.tempered !== false ? TREE_FLAG_TEMPERED : 0) |
+      (untended ? TREE_FLAG_UNTENDED : 0)
     const bornDay = Math.floor(n.born / DAY)
-    const recency = Number(countryActivity(n).toFixed(3))
     const displayName =
       n.depth === 0
         ? n.name
@@ -467,6 +462,5 @@ export function loomFixture(): TerrainBundle {
     domainLinks,
     tree,
     treeLinks,
-    mapConfig: { seas, pins: {} },
   }
 }

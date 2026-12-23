@@ -36,6 +36,8 @@ defmodule Shuttle.Harness.Antigravity do
   @impl true
   def takes_paste?, do: true
   @impl true
+  def submits_at_once?, do: false
+  @impl true
   def resume_args(session), do: ["--conversation", session]
 
   @impl true

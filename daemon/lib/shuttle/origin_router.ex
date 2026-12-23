@@ -30,7 +30,7 @@ defmodule Shuttle.OriginRouter do
   An absent origin means this daemon. `route_host/2` shares the same decision.
   """
 
-  alias Shuttle.{Poller, RegistryCommon, Remote}
+  alias Shuttle.{Poller, RegistryCommon, Remote, RemoteRegistry}
 
   # A forwarded write waits for the owner's longest Poller call plus transit, so
   # the owner always answers (even "still busy") before this hop gives up.
@@ -45,11 +45,6 @@ defmodule Shuttle.OriginRouter do
   `{:remote, remote}` forwards to the owning daemon.
   """
   @type route_decision :: :local | {:remote, Remote.t()} | {:error, {:unknown_origin, String.t()}}
-
-  @typedoc """
-  Host-addressed requests use the same fail-closed decision as fiber requests.
-  """
-  @type host_route_decision :: route_decision()
 
   @doc """
   Decide whether a write for a fiber stamped with `origin` runs locally or
@@ -72,7 +67,7 @@ defmodule Shuttle.OriginRouter do
   own id are still `:local` — an unaddressed request means "here", which is
   every existing caller's meaning.
   """
-  @spec route_host(String.t() | nil, keyword()) :: host_route_decision()
+  @spec route_host(String.t() | nil, keyword()) :: route_decision()
   def route_host(origin, opts \\ []) do
     if local?(origin, opts) do
       :local
@@ -199,6 +194,10 @@ defmodule Shuttle.OriginRouter do
   unlike the text-only feed `get/2`. File bytes that need conditional headers use
   `forward_file_get/5`.
 
+  A read from a remote its polls can't connect to (`RemoteRegistry.away?/2`)
+  fails at once with the reason `:away`, as does `forward_file_get/5`. A write
+  is always tried.
+
   Opts: `:forward_timeout_ms`.
   """
   @spec forward_get(Remote.t(), String.t(), map(), keyword()) ::
@@ -209,7 +208,7 @@ defmodule Shuttle.OriginRouter do
     stripped = query |> Map.delete("origin") |> Map.delete(:origin)
     url = Remote.url_for(remote, path) <> "?" <> URI.encode_query(stripped)
 
-    case client.get_file(url, timeout) do
+    case unless_away(remote, fn -> client.get_file(url, timeout) end) do
       {:ok, status, content_type, body} -> {:forwarded, status, content_type, body}
       {:error, reason} -> {:error, {:forward_failed, remote.name, reason}}
     end
@@ -244,22 +243,24 @@ defmodule Shuttle.OriginRouter do
     Code.ensure_loaded?(client)
 
     response =
-      case Keyword.get(opts, :method, :get) do
-        :head ->
-          headers =
-            Enum.reject(req_headers, fn {name, _} ->
-              String.downcase(name) in ["range", "if-range"]
-            end)
+      unless_away(remote, fn ->
+        case Keyword.get(opts, :method, :get) do
+          :head ->
+            headers =
+              Enum.reject(req_headers, fn {name, _} ->
+                String.downcase(name) in ["range", "if-range"]
+              end)
 
-          if function_exported?(client, :head_file, 3),
-            do: client.head_file(url, headers, timeout),
-            else: {:error, :head_not_supported}
+            if function_exported?(client, :head_file, 3),
+              do: client.head_file(url, headers, timeout),
+              else: {:error, :head_not_supported}
 
-        :get ->
-          if function_exported?(client, :get_file, 3),
-            do: client.get_file(url, bounded_file_headers(req_headers), timeout),
-            else: client.get_file(url, timeout)
-      end
+          :get ->
+            if function_exported?(client, :get_file, 3),
+              do: client.get_file(url, bounded_file_headers(req_headers), timeout),
+              else: client.get_file(url, timeout)
+        end
+      end)
 
     case response do
       {:ok, status, headers, content_type, body} when is_list(headers) ->
@@ -274,6 +275,9 @@ defmodule Shuttle.OriginRouter do
         {:error, {:forward_failed, remote.name, reason}}
     end
   end
+
+  defp unless_away(%Remote{name: name}, request),
+    do: if(RemoteRegistry.away?(name), do: {:error, :away}, else: request.())
 
   defp bounded_file_headers(headers) do
     # Multiple Range fields are invalid; leave them intact for the owner to

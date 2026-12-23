@@ -4,15 +4,15 @@
 // rest lean on. Read from the terrain's tree alone, so it costs no request.
 
 import { formatCount, plural, stateWord, threadRow, type Row, type Section, type SelectionContext, type SelectionView, type Target } from './selection.js'
-import { ancestorsOf, isInside, type FiberTree, type TreeNode } from './tree.js'
+import { ancestorsOf, isInside, TREE_FLAG_UNTENDED, type FiberTree, type TreeNode } from './tree.js'
 import type { AtlasLayout, PlacedCity } from './types.js'
 
 /** The daemon's recency is `exp(-days / 21)`, to three decimals. */
 const RECENCY_DAYS = 21
 /** Older than this, the decimals no longer tell. */
 const TOLD_DAYS = 145
-/** An open note nothing links to is untended once nobody has touched it for this long. */
-export const UNTENDED_DAYS = 60
+/** A note untouched for this long is worth another look. */
+const QUIET_DAYS = 60
 /** A resting or draft thread is cold once nobody has touched it for this long. */
 export const COLD_DAYS = 45
 /** Fewer untended notes than this is no reason to tidy a place. */
@@ -66,11 +66,8 @@ export function sinceWords(recency: number): string {
 }
 
 const isNote = (n: TreeNode): boolean => n.isFiber && !n.isThread
-const quiet = (n: TreeNode): boolean => daysSince(n.recency) >= UNTENDED_DAYS
-
-function untendedNote(n: TreeNode): boolean {
-  return isNote(n) && n.status !== 'closed' && !n.isTempered && n.citers === 0 && n.children.length === 0 && quiet(n)
-}
+/** felt says which fibers are untended; a thread among them is the cold list's to show. */
+const untendedNote = (n: TreeNode): boolean => isNote(n) && (n.flags & TREE_FLAG_UNTENDED) !== 0
 
 const plain = (name: string): string => name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
 
@@ -141,7 +138,7 @@ export function coldThreads(tend: Tend, cities: readonly PlacedCity[]): PlacedCi
  * all day and another tomorrow.
  */
 export function noteOfTheDay(tend: Tend, day: string): TreeNode | null {
-  const pool = tend.leaned.filter(n => n.citers >= 3 && !n.isThread && quiet(n))
+  const pool = tend.leaned.filter(n => n.citers >= 3 && !n.isThread && daysSince(n.recency) >= QUIET_DAYS)
   if (!pool.length) return null
   let h = 2166136261
   for (const ch of day) h = Math.imul(h ^ ch.charCodeAt(0), 16777619)
@@ -164,12 +161,14 @@ export function nodeTarget(tend: Tend, node: TreeNode, cities: ReadonlyMap<strin
   return { kind: 'fiber', id: node.id, name: node.name, status: node.status, district: home?.id ?? node.continent }
 }
 
-/** What a tidying worker is asked for, to edit before it goes. */
+/** What a tidying worker is asked for, to edit before it goes. It decides by itself: a tidying the human must review is no help. */
 export function tidyWords(name: string, u: Upkeep): string {
+  const one = u.untended === 1
   return (
-    `Tidy the notes in ${name}. ${plural(u.untended, 'open note')} here ${u.untended === 1 ? 'has' : 'have'} no links from elsewhere and ` +
-    `nobody has touched ${u.untended === 1 ? 'it' : 'them'} for two months or more. Read them, then ask me before changing anything: ` +
-    `say which to merge, close, move or link, and why, grouped so I can answer a group at a time.`
+    `Tidy the notes in ${name}.\n\n${plural(u.untended, 'open note')} here ${one ? 'has' : 'have'} no links from elsewhere, and ` +
+    `nobody has touched ${one ? 'it' : 'them'} for two months or more. Read ${one ? 'it' : 'them'} and make your best judgment: ` +
+    `merge, close, move or link as you see fit, without checking with me first. ` +
+    `When you are done, say in a few lines what you changed.`
   )
 }
 

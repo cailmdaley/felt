@@ -245,6 +245,13 @@ defmodule Shuttle.Poller.DocumentCache do
     end)
   end
 
+  @doc false
+  # Whether the entry `live` was read from a later version than `other`.
+  def later?(%{modified_at: live_mt}, %{modified_at: other_mt}) when is_binary(live_mt),
+    do: modified_after?(live_mt, other_mt)
+
+  def later?(_live, _other), do: false
+
   # Strictly-newer comparison of two ISO8601 mtimes. Parses both so mixed offsets
   # compare correctly; if either is unparseable, prefer the live patch on any
   # difference (it is the more recent disk read).

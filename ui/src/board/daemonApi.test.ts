@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { daemonErrorMessage, daemonFetch, DaemonBootingError } from './daemonApi.js'
-import { KanbanModal } from './KanbanModal.js'
+import { LiveFeed } from './liveFeed.js'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -23,28 +23,18 @@ describe('daemonFetch boot handling', () => {
 })
 
 describe('daemonFetch conditional responses', () => {
-  it('lets the Desk poll return on 304 without parsing the feed', async () => {
-    Object.defineProperty(globalThis, 'window', {
-      configurable: true,
-      value: { location: { hostname: 'localhost' }, setTimeout: vi.fn() },
-    })
-    const board = new KanbanModal({ shuttleBase: '' }) as unknown as {
-      fetchAndRender(): Promise<void>
-      compositeEtag: string | null
-      lastFetchFailed: boolean
-      daemonBooting: boolean
-    }
-    board.compositeEtag = 'W/"feed"'
+  it('lets the live read return on 304 without parsing the feed', async () => {
+    const live = new LiveFeed('', vi.fn())
+    live.hold({ host: 'here', fibers: [], origins: {} }, 'W/"feed"')
     const response = new Response(null, { status: 304, headers: { ETag: 'W/"feed"' } })
     const json = vi.spyOn(response, 'json')
     vi.stubGlobal('fetch', vi.fn(async () => response))
 
-    await board.fetchAndRender()
+    await live.read()
 
     expect(json).not.toHaveBeenCalled()
-    expect(board.lastFetchFailed).toBe(false)
-    expect(board.daemonBooting).toBe(false)
-    expect(vi.mocked(fetch)).toHaveBeenCalledWith(expect.stringContaining('/api/v1/fibers/composite'), {
+    expect(live.state).toBe('fresh')
+    expect(vi.mocked(fetch)).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('/api/v1/fibers/composite'), {
       headers: new Headers({ 'If-None-Match': 'W/"feed"' }),
     })
   })

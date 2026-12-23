@@ -42,6 +42,16 @@ func (a *app) refuseExistingBlock(fiberID string, f *felt.Felt, b *shuttle.Block
 		fiberID, shuttleNonEmpty(b.Kind, "(unset)"), fiberID, fiberID, fiberID)
 }
 
+// refuseLocalForOther refuses --local on a block that another host would own,
+// before anything is asked of that host.
+func (a *app) refuseLocalForOther(cmd *cobra.Command, args []string, host string) error {
+	if !localOnly(cmd) {
+		return nil
+	}
+	_, err := a.routeOwnerForCommand(cmd, args, host)
+	return err
+}
+
 // printShuttleValidationErrors renders a constructed block's validation failures
 // CLI-style to the invocation's stderr and returns a terminal error.
 func (a *app) printShuttleValidationErrors(errs shuttle.ValidationErrors) error {
@@ -110,6 +120,10 @@ schedule, set-agent for the agent, uninstall to start over).`,
 
 			host, err := a.resolveOwnHost(installHost)
 			if err != nil {
+				return err
+			}
+
+			if err := a.refuseLocalForOther(cmd, args, host); err != nil {
 				return err
 			}
 
@@ -216,6 +230,7 @@ schedule, set-agent for the agent, uninstall to start over).`,
 	installCmd.Flags().StringVar(&installProjectDir, "project-dir", "", "Worker cwd, an existing directory on this machine (stored absolute); required unless --disabled")
 	installCmd.Flags().StringVar(&installHost, "host", "", "Owning daemon's host id (default: this host's id, as 'shuttle host' reports it; set for a cross-host install)")
 	installCmd.Flags().BoolVar(&installDisabled, "disabled", false, "Install as a draft (status: open); arm it later with 'shuttle resume'")
+	installCmd.Flags().Bool("local", false, localFlagUsage)
 	return installCmd
 }
 
@@ -270,6 +285,9 @@ set-agent for the agent, uninstall to start over.`,
 			}
 			host, err := a.resolveOwnHost(repeatHost)
 			if err != nil {
+				return err
+			}
+			if err := a.refuseLocalForOther(cmd, args, host); err != nil {
 				return err
 			}
 			projectDir, err := a.resolveThreadProjectDir(cmd, args, host, repeatProjectDir)
@@ -362,6 +380,7 @@ set-agent for the agent, uninstall to start over.`,
 	repeatCmd.Flags().StringVarP(&repeatModel, "model", "m", "", "Agent ID (default: registry default)")
 	repeatCmd.Flags().StringVar(&repeatProjectDir, "project-dir", "", "Worker cwd, an existing directory on this machine (stored absolute); required")
 	repeatCmd.Flags().StringVar(&repeatHost, "host", "", "Owning daemon's host id (default: this host's id, as 'shuttle host' reports it; set for a cross-host install)")
+	repeatCmd.Flags().Bool("local", false, localFlagUsage)
 	_ = repeatCmd.MarkFlagRequired("schedule")
 	return repeatCmd
 }

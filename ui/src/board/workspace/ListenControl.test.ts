@@ -150,7 +150,7 @@ it('pauses speech and plays the waiting lines on the host that speaks, and offer
   speech.muted = true
   expect(await press('Resume speech')).toEqual({ muted: false, recorder: 'mac' })
 
-  fetch.mockResolvedValue(new Response(JSON.stringify({ error: 'no host can speak: none has afplay' }), { status: 400 }))
+  fetch.mockResolvedValue(new Response(JSON.stringify({ error: 'no host can speak: none has a player and pocket-tts' }), { status: 400 }))
   opener.click()
   await new Promise(resolve => setTimeout(resolve))
   expect(labels().some(label => /speech|waiting/.test(label!))).toBe(false)

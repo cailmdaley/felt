@@ -11,14 +11,15 @@ defmodule Shuttle.DispatchIntegrationInboxRollForwardTest do
   use Shuttle.Test.DispatchIntegrationCase, async: true
 
   # Kills, as a hard kill of the daemon's process group would, every OS
-  # process whose command line contains `fragment`; answers their pids.
+  # process whose command line contains `fragment`; answers their pids. One may
+  # go before its turn comes, once the process that started it is killed.
   defp kill_commands!(fragment) do
     {ps, 0} = System.cmd("ps", ["-axo", "pid=,command="])
 
     for line <- String.split(ps, "\n", trim: true),
         [pid, command] = String.split(String.trim(line), " ", parts: 2),
         String.contains?(command, fragment) do
-      {_, 0} = System.cmd("kill", ["-9", pid])
+      System.cmd("kill", ["-9", pid], stderr_to_stdout: true)
       pid
     end
   end
@@ -68,7 +69,7 @@ defmodule Shuttle.DispatchIntegrationInboxRollForwardTest do
     assert_receive {:native_frame, receiver, frame}
     assert frame["message"]["content"] =~ "check the fit"
     kill_daemon!(poller)
-    assert [_ | _] = kill_commands!("inbox consume fiber:")
+    assert [_ | _] = kill_commands!("inbox consume fiber:#{FiberUid.for(id)} ")
     send(receiver, {:fate, :drop})
     assert_receive {:sent, {_, status}} when status != 0, 60_000
     assert [%{"id" => "m-pinned", "attempt" => %{"conversation" => conversation}}] = inbox(id)
@@ -80,19 +81,29 @@ defmodule Shuttle.DispatchIntegrationInboxRollForwardTest do
     File.rm!(socket)
     Enum.each(IntegrationRunner.tmux_sessions(), &IntegrationRunner.remove_tmux_session/1)
 
-    # The next daemon starts a conversation to replace it, and wakes it with
-    # the message, once, marked as a possible repeat.
+    # The next daemon starts a conversation to replace it, which gets the
+    # message once, marked as a possible repeat.
     poller = restart!(host, runner: TransportRunner)
     release!(poller)
     assert launches(id) == 2
     %{session_uuid: next} = Poller.live_worker(poller, id)
     assert next != first
     session = claude_session!(next)
-    refute harness_hook!(session, next, "UserPromptSubmit") =~ "check the fit"
+    offered = harness_hook!(session, next, "UserPromptSubmit")
     poll!(poller)
-    assert_receive {:wake, woken}
-    assert woken =~ "Possible repeat"
-    assert woken =~ "check the fit"
+
+    # A session registers its hook just before its socket. A pass between the
+    # two finds no socket to wake, so the first prompt is offered the message.
+    arrived =
+      if offered =~ "check the fit" do
+        offered
+      else
+        assert_receive {:wake, woken}
+        woken
+      end
+
+    assert arrived =~ "Possible repeat"
+    assert arrived =~ "check the fit"
     assert inbox(id) == []
     poll!(poller)
     refute harness_hook!(session, next, "UserPromptSubmit") =~ "check the fit"
