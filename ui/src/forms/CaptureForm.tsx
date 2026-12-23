@@ -16,6 +16,10 @@
  * owner-routed at the daemon — `origin` forwards to the owning host — so the
  * project picker offers remote projects too.
  *
+ * A caller that already knows some of the work opens the form with it filled in
+ * ({@link CaptureStart}): the Fleet Map's place, host and words, say. All the
+ * form's controls stay as they are, for the human to change.
+ *
  * Built on AppDialog, which owns focus, Escape and the modal layer.
  * Cmd/Ctrl+Enter submits. The column, the control row, the session and
  * `--chrome` controls and the footer are formKit's, shared with StashForm;
@@ -23,7 +27,7 @@
  */
 
 import type { JSX } from 'react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AppDialog } from './AppDialog'
 import { injectStyles } from './injectStyles'
 import {
@@ -35,10 +39,11 @@ import {
 } from './captureApi'
 import { HumanMessageIds } from '../board/humanMessageId'
 import { daemonErrorMessage, daemonFetch } from '../board/daemonApi'
+import { conversationDevice } from '../board/conversationOpening'
 import { isMobileViewport } from '../board/mobile'
 import { agentGroups, resolveEffort, type AgentEntry } from './agents'
 import { useAgentRegistry } from './useAgentRegistry'
-import type { Host, Project } from './projectModel'
+import type { Host, HostAndProject, Project } from './projectModel'
 import { AddProjectPath, useProjectSelection } from './ProjectPicker'
 import {
   ChromeFlag,
@@ -62,6 +67,32 @@ const FALLBACK_AGENTS: AgentEntry[] = [
   { id: 'codex', default: false },
 ]
 
+/** What a caller already knows of the work the form opens on. */
+export interface CaptureStart {
+  /** The dialog's title. */
+  title?: string
+  /** Words to begin with, for the human to change. */
+  words?: string
+  /** The host to run on, by name. One the fleet lacks leaves the form on its own default. */
+  host?: string
+  /** The directory to run in, on `host`. */
+  projectDir?: string
+  /** What the form says of the work beyond its controls: where it will be filed, say. */
+  note?: string
+  /** The prompt the agent gets for the words as the human left them. */
+  compose?: (words: string) => string
+}
+
+/** A session the form started. */
+export interface CaptureLaunch {
+  tmuxSession: string
+  /** What the human asked for, as they left it. */
+  words: string
+  /** The host it runs on, by name. */
+  host: string
+  /** Whether Rex on this phone moved to it. */
+  went: boolean
+}
 
 export interface CaptureFormProps {
   /** Every project, in picker order; each carries its own originId + path. */
@@ -74,12 +105,18 @@ export interface CaptureFormProps {
    *  (the island re-derives it from the daemon). Absent → no add-project row. */
   onProjectAdded?: (path: string) => Promise<Project[]>
   /** Called after an ordinary successful launch. */
-  onSpawned: (launch: { tmuxSession: string }) => void
+  onSpawned: (launch: CaptureLaunch) => void
   /** Called on cancel / Esc / overlay click. */
   onCancel: () => void
   /** Shuttle daemon base. Defaults to `''` (relative / same-origin). */
   shuttleBase?: string
+  start?: CaptureStart
+  /** The host and project `start` names, among `hosts` and `projects`. */
+  initialSelection?: HostAndProject
 }
+
+/** As much of the screen as the words may take before they scroll in their own box. */
+const YAP_MAX = 0.5
 
 export function CaptureForm({
   projects: availableProjects,
@@ -88,8 +125,10 @@ export function CaptureForm({
   onSpawned,
   onCancel,
   shuttleBase = '',
+  start,
+  initialSelection,
 }: CaptureFormProps): JSX.Element {
-  const [prompt, setPrompt] = useState('')
+  const [prompt, setPrompt] = useState(start?.words ?? '')
   const [agent, setAgent] = useState<string>(CAPTURE_DEFAULT_AGENT)
   const agents = useAgentRegistry(shuttleBase) ?? FALLBACK_AGENTS
   // Axes come from the selected agent's registry constraint metadata — no
@@ -121,7 +160,15 @@ export function CaptureForm({
     projects: availableProjects,
     hosts,
     onProjectAdded,
+    initialSelection,
   })
+
+  // The words show whole: the box grows to them, and keeps a height the human dragged it to.
+  useLayoutEffect(() => {
+    const box = textareaRef.current
+    if (!box || box.scrollHeight <= box.clientHeight) return
+    box.style.height = `${Math.min(box.scrollHeight + box.offsetHeight - box.clientHeight, window.innerHeight * YAP_MAX)}px`
+  }, [prompt])
 
   useEffect(() => {
     if (!mobile) textareaRef.current?.focus()
@@ -162,18 +209,21 @@ export function CaptureForm({
     submittingRef.current = true
     setSubmitting(true)
     setError(null)
+    const asked = start?.compose?.(trimmed) ?? trimmed
     try {
       const res = await daemonFetch(`${shuttleBase}/api/v1/capture`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(captureRequestBody({
-          prompt: trimmed,
-          messageId: messageIds.for([trimmed, selectedProject.originId, selectedProject.path, agent, effectiveEffort, chrome && chromeCapable].join('\0')),
+          prompt: asked,
+          messageId: messageIds.for([asked, selectedProject.originId, selectedProject.path, agent, effectiveEffort, chrome && chromeCapable].join('\0')),
           projectDir: selectedProject.path,
           origin: selectedProject.originId,
           agent,
           ...(effectiveEffort ? { effort: effectiveEffort } : {}),
           chrome: chrome && chromeCapable,
+          // A phone's page has no window to show the session in: Rex there moves to it.
+          ...(conversationDevice().desktop ? {} : { showIn: 'ios' as const }),
         })),
       })
       const data = await res.json().catch(() => ({})) as CaptureResponseData
@@ -181,6 +231,9 @@ export function CaptureForm({
       if (outcome.kind === 'error') throw new Error(outcome.message)
       onSpawned({
         tmuxSession: outcome.tmuxSession,
+        words: trimmed,
+        host: selectedHost.isLocal ? selectedHost.label : selectedHost.id,
+        went: outcome.went,
       })
     } catch (err) {
       submittingRef.current = false
@@ -202,7 +255,7 @@ export function CaptureForm({
       onOpenChange={(next) => {
         if (!next && !submitting) onCancel()
       }}
-      title="New idea"
+      title={start?.title ?? 'New idea'}
       eyebrow="shuttle · capture"
       initialFocus={mobile ? 'content' : 'auto'}
     >
@@ -215,6 +268,7 @@ export function CaptureForm({
           placeholder="Speak the idea — a session will write the card"
           rows={6}
         />
+        {start?.note && <p className="capture-note">{start.note}</p>}
         <div className="form-controls">
           {(projects.length > 0 || onProjectAdded) && (
             <HostProjectFields
@@ -291,6 +345,11 @@ export function injectCaptureFormStyles(): void {
       border-radius: 3px;
       padding: 10px 12px;
       transition: border-color 120ms ease-out, box-shadow 120ms ease-out;
+    }
+    .capture-note {
+      margin: 0;
+      font-size: var(--type-note);
+      color: var(--kbn-graphite-soft);
     }
     .capture-yap::placeholder {
       color: var(--kbn-graphite-faint);

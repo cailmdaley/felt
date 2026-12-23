@@ -205,7 +205,7 @@ func (a *app) askGlanceModel(ctx context.Context, agentID, shot, tmp string) (st
 	if err != nil {
 		return "", err
 	}
-	rec, _, err := registry.Resolve(agentID, "", false)
+	rec, _, err := registry.Resolve(agentID, shuttle.Axes{})
 	if err != nil {
 		return "", fmt.Errorf("glance agent: %w", err)
 	}

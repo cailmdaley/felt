@@ -161,12 +161,14 @@ export function nodeTarget(tend: Tend, node: TreeNode, cities: ReadonlyMap<strin
   return { kind: 'fiber', id: node.id, name: node.name, status: node.status, district: home?.id ?? node.continent }
 }
 
-/** What a tidying worker is asked for, to edit before it goes. */
+/** What a tidying worker is asked for, to edit before it goes. It decides by itself: a tidying the human must review is no help. */
 export function tidyWords(name: string, u: Upkeep): string {
+  const one = u.untended === 1
   return (
-    `Tidy the notes in ${name}. ${plural(u.untended, 'open note')} here ${u.untended === 1 ? 'has' : 'have'} no links from elsewhere and ` +
-    `nobody has touched ${u.untended === 1 ? 'it' : 'them'} for two months or more. Read them, then ask me before changing anything: ` +
-    `say which to merge, close, move or link, and why, grouped so I can answer a group at a time.`
+    `Tidy the notes in ${name}.\n\n${plural(u.untended, 'open note')} here ${one ? 'has' : 'have'} no links from elsewhere, and ` +
+    `nobody has touched ${one ? 'it' : 'them'} for two months or more. Read ${one ? 'it' : 'them'} and make your best judgment: ` +
+    `merge, close, move or link as you see fit, without checking with me first. ` +
+    `When you are done, say in a few lines what you changed.`
   )
 }
 

@@ -418,9 +418,9 @@ defmodule Shuttle.RexFocus do
   end
 
   defp connected_app_clients(clients) do
-    for %{"client_id" => id, "info" => %{"kind" => "app"}} = client <- clients,
+    for %{"client_id" => id} = client <- clients,
         is_binary(id) and id != "",
-        Map.get(client, "connection_state", "connected") == "connected",
+        Shuttle.Rex.connected_app?(client),
         into: MapSet.new(),
         do: id
   end

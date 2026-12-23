@@ -620,3 +620,18 @@ func TestRexPluginFilesANoteUnderAThread(t *testing.T) {
 		t.Errorf("a refused note came back as %v", again)
 	}
 }
+
+func TestRexPluginOpensTheNewThreadFormOnTheDeviceThatAsked(t *testing.T) {
+	t.Parallel()
+	app := newNowApp(t)
+
+	if err := app.run("shuttle_new_thread_form"); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(app.execs[len(app.execs)-1], " "); got != "rex open -C client:phone http://localhost:4000/desk?new=" {
+		t.Errorf("the form opened with %q", got)
+	}
+	if len(app.calls) != 0 {
+		t.Errorf("opening the form asked the daemon for %v first", app.calls)
+	}
+}

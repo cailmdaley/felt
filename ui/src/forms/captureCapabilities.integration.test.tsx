@@ -2,7 +2,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { CaptureForm } from './CaptureForm'
+import { CaptureForm, type CaptureFormProps } from './CaptureForm'
 import { MOBILE_MEDIA } from '../board/mobile'
 import type { Host, Project } from './projectModel'
 
@@ -28,9 +28,9 @@ const yap = (words = 'A thought') => act(() => {
   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(element, words)
   element.dispatchEvent(new Event('input', { bubbles: true }))
 })
-async function mount(choices = hosts) {
+async function mount(choices = hosts, more: Partial<CaptureFormProps> = {}) {
   const container = document.createElement('div'); document.body.append(container); root = createRoot(container)
-  await act(async () => root.render(<CaptureForm projects={projects} hosts={choices} shuttleBase={base} onSpawned={spawned} onCancel={vi.fn()} />))
+  await act(async () => root.render(<CaptureForm projects={projects} hosts={choices} shuttleBase={base} onSpawned={spawned} onCancel={vi.fn()} {...more} />))
   await tick()
 }
 const captureBody = () => JSON.parse(fetcher.mock.calls.find(([url]) => url.endsWith('/capture'))![1].body)
@@ -57,7 +57,16 @@ it.each([false, true])('captures a note without requesting any audio (phone=%s)'
   expect(captureBody()).toMatchObject({ prompt: 'A thought', origin: 'local', project_dir: '/work' })
   expect(Object.keys(captureBody()).sort()).toEqual(['agent', 'message_id', 'origin', 'project_dir', 'prompt'])
   expect(fetcher.mock.calls.every(([url]) => /\/(agents|capture)$/.test(url))).toBe(true)
-  expect(spawned).toHaveBeenCalledWith({ tmuxSession: 'capture-worker' })
+  expect(spawned).toHaveBeenCalledWith({ tmuxSession: 'capture-worker', words: 'A thought', host: 'Local', went: false })
+})
+it('on a phone, Rex there is asked to move to the new session, and the form says whether it did', async () => {
+  // A finger and nothing that hovers: conversationOpening's phone.
+  vi.stubGlobal('matchMedia', () => ({ matches: true }))
+  fetcher.mockImplementation(async (url: string) => Response.json(url.endsWith('/agents') ? agents : { spawned: true, tmux_session: 'capture-worker', went: true }))
+  await mount()
+  yap(); click('.form-submit'); await tick()
+  expect(captureBody()).toMatchObject({ prompt: 'A thought', focus: true, platform: 'ios' })
+  expect(spawned).toHaveBeenCalledWith({ tmuxSession: 'capture-worker', words: 'A thought', host: 'Local', went: true })
 })
 it('reports HTTP errors even when the response is not JSON', async () => {
   await mount(); yap()
@@ -94,4 +103,29 @@ it.each(['headless host', 'unsupported agent'])('clears chrome when switching to
   expect(captureBody().chrome ?? false).toBe(false)
   expect(captureBody()).toMatchObject(destination === 'headless host' ? { origin: 'remote' } : { agent: 'claude-sonnet' })
   expect(spawned).toHaveBeenCalledOnce()
+})
+it('opens on what its caller knows, all of it the human’s to change, and sends the words as the caller composes them', async () => {
+  await mount(hosts, {
+    start: { title: 'Tidy Old', words: 'Tidy these notes', note: 'Filed under Old', compose: words => `${words}\n\n(File it under old.)` },
+    initialSelection: { hostId: 'remote', projectId: 'remote:/work' },
+  })
+  expect(document.querySelector('[role="dialog"] h2')!.textContent).toBe('Tidy Old')
+  expect(document.querySelector('.capture-note')!.textContent).toBe('Filed under Old')
+  expect(document.querySelector('textarea')!.value).toBe('Tidy these notes')
+  yap('Tidy these notes gently'); select(2, 'claude-sonnet'); click('.form-submit'); await tick()
+  expect(captureBody()).toMatchObject({ prompt: 'Tidy these notes gently\n\n(File it under old.)', origin: 'remote', project_dir: '/work', agent: 'claude-sonnet' })
+  expect(spawned).toHaveBeenCalledWith({ tmuxSession: 'capture-worker', words: 'Tidy these notes gently', host: 'remote', went: false })
+})
+it('grows the box to show its words whole, up to half the screen', async () => {
+  const sizes = (scroll: number) => {
+    vi.spyOn(HTMLTextAreaElement.prototype, 'scrollHeight', 'get').mockReturnValue(scroll)
+    vi.spyOn(HTMLTextAreaElement.prototype, 'clientHeight', 'get').mockReturnValue(136)
+    vi.spyOn(HTMLTextAreaElement.prototype, 'offsetHeight', 'get').mockReturnValue(138)
+  }
+  sizes(240)
+  await mount(hosts, { start: { words: 'Many words' } })
+  const box = document.querySelector('textarea')!
+  expect(box.style.height).toBe('242px')
+  sizes(5000); yap('Very many words')
+  expect(box.style.height).toBe(`${window.innerHeight / 2}px`)
 })

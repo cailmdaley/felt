@@ -258,7 +258,7 @@ func (a *app) rootCmd() *cobra.Command {
 		a.renamed(a.repeatCmd(), "shuttle arm --schedule"),
 		a.renamed(a.resumeCmd(), "shuttle arm"),
 		a.renamed(a.reopenCmd(), "shuttle arm"),
-		a.renamed(a.setAgentCmd(), "shuttle set <fiber> agent=… effort=… chrome=… project_dir=…"),
+		a.renamed(a.setAgentCmd(), "shuttle set <fiber> agent=… effort=… chrome=… ultracode=… project_dir=…"),
 		a.renamed(a.setHostCmd(), "shuttle set <fiber> host=…"),
 		a.renamed(a.setOutcomeCmd(), "shuttle set <fiber> outcome=…"),
 		a.renamed(a.reshapeCmd(), "shuttle set <fiber> kind=… schedule=… tz=…"),

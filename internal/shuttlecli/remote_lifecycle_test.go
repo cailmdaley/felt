@@ -471,8 +471,8 @@ func TestRemoteLifecycleVerbsUseBoardOwnerRoute(t *testing.T) {
 				t.Fatalf("set-model payload = %#v", body)
 			}
 		}},
-		{"agent", felt.StatusActive, remoteShuttleBlock(project), []string{"set-agent", "agent", "claude-sonnet", "--effort", "high", "--chrome=true"}, "set-agent", func(t *testing.T, body map[string]any) {
-			if body["agent"] != "claude-sonnet" || body["effort"] != "high" || body["chrome"] != true {
+		{"agent", felt.StatusActive, remoteShuttleBlock(project), []string{"set-agent", "agent", "claude-sonnet", "--effort", "high", "--chrome=true", "--ultracode"}, "set-agent", func(t *testing.T, body map[string]any) {
+			if body["agent"] != "claude-sonnet" || body["effort"] != "high" || body["chrome"] != true || body["ultracode"] != true {
 				t.Fatalf("set-agent payload = %#v", body)
 			}
 		}},

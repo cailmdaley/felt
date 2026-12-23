@@ -542,7 +542,7 @@
     "/capture": {
       "post": {
         "summary": "Launch an agent from a prompt.",
-        "description": "Starts a terminal worker in project_dir on the selected host; the agent files and claims its constitution. The directory must exist on that host; agent and effort are registry selections and chrome requests the browser-enabled axis.",
+        "description": "Starts a terminal worker in project_dir on the selected host; the agent files and claims its constitution. The directory must exist on that host; agent and effort are registry selections and chrome requests the browser-enabled axis, ultracode Claude Code's standing opt-in to multi-agent workflows.",
         "tags": [
           "core"
         ],
@@ -578,6 +578,10 @@
                   "chrome": {
                     "type": "boolean",
                     "description": "true launches the agent with the browser (chrome) axis enabled; any other value leaves it off."
+                  },
+                  "ultracode": {
+                    "type": "boolean",
+                    "description": "true launches the agent with Claude Code's ultracode on, beside any effort; any other value leaves it off. Claude harness only."
                   },
                   "message_id": {
                     "type": "string",
@@ -624,7 +628,7 @@
             }
           },
           "422": {
-            "description": "project_dir does not exist on the host (reason project_dir_missing), the agent, effort and chrome combination is invalid (reason is the validation message), or a launch preflight refused (reason is the refusal tag, message says what to fix).",
+            "description": "project_dir does not exist on the host (reason project_dir_missing), the combination of agent, effort, chrome and ultracode is invalid (reason is the validation message), or a launch preflight refused (reason is the refusal tag, message says what to fix).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1627,6 +1631,10 @@
                   "chrome": {
                     "type": "boolean",
                     "description": "For set-agent: true enables the browser (chrome) axis, false clears it; absent keeps it. Claude harness only."
+                  },
+                  "ultracode": {
+                    "type": "boolean",
+                    "description": "For set-agent: true turns on Claude Code's ultracode, beside any effort, false clears it; absent keeps it. Claude harness only."
                   },
                   "clear": {
                     "type": "boolean",

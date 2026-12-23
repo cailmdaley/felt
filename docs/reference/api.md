@@ -24,7 +24,7 @@ The stable Core contract lives in `contract/shuttle-api.json` and is served by e
 | `GET /fibers/*id` | owner-routed | One fiber by canonical id with body from its owner |
 | `GET /sent-files` | owner-routed | One fiber's sent-files trail from `events.jsonl` (`uid` required; capped at 50) |
 | `GET /file` | owner-routed | Raw file bytes by absolute path (`ETag` / `Last-Modified`; CSP sandbox on HTML/XHTML/SVG) |
-| `POST /capture` | owner-routed | Launch a worker from `{prompt, project_dir, agent?, effort?, chrome?, message_id?, origin?}` to file and claim its own constitution; sent again under the same `message_id` it starts nothing and answers the first launch with `duplicate: true`; `focus: true` shows it in the Mac's Rex app, or in the app that `client_id` or `platform` names |
+| `POST /capture` | owner-routed | Launch a worker from `{prompt, project_dir, agent?, effort?, chrome?, ultracode?, message_id?, origin?}` to file and claim its own constitution; sent again under the same `message_id` it starts nothing and answers the first launch with `duplicate: true`; `focus: true` shows it in the Mac's Rex app, or in the app that `client_id` or `platform` names |
 | `POST /fiber/create` | owner-routed | Create a fiber on the owning host (`{id, name, body?, frontmatter?, origin?, uid?}`) |
 | `POST /dispatch` | owner-routed | Launch/resume a worker now, bypassing the poll ([Worker delivery](#worker-delivery)) |
 | `POST /inbox` | owner-routed | List or cancel pending fiber inbox entries (`{fiber_id, origin?, action: "list"\|"cancel", message_id?}`) |
@@ -259,7 +259,7 @@ While muted, `hark` retains up to the newest 6 hours of muted audio beside the t
 
 ### speak
 
-Spoken outbox (`Shuttle.Speaker`; `shuttle say` drives it; journaled across restarts). A host speaks when it has `pocket-tts` and a player: `afplay` on macOS, `paplay` and a PulseAudio or PipeWire server on Linux, where lines go to the default speaker. A headless Linux host has no real one until something brings it, as Rex does while a phone has Rex Speaker on; until then `heard` is false and lines wait, unrendered, so `pocket-tts` is not started for nobody. A line still waiting `speech_minutes` after it was said is dropped.
+Spoken outbox (`Shuttle.Speaker`; `shuttle say` drives it; journaled across restarts). A host speaks when it has `pocket-tts`, `ffmpeg` and a player: `afplay` on macOS, `paplay` and a PulseAudio or PipeWire server on Linux, where lines go to the default speaker. A headless Linux host has no real one until something brings it, as Rex does while a phone has Rex Speaker on (a sink Rex leaves behind counts for nothing without an app connected); until then `heard` is false and lines wait, unrendered, so `pocket-tts` is not started for nobody. A line still waiting `speech_minutes` after it was said is dropped.
 
 Unaddressed requests go to the first host whose speaker is heard, this one first, else to one that can hold the line.
 

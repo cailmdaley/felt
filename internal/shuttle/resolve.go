@@ -10,7 +10,7 @@ import (
 // ResolvedAgent is the daemon-facing resolution of a block's agent: the base
 // harness configuration (cli/wrapper/model/...) under the selected agent's id,
 // plus the effective axes (effort/chrome/
-// headless after alias overlay + block + defaults). Rendering these into CLI
+// ultracode/headless after alias overlay + block + defaults). Rendering these into CLI
 // flags stays the daemon's job — this is the resolved INPUT to that, so the
 // daemon needs neither the embedded registry nor the alias/axis logic.
 type ResolvedAgent struct {
@@ -24,9 +24,10 @@ type ResolvedAgent struct {
 	Env                   AgentEnv `json:"env,omitempty"`
 	RequiresModel         bool     `json:"requires_model,omitempty"`
 	// Effective axes (post-resolution).
-	Effort   string `json:"effort,omitempty"`
-	Chrome   bool   `json:"chrome,omitempty"`
-	Headless bool   `json:"headless,omitempty"`
+	Effort    string `json:"effort,omitempty"`
+	Chrome    bool   `json:"chrome,omitempty"`
+	Ultracode bool   `json:"ultracode,omitempty"`
+	Headless  bool   `json:"headless,omitempty"`
 	// Harness is the facts of the harness CLI names, absent when CLI names
 	// none Shuttle knows. The daemon reads them here rather than holding a
 	// table of its own.
@@ -82,6 +83,7 @@ func (r *AgentRegistry) NewResolvedAgent(rec AgentRecord, axes Axes) *ResolvedAg
 		RequiresModel:         rec.RequiresModel,
 		Effort:                axes.Effort,
 		Chrome:                axes.Chrome,
+		Ultracode:             axes.Ultracode,
 		Headless:              axes.Headless,
 		Harness:               harnessFacts(rec.CLI),
 	}
@@ -111,7 +113,7 @@ func ResolveBlock(b *Block, reg *AgentRegistry, now time.Time) (*Resolved, error
 		}
 	}
 	if name != "" && reg != nil {
-		rec, axes, err := reg.Resolve(name, b.Effort, b.Chrome)
+		rec, axes, err := reg.Resolve(name, b.Axes())
 		if err != nil {
 			return nil, err
 		}

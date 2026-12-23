@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import fc from 'fast-check'
 import type { Point } from './camera.js'
 import { IDLE, step, type GestureEvent } from './gestures.js'
-import { REACH, frame, pitchOf, screenToTable, settle, restingHeight, squared, tableMoves, tableToScreen, tiltFor, wayTo, type Heights, type Limits, type TableView } from './tableCamera.js'
+import { REACH, frame, nudged, pitchOf, screenToTable, settle, restingHeight, squared, tableMoves, tableToScreen, tiltFor, wayTo, type Heights, type Limits, type TableView } from './tableCamera.js'
 
 const opts = { seed: 20261222, numRuns: 300 }
 const phone = { w: 390, h: 844 }
@@ -197,6 +197,23 @@ describe('a hand on the raised land', () => {
       }),
       opts,
     )
+  })
+
+  it('goes to even steps with a key, reaches north again, and stops looking straight down and along the ground', () => {
+    const moves = tableMoves(phone, { minDist: 1, maxDist: 1e4, minX: -1e4, maxX: 1e4, minZ: -1e4, maxZ: 1e4 })
+    const mid = { x: 195, y: 422 }
+    let v: TableView = { x: 3, z: 4, dist: 60, y: 1, turn: 0.1, tilt: 0 }
+    v = nudged(v, 1, 0, moves, mid)
+    expect(v.turn).toBeCloseTo(Math.PI / 12, 12)
+    v = nudged(v, -1, 0, moves, mid)
+    expect(v.turn).toBe(0)
+    for (let i = 0; i < 24; i++) v = nudged(v, 1, 0, moves, mid)
+    expect(v.turn).toBeCloseTo(0, 9)
+    for (let i = 0; i < 6; i++) v = nudged(v, 0, 1, moves, mid)
+    expect(v.tilt).toBe(-1)
+    for (let i = 0; i < 4; i++) v = nudged(v, 0, -1, moves, mid)
+    expect(v.tilt).toBe(0)
+    expect(nudged(v, 0, -1, moves, mid).tilt).toBe(0.25)
   })
 
   it('comes to rest facing north and at its usual slope when it is all but there', () => {

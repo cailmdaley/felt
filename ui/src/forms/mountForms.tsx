@@ -23,10 +23,11 @@
 import '../board/palette.css'
 import '../board/darkControls.css'
 import { createRoot, type Root } from 'react-dom/client'
+import type { CompositeFeed } from '../board/KanbanComposite'
 import { loadFeed, type LoadedFeed } from './projectFeed'
-import type { Project } from './projectModel'
+import { startingAt, type Project } from './projectModel'
 import { StashForm, injectStashFormStyles } from './StashForm'
-import { CaptureForm, injectCaptureFormStyles } from './CaptureForm'
+import { CaptureForm, injectCaptureFormStyles, type CaptureLaunch, type CaptureStart } from './CaptureForm'
 import { SettingsDialog } from './settings/SettingsDialog'
 import { loadHosts } from './settings/settingsApi'
 
@@ -35,6 +36,15 @@ export interface OpenFormOptions {
   shuttleBase: string
   /** Surface a result (success or failure) to the user, e.g. a board toast. */
   onResult?: (message: string, ok: boolean) => void
+  /** The board the page already holds: the form reads only the store registry beside it. */
+  board?: CompositeFeed
+}
+
+export interface OpenCaptureOptions extends OpenFormOptions {
+  /** What the form opens on, where the caller knows some of it. */
+  start?: CaptureStart
+  /** Told of the session started, in place of `onResult`. */
+  onLaunched?: (launch: CaptureLaunch) => void
 }
 
 let container: HTMLElement | null = null
@@ -68,7 +78,7 @@ async function refreshProjects(shuttleBase: string): Promise<Project[]> {
 /** The feed a form opens on, or null after telling the board it is out of reach. */
 async function feedOrReport(opts: OpenFormOptions): Promise<LoadedFeed | null> {
   try {
-    return await loadFeed(opts.shuttleBase)
+    return await loadFeed(opts.shuttleBase, opts.board)
   } catch {
     opts.onResult?.('Couldn’t reach the Shuttle daemon (:4000).', false)
     return null
@@ -95,20 +105,27 @@ export async function openStash(opts: OpenFormOptions): Promise<void> {
   )
 }
 
-export async function openCapture(opts: OpenFormOptions): Promise<void> {
+export async function openCapture(opts: OpenCaptureOptions): Promise<void> {
   injectCaptureFormStyles()
   const feed = await feedOrReport(opts)
   if (!feed) return
+  const { start } = opts
+  const at = startingAt(feed.model, start)
   ensureRoot().render(
     <CaptureForm
-      projects={feed.model.projects}
+      projects={at.projects}
       hosts={feed.model.hosts}
       shuttleBase={opts.shuttleBase}
-      onProjectAdded={() => refreshProjects(opts.shuttleBase)}
+      start={start}
+      initialSelection={at.selection}
+      onProjectAdded={async () => startingAt({ hosts: feed.model.hosts, projects: await refreshProjects(opts.shuttleBase) }, start).projects}
       onCancel={close}
-      onSpawned={({ tmuxSession: session }) => {
+      onSpawned={(launch) => {
         close()
-        opts.onResult?.(`Capture session spawned${session ? ` · ${session}` : ''}`, true)
+        const session = launch.tmuxSession
+        if (opts.onLaunched) opts.onLaunched(launch)
+        // A phone's in-app browser lies over Rex until ✓ closes it.
+        else opts.onResult?.(launch.went ? 'Started a new thread in Rex — tap ✓' : `Started a new thread${session ? ` · ${session}` : ''}`, true)
       }}
     />,
   )

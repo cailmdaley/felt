@@ -79,6 +79,9 @@ export interface Fiber {
   /** `shuttle.chrome` — declares the worker should run with `--chrome`. Only
    * surfaced when explicitly true. */
   shuttleChrome?: boolean;
+  /** `shuttle.ultracode` — Claude Code's ultracode, beside any effort. Only
+   *  `true` is meaningful. */
+  shuttleUltracode?: boolean;
   /** `shuttle.schedule` — cron expression + IANA timezone for standing constitutions. */
   shuttleSchedule?: { expr: string; tz: string };
   /** `shuttle.resolved.next_due` — Shuttle's next occurrence of the schedule, an instant. */
@@ -180,6 +183,7 @@ export function mapFeltJsonToFiber(item: unknown): Fiber | null {
   let shuttleProjectDir: string | undefined;
   let shuttleChangePRs: number[] | undefined;
   let shuttleChrome: boolean | undefined;
+  let shuttleUltracode: boolean | undefined;
   let shuttleHost: string | undefined;
 
   if (hasShuttleBlock) {
@@ -232,6 +236,7 @@ export function mapFeltJsonToFiber(item: unknown): Fiber | null {
     // shuttle.chrome — only surface `true`, collapsing everything else to
     // undefined so consumers can do a single existence check.
     if (s.chrome === true) shuttleChrome = true;
+    if (s.ultracode === true) shuttleUltracode = true;
 
     // Shuttle resolves the schedule; the board never parses cron.
     const resolved = s.resolved;
@@ -319,6 +324,7 @@ export function mapFeltJsonToFiber(item: unknown): Fiber | null {
     shuttleProjectDir,
     shuttleChangePRs,
     shuttleChrome,
+    shuttleUltracode,
     shuttleHost,
     unreadable,
     parentId,

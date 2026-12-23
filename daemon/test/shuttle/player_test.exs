@@ -23,9 +23,24 @@ defmodule Shuttle.PlayerTest do
       script.("pactl", ~s(echo "Server Name: x"; echo "Default Sink: #{sink}"))
       script.("paplay", ~s(echo "$@" > '#{root}/played'))
       script.("pocket-tts", "exit 0")
+      script.("ffmpeg", "exit 0")
     end
 
-    %{script: script, linux: linux}
+    # A phone is connected to Rex unless a test says otherwise.
+    Shuttle.Test.Env.put_env("SHUTTLE_REX_BIN", Path.join(bin, "rex"))
+
+    rex = fn clients ->
+      File.write!(
+        Path.join(root, "clients"),
+        Jason.encode!(%{"clients" => clients}) <> "\n"
+      )
+
+      script.("rex", "while read -r line; do echo \"$line\"; done < '#{root}/clients'")
+    end
+
+    rex.([%{"client_id" => "client:phone", "info" => %{"kind" => "app", "platform" => "ios"}}])
+
+    %{script: script, linux: linux, rex: rex}
   end
 
   defp play(path) do
@@ -56,13 +71,45 @@ defmodule Shuttle.PlayerTest do
     refute Player.heard?()
   end
 
+  test "Rex Speaker left behind by a phone that dropped off is not heard",
+       %{linux: linux, rex: rex, script: script} do
+    linux.("rex_speaker")
+    cli = %{"client_id" => "client:cli", "info" => %{"kind" => "cli", "platform" => "linux"}}
+
+    gone = %{
+      "client_id" => "client:phone",
+      "info" => %{"kind" => "app", "platform" => "ios"},
+      "connection_state" => "disconnected"
+    }
+
+    rex.([cli, gone])
+    assert Player.available?()
+    refute Player.heard?()
+
+    rex.([cli, %{gone | "connection_state" => "connected"}])
+    assert Player.heard?()
+
+    # A real speaker needs no phone.
+    rex.([cli])
+    linux.("alsa_output.usb")
+    assert Player.heard?()
+
+    # Rex not answering says nothing about who listens.
+    linux.("rex_speaker")
+    script.("rex", "exit 1")
+    assert Player.heard?()
+  end
+
   test "Linux without a sound server or the voices cannot speak", %{linux: linux, tmp_dir: root} do
     linux.("rex_speaker")
-    File.rm!(Path.join(root, "bin/pocket-tts"))
-    Shuttle.Env.invalidate_executable("pocket-tts")
-    refute Player.available?()
 
-    linux.("rex_speaker")
+    for program <- ["pocket-tts", "ffmpeg"] do
+      File.rm!(Path.join([root, "bin", program]))
+      Shuttle.Env.invalidate_executable(program)
+      refute Player.available?()
+      linux.("rex_speaker")
+    end
+
     File.rm!(Path.join(root, "pulse/native"))
     refute Player.available?()
   end

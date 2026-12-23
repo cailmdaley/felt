@@ -305,6 +305,9 @@ defmodule Shuttle.TranscriptIndexerTest do
     pid = start_indexer()
     {task, _} = command(pid)
     monitor = Process.monitor(task)
+    # The answer waits for this process's earlier signals, so the monitor is in
+    # place before the kill reaches the task through the indexer.
+    assert Process.alive?(task)
     Process.exit(pid, :kill)
     assert_receive {:DOWN, ^monitor, :process, ^task, :killed}
 

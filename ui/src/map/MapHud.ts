@@ -21,7 +21,7 @@ export interface HudHooks {
   onNames(show: boolean): void
   /** Show or hide how fast the map draws. */
   onSpeed(show: boolean): void
-  /** Open the keyboard shortcuts guide. */
+  /** Open the guide: the keyboard's shortcuts, or under a finger the ways to move the map. */
   onShortcuts(): void
   /** A lens chip or host was tapped: hold it, or let it go when it was held. */
   onHold(lens: LensState): void
@@ -85,7 +85,7 @@ export class MapHud {
   private lastShown: LensState | null = null
   private lastHeld: LensState | null = null
 
-  constructor(hooks: HudHooks) {
+  constructor(hooks: HudHooks, finger = false) {
     this.hooks = hooks
     this.top.className = 'map-top'
     this.top.setAttribute('aria-label', 'Map controls')
@@ -141,7 +141,7 @@ export class MapHud {
     this.menu.setAttribute('align', 'end')
     this.menu.setAttribute('side-offset', '8')
     this.menu.setAttribute('collision-padding', '12')
-    this.buildMenu()
+    this.buildMenu(finger)
     this.popover.append(menuTip, this.menu)
     this.popover.addEventListener('openchange', () => this.hooks.onMenuChange())
     this.popover.addEventListener('openchangecomplete', () => this.hooks.onMenuChange())
@@ -323,7 +323,7 @@ export class MapHud {
     return { toggle, button }
   }
 
-  private buildMenu(): void {
+  private buildMenu(finger: boolean): void {
     const light = document.createElement('section')
     light.className = 'map-menu-section'
     const lightTitle = document.createElement('h3')
@@ -406,10 +406,10 @@ export class MapHud {
     shortcuts.className = 'map-menu-section map-menu-footer'
     this.shortcutsBtn.type = 'button'
     this.shortcutsBtn.className = 'map-host map-shortcuts-btn'
-    this.shortcutsBtn.title = 'Keyboard shortcuts (?)'
+    this.shortcutsBtn.title = finger ? 'Ways to move the map' : 'Keyboard shortcuts (?)'
     const shortcutsLabel = document.createElement('span')
     shortcutsLabel.className = 'map-host-name'
-    shortcutsLabel.textContent = 'Keyboard shortcuts'
+    shortcutsLabel.textContent = finger ? 'Ways to move the map' : 'Keyboard shortcuts'
     const shortcutsKbd = document.createElement('kbd')
     shortcutsKbd.className = 'map-kbd'
     shortcutsKbd.textContent = '?'

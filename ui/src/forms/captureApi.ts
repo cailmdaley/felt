@@ -11,18 +11,23 @@ export interface CaptureRequestInput {
   agent: string
   effort?: string
   chrome?: boolean
+  ultracode?: boolean
+  /** The app whose Rex moves to the new thread; none moves without it. */
+  showIn?: 'ios' | 'macos'
 }
 
 export interface CaptureResponseData {
   spawned?: boolean
   tmux_session?: string
+  /** Whether Rex moved to the new thread, when it was asked to. */
+  went?: boolean
   reason?: string
   error?: string
   message?: string
 }
 
 export type CaptureOutcome =
-  | { kind: 'spawned'; tmuxSession: string }
+  | { kind: 'spawned'; tmuxSession: string; went: boolean }
   | { kind: 'error'; message: string }
 
 export function captureRequestBody(input: CaptureRequestInput): Record<string, unknown> {
@@ -34,6 +39,8 @@ export function captureRequestBody(input: CaptureRequestInput): Record<string, u
     agent: input.agent,
     ...(input.effort ? { effort: input.effort } : {}),
     ...(input.chrome ? { chrome: true } : {}),
+    ...(input.ultracode ? { ultracode: true } : {}),
+    ...(input.showIn ? { focus: true, platform: input.showIn } : {}),
   }
 }
 
@@ -42,7 +49,7 @@ export function captureOutcome(
   data: CaptureResponseData,
   options: { projectDir: string },
 ): CaptureOutcome {
-  if (response.ok && data.spawned === true) return { kind: 'spawned', tmuxSession: data.tmux_session ?? '' }
+  if (response.ok && data.spawned === true) return { kind: 'spawned', tmuxSession: data.tmux_session ?? '', went: data.went === true }
   return { kind: 'error', message: data.reason === 'project_dir_missing'
     ? `Project directory not found on the daemon: ${options.projectDir}`
     : data.message || data.error || data.reason || `Capture failed (${response.status})` }

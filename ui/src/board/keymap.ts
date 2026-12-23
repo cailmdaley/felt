@@ -141,6 +141,9 @@ const everywhere = (...intents: KeyIntent[]): Array<readonly [KeySurface, KeyInt
 const on = (surface: KeySurface, ...intents: KeyIntent[]): Array<readonly [KeySurface, KeyIntent]> => intents.map(intent => [surface, intent] as const)
 const row = (keys: string[], label: string, covers: Array<readonly [KeySurface, KeyIntent]>): HelpRow => ({ keys, label, covers })
 
+/** The guide's section on moving the map by finger, trackpad and mouse. */
+export const MAP_HANDS = 'Moving the map'
+
 /** The guide `?` opens, by what a key is for rather than where it is pressed.
  * A test holds it to `surfaceBindings`: every binding appears in a row that
  * covers its surface and intent and shows each of its keys. */
@@ -197,13 +200,26 @@ export const helpSections: readonly HelpSection[] = [
     row(['W'], 'What needs you and what is running', []),
     row(['T'], 'The shape of the notes, and where they need tending', []),
     row(['J'], 'Go to the next thread that needs you', []),
+    row(['R'], 'Go to the next thread that is running', []),
     row(['S'], 'Start work at the place selected', []),
     row(['N'], 'Show or hide place names', []),
     row(['/'], 'Search continents, districts and threads', []),
     row(['←', '→', '↑', '↓'], 'Pan the map', []),
+    row(['⇧←', '⇧→'], 'Turn the map', []),
+    row(['⇧↑', '⇧↓'], 'Tilt the map: along the ground, or from above', []),
     row(['+', '-'], 'Zoom in / out', []),
-    row(['0'], 'Fit the whole world', []),
+    row(['0'], 'Fit the whole world, facing north', []),
     row(['Esc'], 'Close search, options or selection', []),
     row(['?'], 'This guide', []),
+  ] },
+  { title: MAP_HANDS, rows: [
+    row(['Drag'], 'Move the map', []),
+    row(['Pinch', 'Scroll'], 'Zoom in and out. A double-tap or double-click comes closer; a tap with two fingers steps back', []),
+    row(['Twist'], 'Two fingers turn the map, on a screen or in Safari on a trackpad', []),
+    row(['Two up', 'Two down'], 'Two fingers slid up a screen look along the ground, and down it from above', []),
+    row(['Right-drag', '⇧ drag'], 'A mouse turns the map sideways and tilts it up and down', []),
+    row(['⇧ scroll', '⌥ scroll'], 'A trackpad does the same in every browser', []),
+    row(['Compass'], 'Drag it to turn and tilt with one finger; press it to face north', []),
+    row(['Hold'], 'A finger held still, or a mouse at rest, names what is under it', []),
   ] },
 ]

@@ -93,7 +93,7 @@ func TestBuiltinRegistry_ChromeAxisIsReachable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadBuiltinAgentRegistry: %v", err)
 	}
-	base, axes, err := reg.Resolve("claude-opus", "", true)
+	base, axes, err := reg.Resolve("claude-opus", Axes{Chrome: true})
 	if err != nil {
 		t.Fatalf("Resolve(claude-opus, chrome=true): %v", err)
 	}

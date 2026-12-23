@@ -78,15 +78,27 @@ defmodule Shuttle.Harness.Claude do
         id -> "--session-id #{Agents.shell_escape(id)} "
       end
 
-    "#{agent.wrapper} #{session_flag}#{store_dirs(opts)}#{flags(agent)} <<< #{Agents.shell_escape(prompt)}"
+    "#{agent.wrapper} #{session_flag}#{settings(agent, opts)}#{flags(agent)} <<< #{Agents.shell_escape(prompt)}"
   end
 
   @impl true
   def resume_command(agent, session_id, prompt, opts) do
     base =
-      "#{agent.wrapper} #{store_dirs(opts)}#{flags(agent)} --resume #{Agents.shell_escape(session_id)}"
+      "#{agent.wrapper} #{settings(agent, opts)}#{flags(agent)} --resume #{Agents.shell_escape(session_id)}"
 
     if prompt == "", do: base, else: "#{base} <<< #{Agents.shell_escape(prompt)}"
+  end
+
+  # Settings for this session only. Ultracode is a setting beside the effort
+  # level: `--effort ultracode` would start the session at xhigh.
+  defp settings(agent, opts) do
+    settings =
+      store_dirs(opts)
+      |> Map.merge(if agent[:ultracode] == true, do: %{"ultracode" => true}, else: %{})
+
+    if settings == %{},
+      do: "",
+      else: "--settings #{Agents.shell_escape(Jason.encode!(settings))} "
   end
 
   # A project's `.felt` is usually a symlink into a store, and Claude Code stops
@@ -102,12 +114,7 @@ defmodule Shuttle.Harness.Claude do
       |> Enum.flat_map(&[&1, real(&1)])
       |> Enum.uniq()
 
-    if dirs == [] do
-      ""
-    else
-      settings = Jason.encode!(%{permissions: %{additionalDirectories: dirs}})
-      "--settings #{Agents.shell_escape(settings)} "
-    end
+    if dirs == [], do: %{}, else: %{"permissions" => %{"additionalDirectories" => dirs}}
   end
 
   defp real(dir) do

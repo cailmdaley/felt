@@ -14,7 +14,7 @@ func TestResolvedAliasIdentityReappliesOverlays(t *testing.T) {
 			ID: "selected-alias", AliasOf: "claude-opus", Env: env,
 			Axes: &Axes{Effort: "high", Chrome: true, Headless: true},
 		})
-		rec, axes, err := reg.Resolve("selected-alias", "", false)
+		rec, axes, err := reg.Resolve("selected-alias", Axes{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -24,7 +24,7 @@ func TestResolvedAliasIdentityReappliesOverlays(t *testing.T) {
 		persisted := reg.NewResolvedAgent(rec, axes)
 		// Capture and session ledgers persist the resolved id. Re-resolving that
 		// id must restore every alias overlay, not only the environment map.
-		resumed, resumedAxes, err := reg.Resolve(persisted.ID, "", false)
+		resumed, resumedAxes, err := reg.Resolve(persisted.ID, Axes{})
 		if err != nil {
 			t.Fatal(err)
 		}

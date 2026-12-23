@@ -3,7 +3,7 @@ defmodule Shuttle.Agents do
   Agent command rendering.
 
   Shuttle owns the agent registry and resolution: it parses a fiber's
-  `shuttle.agent` name plus the block-declared axes (effort, chrome, headless),
+  `shuttle.agent` name plus the block-declared axes (effort, chrome, ultracode, headless),
   overlays the registry, and inlines the *effective* record under
   `shuttle.resolved.agent` in its JSON (`shuttle show -j` / `ls --json`). The
   registry-read verbs `shuttle agents [resolve]` cover cases with no fiber to
@@ -28,6 +28,7 @@ defmodule Shuttle.Agents do
           requires_model: boolean(),
           effort: String.t() | nil,
           chrome: boolean(),
+          ultracode: boolean(),
           headless: boolean(),
           harness: map() | nil
         }
@@ -36,7 +37,7 @@ defmodule Shuttle.Agents do
   Builds the command-rendering agent record from Shuttle's resolved.agent JSON
   (`shuttle show -j` / `shuttle ls --json`). Shuttle owns resolution (name +
   axes → effective record); the daemon owns only rendering. omitempty keys
-  (absent chrome / headless / effort / requires_model) map to nil/false, which
+  (absent chrome / ultracode / headless / effort / requires_model) map to nil/false, which
   render_flags already treats as "axis off".
   """
   @spec from_resolved(map()) :: agent_record()
@@ -53,6 +54,7 @@ defmodule Shuttle.Agents do
       requires_model: resolved["requires_model"] == true,
       effort: resolved["effort"],
       chrome: resolved["chrome"] == true,
+      ultracode: resolved["ultracode"] == true,
       headless: resolved["headless"] == true,
       harness: resolved["harness"]
     }

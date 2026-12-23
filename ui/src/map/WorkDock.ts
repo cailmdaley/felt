@@ -1,21 +1,20 @@
-// The strip at the top of the Fleet Map's surface where the human speaks: a
-// waiting worker's question with the box that answers it, or the box that
-// starts work at a place. It stands apart from what the surface redraws, so a
-// poll never takes the words typed or the caret, and it keeps a draft for each
-// thread and place while the page is open.
+// The strip at the top of the Fleet Map's surface where the human speaks to a
+// worker: its question when it waits on one, and the box that reaches it. It
+// stands apart from what the surface redraws, so a poll never takes the words
+// typed or the caret, and it keeps a draft for each thread while the page is
+// open. New work starts in the board's own form (forms/mountForms).
 
 import { postDaemonJson } from '../board/daemonApi.js'
 import { repeatNotice } from '../board/humanMessageId.js'
 import { MessageBox } from './messageBox.js'
 import { hostOf, threadKey } from './selection.js'
 import type { PlacedCity } from './types.js'
-import { needWords, startPrompt, type StartedWork, type StartPlace } from './work.js'
+import { needWords } from './work.js'
 
 export interface WorkDockHooks {
   base: string
   /** The words reached the thread's owner. */
   answered(city: PlacedCity): void
-  started(work: StartedWork): void
   /** The next thread waiting, named after an answer; null when none is. */
   next(key: string): PlacedCity | null
   go(city: PlacedCity): void
@@ -92,32 +91,6 @@ export class WorkDock {
     this.el.hidden = false
   }
 
-  /** The dock that starts work, at `place` or nowhere in particular, from the words `ask` where it has some. */
-  start(place?: StartPlace, ask?: string): void {
-    this.sentTo = ''
-    this.text(this.quote, '')
-    const key = `${ask ? 'tidy' : 'start'}:${place?.id ?? ''}`
-    const fresh = !this.boxes.has(key)
-    this.show(
-      key,
-      () =>
-        new MessageBox({
-          label: place ? `Start work at ${place.name}` : 'Start something new',
-          placeholder: place ? `What should happen in ${place.name}?` : 'What should happen?',
-          button: 'Start',
-          send: (text, id) => this.begin(text, id, place),
-        }),
-    )
-    if (ask && fresh) this.boxes.get(key)?.suggest(ask)
-    const where = [place ? `Filed under ${place.name}` : 'The agent finds where it belongs', place?.host ? `runs on ${place.host}` : ''].filter(Boolean).join(' · ')
-    this.text(this.foot, where)
-    this.el.hidden = false
-  }
-
-  focus(): void {
-    this.boxes.get(this.shown)?.focus()
-  }
-
   private text(el: HTMLElement, words: string): void {
     if (el.textContent !== words || el.childElementCount) el.textContent = words
     el.hidden = !words
@@ -179,25 +152,5 @@ export class WorkDock {
     if (doubt) return doubt
     this.sentTo = threadKey(city)
     this.hooks.answered(city)
-  }
-
-  private async begin(text: string, messageId: string, place?: StartPlace): Promise<void> {
-    await postDaemonJson(
-      this.hooks.base,
-      '/api/v1/capture',
-      {
-        prompt: startPrompt(text, place),
-        message_id: messageId,
-        ...(place?.host ? { origin: place.host } : {}),
-        ...(place?.projectDir ? { project_dir: place.projectDir } : {}),
-      },
-      'Not started',
-    )
-    this.hooks.started({
-      name: text.split('\n')[0],
-      at: Date.now(),
-      host: place?.host ?? '',
-      ...(place ? { place: { name: place.name, target: place.target } } : {}),
-    })
   }
 }

@@ -531,11 +531,12 @@ defmodule ShuttleWeb.LifecycleControllerTest do
              "-C\n#{store}\npause\ntests/pause-nokill\n--no-kill\n--fiber-path\ntests/pause-nokill\n--local\n"
   end
 
-  # set-agent composes base agent × effort × chrome in one validated write.
-  # The agent positional is optional and the axes ride as flags; chrome always
-  # renders explicitly (`--chrome=true|false`) so a toggle-off is unambiguous,
+  # set-agent composes base agent × effort × chrome × ultracode in one
+  # validated write.
+  # The agent positional is optional and the axes ride as flags; a switch
+  # always renders explicitly (`--chrome=true|false`) so a toggle-off is unambiguous,
   # and effort passes through verbatim.
-  test "set-agent forwards agent plus effort and chrome axes to shuttle" do
+  test "set-agent forwards agent plus its axes to shuttle" do
     store = fixture_store!("shuttle-lifecycle-set-agent", "tests/axes-edit", "Axes edit")
 
     args_file = install_fake_cli!()
@@ -549,14 +550,15 @@ defmodule ShuttleWeb.LifecycleControllerTest do
           "fiber" => "tests/axes-edit",
           "agent" => "claude-opus",
           "effort" => "xhigh",
-          "chrome" => true
+          "chrome" => true,
+          "ultracode" => false
         })
       )
 
     assert conn.status == 200
 
     assert File.read!(args_file) ==
-             "-C\n#{store}\nset-agent\ntests/axes-edit\nclaude-opus\n--effort\nxhigh\n--chrome=true\n--local\n"
+             "-C\n#{store}\nset-agent\ntests/axes-edit\nclaude-opus\n--effort\nxhigh\n--chrome=true\n--ultracode=false\n--local\n"
   end
 
   test "set-agent can update project_dir without changing agent axes" do

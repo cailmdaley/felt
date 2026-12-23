@@ -918,6 +918,41 @@ func TestShuttleSetModel_RejectsUnknownAgent(t *testing.T) {
 	}
 }
 
+// Ultracode is its own switch: set, kept through an effort change, refused for
+// another harness with the block left as it was, and cleared.
+func TestShuttleSet_Ultracode(t *testing.T) {
+	t.Parallel()
+	env := testEnv(t)
+	dir, storage := newStore(t)
+	seedShuttleRole(t, storage, "f", felt.StatusActive, oneshot(), nil)
+	axes := func() shuttle.Axes {
+		t.Helper()
+		block, _, err := shuttle.BlockOf(mustRead(t, storage, "f"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return block.Axes()
+	}
+	for _, step := range []struct {
+		pair   []string
+		want   shuttle.Axes
+		refuse bool
+	}{
+		{[]string{"agent=claude-opus", "ultracode=true"}, shuttle.Axes{Ultracode: true}, false},
+		{[]string{"effort=max"}, shuttle.Axes{Effort: "max", Ultracode: true}, false},
+		{[]string{"agent=codex-sol"}, shuttle.Axes{Effort: "max", Ultracode: true}, true},
+		{[]string{"ultracode=false"}, shuttle.Axes{Effort: "max"}, false},
+	} {
+		out, err := runIn(t, env, dir, append([]string{"set", "f"}, step.pair...)...)
+		if (err != nil) != step.refuse {
+			t.Fatalf("set %v: %v\n%s", step.pair, err, out)
+		}
+		if got := axes(); got != step.want {
+			t.Fatalf("after set %v: %+v, want %+v", step.pair, got, step.want)
+		}
+	}
+}
+
 func TestShuttleSetAgent_AxesSurgical(t *testing.T) {
 	t.Parallel()
 	env := testEnv(t)

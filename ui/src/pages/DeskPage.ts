@@ -1,10 +1,8 @@
-import { conversationDevice } from '../board/conversationOpening.js'
 import { DeskKeyboard } from '../board/DeskKeyboard.js'
 import { deskOrder } from '../board/deskOrdering.js'
 import '../board/elements/post.css'
 import { KanbanSurfaceRenderer } from '../board/KanbanSurfaces.js'
 import { captureColumnScroll, restoreColumnScroll } from '../board/KanbanModalShared.js'
-import { HumanMessageIds } from '../board/humanMessageId.js'
 import { hasLiveWorker, type KanbanCard } from '../board/KanbanTypes.js'
 import { keyIntent } from '../board/keymap.js'
 import { stepRows } from '../board/search/stepRows.js'
@@ -71,6 +69,9 @@ const loadThreadPage = (): Promise<void> => threadPageCode ??= import('./ThreadP
   (error: unknown) => { threadPageCode = undefined; throw error },
 )
 
+/** The board's forms, React among them: read when a new thread is first asked for. */
+const loadForms = (): Promise<typeof import('../forms/mountForms.js')> => import('../forms/mountForms.js')
+
 const owned = (card: KanbanCard): Fiber => ({ uid: card.uid ?? card.id, host: card.originId })
 const same = (a: Fiber | undefined, b: Fiber): boolean => a?.uid === b.uid && a.host === b.host
 
@@ -92,8 +93,9 @@ const same = (a: Fiber | undefined, b: Fiber): boolean => a?.uid === b.uid && a.
  * ({@link PageActions}), and under the pointer or a key a row's acts stand in
  * for its age ({@link rowActs}). Tempered and discarded fibers are omitted by
  * the feed; outside Rex, a compact search bar backed by `/api/v1/palette`
- * searches all threads (including tempered), opening one beside the Desk, and
- * starts new capture sessions.
+ * searches all threads (including tempered), opening one beside the Desk, or
+ * takes its words to the new-thread form. `✶ New thread` opens that form, the
+ * board's own ({@link startThread}), as does an address with `new=<words>`.
  */
 export class DeskPage {
   readonly el = document.createElement('main')
@@ -106,7 +108,9 @@ export class DeskPage {
   private readonly opts: DeskPageOptions
   private readonly surfaces: KanbanSurfaceRenderer
   private readonly keyboard: DeskKeyboard
-  private readonly captureIds = new HumanMessageIds()
+  private readonly newButton = document.createElement('button')
+  /** The new-thread form is on its way. */
+  private starting = false
   private readonly acts: PageActions
   private readonly console: ConversationConsole
   private readonly unsubscribe: () => void
@@ -153,6 +157,7 @@ export class DeskPage {
     this.said.setAttribute('role', 'status')
     this.said.hidden = true
     this.buildDivider()
+    this.buildNewButton()
 
     const say = (text: string): void => this.say(text)
     this.console = new ConversationConsole({ base: opts.base, openWorker: workerOpener(opts.base, say), say })
@@ -176,10 +181,11 @@ export class DeskPage {
 
     if (!this.opts.route.inRex) {
       this.buildSearch()
+      this.searchEl!.append(this.newButton)
       this.el.append(this.status, this.searchEl!, this.deskEl, this.divider, this.threadPane, this.said)
       document.addEventListener('click', this.onDocumentClick)
     } else {
-      this.el.append(this.status, this.deskEl, this.divider, this.threadPane, this.said)
+      this.el.append(this.status, this.deskEl, this.divider, this.threadPane, this.newButton, this.said)
     }
 
     document.addEventListener('keydown', this.onKeydown)
@@ -188,6 +194,11 @@ export class DeskPage {
     this.unsubscribe = feed.subscribe(() => this.render(false))
     this.render()
     if (opts.route.fiber) this.show(opts.route.fiber)
+    if (opts.route.start !== undefined) {
+      // Once: a reload, or a back to this entry, is the Desk.
+      window.history.replaceState(window.history.state, '', pageHref(window.location.href, 'desk', opts.route.fiber))
+      void this.startThread(opts.route.start)
+    }
   }
 
   /**
@@ -572,7 +583,7 @@ export class DeskPage {
     captureBtn.append(captureTitle, captureBadge)
     captureBtn.addEventListener('click', () => {
       this.clearSearch()
-      void this.startCapture(query)
+      void this.startThread(query)
     })
     fragment.append(captureBtn)
 
@@ -595,31 +606,37 @@ export class DeskPage {
     this.searchResults.replaceChildren()
   }
 
-  /** Starts a thread from `prompt`. On a phone Rex there moves to it, since the page has no window of its own to show it in. */
-  private async startCapture(prompt: string): Promise<void> {
-    const phone = !conversationDevice().desktop
+  /**
+   * Opens the new-thread form the board's `✶` opens, over the Desk, holding
+   * `words`. Its code, React included, is read on the first press.
+   */
+  private async startThread(words = ''): Promise<void> {
+    if (this.starting) return
+    this.starting = true
+    this.newButton.setAttribute('aria-busy', 'true')
     try {
-      const response = await fetch(`${this.opts.base}/api/v1/capture`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt, message_id: this.captureIds.for(prompt), ...(phone ? { focus: true, platform: 'ios' } : {}) }),
-      })
-      if (response.ok) {
-        this.captureIds.sent()
-        const answer = await response.json().catch(() => ({})) as { went?: boolean }
-        this.say(phone && answer.went ? 'Started a new thread in Rex — tap ✓' : 'Started a new thread.')
-        return
-      }
-      let message = `Could not start capture (${response.status}).`
-      try {
-        const err = await response.json() as { error?: string; message?: string; reason?: string }
-        const detail = err.error ?? err.message ?? err.reason
-        if (detail) message = detail
-      } catch { /* ignore non-JSON body */ }
-      this.say(message)
-    } catch (error: unknown) {
-      this.say(error instanceof Error ? error.message : String(error))
+      const { openCapture } = await loadForms()
+      await openCapture({ shuttleBase: this.opts.base, board: this.feed.composite ?? undefined, start: { words }, onResult: text => this.say(text) })
+    } catch {
+      this.say('Couldn’t load the form; reload the page')
+    } finally {
+      this.starting = false
+      this.newButton.removeAttribute('aria-busy')
     }
+  }
+
+  private buildNewButton(): void {
+    const button = this.newButton
+    button.type = 'button'
+    button.className = 'pg-desk-new'
+    button.title = 'New thread — choose its agent, effort, machine and project'
+    const mark = document.createElement('span')
+    mark.textContent = '✶'
+    mark.setAttribute('aria-hidden', 'true')
+    button.append(mark, ' New thread')
+    // The press reads the code, so the form is on its way before the finger lifts.
+    button.addEventListener('pointerdown', () => { void loadForms().catch(() => { /* The click asks again and says so. */ }) })
+    button.addEventListener('click', () => { void this.startThread() })
   }
 
   /** The line between the Desk and the thread, which a drag moves, and ←, →, Home and End while it holds the focus: the Desk's share is kept for this browser. */

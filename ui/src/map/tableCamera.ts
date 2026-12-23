@@ -75,6 +75,11 @@ const FLAT_FAR = 0.34
 const EVEN = Math.tan(HIGH) / REACH
 /** Screen travel that leans by a radian, px. */
 const LEAN_PX = 170
+/** Screen travel that turns by a radian where one hand turns the map, px. */
+const TURN_PX = 200
+/** A key turns to the next of these, radians, and leans to the next of those. */
+const TURN_STEP = Math.PI / 12
+const TILT_STEP = 0.25
 /** A map let go this near to north, radians, or to its usual slope, comes to rest there. */
 export const NORTH_SNAP = 0.12
 export const TILT_SNAP = 0.08
@@ -194,14 +199,34 @@ export function tableMoves(vp: Viewport, limits: Limits, held?: number): Moves<T
   const reach = (dist: number): number => clamp(dist, limits.minDist, limits.maxDist)
   const move = (v: TableView, from: Point, to: Point, f: number, by = 0): TableView =>
     limit(hold(v, { ...v, dist: reach(v.dist * f), turn: by ? facing(v.turn - by) : v.turn }, vp, from, to, held ?? v.y), limits)
+  const lean = (v: TableView, dy: number): TableView => ({ ...v, tilt: tiltFor(pitchOf(v) + dy / LEAN_PX, v.dist) })
   return {
     pan: (v, from, to) => move(v, from, to, 1),
     zoomAbout: (v, p, f) => move(v, p, p, f),
     // The map turns and zooms as the fingers do on the glass, about the ground between them. Holding the ground under
     // each finger as well would make a plain twist over slanting land zoom, by three times where the eye is low.
     pinch: (v, a0, b0, a1, b1, twist) => move(v, mid(a0, b0), mid(a1, b1), span(a0, b0) / span(a1, b1), twist),
-    lean: (v, dy) => ({ ...v, tilt: tiltFor(pitchOf(v) + dy / LEAN_PX, v.dist) }),
+    lean,
+    // The near ground follows the hand across, and the eye goes the way two fingers would lean it.
+    orbit: (v, p, dx, dy) => {
+      const turned = dx ? move(v, p, p, 1, -dx / TURN_PX) : v
+      return dy ? lean(turned, dy) : turned
+    },
   }
+}
+
+/** One key's turn (`across`: 1 to the right) and lean (`up`: 1 toward the horizon), to the next even step, about `p`. */
+export function nudged(v: TableView, across: number, up: number, moves: Moves<TableView>, p: Point): TableView {
+  // Just past a step counts as on it.
+  const next = (at: number, by: number, way: number): number =>
+    way > 0 ? (Math.floor(at / by + 1e-3) + 1) * by : (Math.ceil(at / by - 1e-3) - 1) * by
+  let to = v
+  if (across) {
+    const turn = next(v.turn, TURN_STEP, across)
+    to = { ...moves.orbit(v, p, (turn - v.turn) * TURN_PX, 0), turn: facing(Math.abs(turn) < 1e-9 ? 0 : turn) }
+  }
+  if (up) to = { ...to, tilt: clamp(next(v.tilt, TILT_STEP, -up), -1, 1) + 0 }
+  return to
 }
 
 /** Where a map let go comes to rest: facing north and at its usual slope if it is all but there. */

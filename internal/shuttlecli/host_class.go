@@ -323,7 +323,7 @@ off, remove the key.`,
 					if err != nil {
 						return err
 					}
-					rec, _, err := registry.Resolve(args[0], "", false)
+					rec, _, err := registry.Resolve(args[0], shuttle.Axes{})
 					if err != nil {
 						return err
 					}

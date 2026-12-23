@@ -55,3 +55,18 @@ it('leaves Escape to a field that spends it: the add-path row closes, the dialog
   expect(cancel).toHaveBeenCalledOnce()
   expect(blockingDialogOpen()).toBe(true)
 })
+
+it('ends above a phone’s keyboard, and takes the whole screen again without one', async () => {
+  const view = Object.assign(new EventTarget(), { height: window.innerHeight, offsetTop: 0, scale: 1 })
+  vi.stubGlobal('visualViewport', view)
+  const dialog = await mount(<input aria-label="Title" />)
+  const room = () => [dialog.style.getPropertyValue('--app-dialog-room'), dialog.style.getPropertyValue('--app-dialog-top')]
+  const become = (next: Partial<typeof view>) => act(() => { Object.assign(view, next).dispatchEvent(new Event('resize')) })
+  expect(room()).toEqual(['', ''])
+  become({ height: 420, offsetTop: 30 })
+  expect(room()).toEqual(['420px', '30px'])
+  become({ height: 200, scale: 2 })
+  expect(room()).toEqual(['', ''])
+  become({ height: window.innerHeight, scale: 1, offsetTop: 0 })
+  expect(room()).toEqual(['', ''])
+})

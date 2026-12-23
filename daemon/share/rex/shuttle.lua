@@ -1017,6 +1017,17 @@ function M.setup(opts)
   })
 
   rex.action({
+    name = "shuttle_new_thread_form",
+    title = "Shuttle: New Thread Form…",
+    description = "Open the form that sets a new thread's agent, effort, host and project — in-app on Rex iOS.",
+    category = "Shuttle",
+    keywords = "shuttle new thread form agent model effort host machine project capture start",
+    run = function(ctx)
+      open_in_browser(ctx, "/desk?new=")
+    end,
+  })
+
+  rex.action({
     name = "shuttle_note",
     title = "Shuttle: Note…",
     description = "Keep a thought as a note under a thread. It starts nothing.",

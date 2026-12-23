@@ -47,6 +47,7 @@ export class ThreadSettings {
   private agentSelect: HTMLSelectElement | null = null
   private effortSelect: HTMLSelectElement | null = null
   private chromeToggle: HTMLInputElement | null = null
+  private ultracodeToggle: HTMLInputElement | null = null
   private hostMove: HostMoveControl | null = null
   private readonly onMoved: ((result: RehomeResult) => void) | undefined
   private agentsState: 'idle' | 'loading' | 'loaded' = 'idle'
@@ -162,7 +163,7 @@ export class ThreadSettings {
     statusEl.className = 'kbn-detail-save-status'
     statusEl.setAttribute('aria-live', 'polite')
 
-    // ── Agent / Effort / Chrome ────────────────────────────────────────────
+    // ── Agent / Effort / Chrome / Ultracode ────────────────────────────────
     const agentSelect = this.agentSelect = document.createElement('select')
     agentSelect.className = 'kbn-ctl-select kbn-ctl-agent-select'
     agentSelect.setAttribute('aria-label', 'Agent')
@@ -181,7 +182,12 @@ export class ThreadSettings {
     chrome.input.checked = this.card.shuttleChrome === true
     chrome.label.hidden = !chrome.input.checked
 
-    fields.append(ctlField('Agent', agentSelect, effortSelect, chrome.label))
+    const ultracode = ctlToggle('Ultracode', 'kbn-ctl-ultracode')
+    this.ultracodeToggle = ultracode.input
+    ultracode.input.checked = this.card.shuttleUltracode === true
+    ultracode.label.hidden = !ultracode.input.checked
+
+    fields.append(ctlField('Agent', agentSelect, effortSelect, chrome.label, ultracode.label))
 
     // ── Host (rehome) ──────────────────────────────────────────────────────
     const hostMove = this.hostMove = new HostMoveControl({
@@ -311,7 +317,7 @@ export class ThreadSettings {
   }
 
   private async ensureAgents(): Promise<void> {
-    if (this.agentsState !== 'idle' || !this.agentSelect || !this.effortSelect || !this.chromeToggle) return
+    if (this.agentsState !== 'idle' || !this.agentSelect || !this.effortSelect || !this.chromeToggle || !this.ultracodeToggle) return
     this.agentsState = 'loading'
     const sync = await loadAgentPicker({
       base: this.base,
@@ -320,11 +326,13 @@ export class ThreadSettings {
         agentSelect: this.agentSelect,
         effortSelect: this.effortSelect,
         chromeToggle: this.chromeToggle,
+        ultracodeToggle: this.ultracodeToggle,
       },
       current: () => ({
         agent: this.card.shuttleAgent ?? '',
         effort: this.card.shuttleEffort ?? '',
         chrome: this.card.shuttleChrome ?? false,
+        ultracode: this.card.shuttleUltracode ?? false,
       }),
       isDisposed: () => this.disposed,
       onUnavailable: (why) => {
@@ -347,6 +355,7 @@ export class ThreadSettings {
             ...('agent' in patch ? { shuttleAgent: patch.agent } : {}),
             ...('effort' in patch ? { shuttleEffort: patch.effort || undefined } : {}),
             ...('chrome' in patch ? { shuttleChrome: patch.chrome } : {}),
+            ...('ultracode' in patch ? { shuttleUltracode: patch.ultracode } : {}),
           }
           this.paintFacts()
         }
@@ -360,6 +369,7 @@ export class ThreadSettings {
         agent: this.card.shuttleAgent ?? '',
         effort: this.card.shuttleEffort ?? '',
         chrome: this.card.shuttleChrome ?? false,
+        ultracode: this.card.shuttleUltracode ?? false,
       })
     })
   }

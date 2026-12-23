@@ -23,7 +23,7 @@ func loadReg(t *testing.T) *AgentRegistry {
 func TestResolve_BareClaudeUsesRegistryDefaultEffort(t *testing.T) {
 	t.Parallel()
 	reg := loadReg(t)
-	base, eff, err := reg.Resolve("claude-opus", "", false)
+	base, eff, err := reg.Resolve("claude-opus", Axes{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -39,7 +39,7 @@ func TestResolve_BareClaudeUsesRegistryDefaultEffort(t *testing.T) {
 func TestResolve_ClaudeEffortValid(t *testing.T) {
 	t.Parallel()
 	reg := loadReg(t)
-	_, eff, err := reg.Resolve("claude-opus", "xhigh", false)
+	_, eff, err := reg.Resolve("claude-opus", Axes{Effort: "xhigh"})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -52,7 +52,7 @@ func TestResolve_EffortOutOfRange(t *testing.T) {
 	t.Parallel()
 	reg := loadReg(t)
 	// Copilot Grok caps at high; xhigh must be rejected.
-	_, _, err := reg.Resolve("pi-grok", "xhigh", false)
+	_, _, err := reg.Resolve("pi-grok", Axes{Effort: "xhigh"})
 	if err == nil || !strings.Contains(err.Error(), "not allowed") {
 		t.Fatalf("expected effort-out-of-range error, got: %v", err)
 	}
@@ -61,7 +61,7 @@ func TestResolve_EffortOutOfRange(t *testing.T) {
 func TestResolve_PiDefaultEffort(t *testing.T) {
 	t.Parallel()
 	reg := loadReg(t)
-	_, eff, err := reg.Resolve("pi-luna", "", false)
+	_, eff, err := reg.Resolve("pi-luna", Axes{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -74,7 +74,7 @@ func TestResolve_EffortUnsupported(t *testing.T) {
 	t.Parallel()
 	reg := loadReg(t)
 	// openrouter pi agents have no effort axis.
-	_, _, err := reg.Resolve("pi-kimi", "high", false)
+	_, _, err := reg.Resolve("pi-kimi", Axes{Effort: "high"})
 	if err == nil || !strings.Contains(err.Error(), "does not support an effort") {
 		t.Fatalf("expected effort-unsupported error, got: %v", err)
 	}
@@ -83,7 +83,7 @@ func TestResolve_EffortUnsupported(t *testing.T) {
 func TestResolve_ChromeOnNonClaudeRejected(t *testing.T) {
 	t.Parallel()
 	reg := loadReg(t)
-	_, _, err := reg.Resolve("codex-sol", "", true)
+	_, _, err := reg.Resolve("codex-sol", Axes{Chrome: true})
 	if err == nil || !strings.Contains(err.Error(), "chrome not supported") {
 		t.Fatalf("expected chrome-unsupported error, got: %v", err)
 	}
@@ -92,7 +92,7 @@ func TestResolve_ChromeOnNonClaudeRejected(t *testing.T) {
 func TestResolve_ChromeAxisExpands(t *testing.T) {
 	t.Parallel()
 	reg := loadReg(t)
-	base, eff, err := reg.Resolve("claude-opus", "", true)
+	base, eff, err := reg.Resolve("claude-opus", Axes{Chrome: true})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -104,10 +104,27 @@ func TestResolve_ChromeAxisExpands(t *testing.T) {
 	}
 }
 
+func TestResolve_UltracodeHoldsBesideMaxAndIsClaudeOnly(t *testing.T) {
+	t.Parallel()
+	reg := loadReg(t)
+	_, eff, err := reg.Resolve("claude-opus", Axes{Effort: "max", Ultracode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (Axes{Effort: "max", Ultracode: true}); eff != want {
+		t.Fatalf("effective axes = %+v, want %+v", eff, want)
+	}
+	for _, id := range []string{"codex-sol", "pi-luna"} {
+		if _, _, err := reg.Resolve(id, Axes{Ultracode: true}); err == nil || !strings.Contains(err.Error(), "ultracode not supported") {
+			t.Fatalf("%s: expected ultracode-unsupported error, got: %v", id, err)
+		}
+	}
+}
+
 func TestResolve_HeadlessAliasExpands(t *testing.T) {
 	t.Parallel()
 	reg := loadReg(t)
-	base, eff, err := reg.Resolve("claude-haiku-headless", "", false)
+	base, eff, err := reg.Resolve("claude-haiku-headless", Axes{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -118,7 +135,7 @@ func TestResolve_HeadlessAliasExpands(t *testing.T) {
 		t.Fatalf("expected headless:true from alias overlay, got %+v", eff)
 	}
 	// Headless composes with effort declared on the block.
-	_, eff2, err := reg.Resolve("claude-opus-headless", "max", false)
+	_, eff2, err := reg.Resolve("claude-opus-headless", Axes{Effort: "max"})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -136,7 +153,7 @@ func TestResolve_HeadlessAliasExpands(t *testing.T) {
 func TestResolve_UnknownAgent(t *testing.T) {
 	t.Parallel()
 	reg := loadReg(t)
-	_, _, err := reg.Resolve("nope", "", false)
+	_, _, err := reg.Resolve("nope", Axes{})
 	if err == nil || err.Error() != "nope is not an agent; `shuttle agents` lists them" {
 		t.Fatalf("expected the not-an-agent refusal, got: %v", err)
 	}

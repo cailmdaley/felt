@@ -15,7 +15,7 @@
 
 import type { JSX } from 'react'
 import { Dialog, DialogBackdrop, DialogContent, DialogTitle } from '@ui-sdk/react/dialog'
-import type { ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { injectStyles } from './injectStyles'
 
 /** Entrance keyframes and viewport geometry — the things inline styles
@@ -30,9 +30,10 @@ function injectAppDialogStyles(): void {
     /* GEOMETRY LIVES HERE, not in the inline style object beside it, for one
        reason: an inline style cannot be answered by a media query, and below
        700px this card stops being a centred sheet of paper and becomes the
-       whole screen. The paper — ground, border, shadow, type — stays inline;
+       whole screen. The paper — ground and type — stays inline;
        only the shape a viewport can argue with is written as a rule. */
     .app-dialog-card {
+      box-sizing: border-box;
       position: fixed;
       top: 50%;
       left: 50%;
@@ -41,7 +42,12 @@ function injectAppDialogStyles(): void {
          measure running past a readable line. */
       width: min(46rem, 92vw);
       max-height: 85vh;
+      border: 1px solid color-mix(in srgb, var(--kbn-graphite) 22%, transparent);
       border-radius: 4px;
+      box-shadow:
+        0 1px 0 color-mix(in srgb, var(--kbn-rag) 60%, transparent) inset,
+        0 14px 36px color-mix(in srgb, var(--kbn-shade) 26%, transparent),
+        0 2px 6px color-mix(in srgb, var(--kbn-shade) 12%, transparent);
       animation: app-dialog-card-in 160ms ease-out;
     }
     /* A card carrying its own two-column page rather than one stack of fields
@@ -55,15 +61,16 @@ function injectAppDialogStyles(): void {
     }
     @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
       .app-dialog-card {
-        top: 0;
+        top: var(--app-dialog-top, 0);
         left: 0;
         transform: none;
         width: 100%;
         /* dvh, not vh: the mobile browser's collapsing chrome makes vh taller
            than the screen, which puts the submit button under the fold at the
-           exact moment the keyboard is up. */
-        height: 100dvh;
-        max-height: 100dvh;
+           exact moment the keyboard is up. The keyboard itself changes neither
+           unit on an iPhone: useAboveKeyboard measures what it leaves. */
+        height: var(--app-dialog-room, 100dvh);
+        max-height: var(--app-dialog-room, 100dvh);
         border: none;
         border-radius: 0;
         box-shadow: none;
@@ -76,8 +83,14 @@ function injectAppDialogStyles(): void {
       .app-dialog-card textarea {
         font-size: var(--type-row);
       }
-      .app-dialog-card button {
+      .app-dialog-card button,
+      .app-dialog-card select,
+      .app-dialog-card .form-chrome {
         min-height: 44px;
+      }
+      .app-dialog-card .form-chrome input[type="checkbox"] {
+        width: 22px;
+        height: 22px;
       }
       /* The footer belongs to the BOTTOM EDGE, two ways, because a form can
          be shorter or taller than the screen and both must land right.
@@ -137,11 +150,6 @@ const appDialogContentStyles: React.CSSProperties = {
     'linear-gradient(315deg, color-mix(in srgb, var(--kbn-graphite) 2%, transparent) 0%, transparent 70%)',
   color: 'var(--kbn-graphite)',
   fontFamily: "var(--font-serif)",
-  border: '1px solid color-mix(in srgb, var(--kbn-graphite) 22%, transparent)',
-  boxShadow:
-    '0 1px 0 color-mix(in srgb, var(--kbn-rag) 60%, transparent) inset,' +
-    '0 14px 36px color-mix(in srgb, var(--kbn-shade) 26%, transparent),' +
-    '0 2px 6px color-mix(in srgb, var(--kbn-shade) 12%, transparent)',
   display: 'flex',
   flexDirection: 'column',
   overflow: 'hidden',
@@ -165,6 +173,31 @@ const headerRuleStyles: React.CSSProperties = {
   background:
     'linear-gradient(to right, transparent 0%, color-mix(in srgb, var(--kbn-owed) 0%, transparent) 6%,' +
     ' color-mix(in srgb, var(--kbn-owed) 55%, transparent) 50%, color-mix(in srgb, var(--kbn-owed) 0%, transparent) 94%, transparent 100%)',
+}
+
+/**
+ * The part of the screen a phone's keyboard leaves, as the card's own custom
+ * properties: the sheet ends above the keys, with its footer in reach.
+ */
+function useAboveKeyboard(): React.CSSProperties {
+  const [style, setStyle] = useState<React.CSSProperties>({})
+  useEffect(() => {
+    const view = window.visualViewport
+    if (!view) return
+    const measure = (): void => {
+      // Zoomed in, the viewport is a window onto the page and says nothing of a keyboard.
+      const covered = view.scale < 1.01 && window.innerHeight - view.height > 80
+      setStyle(covered ? { '--app-dialog-room': `${Math.round(view.height)}px`, '--app-dialog-top': `${Math.round(view.offsetTop)}px` } as React.CSSProperties : {})
+    }
+    measure()
+    view.addEventListener('resize', measure)
+    view.addEventListener('scroll', measure)
+    return () => {
+      view.removeEventListener('resize', measure)
+      view.removeEventListener('scroll', measure)
+    }
+  }, [])
+  return style
 }
 
 export interface AppDialogProps {
@@ -204,13 +237,14 @@ export function AppDialog({
   children,
 }: AppDialogProps): JSX.Element {
   injectAppDialogStyles()
+  const above = useAboveKeyboard()
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogBackdrop style={appDialogOverlayStyles} />
       <DialogContent
         initialFocus={initialFocus}
         className={wide ? 'app-dialog-card app-dialog-card-wide' : 'app-dialog-card'}
-        style={appDialogContentStyles}
+        style={{ ...appDialogContentStyles, ...above }}
       >
         <div style={headerStyles}>
           <div

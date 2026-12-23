@@ -666,7 +666,7 @@ func (a *app) checkArmable(block *shuttle.Block) error {
 		return err
 	}
 	// Delegate to the same resolution shuttle.Validate performs (named agent,
-	// or registry default when unnamed, together with effort/chrome), so a
+	// or registry default when unnamed, together with its axes), so a
 	// bare block on a host with no configured default fails open the same
 	// way install/create already tolerate it — no separate default-resolution
 	// logic here that could diverge from Validate's.

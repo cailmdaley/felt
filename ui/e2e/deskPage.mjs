@@ -111,6 +111,54 @@ try {
       assert.equal(shown(), null, 'the browser\'s back returns to the Desk')
     }
     assert.equal(await p.locator('.kbn-family').first().isVisible(), true)
+
+    // ✶ New thread is in reach wherever the Desk is scrolled, and opens the board's own form.
+    const start = p.getByRole('button', { name: 'New thread' })
+    await p.locator('.pg-desk').evaluate(el => { el.scrollTop = el.scrollHeight })
+    const reach = await start.boundingBox()
+    if (touch) {
+      assert.ok(reach.height >= 44 && reach.y + reach.height <= viewport.height, 'a thumb reaches the button at the end of the Desk')
+      const last = await p.locator('.pg-desk > .kbn-desk').evaluate(el => el.getBoundingClientRect().bottom)
+      assert.ok(last <= reach.y, 'and it covers nothing there')
+      await shot('end')
+    }
+    await (touch ? start.tap() : start.click())
+    const form = p.getByRole('dialog', { name: 'New idea', exact: true })
+    await form.waitFor()
+    if (touch) {
+      const small = await form.locator('select, button, input[type=text]').evaluateAll(els => els.filter(el => el.getBoundingClientRect().height < 44).map(el => el.className))
+      assert.deepEqual(small, [], 'every control is a thumb tall')
+      // iOS lays its keyboard over the page: only the visual viewport shrinks.
+      await p.evaluate(() => {
+        Object.defineProperty(window.visualViewport, 'height', { value: 430, configurable: true })
+        window.visualViewport.dispatchEvent(new Event('resize'))
+      })
+      await form.locator('textarea').fill('Compare the two calibration runs')
+      await p.waitForFunction(() => document.querySelector('.form-submit').getBoundingClientRect().bottom <= 430)
+      const words = await form.locator('textarea').boundingBox()
+      assert.ok(words.y >= 0 && words.y + 60 <= 430, 'the words show above the keyboard')
+      await shot('form-keys')
+      await p.evaluate(() => {
+        delete window.visualViewport.height
+        window.visualViewport.dispatchEvent(new Event('resize'))
+      })
+      await shot('form')
+    }
+    await form.locator('textarea').fill('Compare the two calibration runs')
+    await form.locator('.form-submit').click()
+    await form.waitFor({ state: 'detached' })
+    const asked = await p.evaluate(() => window.__harness.requests.filter(r => /\/api\/v1\/capture$/.test(r.url)).map(r => JSON.parse(r.body)))
+    assert.equal(asked.length, 1)
+    assert.equal(asked[0].prompt, 'Compare the two calibration runs')
+    assert.ok(asked[0].agent && asked[0].origin && asked[0].project_dir, 'the form names the agent, the host and the project')
+    assert.equal(asked[0].platform, touch ? 'ios' : undefined, 'a phone asks its own Rex to move there')
+    await p.locator('.pg-said').filter({ hasText: 'Started a new thread' }).waitFor()
+
+    // An address with `new` opens it too, with its words, once.
+    await p.goto(`${url}&new=Sort%20the%20masks`)
+    await form.waitFor()
+    assert.equal(await form.locator('textarea').inputValue(), 'Sort the masks')
+    assert.equal(new URL(p.url()).searchParams.has('new'), false, 'a reload is the Desk')
     assert.deepEqual(errors, [])
     console.log(`PASS desk page (${name})`)
     await context.close()

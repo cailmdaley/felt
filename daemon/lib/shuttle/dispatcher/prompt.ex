@@ -68,7 +68,8 @@ defmodule Shuttle.Dispatcher.Prompt do
 
     set =
       present(opts, :effort, &("effort=" <> q.(&1))) ++
-        present(opts, :chrome, fn _ -> "chrome=true" end)
+        present(opts, :chrome, fn _ -> "chrome=true" end) ++
+        present(opts, :ultracode, fn _ -> "ultracode=true" end)
 
     lines =
       [
@@ -78,7 +79,10 @@ defmodule Shuttle.Dispatcher.Prompt do
         "Headless: #{Keyword.get(opts, :headless, false)}",
         "Take: " <> Enum.join(take, " ")
       ] ++
-        if(set == [], do: [], else: ["Then: " <> shuttle <> " set <fiber id> " <> Enum.join(set, " ")])
+        if(set == [],
+          do: [],
+          else: ["Then: " <> shuttle <> " set <fiber id> " <> Enum.join(set, " ")]
+        )
 
     append_user_message(Enum.join(lines, "\n"), user_message: yap)
   end

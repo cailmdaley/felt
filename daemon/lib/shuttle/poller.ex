@@ -3615,6 +3615,7 @@ defmodule Shuttle.Poller do
           agent: Keyword.get(opts, :agent),
           effort: Keyword.get(opts, :effort),
           chrome: Keyword.get(opts, :chrome) == true,
+          ultracode: Keyword.get(opts, :ultracode) == true,
           host: state.own_host_id
         )
     end
@@ -4546,14 +4547,7 @@ defmodule Shuttle.Poller do
 
   @doc false
   def stop_watcher(meta) do
-    if is_pid(meta.pid) and Process.alive?(meta.pid) do
-      try do
-        WorkerWatcher.stop(meta.pid)
-      catch
-        :exit, {:noproc, _} -> :ok
-        :exit, :noproc -> :ok
-      end
-    end
+    if is_pid(meta.pid), do: WorkerWatcher.stop(meta.pid)
   end
 
   # `kill_session` stops the watcher before attempting the kill (see its own

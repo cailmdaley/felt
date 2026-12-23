@@ -152,10 +152,10 @@ func TestLoadAgentRegistry_MergeAddsNewID(t *testing.T) {
 		t.Fatalf("wrapper = %q, want the cli %q", rec.Wrapper, "mycli")
 	}
 	// A new user agent resolves like any other, constraints included.
-	if _, axes, err := reg.Resolve("my-agent", "", false); err != nil || axes.Effort != "high" {
+	if _, axes, err := reg.Resolve("my-agent", Axes{}); err != nil || axes.Effort != "high" {
 		t.Fatalf("Resolve(my-agent) = %+v, %v; want effort high", axes, err)
 	}
-	if _, _, err := reg.Resolve("my-agent", "xhigh", false); err == nil {
+	if _, _, err := reg.Resolve("my-agent", Axes{Effort: "xhigh"}); err == nil {
 		t.Fatal("effort outside the user record's levels must be rejected")
 	}
 }
@@ -336,7 +336,7 @@ func TestLoadAgentRegistry_DanglingAliasWarnsThenErrorsOnResolve(t *testing.T) {
 	if !warned(reg, "not-a-thing") {
 		t.Fatalf("expected a dangling-alias warning, got %v", reg.Warnings())
 	}
-	if _, _, err := reg.Resolve("ghost", "", false); err == nil {
+	if _, _, err := reg.Resolve("ghost", Axes{}); err == nil {
 		t.Fatal("resolving a dangling alias must error")
 	}
 }
@@ -412,7 +412,7 @@ func TestOverrides_PatchBuiltinDefaultEffort(t *testing.T) {
 	if sonnet := find(t, reg, "claude-sonnet"); sonnet.DefaultEffortSource != "" {
 		t.Fatalf("an unnamed agent must not be marked: %+v", sonnet)
 	}
-	_, axes, err := reg.Resolve("claude-opus", "", false)
+	_, axes, err := reg.Resolve("claude-opus", Axes{})
 	if err != nil || axes.Effort != "high" {
 		t.Fatalf("Resolve effort = %q, %v; want high", axes.Effort, err)
 	}
