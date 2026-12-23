@@ -4547,14 +4547,7 @@ defmodule Shuttle.Poller do
 
   @doc false
   def stop_watcher(meta) do
-    if is_pid(meta.pid) and Process.alive?(meta.pid) do
-      try do
-        WorkerWatcher.stop(meta.pid)
-      catch
-        :exit, {:noproc, _} -> :ok
-        :exit, :noproc -> :ok
-      end
-    end
+    if is_pid(meta.pid), do: WorkerWatcher.stop(meta.pid)
   end
 
   # `kill_session` stops the watcher before attempting the kill (see its own

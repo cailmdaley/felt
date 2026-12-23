@@ -35,11 +35,14 @@ defmodule Shuttle.WorkerWatcher do
   end
 
   @doc """
-  Stops the watcher gracefully.
+  Stops the watcher gracefully. One that has ended, or is ending by itself as it
+  is asked, is stopped too: with no time limit, that is all this can exit on.
   """
   @spec stop(GenServer.server()) :: :ok
   def stop(server) do
     GenServer.stop(server, :normal)
+  catch
+    :exit, _ended -> :ok
   end
 
   @doc "Rebind this observer without changing or stopping its backend worker."
