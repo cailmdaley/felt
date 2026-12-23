@@ -81,8 +81,7 @@ defmodule Shuttle.WorkerProcess do
   defp scan_as(runner, uid) do
     root = Shuttle.Env.app(:proc_root, "/proc")
 
-    if Shuttle.Env.app(:proc_scan, true) and
-         (Shuttle.Env.app(:os_type) || :os.type()) == {:unix, :linux} and Shuttle.FS.dir?(root) do
+    if proc?() do
       proc_scan(root, String.to_integer(uid))
     else
       case runner.cmd("ps", ["-ww", "-o", "pid=,ppid=,args=", "-U", uid],
@@ -193,6 +192,50 @@ defmodule Shuttle.WorkerProcess do
 
     seen = Enum.reduce(children, seen, &MapSet.put(&2, &1))
     collect_descendants(children ++ rest, by_parent, seen)
+  end
+
+  @doc """
+  The paths `pids` hold open: `/proc/<pid>/fd` on Linux, `lsof` elsewhere, and
+  `:unknown` when neither answers.
+  """
+  @spec open_files(Enumerable.t(integer()), module()) :: {:ok, [String.t()]} | :unknown
+  def open_files(pids, runner) do
+    root = Shuttle.Env.app(:proc_root, "/proc")
+
+    if proc?() do
+      proc_open_files(root, pids)
+    else
+      case runner.cmd("lsof", ["-nP", "-a", "-p", Enum.join(pids, ","), "-Fn"],
+             timeout_ms: @scan_timeout_ms
+           ) do
+        # lsof exits 1 when one of several pids has gone, and still lists the rest.
+        {"p" <> _ = output, _status} ->
+          {:ok, for("n" <> path <- String.split(output, "\n"), do: path)}
+
+        _ ->
+          :unknown
+      end
+    end
+  end
+
+  defp proc_open_files(root, pids) do
+    listed =
+      for pid <- pids,
+          dir = Path.join([root, to_string(pid), "fd"]),
+          {:ok, fds} <- [Shuttle.FS.ls(dir)],
+          do: Enum.map(fds, &Path.join(dir, &1))
+
+    if listed == [],
+      do: :unknown,
+      else:
+        {:ok, for(fd <- Enum.concat(listed), {:ok, path} <- [Shuttle.FS.read_link(fd)], do: path)}
+  end
+
+  @doc "Whether this host's processes are read from `/proc`."
+  def proc? do
+    Shuttle.Env.app(:proc_scan, true) and
+      (Shuttle.Env.app(:os_type) || :os.type()) == {:unix, :linux} and
+      Shuttle.FS.dir?(Shuttle.Env.app(:proc_root, "/proc"))
   end
 
   @doc """

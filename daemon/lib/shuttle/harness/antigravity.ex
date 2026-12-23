@@ -1,16 +1,18 @@
 defmodule Shuttle.Harness.Antigravity do
   @moduledoc """
-  Google's Antigravity CLI (`agy`). Its conversation id is reported after
-  launch, by the SessionStart hook its felt plugin turns into a `session_start`
-  line on the event stream (`shuttle hook antigravity`); agy cannot be handed
-  an id. The prompt is `-i`'s argument, effort is the model slug's suffix
+  Google's Antigravity CLI (`agy`). It cannot be handed a conversation id, so
+  the daemon reads the one it chose from agy's own files: the process holds
+  `presence/<id>.lock` for the conversation it has open, and each conversation
+  has a transcript under `brain/<id>/`. Hooks are no evidence here: agy runs
+  none for a conversation it opened before Google's service answered with its
+  feature flags. The prompt is `-i`'s argument, effort is the model slug's suffix
   (`gemini-4-neon-high`), and `--settings` answers the first-run questions for
   this session only. It reads `AGENTS.md`/`GEMINI.md`, not `CLAUDE.md`.
   """
 
   @behaviour Shuttle.Harness
 
-  alias Shuttle.{Agents, EventStream, FileTail, HarnessPaths, TranscriptUsage}
+  alias Shuttle.{Agents, EventStream, FileTail, HarnessPaths, TranscriptUsage, WorkerProcess}
 
   # The stream tail read for a conversation's session start.
   @events_tail_bytes 4_194_304
@@ -75,28 +77,105 @@ defmodule Shuttle.Harness.Antigravity do
     ])
   end
 
-  # The newest `session_start` this harness reported in `work_dir` since the
-  # dispatch, whose initial launch prompt carries the dispatch prompt's fiber
-  # line and whose id is not already owned by another worker.
+  # The conversation the worker's own agy has open, else the newest whose first
+  # line is this dispatch's prompt.
   @impl true
-  def find_session(work_dir, dispatched_after, opts) do
-    since = DateTime.to_unix(dispatched_after, :millisecond) - 5_000
-    fiber_id = Keyword.fetch!(opts, :fiber_id)
+  def find_session(_work_dir, dispatched_after, opts) do
     exclude = Keyword.get(opts, :exclude, MapSet.new())
 
-    session_starts()
-    |> Enum.find_value(:error, fn
-      %{"sessionId" => id, "cwd" => cwd, "timestamp" => at}
-      when is_binary(id) and is_binary(cwd) and is_integer(at) and at >= since ->
-        if not MapSet.member?(exclude, id) and
-             Shuttle.Harness.same_directory?(cwd, work_dir) and
-             mentions?(id, fiber_id),
-           do: {:ok, id}
+    with {:ok, id} <- open_conversation(opts),
+         false <- MapSet.member?(exclude, id) do
+      {:ok, id}
+    else
+      _ -> prompted_conversation(dispatched_after, opts[:fiber_id], exclude)
+    end
+  end
+
+  # agy keeps one lock, for the conversation on its screen: /clear and /resume
+  # move it. A worker's descendants may include an agy of its own, whose
+  # conversation another fiber's prompt or none began.
+  @impl true
+  def open_conversation(opts) do
+    case is_binary(opts[:session]) and (opts[:procs] || WorkerProcess.scan(opts[:runner])) do
+      {:ok, procs} ->
+        # Finding a worker's processes reads the whole table; a known
+        # conversation some agy still holds needs none of that.
+        known = opts[:known]
+        agys = for %{pid: pid, args: args} <- procs, args =~ ~r"^(\S*/)?agy(\s|$)", do: pid
+
+        if is_binary(known) and known in List.wrap(locked(agys, opts[:runner])),
+          do: {:ok, known},
+          else: worker_conversation(procs, opts)
 
       _ ->
-        nil
-    end)
+        :unknown
+    end
   end
+
+  defp locked(pids, runner) do
+    case WorkerProcess.open_files(pids, runner) do
+      {:ok, files} ->
+        for path <- files,
+            [_, id] <- [Regex.run(~r"/presence/([0-9a-f-]{36})\.lock$", path)],
+            uniq: true,
+            do: id
+
+      :unknown ->
+        :unknown
+    end
+  end
+
+  defp worker_conversation(procs, opts) do
+    with pids = WorkerProcess.descendant_pids(procs, opts[:session]),
+         false <- Enum.empty?(pids),
+         locked when is_list(locked) <- locked(pids, opts[:runner]) do
+      begun = Enum.filter(locked, &transcript/1)
+
+      case {begun, Enum.find(begun, &mentions?(&1, opts[:fiber_id]))} do
+        {[], _} -> :none
+        {_, id} when is_binary(id) -> {:ok, id}
+        {[id], _} -> {:ok, id}
+        _ -> :unknown
+      end
+    else
+      _ -> :unknown
+    end
+  end
+
+  defp prompted_conversation(dispatched_after, fiber_id, exclude) do
+    since = DateTime.add(dispatched_after, -5, :second)
+    root = transcript_root([])
+
+    started =
+      for {:ok, ids} <- [Shuttle.FS.ls(root)],
+          id <- ids,
+          not MapSet.member?(exclude, id),
+          path = transcript(id),
+          {:ok, %{mtime: mtime}} <- [Shuttle.FS.stat(path)],
+          NaiveDateTime.compare(NaiveDateTime.from_erl!(mtime), since) != :lt,
+          {:ok, at} <- [started_at(path)],
+          DateTime.compare(at, since) != :lt,
+          mentions?(id, fiber_id),
+          do: {DateTime.to_unix(at, :microsecond), id}
+
+    case Enum.max(started, fn -> nil end) do
+      {_, id} -> {:ok, id}
+      nil -> :error
+    end
+  end
+
+  # The first step's stamp comes before its text, so the head of the line is enough.
+  defp started_at(path) do
+    with {:ok, {:ok, head}} <- Shuttle.FS.open(path, [:read, :binary], &Shuttle.FS.read(&1, 512)),
+         [_, stamp] <- Regex.run(~r/"created_at":"([^"]+)"/, head),
+         {:ok, at, _} <- DateTime.from_iso8601(stamp) do
+      {:ok, at}
+    else
+      _ -> :error
+    end
+  end
+
+  defp transcript(id), do: Enum.find(transcript_globs(id, []), &Shuttle.FS.regular?/1)
 
   # This harness's session starts on the event stream, newest first: the live
   # file's tail, then (read only when the caller gets that far) the rotated

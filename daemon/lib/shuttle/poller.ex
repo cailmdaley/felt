@@ -1477,16 +1477,25 @@ defmodule Shuttle.Poller do
   # `session_capture_give_up_ms` since its launch (`started_at`, which an
   # adopted worker takes from its durable dispatch boundary); then the run is
   # concluded like an exit and the reason is recorded on the card. A stop that
-  # fails leaves the worker tracked, and the next retry tries again.
+  # fails leaves the worker tracked, and the next retry tries again. A harness
+  # whose processes show its conversation is stopped only when they show none
+  # begun (`:never_began`), however long it goes unattributed.
   defp transition_info({:identity_capture_failed, fiber_id, token, reason}, state) do
     case running_worker(state, fiber_id) do
       %{identity_token: ^token, session_uuid: nil} = worker when not is_nil(token) ->
         give_up_ms = Shuttle.Env.app(:session_capture_give_up_ms, @session_capture_give_up_ms)
+        cli = worker_cli(worker, cached_fiber(state, fiber_id))
 
-        if DateTime.diff(DateTime.utc_now(), worker.started_at, :millisecond) >= give_up_ms do
-          {:noreply, abandon_unattributed_worker(state, fiber_id, worker, token, reason)}
-        else
-          {:noreply, retry_identity_later(state, fiber_id, worker, token, reason)}
+        cond do
+          reason == :never_began ->
+            {:noreply, retry_unbegun_worker(state, fiber_id, worker, token)}
+
+          not Shuttle.Harness.shows_conversation?(cli) and
+              DateTime.diff(DateTime.utc_now(), worker.started_at, :millisecond) >= give_up_ms ->
+            {:noreply, abandon_unattributed_worker(state, fiber_id, worker, token, reason)}
+
+          true ->
+            {:noreply, retry_identity_later(state, fiber_id, worker, token, reason)}
         end
 
       _ ->
@@ -3186,7 +3195,8 @@ defmodule Shuttle.Poller do
         exclude = other_worker_sessions(state, binding, key)
 
         current =
-          reconcile_worker_session(binding, activity, meta, anchor, cli, exclude, procs)
+          open_conversation(state, meta, anchor, cli, exclude, procs) ||
+            reconcile_worker_session(binding, activity, meta, anchor, cli, exclude, procs)
 
         mirror = fiber && Shuttle.Continuation.resumable_session_id(fiber)
 
@@ -3265,6 +3275,27 @@ defmodule Shuttle.Poller do
     Shuttle.Harness.call(cli, :receiver_succession?, [], false) and
       not (is_nil(anchor) and Shuttle.Harness.call(cli, :identity, [], "assigned") == "reported")
   end
+
+  # The conversation on a worker's screen, when its processes show one: /clear
+  # or /resume there moves the worker to it. The poll waits for no `lsof`.
+  defp open_conversation(state, meta, anchor, cli, exclude, {:ok, list}) when is_binary(anchor) do
+    with true <- Shuttle.Harness.shows_conversation?(cli) and Shuttle.WorkerProcess.proc?(),
+         {:ok, id} <-
+           Shuttle.Harness.open_conversation(cli,
+             session: meta.session,
+             fiber_id: fiber_address(meta),
+             runner: state.runner,
+             procs: {:ok, list},
+             known: anchor
+           ),
+         false <- MapSet.member?(exclude, id) do
+      id
+    else
+      _ -> nil
+    end
+  end
+
+  defp open_conversation(_state, _meta, _anchor, _cli, _exclude, _procs), do: nil
 
   defp reconcile_worker_session(binding, activity, meta, anchor, cli, exclude, procs) do
     succeeded = Shuttle.SessionBinding.current(binding, anchor)
@@ -4039,6 +4070,54 @@ defmodule Shuttle.Poller do
       {{:error, stop_error}, state} ->
         Logger.error("#{fiber_address(worker)}: unattributed worker not stopped: #{stop_error}")
         retry_identity_later(state, fiber_id, running_worker(state, fiber_id), token, reason)
+    end
+  end
+
+  # The harness came up and began no conversation, so nothing is lost by
+  # stopping it: it gets one second try with the same launch message. When that
+  # one does not begin either, the card says so, whoever answers for the work is
+  # told, and the poll tries again after the preflight cooldown.
+  defp retry_unbegun_worker(state, fiber_id, worker, token) do
+    runtime_key = running_key(state, fiber_id)
+    name = worker.agent_id || worker.context_harness
+    log_unbegun_screen(state, fiber_id, worker)
+
+    case {stop_worker(state, fiber_id), get_in(worker, [:relaunch, :second_try])} do
+      {{{:error, stop_error}, state}, _} ->
+        Logger.error("#{fiber_id}: worker that never began not stopped: #{stop_error}")
+        retry_identity_later(state, fiber_id, running_worker(state, fiber_id), token, stop_error)
+
+      {{{:ok, _}, state}, true} ->
+        text =
+          "#{name} opened twice and never began a conversation. Google's service may be " <>
+            "down, or agy may be signed out on this host. Shuttle tries again in a few minutes."
+
+        Logger.warning("#{fiber_address(worker)}: #{text}")
+        state = record_dispatch_failure(state, worker, {:never_began, text})
+        {entries, _live, _reachable} = cached_thread_inputs(state)
+        Shuttle.Threads.Results.report_unbegun(worker, text, entries)
+        conclude_worker_exit(state, runtime_key, worker)
+
+      {{{:ok, _}, state}, _} ->
+        case fetch_fiber_full(fiber_id, state) do
+          {:ok, %{"status" => "active"} = fiber} ->
+            Logger.warning("#{fiber_address(worker)}: #{name} began no conversation; second try")
+            opts = Keyword.put(worker[:relaunch] || [], :second_try, true)
+            elem(Launch.do_dispatch_fiber(state, fiber, opts), 0)
+
+          _ ->
+            conclude_worker_exit(state, runtime_key, worker)
+        end
+    end
+  end
+
+  defp log_unbegun_screen(state, fiber_id, worker) do
+    harness = Shuttle.Harness.module(worker_cli(worker, cached_fiber(state, fiber_id)))
+
+    with {:none, screen} <-
+           Shuttle.Terminal.answer_startup(state.runner, worker.session, harness) do
+      tail = screen |> Shuttle.Terminal.screen_tail() |> Enum.join("\n")
+      Logger.warning("#{fiber_id} began no conversation; its screen shows:\n#{tail}")
     end
   end
 

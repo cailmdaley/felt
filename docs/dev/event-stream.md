@@ -148,8 +148,12 @@ Resume-to-fresh fallback signals live under the host data directory, keyed by th
 Re-adoption restores their monitor or observes an already-started fallback; an observed fallback invalidates the in-memory predecessor even when clearing the durable UUID fails.
 Successful capture records explicit fallback completion only after the acquired UUID is persisted.
 Session succession alone cannot complete a pending fallback; later restarts keep the acquired identity only when acquisition completed.
-Capture attempts time out after two minutes and retry after 30 seconds while the worker remains unattributed.
-A worker still unattributed 30 minutes after its launch (an adopted worker counts from its recorded dispatch) is stopped and its run concluded as an exit: a standing constitution re-arms for its next tick, a oneshot is eligible again, and the card's dispatch error says the worker was stopped without its session and why.
+Capture attempts time out after three minutes and retry after 30 seconds while the worker remains unattributed.
+Antigravity's processes show which conversation they have open, so its attempt can end knowing that none has begun.
+That worker is stopped and launched once more with the same launch message.
+If the second begins nothing either, its card's dispatch error says so, its orchestrator's session is woken (top-level work posts to the human instead), an unread launch message is left in the fiber's inbox, and the poll tries again after the five-minute preflight cooldown.
+While its processes cannot be read, an Antigravity worker is never stopped for want of a session.
+A Codex or Pi worker still unattributed 30 minutes after its launch (an adopted worker counts from its recorded dispatch) is stopped and its run concluded as an exit: a standing constitution re-arms for its next tick, a oneshot is eligible again, and the card's dispatch error says the worker was stopped without its session and why.
 The owner snapshot and board expose `identity_pending` (Identifying session) or `identity_failed` (Session attribution failed), never Working, for that live worker.
 A timeout also carries `identity_error`; the failure remains visible during retries until acquisition succeeds.
 An existing-worker claim with an explicit UUID repairs missing identity without moving `dispatched_at` or replacing an already-known UUID.

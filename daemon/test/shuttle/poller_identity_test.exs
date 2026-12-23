@@ -2,6 +2,35 @@ defmodule Shuttle.PollerIdentityTest do
   # The Poller: worker identity capture, successors and resume fallback.
   use Shuttle.Test.PollerCase, async: true
 
+  # An agy that comes up in its terminal, takes a conversation and begins nothing.
+  defmodule UnbegunAgyRunner do
+    @conversation "0e0b16af-e978-43da-82b1-6ee648b0144c"
+
+    def cmd("tmux", args, opts) do
+      result = Shuttle.Test.FeltStoreRunner.cmd("tmux", args, opts)
+      proc = Shuttle.Env.app(:proc_root)
+
+      cond do
+        "new-session" in args ->
+          session = Enum.at(args, Enum.find_index(args, &(&1 == "-s")) + 1)
+          script = List.last(args)
+          File.mkdir_p!(Path.join(proc, "launches"))
+          File.cp!(script, Path.join([proc, "launches", Path.basename(script)]))
+          Shuttle.PollerIdentityTest.fake_agy!(proc, session, @conversation)
+
+        "kill-session" in args ->
+          Enum.each(["812", "901"], &File.rm_rf!(Path.join(proc, &1)))
+
+        true ->
+          :ok
+      end
+
+      result
+    end
+
+    def cmd(command, args, opts), do: Shuttle.Test.FeltStoreRunner.cmd(command, args, opts)
+  end
+
   test "fresh dispatch replaces a predecessor before binding persistence runs" do
     id = "tests/fresh-binding"
     now = System.system_time(:millisecond)
@@ -1724,5 +1753,164 @@ defmodule Shuttle.PollerIdentityTest do
     assert Poller.session_uuid(poller, child_id) == nil
     assert get_in(MockRunner.fiber(child_id), ["shuttle", "runtime", "session_uuid"]) == nil
     assert Poller.session_uuid(poller, parent_id) == parent_uuid
+  end
+
+  describe "an Antigravity worker whose hooks never fire" do
+    setup do
+      root = MockRunner.felt_root()
+      proc = Path.join(root, "proc")
+      brain = Path.join(root, "agy-brain")
+      File.mkdir_p!(proc)
+      Env.put_env("SHUTTLE_ANTIGRAVITY_BRAIN_DIR", brain)
+      Env.put_app_env(:proc_root, proc)
+      Env.put_app_env(:proc_scan, true)
+      Env.put_app_env(:os_type, {:unix, :linux})
+      Env.put_app_env(:session_bindings_source, fn -> Shuttle.SessionBinding.new() end)
+      Env.put_app_env(:session_capture_timeout_ms, 200)
+      Env.put_app_env(:session_capture_poll_ms, 5)
+      Env.put_app_env(:session_capture_give_up_ms, 0)
+      %{root: root, proc: proc, brain: brain}
+    end
+
+    test "is known by the conversation its process holds, and follows a /resume", context do
+      id = "tests/agy-no-hooks"
+
+      [first, second] = [
+        "bfe91344-8b04-4498-b258-8366eb524aea",
+        "88a87697-d746-4829-920d-dfbe24b67a74"
+      ]
+
+      poller = adopt_agy!(context, id, first)
+      # The human typed the first line: it names no fiber.
+      begin!(context, first, "you there?")
+
+      assert_eventually(fn -> assert Poller.session_uuid(poller, id) == first end)
+
+      begin!(context, second, "an older conversation")
+      hold!(context.proc, second)
+      sync_poll_cycle!(poller)
+      assert Poller.session_uuid(poller, id) == second
+      assert get_in(MockRunner.fiber(id), ["shuttle", "runtime", "session_uuid"]) == second
+      assert FiberUid.session(id) in MockRunner.tmux_sessions()
+    end
+
+    test "is never stopped while its processes do not say", context do
+      id = "tests/agy-unreadable"
+      poller = adopt_agy!(context, id, nil)
+      File.rm_rf!(Path.join(context.proc, "901"))
+      File.rm_rf!(Path.join(context.proc, "812"))
+
+      assert_eventually(fn ->
+        assert {:ok, %{fibers: [%{runtime: %{phase: "identity_failed"}}]}} =
+                 Poller.cached_fiber_documents(poller)
+      end)
+
+      assert FiberUid.session(id) in MockRunner.tmux_sessions()
+    end
+
+    @tag :timing
+    test "is started once more when it begins nothing, then reported", context do
+      id = "tests/agy-never-began"
+      Env.put_app_env(:felt_runner, MockRunner)
+
+      Env.start_scoped!(
+        {Shuttle.EventStream,
+         name: :unbegun_agy_events,
+         events_file: Path.join(context.root, "events.jsonl"),
+         poll_interval_ms: 60_000},
+        Shuttle.EventStream
+      )
+
+      MockRunner.set_fiber(id, make_fiber(id))
+      MockRunner.set_shuttle(id, "kind: oneshot\nagent: agy-neon\nproject_dir: #{context.root}\n")
+
+      {:ok, poller} =
+        start_poller!(
+          runner: UnbegunAgyRunner,
+          own_host_id: "test-host",
+          poll_interval_ms: 60_000,
+          max_concurrent_workers: 0,
+          felt_stores: [context.root]
+        )
+
+      settle_poller!(poller)
+
+      assert {:ok, _} =
+               Poller.dispatch_fiber(poller, id, force: true, user_message: "Read Henry's DM")
+
+      assert_eventually(fn ->
+        assert {:ok, %{fibers: [%{dispatch_error: error}]}} =
+                 Poller.cached_fiber_documents(poller)
+
+        assert error =~ "never began a conversation"
+      end)
+
+      assert :sys.get_state(poller).running == %{}
+      assert [first, second] = File.ls!(Path.join(context.proc, "launches"))
+
+      for script <- [first, second],
+          do: assert(File.read!(Path.join([context.proc, "launches", script])) =~ "Henry")
+
+      # Top-level work has no orchestrator to wake, so the human is told, and the
+      # message no conversation read waits for the fiber's next worker.
+      assert_eventually(fn ->
+        said = for {"shuttle", args} <- MockRunner.commands(), do: Enum.join(args, " ")
+        assert Enum.any?(said, &(&1 =~ "post" and &1 =~ "never began" and &1 =~ "--to human"))
+        assert Enum.any?(said, &(&1 =~ "context-mailbox put" and &1 =~ "Read Henry's DM"))
+      end)
+    end
+  end
+
+  defp adopt_agy!(context, id, conversation) do
+    MockRunner.set_fiber(id, make_fiber(id))
+
+    MockRunner.set_shuttle(
+      id,
+      "kind: oneshot\nagent: agy-neon\nproject_dir: #{context.root}\nruntime:\n  dispatched_at: #{DateTime.to_iso8601(DateTime.utc_now())}\n"
+    )
+
+    MockRunner.add_tmux_session(FiberUid.session(id))
+    fake_agy!(context.proc, FiberUid.session(id), conversation)
+
+    {:ok, poller} =
+      start_poller!(
+        runner: MockRunner,
+        own_host_id: "test-host",
+        poll_interval_ms: 60_000,
+        max_concurrent_workers: 0,
+        felt_stores: [context.root]
+      )
+
+    settle_poller!(poller)
+    poller
+  end
+
+  # A worker's shell and the agy under it, as /proc shows them.
+  @doc false
+  def fake_agy!(proc, session, conversation) do
+    script = "/tmp/shuttle-run-#{session}.42.sh"
+
+    for {pid, ppid, args} <- [{812, 1, "bash -l #{script}"}, {901, 812, "agy -i hello"}] do
+      dir = Path.join(proc, to_string(pid))
+      File.mkdir_p!(Path.join(dir, "fd"))
+      File.write!(Path.join(dir, "stat"), "#{pid} (x) S #{ppid} 0 0")
+      File.write!(Path.join(dir, "cmdline"), String.replace(args, " ", <<0>>))
+    end
+
+    if conversation, do: hold!(proc, conversation)
+  end
+
+  defp hold!(proc, conversation) do
+    fd = Path.join([proc, "901", "fd", "33"])
+    File.rm(fd)
+    File.ln_s!("/home/me/.gemini/antigravity-cli/presence/#{conversation}.lock", fd)
+  end
+
+  defp begin!(context, conversation, text) do
+    logs = Path.join([context.brain, conversation, ".system_generated", "logs"])
+    File.mkdir_p!(logs)
+
+    step = %{"created_at" => "2026-12-23T19:46:21Z", "type" => "USER_INPUT", "content" => text}
+    File.write!(Path.join(logs, "transcript_full.jsonl"), Jason.encode!(step) <> "\n")
   end
 end
