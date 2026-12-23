@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest'
 import fc from 'fast-check'
 import { visibleRect, type Insets } from './camera.js'
-import { centreOn, corners, distFor, ensureVisible, fitPlaces, limitsFor, tween, uppOf, type Place, type Scene } from './framing.js'
+import { centreOn, corners, distFor, ensureVisible, fitPlaces, limitsFor, opening, tween, uppOf, type Place, type Scene } from './framing.js'
 import { settle, tableToScreen, type Heights, type TableView } from './tableCamera.js'
 
 const opts = { seed: 20261222, numRuns: 200 }
@@ -64,6 +64,21 @@ describe('framing', () => {
         const v = fitPlaces(corners(world), s)!
         expect(v.dist).toBeLessThan(s.limits.maxDist)
         for (const c of corners(world)) expect(shown(v, c, s)).toBe(true)
+      }),
+      { ...opts, numRuns: 40 },
+    )
+  })
+
+  it('opens on the whole world, or nearer over its middle where the screen is tall', () => {
+    const land = corners({ minX: -80, maxX: 80, minZ: -80, maxZ: 80 })
+    fc.assert(
+      fc.property(scene, s => {
+        const r = visibleRect(s.vp, s.insets)!
+        const [all, v] = [fitPlaces(land, s)!, opening(land, s)!]
+        if (r.x1 - r.x0 >= r.y1 - r.y0) return void expect(v).toEqual(all)
+        expect(v.dist).toBeGreaterThanOrEqual(all.dist * 0.8 - 1e-6)
+        expect(v.dist).toBeLessThanOrEqual(all.dist + 1e-6)
+        expect(shown(v, { x: 0, y: alps(0, 0), z: 0 }, s)).toBe(true)
       }),
       { ...opts, numRuns: 40 },
     )

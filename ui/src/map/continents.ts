@@ -47,8 +47,9 @@ const ISLET = 0.012
 /** Open water kept between continents, and around an island, in tiles. */
 const STRAIT = 7
 const SOUND = 2
-/** How much sooner land moors north or south of its place than beside it: a phone is tall. */
-const TALL = 1.8
+/** How wide the world is for its height: it has to fill a desktop and still fit a phone. */
+const WIDE = 1.1
+const GOLDEN = Math.PI * (3 - Math.sqrt(5))
 
 type P = { x: number; z: number }
 const keyOf = (q: number, r: number): number => (q + 4096) * 8192 + (r + 4096)
@@ -119,7 +120,7 @@ function gather(countries: readonly Country[], w: Float64Array): number[][] {
   }
 }
 
-/** The members' middles, close where they are tied and apart where they aren't, the longest way north to south. */
+/** The members' middles, close where they are tied and apart where they aren't. The longest way leans off north, some to one side and some to the other. */
 function spread(members: readonly number[], countries: readonly Country[], w: Float64Array): P[] {
   const n = countries.length
   const R = members.map((i) => Math.sqrt((countries[i]!.tiles * ROOT3 * 1.5) / Math.PI))
@@ -147,12 +148,18 @@ function spread(members: readonly number[], countries: readonly Country[], w: Fl
   let [xx, xz, zz, x, z, m] = [0, 0, 0, 0, 0, 0]
   at.forEach((p, k) => ((x += p.x * R[k]! ** 2), (z += p.z * R[k]! ** 2), (m += R[k]! ** 2)))
   for (const p of at) (xx += (p.x - x / m) ** 2), (xz += (p.x - x / m) * (p.z - z / m)), (zz += (p.z - z / m) ** 2)
-  const turn = Math.PI / 2 - Math.atan2(2 * xz, xx - zz) / 2
+  const lean = 2 * hash(`lean:${countries[members[0]!]!.uid}`) - 1
+  const turn = Math.PI / 2 + Math.sign(lean) * (0.25 + 0.65 * Math.abs(lean)) - Math.atan2(2 * xz, xx - zz) / 2
   const [c, s] = [Math.cos(turn), Math.sin(turn)]
   return at.map((p) => ({ x: p.x * c - p.z * s, z: p.x * s + p.z * c }))
 }
 
 const place = (q: number, r: number): P => ({ x: ROOT3 * (q + r / 2), z: 1.5 * r })
+
+const middleOf = (land: readonly Tile[]): P => {
+  const at = land.map((t) => place(t.q, t.r))
+  return { x: at.reduce((s, p) => s + p.x, 0) / at.length, z: at.reduce((s, p) => s + p.z, 0) / at.length }
+}
 
 /** Uncover the lowest-lying `count` tiles of a hidden landscape, spreading from its middle. */
 function uncover(count: number, middles: readonly P[], radii: readonly number[], uid: string): Tile[] {
@@ -280,27 +287,32 @@ export function territories(countries: readonly Country[], links: readonly Tie[]
     }
     return to
   }
-  /** Slide a landmass to the nearest free water to where it is wanted. */
-  const moor = (land: readonly Tile[], want: P, gap: number, squash: number): Tile => {
+  /** The world so far: its edges, its middle and how much land it holds. */
+  const world = { x0: 0, x1: 0, z0: 0, z1: 0, x: 0, z: 0, tiles: 0 }
+  /** How far the world would reach, as the height of a frame `WIDE` times as wide, with a stretch of land added. */
+  const reach = (x0: number, x1: number, z0: number, z1: number): number =>
+    Math.max((Math.max(world.x1, x1) - Math.min(world.x0, x0)) / WIDE, Math.max(world.z1, z1) - Math.min(world.z0, z0))
+  /** Slide a landmass to the free water where it suits best: `cost` weighs its middle and how far the world then reaches. */
+  const moor = (land: readonly Tile[], gap: number, cost: (middle: P, reach: number) => number): Tile => {
     const index = new Set(land.map((t) => keyOf(t.q, t.r)))
     const shore = land.filter((t) => AROUND.some(([dq, dr]) => !index.has(keyOf(t.q + dq, t.r + dr))))
-    const mid = land.reduce((s, t) => ({ x: s.x + place(t.q, t.r).x / land.length, z: s.z + place(t.q, t.r).z / land.length }), {
-      x: 0,
-      z: 0,
-    })
+    const mid = middleOf(land)
+    const at = shore.map((t) => place(t.q, t.r))
+    const [x0, x1] = [Math.min(...at.map((p) => p.x)), Math.max(...at.map((p) => p.x))]
+    const [z0, z1] = [Math.min(...at.map((p) => p.z)), Math.max(...at.map((p) => p.z))]
     let best: Tile = { q: 0, r: 0 }
-    let cost = Infinity
+    let least = Infinity
     const span = 90
     for (let r = -span; r <= span; r += 2)
       for (let q = -span; q <= span; q += 2) {
         const p = place(q, r)
-        const c = Math.hypot((mid.x + p.x - want.x) * squash, mid.z + p.z - want.z)
-        if (c >= cost) continue
+        const c = cost({ x: mid.x + p.x, z: mid.z + p.z }, reach(x0 + p.x, x1 + p.x, z0 + p.z, z1 + p.z))
+        if (c >= least) continue
         let clear = true
         for (let i = 0; clear && i < shore.length; i++)
           if ((taken.get(keyOf(shore[i]!.q + q, shore[i]!.r + r)) ?? 0) >= gap) clear = false
         if (clear) {
-          cost = c
+          least = c
           best = { q, r }
         }
       }
@@ -308,14 +320,14 @@ export function territories(countries: readonly Country[], links: readonly Tie[]
   }
   /** Mark water by how near land it is, the nearest highest, so a gap of n tiles reads as < n. */
   const claim = (land: readonly Tile[]): void => {
-    const reach = STRAIT
+    const far = STRAIT
     for (const t of land)
-      for (let dr = -reach; dr <= reach; dr++)
-        for (let dq = -reach; dq <= reach; dq++) {
+      for (let dr = -far; dr <= far; dr++)
+        for (let dq = -far; dq <= far; dq++) {
           const d = Math.max(Math.abs(dq), Math.abs(dr), Math.abs(dq + dr))
-          if (d > reach) continue
+          if (d > far) continue
           const k = keyOf(t.q + dq, t.r + dr)
-          if ((taken.get(k) ?? 0) < reach + 1 - d) taken.set(k, reach + 1 - d)
+          if ((taken.get(k) ?? 0) < far + 1 - d) taken.set(k, far + 1 - d)
         }
   }
   const settle = (land: readonly Tile[], shares: Map<string, Tile[]>, by: Tile, continent: number): void => {
@@ -325,17 +337,40 @@ export function territories(countries: readonly Country[], links: readonly Tie[]
       middle.set(id, { x: at.x / moved.length, z: at.z / moved.length })
       out.push({ id, continent, tiles: moved })
     }
-    claim(land.map((t) => ({ q: t.q + by.q, r: t.r + by.r })))
+    const moved = land.map((t) => ({ q: t.q + by.q, r: t.r + by.r }))
+    claim(moved)
+    for (const t of moved) {
+      const p = place(t.q, t.r)
+      world.x0 = Math.min(world.x0, p.x)
+      world.x1 = Math.max(world.x1, p.x)
+      world.z0 = Math.min(world.z0, p.z)
+      world.z1 = Math.max(world.z1, p.z)
+      world.tiles++
+      world.x += (p.x - world.x) / world.tiles
+      world.z += (p.z - world.z) / world.tiles
+    }
   }
+  const whole = Math.sqrt((total * ROOT3 * 1.5) / Math.PI)
+  /** The way the second continent lies: somewhere in one quarter of the compass, and the third across the equator from it. */
+  const lie = 4 * hash(`home:${all[0]?.uid}`)
+  const quarter = Math.floor(lie)
+  const first = (Math.PI / 2) * (quarter + 0.35 + 0.3 * (lie % 1))
   groups.forEach((g, n) => {
     const members = g.map((i) => main[i]!)
     const radii = members.map((c) => Math.sqrt((c.tiles * ROOT3 * 1.5) / Math.PI))
     const count = members.reduce((s, c) => s + c.tiles, 0)
     const land = uncover(count, spread(g, main, w), radii, members[0]!.uid)
-    const to = pull(new Set(members.map((c) => c.id)))
-    const sum = to.reduce((s, t) => s + t.w, 0)
-    const want = to.reduce((s, t) => ({ x: s.x + (t.at.x * t.w) / sum, z: s.z + (t.at.z * t.w) / sum }), { x: 0, z: 0 })
-    settle(land, share(land, members, links), moor(land, { x: want.x * 0.3, z: want.z * 0.3 }, 1, TALL), n)
+    // The largest lies across the equator. The rest close in on it, each from its own
+    // side, a golden angle on from the last: no two crowd, both hemispheres have land,
+    // and none changes sides as the notes grow.
+    const bearing = first + (quarter % 2 ? 1 : -1) * (n - 1) * GOLDEN
+    const want = n ? { x: WIDE * whole * Math.cos(bearing), z: whole * Math.sin(bearing) } : { x: 0, z: 0 }
+    const by = moor(land, 1, (at, reach) => {
+      const near = 0.6 * Math.hypot(at.x - want.x, at.z - want.z)
+      const tilt = Math.abs(world.z * world.tiles + at.z * count) / (world.tiles + count)
+      return n ? near + reach + 0.5 * tilt : near
+    })
+    settle(land, share(land, members, links), by, n)
   })
   let last: P | null = null
   all
@@ -354,7 +389,7 @@ export function territories(countries: readonly Country[], links: readonly Tie[]
       const to = pull(new Set([c.id])).sort((a, b) => b.w - a.w)[0]
       // Chained off the one before, unless it cites a coast of its own.
       const want: P = last && (!to || n % 4) ? last : (to?.at ?? middle.get(all[0]!.id)!)
-      settle(land, new Map([[c.id, land]]), moor(land, want, STRAIT + 1 - SOUND, TALL), groups.length + n)
+      settle(land, new Map([[c.id, land]]), moor(land, STRAIT + 1 - SOUND, (at, reach) => Math.hypot(at.x - want.x, at.z - want.z) + 3 * reach), groups.length + n)
       last = middle.get(c.id)!
     })
   return out

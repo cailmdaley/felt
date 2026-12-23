@@ -84,4 +84,17 @@ describe('laying out continents', () => {
     expect(out.get('c3')!.continent).not.toBe(out.get('c1')!.continent)
     expect(out.get('c0')!.continent).not.toBe(out.get('c1')!.continent)
   })
+
+  it('lays several continents about as wide as they are tall, with land on both sides of the equator', () => {
+    for (let n = 0; n < 12; n++) {
+      const countries = [200, 170, 150, 90, 20].map((tiles, i) => ({ id: `c${i}`, uid: `${n}-${i}`, born: i, tiles }))
+      const at = territories(countries, [tie('c0', 'c4', 3)]).flatMap((t) => t.tiles.map((p) => ({ x: Math.sqrt(3) * (p.q + p.r / 2), z: 1.5 * p.r })))
+      const span = (k: 'x' | 'z'): number => Math.max(...at.map((p) => p[k])) - Math.min(...at.map((p) => p[k]))
+      expect(span('x') / span('z')).toBeGreaterThan(0.65)
+      expect(span('x') / span('z')).toBeLessThan(1.9)
+      const north = at.filter((p) => p.z < 0).length / at.length
+      expect(north).toBeGreaterThan(0.25)
+      expect(north).toBeLessThan(0.75)
+    }
+  })
 })
