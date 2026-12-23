@@ -46,7 +46,7 @@ const view = o => o.ev(() => document.querySelector('.pg-map').dataset.view)
   await p.mouse.move(640, 480); await p.mouse.down({ button: 'right' }); await p.mouse.move(800, 480, { steps: 8 }); await p.mouse.move(800, 360, { steps: 8 }); await p.mouse.up({ button: 'right' })
   await say('right drag'); await shot('1right')
   await p.locator('.map-compass').click(); await say('north')
-  await p.keyboard.down('Shift'); for (let i = 0; i < 6; i++) await p.mouse.wheel(-40, 0); await p.keyboard.up('Shift'); await say('shift scroll')
+  await p.mouse.move(640, 480); await p.keyboard.down('Shift'); for (let i = 0; i < 6; i++) await p.mouse.wheel(-40, 0); await p.keyboard.up('Shift'); await say('shift scroll')
   await p.locator('.map-compass').click(); await say('north')
   log('desk', 'gesture', await ev(async () => {
     const c = document.querySelector('.map-canvas'), nap = () => new Promise(r => setTimeout(r, 25))
