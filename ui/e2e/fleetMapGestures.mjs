@@ -168,7 +168,7 @@ try {
   await hands({ x: 195, y: 300, gap: 120 }, { x: 195, y: 640, gap: 120 })
   await settled(p)
   after = await readView(p)
-  assert.ok(pitchOf(after) > 1.3, `sliding down looks from above (${pitchOf(after)})`)
+  assert.ok(pitchOf(after) > 1.15, `sliding down looks from above (${pitchOf(after)})`)
 
   // The compass is a thumb's size, and a tap faces north from the usual slope.
   const c = await compass()
@@ -178,6 +178,7 @@ try {
   after = await readView(p)
   assert.deepEqual([after.turn, after.tilt], [0, 0], 'the compass brings north back')
   assert.equal((await compass()).shown, false, 'and goes')
+  await p.evaluate(() => { window.__clicks = [] })
 
   await pinch({ x: 195, y: 420 }, 240, 80)
   await settled(p)

@@ -4,7 +4,7 @@
 import type { TableView } from './tableCamera.js'
 
 const NEEDLE =
-  '<svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><path class="map-compass-n" d="M12 2 16 12H8Z"/><path class="map-compass-s" d="M12 22 8 12h8Z"/></svg>'
+  '<svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><path class="map-compass-n" d="M12 2 15 12H9Z"/><path class="map-compass-s" d="M12 22 9 12h6Z"/></svg>'
 
 export class Compass {
   readonly el = document.createElement('button')

@@ -66,8 +66,8 @@ const NEAR = 6
 const FAR = 220
 const LOW = 0.34
 const HIGH = 0.8
-/** The steepest lean, just short of straight down. */
-const OVERHEAD = 1.45
+/** The steepest lean, as steep as the trees, drawn from the side, still look like trees. */
+const OVERHEAD = 1.25
 /** The lowest lean near the ground and from afar, where a low eye would look across the whole world. */
 const FLAT_NEAR = 0.14
 const FLAT_FAR = 0.34
