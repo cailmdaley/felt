@@ -1,0 +1,13 @@
+name: Rex probe
+on:
+  push:
+    branches: [claude/rex-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: bash scripts/rex-probe.sh
