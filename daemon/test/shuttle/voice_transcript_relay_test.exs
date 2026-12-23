@@ -985,6 +985,41 @@ defmodule Shuttle.Voice.TranscriptRelayTest do
     refute_receive {:delivery, _}, 100
   end
 
+  test "words in flight when the relay goes down stay queued, and land once", c do
+    routes = Path.join(c.root, "routes.jsonl")
+    route(routes, "2026-11-06T10:00:00Z", "fiber-a")
+    File.write!(c.path, "")
+    record(c.path, "2026-11-06T10:00:01Z", "in flight, send")
+    parent = self()
+
+    deliver = fn message ->
+      send(parent, {:delivery, self(), message})
+
+      receive do
+        :finish -> {200, %{delivered: true}}
+      end
+    end
+
+    start_monitor(c, kind: "voice", routes: routes, deliver: deliver)
+    assert_receive {:delivery, carrier, %{message_id: id}}
+
+    # The coordinator stops first, which ends the worker's wait for it.
+    [task] = Map.values(:sys.get_state(worker(c)).task_handles)
+    ref = Process.monitor(task.pid)
+    Process.exit(task.pid, :kill)
+    assert_receive {:DOWN, ^ref, :process, _, :killed}
+    poll(c)
+
+    assert [%{"message_id" => ^id}] =
+             Jason.decode!(File.read!(relay_path(c, "launch")))["outbox"]
+
+    send(carrier, :finish)
+    sync_tasks(c)
+    assert %{last: %{"status" => "delivered"}} = TranscriptRelay.status("launch", server: c.name)
+    assert [] = Jason.decode!(File.read!(relay_path(c, "launch")))["outbox"]
+    refute_receive {:delivery, _, _}, 20
+  end
+
   test "a non-encodable start row returns an error without stopping existing relays", c do
     File.write!(c.path, "")
     record(c.path, "2026-11-06T10:00:01Z", "waiting words")

@@ -102,10 +102,16 @@ defmodule Shuttle.Voice.TranscriptRelay.Worker do
     protect(state, fn -> {:noreply, complete(state, ref, result)} end)
   end
 
-  def handle_info({:DOWN, ref, :process, _pid, reason}, state) do
-    protect(state, fn ->
-      {:noreply, complete(state, ref, {:task_exit, reason})}
-    end)
+  # The task only waits for the coordinator, which answers for a delivery that
+  # crashed. The task itself dies when the coordinator goes, as at every daemon
+  # stop, so the batch stays to go again: its message id lands it once.
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, state) do
+    {:noreply,
+     %{
+       state
+       | tasks: Map.delete(state.tasks, ref),
+         task_handles: Map.delete(state.task_handles, ref)
+     }}
   end
 
   @impl true
