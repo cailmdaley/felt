@@ -178,6 +178,10 @@ try {
   after = await readView(p)
   assert.deepEqual([after.turn, after.tilt], [0, 0], 'the compass brings north back')
   assert.equal((await compass()).shown, false, 'and goes')
+  await p.evaluate(() => { window.__clicks = [] })
+
+  await pinch({ x: 195, y: 420 }, 240, 80)
+  await settled(p)
 
   // A finger held on a name says what is there above itself, and lifting it selects nothing.
   const under = await labelAt(p, 'Meridian')
@@ -192,10 +196,6 @@ try {
   await touches('touchEnd', [])
   await p.waitForFunction(() => document.querySelector('.map-tooltip').style.display === 'none')
   assert.equal(await p.evaluate(() => document.querySelector('.pg-map').dataset.sheet), 'closed', 'a held finger selects nothing')
-  await p.evaluate(() => { window.__clicks = [] })
-
-  await pinch({ x: 195, y: 420 }, 240, 80)
-  await settled(p)
 
   // A tap on a continent's name selects it in a sheet over a live map, and the tap's click never lands on the sheet.
   const name = await labelAt(p, 'Meridian')

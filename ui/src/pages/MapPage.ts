@@ -8,7 +8,7 @@ import {
   responseError,
 } from '../board/daemonApi.js'
 import { KeymapHelp } from '../board/KeymapHelp.js'
-import { MAP_HANDS } from '../board/keymap.js'
+import { MAP_FINGERS, MAP_MOUSE } from '../board/keymap.js'
 import { ARCHIVE_FEED, LIVE_FEED } from '../board/archive.js'
 import { RADIUS, key, unworld } from '../map/layout.js'
 import '../map/map.css'
@@ -358,7 +358,7 @@ export class MapPage {
     this.keymapHelp = new KeymapHelp(
       () => 'view',
       () => !this.disposed && !this.searchOpen,
-      'Map',
+      ['Map', MAP_MOUSE, MAP_FINGERS],
     )
     this.hud = new MapHud({
       onCrumb: depth => this.onCrumb(depth),
@@ -371,7 +371,7 @@ export class MapPage {
       },
       onShortcuts: () => {
         this.hud.setMenu(false)
-        this.keymapHelp.open(this.coarse ? { title: 'Ways to move the map', section: MAP_HANDS } : undefined)
+        this.keymapHelp.open(this.coarse ? { title: 'Ways to move the map', section: MAP_FINGERS } : undefined)
       },
       onNow: () => (this.nowOpen ? this.clearPin() : this.openNow()),
       onHold: lens => {

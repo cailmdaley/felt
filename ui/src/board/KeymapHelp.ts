@@ -10,11 +10,11 @@ export class KeymapHelp {
   private overlay: UiDialogElement | null = null
   private surface: () => KeySurface
   private enabled: () => boolean
-  private leadSection?: string
-  constructor(surface: () => KeySurface, enabled: () => boolean = () => true, leadSection?: string) {
+  private lead: readonly string[]
+  constructor(surface: () => KeySurface, enabled: () => boolean = () => true, lead: readonly string[] = []) {
     this.surface = surface
     this.enabled = enabled
-    this.leadSection = leadSection
+    this.lead = lead
     window.addEventListener('keydown', this.keydown, true)
   }
   get isOpen(): boolean { return this.overlay !== null }
@@ -42,9 +42,10 @@ export class KeymapHelp {
     dialog.append(header, ...(only ? [] : [note]))
     const sections = document.createElement('div')
     sections.className = 'kbn-keymap-sections'
-    const ordered = this.leadSection
-      ? [...helpSections.filter(s => s.title === this.leadSection), ...helpSections.filter(s => s.title !== this.leadSection)]
-      : helpSections
+    const ordered = [
+      ...this.lead.flatMap(title => helpSections.filter(s => s.title === title)),
+      ...helpSections.filter(s => !this.lead.includes(s.title)),
+    ]
     for (const { title: name, note: aside, rows } of only ? ordered.filter(s => s.title === only.section) : ordered) {
       const section = document.createElement('section')
       if (!only) {
