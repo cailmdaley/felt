@@ -6,7 +6,24 @@
   --map-muted: #6c817b;
   --map-paper: #f4f1e5;
   --map-line: #45665a24;
-  --map-gold: #b36632;
+  --map-gold: #a4531f;
+  /* A stronger rule, a page to write on, and the colours of review and of what cannot be undone. */
+  --map-rule: #8d998f;
+  --map-page: #ffffff;
+  --map-review: #366962;
+  --map-danger: #a8442a;
+
+  /* Lettering on the map: the same by day and by night, over ink. */
+  --hud: #f3ecd8;
+  --hud-muted: #ccd3c8;
+  --hud-gold: #f6c271;
+  --hud-line: #f3ecd82e;
+  --hud-ink: #0a1e2c;
+  --hud-shadow: 0 1px 2px color-mix(in srgb, var(--hud-ink) 85%, transparent), 0 0 7px color-mix(in srgb, var(--hud-ink) 60%, transparent);
+  /* The ink where it has to be solid: options, tips and notices. */
+  --slab: #112836;
+  /* How wide the map's scale is along a page's edge. */
+  --scale-w: 6px;
 
   position: relative;
   width: 100%;
@@ -37,6 +54,12 @@
   --map-paper: #182d3d;
   --map-line: #abc3bc26;
   --map-gold: #edbb6f;
+  --map-rule: #58707b;
+  --map-page: #0c1c28;
+  --map-review: #9dd4ca;
+  --map-danger: #e89b74;
+  --hud-ink: #040c18;
+  --slab: #0b1a26;
   background: #1b374b;
 }
 
@@ -92,10 +115,8 @@ html.map-page body {
   justify-content: center;
   gap: 12px;
   z-index: 50;
-  background: color-mix(in srgb, var(--map-paper) 82%, transparent);
-  backdrop-filter: blur(10px);
-  color: var(--map-ink);
-  font-size: var(--type-note);
+  background: color-mix(in srgb, var(--hud-ink) 78%, transparent);
+  color: var(--hud);
 }
 
 .pg-map .map-loading[hidden] {
@@ -103,42 +124,36 @@ html.map-page body {
 }
 
 .pg-map .map-loading-msg {
-  color: var(--map-muted);
+  font: italic var(--type-prose)/var(--leading-ui) var(--font-serif);
   text-align: center;
-  max-width: 360px;
+  max-width: 420px;
   padding: 0 16px;
 }
 
 .pg-map .map-retry {
-  padding: 6px 14px;
-  border-radius: 16px;
-  background: var(--map-ink);
-  color: var(--map-paper);
-  font-size: var(--type-note);
-  font-weight: 600;
-}
-
-.pg-map .map-retry:hover {
-  opacity: 0.88;
+  min-height: 44px;
+  padding: 0 12px;
+  color: var(--hud-gold);
+  font-size: var(--type-row);
+  text-decoration: underline;
+  text-underline-offset: 5px;
 }
 
 .pg-map .map-retry[hidden] {
   display: none;
 }
 
-/* Search modal */
+/* Search: a page of the map's gazetteer. */
 .pg-map .map-search-modal {
   display: none;
   position: absolute;
-  top: 62px;
+  top: 0;
   left: 50%;
   transform: translateX(-50%);
-  width: min(460px, calc(100% - 36px));
-  background: color-mix(in srgb, var(--map-paper) 95%, transparent);
-  border: 1px solid color-mix(in srgb, var(--map-gold) 42%, var(--map-line));
-  border-radius: 12px;
-  box-shadow: 0 16px 48px #0d222838;
-  backdrop-filter: blur(16px);
+  width: min(560px, calc(100% - 36px));
+  padding-top: var(--scale-w);
+  background: var(--map-paper);
+  box-shadow: 0 18px 60px #04101a80;
   z-index: 40;
   overflow: hidden;
 }
@@ -150,31 +165,30 @@ html.map-page body {
 .pg-map .search-bar {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 10px 13px;
-  border-bottom: 1px solid var(--map-line);
+  gap: 12px;
+  padding: 14px 20px 12px;
+  border-bottom: 1px solid var(--map-ink);
 }
 
 .pg-map .search-slash {
-  font: 600 var(--type-meta)/var(--leading-solid) var(--font-mono);
+  display: flex;
   color: var(--map-gold);
-  padding: 3px 7px;
-  border-radius: 5px;
-  background: color-mix(in srgb, var(--map-gold) 15%, transparent);
 }
 
 .pg-map .map-search-input {
   flex: 1;
+  min-width: 0;
+  padding: 0;
   border: 0;
   outline: 0;
   background: transparent;
   color: var(--map-ink);
-  font: var(--type-note)/var(--leading-ui) var(--font-serif);
+  font: var(--type-title)/var(--leading-ui) var(--font-serif);
 }
 
 .pg-map .map-search-input::placeholder {
   color: var(--map-muted);
-  opacity: 0.78;
+  font-style: italic;
 }
 
 .pg-map .map-search-count {
@@ -184,10 +198,8 @@ html.map-page body {
 }
 
 .pg-map .map-search-close {
-  font: 600 var(--type-meta)/var(--leading-solid) var(--font-mono);
-  padding: 4px 7px;
-  border-radius: 4px;
-  border: 1px solid var(--map-line);
+  font: 500 var(--type-meta)/var(--leading-solid) var(--font-mono);
+  padding: 8px 0 8px 4px;
   color: var(--map-muted);
 }
 
@@ -196,60 +208,51 @@ html.map-page body {
 }
 
 .pg-map .map-search-close:hover {
-  background: var(--map-ink);
-  color: var(--map-paper);
+  color: var(--map-gold);
 }
 
 .pg-map .map-search-results {
   list-style: none;
   margin: 0;
-  padding: 5px;
-  max-height: 290px;
+  padding: 0;
+  max-height: min(56dvh, 480px);
   overflow-y: auto;
   touch-action: pan-y;
   overscroll-behavior: contain;
 }
 
+/* An entry: its name, where it lies under it, and what it is at the end of the line. */
 .pg-map .map-search-results li {
   display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 7px 10px;
-  border-radius: 7px;
+  align-items: baseline;
+  gap: 14px;
+  padding: 8px 20px 9px;
   cursor: pointer;
-  font-size: var(--type-note);
 }
 
-.pg-map .map-search-results li.active,
-.pg-map .map-search-results li:hover {
-  background: color-mix(in srgb, var(--map-ink) 12%, transparent);
+.pg-map .map-search-results li + li {
+  border-top: 1px solid var(--map-line);
+}
+
+.pg-map .map-search-results li.active {
+  background: color-mix(in srgb, #dba23f 22%, transparent);
 }
 
 .pg-map .map-search-results .res-badge {
-  font: 600 var(--type-meta)/var(--leading-solid) var(--font-mono);
-  padding: 3px 6px;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--map-ink) 11%, transparent);
-  color: var(--map-ink);
+  order: 2;
   flex-shrink: 0;
-  min-width: 78px;
-  text-align: center;
-}
-
-.pg-map .map-search-results .res-badge.continent {
-  background: color-mix(in srgb, var(--map-gold) 24%, transparent);
-  color: var(--map-gold);
+  font-style: italic;
+  font-size: var(--type-label);
+  color: var(--map-muted);
 }
 
 .pg-map .map-search-results .res-badge.working,
 .pg-map .map-search-results .res-badge.ask {
-  background: #bd6b3a33;
   color: var(--map-gold);
 }
 
 .pg-map .map-search-results .res-badge.review {
-  background: color-mix(in srgb, #4c8b82 20%, transparent);
-  color: #366962;
+  color: var(--map-review);
 }
 
 .pg-map .map-search-results .res-text {
@@ -267,18 +270,20 @@ html.map-page body {
 }
 
 .pg-map .map-search-results .res-title {
-  font-weight: 500;
+  font-size: var(--type-row);
+  line-height: var(--leading-ui);
 }
 
 .pg-map .map-search-results .res-meta {
-  font-size: var(--type-meta);
+  font-size: var(--type-note);
   color: var(--map-muted);
 }
 
 .pg-map .map-search-results .res-empty {
-  padding: 14px 12px;
+  padding: 22px 20px;
   color: var(--map-muted);
-  text-align: center;
+  justify-content: center;
+  font-size: var(--type-row);
   font-style: italic;
   cursor: default;
 }
@@ -298,12 +303,12 @@ html.map-page body {
 .pg-map .area-label,
 .pg-map .node-label {
   --country-halo: #0b1822;
-  --map-halo: 0 0 1px var(--country-halo), 0 0 1px var(--country-halo), 0 0 2px var(--country-halo),
-    0 0 3px var(--country-halo), 0 0 6px color-mix(in srgb, var(--country-halo) 70%, transparent);
+  --map-halo: 0 0 1px var(--country-halo), 0 0 2px var(--country-halo), 0 0 2px var(--country-halo),
+    0 0 3px var(--country-halo), 0 0 5px var(--country-halo), 0 0 9px var(--country-halo);
 }
 
 .pg-map .continent-label {
-  --country-ink: #f6ebd0;
+  --country-ink: #fdf5e0;
   display: inline-flex;
   align-items: baseline;
   gap: 5px;
@@ -327,21 +332,25 @@ html.map-page body {
 }
 
 .pg-map .continent-label[data-size='xs'] .cl-name {
-  font-size: var(--type-meta);
+  font-size: var(--type-note);
+  font-weight: 600;
   line-height: var(--leading-solid);
 }
 
 .pg-map .continent-label[data-size='sm'] .cl-name {
-  font-size: var(--type-note);
+  font-size: var(--type-label);
+  font-weight: 600;
   line-height: var(--leading-solid);
 }
 
 .pg-map .continent-label[data-size='md'] .cl-name {
+  font-weight: 600;
   font-size: var(--type-row);
   line-height: var(--leading-solid);
 }
 
 .pg-map .continent-label[data-size='lg'] .cl-name {
+  font-weight: 600;
   font-size: var(--type-prose);
   line-height: var(--leading-solid);
 }
@@ -352,11 +361,11 @@ html.map-page body {
 }
 
 .pg-map .continent-label.shared {
-  --country-ink: #f0c975;
+  --country-ink: #ffdb95;
 }
 
 .pg-map .continent-label.islet {
-  color: color-mix(in srgb, var(--country-ink) 84%, transparent);
+  color: color-mix(in srgb, var(--country-ink) 94%, #0b1822);
 }
 
 .pg-map .continent-label .cl-counts {
@@ -377,7 +386,7 @@ html.map-page body {
 }
 
 .pg-map .area-label {
-  --country-ink: #efe2c0;
+  --country-ink: #faf0d6;
   display: inline-flex;
   align-items: baseline;
   justify-content: center;
@@ -411,7 +420,7 @@ html.map-page body {
 }
 
 .pg-map .area-label.shared {
-  --country-ink: #e8c370;
+  --country-ink: #fbd68e;
 }
 
 .pg-map .area-label.county {
@@ -543,14 +552,11 @@ html.map-page body {
   display: none;
   position: absolute;
   pointer-events: none;
-  padding: 6px 10px;
-  background: color-mix(in srgb, var(--map-paper) 95%, transparent);
-  border: 1px solid var(--map-line);
-  box-shadow: 0 4px 18px #102b341c;
-  border-radius: 6px;
+  padding: 6px 11px 7px;
+  background: var(--slab);
+  color: var(--hud);
   max-width: 290px;
   font-size: var(--type-note);
-  backdrop-filter: blur(10px);
   z-index: 30;
 }
 
@@ -563,14 +569,16 @@ html.map-page body {
 }
 
 .pg-map .map-tooltip strong {
-  font-weight: 600;
+  font-weight: 500;
+  font-size: var(--type-label);
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .pg-map .map-tooltip small {
-  color: var(--map-muted);
-  font-size: var(--type-meta);
+  color: var(--hud-muted);
+  font-size: var(--type-note);
+  font-style: italic;
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -583,44 +591,38 @@ html.map-page body {
   min-width: 0;
 }
 
+/* Its tab says what it is already. */
+.pg-map .rd-tabs + .rd-title-row .rd-badge {
+  display: none;
+}
+
+/* What it is, in italics, over its name. */
 .pg-map .rd-title-row {
   display: flex;
-  align-items: baseline;
-  gap: 9px;
+  flex-direction: column;
+  gap: 1px;
   min-width: 0;
-  margin-top: 2px;
 }
 
 .pg-map .rd-badge {
-  align-self: center;
-  font: 600 var(--type-meta)/var(--leading-solid) var(--font-mono);
-  padding: 3px 7px;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--map-ink) 12%, transparent);
-  color: var(--map-ink);
-  flex-shrink: 0;
+  font: italic var(--type-label)/var(--leading-ui) var(--font-serif);
+  color: var(--map-muted);
 }
 
 .pg-map .rd-badge.working,
-.pg-map .rd-badge.ask {
-  background: #bd6b3a36;
+.pg-map .rd-badge.ask,
+.pg-map .rd-badge.now {
   color: var(--map-gold);
 }
 
 .pg-map .rd-badge.review {
-  background: color-mix(in srgb, #4c8b82 20%, transparent);
-  color: #356760;
-}
-
-.pg-map .rd-badge.continent {
-  background: color-mix(in srgb, var(--map-gold) 24%, transparent);
-  color: var(--map-gold);
+  color: var(--map-review);
 }
 
 .pg-map .rd-title {
   margin: 0;
   font-size: var(--type-title);
-  font-weight: 600;
+  font-weight: 500;
   line-height: var(--leading-tight);
   color: var(--map-ink);
   overflow-wrap: anywhere;
@@ -630,13 +632,23 @@ html.map-page body {
   overflow: hidden;
 }
 
+/* A place is lettered in its panel as it is on the land. */
+.pg-map .rd-badge:is(.continent, .district) + .rd-title {
+  font-size: var(--type-display);
+  font-weight: 400;
+  font-variant-caps: small-caps;
+  letter-spacing: var(--track-region);
+  line-height: var(--leading-solid);
+  padding-bottom: 5px;
+}
+
 /* The line that places a selection: its places are links, the rest plain words. */
 .pg-map .rd-context {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  column-gap: 6px;
-  font-size: var(--type-note);
+  column-gap: 7px;
+  font-size: var(--type-label);
   color: var(--map-muted);
 }
 
@@ -644,125 +656,105 @@ html.map-page body {
   opacity: 0.6;
 }
 
-.pg-map .rd-place {
+.pg-map .rd-place,
+.pg-map .rd-citers-btn {
   color: var(--map-ink);
   text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, var(--map-gold) 60%, transparent);
-  text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, var(--map-gold) 70%, transparent);
+  text-underline-offset: 4px;
   padding: 2px 0;
 }
 
-.pg-map .rd-place:hover {
-  color: var(--map-gold);
-}
-
-.pg-map .rd-citers-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  padding: 1px 7px;
-  border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--map-gold) 45%, var(--map-line));
-  background: color-mix(in srgb, var(--map-gold) 12%, transparent);
-  color: var(--map-ink);
-  font: 600 var(--type-meta)/var(--leading-solid) var(--font-mono);
-  cursor: pointer;
-}
-
+.pg-map .rd-place:hover,
 .pg-map .rd-citers-btn:hover {
-  background: color-mix(in srgb, var(--map-gold) 24%, transparent);
-  border-color: var(--map-gold);
-}
-
-.pg-map .rd-badge.citers {
-  background: color-mix(in srgb, var(--map-gold) 22%, transparent);
   color: var(--map-gold);
 }
 
+/* One ruled strip. The rules are the strip showing between its buttons, so they stay whole when it wraps. */
 .pg-map .rd-actions {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
+  gap: 1px;
+  margin-top: 4px;
+  border: 1px solid var(--map-rule);
+  background: var(--map-rule);
 }
 
 .pg-map .rd-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 7px 14px;
-  border-radius: 8px;
-  border: 1px solid var(--map-line);
+  min-height: 38px;
+  padding: 0 14px;
   font-size: var(--type-label);
-  font-weight: 600;
+  font-weight: 500;
   color: var(--map-ink);
+  background: var(--map-paper);
   text-decoration: none;
   white-space: nowrap;
-  transition: background 0.12s, opacity 0.12s;
+}
+
+.pg-map .rd-actions .rd-btn {
+  flex: 1 1 auto;
 }
 
 .pg-map .rd-btn:hover {
-  background: color-mix(in srgb, var(--map-ink) 10%, transparent);
+  color: var(--map-gold);
 }
 
 .pg-map .rd-btn.primary {
   background: var(--map-ink);
-  border-color: var(--map-ink);
   color: var(--map-paper);
 }
 
 .pg-map .rd-btn.primary:hover {
-  opacity: 0.88;
+  background: color-mix(in srgb, var(--map-ink) 86%, var(--map-gold));
 }
 
 .pg-map .rd-btn.temper {
-  background: #3d756d;
-  border-color: #3d756d;
+  background: #2f665f;
   color: #f6f3e8;
 }
 
 .pg-map .rd-btn.temper:hover {
-  opacity: 0.88;
+  background: #28574f;
 }
 
 .pg-map .rd-btn.discard:hover {
-  border-color: color-mix(in srgb, #b85636 52%, var(--map-line));
-  color: #b85636;
+  color: var(--map-danger);
 }
 
 /* Pressed once: the next press discards. */
 .pg-map .rd-btn.discard.armed {
-  border-color: #b85636;
-  background: color-mix(in srgb, #b85636 14%, transparent);
-  color: #b85636;
+  background: var(--map-danger);
+  color: var(--map-paper);
 }
 
 .pg-map .rd-btn:disabled {
-  opacity: 0.55;
+  color: var(--map-muted);
   cursor: wait;
 }
 
 .pg-map .rd-tabs {
-  display: inline-flex;
+  display: flex;
   align-self: flex-start;
-  align-items: center;
-  border: 1px solid var(--map-line);
-  border-radius: 16px;
-  padding: 2px;
-  background: color-mix(in srgb, var(--map-ink) 6%, transparent);
+  gap: 22px;
 }
 
 .pg-map .rd-tab {
-  padding: 4px 14px;
-  border-radius: 13px;
+  padding: 4px 0;
   font-size: var(--type-label);
-  font-weight: 500;
   color: var(--map-muted);
+  border-bottom: 2px solid transparent;
+}
+
+.pg-map .rd-tab:hover {
+  color: var(--map-ink);
 }
 
 .pg-map .rd-tab.active {
-  background: var(--map-ink);
-  color: var(--map-paper);
+  color: var(--map-ink);
+  border-bottom-color: var(--map-gold);
 }
 
 .pg-map .rd-body {
@@ -781,15 +773,15 @@ html.map-page body {
 }
 
 .pg-map .rd-pad {
-  padding: 14px 20px 22px;
+  padding: 16px 20px 24px;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 24px;
 }
 
 .pg-map .rd-summary {
   margin: 0;
-  font-size: var(--type-note);
+  font-size: var(--type-row);
   line-height: var(--leading-prose);
   color: var(--map-ink);
 }
@@ -806,33 +798,30 @@ html.map-page body {
   display: none;
 }
 
-.pg-map .rd-section {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
 .pg-map .rd-section-title {
-  font: 600 var(--type-note)/var(--leading-solid) var(--font-serif);
+  font: 500 var(--type-row)/var(--leading-ui) var(--font-serif);
   font-variant-caps: all-small-caps;
   letter-spacing: var(--track-kicker);
   color: var(--map-muted);
-  margin: 0 0 2px;
+  margin: 0;
 }
 
+/* A list is ruled like a gazetteer: a line over each entry, none around it. */
 .pg-map .rd-rows {
   list-style: none;
   margin: 0;
   padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+  border-bottom: 1px solid var(--map-line);
 }
 
 .pg-map .rd-row-item {
   display: flex;
   align-items: stretch;
-  gap: 4px;
+  border-top: 1px solid var(--map-line);
+}
+
+.pg-map .rd-row-item:first-child {
+  border-top-color: var(--map-rule);
 }
 
 .pg-map .rd-row {
@@ -840,18 +829,17 @@ html.map-page body {
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 7px 10px;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--map-ink) 6%, transparent);
+  gap: 11px;
+  padding: 8px 0 9px;
   color: var(--map-ink);
   text-decoration: none;
   text-align: left;
-  transition: background 0.12s;
 }
 
-.pg-map .rd-row:hover {
-  background: color-mix(in srgb, var(--map-ink) 13%, transparent);
+.pg-map .rd-row:hover .rd-row-name,
+.pg-map .rd-row:hover .rd-row-go,
+.pg-map .rd-row-locate:hover {
+  color: var(--map-gold);
 }
 
 .pg-map .rd-row-text {
@@ -869,17 +857,18 @@ html.map-page body {
 }
 
 .pg-map .rd-row-name {
-  font-size: var(--type-note);
+  font-size: var(--type-row);
 }
 
 .pg-map .rd-row-meta {
-  font-size: var(--type-meta);
+  font-size: var(--type-note);
   color: var(--map-muted);
 }
 
 .pg-map .rd-row-go {
   color: var(--map-muted);
   flex-shrink: 0;
+  font-size: var(--type-prose);
 }
 
 .pg-map .rd-row-dot {
@@ -896,39 +885,37 @@ html.map-page body {
 
 .pg-map .rd-row-dot.ask,
 .pg-map .rd-row-dot.review {
-  border-radius: 1px;
+  border-radius: 0;
   transform: rotate(45deg);
   background: #d49020;
 }
 
 .pg-map .rd-row-dot.review {
-  background: #4c8b82;
+  background: var(--map-review);
 }
 
 .pg-map .rd-row-locate {
   flex-shrink: 0;
   width: 44px;
-  border-radius: 8px;
-  font-size: var(--type-row);
+  font-size: var(--type-prose);
   color: var(--map-muted);
-  background: color-mix(in srgb, var(--map-ink) 6%, transparent);
 }
 
 .pg-map .rd-more {
-  margin: 2px 0 0 2px;
-  font-size: var(--type-note);
+  margin: 6px 0 0;
+  font-size: var(--type-label);
   font-style: italic;
   color: var(--map-muted);
 }
 
 .pg-map .rd-slug {
-  font: 500 var(--type-meta)/var(--leading-ui) var(--font-mono);
+  font: 400 var(--type-meta)/var(--leading-ui) var(--font-mono);
   color: var(--map-muted);
   overflow-wrap: anywhere;
 }
 
 .pg-map .rd-note-body {
-  font-size: var(--type-note);
+  font-size: var(--type-row);
   line-height: var(--leading-prose);
   color: var(--map-ink);
   overflow-wrap: anywhere;
@@ -937,7 +924,8 @@ html.map-page body {
 }
 
 .pg-map .rd-note-body :is(h1, h2, h3) {
-  font-size: var(--type-row);
+  font-size: var(--type-prose);
+  font-weight: 500;
   margin: 1em 0 0.4em;
 }
 
@@ -945,92 +933,117 @@ html.map-page body {
   color: var(--map-gold);
 }
 
-/* Toast */
-.pg-map .map-toast {
-  position: absolute;
-  left: 50%;
-  bottom: 82px;
-  transform: translateX(-50%);
-  padding: 10px 18px;
-  background: var(--map-ink);
-  color: var(--map-paper);
-  border-radius: 5px;
-  opacity: 0;
-  transition: opacity 0.2s;
-  pointer-events: none;
-  z-index: 50;
-}
-
-/* Night mode label & dot tuning */
-.pg-map.night .map-search-results .res-badge.review,
-.pg-map.night .rd-badge.review {
-  background: color-mix(in srgb, #6bb5aa 22%, transparent);
-  color: #9dd4ca;
-}
-
-.pg-map.night .rd-row-dot.review {
-  background: #7bc7bc;
-}
-
-.pg-map.night .rd-btn.temper {
-  background: #5ca499;
-  color: #10202b;
-}
-
-.pg-map.night .rd-btn.discard.armed {
-  border-color: #e0865c;
-  background: color-mix(in srgb, #e0865c 16%, transparent);
-  color: #e89b74;
-}
-
-.pg-map.night .rd-btn.discard:hover {
-  border-color: color-mix(in srgb, #e0865c 52%, var(--map-line));
-  color: #e89b74;
-}
-
 /* The selection's label, by day and by night. */
 .pg-map .continent-label.selected,
 .pg-map .area-label.selected {
   color: var(--country-ink);
-  border-bottom: 1.5px solid color-mix(in srgb, var(--map-gold) 80%, transparent);
+  border-bottom: 1.5px solid color-mix(in srgb, var(--hud-gold) 80%, transparent);
   padding-bottom: 2px;
 }
 
-/* On its paper card the selected thread's dot is darker by day. */
+/* On its paper tag the selected thread's dot is darker by day. */
 .pg-map:not(.night) .node-label.selected .nl-dot {
   filter: brightness(0.78) saturate(1.3);
 }
 
-/* The selected thread keeps its card. */
+/* The selected thread's name is on a paper tag. */
 .pg-map .node-label.selected {
-  font-size: var(--type-note);
-  padding: 4px 9px;
+  font-size: var(--type-label);
+  font-weight: 500;
+  padding: 4px 10px 5px;
   color: var(--map-ink);
   text-shadow: none;
   background: var(--map-paper);
   border: 1px solid var(--map-gold);
-  border-radius: 4px;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--map-gold) 40%, transparent);
 }
 
-/* ── Chrome ───────────────────────────────────────────────────────────────── */
+/* ── Chrome ─────────────────────────────────────────────────────────────────
 
-/* The top bar passes taps between its pills through to the map. */
+   Two materials. What the map says about itself (where you are, the key, the
+   tools) is lettered on the map in ivory, over ink that sinks in from the top
+   and bottom edges; gold means it is on, or asks for you. What you read
+   (a thread, a place, search) is paper with the map's scale along its edge.
+   Nothing floats in a box of its own. */
+
+/* The ink. */
+.pg-map .map-canvas-host {
+  isolation: isolate;
+}
+
+.pg-map .map-canvas-host::before,
+.pg-map .map-canvas-host::after {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+}
+
+.pg-map .map-canvas-host::before {
+  --d: var(--hud-ink);
+  top: 0;
+  height: calc(env(safe-area-inset-top, 0px) + var(--ink-top, 190px));
+  background: linear-gradient(
+    color-mix(in srgb, var(--d) 76%, transparent),
+    color-mix(in srgb, var(--d) 54%, transparent) 40%,
+    color-mix(in srgb, var(--d) 16%, transparent) 76%,
+    transparent
+  );
+}
+
+.pg-map .map-canvas-host::after {
+  --d: var(--hud-ink);
+  bottom: 0;
+  height: calc(env(safe-area-inset-bottom, 0px) + var(--ink-bottom, 170px));
+  background: linear-gradient(
+    transparent,
+    color-mix(in srgb, var(--d) 28%, transparent) 28%,
+    color-mix(in srgb, var(--d) 68%, transparent) 62%,
+    color-mix(in srgb, var(--d) 84%, transparent)
+  );
+}
+
+.pg-map:is([data-sheet='panel'], [data-sheet='peek'], [data-sheet='full']) {
+  --ink-top: 110px;
+}
+
+.pg-map .map-sign {
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  overflow: visible;
+}
+
+.pg-map .map-sign .line {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.pg-map .map-sign .shade {
+  fill: currentColor;
+  opacity: 0.34;
+}
+
+/* The bar passes taps between its words through to the map. */
 .pg-map .map-top {
+  --edge: 28px;
   position: absolute;
   top: 0;
   left: 0;
   right: var(--cover-right, 0px);
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-  padding: calc(env(safe-area-inset-top, 0px) + 12px) calc(env(safe-area-inset-right, 0px) + 12px) 0 calc(env(safe-area-inset-left, 0px) + 12px);
+  padding: calc(env(safe-area-inset-top, 0px) + 14px) calc(env(safe-area-inset-right, 0px) + var(--edge)) 0
+    calc(env(safe-area-inset-left, 0px) + var(--edge));
+  color: var(--hud);
+  text-shadow: var(--hud-shadow);
   pointer-events: none;
   z-index: 21;
 }
 
-.pg-map .map-top > * {
+.pg-map .map-top button {
   pointer-events: auto;
 }
 
@@ -1039,70 +1052,101 @@ html.map-page body {
   visibility: hidden;
 }
 
-.pg-map .map-crumbs,
-.pg-map .map-pill {
-  border: 1px solid var(--map-line);
-  background: color-mix(in srgb, var(--map-paper) 90%, transparent);
-  backdrop-filter: blur(12px);
-  border-radius: 22px;
-  box-shadow: 0 4px 18px #0d22281a;
+/* Where you are: the way there in italics, then the place as a map's title, and a graduated rule. */
+.pg-map .map-crumbs {
+  width: fit-content;
+  max-width: 100%;
 }
 
-.pg-map .map-crumbs {
+.pg-map .map-crumbs::after {
+  content: '';
+  display: block;
+  min-width: 150px;
+  height: 5px;
+  margin-top: 4px;
+  border-top: 1px solid currentColor;
+  background: repeating-linear-gradient(90deg, currentColor 0 1px, transparent 1px 11px);
+  mask-image: linear-gradient(90deg, #000b 40%, transparent);
+}
+
+.pg-map .map-path {
   display: flex;
-  align-items: center;
-  min-width: 0;
-  max-width: min(560px, 100%);
-  padding: 2px 4px;
-  overflow: hidden;
+  align-items: baseline;
+  max-width: calc(100vw - var(--cover-right, 0px) - 2 * var(--edge) - var(--tools-w, 300px));
+  font-size: var(--type-row);
+  font-style: italic;
+  color: var(--hud-muted);
 }
 
 .pg-map .map-crumb {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
+  display: block;
   min-width: 0;
-  min-height: 34px;
-  padding: 0 10px;
-  border-radius: 18px;
-  font-size: var(--type-note);
+  min-height: 30px;
+  padding: 0;
+  text-align: left;
+  text-shadow: inherit;
   white-space: nowrap;
-  flex-shrink: 3;
-}
-
-.pg-map .map-crumb.here {
-  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
   flex-shrink: 1;
 }
 
-.pg-map .map-crumb.world {
-  flex-shrink: 6;
+.pg-map .map-crumb.here {
+  max-width: 100%;
+  padding: 6px 0 5px;
+  font-size: var(--type-display);
+  font-weight: 400;
+  font-variant-caps: small-caps;
+  letter-spacing: var(--track-region);
+  line-height: var(--leading-solid);
 }
 
-.pg-map .map-crumb-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+/* A long name is set smaller, so more of it shows. */
+.pg-map .map-crumb.here.long {
+  font-size: var(--type-title);
+  line-height: var(--leading-tight);
 }
 
-.pg-map .map-crumb-home {
+.pg-map .map-crumb.world:not(.here) {
   flex-shrink: 0;
-}
-
-.pg-map .map-crumb:hover {
-  background: color-mix(in srgb, var(--map-ink) 12%, transparent);
 }
 
 .pg-map .map-crumb-sep {
   flex-shrink: 0;
-  color: var(--map-muted);
+  padding: 0 7px;
+  opacity: 0.7;
 }
 
-.pg-map .map-top-right {
+.pg-map .map-crumb-sep:last-child {
+  display: none;
+}
+
+/* With a sheet or panel open the place is named there, and the title steps back into its path. */
+.pg-map:is([data-sheet='panel'], [data-sheet='peek'], [data-sheet='full']) .map-crumbs {
   display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  flex-shrink: 0;
+  align-items: baseline;
+  max-width: calc(100% - var(--tools-w, 300px));
+}
+
+.pg-map:is([data-sheet='panel'], [data-sheet='peek'], [data-sheet='full']) .map-crumbs::after {
+  display: none;
+}
+
+.pg-map:is([data-sheet='panel'], [data-sheet='peek'], [data-sheet='full']) .map-crumb-sep:last-child {
+  display: inline;
+}
+
+.pg-map:is([data-sheet='panel'], [data-sheet='peek'], [data-sheet='full']) .map-path {
+  min-width: 0;
+}
+
+.pg-map:is([data-sheet='panel'], [data-sheet='peek'], [data-sheet='full']) .map-crumb.here {
+  min-width: 0;
+  padding: 0;
+  font-size: var(--type-prose);
+  font-variant-caps: normal;
+  letter-spacing: 0;
+  line-height: var(--leading-ui);
 }
 
 .pg-map ui-popover,
@@ -1114,61 +1158,79 @@ html.map-page body {
   display: contents;
 }
 
+/* The tools: words. */
+.pg-map .map-top-right {
+  position: absolute;
+  top: calc(env(safe-area-inset-top, 0px) + 12px);
+  right: calc(env(safe-area-inset-right, 0px) + var(--edge));
+  display: flex;
+  align-items: center;
+  gap: 26px;
+}
+
 .pg-map .map-pill {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 8px;
   min-height: 38px;
-  min-width: 38px;
-  padding: 0 14px;
-  font-size: var(--type-note);
-  transition: background 0.15s, color 0.15s;
+  padding: 0;
+  font-size: var(--type-prose);
+  text-shadow: inherit;
 }
 
 .pg-map .map-pill:hover,
 .pg-map .map-pill.selected,
-.pg-map .map-menu-btn[data-open] {
-  background: var(--map-ink);
-  color: var(--map-paper);
+.pg-map .map-pill.needs,
+.pg-map .map-menu-btn[data-open],
+.pg-map .map-crumb:hover {
+  color: var(--hud-gold);
 }
 
-.pg-map .map-pill:focus-visible,
-.pg-map .map-crumb:focus-visible,
-.pg-map .map-chip:focus-visible,
-.pg-map .map-host:focus-visible,
-.pg-map .map-segment:focus-visible {
-  outline: 2px solid var(--map-gold);
+.pg-map .map-now-dot {
+  width: 8px;
+  height: 8px;
+  transform: rotate(45deg);
+  background: var(--hud-gold);
+}
+
+.pg-map .map-now-dot[hidden] {
+  display: none;
+}
+
+.pg-map :is(.map-pill, .map-crumb, .map-chip, .map-host, .map-segment, .map-compass, .map-dock-btn, .map-beacon, .map-next, .rd-btn, .rd-tab, .rd-row, .rd-place, .rd-citers-btn, .rd-row-locate, .ms-close, .map-retry, .map-search-close):focus-visible {
+  outline: 2px solid var(--hud-gold);
   outline-offset: 2px;
+}
+
+.pg-map .map-surface :is(.rd-btn, .rd-tab, .rd-row, .rd-place, .rd-citers-btn, .rd-row-locate, .ms-close):focus-visible,
+.pg-map .map-search-close:focus-visible {
+  outline-color: var(--map-gold);
 }
 
 .pg-map .map-search-btn kbd,
 .pg-map .map-kbd {
-  font: 600 var(--type-meta)/var(--leading-solid) var(--font-mono);
-  padding: 2px 5px;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--map-ink) 12%, transparent);
+  font: 400 var(--type-meta)/var(--leading-solid) var(--font-mono);
+  color: var(--hud-muted);
 }
 
-.pg-map .map-menu-btn {
-  padding: 0 12px;
-  font-size: var(--type-title);
-  line-height: var(--leading-solid);
-}
-
+/* Options and tips: a slab of the same ink. */
 .pg-map .map-tip {
   margin: 0;
-  padding: 4px 9px;
-  border: 1px solid var(--map-line);
-  border-radius: 6px;
-  background: var(--map-ink);
-  color: var(--map-paper);
-  font: var(--type-meta)/var(--leading-ui) var(--font-serif);
-  box-shadow: 0 4px 14px #0d222826;
+  padding: 5px 10px 6px;
+  border: 0;
+  border-radius: 0;
+  background: var(--slab);
+  color: var(--hud);
+  font: var(--type-note)/var(--leading-ui) var(--font-serif);
   pointer-events: none;
 }
 
 .pg-map .map-menu {
+  --map-ink: var(--hud);
+  --map-muted: var(--hud-muted);
+  --map-gold: var(--hud-gold);
+  --map-line: var(--hud-line);
   margin: 0;
   width: min(300px, calc(100vw - 24px));
   max-height: min(calc(100dvh - 90px), var(--available-height, calc(100dvh - 90px)));
@@ -1176,14 +1238,13 @@ html.map-page body {
   overscroll-behavior: contain;
   touch-action: pan-y;
   flex-direction: column;
-  gap: 14px;
-  padding: 14px;
+  gap: 18px;
+  padding: 18px 20px 14px;
   color: var(--map-ink);
-  border-radius: 14px;
-  border: 1px solid var(--map-line);
-  background: color-mix(in srgb, var(--map-paper) 96%, transparent);
-  box-shadow: 0 12px 36px #0d222830;
-  backdrop-filter: blur(16px);
+  border: 0;
+  border-radius: 0;
+  background: var(--slab);
+  box-shadow: 0 18px 50px #04101a80;
 }
 
 .pg-map .map-menu[data-open] {
@@ -1197,7 +1258,6 @@ html.map-page body {
 .pg-map .map-menu-section {
   display: flex;
   flex-direction: column;
-  gap: 6px;
 }
 
 .pg-map .map-menu-section[hidden] {
@@ -1205,8 +1265,8 @@ html.map-page body {
 }
 
 .pg-map .map-menu h3 {
-  margin: 0;
-  font: 600 var(--type-note)/var(--leading-solid) var(--font-serif);
+  margin: 0 0 2px;
+  font: 500 var(--type-row)/var(--leading-ui) var(--font-serif);
   font-variant-caps: all-small-caps;
   letter-spacing: var(--track-kicker);
   color: var(--map-muted);
@@ -1214,48 +1274,51 @@ html.map-page body {
 
 .pg-map .map-segmented {
   display: flex;
-  padding: 3px;
-  border-radius: 12px;
-  border: 1px solid var(--map-line);
+  border-bottom: 1px solid var(--map-line);
 }
 
 .pg-map .map-segment {
   flex: 1;
-  min-height: 34px;
-  border-radius: 9px;
-  font-size: var(--type-note);
+  min-height: 36px;
+  margin-bottom: -1px;
+  border-bottom: 2px solid transparent;
+  font-size: var(--type-row);
+  color: var(--map-muted);
+}
+
+.pg-map .map-segment:hover {
+  color: var(--map-ink);
 }
 
 .pg-map .map-segment[data-checked] {
-  background: var(--map-ink);
-  color: var(--map-paper);
+  color: var(--map-gold);
+  border-bottom-color: var(--map-gold);
 }
 
 .pg-map .map-host-list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
 }
 
 .pg-map .map-host {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 10px;
   min-height: 36px;
-  padding: 0 10px;
-  border-radius: 9px;
-  font-size: var(--type-note);
+  padding: 0;
+  font-size: var(--type-row);
   text-align: left;
+  border-top: 1px solid var(--map-line);
 }
 
 .pg-map .map-host:hover {
-  background: color-mix(in srgb, var(--map-ink) 10%, transparent);
+  color: var(--map-gold);
 }
 
 .pg-map .map-host-dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
+  width: 8px;
+  height: 8px;
+  transform: rotate(45deg);
   flex-shrink: 0;
 }
 
@@ -1276,23 +1339,16 @@ html.map-page body {
   visibility: visible;
 }
 
-.pg-map .map-menu-footer {
-  padding-top: 10px;
-  border-top: 1px solid var(--map-line);
-}
-
-/* The lens chips: a centred row over the visible map; one scrolling row on a phone. */
+/* The map's key, at its foot: each sign is the building the land shows for it. Pressed, the map shows only those. */
 .pg-map .map-lenses {
   position: absolute;
-  left: 0;
-  right: var(--cover-right, 0px);
-  bottom: calc(env(safe-area-inset-bottom, 0px) + 14px);
+  left: calc(env(safe-area-inset-left, 0px) + 20px);
+  max-width: calc(100% - var(--cover-right, 0px) - 160px);
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 12px);
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 0 calc(env(safe-area-inset-right, 0px) + 12px) 0 calc(env(safe-area-inset-left, 0px) + 12px);
+  align-items: flex-end;
+  gap: 4px;
+  color: var(--hud);
   pointer-events: none;
   z-index: 20;
 }
@@ -1303,38 +1359,40 @@ html.map-page body {
 }
 
 .pg-map .map-chip {
-  display: inline-flex;
+  position: relative;
+  display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 6px;
-  min-height: 36px;
-  padding: 0 13px;
-  border-radius: 20px;
-  border: 1px solid var(--map-line);
-  background: color-mix(in srgb, var(--map-paper) 90%, transparent);
-  backdrop-filter: blur(12px);
-  box-shadow: 0 4px 16px #0d222814;
-  font-size: var(--type-note);
+  gap: 1px;
+  min-width: 74px;
+  padding: 4px 6px 7px;
+  font-size: var(--type-label);
+  line-height: var(--leading-ui);
+  text-shadow: var(--hud-shadow);
   white-space: nowrap;
   flex-shrink: 0;
-  transition: background 0.15s, color 0.15s;
 }
 
-.pg-map .map-chip b {
-  font-size: var(--type-meta);
-  font-weight: 400;
+.pg-map .map-chip .map-sign {
+  width: 38px;
+  height: 38px;
 }
 
 .pg-map .map-chip.selected,
 .pg-map .map-chip[data-pressed] {
-  background: var(--map-ink);
-  color: var(--map-paper);
+  color: var(--hud-gold);
 }
 
-@media (hover: hover) and (min-width: 900px) {
-  .pg-map .map-chip:hover {
-    background: var(--map-ink);
-    color: var(--map-paper);
-  }
+/* Held, not only looked through: a rule under its word. */
+.pg-map .map-chip[data-pressed]::after,
+.pg-map .map-dock-btn[aria-pressed='true']::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: 3px;
+  width: 30px;
+  margin-left: -15px;
+  border-bottom: 1.5px solid currentColor;
 }
 
 /* ── Selection surface ────────────────────────────────────────────────────── */
@@ -1345,12 +1403,36 @@ html.map-page body {
   flex-direction: column;
   overflow: hidden;
   z-index: 38;
-  background: color-mix(in srgb, var(--map-paper) 97%, transparent);
-  backdrop-filter: blur(18px);
+  background: var(--map-paper);
 }
 
 .pg-map .map-surface.open {
   display: flex;
+}
+
+/* A map's scale along the edge of what is read: ink and paper by turns between two fine lines. */
+.pg-map .map-surface::before,
+.pg-map .map-search-modal::before {
+  content: '';
+  position: absolute;
+  z-index: 5;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--scale-w);
+  border: solid var(--map-ink);
+  border-width: 1px 0;
+  background: repeating-linear-gradient(90deg, var(--map-ink) 0 32px, var(--map-paper) 32px 64px);
+  pointer-events: none;
+}
+
+.pg-map .map-surface.panel::before {
+  right: auto;
+  bottom: 0;
+  width: var(--scale-w);
+  height: auto;
+  border-width: 0 1px;
+  background: repeating-linear-gradient(0deg, var(--map-ink) 0 32px, var(--map-paper) 32px 64px);
 }
 
 .pg-map .ms-safe {
@@ -1365,21 +1447,21 @@ html.map-page body {
   display: none;
   flex-shrink: 0;
   justify-content: center;
-  padding: 8px 0 4px;
+  padding: calc(var(--scale-w) + 7px) 0 3px;
   touch-action: none;
 }
 
 .pg-map .ms-handle {
-  width: 36px;
+  width: 40px;
   height: 4px;
-  border-radius: 2px;
-  background: color-mix(in srgb, var(--map-ink) 30%, transparent);
+  border: solid color-mix(in srgb, var(--map-ink) 45%, transparent);
+  border-width: 1px 0;
 }
 
 .pg-map .ms-head {
   position: relative;
   flex-shrink: 0;
-  padding: 14px 20px 12px;
+  padding: 18px 20px 14px;
   border-bottom: 1px solid var(--map-line);
 }
 
@@ -1393,19 +1475,17 @@ html.map-page body {
 
 .pg-map .ms-close {
   position: absolute;
-  top: 6px;
+  top: 8px;
   right: 8px;
   width: 44px;
   height: 44px;
-  border-radius: 22px;
   font-size: var(--type-title);
   line-height: var(--leading-solid);
   color: var(--map-muted);
 }
 
 .pg-map .ms-close:hover {
-  background: color-mix(in srgb, var(--map-ink) 12%, transparent);
-  color: var(--map-ink);
+  color: var(--map-gold);
 }
 
 .pg-map .ms-body {
@@ -1433,9 +1513,7 @@ html.map-page body {
   right: 0;
   bottom: 0;
   height: 0;
-  border-radius: 16px 16px 0 0;
-  border-top: 1px solid color-mix(in srgb, var(--map-gold) 38%, var(--map-line));
-  box-shadow: 0 -10px 36px #0d222830;
+  box-shadow: 0 -10px 36px #04101a66;
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
@@ -1453,15 +1531,15 @@ html.map-page body {
 }
 
 .pg-map .map-surface.sheet .ms-head {
-  padding-top: 4px;
+  padding-top: 2px;
   touch-action: none;
 }
 
 .pg-map .map-surface.sheet .ms-close {
-  top: 0;
+  top: -4px;
 }
 
-/* The chips give way to an open sheet; a held lens stays applied. */
+/* The key gives way to an open sheet; a held lens stays applied. */
 .pg-map[data-sheet='peek'] .map-lenses,
 .pg-map[data-sheet='full'] .map-lenses {
   display: none;
@@ -1473,8 +1551,8 @@ html.map-page body {
   right: 0;
   bottom: 0;
   width: clamp(360px, 32vw, 520px);
-  border-left: 1px solid color-mix(in srgb, var(--map-gold) 38%, var(--map-line));
-  box-shadow: -12px 0 42px #0d222828;
+  padding-left: var(--scale-w);
+  box-shadow: -12px 0 42px #04101a59;
 }
 
 /* Draggable left edge of the desktop panel. */
@@ -1496,9 +1574,8 @@ html.map-page body {
   top: 0;
   bottom: 0;
   left: 0;
-  width: 3px;
+  width: var(--scale-w);
   background: transparent;
-  transition: background 0.12s;
 }
 
 .pg-map .map-surface.panel .ms-edge {
@@ -1520,10 +1597,8 @@ html.map-page body {
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 14px 20px 12px;
-  border-bottom: 1px solid var(--map-line);
-  background: color-mix(in srgb, var(--map-gold) 7%, transparent);
+  gap: 12px;
+  padding: 14px 20px 4px;
 }
 
 .pg-map .map-work[hidden],
@@ -1537,9 +1612,9 @@ html.map-page body {
   margin: 0;
   max-height: 34vh;
   overflow-y: auto;
-  padding-left: 12px;
-  border-left: 3px solid var(--map-gold);
-  font: 400 var(--type-row)/var(--leading-prose) var(--font-serif);
+  padding-left: 14px;
+  border-left: 1.5px solid var(--map-gold);
+  font: 400 var(--type-prose)/var(--leading-ui) var(--font-serif);
   color: var(--map-ink);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -1561,21 +1636,21 @@ html.map-page body {
   gap: 6px;
 }
 
+/* The box and the button that sends it are one piece. */
 .pg-map .map-say-line {
   display: flex;
-  align-items: flex-end;
-  gap: 8px;
+  align-items: stretch;
 }
 
 .pg-map .map-say-input {
   flex: 1;
   min-width: 0;
-  min-height: 38px;
+  min-height: 42px;
   max-height: 180px;
-  padding: 8px 12px;
-  border: 1px solid var(--map-line);
-  border-radius: 8px;
-  background: var(--map-paper);
+  padding: 9px 12px;
+  border: 1px solid var(--map-ink);
+  border-radius: 0;
+  background: color-mix(in srgb, var(--map-paper) 55%, var(--map-page));
   color: var(--map-ink);
   font: 400 var(--type-row)/var(--leading-ui) var(--font-serif);
   resize: none;
@@ -1583,27 +1658,22 @@ html.map-page body {
 
 .pg-map .map-say-input::placeholder {
   color: var(--map-muted);
+  font-style: italic;
 }
 
 .pg-map .map-say-input:focus {
   outline: 2px solid var(--map-gold);
-  outline-offset: 0;
-  border-color: transparent;
+  outline-offset: -1px;
 }
 
 .pg-map .map-say-send {
   flex: 0 0 auto;
-  min-height: 38px;
 }
 
 .pg-map .map-say-send:disabled {
-  opacity: 0.45;
+  background: color-mix(in srgb, var(--map-ink) 62%, var(--map-paper));
+  color: var(--map-paper);
   cursor: default;
-}
-
-.pg-map .rd-badge.now {
-  background: color-mix(in srgb, var(--map-gold) 24%, transparent);
-  color: var(--map-gold);
 }
 
 /* What a thread asks, under its name. */
@@ -1613,19 +1683,17 @@ html.map-page body {
   -webkit-line-clamp: 3;
   overflow: hidden;
   margin: 2px 0;
-  font-size: var(--type-note);
+  font-size: var(--type-label);
   line-height: var(--leading-ui);
   color: var(--map-ink);
-  opacity: 0.86;
   overflow-wrap: anywhere;
 }
 
 /* A place's size beside the others listed; the darker part is untended. */
 .pg-map .rd-row-bar {
   display: block;
-  height: 5px;
+  height: 4px;
   margin-top: 5px;
-  border-radius: 3px;
   background: color-mix(in srgb, #5f9270 55%, transparent);
   overflow: hidden;
 }
@@ -1637,60 +1705,136 @@ html.map-page body {
 }
 
 .pg-map .rd-section-note {
-  margin: 0 0 6px;
-  font-size: var(--type-note);
+  margin: 0 0 8px;
+  font-size: var(--type-label);
   line-height: var(--leading-ui);
   color: var(--map-muted);
 }
 
-/* What is being moved, over everything but a search. */
-.pg-map .map-carry {
+/* ── Notices ──────────────────────────────────────────────────────────────── */
+
+/* What just happened, what is being moved, how fast the map draws: words on a
+   ribbon of ink that fades at both ends. */
+.pg-map .map-toast,
+.pg-map .map-carry,
+.pg-map .map-readout {
   position: absolute;
-  top: calc(64px + env(safe-area-inset-top, 0px));
   left: calc((100% - var(--cover-right, 0px)) / 2);
   transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - var(--cover-right, 0px));
+  padding: 9px 56px 10px;
+  background: linear-gradient(90deg, transparent, var(--slab) 48px calc(100% - 48px), transparent);
+  color: var(--hud);
+  font-size: var(--type-row);
+  line-height: var(--leading-ui);
+  text-align: center;
+}
+
+.pg-map .map-toast {
+  bottom: 108px;
+  opacity: 0;
+  transition: opacity 0.2s;
+  pointer-events: none;
+  z-index: 50;
+}
+
+/* Over everything but a search. */
+.pg-map .map-carry {
+  top: calc(64px + env(safe-area-inset-top, 0px));
   z-index: 24;
   display: flex;
   align-items: center;
-  gap: 10px;
-  width: max-content;
-  max-width: calc(100% - var(--cover-right, 0px) - 24px);
-  padding: 8px 8px 8px 16px;
-  border-radius: 12px;
-  border: 1px solid color-mix(in srgb, var(--map-gold) 50%, var(--map-line));
-  background: color-mix(in srgb, var(--map-paper) 96%, transparent);
-  box-shadow: 0 8px 28px #10202b30;
-  color: var(--map-ink);
-  font-size: var(--type-label);
-  line-height: var(--leading-ui);
+  gap: 14px;
 }
 
 .pg-map .map-carry[hidden] {
   display: none;
 }
 
-.pg-map .map-now-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #d49020;
+.pg-map .map-carry .rd-btn {
+  padding: 0;
+  background: none;
+  color: var(--hud-gold);
+  font-size: var(--type-row);
+  text-decoration: underline;
+  text-underline-offset: 5px;
 }
 
-.pg-map .map-now-dot[hidden] {
+/* The drawing readout: a line of numbers, off until asked for. */
+.pg-map .map-readout {
+  bottom: calc(var(--dock-bottom, 0px) + var(--dock-h, env(safe-area-inset-bottom, 0px)) + 12px);
+  font: var(--type-meta)/var(--leading-solid) var(--font-mono);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* ── The compass ──────────────────────────────────────────────────────────── */
+
+/* A drag from it turns the map. Under a finger it comes up once the map is turned or leaned. */
+.pg-map .map-compass {
+  position: absolute;
+  right: calc(env(safe-area-inset-right, 0px) + var(--cover-right, 0px) + 22px);
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 18px);
+  width: 92px;
+  height: 92px;
+  padding: 0;
+  border-radius: 50%;
+  color: var(--hud);
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+  z-index: 20;
+}
+
+.pg-map .map-compass[hidden] {
   display: none;
+}
+
+.pg-map .map-rose {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.pg-map .map-rose .ring {
+  fill: color-mix(in srgb, var(--hud-ink) 46%, transparent);
+  stroke: currentColor;
+  stroke-width: 1;
+}
+
+.pg-map .map-rose .ticks {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1;
+}
+
+.pg-map .map-rose .light {
+  fill: currentColor;
+}
+
+.pg-map .map-rose .shade {
+  fill: var(--hud-ink);
+  stroke: currentColor;
+  stroke-width: 0.8;
+}
+
+.pg-map .map-rose .north {
+  color: var(--hud-gold);
 }
 
 /* A finger gets 44 px targets. */
 @media (pointer: coarse) {
   /* Small in its line, as tall as a finger to the touch. It reaches up, away from the buttons below. */
+  .pg-map .rd-place,
   .pg-map .rd-citers-btn {
     position: relative;
   }
 
+  .pg-map .rd-place::after,
   .pg-map .rd-citers-btn::after {
     content: '';
     position: absolute;
-    inset: -20px -4px -8px;
+    inset: -14px -4px -8px;
   }
 
   .pg-map .map-crumb,
@@ -1701,7 +1845,6 @@ html.map-page body {
   .pg-map .rd-btn,
   .pg-map .rd-tab,
   .pg-map .rd-row,
-  .pg-map .rd-place,
   .pg-map .map-say-input,
   .pg-map .map-search-results li {
     min-height: 44px;
@@ -1724,9 +1867,8 @@ html.map-page body {
 
   .pg-map .map-search-close {
     min-height: 44px;
-    padding: 0 12px;
-    border: 0;
-    font: 600 var(--type-note)/var(--leading-solid) var(--font-serif);
+    padding: 0 0 0 8px;
+    font: var(--type-row)/var(--leading-solid) var(--font-serif);
     color: var(--map-ink);
   }
 
@@ -1735,38 +1877,24 @@ html.map-page body {
   }
 }
 
-/* A phone's top bar: Search is its glass, and the breadcrumb starts at ⌂. */
+/* A phone's top: a deep path keeps the world and the place just above. */
 @media (max-width: 479px) {
-  .pg-map .map-search-word,
-  .pg-map .map-crumb.world:not(.here) .map-crumb-text {
-    display: none;
+  .pg-map .map-top {
+    --edge: 16px;
+    --tools-w: 116px;
   }
 
   .pg-map .map-top-right {
-    gap: 6px;
+    gap: 8px;
   }
 
-  .pg-map .map-pill {
-    padding: 0 10px;
+  .pg-map:is([data-sheet='peek'], [data-sheet='full']) .map-path > .map-crumb:not(.world),
+  .pg-map:is([data-sheet='peek'], [data-sheet='full']) .map-path > .map-crumb:not(.world) + .map-crumb-sep {
+    display: none;
   }
 
-  .pg-map .map-crumb {
-    padding: 0 6px;
-  }
-
-  .pg-map .map-crumb:not(.world):not(.here) {
-    min-width: 34px;
-  }
-
-  /* A share of the screen, not of the bar: the bar is only as wide as its crumbs,
-     so a share of it would cut even a short name. */
-  .pg-map .map-crumb.here:not(.world) {
-    max-width: 36vw;
-  }
-
-  /* When a deep selection has 4+ crumbs on a phone, keep World, parent, and active target legible. */
-  .pg-map .map-crumbs:has(.map-crumb:nth-of-type(4)) > .map-crumb:not(.world):not(:nth-last-child(3)):not(.here),
-  .pg-map .map-crumbs:has(.map-crumb:nth-of-type(4)) > .map-crumb:not(.world):not(:nth-last-child(3)):not(.here) + .map-crumb-sep {
+  .pg-map .map-path:has(.map-crumb:nth-of-type(3)) > .map-crumb:not(.world):not(:nth-last-child(2)),
+  .pg-map .map-path:has(.map-crumb:nth-of-type(3)) > .map-crumb:not(.world):not(:nth-last-child(2)) + .map-crumb-sep {
     display: none;
   }
 }
@@ -1777,8 +1905,10 @@ html.map-page body {
   }
 
   .pg-map .map-lenses {
-    flex-wrap: nowrap;
-    justify-content: flex-start;
+    left: 0;
+    right: 0;
+    max-width: none;
+    padding: 0 calc(env(safe-area-inset-right, 0px) + 8px) 0 calc(env(safe-area-inset-left, 0px) + 8px);
     overflow-x: auto;
     overscroll-behavior-x: contain;
     touch-action: pan-x;
@@ -1791,12 +1921,13 @@ html.map-page body {
   }
 
   .pg-map .map-search-modal {
-    top: calc(env(safe-area-inset-top, 0px) + 8px);
-    width: calc(100% - 16px);
+    top: env(safe-area-inset-top, 0px);
+    width: 100%;
   }
 
-  .pg-map .map-search-input {
-    font-size: var(--type-row);
+  .pg-map .search-bar,
+  .pg-map .map-search-results li {
+    padding-inline: 16px;
   }
 
   /* Equal-split actions, the primary under the right thumb. One whose words
@@ -1819,120 +1950,94 @@ html.map-page body {
   }
 }
 
+/* A phone on its side has little height to give to a title. */
+@media (max-height: 499px) {
+  .pg-map {
+    --ink-top: 110px;
+    --ink-bottom: 120px;
+  }
+
+  .pg-map .map-crumb.here {
+    padding: 0;
+    font-size: var(--type-title);
+    line-height: var(--leading-ui);
+  }
+}
+
 /* ── Phone ────────────────────────────────────────────────────────────────── */
 
-/* A finger's map keeps its controls under the thumb: one bar at the bottom, the
-   place's name at the top. Nothing blurs what is behind it, since a phone would
-   blur a live map again on every frame. */
+/* A finger's map keeps its controls under the thumb, the place's name at the
+   top. Nothing blurs what is behind it: a phone would blur a live map again on
+   every frame. */
 .pg-map.has-dock {
-  --dock-h: 58px;
-  --dock-bottom: calc(env(safe-area-inset-bottom, 0px) + 10px);
+  --dock-h: 60px;
+  --dock-bottom: calc(max(env(safe-area-inset-bottom, 0px) - 8px, 0px) + 6px);
+  --ink-bottom: 132px;
 }
 
-.pg-map.has-dock .map-crumbs,
-.pg-map.has-dock .map-pill,
-.pg-map.has-dock .map-chip,
-.pg-map.has-dock .map-surface,
-.pg-map.has-dock .map-menu,
-.pg-map.has-dock .map-search-modal,
-.pg-map.has-dock .map-loading {
-  backdrop-filter: none;
+.pg-map.has-dock.lenses-open {
+  --ink-bottom: 230px;
 }
 
-.pg-map.has-dock .map-crumbs,
-.pg-map.has-dock .map-pill,
-.pg-map.has-dock .map-chip {
-  background: color-mix(in srgb, var(--map-paper) 95%, transparent);
-}
-
-.pg-map.has-dock .map-chip.selected,
-.pg-map.has-dock .map-chip[data-pressed],
-.pg-map.has-dock .map-menu-btn[data-open] {
-  background: var(--map-ink);
-}
-
-.pg-map.has-dock .map-top .map-search-btn,
-.pg-map.has-dock .search-slash {
+.pg-map.has-dock .map-top .map-search-btn {
   display: none;
 }
 
 .pg-map .map-dock {
   position: absolute;
   bottom: var(--dock-bottom);
-  left: calc(env(safe-area-inset-left, 0px) + 12px);
-  right: calc(env(safe-area-inset-right, 0px) + var(--cover-right, 0px) + 12px);
-  max-width: 460px;
+  left: calc(env(safe-area-inset-left, 0px) + 6px);
+  right: calc(env(safe-area-inset-right, 0px) + var(--cover-right, 0px) + 6px);
+  max-width: 480px;
   height: var(--dock-h);
   margin: 0 auto;
-  padding: 4px;
   display: flex;
-  border: 1px solid var(--map-line);
-  border-radius: 20px;
-  background: color-mix(in srgb, var(--map-paper) 96%, transparent);
-  box-shadow: 0 8px 28px #0d222833;
+  color: var(--hud);
   z-index: 21;
 }
 
 .pg-map .map-dock-btn {
+  position: relative;
   flex: 1 1 0;
   min-width: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  border-radius: 16px;
-  color: var(--map-ink);
+  gap: 1px;
+  padding: 0 0 5px;
+  font-size: var(--type-note);
+  line-height: var(--leading-tight);
+  text-shadow: var(--hud-shadow);
   -webkit-tap-highlight-color: transparent;
 }
 
-.pg-map .map-dock-icon {
-  height: 20px;
-  display: inline-flex;
-  align-items: center;
-  font: 600 var(--type-title)/var(--leading-solid) var(--font-serif);
+.pg-map .map-dock-btn .map-sign {
+  width: 34px;
+  height: 34px;
 }
 
-.pg-map .map-dock .map-search-btn .map-dock-icon,
-.pg-map .map-dock .map-dock-lenses .map-dock-icon {
-  transform: scale(1.5);
+.pg-map .map-dock-ask:not(.none),
+.pg-map .map-dock-btn.held,
+.pg-map .map-dock-btn:active {
+  color: var(--hud-gold);
 }
 
-.pg-map .map-dock-word {
-  font: var(--type-meta)/var(--leading-solid) var(--font-serif);
-  color: var(--map-muted);
+.pg-map .map-dock-btn.none,
+.pg-map .map-dock-names[aria-pressed='false'] {
+  color: var(--hud-muted);
 }
 
-.pg-map .map-dock-ask:not(.none) .map-dock-icon {
-  min-width: 26px;
-  justify-content: center;
-  border-radius: 10px;
-  background: var(--map-gold);
-  color: var(--map-paper);
+.pg-map .map-dock-btn.none .map-sign,
+.pg-map .map-dock-names[aria-pressed='false'] .map-sign {
+  opacity: 0.6;
 }
 
-.pg-map .map-dock-btn.none .map-dock-icon {
-  color: var(--map-muted);
-  font-weight: 400;
+.pg-map .map-dock-btn[aria-pressed='true']::after {
+  bottom: 1px;
 }
 
-.pg-map .map-dock-btn:active,
-.pg-map .map-dock-btn[aria-pressed='true'] {
-  background: color-mix(in srgb, var(--map-ink) 12%, transparent);
-}
-
-.pg-map .map-dock-btn.held .map-dock-icon {
-  color: var(--map-gold);
-}
-
-.pg-map .map-dock-btn:focus-visible,
-.pg-map .map-beacon:focus-visible,
-.pg-map .map-next:focus-visible {
-  outline: 2px solid var(--map-gold);
-  outline-offset: 2px;
-}
-
-/* Lenses wait behind their button and open as a row over the bar. */
+/* The rest of the key waits behind its button and opens as a row over the bar. */
 .pg-map.has-dock .map-lenses {
   display: none;
   bottom: calc(var(--dock-bottom) + var(--dock-h) + 8px);
@@ -1946,9 +2051,9 @@ html.map-page body {
   bottom: calc(max(var(--dock-bottom) + var(--dock-h), var(--cover-bottom, 0px)) + 16px);
 }
 
-/* Over a peeking sheet a notice stands clear of the button to the next thread. */
+/* Over a peeking sheet a notice stands clear of the tab to the next thread. */
 .pg-map.has-dock[data-sheet='peek'] .map-toast {
-  bottom: calc(var(--cover-bottom, 0px) + 64px);
+  bottom: calc(var(--cover-bottom, 0px) + 56px);
 }
 
 .pg-map[data-sheet='peek'] .map-dock,
@@ -1958,7 +2063,16 @@ html.map-page body {
   display: none;
 }
 
-/* Which way to threads that ask, on the edge of the map they lie beyond. */
+.pg-map.has-dock .map-compass {
+  top: calc(env(safe-area-inset-top, 0px) + 60px);
+  right: calc(env(safe-area-inset-right, 0px) + var(--cover-right, 0px) + 12px);
+  bottom: auto;
+  width: 64px;
+  height: 64px;
+}
+
+/* Which way to threads that ask, on the edge of the map they lie beyond: the
+   sign for asking in a pool of ink, and a needle that points the way. */
 .pg-map .map-beacons {
   position: absolute;
   inset: 0;
@@ -1973,10 +2087,12 @@ html.map-page body {
   left: -22px;
   width: 44px;
   height: 44px;
+  padding: 0;
   display: grid;
   place-items: center;
   pointer-events: auto;
-  color: var(--map-paper);
+  color: var(--hud-gold);
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--hud-ink) 92%, transparent) 62%, transparent);
   -webkit-tap-highlight-color: transparent;
 }
 
@@ -1988,99 +2104,59 @@ html.map-page body {
   grid-area: 1 / 1;
 }
 
-/* A drop whose point is the way to go. */
+.pg-map .map-beacon .map-sign {
+  width: 27px;
+  height: 27px;
+}
+
+/* Turned to the way to go, from the marker's centre out. */
 .pg-map .map-beacon-arrow {
-  width: 30px;
-  height: 30px;
+  width: 44px;
+  height: 44px;
 }
 
 .pg-map .map-beacon-arrow::before {
   content: '';
-  display: block;
-  width: 100%;
-  height: 100%;
-  border-radius: 50% 4px 50% 50%;
-  transform: rotate(45deg);
-  background: var(--map-gold);
-  box-shadow: 0 0 0 2px var(--map-paper), 0 0 18px 4px color-mix(in srgb, var(--map-gold) 55%, transparent);
+  position: absolute;
+  top: 15px;
+  left: 34px;
+  width: 13px;
+  height: 14px;
+  background: currentColor;
+  clip-path: polygon(0 0, 100% 50%, 0 100%, 28% 50%);
 }
 
 .pg-map .map-beacon-count {
-  position: relative;
-  font: 700 var(--type-note)/var(--leading-solid) var(--font-serif);
+  place-self: end;
+  min-width: 17px;
+  padding: 0 4px 1px;
+  background: currentColor;
+  font: 600 var(--type-note)/var(--leading-tight) var(--font-serif);
 }
 
-/* Over a peeking sheet or beside a panel: on to the next thread in the same state. */
+.pg-map .map-beacon.one .map-beacon-count {
+  display: none;
+}
+
+/* A tab on a peeking sheet or a panel: on to the next thread in the same state. */
 .pg-map .map-next {
   position: absolute;
-  right: calc(env(safe-area-inset-right, 0px) + 12px);
-  bottom: calc(var(--cover-bottom, 0px) + 10px);
+  right: 0;
+  bottom: var(--cover-bottom, 0px);
   min-height: 44px;
-  padding: 0 18px;
-  border-radius: 22px;
-  background: var(--map-ink);
-  color: var(--map-paper);
-  font: 600 var(--type-note)/var(--leading-solid) var(--font-serif);
-  box-shadow: 0 6px 22px #0d222840;
+  padding: 0 calc(env(safe-area-inset-right, 0px) + 16px) 0 44px;
+  background: linear-gradient(90deg, transparent, var(--slab) 36px);
+  color: var(--hud-gold);
+  font: 500 var(--type-row)/var(--leading-solid) var(--font-serif);
   z-index: 21;
 }
 
-/* Clear of the lens chips along the bottom. */
+/* Over the compass, against the panel. */
 .pg-map[data-sheet='panel'] .map-next {
-  right: calc(var(--cover-right, 0px) + 12px);
-  bottom: calc(env(safe-area-inset-bottom, 0px) + 62px);
+  right: var(--cover-right, 0px);
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 122px);
 }
 
 .pg-map .map-next[hidden] {
   display: none;
-}
-
-/* The compass, under the top bar. A drag from it turns the map. */
-.pg-map .map-compass {
-  position: absolute;
-  top: calc(env(safe-area-inset-top, 0px) + 64px);
-  right: calc(env(safe-area-inset-right, 0px) + var(--cover-right, 0px) + 12px);
-  width: 44px;
-  height: 44px;
-  display: grid;
-  place-items: center;
-  border: 1px solid var(--map-line);
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--map-paper) 95%, transparent);
-  box-shadow: 0 4px 18px #0d22281a;
-  touch-action: none;
-  -webkit-tap-highlight-color: transparent;
-  z-index: 20;
-}
-
-.pg-map .map-compass[hidden] {
-  display: none;
-}
-
-.pg-map .map-compass:focus-visible {
-  outline: 2px solid var(--map-gold);
-  outline-offset: 2px;
-}
-
-.pg-map .map-compass-n {
-  fill: var(--map-gold);
-}
-
-.pg-map .map-compass-s {
-  fill: var(--map-muted);
-}
-
-/* The drawing readout: a line of numbers, off until asked for. */
-.pg-map .map-readout {
-  position: absolute;
-  left: 50%;
-  bottom: calc(var(--dock-bottom, 0px) + var(--dock-h, env(safe-area-inset-bottom, 0px)) + 12px);
-  transform: translateX(-50%);
-  padding: 4px 10px;
-  border-radius: 8px;
-  background: rgb(0 0 0 / 0.72);
-  color: #fff;
-  font: var(--type-meta)/var(--leading-solid) var(--font-mono);
-  white-space: nowrap;
-  pointer-events: none;
 }

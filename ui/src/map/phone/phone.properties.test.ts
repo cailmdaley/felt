@@ -75,6 +75,25 @@ describe('edge markers', () => {
       opts,
     )
   })
+
+  it('leave a corner that is taken, by the way along the edge', () => {
+    const wide = { x0: 0, y0: 64, x1: 860, y1: 740 }
+    const taken = { x0: 740, y0: 620, x1: 860, y1: 740 }
+    fc.assert(
+      fc.property(view, fc.array(ground, { maxLength: 12 }), (v, places) => {
+        const sources = places.map((at, i) => ({ id: `t${i}`, at }))
+        const size = { w: 860, h: 800 }
+        const [free, out] = [edgeBeacons(sources, v, size, wide), edgeBeacons(sources, v, size, wide, taken)]
+        expect(out.flatMap(b => b.ids).sort()).toEqual(free.flatMap(b => b.ids).sort())
+        for (const { p } of out) {
+          expect(p.x + BEACON_INSET <= taken.x0 + 1e-6 || p.y + BEACON_INSET <= taken.y0 + 1e-6).toBe(true)
+          const edge = [p.x - BEACON_INSET - wide.x0, wide.x1 - BEACON_INSET - p.x, p.y - BEACON_INSET - wide.y0, wide.y1 - BEACON_INSET - p.y]
+          expect(Math.min(...edge.map(Math.abs))).toBeLessThan(1e-6)
+        }
+      }),
+      opts,
+    )
+  })
 })
 
 describe('a walk', () => {

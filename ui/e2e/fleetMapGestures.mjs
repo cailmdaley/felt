@@ -338,24 +338,25 @@ try {
   await northAgain()
 
   const round = await d.locator('.map-compass').boundingBox()
-  await d.mouse.move(round.x + round.width / 2, round.y + round.height / 2)
+  const hub = { x: round.x + round.width / 2, y: round.y + round.height / 2 }
+  await d.mouse.move(hub.x, hub.y)
   await d.mouse.down()
-  await d.mouse.move(round.x - 100, round.y + 60, { steps: 10 })
+  await d.mouse.move(hub.x - 120, hub.y + 50, { steps: 10 })
   await d.mouse.up()
   after = await facing('compass')
   assert.ok(after.turn < -0.3 && after.tilt > 0, `a drag from the compass turns and tilts the map (${after.turn}, ${after.tilt})`)
   await northAgain()
 
-  // `r` walks what is running, and Next beside the panel is clear of the chips.
+  // `r` walks what is running, and Next beside the panel is clear of the compass.
   await d.keyboard.press('r')
   await d.waitForFunction(() => document.querySelector('.pg-map').dataset.sheet === 'panel')
   await settled(d)
-  const [next, chips, side] = await d.evaluate(() => ['.map-next', '.map-lenses', '.map-surface'].map(q => {
+  const [next, rose, chips, side] = await d.evaluate(() => ['.map-next', '.map-compass', '.map-lenses', '.map-surface'].map(q => {
     const r = document.querySelector(q).getBoundingClientRect()
     return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }
   }))
   assert.match(await d.locator('.map-next').textContent(), /^Next working · 1 of \d+$/)
-  assert.ok(next.right <= side.left && next.bottom <= chips.top, `Next stands clear: ${JSON.stringify({ next, chips, side })}`)
+  assert.ok(next.right <= side.left && next.bottom <= rose.top && chips.right <= rose.left && rose.right <= side.left, `Next, the compass and the lenses stand clear: ${JSON.stringify({ next, rose, chips, side })}`)
   await d.keyboard.press('Escape')
   await d.waitForFunction(() => document.querySelector('.pg-map').dataset.sheet === 'closed')
   await d.keyboard.press('0')

@@ -1,13 +1,15 @@
-// The Fleet Map's chrome: a breadcrumb naming the place at the centre of the
-// map, Search, a ⋯ popover (lighting, labels, hosts, shortcuts), and the lens
-// toolbar along the bottom. The page owns the state; the HUD draws it and
-// reports interactions.
+// The Fleet Map's chrome, lettered straight on the map: the place at its centre
+// as a title with the way there above it, Search, Now and an options popover
+// (lighting, labels, hosts, shortcuts), and the lenses as the map's key along
+// the bottom. The page owns the state; the HUD draws it and reports
+// interactions.
 
 import '@ui-sdk/web/popover'
 import '@ui-sdk/web/segmented-control'
 import '@ui-sdk/web/toggle'
 import '@ui-sdk/web/toolbar'
 import '@ui-sdk/web/tooltip'
+import { sign, type SignName } from './signs.js'
 import type { LensState, LightingMode } from './types.js'
 
 export interface HudHooks {
@@ -27,9 +29,12 @@ export interface HudHooks {
   onHold(lens: LensState): void
   /** A hover or focus previews a lens; null ends the preview. */
   onPreview(lens: LensState | null): void
-  /** The ⋯ popover opened or closed. */
+  /** The options popover opened or closed. */
   onMenuChange(): void
 }
+
+/** Letters of a place's name that fit across a phone at the title's size. */
+const LONG_NAME = 16
 
 /** A lens's identity: a search for "working" is not the Working chip. */
 export const lensKey = (lens: LensState | null): string => (lens ? `${lens.type}:${lens.value}` : '')
@@ -57,11 +62,11 @@ function withTooltip(button: HTMLButtonElement, text: string): HTMLElementTagNam
 }
 
 export class MapHud {
-  /** The top bar: breadcrumb at the left, Search and ⋯ at the right. */
+  /** The top: the place's title at the left, Search, Now and the options at the right. */
   readonly top = document.createElement('nav')
   /** The lens toolbar along the bottom. */
   readonly chips = document.createElement('ui-toolbar')
-  /** The ⋯ options popover content, for label avoidance measurement. */
+  /** The options popover content, for label avoidance measurement. */
   readonly menu = document.createElement('ui-popover-content')
   private readonly crumbs = document.createElement('div')
   private readonly nowBtn = document.createElement('button')
@@ -95,24 +100,20 @@ export class MapHud {
     right.className = 'map-top-right'
     this.nowBtn.type = 'button'
     this.nowBtn.className = 'map-pill map-now-btn'
-    this.nowBtn.append(document.createTextNode('Now'), this.nowDot)
+    this.nowBtn.append(this.nowDot, document.createTextNode('Now'))
     this.nowDot.className = 'map-now-dot'
     this.nowBtn.onclick = () => this.hooks.onNow()
     this.setNow(false)
     const nowTip = withTooltip(this.nowBtn, 'What needs you and what is running (W)')
     this.searchBtn.type = 'button'
     this.searchBtn.className = 'map-pill map-search-btn'
-    const glass = document.createElement('span')
-    glass.className = 'map-search-glass'
-    glass.setAttribute('aria-hidden', 'true')
-    glass.textContent = '⌕'
     const kbd = document.createElement('kbd')
     kbd.textContent = '/'
     const word = document.createElement('span')
     word.className = 'map-search-word'
     word.textContent = 'Search'
     this.searchBtn.setAttribute('aria-label', 'Search')
-    this.searchBtn.append(glass, word, kbd)
+    this.searchBtn.append(sign('find'), word, kbd)
     this.searchBtn.onclick = () => this.hooks.onSearch()
     const searchTip = withTooltip(this.searchBtn, 'Search continents, districts and threads (/)')
 
@@ -120,7 +121,7 @@ export class MapHud {
     this.menuBtn.type = 'button'
     this.menuBtn.className = 'map-pill map-menu-btn'
     this.menuBtn.setAttribute('aria-label', 'Map options')
-    this.menuBtn.textContent = '⋯'
+    this.menuBtn.append(sign('options'))
     const popTrigger = document.createElement('ui-popover-trigger')
     popTrigger.append(this.menuBtn)
     const menuTip = document.createElement('ui-tooltip')
@@ -196,7 +197,9 @@ export class MapHud {
     const key = names.join('\0')
     if (key === this.crumbKey && this.crumbs.childElementCount) return
     this.crumbKey = key
-    this.crumbs.replaceChildren()
+    const path = document.createElement('div')
+    path.className = 'map-path'
+    this.crumbs.replaceChildren(path)
     const all = ['World', ...names]
     all.forEach((name, depth) => {
       if (depth) {
@@ -204,29 +207,18 @@ export class MapHud {
         sep.className = 'map-crumb-sep'
         sep.setAttribute('aria-hidden', 'true')
         sep.textContent = '›'
-        this.crumbs.append(sep)
+        path.append(sep)
       }
       const b = document.createElement('button')
       b.type = 'button'
-      b.className = 'map-crumb' + (depth === 0 ? ' world' : '') + (depth === all.length - 1 ? ' here' : '')
+      b.className = 'map-crumb' + (depth === 0 ? ' world' : '') + (depth === all.length - 1 ? ' here' : '') + (name.length > LONG_NAME ? ' long' : '')
       b.title = depth === 0 ? 'Show the whole world (0)' : `Show ${name}`
-      if (depth === 0) {
-        const home = document.createElement('span')
-        home.className = 'map-crumb-home'
-        home.setAttribute('aria-hidden', 'true')
-        home.textContent = '⌂'
-        const label = document.createElement('span')
-        label.className = 'map-crumb-text'
-        label.textContent = 'World'
-        b.append(home, label)
-      } else {
-        const label = document.createElement('span')
-        label.className = 'map-crumb-text'
-        label.textContent = name
-        b.append(label)
-      }
+      const label = document.createElement('span')
+      label.className = 'map-crumb-text'
+      label.textContent = name
+      b.append(label)
       b.onclick = () => this.hooks.onCrumb(depth)
-      this.crumbs.append(b)
+      ;(depth === all.length - 1 ? this.crumbs : path).append(b)
     })
   }
 
@@ -245,20 +237,17 @@ export class MapHud {
     this.chipKey = key
     this.chipToggles.clear()
     this.chips.replaceChildren()
-    const items: Array<[string, string, LensState]> = [
-      ['◈', 'Working', { type: 'state', value: 'working' }],
-      ['✧', 'Asking', { type: 'state', value: 'ask' }],
-      ['⌂', 'Resting', { type: 'state', value: 'resting' }],
-      ['◉', 'Tapestry', { type: 'state', value: 'tapestry' }],
-      ['❦', 'Untended', { type: 'tend', value: 'untended' }],
+    const items: Array<[SignName, string, LensState]> = [
+      ['working', 'Working', { type: 'state', value: 'working' }],
+      ['asking', 'Asking', { type: 'state', value: 'ask' }],
+      ['resting', 'Resting', { type: 'state', value: 'resting' }],
+      ['tapestry', 'Tapestry', { type: 'state', value: 'tapestry' }],
+      ['untended', 'Untended', { type: 'tend', value: 'untended' }],
     ]
-    if (shared) items.push(['❖', 'Shared', { type: 'shared', value: 'shared' }])
+    if (shared) items.push(['shared', 'Shared', { type: 'shared', value: 'shared' }])
     for (const [icon, label, lens] of items) {
       const entry = this.lensToggle(lens, 'map-chip')
-      const mark = document.createElement('b')
-      mark.setAttribute('aria-hidden', 'true')
-      mark.textContent = icon
-      entry.button.append(mark, document.createTextNode(label))
+      entry.button.append(sign(icon), document.createTextNode(label))
       this.chipToggles.set(lensKey(lens), entry)
       this.chips.append(entry.toggle)
     }

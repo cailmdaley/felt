@@ -101,6 +101,7 @@ import {
   type SelectionView,
 } from '../map/selection.js'
 import { renderHeader, renderSections, show, type SelectionHandlers } from '../map/selectionDom.js'
+import { sign } from '../map/signs.js'
 import { notesView, readTend, tidyWords, untendedSection, worthTidying, type Carried, type Tend } from '../map/tend.js'
 import { buildFiberTree, type TreeNode } from '../map/tree.js'
 import { WorkDock } from '../map/WorkDock.js'
@@ -131,8 +132,8 @@ import { openFiber } from './openFiber.js'
 import { fiberHref, type PageRoute } from './route.js'
 
 export const MAP_POLL_MS = 30_000
-/** The Next pill and the gap under it, px (`.map-next`). */
-const NEXT_PILL_PX = 54
+/** The Next tab and the gap under it, px (`.map-next`). */
+const NEXT_PX = 54
 /** How far above a still finger the words about what is under it stand, px. */
 const FINGER_PX = 40
 /** Of a scroll that turns the map, the part that counts, and the most of it at once, px. */
@@ -306,13 +307,15 @@ export class MapPage {
   private coast: Place[] = []
   /** Map px the top bar and the lens chips cover. */
   private hudCover = { top: 0, bottom: 0 }
+  /** The top left of the compass. */
+  private rose = { x0: 0, y0: 0 }
   private settledKey = ''
   /** The view the last frame drew. */
   private shownView: TableView | null = null
   private labelsKey = ''
   private labelsGen = 0
   private readonly coarse = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
-  /** The edge markers and the Next pill, and under a thumb the bar. */
+  /** The edge markers and the Next tab, and under a thumb the bar. */
   private readonly dock: PhoneDock
   private readonly compass = new Compass(
     {
@@ -488,9 +491,9 @@ export class MapPage {
     this.searchModal.setAttribute('aria-hidden', 'true')
     const searchBar = document.createElement('div')
     searchBar.className = 'search-bar'
-    const slashSpan = document.createElement('span')
-    slashSpan.className = 'search-slash'
-    slashSpan.textContent = '/'
+    const findSign = document.createElement('span')
+    findSign.className = 'search-slash'
+    findSign.append(sign('find'))
     this.searchInput.className = 'map-search-input'
     this.searchInput.type = 'text'
     this.searchInput.placeholder = 'Search threads, fibers, districts…'
@@ -508,7 +511,7 @@ export class MapPage {
     word.className = 'word'
     word.textContent = 'Cancel'
     this.searchClose.append(key, word)
-    searchBar.append(slashSpan, this.searchInput, this.searchCount, this.searchClose)
+    searchBar.append(findSign, this.searchInput, this.searchCount, this.searchClose)
     this.searchList.className = 'map-search-results'
     this.searchList.setAttribute('role', 'listbox')
     this.searchModal.append(searchBar, this.searchList)
@@ -629,7 +632,7 @@ export class MapPage {
     this.syncNext()
   }
 
-  /** The Next pill shows beside a panel, or over a peeking sheet, whose thread is one of several asking or working. */
+  /** The Next tab shows beside a panel, or over a peeking sheet, whose thread is one of several asking or working. */
   private syncNext(): void {
     const state = this.pinned && 'state' in this.pinned ? this.pinned.state : null
     const stops = state === 'ask' || state === 'working' ? this.stops(state) : []
@@ -642,9 +645,11 @@ export class MapPage {
 
   private syncBeaconMarkers(): void {
     const r = this.visibleRect()
-    // Markers stay clear of the Next pill over the sheet.
-    const open = r && { ...r, y1: r.y1 - (this.dock.next.hidden ? 0 : NEXT_PILL_PX) }
-    this.dock.setBeacons(open && !this.searchOpen ? edgeBeacons(this.stops('ask'), this.view, this.vp(), open) : [])
+    // Markers stay clear of the Next tab over a sheet, and beside a panel of the compass and the tab above it.
+    const next = this.dock.next.hidden ? 0 : NEXT_PX
+    const open = r && { ...r, y1: r.y1 - (this.coarse ? next : 0) }
+    const taken = this.coarse || !r ? null : { ...this.rose, y0: this.rose.y0 - next, x1: r.x1, y1: r.y1 }
+    this.dock.setBeacons(open && !this.searchOpen ? edgeBeacons(this.stops('ask'), this.view, this.vp(), open, taken) : [])
   }
 
   private readonly names = new NoteNames(
@@ -937,7 +942,7 @@ export class MapPage {
   private showWorld(): void {
     this.loadingMsg.textContent = STAGES.draw
     this.onResize()
-    if (!this.restoreView()) this.setView(opening(this.coast, this.framing().scene) ?? this.view)
+    if (!this.restoreView()) this.setView(opening(this.coast, this.mainlands(), this.framing().scene) ?? this.view)
     this.landscape!.draw(performance.now(), this.view)
     this.shownView = this.view
     this.loadingEl.hidden = true
@@ -1238,6 +1243,8 @@ export class MapPage {
       top: top.height ? top.bottom - root.top : 0,
       bottom: low.length ? root.bottom - Math.min(...low.map(r => r!.top)) : 0,
     }
+    const rose = this.compass.el.getBoundingClientRect()
+    this.rose = { x0: rose.left - root.left, y0: rose.top - root.top }
   }
 
   /** The box around `points`, padded by `pad` and at least `min` across. */
@@ -1256,6 +1263,13 @@ export class MapPage {
     const padX = pad + Math.max(0, min - (maxX - minX)) / 2
     const padZ = pad + Math.max(0, min - (maxZ - minZ)) / 2
     return { minX: minX - padX, maxX: maxX + padX, minZ: minZ - padZ, maxZ: maxZ + padZ }
+  }
+
+  /** The middle of every country but the smallest islands. */
+  private mainlands(): Place[] {
+    const all = this.atlas?.continents ?? []
+    const land = all.reduce((sum, c) => sum + c.land, 0)
+    return all.filter(c => c.land > land * 0.015).map(c => ({ x: c.x, y: 0, z: c.z }))
   }
 
   private worldView(): TableView | null {
