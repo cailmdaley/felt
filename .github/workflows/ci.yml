@@ -41,6 +41,19 @@ jobs:
           bash scripts/install-test-codex.sh "$RUNNER_TEMP/test-codex"
           echo "$RUNNER_TEMP/test-codex" >> "$GITHUB_PATH"
 
+      # As in the Elixir job: a failed download skips the real-Rex tests.
+      - name: Install the newest Rex
+        id: rex
+        continue-on-error: true
+        run: |
+          sh bin/rex-install
+          "$HOME/.local/bin/rex" version
+          echo "$HOME/.local/bin" >>"$GITHUB_PATH"
+
+      - name: Say when Rex is missing
+        if: ${{ steps.rex.outcome != 'success' }}
+        run: echo "::warning::Rex did not install, so the real-Rex tests are skipped in this run"
+
       - name: Test
         run: go test -v ./...
 
