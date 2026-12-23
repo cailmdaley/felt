@@ -3501,14 +3501,18 @@ defmodule Shuttle.Poller do
     end
   end
 
-  # One :info line per refresh: store count, entry/hit/miss counts, rebuild
-  # duration, and the cold→fresh transition (the pre-update `state` still reads
-  # cold on the warming tick). This is the operator's window into the owner-feed
-  # cache without shelling into the daemon.
+  # Store count, entry/hit/miss counts, rebuild duration, and the cold→fresh
+  # transition (the pre-update `state` still reads cold on the warming tick). A
+  # quick refresh that found nothing changed is :debug: it comes every half
+  # minute, and `/api/v1/state` carries the same numbers.
   defp log_document_cache_refresh(%State{} = state, stats, refresh_ms) do
     transition = if state.document_cache_ready, do: "", else: " cold→fresh"
 
-    Logger.info(
+    unchanged? =
+      state.document_cache_ready and Map.get(stats, :misses, 0) == 0 and refresh_ms < 1_000
+
+    Logger.log(
+      if(unchanged?, do: :debug, else: :info),
       "document cache refresh#{transition}: stores=#{length(state.felt_stores)} " <>
         "entries=#{Map.get(stats, :entries, 0)} hits=#{Map.get(stats, :hits, 0)} " <>
         "misses=#{Map.get(stats, :misses, 0)} refresh_ms=#{refresh_ms}"

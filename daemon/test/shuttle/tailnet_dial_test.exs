@@ -160,6 +160,27 @@ defmodule Shuttle.TailnetDialTest do
     assert TailnetDial.status().bridges == []
   end
 
+  test "a machine that stays off is written to the log once an hour, a new failure sooner" do
+    minute = 60_000
+    logged = [{:key, :timeout, 0}]
+
+    assert TailnetDial.log_due?([], :timeout, 0)
+    refute TailnetDial.log_due?(logged, :timeout, minute)
+    assert TailnetDial.log_due?(logged, :timeout, 60 * minute)
+    assert TailnetDial.log_due?(logged, :econnrefused, minute)
+    refute TailnetDial.log_due?(logged, :econnrefused, 10_000)
+
+    log =
+      capture_log(fn ->
+        start_supervised!({TailnetDial, remotes: [], refresh?: false})
+        for _ <- 1..3, do: TailnetDial.record_error("off", :localapi_headers, :timeout)
+        TailnetDial.clear_error("off")
+        TailnetDial.record_error("off", :localapi_headers, :timeout)
+      end)
+
+    assert length(String.split(log, "remote off failed at localapi_headers: :timeout")) == 2
+  end
+
   test "an overlong physical socket path is rejected without a bind MatchError", %{base: base} do
     remote = remote(@host, 443)
     localapi = Path.join(base, "localapi.sock")
