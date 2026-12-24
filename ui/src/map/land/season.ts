@@ -7,6 +7,7 @@
 //
 // `Season` is worked out once for a day. Shaders read the same through `SEASON`.
 import { declinationOn, DEGREES, FARTHEST, latitude } from './climate.js'
+import { EARTH, vec3 } from './earth.js'
 
 const { PI, sin, cos } = Math
 const RAD = PI / 180
@@ -89,5 +90,5 @@ float turned(float t,vec2 yr){ return smoothstep(.10,.38,yr.y)*smoothstep(16.,8.
 vec3 leaves(float t,vec2 yr,float hue,float lush){
   vec3 g=mix(mix(vec3(.070,.066,.018),vec3(.105,.082,.020),hue),mix(vec3(.030,.070,.014),vec3(.066,.100,.018),hue),lush); g=mix(g,vec3(.090,.150,.022),max(-yr.y,0.)*smoothstep(18.,9.,t)*.7);
   vec3 red=mix(mix(vec3(.115,.060,.036),vec3(.150,.090,.034),smoothstep(.10,.40,hue)),vec3(.180,.130,.042),smoothstep(.55,.85,hue)); return mix(g,red,turned(t,yr)*.92); }
-const vec3 SNOW=vec3(.45,.495,.57);
+const vec3 SNOW=${vec3(EARTH.snow)};
 `

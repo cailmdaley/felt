@@ -4,7 +4,7 @@
 // the country speak the same language.
 
 /** Each sign on a 32 px square: its lines, and the flank in shade. */
-const SIGNS = {
+export const SIGNS = {
   working: [
     'M5 27H27M10 27C10 20 13 17 13.5 11H18.5C19 17 22 20 22 27M14 27V23.5A2 2 0 0 1 18 23.5V27M16 8C13.5 6.5 18.5 5 16 2.5',
     'M16 11H18.5C19 17 22 20 22 27H18V23.5A2 2 0 0 0 16 21.5Z',
@@ -62,8 +62,11 @@ export function sign(name: SignName): SVGSVGElement {
   return svg
 }
 
+/** One stroke or shape of the rose, on a 100 px square. */
+export interface RosePart { part: 'ring' | 'ticks' | 'light' | 'shade' | 'north light' | 'north shade'; d: string }
+
 /** A compass rose: eight points, each half in light and half in shade, in a graduated ring. North is the long gold one. */
-export function rose(): SVGSVGElement {
+export function roseParts(): RosePart[] {
   const at = (angle: number, r: number): string => `${(50 + Math.sin(angle) * r).toFixed(1)} ${(50 - Math.cos(angle) * r).toFixed(1)}`
   let ticks = ''
   for (let i = 0; i < 32; i++) {
@@ -83,14 +86,18 @@ export function rose(): SVGSVGElement {
     shade += s
   }
   const north = point(0, 42, 8.5)
+  return [
+    { part: 'ring', d: 'M50 4A46 46 0 1 1 49.99 4ZM50 21A29 29 0 1 1 49.99 21Z' },
+    { part: 'ticks', d: ticks },
+    { part: 'light', d: light },
+    { part: 'shade', d: shade },
+    { part: 'north light', d: north[0] },
+    { part: 'north shade', d: north[1] },
+  ]
+}
+
+export function rose(): SVGSVGElement {
   const svg = drawing('map-rose', 100)
-  svg.append(
-    path('ring', 'M50 4A46 46 0 1 1 49.99 4ZM50 21A29 29 0 1 1 49.99 21Z'),
-    path('ticks', ticks),
-    path('light', light),
-    path('shade', shade),
-    path('north light', north[0]),
-    path('north shade', north[1]),
-  )
+  svg.append(...roseParts().map(({ part, d }) => path(part, d)))
   return svg
 }

@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest'
-import type { Item } from '../channels.js'
+import { groups, type Item } from '../channels.js'
 import { card } from '../testFixtures.js'
-import { groups, post } from './post.js'
+import { post } from './post.js'
 
 const now = 1_800_000_000_000
 const item = (over: Partial<Item> = {}): Item => ({ kind: 'post', id: 'b1', card: card({ id: 'cmbx/tsz', uid: 'T', name: 'tSZ' }), at: now - 120_000, arrived: now, text: 'At **9σ**.', files: [], waiting: false, ...over })

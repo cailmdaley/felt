@@ -60,7 +60,7 @@ import { BEACON_INSET, edgeBeacons, type Beacon } from '../map/phone/beacons.js'
 import { Compass } from '../map/Compass.js'
 import { PhoneDock, type WalkState } from '../map/phone/PhoneDock.js'
 import { Walk, type Stop } from '../map/phone/walk.js'
-import { cityState, collectHosts, hostColor, mergeCompositeSnapshot } from '../map/states.js'
+import { asRead, carryStates, collectHosts, hostColor, mergeCompositeSnapshot } from '../map/states.js'
 import type {
   AtlasLayout,
   CityInput,
@@ -802,16 +802,7 @@ export class MapPage {
       areas: Array.isArray(data.areas) ? data.areas : [],
       cities: Array.isArray(data.cities)
         ? data.cities.map(n => ({
-            ...n,
-            state: n.column
-              ? cityState({
-                  column: n.column,
-                  turn: n.turn,
-                  status: n.status,
-                  horizon: n.horizon,
-                  kind: n.kind,
-                })
-              : n.state,
+            ...asRead(n),
             ...(live.has(n.id) ? Object.fromEntries(LIVE_FIELDS.map(k => [k, live.get(n.id)![k as keyof CityInput]])) : {}),
           }))
         : [],
@@ -1016,18 +1007,9 @@ export class MapPage {
     return JSON.stringify([this.bundleLoads, cities, silent])
   }
 
-  /** Carries the bundle's thread states (and uids, which polls fill in) onto the standing atlas's fibers. */
+  /** Carries the bundle's thread states onto the standing atlas. */
   private restate(): void {
-    const byId = new Map(this.bundle!.cities.map(c => [c.id, c]))
-    const quiet = new Set(this.bundle!.mapConfig?.quiet)
-    for (const f of this.atlas!.fibers) {
-      // A thread gone from the bundle stays as it was until the world built without it lands.
-      const c = byId.get(f.id)
-      if (!c) continue
-      for (const k of LIVE_FIELDS) (f as unknown as Record<string, unknown>)[k] = c[k]
-      if (f.state === 'ask' && quiet.has(f.continent)) f.state = 'resting'
-      f.uid = c.uid
-    }
+    carryStates(this.atlas!, this.bundle!)
   }
 
   /** Takes a world: its land, its towns when they have come, and the ways to look things up in it. */

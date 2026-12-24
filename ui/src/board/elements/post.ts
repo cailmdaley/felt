@@ -1,6 +1,5 @@
-import { fiberOf, officeOf, type Item } from '../channels.js'
+import { fiberOf, kindWord, officeOf, type Item } from '../channels.js'
 import { slug } from '../threadOutline.js'
-import { threadState } from '../threads.js'
 import { renderMarkdown } from '../utils.js'
 import { timeEl } from './time.js'
 import './post.css'
@@ -11,24 +10,13 @@ export interface PostParts {
   dot: HTMLElement
   /** Opens the thread's view, as choosing the post does. */
   open(): void
-  /** It follows a line of the same thread within {@link GROUP_MS}: it drops its head, its age shown on hover. */
+  /** It follows a line of the same thread within `GROUP_MS`: it drops its head, its age shown on hover. */
   grouped?: boolean
   /** What settles it while it waits (its ✓, or Temper and Discard), at the head's end. */
   actions?: HTMLElement[]
   /** Its files, below its words. */
   previews?: HTMLElement
 }
-
-/** Lines of one thread closer together than this group under one head. */
-export const GROUP_MS = 5 * 60_000
-
-/** What a line asks of the human, when it asks anything: a question, a close (for review while waiting, else closed) or a block. A post or a send says nothing the stream does not. */
-export const kindWord = (item: Item): string =>
-  item.kind === 'close' ? item.waiting && threadState(item.card) === 'to-review' ? 'for review' : 'closed' : { ask: 'asks', post: '', file: '', blocked: 'blocked' }[item.kind]
-
-/** Whether `item` follows `before` in its group: the same thread and writer less than {@link GROUP_MS} later, asking nothing a head would have to say. */
-export const groups = (before: Item | undefined, item: Item): boolean =>
-  !!before && fiberOf(before.card) === fiberOf(item.card) && before.party === item.party && item.at - before.at < GROUP_MS && !kindWord(item)
 
 const el = (tag: string, className: string, text?: string): HTMLElement => {
   const node = document.createElement(tag)

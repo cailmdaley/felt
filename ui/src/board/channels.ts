@@ -2,7 +2,7 @@ import { hasLiveWorker, personName, type KanbanCard } from './KanbanTypes.js'
 import { clearable, lastActive, wantOf, type Waits } from './attention.js'
 import { arrived, type BoardRecord } from './boardFeed.js'
 import { latestSends, type SentFile } from './sentFiles.js'
-import { cardNamed } from './threads.js'
+import { cardNamed, threadState } from './threads.js'
 
 /**
  * One channel: the constitutions a `shuttle.channel` names (a constitution's
@@ -235,6 +235,17 @@ export interface Item {
   /** The life of its thread it was said in, when the stream draws that life as a line. */
   line?: string
 }
+/** Lines of one thread closer together than this group under one head. */
+export const GROUP_MS = 5 * 60_000
+
+/** What a line asks of the human, when it asks anything: a question, a close (for review while waiting, else closed) or a block. A post or a send says nothing the stream does not. */
+export const kindWord = (item: Item): string =>
+  item.kind === 'close' ? item.waiting && threadState(item.card) === 'to-review' ? 'for review' : 'closed' : { ask: 'asks', post: '', file: '', blocked: 'blocked' }[item.kind]
+
+/** Whether `item` follows `before` in its group: the same thread and writer less than {@link GROUP_MS} later, asking nothing a head would have to say. */
+export const groups = (before: Item | undefined, item: Item): boolean =>
+  !!before && fiberOf(before.card) === fiberOf(item.card) && before.party === item.party && item.at - before.at < GROUP_MS && !kindWord(item)
+
 /** How a thread's life ended: closed, tempered, discarded, or put to rest. */
 export type Ending = 'closed' | 'tempered' | 'discarded' | 'rested'
 /**

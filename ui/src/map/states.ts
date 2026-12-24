@@ -1,5 +1,6 @@
+import { LIVE_FIELDS } from './labels.js'
 import { hash } from './layout.js'
-import type { CityInput, CityState, TerrainBundle } from './types.js'
+import type { AtlasLayout, CityInput, CityState, TerrainBundle } from './types.js'
 
 /**
  * One map from the daemon's Desk column and turn to the atlas's six city
@@ -40,6 +41,27 @@ export function cityState({ column, turn, status, horizon, kind, ask }: CityStat
   if (status === 'active' && hasActiveAsk(ask)) return 'ask'
   if (horizon === 'stashed' || kind === 'standing' || status === 'active') return 'resting'
   return 'draft'
+}
+
+/** A terrain's city with the state its row's column says; one without a column keeps the state it came with. */
+export const asRead = (n: CityInput): CityInput =>
+  n.column ? { ...n, state: cityState({ column: n.column, turn: n.turn, status: n.status, horizon: n.horizon, kind: n.kind }) } : n
+
+/**
+ * Carries the bundle's thread states (and uids, which polls fill in) onto a
+ * standing atlas's fibers. An ask on a quiet continent shows as resting. A
+ * thread gone from the bundle stays as it was until the world built without
+ * it lands.
+ */
+export function carryStates(atlas: Pick<AtlasLayout, 'fibers'>, { cities, mapConfig }: Pick<TerrainBundle, 'cities' | 'mapConfig'>): void {
+  const byId = new Map(cities.map(c => [c.id, c])), quiet = new Set(mapConfig?.quiet)
+  for (const f of atlas.fibers) {
+    const c = byId.get(f.id)
+    if (!c) continue
+    for (const k of LIVE_FIELDS) (f as unknown as Record<string, unknown>)[k] = c[k]
+    if (f.state === 'ask' && quiet.has(f.continent)) f.state = 'resting'
+    f.uid = c.uid
+  }
 }
 
 /** Curated cartographic dot palette for deterministic host coloring. */

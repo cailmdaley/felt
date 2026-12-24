@@ -31,6 +31,16 @@ export interface BoardRecord {
  */
 export interface Wait { id: string; at: number; kind?: string; text?: string; files?: string[]; from?: string }
 
+/** What waits on the human, by fiber: each line the daemon says stands, filled in from its record where that is held. */
+export function settleWaits(lines: Iterable<readonly [uid: string, line: Wait]>, record: (id: string) => BoardRecord | undefined): Map<string, Wait> {
+  const waits = new Map<string, Wait>()
+  for (const [uid, line] of lines) {
+    const held = record(line.id)
+    waits.set(uid, held ? { ...line, kind: held.kind, text: held.text, files: held.files, ...held.by?.person ? { from: held.by.label ?? held.by.person } : {} } : line)
+  }
+  return waits
+}
+
 /** When a record reached this daemon: its arrival, for a remote one, else its time. */
 export const arrived = (record: BoardRecord): number => record.received_at ?? record.timestamp
 
@@ -108,12 +118,8 @@ export class BoardFeed {
   }
   /** Draws `waits` again from the lines and the records; says whether what waits changed. */
   private settle(): boolean {
-    const waits = new Map<string, Wait>()
-    for (const [uid, line] of this.lines) {
-      if ((this.cleared.get(uid) ?? -Infinity) >= line.at) continue
-      const record = this.record(line.id)
-      waits.set(uid, record ? { ...line, kind: record.kind, text: record.text, files: record.files, ...record.by?.person ? { from: record.by.label ?? record.by.person } : {} } : line)
-    }
+    const standing = [...this.lines].filter(([uid, line]) => (this.cleared.get(uid) ?? -Infinity) < line.at)
+    const waits = settleWaits(standing, id => this.record(id))
     const changed = waits.size !== this.waits.size || [...waits].some(([uid, wait]) => this.waits.get(uid)?.id !== wait.id || this.waits.get(uid)?.kind !== wait.kind)
     this.waits = waits
     return changed

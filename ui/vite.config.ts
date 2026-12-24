@@ -133,7 +133,8 @@ function framedRuntime(): Plugin {
 export function uiConfig(entry: 'index' | 'pages') {
   return defineConfig({
     base: '',
-    test: { setupFiles: ['./test/setup.ts'] },
+    // A style sheet read as text (`?raw`) is read in tests too; Vitest empties every other.
+    test: { setupFiles: ['./test/setup.ts'], css: { include: [/\.css\?raw/] } },
     resolve: { alias: changeAliases },
     define: { __MAP_CODE_VERSION__: JSON.stringify(mapCodeVersion()) },
     plugins: [react(), entry === 'index' ? framedRuntime() : pagePreloads(), precompress()],

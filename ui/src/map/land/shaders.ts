@@ -1,4 +1,5 @@
 // Every shader the map draws with, as WebGL2 (GLSL ES 3.00) source.
+import { EARTH, vec3 } from './earth.js'
 import { SEASON } from './season.js'
 const HEAD = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
@@ -149,11 +150,11 @@ Ground ground(vec2 uv){ Ground g; vec2 p=uWorld.xy+uv*uWorld.z; float h=hAt(uv,0
   g.snow=texture(uSnow,uv).r; float laden=g.snow*smoothstep(1.5,-3.,T);
   // quiet land is gold, freshly worked land is green
   g.lush=lushOf(c1.b,mott,wide);
-  vec3 dry=mix(vec3(.330,.232,.092),vec3(.215,.165,.068),n1.r), wet=mix(vec3(.040,.112,.020),vec3(.098,.158,.030),n1.g);
-  dry=mix(dry,mix(vec3(.385,.255,.085),vec3(.300,.150,.070),smoothstep(.40,.62,n0.g)),hot*.8); wet=mix(wet,mix(vec3(.022,.098,.020),vec3(.075,.160,.022),n1.g),hot*.8); // the tropics: savanna on red earth, and deep green
-  dry=mix(dry,mix(vec3(.205,.160,.105),vec3(.150,.120,.080),n1.r),cold*.75); wet=mix(wet,mix(vec3(.050,.086,.034),vec3(.085,.110,.045),n1.g),cold*.7); // winter: straw, and grass gone dull
-  dry=mix(dry,vec3(.215,.205,.070),spring*.45); wet=mix(wet,mix(vec3(.058,.165,.022),vec3(.125,.200,.028),n1.g),spring*.7);
-  dry=mix(dry,mix(vec3(.265,.125,.050),vec3(.165,.090,.088),smoothstep(.48,.60,n0.r)),fall*.75); wet=mix(wet,vec3(.135,.140,.034),fall*.55); // autumn: russet grass and heather
+  vec3 dry=mix(${vec3(EARTH.dry[0])},${vec3(EARTH.dry[1])},n1.r), wet=mix(${vec3(EARTH.wet[0])},${vec3(EARTH.wet[1])},n1.g);
+  dry=mix(dry,mix(${vec3(EARTH.hotDry[0])},${vec3(EARTH.hotDry[1])},smoothstep(.40,.62,n0.g)),hot*.8); wet=mix(wet,mix(${vec3(EARTH.hotWet[0])},${vec3(EARTH.hotWet[1])},n1.g),hot*.8); // the tropics: savanna on red earth, and deep green
+  dry=mix(dry,mix(${vec3(EARTH.coldDry[0])},${vec3(EARTH.coldDry[1])},n1.r),cold*.75); wet=mix(wet,mix(${vec3(EARTH.coldWet[0])},${vec3(EARTH.coldWet[1])},n1.g),cold*.7); // winter: straw, and grass gone dull
+  dry=mix(dry,${vec3(EARTH.springDry)},spring*.45); wet=mix(wet,mix(${vec3(EARTH.springWet[0])},${vec3(EARTH.springWet[1])},n1.g),spring*.7);
+  dry=mix(dry,mix(${vec3(EARTH.fallDry[0])},${vec3(EARTH.fallDry[1])},smoothstep(.48,.60,n0.r)),fall*.75); wet=mix(wet,${vec3(EARTH.fallWet)},fall*.55); // autumn: russet grass and heather
   dry=mix(dry,vec3(.250,.160,.075),smoothstep(.55,.85,n2.g)*.4); wet=mix(wet,vec3(.150,.165,.045),smoothstep(.55,.85,n2.g)*.40);
   dry=mix(dry,dry.grb*vec3(1.15,.80,1.05),tone*.28*(1.-cold)); wet=mix(wet,wet*vec3(.75,.92,1.55),tone*.6); // each country's own earth, gold to sage
   vec3 alb=mix(dry,wet,g.lush);
@@ -163,23 +164,23 @@ Ground ground(vec2 uv){ Ground g; vec2 p=uWorld.xy+uv*uWorld.z; float h=hAt(uv,0
   alb=mix(alb,alb*.62+vec3(.085,.088,.080),smoothstep(.0,.35,g.snow)*.55); // rime on the grass round the snow
   // stray notes: bare, banded badland
   g.bad=badOf(stray,mott); float band=.5+.5*sin(h*34.+n0.g*9.+n1.r*3.);
-  vec3 bl=mix(vec3(.40,.175,.090),vec3(.53,.365,.22),smoothstep(.25,.75,band)); bl=mix(mix(vec3(.43,.240,.130),vec3(.36,.205,.120),n1.g),bl,smoothstep(.02,.14,slope)); bl=mix(bl,vec3(.33,.105,.060),smoothstep(.72,.95,band)*.5*smoothstep(.03,.18,slope));
+  vec3 bl=mix(${vec3(EARTH.bad[0])},${vec3(EARTH.bad[1])},smoothstep(.25,.75,band)); bl=mix(mix(vec3(.43,.240,.130),vec3(.36,.205,.120),n1.g),bl,smoothstep(.02,.14,slope)); bl=mix(bl,vec3(.33,.105,.060),smoothstep(.72,.95,band)*.5*smoothstep(.03,.18,slope));
   alb=mix(alb,bl*(.75+.5*n3.r),g.bad*.88);
   // cited notes: forest, thinning with height and on cliffs, its edge broken up
   float dn=link*.95+(n0.r-.5)*.8+(n1.r-.5)*.55+(n2.r-.5)*.50+(n3.r-.5)*.28+max(-wide,0.)*.5-crest*.5-g.bad*.4;
   g.wood=smoothstep(.40,.50,dn)*(1.-smoothstep(1.9,2.7,h+(n1.r-.5)*.8+(n3.r-.5)*.6))*(1.-smoothstep(.24,.36,slope+(n3.r-.5)*.08))*smoothstep(.05,.13,h);
   float pine=needles(lat,h,n0.r), hang=leafed(T,yr), hue=smoothstep(.36,.64,texture(uNo,mat2(.36,.93,-.93,.36)*p*.71).g*.5+texture(uNo,mat2(.93,-.36,.36,.93)*p*.97+.4).b*.5);
-  vec3 fir=mix(vec3(.050,.056,.022),vec3(.016,.046,.020),g.lush); fir=mix(fir,mix(vec3(.080,.070,.022),vec3(.034,.066,.022),g.lush),smoothstep(.45,.8,n2.g)*.6);
-  vec3 broad=mix(vec3(.074,.058,.047),leaves(T,yr,hue,g.lush),hang); vec3 tree=mix(broad,fir,smoothstep(.35,.65,pine+(n3.g-.5)*.5)); tree*=.72+.55*n1.g; tree*=.66+.68*n3.a;
+  vec3 fir=mix(${vec3(EARTH.fir[0])},${vec3(EARTH.fir[1])},g.lush); fir=mix(fir,mix(vec3(.080,.070,.022),vec3(.034,.066,.022),g.lush),smoothstep(.45,.8,n2.g)*.6);
+  vec3 broad=mix(${vec3(EARTH.bare)},leaves(T,yr,hue,g.lush),hang); vec3 tree=mix(broad,fir,smoothstep(.35,.65,pine+(n3.g-.5)*.5)); tree*=.72+.55*n1.g; tree*=.66+.68*n3.a;
   tree=mix(tree,SNOW,laden*mix(.50,.26,pine)); // boughs carry some of the snow, and it shows between bare ones
   // rock where it is steep, scree under it
   g.rock=smoothstep(.13,.25,slope+(n2.r-.5)*.10+(n3.g-.5)*.05+max(h-2.4,0.)*.06+max(crest,0.)*.10); float st=texture(uNo,vec2(h*.42+n1.r*.30,(p.x+p.y)*.04+n0.r*.3)).r;
-  vec3 rk=mix(vec3(.112,.104,.100),vec3(.270,.238,.205),smoothstep(.25,.75,st)*.55+n2.g*.25+n1.r*.2); rk=mix(rk,vec3(.225,.145,.095),smoothstep(.55,.8,n0.g)*.55); rk*=1.+crest*1.1; rk=mix(rk,bl*.8,g.bad*.55);
+  vec3 rk=mix(${vec3(EARTH.rock[0])},${vec3(EARTH.rock[1])},smoothstep(.25,.75,st)*.55+n2.g*.25+n1.r*.2); rk=mix(rk,vec3(.225,.145,.095),smoothstep(.55,.8,n0.g)*.55); rk*=1.+crest*1.1; rk=mix(rk,bl*.8,g.bad*.55);
   vec3 scree=mix(vec3(.21,.19,.165),vec3(.27,.245,.20),n3.g); float talus=smoothstep(.07,.13,slope)*(1.-g.rock)*smoothstep(.7,2.,h)*(1.-g.wood); alb=mix(alb,scree,talus*.7);
   alb=mix(alb,tree,g.wood); alb=mix(alb,rk*(.72+.56*n3.r),g.rock);
   // rivers widen as they gather water, and their banks stay green. How far a place lies inside the water is kept, so that the edge can be drawn sharp however close it is
   float rw=nt.b+(n1.g-.5)*.03+(n3.r-.5)*.02-.012*smoothstep(.10,.30,slope); float river=smoothstep(.30,.38,rw); g.riv=clamp(.5+(rw-.345)*.9,0.,1.); float bank=smoothstep(.01,.20,nt.b)*(1.-river); alb=mix(alb,mix(vec3(.034,.080,.020),vec3(.080,.125,.034),n3.r),bank*.75*(1.-g.wood)*(1.-.6*cold)); alb=mix(alb,vec3(.30,.26,.185),smoothstep(.285,.325,rw)*(1.-river)*smoothstep(.52,.64,n2.g+(n3.g-.5)*.4)*.6); alb=mix(alb,vec3(.03,.06,.06),river*.8);  g.wood*=1.-smoothstep(.20,.31,rw); g.rock*=1.-river;
-  g.sand=(1.-smoothstep(.035,.085,h+(n2.r-.5)*.07+(n1.r-.5)*.10))*(1.-smoothstep(.05,.16,slope))*mix(.25,1.,smoothstep(.38,.56,n0.b+(n1.g-.5)*.4)); alb=mix(alb,mix(vec3(.36,.32,.25),vec3(.53,.44,.31),hot)*(.85+.3*n3.g),g.sand*.9); alb*=mix(.55,1.,smoothstep(.0,.035,h)); g.wood*=1.-g.sand; g.snow*=smoothstep(.01,.05,h); g.alb=alb; return g; }
+  g.sand=(1.-smoothstep(.035,.085,h+(n2.r-.5)*.07+(n1.r-.5)*.10))*(1.-smoothstep(.05,.16,slope))*mix(.25,1.,smoothstep(.38,.56,n0.b+(n1.g-.5)*.4)); alb=mix(alb,mix(${vec3(EARTH.sand[0])},${vec3(EARTH.sand[1])},hot)*(.85+.3*n3.g),g.sand*.9); alb*=mix(.55,1.,smoothstep(.0,.035,h)); g.wood*=1.-g.sand; g.snow*=smoothstep(.01,.05,h); g.alb=alb; return g; }
 `
 /** Baked once: the ground's colour without its snow, square-root encoded (rgb), and how much forest stands on it (a). */
 export const ALBEDO_FS = PACKED + MASKS + `void main(){ Ground g=ground(vUV); o=vec4(sqrt(clamp(g.alb,0.,1.)),g.wood); }`
@@ -327,11 +328,11 @@ vec4 water(vec3 vP){ vec2 uv=toUV(vP.xz), ed=min(uv,1.-uv); vec3 L=lightAt(vP.z)
   float cs=cloudShade(p), sh=mix(1.,texture(uSh,clamp(uv,0.,1.)).r,in1)*cs;
   // depth colour: pale sand through turquoise into indigo, clear in the tropics, green and dull with life towards the poles
   float lat=latAt(p.y), warm=1.-smoothstep(.18,.75,abs(lat));
-  float path=dep*(1.9+.8/max(V.y,.25)); vec3 T=exp(-path*mix(vec3(2.1,.80,.78),vec3(1.7,.44,.30),warm));
-  vec3 bed=mix(mix(vec3(.24,.225,.175),vec3(.42,.36,.25),warm)*(.8+.4*no.a),vec3(.05,.105,.085),smoothstep(.40,.62,no.r)*smoothstep(.05,.30,dep));
+  float path=dep*(1.9+.8/max(V.y,.25)); vec3 T=exp(-path*mix(${vec3(EARTH.takes[0])},${vec3(EARTH.takes[1])},warm));
+  vec3 bed=mix(mix(${vec3(EARTH.bed[0])},${vec3(EARTH.bed[1])},warm)*(.8+.4*no.a),vec3(.05,.105,.085),smoothstep(.40,.62,no.r)*smoothstep(.05,.30,dep));
   float ca=dist<45.&&dep<3.?pow(1.-abs(texture(uNo,p*.42+g*.05+t*.008).g*2.-1.),5.)*exp(-dep*1.4):0.;
-  vec3 light=uSunCol*max(L.y,.05)*sh+uAmb; vec3 deep=mix(vec3(.004,.034,.074),vec3(.006,.052,.088),smoothstep(.35,.7,no.g)); deep=mix(vec3(.008,.036,.062),deep*vec3(1.,1.08,1.12),smoothstep(-.1,.8,warm));
-  vec3 c=(bed*T*(1.+ca*.7*sh*(1.-smoothstep(12.,45.,dist)))+deep*(1.-T)+mix(vec3(.004,.028,.026),vec3(.0,.066,.066),warm)*(1.-T.r)*T.g)*light;
+  vec3 light=uSunCol*max(L.y,.05)*sh+uAmb; vec3 deep=mix(${vec3(EARTH.deep[1])},vec3(.006,.052,.088),smoothstep(.35,.7,no.g)); deep=mix(${vec3(EARTH.deep[0])},deep*vec3(1.,1.08,1.12),smoothstep(-.1,.8,warm));
+  vec3 c=(bed*T*(1.+ca*.7*sh*(1.-smoothstep(12.,45.,dist)))+deep*(1.-T)+mix(${vec3(EARTH.shelf[0])},${vec3(EARTH.shelf[1])},warm)*(1.-T.r)*T.g)*light;
   float f=.02+.98*pow(1.-max(dot(N,V),0.),5.); vec3 R=reflect(-V,N); R.y=abs(R.y)+.02; R=normalize(R); vec3 rf=sky(R);
   c=mix(c,rf*vec3(.72,.88,1.),clamp(f,0.,.62));
   vec3 H=normalize(L+V); float rough=mix(.05,.16,smoothstep(20.,260.,dist)); float a2=rough*rough, nh=max(dot(N,H),0.), dd=nh*nh*(a2-1.)+1.;
