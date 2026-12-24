@@ -310,7 +310,12 @@ defmodule Shuttle.Poller.Claim do
         &Poller.with_launch(&1, DateTime.to_iso8601(DateTime.utc_now()))
       )
 
-    case Poller.register_running(state, fiber_id, Poller.runtime_key_for_fiber(fiber), running_meta) do
+    case Poller.register_running(
+           state,
+           fiber_id,
+           Poller.runtime_key_for_fiber(fiber),
+           running_meta
+         ) do
       {:ok, state} ->
         state =
           case log_worker_claim(state, fiber_id, opts) do
@@ -366,7 +371,8 @@ defmodule Shuttle.Poller.Claim do
     felt_store = Poller.owning_store(fiber_id, state)
 
     Shuttle.Continuation.write_dispatch(state.runner, felt_store, fiber_id, %{
-      session_uuid: present_string(Keyword.get(opts, :session_uuid))
+      session_uuid: present_string(Keyword.get(opts, :session_uuid)),
+      agent: explicit_claim_agent(opts)
     })
   end
 

@@ -73,6 +73,8 @@ export interface Fiber {
   shuttleReview?: { note: string; at: string };
   /** `shuttle.agent` — the agent identifier to dispatch with (e.g. `claude-opus`). */
   shuttleAgent?: string;
+  /** `shuttle.runtime.agent` — the agent of the last launch. */
+  shuttleRanAgent?: string;
   /** `shuttle.effort` — reasoning-effort axis (harness-native token, e.g.
    * `high`, `xhigh`, `max`). Absent resolves to the agent registry default. */
   shuttleEffort?: string;
@@ -175,6 +177,7 @@ export function mapFeltJsonToFiber(item: unknown): Fiber | null {
   let shuttleAsk: Fiber['shuttleAsk'];
   let shuttleReview: Fiber['shuttleReview'];
   let shuttleAgent: string | undefined;
+  let shuttleRanAgent: string | undefined;
   let shuttleEffort: string | undefined;
   let shuttleSchedule: { expr: string; tz: string } | undefined;
   let shuttleNextDue: string | undefined;
@@ -218,6 +221,7 @@ export function mapFeltJsonToFiber(item: unknown): Fiber | null {
       const r = runtime as Record<string, unknown>;
       shuttleDispatchedAt = pickIsoString(r, 'dispatched_at');
       shuttleHandedOffAt = pickIsoString(r, 'handed_off_at');
+      if (typeof r.agent === 'string' && r.agent) shuttleRanAgent = r.agent;
       const uuid = r.session_uuid;
       if (typeof uuid === 'string' && uuid.trim()) shuttleSessionUuid = uuid.trim();
     }
@@ -316,6 +320,7 @@ export function mapFeltJsonToFiber(item: unknown): Fiber | null {
     shuttleAsk,
     shuttleReview,
     shuttleAgent,
+    shuttleRanAgent,
     shuttleEffort,
     shuttleSchedule,
     shuttleNextDue,

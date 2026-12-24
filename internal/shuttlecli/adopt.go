@@ -273,7 +273,7 @@ func (a *app) runSessionAdopt(cmd *cobra.Command, args []string, opts adoptSessi
 		"tmux_session": tmuxSession,
 		"tmux_pane":    tmuxPane,
 	}
-	if claimAgent != "" {
+	if claimAgent = a.claimedAgent(claimAgent); claimAgent != "" {
 		payload["agent"] = claimAgent
 	}
 	if sessionUUID != "" {

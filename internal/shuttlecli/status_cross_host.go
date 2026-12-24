@@ -135,7 +135,7 @@ func snapshotToRows(origin string, snap *Snapshot, stale bool) []FiberStatus {
 		}
 		// Standing constitutions don't carry agent in the snapshot — frontmatter is the
 		// source. The local-only `status` path reads it from felt; the cross-host
-		// path leaves it empty (renders as `(default)`).
+		// path leaves it empty (renders as `(not set)`).
 		row := FiberStatus{
 			FiberID: sr.FiberID,
 			Origin:  origin,
@@ -312,7 +312,7 @@ func (a *app) printCrossHostTable(rows []FiberStatus, c *CompositeState, only st
 	}
 	for _, r := range rows {
 		origin := shuttleNonEmpty(r.Origin, "(local)")
-		agent := shuttleNonEmpty(r.Agent, "(default)")
+		agent := shuttleNonEmpty(r.Agent, "(not set)")
 		next := shuttleNonEmpty(r.NextDueAt, "-")
 		kind := shuttleNonEmpty(r.Kind, "-")
 		state := r.State

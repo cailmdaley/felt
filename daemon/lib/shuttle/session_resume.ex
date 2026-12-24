@@ -267,7 +267,10 @@ defmodule Shuttle.SessionResume do
     agent_cli = get_in(fiber, ["shuttle", "resolved", "agent", "cli"])
     cli = cli_for(plan.harness)
 
-    if agent_cli in [nil, cli],
+    # An agent Shuttle chooses gives way to the one that ran the session.
+    named? = plan.agent != cli and Shuttle.AgentChoice.chosen?(fiber)
+
+    if agent_cli in [nil, cli] or named?,
       do: :ok,
       else:
         {:error,
@@ -293,6 +296,7 @@ defmodule Shuttle.SessionResume do
         ad_hoc: true,
         resume_mode: "previous",
         resume_session: session,
+        session_agent: plan.agent,
         work_dir: plan.cwd
       )
 

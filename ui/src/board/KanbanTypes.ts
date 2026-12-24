@@ -172,6 +172,8 @@ export interface KanbanCard {
    * has a shuttle block and the block specifies an agent.
    */
   shuttleAgent?: string
+  /** `shuttle.runtime.agent` — the agent of the last launch, set or chosen. */
+  shuttleRanAgent?: string
   /**
    * `shuttle.effort` — reasoning-effort axis (a harness-native token, e.g.
    * `high`, `xhigh`, `max`). Absent resolves to the agent registry's concrete

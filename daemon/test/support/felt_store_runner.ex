@@ -85,6 +85,9 @@ defmodule Shuttle.Test.FeltStoreRunner do
     end)
   end
 
+  @doc "The agents Shuttle ranks for a block that names none, best first."
+  def set_choice(ids), do: Agent.update(server(), &Map.put(&1, :choice, ids))
+
   # Carry a felt-style absolute `path` so the poller's store-ownership check
   # (which reads felt's `path`) sees the fiber as rooted in `/tmp`. Preserves
   # an existing path when `set_shuttle` already wrote one, and synthesizes the
@@ -648,6 +651,19 @@ defmodule Shuttle.Test.FeltStoreRunner do
           {Map.get(state, :host_json, ~s({"id": "mock-host"})), Map.get(state, :host_exit, 0)}
         end)
 
+      # `shuttle agents choose ...`: the ranking `set_choice/1` gave (by default
+      # the default agent alone), an avoided agent last.
+      command == "shuttle" and match?(["agents", "choose" | _], args) ->
+        avoid = Enum.at(args, (Enum.find_index(args, &(&1 == "--avoid")) || length(args)) + 1)
+
+        agents =
+          server()
+          |> Agent.get(&Map.get(&1, :choice, ["claude-opus"]))
+          |> Enum.sort_by(&(&1 == avoid))
+          |> Enum.map(&Map.put(@resolved_agents[&1], "chosen", true))
+
+        {Jason.encode!(%{"agents" => agents, "why" => "set by the test"}), 0}
+
       # `shuttle agents resolve <name> ...` — the capture path's no-fiber
       # resolution. The daemon shells Shuttle (registry owner) rather than
       # re-resolving; the mock returns Shuttle's resolved.agent JSON shape.
@@ -911,6 +927,7 @@ defmodule Shuttle.Test.FeltStoreRunner do
             ["--dispatched-at", ts], acc -> Map.put(acc, "dispatched_at", ts)
             ["--session", s], acc -> Map.put(acc, "session_uuid", s)
             ["--run-id", r], acc -> Map.put(acc, "run_id", r)
+            ["--agent", a], acc -> Map.put(acc, "ran", a)
             _, acc -> acc
           end)
 
@@ -980,8 +997,12 @@ defmodule Shuttle.Test.FeltStoreRunner do
   defp without_resolved_agent(fiber), do: fiber
 
   defp with_resolved_agent(%{"shuttle" => shuttle} = fiber) when is_map(shuttle) do
-    name = Map.get(shuttle, "agent") || "claude-sonnet"
+    choice = Agent.get(server(), &Map.get(&1, :choice))
+    chosen? = is_list(choice) and not is_binary(shuttle["agent"])
+    ran = if chosen?, do: shuttle["ran"] || hd(choice)
+    name = Map.get(shuttle, "agent") || ran || "claude-sonnet"
     record = Map.get(@resolved_agents, name, @resolved_agents["claude-sonnet"])
+    record = if chosen?, do: Map.put(record, "chosen", true), else: record
     resolved = Map.merge(Map.get(shuttle, "resolved") || %{}, %{"agent" => record})
     %{fiber | "shuttle" => Map.put(shuttle, "resolved", resolved)}
   end

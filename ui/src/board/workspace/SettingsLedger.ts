@@ -1,6 +1,7 @@
 // The settings sheet of a console's card: what its next launch reads, its due
 // day and parent, and its sessions, each change written as it is made.
 
+import { agentFact } from '../agentFact.js'
 import {
   buildKindScheduleControls,
   ctlButton,
@@ -174,7 +175,7 @@ export function stripFacts(card: KanbanCard, nowMs: number = Date.now()): StripF
     ? { text: placeText, title: [card.shuttleHost, card.shuttleProjectDir].filter(Boolean).join(':') }
     : undefined
   return {
-    actor: { text: agent ? (card.shuttleAgent ?? 'agent') : 'me', agent },
+    actor: { text: agent ? (agentFact(card) ?? 'agent') : 'me', agent },
     effort: agent ? card.shuttleEffort : undefined,
     chrome: agent && card.shuttleChrome === true,
     ultracode: agent && card.shuttleUltracode === true,
@@ -502,7 +503,7 @@ export class SettingsLedger {
         const ok = await this.commitAxes(card, axes)
         if (ok) {
           const patch: Partial<KanbanCard> = {}
-          if ('agent' in axes) patch.shuttleAgent = axes.agent
+          if ('agent' in axes) patch.shuttleAgent = axes.agent || undefined
           if ('effort' in axes) patch.shuttleEffort = axes.effort || undefined
           if ('chrome' in axes) patch.shuttleChrome = axes.chrome
           if ('ultracode' in axes) patch.shuttleUltracode = axes.ultracode
@@ -749,7 +750,6 @@ export class SettingsLedger {
     card: KanbanCard,
     axes: Partial<AgentAxes>,
   ): Promise<boolean> {
-    if ('agent' in axes && !axes.agent) return false
     return this.withSaveStatus(() =>
       postDaemonJson(this.shuttleBase, '/api/v1/lifecycle', {
         action: 'set-agent',

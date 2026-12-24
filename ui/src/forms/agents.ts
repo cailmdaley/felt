@@ -11,9 +11,33 @@ export interface AgentEntry {
   default_effort?: string | null
   /** Whether the harness supports `--chrome` (claude only). */
   chrome_capable?: boolean
+  /** Whether Shuttle may choose it for a fiber that names no agent. */
+  auto?: boolean
   /** Alias records resolve to base + axes; the pickers list base agents only. */
   alias_of?: string | null
 }
+
+/**
+ * What the pickers offer for a fiber that names no agent: Shuttle's choice among
+ * the registry's `auto` agents, or its default one. It accepts what any of them
+ * accepts, and has no default effort of its own.
+ */
+export function unsetAgent(agents: readonly AgentEntry[]): AgentEntry & { label: string } {
+  const auto = agents.filter((a) => a.auto)
+  const fallback = agents.find((a) => a.default) ?? agents[0]
+  const candidates = auto.length ? auto : fallback ? [fallback] : []
+  return {
+    id: '',
+    label: auto.length ? 'Shuttle chooses' : `Default (${fallback?.id ?? 'none'})`,
+    default: false,
+    cli: candidates.some((a) => a.cli === 'claude') ? 'claude' : candidates[0]?.cli,
+    effort_levels: candidates.map((a) => a.effort_levels ?? []).reduce((a, b) => (b.length > a.length ? b : a), []),
+    chrome_capable: candidates.some((a) => a.chrome_capable),
+  }
+}
+
+/** The empty effort: each agent runs at its own default. */
+export const DEFAULT_EFFORT_LABEL = 'default effort'
 
 interface GroupableAgent {
   id: string

@@ -17,6 +17,14 @@ The operator-facing lifecycle is in [Lifecycle](../shuttle/lifecycle.md).
   asks `shuttle host --json` once at boot and freezes the answer; a shuttle CLI
   that cannot answer stops the daemon from booting. The host-file and hostname
   chain lives only in the Go CLI (`internal/shuttlecli/host.go`).
+- **An unset agent is chosen inside the dispatch.** `Shuttle.AgentChoice` asks
+  `shuttle agents choose` to rank the candidates for a fresh launch, from
+  `Shuttle.Quota.reading/0` (memory only: this daemon's last reading and its
+  remotes', carried as `quota` in `/api/v1/state`), and the dispatcher takes the
+  first whose wrapper resolves. The ranking itself is Go
+  (`internal/shuttle/choose.go`, `internal/quota/headroom.go`). The choice is
+  stamped as `shuttle.runtime.agent`, which `shuttle.resolved.agent` then reads,
+  so a resume stays in its harness.
 - **Eligibility is pure; the filesystem is the dispatch action's business.**
   `eligible?/2` reads fiber frontmatter and in-memory runtime maps and nothing
   else. Whether a `project_dir` exists is decided inside

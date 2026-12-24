@@ -562,6 +562,9 @@ func TestSetConfig_EveryBlockFieldIsConfigurationOrState(t *testing.T) {
 	block := reflect.TypeOf(Block{})
 	for i := 0; i < block.NumField(); i++ {
 		key, _, _ := strings.Cut(block.Field(i).Tag.Get("yaml"), ",")
+		if key == "-" {
+			continue
+		}
 		// The role is both: dropped from the block and from the facet's node.
 		if configKeys[key] == state[key] && key != "role" {
 			t.Errorf("Block field %q: configuration=%v state=%v", key, configKeys[key], state[key])

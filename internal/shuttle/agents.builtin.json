@@ -39,8 +39,7 @@
     "effort_levels": ["low", "medium", "high", "xhigh", "max"],
     "default_effort": "low",
     "chrome_capable": true,
-    "cost_class": "premium",
-    "lead_only": true
+    "cost_class": "premium"
   },
   {
     "id": "codex-astra",
@@ -162,8 +161,7 @@
     "requires_model": true,
     "effort_levels": ["low", "medium", "high", "xhigh", "max"],
     "default_effort": "low",
-    "cost_class": "premium",
-    "lead_only": true
+    "cost_class": "premium"
   },
   {
     "id": "pi-grok",

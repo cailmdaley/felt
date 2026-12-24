@@ -1807,6 +1807,39 @@ defmodule Shuttle.PollerIdentityTest do
     end
 
     @tag :timing
+    test "gives way to the other family when Shuttle chose it and it begins nothing", context do
+      id = "tests/agy-gives-way"
+      MockRunner.set_choice(["agy-neon", "claude-opus"])
+      MockRunner.set_fiber(id, make_fiber(id))
+      MockRunner.set_shuttle(id, "kind: oneshot\nproject_dir: #{context.root}\n")
+
+      {:ok, poller} =
+        start_poller!(
+          runner: UnbegunAgyRunner,
+          own_host_id: "test-host",
+          poll_interval_ms: 60_000,
+          max_concurrent_workers: 0,
+          felt_stores: [context.root]
+        )
+
+      settle_poller!(poller)
+
+      assert {:ok, _} =
+               Poller.dispatch_fiber(poller, id, force: true, user_message: "Read Henry's DM")
+
+      assert_eventually(fn ->
+        assert [%{agent_id: "claude-opus"}] = Map.values(:sys.get_state(poller).running)
+      end)
+
+      launches = Path.join(context.proc, "launches")
+      scripts = for name <- File.ls!(launches), do: File.read!(Path.join(launches, name))
+      assert length(scripts) == 2
+
+      for agent <- ~w(agy-neon claude-opus),
+          do: assert(Enum.any?(scripts, &(&1 =~ "agent=#{agent}" and &1 =~ "Henry")))
+    end
+
+    @tag :timing
     test "is started once more when it begins nothing, then reported", context do
       id = "tests/agy-never-began"
       Env.put_app_env(:felt_runner, MockRunner)
@@ -1848,6 +1881,10 @@ defmodule Shuttle.PollerIdentityTest do
 
       for script <- [first, second],
           do: assert(File.read!(Path.join([context.proc, "launches", script])) =~ "Henry")
+
+      # An agent somebody set is tried again and never swapped.
+      for script <- [first, second],
+          do: assert(File.read!(Path.join([context.proc, "launches", script])) =~ "agent=agy-neon")
 
       # Top-level work has no orchestrator to wake, so the human is told, and the
       # message no conversation read waits for the fiber's next worker.

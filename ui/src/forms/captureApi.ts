@@ -1,13 +1,10 @@
-// Capture seeds effort from the selected agent's registry record.
-export const CAPTURE_DEFAULT_AGENT = 'claude-opus'
-export const CAPTURE_DEFAULT_EFFORT = 'xhigh'
-
 export interface CaptureRequestInput {
   prompt: string
   /** Names this request to its owner, which launches once per id. */
   messageId: string
   projectDir: string
   origin: string
+  /** Empty leaves the choice to Shuttle. */
   agent: string
   effort?: string
   chrome?: boolean
@@ -36,7 +33,7 @@ export function captureRequestBody(input: CaptureRequestInput): Record<string, u
     message_id: input.messageId,
     project_dir: input.projectDir,
     origin: input.origin,
-    agent: input.agent,
+    ...(input.agent ? { agent: input.agent } : {}),
     ...(input.effort ? { effort: input.effort } : {}),
     ...(input.chrome ? { chrome: true } : {}),
     ...(input.ultracode ? { ultracode: true } : {}),

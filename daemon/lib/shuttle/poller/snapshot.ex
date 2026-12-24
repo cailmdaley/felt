@@ -112,6 +112,9 @@ defmodule Shuttle.Poller.Snapshot do
       # The address another machine's Rex app adds for this host, carried the
       # same way so the hub's fleet view shows it per host.
       rex_endpoint: Shuttle.RexEndpoint.report(),
+      # What this host last read of the subscriptions, for the hosts that
+      # cannot read them (`Shuttle.Quota`).
+      quota: Shuttle.Quota.own(),
       # The other people this daemon hands posts and messages to, so the
       # fleet's other hosts know to send theirs through it (`Shuttle.Crossing`).
       doorways: Shuttle.People.doorways() |> Map.keys() |> Enum.sort(),

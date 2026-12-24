@@ -10,7 +10,15 @@ defmodule Shuttle.Poller.Launch do
   alias Shuttle.Poller.{Breakers, Discovery, Eligibility, Pulse, SessionReconciliation, State}
 
   # What a second try of a launch that never began keeps of the first.
-  @relaunch_opts [:user_message, :user_message_from, :resume_mode, :inbox, :ad_hoc, :second_try]
+  @relaunch_opts [
+    :user_message,
+    :user_message_from,
+    :resume_mode,
+    :inbox,
+    :ad_hoc,
+    :second_try,
+    :avoid_agent
+  ]
 
   def dispatch_request(state, fiber_id, opts) do
     {runtime_key, fiber_id} = Poller.resolve_identity(state, fiber_id)
@@ -485,6 +493,8 @@ defmodule Shuttle.Poller.Launch do
            resume_mode: Keyword.get(opts, :resume_mode),
            resume_session: Keyword.get(opts, :resume_session),
            restoration: restoration,
+           session_agent: Keyword.get(opts, :session_agent),
+           avoid_agent: Keyword.get(opts, :avoid_agent),
            threads: Poller.cached_thread_inputs(state),
            exclude: Poller.other_worker_sessions(state, Poller.session_bindings(), runtime_key)
          ) do
@@ -518,7 +528,10 @@ defmodule Shuttle.Poller.Launch do
               put_in(
                 dispatched_fiber,
                 ["shuttle", "runtime"],
-                Map.merge(runtime, Map.take(facts, ["dispatched_at", "run_id", "session_uuid"]))
+                Map.merge(
+                  runtime,
+                  Map.take(facts, ["dispatched_at", "run_id", "session_uuid", "agent"])
+                )
               )
 
             _ ->
@@ -530,7 +543,7 @@ defmodule Shuttle.Poller.Launch do
           |> Poller.new_running_meta(
             dispatched_fiber,
             session,
-            Eligibility.agent_id_from_fiber(fiber),
+            Eligibility.agent_id_from_fiber(dispatched_fiber),
             felt_store
           )
           |> Map.merge(Poller.running_prompt_metadata(prompt_context))

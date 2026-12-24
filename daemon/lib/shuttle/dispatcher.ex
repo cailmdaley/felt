@@ -132,25 +132,16 @@ defmodule Shuttle.Dispatcher do
          :ok <- Shuttle.Terminal.require_config(),
          :ok <- check_worker(fiber, runner),
          {:ok, agent} <- resolve_agent(fiber, fiber_id),
-         :ok <- validate_agent(agent),
          :ok <- check_work_dir(work_dir),
-         :ok <- preflight_terminal(agent, work_dir, runner) do
-      resume_intent =
-        cond do
-          is_binary(Keyword.get(opts, :resume_session)) ->
-            {:previous, Keyword.get(opts, :resume_session)}
-
-          restoration? ->
-            {:previous, Shuttle.Continuation.resumable_session_id(fiber)}
-
-          true ->
-            resolve_resume_intent(
-              prompt_context,
-              fiber,
-              Keyword.take(opts, [:resume_mode, :transcript])
-            )
-        end
-
+         resume_intent = launch_intent(fiber, restoration?, prompt_context, opts),
+         {:ok, agent} <-
+           fiber
+           |> Shuttle.AgentChoice.candidates(
+             agent,
+             resume_intent,
+             Keyword.put(opts, :runner, runner)
+           )
+           |> first_ready(work_dir, runner) do
       previous_session = previous_session_info(fiber, uid)
 
       {resume_intent, previous_session} =
@@ -194,6 +185,43 @@ defmodule Shuttle.Dispatcher do
           )
       end
     end
+  end
+
+  defp launch_intent(fiber, restoration?, prompt_context, opts) do
+    cond do
+      is_binary(Keyword.get(opts, :resume_session)) ->
+        {:previous, Keyword.get(opts, :resume_session)}
+
+      restoration? ->
+        {:previous, Shuttle.Continuation.resumable_session_id(fiber)}
+
+      true ->
+        resolve_resume_intent(
+          prompt_context,
+          fiber,
+          Keyword.take(opts, [:resume_mode, :transcript])
+        )
+    end
+  end
+
+  # The first agent whose harness can start here; when none can, the first
+  # one's refusal.
+  defp first_ready(agents, work_dir, runner) do
+    ready =
+      Enum.reduce_while(agents, nil, fn agent, refused ->
+        with :ok <- validate_agent(agent),
+             :ok <- preflight_wrapper(agent, work_dir, runner) do
+          {:halt, {:ok, agent}}
+        else
+          refusal ->
+            if agents != [agent],
+              do: Logger.warning("#{agent.id} cannot start here: #{inspect(refusal)}")
+
+            {:cont, refused || refusal}
+        end
+      end)
+
+    with {:ok, agent} <- ready, :ok <- ensure_terminal_ready(runner), do: {:ok, agent}
   end
 
   # Poller launches carry its frozen identity. Standalone dispatch callers can
@@ -250,8 +278,8 @@ defmodule Shuttle.Dispatcher do
     * `:runner` — `Shuttle.Runner` impl (default `Shuttle.Runner.Default`)
     * `:work_dir` — project directory to spawn in (required)
     * `:felt_store` — felt store the worker should file into
-    * `:agent` — agent registry name (default `"claude-opus"`, the bare
-      fallback; fable is disabled and is never a default)
+    * `:agent` — agent registry name; without one Shuttle chooses
+      (`Shuttle.AgentChoice.for_capture/2`) and the fiber names none
     * `:effort` — reasoning-effort token, validated against the agent's
       `effort_levels` (same contract as `shuttle.effort` on a fiber)
     * `:chrome`, `:ultracode` — booleans; claude harness only (same as
@@ -265,14 +293,13 @@ defmodule Shuttle.Dispatcher do
     runner = Keyword.get(opts, :runner, Shuttle.Runner.Default)
     work_dir = Keyword.fetch!(opts, :work_dir)
     felt_store = Keyword.get(opts, :felt_store, default_felt_store())
-    agent_name = Keyword.get(opts, :agent) || "claude-opus"
+    agent_name = Keyword.get(opts, :agent)
     axes = Keyword.take(opts, [:effort, :chrome, :ultracode])
     host = Keyword.get(opts, :host)
 
-    with {:ok, agent} <- resolve_agent_axes(agent_name, axes, runner),
-         :ok <- validate_agent(agent),
+    with {:ok, agents} <- capture_agents(agent_name, axes, runner),
          :ok <- check_work_dir(work_dir),
-         :ok <- preflight_terminal(agent, work_dir, runner) do
+         {:ok, agent} <- first_ready(agents, work_dir, runner) do
       session = capture_session_name()
 
       # Only a harness whose identity is assigned can be handed a session id up
@@ -287,7 +314,7 @@ defmodule Shuttle.Dispatcher do
             session: session,
             felt_store: felt_store,
             session_uuid: session_uuid,
-            agent_id: agent.id,
+            agent_id: agent_name && agent.id,
             project_dir: work_dir,
             host: host,
             headless: agent[:headless] == true
@@ -314,6 +341,12 @@ defmodule Shuttle.Dispatcher do
     end
   end
 
+  defp capture_agents(nil, axes, runner), do: Shuttle.AgentChoice.for_capture(axes, runner)
+
+  defp capture_agents(name, axes, runner) do
+    with {:ok, agent} <- resolve_agent_axes(name, axes, runner), do: {:ok, [agent]}
+  end
+
   # Resolves an agent name + axes with no fiber on disk (a capture, or
   # `Shuttle.SessionResume`'s ledger-named agent), so it shells shuttle — the
   # registry owner — rather than re-resolving locally:
@@ -326,14 +359,7 @@ defmodule Shuttle.Dispatcher do
   # Routed through the injected `runner` so tests need no live shuttle process.
   @doc false
   def resolve_agent_axes(agent_name, axes, runner) do
-    effort = axes[:effort]
-
-    args =
-      ["agents", "resolve", agent_name] ++
-        if(is_binary(effort) and effort != "", do: ["--effort", effort], else: []) ++
-        if(axes[:chrome], do: ["--chrome"], else: []) ++
-        if(axes[:ultracode], do: ["--ultracode"], else: []) ++
-        ["--json"]
+    args = ["agents", "resolve", agent_name] ++ axis_args(axes) ++ ["--json"]
 
     # `stderr_to_stdout: true` keeps successful resolved JSON and a refused
     # request's diagnostic in the same result string.
@@ -357,6 +383,15 @@ defmodule Shuttle.Dispatcher do
     # loudly as a 500 rather than crashing the capture path.
     e in Jason.DecodeError ->
       {:error, "shuttle agents resolve failed: #{Exception.message(e)}"}
+  end
+
+  @doc false
+  def axis_args(axes) do
+    effort = axes[:effort]
+
+    if(is_binary(effort) and effort != "", do: ["--effort", effort], else: []) ++
+      if(axes[:chrome], do: ["--chrome"], else: []) ++
+      if(axes[:ultracode], do: ["--ultracode"], else: [])
   end
 
   # `capture-<hex>` — distinguishable, collision-free enough, and crucially
@@ -634,6 +669,11 @@ defmodule Shuttle.Dispatcher do
     end
   end
 
+  defp validate_agent(%{cli: "codex", headless: true}) do
+    {:error,
+     {:invalid_axes, "Codex workers require an interactive agent; headless is not supported."}}
+  end
+
   defp validate_agent(agent) do
     if agent.requires_model and is_nil(agent.model) do
       {:error, "agent #{agent.id} requires a model but none configured"}
@@ -854,15 +894,6 @@ defmodule Shuttle.Dispatcher do
   defp prompt_context_run_id({:standing_run, run_id}), do: run_id
   defp prompt_context_run_id({:standing_run, run_id, _}), do: run_id
   defp prompt_context_run_id(_), do: nil
-
-  defp preflight_terminal(%{cli: "codex", headless: true}, _work_dir, _runner),
-    do:
-      {:error,
-       {:invalid_axes, "Codex workers require an interactive agent; headless is not supported."}}
-
-  defp preflight_terminal(agent, work_dir, runner) do
-    with :ok <- preflight_wrapper(agent, work_dir, runner), do: ensure_terminal_ready(runner)
-  end
 
   defp create_worker(fiber_id, agent, work_dir, runner, prompt_context, resume_intent, opts) do
     agent =
@@ -1109,6 +1140,7 @@ defmodule Shuttle.Dispatcher do
       "session_uuid" => uuid,
       "dispatched_at" => DateTime.to_iso8601(boundary),
       "run_id" => opts[:run_id],
+      "agent" => agent.id,
       "harness" => Shuttle.SessionLedger.harness_for_cli(agent.cli)
     }
   end
@@ -1452,6 +1484,7 @@ defmodule Shuttle.Dispatcher do
       Shuttle.Continuation.write_dispatch(runner, store, fiber_id, %{
         session_uuid: uuid,
         run_id: Keyword.get(opts, :run_id),
+        agent: Keyword.get(opts, :agent),
         dispatched_at: Keyword.get(opts, :dispatched_at)
       })
     end)
@@ -1475,6 +1508,7 @@ defmodule Shuttle.Dispatcher do
           uid: fiber["uid"],
           harness: facts["harness"],
           run_id: facts["run_id"],
+          agent: facts["agent"],
           dispatched_at: facts["dispatched_at"],
           ledger_kind: if(facts["intent"] == "resume", do: :resume, else: :dispatch)
         ]
@@ -1482,7 +1516,8 @@ defmodule Shuttle.Dispatcher do
         runtime = %{
           "dispatched_at" => facts["dispatched_at"],
           "session_uuid" => facts["session_uuid"],
-          "run_id" => facts["run_id"]
+          "run_id" => facts["run_id"],
+          "agent" => facts["agent"] || get_in(fiber, ["shuttle", "runtime", "agent"])
         }
 
         projected = put_in(fiber, ["shuttle", "runtime"], runtime)

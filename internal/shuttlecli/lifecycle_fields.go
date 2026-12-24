@@ -176,7 +176,7 @@ or replace a worker.`,
 				return fmt.Errorf("writing fiber: %w", err)
 			}
 
-			fmt.Fprintf(a.env.Stdout, "set agent for %s%s → %s", args[0], ref.Location(), shuttleNonEmpty(agentID, "(default)"))
+			fmt.Fprintf(a.env.Stdout, "set agent for %s%s → %s", args[0], ref.Location(), shuttleNonEmpty(agentID, "(not set)"))
 			if axes.Effort != "" {
 				fmt.Fprintf(a.env.Stdout, " effort=%s", axes.Effort)
 			}
@@ -432,20 +432,26 @@ runtime session markers when the host changes.`,
 	return cmd
 }
 
-// writeAgentAxes validates agent (empty for the registry default) with axes
+// writeAgentAxes validates agent (empty to leave the choice to Shuttle) with axes
 // against the registry and sets them on f's shuttle: block — surgically, so the
 // daemon-owned runtime keys survive: a cleared agent or effort drops its key, a
 // switch is a real bool or absent. set-agent writes through here, so it cannot
 // leave a block naming a combination its agent cannot run.
 func writeAgentAxes(f *felt.Felt, reg *shuttle.AgentRegistry, agent string, axes shuttle.Axes) error {
-	name := agent
-	if name == "" {
-		if def, err := reg.Default(); err == nil {
-			name = def.ID
-		}
-	}
-	if _, _, err := reg.Resolve(name, axes); err != nil {
+	was, _, err := shuttle.BlockOf(f)
+	if err != nil {
 		return err
+	}
+	next := &shuttle.Block{Agent: agent, Ran: was.Ran, Effort: axes.Effort, Chrome: axes.Chrome, Ultracode: axes.Ultracode}
+	if _, _, err := reg.ResolveBlockAgent(next); err != nil {
+		return err
+	}
+	// The set agent ran what came before, so an unfinished session still
+	// resumes in its harness.
+	if agent == "" && was.Agent != "" && was.Ran == "" {
+		if err := shuttle.SetRuntimeField(f, "agent", was.Agent); err != nil {
+			return err
+		}
 	}
 	for _, field := range []struct {
 		key   string

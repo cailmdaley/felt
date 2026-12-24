@@ -55,7 +55,7 @@ it.each([false, true])('captures a note without requesting any audio (phone=%s)'
   expect(document.querySelector<HTMLButtonElement>('.form-submit')!.disabled).toBe(true)
   yap(); click('.form-submit'); await tick()
   expect(captureBody()).toMatchObject({ prompt: 'A thought', origin: 'local', project_dir: '/work' })
-  expect(Object.keys(captureBody()).sort()).toEqual(['agent', 'message_id', 'origin', 'project_dir', 'prompt'])
+  expect(Object.keys(captureBody()).sort()).toEqual(['message_id', 'origin', 'project_dir', 'prompt'])
   expect(fetcher.mock.calls.every(([url]) => /\/(agents|capture)$/.test(url))).toBe(true)
   expect(spawned).toHaveBeenCalledWith({ tmuxSession: 'capture-worker', words: 'A thought', host: 'Local', went: false })
 })

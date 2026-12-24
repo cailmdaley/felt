@@ -49,6 +49,19 @@ const agentsFileVersion = 1
 // default_effort comes from the file's `overrides` block.
 const DefaultEffortOverride = "override"
 
+// autoAgents names the agents Shuttle chooses among for a block that names
+// none, in order of preference between equals:
+//
+//	"auto": { "agents": ["claude-opus", "agy-neon"], "talk": "pi-neon" }
+//
+// Talk is the one a conversation with the human prefers. It stands in for the
+// listed agent that spends the same subscription. Without the entry such a
+// block runs the default agent.
+type autoAgents struct {
+	Agents []string `json:"agents"`
+	Talk   string   `json:"talk,omitempty"`
+}
+
 // agentsFile is the user registry's canonical envelope. A bare array is also
 // accepted and read as {version: 1, builtins: "merge", agents: […]}.
 //
@@ -67,6 +80,7 @@ type agentsFile struct {
 	Builtins  string                     `json:"builtins"`
 	Agents    []AgentRecord              `json:"agents"`
 	Overrides map[string]json.RawMessage `json:"overrides,omitempty"`
+	Auto      autoAgents                 `json:"auto"`
 }
 
 // agentOverride is one entry of the `overrides` block.
@@ -118,13 +132,15 @@ func foldUserAgents(builtins *AgentRegistry, data []byte, path string) (*AgentRe
 	if err := applyOverrides(agents, file.Overrides); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	return &AgentRegistry{
+	reg := &AgentRegistry{
 		agents:       agents,
 		userPath:     path,
 		builtinsMode: file.Builtins,
 		builtinCount: builtins.builtinCount,
 		warnings:     append(warnings, mergeWarnings...),
-	}, nil
+	}
+	reg.setAuto(file.Auto)
+	return reg, nil
 }
 
 // applyOverrides patches the merged records in place. Every problem is fatal:
@@ -241,12 +257,13 @@ func parseAgentRecords(data []byte, path string) ([]AgentRecord, error) {
 }
 
 // normalizeAgentRecords applies the two shape relaxations the record format
-// allows, and strips any provenance a file tried to declare (Source and
-// DefaultEffortSource are the loader's to assign, never the file's).
+// allows, and strips what a file tried to declare of the loader's own fields
+// (Source, DefaultEffortSource, Auto).
 func normalizeAgentRecords(agents []AgentRecord) {
 	for i := range agents {
 		agents[i].Source = ""
 		agents[i].DefaultEffortSource = ""
+		agents[i].Auto = false
 		if agents[i].Wrapper == "" {
 			agents[i].Wrapper = agents[i].CLI
 			if f, ok := harness.Lookup(agents[i].CLI); ok {
@@ -307,7 +324,6 @@ func mergeAgentLayers(builtins, user []AgentRecord, mode string) ([]AgentRecord,
 		merged = append(merged, rec)
 	}
 
-	reg := &AgentRegistry{agents: merged}
 	for _, rec := range merged {
 		if rec.Source != SourceUser {
 			continue
@@ -316,12 +332,6 @@ func mergeAgentLayers(builtins, user []AgentRecord, mode string) ([]AgentRecord,
 			if _, ok := at[strings.ToLower(rec.AliasOf)]; !ok {
 				warnings = append(warnings, fmt.Sprintf(
 					"agent %q aliases unknown base %q", rec.ID, rec.AliasOf))
-			}
-		}
-		if rec.ThreadAgent != "" {
-			if _, ok := reg.Find(rec.ThreadAgent); !ok {
-				warnings = append(warnings, fmt.Sprintf(
-					"agent %q names unknown thread_agent %q", rec.ID, rec.ThreadAgent))
 			}
 		}
 	}

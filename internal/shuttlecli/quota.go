@@ -1,6 +1,7 @@
 package shuttlecli
 
 import (
+	"context"
 	"io"
 
 	"github.com/cailmdaley/felt/internal/quota"
@@ -21,9 +22,7 @@ unreachable endpoints are reported cleanly without failing the command.
 Pass --json for structured output or --no-network to inspect local auth only.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			prober := a.quota
-			prober.Env, prober.GOOS, prober.Proxy = a.env, a.hostGOOS, a.httpProxy
-			report := prober.Collect(cmd.Context(), a.quotaHost(), a.eventNow(), noNetwork)
+			report := a.collectQuota(cmd.Context(), noNetwork)
 			if a.json {
 				return a.outputJSON(report)
 			}
@@ -33,6 +32,13 @@ Pass --json for structured output or --no-network to inspect local auth only.`,
 	}
 	cmd.Flags().BoolVar(&noNetwork, "no-network", false, "Skip live network and CLI usage probes; check local credentials only")
 	return cmd
+}
+
+// collectQuota reads every subscription from this host.
+func (a *app) collectQuota(ctx context.Context, noNetwork bool) *quota.Report {
+	prober := a.quota
+	prober.Env, prober.GOOS, prober.Proxy = a.env, a.hostGOOS, a.httpProxy
+	return prober.Collect(ctx, a.quotaHost(), a.eventNow(), noNetwork)
 }
 
 // quotaHost names this host, or the machine when no Shuttle host is configured.

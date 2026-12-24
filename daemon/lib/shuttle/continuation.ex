@@ -3,7 +3,7 @@ defmodule Shuttle.Continuation do
   Worker-continuation signals, carried in the fiber's `shuttle:` frontmatter
   block — the substrate for clean-exit detection and resume-vs-fresh decisions.
 
-  Four runtime fields live under `shuttle.runtime` (nested, machine-managed),
+  The runtime fields live under `shuttle.runtime` (nested, machine-managed),
   written at the two natural moments and read straight off the polled fiber map:
 
     * `shuttle.runtime.session_uuid` + `shuttle.runtime.dispatched_at`
@@ -11,6 +11,8 @@ defmodule Shuttle.Continuation do
       dispatch** (`write_dispatch/4`). The daemon holds the session UUID
       (claude: the `--session-id` it generated; codex/pi: scraped from the
       JSONL), so nothing is plumbed to the worker.
+    * `shuttle.runtime.agent` — the agent that launch runs, written with them.
+      A block that names no agent resumes in it (`Shuttle.AgentChoice`).
     * `shuttle.runtime.handed_off_at` — **written by the WORKER at clean exit**
       via `shuttle handoff`, and by human acceptance or force rearm in the
       same locked write as the status. The current run's exit verb distinguishes
@@ -216,7 +218,7 @@ defmodule Shuttle.Continuation do
 
   @doc """
   Stamp the dispatch runtime fields into a fiber's `shuttle.runtime` block:
-  `{session_uuid, dispatched_at, run_id}`, by shelling
+  `{session_uuid, dispatched_at, run_id, agent}`, by shelling
   `shuttle -C <felt_store> mark-runtime`. `fiber_id` is the id scoped to
   `felt_store` — the same pair the dispatch read the fiber with — so Shuttle
   resolves it from that store.
@@ -238,6 +240,7 @@ defmodule Shuttle.Continuation do
       [{"--dispatched-at", Map.get(fields, :dispatched_at) || iso_now()}]
       |> Kernel.++([{"--session", Map.get(fields, :session_uuid) || ""}])
       |> add_flag("--run-id", Map.get(fields, :run_id))
+      |> add_flag("--agent", Map.get(fields, :agent))
 
     mark_runtime(runner, felt_store, fiber_id, flags)
   end

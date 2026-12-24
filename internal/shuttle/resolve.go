@@ -28,6 +28,9 @@ type ResolvedAgent struct {
 	Chrome    bool   `json:"chrome,omitempty"`
 	Ultracode bool   `json:"ultracode,omitempty"`
 	Headless  bool   `json:"headless,omitempty"`
+	// Chosen is true when the block names no agent and Shuttle chooses one at
+	// each fresh launch.
+	Chosen bool `json:"chosen,omitempty"`
 	// Harness is the facts of the harness CLI names, absent when CLI names
 	// none Shuttle knows. The daemon reads them here rather than holding a
 	// table of its own.
@@ -96,8 +99,8 @@ func harnessFacts(cli string) *harness.Facts {
 	return nil
 }
 
-// ResolveBlock computes the resolved view of a block: the agent name (or the
-// registry default when unnamed) → base record + effective axes, and — for a
+// ResolveBlock computes the resolved view of a block: the agent (the one it
+// names, else the one it last ran, else the registry default) → base record + effective axes, and — for a
 // standing constitution — the occurrences either side of `now` and the schedule
 // as a person says it. Returns an
 // error on a structurally invalid block (unknown agent, dangling alias, axis
@@ -106,18 +109,13 @@ func harnessFacts(cli string) *harness.Facts {
 func ResolveBlock(b *Block, reg *AgentRegistry, now time.Time) (*Resolved, error) {
 	res := &Resolved{}
 
-	name := b.Agent
-	if name == "" && reg != nil {
-		if def, err := reg.Default(); err == nil {
-			name = def.ID
-		}
-	}
-	if name != "" && reg != nil {
-		rec, axes, err := reg.Resolve(name, b.Axes())
+	if reg != nil {
+		rec, axes, err := reg.ResolveBlockAgent(b)
 		if err != nil {
 			return nil, err
 		}
 		res.Agent = reg.NewResolvedAgent(rec, axes)
+		res.Agent.Chosen = reg.Chooses(b)
 	}
 
 	if b.Kind == "standing" && b.Schedule != nil {

@@ -30,7 +30,7 @@ type SnapshotEntry struct {
 
 // StandingRoleEntry mirrors `Poller.standing_role_snapshots/2` rows. Standing-role
 // entries don't carry `agent` (it lives in the fiber frontmatter only); the
-// cross-host render shows `(default)` in that column.
+// cross-host render shows `(not set)` in that column.
 type StandingRoleEntry struct {
 	FiberID   string `json:"fiber_id"`
 	State     string `json:"state,omitempty"`

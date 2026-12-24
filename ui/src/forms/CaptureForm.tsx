@@ -31,8 +31,6 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AppDialog } from './AppDialog'
 import { injectStyles } from './injectStyles'
 import {
-  CAPTURE_DEFAULT_AGENT,
-  CAPTURE_DEFAULT_EFFORT,
   captureOutcome,
   captureRequestBody,
   type CaptureResponseData,
@@ -41,7 +39,7 @@ import { HumanMessageIds } from '../board/humanMessageId'
 import { daemonErrorMessage, daemonFetch } from '../board/daemonApi'
 import { conversationDevice } from '../board/conversationOpening'
 import { isMobileViewport } from '../board/mobile'
-import { agentGroups, resolveEffort, type AgentEntry } from './agents'
+import { agentGroups, resolveEffort, unsetAgent, type AgentEntry } from './agents'
 import { useAgentRegistry } from './useAgentRegistry'
 import type { Host, HostAndProject, Project } from './projectModel'
 import { AddProjectPath, useProjectSelection } from './ProjectPicker'
@@ -129,14 +127,12 @@ export function CaptureForm({
   initialSelection,
 }: CaptureFormProps): JSX.Element {
   const [prompt, setPrompt] = useState(start?.words ?? '')
-  const [agent, setAgent] = useState<string>(CAPTURE_DEFAULT_AGENT)
+  const [agent, setAgent] = useState<string>('')
   const agents = useAgentRegistry(shuttleBase) ?? FALLBACK_AGENTS
   // Axes come from the selected agent's registry constraint metadata — no
-  // hardcoded lists. The effective effort is always a concrete token when
-  // the selected agent supports reasoning levels. Seeded to the capture default
-  // (xhigh) for the initial opus selection; `handleAgentChange` re-derives from
-  // the chosen agent's own default_effort thereafter.
-  const [effort, setEffort] = useState<string>(CAPTURE_DEFAULT_EFFORT)
+  // hardcoded lists. Left to Shuttle, the effort is empty unless the human picks
+  // one; `handleAgentChange` seeds a named agent's own default_effort.
+  const [effort, setEffort] = useState<string>('')
   const [chrome, setChrome] = useState<boolean>(false)
   const [mobile] = useState(() => isMobileViewport())
   const [submitting, setSubmitting] = useState(false)
@@ -174,7 +170,8 @@ export function CaptureForm({
     if (!mobile) textareaRef.current?.focus()
   }, [mobile])
 
-  const agentRec = agents.find((a) => a.id === agent)
+  const unset = unsetAgent(agents)
+  const agentRec = agent ? agents.find((a) => a.id === agent) : unset
   const effectiveEffort = resolveEffort(agentRec, effort)
   const chromeCapable = selectedHost.browserCapable && agentRec?.chrome_capable === true
 
@@ -184,7 +181,7 @@ export function CaptureForm({
 
   const handleAgentChange = (id: string): void => {
     setAgent(id)
-    const rec = agents.find((a) => a.id === id)
+    const rec = id ? agents.find((a) => a.id === id) : unset
     setEffort(resolveEffort(rec, ''))
     if (!(selectedHost.browserCapable && rec?.chrome_capable === true)) setChrome(false)
   }
@@ -287,11 +284,12 @@ export function CaptureForm({
               value={agent}
               onChange={(e) => handleAgentChange(e.target.value)}
             >
+              <option value="">{unset.label}</option>
               {agentGroups(agents).map((group) => (
                 <optgroup key={group.label} label={group.label}>
                   {group.agents.map((a) => (
                     <option key={a.id} value={a.id}>
-                      {a.id}{a.id === CAPTURE_DEFAULT_AGENT ? ' (default)' : ''}
+                      {a.id}
                     </option>
                   ))}
                 </optgroup>

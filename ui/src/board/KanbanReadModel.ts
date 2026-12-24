@@ -408,6 +408,7 @@ function toCard(
     dispatchedAt: f.shuttleDispatchedAt,
     handedOffAt: f.shuttleHandedOffAt,
     shuttleAgent: f.shuttleAgent,
+    shuttleRanAgent: f.shuttleRanAgent,
     shuttleEffort: f.shuttleEffort,
     shuttleChrome: f.shuttleChrome,
     shuttleUltracode: f.shuttleUltracode,

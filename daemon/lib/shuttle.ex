@@ -127,6 +127,7 @@ defmodule Shuttle.Application do
     {Shuttle.Local, :start_transcript_indexer, Shuttle.TranscriptIndexer},
     {Shuttle.Local, :start_store_sync, Shuttle.StoreSync},
     {Shuttle.Local, :start_person_posts, Shuttle.PersonPosts},
+    {Shuttle.Local, :start_quota, Shuttle.Quota},
     {Shuttle.Local, :start_poller, Shuttle.Poller}
   ]
 

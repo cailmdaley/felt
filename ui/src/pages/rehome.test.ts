@@ -174,7 +174,7 @@ describe('HostMoveControl', () => {
 
       await vi.waitFor(() => {
         const agentSelect = host.querySelector<HTMLSelectElement>('.kbn-ctl-agent-select')!
-        expect([...agentSelect.options].map(o => o.value)).toEqual(['claude-opus', 'agy-neon'])
+        expect([...agentSelect.options].map(o => o.value)).toEqual(['', 'claude-opus', 'agy-neon'])
       })
       expect(calls.some(u => u.includes('/api/v1/agents?origin=sleeping-host'))).toBe(true)
       expect(calls.some(u => u.endsWith('/api/v1/agents'))).toBe(true)

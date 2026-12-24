@@ -38,18 +38,15 @@ type AgentRecord struct {
 	DefaultEffort string   `json:"default_effort,omitempty"`
 	ChromeCapable bool     `json:"chrome_capable,omitempty"`
 	CostClass     string   `json:"cost_class,omitempty"`
-	// LeadOnly marks an agent that holds judgment at the top of a family: a
-	// thread cut under it without --agent runs on ThreadAgent, or on the
-	// registry's default when ThreadAgent is empty. Set on a base agent, it
-	// covers that agent's aliases too.
-	LeadOnly    bool   `json:"lead_only,omitempty"`
-	ThreadAgent string `json:"thread_agent,omitempty"`
 	// Alias record fields. AliasOf names the base agent; Axes is the overlay
 	// applied on resolution.
 	AliasOf string   `json:"alias_of,omitempty"`
 	Axes    *Axes    `json:"axes,omitempty"`
 	Aliases []string `json:"aliases"`
 	Default bool     `json:"default"`
+	// Auto marks an agent Shuttle may choose for a block that names none (the
+	// file's `auto` entry). Loader-assigned, like Source.
+	Auto bool `json:"auto,omitempty"`
 	// Source is provenance, set by the loader and never read from JSON (a user
 	// file that carries one has it stripped): "builtin" for a record from the
 	// embedded set, "user" for one from the user registry. Emitted by
@@ -125,6 +122,7 @@ type AgentRegistry struct {
 	builtinsMode string
 	builtinCount int
 	warnings     []string
+	auto         autoAgents
 	// env locates the model catalogs a bare model family resolves against;
 	// nil for the built-in layer alone, which resolves no family.
 	env *sysenv.Env
@@ -295,60 +293,6 @@ func (r *AgentRegistry) Default() (AgentRecord, error) {
 		return r.agents[0], nil
 	}
 	return AgentRecord{}, fmt.Errorf("agent registry is empty")
-}
-
-// Lead reports whether name is lead-only — set on its own record or on the base
-// an alias names — and the thread_agent it hands threads to: the alias's, else
-// the base's.
-func (r *AgentRegistry) Lead(name string) (leadOnly bool, threadAgent string) {
-	rec, ok := r.Find(name)
-	if !ok {
-		return false, ""
-	}
-	leadOnly, threadAgent = rec.LeadOnly, rec.ThreadAgent
-	if rec.IsAlias() {
-		if base, ok := r.Find(rec.AliasOf); ok {
-			leadOnly = leadOnly || base.LeadOnly
-			if threadAgent == "" {
-				threadAgent = base.ThreadAgent
-			}
-		}
-	}
-	return leadOnly, threadAgent
-}
-
-// ThreadAgent is the agent a thread cut under parent defaults to. An unnamed
-// parent runs the registry default, and is judged as that agent. A lead-only
-// parent hands its threads to its thread_agent, else to the default agent when
-// that is not lead-only, else to the first base agent that is not. Any other
-// parent, known or not, passes through unchanged.
-func (r *AgentRegistry) ThreadAgent(parent string) (string, error) {
-	effective := parent
-	if effective == "" {
-		def, err := r.Default()
-		if err != nil {
-			return parent, nil
-		}
-		effective = def.ID
-	}
-	leadOnly, next := r.Lead(effective)
-	if !leadOnly {
-		return parent, nil
-	}
-	if next != "" {
-		return next, nil
-	}
-	if def, err := r.Default(); err == nil {
-		if lead, _ := r.Lead(def.ID); !lead {
-			return def.ID, nil
-		}
-	}
-	for _, rec := range r.agents {
-		if lead, _ := r.Lead(rec.ID); !rec.IsAlias() && !lead {
-			return rec.ID, nil
-		}
-	}
-	return "", fmt.Errorf("agent %q is lead-only and no agent that is not could take its threads; set its thread_agent or pass --agent", effective)
 }
 
 // IDs returns all agent IDs in the registry.

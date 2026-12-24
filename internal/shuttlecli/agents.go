@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/cailmdaley/felt/internal/atomicfile"
+	"github.com/cailmdaley/felt/internal/quota"
 	"github.com/cailmdaley/felt/internal/shuttle"
 )
 
@@ -54,9 +55,9 @@ envelope to make the listed records the complete registry for one host. Its
 "overrides" block patches one field of any resolved agent (see ` + "`agents effort`" + `);
 the table marks an overridden default as default=<level>(override).
 
-A record with lead_only: true is marked lead: a thread cut under it without
---agent runs on its thread_agent (marked threads=<id>), else the default agent.
-An alias of a lead-only agent is lead-only too.
+The file's "auto" entry lists the agents Shuttle chooses among for a fiber whose
+block names none (marked auto; see ` + "`agents choose`" + `). Without it such a fiber
+runs the default agent.
 
 --json emits the bare array the daemon's GET /api/v1/agents serves to the
 browser's agent picker, and nothing else: no footer, no warnings, either
@@ -100,10 +101,10 @@ stream.`,
 			}
 			for _, rec := range records {
 				if rec.IsAlias() {
-					fmt.Fprintf(a.env.Stdout, "%s %-22s → %s%s\n", sourceMarker(rec), rec.ID, rec.AliasOf, formatAlias(rec, reg))
+					fmt.Fprintf(a.env.Stdout, "%s %-22s → %s%s\n", sourceMarker(rec), rec.ID, rec.AliasOf, formatAlias(rec))
 					continue
 				}
-				fmt.Fprintf(a.env.Stdout, "%s %-22s %-7s %-16s%s\n", sourceMarker(rec), rec.ID, rec.CLI, rec.Model, formatConstraints(rec, reg))
+				fmt.Fprintf(a.env.Stdout, "%s %-22s %-7s %-16s%s\n", sourceMarker(rec), rec.ID, rec.CLI, rec.Model, formatConstraints(rec))
 			}
 			fmt.Fprintln(cmd.ErrOrStderr(), a.registryFooter(reg))
 			return nil
@@ -112,6 +113,7 @@ stream.`,
 	shuttleAgentsCmd.Flags().StringVar(&agentsSourceFilter, "source", "",
 		"Show only records from one layer: builtin | user")
 	shuttleAgentsCmd.AddCommand(a.shuttleAgentsResolveCmd())
+	shuttleAgentsCmd.AddCommand(a.shuttleAgentsChooseCmd())
 	shuttleAgentsCmd.AddCommand(a.shuttleAgentsInitCmd())
 	shuttleAgentsCmd.AddCommand(a.shuttleAgentsEffortCmd())
 	return shuttleAgentsCmd
@@ -172,6 +174,65 @@ from a successful resolve.`,
 	shuttleAgentsResolveCmd.Flags().BoolVar(&axes.Ultracode, "ultracode", false,
 		"Enable the ultracode axis (claude harness only)")
 	return shuttleAgentsResolveCmd
+}
+
+func (a *app) shuttleAgentsChooseCmd() *cobra.Command {
+	var launch shuttle.Launch
+	var reading string
+	cmd := &cobra.Command{
+		Use:   "choose",
+		Short: "Rank the agents Shuttle would run for a fiber that names none",
+		Long: `Rank the registry's "auto" agents by what is left of the subscription each
+spends, best first:
+
+  "auto": { "agents": ["claude-opus", "agy-neon"], "talk": "pi-neon" }
+
+An allowance is measured as the share left over the share of its week left, so
+one that resets soon is spent first; one with 5% or less of any window left
+goes last. --after names the agent whose work the launch takes over: an agent on
+another subscription is then preferred, unless it is at under half the pace.
+--talk is a session the human talks to: the "talk" agent stands in for the one
+that spends its subscription and is preferred the same way when --after is
+absent. --avoid puts an agent that just failed to begin last.
+
+An --effort an agent lacks becomes its nearest lower level; an agent without a
+switch asked for is left out. --reading takes a ` + "`shuttle quota --json`" + ` report
+({} for none, which counts every allowance as on pace); without it the
+subscriptions are read live.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			reg, err := shuttle.LoadAgentRegistry(a.env)
+			if err != nil {
+				return fmt.Errorf("loading agent registry: %w", err)
+			}
+			report := &quota.Report{}
+			if reading == "" {
+				report = a.collectQuota(cmd.Context(), false)
+			} else if err := json.Unmarshal([]byte(reading), report); err != nil {
+				return fmt.Errorf("--reading: %w", err)
+			}
+			choice, err := reg.Choose(launch, report, a.eventNow())
+			if err != nil {
+				return err
+			}
+			if a.json {
+				return a.outputJSON(choice)
+			}
+			for _, agent := range choice.Agents {
+				fmt.Fprintf(a.env.Stdout, "%-22s %-12s %s\n", agent.ID, agent.CLI, agent.Effort)
+			}
+			fmt.Fprintln(a.env.Stderr, choice.Why)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&launch.Axes.Effort, "effort", "", "Effort the fiber sets")
+	cmd.Flags().BoolVar(&launch.Axes.Chrome, "chrome", false, "The fiber asks for the browser")
+	cmd.Flags().BoolVar(&launch.Axes.Ultracode, "ultracode", false, "The fiber asks for ultracode")
+	cmd.Flags().StringVar(&launch.After, "after", "", "Agent whose work this launch takes over")
+	cmd.Flags().StringVar(&launch.Avoid, "avoid", "", "Agent that just failed to begin")
+	cmd.Flags().BoolVar(&launch.Talk, "talk", false, "The human talks to this session")
+	cmd.Flags().StringVar(&reading, "reading", "", "Quota report as JSON (default: read live)")
+	return cmd
 }
 
 func (a *app) shuttleAgentsInitCmd() *cobra.Command {
@@ -313,22 +374,7 @@ func (a *app) registryFooter(reg *shuttle.AgentRegistry) string {
 		reg.BuiltinCount(), user, reg.UserPath(), reg.BuiltinsMode(), total)
 }
 
-// leadParts is the table's lead annotation for any row, alias rows included:
-// "lead" when the name is lead-only (itself or through its base), and
-// "threads=<id>" when it names a thread_agent.
-func leadParts(a shuttle.AgentRecord, reg *shuttle.AgentRegistry) []string {
-	var parts []string
-	lead, next := reg.Lead(a.ID)
-	if lead {
-		parts = append(parts, "lead")
-	}
-	if next != "" {
-		parts = append(parts, "threads="+next)
-	}
-	return parts
-}
-
-func formatConstraints(a shuttle.AgentRecord, reg *shuttle.AgentRegistry) string {
+func formatConstraints(a shuttle.AgentRecord) string {
 	var parts []string
 	if len(a.EffortLevels) > 0 {
 		parts = append(parts, "effort="+strings.Join(a.EffortLevels, ","))
@@ -339,14 +385,16 @@ func formatConstraints(a shuttle.AgentRecord, reg *shuttle.AgentRegistry) string
 	if a.ChromeCapable {
 		parts = append(parts, "chrome")
 	}
-	parts = append(parts, leadParts(a, reg)...)
+	if a.Auto {
+		parts = append(parts, "auto")
+	}
 	if len(parts) == 0 {
 		return ""
 	}
 	return "  [" + strings.Join(parts, " ") + "]"
 }
 
-func formatAlias(a shuttle.AgentRecord, reg *shuttle.AgentRegistry) string {
+func formatAlias(a shuttle.AgentRecord) string {
 	var parts []string
 	if a.Axes != nil {
 		if a.Axes.Effort != "" {
@@ -362,7 +410,9 @@ func formatAlias(a shuttle.AgentRecord, reg *shuttle.AgentRegistry) string {
 			parts = append(parts, "headless")
 		}
 	}
-	parts = append(parts, leadParts(a, reg)...)
+	if a.Auto {
+		parts = append(parts, "auto")
+	}
 	if len(parts) == 0 {
 		return ""
 	}

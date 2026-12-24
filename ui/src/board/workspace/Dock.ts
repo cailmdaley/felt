@@ -1,3 +1,4 @@
+import { agentFact } from '../agentFact.js'
 import { bindAvoidKeyboard } from '@ui-sdk/core'
 import { HumanMessageIds } from '../humanMessageId.js'
 import { confirmCut, dispatchWorkerStart, sendWorkerReview } from '../workerStart.js'
@@ -45,7 +46,7 @@ export interface FiberActs {
 export function bandFacts(card: KanbanCard): string {
   const slug = (text: string): string => text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
   const role = card.shuttleRole && slug(card.shuttleRole) !== slug(card.name) ? card.shuttleRole : undefined
-  return [card.workerAgent ?? card.shuttleAgent, role, card.shuttleHost ?? card.originId].filter(Boolean).join(' · ')
+  return [agentFact(card), role, card.shuttleHost ?? card.originId].filter(Boolean).join(' · ')
 }
 
 export interface DockOptions {

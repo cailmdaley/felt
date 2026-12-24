@@ -172,6 +172,7 @@ try do
         Shuttle.RemoteControl,
         Shuttle.TranscriptIndexer,
         Shuttle.StoreSync,
+        Shuttle.Quota,
         Shuttle.PersonPosts,
         Shuttle.TailnetPeers,
         Shuttle.TailnetDial,

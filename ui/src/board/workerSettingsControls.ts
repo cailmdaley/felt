@@ -1,7 +1,7 @@
 import '@ui-sdk/web/segmented-control'
 import { getDaemonJson } from './daemonApi.js'
 import type { KanbanCard, ShuttleKind } from './KanbanTypes.js'
-import { agentGroups, type AgentEntry } from '../forms/agents.js'
+import { agentGroups, DEFAULT_EFFORT_LABEL, unsetAgent, type AgentEntry } from '../forms/agents.js'
 
 export interface AgentAxes {
   agent: string
@@ -207,15 +207,15 @@ export async function loadAgentPicker(opts: AgentPickerOptions): Promise<((axes:
   agentSelect.title = ''
 
   const current = typeof opts.current === 'function' ? opts.current() : opts.current
-  const defaultAgent = current.agent ? undefined : base.find((a) => a.default)?.id
-  agentSelect.replaceChildren()
+  const unset = unsetAgent(base)
+  agentSelect.replaceChildren(new Option(unset.label, '', !current.agent, !current.agent))
   for (const group of agentGroups(base)) {
     const optgroup = document.createElement('optgroup')
     optgroup.label = group.label
     for (const agent of group.agents) {
       const opt = new Option(agent.id, agent.id)
       if (agent.model) opt.title = agent.model
-      if (agent.id === current.agent || (!current.agent && agent.id === defaultAgent)) opt.selected = true
+      if (agent.id === current.agent) opt.selected = true
       optgroup.append(opt)
     }
     agentSelect.append(optgroup)
@@ -224,13 +224,14 @@ export async function loadAgentPicker(opts: AgentPickerOptions): Promise<((axes:
     agentSelect.prepend(new Option(`${current.agent} (custom)`, current.agent, true, true))
   }
 
-  const recordFor = (id: string): AgentEntry | undefined => records.find((a) => a.id === id)
+  const recordFor = (id: string): AgentEntry | undefined => (id ? records.find((a) => a.id === id) : unset)
   const selectedAgent = (): string => agentSelect.value
 
   const syncDependents = (agentId: string, effort: string): void => {
     const rec = recordFor(agentId)
     const levels = rec?.effort_levels ?? []
     effortSelect.replaceChildren(...levels.map((lvl) => new Option(lvl, lvl)))
+    if (rec === unset) effortSelect.prepend(new Option(DEFAULT_EFFORT_LABEL, ''))
     effortSelect.disabled = levels.length === 0
     effortSelect.hidden = levels.length === 0
     effortSelect.value = levels.includes(effort)
@@ -266,7 +267,7 @@ export async function loadAgentPicker(opts: AgentPickerOptions): Promise<((axes:
     if (axes.agent && ![...agentSelect.options].some((option) => option.value === axes.agent)) {
       agentSelect.prepend(new Option(`${axes.agent} (custom)`, axes.agent))
     }
-    agentSelect.value = axes.agent || defaultAgent || ''
+    agentSelect.value = axes.agent
     syncDependents(selectedAgent(), axes.effort)
     paintSwitches(axes)
     return shown()
@@ -283,7 +284,6 @@ export async function loadAgentPicker(opts: AgentPickerOptions): Promise<((axes:
       ? Object.fromEntries(Object.entries(axes).filter(([key, value]) => value !== intended[key as keyof AgentAxes]))
       : { [axis]: axes[axis] }
     if (!Object.keys(patch).length) return
-    if ('agent' in patch && !patch.agent) return
     intended = axes
     const request = ++revision
     const keys = Object.keys(patch) as Array<keyof AgentAxes>

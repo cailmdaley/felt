@@ -92,6 +92,18 @@ Updates `kind`/`schedule`/`tz` in place without touching `runtime:` or felt life
 
 Layer `effort`, `chrome` and `ultracode` via `shuttle set <fiber> agent=claude-opus effort=max ultracode=true`. They apply to the next launch or resume; a running worker keeps what it started with. To change a running Claude worker without a restart, type `/effort max` and `/effort ultracode on` in its terminal between turns: each lasts for that session, and its subagents keep running. Customize per host in `~/.config/shuttle/agents.json` ([Configuring agents](configuration.md#configuring-agents)).
 
+### Letting Shuttle choose
+
+A block with no `agent:` leaves the choice to Shuttle, which makes it at each fresh launch among the registry's [`auto` agents](configuration.md#configuring-agents). An agent somebody set is never changed; `shuttle set <fiber> agent=` hands the choice back.
+
+- **What is left decides.** Each subscription is measured as the share left over the share of its week left, so one that resets soon is spent first. One with 5% or less left in any window goes last.
+- **A handoff goes to the other family,** unless that subscription is used up or at under half the pace. A crash or restart reopens the same conversation in the same harness.
+- **A session you talk to prefers the `talk` agent.** Shuttle counts a launch that carries your message, a *New session* you open, and the successor of a session you wrote to since it launched. When a session you wrote to hands off by itself, the switch of family still comes first, and the `talk` agent is how its own family runs.
+- **A set `effort` is kept,** as the nearest lower level where the agent lacks it; otherwise each agent runs at its own default. `chrome` and `ultracode` limit the choice to agents that have them.
+- **A harness that cannot start, or begins no conversation, gives way to the next agent.**
+
+The launch records its agent as `shuttle.runtime.agent`, and the card names it as Shuttle's choice. Daemons read the subscriptions in the background and share readings across the fleet, so a launch never waits for one; without any reading every subscription counts as on pace. `shuttle agents choose` prints the ranking now.
+
 ## Required gates
 
 Three author-controlled gates (see [Dispatch eligibility](lifecycle.md#dispatch-eligibility) for the full ordered list):

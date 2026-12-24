@@ -53,8 +53,8 @@ Without `--draft`, creation arms it immediately; don't leave a worker racing an 
 Draft threads are queued work: leave them in Drafts until their inputs or decisions are ready, then have the orchestrator arm the next useful one.
 Closing a sibling does not itself arm a draft.
 
-Host, project directory, role and agent inherit from the parent; runtime, schedule, seat and legacy surface do not.
-A lead-only agent (`claude-fable`, `pi-fable`) is the exception: its threads start on the default worker (`claude-opus`) unless you pass `--agent`.
+Host, project directory and role inherit from the parent; runtime, schedule, seat and legacy surface do not.
+The agent does not: without `--agent`, Shuttle chooses one at each launch from what is left of the subscriptions.
 Override the agent for the work rather than assuming the orchestrator's model fits every thread.
 Changing `--host` requires `--project-dir` even for a draft: the parent's path belongs to another machine.
 Armed remote work is created by its owning daemon, which validates paths on that host and writes its store directly; an unreachable owner fails without a local copy.
@@ -83,4 +83,4 @@ A resume that falls back to a bare agent because no registry record resolves car
 Codex workers use the terminal harness and support the same per-worker environment configuration as other CLI agents.
 See the [registry configuration reference](https://cailmdaley.github.io/felt/shuttle/configuration/#configuring-agents).
 
-Use the agent the user or constitution names; otherwise pick from `shuttle agents`, the registry on this machine (built-ins plus `~/.config/shuttle/agents.json`, read separately on each host). Check the listing before assuming an agent exists, and remember there is no `human` agent — write a human gate instead. Change it with `shuttle set <fiber> agent=<agent-id> [effort=E] [chrome=true] [ultracode=true]`; ultracode is Claude Code's own mode of planning a multi-agent workflow for every substantive task, and goes with any effort. Claude agents run with `--permission-mode auto`. For headless (`claude -p`) runs, add an alias to the registry, such as `{"id": "claude-opus-headless", "alias_of": "claude-opus", "axes": {"headless": true}}`; no built-in agent is headless.
+Leave the agent unset unless the work needs a particular one: Shuttle then chooses at each fresh launch by what is left of each subscription, and a handoff goes to the other model family. When the user or the work names one, set it from `shuttle agents`, the registry on this machine (built-ins plus `~/.config/shuttle/agents.json`, read separately on each host). Check the listing before assuming an agent exists, and remember there is no `human` agent — write a human gate instead. Change it with `shuttle set <fiber> agent=<agent-id> [effort=E] [chrome=true] [ultracode=true]`; ultracode is Claude Code's own mode of planning a multi-agent workflow for every substantive task, and goes with any effort. Claude agents run with `--permission-mode auto`. For headless (`claude -p`) runs, add an alias to the registry, such as `{"id": "claude-opus-headless", "alias_of": "claude-opus", "axes": {"headless": true}}`; no built-in agent is headless.

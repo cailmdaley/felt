@@ -17,7 +17,7 @@
 import type { JSX } from 'react'
 import type { ReactNode } from 'react'
 import { injectStyles } from './injectStyles'
-import { resolveEffort, type AgentEntry } from './agents'
+import { DEFAULT_EFFORT_LABEL, resolveEffort, type AgentEntry } from './agents'
 import { HostPicker, ProjectPicker, injectProjectPickerStyles } from './ProjectPicker'
 import type { Host, Project } from './projectModel'
 
@@ -102,6 +102,7 @@ export function EffortField({
         onChange={(e) => onChange(e.target.value)}
         disabled={levels.length === 0}
       >
+        {agent?.id === '' && <option value="">{DEFAULT_EFFORT_LABEL}</option>}
         {levels.map((lvl) => (
           <option key={lvl} value={lvl}>
             {lvl}

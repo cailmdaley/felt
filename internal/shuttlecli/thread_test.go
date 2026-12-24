@@ -48,7 +48,7 @@ func TestThreadInheritanceAndOverrides(t *testing.T) {
 		t.Fatalf("uid = %q, child uid = %q", result.UID, child.UID)
 	}
 	b, _, _ := shuttle.BlockOf(child)
-	if b.Host != "testhost" || b.ProjectDir != pdir || b.Role != "analyst" || b.Channel != "UNIONS" || b.Agent != "claude-opus" || b.Kind != "oneshot" {
+	if b.Host != "testhost" || b.ProjectDir != pdir || b.Role != "analyst" || b.Channel != "UNIONS" || b.Agent != "" || b.Kind != "oneshot" {
 		t.Fatalf("block = %+v", b)
 	}
 	if child.Status != felt.StatusActive || !child.HasTag("constitution") || child.Body != "Measure the covariance\n\n## Desired State\n\n## Status" {
@@ -91,7 +91,7 @@ func TestThreadDoesNotInheritLegacySurface(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b.Surface != "" || b.Agent != "codex-sol" {
+	if b.Surface != "" {
 		t.Fatalf("child block = %+v; legacy surface should not inherit", b)
 	}
 	if _, err := runIn(t, env, dir, "thread", "hub", "No surface", "--surface", "app"); err == nil {

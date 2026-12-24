@@ -8,6 +8,20 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// claimedAgent is the agent the calling session counts as on a fiber whose
+// block names agent, or names none and leaves it to Shuttle.
+func (a *app) claimedAgent(agent string) string {
+	if agent != "" {
+		return agent
+	}
+	harness, _ := a.currentSession()
+	reg, err := shuttle.LoadAgentRegistry(a.env)
+	if harness == "" || err != nil {
+		return ""
+	}
+	return reg.AgentOf(harness)
+}
+
 func (a *app) claimCmd() *cobra.Command {
 	claimCmd := &cobra.Command{
 		Use:   "claim <fiber>",
@@ -45,7 +59,7 @@ If your session cannot be identified, leave the task as an open draft.`,
 					return fmt.Errorf("cannot identify existing terminal conversation: %w; leave the task as a draft or supply --tmux-session", refErr)
 				}
 			}
-			payload := map[string]any{"tmux_session": tmux, "tmux_pane": pane, "agent": block.Agent}
+			payload := map[string]any{"tmux_session": tmux, "tmux_pane": pane, "agent": a.claimedAgent(block.Agent)}
 			if session == "" {
 				// A session read from the environment means a harness is running
 				// this claim; its process is what the worker lives and dies with.

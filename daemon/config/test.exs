@@ -5,6 +5,8 @@ config :shuttle,
   # tests inject process-global config instead of mutating it.
   scoped_env: true,
   start_poller: false,
+  # A reading would spend the developer's real credentials.
+  start_quota: false,
   start_remote_control: false,
   start_rex_view: false,
   # Only scoped indexer tests may scan synthetic transcripts.

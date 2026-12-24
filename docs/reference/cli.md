@@ -133,7 +133,7 @@ shuttle close --post "<conclusion>" # close for review; handoff, ask, or rest ot
 
 | Command | Purpose |
 | --- | --- |
-| `shuttle thread <parent> "<ask>"` | Create a child constitution (armed unless `--draft`), inheriting host, `project_dir`, role, and agent (lead-only parent agents hand threads to `thread_agent`). Flags: `--host`, `--project-dir`, `--role`, `--agent`, `--slug`, `--take` (move live session into child) |
+| `shuttle thread <parent> "<ask>"` | Create a child constitution (armed unless `--draft`), inheriting host, `project_dir` and role. Without `--agent`, Shuttle chooses the agent at each launch. Flags: `--host`, `--project-dir`, `--role`, `--agent`, `--slug`, `--take` (move live session into child) |
 | `shuttle arm <fiber>` | Arm a fiber (`status: active`) from any state; adds a `shuttle:` block if absent (`--project-dir`, `--host`, `--agent`, `-s/--schedule`, `-z/--tz`, `--draft`, `--carry`, `--local`) |
 | `shuttle set <fiber> [key=value ...]` | Read (no pairs) or write validated constitution fields for the next launch without starting/stopping workers (`--local`) |
 
@@ -196,7 +196,7 @@ Inside a worker, omitting `<fiber>` targets the worker's own fiber (resolved fro
 | `shuttle say "<text>"` | Queue TTS playback on the speaker host in the role's `voice:` (`--fiber`, `--voice`, `--voices`, `--held`, `--play`, `--next`, `--stop`) |
 | `shuttle listen` | Read a recorder's spoken day transcript (`--date`, `--fiber`, `--since`, `--recorder`, `--json`) |
 | `shuttle meeting start`, `shuttle meeting end` | Pin Listen to the card and transcribe computer + mic audio (`--fiber`; auto-ends after 20m quiet) |
-| `shuttle agents`, `shuttle agents resolve <agent>`, `shuttle agents init`, `shuttle agents effort <agent> <level>` | Inspect or manage `~/.config/shuttle/agents.json` ([Configuring agents](../shuttle/configuration.md#configuring-agents)) |
+| `shuttle agents`, `shuttle agents resolve <agent>`, `shuttle agents choose`, `shuttle agents init`, `shuttle agents effort <agent> <level>` | Inspect or manage `~/.config/shuttle/agents.json` ([Configuring agents](../shuttle/configuration.md#configuring-agents)) |
 | `shuttle quota` | Report live subscription headroom across Claude Max, Antigravity (`agy usage --json`), and GitHub Copilot (`--no-network`, `--json`) |
 | `shuttle change <fiber> [--pr N \| --base B \| --list]` | Bake a `.change.json` diff + optional `--story` companion (or `--cache`, `--check`, `--list` PRs from `shuttle.change.prs`, `--head`, `--repo`, `--name`, `--json`). See [Changes](../concepts/changes.md) |
 | `shuttle capture <prompt> --project-dir <dir>` | Launch a worker from a prompt to file and take its own fiber (`--host`, `--agent`, `--effort`, `--chrome`, `--ultracode`, `--json`) |

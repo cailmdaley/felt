@@ -1,3 +1,4 @@
+import { agentFact } from '../board/agentFact.js'
 import { dueCivilDay } from '../sdk/civilDay.js'
 import { postDaemonJson } from '../board/daemonApi.js'
 import type { KanbanCard } from '../board/KanbanTypes.js'
@@ -17,7 +18,7 @@ import { SettingsMenu } from '../board/workspace/SettingsMenu.js'
 
 function threadFacts(card: KanbanCard): { text: string; title: string } {
   const norm = (text: string): string => text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
-  const agent = card.workerAgent ?? card.shuttleAgent
+  const agent = agentFact(card)
   const role = card.shuttleRole && norm(card.shuttleRole) !== norm(card.name) ? card.shuttleRole : undefined
   const host = card.shuttleHost ?? card.originId
   const dir = card.shuttleProjectDir?.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, '~')
@@ -167,7 +168,7 @@ export class ThreadSettings {
     const agentSelect = this.agentSelect = document.createElement('select')
     agentSelect.className = 'kbn-ctl-select kbn-ctl-agent-select'
     agentSelect.setAttribute('aria-label', 'Agent')
-    agentSelect.append(new Option(this.card.shuttleAgent || '…', this.card.shuttleAgent ?? ''))
+    agentSelect.append(new Option(this.card.shuttleAgent || 'Shuttle chooses', this.card.shuttleAgent ?? ''))
     agentSelect.addEventListener('mousedown', () => { if (this.agentsState === 'idle') void this.ensureAgents() })
     agentSelect.addEventListener('focus', () => { if (this.agentsState === 'idle') void this.ensureAgents() })
 
@@ -352,7 +353,7 @@ export class ThreadSettings {
         if (ok) {
           this.card = {
             ...this.card,
-            ...('agent' in patch ? { shuttleAgent: patch.agent } : {}),
+            ...('agent' in patch ? { shuttleAgent: patch.agent || undefined } : {}),
             ...('effort' in patch ? { shuttleEffort: patch.effort || undefined } : {}),
             ...('chrome' in patch ? { shuttleChrome: patch.chrome } : {}),
             ...('ultracode' in patch ? { shuttleUltracode: patch.ultracode } : {}),

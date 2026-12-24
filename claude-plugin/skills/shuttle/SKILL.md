@@ -21,7 +21,6 @@ role: analyst/sam
 outcome: Diagonal matches the mocks to 3%; next is the off-diagonal below ℓ=300.
 shuttle:
   kind: oneshot
-  agent: claude-opus
   host: cluster
   project_dir: /home/me/bmodes
 ---
@@ -38,7 +37,7 @@ The null test in [[bmodes/paper]] needs a covariance we trust at large scales. �
 Diagonal agrees to 3%. `validate/offdiag.py` loads the mocks; plotting is unfinished.
 ```
 
-- **`shuttle:`** — `kind` is `oneshot` (workers keep coming until it is closed or rested) or `standing` (fires on a cron `schedule`). `agent` is a registry id from `shuttle agents`, `host` the only daemon that runs it, `project_dir` where the worker starts.
+- **`shuttle:`** — `kind` is `oneshot` (workers keep coming until it is closed or rested) or `standing` (fires on a cron `schedule`). `agent` is a registry id from `shuttle agents`, or absent for Shuttle to choose at each launch, `host` the only daemon that runs it, `project_dir` where the worker starts.
 - **status** — `active` asks for a worker; `open` is a draft (or resting, with `horizon: stashed`); `closed` waits for review.
 - **outcome** — the card's headline: where the work stands and what the reader should do next; "Blocked: …" when stuck. On a phone the board shows only its first few words, so open with the news itself, never a date, a host or a model.
 - **`## Desired State`** — checkable done-conditions and what to leave alone, never steps.
@@ -61,7 +60,7 @@ Commit, `felt -C <store> sync --push`, then pick one. `close`, `handoff` and `re
 
 - **`shuttle close --post "<conclusion>"`** — the Desired State is met. The post becomes your outcome: what came of the work in a sentence or two, read months later (`--file` attaches a screenshot). Don't write that nothing needs the human: the choice they would question is usually one you made without noticing. Before you close, look back for the most arguable choice in the work, and say in the post what you chose, what you passed over and why. Top-level work goes to the human's Awaiting review; a thread goes to its orchestrator. Substantive work that lands without anyone else reading it gets one fresh-context review before you close, after you have run it yourself; work your orchestrator or the human will read before it lands needs none. An orchestrator settles its closed threads before closing: the close refuses while one has neither a verdict nor a mark. An orchestrator with live threads hands off instead.
 - **`shuttle -C <store> ask <id> "<question>"`** — a human decision would unlock work. Rewrite the tapestry first, leading with the background and the options; keep working on what isn't blocked. `--clear` withdraws it.
-- **`shuttle handoff`** — the next slice needs a fresh worker (context running low, a sub-task boundary). `shuttle set <id> agent=<agent>` first to change who comes next. If it returns at all, it failed: this session is still running and no successor has started, so act on what it prints. A standing run always hands off, asking first when its constitution says the run needs review.
+- **`shuttle handoff`** — the next slice needs a fresh worker (context running low, a sub-task boundary). With no agent set, the successor is the other model family; `shuttle set <id> agent=<agent>` first to name who comes next. If it returns at all, it failed: this session is still running and no successor has started, so act on what it prints. A standing run always hands off, asking first when its constitution says the run needs review.
 - **`shuttle rest`** — the human drove this session and nothing needs review; the card goes back to Resting. Refused for a standing run's own worker, since it would pause the schedule.
 - **Nothing** — an ordinary conversational pause.
 
@@ -72,7 +71,7 @@ The human's words name the command: "hand off" means `handoff`; "close out", "wr
 A constitution nested under another is a *thread*; its orchestrator is the nearest live ancestor. A thread answers to its orchestrator, and an orchestrator answers for its threads and theirs, so order and ownership live in the tree, not in a dependency field. Thread or subagent is a question of address, not size: a subagent is a function call that dies with your session, right when you stay the interface and read its result yourself; a thread is a card others can see and message, with a Status that survives a cut — right when someone else needs to reach the work or it should outlive you. While talking live with the human, prefer subagents.
 
 ```bash
-shuttle thread <parent> "<ask>" --draft   # a draft inheriting host, project, role, agent; write its Desired State
+shuttle thread <parent> "<ask>" --draft   # a draft inheriting host, project, role; write its Desired State
 shuttle arm <thread>                      # then arm it
 shuttle threads <id>                         # their state
 ```

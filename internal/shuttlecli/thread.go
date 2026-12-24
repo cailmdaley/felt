@@ -18,10 +18,9 @@ func (a *app) threadCmd() *cobra.Command {
 		Short: "Create a child constitution under a parent, armed",
 		Long: `Create a thread under a constitution and print its new fiber id.
 The ask becomes its name and lede, followed by empty Desired State and Status
-sections. Host, project_dir, role and agent inherit from the parent unless explicitly
-overridden, except that a lead-only parent agent (` + "`shuttle agents`" + ` marks it
-lead) hands its threads to its thread_agent or the registry default; pass --agent
-to keep the lead's model. Threads are armed (status: active) unless --draft.
+sections. Host, project_dir and role inherit from the parent unless explicitly
+overridden. The agent does not: without --agent, Shuttle chooses one at each
+launch (` + "`shuttle agents choose`" + `). Threads are armed (status: active) unless --draft.
 
 The calling session is recorded as the one that asked. The thread's close or
 ask wakes that asker alone: the parent's worker when the parent's own session
@@ -101,7 +100,7 @@ remote draft made with --draft stays in this store while you write it;
 			if !ok {
 				return fmt.Errorf("parent %s has no shuttle: block", parent.ID)
 			}
-			block := &shuttle.Block{ThreadParent: &shuttle.ThreadParent{UID: parent.UID, Host: inherited.Host, Slug: parent.ID, Name: parent.Name}, Kind: "oneshot", Host: inherited.Host, ProjectDir: inherited.ProjectDir, Role: inherited.Role, Channel: inherited.Channel, Agent: inherited.Agent}
+			block := &shuttle.Block{ThreadParent: &shuttle.ThreadParent{UID: parent.UID, Host: inherited.Host, Slug: parent.ID, Name: parent.Name}, Kind: "oneshot", Host: inherited.Host, ProjectDir: inherited.ProjectDir, Role: inherited.Role, Channel: inherited.Channel, Agent: agent}
 			if cmd.Flags().Changed("host") {
 				block.Host = host
 				if host != inherited.Host && !cmd.Flags().Changed("project-dir") {
@@ -122,11 +121,6 @@ remote draft made with --draft stays in this store while you write it;
 			}
 			reg, err := shuttle.LoadAgentRegistry(a.env)
 			if err != nil {
-				return err
-			}
-			if cmd.Flags().Changed("agent") {
-				block.Agent = agent
-			} else if block.Agent, err = reg.ThreadAgent(block.Agent); err != nil {
 				return err
 			}
 			if cmd.Flags().Changed("role") {
@@ -233,7 +227,7 @@ remote draft made with --draft stays in this store while you write it;
 		},
 	}
 	cmd.Flags().StringVar(&host, "host", "", "Owning daemon (default: parent's host)")
-	cmd.Flags().StringVar(&agent, "agent", "", "Agent id (default: parent's agent, or its thread agent when the parent's is lead-only)")
+	cmd.Flags().StringVar(&agent, "agent", "", "Agent id (default: Shuttle chooses at each launch)")
 	cmd.Flags().StringVar(&projectDir, "project-dir", "", "Worker cwd; required when changing host")
 	cmd.Flags().StringVar(&role, "role", "", "Role: <office> or <office>/<person> (default: parent's role; a bare office takes this checkout's felt.person)")
 	cmd.Flags().StringVar(&slug, "slug", "", "Child slug (default: derived from ask)")

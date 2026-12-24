@@ -69,7 +69,20 @@ func BlockOf(f *felt.Felt) (*Block, bool, error) {
 	if f.Role != "" {
 		block.Role = f.Role
 	}
+	block.Ran = ranAgent(node)
 	return &block, true, nil
+}
+
+// ranAgent is a facet's `runtime.agent`, or "".
+func ranAgent(facet *yaml.Node) string {
+	runtime := felt.MappingValueNode(facet, RuntimeKey)
+	if runtime == nil || runtime.Kind != yaml.MappingNode {
+		return ""
+	}
+	if ran := felt.MappingValueNode(runtime, "agent"); ran != nil && ran.Kind == yaml.ScalarNode {
+		return ran.Value
+	}
+	return ""
 }
 
 // SetField replaces one string-valued key inside the existing Shuttle facet.
@@ -241,6 +254,7 @@ func Resolve(f *felt.Felt, reg *AgentRegistry, now time.Time) error {
 	}
 	var block Block
 	if err := projected.Decode(&block); err == nil {
+		block.Ran = ranAgent(node)
 		if resolved, err := ResolveBlock(&block, reg, now); err == nil && !resolved.IsEmpty() {
 			if _, exists := flat["resolved"]; !exists {
 				flat["resolved"] = resolved

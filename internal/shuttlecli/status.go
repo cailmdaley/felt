@@ -368,6 +368,18 @@ func agentProblem(reg *shuttle.AgentRegistry, block *shuttle.Block) string {
 	return ""
 }
 
+// agentLabel is a block's agent for a person: the one set, else that nobody
+// set one and what ran last.
+func agentLabel(agent, ran string) string {
+	switch {
+	case agent != "":
+		return agent
+	case ran != "":
+		return "(not set; last ran " + ran + ")"
+	}
+	return "(not set)"
+}
+
 // ---- single-fiber report ---------------------------------------------------
 
 // runStatusOneFiber prints the detailed report for one fiber: the whole block,
@@ -646,9 +658,7 @@ func writeBlockSummary(out io.Writer, b *shuttle.Block, f *felt.Felt, armed bool
 	fmt.Fprintln(out, "Current block:")
 	fmt.Fprintf(out, "  kind:        %s\n", shuttleNonEmpty(b.Kind, "(unset)"))
 	fmt.Fprintf(out, "  host:        %s\n", shuttleNonEmpty(b.Host, "(unset — NOT eligible on any daemon)"))
-	if b.Agent != "" {
-		fmt.Fprintf(out, "  agent:       %s\n", b.Agent)
-	}
+	fmt.Fprintf(out, "  agent:       %s\n", agentLabel(b.Agent, b.Ran))
 	if b.ProjectDir != "" {
 		fmt.Fprintf(out, "  project_dir: %s\n", b.ProjectDir)
 	}
@@ -847,7 +857,7 @@ func (a *app) printStatusTable(rows []FiberStatus, showClosed bool) {
 	fmt.Fprintf(a.env.Stdout, "%-50s  %-9s  %-14s  %-18s  %s\n", "FIBER", "KIND", "STATE", "NEXT_DUE_AT", "AGENT")
 	fmt.Fprintln(a.env.Stdout, strings.Repeat("─", 110))
 	for _, r := range rows {
-		agent := shuttleNonEmpty(r.Agent, "(default)")
+		agent := shuttleNonEmpty(r.Agent, "(not set)")
 		next := shuttleNonEmpty(r.NextDueAt, "-")
 		if r.AgentProblem != "" {
 			agent += " !"

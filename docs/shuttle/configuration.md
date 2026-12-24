@@ -82,7 +82,7 @@ shuttle agents effort claude-opus --reset  # clear effort override
 
 - **Merge mode:** `"builtins": "merge"` (default) overlays user records wholesale by `id`; `"restrict"` drops built-ins entirely.
 - **Fields:** each record names a CLI, model, axis metadata (`effort_levels`, `default_effort`, `chrome_capable`), and optional literal `env` (`[A-Za-z_][A-Za-z0-9_]*` keys, no shell expansion) applied on both fresh launches and resumes. Aliases inherit base `env` and axes and may override individual variables; interactive resumes clear `headless`.
-- **Lead-only agents:** `"lead_only": true` routes child threads cut without `--agent` onto `thread_agent` (or the default non-lead-only agent). Built-ins `claude-fable` and `pi-fable` are lead-only and default threads to `claude-opus`.
+- **Shuttle's choice:** `"auto": { "agents": ["claude-opus", "agy-neon"], "talk": "pi-neon" }` lists the agents Shuttle chooses among for a constitution that names none. Without the entry such a constitution runs the default agent. See [Letting Shuttle choose](constitutions.md#letting-shuttle-choose).
 - **Overrides:** `"overrides": { "<base-id>": { "default_effort": "<level>" } }` adjusts default effort on built-in or user records without duplicating the record (also editable in Settings). There is no `human` agent record.
 
 ## Host classes and trust boundaries

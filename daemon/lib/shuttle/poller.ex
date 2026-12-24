@@ -4109,7 +4109,7 @@ defmodule Shuttle.Poller do
 
       {{{:ok, _}, state}, true} ->
         text =
-          "#{name} opened twice and never began a conversation. Google's service may be " <>
+          "#{unbegun_names(name, worker)} and never began a conversation. Google's service may be " <>
             "down, or agy may be signed out on this host. " <>
             if(StandingRole.ad_hoc_run?(worker[:run_id]),
               do: "Start it again once that is settled.",
@@ -4126,12 +4126,26 @@ defmodule Shuttle.Poller do
         case fetch_fiber_full(fiber_id, state) do
           {:ok, %{"status" => "active"} = fiber} ->
             Logger.warning("#{fiber_address(worker)}: #{name} began no conversation; second try")
-            opts = Keyword.put(worker[:relaunch] || [], :second_try, true)
+
+            opts =
+              Keyword.merge(worker[:relaunch] || [],
+                second_try: true,
+                avoid_agent: worker.agent_id
+              )
+
             elem(Launch.do_dispatch_fiber(state, fiber, opts), 0)
 
           _ ->
             conclude_worker_exit(state, runtime_key, Map.put(worker, :unbegun, true))
         end
+    end
+  end
+
+  # The second try of a launch whose agent Shuttle chose is another agent's.
+  defp unbegun_names(name, worker) do
+    case worker.relaunch[:avoid_agent] do
+      first when is_binary(first) and first != name -> "#{first} opened, then #{name},"
+      _ -> "#{name} opened twice"
     end
   end
 

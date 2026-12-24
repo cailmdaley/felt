@@ -269,11 +269,8 @@ defmodule ShuttleWeb.LifecycleController do
   defp args_for("set-agent", %{"fiber" => fiber} = params) do
     args = ["set-agent", fiber]
 
-    args =
-      if(is_binary(params["agent"]) and params["agent"] != "",
-        do: args ++ [params["agent"]],
-        else: args
-      )
+    # An empty agent leaves the choice to Shuttle; an absent one keeps the field.
+    args = if(is_binary(params["agent"]), do: args ++ [params["agent"]], else: args)
 
     args =
       case params do

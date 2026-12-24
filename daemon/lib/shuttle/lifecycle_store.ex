@@ -73,7 +73,9 @@ defmodule Shuttle.LifecycleStore do
         "horizon" => nil,
         "ask" => nil,
         "shuttle.runtime" =>
-          Map.merge(dest_runtime, %{"session_uuid" => uuid, "dispatched_at" => now})
+          dest_runtime
+          |> Map.merge(%{"session_uuid" => uuid, "dispatched_at" => now})
+          |> Map.merge(Map.take(get_in(from_fm, ["shuttle", "runtime"]) || %{}, ["agent"]))
       }
 
       {:ok, [document_patch(from_path, from_fm, source), document_patch(to_path, to_fm, dest)]}

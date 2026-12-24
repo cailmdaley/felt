@@ -54,7 +54,11 @@ type Block struct {
 	Kind         string        `json:"kind" yaml:"kind"`
 	Host         string        `json:"host,omitempty" yaml:"host,omitempty"`
 	ProjectDir   string        `json:"project_dir,omitempty" yaml:"project_dir,omitempty"`
-	Agent        string        `json:"agent,omitempty" yaml:"agent,omitempty"`
+	// Agent is the agent somebody set. Empty leaves the choice to Shuttle at
+	// each fresh launch (AgentRegistry.Choose).
+	Agent string `json:"agent,omitempty" yaml:"agent,omitempty"`
+	// Ran is the agent of the last launch, `runtime.agent`, filled by BlockOf.
+	Ran string `json:"-" yaml:"-"`
 	// Surface preserves the legacy execution-surface field on stored fibers.
 	// Shuttle execution always uses the host's terminal backend.
 	Surface string `json:"surface,omitempty" yaml:"surface,omitempty"`
@@ -231,17 +235,9 @@ func Validate(b *Block, agents *AgentRegistry) ValidationErrors {
 	}
 
 	if agents != nil && (b.Agent != "" || b.Axes() != Axes{}) {
-		// Resolve the named agent (or registry default when unnamed) together
-		// with the block's axes, surfacing unknown-agent, dangling-alias, and
-		// axis-constraint violations in one shot.
-		name := b.Agent
-		if name == "" {
-			if def, err := agents.Default(); err == nil {
-				name = def.ID
-			}
-		}
-		_, _, err := agents.Resolve(name, b.Axes())
-		if err != nil {
+		// Resolve the agent together with the block's axes, surfacing
+		// unknown-agent, dangling-alias, and axis-constraint violations in one shot.
+		if _, _, err := agents.ResolveBlockAgent(b); err != nil {
 			add("agent", err.Error())
 		}
 	}
@@ -286,17 +282,9 @@ func Validate(b *Block, agents *AgentRegistry) ValidationErrors {
 			add(e.Field, e.Message)
 		}
 		if agents != nil {
-			name := b.Agent
-			if name == "" {
-				if def, err := agents.Default(); err == nil {
-					name = def.ID
-				}
-			}
-			if name != "" {
-				rec, _, err := agents.Resolve(name, b.Axes())
-				if f, known := harness.Lookup(rec.CLI); err == nil && known && !f.IdleSignal {
-					add("pulse", "requires an agent whose harness reports idle (idle-only wake support)")
-				}
+			rec, _, err := agents.ResolveBlockAgent(b)
+			if f, known := harness.Lookup(rec.CLI); err == nil && known && !f.IdleSignal {
+				add("pulse", "requires an agent whose harness reports idle (idle-only wake support)")
 			}
 		}
 	}
