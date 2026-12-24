@@ -3,6 +3,8 @@ package shuttlecli
 import (
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -123,5 +125,22 @@ func TestDelayedMessageSaysWhyItsFiberWasNotFound(t *testing.T) {
 	_, err := runIn(t, env, store, "message", "work/elsewhere", "check", "--in", "12h")
 	if err == nil || !strings.Contains(err.Error(), "could not be read") {
 		t.Fatalf("a feed that did not answer: %v", err)
+	}
+}
+
+// One store declaring an absent neighbor does not hide the fiber another holds.
+func TestLookupPassesAStoreWhoseNeighborIsAbsent(t *testing.T) {
+	env := testEnv(t)
+	store := writeMessageTargetFiberWithID(t, "work/arxiv/weekly", messageTargetFiberUID, map[string]any{"kind": "oneshot", "host": "worker-node", "agent": "claude-opus", "project_dir": t.TempDir()})
+	shared, storage := newStore(t)
+	if err := os.WriteFile(filepath.Join(storage.Root(), "shared.md"), []byte("---\nname: Shared\nneighbors: [work]\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, stores := range []string{shared + "," + store, store + "," + shared} {
+		isolateMessageFiberStore(env, store)
+		env.Set("SHUTTLE_STORES", stores)
+		if f, _, err := newApp(env).lookupFiber("work/arxiv/weekly"); err != nil || f.UID != messageTargetFiberUID {
+			t.Fatalf("stores %s: %+v %v", stores, f, err)
+		}
 	}
 }

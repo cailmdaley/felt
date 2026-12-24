@@ -12,10 +12,20 @@ import (
 func absentNeighborError(query string, absent map[string]int) error {
 	neighbor := strings.SplitN(cleanLookupID(query), "/", 2)[0]
 	if _, ok := absent[neighbor]; ok {
-		return fmt.Errorf("neighbor %q is not mounted: %s", neighbor, query)
+		return &absentNeighbor{neighbor: neighbor, query: query}
 	}
 	return nil
 }
+
+// absentNeighbor reports a path under a declared neighbor this store does not
+// hold. Another store may: a search over several goes on, as past any miss.
+type absentNeighbor struct{ neighbor, query string }
+
+func (e *absentNeighbor) Error() string {
+	return fmt.Sprintf("neighbor %q is not mounted: %s", e.neighbor, e.query)
+}
+
+func (e *absentNeighbor) Unwrap() error { return &NoFiberMatchError{Query: e.query} }
 
 // AbsentNeighbors returns the root fiber's declared neighbors that are neither
 // mounted inside this store nor reachable through an enclosing store. Each count starts at zero for check.
